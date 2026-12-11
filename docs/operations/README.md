@@ -1,6 +1,6 @@
 # Operations
 
-The reference core is a research prototype. This page covers the signals you can observe in the simulator and the extension surfaces, and the failure paths you can diagnose. It is not a production runbook. For triage cadence, deprecation, and release maintenance, see [maintenance.md](maintenance.md).
+The reference core is a research prototype. This page covers the signals you can observe in the simulator and the extension surfaces, and the failure paths you can diagnose. It is not a production runbook. For triage cadence, deprecation, and release maintenance, see [maintenance.md](maintenance.md). The metric contract is in [metrics.md](metrics.md); the Grafana dashboards are in [deploy/dashboards/README.md](../../deploy/dashboards/README.md).
 
 ## What runs
 
@@ -72,7 +72,7 @@ Audit events carry the pod, the card, the time, and a detail string. An empty au
 
 ### Gang failure
 
-- Gang execution is behind `gang_preemption` and is off by default.
+- Gang execution is not implemented; the reference core places pods one at a time. A gang implementation must place all members or none.
 - The reference core does not ship a gang executor. A partial gang is a defect, not a degraded mode.
 - If you implement gang placement, reserve all members before the first bind and release every reservation on failure.
 

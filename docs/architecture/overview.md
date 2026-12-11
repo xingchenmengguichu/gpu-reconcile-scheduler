@@ -18,7 +18,7 @@ The repository separates the scheduling loop into seven stages. Each stage has o
 | Reclaim | `pkg/lease`, `pkg/execute` | Track five lease states; expire idle active leases and return their capacity | The executor returns capacity in the same operation |
 | Evaluate | `pkg/evaluate` | Record audit events and aggregate metrics | Keep the event |
 
-The domain types live in `pkg/model/types.go`. The interfaces live in `pkg/model/interfaces.go` and are documented in [interfaces/README.md](../interfaces/README.md).
+The domain types live in `pkg/model/types.go`. The interfaces live in `pkg/model/interfaces.go` and are documented in [interfaces/README.md](../interfaces/README.md). The cumulative fairness ledger is in `pkg/ledger`; it is a policy used by the governance layer, not one of the seven stage interfaces.
 
 ## Control flow
 
@@ -63,7 +63,6 @@ A restart loses leases and metrics. The reference core has no persistence, leade
 | Scoring | `interference_weight`, `accounting_weight`, `fragmentation_weight` | Score weights |
 | Governance | `deadline_aware`, `ledger_half_life`, `tenant_quota` | Reserved; the reference ledger demo fixes its own trace |
 | Fault | `retry_limit`, `cooldown` | Reserved; the reference core does not retry |
-| Feature gates | `gang_preemption`, `split_placement`, `defragmentation` | Experimental mechanisms, off by default |
 
 Defaults live in `config.Default()`. A change to a default is a behavior change and needs a test and an evidence update.
 
@@ -86,6 +85,7 @@ Defaults live in `config.Default()`. A change to a default is a behavior change 
 |---|---|---|
 | Reference core and simulator | Stable | Seven interfaces; deterministic scenarios |
 | HTTP extender | Beta | Filter, prioritize, preempt; no bind |
+| Extender metrics | Stable | Prometheus text at `/metrics`; core exporter planned |
 | kube-scheduler plugin | Alpha | Filter and Score hooks are stubs; no Reserve, PreBind, or Bind |
 
 The extender is a separate process. It reads a directory and returns decisions. The plugin adapter is a skeleton. Neither owns leases; the core does. A deployment that moves lease ownership into a plugin needs an RFC and a persistence design.

@@ -20,7 +20,7 @@ A pre-bind reconciliation gate plus a terminal-state occupancy contract, express
 |---|---|---|---|
 | Declared vs measured state | Kubernetes resource accounting, device plugins, HAMi device views | A scheduling-time gate with a margin and a stale-data rejection | Integration, not a new measurement |
 | Occupancy record | Kubernetes binding and assumed pods, Volcano pod groups | A five-state lease with one terminal exit and capacity return on reclaim | Contract clarity |
-| Fairness accounting | DRF, quotas, queue weights | A cumulative ledger instead of an instantaneous share | Policy choice, not a new algorithm |
+| Fairness accounting | DRF, quotas, queue weights | A cumulative ledger (`pkg/ledger`) instead of an instantaneous share | Policy choice, not a new algorithm |
 | Seven interfaces | Scheduler framework stages | A dependency-free core that runs without a cluster | Low; an architecture choice |
 
 The seven-stage vocabulary and the extender/plugin surfaces are standard Kubernetes practice. The contribution is the gate and the occupancy contract.
@@ -40,9 +40,9 @@ The seven-stage vocabulary and the extender/plugin surfaces are standard Kuberne
 | Wrong measured value | The gate can reject a good card or admit a bad one | It does not validate the sensor |
 | Process restart | Leases and metrics are lost | No persistence, no recovery |
 | Multiple replicas | Two schedulers can admit the same card | No leader election or distributed lock |
-| Extender timeout | The caller decides whether to fall back | The reference extender has no circuit breaker |
+| Extender timeout | The caller decides whether to fall back | The extender has server timeouts and a request size limit, but no circuit breaker |
 | Untrusted caller | The extender has no authentication or TLS | It assumes a trusted in-cluster caller |
-| Large candidate set | Scoring is linear in cards; the ledger grows with tenants | No benchmark or memory bound yet |
+| Large candidate set | Scoring is linear in cards; the ledger grows with tenants | Benchmarks cover scoring, snapshots, and allocation; a 10k-card p99 budget is still open |
 | Privileged forgery | A node root can forge both channels | The gate is not an authentication boundary |
 | Multi-node fabric | The scheduler does not see collective communication | No topology model |
 
