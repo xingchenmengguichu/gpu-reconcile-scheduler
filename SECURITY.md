@@ -12,6 +12,10 @@ This project is pre-1.0. Security fixes land on the latest patch release of the 
 
 After 1.0.0, a security fix is backported to the latest two minor lines when the fix applies cleanly and the risk justifies it. The advisory states which lines received the fix.
 
+## Threat model
+
+The assets, trust boundaries, and residual risks are in [docs/security/threat-model.md](docs/security/threat-model.md). The reference extender has no authentication or TLS; treat it as an in-cluster component behind network policy.
+
 ## Report a vulnerability
 
 Use the private vulnerability reporting form in the repository's Security tab. Do not open a public issue, discussion, or pull request.

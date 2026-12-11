@@ -52,3 +52,14 @@ func TestStale(t *testing.T) {
 		t.Fatal("card should be stale")
 	}
 }
+
+func TestSnapshotSorted(t *testing.T) {
+	d := New([]model.Card{
+		{ID: "card-b", SliceCount: 4, MemoryMiB: 8192, DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192},
+		{ID: "card-a", SliceCount: 4, MemoryMiB: 8192, DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192},
+	})
+	snap := d.Snapshot()
+	if len(snap.Cards) != 2 || snap.Cards[0].ID != "card-a" || snap.Cards[1].ID != "card-b" {
+		t.Fatalf("snapshot is not sorted: %+v", snap.Cards)
+	}
+}

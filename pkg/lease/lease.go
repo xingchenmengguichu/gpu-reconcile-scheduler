@@ -20,29 +20,31 @@ func New() *Manager {
 	return &Manager{leases: make(map[string]model.Lease)}
 }
 
-// Acquire creates an active lease for a pod.
-func (m *Manager) Acquire(pod model.Pod, placement model.Placement, nowMS int64) model.Lease {
+// Acquire creates an active lease for a pod. The caller must already have
+// reserved the placement in the directory.
+func (m *Manager) Acquire(pod model.Pod, placement model.Placement, nowMillis int64) model.Lease {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.seq++
 	id := fmt.Sprintf("lease-%d", m.seq)
 	l := model.Lease{
-		ID:           id,
-		PodID:        pod.ID,
-		Placement:    placement,
-		State:        model.LeaseActive,
-		StartMS:      nowMS,
-		LastActiveMS: nowMS,
-		MemoryMiB:    pod.MemoryMiB,
-		Slices:       pod.Slices,
-		Tenant:       pod.Tenant,
+		ID:               id,
+		PodID:            pod.ID,
+		Placement:        placement,
+		State:            model.LeaseActive,
+		StartMillis:      nowMillis,
+		LastActiveMillis: nowMillis,
+		MemoryMiB:        pod.MemoryMiB,
+		Slices:           pod.Slices,
+		Tenant:           pod.Tenant,
 	}
 	m.leases[id] = l
 	return l
 }
 
-// Release moves a lease to a terminal state.
-func (m *Manager) Release(id string, state model.LeaseState, nowMS int64) (model.Lease, bool) {
+// Release moves a known lease to a terminal state. It does not return capacity
+// to the directory; the executor does that on completion, eviction, and reclaim.
+func (m *Manager) Release(id string, state model.LeaseState, nowMillis int64) (model.Lease, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	l, ok := m.leases[id]
@@ -50,24 +52,25 @@ func (m *Manager) Release(id string, state model.LeaseState, nowMS int64) (model
 		return model.Lease{}, false
 	}
 	l.State = state
-	l.EndMS = nowMS
+	l.EndMillis = nowMillis
 	m.leases[id] = l
 	return l, true
 }
 
-// MarkActive records activity on a lease.
-func (m *Manager) MarkActive(id string, nowMS int64) {
+// MarkActive records activity on a lease, which postpones idle reclaim.
+func (m *Manager) MarkActive(id string, nowMillis int64) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if l, ok := m.leases[id]; ok {
-		l.LastActiveMS = nowMS
+		l.LastActiveMillis = nowMillis
 		m.leases[id] = l
 	}
 }
 
-// Reclaim returns active leases idle for at least idleAfterMS and moves them
-// to the expired state.
-func (m *Manager) Reclaim(nowMS, idleAfterMS int64) []model.Lease {
+// Reclaim returns active leases idle for at least idleAfterMillis and moves
+// them to the expired state. The caller must return their capacity; the
+// reference executor does this in Executor.Reclaim.
+func (m *Manager) Reclaim(nowMillis, idleAfterMillis int64) []model.Lease {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var out []model.Lease
@@ -75,11 +78,11 @@ func (m *Manager) Reclaim(nowMS, idleAfterMS int64) []model.Lease {
 		if l.State != model.LeaseActive {
 			continue
 		}
-		if nowMS-l.LastActiveMS < idleAfterMS {
+		if nowMillis-l.LastActiveMillis < idleAfterMillis {
 			continue
 		}
 		l.State = model.LeaseExpired
-		l.EndMS = nowMS
+		l.EndMillis = nowMillis
 		m.leases[id] = l
 		out = append(out, l)
 	}
@@ -94,7 +97,7 @@ func (m *Manager) Get(id string) (model.Lease, bool) {
 	return l, ok
 }
 
-// List returns all leases.
+// List returns all leases in unspecified order.
 func (m *Manager) List() []model.Lease {
 	m.mu.Lock()
 	defer m.mu.Unlock()

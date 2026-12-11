@@ -1,0 +1,64 @@
+# Review guide
+
+Review is how the repository keeps the core small and the claims honest. This page is the reviewer's checklist and the author's contract. It applies to every pull request, including the owner's.
+
+## Required checks
+
+A pull request merges only when:
+
+- `build and test` passes: gofmt, vet, race tests, build, docs check, and demo check.
+- `repository guards` passes: naming, sensitive, links, and license.
+- A code owner for each touched path approves. One approval is enough; an interface, dependency, or security change needs two.
+- The hand-written diff stays at or below 400 lines, or the pull request explains why it cannot be split.
+- The author signs off (DCO) and the title follows Conventional Commits.
+
+GitHub branch protection is not available on a private repository on the free plan. Until the repository is public or the plan changes, maintainers apply these rules by convention and record an exception in the pull request. The intended settings are in [RELEASE.md](../../RELEASE.md#branch-rules).
+
+While the project has one maintainer, the owner records a self-review in the pull request. The second approval requirement starts when a second maintainer joins.
+
+## Author checklist
+
+- One concern per pull request. A refactor, a behavior change, and a documentation rewrite are three pull requests.
+- The description names the failure mode: stale telemetry, partial bind, lease leak, timeout, or ambiguous state.
+- A behavior change has a test that fails before and passes after.
+- A number in documentation or evidence comes from `make demo` or an evidence command. Run `make docs-check`.
+- A change to an interface, config key, dependency, or release artifact links an accepted RFC or ADR.
+- No secrets, real names, institutions, internal hosts, or private IPs.
+- No legacy identifiers, private shorthand, or opaque codes.
+
+## Reviewer checklist
+
+1. **Scope.** Does the change solve the stated problem without widening it? Ask for a split if it does not.
+2. **Failure model.** Is the failure named and handled? Stale data, partial bind, double release, clock skew, and timeout are the usual suspects.
+3. **Tests.** Do they cover the happy path, the boundary, and the failure path? Is the test deterministic?
+4. **Contracts.** Does the change alter an interface, config key, default, or compatibility promise? If yes, is there an RFC or ADR?
+5. **Evidence.** Does every new number have a command and a boundary? Does `make docs-check` pass?
+6. **Security.** Any credential, private endpoint, or new dependency? Is the dependency justified in an RFC?
+7. **Style.** Does the change follow [style-guide.md](../style-guide.md)? Are names full words rather than codes?
+
+## Review states
+
+| Label | Meaning | Who sets it |
+|---|---|---|
+| `review/needed` | Ready for a reviewer | Author |
+| `review/in-progress` | A reviewer is assigned | Reviewer |
+| `review/changes` | Changes requested; the author resolves them | Reviewer |
+| `review/approved` | Approved; ready to merge | Reviewer |
+| `review/blocked` | Waiting on an RFC, a dependency, or an external decision | Maintainer |
+
+## Response times
+
+- First response within three business days.
+- A review that needs more time says so and names the next check.
+- A pull request with no response for 30 days gets a ping. After another 14 days it closes with a note; the branch can be reopened.
+
+## Merge rules
+
+- Squash or merge commits are allowed; `main` keeps a linear history.
+- The author merges after approval and green checks. A reviewer does not merge on the author's behalf unless asked.
+- Do not force-push after a review starts unless the reviewer asks for a rebase.
+- A release merge is a separate pull request from `dev` to `main`, with the checklist in [RELEASE.md](../../RELEASE.md).
+
+## Exceptions
+
+A security fix may merge with one maintainer approval and a retrospective note. A documentation-only fix may merge with one approval and no test. The exception is recorded in the pull request, not in a private message.

@@ -7,6 +7,17 @@ through the repository owner.
 
 # Path ownership
 
+* @xingchenmengguichu
+
 /.github/ @xingchenmengguichu
+/api/ @xingchenmengguichu
+/cmd/ @xingchenmengguichu
 /deploy/ @xingchenmengguichu
+/docs/ @xingchenmengguichu
+/evidence/ @xingchenmengguichu
 /hack/ @xingchenmengguichu
+/paper/ @xingchenmengguichu
+/pkg/ @xingchenmengguichu
+/plugins/ @xingchenmengguichu
+/skills/ @xingchenmengguichu
+/test/ @xingchenmengguichu

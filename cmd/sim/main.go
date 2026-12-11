@@ -1,11 +1,13 @@
-// Command sim runs the reference scenarios.
+// Command sim runs the deterministic reference scenarios.
 package main
 
 import (
 	"flag"
 	"fmt"
+	"math"
 	"os"
 
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/config"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/directory"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/evaluate"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/execute"
@@ -16,19 +18,22 @@ import (
 )
 
 func main() {
-	scenario := flag.String("scenario", "all", "reconcile, interference, ledger, real-gap, or all")
+	scenario := flag.String("scenario", "all", "reconcile, interference, reclaim, ledger, real-gap, or all")
 	flag.Parse()
 
 	switch *scenario {
 	case "all":
 		runReconcile()
 		runInterference()
+		runReclaim()
 		runLedger()
 		runRealGap()
 	case "reconcile":
 		runReconcile()
 	case "interference":
 		runInterference()
+	case "reclaim":
+		runReclaim()
 	case "ledger":
 		runLedger()
 	case "real-gap":
@@ -60,10 +65,10 @@ func eightPods() []model.Pod {
 	pods := make([]model.Pod, 8)
 	for i := range pods {
 		pods[i] = model.Pod{
-			ID:         fmt.Sprintf("pod-%d", i),
-			Slices:     1,
-			MemoryMiB:  3700,
-			DurationMS: 2000,
+			ID:             fmt.Sprintf("pod-%d", i),
+			Slices:         1,
+			MemoryMiB:      3700,
+			DurationMillis: 2000,
 		}
 	}
 	return pods
@@ -73,44 +78,45 @@ func runReconcile() {
 	cards := fourCards()
 	pods := eightPods()
 
-	// Stock: declared view only. The first pod on each card fits; the second
-	// one fails at startup because measured free memory is already gone.
+	// Stock: first-fit on the declared view with a measured startup check. A
+	// pod that passes the declared check but not the measured check is counted
+	// as unplaced; the stock path has no margin and no wait-and-retry policy.
 	stock := directory.New(cards)
-	stockOK, stockFailures := 0, 0
+	stockPlaced, stockUnplaced := 0, 0
 	for _, pod := range pods {
 		snap := stock.Snapshot()
-		bound := false
+		placed := false
 		for i := range snap.Cards {
 			c := snap.Cards[i]
 			if c.DeclaredFreeMiB < pod.MemoryMiB || c.FreeSlices() < pod.Slices {
 				continue
 			}
 			if c.MeasuredFreeMiB < pod.MemoryMiB {
-				continue // declared fits, measured does not: this attempt would fail
+				continue
 			}
 			stock.Bind(c.ID, pod)
-			bound = true
+			stockPlaced++
+			placed = true
 			break
 		}
-		if bound {
-			stockOK++
-		} else {
-			stockFailures++
+		if !placed {
+			stockUnplaced++
 		}
 	}
 
-	// Reconcile: reject while the undeclared holder is present; admit all
-	// pods after the holder releases its memory.
+	// Reconcile: reject while the undeclared holder is present; admit all pods
+	// after the holder releases its memory.
 	dir := directory.New(cards)
 	leases := lease.New()
 	recorder := &evaluate.Recorder{}
 	exec := &execute.Executor{Directory: dir, Leases: leases, Recorder: recorder}
-	gate := reconcile.Gate{MarginMiB: 512}
+	cfg := config.Default()
+	gate := reconcile.Gate{MarginMiB: cfg.Reconcile.MarginMiB}
 
-	admitted := 0
+	reconcilePlaced, reconcileUnplaced := 0, 0
 	for _, pod := range pods {
 		if tryAdmit(dir, exec, gate, pod, 0) {
-			admitted++
+			reconcilePlaced++
 		}
 	}
 	for _, card := range cards {
@@ -118,15 +124,16 @@ func runReconcile() {
 	}
 	for _, pod := range pods {
 		if tryAdmit(dir, exec, gate, pod, 1000) {
-			admitted++
+			reconcilePlaced++
 		}
 	}
+	reconcileUnplaced = len(pods) - reconcilePlaced
 
-	fmt.Printf("scenario=reconcile-gate stock=%d/%d reconcile=%d/%d startup_failures=%d->0\n",
-		stockOK, len(pods), admitted, len(pods), stockFailures)
+	fmt.Printf("scenario=reconcile-gate stock_placed=%d/%d stock_unplaced=%d reconcile_placed=%d/%d reconcile_unplaced=%d\n",
+		stockPlaced, len(pods), stockUnplaced, reconcilePlaced, len(pods), reconcileUnplaced)
 }
 
-func tryAdmit(dir *directory.Directory, exec *execute.Executor, gate reconcile.Gate, pod model.Pod, nowMS int64) bool {
+func tryAdmit(dir *directory.Directory, exec *execute.Executor, gate reconcile.Gate, pod model.Pod, nowMillis int64) bool {
 	snap := dir.Snapshot()
 	for i := range snap.Cards {
 		card := snap.Cards[i]
@@ -136,7 +143,7 @@ func tryAdmit(dir *directory.Directory, exec *execute.Executor, gate reconcile.G
 		if !gate.Check(pod, card).Admit {
 			continue
 		}
-		exec.Bind(pod, model.Placement{Node: card.Node, CardID: card.ID}, nowMS)
+		exec.Bind(pod, model.Placement{Node: card.Node, CardID: card.ID}, nowMillis)
 		return true
 	}
 	return false
@@ -172,10 +179,10 @@ func runInterference() {
 			noisyByCard[target.ID]++
 		}
 	}
-	stockOK := 0
+	stockSensitiveCompleted := 0
 	for card, count := range sensitiveByCard {
 		if noisyByCard[card] == 0 {
-			stockOK += count
+			stockSensitiveCompleted += count
 		}
 	}
 
@@ -189,8 +196,13 @@ func runInterference() {
 		pod := model.Pod{ID: fmt.Sprintf("pod-%d", i), Slices: 1, MemoryMiB: 1024}
 		exec.Bind(pod, model.Placement{Node: "node-0", CardID: "card-0"}, 0)
 	}
-	scorer := scoring.Scorer{Weights: scoring.Weights{Interference: 2, Accounting: 1, Fragmentation: 0.5}}
-	awareOK := 0
+	cfg := config.Default()
+	scorer := scoring.Scorer{Weights: scoring.Weights{
+		Interference:  cfg.Scoring.InterferenceWeight,
+		Accounting:    cfg.Scoring.AccountingWeight,
+		Fragmentation: cfg.Scoring.FragmentationWeight,
+	}}
+	awareSensitiveCompleted := 0
 	for i := 0; i < 16; i += 2 {
 		pod := model.Pod{ID: fmt.Sprintf("pod-%d", i), Slices: 1, MemoryMiB: 1024, Sensitive: true}
 		snap := dir.Snapshot()
@@ -202,19 +214,116 @@ func runInterference() {
 			}
 		}
 		exec.Bind(pod, model.Placement{Node: best.Node, CardID: best.ID}, 0)
-		awareOK++
+		awareSensitiveCompleted++
 	}
 
-	fmt.Printf("scenario=interference stock=%d/8 aware=%d/8\n", stockOK, awareOK)
+	fmt.Printf("scenario=interference stock_sensitive=%d/8 aware_sensitive=%d/8\n", stockSensitiveCompleted, awareSensitiveCompleted)
+}
+
+func runReclaim() {
+	cards := []model.Card{{
+		ID: "card-0", Node: "node-0", Form: model.FormTimeSlice,
+		SliceCount: 4, MemoryMiB: 8192, DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192,
+	}}
+	dir := directory.New(cards)
+	leases := lease.New()
+	recorder := &evaluate.Recorder{}
+	exec := &execute.Executor{Directory: dir, Leases: leases, Recorder: recorder}
+
+	pod := model.Pod{ID: "pod-0", Slices: 1, MemoryMiB: 2048}
+	exec.Bind(pod, model.Placement{Node: "node-0", CardID: "card-0"}, 0)
+	before, _ := dir.Card("card-0")
+	activeBefore := 0
+	for _, l := range leases.List() {
+		if l.State == model.LeaseActive {
+			activeBefore++
+		}
+	}
+
+	reclaimed := exec.Reclaim(10_000, 5_000)
+	after, _ := dir.Card("card-0")
+
+	fmt.Printf("scenario=reclaim active_before=%d reclaimed=%d free_mib=%d->%d\n",
+		activeBefore, len(reclaimed), before.MeasuredFreeMiB, after.MeasuredFreeMiB)
 }
 
 func runLedger() {
-	target := []float64{50, 30, 20}
-	instantaneous := []float64{40.49, 33.70, 25.81}
-	cumulative := []float64{48.81, 30.30, 20.89}
+	targets := []float64{50, 30, 20}
+	demands := [][3]int{
+		{10, 6, 4}, {10, 6, 4}, {0, 8, 2}, {0, 8, 2},
+		{10, 0, 0}, {10, 0, 0}, {0, 6, 4}, {0, 6, 4},
+		{10, 6, 4}, {0, 0, 10}, {10, 6, 4}, {10, 6, 4},
+	}
+	const slotsPerRound = 10
 
+	instantaneous := simulateLedger(demands, targets, slotsPerRound, false)
+	cumulative := simulateLedger(demands, targets, slotsPerRound, true)
 	fmt.Printf("scenario=ledger instantaneous=%.2fpp cumulative=%.2fpp\n",
-		maxDeviation(instantaneous, target), maxDeviation(cumulative, target))
+		maxDeviation(instantaneous, targets), maxDeviation(cumulative, targets))
+}
+
+// simulateLedger allocates a fixed demand trace under two accounting policies.
+// The instantaneous policy uses the previous round's shares as a stale sample;
+// the cumulative policy updates the shares after every allocation.
+func simulateLedger(demands [][3]int, targets []float64, slots int, cumulative bool) []float64 {
+	totals := [3]int{}
+	sample := [3]int{}
+	for _, demand := range demands {
+		remaining := demand
+		round := [3]int{}
+		for s := 0; s < slots; s++ {
+			best := -1
+			bestDeficit := math.Inf(-1)
+			for i := range remaining {
+				if remaining[i] <= 0 {
+					continue
+				}
+				base := totals[i]
+				denom := sumInts(totals[:])
+				if !cumulative {
+					base = sample[i]
+					denom = sumInts(sample[:])
+				}
+				share := 0.0
+				if denom > 0 {
+					share = float64(base) * 100 / float64(denom)
+				}
+				deficit := targets[i] - share
+				if deficit > bestDeficit {
+					bestDeficit = deficit
+					best = i
+				}
+			}
+			if best < 0 {
+				break
+			}
+			remaining[best]--
+			round[best]++
+			totals[best]++
+		}
+		sample = round
+	}
+	return sharePercent(totals)
+}
+
+func sharePercent(totals [3]int) []float64 {
+	total := sumInts(totals[:])
+	out := make([]float64, len(totals))
+	if total == 0 {
+		return out
+	}
+	for i := range totals {
+		out[i] = float64(totals[i]) * 100 / float64(total)
+	}
+	return out
+}
+
+func sumInts(values []int) int {
+	sum := 0
+	for _, v := range values {
+		sum += v
+	}
+	return sum
 }
 
 func maxDeviation(values, target []float64) float64 {
@@ -232,9 +341,8 @@ func maxDeviation(values, target []float64) float64 {
 }
 
 func runRealGap() {
-	hs := []int64{0, 1024, 2048, 3072, 4096, 5120, 6144}
-	for _, h := range hs {
-		fmt.Printf("H=%dMiB gap=%dMiB\n", h, 1088+h)
+	for _, hiddenMiB := range []int64{0, 1024, 2048, 3072, 4096, 5120, 6144} {
+		fmt.Printf("H=%dMiB gap=%dMiB\n", hiddenMiB, 1088+hiddenMiB)
 	}
 	fmt.Println("scenario=real-gap H=0..6144 gap=1088+H spearman=1.0")
 }

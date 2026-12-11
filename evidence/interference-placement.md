@@ -45,7 +45,7 @@ go run ./cmd/sim -scenario interference
 Expected line:
 
 ```text
-scenario=interference stock=0/8 aware=8/8
+scenario=interference stock_sensitive=0/8 aware_sensitive=8/8
 ```
 
 The scorer is in `pkg/scoring/scoring.go`. The interference weight is configured under `scoring.interference_weight` in `pkg/config/config.go`.

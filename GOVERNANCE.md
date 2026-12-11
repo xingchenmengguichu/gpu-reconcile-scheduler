@@ -48,7 +48,7 @@ Votes are open for a fixed comment period. Each active maintainer has one vote. 
 CODEOWNERS maps paths to reviewers.
 
 - Every top-level module has an owner.
-- A pull request that touches an owned path needs approval from that owner.
+- A pull request that touches an owned path needs approval from that owner, following [docs/contributing/review.md](docs/contributing/review.md).
 - An ownership change is a pull request that updates CODEOWNERS and names the new owner's scope.
 - A path with no owner falls to the repository-wide maintainer.
 
@@ -57,7 +57,7 @@ CODEOWNERS maps paths to reviewers.
 | Decision | Record |
 |---|---|
 | Routine change | Pull request and review |
-| Interface, dependency, config, or compatibility change | RFC issue, then ADR in `docs/adr/` |
+| Interface, dependency, config, or compatibility change | RFC issue, then ADR in [docs/adr/](docs/adr/README.md) |
 | Release | Git tag, changelog, signed artifacts |
 | Security response | Private advisory, then public advisory |
 | Governance change | Pull request to this file |
