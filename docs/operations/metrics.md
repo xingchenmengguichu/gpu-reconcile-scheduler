@@ -1,0 +1,59 @@
+# Metrics
+
+The extender exposes Prometheus text metrics at `GET /metrics` on the same port as the API (`:8080` by default). The Helm chart and the kustomize base add the standard scrape annotations:
+
+```yaml
+prometheus.io/scrape: "true"
+prometheus.io/port: "8080"
+prometheus.io/path: "/metrics"
+```
+
+The registry is in `pkg/metrics`. It has no third-party dependency and writes the Prometheus text format directly.
+
+## Extender metrics
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `extender_requests_total` | counter | `method` | Requests to filter, prioritize, and preempt |
+| `extender_errors_total` | counter | `method` | Responses with status 400 or above |
+| `extender_request_duration_seconds` | histogram | `method` | Request latency |
+| `reconcile_decisions_total` | counter | `decision`, `reason` | Gate decisions per card |
+| `reconcile_gap_mib` | gauge | `node`, `card` | Declared free minus measured free memory |
+| `directory_stale_cards` | gauge | `node`, `card` | 1 when the last sample is stale, 0 otherwise |
+| `feasibility_rejections_total` | counter | `reason` | Hard-constraint failures after the gate passes |
+
+Reason codes are stable strings: `ok`, `stale_telemetry`, `measured_shortfall`, `slices`, and `declared_memory`.
+
+## Core metrics
+
+The reference extender does not own leases or the fairness ledger. These metrics are the contract for a core exporter; the governance dashboard uses them and shows no data until that exporter is deployed.
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `execute_bind_total` | counter | `node`, `card` | Successful binds |
+| `execute_bind_failures_total` | counter | `reason` | Failed binds |
+| `evaluate_completed_total` | counter | `tenant` | Completed pods |
+| `evaluate_startup_failures_total` | counter | `node`, `card` | Startup failures observed by the runtime |
+| `lease_active_total` | gauge | `tenant` | Active leases |
+| `lease_reclaimed_total` | counter | `reason` | Leases expired by reclaim |
+| `lease_terminal_total` | counter | `state` | Leases that reached a terminal state |
+| `governance_share_deviation_pp` | gauge | none | Maximum share deviation |
+| `governance_tenant_share_deviation_pp` | gauge | `tenant` | Per-tenant share deviation |
+| `governance_ledger_entries_total` | counter | `tenant` | Allocations written to the ledger |
+
+## Alerts
+
+`deploy/prometheus/rules.yaml` contains alerts backed by the extender metrics. `deploy/prometheus/rules-core.yaml` contains alerts that require the core exporter; apply that file only when the exporter is running.
+
+## Dashboards
+
+The three dashboards in `deploy/dashboards/` use these metrics. The shared tag `gpu`, `scheduler`, `reconcile` drives the dashboard dropdown; the Node and Card variables narrow every panel, and the gap table links to the Reconcile dashboard with the card selected.
+
+See [deploy/dashboards/README.md](../../deploy/dashboards/README.md) for the layout and import steps.
+
+## Adding a metric
+
+1. Name it `subsystem_name_unit`, with a unit suffix (`_total`, `_seconds`, `_mib`, or a ratio with no suffix).
+2. Keep the label set small and bounded. Do not put a pod ID or a free-form string in a label.
+3. Record it in the table above and add it to a dashboard or an alert, or explain why it is not visualized.
+4. Add a test in `pkg/metrics` or the process that exports it.

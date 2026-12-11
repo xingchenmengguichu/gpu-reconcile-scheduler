@@ -33,3 +33,14 @@ func TestReleaseUnknown(t *testing.T) {
 		t.Fatal("unknown lease must not be released")
 	}
 }
+
+func TestListSorted(t *testing.T) {
+	m := New()
+	pod := model.Pod{ID: "pod-0", Slices: 1, MemoryMiB: 1024}
+	m.Acquire(pod, model.Placement{Node: "node-0", CardID: "card-0"}, 0)
+	m.Acquire(pod, model.Placement{Node: "node-0", CardID: "card-1"}, 0)
+	list := m.List()
+	if len(list) != 2 || list[0].ID != "lease-1" || list[1].ID != "lease-2" {
+		t.Fatalf("list is not sorted: %+v", list)
+	}
+}

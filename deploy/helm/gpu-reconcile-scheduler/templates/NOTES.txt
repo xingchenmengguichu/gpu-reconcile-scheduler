@@ -13,9 +13,7 @@ Forward the HTTP port:
 Health check:
   curl -fsS http://127.0.0.1:8080/healthz
 
-Feature gates:
-{{- range $name, $enabled := .Values.featureGates }}
-  {{ $name }}={{ $enabled }}
-{{- end }}
+Metrics:
+  curl -fsS http://127.0.0.1:8080/metrics
 
 The container runs as a non-root user with a read-only root filesystem.

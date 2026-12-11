@@ -5,11 +5,17 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/api/protocol"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/metrics"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/reconcile"
 )
+
+func newTestHandler() *handler {
+	return newHandler(reconcile.Gate{MarginMiB: 512}, metrics.New())
+}
 
 func post(t *testing.T, h http.HandlerFunc, body any) *httptest.ResponseRecorder {
 	t.Helper()
@@ -24,7 +30,7 @@ func post(t *testing.T, h http.HandlerFunc, body any) *httptest.ResponseRecorder
 }
 
 func TestFilter(t *testing.T) {
-	h := newHandler(reconcile.Gate{MarginMiB: 512})
+	h := newTestHandler()
 	req := protocol.FilterRequest{
 		Pod: protocol.Pod{ID: "pod-0", Slices: 1, MemoryMiB: 3700},
 		Cards: []protocol.Card{
@@ -43,10 +49,68 @@ func TestFilter(t *testing.T) {
 	if len(resp.Cards) != 1 || resp.Cards[0] != "card-1" {
 		t.Fatalf("unexpected cards: %+v", resp.Cards)
 	}
+	if resp.Reason != "" {
+		t.Fatalf("reason = %q, want empty when a card passes", resp.Reason)
+	}
+}
+
+func TestFilterRejectsStale(t *testing.T) {
+	h := newTestHandler()
+	req := protocol.FilterRequest{
+		Pod: protocol.Pod{ID: "pod-0", Slices: 1, MemoryMiB: 1024},
+		Cards: []protocol.Card{
+			{ID: "card-0", Node: "node-0", SliceCount: 4, MemoryMiB: 8192, DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192, Stale: true},
+		},
+	}
+	rec := post(t, h.filter, req)
+	var resp protocol.FilterResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Cards) != 0 || resp.Reason != reconcile.ReasonStale {
+		t.Fatalf("unexpected response: %+v", resp)
+	}
+}
+
+func TestMetrics(t *testing.T) {
+	h := newTestHandler()
+	req := protocol.FilterRequest{
+		Pod: protocol.Pod{ID: "pod-0", Slices: 1, MemoryMiB: 3700},
+		Cards: []protocol.Card{
+			{ID: "card-0", Node: "node-0", SliceCount: 4, MemoryMiB: 8192, DeclaredFreeMiB: 8192, MeasuredFreeMiB: 4096},
+		},
+	}
+	post(t, h.filter, req)
+
+	rec := httptest.NewRecorder()
+	h.metrics(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	out := rec.Body.String()
+	want := []string{
+		`reconcile_decisions_total{decision="reject",reason="measured_shortfall"} 1`,
+		`reconcile_gap_mib{card="card-0",node="node-0"} 4096`,
+		`directory_stale_cards{card="card-0",node="node-0"} 0`,
+	}
+	for _, line := range want {
+		if !strings.Contains(out, line) {
+			t.Fatalf("metrics output is missing %q:\n%s", line, out)
+		}
+	}
+}
+
+func TestMethodNotAllowed(t *testing.T) {
+	h := newTestHandler()
+	rec := httptest.NewRecorder()
+	h.filter(rec, httptest.NewRequest(http.MethodGet, "/filter", nil))
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("status = %d, want 405", rec.Code)
+	}
+	if rec.Header().Get("Allow") != http.MethodPost {
+		t.Fatalf("Allow = %q", rec.Header().Get("Allow"))
+	}
 }
 
 func TestPrioritize(t *testing.T) {
-	h := newHandler(reconcile.Gate{MarginMiB: 512})
+	h := newTestHandler()
 	req := protocol.PrioritizeRequest{
 		Pod: protocol.Pod{ID: "pod-0", Slices: 1, MemoryMiB: 1024},
 		Cards: []protocol.Card{
@@ -65,7 +129,7 @@ func TestPrioritize(t *testing.T) {
 }
 
 func TestPreempt(t *testing.T) {
-	h := newHandler(reconcile.Gate{MarginMiB: 512})
+	h := newTestHandler()
 	req := protocol.PreemptRequest{Victims: []protocol.Victim{
 		{PodID: "low", Priority: 1, RestartCost: 2},
 		{PodID: "high", Priority: 5, RestartCost: 1},

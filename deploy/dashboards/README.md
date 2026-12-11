@@ -1,0 +1,59 @@
+# Dashboards
+
+Three Grafana dashboards cover the scheduler. They share the tag set `gpu`, `scheduler`, `reconcile`, so the dashboard dropdown in the header lists all three and keeps the time range and variables when you switch.
+
+| File | UID | Focus |
+|---|---|---|
+| `overview.json` | `gpu-reconcile-overview` | Traffic, decisions, capacity, extender latency |
+| `reconcile.json` | `gpu-reconcile-reconcile` | Gap per card, decision reasons, feasibility failures |
+| `governance.json` | `gpu-reconcile-governance` | Fairness, leases, completion; requires the core exporter |
+
+## Layout
+
+Every dashboard uses the same structure:
+
+- A row header, then four stat panels across the top.
+- Two timeseries or a timeseries and a table per row.
+- A text panel at the bottom with the metric source or the drill-down hint.
+- Units are explicit: `mebibytes` for MiB, `suffix:pp` for percentage points, `percentunit` for ratios, `seconds` for latency, `ops` for rates.
+- Thresholds are green, orange, and red; every panel has a description.
+
+## Navigation
+
+- **Dashboard dropdown**: header link, filtered by the shared tags. It preserves variables and time.
+- **Variables**: `datasource`, `node`, `card` on Overview and Reconcile; `datasource`, `tenant` on Governance.
+- **Drill-down**: the "Cards with the largest gap" and "Top gaps" tables link a card to the Reconcile dashboard with `var-node` and `var-card` set.
+
+## Import
+
+Grafana UI: **Dashboards → New → Import → Upload JSON**.
+
+Provisioning example:
+
+```yaml
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: gpu-reconcile-dashboards
+  labels:
+    grafana_dashboard: "1"
+data:
+  overview.json: |-
+    # contents of overview.json
+```
+
+The dashboards assume a Prometheus datasource. Set the `datasource` variable after import.
+
+## Requirements
+
+- The extender must be scraped at `/metrics`; see [docs/operations/metrics.md](../../docs/operations/metrics.md).
+- The Governance dashboard needs the core exporter. The reference extender does not own leases or the ledger, so those panels show no data until the exporter exists. The dashboard states this at the top.
+
+## Adding a panel
+
+1. Pick the row and the 24-column grid position. Keep the four-stat top row.
+2. Name the panel as the question it answers, not the metric it queries.
+3. Set the unit and thresholds. Add a one-sentence description with the failure mode.
+4. Add a data link if the panel identifies a card, node, or tenant.
+5. Check that the query uses the Node/Card/Tenant variables when the metric has those labels.
+6. Import the JSON into a local Grafana and confirm the panel renders before opening a pull request.

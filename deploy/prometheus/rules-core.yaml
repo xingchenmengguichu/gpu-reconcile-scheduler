@@ -1,0 +1,35 @@
+# Apply these rules only when the core metrics exporter is deployed. The
+# reference extender does not own leases or the fairness ledger, so it does not
+# export the metrics below. See docs/operations/metrics.md.
+groups:
+  - name: gpu-reconcile-core
+    interval: 30s
+    rules:
+      - alert: LeaseReclaimStalled
+        expr: >-
+          max(lease_active_total) > 0
+          and on()
+          (max(increase(lease_reclaimed_total[30m]) or vector(0)) == 0)
+        for: 15m
+        labels:
+          severity: warning
+          component: lease
+        annotations:
+          summary: Active leases exist but none were reclaimed
+          description: >-
+            lease_active_total is above zero while lease_reclaimed_total has
+            not increased for 30 minutes. Idle occupancy may be stuck without
+            a terminal state.
+
+      - alert: ShareDeviationHigh
+        expr: max(governance_share_deviation_pp) > 10
+        for: 30m
+        labels:
+          severity: warning
+          component: governance
+        annotations:
+          summary: Tenant share deviation above 10 percentage points
+          description: >-
+            The cumulative ledger is more than 10 percentage points away from
+            its target for 30 minutes. Check the demand trace and the ledger
+            window before changing the target shares.

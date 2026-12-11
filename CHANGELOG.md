@@ -8,6 +8,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- A `/metrics` endpoint on the extender with a dependency-free Prometheus text registry (`pkg/metrics`).
+- A cumulative fairness allocator (`pkg/ledger`) with tests, used by the ledger demo.
+- Redesigned Grafana dashboards with shared navigation, node/card/tenant variables, thresholds, descriptions, and drill-down links.
+- Metrics contract, dashboard guide, and a split between extender-backed and core-exporter alerts.
 - A reclaim scenario: an idle lease expires and returns its capacity in one operation.
 - `Executor.Reclaim`, which expires idle leases and releases their capacity to the directory.
 - `make docs-check`, which ties the demo lines in the README and evidence pages to the simulator.
@@ -17,6 +21,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- Removed the unused `feature_gates` map and its three entries; a mechanism that is not implemented does not get a switch.
 - Renamed `api/v1alpha1` to `api/protocol`.
 - Renamed time fields from `...MS` to `...Millis` and the config schema version to `v1`.
 - Scoring is normalized to 0..100 and clamped at both ends.
