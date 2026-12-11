@@ -1,0 +1,93 @@
+# Design review
+
+This page interrogates the design: what is new, what is borrowed, what the evidence supports, and what breaks at scale. Read it before repeating a claim outside the repository.
+
+## The contribution in one sentence
+
+A pre-bind reconciliation gate plus a terminal-state occupancy contract, expressed as seven narrow interfaces, with deterministic scenarios that show the mechanism.
+
+## Claim ladder
+
+| Level | Claim | Evidence | Status |
+|---|---|---|---|
+| Mechanism | The gate rejects a declared fit when measured free memory minus the margin is below the request | `make demo`, unit tests | Proven |
+| Effect | Controlled traces show startup failures 8.7 → 0, completion 8/16 → 16/16, idle occupancy 26.9% → 0, share deviation 9.51 → 1.19 pp | Research matrix, summarized in `evidence/` | Measured once; not independently replicated |
+| Product | The scheduler can replace or extend a production scheduler | None | Not claimed |
+
+## What is new and what is borrowed
+
+| Mechanism | Prior art | What this project adds | Novelty |
+|---|---|---|---|
+| Declared vs measured state | Kubernetes resource accounting, device plugins, HAMi device views | A scheduling-time gate with a margin and a stale-data rejection | Integration, not a new measurement |
+| Occupancy record | Kubernetes binding and assumed pods, Volcano pod groups | A five-state lease with one terminal exit and capacity return on reclaim | Contract clarity |
+| Fairness accounting | DRF, quotas, queue weights | A cumulative ledger instead of an instantaneous share | Policy choice, not a new algorithm |
+| Seven interfaces | Scheduler framework stages | A dependency-free core that runs without a cluster | Low; an architecture choice |
+
+The seven-stage vocabulary and the extender/plugin surfaces are standard Kubernetes practice. The contribution is the gate and the occupancy contract.
+
+## What the evidence supports
+
+- The demo numbers are deterministic and checked by `make docs-check` against the simulator, both README files, and the evidence pages.
+- The controlled numbers come from the research matrix. The full harness is not in this repository; the evidence pages record the conditions and the boundary. This is a provenance gap, not a hidden result.
+- There is no same-workload comparison against HAMi, Volcano, Kueue, or KAI. The project does not claim one.
+- There is no real-cluster validation and no real OOM measurement. The single-card anchor measures free-memory accounting only.
+
+## Failure modes and scale limits
+
+| Condition | What happens | What the design does not do |
+|---|---|---|
+| Stale telemetry | The gate rejects the card | It does not refresh or repair the source |
+| Wrong measured value | The gate can reject a good card or admit a bad one | It does not validate the sensor |
+| Process restart | Leases and metrics are lost | No persistence, no recovery |
+| Multiple replicas | Two schedulers can admit the same card | No leader election or distributed lock |
+| Extender timeout | The caller decides whether to fall back | The reference extender has no circuit breaker |
+| Untrusted caller | The extender has no authentication or TLS | It assumes a trusted in-cluster caller |
+| Large candidate set | Scoring is linear in cards; the ledger grows with tenants | No benchmark or memory bound yet |
+| Privileged forgery | A node root can forge both channels | The gate is not an authentication boundary |
+| Multi-node fabric | The scheduler does not see collective communication | No topology model |
+
+## Plugin readiness
+
+| Hook | State | Missing work |
+|---|---|---|
+| Filter | Extender implements it; plugin has a stub | Kubernetes type conversion, conformance test |
+| Score | Extender implements it; plugin has a stub | Weight normalization, tie-break tests |
+| PreFilter | Absent | A snapshot source and a stale-data policy |
+| Reserve | Absent | A pending lease and a rollback path |
+| PreBind | Absent | Lease ownership and a bind transaction |
+| Bind | Absent | The plugin must not bind; the kubelet does |
+| Preempt | Extender orders victims | Eviction API integration and a safety check |
+
+The plugin module is a scaffold behind a build tag. It does not import Kubernetes libraries in the default build.
+
+## Comparison with upstream
+
+| Project | Same-workload comparison | What this project adds | What it does not claim |
+|---|---|---|---|
+| HAMi | None | Declared-vs-measured gate, stale rejection, terminal leases | Compatibility or a win |
+| Volcano | None | Pre-bind reconciliation under a gang/queue layer | A better batch scheduler |
+| Kueue | None | Device-level feasibility under a quota layer | A replacement for quota admission |
+| KAI | None | Reconciliation-first admission and terminal occupancy | Better consolidation |
+
+The gate is complementary to these systems. It could sit inside a scheduler, under a quota layer, or beside an extender. The repository does not prove that composition.
+
+## Open questions
+
+1. Can the gate run inside kube-scheduler's PreFilter and Reserve without a separate extender?
+2. What is the false-reject rate under noisy or delayed telemetry?
+3. How should leases persist and recover after a restart?
+4. What is the p99 decision latency at 10,000 cards and 1,000 tenants?
+5. Does the cumulative ledger compose with quota borrowing?
+6. What margin policy fits each GPU model and driver version?
+
+## How to falsify the claims
+
+- Run `make demo`; a drifted line fails `make docs-check`.
+- Re-run the controlled matrix and compare the distributions, not just the means.
+- Add a same-workload HAMi or Volcano comparison; the project currently has none.
+- Inject telemetry noise and measure false rejects.
+- Run the plugin against a kind cluster and check Reserve/PreBind rollback.
+
+## Bottom line
+
+The repository contains a small, honest mechanism with reproducible demos. It is not a production scheduler. The next milestone is a real kube-scheduler plugin with Reserve, PreBind, and a persistence design, plus a same-workload comparison.

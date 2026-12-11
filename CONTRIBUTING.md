@@ -2,7 +2,7 @@
 
 This repository is a research prototype for a reconciliation-first GPU scheduler. Contributions should keep the core small, the evidence traceable, and the claims honest.
 
-Read [AGENTS.md](AGENTS.md) for the hard rules and [docs/style-guide.md](docs/style-guide.md) before writing.
+Read [AGENTS.md](AGENTS.md) for the hard rules, [docs/style-guide.md](docs/style-guide.md) before writing, and [docs/contributing/review.md](docs/contributing/review.md) before opening a pull request.
 
 ## Before you start
 
@@ -81,7 +81,7 @@ Tests use deterministic inputs. No wall-clock sleeps, no random seeds without a 
 
 ## RFC and ADR
 
-Open an RFC issue before work that changes any of the following:
+Open an RFC issue before work that changes any of the following. Use the [design discussion](.github/ISSUE_TEMPLATE/design.yml) template and read [docs/rfcs/README.md](docs/rfcs/README.md).
 
 - A public interface in `pkg/model/interfaces.go`
 - A configuration key, default, or feature-gate default
@@ -89,11 +89,11 @@ Open an RFC issue before work that changes any of the following:
 - A release artifact, version scheme, or compatibility promise
 - A security or trust boundary
 
-An accepted RFC lands as an Architecture Decision Record under `docs/adr/`. The ADR states context, decision, alternatives, and consequences. Supersede an ADR with a new ADR; do not rewrite history.
+An accepted RFC lands as an Architecture Decision Record under [docs/adr/](docs/adr/README.md). The ADR states context, decision, alternatives, and consequences. Supersede an ADR with a new ADR; do not rewrite history.
 
-## Review checklist
+## Review
 
-Reviewers check the following:
+The full protocol is in [docs/contributing/review.md](docs/contributing/review.md). Reviewers check the following:
 
 - The change solves the stated problem and does not widen scope.
 - The failure mode is documented: stale telemetry, partial bind, lease leak, timeout, or ambiguous state.
