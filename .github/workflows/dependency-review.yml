@@ -11,6 +11,9 @@ jobs:
   review:
     name: dependency review
     runs-on: ubuntu-latest
+    # Dependency review needs the dependency graph, which is not available for
+    # every private repository. Keep it advisory until the graph is enabled.
+    continue-on-error: true
     steps:
       - name: Checkout
         uses: actions/checkout@v4
