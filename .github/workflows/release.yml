@@ -69,7 +69,14 @@ jobs:
           fi
           for archive in "${archives[@]}"; do
             base="$(basename "$archive" .oci.tar)"
-            if ! syft "oci-archive:$archive" -o spdx-json > "dist/sbom/${base}.spdx.json"; then
+            # A multi-platform archive holds an image index. Ask syft for one
+            # platform first; fall back to the plain archive for single-platform
+            # output. A failure stays a warning: the source SBOM is always
+            # generated above.
+            if syft --platform linux/amd64 "oci-archive:$archive" -o spdx-json > "dist/sbom/${base}.spdx.json" 2>/dev/null \
+              || syft "oci-archive:$archive" -o spdx-json > "dist/sbom/${base}.spdx.json"; then
+              :
+            else
               echo "::warning::SBOM generation failed for ${archive}; source SBOM is still available"
               rm -f "dist/sbom/${base}.spdx.json"
             fi
