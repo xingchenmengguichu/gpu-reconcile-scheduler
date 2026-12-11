@@ -1,0 +1,22 @@
+# The chart exposes four knobs only: registry, image, resources, featureGates.
+# Replica count, ports, probes, and config paths stay in the templates.
+
+registry: ghcr.io
+
+image:
+  repository: xingchenmengguichu/gpu-reconcile-scheduler
+  tag: 0.0.1
+  pullPolicy: IfNotPresent
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 128Mi
+  limits:
+    cpu: 500m
+    memory: 256Mi
+
+featureGates:
+  gang_preemption: false
+  split_placement: false
+  defragmentation: false

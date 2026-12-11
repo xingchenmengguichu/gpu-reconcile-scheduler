@@ -1,0 +1,35 @@
+version: 2
+
+project_name: gpu-reconcile-scheduler
+
+builds:
+  - id: sim
+    main: ./cmd/sim
+    binary: gpu-reconcile-sim
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - darwin
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    ldflags:
+      - -s -w
+
+archives:
+  - id: default
+    formats: [tar.gz]
+    format_overrides:
+      - goos: windows
+        formats: [zip]
+
+checksum:
+  name_template: checksums.txt
+
+changelog:
+  disable: true
+
+release:
+  draft: false

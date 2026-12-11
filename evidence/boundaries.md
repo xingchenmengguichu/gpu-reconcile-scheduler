@@ -1,0 +1,55 @@
+# Claim boundaries
+
+## Claim
+
+This project is a research prototype. The evidence supports mechanism-level results under controlled conditions. It does not support a production, throughput, fleet, or head-to-head claim.
+
+## Setup
+
+The evidence comes from two sources:
+
+- Reference demos: deterministic scenarios in this repository, run with `make demo` or a named `go run ./cmd/sim -scenario ...` command.
+- Research matrix: controlled experiments recorded outside the public repository. The evidence pages report the result and the conditions.
+
+Neither source includes a multi-node production cluster. The only hardware evidence is a single-card anchor.
+
+## Result
+
+The project does not claim:
+
+| Not claimed | Why |
+|---|---|
+| Raw throughput advantage | No same-workload throughput benchmark exists in this repository |
+| Production readiness | In-memory state, no leader election, no persistence, no upgrade story |
+| Validation on a real multi-node cluster | The hardware evidence is a single-card anchor |
+| Real OOM prevention measured on hardware | Real OOM cannot be measured on the single-card platform |
+| A same-workload win over Volcano, Kueue, KAI, or HAMi | No head-to-head run; [upstream.md](../docs/comparisons/upstream.md) compares mechanisms only |
+| Generalization across GPU models, drivers, or sharing forms | One platform in the anchor |
+| General fairness for arbitrary workloads | Fixed targets and arrivals in the ledger study |
+| Security certification | The attack suite is synthetic |
+| Compatibility with another scheduler or device plugin | No integration test or support statement |
+
+What the project does claim:
+
+| Claimed | Evidence |
+|---|---|
+| A pre-bind gate rejects a declared-fit placement the measurement cannot satisfy | [reconcile-gate.md](reconcile-gate.md) |
+| Declared free memory overstates measured free memory by `1088 + H` MiB on the anchor | [real-gap-anchor.md](real-gap-anchor.md) |
+| Measured load in the score changes sensitive-pod completion in the controlled scenario | [interference-placement.md](interference-placement.md) |
+| A five-state lease with reclaim ends idle occupancy in the controlled study | [idle-reclaim.md](idle-reclaim.md) |
+| A cumulative ledger reduces share deviation in the controlled study | [governance-ledger.md](governance-ledger.md) |
+| A cross-channel check rejects the synthetic attack suite | [trust-check.md](trust-check.md) |
+
+## Boundary
+
+Absence of a claim is not proof that another system lacks the mechanism. Absence of a failure in the demo is not proof that the failure cannot happen. A new platform, a new workload, or a new attack invalidates the relevant boundary until it is re-measured.
+
+A claim that is not on this page is not supported. Add a page before adding a sentence to the README.
+
+## Reproduce
+
+```bash
+make demo
+```
+
+Then read each evidence page for its scenario command and expected output. A page without a reproduce command is not evidence.

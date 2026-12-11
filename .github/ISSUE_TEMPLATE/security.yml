@@ -1,0 +1,55 @@
+name: Security hardening
+description: Discuss a non-exploitable hardening idea in public. Report vulnerabilities privately.
+title: "security: "
+labels: ["kind/security"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **Do not report an exploitable vulnerability in a public issue.**
+
+        Use the private advisory flow instead:
+        https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/security/advisories/new
+
+        This public template is only for hardening work that is safe to discuss
+        openly, such as a missing check, a weak default, or a supply-chain gap.
+
+  - type: textarea
+    id: component
+    attributes:
+      label: Component
+      description: Repository area, image, workflow, or dependency.
+    validations:
+      required: true
+
+  - type: textarea
+    id: issue
+    attributes:
+      label: Weakness
+      description: What is missing or misconfigured, and why it matters.
+    validations:
+      required: true
+
+  - type: textarea
+    id: impact
+    attributes:
+      label: Impact
+      description: Who is affected and under what preconditions.
+    validations:
+      required: true
+
+  - type: textarea
+    id: fix
+    attributes:
+      label: Suggested mitigation
+      description: The smallest change that removes or reduces the risk.
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checklist
+      options:
+        - label: This report does not contain an exploit against a live system.
+          required: true
+        - label: This report contains no credentials, private IPs, or internal hostnames.
+          required: true

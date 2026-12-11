@@ -1,0 +1,61 @@
+name: Bug report
+description: Report a reproducible defect in the simulator, extender, or plugin.
+title: "bug: "
+labels: ["kind/bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. Do not include credentials, internal hostnames,
+        private IPs, or institution names.
+
+  - type: textarea
+    id: actual
+    attributes:
+      label: What happened
+      description: Actual behavior, including the command you ran.
+    validations:
+      required: true
+
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+    validations:
+      required: true
+
+  - type: textarea
+    id: reproduce
+    attributes:
+      label: Reproduction steps
+      description: Smallest deterministic sequence that shows the defect.
+      placeholder: |
+        1. go run ./cmd/sim -scenario all
+        2. ...
+    validations:
+      required: true
+
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+      placeholder: 0.0.1 or a commit hash
+    validations:
+      required: true
+
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant output
+      description: Redact hosts, users, and tokens before pasting.
+      render: text
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checklist
+      options:
+        - label: I searched existing issues before opening this one.
+          required: true
+        - label: This report contains no credentials or private infrastructure details.
+          required: true

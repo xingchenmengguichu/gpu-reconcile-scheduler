@@ -26,3 +26,6 @@ Thumbs.db
 # Generated
 /internal/version/version_generated.go
 /site/
+
+# Paper build
+/paper/build/

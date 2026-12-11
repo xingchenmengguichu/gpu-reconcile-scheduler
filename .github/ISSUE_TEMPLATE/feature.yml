@@ -1,0 +1,48 @@
+name: Feature request
+description: Propose a concrete capability for the scheduler or its tooling.
+title: "feature: "
+labels: ["kind/feature"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Describe the user-visible behavior first. Implementation details are
+        welcome but not required at this stage.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem
+      description: What is hard or impossible today, and for whom?
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: The smallest behavior change that solves the problem.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Existing schedulers, flags, or workarounds you evaluated.
+
+  - type: textarea
+    id: compatibility
+    attributes:
+      label: Compatibility and failure modes
+      description: Timeouts, stale data, partial binds, lease leaks, or migration notes.
+
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Checklist
+      options:
+        - label: I searched existing issues and the documentation first.
+          required: true
+        - label: The proposal keeps the core module free of new dependencies, or an RFC is attached.
+          required: true

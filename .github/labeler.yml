@@ -1,0 +1,32 @@
+area/core:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "cmd/**"
+          - "pkg/**"
+          - "plugins/**"
+
+area/docs:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "docs/**"
+          - "evidence/**"
+          - "*.md"
+
+area/deploy:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "deploy/**"
+          - "hack/build-images.sh"
+
+area/ci:
+  - changed-files:
+      - any-glob-to-any-file:
+          - ".github/**"
+          - "hack/**"
+          - "release-please-config.json"
+
+kind/test:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "**/*_test.go"
+          - "benchmarks/**"

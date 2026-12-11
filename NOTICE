@@ -1,0 +1,7 @@
+gpu-reconcile-scheduler
+Copyright 2026 The gpu-reconcile-scheduler Authors
+
+This product is licensed under the Apache License, Version 2.0. See LICENSE.
+
+The reference core has no third-party runtime dependency. Release artifacts
+include an SBOM that lists the packages bundled in each artifact.
