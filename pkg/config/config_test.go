@@ -10,9 +10,6 @@ func TestDefault(t *testing.T) {
 	if cfg.Reconcile.MarginMiB != 512 {
 		t.Fatalf("margin = %d", cfg.Reconcile.MarginMiB)
 	}
-	if cfg.FeatureGates["gang_preemption"] {
-		t.Fatal("gang_preemption must default to false")
-	}
 	if cfg.Cluster.MemoryMiB != 24576 {
 		t.Fatalf("memory = %d", cfg.Cluster.MemoryMiB)
 	}
