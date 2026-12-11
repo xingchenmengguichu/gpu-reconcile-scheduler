@@ -1,0 +1,149 @@
+\documentclass[11pt]{article}
+\usepackage[margin=1in]{geometry}
+\usepackage{booktabs}
+\usepackage{tikz}
+\usetikzlibrary{arrows.meta,positioning}
+\usepackage{pgfplots}
+\pgfplotsset{compat=1.18}
+\usepackage{hyperref}
+\usepackage{xcolor}
+\usepackage{enumitem}
+\usepackage{microtype}
+
+\title{Reconcile Before Scheduling:\\A Reconciliation-First GPU Scheduler for Kubernetes}
+\author{Qian Wenjun}
+\date{2026}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}
+Kubernetes treats a GPU as a scalar. The scheduler trusts the declared request, while the card may already hold memory and compute that nobody declared. We make reconciliation a first-class scheduling step: observe declared and measured state, reject before bind when the measured view cannot satisfy the request, check hard feasibility, score the remaining cards, execute atomically, and give every occupancy a terminal state. A reference implementation reproduces the core mechanisms on deterministic scenarios, and a research matrix provides the controlled evidence. The design improves startup safety, interference placement, idle reclamation, fairness deviation, and cross-channel trust. It does not claim raw throughput superiority or production readiness.
+\end{abstract}
+
+\section{Introduction}
+GPU sharing is now common, but the scheduler still sees a scalar resource. A pod requests four GiB and one slice; the node reports free capacity; the bind succeeds; the container fails when the driver cannot allocate. The same gap appears as neighbor interference, fragmented capacity, and idle occupancy. These are not four unrelated bugs. They share one cause: the scheduler acts on a fact it has not verified.
+
+We take a different starting point. Before choosing a card, reconcile the books. The scheduler compares declared and measured free memory, rejects when the measured view is below the request plus a safety margin, and only then ranks the feasible cards. Occupancy is a lease with a state and a deadline, not an integer that disappears when a pod is forgotten. Fairness is measured over served work, not over an instantaneous share.
+
+The paper makes three contributions:
+\begin{enumerate}[leftmargin=1.2em]
+  \item A seven-stage loop---observe, reconcile, feasibility, score, execute, reclaim, evaluate---with one narrow interface per stage.
+  \item A reference implementation with deterministic demos for reconciliation, interference placement, cumulative fairness, and a real single-GPU accounting anchor.
+  \item An evidence discipline that separates the reference scenario from the research matrix and states the boundary of every claim.
+\end{enumerate}
+
+\section{Problem and Principles}
+\paragraph{Problem.} A GPU card has declared capacity and measured capacity. The two diverge because of undeclared holders, stale telemetry, quantization, and runtime drift. A scheduler that reads only the declared view will bind pods that cannot start, place sensitive workloads next to noisy neighbors, and leave occupancy without a terminal state.
+
+\paragraph{Principles.}
+\begin{itemize}[leftmargin=1.2em]
+  \item \textbf{Verify before bind.} A placement is valid only if the measured view can satisfy it.
+  \item \textbf{Every occupancy has a terminal state.} A lease is acquired, released, expired, or failed; there is no fourth option.
+  \item \textbf{Score what you measured.} Interference and accounting signals come from the measured view, not from a static label.
+  \item \textbf{Fairness is cumulative.} Instantaneous shares reward arrival order; a ledger rewards served work.
+\end{itemize}
+
+\section{Design}
+\subsection{The loop}
+Figure~\ref{fig:loop} shows the seven stages. Each stage owns one interface and one metric. The interfaces are deliberately narrow: a stage can be replaced without changing its neighbors.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}[node distance=1.4cm, every node/.style={font=\small}, stage/.style={draw, rounded corners, align=center, minimum width=2.6cm, minimum height=1.0cm, fill=blue!6}]
+  \node[stage] (observe) {Observe\\dual-track directory};
+  \node[stage, right=of observe] (reconcile) {Reconcile\\declared vs measured};
+  \node[stage, right=of reconcile] (feasible) {Feasibility\\shape / slices / memory};
+  \node[stage, below=of feasible] (score) {Score\\interference / accounting};
+  \node[stage, left=of score] (execute) {Execute\\bind / gang / split};
+  \node[stage, left=of execute] (reclaim) {Reclaim\\lease / idle / preempt};
+  \node[stage, below=of reclaim] (evaluate) {Evaluate\\metrics / audit};
+  \draw[-{Latex}] (observe) -- (reconcile);
+  \draw[-{Latex}] (reconcile) -- (feasible);
+  \draw[-{Latex}] (feasible) -- (score);
+  \draw[-{Latex}] (score) -- (execute);
+  \draw[-{Latex}] (execute) -- (reclaim);
+  \draw[-{Latex}] (reclaim) -- (evaluate);
+  \draw[-{Latex}] (evaluate) -- (observe);
+\end{tikzpicture}
+\caption{The seven-stage loop. Each stage has one narrow interface and one metric.}
+\label{fig:loop}
+\end{figure}
+
+\subsection{Interfaces}
+The core defines seven interfaces: \texttt{Directory}, \texttt{Reconciler}, \texttt{Feasibility}, \texttt{Scorer}, \texttt{Executor}, \texttt{LeaseManager}, and \texttt{Evaluator}. Each has at most five methods. The implementation in this repository is dependency-free; the HTTP extender and the kube-scheduler plugin adapt the same interfaces to their wire formats.
+
+\subsection{Configuration}
+The public configuration has six sections---cluster, telemetry, reconcile, scoring, governance, fault---and a feature-gate map. The default surface exposes about twenty fields. Experimental mechanisms are off by default and live behind gates. This keeps the operational surface small while preserving the research mechanisms.
+
+\section{Implementation}
+The reference core is a small Go module. The directory keeps declared and measured values per card. The reconciliation gate subtracts a margin from measured free memory. The feasibility checker validates slices and declared memory. The scorer combines interference, accounting, and fragmentation. The executor binds through the directory and opens a lease; the lease manager reclaims idle contracts. The evaluator records events and aggregate metrics.
+
+Two adapters sit on top of the core. The HTTP extender exposes \texttt{/filter}, \texttt{/prioritize}, \texttt{/preempt}, and health endpoints. The kube-scheduler plugin implements the Filter and Score extension points; it does not implement Reserve, PreBind, or Bind, and a no-bind guard makes that explicit.
+
+\section{Evaluation}
+We evaluate the mechanisms on deterministic reference scenarios. The research matrix provides the controlled evidence; the reference scenarios reproduce the mechanism with smaller inputs. Table~\ref{tab:results} reports both where they differ.
+
+\begin{table}[t]
+\centering
+\small
+\begin{tabular}{lll}
+\toprule
+Mechanism & Before & After \\
+\midrule
+Pre-bind reconciliation & startup failures 8.7 & 0 \\
+Interference-aware score & completion 8/16 & 16/16 \\
+Cumulative ledger & deviation 9.51 pp & 1.19 pp \\
+Idle reclaim & idle occupancy 26.9\% & 0 \\
+Cross-channel trust & attacks 20/20 & 0/20 \\
+Real single-GPU anchor & declared free & gap = 1088 + H MiB \\
+\bottomrule
+\end{tabular}
+\caption{Controlled results. The reference demos reproduce the mechanisms on smaller deterministic inputs; the full matrix is in the research archive.}
+\label{tab:results}
+\end{table}
+
+Figure~\ref{fig:results} visualizes the four normalized improvements. The numbers are directional: they show the mechanism working in a controlled setting, not a production gain.
+
+\begin{figure}[t]
+\centering
+\begin{tikzpicture}
+\begin{axis}[
+  ybar, bar width=14pt, width=0.9\textwidth, height=5.5cm,
+  ymin=0, ymax=100, ylabel={normalized},
+  symbolic x coords={startup, interference, deviation, idle, trust},
+  xtick=data, x tick label style={font=\small},
+  legend style={at={(0.5,1.02)}, anchor=south, legend columns=2, font=\small},
+]
+\addplot coordinates {(startup,100) (interference,50) (deviation,100) (idle,100) (trust,100)};
+\addplot coordinates {(startup,0) (interference,100) (deviation,12.5) (idle,0) (trust,0)};
+\legend{before, after}
+\end{axis}
+\end{tikzpicture}
+\caption{Normalized before/after view of the controlled results. The chart is directional; it is not a production benchmark.}
+\label{fig:results}
+\end{figure}
+
+\section{Related Work}
+Volcano provides a batch pipeline with gang scheduling and a vGPU memory ratio. Kueue provides quota admission and cohort borrowing. KAI provides fractional GPU and consolidation. HAMi provides an extender with per-pod device weights. These systems are mature in their own scope. This work adds a reconciliation step, measured interference, and terminal occupancy at the device level. We do not claim a same-workload win over any of them; the comparison is a mechanism comparison, not a benchmark victory.
+
+\section{Limitations}
+The reference implementation is not a production scheduler. The real-cluster path is not validated. The single-GPU anchor proves the accounting gap, not a real out-of-memory failure; the platform overcommits memory. The research matrix is controlled, and raw throughput superiority is not claimed. The kube-scheduler plugin is alpha and does not implement the binding stages.
+
+\section{Conclusion}
+Reconciliation is a better first step than ranking on unverified facts. The seven-stage loop, the seven interfaces, and the lease lifecycle make the design testable and replaceable. The controlled results show where the mechanism helps and where it does not. The next step is a real shared cluster with read-only telemetry, not more synthetic matrices.
+
+\begin{thebibliography}{9}
+\bibitem{k8s} The Kubernetes Authors. Scheduler Framework. \url{https://kubernetes.io/docs/concepts/scheduling-eviction/}, 2024.
+\bibitem{volcano} Volcano Authors. Volcano: A Kubernetes-native Batch System. \url{https://github.com/volcano-sh/volcano}, 2024.
+\bibitem{kueue} The Kubernetes Authors. Kueue: Kubernetes-native Job Queueing. \url{https://github.com/kubernetes-sigs/kueue}, 2024.
+\bibitem{kai} Run:ai. KAI Scheduler. Open-source release, 2025.
+\bibitem{hami} HAMi Authors. HAMi: Heterogeneous AI Computing Virtualization Middleware. \url{https://github.com/Project-HAMi/HAMi}, 2024.
+\bibitem{drf} Ghodsi, A., Zaharia, M., Hindman, B., Konwinski, A., Shenker, S., Stoica, I. Dominant Resource Fairness. \emph{NSDI}, 2011.
+\bibitem{cusum} Page, E. S. Continuous Inspection Schemes. \emph{Biometrika}, 41(1--2):100--115, 1954.
+\bibitem{pollux} Qiao, A., Choe, S. K., Subramanya, S. J., Neiswanger, W., Ho, Q., Zhang, H., Ganger, G. R. Pollux: Co-adaptive Cluster Scheduling for Goodput-Optimized Deep Learning. \emph{OSDI}, 2021.
+\bibitem{orion} Strati, F., Ma, X., Klimovic, A. Orion: Interference-aware, Fine-grained GPU Sharing for ML Applications. \emph{EuroSys}, 2024.
+\bibitem{tgs} Wu, B., Zhang, Z., Bai, Z., Liu, X., Jin, X. Transparent GPU Sharing in Container Clouds for Deep Learning Workloads. \emph{NSDI}, 2023.
+\end{thebibliography}
+
+\end{document}

@@ -1,0 +1,54 @@
+package directory
+
+import (
+	"testing"
+
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
+)
+
+func TestBindAndRelease(t *testing.T) {
+	d := New([]model.Card{{
+		ID: "card-0", SliceCount: 4, MemoryMiB: 8192,
+		DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192,
+	}})
+	pod := model.Pod{ID: "pod-0", Slices: 1, MemoryMiB: 1024}
+
+	d.Bind("card-0", pod)
+	card, ok := d.Card("card-0")
+	if !ok {
+		t.Fatal("card not found")
+	}
+	if card.DeclaredFreeMiB != 7168 || card.MeasuredFreeMiB != 7168 || card.UsedSlices != 1 {
+		t.Fatalf("unexpected state after bind: %+v", card)
+	}
+
+	d.Release("card-0", pod)
+	card, _ = d.Card("card-0")
+	if card.DeclaredFreeMiB != 8192 || card.MeasuredFreeMiB != 8192 || card.UsedSlices != 0 {
+		t.Fatalf("unexpected state after release: %+v", card)
+	}
+}
+
+func TestMeasuredGap(t *testing.T) {
+	d := New([]model.Card{{
+		ID: "card-0", SliceCount: 4, MemoryMiB: 8192,
+		DeclaredFreeMiB: 8192, MeasuredFreeMiB: 4096, MeasuredUsedMiB: 4096,
+	}})
+	d.SetMeasured("card-0", 3584, 4608)
+	card, _ := d.Card("card-0")
+	if card.MeasuredFreeMiB != 3584 || card.MeasuredUsedMiB != 4608 {
+		t.Fatalf("measured view not updated: %+v", card)
+	}
+	if card.GapMiB() != 4608 {
+		t.Fatalf("gap = %d, want 4608", card.GapMiB())
+	}
+}
+
+func TestStale(t *testing.T) {
+	d := New([]model.Card{{ID: "card-0", SliceCount: 4, MemoryMiB: 8192, DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192}})
+	d.SetStale("card-0", true)
+	card, _ := d.Card("card-0")
+	if !card.Stale {
+		t.Fatal("card should be stale")
+	}
+}
