@@ -23,10 +23,13 @@ jobs:
           cache: false
 
       - name: make demo
-        run: make demo | tee demo.log
+        run: |
+          set -o pipefail
+          make demo | tee demo.log
 
       - name: Check deterministic evidence numbers
         run: |
+          set -o pipefail
           go run ./cmd/sim -scenario all | tee sim.log
 
           check() {
@@ -44,7 +47,9 @@ jobs:
           check 'H=6144MiB gap=7232MiB'
 
       - name: Benchmark
-        run: go test -run '^$' -bench . -benchmem ./... | tee bench.log
+        run: |
+          set -o pipefail
+          go test -run '^$' -bench . -benchmem ./... | tee bench.log
 
       - name: Upload evidence logs
         if: always()

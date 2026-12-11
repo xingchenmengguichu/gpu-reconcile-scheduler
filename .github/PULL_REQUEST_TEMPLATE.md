@@ -32,4 +32,4 @@ change, or write "none".
 - [ ] No secrets, real names, institution names, internal hosts, or private IPs
 - [ ] No legacy identifiers from earlier drafts
 - [ ] Conventional commit title and DCO sign-off
-- [ ] Helm values only expose image, registry, resources, and feature gates
+- [ ] Deployment changes keep the chart, kustomize overlays, and manifests in sync

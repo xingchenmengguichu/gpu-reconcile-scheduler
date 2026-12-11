@@ -45,7 +45,7 @@ The loop is the product. Each stage answers one question and has one failure res
 
 | Stage | Question | Failure response |
 |---|---|---|
-| Observe | What do the declared and measured views say now? | Reject a stale snapshot |
+| Observe | What do the declared and measured views say now? | Mark a stale card; the gate rejects it |
 | Reconcile | Can the measured card satisfy the request plus margin? | Reject the card |
 | Feasibility | Does the request fit the form, slices, and declared memory? | Skip the card |
 | Score | Which feasible card is the best neighbor? | Deterministic tie-break |

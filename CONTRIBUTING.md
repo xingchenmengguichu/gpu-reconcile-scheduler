@@ -53,7 +53,7 @@ The sign-off certifies the Developer Certificate of Origin 1.1. There is no cont
 ## Pull requests
 
 - Target `dev` unless the change is a release hotfix.
-- Keep the hand-written diff at or below 400 lines. Generated files, vendored code, and lockfiles do not count. If the change is larger, split it or open an RFC first.
+- Keep the hand-written diff at or below 400 lines. Build output, vendored code, and lockfiles do not count. If the change is larger, split it or open an RFC first.
 - Link the issue and state the failure mode the change addresses.
 - Add or update tests for every behavior change.
 - Update documentation and evidence when a number, command, interface, or default changes.

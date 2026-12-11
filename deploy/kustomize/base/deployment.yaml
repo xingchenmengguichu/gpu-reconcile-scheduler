@@ -32,9 +32,6 @@ spec:
             - name: http
               containerPort: 8080
               protocol: TCP
-          env:
-            - name: FEATURE_GATES
-              value: "gang_preemption=false,split_placement=false,defragmentation=false"
           readinessProbe:
             httpGet:
               path: /healthz

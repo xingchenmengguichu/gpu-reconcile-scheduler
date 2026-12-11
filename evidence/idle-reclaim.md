@@ -6,13 +6,13 @@ Every occupancy is a lease with a terminal state. Idle reclaim removes occupancy
 
 ## Setup
 
-| State | Entered when | Capacity returned |
+| State | Entered when | Capacity returned by |
 |---|---|---|
-| Pending | Defined for a future reservation phase | No |
-| Active | `Acquire` opens the lease on bind | No, the lease holds it |
-| Released | The workload completes | Yes |
-| Expired | Idle reclaim passes the idle window | Yes |
-| Failed | Eviction | Yes |
+| Pending | Defined for a future reservation phase | Nobody; the lease holds nothing |
+| Active | `Acquire` opens the lease on bind | Not yet |
+| Released | The workload completes | The executor |
+| Expired | Idle reclaim passes the idle window | The caller |
+| Failed | Eviction | The executor |
 
 The current `Acquire` path creates an active lease directly. Pending exists in the type set but is not produced by the reference executor.
 
@@ -25,9 +25,9 @@ The reference demo does not print an idle ratio. It opens leases on bind and exp
 | Measurement | Before | After |
 |---|---|---|
 | Idle occupancy, controlled study | 26.9% | 0 |
-| Reference demo | Lease states and reclaim are exercised | No ratio printed |
+| Reference demo | Leases open on bind; terminal transitions are not printed | No ratio printed |
 
-The demo is qualitative because the scenario is small and deterministic. It shows the terminal transitions; it does not estimate a fleet-wide idle share.
+The demo is qualitative because the scenario is small and deterministic. It shows lease creation; the terminal transitions are covered by the API and the tests, not by a printed ratio.
 
 ## Boundary
 

@@ -64,8 +64,8 @@ build_one() {
   docker "${args[@]}" "$context"
 }
 
-build_one extender deploy/images/Dockerfile.extender . cmd/extender "$version"
-build_one plugin deploy/images/Dockerfile.plugin plugins/kube-scheduler plugins/kube-scheduler/go.mod "plugin-${version}"
-build_one partition deploy/images/Dockerfile.partition . cmd/partition "partition-${version}"
+build_one extender deploy/images/Dockerfile.extender . plugins/extender/main.go "$version"
+build_one plugin deploy/images/Dockerfile.plugin plugins/kube-scheduler plugins/kube-scheduler/cmd/scheduler/main.go "plugin-${version}"
+build_one partition deploy/images/Dockerfile.partition . plugins/partition/main.go "partition-${version}"
 
 echo "build-images: done; no images were pushed"

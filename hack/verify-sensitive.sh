@@ -23,6 +23,7 @@ slack_prefix="$(printf 'xo%s' 'x[baprs]-')"
 google_prefix="$(printf 'AI%s' 'za')"
 begin_marker='-----BEGIN '
 key_marker='PRIVATE KEY-----'
+credential_assignment="(api[_-]?key|secret|token|password)[[:space:]]*[:=][[:space:]]*[\"'][A-Za-z0-9/+_-]{16,}[\"']"
 
 patterns=(
   "${begin_marker}[A-Z ]*${key_marker}"
@@ -31,6 +32,7 @@ patterns=(
   "${github_fine_prefix}[A-Za-z0-9_]{22,}"
   "${slack_prefix}[A-Za-z0-9-]{10,}"
   "${google_prefix}[0-9A-Za-z_-]{35}"
+  "${credential_assignment}"
   '\b10\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}\b'
   '\b192\.168\.[0-9]{1,3}\.[0-9]{1,3}\b'
   '\b172\.(1[6-9]|2[0-9]|3[01])\.[0-9]{1,3}\.[0-9]{1,3}\b'

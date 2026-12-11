@@ -31,11 +31,3 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- define "gpu-reconcile-scheduler.image" -}}
 {{- printf "%s/%s:%s" .Values.registry .Values.image.repository .Values.image.tag -}}
 {{- end -}}
-
-{{- define "gpu-reconcile-scheduler.featureGates" -}}
-{{- $gates := list -}}
-{{- range $name, $enabled := .Values.featureGates -}}
-{{- $gates = append $gates (printf "%s=%t" $name $enabled) -}}
-{{- end -}}
-{{- join "," $gates -}}
-{{- end -}}

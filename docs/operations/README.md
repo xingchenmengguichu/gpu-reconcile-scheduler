@@ -20,13 +20,15 @@ The core keeps cards, leases, events, and metrics in memory. A restart loses the
 |---|---|---|
 | `Admitted` | Pods bound through the executor | Compare with offered pods |
 | `Rejected` | Pods rejected by the gate or a stage | Inspect the reason on the event |
-| `StartupFailures` | Binds that failed after admission | A nonzero value is a gate or telemetry defect |
+| `StartupFailures` | Binds that failed after admission | Check the gate, telemetry, and the workload's start path |
 | `Completed` | Leases released after a successful run | Compare with admitted |
 | `DeadlineMet` | Pods that met a deadline | Check the deadline policy and queue delay |
 | `Reclaimed` | Leases evicted through the executor; a direct `Reclaim` call is not counted | Check the audit event and the lease list |
 | `ReconcileGapMiB` | Sum of observed declared-minus-measured gaps | Inspect per-card values before acting |
 
 When you export these values, name them `subsystem_name_unit`, for example `scheduler_reconcile_gap_mib` or `scheduler_admitted_total`. Keep the unit in the name.
+
+The reference executor increments admitted, completed, and reclaimed. The rejected, startup-failure, deadline, and gap counters are available but need a caller. Treat a zero in those fields as "not recorded", not as "none happened".
 
 Audit events carry the pod, the card, the time, and a detail string. An empty audit trail means the decision cannot be reconstructed; treat that as a defect.
 
