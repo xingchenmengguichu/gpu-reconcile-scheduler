@@ -118,7 +118,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max(governance_share_deviation_pp{tenant=~\"$tenant\"})",
+          "expr": "max(governance_share_deviation_pp)",
           "refId": "A",
           "range": true
         }
@@ -491,7 +491,7 @@
             "uid": "${datasource}"
           },
           "editorMode": "code",
-          "expr": "max(governance_share_deviation_pp{tenant=~\"$tenant\"})",
+          "expr": "max(governance_share_deviation_pp)",
           "refId": "A",
           "range": true,
           "legendFormat": "max deviation"
