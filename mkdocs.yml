@@ -61,6 +61,7 @@ nav:
   - Operations:
       - Operations: docs/operations/README.md
       - Maintenance: docs/operations/maintenance.md
+  - Security: docs/security/threat-model.md
   - FAQ: docs/faq.md
   - Style guide: docs/style-guide.md
   - Evidence: evidence/README.md

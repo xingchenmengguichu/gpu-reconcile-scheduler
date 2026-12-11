@@ -120,6 +120,7 @@ The Kubernetes vocabulary and the extender/plugin surfaces are standard. The sev
 - [Design review](docs/architecture/design-review.md)
 - [Comparisons](docs/comparisons/upstream.md)
 - [Operations](docs/operations/README.md)
+- [Security](docs/security/threat-model.md)
 - [Contributing](CONTRIBUTING.md) · [Review guide](docs/contributing/review.md)
 
 ## Contributing
