@@ -1,0 +1,74 @@
+// Package v1alpha1 defines the wire types shared by the extender and the
+// kube-scheduler plugin. The types are intentionally small and stable.
+package v1alpha1
+
+// Card is the wire representation of a GPU card.
+type Card struct {
+	ID              string `json:"id"`
+	Node            string `json:"node"`
+	Form            string `json:"form"`
+	SliceCount      int    `json:"slice_count"`
+	UsedSlices      int    `json:"used_slices"`
+	MemoryMiB       int64  `json:"memory_mib"`
+	DeclaredFreeMiB int64  `json:"declared_free_mib"`
+	MeasuredFreeMiB int64  `json:"measured_free_mib"`
+	MeasuredUsedMiB int64  `json:"measured_used_mib"`
+	Stale           bool   `json:"stale"`
+}
+
+// Pod is the wire representation of a scheduling request.
+type Pod struct {
+	ID         string `json:"id"`
+	Slices     int    `json:"slices"`
+	MemoryMiB  int64  `json:"memory_mib"`
+	DeadlineMS int64  `json:"deadline_ms"`
+	Tenant     string `json:"tenant"`
+	Sensitive  bool   `json:"sensitive"`
+}
+
+// FilterRequest is the extender filter payload.
+type FilterRequest struct {
+	Pod   Pod    `json:"pod"`
+	Cards []Card `json:"cards"`
+}
+
+// FilterResponse is the extender filter result.
+type FilterResponse struct {
+	Cards  []string `json:"cards"`
+	Reason string   `json:"reason,omitempty"`
+}
+
+// CardScore is one card's score.
+type CardScore struct {
+	CardID string  `json:"card_id"`
+	Score  float64 `json:"score"`
+}
+
+// PrioritizeRequest is the extender prioritize payload.
+type PrioritizeRequest struct {
+	Pod   Pod    `json:"pod"`
+	Cards []Card `json:"cards"`
+}
+
+// PrioritizeResponse is the extender prioritize result.
+type PrioritizeResponse struct {
+	Scores []CardScore `json:"scores"`
+}
+
+// Victim is one preemption candidate.
+type Victim struct {
+	PodID       string  `json:"pod_id"`
+	CardID      string  `json:"card_id"`
+	Priority    int     `json:"priority"`
+	RestartCost float64 `json:"restart_cost"`
+}
+
+// PreemptRequest is the extender preempt payload.
+type PreemptRequest struct {
+	Victims []Victim `json:"victims"`
+}
+
+// PreemptResponse is the extender preempt result.
+type PreemptResponse struct {
+	Order []string `json:"order"`
+}

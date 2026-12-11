@@ -1,0 +1,107 @@
+// Package model contains the domain types shared by the scheduler stages.
+package model
+
+// Form is the sharing form of a GPU card.
+type Form string
+
+const (
+	FormTimeSlice Form = "timeslice"
+	FormVGPU      Form = "vgpu"
+	FormWhole     Form = "whole"
+)
+
+// Card is one GPU device. Declared and measured values are kept separately;
+// the gap between them is the reason reconciliation exists.
+type Card struct {
+	ID              string
+	Node            string
+	Form            Form
+	SliceCount      int
+	UsedSlices      int
+	MemoryMiB       int64
+	DeclaredFreeMiB int64
+	MeasuredFreeMiB int64
+	MeasuredUsedMiB int64
+	Stale           bool
+}
+
+// FreeSlices returns the declared free slice count.
+func (c Card) FreeSlices() int { return c.SliceCount - c.UsedSlices }
+
+// GapMiB returns declared free memory minus measured free memory.
+func (c Card) GapMiB() int64 { return c.DeclaredFreeMiB - c.MeasuredFreeMiB }
+
+// Pod is a scheduling request.
+type Pod struct {
+	ID         string
+	Slices     int
+	MemoryMiB  int64
+	DurationMS int64
+	DeadlineMS int64
+	SubmitMS   int64
+	Tenant     string
+	Sensitive  bool
+}
+
+// Placement is a node and card assignment.
+type Placement struct {
+	Node   string
+	CardID string
+}
+
+// Decision is the result of a reconciliation or feasibility check.
+type Decision struct {
+	Admit  bool
+	Reason string
+}
+
+// LeaseState is the lifecycle state of an occupancy contract.
+type LeaseState string
+
+const (
+	LeasePending  LeaseState = "pending"
+	LeaseActive   LeaseState = "active"
+	LeaseReleased LeaseState = "released"
+	LeaseExpired  LeaseState = "expired"
+	LeaseFailed   LeaseState = "failed"
+)
+
+// Lease is an occupancy contract. Every lease reaches a terminal state.
+type Lease struct {
+	ID           string
+	PodID        string
+	Placement    Placement
+	State        LeaseState
+	StartMS      int64
+	EndMS        int64
+	LastActiveMS int64
+	MemoryMiB    int64
+	Slices       int
+	Tenant       string
+}
+
+// Snapshot is an immutable view of the directory at one instant.
+type Snapshot struct {
+	Cards []Card
+	AtMS  int64
+}
+
+// Event is an audit record.
+type Event struct {
+	Kind   string
+	PodID  string
+	CardID string
+	AtMS   int64
+	Detail string
+}
+
+// Metrics is the evaluator's aggregate view.
+type Metrics struct {
+	Admitted        int
+	Rejected        int
+	StartupFailures int
+	Completed       int
+	DeadlineMet     int
+	Reclaimed       int
+	ReconcileGapMiB int64
+}
