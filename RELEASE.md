@@ -67,7 +67,7 @@ make images
 make helm
 ```
 
-6. Generate the SBOM, checksums, and signatures for the image and the chart.
+6. Generate the SBOM, checksums, and signatures for the image and the checksums file.
 7. Verify the chart renders and the image starts with the default configuration.
 8. Commit the version bump, tag `v<VERSION>`, and push the tag.
 9. Publish the release notes with the demo output, artifact digests, upgrade notes, and rollback steps.
