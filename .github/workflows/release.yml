@@ -97,6 +97,24 @@ jobs:
             cosign sign-blob --yes --bundle "${archive}.sigstore.json" "$archive"
           done
 
+      - name: Sign checksums (keyless)
+        run: |
+          test -f dist/checksums.txt
+          cosign sign-blob --yes --bundle dist/checksums.txt.sigstore.json dist/checksums.txt
+
+      - name: Attach SBOM and signatures to the release
+        if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          shopt -s nullglob
+          files=(dist/sbom/*.json dist/checksums.txt.sigstore.json dist/images/*.sigstore.json)
+          if (( ${#files[@]} == 0 )); then
+            echo "::warning::no SBOM or signature files to attach"
+            exit 0
+          fi
+          gh release upload "${{ github.event.release.tag_name }}" "${files[@]}" --clobber
+
       - name: Upload release artifacts
         uses: actions/upload-artifact@v4
         with:

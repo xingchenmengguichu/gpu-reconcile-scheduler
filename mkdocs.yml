@@ -16,14 +16,12 @@ exclude_docs: |
   pkg/
   internal/
   hack/
-  deploy/
   plugins/
   experiments/
   paper/
   benchmarks/
   scheduler/
   simulator/
-  skills/
   site/
   dist/
 
@@ -46,6 +44,7 @@ not_in_nav: |
   evidence/**/*.md
   paper/**/*.md
   experiments/**/*.md
+  skills/**/*.md
 
 nav:
   - Home: README.md
