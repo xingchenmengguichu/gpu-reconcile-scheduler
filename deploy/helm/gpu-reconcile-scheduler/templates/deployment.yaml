@@ -16,6 +16,9 @@ spec:
         {{- include "gpu-reconcile-scheduler.selectorLabels" . | nindent 8 }}
       annotations:
         checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+        prometheus.io/path: "/metrics"
     spec:
       serviceAccountName: {{ include "gpu-reconcile-scheduler.serviceAccountName" . }}
       automountServiceAccountToken: true

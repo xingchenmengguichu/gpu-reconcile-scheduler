@@ -59,6 +59,15 @@ go run ./cmd/sim -scenario real-gap
 - `pp` means percentage points. `H` is the hidden hold in MiB. `spearman` is a rank correlation.
 - A value of `8/8` is completions or admissions out of the offered count, not a success rate over time.
 
+## Run the extender
+
+```bash
+go run ./plugins/extender -addr=:8080
+curl -s http://127.0.0.1:8080/metrics | head
+```
+
+The extender exposes Prometheus text metrics at `/metrics`. The dashboards in `deploy/dashboards/` use them; see [docs/operations/metrics.md](../operations/metrics.md).
+
 ## Explore the code
 
 | Path | Contents |
@@ -69,6 +78,8 @@ go run ./cmd/sim -scenario real-gap
 | `pkg/reconcile/reconcile.go` | Pre-bind gate |
 | `pkg/lease/lease.go` | Five-state lease store |
 | `pkg/execute/execute.go` | Bind, complete, evict, and reclaim with capacity return |
+| `pkg/ledger/ledger.go` | Cumulative fairness allocator |
+| `pkg/metrics/metrics.go` | Prometheus text registry |
 | `pkg/config/config.go` | Configuration surface and defaults |
 
 ## Verify a change

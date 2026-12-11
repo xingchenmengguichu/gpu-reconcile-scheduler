@@ -1,6 +1,6 @@
 ---
 name: gang-atomicity
-description: Design or review all-or-nothing gang placement. Use when touching the gang_preemption gate, the executor, or partial-bind recovery.
+description: Design or review all-or-nothing gang placement. Use when adding a gang executor, a gang feature gate, or partial-bind recovery.
 ---
 
 # Gang atomicity
@@ -8,7 +8,7 @@ description: Design or review all-or-nothing gang placement. Use when touching t
 ## When to use
 
 - Implementing or reviewing gang placement.
-- Changing `gang_preemption` or a related feature gate.
+- Changing gang placement or adding a gang feature gate.
 - Handling a partial bind, a mid-gang eviction, or a gang timeout.
 - Writing a scenario where a group of pods must land together.
 

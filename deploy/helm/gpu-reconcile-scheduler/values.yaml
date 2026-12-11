@@ -1,4 +1,4 @@
-# The chart exposes four knobs only: registry, image, resources, featureGates.
+# The chart exposes three knobs only: registry, image, and resources.
 # Replica count, ports, probes, and config paths stay in the templates.
 
 registry: ghcr.io
@@ -15,8 +15,3 @@ resources:
   limits:
     cpu: 500m
     memory: 256Mi
-
-featureGates:
-  gang_preemption: false
-  split_placement: false
-  defragmentation: false

@@ -28,5 +28,3 @@ data:
     fault:
       retry_limit: 3
       cooldown: 5s
-    feature_gates:
-      {{- toYaml .Values.featureGates | nindent 6 }}

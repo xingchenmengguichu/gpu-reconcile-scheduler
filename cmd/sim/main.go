@@ -4,7 +4,6 @@ package main
 import (
 	"flag"
 	"fmt"
-	"math"
 	"os"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/config"
@@ -12,6 +11,7 @@ import (
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/evaluate"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/execute"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/lease"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/ledger"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/reconcile"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/scoring"
@@ -141,6 +141,8 @@ func tryAdmit(dir *directory.Directory, exec *execute.Executor, gate reconcile.G
 			continue
 		}
 		if !gate.Check(pod, card).Admit {
+			exec.Recorder.Rejected()
+			exec.Recorder.AddGap(card.GapMiB())
 			continue
 		}
 		exec.Bind(pod, model.Placement{Node: card.Node, CardID: card.ID}, nowMillis)
@@ -256,88 +258,14 @@ func runLedger() {
 	}
 	const slotsPerRound = 10
 
-	instantaneous := simulateLedger(demands, targets, slotsPerRound, false)
-	cumulative := simulateLedger(demands, targets, slotsPerRound, true)
-	fmt.Printf("scenario=ledger instantaneous=%.2fpp cumulative=%.2fpp\n",
-		maxDeviation(instantaneous, targets), maxDeviation(cumulative, targets))
-}
-
-// simulateLedger allocates a fixed demand trace under two accounting policies.
-// The instantaneous policy uses the previous round's shares as a stale sample;
-// the cumulative policy updates the shares after every allocation.
-func simulateLedger(demands [][3]int, targets []float64, slots int, cumulative bool) []float64 {
-	totals := [3]int{}
-	sample := [3]int{}
+	instantaneous := ledger.New(targets, false)
+	cumulative := ledger.New(targets, true)
 	for _, demand := range demands {
-		remaining := demand
-		round := [3]int{}
-		for s := 0; s < slots; s++ {
-			best := -1
-			bestDeficit := math.Inf(-1)
-			for i := range remaining {
-				if remaining[i] <= 0 {
-					continue
-				}
-				base := totals[i]
-				denom := sumInts(totals[:])
-				if !cumulative {
-					base = sample[i]
-					denom = sumInts(sample[:])
-				}
-				share := 0.0
-				if denom > 0 {
-					share = float64(base) * 100 / float64(denom)
-				}
-				deficit := targets[i] - share
-				if deficit > bestDeficit {
-					bestDeficit = deficit
-					best = i
-				}
-			}
-			if best < 0 {
-				break
-			}
-			remaining[best]--
-			round[best]++
-			totals[best]++
-		}
-		sample = round
+		instantaneous.Allocate(demand[:], slotsPerRound)
+		cumulative.Allocate(demand[:], slotsPerRound)
 	}
-	return sharePercent(totals)
-}
-
-func sharePercent(totals [3]int) []float64 {
-	total := sumInts(totals[:])
-	out := make([]float64, len(totals))
-	if total == 0 {
-		return out
-	}
-	for i := range totals {
-		out[i] = float64(totals[i]) * 100 / float64(total)
-	}
-	return out
-}
-
-func sumInts(values []int) int {
-	sum := 0
-	for _, v := range values {
-		sum += v
-	}
-	return sum
-}
-
-func maxDeviation(values, target []float64) float64 {
-	max := 0.0
-	for i := range values {
-		d := values[i] - target[i]
-		if d < 0 {
-			d = -d
-		}
-		if d > max {
-			max = d
-		}
-	}
-	return max
+	fmt.Printf("scenario=ledger instantaneous=%.2fpp cumulative=%.2fpp\n",
+		instantaneous.Deviation(), cumulative.Deviation())
 }
 
 func runRealGap() {

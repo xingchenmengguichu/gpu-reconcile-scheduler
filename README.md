@@ -87,9 +87,9 @@ The order is a contract: a score never overrides a hard constraint, and a stale 
 
 ## What is actually new
 
-1. **Reconciliation is an admission rule, not a metric.** The gate reads measured free memory, subtracts a margin, and rejects before bind. A declared fit is not a fit.
-2. **Occupancy is a contract with a terminal state.** A lease has an owner, a placement, a start time, and exactly one exit. Reclaim returns capacity in the same operation, so an expired lease cannot keep holding memory.
-3. **Fairness is accounted over the run.** The cumulative ledger removes the reset that an instantaneous share gives a tenant that waits.
+1. **Reconciliation is an admission rule, not a metric.** The gate reads measured free memory, subtracts a margin, and rejects before bind. A declared fit is not a fit. (`pkg/reconcile`)
+2. **Occupancy is a contract with a terminal state.** A lease has an owner, a placement, a start time, and exactly one exit. Reclaim returns capacity in the same operation, so an expired lease cannot keep holding memory. (`pkg/lease`, `pkg/execute`)
+3. **Fairness is accounted over the run.** The cumulative ledger removes the reset that an instantaneous share gives a tenant that waits. (`pkg/ledger`)
 
 The Kubernetes vocabulary and the extender/plugin surfaces are standard. The seven-stage split is this project's structure; the contribution is the reconciliation gate and the occupancy contract, not a new scheduling algorithm.
 
@@ -120,6 +120,7 @@ The Kubernetes vocabulary and the extender/plugin surfaces are standard. The sev
 - [Design review](docs/architecture/design-review.md)
 - [Comparisons](docs/comparisons/upstream.md)
 - [Operations](docs/operations/README.md)
+- [Metrics](docs/operations/metrics.md) · [Dashboards](deploy/dashboards/README.md)
 - [Security](docs/security/threat-model.md)
 - [Contributing](CONTRIBUTING.md) · [Review guide](docs/contributing/review.md)
 

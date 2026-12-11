@@ -87,9 +87,9 @@ scenario=real-gap H=0..6144 gap=1088+H spearman=1.0
 
 ## 真正新增的是什么
 
-1. **对账是准入规则，不是指标。** 对账门读取实测空闲显存，减去余量，绑定前拒绝。声明够，不等于真的够。
-2. **占用是有终态的契约。** 租约带 owner、放置、开始时间和唯一出口。回收在同一个操作里归还容量，过期租约不能继续占着显存。
-3. **公平按整个运行周期记账。** 累计账本消除了“等下一轮就重新开始”的瞬时份额重置。
+1. **对账是准入规则，不是指标。** 对账门读取实测空闲显存，减去余量，绑定前拒绝。声明够，不等于真的够。（`pkg/reconcile`）
+2. **占用是有终态的契约。** 租约带 owner、放置、开始时间和唯一出口。回收在同一个操作里归还容量，过期租约不能继续占着显存。（`pkg/lease`、`pkg/execute`）
+3. **公平按整个运行周期记账。** 累计账本消除了“等下一轮就重新开始”的瞬时份额重置。（`pkg/ledger`）
 
 Kubernetes 的术语、extender 和插件接口是常规做法；七环拆分是本项目的结构。贡献是对账门和占用契约，不是新调度算法。
 
@@ -120,6 +120,7 @@ Kubernetes 的术语、extender 和插件接口是常规做法；七环拆分是
 - [设计拷问](docs/architecture/design-review.md)
 - [上游对比](docs/comparisons/upstream.md)
 - [运维](docs/operations/README.md)
+- [指标](docs/operations/metrics.md) · [面板](deploy/dashboards/README.md)
 - [安全](docs/security/threat-model.md)
 - [贡献](CONTRIBUTING.md) · [评审指南](docs/contributing/review.md)
 
