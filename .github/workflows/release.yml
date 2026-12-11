@@ -5,8 +5,6 @@ name: release
 # explicit owner approval and a separate change to this workflow.
 
 on:
-  push:
-    branches: [main]
   release:
     types: [published]
   workflow_dispatch:
@@ -15,41 +13,9 @@ permissions:
   contents: read
 
 jobs:
-  release_please:
-    name: release-please
-    if: github.event_name == 'push' || github.event_name == 'workflow_dispatch'
-    runs-on: ubuntu-latest
-    permissions:
-      contents: write
-      pull-requests: write
-    outputs:
-      release_created: ${{ steps.release.outputs.release_created }}
-      tag_name: ${{ steps.release.outputs.tag_name }}
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      # The manifest belongs in the repository. Bootstrapping it from VERSION
-      # keeps the first run green; the first release pull request then adds it.
-      - name: Bootstrap release-please manifest when absent
-        run: |
-          if [ ! -f .release-please-manifest.json ]; then
-            version="$(tr -d '[:space:]' < VERSION)"
-            printf '{\n  ".": "%s"\n}\n' "$version" > .release-please-manifest.json
-            echo "created a transient manifest at version ${version}"
-          fi
-
-      - name: Run release-please
-        id: release
-        uses: googleapis/release-please-action@v4
-        with:
-          config-file: release-please-config.json
-          manifest-file: .release-please-manifest.json
-
   artifacts:
     name: binaries, images, SBOM, signatures
-    needs: release_please
-    if: always() && (github.event_name == 'release' || github.event_name == 'workflow_dispatch' || needs.release_please.outputs.release_created == 'true')
+    if: github.event_name == 'release' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -91,18 +57,22 @@ jobs:
       - name: Install syft
         uses: anchore/sbom-action/download-syft@v0
 
-      - name: Generate SBOM for every image archive
+      - name: Generate SBOMs
         run: |
+          mkdir -p dist/sbom
+          syft dir:. -o spdx-json > dist/sbom/source.spdx.json
           shopt -s nullglob
           archives=(dist/images/*.oci.tar)
           if (( ${#archives[@]} == 0 )); then
-            echo "::warning::no image archives were produced; SBOM generation skipped"
+            echo "::warning::no image archives were produced; image SBOMs skipped"
             exit 0
           fi
-          mkdir -p dist/sbom
           for archive in "${archives[@]}"; do
             base="$(basename "$archive" .oci.tar)"
-            syft "oci-archive:$archive" --platform linux/amd64 -o spdx-json > "dist/sbom/${base}.spdx.json"
+            if ! syft "oci-archive:$archive" -o spdx-json > "dist/sbom/${base}.spdx.json"; then
+              echo "::warning::SBOM generation failed for ${archive}; source SBOM is still available"
+              rm -f "dist/sbom/${base}.spdx.json"
+            fi
           done
 
       - name: Install cosign
