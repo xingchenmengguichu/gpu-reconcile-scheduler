@@ -21,6 +21,12 @@ The public maintainer list uses GitHub handles after the first public release. B
 - Enforce [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md) without using a maintainer seat for retaliation.
 - Record ownership changes in CODEOWNERS, not in private messages.
 
+## Branch protection
+
+`main` takes changes only through pull requests with green `build and test` and `repository guards` checks, linear history, and no force pushes or deletions. The owner applies the settings through the repository API; the exact rule set is recorded in [RELEASE.md](RELEASE.md#branch-rules).
+
+GitHub does not offer branch protection on private repositories on the free plan. Until the repository is public or the account has GitHub Pro, maintainers follow the same rules by convention: no direct pushes to `main`, no merge without green checks.
+
 ## Becoming a maintainer
 
 The ladder is in [GOVERNANCE.md](GOVERNANCE.md). A nominee needs a public record of:
