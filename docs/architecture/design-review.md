@@ -39,6 +39,7 @@ The seven-stage vocabulary and the extender/plugin surfaces are standard Kuberne
 | Stale telemetry | The gate rejects the card | It does not refresh or repair the source |
 | Wrong measured value | The gate can reject a good card or admit a bad one | It does not validate the sensor |
 | Process restart | Leases and metrics are lost | No persistence, no recovery |
+| Card removed from the cluster | Per-card gauges keep their last value | No TTL in the reference extender |
 | Multiple replicas | Two schedulers can admit the same card | No leader election or distributed lock |
 | Extender timeout | The caller decides whether to fall back | The extender has server timeouts and a request size limit, but no circuit breaker |
 | Untrusted caller | The extender has no authentication or TLS | It assumes a trusted in-cluster caller |
