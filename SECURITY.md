@@ -1,0 +1,87 @@
+# Security policy
+
+## Supported versions
+
+This project is pre-1.0. Security fixes land on the latest patch release of the current line.
+
+| Version | Security support |
+|---|---|
+| Latest `0.0.x` | Yes |
+| Older `0.0.x` | No, upgrade to the latest patch |
+| `1.0.0` and later | Latest minor and the previous minor |
+
+After 1.0.0, a security fix is backported to the latest two minor lines when the fix applies cleanly and the risk justifies it. The advisory states which lines received the fix.
+
+## Report a vulnerability
+
+Use the private vulnerability reporting form in the repository's Security tab. Do not open a public issue, discussion, or pull request.
+
+Include:
+
+- The affected version from `make version` or the release tag.
+- The component: core loop, gate, scorer, lease manager, executor, configuration, extender, plugin, chart, or image.
+- A minimal reproduction, including the configuration and the scenario name.
+- The impact: wrong admission, stale telemetry accepted, lease leak, capacity loss, crash, or data exposure.
+- Any known workaround.
+- Whether you want credit in the advisory.
+
+Do not include live credentials, cluster kubeconfigs, customer data, or internal hostnames. Redact logs before attaching them.
+
+## Response targets
+
+| Step | Target |
+|---|---|
+| Acknowledge the report | 3 business days |
+| Initial assessment and severity | 7 business days |
+| Fix or mitigation for a critical issue | 30 days |
+| Coordinated disclosure | 90 days from acknowledgement |
+
+Targets are goals, not a warranty. A complex issue can take longer; the reporter receives a status update when the timeline changes. The maintainers coordinate the advisory date with the reporter. A reporter who does not respond for an extended period may see the advisory published without credit.
+
+## Scope
+
+In scope:
+
+- Admission decisions that accept a placement the measured state cannot satisfy.
+- Stale or forged telemetry accepted by the cross-channel check.
+- Lease states that keep capacity after a terminal transition, or lose capacity before one.
+- Crashes or panics reachable from a pod request, configuration file, or telemetry sample.
+- Path traversal, command injection, or unsafe deserialization in shipped tools.
+- Release artifacts whose signature, checksum, or declared version does not match.
+- Secrets or private cluster details committed to the repository.
+
+Out of scope:
+
+- Misconfiguration of a user's cluster, kubelet, device plugin, or GPU driver.
+- Vulnerabilities in Kubernetes, Volcano, Kueue, KAI, HAMi, or another upstream project. Report those upstream.
+- Denial of service that requires cluster-admin or node-root access.
+- Social engineering, physical access, or supply-chain attacks outside this repository's artifacts.
+- Findings that only restate the research limits in [evidence/boundaries.md](evidence/boundaries.md).
+
+## Secure development
+
+- No credentials, tokens, kubeconfigs, private keys, or internal endpoints in the repository. `.env` files are ignored; do not commit them anyway.
+- The sensitive scan and naming guard run in CI. A hit fails the job and blocks the merge.
+- Dependencies stay minimal. The core module has no third-party dependency; a new dependency needs an RFC.
+- Pin GitHub Actions by commit SHA; do not use a floating tag.
+- Images use a minimal base, run as a non-root user where possible, and carry an SBOM.
+- Release images and checksums are signed. Verify them before deploying.
+- Dependency and vulnerability scans run on a schedule and on every pull request.
+
+## Handling a report
+
+1. A maintainer acknowledges the report in the private advisory.
+2. The maintainers reproduce the issue on the latest release and assign a severity.
+3. The fix is developed in a private branch or a private fork. Public discussion waits until the advisory is ready.
+4. A regression test lands with the fix.
+5. The advisory lists affected versions, impact, fix, workaround, and credit.
+6. A CVE is requested when the issue affects users beyond this repository's research use.
+7. The fix is released, the advisory is published, and the changelog records the release.
+
+## No bug bounty
+
+The project has no bug bounty program. It credits reporters who want credit and follows the disclosure timeline above.
+
+## Contact
+
+Security reports go through the repository's private vulnerability reporting form. Conduct reports follow [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md). General questions follow [SUPPORT.md](SUPPORT.md).

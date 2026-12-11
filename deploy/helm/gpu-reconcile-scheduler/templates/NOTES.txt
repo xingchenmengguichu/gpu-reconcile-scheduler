@@ -1,0 +1,21 @@
+{{- $fullname := include "gpu-reconcile-scheduler.fullname" . -}}
+The GPU reconcile extender is deployed as {{ $fullname }} in namespace {{ .Release.Namespace }}.
+
+Image:
+  {{ include "gpu-reconcile-scheduler.image" . }}
+
+Check readiness:
+  kubectl -n {{ .Release.Namespace }} rollout status deployment/{{ $fullname }}
+
+Forward the HTTP port:
+  kubectl -n {{ .Release.Namespace }} port-forward service/{{ $fullname }} 8080:8080
+
+Health check:
+  curl -fsS http://127.0.0.1:8080/healthz
+
+Feature gates:
+{{- range $name, $enabled := .Values.featureGates }}
+  {{ $name }}={{ $enabled }}
+{{- end }}
+
+The container runs as a non-root user with a read-only root filesystem.

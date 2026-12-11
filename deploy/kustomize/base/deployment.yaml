@@ -1,0 +1,62 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gpu-reconcile-scheduler
+  labels:
+    app.kubernetes.io/name: gpu-reconcile-scheduler
+    app.kubernetes.io/component: extender
+spec:
+  replicas: 1
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: gpu-reconcile-scheduler
+      app.kubernetes.io/component: extender
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: gpu-reconcile-scheduler
+        app.kubernetes.io/component: extender
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: extender
+          image: ghcr.io/xingchenmengguichu/gpu-reconcile-scheduler:0.0.1
+          imagePullPolicy: IfNotPresent
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          env:
+            - name: FEATURE_GATES
+              value: "gang_preemption=false,split_placement=false,defragmentation=false"
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL

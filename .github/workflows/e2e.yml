@@ -1,0 +1,85 @@
+name: e2e
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - "cmd/extender/**"
+      - "pkg/**"
+      - "deploy/**"
+      - "go.mod"
+      - "go.sum"
+      - ".github/workflows/e2e.yml"
+  pull_request:
+    paths:
+      - "cmd/extender/**"
+      - "pkg/**"
+      - "deploy/**"
+      - "go.mod"
+      - "go.sum"
+      - ".github/workflows/e2e.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  kind-smoke:
+    name: kind extender smoke
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      # Skip cleanly when Docker is unavailable or the extender has not landed.
+      - name: Detect prerequisites
+        id: preflight
+        run: |
+          if docker info >/dev/null 2>&1; then
+            echo "docker=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "docker=false" >> "$GITHUB_OUTPUT"
+            echo "Docker is unavailable; the e2e smoke test is skipped."
+          fi
+          if [ -f cmd/extender/main.go ] && [ -f deploy/kustomize/overlay/dev/kustomization.yaml ]; then
+            echo "extender=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "extender=false" >> "$GITHUB_OUTPUT"
+            echo "cmd/extender is absent; the e2e smoke test is skipped."
+          fi
+
+      - name: Create kind cluster
+        if: steps.preflight.outputs.docker == 'true' && steps.preflight.outputs.extender == 'true'
+        uses: helm/kind-action@v1
+        with:
+          cluster_name: gpu-reconcile
+
+      - name: Build and load the extender image
+        if: steps.preflight.outputs.docker == 'true' && steps.preflight.outputs.extender == 'true'
+        run: |
+          image="ghcr.io/xingchenmengguichu/gpu-reconcile-scheduler:e2e"
+          docker build --file deploy/images/Dockerfile.extender --tag "$image" .
+          kind load docker-image "$image" --name gpu-reconcile
+
+      - name: Deploy and wait for readiness
+        if: steps.preflight.outputs.docker == 'true' && steps.preflight.outputs.extender == 'true'
+        run: |
+          namespace="gpu-reconcile-system"
+          deployment="gpu-reconcile-scheduler"
+          image="ghcr.io/xingchenmengguichu/gpu-reconcile-scheduler:e2e"
+          kubectl create namespace "$namespace" --dry-run=client -o yaml | kubectl apply -f -
+          kubectl apply -k deploy/kustomize/overlay/dev
+          kubectl -n "$namespace" set image "deployment/$deployment" "extender=$image"
+          kubectl -n "$namespace" rollout status "deployment/$deployment" --timeout=180s
+
+      - name: Extender health smoke
+        if: steps.preflight.outputs.docker == 'true' && steps.preflight.outputs.extender == 'true'
+        run: |
+          kubectl -n gpu-reconcile-system run extender-smoke \
+            --rm -i --restart=Never \
+            --image=curlimages/curl:8.10.1 \
+            -- curl -fsS http://gpu-reconcile-scheduler:8080/healthz

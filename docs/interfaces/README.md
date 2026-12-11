@@ -1,0 +1,108 @@
+# Interfaces
+
+Seven interfaces connect the scheduling stages. They are defined in `pkg/model/interfaces.go` and use the types in `pkg/model/types.go`.
+
+```go
+type Directory interface {
+    Snapshot() Snapshot
+    Card(id string) (Card, bool)
+}
+
+type Reconciler interface {
+    Check(pod Pod, card Card) Decision
+}
+
+type Feasibility interface {
+    Fits(pod Pod, card Card) bool
+}
+
+type Scorer interface {
+    Score(pod Pod, card Card) float64
+}
+
+type Executor interface {
+    Bind(pod Pod, placement Placement, nowMS int64) Lease
+    Evict(leaseID, reason string, nowMS int64) bool
+}
+
+type LeaseManager interface {
+    Acquire(pod Pod, placement Placement, nowMS int64) Lease
+    Release(id string, state LeaseState, nowMS int64) (Lease, bool)
+    Reclaim(nowMS, idleAfterMS int64) []Lease
+}
+
+type Evaluator interface {
+    Record(event Event)
+    Metrics() Metrics
+}
+```
+
+## Contracts
+
+| Interface | Contract | Invalid input |
+|---|---|---|
+| Directory | `Snapshot` returns a copy; later mutations do not change it. `Card` reports whether the card exists. | Unknown card returns the zero value and `false` |
+| Reconciler | Pure decision. Reads the pod and the card; does not bind, acquire a lease, or mutate the directory. | A stale card is rejected, never admitted by default |
+| Feasibility | Hard constraints only: freshness, free slices, declared memory. A score cannot override it. | A stale or too-small card returns `false` |
+| Scorer | Higher is better. Pure function of the pod and the card. Deterministic for equal inputs. | A missing weight means that signal contributes zero |
+| Executor | `Bind` updates the directory, opens an active lease, and records admission. `Evict` releases an active lease and returns capacity. | `Evict` returns `false` for an unknown or non-active lease |
+| LeaseManager | `Acquire` creates an active lease. `Release` moves a known lease to a terminal state. `Reclaim` expires active leases idle for at least the window. | `Release` returns `false` for an unknown ID; it does not validate the previous state |
+| Evaluator | `Record` appends an audit event. `Metrics` returns a copy. | A zero event is still recorded |
+
+## State machine
+
+```mermaid
+stateDiagram-v2
+  [*] --> Active: Acquire
+  Active --> Released: workload complete
+  Active --> Failed: evict
+  Active --> Expired: idle reclaim
+  Released --> [*]
+  Failed --> [*]
+  Expired --> [*]
+```
+
+`LeasePending` exists in the type set but `Acquire` creates an active lease directly. A reservation protocol that needs a pending phase must add it explicitly and test every transition.
+
+Capacity return and the terminal state are two sides of the same transition. The executor updates the directory and the lease on eviction and completion. A direct `Release` or `Reclaim` call updates only the lease record, so the caller must return capacity. Callers check the state before a manual release; `Release` overwrites the state of a known lease and does not reject a second call.
+
+## Type notes
+
+| Type | Fields that matter to a decision |
+|---|---|
+| `Card` | `SliceCount`, `UsedSlices`, `MemoryMiB`, `DeclaredFreeMiB`, `MeasuredFreeMiB`, `MeasuredUsedMiB`, `Stale` |
+| `Pod` | `Slices`, `MemoryMiB`, `DurationMS`, `DeadlineMS`, `Tenant`, `Sensitive` |
+| `Lease` | `ID`, `PodID`, `Placement`, `State`, `StartMS`, `LastActiveMS`, `MemoryMiB`, `Slices`, `Tenant` |
+| `Decision` | `Admit`, `Reason` |
+| `Metrics` | Admission, rejection, startup failure, completion, deadline, reclaim, and gap counters |
+
+`GapMiB()` returns declared free memory minus measured free memory. A positive value means the declared view overstates free capacity.
+
+## Error handling
+
+The interfaces return values, not errors. A rejection is a `Decision` with `Admit=false` and a reason, a feasibility failure is `false`, and a missing lease is a `false` boolean. This keeps the core loop branch-free at the call site and makes the reason part of the audit record.
+
+A caller that needs an error channel wraps the interface. The core does not introduce one for an expected scheduling outcome.
+
+## Compatibility
+
+- The interfaces are stable within a major version.
+- Adding a method is a breaking change for every implementation. Open an RFC before it.
+- Changing a signature, a field meaning, or a default is a behavior change. It needs a test, a documentation update, and an evidence review.
+- The configuration keys in `pkg/config/config.go` follow the same rule.
+
+## Where the implementations live
+
+| Interface | Implementation |
+|---|---|
+| Directory | `pkg/directory/directory.go` |
+| Reconciler | `pkg/reconcile/reconcile.go` |
+| Feasibility | `pkg/feasibility/feasibility.go` |
+| Scorer | `pkg/scoring/scoring.go` |
+| Executor | `pkg/execute/execute.go` |
+| LeaseManager | `pkg/lease/lease.go` |
+| Evaluator | `pkg/evaluate/evaluate.go` |
+
+`execute.Executor` also has a `Complete` method that releases an active lease after a successful run. It is a concrete method, not part of the interface.
+
+The reference simulator wires the implementations in `cmd/sim/main.go`.

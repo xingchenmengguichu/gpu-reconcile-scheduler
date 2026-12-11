@@ -1,0 +1,94 @@
+site_name: GPU Reconcile Scheduler
+site_description: Reconcile declared and measured GPU state before scheduling.
+site_url: https://xingchenmengguichu.github.io/gpu-reconcile-scheduler/
+repo_url: https://github.com/xingchenmengguichu/gpu-reconcile-scheduler
+repo_name: xingchenmengguichu/gpu-reconcile-scheduler
+edit_uri: edit/main/
+
+# The documentation set is rooted at the repository root so that docs/,
+# evidence/, and CONTRIBUTING.md can share one navigation.
+docs_dir: .
+site_dir: site
+exclude_docs: |
+  .github/
+  cmd/
+  pkg/
+  internal/
+  hack/
+  deploy/
+  plugins/
+  experiments/
+  paper/
+  benchmarks/
+  scheduler/
+  simulator/
+  skills/
+  site/
+  dist/
+
+not_in_nav: |
+  AGENTS.md
+  README.zh-CN.md
+  docs/**/*.md
+  evidence/**/*.md
+  paper/**/*.md
+  experiments/**/*.md
+
+nav:
+  - Home: README.md
+  - Getting started:
+      - Quickstart: docs/getting-started/quickstart.md
+  - Architecture:
+      - Overview: docs/architecture/overview.md
+      - First principles: docs/architecture/first-principles.md
+  - Interfaces: docs/interfaces/README.md
+  - Comparisons:
+      - Upstream: docs/comparisons/upstream.md
+  - Operations: docs/operations/README.md
+  - FAQ: docs/faq.md
+  - Style guide: docs/style-guide.md
+  - Evidence: evidence/README.md
+  - Contributing: CONTRIBUTING.md
+
+theme:
+  name: material
+  language: en
+  features:
+    - navigation.sections
+    - navigation.top
+    - content.code.copy
+    - search.highlight
+  palette:
+    - scheme: default
+      toggle:
+        icon: material/brightness-7
+        name: Switch to dark mode
+    - scheme: slate
+      toggle:
+        icon: material/brightness-4
+        name: Switch to light mode
+
+plugins:
+  - search
+
+markdown_extensions:
+  - admonition
+  - attr_list
+  - def_list
+  - footnotes
+  - md_in_html
+  - tables
+  - toc:
+      permalink: true
+  - pymdownx.highlight:
+      anchor_linenums: true
+  - pymdownx.inlinehilite
+  - pymdownx.superfences:
+      custom_fences:
+        - name: mermaid
+          class: mermaid
+          format: !!python/name:pymdownx.superfences.fence_code_format
+  - pymdownx.tabbed:
+      alternate_style: true
+  - pymdownx.tasklist:
+      custom_checkbox: true

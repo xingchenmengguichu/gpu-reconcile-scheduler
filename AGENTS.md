@@ -4,7 +4,7 @@ This repository is written for humans first. Agents may contribute, but the outp
 
 ## Hard rules
 
-1. Do not introduce legacy identifiers: `E0`, `INV-`, `R##`, `M-`, `W-`, `GATE-`, `CAN-`, `X-`, or the old ratio headline.
+1. Do not introduce legacy round codes, invariant prefixes, mechanism codes, gate codes, corpus codes, or the old ratio headline. Use the names defined in `docs/glossary.md`.
 2. Use full English words for interfaces, variables, flags, parameters, and test names. Allowed abbreviations: `ctx`, `id`, `API`, `GPU`, `CPU`.
 3. Every behavior change needs a test. Every number in docs must be reproducible by a command in `experiments/` or `make demo`.
 4. Do not write secrets, real names, institution names, internal hostnames, or IP addresses. The only place for an author name is `paper/main.tex`.

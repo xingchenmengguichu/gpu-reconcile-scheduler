@@ -1,0 +1,16 @@
+cff-version: 1.2.0
+message: "If you use this software in research, cite it as below."
+title: "gpu-reconcile-scheduler"
+abstract: "A reconciliation-first GPU scheduler for Kubernetes. Research prototype with a deterministic simulator, seven scheduling interfaces, and reproducible evidence pages."
+authors:
+  - name: "The gpu-reconcile-scheduler Authors"
+version: 0.0.1
+date-released: 2026-12-11
+license: Apache-2.0
+repository-code: "https://github.com/xingchenmengguichu/gpu-reconcile-scheduler"
+keywords:
+  - kubernetes
+  - gpu
+  - scheduling
+  - reconciliation
+  - gpu-sharing

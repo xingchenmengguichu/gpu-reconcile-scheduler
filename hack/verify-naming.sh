@@ -1,0 +1,47 @@
+#!/usr/bin/env bash
+# Reject identifiers that belong to earlier drafts.
+#
+# The forbidden tokens are assembled at runtime from fragments so that this
+# script never contains a token it is supposed to reject.
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$root"
+
+if ! git rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  echo "naming guard: not a git worktree" >&2
+  exit 2
+fi
+
+tokens=(
+  "$(printf 'E%s' '0')"
+  "$(printf 'IN%s' 'V-')"
+  "$(printf 'M%s' '-')"
+  "$(printf 'W%s' '-')"
+  "$(printf 'GA%s' 'TE-')"
+  "$(printf 'CA%s' 'N-')"
+  "$(printf 'X%s' '-')"
+  "$(printf '0/%s' '146')"
+)
+
+# Round codes are two digits after a capital R; use a regex because the
+# literal form would be a token the guard is supposed to reject.
+round_pattern="$(printf '%s[0-9][0-9]' 'R')"
+
+pattern="$(IFS='|'; printf '%s|%s' "${tokens[*]}" "$round_pattern")"
+
+hits=0
+while IFS= read -r -d '' file; do
+  # -I skips binary files; an empty file produces no matches.
+  while IFS= read -r match; do
+    printf '%s\n' "$file: $match"
+    hits=$((hits + 1))
+  done < <(grep -IEn -- "$pattern" "$file" 2>/dev/null || true)
+done < <(git ls-files -z --cached --others --exclude-standard)
+
+if (( hits > 0 )); then
+  echo "naming guard: $hits legacy identifier(s) found" >&2
+  exit 1
+fi
+
+echo "naming guard: clean"

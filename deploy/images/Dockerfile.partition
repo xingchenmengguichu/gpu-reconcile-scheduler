@@ -1,0 +1,26 @@
+# syntax=docker/dockerfile:1.7
+# Build the partition planner command. It emits placement plans to stdout and
+# owns no persistent state, which keeps the runtime image read-only.
+FROM golang:1.24-bookworm AS build
+
+WORKDIR /src
+
+COPY go.mod ./
+RUN go mod download
+
+COPY . .
+
+ARG VERSION=0.0.1
+RUN CGO_ENABLED=0 go build \
+    -trimpath \
+    -ldflags "-s -w" \
+    -o /out/partition \
+    ./cmd/partition
+
+FROM gcr.io/distroless/static-debian12:nonroot
+
+# Run with readOnlyRootFilesystem: true. Plans are streamed, never written.
+COPY --from=build /out/partition /usr/local/bin/partition
+
+USER nonroot:nonroot
+ENTRYPOINT ["/usr/local/bin/partition"]

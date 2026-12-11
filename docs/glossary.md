@@ -1,0 +1,36 @@
+# Glossary
+
+Terms used in the code, the evidence pages, and the comparisons.
+
+| Term | Meaning |
+|---|---|
+| Admission | The decision that a pod may bind to a card. The gate, feasibility check, and score all contribute. |
+| Atomic bind | A bind that either places the whole request or leaves the card unchanged. A partial bind is a defect. |
+| Audit event | A record of a scheduling or lease transition. Used to reconstruct a decision. |
+| Controlled scenario | A deterministic simulator input with fixed cards and pods. It reproduces a mechanism, not a production workload. |
+| Cross-channel trust | Admission requires the declared channel and the measured channel to agree. A single channel can be forged. |
+| Cumulative ledger | Tenant usage accumulated over time instead of sampled at one instant. Used for fairness. |
+| Declared state | The accounting view: allocatable memory, requested slices, and the directory's free counters. |
+| Dual-track directory | A directory that keeps declared and measured values separately for every card. |
+| Evidence page | A page with Claim, Setup, Result, Boundary, and Reproduce sections. |
+| Extender | An HTTP service that adds filter, prioritize, or preempt behavior to kube-scheduler. It does not bind. |
+| Feasibility | Hard constraints: sharing form, free slices, declared memory, and freshness. A score never overrides feasibility. |
+| Feature gate | A configuration switch for an experimental mechanism. Defaults are off for unfinished features. |
+| Gap | Declared free memory minus measured free memory. A positive gap means the ledger overstates free capacity. |
+| Gang | A group of pods that must be placed together. All members or none. |
+| Idle occupancy | Capacity held by a lease with no active work. |
+| Interference | The effect of a neighbor on a sensitive pod. The reference score uses measured memory use as a proxy. |
+| Lease | An occupancy contract with a pod, a placement, a start time, and a terminal state. |
+| Margin | Extra free memory required by the gate beyond the pod request. It absorbs measurement noise and small undeclared allocations. |
+| Measured state | The device view: free and used memory read from the GPU, with a freshness flag. |
+| Percentage point (pp) | The arithmetic difference between two percentages. Used for share deviation. |
+| Pre-bind gate | The reconciliation check that runs before a pod is bound. |
+| Reclaim | The transition that returns capacity from an idle lease to the directory. |
+| Reference demo | `make demo` or a named `go run ./cmd/sim -scenario ...` command. Reproduces a mechanism on small deterministic inputs. |
+| Research matrix | The full set of controlled experiments behind the reference numbers. It stays outside the public repository. |
+| Research prototype | Code and documentation for studying a mechanism. Not a production scheduler. |
+| Share deviation | The maximum absolute difference between a tenant's achieved share and its target share, in percentage points. |
+| Snapshot | An immutable copy of the directory at one instant. Stages read a snapshot, not live mutable state. |
+| Spearman rank correlation | A rank-based correlation between two series. Used to compare declared and measured free-memory rankings. |
+| Stale telemetry | A measurement older than the configured maximum age. The gate rejects it rather than guessing. |
+| Terminal state | A lease state that returns capacity and ends the lease: released, expired, or failed. |
