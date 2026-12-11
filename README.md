@@ -33,7 +33,7 @@ The pod waits. When the holder releases, the same pod is admitted. The rest of t
 
 | Failure | What the loop does | Reference demo (`make demo`) | Controlled study | Evidence |
 |---|---|---|---|---|
-| Startup failure | Reconcile measured free memory before bind; reject a stale card | `stock_placed=4/8` → `reconcile_placed=8/8` after the holder releases | startup failures `8.7 → 0` | [reconcile-gate](evidence/reconcile-gate.md) |
+| Startup failure | Reconcile measured free memory before bind; reject a stale card | `stock_placed=4/8` → `reconcile_placed=8/8` after the holder releases | average startup failures per run `8.7 → 0` | [reconcile-gate](evidence/reconcile-gate.md) |
 | Neighbor interference | Score feasible cards by measured neighbor load | sensitive completions `0/8 → 8/8` | completion `8/16 → 16/16` | [interference](evidence/interference-placement.md) |
 | Idle occupancy | A lease reaches a terminal state; reclaim returns capacity | `active_before=1 reclaimed=1 free_mib=6144->8192` | idle occupancy `26.9% → 0` | [idle-reclaim](evidence/idle-reclaim.md) |
 | Unfair accounting | A cumulative ledger replaces the instantaneous share | max deviation `8.33 pp → 1.67 pp` | `9.51 → 1.19 pp`, completion `+29%` | [ledger](evidence/governance-ledger.md) |

@@ -33,7 +33,7 @@ Pod 等待。占用释放后，同一个 Pod 被接纳。闭环的其余部分�
 
 | 损失 | 闭环做什么 | 参考 demo（`make demo`） | 受控实验 | 证据 |
 |---|---|---|---|---|
-| 启动失败 | 绑定前对账实测空闲显存；陈旧遥测直接拒绝 | `stock_placed=4/8` → 占用释放后 `reconcile_placed=8/8` | 启动失败 `8.7 → 0` | [reconcile-gate](evidence/reconcile-gate.md) |
+| 启动失败 | 绑定前对账实测空闲显存；陈旧遥测直接拒绝 | `stock_placed=4/8` → 占用释放后 `reconcile_placed=8/8` | 每轮平均启动失败 `8.7 → 0` | [reconcile-gate](evidence/reconcile-gate.md) |
 | 邻居干扰 | 用实测邻居负载给可行卡打分 | 敏感 Pod 完成 `0/8 → 8/8` | 完成 `8/16 → 16/16` | [interference](evidence/interference-placement.md) |
 | 空占 | 租约进入终态；回收时归还容量 | `active_before=1 reclaimed=1 free_mib=6144->8192` | 空占 `26.9% → 0` | [idle-reclaim](evidence/idle-reclaim.md) |
 | 记账不公 | 用累计账本替代瞬时份额 | 最大偏差 `8.33 pp → 1.67 pp` | `9.51 → 1.19 pp`，完成 `+29%` | [ledger](evidence/governance-ledger.md) |
