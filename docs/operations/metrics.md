@@ -24,6 +24,8 @@ The registry is in `pkg/metrics`. It has no third-party dependency and writes th
 
 Reason codes are stable strings: `ok`, `stale_telemetry`, `measured_shortfall`, `slices`, and `declared_memory`.
 
+The per-card gauges (`reconcile_gap_mib`, `directory_stale_cards`) reflect the last filter request that included the card. The reference extender does not expire a card series, so a card removed from the cluster keeps its last value until the process restarts. A production exporter should add a last-seen timestamp and a TTL.
+
 ## Core metrics
 
 The reference extender does not own leases or the fairness ledger. These metrics are the contract for a core exporter; the governance dashboard uses them and shows no data until that exporter is deployed.
