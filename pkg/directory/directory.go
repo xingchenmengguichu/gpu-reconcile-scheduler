@@ -2,6 +2,7 @@
 package directory
 
 import (
+	"sort"
 	"sync"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
@@ -9,9 +10,9 @@ import (
 
 // Directory is a thread-safe, in-memory card directory.
 type Directory struct {
-	mu    sync.RWMutex
-	cards map[string]*model.Card
-	atMS  int64
+	mu       sync.RWMutex
+	cards    map[string]*model.Card
+	atMillis int64
 }
 
 // New creates a directory from cards.
@@ -24,7 +25,8 @@ func New(cards []model.Card) *Directory {
 	return d
 }
 
-// Snapshot returns a copy of all cards.
+// Snapshot returns a copy of all cards, sorted by card ID so callers see a
+// deterministic order.
 func (d *Directory) Snapshot() model.Snapshot {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
@@ -32,7 +34,8 @@ func (d *Directory) Snapshot() model.Snapshot {
 	for _, c := range d.cards {
 		out = append(out, *c)
 	}
-	return model.Snapshot{Cards: out, AtMS: d.atMS}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return model.Snapshot{Cards: out, AtMillis: d.atMillis}
 }
 
 // Card returns one card by ID.
@@ -46,7 +49,9 @@ func (d *Directory) Card(id string) (model.Card, bool) {
 	return *c, true
 }
 
-// Bind subtracts a pod from both declared and measured free memory.
+// Bind subtracts a pod from both free-memory views. The reference simulator
+// treats a successful bind as immediate usage; a real adapter refreshes the
+// measured view from telemetry instead.
 func (d *Directory) Bind(cardID string, pod model.Pod) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -57,7 +62,7 @@ func (d *Directory) Bind(cardID string, pod model.Pod) {
 	}
 }
 
-// Release adds a pod back to both declared and measured free memory.
+// Release adds a pod back to both free-memory views.
 func (d *Directory) Release(cardID string, pod model.Pod) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -88,8 +93,8 @@ func (d *Directory) SetStale(cardID string, stale bool) {
 }
 
 // SetTime records the directory clock.
-func (d *Directory) SetTime(atMS int64) {
+func (d *Directory) SetTime(atMillis int64) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	d.atMS = atMS
+	d.atMillis = atMillis
 }

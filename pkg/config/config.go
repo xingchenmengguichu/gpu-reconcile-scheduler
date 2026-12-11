@@ -26,7 +26,8 @@ type ClusterConfig struct {
 	SliceCount   int   `json:"slice_count"`
 }
 
-// TelemetryConfig controls freshness.
+// TelemetryConfig controls freshness for the telemetry adapter. The reference
+// core reads the Card.Stale flag; it does not compute sample age itself.
 type TelemetryConfig struct {
 	MaxAge         time.Duration `json:"max_age"`
 	SampleInterval time.Duration `json:"sample_interval"`
@@ -34,9 +35,8 @@ type TelemetryConfig struct {
 
 // ReconcileConfig controls the pre-bind gate.
 type ReconcileConfig struct {
-	Enabled   bool   `json:"enabled"`
-	MarginMiB int64  `json:"margin_mib"`
-	Mode      string `json:"mode"`
+	Enabled   bool  `json:"enabled"`
+	MarginMiB int64 `json:"margin_mib"`
 }
 
 // ScoringConfig controls the soft score.
@@ -46,14 +46,16 @@ type ScoringConfig struct {
 	FragmentationWeight float64 `json:"fragmentation_weight"`
 }
 
-// GovernanceConfig controls deadline and fairness behavior.
+// GovernanceConfig is reserved for the governance layer. The reference ledger
+// demo fixes its own trace; the core does not read these fields yet.
 type GovernanceConfig struct {
 	DeadlineAware  bool           `json:"deadline_aware"`
 	LedgerHalfLife int            `json:"ledger_half_life"`
 	TenantQuota    map[string]int `json:"tenant_quota"`
 }
 
-// FaultConfig controls retry behavior.
+// FaultConfig is reserved for the retry layer. The reference core does not
+// implement retries yet.
 type FaultConfig struct {
 	RetryLimit int           `json:"retry_limit"`
 	Cooldown   time.Duration `json:"cooldown"`
@@ -62,10 +64,10 @@ type FaultConfig struct {
 // Default returns the documented defaults.
 func Default() Config {
 	return Config{
-		Version:    "v1alpha1",
+		Version:    "v1",
 		Cluster:    ClusterConfig{Nodes: 1, CardsPerNode: 8, MemoryMiB: 24576, SliceCount: 4},
 		Telemetry:  TelemetryConfig{MaxAge: 10 * time.Second, SampleInterval: time.Second},
-		Reconcile:  ReconcileConfig{Enabled: true, MarginMiB: 512, Mode: "sequential"},
+		Reconcile:  ReconcileConfig{Enabled: true, MarginMiB: 512},
 		Scoring:    ScoringConfig{InterferenceWeight: 1.0, AccountingWeight: 1.0, FragmentationWeight: 0.5},
 		Governance: GovernanceConfig{DeadlineAware: true, LedgerHalfLife: 60},
 		Fault:      FaultConfig{RetryLimit: 3, Cooldown: 5 * time.Second},

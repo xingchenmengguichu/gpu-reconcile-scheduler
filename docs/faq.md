@@ -64,7 +64,7 @@ Apache-2.0. See [LICENSE](../LICENSE), [NOTICE](../NOTICE), and [TRADEMARK.md](.
 
 ## How do I contribute?
 
-Read [CONTRIBUTING.md](../CONTRIBUTING.md). Small pull requests, tests with behavior changes, conventional commits, DCO sign-off, and no secrets.
+Read [CONTRIBUTING.md](../CONTRIBUTING.md) and the [review guide](contributing/review.md). Small pull requests, tests with behavior changes, conventional commits, DCO sign-off, and no secrets.
 
 ## Where do I report a security issue?
 

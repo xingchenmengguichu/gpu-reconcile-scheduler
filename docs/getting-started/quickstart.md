@@ -20,22 +20,24 @@ cd gpu-reconcile-scheduler
 make demo
 ```
 
-`make demo` builds the module and runs every reference scenario. Expected output:
+`make demo` builds the module, runs every reference scenario, and checks the printed lines against `hack/expected-demo.txt`. Expected output:
 
 ```text
-scenario=reconcile-gate stock=4/8 reconcile=8/8 startup_failures=4->0
-scenario=interference stock=0/8 aware=8/8
-scenario=ledger instantaneous=9.51pp cumulative=1.19pp
+scenario=reconcile-gate stock_placed=4/8 stock_unplaced=4 reconcile_placed=8/8 reconcile_unplaced=0
+scenario=interference stock_sensitive=0/8 aware_sensitive=8/8
+scenario=reclaim active_before=1 reclaimed=1 free_mib=6144->8192
+scenario=ledger instantaneous=8.33pp cumulative=1.67pp
 scenario=real-gap H=0..6144 gap=1088+H spearman=1.0
 ```
 
-The values should match. The real-gap scenario also prints one line per hidden hold before its summary line. The demo is deterministic.
+The real-gap scenario also prints one line per hidden hold before its summary line. The demo is deterministic.
 
 ## Run one scenario
 
 ```bash
 go run ./cmd/sim -scenario reconcile
 go run ./cmd/sim -scenario interference
+go run ./cmd/sim -scenario reclaim
 go run ./cmd/sim -scenario ledger
 go run ./cmd/sim -scenario real-gap
 ```
@@ -44,14 +46,16 @@ go run ./cmd/sim -scenario real-gap
 |---|---|---|
 | `reconcile` | Pre-bind gate rejects a declared-fit placement that the measurement cannot satisfy | [evidence/reconcile-gate.md](../../evidence/reconcile-gate.md) |
 | `interference` | Sensitive pods avoid a noisy card when the score uses measured load | [evidence/interference-placement.md](../../evidence/interference-placement.md) |
-| `ledger` | Cumulative shares reduce deviation against a target | [evidence/governance-ledger.md](../../evidence/governance-ledger.md) |
+| `reclaim` | An idle lease expires and returns its capacity in one operation | [evidence/idle-reclaim.md](../../evidence/idle-reclaim.md) |
+| `ledger` | A cumulative ledger reduces deviation against a target | [evidence/governance-ledger.md](../../evidence/governance-ledger.md) |
 | `real-gap` | Declared free memory overstates measured free memory by a fixed offset plus the hidden hold | [evidence/real-gap-anchor.md](../../evidence/real-gap-anchor.md) |
 
 ## Read the output
 
-- `stock` is the baseline path: first-fit on declared state, or the stock placement rule for the scenario.
-- `reconcile` and `aware` are the paths that use the mechanism under test.
-- `startup_failures=4->0` means the baseline path had failures and the tested path had none.
+- `stock_*` is the baseline path: first-fit on the declared view with a measured startup check.
+- `reconcile_*`, `aware_*`, and `cumulative` are the paths that use the mechanism under test.
+- `stock_placed=4/8` means four of eight pods were placed; `stock_unplaced=4` means the other four found no card that passed the measured check.
+- `active_before` is the number of active leases before reclaim; `free_mib` is measured free memory before and after.
 - `pp` means percentage points. `H` is the hidden hold in MiB. `spearman` is a rank correlation.
 - A value of `8/8` is completions or admissions out of the offered count, not a success rate over time.
 
@@ -63,7 +67,8 @@ go run ./cmd/sim -scenario real-gap
 | `pkg/model/types.go` | Card, pod, lease, snapshot, event, and metrics types |
 | `pkg/model/interfaces.go` | The seven stage interfaces |
 | `pkg/reconcile/reconcile.go` | Pre-bind gate |
-| `pkg/lease/lease.go` | Five-state lease store and reclaim |
+| `pkg/lease/lease.go` | Five-state lease store |
+| `pkg/execute/execute.go` | Bind, complete, evict, and reclaim with capacity return |
 | `pkg/config/config.go` | Configuration surface and defaults |
 
 ## Verify a change
@@ -72,7 +77,7 @@ go run ./cmd/sim -scenario real-gap
 make verify
 ```
 
-`make verify` runs formatting, vet, tests, and the repository checks. It needs Bash and the scripts under `hack/`. If your checkout does not include them, run `go test ./...` and `go vet ./...` for a partial check.
+`make verify` checks formatting, runs vet and tests, regenerates the version file, and runs the naming, sensitive, link, docs, and demo checks. It needs Bash and the scripts under `hack/`.
 
 ## Troubleshooting
 
@@ -81,8 +86,8 @@ make verify
 | `go: command not found` | Install Go 1.24 or later and reopen the shell |
 | `make: command not found` | Install make or run the `go run` command directly |
 | `bash: command not found` on Windows | Use Git Bash |
-| Output differs from this page | Check `make version` and the commit; the demo should match the release |
-| A scenario name is rejected | Use `reconcile`, `interference`, `ledger`, `real-gap`, or `all` |
+| Output differs from this page | Run `make docs-check`; it names the line that drifted |
+| A scenario name is rejected | Use `reconcile`, `interference`, `reclaim`, `ledger`, `real-gap`, or `all` |
 
 ## Next
 

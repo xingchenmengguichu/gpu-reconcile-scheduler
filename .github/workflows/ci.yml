@@ -55,6 +55,17 @@ jobs:
       - name: build
         run: go build ./...
 
+      - name: version check
+        run: |
+          make version
+          git diff --exit-code internal/version/version.go
+
+      - name: docs check
+        run: bash hack/verify-docs.sh
+
+      - name: demo check
+        run: bash hack/demo.sh
+
       - name: Upload coverage
         uses: actions/upload-artifact@v4
         with:

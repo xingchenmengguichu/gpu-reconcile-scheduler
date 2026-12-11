@@ -28,19 +28,20 @@ type Card struct {
 // FreeSlices returns the declared free slice count.
 func (c Card) FreeSlices() int { return c.SliceCount - c.UsedSlices }
 
-// GapMiB returns declared free memory minus measured free memory.
+// GapMiB returns declared free memory minus measured free memory. A positive
+// value means the declared view overstates free capacity.
 func (c Card) GapMiB() int64 { return c.DeclaredFreeMiB - c.MeasuredFreeMiB }
 
 // Pod is a scheduling request.
 type Pod struct {
-	ID         string
-	Slices     int
-	MemoryMiB  int64
-	DurationMS int64
-	DeadlineMS int64
-	SubmitMS   int64
-	Tenant     string
-	Sensitive  bool
+	ID             string
+	Slices         int
+	MemoryMiB      int64
+	DurationMillis int64
+	DeadlineMillis int64
+	SubmitMillis   int64
+	Tenant         string
+	Sensitive      bool
 }
 
 // Placement is a node and card assignment.
@@ -68,31 +69,31 @@ const (
 
 // Lease is an occupancy contract. Every lease reaches a terminal state.
 type Lease struct {
-	ID           string
-	PodID        string
-	Placement    Placement
-	State        LeaseState
-	StartMS      int64
-	EndMS        int64
-	LastActiveMS int64
-	MemoryMiB    int64
-	Slices       int
-	Tenant       string
+	ID               string
+	PodID            string
+	Placement        Placement
+	State            LeaseState
+	StartMillis      int64
+	EndMillis        int64
+	LastActiveMillis int64
+	MemoryMiB        int64
+	Slices           int
+	Tenant           string
 }
 
 // Snapshot is an immutable view of the directory at one instant.
 type Snapshot struct {
-	Cards []Card
-	AtMS  int64
+	Cards    []Card
+	AtMillis int64
 }
 
 // Event is an audit record.
 type Event struct {
-	Kind   string
-	PodID  string
-	CardID string
-	AtMS   int64
-	Detail string
+	Kind     string
+	PodID    string
+	CardID   string
+	AtMillis int64
+	Detail   string
 }
 
 // Metrics is the evaluator's aggregate view.

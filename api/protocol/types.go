@@ -1,6 +1,7 @@
-// Package v1alpha1 defines the wire types shared by the extender and the
-// kube-scheduler plugin. The types are intentionally small and stable.
-package v1alpha1
+// Package protocol defines the request and response types shared by the
+// HTTP extender and the kube-scheduler plugin. The types are intentionally
+// small and stable.
+package protocol
 
 // Card is the wire representation of a GPU card.
 type Card struct {
@@ -18,12 +19,12 @@ type Card struct {
 
 // Pod is the wire representation of a scheduling request.
 type Pod struct {
-	ID         string `json:"id"`
-	Slices     int    `json:"slices"`
-	MemoryMiB  int64  `json:"memory_mib"`
-	DeadlineMS int64  `json:"deadline_ms"`
-	Tenant     string `json:"tenant"`
-	Sensitive  bool   `json:"sensitive"`
+	ID             string `json:"id"`
+	Slices         int    `json:"slices"`
+	MemoryMiB      int64  `json:"memory_mib"`
+	DeadlineMillis int64  `json:"deadline_ms"`
+	Tenant         string `json:"tenant"`
+	Sensitive      bool   `json:"sensitive"`
 }
 
 // FilterRequest is the extender filter payload.

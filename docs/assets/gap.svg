@@ -1,0 +1,38 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 760 260" width="760" height="260" role="img" aria-labelledby="gapTitle gapDesc">
+  <title id="gapTitle">One card, two views</title>
+  <desc id="gapDesc">A 24 GiB card with 4 GiB declared use, 9 GiB of undeclared use, and 11 GiB measured free. The declared view reports 20 GiB free; a 12 GiB pod passes the declared check and fails at startup.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#57606a"/>
+    </marker>
+    <style>
+      .title { font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif; font-size:18px; font-weight:700; fill:#1f2328; }
+      .seg { font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif; font-size:12px; font-weight:600; fill:#1f2328; }
+      .note { font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Helvetica,Arial,sans-serif; font-size:12px; fill:#57606a; }
+      .bracket { stroke:#57606a; stroke-width:1.2; fill:none; }
+      .arrow { stroke:#57606a; stroke-width:1.5; fill:none; marker-end:url(#arrow); }
+    </style>
+  </defs>
+
+  <rect x="0.5" y="0.5" width="759" height="259" rx="14" fill="#ffffff" stroke="#d0d7de"/>
+  <text x="24" y="32" class="title">One 24 GiB card, two views</text>
+
+  <rect x="24" y="64" width="119" height="56" rx="6" fill="#d0d7de"/>
+  <text x="83" y="96" text-anchor="middle" class="seg">4 GiB declared</text>
+
+  <rect x="143" y="64" width="267" height="56" fill="#ffd8a8"/>
+  <text x="276" y="96" text-anchor="middle" class="seg">9 GiB undeclared</text>
+
+  <rect x="410" y="64" width="326" height="56" rx="6" fill="#dafbe1"/>
+  <text x="573" y="96" text-anchor="middle" class="seg">11 GiB free</text>
+
+  <path d="M 143 140 L 143 148 L 736 148 L 736 140" class="bracket"/>
+  <text x="440" y="136" text-anchor="middle" class="note">declared free 20 GiB</text>
+
+  <path d="M 410 170 L 410 178 L 736 178 L 736 170" class="bracket"/>
+  <text x="573" y="166" text-anchor="middle" class="note">measured free 11 GiB</text>
+
+  <line x1="573" y1="200" x2="573" y2="188" class="arrow"/>
+  <text x="24" y="212" class="note">A 12 GiB pod passes the declared check (20 ≥ 12).</text>
+  <text x="24" y="234" class="note">The gate rejects it: 11 − 0.5 = 10.5 GiB &lt; 12 GiB.</text>
+</svg>

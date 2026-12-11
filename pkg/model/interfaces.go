@@ -22,17 +22,20 @@ type Scorer interface {
 	Score(pod Pod, card Card) float64
 }
 
-// Executor is the Execute stage.
+// Executor is the Execute and Reclaim stage. Reclaim expires idle leases and
+// returns their capacity to the directory in one operation, so a caller cannot
+// leave an expired lease holding memory.
 type Executor interface {
-	Bind(pod Pod, placement Placement, nowMS int64) Lease
-	Evict(leaseID, reason string, nowMS int64) bool
+	Bind(pod Pod, placement Placement, nowMillis int64) Lease
+	Evict(leaseID, reason string, nowMillis int64) bool
+	Reclaim(nowMillis, idleAfterMillis int64) []Lease
 }
 
-// LeaseManager is the Reclaim stage.
+// LeaseManager stores leases and moves them between lifecycle states.
 type LeaseManager interface {
-	Acquire(pod Pod, placement Placement, nowMS int64) Lease
-	Release(id string, state LeaseState, nowMS int64) (Lease, bool)
-	Reclaim(nowMS, idleAfterMS int64) []Lease
+	Acquire(pod Pod, placement Placement, nowMillis int64) Lease
+	Release(id string, state LeaseState, nowMillis int64) (Lease, bool)
+	Reclaim(nowMillis, idleAfterMillis int64) []Lease
 }
 
 // Evaluator is the Evaluate stage.
