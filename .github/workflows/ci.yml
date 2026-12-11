@@ -87,19 +87,6 @@ jobs:
           grep -q 'Apache License' LICENSE
           grep -q 'Version 2.0' LICENSE
 
-  markdown:
-    name: markdown lint (advisory)
-    runs-on: ubuntu-latest
-    continue-on-error: true
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-
-      - name: markdownlint
-        uses: DavidAnson/markdownlint-cli2-action@v19
-        with:
-          globs: "**/*.md"
-
   label:
     name: pull request labels
     if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
