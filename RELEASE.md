@@ -29,6 +29,10 @@ Pre-1.0, a behavioral or interface change still ships as a patch increment. The 
 
 Promotion path: development build, test build, release candidate, final. A hotfix candidate can skip the test build when the fix is small and covered by a regression test; the release notes state why. Do not treat the suffixes as interchangeable; a test build is not a release candidate.
 
+## Branch rules
+
+`main` is the release branch; `dev` is the integration branch. Changes reach `dev` through a pull request and move to `main` in a release merge. `main` requires green `build and test` and `repository guards` checks, one approval when a second maintainer exists, linear history, and no force pushes or deletions. Release tags are annotated and never moved.
+
 ## Artifact synchronization
 
 One version string appears in several places. They move together in the same release commit:
