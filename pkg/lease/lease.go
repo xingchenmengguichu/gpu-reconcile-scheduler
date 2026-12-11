@@ -3,6 +3,7 @@ package lease
 
 import (
 	"fmt"
+	"sort"
 	"sync"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
@@ -86,6 +87,7 @@ func (m *Manager) Reclaim(nowMillis, idleAfterMillis int64) []model.Lease {
 		m.leases[id] = l
 		out = append(out, l)
 	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
 }
 
@@ -105,5 +107,6 @@ func (m *Manager) List() []model.Lease {
 	for _, l := range m.leases {
 		out = append(out, l)
 	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
 }

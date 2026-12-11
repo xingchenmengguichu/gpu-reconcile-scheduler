@@ -1,21 +1,20 @@
 // Package config defines the public configuration surface.
 //
-// The surface is deliberately small. Experimental mechanisms live behind
-// feature gates and are off by default.
+// The surface is deliberately small. A mechanism that is not implemented does
+// not get a switch.
 package config
 
 import "time"
 
 // Config is the root configuration.
 type Config struct {
-	Version      string           `json:"config_version"`
-	Cluster      ClusterConfig    `json:"cluster"`
-	Telemetry    TelemetryConfig  `json:"telemetry"`
-	Reconcile    ReconcileConfig  `json:"reconcile"`
-	Scoring      ScoringConfig    `json:"scoring"`
-	Governance   GovernanceConfig `json:"governance"`
-	Fault        FaultConfig      `json:"fault"`
-	FeatureGates map[string]bool  `json:"feature_gates"`
+	Version    string           `json:"config_version"`
+	Cluster    ClusterConfig    `json:"cluster"`
+	Telemetry  TelemetryConfig  `json:"telemetry"`
+	Reconcile  ReconcileConfig  `json:"reconcile"`
+	Scoring    ScoringConfig    `json:"scoring"`
+	Governance GovernanceConfig `json:"governance"`
+	Fault      FaultConfig      `json:"fault"`
 }
 
 // ClusterConfig describes the simulated or observed cluster.
@@ -71,10 +70,5 @@ func Default() Config {
 		Scoring:    ScoringConfig{InterferenceWeight: 1.0, AccountingWeight: 1.0, FragmentationWeight: 0.5},
 		Governance: GovernanceConfig{DeadlineAware: true, LedgerHalfLife: 60},
 		Fault:      FaultConfig{RetryLimit: 3, Cooldown: 5 * time.Second},
-		FeatureGates: map[string]bool{
-			"gang_preemption": false,
-			"split_placement": false,
-			"defragmentation": false,
-		},
 	}
 }

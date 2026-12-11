@@ -11,25 +11,37 @@ import (
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/api/protocol"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/feasibility"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/metrics"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/reconcile"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/scoring"
 )
+
+const maxBodyBytes = 1 << 20
 
 func main() {
 	addr := flag.String("addr", ":8080", "listen address")
 	margin := flag.Int64("margin-mib", 512, "reconciliation margin in MiB")
 	flag.Parse()
 
-	handler := newHandler(reconcile.Gate{MarginMiB: *margin})
+	registry := metrics.New()
+	handler := newHandler(reconcile.Gate{MarginMiB: *margin}, registry)
 	mux := http.NewServeMux()
-	mux.HandleFunc("/filter", handler.filter)
-	mux.HandleFunc("/prioritize", handler.prioritize)
-	mux.HandleFunc("/preempt", handler.preempt)
+	mux.HandleFunc("/filter", handler.instrument("filter", handler.filter))
+	mux.HandleFunc("/prioritize", handler.instrument("prioritize", handler.prioritize))
+	mux.HandleFunc("/preempt", handler.instrument("preempt", handler.preempt))
+	mux.HandleFunc("/metrics", handler.metrics)
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux.HandleFunc("/readyz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 
-	server := &http.Server{Addr: *addr, Handler: mux, ReadHeaderTimeout: 5 * time.Second}
+	server := &http.Server{
+		Addr:              *addr,
+		Handler:           mux,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      15 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
 	log.Printf("extender listening on %s", *addr)
 	if err := server.ListenAndServe(); err != nil {
 		log.Fatal(err)
@@ -37,41 +49,76 @@ func main() {
 }
 
 type handler struct {
-	gate    reconcile.Gate
-	checker feasibility.Checker
-	scorer  scoring.Scorer
+	gate     reconcile.Gate
+	checker  feasibility.Checker
+	scorer   scoring.Scorer
+	registry *metrics.Registry
 }
 
-func newHandler(gate reconcile.Gate) *handler {
+func newHandler(gate reconcile.Gate, registry *metrics.Registry) *handler {
 	return &handler{
-		gate:    gate,
-		checker: feasibility.Checker{},
-		scorer:  scoring.Scorer{Weights: scoring.Weights{Interference: 1, Accounting: 1, Fragmentation: 0.5}},
+		gate:     gate,
+		checker:  feasibility.Checker{},
+		scorer:   scoring.Scorer{Weights: scoring.Weights{Interference: 1, Accounting: 1, Fragmentation: 0.5}},
+		registry: registry,
 	}
 }
 
 func (h *handler) filter(w http.ResponseWriter, r *http.Request) {
+	if !requirePost(w, r) {
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
 	var req protocol.FilterRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	pod := toPod(req.Pod)
-	var out []string
+	cards := make([]string, 0, len(req.Cards))
+	firstReason := ""
 	for _, c := range req.Cards {
 		card := toCard(c)
-		if !h.checker.Fits(pod, card) {
+		stale := 0.0
+		if card.Stale {
+			stale = 1
+		}
+		h.registry.Set("directory_stale_cards", metrics.Labels{"node": card.Node, "card": card.ID}, stale)
+		h.registry.Set("reconcile_gap_mib", metrics.Labels{"node": card.Node, "card": card.ID}, float64(card.GapMiB()))
+
+		decision := h.gate.Check(pod, card)
+		h.registry.Add("reconcile_decisions_total", metrics.Labels{
+			"decision": decisionName(decision.Admit),
+			"reason":   decision.Reason,
+		}, 1)
+		if !decision.Admit {
+			if firstReason == "" {
+				firstReason = decision.Reason
+			}
 			continue
 		}
-		if !h.gate.Check(pod, card).Admit {
+		fit := h.checker.Check(pod, card)
+		if !fit.Admit {
+			h.registry.Add("feasibility_rejections_total", metrics.Labels{"reason": fit.Reason}, 1)
+			if firstReason == "" {
+				firstReason = fit.Reason
+			}
 			continue
 		}
-		out = append(out, card.ID)
+		cards = append(cards, card.ID)
 	}
-	writeJSON(w, protocol.FilterResponse{Cards: out})
+	resp := protocol.FilterResponse{Cards: cards}
+	if len(cards) == 0 {
+		resp.Reason = firstReason
+	}
+	writeJSON(w, resp)
 }
 
 func (h *handler) prioritize(w http.ResponseWriter, r *http.Request) {
+	if !requirePost(w, r) {
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
 	var req protocol.PrioritizeRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -88,6 +135,10 @@ func (h *handler) prioritize(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *handler) preempt(w http.ResponseWriter, r *http.Request) {
+	if !requirePost(w, r) {
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
 	var req protocol.PreemptRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -105,6 +156,52 @@ func (h *handler) preempt(w http.ResponseWriter, r *http.Request) {
 		order = append(order, v.PodID)
 	}
 	writeJSON(w, protocol.PreemptResponse{Order: order})
+}
+
+func (h *handler) metrics(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+	if err := h.registry.WritePrometheus(w); err != nil {
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+	}
+}
+
+func (h *handler) instrument(method string, next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
+		sw := &statusWriter{ResponseWriter: w, status: http.StatusOK}
+		h.registry.Add("extender_requests_total", metrics.Labels{"method": method}, 1)
+		next(sw, r)
+		if sw.status >= http.StatusBadRequest {
+			h.registry.Add("extender_errors_total", metrics.Labels{"method": method}, 1)
+		}
+		h.registry.Observe("extender_request_duration_seconds", metrics.Labels{"method": method}, time.Since(start).Seconds())
+	}
+}
+
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *statusWriter) WriteHeader(code int) {
+	w.status = code
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func requirePost(w http.ResponseWriter, r *http.Request) bool {
+	if r.Method == http.MethodPost {
+		return true
+	}
+	w.Header().Set("Allow", http.MethodPost)
+	http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+	return false
+}
+
+func decisionName(admit bool) string {
+	if admit {
+		return "admit"
+	}
+	return "reject"
 }
 
 func writeJSON(w http.ResponseWriter, value any) {
