@@ -11,7 +11,7 @@ A pre-bind reconciliation gate plus a terminal-state occupancy contract, express
 | Level | Claim | Evidence | Status |
 |---|---|---|---|
 | Mechanism | The gate rejects a declared fit when measured free memory minus the margin is below the request | `make demo`, unit tests | Proven |
-| Effect | Controlled traces show startup failures 8.7 → 0, completion 8/16 → 16/16, idle occupancy 26.9% → 0, share deviation 9.51 → 1.19 pp | Research matrix, summarized in `evidence/` | Measured once; not independently replicated |
+| Effect | Controlled traces show average startup failures per run 8.7 → 0, completion 8/16 → 16/16, idle occupancy 26.9% → 0, share deviation 9.51 → 1.19 pp | Research matrix, summarized in `evidence/` | Measured once; not independently replicated |
 | Product | The scheduler can replace or extend a production scheduler | None | Not claimed |
 
 ## What is new and what is borrowed

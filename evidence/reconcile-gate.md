@@ -2,7 +2,7 @@
 
 ## Claim
 
-A pre-bind gate that compares measured free memory with the request plus a margin rejects placements the declared view would admit. In the reference demo, the stock path places 4 of 8 pods and the gate places 8 of 8 after the holder releases. In the controlled study, startup failures fall from 8.7 to 0.
+A pre-bind gate that compares measured free memory with the request plus a margin rejects placements the declared view would admit. In the reference demo, the stock path places 4 of 8 pods and the gate places 8 of 8 after the holder releases. In the controlled study, average startup failures per run fall from 8.7 to 0.
 
 ## Setup
 
@@ -31,7 +31,7 @@ The gate also rejects a card marked stale. The demo uses pre-set measured values
 | Stock | 4/8 | 4 | Not measured; the startup check prevents the bind |
 | Reconcile gate | 8/8 | 0 | 0 |
 
-Reference research result: controlled startup failures `8.7 → 0`.
+Reference research result: average controlled startup failures per run `8.7 → 0`.
 
 The demo and the controlled study use different baselines. The demo's stock path checks measured memory before it places a pod, so it strands capacity instead of binding an unsafe pod. The controlled study's baseline trusts the declared view and counts the pods that fail at startup. Both are failures of the same missing gate, but they are not the same measurement. Do not convert one into the other.
 
