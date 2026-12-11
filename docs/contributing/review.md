@@ -14,6 +14,8 @@ A pull request merges only when:
 
 GitHub branch protection is not available on a private repository on the free plan. Until the repository is public or the plan changes, maintainers apply these rules by convention and record an exception in the pull request. The intended settings are in [RELEASE.md](../../RELEASE.md#branch-rules).
 
+While the project has one maintainer, the owner records a self-review in the pull request. The second approval requirement starts when a second maintainer joins.
+
 ## Author checklist
 
 - One concern per pull request. A refactor, a behavior change, and a documentation rewrite are three pull requests.
