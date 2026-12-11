@@ -1,0 +1,12 @@
+# Maintainers
+
+This repository has a single maintainer. Reviews and release approvals route
+through the repository owner.
+
+* @xingchenmengguichu
+
+# Path ownership
+
+/.github/ @xingchenmengguichu
+/deploy/ @xingchenmengguichu
+/hack/ @xingchenmengguichu

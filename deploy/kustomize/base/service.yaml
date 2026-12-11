@@ -1,0 +1,17 @@
+apiVersion: v1
+kind: Service
+metadata:
+  name: gpu-reconcile-scheduler
+  labels:
+    app.kubernetes.io/name: gpu-reconcile-scheduler
+    app.kubernetes.io/component: extender
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: gpu-reconcile-scheduler
+    app.kubernetes.io/component: extender
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+      protocol: TCP

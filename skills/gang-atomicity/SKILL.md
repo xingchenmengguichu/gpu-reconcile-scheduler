@@ -1,0 +1,54 @@
+---
+name: gang-atomicity
+description: Design or review all-or-nothing gang placement. Use when touching the gang_preemption gate, the executor, or partial-bind recovery.
+---
+
+# Gang atomicity
+
+## When to use
+
+- Implementing or reviewing gang placement.
+- Changing `gang_preemption` or a related feature gate.
+- Handling a partial bind, a mid-gang eviction, or a gang timeout.
+- Writing a scenario where a group of pods must land together.
+
+## Procedure
+
+1. Read `docs/architecture/overview.md` and `pkg/execute/execute.go`.
+2. Define the gang: member IDs, size, placement constraints, and the timeout budget.
+3. Reserve every member before the first bind. A reservation holds capacity without opening an active lease.
+4. Bind in a deterministic order. Create one lease per member and record one audit event per transition.
+5. On any failure, release every reservation and every lease opened for the gang. The result is all members or none.
+6. Make the failure path idempotent. A retry after a rollback must not double-release capacity.
+7. Test: success, one member too large, mid-gang eviction, timeout, duplicate member, retry after rollback.
+8. Record the outcome in the audit trail. A gang failure without a reason is a defect.
+
+```bash
+go test ./pkg/execute ./pkg/lease
+go run ./cmd/sim -scenario reconcile
+```
+
+The reference core does not ship a gang executor. The feature gate reserves the name; the procedure above is the design and review guide for adding one.
+
+## Pitfalls
+
+- Binding members as they are found. That is a partial gang, not a gang.
+- Holding reservations with no expiry. A failed gang then leaks capacity.
+- Treating a gang as one pod with a larger request. Feasibility and leases are per member.
+- Rolling back leases but not the directory, or the reverse.
+- Releasing a lease twice because the rollback path runs on every retry.
+- Turning the feature gate on by default before the failure tests exist.
+
+## Code pointers
+
+- `pkg/execute/execute.go`
+- `pkg/lease/lease.go`
+- `pkg/model/types.go`
+- `pkg/config/config.go`
+- `pkg/feasibility/feasibility.go`
+
+## Evidence
+
+- `docs/architecture/overview.md`
+- `evidence/idle-reclaim.md`
+- `evidence/boundaries.md`

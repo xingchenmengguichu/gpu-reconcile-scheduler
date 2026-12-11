@@ -1,0 +1,49 @@
+groups:
+  - name: gpu-reconcile-scheduler
+    interval: 30s
+    rules:
+      - alert: ReconcileGapHigh
+        expr: max by (node, card) (reconcile_gap_mib) > 2048
+        for: 10m
+        labels:
+          severity: warning
+          component: reconcile
+        annotations:
+          summary: GPU reconciliation gap above 2 GiB
+          description: >-
+            Declared free memory exceeds measured free memory by more than
+            2 GiB on {{ $labels.node }}/{{ $labels.card }} for 10 minutes.
+            New binds on this card may fail at startup.
+
+      - alert: LeaseReclaimStalled
+        expr: >-
+          max(lease_active_total) > 0
+          and on()
+          (max(increase(lease_reclaimed_total[30m]) or vector(0)) == 0)
+        for: 15m
+        labels:
+          severity: warning
+          component: lease
+        annotations:
+          summary: Active leases exist but none were reclaimed
+          description: >-
+            lease_active_total is above zero while lease_reclaimed_total has
+            not increased for 30 minutes. Idle occupancy may be stuck without
+            a terminal state.
+
+      - alert: ExtenderErrorRateHigh
+        expr: >-
+          sum(rate(extender_errors_total[5m]))
+          /
+          clamp_min(sum(rate(extender_requests_total[5m])), 0.001)
+          > 0.05
+        for: 10m
+        labels:
+          severity: critical
+          component: extender
+        annotations:
+          summary: Extender error rate above 5 percent
+          description: >-
+            More than 5 percent of filter, prioritize, or preempt requests have
+            failed for 10 minutes. Check API server connectivity and stale
+            telemetry before allowing new binds.

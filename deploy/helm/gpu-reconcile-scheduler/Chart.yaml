@@ -1,0 +1,17 @@
+apiVersion: v2
+name: gpu-reconcile-scheduler
+description: Pre-bind GPU reconciliation for Kubernetes scheduling
+type: application
+version: 0.0.1
+appVersion: "0.0.1"
+kubeVersion: ">=1.26.0-0"
+home: https://github.com/xingchenmengguichu/gpu-reconcile-scheduler
+sources:
+  - https://github.com/xingchenmengguichu/gpu-reconcile-scheduler
+keywords:
+  - gpu
+  - scheduling
+  - kubernetes
+  - reconciliation
+annotations:
+  artifacthub.io/license: Apache-2.0

@@ -1,0 +1,55 @@
+name: Design discussion
+description: Open an interface, algorithm, or system-level design question.
+title: "design: "
+labels: ["kind/design"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this template for decisions that change an interface or a failure
+        model. Small implementation choices belong in a pull request.
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Context
+      description: Current behavior and the constraint that forces a change.
+    validations:
+      required: true
+
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposal
+      description: Interfaces, data flow, and state transitions.
+    validations:
+      required: true
+
+  - type: textarea
+    id: interfaces
+    attributes:
+      label: Interfaces affected
+      description: Which of the seven interfaces change, and how.
+    validations:
+      required: true
+
+  - type: textarea
+    id: failure-modes
+    attributes:
+      label: Failure modes
+      description: Timeout, stale telemetry, partial bind, lease leak, or split-brain behavior.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives and trade-offs
+
+  - type: textarea
+    id: test-plan
+    attributes:
+      label: Test and evidence plan
+      description: Which deterministic scenario or benchmark would demonstrate the change?
+    validations:
+      required: true

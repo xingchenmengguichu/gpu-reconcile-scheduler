@@ -48,7 +48,7 @@ make demo
 ```text
 scenario=reconcile-gate  stock=4/8  reconcile=8/8  startup_failures=4->0
 scenario=interference    stock=0/8  aware=8/8
-scenario=ledger          instantaneous=18.3pp  cumulative=2.1pp
+scenario=ledger          instantaneous=9.51pp  cumulative=1.19pp
 scenario=real-gap        H=0..6144  gap=1088+H  spearman=1.0
 ```
 
@@ -58,7 +58,7 @@ scenario=real-gap        H=0..6144  gap=1088+H  spearman=1.0
 |---|---|---|
 | 仿真 / 参考核心 | stable | 确定性，无需集群 |
 | HTTP extender | beta | filter / prioritize / preempt，不 bind |
-| kube-scheduler 插件 | alpha | Filter + Score；无 Reserve/PreBind/Bind |
+| kube-scheduler 插件 | scaffold | Filter/Score 接口；实现待补；无 Reserve/PreBind/Bind |
 | 真实 GPU 集群 | 未开始 | 只有单卡锚点；不声称生产 |
 
 ## 为什么不是 X

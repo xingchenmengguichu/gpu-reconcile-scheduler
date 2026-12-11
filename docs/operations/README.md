@@ -1,0 +1,115 @@
+# Operations
+
+The reference core is a research prototype. This page covers the signals you can observe in the simulator and the extension surfaces, and the failure paths you can diagnose. It is not a production runbook.
+
+## What runs
+
+| Process | State | What it does |
+|---|---|---|
+| Reference core and simulator | Stable | Runs the loop in one process; no cluster |
+| HTTP extender | Beta | Filter, prioritize, and preempt over HTTP; no bind |
+| kube-scheduler plugin | Alpha | Filter and Score hooks are stubs; no Reserve, PreBind, or Bind |
+
+The core keeps cards, leases, events, and metrics in memory. A restart loses them. A deployment that needs durable state must add persistence before it can be operated as a service.
+
+## Signals
+
+`pkg/evaluate` records these counters and totals:
+
+| Field | Meaning | First check |
+|---|---|---|
+| `Admitted` | Pods bound through the executor | Compare with offered pods |
+| `Rejected` | Pods rejected by the gate or a stage | Inspect the reason on the event |
+| `StartupFailures` | Binds that failed after admission | Check the gate, telemetry, and the workload's start path |
+| `Completed` | Leases released after a successful run | Compare with admitted |
+| `DeadlineMet` | Pods that met a deadline | Check the deadline policy and queue delay |
+| `Reclaimed` | Leases evicted through the executor; a direct `Reclaim` call is not counted | Check the audit event and the lease list |
+| `ReconcileGapMiB` | Sum of observed declared-minus-measured gaps | Inspect per-card values before acting |
+
+When you export these values, name them `subsystem_name_unit`, for example `scheduler_reconcile_gap_mib` or `scheduler_admitted_total`. Keep the unit in the name.
+
+The reference executor increments admitted, completed, and reclaimed. The rejected, startup-failure, deadline, and gap counters are available but need a caller. Treat a zero in those fields as "not recorded", not as "none happened".
+
+Audit events carry the pod, the card, the time, and a detail string. An empty audit trail means the decision cannot be reconstructed; treat that as a defect.
+
+## Diagnosis order
+
+1. Check telemetry freshness. A stale sample makes every later number suspect.
+2. Check the gap for the affected cards. A large positive gap means the declared view is optimistic.
+3. Check rejection reasons. Separate gate rejections from feasibility rejections.
+4. Check lease states. An active lease with no work is a leak.
+5. Check the bind path. A partial bind leaves the directory and the lease store inconsistent.
+
+## Playbooks
+
+### Reconcile rejections spike
+
+- Read the rejection reason. `stale telemetry` and `measured free below request plus margin` have different causes.
+- Compare `MeasuredFreeMiB` with the request and the configured margin.
+- Check for an undeclared holder on the card. Do not lower the margin to clear the alert.
+- If the measurement source is wrong, fix the source. The gate is doing its job.
+
+### Stale telemetry
+
+- Check the sampler and the configured maximum age.
+- Check the clock on the node and the process. A skewed clock can make a fresh sample look old.
+- Check whether the card was removed and re-added. A missing card should reject, not inherit old values.
+- Do not disable the freshness check to restore admissions.
+
+### Lease leak
+
+- List leases and find active leases whose pod is gone.
+- Check `LastActiveMS`. A lease with no recent activity is a reclaim candidate.
+- Use the executor's evict path so the directory and the lease record move together. Do not delete the record.
+- Fix the caller that failed to complete or evict. A manual release hides the defect.
+
+### Partial bind
+
+- A bind that updates the directory but fails to open a lease, or the reverse, is a defect.
+- Stop admissions for the affected card.
+- Restore the directory from the measured state and release the orphan lease.
+- Add a regression test for the failure injection.
+
+### Gang failure
+
+- Gang execution is behind `gang_preemption` and is off by default.
+- The reference core does not ship a gang executor. A partial gang is a defect, not a degraded mode.
+- If you implement gang placement, reserve all members before the first bind and release every reservation on failure.
+
+### Accounting drift
+
+- Compare the instantaneous share with the cumulative ledger for the same arrivals.
+- Check the ledger half-life and the tenant quota.
+- A cumulative result that differs from the instantaneous result is expected; the question is which one matches the policy.
+- Do not change the half-life without an evidence update.
+
+### Directory and device disagree
+
+- Read both values for the same card at the same time.
+- Check the sample age and the card identity.
+- If the gap is stable, record it as an anchor. If it moves, look for an undeclared holder or a stale cache.
+- Do not average the two views. The gate needs the measured view.
+
+## Configuration changes
+
+Change one key at a time. Record the old value, the new value, and the scenario output.
+
+| Key group | Risk | Guard |
+|---|---|---|
+| `reconcile.margin_mib` | Lower margin admits unsafe binds | Keep an evidence page for the change |
+| `telemetry.max_age` | Longer age accepts stale data | Test with a stale sample |
+| `scoring.*_weight` | Changes placement order | Run the interference scenario |
+| `governance.ledger_half_life` | Changes fairness | Run the ledger scenario |
+| `fault.retry_limit` | Hides a persistent failure | Check rejection reasons |
+| Feature gates | Experimental behavior | Keep off by default |
+
+## Rollback
+
+- Redeploy the previous image tag and chart version together.
+- Drain admissions before a restart. The in-memory lease store does not survive the process.
+- Configuration is backward compatible within a patch line. A removed key needs an RFC.
+- Record the failing version, the restored version, and the symptom in the release issue.
+
+## Security
+
+Do not paste kubeconfigs, tokens, or private cluster details into an issue. Follow [SECURITY.md](../../SECURITY.md) for a vulnerability and [PRIVACY.md](../../PRIVACY.md) for data handling.

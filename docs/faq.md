@@ -1,0 +1,71 @@
+# FAQ
+
+## Is this a production scheduler?
+
+No. It is a research prototype. The reference core is in-memory, single-process, and has no leader election, persistence, or upgrade story. See [evidence/boundaries.md](../evidence/boundaries.md).
+
+## Does it replace kube-scheduler?
+
+No. The integration path is a kube-scheduler plugin or an HTTP extender. The plugin adapter is alpha; its Filter and Score hooks are stubs, and it does not implement Reserve, PreBind, or Bind. The core owns leases; the plugin does not.
+
+## What is reconciliation?
+
+A comparison between the declared view of a GPU and the measured view before a pod is bound. The declared view comes from the directory and the request. The measured view comes from the device. When the measured card cannot satisfy the request plus margin, the gate rejects the placement.
+
+## Why not trust the device plugin or the declared allocation?
+
+The declared allocation is a ledger, not a measurement. It can miss an undeclared holder, lag a release, or include a driver reservation. A declared fit can still fail at container start. The gate checks the measured value, not the request alone.
+
+## What is the gap?
+
+The declared free memory minus the measured free memory. On the real single-card anchor, the gap is `1088 + H` MiB when an undeclared process holds `H` MiB. See [real-gap-anchor.md](../evidence/real-gap-anchor.md).
+
+## What happens when telemetry is stale?
+
+The gate rejects the card. It does not fall back to the declared value. A rejection is visible; a guessed admission becomes a startup failure or a noisy neighbor.
+
+## How does a lease end?
+
+A lease starts active and ends in one of three terminal states: released after a successful run, expired after idle reclaim, or failed after an eviction or bind failure. The type set also defines a pending state, but the current `Acquire` path creates an active lease directly. See [interfaces/README.md](interfaces/README.md).
+
+## Does it support gang scheduling?
+
+The configuration reserves `gang_preemption`, and the default is off. The reference core does not ship a gang executor. A gang implementation must place all members or none; a partial gang is a defect. See [skills/gang-atomicity/SKILL.md](../skills/gang-atomicity/SKILL.md).
+
+## Does it beat Volcano, Kueue, KAI, or HAMi?
+
+This repository makes no same-workload throughput claim against any of them. [upstream.md](comparisons/upstream.md) lists mechanism differences and states what this project does not claim. A feature list is not a benchmark.
+
+## Can it prevent real OOM?
+
+It rejects binds whose measured free memory cannot cover the request plus margin. That is a narrower claim than preventing OOM. Real OOM cannot be measured on the single-card platform used for the anchor. See [boundaries.md](../evidence/boundaries.md).
+
+## Was this validated on a real cluster?
+
+No. The real evidence is a single-card anchor. The rest of the evidence comes from deterministic reference scenarios and the research matrix. There is no multi-node deployment claim.
+
+## Why does the demo print numbers from a simulator?
+
+The simulator reproduces a mechanism on controlled inputs. It is deterministic and needs no GPU. The research matrix holds the larger experiments; the evidence pages separate the reference demo from the research result.
+
+## How do I reproduce a number?
+
+Run `make demo` or the scenario named on the evidence page:
+
+```bash
+go run ./cmd/sim -scenario reconcile
+```
+
+Every evidence page has a Reproduce section with the exact command.
+
+## What is the license?
+
+Apache-2.0. See [LICENSE](../LICENSE), [NOTICE](../NOTICE), and [TRADEMARK.md](../TRADEMARK.md).
+
+## How do I contribute?
+
+Read [CONTRIBUTING.md](../CONTRIBUTING.md). Small pull requests, tests with behavior changes, conventional commits, DCO sign-off, and no secrets.
+
+## Where do I report a security issue?
+
+Use the private reporting form described in [SECURITY.md](../SECURITY.md). Do not open a public issue.
