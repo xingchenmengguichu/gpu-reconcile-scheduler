@@ -57,18 +57,22 @@ jobs:
       - name: Install syft
         uses: anchore/sbom-action/download-syft@v0
 
-      - name: Generate SBOM for every image archive
+      - name: Generate SBOMs
         run: |
+          mkdir -p dist/sbom
+          syft dir:. -o spdx-json > dist/sbom/source.spdx.json
           shopt -s nullglob
           archives=(dist/images/*.oci.tar)
           if (( ${#archives[@]} == 0 )); then
-            echo "::warning::no image archives were produced; SBOM generation skipped"
+            echo "::warning::no image archives were produced; image SBOMs skipped"
             exit 0
           fi
-          mkdir -p dist/sbom
           for archive in "${archives[@]}"; do
             base="$(basename "$archive" .oci.tar)"
-            syft "oci-archive:$archive" --platform linux/amd64 -o spdx-json > "dist/sbom/${base}.spdx.json"
+            if ! syft "oci-archive:$archive" -o spdx-json > "dist/sbom/${base}.spdx.json"; then
+              echo "::warning::SBOM generation failed for ${archive}; source SBOM is still available"
+              rm -f "dist/sbom/${base}.spdx.json"
+            fi
           done
 
       - name: Install cosign
