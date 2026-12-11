@@ -2,7 +2,7 @@
 
 ## Claim
 
-Every occupancy is a lease with a terminal state. Idle reclaim removes occupancy that no longer has work. In the controlled study, idle occupancy falls from 26.9% to 0.
+Every occupancy is a lease with a terminal state. Idle reclaim removes occupancy that no longer has work and returns its capacity. In the reference demo, one 2 GiB lease expires after the idle window and measured free memory returns from 6144 to 8192 MiB. In the controlled study, idle occupancy falls from 26.9% to 0.
 
 ## Setup
 
@@ -11,28 +11,29 @@ Every occupancy is a lease with a terminal state. Idle reclaim removes occupancy
 | Pending | Defined for a future reservation phase | Nobody; the lease holds nothing |
 | Active | `Acquire` opens the lease on bind | Not yet |
 | Released | The workload completes | The executor |
-| Expired | Idle reclaim passes the idle window | The caller |
+| Expired | Idle reclaim passes the idle window | The executor |
 | Failed | Eviction | The executor |
 
 The current `Acquire` path creates an active lease directly. Pending exists in the type set but is not produced by the reference executor.
 
-Reclaim scans active leases and expires those whose last active time is at least the idle window in the past. It changes the lease record. Returning the slices and memory to the directory is the caller's job; the reference executor does it on eviction and completion, not on a direct `Reclaim` call.
+`Executor.Reclaim` scans active leases, expires those whose last active time is at least the idle window in the past, and releases their slices and memory back to the directory in the same operation. `LeaseManager.Reclaim` only changes the lease record; the executor is the caller that returns capacity.
 
-The reference demo does not print an idle ratio. It opens leases on bind and exposes the state machine and reclaim API. The 26.9% figure comes from the research matrix.
+The reference demo binds one 2 GiB pod on an 8 GiB card, advances the clock past the idle window, and reclaims. The 26.9% figure comes from the research matrix and uses a larger trace.
 
 ## Result
 
 | Measurement | Before | After |
 |---|---|---|
 | Idle occupancy, controlled study | 26.9% | 0 |
-| Reference demo | Leases open on bind; terminal transitions are not printed | No ratio printed |
+| Reference demo: active leases | 1 | 0 |
+| Reference demo: measured free memory | 6144 MiB | 8192 MiB |
 
-The demo is qualitative because the scenario is small and deterministic. It shows lease creation; the terminal transitions are covered by the API and the tests, not by a printed ratio.
+The demo shows the full transition: bind opens an active lease and subtracts 2 GiB; reclaim expires the lease and returns the same 2 GiB. The controlled study measures the idle share over a larger trace.
 
 ## Boundary
 
 - The lease store is in memory. A restart loses every lease, including active ones.
-- A direct `Reclaim` call marks a lease expired but does not update the directory. The caller must return capacity.
+- `LeaseManager.Reclaim` alone does not update the directory; use `Executor.Reclaim` when capacity must be returned.
 - The idle window is a policy input. A short window can reclaim work that is slow to report; a long window keeps capacity idle.
 - The 26.9% result comes from the research matrix, not from the reference demo.
 - The reference core has no production reclaim controller, no persistence, and no leader election.
@@ -42,16 +43,13 @@ The demo is qualitative because the scenario is small and deterministic. It show
 
 ```bash
 make demo
-go run ./cmd/sim -scenario reconcile
+go run ./cmd/sim -scenario reclaim
 ```
 
-The demo opens leases on bind. To inspect the reclaim path directly:
+Expected line:
 
-```go
-leases := lease.New()
-opened := leases.Acquire(pod, placement, nowMS)
-reclaimed := leases.Reclaim(nowMS+idleAfterMS, idleAfterMS)
-// Reclaim changes the lease state; the caller returns capacity to the directory.
+```text
+scenario=reclaim active_before=1 reclaimed=1 free_mib=6144->8192
 ```
 
-The implementation is in `pkg/lease/lease.go`. The executor releases capacity on completion and eviction in `pkg/execute/execute.go`.
+The lease store is in `pkg/lease/lease.go`. Capacity return on completion, eviction, and reclaim is in `pkg/execute/execute.go`.

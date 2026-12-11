@@ -7,7 +7,7 @@ import (
 	"net/http/httptest"
 	"testing"
 
-	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/api/v1alpha1"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/api/protocol"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/reconcile"
 )
 
@@ -25,9 +25,9 @@ func post(t *testing.T, h http.HandlerFunc, body any) *httptest.ResponseRecorder
 
 func TestFilter(t *testing.T) {
 	h := newHandler(reconcile.Gate{MarginMiB: 512})
-	req := v1alpha1.FilterRequest{
-		Pod: v1alpha1.Pod{ID: "pod-0", Slices: 1, MemoryMiB: 3700},
-		Cards: []v1alpha1.Card{
+	req := protocol.FilterRequest{
+		Pod: protocol.Pod{ID: "pod-0", Slices: 1, MemoryMiB: 3700},
+		Cards: []protocol.Card{
 			{ID: "card-0", Node: "node-0", SliceCount: 4, MemoryMiB: 8192, DeclaredFreeMiB: 8192, MeasuredFreeMiB: 4096},
 			{ID: "card-1", Node: "node-0", SliceCount: 4, MemoryMiB: 8192, DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192},
 		},
@@ -36,7 +36,7 @@ func TestFilter(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d", rec.Code)
 	}
-	var resp v1alpha1.FilterResponse
+	var resp protocol.FilterResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}
@@ -47,15 +47,15 @@ func TestFilter(t *testing.T) {
 
 func TestPrioritize(t *testing.T) {
 	h := newHandler(reconcile.Gate{MarginMiB: 512})
-	req := v1alpha1.PrioritizeRequest{
-		Pod: v1alpha1.Pod{ID: "pod-0", Slices: 1, MemoryMiB: 1024},
-		Cards: []v1alpha1.Card{
+	req := protocol.PrioritizeRequest{
+		Pod: protocol.Pod{ID: "pod-0", Slices: 1, MemoryMiB: 1024},
+		Cards: []protocol.Card{
 			{ID: "noisy", Node: "node-0", SliceCount: 8, MemoryMiB: 8192, DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192, MeasuredUsedMiB: 4096},
 			{ID: "quiet", Node: "node-0", SliceCount: 8, MemoryMiB: 8192, DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192},
 		},
 	}
 	rec := post(t, h.prioritize, req)
-	var resp v1alpha1.PrioritizeResponse
+	var resp protocol.PrioritizeResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}
@@ -66,13 +66,13 @@ func TestPrioritize(t *testing.T) {
 
 func TestPreempt(t *testing.T) {
 	h := newHandler(reconcile.Gate{MarginMiB: 512})
-	req := v1alpha1.PreemptRequest{Victims: []v1alpha1.Victim{
+	req := protocol.PreemptRequest{Victims: []protocol.Victim{
 		{PodID: "low", Priority: 1, RestartCost: 2},
 		{PodID: "high", Priority: 5, RestartCost: 1},
 		{PodID: "cheap", Priority: 1, RestartCost: 1},
 	}}
 	rec := post(t, h.preempt, req)
-	var resp v1alpha1.PreemptResponse
+	var resp protocol.PreemptResponse
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatal(err)
 	}

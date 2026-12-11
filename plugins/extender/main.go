@@ -9,7 +9,7 @@ import (
 	"sort"
 	"time"
 
-	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/api/v1alpha1"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/api/protocol"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/feasibility"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/reconcile"
@@ -51,7 +51,7 @@ func newHandler(gate reconcile.Gate) *handler {
 }
 
 func (h *handler) filter(w http.ResponseWriter, r *http.Request) {
-	var req v1alpha1.FilterRequest
+	var req protocol.FilterRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -68,32 +68,32 @@ func (h *handler) filter(w http.ResponseWriter, r *http.Request) {
 		}
 		out = append(out, card.ID)
 	}
-	writeJSON(w, v1alpha1.FilterResponse{Cards: out})
+	writeJSON(w, protocol.FilterResponse{Cards: out})
 }
 
 func (h *handler) prioritize(w http.ResponseWriter, r *http.Request) {
-	var req v1alpha1.PrioritizeRequest
+	var req protocol.PrioritizeRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	pod := toPod(req.Pod)
-	scores := make([]v1alpha1.CardScore, 0, len(req.Cards))
+	scores := make([]protocol.CardScore, 0, len(req.Cards))
 	for _, c := range req.Cards {
 		card := toCard(c)
-		scores = append(scores, v1alpha1.CardScore{CardID: card.ID, Score: h.scorer.Score(pod, card)})
+		scores = append(scores, protocol.CardScore{CardID: card.ID, Score: h.scorer.Score(pod, card)})
 	}
 	sort.SliceStable(scores, func(i, j int) bool { return scores[i].Score > scores[j].Score })
-	writeJSON(w, v1alpha1.PrioritizeResponse{Scores: scores})
+	writeJSON(w, protocol.PrioritizeResponse{Scores: scores})
 }
 
 func (h *handler) preempt(w http.ResponseWriter, r *http.Request) {
-	var req v1alpha1.PreemptRequest
+	var req protocol.PreemptRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	victims := append([]v1alpha1.Victim(nil), req.Victims...)
+	victims := append([]protocol.Victim(nil), req.Victims...)
 	sort.SliceStable(victims, func(i, j int) bool {
 		if victims[i].Priority != victims[j].Priority {
 			return victims[i].Priority < victims[j].Priority
@@ -104,7 +104,7 @@ func (h *handler) preempt(w http.ResponseWriter, r *http.Request) {
 	for _, v := range victims {
 		order = append(order, v.PodID)
 	}
-	writeJSON(w, v1alpha1.PreemptResponse{Order: order})
+	writeJSON(w, protocol.PreemptResponse{Order: order})
 }
 
 func writeJSON(w http.ResponseWriter, value any) {
@@ -112,14 +112,14 @@ func writeJSON(w http.ResponseWriter, value any) {
 	_ = json.NewEncoder(w).Encode(value)
 }
 
-func toPod(p v1alpha1.Pod) model.Pod {
+func toPod(p protocol.Pod) model.Pod {
 	return model.Pod{
 		ID: p.ID, Slices: p.Slices, MemoryMiB: p.MemoryMiB,
-		DeadlineMS: p.DeadlineMS, Tenant: p.Tenant, Sensitive: p.Sensitive,
+		DeadlineMillis: p.DeadlineMillis, Tenant: p.Tenant, Sensitive: p.Sensitive,
 	}
 }
 
-func toCard(c v1alpha1.Card) model.Card {
+func toCard(c protocol.Card) model.Card {
 	return model.Card{
 		ID: c.ID, Node: c.Node, Form: model.Form(c.Form),
 		SliceCount: c.SliceCount, UsedSlices: c.UsedSlices, MemoryMiB: c.MemoryMiB,

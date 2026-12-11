@@ -1,0 +1,62 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 920 380" width="920" height="380" role="img" aria-labelledby="loopTitle loopDesc">
+  <title id="loopTitle">对账优先的 GPU 调度闭环</title>
+  <desc id="loopDesc">七个阶段：观测、对账、可行性、评分、执行、回收、评估。评估后进入下一份快照，闭环回到观测。</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#57606a"/>
+    </marker>
+    <style>
+      .box { fill:#ffffff; stroke:#8c959f; stroke-width:1.5; }
+      .core { fill:#ddf4ff; stroke:#0969da; stroke-width:2; }
+      .terminal { fill:#fff1e5; stroke:#bc4c00; stroke-width:2; }
+      .label { font-family:"Noto Sans SC","Microsoft YaHei","PingFang SC",-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; font-size:15px; font-weight:600; fill:#1f2328; }
+      .sub { font-family:"Noto Sans SC","Microsoft YaHei","PingFang SC",-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; font-size:11.5px; fill:#57606a; }
+      .title { font-family:"Noto Sans SC","Microsoft YaHei","PingFang SC",-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; font-size:20px; font-weight:700; fill:#1f2328; }
+      .note { font-family:"Noto Sans SC","Microsoft YaHei","PingFang SC",-apple-system,BlinkMacSystemFont,"Segoe UI",sans-serif; font-size:12px; fill:#57606a; }
+      .arrow { stroke:#57606a; stroke-width:1.5; fill:none; marker-end:url(#arrow); }
+    </style>
+  </defs>
+
+  <rect x="0.5" y="0.5" width="919" height="379" rx="14" fill="#ffffff" stroke="#d0d7de"/>
+  <text x="40" y="44" class="title">绑定前对账。每一次占用都有终态。</text>
+
+  <rect x="40" y="90" width="180" height="64" rx="10" class="box"/>
+  <text x="130" y="116" text-anchor="middle" class="label">观测</text>
+  <text x="130" y="136" text-anchor="middle" class="sub">声明 + 实测</text>
+
+  <rect x="260" y="90" width="180" height="64" rx="10" class="core"/>
+  <text x="350" y="116" text-anchor="middle" class="label">对账</text>
+  <text x="350" y="136" text-anchor="middle" class="sub">实测 − 余量</text>
+
+  <rect x="480" y="90" width="180" height="64" rx="10" class="box"/>
+  <text x="570" y="116" text-anchor="middle" class="label">可行性</text>
+  <text x="570" y="136" text-anchor="middle" class="sub">形态 · 切片 · 显存</text>
+
+  <rect x="700" y="90" width="180" height="64" rx="10" class="box"/>
+  <text x="790" y="116" text-anchor="middle" class="label">评分</text>
+  <text x="790" y="136" text-anchor="middle" class="sub">干扰 · 差额</text>
+
+  <rect x="700" y="240" width="180" height="64" rx="10" class="box"/>
+  <text x="790" y="266" text-anchor="middle" class="label">执行</text>
+  <text x="790" y="286" text-anchor="middle" class="sub">绑定 + 租约</text>
+
+  <rect x="480" y="240" width="180" height="64" rx="10" class="terminal"/>
+  <text x="570" y="266" text-anchor="middle" class="label">回收</text>
+  <text x="570" y="286" text-anchor="middle" class="sub">空闲 → 归还容量</text>
+
+  <rect x="260" y="240" width="180" height="64" rx="10" class="box"/>
+  <text x="350" y="266" text-anchor="middle" class="label">评估</text>
+  <text x="350" y="286" text-anchor="middle" class="sub">指标 + 审计</text>
+
+  <line x1="220" y1="122" x2="252" y2="122" class="arrow"/>
+  <line x1="440" y1="122" x2="472" y2="122" class="arrow"/>
+  <line x1="660" y1="122" x2="692" y2="122" class="arrow"/>
+  <line x1="790" y1="154" x2="790" y2="232" class="arrow"/>
+  <line x1="700" y1="272" x2="668" y2="272" class="arrow"/>
+  <line x1="480" y1="272" x2="448" y2="272" class="arrow"/>
+  <path d="M 260 272 L 28 272 Q 20 272 20 264 L 20 130 Q 20 122 28 122 L 40 122" class="arrow"/>
+  <text x="110" y="306" class="note">下一份快照</text>
+
+  <text x="40" y="356" class="note">评分不能覆盖硬约束。</text>
+  <text x="480" y="356" class="note">陈旧遥测直接拒绝，不猜测。</text>
+</svg>

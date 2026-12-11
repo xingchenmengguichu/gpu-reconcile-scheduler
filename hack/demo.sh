@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Run the deterministic reference scenarios. Set VERIFY=0 to skip the expected
-# line check, or pass a single scenario name (reconcile, interference, ledger,
-# real-gap) to run just that scenario.
+# line check, or pass a single scenario name (reconcile, interference, reclaim,
+# ledger, real-gap) to run just that scenario.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -9,8 +9,9 @@ cd "$root"
 
 scenario="${1:-all}"
 
-go build ./...
-output="$(go run ./cmd/sim -scenario "$scenario")"
+go_bin="${GO:-go}"
+"$go_bin" build ./...
+output="$("$go_bin" run ./cmd/sim -scenario "$scenario")"
 printf '%s\n' "$output"
 
 if [[ "$scenario" != "all" ]]; then
@@ -21,14 +22,10 @@ if [[ "${VERIFY:-1}" != "1" ]]; then
   exit 0
 fi
 
-expected=(
-  'scenario=reconcile-gate stock=4/8 reconcile=8/8 startup_failures=4->0'
-  'scenario=interference stock=0/8 aware=8/8'
-  'scenario=ledger instantaneous=9.51pp cumulative=1.19pp'
-  'scenario=real-gap H=0..6144 gap=1088+H spearman=1.0'
-  'H=0MiB gap=1088MiB'
-  'H=6144MiB gap=7232MiB'
-)
+expected=()
+while IFS= read -r line; do
+  [[ -n "$line" ]] && expected+=("$line")
+done < "$root/hack/expected-demo.txt"
 
 status=0
 for line in "${expected[@]}"; do

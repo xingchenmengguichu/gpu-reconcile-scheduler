@@ -6,13 +6,15 @@ Every public claim in this repository has a page. A page separates what was meas
 
 | Page | Mechanism | Reference result | Reproduce |
 |---|---|---|---|
-| [reconcile-gate.md](reconcile-gate.md) | Pre-bind reconciliation | Startup failures 8.7 → 0; demo 4/8 → 8/8 | `go run ./cmd/sim -scenario reconcile` |
+| [reconcile-gate.md](reconcile-gate.md) | Pre-bind reconciliation | Demo 4/8 → 8/8 placed; controlled average startup failures per run 8.7 → 0 | `go run ./cmd/sim -scenario reconcile` |
 | [real-gap-anchor.md](real-gap-anchor.md) | Dual-track directory | Gap `1088 + H` MiB; Spearman 1.0 | `go run ./cmd/sim -scenario real-gap` |
-| [interference-placement.md](interference-placement.md) | Interference-aware score | Completion 8/16 → 16/16; demo 0/8 → 8/8 | `go run ./cmd/sim -scenario interference` |
-| [idle-reclaim.md](idle-reclaim.md) | Five-state lease and reclaim | Idle occupancy 26.9% → 0; demo qualitative | `go run ./cmd/sim -scenario reconcile` |
-| [governance-ledger.md](governance-ledger.md) | Cumulative fairness ledger | Deviation 9.51 → 1.19 pp; completion +29% | `go run ./cmd/sim -scenario ledger` |
-| [trust-check.md](trust-check.md) | Cross-channel trust | Attacks 20/20 → 0/20; honest 80/80 | `make demo` (mechanism) |
+| [interference-placement.md](interference-placement.md) | Interference-aware score | Demo 0/8 → 8/8 sensitive; controlled 8/16 → 16/16 | `go run ./cmd/sim -scenario interference` |
+| [idle-reclaim.md](idle-reclaim.md) | Five-state lease and reclaim | Demo 1 → 0 leases, free 6144 → 8192 MiB; controlled 26.9% → 0 | `go run ./cmd/sim -scenario reclaim` |
+| [governance-ledger.md](governance-ledger.md) | Cumulative fairness ledger | Demo 8.33 → 1.67 pp; controlled 9.51 → 1.19 pp | `go run ./cmd/sim -scenario ledger` |
+| [trust-check.md](trust-check.md) | Cross-channel trust | Controlled attacks 20/20 → 0/20; honest 80/80 | `make demo` (mechanism only) |
 | [boundaries.md](boundaries.md) | Claim limits | None | `make demo` |
+
+Every scenario line in the table is listed in `hack/expected-demo.txt` and checked by `make docs-check` against the simulator, both README files, and the page above.
 
 ## Page structure
 

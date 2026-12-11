@@ -15,6 +15,12 @@ The two views drift. A side process holds memory outside Kubernetes. A device pl
 
 The gap is visible and concrete. On a real single card, the declared free-memory view overstates the measured value by `1088 + H` MiB when an undeclared holder keeps `H` MiB. The fixed part comes from the platform; the variable part scales with the hidden hold. See [real-gap-anchor.md](../../evidence/real-gap-anchor.md).
 
+## A worked example
+
+A 24 GiB card advertises 20 GiB free. An undeclared process holds 9 GiB, so the device reports 11 GiB free. A pod requests 12 GiB. The declared check passes. The gate computes `11 − 0.5 = 10.5 GiB` and rejects the card. The pod waits. When the holder releases, the measured value returns to 20 GiB and the pod is admitted.
+
+The arithmetic is simple. The hard part is making the measured value available, fresh, and trusted at the decision point.
+
 ## Four losses
 
 The gap produces four failures that a scalar model cannot see:
@@ -30,16 +36,7 @@ Each loss has a scheduling decision behind it. None is fixed by a larger request
 
 ## The control loop
 
-```mermaid
-flowchart LR
-  O[Observe<br/>snapshot] --> R[Reconcile<br/>declared vs measured]
-  R --> F[Feasibility<br/>hard constraints]
-  F --> S[Score<br/>soft signals]
-  S --> E[Execute<br/>bind and lease]
-  E --> C[Reclaim<br/>terminal states]
-  C --> V[Evaluate<br/>metrics and audit]
-  V --> O
-```
+![The scheduling loop](../assets/loop.svg)
 
 The loop is the product. Each stage answers one question and has one failure response.
 
@@ -50,8 +47,7 @@ The loop is the product. Each stage answers one question and has one failure res
 | Feasibility | Does the request fit the form, slices, and declared memory? | Skip the card |
 | Score | Which feasible card is the best neighbor? | Deterministic tie-break |
 | Execute | Bind the pod and open a lease | Roll back; a partial bind is a defect |
-| Reclaim | Does an active lease still have work? | Expire it and return capacity |
-| Evaluate | What happened, and can it be replayed? | Keep the audit event |
+| Reclaim | Does an active lease still have work? | Expire it and return capacity || Evaluate | What happened, and can it be replayed? | Keep the audit event |
 
 ## Design rules
 
