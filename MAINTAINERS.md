@@ -13,8 +13,9 @@ The public maintainer list uses GitHub handles after the first public release. B
 
 ## Responsibilities
 
-- Review within the scope recorded in CODEOWNERS.
-- Merge only changes that pass `make verify` and the review checklist in [CONTRIBUTING.md](CONTRIBUTING.md).
+- Review within the scope recorded in CODEOWNERS, using the protocol in [docs/contributing/review.md](docs/contributing/review.md).
+- Merge only changes that pass `make verify` and the review checklist.
+- Follow the triage, cadence, and deprecation rules in [docs/operations/maintenance.md](docs/operations/maintenance.md).
 - Keep [evidence/boundaries.md](evidence/boundaries.md) accurate. Reject a claim that outruns its evidence.
 - Follow [SECURITY.md](SECURITY.md) for private reports and coordinated disclosure.
 - Follow [RELEASE.md](RELEASE.md) for versioning and artifact checks.

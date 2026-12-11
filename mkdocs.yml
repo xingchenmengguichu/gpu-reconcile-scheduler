@@ -54,14 +54,21 @@ nav:
   - Architecture:
       - Overview: docs/architecture/overview.md
       - First principles: docs/architecture/first-principles.md
+      - Design review: docs/architecture/design-review.md
   - Interfaces: docs/interfaces/README.md
   - Comparisons:
       - Upstream: docs/comparisons/upstream.md
-  - Operations: docs/operations/README.md
+  - Operations:
+      - Operations: docs/operations/README.md
+      - Maintenance: docs/operations/maintenance.md
   - FAQ: docs/faq.md
   - Style guide: docs/style-guide.md
   - Evidence: evidence/README.md
-  - Contributing: CONTRIBUTING.md
+  - Contributing:
+      - Contributing: CONTRIBUTING.md
+      - Review guide: docs/contributing/review.md
+      - RFCs: docs/rfcs/README.md
+      - ADRs: docs/adr/README.md
 
 theme:
   name: material

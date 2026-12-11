@@ -1,0 +1,15 @@
+# Architecture decisions
+
+An Architecture Decision Record (ADR) records a decision that changes an interface, a dependency, a configuration default, or a compatibility promise. A design issue (RFC) proposes the change; an accepted RFC lands as an ADR here.
+
+## Index
+
+| ADR | Title | Status |
+|---|---|---|
+| [0001](0001-reconcile-before-bind.md) | Reconcile measured state before bind | Accepted |
+| [0002](0002-seven-narrow-interfaces.md) | Seven narrow interfaces | Accepted |
+| [0003](0003-lease-terminal-state.md) | Lease as an occupancy contract | Accepted |
+
+## Format
+
+Use [template.md](template.md). An ADR is short: context, decision, alternatives, consequences. Supersede an ADR with a new one; do not rewrite history.
