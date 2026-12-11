@@ -48,7 +48,7 @@ Expected output (abridged):
 ```text
 scenario=reconcile-gate  stock=4/8  reconcile=8/8  startup_failures=4->0
 scenario=interference    stock=0/8  aware=8/8
-scenario=ledger          instantaneous=18.3pp  cumulative=2.1pp
+scenario=ledger          instantaneous=9.51pp  cumulative=1.19pp
 scenario=real-gap        H=0..6144  gap=1088+H  spearman=1.0
 ```
 
@@ -58,7 +58,7 @@ scenario=real-gap        H=0..6144  gap=1088+H  spearman=1.0
 |---|---|---|
 | Simulator / reference core | stable | deterministic, no cluster required |
 | HTTP extender | beta | filter / prioritize / preempt, no bind |
-| kube-scheduler plugin | alpha | Filter + Score; no Reserve/PreBind/Bind |
+| kube-scheduler plugin | scaffold | Filter/Score interfaces; implementation pending; no Reserve/PreBind/Bind |
 | Real GPU cluster | not yet | single-GPU anchor only; no production claim |
 
 ## Why not X

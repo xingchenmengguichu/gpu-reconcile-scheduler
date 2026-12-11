@@ -1,0 +1,63 @@
+name: nightly
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  demo:
+    name: demo and evidence numbers
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: "1.24"
+          cache: false
+
+      - name: make demo
+        run: |
+          set -o pipefail
+          make demo | tee demo.log
+
+      - name: Check deterministic evidence numbers
+        run: |
+          set -o pipefail
+          go run ./cmd/sim -scenario all | tee sim.log
+
+          check() {
+            if ! grep -Fq -- "$1" sim.log; then
+              echo "::error::missing expected simulator output: $1"
+              exit 1
+            fi
+          }
+
+          check 'scenario=reconcile-gate stock=4/8 reconcile=8/8 startup_failures=4->0'
+          check 'scenario=interference stock=0/8 aware=8/8'
+          check 'scenario=ledger instantaneous=9.51pp cumulative=1.19pp'
+          check 'scenario=real-gap H=0..6144 gap=1088+H spearman=1.0'
+          check 'H=0MiB gap=1088MiB'
+          check 'H=6144MiB gap=7232MiB'
+
+      - name: Benchmark
+        run: |
+          set -o pipefail
+          go test -run '^$' -bench . -benchmem ./... | tee bench.log
+
+      - name: Upload evidence logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: nightly-evidence
+          path: |
+            demo.log
+            sim.log
+            bench.log
+          if-no-files-found: warn

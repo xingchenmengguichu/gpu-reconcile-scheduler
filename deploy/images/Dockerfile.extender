@@ -1,0 +1,29 @@
+# syntax=docker/dockerfile:1.7
+# Build the HTTP scheduling extender. hack/build-images.sh builds this image
+# and never pushes it.
+FROM golang:1.24-bookworm AS build
+
+WORKDIR /src
+
+# The core module has no third-party dependencies, so this layer stays small.
+COPY go.mod ./
+RUN go mod download
+
+COPY . .
+
+ARG VERSION=0.0.1
+RUN CGO_ENABLED=0 go build \
+    -trimpath \
+    -ldflags "-s -w" \
+    -o /out/extender \
+    ./plugins/extender
+
+FROM gcr.io/distroless/static-debian12:nonroot
+
+# The extender keeps its state in memory and the API server. It writes nothing
+# to disk, so run the container with a read-only root filesystem.
+COPY --from=build /out/extender /usr/local/bin/extender
+
+USER nonroot:nonroot
+EXPOSE 8080
+ENTRYPOINT ["/usr/local/bin/extender"]
