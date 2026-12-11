@@ -39,12 +39,10 @@ jobs:
             fi
           }
 
-          check 'scenario=reconcile-gate stock=4/8 reconcile=8/8 startup_failures=4->0'
-          check 'scenario=interference stock=0/8 aware=8/8'
-          check 'scenario=ledger instantaneous=9.51pp cumulative=1.19pp'
-          check 'scenario=real-gap H=0..6144 gap=1088+H spearman=1.0'
-          check 'H=0MiB gap=1088MiB'
-          check 'H=6144MiB gap=7232MiB'
+          while IFS= read -r line; do
+            [[ -z "$line" ]] && continue
+            check "$line"
+          done < hack/expected-demo.txt
 
       - name: Benchmark
         run: |

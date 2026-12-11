@@ -21,14 +21,15 @@ type Scorer interface {
 }
 
 type Executor interface {
-    Bind(pod Pod, placement Placement, nowMS int64) Lease
-    Evict(leaseID, reason string, nowMS int64) bool
+    Bind(pod Pod, placement Placement, nowMillis int64) Lease
+    Evict(leaseID, reason string, nowMillis int64) bool
+    Reclaim(nowMillis, idleAfterMillis int64) []Lease
 }
 
 type LeaseManager interface {
-    Acquire(pod Pod, placement Placement, nowMS int64) Lease
-    Release(id string, state LeaseState, nowMS int64) (Lease, bool)
-    Reclaim(nowMS, idleAfterMS int64) []Lease
+    Acquire(pod Pod, placement Placement, nowMillis int64) Lease
+    Release(id string, state LeaseState, nowMillis int64) (Lease, bool)
+    Reclaim(nowMillis, idleAfterMillis int64) []Lease
 }
 
 type Evaluator interface {
@@ -45,34 +46,25 @@ type Evaluator interface {
 | Reconciler | Pure decision. Reads the pod and the card; does not bind, acquire a lease, or mutate the directory. | A stale card is rejected, never admitted by default |
 | Feasibility | Hard constraints only: freshness, free slices, declared memory. A score cannot override it. | A stale or too-small card returns `false` |
 | Scorer | Higher is better. Pure function of the pod and the card. Deterministic for equal inputs. | A missing weight means that signal contributes zero |
-| Executor | `Bind` updates the directory, opens an active lease, and records admission. `Evict` releases an active lease and returns capacity. | `Evict` returns `false` for an unknown or non-active lease |
-| LeaseManager | `Acquire` creates an active lease. `Release` moves a known lease to a terminal state. `Reclaim` expires active leases idle for at least the window. | `Release` returns `false` for an unknown ID; it does not validate the previous state |
+| Executor | `Bind` updates the directory, opens an active lease, and records admission. `Evict` releases an active lease and returns capacity. `Reclaim` expires idle leases and returns their capacity in one operation. | `Evict` returns `false` for an unknown or non-active lease |
+| LeaseManager | `Acquire` creates an active lease. `Release` moves a known lease to a terminal state. `Reclaim` expires active leases idle for at least the window; it changes lease state only. | `Release` returns `false` for an unknown ID; it does not validate the previous state |
 | Evaluator | `Record` appends an audit event. `Metrics` returns a copy. | A zero event is still recorded |
 
 ## State machine
 
-```mermaid
-stateDiagram-v2
-  [*] --> Active: Acquire
-  Active --> Released: workload complete
-  Active --> Failed: evict
-  Active --> Expired: idle reclaim
-  Released --> [*]
-  Failed --> [*]
-  Expired --> [*]
-```
+![Lease lifecycle](../assets/lease-states.svg)
 
 `LeasePending` exists in the type set but `Acquire` creates an active lease directly. A reservation protocol that needs a pending phase must add it explicitly and test every transition.
 
-Capacity return and the terminal state are two sides of the same transition. The executor updates the directory and the lease on eviction and completion. A direct `Release` or `Reclaim` call updates only the lease record, so the caller must return capacity. Callers check the state before a manual release; `Release` overwrites the state of a known lease and does not reject a second call.
+Capacity return and the terminal state are two sides of the same transition. `Executor.Evict`, `Executor.Complete`, and `Executor.Reclaim` update the directory and the lease together. A direct `LeaseManager.Release` or `LeaseManager.Reclaim` updates only the lease record; use the executor when capacity must be returned. `Release` overwrites the state of a known lease and does not reject a second call, so callers check the state first.
 
 ## Type notes
 
 | Type | Fields that matter to a decision |
 |---|---|
 | `Card` | `SliceCount`, `UsedSlices`, `MemoryMiB`, `DeclaredFreeMiB`, `MeasuredFreeMiB`, `MeasuredUsedMiB`, `Stale` |
-| `Pod` | `Slices`, `MemoryMiB`, `DurationMS`, `DeadlineMS`, `Tenant`, `Sensitive` |
-| `Lease` | `ID`, `PodID`, `Placement`, `State`, `StartMS`, `LastActiveMS`, `MemoryMiB`, `Slices`, `Tenant` |
+| `Pod` | `Slices`, `MemoryMiB`, `DurationMillis`, `DeadlineMillis`, `Tenant`, `Sensitive` |
+| `Lease` | `ID`, `PodID`, `Placement`, `State`, `StartMillis`, `LastActiveMillis`, `MemoryMiB`, `Slices`, `Tenant` |
 | `Decision` | `Admit`, `Reason` |
 | `Metrics` | Admission, rejection, startup failure, completion, deadline, reclaim, and gap counters |
 

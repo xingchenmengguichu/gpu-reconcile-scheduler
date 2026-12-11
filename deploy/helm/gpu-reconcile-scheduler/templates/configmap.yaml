@@ -6,7 +6,7 @@ metadata:
     {{- include "gpu-reconcile-scheduler.labels" . | nindent 4 }}
 data:
   config.yaml: |
-    config_version: v1alpha1
+    config_version: v1
     cluster:
       nodes: 1
       cards_per_node: 8
@@ -18,7 +18,6 @@ data:
     reconcile:
       enabled: true
       margin_mib: 512
-      mode: sequential
     scoring:
       interference_weight: 1.0
       accounting_weight: 1.0

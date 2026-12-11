@@ -4,6 +4,25 @@ All notable changes to this project are documented here. The format follows
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and the project uses
 [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- A reclaim scenario: an idle lease expires and returns its capacity in one operation.
+- `Executor.Reclaim`, which expires idle leases and releases their capacity to the directory.
+- `make docs-check`, which ties the demo lines in the README and evidence pages to the simulator.
+- Review guide, ADRs, RFC process, and maintenance policy.
+- SVG diagrams for the loop, the card gap, and the lease lifecycle.
+- Design review page with the claim ladder, failure modes, and open questions.
+
+### Changed
+
+- Renamed `api/v1alpha1` to `api/protocol`.
+- Renamed time fields from `...MS` to `...Millis` and the config schema version to `v1`.
+- Scoring is normalized to 0..100 and clamped at both ends.
+- Directory snapshots are sorted by card ID for deterministic scenarios.
+- The reconcile demo prints `stock_placed` and `reconcile_placed` instead of the ambiguous `startup_failures` line.
+
 ## [0.0.1] - 2026-12-11
 
 ### Added

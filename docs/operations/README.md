@@ -1,6 +1,6 @@
 # Operations
 
-The reference core is a research prototype. This page covers the signals you can observe in the simulator and the extension surfaces, and the failure paths you can diagnose. It is not a production runbook.
+The reference core is a research prototype. This page covers the signals you can observe in the simulator and the extension surfaces, and the failure paths you can diagnose. It is not a production runbook. For triage cadence, deprecation, and release maintenance, see [maintenance.md](maintenance.md).
 
 ## What runs
 
@@ -59,8 +59,8 @@ Audit events carry the pod, the card, the time, and a detail string. An empty au
 ### Lease leak
 
 - List leases and find active leases whose pod is gone.
-- Check `LastActiveMS`. A lease with no recent activity is a reclaim candidate.
-- Use the executor's evict path so the directory and the lease record move together. Do not delete the record.
+- Check `LastActiveMillis`. A lease with no recent activity is a reclaim candidate.
+- Use `Executor.Reclaim` so the directory and the lease record move together. Do not delete the record.
 - Fix the caller that failed to complete or evict. A manual release hides the defect.
 
 ### Partial bind

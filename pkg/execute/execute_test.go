@@ -54,3 +54,28 @@ func TestComplete(t *testing.T) {
 		t.Fatalf("completed = %d, want 1", m.Completed)
 	}
 }
+
+func TestReclaimReturnsCapacity(t *testing.T) {
+	exec, dir := newExecutor()
+	pod := model.Pod{ID: "pod-0", Slices: 1, MemoryMiB: 2048}
+	exec.Bind(pod, model.Placement{Node: "node-0", CardID: "card-0"}, 0)
+
+	if got := exec.Reclaim(4000, 5000); len(got) != 0 {
+		t.Fatalf("lease should not be idle yet: %+v", got)
+	}
+	card, _ := dir.Card("card-0")
+	if card.DeclaredFreeMiB != 6144 {
+		t.Fatalf("capacity changed before reclaim: %+v", card)
+	}
+
+	if got := exec.Reclaim(10000, 5000); len(got) != 1 || got[0].State != model.LeaseExpired {
+		t.Fatalf("lease should expire: %+v", got)
+	}
+	card, _ = dir.Card("card-0")
+	if card.DeclaredFreeMiB != 8192 || card.MeasuredFreeMiB != 8192 || card.UsedSlices != 0 {
+		t.Fatalf("reclaim did not return capacity: %+v", card)
+	}
+	if m := exec.Recorder.Metrics(); m.Reclaimed != 1 {
+		t.Fatalf("reclaimed = %d, want 1", m.Reclaimed)
+	}
+}

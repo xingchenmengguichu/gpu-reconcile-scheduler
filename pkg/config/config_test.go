@@ -4,7 +4,7 @@ import "testing"
 
 func TestDefault(t *testing.T) {
 	cfg := Default()
-	if cfg.Version != "v1alpha1" {
+	if cfg.Version != "v1" {
 		t.Fatalf("version = %q", cfg.Version)
 	}
 	if cfg.Reconcile.MarginMiB != 512 {

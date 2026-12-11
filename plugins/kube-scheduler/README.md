@@ -25,6 +25,6 @@ go build -tags k8s ./...
 
 ## Wire format
 
-The plugin converts `v1.Pod` and node metadata into the same `api/v1alpha1`
+The plugin converts `v1.Pod` and node metadata into the same `api/protocol`
 types used by the HTTP extender. The conversion lives in `convert.go`; it is
 the only place that imports Kubernetes API types.
