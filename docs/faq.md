@@ -30,7 +30,7 @@ A lease starts active and ends in one of three terminal states: released after a
 
 ## Does it support gang scheduling?
 
-The configuration reserves `gang_preemption`, and the default is off. The reference core does not ship a gang executor. A gang implementation must place all members or none; a partial gang is a defect. See [skills/gang-atomicity/SKILL.md](../skills/gang-atomicity/SKILL.md).
+The reference core does not ship a gang executor and exposes no gang switch. A gang implementation must place all members or none; a partial gang is a defect. See [skills/gang-atomicity/SKILL.md](../skills/gang-atomicity/SKILL.md).
 
 ## Does it beat Volcano, Kueue, KAI, or HAMi?
 

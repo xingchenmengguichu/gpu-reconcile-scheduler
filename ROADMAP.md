@@ -22,9 +22,9 @@ This roadmap is directional, not a commitment. Items move when tests, evidence, 
 
 ## Next
 
-- Gang execution behind `gang_preemption`: all members or none, with rollback on partial bind.
-- Split placement behind `split_placement`, with per-slice feasibility and memory accounting.
-- Defragmentation behind `defragmentation`, with a dry-run mode and an audit trail.
+- Gang execution: all members or none, with rollback on partial bind. A feature gate will land with the implementation.
+- Split placement: per-slice feasibility and memory accounting. A feature gate will land with the implementation.
+- Defragmentation: a dry-run mode and an audit trail. A feature gate will land with the implementation.
 - A telemetry adapter layer that records freshness and rejects unknown sources.
 - kube-scheduler plugin work: Reserve, PreBind, Bind, and timeout behavior.
 - Extender work: consistent failure responses, preemption hints, and request limits.

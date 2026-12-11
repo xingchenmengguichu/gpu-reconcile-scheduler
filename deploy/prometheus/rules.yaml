@@ -15,21 +15,17 @@ groups:
             2 GiB on {{ $labels.node }}/{{ $labels.card }} for 10 minutes.
             New binds on this card may fail at startup.
 
-      - alert: LeaseReclaimStalled
-        expr: >-
-          max(lease_active_total) > 0
-          and on()
-          (max(increase(lease_reclaimed_total[30m]) or vector(0)) == 0)
-        for: 15m
+      - alert: StaleCardTelemetry
+        expr: max by (node, card) (directory_stale_cards) > 0
+        for: 5m
         labels:
           severity: warning
-          component: lease
+          component: directory
         annotations:
-          summary: Active leases exist but none were reclaimed
+          summary: Card telemetry is stale
           description: >-
-            lease_active_total is above zero while lease_reclaimed_total has
-            not increased for 30 minutes. Idle occupancy may be stuck without
-            a terminal state.
+            The extender has seen a stale sample for {{ $labels.node }}/{{ $labels.card }}
+            for 5 minutes. The gate rejects the card until a fresh sample arrives.
 
       - alert: ExtenderErrorRateHigh
         expr: >-
@@ -47,3 +43,19 @@ groups:
             More than 5 percent of filter, prioritize, or preempt requests have
             failed for 10 minutes. Check API server connectivity and stale
             telemetry before allowing new binds.
+
+      - alert: ExtenderLatencyHigh
+        expr: >-
+          histogram_quantile(0.95,
+            sum by (le) (rate(extender_request_duration_seconds_bucket[5m]))
+          ) > 1
+        for: 10m
+        labels:
+          severity: warning
+          component: extender
+        annotations:
+          summary: Extender p95 latency above 1 second
+          description: >-
+            The 95th percentile extender latency has exceeded one second for
+            10 minutes. Check the scheduler extender timeout before it starts
+            failing calls.
