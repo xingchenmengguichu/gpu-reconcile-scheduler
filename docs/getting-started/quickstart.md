@@ -29,7 +29,7 @@ scenario=ledger instantaneous=9.51pp cumulative=1.19pp
 scenario=real-gap H=0..6144 gap=1088+H spearman=1.0
 ```
 
-The values should match. The demo is deterministic.
+The values should match. The real-gap scenario also prints one line per hidden hold before its summary line. The demo is deterministic.
 
 ## Run one scenario
 

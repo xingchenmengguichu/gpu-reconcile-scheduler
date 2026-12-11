@@ -28,7 +28,7 @@ flowchart TB
 
 | Stage | Package | Responsibility | Failure response |
 |---|---|---|---|
-| Observe | `pkg/directory` | Keep declared and measured card state; return an immutable snapshot | Reject a stale snapshot |
+| Observe | `pkg/directory` | Keep declared and measured card state; return an immutable snapshot | Mark a stale card; the gate rejects it |
 | Reconcile | `pkg/reconcile` | Compare measured free memory and the request plus margin | Reject the card with a reason |
 | Feasibility | `pkg/feasibility` | Check form, free slices, declared memory, and freshness | Skip the card |
 | Score | `pkg/scoring` | Rank feasible cards by interference, accounting, and fragmentation | Deterministic tie-break |

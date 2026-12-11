@@ -42,7 +42,7 @@ One version string appears in several places. They move together in the same rel
 | Helm chart `appVersion` | `0.0.1` |
 | `CITATION.cff` `version` | `0.0.1` |
 
-A mismatch blocks the release. The release check compares the values and fails on a difference.
+Compare the values before tagging. A mismatch blocks the release.
 
 ## Release checklist
 

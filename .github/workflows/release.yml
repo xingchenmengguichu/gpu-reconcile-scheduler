@@ -59,6 +59,7 @@ jobs:
         uses: actions/checkout@v4
         with:
           ref: ${{ github.event.release.tag_name || github.sha }}
+          fetch-depth: 0
 
       - name: Set up Go
         uses: actions/setup-go@v5
@@ -101,7 +102,7 @@ jobs:
           mkdir -p dist/sbom
           for archive in "${archives[@]}"; do
             base="$(basename "$archive" .oci.tar)"
-            syft "oci-archive:$archive" -o spdx-json > "dist/sbom/${base}.spdx.json"
+            syft "oci-archive:$archive" --platform linux/amd64 -o spdx-json > "dist/sbom/${base}.spdx.json"
           done
 
       - name: Install cosign

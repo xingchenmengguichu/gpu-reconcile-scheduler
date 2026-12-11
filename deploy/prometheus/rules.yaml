@@ -16,7 +16,10 @@ groups:
             New binds on this card may fail at startup.
 
       - alert: LeaseReclaimStalled
-        expr: increase(lease_reclaimed_total[30m]) == 0 and max(lease_active_total) > 0
+        expr: >-
+          max(lease_active_total) > 0
+          and on()
+          (max(increase(lease_reclaimed_total[30m]) or vector(0)) == 0)
         for: 15m
         labels:
           severity: warning
