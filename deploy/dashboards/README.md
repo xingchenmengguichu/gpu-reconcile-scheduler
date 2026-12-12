@@ -12,11 +12,13 @@ Three Grafana dashboards cover the scheduler. They share the tag set `gpu`, `sch
 
 Every dashboard uses the same structure:
 
-- A row header, then four stat panels across the top.
-- Two timeseries or a timeseries and a table per row.
+- A row header, then four stat panels across the top. The value carries the threshold color; there is no full-panel background.
+- Two timeseries or a timeseries and a table per row. Lines are 2 px with a 6% fill and a table legend, not a crowded chart.
 - A text panel at the bottom with the metric source or the drill-down hint.
 - Units are explicit: `mebibytes` for MiB, `suffix:pp` for percentage points, `percentunit` for ratios, `seconds` for latency, `ops` for rates.
-- Thresholds are green, orange, and red; every panel has a description.
+- Thresholds are green, orange, and red; every panel and every dashboard has a description.
+
+The JSON is hand-built, not imported from a community dashboard. It follows the common Grafana pattern: 24-column grid, four top-line stats, one question per row, and a table legend instead of a color-only chart.
 
 ## Navigation
 

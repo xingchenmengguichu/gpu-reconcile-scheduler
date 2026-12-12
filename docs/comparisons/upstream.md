@@ -4,6 +4,10 @@ This page compares mechanisms, not scores. It describes what each upstream proje
 
 No same-workload benchmark exists in this repository. A feature list is not a benchmark, and a mechanism difference is not a win.
 
+## Same-workload status
+
+Not run. The fixed workload, configurations, metrics, and procedure are in [experiments/upstream-comparison/README.md](../../experiments/upstream-comparison/README.md). The result table stays empty until the runs exist; do not cite a win over HAMi or Volcano before then.
+
 | Project | What it does | What we add | What we do not claim |
 |---|---|---|---|
 | Volcano | Batch scheduling, gang scheduling, queues, heterogeneous resources, vGPU memory ratio | Pre-bind declared-versus-measured reconciliation, measured interference in the score, terminal lease reclaim | A same-workload win, a replacement, or a claim that Volcano has no measurement hooks |

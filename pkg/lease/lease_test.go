@@ -54,3 +54,34 @@ func TestListSorted(t *testing.T) {
 		t.Fatalf("list is not sorted: %+v", list)
 	}
 }
+
+func TestSnapshotRestore(t *testing.T) {
+	m := New()
+	pod := model.Pod{ID: "pod-0", Slices: 1, MemoryMiB: 1024, Tenant: "a"}
+	active := m.Acquire(pod, model.Placement{Node: "node-0", CardID: "card-0"}, 0)
+	pending := m.Reserve(pod, model.Placement{Node: "node-0", CardID: "card-1"}, 0)
+
+	restored := New()
+	if err := restored.Restore(m.Snapshot()); err != nil {
+		t.Fatal(err)
+	}
+	list := restored.List()
+	if len(list) != 2 || list[0].ID != active.ID || list[1].ID != pending.ID {
+		t.Fatalf("unexpected restored leases: %+v", list)
+	}
+	if list[0].State != model.LeaseActive || list[1].State != model.LeasePending {
+		t.Fatalf("states were not preserved: %+v", list)
+	}
+	next := restored.Acquire(pod, model.Placement{Node: "node-0", CardID: "card-2"}, 0)
+	if next.ID != "lease-3" {
+		t.Fatalf("sequence was not restored: %s", next.ID)
+	}
+}
+
+func TestRestoreDuplicate(t *testing.T) {
+	m := New()
+	l := model.Lease{ID: "lease-1"}
+	if err := m.Restore([]model.Lease{l, l}); err == nil {
+		t.Fatal("duplicate lease IDs must be rejected")
+	}
+}

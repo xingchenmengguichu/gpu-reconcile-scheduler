@@ -7,9 +7,17 @@ database.
 ## Privacy
 
 - [ ] Decide on the author line in `paper/main.tex`. It is the only real-name
-      occurrence and it is intentionally allowed by `AGENTS.md`. Keeping it is
-      normal attribution; removing it for anonymity requires rewriting history
-      (the line was added in an early commit), not just deleting it from HEAD.
+      occurrence and it is intentionally allowed by `AGENTS.md`. The current
+      HEAD uses `shallowdream`; the old string still exists in history. Before
+      public, either keep attribution or run the history rewrite:
+
+      ```bash
+      OLD_AUTHOR='the old author string' bash hack/rewrite-author-history.sh --yes
+      ```
+
+      The script requires a clean tree, creates a bundle outside the repository,
+      rewrites every commit and tag, and then prints the force-push steps.
+      Recreate the release tags and notes afterwards.
 - [ ] Accept or rewrite the commit author alias `shallowdream` in 14 commit
       headers. It uses the GitHub noreply address and exposes no personal email.
 - [ ] Decide whether to keep the hardware detail `RTX 4060 Laptop GPU` and

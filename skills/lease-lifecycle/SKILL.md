@@ -36,7 +36,8 @@ go run ./cmd/sim -scenario reclaim
 - Calling `LeaseManager.Release` on a terminal lease and ignoring the false return; the state is intentionally unchanged.
 - Using `LeaseManager.Reclaim` for idle capacity without `Executor.Reclaim`, so the lease expires while the capacity stays held.
 - Reusing a lease ID after a release.
-- Assuming the in-memory store survives a restart. It does not.
+- Assuming the in-memory store survives a restart. It does not. `Snapshot`/`Restore` are for a persistence adapter; HA needs leader election and a shared store.
+- Restoring a snapshot in two replicas at once. That is split-brain, not recovery.
 
 ## Code pointers
 
