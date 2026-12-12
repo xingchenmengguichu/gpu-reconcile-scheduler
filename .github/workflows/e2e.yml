@@ -1,19 +1,26 @@
 name: e2e
 
+# The e2e smoke is optional and is not part of the required ci gate. Path
+# filters mean GitHub shows no run at all when no matching file changed; a
+# label event only re-evaluates the same filters. Add the `e2e` label and push
+# a matching path, or dispatch the workflow manually, to force a run.
 on:
   push:
     branches: [main]
     paths:
       - "plugins/extender/**"
       - "pkg/**"
+      - "api/**"
       - "deploy/**"
       - "go.mod"
       - "go.sum"
       - ".github/workflows/e2e.yml"
   pull_request:
+    types: [opened, synchronize, reopened, labeled]
     paths:
       - "plugins/extender/**"
       - "pkg/**"
+      - "api/**"
       - "deploy/**"
       - "go.mod"
       - "go.sum"
@@ -31,6 +38,7 @@ jobs:
   kind-smoke:
     name: kind extender smoke
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -39,34 +47,49 @@ jobs:
       - name: Detect prerequisites
         id: preflight
         run: |
-          if docker info >/dev/null 2>&1; then
-            echo "docker=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "docker=false" >> "$GITHUB_OUTPUT"
-            echo "Docker is unavailable; the e2e smoke test is skipped."
+          ready=true
+          reason=""
+          if ! docker info >/dev/null 2>&1; then
+            ready=false
+            reason="Docker is unavailable"
           fi
-          if [ -f plugins/extender/main.go ] && [ -f deploy/kustomize/overlay/dev/kustomization.yaml ]; then
-            echo "extender=true" >> "$GITHUB_OUTPUT"
-          else
-            echo "extender=false" >> "$GITHUB_OUTPUT"
-            echo "plugins/extender is absent; the e2e smoke test is skipped."
+          if [ ! -f plugins/extender/main.go ] || [ ! -f deploy/kustomize/overlay/dev/kustomization.yaml ]; then
+            ready=false
+            if [ -n "$reason" ]; then
+              reason="$reason; "
+            fi
+            reason="${reason}plugins/extender or the dev overlay is absent"
           fi
+          echo "ready=$ready" >> "$GITHUB_OUTPUT"
+          echo "reason=$reason" >> "$GITHUB_OUTPUT"
+
+      - name: Report preflight result
+        if: steps.preflight.outputs.ready != 'true'
+        run: |
+          echo "::notice::e2e smoke skipped: ${{ steps.preflight.outputs.reason }}"
+          {
+            echo "### e2e smoke skipped"
+            echo ""
+            echo "${{ steps.preflight.outputs.reason }}"
+            echo ""
+            echo "The job exits 0 by design. The ci gate does not require this workflow."
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Create kind cluster
-        if: steps.preflight.outputs.docker == 'true' && steps.preflight.outputs.extender == 'true'
+        if: steps.preflight.outputs.ready == 'true'
         uses: helm/kind-action@v1
         with:
           cluster_name: gpu-reconcile
 
       - name: Build and load the extender image
-        if: steps.preflight.outputs.docker == 'true' && steps.preflight.outputs.extender == 'true'
+        if: steps.preflight.outputs.ready == 'true'
         run: |
           image="ghcr.io/xingchenmengguichu/gpu-reconcile-scheduler:e2e"
           docker build --file deploy/images/Dockerfile.extender --tag "$image" .
           kind load docker-image "$image" --name gpu-reconcile
 
       - name: Deploy and wait for readiness
-        if: steps.preflight.outputs.docker == 'true' && steps.preflight.outputs.extender == 'true'
+        if: steps.preflight.outputs.ready == 'true'
         run: |
           set -o pipefail
           namespace="gpu-reconcile-system"
@@ -78,7 +101,7 @@ jobs:
           kubectl -n "$namespace" rollout status "deployment/$deployment" --timeout=180s
 
       - name: Extender health smoke
-        if: steps.preflight.outputs.docker == 'true' && steps.preflight.outputs.extender == 'true'
+        if: steps.preflight.outputs.ready == 'true'
         run: |
           kubectl -n gpu-reconcile-system run extender-smoke \
             --rm -i --restart=Never \

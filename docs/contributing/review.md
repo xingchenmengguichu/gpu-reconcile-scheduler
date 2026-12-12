@@ -6,13 +6,12 @@ Review is how the repository keeps the core small and the claims honest. This pa
 
 A pull request merges only when:
 
-- `build and test` passes: gofmt, vet, race tests, build, docs check, and demo check.
-- `repository guards` passes: naming, sensitive, links, and license.
+- `ci gate` passes. It aggregates `build and test` (gofmt, vet, race tests, build, docs, demo), `repository guards` (naming, sensitive, links, rulesets, chart version, license), `plugin module` (untagged kube-scheduler module), `lint` (golangci-lint, staticcheck, govulncheck, actionlint, markdownlint), `observability assets` (dashboards, Prometheus rules, Helm, Kustomize, MkDocs), and `dco sign-off`.
 - While the project has one maintainer, the ruleset requires 0 approvals and the owner records a self-review. When a second maintainer joins, one code-owner approval is required; an interface, dependency, or security change needs two.
 - The hand-written diff stays at or below 400 lines, or the pull request explains why it cannot be split.
 - The author signs off (DCO) and the title follows Conventional Commits.
 
-GitHub branch protection is not available on a private repository on the free plan. Until the repository is public or the plan changes, maintainers apply these rules by convention and record an exception in the pull request. The intended settings are in [RELEASE.md](../../RELEASE.md#branch-rules).
+The rulesets on `main` and `dev` require the single `ci gate` context. The workflow map and the skip rules are in [docs/operations/ci.md](../operations/ci.md); the rule sets are in [docs/operations/branch-protection.md](../operations/branch-protection.md).
 
 ## Author checklist
 

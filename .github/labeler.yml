@@ -27,6 +27,28 @@ area/ci:
           - ".github/**"
           - "hack/**"
 
+area/cli:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "internal/cli/**"
+
+area/mcp:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "internal/mcp/**"
+
+area/observability:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "deploy/observability/**"
+          - "deploy/prometheus/**"
+          - "deploy/dashboards/**"
+
+area/integrations:
+  - changed-files:
+      - any-glob-to-any-file:
+          - "docs/integrations/**"
+
 kind/test:
   - changed-files:
       - any-glob-to-any-file:

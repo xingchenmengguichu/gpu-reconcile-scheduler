@@ -1,0 +1,46 @@
+name: labels
+
+# Pull-request labels live in their own workflow. Running them from ci.yml
+# displayed a "Skipped" job on every push and on fork pull requests.
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: labels-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  apply:
+    name: apply labels
+    if: github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Create missing labels
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ruby -ryaml -e '
+            YAML.load_file(".github/labels.yml").each do |label|
+              puts [label.fetch("name"), label.fetch("color"), label.fetch("description")].join("\t")
+            end
+          ' | while IFS=$'\t' read -r name color description; do
+            gh label create "$name" --color "$color" --description "$description" --force
+          done
+
+      - name: Apply path labels
+        uses: actions/labeler@v5
+        with:
+          sync-labels: true

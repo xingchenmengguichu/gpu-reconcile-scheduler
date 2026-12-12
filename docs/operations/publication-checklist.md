@@ -39,19 +39,19 @@ path in the tracked files or git objects.
 ## Repository settings
 
 - [ ] Make the repository public or upgrade to GitHub Pro/Team.
-- [ ] Apply the ruleset: `bash hack/apply-rulesets.sh`.
+- [ ] Apply the rulesets: `bash hack/apply-rulesets.sh`.
 - [ ] Confirm the live rule set with `gh api repos/:owner/:repo/rulesets`.
 - [ ] Enable secret scanning and push protection.
 - [ ] Enable Dependabot alerts and security updates.
 - [ ] Confirm CodeQL, dependency review, and OpenSSF Scorecard run on public.
-- [ ] Add a tag ruleset for `refs/tags/v*` if release tags need the same
-      deletion and force-update protection.
+- [ ] Confirm the tag ruleset protects `refs/tags/v*` against deletion and a
+      forced move.
 
 ## CI and release
 
 - [ ] `make verify`, `make demo`, `helm template`, and `kubectl kustomize`.
 - [ ] Public-only workflows are green at least once.
-- [ ] `hack/verify-ruleset.sh` reports the two required contexts.
+- [ ] `hack/verify-ruleset.sh` reports the `ci gate` context for `main` and `dev`.
 - [ ] The latest release has the checksums signature, the source SBOM, and the
       image signature bundle attached.
 - [ ] The release notes state the research boundary.
