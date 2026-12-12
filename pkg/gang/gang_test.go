@@ -259,3 +259,60 @@ func TestReserveLengthMismatch(t *testing.T) {
 		t.Fatal("expected a length mismatch error")
 	}
 }
+
+func TestPlanRejectsDuplicateIDs(t *testing.T) {
+	_, err := PlanPlacements(Request{
+		Pods: []model.Pod{
+			{ID: "pod-0", Slices: 1, MemoryMiB: 1024},
+			{ID: "pod-0", Slices: 1, MemoryMiB: 1024},
+		},
+		Cards: testCards(),
+	}, reconcile.Gate{}, feasibility.Checker{})
+	if !errors.Is(err, ErrUnschedulable) {
+		t.Fatalf("duplicate pod error = %v, want ErrUnschedulable", err)
+	}
+	_, err = PlanPlacements(Request{
+		Pods: []model.Pod{{ID: "pod-0", Slices: 1, MemoryMiB: 1024}},
+		Cards: []model.Card{
+			{ID: "card-0", Node: "node-0", SliceCount: 2, MemoryMiB: 8192, DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192},
+			{ID: "card-0", Node: "node-0", SliceCount: 2, MemoryMiB: 8192, DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192},
+		},
+	}, reconcile.Gate{}, feasibility.Checker{})
+	if !errors.Is(err, ErrInvalidInventory) {
+		t.Fatalf("duplicate card error = %v, want ErrInvalidInventory", err)
+	}
+}
+
+func TestPlanRejectsInvalidRequest(t *testing.T) {
+	_, err := PlanPlacements(Request{
+		Pods:  []model.Pod{{ID: "bad", Slices: -1, MemoryMiB: 1024}},
+		Cards: testCards(),
+	}, reconcile.Gate{}, feasibility.Checker{})
+	if !errors.Is(err, ErrUnschedulable) {
+		t.Fatalf("error = %v, want ErrUnschedulable", err)
+	}
+	var unschedulable *UnschedulableError
+	if !errors.As(err, &unschedulable) || unschedulable.Reason != ReasonInvalidRequest {
+		t.Fatalf("unexpected error: %#v", err)
+	}
+}
+
+func TestReserveRejectsMeasuredShortfall(t *testing.T) {
+	cards := []model.Card{{
+		ID: "card-0", Node: "node-0", SliceCount: 4, MemoryMiB: 8192,
+		DeclaredFreeMiB: 8192, MeasuredFreeMiB: 1024,
+	}}
+	exec := newExecutor(cards)
+	_, err := Reserve(exec,
+		[]model.Placement{{Node: "node-0", CardID: "card-0"}},
+		[]model.Pod{{ID: "pod-0", Slices: 1, MemoryMiB: 4096}},
+		0,
+	)
+	if err == nil {
+		t.Fatal("expected a measured-shortfall error")
+	}
+	card, _ := exec.Directory.Card("card-0")
+	if card.UsedSlices != 0 || card.MeasuredFreeMiB != 1024 {
+		t.Fatalf("failed reserve mutated the card: %+v", card)
+	}
+}

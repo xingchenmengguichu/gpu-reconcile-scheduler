@@ -12,15 +12,23 @@ import (
 //
 //	nvidia-smi --query-gpu=index,memory.total,memory.used,memory.free \
 //	  --format=csv,noheader,nounits
+//
+// The card ID is derived from the GPU index; it is not stable across GPU
+// reordering or MIG mode changes.
 func Parse(output, node, form string, sliceCount int) (Snapshot, error) {
+	return ParseAt(output, node, form, sliceCount, time.Now().UnixMilli())
+}
+
+// ParseAt is Parse with an injected clock.
+func ParseAt(output, node, form string, sliceCount int, nowMillis int64) (Snapshot, error) {
 	if form == "" {
 		form = "timeslice"
 	}
 	if sliceCount <= 0 {
 		sliceCount = 4
 	}
-	now := time.Now().UnixMilli()
-	snapshot := Snapshot{SampledAtMillis: now}
+	snapshot := Snapshot{SampledAtMillis: nowMillis}
+	seen := make(map[int]struct{})
 	for i, line := range strings.Split(output, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {
@@ -34,6 +42,13 @@ func Parse(output, node, form string, sliceCount int) (Snapshot, error) {
 		if err != nil {
 			return Snapshot{}, fmt.Errorf("telemetry: row %d index: %w", i+1, err)
 		}
+		if index < 0 {
+			return Snapshot{}, fmt.Errorf("telemetry: row %d has a negative index", i+1)
+		}
+		if _, duplicate := seen[index]; duplicate {
+			return Snapshot{}, fmt.Errorf("telemetry: duplicate GPU index %d", index)
+		}
+		seen[index] = struct{}{}
 		total, err := parseMiB(fields[1])
 		if err != nil {
 			return Snapshot{}, fmt.Errorf("telemetry: row %d total: %w", i+1, err)
@@ -54,7 +69,7 @@ func Parse(output, node, form string, sliceCount int) (Snapshot, error) {
 			MemoryMiB:       total,
 			UsedMiB:         used,
 			FreeMiB:         free,
-			SampledAtMillis: now,
+			SampledAtMillis: nowMillis,
 		})
 	}
 	if len(snapshot.Cards) == 0 {

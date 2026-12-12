@@ -16,7 +16,7 @@ fi
 rm -rf "$stage"
 mkdir -p "$stage"
 
-cp README.md CONTRIBUTING.md "$stage"/
+cp README.md README.zh-CN.md CONTRIBUTING.md "$stage"/
 cp AGENTS.md SECURITY.md LICENSE NOTICE TRADEMARK.md RELEASE.md PRIVACY.md "$stage"/
 cp CODE_OF_CONDUCT.md SUPPORT.md GOVERNANCE.md MAINTAINERS.md ROADMAP.md CHANGELOG.md CITATION.cff "$stage"/
 cp .golangci.yml .markdownlint.json "$stage"/

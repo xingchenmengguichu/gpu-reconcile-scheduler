@@ -1,6 +1,7 @@
 // Package plugin implements the scheduler-agnostic plugin lifecycle: Filter,
-// Score, Reserve, PreBind, Unreserve, and Bind. The kube-scheduler adapter
-// calls these methods; the core does not import Kubernetes types.
+// Score, Reserve, PreBind, Unreserve, and Bind. The kube-scheduler adapter is a
+// scaffold; this core is a library that a future adapter can call. The core
+// does not import Kubernetes types.
 package plugin
 
 import (
@@ -20,6 +21,8 @@ import (
 var (
 	ErrUnknownCard          = errors.New("plugin: unknown card")
 	ErrNotPending           = errors.New("plugin: lease is not pending")
+	ErrNotAbortable         = errors.New("plugin: lease is not active or pending")
+	ErrInsufficientCapacity = errors.New("plugin: card has insufficient capacity")
 	ErrBindOwnedByScheduler = errors.New("plugin: bind is owned by the scheduler adapter")
 )
 
@@ -103,7 +106,11 @@ func (p *Plugin) Reserve(pod model.Pod, placement model.Placement, nowMillis int
 	if fit := p.Checker.Check(pod, card); !fit.Admit {
 		return model.Lease{}, fmt.Errorf("plugin: feasibility: %s", fit.Reason)
 	}
-	return p.Executor.Reserve(pod, placement, nowMillis), nil
+	lease := p.Executor.Reserve(pod, placement, nowMillis)
+	if lease.ID == "" {
+		return model.Lease{}, ErrInsufficientCapacity
+	}
+	return lease, nil
 }
 
 // PreBind activates a pending reservation.
@@ -122,8 +129,20 @@ func (p *Plugin) Unreserve(leaseID string, nowMillis int64) error {
 	return nil
 }
 
+// Abort releases an active or pending lease after a bind failure. Call it when
+// Bind returns an error after PreBind activated the lease; otherwise the active
+// lease keeps the capacity until idle reclaim.
+func (p *Plugin) Abort(leaseID, reason string, nowMillis int64) error {
+	if !p.Executor.Abort(leaseID, reason, nowMillis) {
+		return ErrNotAbortable
+	}
+	return nil
+}
+
 // Bind calls the adapter's bind function. Without one it returns
-// ErrBindOwnedByScheduler; the core never talks to the Kubernetes API.
+// ErrBindOwnedByScheduler; the core never talks to the Kubernetes API. If the
+// adapter returns an error after PreBind activated the lease, call Abort with
+// the lease ID so the capacity is returned instead of waiting for reclaim.
 func (p *Plugin) Bind(pod model.Pod, placement model.Placement) error {
 	if p.BindFunc == nil {
 		return ErrBindOwnedByScheduler

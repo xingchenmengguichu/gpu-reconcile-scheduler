@@ -6,7 +6,7 @@ import (
 	"io"
 )
 
-// Usage is the top-level help text.
+// usageText is the top-level help text.
 const usageText = `gpu-reconcile-scheduler <command> [flags]
 
 Commands:

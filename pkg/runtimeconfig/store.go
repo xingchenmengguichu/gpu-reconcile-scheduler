@@ -49,6 +49,30 @@ func (s State) MarshalJSON() ([]byte, error) {
 	})
 }
 
+// UnmarshalJSON reads the public state shape, including the flattened weights.
+func (s *State) UnmarshalJSON(data []byte) error {
+	var value struct {
+		ReconcileEnabled bool        `json:"reconcile_enabled"`
+		MarginMiB        int64       `json:"margin_mib"`
+		MaxAgeMillis     int64       `json:"max_age_ms"`
+		Weights          WeightsJSON `json:"weights"`
+		Revision         int64       `json:"revision"`
+	}
+	if err := json.Unmarshal(data, &value); err != nil {
+		return err
+	}
+	s.ReconcileEnabled = value.ReconcileEnabled
+	s.MarginMiB = value.MarginMiB
+	s.MaxAgeMillis = value.MaxAgeMillis
+	s.Weights = scoring.Weights{
+		Interference:  value.Weights.Interference,
+		Accounting:    value.Weights.Accounting,
+		Fragmentation: value.Weights.Fragmentation,
+	}
+	s.Revision = value.Revision
+	return nil
+}
+
 // Patch is a partial update. A nil field is unchanged.
 type Patch struct {
 	ReconcileEnabled *bool        `json:"reconcile_enabled"`
@@ -150,5 +174,10 @@ func (s *Store) Update(patch Patch, actor string, nowMillis int64) (State, error
 func (s *Store) Audit() []AuditEntry {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
-	return append([]AuditEntry(nil), s.audit...)
+	out := make([]AuditEntry, len(s.audit))
+	for i, entry := range s.audit {
+		out[i] = entry
+		out[i].Fields = append([]string(nil), entry.Fields...)
+	}
+	return out
 }

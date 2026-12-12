@@ -36,7 +36,7 @@ This page names the assets, the actors, the trust boundaries, and the threats th
 | Lease leak | Stranded capacity | Terminal states and `Executor.Reclaim` | A restart loses leases |
 | Extender spoofing | Wrong admission decisions | TLS, optional bearer token, and in-cluster network policy | A shared token does not identify the scheduler |
 | Request flood | CPU or memory denial of service | 1 MiB body limit and server timeouts; no per-client rate limit | A trusted network is assumed |
-| Malicious image | Supply-chain compromise | Distroless base, SBOM, cosign signatures | Images are not published yet |
+| Malicious image | Supply-chain compromise | Distroless base, SBOM, cosign signatures | Image archives are signed release artifacts but are not pushed to a registry |
 | Privileged forgery | Both channels are untrusted | None | Out of scope |
 
 ## Out of scope

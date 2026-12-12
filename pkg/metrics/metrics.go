@@ -50,10 +50,14 @@ func New() *Registry {
 	}
 }
 
-// Add increments a counter.
+// Add increments a counter. If the name was already registered with another
+// type, the write is ignored so a scrape never sees a type change.
 func (r *Registry) Add(name string, labels Labels, delta float64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if existing, ok := r.types[name]; ok && existing != counterType {
+		return
+	}
 	r.types[name] = counterType
 	if r.values[name] == nil {
 		r.values[name] = make(map[string]float64)
@@ -61,10 +65,13 @@ func (r *Registry) Add(name string, labels Labels, delta float64) {
 	r.values[name][labelSet(labels)] += delta
 }
 
-// Set records a gauge value.
+// Set records a gauge value. A type conflict is ignored.
 func (r *Registry) Set(name string, labels Labels, value float64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if existing, ok := r.types[name]; ok && existing != gaugeType {
+		return
+	}
 	r.types[name] = gaugeType
 	if r.values[name] == nil {
 		r.values[name] = make(map[string]float64)
@@ -72,10 +79,13 @@ func (r *Registry) Set(name string, labels Labels, value float64) {
 	r.values[name][labelSet(labels)] = value
 }
 
-// Observe records a histogram observation.
+// Observe records a histogram observation. A type conflict is ignored.
 func (r *Registry) Observe(name string, labels Labels, value float64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if existing, ok := r.types[name]; ok && existing != histogramType {
+		return
+	}
 	r.types[name] = histogramType
 	if r.histograms[name] == nil {
 		r.histograms[name] = make(map[string]*histogram)
@@ -95,6 +105,30 @@ func (r *Registry) Observe(name string, labels Labels, value float64) {
 	}
 }
 
+// Series is one labeled value in a gauge family replacement.
+type Series struct {
+	Labels Labels
+	Value  float64
+}
+
+// ReplaceGauge atomically replaces every series in a gauge family. It is the
+// safe way to publish a per-card snapshot: a scrape sees the old family or the
+// new family, never a partially deleted set. A type conflict is ignored.
+func (r *Registry) ReplaceGauge(name string, series []Series) {
+	values := make(map[string]float64, len(series))
+	for _, item := range series {
+		values[labelSet(item.Labels)] = item.Value
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if existing, ok := r.types[name]; ok && existing != gaugeType {
+		return
+	}
+	r.types[name] = gaugeType
+	r.values[name] = values
+	delete(r.histograms, name)
+}
+
 // Delete removes a metric and all of its series. Use it to reset a gauge set
 // between collection cycles.
 func (r *Registry) Delete(name string) {
@@ -105,11 +139,18 @@ func (r *Registry) Delete(name string) {
 	delete(r.histograms, name)
 }
 
-// WritePrometheus writes the registry in the Prometheus text format.
+// WritePrometheus writes the registry in the Prometheus text format. The
+// registry lock is released before the network write so a slow scraper cannot
+// block scheduler metric updates.
 func (r *Registry) WritePrometheus(w io.Writer) error {
 	r.mu.Lock()
-	defer r.mu.Unlock()
+	data := r.renderLocked()
+	r.mu.Unlock()
+	_, err := io.WriteString(w, data)
+	return err
+}
 
+func (r *Registry) renderLocked() string {
 	names := make([]string, 0, len(r.types))
 	for name := range r.types {
 		names = append(names, name)
@@ -138,8 +179,7 @@ func (r *Registry) WritePrometheus(w io.Writer) error {
 			}
 		}
 	}
-	_, err := io.WriteString(w, b.String())
-	return err
+	return b.String()
 }
 
 func labelSet(labels Labels) string {

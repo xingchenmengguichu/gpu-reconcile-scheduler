@@ -24,6 +24,7 @@ type Pod struct {
 	Slices         int    `json:"slices"`
 	MemoryMiB      int64  `json:"memory_mib"`
 	DeadlineMillis int64  `json:"deadline_ms"`
+	Priority       int    `json:"priority,omitempty"`
 	Tenant         string `json:"tenant"`
 	Sensitive      bool   `json:"sensitive"`
 }

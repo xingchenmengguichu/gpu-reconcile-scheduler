@@ -6,6 +6,27 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.0.6] - 2026-12-12
+
+### Fixed
+
+- `Directory.TryBind` checks and mutates capacity under one lock; `Executor.Bind`/`Reserve` return a zero lease on unknown or over-capacity requests, and callers no longer count refused binds as placements.
+- `lease.Manager.Claim` makes a terminal transition single-owner, so concurrent `Evict`/`Complete`/`Unreserve` cannot return capacity twice. `Release` rejects non-terminal targets, and `MarkActive` rejects terminal leases.
+- `Executor.Abort` returns capacity when a bind fails after PreBind; `Plugin.Bind` documents the recovery path.
+- Telemetry rejects physically inconsistent samples and keeps the declared and measured channels separate; future samples are stale.
+- The reconcile gate rejects future samples, missing scheduling clocks, negative margins, and negative pod requests.
+- Extender and MCP requests validate negative values, duplicate cards, inconsistent memory, and victim resources; preemption checks priority, freshness, and the margin.
+- Gang planning rejects duplicate pod/card IDs and negative requests; reserve checks measured capacity.
+- Metric families are replaced atomically; metric types are immutable; `WritePrometheus` releases the registry lock before the network write.
+- Audit events are bounded; telemetry snapshots are read with a size limit.
+
+### Changed
+
+- The release workflow verifies the release commit, packages the Helm chart, and attaches the chart archive with the other assets.
+- Container builds use `.dockerignore`; unused Docker build args were removed.
+- Kustomize disables service-account token automount and uses the current image tag.
+- Documentation now matches the code for gang, feasibility, preemption, lease states, metrics, release versions, and security response targets.
+
 ## [0.0.5] - 2026-12-12
 
 ### Fixed

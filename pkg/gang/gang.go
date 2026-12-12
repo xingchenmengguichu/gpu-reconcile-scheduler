@@ -15,8 +15,17 @@ import (
 // ReasonNoCards is returned when a pod group has no cards to consider.
 const ReasonNoCards = "no_cards"
 
+// ReasonInvalidRequest is returned for a negative slice or memory request.
+const ReasonInvalidRequest = "invalid_request"
+
 // ErrUnschedulable is the sentinel error for an all-or-none planning failure.
 var ErrUnschedulable = errors.New("gang: unschedulable")
+
+// ErrInvalidInventory is returned for duplicate or empty card IDs.
+var ErrInvalidInventory = errors.New("gang: invalid inventory")
+
+// ReasonDuplicateID is returned for a duplicate pod ID.
+const ReasonDuplicateID = "duplicate_id"
 
 // UnschedulableError names the pod that could not be placed and the first
 // rejection reason.
@@ -55,6 +64,29 @@ type Plan struct {
 // result is an UnschedulableError holding the pod ID and the first reason seen
 // while scanning the cards.
 func PlanPlacements(req Request, gate reconcile.Gate, checker feasibility.Checker) ([]model.Placement, error) {
+	podSeen := make(map[string]struct{}, len(req.Pods))
+	for _, pod := range req.Pods {
+		if pod.Slices < 0 || pod.MemoryMiB < 0 {
+			return nil, &UnschedulableError{PodID: pod.ID, Reason: ReasonInvalidRequest}
+		}
+		if pod.ID == "" {
+			return nil, &UnschedulableError{Reason: ReasonInvalidRequest}
+		}
+		if _, duplicate := podSeen[pod.ID]; duplicate {
+			return nil, &UnschedulableError{PodID: pod.ID, Reason: ReasonDuplicateID}
+		}
+		podSeen[pod.ID] = struct{}{}
+	}
+	cardSeen := make(map[string]struct{}, len(req.Cards))
+	for _, card := range req.Cards {
+		if card.ID == "" {
+			return nil, fmt.Errorf("%w: empty card id", ErrInvalidInventory)
+		}
+		if _, duplicate := cardSeen[card.ID]; duplicate {
+			return nil, fmt.Errorf("%w: duplicate card id %q", ErrInvalidInventory, card.ID)
+		}
+		cardSeen[card.ID] = struct{}{}
+	}
 	cards := append([]model.Card(nil), req.Cards...)
 	sort.Slice(cards, func(i, j int) bool { return cards[i].ID < cards[j].ID })
 
@@ -114,11 +146,11 @@ func Reserve(exec *execute.Executor, placements []model.Placement, pods []model.
 			Unreserve(exec, plan.LeaseIDs, nowMillis)
 			return Plan{}, fmt.Errorf("gang: pod %q: card %q not found", pods[i].ID, placement.CardID)
 		}
-		if card.FreeSlices() < pods[i].Slices || card.DeclaredFreeMiB < pods[i].MemoryMiB {
+		if card.FreeSlices() < pods[i].Slices || card.DeclaredFreeMiB < pods[i].MemoryMiB || card.MeasuredFreeMiB < pods[i].MemoryMiB {
 			Unreserve(exec, plan.LeaseIDs, nowMillis)
 			return Plan{}, fmt.Errorf(
-				"gang: pod %q: card %q has %d free slices and %d free MiB",
-				pods[i].ID, placement.CardID, card.FreeSlices(), card.DeclaredFreeMiB,
+				"gang: pod %q: card %q has %d free slices, %d declared MiB, and %d measured MiB",
+				pods[i].ID, placement.CardID, card.FreeSlices(), card.DeclaredFreeMiB, card.MeasuredFreeMiB,
 			)
 		}
 		lease := exec.Reserve(pods[i], placement, nowMillis)

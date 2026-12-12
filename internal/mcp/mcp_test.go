@@ -84,3 +84,43 @@ func TestUnknownMethod(t *testing.T) {
 		t.Fatalf("unexpected response: %s", output.String())
 	}
 }
+
+func TestExplainRejectsNegativeValues(t *testing.T) {
+	var input bytes.Buffer
+	input.WriteString(call(1, "tools/call", map[string]any{
+		"name": "explain_reconcile",
+		"arguments": map[string]any{
+			"request_mib":       -1,
+			"measured_free_mib": 4096,
+			"margin_mib":        512,
+		},
+	}))
+	var output bytes.Buffer
+	if err := Serve(&input, &output); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), `"isError":true`) {
+		t.Fatalf("unexpected response: %s", output.String())
+	}
+}
+
+func TestScoreCardsRejectsInvalidCard(t *testing.T) {
+	var input bytes.Buffer
+	input.WriteString(call(1, "tools/call", map[string]any{
+		"name": "score_cards",
+		"arguments": map[string]any{
+			"pod": map[string]any{"id": "p", "slices": 1, "memory_mib": 1024},
+			"cards": []map[string]any{{
+				"id": "card-0", "slice_count": 4, "used_slices": 5,
+				"memory_mib": 8192, "declared_free_mib": 8192, "measured_free_mib": 8192,
+			}},
+		},
+	}))
+	var output bytes.Buffer
+	if err := Serve(&input, &output); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), "invalid values") || !strings.Contains(output.String(), `"isError":true`) {
+		t.Fatalf("unexpected response: %s", output.String())
+	}
+}

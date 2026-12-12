@@ -17,9 +17,13 @@ type Executor struct {
 }
 
 // Bind applies a placement and opens an active lease. It is the direct path
-// used when there is no separate Reserve/PreBind phase.
+// used when there is no separate Reserve/PreBind phase. Unknown cards and
+// requests that exceed the current declared or measured free capacity return a
+// zero Lease and do not mutate the directory.
 func (e *Executor) Bind(pod model.Pod, placement model.Placement, nowMillis int64) model.Lease {
-	e.Directory.Bind(placement.CardID, pod)
+	if _, ok := e.Directory.TryBind(placement.CardID, pod); !ok {
+		return model.Lease{}
+	}
 	l := e.Leases.Acquire(pod, placement, nowMillis)
 	e.Recorder.Admitted()
 	e.Recorder.Record(model.Event{Kind: "bind", PodID: pod.ID, CardID: placement.CardID, AtMillis: nowMillis})
@@ -27,9 +31,12 @@ func (e *Executor) Bind(pod model.Pod, placement model.Placement, nowMillis int6
 }
 
 // Reserve applies a placement and opens a pending lease. The capacity is held
-// until Activate or Unreserve.
+// until Activate or Unreserve. Unknown cards and requests that exceed the
+// current declared or measured free capacity return a zero Lease.
 func (e *Executor) Reserve(pod model.Pod, placement model.Placement, nowMillis int64) model.Lease {
-	e.Directory.Bind(placement.CardID, pod)
+	if _, ok := e.Directory.TryBind(placement.CardID, pod); !ok {
+		return model.Lease{}
+	}
 	l := e.Leases.Reserve(pod, placement, nowMillis)
 	e.Recorder.Record(model.Event{Kind: "reserve", PodID: pod.ID, CardID: placement.CardID, AtMillis: nowMillis})
 	return l
@@ -49,26 +56,38 @@ func (e *Executor) Activate(leaseID string, nowMillis int64) bool {
 // Unreserve releases a pending lease and returns its capacity. It is the
 // rollback path when PreBind or Bind fails.
 func (e *Executor) Unreserve(leaseID string, nowMillis int64) bool {
-	l, ok := e.Leases.Get(leaseID)
-	if !ok || l.State != model.LeasePending {
+	l, ok := e.Leases.Claim(leaseID, []model.LeaseState{model.LeasePending}, model.LeaseFailed, nowMillis)
+	if !ok {
 		return false
 	}
-	pod := model.Pod{ID: l.PodID, Slices: l.Slices, MemoryMiB: l.MemoryMiB, Tenant: l.Tenant}
-	e.Directory.Release(l.Placement.CardID, pod)
-	e.Leases.Release(leaseID, model.LeaseFailed, nowMillis)
+	e.releaseCapacity(l)
 	e.Recorder.Record(model.Event{Kind: "unreserve", PodID: l.PodID, CardID: l.Placement.CardID, AtMillis: nowMillis})
+	return true
+}
+
+// Abort releases an active or pending lease after a bind failure. It is the
+// recovery path for a PreBind that succeeded and a Bind that failed.
+func (e *Executor) Abort(leaseID, reason string, nowMillis int64) bool {
+	l, ok := e.Leases.Claim(leaseID,
+		[]model.LeaseState{model.LeaseActive, model.LeasePending},
+		model.LeaseFailed,
+		nowMillis,
+	)
+	if !ok {
+		return false
+	}
+	e.releaseCapacity(l)
+	e.Recorder.Record(model.Event{Kind: "abort", PodID: l.PodID, CardID: l.Placement.CardID, AtMillis: nowMillis, Detail: reason})
 	return true
 }
 
 // Evict releases an active lease and returns its capacity.
 func (e *Executor) Evict(leaseID, reason string, nowMillis int64) bool {
-	l, ok := e.Leases.Get(leaseID)
-	if !ok || l.State != model.LeaseActive {
+	l, ok := e.Leases.Claim(leaseID, []model.LeaseState{model.LeaseActive}, model.LeaseFailed, nowMillis)
+	if !ok {
 		return false
 	}
-	pod := model.Pod{ID: l.PodID, Slices: l.Slices, MemoryMiB: l.MemoryMiB, Tenant: l.Tenant}
-	e.Directory.Release(l.Placement.CardID, pod)
-	e.Leases.Release(leaseID, model.LeaseFailed, nowMillis)
+	e.releaseCapacity(l)
 	e.Recorder.Reclaimed()
 	e.Recorder.Record(model.Event{Kind: "evict", PodID: l.PodID, CardID: l.Placement.CardID, AtMillis: nowMillis, Detail: reason})
 	return true
@@ -76,15 +95,25 @@ func (e *Executor) Evict(leaseID, reason string, nowMillis int64) bool {
 
 // Complete releases an active lease after a successful run.
 func (e *Executor) Complete(leaseID string, nowMillis int64) bool {
-	l, ok := e.Leases.Get(leaseID)
-	if !ok || l.State != model.LeaseActive {
+	l, ok := e.Leases.Claim(leaseID, []model.LeaseState{model.LeaseActive}, model.LeaseReleased, nowMillis)
+	if !ok {
 		return false
 	}
-	pod := model.Pod{ID: l.PodID, Slices: l.Slices, MemoryMiB: l.MemoryMiB, Tenant: l.Tenant}
-	e.Directory.Release(l.Placement.CardID, pod)
-	e.Leases.Release(leaseID, model.LeaseReleased, nowMillis)
+	e.releaseCapacity(l)
 	e.Recorder.Completed()
 	return true
+}
+
+func (e *Executor) releaseCapacity(l model.Lease) {
+	pod := model.Pod{ID: l.PodID, Slices: l.Slices, MemoryMiB: l.MemoryMiB, Tenant: l.Tenant}
+	e.Directory.Release(l.Placement.CardID, pod)
+}
+
+// MarkActive records liveness for an active or pending lease. A runtime
+// adapter should call it when the workload reports progress; without a caller,
+// reclaim measures time since bind, not true idleness.
+func (e *Executor) MarkActive(leaseID string, nowMillis int64) bool {
+	return e.Leases.MarkActive(leaseID, nowMillis)
 }
 
 // Reclaim expires leases idle for at least idleAfterMillis and returns their

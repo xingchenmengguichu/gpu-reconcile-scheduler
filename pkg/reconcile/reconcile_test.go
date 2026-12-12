@@ -51,6 +51,37 @@ func TestGateRejectsOldSample(t *testing.T) {
 	}
 }
 
+func TestGateRejectsFutureSample(t *testing.T) {
+	gate := Gate{MarginMiB: 512, MaxAgeMillis: 10_000, NowMillis: 10_000}
+	card := model.Card{ID: "future", MemoryMiB: 8192, MeasuredFreeMiB: 8192, MeasuredAtMillis: 11_000}
+	decision := gate.Check(model.Pod{MemoryMiB: 1024}, card)
+	if decision.Admit || decision.Reason != ReasonStale {
+		t.Fatalf("future sample should be stale: %+v", decision)
+	}
+}
+
+func TestGateRejectsInvalidRequest(t *testing.T) {
+	gate := Gate{MarginMiB: 512, MaxAgeMillis: 10_000, NowMillis: 10_000}
+	card := model.Card{ID: "card-0", MemoryMiB: 8192, MeasuredFreeMiB: 8192, MeasuredAtMillis: 10_000}
+	if decision := gate.Check(model.Pod{Slices: -1, MemoryMiB: 1024}, card); decision.Reason != ReasonInvalidRequest {
+		t.Fatalf("negative slices: %+v", decision)
+	}
+	if decision := gate.Check(model.Pod{MemoryMiB: -1}, card); decision.Reason != ReasonInvalidRequest {
+		t.Fatalf("negative memory: %+v", decision)
+	}
+	if decision := (Gate{MarginMiB: -1, MaxAgeMillis: 10_000, NowMillis: 10_000}).Check(model.Pod{MemoryMiB: 1024}, card); decision.Reason != ReasonInvalidRequest {
+		t.Fatalf("negative margin: %+v", decision)
+	}
+}
+
+func TestGateRejectsMissingClockWithAgeCheck(t *testing.T) {
+	gate := Gate{MarginMiB: 512, MaxAgeMillis: 10_000}
+	card := model.Card{ID: "card-0", MemoryMiB: 8192, MeasuredFreeMiB: 8192, MeasuredAtMillis: 10_000}
+	if decision := gate.Check(model.Pod{MemoryMiB: 1024}, card); decision.Admit {
+		t.Fatalf("missing scheduling clock should reject with age check: %+v", decision)
+	}
+}
+
 func TestGateDisabledAdmits(t *testing.T) {
 	gate := Gate{MarginMiB: 512, MaxAgeMillis: 10_000, NowMillis: 20_000, Disabled: true}
 	card := model.Card{ID: "stale", MemoryMiB: 8192, MeasuredFreeMiB: 0, Stale: true}

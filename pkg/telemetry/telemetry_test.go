@@ -54,6 +54,59 @@ func TestLoadStale(t *testing.T) {
 	}
 }
 
+func TestLoadFutureSampleIsStale(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "telemetry.json")
+	if err := WriteFile(path, Snapshot{
+		SampledAtMillis: 20_000,
+		Cards:           []Card{{ID: "card-0", Node: "node-0", SliceCount: 4, MemoryMiB: 8192, UsedMiB: 2048}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cards, _, err := Load(path, 10_000, 5_000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cards[0].Stale {
+		t.Fatal("future sample should be stale")
+	}
+}
+
+func TestLoadMarksInconsistentSampleStale(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "telemetry.json")
+	data := []byte(`{"sampled_at_millis":1000,"cards":[{"id":"card-0","node":"node-0","slice_count":4,"memory_mib":8192,"free_mib":9000,"used_mib":1024}]}`)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cards, _, err := Load(path, 1000, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cards[0].Stale {
+		t.Fatal("free > memory should be stale")
+	}
+}
+
+func TestLoadKeepsDeclaredChannelSeparate(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "telemetry.json")
+	data := []byte(`{"sampled_at_millis":1000,"cards":[{"id":"card-0","node":"node-0","slice_count":4,"memory_mib":8192,"free_mib":6144,"used_mib":2048,"declared_free_mib":4096}]}`)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cards, _, err := Load(path, 1000, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cards[0].DeclaredFreeMiB != 4096 || cards[0].MeasuredFreeMiB != 6144 {
+		t.Fatalf("channels were not kept separate: %+v", cards[0])
+	}
+	if cards[0].GapMiB() != -2048 {
+		t.Fatalf("gap = %d, want -2048", cards[0].GapMiB())
+	}
+}
+
 func TestLoadRejectsDuplicate(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "telemetry.json")

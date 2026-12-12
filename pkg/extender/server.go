@@ -156,6 +156,14 @@ func (h *Handler) filter(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	if err := validatePod(req.Pod); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if err := validateCards(req.Cards); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	pod := toPod(req.Pod)
 	cards := make([]string, 0, len(req.Cards))
 	firstReason := ""
@@ -172,18 +180,18 @@ func (h *Handler) filter(w http.ResponseWriter, r *http.Request) {
 	}
 	h.registry.Set("feature_enabled", metrics.Labels{"feature": "reconcile"}, reconcileEnabled)
 	// Per-card gauges describe the cards in the most recent filter request.
-	// Reset them so a card that leaves the request does not keep its last value.
-	// Counters stay cumulative.
-	h.registry.Delete("directory_stale_cards")
-	h.registry.Delete("reconcile_gap_mib")
+	// Build the families first and swap them atomically; counters are cumulative.
+	staleSeries := make([]metrics.Series, 0, len(req.Cards))
+	gapSeries := make([]metrics.Series, 0, len(req.Cards))
 	for _, c := range req.Cards {
 		card := toCard(c)
 		stale := 0.0
 		if card.Stale {
 			stale = 1
 		}
-		h.registry.Set("directory_stale_cards", metrics.Labels{"node": card.Node, "card": card.ID}, stale)
-		h.registry.Set("reconcile_gap_mib", metrics.Labels{"node": card.Node, "card": card.ID}, float64(card.GapMiB()))
+		labels := metrics.Labels{"node": card.Node, "card": card.ID}
+		staleSeries = append(staleSeries, metrics.Series{Labels: labels, Value: stale})
+		gapSeries = append(gapSeries, metrics.Series{Labels: labels, Value: float64(card.GapMiB())})
 
 		decision := gate.Check(pod, card)
 		h.registry.Add("reconcile_decisions_total", metrics.Labels{
@@ -193,9 +201,7 @@ func (h *Handler) filter(w http.ResponseWriter, r *http.Request) {
 			"card":     card.ID,
 		}, 1)
 		if !decision.Admit {
-			if firstReason == "" {
-				firstReason = decision.Reason
-			}
+			firstReason = betterReason(firstReason, decision.Reason)
 			continue
 		}
 		fit := h.checker.Check(pod, card)
@@ -205,13 +211,13 @@ func (h *Handler) filter(w http.ResponseWriter, r *http.Request) {
 				"node":   card.Node,
 				"card":   card.ID,
 			}, 1)
-			if firstReason == "" {
-				firstReason = fit.Reason
-			}
+			firstReason = betterReason(firstReason, fit.Reason)
 			continue
 		}
 		cards = append(cards, card.ID)
 	}
+	h.registry.ReplaceGauge("directory_stale_cards", staleSeries)
+	h.registry.ReplaceGauge("reconcile_gap_mib", gapSeries)
 	resp := protocol.FilterResponse{Cards: cards}
 	if len(cards) == 0 {
 		resp.Reason = firstReason
@@ -229,15 +235,39 @@ func (h *Handler) prioritize(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	if err := validatePod(req.Pod); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if err := validateCards(req.Cards); err != nil {
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
 	pod := toPod(req.Pod)
 	state := h.store.Snapshot()
+	gate := h.gate
+	gate.MarginMiB = state.MarginMiB
+	gate.MaxAgeMillis = state.MaxAgeMillis
+	gate.Disabled = !state.ReconcileEnabled
+	gate.NowMillis = time.Now().UnixMilli()
 	scorer := scoring.Scorer{Weights: state.Weights}
 	scores := make([]protocol.CardScore, 0, len(req.Cards))
 	for _, c := range req.Cards {
 		card := toCard(c)
+		if decision := gate.Check(pod, card); !decision.Admit {
+			continue
+		}
+		if decision := h.checker.Check(pod, card); !decision.Admit {
+			continue
+		}
 		scores = append(scores, protocol.CardScore{CardID: card.ID, Score: scorer.Score(pod, card)})
 	}
-	sort.SliceStable(scores, func(i, j int) bool { return scores[i].Score > scores[j].Score })
+	sort.SliceStable(scores, func(i, j int) bool {
+		if scores[i].Score == scores[j].Score {
+			return scores[i].CardID < scores[j].CardID
+		}
+		return scores[i].Score > scores[j].Score
+	})
 	writeJSON(w, protocol.PrioritizeResponse{Scores: scores})
 }
 
@@ -250,6 +280,26 @@ func (h *Handler) preempt(w http.ResponseWriter, r *http.Request) {
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
+	}
+	if req.Pod.ID != "" || req.Card.ID != "" {
+		if req.Pod.ID == "" || req.Card.ID == "" {
+			http.Error(w, "preempt: pod and card must be provided together", http.StatusBadRequest)
+			return
+		}
+		if err := validatePod(req.Pod); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if err := validateCard(req.Card); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+	}
+	for _, victim := range req.Victims {
+		if err := validateVictim(victim); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 	}
 	victims := append([]protocol.Victim(nil), req.Victims...)
 	if req.Pod.ID == "" && req.Card.ID == "" {
@@ -265,7 +315,11 @@ func (h *Handler) preempt(w http.ResponseWriter, r *http.Request) {
 		for _, v := range victims {
 			order = append(order, v.PodID)
 		}
-		writeJSON(w, protocol.PreemptResponse{Order: order, Feasible: true})
+		reason := "sort_only"
+		if len(order) == 0 {
+			reason = "no_victims"
+		}
+		writeJSON(w, protocol.PreemptResponse{Order: order, Feasible: len(order) > 0, Reason: reason})
 		return
 	}
 
@@ -281,7 +335,14 @@ func (h *Handler) preempt(w http.ResponseWriter, r *http.Request) {
 			Slices:      v.Slices,
 		})
 	}
-	plan := preempt.Plan(preempt.Request{Pod: toPod(req.Pod), Card: toCard(req.Card), Victims: candidates})
+	state := h.store.Snapshot()
+	gate := reconcile.Gate{
+		MarginMiB:    state.MarginMiB,
+		MaxAgeMillis: state.MaxAgeMillis,
+		NowMillis:    time.Now().UnixMilli(),
+		Disabled:     !state.ReconcileEnabled,
+	}
+	plan := preempt.Plan(preempt.Request{Pod: toPod(req.Pod), Card: toCard(req.Card), Victims: candidates, Gate: gate})
 	writeJSON(w, protocol.PreemptResponse{Order: plan.Order, Feasible: plan.Feasible, Reason: plan.Reason})
 }
 
@@ -344,15 +405,98 @@ func decisionName(admit bool) string {
 	return "reject"
 }
 
+// betterReason keeps the most specific rejection reason independent of the
+// order in which the client sends cards.
+func betterReason(current, candidate string) string {
+	if current == "" || reasonRank(candidate) < reasonRank(current) {
+		return candidate
+	}
+	return current
+}
+
+func reasonRank(reason string) int {
+	switch reason {
+	case reconcile.ReasonStale:
+		return 0
+	case reconcile.ReasonMeasuredShortfall:
+		return 1
+	case feasibility.ReasonSlices:
+		return 2
+	case feasibility.ReasonDeclaredMemory:
+		return 3
+	default:
+		return 4
+	}
+}
+
 func writeJSON(w http.ResponseWriter, value any) {
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(value)
 }
 
+func validatePod(p protocol.Pod) error {
+	if p.Slices < 0 {
+		return fmt.Errorf("pod %q has a negative slice count", p.ID)
+	}
+	if p.MemoryMiB < 0 {
+		return fmt.Errorf("pod %q has a negative memory request", p.ID)
+	}
+	if p.DeadlineMillis < 0 {
+		return fmt.Errorf("pod %q has a negative deadline", p.ID)
+	}
+	if p.Priority < 0 {
+		return fmt.Errorf("pod %q has a negative priority", p.ID)
+	}
+	return nil
+}
+
+func validateCards(cards []protocol.Card) error {
+	seen := make(map[string]struct{}, len(cards))
+	for _, card := range cards {
+		if _, duplicate := seen[card.ID]; duplicate {
+			return fmt.Errorf("duplicate card id %q", card.ID)
+		}
+		seen[card.ID] = struct{}{}
+		if err := validateCard(card); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func validateCard(c protocol.Card) error {
+	if c.ID == "" {
+		return fmt.Errorf("card has no id")
+	}
+	switch model.Form(c.Form) {
+	case "", model.FormTimeSlice, model.FormVGPU, model.FormWhole:
+	default:
+		return fmt.Errorf("card %q has unknown form %q", c.ID, c.Form)
+	}
+	if c.SliceCount < 0 || c.UsedSlices < 0 || c.UsedSlices > c.SliceCount {
+		return fmt.Errorf("card %q has an invalid slice count", c.ID)
+	}
+	if c.MemoryMiB < 0 || c.DeclaredFreeMiB < 0 || c.MeasuredFreeMiB < 0 || c.MeasuredUsedMiB < 0 || c.MeasuredAtMillis < 0 {
+		return fmt.Errorf("card %q has a negative memory or timestamp value", c.ID)
+	}
+	if c.DeclaredFreeMiB > c.MemoryMiB || c.MeasuredFreeMiB > c.MemoryMiB || c.MeasuredUsedMiB > c.MemoryMiB || c.MeasuredFreeMiB+c.MeasuredUsedMiB > c.MemoryMiB {
+		return fmt.Errorf("card %q has an inconsistent memory view", c.ID)
+	}
+	return nil
+}
+
+func validateVictim(v protocol.Victim) error {
+	if v.MemoryMiB < 0 || v.Slices < 0 {
+		return fmt.Errorf("victim %q has a negative memory or slice value", v.PodID)
+	}
+	return nil
+}
+
 func toPod(p protocol.Pod) model.Pod {
 	return model.Pod{
 		ID: p.ID, Slices: p.Slices, MemoryMiB: p.MemoryMiB,
-		DeadlineMillis: p.DeadlineMillis, Tenant: p.Tenant, Sensitive: p.Sensitive,
+		DeadlineMillis: p.DeadlineMillis, Priority: p.Priority,
+		Tenant: p.Tenant, Sensitive: p.Sensitive,
 	}
 }
 

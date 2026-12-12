@@ -5,6 +5,7 @@ import (
 	"testing"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/reconcile"
 )
 
 func testCard(measuredFreeMiB int64, sliceCount, usedSlices int) model.Card {
@@ -139,5 +140,49 @@ func TestIgnoresVictimsOnOtherCards(t *testing.T) {
 	})
 	if want := []string{"lease-local"}; !reflect.DeepEqual(plan.Order, want) {
 		t.Fatalf("order = %v, want %v", plan.Order, want)
+	}
+}
+
+func TestIgnoresInvalidVictims(t *testing.T) {
+	plan := Plan(Request{
+		Pod:  model.Pod{ID: "pod-0", Slices: 1, MemoryMiB: 2048},
+		Card: testCard(0, 4, 0),
+		Victims: []Victim{
+			{LeaseID: "", Priority: 1, MemoryMiB: 4096, Slices: 1},
+			{LeaseID: "lease-negative", Priority: 1, MemoryMiB: -1, Slices: 1},
+		},
+	})
+	if plan.Feasible {
+		t.Fatalf("invalid victims should not make the plan feasible: %+v", plan)
+	}
+}
+
+func TestDoesNotPreemptEqualOrHigherPriority(t *testing.T) {
+	plan := Plan(Request{
+		Pod:  model.Pod{ID: "pod-0", Slices: 1, MemoryMiB: 4096, Priority: 5},
+		Card: testCard(0, 4, 0),
+		Victims: []Victim{
+			{LeaseID: "lease-equal", Priority: 5, MemoryMiB: 4096, Slices: 1},
+			{LeaseID: "lease-higher", Priority: 6, MemoryMiB: 4096, Slices: 1},
+		},
+	})
+	if plan.Feasible {
+		t.Fatalf("equal or higher priority victims must not be preempted: %+v", plan)
+	}
+}
+
+func TestRejectsStaleCard(t *testing.T) {
+	card := testCard(0, 4, 0)
+	card.Stale = true
+	plan := Plan(Request{
+		Pod:  model.Pod{ID: "pod-0", Slices: 1, MemoryMiB: 1024},
+		Card: card,
+		Gate: reconcile.Gate{MarginMiB: 512, MaxAgeMillis: 10_000, NowMillis: 10_000},
+		Victims: []Victim{
+			{LeaseID: "lease-1", Priority: 1, MemoryMiB: 4096, Slices: 1},
+		},
+	})
+	if plan.Feasible || plan.Reason != ReasonStale {
+		t.Fatalf("stale card plan = %+v", plan)
 	}
 }

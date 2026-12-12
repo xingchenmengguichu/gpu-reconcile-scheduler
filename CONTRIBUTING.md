@@ -99,7 +99,7 @@ The full protocol is in [docs/contributing/review.md](docs/contributing/review.m
 - The failure mode is documented: stale telemetry, partial bind, lease leak, timeout, or ambiguous state.
 - Tests cover the happy path, the boundary, and the failure path.
 - The core module stays dependency-free unless an RFC says otherwise.
-- Metrics follow `subsystem_name_unit`.
+- Metrics use a component prefix and a unit suffix; the names in `docs/operations/metrics.md` are the contract.
 - Public claims match [evidence/README.md](evidence/README.md) and [evidence/boundaries.md](evidence/boundaries.md).
 - Documentation uses the rules in [docs/style-guide.md](docs/style-guide.md).
 - No secrets, private cluster details, or personal data.

@@ -19,7 +19,7 @@ This project is pre-1.0 and maintainer-led. The rules below keep decisions predi
 | Maintainer | Merge, release, security response, conduct, roadmap | Nominated by a maintainer, confirmed by lazy consensus |
 | Emeritus | Historical knowledge, optional review | A maintainer who steps down or becomes inactive |
 
-A reviewer can approve but not merge. A maintainer can merge and release. The repository owner holds the maintainer seat until the first public maintainer list is published.
+A reviewer can approve but not merge. A maintainer can merge and release. While the project has one maintainer, the repository owner holds the repository-wide seat; the current list is in [MAINTAINERS.md](MAINTAINERS.md).
 
 ## Maintainer ladder
 

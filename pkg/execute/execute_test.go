@@ -1,6 +1,7 @@
 package execute
 
 import (
+	"sync"
 	"testing"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/directory"
@@ -52,6 +53,104 @@ func TestComplete(t *testing.T) {
 	}
 	if m := exec.Recorder.Metrics(); m.Completed != 1 {
 		t.Fatalf("completed = %d, want 1", m.Completed)
+	}
+}
+
+func TestBindRejectsUnknownCard(t *testing.T) {
+	exec, _ := newExecutor()
+	l := exec.Bind(model.Pod{ID: "pod-0", Slices: 1, MemoryMiB: 1024}, model.Placement{Node: "node-0", CardID: "missing"}, 0)
+	if l.ID != "" {
+		t.Fatalf("unknown card should return a zero lease: %+v", l)
+	}
+	if m := exec.Recorder.Metrics(); m.Admitted != 0 {
+		t.Fatalf("unknown card must not be admitted: %+v", m)
+	}
+}
+
+func TestReserveRejectsOvercommit(t *testing.T) {
+	exec, dir := newExecutor()
+	l := exec.Reserve(model.Pod{ID: "pod-0", Slices: 5, MemoryMiB: 1024}, model.Placement{Node: "node-0", CardID: "card-0"}, 0)
+	if l.ID != "" {
+		t.Fatalf("over-slice reservation should return a zero lease: %+v", l)
+	}
+	card, _ := dir.Card("card-0")
+	if card.UsedSlices != 0 || card.DeclaredFreeMiB != 8192 || card.MeasuredFreeMiB != 8192 {
+		t.Fatalf("rejected reservation mutated the directory: %+v", card)
+	}
+}
+
+func TestReserveRejectsNegativeRequest(t *testing.T) {
+	exec, _ := newExecutor()
+	l := exec.Reserve(model.Pod{ID: "pod-0", Slices: -1, MemoryMiB: -1}, model.Placement{Node: "node-0", CardID: "card-0"}, 0)
+	if l.ID != "" {
+		t.Fatalf("negative request should return a zero lease: %+v", l)
+	}
+}
+
+func TestDoubleEvictReturnsCapacityOnce(t *testing.T) {
+	exec, dir := newExecutor()
+	pod := model.Pod{ID: "pod-0", Slices: 1, MemoryMiB: 1024}
+	l := exec.Bind(pod, model.Placement{Node: "node-0", CardID: "card-0"}, 0)
+
+	var wg sync.WaitGroup
+	results := make(chan bool, 2)
+	for i := 0; i < 2; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			results <- exec.Evict(l.ID, "test", 1000)
+		}()
+	}
+	wg.Wait()
+	close(results)
+	successes := 0
+	for ok := range results {
+		if ok {
+			successes++
+		}
+	}
+	if successes != 1 {
+		t.Fatalf("evict succeeded %d times, want 1", successes)
+	}
+	card, _ := dir.Card("card-0")
+	if card.DeclaredFreeMiB != 8192 || card.MeasuredFreeMiB != 8192 || card.UsedSlices != 0 {
+		t.Fatalf("capacity returned more than once: %+v", card)
+	}
+	if m := exec.Recorder.Metrics(); m.Reclaimed != 1 {
+		t.Fatalf("reclaimed = %d, want 1", m.Reclaimed)
+	}
+}
+
+func TestConcurrentReserveDoesNotOvercommit(t *testing.T) {
+	exec, dir := newExecutor()
+	const workers = 8
+	var wg sync.WaitGroup
+	leases := make(chan model.Lease, workers)
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			leases <- exec.Reserve(
+				model.Pod{ID: "pod", Slices: 1, MemoryMiB: 1024},
+				model.Placement{Node: "node-0", CardID: "card-0"},
+				0,
+			)
+		}()
+	}
+	wg.Wait()
+	close(leases)
+	created := 0
+	for l := range leases {
+		if l.ID != "" {
+			created++
+		}
+	}
+	if created != 4 {
+		t.Fatalf("created %d leases, want 4", created)
+	}
+	card, _ := dir.Card("card-0")
+	if card.UsedSlices != 4 || card.DeclaredFreeMiB != 4096 || card.MeasuredFreeMiB != 4096 {
+		t.Fatalf("card overcommitted: %+v", card)
 	}
 }
 

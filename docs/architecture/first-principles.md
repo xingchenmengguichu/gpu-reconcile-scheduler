@@ -44,7 +44,7 @@ The loop is the product. Each stage answers one question and has one failure res
 |---|---|---|
 | Observe | What do the declared and measured views say now? | Mark a stale card; the gate rejects it |
 | Reconcile | Can the measured card satisfy the request plus margin? | Reject the card |
-| Feasibility | Does the request fit the form, slices, and declared memory? | Skip the card |
+| Feasibility | Do the slices, declared memory, and freshness allow the card? The sharing form is carried but not checked. | Skip the card |
 | Score | Which feasible card is the best neighbor? | Deterministic tie-break |
 | Execute | Bind the pod and open a lease | Roll back; a partial bind is a defect |
 | Reclaim | Does an active lease still have work? | Expire it and return capacity |
@@ -60,7 +60,7 @@ The loop is the product. Each stage answers one question and has one failure res
 | Make every occupancy a contract | A lease has an owner, a placement, a start time, and a terminal state |
 | Return capacity exactly once | A released lease must not keep slices or memory |
 | Account over time | A cumulative ledger prevents a tenant from resetting its share by waiting |
-| Cross-check channels | Admission needs agreement between declared and measured state |
+| Reject stale channels | Admission requires a fresh measured sample; the gate checks measured free memory and sample age, not two-channel agreement |
 | Keep the core small | The reference module is dependency-free and runs in one process |
 | Simulate first | A deterministic scenario is cheaper than a cluster experiment and easier to replay |
 | State the boundary | One card, one platform, and one controlled run do not describe a fleet |

@@ -13,12 +13,12 @@ The repository separates the scheduling loop into seven stages. Each stage has o
 | Observe | `pkg/directory` | Keep declared and measured card state; return an immutable snapshot | Mark a stale card; the gate rejects it |
 | Reconcile | `pkg/reconcile` | Compare measured free memory and the request plus margin | Reject the card with a reason |
 | Feasibility | `pkg/feasibility` | Check free slices, declared memory, and freshness | Skip the card |
-| Score | `pkg/scoring` | Rank feasible cards by interference, accounting, and fragmentation | Deterministic tie-break |
+| Score | `pkg/scoring` | Rank feasible cards by measured interference for sensitive pods, accounting, and fragmentation | Deterministic tie-break |
 | Execute | `pkg/execute` | Bind the pod, update the directory, open a lease, record the event | A partial bind is a defect; stop and repair it |
 | Reclaim | `pkg/lease`, `pkg/execute` | Track five lease states; expire idle active leases and return their capacity | The executor returns capacity in the same operation |
 | Evaluate | `pkg/evaluate` | Record audit events and aggregate metrics | Keep the event |
 
-The domain types live in `pkg/model/types.go`. The interfaces live in `pkg/model/interfaces.go` and are documented in [interfaces/README.md](../interfaces/README.md). The cumulative fairness ledger is in `pkg/ledger`; it is a policy used by the governance layer, not one of the seven stage interfaces.
+The domain types live in `pkg/model/types.go`. The interfaces live in `pkg/model/interfaces.go` and are documented in [interfaces/README.md](../interfaces/README.md). The cumulative fairness ledger is in `pkg/ledger`; it is a policy library used by the reference simulator and exporter, not one of the seven stage interfaces, and no HTTP or plugin adapter consumes it yet.
 
 ## Control flow
 
@@ -58,7 +58,7 @@ A restart loses leases and metrics. The reference core has no persistence, leade
 | Group | Keys | Effect |
 |---|---|---|
 | Cluster | `nodes`, `cards_per_node`, `memory_mib`, `slice_count` | Simulated shape |
-| Telemetry | `max_age`, `sample_interval` | Freshness policy; the gate rejects a sample older than `max_age` when the timestamp is set |
+| Telemetry | `max_age`, `sample_interval` | Freshness policy; the gate rejects a sample older than `max_age` or later than the scheduling clock |
 | Reconcile | `enabled`, `margin_mib` | Pre-bind gate; `enabled=false` is an explicit operator override |
 | Scoring | `interference_weight`, `accounting_weight`, `fragmentation_weight` | Score weights |
 
@@ -88,16 +88,16 @@ surface has no dead switches.
 | Reference core and simulator | Stable | Seven interfaces; deterministic scenarios |
 | Core exporter | Stable | `gpu-reconcile-scheduler exporter`; scenario or snapshot-file metrics |
 | Plugin core | Stable | `pkg/plugin`; Filter, Score, Reserve, PreBind, Unreserve, Bind callback |
-| HTTP decision service | Beta | filter, prioritize, transactional preempt; no bind |
+| HTTP decision service | Beta | filter, prioritize, and preemption planning; no bind |
 | Gang and preemption planning | Beta | `pkg/gang`, `pkg/preempt`; planning only |
 | CLI and MCP | Beta | `cmd/gpu-reconcile-scheduler`; read-only MCP tools |
 | Operator console | Beta | Separate admin listener; disabled by default |
 | Observability | Beta | Prometheus, Alertmanager, Grafana, file telemetry |
-| kube-scheduler shim | Alpha | Framework adapter stubs; needs the kube-scheduler dependency |
+| kube-scheduler adapter | Alpha | Framework adapter stubs; needs the kube-scheduler dependency |
 
 The extender is a separate process. It reads the cards in each HTTP request and
 returns card IDs; it does not read a cluster directory and it is not the
-kube-scheduler extender API. The plugin core is tested; the kube-scheduler shim
+kube-scheduler extender API. The plugin core is tested; the kube-scheduler adapter
 is a skeleton until the framework dependency is available. Neither adapter owns
 leases; the core does. A deployment that moves lease ownership into a plugin
 needs an RFC and a persistence design.

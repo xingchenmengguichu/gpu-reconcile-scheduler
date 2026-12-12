@@ -35,12 +35,17 @@ func (c Card) GapMiB() int64 { return c.DeclaredFreeMiB - c.MeasuredFreeMiB }
 
 // Pod is a scheduling request.
 type Pod struct {
-	ID             string
-	Slices         int
-	MemoryMiB      int64
+	ID        string
+	Slices    int
+	MemoryMiB int64
+	// DurationMillis and SubmitMillis are carried for runtime adapters and
+	// queue experiments; the reference core does not use them.
 	DurationMillis int64
-	DeadlineMillis int64
 	SubmitMillis   int64
+	// DeadlineMillis is reserved for a deadline-aware queue policy. The
+	// reference executor and scorer do not read it yet.
+	DeadlineMillis int64
+	Priority       int
 	Tenant         string
 	Sensitive      bool
 }
@@ -103,6 +108,8 @@ type Metrics struct {
 	Rejected        int
 	StartupFailures int
 	Completed       int
+	// DeadlineMet is an evaluator hook; the reference core does not record a
+	// deadline transition, so a zero means "not recorded", not "none happened".
 	DeadlineMet     int
 	Reclaimed       int
 	ReconcileGapMiB int64

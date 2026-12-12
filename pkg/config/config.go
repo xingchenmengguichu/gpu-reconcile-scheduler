@@ -19,7 +19,9 @@ type Config struct {
 	Scoring   ScoringConfig   `json:"scoring"`
 }
 
-// ClusterConfig describes the simulated or observed cluster.
+// ClusterConfig describes the simulated or observed cluster. The reference
+// simulator and exporter use it; the HTTP service receives per-request cards
+// and does not read these fields.
 type ClusterConfig struct {
 	Nodes        int   `json:"nodes"`
 	CardsPerNode int   `json:"cards_per_node"`
@@ -31,7 +33,9 @@ type ClusterConfig struct {
 // checks the sample timestamp against MaxAge; an adapter that writes samples
 // must stamp MeasuredAtMillis.
 type TelemetryConfig struct {
-	MaxAge         Duration `json:"max_age"`
+	MaxAge Duration `json:"max_age"`
+	// SampleInterval documents the collector cadence. The gate reads MaxAge,
+	// not SampleInterval; the collector script controls its own timer.
 	SampleInterval Duration `json:"sample_interval"`
 }
 
@@ -104,6 +108,12 @@ func Default() Config {
 func (c Config) Validate() error {
 	if c.Version != "v1" {
 		return fmt.Errorf("config: unsupported config_version %q", c.Version)
+	}
+	if c.Cluster.Nodes <= 0 || c.Cluster.CardsPerNode <= 0 {
+		return fmt.Errorf("config: cluster nodes and cards_per_node must be > 0")
+	}
+	if c.Cluster.MemoryMiB <= 0 || c.Cluster.SliceCount <= 0 {
+		return fmt.Errorf("config: cluster memory_mib and slice_count must be > 0")
 	}
 	if c.Reconcile.MarginMiB < 0 {
 		return fmt.Errorf("config: reconcile.margin_mib must be >= 0")

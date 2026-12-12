@@ -89,7 +89,7 @@ stack is in [observability.md](observability.md).
 
 ## Adding a metric
 
-1. Name it `subsystem_name_unit`, with a unit suffix (`_total`, `_seconds`, `_mib`, or a ratio with no suffix).
+1. Name it `component_name_unit`, with a unit suffix (`_total`, `_seconds`, `_mib`, or a ratio with no suffix). The existing names in the tables above are the contract; a rename needs a dashboard and alert update.
 2. Keep the label set small and bounded. Do not put a pod ID or a free-form string in a label.
 3. Record it in the table above and add it to a dashboard or an alert, or explain why it is not visualized.
 4. Add a test in `pkg/metrics` or the process that exports it.
