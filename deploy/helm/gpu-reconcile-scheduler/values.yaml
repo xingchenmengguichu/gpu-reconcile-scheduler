@@ -29,6 +29,15 @@ auth:
   existingSecret: ""
   key: token
 
+# Optional admin listener. It serves the operator console, the config/audit
+# API, and the telemetry ingestion endpoint. The token must come from an
+# existing Secret; the Service exposes the port inside the cluster only.
+admin:
+  enabled: false
+  port: 9091
+  existingSecret: ""
+  tokenKey: token
+
 # Optional Prometheus Operator resources. Both default to off so the chart does
 # not require the monitoring CRDs.
 observability:
@@ -47,6 +56,9 @@ observability:
 telemetry:
   snapshotPath: ""
   snapshotDir: ""
+  # Optional UID-to-card inventory used to evaluate meta victims in the
+  # standard preempt request. Mount it with extraVolumes/extraVolumeMounts.
+  inventoryPath: ""
 
 # Extra flags appended after the built-in flags, for example an admin listener.
 extraArgs: []

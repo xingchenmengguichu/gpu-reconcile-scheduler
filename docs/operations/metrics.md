@@ -23,6 +23,7 @@ If the extender serves TLS (`-tls-cert` and `-tls-key`), set the scrape scheme t
 | `reconcile_gap_mib` | gauge | `node`, `card` | Declared free minus measured free memory |
 | `directory_stale_cards` | gauge | `node`, `card` | 1 when the last sample is stale, 0 otherwise |
 | `feasibility_rejections_total` | counter | `reason`, `node`, `card` | Hard-constraint failures after the gate passes |
+| `telemetry_ingest_total` | counter | `result` | Admin telemetry push attempts (`ok` or `rejected`) |
 
 Reason codes are stable strings: `ok`, `stale_telemetry`, `measured_shortfall`, `slices`, and `declared_memory`.
 

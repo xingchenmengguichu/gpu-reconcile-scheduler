@@ -17,6 +17,9 @@ All notable changes to this project are documented here. The format follows
 - `test/provenance`: every evidence page with a result has a reproduce block, documented commands and test names exist, local-only paths are rejected, and scenario lines are pinned.
 - `pkg/ledger.ServiceLedger`: weighted service accounting with an exponential half-life and deterministic ordering. It is a library with unit tests; no scheduling path consumes it yet.
 - `pkg/audit`: read-only capacity invariants A1-A4 over directory and lease snapshots.
+- `-pod-inventory`: an optional UID-to-card file used to evaluate meta victims in the standard preempt response; missing or stale entries pass through.
+- `POST /admin/telemetry?node=<node>`: a token-protected ingestion endpoint that validates one node's snapshot and writes it atomically to `-telemetry-dir`, plus Helm `admin.enabled`/`admin.existingSecret`/`admin.port` and `telemetry.inventoryPath`.
+- Lease restart validation: `Restore` rejects unknown states, negative resources, missing cards, and terminal leases that end before they start. A liveness test covers `MarkActive` extending the reclaim window.
 - Telemetry degradation tests for delay, missing samples, quantization, age stale, and recovery.
 - `docs/architecture/device-enforcement.md` records the framework-plugin and DRA paths for card-level enforcement.
 

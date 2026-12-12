@@ -36,7 +36,10 @@ The extender accepts `-tls-cert`/`-tls-key` together and an optional
 `-auth-token` (default `EXTENDER_AUTH_TOKEN`). An empty token disables
 authentication. The metrics and probe endpoints stay open. Setting
 `-telemetry-snapshot` or `-telemetry-dir` enables the standard kube-scheduler
-extender protocol under `/extender`; see
+extender protocol under `/extender`; `-pod-inventory` adds the UID-to-card view
+used for meta victims in preempt. An admin listener (`-admin-addr` plus
+`-admin-token`) serves the operator console, the config/audit API, and
+`POST /admin/telemetry` for per-node snapshot ingestion. See
 [kube-scheduler extender](kube-scheduler-extender.md).
 
 ## Configuration file

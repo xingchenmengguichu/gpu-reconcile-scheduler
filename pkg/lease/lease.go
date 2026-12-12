@@ -239,6 +239,24 @@ func (m *Manager) Restore(leases []model.Lease) error {
 		if _, exists := restored[l.ID]; exists {
 			return fmt.Errorf("lease: duplicate ID %q", l.ID)
 		}
+		if l.MemoryMiB < 0 || l.Slices < 0 {
+			return fmt.Errorf("lease: %q has a negative resource", l.ID)
+		}
+		if l.Placement.CardID == "" {
+			return fmt.Errorf("lease: %q has no card", l.ID)
+		}
+		switch l.State {
+		case model.LeasePending, model.LeaseActive:
+			if l.PodID == "" {
+				return fmt.Errorf("lease: live lease %q has no pod", l.ID)
+			}
+		case model.LeaseReleased, model.LeaseExpired, model.LeaseFailed:
+			if l.EndMillis < l.StartMillis {
+				return fmt.Errorf("lease: terminal lease %q ends before it starts", l.ID)
+			}
+		default:
+			return fmt.Errorf("lease: %q has unknown state %q", l.ID, l.State)
+		}
 		restored[l.ID] = l
 		if strings.HasPrefix(l.ID, "lease-") {
 			n, err := strconv.Atoi(strings.TrimPrefix(l.ID, "lease-"))

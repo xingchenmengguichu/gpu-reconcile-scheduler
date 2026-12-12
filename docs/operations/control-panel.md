@@ -53,7 +53,12 @@ holds the last 100 entries.
   both `-admin-addr` and `-admin-token` are set.
 - The token is compared in constant time and defaults to `EXTENDER_ADMIN_TOKEN`; the `-admin-token` flag is also accepted, but an environment variable is preferred so it does not appear in the process list. Do not
   put it in a flag in a shared process list or in git.
-- Bind the admin listener to localhost or a management network. Do not expose it
-  through the scheduler's Service.
+- Bind the admin listener to localhost or a management network. The chart can
+  expose it as a ClusterIP Service port when `admin.enabled` is true, with the
+  token read from `admin.existingSecret`; do not put it behind a public ingress.
+  Restrict the port to the operator and collector networks with a NetworkPolicy.
+- The same listener accepts `POST /admin/telemetry?node=<node>` to ingest one
+  node's snapshot. It requires the admin token and `-telemetry-dir`, and writes
+  the file atomically for the standard extender to merge.
 - The console is an operator convenience, not a multi-tenant control plane. It
   has no per-user identity or role model.

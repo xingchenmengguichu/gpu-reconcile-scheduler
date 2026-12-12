@@ -112,12 +112,54 @@ requesting `nvidia.com/gpu: 1` means one slice.
   with no card in the snapshot fails with `no_cards`.
 - **Prioritize** scores the best card on each node and maps the 0..100 internal
   score to the extender range 0..10. A non-GPU pod receives 10 on every node.
-- **Preempt** simulates the victims only when a victim carries
-  `gpu-reconcile/card` matching a card in the snapshot. Victims with no card
-  placement, meta victims that carry only a UID, and nodes missing from the
-  snapshot pass through unchanged. The extender never removes a node it cannot
-  evaluate, and it never binds.
+- **Preempt** simulates full victims only when every victim carries a
+  `gpu-reconcile/card` annotation that matches a card in the snapshot. If any
+  victim has no annotation or an unknown card, the node passes through. Meta
+  victims that carry only a UID are resolved through the optional pod inventory;
+  without one they pass through unchanged. The extender never removes a node it
+  cannot evaluate, and it never binds.
 - **No bind.** The scheduler owns binding. The extender has no `/bind` route.
+
+### Meta victims and the optional inventory
+
+`-pod-inventory` points at a JSON file:
+
+```json
+{
+  "sampled_at_millis": 1760000000000,
+  "pods": [
+    {"uid": "5f1c...", "card": "card-0", "slices": 1, "memory_mib": 1024}
+  ]
+}
+```
+
+The file is written by the controller that knows the pod-to-card placement. The
+extender uses it only when every UID in a `NodeNameToMetaVictims` entry is
+present and its card is on the node. A missing UID, a stale or future timestamp,
+a duplicate UID, or a card that is not on the node makes the node pass through.
+Helm mounts it through `telemetry.inventoryPath` plus
+`extraVolumes`/`extraVolumeMounts`.
+
+### Multi-node telemetry ingestion
+
+A collector can push one node's snapshot to the admin listener instead of
+requiring a shared ReadWriteMany volume:
+
+```bash
+curl -fsS -X POST \
+  -H "Authorization: Bearer $EXTENDER_ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  --data-binary @snapshot.json \
+  "http://gpu-reconcile-scheduler:9091/admin/telemetry?node=$NODE_NAME"
+```
+
+The endpoint requires `-admin-addr`, an admin token, and `-telemetry-dir`. It
+validates that every card belongs to the named node, rejects duplicates, future
+timestamps, and invalid memory values, and writes `<dir>/<node>.json` atomically.
+Helm exposes this through `admin.enabled`, `admin.existingSecret`,
+`admin.tokenKey`, and `admin.port`; the admin port is a ClusterIP Service and
+should be restricted to the collector network. A missing `-telemetry-dir`
+returns HTTP 409.
 
 ## Failure behavior
 
@@ -140,18 +182,19 @@ not put a token literal in the scheduler configuration file.
 
 ## Limitations
 
-- The shipped `telemetry collect` command writes one node's cards. A
-  multi-node deployment needs a shared volume or another way to deliver every
-  node's file to `-telemetry-dir`; the repository does not ship that delivery
-  mechanism (a DaemonSet with a shared ReadWriteMany volume is the usual path).
+- The shipped `telemetry collect` command writes one node's cards. A multi-node
+  deployment can use `-telemetry-dir` with a shared volume, or push each file
+  to `POST /admin/telemetry?node=<node>`; the repository does not ship the
+  DaemonSet that performs the push.
 - `nvidia-smi` does not expose allocator or sharing state, so the shipped
   collector writes `used_slices: 0`. A deployment that admits by slice must use
   an allocator-aware snapshot that reports `used_slices`; otherwise the slice
   check treats every card as empty. The measured-memory check is unaffected.
 - There is no device plugin, CDI, MIG, or DRA enforcement. The extender decides
   placement; another component must make the device available to the container.
-- Victim placement is known only from the `gpu-reconcile/card` annotation. A
-  scheduler that sends meta victims receives a pass-through response.
+- Victim placement is known only from the `gpu-reconcile/card` annotation or the
+  optional pod inventory. A scheduler that sends meta victims without an
+  inventory receives a pass-through response.
 - A request that carries full Node objects is capped at 4 MiB, which covers
   roughly several hundred nodes. Set `nodeCacheCapable: true` so the scheduler
   sends `NodeNames` only; the extender reads node capacity from the snapshot

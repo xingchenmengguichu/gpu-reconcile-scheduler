@@ -46,6 +46,10 @@ type Options struct {
 	// file or the directory, not both. One file per node is the usual layout
 	// when collectors share a volume.
 	TelemetryDir string
+	// PodInventory is an optional UID-to-card view used to evaluate meta
+	// victims in the standard preempt request. Without it, meta victims pass
+	// through unchanged.
+	PodInventory string
 	Registry     *metrics.Registry
 }
 
@@ -64,6 +68,7 @@ func Run(opts Options) error {
 	handler.token = opts.AuthToken
 	handler.snapshotPath = opts.TelemetrySnapshot
 	handler.snapshotDir = opts.TelemetryDir
+	handler.inventoryPath = opts.PodInventory
 	if opts.TelemetrySnapshot != "" && opts.TelemetryDir != "" {
 		return fmt.Errorf("extender: -telemetry-snapshot and -telemetry-dir are mutually exclusive")
 	}
@@ -130,13 +135,14 @@ func Run(opts Options) error {
 
 // Handler is the HTTP decision service.
 type Handler struct {
-	gate         reconcile.Gate
-	checker      feasibility.Checker
-	registry     *metrics.Registry
-	store        *runtimeconfig.Store
-	token        string
-	snapshotPath string
-	snapshotDir  string
+	gate          reconcile.Gate
+	checker       feasibility.Checker
+	registry      *metrics.Registry
+	store         *runtimeconfig.Store
+	token         string
+	snapshotPath  string
+	snapshotDir   string
+	inventoryPath string
 }
 
 // NewHandler creates a handler with the default feasibility checker and score

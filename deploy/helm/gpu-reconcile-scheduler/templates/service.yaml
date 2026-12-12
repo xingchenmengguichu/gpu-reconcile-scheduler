@@ -13,3 +13,9 @@ spec:
       port: 8080
       targetPort: http
       protocol: TCP
+    {{- if .Values.admin.enabled }}
+    - name: admin
+      port: {{ .Values.admin.port }}
+      targetPort: admin
+      protocol: TCP
+    {{- end }}

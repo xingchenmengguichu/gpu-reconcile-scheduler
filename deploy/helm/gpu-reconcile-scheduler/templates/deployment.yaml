@@ -35,13 +35,22 @@ spec:
         - name: extender
           image: {{ include "gpu-reconcile-scheduler.image" . }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
-          {{- if .Values.auth.existingSecret }}
+          {{- if or .Values.auth.existingSecret .Values.admin.enabled }}
           env:
+            {{- if .Values.auth.existingSecret }}
             - name: EXTENDER_AUTH_TOKEN
               valueFrom:
                 secretKeyRef:
                   name: {{ .Values.auth.existingSecret }}
                   key: {{ .Values.auth.key }}
+            {{- end }}
+            {{- if .Values.admin.enabled }}
+            - name: EXTENDER_ADMIN_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "admin.existingSecret is required when admin.enabled is true" .Values.admin.existingSecret }}
+                  key: {{ .Values.admin.tokenKey }}
+            {{- end }}
           {{- end }}
           # The extender reads its runtime settings from these flags and the
           # optional admin listener. A config file is validated by
@@ -59,6 +68,12 @@ spec:
             {{- if .Values.telemetry.snapshotDir }}
             - -telemetry-dir={{ .Values.telemetry.snapshotDir }}
             {{- end }}
+            {{- if .Values.telemetry.inventoryPath }}
+            - -pod-inventory={{ .Values.telemetry.inventoryPath }}
+            {{- end }}
+            {{- if .Values.admin.enabled }}
+            - -admin-addr=:{{ .Values.admin.port }}
+            {{- end }}
             {{- with .Values.extraArgs }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -70,6 +85,11 @@ spec:
             - name: http
               containerPort: 8080
               protocol: TCP
+            {{- if .Values.admin.enabled }}
+            - name: admin
+              containerPort: {{ .Values.admin.port }}
+              protocol: TCP
+            {{- end }}
           readinessProbe:
             httpGet:
               path: /readyz

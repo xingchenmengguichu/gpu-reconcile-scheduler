@@ -23,6 +23,7 @@ func runExtender(args []string, stderr io.Writer) int {
 	adminToken := fs.String("admin-token", os.Getenv("EXTENDER_ADMIN_TOKEN"), "admin bearer token; required with -admin-addr")
 	snapshot := fs.String("telemetry-snapshot", "", "telemetry snapshot enabling the standard kube-scheduler extender at /extender")
 	snapshotDir := fs.String("telemetry-dir", "", "directory of *.json telemetry snapshots, one per node; mutually exclusive with -telemetry-snapshot")
+	inventory := fs.String("pod-inventory", "", "UID-to-card inventory for standard preempt meta victims")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -49,6 +50,7 @@ func runExtender(args []string, stderr io.Writer) int {
 		AdminToken:        *adminToken,
 		TelemetrySnapshot: *snapshot,
 		TelemetryDir:      *snapshotDir,
+		PodInventory:      *inventory,
 	}); err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1

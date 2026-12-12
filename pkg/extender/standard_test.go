@@ -423,6 +423,68 @@ func TestStandardPreemptPassesThroughPartialVictimPlacement(t *testing.T) {
 	}
 }
 
+func TestStandardPreemptUsesInventory(t *testing.T) {
+	path := standardSnapshot(t, []map[string]any{
+		standardCard("card-x", "node-a", 0, 10240, 1024, 9216),
+	})
+	writeInventory := func(memory int64, uid string) string {
+		file := filepath.Join(t.TempDir(), "inventory.json")
+		data, err := json.Marshal(map[string]any{
+			"sampled_at_millis": standardStamp,
+			"pods": []map[string]any{
+				{"uid": uid, "card": "card-x", "slices": 1, "memory_mib": memory},
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return file
+	}
+	request := func(uid string) ExtenderPreemptionResult {
+		h := standardHandler(t, path)
+		h.inventoryPath = writeInventory(1024, "v1")
+		if uid != "v1" {
+			h.inventoryPath = writeInventory(1024, uid)
+		}
+		rec := postPath(t, h.Mux(), "/extender/preempt", map[string]any{
+			"Pod": gpuPod("train", 1, 4096),
+			"NodeNameToMetaVictims": map[string]any{
+				"node-a": map[string]any{"Pods": []map[string]any{{"UID": "v1"}}},
+			},
+		})
+		var result ExtenderPreemptionResult
+		if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+
+	if _, ok := request("v1").NodeNameToMetaVictims["node-a"]; ok {
+		t.Fatal("inventory says the victim releases 1024 MiB, which cannot fit 4096 MiB")
+	}
+	h := standardHandler(t, path)
+	h.inventoryPath = writeInventory(4096, "v1")
+	rec := postPath(t, h.Mux(), "/extender/preempt", map[string]any{
+		"Pod": gpuPod("train", 1, 4096),
+		"NodeNameToMetaVictims": map[string]any{
+			"node-a": map[string]any{"Pods": []map[string]any{{"UID": "v1"}}},
+		},
+	})
+	var result ExtenderPreemptionResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := result.NodeNameToMetaVictims["node-a"]; !ok {
+		t.Fatal("inventory says the victim releases enough memory; node should stay")
+	}
+	if _, ok := request("unknown").NodeNameToMetaVictims["node-a"]; !ok {
+		t.Fatal("a missing inventory UID must pass through")
+	}
+}
+
 func TestExtenderPodUsesInitContainerMaximum(t *testing.T) {
 	container := func(gpu, memory string) ExtenderContainer {
 		var c ExtenderContainer
