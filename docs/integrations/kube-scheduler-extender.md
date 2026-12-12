@@ -1,0 +1,149 @@
+# kube-scheduler extender
+
+The extender serves the standard kube-scheduler extender protocol under the
+`/extender` prefix:
+
+| Endpoint | Request | Response |
+|---|---|---|
+| `POST /extender/filter` | `ExtenderArgs` | `ExtenderFilterResult` |
+| `POST /extender/prioritize` | `ExtenderArgs` | `HostPriorityList` |
+| `POST /extender/preempt` | `ExtenderPreemptionArgs` | `ExtenderPreemptionResult` |
+
+The card-based protocol on `/filter`, `/prioritize`, and `/preempt` is unchanged.
+A scheduler configuration points its `urlPrefix` at `/extender`, so both
+surfaces coexist on one listener. The JSON shapes follow the upstream structs,
+which have no JSON tags: `Pod`, `Nodes`, `NodeNames`, `FailedNodes`, `Error`.
+The implementation does not import `k8s.io/api`; it decodes only the fields it
+uses and ignores unknown fields.
+
+## Enable it
+
+1. Collect a telemetry snapshot that contains cards for every GPU node. Each
+   card must carry its node name; the standard protocol keys capacity by node.
+   For a multi-node cluster, write one `*.json` snapshot per node into a
+   directory and let the extender merge them.
+2. Start the extender with one telemetry source:
+
+   ```bash
+   # One aggregated file
+   gpu-reconcile-scheduler extender \
+     -addr=:8080 \
+     -telemetry-snapshot=/var/lib/gpu/snapshot.json \
+     -margin-mib=512 \
+     -max-age=10s
+
+   # Or one file per node; card IDs must be unique across the directory
+   gpu-reconcile-scheduler extender \
+     -addr=:8080 \
+     -telemetry-dir=/var/lib/gpu/snapshots \
+     -margin-mib=512 \
+     -max-age=10s
+   ```
+
+   The two flags are mutually exclusive. The extender merges the directory in
+   file-name order and rejects a card ID that appears in two files, so a
+   restarted collector cannot silently double a node's capacity.
+
+3. Point kube-scheduler at the service:
+
+   ```yaml
+   apiVersion: kubescheduler.config.k8s.io/v1
+   kind: KubeSchedulerConfiguration
+   clientConnection:
+     kubeconfig: /etc/kubernetes/scheduler.conf
+   extenders:
+     - urlPrefix: "http://gpu-reconcile-scheduler.gpu-reconcile-system.svc.cluster.local:8080/extender"
+       filterVerb: "filter"
+       prioritizeVerb: "prioritize"
+       preemptVerb: "preempt"
+       weight: 1
+       nodeCacheCapable: false
+       httpTimeout: 5s
+       ignorable: false
+       managedResources:
+         - name: nvidia.com/gpu
+           ignoredByScheduler: true
+   ```
+
+   `ignoredByScheduler: true` lets the extender own the `nvidia.com/gpu`
+   budget. Keep `ignorable: false` so a filter error blocks the pod instead of
+   silently oversubscribing. The extender is the only component that checks the
+   measured channel, so skipping it on error would remove the admission step.
+
+The telemetry source is re-read on every standard request. The extender does
+not watch it; an atomic rename by the collector is enough. `/readyz` reports
+503 when a configured source cannot be read, while `/healthz` stays a liveness
+probe. The Helm chart uses `/readyz` for readiness.
+
+## Pod contract
+
+A GPU pod is identified by a positive request for `nvidia.com/gpu` or
+`nvidia.com/gpumem`. A pod with neither is admitted on every node, so enabling
+the extender does not change CPU-only scheduling.
+
+| Pod field | Extender field | Rule |
+|---|---|---|
+| `nvidia.com/gpu` (sum over containers) | `Slices` | Integer only; `500m` is rejected. |
+| `nvidia.com/gpumem` (sum over containers) | `MemoryMiB` | Integer MiB. |
+| `metadata.namespace/name` | `ID` | Used in reasons and logs. |
+| `spec.priority` | `Priority` | Preemption ordering. |
+| `gpu-reconcile/slices` | `Slices` | Overrides the extended resource. |
+| `gpu-reconcile/memory-mib` | `MemoryMiB` | Overrides the extended resource. |
+| `gpu-reconcile/sensitive` | `Sensitive` | Boolean; enables the interference score. |
+| `gpu-reconcile/tenant` | `Tenant` | Free-form tenant label. |
+| `gpu-reconcile/card` | victim card | Preemption simulation only. |
+
+The whole-GPU case needs a slice count that matches the card. If the card has
+eight slices, a pod that must own the device sets `gpu-reconcile/slices: "8"`;
+requesting `nvidia.com/gpu: 1` means one slice.
+
+## Decision semantics
+
+- **Filter** checks the reconcile gate (measured free memory, margin, sample
+  freshness) and the hard feasibility rules (free slices, declared memory) on
+  every card of a node. A node passes when at least one card passes. A node
+  with no card in the snapshot fails with `no_cards`.
+- **Prioritize** scores the best card on each node and maps the 0..100 internal
+  score to the extender range 0..10. A non-GPU pod receives 10 on every node.
+- **Preempt** simulates the victims only when a victim carries
+  `gpu-reconcile/card` matching a card in the snapshot. Victims with no card
+  placement, meta victims that carry only a UID, and nodes missing from the
+  snapshot pass through unchanged. The extender never removes a node it cannot
+  evaluate, and it never binds.
+- **No bind.** The scheduler owns binding. The extender has no `/bind` route.
+
+## Failure behavior
+
+- A malformed request or a non-integer GPU value returns HTTP 400.
+- A GPU request with no configured snapshot returns HTTP 200 with `Error` set,
+  which makes the scheduler fail the cycle. This is deliberate: silently
+  admitting every node would remove the measured-memory gate.
+- A missing or stale card appears as `stale_telemetry` in `FailedNodes`.
+- Standard requests appear in `extender_requests_total` with
+  `method="standard_filter"`, `"standard_prioritize"`, or `"standard_preempt"`.
+
+## Security
+
+The standard routes use the same optional `-auth-token` as the card API. The
+token is read from `EXTENDER_AUTH_TOKEN`; the chart wires it from an existing
+Secret. The scheduler's v1 extender configuration does not document a custom
+header field, so if the token is enabled, place the extender behind an
+authenticating proxy or use a NetworkPolicy that admits only the scheduler. Do
+not put a token literal in the scheduler configuration file.
+
+## Limitations
+
+- The shipped `telemetry collect` command writes one node's cards. A
+  multi-node deployment needs a shared volume or another way to deliver every
+  node's file to `-telemetry-dir`; the repository does not ship that delivery
+  mechanism (a DaemonSet with a shared ReadWriteMany volume is the usual path).
+- There is no device plugin, CDI, MIG, or DRA enforcement. The extender decides
+  placement; another component must make the device available to the container.
+- Victim placement is known only from the `gpu-reconcile/card` annotation. A
+  scheduler that sends meta victims receives a pass-through response.
+- There is no HA or leader election, and the score resolution is 0..10.
+- `test/e2e/kind/run.sh` runs a real kube-scheduler instance with this extender
+  in kind and asserts that a fitting GPU pod is bound to the node while an
+  oversized pod is rejected with `measured_shortfall`. It needs Docker and kind;
+  when either is unavailable the e2e workflow prints a skip notice instead of
+  pretending the path passed.

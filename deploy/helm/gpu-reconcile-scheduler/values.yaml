@@ -38,6 +38,23 @@ observability:
     enabled: false
     interval: 30s
 
+# The standard kube-scheduler extender protocol reads a telemetry snapshot and
+# serves /extender/filter, /extender/prioritize, and /extender/preempt. Set the
+# path inside the container and mount the snapshot with extraVolumes and
+# extraVolumeMounts; the file is re-read on every request. Set snapshotDir to
+# merge every *.json snapshot in a directory instead, one file per node.
+# snapshotPath and snapshotDir are mutually exclusive.
+telemetry:
+  snapshotPath: ""
+  snapshotDir: ""
+
+# Extra flags appended after the built-in flags, for example an admin listener.
+extraArgs: []
+
+# Extra volumes and mounts for the telemetry snapshot or a TLS sidecar.
+extraVolumes: []
+extraVolumeMounts: []
+
 # The extender validates a config file with "config validate" but does not load
 # one at runtime yet. The ConfigMap is off by default so it is not a dead object.
 config:

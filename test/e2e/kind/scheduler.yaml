@@ -1,0 +1,56 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: scheduler
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gpu-reconcile-scheduler-secondary
+  labels:
+    app: gpu-reconcile-scheduler-secondary
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: gpu-reconcile-scheduler-secondary
+  template:
+    metadata:
+      labels:
+        app: gpu-reconcile-scheduler-secondary
+    spec:
+      serviceAccountName: scheduler
+      automountServiceAccountToken: false
+      containers:
+        - name: scheduler
+          image: SCHEDULER_IMAGE
+          command:
+            - kube-scheduler
+          args:
+            - --config=/etc/scheduler/config.yaml
+            - --authentication-kubeconfig=/etc/scheduler/kubeconfig
+            - --authorization-kubeconfig=/etc/scheduler/kubeconfig
+            - --v=3
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          volumeMounts:
+            - name: config
+              mountPath: /etc/scheduler/config.yaml
+              subPath: config.yaml
+              readOnly: true
+            - name: kubeconfig
+              mountPath: /etc/scheduler/kubeconfig
+              subPath: kubeconfig
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: scheduler-config
+        - name: kubeconfig
+          secret:
+            secretName: scheduler-kubeconfig

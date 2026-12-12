@@ -21,6 +21,8 @@ func runExtender(args []string, stderr io.Writer) int {
 	authToken := fs.String("auth-token", os.Getenv("EXTENDER_AUTH_TOKEN"), "shared bearer token; empty disables authentication")
 	adminAddr := fs.String("admin-addr", "", "admin listener address; empty disables the operator console")
 	adminToken := fs.String("admin-token", os.Getenv("EXTENDER_ADMIN_TOKEN"), "admin bearer token; required with -admin-addr")
+	snapshot := fs.String("telemetry-snapshot", "", "telemetry snapshot enabling the standard kube-scheduler extender at /extender")
+	snapshotDir := fs.String("telemetry-dir", "", "directory of *.json telemetry snapshots, one per node; mutually exclusive with -telemetry-snapshot")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -32,15 +34,21 @@ func runExtender(args []string, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "both -admin-addr and -admin-token are required together")
 		return 2
 	}
+	if *snapshot != "" && *snapshotDir != "" {
+		fmt.Fprintln(stderr, "-telemetry-snapshot and -telemetry-dir are mutually exclusive")
+		return 2
+	}
 	if err := extender.Run(extender.Options{
-		Addr:       *addr,
-		MarginMiB:  *margin,
-		MaxAge:     *maxAge,
-		TLSCert:    *tlsCert,
-		TLSKey:     *tlsKey,
-		AuthToken:  *authToken,
-		AdminAddr:  *adminAddr,
-		AdminToken: *adminToken,
+		Addr:              *addr,
+		MarginMiB:         *margin,
+		MaxAge:            *maxAge,
+		TLSCert:           *tlsCert,
+		TLSKey:            *tlsKey,
+		AuthToken:         *authToken,
+		AdminAddr:         *adminAddr,
+		AdminToken:        *adminToken,
+		TelemetrySnapshot: *snapshot,
+		TelemetryDir:      *snapshotDir,
 	}); err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1

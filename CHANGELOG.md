@@ -6,6 +6,14 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- The standard kube-scheduler extender protocol under `/extender/filter`, `/extender/prioritize`, and `/extender/preempt`. A scheduler configuration sets `urlPrefix` to `/extender`; the card-based API is unchanged. The standard handlers read a telemetry snapshot keyed by node, map `nvidia.com/gpu`/`nvidia.com/gpumem` and the `gpu-reconcile/*` annotations to the internal model, and score in the upstream 0..10 range.
+- `extender -telemetry-snapshot` and `-telemetry-dir`, plus Helm `telemetry.snapshotPath`, `telemetry.snapshotDir`, `extraArgs`, `extraVolumes`, and `extraVolumeMounts` for mounting the snapshot. The directory form merges one snapshot per node and rejects duplicate card IDs.
+- `/readyz` reports whether a configured telemetry source can be read; the chart readiness probe uses it. The extender shuts down in-flight requests on SIGINT/SIGTERM, and the API bearer token comparison is constant-time.
+- Standard requests publish the same per-node/card decision and gap metrics as the card API.
+- `docs/integrations/kube-scheduler-extender.md` with the scheduler configuration, pod contract, failure semantics, and explicit limitations.
+
 ## [0.0.6] - 2026-12-12
 
 ### Fixed

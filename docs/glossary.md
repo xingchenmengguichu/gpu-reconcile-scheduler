@@ -13,7 +13,7 @@ Terms used in the code, the evidence pages, and the comparisons.
 | Declared state | The accounting view: allocatable memory, requested slices, and the directory's free counters. |
 | Dual-track directory | A directory that keeps declared and measured values separately for every card. |
 | Evidence page | A page with Claim, Setup, Result, Boundary, and Reproduce sections. |
-| Extender | An HTTP decision service with a card-based protocol. It is not the kube-scheduler extender API and it does not bind. |
+| Extender | An HTTP decision service. It serves a card-based protocol for a controller that knows the cards and the standard kube-scheduler extender protocol under `/extender`; it does not bind or attach a device. |
 | Feasibility | Hard constraints: free slices, declared memory, and freshness. It does not check the sharing form. A score never overrides feasibility. |
 | Feature gate | A configuration switch for an experimental mechanism. This repository does not ship a feature-gate map. |
 | Gap | Declared free memory minus measured free memory. A positive gap means the ledger overstates free capacity. |

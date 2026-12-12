@@ -100,7 +100,7 @@ demo 使用小的确定性输入。它不复现早期研究归档里的更大受
 2. **占用是有终态的契约。** 租约带 owner、放置、开始时间和唯一出口。回收在同一个操作里归还容量，过期租约不能继续占着显存。（`pkg/lease`、`pkg/execute`）
 3. **公平按整个运行周期记账。** 累计账本消除了“等下一轮就重新开始”的瞬时份额重置。（`pkg/ledger`）
 
-Kubernetes 的术语沿用常规做法；HTTP 决策服务使用卡片协议，不是 kube-scheduler 的 extender API；kube-scheduler adapter 仍是脚手架。七环拆分是本项目的结构。贡献是对账门和占用契约，不是新调度算法。
+Kubernetes 的术语沿用常规做法；HTTP 决策服务有两个入口：面向已持有卡片信息的控制器使用卡片协议，面向上游调度器使用 `/extender` 下的标准 kube-scheduler extender 协议。framework adapter 仍是脚手架，extender 不选择也不挂载设备。七环拆分是本项目的结构。贡献是对账门和占用契约，不是新调度算法。
 
 ## 状态
 
@@ -109,7 +109,8 @@ Kubernetes 的术语沿用常规做法；HTTP 决策服务使用卡片协议，�
 | 参考核心与仿真 | stable | 确定性，无需集群 |
 | 核心指标导出器（参考） | stable | 场景与 snapshot 文件两种来源；生产适配器替换它 |
 | 插件核心（与调度器无关） | stable | Filter、Score、Reserve、PreBind、Unreserve、Bind 回调 |
-| HTTP 决策服务 | beta | filter、prioritize、抢占规划，使用卡片协议；不 bind |
+| HTTP 决策服务 | beta | 卡片协议的 filter、prioritize、抢占规划；不 bind |
+| 标准 kube-scheduler extender | beta | `/extender/{filter,prioritize,preempt}`；节点级，需要遥测快照；不做设备挂载 |
 | Gang 与抢占规划 | beta | 全有或全无放置与 victim 选择；未接入集群 |
 | Partition planner | prototype | 只输出放置计划；DRA/CDI 未实现 |
 | CLI 与 MCP | beta | 单一二进制，只读 MCP 工具 |

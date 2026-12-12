@@ -13,6 +13,7 @@ on:
       - "pkg/**"
       - "api/**"
       - "deploy/**"
+      - "test/e2e/**"
       - "go.mod"
       - "go.sum"
       - ".github/workflows/e2e.yml"
@@ -24,6 +25,7 @@ on:
       - "pkg/**"
       - "api/**"
       - "deploy/**"
+      - "test/e2e/**"
       - "go.mod"
       - "go.sum"
       - ".github/workflows/e2e.yml"
@@ -83,29 +85,9 @@ jobs:
         with:
           cluster_name: gpu-reconcile
 
-      - name: Build and load the extender image
+      - name: Run extender and kube-scheduler e2e
         if: steps.preflight.outputs.ready == 'true'
-        run: |
-          image="ghcr.io/xingchenmengguichu/gpu-reconcile-scheduler:e2e"
-          docker build --file deploy/images/Dockerfile.extender --tag "$image" .
-          kind load docker-image "$image" --name gpu-reconcile
-
-      - name: Deploy and wait for readiness
-        if: steps.preflight.outputs.ready == 'true'
-        run: |
-          set -o pipefail
-          namespace="gpu-reconcile-system"
-          deployment="gpu-reconcile-scheduler"
-          image="ghcr.io/xingchenmengguichu/gpu-reconcile-scheduler:e2e"
-          kubectl create namespace "$namespace" --dry-run=client -o yaml | kubectl apply -f -
-          kubectl apply -k deploy/kustomize/overlay/dev
-          kubectl -n "$namespace" set image "deployment/$deployment" "extender=$image"
-          kubectl -n "$namespace" rollout status "deployment/$deployment" --timeout=180s
-
-      - name: Extender health smoke
-        if: steps.preflight.outputs.ready == 'true'
-        run: |
-          kubectl -n gpu-reconcile-system run extender-smoke \
-            --rm -i --restart=Never \
-            --image=curlimages/curl:8.10.1 \
-            -- curl -fsS http://gpu-reconcile-scheduler:8080/healthz
+        env:
+          CLUSTER_NAME: gpu-reconcile
+          SKIP_CLUSTER_CREATE: "1"
+        run: bash test/e2e/kind/run.sh
