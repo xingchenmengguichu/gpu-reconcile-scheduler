@@ -35,7 +35,7 @@ fi
 status=0
 while IFS= read -r context; do
   context="${context%$'\r'}"
-  if ! grep -Fq "name: $context" "$ci"; then
+  if ! grep -Fxq "    name: $context" "$ci"; then
     echo "verify-ruleset: required context '$context' is not a job name in $ci" >&2
     status=1
   fi
