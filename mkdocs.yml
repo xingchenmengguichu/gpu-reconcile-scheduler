@@ -5,10 +5,10 @@ repo_url: https://github.com/xingchenmengguichu/gpu-reconcile-scheduler
 repo_name: xingchenmengguichu/gpu-reconcile-scheduler
 edit_uri: edit/main/
 
-# The documentation set is rooted at the repository root so that docs/,
-# evidence/, and CONTRIBUTING.md can share one navigation. MkDocs rejects a
-# site_dir nested inside docs_dir, so the build output stays outside the repo.
-docs_dir: .
+# The documentation set is staged into .site/ by hack/build-docs.sh so the
+# repository root can hold README, docs/, evidence/, and deploy/ without making
+# MkDocs treat the config directory itself as the docs directory.
+docs_dir: .site
 site_dir: ../gpu-reconcile-scheduler-site
 exclude_docs: |
   .github/

@@ -44,7 +44,7 @@ observability:
 	docker compose -f deploy/observability/docker-compose.yaml up -d
 
 docs:
-	mkdocs build --strict
+	bash hack/build-docs.sh --strict
 
 docs-check:
 	bash hack/verify-docs.sh

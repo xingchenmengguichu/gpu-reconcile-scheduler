@@ -255,7 +255,7 @@ jobs:
         run: pip install mkdocs-material
 
       - name: MkDocs strict build
-        run: mkdocs build --strict
+        run: bash hack/build-docs.sh --strict
 
   dco:
     name: dco sign-off

@@ -146,7 +146,7 @@ func WriteFile(path string, snapshot Snapshot) error {
 		return err
 	}
 	name := tmp.Name()
-	defer os.Remove(name)
+	defer func() { _ = os.Remove(name) }()
 	if _, err := tmp.Write(data); err != nil {
 		tmp.Close()
 		return err
