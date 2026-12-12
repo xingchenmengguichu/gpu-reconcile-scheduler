@@ -132,6 +132,7 @@ Kubernetes 的术语、extender 和插件接口是常规做法；七环拆分是
 - [设计拷问](docs/architecture/design-review.md)
 - [上游对比](docs/comparisons/upstream.md)
 - [运维](docs/operations/README.md)
+- [分支保护](docs/operations/branch-protection.md)
 - [指标](docs/operations/metrics.md) · [面板](deploy/dashboards/README.md)
 - [安全](docs/security/threat-model.md)
 - [贡献](CONTRIBUTING.md) · [评审指南](docs/contributing/review.md)
