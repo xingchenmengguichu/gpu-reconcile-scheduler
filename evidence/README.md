@@ -6,12 +6,12 @@ Every public claim in this repository has a page. A page separates what was meas
 
 | Page | Mechanism | Reference result | Reproduce |
 |---|---|---|---|
-| [reconcile-gate.md](reconcile-gate.md) | Pre-bind reconciliation | Demo 4/8 → 8/8 placed | `go run ./cmd/gpu-reconcile-scheduler sim -scenario reconcile` |
-| [real-gap-anchor.md](real-gap-anchor.md) | Dual-track directory | Gap `1088 + H` MiB; Spearman 1.0 | `go run ./cmd/gpu-reconcile-scheduler sim -scenario real-gap` |
+| [reconcile-gate.md](reconcile-gate.md) | Pre-bind reconciliation | Demo: 4 first-pass starts / 4 startup failures → 0 failures; 8/8 eventual | `go run ./cmd/gpu-reconcile-scheduler sim -scenario reconcile` |
+| [real-gap-anchor.md](real-gap-anchor.md) | Dual-track directory | Seven shipped rows: gap `1088 + H` MiB; Spearman 1.0; full 280-pair log not shipped | `go run ./cmd/gpu-reconcile-scheduler sim -scenario real-gap` |
 | [interference-placement.md](interference-placement.md) | Measured-load score | Demo 0/8 → 8/8 sensitive | `go run ./cmd/gpu-reconcile-scheduler sim -scenario interference` |
 | [idle-reclaim.md](idle-reclaim.md) | Five-state lease and reclaim | Demo 1 → 0 leases, free 6144 → 8192 MiB | `go run ./cmd/gpu-reconcile-scheduler sim -scenario reclaim` |
 | [governance-ledger.md](governance-ledger.md) | Cumulative fairness ledger | Demo 8.33 → 1.67 pp | `go run ./cmd/gpu-reconcile-scheduler sim -scenario ledger` |
-| [trust-check.md](trust-check.md) | Cross-channel trust | **Not implemented**; historical note only | — |
+| [trust-check.md](trust-check.md) | Cross-channel trust | **Not implemented**: the gate admits on measured alone; a negative test pins that behavior | `go test ./pkg/reconcile -run TestGateDoesNotCompareChannels -v` |
 | [boundaries.md](boundaries.md) | Claim limits | None | `make demo` |
 
 Every scenario line in the table is listed in `hack/expected-demo.txt` and checked by `make docs-check` against the simulator, both README files, and the page above.

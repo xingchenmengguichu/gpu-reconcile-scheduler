@@ -17,7 +17,10 @@ On a real single GPU, the declared free-memory view overstates measured free mem
 
 The holder is the only controlled variable. The fixed offset comes from the platform. The anchor does not decompose it into driver, allocator, or reserved-memory components. The variable part is the hidden hold.
 
-The reference demo replays the arithmetic. It does not read a GPU.
+The reference demo replays the arithmetic. It does not read a GPU. The
+repository ships seven aggregate rows in
+`experiments/real-gap-anchor/data/real-gap.csv`; the full 280-pair raw
+measurement is not in this repository.
 
 ## Result
 
@@ -34,6 +37,7 @@ The linear form matters more than either endpoint. A scheduler that trusts the d
 ## Boundary
 
 - One card, one platform, one driver version. The fixed offset can differ on another card or driver.
+- The raw 280-pair log is not shipped; the seven aggregate rows are the reproducible subset. The demo replays those rows, not the hardware run.
 - The holder is a controlled process, not an arbitrary workload. A workload that allocates after admission behaves differently.
 - The anchor measures free-memory accounting, not OOM. Real OOM cannot be measured on the single-card platform. See [boundaries.md](boundaries.md).
 - The sweep is not a multi-tenant or multi-node experiment.
@@ -62,4 +66,6 @@ Hardware anchor:
 4. Read the measured free memory from a device query, for example `nvidia-smi` on an NVIDIA host.
 5. Subtract measured from declared and repeat across the sweep.
 
-The demo reproduces the arithmetic, not the hardware measurement. A hardware rerun needs a GPU host and a controlled holder.
+The demo reproduces the arithmetic over the seven shipped rows, not the
+hardware measurement. The full 280-pair log is not in this repository. A
+hardware rerun needs a GPU host and a controlled holder.

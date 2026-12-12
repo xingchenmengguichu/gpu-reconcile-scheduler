@@ -27,9 +27,12 @@ All notable changes to this project are documented here. The format follows
 - Optional Helm `networkPolicy.enabled`/`apiFrom`/`adminFrom` restricts the scheduling and admin ports on CNIs that enforce NetworkPolicy.
 - Telemetry degradation tests for delay, missing samples, quantization, age stale, and recovery.
 - `docs/architecture/device-enforcement.md` records the framework-plugin and DRA paths for card-level enforcement.
+- `test/provenance` now requires `## Result` and `## Reproduce` on every evidence page, a `## Baseline` section on comparison pages, and a verbatim match between printed scenario lines and `hack/expected-demo.txt`.
+- `evidence/trust-check.md` carries a negative test (`TestGateDoesNotCompareChannels`) that pins the absence of a cross-channel check, and `evidence/real-gap-anchor.md` states that the full 280-pair raw measurement is not shipped.
 
 ### Fixed
 
+- The reconcile demo gives the stock and gated paths the same holder-release tick and retry budget. It reports `stock_startup_failures` and eventual starts instead of comparing a no-retry baseline with a retry path; both paths end at 8/8, and the gate avoids four failed starts.
 - Gang planning orders pods most-constrained-first, so a small pod cannot consume the only card that could hold a larger pod. `gang.Activate` now uses one atomic `Manager.ActivateAll` and cannot leave a partially activated group.
 - The standard extender passes a node through when any victim's card placement is unknown; it handles init-container requests with Kubernetes semantics, validates empty node names in readiness, computes the stale gauge from the configured sample age, and records decisions for every candidate card.
 - `preempt.Plan` honors `Gate.Disabled`, checks declared free memory and free slices after victim release, and rejects a future sample even when the age check is off.
@@ -38,6 +41,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- `docs/architecture/device-enforcement.md` no longer treats a pod annotation as an enforcement path: the standard device plugin API's `AllocateRequest` does not carry pod metadata. DRA is documented as the card-level path, and a framework plugin is described as an in-scheduler decision, not a guarantee.
+- `docs/operations/ci.md` states that `ci gate` does not cover e2e, CodeQL, dependency review, or Scorecard, and that the kind e2e exits 0 with a notice when Docker is unavailable.
 - The Helm chart no longer ships the unused `config.create` ConfigMap; the extender reads flags and the `/admin/config` store, and `config validate` is documented as a schema preflight.
 - The scheduler configuration example manages both `nvidia.com/gpu` and `nvidia.com/gpumem`.
 - Maintenance and publication docs align the pre-1.0 deprecation rule and record the 0.0.6 release.

@@ -23,7 +23,7 @@ make demo
 `make demo` builds the module, runs every reference scenario, and checks the printed lines against `hack/expected-demo.txt`. Expected output:
 
 ```text
-scenario=reconcile-gate stock_placed=4/8 stock_unplaced=4 reconcile_placed=8/8 reconcile_unplaced=0
+scenario=reconcile-gate stock_started=8/8 stock_startup_failures=4 gate_started=8/8 gate_startup_failures=0
 scenario=interference stock_sensitive=0/8 aware_sensitive=8/8
 scenario=reclaim active_before=1 reclaimed=1 free_mib=6144->8192
 scenario=ledger instantaneous=8.33pp cumulative=1.67pp
@@ -52,9 +52,10 @@ go run ./cmd/gpu-reconcile-scheduler sim -scenario real-gap
 
 ## Read the output
 
-- `stock_*` is the baseline path: first-fit on the declared view with a measured startup check.
-- `reconcile_*`, `aware_*`, and `cumulative` are the paths that use the mechanism under test.
-- `stock_placed=4/8` means four of eight pods were placed; `stock_unplaced=4` means the other four found no card that passed the measured check.
+- `stock_*` is the baseline path: it binds on the declared view, then performs a measured startup check.
+- `gate_*`, `aware_*`, and `cumulative` are the paths that use the mechanism under test.
+- `stock_started=8/8` and `gate_started=8/8` are successful starts after the holder release and the shared retry pass. `stock_startup_failures=4` counts declared-fit pods that failed the measured startup check; the gate has zero.
+- Both paths use the same release point and retry budget, so the comparison isolates when the measured check happens.
 - `active_before` is the number of active leases before reclaim; `free_mib` is measured free memory before and after.
 - `pp` means percentage points. `H` is the hidden hold in MiB. `spearman` is a rank correlation.
 - A value of `8/8` is completions or admissions out of the offered count, not a success rate over time.

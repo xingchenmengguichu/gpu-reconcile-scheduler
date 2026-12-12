@@ -82,6 +82,31 @@ func TestGateRejectsMissingClockWithAgeCheck(t *testing.T) {
 	}
 }
 
+// TestGateDoesNotCompareChannels pins the current negative claim: admission
+// uses the measured channel only. A declared value below the request does not
+// reject a card whose measured value covers it, and a declared value above the
+// request does not admit a card whose measured value is short.
+func TestGateDoesNotCompareChannels(t *testing.T) {
+	gate := Gate{MarginMiB: 0, MaxAgeMillis: 10_000, NowMillis: 10_000}
+	pod := model.Pod{MemoryMiB: 4096}
+
+	declaredShort := model.Card{
+		ID: "declared-short", MemoryMiB: 8192,
+		DeclaredFreeMiB: 1024, MeasuredFreeMiB: 8192, MeasuredAtMillis: 10_000,
+	}
+	if decision := gate.Check(pod, declaredShort); !decision.Admit {
+		t.Fatalf("gate should not reject on declared alone: %+v", decision)
+	}
+
+	declaredLong := model.Card{
+		ID: "declared-long", MemoryMiB: 8192,
+		DeclaredFreeMiB: 8192, MeasuredFreeMiB: 1024, MeasuredAtMillis: 10_000,
+	}
+	if decision := gate.Check(pod, declaredLong); decision.Admit {
+		t.Fatalf("gate should reject on measured alone: %+v", decision)
+	}
+}
+
 func TestGateDisabledAdmits(t *testing.T) {
 	gate := Gate{MarginMiB: 512, MaxAgeMillis: 10_000, NowMillis: 20_000, Disabled: true}
 	card := model.Card{ID: "stale", MemoryMiB: 8192, MeasuredFreeMiB: 0, Stale: true}

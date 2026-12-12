@@ -27,7 +27,7 @@ This roadmap is directional, not a commitment. Items move when tests, evidence, 
 
 ## Next
 
-- Device enforcement: a framework plugin with Reserve/PreBind, or a DRA path, so a node-level decision can select a card. See [device enforcement](docs/architecture/device-enforcement.md).
+- Device enforcement: a DRA path first, so the device identity is part of the claim, then a framework plugin for in-scheduler Filter/Score/Reserve/PreBind. A framework plugin alone does not make the kubelet use the chosen card; the standard device plugin API cannot read pod metadata. See [device enforcement](docs/architecture/device-enforcement.md).
 - Multi-node telemetry delivery: the extender can merge a directory, but a DaemonSet-to-aggregator path is not shipped.
 - Weighted service ledger: wire the library into a queue or scorer with a pre-registered experiment.
 - Capacity audit: a read-only checker over leases and directory state, then a CLI when a durable event stream exists.
