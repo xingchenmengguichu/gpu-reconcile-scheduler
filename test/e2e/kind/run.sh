@@ -195,6 +195,8 @@ spec:
       resources:
         requests:
           nvidia.com/gpu: "1"
+        limits:
+          nvidia.com/gpu: "1"
 ---
 apiVersion: v1
 kind: Pod
@@ -210,6 +212,8 @@ spec:
       image: registry.k8s.io/pause:3.9
       resources:
         requests:
+          nvidia.com/gpu: "1"
+        limits:
           nvidia.com/gpu: "1"
 EOF
 kubectl -n "$NAMESPACE" apply -f "$tmp/pods.yaml"
