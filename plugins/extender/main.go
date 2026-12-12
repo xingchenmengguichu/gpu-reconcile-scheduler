@@ -23,7 +23,13 @@ func main() {
 	addr := flag.String("addr", ":8080", "listen address")
 	margin := flag.Int64("margin-mib", 512, "reconciliation margin in MiB")
 	maxAge := flag.Duration("max-age", 10*time.Second, "maximum telemetry sample age; zero disables the check")
+	tlsCert := flag.String("tls-cert", "", "TLS certificate file; requires -tls-key")
+	tlsKey := flag.String("tls-key", "", "TLS key file; requires -tls-cert")
 	flag.Parse()
+
+	if (*tlsCert == "") != (*tlsKey == "") {
+		log.Fatal("both -tls-cert and -tls-key are required for TLS")
+	}
 
 	registry := metrics.New()
 	handler := newHandler(reconcile.Gate{
@@ -45,6 +51,13 @@ func main() {
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      15 * time.Second,
 		IdleTimeout:       60 * time.Second,
+	}
+	if *tlsCert != "" {
+		log.Printf("extender listening on %s (TLS)", *addr)
+		if err := server.ListenAndServeTLS(*tlsCert, *tlsKey); err != nil {
+			log.Fatal(err)
+		}
+		return
 	}
 	log.Printf("extender listening on %s", *addr)
 	if err := server.ListenAndServe(); err != nil {

@@ -14,7 +14,7 @@ After 1.0.0, a security fix is backported to the latest two minor lines when the
 
 ## Threat model
 
-The assets, trust boundaries, and residual risks are in [docs/security/threat-model.md](docs/security/threat-model.md). The reference extender has no authentication or TLS; treat it as an in-cluster component behind network policy.
+The assets, trust boundaries, and residual risks are in [docs/security/threat-model.md](docs/security/threat-model.md). The reference extender supports TLS but has no request authentication; treat it as an in-cluster component behind network policy or an authenticating proxy.
 
 ## Report a vulnerability
 

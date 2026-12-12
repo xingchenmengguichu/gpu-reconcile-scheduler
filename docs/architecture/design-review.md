@@ -42,7 +42,7 @@ The seven-stage vocabulary and the extender/plugin surfaces are standard Kuberne
 | Card removed from the cluster | Per-card gauges keep their last value | No TTL in the reference extender |
 | Multiple replicas | Two schedulers can admit the same card | No leader election or distributed lock |
 | Extender timeout | The caller decides whether to fall back | The extender has server timeouts and a request size limit, but no circuit breaker |
-| Untrusted caller | The extender has no authentication or TLS | It assumes a trusted in-cluster caller |
+| Untrusted caller | The extender can serve TLS, but it has no request authentication | It assumes a trusted in-cluster caller |
 | Large candidate set | Scoring is linear in cards; the ledger grows with tenants | Benchmarks cover scoring, snapshots, and allocation; a 10k-card p99 budget is still open |
 | Privileged forgery | A node root can forge both channels | The gate is not an authentication boundary |
 | Multi-node fabric | The scheduler does not see collective communication | No topology model |

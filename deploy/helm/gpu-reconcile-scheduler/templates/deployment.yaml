@@ -19,6 +19,9 @@ spec:
         prometheus.io/scrape: "true"
         prometheus.io/port: "8080"
         prometheus.io/path: "/metrics"
+        {{- if .Values.tls.enabled }}
+        prometheus.io/scheme: "https"
+        {{- end }}
     spec:
       serviceAccountName: {{ include "gpu-reconcile-scheduler.serviceAccountName" . }}
       automountServiceAccountToken: true
@@ -39,6 +42,10 @@ spec:
             - -addr=:8080
             - -margin-mib=512
             - -max-age=10s
+            {{- if .Values.tls.enabled }}
+            - -tls-cert=/etc/extender-tls/tls.crt
+            - -tls-key=/etc/extender-tls/tls.key
+            {{- end }}
           ports:
             - name: http
               containerPort: 8080
@@ -47,12 +54,18 @@ spec:
             httpGet:
               path: /healthz
               port: http
+              {{- if .Values.tls.enabled }}
+              scheme: HTTPS
+              {{- end }}
             initialDelaySeconds: 2
             periodSeconds: 5
           livenessProbe:
             httpGet:
               path: /healthz
               port: http
+              {{- if .Values.tls.enabled }}
+              scheme: HTTPS
+              {{- end }}
             initialDelaySeconds: 10
             periodSeconds: 10
           resources:
@@ -67,7 +80,17 @@ spec:
             - name: config
               mountPath: /etc/gpu-reconcile
               readOnly: true
+            {{- if .Values.tls.enabled }}
+            - name: tls
+              mountPath: /etc/extender-tls
+              readOnly: true
+            {{- end }}
       volumes:
         - name: config
           configMap:
             name: {{ include "gpu-reconcile-scheduler.fullname" . }}
+        {{- if .Values.tls.enabled }}
+        - name: tls
+          secret:
+            secretName: {{ required "tls.secretName is required when tls.enabled is true" .Values.tls.secretName }}
+        {{- end }}

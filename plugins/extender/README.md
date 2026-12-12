@@ -9,6 +9,15 @@ packages as the reference simulator.
 go run ./plugins/extender -addr :8080 -margin-mib 512 -max-age 10s
 ```
 
+TLS:
+
+```bash
+go run ./plugins/extender -addr :8080 -tls-cert /path/tls.crt -tls-key /path/tls.key
+```
+
+Both TLS flags are required together. The scheduler extender config must trust
+the same CA.
+
 ## Endpoints
 
 | Endpoint | Method | Purpose |
@@ -30,5 +39,6 @@ timeouts. The metrics contract is in [docs/operations/metrics.md](../../docs/ope
 ## Security
 
 - Run behind the API server's authentication and authorization.
+- TLS encrypts transport; request authentication still depends on the caller and a network policy or an authenticating proxy.
 - Keep the request body limit and the server timeouts in production.
 - Do not expose `/metrics` to the public internet without a network policy.
