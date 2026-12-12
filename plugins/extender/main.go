@@ -100,6 +100,11 @@ func (h *handler) filter(w http.ResponseWriter, r *http.Request) {
 	firstReason := ""
 	gate := h.gate
 	gate.NowMillis = time.Now().UnixMilli()
+	// Per-card gauges describe the cards in the most recent filter request.
+	// Reset them so a card that leaves the request does not keep its last value.
+	// Counters stay cumulative.
+	h.registry.Delete("directory_stale_cards")
+	h.registry.Delete("reconcile_gap_mib")
 	for _, c := range req.Cards {
 		card := toCard(c)
 		stale := 0.0
