@@ -1,4 +1,4 @@
-# The chart exposes three knobs only: registry, image, and resources.
+# The chart exposes four knobs: registry, image, resources, and optional TLS.
 # Replica count, ports, probes, and config paths stay in the templates.
 
 registry: ghcr.io
@@ -15,3 +15,15 @@ resources:
   limits:
     cpu: 500m
     memory: 256Mi
+
+# The secret must contain tls.crt and tls.key. When enabled, probes and the
+# Prometheus scrape annotation switch to HTTPS.
+tls:
+  enabled: false
+  secretName: ""
+
+# When existingSecret is set, the extender requires
+# "Authorization: Bearer <token>" on filter, prioritize, and preempt.
+auth:
+  existingSecret: ""
+  key: token

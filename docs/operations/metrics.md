@@ -10,6 +10,8 @@ prometheus.io/path: "/metrics"
 
 The registry is in `pkg/metrics`. It has no third-party dependency and writes the Prometheus text format directly.
 
+If the extender serves TLS (`-tls-cert` and `-tls-key`), set the scrape scheme to `https` and configure the CA. The Helm chart adds the `prometheus.io/scheme` annotation and switches the probes when `tls.enabled` is set. `/metrics` is intentionally outside the optional bearer token check so the scrape does not need API credentials.
+
 ## Extender metrics
 
 | Metric | Type | Labels | Meaning |

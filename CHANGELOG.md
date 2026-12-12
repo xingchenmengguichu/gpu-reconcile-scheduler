@@ -8,6 +8,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- The extender can serve TLS with `-tls-cert` and `-tls-key`; the Helm chart switches probes and the scrape annotation to HTTPS when TLS is enabled.
+- The extender accepts an optional bearer token (`-auth-token` or `EXTENDER_AUTH_TOKEN`) for the API paths.
 - A reference core exporter (`cmd/exporter`) that publishes bind, completion, lease, and fairness metrics for the Governance dashboard.
 - A `/metrics` endpoint on the extender with a dependency-free Prometheus text registry (`pkg/metrics`).
 - A cumulative fairness allocator (`pkg/ledger`) with tests, used by the ledger demo.

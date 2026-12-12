@@ -9,6 +9,25 @@ packages as the reference simulator.
 go run ./plugins/extender -addr :8080 -margin-mib 512 -max-age 10s
 ```
 
+TLS:
+
+```bash
+go run ./plugins/extender -addr :8080 -tls-cert /path/tls.crt -tls-key /path/tls.key
+```
+
+Both TLS flags are required together. The scheduler extender config must trust
+the same CA.
+
+Authentication:
+
+```bash
+EXTENDER_AUTH_TOKEN=secret go run ./plugins/extender -addr :8080
+```
+
+When the token is set, filter, prioritize, and preempt require
+`Authorization: Bearer <token>`. `/metrics`, `/healthz`, and `/readyz` stay
+open for the scrape and the probes.
+
 ## Endpoints
 
 | Endpoint | Method | Purpose |
@@ -30,5 +49,6 @@ timeouts. The metrics contract is in [docs/operations/metrics.md](../../docs/ope
 ## Security
 
 - Run behind the API server's authentication and authorization.
+- TLS encrypts transport and the optional bearer token gates the API paths. Neither identifies the scheduler; use network policy or an authenticating proxy for that.
 - Keep the request body limit and the server timeouts in production.
 - Do not expose `/metrics` to the public internet without a network policy.
