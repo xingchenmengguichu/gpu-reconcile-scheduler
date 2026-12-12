@@ -246,6 +246,12 @@ jobs:
       - name: Helm template
         run: helm template gpu-reconcile-scheduler deploy/helm/gpu-reconcile-scheduler >/dev/null
 
+      - name: Helm lint collector
+        run: helm lint deploy/helm/gpu-reconcile-scheduler --set collector.enabled=true --set admin.enabled=true --set admin.existingSecret=ci-admin
+
+      - name: Helm template collector
+        run: helm template gpu-reconcile-scheduler deploy/helm/gpu-reconcile-scheduler --set collector.enabled=true --set admin.enabled=true --set admin.existingSecret=ci-admin >/dev/null
+
       - name: Kustomize build
         run: kubectl kustomize deploy/kustomize/overlay/dev >/dev/null
 

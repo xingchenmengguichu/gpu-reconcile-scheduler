@@ -52,9 +52,9 @@ spec:
                   key: {{ .Values.admin.tokenKey }}
             {{- end }}
           {{- end }}
-          # The extender reads its runtime settings from these flags and the
-          # optional admin listener. A config file is validated by
-          # "config validate" but is not loaded at runtime.
+          # The extender reads flags, the optional -config file mounted from
+          # config.existingConfigMap, and the admin listener. Explicit flags
+          # win over the file.
           args:
             - -addr=:8080
             - -margin-mib=512

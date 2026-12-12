@@ -26,6 +26,9 @@ All notable changes to this project are documented here. The format follows
 - The standard catalog is stat'ed per request and re-parsed only when a snapshot file's mtime or size changes.
 - Optional Helm `networkPolicy.enabled`/`apiFrom`/`adminFrom` restricts the scheduling and admin ports on CNIs that enforce NetworkPolicy.
 - Telemetry degradation tests for delay, missing samples, quantization, age stale, and recovery.
+- `telemetry collect -push-url` and `-push-token-env`: write one node's snapshot and POST it to `POST /admin/telemetry?node=<node>` with a bearer token read from an environment variable.
+- An optional Helm collector DaemonSet (`collector.enabled`) with a ConfigMap loop, node selector, tolerations, resources, and admin Secret wiring; it fails to render without the admin listener and token. `deploy/images/Dockerfile.collector` builds an image with `nvidia-smi` and the scheduler binary; the image is not published.
+- `docs/operations/collector.md` documents the push path, the image prerequisite, the `used_slices: 0` and missing declared-channel limits, and the security boundary.
 - `docs/architecture/device-enforcement.md` records the framework-plugin and DRA paths for card-level enforcement.
 - `test/provenance` now requires `## Result` and `## Reproduce` on every evidence page, a `## Baseline` section on comparison pages, and a verbatim match between printed scenario lines and `hack/expected-demo.txt`.
 - `evidence/trust-check.md` carries a negative test (`TestGateDoesNotCompareChannels`) that pins the absence of a cross-channel check, and `evidence/real-gap-anchor.md` states that the full 280-pair raw measurement is not shipped.

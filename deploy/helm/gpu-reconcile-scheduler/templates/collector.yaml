@@ -1,0 +1,102 @@
+{{- if .Values.collector.enabled }}
+{{- if not .Values.admin.enabled }}
+{{- fail "collector.enabled requires admin.enabled=true and an admin token secret" }}
+{{- end }}
+{{- if not .Values.admin.existingSecret }}
+{{- fail "collector.enabled requires admin.existingSecret so the collector can authenticate" }}
+{{- end }}
+{{- $pushURL := .Values.collector.pushURL | default (printf "http://%s:%v/admin/telemetry" (include "gpu-reconcile-scheduler.fullname" .) .Values.admin.port) }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "gpu-reconcile-scheduler.fullname" . }}-collector
+  labels:
+    {{- include "gpu-reconcile-scheduler.labels" . | nindent 4 }}
+    app.kubernetes.io/component: collector
+data:
+  collect.sh: |
+    #!/bin/sh
+    set -eu
+    case "$PUSH_URL" in
+      *\?*) sep='&' ;;
+      *) sep='?' ;;
+    esac
+    while true; do
+      nvidia-smi --query-gpu=index,memory.total,memory.used,memory.free \
+        --format=csv,noheader,nounits > /tmp/gpu.csv
+      gpu-reconcile-scheduler telemetry collect \
+        -input /tmp/gpu.csv \
+        -output /tmp/snapshot.json \
+        -node "$NODE_NAME" \
+        -form "{{ .Values.collector.form }}" \
+        -slice-count {{ .Values.collector.sliceCount }} \
+        -push-url "$PUSH_URL${sep}node=$NODE_NAME" \
+        -push-token-env EXTENDER_ADMIN_TOKEN
+      sleep {{ .Values.collector.interval }}
+    done
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: {{ include "gpu-reconcile-scheduler.fullname" . }}-collector
+  labels:
+    {{- include "gpu-reconcile-scheduler.labels" . | nindent 4 }}
+    app.kubernetes.io/component: collector
+spec:
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: {{ include "gpu-reconcile-scheduler.name" . }}-collector
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ include "gpu-reconcile-scheduler.name" . }}-collector
+        app.kubernetes.io/instance: {{ .Release.Name }}
+    spec:
+      automountServiceAccountToken: false
+      {{- with .Values.collector.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with .Values.collector.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: collector
+          image: "{{ .Values.collector.image.repository }}:{{ .Values.collector.image.tag | default .Chart.AppVersion }}"
+          imagePullPolicy: {{ .Values.collector.image.pullPolicy }}
+          command: ["/bin/sh", "/scripts/collect.sh"]
+          env:
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: PUSH_URL
+              value: {{ $pushURL | quote }}
+            - name: EXTENDER_ADMIN_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.admin.existingSecret }}
+                  key: {{ .Values.admin.tokenKey }}
+          resources:
+            {{- toYaml .Values.collector.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+          volumeMounts:
+            - name: script
+              mountPath: /scripts
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: script
+          configMap:
+            name: {{ include "gpu-reconcile-scheduler.fullname" . }}-collector
+            defaultMode: 0555
+        - name: tmp
+          emptyDir: {}
+{{- end }}

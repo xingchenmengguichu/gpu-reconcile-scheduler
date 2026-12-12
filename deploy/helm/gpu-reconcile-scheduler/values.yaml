@@ -79,6 +79,34 @@ networkPolicy:
   apiFrom: []
   adminFrom: []
 
+# Optional telemetry collector DaemonSet. It runs nvidia-smi, converts one
+# node's CSV to a snapshot, and pushes it to the extender admin endpoint.
+# The image must contain both nvidia-smi and gpu-reconcile-scheduler; this
+# repository does not publish it. admin.enabled must be true.
+collector:
+  enabled: false
+  image:
+    repository: ghcr.io/xingchenmengguichu/gpu-reconcile-scheduler
+    tag: ""
+    pullPolicy: IfNotPresent
+  interval: 5s
+  form: timeslice
+  sliceCount: 4
+  # The script appends ?node=$NODE_NAME. Empty uses the chart Service and
+  # the admin port; set it when the extender is deployed separately.
+  pushURL: ""
+  existingSecret: ""
+  tokenKey: token
+  nodeSelector: {}
+  tolerations: []
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 200m
+      memory: 128Mi
+
 # Extra volumes and mounts for the telemetry snapshot or a TLS sidecar.
 extraVolumes: []
 extraVolumeMounts: []

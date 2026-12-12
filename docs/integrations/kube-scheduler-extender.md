@@ -188,14 +188,16 @@ not put a token literal in the scheduler configuration file.
 
 ## Limitations
 
-- The shipped `telemetry collect` command writes one node's cards. A multi-node
-  deployment can use `-telemetry-dir` with a shared volume, or push each file
-  to `POST /admin/telemetry?node=<node>`; the repository does not ship the
-  DaemonSet that performs the push.
+- The shipped `telemetry collect` command writes one node's cards and can POST
+  the snapshot with `-push-url`. The Helm chart ships a collector DaemonSet
+  template and `deploy/images/Dockerfile.collector`; the image is not published
+  because the release is paused. See [telemetry collector](../operations/collector.md).
 - `nvidia-smi` does not expose allocator or sharing state, so the shipped
-  collector writes `used_slices: 0`. A deployment that admits by slice must use
-  an allocator-aware snapshot that reports `used_slices`; otherwise the slice
-  check treats every card as empty. The measured-memory check is unaffected.
+  collector writes `used_slices: 0` and no `declared_free_mib`. A deployment
+  that admits by slice must use an allocator-aware snapshot that reports
+  `used_slices`; otherwise the slice check treats every card as empty. The
+  measured-memory check is unaffected, but `reconcile_gap_mib` stays zero with
+  this collector.
 - There is no device plugin, CDI, MIG, or DRA enforcement. The extender decides
   placement; another component must make the device available to the container.
 - Victim placement is known only from the `gpu-reconcile/card` annotation or the
