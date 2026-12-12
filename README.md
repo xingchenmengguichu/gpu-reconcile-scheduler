@@ -39,6 +39,10 @@ The pod waits. When the holder releases, the same pod is admitted. The rest of t
 
 A score never overrides a hard constraint. A stale card is rejected, not guessed.
 
+The standard HTTP extender applies the gate and the score. The lease, reclaim,
+and ledger rows run in the reference simulator and exporter; the extender does
+not create leases or consume the ledger.
+
 ## Proof in 60 seconds
 
 ```bash
@@ -138,9 +142,26 @@ occupancy contract, not a new scheduling algorithm.
 | KAI | fractional GPU, consolidation | reconciliation-first admission and terminal occupancy | no better consolidation claim |
 | HAMi | extender, per-pod device memory and core ratios | declared-vs-measured gap, stale telemetry, terminal leases | no HAMi compatibility or win claim |
 
+## Repository map
+
+| Path | What it is |
+|---|---|
+| `cmd/gpu-reconcile-scheduler` | The only command entry point |
+| `pkg/` | Importable library packages; each subdirectory is one Go package |
+| `internal/` | Private CLI, MCP, and generated version code |
+| `api/` | HTTP wire types |
+| `plugins/` | Adapter artifacts: the partition planner and the kube-scheduler scaffold |
+| `deploy/`, `test/`, `hack/` | Deployment assets, tests, and verification scripts |
+| `docs/`, `evidence/` | Documentation site and one page per public claim |
+
+`pkg/` is the public library surface, not an application layer. The package
+table, stability notes, and the rules for adding code are in
+[Repository layout](docs/architecture/repository-layout.md).
+
 ## Documentation
 
 - [Quickstart](docs/getting-started/quickstart.md)
+- [Repository layout](docs/architecture/repository-layout.md)
 - [First principles](docs/architecture/first-principles.md)
 - [Interfaces](docs/interfaces/README.md)
 - [Evidence](evidence/README.md)

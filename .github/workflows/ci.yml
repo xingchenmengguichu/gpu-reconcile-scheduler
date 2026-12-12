@@ -80,6 +80,9 @@ jobs:
       - name: naming guard
         run: bash hack/verify-naming.sh
 
+      - name: layout guard
+        run: bash hack/verify-layout.sh
+
       - name: sensitive guard
         run: bash hack/verify-sensitive.sh
 

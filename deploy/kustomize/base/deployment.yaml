@@ -31,6 +31,9 @@ spec:
           type: RuntimeDefault
       containers:
         - name: extender
+          # This tag is a placeholder from the release version. The repository
+          # does not publish images; an overlay or `kubectl set image` must
+          # point at a registry the cluster can pull before applying the base.
           image: ghcr.io/xingchenmengguichu/gpu-reconcile-scheduler:0.0.6
           imagePullPolicy: IfNotPresent
           ports:

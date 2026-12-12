@@ -65,9 +65,6 @@ build_one() {
 }
 
 build_one extender deploy/images/Dockerfile.extender . cmd/gpu-reconcile-scheduler/main.go "$version"
-# The kube-scheduler adapter is a scaffold: there is no cmd/scheduler yet and
-# the module has no Kubernetes dependencies. Do not pretend to build it.
-echo "build-images: skip plugin (framework adapter is a scaffold)"
 build_one partition deploy/images/Dockerfile.partition . plugins/partition/main.go "partition-${version}"
 
 echo "build-images: done; no images were pushed"

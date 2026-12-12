@@ -34,7 +34,8 @@ printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}' \
 - Adding a tool that writes files or changes runtime configuration; the MCP
   server is read-only by design.
 - Returning a non-JSON line on stdout; stdout is the protocol channel.
-- Forgetting the compatibility wrappers in `cmd/sim` and `cmd/exporter`.
+- Adding a second `package main` under `cmd/`; the repository has exactly one
+  command entry, `cmd/gpu-reconcile-scheduler`.
 
 ## Code pointers
 

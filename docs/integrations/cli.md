@@ -1,8 +1,8 @@
 # Command line
 
-`gpu-reconcile-scheduler` is the unified entry point. The older `cmd/sim` and
-`cmd/exporter` paths remain as compatibility wrappers until `0.1.0`; new scripts
-should use the subcommands below. Removal is recorded in the changelog.
+`gpu-reconcile-scheduler` is the only command entry point. The earlier
+`cmd/sim` and `cmd/exporter` wrappers were removed before `0.1.0`; every
+subcommand below lives in the same binary.
 
 ```bash
 go run ./cmd/gpu-reconcile-scheduler <command> [flags]

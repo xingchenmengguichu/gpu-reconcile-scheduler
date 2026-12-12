@@ -7,10 +7,11 @@ This roadmap is directional, not a commitment. Items move when tests, evidence, 
 | Component | State | Note |
 |---|---|---|
 | Reference core and simulator | Stable | Deterministic; no cluster required |
-| HTTP decision service | Beta | Filter, prioritize, and plan preemption over a card protocol; no bind |
+| HTTP decision service | Beta | Card-based filter, prioritize, and preemption planning; no bind |
+| Standard kube-scheduler extender | Beta | `/extender/{filter,prioritize,preempt}`; node-level; needs a telemetry snapshot; no device enforcement |
 | CLI and MCP server | Beta | One binary; read-only MCP tools |
 | Operator console | Beta | Separate admin listener, disabled by default |
-| kube-scheduler adapter | Alpha | Scheduler-agnostic lifecycle is stable; the framework adapter is a scaffold |
+| kube-scheduler framework adapter | Alpha | Scheduler-agnostic lifecycle is stable; the framework adapter is a scaffold |
 | Gang and preemption planning | Beta | All-or-none planning and victim selection; not wired to a cluster |
 | Real GPU validation | Single-card anchor | No production or multi-node claim |
 
@@ -21,15 +22,16 @@ This roadmap is directional, not a commitment. Items move when tests, evidence, 
 - Keep the pre-bind gate's margin, sample age, and reason codes covered by tests.
 - Keep the lease lifecycle's terminal transitions and reclaim covered by tests.
 - Keep the telemetry snapshot parser and the operator console audit covered by tests.
+- Keep the layout guard and the evidence provenance test green.
 - Keep [evidence/boundaries.md](evidence/boundaries.md) in sync with every claim.
 
 ## Next
 
+- Device enforcement: a framework plugin with Reserve/PreBind, or a DRA path, so a node-level decision can select a card. See [device enforcement](docs/architecture/device-enforcement.md).
+- Multi-node telemetry delivery: the extender can merge a directory, but a DaemonSet-to-aggregator path is not shipped.
+- Weighted service ledger: wire the library into a queue or scorer with a pre-registered experiment.
+- Capacity audit: a read-only checker over leases and directory state, then a CLI when a durable event stream exists.
 - Queue and quota admission above the device layer, with a clear Kueue boundary.
-- Split placement: per-slice feasibility and memory accounting.
-- Defragmentation: a dry-run mode and an audit trail.
-- kube-scheduler plugin work: real framework dependencies, Reserve, PreBind, Bind, and timeout behavior.
-- Extender work: consistent failure responses and request limits.
 - Persistence and leader election for a multi-replica deployment.
 
 ## Later

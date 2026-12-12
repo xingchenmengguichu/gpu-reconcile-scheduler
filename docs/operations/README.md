@@ -96,6 +96,9 @@ Audit events carry the pod, the card, the time, and a detail string. An empty au
 ## Configuration changes
 
 Change one key at a time. Record the old value, the new value, and the scenario output.
+`pkg/config` is the schema used by `config validate`; the HTTP extender does not
+load a JSON file. Apply a change to a running extender through its flags or the
+`/admin/config` store.
 
 | Key group | Risk | Guard |
 |---|---|---|

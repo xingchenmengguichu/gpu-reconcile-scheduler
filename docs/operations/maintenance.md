@@ -26,9 +26,9 @@
 
 ## Deprecation
 
-- An interface or config key is deprecated for at least two minor releases before removal.
+- Before 1.0, a deprecation is announced in the release notes and kept for at least one patch release; the "two minor releases" window starts at 1.0. Release numbers follow [RELEASE.md](../../RELEASE.md).
 - A deprecation notice names the replacement, the first release that warns, and the removal release.
-- A breaking change needs an RFC and a major version.
+- A breaking change before 1.0 needs an RFC and a patch increment; after 1.0 it needs a major version.
 
 ## Security
 

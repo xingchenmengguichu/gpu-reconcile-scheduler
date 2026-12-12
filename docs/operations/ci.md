@@ -17,6 +17,7 @@ workflow avoids `continue-on-error` for correctness checks such as staticcheck.
 |---|---|---|---|---|---|
 | `ci` | `build and test` | push to `main`/`dev`, pull request to `main`/`dev`, dispatch | none | - | yes |
 | `ci` | `repository guards` | same as `ci` | none | - | yes |
+| `ci` | `layout guard` | inside `ci/repository guards` | none | - | via `repository guards` |
 | `ci` | `plugin module` | same as `ci`; no path filter | none; the untagged module runs on every event | - | yes |
 | `ci` | `lint` | same as `ci` | none | - | yes |
 | `ci` | `observability assets` | same as `ci` | individual steps print a notice when a file or Docker is absent; the job stays green | intentional | yes |

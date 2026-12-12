@@ -1,0 +1,78 @@
+# Device enforcement
+
+The extender decides whether a node may receive a GPU pod. It does not decide
+which physical device the container receives. This page records the options for
+closing that gap; it is a design note, not an implemented feature.
+
+## Why node-level is not enough
+
+The standard kube-scheduler extender protocol has `filter`, `prioritize`, and
+`preempt` verbs. It has no `Reserve`, `PreBind`, or `Bind` hook, and its response
+is a node name or a node score. After the scheduler binds the pod, the kubelet
+asks a device plugin or a DRA driver for a device. That component does not see
+the extender's card choice, so it can place the container on a different card
+from the one the gate scored.
+
+The result is a correct node-level admission but no card-level guarantee. A
+deployment that needs the measured card must add one of the mechanisms below.
+
+## Options
+
+| Path | Where the card is chosen | What it guarantees | Cost |
+|---|---|---|---|
+| Standard extender only | Nowhere; the device plugin chooses | Node has at least one card that passes the gate | Already implemented |
+| Extender + pod annotation | A controller or webhook chooses a card and writes `gpu-reconcile/card`; the device plugin reads it | Card choice is explicit and auditable if every writer agrees | Medium; needs a webhook/controller and a device plugin that honors the annotation |
+| kube-scheduler framework plugin | Inside the scheduler, in `Filter`/`Score`/`Reserve`/`PreBind` | Reserve can hold the card; PreBind can write the placement to the pod | High; needs `k8s.io/kube-scheduler`/`k8s.io/kubernetes` dependencies and a scheduler build |
+| DRA | The scheduler's DRA plugin allocates a `ResourceClaim` whose device is the card | Device identity and allocation are part of the pod spec | High; needs a DRA driver, ResourceSlice publication, and Kubernetes 1.31+ |
+| Standalone scheduler | Our own scheduling loop with an informer, queue, and bind | Full control | Very high; duplicates kube-scheduler |
+
+## Recommended sequence
+
+1. **Keep the standard extender as the node-level admission and score stage.**
+   It is the supported upstream integration and it does not need Kubernetes
+   dependencies.
+2. **Design a framework plugin with `Reserve`/`PreBind` next.** The plugin can
+   reuse the same `pkg/reconcile`, `pkg/feasibility`, `pkg/scoring`, and
+   `pkg/plugin` lifecycle. `Reserve` creates a pending lease for the chosen
+   card; `PreBind` activates it and writes the card to the pod; `Unreserve`
+   rolls back. This is the shortest path to a card-level guarantee.
+3. **Use DRA where the cluster supports it.** A DRA driver can publish card
+   capacity and device attributes; the scheduler allocates a claim. The old
+   research archive's `scheduler/dra.go` projection and `partition/layout`
+   planner are useful references for attributes, in-use protection, and
+   deterministic placement, but they target an alpha API and are not ported.
+4. **Do not build a standalone scheduler until a framework plugin and a device
+   enforcement path exist.** A standalone scheduler inherits queueing, HA,
+   leader election, CRDs, and upgrade work that the standard extender avoids.
+
+## What a framework plugin must solve
+
+| Problem | Requirement |
+|---|---|
+| Card inventory | A node-to-card view with declared and measured values, refreshed from telemetry |
+| Card choice | `Reserve`/`PreBind` must persist the chosen card; a pod annotation or a DRA claim |
+| Device enforcement | A device plugin or DRA driver must honor the persisted choice |
+| Failure recovery | `Unreserve` on a failed bind; a terminal lease transition on eviction |
+| Conformance | A real kube-scheduler test that asserts the container sees the chosen card |
+| HA | A shared lease store or a single-writer design; the current extender is stateless |
+
+## Old-repo ideas worth keeping
+
+The old archive's partition manager has four ideas that survive a rewrite:
+
+- **Device identity plus pool generation**, so a stale view cannot allocate a
+  recreated device.
+- **In-use protection as a union**: a ledger binding or any claim allocation,
+  covering the window between allocation and the pod reaching the node.
+- **Ready delay** for newly created or repartitioned devices.
+- **Deterministic tie-breaks** for placement and destruction.
+
+The old partition driver used the Kubernetes 1.31 alpha DRA API, a fake backend,
+and a kind-only test. It is a design reference, not a dependency to add.
+
+## Boundary
+
+This repository does not implement a device plugin, a DRA driver, CDI, MIG, or a
+framework plugin. The extender can reject a node whose measured card cannot hold
+the request; it cannot make the kubelet use that card. Any claim about card-level
+placement requires the work above.

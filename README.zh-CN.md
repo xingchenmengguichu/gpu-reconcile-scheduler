@@ -39,6 +39,9 @@ Pod 等待。占用释放后，同一个 Pod 被接纳。闭环的其余部分�
 
 评分不能覆盖硬约束。陈旧卡只能拒绝、不能猜。
 
+标准 HTTP extender 只执行对账门和评分。租约、回收与账本这三行由参考仿真器和
+exporter 运行；extender 本身不创建租约，也不消费账本。
+
 ## 60 秒证明
 
 ```bash
@@ -128,9 +131,25 @@ Kubernetes 的术语沿用常规做法；HTTP 决策服务有两个入口：面�
 | KAI | 分数卡、整理 | 对账优先的准入与占用终态 | 不声称整理更强 |
 | HAMi | extender、按 Pod 设备显存与核心比例 | 声明/实测差、陈旧遥测、租约终态 | 不声称兼容 HAMi 或胜出 |
 
+## 仓库结构
+
+| 路径 | 是什么 |
+|---|---|
+| `cmd/gpu-reconcile-scheduler` | 唯一的命令行入口 |
+| `pkg/` | 可被外部导入的库包；每个子目录是一个 Go package |
+| `internal/` | 私有 CLI、MCP 与生成的版本代码 |
+| `api/` | HTTP 线上类型 |
+| `plugins/` | 适配器产物：partition planner 与 kube-scheduler 脚手架 |
+| `deploy/`、`test/`、`hack/` | 部署资产、测试与校验脚本 |
+| `docs/`、`evidence/` | 文档站与每个公开结论一页的证据 |
+
+`pkg/` 是公开库表面，不是应用分层。逐包职责、稳定性与新增代码规则见
+[仓库结构](docs/architecture/repository-layout.md)。
+
 ## 文档
 
 - [快速开始](docs/getting-started/quickstart.md)
+- [仓库结构](docs/architecture/repository-layout.md)
 - [第一性原理](docs/architecture/first-principles.md)
 - [接口](docs/interfaces/README.md)
 - [证据](evidence/README.md)
