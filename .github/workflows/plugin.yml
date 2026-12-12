@@ -38,7 +38,7 @@ jobs:
         if: hashFiles('plugins/kube-scheduler/go.mod') != ''
         uses: actions/setup-go@v5
         with:
-          go-version: "1.24"
+          go-version: "1.25"
           cache: true
           cache-dependency-path: plugins/kube-scheduler/go.mod
 
