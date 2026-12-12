@@ -45,6 +45,7 @@ not_in_nav: |
   paper/**/*.md
   experiments/**/*.md
   skills/**/*.md
+  skills/*.md
 
 nav:
   - Home: README.md

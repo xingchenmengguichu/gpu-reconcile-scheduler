@@ -24,7 +24,7 @@ The public maintainer list uses GitHub handles after the first public release. B
 
 ## Branch protection
 
-`main` and `dev` take changes only through pull requests with a green `ci gate`, and no force pushes or deletions. Release tags under `v*` reject deletion and a forced move. The full rule sets are in [docs/operations/branch-protection.md](docs/operations/branch-protection.md) and [.github/rulesets/](.github/rulesets). Apply them with `bash hack/apply-rulesets.sh`.
+`main` and `dev` take changes only through pull requests with a green `ci gate`, and no force pushes or deletions. Release tags under `v*` reject deletion and a forced move. The full rule sets are in [docs/operations/branch-protection.md](docs/operations/branch-protection.md) and [the ruleset directory](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/tree/main/.github/rulesets). Apply them with `bash hack/apply-rulesets.sh`.
 
 The `ci gate` check aggregates the build, guards, plugin, lint, observability, and DCO jobs; the workflow map is in [docs/operations/ci.md](docs/operations/ci.md). The `main-guard` workflow remains a visible backstop for a direct push to `main`.
 

@@ -36,7 +36,7 @@ This roadmap is directional, not a commitment. Items move when tests, evidence, 
 
 - Multi-node real-GPU experiments with recorded configurations and failure injections.
 - A reclaim controller that survives process restart without losing capacity.
-- A same-workload harness against HAMi and Volcano, following [the comparison protocol](experiments/upstream-comparison/README.md). Until it runs, no win claim.
+- A same-workload harness against HAMi and Volcano, following [the comparison protocol](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/experiments/upstream-comparison/README.md). Until it runs, no win claim.
 - Production hardening: upgrade safety, HA Alertmanager, and long-term storage.
 
 ## Research questions
