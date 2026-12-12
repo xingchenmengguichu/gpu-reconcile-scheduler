@@ -16,12 +16,12 @@ description: Change or review the kube-scheduler plugin or HTTP extender path. U
 
 1. Read `docs/interfaces/README.md` and `docs/architecture/overview.md`.
 2. Keep the plugin stateless per request. Read a fresh snapshot; do not cache a decision across pods.
-3. Run the reconcile gate and feasibility check in Filter. A failed check returns an Unschedulable status with a reason.
+3. Run the reconcile gate and feasibility check in Filter. The wire card carries `measured_at_millis`; a missing or old sample is rejected.
 4. Normalize Score to the scheduler's expected range. A score never overrides a failed filter.
 5. Leave binding to the core or to kube-scheduler. The plugin does not create leases.
 6. Put a timeout on every external call. On timeout, reject instead of guessing.
-7. Test with a fake client: stale card, measured shortfall, no feasible card, score tie, missing card.
-8. Run the demo and the plugin test suite. Record the version and the request shape in the pull request.
+7. Test with a fake client: stale card, old sample, measured shortfall, no feasible card, score tie, missing card.
+8. Run the demo, the extender tests, and the plugin test suite. Record the version and the request shape in the pull request.
 
 ```bash
 go test ./...
@@ -47,6 +47,8 @@ The plugin adapter is alpha. Its Filter and Score hooks are stubs. Reserve, PreB
 - `pkg/reconcile/reconcile.go`
 - `pkg/feasibility/feasibility.go`
 - `pkg/scoring/scoring.go`
+- `api/protocol/types.go`
+- `plugins/extender/main.go`
 - `cmd/sim/main.go`
 
 ## Evidence
