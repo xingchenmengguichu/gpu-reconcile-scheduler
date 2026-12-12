@@ -2,6 +2,7 @@
 package preempt
 
 import (
+	"math"
 	"sort"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
@@ -41,6 +42,11 @@ type Request struct {
 	Card    model.Card
 	Victims []Victim
 	Gate    reconcile.Gate
+	// PrioritySet distinguishes an explicit priority 0 from the legacy
+	// "unspecified" default. When it is false and Pod.Priority is 0, the legacy
+	// behavior keeps priority out of victim selection. When it is true, a
+	// priority-0 preemptor may only displace a victim with a negative priority.
+	PrioritySet bool
 }
 
 // VictimPlan is an ordered victim list. Order is empty when the pod already
@@ -66,6 +72,22 @@ func Plan(req Request) VictimPlan {
 	if req.Pod.Slices < 0 || req.Pod.MemoryMiB < 0 || req.Pod.Priority < 0 || req.Gate.MarginMiB < 0 {
 		return VictimPlan{Feasible: false, Reason: ReasonInvalidRequest}
 	}
+	if req.Card.MemoryMiB < 0 || req.Card.SliceCount < 0 || req.Card.UsedSlices < 0 ||
+		req.Card.MeasuredFreeMiB < 0 || req.Card.DeclaredFreeMiB < 0 {
+		return VictimPlan{Feasible: false, Reason: ReasonInvalidRequest}
+	}
+	if req.Card.ID != "" {
+		if req.Card.UsedSlices > req.Card.SliceCount {
+			return VictimPlan{Feasible: false, Reason: ReasonInvalidRequest}
+		}
+		// A single-card plan cannot satisfy a request larger than the card.
+		if req.Pod.MemoryMiB > req.Card.MemoryMiB || req.Pod.Slices > req.Card.SliceCount {
+			return VictimPlan{Feasible: false, Reason: ReasonInsufficientAfterPreemption}
+		}
+		if req.Gate.MarginMiB > req.Card.MemoryMiB {
+			return VictimPlan{Feasible: false, Reason: ReasonInsufficientAfterPreemption}
+		}
+	}
 	if !req.Gate.Disabled {
 		if req.Card.Stale {
 			return VictimPlan{Feasible: false, Reason: ReasonStale}
@@ -85,9 +107,13 @@ func Plan(req Request) VictimPlan {
 	if margin < 0 || req.Gate.Disabled {
 		margin = 0
 	}
-	needMemory := req.Pod.MemoryMiB + margin - req.Card.MeasuredFreeMiB
-	if needMemory < 0 {
-		needMemory = 0
+	if req.Pod.MemoryMiB > math.MaxInt64-margin {
+		return VictimPlan{Feasible: false, Reason: ReasonInvalidRequest}
+	}
+	total := req.Pod.MemoryMiB + margin
+	needMemory := int64(0)
+	if total > req.Card.MeasuredFreeMiB {
+		needMemory = total - req.Card.MeasuredFreeMiB
 	}
 	needSlices := req.Pod.Slices - req.Card.FreeSlices()
 	if needSlices < 0 {
@@ -102,20 +128,32 @@ func Plan(req Request) VictimPlan {
 	}
 
 	victims := make([]Victim, 0, len(req.Victims))
+	seen := make(map[string]struct{}, len(req.Victims))
 	for _, victim := range req.Victims {
 		if victim.LeaseID == "" || victim.MemoryMiB < 0 || victim.Slices < 0 {
 			continue
 		}
+		if _, duplicate := seen[victim.LeaseID]; duplicate {
+			continue
+		}
+		if req.Card.ID != "" {
+			// An unknown card is not evidence that the victim sits on the
+			// target card. Require the explicit placement and bound the
+			// release by the card capacity.
+			if victim.CardID != req.Card.ID {
+				continue
+			}
+			if victim.MemoryMiB > req.Card.MemoryMiB || victim.Slices > req.Card.SliceCount {
+				continue
+			}
+		}
 		// A preemptor with an explicit positive priority may only displace
 		// lower-priority victims. Priority 0 is treated as "unspecified" for
-		// the legacy payload; an explicit zero needs a presence flag on the
-		// wire before it can be distinguished from the default.
-		if req.Pod.Priority > 0 && victim.Priority >= req.Pod.Priority {
+		// the legacy payload; PrioritySet distinguishes an explicit zero.
+		if (req.PrioritySet || req.Pod.Priority > 0) && victim.Priority >= req.Pod.Priority {
 			continue
 		}
-		if req.Card.ID != "" && victim.CardID != "" && victim.CardID != req.Card.ID {
-			continue
-		}
+		seen[victim.LeaseID] = struct{}{}
 		victims = append(victims, victim)
 	}
 	sort.SliceStable(victims, func(i, j int) bool {

@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/metrics"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/reconcile"
 )
 
@@ -520,6 +521,58 @@ func TestStandardPreemptUsesInventory(t *testing.T) {
 	}
 	if _, ok := request("unknown").NodeNameToMetaVictims["node-a"]; !ok {
 		t.Fatal("a missing inventory UID must pass through")
+	}
+}
+
+func TestMetaVictimsByCardDeduplicatesUIDs(t *testing.T) {
+	inventory := map[string]inventoryEntry{
+		"v1": {cardID: "card-x", pod: model.Pod{ID: "v1", Slices: 1, MemoryMiB: 1024}},
+	}
+	grouped, complete := metaVictimsByCard(&MetaVictims{
+		Pods: []*MetaPod{{UID: "v1"}, {UID: "v1"}},
+	}, inventory)
+	if !complete {
+		t.Fatal("a duplicate UID should not make the view incomplete")
+	}
+	if got := len(grouped["card-x"]); got != 1 {
+		t.Fatalf("grouped victims = %d, want 1", got)
+	}
+}
+
+func TestVictimsByCardDeduplicatesUIDs(t *testing.T) {
+	victim := &ExtenderPod{}
+	victim.Metadata.Name = "victim"
+	victim.Metadata.UID = "v1"
+	victim.Metadata.Annotations = map[string]string{AnnotationCard: "card-x"}
+
+	grouped, complete, err := victimsByCard(&Victims{Pods: []*ExtenderPod{victim, victim}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !complete {
+		t.Fatal("a duplicate UID should not make the view incomplete")
+	}
+	if got := len(grouped["card-x"]); got != 1 {
+		t.Fatalf("grouped victims = %d, want 1", got)
+	}
+}
+
+func TestEvaluateVictimCardsRejectsOversizedVictim(t *testing.T) {
+	h := NewHandler(reconcile.Gate{}, metrics.New())
+	cards := map[string]model.Card{
+		"card-x": {
+			ID: "card-x", MemoryMiB: 8192, SliceCount: 8,
+			DeclaredFreeMiB: 1024, MeasuredFreeMiB: 1024, MeasuredUsedMiB: 7168,
+		},
+	}
+	known, feasible := h.evaluateVictimCards(
+		map[string][]model.Pod{"card-x": {{ID: "v1", MemoryMiB: 1 << 40, Slices: 1}}},
+		model.Pod{ID: "p", Slices: 1, MemoryMiB: 1024},
+		cards,
+		reconcile.Gate{},
+	)
+	if known || feasible {
+		t.Fatalf("an oversized victim should pass through, known=%v feasible=%v", known, feasible)
 	}
 }
 

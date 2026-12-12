@@ -177,13 +177,20 @@ func WriteFile(path string, snapshot Snapshot) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, "telemetry-*.json")
+	// Keep the temporary name out of the *.json glob the standard catalog
+	// watches. A visible in-progress file would otherwise be parsed as a
+	// snapshot and could fail the whole catalog.
+	tmp, err := os.CreateTemp(dir, ".telemetry-*")
 	if err != nil {
 		return err
 	}
 	name := tmp.Name()
 	defer func() { _ = os.Remove(name) }()
 	if _, err := tmp.Write(data); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
 		tmp.Close()
 		return err
 	}
