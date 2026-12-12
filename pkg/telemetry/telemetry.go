@@ -21,16 +21,20 @@ const maxSnapshotBytes = 16 << 20
 // a pointer to zero means the allocator reports zero free memory. The two cases
 // must not be merged.
 type Card struct {
-	ID              string `json:"id"`
-	Node            string `json:"node"`
-	Form            string `json:"form,omitempty"`
-	SliceCount      int    `json:"slice_count"`
-	UsedSlices      int    `json:"used_slices"`
-	MemoryMiB       int64  `json:"memory_mib"`
-	FreeMiB         int64  `json:"free_mib"`
-	UsedMiB         int64  `json:"used_mib"`
-	DeclaredFreeMiB *int64 `json:"declared_free_mib,omitempty"`
-	SampledAtMillis int64  `json:"sampled_at_millis,omitempty"`
+	ID         string `json:"id"`
+	Node       string `json:"node"`
+	Form       string `json:"form,omitempty"`
+	SliceCount int    `json:"slice_count"`
+	UsedSlices int    `json:"used_slices"`
+	MemoryMiB  int64  `json:"memory_mib"`
+	FreeMiB    int64  `json:"free_mib"`
+	UsedMiB    int64  `json:"used_mib"`
+	// SensitiveUsedMiB is optional. A collector that knows which processes
+	// belong to sensitive pods can report it; the nvidia-smi collector cannot,
+	// and a missing value keeps the one-way interference policy.
+	SensitiveUsedMiB int64  `json:"sensitive_used_mib,omitempty"`
+	DeclaredFreeMiB  *int64 `json:"declared_free_mib,omitempty"`
+	SampledAtMillis  int64  `json:"sampled_at_millis,omitempty"`
 }
 
 // Snapshot is the collector output.
@@ -92,6 +96,9 @@ func Load(path string, nowMillis, maxAgeMillis int64) ([]model.Card, Snapshot, e
 		if c.UsedMiB > c.MemoryMiB || c.FreeMiB > c.MemoryMiB || c.FreeMiB+c.UsedMiB > c.MemoryMiB {
 			stale = true
 		}
+		if c.SensitiveUsedMiB < 0 || c.SensitiveUsedMiB > c.UsedMiB || c.SensitiveUsedMiB > c.MemoryMiB {
+			stale = true
+		}
 		if c.DeclaredFreeMiB != nil && (*c.DeclaredFreeMiB < 0 || *c.DeclaredFreeMiB > c.MemoryMiB) {
 			stale = true
 		}
@@ -122,6 +129,7 @@ func Load(path string, nowMillis, maxAgeMillis int64) ([]model.Card, Snapshot, e
 			DeclaredFreeMiB:  declared,
 			MeasuredFreeMiB:  c.FreeMiB,
 			MeasuredUsedMiB:  c.UsedMiB,
+			SensitiveUsedMiB: c.SensitiveUsedMiB,
 			MeasuredAtMillis: stamp,
 			Stale:            stale,
 		})

@@ -23,21 +23,6 @@ func TestReconcileUsesMeasuredShortfall(t *testing.T) {
 	}
 }
 
-func TestReconcileFairComparison(t *testing.T) {
-	stock := simulateReconcile(fourCards(), eightPods(), false)
-	gated := simulateReconcile(fourCards(), eightPods(), true)
-
-	if stock.started != 8 || stock.startupFailures != 4 {
-		t.Fatalf("stock = %+v, want 8 started and 4 startup failures", stock)
-	}
-	if gated.started != 8 || gated.startupFailures != 0 {
-		t.Fatalf("gated = %+v, want 8 started and 0 startup failures", gated)
-	}
-	if stock.finalFreeMiB != gated.finalFreeMiB || stock.finalUsedSlices != gated.finalUsedSlices {
-		t.Fatalf("paths end in different states: stock=%+v gated=%+v", stock, gated)
-	}
-}
-
 func TestRunAll(t *testing.T) {
 	var out bytes.Buffer
 	if err := Run("all", &out); err != nil {

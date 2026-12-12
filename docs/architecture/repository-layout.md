@@ -59,7 +59,7 @@ adapters; the layout would be no clearer.
 | `pkg/directory` | Declared and measured card state; atomic bind and release | Stable |
 | `pkg/reconcile` | Pre-bind gate: measured free memory, margin, sample age, future samples | Stable |
 | `pkg/feasibility` | Hard constraints: free slices, declared memory, freshness | Stable |
-| `pkg/scoring` | Soft score: interference for sensitive pods, accounting gap, fragmentation | Stable |
+| `pkg/scoring` | Soft score: two-way interference, declared-measured gap, best-fit packing | Stable |
 | `pkg/execute` | Bind, reserve, activate, unreserve, evict, complete, reclaim | Stable |
 | `pkg/lease` | Lease lifecycle, single-owner terminal transitions, snapshot/restore | Stable |
 | `pkg/evaluate` | Bounded audit events and aggregate metrics | Beta |

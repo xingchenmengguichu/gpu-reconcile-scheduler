@@ -196,6 +196,9 @@ func validateTelemetrySnapshot(snapshot telemetry.Snapshot, node string, nowMill
 		if card.FreeMiB+card.UsedMiB > card.MemoryMiB {
 			return fmt.Errorf("card %q free and used exceed total", card.ID)
 		}
+		if card.SensitiveUsedMiB < 0 || card.SensitiveUsedMiB > card.UsedMiB || card.SensitiveUsedMiB > card.MemoryMiB {
+			return fmt.Errorf("card %q has an invalid sensitive used value", card.ID)
+		}
 		if card.SliceCount < 0 || card.UsedSlices < 0 || card.UsedSlices > card.SliceCount {
 			return fmt.Errorf("card %q has an invalid slice count", card.ID)
 		}

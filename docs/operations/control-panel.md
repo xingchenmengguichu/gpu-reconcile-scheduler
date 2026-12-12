@@ -8,7 +8,7 @@ disabled by default. The console edits four runtime settings:
 | `reconcile_enabled` | Turns the pre-bind gate on or off. Off admits declared-only fits; use only for a documented rollback. |
 | `margin_mib` | Headroom subtracted from measured free memory. |
 | `max_age_ms` | Maximum telemetry sample age. Zero disables the age check. |
-| `weights` | Interference, accounting, and fragmentation weights. At least one must be positive. |
+| `weights` | Interference, gap, and packing weights. At least one must be positive. |
 
 Every accepted update increments `config_revision`, appends an audit entry, and
 sets `feature_enabled{feature="reconcile"}`. The console never changes the

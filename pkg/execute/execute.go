@@ -119,7 +119,7 @@ func (e *Executor) Complete(leaseID string, nowMillis int64) bool {
 }
 
 func (e *Executor) releaseCapacity(l model.Lease) {
-	pod := model.Pod{ID: l.PodID, Slices: l.Slices, MemoryMiB: l.MemoryMiB, Tenant: l.Tenant}
+	pod := model.Pod{ID: l.PodID, Slices: l.Slices, MemoryMiB: l.MemoryMiB, Tenant: l.Tenant, Sensitive: l.Sensitive}
 	e.Directory.Release(l.Placement.CardID, pod)
 }
 
@@ -135,7 +135,7 @@ func (e *Executor) MarkActive(leaseID string, nowMillis int64) bool {
 func (e *Executor) Reclaim(nowMillis, idleAfterMillis int64) []model.Lease {
 	expired := e.Leases.Reclaim(nowMillis, idleAfterMillis)
 	for _, l := range expired {
-		pod := model.Pod{ID: l.PodID, Slices: l.Slices, MemoryMiB: l.MemoryMiB, Tenant: l.Tenant}
+		pod := model.Pod{ID: l.PodID, Slices: l.Slices, MemoryMiB: l.MemoryMiB, Tenant: l.Tenant, Sensitive: l.Sensitive}
 		e.Directory.Release(l.Placement.CardID, pod)
 		e.Recorder.Reclaimed()
 		e.Recorder.Record(model.Event{Kind: "reclaim", PodID: l.PodID, CardID: l.Placement.CardID, AtMillis: nowMillis, Detail: "idle"})

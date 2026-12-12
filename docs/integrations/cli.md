@@ -53,7 +53,7 @@ Go duration string or an integer nanosecond count.
   "cluster": {"nodes": 1, "cards_per_node": 8, "memory_mib": 24576, "slice_count": 4},
   "telemetry": {"max_age": "10s", "sample_interval": "1s"},
   "reconcile": {"enabled": true, "margin_mib": 512},
-  "scoring": {"interference_weight": 1.0, "accounting_weight": 1.0, "fragmentation_weight": 0.5}
+  "scoring": {"interference_weight": 1.0, "gap_weight": 1.0, "packing_weight": 0.5}
 }
 ```
 

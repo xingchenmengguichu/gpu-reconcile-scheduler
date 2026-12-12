@@ -77,9 +77,9 @@ func Run(opts Options) error {
 	handler.inventoryPath = opts.PodInventory
 	if opts.Weights != (scoring.Weights{}) {
 		weights := runtimeconfig.WeightsJSON{
-			Interference:  opts.Weights.Interference,
-			Accounting:    opts.Weights.Accounting,
-			Fragmentation: opts.Weights.Fragmentation,
+			Interference: opts.Weights.Interference,
+			Gap:          opts.Weights.Gap,
+			Packing:      opts.Weights.Packing,
 		}
 		if _, err := handler.store.Update(runtimeconfig.Patch{Weights: &weights}, "startup", time.Now().UnixMilli()); err != nil {
 			return fmt.Errorf("extender: scoring weights: %w", err)
@@ -90,6 +90,7 @@ func Run(opts Options) error {
 			return fmt.Errorf("extender: reconcile switch: %w", err)
 		}
 	}
+	handler.publishConfigMetrics(handler.store.Snapshot())
 	if opts.TelemetrySnapshot != "" && opts.TelemetryDir != "" {
 		return fmt.Errorf("extender: -telemetry-snapshot and -telemetry-dir are mutually exclusive")
 	}
@@ -177,7 +178,7 @@ func NewHandler(gate reconcile.Gate, registry *metrics.Registry) *Handler {
 		ReconcileEnabled: !gate.Disabled,
 		MarginMiB:        gate.MarginMiB,
 		MaxAgeMillis:     gate.MaxAgeMillis,
-		Weights:          scoring.Weights{Interference: 1, Accounting: 1, Fragmentation: 0.5},
+		Weights:          scoring.Weights{Interference: 1, Gap: 1, Packing: 0.5},
 	})
 	return NewHandlerWithStore(gate, registry, store)
 }
@@ -192,7 +193,7 @@ func NewHandlerWithStore(gate reconcile.Gate, registry *metrics.Registry, store 
 			ReconcileEnabled: !gate.Disabled,
 			MarginMiB:        gate.MarginMiB,
 			MaxAgeMillis:     gate.MaxAgeMillis,
-			Weights:          scoring.Weights{Interference: 1, Accounting: 1, Fragmentation: 0.5},
+			Weights:          scoring.Weights{Interference: 1, Gap: 1, Packing: 0.5},
 		})
 	}
 	handler := &Handler{
@@ -564,6 +565,9 @@ func validateCard(c protocol.Card) error {
 	if c.DeclaredFreeMiB > c.MemoryMiB || c.MeasuredFreeMiB > c.MemoryMiB || c.MeasuredUsedMiB > c.MemoryMiB || c.MeasuredFreeMiB+c.MeasuredUsedMiB > c.MemoryMiB {
 		return fmt.Errorf("card %q has an inconsistent memory view", c.ID)
 	}
+	if c.SensitiveUsedMiB < 0 || c.SensitiveUsedMiB > c.MeasuredUsedMiB || c.SensitiveUsedMiB > c.MemoryMiB {
+		return fmt.Errorf("card %q has an invalid sensitive used value", c.ID)
+	}
 	return nil
 }
 
@@ -587,6 +591,7 @@ func toCard(c protocol.Card) model.Card {
 		ID: c.ID, Node: c.Node, Form: model.Form(c.Form),
 		SliceCount: c.SliceCount, UsedSlices: c.UsedSlices, MemoryMiB: c.MemoryMiB,
 		DeclaredFreeMiB: c.DeclaredFreeMiB, MeasuredFreeMiB: c.MeasuredFreeMiB,
-		MeasuredUsedMiB: c.MeasuredUsedMiB, MeasuredAtMillis: c.MeasuredAtMillis, Stale: c.Stale,
+		MeasuredUsedMiB: c.MeasuredUsedMiB, SensitiveUsedMiB: c.SensitiveUsedMiB,
+		MeasuredAtMillis: c.MeasuredAtMillis, Stale: c.Stale,
 	}
 }

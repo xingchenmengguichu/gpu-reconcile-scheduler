@@ -50,6 +50,7 @@ func (m *Manager) create(pod model.Pod, placement model.Placement, state model.L
 		MemoryMiB:        pod.MemoryMiB,
 		Slices:           pod.Slices,
 		Tenant:           pod.Tenant,
+		Sensitive:        pod.Sensitive,
 	}
 	m.leases[id] = l
 	return l
