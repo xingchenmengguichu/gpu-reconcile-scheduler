@@ -63,6 +63,13 @@ telemetry:
 # Extra flags appended after the built-in flags, for example an admin listener.
 extraArgs: []
 
+# The chart can mount an existing ConfigMap containing config.json. The
+# extender loads it with -config; explicit command-line flags still win.
+config:
+  existingConfigMap: ""
+  key: config.json
+  mountPath: /etc/gpu-reconcile/config.json
+
 # Extra volumes and mounts for the telemetry snapshot or a TLS sidecar.
 extraVolumes: []
 extraVolumeMounts: []

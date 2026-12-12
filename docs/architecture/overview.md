@@ -68,11 +68,11 @@ default is a behavior change and needs a test and an evidence update. The
 unimplemented `governance` and `fault` sections were removed so the public
 surface has no dead switches.
 
-The HTTP extender does not load this file at runtime. It reads `-margin-mib`,
-`-max-age`, and the `/admin/config` store; `config validate` is a schema
-preflight for a deployment, and the scenarios and exporter use the same schema
-for their defaults. Editing a JSON file changes a running extender only after
-the corresponding flag or admin update.
+The HTTP extender can load this file with `-config` at startup. The file
+supplies the margin, max age, gate switch, and scoring weights; explicit flags
+win, and the scenarios and exporter use the same schema for their defaults.
+After startup, changes go through `/admin/config`; the file is not reloaded
+in place.
 
 ## Failure modes
 

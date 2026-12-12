@@ -58,8 +58,10 @@ Go duration string or an integer nanosecond count.
 ```
 
 `config validate` prints the normalized configuration on success. The extender
-does not read the file yet; the validator exists so a deployment can check its
-configuration before the loader lands.
+loads the same file with `-config` at startup: the file supplies the margin,
+max age, gate switch, and scoring weights, and an explicit flag
+(`-margin-mib`, `-max-age`) wins over the file. Runtime changes after startup
+go through the operator console's `/admin/config`, not a file reload.
 
 ## Exit codes
 
