@@ -26,7 +26,7 @@ If the extender serves TLS (`-tls-cert` and `-tls-key`), set the scrape scheme t
 
 Reason codes are stable strings: `ok`, `stale_telemetry`, `measured_shortfall`, `slices`, and `declared_memory`.
 
-The per-card gauges (`reconcile_gap_mib`, `directory_stale_cards`) reflect the last filter request that included the card. The reference extender does not expire a card series, so a card removed from the cluster keeps its last value until the process restarts. A production exporter should add a last-seen timestamp and a TTL.
+The per-card gauges (`reconcile_gap_mib`, `directory_stale_cards`) are reset at the start of each filter request, so they describe the cards in the most recent request. A card that leaves the request disappears. With concurrent requests, the last request wins; there is no cross-process TTL.
 
 ## Core metrics
 
