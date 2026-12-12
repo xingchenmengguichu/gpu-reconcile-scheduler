@@ -38,7 +38,7 @@ The seven-stage vocabulary and the extender/plugin surfaces are standard Kuberne
 |---|---|---|
 | Stale telemetry | The gate rejects the card | It does not refresh or repair the source |
 | Wrong measured value | The gate can reject a good card or admit a bad one | It does not validate the sensor |
-| Process restart | Leases and metrics are lost | No persistence, no recovery |
+| Process restart | Leases and metrics are lost | `LeaseManager.Snapshot`/`Restore` exist; no shipped persistence adapter or leader election |
 | Card removed from the cluster | Per-card gauges reset on each filter request | A concurrent request can overwrite the set; no cross-process TTL |
 | Multiple replicas | Two schedulers can admit the same card | No leader election or distributed lock |
 | Extender timeout | The caller decides whether to fall back | The extender has server timeouts and a request size limit, but no circuit breaker |

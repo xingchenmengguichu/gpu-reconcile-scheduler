@@ -22,11 +22,15 @@ type Scorer interface {
 	Score(pod Pod, card Card) float64
 }
 
-// Executor is the Execute and Reclaim stage. Reclaim expires idle leases and
-// returns their capacity to the directory in one operation, so a caller cannot
-// leave an expired lease holding memory.
+// Executor is the Execute and Reclaim stage. Reserve holds capacity with a
+// pending lease; Activate moves it to active after PreBind; Unreserve rolls a
+// pending lease back. Reclaim expires idle leases and returns their capacity in
+// one operation.
 type Executor interface {
 	Bind(pod Pod, placement Placement, nowMillis int64) Lease
+	Reserve(pod Pod, placement Placement, nowMillis int64) Lease
+	Activate(leaseID string, nowMillis int64) bool
+	Unreserve(leaseID string, nowMillis int64) bool
 	Evict(leaseID, reason string, nowMillis int64) bool
 	Reclaim(nowMillis, idleAfterMillis int64) []Lease
 }
