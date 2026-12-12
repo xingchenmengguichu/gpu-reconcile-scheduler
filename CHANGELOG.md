@@ -29,6 +29,8 @@ All notable changes to this project are documented here. The format follows
 - `telemetry collect -push-url` and `-push-token-env`: write one node's snapshot and POST it to `POST /admin/telemetry?node=<node>` with a bearer token read from an environment variable.
 - An optional Helm collector DaemonSet (`collector.enabled`) with a ConfigMap loop, node selector, tolerations, resources, and admin Secret wiring; it fails to render without the admin listener and token. `deploy/images/Dockerfile.collector` builds an image with `nvidia-smi` and the scheduler binary; the image is not published.
 - `docs/operations/collector.md` documents the push path, the image prerequisite, the `used_slices: 0` and missing declared-channel limits, and the security boundary.
+- `telemetry collect -declared-file`: an allocator-supplied JSON view merges `declared_free_mib` and `used_slices` into the snapshot before writing or pushing. Unknown cards and out-of-range values are rejected; omitted cards keep the nvidia-smi fallback. The Helm collector accepts `collector.declaredFile` plus `collector.extraVolumes`/`extraVolumeMounts`.
+- `extender -require-telemetry`: `/readyz` returns 503 when no snapshot or directory is configured, so a scheduler integration cannot report ready while every GPU filter request fails.
 - `docs/architecture/device-enforcement.md` records the framework-plugin and DRA paths for card-level enforcement.
 - `test/provenance` now requires `## Result` and `## Reproduce` on every evidence page, a `## Baseline` section on comparison pages, and a verbatim match between printed scenario lines and `hack/expected-demo.txt`.
 - `evidence/trust-check.md` carries a negative test (`TestGateDoesNotCompareChannels`) that pins the absence of a cross-channel check, and `evidence/real-gap-anchor.md` states that the full 280-pair raw measurement is not shipped.
@@ -53,10 +55,6 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
-- The README's loop table labels lease and fairness as reference-core behavior; the standard extender creates no leases and consumes no ledger. The architecture page calls the project a scheduling loop and extender, not a standalone scheduler.
-- `docs/getting-started/install.md` documents the image, admin Secret, telemetry source, Helm values, verification, and the pitfalls: no published image, a green `/readyz` without a source, and node-level enforcement only.
-- The extender page warns that `nvidia.com/gpu: 1` is one sharing slot, not one whole device, and that mixing it with a whole-device device plugin needs an explicit contract.
-- Doc corrections: the runbook no longer says an extender timeout falls back to stock placement; the interfaces page separates `Abort` from the `Executor` interface; the plugin README no longer says the shim converts framework types; the extender Dockerfile qualifies the read-only root filesystem; the chart's `ExtenderDown` rule selects the extender job instead of a namespace label; the capability matrix says filter-time gate, not reservation.
 - `docs/architecture/device-enforcement.md` no longer treats a pod annotation as an enforcement path: the standard device plugin API's `AllocateRequest` does not carry pod metadata. DRA is documented as the card-level path, and a framework plugin is described as an in-scheduler decision, not a guarantee.
 - `docs/operations/ci.md` states that `ci gate` does not cover e2e, CodeQL, dependency review, or Scorecard, and that the kind e2e exits 0 with a notice when Docker is unavailable.
 - The Helm chart no longer ships the unused `config.create` ConfigMap; the extender reads flags and the `/admin/config` store, and `config validate` is documented as a schema preflight.

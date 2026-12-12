@@ -142,9 +142,14 @@ type ExtenderNodeList struct {
 }
 
 // ready reports whether the configured telemetry source can be read. The card
-// API works without a snapshot, so an unconfigured standard path stays ready.
+// API works without a snapshot, so an unconfigured standard path stays ready
+// unless -require-telemetry makes the missing source a readiness failure.
 func (h *Handler) ready(w http.ResponseWriter, _ *http.Request) {
 	if h.snapshotPath == "" && h.snapshotDir == "" {
+		if h.requireTelemetry {
+			http.Error(w, "no telemetry source configured", http.StatusServiceUnavailable)
+			return
+		}
 		w.WriteHeader(http.StatusOK)
 		return
 	}

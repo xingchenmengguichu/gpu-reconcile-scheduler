@@ -92,6 +92,12 @@ collector:
   interval: 5s
   form: timeslice
   sliceCount: 4
+  # Optional allocator view mounted into the collector; the path is passed to
+  # telemetry collect -declared-file. Mount it with collector.extraVolumes and
+  # collector.extraVolumeMounts.
+  declaredFile: ""
+  extraVolumes: []
+  extraVolumeMounts: []
   # The script appends ?node=$NODE_NAME. Empty uses the chart Service and
   # the admin port; set it when the extender is deployed separately.
   pushURL: ""
