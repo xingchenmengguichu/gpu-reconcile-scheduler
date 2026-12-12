@@ -137,6 +137,10 @@ not put a token literal in the scheduler configuration file.
   multi-node deployment needs a shared volume or another way to deliver every
   node's file to `-telemetry-dir`; the repository does not ship that delivery
   mechanism (a DaemonSet with a shared ReadWriteMany volume is the usual path).
+- `nvidia-smi` does not expose allocator or sharing state, so the shipped
+  collector writes `used_slices: 0`. A deployment that admits by slice must use
+  an allocator-aware snapshot that reports `used_slices`; otherwise the slice
+  check treats every card as empty. The measured-memory check is unaffected.
 - There is no device plugin, CDI, MIG, or DRA enforcement. The extender decides
   placement; another component must make the device available to the container.
 - Victim placement is known only from the `gpu-reconcile/card` annotation. A
