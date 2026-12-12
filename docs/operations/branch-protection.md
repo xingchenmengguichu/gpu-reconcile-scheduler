@@ -14,7 +14,7 @@ a visible backstop for a direct push.
 |---|---|---|
 | [main.json](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/.github/rulesets/main.json) | branch `refs/heads/main` | deletion blocked, non-fast-forward blocked, pull request required, required status check `ci gate` |
 | [dev.json](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/.github/rulesets/dev.json) | branch `refs/heads/dev` | deletion blocked, non-fast-forward blocked, pull request required, required status check `ci gate` |
-| [tags.json](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/.github/rulesets/tags.json) | tag `refs/tags/v*` | deletion blocked, non-fast-forward blocked |
+| [tags.json](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/.github/rulesets/tags.json) | tag `refs/tags/v*` | deletion and update blocked |
 
 For `main` and `dev`, the pull-request rule requires 0 approvals while the
 project has one maintainer, dismisses stale approvals on push, and requires

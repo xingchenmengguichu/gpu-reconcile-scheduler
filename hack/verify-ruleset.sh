@@ -66,7 +66,7 @@ if target == "branch":
 if name == "tags":
     if target != "tag":
         raise SystemExit(f"{path}: tags ruleset must target tag")
-    expected = {"deletion", "non_fast_forward"}
+    expected = {"deletion", "update"}
     include = data.get("conditions", {}).get("ref_name", {}).get("include", [])
     if "refs/tags/v*" not in include:
         raise SystemExit(f"{path}: tags ruleset must include refs/tags/v*")
