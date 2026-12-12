@@ -38,6 +38,9 @@ type Executor interface {
 // LeaseManager stores leases and moves them between lifecycle states.
 type LeaseManager interface {
 	Acquire(pod Pod, placement Placement, nowMillis int64) Lease
+	// Release changes the lease record only; it does not return directory
+	// capacity. Use the Executor's Unreserve, Evict, or Complete path when the
+	// capacity must be returned.
 	Release(id string, state LeaseState, nowMillis int64) (Lease, bool)
 	Reclaim(nowMillis, idleAfterMillis int64) []Lease
 }

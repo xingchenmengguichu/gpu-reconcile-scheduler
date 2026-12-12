@@ -105,6 +105,10 @@ func (m *Manager) ActivateAll(ids []string, nowMillis int64) ([]model.Lease, boo
 // Release moves an active or pending lease to a terminal state. It returns
 // false for an unknown lease, a lease that is already terminal, or a target
 // state that is not terminal.
+//
+// Release changes the lease record only; it does not return directory capacity.
+// Use Executor.Unreserve, Executor.Evict, or Executor.Complete when the
+// capacity must be returned exactly once.
 func (m *Manager) Release(id string, state model.LeaseState, nowMillis int64) (model.Lease, bool) {
 	if !isTerminal(state) {
 		return model.Lease{}, false

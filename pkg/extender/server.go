@@ -164,6 +164,7 @@ type Handler struct {
 	snapshotPath  string
 	snapshotDir   string
 	inventoryPath string
+	catalog       catalogCache
 }
 
 // NewHandler creates a handler with the default feasibility checker and score

@@ -56,7 +56,8 @@ holds the last 100 entries.
 - Bind the admin listener to localhost or a management network. The chart can
   expose it as a ClusterIP Service port when `admin.enabled` is true, with the
   token read from `admin.existingSecret`; do not put it behind a public ingress.
-  Restrict the port to the operator and collector networks with a NetworkPolicy.
+  Restrict the port to the operator and collector networks with a NetworkPolicy
+  (`networkPolicy.enabled` plus `adminFrom`/`apiFrom` in the chart).
 - The same listener accepts `POST /admin/telemetry?node=<node>` to ingest one
   node's snapshot. It requires the admin token and `-telemetry-dir`, and writes
   the file atomically for the standard extender to merge.

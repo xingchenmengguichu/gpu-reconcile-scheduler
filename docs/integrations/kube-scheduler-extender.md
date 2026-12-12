@@ -77,10 +77,11 @@ uses and ignores unknown fields.
    silently oversubscribing. The extender is the only component that checks the
    measured channel, so skipping it on error would remove the admission step.
 
-The telemetry source is re-read on every standard request. The extender does
-not watch it; an atomic rename by the collector is enough. `/readyz` reports
-503 when a configured source cannot be read, while `/healthz` stays a liveness
-probe. The Helm chart uses `/readyz` for readiness.
+The telemetry source is stat'ed on every standard request and parsed again only
+when a file's mtime or size changes; an atomic rename by the collector is
+enough. The extender does not watch it. `/readyz` reads the source directly so
+it reports 503 when a configured source cannot be read, while `/healthz` stays a
+liveness probe. The Helm chart uses `/readyz` for readiness.
 
 ## Pod contract
 

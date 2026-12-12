@@ -431,6 +431,36 @@ func TestStandardPreemptPassesThroughPartialVictimPlacement(t *testing.T) {
 	}
 }
 
+func TestStandardCatalogCacheInvalidates(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "snapshot.json")
+	writeStandardSnapshot(t, path, []map[string]any{
+		standardCard("card-a", "node-a", 0, 10240, 10240, 0),
+	})
+	handler := standardHandler(t, path)
+	mux := handler.Mux()
+	request := func() *[]string {
+		rec := postPath(t, mux, "/extender/filter", map[string]any{
+			"Pod":       gpuPod("train", 1, 1024),
+			"NodeNames": []string{"node-a", "node-b"},
+		})
+		var result ExtenderFilterResult
+		if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		return result.NodeNames
+	}
+	if names := request(); names == nil || len(*names) != 1 {
+		t.Fatalf("first filter nodes = %v", names)
+	}
+	writeStandardSnapshot(t, path, []map[string]any{
+		standardCard("card-a", "node-a", 0, 10240, 10240, 0),
+		standardCard("card-b", "node-b", 0, 10240, 10240, 0),
+	})
+	if names := request(); names == nil || len(*names) != 2 {
+		t.Fatalf("cache did not invalidate after the snapshot changed: %v", names)
+	}
+}
+
 func TestStandardPreemptUsesInventory(t *testing.T) {
 	path := standardSnapshot(t, []map[string]any{
 		standardCard("card-x", "node-a", 0, 10240, 1024, 9216),
