@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
     paths:
-      - "cmd/extender/**"
+      - "plugins/extender/**"
       - "pkg/**"
       - "deploy/**"
       - "go.mod"
@@ -12,7 +12,7 @@ on:
       - ".github/workflows/e2e.yml"
   pull_request:
     paths:
-      - "cmd/extender/**"
+      - "plugins/extender/**"
       - "pkg/**"
       - "deploy/**"
       - "go.mod"

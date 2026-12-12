@@ -15,8 +15,8 @@ This roadmap is directional, not a commitment. Items move when tests, evidence, 
 
 - Keep the seven interfaces narrow and the core dependency-free.
 - Keep the demo deterministic and every evidence number reproducible.
-- Harden the pre-bind gate: stale telemetry, margin behavior, rejection reasons.
-- Harden the lease lifecycle: terminal states, reclaim, audit events.
+- Keep the pre-bind gate's margin, sample age, and reason codes covered by tests.
+- Keep the lease lifecycle's terminal transitions and reclaim covered by tests.
 - Improve the cumulative ledger and the interference score with tests, not new defaults.
 - Keep [evidence/boundaries.md](evidence/boundaries.md) in sync with every claim.
 
