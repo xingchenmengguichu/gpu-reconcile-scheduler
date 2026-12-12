@@ -22,6 +22,7 @@ import (
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/preempt"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/reconcile"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/replay"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/scoring"
 )
 
@@ -30,7 +31,7 @@ var realGapCSV string
 
 // Names lists the scenarios accepted by Run.
 func Names() []string {
-	return []string{"reconcile", "interference", "reclaim", "ledger", "real-gap", "preempt", "gang"}
+	return []string{"reconcile", "interference", "reclaim", "ledger", "real-gap", "preempt", "gang", "trace"}
 }
 
 // Run writes the named scenario to w. "all" runs the five reference scenarios
@@ -59,6 +60,8 @@ func Run(name string, w io.Writer) error {
 		runPreempt(w)
 	case "gang":
 		runGang(w)
+	case "trace":
+		runTrace(w)
 	default:
 		return fmt.Errorf("unknown scenario %q", name)
 	}
@@ -354,6 +357,17 @@ func runGang(w io.Writer) {
 		rolledBack = len(plan.LeaseIDs)
 	}
 	fmt.Fprintf(w, "scenario=gang placed=%d rolled_back=%d\n", len(plan.Placements), rolledBack)
+}
+
+func runTrace(w io.Writer) {
+	result := replay.Run()
+	fmt.Fprintf(w, "trace-replay pods=%d cards=%d declared_started=%d declared_startup_failures=%d gate_started=%d gate_startup_failures=%d scored_started=%d scored_startup_failures=%d\n",
+		replay.Pods, replay.Cards,
+		result.Declared.Started, result.Declared.StartupFailures,
+		result.Gate.Started, result.Gate.StartupFailures,
+		result.Scored.Started, result.Scored.StartupFailures)
+	fmt.Fprintf(w, "trace-fairness window_ticks=%d stale=%.2fpp cumulative=%.2fpp\n",
+		replay.StaleWindowTicks, result.Fairness.StalePP, result.Fairness.CumulativePP)
 }
 
 func runRealGap(w io.Writer) error {

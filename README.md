@@ -89,7 +89,7 @@ The `real-gap` scenario also prints one line per hidden hold, from `H=0MiB gap=1
 | `ledger` | 3 tenants, 12 rounds, target 50/30/20 | Cumulative versus stale-sample accounting |
 | `real-gap` | `1088 + H` MiB replay | The declared-versus-measured gap arithmetic |
 
-Two additional capability demos are not part of `make demo`: `sim -scenario preempt` prints a victim plan, and `sim -scenario gang` prints an all-or-none placement result.
+Three additional capability demos are not part of `make demo`: `sim -scenario preempt` prints a victim plan, `sim -scenario gang` prints an all-or-none placement result, and `sim -scenario trace` replays a 1,000-pod deterministic trace.
 
 The baseline and with-loop columns in each row use the same cards and pods; only the admission rule or the score changes. The gain comes from the decision, not from more hardware.
 

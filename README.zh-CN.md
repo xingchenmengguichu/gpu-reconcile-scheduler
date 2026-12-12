@@ -86,7 +86,7 @@ scenario=real-gap H=0..6144 gap=1088+H spearman=1.0
 | `ledger` | 3 个租户、12 轮、目标 50/30/20 | 累计记账 vs 陈旧样本 |
 | `real-gap` | `1088 + H` MiB 重放 | 声明与实测的差额算术 |
 
-`make demo` 不包含两个能力演示：`sim -scenario preempt` 打印 victim 计划，`sim -scenario gang` 打印全有或全无放置结果。
+`make demo` 不包含三个能力演示：`sim -scenario preempt` 打印 victim 计划，`sim -scenario gang` 打印全有或全无放置结果，`sim -scenario trace` 重放 1,000 个 Pod 的确定性 trace。
 
 每一行的基线与加入闭环使用同样的模拟卡和 Pod，只改准入规则或评分。收益来自决策，不是来自更多硬件。
 

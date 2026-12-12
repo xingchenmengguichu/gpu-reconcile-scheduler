@@ -29,6 +29,8 @@ All notable changes to this project are documented here. The format follows
 - `docs/architecture/device-enforcement.md` records the framework-plugin and DRA paths for card-level enforcement.
 - `model.Card.SensitiveUsedMiB` and optional snapshot field `sensitive_used_mib`: the scorer keeps non-sensitive pods away from a card that already hosts sensitive work. A snapshot without the field preserves the one-way policy.
 - The scorer's `Fragmentation` term becomes `Packing` (best-fit utilization after placement), and `Accounting` becomes `Gap`. The config keys change to `gap_weight` and `packing_weight`.
+- `pkg/replay` and `sim -scenario trace`: a deterministic 1,000-pod, 32-card trace comparing declared-only, gate, and gate-plus-score admission, with stale-window versus cumulative fairness and a `BenchmarkDecision` probe. The trace reports a negative fairness result for cumulative accounting on this arrival pattern.
+- `evidence/trace-replay.md` records the trace setup, the 1,150 → 0 failed startup attempts, the all-paths 1,000/1,000 placement, and the platform limit on wall-clock percentiles.
 
 ### Fixed
 

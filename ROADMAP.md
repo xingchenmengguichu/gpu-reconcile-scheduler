@@ -22,6 +22,7 @@ This roadmap is directional, not a commitment. Items move when tests, evidence, 
 - Keep the pre-bind gate's margin, sample age, and reason codes covered by tests.
 - Keep the lease lifecycle's terminal transitions and reclaim covered by tests.
 - Keep the telemetry snapshot parser and the operator console audit covered by tests.
+- Keep the 1,000-pod trace replay deterministic and separate from the unrun upstream comparison.
 - Keep the layout guard and the evidence provenance test green.
 - Keep [evidence/boundaries.md](evidence/boundaries.md) in sync with every claim.
 
