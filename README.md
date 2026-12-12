@@ -85,16 +85,12 @@ The `real-gap` scenario also prints one line per hidden hold, from `H=0MiB gap=1
 
 The baseline and with-loop columns in each row use the same cards and pods; only the admission rule or the score changes. The gain comes from the decision, not from more hardware.
 
-### Controlled results
+### What the demo does not show
 
-The controlled study uses larger traces. It is not the demo, and the two are not averaged or converted into each other.
-
-| Result | Baseline | With the loop | Condition |
-|---|---|---|---|
-| Startup failures per run | 8.7 | 0 | Controlled matrix; declared-only baseline |
-| Completion | 8 of 16 | 16 of 16 | Two-card interference study |
-| Idle occupancy | 26.9% | 0 | Larger lease trace |
-| Share deviation | 9.51 pp | 1.19 pp | Controlled ledger trace; completion +29% |
+The demo uses small deterministic inputs. It does not reproduce the larger
+controlled matrix from an earlier research archive, and those historical numbers
+are not evidence produced by this repository. Each evidence page states only
+what the shipped command prints.
 
 Each evidence page states the setup, the result, and the boundary. Read [evidence/README.md](evidence/README.md) before repeating a number.
 

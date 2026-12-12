@@ -42,11 +42,11 @@ It rejects binds whose measured free memory cannot cover the request plus margin
 
 ## Was this validated on a real cluster?
 
-No. The real evidence is a single-card anchor. The rest of the evidence comes from deterministic reference scenarios and the research matrix. There is no multi-node deployment claim.
+No. The real evidence is a single-card anchor. The rest of the evidence comes from deterministic reference scenarios. A larger controlled matrix from an earlier archive is not reproduced in this repository. There is no multi-node deployment claim.
 
 ## Why does the demo print numbers from a simulator?
 
-The simulator reproduces a mechanism on controlled inputs. It is deterministic and needs no GPU. The research matrix holds the larger experiments; the evidence pages separate the reference demo from the research result.
+The simulator reproduces a mechanism on controlled inputs. It is deterministic and needs no GPU. It is the only evidence source in this repository; each evidence page states the demo boundary.
 
 ## How do I reproduce a number?
 

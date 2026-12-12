@@ -58,6 +58,7 @@ nav:
   - Glossary: docs/glossary.md
   - Comparisons:
       - Upstream: docs/comparisons/upstream.md
+      - Capability matrix: docs/comparisons/capability-matrix.md
   - Operations:
       - Operations: docs/operations/README.md
       - Metrics: docs/operations/metrics.md

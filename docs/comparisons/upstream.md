@@ -47,7 +47,7 @@ Public materials reviewed for this page describe GPU-aware queueing, sharing, an
 
 **What it does.** HAMi provides GPU virtualization and sharing for Kubernetes. Public materials describe a scheduler extender, per-pod GPU memory and slice requests, and support for heterogeneous devices.
 
-**What we add.** This repository treats the gap between the declared allocation and the measured card as the central input. It rejects stale telemetry, requires a margin, and records every occupancy as a lease that ends in a terminal state. The evidence pages separate the reference demo from the research matrix.
+**What we add.** This repository treats the gap between the declared allocation and the measured card as the central input. It rejects stale telemetry, requires a margin, and records every occupancy as a lease that ends in a terminal state. The evidence pages state the reference-demo boundary.
 
 Public materials reviewed for this page describe device sharing and allocation, not a declared-versus-measured admission gate.
 

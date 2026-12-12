@@ -2,7 +2,7 @@
 
 ## Claim
 
-A cumulative tenant ledger reduces share deviation from 9.51 to 1.19 percentage points and raises completion by 29% in the controlled study. The reference demo computes the same accounting difference on a fixed 12-round trace: 8.33 to 1.67 percentage points.
+A cumulative tenant ledger reduces share deviation on a fixed 12-round trace: 8.33 to 1.67 percentage points in the reference demo. A larger controlled trace is not reproduced in this repository.
 
 ## Setup
 
@@ -18,19 +18,17 @@ The arrival pattern and the targets are fixed. The only change is the accounting
 
 ## Result
 
-| Accounting | Demo max deviation | Controlled max deviation | Completion |
-|---|---|---|---|
-| Instantaneous | 8.33 pp | 9.51 pp | Baseline |
-| Cumulative | 1.67 pp | 1.19 pp | +29% |
+| Accounting | Max deviation |
+|---|---|
+| Instantaneous | 8.33 pp |
+| Cumulative | 1.67 pp |
 
 A cumulative ledger remembers earlier allocations. A tenant that ran early does not get a fresh share by waiting for the next sample. The deviation falls because the accounting matches the policy over the run, not at one instant.
 
 ## Boundary
 
-- The demo trace and the controlled trace are different inputs. Do not average the two deviations or convert one into the other.
 - The targets and arrivals are fixed. A different mix can produce a different deviation.
 - Share deviation is a fairness proxy, not a user-perceived latency or a business metric.
-- The completion change belongs to the controlled setup. It is not a general throughput claim.
 - No production multi-tenant claim follows from this page. See [boundaries.md](boundaries.md).
 
 ## Reproduce

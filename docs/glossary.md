@@ -27,7 +27,7 @@ Terms used in the code, the evidence pages, and the comparisons.
 | Pre-bind gate | The reconciliation check that runs before a pod is bound. |
 | Reclaim | The transition that returns capacity from an idle lease to the directory. |
 | Reference demo | `make demo` or a named `go run ./cmd/gpu-reconcile-scheduler sim -scenario ...` command. Reproduces a mechanism on small deterministic inputs. |
-| Research matrix | The full set of controlled experiments behind the reference numbers. It stays outside the public repository. |
+| Research matrix | An earlier controlled experiment set that is not reproduced in this repository. Do not cite it as a result of this repository. |
 | Research prototype | Code and documentation for studying a mechanism. Not a production scheduler. |
 | Share deviation | The maximum absolute difference between a tenant's achieved share and its target share, in percentage points. |
 | Snapshot | An immutable copy of the directory at one instant. Stages read a snapshot, not live mutable state. |

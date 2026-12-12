@@ -6,12 +6,13 @@ This project is a research prototype. The evidence supports mechanism-level resu
 
 ## Setup
 
-The evidence comes from two sources:
+The evidence comes from one source:
 
 - Reference demos: deterministic scenarios in this repository, run with `make demo` or a named `go run ./cmd/gpu-reconcile-scheduler sim -scenario ...` command.
-- Research matrix: controlled experiments recorded outside the public repository. The evidence pages report the result and the conditions.
 
-Neither source includes a multi-node production cluster. The only hardware evidence is a single-card anchor.
+A larger controlled matrix from an earlier research archive is not reproduced
+in this repository and is not used as evidence here. The only hardware evidence
+is a single-card anchor.
 
 ## Result
 
@@ -25,8 +26,8 @@ The project does not claim:
 | Real OOM prevention measured on hardware | Real OOM cannot be measured on the single-card platform |
 | A same-workload win over Volcano, Kueue, KAI, or HAMi | No head-to-head run; [upstream.md](../docs/comparisons/upstream.md) compares mechanisms only |
 | Generalization across GPU models, drivers, or sharing forms | One platform in the anchor |
-| General fairness for arbitrary workloads | Fixed targets and arrivals in the ledger study |
-| Security certification | The attack suite is synthetic |
+| General fairness for arbitrary workloads | Fixed targets and arrivals in the ledger demo |
+| Security certification | No attack suite or security audit is shipped |
 | Compatibility with another scheduler or device plugin | No integration test or support statement |
 
 What the project does claim:
@@ -35,9 +36,9 @@ What the project does claim:
 |---|---|
 | A pre-bind gate rejects a declared-fit placement the measurement cannot satisfy | [reconcile-gate.md](reconcile-gate.md) |
 | Declared free memory overstates measured free memory by `1088 + H` MiB on the anchor | [real-gap-anchor.md](real-gap-anchor.md) |
-| Measured load in the score changes sensitive-pod completion in the controlled scenario | [interference-placement.md](interference-placement.md) |
-| A five-state lease with reclaim ends idle occupancy in the controlled study | [idle-reclaim.md](idle-reclaim.md) |
-| A cumulative ledger reduces share deviation in the controlled study | [governance-ledger.md](governance-ledger.md) |
+| Measured load in the score changes sensitive-pod placement in the reference demo | [interference-placement.md](interference-placement.md) |
+| A five-state lease with reclaim ends an idle occupancy in the reference demo | [idle-reclaim.md](idle-reclaim.md) |
+| A cumulative ledger reduces share deviation in the reference demo | [governance-ledger.md](governance-ledger.md) |
 | A cross-channel check rejects forged telemetry | **Not claimed**; no second channel is implemented |
 
 ## Boundary

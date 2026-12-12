@@ -15,6 +15,7 @@ import (
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/feasibility"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/metrics"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/preempt"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/reconcile"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/runtimeconfig"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/scoring"
@@ -253,17 +254,37 @@ func (h *Handler) preempt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	victims := append([]protocol.Victim(nil), req.Victims...)
-	sort.SliceStable(victims, func(i, j int) bool {
-		if victims[i].Priority != victims[j].Priority {
-			return victims[i].Priority < victims[j].Priority
+	if req.Pod.ID == "" && req.Card.ID == "" {
+		// Legacy payload: keep the sort-only response. There is no card budget
+		// to test, so the response reports feasible with no reason.
+		sort.SliceStable(victims, func(i, j int) bool {
+			if victims[i].Priority != victims[j].Priority {
+				return victims[i].Priority < victims[j].Priority
+			}
+			return victims[i].RestartCost < victims[j].RestartCost
+		})
+		order := make([]string, 0, len(victims))
+		for _, v := range victims {
+			order = append(order, v.PodID)
 		}
-		return victims[i].RestartCost < victims[j].RestartCost
-	})
-	order := make([]string, 0, len(victims))
-	for _, v := range victims {
-		order = append(order, v.PodID)
+		writeJSON(w, protocol.PreemptResponse{Order: order, Feasible: true})
+		return
 	}
-	writeJSON(w, protocol.PreemptResponse{Order: order, Feasible: true})
+
+	candidates := make([]preempt.Victim, 0, len(req.Victims))
+	for _, v := range req.Victims {
+		candidates = append(candidates, preempt.Victim{
+			LeaseID:     v.LeaseID,
+			PodID:       v.PodID,
+			CardID:      v.CardID,
+			Priority:    v.Priority,
+			RestartCost: v.RestartCost,
+			MemoryMiB:   v.MemoryMiB,
+			Slices:      v.Slices,
+		})
+	}
+	plan := preempt.Plan(preempt.Request{Pod: toPod(req.Pod), Card: toCard(req.Card), Victims: candidates})
+	writeJSON(w, protocol.PreemptResponse{Order: plan.Order, Feasible: plan.Feasible, Reason: plan.Reason})
 }
 
 func (h *Handler) metrics(w http.ResponseWriter, _ *http.Request) {

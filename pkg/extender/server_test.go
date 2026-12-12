@@ -225,3 +225,22 @@ func TestPreempt(t *testing.T) {
 		t.Fatal("legacy victim ordering should report feasible")
 	}
 }
+
+func TestPreemptPlan(t *testing.T) {
+	h := newTestHandler()
+	req := protocol.PreemptRequest{
+		Pod:  protocol.Pod{ID: "new", Slices: 2, MemoryMiB: 4096},
+		Card: protocol.Card{ID: "card-0", Node: "node-0", SliceCount: 4, UsedSlices: 3, MemoryMiB: 8192, MeasuredFreeMiB: 1024},
+		Victims: []protocol.Victim{
+			{LeaseID: "lease-2", PodID: "old", CardID: "card-0", Priority: 1, RestartCost: 1, MemoryMiB: 4096, Slices: 2},
+		},
+	}
+	rec := post(t, h.preempt, req)
+	var resp protocol.PreemptResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if !resp.Feasible || len(resp.Order) != 1 || resp.Order[0] != "lease-2" {
+		t.Fatalf("unexpected plan: %+v", resp)
+	}
+}

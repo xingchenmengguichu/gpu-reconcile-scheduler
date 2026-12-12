@@ -16,7 +16,7 @@ description: Write or update an evidence page, a public result, or a boundary. U
 
 1. Start from a command, not a sentence. Run `make demo` or the named `go run ./cmd/gpu-reconcile-scheduler sim -scenario ...`.
 2. Copy the exact output. Record the version (`make version`) and the command.
-3. Decide the source: reference demo or research matrix. Label it. Do not mix the two.
+3. Decide the source: a shipped scenario command or a historical note. Label it. Do not present a historical number as a result of this repository.
 4. Fill the five sections: Claim, Setup, Result, Boundary, Reproduce.
 5. State the unit on every number. Convert a count to a rate only when the denominator is known.
 6. Write the boundary before the result feels persuasive. Name the platform, the controlled inputs, and what was not measured.

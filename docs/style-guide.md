@@ -63,7 +63,7 @@ After:
 ## Claims and evidence
 
 - Use "the reference demo shows" for a value printed by `make demo`.
-- Use "the controlled study" for a result from the research matrix.
+- Do not cite a historical controlled number as a result of this repository; it is not reproduced here.
 - Use "public materials describe" for an upstream mechanism. Do not write "they lack" without a source.
 - Use "we do not claim" for a boundary. Put it on [evidence/boundaries.md](../evidence/boundaries.md) when it applies to the whole project.
 - Do not convert a count into a rate without the denominator.
