@@ -6,6 +6,13 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.0.5] - 2026-12-12
+
+### Fixed
+
+- The release workflow now builds an amd64 archive for the extender and the partition planner, generates one SBOM per single-platform archive, and attaches the image archives, SBOMs, and signatures together. The v0.0.4 release attached signatures without the archives.
+- Container images use the Go 1.27 toolchain instead of Go 1.24.
+
 ## [0.0.4] - 2026-12-12
 
 ### Added
