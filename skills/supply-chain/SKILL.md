@@ -26,9 +26,9 @@ govulncheck ./...
 ```
 
 4. Build from a minimal base image. Do not run as root when the process does not need it.
-5. Generate an SBOM for the image and the chart.
-6. Sign the image and the checksums. Publish the digests next to the release.
-7. Scan the image and the dependency graph before publishing.
+5. Generate a source SBOM. For a multi-arch image, the image SBOM is best-effort because the scanner may not read an OCI image index; the source SBOM is the guaranteed artifact.
+6. Sign the checksums file and the image archives with cosign. Attach the SBOM and signature bundles to the release.
+7. Scan the dependency graph before publishing. The image scan is best-effort for the same multi-arch reason.
 8. Record the tool versions in the release notes.
 
 ## Pitfalls
@@ -38,6 +38,7 @@ govulncheck ./...
 - Build arguments that carry secrets into a layer.
 - A dependency added for one helper when the standard library is enough.
 - An unsigned artifact or a checksum published after the tag.
+- Leaving the SBOM or signature bundle only in a workflow artifact that expires instead of attaching it to the release.
 - A `curl | bash` install step in CI.
 - Trusting a fork or a mirror without checking the sum.
 

@@ -28,7 +28,7 @@ go test ./pkg/execute ./pkg/lease
 go run ./cmd/sim -scenario reconcile
 ```
 
-The reference core does not ship a gang executor. The feature gate reserves the name; the procedure above is the design and review guide for adding one.
+The reference core does not ship a gang executor and exposes no gang switch. When one lands, add a feature gate with the implementation; the procedure above is the design and review guide for that change.
 
 ## Pitfalls
 
@@ -37,7 +37,7 @@ The reference core does not ship a gang executor. The feature gate reserves the 
 - Treating a gang as one pod with a larger request. Feasibility and leases are per member.
 - Rolling back leases but not the directory, or the reverse.
 - Releasing a lease twice because the rollback path runs on every retry.
-- Turning the feature gate on by default before the failure tests exist.
+- Shipping a gang feature gate before the failure tests exist.
 
 ## Code pointers
 

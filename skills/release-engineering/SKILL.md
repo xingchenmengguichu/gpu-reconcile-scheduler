@@ -32,9 +32,9 @@ make images
 make helm
 ```
 
-7. Generate the SBOM, checksums, signatures, and image digests.
+7. Generate the source SBOM, checksums, and signatures. The release workflow signs the checksums file and the image archives and attaches the SBOM and signature bundles to the release.
 8. Commit the version bump, tag `v<VERSION>`, and push the tag.
-9. Publish release notes with the demo output, digests, upgrade notes, and rollback steps.
+9. Publish release notes with the demo output, upgrade notes, and rollback steps. Verify the release assets include the checksums signature and the source SBOM.
 10. Verify the published artifact starts and the chart renders.
 
 ## Pitfalls
@@ -46,6 +46,7 @@ make helm
 - Skipping the demo because tests passed.
 - Forgetting `CITATION.cff` or the NOTICE year.
 - Publishing an unsigned image or checksum.
+- Forgetting that the image SBOM is best-effort for a multi-arch archive; the source SBOM is the guaranteed artifact.
 - Writing release notes as a raw commit list.
 
 ## Code pointers
