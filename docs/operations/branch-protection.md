@@ -44,6 +44,10 @@ Or open **Settings → Rules → Rulesets → New branch ruleset** and import
 `.github/rulesets/main.json`. The script exits with a clear message when the
 repository plan does not support rulesets.
 
+`bash hack/verify-ruleset.sh` checks that the rule set is well formed and that
+every required context matches a job name in the CI workflow. Run it after
+editing the rule set or the CI job names.
+
 ## Manual review path
 
 While the ruleset cannot be applied:

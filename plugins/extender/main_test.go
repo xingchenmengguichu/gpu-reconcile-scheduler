@@ -130,6 +130,31 @@ func TestMethodNotAllowed(t *testing.T) {
 	}
 }
 
+func TestGaugeReset(t *testing.T) {
+	h := newTestHandler()
+	first := protocol.FilterRequest{
+		Pod:   protocol.Pod{ID: "pod-0", Slices: 1, MemoryMiB: 1024},
+		Cards: []protocol.Card{{ID: "card-0", Node: "node-0", SliceCount: 4, MemoryMiB: 8192, DeclaredFreeMiB: 8192, MeasuredFreeMiB: 4096}},
+	}
+	post(t, h.filter, first)
+
+	second := protocol.FilterRequest{
+		Pod:   protocol.Pod{ID: "pod-1", Slices: 1, MemoryMiB: 1024},
+		Cards: []protocol.Card{{ID: "card-1", Node: "node-0", SliceCount: 4, MemoryMiB: 8192, DeclaredFreeMiB: 8192, MeasuredFreeMiB: 2048}},
+	}
+	post(t, h.filter, second)
+
+	rec := httptest.NewRecorder()
+	h.metrics(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	out := rec.Body.String()
+	if strings.Contains(out, `card="card-0"`) {
+		t.Fatalf("stale card gauge was not reset:\n%s", out)
+	}
+	if !strings.Contains(out, `reconcile_gap_mib{card="card-1",node="node-0"} 6144`) {
+		t.Fatalf("new card gauge is missing:\n%s", out)
+	}
+}
+
 func TestAuthorize(t *testing.T) {
 	h := newTestHandler()
 	h.token = "secret"

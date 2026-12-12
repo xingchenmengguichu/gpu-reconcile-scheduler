@@ -32,6 +32,7 @@ verify: fmt-check vet test version-check
 	bash hack/verify-sensitive.sh
 	bash hack/verify-links.sh
 	bash hack/verify-docs.sh
+	bash hack/verify-ruleset.sh
 	bash hack/demo.sh
 
 demo:

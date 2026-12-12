@@ -89,6 +89,9 @@ jobs:
       - name: link check
         run: bash hack/verify-links.sh
 
+      - name: ruleset check
+        run: bash hack/verify-ruleset.sh
+
       - name: license check
         run: |
           if [ ! -f LICENSE ]; then

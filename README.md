@@ -54,6 +54,8 @@ The demo runs four deterministic scenarios and a hardware-anchor replay. It need
 | How much capacity comes back? | 0 GiB, lease stays active | 2 GiB, lease expires | One 2 GiB lease is idle for 10 seconds; reclaim expires it and returns the capacity to the card. |
 | How far from the target share? | 8.33 pp | 1.67 pp | Maximum deviation from a 50/30/20 target over a fixed 12-round trace. Lower is better. |
 
+On the same hardware, the loop doubles the number of placed pods, turns zero sensitive completions into all eight, returns 2 GiB from one idle lease, and cuts the fairness error by about 80%. The scenarios are small; the direction and the mechanism are the point.
+
 Every number is printed by the demo. The reclaim row's baseline is the same lease without reclaim; the demo exercises the reclaim path. The raw output:
 
 <details>
