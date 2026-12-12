@@ -33,6 +33,9 @@ All notable changes to this project are documented here. The format follows
 - Gang planning orders pods most-constrained-first, so a small pod cannot consume the only card that could hold a larger pod. `gang.Activate` now uses one atomic `Manager.ActivateAll` and cannot leave a partially activated group.
 - The standard extender passes a node through when any victim's card placement is unknown; it handles init-container requests with Kubernetes semantics, validates empty node names in readiness, computes the stale gauge from the configured sample age, and records decisions for every candidate card.
 - `preempt.Plan` honors `Gate.Disabled`, checks declared free memory and free slices after victim release, and rejects a future sample even when the age check is off.
+- Preemption deduplicates victim lease IDs, requires the victim's card to match the target card, bounds a victim's release by the card capacity, and rejects a request larger than the card. The standard preempt path counts duplicate meta/full victim UIDs once and passes through an oversized victim. `PrioritySet` distinguishes an explicit priority 0 from the legacy unspecified default.
+- `feasibility.Checker` rejects a negative slice or memory request instead of treating it as a fit.
+- Telemetry snapshots are written through a hidden temporary name that the `*.json` catalog glob cannot parse, and the file is synced before the rename.
 - Telemetry keeps an explicit `declared_free_mib: 0` instead of rewriting it to the measured value.
 - The exporter rejects a non-positive interval and reports not-ready until its first successful load.
 

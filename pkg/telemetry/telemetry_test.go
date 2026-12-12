@@ -167,3 +167,23 @@ func TestPublish(t *testing.T) {
 		t.Fatalf("metrics output missing age:\n%s", out.String())
 	}
 }
+
+func TestWriteFileLeavesOnlyTheTarget(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "node.json")
+	if err := WriteFile(path, Snapshot{
+		SampledAtMillis: 10_000,
+		Cards: []Card{{
+			ID: "card-0", Node: "node-0", SliceCount: 4, MemoryMiB: 8192, FreeMiB: 8192,
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "node.json" {
+		t.Fatalf("directory contains non-target files: %v", entries)
+	}
+}

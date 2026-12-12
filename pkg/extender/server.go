@@ -419,7 +419,10 @@ func (h *Handler) preempt(w http.ResponseWriter, r *http.Request) {
 		NowMillis:    time.Now().UnixMilli(),
 		Disabled:     !state.ReconcileEnabled,
 	}
-	plan := preempt.Plan(preempt.Request{Pod: toPod(req.Pod), Card: toCard(req.Card), Victims: candidates, Gate: gate})
+	plan := preempt.Plan(preempt.Request{
+		Pod: toPod(req.Pod), Card: toCard(req.Card), Victims: candidates,
+		Gate: gate, PrioritySet: req.Pod.PrioritySet,
+	})
 	writeJSON(w, protocol.PreemptResponse{Order: plan.Order, Feasible: plan.Feasible, Reason: plan.Reason})
 }
 

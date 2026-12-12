@@ -427,6 +427,13 @@ func (h *Handler) evaluateVictimCards(byCard map[string][]model.Pod, pod model.P
 	}
 	for cardID, victimPods := range byCard {
 		card := nodeCards[cardID]
+		for _, victim := range victimPods {
+			// A victim cannot release more than the card holds. Treat an
+			// impossible resource as an incomplete view and pass through.
+			if victim.MemoryMiB > card.MemoryMiB || victim.Slices > card.SliceCount {
+				return false, false
+			}
+		}
 		restored := restoreCard(card, victimPods)
 		if decision := gate.Check(pod, restored); !decision.Admit {
 			continue
@@ -446,11 +453,20 @@ func metaVictimsByCard(meta *MetaVictims, inventory map[string]inventoryEntry) (
 	if meta == nil || len(meta.Pods) == 0 {
 		return grouped, false
 	}
+	seen := make(map[string]struct{}, len(meta.Pods))
 	for _, pod := range meta.Pods {
 		if pod == nil {
 			return nil, false
 		}
-		entry, ok := inventory[pod.UID]
+		uid := strings.TrimSpace(pod.UID)
+		if uid == "" {
+			return nil, false
+		}
+		if _, duplicate := seen[uid]; duplicate {
+			continue
+		}
+		seen[uid] = struct{}{}
+		entry, ok := inventory[uid]
 		if !ok {
 			return nil, false
 		}
@@ -495,11 +511,24 @@ func victimsByCard(victims *Victims) (map[string][]model.Pod, bool, error) {
 		return grouped, true, nil
 	}
 	complete := true
+	seen := make(map[string]struct{}, len(victims.Pods))
 	for _, pod := range victims.Pods {
 		if pod == nil {
 			complete = false
 			continue
 		}
+		key := strings.TrimSpace(pod.Metadata.UID)
+		if key == "" {
+			key = strings.TrimSpace(pod.Metadata.Namespace) + "/" + strings.TrimSpace(pod.Metadata.Name)
+		}
+		if key == "/" {
+			complete = false
+			continue
+		}
+		if _, duplicate := seen[key]; duplicate {
+			continue
+		}
+		seen[key] = struct{}{}
 		cardID := strings.TrimSpace(pod.Metadata.Annotations[AnnotationCard])
 		if cardID == "" {
 			complete = false

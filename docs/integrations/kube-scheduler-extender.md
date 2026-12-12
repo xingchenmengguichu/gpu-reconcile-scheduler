@@ -117,8 +117,12 @@ requesting `nvidia.com/gpu: 1` means one slice.
   `gpu-reconcile/card` annotation that matches a card in the snapshot. If any
   victim has no annotation or an unknown card, the node passes through. Meta
   victims that carry only a UID are resolved through the optional pod inventory;
-  without one they pass through unchanged. The extender never removes a node it
-  cannot evaluate, and it never binds.
+  without one they pass through unchanged. Duplicate victim UIDs are counted
+  once, and a victim whose resources exceed the card also passes the node
+  through. The standard path does not rank victims by priority, restart cost,
+  or PDB violations; it only asks whether one card fits after releasing the
+  attributed victims. The extender never removes a node it cannot evaluate,
+  and it never binds.
 - **No bind.** The scheduler owns binding. The extender has no `/bind` route.
 
 ### Meta victims and the optional inventory

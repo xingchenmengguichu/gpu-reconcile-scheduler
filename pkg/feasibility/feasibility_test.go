@@ -25,6 +25,17 @@ func TestFits(t *testing.T) {
 	}
 }
 
+func TestFitsRejectsNegativeRequest(t *testing.T) {
+	checker := Checker{}
+	card := model.Card{ID: "card-0", SliceCount: 4, MemoryMiB: 8192, DeclaredFreeMiB: 8192}
+	if decision := checker.Check(model.Pod{Slices: -1, MemoryMiB: 1024}, card); decision.Admit || decision.Reason != ReasonInvalidRequest {
+		t.Fatalf("negative slices: %+v", decision)
+	}
+	if decision := checker.Check(model.Pod{Slices: 1, MemoryMiB: -1}, card); decision.Admit || decision.Reason != ReasonInvalidRequest {
+		t.Fatalf("negative memory: %+v", decision)
+	}
+}
+
 func TestFitsRejectsStale(t *testing.T) {
 	checker := Checker{}
 	card := model.Card{ID: "card-0", SliceCount: 4, MemoryMiB: 8192, DeclaredFreeMiB: 8192, Stale: true}

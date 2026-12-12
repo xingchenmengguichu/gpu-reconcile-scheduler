@@ -25,8 +25,11 @@ type Pod struct {
 	MemoryMiB      int64  `json:"memory_mib"`
 	DeadlineMillis int64  `json:"deadline_ms"`
 	Priority       int    `json:"priority,omitempty"`
-	Tenant         string `json:"tenant"`
-	Sensitive      bool   `json:"sensitive"`
+	// PrioritySet distinguishes an explicit priority 0 from an omitted field.
+	// The legacy payload treated both as "unspecified".
+	PrioritySet bool   `json:"priority_set,omitempty"`
+	Tenant      string `json:"tenant"`
+	Sensitive   bool   `json:"sensitive"`
 }
 
 // FilterRequest is the extender filter payload.
