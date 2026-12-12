@@ -36,7 +36,7 @@
           "showLineNumbers": false,
           "showMiniMap": false
         },
-        "content": "Lease and ledger panels require the **core exporter**. The reference extender exposes traffic, decisions, gaps, and stale cards; it does not own leases. This dashboard is the contract for the core exporter described in `docs/operations/metrics.md`.",
+        "content": "Lease and ledger panels need the core metrics. Run the reference core exporter with `go run ./cmd/exporter -addr=:9090` and scrape it; in a deployment, replace it with the scheduler adapter. See `docs/operations/metrics.md`.",
         "mode": "markdown"
       },
       "title": "Reference dashboard",

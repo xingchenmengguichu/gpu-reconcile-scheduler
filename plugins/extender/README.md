@@ -6,14 +6,14 @@ packages as the reference simulator.
 ## Run
 
 ```bash
-go run ./plugins/extender -addr :8080 -margin-mib 512
+go run ./plugins/extender -addr :8080 -margin-mib 512 -max-age 10s
 ```
 
 ## Endpoints
 
 | Endpoint | Method | Purpose |
 |---|---|---|
-| `/filter` | POST | Apply the reconciliation gate, then the feasibility check; return the cards that pass and the first rejection reason when none do. |
+| `/filter` | POST | Apply the reconciliation gate (margin and max sample age), then the feasibility check; return the cards that pass and the first rejection reason when none do. |
 | `/prioritize` | POST | Rank feasible cards by interference, accounting, and fragmentation. |
 | `/preempt` | POST | Order victims by priority and restart cost. |
 | `/metrics` | GET | Prometheus text metrics for traffic, decisions, gaps, and stale cards. |

@@ -98,6 +98,7 @@ The Kubernetes vocabulary and the extender/plugin surfaces are standard. The sev
 | Component | State | Notes |
 |---|---|---|
 | Reference core and simulator | stable | deterministic, no cluster required |
+| Core exporter (reference) | stable | deterministic scenario; a production adapter replaces it |
 | HTTP extender | beta | filter, prioritize, preempt; no bind |
 | kube-scheduler plugin | scaffold | Filter/Score stubs; no Reserve, PreBind, or Bind |
 | Real GPU cluster | not yet | single-card anchor only; no production claim |

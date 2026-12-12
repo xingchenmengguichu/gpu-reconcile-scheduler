@@ -8,6 +8,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- A reference core exporter (`cmd/exporter`) that publishes bind, completion, lease, and fairness metrics for the Governance dashboard.
 - A `/metrics` endpoint on the extender with a dependency-free Prometheus text registry (`pkg/metrics`).
 - A cumulative fairness allocator (`pkg/ledger`) with tests, used by the ledger demo.
 - The release workflow now signs the checksums file and attaches the SBOM and signature bundles to the release.
@@ -22,6 +23,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- The gate enforces telemetry sample age through `MeasuredAtMillis` and `telemetry.max_age`; a card without a timestamp is stale when the check is on.
+- The extender accepts `-max-age` and the wire `Card` carries `measured_at_millis`.
 - Removed the unused `feature_gates` map and its three entries; a mechanism that is not implemented does not get a switch.
 - Renamed `api/v1alpha1` to `api/protocol`.
 - Renamed time fields from `...MS` to `...Millis` and the config schema version to `v1`.

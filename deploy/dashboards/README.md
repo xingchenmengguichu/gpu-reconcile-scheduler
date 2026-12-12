@@ -47,7 +47,7 @@ The dashboards assume a Prometheus datasource. Set the `datasource` variable aft
 ## Requirements
 
 - The extender must be scraped at `/metrics`; see [docs/operations/metrics.md](../../docs/operations/metrics.md).
-- The Governance dashboard needs the core exporter. The reference extender does not own leases or the ledger, so those panels show no data until the exporter exists. The dashboard states this at the top.
+- The Governance dashboard needs the core metrics. Run the reference exporter with `go run ./cmd/exporter -addr=:9090` and scrape it; a production deployment replaces it with the scheduler adapter. The dashboard states this at the top.
 
 ## Adding a panel
 

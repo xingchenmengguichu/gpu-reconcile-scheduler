@@ -95,6 +95,16 @@ func (r *Registry) Observe(name string, labels Labels, value float64) {
 	}
 }
 
+// Delete removes a metric and all of its series. Use it to reset a gauge set
+// between collection cycles.
+func (r *Registry) Delete(name string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	delete(r.types, name)
+	delete(r.values, name)
+	delete(r.histograms, name)
+}
+
 // WritePrometheus writes the registry in the Prometheus text format.
 func (r *Registry) WritePrometheus(w io.Writer) error {
 	r.mu.Lock()

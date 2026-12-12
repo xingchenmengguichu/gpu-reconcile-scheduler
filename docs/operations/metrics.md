@@ -28,7 +28,7 @@ The per-card gauges (`reconcile_gap_mib`, `directory_stale_cards`) reflect the l
 
 ## Core metrics
 
-The reference extender does not own leases or the fairness ledger. These metrics are the contract for a core exporter; the governance dashboard uses them and shows no data until that exporter is deployed.
+The reference extender does not own leases or the fairness ledger. The reference core exporter (`cmd/exporter`) publishes these metrics from a deterministic scenario; a production adapter replaces it. The governance dashboard uses them.
 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
@@ -42,6 +42,15 @@ The reference extender does not own leases or the fairness ledger. These metrics
 | `governance_share_deviation_pp` | gauge | none | Maximum share deviation |
 | `governance_tenant_share_deviation_pp` | gauge | `tenant` | Per-tenant share deviation |
 | `governance_ledger_entries_total` | counter | `tenant` | Allocations written to the ledger |
+
+## Reference core exporter
+
+```bash
+go run ./cmd/exporter -addr=:9090 -interval 5s
+curl -s http://127.0.0.1:9090/metrics | grep governance
+```
+
+The exporter runs the same deterministic bind, complete, reclaim, and ledger scenario every interval. Counters accumulate; gauges are replaced. It is a way to exercise the Governance dashboard and the alert expressions without a production scheduler. It is not a production controller: it does not read a cluster, persist leases, or survive a restart.
 
 ## Alerts
 
