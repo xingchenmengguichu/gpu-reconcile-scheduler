@@ -11,10 +11,11 @@ Every public claim in this repository has a page. A page separates what was meas
 | [interference-placement.md](interference-placement.md) | Measured-load score | Demo 0/8 → 8/8 sensitive | `go run ./cmd/gpu-reconcile-scheduler sim -scenario interference` |
 | [idle-reclaim.md](idle-reclaim.md) | Five-state lease and reclaim | Demo 1 → 0 leases, free 6144 → 8192 MiB | `go run ./cmd/gpu-reconcile-scheduler sim -scenario reclaim` |
 | [governance-ledger.md](governance-ledger.md) | Cumulative fairness ledger | Demo 8.33 → 1.67 pp | `go run ./cmd/gpu-reconcile-scheduler sim -scenario ledger` |
+| [trace-replay.md](trace-replay.md) | Deterministic 1,000-pod replay | Declared 1,150 failed startup attempts → 0; all paths 1,000/1,000; cumulative fairness is worse on this trace | `go run ./cmd/gpu-reconcile-scheduler sim -scenario trace` |
 | [trust-check.md](trust-check.md) | Cross-channel trust | **Not implemented**: the gate admits on measured alone; a negative test pins that behavior | `go test ./pkg/reconcile -run TestGateDoesNotCompareChannels -v` |
 | [boundaries.md](boundaries.md) | Claim limits | None | `make demo` |
 
-Every scenario line in the table is listed in `hack/expected-demo.txt` and checked by `make docs-check` against the simulator, both README files, and the page above.
+Every pinned `scenario=` line is listed in `hack/expected-demo.txt` and checked by `make docs-check` against the simulator, both README files, and the page above. The trace page uses `trace-` lines and is pinned by the `pkg/replay` tests instead.
 
 ## Page structure
 
