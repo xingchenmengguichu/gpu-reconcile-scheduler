@@ -111,6 +111,13 @@ type MetaVictims struct {
 	NumPDBViolations int64      `json:"NumPDBViolations"`
 }
 
+// ExtenderContainer is the subset of corev1.Container this extender reads.
+type ExtenderContainer struct {
+	Resources struct {
+		Requests map[string]json.RawMessage `json:"requests"`
+	} `json:"resources"`
+}
+
 // ExtenderPod is the subset of corev1.Pod this extender reads.
 type ExtenderPod struct {
 	Metadata struct {
@@ -120,12 +127,9 @@ type ExtenderPod struct {
 		Annotations map[string]string `json:"annotations"`
 	} `json:"metadata"`
 	Spec struct {
-		Priority   *int32 `json:"priority"`
-		Containers []struct {
-			Resources struct {
-				Requests map[string]json.RawMessage `json:"requests"`
-			} `json:"resources"`
-		} `json:"containers"`
+		Priority       *int32              `json:"priority"`
+		Containers     []ExtenderContainer `json:"containers"`
+		InitContainers []ExtenderContainer `json:"initContainers"`
 	} `json:"spec"`
 }
 
@@ -192,7 +196,7 @@ func (h *Handler) standardFilter(w http.ResponseWriter, r *http.Request) {
 	for _, nodeCards := range cards {
 		for _, card := range nodeCards {
 			stale := 0.0
-			if card.Stale {
+			if cardStaleForGate(card, gate) {
 				stale = 1
 			}
 			labels := metrics.Labels{"node": card.Node, "card": card.ID}
@@ -233,7 +237,6 @@ func (h *Handler) standardFilter(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			ok = true
-			break
 		}
 		if ok {
 			admitted = append(admitted, name)
@@ -371,12 +374,8 @@ func (h *Handler) standardPreempt(w http.ResponseWriter, r *http.Request) {
 			result[name] = metaFromFull(victims)
 			continue
 		}
-		byCard, err := victimsByCard(victims)
-		if err != nil {
-			result[name] = metaFromFull(victims)
-			continue
-		}
-		if len(byCard) == 0 {
+		byCard, complete, err := victimsByCard(victims)
+		if err != nil || !complete || len(byCard) == 0 {
 			result[name] = metaFromFull(victims)
 			continue
 		}
@@ -384,14 +383,20 @@ func (h *Handler) standardPreempt(w http.ResponseWriter, r *http.Request) {
 		for _, card := range cards[name] {
 			nodeCards[card.ID] = card
 		}
-		matched := false
+		known := true
+		for cardID := range byCard {
+			if _, ok := nodeCards[cardID]; !ok {
+				known = false
+				break
+			}
+		}
+		if !known {
+			result[name] = metaFromFull(victims)
+			continue
+		}
 		feasible := false
 		for cardID, victimPods := range byCard {
-			card, ok := nodeCards[cardID]
-			if !ok {
-				continue
-			}
-			matched = true
+			card := nodeCards[cardID]
 			restored := restoreCard(card, victimPods)
 			if decision := gate.Check(pod, restored); !decision.Admit {
 				continue
@@ -402,7 +407,7 @@ func (h *Handler) standardPreempt(w http.ResponseWriter, r *http.Request) {
 			feasible = true
 			break
 		}
-		if !matched || feasible {
+		if feasible {
 			result[name] = metaFromFull(victims)
 		}
 	}
@@ -435,26 +440,33 @@ func metaFromFull(victims *Victims) *MetaVictims {
 	return &MetaVictims{Pods: pods, NumPDBViolations: victims.NumPDBViolations}
 }
 
-func victimsByCard(victims *Victims) (map[string][]model.Pod, error) {
+// victimsByCard groups victim pods by their explicit card annotation. The
+// complete flag is false when any victim has no placement annotation; in that
+// case the caller must pass the node through instead of dropping it based on a
+// partial view.
+func victimsByCard(victims *Victims) (map[string][]model.Pod, bool, error) {
 	grouped := make(map[string][]model.Pod)
 	if victims == nil {
-		return grouped, nil
+		return grouped, true, nil
 	}
+	complete := true
 	for _, pod := range victims.Pods {
 		if pod == nil {
+			complete = false
 			continue
 		}
 		cardID := strings.TrimSpace(pod.Metadata.Annotations[AnnotationCard])
 		if cardID == "" {
+			complete = false
 			continue
 		}
 		parsed, err := extenderPod(pod)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		grouped[cardID] = append(grouped[cardID], parsed)
 	}
-	return grouped, nil
+	return grouped, complete, nil
 }
 
 func restoreCard(card model.Card, victims []model.Pod) model.Card {
@@ -529,6 +541,24 @@ func (h *Handler) standardGate() reconcile.Gate {
 	}
 }
 
+// cardStaleForGate reports the staleness the gate would see, including the
+// configured sample age. telemetry.Load is called with maxAge=0 because the
+// gate owns the age policy; the dashboard gauge must use the same policy.
+func cardStaleForGate(card model.Card, gate reconcile.Gate) bool {
+	if card.Stale {
+		return true
+	}
+	if gate.NowMillis > 0 && card.MeasuredAtMillis > gate.NowMillis {
+		return true
+	}
+	if gate.MaxAgeMillis > 0 {
+		if card.MeasuredAtMillis <= 0 || gate.NowMillis-card.MeasuredAtMillis > gate.MaxAgeMillis {
+			return true
+		}
+	}
+	return false
+}
+
 func (h *Handler) standardCatalog() (map[string][]model.Card, error) {
 	cards, err := h.standardCards()
 	if err != nil {
@@ -580,6 +610,9 @@ func (h *Handler) standardCards() ([]model.Card, error) {
 			return nil, err
 		}
 		for _, card := range loaded {
+			if strings.TrimSpace(card.Node) == "" {
+				return nil, fmt.Errorf("extender: card %q has no node; the standard protocol keys capacity by node", card.ID)
+			}
 			if previous, duplicate := seen[card.ID]; duplicate {
 				return nil, fmt.Errorf("extender: card %q appears in both %s and %s", card.ID, previous, path)
 			}
@@ -605,29 +638,13 @@ func extenderPod(pod *ExtenderPod) (model.Pod, error) {
 		return model.Pod{}, fmt.Errorf("extender: pod has neither name nor uid")
 	}
 	annotations := pod.Metadata.Annotations
-	slices := int64(0)
-	for _, container := range pod.Spec.Containers {
-		raw, ok := container.Resources.Requests[resourceGPU]
-		if !ok {
-			continue
-		}
-		value, err := integerResource(raw)
-		if err != nil {
-			return model.Pod{}, fmt.Errorf("extender: pod %q %s: %w", id, resourceGPU, err)
-		}
-		slices += value
+	slices, err := podRequest(id, pod.Spec.Containers, pod.Spec.InitContainers, resourceGPU)
+	if err != nil {
+		return model.Pod{}, err
 	}
-	memory := int64(0)
-	for _, container := range pod.Spec.Containers {
-		raw, ok := container.Resources.Requests[resourceGPUMemoryMiB]
-		if !ok {
-			continue
-		}
-		value, err := integerResource(raw)
-		if err != nil {
-			return model.Pod{}, fmt.Errorf("extender: pod %q %s: %w", id, resourceGPUMemoryMiB, err)
-		}
-		memory += value
+	memory, err := podRequest(id, pod.Spec.Containers, pod.Spec.InitContainers, resourceGPUMemoryMiB)
+	if err != nil {
+		return model.Pod{}, err
 	}
 	if raw := strings.TrimSpace(annotations[AnnotationSlices]); raw != "" {
 		value, err := strconv.ParseInt(raw, 10, 64)
@@ -667,6 +684,45 @@ func extenderPod(pod *ExtenderPod) (model.Pod, error) {
 		Tenant:    strings.TrimSpace(annotations[AnnotationTenant]),
 		Sensitive: sensitive,
 	}, nil
+}
+
+func podRequest(podID string, app, init []ExtenderContainer, resource string) (int64, error) {
+	const maxInt64Value = int64(^uint64(0) >> 1)
+	sum := int64(0)
+	for _, container := range app {
+		raw, ok := container.Resources.Requests[resource]
+		if !ok {
+			continue
+		}
+		value, err := integerResource(raw)
+		if err != nil {
+			return 0, fmt.Errorf("extender: pod %q %s: %w", podID, resource, err)
+		}
+		if value > maxInt64Value-sum {
+			return 0, fmt.Errorf("extender: pod %q %s overflows", podID, resource)
+		}
+		sum += value
+	}
+	// Kubernetes schedules a pod using the larger of the sum of app containers
+	// and the largest init container for each resource.
+	maxInit := int64(0)
+	for _, container := range init {
+		raw, ok := container.Resources.Requests[resource]
+		if !ok {
+			continue
+		}
+		value, err := integerResource(raw)
+		if err != nil {
+			return 0, fmt.Errorf("extender: pod %q %s: %w", podID, resource, err)
+		}
+		if value > maxInit {
+			maxInit = value
+		}
+	}
+	if maxInit > sum {
+		return maxInit, nil
+	}
+	return sum, nil
 }
 
 func integerResource(raw json.RawMessage) (int64, error) {

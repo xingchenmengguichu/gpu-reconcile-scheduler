@@ -66,19 +66,23 @@ func Plan(req Request) VictimPlan {
 	if req.Pod.Slices < 0 || req.Pod.MemoryMiB < 0 || req.Pod.Priority < 0 || req.Gate.MarginMiB < 0 {
 		return VictimPlan{Feasible: false, Reason: ReasonInvalidRequest}
 	}
-	if req.Card.Stale {
-		return VictimPlan{Feasible: false, Reason: ReasonStale}
-	}
-	if req.Gate.MaxAgeMillis > 0 {
-		if req.Gate.NowMillis <= 0 ||
-			req.Card.MeasuredAtMillis <= 0 ||
-			req.Card.MeasuredAtMillis > req.Gate.NowMillis ||
-			req.Gate.NowMillis-req.Card.MeasuredAtMillis > req.Gate.MaxAgeMillis {
+	if !req.Gate.Disabled {
+		if req.Card.Stale {
 			return VictimPlan{Feasible: false, Reason: ReasonStale}
+		}
+		if req.Gate.NowMillis > 0 && req.Card.MeasuredAtMillis > req.Gate.NowMillis {
+			return VictimPlan{Feasible: false, Reason: ReasonStale}
+		}
+		if req.Gate.MaxAgeMillis > 0 {
+			if req.Gate.NowMillis <= 0 ||
+				req.Card.MeasuredAtMillis <= 0 ||
+				req.Gate.NowMillis-req.Card.MeasuredAtMillis > req.Gate.MaxAgeMillis {
+				return VictimPlan{Feasible: false, Reason: ReasonStale}
+			}
 		}
 	}
 	margin := req.Gate.MarginMiB
-	if margin < 0 {
+	if margin < 0 || req.Gate.Disabled {
 		margin = 0
 	}
 	needMemory := req.Pod.MemoryMiB + margin - req.Card.MeasuredFreeMiB
@@ -91,6 +95,9 @@ func Plan(req Request) VictimPlan {
 	}
 	order := make([]string, 0, len(req.Victims))
 	if needMemory == 0 && needSlices == 0 {
+		if req.Card.DeclaredFreeMiB < req.Pod.MemoryMiB {
+			return VictimPlan{Order: []string{}, Feasible: false, Reason: ReasonWouldFailGate}
+		}
 		return VictimPlan{Order: order, Feasible: true}
 	}
 
@@ -99,9 +106,10 @@ func Plan(req Request) VictimPlan {
 		if victim.LeaseID == "" || victim.MemoryMiB < 0 || victim.Slices < 0 {
 			continue
 		}
-		// A preemptor with an explicit priority may only displace lower-
-		// priority victims. Priority 0 means "unspecified" for the legacy
-		// payload and keeps the old ordering behavior.
+		// A preemptor with an explicit positive priority may only displace
+		// lower-priority victims. Priority 0 is treated as "unspecified" for
+		// the legacy payload; an explicit zero needs a presence flag on the
+		// wire before it can be distinguished from the default.
 		if req.Pod.Priority > 0 && victim.Priority >= req.Pod.Priority {
 			continue
 		}
@@ -154,6 +162,13 @@ func Plan(req Request) VictimPlan {
 	}
 	after := req.Card
 	after.MeasuredFreeMiB += releasedMemory
+	if after.MeasuredFreeMiB > after.MemoryMiB {
+		after.MeasuredFreeMiB = after.MemoryMiB
+	}
+	after.DeclaredFreeMiB += releasedMemory
+	if after.DeclaredFreeMiB > after.MemoryMiB {
+		after.DeclaredFreeMiB = after.MemoryMiB
+	}
 	after.MeasuredUsedMiB -= releasedMemory
 	if after.MeasuredUsedMiB < 0 {
 		after.MeasuredUsedMiB = 0
@@ -163,6 +178,9 @@ func Plan(req Request) VictimPlan {
 		after.UsedSlices = 0
 	}
 	if decision := req.Gate.Check(req.Pod, after); !decision.Admit {
+		return VictimPlan{Order: []string{}, Feasible: false, Reason: ReasonWouldFailGate}
+	}
+	if after.DeclaredFreeMiB < req.Pod.MemoryMiB || after.FreeSlices() < req.Pod.Slices {
 		return VictimPlan{Order: []string{}, Feasible: false, Reason: ReasonWouldFailGate}
 	}
 	return VictimPlan{Order: order, Feasible: true}

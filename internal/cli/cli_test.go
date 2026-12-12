@@ -18,6 +18,16 @@ func TestVersion(t *testing.T) {
 	}
 }
 
+func TestExporterRejectsNonPositiveInterval(t *testing.T) {
+	var out, errOut bytes.Buffer
+	if code := Run([]string{"exporter", "-interval=0"}, &out, &errOut); code != 2 {
+		t.Fatalf("code = %d, stderr = %s", code, errOut.String())
+	}
+	if !strings.Contains(errOut.String(), "interval") {
+		t.Fatalf("stderr = %q, want an interval error", errOut.String())
+	}
+}
+
 func TestSim(t *testing.T) {
 	var out, errOut bytes.Buffer
 	if code := Run([]string{"sim", "-scenario", "ledger"}, &out, &errOut); code != 0 {

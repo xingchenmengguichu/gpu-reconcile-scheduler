@@ -384,3 +384,73 @@ func TestReadyChecksTelemetrySource(t *testing.T) {
 		t.Fatalf("valid snapshot ready status = %d", code)
 	}
 }
+
+func TestReadyRejectsEmptyNode(t *testing.T) {
+	h := NewHandler(reconcile.Gate{}, metrics.New())
+	h.snapshotPath = standardSnapshot(t, []map[string]any{
+		standardCard("card-a", "", 0, 10240, 10240, 0),
+	})
+	req := httptest.NewRequest(http.MethodGet, "/readyz", nil)
+	rec := httptest.NewRecorder()
+	h.Mux().ServeHTTP(rec, req)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("empty-node snapshot ready status = %d, want 503", rec.Code)
+	}
+}
+
+func TestStandardPreemptPassesThroughPartialVictimPlacement(t *testing.T) {
+	path := standardSnapshot(t, []map[string]any{
+		standardCard("card-x", "node-a", 0, 10240, 1024, 9216),
+	})
+	h := standardHandler(t, path).Mux()
+	annotated := gpuPod("annotated", 1, 1024)
+	annotated["metadata"].(map[string]any)["uid"] = "annotated-uid"
+	annotated["metadata"].(map[string]any)["annotations"] = map[string]string{AnnotationCard: "card-x"}
+	unannotated := gpuPod("unannotated", 1, 4096)
+	unannotated["metadata"].(map[string]any)["uid"] = "unannotated-uid"
+	rec := postPath(t, h, "/extender/preempt", map[string]any{
+		"Pod": gpuPod("train", 1, 4096),
+		"NodeNameToVictims": map[string]any{
+			"node-a": map[string]any{"Pods": []map[string]any{annotated, unannotated}},
+		},
+	})
+	var result ExtenderPreemptionResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := result.NodeNameToMetaVictims["node-a"]; !ok {
+		t.Fatalf("partial victim placement must pass through, got %+v", result.NodeNameToMetaVictims)
+	}
+}
+
+func TestExtenderPodUsesInitContainerMaximum(t *testing.T) {
+	container := func(gpu, memory string) ExtenderContainer {
+		var c ExtenderContainer
+		c.Resources.Requests = map[string]json.RawMessage{
+			resourceGPU:          json.RawMessage(gpu),
+			resourceGPUMemoryMiB: json.RawMessage(memory),
+		}
+		return c
+	}
+	pod := ExtenderPod{}
+	pod.Metadata.Name = "init-heavy"
+	pod.Spec.InitContainers = []ExtenderContainer{container("2", "4096")}
+	pod.Spec.Containers = []ExtenderContainer{container("1", "1024")}
+	parsed, err := extenderPod(&pod)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parsed.Slices != 2 || parsed.MemoryMiB != 4096 {
+		t.Fatalf("init request was ignored: %+v", parsed)
+	}
+
+	pod.Spec.InitContainers = []ExtenderContainer{container("1", "1024")}
+	pod.Spec.Containers = []ExtenderContainer{container("1", "1024"), container("1", "1024")}
+	parsed, err = extenderPod(&pod)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parsed.Slices != 2 || parsed.MemoryMiB != 2048 {
+		t.Fatalf("app sum should win when it is larger: %+v", parsed)
+	}
+}

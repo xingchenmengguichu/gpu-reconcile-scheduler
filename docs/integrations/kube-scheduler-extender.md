@@ -63,7 +63,14 @@ uses and ignores unknown fields.
        managedResources:
          - name: nvidia.com/gpu
            ignoredByScheduler: true
+         - name: nvidia.com/gpumem
+           ignoredByScheduler: true
    ```
+
+   Both GPU resources are managed by the extender. A pod that requests only
+   `nvidia.com/gpumem` is not sent to the extender unless that resource is
+   listed here; the scheduler would otherwise reject it before the extender is
+   consulted.
 
    `ignoredByScheduler: true` lets the extender own the `nvidia.com/gpu`
    budget. Keep `ignorable: false` so a filter error blocks the pod instead of

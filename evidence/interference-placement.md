@@ -52,4 +52,6 @@ Expected line:
 scenario=interference stock_sensitive=0/8 aware_sensitive=8/8
 ```
 
-The scorer is in `pkg/scoring/scoring.go`. The interference weight is configured under `scoring.interference_weight` in `pkg/config/config.go`.
+The scorer is in `pkg/scoring/scoring.go`. The default interference weight is
+in `pkg/config/config.go`; a running extender applies its flags and the
+`/admin/config` store, not a JSON file.

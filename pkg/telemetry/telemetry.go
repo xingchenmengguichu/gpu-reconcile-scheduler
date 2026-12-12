@@ -16,8 +16,10 @@ import (
 
 const maxSnapshotBytes = 16 << 20
 
-// Card is one GPU sample in the snapshot file. DeclaredFreeMiB is optional; an
-// allocator adapter can provide it independently of the measured free value.
+// Card is one GPU sample in the snapshot file. DeclaredFreeMiB is optional; a
+// nil pointer means the collector did not provide the declared channel, while
+// a pointer to zero means the allocator reports zero free memory. The two cases
+// must not be merged.
 type Card struct {
 	ID              string `json:"id"`
 	Node            string `json:"node"`
@@ -27,7 +29,7 @@ type Card struct {
 	MemoryMiB       int64  `json:"memory_mib"`
 	FreeMiB         int64  `json:"free_mib"`
 	UsedMiB         int64  `json:"used_mib"`
-	DeclaredFreeMiB int64  `json:"declared_free_mib,omitempty"`
+	DeclaredFreeMiB *int64 `json:"declared_free_mib,omitempty"`
 	SampledAtMillis int64  `json:"sampled_at_millis,omitempty"`
 }
 
@@ -90,12 +92,12 @@ func Load(path string, nowMillis, maxAgeMillis int64) ([]model.Card, Snapshot, e
 		if c.UsedMiB > c.MemoryMiB || c.FreeMiB > c.MemoryMiB || c.FreeMiB+c.UsedMiB > c.MemoryMiB {
 			stale = true
 		}
-		if c.DeclaredFreeMiB < 0 || c.DeclaredFreeMiB > c.MemoryMiB {
+		if c.DeclaredFreeMiB != nil && (*c.DeclaredFreeMiB < 0 || *c.DeclaredFreeMiB > c.MemoryMiB) {
 			stale = true
 		}
-		declared := c.DeclaredFreeMiB
-		if declared == 0 {
-			declared = c.FreeMiB
+		declared := c.FreeMiB
+		if c.DeclaredFreeMiB != nil {
+			declared = *c.DeclaredFreeMiB
 		}
 		stamp := c.SampledAtMillis
 		if stamp <= 0 {

@@ -6,6 +6,7 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/exporter"
@@ -25,12 +26,20 @@ func runExporter(args []string, stdout, stderr io.Writer) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	if *interval <= 0 {
+		fmt.Fprintln(stderr, "exporter: -interval must be > 0")
+		return 2
+	}
 
 	registry := metrics.New()
+	var ready atomic.Bool
 	var run func()
 	switch *source {
 	case "scenario":
-		run = func() { exporter.New(registry).RunOnce(time.Now().UnixMilli()) }
+		run = func() {
+			exporter.New(registry).RunOnce(time.Now().UnixMilli())
+			ready.Store(true)
+		}
 	case "file":
 		if *snapshot == "" {
 			fmt.Fprintln(stderr, "exporter: -snapshot is required for the file source")
@@ -40,12 +49,14 @@ func runExporter(args []string, stdout, stderr io.Writer) int {
 			now := time.Now().UnixMilli()
 			cards, snap, err := telemetry.Load(*snapshot, now, maxAge.Milliseconds())
 			if err != nil {
+				ready.Store(false)
 				registry.Add("telemetry_load_errors_total", nil, 1)
 				log.Printf("telemetry: %v", err)
 				return
 			}
 			telemetry.Publish(registry, cards, now)
 			registry.Set("telemetry_snapshot_timestamp_seconds", nil, float64(snap.SampledAtMillis)/1000)
+			ready.Store(true)
 		}
 	default:
 		fmt.Fprintf(stderr, "exporter: unsupported source %q\n", *source)
@@ -68,7 +79,13 @@ func runExporter(args []string, stdout, stderr io.Writer) int {
 		}
 	})
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
-	mux.HandleFunc("/readyz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	mux.HandleFunc("/readyz", func(w http.ResponseWriter, _ *http.Request) {
+		if !ready.Load() {
+			http.Error(w, "exporter: no successful load yet", http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	})
 
 	server := &http.Server{
 		Addr:              *addr,
