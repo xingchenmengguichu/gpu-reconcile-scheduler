@@ -21,3 +21,5 @@ extenders:
     managedResources:
       - name: nvidia.com/gpu
         ignoredByScheduler: true
+      - name: nvidia.com/gpumem
+        ignoredByScheduler: true

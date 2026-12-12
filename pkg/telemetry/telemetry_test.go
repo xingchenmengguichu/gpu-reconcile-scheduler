@@ -107,6 +107,38 @@ func TestLoadKeepsDeclaredChannelSeparate(t *testing.T) {
 	}
 }
 
+func TestLoadKeepsExplicitDeclaredZero(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "telemetry.json")
+	data := []byte(`{"sampled_at_millis":1000,"cards":[{"id":"card-0","node":"node-0","slice_count":4,"memory_mib":8192,"free_mib":6144,"used_mib":2048,"declared_free_mib":0}]}`)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cards, _, err := Load(path, 1000, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cards[0].DeclaredFreeMiB != 0 || cards[0].Stale {
+		t.Fatalf("explicit declared zero was rewritten or marked stale: %+v", cards[0])
+	}
+	if cards[0].GapMiB() != -6144 {
+		t.Fatalf("gap = %d, want -6144", cards[0].GapMiB())
+	}
+
+	omitted := filepath.Join(dir, "omitted.json")
+	data = []byte(`{"sampled_at_millis":1000,"cards":[{"id":"card-0","node":"node-0","slice_count":4,"memory_mib":8192,"free_mib":6144,"used_mib":2048}]}`)
+	if err := os.WriteFile(omitted, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cards, _, err = Load(omitted, 1000, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cards[0].DeclaredFreeMiB != 6144 || cards[0].GapMiB() != 0 {
+		t.Fatalf("omitted declared free should fall back to measured: %+v", cards[0])
+	}
+}
+
 func TestLoadRejectsDuplicate(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "telemetry.json")

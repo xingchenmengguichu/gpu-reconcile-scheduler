@@ -47,7 +47,7 @@ func TestOneVictimEnough(t *testing.T) {
 func TestNeedsTwoVictims(t *testing.T) {
 	plan := Plan(Request{
 		Pod:  model.Pod{ID: "pod-0", Slices: 5, MemoryMiB: 4096},
-		Card: testCard(1024, 4, 0),
+		Card: testCard(1024, 6, 2),
 		Victims: []Victim{
 			{LeaseID: "lease-2", Priority: 2, RestartCost: 1, MemoryMiB: 1024, Slices: 1},
 			{LeaseID: "lease-1", Priority: 1, RestartCost: 9, MemoryMiB: 2048, Slices: 0},
@@ -168,6 +168,34 @@ func TestDoesNotPreemptEqualOrHigherPriority(t *testing.T) {
 	})
 	if plan.Feasible {
 		t.Fatalf("equal or higher priority victims must not be preempted: %+v", plan)
+	}
+}
+
+func TestGateDisabledIgnoresStaleAndMargin(t *testing.T) {
+	card := testCard(0, 4, 0)
+	card.Stale = true
+	plan := Plan(Request{
+		Pod:  model.Pod{ID: "pod-0", Slices: 1, MemoryMiB: 4096},
+		Card: card,
+		Gate: reconcile.Gate{Disabled: true, MarginMiB: 512},
+		Victims: []Victim{
+			{LeaseID: "lease-1", Priority: 1, MemoryMiB: 4096, Slices: 1},
+		},
+	})
+	if !plan.Feasible {
+		t.Fatalf("disabled gate should not reject a stale card: %+v", plan)
+	}
+}
+
+func TestAlreadyFitsDeclaredShortfall(t *testing.T) {
+	card := testCard(4096, 4, 0)
+	card.DeclaredFreeMiB = 1024
+	plan := Plan(Request{
+		Pod:  model.Pod{ID: "pod-0", Slices: 1, MemoryMiB: 2048},
+		Card: card,
+	})
+	if plan.Feasible || plan.Reason != ReasonWouldFailGate {
+		t.Fatalf("already-fits declared shortfall plan = %+v", plan)
 	}
 }
 

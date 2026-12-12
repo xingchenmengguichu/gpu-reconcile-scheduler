@@ -29,6 +29,7 @@ A cumulative ledger remembers earlier allocations. A tenant that ran early does 
 
 - The targets and arrivals are fixed. A different mix can produce a different deviation.
 - Share deviation is a fairness proxy, not a user-perceived latency or a business metric.
+- The demo uses equal weights and no decay. `pkg/ledger` also has a weighted, half-life `ServiceLedger` with unit tests, but this page makes no weighted-result claim and no scheduler consumes either ledger.
 - No production multi-tenant claim follows from this page. See [boundaries.md](boundaries.md).
 
 ## Reproduce

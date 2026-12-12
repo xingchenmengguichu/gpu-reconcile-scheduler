@@ -1,0 +1,109 @@
+# Repository layout
+
+This page explains what each top-level directory is for. It is written for a
+new contributor who knows Go but has not seen this repository.
+
+## The short version
+
+| Directory | Role | Importable by another module? |
+|---|---|---|
+| `cmd/` | Command entry points. Exactly one: `cmd/gpu-reconcile-scheduler` | No; `package main` |
+| `pkg/` | The public library surface. Each subdirectory is one Go package | Yes |
+| `internal/` | Private implementation used by the CLI and MCP server | No, by the Go toolchain |
+| `api/` | Wire types shared by the HTTP API and adapters | Yes |
+| `plugins/` | Adapter artifacts: the partition planner binary and the kube-scheduler scaffold | Depends on the plugin; see below |
+| `deploy/` | Helm, Kustomize, container files, dashboards, local observability stack | No |
+| `test/` | Contract, dashboard, provenance, and end-to-end tests | No |
+| `hack/` | Verification and build scripts, including the repository guards | No |
+| `docs/` | The documentation site source | No |
+| `evidence/` | One page per public claim, with setup, result, boundary, and reproduce | No |
+| `experiments/` | Comparison protocols and experiment data | No |
+| `skills/` | Agent-facing procedures for working on the repository | No |
+| `paper/` | The paper source | No |
+
+## Why `cmd/` has one directory
+
+Go builds a binary from a directory containing `package main`. The directory
+name becomes the binary name. `cmd/gpu-reconcile-scheduler/main.go` is a 15-line
+adapter around `internal/cli.Run`; every subcommand lives in `internal/cli`.
+
+The repository deliberately keeps exactly one command directory. The earlier
+`cmd/sim` and `cmd/exporter` wrappers and the duplicate `plugins/extender`
+entry point were removed because they repeated the same process with fewer
+flags. `hack/verify-layout.sh` fails if a second `cmd/` directory appears.
+
+Do not move `main.go` to the module root. The root would become `package main`,
+which prevents other modules from importing the library packages and breaks
+`go install ./cmd/...`.
+
+`plugins/partition/main.go` is the one intentional executable outside `cmd/`.
+It is a plugin artifact with its own image target, not a CLI subcommand. The
+layout guard allows it and the README in that directory explains its scope.
+
+## Why `pkg/` exists
+
+`pkg/` is the public library surface: a caller can import
+`github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/reconcile` and use the
+gate without importing the CLI or the HTTP server. `internal/` is for code that
+must not be imported: the CLI dispatch, the MCP server, and the generated
+version constant.
+
+The name `pkg/` is a Go convention, not an application layer. The value is in
+the packages, not the directory name. Renaming it would break every import path,
+the documented commands, GoReleaser, the container builds, and downstream
+adapters; the layout would be no clearer.
+
+| Package | Responsibility | Stability |
+|---|---|---|
+| `pkg/model` | Card, pod, lease, placement, decision, event, and interface types | Stable contract |
+| `pkg/directory` | Declared and measured card state; atomic bind and release | Stable |
+| `pkg/reconcile` | Pre-bind gate: measured free memory, margin, sample age, future samples | Stable |
+| `pkg/feasibility` | Hard constraints: free slices, declared memory, freshness | Stable |
+| `pkg/scoring` | Soft score: interference for sensitive pods, accounting gap, fragmentation | Stable |
+| `pkg/execute` | Bind, reserve, activate, unreserve, evict, complete, reclaim | Stable |
+| `pkg/lease` | Lease lifecycle, single-owner terminal transitions, snapshot/restore | Stable |
+| `pkg/evaluate` | Bounded audit events and aggregate metrics | Beta |
+| `pkg/gang` | All-or-none placement planning | Beta |
+| `pkg/preempt` | Victim selection and post-preemption gate check | Beta |
+| `pkg/plugin` | Scheduler-agnostic Filter/Score/Reserve/PreBind/Unreserve/Bind lifecycle | Beta |
+| `pkg/ledger` | Cumulative fairness allocator and weighted service ledger | Beta |
+| `pkg/audit` | Read-only capacity invariant checker over directory and leases | Beta |
+| `pkg/telemetry` | Telemetry snapshot parsing, loading, and publishing | Beta |
+| `pkg/runtimeconfig` | Revisioned operator configuration with an audit trail | Beta |
+| `pkg/config` | JSON configuration surface and validation | Beta |
+| `pkg/metrics` | Dependency-free Prometheus text registry | Beta |
+| `pkg/exporter` | Reference core metrics exporter | Beta |
+| `pkg/extender` | HTTP card API and standard kube-scheduler extender | Beta |
+| `pkg/scenarios` | Deterministic reference scenarios | Reference only |
+
+`test/contract/interfaces_test.go` pins the seven stage interfaces. The wire
+contract is `api/protocol`; the domain contract is `pkg/model`.
+
+## Where to add code
+
+| Change | Location |
+|---|---|
+| A new scheduling stage or pure helper | New package under `pkg/`, with a package comment and tests |
+| A change to the seven interfaces | `pkg/model/interfaces.go` plus an RFC |
+| A new CLI subcommand or flag | `internal/cli/`, then register it in `internal/cli/cli.go` |
+| A new wire field | `api/protocol/types.go`; keep the JSON backward-compatible pre-1.0 |
+| A new adapter or plugin binary | `plugins/<name>/` with its own README and image target |
+| An executable CLI | `cmd/` only if it is the main binary; otherwise a `plugins/` artifact |
+| A public claim | `evidence/<claim>.md` with Claim, Setup, Result, Boundary, Reproduce |
+| A verification rule | `hack/verify-*.sh` and the CI `repository guards` job |
+| A deployment change | `deploy/helm`, `deploy/kustomize`, or `deploy/observability` |
+
+## Toolchain and generated files
+
+The module declares Go 1.24 as its minimum. CI and the container images use
+Go 1.27.5. The README badge shows the tested toolchain, not the module minimum.
+
+`internal/version/version.go` is generated by `make version` from the `VERSION`
+file and is committed; CI regenerates it and fails on a diff. `.site/`, `dist/`,
+`bin/`, and `paper/build/` are generated or local and are not source.
+
+## Local-only paths
+
+`.local/`, `thesis/`, and `artifacts/` are ignored and must never be committed.
+The sensitive guard scans tracked content; the evidence provenance test rejects
+references to those paths from public pages.

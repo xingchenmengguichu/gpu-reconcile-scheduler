@@ -68,6 +68,12 @@ default is a behavior change and needs a test and an evidence update. The
 unimplemented `governance` and `fault` sections were removed so the public
 surface has no dead switches.
 
+The HTTP extender does not load this file at runtime. It reads `-margin-mib`,
+`-max-age`, and the `/admin/config` store; `config validate` is a schema
+preflight for a deployment, and the scenarios and exporter use the same schema
+for their defaults. Editing a JSON file changes a running extender only after
+the corresponding flag or admin update.
+
 ## Failure modes
 
 | Failure | Where it appears | Response |
@@ -86,8 +92,8 @@ surface has no dead switches.
 | Surface | State | Contract |
 |---|---|---|
 | Reference core and simulator | Stable | Seven interfaces; deterministic scenarios |
-| Core exporter | Stable | `gpu-reconcile-scheduler exporter`; scenario or snapshot-file metrics |
-| Plugin core | Stable | `pkg/plugin`; Filter, Score, Reserve, PreBind, Unreserve, Bind callback |
+| Core exporter | Reference | `gpu-reconcile-scheduler exporter`; scenario or snapshot-file metrics, not a controller |
+| Plugin core | Beta | `pkg/plugin`; Filter, Score, Reserve, PreBind, Unreserve, Bind callback; tested library, no production adapter yet |
 | HTTP decision service | Beta | Card-based filter, prioritize, and preemption planning; no bind |
 | Standard kube-scheduler extender | Beta | `/extender/{filter,prioritize,preempt}`; node-level; needs a telemetry snapshot; no device enforcement |
 | Gang and preemption planning | Beta | `pkg/gang`, `pkg/preempt`; planning only |

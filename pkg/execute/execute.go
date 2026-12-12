@@ -53,6 +53,20 @@ func (e *Executor) Activate(leaseID string, nowMillis int64) bool {
 	return true
 }
 
+// ActivateAll promotes a group of pending leases atomically. If any lease is
+// unknown, duplicated, or not pending, none are activated and the directory
+// capacity remains reserved.
+func (e *Executor) ActivateAll(leaseIDs []string, nowMillis int64) bool {
+	leases, ok := e.Leases.ActivateAll(leaseIDs, nowMillis)
+	if !ok {
+		return false
+	}
+	for _, l := range leases {
+		e.Recorder.Record(model.Event{Kind: "activate", PodID: l.PodID, CardID: l.Placement.CardID, AtMillis: nowMillis})
+	}
+	return true
+}
+
 // Unreserve releases a pending lease and returns its capacity. It is the
 // rollback path when PreBind or Bind fails.
 func (e *Executor) Unreserve(leaseID string, nowMillis int64) bool {

@@ -58,4 +58,6 @@ Expected line:
 scenario=reconcile-gate stock_placed=4/8 stock_unplaced=4 reconcile_placed=8/8 reconcile_unplaced=0
 ```
 
-The gate implementation is in `pkg/reconcile/reconcile.go`. The margin is configured under `reconcile.margin_mib` in `pkg/config/config.go`.
+The gate implementation is in `pkg/reconcile/reconcile.go`. The default margin
+is in `pkg/config/config.go`; the extender reads `-margin-mib` and the
+`/admin/config` store at runtime, not a JSON file.

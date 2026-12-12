@@ -129,6 +129,40 @@ func TestPlanPlacementsCapacityExhaustion(t *testing.T) {
 	}
 }
 
+func TestActivateIsAtomic(t *testing.T) {
+	exec := newExecutor(testCards())
+	pods := []model.Pod{
+		{ID: "pod-0", Slices: 1, MemoryMiB: 1024},
+		{ID: "pod-1", Slices: 1, MemoryMiB: 1024},
+	}
+	placements := []model.Placement{
+		{Node: "node-0", CardID: "card-0"},
+		{Node: "node-0", CardID: "card-1"},
+	}
+	plan, err := Reserve(exec, placements, pods, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if Activate(exec, []string{plan.LeaseIDs[0], "missing"}, 20) {
+		t.Fatal("activation with an unknown lease must fail")
+	}
+	for _, leaseID := range plan.LeaseIDs {
+		lease, _ := exec.Leases.Get(leaseID)
+		if lease.State != model.LeasePending {
+			t.Fatalf("lease %s changed state after a rejected group activation: %+v", leaseID, lease)
+		}
+	}
+	if !Activate(exec, plan.LeaseIDs, 20) {
+		t.Fatal("all-pending activation failed")
+	}
+	for _, leaseID := range plan.LeaseIDs {
+		lease, _ := exec.Leases.Get(leaseID)
+		if lease.State != model.LeaseActive {
+			t.Fatalf("lease %s is %s, want active", leaseID, lease.State)
+		}
+	}
+}
+
 func TestReserveRollsBackUnknownCard(t *testing.T) {
 	exec := newExecutor(testCards())
 	pods := []model.Pod{
@@ -294,6 +328,33 @@ func TestPlanRejectsInvalidRequest(t *testing.T) {
 	var unschedulable *UnschedulableError
 	if !errors.As(err, &unschedulable) || unschedulable.Reason != ReasonInvalidRequest {
 		t.Fatalf("unexpected error: %#v", err)
+	}
+}
+
+func TestPlanPlacementsMostConstrainedFirst(t *testing.T) {
+	// Input-order greedy places pod-0 on card-0, then pod-1 cannot fit. The
+	// most-constrained-first order places pod-1 on card-0 and pod-0 on card-1.
+	cards := []model.Card{
+		{ID: "card-0", Node: "node-0", SliceCount: 2, MemoryMiB: 8192, DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192},
+		{ID: "card-1", Node: "node-0", SliceCount: 1, MemoryMiB: 8192, DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192},
+	}
+	req := Request{
+		Pods: []model.Pod{
+			{ID: "pod-0", Slices: 1, MemoryMiB: 2048},
+			{ID: "pod-1", Slices: 2, MemoryMiB: 4096},
+		},
+		Cards: cards,
+	}
+	placements, err := PlanPlacements(req, reconcile.Gate{}, feasibility.Checker{})
+	if err != nil {
+		t.Fatalf("expected a feasible group: %v", err)
+	}
+	want := []model.Placement{
+		{Node: "node-0", CardID: "card-1"},
+		{Node: "node-0", CardID: "card-0"},
+	}
+	if !reflect.DeepEqual(placements, want) {
+		t.Fatalf("placements = %+v, want %+v", placements, want)
 	}
 }
 

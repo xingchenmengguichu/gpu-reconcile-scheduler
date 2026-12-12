@@ -43,8 +43,9 @@ spec:
                   name: {{ .Values.auth.existingSecret }}
                   key: {{ .Values.auth.key }}
           {{- end }}
-          # The extender reads these two flags; the mounted config file mirrors
-          # the documented config surface and is reserved for the config loader.
+          # The extender reads its runtime settings from these flags and the
+          # optional admin listener. A config file is validated by
+          # "config validate" but is not loaded at runtime.
           args:
             - -addr=:8080
             - -margin-mib=512

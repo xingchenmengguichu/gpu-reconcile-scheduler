@@ -28,6 +28,7 @@ lint:
 	golangci-lint run ./...
 
 verify: fmt-check vet test version-check
+	bash hack/verify-layout.sh
 	bash hack/verify-naming.sh
 	bash hack/verify-sensitive.sh
 	bash hack/verify-links.sh

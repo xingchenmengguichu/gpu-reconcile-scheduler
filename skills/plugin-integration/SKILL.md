@@ -30,10 +30,10 @@ make verify
 ```
 
 `pkg/plugin` implements the scheduler-agnostic Filter, Score, Reserve, PreBind,
-Unreserve, and Bind-callback lifecycle. The kube-scheduler adapter is a stub.
-The HTTP decision service uses a card-based protocol, not the kube-scheduler
-extender API; it never binds. Adding a new framework hook is an interface change
-and needs an RFC.
+Unreserve, and Bind-callback lifecycle. The kube-scheduler framework adapter is
+a stub. The HTTP decision service serves the card API and the standard
+kube-scheduler extender protocol under `/extender`; it never binds. Adding a new
+framework hook is an interface change and needs an RFC.
 
 ## Pitfalls
 

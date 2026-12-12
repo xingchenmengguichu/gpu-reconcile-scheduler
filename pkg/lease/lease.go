@@ -70,6 +70,38 @@ func (m *Manager) Activate(id string, nowMillis int64) (model.Lease, bool) {
 	return l, true
 }
 
+// ActivateAll moves a set of pending leases to active under one lock. It
+// validates every lease before changing any state, so a duplicate, unknown, or
+// non-pending ID leaves the whole set pending. This is the group-activation
+// primitive used by gang admission.
+func (m *Manager) ActivateAll(ids []string, nowMillis int64) ([]model.Lease, bool) {
+	if len(ids) == 0 {
+		return nil, true
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	seen := make(map[string]struct{}, len(ids))
+	leases := make([]model.Lease, 0, len(ids))
+	for _, id := range ids {
+		if _, duplicate := seen[id]; duplicate {
+			return nil, false
+		}
+		seen[id] = struct{}{}
+		l, ok := m.leases[id]
+		if !ok || l.State != model.LeasePending {
+			return nil, false
+		}
+		leases = append(leases, l)
+	}
+	for i, l := range leases {
+		l.State = model.LeaseActive
+		l.LastActiveMillis = nowMillis
+		m.leases[l.ID] = l
+		leases[i] = l
+	}
+	return leases, true
+}
+
 // Release moves an active or pending lease to a terminal state. It returns
 // false for an unknown lease, a lease that is already terminal, or a target
 // state that is not terminal.

@@ -50,8 +50,10 @@ nav:
       - Quickstart: docs/getting-started/quickstart.md
   - Architecture:
       - Overview: docs/architecture/overview.md
+      - Repository layout: docs/architecture/repository-layout.md
       - First principles: docs/architecture/first-principles.md
       - Design review: docs/architecture/design-review.md
+      - Device enforcement: docs/architecture/device-enforcement.md
   - Interfaces: docs/interfaces/README.md
   - Glossary: docs/glossary.md
   - Comparisons:

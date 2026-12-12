@@ -54,8 +54,3 @@ extraArgs: []
 # Extra volumes and mounts for the telemetry snapshot or a TLS sidecar.
 extraVolumes: []
 extraVolumeMounts: []
-
-# The extender validates a config file with "config validate" but does not load
-# one at runtime yet. The ConfigMap is off by default so it is not a dead object.
-config:
-  create: false

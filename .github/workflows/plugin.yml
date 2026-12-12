@@ -32,8 +32,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      # The plugin module is optional while the alpha interface settles. Steps
-      # are skipped, with a notice, until plugins/kube-scheduler/go.mod lands.
+      # The plugin module exists, but the framework adapter is still a scaffold.
+      # The job runs the module checks anyway so a module-only regression is not
+      # hidden behind the root module's build tags.
       - name: Set up Go
         if: hashFiles('plugins/kube-scheduler/go.mod') != ''
         uses: actions/setup-go@v5
