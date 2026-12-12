@@ -12,6 +12,7 @@ All notable changes to this project are documented here. The format follows
 
 - The extender can serve TLS with `-tls-cert` and `-tls-key`; the Helm chart switches probes and the scrape annotation to HTTPS when TLS is enabled.
 - The extender accepts an optional bearer token (`-auth-token` or `EXTENDER_AUTH_TOKEN`) for the API paths.
+- A main-branch ruleset definition, an apply script, and a `main-guard` workflow that flags direct pushes.
 - A reference core exporter (`cmd/exporter`) that publishes bind, completion, lease, and fairness metrics for the Governance dashboard.
 - A `/metrics` endpoint on the extender with a dependency-free Prometheus text registry (`pkg/metrics`).
 - A cumulative fairness allocator (`pkg/ledger`) with tests, used by the ledger demo.
@@ -29,6 +30,7 @@ All notable changes to this project are documented here. The format follows
 
 - The gate enforces telemetry sample age through `MeasuredAtMillis` and `telemetry.max_age`; a card without a timestamp is stale when the check is on.
 - The extender accepts `-max-age` and the wire `Card` carries `measured_at_millis`.
+- `LeaseManager.Release` rejects a lease that is already terminal; a late release returns `false` and leaves the terminal state unchanged.
 - Removed the unused `feature_gates` map and its three entries; a mechanism that is not implemented does not get a switch.
 - Renamed `api/v1alpha1` to `api/protocol`.
 - Renamed time fields from `...MS` to `...Millis` and the config schema version to `v1`.

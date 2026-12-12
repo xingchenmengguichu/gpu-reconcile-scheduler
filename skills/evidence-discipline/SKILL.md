@@ -20,8 +20,8 @@ description: Write or update an evidence page, a public result, or a boundary. U
 4. Fill the five sections: Claim, Setup, Result, Boundary, Reproduce.
 5. State the unit on every number. Convert a count to a rate only when the denominator is known.
 6. Write the boundary before the result feels persuasive. Name the platform, the controlled inputs, and what was not measured.
-7. Add the page to `evidence/README.md` and link it from the claim site.
-8. Run the demo from a clean checkout and compare the output.
+7. Add the page to `evidence/README.md`, add its scenario line to `hack/expected-demo.txt` when it has one, and link it from the claim site.
+8. Run `make docs-check`. It compares the simulator, both README files, and the evidence page.
 9. Run `make verify` and the repository naming and sensitive scans.
 
 ## Pitfalls
@@ -34,6 +34,7 @@ description: Write or update an evidence page, a public result, or a boundary. U
 - Leaving a boundary page unchanged after adding a new claim.
 - Using private planning labels or historical identifiers in a public file.
 - Replacing a command with a screenshot.
+- Forgetting to add a new scenario line to `hack/expected-demo.txt`, so the docs check cannot guard it.
 
 ## Code pointers
 

@@ -43,14 +43,19 @@ func (m *Manager) Acquire(pod model.Pod, placement model.Placement, nowMillis in
 	return l
 }
 
-// Release moves a known lease to a terminal state. It does not return capacity
-// to the directory; the executor does that on completion, eviction, and reclaim.
+// Release moves an active or pending lease to a terminal state. It returns
+// false for an unknown lease or a lease that is already terminal. It does not
+// return capacity to the directory; the executor does that on completion,
+// eviction, and reclaim.
 func (m *Manager) Release(id string, state model.LeaseState, nowMillis int64) (model.Lease, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	l, ok := m.leases[id]
 	if !ok {
 		return model.Lease{}, false
+	}
+	if l.State != model.LeaseActive && l.State != model.LeasePending {
+		return l, false
 	}
 	l.State = state
 	l.EndMillis = nowMillis

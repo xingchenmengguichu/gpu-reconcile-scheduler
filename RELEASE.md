@@ -31,7 +31,7 @@ Promotion path: development build, test build, release candidate, final. A hotfi
 
 ## Branch rules
 
-`main` is the release branch; `dev` is the integration branch. Changes reach `dev` through a pull request and move to `main` in a release merge. `main` requires green `build and test` and `repository guards` checks, one approval when a second maintainer exists, linear history, and no force pushes or deletions. Release tags are annotated and never moved.
+`main` is the release branch; `dev` is the integration branch. Changes reach `dev` through a pull request and move to `main` in a release merge. `main` requires green `build and test` and `repository guards` checks, one approval when a second maintainer exists, and no force pushes or deletions. Release tags are annotated and never moved. The full rule set and the apply command are in [docs/operations/branch-protection.md](docs/operations/branch-protection.md).
 
 ## Artifact synchronization
 

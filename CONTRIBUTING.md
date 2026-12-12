@@ -19,7 +19,7 @@ Read [AGENTS.md](AGENTS.md) for the hard rules, [docs/style-guide.md](docs/style
 | `feature/<short-name>` | One change | Branch from `dev`, rebase on `dev`, pull request to `dev` |
 | `hotfix/<short-name>` | Release fix | Branch from `main`, pull request to `main`, then merge back to `dev` |
 
-Use lowercase kebab-case names. Keep a branch alive only while its pull request is open.
+Use lowercase kebab-case names. Keep a branch alive only while its pull request is open. The full rules for `main` are in [docs/operations/branch-protection.md](docs/operations/branch-protection.md).
 
 ## Commits
 
