@@ -22,7 +22,7 @@ The declared free memory minus the measured free memory. On the real single-card
 
 ## What happens when telemetry is stale?
 
-The gate rejects the card. It does not fall back to the declared value. A rejection is visible; a guessed admission becomes a startup failure or a noisy neighbor.
+The gate rejects the card. It checks the explicit stale flag and the sample age when a max age is configured; a card without a sample timestamp is rejected when the age check is on. It does not fall back to the declared value. A rejection is visible; a guessed admission becomes a startup failure or a noisy neighbor.
 
 ## How does a lease end?
 

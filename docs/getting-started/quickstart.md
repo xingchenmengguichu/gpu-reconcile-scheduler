@@ -68,11 +68,21 @@ curl -s http://127.0.0.1:8080/metrics | head
 
 The extender exposes Prometheus text metrics at `/metrics`. The dashboards in `deploy/dashboards/` use them; see [docs/operations/metrics.md](../operations/metrics.md).
 
+## Run the core exporter
+
+```bash
+go run ./cmd/exporter -addr=:9090 -interval 5s
+curl -s http://127.0.0.1:9090/metrics | grep governance
+```
+
+The exporter runs the bind, complete, reclaim, and ledger scenario and publishes the core metrics used by the Governance dashboard. It is a reference adapter, not a production controller.
+
 ## Explore the code
 
 | Path | Contents |
 |---|---|
 | `cmd/sim/main.go` | Reference scenarios and printed output |
+| `cmd/exporter/main.go` | Reference core metrics exporter |
 | `pkg/model/types.go` | Card, pod, lease, snapshot, event, and metrics types |
 | `pkg/model/interfaces.go` | The seven stage interfaces |
 | `pkg/reconcile/reconcile.go` | Pre-bind gate |
