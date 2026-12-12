@@ -163,6 +163,65 @@ func TestActivateIsAtomic(t *testing.T) {
 	}
 }
 
+func TestReserveWithGateRejectsStale(t *testing.T) {
+	cards := testCards()
+	cards[0].Stale = true
+	exec := newExecutor(cards)
+	_, err := ReserveWithGate(exec,
+		[]model.Placement{{Node: "node-0", CardID: "card-0"}},
+		[]model.Pod{{ID: "pod-0", Slices: 1, MemoryMiB: 1024}},
+		reconcile.Gate{}, feasibility.Checker{}, 0,
+	)
+	if err == nil {
+		t.Fatal("expected a gate rejection")
+	}
+	card, _ := exec.Directory.Card("card-0")
+	if card.DeclaredFreeMiB != 8192 || card.UsedSlices != 0 {
+		t.Fatalf("failed reserve mutated the card: %+v", card)
+	}
+	for _, lease := range exec.Leases.List() {
+		if lease.State == model.LeasePending || lease.State == model.LeaseActive {
+			t.Fatalf("failed reserve left a live lease: %+v", lease)
+		}
+	}
+}
+
+func TestReserveWithGateDisabledSkipsAgeCheck(t *testing.T) {
+	cards := testCards()
+	cards[0].MeasuredAtMillis = 0
+	exec := newExecutor(cards)
+	plan, err := ReserveWithGate(exec,
+		[]model.Placement{{Node: "node-0", CardID: "card-0"}},
+		[]model.Pod{{ID: "pod-0", Slices: 1, MemoryMiB: 1024}},
+		reconcile.Gate{Disabled: true, MaxAgeMillis: 1000, NowMillis: 2000},
+		feasibility.Checker{}, 0,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.LeaseIDs) != 1 {
+		t.Fatalf("lease IDs = %v", plan.LeaseIDs)
+	}
+}
+
+func TestReserveWithGateRollsBack(t *testing.T) {
+	cards := testCards()
+	cards[1].Stale = true
+	exec := newExecutor(cards)
+	_, err := ReserveWithGate(exec,
+		[]model.Placement{{Node: "node-0", CardID: "card-0"}, {Node: "node-0", CardID: "card-1"}},
+		[]model.Pod{{ID: "pod-0", Slices: 1, MemoryMiB: 1024}, {ID: "pod-1", Slices: 1, MemoryMiB: 1024}},
+		reconcile.Gate{}, feasibility.Checker{}, 0,
+	)
+	if err == nil {
+		t.Fatal("expected the stale second card to fail")
+	}
+	card, _ := exec.Directory.Card("card-0")
+	if card.DeclaredFreeMiB != 8192 || card.UsedSlices != 0 {
+		t.Fatalf("rollback did not restore the first card: %+v", card)
+	}
+}
+
 func TestReserveRollsBackUnknownCard(t *testing.T) {
 	exec := newExecutor(testCards())
 	pods := []model.Pod{

@@ -182,6 +182,9 @@ func (h *Handler) standardFilter(w http.ResponseWriter, r *http.Request) {
 	}
 	cards, err := h.standardCatalog()
 	if err != nil {
+		// The standard protocol reports a catalog failure with HTTP 200 and an
+		// Error field; count it as an error even though the status is 200.
+		h.registry.Add("extender_errors_total", metrics.Labels{"method": "standard_filter"}, 1)
 		writeJSON(w, ExtenderFilterResult{Error: err.Error()})
 		return
 	}

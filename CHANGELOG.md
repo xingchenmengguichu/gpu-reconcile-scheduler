@@ -21,6 +21,8 @@ All notable changes to this project are documented here. The format follows
 - `POST /admin/telemetry?node=<node>`: a token-protected ingestion endpoint that validates one node's snapshot and writes it atomically to `-telemetry-dir`, plus Helm `admin.enabled`/`admin.existingSecret`/`admin.port` and `telemetry.inventoryPath`.
 - Lease restart validation: `Restore` rejects unknown states, negative resources, missing cards, and terminal leases that end before they start. A liveness test covers `MarkActive` extending the reclaim window.
 - `extender -config` loads `pkg/config` at startup for margin, max age, gate switch, and weights; explicit flags win. Helm can mount an existing ConfigMap with `config.existingConfigMap`.
+- `gang.ReserveWithGate` re-checks the gate and feasibility at reservation time, with rollback tests.
+- A standard filter that returns `Error` with HTTP 200 increments `extender_errors_total`.
 - Telemetry degradation tests for delay, missing samples, quantization, age stale, and recovery.
 - `docs/architecture/device-enforcement.md` records the framework-plugin and DRA paths for card-level enforcement.
 

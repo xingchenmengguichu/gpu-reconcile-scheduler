@@ -17,7 +17,7 @@ If the extender serves TLS (`-tls-cert` and `-tls-key`), set the scrape scheme t
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
 | `extender_requests_total` | counter | `method` | Requests to filter, prioritize, and preempt |
-| `extender_errors_total` | counter | `method` | Responses with status 400 or above |
+| `extender_errors_total` | counter | `method` | Responses with status 400 or above, plus a standard filter result that carries `Error` |
 | `extender_request_duration_seconds` | histogram | `method` | Request latency |
 | `reconcile_decisions_total` | counter | `decision`, `reason`, `node`, `card` | Gate decisions per card |
 | `reconcile_gap_mib` | gauge | `node`, `card` | Declared free minus measured free memory |

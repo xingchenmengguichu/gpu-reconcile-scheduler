@@ -159,6 +159,17 @@ func PlanPlacements(req Request, gate reconcile.Gate, checker feasibility.Checke
 // returns no lease, Reserve rolls back the leases it already opened and returns
 // an error. The caller must treat the group as unplaced.
 func Reserve(exec *execute.Executor, placements []model.Placement, pods []model.Pod, nowMillis int64) (Plan, error) {
+	return reserve(exec, placements, pods, nil, feasibility.Checker{}, nowMillis)
+}
+
+// ReserveWithGate re-checks the reconciliation gate and hard feasibility for
+// each card immediately before reserving it. Use it when planning and
+// reservation are separated in time and the telemetry may have changed.
+func ReserveWithGate(exec *execute.Executor, placements []model.Placement, pods []model.Pod, gate reconcile.Gate, checker feasibility.Checker, nowMillis int64) (Plan, error) {
+	return reserve(exec, placements, pods, &gate, checker, nowMillis)
+}
+
+func reserve(exec *execute.Executor, placements []model.Placement, pods []model.Pod, gate *reconcile.Gate, checker feasibility.Checker, nowMillis int64) (Plan, error) {
 	if len(placements) != len(pods) {
 		return Plan{}, fmt.Errorf("gang: %d placements for %d pods", len(placements), len(pods))
 	}
@@ -179,6 +190,16 @@ func Reserve(exec *execute.Executor, placements []model.Placement, pods []model.
 				"gang: pod %q: card %q has %d free slices, %d declared MiB, and %d measured MiB",
 				pods[i].ID, placement.CardID, card.FreeSlices(), card.DeclaredFreeMiB, card.MeasuredFreeMiB,
 			)
+		}
+		if gate != nil {
+			if decision := gate.Check(pods[i], card); !decision.Admit {
+				Unreserve(exec, plan.LeaseIDs, nowMillis)
+				return Plan{}, fmt.Errorf("gang: pod %q: gate rejected card %q: %s", pods[i].ID, card.ID, decision.Reason)
+			}
+			if decision := checker.Check(pods[i], card); !decision.Admit {
+				Unreserve(exec, plan.LeaseIDs, nowMillis)
+				return Plan{}, fmt.Errorf("gang: pod %q: feasibility rejected card %q: %s", pods[i].ID, card.ID, decision.Reason)
+			}
 		}
 		lease := exec.Reserve(pods[i], placement, nowMillis)
 		if lease.ID == "" {
