@@ -73,6 +73,7 @@ path in the tracked files or git objects.
 ## Post-public record
 
 - 2026-12-12: repository made public.
-- 2026-12-12: ruleset `main` applied: pull request required, `build and test` and `repository guards` required, force push and deletion blocked.
+- 2026-12-12: ruleset `main` applied and updated to require the single `ci gate` context; `dev` and `tags` rulesets applied. Pull requests are required, force updates and deletions are blocked, and tag `v*` updates are blocked.
 - 2026-12-12: secret scanning and push protection enabled; Dependabot security updates enabled.
-- Public-only workflows: CodeQL and dependency review run on the first public pull request; Scorecard runs on the next push to `main`.
+- 2026-12-12: v0.0.4 and v0.0.5 released; the v0.0.5 assets include the multi-arch and amd64 image archives, per-platform SBOMs, and cosign bundles.
+- Public-only workflows: CodeQL, dependency review, and Scorecard run on public pushes and pull requests; the first public pull requests were green under the rulesets.
