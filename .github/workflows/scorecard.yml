@@ -10,13 +10,15 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: scorecard-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   analysis:
     name: OpenSSF scorecard
-    # Scorecard publishes results for public repositories. Run it once the
-    # repository is public.
-    if: github.event.repository.private == false
     runs-on: ubuntu-latest
+    timeout-minutes: 20
     permissions:
       security-events: write
       id-token: write

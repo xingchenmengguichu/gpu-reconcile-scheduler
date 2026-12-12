@@ -5,8 +5,10 @@ set -euo pipefail
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
 
-py=python3
-command -v "$py" >/dev/null 2>&1 || py=python
+py=python
+if ! "$py" -c 'import sys' >/dev/null 2>&1; then
+  py=python3
+fi
 "$py" - <<'PY'
 import json
 import pathlib

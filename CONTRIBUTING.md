@@ -14,8 +14,8 @@ Read [AGENTS.md](AGENTS.md) for the hard rules, [docs/style-guide.md](docs/style
 
 | Branch | Purpose | Rules |
 |---|---|---|
-| `main` | Release history | Pull request only; `build and test` and `repository guards`; no force push or deletion |
-| `dev` | Integration | Default target for feature work |
+| `main` | Release history | Pull request only; `ci gate`; no force push or deletion |
+| `dev` | Integration | Default target for feature work; `ci gate` |
 | `feature/<short-name>` | One change | Branch from `dev`, rebase on `dev`, pull request to `dev` |
 | `hotfix/<short-name>` | Release fix | Branch from `main`, pull request to `main`, then merge back to `dev` |
 

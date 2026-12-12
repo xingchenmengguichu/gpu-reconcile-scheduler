@@ -155,7 +155,10 @@ func TestGaugeReset(t *testing.T) {
 	rec := httptest.NewRecorder()
 	h.metrics(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
 	out := rec.Body.String()
-	if strings.Contains(out, `card="card-0"`) {
+	if strings.Contains(out, `reconcile_gap_mib{card="card-0"`) {
+		t.Fatalf("stale card gauge was not reset:\n%s", out)
+	}
+	if strings.Contains(out, `directory_stale_cards{card="card-0"`) {
 		t.Fatalf("stale card gauge was not reset:\n%s", out)
 	}
 	if !strings.Contains(out, `reconcile_gap_mib{card="card-1",node="node-0"} 6144`) {

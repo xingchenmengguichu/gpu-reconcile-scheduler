@@ -26,8 +26,7 @@
       "parameters": {
         "strict_required_status_checks_policy": true,
         "required_status_checks": [
-          { "context": "build and test" },
-          { "context": "repository guards" }
+          { "context": "ci gate" }
         ]
       }
     }

@@ -8,10 +8,15 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   demo:
     name: demo and evidence numbers
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -20,7 +25,8 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: "1.24"
-          cache: false
+          cache: true
+          cache-dependency-path: go.mod
 
       - name: make demo
         run: |

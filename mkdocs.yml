@@ -68,6 +68,7 @@ nav:
       - Operator console: docs/operations/control-panel.md
       - Dashboards: deploy/dashboards/README.md
       - Branch protection: docs/operations/branch-protection.md
+      - CI: docs/operations/ci.md
       - Publication checklist: docs/operations/publication-checklist.md
       - Maintenance: docs/operations/maintenance.md
   - Integrations:

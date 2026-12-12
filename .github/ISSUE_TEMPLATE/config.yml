@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Report a vulnerability privately
+    url: https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/security/advisories/new
+    about: Do not open a public issue for an exploitable vulnerability.
+  - name: Ask a support question
+    url: https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/SUPPORT.md
+    about: Read the support paths before opening an issue.
+  - name: Read the contributing guide
+    url: https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/CONTRIBUTING.md
+    about: Branch, test, DCO, and review requirements.

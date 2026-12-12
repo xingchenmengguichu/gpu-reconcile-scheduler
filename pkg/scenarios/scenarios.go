@@ -4,8 +4,8 @@
 package scenarios
 
 import (
-	"encoding/csv"
 	_ "embed"
+	"encoding/csv"
 	"fmt"
 	"io"
 	"strconv"

@@ -21,3 +21,8 @@ through the repository owner.
 /plugins/ @xingchenmengguichu
 /skills/ @xingchenmengguichu
 /test/ @xingchenmengguichu
+
+/internal/cli/ @xingchenmengguichu
+/internal/mcp/ @xingchenmengguichu
+/deploy/observability/ @xingchenmengguichu
+/docs/integrations/ @xingchenmengguichu

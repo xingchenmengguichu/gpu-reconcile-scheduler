@@ -13,11 +13,11 @@ import (
 
 // State is the runtime configuration visible to the service.
 type State struct {
-	ReconcileEnabled bool           `json:"reconcile_enabled"`
-	MarginMiB        int64          `json:"margin_mib"`
-	MaxAgeMillis     int64          `json:"max_age_ms"`
+	ReconcileEnabled bool            `json:"reconcile_enabled"`
+	MarginMiB        int64           `json:"margin_mib"`
+	MaxAgeMillis     int64           `json:"max_age_ms"`
 	Weights          scoring.Weights `json:"-"`
-	Revision         int64          `json:"revision"`
+	Revision         int64           `json:"revision"`
 }
 
 // WeightsJSON is the JSON form of the scoring weights.
@@ -51,18 +51,18 @@ func (s State) MarshalJSON() ([]byte, error) {
 
 // Patch is a partial update. A nil field is unchanged.
 type Patch struct {
-	ReconcileEnabled *bool          `json:"reconcile_enabled"`
-	MarginMiB        *int64         `json:"margin_mib"`
-	MaxAgeMillis     *int64         `json:"max_age_ms"`
-	Weights          *WeightsJSON   `json:"weights"`
+	ReconcileEnabled *bool        `json:"reconcile_enabled"`
+	MarginMiB        *int64       `json:"margin_mib"`
+	MaxAgeMillis     *int64       `json:"max_age_ms"`
+	Weights          *WeightsJSON `json:"weights"`
 }
 
 // AuditEntry records one accepted update.
 type AuditEntry struct {
-	AtMillis  int64    `json:"at_ms"`
-	Actor     string   `json:"actor"`
-	Revision  int64    `json:"revision"`
-	Fields    []string `json:"fields"`
+	AtMillis int64    `json:"at_ms"`
+	Actor    string   `json:"actor"`
+	Revision int64    `json:"revision"`
+	Fields   []string `json:"fields"`
 }
 
 // Store is a concurrency-safe runtime configuration store.
