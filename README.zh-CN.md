@@ -98,6 +98,7 @@ Kubernetes 的术语、extender 和插件接口是常规做法；七环拆分是
 | 组件 | 状态 | 说明 |
 |---|---|---|
 | 参考核心与仿真 | stable | 确定性，无需集群 |
+| 核心指标导出器（参考） | stable | 确定性场景；生产适配器替换它 |
 | HTTP extender | beta | filter、prioritize、preempt；不 bind |
 | kube-scheduler 插件 | scaffold | Filter/Score 桩；无 Reserve、PreBind、Bind |
 | 真实 GPU 集群 | 未开始 | 只有单卡锚点；不声称生产可用 |

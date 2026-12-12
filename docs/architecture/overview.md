@@ -58,7 +58,7 @@ A restart loses leases and metrics. The reference core has no persistence, leade
 | Group | Keys | Effect |
 |---|---|---|
 | Cluster | `nodes`, `cards_per_node`, `memory_mib`, `slice_count` | Simulated shape |
-| Telemetry | `max_age`, `sample_interval` | Freshness policy for the telemetry adapter; the core reads `Card.Stale` |
+| Telemetry | `max_age`, `sample_interval` | Freshness policy; the gate rejects a sample older than `max_age` when the timestamp is set |
 | Reconcile | `enabled`, `margin_mib` | Pre-bind gate |
 | Scoring | `interference_weight`, `accounting_weight`, `fragmentation_weight` | Score weights |
 | Governance | `deadline_aware`, `ledger_half_life`, `tenant_quota` | Reserved; the reference ledger demo fixes its own trace |
@@ -84,6 +84,7 @@ Defaults live in `config.Default()`. A change to a default is a behavior change 
 | Surface | State | Contract |
 |---|---|---|
 | Reference core and simulator | Stable | Seven interfaces; deterministic scenarios |
+| Core exporter | Stable | `cmd/exporter`; deterministic bind, lease, and ledger metrics |
 | HTTP extender | Beta | Filter, prioritize, preempt; no bind |
 | Extender metrics | Stable | Prometheus text at `/metrics`; core exporter planned |
 | kube-scheduler plugin | Alpha | Filter and Score hooks are stubs; no Reserve, PreBind, or Bind |

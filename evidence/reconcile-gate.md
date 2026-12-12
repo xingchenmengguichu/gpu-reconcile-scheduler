@@ -22,7 +22,7 @@ The reference demo builds four simulated cards and offers eight identical pods.
 | Stock | Declared free memory and free slices, then a measured startup check | Places one pod per card; the other four find no card whose measured free memory covers the request |
 | Reconcile | Measured free memory minus margin, then declared fit | Rejects every card while the holder is present; admits all eight after the release |
 
-The gate also rejects a card marked stale. The demo uses pre-set measured values; it does not query a real device.
+The gate also rejects a card marked stale, and a card whose measured sample is older than the configured max age. The demo uses pre-set measured values and timestamps; it does not query a real device.
 
 ## Result
 
@@ -40,7 +40,8 @@ The demo and the controlled study use different baselines. The demo's stock path
 - The scenario is controlled. The holder releases at a known point; a real cluster may never release.
 - The card shape and pod size are fixed. A different request mix can change the placement count.
 - The demo shows a placement decision, not a real OOM. Real OOM cannot be measured on the single-card platform. See [boundaries.md](boundaries.md).
-- The gate rejects stale telemetry; it does not repair the measurement source.
+- The gate rejects stale telemetry by flag or by age; it does not repair the measurement source.
+- The demo stamps `MeasuredAtMillis`; a real adapter must fill it from the sample time.
 - No multi-node or production claim follows from this page.
 
 ## Reproduce

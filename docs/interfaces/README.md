@@ -62,13 +62,13 @@ Capacity return and the terminal state are two sides of the same transition. `Ex
 
 | Type | Fields that matter to a decision |
 |---|---|
-| `Card` | `SliceCount`, `UsedSlices`, `MemoryMiB`, `DeclaredFreeMiB`, `MeasuredFreeMiB`, `MeasuredUsedMiB`, `Stale` |
+| `Card` | `SliceCount`, `UsedSlices`, `MemoryMiB`, `DeclaredFreeMiB`, `MeasuredFreeMiB`, `MeasuredUsedMiB`, `MeasuredAtMillis`, `Stale` |
 | `Pod` | `Slices`, `MemoryMiB`, `DurationMillis`, `DeadlineMillis`, `Tenant`, `Sensitive` |
 | `Lease` | `ID`, `PodID`, `Placement`, `State`, `StartMillis`, `LastActiveMillis`, `MemoryMiB`, `Slices`, `Tenant` |
 | `Decision` | `Admit`, `Reason` |
 | `Metrics` | Admission, rejection, startup failure, completion, deadline, reclaim, and gap counters |
 
-`GapMiB()` returns declared free memory minus measured free memory. A positive value means the declared view overstates free capacity.
+`GapMiB()` returns declared free memory minus measured free memory. A positive value means the declared view overstates free capacity. `MeasuredAtMillis` is the sample time; the gate rejects a sample older than the configured max age, and a card with no timestamp is stale when the age check is enabled.
 
 ## Error handling
 
