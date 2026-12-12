@@ -6,13 +6,13 @@ packages as the reference simulator.
 ## Run
 
 ```bash
-go run ./plugins/extender -addr :8080 -margin-mib 512 -max-age 10s
+go run ./cmd/gpu-reconcile-scheduler extender -addr :8080 -margin-mib 512 -max-age 10s
 ```
 
 TLS:
 
 ```bash
-go run ./plugins/extender -addr :8080 -tls-cert /path/tls.crt -tls-key /path/tls.key
+go run ./cmd/gpu-reconcile-scheduler extender -addr :8080 -tls-cert /path/tls.crt -tls-key /path/tls.key
 ```
 
 Both TLS flags are required together. The scheduler extender config must trust
@@ -21,7 +21,7 @@ the same CA.
 Authentication:
 
 ```bash
-EXTENDER_AUTH_TOKEN=secret go run ./plugins/extender -addr :8080
+EXTENDER_AUTH_TOKEN=secret go run ./cmd/gpu-reconcile-scheduler extender -addr :8080
 ```
 
 When the token is set, filter, prioritize, and preempt require

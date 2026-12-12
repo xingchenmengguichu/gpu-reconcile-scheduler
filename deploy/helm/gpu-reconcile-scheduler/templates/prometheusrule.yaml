@@ -1,0 +1,43 @@
+{{- if .Values.observability.prometheusRule.enabled }}
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: {{ include "gpu-reconcile-scheduler.fullname" . }}
+  labels:
+    {{- include "gpu-reconcile-scheduler.labels" . | nindent 4 }}
+spec:
+  groups:
+    - name: gpu-reconcile-scheduler
+      interval: 30s
+      rules:
+        - alert: ReconcileGapHigh
+          expr: max by (node, card) (reconcile_gap_mib) > 2048
+          for: 10m
+          labels:
+            severity: warning
+            component: reconcile
+          annotations:
+            summary: GPU reconciliation gap above 2 GiB
+            description: Declared free memory exceeds measured free memory by more than 2 GiB for 10 minutes.
+            runbook_url: https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#reconcilegaphigh
+        - alert: StaleCardTelemetry
+          expr: max by (node, card) (directory_stale_cards) > 0
+          for: 5m
+          labels:
+            severity: warning
+            component: directory
+          annotations:
+            summary: Card telemetry is stale
+            description: The extender has seen a stale sample for 5 minutes.
+            runbook_url: https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#stalecardtelemetry
+        - alert: ExtenderDown
+          expr: up{namespace="{{ .Release.Namespace }}"} == 0
+          for: 5m
+          labels:
+            severity: critical
+            component: extender
+          annotations:
+            summary: Extender scrape target is down
+            description: Prometheus has failed to scrape the extender for 5 minutes.
+            runbook_url: https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#extenderdown
+{{- end }}

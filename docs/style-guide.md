@@ -63,7 +63,7 @@ After:
 ## Claims and evidence
 
 - Use "the reference demo shows" for a value printed by `make demo`.
-- Use "the controlled study" for a result from the research matrix.
+- Do not cite a historical controlled number as a result of this repository; it is not reproduced here.
 - Use "public materials describe" for an upstream mechanism. Do not write "they lack" without a source.
 - Use "we do not claim" for a boundary. Put it on [evidence/boundaries.md](../evidence/boundaries.md) when it applies to the whole project.
 - Do not convert a count into a rate without the denominator.
@@ -72,7 +72,7 @@ After:
 ## Code and commands
 
 - Put commands in a `bash` block and show the working directory when it matters.
-- Use `go run ./cmd/sim -scenario name` in prose and a full block for a copyable sequence.
+- Use `go run ./cmd/gpu-reconcile-scheduler sim -scenario name` in prose and a full block for a copyable sequence.
 - Show expected output in a separate `text` block.
 - Use inline code for identifiers, paths, flags, and field names.
 - Do not use screenshots for terminal output.

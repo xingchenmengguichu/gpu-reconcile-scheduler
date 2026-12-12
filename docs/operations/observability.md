@@ -1,0 +1,68 @@
+# Observability stack
+
+The local stack runs the extender, the reference exporter, Prometheus,
+Alertmanager, Grafana, and an alert sink. It is a demo and a development aid,
+not a production deployment.
+
+## Run
+
+```bash
+docker compose -f deploy/observability/docker-compose.yaml up -d
+```
+
+| URL | Service |
+|---|---|
+| <http://127.0.0.1:8080/metrics> | Extender metrics |
+| <http://127.0.0.1:9090/metrics> | Reference core metrics |
+| <http://127.0.0.1:9091> | Prometheus |
+| <http://127.0.0.1:9093> | Alertmanager |
+| <http://127.0.0.1:3000> | Grafana (anonymous admin in the demo) |
+
+Grafana provisions the Prometheus and Alertmanager datasources and loads the
+dashboards from `deploy/dashboards`. The anonymous admin setting is for the
+local stack only; do not copy it into a shared environment.
+
+## Real telemetry
+
+On a GPU node, write a snapshot every few seconds:
+
+```bash
+sudo install -d /var/lib/gpu-reconcile
+sudo hack/collect-gpu-telemetry.sh /var/lib/gpu-reconcile/telemetry.json "$(hostname)" timeslice 4
+```
+
+Run the exporter against the file:
+
+```bash
+gpu-reconcile-scheduler exporter \
+  -addr=:9090 \
+  -source=file \
+  -snapshot=/var/lib/gpu-reconcile/telemetry.json \
+  -max-age=15s
+```
+
+The exporter publishes `telemetry_free_mib`, `telemetry_used_mib`,
+`telemetry_stale_cards`, `telemetry_sample_age_seconds`, and
+`telemetry_snapshot_timestamp_seconds`. A load error increments
+`telemetry_load_errors_total` and leaves the last good gauges in place.
+
+The collector script is a file writer, not a daemon. Run it from cron, a
+systemd timer, or a DaemonSet that mounts `nvidia-smi` and the snapshot
+directory. The script does not accept an executable path.
+
+## Test an alert
+
+```bash
+curl -s -X POST http://127.0.0.1:9093/api/v2/alerts \
+  -H 'Content-Type: application/json' \
+  -d '[{"labels":{"alertname":"DemoAlert","severity":"warning","component":"demo"},"annotations":{"summary":"demo"}}]'
+docker compose -f deploy/observability/docker-compose.yaml logs alert-sink
+```
+
+## Boundaries
+
+- The core exporter is a deterministic scenario, not a controller.
+- The file collector reads `nvidia-smi`; it does not use NVML or DCGM.
+- The compose stack has no authentication except the services' own defaults.
+- The stack does not ship long-term storage, HA Alertmanager, or a production
+  Grafana configuration.

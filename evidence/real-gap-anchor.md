@@ -45,7 +45,7 @@ Reference demo:
 
 ```bash
 make demo
-go run ./cmd/sim -scenario real-gap
+go run ./cmd/gpu-reconcile-scheduler sim -scenario real-gap
 ```
 
 Expected line:

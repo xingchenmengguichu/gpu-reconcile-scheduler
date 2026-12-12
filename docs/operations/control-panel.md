@@ -1,0 +1,59 @@
+# Operator console
+
+The extender can expose a small operator console on a separate listener. It is
+disabled by default. The console edits four runtime settings:
+
+| Setting | Effect |
+|---|---|
+| `reconcile_enabled` | Turns the pre-bind gate on or off. Off admits declared-only fits; use only for a documented rollback. |
+| `margin_mib` | Headroom subtracted from measured free memory. |
+| `max_age_ms` | Maximum telemetry sample age. Zero disables the age check. |
+| `weights` | Interference, accounting, and fragmentation weights. At least one must be positive. |
+
+Every accepted update increments `config_revision`, appends an audit entry, and
+sets `feature_enabled{feature="reconcile"}`. The console never changes the
+directory, leases, or a cluster.
+
+## Run
+
+```bash
+export EXTENDER_ADMIN_TOKEN="$(openssl rand -hex 16)"
+gpu-reconcile-scheduler extender \
+  -addr=:8080 \
+  -admin-addr=127.0.0.1:8081 \
+  -admin-token="$EXTENDER_ADMIN_TOKEN"
+```
+
+Open <http://127.0.0.1:8081/ui> and paste the token. The token is kept in the
+browser tab's session storage, not in a cookie or the page source.
+
+## API
+
+```bash
+curl -s -H "Authorization: Bearer $EXTENDER_ADMIN_TOKEN" \
+  http://127.0.0.1:8081/admin/config
+
+curl -s -X PUT \
+  -H "Authorization: Bearer $EXTENDER_ADMIN_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"margin_mib":256}' \
+  http://127.0.0.1:8081/admin/config
+
+curl -s -H "Authorization: Bearer $EXTENDER_ADMIN_TOKEN" \
+  http://127.0.0.1:8081/admin/audit
+```
+
+`GET /admin/config` returns the current revision and settings. `PUT` accepts a
+partial JSON object; unknown fields are rejected by the decoder. The audit ring
+holds the last 100 entries.
+
+## Security
+
+- The admin listener is separate from the scheduling API and is disabled unless
+  both `-admin-addr` and `-admin-token` are set.
+- The token is compared in constant time and read from the environment; do not
+  put it in a flag in a shared process list or in git.
+- Bind the admin listener to localhost or a management network. Do not expose it
+  through the scheduler's Service.
+- The console is an operator convenience, not a multi-tenant control plane. It
+  has no per-user identity or role model.

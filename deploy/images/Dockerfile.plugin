@@ -1,5 +1,8 @@
 # syntax=docker/dockerfile:1.7
 # Build a kube-scheduler binary with the GPU reconcile plugin registered.
+# Status: not buildable yet. plugins/kube-scheduler is a build-tagged scaffold
+# with no k8s.io dependencies and no cmd/scheduler. Keep this file as the
+# target; hack/build-images.sh skips it with an explicit message.
 # The build context is plugins/kube-scheduler, not the repository root:
 #   docker buildx build -f deploy/images/Dockerfile.plugin plugins/kube-scheduler
 FROM golang:1.24-bookworm AS build

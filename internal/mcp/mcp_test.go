@@ -1,0 +1,86 @@
+package mcp
+
+import (
+	"bufio"
+	"bytes"
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+func call(id int, method string, params any) string {
+	payload, _ := json.Marshal(map[string]any{
+		"jsonrpc": "2.0",
+		"id":      id,
+		"method":  method,
+		"params":  params,
+	})
+	return string(payload) + "\n"
+}
+
+func TestServe(t *testing.T) {
+	var input bytes.Buffer
+	input.WriteString(call(1, "initialize", map[string]any{}))
+	input.WriteString(`{"jsonrpc":"2.0","method":"notifications/initialized"}` + "\n")
+	input.WriteString(call(2, "tools/list", map[string]any{}))
+	input.WriteString(call(3, "tools/call", map[string]any{
+		"name":      "run_scenario",
+		"arguments": map[string]any{"scenario": "ledger"},
+	}))
+	input.WriteString(call(4, "ping", map[string]any{}))
+
+	var output bytes.Buffer
+	if err := Serve(&input, &output); err != nil {
+		t.Fatal(err)
+	}
+	scanner := bufio.NewScanner(&output)
+	var lines []string
+	for scanner.Scan() {
+		lines = append(lines, scanner.Text())
+	}
+	if err := scanner.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(lines) != 4 {
+		t.Fatalf("responses = %d, want 4:\n%s", len(lines), output.String())
+	}
+	if !strings.Contains(lines[1], "list_scenarios") {
+		t.Fatalf("tools/list response is missing tools: %s", lines[1])
+	}
+	if !strings.Contains(lines[2], "scenario=ledger") {
+		t.Fatalf("run_scenario response is missing output: %s", lines[2])
+	}
+}
+
+func TestExplainReconcile(t *testing.T) {
+	var input bytes.Buffer
+	input.WriteString(call(1, "tools/call", map[string]any{
+		"name": "explain_reconcile",
+		"arguments": map[string]any{
+			"request_mib":       4096,
+			"measured_free_mib": 4096,
+			"margin_mib":        512,
+			"sample_age_ms":     1000,
+			"max_age_ms":        10000,
+		},
+	}))
+	var output bytes.Buffer
+	if err := Serve(&input, &output); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), "measured_shortfall") {
+		t.Fatalf("unexpected response: %s", output.String())
+	}
+}
+
+func TestUnknownMethod(t *testing.T) {
+	var input bytes.Buffer
+	input.WriteString(call(1, "missing", map[string]any{}))
+	var output bytes.Buffer
+	if err := Serve(&input, &output); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), "method not found") {
+		t.Fatalf("unexpected response: %s", output.String())
+	}
+}

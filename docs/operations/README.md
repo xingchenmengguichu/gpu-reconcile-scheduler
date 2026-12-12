@@ -1,14 +1,17 @@
 # Operations
 
-The reference core is a research prototype. This page covers the signals you can observe in the simulator and the extension surfaces, and the failure paths you can diagnose. It is not a production runbook. For triage cadence, deprecation, and release maintenance, see [maintenance.md](maintenance.md). The metric contract is in [metrics.md](metrics.md); the Grafana dashboards are in [deploy/dashboards/README.md](../../deploy/dashboards/README.md); the branch rules are in [branch-protection.md](branch-protection.md).
+The reference core is a research prototype. This page covers the signals you can observe in the simulator and the extension surfaces, and the failure paths you can diagnose. It is not a production runbook. For triage cadence, deprecation, and release maintenance, see [maintenance.md](maintenance.md). The metric contract is in [metrics.md](metrics.md); the local stack is in [observability.md](observability.md); alerts and first checks are in [alerting.md](alerting.md) and [runbook.md](runbook.md); the operator console is in [control-panel.md](control-panel.md); the Grafana dashboards are in [deploy/dashboards/README.md](../../deploy/dashboards/README.md); the branch rules are in [branch-protection.md](branch-protection.md); the workflow and gate map is in [ci.md](ci.md).
 
 ## What runs
 
 | Process | State | What it does |
 |---|---|---|
 | Reference core and simulator | Stable | Runs the loop in one process; no cluster |
-| HTTP extender | Beta | Filter, prioritize, and preempt over HTTP; no bind |
-| kube-scheduler plugin | Alpha | Filter and Score hooks are stubs; no Reserve, PreBind, or Bind |
+| HTTP decision service | Beta | Filter, prioritize, and transactional preempt over HTTP; no bind |
+| CLI and MCP | Beta | One binary; read-only tools and a config validator |
+| File telemetry | Beta | `nvidia-smi` snapshot parser and exporter source |
+| Operator console | Beta | Separate admin listener; margin, age, weights, gate switch |
+| kube-scheduler plugin | Alpha | The scheduler-agnostic core implements Filter, Score, Reserve, PreBind, Unreserve, and a Bind callback; the kube-scheduler adapter is a stub |
 
 The core keeps cards, leases, events, and metrics in memory. A restart loses them. A deployment that needs durable state must add persistence before it can be operated as a service.
 
@@ -23,12 +26,12 @@ The core keeps cards, leases, events, and metrics in memory. A restart loses the
 | `StartupFailures` | Binds that failed after admission | Check the gate, telemetry, and the workload's start path |
 | `Completed` | Leases released after a successful run | Compare with admitted |
 | `DeadlineMet` | Pods that met a deadline | Check the deadline policy and queue delay |
-| `Reclaimed` | Leases evicted through the executor; a direct `Reclaim` call is not counted | Check the audit event and the lease list |
+| `Reclaimed` | Leases evicted or expired through the executor | Check the audit event and the lease list |
 | `ReconcileGapMiB` | Sum of observed declared-minus-measured gaps | Inspect per-card values before acting |
 
 When you export these values, name them `subsystem_name_unit`, for example `scheduler_reconcile_gap_mib` or `scheduler_admitted_total`. Keep the unit in the name.
 
-The reference executor increments admitted, completed, and reclaimed. The rejected, startup-failure, deadline, and gap counters are available but need a caller. Treat a zero in those fields as "not recorded", not as "none happened".
+The reference executor increments admitted, completed, and reclaimed; the simulator also increments rejected and gap. The startup-failure and deadline counters still need a caller. Treat a zero in those fields as "not recorded", not as "none happened".
 
 Audit events carry the pod, the card, the time, and a detail string. An empty audit trail means the decision cannot be reconstructed; treat that as a defect.
 
@@ -99,9 +102,7 @@ Change one key at a time. Record the old value, the new value, and the scenario 
 | `reconcile.margin_mib` | Lower margin admits unsafe binds | Keep an evidence page for the change |
 | `telemetry.max_age` | Longer age accepts stale data | Test with a stale sample |
 | `scoring.*_weight` | Changes placement order | Run the interference scenario |
-| `governance.ledger_half_life` | Changes fairness | Run the ledger scenario |
-| `fault.retry_limit` | Hides a persistent failure | Check rejection reasons |
-| Feature gates | Experimental behavior | Keep off by default |
+| `reconcile.enabled` | Disables the gate and admits declared-only fits | Use only for a documented rollback; record the reason |
 
 ## Rollback
 

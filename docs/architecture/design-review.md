@@ -11,7 +11,7 @@ A pre-bind reconciliation gate plus a terminal-state occupancy contract, express
 | Level | Claim | Evidence | Status |
 |---|---|---|---|
 | Mechanism | The gate rejects a declared fit when measured free memory minus the margin is below the request | `make demo`, unit tests | Proven |
-| Effect | Controlled traces show average startup failures per run 8.7 → 0, completion 8/16 → 16/16, idle occupancy 26.9% → 0, share deviation 9.51 → 1.19 pp | Research matrix, summarized in `evidence/` | Measured once; not independently replicated |
+| Effect | Reference demos show 4/8 → 8/8 placed, 0/8 → 8/8 sensitive isolated, 8.33 → 1.67 pp deviation, and 1 → 0 idle leases | `make demo`, evidence pages | Deterministic on small inputs; not a production result |
 | Product | The scheduler can replace or extend a production scheduler | None | Not claimed |
 
 ## What is new and what is borrowed
@@ -23,12 +23,15 @@ A pre-bind reconciliation gate plus a terminal-state occupancy contract, express
 | Fairness accounting | DRF, quotas, queue weights | A cumulative ledger (`pkg/ledger`) instead of an instantaneous share | Policy choice, not a new algorithm |
 | Seven interfaces | Scheduler framework stages | A dependency-free core that runs without a cluster | Low; an architecture choice |
 
-The seven-stage vocabulary and the extender/plugin surfaces are standard Kubernetes practice. The contribution is the gate and the occupancy contract.
+The seven-stage vocabulary is this project's structure. The HTTP decision
+service uses a card-based protocol, not the kube-scheduler extender API; the
+kube-scheduler adapter is a scaffold. The contribution is the gate and the
+occupancy contract.
 
 ## What the evidence supports
 
 - The demo numbers are deterministic and checked by `make docs-check` against the simulator, both README files, and the evidence pages.
-- The controlled numbers come from the research matrix. The full harness is not in this repository; the evidence pages record the conditions and the boundary. This is a provenance gap, not a hidden result.
+- A larger controlled matrix from an earlier archive is not reproduced in this repository. The evidence pages state only what the shipped commands print; do not cite the earlier numbers as results of this repository.
 - There is no same-workload comparison against HAMi, Volcano, Kueue, or KAI. The project does not claim one.
 - There is no real-cluster validation and no real OOM measurement. The single-card anchor measures free-memory accounting only.
 

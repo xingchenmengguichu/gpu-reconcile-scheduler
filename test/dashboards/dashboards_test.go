@@ -6,14 +6,21 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
+	"strings"
 	"testing"
 )
 
+type target struct {
+	Expr string `json:"expr"`
+}
+
 type panel struct {
-	ID          int    `json:"id"`
-	Type        string `json:"type"`
-	Title       string `json:"title"`
-	Description string `json:"description"`
+	ID          int      `json:"id"`
+	Type        string   `json:"type"`
+	Title       string   `json:"title"`
+	Description string   `json:"description"`
+	Targets     []target `json:"targets"`
 	GridPos     struct {
 		H int `json:"h"`
 		W int `json:"w"`
@@ -43,13 +50,82 @@ type dashboard struct {
 	Links []link `json:"links"`
 }
 
+// metricLabels is the label contract for every metric a dashboard may query.
+// It mirrors docs/operations/metrics.md; a new metric or label must be added
+// here before a panel can use it.
+var metricLabels = map[string]map[string]bool{
+	"extender_requests_total":                  {"method": true},
+	"extender_errors_total":                    {"method": true},
+	"extender_request_duration_seconds_bucket": {"method": true, "le": true},
+	"reconcile_decisions_total":                {"decision": true, "reason": true, "node": true, "card": true},
+	"reconcile_gap_mib":                        {"node": true, "card": true},
+	"directory_stale_cards":                    {"node": true, "card": true},
+	"feasibility_rejections_total":             {"reason": true, "node": true, "card": true},
+	"execute_bind_total":                       {"node": true, "card": true},
+	"execute_bind_failures_total":              {"reason": true},
+	"evaluate_completed_total":                 {"tenant": true},
+	"evaluate_startup_failures_total":          {},
+	"lease_active_total":                       {"tenant": true},
+	"lease_reclaimed_total":                    {"reason": true},
+	"lease_terminal_total":                     {"state": true},
+	"governance_share_deviation_pp":            {},
+	"governance_tenant_share_deviation_pp":     {"tenant": true},
+	"governance_ledger_entries_total":          {"tenant": true},
+	"config_revision":                          {},
+	"feature_enabled":                          {"feature": true},
+	"telemetry_free_mib":                       {"node": true, "card": true},
+	"telemetry_used_mib":                       {"node": true, "card": true},
+	"telemetry_stale_cards":                    {"node": true, "card": true},
+	"telemetry_sample_age_seconds":             {"node": true, "card": true},
+	"telemetry_cards":                          {"node": true},
+	"telemetry_snapshot_timestamp_seconds":     {},
+	"telemetry_load_errors_total":              {},
+	"up":                                       {"job": true, "instance": true},
+	"scheduler:extender_error_ratio:5m":        {},
+	"scheduler:extender_request_rate:5m":       {},
+	"scheduler:reconcile_reject_ratio:5m":      {},
+}
+
+var labelPattern = regexp.MustCompile(`([a-zA-Z_][a-zA-Z0-9_]*)\s*=~?\s*"`)
+
+// checkExpression verifies that every metric selector in a PromQL expression
+// names a known metric and uses only labels declared for that metric.
+func checkExpression(expr string) string {
+	found := false
+	for metric, allowed := range metricLabels {
+		index := strings.Index(expr, metric)
+		if index < 0 {
+			continue
+		}
+		found = true
+		rest := expr[index+len(metric):]
+		if !strings.HasPrefix(strings.TrimSpace(rest), "{") {
+			continue
+		}
+		open := strings.Index(rest, "{")
+		close := strings.Index(rest, "}")
+		if open < 0 || close < open {
+			continue
+		}
+		for _, match := range labelPattern.FindAllStringSubmatch(rest[open:close], -1) {
+			if !allowed[match[1]] {
+				return "metric " + metric + " has no label " + match[1]
+			}
+		}
+	}
+	if !found {
+		return "expression does not reference a known metric"
+	}
+	return ""
+}
+
 func TestDashboards(t *testing.T) {
 	paths, err := filepath.Glob(filepath.Join("..", "..", "deploy", "dashboards", "*.json"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(paths) != 3 {
-		t.Fatalf("dashboard count = %d, want 3", len(paths))
+	if len(paths) != 4 {
+		t.Fatalf("dashboard count = %d, want 4", len(paths))
 	}
 
 	uids := make(map[string]bool)
@@ -91,6 +167,14 @@ func TestDashboards(t *testing.T) {
 			}
 			if p.Type != "row" && p.Type != "text" && p.Description == "" {
 				t.Fatalf("%s: panel %q has no description", path, p.Title)
+			}
+			for _, target := range p.Targets {
+				if target.Expr == "" {
+					continue
+				}
+				if problem := checkExpression(target.Expr); problem != "" {
+					t.Fatalf("%s: panel %q: %s: %s", path, p.Title, problem, target.Expr)
+				}
 			}
 		}
 

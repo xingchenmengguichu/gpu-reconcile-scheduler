@@ -14,8 +14,8 @@ Read [AGENTS.md](AGENTS.md) for the hard rules, [docs/style-guide.md](docs/style
 
 | Branch | Purpose | Rules |
 |---|---|---|
-| `main` | Release history | Pull request only; `build and test` and `repository guards`; no force push or deletion |
-| `dev` | Integration | Default target for feature work |
+| `main` | Release history | Pull request only; `ci gate`; no force push or deletion |
+| `dev` | Integration | Default target for feature work; `ci gate` |
 | `feature/<short-name>` | One change | Branch from `dev`, rebase on `dev`, pull request to `dev` |
 | `hotfix/<short-name>` | Release fix | Branch from `main`, pull request to `main`, then merge back to `dev` |
 
@@ -81,7 +81,7 @@ Tests use deterministic inputs. No wall-clock sleeps, no random seeds without a 
 
 ## RFC and ADR
 
-Open an RFC issue before work that changes any of the following. Use the [design discussion](.github/ISSUE_TEMPLATE/design.yml) template and read [docs/rfcs/README.md](docs/rfcs/README.md).
+Open an RFC issue before work that changes any of the following. Use the [design discussion](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/issues/new?template=design.yml) template and read [docs/rfcs/README.md](docs/rfcs/README.md).
 
 - A public interface in `pkg/model/interfaces.go`
 - A configuration key, default, or feature-gate default
@@ -108,7 +108,7 @@ The full protocol is in [docs/contributing/review.md](docs/contributing/review.m
 
 - Put explanations in `docs/`. Put measured claims in `evidence/`.
 - Every evidence page follows the fixed structure: Claim, Setup, Result, Boundary, Reproduce.
-- Every number points to a command in `make demo` or `go run ./cmd/sim -scenario ...`.
+- Every number points to a command in `make demo` or `go run ./cmd/gpu-reconcile-scheduler sim -scenario ...`.
 - Do not promote a research result to a product claim. State the platform, the controlled conditions, and what was not measured.
 
 ## Security

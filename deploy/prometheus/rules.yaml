@@ -14,6 +14,7 @@ groups:
             Declared free memory exceeds measured free memory by more than
             2 GiB on {{ $labels.node }}/{{ $labels.card }} for 10 minutes.
             New binds on this card may fail at startup.
+          runbook_url: https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#reconcilegaphigh
 
       - alert: StaleCardTelemetry
         expr: max by (node, card) (directory_stale_cards) > 0
@@ -26,6 +27,7 @@ groups:
           description: >-
             The extender has seen a stale sample for {{ $labels.node }}/{{ $labels.card }}
             for 5 minutes. The gate rejects the card until a fresh sample arrives.
+          runbook_url: https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#stalecardtelemetry
 
       - alert: ExtenderErrorRateHigh
         expr: >-
@@ -43,6 +45,7 @@ groups:
             More than 5 percent of filter, prioritize, or preempt requests have
             failed for 10 minutes. Check API server connectivity and stale
             telemetry before allowing new binds.
+          runbook_url: https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#extendererrorratehigh
 
       - alert: ExtenderLatencyHigh
         expr: >-
@@ -59,3 +62,31 @@ groups:
             The 95th percentile extender latency has exceeded one second for
             10 minutes. Check the scheduler extender timeout before it starts
             failing calls.
+          runbook_url: https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#extenderlatencyhigh
+
+      - alert: ExtenderDown
+        expr: up{job="extender"} == 0
+        for: 5m
+        labels:
+          severity: critical
+          component: extender
+        annotations:
+          summary: Extender scrape target is down
+          description: >-
+            Prometheus has failed to scrape the extender for 5 minutes. The
+            scheduler may be falling back to stock placement or failing calls.
+          runbook_url: https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#extenderdown
+
+      - alert: TelemetrySampleOld
+        expr: max by (node, card) (telemetry_sample_age_seconds) > 30
+        for: 5m
+        labels:
+          severity: warning
+          component: telemetry
+        annotations:
+          summary: GPU telemetry sample is older than 30 seconds
+          description: >-
+            The file exporter has not seen a fresh sample for
+            {{ $labels.node }}/{{ $labels.card }} for 5 minutes. The gate will
+            mark the card stale once the configured max age is exceeded.
+          runbook_url: https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#telemetrysampleold

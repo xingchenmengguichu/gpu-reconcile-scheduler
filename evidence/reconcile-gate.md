@@ -2,7 +2,7 @@
 
 ## Claim
 
-A pre-bind gate that compares measured free memory with the request plus a margin rejects placements the declared view would admit. In the reference demo, the stock path places 4 of 8 pods and the gate places 8 of 8 after the holder releases. In the controlled study, average startup failures per run fall from 8.7 to 0.
+A pre-bind gate that compares measured free memory with the request plus a margin rejects placements the declared view would admit. In the reference demo, the stock path places 4 of 8 pods and the gate places 8 of 8 after the holder releases.
 
 ## Setup
 
@@ -26,14 +26,15 @@ The gate also rejects a card marked stale, and a card whose measured sample is o
 
 ## Result
 
-| Path | Placed | Unplaced | Startup failures |
-|---|---|---|---|
-| Stock | 4/8 | 4 | Not measured; the startup check prevents the bind |
-| Reconcile gate | 8/8 | 0 | 0 |
+| Path | Placed | Unplaced |
+|---|---|---|
+| Stock | 4/8 | 4 |
+| Reconcile gate | 8/8 | 0 |
 
-Reference research result: average controlled startup failures per run `8.7 → 0`.
-
-The demo and the controlled study use different baselines. The demo's stock path checks measured memory before it places a pod, so it strands capacity instead of binding an unsafe pod. The controlled study's baseline trusts the declared view and counts the pods that fail at startup. Both are failures of the same missing gate, but they are not the same measurement. Do not convert one into the other.
+The demo's stock path checks measured memory before it places a pod, so it
+strands capacity instead of binding an unsafe pod. The demo is not a startup
+failure measurement: it shows the admission decision. A larger controlled
+matrix is not reproduced in this repository.
 
 ## Boundary
 
@@ -48,7 +49,7 @@ The demo and the controlled study use different baselines. The demo's stock path
 
 ```bash
 make demo
-go run ./cmd/sim -scenario reconcile
+go run ./cmd/gpu-reconcile-scheduler sim -scenario reconcile
 ```
 
 Expected line:

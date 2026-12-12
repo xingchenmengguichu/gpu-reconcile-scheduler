@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>GPU Reconcile Scheduler / Operator console</title>
+  <link rel="stylesheet" href="/ui/style.css">
+</head>
+<body>
+  <header>
+    <div>
+      <p class="eyebrow">GPU Reconcile Scheduler</p>
+      <h1>Operator console</h1>
+    </div>
+    <a class="back" href="/metrics">metrics</a>
+  </header>
+
+  <main>
+    <section class="card">
+      <h2>Connection</h2>
+      <p class="note">The token stays in this browser tab. The admin listener is separate from the scheduling API and is disabled by default.</p>
+      <label>Bearer token
+        <input id="token" type="password" autocomplete="off" placeholder="EXTENDER_ADMIN_TOKEN">
+      </label>
+      <button id="connect" type="button">Connect</button>
+      <p id="status" class="status" role="status"></p>
+    </section>
+
+    <section class="card">
+      <h2>Reconciliation</h2>
+      <label class="switch">
+        <input id="enabled" type="checkbox">
+        <span>Gate enabled</span>
+      </label>
+      <div class="grid">
+        <label>Margin (MiB)
+          <input id="margin" type="number" min="0" step="1">
+        </label>
+        <label>Max sample age (ms)
+          <input id="max_age" type="number" min="0" step="1000">
+        </label>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Score weights</h2>
+      <div class="grid three">
+        <label>Interference
+          <input id="w_interference" type="number" min="0" step="0.1">
+        </label>
+        <label>Accounting
+          <input id="w_accounting" type="number" min="0" step="0.1">
+        </label>
+        <label>Fragmentation
+          <input id="w_fragmentation" type="number" min="0" step="0.1">
+        </label>
+      </div>
+      <div class="actions">
+        <button id="save" type="button">Apply</button>
+        <button id="reload" type="button" class="secondary">Reload</button>
+      </div>
+      <p id="revision" class="note"></p>
+    </section>
+
+    <section class="card">
+      <h2>Audit</h2>
+      <table>
+        <thead><tr><th>Time (UTC)</th><th>Actor</th><th>Revision</th><th>Fields</th></tr></thead>
+        <tbody id="audit"></tbody>
+      </table>
+    </section>
+  </main>
+
+  <script src="/ui/app.js"></script>
+</body>
+</html>

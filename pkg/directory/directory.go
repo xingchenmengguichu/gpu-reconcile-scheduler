@@ -59,6 +59,7 @@ func (d *Directory) Bind(cardID string, pod model.Pod) {
 		c.UsedSlices += pod.Slices
 		c.DeclaredFreeMiB -= pod.MemoryMiB
 		c.MeasuredFreeMiB -= pod.MemoryMiB
+		c.MeasuredUsedMiB += pod.MemoryMiB
 	}
 }
 
@@ -70,6 +71,7 @@ func (d *Directory) Release(cardID string, pod model.Pod) {
 		c.UsedSlices -= pod.Slices
 		c.DeclaredFreeMiB += pod.MemoryMiB
 		c.MeasuredFreeMiB += pod.MemoryMiB
+		c.MeasuredUsedMiB -= pod.MemoryMiB
 	}
 }
 

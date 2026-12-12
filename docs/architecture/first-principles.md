@@ -47,7 +47,8 @@ The loop is the product. Each stage answers one question and has one failure res
 | Feasibility | Does the request fit the form, slices, and declared memory? | Skip the card |
 | Score | Which feasible card is the best neighbor? | Deterministic tie-break |
 | Execute | Bind the pod and open a lease | Roll back; a partial bind is a defect |
-| Reclaim | Does an active lease still have work? | Expire it and return capacity || Evaluate | What happened, and can it be replayed? | Keep the audit event |
+| Reclaim | Does an active lease still have work? | Expire it and return capacity |
+| Evaluate | What happened, and can it be replayed? | Keep the audit event |
 
 ## Design rules
 

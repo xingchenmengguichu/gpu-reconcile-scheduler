@@ -24,7 +24,7 @@ description: Change or review the pre-bind reconciliation gate. Use when editing
 
 ```bash
 go test ./pkg/reconcile
-go run ./cmd/sim -scenario reconcile
+go run ./cmd/gpu-reconcile-scheduler sim -scenario reconcile
 make verify
 ```
 
@@ -45,7 +45,7 @@ make verify
 - `pkg/model/types.go`
 - `api/protocol/types.go`
 - `pkg/config/config.go`
-- `cmd/sim/main.go`
+- `pkg/scenarios/scenarios.go`
 
 ## Evidence
 

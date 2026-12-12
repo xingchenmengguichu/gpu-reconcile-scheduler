@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "gpu-reconcile-scheduler": {
+      "command": "/absolute/path/to/gpu-reconcile-scheduler",
+      "args": ["mcp"]
+    }
+  }
+}

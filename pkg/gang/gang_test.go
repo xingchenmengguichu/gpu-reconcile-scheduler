@@ -1,0 +1,261 @@
+package gang
+
+import (
+	"errors"
+	"reflect"
+	"testing"
+
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/directory"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/evaluate"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/execute"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/feasibility"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/lease"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/reconcile"
+)
+
+func newExecutor(cards []model.Card) *execute.Executor {
+	return &execute.Executor{
+		Directory: directory.New(cards),
+		Leases:    lease.New(),
+		Recorder:  &evaluate.Recorder{},
+	}
+}
+
+func testCards() []model.Card {
+	return []model.Card{
+		{ID: "card-0", Node: "node-0", SliceCount: 2, MemoryMiB: 8192, DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192},
+		{ID: "card-1", Node: "node-0", SliceCount: 2, MemoryMiB: 8192, DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192},
+	}
+}
+
+func TestPlanPlacementsAllFit(t *testing.T) {
+	cards := testCards()
+	original := append([]model.Card(nil), cards...)
+	req := Request{
+		Pods: []model.Pod{
+			{ID: "pod-0", Slices: 1, MemoryMiB: 2048},
+			{ID: "pod-1", Slices: 2, MemoryMiB: 4096},
+			{ID: "pod-2", Slices: 1, MemoryMiB: 2048},
+		},
+		Cards: []model.Card{cards[1], cards[0]},
+	}
+
+	placements, err := PlanPlacements(req, reconcile.Gate{}, feasibility.Checker{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []model.Placement{
+		{Node: "node-0", CardID: "card-0"},
+		{Node: "node-0", CardID: "card-1"},
+		{Node: "node-0", CardID: "card-0"},
+	}
+	if !reflect.DeepEqual(placements, want) {
+		t.Fatalf("placements = %+v, want %+v", placements, want)
+	}
+	if !reflect.DeepEqual(cards, original) {
+		t.Fatalf("input cards were mutated: %+v", cards)
+	}
+}
+
+func TestPlanPlacementsDeterministic(t *testing.T) {
+	cards := testCards()
+	req := Request{
+		Pods:  []model.Pod{{ID: "pod-0", Slices: 1, MemoryMiB: 2048}, {ID: "pod-1", Slices: 1, MemoryMiB: 2048}},
+		Cards: []model.Card{cards[1], cards[0]},
+	}
+	first, err := PlanPlacements(req, reconcile.Gate{}, feasibility.Checker{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Cards = []model.Card{cards[0], cards[1]}
+	second, err := PlanPlacements(req, reconcile.Gate{}, feasibility.Checker{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(first, second) {
+		t.Fatalf("output depends on input card order: %+v versus %+v", first, second)
+	}
+}
+
+func TestPlanPlacementsUnschedulable(t *testing.T) {
+	req := Request{
+		Pods: []model.Pod{
+			{ID: "pod-0", Slices: 1, MemoryMiB: 4096},
+			{ID: "pod-1", Slices: 1, MemoryMiB: 4097},
+		},
+		Cards: []model.Card{{
+			ID: "card-0", Node: "node-0", SliceCount: 4,
+			MemoryMiB: 8192, DeclaredFreeMiB: 8192, MeasuredFreeMiB: 16384,
+		}},
+	}
+	_, err := PlanPlacements(req, reconcile.Gate{}, feasibility.Checker{})
+	if err == nil {
+		t.Fatal("expected an unschedulable error")
+	}
+	if !errors.Is(err, ErrUnschedulable) {
+		t.Fatalf("error does not wrap ErrUnschedulable: %v", err)
+	}
+	var unschedulable *UnschedulableError
+	if !errors.As(err, &unschedulable) {
+		t.Fatalf("error type = %T, want *UnschedulableError", err)
+	}
+	if unschedulable.PodID != "pod-1" {
+		t.Fatalf("pod ID = %q, want pod-1", unschedulable.PodID)
+	}
+	if unschedulable.Reason != feasibility.ReasonDeclaredMemory {
+		t.Fatalf("reason = %q, want %q", unschedulable.Reason, feasibility.ReasonDeclaredMemory)
+	}
+}
+
+func TestPlanPlacementsCapacityExhaustion(t *testing.T) {
+	req := Request{
+		Pods: []model.Pod{
+			{ID: "pod-0", Slices: 1, MemoryMiB: 1024},
+			{ID: "pod-1", Slices: 1, MemoryMiB: 1024},
+		},
+		Cards: []model.Card{{
+			ID: "card-0", Node: "node-0", SliceCount: 1,
+			MemoryMiB: 8192, DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192,
+		}},
+	}
+	_, err := PlanPlacements(req, reconcile.Gate{}, feasibility.Checker{})
+	var unschedulable *UnschedulableError
+	if !errors.As(err, &unschedulable) {
+		t.Fatalf("error = %v, want *UnschedulableError", err)
+	}
+	if unschedulable.PodID != "pod-1" || unschedulable.Reason != feasibility.ReasonSlices {
+		t.Fatalf("unschedulable = %+v", unschedulable)
+	}
+}
+
+func TestReserveRollsBackUnknownCard(t *testing.T) {
+	exec := newExecutor(testCards())
+	pods := []model.Pod{
+		{ID: "pod-0", Slices: 1, MemoryMiB: 1024},
+		{ID: "pod-1", Slices: 1, MemoryMiB: 1024},
+	}
+	placements := []model.Placement{
+		{Node: "node-0", CardID: "card-0"},
+		{Node: "node-0", CardID: "missing"},
+	}
+	if _, err := Reserve(exec, placements, pods, 10); err == nil {
+		t.Fatal("expected a reserve error")
+	}
+	for _, lease := range exec.Leases.List() {
+		if lease.State == model.LeasePending || lease.State == model.LeaseActive {
+			t.Fatalf("rollback left a live lease behind: %+v", lease)
+		}
+	}
+	card, ok := exec.Directory.Card("card-0")
+	if !ok {
+		t.Fatal("card-0 disappeared")
+	}
+	if card.FreeSlices() != 2 || card.DeclaredFreeMiB != 8192 || card.MeasuredFreeMiB != 8192 {
+		t.Fatalf("rollback did not return capacity: %+v", card)
+	}
+}
+
+func TestReserveRollsBackCapacityExhaustion(t *testing.T) {
+	exec := newExecutor([]model.Card{{
+		ID: "card-0", Node: "node-0", SliceCount: 1,
+		MemoryMiB: 8192, DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192,
+	}})
+	pods := []model.Pod{
+		{ID: "pod-0", Slices: 1, MemoryMiB: 1024},
+		{ID: "pod-1", Slices: 1, MemoryMiB: 1024},
+	}
+	placements := []model.Placement{
+		{Node: "node-0", CardID: "card-0"},
+		{Node: "node-0", CardID: "card-0"},
+	}
+	if _, err := Reserve(exec, placements, pods, 10); err == nil {
+		t.Fatal("expected a reserve error")
+	}
+	card, _ := exec.Directory.Card("card-0")
+	if card.FreeSlices() != 1 || card.DeclaredFreeMiB != 8192 {
+		t.Fatalf("rollback did not return capacity: %+v", card)
+	}
+	for _, lease := range exec.Leases.List() {
+		if lease.State == model.LeasePending || lease.State == model.LeaseActive {
+			t.Fatalf("rollback left a live lease behind: %+v", lease)
+		}
+	}
+}
+
+func TestReserveAndActivate(t *testing.T) {
+	exec := newExecutor(testCards())
+	pods := []model.Pod{
+		{ID: "pod-0", Slices: 1, MemoryMiB: 2048},
+		{ID: "pod-1", Slices: 1, MemoryMiB: 2048},
+	}
+	placements := []model.Placement{
+		{Node: "node-0", CardID: "card-0"},
+		{Node: "node-0", CardID: "card-1"},
+	}
+	plan, err := Reserve(exec, placements, pods, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.LeaseIDs) != 2 {
+		t.Fatalf("lease IDs = %+v", plan.LeaseIDs)
+	}
+	for _, leaseID := range plan.LeaseIDs {
+		lease, ok := exec.Leases.Get(leaseID)
+		if !ok || lease.State != model.LeasePending {
+			t.Fatalf("lease %s is not pending: %+v", leaseID, lease)
+		}
+	}
+	if Activate(exec, append(plan.LeaseIDs, "missing"), 20) {
+		t.Fatal("activation with an unknown lease should fail")
+	}
+	for _, leaseID := range plan.LeaseIDs {
+		lease, _ := exec.Leases.Get(leaseID)
+		if lease.State != model.LeasePending {
+			t.Fatalf("failed activation changed lease %s: %+v", leaseID, lease)
+		}
+	}
+	if !Activate(exec, plan.LeaseIDs, 20) {
+		t.Fatal("activation should succeed")
+	}
+	for _, leaseID := range plan.LeaseIDs {
+		lease, _ := exec.Leases.Get(leaseID)
+		if lease.State != model.LeaseActive {
+			t.Fatalf("lease %s is not active: %+v", leaseID, lease)
+		}
+	}
+}
+
+func TestUnreserveReturnsCapacity(t *testing.T) {
+	exec := newExecutor(testCards())
+	pods := []model.Pod{
+		{ID: "pod-0", Slices: 1, MemoryMiB: 1024},
+		{ID: "pod-1", Slices: 1, MemoryMiB: 1024},
+	}
+	placements := []model.Placement{
+		{Node: "node-0", CardID: "card-0"},
+		{Node: "node-0", CardID: "card-0"},
+	}
+	plan, err := Reserve(exec, placements, pods, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	Unreserve(exec, plan.LeaseIDs, 20)
+	card, _ := exec.Directory.Card("card-0")
+	if card.FreeSlices() != 2 || card.DeclaredFreeMiB != 8192 {
+		t.Fatalf("unreserve did not return capacity: %+v", card)
+	}
+	for _, leaseID := range plan.LeaseIDs {
+		lease, _ := exec.Leases.Get(leaseID)
+		if lease.State != model.LeaseFailed {
+			t.Fatalf("lease %s state = %s, want failed", leaseID, lease.State)
+		}
+	}
+}
+
+func TestReserveLengthMismatch(t *testing.T) {
+	exec := newExecutor(testCards())
+	if _, err := Reserve(exec, []model.Placement{{Node: "node-0", CardID: "card-0"}}, nil, 0); err == nil {
+		t.Fatal("expected a length mismatch error")
+	}
+}

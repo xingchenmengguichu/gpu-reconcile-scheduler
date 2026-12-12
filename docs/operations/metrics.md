@@ -19,10 +19,10 @@ If the extender serves TLS (`-tls-cert` and `-tls-key`), set the scrape scheme t
 | `extender_requests_total` | counter | `method` | Requests to filter, prioritize, and preempt |
 | `extender_errors_total` | counter | `method` | Responses with status 400 or above |
 | `extender_request_duration_seconds` | histogram | `method` | Request latency |
-| `reconcile_decisions_total` | counter | `decision`, `reason` | Gate decisions per card |
+| `reconcile_decisions_total` | counter | `decision`, `reason`, `node`, `card` | Gate decisions per card |
 | `reconcile_gap_mib` | gauge | `node`, `card` | Declared free minus measured free memory |
 | `directory_stale_cards` | gauge | `node`, `card` | 1 when the last sample is stale, 0 otherwise |
-| `feasibility_rejections_total` | counter | `reason` | Hard-constraint failures after the gate passes |
+| `feasibility_rejections_total` | counter | `reason`, `node`, `card` | Hard-constraint failures after the gate passes |
 
 Reason codes are stable strings: `ok`, `stale_telemetry`, `measured_shortfall`, `slices`, and `declared_memory`.
 
@@ -30,29 +30,45 @@ The per-card gauges (`reconcile_gap_mib`, `directory_stale_cards`) are reset at 
 
 ## Core metrics
 
-The reference extender does not own leases or the fairness ledger. The reference core exporter (`cmd/exporter`) publishes these metrics from a deterministic scenario; a production adapter replaces it. The governance dashboard uses them.
+The reference extender does not own leases or the fairness ledger. The reference core exporter (`gpu-reconcile-scheduler exporter`) publishes these metrics from a deterministic scenario; a production adapter replaces it. The governance dashboard uses them.
 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
 | `execute_bind_total` | counter | `node`, `card` | Successful binds |
 | `execute_bind_failures_total` | counter | `reason` | Failed binds |
 | `evaluate_completed_total` | counter | `tenant` | Completed pods |
-| `evaluate_startup_failures_total` | counter | `node`, `card` | Startup failures observed by the runtime |
+| `evaluate_startup_failures_total` | counter | none | Startup failures observed by the runtime |
 | `lease_active_total` | gauge | `tenant` | Active leases |
 | `lease_reclaimed_total` | counter | `reason` | Leases expired by reclaim |
 | `lease_terminal_total` | counter | `state` | Leases that reached a terminal state |
 | `governance_share_deviation_pp` | gauge | none | Maximum share deviation |
 | `governance_tenant_share_deviation_pp` | gauge | `tenant` | Per-tenant share deviation |
 | `governance_ledger_entries_total` | counter | `tenant` | Allocations written to the ledger |
+| `telemetry_free_mib` | gauge | `node`, `card` | Measured free memory from the file exporter |
+| `telemetry_used_mib` | gauge | `node`, `card` | Measured used memory from the file exporter |
+| `telemetry_stale_cards` | gauge | `node`, `card` | 1 when the sample is older than the max age |
+| `telemetry_sample_age_seconds` | gauge | `node`, `card` | Age of the sample at the last scrape |
+| `telemetry_cards` | gauge | `node` | Cards in the last snapshot |
+| `telemetry_snapshot_timestamp_seconds` | gauge | none | Snapshot time in Unix seconds |
+| `telemetry_load_errors_total` | counter | none | Snapshot read or parse failures |
+| `config_revision` | gauge | none | Runtime configuration revision |
+| `feature_enabled` | gauge | `feature` | 1 when the runtime switch is on |
 
 ## Reference core exporter
 
 ```bash
-go run ./cmd/exporter -addr=:9090 -interval 5s
+go run ./cmd/gpu-reconcile-scheduler exporter -addr=:9090 -interval 5s
 curl -s http://127.0.0.1:9090/metrics | grep governance
 ```
 
-The exporter runs the same deterministic bind, complete, reclaim, and ledger scenario every interval. Counters accumulate; gauges are replaced. It is a way to exercise the Governance dashboard and the alert expressions without a production scheduler. It is not a production controller: it does not read a cluster, persist leases, or survive a restart.
+The exporter runs the same deterministic bind, complete, reclaim, and ledger scenario every interval. Counters accumulate; gauges are replaced. It is a way to exercise the Governance dashboard without a production scheduler. It is not a production controller: it does not read a cluster, persist leases, or survive a restart.
+
+The synthetic scenario cannot exercise the two core alerts as written:
+`lease_active_total` is 0 at scrape time and `lease_reclaimed_total` increases
+every interval, while `governance_share_deviation_pp` is the fixed ledger
+result. `deploy/prometheus/rules-core.yaml` is therefore a template for a real
+scheduler adapter, not a self-test. The extender alerts in
+`deploy/prometheus/rules.yaml` do run against the real HTTP service.
 
 ## Alerts
 
@@ -60,9 +76,16 @@ The exporter runs the same deterministic bind, complete, reclaim, and ledger sce
 
 ## Dashboards
 
-The three dashboards in `deploy/dashboards/` use these metrics. The shared tag `gpu`, `scheduler`, `reconcile` drives the dashboard dropdown; the Node and Card variables narrow every panel, and the gap table links to the Reconcile dashboard with the card selected.
+The four dashboards in `deploy/dashboards/` use these metrics. The shared tag
+set `gpu`, `scheduler`, `reconcile` drives the dashboard dropdown; the Node and
+Card variables narrow the panels that carry those labels, and the gap table
+links to the Reconcile dashboard with the card selected. The Operations
+dashboard adds health, error ratio, configuration revision, the gate switch,
+telemetry age, and an Alertmanager alert list.
 
-See [deploy/dashboards/README.md](../../deploy/dashboards/README.md) for the layout and import steps.
+See [deploy/dashboards/README.md](../../deploy/dashboards/README.md) for the
+layout and provisioning steps. The local Prometheus, Alertmanager, and Grafana
+stack is in [observability.md](observability.md).
 
 ## Adding a metric
 

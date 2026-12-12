@@ -15,15 +15,20 @@ const (
 //
 // MaxAgeMillis enables the age check; zero disables it. NowMillis is the
 // scheduling cycle's clock. A card with no sample timestamp is stale when the
-// age check is enabled.
+// age check is enabled. Disabled turns the gate into admit-all; it exists for
+// an explicit operator override, not for the default path.
 type Gate struct {
 	MarginMiB    int64
 	MaxAgeMillis int64
 	NowMillis    int64
+	Disabled     bool
 }
 
 // Check returns whether the measured view can satisfy the request.
 func (g Gate) Check(pod model.Pod, card model.Card) model.Decision {
+	if g.Disabled {
+		return model.Decision{Admit: true, Reason: ReasonOK}
+	}
 	if card.Stale {
 		return model.Decision{Admit: false, Reason: ReasonStale}
 	}

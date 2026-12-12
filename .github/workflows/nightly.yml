@@ -8,10 +8,15 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: nightly-${{ github.ref }}
+  cancel-in-progress: false
+
 jobs:
   demo:
     name: demo and evidence numbers
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -19,8 +24,9 @@ jobs:
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.24"
-          cache: false
+          go-version: "1.27.x"
+          cache: true
+          cache-dependency-path: go.mod
 
       - name: make demo
         run: |
@@ -30,7 +36,7 @@ jobs:
       - name: Check deterministic evidence numbers
         run: |
           set -o pipefail
-          go run ./cmd/sim -scenario all | tee sim.log
+          go run ./cmd/gpu-reconcile-scheduler sim -scenario all | tee sim.log
 
           check() {
             if ! grep -Fq -- "$1" sim.log; then

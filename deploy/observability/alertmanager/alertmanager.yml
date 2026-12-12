@@ -1,0 +1,17 @@
+route:
+  receiver: webhook
+  group_by: [alertname, severity, component]
+  group_wait: 10s
+  group_interval: 30s
+  repeat_interval: 1h
+
+receivers:
+  - name: webhook
+    webhook_configs:
+      - url: http://alert-sink:9099/alerts
+        send_resolved: true
+
+inhibit_rules:
+  - source_matchers: [severity="critical"]
+    target_matchers: [severity="warning"]
+    equal: [alertname, component]

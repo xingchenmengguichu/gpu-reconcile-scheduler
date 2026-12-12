@@ -24,11 +24,13 @@ description: Design or review all-or-nothing gang placement. Use when adding a g
 8. Record the outcome in the audit trail. A gang failure without a reason is a defect.
 
 ```bash
-go test ./pkg/execute ./pkg/lease
-go run ./cmd/sim -scenario reconcile
+go test ./pkg/gang ./pkg/execute ./pkg/lease
+go run ./cmd/gpu-reconcile-scheduler sim -scenario gang
 ```
 
-The reference core does not ship a gang executor and exposes no gang switch. When one lands, add a feature gate with the implementation; the procedure above is the design and review guide for that change.
+`pkg/gang` implements `PlanPlacements` (all-or-none on a card copy), `Reserve`
+(rollback on failure), `Activate`, and `Unreserve`. It is a planning library,
+not a scheduler wiring; the reference core still has no gang controller.
 
 ## Pitfalls
 
@@ -41,10 +43,10 @@ The reference core does not ship a gang executor and exposes no gang switch. Whe
 
 ## Code pointers
 
+- `pkg/gang/gang.go`
 - `pkg/execute/execute.go`
 - `pkg/lease/lease.go`
 - `pkg/model/types.go`
-- `pkg/config/config.go`
 - `pkg/feasibility/feasibility.go`
 
 ## Evidence

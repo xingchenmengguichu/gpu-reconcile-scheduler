@@ -1,5 +1,9 @@
 name: plugin
 
+# The kube-scheduler module checks also run unconditionally in ci.yml. This
+# workflow keeps a path-scoped run available, but its path filter is why no
+# check appears on unrelated pull requests.
+
 on:
   push:
     branches: [main, dev]
@@ -15,10 +19,15 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: plugin-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
   plugin:
     name: kube-scheduler plugin module
     runs-on: ubuntu-latest
+    timeout-minutes: 15
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -29,8 +38,9 @@ jobs:
         if: hashFiles('plugins/kube-scheduler/go.mod') != ''
         uses: actions/setup-go@v5
         with:
-          go-version: "1.24"
-          cache: false
+          go-version: "1.27.x"
+          cache: true
+          cache-dependency-path: plugins/kube-scheduler/go.mod
 
       - name: gofmt
         if: hashFiles('plugins/kube-scheduler/go.mod') != ''

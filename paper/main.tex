@@ -18,7 +18,7 @@
 \maketitle
 
 \begin{abstract}
-Kubernetes treats a GPU as a scalar. The scheduler trusts the declared request, while the card may already hold memory and compute that nobody declared. We make reconciliation a first-class scheduling step: observe declared and measured state, reject before bind when the measured view cannot satisfy the request, check hard feasibility, score the remaining cards, execute atomically, and give every occupancy a terminal state. A reference implementation reproduces the core mechanisms on deterministic scenarios, and a research matrix provides the controlled evidence. The design improves startup safety, interference placement, idle reclamation, fairness deviation, and cross-channel trust. It does not claim raw throughput superiority or production readiness.
+Kubernetes treats a GPU as a scalar. The scheduler trusts the declared request, while the card may already hold memory and compute that nobody declared. We make reconciliation a first-class scheduling step: observe declared and measured state, reject before bind when the measured view cannot satisfy the request, check hard feasibility, score the remaining cards, bind through the executor, and give every occupancy a terminal state. A reference implementation reproduces the core mechanisms on deterministic scenarios. The design improves startup safety, interference placement, idle reclamation, and fairness deviation. It does not claim raw throughput superiority, production readiness, or a cross-channel attestation mechanism.
 \end{abstract}
 
 \section{Introduction}
@@ -30,7 +30,7 @@ The paper makes three contributions:
 \begin{enumerate}[leftmargin=1.2em]
   \item A seven-stage loop---observe, reconcile, feasibility, score, execute, reclaim, evaluate---with one narrow interface per stage.
   \item A reference implementation with deterministic demos for reconciliation, interference placement, cumulative fairness, and a real single-GPU accounting anchor.
-  \item An evidence discipline that separates the reference scenario from the research matrix and states the boundary of every claim.
+  \item An evidence discipline that keeps every reported number tied to a shipped command and states the boundary of each claim.
 \end{enumerate}
 
 \section{Problem and Principles}
@@ -53,10 +53,10 @@ Figure~\ref{fig:loop} shows the seven stages. Each stage owns one interface and 
 \begin{tikzpicture}[node distance=1.4cm, every node/.style={font=\small}, stage/.style={draw, rounded corners, align=center, minimum width=2.6cm, minimum height=1.0cm, fill=blue!6}]
   \node[stage] (observe) {Observe\\dual-track directory};
   \node[stage, right=of observe] (reconcile) {Reconcile\\declared vs measured};
-  \node[stage, right=of reconcile] (feasible) {Feasibility\\shape / slices / memory};
+  \node[stage, right=of reconcile] (feasible) {Feasibility\\slices / memory / freshness};
   \node[stage, below=of feasible] (score) {Score\\interference / accounting};
-  \node[stage, left=of score] (execute) {Execute\\bind / gang / split};
-  \node[stage, left=of execute] (reclaim) {Reclaim\\lease / idle / preempt};
+  \node[stage, left=of score] (execute) {Execute\\bind / lease};
+  \node[stage, left=of execute] (reclaim) {Reclaim\\lease / idle};
   \node[stage, below=of reclaim] (evaluate) {Evaluate\\metrics / audit};
   \draw[-{Latex}] (observe) -- (reconcile);
   \draw[-{Latex}] (reconcile) -- (feasible);
@@ -71,64 +71,46 @@ Figure~\ref{fig:loop} shows the seven stages. Each stage owns one interface and 
 \end{figure}
 
 \subsection{Interfaces}
-The core defines seven interfaces: \texttt{Directory}, \texttt{Reconciler}, \texttt{Feasibility}, \texttt{Scorer}, \texttt{Executor}, \texttt{LeaseManager}, and \texttt{Evaluator}. Each has at most five methods. The implementation in this repository is dependency-free; the HTTP extender and the kube-scheduler plugin adapt the same interfaces to their wire formats.
+The core defines seven interfaces: \texttt{Directory}, \texttt{Reconciler}, \texttt{Feasibility}, \texttt{Scorer}, \texttt{Executor}, \texttt{LeaseManager}, and \texttt{Evaluator}. Each has at most five methods. The implementation in this repository is dependency-free; the HTTP decision service adapts the same interfaces to a card-based wire format. The kube-scheduler adapter is a scaffold, not a working framework plugin.
 
 \subsection{Configuration}
-The public configuration has six sections---cluster, telemetry, reconcile, scoring, governance, fault---and a feature-gate map. The default surface exposes about twenty fields. Experimental mechanisms are off by default and live behind gates. This keeps the operational surface small while preserving the research mechanisms.
+The public configuration has four sections---cluster, telemetry, reconcile, and scoring. The surface is deliberately small; a mechanism that is not implemented does not get a switch. The unimplemented governance and fault sections from an earlier draft were removed.
 
 \section{Implementation}
 The reference core is a small Go module. The directory keeps declared and measured values per card. The reconciliation gate subtracts a margin from measured free memory. The feasibility checker validates slices and declared memory. The scorer combines interference, accounting, and fragmentation. The executor binds through the directory and opens a lease; the lease manager reclaims idle contracts. The evaluator records events and aggregate metrics.
 
-Two adapters sit on top of the core. The HTTP extender exposes \texttt{/filter}, \texttt{/prioritize}, \texttt{/preempt}, and health endpoints. The kube-scheduler plugin implements the Filter and Score extension points; it does not implement Reserve, PreBind, or Bind, and a no-bind guard makes that explicit.
+Two adapters sit on top of the core. The HTTP decision service exposes \texttt{/filter}, \texttt{/prioritize}, \texttt{/preempt}, and health endpoints; its protocol is card-based, not the kube-scheduler extender API. The scheduler-agnostic core implements the Filter, Score, Reserve, PreBind, Unreserve, and Bind-callback lifecycle. The kube-scheduler framework adapter is a scaffold; it has no Kubernetes dependencies and does not implement the hooks.
 
 \section{Evaluation}
-We evaluate the mechanisms on deterministic reference scenarios. The research matrix provides the controlled evidence; the reference scenarios reproduce the mechanism with smaller inputs. Table~\ref{tab:results} reports both where they differ.
+We evaluate the mechanisms on deterministic reference scenarios. The controlled research matrix from an earlier draft is not reproduced in this repository, so the table below reports only the reference scenarios. The numbers show the mechanism on small fixed inputs, not a production gain.
 
 \begin{table}[t]
 \centering
 \small
 \begin{tabular}{lll}
 \toprule
-Mechanism & Before & After \\
+Mechanism & Baseline & With the loop \\
 \midrule
-Pre-bind reconciliation & startup failures 8.7 & 0 \\
-Interference-aware score & completion 8/16 & 16/16 \\
-Cumulative ledger & deviation 9.51 pp & 1.19 pp \\
-Idle reclaim & idle occupancy 26.9\% & 0 \\
-Cross-channel trust & attacks 20/20 & 0/20 \\
+Pre-bind reconciliation & 4/8 placed & 8/8 placed \\
+Interference-aware score & 0/8 sensitive isolated & 8/8 \\
+Cumulative ledger & 8.33 pp & 1.67 pp \\
+Idle reclaim & 1 active lease & 0 active, 2 GiB returned \\
 Real single-GPU anchor & declared free & gap = 1088 + H MiB \\
 \bottomrule
 \end{tabular}
-\caption{Controlled results. The reference demos reproduce the mechanisms on smaller deterministic inputs; the full matrix is in the research archive.}
+\caption{Reference scenario results. Each row is printed by the deterministic demo; the scenarios use small fixed inputs and are not a production benchmark.}
 \label{tab:results}
 \end{table}
 
-Figure~\ref{fig:results} visualizes the four normalized improvements. The numbers are directional: they show the mechanism working in a controlled setting, not a production gain.
-
-\begin{figure}[t]
-\centering
-\begin{tikzpicture}
-\begin{axis}[
-  ybar, bar width=14pt, width=0.9\textwidth, height=5.5cm,
-  ymin=0, ymax=100, ylabel={normalized},
-  symbolic x coords={startup, interference, deviation, idle, trust},
-  xtick=data, x tick label style={font=\small},
-  legend style={at={(0.5,1.02)}, anchor=south, legend columns=2, font=\small},
-]
-\addplot coordinates {(startup,100) (interference,50) (deviation,100) (idle,100) (trust,100)};
-\addplot coordinates {(startup,0) (interference,100) (deviation,12.5) (idle,0) (trust,0)};
-\legend{before, after}
-\end{axis}
-\end{tikzpicture}
-\caption{Normalized before/after view of the controlled results. The chart is directional; it is not a production benchmark.}
-\label{fig:results}
-\end{figure}
+The direction is consistent across the reference scenarios, but the absolute
+values are small. A controlled matrix is not reproduced in this repository, so
+the paper does not report one.
 
 \section{Related Work}
-Volcano provides a batch pipeline with gang scheduling and a vGPU memory ratio. Kueue provides quota admission and cohort borrowing. KAI provides fractional GPU and consolidation. HAMi provides an extender with per-pod device weights. These systems are mature in their own scope. This work adds a reconciliation step, measured interference, and terminal occupancy at the device level. We do not claim a same-workload win over any of them; the comparison is a mechanism comparison, not a benchmark victory.
+Volcano provides a batch pipeline with gang scheduling and a vGPU memory ratio. Kueue provides quota admission and cohort borrowing. KAI provides fractional GPU and consolidation. HAMi provides an extender with per-pod device memory and core ratios. These systems are mature in their own scope. This work adds a reconciliation step, measured-load scoring, and terminal occupancy at the device level. We do not claim a same-workload win over any of them; the comparison is a mechanism comparison, not a benchmark victory.
 
 \section{Limitations}
-The reference implementation is not a production scheduler. The real-cluster path is not validated. The single-GPU anchor proves the accounting gap, not a real out-of-memory failure; the platform overcommits memory. The research matrix is controlled, and raw throughput superiority is not claimed. The kube-scheduler plugin is alpha and does not implement the binding stages.
+The reference implementation is not a production scheduler. The real-cluster path is not validated. The single-GPU anchor proves the accounting gap, not a real out-of-memory failure; the platform overcommits memory. The reference scenarios are small and fixed, and raw throughput superiority is not claimed. The HTTP decision service uses a card-based protocol, not the kube-scheduler extender API; the kube-scheduler adapter is a scaffold and does not implement the binding hooks. Queueing, gang scheduling, device enforcement, persistence, and leader election are not implemented.
 
 \section{Conclusion}
 Reconciliation is a better first step than ranking on unverified facts. The seven-stage loop, the seven interfaces, and the lease lifecycle make the design testable and replaceable. The controlled results show where the mechanism helps and where it does not. The next step is a real shared cluster with read-only telemetry, not more synthetic matrices.

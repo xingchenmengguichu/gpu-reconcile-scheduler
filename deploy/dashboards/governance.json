@@ -37,7 +37,7 @@
           "showLineNumbers": false,
           "showMiniMap": false
         },
-        "content": "Lease and ledger panels need the core metrics. Run the reference core exporter with `go run ./cmd/exporter -addr=:9090` and scrape it; in a deployment, replace it with the scheduler adapter. See `docs/operations/metrics.md`.",
+        "content": "Lease and ledger panels need the core metrics. Run the reference core exporter with `go run ./cmd/gpu-reconcile-scheduler exporter -addr=:9090` and scrape it; in a deployment, replace it with the scheduler adapter. See `docs/operations/metrics.md`.",
         "mode": "markdown"
       },
       "title": "Reference dashboard",

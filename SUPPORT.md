@@ -37,7 +37,7 @@ Not supported:
 
 ```bash
 make demo
-go run ./cmd/sim -scenario reconcile
+go run ./cmd/gpu-reconcile-scheduler sim -scenario reconcile
 ```
 
 3. Search open and closed issues for the same behavior.

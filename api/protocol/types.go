@@ -59,18 +59,27 @@ type PrioritizeResponse struct {
 
 // Victim is one preemption candidate.
 type Victim struct {
+	LeaseID     string  `json:"lease_id,omitempty"`
 	PodID       string  `json:"pod_id"`
 	CardID      string  `json:"card_id"`
 	Priority    int     `json:"priority"`
 	RestartCost float64 `json:"restart_cost"`
+	MemoryMiB   int64   `json:"memory_mib,omitempty"`
+	Slices      int     `json:"slices,omitempty"`
 }
 
-// PreemptRequest is the extender preempt payload.
+// PreemptRequest is the extender preempt payload. Pod and Card are optional;
+// when both are empty the service only orders the supplied victims.
 type PreemptRequest struct {
+	Pod     Pod      `json:"pod,omitempty"`
+	Card    Card     `json:"card,omitempty"`
 	Victims []Victim `json:"victims"`
 }
 
-// PreemptResponse is the extender preempt result.
+// PreemptResponse is the extender preempt result. Order holds lease IDs for a
+// full request and pod IDs for the legacy sort-only request.
 type PreemptResponse struct {
-	Order []string `json:"order"`
+	Order    []string `json:"order"`
+	Feasible bool     `json:"feasible"`
+	Reason   string   `json:"reason,omitempty"`
 }
