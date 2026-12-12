@@ -72,6 +72,7 @@ nav:
   - Integrations:
       - CLI: docs/integrations/cli.md
       - MCP: docs/integrations/mcp.md
+      - kube-scheduler extender: docs/integrations/kube-scheduler-extender.md
   - Security: docs/security/threat-model.md
   - FAQ: docs/faq.md
   - Style guide: docs/style-guide.md

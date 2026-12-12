@@ -1,0 +1,386 @@
+package extender
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/metrics"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/reconcile"
+)
+
+const standardStamp = int64(1_000_000)
+
+func standardSnapshot(t *testing.T, cards []map[string]any) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "snapshot.json")
+	writeStandardSnapshot(t, path, cards)
+	return path
+}
+
+func writeStandardSnapshot(t *testing.T, path string, cards []map[string]any) {
+	t.Helper()
+	body := map[string]any{"sampled_at_millis": standardStamp, "cards": cards}
+	data, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func standardCard(id, node string, usedSlices int, memory, free, used int64) map[string]any {
+	return map[string]any{
+		"id": id, "node": node, "slice_count": 8, "used_slices": usedSlices,
+		"memory_mib": memory, "free_mib": free, "used_mib": used,
+		"sampled_at_millis": standardStamp,
+	}
+}
+
+func standardHandler(t *testing.T, path string) *Handler {
+	t.Helper()
+	h := NewHandler(reconcile.Gate{MarginMiB: 0}, metrics.New())
+	h.snapshotPath = path
+	return h
+}
+
+func postPath(t *testing.T, h http.Handler, path string, body any) *httptest.ResponseRecorder {
+	t.Helper()
+	data, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(data))
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	return rec
+}
+
+func gpuPod(name string, slices, memoryMiB int64) map[string]any {
+	return map[string]any{
+		"metadata": map[string]any{"name": name, "namespace": "default"},
+		"spec": map[string]any{
+			"containers": []map[string]any{{
+				"resources": map[string]any{"requests": map[string]any{
+					"nvidia.com/gpu":    slices,
+					"nvidia.com/gpumem": memoryMiB,
+				}},
+			}},
+		},
+	}
+}
+
+func TestStandardFilterByNode(t *testing.T) {
+	path := standardSnapshot(t, []map[string]any{
+		standardCard("card-q", "node-quiet", 2, 10240, 8192, 2048),
+		standardCard("card-n", "node-noisy", 2, 10240, 3072, 7168),
+	})
+	handler := standardHandler(t, path)
+	h := handler.Mux()
+	rec := postPath(t, h, "/extender/filter", map[string]any{
+		"Pod":       gpuPod("train", 2, 4096),
+		"NodeNames": []string{"node-quiet", "node-noisy", "node-nocards"},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var result ExtenderFilterResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.NodeNames == nil || len(*result.NodeNames) != 1 || (*result.NodeNames)[0] != "node-quiet" {
+		t.Fatalf("node names = %v", result.NodeNames)
+	}
+	if result.FailedNodes["node-noisy"] != reconcile.ReasonMeasuredShortfall {
+		t.Fatalf("node-noisy reason = %q", result.FailedNodes["node-noisy"])
+	}
+	if result.FailedNodes["node-nocards"] != "no_cards" {
+		t.Fatalf("node-nocards reason = %q", result.FailedNodes["node-nocards"])
+	}
+	var metricsText bytes.Buffer
+	if err := handler.registry.WritePrometheus(&metricsText); err != nil {
+		t.Fatal(err)
+	}
+	want := `reconcile_decisions_total{card="card-n",decision="reject",node="node-noisy",reason="measured_shortfall"} 1`
+	if !strings.Contains(metricsText.String(), want) {
+		t.Fatalf("standard filter metrics missing %q:\n%s", want, metricsText.String())
+	}
+}
+
+func TestStandardFilterKeepsNodeObjects(t *testing.T) {
+	path := standardSnapshot(t, []map[string]any{
+		standardCard("card-q", "node-quiet", 2, 10240, 8192, 2048),
+	})
+	h := standardHandler(t, path).Mux()
+	rec := postPath(t, h, "/extender/filter", map[string]any{
+		"Pod": gpuPod("train", 1, 1024),
+		"Nodes": map[string]any{"items": []map[string]any{
+			{"metadata": map[string]any{"name": "node-quiet"}, "spec": map[string]any{}},
+			{"metadata": map[string]any{"name": "node-nocards"}, "spec": map[string]any{}},
+		}},
+	})
+	var result ExtenderFilterResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Nodes == nil || len(result.Nodes.Items) != 1 {
+		t.Fatalf("nodes = %+v", result.Nodes)
+	}
+	var node struct {
+		Metadata struct {
+			Name string `json:"name"`
+		} `json:"metadata"`
+	}
+	if err := json.Unmarshal(result.Nodes.Items[0], &node); err != nil {
+		t.Fatal(err)
+	}
+	if node.Metadata.Name != "node-quiet" {
+		t.Fatalf("kept node = %q", node.Metadata.Name)
+	}
+}
+
+func TestStandardFilterAdmitsNonGPUPod(t *testing.T) {
+	h := NewHandler(reconcile.Gate{}, metrics.New()).Mux()
+	rec := postPath(t, h, "/extender/filter", map[string]any{
+		"Pod": map[string]any{
+			"metadata": map[string]any{"name": "web", "namespace": "default"},
+			"spec":     map[string]any{"containers": []map[string]any{{}}},
+		},
+		"NodeNames": []string{"node-a", "node-b"},
+	})
+	var result ExtenderFilterResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.NodeNames == nil || len(*result.NodeNames) != 2 {
+		t.Fatalf("non-GPU pod should be admitted on every node: %+v", result)
+	}
+	if result.Error != "" {
+		t.Fatalf("error = %q", result.Error)
+	}
+}
+
+func TestStandardPrioritizeSensitivePrefersQuietNode(t *testing.T) {
+	path := standardSnapshot(t, []map[string]any{
+		standardCard("card-q", "node-quiet", 2, 10240, 8192, 2048),
+		standardCard("card-n", "node-noisy", 2, 10240, 5120, 5120),
+	})
+	h := standardHandler(t, path).Mux()
+	pod := gpuPod("infer", 2, 2048)
+	pod["metadata"].(map[string]any)["annotations"] = map[string]string{AnnotationSensitive: "true"}
+	rec := postPath(t, h, "/extender/prioritize", map[string]any{
+		"Pod":       pod,
+		"NodeNames": []string{"node-quiet", "node-noisy"},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var scores HostPriorityList
+	if err := json.Unmarshal(rec.Body.Bytes(), &scores); err != nil {
+		t.Fatal(err)
+	}
+	if len(scores) != 2 {
+		t.Fatalf("scores = %+v", scores)
+	}
+	if scores[0].Host != "node-quiet" || scores[0].Score <= scores[1].Score {
+		t.Fatalf("quiet node should rank first: %+v", scores)
+	}
+	for _, score := range scores {
+		if score.Score < 0 || score.Score > MaxExtenderPriority {
+			t.Fatalf("score %d outside 0..%d", score.Score, MaxExtenderPriority)
+		}
+	}
+}
+
+func TestStandardPreemptFiltersOnlyKnownVictims(t *testing.T) {
+	path := standardSnapshot(t, []map[string]any{
+		standardCard("card-q", "node-quiet", 2, 10240, 8192, 2048),
+		standardCard("card-n", "node-noisy", 6, 10240, 3072, 7168),
+		standardCard("card-f", "node-full", 7, 10240, 1024, 9216),
+	})
+	h := standardHandler(t, path).Mux()
+	victim := func(name, card string, slices, memory int64) map[string]any {
+		pod := gpuPod(name, slices, memory)
+		pod["metadata"].(map[string]any)["uid"] = name + "-uid"
+		pod["metadata"].(map[string]any)["annotations"] = map[string]string{AnnotationCard: card}
+		return pod
+	}
+	rec := postPath(t, h, "/extender/preempt", map[string]any{
+		"Pod": gpuPod("train", 2, 4096),
+		"NodeNameToVictims": map[string]any{
+			"node-noisy": map[string]any{"Pods": []map[string]any{
+				victim("noisy-victim", "card-n", 4, 2048),
+			}},
+			"node-full": map[string]any{"Pods": []map[string]any{
+				victim("small-victim", "card-f", 1, 512),
+			}},
+			"node-quiet": map[string]any{"Pods": []map[string]any{
+				victim("unplaced-victim", "unknown-card", 1, 512),
+			}},
+		},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var result ExtenderPreemptionResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := result.NodeNameToMetaVictims["node-noisy"]; !ok {
+		t.Fatalf("noisy node should stay after its victim is counted: %+v", result.NodeNameToMetaVictims)
+	}
+	if _, ok := result.NodeNameToMetaVictims["node-full"]; ok {
+		t.Fatalf("node-full cannot fit even after preemption: %+v", result.NodeNameToMetaVictims)
+	}
+	if _, ok := result.NodeNameToMetaVictims["node-quiet"]; !ok {
+		t.Fatalf("unknown victim placement should pass through: %+v", result.NodeNameToMetaVictims)
+	}
+}
+
+func TestStandardPreemptPassesMetaVictims(t *testing.T) {
+	h := standardHandler(t, standardSnapshot(t, []map[string]any{
+		standardCard("card-q", "node-a", 2, 10240, 8192, 2048),
+	})).Mux()
+	rec := postPath(t, h, "/extender/preempt", map[string]any{
+		"Pod": gpuPod("train", 1, 1024),
+		"NodeNameToMetaVictims": map[string]any{
+			"node-a": map[string]any{"Pods": []map[string]any{{"UID": "victim-1"}}, "NumPDBViolations": 0},
+		},
+	})
+	var result ExtenderPreemptionResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := result.NodeNameToMetaVictims["node-a"]; !ok {
+		t.Fatalf("meta victims cannot be placed by card and must pass through: %+v", result)
+	}
+}
+
+func TestStandardFilterRejectsMilliGPU(t *testing.T) {
+	path := standardSnapshot(t, []map[string]any{
+		standardCard("card-q", "node-quiet", 2, 10240, 8192, 2048),
+	})
+	h := standardHandler(t, path).Mux()
+	pod := gpuPod("bad", 1, 1024)
+	pod["spec"].(map[string]any)["containers"] = []map[string]any{{
+		"resources": map[string]any{"requests": map[string]any{"nvidia.com/gpu": "500m"}},
+	}}
+	rec := postPath(t, h, "/extender/filter", map[string]any{
+		"Pod":       pod,
+		"NodeNames": []string{"node-quiet"},
+	})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400", rec.Code)
+	}
+}
+
+func TestStandardFilterWithoutSnapshotReportsError(t *testing.T) {
+	h := NewHandler(reconcile.Gate{}, metrics.New()).Mux()
+	rec := postPath(t, h, "/extender/filter", map[string]any{
+		"Pod":       gpuPod("train", 1, 1024),
+		"NodeNames": []string{"node-a"},
+	})
+	var result ExtenderFilterResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Error == "" {
+		t.Fatal("a GPU request without a snapshot must report an error")
+	}
+}
+
+func TestExtenderPodAnnotationOverrides(t *testing.T) {
+	pod := ExtenderPod{}
+	pod.Metadata.Name = "p"
+	pod.Metadata.Namespace = "ns"
+	pod.Metadata.Annotations = map[string]string{
+		AnnotationSlices:    "3",
+		AnnotationMemoryMiB: "2048",
+		AnnotationSensitive: "true",
+		AnnotationTenant:    "team-a",
+	}
+	parsed, err := extenderPod(&pod)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if parsed.ID != "ns/p" || parsed.Slices != 3 || parsed.MemoryMiB != 2048 || !parsed.Sensitive || parsed.Tenant != "team-a" {
+		t.Fatalf("unexpected pod: %+v", parsed)
+	}
+}
+
+func TestStandardCatalogMergesDirectory(t *testing.T) {
+	dir := t.TempDir()
+	writeStandardSnapshot(t, filepath.Join(dir, "node-a.json"), []map[string]any{
+		standardCard("card-a", "node-a", 0, 10240, 10240, 0),
+	})
+	writeStandardSnapshot(t, filepath.Join(dir, "node-b.json"), []map[string]any{
+		standardCard("card-b", "node-b", 0, 10240, 10240, 0),
+	})
+	h := NewHandler(reconcile.Gate{}, metrics.New())
+	h.snapshotDir = dir
+	rec := postPath(t, h.Mux(), "/extender/filter", map[string]any{
+		"Pod":       gpuPod("train", 1, 1024),
+		"NodeNames": []string{"node-a", "node-b"},
+	})
+	var result ExtenderFilterResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.NodeNames == nil || len(*result.NodeNames) != 2 {
+		t.Fatalf("both node snapshots should be merged: %+v", result)
+	}
+}
+
+func TestStandardCatalogRejectsDuplicateCardAcrossFiles(t *testing.T) {
+	dir := t.TempDir()
+	writeStandardSnapshot(t, filepath.Join(dir, "a.json"), []map[string]any{
+		standardCard("card-a", "node-a", 0, 10240, 10240, 0),
+	})
+	writeStandardSnapshot(t, filepath.Join(dir, "b.json"), []map[string]any{
+		standardCard("card-a", "node-b", 0, 10240, 10240, 0),
+	})
+	h := NewHandler(reconcile.Gate{}, metrics.New())
+	h.snapshotDir = dir
+	rec := postPath(t, h.Mux(), "/extender/filter", map[string]any{
+		"Pod":       gpuPod("train", 1, 1024),
+		"NodeNames": []string{"node-a", "node-b"},
+	})
+	var result ExtenderFilterResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Error == "" {
+		t.Fatal("a duplicate card across snapshot files must be an error")
+	}
+}
+
+func TestReadyChecksTelemetrySource(t *testing.T) {
+	ready := func(h *Handler) int {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/readyz", nil)
+		rec := httptest.NewRecorder()
+		h.Mux().ServeHTTP(rec, req)
+		return rec.Code
+	}
+	if code := ready(NewHandler(reconcile.Gate{}, metrics.New())); code != http.StatusOK {
+		t.Fatalf("card-only handler ready status = %d", code)
+	}
+	missing := NewHandler(reconcile.Gate{}, metrics.New())
+	missing.snapshotPath = filepath.Join(t.TempDir(), "missing.json")
+	if code := ready(missing); code != http.StatusServiceUnavailable {
+		t.Fatalf("missing snapshot ready status = %d, want 503", code)
+	}
+	good := NewHandler(reconcile.Gate{}, metrics.New())
+	good.snapshotPath = standardSnapshot(t, []map[string]any{
+		standardCard("card-a", "node-a", 0, 10240, 10240, 0),
+	})
+	if code := ready(good); code != http.StatusOK {
+		t.Fatalf("valid snapshot ready status = %d", code)
+	}
+}

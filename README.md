@@ -105,10 +105,12 @@ Each evidence page states the setup, the result, and the boundary. Read [evidenc
 3. **Fairness is accounted over the run.** The cumulative ledger removes the reset that an instantaneous share gives a tenant that waits. (`pkg/ledger`)
 
 The core vocabulary follows Kubernetes scheduling. The HTTP decision service
-uses a card-based protocol, not the kube-scheduler extender API, and the
-The kube-scheduler adapter is a scaffold. The seven-stage split is this project's
-structure; the contribution is the reconciliation gate and the occupancy
-contract, not a new scheduling algorithm.
+exposes two surfaces: a card-based protocol for a controller that already knows
+the cards, and the standard kube-scheduler extender protocol under `/extender`
+for an upstream scheduler. The framework adapter remains a scaffold, and the
+extender does not choose or attach a device. The seven-stage split is this
+project's structure; the contribution is the reconciliation gate and the
+occupancy contract, not a new scheduling algorithm.
 
 ## Status
 
@@ -117,7 +119,8 @@ contract, not a new scheduling algorithm.
 | Reference core and simulator | stable | deterministic, no cluster required |
 | Core exporter (reference) | stable | scenario and snapshot-file sources; a production adapter replaces it |
 | Plugin core (scheduler-agnostic) | stable | Filter, Score, Reserve, PreBind, Unreserve, Bind callback |
-| HTTP decision service | beta | filter, prioritize, and preemption planning over a card-based protocol; no bind |
+| HTTP decision service | beta | card-based filter, prioritize, and preemption planning; no bind |
+| Standard kube-scheduler extender | beta | `/extender/{filter,prioritize,preempt}`; node-level, needs a telemetry snapshot; no device enforcement |
 | Gang and preemption planning | beta | all-or-none placement and victim selection; not wired to a cluster |
 | Partition planner | prototype | placement plans only; DRA and CDI are not implemented |
 | CLI and MCP server | beta | one binary, read-only MCP tools |

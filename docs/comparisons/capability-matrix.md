@@ -9,8 +9,9 @@ project lacks it.
 
 This repository is a scheduling stage, not a scheduler replacement. It does not
 own pod lifecycle, queue admission, or kube-scheduler registration. The supported
-adapter is the HTTP decision service in `pkg/extender`; the kube-scheduler
-package is a build-tagged stub.
+adapters are the HTTP decision service in `pkg/extender`, including the standard
+kube-scheduler extender protocol under `/extender`, and the card-based API. The
+kube-scheduler framework package is a build-tagged stub.
 
 | Project | Pre-bind reconciliation | Gang | Queue and quota | Preemption transaction | Fractional GPU | Device plugin, DRA, MIG | Real kube-scheduler plugin | HA and leader election | CRDs and admission | CLI and UI | Same-workload benchmark |
 |---|---|---|---|---|---|---|---|---|---|---|---|

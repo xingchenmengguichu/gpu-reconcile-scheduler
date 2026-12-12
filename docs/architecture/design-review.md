@@ -24,9 +24,9 @@ A pre-bind reconciliation gate plus a terminal-state occupancy contract, express
 | Seven interfaces | Scheduler framework stages | A dependency-free core that runs without a cluster | Low; an architecture choice |
 
 The seven-stage vocabulary is this project's structure. The HTTP decision
-service uses a card-based protocol, not the kube-scheduler extender API; the
-kube-scheduler adapter is a scaffold. The contribution is the gate and the
-occupancy contract.
+service serves a card-based protocol and the standard kube-scheduler extender
+protocol under `/extender`; the kube-scheduler framework adapter is a scaffold.
+The contribution is the gate and the occupancy contract.
 
 ## What the evidence supports
 
