@@ -66,6 +66,7 @@ nav:
       - Alerting: docs/operations/alerting.md
       - Runbook: docs/operations/runbook.md
       - Operator console: docs/operations/control-panel.md
+      - Telemetry collector: docs/operations/collector.md
       - Dashboards: deploy/dashboards/README.md
       - Branch protection: docs/operations/branch-protection.md
       - CI: docs/operations/ci.md

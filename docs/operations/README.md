@@ -10,6 +10,7 @@ The reference core is a research prototype. This page covers the signals you can
 | HTTP decision service | Beta | Filter, prioritize, and plan preemption over HTTP; no bind |
 | CLI and MCP | Beta | One binary; read-only tools and a config validator |
 | File telemetry | Beta | `nvidia-smi` snapshot parser and exporter source |
+| Telemetry collector | Beta | `telemetry collect -push-url`; optional Helm DaemonSet; the collector image is not published. See [collector.md](collector.md) |
 | Operator console | Beta | Separate admin listener; margin, age, weights, gate switch |
 | kube-scheduler adapter | Alpha | The scheduler-agnostic core implements Filter, Score, Reserve, PreBind, Unreserve, and a Bind callback; the framework adapter is a stub |
 

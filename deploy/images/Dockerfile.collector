@@ -1,0 +1,18 @@
+# Collector image: the scheduler binary plus nvidia-smi. The Helm collector
+# DaemonSet drives the loop; this image only provides the two executables.
+# This repository does not publish the image (release is paused); build it
+# locally and set collector.image.repository/tag before enabling the chart.
+FROM golang:1.27 AS build
+WORKDIR /src
+COPY go.mod ./
+RUN go mod download
+COPY . .
+RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" \
+    -o /out/gpu-reconcile-scheduler ./cmd/gpu-reconcile-scheduler
+
+FROM nvidia/cuda:12.4.0-base-ubuntu22.04
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=build /out/gpu-reconcile-scheduler /usr/local/bin/gpu-reconcile-scheduler
+USER 65532:65532
