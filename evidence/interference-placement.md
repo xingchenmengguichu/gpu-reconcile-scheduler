@@ -10,7 +10,7 @@ Scoring a card by measured neighbor load keeps sensitive pods away from noisy on
 |---|---|
 | Topology | Two simulated cards with equal slice counts |
 | Workload | Sixteen pods, half sensitive and half noisy |
-| Stock path | First-fit spreads both classes across both cards |
+| Stock path | First-fit packs both classes onto the first card |
 | Aware path | Noisy pods go to one card; sensitive pods use the score to choose the quieter card |
 | Interference signal | Measured used memory on the candidate card |
 

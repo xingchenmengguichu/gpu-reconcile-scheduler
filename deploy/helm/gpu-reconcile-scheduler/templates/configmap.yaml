@@ -1,3 +1,4 @@
+{{- if .Values.config.create }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -5,26 +6,12 @@ metadata:
   labels:
     {{- include "gpu-reconcile-scheduler.labels" . | nindent 4 }}
 data:
-  config.yaml: |
-    config_version: v1
-    cluster:
-      nodes: 1
-      cards_per_node: 8
-      memory_mib: 24576
-      slice_count: 4
-    telemetry:
-      max_age: 10s
-      sample_interval: 1s
-    reconcile:
-      enabled: true
-      margin_mib: 512
-    scoring:
-      interference_weight: 1.0
-      accounting_weight: 1.0
-      fragmentation_weight: 0.5
-    governance:
-      deadline_aware: true
-      ledger_half_life: 60
-    fault:
-      retry_limit: 3
-      cooldown: 5s
+  config.json: |
+    {
+      "config_version": "v1",
+      "cluster": {"nodes": 1, "cards_per_node": 8, "memory_mib": 24576, "slice_count": 4},
+      "telemetry": {"max_age": "10s", "sample_interval": "1s"},
+      "reconcile": {"enabled": true, "margin_mib": 512},
+      "scoring": {"interference_weight": 1.0, "accounting_weight": 1.0, "fragmentation_weight": 0.5}
+    }
+{{- end }}
