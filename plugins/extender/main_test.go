@@ -71,6 +71,14 @@ func TestFilterRejectsStale(t *testing.T) {
 	if len(resp.Cards) != 0 || resp.Reason != reconcile.ReasonStale {
 		t.Fatalf("unexpected response: %+v", resp)
 	}
+	var metricsText bytes.Buffer
+	if err := h.registry.WritePrometheus(&metricsText); err != nil {
+		t.Fatal(err)
+	}
+	want := `reconcile_decisions_total{card="card-0",decision="reject",node="node-0",reason="stale_telemetry"} 1`
+	if !strings.Contains(metricsText.String(), want) {
+		t.Fatalf("metrics are missing node/card labels:\n%s", metricsText.String())
+	}
 }
 
 func TestFilterRejectsOldSample(t *testing.T) {

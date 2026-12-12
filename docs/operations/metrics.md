@@ -19,10 +19,10 @@ If the extender serves TLS (`-tls-cert` and `-tls-key`), set the scrape scheme t
 | `extender_requests_total` | counter | `method` | Requests to filter, prioritize, and preempt |
 | `extender_errors_total` | counter | `method` | Responses with status 400 or above |
 | `extender_request_duration_seconds` | histogram | `method` | Request latency |
-| `reconcile_decisions_total` | counter | `decision`, `reason` | Gate decisions per card |
+| `reconcile_decisions_total` | counter | `decision`, `reason`, `node`, `card` | Gate decisions per card |
 | `reconcile_gap_mib` | gauge | `node`, `card` | Declared free minus measured free memory |
 | `directory_stale_cards` | gauge | `node`, `card` | 1 when the last sample is stale, 0 otherwise |
-| `feasibility_rejections_total` | counter | `reason` | Hard-constraint failures after the gate passes |
+| `feasibility_rejections_total` | counter | `reason`, `node`, `card` | Hard-constraint failures after the gate passes |
 
 Reason codes are stable strings: `ok`, `stale_telemetry`, `measured_shortfall`, `slices`, and `declared_memory`.
 
@@ -37,7 +37,7 @@ The reference extender does not own leases or the fairness ledger. The reference
 | `execute_bind_total` | counter | `node`, `card` | Successful binds |
 | `execute_bind_failures_total` | counter | `reason` | Failed binds |
 | `evaluate_completed_total` | counter | `tenant` | Completed pods |
-| `evaluate_startup_failures_total` | counter | `node`, `card` | Startup failures observed by the runtime |
+| `evaluate_startup_failures_total` | counter | none | Startup failures observed by the runtime |
 | `lease_active_total` | gauge | `tenant` | Active leases |
 | `lease_reclaimed_total` | counter | `reason` | Leases expired by reclaim |
 | `lease_terminal_total` | counter | `state` | Leases that reached a terminal state |
@@ -52,7 +52,14 @@ go run ./cmd/exporter -addr=:9090 -interval 5s
 curl -s http://127.0.0.1:9090/metrics | grep governance
 ```
 
-The exporter runs the same deterministic bind, complete, reclaim, and ledger scenario every interval. Counters accumulate; gauges are replaced. It is a way to exercise the Governance dashboard and the alert expressions without a production scheduler. It is not a production controller: it does not read a cluster, persist leases, or survive a restart.
+The exporter runs the same deterministic bind, complete, reclaim, and ledger scenario every interval. Counters accumulate; gauges are replaced. It is a way to exercise the Governance dashboard without a production scheduler. It is not a production controller: it does not read a cluster, persist leases, or survive a restart.
+
+The synthetic scenario cannot exercise the two core alerts as written:
+`lease_active_total` is 0 at scrape time and `lease_reclaimed_total` increases
+every interval, while `governance_share_deviation_pp` is the fixed ledger
+result. `deploy/prometheus/rules-core.yaml` is therefore a template for a real
+scheduler adapter, not a self-test. The extender alerts in
+`deploy/prometheus/rules.yaml` do run against the real HTTP service.
 
 ## Alerts
 

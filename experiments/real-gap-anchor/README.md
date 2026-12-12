@@ -10,4 +10,4 @@ go run ./cmd/sim -scenario real-gap
 
 **Data.** The anchor was measured on a single RTX 4060 Laptop GPU (8 GiB) with an undeclared holder process. The holder allocated H MiB in 256 MiB chunks; the measured free memory came from `cuMemGetInfo`. The gap is linear: `gap = 1088 + H` MiB, with Spearman correlation 1.0 across H = 0..6144 MiB.
 
-**Boundary.** The same platform overcommits memory through WDDM/WSL2, so the anchor proves the accounting gap, not a real out-of-memory failure. The full 280-pair measurement is in the private research archive. This repository replays the aggregate values in `data/real-gap.csv`.
+**Boundary.** The same platform overcommits memory through WDDM/WSL2, so the anchor proves the accounting gap, not a real out-of-memory failure. The repository carries seven aggregate rows in `data/real-gap.csv`; the full 280-pair measurement is not in this repository.

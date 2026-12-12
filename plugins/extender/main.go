@@ -118,6 +118,8 @@ func (h *handler) filter(w http.ResponseWriter, r *http.Request) {
 		h.registry.Add("reconcile_decisions_total", metrics.Labels{
 			"decision": decisionName(decision.Admit),
 			"reason":   decision.Reason,
+			"node":     card.Node,
+			"card":     card.ID,
 		}, 1)
 		if !decision.Admit {
 			if firstReason == "" {
@@ -127,7 +129,11 @@ func (h *handler) filter(w http.ResponseWriter, r *http.Request) {
 		}
 		fit := h.checker.Check(pod, card)
 		if !fit.Admit {
-			h.registry.Add("feasibility_rejections_total", metrics.Labels{"reason": fit.Reason}, 1)
+			h.registry.Add("feasibility_rejections_total", metrics.Labels{
+				"reason": fit.Reason,
+				"node":   card.Node,
+				"card":   card.ID,
+			}, 1)
 			if firstReason == "" {
 				firstReason = fit.Reason
 			}

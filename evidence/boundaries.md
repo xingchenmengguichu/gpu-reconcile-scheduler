@@ -38,7 +38,7 @@ What the project does claim:
 | Measured load in the score changes sensitive-pod completion in the controlled scenario | [interference-placement.md](interference-placement.md) |
 | A five-state lease with reclaim ends idle occupancy in the controlled study | [idle-reclaim.md](idle-reclaim.md) |
 | A cumulative ledger reduces share deviation in the controlled study | [governance-ledger.md](governance-ledger.md) |
-| A cross-channel check rejects the synthetic attack suite | [trust-check.md](trust-check.md) |
+| A cross-channel check rejects forged telemetry | **Not claimed**; no second channel is implemented |
 
 ## Boundary
 

@@ -1,45 +1,32 @@
-# Cross-channel trust
+# Cross-channel trust (not implemented)
 
-## Claim
+**Status: not implemented in this repository.** This page is kept as a
+historical note so the claim is not repeated as a current result.
 
-Admission requires agreement between the declared and measured channels and fresh telemetry. Four attack types succeed 20/20 against a single-channel check and 0/20 against the cross-channel check. Honest requests are accepted 80/80.
+## What the code does today
 
-## Setup
+The gate in `pkg/reconcile` checks three things:
 
-| Item | Value |
-|---|---|
-| Channels | Declared directory, measured device view, telemetry freshness |
-| Attack suite | Four attack types against the admission path |
-| Baseline | A single channel is trusted |
-| Tested path | Admission requires the channels to agree and the sample to be fresh |
-| Honest set | Requests that should be admitted |
+1. the card is not marked stale;
+2. the measured sample is not older than the configured max age;
+3. measured free memory minus the margin covers the request.
 
-An attack succeeds when the admission path accepts a request whose channels disagree or whose telemetry is stale. A false rejection on the honest set would show up as a value below 80/80.
+It does **not** compare the declared channel with the measured channel, and it
+does not ship an attack suite. A card whose declared and measured values
+disagree is admitted when the measured value still covers the request. The
+gate is an admission rule, not an authentication or attestation mechanism.
 
-The reference demo exercises the declared-versus-measured part of the check in the reconcile scenario. The full attack suite is part of the research matrix, not the demo.
+## What is not claimed
 
-## Result
+- No 20/20 attack result, no 0/20 result, and no 80/80 honest-set result. Those
+  numbers came from outside this repository and are not reproducible here.
+- No claim that forged telemetry is detected beyond the stale-sample check.
+- No security certification.
 
-| Path | Attack requests admitted | Honest requests admitted |
-|---|---|---|
-| Single-channel baseline | 20/20 | Not measured here |
-| Cross-channel check | 0/20 | 80/80 |
+## Where to work on it
 
-The cross-channel check closes the attack path without rejecting the honest set. That is the claim. It is not a claim that the check catches every forgery.
+A real cross-channel check needs a second, independently sourced channel and a
+threat model for what each channel can forge. That is a design change, not a
+documentation edit. Open an RFC before adding a claim or a switch.
 
-## Boundary
-
-- The attack suite is synthetic. It is not a security certification or a penetration test.
-- The check does not cover a privileged node root, a compromised signing key, or kernel-level forgery. Those attackers can forge both channels.
-- Honest 80/80 measures this set, not a false-positive rate over arbitrary traffic.
-- The check is not authentication. It does not identify a tenant or a node.
-- The full matrix stays in the research archive. The demo shows the mechanism on a smaller input. See [boundaries.md](boundaries.md).
-
-## Reproduce
-
-```bash
-make demo
-go run ./cmd/sim -scenario reconcile
-```
-
-The reconcile scenario shows the declared-versus-measured rejection. The attack counts come from the research matrix; this page records the result and the conditions. The gate implementation is in `pkg/reconcile/reconcile.go`.
+See [boundaries.md](boundaries.md) for the current claim boundary.

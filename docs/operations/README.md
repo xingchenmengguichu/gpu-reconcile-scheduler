@@ -8,7 +8,7 @@ The reference core is a research prototype. This page covers the signals you can
 |---|---|---|
 | Reference core and simulator | Stable | Runs the loop in one process; no cluster |
 | HTTP extender | Beta | Filter, prioritize, and preempt over HTTP; no bind |
-| kube-scheduler plugin | Alpha | Filter and Score hooks are stubs; no Reserve, PreBind, or Bind |
+| kube-scheduler plugin | Alpha | The scheduler-agnostic core implements Filter, Score, Reserve, PreBind, Unreserve, and a Bind callback; the kube-scheduler adapter is a stub |
 
 The core keeps cards, leases, events, and metrics in memory. A restart loses them. A deployment that needs durable state must add persistence before it can be operated as a service.
 
@@ -99,9 +99,7 @@ Change one key at a time. Record the old value, the new value, and the scenario 
 | `reconcile.margin_mib` | Lower margin admits unsafe binds | Keep an evidence page for the change |
 | `telemetry.max_age` | Longer age accepts stale data | Test with a stale sample |
 | `scoring.*_weight` | Changes placement order | Run the interference scenario |
-| `governance.ledger_half_life` | Changes fairness | Run the ledger scenario |
-| `fault.retry_limit` | Hides a persistent failure | Check rejection reasons |
-| Feature gates | Experimental behavior | Keep off by default |
+| `reconcile.enabled` | Disables the gate and admits declared-only fits | Use only for a documented rollback; record the reason |
 
 ## Rollback
 

@@ -16,7 +16,7 @@ This page names the assets, the actors, the trust boundaries, and the threats th
 | Tenant (pod spec) | Untrusted input |
 | Node root | Trusted for the node; can forge both channels |
 | Device plugin and telemetry adapter | Trusted to report; may be stale or buggy |
-| kube-scheduler and extender caller | Trusted in-cluster; the reference extender has no request authentication |
+| kube-scheduler and extender caller | Trusted in-cluster; the extender supports TLS and an optional shared bearer token, but does not identify the caller |
 | Contributor | Untrusted until review |
 
 ## Trust boundaries
@@ -31,11 +31,11 @@ This page names the assets, the actors, the trust boundaries, and the threats th
 | Threat | Impact | Mitigation | Residual risk |
 |---|---|---|---|
 | Forged declared request | Overcommit | Feasibility check and measured gate | A tenant can still request more than it uses |
-| Forged measured value | Unsafe bind or false reject | Cross-channel check and stale rejection | A privileged node root can forge both channels |
+| Forged measured value | Unsafe bind or false reject | Stale rejection and the margin gate; a cross-channel check is not implemented | A privileged node root can forge both channels |
 | Stale replay | Unsafe bind | `Card.Stale` and the telemetry max-age policy | The adapter must set the flag correctly |
 | Lease leak | Stranded capacity | Terminal states and `Executor.Reclaim` | A restart loses leases |
 | Extender spoofing | Wrong admission decisions | TLS, optional bearer token, and in-cluster network policy | A shared token does not identify the scheduler |
-| Request flood | CPU or memory denial of service | None in the reference | Needs rate limits and request bounds |
+| Request flood | CPU or memory denial of service | 1 MiB body limit and server timeouts; no per-client rate limit | A trusted network is assumed |
 | Malicious image | Supply-chain compromise | Distroless base, SBOM, cosign signatures | Images are not published yet |
 | Privileged forgery | Both channels are untrusted | None | Out of scope |
 

@@ -8,16 +8,16 @@ Terms used in the code, the evidence pages, and the comparisons.
 | Atomic bind | A bind that either places the whole request or leaves the card unchanged. A partial bind is a defect. |
 | Audit event | A record of a scheduling or lease transition. Used to reconstruct a decision. |
 | Controlled scenario | A deterministic simulator input with fixed cards and pods. It reproduces a mechanism, not a production workload. |
-| Cross-channel trust | Admission requires the declared channel and the measured channel to agree. A single channel can be forged. |
+| Cross-channel trust | A planned check that would require the declared and measured channels to agree. Not implemented; the gate checks measured free memory and sample freshness only. |
 | Cumulative ledger | Tenant usage accumulated over time instead of sampled at one instant. Used for fairness. |
 | Declared state | The accounting view: allocatable memory, requested slices, and the directory's free counters. |
 | Dual-track directory | A directory that keeps declared and measured values separately for every card. |
 | Evidence page | A page with Claim, Setup, Result, Boundary, and Reproduce sections. |
-| Extender | An HTTP service that adds filter, prioritize, or preempt behavior to kube-scheduler. It does not bind. |
-| Feasibility | Hard constraints: sharing form, free slices, declared memory, and freshness. A score never overrides feasibility. |
-| Feature gate | A configuration switch for an experimental mechanism. Defaults are off for unfinished features. |
+| Extender | An HTTP decision service with a card-based protocol. It is not the kube-scheduler extender API and it does not bind. |
+| Feasibility | Hard constraints: free slices, declared memory, and freshness. It does not check the sharing form. A score never overrides feasibility. |
+| Feature gate | A configuration switch for an experimental mechanism. This repository does not ship a feature-gate map. |
 | Gap | Declared free memory minus measured free memory. A positive gap means the ledger overstates free capacity. |
-| Gang | A group of pods that must be placed together. All members or none. |
+| Gang | A group of pods that must be placed together. All members or none. Not implemented in this repository. |
 | Idle occupancy | Capacity held by a lease with no active work. |
 | Interference | The effect of a neighbor on a sensitive pod. The reference score uses measured memory use as a proxy. |
 | Lease | An occupancy contract with a pod, a placement, a start time, and a terminal state. |

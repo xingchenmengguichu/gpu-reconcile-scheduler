@@ -11,7 +11,7 @@ Every public claim in this repository has a page. A page separates what was meas
 | [interference-placement.md](interference-placement.md) | Interference-aware score | Demo 0/8 → 8/8 sensitive; controlled 8/16 → 16/16 | `go run ./cmd/sim -scenario interference` |
 | [idle-reclaim.md](idle-reclaim.md) | Five-state lease and reclaim | Demo 1 → 0 leases, free 6144 → 8192 MiB; controlled 26.9% → 0 | `go run ./cmd/sim -scenario reclaim` |
 | [governance-ledger.md](governance-ledger.md) | Cumulative fairness ledger | Demo 8.33 → 1.67 pp; controlled 9.51 → 1.19 pp | `go run ./cmd/sim -scenario ledger` |
-| [trust-check.md](trust-check.md) | Cross-channel trust | Controlled attacks 20/20 → 0/20; honest 80/80 | `make demo` (mechanism only) |
+| [trust-check.md](trust-check.md) | Cross-channel trust | **Not implemented**; historical note only | — |
 | [boundaries.md](boundaries.md) | Claim limits | None | `make demo` |
 
 Every scenario line in the table is listed in `hack/expected-demo.txt` and checked by `make docs-check` against the simulator, both README files, and the page above.

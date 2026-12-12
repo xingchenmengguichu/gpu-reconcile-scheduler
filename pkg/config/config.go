@@ -4,17 +4,18 @@
 // not get a switch.
 package config
 
-import "time"
+import (
+	"fmt"
+	"time"
+)
 
 // Config is the root configuration.
 type Config struct {
-	Version    string           `json:"config_version"`
-	Cluster    ClusterConfig    `json:"cluster"`
-	Telemetry  TelemetryConfig  `json:"telemetry"`
-	Reconcile  ReconcileConfig  `json:"reconcile"`
-	Scoring    ScoringConfig    `json:"scoring"`
-	Governance GovernanceConfig `json:"governance"`
-	Fault      FaultConfig      `json:"fault"`
+	Version   string          `json:"config_version"`
+	Cluster   ClusterConfig   `json:"cluster"`
+	Telemetry TelemetryConfig `json:"telemetry"`
+	Reconcile ReconcileConfig `json:"reconcile"`
+	Scoring   ScoringConfig   `json:"scoring"`
 }
 
 // ClusterConfig describes the simulated or observed cluster.
@@ -25,8 +26,9 @@ type ClusterConfig struct {
 	SliceCount   int   `json:"slice_count"`
 }
 
-// TelemetryConfig controls freshness for the telemetry adapter. The reference
-// core reads the Card.Stale flag; it does not compute sample age itself.
+// TelemetryConfig controls freshness for the telemetry adapter. The gate
+// checks the sample timestamp against MaxAge; an adapter that writes samples
+// must stamp MeasuredAtMillis.
 type TelemetryConfig struct {
 	MaxAge         time.Duration `json:"max_age"`
 	SampleInterval time.Duration `json:"sample_interval"`
@@ -45,30 +47,36 @@ type ScoringConfig struct {
 	FragmentationWeight float64 `json:"fragmentation_weight"`
 }
 
-// GovernanceConfig is reserved for the governance layer. The reference ledger
-// demo fixes its own trace; the core does not read these fields yet.
-type GovernanceConfig struct {
-	DeadlineAware  bool           `json:"deadline_aware"`
-	LedgerHalfLife int            `json:"ledger_half_life"`
-	TenantQuota    map[string]int `json:"tenant_quota"`
-}
-
-// FaultConfig is reserved for the retry layer. The reference core does not
-// implement retries yet.
-type FaultConfig struct {
-	RetryLimit int           `json:"retry_limit"`
-	Cooldown   time.Duration `json:"cooldown"`
-}
-
 // Default returns the documented defaults.
 func Default() Config {
 	return Config{
-		Version:    "v1",
-		Cluster:    ClusterConfig{Nodes: 1, CardsPerNode: 8, MemoryMiB: 24576, SliceCount: 4},
-		Telemetry:  TelemetryConfig{MaxAge: 10 * time.Second, SampleInterval: time.Second},
-		Reconcile:  ReconcileConfig{Enabled: true, MarginMiB: 512},
-		Scoring:    ScoringConfig{InterferenceWeight: 1.0, AccountingWeight: 1.0, FragmentationWeight: 0.5},
-		Governance: GovernanceConfig{DeadlineAware: true, LedgerHalfLife: 60},
-		Fault:      FaultConfig{RetryLimit: 3, Cooldown: 5 * time.Second},
+		Version:   "v1",
+		Cluster:   ClusterConfig{Nodes: 1, CardsPerNode: 8, MemoryMiB: 24576, SliceCount: 4},
+		Telemetry: TelemetryConfig{MaxAge: 10 * time.Second, SampleInterval: time.Second},
+		Reconcile: ReconcileConfig{Enabled: true, MarginMiB: 512},
+		Scoring:   ScoringConfig{InterferenceWeight: 1.0, AccountingWeight: 1.0, FragmentationWeight: 0.5},
 	}
+}
+
+// Validate rejects values that would make the gate or the score undefined.
+func (c Config) Validate() error {
+	if c.Version != "v1" {
+		return fmt.Errorf("config: unsupported config_version %q", c.Version)
+	}
+	if c.Reconcile.MarginMiB < 0 {
+		return fmt.Errorf("config: reconcile.margin_mib must be >= 0")
+	}
+	if c.Telemetry.MaxAge < 0 {
+		return fmt.Errorf("config: telemetry.max_age must be >= 0")
+	}
+	if c.Telemetry.SampleInterval <= 0 {
+		return fmt.Errorf("config: telemetry.sample_interval must be > 0")
+	}
+	if c.Scoring.InterferenceWeight < 0 || c.Scoring.AccountingWeight < 0 || c.Scoring.FragmentationWeight < 0 {
+		return fmt.Errorf("config: scoring weights must be >= 0")
+	}
+	if c.Scoring.InterferenceWeight+c.Scoring.AccountingWeight+c.Scoring.FragmentationWeight <= 0 {
+		return fmt.Errorf("config: at least one scoring weight must be > 0")
+	}
+	return nil
 }
