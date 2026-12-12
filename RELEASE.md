@@ -39,13 +39,13 @@ One version string appears in several places. They move together in the same rel
 
 | Artifact | Value |
 |---|---|
-| `VERSION` | `0.0.5` |
-| Git tag | `v0.0.5` |
-| Container image tag | `0.0.5` |
-| Helm chart `version` | `0.0.5` |
-| Helm chart `appVersion` | `0.0.5` |
-| `CITATION.cff` `version` | `0.0.5` |
-| Kustomize base image tag | `0.0.5` |
+| `VERSION` | `0.0.6` |
+| Git tag | `v0.0.6` |
+| Container image tag | `0.0.6` |
+| Helm chart `version` | `0.0.6` |
+| Helm chart `appVersion` | `0.0.6` |
+| `CITATION.cff` `version` | `0.0.6` |
+| Kustomize base image tag | `0.0.6` |
 
 Compare the values before tagging. `bash hack/verify-chart-version.sh` checks
 `VERSION`, the chart, `values.yaml`, `CITATION.cff`, and the Kustomize base. A
