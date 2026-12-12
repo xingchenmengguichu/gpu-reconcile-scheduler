@@ -33,6 +33,17 @@ workflow avoids `continue-on-error` for correctness checks such as staticcheck.
 | `release` | `binaries, images, SBOM, signatures` | published release, dispatch | no run on pull requests | intentional | no |
 | `scorecard` | `OpenSSF scorecard` | branch protection rule, weekly schedule, push to `main` | no run on pull requests | intentional | no |
 
+## What the gate does not cover
+
+`ci gate` depends on the jobs in this workflow only. `e2e`, CodeQL,
+dependency review, and Scorecard are separate workflows and are not required
+contexts in the branch rulesets. The kind e2e is path-filtered and exits 0
+with a notice when Docker or the expected files are absent. A green `ci gate`
+therefore means the unit, guard, lint, plugin-untagged, observability, and DCO
+checks passed; it is not a cluster test or a security certification. Making
+those contexts required is a ruleset change, and it needs the checks to run on
+every pull request.
+
 ## Skipped versus absent
 
 GitHub renders a job as **Skipped** only when the job evaluates to `if: false`

@@ -208,6 +208,8 @@ not put a token literal in the scheduler configuration file.
 - There is no HA or leader election, and the score resolution is 0..10.
 - `test/e2e/kind/run.sh` runs a real kube-scheduler instance with this extender
   in kind and asserts that a fitting GPU pod is bound to the node while an
-  oversized pod is rejected with `measured_shortfall`. It needs Docker and kind;
-  when either is unavailable the e2e workflow prints a skip notice instead of
-  pretending the path passed.
+  oversized pod is rejected with `measured_shortfall`. It needs Docker and
+  kind; the workflow installs kind and skips with a notice when Docker is
+  unavailable. The script itself hard-fails if kind is missing. The current
+  e2e runs with margin 0 and age 0 to isolate the filter and measured-shortfall
+  path; those policies are unit-tested, not cluster-tested.

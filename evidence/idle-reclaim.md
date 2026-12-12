@@ -20,6 +20,12 @@ Every occupancy is a lease with a terminal state. Idle reclaim removes occupancy
 
 The reference demo binds one 2 GiB pod on an 8 GiB card, advances the clock past the idle window, and reclaims it.
 
+## Baseline
+
+The baseline is the same lease without calling `Executor.Reclaim`: the lease
+stays active and measured free memory remains 6144 MiB. The tested path calls
+reclaim after the idle window. The lease, pod, card, and clock are identical.
+
 ## Result
 
 | Measurement | Before | After |

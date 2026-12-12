@@ -120,10 +120,16 @@ func expectedScenarios(t *testing.T, root string) map[string]bool {
 func checkReproduce(t *testing.T, path, text string) {
 	t.Helper()
 	rel, _ := filepath.Rel(repoRoot(t), path)
-	if !strings.Contains(text, "## Result") || !strings.Contains(text, "## Reproduce") {
-		if strings.Contains(text, "## Result") {
-			t.Errorf("%s: has ## Result but no ## Reproduce", rel)
-		}
+	hasResult := strings.Contains(text, "## Result")
+	hasReproduce := strings.Contains(text, "## Reproduce")
+	if !hasResult {
+		t.Errorf("%s: missing ## Result", rel)
+	}
+	if !hasReproduce {
+		t.Errorf("%s: missing ## Reproduce", rel)
+		return
+	}
+	if !hasResult {
 		return
 	}
 	block := section(text, "## Reproduce")
@@ -151,7 +157,7 @@ func section(text, heading string) string {
 func TestEvidencePagesHaveReproduce(t *testing.T) {
 	root := repoRoot(t)
 	for _, path := range markdownFiles(t, root) {
-		if !strings.Contains(filepath.ToSlash(path), "/evidence/") {
+		if !strings.Contains(filepath.ToSlash(path), "/evidence/") || filepath.Base(path) == "README.md" {
 			continue
 		}
 		data, err := os.ReadFile(path)
@@ -159,6 +165,29 @@ func TestEvidencePagesHaveReproduce(t *testing.T) {
 			t.Fatal(err)
 		}
 		checkReproduce(t, path, string(data))
+	}
+}
+
+// comparisonEvidence lists the pages that compare a baseline path with the
+// path under test. Each one must state the baseline explicitly, including the
+// retry or wait policy when the result depends on it.
+var comparisonEvidence = []string{
+	"evidence/reconcile-gate.md",
+	"evidence/interference-placement.md",
+	"evidence/idle-reclaim.md",
+	"evidence/governance-ledger.md",
+}
+
+func TestComparisonEvidenceHasBaseline(t *testing.T) {
+	root := repoRoot(t)
+	for _, rel := range comparisonEvidence {
+		data, err := os.ReadFile(filepath.Join(root, rel))
+		if err != nil {
+			t.Fatalf("%s: %v", rel, err)
+		}
+		if strings.TrimSpace(section(string(data), "## Baseline")) == "" {
+			t.Errorf("%s: comparison page has no ## Baseline section", rel)
+		}
 	}
 }
 
@@ -212,6 +241,40 @@ func TestDocumentPathsArePortable(t *testing.T) {
 		}
 		if match := unixLocalRe.FindStringSubmatch(text); match != nil {
 			t.Errorf("%s: references a local Unix path %q", rel, match[0])
+		}
+	}
+}
+
+// TestEvidenceScenarioLinesArePinned requires every printed scenario line in
+// an evidence page to match hack/expected-demo.txt verbatim. A page cannot
+// keep an old number that the simulator no longer prints.
+func TestEvidenceScenarioLinesArePinned(t *testing.T) {
+	root := repoRoot(t)
+	data, err := os.ReadFile(filepath.Join(root, "hack", "expected-demo.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	expected := make(map[string]bool)
+	for _, line := range strings.Split(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if strings.HasPrefix(line, "scenario=") {
+			expected[line] = true
+		}
+	}
+	for _, path := range markdownFiles(t, root) {
+		if !strings.Contains(filepath.ToSlash(path), "/evidence/") || filepath.Base(path) == "README.md" {
+			continue
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		rel, _ := filepath.Rel(root, path)
+		for _, line := range strings.Split(string(data), "\n") {
+			line = strings.TrimSpace(line)
+			if strings.HasPrefix(line, "scenario=") && !expected[line] {
+				t.Errorf("%s: scenario line is not in hack/expected-demo.txt: %q", rel, line)
+			}
 		}
 	}
 }

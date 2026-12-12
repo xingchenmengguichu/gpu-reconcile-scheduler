@@ -79,7 +79,7 @@ The public configuration has four sections---cluster, telemetry, reconcile, and 
 \section{Implementation}
 The reference core is a small Go module. The directory keeps declared and measured values per card. The reconciliation gate subtracts a margin from measured free memory. The feasibility checker validates slices and declared memory. The scorer combines interference, accounting, and fragmentation. The executor binds through the directory and opens a lease; the lease manager reclaims idle contracts. The evaluator records events and aggregate metrics.
 
-Two adapters sit on top of the core. The HTTP decision service exposes \texttt{/filter}, \texttt{/prioritize}, \texttt{/preempt}, and health endpoints; its protocol is card-based, not the kube-scheduler extender API. The scheduler-agnostic core implements the Filter, Score, Reserve, PreBind, Unreserve, and Bind-callback lifecycle. The kube-scheduler framework adapter is a scaffold; it has no Kubernetes dependencies and does not implement the hooks.
+Two adapters sit on top of the core. The HTTP decision service exposes a card-based protocol at \texttt{/filter}, \texttt{/prioritize}, and \texttt{/preempt}, and the standard kube-scheduler extender protocol under \texttt{/extender}. The scheduler-agnostic core implements the Filter, Score, Reserve, PreBind, Unreserve, and Bind-callback lifecycle. The kube-scheduler framework adapter is a scaffold; it has no Kubernetes dependencies and does not implement the hooks.
 
 \section{Evaluation}
 We evaluate the mechanisms on deterministic reference scenarios. The controlled research matrix from an earlier draft is not reproduced in this repository, so the table below reports only the reference scenarios. The numbers show the mechanism on small fixed inputs, not a production gain.
@@ -91,7 +91,7 @@ We evaluate the mechanisms on deterministic reference scenarios. The controlled 
 \toprule
 Mechanism & Baseline & With the loop \\
 \midrule
-Pre-bind reconciliation & 4/8 placed & 8/8 placed \\
+Pre-bind reconciliation & 4 startup failures & 0 failures (8/8 placed both) \\
 Interference-aware score & 0/8 sensitive isolated & 8/8 \\
 Cumulative ledger & 8.33 pp & 1.67 pp \\
 Idle reclaim & 1 active lease & 0 active, 2 GiB returned \\
@@ -110,7 +110,7 @@ the paper does not report one.
 Volcano~\cite{volcano} provides a batch pipeline with gang scheduling and a vGPU memory ratio. Kueue~\cite{kueue} provides quota admission and cohort borrowing. KAI~\cite{kai} provides fractional GPU and consolidation. HAMi~\cite{hami} provides an extender with per-pod device memory and core ratios. These systems are mature in their own scope. This work adds a reconciliation step, measured-load scoring, and terminal occupancy at the device level. We do not claim a same-workload win over any of them; the comparison is a mechanism comparison, not a benchmark victory.
 
 \section{Limitations}
-The reference implementation is not a production scheduler. The real-cluster path is not validated. The single-GPU anchor proves the accounting gap, not a real out-of-memory failure; the platform overcommits memory. The reference scenarios are small and fixed, and raw throughput superiority is not claimed. The HTTP decision service uses a card-based protocol, not the kube-scheduler extender API; the kube-scheduler adapter is a scaffold and does not implement the binding hooks. Gang placement exists as a planning library, not as a scheduler wiring. Queueing, device enforcement, persistence, and leader election are not implemented.
+The reference implementation is not a production scheduler. The real-cluster path is not validated. The single-GPU anchor proves the accounting gap, not a real out-of-memory failure; the platform overcommits memory. The reference scenarios are small and fixed, and raw throughput superiority is not claimed. The HTTP decision service serves both a card-based protocol and the standard kube-scheduler extender protocol; the standard path decides a node, not a card, and the kube-scheduler framework adapter is a scaffold that does not implement the binding hooks. Gang placement exists as a planning library, not as a scheduler wiring. Queueing, device enforcement, persistence, and leader election are not implemented.
 
 \section{Conclusion}
 Reconciliation is a better first step than ranking on unverified facts. The seven-stage loop, the seven interfaces, and the lease lifecycle make the design testable and replaceable. The controlled results show where the mechanism helps and where it does not. The next step is a real shared cluster with read-only telemetry, not more synthetic matrices.
