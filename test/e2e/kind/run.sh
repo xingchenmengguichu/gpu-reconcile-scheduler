@@ -116,11 +116,7 @@ kubectl -n "$NAMESPACE" create configmap telemetry-snapshot \
 kubectl -n "$NAMESPACE" apply -f test/e2e/kind/extender.yaml
 kubectl -n "$NAMESPACE" rollout status deployment/gpu-reconcile-scheduler --timeout=180s
 
-kubectl -n "$NAMESPACE" apply -f test/e2e/kind/scheduler.yaml
-kubectl create clusterrolebinding gpu-reconcile-e2e-scheduler \
-  --clusterrole=system:kube-scheduler \
-  --serviceaccount="$NAMESPACE:scheduler" \
-  --dry-run=client -o yaml | kubectl apply -f -
+kubectl -n "$NAMESPACE" create serviceaccount scheduler --dry-run=client -o yaml | kubectl apply -f -
 
 kubectl -n "$NAMESPACE" apply -f - <<'EOF'
 apiVersion: v1
@@ -175,7 +171,8 @@ kubectl -n "$NAMESPACE" create configmap scheduler-config \
   --from-file=config.yaml="$tmp/scheduler-config.yaml" \
   --dry-run=client -o yaml | kubectl apply -f -
 
-sed "s|SCHEDULER_IMAGE|$SCHEDULER_IMAGE|g" test/e2e/kind/scheduler.yaml >"$tmp/scheduler.yaml"
+sed -e "s|SCHEDULER_IMAGE|$SCHEDULER_IMAGE|g" -e "s/NAMESPACE/$NAMESPACE/g" \
+  test/e2e/kind/scheduler.yaml >"$tmp/scheduler.yaml"
 kubectl -n "$NAMESPACE" apply -f "$tmp/scheduler.yaml"
 kubectl -n "$NAMESPACE" rollout status deployment/gpu-reconcile-scheduler-secondary --timeout=180s
 
@@ -226,10 +223,13 @@ dump_debug() {
   kubectl -n "$NAMESPACE" logs deployment/gpu-reconcile-scheduler --tail=100 >&2 || true
   kubectl get events -A --sort-by=.lastTimestamp >&2 | tail -40 || true
   echo "=== scheduler config ===" >&2
-  kubectl -n "$NAMESPACE" exec deployment/gpu-reconcile-scheduler-secondary -- cat /etc/scheduler/config.yaml >&2 || true
+  kubectl -n "$NAMESPACE" get configmap scheduler-config -o jsonpath='{.data.config\.yaml}' >&2 || true
+  echo >&2
   echo "=== scheduler permissions ===" >&2
   kubectl auth can-i list pods --as="system:serviceaccount:$NAMESPACE:scheduler" >&2 || true
-  kubectl auth can-i create pods/binding --as="system:serviceaccount:$NAMESPACE:scheduler" >&2 || true
+  kubectl auth can-i create pods --subresource=binding --as="system:serviceaccount:$NAMESPACE:scheduler" >&2 || true
+  kubectl auth can-i list configmaps -n kube-system --as="system:serviceaccount:$NAMESPACE:scheduler" >&2 || true
+  kubectl auth can-i list storageclasses --as="system:serviceaccount:$NAMESPACE:scheduler" >&2 || true
   curl -fsS http://127.0.0.1:18080/metrics >&2 || true
 }
 

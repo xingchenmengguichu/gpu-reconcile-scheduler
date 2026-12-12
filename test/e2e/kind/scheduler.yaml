@@ -3,6 +3,71 @@ kind: ServiceAccount
 metadata:
   name: scheduler
 ---
+# The scheduler's informers watch cluster state beyond pods and nodes. The
+# built-in system:kube-scheduler ClusterRole in this kind version does not
+# cover config maps and storage classes, so the informer cache never syncs and
+# the scheduler never starts a cycle. Grant the full read set explicitly.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: gpu-reconcile-e2e-scheduler
+rules:
+  - apiGroups: [""]
+    resources:
+      - pods
+      - nodes
+      - namespaces
+      - services
+      - configmaps
+      - endpoints
+      - persistentvolumes
+      - persistentvolumeclaims
+      - replicationcontrollers
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["pods/status", "nodes/status"]
+    verbs: ["patch", "update"]
+  - apiGroups: [""]
+    resources: ["pods/binding", "bindings", "events", "endpoints"]
+    verbs: ["create", "patch", "update"]
+  - apiGroups: ["storage.k8s.io"]
+    resources: ["storageclasses", "csinodes", "volumeattachments", "csistoragecapacities"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["scheduling.k8s.io"]
+    resources: ["priorityclasses"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["policy"]
+    resources: ["poddisruptionbudgets"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["events.k8s.io"]
+    resources: ["events"]
+    verbs: ["create", "patch", "update"]
+  - apiGroups: ["authentication.k8s.io"]
+    resources: ["tokenreviews"]
+    verbs: ["create"]
+  - apiGroups: ["authorization.k8s.io"]
+    resources: ["subjectaccessreviews"]
+    verbs: ["create"]
+  - apiGroups: ["resource.k8s.io"]
+    resources: ["resourceclaims", "resourceslices", "deviceclasses"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: gpu-reconcile-e2e-scheduler
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: gpu-reconcile-e2e-scheduler
+subjects:
+  - kind: ServiceAccount
+    name: scheduler
+    namespace: NAMESPACE
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
