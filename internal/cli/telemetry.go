@@ -26,6 +26,7 @@ func runTelemetry(args []string, stdout, stderr io.Writer) int {
 	node := fs.String("node", "", "node name")
 	form := fs.String("form", "timeslice", "sharing form")
 	slices := fs.Int("slice-count", 4, "slice count per card")
+	declaredFile := fs.String("declared-file", "", "optional allocator view: declared_free_mib and used_slices per card")
 	pushURL := fs.String("push-url", "", "admin telemetry endpoint; POST the snapshot after writing")
 	tokenEnv := fs.String("push-token-env", "EXTENDER_ADMIN_TOKEN", "environment variable holding the bearer token")
 	pushTimeout := fs.Duration("push-timeout", 10*time.Second, "push request timeout")
@@ -59,6 +60,17 @@ func runTelemetry(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
+	}
+	if *declaredFile != "" {
+		view, err := telemetry.LoadDeclared(*declaredFile)
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		if err := telemetry.ApplyDeclared(&snapshot, view); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
 	}
 	if err := telemetry.WriteFile(*output, snapshot); err != nil {
 		fmt.Fprintln(stderr, err)

@@ -2,8 +2,8 @@
 
 The extender reads a telemetry snapshot keyed by node. A collector can push
 one node's snapshot to the admin listener instead of requiring a shared
-ReadWriteMany volume. This page covers the shipped push path and the Helm
-DaemonSet template.
+ReadWriteMany volume. This page covers the shipped push path, the optional
+declared view, and the Helm DaemonSet template.
 
 ## Prerequisites
 
@@ -38,6 +38,44 @@ the token.
 `-push-timeout` defaults to 10 seconds. A non-2xx response fails the command
 with the status code.
 
+## Declared view and slices
+
+`nvidia-smi` reports total, used, and free memory; it does not report the
+allocator's declared channel or the slice occupancy. A component that knows
+that state can write a small JSON file and pass it with `-declared-file`:
+
+```json
+{
+  "cards": {
+    "card-0": {"declared_free_mib": 6144, "used_slices": 2},
+    "card-1": {"declared_free_mib": 7168, "used_slices": 1}
+  }
+}
+```
+
+The collector merges the file into the parsed snapshot before writing and
+pushing. Rules:
+
+- Every card ID must exist in the nvidia-smi output; an unknown ID is an error.
+- `declared_free_mib` must be within `0..memory_mib`.
+- `used_slices` must be within `0..slice_count`.
+- A field or a card that is omitted keeps the nvidia-smi fallback (`declared =
+  free`, `used_slices = 0`).
+- Unknown JSON fields are rejected.
+
+With this file, `reconcile_gap_mib` and the slice feasibility check see the
+allocator view. Without it, the shipped collector still reports a zero gap and
+zero used slices.
+
+## Readiness
+
+The extender can be used for the card API without any telemetry source. A
+deployment that points kube-scheduler at `/extender` should add
+`-require-telemetry` (for example through `extraArgs`) so `/readyz` returns 503
+when neither `-telemetry-snapshot` nor `-telemetry-dir` is configured. Without
+the flag, `/readyz` is green and every GPU filter request fails with
+`no_cards`.
+
 ## Helm DaemonSet
 
 ```yaml
@@ -52,6 +90,15 @@ collector:
     tag: v0.0.6
   existingSecret: gpu-reconcile-admin
   interval: 5s
+  declaredFile: /etc/gpu-reconcile/declared.json
+  extraVolumes:
+    - name: declared
+      configMap:
+        name: gpu-reconcile-declared
+  extraVolumeMounts:
+    - name: declared
+      mountPath: /etc/gpu-reconcile
+      readOnly: true
   nodeSelector:
     nvidia.com/gpu.present: "true"
   tolerations:
@@ -61,24 +108,23 @@ collector:
 ```
 
 The DaemonSet runs a shell loop: `nvidia-smi` writes a CSV, the binary
-converts and pushes it, then `sleep interval`. The chart fails to render if
-`collector.enabled` is true without `admin.enabled` and an admin Secret.
+converts, optionally merges the declared view, and pushes it, then
+`sleep interval`. The chart fails to render if `collector.enabled` is true
+without `admin.enabled` and an admin Secret.
 
 ## What the shipped collector does not report
 
-`nvidia-smi` does not expose allocator or sharing state. The shipped CSV has
-four fields, so the snapshot reports `used_slices: 0` and no
-`declared_free_mib`. Consequences:
+Without a `-declared-file`, the CSV has four fields, so the snapshot reports
+`used_slices: 0` and no `declared_free_mib`. Consequences:
 
 - The slice feasibility check treats every card as empty. A deployment that
-  admits by slice needs an allocator-aware collector.
+  admits by slice needs an allocator-aware declared view.
 - `reconcile_gap_mib` is zero with this collector, so the gap alert cannot
   fire from this path.
 - The measured free-memory check and the sample-age check still work.
 
-A collector that knows the allocator view can add `used_slices` and
-`declared_free_mib` to the snapshot; the parser accepts both. It can also add
-`sensitive_used_mib` when it can attribute memory to sensitive pods.
+The declared view can also carry `sensitive_used_mib` when the writer can
+attribute memory to sensitive pods; the snapshot parser accepts it.
 
 ## Security and failure behavior
 

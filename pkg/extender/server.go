@@ -46,6 +46,11 @@ type Options struct {
 	// file or the directory, not both. One file per node is the usual layout
 	// when collectors share a volume.
 	TelemetryDir string
+	// RequireTelemetry makes /readyz return 503 when no telemetry source is
+	// configured. The card API can run without one; a deployment that points
+	// kube-scheduler at /extender should set this so a green readiness probe
+	// cannot hide a path that rejects every GPU pod.
+	RequireTelemetry bool
 	// PodInventory is an optional UID-to-card view used to evaluate meta
 	// victims in the standard preempt request. Without it, meta victims pass
 	// through unchanged.
@@ -74,6 +79,7 @@ func Run(opts Options) error {
 	handler.token = opts.AuthToken
 	handler.snapshotPath = opts.TelemetrySnapshot
 	handler.snapshotDir = opts.TelemetryDir
+	handler.requireTelemetry = opts.RequireTelemetry
 	handler.inventoryPath = opts.PodInventory
 	if opts.Weights != (scoring.Weights{}) {
 		weights := runtimeconfig.WeightsJSON{
@@ -157,15 +163,16 @@ func Run(opts Options) error {
 
 // Handler is the HTTP decision service.
 type Handler struct {
-	gate          reconcile.Gate
-	checker       feasibility.Checker
-	registry      *metrics.Registry
-	store         *runtimeconfig.Store
-	token         string
-	snapshotPath  string
-	snapshotDir   string
-	inventoryPath string
-	catalog       catalogCache
+	gate             reconcile.Gate
+	checker          feasibility.Checker
+	registry         *metrics.Registry
+	store            *runtimeconfig.Store
+	token            string
+	snapshotPath     string
+	snapshotDir      string
+	requireTelemetry bool
+	inventoryPath    string
+	catalog          catalogCache
 }
 
 // NewHandler creates a handler with the default feasibility checker and score

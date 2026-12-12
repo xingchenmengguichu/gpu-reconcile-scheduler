@@ -394,6 +394,27 @@ func TestReadyChecksTelemetrySource(t *testing.T) {
 	}
 }
 
+func TestReadyRequiresTelemetry(t *testing.T) {
+	ready := func(h *Handler) int {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/readyz", nil)
+		rec := httptest.NewRecorder()
+		h.Mux().ServeHTTP(rec, req)
+		return rec.Code
+	}
+	h := NewHandler(reconcile.Gate{}, metrics.New())
+	h.requireTelemetry = true
+	if code := ready(h); code != http.StatusServiceUnavailable {
+		t.Fatalf("no source ready status = %d, want 503", code)
+	}
+	h.snapshotPath = standardSnapshot(t, []map[string]any{
+		standardCard("card-a", "node-a", 0, 10240, 10240, 0),
+	})
+	if code := ready(h); code != http.StatusOK {
+		t.Fatalf("configured source ready status = %d, want 200", code)
+	}
+}
+
 func TestReadyRejectsEmptyNode(t *testing.T) {
 	h := NewHandler(reconcile.Gate{}, metrics.New())
 	h.snapshotPath = standardSnapshot(t, []map[string]any{
