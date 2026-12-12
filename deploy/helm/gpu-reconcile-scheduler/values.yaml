@@ -6,7 +6,7 @@ registry: ghcr.io
 
 image:
   repository: xingchenmengguichu/gpu-reconcile-scheduler
-  tag: 0.0.4
+  tag: 0.0.5
   pullPolicy: IfNotPresent
 
 resources:
