@@ -17,7 +17,11 @@ database.
 
       The script requires a clean tree, creates a bundle outside the repository,
       rewrites every commit and tag, and then prints the force-push steps.
-      Recreate the release tags and notes afterwards.
+      Recreate the release tags and notes afterwards. Freeze merges during the
+      rewrite: every commit SHA, tag, and pull-request commit link changes. If
+      preserving the current pull-request history matters more than removing the
+      old string, create a fresh public repository from a clean snapshot
+      instead.
 - [ ] Accept or rewrite the commit author alias `shallowdream` in 14 commit
       headers. It uses the GitHub noreply address and exposes no personal email.
 - [ ] Decide whether to keep the hardware detail `RTX 4060 Laptop GPU` and
