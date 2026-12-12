@@ -4,4 +4,4 @@
 package version
 
 // Version is the release version, sourced from the VERSION file.
-const Version = "0.0.4"
+const Version = "0.0.5"

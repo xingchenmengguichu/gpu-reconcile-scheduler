@@ -67,19 +67,25 @@ jobs:
           OUTPUT: oci
         run: bash hack/build-images.sh
 
-      - name: Build a single-platform archive for the image SBOM
+      - name: Build single-platform archives for image SBOMs
         run: |
           version="$(tr -d '[:space:]' < VERSION)"
           mkdir -p dist/images
           # syft does not read a multi-platform OCI image index. Build one
-          # amd64 archive with a single manifest so the image scan can run;
-          # the multi-arch archive remains the signed release artifact.
+          # amd64 archive per image with a single manifest so the scan can run;
+          # the multi-arch archives remain the signed release artifacts.
           docker buildx build \
             --platform linux/amd64 \
             --file deploy/images/Dockerfile.extender \
             --build-arg VERSION="$version" \
             --tag "gpu-reconcile-extender:${version}-sbom" \
             --output "type=oci,dest=dist/images/extender-${version}-amd64.oci.tar" .
+          docker buildx build \
+            --platform linux/amd64 \
+            --file deploy/images/Dockerfile.partition \
+            --build-arg VERSION="$version" \
+            --tag "gpu-reconcile-partition:${version}-sbom" \
+            --output "type=oci,dest=dist/images/partition-${version}-amd64.oci.tar" .
 
       - name: Install syft
         uses: anchore/sbom-action/download-syft@v0
@@ -89,19 +95,14 @@ jobs:
           mkdir -p dist/sbom
           syft dir:. -o spdx-json > dist/sbom/source.spdx.json
           shopt -s nullglob
-          archives=(dist/images/*.oci.tar)
+          archives=(dist/images/*-amd64.oci.tar)
           if (( ${#archives[@]} == 0 )); then
-            echo "::warning::no image archives were produced; image SBOMs skipped"
+            echo "::warning::no single-platform image archives were produced; image SBOMs skipped"
             exit 0
           fi
           for archive in "${archives[@]}"; do
             base="$(basename "$archive" .oci.tar)"
-            # A multi-platform archive holds an image index. Ask syft for one
-            # platform first; fall back to the plain archive for single-platform
-            # output. A failure stays a warning: the source SBOM is always
-            # generated above.
-            if syft --platform linux/amd64 "oci-archive:$archive" -o spdx-json > "dist/sbom/${base}.spdx.json" 2>/dev/null \
-              || syft "oci-archive:$archive" -o spdx-json > "dist/sbom/${base}.spdx.json"; then
+            if syft "oci-archive:$archive" -o spdx-json > "dist/sbom/${base}.spdx.json"; then
               :
             else
               echo "::warning::SBOM generation failed for ${archive}; source SBOM is still available"
@@ -145,7 +146,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           shopt -s nullglob
-          files=(dist/sbom/*.json dist/checksums.txt.sigstore.json dist/images/*.sigstore.json)
+          files=(dist/sbom/*.json dist/checksums.txt.sigstore.json dist/images/*.sigstore.json dist/images/*.oci.tar)
           if (( ${#files[@]} == 0 )); then
             echo "::warning::no SBOM or signature files to attach"
             exit 0

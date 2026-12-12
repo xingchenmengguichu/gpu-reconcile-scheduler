@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.7
 # Build the HTTP scheduling extender. hack/build-images.sh builds this image
 # and never pushes it.
-FROM golang:1.24-bookworm AS build
+FROM golang:1.27-bookworm AS build
 
 WORKDIR /src
 
