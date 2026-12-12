@@ -39,12 +39,12 @@ One version string appears in several places. They move together in the same rel
 
 | Artifact | Value |
 |---|---|
-| `VERSION` | `0.0.2` |
-| Git tag | `v0.0.2` |
-| Container image tag | `0.0.2` |
-| Helm chart `version` | `0.0.2` |
-| Helm chart `appVersion` | `0.0.2` |
-| `CITATION.cff` `version` | `0.0.2` |
+| `VERSION` | `0.0.3` |
+| Git tag | `v0.0.3` |
+| Container image tag | `0.0.3` |
+| Helm chart `version` | `0.0.3` |
+| Helm chart `appVersion` | `0.0.3` |
+| `CITATION.cff` `version` | `0.0.3` |
 
 Compare the values before tagging. A mismatch blocks the release.
 
