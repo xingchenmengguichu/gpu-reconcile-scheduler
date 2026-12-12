@@ -5,7 +5,7 @@
 # target; hack/build-images.sh skips it with an explicit message.
 # The build context is plugins/kube-scheduler, not the repository root:
 #   docker buildx build -f deploy/images/Dockerfile.plugin plugins/kube-scheduler
-FROM golang:1.24-bookworm AS build
+FROM golang:1.27-bookworm AS build
 
 WORKDIR /src
 
