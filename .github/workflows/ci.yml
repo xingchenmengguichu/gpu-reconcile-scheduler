@@ -226,7 +226,7 @@ jobs:
               -v "$PWD:/work" -w /work \
               --entrypoint promtool \
               prom/prometheus:v2.55.1 \
-              check rules deploy/prometheus/rules-core.yaml deploy/prometheus/rules.yaml
+              check rules deploy/prometheus/rules-core.yaml deploy/prometheus/rules.yaml deploy/prometheus/recording.yaml
           else
             echo "::notice::Docker is unavailable; promtool check skipped"
           fi

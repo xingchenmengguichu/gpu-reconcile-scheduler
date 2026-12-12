@@ -86,10 +86,13 @@ surface has no dead switches.
 | Surface | State | Contract |
 |---|---|---|
 | Reference core and simulator | Stable | Seven interfaces; deterministic scenarios |
-| Core exporter | Stable | `gpu-reconcile-scheduler exporter`; deterministic bind, lease, and ledger metrics |
+| Core exporter | Stable | `gpu-reconcile-scheduler exporter`; scenario or snapshot-file metrics |
 | Plugin core | Stable | `pkg/plugin`; Filter, Score, Reserve, PreBind, Unreserve, Bind callback |
-| HTTP extender | Beta | Filter, prioritize, preempt; no bind |
-| Extender metrics | Stable | Prometheus text at `/metrics`; the core exporter is a reference adapter |
+| HTTP decision service | Beta | filter, prioritize, transactional preempt; no bind |
+| Gang and preemption planning | Beta | `pkg/gang`, `pkg/preempt`; planning only |
+| CLI and MCP | Beta | `cmd/gpu-reconcile-scheduler`; read-only MCP tools |
+| Operator console | Beta | Separate admin listener; disabled by default |
+| Observability | Beta | Prometheus, Alertmanager, Grafana, file telemetry |
 | kube-scheduler shim | Alpha | Framework adapter stubs; needs the kube-scheduler dependency |
 
 The extender is a separate process. It reads the cards in each HTTP request and

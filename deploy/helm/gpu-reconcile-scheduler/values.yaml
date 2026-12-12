@@ -1,11 +1,12 @@
-# The chart exposes four knobs: registry, image, resources, and optional TLS.
-# Replica count, ports, probes, and config paths stay in the templates.
+# The chart exposes registry, image, resources, optional TLS, auth, and optional
+# Prometheus Operator resources. Replica count, ports, probes, and config paths
+# stay in the templates.
 
 registry: ghcr.io
 
 image:
   repository: xingchenmengguichu/gpu-reconcile-scheduler
-  tag: 0.0.3
+  tag: 0.0.4
   pullPolicy: IfNotPresent
 
 resources:

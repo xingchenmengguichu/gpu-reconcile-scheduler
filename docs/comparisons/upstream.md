@@ -6,7 +6,7 @@ No same-workload benchmark exists in this repository. A feature list is not a be
 
 ## Same-workload status
 
-Not run. The fixed workload, configurations, metrics, and procedure are in [experiments/upstream-comparison/README.md](../../experiments/upstream-comparison/README.md). The result table stays empty until the runs exist; do not cite a win over HAMi or Volcano before then.
+Not run. The fixed workload, configurations, metrics, and procedure are in [the comparison protocol](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/experiments/upstream-comparison/README.md). The result table stays empty until the runs exist; do not cite a win over HAMi or Volcano before then.
 
 | Project | What it does | What we add | What we do not claim |
 |---|---|---|---|

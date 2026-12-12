@@ -113,7 +113,9 @@ contract, not a new scheduling algorithm.
 | Reference core and simulator | stable | deterministic, no cluster required |
 | Core exporter (reference) | stable | scenario and snapshot-file sources; a production adapter replaces it |
 | Plugin core (scheduler-agnostic) | stable | Filter, Score, Reserve, PreBind, Unreserve, Bind callback |
-| HTTP decision service | beta | filter, prioritize, preempt over a card-based protocol; no bind |
+| HTTP decision service | beta | filter, prioritize, transactional preemption over a card-based protocol; no bind |
+| Gang and preemption planning | beta | all-or-none placement and victim selection; not wired to a cluster |
+| Partition planner | prototype | placement plans only; DRA and CDI are not implemented |
 | CLI and MCP server | beta | one binary, read-only MCP tools |
 | Observability stack | beta | Prometheus, Alertmanager, Grafana, file telemetry, runbook |
 | Operator console | beta | separate admin listener, disabled by default; margin, age, weights, gate switch |

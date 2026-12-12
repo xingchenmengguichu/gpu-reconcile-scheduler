@@ -6,7 +6,7 @@ No. It is a research prototype. The reference core is in-memory, single-process,
 
 ## Does it replace kube-scheduler?
 
-No. The integration path is a kube-scheduler plugin or an HTTP extender. The plugin adapter is alpha; its Filter and Score hooks are stubs, and it does not implement Reserve, PreBind, or Bind. The core owns leases; the plugin does not.
+No. The integration path is the HTTP decision service, which uses a card-based protocol, not the kube-scheduler extender API. The kube-scheduler adapter is a scaffold: its Filter and Score hooks are stubs, and it does not implement Reserve, PreBind, or Bind. The core owns leases; the adapter does not.
 
 ## What is reconciliation?
 
@@ -26,11 +26,11 @@ The gate rejects the card. It checks the explicit stale flag and the sample age 
 
 ## How does a lease end?
 
-A lease starts active and ends in one of three terminal states: released after a successful run, expired after idle reclaim, or failed after an eviction or bind failure. The type set also defines a pending state, but the current `Acquire` path creates an active lease directly. See [interfaces/README.md](interfaces/README.md).
+A lease starts active and ends in one of three terminal states: released after a successful run, expired after idle reclaim, or failed after an eviction or bind failure. `Reserve` creates a pending lease and `Activate` promotes it. See [interfaces/README.md](interfaces/README.md).
 
 ## Does it support gang scheduling?
 
-The reference core does not ship a gang executor and exposes no gang switch. A gang implementation must place all members or none; a partial gang is a defect. See [skills/gang-atomicity/SKILL.md](../skills/gang-atomicity/SKILL.md).
+`pkg/gang` plans and reserves a group all-or-none, with rollback on failure. It is a planning library, not a scheduler: nothing wires it into kube-scheduler yet. A partial gang remains a defect. See [skills/gang-atomicity/SKILL.md](../skills/gang-atomicity/SKILL.md).
 
 ## Does it beat Volcano, Kueue, KAI, or HAMi?
 

@@ -6,6 +6,39 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.0.4] - 2026-12-12
+
+### Added
+
+- A unified `gpu-reconcile-scheduler` binary with `sim`, `exporter`, `extender`, `mcp`, `telemetry`, `config`, `version`, and `alert-sink` commands. `cmd/sim` and `cmd/exporter` remain as compatibility wrappers.
+- A read-only MCP server over stdio (`internal/mcp`) with scenario, gate, score, and configuration tools.
+- A file telemetry adapter (`pkg/telemetry`), an `nvidia-smi` snapshot parser, and `hack/collect-gpu-telemetry.sh`.
+- Runtime configuration with revisioned audit, a separate admin listener, and an operator console (`pkg/runtimeconfig`, `pkg/extender/ui`).
+- A local observability stack: Prometheus, Alertmanager, Grafana provisioning, an alert sink, and an Operations dashboard with an alert list.
+- A stable `ci gate` job, always-run plugin and observability jobs, a DCO check, actionlint, markdownlint, govulncheck, and a single required context.
+- `dev` and tag rulesets; `main`, `dev`, and tags have deletion and force-update protection.
+- `pkg/gang` all-or-none planning and `pkg/preempt` victim selection; the extender preempt response reports feasibility.
+- A partition planner (`plugins/partition`) and a capability matrix against Volcano, Kueue, KAI, and HAMi.
+
+### Changed
+
+- The README and evidence pages now report only values printed by shipped commands. The earlier controlled matrix is not reproduced in this repository.
+- The reconcile demo stamps `MeasuredAtMillis`, so its first pass fails on the measured shortfall rather than staleness.
+- `Directory.Bind`/`Release` maintain `MeasuredUsedMiB`, so the interference score is no longer constant.
+- `reconcile_decisions_total` and `feasibility_rejections_total` carry `node` and `card` labels; the dashboards filter them.
+- The kube-scheduler adapter remains a scaffold; the supported adapter is the HTTP decision service.
+- The extender protocol is documented as card-based, not the kube-scheduler extender API.
+- The config surface no longer exposes the unimplemented `governance` and `fault` sections.
+
+### Removed
+
+- The cross-channel trust claim. The gate checks measured free memory and sample freshness; it does not compare two channels.
+
+### Fixed
+
+- The real-gap scenario reads its CSV and computes the slope and rank correlation instead of printing a literal.
+- The dashboard test validates metric names and labels against the metric contract.
+
 ## [0.0.3] - 2026-12-12
 
 ### Added

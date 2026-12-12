@@ -105,7 +105,9 @@ Kubernetes 的术语沿用常规做法；HTTP 决策服务使用卡片协议，�
 | 参考核心与仿真 | stable | 确定性，无需集群 |
 | 核心指标导出器（参考） | stable | 场景与 snapshot 文件两种来源；生产适配器替换它 |
 | 插件核心（与调度器无关） | stable | Filter、Score、Reserve、PreBind、Unreserve、Bind 回调 |
-| HTTP 决策服务 | beta | filter、prioritize、preempt，使用卡片协议；不 bind |
+| HTTP 决策服务 | beta | filter、prioritize、事务化 preempt，使用卡片协议；不 bind |
+| Gang 与抢占规划 | beta | 全有或全无放置与 victim 选择；未接入集群 |
+| Partition planner | prototype | 只输出放置计划；DRA/CDI 未实现 |
 | CLI 与 MCP | beta | 单一二进制，只读 MCP 工具 |
 | 可观测性栈 | beta | Prometheus、Alertmanager、Grafana、文件遥测、runbook |
 | 操作台 | beta | 独立 admin 端口，默认关闭；可调余量、年龄、权重和门开关 |

@@ -1,6 +1,6 @@
 # Requests for comments
 
-An RFC is a design issue that changes an interface, a config key, a dependency, or a release artifact. Use the [design discussion](../../.github/ISSUE_TEMPLATE/design.yml) template.
+An RFC is a design issue that changes an interface, a config key, a dependency, or a release artifact. Use the [design discussion](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/issues/new?template=design.yml) template.
 
 ## Lifecycle
 

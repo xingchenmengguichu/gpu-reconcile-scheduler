@@ -81,7 +81,7 @@ Tests use deterministic inputs. No wall-clock sleeps, no random seeds without a 
 
 ## RFC and ADR
 
-Open an RFC issue before work that changes any of the following. Use the [design discussion](.github/ISSUE_TEMPLATE/design.yml) template and read [docs/rfcs/README.md](docs/rfcs/README.md).
+Open an RFC issue before work that changes any of the following. Use the [design discussion](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/issues/new?template=design.yml) template and read [docs/rfcs/README.md](docs/rfcs/README.md).
 
 - A public interface in `pkg/model/interfaces.go`
 - A configuration key, default, or feature-gate default

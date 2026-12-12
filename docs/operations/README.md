@@ -7,7 +7,10 @@ The reference core is a research prototype. This page covers the signals you can
 | Process | State | What it does |
 |---|---|---|
 | Reference core and simulator | Stable | Runs the loop in one process; no cluster |
-| HTTP extender | Beta | Filter, prioritize, and preempt over HTTP; no bind |
+| HTTP decision service | Beta | Filter, prioritize, and transactional preempt over HTTP; no bind |
+| CLI and MCP | Beta | One binary; read-only tools and a config validator |
+| File telemetry | Beta | `nvidia-smi` snapshot parser and exporter source |
+| Operator console | Beta | Separate admin listener; margin, age, weights, gate switch |
 | kube-scheduler plugin | Alpha | The scheduler-agnostic core implements Filter, Score, Reserve, PreBind, Unreserve, and a Bind callback; the kube-scheduler adapter is a stub |
 
 The core keeps cards, leases, events, and metrics in memory. A restart loses them. A deployment that needs durable state must add persistence before it can be operated as a service.

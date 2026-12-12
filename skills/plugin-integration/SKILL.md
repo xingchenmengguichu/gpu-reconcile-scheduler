@@ -29,7 +29,11 @@ go run ./cmd/gpu-reconcile-scheduler sim -scenario reconcile
 make verify
 ```
 
-The plugin adapter is alpha. Its Filter and Score hooks are stubs. Reserve, PreBind, and Bind are not implemented; adding one is an interface change and needs an RFC.
+`pkg/plugin` implements the scheduler-agnostic Filter, Score, Reserve, PreBind,
+Unreserve, and Bind-callback lifecycle. The kube-scheduler adapter is a stub.
+The HTTP decision service uses a card-based protocol, not the kube-scheduler
+extender API; it never binds. Adding a new framework hook is an interface change
+and needs an RFC.
 
 ## Pitfalls
 

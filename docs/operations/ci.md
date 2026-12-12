@@ -1,7 +1,7 @@
 # Continuous integration
 
 `ci gate` is the single required status context for `main` and `dev`. It is a
-job in [.github/workflows/ci.yml](../../.github/workflows/ci.yml) that depends
+job in [the CI workflow](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/.github/workflows/ci.yml) that depends
 on every other CI job, fails when a dependency reports `failure`, `cancelled`,
 or another non-success state, and allows an intentional `skipped` result with a
 notice in the log. The branch rulesets require only this context, so adding a
@@ -51,7 +51,7 @@ not reported at all.
 - **Labels on push.** The old `pull request labels` job lived in `ci.yml` with a
   pull-request-only `if`. Every push to `main` or `dev` therefore showed a
   Skipped job in the `ci` run. Labels now live in
-  [.github/workflows/labels.yml](../../.github/workflows/labels.yml), which is
+  [the labels workflow](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/.github/workflows/labels.yml), which is
   triggered only by pull requests.
 - **CodeQL only on `main`.** The push and pull-request filters listed only
   `main`, so `dev` had no CodeQL result. Both branches are covered now.

@@ -5,16 +5,16 @@
 after the required check passes. Release tags are protected separately.
 
 The repository is public, so GitHub rulesets are available and are the
-enforced control. [main-guard](../../.github/workflows/main-guard.yml) remains
+enforced control. [main-guard](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/.github/workflows/main-guard.yml) remains
 a visible backstop for a direct push.
 
 ## Rulesets
 
 | File | Target | Rules |
 |---|---|---|
-| [main.json](../../.github/rulesets/main.json) | branch `refs/heads/main` | deletion blocked, non-fast-forward blocked, pull request required, required status check `ci gate` |
-| [dev.json](../../.github/rulesets/dev.json) | branch `refs/heads/dev` | deletion blocked, non-fast-forward blocked, pull request required, required status check `ci gate` |
-| [tags.json](../../.github/rulesets/tags.json) | tag `refs/tags/v*` | deletion blocked, non-fast-forward blocked |
+| [main.json](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/.github/rulesets/main.json) | branch `refs/heads/main` | deletion blocked, non-fast-forward blocked, pull request required, required status check `ci gate` |
+| [dev.json](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/.github/rulesets/dev.json) | branch `refs/heads/dev` | deletion blocked, non-fast-forward blocked, pull request required, required status check `ci gate` |
+| [tags.json](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/.github/rulesets/tags.json) | tag `refs/tags/v*` | deletion blocked, non-fast-forward blocked |
 
 For `main` and `dev`, the pull-request rule requires 0 approvals while the
 project has one maintainer, dismisses stale approvals on push, and requires
@@ -29,7 +29,7 @@ require a code-owner review while the project is solo.
 ## Required check
 
 `ci gate` is the only required context. It is a job in
-[.github/workflows/ci.yml](../../.github/workflows/ci.yml) that waits for
+[the CI workflow](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/.github/workflows/ci.yml) that waits for
 `build and test`, `repository guards`, `plugin module`, `lint`,
 `observability assets`, and `dco sign-off`. A failure in any of them fails the
 gate; an intentional skip is allowed with a notice. The job-level and
