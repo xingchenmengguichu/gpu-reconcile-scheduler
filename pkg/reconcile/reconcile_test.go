@@ -50,3 +50,12 @@ func TestGateRejectsOldSample(t *testing.T) {
 		t.Fatal("a card without a sample timestamp must be rejected when the age check is on")
 	}
 }
+
+func TestGateDisabledAdmits(t *testing.T) {
+	gate := Gate{MarginMiB: 512, MaxAgeMillis: 10_000, NowMillis: 20_000, Disabled: true}
+	card := model.Card{ID: "stale", MemoryMiB: 8192, MeasuredFreeMiB: 0, Stale: true}
+	decision := gate.Check(model.Pod{MemoryMiB: 4096}, card)
+	if !decision.Admit || decision.Reason != ReasonOK {
+		t.Fatalf("disabled gate should admit: %+v", decision)
+	}
+}

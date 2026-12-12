@@ -5,10 +5,10 @@ repo_url: https://github.com/xingchenmengguichu/gpu-reconcile-scheduler
 repo_name: xingchenmengguichu/gpu-reconcile-scheduler
 edit_uri: edit/main/
 
-# The documentation set is rooted at the repository root so that docs/,
-# evidence/, and CONTRIBUTING.md can share one navigation. MkDocs rejects a
-# site_dir nested inside docs_dir, so the build output stays outside the repo.
-docs_dir: .
+# The documentation set is staged into .site/ by hack/build-docs.sh so the
+# repository root can hold README, docs/, evidence/, and deploy/ without making
+# MkDocs treat the config directory itself as the docs directory.
+docs_dir: .site
 site_dir: ../gpu-reconcile-scheduler-site
 exclude_docs: |
   .github/
@@ -45,6 +45,7 @@ not_in_nav: |
   paper/**/*.md
   experiments/**/*.md
   skills/**/*.md
+  skills/*.md
 
 nav:
   - Home: README.md
@@ -58,13 +59,22 @@ nav:
   - Glossary: docs/glossary.md
   - Comparisons:
       - Upstream: docs/comparisons/upstream.md
+      - Capability matrix: docs/comparisons/capability-matrix.md
   - Operations:
       - Operations: docs/operations/README.md
       - Metrics: docs/operations/metrics.md
+      - Observability: docs/operations/observability.md
+      - Alerting: docs/operations/alerting.md
+      - Runbook: docs/operations/runbook.md
+      - Operator console: docs/operations/control-panel.md
       - Dashboards: deploy/dashboards/README.md
       - Branch protection: docs/operations/branch-protection.md
+      - CI: docs/operations/ci.md
       - Publication checklist: docs/operations/publication-checklist.md
       - Maintenance: docs/operations/maintenance.md
+  - Integrations:
+      - CLI: docs/integrations/cli.md
+      - MCP: docs/integrations/mcp.md
   - Security: docs/security/threat-model.md
   - FAQ: docs/faq.md
   - Style guide: docs/style-guide.md

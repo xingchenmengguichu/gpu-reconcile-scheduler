@@ -31,8 +31,6 @@ type Executor interface {
 
 type LeaseManager interface {
     Acquire(pod Pod, placement Placement, nowMillis int64) Lease
-    Reserve(pod Pod, placement Placement, nowMillis int64) Lease
-    Activate(id string, nowMillis int64) (Lease, bool)
     Release(id string, state LeaseState, nowMillis int64) (Lease, bool)
     Reclaim(nowMillis, idleAfterMillis int64) []Lease
 }
@@ -59,7 +57,12 @@ type Evaluator interface {
 
 ![Lease lifecycle](../assets/lease-states.svg)
 
-`LeasePending` exists in the type set but `Acquire` creates an active lease directly. A reservation protocol that needs a pending phase must add it explicitly and test every transition.
+`LeasePending` is created by `Manager.Reserve` and promoted to active by
+`Manager.Activate`; `Acquire` creates an active lease directly. A reservation
+protocol that needs a pending phase uses `Reserve`/`Activate`/`Release` and must
+test every transition. `Executor.Reserve`, `Executor.Activate`, and
+`Executor.Unreserve` wrap those methods and keep the directory and the lease in
+step.
 
 Capacity return and the terminal state are two sides of the same transition. `Executor.Evict`, `Executor.Complete`, and `Executor.Reclaim` update the directory and the lease together. A direct `LeaseManager.Release` or `LeaseManager.Reclaim` updates only the lease record; use the executor when capacity must be returned. `Release` rejects a lease that is already terminal; the executor checks the active state before completion or eviction.
 
@@ -106,4 +109,4 @@ A caller that needs an error channel wraps the interface. The core does not intr
 
 `execute.Executor` also has a `Complete` method that releases an active lease after a successful run. It is a concrete method, not part of the interface.
 
-The reference simulator wires the implementations in `cmd/sim/main.go`.
+The reference simulator wires the implementations in `pkg/scenarios/scenarios.go`.

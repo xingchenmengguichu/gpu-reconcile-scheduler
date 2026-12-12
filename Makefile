@@ -2,7 +2,7 @@ SHELL := /bin/bash
 VERSION := $(shell cat VERSION)
 GO ?= go
 
-.PHONY: all build test race lint fmt fmt-check vet verify demo docs docs-check images helm clean version version-check
+.PHONY: all build test race lint fmt fmt-check vet verify demo docs docs-check images helm observability clean version version-check
 
 all: verify
 
@@ -32,14 +32,19 @@ verify: fmt-check vet test version-check
 	bash hack/verify-sensitive.sh
 	bash hack/verify-links.sh
 	bash hack/verify-docs.sh
+	bash hack/verify-observability.sh
 	bash hack/verify-ruleset.sh
 	bash hack/demo.sh
 
 demo:
 	bash hack/demo.sh
 
+observability:
+	bash hack/verify-observability.sh
+	docker compose -f deploy/observability/docker-compose.yaml up -d
+
 docs:
-	mkdocs build --strict
+	bash hack/build-docs.sh --strict
 
 docs-check:
 	bash hack/verify-docs.sh

@@ -12,7 +12,7 @@ The repository separates the scheduling loop into seven stages. Each stage has o
 |---|---|---|---|
 | Observe | `pkg/directory` | Keep declared and measured card state; return an immutable snapshot | Mark a stale card; the gate rejects it |
 | Reconcile | `pkg/reconcile` | Compare measured free memory and the request plus margin | Reject the card with a reason |
-| Feasibility | `pkg/feasibility` | Check form, free slices, declared memory, and freshness | Skip the card |
+| Feasibility | `pkg/feasibility` | Check free slices, declared memory, and freshness | Skip the card |
 | Score | `pkg/scoring` | Rank feasible cards by interference, accounting, and fragmentation | Deterministic tie-break |
 | Execute | `pkg/execute` | Bind the pod, update the directory, open a lease, record the event | A partial bind is a defect; stop and repair it |
 | Reclaim | `pkg/lease`, `pkg/execute` | Track five lease states; expire idle active leases and return their capacity | The executor returns capacity in the same operation |
@@ -38,7 +38,7 @@ expired := executor.Reclaim(now, idleAfter)
 
 The order matters. A cheap declared pre-check may skip a card before the gate; it never replaces the gate. The gate runs before feasibility, and feasibility runs before scoring. A score cannot rescue a card that fails the gate or a hard constraint.
 
-The reference simulator in `cmd/sim/main.go` wires the directory, gate, scorer, executor, lease manager, and recorder for the scenarios it exercises.
+The reference simulator in `pkg/scenarios/scenarios.go` wires the directory, gate, scorer, executor, lease manager, and recorder for the scenarios it exercises.
 
 ## State
 
@@ -59,12 +59,14 @@ A restart loses leases and metrics. The reference core has no persistence, leade
 |---|---|---|
 | Cluster | `nodes`, `cards_per_node`, `memory_mib`, `slice_count` | Simulated shape |
 | Telemetry | `max_age`, `sample_interval` | Freshness policy; the gate rejects a sample older than `max_age` when the timestamp is set |
-| Reconcile | `enabled`, `margin_mib` | Pre-bind gate |
+| Reconcile | `enabled`, `margin_mib` | Pre-bind gate; `enabled=false` is an explicit operator override |
 | Scoring | `interference_weight`, `accounting_weight`, `fragmentation_weight` | Score weights |
-| Governance | `deadline_aware`, `ledger_half_life`, `tenant_quota` | Reserved; the reference ledger demo fixes its own trace |
-| Fault | `retry_limit`, `cooldown` | Reserved; the reference core does not retry |
 
-Defaults live in `config.Default()`. A change to a default is a behavior change and needs a test and an evidence update.
+Defaults live in `config.Default()`; `Config.Validate` rejects negative margins,
+negative weights, and a configuration with no scoring signal. A change to a
+default is a behavior change and needs a test and an evidence update. The
+unimplemented `governance` and `fault` sections were removed so the public
+surface has no dead switches.
 
 ## Failure modes
 
@@ -84,13 +86,21 @@ Defaults live in `config.Default()`. A change to a default is a behavior change 
 | Surface | State | Contract |
 |---|---|---|
 | Reference core and simulator | Stable | Seven interfaces; deterministic scenarios |
-| Core exporter | Stable | `cmd/exporter`; deterministic bind, lease, and ledger metrics |
+| Core exporter | Stable | `gpu-reconcile-scheduler exporter`; scenario or snapshot-file metrics |
 | Plugin core | Stable | `pkg/plugin`; Filter, Score, Reserve, PreBind, Unreserve, Bind callback |
-| HTTP extender | Beta | Filter, prioritize, preempt; no bind |
-| Extender metrics | Stable | Prometheus text at `/metrics`; the core exporter is a reference adapter |
+| HTTP decision service | Beta | filter, prioritize, transactional preempt; no bind |
+| Gang and preemption planning | Beta | `pkg/gang`, `pkg/preempt`; planning only |
+| CLI and MCP | Beta | `cmd/gpu-reconcile-scheduler`; read-only MCP tools |
+| Operator console | Beta | Separate admin listener; disabled by default |
+| Observability | Beta | Prometheus, Alertmanager, Grafana, file telemetry |
 | kube-scheduler shim | Alpha | Framework adapter stubs; needs the kube-scheduler dependency |
 
-The extender is a separate process. It reads a directory and returns decisions. The plugin core is tested; the kube-scheduler shim is a skeleton until the framework dependency is available. Neither adapter owns leases; the core does. A deployment that moves lease ownership into a plugin needs an RFC and a persistence design.
+The extender is a separate process. It reads the cards in each HTTP request and
+returns card IDs; it does not read a cluster directory and it is not the
+kube-scheduler extender API. The plugin core is tested; the kube-scheduler shim
+is a skeleton until the framework dependency is available. Neither adapter owns
+leases; the core does. A deployment that moves lease ownership into a plugin
+needs an RFC and a persistence design.
 
 ## Design boundaries
 

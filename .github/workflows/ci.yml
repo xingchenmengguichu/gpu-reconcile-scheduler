@@ -15,12 +15,13 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  GO_VERSION: "1.24"
+  GO_VERSION: "1.27.5"
 
 jobs:
   build:
     name: build and test
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -29,7 +30,8 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: ${{ env.GO_VERSION }}
-          cache: false
+          cache: true
+          cache-dependency-path: go.mod
 
       - name: gofmt
         run: |
@@ -42,12 +44,6 @@ jobs:
 
       - name: go vet
         run: go vet ./...
-
-      - name: staticcheck
-        continue-on-error: true
-        run: |
-          go install honnef.co/go/tools/cmd/staticcheck@2025.1.1
-          "$(go env GOPATH)/bin/staticcheck" ./...
 
       - name: test with race detector
         run: go test -race -coverprofile=coverage.out ./...
@@ -76,6 +72,7 @@ jobs:
   guards:
     name: repository guards
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -92,6 +89,9 @@ jobs:
       - name: ruleset check
         run: bash hack/verify-ruleset.sh
 
+      - name: chart version check
+        run: bash hack/verify-chart-version.sh
+
       - name: license check
         run: |
           if [ ! -f LICENSE ]; then
@@ -101,15 +101,225 @@ jobs:
           grep -q 'Apache License' LICENSE
           grep -q 'Version 2.0' LICENSE
 
-  label:
-    name: pull request labels
-    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+  plugin:
+    name: plugin module
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+          cache-dependency-path: plugins/kube-scheduler/go.mod
+
+      - name: Framework build tag notice
+        run: |
+          echo "::notice title=k8s build tag::The kube-scheduler framework hooks in plugins/kube-scheduler/plugin.go are guarded by //go:build k8s. This job builds and tests only the untagged package. The k8s.io/api and k8s.io/kube-scheduler dependency set is not in plugins/kube-scheduler/go.mod, so the tagged code is not compiled here and this job does not claim it compiles."
+
+      - name: gofmt
+        working-directory: plugins/kube-scheduler
+        run: |
+          files="$(gofmt -l .)"
+          if [ -n "$files" ]; then
+            echo "::error::gofmt found unformatted files"
+            echo "$files"
+            exit 1
+          fi
+
+      - name: go vet
+        working-directory: plugins/kube-scheduler
+        run: go vet ./...
+
+      - name: build
+        working-directory: plugins/kube-scheduler
+        run: go build ./...
+
+      - name: test
+        working-directory: plugins/kube-scheduler
+        run: go test ./...
+
+  lint:
+    name: lint
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: golangci-lint
+        uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.16.0
+          args: --timeout=5m
+
+      - name: govulncheck
+        run: |
+          # v1.1.4 is too old to build with Go 1.27; pin the current x/vuln
+          # commit, which requires Go 1.26 or later.
+          go install golang.org/x/vuln/cmd/govulncheck@039e9e7ff8de846d324f0c5d818718b35cb10194
+          "$(go env GOPATH)/bin/govulncheck" ./...
+
+      - name: actionlint
+        run: |
+          go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.7
+          # Workflow syntax and expression checks only; shellcheck is not
+          # installed in this job, and the shell blocks are covered by bash -n
+          # and the repository scripts.
+          "$(go env GOPATH)/bin/actionlint" -color -shellcheck=
+
+      - name: markdownlint
+        uses: DavidAnson/markdownlint-cli2-action@v19
+        with:
+          config: .markdownlint.json
+          globs: |
+            **/*.md
+
+  observability:
+    name: observability assets
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Dashboard JSON tests
+        run: go test ./test/dashboards
+
+      - name: Observability check script
+        run: |
+          if [ -f hack/verify-observability.sh ]; then
+            bash hack/verify-observability.sh
+          else
+            echo "::notice::hack/verify-observability.sh is absent; skipped"
+          fi
+
+      - name: Compose config
+        run: |
+          if [ -f deploy/observability/docker-compose.yaml ]; then
+            docker compose -f deploy/observability/docker-compose.yaml config
+          else
+            echo "::notice::deploy/observability/docker-compose.yaml is absent; skipped"
+          fi
+
+      - name: Prometheus rule check
+        run: |
+          if docker info >/dev/null 2>&1; then
+            docker run --rm \
+              -v "$PWD:/work" -w /work \
+              --entrypoint promtool \
+              prom/prometheus:v2.55.1 \
+              check rules deploy/prometheus/rules-core.yaml deploy/prometheus/rules.yaml deploy/prometheus/recording.yaml
+          else
+            echo "::notice::Docker is unavailable; promtool check skipped"
+          fi
+
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
+
+      - name: Set up kubectl
+        uses: azure/setup-kubectl@v4
+
+      - name: Helm lint
+        run: helm lint deploy/helm/gpu-reconcile-scheduler
+
+      - name: Helm template
+        run: helm template gpu-reconcile-scheduler deploy/helm/gpu-reconcile-scheduler >/dev/null
+
+      - name: Kustomize build
+        run: kubectl kustomize deploy/kustomize/overlay/dev >/dev/null
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install MkDocs
+        run: pip install mkdocs-material
+
+      - name: MkDocs strict build
+        run: bash hack/build-docs.sh --strict
+
+  dco:
+    name: dco sign-off
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check Signed-off-by
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: bash hack/verify-dco.sh
+
+  gate:
+    name: ci gate
+    if: always()
+    needs:
+      - build
+      - guards
+      - plugin
+      - lint
+      - observability
+      - dco
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
     permissions:
       contents: read
-      pull-requests: write
     steps:
-      - name: Apply labels
-        uses: actions/labeler@v5
-        with:
-          sync-labels: true
+      - name: Evaluate job results
+        env:
+          BUILD: ${{ needs.build.result }}
+          GUARDS: ${{ needs.guards.result }}
+          PLUGIN: ${{ needs.plugin.result }}
+          LINT: ${{ needs.lint.result }}
+          OBSERVABILITY: ${{ needs.observability.result }}
+          DCO: ${{ needs.dco.result }}
+        run: |
+          status=0
+          for entry in \
+            "build and test:$BUILD" \
+            "repository guards:$GUARDS" \
+            "plugin module:$PLUGIN" \
+            "lint:$LINT" \
+            "observability assets:$OBSERVABILITY" \
+            "dco sign-off:$DCO"; do
+            name="${entry%%:*}"
+            result="${entry#*:}"
+            case "$result" in
+              success)
+                echo "$name: success"
+                ;;
+              skipped)
+                echo "::notice title=$name::$name was skipped; the skip is intentional, see docs/operations/ci.md"
+                ;;
+              *)
+                echo "::error title=$name::$name finished with '$result'"
+                status=1
+                ;;
+            esac
+          done
+          exit "$status"

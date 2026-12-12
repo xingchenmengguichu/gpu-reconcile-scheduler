@@ -44,6 +44,8 @@ A pending lease that never reaches PreBind expires through
 
 ## Wire format
 
-The plugin converts `v1.Pod` and node metadata into the same `api/protocol`
-types used by the HTTP extender. The conversion lives in `convert.go`; it is
-the only place that imports Kubernetes API types.
+The intended adapter converts `v1.Pod` and node metadata into the same
+`api/protocol` types used by the HTTP decision service. That conversion file
+(`convert.go`) and the framework registration are **not implemented**. The
+current `plugin.go` only records the intended hooks behind the `k8s` build tag;
+the supported adapter is the HTTP decision service in `pkg/extender`.

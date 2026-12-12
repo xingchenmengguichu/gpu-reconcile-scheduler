@@ -15,7 +15,6 @@ spec:
       labels:
         {{- include "gpu-reconcile-scheduler.selectorLabels" . | nindent 8 }}
       annotations:
-        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
         prometheus.io/scrape: "true"
         prometheus.io/port: "8080"
         prometheus.io/path: "/metrics"
@@ -24,7 +23,7 @@ spec:
         {{- end }}
     spec:
       serviceAccountName: {{ include "gpu-reconcile-scheduler.serviceAccountName" . }}
-      automountServiceAccountToken: true
+      automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
@@ -78,25 +77,19 @@ spec:
             periodSeconds: 10
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
+          {{- if .Values.tls.enabled }}
+          volumeMounts:
+            - name: tls
+              mountPath: /etc/extender-tls
+              readOnly: true
+          {{- end }}
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities:
               drop:
                 - ALL
-          volumeMounts:
-            - name: config
-              mountPath: /etc/gpu-reconcile
-              readOnly: true
-            {{- if .Values.tls.enabled }}
-            - name: tls
-              mountPath: /etc/extender-tls
-              readOnly: true
-            {{- end }}
       volumes:
-        - name: config
-          configMap:
-            name: {{ include "gpu-reconcile-scheduler.fullname" . }}
         {{- if .Values.tls.enabled }}
         - name: tls
           secret:

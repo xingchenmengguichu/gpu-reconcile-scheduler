@@ -3,39 +3,9 @@ version: 2
 project_name: gpu-reconcile-scheduler
 
 builds:
-  - id: sim
-    main: ./cmd/sim
-    binary: gpu-reconcile-sim
-    env:
-      - CGO_ENABLED=0
-    goos:
-      - linux
-      - darwin
-      - windows
-    goarch:
-      - amd64
-      - arm64
-    ldflags:
-      - -s -w
-
-  - id: extender
-    main: ./plugins/extender
-    binary: gpu-reconcile-extender
-    env:
-      - CGO_ENABLED=0
-    goos:
-      - linux
-      - darwin
-      - windows
-    goarch:
-      - amd64
-      - arm64
-    ldflags:
-      - -s -w
-
-  - id: exporter
-    main: ./cmd/exporter
-    binary: gpu-reconcile-exporter
+  - id: scheduler
+    main: ./cmd/gpu-reconcile-scheduler
+    binary: gpu-reconcile-scheduler
     env:
       - CGO_ENABLED=0
     goos:

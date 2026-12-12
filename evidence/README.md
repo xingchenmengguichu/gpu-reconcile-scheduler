@@ -6,12 +6,12 @@ Every public claim in this repository has a page. A page separates what was meas
 
 | Page | Mechanism | Reference result | Reproduce |
 |---|---|---|---|
-| [reconcile-gate.md](reconcile-gate.md) | Pre-bind reconciliation | Demo 4/8 → 8/8 placed; controlled average startup failures per run 8.7 → 0 | `go run ./cmd/sim -scenario reconcile` |
-| [real-gap-anchor.md](real-gap-anchor.md) | Dual-track directory | Gap `1088 + H` MiB; Spearman 1.0 | `go run ./cmd/sim -scenario real-gap` |
-| [interference-placement.md](interference-placement.md) | Interference-aware score | Demo 0/8 → 8/8 sensitive; controlled 8/16 → 16/16 | `go run ./cmd/sim -scenario interference` |
-| [idle-reclaim.md](idle-reclaim.md) | Five-state lease and reclaim | Demo 1 → 0 leases, free 6144 → 8192 MiB; controlled 26.9% → 0 | `go run ./cmd/sim -scenario reclaim` |
-| [governance-ledger.md](governance-ledger.md) | Cumulative fairness ledger | Demo 8.33 → 1.67 pp; controlled 9.51 → 1.19 pp | `go run ./cmd/sim -scenario ledger` |
-| [trust-check.md](trust-check.md) | Cross-channel trust | Controlled attacks 20/20 → 0/20; honest 80/80 | `make demo` (mechanism only) |
+| [reconcile-gate.md](reconcile-gate.md) | Pre-bind reconciliation | Demo 4/8 → 8/8 placed | `go run ./cmd/gpu-reconcile-scheduler sim -scenario reconcile` |
+| [real-gap-anchor.md](real-gap-anchor.md) | Dual-track directory | Gap `1088 + H` MiB; Spearman 1.0 | `go run ./cmd/gpu-reconcile-scheduler sim -scenario real-gap` |
+| [interference-placement.md](interference-placement.md) | Measured-load score | Demo 0/8 → 8/8 sensitive | `go run ./cmd/gpu-reconcile-scheduler sim -scenario interference` |
+| [idle-reclaim.md](idle-reclaim.md) | Five-state lease and reclaim | Demo 1 → 0 leases, free 6144 → 8192 MiB | `go run ./cmd/gpu-reconcile-scheduler sim -scenario reclaim` |
+| [governance-ledger.md](governance-ledger.md) | Cumulative fairness ledger | Demo 8.33 → 1.67 pp | `go run ./cmd/gpu-reconcile-scheduler sim -scenario ledger` |
+| [trust-check.md](trust-check.md) | Cross-channel trust | **Not implemented**; historical note only | — |
 | [boundaries.md](boundaries.md) | Claim limits | None | `make demo` |
 
 Every scenario line in the table is listed in `hack/expected-demo.txt` and checked by `make docs-check` against the simulator, both README files, and the page above.
@@ -30,14 +30,14 @@ Each page has the same sections:
 
 A page that cannot fill Reproduce is not evidence. Move the claim to [boundaries.md](boundaries.md) or remove it.
 
-## Reference demo and research matrix
+## Reference demo
 
-Two sources appear on a page:
+The reference demo runs in this repository. It is deterministic, small, and
+printed by `make demo` or a named scenario. It shows the mechanism, not a full
+experiment. A larger controlled matrix from an earlier research archive is not
+reproduced here; do not cite it as a result of this repository.
 
-- The reference demo runs in this repository. It is deterministic, small, and printed by `make demo` or a named scenario. It shows the mechanism, not the full experiment.
-- The research matrix holds the controlled experiments behind the headline numbers. It stays outside the public repository. The page records the result and the conditions; the demo shows the same mechanism on a smaller input.
-
-Do not present a demo value as a research value. State both when they differ. Do not average them, and do not round one to match the other.
+Do not present a demo value as a production or fleet value.
 
 ## Adding a page
 

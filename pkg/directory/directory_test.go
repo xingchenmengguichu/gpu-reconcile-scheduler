@@ -18,13 +18,13 @@ func TestBindAndRelease(t *testing.T) {
 	if !ok {
 		t.Fatal("card not found")
 	}
-	if card.DeclaredFreeMiB != 7168 || card.MeasuredFreeMiB != 7168 || card.UsedSlices != 1 {
+	if card.DeclaredFreeMiB != 7168 || card.MeasuredFreeMiB != 7168 || card.MeasuredUsedMiB != 1024 || card.UsedSlices != 1 {
 		t.Fatalf("unexpected state after bind: %+v", card)
 	}
 
 	d.Release("card-0", pod)
 	card, _ = d.Card("card-0")
-	if card.DeclaredFreeMiB != 8192 || card.MeasuredFreeMiB != 8192 || card.UsedSlices != 0 {
+	if card.DeclaredFreeMiB != 8192 || card.MeasuredFreeMiB != 8192 || card.MeasuredUsedMiB != 0 || card.UsedSlices != 0 {
 		t.Fatalf("unexpected state after release: %+v", card)
 	}
 }

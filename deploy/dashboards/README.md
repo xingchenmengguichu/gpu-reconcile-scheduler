@@ -1,12 +1,13 @@
 # Dashboards
 
-Three Grafana dashboards cover the scheduler. They share the tag set `gpu`, `scheduler`, `reconcile`, so the dashboard dropdown in the header lists all three and keeps the time range and variables when you switch.
+Four Grafana dashboards cover the scheduler. They share the tag set `gpu`, `scheduler`, `reconcile`, so the dashboard dropdown in the header lists all four and keeps the time range and variables when you switch.
 
 | File | UID | Focus |
 |---|---|---|
 | `overview.json` | `gpu-reconcile-overview` | Traffic, decisions, capacity, extender latency |
 | `reconcile.json` | `gpu-reconcile-reconcile` | Gap per card, decision reasons, feasibility failures |
 | `governance.json` | `gpu-reconcile-governance` | Fairness, leases, completion; requires the core exporter |
+| `operations.json` | `gpu-reconcile-operations` | Health, error ratio, configuration revision, switches, telemetry age, active alerts |
 
 ## Layout
 
@@ -28,7 +29,14 @@ The JSON is hand-built, not imported from a community dashboard. It follows the 
 
 ## Import
 
-Grafana UI: **Dashboards → New → Import → Upload JSON**.
+The local stack in `deploy/observability/` provisions the datasources and loads
+all four JSON files automatically:
+
+```bash
+docker compose -f deploy/observability/docker-compose.yaml up -d
+```
+
+Grafana UI manual import: **Dashboards → New → Import → Upload JSON**.
 
 Provisioning example:
 
@@ -44,12 +52,16 @@ data:
     # contents of overview.json
 ```
 
-The dashboards assume a Prometheus datasource. Set the `datasource` variable after import.
+The dashboards assume a Prometheus datasource. Set the `datasource` variable
+after import. The Operations dashboard also needs an Alertmanager datasource
+for the alert list panel.
 
 ## Requirements
 
 - The extender must be scraped at `/metrics`; see [docs/operations/metrics.md](../../docs/operations/metrics.md).
-- The Governance dashboard needs the core metrics. Run the reference exporter with `go run ./cmd/exporter -addr=:9090` and scrape it; a production deployment replaces it with the scheduler adapter. The dashboard states this at the top.
+- The Governance dashboard needs the core metrics. Run the reference exporter with `gpu-reconcile-scheduler exporter -addr=:9090` and scrape it; a production deployment replaces it with the scheduler adapter. The dashboard states this at the top.
+- The Operations dashboard needs the file exporter or a real adapter for telemetry metrics, plus Alertmanager for the alert list.
+- The operator console is a separate admin listener; see [docs/operations/control-panel.md](../../docs/operations/control-panel.md). It is disabled by default.
 
 ## Adding a panel
 

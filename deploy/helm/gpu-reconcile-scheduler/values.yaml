@@ -1,11 +1,12 @@
-# The chart exposes four knobs: registry, image, resources, and optional TLS.
-# Replica count, ports, probes, and config paths stay in the templates.
+# The chart exposes registry, image, resources, optional TLS, auth, and optional
+# Prometheus Operator resources. Replica count, ports, probes, and config paths
+# stay in the templates.
 
 registry: ghcr.io
 
 image:
   repository: xingchenmengguichu/gpu-reconcile-scheduler
-  tag: 0.0.3
+  tag: 0.0.4
   pullPolicy: IfNotPresent
 
 resources:
@@ -27,3 +28,17 @@ tls:
 auth:
   existingSecret: ""
   key: token
+
+# Optional Prometheus Operator resources. Both default to off so the chart does
+# not require the monitoring CRDs.
+observability:
+  prometheusRule:
+    enabled: false
+  serviceMonitor:
+    enabled: false
+    interval: 30s
+
+# The extender validates a config file with "config validate" but does not load
+# one at runtime yet. The ConfigMap is off by default so it is not a dead object.
+config:
+  create: false

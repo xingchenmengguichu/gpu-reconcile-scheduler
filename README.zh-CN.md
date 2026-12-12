@@ -83,16 +83,10 @@ scenario=real-gap H=0..6144 gap=1088+H spearman=1.0
 
 每一行的基线与加入闭环使用同样的卡和 Pod，只改准入规则或评分。收益来自决策，不是来自更多硬件。
 
-### 受控实验结果
+### demo 不展示什么
 
-受控实验用更大的 trace。它不是 demo，两者不平均、不互相换算。
-
-| 结果 | 基线 | 加入闭环 | 条件 |
-|---|---|---|---|
-| 每轮启动失败 | 8.7 | 0 | 受控矩阵；只信声明账本的基线 |
-| 完成数 | 16 个里的 8 个 | 16 个里的 16 个 | 两卡干扰研究 |
-| 空占 | 26.9% | 0 | 更大的租约 trace |
-| 份额偏差 | 9.51 pp | 1.19 pp | 受控账本 trace；完成 +29% |
+demo 使用小的确定性输入。它不复现早期研究归档里的更大受控矩阵；那些历史数字
+不是本仓库产出的证据。每个证据页只写仓库内命令实际打印的内容。
 
 每个证据页都写明设置、结果和边界。重复数字前先读 [evidence/README.md](evidence/README.md)。
 
@@ -102,16 +96,21 @@ scenario=real-gap H=0..6144 gap=1088+H spearman=1.0
 2. **占用是有终态的契约。** 租约带 owner、放置、开始时间和唯一出口。回收在同一个操作里归还容量，过期租约不能继续占着显存。（`pkg/lease`、`pkg/execute`）
 3. **公平按整个运行周期记账。** 累计账本消除了“等下一轮就重新开始”的瞬时份额重置。（`pkg/ledger`）
 
-Kubernetes 的术语、extender 和插件接口是常规做法；七环拆分是本项目的结构。贡献是对账门和占用契约，不是新调度算法。
+Kubernetes 的术语沿用常规做法；HTTP 决策服务使用卡片协议，不是 kube-scheduler 的 extender API；kube-scheduler adapter 仍是脚手架。七环拆分是本项目的结构。贡献是对账门和占用契约，不是新调度算法。
 
 ## 状态
 
 | 组件 | 状态 | 说明 |
 |---|---|---|
 | 参考核心与仿真 | stable | 确定性，无需集群 |
-| 核心指标导出器（参考） | stable | 确定性场景；生产适配器替换它 |
+| 核心指标导出器（参考） | stable | 场景与 snapshot 文件两种来源；生产适配器替换它 |
 | 插件核心（与调度器无关） | stable | Filter、Score、Reserve、PreBind、Unreserve、Bind 回调 |
-| HTTP extender | beta | filter、prioritize、preempt；不 bind |
+| HTTP 决策服务 | beta | filter、prioritize、事务化 preempt，使用卡片协议；不 bind |
+| Gang 与抢占规划 | beta | 全有或全无放置与 victim 选择；未接入集群 |
+| Partition planner | prototype | 只输出放置计划；DRA/CDI 未实现 |
+| CLI 与 MCP | beta | 单一二进制，只读 MCP 工具 |
+| 可观测性栈 | beta | Prometheus、Alertmanager、Grafana、文件遥测、runbook |
+| 操作台 | beta | 独立 admin 端口，默认关闭；可调余量、年龄、权重和门开关 |
 | kube-scheduler shim | scaffold | 框架适配器；需要 kube-scheduler 依赖 |
 | 真实 GPU 集群 | 未开始 | 只有单卡锚点；不声称生产可用 |
 
@@ -122,7 +121,7 @@ Kubernetes 的术语、extender 和插件接口是常规做法；七环拆分是
 | Volcano | 批处理流水线、gang、队列、vGPU 显存占比 | 绑定前对账、实测干扰、租约回收 | 不声称同负载胜过 Volcano |
 | Kueue | 配额准入、cohort 借用 | 配额层下的设备级可行性与对账 | 不替代 Kueue |
 | KAI | 分数卡、整理 | 对账优先的准入与占用终态 | 不声称整理更强 |
-| HAMi | extender、按 Pod 设备权重 | 声明/实测差、陈旧遥测、租约终态 | 不声称兼容 HAMi 或胜出 |
+| HAMi | extender、按 Pod 设备显存与核心比例 | 声明/实测差、陈旧遥测、租约终态 | 不声称兼容 HAMi 或胜出 |
 
 ## 文档
 
@@ -133,6 +132,10 @@ Kubernetes 的术语、extender 和插件接口是常规做法；七环拆分是
 - [设计拷问](docs/architecture/design-review.md)
 - [上游对比](docs/comparisons/upstream.md)
 - [运维](docs/operations/README.md)
+- [可观测性栈](docs/operations/observability.md)
+- [告警](docs/operations/alerting.md) · [Runbook](docs/operations/runbook.md)
+- [操作台](docs/operations/control-panel.md)
+- [CLI](docs/integrations/cli.md) · [MCP](docs/integrations/mcp.md)
 - [分支保护](docs/operations/branch-protection.md)
 - [指标](docs/operations/metrics.md) · [面板](deploy/dashboards/README.md)
 - [安全](docs/security/threat-model.md)

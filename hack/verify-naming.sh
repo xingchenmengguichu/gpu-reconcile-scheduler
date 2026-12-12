@@ -20,7 +20,9 @@ tokens=(
   "$(printf 'W%s' '-')"
   "$(printf 'GA%s' 'TE-')"
   "$(printf 'CA%s' 'N-')"
-  "$(printf 'X%s' '-')"
+  # Legacy experiment IDs used a numeric suffix; plain HTTP header names such
+  # as X-Operator or X-Content-Type-Options are not legacy identifiers.
+  "$(printf 'X%s[0-9]' '-')"
   "$(printf '0/%s' '146')"
 )
 

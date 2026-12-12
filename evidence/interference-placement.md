@@ -2,7 +2,7 @@
 
 ## Claim
 
-Scoring a card by measured neighbor load keeps sensitive pods away from noisy ones. Completion rises from 8/16 to 16/16 in the controlled study.
+Scoring a card by measured neighbor load keeps sensitive pods away from noisy ones. In the reference demo, sensitive pods isolated on a quiet card rise from 0/8 to 8/8.
 
 ## Setup
 
@@ -10,22 +10,26 @@ Scoring a card by measured neighbor load keeps sensitive pods away from noisy on
 |---|---|
 | Topology | Two simulated cards with equal slice counts |
 | Workload | Sixteen pods, half sensitive and half noisy |
-| Stock path | First-fit spreads both classes across both cards |
+| Stock path | First-fit packs both classes onto the first card |
 | Aware path | Noisy pods go to one card; sensitive pods use the score to choose the quieter card |
 | Interference signal | Measured used memory on the candidate card |
 
-The sensitive flag is an input to the scenario, not an inference. The score also includes accounting and fragmentation terms; the interference term is the one under test.
+The sensitive flag is an input to the scenario, not an inference. The demo
+isolates the interference term: both cards have the same free slice count and
+no accounting gap, so the measured-load difference is what changes the score.
 
-The demo prints sensitive completions out of eight. The controlled study prints total completions out of sixteen. Both come from the same mechanism on different inputs.
+A larger controlled matrix is not reproduced in this repository.
 
 ## Result
 
-| Path | Sensitive completions (demo) | Total completion (controlled study) |
-|---|---|---|
-| Stock first-fit | 0/8 | 8/16 |
-| Interference-aware | 8/8 | 16/16 |
+| Path | Sensitive pods on the quiet card |
+|---|---|
+| Stock first-fit | 0/8 |
+| Measured-load score | 8/8 |
 
-The stock path mixes sensitive and noisy pods, so no sensitive pod completes on a quiet card. The aware path puts noisy load on one card and sends sensitive pods to the other, so all sensitive pods complete.
+The stock path mixes sensitive and noisy pods on the first card, so no sensitive
+pod is isolated. The aware path puts noisy load on one card and sends sensitive
+pods to the other.
 
 ## Boundary
 
@@ -39,7 +43,7 @@ The stock path mixes sensitive and noisy pods, so no sensitive pod completes on 
 
 ```bash
 make demo
-go run ./cmd/sim -scenario interference
+go run ./cmd/gpu-reconcile-scheduler sim -scenario interference
 ```
 
 Expected line:

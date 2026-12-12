@@ -38,7 +38,8 @@
 
 ## Repository hygiene
 
-- `make verify` is the gate. A red `main` is a release blocker.
+- `make verify` is the local gate. `ci gate` is the required remote context on `main` and `dev`; see [ci.md](ci.md).
+- A red `ci gate` on `main` is a release blocker.
 - `make docs-check` keeps README and evidence numbers tied to the simulator.
 - The nightly workflow re-runs the demo and the benchmark.
 - Do not commit generated binaries, coverage files, or local configuration.
