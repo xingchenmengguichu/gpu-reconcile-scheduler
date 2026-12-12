@@ -55,6 +55,7 @@ nav:
       - First principles: docs/architecture/first-principles.md
       - Design review: docs/architecture/design-review.md
   - Interfaces: docs/interfaces/README.md
+  - Glossary: docs/glossary.md
   - Comparisons:
       - Upstream: docs/comparisons/upstream.md
   - Operations:
@@ -62,6 +63,7 @@ nav:
       - Metrics: docs/operations/metrics.md
       - Dashboards: deploy/dashboards/README.md
       - Branch protection: docs/operations/branch-protection.md
+      - Publication checklist: docs/operations/publication-checklist.md
       - Maintenance: docs/operations/maintenance.md
   - Security: docs/security/threat-model.md
   - FAQ: docs/faq.md

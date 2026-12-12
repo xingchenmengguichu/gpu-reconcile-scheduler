@@ -31,8 +31,10 @@ Upgrade to GitHub Pro or make this repository public to enable this feature.
 
 Until the repository is public or the account is upgraded, the rules apply by
 convention. The `main-guard` workflow fails a push to `main` that is not
-associated with a pull request, so a direct push is visible in the Actions
-tab even though it is not blocked.
+associated with a merged pull request targeting `main`, so a direct push is
+visible in the Actions tab even though it is not blocked.
+
+Before changing visibility, work through [publication-checklist.md](publication-checklist.md).
 
 ## Apply
 
