@@ -173,7 +173,10 @@ jobs:
       - name: actionlint
         run: |
           go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.7
-          "$(go env GOPATH)/bin/actionlint" -color
+          # Workflow syntax and expression checks only; shellcheck is not
+          # installed in this job, and the shell blocks are covered by bash -n
+          # and the repository scripts.
+          "$(go env GOPATH)/bin/actionlint" -color -shellcheck=
 
       - name: markdownlint
         uses: DavidAnson/markdownlint-cli2-action@v19
