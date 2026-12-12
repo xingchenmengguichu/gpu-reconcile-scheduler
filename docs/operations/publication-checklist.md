@@ -69,3 +69,10 @@ path in the tracked files or git objects.
 - [ ] Run the public-only workflows once and check the SARIF upload.
 - [ ] Verify the ruleset blocks a direct push in a throwaway branch test.
 - [ ] Record the visibility change in the release notes or a governance issue.
+
+## Post-public record
+
+- 2026-12-12: repository made public.
+- 2026-12-12: ruleset `main` applied: pull request required, `build and test` and `repository guards` required, force push and deletion blocked.
+- 2026-12-12: secret scanning and push protection enabled; Dependabot security updates enabled.
+- Public-only workflows: CodeQL and dependency review run on the first public pull request; Scorecard runs on the next push to `main`.
