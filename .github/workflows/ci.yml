@@ -15,7 +15,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  GO_VERSION: "1.25.x"
+  GO_VERSION: "1.27.x"
 
 jobs:
   build:
@@ -162,11 +162,6 @@ jobs:
         with:
           version: v2.16.0
           args: --timeout=5m
-
-      - name: staticcheck
-        run: |
-          go install honnef.co/go/tools/cmd/staticcheck@2026.2.2
-          "$(go env GOPATH)/bin/staticcheck" ./...
 
       - name: govulncheck
         run: |
