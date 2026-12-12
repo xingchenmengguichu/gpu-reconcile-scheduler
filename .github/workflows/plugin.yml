@@ -21,13 +21,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
 
       # The plugin module is optional while the alpha interface settles. Steps
       # are skipped, with a notice, until plugins/kube-scheduler/go.mod lands.
       - name: Set up Go
         if: hashFiles('plugins/kube-scheduler/go.mod') != ''
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@v7
         with:
           go-version: "1.24"
           cache: false
