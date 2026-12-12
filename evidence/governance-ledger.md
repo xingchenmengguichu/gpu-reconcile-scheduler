@@ -16,6 +16,13 @@ A cumulative tenant ledger reduces share deviation on a fixed 12-round trace: 8.
 
 The arrival pattern and the targets are fixed. The only change is the accounting window: a stale sample versus a running total. The reference demo computes both paths from the same trace; it does not print a stored result.
 
+## Baseline
+
+The baseline is instantaneous accounting: each round allocates from the
+previous round's shares as a stale sample. The tested path updates a cumulative
+ledger after every allocation. Both consume the same 12-round trace and the
+same 50/30/20 targets.
+
 ## Result
 
 | Accounting | Max deviation |

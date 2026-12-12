@@ -96,39 +96,31 @@ func eightPods() []model.Pod {
 	return pods
 }
 
+type reconcileRun struct {
+	started         int
+	startupFailures int
+	finalFreeMiB    int64
+	finalUsedSlices int
+}
+
 func runReconcile(w io.Writer) {
 	cards := fourCards()
 	pods := eightPods()
 
-	// Stock: first-fit on the declared view with a measured startup check. A
-	// pod that passes the declared check but not the measured check is counted
-	// as unplaced; the stock path has no margin and no wait-and-retry policy.
-	stock := directory.New(cards)
-	stockPlaced, stockUnplaced := 0, 0
-	for _, pod := range pods {
-		snap := stock.Snapshot()
-		placed := false
-		for i := range snap.Cards {
-			c := snap.Cards[i]
-			if c.DeclaredFreeMiB < pod.MemoryMiB || c.FreeSlices() < pod.Slices {
-				continue
-			}
-			if c.MeasuredFreeMiB < pod.MemoryMiB {
-				continue
-			}
-			stock.Bind(c.ID, pod)
-			stockPlaced++
-			placed = true
-			break
-		}
-		if !placed {
-			stockUnplaced++
-		}
-	}
+	stock := simulateReconcile(cards, pods, false)
+	gated := simulateReconcile(cards, pods, true)
+	fmt.Fprintf(w, "scenario=reconcile-gate stock_started=%d/%d stock_startup_failures=%d gate_started=%d/%d gate_startup_failures=%d\n",
+		stock.started, len(pods), stock.startupFailures,
+		gated.started, len(pods), gated.startupFailures)
+}
 
-	// Reconcile: reject while the undeclared holder is present; admit all pods
-	// after the holder releases its memory. The sample timestamp is set so the
-	// first pass fails on the measured shortfall, not on staleness.
+// simulateReconcile runs the same arrival, holder release, and retry schedule
+// for both paths. The only difference is where the measured check happens:
+// stock binds on the declared view and then performs a measured startup check;
+// the gated path checks the gate before binding. A pod that cannot start stays
+// pending and is retried once after the holder releases. This isolates the
+// admission rule instead of comparing a no-retry baseline with a retry path.
+func simulateReconcile(cards []model.Card, pods []model.Pod, useGate bool) reconcileRun {
 	dir := directory.New(cards)
 	leases := lease.New()
 	recorder := &evaluate.Recorder{}
@@ -139,45 +131,69 @@ func runReconcile(w io.Writer) {
 		MaxAgeMillis: cfg.Telemetry.MaxAge.Milliseconds(),
 	}
 
-	reconcilePlaced, reconcileUnplaced := 0, 0
-	for _, pod := range pods {
-		if tryAdmit(dir, exec, gate, pod, 1000) {
-			reconcilePlaced++
+	var run reconcileRun
+	pending := append([]model.Pod(nil), pods...)
+	attempt := func(pods []model.Pod, nowMillis int64) []model.Pod {
+		gate.NowMillis = nowMillis
+		retry := make([]model.Pod, 0, len(pods))
+		for _, pod := range pods {
+			started, startupFailure := tryReconcilePod(dir, exec, gate, pod, nowMillis, useGate)
+			if started {
+				run.started++
+				continue
+			}
+			if startupFailure {
+				run.startupFailures++
+			}
+			retry = append(retry, pod)
 		}
+		return retry
 	}
-	dir.SetTime(2000)
-	for _, card := range cards {
-		dir.SetMeasured(card.ID, 8192, 0)
-	}
-	for _, pod := range pods {
-		if tryAdmit(dir, exec, gate, pod, 2000) {
-			reconcilePlaced++
-		}
-	}
-	reconcileUnplaced = len(pods) - reconcilePlaced
 
-	fmt.Fprintf(w, "scenario=reconcile-gate stock_placed=%d/%d stock_unplaced=%d reconcile_placed=%d/%d reconcile_unplaced=%d\n",
-		stockPlaced, len(pods), stockUnplaced, reconcilePlaced, len(pods), reconcileUnplaced)
+	pending = attempt(pending, 1000)
+	// The holder releases its 4096 MiB after the first pass. Add the memory
+	// back instead of resetting the card: the stock path already bound four
+	// pods, and both paths must see the same final capacity.
+	dir.SetTime(2000)
+	for _, card := range dir.Snapshot().Cards {
+		dir.SetMeasured(card.ID, card.MeasuredFreeMiB+4096, card.MeasuredUsedMiB-4096)
+	}
+	attempt(pending, 2000)
+
+	for _, card := range dir.Snapshot().Cards {
+		run.finalFreeMiB += card.MeasuredFreeMiB
+		run.finalUsedSlices += card.UsedSlices
+	}
+	return run
 }
 
-func tryAdmit(dir *directory.Directory, exec *execute.Executor, gate reconcile.Gate, pod model.Pod, nowMillis int64) bool {
-	gate.NowMillis = nowMillis
+func tryReconcilePod(dir *directory.Directory, exec *execute.Executor, gate reconcile.Gate, pod model.Pod, nowMillis int64, useGate bool) (started, startupFailure bool) {
 	snap := dir.Snapshot()
-	for i := range snap.Cards {
-		card := snap.Cards[i]
+	declaredFit := false
+	for _, card := range snap.Cards {
 		if card.DeclaredFreeMiB < pod.MemoryMiB || card.FreeSlices() < pod.Slices {
 			continue
 		}
-		if !gate.Check(pod, card).Admit {
-			exec.Recorder.Rejected()
-			exec.Recorder.AddGap(card.GapMiB())
+		declaredFit = true
+		if useGate {
+			if decision := gate.Check(pod, card); !decision.Admit {
+				exec.Recorder.Rejected()
+				exec.Recorder.AddGap(card.GapMiB())
+				continue
+			}
+		} else if card.MeasuredFreeMiB < pod.MemoryMiB {
+			// Stock has no pre-bind measured check. The declared fit passes and
+			// the measured startup check fails, so the pod is retried later.
 			continue
 		}
 		if lease := exec.Bind(pod, model.Placement{Node: card.Node, CardID: card.ID}, nowMillis); lease.ID != "" {
-			return true
+			return true, false
 		}
 	}
-	return false
+	if !useGate && declaredFit {
+		return false, true
+	}
+	return false, false
 }
 
 func runInterference(w io.Writer) {

@@ -54,12 +54,13 @@ demo 跑四个确定性场景和一次硬件锚点算术重放，不需要 GPU �
 
 | 问题 | 基线 | 加入闭环 | 变化意味着什么 |
 |---|---|---|---|
-| 放下多少 Pod？ | 8 个里的 4 个 | 8 个里的 8 个 | 同样 4 张卡、8 个 Pod。常规路径让一半 Pod 无处可放；对账门等占用释放后把 8 个全部放下。 |
+| 第一轮能启动多少 Pod？ | 8 个里的 4 个 | 8 个里的 0 个 | 同样 4 张卡、8 个 Pod、同一释放点和同一重试预算。常规路径按声明直接绑定；对账门等占用释放后才绑定。 |
+| 多少 Pod 在实测启动检查中失败？ | 4 个 | 0 个 | 常规路径绑定了 4 个启动不了的 Pod；对账门避免了这 4 次失败。两条路径最终都启动 8/8，收益是更少失败启动，不是更多最终放置。 |
 | 多少敏感 Pod 被隔离到安静的卡？ | 8 个里的 0 个 | 8 个里的 8 个 | 常规路径混放敏感与吵闹 Pod；评分把敏感 Pod 移到安静的卡。 |
 | 收回多少容量？ | 租约继续占用 | 收回 2 GiB | 一条 2 GiB 租约空闲 10 秒；回收让它过期并把容量还给卡。 |
 | 离目标份额多远？ | 8.33 pp | 1.67 pp | 固定 12 轮、50/30/20 目标下的最大偏差；越低越好。 |
 
-在同样的模拟卡上，闭环把放下的 Pod 数翻倍，把敏感 Pod 隔离从 0 个变成 8 个，从一条空闲租约收回 2 GiB，并把份额误差降低约 80%。场景很小；方向和机制才是重点。
+在同样的模拟卡上，闭环消除了 4 次本可避免的启动失败，把敏感 Pod 隔离从 0 个变成 8 个，从一条空闲租约收回 2 GiB，并把份额误差降低约 80%。两条路径最终都放置 8/8；对账门用等待换取零失败启动。场景很小；方向和机制才是重点。
 
 每条场景输出都由 demo 打印；百分比和 GiB 数字是对这些输出行的算术。回收那一行的基线是同一条租约不做回收；demo 跑的是回收路径。原始输出：
 
@@ -67,7 +68,7 @@ demo 跑四个确定性场景和一次硬件锚点算术重放，不需要 GPU �
 <summary>展开 demo 原始输出</summary>
 
 ```text
-scenario=reconcile-gate stock_placed=4/8 stock_unplaced=4 reconcile_placed=8/8 reconcile_unplaced=0
+scenario=reconcile-gate stock_started=8/8 stock_startup_failures=4 gate_started=8/8 gate_startup_failures=0
 scenario=interference stock_sensitive=0/8 aware_sensitive=8/8
 scenario=reclaim active_before=1 reclaimed=1 free_mib=6144->8192
 scenario=ledger instantaneous=8.33pp cumulative=1.67pp
@@ -80,7 +81,7 @@ scenario=real-gap H=0..6144 gap=1088+H spearman=1.0
 
 | 场景 | 设置 | 隔离的变量 |
 |---|---|---|
-| `reconcile` | 4 张卡、8 个 3.7 GiB 的 Pod；声明 8 GiB、实测 4 GiB；余量 0.5 GiB | 准入规则；输出标签为 `reconcile-gate` |
+| `reconcile` | 4 张卡、8 个 3.7 GiB 的 Pod；声明 8 GiB、实测 4 GiB；余量 0.5 GiB | 准入时机与启动失败计数；输出标签为 `reconcile-gate` |
 | `interference` | 2 张卡、16 个 Pod，一半敏感 | 邻居选择 |
 | `reclaim` | 一条 2 GiB 租约，空闲 10 秒 | 终态与容量归还 |
 | `ledger` | 3 个租户、12 轮、目标 50/30/20 | 累计记账 vs 陈旧样本 |
@@ -88,7 +89,7 @@ scenario=real-gap H=0..6144 gap=1088+H spearman=1.0
 
 `make demo` 不包含两个能力演示：`sim -scenario preempt` 打印 victim 计划，`sim -scenario gang` 打印全有或全无放置结果。
 
-每一行的基线与加入闭环使用同样的模拟卡和 Pod，只改准入规则或评分。收益来自决策，不是来自更多硬件。
+每一行的基线与加入闭环使用同样的模拟卡、Pod、释放点和重试预算，只改准入规则或评分。收益来自决策，不是来自更多硬件。
 
 ### demo 不展示什么
 

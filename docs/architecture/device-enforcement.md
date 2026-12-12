@@ -21,29 +21,40 @@ deployment that needs the measured card must add one of the mechanisms below.
 | Path | Where the card is chosen | What it guarantees | Cost |
 |---|---|---|---|
 | Standard extender only | Nowhere; the device plugin chooses | Node has at least one card that passes the gate | Already implemented |
-| Extender + pod annotation | A controller or webhook chooses a card and writes `gpu-reconcile/card`; the device plugin reads it | Card choice is explicit and auditable if every writer agrees | Medium; needs a webhook/controller and a device plugin that honors the annotation |
-| kube-scheduler framework plugin | Inside the scheduler, in `Filter`/`Score`/`Reserve`/`PreBind` | Reserve can hold the card; PreBind can write the placement to the pod | High; needs `k8s.io/kube-scheduler`/`k8s.io/kubernetes` dependencies and a scheduler build |
+| Extender + pod annotation | A controller or webhook writes `gpu-reconcile/card`; nothing in the standard device plugin path reads it | No enforcement guarantee | Not a supported path; see the note below |
+| kube-scheduler framework plugin | Inside the scheduler, in `Filter`/`Score`/`Reserve`/`PreBind` | Reserve can hold the card and PreBind can persist the choice | High; needs `k8s.io/kube-scheduler`/`k8s.io/kubernetes` dependencies and a scheduler build; still does not make the kubelet use the card |
 | DRA | The scheduler's DRA plugin allocates a `ResourceClaim` whose device is the card | Device identity and allocation are part of the pod spec | High; needs a DRA driver, ResourceSlice publication, and Kubernetes 1.31+ |
 | Standalone scheduler | Our own scheduling loop with an informer, queue, and bind | Full control | Very high; duplicates kube-scheduler |
+
+The annotation row is not a supported enforcement path. The standard device
+plugin API's `AllocateRequest` carries container device IDs, not pod metadata,
+so a device plugin cannot read the pod annotation at allocation time. A
+mutating webhook that sets a vendor runtime variable such as
+`NVIDIA_VISIBLE_DEVICES` bypasses the device plugin; it is vendor-specific and
+not portable. DRA is the only row that makes the device identity part of the
+pod spec and therefore the only credible card-level guarantee in this table.
 
 ## Recommended sequence
 
 1. **Keep the standard extender as the node-level admission and score stage.**
    It is the supported upstream integration and it does not need Kubernetes
    dependencies.
-2. **Design a framework plugin with `Reserve`/`PreBind` next.** The plugin can
-   reuse the same `pkg/reconcile`, `pkg/feasibility`, `pkg/scoring`, and
-   `pkg/plugin` lifecycle. `Reserve` creates a pending lease for the chosen
-   card; `PreBind` activates it and writes the card to the pod; `Unreserve`
-   rolls back. This is the shortest path to a card-level guarantee.
-3. **Use DRA where the cluster supports it.** A DRA driver can publish card
-   capacity and device attributes; the scheduler allocates a claim. The old
-   research archive's `scheduler/dra.go` projection and `partition/layout`
-   planner are useful references for attributes, in-use protection, and
-   deterministic placement, but they target an alpha API and are not ported.
-4. **Do not build a standalone scheduler until a framework plugin and a device
-   enforcement path exist.** A standalone scheduler inherits queueing, HA,
-   leader election, CRDs, and upgrade work that the standard extender avoids.
+2. **Use DRA where the cluster supports it.** A DRA driver can publish card
+   capacity and device attributes; the scheduler allocates a claim. This is
+   the shortest path to a card-level guarantee because the device identity is
+   part of the pod spec. The old research archive's `scheduler/dra.go`
+   projection and `partition/layout` planner are useful references for
+   attributes, in-use protection, and deterministic placement, but they target
+   an alpha API and are not ported.
+3. **Add a framework plugin for in-scheduler Filter/Score/Reserve/PreBind.**
+   The plugin can reuse `pkg/reconcile`, `pkg/feasibility`, `pkg/scoring`, and
+   `pkg/plugin`. `Reserve` creates a pending lease for the chosen card;
+   `PreBind` activates it; `Unreserve` rolls back. This removes the HTTP hop
+   and makes the lifecycle explicit, but it does not enforce the card: the
+   kubelet still asks the device plugin or DRA driver for a device.
+4. **Do not build a standalone scheduler until a DRA or shared-state device
+   plugin path exists.** A standalone scheduler inherits queueing, HA, leader
+   election, CRDs, and upgrade work that the standard extender avoids.
 
 ## What a framework plugin must solve
 
@@ -51,7 +62,7 @@ deployment that needs the measured card must add one of the mechanisms below.
 |---|---|
 | Card inventory | A node-to-card view with declared and measured values, refreshed from telemetry |
 | Card choice | `Reserve`/`PreBind` must persist the chosen card; a pod annotation or a DRA claim |
-| Device enforcement | A device plugin or DRA driver must honor the persisted choice |
+| Device enforcement | A DRA driver (or a documented shared-state device plugin design) must honor the persisted choice; the standard device plugin API cannot read pod metadata |
 | Failure recovery | `Unreserve` on a failed bind; a terminal lease transition on eviction |
 | Conformance | A real kube-scheduler test that asserts the container sees the chosen card |
 | HA | A shared lease store or a single-writer design; the current extender is stateless |
