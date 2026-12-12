@@ -36,6 +36,10 @@ const MaxExtenderPriority int64 = 10
 // should set nodeCacheCapable: true so the scheduler sends NodeNames only.
 const maxStandardBodyBytes = 4 << 20
 
+// maxRequestedSlices bounds the int64-to-int conversion. It is far above any
+// real device or pod request and keeps a malformed annotation from wrapping.
+const maxRequestedSlices int64 = 1 << 20
+
 // Annotations accepted on a pod. They are the stable integration contract for
 // schedulers that cannot express slice or memory requests as extended
 // resources.
@@ -639,10 +643,10 @@ func extenderPod(pod *ExtenderPod) (model.Pod, error) {
 		}
 		memory = value
 	}
-	slices32 := int(slices)
-	if int64(slices32) != slices {
-		return model.Pod{}, fmt.Errorf("extender: pod %q requests too many slices", id)
+	if slices > maxRequestedSlices {
+		return model.Pod{}, fmt.Errorf("extender: pod %q requests more than %d slices", id, maxRequestedSlices)
 	}
+	slices32 := int(slices)
 	sensitive := false
 	if raw := strings.TrimSpace(annotations[AnnotationSensitive]); raw != "" {
 		value, err := strconv.ParseBool(raw)
