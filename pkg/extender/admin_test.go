@@ -5,9 +5,95 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/reconcile"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/telemetry"
 )
+
+func TestAdminTelemetryIngest(t *testing.T) {
+	h := NewHandler(reconcile.Gate{}, nil)
+	h.snapshotDir = t.TempDir()
+	mux := h.AdminMux("secret")
+	now := time.Now().UnixMilli()
+	body, err := json.Marshal(map[string]any{
+		"sampled_at_millis": now,
+		"cards": []map[string]any{{
+			"id": "card-a", "node": "node-a", "slice_count": 4,
+			"memory_mib": 8192, "free_mib": 6144, "used_mib": 2048,
+			"sampled_at_millis": now,
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/admin/telemetry?node=node-a", bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer secret")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	path := filepath.Join(h.snapshotDir, nodeFileName("node-a"))
+	cards, _, err := telemetry.Load(path, now, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cards) != 1 || cards[0].Node != "node-a" {
+		t.Fatalf("unexpected ingested cards: %+v", cards)
+	}
+
+	bad := httptest.NewRequest(http.MethodPost, "/admin/telemetry?node=node-b", bytes.NewReader(body))
+	bad.Header.Set("Authorization", "Bearer secret")
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, bad)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("node mismatch status = %d, want 400", rec.Code)
+	}
+
+	unauthorized := httptest.NewRequest(http.MethodPost, "/admin/telemetry?node=node-a", bytes.NewReader(body))
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, unauthorized)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthorized status = %d, want 401", rec.Code)
+	}
+
+	traversal := httptest.NewRequest(http.MethodPost, "/admin/telemetry?node=../x", bytes.NewReader(body))
+	traversal.Header.Set("Authorization", "Bearer secret")
+	rec = httptest.NewRecorder()
+	mux.ServeHTTP(rec, traversal)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("path traversal status = %d, want 400", rec.Code)
+	}
+}
+
+func TestAdminTelemetryRequiresDirectory(t *testing.T) {
+	h := NewHandler(reconcile.Gate{}, nil)
+	mux := h.AdminMux("secret")
+	req := httptest.NewRequest(http.MethodPost, "/admin/telemetry?node=node-a", strings.NewReader(`{}`))
+	req.Header.Set("Authorization", "Bearer secret")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("status = %d, want 409", rec.Code)
+	}
+}
+
+func TestValidNodeName(t *testing.T) {
+	for _, name := range []string{"node-a", "gpu-01.example.com"} {
+		if !validNodeName(name) {
+			t.Fatalf("%q should be valid", name)
+		}
+	}
+	for _, name := range []string{"", "../x", "Node-A", "a..b", "-bad", "bad-", strings.Repeat("a", 254)} {
+		if validNodeName(name) {
+			t.Fatalf("%q should be invalid", name)
+		}
+	}
+}
 
 func TestAdminAuth(t *testing.T) {
 	h := newTestHandler()

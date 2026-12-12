@@ -366,8 +366,28 @@ func (h *Handler) standardPreempt(w http.ResponseWriter, r *http.Request) {
 	}
 	cards, catalogErr := h.standardCatalog()
 	gate := h.standardGate()
+	var inventory map[string]inventoryEntry
+	if h.inventoryPath != "" {
+		state := h.store.Snapshot()
+		inventory, _ = loadInventory(h.inventoryPath, time.Now().UnixMilli(), state.MaxAgeMillis)
+	}
 	for name, meta := range args.NodeNameToMetaVictims {
 		result[name] = meta
+		if inventory == nil || catalogErr != nil || len(cards[name]) == 0 {
+			continue
+		}
+		byCard, complete := metaVictimsByCard(meta, inventory)
+		if !complete {
+			continue
+		}
+		nodeCards := make(map[string]model.Card, len(cards[name]))
+		for _, card := range cards[name] {
+			nodeCards[card.ID] = card
+		}
+		known, feasible := h.evaluateVictimCards(byCard, pod, nodeCards, gate)
+		if known && !feasible {
+			delete(result, name)
+		}
 	}
 	for name, victims := range args.NodeNameToVictims {
 		if catalogErr != nil || len(cards[name]) == 0 {
@@ -383,35 +403,55 @@ func (h *Handler) standardPreempt(w http.ResponseWriter, r *http.Request) {
 		for _, card := range cards[name] {
 			nodeCards[card.ID] = card
 		}
-		known := true
-		for cardID := range byCard {
-			if _, ok := nodeCards[cardID]; !ok {
-				known = false
-				break
-			}
-		}
-		if !known {
-			result[name] = metaFromFull(victims)
-			continue
-		}
-		feasible := false
-		for cardID, victimPods := range byCard {
-			card := nodeCards[cardID]
-			restored := restoreCard(card, victimPods)
-			if decision := gate.Check(pod, restored); !decision.Admit {
-				continue
-			}
-			if decision := h.checker.Check(pod, restored); !decision.Admit {
-				continue
-			}
-			feasible = true
-			break
-		}
-		if feasible {
+		known, feasible := h.evaluateVictimCards(byCard, pod, nodeCards, gate)
+		if !known || feasible {
 			result[name] = metaFromFull(victims)
 		}
 	}
 	writeJSON(w, ExtenderPreemptionResult{NodeNameToMetaVictims: result})
+}
+
+// evaluateVictimCards reports whether every victim card is known and whether
+// releasing all victims on any one card makes the node feasible. A partial
+// view is not used to drop a node.
+func (h *Handler) evaluateVictimCards(byCard map[string][]model.Pod, pod model.Pod, nodeCards map[string]model.Card, gate reconcile.Gate) (known, feasible bool) {
+	for cardID := range byCard {
+		if _, ok := nodeCards[cardID]; !ok {
+			return false, false
+		}
+	}
+	for cardID, victimPods := range byCard {
+		card := nodeCards[cardID]
+		restored := restoreCard(card, victimPods)
+		if decision := gate.Check(pod, restored); !decision.Admit {
+			continue
+		}
+		if decision := h.checker.Check(pod, restored); !decision.Admit {
+			continue
+		}
+		return true, true
+	}
+	return true, false
+}
+
+// metaVictimsByCard resolves UIDs through the inventory. complete is false
+// when any UID is missing, which keeps the node pass-through.
+func metaVictimsByCard(meta *MetaVictims, inventory map[string]inventoryEntry) (map[string][]model.Pod, bool) {
+	grouped := make(map[string][]model.Pod)
+	if meta == nil || len(meta.Pods) == 0 {
+		return grouped, false
+	}
+	for _, pod := range meta.Pods {
+		if pod == nil {
+			return nil, false
+		}
+		entry, ok := inventory[pod.UID]
+		if !ok {
+			return nil, false
+		}
+		grouped[entry.cardID] = append(grouped[entry.cardID], entry.pod)
+	}
+	return grouped, len(grouped) > 0
 }
 
 func copyMetaVictims(dst map[string]*MetaVictims, src map[string]*MetaVictims) {

@@ -44,6 +44,25 @@ func TestBindAndEvict(t *testing.T) {
 	}
 }
 
+func TestReclaimUsesLiveness(t *testing.T) {
+	exec, dir := newExecutor()
+	pod := model.Pod{ID: "pod-0", Slices: 1, MemoryMiB: 1024}
+	l := exec.Bind(pod, model.Placement{Node: "node-0", CardID: "card-0"}, 0)
+	if !exec.MarkActive(l.ID, 8000) {
+		t.Fatal("MarkActive rejected a live lease")
+	}
+	if reclaimed := exec.Reclaim(9000, 5000); len(reclaimed) != 0 {
+		t.Fatalf("reclaimed a lease whose heartbeat is recent: %+v", reclaimed)
+	}
+	if reclaimed := exec.Reclaim(13001, 5000); len(reclaimed) != 1 {
+		t.Fatalf("reclaim = %+v, want one expired lease", reclaimed)
+	}
+	card, _ := dir.Card("card-0")
+	if card.DeclaredFreeMiB != 8192 || card.UsedSlices != 0 {
+		t.Fatalf("reclaim did not return capacity: %+v", card)
+	}
+}
+
 func TestComplete(t *testing.T) {
 	exec, _ := newExecutor()
 	pod := model.Pod{ID: "pod-0", Slices: 1, MemoryMiB: 1024}

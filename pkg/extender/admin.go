@@ -1,21 +1,30 @@
 package extender
 
 import (
+	"crypto/sha256"
 	"crypto/subtle"
 	"embed"
+	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/metrics"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/runtimeconfig"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/telemetry"
 )
 
 //go:embed ui/*
 var uiFS embed.FS
 
-const maxAdminBodyBytes = 64 * 1024
+const (
+	maxAdminBodyBytes     = 64 * 1024
+	maxTelemetryBodyBytes = 16 << 20
+)
 
 // AdminMux returns the operator endpoints. The bearer token is required for
 // every /admin path; /ui only serves static assets and contains no secret.
@@ -23,6 +32,7 @@ func (h *Handler) AdminMux(token string) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/admin/config", h.adminAuth(token, h.adminConfig))
 	mux.HandleFunc("/admin/audit", h.adminAuth(token, h.adminAudit))
+	mux.HandleFunc("/admin/telemetry", h.adminAuth(token, h.adminTelemetry))
 	mux.HandleFunc("/ui", h.ui)
 	mux.HandleFunc("/ui/", h.ui)
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
@@ -115,4 +125,128 @@ func (h *Handler) ui(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	_, _ = w.Write(data)
+}
+
+// adminTelemetry accepts one node's snapshot and writes it atomically to the
+// telemetry directory. A collector DaemonSet can push each node's file here
+// instead of requiring a shared ReadWriteMany volume.
+func (h *Handler) adminTelemetry(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", http.MethodPost)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if h.snapshotDir == "" {
+		http.Error(w, "telemetry directory is not configured", http.StatusConflict)
+		return
+	}
+	node := strings.TrimSpace(r.URL.Query().Get("node"))
+	if !validNodeName(node) {
+		h.registry.Add("telemetry_ingest_total", metrics.Labels{"result": "rejected"}, 1)
+		http.Error(w, "invalid or missing node name", http.StatusBadRequest)
+		return
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxTelemetryBodyBytes)
+	var snapshot telemetry.Snapshot
+	if err := json.NewDecoder(r.Body).Decode(&snapshot); err != nil {
+		h.registry.Add("telemetry_ingest_total", metrics.Labels{"result": "rejected"}, 1)
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	if err := validateTelemetrySnapshot(snapshot, node, time.Now().UnixMilli()); err != nil {
+		h.registry.Add("telemetry_ingest_total", metrics.Labels{"result": "rejected"}, 1)
+		http.Error(w, err.Error(), http.StatusBadRequest)
+		return
+	}
+	path := filepath.Join(h.snapshotDir, nodeFileName(node))
+	if err := telemetry.WriteFile(path, snapshot); err != nil {
+		h.registry.Add("telemetry_ingest_total", metrics.Labels{"result": "rejected"}, 1)
+		http.Error(w, err.Error(), http.StatusInternalServerError)
+		return
+	}
+	h.registry.Add("telemetry_ingest_total", metrics.Labels{"result": "ok"}, 1)
+	writeJSON(w, map[string]any{"node": node, "cards": len(snapshot.Cards)})
+}
+
+func validateTelemetrySnapshot(snapshot telemetry.Snapshot, node string, nowMillis int64) error {
+	if snapshot.SampledAtMillis <= 0 {
+		return fmt.Errorf("snapshot has no sampled_at_millis")
+	}
+	if snapshot.SampledAtMillis > nowMillis {
+		return fmt.Errorf("snapshot timestamp is in the future")
+	}
+	if len(snapshot.Cards) == 0 {
+		return fmt.Errorf("snapshot has no cards")
+	}
+	seen := make(map[string]bool, len(snapshot.Cards))
+	for i, card := range snapshot.Cards {
+		if strings.TrimSpace(card.ID) == "" {
+			return fmt.Errorf("card %d has no id", i)
+		}
+		if seen[card.ID] {
+			return fmt.Errorf("duplicate card id %q", card.ID)
+		}
+		seen[card.ID] = true
+		if card.Node != node {
+			return fmt.Errorf("card %q belongs to node %q, not %q", card.ID, card.Node, node)
+		}
+		if card.MemoryMiB <= 0 || card.FreeMiB < 0 || card.UsedMiB < 0 {
+			return fmt.Errorf("card %q has an invalid memory value", card.ID)
+		}
+		if card.FreeMiB+card.UsedMiB > card.MemoryMiB {
+			return fmt.Errorf("card %q free and used exceed total", card.ID)
+		}
+		if card.SliceCount < 0 || card.UsedSlices < 0 || card.UsedSlices > card.SliceCount {
+			return fmt.Errorf("card %q has an invalid slice count", card.ID)
+		}
+		form := card.Form
+		if form == "" {
+			form = string(model.FormTimeSlice)
+		}
+		switch model.Form(form) {
+		case model.FormTimeSlice, model.FormVGPU, model.FormWhole:
+		default:
+			return fmt.Errorf("card %q has unknown form %q", card.ID, card.Form)
+		}
+		if card.DeclaredFreeMiB != nil && (*card.DeclaredFreeMiB < 0 || *card.DeclaredFreeMiB > card.MemoryMiB) {
+			return fmt.Errorf("card %q has an invalid declared free value", card.ID)
+		}
+		stamp := card.SampledAtMillis
+		if stamp == 0 {
+			stamp = snapshot.SampledAtMillis
+		}
+		if stamp > nowMillis {
+			return fmt.Errorf("card %q timestamp is in the future", card.ID)
+		}
+	}
+	return nil
+}
+
+func validNodeName(name string) bool {
+	if name == "" || len(name) > 253 {
+		return false
+	}
+	for _, label := range strings.Split(name, ".") {
+		if label == "" || len(label) > 63 {
+			return false
+		}
+		for i, r := range label {
+			if r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
+				continue
+			}
+			if r == '-' && i > 0 && i < len(label)-1 {
+				continue
+			}
+			return false
+		}
+	}
+	return true
+}
+
+// nodeFileName derives a filesystem name from a hash, so the path does not
+// contain the request value. Cards still carry the node name, and the standard
+// catalog groups by that field, not by the file name.
+func nodeFileName(node string) string {
+	sum := sha256.Sum256([]byte(node))
+	return "node-" + hex.EncodeToString(sum[:16]) + ".json"
 }
