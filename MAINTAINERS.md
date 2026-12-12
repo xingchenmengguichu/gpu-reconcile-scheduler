@@ -24,7 +24,7 @@ The public maintainer list uses GitHub handles after the first public release. B
 
 ## Branch protection
 
-`main` takes changes only through pull requests with green `build and test` and `repository guards` checks, linear history, and no force pushes or deletions. The full rule set is in [docs/operations/branch-protection.md](docs/operations/branch-protection.md) and [.github/rulesets/main.json](.github/rulesets/main.json). Apply it with `bash hack/apply-rulesets.sh` once the repository plan supports rulesets.
+`main` takes changes only through pull requests with green `build and test` and `repository guards` checks, and no force pushes or deletions. The full rule set is in [docs/operations/branch-protection.md](docs/operations/branch-protection.md) and [.github/rulesets/main.json](.github/rulesets/main.json). Apply it with `bash hack/apply-rulesets.sh` once the repository plan supports rulesets.
 
 GitHub does not offer branch protection on private repositories on the free plan. Until the repository is public or the account has GitHub Pro, maintainers follow the same rules by convention: no direct pushes to `main`, no merge without green checks. The `main-guard` workflow fails a direct push so it is visible in the Actions tab.
 
