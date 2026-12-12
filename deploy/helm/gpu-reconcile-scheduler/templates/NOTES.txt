@@ -22,4 +22,10 @@ TLS is enabled. The service serves HTTPS on port 8080; use https:// in the
 port-forward URL and configure the scheduler extender with the matching CA.
 {{- end }}
 
+{{- if .Values.auth.existingSecret }}
+
+Authentication is enabled. Send "Authorization: Bearer <token>" on filter,
+prioritize, and preempt; /metrics, /healthz, and /readyz stay open.
+{{- end }}
+
 The container runs as a non-root user with a read-only root filesystem.

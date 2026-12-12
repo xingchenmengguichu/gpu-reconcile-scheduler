@@ -6,6 +6,7 @@ import (
 	"flag"
 	"log"
 	"net/http"
+	"os"
 	"sort"
 	"time"
 
@@ -25,6 +26,7 @@ func main() {
 	maxAge := flag.Duration("max-age", 10*time.Second, "maximum telemetry sample age; zero disables the check")
 	tlsCert := flag.String("tls-cert", "", "TLS certificate file; requires -tls-key")
 	tlsKey := flag.String("tls-key", "", "TLS key file; requires -tls-cert")
+	authToken := flag.String("auth-token", os.Getenv("EXTENDER_AUTH_TOKEN"), "shared bearer token; empty disables authentication")
 	flag.Parse()
 
 	if (*tlsCert == "") != (*tlsKey == "") {
@@ -36,10 +38,11 @@ func main() {
 		MarginMiB:    *margin,
 		MaxAgeMillis: maxAge.Milliseconds(),
 	}, registry)
+	handler.token = *authToken
 	mux := http.NewServeMux()
-	mux.HandleFunc("/filter", handler.instrument("filter", handler.filter))
-	mux.HandleFunc("/prioritize", handler.instrument("prioritize", handler.prioritize))
-	mux.HandleFunc("/preempt", handler.instrument("preempt", handler.preempt))
+	mux.HandleFunc("/filter", handler.instrument("filter", handler.authorize(handler.filter)))
+	mux.HandleFunc("/prioritize", handler.instrument("prioritize", handler.authorize(handler.prioritize)))
+	mux.HandleFunc("/preempt", handler.instrument("preempt", handler.authorize(handler.preempt)))
 	mux.HandleFunc("/metrics", handler.metrics)
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux.HandleFunc("/readyz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
@@ -70,6 +73,7 @@ type handler struct {
 	checker  feasibility.Checker
 	scorer   scoring.Scorer
 	registry *metrics.Registry
+	token    string
 }
 
 func newHandler(gate reconcile.Gate, registry *metrics.Registry) *handler {
@@ -181,6 +185,19 @@ func (h *handler) metrics(w http.ResponseWriter, _ *http.Request) {
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 	if err := h.registry.WritePrometheus(w); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
+	}
+}
+
+func (h *handler) authorize(next http.HandlerFunc) http.HandlerFunc {
+	if h.token == "" {
+		return next
+	}
+	return func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != "Bearer "+h.token {
+			http.Error(w, "unauthorized", http.StatusUnauthorized)
+			return
+		}
+		next(w, r)
 	}
 }
 

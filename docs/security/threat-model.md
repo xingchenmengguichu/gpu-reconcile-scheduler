@@ -23,7 +23,7 @@ This page names the assets, the actors, the trust boundaries, and the threats th
 
 1. Pod spec to scheduler: request, tenant, and sensitive flag are untrusted values.
 2. Telemetry adapter to directory: measured values can be stale, delayed, or wrong.
-3. Extender HTTP: TLS is available; request authentication is not implemented. It assumes a trusted network or an authenticating proxy.
+3. Extender HTTP: TLS is available and an optional bearer token gates the API paths. Neither identifies the scheduler; it assumes a trusted network or an authenticating proxy.
 4. Lease store: in memory; a restart loses every lease.
 
 ## Threats and mitigations
@@ -34,7 +34,7 @@ This page names the assets, the actors, the trust boundaries, and the threats th
 | Forged measured value | Unsafe bind or false reject | Cross-channel check and stale rejection | A privileged node root can forge both channels |
 | Stale replay | Unsafe bind | `Card.Stale` and the telemetry max-age policy | The adapter must set the flag correctly |
 | Lease leak | Stranded capacity | Terminal states and `Executor.Reclaim` | A restart loses leases |
-| Extender spoofing | Wrong admission decisions | TLS plus in-cluster network policy | No request authentication in the reference |
+| Extender spoofing | Wrong admission decisions | TLS, optional bearer token, and in-cluster network policy | A shared token does not identify the scheduler |
 | Request flood | CPU or memory denial of service | None in the reference | Needs rate limits and request bounds |
 | Malicious image | Supply-chain compromise | Distroless base, SBOM, cosign signatures | Images are not published yet |
 | Privileged forgery | Both channels are untrusted | None | Out of scope |
