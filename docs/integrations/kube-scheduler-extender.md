@@ -155,8 +155,9 @@ curl -fsS -X POST \
 
 The endpoint requires `-admin-addr`, an admin token, and `-telemetry-dir`. It
 validates that every card belongs to the named node, rejects duplicates, future
-timestamps, and invalid memory values, and writes `<dir>/<node>.json` atomically.
-Helm exposes this through `admin.enabled`, `admin.existingSecret`,
+timestamps, and invalid memory values, and writes one deterministic per-node
+file atomically; the standard catalog groups by the card's `node` field, not by
+the file name. Helm exposes this through `admin.enabled`, `admin.existingSecret`,
 `admin.tokenKey`, and `admin.port`; the admin port is a ClusterIP Service and
 should be restricted to the collector network. A missing `-telemetry-dir`
 returns HTTP 409.

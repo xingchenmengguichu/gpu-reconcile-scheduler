@@ -1,8 +1,10 @@
 package extender
 
 import (
+	"crypto/sha256"
 	"crypto/subtle"
 	"embed"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -144,14 +146,6 @@ func (h *Handler) adminTelemetry(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid or missing node name", http.StatusBadRequest)
 		return
 	}
-	// Base is a defense in depth for the path expression; validNodeName already
-	// rejects separators and traversal segments.
-	name := filepath.Base(node)
-	if name != node {
-		h.registry.Add("telemetry_ingest_total", metrics.Labels{"result": "rejected"}, 1)
-		http.Error(w, "invalid node name", http.StatusBadRequest)
-		return
-	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxTelemetryBodyBytes)
 	var snapshot telemetry.Snapshot
 	if err := json.NewDecoder(r.Body).Decode(&snapshot); err != nil {
@@ -164,7 +158,7 @@ func (h *Handler) adminTelemetry(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	path := filepath.Join(h.snapshotDir, name+".json")
+	path := filepath.Join(h.snapshotDir, nodeFileName(node))
 	if err := telemetry.WriteFile(path, snapshot); err != nil {
 		h.registry.Add("telemetry_ingest_total", metrics.Labels{"result": "rejected"}, 1)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
@@ -247,4 +241,12 @@ func validNodeName(name string) bool {
 		}
 	}
 	return true
+}
+
+// nodeFileName derives a filesystem name from a hash, so the path does not
+// contain the request value. Cards still carry the node name, and the standard
+// catalog groups by that field, not by the file name.
+func nodeFileName(node string) string {
+	sum := sha256.Sum256([]byte(node))
+	return "node-" + hex.EncodeToString(sum[:16]) + ".json"
 }

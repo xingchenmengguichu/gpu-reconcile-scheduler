@@ -37,7 +37,7 @@ func TestAdminTelemetryIngest(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
 	}
-	path := filepath.Join(h.snapshotDir, "node-a.json")
+	path := filepath.Join(h.snapshotDir, nodeFileName("node-a"))
 	cards, _, err := telemetry.Load(path, now, 0)
 	if err != nil {
 		t.Fatal(err)
