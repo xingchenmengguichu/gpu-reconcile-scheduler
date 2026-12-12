@@ -1,0 +1,23 @@
+# A second kube-scheduler instance with its own profile. Pods opt in with
+# schedulerName: gpu-reconcile-scheduler. The control-plane scheduler is not
+# modified, so the test does not depend on a distro-specific static pod path.
+apiVersion: kubescheduler.config.k8s.io/v1
+kind: KubeSchedulerConfiguration
+clientConnection:
+  kubeconfig: /etc/scheduler/kubeconfig
+leaderElection:
+  leaderElect: false
+profiles:
+  - schedulerName: gpu-reconcile-scheduler
+extenders:
+  - urlPrefix: "http://gpu-reconcile-scheduler.NAMESPACE.svc.cluster.local:8080/extender"
+    filterVerb: "filter"
+    prioritizeVerb: "prioritize"
+    preemptVerb: "preempt"
+    weight: 1
+    nodeCacheCapable: false
+    httpTimeout: 5s
+    ignorable: false
+    managedResources:
+      - name: nvidia.com/gpu
+        ignoredByScheduler: true

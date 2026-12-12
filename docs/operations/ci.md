@@ -25,7 +25,7 @@ workflow avoids `continue-on-error` for correctness checks such as staticcheck.
 | `labels` | `apply labels` | pull request opened, synchronize, reopened, ready for review | fork pull requests; job-level same-repo guard | intentional | no |
 | `codeql` | `analyze go` | push and pull request to `main`/`dev`, weekly schedule | none | - | no |
 | `dependency review` | `dependency review` | pull request | none | - | no |
-| `e2e` | `kind extender smoke` | push to `main` with paths, pull request with paths and `labeled`, dispatch | no workflow run when the path filter does not match; steps skip with a notice when Docker or the extender is absent | intentional | no |
+| `e2e` | `kind extender + scheduler` | push to `main` with paths, pull request with paths and `labeled`, dispatch | no workflow run when the path filter does not match; steps skip with a notice when Docker or kind is absent | intentional | no |
 | `main-guard` | `main guard` | push to `main` | no run on any other event | intentional | no |
 | `nightly` | `demo and evidence numbers` | schedule, dispatch | no run on pull requests | intentional | no |
 | `plugin` | `kube-scheduler plugin module` | push and pull request with the plugin path filter | no run when `plugins/kube-scheduler/**` is unchanged | intentional duplicate; `ci/plugin module` is the always-on check | no |
@@ -61,8 +61,9 @@ not reported at all.
   removed.
 - **Plugin and e2e path filters.** Both workflows were path-filtered, so an
   unrelated pull request had no run rather than a Skipped job. The kube-scheduler
-  module now also runs unconditionally as `ci/plugin module`. The e2e smoke
-  stays path-filtered because it needs Docker and the extender.
+  module now also runs unconditionally as `ci/plugin module`. The e2e job
+  stays path-filtered because it needs Docker and kind; when it runs, it now
+  starts a real kube-scheduler with the extender and asserts an actual bind.
 - **Nightly and release on pull requests.** `nightly` is schedule-only and
   `release` is release-only, so neither appears on a pull request. That is
   intentional and unrelated to the gate.

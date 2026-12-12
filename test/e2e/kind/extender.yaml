@@ -1,0 +1,80 @@
+# The extender reads this snapshot on every standard-protocol request. The e2e
+# script creates the ConfigMap from a generated file so the node name and
+# sample timestamp match the kind cluster.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gpu-reconcile-scheduler
+  labels:
+    app: gpu-reconcile-scheduler
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: gpu-reconcile-scheduler
+  template:
+    metadata:
+      labels:
+        app: gpu-reconcile-scheduler
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: extender
+          image: gpu-reconcile-scheduler:e2e
+          imagePullPolicy: Never
+          args:
+            - -addr=:8080
+            - -margin-mib=0
+            # The snapshot is static for the test; the age check would turn it
+            # stale mid-run. Timestamps are still required.
+            - -max-age=0
+            - -telemetry-snapshot=/etc/gpu/snapshot.json
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 2
+            periodSeconds: 2
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+          volumeMounts:
+            - name: snapshot
+              mountPath: /etc/gpu
+              readOnly: true
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+      volumes:
+        - name: snapshot
+          configMap:
+            name: telemetry-snapshot
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: gpu-reconcile-scheduler
+  labels:
+    app: gpu-reconcile-scheduler
+spec:
+  selector:
+    app: gpu-reconcile-scheduler
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http

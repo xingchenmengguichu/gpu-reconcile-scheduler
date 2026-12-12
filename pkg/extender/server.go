@@ -4,11 +4,16 @@
 package extender
 
 import (
+	"context"
+	"crypto/subtle"
 	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
+	"os"
+	"os/signal"
 	"sort"
+	"syscall"
 	"time"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/api/protocol"
@@ -33,7 +38,15 @@ type Options struct {
 	AuthToken  string
 	AdminAddr  string
 	AdminToken string
-	Registry   *metrics.Registry
+	// TelemetrySnapshot enables the standard kube-scheduler extender protocol
+	// under /extender. The file is the snapshot written by the telemetry
+	// collector; it is re-read on every standard request.
+	TelemetrySnapshot string
+	// TelemetryDir merges every *.json snapshot in a directory. Set either the
+	// file or the directory, not both. One file per node is the usual layout
+	// when collectors share a volume.
+	TelemetryDir string
+	Registry     *metrics.Registry
 }
 
 // Run starts the HTTP server and blocks until it fails.
@@ -49,12 +62,18 @@ func Run(opts Options) error {
 		MaxAgeMillis: opts.MaxAge.Milliseconds(),
 	}, opts.Registry)
 	handler.token = opts.AuthToken
+	handler.snapshotPath = opts.TelemetrySnapshot
+	handler.snapshotDir = opts.TelemetryDir
+	if opts.TelemetrySnapshot != "" && opts.TelemetryDir != "" {
+		return fmt.Errorf("extender: -telemetry-snapshot and -telemetry-dir are mutually exclusive")
+	}
 
 	if (opts.AdminAddr == "") != (opts.AdminToken == "") {
 		return fmt.Errorf("extender: -admin-addr and -admin-token are required together")
 	}
+	var admin *http.Server
 	if opts.AdminAddr != "" {
-		admin := &http.Server{
+		admin = &http.Server{
 			Addr:              opts.AdminAddr,
 			Handler:           handler.AdminMux(opts.AdminToken),
 			ReadHeaderTimeout: 5 * time.Second,
@@ -78,21 +97,46 @@ func Run(opts Options) error {
 		WriteTimeout:      15 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
-	if opts.TLSCert != "" {
-		log.Printf("extender listening on %s (TLS)", opts.Addr)
-		return server.ListenAndServeTLS(opts.TLSCert, opts.TLSKey)
+	errCh := make(chan error, 1)
+	go func() {
+		if opts.TLSCert != "" {
+			log.Printf("extender listening on %s (TLS)", opts.Addr)
+			errCh <- server.ListenAndServeTLS(opts.TLSCert, opts.TLSKey)
+			return
+		}
+		log.Printf("extender listening on %s", opts.Addr)
+		errCh <- server.ListenAndServe()
+	}()
+
+	signals := make(chan os.Signal, 1)
+	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
+	defer signal.Stop(signals)
+	select {
+	case err := <-errCh:
+		if err == http.ErrServerClosed {
+			return nil
+		}
+		return err
+	case <-signals:
+		log.Printf("extender shutting down")
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if admin != nil {
+			_ = admin.Shutdown(ctx)
+		}
+		return server.Shutdown(ctx)
 	}
-	log.Printf("extender listening on %s", opts.Addr)
-	return server.ListenAndServe()
 }
 
 // Handler is the HTTP decision service.
 type Handler struct {
-	gate     reconcile.Gate
-	checker  feasibility.Checker
-	registry *metrics.Registry
-	store    *runtimeconfig.Store
-	token    string
+	gate         reconcile.Gate
+	checker      feasibility.Checker
+	registry     *metrics.Registry
+	store        *runtimeconfig.Store
+	token        string
+	snapshotPath string
+	snapshotDir  string
 }
 
 // NewHandler creates a handler with the default feasibility checker and score
@@ -140,9 +184,14 @@ func (h *Handler) Mux() *http.ServeMux {
 	mux.HandleFunc("/filter", h.instrument("filter", h.authorize(h.filter)))
 	mux.HandleFunc("/prioritize", h.instrument("prioritize", h.authorize(h.prioritize)))
 	mux.HandleFunc("/preempt", h.instrument("preempt", h.authorize(h.preempt)))
+	// The standard kube-scheduler extender protocol. A scheduler configuration
+	// sets urlPrefix to /extender, so the card-based paths stay unchanged.
+	mux.HandleFunc("/extender/filter", h.instrument("standard_filter", h.authorize(h.standardFilter)))
+	mux.HandleFunc("/extender/prioritize", h.instrument("standard_prioritize", h.authorize(h.standardPrioritize)))
+	mux.HandleFunc("/extender/preempt", h.instrument("standard_preempt", h.authorize(h.standardPreempt)))
 	mux.HandleFunc("/metrics", h.metrics)
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
-	mux.HandleFunc("/readyz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	mux.HandleFunc("/readyz", h.ready)
 	return mux
 }
 
@@ -358,7 +407,9 @@ func (h *Handler) authorize(next http.HandlerFunc) http.HandlerFunc {
 		return next
 	}
 	return func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer "+h.token {
+		got := r.Header.Get("Authorization")
+		want := "Bearer " + h.token
+		if subtle.ConstantTimeCompare([]byte(got), []byte(want)) != 1 {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}

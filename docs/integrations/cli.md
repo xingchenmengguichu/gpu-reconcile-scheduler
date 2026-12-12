@@ -27,13 +27,17 @@ go run ./cmd/gpu-reconcile-scheduler <command> [flags]
 go run ./cmd/gpu-reconcile-scheduler sim -scenario reconcile
 go run ./cmd/gpu-reconcile-scheduler exporter -addr=:9090 -interval 5s
 go run ./cmd/gpu-reconcile-scheduler extender -addr=:8080 -margin-mib=512 -max-age=10s
+go run ./cmd/gpu-reconcile-scheduler extender -addr=:8080 -telemetry-snapshot=/var/lib/gpu/snapshot.json
 go run ./cmd/gpu-reconcile-scheduler config validate -config ./config.json
 go run ./cmd/gpu-reconcile-scheduler version
 ```
 
 The extender accepts `-tls-cert`/`-tls-key` together and an optional
 `-auth-token` (default `EXTENDER_AUTH_TOKEN`). An empty token disables
-authentication. The metrics and probe endpoints stay open.
+authentication. The metrics and probe endpoints stay open. Setting
+`-telemetry-snapshot` or `-telemetry-dir` enables the standard kube-scheduler
+extender protocol under `/extender`; see
+[kube-scheduler extender](kube-scheduler-extender.md).
 
 ## Configuration file
 

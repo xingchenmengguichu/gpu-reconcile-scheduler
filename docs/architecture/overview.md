@@ -88,19 +88,22 @@ surface has no dead switches.
 | Reference core and simulator | Stable | Seven interfaces; deterministic scenarios |
 | Core exporter | Stable | `gpu-reconcile-scheduler exporter`; scenario or snapshot-file metrics |
 | Plugin core | Stable | `pkg/plugin`; Filter, Score, Reserve, PreBind, Unreserve, Bind callback |
-| HTTP decision service | Beta | filter, prioritize, and preemption planning; no bind |
+| HTTP decision service | Beta | Card-based filter, prioritize, and preemption planning; no bind |
+| Standard kube-scheduler extender | Beta | `/extender/{filter,prioritize,preempt}`; node-level; needs a telemetry snapshot; no device enforcement |
 | Gang and preemption planning | Beta | `pkg/gang`, `pkg/preempt`; planning only |
 | CLI and MCP | Beta | `cmd/gpu-reconcile-scheduler`; read-only MCP tools |
 | Operator console | Beta | Separate admin listener; disabled by default |
 | Observability | Beta | Prometheus, Alertmanager, Grafana, file telemetry |
-| kube-scheduler adapter | Alpha | Framework adapter stubs; needs the kube-scheduler dependency |
+| kube-scheduler framework adapter | Alpha | Framework adapter stubs; needs the kube-scheduler dependency; the standard HTTP extender is the supported path |
 
-The extender is a separate process. It reads the cards in each HTTP request and
-returns card IDs; it does not read a cluster directory and it is not the
-kube-scheduler extender API. The plugin core is tested; the kube-scheduler adapter
-is a skeleton until the framework dependency is available. Neither adapter owns
-leases; the core does. A deployment that moves lease ownership into a plugin
-needs an RFC and a persistence design.
+The extender is a separate process. It serves a card-based API for a caller that
+already knows the cards, and the standard kube-scheduler extender protocol under
+`/extender` for a scheduler that sends nodes. The standard path reads a telemetry
+snapshot keyed by node and returns node names or scores; it never chooses or
+attaches a device. The plugin core is tested; the kube-scheduler framework
+adapter is a skeleton until the framework dependency is available. Neither
+adapter owns leases; the core does. A deployment that moves lease ownership into
+a plugin needs an RFC and a persistence design.
 
 ## Design boundaries
 

@@ -49,6 +49,18 @@ spec:
             - -addr=:8080
             - -margin-mib=512
             - -max-age=10s
+            {{- if and .Values.telemetry.snapshotPath .Values.telemetry.snapshotDir }}
+            {{- fail "telemetry.snapshotPath and telemetry.snapshotDir are mutually exclusive" }}
+            {{- end }}
+            {{- if .Values.telemetry.snapshotPath }}
+            - -telemetry-snapshot={{ .Values.telemetry.snapshotPath }}
+            {{- end }}
+            {{- if .Values.telemetry.snapshotDir }}
+            - -telemetry-dir={{ .Values.telemetry.snapshotDir }}
+            {{- end }}
+            {{- with .Values.extraArgs }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
             {{- if .Values.tls.enabled }}
             - -tls-cert=/etc/extender-tls/tls.crt
             - -tls-key=/etc/extender-tls/tls.key
@@ -59,7 +71,7 @@ spec:
               protocol: TCP
           readinessProbe:
             httpGet:
-              path: /healthz
+              path: /readyz
               port: http
               {{- if .Values.tls.enabled }}
               scheme: HTTPS
@@ -77,11 +89,16 @@ spec:
             periodSeconds: 10
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
-          {{- if .Values.tls.enabled }}
+          {{- if or .Values.tls.enabled .Values.extraVolumeMounts }}
           volumeMounts:
+            {{- if .Values.tls.enabled }}
             - name: tls
               mountPath: /etc/extender-tls
               readOnly: true
+            {{- end }}
+            {{- with .Values.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
           {{- end }}
           securityContext:
             allowPrivilegeEscalation: false
@@ -94,4 +111,7 @@ spec:
         - name: tls
           secret:
             secretName: {{ required "tls.secretName is required when tls.enabled is true" .Values.tls.secretName }}
+        {{- end }}
+        {{- with .Values.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
         {{- end }}

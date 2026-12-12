@@ -1,0 +1,142 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: scheduler
+---
+# The scheduler's informers watch cluster state beyond pods and nodes. The
+# built-in system:kube-scheduler ClusterRole in this kind version does not
+# cover config maps and storage classes, so the informer cache never syncs and
+# the scheduler never starts a cycle. Grant the full read set explicitly.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: gpu-reconcile-e2e-scheduler
+rules:
+  - apiGroups: [""]
+    resources:
+      - pods
+      - nodes
+      - namespaces
+      - services
+      - configmaps
+      - endpoints
+      - persistentvolumes
+      - persistentvolumeclaims
+      - replicationcontrollers
+    verbs: ["get", "list", "watch"]
+  - apiGroups: [""]
+    resources: ["pods/status", "nodes/status"]
+    verbs: ["patch", "update"]
+  - apiGroups: [""]
+    resources: ["pods/binding", "bindings", "events", "endpoints"]
+    verbs: ["create", "patch", "update"]
+  - apiGroups: ["storage.k8s.io"]
+    resources: ["storageclasses", "csinodes", "csidrivers", "volumeattachments", "csistoragecapacities", "volumeattributesclasses"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["apps"]
+    resources: ["replicasets", "statefulsets", "daemonsets", "deployments"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["scheduling.k8s.io"]
+    resources: ["priorityclasses"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["policy"]
+    resources: ["poddisruptionbudgets"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["coordination.k8s.io"]
+    resources: ["leases"]
+    verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+  - apiGroups: ["events.k8s.io"]
+    resources: ["events"]
+    verbs: ["create", "patch", "update"]
+  - apiGroups: ["authentication.k8s.io"]
+    resources: ["tokenreviews"]
+    verbs: ["create"]
+  - apiGroups: ["authorization.k8s.io"]
+    resources: ["subjectaccessreviews"]
+    verbs: ["create"]
+  - apiGroups: ["resource.k8s.io"]
+    resources: ["resourceclaims", "resourceslices", "deviceclasses"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: gpu-reconcile-e2e-scheduler
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: gpu-reconcile-e2e-scheduler
+subjects:
+  - kind: ServiceAccount
+    name: scheduler
+    namespace: NAMESPACE
+---
+# Keep the built-in binding as well; the union covers permissions that differ
+# between Kubernetes releases.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: gpu-reconcile-e2e-scheduler-builtin
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system:kube-scheduler
+subjects:
+  - kind: ServiceAccount
+    name: scheduler
+    namespace: NAMESPACE
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gpu-reconcile-scheduler-secondary
+  labels:
+    app: gpu-reconcile-scheduler-secondary
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: gpu-reconcile-scheduler-secondary
+  template:
+    metadata:
+      labels:
+        app: gpu-reconcile-scheduler-secondary
+    spec:
+      serviceAccountName: scheduler
+      automountServiceAccountToken: false
+      containers:
+        - name: scheduler
+          image: SCHEDULER_IMAGE
+          command:
+            - kube-scheduler
+          args:
+            - --config=/etc/scheduler/config.yaml
+            - --authentication-kubeconfig=/etc/scheduler/kubeconfig
+            - --authorization-kubeconfig=/etc/scheduler/kubeconfig
+            # The control-plane scheduler already holds the kube-scheduler
+            # lease; this instance must not compete for it.
+            - --leader-elect=false
+            - --v=5
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          volumeMounts:
+            - name: config
+              mountPath: /etc/scheduler/config.yaml
+              subPath: config.yaml
+              readOnly: true
+            - name: kubeconfig
+              mountPath: /etc/scheduler/kubeconfig
+              subPath: kubeconfig
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: scheduler-config
+        - name: kubeconfig
+          secret:
+            secretName: scheduler-kubeconfig
