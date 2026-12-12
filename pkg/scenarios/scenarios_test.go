@@ -50,7 +50,7 @@ func TestRunUnknown(t *testing.T) {
 }
 
 func TestNames(t *testing.T) {
-	if len(Names()) != 7 {
+	if len(Names()) != 8 {
 		t.Fatalf("names = %v", Names())
 	}
 }
