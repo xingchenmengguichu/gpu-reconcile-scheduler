@@ -55,6 +55,7 @@ nav:
       - First principles: docs/architecture/first-principles.md
       - Design review: docs/architecture/design-review.md
   - Interfaces: docs/interfaces/README.md
+  - Glossary: docs/glossary.md
   - Comparisons:
       - Upstream: docs/comparisons/upstream.md
   - Operations:
