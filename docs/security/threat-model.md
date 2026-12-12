@@ -16,14 +16,14 @@ This page names the assets, the actors, the trust boundaries, and the threats th
 | Tenant (pod spec) | Untrusted input |
 | Node root | Trusted for the node; can forge both channels |
 | Device plugin and telemetry adapter | Trusted to report; may be stale or buggy |
-| kube-scheduler and extender caller | Trusted in-cluster; the reference extender has no authentication |
+| kube-scheduler and extender caller | Trusted in-cluster; the reference extender has no request authentication |
 | Contributor | Untrusted until review |
 
 ## Trust boundaries
 
 1. Pod spec to scheduler: request, tenant, and sensitive flag are untrusted values.
 2. Telemetry adapter to directory: measured values can be stale, delayed, or wrong.
-3. Extender HTTP: no TLS and no authentication in the reference; it assumes a trusted network.
+3. Extender HTTP: TLS is available; request authentication is not implemented. It assumes a trusted network or an authenticating proxy.
 4. Lease store: in memory; a restart loses every lease.
 
 ## Threats and mitigations
@@ -34,7 +34,7 @@ This page names the assets, the actors, the trust boundaries, and the threats th
 | Forged measured value | Unsafe bind or false reject | Cross-channel check and stale rejection | A privileged node root can forge both channels |
 | Stale replay | Unsafe bind | `Card.Stale` and the telemetry max-age policy | The adapter must set the flag correctly |
 | Lease leak | Stranded capacity | Terminal states and `Executor.Reclaim` | A restart loses leases |
-| Extender spoofing | Wrong admission decisions | In-cluster network policy, not shipped | No authentication or TLS in the reference |
+| Extender spoofing | Wrong admission decisions | TLS plus in-cluster network policy | No request authentication in the reference |
 | Request flood | CPU or memory denial of service | None in the reference | Needs rate limits and request bounds |
 | Malicious image | Supply-chain compromise | Distroless base, SBOM, cosign signatures | Images are not published yet |
 | Privileged forgery | Both channels are untrusted | None | Out of scope |

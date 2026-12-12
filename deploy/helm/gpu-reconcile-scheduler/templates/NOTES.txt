@@ -16,4 +16,10 @@ Health check:
 Metrics:
   curl -fsS http://127.0.0.1:8080/metrics
 
+{{- if .Values.tls.enabled }}
+
+TLS is enabled. The service serves HTTPS on port 8080; use https:// in the
+port-forward URL and configure the scheduler extender with the matching CA.
+{{- end }}
+
 The container runs as a non-root user with a read-only root filesystem.
