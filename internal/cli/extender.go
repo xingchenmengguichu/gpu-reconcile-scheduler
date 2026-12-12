@@ -42,6 +42,14 @@ func runExtender(args []string, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "-telemetry-snapshot and -telemetry-dir are mutually exclusive")
 		return 2
 	}
+	if *margin < 0 {
+		fmt.Fprintln(stderr, "-margin-mib must be >= 0")
+		return 2
+	}
+	if *maxAge < 0 {
+		fmt.Fprintln(stderr, "-max-age must be >= 0")
+		return 2
+	}
 	marginValue := *margin
 	maxAgeValue := *maxAge
 	var weights scoring.Weights
@@ -61,9 +69,9 @@ func runExtender(args []string, stderr io.Writer) int {
 			maxAgeValue = time.Duration(cfg.Telemetry.MaxAge)
 		}
 		weights = scoring.Weights{
-			Interference:  cfg.Scoring.InterferenceWeight,
-			Accounting:    cfg.Scoring.AccountingWeight,
-			Fragmentation: cfg.Scoring.FragmentationWeight,
+			Interference: cfg.Scoring.InterferenceWeight,
+			Gap:          cfg.Scoring.GapWeight,
+			Packing:      cfg.Scoring.PackingWeight,
 		}
 		enabled := cfg.Reconcile.Enabled
 		reconcileEnabled = &enabled

@@ -13,7 +13,7 @@ The repository separates the scheduling loop into seven stages. Each stage has o
 | Observe | `pkg/directory` | Keep declared and measured card state; return an immutable snapshot | Mark a stale card; the gate rejects it |
 | Reconcile | `pkg/reconcile` | Compare measured free memory and the request plus margin | Reject the card with a reason |
 | Feasibility | `pkg/feasibility` | Check free slices, declared memory, and freshness | Skip the card |
-| Score | `pkg/scoring` | Rank feasible cards by measured interference for sensitive pods, accounting, and fragmentation | Deterministic tie-break |
+| Score | `pkg/scoring` | Rank feasible cards by measured interference in both directions, declared-measured gap, and best-fit packing | Deterministic tie-break |
 | Execute | `pkg/execute` | Bind the pod, update the directory, open a lease, record the event | A partial bind is a defect; stop and repair it |
 | Reclaim | `pkg/lease`, `pkg/execute` | Track five lease states; expire idle active leases and return their capacity | The executor returns capacity in the same operation |
 | Evaluate | `pkg/evaluate` | Record audit events and aggregate metrics | Keep the event |
@@ -60,7 +60,13 @@ A restart loses leases and metrics. The reference core has no persistence, leade
 | Cluster | `nodes`, `cards_per_node`, `memory_mib`, `slice_count` | Simulated shape |
 | Telemetry | `max_age`, `sample_interval` | Freshness policy; the gate rejects a sample older than `max_age` or later than the scheduling clock |
 | Reconcile | `enabled`, `margin_mib` | Pre-bind gate; `enabled=false` is an explicit operator override |
-| Scoring | `interference_weight`, `accounting_weight`, `fragmentation_weight` | Score weights |
+| Scoring | `interference_weight`, `gap_weight`, `packing_weight` | Score weights |
+
+The two-way interference term reads `sensitive_used_mib` from the snapshot. A
+collector that cannot attribute memory to sensitive pods leaves it at zero;
+non-sensitive pods are then neutral on that signal, which preserves the
+earlier one-way policy. The shipped `nvidia-smi` collector does not fill the
+field.
 
 Defaults live in `config.Default()`; `Config.Validate` rejects negative margins,
 negative weights, and a configuration with no scoring signal. A change to a

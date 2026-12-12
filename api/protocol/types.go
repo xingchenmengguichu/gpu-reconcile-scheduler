@@ -14,6 +14,7 @@ type Card struct {
 	DeclaredFreeMiB  int64  `json:"declared_free_mib"`
 	MeasuredFreeMiB  int64  `json:"measured_free_mib"`
 	MeasuredUsedMiB  int64  `json:"measured_used_mib"`
+	SensitiveUsedMiB int64  `json:"sensitive_used_mib,omitempty"`
 	MeasuredAtMillis int64  `json:"measured_at_millis"`
 	Stale            bool   `json:"stale"`
 }

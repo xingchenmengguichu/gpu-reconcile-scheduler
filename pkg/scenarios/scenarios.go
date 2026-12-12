@@ -218,9 +218,9 @@ func runInterference(w io.Writer) {
 	}
 
 	// Aware: noisy pods go to card-0, so its measured used memory rises. The
-	// scenario isolates the interference term; fragmentation is equal on both
-	// cards and accounting has no gap, so the score difference is the neighbor
-	// load under test.
+	// scenario isolates the interference term; packing is equal on both cards
+	// and the declared-measured gap is zero, so the score difference is the
+	// neighbor load under test.
 	dir := directory.New(cards)
 	leases := lease.New()
 	recorder := &evaluate.Recorder{}

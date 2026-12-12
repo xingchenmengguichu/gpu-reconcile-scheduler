@@ -117,7 +117,7 @@ func TestAdminAuth(t *testing.T) {
 func TestAdminUpdate(t *testing.T) {
 	h := newTestHandler()
 	mux := h.AdminMux("secret")
-	body := []byte(`{"margin_mib":256,"weights":{"interference":2,"accounting":1,"fragmentation":0.5}}`)
+	body := []byte(`{"margin_mib":256,"weights":{"interference":2,"gap":1,"packing":0.5}}`)
 	req := httptest.NewRequest(http.MethodPut, "/admin/config", bytes.NewReader(body))
 	req.Header.Set("Authorization", "Bearer secret")
 	req.Header.Set("X-Operator", "test")

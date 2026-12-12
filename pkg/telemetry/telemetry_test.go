@@ -36,6 +36,48 @@ func TestLoad(t *testing.T) {
 	}
 }
 
+func TestLoadKeepsSensitiveUsed(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "telemetry.json")
+	if err := WriteFile(path, Snapshot{
+		SampledAtMillis: 10_000,
+		Cards: []Card{{
+			ID: "card-0", Node: "node-0", SliceCount: 4, MemoryMiB: 8192,
+			UsedMiB: 4096, FreeMiB: 4096, SensitiveUsedMiB: 1024,
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cards, _, err := Load(path, 10_000, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cards) != 1 || cards[0].SensitiveUsedMiB != 1024 {
+		t.Fatalf("sensitive used memory did not survive the load: %+v", cards)
+	}
+}
+
+func TestLoadMarksSensitiveAboveUsedStale(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "telemetry.json")
+	if err := WriteFile(path, Snapshot{
+		SampledAtMillis: 10_000,
+		Cards: []Card{{
+			ID: "card-0", Node: "node-0", SliceCount: 4, MemoryMiB: 8192,
+			UsedMiB: 1024, FreeMiB: 7168, SensitiveUsedMiB: 2048,
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cards, _, err := Load(path, 10_000, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cards) != 1 || !cards[0].Stale {
+		t.Fatalf("sensitive used above used must be stale: %+v", cards)
+	}
+}
+
 func TestLoadStale(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "telemetry.json")

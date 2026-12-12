@@ -26,7 +26,7 @@ func newPlugin(cards []model.Card) (*Plugin, *directory.Directory, *lease.Manage
 		},
 		Gate:    reconcile.Gate{MarginMiB: 512, MaxAgeMillis: 10_000, NowMillis: 1000},
 		Checker: feasibility.Checker{},
-		Scorer:  scoring.Scorer{Weights: scoring.Weights{Interference: 1, Accounting: 1, Fragmentation: 0.5}},
+		Scorer:  scoring.Scorer{Weights: scoring.Weights{Interference: 1, Gap: 1, Packing: 0.5}},
 	}, dir, leases
 }
 

@@ -27,9 +27,13 @@ All notable changes to this project are documented here. The format follows
 - Optional Helm `networkPolicy.enabled`/`apiFrom`/`adminFrom` restricts the scheduling and admin ports on CNIs that enforce NetworkPolicy.
 - Telemetry degradation tests for delay, missing samples, quantization, age stale, and recovery.
 - `docs/architecture/device-enforcement.md` records the framework-plugin and DRA paths for card-level enforcement.
+- `model.Card.SensitiveUsedMiB` and optional snapshot field `sensitive_used_mib`: the scorer keeps non-sensitive pods away from a card that already hosts sensitive work. A snapshot without the field preserves the one-way policy.
+- The scorer's `Fragmentation` term becomes `Packing` (best-fit utilization after placement), and `Accounting` becomes `Gap`. The config keys change to `gap_weight` and `packing_weight`.
 
 ### Fixed
 
+- The extender republishes `config_revision` and `feature_enabled` after startup `-config` updates, and rejects a negative `-margin-mib` or `-max-age` instead of silently disabling the age check.
+- Scoring and runtime weights reject NaN and infinite values, and the scorer returns 0 rather than NaN when the weight sum is not finite.
 - Gang planning orders pods most-constrained-first, so a small pod cannot consume the only card that could hold a larger pod. `gang.Activate` now uses one atomic `Manager.ActivateAll` and cannot leave a partially activated group.
 - The standard extender passes a node through when any victim's card placement is unknown; it handles init-container requests with Kubernetes semantics, validates empty node names in readiness, computes the stale gauge from the configured sample age, and records decisions for every candidate card.
 - `preempt.Plan` honors `Gate.Disabled`, checks declared free memory and free slices after victim release, and rejects a future sample even when the age check is off.

@@ -263,7 +263,7 @@ func callTool(call toolCall) (string, error) {
 			ID: args.Pod.ID, Slices: args.Pod.Slices, MemoryMiB: args.Pod.MemoryMiB,
 			Priority: args.Pod.Priority, Tenant: args.Pod.Tenant, Sensitive: args.Pod.Sensitive,
 		}
-		scorer := scoring.Scorer{Weights: scoring.Weights{Interference: 1, Accounting: 1, Fragmentation: 0.5}}
+		scorer := scoring.Scorer{Weights: scoring.Weights{Interference: 1, Gap: 1, Packing: 0.5}}
 		type scored struct {
 			CardID string  `json:"card_id"`
 			Score  float64 `json:"score"`
