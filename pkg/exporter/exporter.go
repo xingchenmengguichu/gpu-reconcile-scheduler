@@ -108,13 +108,14 @@ func (e *Exporter) RunOnce(nowMillis int64) {
 
 	// Reclaim one idle lease.
 	reclaimPod := model.Pod{ID: "pod-idle", Slices: 1, MemoryMiB: 2048, Tenant: "c"}
-	exec.Bind(reclaimPod, model.Placement{Node: "node-0", CardID: "card-0"}, nowMillis)
-	e.registry.Set("lease_active_total", metrics.Labels{"tenant": "c"}, 1)
-	if reclaimed := exec.Reclaim(nowMillis+10_000, 5_000); len(reclaimed) > 0 {
-		e.registry.Add("lease_reclaimed_total", metrics.Labels{"reason": "idle"}, float64(len(reclaimed)))
-		e.registry.Add("lease_terminal_total", metrics.Labels{"state": "expired"}, float64(len(reclaimed)))
+	if lease := exec.Bind(reclaimPod, model.Placement{Node: "node-0", CardID: "card-0"}, nowMillis); lease.ID != "" {
+		e.registry.Set("lease_active_total", metrics.Labels{"tenant": "c"}, 1)
+		if reclaimed := exec.Reclaim(nowMillis+10_000, 5_000); len(reclaimed) > 0 {
+			e.registry.Add("lease_reclaimed_total", metrics.Labels{"reason": "idle"}, float64(len(reclaimed)))
+			e.registry.Add("lease_terminal_total", metrics.Labels{"state": "expired"}, float64(len(reclaimed)))
+		}
+		e.registry.Set("lease_active_total", metrics.Labels{"tenant": "c"}, 0)
 	}
-	e.registry.Set("lease_active_total", metrics.Labels{"tenant": "c"}, 0)
 
 	// Fairness replay: the same fixed trace as the reference ledger demo.
 	targets := []float64{50, 30, 20}
@@ -145,9 +146,10 @@ func (e *Exporter) tryBind(dir *directory.Directory, exec *execute.Executor, gat
 		if !gate.Check(pod, card).Admit {
 			continue
 		}
-		exec.Bind(pod, model.Placement{Node: card.Node, CardID: card.ID}, nowMillis)
-		e.registry.Add("execute_bind_total", metrics.Labels{"node": card.Node, "card": card.ID}, 1)
-		return true
+		if lease := exec.Bind(pod, model.Placement{Node: card.Node, CardID: card.ID}, nowMillis); lease.ID != "" {
+			e.registry.Add("execute_bind_total", metrics.Labels{"node": card.Node, "card": card.ID}, 1)
+			return true
+		}
 	}
 	return false
 }

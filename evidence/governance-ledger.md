@@ -44,4 +44,4 @@ Expected line:
 scenario=ledger instantaneous=8.33pp cumulative=1.67pp
 ```
 
-The trace and the two policies are in `pkg/scenarios/scenarios.go`. The ledger policy is configured under `scoring` in `pkg/config/config.go`; the ledger itself is in `pkg/ledger`.
+The trace, the 50/30/20 targets, and the two policies are fixed in `pkg/scenarios/scenarios.go`; there is no ledger half-life or tenant-quota config. The allocator itself is in `pkg/ledger`.

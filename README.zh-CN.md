@@ -3,9 +3,11 @@
 > 先对账，再调度。
 
 [![ci](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/actions/workflows/ci.yml)
-[![go](https://img.shields.io/badge/go-1.24-00ADD8)](https://go.dev)
+[![go](https://img.shields.io/badge/go-1.27-00ADD8)](https://go.dev)
 [![license](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 [![status](https://img.shields.io/badge/status-research%20prototype-orange)](#状态)
+
+[English](README.md)
 
 Kubernetes 按声明请求调度 GPU。卡上可能已有请求看不见的显存和算力占用。声明能过的 Pod，启动时仍可能失败；敏感任务可能落在吵闹邻居旁边；容量可能被一条没有终态的占用记录占着。
 
@@ -45,18 +47,18 @@ cd gpu-reconcile-scheduler
 make demo
 ```
 
-demo 跑四个确定性场景和一次硬件锚点重放，不需要 GPU 或集群。下面这张记分卡把输出翻译成每个场景回答的问题：
+demo 跑四个确定性场景和一次硬件锚点算术重放，不需要 GPU 或集群。下面这张记分卡把输出翻译成每个场景回答的问题：
 
 | 问题 | 基线 | 加入闭环 | 变化意味着什么 |
 |---|---|---|---|
 | 放下多少 Pod？ | 8 个里的 4 个 | 8 个里的 8 个 | 同样 4 张卡、8 个 Pod。常规路径让一半 Pod 无处可放；对账门等占用释放后把 8 个全部放下。 |
-| 多少敏感 Pod 完成？ | 8 个里的 0 个 | 8 个里的 8 个 | 常规路径混放敏感与吵闹 Pod；评分把敏感 Pod 移到安静的卡。 |
-| 收回多少容量？ | 0 GiB，租约继续占用 | 2 GiB，租约过期 | 一条 2 GiB 租约空闲 10 秒；回收让它过期并把容量还给卡。 |
+| 多少敏感 Pod 被隔离到安静的卡？ | 8 个里的 0 个 | 8 个里的 8 个 | 常规路径混放敏感与吵闹 Pod；评分把敏感 Pod 移到安静的卡。 |
+| 收回多少容量？ | 租约继续占用 | 收回 2 GiB | 一条 2 GiB 租约空闲 10 秒；回收让它过期并把容量还给卡。 |
 | 离目标份额多远？ | 8.33 pp | 1.67 pp | 固定 12 轮、50/30/20 目标下的最大偏差；越低越好。 |
 
-在同样的硬件上，闭环把放下的 Pod 数翻倍，把敏感完成从 0 个变成 8 个，从一条空闲租约收回 2 GiB，并把份额误差降低约 80%。场景很小；方向和机制才是重点。
+在同样的模拟卡上，闭环把放下的 Pod 数翻倍，把敏感 Pod 隔离从 0 个变成 8 个，从一条空闲租约收回 2 GiB，并把份额误差降低约 80%。场景很小；方向和机制才是重点。
 
-每个数字都由 demo 打印。回收那一行的基线是同一条租约不做回收；demo 跑的是回收路径。原始输出：
+每条场景输出都由 demo 打印；百分比和 GiB 数字是对这些输出行的算术。回收那一行的基线是同一条租约不做回收；demo 跑的是回收路径。原始输出：
 
 <details>
 <summary>展开 demo 原始输出</summary>
@@ -75,13 +77,15 @@ scenario=real-gap H=0..6144 gap=1088+H spearman=1.0
 
 | 场景 | 设置 | 隔离的变量 |
 |---|---|---|
-| `reconcile-gate` | 4 张卡、8 个 3.7 GiB 的 Pod；声明 8 GiB、实测 4 GiB；余量 0.5 GiB | 准入规则 |
+| `reconcile` | 4 张卡、8 个 3.7 GiB 的 Pod；声明 8 GiB、实测 4 GiB；余量 0.5 GiB | 准入规则；输出标签为 `reconcile-gate` |
 | `interference` | 2 张卡、16 个 Pod，一半敏感 | 邻居选择 |
 | `reclaim` | 一条 2 GiB 租约，空闲 10 秒 | 终态与容量归还 |
 | `ledger` | 3 个租户、12 轮、目标 50/30/20 | 累计记账 vs 陈旧样本 |
 | `real-gap` | `1088 + H` MiB 重放 | 声明与实测的差额算术 |
 
-每一行的基线与加入闭环使用同样的卡和 Pod，只改准入规则或评分。收益来自决策，不是来自更多硬件。
+`make demo` 不包含两个能力演示：`sim -scenario preempt` 打印 victim 计划，`sim -scenario gang` 打印全有或全无放置结果。
+
+每一行的基线与加入闭环使用同样的模拟卡和 Pod，只改准入规则或评分。收益来自决策，不是来自更多硬件。
 
 ### demo 不展示什么
 
@@ -105,13 +109,13 @@ Kubernetes 的术语沿用常规做法；HTTP 决策服务使用卡片协议，�
 | 参考核心与仿真 | stable | 确定性，无需集群 |
 | 核心指标导出器（参考） | stable | 场景与 snapshot 文件两种来源；生产适配器替换它 |
 | 插件核心（与调度器无关） | stable | Filter、Score、Reserve、PreBind、Unreserve、Bind 回调 |
-| HTTP 决策服务 | beta | filter、prioritize、事务化 preempt，使用卡片协议；不 bind |
+| HTTP 决策服务 | beta | filter、prioritize、抢占规划，使用卡片协议；不 bind |
 | Gang 与抢占规划 | beta | 全有或全无放置与 victim 选择；未接入集群 |
 | Partition planner | prototype | 只输出放置计划；DRA/CDI 未实现 |
 | CLI 与 MCP | beta | 单一二进制，只读 MCP 工具 |
 | 可观测性栈 | beta | Prometheus、Alertmanager、Grafana、文件遥测、runbook |
 | 操作台 | beta | 独立 admin 端口，默认关闭；可调余量、年龄、权重和门开关 |
-| kube-scheduler shim | scaffold | 框架适配器；需要 kube-scheduler 依赖 |
+| kube-scheduler adapter | scaffold | 框架适配器；需要 kube-scheduler 依赖 |
 | 真实 GPU 集群 | 未开始 | 只有单卡锚点；不声称生产可用 |
 
 ## 为什么不是 X

@@ -30,7 +30,7 @@
 
   <rect x="480" y="90" width="180" height="64" rx="10" class="box"/>
   <text x="570" y="116" text-anchor="middle" class="label">Feasibility</text>
-  <text x="570" y="136" text-anchor="middle" class="sub">form · slices · memory</text>
+  <text x="570" y="136" text-anchor="middle" class="sub">slices · memory · freshness</text>
 
   <rect x="700" y="90" width="180" height="64" rx="10" class="box"/>
   <text x="790" y="116" text-anchor="middle" class="label">Score</text>

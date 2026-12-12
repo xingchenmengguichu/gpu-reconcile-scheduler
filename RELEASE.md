@@ -11,8 +11,8 @@ git tag "v$(cat VERSION)"
 
 | Stage | Version form | Rule |
 |---|---|---|
-| Pre-open-source | `0.0.1` | Start here |
-| Pre-open-source update | `0.0.2`, `0.0.3`, ... | Patch increments only; no minor or major bump |
+| Research prototype | `0.0.1` | Start here |
+| Public patch | `0.0.2`, `0.0.3`, ... | Patch increments only; no minor or major bump |
 | Stable launch | `1.0.0` | First public stable release |
 | After launch | `X.Y.Z` | Semantic versioning |
 
@@ -39,14 +39,19 @@ One version string appears in several places. They move together in the same rel
 
 | Artifact | Value |
 |---|---|
-| `VERSION` | `0.0.3` |
-| Git tag | `v0.0.3` |
-| Container image tag | `0.0.3` |
-| Helm chart `version` | `0.0.3` |
-| Helm chart `appVersion` | `0.0.3` |
-| `CITATION.cff` `version` | `0.0.3` |
+| `VERSION` | `0.0.5` |
+| Git tag | `v0.0.5` |
+| Container image tag | `0.0.5` |
+| Helm chart `version` | `0.0.5` |
+| Helm chart `appVersion` | `0.0.5` |
+| `CITATION.cff` `version` | `0.0.5` |
+| Kustomize base image tag | `0.0.5` |
 
-Compare the values before tagging. A mismatch blocks the release.
+Compare the values before tagging. `bash hack/verify-chart-version.sh` checks
+`VERSION`, the chart, `values.yaml`, `CITATION.cff`, and the Kustomize base. A
+mismatch blocks the release. The chart defaults to the GHCR image name, but the
+release workflow archives images rather than pushing them; a deployment must
+set `image.repository`/`image.tag` to a registry it can pull.
 
 ## Release checklist
 
@@ -67,7 +72,7 @@ make images
 make helm
 ```
 
-6. Generate the SBOM, checksums, and signatures for the image and the checksums file.
+6. The release workflow generates the SBOMs, checksums, chart archive, and signatures. The job verifies the release commit before building.
 7. Verify the chart renders and the image starts with the default configuration.
 8. Commit the version bump, tag `v<VERSION>`, and push the tag.
 9. Publish the release notes with the demo output, artifact digests, upgrade notes, and rollback steps.

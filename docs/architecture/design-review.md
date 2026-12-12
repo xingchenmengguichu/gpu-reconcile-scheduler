@@ -54,13 +54,13 @@ occupancy contract.
 
 | Hook | State | Missing work |
 |---|---|---|
-| Filter | Extender implements it; plugin has a stub | Kubernetes type conversion, conformance test |
-| Score | Extender implements it; plugin has a stub | Weight normalization, tie-break tests |
+| Filter | `pkg/plugin` implements it; the kube-scheduler adapter is a stub | Kubernetes type conversion, conformance test |
+| Score | `pkg/plugin` implements it; the kube-scheduler adapter is a stub | Weight normalization, tie-break tests |
 | PreFilter | Absent | A snapshot source and a stale-data policy |
-| Reserve | Absent | A pending lease and a rollback path |
-| PreBind | Absent | Lease ownership and a bind transaction |
-| Bind | Absent | The plugin must not bind; the kubelet does |
-| Preempt | Extender orders victims | Eviction API integration and a safety check |
+| Reserve | `pkg/plugin` creates a pending lease; the adapter is absent | Adapter wiring and failure injection |
+| PreBind | `pkg/plugin` activates the pending lease; the adapter is absent | Adapter wiring and a bind-failure rollback path |
+| Bind | `pkg/plugin` calls an injected callback; the adapter is absent | The plugin must not bind directly; the kubelet does |
+| Preempt | `pkg/preempt` plans victims with gate/freshness checks | Eviction API integration and a transactional executor |
 
 The plugin module is a scaffold behind a build tag. It does not import Kubernetes libraries in the default build.
 
@@ -87,7 +87,7 @@ The gate is complementary to these systems. It could sit inside a scheduler, und
 ## How to falsify the claims
 
 - Run `make demo`; a drifted line fails `make docs-check`.
-- Re-run the controlled matrix and compare the distributions, not just the means.
+- Re-run the reference scenarios; if you add a controlled matrix, keep its harness and raw output in the repository with a command.
 - Add a same-workload HAMi or Volcano comparison; the project currently has none.
 - Inject telemetry noise and measure false rejects.
 - Run the plugin against a kind cluster and check Reserve/PreBind rollback.

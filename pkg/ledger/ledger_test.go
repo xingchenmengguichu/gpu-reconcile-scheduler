@@ -51,3 +51,24 @@ func TestTargetsAreCopied(t *testing.T) {
 		t.Fatalf("targets were not copied: %v", l.targets)
 	}
 }
+
+func TestAllocateRejectsWrongShape(t *testing.T) {
+	l := New([]float64{50, 30, 20}, true)
+	got := l.Allocate([]int{10, 6}, 10)
+	if len(got) != 3 || got[0] != 0 || got[1] != 0 || got[2] != 0 {
+		t.Fatalf("unexpected allocation: %v", got)
+	}
+	if totals := l.Totals(); totals[0] != 0 || totals[1] != 0 || totals[2] != 0 {
+		t.Fatalf("ledger changed after a rejected allocation: %v", totals)
+	}
+}
+
+func TestAllocateRejectsNonPositiveSlots(t *testing.T) {
+	l := New([]float64{50, 50}, true)
+	for _, slots := range []int{0, -1} {
+		got := l.Allocate([]int{10, 10}, slots)
+		if len(got) != 2 || got[0] != 0 || got[1] != 0 {
+			t.Fatalf("slots=%d: unexpected allocation: %v", slots, got)
+		}
+	}
+}

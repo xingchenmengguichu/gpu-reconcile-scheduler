@@ -71,10 +71,12 @@ func (m *Manager) Activate(id string, nowMillis int64) (model.Lease, bool) {
 }
 
 // Release moves an active or pending lease to a terminal state. It returns
-// false for an unknown lease or a lease that is already terminal. It does not
-// return capacity to the directory; the executor does that on completion,
-// eviction, and reclaim.
+// false for an unknown lease, a lease that is already terminal, or a target
+// state that is not terminal.
 func (m *Manager) Release(id string, state model.LeaseState, nowMillis int64) (model.Lease, bool) {
+	if !isTerminal(state) {
+		return model.Lease{}, false
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	l, ok := m.leases[id]
@@ -90,14 +92,52 @@ func (m *Manager) Release(id string, state model.LeaseState, nowMillis int64) (m
 	return l, true
 }
 
-// MarkActive records activity on a lease, which postpones idle reclaim.
-func (m *Manager) MarkActive(id string, nowMillis int64) {
+// Claim atomically moves a lease from one of the allowed states to a terminal
+// target state. The caller uses the successful claim as the single owner of
+// the capacity release, so concurrent completion, eviction, or cancellation
+// cannot return the same capacity twice.
+func (m *Manager) Claim(id string, allowed []model.LeaseState, target model.LeaseState, nowMillis int64) (model.Lease, bool) {
+	if !isTerminal(target) {
+		return model.Lease{}, false
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if l, ok := m.leases[id]; ok {
-		l.LastActiveMillis = nowMillis
-		m.leases[id] = l
+	l, ok := m.leases[id]
+	if !ok {
+		return model.Lease{}, false
 	}
+	allowedState := false
+	for _, state := range allowed {
+		if l.State == state {
+			allowedState = true
+			break
+		}
+	}
+	if !allowedState {
+		return l, false
+	}
+	l.State = target
+	l.EndMillis = nowMillis
+	m.leases[id] = l
+	return l, true
+}
+
+func isTerminal(state model.LeaseState) bool {
+	return state == model.LeaseReleased || state == model.LeaseExpired || state == model.LeaseFailed
+}
+
+// MarkActive records activity on an active or pending lease, which postpones
+// idle reclaim. It returns false for an unknown or terminal lease.
+func (m *Manager) MarkActive(id string, nowMillis int64) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	l, ok := m.leases[id]
+	if !ok || (l.State != model.LeaseActive && l.State != model.LeasePending) {
+		return false
+	}
+	l.LastActiveMillis = nowMillis
+	m.leases[id] = l
+	return true
 }
 
 // Reclaim returns active or pending leases idle for at least idleAfterMillis
@@ -151,7 +191,10 @@ func (m *Manager) Snapshot() []model.Lease {
 
 // Restore replaces the store with the saved leases. It is for a process
 // restart, not for multi-replica coordination: two processes restoring the
-// same state still need a leader election and a shared store.
+// same state still need a leader election and a shared store. The caller must
+// also rebuild directory occupancy from the restored active/pending leases and
+// validate the result against a fresh measured snapshot; Restore does not
+// mutate the directory.
 func (m *Manager) Restore(leases []model.Lease) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

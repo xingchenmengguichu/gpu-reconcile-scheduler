@@ -141,3 +141,30 @@ func TestReclaimPending(t *testing.T) {
 		t.Fatal("expired pending lease must not activate")
 	}
 }
+
+func TestBindFailureAbortReturnsCapacity(t *testing.T) {
+	card := model.Card{ID: "card-0", Node: "node-0", SliceCount: 4, MemoryMiB: 8192, DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192, MeasuredAtMillis: 1000}
+	p, dir, _ := newPlugin([]model.Card{card})
+	pod := model.Pod{ID: "pod-0", Slices: 1, MemoryMiB: 1024}
+	l, err := p.Reserve(pod, model.Placement{Node: "node-0", CardID: "card-0"}, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	p.BindFunc = func(model.Pod, model.Placement) error { return errors.New("bind failed") }
+	if err := p.PreBind(l.ID, 1000); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Bind(pod, l.Placement); err == nil {
+		t.Fatal("expected the bind callback to fail")
+	}
+	if err := p.Abort(l.ID, "bind failed", 1000); err != nil {
+		t.Fatal(err)
+	}
+	got, _ := dir.Card("card-0")
+	if got.DeclaredFreeMiB != 8192 || got.MeasuredFreeMiB != 8192 {
+		t.Fatalf("abort did not return capacity: %+v", got)
+	}
+	if lease, _ := p.Executor.Leases.Get(l.ID); lease.State != model.LeaseFailed {
+		t.Fatalf("aborted lease state = %s", lease.State)
+	}
+}

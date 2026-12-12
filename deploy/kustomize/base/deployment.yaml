@@ -22,6 +22,7 @@ spec:
         prometheus.io/port: "8080"
         prometheus.io/path: "/metrics"
     spec:
+      automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
@@ -30,7 +31,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: extender
-          image: ghcr.io/xingchenmengguichu/gpu-reconcile-scheduler:0.0.3
+          image: ghcr.io/xingchenmengguichu/gpu-reconcile-scheduler:0.0.5
           imagePullPolicy: IfNotPresent
           ports:
             - name: http

@@ -31,9 +31,14 @@ func New(targets []float64, cumulative bool) *Ledger {
 // Allocate distributes up to slots among the tenants that still have demand,
 // choosing the tenant with the largest deficit relative to its target share.
 // It returns the allocation for this round and adds it to the running totals.
+// A demand slice with the wrong number of tenants, or a negative slot count,
+// returns a zero allocation without changing the ledger.
 func (l *Ledger) Allocate(demand []int, slots int) []int {
-	remaining := append([]int(nil), demand...)
 	round := make([]int, len(l.targets))
+	if len(demand) != len(l.targets) || slots <= 0 {
+		return round
+	}
+	remaining := append([]int(nil), demand...)
 	for s := 0; s < slots; s++ {
 		best := -1
 		bestDeficit := math.Inf(-1)

@@ -51,7 +51,8 @@ func (d *Directory) Card(id string) (model.Card, bool) {
 
 // Bind subtracts a pod from both free-memory views. The reference simulator
 // treats a successful bind as immediate usage; a real adapter refreshes the
-// measured view from telemetry instead.
+// measured view from telemetry instead. It does not validate capacity; use
+// TryBind when the check and the mutation must be atomic.
 func (d *Directory) Bind(cardID string, pod model.Pod) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -61,6 +62,26 @@ func (d *Directory) Bind(cardID string, pod model.Pod) {
 		c.MeasuredFreeMiB -= pod.MemoryMiB
 		c.MeasuredUsedMiB += pod.MemoryMiB
 	}
+}
+
+// TryBind validates the request against the card and applies the bind under
+// one write lock. It returns false for an unknown card, a negative request, or
+// a request that exceeds slices, declared free memory, or measured free memory.
+func (d *Directory) TryBind(cardID string, pod model.Pod) (model.Card, bool) {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	c, ok := d.cards[cardID]
+	if !ok || pod.Slices < 0 || pod.MemoryMiB < 0 {
+		return model.Card{}, false
+	}
+	if c.FreeSlices() < pod.Slices || c.DeclaredFreeMiB < pod.MemoryMiB || c.MeasuredFreeMiB < pod.MemoryMiB {
+		return *c, false
+	}
+	c.UsedSlices += pod.Slices
+	c.DeclaredFreeMiB -= pod.MemoryMiB
+	c.MeasuredFreeMiB -= pod.MemoryMiB
+	c.MeasuredUsedMiB += pod.MemoryMiB
+	return *c, true
 }
 
 // Release adds a pod back to both free-memory views.

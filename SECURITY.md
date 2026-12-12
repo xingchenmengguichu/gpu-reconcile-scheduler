@@ -37,7 +37,8 @@ Do not include live credentials, cluster kubeconfigs, customer data, or internal
 |---|---|
 | Acknowledge the report | 3 business days |
 | Initial assessment and severity | 7 business days |
-| Fix or mitigation for a critical issue | 30 days |
+| Fix or mitigation for a critical issue | 7 calendar days |
+| Fix or mitigation for a high issue | 30 calendar days |
 | Coordinated disclosure | 90 days from acknowledgement |
 
 Targets are goals, not a warranty. A complex issue can take longer; the reporter receives a status update when the timeline changes. The maintainers coordinate the advisory date with the reporter. A reporter who does not respond for an extended period may see the advisory published without credit.
@@ -67,10 +68,10 @@ Out of scope:
 - No credentials, tokens, kubeconfigs, private keys, or internal endpoints in the repository. `.env` files are ignored; do not commit them anyway.
 - The sensitive scan and naming guard run in CI. A hit fails the job and blocks the merge.
 - Dependencies stay minimal. The core module has no third-party dependency; a new dependency needs an RFC.
-- Pin GitHub Actions by commit SHA; do not use a floating tag.
-- Images use a minimal base and run as a non-root user. Releases publish a source SBOM and a single-platform image SBOM; the multi-arch archive is covered by the source SBOM and the signed archive.
-- The release workflow signs the checksums file and the image archives with cosign and attaches the SBOM and signature bundles to the release. Verify them before deploying.
-- Dependency and vulnerability scans are configured in `.github/workflows/`; they run on public repositories and are skipped on a private repository by their conditions.
+- Prefer a commit SHA for actions in release and publishing workflows. The current workflows use major version tags tracked by Dependabot; SHA pinning for every action is a hardening backlog item.
+- Images use a minimal base and run as a non-root user. Releases publish source, extender, and partition SBOMs plus signed OCI archives.
+- The release workflow signs the checksums file and the image archives with cosign and attaches the SBOM and signature bundles to the release. Verify them before deploying; the bundle is a Sigstore JSON file that `cosign verify-blob` can consume.
+- Dependency and vulnerability scans (`govulncheck`, CodeQL, dependency review, Scorecard) run in `.github/workflows/` on the public repository.
 
 ## Handling a report
 

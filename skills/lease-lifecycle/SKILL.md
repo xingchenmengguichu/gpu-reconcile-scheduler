@@ -31,8 +31,8 @@ go run ./cmd/gpu-reconcile-scheduler sim -scenario reclaim
 ## Pitfalls
 
 - Releasing a lease but not the directory, or the reverse.
-- Expiring a pending lease that never became active.
-- Reclaiming an active lease whose last activity is older than the window only because the workload does not report.
+- Expiring a pending lease with a window shorter than the scheduler's PreBind/Bind budget; pending reclaim is intentional reservation timeout.
+- Reclaiming an active lease whose last activity is older than the window only because the workload does not report; call `MarkActive` from a liveness adapter.
 - Calling `LeaseManager.Release` on a terminal lease and ignoring the false return; the state is intentionally unchanged.
 - Using `LeaseManager.Reclaim` for idle capacity without `Executor.Reclaim`, so the lease expires while the capacity stays held.
 - Reusing a lease ID after a release.

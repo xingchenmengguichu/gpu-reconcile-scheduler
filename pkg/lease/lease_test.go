@@ -14,16 +14,46 @@ func TestAcquireReleaseReclaim(t *testing.T) {
 		t.Fatalf("state = %s, want active", l.State)
 	}
 
-	m.MarkActive(l.ID, 500)
+	if !m.MarkActive(l.ID, 500) {
+		t.Fatal("active lease should accept MarkActive")
+	}
 	if got := m.Reclaim(1000, 1000); len(got) != 0 {
 		t.Fatalf("lease should not be reclaimed yet: %+v", got)
 	}
 	if got := m.Reclaim(2000, 1000); len(got) != 1 || got[0].State != model.LeaseExpired {
 		t.Fatalf("lease should be reclaimed: %+v", got)
 	}
+	if m.MarkActive(l.ID, 2500) {
+		t.Fatal("terminal lease must not accept MarkActive")
+	}
 
 	if _, ok := m.Release(l.ID, model.LeaseReleased, 3000); ok {
 		t.Fatal("a terminal lease must not be released again")
+	}
+}
+
+func TestReleaseRejectsNonTerminalTarget(t *testing.T) {
+	m := New()
+	pod := model.Pod{ID: "pod-0", Slices: 1, MemoryMiB: 1024}
+	l := m.Acquire(pod, model.Placement{Node: "node-0", CardID: "card-0"}, 0)
+	if _, ok := m.Release(l.ID, model.LeaseActive, 1000); ok {
+		t.Fatal("release to active must be rejected")
+	}
+	if lease, _ := m.Get(l.ID); lease.State != model.LeaseActive {
+		t.Fatalf("lease state changed: %+v", lease)
+	}
+}
+
+func TestClaimIsSingleOwner(t *testing.T) {
+	m := New()
+	pod := model.Pod{ID: "pod-0", Slices: 1, MemoryMiB: 1024}
+	l := m.Acquire(pod, model.Placement{Node: "node-0", CardID: "card-0"}, 0)
+	allowed := []model.LeaseState{model.LeaseActive}
+	if _, ok := m.Claim(l.ID, allowed, model.LeaseReleased, 1000); !ok {
+		t.Fatal("first claim should succeed")
+	}
+	if _, ok := m.Claim(l.ID, allowed, model.LeaseFailed, 1001); ok {
+		t.Fatal("second claim must fail")
 	}
 }
 

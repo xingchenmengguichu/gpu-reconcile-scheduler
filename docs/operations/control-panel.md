@@ -51,7 +51,7 @@ holds the last 100 entries.
 
 - The admin listener is separate from the scheduling API and is disabled unless
   both `-admin-addr` and `-admin-token` are set.
-- The token is compared in constant time and read from the environment; do not
+- The token is compared in constant time and defaults to `EXTENDER_ADMIN_TOKEN`; the `-admin-token` flag is also accepted, but an environment variable is preferred so it does not appear in the process list. Do not
   put it in a flag in a shared process list or in git.
 - Bind the admin listener to localhost or a management network. Do not expose it
   through the scheduler's Service.

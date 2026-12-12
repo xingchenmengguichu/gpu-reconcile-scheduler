@@ -83,3 +83,42 @@ func TestDelete(t *testing.T) {
 		t.Fatalf("deleted metric is still present:\n%s", b.String())
 	}
 }
+
+func TestMetricTypeIsImmutable(t *testing.T) {
+	r := New()
+	r.Add("mixed_total", nil, 1)
+	r.Set("mixed_total", nil, 42)
+	r.Observe("mixed_total", nil, 0.5)
+
+	var b strings.Builder
+	if err := r.WritePrometheus(&b); err != nil {
+		t.Fatal(err)
+	}
+	out := b.String()
+	if !strings.Contains(out, "# TYPE mixed_total counter") || !strings.Contains(out, "mixed_total 1") {
+		t.Fatalf("metric type changed or value was overwritten:\n%s", out)
+	}
+	if strings.Contains(out, "mixed_total_sum") {
+		t.Fatalf("histogram write was applied to a counter:\n%s", out)
+	}
+}
+
+func TestReplaceGauge(t *testing.T) {
+	r := New()
+	r.Set("cards", Labels{"card": "old"}, 1)
+	r.ReplaceGauge("cards", []Series{
+		{Labels: Labels{"card": "a"}, Value: 2},
+		{Labels: Labels{"card": "b"}, Value: 3},
+	})
+	var b strings.Builder
+	if err := r.WritePrometheus(&b); err != nil {
+		t.Fatal(err)
+	}
+	out := b.String()
+	if strings.Contains(out, `card="old"`) {
+		t.Fatalf("old series survived replacement:\n%s", out)
+	}
+	if !strings.Contains(out, `cards{card="a"} 2`) || !strings.Contains(out, `cards{card="b"} 3`) {
+		t.Fatalf("new series missing:\n%s", out)
+	}
+}

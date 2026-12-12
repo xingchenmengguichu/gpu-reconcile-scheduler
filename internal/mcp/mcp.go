@@ -206,6 +206,9 @@ func callTool(call toolCall) (string, error) {
 		if err := json.Unmarshal(call.Arguments, &args); err != nil {
 			return "", fmt.Errorf("invalid arguments: %w", err)
 		}
+		if args.RequestMiB < 0 || args.MeasuredFreeMiB < 0 || args.MarginMiB < 0 || args.SampleAgeMillis < 0 || args.MaxAgeMillis < 0 {
+			return "", fmt.Errorf("request, memory, margin, and age values must be >= 0")
+		}
 		now := args.MaxAgeMillis + args.SampleAgeMillis
 		stamp := args.MaxAgeMillis
 		if stamp <= 0 {
@@ -226,6 +229,7 @@ func callTool(call toolCall) (string, error) {
 				ID        string `json:"id"`
 				Slices    int    `json:"slices"`
 				MemoryMiB int64  `json:"memory_mib"`
+				Priority  int    `json:"priority"`
 				Tenant    string `json:"tenant"`
 				Sensitive bool   `json:"sensitive"`
 			} `json:"pod"`
@@ -244,9 +248,20 @@ func callTool(call toolCall) (string, error) {
 		if err := json.Unmarshal(call.Arguments, &args); err != nil {
 			return "", fmt.Errorf("invalid arguments: %w", err)
 		}
+		if len(args.Cards) > 1000 {
+			return "", fmt.Errorf("too many cards: %d (limit 1000)", len(args.Cards))
+		}
+		if args.Pod.Slices < 0 || args.Pod.MemoryMiB < 0 {
+			return "", fmt.Errorf("pod slices and memory must be >= 0")
+		}
+		for _, c := range args.Cards {
+			if c.SliceCount < 0 || c.UsedSlices < 0 || c.UsedSlices > c.SliceCount || c.MemoryMiB < 0 || c.DeclaredFreeMiB < 0 || c.MeasuredFreeMiB < 0 || c.MeasuredUsedMiB < 0 {
+				return "", fmt.Errorf("card %q has invalid values", c.ID)
+			}
+		}
 		pod := model.Pod{
 			ID: args.Pod.ID, Slices: args.Pod.Slices, MemoryMiB: args.Pod.MemoryMiB,
-			Tenant: args.Pod.Tenant, Sensitive: args.Pod.Sensitive,
+			Priority: args.Pod.Priority, Tenant: args.Pod.Tenant, Sensitive: args.Pod.Sensitive,
 		}
 		scorer := scoring.Scorer{Weights: scoring.Weights{Interference: 1, Accounting: 1, Fragmentation: 0.5}}
 		type scored struct {

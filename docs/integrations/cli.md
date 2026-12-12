@@ -1,8 +1,8 @@
 # Command line
 
 `gpu-reconcile-scheduler` is the unified entry point. The older `cmd/sim` and
-`cmd/exporter` paths remain as compatibility wrappers for one release; new
-scripts should use the subcommands below.
+`cmd/exporter` paths remain as compatibility wrappers until `0.1.0`; new scripts
+should use the subcommands below. Removal is recorded in the changelog.
 
 ```bash
 go run ./cmd/gpu-reconcile-scheduler <command> [flags]
@@ -16,6 +16,8 @@ go run ./cmd/gpu-reconcile-scheduler <command> [flags]
 | `exporter` | Serve the reference core metrics on `:9090`. |
 | `extender` | Serve the HTTP decision service on `:8080`. |
 | `mcp` | Serve the read-only MCP tools over stdio. |
+| `telemetry collect` | Parse an `nvidia-smi` CSV into a snapshot file. |
+| `alert-sink` | Receive Alertmanager webhooks for the local demo. |
 | `config validate` | Parse a JSON configuration file, reject unknown fields, and validate values. |
 | `version` | Print the build version (`-json` for JSON). |
 

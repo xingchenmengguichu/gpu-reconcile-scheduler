@@ -173,8 +173,9 @@ func tryAdmit(dir *directory.Directory, exec *execute.Executor, gate reconcile.G
 			exec.Recorder.AddGap(card.GapMiB())
 			continue
 		}
-		exec.Bind(pod, model.Placement{Node: card.Node, CardID: card.ID}, nowMillis)
-		return true
+		if lease := exec.Bind(pod, model.Placement{Node: card.Node, CardID: card.ID}, nowMillis); lease.ID != "" {
+			return true
+		}
 	}
 	return false
 }
@@ -226,7 +227,9 @@ func runInterference(w io.Writer) {
 	exec := &execute.Executor{Directory: dir, Leases: leases, Recorder: recorder}
 	for i := 1; i < 16; i += 2 {
 		pod := model.Pod{ID: fmt.Sprintf("pod-%d", i), Slices: 1, MemoryMiB: 1024}
-		exec.Bind(pod, model.Placement{Node: "node-0", CardID: "card-0"}, 0)
+		if lease := exec.Bind(pod, model.Placement{Node: "node-0", CardID: "card-0"}, 0); lease.ID == "" {
+			continue
+		}
 	}
 	scorer := scoring.Scorer{Weights: scoring.Weights{Interference: 1}}
 	awareSensitiveCompleted := 0
@@ -240,8 +243,7 @@ func runInterference(w io.Writer) {
 				best, bestScore = card, score
 			}
 		}
-		exec.Bind(pod, model.Placement{Node: best.Node, CardID: best.ID}, 0)
-		if best.ID == "card-1" {
+		if lease := exec.Bind(pod, model.Placement{Node: best.Node, CardID: best.ID}, 0); lease.ID != "" && best.ID == "card-1" {
 			awareSensitiveCompleted++
 		}
 	}
@@ -260,7 +262,10 @@ func runReclaim(w io.Writer) {
 	exec := &execute.Executor{Directory: dir, Leases: leases, Recorder: recorder}
 
 	pod := model.Pod{ID: "pod-0", Slices: 1, MemoryMiB: 2048}
-	exec.Bind(pod, model.Placement{Node: "node-0", CardID: "card-0"}, 0)
+	if lease := exec.Bind(pod, model.Placement{Node: "node-0", CardID: "card-0"}, 0); lease.ID == "" {
+		fmt.Fprintln(w, "scenario=reclaim bind_failed")
+		return
+	}
 	before, _ := dir.Card("card-0")
 	activeBefore := 0
 	for _, l := range leases.List() {
@@ -301,7 +306,7 @@ func runPreempt(w io.Writer) {
 		SliceCount: 4, UsedSlices: 1, MemoryMiB: 8192,
 		DeclaredFreeMiB: 4096, MeasuredFreeMiB: 1024, MeasuredUsedMiB: 7168,
 	}
-	pod := model.Pod{ID: "pod-0", Slices: 4, MemoryMiB: 4096}
+	pod := model.Pod{ID: "pod-0", Slices: 4, MemoryMiB: 4096, Priority: 5}
 	victims := []preempt.Victim{
 		{LeaseID: "lease-1", PodID: "pod-1", CardID: "card-0", Priority: 3, RestartCost: 1, MemoryMiB: 1024},
 		{LeaseID: "lease-2", PodID: "pod-2", CardID: "card-0", Priority: 2, RestartCost: 5, MemoryMiB: 3072, Slices: 1},

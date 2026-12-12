@@ -17,7 +17,7 @@ Terms used in the code, the evidence pages, and the comparisons.
 | Feasibility | Hard constraints: free slices, declared memory, and freshness. It does not check the sharing form. A score never overrides feasibility. |
 | Feature gate | A configuration switch for an experimental mechanism. This repository does not ship a feature-gate map. |
 | Gap | Declared free memory minus measured free memory. A positive gap means the ledger overstates free capacity. |
-| Gang | A group of pods that must be placed together. All members or none. Not implemented in this repository. |
+| Gang | A group of pods that must be placed together. `pkg/gang` implements all-or-none planning and reservation; it is not wired to a scheduler. |
 | Idle occupancy | Capacity held by a lease with no active work. |
 | Interference | The effect of a neighbor on a sensitive pod. The reference score uses measured memory use as a proxy. |
 | Lease | An occupancy contract with a pod, a placement, a start time, and a terminal state. |
