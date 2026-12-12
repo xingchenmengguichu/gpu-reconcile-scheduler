@@ -10,7 +10,7 @@ import (
 )
 
 func main() {
-	scenario := flag.String("scenario", "all", "reconcile, interference, reclaim, ledger, real-gap, or all")
+	scenario := flag.String("scenario", "all", "reconcile, interference, reclaim, ledger, real-gap, preempt, gang, or all")
 	flag.Parse()
 
 	if err := scenarios.Run(*scenario, os.Stdout); err != nil {

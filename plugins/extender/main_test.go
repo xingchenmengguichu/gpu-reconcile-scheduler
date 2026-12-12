@@ -221,4 +221,33 @@ func TestPreempt(t *testing.T) {
 			t.Fatalf("order = %v, want %v", resp.Order, want)
 		}
 	}
+	if !resp.Feasible || resp.Reason != "" {
+		t.Fatalf("legacy payload should stay feasible with no reason: %+v", resp)
+	}
+}
+
+func TestPreemptPlan(t *testing.T) {
+	h := newTestHandler()
+	req := protocol.PreemptRequest{
+		Pod:  protocol.Pod{ID: "pod-0", Slices: 2, MemoryMiB: 4096},
+		Card: protocol.Card{ID: "card-0", Node: "node-0", SliceCount: 4, UsedSlices: 2, MemoryMiB: 8192, DeclaredFreeMiB: 2048, MeasuredFreeMiB: 1024},
+		Victims: []protocol.Victim{
+			{LeaseID: "lease-3", PodID: "old-3", CardID: "card-0", Priority: 3, RestartCost: 1, MemoryMiB: 1024, Slices: 1},
+			{LeaseID: "lease-2", PodID: "old-2", CardID: "card-0", Priority: 1, RestartCost: 9, MemoryMiB: 3072, Slices: 1},
+		},
+	}
+	rec := post(t, h.preempt, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d", rec.Code)
+	}
+	var resp protocol.PreemptResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if !resp.Feasible || resp.Reason != "" {
+		t.Fatalf("unexpected plan status: %+v", resp)
+	}
+	if want := []string{"lease-2"}; len(resp.Order) != 1 || resp.Order[0] != want[0] {
+		t.Fatalf("order = %v, want %v", resp.Order, want)
+	}
 }

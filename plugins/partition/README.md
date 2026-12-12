@@ -1,17 +1,44 @@
-# Partition driver
+# Partition planner
 
-Status: **prototype**. The partition driver publishes GPU slices as DRA
-`ResourceSlice` objects and prepares devices through CDI. It is not a
-production device plugin.
+Status: **planner prototype; DRA ResourceSlice and CDI preparation are not implemented**. The command reads a card and pod inventory, plans a first-fit
+placement for the group, and prints the plan. It is not a device plugin.
 
-## Scope
+## Run
 
-- Publish one `ResourceSlice` per node with card and slice attributes.
-- Prepare a claim by creating the device nodes and CDI spec.
-- Do not schedule pods; the scheduler owns placement.
+```bash
+go run ./plugins/partition -input request.json
+cat request.json | go run ./plugins/partition
+```
+
+The request uses the `api/protocol` card and pod fields:
+
+```json
+{
+  "cards": [
+    {"id": "card-0", "node": "node-0", "slice_count": 2, "memory_mib": 8192, "declared_free_mib": 8192}
+  ],
+  "pods": [
+    {"id": "pod-0", "slices": 1, "memory_mib": 2048}
+  ]
+}
+```
+
+## Output
+
+```json
+{"placements":[{"node":"node-0","card_id":"card-0"}]}
+```
+
+There is one placement per pod, in pod order. Cards are considered in card ID
+order and capacity is consumed across the group. If any pod cannot be placed,
+the command writes the reason to standard error and exits non-zero; it does not
+emit a partial plan.
 
 ## Boundary
 
-The current driver uses a fake backend. Real MIG, real device nodes, and a
-real kubelet require a GPU node and owner approval. The driver is intentionally
-outside the core module so the scheduler stays dependency-free.
+- The plan uses declared free memory and free slices. The reconciliation gate is
+  disabled because the input is an inventory snapshot, but the feasibility check
+  still rejects a stale card and a card that is too small.
+- No `ResourceSlice`, CDI spec, device node, MIG profile, or kubelet call.
+- No bind. The scheduler owns placement and binding.
+- No persistent state. The plan goes to standard output only.

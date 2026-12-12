@@ -34,6 +34,8 @@ func TestRunAll(t *testing.T) {
 		"scenario=reclaim active_before=1 reclaimed=1 free_mib=6144->8192",
 		"scenario=ledger instantaneous=8.33pp cumulative=1.67pp",
 		"scenario=real-gap H=0..6144 gap=1088+H spearman=1.0",
+		"scenario=preempt feasible=true victims=1 order=lease-2",
+		"scenario=gang placed=4 rolled_back=0",
 	}
 	for _, line := range lines {
 		if !strings.Contains(out.String(), line) {
@@ -50,7 +52,7 @@ func TestRunUnknown(t *testing.T) {
 }
 
 func TestNames(t *testing.T) {
-	if len(Names()) != 5 {
+	if len(Names()) != 7 {
 		t.Fatalf("names = %v", Names())
 	}
 }

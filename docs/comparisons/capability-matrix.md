@@ -1,0 +1,48 @@
+# Capability matrix
+
+This page places the capabilities in this repository next to Volcano, Kueue,
+KAI, and HAMi. The **This repository** row is checked against the code. The
+upstream rows are a snapshot of public documentation reviewed on 2026-12-12;
+they are not a source-code audit. An absent upstream cell means the reviewed
+public documentation does not describe the capability. It is not proof that the
+project lacks it.
+
+This repository is a scheduling stage, not a scheduler replacement. It does not
+own pod lifecycle, queue admission, or kube-scheduler registration. The supported
+adapter is the HTTP decision service in `plugins/extender`; the kube-scheduler
+package is a build-tagged stub.
+
+| Project | Pre-bind reconciliation | Gang | Queue and quota | Preemption transaction | Fractional GPU | Device plugin, DRA, MIG | Real kube-scheduler plugin | HA and leader election | CRDs and admission | CLI and UI | Same-workload benchmark |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| This repository | implemented: `pkg/reconcile/reconcile.go`, `plugins/extender/main.go` | partial: `pkg/gang/gang.go` plans and reserves a group; no scheduler wiring | absent: `pkg/ledger/ledger.go` measures tenant share, not admission | partial: `pkg/preempt/preempt.go` plans victims; eviction and rescheduling are the caller's responsibility | partial: `pkg/model/types.go` carries slices; `pkg/gang/gang.go` plans against them; no device enforcement | absent: `plugins/partition` is a planner only; no `ResourceSlice`, CDI, or MIG setup | partial: `pkg/plugin/plugin.go` holds the core lifecycle; `plugins/kube-scheduler/plugin.go` is a stub | absent: `pkg/lease/lease.go` restores state after a restart; it does not coordinate replicas | absent: no CRDs or admission webhooks | partial: `cmd/sim` and the HTTP extender; no management UI | absent: no same-workload run; `experiments/upstream-comparison/README.md` keeps the result table empty |
+| Volcano | absent from reviewed docs | implemented, documented | implemented, documented | partial: documented, transaction boundary not described | partial: vGPU memory ratio documented | partial: device sharing documented; DRA and MIG not part of reviewed docs | absent: own scheduler | implemented, documented | implemented, documented | implemented: CLI and dashboard documented | absent: no run in this repository |
+| Kueue | absent from reviewed docs | partial: workload-level admission, not device placement | implemented, documented | partial: quota preemption documented, not a device transaction | absent | absent | partial: integrates with kube-scheduler, not a plugin | implemented, documented | implemented, documented | partial: CLI integration documented | absent: no run in this repository |
+| KAI | absent from reviewed docs | implemented, documented | implemented, documented | partial: documented, transaction boundary not described | implemented, documented | partial: GPU sharing documented; DRA and MIG not confirmed | absent: own scheduler | partial: deployment HA not described in reviewed docs | implemented, documented | implemented: CLI documented | absent: no run in this repository |
+| HAMi | absent from reviewed docs | absent from reviewed docs | absent from reviewed docs | absent from reviewed docs | implemented, documented | partial: device plugin documented; DRA and MIG not confirmed | absent: scheduler extender, not a plugin | partial: scheduler HA not described in reviewed docs | absent from reviewed docs | partial: Helm and configuration tooling documented | absent: no run in this repository |
+
+## Reading the matrix
+
+- **implemented** means the code in this repository performs the capability, or
+  the reviewed upstream documentation describes it as available.
+- **partial** means the capability exists in a limited form. For this repository
+  it usually means a planner or decision helper without the controller, device,
+  or scheduler integration that would make it operational.
+- **absent** means the code does not implement the capability, or the reviewed
+  public documentation does not describe it. For upstream projects, absence is a
+  documentation boundary, not a claim about the source.
+
+The same-workload column is about evidence in this repository, not about the
+upstream projects' own benchmarks. A feature list is not a benchmark. The
+mechanism comparison is in [upstream.md](upstream.md); a performance claim
+requires the fixed workload and result table in
+[experiments/upstream-comparison/README.md](../../experiments/upstream-comparison/README.md).
+
+## Sources
+
+- Volcano: <https://volcano.sh/> and <https://github.com/volcano-sh/volcano>
+- Kueue: <https://kueue.sigs.k8s.io/> and <https://github.com/kubernetes-sigs/kueue>
+- KAI: <https://github.com/NVIDIA/KAI-Scheduler>
+- HAMi: <https://github.com/Project-HAMi/HAMi>
+
+Review these sources before editing an upstream cell. If a project changes its
+public description, update the cell and the review date in the same change.

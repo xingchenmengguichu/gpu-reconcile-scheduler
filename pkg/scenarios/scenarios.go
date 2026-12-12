@@ -15,9 +15,12 @@ import (
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/directory"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/evaluate"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/execute"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/feasibility"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/gang"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/lease"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/ledger"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/preempt"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/reconcile"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/scoring"
 )
@@ -27,7 +30,7 @@ var realGapCSV string
 
 // Names lists the scenarios accepted by Run.
 func Names() []string {
-	return []string{"reconcile", "interference", "reclaim", "ledger", "real-gap"}
+	return []string{"reconcile", "interference", "reclaim", "ledger", "real-gap", "preempt", "gang"}
 }
 
 // Run writes the named scenario to w. "all" runs every scenario in a stable
@@ -39,7 +42,11 @@ func Run(name string, w io.Writer) error {
 		runInterference(w)
 		runReclaim(w)
 		runLedger(w)
-		return runRealGap(w)
+		if err := runRealGap(w); err != nil {
+			return err
+		}
+		runPreempt(w)
+		runGang(w)
 	case "reconcile":
 		runReconcile(w)
 	case "interference":
@@ -50,6 +57,10 @@ func Run(name string, w io.Writer) error {
 		runLedger(w)
 	case "real-gap":
 		return runRealGap(w)
+	case "preempt":
+		runPreempt(w)
+	case "gang":
+		runGang(w)
 	default:
 		return fmt.Errorf("unknown scenario %q", name)
 	}
@@ -284,6 +295,62 @@ func runLedger(w io.Writer) {
 	}
 	fmt.Fprintf(w, "scenario=ledger instantaneous=%.2fpp cumulative=%.2fpp\n",
 		instantaneous.Deviation(), cumulative.Deviation())
+}
+
+func runPreempt(w io.Writer) {
+	card := model.Card{
+		ID: "card-0", Node: "node-0", Form: model.FormTimeSlice,
+		SliceCount: 4, UsedSlices: 1, MemoryMiB: 8192,
+		DeclaredFreeMiB: 4096, MeasuredFreeMiB: 1024, MeasuredUsedMiB: 7168,
+	}
+	pod := model.Pod{ID: "pod-0", Slices: 4, MemoryMiB: 4096}
+	victims := []preempt.Victim{
+		{LeaseID: "lease-1", PodID: "pod-1", CardID: "card-0", Priority: 3, RestartCost: 1, MemoryMiB: 1024},
+		{LeaseID: "lease-2", PodID: "pod-2", CardID: "card-0", Priority: 2, RestartCost: 5, MemoryMiB: 3072, Slices: 1},
+	}
+	plan := preempt.Plan(preempt.Request{Pod: pod, Card: card, Victims: victims})
+	fmt.Fprintf(w, "scenario=preempt feasible=%t victims=%d order=%s\n",
+		plan.Feasible, len(plan.Order), strings.Join(plan.Order, ","))
+}
+
+func runGang(w io.Writer) {
+	cards := []model.Card{
+		{
+			ID: "card-0", Node: "node-0", Form: model.FormTimeSlice,
+			SliceCount: 2, MemoryMiB: 8192, DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192,
+		},
+		{
+			ID: "card-1", Node: "node-0", Form: model.FormTimeSlice,
+			SliceCount: 2, MemoryMiB: 8192, DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192,
+		},
+	}
+	pods := make([]model.Pod, 4)
+	for i := range pods {
+		pods[i] = model.Pod{ID: fmt.Sprintf("pod-%d", i), Slices: 1, MemoryMiB: 2048}
+	}
+	placements, err := gang.PlanPlacements(
+		gang.Request{Pods: pods, Cards: cards}, reconcile.Gate{}, feasibility.Checker{},
+	)
+	if err != nil {
+		fmt.Fprintf(w, "scenario=gang placed=0 rolled_back=0 error=%q\n", err.Error())
+		return
+	}
+	exec := &execute.Executor{
+		Directory: directory.New(cards),
+		Leases:    lease.New(),
+		Recorder:  &evaluate.Recorder{},
+	}
+	plan, err := gang.Reserve(exec, placements, pods, 0)
+	if err != nil {
+		fmt.Fprintf(w, "scenario=gang placed=0 rolled_back=%d error=%q\n", len(placements), err.Error())
+		return
+	}
+	rolledBack := 0
+	if !gang.Activate(exec, plan.LeaseIDs, 0) {
+		gang.Unreserve(exec, plan.LeaseIDs, 0)
+		rolledBack = len(plan.LeaseIDs)
+	}
+	fmt.Fprintf(w, "scenario=gang placed=%d rolled_back=%d\n", len(plan.Placements), rolledBack)
 }
 
 func runRealGap(w io.Writer) error {
