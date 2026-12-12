@@ -1,6 +1,7 @@
 // Command gpu-reconcile-scheduler is the unified entry point for the
 // deterministic simulator, the reference metrics exporter, the HTTP decision
-// service, the MCP server, and configuration validation.
+// service, the MCP server, the telemetry parser, the alert sink, and
+// configuration validation.
 package main
 
 import (

@@ -5,11 +5,23 @@ import (
 	"sort"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/reconcile"
 )
 
 // ReasonInsufficientAfterPreemption is returned when releasing every eligible
 // victim still does not satisfy the request.
 const ReasonInsufficientAfterPreemption = "insufficient_after_preemption"
+
+// ReasonStale is returned when the card's measurement is missing, old, or from
+// the future.
+const ReasonStale = reconcile.ReasonStale
+
+// ReasonWouldFailGate is returned when the selected victims free enough raw
+// memory but the reconciliation gate would still reject the result.
+const ReasonWouldFailGate = "would_fail_gate"
+
+// ReasonInvalidRequest is returned for a negative incoming request.
+const ReasonInvalidRequest = "invalid_request"
 
 // Victim is one lease that can be released to make room for a pod.
 type Victim struct {
@@ -22,11 +34,13 @@ type Victim struct {
 	Slices      int
 }
 
-// Request is a pod, the card it targets, and the leases on that card.
+// Request is a pod, the card it targets, the leases on that card, and the
+// reconciliation policy that the result must satisfy.
 type Request struct {
 	Pod     model.Pod
 	Card    model.Card
 	Victims []Victim
+	Gate    reconcile.Gate
 }
 
 // VictimPlan is an ordered victim list. Order is empty when the pod already
@@ -49,7 +63,25 @@ type VictimPlan struct {
 // candidates cannot close both deficits, the plan is infeasible with
 // ReasonInsufficientAfterPreemption.
 func Plan(req Request) VictimPlan {
-	needMemory := req.Pod.MemoryMiB - req.Card.MeasuredFreeMiB
+	if req.Pod.Slices < 0 || req.Pod.MemoryMiB < 0 || req.Pod.Priority < 0 || req.Gate.MarginMiB < 0 {
+		return VictimPlan{Feasible: false, Reason: ReasonInvalidRequest}
+	}
+	if req.Card.Stale {
+		return VictimPlan{Feasible: false, Reason: ReasonStale}
+	}
+	if req.Gate.MaxAgeMillis > 0 {
+		if req.Gate.NowMillis <= 0 ||
+			req.Card.MeasuredAtMillis <= 0 ||
+			req.Card.MeasuredAtMillis > req.Gate.NowMillis ||
+			req.Gate.NowMillis-req.Card.MeasuredAtMillis > req.Gate.MaxAgeMillis {
+			return VictimPlan{Feasible: false, Reason: ReasonStale}
+		}
+	}
+	margin := req.Gate.MarginMiB
+	if margin < 0 {
+		margin = 0
+	}
+	needMemory := req.Pod.MemoryMiB + margin - req.Card.MeasuredFreeMiB
 	if needMemory < 0 {
 		needMemory = 0
 	}
@@ -64,6 +96,15 @@ func Plan(req Request) VictimPlan {
 
 	victims := make([]Victim, 0, len(req.Victims))
 	for _, victim := range req.Victims {
+		if victim.LeaseID == "" || victim.MemoryMiB < 0 || victim.Slices < 0 {
+			continue
+		}
+		// A preemptor with an explicit priority may only displace lower-
+		// priority victims. Priority 0 means "unspecified" for the legacy
+		// payload and keeps the old ordering behavior.
+		if req.Pod.Priority > 0 && victim.Priority >= req.Pod.Priority {
+			continue
+		}
 		if req.Card.ID != "" && victim.CardID != "" && victim.CardID != req.Card.ID {
 			continue
 		}
@@ -86,6 +127,8 @@ func Plan(req Request) VictimPlan {
 		return left.LeaseID < right.LeaseID
 	})
 
+	var releasedMemory int64
+	var releasedSlices int
 	for _, victim := range victims {
 		if needMemory == 0 && needSlices == 0 {
 			break
@@ -95,6 +138,8 @@ func Plan(req Request) VictimPlan {
 			continue
 		}
 		order = append(order, victim.LeaseID)
+		releasedMemory += victim.MemoryMiB
+		releasedSlices += victim.Slices
 		needMemory -= victim.MemoryMiB
 		if needMemory < 0 {
 			needMemory = 0
@@ -106,6 +151,19 @@ func Plan(req Request) VictimPlan {
 	}
 	if needMemory > 0 || needSlices > 0 {
 		return VictimPlan{Order: []string{}, Feasible: false, Reason: ReasonInsufficientAfterPreemption}
+	}
+	after := req.Card
+	after.MeasuredFreeMiB += releasedMemory
+	after.MeasuredUsedMiB -= releasedMemory
+	if after.MeasuredUsedMiB < 0 {
+		after.MeasuredUsedMiB = 0
+	}
+	after.UsedSlices -= releasedSlices
+	if after.UsedSlices < 0 {
+		after.UsedSlices = 0
+	}
+	if decision := req.Gate.Check(req.Pod, after); !decision.Admit {
+		return VictimPlan{Order: []string{}, Feasible: false, Reason: ReasonWouldFailGate}
 	}
 	return VictimPlan{Order: order, Feasible: true}
 }

@@ -57,8 +57,8 @@ After:
 |---|---|---|
 | Observe | Take a directory snapshot | Reject if the snapshot is stale |
 | Reconcile | Compare declared and measured memory | Reject the card |
-| Feasibility | Check form, slices, and memory | Skip the card |
-| Execute | Bind and open a lease | Roll back on a partial bind |
+| Feasibility | Check slices, declared memory, and freshness; the form is not checked | Skip the card |
+| Execute | Bind and open a lease | The caller rolls back on a failed bind |
 
 ## Claims and evidence
 

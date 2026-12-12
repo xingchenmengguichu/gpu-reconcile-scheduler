@@ -140,7 +140,7 @@ make verify
 | `make: command not found` | Install make or run the `go run` command directly |
 | `bash: command not found` on Windows | Use Git Bash |
 | Output differs from this page | Run `make docs-check`; it names the line that drifted |
-| A scenario name is rejected | Use `reconcile`, `interference`, `reclaim`, `ledger`, `real-gap`, or `all` |
+| A scenario name is rejected | Use `reconcile`, `interference`, `reclaim`, `ledger`, `real-gap`, `preempt`, `gang`, or `all`. `all` runs the five documented scenarios, not the capability demos. |
 
 ## Next
 

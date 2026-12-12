@@ -61,7 +61,7 @@ path in the tracked files or git objects.
 - [ ] README scorecard and evidence lines match `make demo`.
 - [ ] `make docs-check`.
 - [ ] MkDocs builds with the public navigation.
-- [ ] The three Grafana dashboards import and render.
+- [ ] The four Grafana dashboards import and render.
 - [ ] `docs/operations/branch-protection.md` matches the live rule set.
 
 ## After the switch

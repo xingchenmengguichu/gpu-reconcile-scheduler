@@ -7,18 +7,26 @@ import (
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 )
 
-// Recorder is a thread-safe metrics recorder.
+// Recorder is a thread-safe metrics recorder. The audit event buffer is
+// bounded; a production adapter should forward events to a durable sink.
 type Recorder struct {
 	mu     sync.Mutex
 	events []model.Event
 	m      model.Metrics
 }
 
-// Record appends an audit event.
+const maxEvents = 1024
+
+// Record appends an audit event. The oldest event is dropped when the buffer
+// is full.
 func (r *Recorder) Record(e model.Event) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.events = append(r.events, e)
+	if len(r.events) > maxEvents {
+		copy(r.events, r.events[len(r.events)-maxEvents:])
+		r.events = r.events[:maxEvents]
+	}
 }
 
 // Admitted increments the admitted counter.

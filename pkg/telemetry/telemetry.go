@@ -5,6 +5,7 @@ package telemetry
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"time"
@@ -13,7 +14,10 @@ import (
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 )
 
-// Card is one GPU sample in the snapshot file.
+const maxSnapshotBytes = 16 << 20
+
+// Card is one GPU sample in the snapshot file. DeclaredFreeMiB is optional; an
+// allocator adapter can provide it independently of the measured free value.
 type Card struct {
 	ID              string `json:"id"`
 	Node            string `json:"node"`
@@ -23,6 +27,7 @@ type Card struct {
 	MemoryMiB       int64  `json:"memory_mib"`
 	FreeMiB         int64  `json:"free_mib"`
 	UsedMiB         int64  `json:"used_mib"`
+	DeclaredFreeMiB int64  `json:"declared_free_mib,omitempty"`
 	SampledAtMillis int64  `json:"sampled_at_millis,omitempty"`
 }
 
@@ -38,9 +43,17 @@ type Snapshot struct {
 // requires a timestamp.
 func Load(path string, nowMillis, maxAgeMillis int64) ([]model.Card, Snapshot, error) {
 	var snapshot Snapshot
-	data, err := os.ReadFile(path)
+	file, err := os.Open(path)
 	if err != nil {
 		return nil, snapshot, err
+	}
+	defer func() { _ = file.Close() }()
+	data, err := io.ReadAll(io.LimitReader(file, maxSnapshotBytes+1))
+	if err != nil {
+		return nil, snapshot, err
+	}
+	if len(data) > maxSnapshotBytes {
+		return nil, snapshot, fmt.Errorf("telemetry: snapshot exceeds %d bytes", maxSnapshotBytes)
 	}
 	if err := json.Unmarshal(data, &snapshot); err != nil {
 		return nil, snapshot, fmt.Errorf("telemetry: %w", err)
@@ -58,8 +71,8 @@ func Load(path string, nowMillis, maxAgeMillis int64) ([]model.Card, Snapshot, e
 			return nil, snapshot, fmt.Errorf("telemetry: duplicate card id %q", c.ID)
 		}
 		seen[c.ID] = true
-		if c.MemoryMiB < 0 || c.FreeMiB < 0 || c.UsedMiB < 0 {
-			return nil, snapshot, fmt.Errorf("telemetry: card %q has a negative memory value", c.ID)
+		if c.MemoryMiB <= 0 || c.FreeMiB < 0 || c.UsedMiB < 0 {
+			return nil, snapshot, fmt.Errorf("telemetry: card %q has an invalid memory value", c.ID)
 		}
 		if c.SliceCount < 0 || c.UsedSlices < 0 || c.UsedSlices > c.SliceCount {
 			return nil, snapshot, fmt.Errorf("telemetry: card %q has an invalid slice count", c.ID)
@@ -68,18 +81,32 @@ func Load(path string, nowMillis, maxAgeMillis int64) ([]model.Card, Snapshot, e
 		if form == "" {
 			form = string(model.FormTimeSlice)
 		}
-		free := c.FreeMiB
-		if free == 0 && c.MemoryMiB > 0 {
-			free = c.MemoryMiB - c.UsedMiB
-			if free < 0 {
-				free = 0
-			}
+		switch model.Form(form) {
+		case model.FormTimeSlice, model.FormVGPU, model.FormWhole:
+		default:
+			return nil, snapshot, fmt.Errorf("telemetry: card %q has unknown form %q", c.ID, c.Form)
+		}
+		stale := false
+		if c.UsedMiB > c.MemoryMiB || c.FreeMiB > c.MemoryMiB || c.FreeMiB+c.UsedMiB > c.MemoryMiB {
+			stale = true
+		}
+		if c.DeclaredFreeMiB < 0 || c.DeclaredFreeMiB > c.MemoryMiB {
+			stale = true
+		}
+		declared := c.DeclaredFreeMiB
+		if declared == 0 {
+			declared = c.FreeMiB
 		}
 		stamp := c.SampledAtMillis
 		if stamp <= 0 {
 			stamp = snapshot.SampledAtMillis
 		}
-		stale := stamp <= 0
+		if stamp <= 0 {
+			stale = true
+		}
+		if !stale && nowMillis > 0 && stamp > nowMillis {
+			stale = true
+		}
 		if !stale && maxAgeMillis > 0 && nowMillis-stamp > maxAgeMillis {
 			stale = true
 		}
@@ -90,8 +117,8 @@ func Load(path string, nowMillis, maxAgeMillis int64) ([]model.Card, Snapshot, e
 			SliceCount:       c.SliceCount,
 			UsedSlices:       c.UsedSlices,
 			MemoryMiB:        c.MemoryMiB,
-			DeclaredFreeMiB:  free,
-			MeasuredFreeMiB:  free,
+			DeclaredFreeMiB:  declared,
+			MeasuredFreeMiB:  c.FreeMiB,
 			MeasuredUsedMiB:  c.UsedMiB,
 			MeasuredAtMillis: stamp,
 			Stale:            stale,
@@ -100,32 +127,39 @@ func Load(path string, nowMillis, maxAgeMillis int64) ([]model.Card, Snapshot, e
 	return cards, snapshot, nil
 }
 
-// Publish replaces the telemetry gauges in the registry.
+// Publish replaces the telemetry gauges in the registry. Each family is
+// swapped atomically, so a scrape sees a complete snapshot.
 func Publish(registry *metrics.Registry, cards []model.Card, nowMillis int64) {
-	registry.Delete("telemetry_free_mib")
-	registry.Delete("telemetry_used_mib")
-	registry.Delete("telemetry_stale_cards")
-	registry.Delete("telemetry_sample_age_seconds")
-	registry.Delete("telemetry_cards")
 	byNode := make(map[string]float64)
+	freeSeries := make([]metrics.Series, 0, len(cards))
+	usedSeries := make([]metrics.Series, 0, len(cards))
+	staleSeries := make([]metrics.Series, 0, len(cards))
+	ageSeries := make([]metrics.Series, 0, len(cards))
 	for _, card := range cards {
-		registry.Set("telemetry_free_mib", metrics.Labels{"node": card.Node, "card": card.ID}, float64(card.MeasuredFreeMiB))
-		registry.Set("telemetry_used_mib", metrics.Labels{"node": card.Node, "card": card.ID}, float64(card.MeasuredUsedMiB))
+		labels := metrics.Labels{"node": card.Node, "card": card.ID}
+		freeSeries = append(freeSeries, metrics.Series{Labels: labels, Value: float64(card.MeasuredFreeMiB)})
+		usedSeries = append(usedSeries, metrics.Series{Labels: labels, Value: float64(card.MeasuredUsedMiB)})
 		stale := 0.0
 		if card.Stale {
 			stale = 1
 		}
-		registry.Set("telemetry_stale_cards", metrics.Labels{"node": card.Node, "card": card.ID}, stale)
+		staleSeries = append(staleSeries, metrics.Series{Labels: labels, Value: stale})
 		age := 0.0
 		if card.MeasuredAtMillis > 0 && nowMillis > card.MeasuredAtMillis {
 			age = float64(nowMillis-card.MeasuredAtMillis) / 1000
 		}
-		registry.Set("telemetry_sample_age_seconds", metrics.Labels{"node": card.Node, "card": card.ID}, age)
+		ageSeries = append(ageSeries, metrics.Series{Labels: labels, Value: age})
 		byNode[card.Node]++
 	}
+	registry.ReplaceGauge("telemetry_free_mib", freeSeries)
+	registry.ReplaceGauge("telemetry_used_mib", usedSeries)
+	registry.ReplaceGauge("telemetry_stale_cards", staleSeries)
+	registry.ReplaceGauge("telemetry_sample_age_seconds", ageSeries)
+	nodeSeries := make([]metrics.Series, 0, len(byNode))
 	for node, count := range byNode {
-		registry.Set("telemetry_cards", metrics.Labels{"node": node}, count)
+		nodeSeries = append(nodeSeries, metrics.Series{Labels: metrics.Labels{"node": node}, Value: count})
 	}
+	registry.ReplaceGauge("telemetry_cards", nodeSeries)
 }
 
 // WriteFile writes a snapshot atomically.

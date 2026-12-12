@@ -7,11 +7,11 @@ The reference core is a research prototype. This page covers the signals you can
 | Process | State | What it does |
 |---|---|---|
 | Reference core and simulator | Stable | Runs the loop in one process; no cluster |
-| HTTP decision service | Beta | Filter, prioritize, and transactional preempt over HTTP; no bind |
+| HTTP decision service | Beta | Filter, prioritize, and plan preemption over HTTP; no bind |
 | CLI and MCP | Beta | One binary; read-only tools and a config validator |
 | File telemetry | Beta | `nvidia-smi` snapshot parser and exporter source |
 | Operator console | Beta | Separate admin listener; margin, age, weights, gate switch |
-| kube-scheduler plugin | Alpha | The scheduler-agnostic core implements Filter, Score, Reserve, PreBind, Unreserve, and a Bind callback; the kube-scheduler adapter is a stub |
+| kube-scheduler adapter | Alpha | The scheduler-agnostic core implements Filter, Score, Reserve, PreBind, Unreserve, and a Bind callback; the framework adapter is a stub |
 
 The core keeps cards, leases, events, and metrics in memory. A restart loses them. A deployment that needs durable state must add persistence before it can be operated as a service.
 
@@ -29,7 +29,7 @@ The core keeps cards, leases, events, and metrics in memory. A restart loses the
 | `Reclaimed` | Leases evicted or expired through the executor | Check the audit event and the lease list |
 | `ReconcileGapMiB` | Sum of observed declared-minus-measured gaps | Inspect per-card values before acting |
 
-When you export these values, name them `subsystem_name_unit`, for example `scheduler_reconcile_gap_mib` or `scheduler_admitted_total`. Keep the unit in the name.
+When you export these values, use a component prefix and a unit suffix, for example `reconcile_gap_mib` or `extender_requests_total`. The names in [metrics.md](metrics.md) are the contract; keep the unit in the name.
 
 The reference executor increments admitted, completed, and reclaimed; the simulator also increments rejected and gap. The startup-failure and deadline counters still need a caller. Treat a zero in those fields as "not recorded", not as "none happened".
 
@@ -55,7 +55,7 @@ Audit events carry the pod, the card, the time, and a detail string. An empty au
 ### Stale telemetry
 
 - Check the sampler, `MeasuredAtMillis`, and the configured maximum age. A card with no timestamp is rejected when the age check is on.
-- Check the clock on the node and the process. A skewed clock can make a fresh sample look old.
+- Check the clock on the node and the process. A skewed clock can make a fresh sample look old, and a sample later than the scheduling clock is rejected as stale.
 - Check whether the card was removed and re-added. A missing card should reject, not inherit old values.
 - Do not disable the freshness check to restore admissions.
 
@@ -75,16 +75,16 @@ Audit events carry the pod, the card, the time, and a detail string. An empty au
 
 ### Gang failure
 
-- Gang execution is not implemented; the reference core places pods one at a time. A gang implementation must place all members or none.
-- The reference core does not ship a gang executor. A partial gang is a defect, not a degraded mode.
-- If you implement gang placement, reserve all members before the first bind and release every reservation on failure.
+- `pkg/gang` plans all members or none, reserves the group, and rolls back on failure.
+- The HTTP decision service and the kube-scheduler adapter do not consume the gang planner yet; treat a partial gang as a defect, not a degraded mode.
+- When wiring gang placement, reserve every member before the first bind and release every reservation on failure.
 
 ### Accounting drift
 
 - Compare the instantaneous share with the cumulative ledger for the same arrivals.
-- Check the ledger half-life and the tenant quota.
+- Check the fixed targets and demand trace in `pkg/scenarios/scenarios.go`; there is no half-life or tenant-quota config.
 - A cumulative result that differs from the instantaneous result is expected; the question is which one matches the policy.
-- Do not change the half-life without an evidence update.
+- Do not change the trace without an evidence update.
 
 ### Directory and device disagree
 

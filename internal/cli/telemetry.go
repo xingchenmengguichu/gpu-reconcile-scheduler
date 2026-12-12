@@ -38,9 +38,13 @@ func runTelemetry(args []string, stdout, stderr io.Writer) int {
 		defer file.Close()
 		reader = file
 	}
-	data, err := io.ReadAll(reader)
+	data, err := io.ReadAll(io.LimitReader(reader, (4<<20)+1))
 	if err != nil {
 		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	if len(data) > 4<<20 {
+		fmt.Fprintln(stderr, "telemetry collect: input exceeds 4 MiB")
 		return 1
 	}
 	snapshot, err := telemetry.Parse(string(data), *node, *form, *slices)

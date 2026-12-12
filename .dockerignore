@@ -1,0 +1,15 @@
+.git
+.gitignore
+.gitattributes
+.github
+.local
+.site
+site
+dist
+bin
+coverage.out
+coverage.html
+*.exe
+*.test
+*.out
+paper/build

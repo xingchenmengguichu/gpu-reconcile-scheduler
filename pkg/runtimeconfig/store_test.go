@@ -75,4 +75,11 @@ func TestStateJSON(t *testing.T) {
 	if !ok || weights["interference"] != float64(1) {
 		t.Fatalf("weights missing: %s", data)
 	}
+	var roundTrip State
+	if err := json.Unmarshal(data, &roundTrip); err != nil {
+		t.Fatal(err)
+	}
+	if roundTrip.Weights.Fragmentation != 0.5 || roundTrip.Revision != 3 || roundTrip.MarginMiB != 512 {
+		t.Fatalf("state did not round-trip: %+v", roundTrip)
+	}
 }

@@ -40,4 +40,9 @@ done < hack/expected-demo.txt
 if (( status == 0 )); then
   echo "docs: reference lines match the simulator, the READMEs, and the evidence pages"
 fi
+
+if ! cmp -s pkg/scenarios/data/real-gap.csv experiments/real-gap-anchor/data/real-gap.csv; then
+  echo "docs: the embedded real-gap.csv and the experiment data file differ" >&2
+  status=1
+fi
 exit "$status"

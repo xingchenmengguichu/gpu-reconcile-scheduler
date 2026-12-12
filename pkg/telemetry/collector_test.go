@@ -26,4 +26,7 @@ func TestParseRejectsBadRow(t *testing.T) {
 	if _, err := Parse("", "node-0", "timeslice", 4); err == nil {
 		t.Fatal("expected an empty-output error")
 	}
+	if _, err := Parse("0, 8188, 1234, 6954\n0, 8188, 1234, 6954\n", "node-0", "timeslice", 4); err == nil {
+		t.Fatal("expected a duplicate-index error")
+	}
 }

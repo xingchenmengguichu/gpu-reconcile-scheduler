@@ -7,10 +7,10 @@ This roadmap is directional, not a commitment. Items move when tests, evidence, 
 | Component | State | Note |
 |---|---|---|
 | Reference core and simulator | Stable | Deterministic; no cluster required |
-| HTTP decision service | Beta | Filter, prioritize, and transactional preemption over a card protocol; no bind |
+| HTTP decision service | Beta | Filter, prioritize, and plan preemption over a card protocol; no bind |
 | CLI and MCP server | Beta | One binary; read-only MCP tools |
 | Operator console | Beta | Separate admin listener, disabled by default |
-| kube-scheduler plugin | Alpha | Scheduler-agnostic lifecycle is stable; the framework adapter is a scaffold |
+| kube-scheduler adapter | Alpha | Scheduler-agnostic lifecycle is stable; the framework adapter is a scaffold |
 | Gang and preemption planning | Beta | All-or-none planning and victim selection; not wired to a cluster |
 | Real GPU validation | Single-card anchor | No production or multi-node claim |
 

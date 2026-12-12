@@ -89,7 +89,8 @@ func plan(cards []model.Card, pods []model.Pod) ([]model.Placement, error) {
 func toPod(p protocol.Pod) model.Pod {
 	return model.Pod{
 		ID: p.ID, Slices: p.Slices, MemoryMiB: p.MemoryMiB,
-		DeadlineMillis: p.DeadlineMillis, Tenant: p.Tenant, Sensitive: p.Sensitive,
+		DeadlineMillis: p.DeadlineMillis, Priority: p.Priority,
+		Tenant: p.Tenant, Sensitive: p.Sensitive,
 	}
 }
 

@@ -9,7 +9,7 @@ Maintainers review and merge changes, cut releases, handle security reports, and
 | Maintainer | Repository-wide | Open an issue with the `governance` label |
 | Release manager | Releases and artifacts | Rotates by release; see [GOVERNANCE.md](GOVERNANCE.md) |
 
-The public maintainer list uses GitHub handles after the first public release. Before that release, the repository owner holds the repository-wide seat. Maintainer scopes are recorded in CODEOWNERS.
+The public maintainer list uses GitHub handles. While the project has one maintainer, the repository owner holds the repository-wide seat; the list and CODEOWNERS are the current record.
 
 ## Responsibilities
 

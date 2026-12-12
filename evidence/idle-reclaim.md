@@ -16,7 +16,7 @@ Every occupancy is a lease with a terminal state. Idle reclaim removes occupancy
 
 `Reserve` creates a pending lease; `Activate` promotes it to active. `Acquire` creates an active lease directly for the bind path without a reservation phase.
 
-`Executor.Reclaim` scans active leases, expires those whose last active time is at least the idle window in the past, and releases their slices and memory back to the directory in the same operation. `LeaseManager.Reclaim` only changes the lease record; the executor is the caller that returns capacity.
+`Executor.Reclaim` scans active and pending leases, expires those whose last active time is at least the idle window in the past, and releases their slices and memory back to the directory in the same operation. `LeaseManager.Reclaim` only changes the lease record; the executor is the caller that returns capacity.
 
 The reference demo binds one 2 GiB pod on an 8 GiB card, advances the clock past the idle window, and reclaims it.
 

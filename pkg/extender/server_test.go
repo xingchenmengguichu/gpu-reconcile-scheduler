@@ -190,9 +190,9 @@ func TestAuthorize(t *testing.T) {
 func TestPrioritize(t *testing.T) {
 	h := newTestHandler()
 	req := protocol.PrioritizeRequest{
-		Pod: protocol.Pod{ID: "pod-0", Slices: 1, MemoryMiB: 1024},
+		Pod: protocol.Pod{ID: "pod-0", Slices: 1, MemoryMiB: 1024, Sensitive: true},
 		Cards: []protocol.Card{
-			{ID: "noisy", Node: "node-0", SliceCount: 8, MemoryMiB: 8192, DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192, MeasuredUsedMiB: 4096},
+			{ID: "noisy", Node: "node-0", SliceCount: 8, MemoryMiB: 8192, DeclaredFreeMiB: 8192, MeasuredFreeMiB: 4096, MeasuredUsedMiB: 4096},
 			{ID: "quiet", Node: "node-0", SliceCount: 8, MemoryMiB: 8192, DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192},
 		},
 	}
@@ -203,6 +203,60 @@ func TestPrioritize(t *testing.T) {
 	}
 	if len(resp.Scores) != 2 || resp.Scores[0].CardID != "quiet" {
 		t.Fatalf("unexpected order: %+v", resp.Scores)
+	}
+}
+
+func TestFilterReasonPrecedence(t *testing.T) {
+	h := newTestHandler()
+	pod := protocol.Pod{ID: "pod", Slices: 1, MemoryMiB: 3700}
+	stale := protocol.Card{ID: "stale", Node: "node-0", SliceCount: 4, MemoryMiB: 8192, DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192, Stale: true}
+	short := protocol.Card{ID: "short", Node: "node-0", SliceCount: 4, MemoryMiB: 8192, DeclaredFreeMiB: 8192, MeasuredFreeMiB: 4096}
+	for _, cards := range [][]protocol.Card{{stale, short}, {short, stale}} {
+		rec := post(t, h.filter, protocol.FilterRequest{Pod: pod, Cards: cards})
+		var resp protocol.FilterResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatal(err)
+		}
+		if resp.Reason != reconcile.ReasonStale {
+			t.Fatalf("reason = %q, want %q for order %v", resp.Reason, reconcile.ReasonStale, cards)
+		}
+	}
+}
+
+func TestFilterRejectsInvalidInput(t *testing.T) {
+	h := newTestHandler()
+	cases := []protocol.FilterRequest{
+		{
+			Pod:   protocol.Pod{ID: "bad", Slices: -1, MemoryMiB: 1024},
+			Cards: []protocol.Card{{ID: "card-0", SliceCount: 4, MemoryMiB: 8192, DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192}},
+		},
+		{
+			Pod:   protocol.Pod{ID: "pod", Slices: 1, MemoryMiB: 1024},
+			Cards: []protocol.Card{{ID: "card-0", SliceCount: 4, UsedSlices: 5, MemoryMiB: 8192, DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192}},
+		},
+		{
+			Pod:   protocol.Pod{ID: "pod", Slices: 1, MemoryMiB: 1024},
+			Cards: []protocol.Card{{ID: "card-0", SliceCount: 4, MemoryMiB: -1, DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192}},
+		},
+	}
+	for i, req := range cases {
+		if rec := post(t, h.filter, req); rec.Code != http.StatusBadRequest {
+			t.Fatalf("case %d: status = %d, want 400: %s", i, rec.Code, rec.Body.String())
+		}
+	}
+}
+
+func TestPreemptRejectsInvalidInput(t *testing.T) {
+	h := newTestHandler()
+	req := protocol.PreemptRequest{
+		Pod:  protocol.Pod{ID: "pod", Slices: 1, MemoryMiB: 1024},
+		Card: protocol.Card{ID: "card-0", SliceCount: 4, MemoryMiB: 8192, DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192},
+		Victims: []protocol.Victim{
+			{LeaseID: "lease-1", PodID: "old", CardID: "card-0", MemoryMiB: -1},
+		},
+	}
+	if rec := post(t, h.preempt, req); rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400: %s", rec.Code, rec.Body.String())
 	}
 }
 
@@ -229,10 +283,21 @@ func TestPreempt(t *testing.T) {
 	}
 }
 
+func TestPreemptLegacyEmptyIsNotFeasible(t *testing.T) {
+	h := newTestHandler()
+	rec := post(t, h.preempt, protocol.PreemptRequest{})
+	var resp protocol.PreemptResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if resp.Feasible || resp.Reason != "no_victims" {
+		t.Fatalf("unexpected response: %+v", resp)
+	}
+}
+
 func TestPreemptPlan(t *testing.T) {
 	h := newTestHandler()
-	req := protocol.PreemptRequest{
-		Pod:  protocol.Pod{ID: "new", Slices: 2, MemoryMiB: 4096},
+	req := protocol.PreemptRequest{Pod: protocol.Pod{ID: "new", Slices: 2, MemoryMiB: 4096},
 		Card: protocol.Card{ID: "card-0", Node: "node-0", SliceCount: 4, UsedSlices: 3, MemoryMiB: 8192, MeasuredFreeMiB: 1024},
 		Victims: []protocol.Victim{
 			{LeaseID: "lease-2", PodID: "old", CardID: "card-0", Priority: 1, RestartCost: 1, MemoryMiB: 4096, Slices: 2},

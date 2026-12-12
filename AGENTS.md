@@ -23,5 +23,5 @@ This repository is written for humans first. Agents may contribute, but the outp
 
 - Does the change keep the seven interfaces narrow?
 - Is the failure mode documented (timeout, stale data, partial bind, lease leak)?
-- Are metrics named `subsystem_name_unit`?
+- Are metrics named with a component prefix and a unit suffix, matching the contract?
 - Is the change backward compatible, or does it have an RFC and a migration note?

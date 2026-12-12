@@ -29,6 +29,36 @@ func TestBindAndRelease(t *testing.T) {
 	}
 }
 
+func TestTryBindRejectsOvercommit(t *testing.T) {
+	d := New([]model.Card{{
+		ID: "card-0", SliceCount: 4, MemoryMiB: 8192,
+		DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192,
+	}})
+	if _, ok := d.TryBind("card-0", model.Pod{Slices: 5, MemoryMiB: 1024}); ok {
+		t.Fatal("over-slice bind should fail")
+	}
+	if _, ok := d.TryBind("card-0", model.Pod{Slices: 1, MemoryMiB: 9000}); ok {
+		t.Fatal("over-memory bind should fail")
+	}
+	if _, ok := d.TryBind("card-0", model.Pod{Slices: -1, MemoryMiB: 1024}); ok {
+		t.Fatal("negative bind should fail")
+	}
+	card, _ := d.Card("card-0")
+	if card.UsedSlices != 0 || card.DeclaredFreeMiB != 8192 || card.MeasuredFreeMiB != 8192 {
+		t.Fatalf("failed bind mutated the card: %+v", card)
+	}
+}
+
+func TestTryBindHonorsMeasuredFree(t *testing.T) {
+	d := New([]model.Card{{
+		ID: "card-0", SliceCount: 4, MemoryMiB: 8192,
+		DeclaredFreeMiB: 8192, MeasuredFreeMiB: 1024,
+	}})
+	if _, ok := d.TryBind("card-0", model.Pod{Slices: 1, MemoryMiB: 2048}); ok {
+		t.Fatal("bind should fail when measured free memory is short")
+	}
+}
+
 func TestMeasuredGap(t *testing.T) {
 	d := New([]model.Card{{
 		ID: "card-0", SliceCount: 4, MemoryMiB: 8192,

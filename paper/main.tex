@@ -22,7 +22,7 @@ Kubernetes treats a GPU as a scalar. The scheduler trusts the declared request, 
 \end{abstract}
 
 \section{Introduction}
-GPU sharing is now common, but the scheduler still sees a scalar resource. A pod requests four GiB and one slice; the node reports free capacity; the bind succeeds; the container fails when the driver cannot allocate. The same gap appears as neighbor interference, fragmented capacity, and idle occupancy. These are not four unrelated bugs. They share one cause: the scheduler acts on a fact it has not verified.
+GPU sharing is now common~\cite{tgs,orion,pollux}, but the scheduler still sees a scalar resource. A pod requests four GiB and one slice; the node reports free capacity; the bind succeeds; the container fails when the driver cannot allocate. The same gap appears as neighbor interference, fragmented capacity, and idle occupancy. These are not four unrelated bugs. They share one cause: the scheduler acts on a fact it has not verified.
 
 We take a different starting point. Before choosing a card, reconcile the books. The scheduler compares declared and measured free memory, rejects when the measured view is below the request plus a safety margin, and only then ranks the feasible cards. Occupancy is a lease with a state and a deadline, not an integer that disappears when a pod is forgotten. Fairness is measured over served work, not over an instantaneous share.
 
@@ -41,7 +41,7 @@ The paper makes three contributions:
   \item \textbf{Verify before bind.} A placement is valid only if the measured view can satisfy it.
   \item \textbf{Every occupancy has a terminal state.} A lease is acquired, released, expired, or failed; there is no fourth option.
   \item \textbf{Score what you measured.} Interference and accounting signals come from the measured view, not from a static label.
-  \item \textbf{Fairness is cumulative.} Instantaneous shares reward arrival order; a ledger rewards served work.
+  \item \textbf{Fairness is cumulative.} Instantaneous shares reward arrival order; a ledger rewards served work~\cite{drf}.
 \end{itemize}
 
 \section{Design}
@@ -107,10 +107,10 @@ values are small. A controlled matrix is not reproduced in this repository, so
 the paper does not report one.
 
 \section{Related Work}
-Volcano provides a batch pipeline with gang scheduling and a vGPU memory ratio. Kueue provides quota admission and cohort borrowing. KAI provides fractional GPU and consolidation. HAMi provides an extender with per-pod device memory and core ratios. These systems are mature in their own scope. This work adds a reconciliation step, measured-load scoring, and terminal occupancy at the device level. We do not claim a same-workload win over any of them; the comparison is a mechanism comparison, not a benchmark victory.
+Volcano~\cite{volcano} provides a batch pipeline with gang scheduling and a vGPU memory ratio. Kueue~\cite{kueue} provides quota admission and cohort borrowing. KAI~\cite{kai} provides fractional GPU and consolidation. HAMi~\cite{hami} provides an extender with per-pod device memory and core ratios. These systems are mature in their own scope. This work adds a reconciliation step, measured-load scoring, and terminal occupancy at the device level. We do not claim a same-workload win over any of them; the comparison is a mechanism comparison, not a benchmark victory.
 
 \section{Limitations}
-The reference implementation is not a production scheduler. The real-cluster path is not validated. The single-GPU anchor proves the accounting gap, not a real out-of-memory failure; the platform overcommits memory. The reference scenarios are small and fixed, and raw throughput superiority is not claimed. The HTTP decision service uses a card-based protocol, not the kube-scheduler extender API; the kube-scheduler adapter is a scaffold and does not implement the binding hooks. Queueing, gang scheduling, device enforcement, persistence, and leader election are not implemented.
+The reference implementation is not a production scheduler. The real-cluster path is not validated. The single-GPU anchor proves the accounting gap, not a real out-of-memory failure; the platform overcommits memory. The reference scenarios are small and fixed, and raw throughput superiority is not claimed. The HTTP decision service uses a card-based protocol, not the kube-scheduler extender API; the kube-scheduler adapter is a scaffold and does not implement the binding hooks. Gang placement exists as a planning library, not as a scheduler wiring. Queueing, device enforcement, persistence, and leader election are not implemented.
 
 \section{Conclusion}
 Reconciliation is a better first step than ranking on unverified facts. The seven-stage loop, the seven interfaces, and the lease lifecycle make the design testable and replaceable. The controlled results show where the mechanism helps and where it does not. The next step is a real shared cluster with read-only telemetry, not more synthetic matrices.

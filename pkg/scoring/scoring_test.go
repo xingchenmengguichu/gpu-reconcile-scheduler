@@ -8,12 +8,23 @@ import (
 
 func TestQuietCardScoresHigher(t *testing.T) {
 	scorer := Scorer{Weights: Weights{Interference: 2, Accounting: 1, Fragmentation: 0.5}}
-	pod := model.Pod{Slices: 1, MemoryMiB: 1024}
+	pod := model.Pod{Slices: 1, MemoryMiB: 1024, Sensitive: true}
 	quiet := model.Card{ID: "quiet", SliceCount: 8, MemoryMiB: 8192, DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192}
 	noisy := model.Card{ID: "noisy", SliceCount: 8, MemoryMiB: 8192, DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192, MeasuredUsedMiB: 4096}
 
 	if scorer.Score(pod, quiet) <= scorer.Score(pod, noisy) {
 		t.Fatalf("quiet card should score higher: quiet=%f noisy=%f",
+			scorer.Score(pod, quiet), scorer.Score(pod, noisy))
+	}
+}
+
+func TestNonSensitiveIgnoresInterference(t *testing.T) {
+	scorer := Scorer{Weights: Weights{Interference: 1}}
+	pod := model.Pod{Slices: 1, MemoryMiB: 1024}
+	quiet := model.Card{ID: "quiet", SliceCount: 8, MemoryMiB: 8192, DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192}
+	noisy := model.Card{ID: "noisy", SliceCount: 8, MemoryMiB: 8192, DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192, MeasuredUsedMiB: 4096}
+	if scorer.Score(pod, quiet) != scorer.Score(pod, noisy) {
+		t.Fatalf("non-sensitive pod should be neutral: quiet=%f noisy=%f",
 			scorer.Score(pod, quiet), scorer.Score(pod, noisy))
 	}
 }
@@ -51,5 +62,13 @@ func TestZeroWeights(t *testing.T) {
 	scorer := Scorer{}
 	if score := scorer.Score(model.Pod{}, model.Card{MemoryMiB: 8192}); score != 0 {
 		t.Fatalf("score = %f, want 0", score)
+	}
+}
+
+func TestInvalidCardScoresZero(t *testing.T) {
+	scorer := Scorer{Weights: Weights{Interference: 1, Accounting: 1, Fragmentation: 1}}
+	pod := model.Pod{Slices: 1, MemoryMiB: 1024}
+	if score := scorer.Score(pod, model.Card{ID: "empty", MemoryMiB: 0, SliceCount: 0}); score != 0 {
+		t.Fatalf("empty card score = %f, want 0", score)
 	}
 }

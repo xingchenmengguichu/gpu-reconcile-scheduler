@@ -3,9 +3,11 @@
 > Reconcile the books before scheduling.
 
 [![ci](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/actions/workflows/ci.yml)
-[![go](https://img.shields.io/badge/go-1.24-00ADD8)](https://go.dev)
+[![go](https://img.shields.io/badge/go-1.27-00ADD8)](https://go.dev)
 [![license](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 [![status](https://img.shields.io/badge/status-research%20prototype-orange)](#status)
+
+[中文](README.zh-CN.md)
 
 Kubernetes schedules a GPU from a declared request. The card may already hold memory and compute that the request never sees. A pod that passes the declared check can still fail at startup; a sensitive job can land beside a noisy neighbor; capacity can sit in an occupancy record with no terminal state.
 
@@ -52,13 +54,13 @@ the question each scenario answers:
 | Question | Baseline | With the loop | What the change means |
 |---|---|---|---|
 | How many pods get placed? | 4 of 8 pods | 8 of 8 pods | Same 4 cards and 8 pods. The stock path leaves half the pods unplaced; the gate waits for the holder to release and places all 8. |
-| How many sensitive pods finish? | 0 of 8 pods | 8 of 8 pods | The stock path mixes sensitive and noisy pods; the score moves sensitive pods to the quiet card. |
-| How much capacity comes back? | 0 GiB, lease stays active | 2 GiB, lease expires | One 2 GiB lease is idle for 10 seconds; reclaim expires it and returns the capacity to the card. |
+| How many sensitive pods are isolated on a quiet card? | 0 of 8 pods | 8 of 8 pods | The stock path mixes sensitive and noisy pods; the score moves sensitive pods to the quiet card. |
+| How much capacity comes back? | lease stays active | 2 GiB returned | One 2 GiB lease is idle for 10 seconds; reclaim expires it and returns the capacity to the card. |
 | How far from the target share? | 8.33 pp | 1.67 pp | Maximum deviation from a 50/30/20 target over a fixed 12-round trace. Lower is better. |
 
-On the same simulated cards, the loop doubles the number of placed pods, turns zero sensitive completions into all eight, returns 2 GiB from one idle lease, and cuts the fairness error by about 80%. The scenarios are small; the direction and the mechanism are the point.
+On the same simulated cards, the loop doubles the number of placed pods, isolates all eight sensitive pods, returns 2 GiB from one idle lease, and cuts the fairness error by about 80%. The scenarios are small; the direction and the mechanism are the point.
 
-Every number is printed by the demo. The reclaim row's baseline is the same lease without reclaim; the demo exercises the reclaim path. The raw output:
+Every scenario line is printed by the demo. The reclaim baseline is the same lease without reclaim; the demo exercises the reclaim path. Percentages and GiB values are arithmetic on the printed lines. The raw output:
 
 <details>
 <summary>Raw demo output</summary>
@@ -77,11 +79,13 @@ The `real-gap` scenario also prints one line per hidden hold, from `H=0MiB gap=1
 
 | Scenario | Setup | What it isolates |
 |---|---|---|
-| `reconcile-gate` | 4 cards, 8 pods of 3.7 GiB; declared 8 GiB, measured 4 GiB; margin 0.5 GiB | The admission rule |
+| `reconcile` | 4 cards, 8 pods of 3.7 GiB; declared 8 GiB, measured 4 GiB; margin 0.5 GiB | The admission rule; output label `reconcile-gate` |
 | `interference` | 2 cards, 16 pods, half sensitive | The neighbor choice |
 | `reclaim` | One 2 GiB lease, idle for 10 s | The terminal state and capacity return |
 | `ledger` | 3 tenants, 12 rounds, target 50/30/20 | Cumulative versus stale-sample accounting |
 | `real-gap` | `1088 + H` MiB replay | The declared-versus-measured gap arithmetic |
+
+Two additional capability demos are not part of `make demo`: `sim -scenario preempt` prints a victim plan, and `sim -scenario gang` prints an all-or-none placement result.
 
 The baseline and with-loop columns in each row use the same cards and pods; only the admission rule or the score changes. The gain comes from the decision, not from more hardware.
 
@@ -102,7 +106,7 @@ Each evidence page states the setup, the result, and the boundary. Read [evidenc
 
 The core vocabulary follows Kubernetes scheduling. The HTTP decision service
 uses a card-based protocol, not the kube-scheduler extender API, and the
-kube-scheduler shim is a scaffold. The seven-stage split is this project's
+The kube-scheduler adapter is a scaffold. The seven-stage split is this project's
 structure; the contribution is the reconciliation gate and the occupancy
 contract, not a new scheduling algorithm.
 
@@ -113,13 +117,13 @@ contract, not a new scheduling algorithm.
 | Reference core and simulator | stable | deterministic, no cluster required |
 | Core exporter (reference) | stable | scenario and snapshot-file sources; a production adapter replaces it |
 | Plugin core (scheduler-agnostic) | stable | Filter, Score, Reserve, PreBind, Unreserve, Bind callback |
-| HTTP decision service | beta | filter, prioritize, transactional preemption over a card-based protocol; no bind |
+| HTTP decision service | beta | filter, prioritize, and preemption planning over a card-based protocol; no bind |
 | Gang and preemption planning | beta | all-or-none placement and victim selection; not wired to a cluster |
 | Partition planner | prototype | placement plans only; DRA and CDI are not implemented |
 | CLI and MCP server | beta | one binary, read-only MCP tools |
 | Observability stack | beta | Prometheus, Alertmanager, Grafana, file telemetry, runbook |
 | Operator console | beta | separate admin listener, disabled by default; margin, age, weights, gate switch |
-| kube-scheduler shim | scaffold | framework adapter; needs the kube-scheduler dependency |
+| kube-scheduler adapter | scaffold | framework adapter; needs the kube-scheduler dependency |
 | Real GPU cluster | not yet | single-card anchor only; no production claim |
 
 ## Why not X

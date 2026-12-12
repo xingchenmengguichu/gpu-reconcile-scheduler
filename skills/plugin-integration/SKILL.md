@@ -18,7 +18,7 @@ description: Change or review the kube-scheduler plugin or HTTP extender path. U
 2. Keep the plugin stateless per request. Read a fresh snapshot; do not cache a decision across pods.
 3. Run the reconcile gate and feasibility check in Filter. The wire card carries `measured_at_millis`; a missing or old sample is rejected.
 4. Normalize Score to the scheduler's expected range. A score never overrides a failed filter.
-5. Leave binding to the core or to kube-scheduler. The plugin does not create leases.
+5. Leave binding to kube-scheduler. The plugin core creates a pending lease in `Reserve` and activates it in `PreBind`; the adapter supplies the bind callback and calls `Abort` if the callback fails.
 6. Put a timeout on every external call. On timeout, reject instead of guessing.
 7. Test with a fake client: stale card, old sample, measured shortfall, no feasible card, score tie, missing card.
 8. Run the demo, the extender tests, and the plugin test suite. Record the version and the request shape in the pull request.
