@@ -70,6 +70,15 @@ config:
   key: config.json
   mountPath: /etc/gpu-reconcile/config.json
 
+# Optional NetworkPolicy. Off by default because it needs a CNI that enforces
+# policies. Empty apiFrom/adminFrom allow every source on that port; set
+# namespaceSelector/podSelector to restrict the scheduling API and the admin
+# ingestion/console port.
+networkPolicy:
+  enabled: false
+  apiFrom: []
+  adminFrom: []
+
 # Extra volumes and mounts for the telemetry snapshot or a TLS sidecar.
 extraVolumes: []
 extraVolumeMounts: []

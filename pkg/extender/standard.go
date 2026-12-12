@@ -14,10 +14,12 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/metrics"
@@ -602,7 +604,71 @@ func cardStaleForGate(card model.Card, gate reconcile.Gate) bool {
 	return false
 }
 
+// catalogCache reuses a parsed node-to-card view until a snapshot file's mtime
+// or size changes. A scheduling request therefore does not re-parse every file
+// on every call, while an atomic rename by the collector invalidates it.
+type catalogCache struct {
+	mu    sync.Mutex
+	key   string
+	cards map[string][]model.Card
+}
+
 func (h *Handler) standardCatalog() (map[string][]model.Card, error) {
+	key, err := h.catalogKey()
+	if err != nil {
+		return nil, err
+	}
+	h.catalog.mu.Lock()
+	if h.catalog.cards != nil && h.catalog.key == key {
+		cards := h.catalog.cards
+		h.catalog.mu.Unlock()
+		return cards, nil
+	}
+	h.catalog.mu.Unlock()
+
+	cards, err := h.loadStandardCatalog()
+	if err != nil {
+		return nil, err
+	}
+	h.catalog.mu.Lock()
+	h.catalog.key = key
+	h.catalog.cards = cards
+	h.catalog.mu.Unlock()
+	return cards, nil
+}
+
+func (h *Handler) catalogKey() (string, error) {
+	var paths []string
+	switch {
+	case h.snapshotPath != "" && h.snapshotDir != "":
+		return "", fmt.Errorf("extender: set only one of -telemetry-snapshot and -telemetry-dir")
+	case h.snapshotPath != "":
+		paths = []string{h.snapshotPath}
+	case h.snapshotDir != "":
+		matches, err := filepath.Glob(filepath.Join(h.snapshotDir, "*.json"))
+		if err != nil {
+			return "", fmt.Errorf("extender: telemetry directory: %w", err)
+		}
+		if len(matches) == 0 {
+			return "", fmt.Errorf("extender: telemetry directory %q has no *.json snapshots", h.snapshotDir)
+		}
+		sort.Strings(matches)
+		paths = matches
+	default:
+		return "", fmt.Errorf("extender: no telemetry snapshot configured; set -telemetry-snapshot or -telemetry-dir")
+	}
+	var builder strings.Builder
+	for _, path := range paths {
+		info, err := os.Stat(path)
+		if err != nil {
+			return "", err
+		}
+		fmt.Fprintf(&builder, "%s|%d|%d;", path, info.ModTime().UnixNano(), info.Size())
+	}
+	return builder.String(), nil
+}
+
+func (h *Handler) loadStandardCatalog() (map[string][]model.Card, error) {
 	cards, err := h.standardCards()
 	if err != nil {
 		return nil, err
