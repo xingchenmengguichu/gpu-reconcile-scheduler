@@ -13,9 +13,10 @@ after the required checks pass.
 | Approvals | 0 while there is one maintainer; 1 when a second joins | A solo owner cannot approve their own pull request |
 | Stale approvals | Dismissed on push | The approval applies to the reviewed commit |
 | Conversation resolution | Required | A review comment is not optional |
-| History | Linear | `git log --first-parent` stays readable |
 | Force pushes | Blocked | Published commits keep their hashes |
 | Branch deletion | Blocked | A release branch is not a scratch branch |
+
+Merge commits are allowed; `git log --first-parent` stays readable. The `main-guard` check accepts a merge commit or a commit associated with a pull request.
 
 The rule set is in [.github/rulesets/main.json](../../.github/rulesets/main.json).
 
