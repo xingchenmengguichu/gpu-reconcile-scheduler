@@ -13,16 +13,17 @@ const (
 // Card is one GPU device. Declared and measured values are kept separately;
 // the gap between them is the reason reconciliation exists.
 type Card struct {
-	ID              string
-	Node            string
-	Form            Form
-	SliceCount      int
-	UsedSlices      int
-	MemoryMiB       int64
-	DeclaredFreeMiB int64
-	MeasuredFreeMiB int64
-	MeasuredUsedMiB int64
-	Stale           bool
+	ID               string
+	Node             string
+	Form             Form
+	SliceCount       int
+	UsedSlices       int
+	MemoryMiB        int64
+	DeclaredFreeMiB  int64
+	MeasuredFreeMiB  int64
+	MeasuredUsedMiB  int64
+	MeasuredAtMillis int64
+	Stale            bool
 }
 
 // FreeSlices returns the declared free slice count.

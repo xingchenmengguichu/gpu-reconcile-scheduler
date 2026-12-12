@@ -51,7 +51,7 @@ Audit events carry the pod, the card, the time, and a detail string. An empty au
 
 ### Stale telemetry
 
-- Check the sampler and the configured maximum age.
+- Check the sampler, `MeasuredAtMillis`, and the configured maximum age. A card with no timestamp is rejected when the age check is on.
 - Check the clock on the node and the process. A skewed clock can make a fresh sample look old.
 - Check whether the card was removed and re-added. A missing card should reject, not inherit old values.
 - Do not disable the freshness check to restore admissions.

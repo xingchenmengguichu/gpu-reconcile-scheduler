@@ -33,6 +33,21 @@ builds:
     ldflags:
       - -s -w
 
+  - id: exporter
+    main: ./cmd/exporter
+    binary: gpu-reconcile-exporter
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - darwin
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    ldflags:
+      - -s -w
+
 archives:
   - id: default
     formats: [tar.gz]

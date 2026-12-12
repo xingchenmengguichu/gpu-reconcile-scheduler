@@ -22,10 +22,14 @@ const maxBodyBytes = 1 << 20
 func main() {
 	addr := flag.String("addr", ":8080", "listen address")
 	margin := flag.Int64("margin-mib", 512, "reconciliation margin in MiB")
+	maxAge := flag.Duration("max-age", 10*time.Second, "maximum telemetry sample age; zero disables the check")
 	flag.Parse()
 
 	registry := metrics.New()
-	handler := newHandler(reconcile.Gate{MarginMiB: *margin}, registry)
+	handler := newHandler(reconcile.Gate{
+		MarginMiB:    *margin,
+		MaxAgeMillis: maxAge.Milliseconds(),
+	}, registry)
 	mux := http.NewServeMux()
 	mux.HandleFunc("/filter", handler.instrument("filter", handler.filter))
 	mux.HandleFunc("/prioritize", handler.instrument("prioritize", handler.prioritize))
@@ -77,6 +81,8 @@ func (h *handler) filter(w http.ResponseWriter, r *http.Request) {
 	pod := toPod(req.Pod)
 	cards := make([]string, 0, len(req.Cards))
 	firstReason := ""
+	gate := h.gate
+	gate.NowMillis = time.Now().UnixMilli()
 	for _, c := range req.Cards {
 		card := toCard(c)
 		stale := 0.0
@@ -86,7 +92,7 @@ func (h *handler) filter(w http.ResponseWriter, r *http.Request) {
 		h.registry.Set("directory_stale_cards", metrics.Labels{"node": card.Node, "card": card.ID}, stale)
 		h.registry.Set("reconcile_gap_mib", metrics.Labels{"node": card.Node, "card": card.ID}, float64(card.GapMiB()))
 
-		decision := h.gate.Check(pod, card)
+		decision := gate.Check(pod, card)
 		h.registry.Add("reconcile_decisions_total", metrics.Labels{
 			"decision": decisionName(decision.Admit),
 			"reason":   decision.Reason,
@@ -221,6 +227,6 @@ func toCard(c protocol.Card) model.Card {
 		ID: c.ID, Node: c.Node, Form: model.Form(c.Form),
 		SliceCount: c.SliceCount, UsedSlices: c.UsedSlices, MemoryMiB: c.MemoryMiB,
 		DeclaredFreeMiB: c.DeclaredFreeMiB, MeasuredFreeMiB: c.MeasuredFreeMiB,
-		MeasuredUsedMiB: c.MeasuredUsedMiB, Stale: c.Stale,
+		MeasuredUsedMiB: c.MeasuredUsedMiB, MeasuredAtMillis: c.MeasuredAtMillis, Stale: c.Stale,
 	}
 }

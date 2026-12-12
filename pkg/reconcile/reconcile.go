@@ -12,14 +12,25 @@ const (
 )
 
 // Gate compares declared and measured free memory before a bind.
+//
+// MaxAgeMillis enables the age check; zero disables it. NowMillis is the
+// scheduling cycle's clock. A card with no sample timestamp is stale when the
+// age check is enabled.
 type Gate struct {
-	MarginMiB int64
+	MarginMiB    int64
+	MaxAgeMillis int64
+	NowMillis    int64
 }
 
 // Check returns whether the measured view can satisfy the request.
 func (g Gate) Check(pod model.Pod, card model.Card) model.Decision {
 	if card.Stale {
 		return model.Decision{Admit: false, Reason: ReasonStale}
+	}
+	if g.MaxAgeMillis > 0 {
+		if card.MeasuredAtMillis <= 0 || g.NowMillis-card.MeasuredAtMillis > g.MaxAgeMillis {
+			return model.Decision{Admit: false, Reason: ReasonStale}
+		}
 	}
 	if card.MeasuredFreeMiB-g.MarginMiB < pod.MemoryMiB {
 		return model.Decision{Admit: false, Reason: ReasonMeasuredShortfall}

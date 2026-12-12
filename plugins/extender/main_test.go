@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/api/protocol"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/metrics"
@@ -61,6 +62,26 @@ func TestFilterRejectsStale(t *testing.T) {
 		Cards: []protocol.Card{
 			{ID: "card-0", Node: "node-0", SliceCount: 4, MemoryMiB: 8192, DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192, Stale: true},
 		},
+	}
+	rec := post(t, h.filter, req)
+	var resp protocol.FilterResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Cards) != 0 || resp.Reason != reconcile.ReasonStale {
+		t.Fatalf("unexpected response: %+v", resp)
+	}
+}
+
+func TestFilterRejectsOldSample(t *testing.T) {
+	h := newHandler(reconcile.Gate{MarginMiB: 512, MaxAgeMillis: 10_000}, metrics.New())
+	req := protocol.FilterRequest{
+		Pod: protocol.Pod{ID: "pod-0", Slices: 1, MemoryMiB: 1024},
+		Cards: []protocol.Card{{
+			ID: "card-0", Node: "node-0", SliceCount: 4, MemoryMiB: 8192,
+			DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192,
+			MeasuredAtMillis: time.Now().Add(-time.Hour).UnixMilli(),
+		}},
 	}
 	rec := post(t, h.filter, req)
 	var resp protocol.FilterResponse

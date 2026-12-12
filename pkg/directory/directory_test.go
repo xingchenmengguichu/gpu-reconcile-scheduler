@@ -34,10 +34,14 @@ func TestMeasuredGap(t *testing.T) {
 		ID: "card-0", SliceCount: 4, MemoryMiB: 8192,
 		DeclaredFreeMiB: 8192, MeasuredFreeMiB: 4096, MeasuredUsedMiB: 4096,
 	}})
+	d.SetTime(1234)
 	d.SetMeasured("card-0", 3584, 4608)
 	card, _ := d.Card("card-0")
 	if card.MeasuredFreeMiB != 3584 || card.MeasuredUsedMiB != 4608 {
 		t.Fatalf("measured view not updated: %+v", card)
+	}
+	if card.MeasuredAtMillis != 1234 {
+		t.Fatalf("measured timestamp = %d, want 1234", card.MeasuredAtMillis)
 	}
 	if card.GapMiB() != 4608 {
 		t.Fatalf("gap = %d, want 4608", card.GapMiB())

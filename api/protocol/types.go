@@ -5,16 +5,17 @@ package protocol
 
 // Card is the wire representation of a GPU card.
 type Card struct {
-	ID              string `json:"id"`
-	Node            string `json:"node"`
-	Form            string `json:"form"`
-	SliceCount      int    `json:"slice_count"`
-	UsedSlices      int    `json:"used_slices"`
-	MemoryMiB       int64  `json:"memory_mib"`
-	DeclaredFreeMiB int64  `json:"declared_free_mib"`
-	MeasuredFreeMiB int64  `json:"measured_free_mib"`
-	MeasuredUsedMiB int64  `json:"measured_used_mib"`
-	Stale           bool   `json:"stale"`
+	ID               string `json:"id"`
+	Node             string `json:"node"`
+	Form             string `json:"form"`
+	SliceCount       int    `json:"slice_count"`
+	UsedSlices       int    `json:"used_slices"`
+	MemoryMiB        int64  `json:"memory_mib"`
+	DeclaredFreeMiB  int64  `json:"declared_free_mib"`
+	MeasuredFreeMiB  int64  `json:"measured_free_mib"`
+	MeasuredUsedMiB  int64  `json:"measured_used_mib"`
+	MeasuredAtMillis int64  `json:"measured_at_millis"`
+	Stale            bool   `json:"stale"`
 }
 
 // Pod is the wire representation of a scheduling request.
