@@ -40,6 +40,7 @@ go run ./cmd/gpu-reconcile-scheduler sim -scenario interference
 go run ./cmd/gpu-reconcile-scheduler sim -scenario reclaim
 go run ./cmd/gpu-reconcile-scheduler sim -scenario ledger
 go run ./cmd/gpu-reconcile-scheduler sim -scenario real-gap
+go run ./cmd/gpu-reconcile-scheduler sim -scenario trace
 ```
 
 | Scenario | What it shows | Evidence |
@@ -49,6 +50,7 @@ go run ./cmd/gpu-reconcile-scheduler sim -scenario real-gap
 | `reclaim` | An idle lease expires and returns its capacity in one operation | [evidence/idle-reclaim.md](../../evidence/idle-reclaim.md) |
 | `ledger` | A cumulative ledger reduces deviation against a target | [evidence/governance-ledger.md](../../evidence/governance-ledger.md) |
 | `real-gap` | Declared free memory overstates measured free memory by a fixed offset plus the hidden hold | [evidence/real-gap-anchor.md](../../evidence/real-gap-anchor.md) |
+| `trace` | A 1,000-pod deterministic trace compares declared-only, gate, and gate-plus-score; it also reports a negative fairness result for cumulative accounting on this trace | [evidence/trace-replay.md](../../evidence/trace-replay.md) |
 
 ## Read the output
 
@@ -141,7 +143,7 @@ make verify
 | `make: command not found` | Install make or run the `go run` command directly |
 | `bash: command not found` on Windows | Use Git Bash |
 | Output differs from this page | Run `make docs-check`; it names the line that drifted |
-| A scenario name is rejected | Use `reconcile`, `interference`, `reclaim`, `ledger`, `real-gap`, `preempt`, `gang`, or `all`. `all` runs the five documented scenarios, not the capability demos. |
+| A scenario name is rejected | Use `reconcile`, `interference`, `reclaim`, `ledger`, `real-gap`, `preempt`, `gang`, `trace`, or `all`. `all` runs the five documented scenarios, not the capability demos. |
 
 ## Next
 
