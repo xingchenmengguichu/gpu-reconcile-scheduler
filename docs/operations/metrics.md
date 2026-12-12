@@ -30,7 +30,7 @@ The per-card gauges (`reconcile_gap_mib`, `directory_stale_cards`) are reset at 
 
 ## Core metrics
 
-The reference extender does not own leases or the fairness ledger. The reference core exporter (`cmd/exporter`) publishes these metrics from a deterministic scenario; a production adapter replaces it. The governance dashboard uses them.
+The reference extender does not own leases or the fairness ledger. The reference core exporter (`gpu-reconcile-scheduler exporter`) publishes these metrics from a deterministic scenario; a production adapter replaces it. The governance dashboard uses them.
 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
@@ -44,11 +44,20 @@ The reference extender does not own leases or the fairness ledger. The reference
 | `governance_share_deviation_pp` | gauge | none | Maximum share deviation |
 | `governance_tenant_share_deviation_pp` | gauge | `tenant` | Per-tenant share deviation |
 | `governance_ledger_entries_total` | counter | `tenant` | Allocations written to the ledger |
+| `telemetry_free_mib` | gauge | `node`, `card` | Measured free memory from the file exporter |
+| `telemetry_used_mib` | gauge | `node`, `card` | Measured used memory from the file exporter |
+| `telemetry_stale_cards` | gauge | `node`, `card` | 1 when the sample is older than the max age |
+| `telemetry_sample_age_seconds` | gauge | `node`, `card` | Age of the sample at the last scrape |
+| `telemetry_cards` | gauge | `node` | Cards in the last snapshot |
+| `telemetry_snapshot_timestamp_seconds` | gauge | none | Snapshot time in Unix seconds |
+| `telemetry_load_errors_total` | counter | none | Snapshot read or parse failures |
+| `config_revision` | gauge | none | Runtime configuration revision |
+| `feature_enabled` | gauge | `feature` | 1 when the runtime switch is on |
 
 ## Reference core exporter
 
 ```bash
-go run ./cmd/exporter -addr=:9090 -interval 5s
+go run ./cmd/gpu-reconcile-scheduler exporter -addr=:9090 -interval 5s
 curl -s http://127.0.0.1:9090/metrics | grep governance
 ```
 
@@ -67,9 +76,16 @@ scheduler adapter, not a self-test. The extender alerts in
 
 ## Dashboards
 
-The three dashboards in `deploy/dashboards/` use these metrics. The shared tag `gpu`, `scheduler`, `reconcile` drives the dashboard dropdown; the Node and Card variables narrow every panel, and the gap table links to the Reconcile dashboard with the card selected.
+The four dashboards in `deploy/dashboards/` use these metrics. The shared tag
+set `gpu`, `scheduler`, `reconcile` drives the dashboard dropdown; the Node and
+Card variables narrow the panels that carry those labels, and the gap table
+links to the Reconcile dashboard with the card selected. The Operations
+dashboard adds health, error ratio, configuration revision, the gate switch,
+telemetry age, and an Alertmanager alert list.
 
-See [deploy/dashboards/README.md](../../deploy/dashboards/README.md) for the layout and import steps.
+See [deploy/dashboards/README.md](../../deploy/dashboards/README.md) for the
+layout and provisioning steps. The local Prometheus, Alertmanager, and Grafana
+stack is in [observability.md](observability.md).
 
 ## Adding a metric
 

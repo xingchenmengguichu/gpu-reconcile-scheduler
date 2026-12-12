@@ -115,9 +115,12 @@ contract, not a new scheduling algorithm.
 | Component | State | Notes |
 |---|---|---|
 | Reference core and simulator | stable | deterministic, no cluster required |
-| Core exporter (reference) | stable | deterministic scenario; a production adapter replaces it |
+| Core exporter (reference) | stable | scenario and snapshot-file sources; a production adapter replaces it |
 | Plugin core (scheduler-agnostic) | stable | Filter, Score, Reserve, PreBind, Unreserve, Bind callback |
-| HTTP extender | beta | filter, prioritize, preempt; no bind |
+| HTTP decision service | beta | filter, prioritize, preempt over a card-based protocol; no bind |
+| CLI and MCP server | beta | one binary, read-only MCP tools |
+| Observability stack | beta | Prometheus, Alertmanager, Grafana, file telemetry, runbook |
+| Operator console | beta | separate admin listener, disabled by default; margin, age, weights, gate switch |
 | kube-scheduler shim | scaffold | framework adapter; needs the kube-scheduler dependency |
 | Real GPU cluster | not yet | single-card anchor only; no production claim |
 
@@ -139,6 +142,10 @@ contract, not a new scheduling algorithm.
 - [Design review](docs/architecture/design-review.md)
 - [Comparisons](docs/comparisons/upstream.md)
 - [Operations](docs/operations/README.md)
+- [Observability stack](docs/operations/observability.md)
+- [Alerting](docs/operations/alerting.md) · [Runbook](docs/operations/runbook.md)
+- [Operator console](docs/operations/control-panel.md)
+- [CLI](docs/integrations/cli.md) · [MCP](docs/integrations/mcp.md)
 - [Branch protection](docs/operations/branch-protection.md)
 - [Metrics](docs/operations/metrics.md) · [Dashboards](deploy/dashboards/README.md)
 - [Security](docs/security/threat-model.md)

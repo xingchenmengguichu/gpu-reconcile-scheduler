@@ -11,7 +11,7 @@ scenario="${1:-all}"
 
 go_bin="${GO:-go}"
 "$go_bin" build ./...
-output="$("$go_bin" run ./cmd/sim -scenario "$scenario")"
+output="$("$go_bin" run ./cmd/gpu-reconcile-scheduler sim -scenario "$scenario")"
 printf '%s\n' "$output"
 
 if [[ "$scenario" != "all" ]]; then

@@ -1,6 +1,6 @@
 # Operations
 
-The reference core is a research prototype. This page covers the signals you can observe in the simulator and the extension surfaces, and the failure paths you can diagnose. It is not a production runbook. For triage cadence, deprecation, and release maintenance, see [maintenance.md](maintenance.md). The metric contract is in [metrics.md](metrics.md); the Grafana dashboards are in [deploy/dashboards/README.md](../../deploy/dashboards/README.md); the branch rules are in [branch-protection.md](branch-protection.md).
+The reference core is a research prototype. This page covers the signals you can observe in the simulator and the extension surfaces, and the failure paths you can diagnose. It is not a production runbook. For triage cadence, deprecation, and release maintenance, see [maintenance.md](maintenance.md). The metric contract is in [metrics.md](metrics.md); the local stack is in [observability.md](observability.md); alerts and first checks are in [alerting.md](alerting.md) and [runbook.md](runbook.md); the operator console is in [control-panel.md](control-panel.md); the Grafana dashboards are in [deploy/dashboards/README.md](../../deploy/dashboards/README.md); the branch rules are in [branch-protection.md](branch-protection.md).
 
 ## What runs
 

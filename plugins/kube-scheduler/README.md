@@ -48,4 +48,4 @@ The intended adapter converts `v1.Pod` and node metadata into the same
 `api/protocol` types used by the HTTP decision service. That conversion file
 (`convert.go`) and the framework registration are **not implemented**. The
 current `plugin.go` only records the intended hooks behind the `k8s` build tag;
-the supported adapter is the HTTP decision service in `plugins/extender`.
+the supported adapter is the HTTP decision service in `pkg/extender`.

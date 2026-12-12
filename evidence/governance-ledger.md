@@ -37,7 +37,7 @@ A cumulative ledger remembers earlier allocations. A tenant that ran early does 
 
 ```bash
 make demo
-go run ./cmd/sim -scenario ledger
+go run ./cmd/gpu-reconcile-scheduler sim -scenario ledger
 ```
 
 Expected line:
@@ -46,4 +46,4 @@ Expected line:
 scenario=ledger instantaneous=8.33pp cumulative=1.67pp
 ```
 
-The trace and the two policies are in `cmd/sim/main.go`. The ledger policy is configured under `governance` in `pkg/config/config.go`.
+The trace and the two policies are in `pkg/scenarios/scenarios.go`. The ledger policy is configured under `scoring` in `pkg/config/config.go`; the ledger itself is in `pkg/ledger`.

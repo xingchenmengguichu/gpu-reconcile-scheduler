@@ -1,0 +1,49 @@
+package cli
+
+import (
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"time"
+
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/extender"
+)
+
+func runExtender(args []string, stderr io.Writer) int {
+	fs := flag.NewFlagSet("extender", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	addr := fs.String("addr", ":8080", "listen address")
+	margin := fs.Int64("margin-mib", 512, "reconciliation margin in MiB")
+	maxAge := fs.Duration("max-age", 10*time.Second, "maximum telemetry sample age; zero disables the check")
+	tlsCert := fs.String("tls-cert", "", "TLS certificate file; requires -tls-key")
+	tlsKey := fs.String("tls-key", "", "TLS key file; requires -tls-cert")
+	authToken := fs.String("auth-token", os.Getenv("EXTENDER_AUTH_TOKEN"), "shared bearer token; empty disables authentication")
+	adminAddr := fs.String("admin-addr", "", "admin listener address; empty disables the operator console")
+	adminToken := fs.String("admin-token", os.Getenv("EXTENDER_ADMIN_TOKEN"), "admin bearer token; required with -admin-addr")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if (*tlsCert == "") != (*tlsKey == "") {
+		fmt.Fprintln(stderr, "both -tls-cert and -tls-key are required for TLS")
+		return 2
+	}
+	if (*adminAddr == "") != (*adminToken == "") {
+		fmt.Fprintln(stderr, "both -admin-addr and -admin-token are required together")
+		return 2
+	}
+	if err := extender.Run(extender.Options{
+		Addr:       *addr,
+		MarginMiB:  *margin,
+		MaxAge:     *maxAge,
+		TLSCert:    *tlsCert,
+		TLSKey:     *tlsKey,
+		AuthToken:  *authToken,
+		AdminAddr:  *adminAddr,
+		AdminToken: *adminToken,
+	}); err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
+	return 0
+}

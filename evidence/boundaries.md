@@ -8,7 +8,7 @@ This project is a research prototype. The evidence supports mechanism-level resu
 
 The evidence comes from two sources:
 
-- Reference demos: deterministic scenarios in this repository, run with `make demo` or a named `go run ./cmd/sim -scenario ...` command.
+- Reference demos: deterministic scenarios in this repository, run with `make demo` or a named `go run ./cmd/gpu-reconcile-scheduler sim -scenario ...` command.
 - Research matrix: controlled experiments recorded outside the public repository. The evidence pages report the result and the conditions.
 
 Neither source includes a multi-node production cluster. The only hardware evidence is a single-card anchor.

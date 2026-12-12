@@ -5,7 +5,7 @@
 **Run.**
 
 ```bash
-go run ./cmd/sim -scenario real-gap
+go run ./cmd/gpu-reconcile-scheduler sim -scenario real-gap
 ```
 
 **Data.** The anchor was measured on a single RTX 4060 Laptop GPU (8 GiB) with an undeclared holder process. The holder allocated H MiB in 256 MiB chunks; the measured free memory came from `cuMemGetInfo`. The gap is linear: `gap = 1088 + H` MiB, with Spearman correlation 1.0 across H = 0..6144 MiB.

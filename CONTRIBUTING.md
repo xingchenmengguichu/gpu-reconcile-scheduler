@@ -108,7 +108,7 @@ The full protocol is in [docs/contributing/review.md](docs/contributing/review.m
 
 - Put explanations in `docs/`. Put measured claims in `evidence/`.
 - Every evidence page follows the fixed structure: Claim, Setup, Result, Boundary, Reproduce.
-- Every number points to a command in `make demo` or `go run ./cmd/sim -scenario ...`.
+- Every number points to a command in `make demo` or `go run ./cmd/gpu-reconcile-scheduler sim -scenario ...`.
 - Do not promote a research result to a product claim. State the platform, the controlled conditions, and what was not measured.
 
 ## Security

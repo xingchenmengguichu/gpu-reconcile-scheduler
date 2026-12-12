@@ -1,20 +1,13 @@
-// Command sim runs the deterministic reference scenarios.
+// Command sim is kept as a compatibility wrapper. New code should use
+// "gpu-reconcile-scheduler sim".
 package main
 
 import (
-	"flag"
-	"fmt"
 	"os"
 
-	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/scenarios"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/internal/cli"
 )
 
 func main() {
-	scenario := flag.String("scenario", "all", "reconcile, interference, reclaim, ledger, real-gap, or all")
-	flag.Parse()
-
-	if err := scenarios.Run(*scenario, os.Stdout); err != nil {
-		fmt.Fprintln(os.Stderr, err)
-		os.Exit(2)
-	}
+	os.Exit(cli.Run(append([]string{"sim"}, os.Args[1:]...), os.Stdout, os.Stderr))
 }

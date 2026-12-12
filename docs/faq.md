@@ -53,7 +53,7 @@ The simulator reproduces a mechanism on controlled inputs. It is deterministic a
 Run `make demo` or the scenario named on the evidence page:
 
 ```bash
-go run ./cmd/sim -scenario reconcile
+go run ./cmd/gpu-reconcile-scheduler sim -scenario reconcile
 ```
 
 Every evidence page has a Reproduce section with the exact command.

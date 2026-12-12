@@ -20,6 +20,7 @@ groups:
             lease_active_total is above zero while lease_reclaimed_total has
             not increased for 30 minutes. Idle occupancy may be stuck without
             a terminal state.
+          runbook_url: https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#leasereclaimstalled
 
       - alert: ShareDeviationHigh
         expr: max(governance_share_deviation_pp) > 10
@@ -33,3 +34,4 @@ groups:
             The cumulative ledger is more than 10 percentage points away from
             its target for 30 minutes. Check the demand trace and the ledger
             window before changing the target shares.
+          runbook_url: https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#sharedeviationhigh

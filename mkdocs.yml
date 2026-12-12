@@ -61,10 +61,17 @@ nav:
   - Operations:
       - Operations: docs/operations/README.md
       - Metrics: docs/operations/metrics.md
+      - Observability: docs/operations/observability.md
+      - Alerting: docs/operations/alerting.md
+      - Runbook: docs/operations/runbook.md
+      - Operator console: docs/operations/control-panel.md
       - Dashboards: deploy/dashboards/README.md
       - Branch protection: docs/operations/branch-protection.md
       - Publication checklist: docs/operations/publication-checklist.md
       - Maintenance: docs/operations/maintenance.md
+  - Integrations:
+      - CLI: docs/integrations/cli.md
+      - MCP: docs/integrations/mcp.md
   - Security: docs/security/threat-model.md
   - FAQ: docs/faq.md
   - Style guide: docs/style-guide.md

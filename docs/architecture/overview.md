@@ -38,7 +38,7 @@ expired := executor.Reclaim(now, idleAfter)
 
 The order matters. A cheap declared pre-check may skip a card before the gate; it never replaces the gate. The gate runs before feasibility, and feasibility runs before scoring. A score cannot rescue a card that fails the gate or a hard constraint.
 
-The reference simulator in `cmd/sim/main.go` wires the directory, gate, scorer, executor, lease manager, and recorder for the scenarios it exercises.
+The reference simulator in `pkg/scenarios/scenarios.go` wires the directory, gate, scorer, executor, lease manager, and recorder for the scenarios it exercises.
 
 ## State
 
@@ -86,7 +86,7 @@ surface has no dead switches.
 | Surface | State | Contract |
 |---|---|---|
 | Reference core and simulator | Stable | Seven interfaces; deterministic scenarios |
-| Core exporter | Stable | `cmd/exporter`; deterministic bind, lease, and ledger metrics |
+| Core exporter | Stable | `gpu-reconcile-scheduler exporter`; deterministic bind, lease, and ledger metrics |
 | Plugin core | Stable | `pkg/plugin`; Filter, Score, Reserve, PreBind, Unreserve, Bind callback |
 | HTTP extender | Beta | Filter, prioritize, preempt; no bind |
 | Extender metrics | Stable | Prometheus text at `/metrics`; the core exporter is a reference adapter |

@@ -43,7 +43,7 @@ The demo shows the full transition: bind opens an active lease and subtracts 2 G
 
 ```bash
 make demo
-go run ./cmd/sim -scenario reclaim
+go run ./cmd/gpu-reconcile-scheduler sim -scenario reclaim
 ```
 
 Expected line:

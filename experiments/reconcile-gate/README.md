@@ -5,7 +5,7 @@
 **Run.**
 
 ```bash
-go run ./cmd/sim -scenario reconcile
+go run ./cmd/gpu-reconcile-scheduler sim -scenario reconcile
 ```
 
 **Reference output.**

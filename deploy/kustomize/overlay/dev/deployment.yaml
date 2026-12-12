@@ -3,11 +3,6 @@ kind: Deployment
 metadata:
   name: gpu-reconcile-scheduler
 spec:
-  replicas: 2
-  template:
-    spec:
-      containers:
-        - name: extender
-          env:
-            - name: LOG_LEVEL
-              value: debug
+  # The extender keeps per-process metrics and has no shared store. One replica
+  # avoids double-counting counters; HA needs a shared store and leader election.
+  replicas: 1

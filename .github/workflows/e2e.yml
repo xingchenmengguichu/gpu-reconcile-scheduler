@@ -4,7 +4,8 @@ on:
   push:
     branches: [main]
     paths:
-      - "plugins/extender/**"
+      - "pkg/extender/**"
+      - "cmd/gpu-reconcile-scheduler/**"
       - "pkg/**"
       - "deploy/**"
       - "go.mod"
@@ -12,7 +13,8 @@ on:
       - ".github/workflows/e2e.yml"
   pull_request:
     paths:
-      - "plugins/extender/**"
+      - "pkg/extender/**"
+      - "cmd/gpu-reconcile-scheduler/**"
       - "pkg/**"
       - "deploy/**"
       - "go.mod"
@@ -45,11 +47,11 @@ jobs:
             echo "docker=false" >> "$GITHUB_OUTPUT"
             echo "Docker is unavailable; the e2e smoke test is skipped."
           fi
-          if [ -f plugins/extender/main.go ] && [ -f deploy/kustomize/overlay/dev/kustomization.yaml ]; then
+          if [ -f cmd/gpu-reconcile-scheduler/main.go ] && [ -f deploy/kustomize/overlay/dev/kustomization.yaml ]; then
             echo "extender=true" >> "$GITHUB_OUTPUT"
           else
             echo "extender=false" >> "$GITHUB_OUTPUT"
-            echo "plugins/extender is absent; the e2e smoke test is skipped."
+            echo "the unified CLI is absent; the e2e smoke test is skipped."
           fi
 
       - name: Create kind cluster

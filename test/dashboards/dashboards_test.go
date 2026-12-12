@@ -73,6 +73,17 @@ var metricLabels = map[string]map[string]bool{
 	"governance_ledger_entries_total":          {"tenant": true},
 	"config_revision":                          {},
 	"feature_enabled":                          {"feature": true},
+	"telemetry_free_mib":                       {"node": true, "card": true},
+	"telemetry_used_mib":                       {"node": true, "card": true},
+	"telemetry_stale_cards":                    {"node": true, "card": true},
+	"telemetry_sample_age_seconds":             {"node": true, "card": true},
+	"telemetry_cards":                          {"node": true},
+	"telemetry_snapshot_timestamp_seconds":     {},
+	"telemetry_load_errors_total":              {},
+	"up":                                       {"job": true, "instance": true},
+	"scheduler:extender_error_ratio:5m":        {},
+	"scheduler:extender_request_rate:5m":       {},
+	"scheduler:reconcile_reject_ratio:5m":      {},
 }
 
 var labelPattern = regexp.MustCompile(`([a-zA-Z_][a-zA-Z0-9_]*)\s*=~?\s*"`)
@@ -113,8 +124,8 @@ func TestDashboards(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(paths) != 3 {
-		t.Fatalf("dashboard count = %d, want 3", len(paths))
+	if len(paths) != 4 {
+		t.Fatalf("dashboard count = %d, want 4", len(paths))
 	}
 
 	uids := make(map[string]bool)

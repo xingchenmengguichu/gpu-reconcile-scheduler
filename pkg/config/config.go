@@ -5,6 +5,7 @@
 package config
 
 import (
+	"encoding/json"
 	"fmt"
 	"time"
 )
@@ -30,8 +31,49 @@ type ClusterConfig struct {
 // checks the sample timestamp against MaxAge; an adapter that writes samples
 // must stamp MeasuredAtMillis.
 type TelemetryConfig struct {
-	MaxAge         time.Duration `json:"max_age"`
-	SampleInterval time.Duration `json:"sample_interval"`
+	MaxAge         Duration `json:"max_age"`
+	SampleInterval Duration `json:"sample_interval"`
+}
+
+// Duration is a time.Duration that accepts either a Go duration string
+// ("10s") or an integer nanosecond count in JSON.
+type Duration time.Duration
+
+// Milliseconds returns the duration in milliseconds.
+func (d Duration) Milliseconds() int64 {
+	return time.Duration(d).Milliseconds()
+}
+
+// String returns the Go duration form.
+func (d Duration) String() string {
+	return time.Duration(d).String()
+}
+
+// UnmarshalJSON accepts "10s" or a number of nanoseconds.
+func (d *Duration) UnmarshalJSON(data []byte) error {
+	if len(data) > 0 && data[0] == '"' {
+		var text string
+		if err := json.Unmarshal(data, &text); err != nil {
+			return err
+		}
+		parsed, err := time.ParseDuration(text)
+		if err != nil {
+			return err
+		}
+		*d = Duration(parsed)
+		return nil
+	}
+	var nanos int64
+	if err := json.Unmarshal(data, &nanos); err != nil {
+		return err
+	}
+	*d = Duration(nanos)
+	return nil
+}
+
+// MarshalJSON writes the Go duration form.
+func (d Duration) MarshalJSON() ([]byte, error) {
+	return json.Marshal(d.String())
 }
 
 // ReconcileConfig controls the pre-bind gate.
@@ -52,7 +94,7 @@ func Default() Config {
 	return Config{
 		Version:   "v1",
 		Cluster:   ClusterConfig{Nodes: 1, CardsPerNode: 8, MemoryMiB: 24576, SliceCount: 4},
-		Telemetry: TelemetryConfig{MaxAge: 10 * time.Second, SampleInterval: time.Second},
+		Telemetry: TelemetryConfig{MaxAge: Duration(10 * time.Second), SampleInterval: Duration(time.Second)},
 		Reconcile: ReconcileConfig{Enabled: true, MarginMiB: 512},
 		Scoring:   ScoringConfig{InterferenceWeight: 1.0, AccountingWeight: 1.0, FragmentationWeight: 0.5},
 	}

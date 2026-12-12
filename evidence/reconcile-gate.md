@@ -48,7 +48,7 @@ The demo and the controlled study use different baselines. The demo's stock path
 
 ```bash
 make demo
-go run ./cmd/sim -scenario reconcile
+go run ./cmd/gpu-reconcile-scheduler sim -scenario reconcile
 ```
 
 Expected line:

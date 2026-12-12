@@ -30,7 +30,7 @@ body:
       label: Reproduction steps
       description: Smallest deterministic sequence that shows the defect.
       placeholder: |
-        1. go run ./cmd/sim -scenario all
+        1. go run ./cmd/gpu-reconcile-scheduler sim -scenario all
         2. ...
     validations:
       required: true

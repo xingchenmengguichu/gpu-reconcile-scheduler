@@ -1,0 +1,18 @@
+groups:
+  - name: gpu-reconcile-recording
+    interval: 30s
+    rules:
+      - record: scheduler:extender_request_rate:5m
+        expr: sum(rate(extender_requests_total[5m]))
+
+      - record: scheduler:extender_error_ratio:5m
+        expr: >-
+          sum(rate(extender_errors_total[5m]))
+          /
+          clamp_min(sum(rate(extender_requests_total[5m])), 0.001)
+
+      - record: scheduler:reconcile_reject_ratio:5m
+        expr: >-
+          sum(rate(reconcile_decisions_total{decision="reject"}[5m]))
+          /
+          clamp_min(sum(rate(reconcile_decisions_total[5m])), 0.001)

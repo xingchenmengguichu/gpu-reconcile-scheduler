@@ -72,7 +72,7 @@ After:
 ## Code and commands
 
 - Put commands in a `bash` block and show the working directory when it matters.
-- Use `go run ./cmd/sim -scenario name` in prose and a full block for a copyable sequence.
+- Use `go run ./cmd/gpu-reconcile-scheduler sim -scenario name` in prose and a full block for a copyable sequence.
 - Show expected output in a separate `text` block.
 - Use inline code for identifiers, paths, flags, and field names.
 - Do not use screenshots for terminal output.

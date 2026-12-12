@@ -7,7 +7,7 @@ root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 cd "$root"
 
 go_bin="${GO:-go}"
-output="$("$go_bin" run ./cmd/sim -scenario all)"
+output="$("$go_bin" run ./cmd/gpu-reconcile-scheduler sim -scenario all)"
 status=0
 
 check_file() {

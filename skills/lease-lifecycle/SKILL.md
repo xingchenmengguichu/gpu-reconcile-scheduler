@@ -25,7 +25,7 @@ description: Change or review lease states, reclaim, eviction, and completion. U
 
 ```bash
 go test ./pkg/lease ./pkg/execute
-go run ./cmd/sim -scenario reclaim
+go run ./cmd/gpu-reconcile-scheduler sim -scenario reclaim
 ```
 
 ## Pitfalls

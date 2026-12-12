@@ -25,7 +25,7 @@ description: Design or review all-or-nothing gang placement. Use when adding a g
 
 ```bash
 go test ./pkg/execute ./pkg/lease
-go run ./cmd/sim -scenario reconcile
+go run ./cmd/gpu-reconcile-scheduler sim -scenario reconcile
 ```
 
 The reference core does not ship a gang executor and exposes no gang switch. When one lands, add a feature gate with the implementation; the procedure above is the design and review guide for that change.

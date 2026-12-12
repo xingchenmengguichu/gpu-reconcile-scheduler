@@ -102,16 +102,19 @@ scenario=real-gap H=0..6144 gap=1088+H spearman=1.0
 2. **占用是有终态的契约。** 租约带 owner、放置、开始时间和唯一出口。回收在同一个操作里归还容量，过期租约不能继续占着显存。（`pkg/lease`、`pkg/execute`）
 3. **公平按整个运行周期记账。** 累计账本消除了“等下一轮就重新开始”的瞬时份额重置。（`pkg/ledger`）
 
-Kubernetes 的术语、extender 和插件接口是常规做法；七环拆分是本项目的结构。贡献是对账门和占用契约，不是新调度算法。
+Kubernetes 的术语沿用常规做法；HTTP 决策服务使用卡片协议，不是 kube-scheduler 的 extender API；kube-scheduler adapter 仍是脚手架。七环拆分是本项目的结构。贡献是对账门和占用契约，不是新调度算法。
 
 ## 状态
 
 | 组件 | 状态 | 说明 |
 |---|---|---|
 | 参考核心与仿真 | stable | 确定性，无需集群 |
-| 核心指标导出器（参考） | stable | 确定性场景；生产适配器替换它 |
+| 核心指标导出器（参考） | stable | 场景与 snapshot 文件两种来源；生产适配器替换它 |
 | 插件核心（与调度器无关） | stable | Filter、Score、Reserve、PreBind、Unreserve、Bind 回调 |
-| HTTP extender | beta | filter、prioritize、preempt；不 bind |
+| HTTP 决策服务 | beta | filter、prioritize、preempt，使用卡片协议；不 bind |
+| CLI 与 MCP | beta | 单一二进制，只读 MCP 工具 |
+| 可观测性栈 | beta | Prometheus、Alertmanager、Grafana、文件遥测、runbook |
+| 操作台 | beta | 独立 admin 端口，默认关闭；可调余量、年龄、权重和门开关 |
 | kube-scheduler shim | scaffold | 框架适配器；需要 kube-scheduler 依赖 |
 | 真实 GPU 集群 | 未开始 | 只有单卡锚点；不声称生产可用 |
 
@@ -122,7 +125,7 @@ Kubernetes 的术语、extender 和插件接口是常规做法；七环拆分是
 | Volcano | 批处理流水线、gang、队列、vGPU 显存占比 | 绑定前对账、实测干扰、租约回收 | 不声称同负载胜过 Volcano |
 | Kueue | 配额准入、cohort 借用 | 配额层下的设备级可行性与对账 | 不替代 Kueue |
 | KAI | 分数卡、整理 | 对账优先的准入与占用终态 | 不声称整理更强 |
-| HAMi | extender、按 Pod 设备权重 | 声明/实测差、陈旧遥测、租约终态 | 不声称兼容 HAMi 或胜出 |
+| HAMi | extender、按 Pod 设备显存与核心比例 | 声明/实测差、陈旧遥测、租约终态 | 不声称兼容 HAMi 或胜出 |
 
 ## 文档
 
@@ -133,6 +136,10 @@ Kubernetes 的术语、extender 和插件接口是常规做法；七环拆分是
 - [设计拷问](docs/architecture/design-review.md)
 - [上游对比](docs/comparisons/upstream.md)
 - [运维](docs/operations/README.md)
+- [可观测性栈](docs/operations/observability.md)
+- [告警](docs/operations/alerting.md) · [Runbook](docs/operations/runbook.md)
+- [操作台](docs/operations/control-panel.md)
+- [CLI](docs/integrations/cli.md) · [MCP](docs/integrations/mcp.md)
 - [分支保护](docs/operations/branch-protection.md)
 - [指标](docs/operations/metrics.md) · [面板](deploy/dashboards/README.md)
 - [安全](docs/security/threat-model.md)

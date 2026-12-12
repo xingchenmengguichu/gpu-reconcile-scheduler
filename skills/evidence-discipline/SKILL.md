@@ -14,7 +14,7 @@ description: Write or update an evidence page, a public result, or a boundary. U
 
 ## Procedure
 
-1. Start from a command, not a sentence. Run `make demo` or the named `go run ./cmd/sim -scenario ...`.
+1. Start from a command, not a sentence. Run `make demo` or the named `go run ./cmd/gpu-reconcile-scheduler sim -scenario ...`.
 2. Copy the exact output. Record the version (`make version`) and the command.
 3. Decide the source: reference demo or research matrix. Label it. Do not mix the two.
 4. Fill the five sections: Claim, Setup, Result, Boundary, Reproduce.
@@ -40,7 +40,7 @@ description: Write or update an evidence page, a public result, or a boundary. U
 
 - `evidence/README.md`
 - `evidence/boundaries.md`
-- `cmd/sim/main.go`
+- `pkg/scenarios/scenarios.go`
 - `Makefile`
 
 ## Evidence

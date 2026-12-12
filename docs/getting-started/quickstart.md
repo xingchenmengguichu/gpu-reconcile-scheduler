@@ -35,11 +35,11 @@ The real-gap scenario also prints one line per hidden hold before its summary li
 ## Run one scenario
 
 ```bash
-go run ./cmd/sim -scenario reconcile
-go run ./cmd/sim -scenario interference
-go run ./cmd/sim -scenario reclaim
-go run ./cmd/sim -scenario ledger
-go run ./cmd/sim -scenario real-gap
+go run ./cmd/gpu-reconcile-scheduler sim -scenario reconcile
+go run ./cmd/gpu-reconcile-scheduler sim -scenario interference
+go run ./cmd/gpu-reconcile-scheduler sim -scenario reclaim
+go run ./cmd/gpu-reconcile-scheduler sim -scenario ledger
+go run ./cmd/gpu-reconcile-scheduler sim -scenario real-gap
 ```
 
 | Scenario | What it shows | Evidence |
@@ -62,7 +62,7 @@ go run ./cmd/sim -scenario real-gap
 ## Run the extender
 
 ```bash
-go run ./plugins/extender -addr=:8080
+go run ./cmd/gpu-reconcile-scheduler extender -addr=:8080
 curl -s http://127.0.0.1:8080/metrics | head
 ```
 
@@ -71,18 +71,49 @@ The extender exposes Prometheus text metrics at `/metrics`. The dashboards in `d
 ## Run the core exporter
 
 ```bash
-go run ./cmd/exporter -addr=:9090 -interval 5s
+go run ./cmd/gpu-reconcile-scheduler exporter -addr=:9090 -interval 5s
 curl -s http://127.0.0.1:9090/metrics | grep governance
 ```
 
-The exporter runs the bind, complete, reclaim, and ledger scenario and publishes the core metrics used by the Governance dashboard. It is a reference adapter, not a production controller.
+The exporter runs the bind, complete, reclaim, and ledger scenario and publishes the core metrics used by the Governance dashboard. It is a reference adapter, not a production controller. With `-source=file -snapshot=/path/telemetry.json -max-age=15s` it publishes the file telemetry gauges instead.
+
+## Run the MCP server
+
+```bash
+go run ./cmd/gpu-reconcile-scheduler mcp
+```
+
+The server speaks newline-delimited JSON-RPC over stdio and exposes read-only
+tools for the scenarios, the gate explanation, card scoring, and the default
+configuration. See [docs/integrations/mcp.md](../integrations/mcp.md).
+
+## Run the operator console
+
+```bash
+export EXTENDER_ADMIN_TOKEN="$(openssl rand -hex 16)"
+go run ./cmd/gpu-reconcile-scheduler extender \
+  -addr=:8080 -admin-addr=127.0.0.1:8081 -admin-token="$EXTENDER_ADMIN_TOKEN"
+```
+
+Open <http://127.0.0.1:8081/ui>. The admin listener is separate and disabled by
+default. See [docs/operations/control-panel.md](../operations/control-panel.md).
+
+## Run the observability stack
+
+```bash
+docker compose -f deploy/observability/docker-compose.yaml up -d
+```
+
+Prometheus is at `:9091`, Alertmanager at `:9093`, and Grafana at `:3000`. The
+stack provisions the four dashboards and an alert sink. See
+[docs/operations/observability.md](../operations/observability.md).
 
 ## Explore the code
 
 | Path | Contents |
 |---|---|
-| `cmd/sim/main.go` | Reference scenarios and printed output |
-| `cmd/exporter/main.go` | Reference core metrics exporter |
+| `pkg/scenarios/scenarios.go` | Reference scenarios and printed output |
+| `internal/cli/exporter.go` | Reference core metrics exporter |
 | `pkg/model/types.go` | Card, pod, lease, snapshot, event, and metrics types |
 | `pkg/model/interfaces.go` | The seven stage interfaces |
 | `pkg/reconcile/reconcile.go` | Pre-bind gate |
@@ -99,7 +130,7 @@ The exporter runs the bind, complete, reclaim, and ledger scenario and publishes
 make verify
 ```
 
-`make verify` checks formatting, runs vet and tests, regenerates the version file, and runs the naming, sensitive, link, docs, and demo checks. It needs Bash and the scripts under `hack/`.
+`make verify` checks formatting, runs vet and tests, regenerates the version file, and runs the naming, sensitive, link, docs, observability, ruleset, and demo checks. It needs Bash and the scripts under `hack/`.
 
 ## Troubleshooting
 

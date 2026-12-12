@@ -5,7 +5,7 @@
 **Run.**
 
 ```bash
-go run ./cmd/sim -scenario ledger
+go run ./cmd/gpu-reconcile-scheduler sim -scenario ledger
 ```
 
 **Reference output.**

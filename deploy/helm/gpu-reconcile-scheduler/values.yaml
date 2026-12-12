@@ -27,3 +27,12 @@ tls:
 auth:
   existingSecret: ""
   key: token
+
+# Optional Prometheus Operator resources. Both default to off so the chart does
+# not require the monitoring CRDs.
+observability:
+  prometheusRule:
+    enabled: false
+  serviceMonitor:
+    enabled: false
+    interval: 30s

@@ -30,7 +30,7 @@ jobs:
       - name: Check deterministic evidence numbers
         run: |
           set -o pipefail
-          go run ./cmd/sim -scenario all | tee sim.log
+          go run ./cmd/gpu-reconcile-scheduler sim -scenario all | tee sim.log
 
           check() {
             if ! grep -Fq -- "$1" sim.log; then

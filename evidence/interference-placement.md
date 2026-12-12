@@ -39,7 +39,7 @@ The stock path mixes sensitive and noisy pods, so no sensitive pod completes on 
 
 ```bash
 make demo
-go run ./cmd/sim -scenario interference
+go run ./cmd/gpu-reconcile-scheduler sim -scenario interference
 ```
 
 Expected line:

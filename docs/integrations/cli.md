@@ -1,0 +1,61 @@
+# Command line
+
+`gpu-reconcile-scheduler` is the unified entry point. The older `cmd/sim` and
+`cmd/exporter` paths remain as compatibility wrappers for one release; new
+scripts should use the subcommands below.
+
+```bash
+go run ./cmd/gpu-reconcile-scheduler <command> [flags]
+```
+
+## Commands
+
+| Command | Purpose |
+|---|---|
+| `sim` | Run the deterministic scenarios. `-scenario all` is the default. |
+| `exporter` | Serve the reference core metrics on `:9090`. |
+| `extender` | Serve the HTTP decision service on `:8080`. |
+| `mcp` | Serve the read-only MCP tools over stdio. |
+| `config validate` | Parse a JSON configuration file, reject unknown fields, and validate values. |
+| `version` | Print the build version (`-json` for JSON). |
+
+## Examples
+
+```bash
+go run ./cmd/gpu-reconcile-scheduler sim -scenario reconcile
+go run ./cmd/gpu-reconcile-scheduler exporter -addr=:9090 -interval 5s
+go run ./cmd/gpu-reconcile-scheduler extender -addr=:8080 -margin-mib=512 -max-age=10s
+go run ./cmd/gpu-reconcile-scheduler config validate -config ./config.json
+go run ./cmd/gpu-reconcile-scheduler version
+```
+
+The extender accepts `-tls-cert`/`-tls-key` together and an optional
+`-auth-token` (default `EXTENDER_AUTH_TOKEN`). An empty token disables
+authentication. The metrics and probe endpoints stay open.
+
+## Configuration file
+
+`config validate` accepts JSON and rejects unknown fields. Durations accept a
+Go duration string or an integer nanosecond count.
+
+```json
+{
+  "config_version": "v1",
+  "cluster": {"nodes": 1, "cards_per_node": 8, "memory_mib": 24576, "slice_count": 4},
+  "telemetry": {"max_age": "10s", "sample_interval": "1s"},
+  "reconcile": {"enabled": true, "margin_mib": 512},
+  "scoring": {"interference_weight": 1.0, "accounting_weight": 1.0, "fragmentation_weight": 0.5}
+}
+```
+
+`config validate` prints the normalized configuration on success. The extender
+does not read the file yet; the validator exists so a deployment can check its
+configuration before the loader lands.
+
+## Exit codes
+
+| Code | Meaning |
+|---|---|
+| 0 | Success |
+| 1 | Runtime error (server, file, or validation) |
+| 2 | Usage error or unknown scenario/command |
