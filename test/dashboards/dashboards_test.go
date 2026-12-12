@@ -33,10 +33,11 @@ type link struct {
 }
 
 type dashboard struct {
-	Title      string  `json:"title"`
-	UID        string  `json:"uid"`
-	Panels     []panel `json:"panels"`
-	Templating struct {
+	Title       string  `json:"title"`
+	UID         string  `json:"uid"`
+	Description string  `json:"description"`
+	Panels      []panel `json:"panels"`
+	Templating  struct {
 		List []variable `json:"list"`
 	} `json:"templating"`
 	Links []link `json:"links"`
@@ -61,8 +62,8 @@ func TestDashboards(t *testing.T) {
 		if err := json.Unmarshal(data, &d); err != nil {
 			t.Fatalf("%s: %v", path, err)
 		}
-		if d.Title == "" || d.UID == "" {
-			t.Fatalf("%s: missing title or uid", path)
+		if d.Title == "" || d.UID == "" || d.Description == "" {
+			t.Fatalf("%s: missing title, uid, or description", path)
 		}
 		if uids[d.UID] {
 			t.Fatalf("%s: duplicate uid %q", path, d.UID)
