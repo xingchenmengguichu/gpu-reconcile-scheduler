@@ -281,7 +281,8 @@ func TestStandardFilterRejectsMilliGPU(t *testing.T) {
 }
 
 func TestStandardFilterWithoutSnapshotReportsError(t *testing.T) {
-	h := NewHandler(reconcile.Gate{}, metrics.New()).Mux()
+	handler := NewHandler(reconcile.Gate{}, metrics.New())
+	h := handler.Mux()
 	rec := postPath(t, h, "/extender/filter", map[string]any{
 		"Pod":       gpuPod("train", 1, 1024),
 		"NodeNames": []string{"node-a"},
@@ -292,6 +293,13 @@ func TestStandardFilterWithoutSnapshotReportsError(t *testing.T) {
 	}
 	if result.Error == "" {
 		t.Fatal("a GPU request without a snapshot must report an error")
+	}
+	var metricsText bytes.Buffer
+	if err := handler.registry.WritePrometheus(&metricsText); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(metricsText.String(), `extender_errors_total{method="standard_filter"} 1`) {
+		t.Fatalf("logical filter error was not counted:\n%s", metricsText.String())
 	}
 }
 
