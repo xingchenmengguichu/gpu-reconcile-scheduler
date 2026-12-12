@@ -30,7 +30,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: extender
-          image: ghcr.io/xingchenmengguichu/gpu-reconcile-scheduler:0.0.2
+          image: ghcr.io/xingchenmengguichu/gpu-reconcile-scheduler:0.0.3
           imagePullPolicy: IfNotPresent
           ports:
             - name: http
