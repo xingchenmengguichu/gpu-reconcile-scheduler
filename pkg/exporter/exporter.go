@@ -102,6 +102,9 @@ func (e *Exporter) RunOnce(nowMillis int64) {
 		e.registry.Set("lease_active_total", metrics.Labels{"tenant": tenant}, 0)
 	}
 	e.registry.Add("lease_terminal_total", metrics.Labels{"state": "released"}, float64(released))
+	// The controlled scenario has no runtime startup failures; expose the
+	// counter so the core metric contract is complete.
+	e.registry.Add("evaluate_startup_failures_total", nil, 0)
 
 	// Reclaim one idle lease.
 	reclaimPod := model.Pod{ID: "pod-idle", Slices: 1, MemoryMiB: 2048, Tenant: "c"}

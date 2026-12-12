@@ -21,6 +21,7 @@ func TestRunOnce(t *testing.T) {
 		`execute_bind_total{card="card-0",node="node-0"} 2`,
 		`execute_bind_failures_total{reason="measured_shortfall"} 8`,
 		`evaluate_completed_total{tenant="a"} 4`,
+		`evaluate_startup_failures_total 0`,
 		`lease_reclaimed_total{reason="idle"} 1`,
 		`lease_terminal_total{state="released"} 8`,
 		`lease_terminal_total{state="expired"} 1`,
