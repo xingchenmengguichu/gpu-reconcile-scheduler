@@ -13,6 +13,30 @@ All notable changes to this project are documented here. The format follows
 - `/readyz` reports whether a configured telemetry source can be read; the chart readiness probe uses it. The extender shuts down in-flight requests on SIGINT/SIGTERM, and the API bearer token comparison is constant-time.
 - Standard requests publish the same per-node/card decision and gap metrics as the card API.
 - `docs/integrations/kube-scheduler-extender.md` with the scheduler configuration, pod contract, failure semantics, and explicit limitations.
+- `docs/architecture/repository-layout.md`, `pkg/README.md`, and `hack/verify-layout.sh`: the layout and the public package surface are documented and the single command entry is enforced.
+- `test/provenance`: every evidence page with a result has a reproduce block, documented commands and test names exist, local-only paths are rejected, and scenario lines are pinned.
+- `pkg/ledger.ServiceLedger`: weighted service accounting with an exponential half-life and deterministic ordering. It is a library with unit tests; no scheduling path consumes it yet.
+- `pkg/audit`: read-only capacity invariants A1-A4 over directory and lease snapshots.
+- Telemetry degradation tests for delay, missing samples, quantization, age stale, and recovery.
+- `docs/architecture/device-enforcement.md` records the framework-plugin and DRA paths for card-level enforcement.
+
+### Fixed
+
+- Gang planning orders pods most-constrained-first, so a small pod cannot consume the only card that could hold a larger pod. `gang.Activate` now uses one atomic `Manager.ActivateAll` and cannot leave a partially activated group.
+- The standard extender passes a node through when any victim's card placement is unknown; it handles init-container requests with Kubernetes semantics, validates empty node names in readiness, computes the stale gauge from the configured sample age, and records decisions for every candidate card.
+- `preempt.Plan` honors `Gate.Disabled`, checks declared free memory and free slices after victim release, and rejects a future sample even when the age check is off.
+- Telemetry keeps an explicit `declared_free_mib: 0` instead of rewriting it to the measured value.
+- The exporter rejects a non-positive interval and reports not-ready until its first successful load.
+
+### Changed
+
+- The Helm chart no longer ships the unused `config.create` ConfigMap; the extender reads flags and the `/admin/config` store, and `config validate` is documented as a schema preflight.
+- The scheduler configuration example manages both `nvidia.com/gpu` and `nvidia.com/gpumem`.
+- Maintenance and publication docs align the pre-1.0 deprecation rule and record the 0.0.6 release.
+
+### Removed
+
+- The `cmd/sim` and `cmd/exporter` compatibility wrappers, the duplicate `plugins/extender` entry point, and the non-buildable `deploy/images/Dockerfile.plugin`. `cmd/gpu-reconcile-scheduler` is the only command entry; `hack/verify-layout.sh` enforces it.
 
 ## [0.0.6] - 2026-12-12
 
