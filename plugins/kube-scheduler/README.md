@@ -1,19 +1,24 @@
 # kube-scheduler plugin
 
-Status: **alpha scaffold**. The module is isolated from the core so the core
-stays dependency-free. The real plugin needs `k8s.io/kube-scheduler` and
-`k8s.io/api`; this environment has no network access, so the module is not
-built by default.
+Status: **core lifecycle stable, framework shim alpha**. The scheduler-agnostic
+core is in `pkg/plugin` and has tests. The kube-scheduler shim needs
+`k8s.io/kube-scheduler` and `k8s.io/api`; this environment has no network
+access, so the module is not built by default.
 
-## What it implements
+## What the core implements
 
-- `Filter`: reject cards whose measured free memory cannot satisfy the pod
-  after the reconciliation margin.
-- `Score`: rank feasible cards by interference, accounting, and fragmentation.
-- `ScoreExtensions.NormalizeScore`: normalize to the framework's 0..100 range.
+| Hook | Core method | State |
+|---|---|---|
+| Filter | `plugin.Filter` | Gate and feasibility; returns the passing cards and the first rejection reason |
+| Score | `plugin.Score` | 0..100, deterministic tie-break by card ID |
+| Reserve | `plugin.Reserve` | Holds capacity and opens a **pending** lease |
+| PreBind | `plugin.PreBind` | Activates the pending lease |
+| Unreserve | `plugin.Unreserve` | Releases the pending lease and returns capacity |
+| Bind | `plugin.Bind` | Calls an injected `BindFunc`; without one it returns `ErrBindOwnedByScheduler` |
 
-It does **not** implement `Reserve`, `PreBind`, `PostBind`, or `Bind`. A no-bind
-guard should fail the build if those methods appear.
+The core never talks to the Kubernetes API. The adapter injects the bind call.
+The framework shim in `plugin.go` is still a stub; it converts the framework
+types and calls the core methods once the dependencies are available.
 
 ## Enable
 
@@ -21,7 +26,21 @@ guard should fail the build if those methods appear.
 cd plugins/kube-scheduler
 go mod tidy          # requires network access
 go build -tags k8s ./...
+go test -tags k8s ./...
 ```
+
+## Lifecycle
+
+```text
+Filter -> Score -> Reserve (pending)
+                      |
+                 PreBind (active) -> Bind (adapter)
+                      |
+                 Unreserve (failed, capacity returned)
+```
+
+A pending lease that never reaches PreBind expires through
+`Executor.Reclaim`, so a lost reservation cannot hold capacity forever.
 
 ## Wire format
 

@@ -89,6 +89,7 @@ The exporter runs the bind, complete, reclaim, and ledger scenario and publishes
 | `pkg/lease/lease.go` | Five-state lease store |
 | `pkg/execute/execute.go` | Bind, complete, evict, and reclaim with capacity return |
 | `pkg/ledger/ledger.go` | Cumulative fairness allocator |
+| `pkg/plugin/plugin.go` | Filter, Score, Reserve, PreBind, Unreserve, Bind lifecycle |
 | `pkg/metrics/metrics.go` | Prometheus text registry |
 | `pkg/config/config.go` | Configuration surface and defaults |
 

@@ -85,11 +85,12 @@ Defaults live in `config.Default()`. A change to a default is a behavior change 
 |---|---|---|
 | Reference core and simulator | Stable | Seven interfaces; deterministic scenarios |
 | Core exporter | Stable | `cmd/exporter`; deterministic bind, lease, and ledger metrics |
+| Plugin core | Stable | `pkg/plugin`; Filter, Score, Reserve, PreBind, Unreserve, Bind callback |
 | HTTP extender | Beta | Filter, prioritize, preempt; no bind |
-| Extender metrics | Stable | Prometheus text at `/metrics`; core exporter planned |
-| kube-scheduler plugin | Alpha | Filter and Score hooks are stubs; no Reserve, PreBind, or Bind |
+| Extender metrics | Stable | Prometheus text at `/metrics`; the core exporter is a reference adapter |
+| kube-scheduler shim | Alpha | Framework adapter stubs; needs the kube-scheduler dependency |
 
-The extender is a separate process. It reads a directory and returns decisions. The plugin adapter is a skeleton. Neither owns leases; the core does. A deployment that moves lease ownership into a plugin needs an RFC and a persistence design.
+The extender is a separate process. It reads a directory and returns decisions. The plugin core is tested; the kube-scheduler shim is a skeleton until the framework dependency is available. Neither adapter owns leases; the core does. A deployment that moves lease ownership into a plugin needs an RFC and a persistence design.
 
 ## Design boundaries
 

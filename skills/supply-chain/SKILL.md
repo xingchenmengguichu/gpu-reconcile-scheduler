@@ -26,9 +26,9 @@ govulncheck ./...
 ```
 
 4. Build from a minimal base image. Do not run as root when the process does not need it.
-5. Generate a source SBOM. For a multi-arch image, the image SBOM is best-effort because the scanner may not read an OCI image index; the source SBOM is the guaranteed artifact.
+5. Generate a source SBOM and a single-platform image SBOM. A multi-platform OCI archive holds an image index that the scanner may not read, so scan one platform archive; the source SBOM remains the guaranteed artifact.
 6. Sign the checksums file and the image archives with cosign. Attach the SBOM and signature bundles to the release.
-7. Scan the dependency graph before publishing. The image scan is best-effort for the same multi-arch reason.
+7. Scan the dependency graph and the single-platform image archive before publishing.
 8. Record the tool versions in the release notes.
 
 ## Pitfalls

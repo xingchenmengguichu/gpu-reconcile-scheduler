@@ -68,7 +68,7 @@ Out of scope:
 - The sensitive scan and naming guard run in CI. A hit fails the job and blocks the merge.
 - Dependencies stay minimal. The core module has no third-party dependency; a new dependency needs an RFC.
 - Pin GitHub Actions by commit SHA; do not use a floating tag.
-- Images use a minimal base and run as a non-root user. Releases publish a source SBOM; the multi-arch image scan is best-effort because the scanner does not read an OCI image index.
+- Images use a minimal base and run as a non-root user. Releases publish a source SBOM and a single-platform image SBOM; the multi-arch archive is covered by the source SBOM and the signed archive.
 - The release workflow signs the checksums file and the image archives with cosign and attaches the SBOM and signature bundles to the release. Verify them before deploying.
 - Dependency and vulnerability scans are configured in `.github/workflows/`; they run on public repositories and are skipped on a private repository by their conditions.
 

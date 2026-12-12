@@ -4,6 +4,8 @@ package lease
 import (
 	"fmt"
 	"sort"
+	"strconv"
+	"strings"
 	"sync"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
@@ -24,6 +26,16 @@ func New() *Manager {
 // Acquire creates an active lease for a pod. The caller must already have
 // reserved the placement in the directory.
 func (m *Manager) Acquire(pod model.Pod, placement model.Placement, nowMillis int64) model.Lease {
+	return m.create(pod, placement, model.LeaseActive, nowMillis)
+}
+
+// Reserve creates a pending lease. The caller must have reserved the placement
+// in the directory. PreBind activates the lease; Unreserve releases it.
+func (m *Manager) Reserve(pod model.Pod, placement model.Placement, nowMillis int64) model.Lease {
+	return m.create(pod, placement, model.LeasePending, nowMillis)
+}
+
+func (m *Manager) create(pod model.Pod, placement model.Placement, state model.LeaseState, nowMillis int64) model.Lease {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.seq++
@@ -32,7 +44,7 @@ func (m *Manager) Acquire(pod model.Pod, placement model.Placement, nowMillis in
 		ID:               id,
 		PodID:            pod.ID,
 		Placement:        placement,
-		State:            model.LeaseActive,
+		State:            state,
 		StartMillis:      nowMillis,
 		LastActiveMillis: nowMillis,
 		MemoryMiB:        pod.MemoryMiB,
@@ -41,6 +53,21 @@ func (m *Manager) Acquire(pod model.Pod, placement model.Placement, nowMillis in
 	}
 	m.leases[id] = l
 	return l
+}
+
+// Activate moves a pending lease to active. It returns false for an unknown or
+// non-pending lease.
+func (m *Manager) Activate(id string, nowMillis int64) (model.Lease, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	l, ok := m.leases[id]
+	if !ok || l.State != model.LeasePending {
+		return l, false
+	}
+	l.State = model.LeaseActive
+	l.LastActiveMillis = nowMillis
+	m.leases[id] = l
+	return l, true
 }
 
 // Release moves an active or pending lease to a terminal state. It returns
@@ -73,15 +100,16 @@ func (m *Manager) MarkActive(id string, nowMillis int64) {
 	}
 }
 
-// Reclaim returns active leases idle for at least idleAfterMillis and moves
-// them to the expired state. The caller must return their capacity; the
-// reference executor does this in Executor.Reclaim.
+// Reclaim returns active or pending leases idle for at least idleAfterMillis
+// and moves them to the expired state. A pending lease uses the same window as
+// a reservation timeout. The caller must return their capacity; the reference
+// executor does this in Executor.Reclaim.
 func (m *Manager) Reclaim(nowMillis, idleAfterMillis int64) []model.Lease {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var out []model.Lease
 	for id, l := range m.leases {
-		if l.State != model.LeaseActive {
+		if l.State != model.LeaseActive && l.State != model.LeasePending {
 			continue
 		}
 		if nowMillis-l.LastActiveMillis < idleAfterMillis {
@@ -104,7 +132,7 @@ func (m *Manager) Get(id string) (model.Lease, bool) {
 	return l, ok
 }
 
-// List returns all leases in unspecified order.
+// List returns all leases sorted by ID.
 func (m *Manager) List() []model.Lease {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -114,4 +142,40 @@ func (m *Manager) List() []model.Lease {
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return out
+}
+
+// Snapshot returns a copy of all leases for a persistence adapter.
+func (m *Manager) Snapshot() []model.Lease {
+	return m.List()
+}
+
+// Restore replaces the store with the saved leases. It is for a process
+// restart, not for multi-replica coordination: two processes restoring the
+// same state still need a leader election and a shared store.
+func (m *Manager) Restore(leases []model.Lease) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	restored := make(map[string]model.Lease, len(leases))
+	next := 0
+	for _, l := range leases {
+		if l.ID == "" {
+			return fmt.Errorf("lease: empty ID")
+		}
+		if _, exists := restored[l.ID]; exists {
+			return fmt.Errorf("lease: duplicate ID %q", l.ID)
+		}
+		restored[l.ID] = l
+		if strings.HasPrefix(l.ID, "lease-") {
+			n, err := strconv.Atoi(strings.TrimPrefix(l.ID, "lease-"))
+			if err != nil {
+				return fmt.Errorf("lease: invalid ID %q", l.ID)
+			}
+			if n > next {
+				next = n
+			}
+		}
+	}
+	m.leases = restored
+	m.seq = next
+	return nil
 }

@@ -54,6 +54,20 @@ jobs:
           OUTPUT: oci
         run: bash hack/build-images.sh
 
+      - name: Build a single-platform archive for the image SBOM
+        run: |
+          version="$(tr -d '[:space:]' < VERSION)"
+          mkdir -p dist/images
+          # syft does not read a multi-platform OCI image index. Build one
+          # amd64 archive with a single manifest so the image scan can run;
+          # the multi-arch archive remains the signed release artifact.
+          docker buildx build \
+            --platform linux/amd64 \
+            --file deploy/images/Dockerfile.extender \
+            --build-arg VERSION="$version" \
+            --tag "gpu-reconcile-extender:${version}-sbom" \
+            --output "type=oci,dest=dist/images/extender-${version}-amd64.oci.tar" .
+
       - name: Install syft
         uses: anchore/sbom-action/download-syft@v0
 

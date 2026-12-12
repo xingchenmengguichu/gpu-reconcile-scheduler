@@ -22,12 +22,17 @@ type Scorer interface {
 
 type Executor interface {
     Bind(pod Pod, placement Placement, nowMillis int64) Lease
+    Reserve(pod Pod, placement Placement, nowMillis int64) Lease
+    Activate(leaseID string, nowMillis int64) bool
+    Unreserve(leaseID string, nowMillis int64) bool
     Evict(leaseID, reason string, nowMillis int64) bool
     Reclaim(nowMillis, idleAfterMillis int64) []Lease
 }
 
 type LeaseManager interface {
     Acquire(pod Pod, placement Placement, nowMillis int64) Lease
+    Reserve(pod Pod, placement Placement, nowMillis int64) Lease
+    Activate(id string, nowMillis int64) (Lease, bool)
     Release(id string, state LeaseState, nowMillis int64) (Lease, bool)
     Reclaim(nowMillis, idleAfterMillis int64) []Lease
 }
@@ -46,8 +51,8 @@ type Evaluator interface {
 | Reconciler | Pure decision. Reads the pod and the card; does not bind, acquire a lease, or mutate the directory. | A stale card is rejected, never admitted by default |
 | Feasibility | Hard constraints only: freshness, free slices, declared memory. A score cannot override it. | A stale or too-small card returns `false` |
 | Scorer | Higher is better. Pure function of the pod and the card. Deterministic for equal inputs. | A missing weight means that signal contributes zero |
-| Executor | `Bind` updates the directory, opens an active lease, and records admission. `Evict` releases an active lease and returns capacity. `Reclaim` expires idle leases and returns their capacity in one operation. | `Evict` returns `false` for an unknown or non-active lease |
-| LeaseManager | `Acquire` creates an active lease. `Release` moves an active or pending lease to a terminal state. `Reclaim` expires active leases idle for at least the window; it changes lease state only. | `Release` returns `false` for an unknown ID or a lease already in a terminal state |
+| Executor | `Bind` updates the directory, opens an active lease, and records admission. `Reserve` holds capacity with a pending lease. `Activate` moves a pending lease to active after PreBind. `Unreserve` rolls a pending lease back and returns capacity. `Evict` releases an active lease and returns capacity. `Reclaim` expires idle leases and returns their capacity in one operation. | `Evict` returns `false` for an unknown or non-active lease; `Activate` and `Unreserve` return `false` for a lease in the wrong state |
+| LeaseManager | `Acquire` creates an active lease. `Reserve` creates a pending lease. `Activate` moves pending to active. `Release` moves an active or pending lease to a terminal state. `Reclaim` expires active or pending leases idle for at least the window; it changes lease state only. | `Release` returns `false` for an unknown ID or a lease already in a terminal state |
 | Evaluator | `Record` appends an audit event. `Metrics` returns a copy. | A zero event is still recorded |
 
 ## State machine
@@ -82,6 +87,10 @@ A caller that needs an error channel wraps the interface. The core does not intr
 - Adding a method is a breaking change for every implementation. Open an RFC before it.
 - Changing a signature, a field meaning, or a default is a behavior change. It needs a test, a documentation update, and an evidence review.
 - The configuration keys in `pkg/config/config.go` follow the same rule.
+
+`pkg/plugin` composes these interfaces into the scheduler lifecycle: Filter, Score, Reserve, PreBind, Unreserve, and a Bind callback. The core never calls the Kubernetes API.
+
+`LeaseManager` also exposes `Snapshot` and `Restore` for a persistence adapter. `Restore` is for a process restart, not for multi-replica coordination; HA still needs leader election and a shared store.
 
 ## Where the implementations live
 
