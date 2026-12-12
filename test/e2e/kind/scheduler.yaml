@@ -31,7 +31,10 @@ rules:
     resources: ["pods/binding", "bindings", "events", "endpoints"]
     verbs: ["create", "patch", "update"]
   - apiGroups: ["storage.k8s.io"]
-    resources: ["storageclasses", "csinodes", "volumeattachments", "csistoragecapacities"]
+    resources: ["storageclasses", "csinodes", "csidrivers", "volumeattachments", "csistoragecapacities", "volumeattributesclasses"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["apps"]
+    resources: ["replicasets", "statefulsets", "daemonsets", "deployments"]
     verbs: ["get", "list", "watch"]
   - apiGroups: ["scheduling.k8s.io"]
     resources: ["priorityclasses"]
@@ -63,6 +66,21 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
   name: gpu-reconcile-e2e-scheduler
+subjects:
+  - kind: ServiceAccount
+    name: scheduler
+    namespace: NAMESPACE
+---
+# Keep the built-in binding as well; the union covers permissions that differ
+# between Kubernetes releases.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: gpu-reconcile-e2e-scheduler-builtin
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system:kube-scheduler
 subjects:
   - kind: ServiceAccount
     name: scheduler

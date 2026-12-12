@@ -221,6 +221,8 @@ dump_debug() {
   kubectl -n "$NAMESPACE" describe pod gpu-too-big >&2 || true
   kubectl -n "$NAMESPACE" logs deployment/gpu-reconcile-scheduler-secondary --tail=200 >&2 || true
   kubectl -n "$NAMESPACE" logs deployment/gpu-reconcile-scheduler --tail=100 >&2 || true
+  echo "=== informer errors ===" >&2
+  kubectl -n "$NAMESPACE" logs deployment/gpu-reconcile-scheduler-secondary --tail=500 2>/dev/null | grep -E "failed to list|forbidden|Caches are synced" | tail -20 >&2 || true
   kubectl get events -A --sort-by=.lastTimestamp >&2 | tail -40 || true
   echo "=== scheduler config ===" >&2
   kubectl -n "$NAMESPACE" get configmap scheduler-config -o jsonpath='{.data.config\.yaml}' >&2 || true
