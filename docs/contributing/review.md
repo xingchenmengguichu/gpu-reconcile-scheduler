@@ -54,7 +54,7 @@ While the project has one maintainer, the owner records a self-review in the pul
 
 ## Merge rules
 
-- Squash or merge commits are allowed; `main` keeps a linear history.
+- Squash and merge commits are allowed; `main` blocks force pushes and direct pushes.
 - The author merges after approval and green checks. A reviewer does not merge on the author's behalf unless asked.
 - Do not force-push after a review starts unless the reviewer asks for a rebase.
 - A release merge is a separate pull request from `dev` to `main`, with the checklist in [RELEASE.md](../../RELEASE.md).

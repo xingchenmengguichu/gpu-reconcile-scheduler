@@ -9,11 +9,9 @@
 
 Kubernetes schedules a GPU from a declared request. The card may already hold memory and compute that the request never sees. A pod that passes the declared check can still fail at startup; a sensitive job can land beside a noisy neighbor; capacity can sit in an occupancy record with no terminal state.
 
-This repository makes reconciliation a scheduling stage. Before a bind, the scheduler compares declared and measured state, rejects a card the device cannot actually satisfy, gives every occupancy a lease with a terminal state, and accounts for fairness over the run rather than at one instant.
+This repository adds one rule to the scheduling loop: compare declared and measured state before the bind. It then gives every occupancy a lease with a terminal state and accounts for fairness over the run rather than at one instant.
 
 ![The scheduling loop](docs/assets/loop.svg)
-
-In the reference demo: placements `4/8 → 8/8`, sensitive completions `0/8 → 8/8`, idle leases `1 → 0`, share deviation `8.33 → 1.67 pp`.
 
 ## The failure, in one card
 
@@ -29,29 +27,37 @@ measured 11 GiB − margin 0.5 GiB = 10.5 GiB < request 12 GiB  → reject
 
 The pod waits. When the holder releases, the same pod is admitted. The rest of the loop exists to make that decision consistent, auditable, and recoverable.
 
-## What changes
+## What the loop does
 
-| Failure | What the loop does | Reference demo (`make demo`) | Controlled study | Evidence |
-|---|---|---|---|---|
-| Startup failure | Reconcile measured free memory before bind; reject a stale card | `stock_placed=4/8` → `reconcile_placed=8/8` after the holder releases | average startup failures per run `8.7 → 0` | [reconcile-gate](evidence/reconcile-gate.md) |
-| Neighbor interference | Score feasible cards by measured neighbor load | sensitive completions `0/8 → 8/8` | completion `8/16 → 16/16` | [interference](evidence/interference-placement.md) |
-| Idle occupancy | A lease reaches a terminal state; reclaim returns capacity | `active_before=1 reclaimed=1 free_mib=6144->8192` | idle occupancy `26.9% → 0` | [idle-reclaim](evidence/idle-reclaim.md) |
-| Unfair accounting | A cumulative ledger replaces the instantaneous share | max deviation `8.33 pp → 1.67 pp` | `9.51 → 1.19 pp`, completion `+29%` | [ledger](evidence/governance-ledger.md) |
-| Declared/measured gap | A dual-track directory keeps both views | `gap = 1088 + H MiB` across the sweep | hardware anchor, Spearman `1.0` | [real-gap](evidence/real-gap-anchor.md) |
+| Mechanism | Rule | Code |
+|---|---|---|
+| Reconcile before bind | Reject a card when measured free memory minus the margin is below the request, or when the sample is missing or older than the max age | `pkg/reconcile` |
+| Lease every occupancy | Every bind opens a lease; complete, evict, or reclaim moves it to a terminal state and returns the capacity | `pkg/lease`, `pkg/execute` |
+| Account fairness over the run | Allocate from cumulative usage, not from one instant's share | `pkg/ledger` |
 
-In the first row, the card, the pods, and the workload are identical. The gate changes only the decision point and the wait policy; the result is 8 placements instead of 4.
+A score never overrides a hard constraint. A stale card is rejected, not guessed.
 
-The two result columns use different inputs. The demo is deterministic and runs from this checkout. The controlled study is the research matrix behind the headline numbers. They are not averaged or converted into each other; each evidence page states both.
-
-Cross-channel trust is a controlled result without a demo yet: four attack types `20/20 → 0/20`, honest requests `80/80`. See [trust-check](evidence/trust-check.md).
-
-## Run the proof
+## Proof in 60 seconds
 
 ```bash
 git clone https://github.com/xingchenmengguichu/gpu-reconcile-scheduler.git
 cd gpu-reconcile-scheduler
 make demo
 ```
+
+The demo runs four deterministic scenarios and a hardware-anchor replay. It needs no GPU and no cluster. The scorecard translates the output into the question each scenario answers:
+
+| Question | Baseline | With the loop | What the change means |
+|---|---|---|---|
+| How many pods get placed? | 4 of 8 pods | 8 of 8 pods | Same 4 cards and 8 pods. The stock path leaves half the pods unplaced; the gate waits for the holder to release and places all 8. |
+| How many sensitive pods finish? | 0 of 8 pods | 8 of 8 pods | The stock path mixes sensitive and noisy pods; the score moves sensitive pods to the quiet card. |
+| How much capacity comes back? | 0 GiB, lease stays active | 2 GiB, lease expires | One 2 GiB lease is idle for 10 seconds; reclaim expires it and returns the capacity to the card. |
+| How far from the target share? | 8.33 pp | 1.67 pp | Maximum deviation from a 50/30/20 target over a fixed 12-round trace. Lower is better. |
+
+Every number is printed by the demo. The reclaim row's baseline is the same lease without reclaim; the demo exercises the reclaim path. The raw output:
+
+<details>
+<summary>Raw demo output</summary>
 
 ```text
 scenario=reconcile-gate stock_placed=4/8 stock_unplaced=4 reconcile_placed=8/8 reconcile_unplaced=0
@@ -61,33 +67,36 @@ scenario=ledger instantaneous=8.33pp cumulative=1.67pp
 scenario=real-gap H=0..6144 gap=1088+H spearman=1.0
 ```
 
+</details>
+
 The `real-gap` scenario also prints one line per hidden hold, from `H=0MiB gap=1088MiB` to `H=6144MiB gap=7232MiB`.
 
-| Line | Setup | What it shows |
+| Scenario | Setup | What it isolates |
 |---|---|---|
-| `reconcile-gate` | 4 cards, 8 pods, 3.7 GiB each; declared 8 GiB, measured 4 GiB; margin 0.5 GiB | Stock places 4; the gate waits for the holder and places 8 |
-| `interference` | 2 cards, 16 pods, half sensitive | Stock mixes classes; the score keeps sensitive pods on the quiet card |
-| `reclaim` | One 2 GiB lease, idle for 10 s | Reclaim expires the lease and returns 2 GiB |
-| `ledger` | Fixed 12-round demand trace, 3 tenants | Stale-sample share vs cumulative share |
-| `real-gap` | Arithmetic replay of the single-card anchor | Declared minus measured = 1088 + H MiB |
+| `reconcile-gate` | 4 cards, 8 pods of 3.7 GiB; declared 8 GiB, measured 4 GiB; margin 0.5 GiB | The admission rule |
+| `interference` | 2 cards, 16 pods, half sensitive | The neighbor choice |
+| `reclaim` | One 2 GiB lease, idle for 10 s | The terminal state and capacity return |
+| `ledger` | 3 tenants, 12 rounds, target 50/30/20 | Cumulative versus stale-sample accounting |
+| `real-gap` | `1088 + H` MiB replay | The declared-versus-measured gap arithmetic |
 
-## The loop in seven questions
+The baseline and with-loop columns in each row use the same cards and pods; only the admission rule or the score changes. The gain comes from the decision, not from more hardware.
 
-| Stage | Question | Code | Failure response |
+### Controlled results
+
+The controlled study uses larger traces. It is not the demo, and the two are not averaged or converted into each other.
+
+| Result | Baseline | With the loop | Condition |
 |---|---|---|---|
-| Observe | What do the declared and measured views say now? | `pkg/directory` | Mark stale; the gate rejects it |
-| Reconcile | Can the measured card satisfy the request plus margin? | `pkg/reconcile` | Reject the card with a reason |
-| Feasibility | Does the request fit the form, slices, and declared memory? | `pkg/feasibility` | Skip the card |
-| Score | Which feasible card is the best neighbor? | `pkg/scoring` | Deterministic tie-break |
-| Execute | Bind the pod and open a lease | `pkg/execute` | Roll back; a partial bind is a defect |
-| Reclaim | Does an active lease still have work? | `pkg/lease`, `pkg/execute` | Expire it and return capacity |
-| Evaluate | What happened, and can it be replayed? | `pkg/evaluate` | Keep the audit event |
+| Startup failures per run | 8.7 | 0 | Controlled matrix; declared-only baseline |
+| Completion | 8 of 16 | 16 of 16 | Two-card interference study |
+| Idle occupancy | 26.9% | 0 | Larger lease trace |
+| Share deviation | 9.51 pp | 1.19 pp | Controlled ledger trace; completion +29% |
 
-The order is a contract: a score never overrides a hard constraint, and a stale card is rejected rather than guessed.
+Each evidence page states the setup, the result, and the boundary. Read [evidence/README.md](evidence/README.md) before repeating a number.
 
 ## What is actually new
 
-1. **Reconciliation is an admission rule, not a metric.** The gate reads measured free memory, subtracts a margin, and rejects before bind. A declared fit is not a fit. (`pkg/reconcile`)
+1. **Reconciliation is an admission rule, not a metric.** The gate reads measured free memory, subtracts a margin, checks the sample age, and rejects before bind. A declared fit is not a fit. (`pkg/reconcile`)
 2. **Occupancy is a contract with a terminal state.** A lease has an owner, a placement, a start time, and exactly one exit. Reclaim returns capacity in the same operation, so an expired lease cannot keep holding memory. (`pkg/lease`, `pkg/execute`)
 3. **Fairness is accounted over the run.** The cumulative ledger removes the reset that an instantaneous share gives a tenant that waits. (`pkg/ledger`)
 

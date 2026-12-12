@@ -18,14 +18,14 @@ description: Change or review lease states, reclaim, eviction, and completion. U
 2. Keep the state set explicit: pending, active, released, expired, failed.
 3. On acquire, record the pod, placement, start time, last active time, memory, slices, and tenant.
 4. On completion, release to released. On eviction or bind failure, release to failed. On idle reclaim, expire to expired.
-5. Return capacity exactly once. Check the current state before a manual release.
+5. Return capacity exactly once. `LeaseManager.Release` rejects a lease that is already terminal; use `Executor.Reclaim` when capacity must return to the directory.
 6. Emit an audit event for every transition. Include the lease ID, pod ID, card ID, time, and reason.
 7. Test: acquire, complete, evict, reclaim at the boundary, reclaim before the boundary, unknown ID, double release.
 8. Keep the idle calculation on one clock source. Log the sample time.
 
 ```bash
 go test ./pkg/lease ./pkg/execute
-go run ./cmd/sim -scenario reconcile
+go run ./cmd/sim -scenario reclaim
 ```
 
 ## Pitfalls
@@ -33,7 +33,8 @@ go run ./cmd/sim -scenario reconcile
 - Releasing a lease but not the directory, or the reverse.
 - Expiring a pending lease that never became active.
 - Reclaiming an active lease whose last activity is older than the window only because the workload does not report.
-- Allowing a second release to overwrite a terminal state silently.
+- Calling `LeaseManager.Release` on a terminal lease and ignoring the false return; the state is intentionally unchanged.
+- Using `LeaseManager.Reclaim` for idle capacity without `Executor.Reclaim`, so the lease expires while the capacity stays held.
 - Reusing a lease ID after a release.
 - Assuming the in-memory store survives a restart. It does not.
 

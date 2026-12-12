@@ -61,6 +61,7 @@ nav:
       - Operations: docs/operations/README.md
       - Metrics: docs/operations/metrics.md
       - Dashboards: deploy/dashboards/README.md
+      - Branch protection: docs/operations/branch-protection.md
       - Maintenance: docs/operations/maintenance.md
   - Security: docs/security/threat-model.md
   - FAQ: docs/faq.md
