@@ -13,15 +13,20 @@ const (
 // Card is one GPU device. Declared and measured values are kept separately;
 // the gap between them is the reason reconciliation exists.
 type Card struct {
-	ID               string
-	Node             string
-	Form             Form
-	SliceCount       int
-	UsedSlices       int
-	MemoryMiB        int64
-	DeclaredFreeMiB  int64
-	MeasuredFreeMiB  int64
-	MeasuredUsedMiB  int64
+	ID              string
+	Node            string
+	Form            Form
+	SliceCount      int
+	UsedSlices      int
+	MemoryMiB       int64
+	DeclaredFreeMiB int64
+	MeasuredFreeMiB int64
+	MeasuredUsedMiB int64
+	// SensitiveUsedMiB is the measured used memory attributed to sensitive
+	// pods. It is a subset of MeasuredUsedMiB and is used to keep noisy pods
+	// away from a card that already hosts sensitive work. A snapshot that does
+	// not carry it leaves it at zero.
+	SensitiveUsedMiB int64
 	MeasuredAtMillis int64
 	Stale            bool
 }
@@ -85,6 +90,7 @@ type Lease struct {
 	MemoryMiB        int64
 	Slices           int
 	Tenant           string
+	Sensitive        bool
 }
 
 // Snapshot is an immutable view of the directory at one instant.

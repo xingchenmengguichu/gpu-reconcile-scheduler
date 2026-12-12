@@ -67,7 +67,7 @@ func TestConfigValidate(t *testing.T) {
 		"cluster": {"nodes": 1, "cards_per_node": 2, "memory_mib": 8192, "slice_count": 4},
 		"telemetry": {"max_age": "10s", "sample_interval": "1s"},
 		"reconcile": {"enabled": true, "margin_mib": 512},
-		"scoring": {"interference_weight": 1, "accounting_weight": 1, "fragmentation_weight": 0.5}
+		"scoring": {"interference_weight": 1, "gap_weight": 1, "packing_weight": 0.5}
 	}`)
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatal(err)

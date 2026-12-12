@@ -1,6 +1,7 @@
 package config
 
 import (
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -10,7 +11,7 @@ import (
 func TestLoad(t *testing.T) {
 	dir := t.TempDir()
 	valid := filepath.Join(dir, "valid.json")
-	data := `{"config_version":"v1","cluster":{"nodes":1,"cards_per_node":2,"memory_mib":8192,"slice_count":4},"telemetry":{"max_age":"5s","sample_interval":"1s"},"reconcile":{"enabled":true,"margin_mib":256},"scoring":{"interference_weight":2,"accounting_weight":1,"fragmentation_weight":0.5}}`
+	data := `{"config_version":"v1","cluster":{"nodes":1,"cards_per_node":2,"memory_mib":8192,"slice_count":4},"telemetry":{"max_age":"5s","sample_interval":"1s"},"reconcile":{"enabled":true,"margin_mib":256},"scoring":{"interference_weight":2,"gap_weight":1,"packing_weight":0.5}}`
 	if err := os.WriteFile(valid, []byte(data), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -47,12 +48,24 @@ func TestDefault(t *testing.T) {
 	}
 }
 
+func TestValidateRejectsNonFiniteWeights(t *testing.T) {
+	for _, weight := range []float64{math.NaN(), math.Inf(1), math.Inf(-1)} {
+		cfg := Default()
+		cfg.Scoring.InterferenceWeight = weight
+		if err := cfg.Validate(); err == nil {
+			t.Fatalf("weight %v: expected a validation error", weight)
+		}
+	}
+}
+
 func TestValidateRejectsBadValues(t *testing.T) {
 	cases := []Config{
 		{Version: "v2", Telemetry: Default().Telemetry, Scoring: Default().Scoring},
 		{Version: "v1", Telemetry: Default().Telemetry, Scoring: Default().Scoring, Reconcile: ReconcileConfig{MarginMiB: -1}},
 		{Version: "v1", Telemetry: TelemetryConfig{MaxAge: -1, SampleInterval: 1}, Scoring: Default().Scoring},
 		{Version: "v1", Telemetry: Default().Telemetry, Scoring: ScoringConfig{}},
+		{Version: "v1", Telemetry: Default().Telemetry, Scoring: ScoringConfig{InterferenceWeight: math.NaN(), GapWeight: 1}},
+		{Version: "v1", Telemetry: Default().Telemetry, Scoring: ScoringConfig{InterferenceWeight: math.Inf(1), GapWeight: 1}},
 	}
 	for i, cfg := range cases {
 		if err := cfg.Validate(); err == nil {

@@ -6,6 +6,7 @@ package runtimeconfig
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"sync"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/scoring"
@@ -22,9 +23,9 @@ type State struct {
 
 // WeightsJSON is the JSON form of the scoring weights.
 type WeightsJSON struct {
-	Interference  float64 `json:"interference"`
-	Accounting    float64 `json:"accounting"`
-	Fragmentation float64 `json:"fragmentation"`
+	Interference float64 `json:"interference"`
+	Gap          float64 `json:"gap"`
+	Packing      float64 `json:"packing"`
 }
 
 // MarshalJSON flattens the scoring weights into the public shape.
@@ -41,9 +42,9 @@ func (s State) MarshalJSON() ([]byte, error) {
 		MarginMiB:        s.MarginMiB,
 		MaxAgeMillis:     s.MaxAgeMillis,
 		Weights: WeightsJSON{
-			Interference:  s.Weights.Interference,
-			Accounting:    s.Weights.Accounting,
-			Fragmentation: s.Weights.Fragmentation,
+			Interference: s.Weights.Interference,
+			Gap:          s.Weights.Gap,
+			Packing:      s.Weights.Packing,
 		},
 		Revision: s.Revision,
 	})
@@ -65,9 +66,9 @@ func (s *State) UnmarshalJSON(data []byte) error {
 	s.MarginMiB = value.MarginMiB
 	s.MaxAgeMillis = value.MaxAgeMillis
 	s.Weights = scoring.Weights{
-		Interference:  value.Weights.Interference,
-		Accounting:    value.Weights.Accounting,
-		Fragmentation: value.Weights.Fragmentation,
+		Interference: value.Weights.Interference,
+		Gap:          value.Weights.Gap,
+		Packing:      value.Weights.Packing,
 	}
 	s.Revision = value.Revision
 	return nil
@@ -134,9 +135,9 @@ func (s *Store) Update(patch Patch, actor string, nowMillis int64) (State, error
 	}
 	if patch.Weights != nil {
 		next.Weights = scoring.Weights{
-			Interference:  patch.Weights.Interference,
-			Accounting:    patch.Weights.Accounting,
-			Fragmentation: patch.Weights.Fragmentation,
+			Interference: patch.Weights.Interference,
+			Gap:          patch.Weights.Gap,
+			Packing:      patch.Weights.Packing,
 		}
 		fields = append(fields, "weights")
 	}
@@ -149,11 +150,12 @@ func (s *Store) Update(patch Patch, actor string, nowMillis int64) (State, error
 	if next.MaxAgeMillis < 0 {
 		return s.state, fmt.Errorf("runtimeconfig: max_age_ms must be >= 0")
 	}
-	if next.Weights.Interference < 0 || next.Weights.Accounting < 0 || next.Weights.Fragmentation < 0 {
-		return s.state, fmt.Errorf("runtimeconfig: weights must be >= 0")
+	if !finiteWeight(next.Weights.Interference) || !finiteWeight(next.Weights.Gap) || !finiteWeight(next.Weights.Packing) {
+		return s.state, fmt.Errorf("runtimeconfig: weights must be finite and >= 0")
 	}
-	if next.Weights.Interference+next.Weights.Accounting+next.Weights.Fragmentation <= 0 {
-		return s.state, fmt.Errorf("runtimeconfig: at least one weight must be > 0")
+	total := next.Weights.Interference + next.Weights.Gap + next.Weights.Packing
+	if total <= 0 || math.IsInf(total, 0) {
+		return s.state, fmt.Errorf("runtimeconfig: at least one weight must be > 0 and the sum must be finite")
 	}
 
 	next.Revision = s.state.Revision + 1
@@ -168,6 +170,10 @@ func (s *Store) Update(patch Patch, actor string, nowMillis int64) (State, error
 		s.audit = s.audit[len(s.audit)-s.maxAudit:]
 	}
 	return next, nil
+}
+
+func finiteWeight(v float64) bool {
+	return v >= 0 && !math.IsNaN(v) && !math.IsInf(v, 0)
 }
 
 // Audit returns a copy of the audit ring, oldest first.

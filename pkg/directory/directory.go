@@ -61,6 +61,9 @@ func (d *Directory) Bind(cardID string, pod model.Pod) {
 		c.DeclaredFreeMiB -= pod.MemoryMiB
 		c.MeasuredFreeMiB -= pod.MemoryMiB
 		c.MeasuredUsedMiB += pod.MemoryMiB
+		if pod.Sensitive {
+			c.SensitiveUsedMiB += pod.MemoryMiB
+		}
 	}
 }
 
@@ -81,6 +84,9 @@ func (d *Directory) TryBind(cardID string, pod model.Pod) (model.Card, bool) {
 	c.DeclaredFreeMiB -= pod.MemoryMiB
 	c.MeasuredFreeMiB -= pod.MemoryMiB
 	c.MeasuredUsedMiB += pod.MemoryMiB
+	if pod.Sensitive {
+		c.SensitiveUsedMiB += pod.MemoryMiB
+	}
 	return *c, true
 }
 
@@ -93,6 +99,12 @@ func (d *Directory) Release(cardID string, pod model.Pod) {
 		c.DeclaredFreeMiB += pod.MemoryMiB
 		c.MeasuredFreeMiB += pod.MemoryMiB
 		c.MeasuredUsedMiB -= pod.MemoryMiB
+		if pod.Sensitive {
+			c.SensitiveUsedMiB -= pod.MemoryMiB
+			if c.SensitiveUsedMiB < 0 {
+				c.SensitiveUsedMiB = 0
+			}
+		}
 	}
 }
 

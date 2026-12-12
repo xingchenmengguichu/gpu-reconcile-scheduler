@@ -12,7 +12,7 @@ func TestUpdate(t *testing.T) {
 		ReconcileEnabled: true,
 		MarginMiB:        512,
 		MaxAgeMillis:     10_000,
-		Weights:          scoring.Weights{Interference: 1, Accounting: 1, Fragmentation: 0.5},
+		Weights:          scoring.Weights{Interference: 1, Gap: 1, Packing: 0.5},
 	})
 	margin := int64(256)
 	enabled := false
@@ -57,7 +57,7 @@ func TestStateJSON(t *testing.T) {
 		ReconcileEnabled: true,
 		MarginMiB:        512,
 		MaxAgeMillis:     10_000,
-		Weights:          scoring.Weights{Interference: 1, Accounting: 1, Fragmentation: 0.5},
+		Weights:          scoring.Weights{Interference: 1, Gap: 1, Packing: 0.5},
 		Revision:         3,
 	}
 	data, err := json.Marshal(state)
@@ -79,7 +79,7 @@ func TestStateJSON(t *testing.T) {
 	if err := json.Unmarshal(data, &roundTrip); err != nil {
 		t.Fatal(err)
 	}
-	if roundTrip.Weights.Fragmentation != 0.5 || roundTrip.Revision != 3 || roundTrip.MarginMiB != 512 {
+	if roundTrip.Weights.Packing != 0.5 || roundTrip.Revision != 3 || roundTrip.MarginMiB != 512 {
 		t.Fatalf("state did not round-trip: %+v", roundTrip)
 	}
 }

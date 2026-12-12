@@ -29,6 +29,26 @@ func TestBindAndRelease(t *testing.T) {
 	}
 }
 
+func TestSensitiveUsedTracksBindAndRelease(t *testing.T) {
+	d := New([]model.Card{{
+		ID: "card-0", SliceCount: 8, MemoryMiB: 8192,
+		DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192,
+	}})
+	pod := model.Pod{ID: "pod-0", Slices: 1, MemoryMiB: 1024, Sensitive: true}
+
+	d.Bind("card-0", pod)
+	card, _ := d.Card("card-0")
+	if card.SensitiveUsedMiB != 1024 {
+		t.Fatalf("sensitive used after bind = %d, want 1024", card.SensitiveUsedMiB)
+	}
+
+	d.Release("card-0", pod)
+	card, _ = d.Card("card-0")
+	if card.SensitiveUsedMiB != 0 {
+		t.Fatalf("sensitive used after release = %d, want 0", card.SensitiveUsedMiB)
+	}
+}
+
 func TestTryBindRejectsOvercommit(t *testing.T) {
 	d := New([]model.Card{{
 		ID: "card-0", SliceCount: 4, MemoryMiB: 8192,
