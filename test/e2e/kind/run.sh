@@ -216,20 +216,60 @@ spec:
         limits:
           nvidia.com/gpu: "1"
 EOF
-kubectl -n "$NAMESPACE" apply -f "$tmp/pods.yaml"
 
-kubectl -n "$NAMESPACE" wait --for=condition=PodScheduled pod/gpu-fit --timeout=120s
-bound="$(kubectl -n "$NAMESPACE" get pod gpu-fit -o jsonpath='{.spec.nodeName}')"
-if [ "$bound" != "$node_name" ]; then
-  echo "e2e: gpu-fit landed on $bound, want $node_name" >&2
-  kubectl -n "$NAMESPACE" describe pod gpu-fit >&2
+dump_debug() {
+  echo "=== e2e debug ===" >&2
+  kubectl -n "$NAMESPACE" get pods -o wide >&2 || true
+  kubectl -n "$NAMESPACE" describe pod gpu-fit >&2 || true
+  kubectl -n "$NAMESPACE" describe pod gpu-too-big >&2 || true
+  kubectl -n "$NAMESPACE" logs deployment/gpu-reconcile-scheduler-secondary --tail=200 >&2 || true
+  kubectl -n "$NAMESPACE" logs deployment/gpu-reconcile-scheduler --tail=100 >&2 || true
+  kubectl get events -A --sort-by=.lastTimestamp >&2 | tail -40 || true
+  echo "=== scheduler config ===" >&2
+  kubectl -n "$NAMESPACE" exec deployment/gpu-reconcile-scheduler-secondary -- cat /etc/scheduler/config.yaml >&2 || true
+  echo "=== scheduler permissions ===" >&2
+  kubectl auth can-i list pods --as="system:serviceaccount:$NAMESPACE:scheduler" >&2 || true
+  kubectl auth can-i create pods/binding --as="system:serviceaccount:$NAMESPACE:scheduler" >&2 || true
+  curl -fsS http://127.0.0.1:18080/metrics >&2 || true
+}
+
+kubectl -n "$NAMESPACE" port-forward svc/gpu-reconcile-scheduler 18080:8080 >/dev/null 2>&1 &
+pf_pid=$!
+forward_ready=0
+for _ in $(seq 1 40); do
+  if curl -fsS http://127.0.0.1:18080/healthz >/dev/null 2>&1; then
+    forward_ready=1
+    break
+  fi
+  sleep 0.5
+done
+if [ "$forward_ready" != "1" ]; then
+  echo "e2e: extender port-forward did not become ready" >&2
+  dump_debug
   exit 1
 fi
 
+kubectl -n "$NAMESPACE" apply -f "$tmp/pods.yaml"
+
+if ! kubectl -n "$NAMESPACE" wait --for=condition=PodScheduled pod/gpu-fit --timeout=120s; then
+  echo "e2e: gpu-fit was not scheduled" >&2
+  dump_debug
+  exit 1
+fi
+bound="$(kubectl -n "$NAMESPACE" get pod gpu-fit -o jsonpath='{.spec.nodeName}')"
+if [ "$bound" != "$node_name" ]; then
+  echo "e2e: gpu-fit landed on $bound, want $node_name" >&2
+  dump_debug
+  exit 1
+fi
+
+# The scheduler keeps retrying the rejected pod. Read the decision from the
+# extender metrics instead of relying on the wording of a scheduler event.
 reason=""
-for _ in $(seq 1 30); do
-  describe="$(kubectl -n "$NAMESPACE" describe pod gpu-too-big 2>/dev/null || true)"
-  if grep -q "measured_shortfall" <<<"$describe"; then
+for _ in $(seq 1 60); do
+  metrics="$(curl -fsS http://127.0.0.1:18080/metrics 2>/dev/null || true)"
+  too_big_node="$(kubectl -n "$NAMESPACE" get pod gpu-too-big -o jsonpath='{.spec.nodeName}' 2>/dev/null || true)"
+  if [ -z "$too_big_node" ] && grep -q 'reason="measured_shortfall"' <<<"$metrics"; then
     reason="measured_shortfall"
     break
   fi
@@ -237,24 +277,19 @@ for _ in $(seq 1 30); do
 done
 if [ -z "$reason" ]; then
   echo "e2e: gpu-too-big was not rejected with measured_shortfall" >&2
-  kubectl -n "$NAMESPACE" describe pod gpu-too-big >&2
+  dump_debug
+  curl -fsS http://127.0.0.1:18080/metrics >&2 || true
   exit 1
 fi
 too_big_node="$(kubectl -n "$NAMESPACE" get pod gpu-too-big -o jsonpath='{.spec.nodeName}')"
 if [ -n "$too_big_node" ]; then
   echo "e2e: gpu-too-big was bound to $too_big_node" >&2
+  dump_debug
   exit 1
 fi
 
-kubectl -n "$NAMESPACE" port-forward svc/gpu-reconcile-scheduler 18080:8080 >/dev/null 2>&1 &
-pf_pid=$!
-for _ in $(seq 1 20); do
-  if curl -fsS http://127.0.0.1:18080/healthz >/dev/null 2>&1; then
-    break
-  fi
-  sleep 0.5
-done
-if ! curl -fsS http://127.0.0.1:18080/metrics | grep -q 'extender_requests_total{method="standard_filter"}'; then
+metrics="$(curl -fsS http://127.0.0.1:18080/metrics)"
+if ! grep -q 'extender_requests_total{method="standard_filter"}' <<<"$metrics"; then
   echo "e2e: the extender did not record a standard_filter request" >&2
   exit 1
 fi

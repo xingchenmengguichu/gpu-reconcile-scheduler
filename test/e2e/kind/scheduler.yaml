@@ -30,7 +30,10 @@ spec:
             - --config=/etc/scheduler/config.yaml
             - --authentication-kubeconfig=/etc/scheduler/kubeconfig
             - --authorization-kubeconfig=/etc/scheduler/kubeconfig
-            - --v=3
+            # The control-plane scheduler already holds the kube-scheduler
+            # lease; this instance must not compete for it.
+            - --leader-elect=false
+            - --v=5
           resources:
             requests:
               cpu: 50m
