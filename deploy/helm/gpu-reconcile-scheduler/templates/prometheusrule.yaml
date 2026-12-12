@@ -31,7 +31,7 @@ spec:
             description: The extender has seen a stale sample for 5 minutes.
             runbook_url: https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#stalecardtelemetry
         - alert: ExtenderDown
-          expr: up{namespace="{{ .Release.Namespace }}"} == 0
+          expr: up{job=~".*gpu-reconcile.*"} == 0
           for: 5m
           labels:
             severity: critical

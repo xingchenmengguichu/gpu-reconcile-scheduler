@@ -38,8 +38,9 @@ Prometheus cannot scrape the extender.
 1. Check the pod and service endpoints.
 2. Check `/healthz` from inside the cluster.
 3. Check the scrape annotation or ServiceMonitor and the port.
-4. A scheduler extender timeout should fall back to stock placement; confirm the
-   scheduler configuration before changing anything.
+4. The recommended extender configuration uses `ignorable: false`, so a filter
+   error or timeout blocks the pod; it does not fall back to stock placement.
+   Confirm the scheduler configuration before changing anything.
 
 ## ExtenderErrorRateHigh
 

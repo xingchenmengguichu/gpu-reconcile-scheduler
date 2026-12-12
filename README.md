@@ -11,7 +11,7 @@
 
 Kubernetes schedules a GPU from a declared request. The card may already hold memory and compute that the request never sees. A pod that passes the declared check can still fail at startup; a sensitive job can land beside a noisy neighbor; capacity can sit in an occupancy record with no terminal state.
 
-This repository adds one rule to the scheduling loop: compare declared and measured state before the bind. It then gives every occupancy a lease with a terminal state and accounts for fairness over the run rather than at one instant.
+This repository adds one rule to the scheduling loop: compare declared and measured state before the bind. The reference core then gives every occupancy a lease with a terminal state and accounts for fairness over the run; the standard extender applies the gate and the score.
 
 ![The scheduling loop](docs/assets/loop.svg)
 
@@ -34,8 +34,8 @@ The pod waits. When the holder releases, the same pod is admitted. The rest of t
 | Mechanism | Rule | Code |
 |---|---|---|
 | Reconcile before bind | Reject a card when measured free memory minus the margin is below the request, or when the sample is missing or older than the max age | `pkg/reconcile` |
-| Lease every occupancy | Every bind opens a lease; complete, evict, or reclaim moves it to a terminal state and returns the capacity | `pkg/lease`, `pkg/execute` |
-| Account fairness over the run | Allocate from cumulative usage, not from one instant's share | `pkg/ledger` |
+| Lease every occupancy (reference core) | Every bind in the reference executor opens a lease; complete, evict, or reclaim moves it to a terminal state and returns the capacity | `pkg/lease`, `pkg/execute` |
+| Account fairness over the run (reference ledger) | Allocate from cumulative usage in the simulator/exporter, not from one instant's share; no adapter consumes the ledger yet | `pkg/ledger` |
 
 A score never overrides a hard constraint. A stale card is rejected, not guessed.
 
@@ -162,6 +162,7 @@ table, stability notes, and the rules for adding code are in
 ## Documentation
 
 - [Quickstart](docs/getting-started/quickstart.md)
+- [Install on Kubernetes](docs/getting-started/install.md)
 - [Repository layout](docs/architecture/repository-layout.md)
 - [First principles](docs/architecture/first-principles.md)
 - [Interfaces](docs/interfaces/README.md)
