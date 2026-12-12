@@ -53,6 +53,10 @@ All notable changes to this project are documented here. The format follows
 
 ### Changed
 
+- The README's loop table labels lease and fairness as reference-core behavior; the standard extender creates no leases and consumes no ledger. The architecture page calls the project a scheduling loop and extender, not a standalone scheduler.
+- `docs/getting-started/install.md` documents the image, admin Secret, telemetry source, Helm values, verification, and the pitfalls: no published image, a green `/readyz` without a source, and node-level enforcement only.
+- The extender page warns that `nvidia.com/gpu: 1` is one sharing slot, not one whole device, and that mixing it with a whole-device device plugin needs an explicit contract.
+- Doc corrections: the runbook no longer says an extender timeout falls back to stock placement; the interfaces page separates `Abort` from the `Executor` interface; the plugin README no longer says the shim converts framework types; the extender Dockerfile qualifies the read-only root filesystem; the chart's `ExtenderDown` rule selects the extender job instead of a namespace label; the capability matrix says filter-time gate, not reservation.
 - `docs/architecture/device-enforcement.md` no longer treats a pod annotation as an enforcement path: the standard device plugin API's `AllocateRequest` does not carry pod metadata. DRA is documented as the card-level path, and a framework plugin is described as an in-scheduler decision, not a guarantee.
 - `docs/operations/ci.md` states that `ci gate` does not cover e2e, CodeQL, dependency review, or Scorecard, and that the kind e2e exits 0 with a notice when Docker is unavailable.
 - The Helm chart no longer ships the unused `config.create` ConfigMap; the extender reads flags and the `/admin/config` store, and `config validate` is documented as a schema preflight.

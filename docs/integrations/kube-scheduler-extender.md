@@ -105,6 +105,14 @@ The whole-GPU case needs a slice count that matches the card. If the card has
 eight slices, a pod that must own the device sets `gpu-reconcile/slices: "8"`;
 requesting `nvidia.com/gpu: 1` means one slice.
 
+**Contract warning.** This mapping differs from the usual meaning of the
+`nvidia.com/gpu` extended resource, where `1` means one whole device. A pod
+that asks for `nvidia.com/gpu: 1` is treated as one sharing slot and can be
+admitted on a card with one free slot and little free memory. Do not mix this
+extender with a device plugin that treats the same count as a whole GPU unless
+the deployment defines the contract explicitly; use a distinct resource name or
+the `gpu-reconcile/slices` annotation for whole-device requests.
+
 ## Decision semantics
 
 - **Filter** checks the reconcile gate (measured free memory, margin, sample

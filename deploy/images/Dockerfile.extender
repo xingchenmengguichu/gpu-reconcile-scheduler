@@ -20,7 +20,8 @@ RUN CGO_ENABLED=0 go build \
 FROM gcr.io/distroless/static-debian12:nonroot
 
 # The extender keeps its state in memory and the API server. It writes nothing
-# to disk, so run the container with a read-only root filesystem.
+# to disk unless admin telemetry ingestion is enabled, which needs a writable
+# -telemetry-dir mount; otherwise a read-only root filesystem is enough.
 COPY --from=build /out/gpu-reconcile-scheduler /usr/local/bin/gpu-reconcile-scheduler
 
 USER nonroot:nonroot

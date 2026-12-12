@@ -17,8 +17,9 @@ access, so the module is not built by default.
 | Bind | `plugin.Bind` | Calls an injected `BindFunc`; without one it returns `ErrBindOwnedByScheduler` |
 
 The core never talks to the Kubernetes API. The adapter injects the bind call.
-The framework shim in `plugin.go` is still a stub; it converts the framework
-types and calls the core methods once the dependencies are available.
+The framework shim in `plugin.go` is still a stub: it does not convert framework
+types or call the core methods yet. The conversion file and the registration
+are listed under Wire format as not implemented.
 
 ## Enable
 

@@ -48,6 +48,7 @@ nav:
   - Home: README.md
   - Getting started:
       - Quickstart: docs/getting-started/quickstart.md
+      - Install on Kubernetes: docs/getting-started/install.md
   - Architecture:
       - Overview: docs/architecture/overview.md
       - Repository layout: docs/architecture/repository-layout.md
