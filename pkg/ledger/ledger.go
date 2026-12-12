@@ -69,6 +69,11 @@ func (l *Ledger) Allocate(demand []int, slots int) []int {
 	return round
 }
 
+// Totals returns the allocation count per tenant.
+func (l *Ledger) Totals() []int {
+	return append([]int(nil), l.totals...)
+}
+
 // Shares returns the achieved share of each tenant in percent.
 func (l *Ledger) Shares() []float64 {
 	out := make([]float64, len(l.totals))

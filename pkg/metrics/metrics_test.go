@@ -69,3 +69,17 @@ func TestConcurrentAdd(t *testing.T) {
 		t.Fatalf("unexpected output:\n%s", b.String())
 	}
 }
+
+func TestDelete(t *testing.T) {
+	r := New()
+	r.Set("gap_mib", Labels{"card": "card-0"}, 4096)
+	r.Delete("gap_mib")
+
+	var b strings.Builder
+	if err := r.WritePrometheus(&b); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(b.String(), "gap_mib") {
+		t.Fatalf("deleted metric is still present:\n%s", b.String())
+	}
+}
