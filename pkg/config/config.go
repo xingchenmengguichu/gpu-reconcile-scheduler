@@ -7,6 +7,7 @@ package config
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"time"
 )
 
@@ -102,6 +103,26 @@ func Default() Config {
 		Reconcile: ReconcileConfig{Enabled: true, MarginMiB: 512},
 		Scoring:   ScoringConfig{InterferenceWeight: 1.0, AccountingWeight: 1.0, FragmentationWeight: 0.5},
 	}
+}
+
+// Load reads and validates a JSON configuration file. Unknown fields are
+// rejected so a typo cannot silently become a no-op.
+func Load(path string) (Config, error) {
+	var cfg Config
+	file, err := os.Open(path)
+	if err != nil {
+		return cfg, err
+	}
+	defer func() { _ = file.Close() }()
+	decoder := json.NewDecoder(file)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&cfg); err != nil {
+		return cfg, err
+	}
+	if err := cfg.Validate(); err != nil {
+		return cfg, err
+	}
+	return cfg, nil
 }
 
 // Validate rejects values that would make the gate or the score undefined.

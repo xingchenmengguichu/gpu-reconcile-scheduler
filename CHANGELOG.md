@@ -20,6 +20,7 @@ All notable changes to this project are documented here. The format follows
 - `-pod-inventory`: an optional UID-to-card file used to evaluate meta victims in the standard preempt response; missing or stale entries pass through.
 - `POST /admin/telemetry?node=<node>`: a token-protected ingestion endpoint that validates one node's snapshot and writes it atomically to `-telemetry-dir`, plus Helm `admin.enabled`/`admin.existingSecret`/`admin.port` and `telemetry.inventoryPath`.
 - Lease restart validation: `Restore` rejects unknown states, negative resources, missing cards, and terminal leases that end before they start. A liveness test covers `MarkActive` extending the reclaim window.
+- `extender -config` loads `pkg/config` at startup for margin, max age, gate switch, and weights; explicit flags win. Helm can mount an existing ConfigMap with `config.existingConfigMap`.
 - Telemetry degradation tests for delay, missing samples, quantization, age stale, and recovery.
 - `docs/architecture/device-enforcement.md` records the framework-plugin and DRA paths for card-level enforcement.
 

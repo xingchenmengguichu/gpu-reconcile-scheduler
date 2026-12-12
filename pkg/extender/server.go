@@ -50,7 +50,13 @@ type Options struct {
 	// victims in the standard preempt request. Without it, meta victims pass
 	// through unchanged.
 	PodInventory string
-	Registry     *metrics.Registry
+	// Weights overrides the default scoring weights at startup. A zero value
+	// keeps the defaults.
+	Weights scoring.Weights
+	// ReconcileEnabled overrides the gate's enabled state at startup. Nil keeps
+	// the value derived from the gate (enabled by default).
+	ReconcileEnabled *bool
+	Registry         *metrics.Registry
 }
 
 // Run starts the HTTP server and blocks until it fails.
@@ -69,6 +75,21 @@ func Run(opts Options) error {
 	handler.snapshotPath = opts.TelemetrySnapshot
 	handler.snapshotDir = opts.TelemetryDir
 	handler.inventoryPath = opts.PodInventory
+	if opts.Weights != (scoring.Weights{}) {
+		weights := runtimeconfig.WeightsJSON{
+			Interference:  opts.Weights.Interference,
+			Accounting:    opts.Weights.Accounting,
+			Fragmentation: opts.Weights.Fragmentation,
+		}
+		if _, err := handler.store.Update(runtimeconfig.Patch{Weights: &weights}, "startup", time.Now().UnixMilli()); err != nil {
+			return fmt.Errorf("extender: scoring weights: %w", err)
+		}
+	}
+	if opts.ReconcileEnabled != nil {
+		if _, err := handler.store.Update(runtimeconfig.Patch{ReconcileEnabled: opts.ReconcileEnabled}, "startup", time.Now().UnixMilli()); err != nil {
+			return fmt.Errorf("extender: reconcile switch: %w", err)
+		}
+	}
 	if opts.TelemetrySnapshot != "" && opts.TelemetryDir != "" {
 		return fmt.Errorf("extender: -telemetry-snapshot and -telemetry-dir are mutually exclusive")
 	}

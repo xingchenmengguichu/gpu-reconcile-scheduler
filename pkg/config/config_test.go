@@ -1,6 +1,35 @@
 package config
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestLoad(t *testing.T) {
+	dir := t.TempDir()
+	valid := filepath.Join(dir, "valid.json")
+	data := `{"config_version":"v1","cluster":{"nodes":1,"cards_per_node":2,"memory_mib":8192,"slice_count":4},"telemetry":{"max_age":"5s","sample_interval":"1s"},"reconcile":{"enabled":true,"margin_mib":256},"scoring":{"interference_weight":2,"accounting_weight":1,"fragmentation_weight":0.5}}`
+	if err := os.WriteFile(valid, []byte(data), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(valid)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Reconcile.MarginMiB != 256 || cfg.Scoring.InterferenceWeight != 2 {
+		t.Fatalf("unexpected config: %+v", cfg)
+	}
+
+	unknown := filepath.Join(dir, "unknown.json")
+	if err := os.WriteFile(unknown, []byte(`{"config_version":"v1","unknown":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(unknown); err == nil || !strings.Contains(err.Error(), "unknown") {
+		t.Fatalf("unknown field error = %v", err)
+	}
+}
 
 func TestDefault(t *testing.T) {
 	cfg := Default()

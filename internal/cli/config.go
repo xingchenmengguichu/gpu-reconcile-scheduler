@@ -5,7 +5,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"os"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/config"
 )
@@ -25,21 +24,8 @@ func runConfig(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "config validate: -config is required")
 		return 2
 	}
-	file, err := os.Open(*path)
+	cfg, err := config.Load(*path)
 	if err != nil {
-		fmt.Fprintln(stderr, err)
-		return 1
-	}
-	defer file.Close()
-
-	decoder := json.NewDecoder(file)
-	decoder.DisallowUnknownFields()
-	var cfg config.Config
-	if err := decoder.Decode(&cfg); err != nil {
-		fmt.Fprintf(stderr, "config validate: %v\n", err)
-		return 1
-	}
-	if err := cfg.Validate(); err != nil {
 		fmt.Fprintf(stderr, "config validate: %v\n", err)
 		return 1
 	}

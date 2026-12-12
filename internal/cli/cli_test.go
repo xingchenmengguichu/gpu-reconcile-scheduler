@@ -28,6 +28,20 @@ func TestExporterRejectsNonPositiveInterval(t *testing.T) {
 	}
 }
 
+func TestExtenderRejectsInvalidConfig(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(path, []byte(`{"config_version":"v1","unknown":true}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var out, errOut bytes.Buffer
+	if code := Run([]string{"extender", "-config", path}, &out, &errOut); code != 1 {
+		t.Fatalf("code = %d, stderr = %s", code, errOut.String())
+	}
+	if !strings.Contains(errOut.String(), "config") {
+		t.Fatalf("stderr = %q, want a config error", errOut.String())
+	}
+}
+
 func TestSim(t *testing.T) {
 	var out, errOut bytes.Buffer
 	if code := Run([]string{"sim", "-scenario", "ledger"}, &out, &errOut); code != 0 {

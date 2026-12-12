@@ -7,7 +7,9 @@ import (
 	"os"
 	"time"
 
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/config"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/extender"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/scoring"
 )
 
 func runExtender(args []string, stderr io.Writer) int {
@@ -24,6 +26,7 @@ func runExtender(args []string, stderr io.Writer) int {
 	snapshot := fs.String("telemetry-snapshot", "", "telemetry snapshot enabling the standard kube-scheduler extender at /extender")
 	snapshotDir := fs.String("telemetry-dir", "", "directory of *.json telemetry snapshots, one per node; mutually exclusive with -telemetry-snapshot")
 	inventory := fs.String("pod-inventory", "", "UID-to-card inventory for standard preempt meta victims")
+	configPath := fs.String("config", "", "JSON config file for defaults; explicit flags win")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -39,10 +42,36 @@ func runExtender(args []string, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "-telemetry-snapshot and -telemetry-dir are mutually exclusive")
 		return 2
 	}
+	marginValue := *margin
+	maxAgeValue := *maxAge
+	var weights scoring.Weights
+	var reconcileEnabled *bool
+	if *configPath != "" {
+		cfg, err := config.Load(*configPath)
+		if err != nil {
+			fmt.Fprintf(stderr, "extender: config: %v\n", err)
+			return 1
+		}
+		explicit := make(map[string]bool)
+		fs.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
+		if !explicit["margin-mib"] {
+			marginValue = cfg.Reconcile.MarginMiB
+		}
+		if !explicit["max-age"] {
+			maxAgeValue = time.Duration(cfg.Telemetry.MaxAge)
+		}
+		weights = scoring.Weights{
+			Interference:  cfg.Scoring.InterferenceWeight,
+			Accounting:    cfg.Scoring.AccountingWeight,
+			Fragmentation: cfg.Scoring.FragmentationWeight,
+		}
+		enabled := cfg.Reconcile.Enabled
+		reconcileEnabled = &enabled
+	}
 	if err := extender.Run(extender.Options{
 		Addr:              *addr,
-		MarginMiB:         *margin,
-		MaxAge:            *maxAge,
+		MarginMiB:         marginValue,
+		MaxAge:            maxAgeValue,
 		TLSCert:           *tlsCert,
 		TLSKey:            *tlsKey,
 		AuthToken:         *authToken,
@@ -51,6 +80,8 @@ func runExtender(args []string, stderr io.Writer) int {
 		TelemetrySnapshot: *snapshot,
 		TelemetryDir:      *snapshotDir,
 		PodInventory:      *inventory,
+		Weights:           weights,
+		ReconcileEnabled:  reconcileEnabled,
 	}); err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
