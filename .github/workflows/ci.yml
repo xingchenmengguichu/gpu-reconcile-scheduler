@@ -165,7 +165,9 @@ jobs:
 
       - name: govulncheck
         run: |
-          go install golang.org/x/vuln/cmd/govulncheck@v1.1.4
+          # v1.1.4 is too old to build with Go 1.27; pin the current x/vuln
+          # commit, which requires Go 1.26 or later.
+          go install golang.org/x/vuln/cmd/govulncheck@039e9e7ff8de846d324f0c5d818718b35cb10194
           "$(go env GOPATH)/bin/govulncheck" ./...
 
       - name: actionlint
