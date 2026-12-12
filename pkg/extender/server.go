@@ -90,7 +90,6 @@ func Run(opts Options) error {
 type Handler struct {
 	gate     reconcile.Gate
 	checker  feasibility.Checker
-	scorer   scoring.Scorer
 	registry *metrics.Registry
 	store    *runtimeconfig.Store
 	token    string
@@ -127,7 +126,6 @@ func NewHandlerWithStore(gate reconcile.Gate, registry *metrics.Registry, store 
 	handler := &Handler{
 		gate:     gate,
 		checker:  feasibility.Checker{},
-		scorer:   scoring.Scorer{Weights: scoring.Weights{Interference: 1, Accounting: 1, Fragmentation: 0.5}},
 		registry: registry,
 		store:    store,
 	}
