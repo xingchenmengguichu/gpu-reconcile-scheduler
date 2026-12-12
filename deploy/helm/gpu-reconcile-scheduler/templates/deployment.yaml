@@ -38,6 +38,7 @@ spec:
           args:
             - -addr=:8080
             - -margin-mib=512
+            - -max-age=10s
           ports:
             - name: http
               containerPort: 8080

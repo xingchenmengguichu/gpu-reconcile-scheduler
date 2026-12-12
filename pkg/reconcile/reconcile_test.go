@@ -33,3 +33,20 @@ func TestGateRejectsStale(t *testing.T) {
 		t.Fatal("stale telemetry must be rejected")
 	}
 }
+
+func TestGateRejectsOldSample(t *testing.T) {
+	gate := Gate{MarginMiB: 512, MaxAgeMillis: 10_000, NowMillis: 20_000}
+	pod := model.Pod{MemoryMiB: 1024}
+	old := model.Card{ID: "old", MemoryMiB: 8192, MeasuredFreeMiB: 8192, MeasuredAtMillis: 5_000}
+	if gate.Check(pod, old).Admit {
+		t.Fatal("sample older than max age must be rejected")
+	}
+	fresh := model.Card{ID: "fresh", MemoryMiB: 8192, MeasuredFreeMiB: 8192, MeasuredAtMillis: 15_000}
+	if !gate.Check(pod, fresh).Admit {
+		t.Fatal("fresh sample must be admitted")
+	}
+	unknown := model.Card{ID: "unknown", MemoryMiB: 8192, MeasuredFreeMiB: 8192}
+	if gate.Check(pod, unknown).Admit {
+		t.Fatal("a card without a sample timestamp must be rejected when the age check is on")
+	}
+}

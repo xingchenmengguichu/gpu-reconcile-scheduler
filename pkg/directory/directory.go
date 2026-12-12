@@ -73,13 +73,15 @@ func (d *Directory) Release(cardID string, pod model.Pod) {
 	}
 }
 
-// SetMeasured updates the measured view of a card.
+// SetMeasured updates the measured view of a card and stamps it with the
+// directory clock set by SetTime.
 func (d *Directory) SetMeasured(cardID string, freeMiB, usedMiB int64) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	if c, ok := d.cards[cardID]; ok {
 		c.MeasuredFreeMiB = freeMiB
 		c.MeasuredUsedMiB = usedMiB
+		c.MeasuredAtMillis = d.atMillis
 	}
 }
 

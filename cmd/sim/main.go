@@ -48,14 +48,15 @@ func fourCards() []model.Card {
 	cards := make([]model.Card, 4)
 	for i := range cards {
 		cards[i] = model.Card{
-			ID:              fmt.Sprintf("card-%d", i),
-			Node:            "node-0",
-			Form:            model.FormTimeSlice,
-			SliceCount:      4,
-			MemoryMiB:       8192,
-			DeclaredFreeMiB: 8192,
-			MeasuredFreeMiB: 4096,
-			MeasuredUsedMiB: 4096,
+			ID:               fmt.Sprintf("card-%d", i),
+			Node:             "node-0",
+			Form:             model.FormTimeSlice,
+			SliceCount:       4,
+			MemoryMiB:        8192,
+			DeclaredFreeMiB:  8192,
+			MeasuredFreeMiB:  4096,
+			MeasuredUsedMiB:  4096,
+			MeasuredAtMillis: 0,
 		}
 	}
 	return cards
@@ -111,7 +112,10 @@ func runReconcile() {
 	recorder := &evaluate.Recorder{}
 	exec := &execute.Executor{Directory: dir, Leases: leases, Recorder: recorder}
 	cfg := config.Default()
-	gate := reconcile.Gate{MarginMiB: cfg.Reconcile.MarginMiB}
+	gate := reconcile.Gate{
+		MarginMiB:    cfg.Reconcile.MarginMiB,
+		MaxAgeMillis: cfg.Telemetry.MaxAge.Milliseconds(),
+	}
 
 	reconcilePlaced, reconcileUnplaced := 0, 0
 	for _, pod := range pods {
@@ -119,6 +123,7 @@ func runReconcile() {
 			reconcilePlaced++
 		}
 	}
+	dir.SetTime(1000)
 	for _, card := range cards {
 		dir.SetMeasured(card.ID, 8192, 0)
 	}
@@ -134,6 +139,7 @@ func runReconcile() {
 }
 
 func tryAdmit(dir *directory.Directory, exec *execute.Executor, gate reconcile.Gate, pod model.Pod, nowMillis int64) bool {
+	gate.NowMillis = nowMillis
 	snap := dir.Snapshot()
 	for i := range snap.Cards {
 		card := snap.Cards[i]
