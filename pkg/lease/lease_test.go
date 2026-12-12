@@ -22,8 +22,18 @@ func TestAcquireReleaseReclaim(t *testing.T) {
 		t.Fatalf("lease should be reclaimed: %+v", got)
 	}
 
-	if _, ok := m.Release(l.ID, model.LeaseReleased, 3000); !ok {
-		t.Fatal("release should find the lease")
+	if _, ok := m.Release(l.ID, model.LeaseReleased, 3000); ok {
+		t.Fatal("a terminal lease must not be released again")
+	}
+}
+
+func TestReleaseActive(t *testing.T) {
+	m := New()
+	pod := model.Pod{ID: "pod-0", Slices: 1, MemoryMiB: 1024}
+	l := m.Acquire(pod, model.Placement{Node: "node-0", CardID: "card-0"}, 0)
+	released, ok := m.Release(l.ID, model.LeaseReleased, 1000)
+	if !ok || released.State != model.LeaseReleased || released.EndMillis != 1000 {
+		t.Fatalf("unexpected release: %+v ok=%v", released, ok)
 	}
 }
 
