@@ -8,13 +8,11 @@ A pull request merges only when:
 
 - `build and test` passes: gofmt, vet, race tests, build, docs check, and demo check.
 - `repository guards` passes: naming, sensitive, links, and license.
-- A code owner for each touched path approves. One approval is enough; an interface, dependency, or security change needs two.
+- While the project has one maintainer, the ruleset requires 0 approvals and the owner records a self-review. When a second maintainer joins, one code-owner approval is required; an interface, dependency, or security change needs two.
 - The hand-written diff stays at or below 400 lines, or the pull request explains why it cannot be split.
 - The author signs off (DCO) and the title follows Conventional Commits.
 
 GitHub branch protection is not available on a private repository on the free plan. Until the repository is public or the plan changes, maintainers apply these rules by convention and record an exception in the pull request. The intended settings are in [RELEASE.md](../../RELEASE.md#branch-rules).
-
-While the project has one maintainer, the owner records a self-review in the pull request. The second approval requirement starts when a second maintainer joins.
 
 ## Author checklist
 
