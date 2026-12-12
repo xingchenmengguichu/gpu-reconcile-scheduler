@@ -32,6 +32,10 @@ import (
 // extender cannot dominate framework plugins by an order of magnitude.
 const MaxExtenderPriority int64 = 10
 
+// maxStandardBodyBytes leaves room for full Node objects. A large cluster
+// should set nodeCacheCapable: true so the scheduler sends NodeNames only.
+const maxStandardBodyBytes = 4 << 20
+
 // Annotations accepted on a pod. They are the stable integration contract for
 // schedulers that cannot express slice or memory requests as extended
 // resources.
@@ -145,7 +149,7 @@ func (h *Handler) standardFilter(w http.ResponseWriter, r *http.Request) {
 	if !requirePost(w, r) {
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
+	r.Body = http.MaxBytesReader(w, r.Body, maxStandardBodyBytes)
 	var args ExtenderArgs
 	if err := json.NewDecoder(r.Body).Decode(&args); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -262,7 +266,7 @@ func (h *Handler) standardPrioritize(w http.ResponseWriter, r *http.Request) {
 	if !requirePost(w, r) {
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
+	r.Body = http.MaxBytesReader(w, r.Body, maxStandardBodyBytes)
 	var args ExtenderArgs
 	if err := json.NewDecoder(r.Body).Decode(&args); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
@@ -332,7 +336,7 @@ func (h *Handler) standardPreempt(w http.ResponseWriter, r *http.Request) {
 	if !requirePost(w, r) {
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
+	r.Body = http.MaxBytesReader(w, r.Body, maxStandardBodyBytes)
 	var args ExtenderPreemptionArgs
 	if err := json.NewDecoder(r.Body).Decode(&args); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)

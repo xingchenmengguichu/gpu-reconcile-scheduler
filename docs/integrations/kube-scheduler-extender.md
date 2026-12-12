@@ -145,6 +145,10 @@ not put a token literal in the scheduler configuration file.
   placement; another component must make the device available to the container.
 - Victim placement is known only from the `gpu-reconcile/card` annotation. A
   scheduler that sends meta victims receives a pass-through response.
+- A request that carries full Node objects is capped at 4 MiB, which covers
+  roughly several hundred nodes. Set `nodeCacheCapable: true` so the scheduler
+  sends `NodeNames` only; the extender reads node capacity from the snapshot
+  and does not need the node objects.
 - There is no HA or leader election, and the score resolution is 0..10.
 - `test/e2e/kind/run.sh` runs a real kube-scheduler instance with this extender
   in kind and asserts that a fitting GPU pod is bound to the node while an
