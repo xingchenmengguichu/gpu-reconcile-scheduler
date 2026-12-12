@@ -21,3 +21,9 @@ resources:
 tls:
   enabled: false
   secretName: ""
+
+# When existingSecret is set, the extender requires
+# "Authorization: Bearer <token>" on filter, prioritize, and preempt.
+auth:
+  existingSecret: ""
+  key: token

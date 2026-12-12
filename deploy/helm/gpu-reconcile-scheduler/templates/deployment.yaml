@@ -36,6 +36,14 @@ spec:
         - name: extender
           image: {{ include "gpu-reconcile-scheduler.image" . }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- if .Values.auth.existingSecret }}
+          env:
+            - name: EXTENDER_AUTH_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.auth.existingSecret }}
+                  key: {{ .Values.auth.key }}
+          {{- end }}
           # The extender reads these two flags; the mounted config file mirrors
           # the documented config surface and is reserved for the config loader.
           args:

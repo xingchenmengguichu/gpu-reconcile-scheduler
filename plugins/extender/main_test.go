@@ -130,6 +130,27 @@ func TestMethodNotAllowed(t *testing.T) {
 	}
 }
 
+func TestAuthorize(t *testing.T) {
+	h := newTestHandler()
+	h.token = "secret"
+	ok := func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }
+	protected := h.authorize(ok)
+
+	rec := httptest.NewRecorder()
+	protected(rec, httptest.NewRequest(http.MethodPost, "/filter", nil))
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("status without token = %d, want 401", rec.Code)
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/filter", nil)
+	req.Header.Set("Authorization", "Bearer secret")
+	rec = httptest.NewRecorder()
+	protected(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status with token = %d, want 200", rec.Code)
+	}
+}
+
 func TestPrioritize(t *testing.T) {
 	h := newTestHandler()
 	req := protocol.PrioritizeRequest{
