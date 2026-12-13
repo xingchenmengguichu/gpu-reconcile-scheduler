@@ -1,0 +1,61 @@
+# DRA driver (conformance fixture)
+
+A kubelet Dynamic Resource Allocation driver built on the repository's
+allocation core (`pkg/dra`, see [the DRA core design](../../docs/architecture/dra-core.md)).
+This plugin is a **nested Go
+module**: it carries the Kubernetes dependencies (`k8s.io/api`,
+`k8s.io/apimachinery`, `k8s.io/client-go`, `k8s.io/kubelet`,
+`google.golang.org/grpc`) so the root module stays dependency-free.
+
+## What it does
+
+1. **Registers with kubelet**: one unix socket in the kubelet plugin
+   directory serves both `pluginregistration.Registration` and
+   `dra.v1beta1.DRAPlugin`; `PluginInfo.Endpoint` is empty, which upstream
+   kubelet resolves by reusing the registration socket.
+2. **Publishes a ResourceSlice** per node (`resource.k8s.io/v1beta1`): pool
+   name = node name, generation starts at 1 and continues from a published
+   slice after restart, one slice per pool.
+3. **Prepares claims**: on `NodePrepareResources` the driver reads the
+   scheduler's `AllocationResult`, and for each result naming this driver it
+   pins that exact device in the allocation core — exclusivity, health,
+   readiness, pool identity, and capacity are all enforced by `pkg/dra`.
+   Each prepared device yields a CDI device ID
+   `<driver>/gpu=<device>`.
+4. **Writes CDI spec files**: one atomically written YAML file per claim in
+   the CDI directory; a device maps to one env var and one injected device
+   node. The node must pre-create the stand-in character devices
+   (`/dev/gpu-reconcile-fake-<device>`, character device `1:3` by default);
+   CDI injects them under the same path because CDI device nodes cannot be
+   renamed. The kind conformance script creates them with `mknod`.
+   `NodeUnprepareResources` releases the devices and removes the file.
+
+## Scope and limits
+
+- The devices are synthetic. There is no real GPU: a prepared container gets
+  an env var and a read-only mount of a small host file. This proves the
+  scheduler → driver → kubelet → CDI → runtime path, nothing about hardware.
+- The driver is in-memory: a restart re-publishes the slice (generation
+  continued) and kubelet re-calls `NodePrepareResources`. There is no
+  persistence, no leader election, and no reclaim controller.
+- A pool refresh changes the generation; allocations made against the old
+  generation fail until kubelet unprepares and re-prepares. The e2e does not
+  exercise refreshes.
+- `NodePrepareResources` errors are per-claim strings in the response, which
+  is the kubelet retry contract.
+
+## Build and conformance
+
+```bash
+cd plugins/dra-driver
+go test ./...                      # unit + gRPC-over-socket conformance
+docker build -f deploy/images/Dockerfile.dra-driver -t dra-driver:dev .
+bash test/e2e/dra/run.sh           # kind single-node conformance (docker, kind, kubectl)
+```
+
+The kind run enables the `DynamicResourceAllocation` feature gate and the
+`resource.k8s.io/v1beta1` API on the control plane plus the gate on the
+kubelet, patches containerd's CDI support on, deploys the driver DaemonSet
+plus RBAC, a DeviceClass, a ResourceClaim, and a test pod, and asserts the
+pod runs with the injected device node and env in place, then asserts a
+second claim stays Pending once both devices are held.

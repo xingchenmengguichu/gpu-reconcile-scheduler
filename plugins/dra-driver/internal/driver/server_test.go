@@ -1,0 +1,435 @@
+package driver
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/dra"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/credentials/insecure"
+	resourceapi "k8s.io/api/resource/v1beta1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	drapb "k8s.io/kubelet/pkg/apis/dra/v1beta1"
+	registerapi "k8s.io/kubelet/pkg/apis/pluginregistration/v1"
+)
+
+const (
+	testDriver = "dra.gpu-reconcile.io"
+	testNode   = "node-a"
+)
+
+// testAllocator seeds one pool with two synthetic devices.
+func testAllocator(t *testing.T) *dra.Allocator {
+	t.Helper()
+	allocator, err := dra.New([]dra.Pool{{
+		ID:         testNode,
+		Node:       testNode,
+		Generation: 1,
+		Devices: []dra.Device{
+			{ID: "gpu-0", Healthy: true, Card: model.Card{ID: "gpu-0", Node: testNode, MemoryMiB: 8192, SliceCount: 1}},
+			{ID: "gpu-1", Healthy: true, Card: model.Card{ID: "gpu-1", Node: testNode, MemoryMiB: 8192, SliceCount: 1}},
+		},
+	}}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return allocator
+}
+
+// allocatedClaim builds a claim whose allocation names this driver's devices.
+func allocatedClaim(uid string, results ...resourceapi.DeviceRequestAllocationResult) *resourceapi.ResourceClaim {
+	return &resourceapi.ResourceClaim{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "claim-1", UID: types.UID(uid)},
+		Status: resourceapi.ResourceClaimStatus{
+			ReservedFor: []resourceapi.ResourceClaimConsumerReference{{Resource: "pods", Name: "pod-1", UID: types.UID("pod-uid-1")}},
+			Allocation: &resourceapi.AllocationResult{
+				Devices: resourceapi.DeviceAllocationResult{Results: results},
+			},
+		},
+	}
+}
+
+func driverResult(device string) resourceapi.DeviceRequestAllocationResult {
+	return resourceapi.DeviceRequestAllocationResult{
+		Request: "gpu",
+		Driver:  testDriver,
+		Pool:    testNode,
+		Device:  device,
+	}
+}
+
+func newTestServer(t *testing.T, allocator *dra.Allocator, claim *resourceapi.ResourceClaim, getErr error) (*Server, *CDIWriter) {
+	t.Helper()
+	dir := t.TempDir()
+	writer := &CDIWriter{Dir: dir, DriverName: testDriver, DeviceNodePrefix: "/dev/gpu-reconcile-fake-"}
+	getClaim := func(context.Context, string, string) (*resourceapi.ResourceClaim, error) {
+		if getErr != nil {
+			return nil, getErr
+		}
+		if claim == nil {
+			return nil, errors.New("no claim configured")
+		}
+		return claim, nil
+	}
+	server, err := NewServer(testDriver, testNode, allocator, writer, getClaim, slog.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return server, writer
+}
+
+func TestPreparePreparesAllocatedDevices(t *testing.T) {
+	allocator := testAllocator(t)
+	server, writer := newTestServer(t, allocator, allocatedClaim("claim-uid-1", driverResult("gpu-1")), nil)
+	resp, err := server.NodePrepareResources(context.Background(), &drapb.NodePrepareResourcesRequest{
+		Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-1", UID: "claim-uid-1"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	prepared := resp.Claims["claim-uid-1"]
+	if prepared == nil || prepared.Error != "" {
+		t.Fatalf("prepare = %+v, want no error", prepared)
+	}
+	if len(prepared.Devices) != 1 {
+		t.Fatalf("devices = %d, want 1", len(prepared.Devices))
+	}
+	device := prepared.Devices[0]
+	if device.PoolName != testNode || device.DeviceName != "gpu-1" || device.RequestNames[0] != "gpu" {
+		t.Fatalf("device = %+v", device)
+	}
+	if device.CDIDeviceIDs[0] != testDriver+"/gpu=gpu-1" {
+		t.Fatalf("CDI ID = %s", device.CDIDeviceIDs[0])
+	}
+	// The spec file exists and names the mounted device.
+	data, err := os.ReadFile(writer.specPath("claim-uid-1"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(data)
+	for _, want := range []string{"kind: " + testDriver + "/gpu", "name: gpu-1", "GPU_RECONCILE_FAKE_DEVICE=gpu-1", "GPU_RECONCILE_CLAIM=claim-uid-1", "path: /dev/gpu-reconcile-fake-gpu-1"} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("spec file misses %q:\n%s", want, text)
+		}
+	}
+	if violations := allocator.Validate(); len(violations) != 0 {
+		t.Fatalf("validate: %v", violations)
+	}
+}
+
+func TestPrepareIsIdempotent(t *testing.T) {
+	allocator := testAllocator(t)
+	server, _ := newTestServer(t, allocator, allocatedClaim("claim-uid-1", driverResult("gpu-0")), nil)
+	req := &drapb.NodePrepareResourcesRequest{Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-1", UID: "claim-uid-1"}}}
+	first, err := server.NodePrepareResources(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := server.NodePrepareResources(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.Claims["claim-uid-1"].Devices[0].DeviceName != second.Claims["claim-uid-1"].Devices[0].DeviceName {
+		t.Fatal("prepare is not idempotent")
+	}
+	if len(allocator.Claims()) != 1 {
+		t.Fatalf("claims = %d, want 1", len(allocator.Claims()))
+	}
+}
+
+func TestPrepareRejectsBadRequests(t *testing.T) {
+	cases := []struct {
+		name      string
+		allocator func(t *testing.T) *dra.Allocator
+		claim     *resourceapi.ResourceClaim
+		uid       string
+	}{
+		{
+			name:      "unallocated claim",
+			allocator: testAllocator,
+			claim:     &resourceapi.ResourceClaim{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "claim-1", UID: "uid-1"}},
+			uid:       "uid-1",
+		},
+		{
+			name:      "other driver's devices",
+			allocator: testAllocator,
+			claim: &resourceapi.ResourceClaim{ObjectMeta: metav1.ObjectMeta{Namespace: "default", Name: "claim-1", UID: "uid-1"}, Status: resourceapi.ResourceClaimStatus{
+				Allocation: &resourceapi.AllocationResult{Devices: resourceapi.DeviceAllocationResult{Results: []resourceapi.DeviceRequestAllocationResult{{
+					Request: "gpu", Driver: "other.example.com", Pool: "pool", Device: "d",
+				}}}},
+			}},
+			uid: "uid-1",
+		},
+		{
+			name:      "unknown device",
+			allocator: testAllocator,
+			claim:     allocatedClaim("uid-1", driverResult("gpu-9")),
+			uid:       "uid-1",
+		},
+	}
+	for _, testCase := range cases {
+		allocator := testCase.allocator(t)
+		server, _ := newTestServer(t, allocator, testCase.claim, nil)
+		resp, err := server.NodePrepareResources(context.Background(), &drapb.NodePrepareResourcesRequest{
+			Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-1", UID: testCase.uid}},
+		})
+		if err != nil {
+			t.Fatalf("%s: %v", testCase.name, err)
+		}
+		if got := resp.Claims[testCase.uid]; got == nil || got.Error == "" {
+			t.Fatalf("%s: expected an error response, got %+v", testCase.name, got)
+		}
+	}
+}
+
+func TestPrepareRejectsUIDMismatchAndFetchFailure(t *testing.T) {
+	allocator := testAllocator(t)
+	server, _ := newTestServer(t, allocator, allocatedClaim("uid-1", driverResult("gpu-0")), nil)
+	resp, err := server.NodePrepareResources(context.Background(), &drapb.NodePrepareResourcesRequest{
+		Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-1", UID: "uid-2"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Claims["uid-2"].Error == "" {
+		t.Fatal("expected a UID mismatch error")
+	}
+	allocator2 := testAllocator(t)
+	server2, _ := newTestServer(t, allocator2, nil, errors.New("api server down"))
+	resp2, err := server2.NodePrepareResources(context.Background(), &drapb.NodePrepareResourcesRequest{
+		Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-1", UID: "uid-1"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp2.Claims["uid-1"].Error == "" {
+		t.Fatal("expected a fetch error")
+	}
+}
+
+func TestPrepareRejectsTakenDevice(t *testing.T) {
+	allocator := testAllocator(t)
+	server, _ := newTestServer(t, allocator, allocatedClaim("uid-1", driverResult("gpu-0")), nil)
+	req := &drapb.NodePrepareResourcesRequest{Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-1", UID: "uid-1"}}}
+	if _, err := server.NodePrepareResources(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	// A second claim pinning the same device must fail while the first holds it.
+	second := allocatedClaim("uid-2", driverResult("gpu-0"))
+	second.Name = "claim-2"
+	server2, _ := newTestServer(t, allocator, second, nil)
+	resp, err := server2.NodePrepareResources(context.Background(), &drapb.NodePrepareResourcesRequest{
+		Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-2", UID: "uid-2"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Claims["uid-2"].Error == "" {
+		t.Fatal("expected a double-claim error")
+	}
+}
+
+func TestUnprepareReleasesAndRemovesSpec(t *testing.T) {
+	allocator := testAllocator(t)
+	server, writer := newTestServer(t, allocator, allocatedClaim("uid-1", driverResult("gpu-0"), driverResult("gpu-1")), nil)
+	if _, err := server.NodePrepareResources(context.Background(), &drapb.NodePrepareResourcesRequest{
+		Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-1", UID: "uid-1"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if len(allocator.Claims()) != 2 {
+		t.Fatalf("claims = %d, want 2", len(allocator.Claims()))
+	}
+	if _, err := os.Stat(writer.specPath("uid-1")); err != nil {
+		t.Fatalf("spec file missing: %v", err)
+	}
+	unreq := &drapb.NodeUnprepareResourcesRequest{Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-1", UID: "uid-1"}}}
+	resp, err := server.NodeUnprepareResources(context.Background(), unreq)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Claims["uid-1"].Error != "" {
+		t.Fatalf("unprepare error: %s", resp.Claims["uid-1"].Error)
+	}
+	if len(allocator.Claims()) != 2 {
+		t.Fatalf("released claims stay recorded, got %d", len(allocator.Claims()))
+	}
+	for _, claim := range allocator.Claims() {
+		if claim.State != dra.ClaimReleased {
+			t.Fatalf("claim %s state = %s", claim.UID, claim.State)
+		}
+	}
+	if _, err := os.Stat(writer.specPath("uid-1")); !os.IsNotExist(err) {
+		t.Fatalf("spec file still exists: %v", err)
+	}
+	// Repeating the unprepare is a no-op.
+	if _, err := server.NodeUnprepareResources(context.Background(), unreq); err != nil {
+		t.Fatal(err)
+	}
+	// The devices are reusable afterwards.
+	if _, err := server.NodePrepareResources(context.Background(), &drapb.NodePrepareResourcesRequest{
+		Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-1", UID: "uid-1"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestCDIWriter(t *testing.T) {
+	writer := &CDIWriter{Dir: t.TempDir(), DriverName: testDriver, DeviceNodePrefix: "/dev/gpu-reconcile-fake-"}
+	if got := writer.QualifiedName("gpu-0"); got != testDriver+"/gpu=gpu-0" {
+		t.Fatalf("qualified name = %s", got)
+	}
+	// Deterministic file names, independent of characters in the UID.
+	if writer.specPath("a/b") != writer.specPath("a/b") {
+		t.Fatal("spec path is not deterministic")
+	}
+	if writer.specPath("a/b") == writer.specPath("a/c") {
+		t.Fatal("different claims share a spec path")
+	}
+	if err := writer.Write("uid-1", nil); err == nil {
+		t.Fatal("expected an empty-device error")
+	}
+	// Overwriting an existing spec is atomic and leaves exactly one file.
+	first := []PreparedDevice{{PoolName: testNode, DeviceName: "gpu-0", RequestName: "gpu"}}
+	second := []PreparedDevice{{PoolName: testNode, DeviceName: "gpu-1", RequestName: "gpu"}}
+	if err := writer.Write("uid-1", first); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Write("uid-1", second); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(writer.Dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 {
+		t.Fatalf("dir has %d entries, want 1", len(entries))
+	}
+	if err := writer.Remove("uid-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := writer.Remove("uid-1"); err != nil {
+		t.Fatalf("remove should be idempotent: %v", err)
+	}
+}
+
+type fakeSink struct {
+	slices map[string]*resourceapi.ResourceSlice
+}
+
+func (s *fakeSink) Ensure(_ context.Context, want *resourceapi.ResourceSlice) error {
+	if s.slices == nil {
+		s.slices = map[string]*resourceapi.ResourceSlice{}
+	}
+	s.slices[want.Name] = want.DeepCopy()
+	return nil
+}
+
+func TestPublisherPublishesAndBumpsGeneration(t *testing.T) {
+	sink := &fakeSink{}
+	publisher := NewPublisher(testDriver, testNode, 2, 8192, sink, slog.Default())
+	if err := publisher.Publish(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	slice := sink.slices[SliceName(testDriver, testNode)]
+	if slice == nil {
+		t.Fatal("no slice published")
+	}
+	if slice.Spec.Driver != testDriver || slice.Spec.NodeName != testNode {
+		t.Fatalf("slice spec = %+v", slice.Spec)
+	}
+	if slice.Spec.Pool.Name != testNode || slice.Spec.Pool.Generation != 1 || slice.Spec.Pool.ResourceSliceCount != 1 {
+		t.Fatalf("pool = %+v", slice.Spec.Pool)
+	}
+	if len(slice.Spec.Devices) != 2 || slice.Spec.Devices[0].Name != "gpu-0" {
+		t.Fatalf("devices = %+v", slice.Spec.Devices)
+	}
+	capacity := slice.Spec.Devices[1].Basic.Capacity[resourceapi.QualifiedName("mem")].Value
+	if got := capacity.String(); got != "8Gi" {
+		t.Fatalf("capacity = %s, want 8Gi", got)
+	}
+	// Refresh bumps the generation; RestoreGeneration continues from a
+	// restarted process's published generation.
+	if err := publisher.Refresh(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := sink.slices[SliceName(testDriver, testNode)].Spec.Pool.Generation; got != 2 {
+		t.Fatalf("generation = %d, want 2", got)
+	}
+	publisher.RestoreGeneration(5)
+	if err := publisher.Publish(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := sink.slices[SliceName(testDriver, testNode)].Spec.Pool.Generation; got != 6 {
+		t.Fatalf("generation after restore = %d, want 6", got)
+	}
+}
+
+// TestGRPCServeConformance covers the wire surface: the registration service's
+// GetInfo and both DRA plugin calls over a real unix socket.
+func TestGRPCServeConformance(t *testing.T) {
+	allocator := testAllocator(t)
+	server, _ := newTestServer(t, allocator, allocatedClaim("uid-1", driverResult("gpu-0")), nil)
+	socketPath := filepath.Join(t.TempDir(), "dra.gpu-reconcile.io-reg.sock")
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		_ = Serve(ctx, server, testDriver, socketPath, slog.Default())
+	}()
+	// Wait for the socket to appear.
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		if _, err := os.Stat(socketPath); err == nil {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("socket never appeared")
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
+	conn, err := grpc.NewClient("unix:"+socketPath, grpc.WithTransportCredentials(insecure.NewCredentials()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+
+	registerClient := registerapi.NewRegistrationClient(conn)
+	info, err := registerClient.GetInfo(ctx, &registerapi.InfoRequest{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Type != registerapi.DRAPlugin || info.Name != testDriver {
+		t.Fatalf("plugin info = %+v", info)
+	}
+	if len(info.SupportedVersions) != 1 || info.SupportedVersions[0] != drapb.DRAPluginService {
+		t.Fatalf("supported versions = %v, want [%s]", info.SupportedVersions, drapb.DRAPluginService)
+	}
+
+	draClient := drapb.NewDRAPluginClient(conn)
+	prepared, err := draClient.NodePrepareResources(ctx, &drapb.NodePrepareResourcesRequest{
+		Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-1", UID: "uid-1"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := prepared.Claims["uid-1"]; got == nil || got.Error != "" || got.Devices[0].DeviceName != "gpu-0" {
+		t.Fatalf("prepare response = %+v", got)
+	}
+	unprepared, err := draClient.NodeUnprepareResources(ctx, &drapb.NodeUnprepareResourcesRequest{
+		Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-1", UID: "uid-1"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := unprepared.Claims["uid-1"]; got == nil || got.Error != "" {
+		t.Fatalf("unprepare response = %+v", got)
+	}
+}

@@ -11,7 +11,7 @@ new contributor who knows Go but has not seen this repository.
 | `pkg/` | The public library surface. Each subdirectory is one Go package | Yes |
 | `internal/` | Private implementation used by the CLI and MCP server | No, by the Go toolchain |
 | `api/` | Wire types shared by the HTTP API and adapters | Yes |
-| `plugins/` | Adapter artifacts: the partition planner binary and the kube-scheduler scaffold | Depends on the plugin; see below |
+| `plugins/` | Adapter artifacts: the partition planner binary, the kube-scheduler scaffold, and the nested-module DRA driver | Depends on the plugin; see below |
 | `deploy/` | Helm, Kustomize, container files, dashboards, local observability stack | No |
 | `test/` | Contract, dashboard, provenance, and end-to-end tests | No |
 | `hack/` | Verification and build scripts, including the repository guards | No |
@@ -39,6 +39,11 @@ which prevents other modules from importing the library packages and breaks
 `plugins/partition/main.go` is the one intentional executable outside `cmd/`.
 It is a plugin artifact with its own image target, not a CLI subcommand. The
 layout guard allows it and the README in that directory explains its scope.
+
+`plugins/dra-driver` is the other exception: a nested Go module with its own
+`cmd/dra-driver` command. It carries the Kubernetes dependencies so the root
+module stays dependency-free. Its `go.mod` replaces the root module with the
+parent directory, and its layout guard exemption is explicit.
 
 ## Why `pkg/` exists
 

@@ -16,7 +16,7 @@ notes, and the rules for adding a package are in
 | `evaluate` | Audit events and aggregate metrics |
 | `gang` | All-or-none placement planning |
 | `preempt` | Victim planning |
-| `dra` | DRA allocation core, pool generations, and fake node driver |
+| `dra` | DRA allocation core, pool generations, and fake node driver; wrapped by `plugins/dra-driver` |
 | `plugin` | Scheduler-agnostic plugin lifecycle |
 | `ledger` | Cumulative and weighted fairness accounting |
 | `audit` | Read-only capacity invariant checks |

@@ -56,14 +56,17 @@ pod spec and therefore the only credible card-level guarantee in this table.
    plugin path exists.** A standalone scheduler inherits queueing, HA, leader
    election, CRDs, and upgrade work that the standard extender avoids.
 
-## Allocation core prototype
+## Allocation core and driver module
 
-`pkg/dra` implements the allocation logic a DRA driver can wrap: pools,
+`pkg/dra` implements the allocation logic the driver module wraps: pools,
 devices, claims, pool generations, in-use protection (the union of the device
 claim and an external protector), ready delay, deterministic selection, and a
-fake node prepare/unprepare lifecycle. It is dependency-free and tested. It is
-**not** a kubelet DRA driver: ResourceSlice publication, CDI injection,
-scheduler claim creation, and cluster conformance remain. See
+scheduler-pinned allocation path. `plugins/dra-driver` is a real kubelet DRA
+driver module — plugin registration, ResourceSlice publication, CDI spec
+files, and the `dra.v1beta1.DRAPlugin` gRPC surface — and it passes
+single-node kind conformance with synthetic devices (see
+[the conformance evidence](../../evidence/dra-conformance.md)). The devices
+are fixtures; GPU hardware enforcement and multi-node operation remain. See
 [DRA allocation core](dra-core.md).
 
 ## What a framework plugin must solve
@@ -93,7 +96,9 @@ and a kind-only test. It is a design reference, not a dependency to add.
 
 ## Boundary
 
-This repository does not implement a device plugin, a DRA driver, CDI, MIG, or a
-framework plugin. The extender can reject a node whose measured card cannot hold
-the request; it cannot make the kubelet use that card. Any claim about card-level
-placement requires the work above.
+This repository implements a DRA driver fixture (`plugins/dra-driver`) that
+proves the claim path on kind with synthetic devices. It does not implement a
+device plugin, MIG, or a framework plugin, and the fixture makes no claim about
+GPU hardware. The extender can reject a node whose measured card cannot hold
+the request; it cannot make the kubelet use that card. Any claim about
+card-level placement on real GPUs requires the work above.

@@ -34,6 +34,11 @@ pattern="$(IFS='|'; printf '%s|%s' "${tokens[*]}" "$round_pattern")"
 
 hits=0
 while IFS= read -r -d '' file; do
+  # go.sum lines are content hashes, not identifiers; their base64 noise
+  # triggers the fragments without carrying any legacy name.
+  case "$file" in
+    go.sum|*/go.sum) continue ;;
+  esac
   # -I skips binary files; an empty file produces no matches.
   while IFS= read -r match; do
     printf '%s\n' "$file: $match"
