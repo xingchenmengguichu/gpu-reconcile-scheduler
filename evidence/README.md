@@ -7,7 +7,8 @@ Every public claim in this repository has a page. A page separates what was meas
 | Page | Mechanism | Reference result | Reproduce |
 |---|---|---|---|
 | [reconcile-gate.md](reconcile-gate.md) | Pre-bind reconciliation | Demo: 4 first-pass starts / 4 startup failures → 0 failures; 8/8 eventual | `go run ./cmd/gpu-reconcile-scheduler sim -scenario reconcile` |
-| [real-gap-anchor.md](real-gap-anchor.md) | Dual-track directory | Seven shipped rows: gap `1088 + H` MiB; Spearman 1.0; full 280-pair log not shipped | `go run ./cmd/gpu-reconcile-scheduler sim -scenario real-gap` |
+| [real-gap-anchor.md](real-gap-anchor.md) | Dual-track directory | Seven historical rows: gap `1088 + H` MiB; Spearman 1.0 | `go run ./cmd/gpu-reconcile-scheduler sim -scenario real-gap` |
+| [real-gap-remeasurement.md](real-gap-remeasurement.md) | Fresh single-card sweep | 280 rows: gap `1089 + H` MiB; max residual 0; raw CSV shipped | `python experiments/real-gap-anchor/measure.py`; `go run ./cmd/gpu-reconcile-scheduler sim -scenario real-gap` |
 | [interference-placement.md](interference-placement.md) | Measured-load score | Demo 0/8 → 8/8 sensitive | `go run ./cmd/gpu-reconcile-scheduler sim -scenario interference` |
 | [idle-reclaim.md](idle-reclaim.md) | Five-state lease and reclaim | Demo 1 → 0 leases, free 6144 → 8192 MiB | `go run ./cmd/gpu-reconcile-scheduler sim -scenario reclaim` |
 | [governance-ledger.md](governance-ledger.md) | Cumulative fairness ledger | Demo 8.33 → 1.67 pp | `go run ./cmd/gpu-reconcile-scheduler sim -scenario ledger` |
