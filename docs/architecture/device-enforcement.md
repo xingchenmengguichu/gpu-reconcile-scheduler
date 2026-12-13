@@ -56,6 +56,16 @@ pod spec and therefore the only credible card-level guarantee in this table.
    plugin path exists.** A standalone scheduler inherits queueing, HA, leader
    election, CRDs, and upgrade work that the standard extender avoids.
 
+## Allocation core prototype
+
+`pkg/dra` implements the allocation logic a DRA driver can wrap: pools,
+devices, claims, pool generations, in-use protection (the union of the device
+claim and an external protector), ready delay, deterministic selection, and a
+fake node prepare/unprepare lifecycle. It is dependency-free and tested. It is
+**not** a kubelet DRA driver: ResourceSlice publication, CDI injection,
+scheduler claim creation, and cluster conformance remain. See
+[DRA allocation core](dra-core.md).
+
 ## What a framework plugin must solve
 
 | Problem | Requirement |
