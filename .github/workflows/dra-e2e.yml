@@ -77,6 +77,11 @@ jobs:
         with:
           cluster_name: gpu-reconcile-dra
           node_image: kindest/node:v1.32.0
+          # The conformance config enables the DynamicResourceAllocation gate
+          # on every component, the resource.k8s.io/v1beta1 runtime config,
+          # and containerd's CDI support; without it the cluster has no DRA
+          # API at all.
+          config: deploy/dra/kind-config.yaml
 
       - name: Run DRA conformance
         if: steps.preflight.outputs.ready == 'true'
