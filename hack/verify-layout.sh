@@ -34,13 +34,24 @@ for stale in cmd/sim cmd/exporter plugins/extender; do
   fi
 done
 
-# Plugin binaries are allowed only where the README documents them.
+# Plugin binaries are allowed only where the README documents them. The DRA
+# driver is a nested Go module, so its command lives two levels deeper.
 while IFS= read -r main; do
   case "$main" in
     plugins/partition/main.go) ;;
+    plugins/dra-driver/cmd/dra-driver/main.go) ;;
     *) fail "$main is a package main outside cmd/; document it or move it" ;;
   esac
-done < <(find plugins -mindepth 2 -maxdepth 3 -type f -name 'main.go' | sort)
+done < <(find plugins -mindepth 2 -maxdepth 4 -type f -name 'main.go' | sort)
+
+# The nested DRA driver module must stay nested: a root go.mod require block
+# would break the dependency-free core module.
+if grep -qE '^[[:space:]]*plugins/' go.mod 2>/dev/null; then
+  fail "go.mod must not reference the nested plugin module"
+fi
+if [[ -f plugins/dra-driver/go.mod ]] && ! grep -q 'replace github.com/xingchenmengguichu/gpu-reconcile-scheduler => \.\./\.\.' plugins/dra-driver/go.mod; then
+  fail "plugins/dra-driver/go.mod must replace the root module with ../.."
+fi
 
 if [[ ! -f docs/architecture/repository-layout.md ]]; then
   fail "docs/architecture/repository-layout.md is missing"

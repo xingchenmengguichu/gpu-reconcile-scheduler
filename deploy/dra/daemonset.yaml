@@ -1,0 +1,50 @@
+# The driver runs on every node; the single-node kind cluster has one
+# control-plane node, hence the toleration. The plugin directory and the CDI
+# directory are the two host paths the driver writes.
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: dra-driver
+  namespace: dra-driver
+  labels:
+    app: dra-driver
+spec:
+  selector:
+    matchLabels:
+      app: dra-driver
+  template:
+    metadata:
+      labels:
+        app: dra-driver
+    spec:
+      serviceAccountName: dra-driver
+      tolerations:
+        - key: node-role.kubernetes.io/control-plane
+          operator: Exists
+          effect: NoSchedule
+      containers:
+        - name: driver
+          image: dra-driver:e2e
+          imagePullPolicy: IfNotPresent
+          args:
+            - -driver-name=dra.gpu-reconcile.io
+            - -device-count=2
+          env:
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+          volumeMounts:
+            - name: plugins
+              mountPath: /var/lib/kubelet/plugins_registry
+            - name: cdi
+              mountPath: /var/run/cdi
+      volumes:
+        - name: plugins
+          hostPath:
+            path: /var/lib/kubelet/plugins_registry
+            type: DirectoryOrCreate
+        - name: cdi
+          hostPath:
+            path: /var/run/cdi
+            type: DirectoryOrCreate

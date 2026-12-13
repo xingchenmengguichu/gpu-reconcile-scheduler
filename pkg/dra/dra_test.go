@@ -197,3 +197,63 @@ func TestFakeDriverPrepareUnprepare(t *testing.T) {
 		t.Fatalf("allocator claim = %+v, %v", claim, ok)
 	}
 }
+
+func TestAllocatePinnedDevice(t *testing.T) {
+	allocator := newTestAllocator(t, testDevice("device-a", "node-a"), testDevice("device-b", "node-a"))
+	pinned := Claim{UID: "claim-1", PodUID: "pod-1", Node: "node-a", Slices: 1, MemoryMiB: 1024, DeviceID: "device-b", PoolID: "pool-a", Generation: 1}
+	first, err := allocator.Allocate(pinned, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if first.DeviceID != "device-b" {
+		t.Fatalf("pinned device = %q, want device-b", first.DeviceID)
+	}
+	// Re-preparing the same allocation is idempotent.
+	if _, err := allocator.Allocate(pinned, 1000); err != nil {
+		t.Fatalf("re-allocate pinned claim: %v", err)
+	}
+	// Re-preparing with a different device must be rejected.
+	changed := pinned
+	changed.DeviceID = "device-a"
+	if _, err := allocator.Allocate(changed, 1000); err == nil {
+		t.Fatal("expected a changed-device error")
+	}
+	// A second claim cannot pin the taken device.
+	second := pinned
+	second.UID = "claim-2"
+	second.PodUID = "pod-2"
+	if _, err := allocator.Allocate(second, 1000); err == nil {
+		t.Fatal("expected a double-claim error")
+	}
+	if violations := allocator.Validate(); len(violations) != 0 {
+		t.Fatalf("validate: %v", violations)
+	}
+}
+
+func TestAllocatePinnedRejectsBadIdentity(t *testing.T) {
+	allocator := newTestAllocator(t, testDevice("device-a", "node-a"))
+	cases := []struct {
+		name  string
+		claim Claim
+	}{
+		{"incomplete pin", Claim{UID: "c", Node: "node-a", DeviceID: "device-a"}},
+		{"unknown pool", Claim{UID: "c", Node: "node-a", DeviceID: "device-a", PoolID: "pool-z", Generation: 1}},
+		{"wrong node", Claim{UID: "c", Node: "node-b", DeviceID: "device-a", PoolID: "pool-a", Generation: 1}},
+		{"stale generation", Claim{UID: "c", Node: "node-a", DeviceID: "device-a", PoolID: "pool-a", Generation: 2}},
+		{"unknown device", Claim{UID: "c", Node: "node-a", DeviceID: "device-z", PoolID: "pool-a", Generation: 1}},
+	}
+	for _, testCase := range cases {
+		if _, err := allocator.Allocate(testCase.claim, 1000); err == nil {
+			t.Fatalf("%s: expected an error", testCase.name)
+		}
+	}
+	if _, err := allocator.Allocate(Claim{UID: "c2", Node: "node-a", DeviceID: "device-a", PoolID: "pool-a", Generation: 1}, 1000); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := allocator.ReplacePool("pool-a", testPool("pool-a", "node-a", 2, testDevice("device-a", "node-a"))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := allocator.Allocate(Claim{UID: "c2", Node: "node-a", DeviceID: "device-a", PoolID: "pool-a", Generation: 1}, 1000); err == nil {
+		t.Fatal("expected a terminal stale-claim error")
+	}
+}

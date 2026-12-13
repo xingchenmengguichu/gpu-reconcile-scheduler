@@ -28,7 +28,7 @@ This roadmap is directional, not a commitment. Items move when tests, evidence, 
 
 ## Next
 
-- Device enforcement: the dependency-free DRA allocation core (`pkg/dra`) covers pools, devices, claims, generations, in-use protection, ready delay, and a fake node lifecycle. The remaining work is a real kubelet DRA driver, ResourceSlice/CDI publication, scheduler claim integration, and cluster conformance. See [DRA allocation core](docs/architecture/dra-core.md). A framework plugin alone does not make the kubelet use the chosen card; the standard device plugin API cannot read pod metadata.
+- Device enforcement: the dependency-free DRA allocation core (`pkg/dra`) covers pools, devices, claims, generations, in-use protection, ready delay, and a fake node lifecycle. `plugins/dra-driver` wraps it as a real kubelet DRA driver — plugin registration, ResourceSlice publication, CDI devices — and passes single-node kind conformance with synthetic devices (see [the DRA evidence page](evidence/dra-conformance.md)). The remaining work is driver persistence, pool refresh under live claims, and a real multi-node GPU test. See [DRA allocation core](docs/architecture/dra-core.md). A framework plugin alone does not make the kubelet use the chosen card; the standard device plugin API cannot read pod metadata.
 - Multi-node telemetry delivery: the extender merges a directory, the Helm collector DaemonSet template is shipped, and the collector image is not published. The declared view can be injected with `-declared-file`.
 - Weighted service ledger: wire the library into a queue or scorer with a pre-registered experiment.
 - Capacity audit: a read-only checker over leases and directory state, then a CLI when a durable event stream exists.

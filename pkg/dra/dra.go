@@ -158,6 +158,12 @@ func normalizePool(pool Pool, existing map[string]Pool) (Pool, error) {
 
 // Allocate reserves one device for the claim. It is idempotent for an
 // identical allocated claim. A released or stale claim UID is terminal.
+//
+// A claim that pins DeviceID, PoolID, and Generation — the shape a driver
+// receives from the scheduler's AllocationResult — is validated against that
+// exact device instead of running deterministic selection. The pin must name
+// an existing pool at that generation, and the device must be healthy, ready,
+// unclaimed, and unprotected.
 func (a *Allocator) Allocate(claim Claim, nowMillis int64) (Claim, error) {
 	if claim.UID == "" {
 		return Claim{}, fmt.Errorf("dra: claim has no UID")
@@ -177,7 +183,13 @@ func (a *Allocator) Allocate(claim Claim, nowMillis int64) (Claim, error) {
 		if existing.Node != claim.Node || existing.Slices != claim.Slices || existing.MemoryMiB != claim.MemoryMiB {
 			return Claim{}, fmt.Errorf("dra: claim %q was allocated with a different request", claim.UID)
 		}
+		if (claim.DeviceID != "" || claim.PoolID != "") && (existing.DeviceID != claim.DeviceID || existing.PoolID != claim.PoolID) {
+			return Claim{}, fmt.Errorf("dra: claim %q was allocated on device %q in pool %q", claim.UID, existing.DeviceID, existing.PoolID)
+		}
 		return existing, nil
+	}
+	if claim.DeviceID != "" || claim.PoolID != "" || claim.Generation != 0 {
+		return a.allocatePinned(claim, nowMillis)
 	}
 
 	type candidate struct {
@@ -223,6 +235,56 @@ func (a *Allocator) Allocate(claim Claim, nowMillis int64) (Claim, error) {
 	claim.DeviceID = chosen.device.ID
 	claim.PoolID = chosen.pool
 	claim.Generation = pool.Generation
+	claim.State = ClaimAllocated
+	a.claims[claim.UID] = claim
+	return claim, nil
+}
+
+// allocatePinned validates the caller's device choice. Every condition that
+// deterministic selection checks applies: identity, health, readiness, claim
+// exclusivity, external protection, and capacity.
+func (a *Allocator) allocatePinned(claim Claim, nowMillis int64) (Claim, error) {
+	if claim.DeviceID == "" || claim.PoolID == "" || claim.Generation <= 0 {
+		return Claim{}, fmt.Errorf("dra: claim %q pins an allocation with an incomplete identity: device %q pool %q generation %d", claim.UID, claim.DeviceID, claim.PoolID, claim.Generation)
+	}
+	pool, ok := a.pools[claim.PoolID]
+	if !ok {
+		return Claim{}, fmt.Errorf("dra: claim %q pins unknown pool %q", claim.UID, claim.PoolID)
+	}
+	if pool.Node != claim.Node {
+		return Claim{}, fmt.Errorf("dra: claim %q pins pool %q on node %q, not %q", claim.UID, claim.PoolID, pool.Node, claim.Node)
+	}
+	if pool.Generation != claim.Generation {
+		return Claim{}, fmt.Errorf("dra: claim %q pins pool %q generation %d, which is stale at generation %d", claim.UID, claim.PoolID, claim.Generation, pool.Generation)
+	}
+	index := -1
+	for i := range pool.Devices {
+		if pool.Devices[i].ID == claim.DeviceID {
+			index = i
+			break
+		}
+	}
+	if index < 0 {
+		return Claim{}, fmt.Errorf("dra: pool %q has no device %q", claim.PoolID, claim.DeviceID)
+	}
+	device := pool.Devices[index]
+	if !device.Healthy {
+		return Claim{}, fmt.Errorf("dra: device %q is unhealthy", device.ID)
+	}
+	if device.ReadyAtMillis > nowMillis {
+		return Claim{}, fmt.Errorf("dra: device %q is not ready until %d", device.ID, device.ReadyAtMillis)
+	}
+	if device.ClaimUID != "" {
+		return Claim{}, fmt.Errorf("dra: device %q is already claimed by %q", device.ID, device.ClaimUID)
+	}
+	if a.protector.InUse(device.ID) {
+		return Claim{}, fmt.Errorf("dra: device %q is protected by an external holder", device.ID)
+	}
+	if device.Card.SliceCount < claim.Slices || device.Card.MemoryMiB < claim.MemoryMiB {
+		return Claim{}, fmt.Errorf("dra: device %q cannot satisfy %d slices and %d MiB", device.ID, claim.Slices, claim.MemoryMiB)
+	}
+	pool.Devices[index].ClaimUID = claim.UID
+	a.pools[claim.PoolID] = pool
 	claim.State = ClaimAllocated
 	a.claims[claim.UID] = claim
 	return claim, nil

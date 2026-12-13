@@ -1,0 +1,89 @@
+# Conformance workload: two claims that each take one of the two synthetic
+# devices, plus a third claim that must stay unallocated once both devices
+# are held. Each pod asserts its device through the CDI mount and env.
+apiVersion: resource.k8s.io/v1beta1
+kind: ResourceClaim
+metadata:
+  name: fake-gpu-1
+  namespace: dra-driver
+spec:
+  devices:
+    requests:
+      - name: gpu
+        deviceClassName: gpu-reconcile
+---
+apiVersion: resource.k8s.io/v1beta1
+kind: ResourceClaim
+metadata:
+  name: fake-gpu-2
+  namespace: dra-driver
+spec:
+  devices:
+    requests:
+      - name: gpu
+        deviceClassName: gpu-reconcile
+---
+apiVersion: resource.k8s.io/v1beta1
+kind: ResourceClaim
+metadata:
+  name: fake-gpu-3
+  namespace: dra-driver
+spec:
+  devices:
+    requests:
+      - name: gpu
+        deviceClassName: gpu-reconcile
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: dra-conformance-1
+  namespace: dra-driver
+spec:
+  restartPolicy: Never
+  resourceClaims:
+    - name: gpu
+      resourceClaimName: fake-gpu-1
+  containers:
+    - name: test
+      image: dra-workload:e2e
+      command: ["sh", "-c", "echo DEVICE=$GPU_RECONCILE_FAKE_DEVICE CLAIM=$GPU_RECONCILE_CLAIM; cat /dev/gpu-reconcile-fake-$GPU_RECONCILE_FAKE_DEVICE >/dev/null && echo MOUNT_OK; sleep 300"]
+      resources:
+        claims:
+          - name: gpu
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: dra-conformance-2
+  namespace: dra-driver
+spec:
+  restartPolicy: Never
+  resourceClaims:
+    - name: gpu
+      resourceClaimName: fake-gpu-2
+  containers:
+    - name: test
+      image: dra-workload:e2e
+      command: ["sh", "-c", "echo DEVICE=$GPU_RECONCILE_FAKE_DEVICE CLAIM=$GPU_RECONCILE_CLAIM; cat /dev/gpu-reconcile-fake-$GPU_RECONCILE_FAKE_DEVICE >/dev/null && echo MOUNT_OK; sleep 300"]
+      resources:
+        claims:
+          - name: gpu
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: dra-conformance-3
+  namespace: dra-driver
+spec:
+  restartPolicy: Never
+  resourceClaims:
+    - name: gpu
+      resourceClaimName: fake-gpu-3
+  containers:
+    - name: test
+      image: dra-workload:e2e
+      command: ["sh", "-c", "echo should never run; sleep 300"]
+      resources:
+        claims:
+          - name: gpu

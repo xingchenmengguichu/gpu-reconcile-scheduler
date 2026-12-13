@@ -1,0 +1,24 @@
+# kind single-node configuration for DRA conformance. The feature gate must
+# reach the control-plane components (the cluster-level featureGates section)
+# and the kubelet (kubeadmConfigPatches); the resource.k8s.io/v1beta1 API is
+# beta-disabled in 1.32 and needs an explicit runtime config on the API
+# server; containerd needs the CDI spec dirs so prepared claims resolve at
+# container creation.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+featureGates:
+  DynamicResourceAllocation: true
+runtimeConfig:
+  resource.k8s.io/v1beta1: true
+kubeadmConfigPatches:
+  - |
+    kind: InitConfiguration
+    nodeRegistration:
+      kubeletExtraArgs:
+        feature-gates: "DynamicResourceAllocation=true"
+containerdConfigPatches:
+  - |-
+    [plugins."io.containerd.grpc.v1.cri"]
+      enable_cdi = true
+    [plugins."io.containerd.grpc.v1.cri".cdi]
+      cdi_spec_dirs = ["/etc/cdi", "/var/run/cdi"]

@@ -66,5 +66,6 @@ build_one() {
 
 build_one extender deploy/images/Dockerfile.extender . cmd/gpu-reconcile-scheduler/main.go "$version"
 build_one partition deploy/images/Dockerfile.partition . plugins/partition/main.go "partition-${version}"
+build_one dra-driver deploy/images/Dockerfile.dra-driver . plugins/dra-driver/go.mod "dra-driver-${version}"
 
 echo "build-images: done; no images were pushed"

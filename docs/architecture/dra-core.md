@@ -1,14 +1,19 @@
 # DRA allocation core
 
-Status: **prototype core plus a fake node driver**. This is not a deployed
-Kubernetes DRA driver. It does not register with kubelet, publish
-`ResourceSlice` objects through the Kubernetes API, prepare CDI devices, or run
-in a cluster. It is the allocation logic a driver can wrap.
+Status: **allocation core plus a real DRA driver module**. The core (`pkg/dra`)
+is dependency-free allocation logic. The driver module
+(`plugins/dra-driver`, a nested Go module) wraps it with the Kubernetes
+integration: kubelet plugin registration, `ResourceSlice` publication, CDI
+spec files, and the `dra.v1beta1.DRAPlugin` gRPC surface. It runs against a
+real kubelet, scheduler, and container runtime in the kind single-node
+conformance ([evidence/dra-conformance.md](../../evidence/dra-conformance.md)).
+The devices it publishes are synthetic, so this is not GPU enforcement on
+hardware.
 
 The standard extender decides a node. DRA is the credible path to a card-level
 guarantee because the device identity becomes part of the pod spec: the
 scheduler allocates a claim whose device is the card. This page describes the
-core that a driver and a scheduler integration would call.
+core that the driver module calls.
 
 ## Model
 
@@ -20,6 +25,13 @@ core that a driver and a scheduler integration would call.
 | `Protector` | Optional external in-use view, such as a ledger binding |
 | `Allocator` | Concurrency-safe allocation, release, pool replacement, validation |
 | `Driver` | Fake node lifecycle: prepare allocates once, unprepare releases |
+
+The core serves two allocation paths. Without a pinned device it runs
+deterministic selection (smallest device ID, then pool ID). With a pinned
+device — `Claim{DeviceID, PoolID, Generation}`, the shape the driver builds
+from the scheduler's `AllocationResult` — it validates that exact device:
+identity, health, readiness, exclusivity, external protection, capacity, and
+pool generation must all match before the claim binds.
 
 The implementation is in `pkg/dra`. It imports only `pkg/model` and the Go
 standard library.
@@ -66,19 +78,23 @@ standard library.
 - pool generation replacement and stale claims;
 - request larger than the device;
 - duplicate device identity across pools;
-- fake driver prepare/unprepare, including repeated unprepare.
+- fake driver prepare/unprepare, including repeated unprepare;
+- pinned allocations: valid pins bind, changed pins are rejected, a pin on a
+  taken device or a stale generation fails.
+
+`plugins/dra-driver/internal/driver` adds a wire-level conformance test: the
+real gRPC server over a unix socket answers `GetInfo` (service name
+`v1beta1.DRAPlugin`), `NodePrepareResources`, and `NodeUnprepareResources`.
 
 ## What remains
 
-- Kubernetes DRA API types, `ResourceSlice`/`ResourceClaim` publication, and a
-  real kubelet plugin registration.
-- CDI device injection and the device plugin/DRA driver plumbing.
-- Scheduler integration: claim creation, node selection, and claim status.
-- Cluster conformance: prepare/unprepare retries, pod restart, node restart,
-  and device health changes.
-- MIG/partition layout and pool replacement during a live workload.
-- A real multi-node GPU test. Until then, no card-level enforcement claim.
+- Cluster-scale hardening: driver persistence across restarts, pool refresh
+  during a live claim, device health changes, and node restarts are not
+  exercised; the driver is in-memory.
+- MIG/partition layout and per-partition capacity.
+- A real multi-node GPU test. Until then, no card-level enforcement claim on
+  hardware.
 
-The standard extender remains the supported node-level integration. A DRA
-driver can call this core, but the core alone does not make the kubelet use a
-device.
+The kind conformance proves the scheduler → driver → kubelet → CDI → runtime
+path with synthetic devices. The standard extender remains the supported
+node-level integration.

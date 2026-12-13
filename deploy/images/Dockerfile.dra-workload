@@ -1,0 +1,4 @@
+# The conformance workload image: busybox rebuilt locally. The containerd
+# image store's `docker save` can drop blobs for pulled images, which breaks
+# importing into kind nodes; a rebuilt image has complete local content.
+FROM busybox:1.36
