@@ -1,9 +1,13 @@
 {{- if .Values.collector.enabled }}
-{{- if not .Values.admin.enabled }}
-{{- fail "collector.enabled requires admin.enabled=true and an admin token secret" }}
+{{- $secretName := .Values.collector.existingSecret | default .Values.admin.existingSecret }}
+{{- $tokenKey := .Values.collector.tokenKey | default .Values.admin.tokenKey }}
+{{- if not $secretName }}
+{{- fail "collector.enabled requires collector.existingSecret or admin.existingSecret so the collector can authenticate" }}
 {{- end }}
-{{- if not .Values.admin.existingSecret }}
-{{- fail "collector.enabled requires admin.existingSecret so the collector can authenticate" }}
+{{- if not .Values.collector.pushURL }}
+{{- if not .Values.admin.enabled }}
+{{- fail "collector.enabled without collector.pushURL requires admin.enabled=true so the chart serves the admin listener" }}
+{{- end }}
 {{- end }}
 {{- $pushURL := .Values.collector.pushURL | default (printf "http://%s:%v/admin/telemetry" (include "gpu-reconcile-scheduler.fullname" .) .Values.admin.port) }}
 apiVersion: v1
@@ -16,25 +20,34 @@ metadata:
 data:
   collect.sh: |
     #!/bin/sh
-    set -eu
+    # Failures are logged and retried on the next interval; the loop must not
+    # exit (a container restart would lose the interval cadence and spam the
+    # pod events).
+    set -u
     case "$PUSH_URL" in
       *\?*) sep='&' ;;
       *) sep='?' ;;
     esac
     while true; do
-      nvidia-smi --query-gpu=index,memory.total,memory.used,memory.free \
-        --format=csv,noheader,nounits > /tmp/gpu.csv
-      gpu-reconcile-scheduler telemetry collect \
-        -input /tmp/gpu.csv \
-        -output /tmp/snapshot.json \
-        -node "$NODE_NAME" \
-        -form "{{ .Values.collector.form }}" \
-        -slice-count {{ .Values.collector.sliceCount }} \
-        {{- if .Values.collector.declaredFile }}
-        -declared-file "{{ .Values.collector.declaredFile }}" \
-        {{- end }}
-        -push-url "$PUSH_URL${sep}node=$NODE_NAME" \
-        -push-token-env EXTENDER_ADMIN_TOKEN
+      if nvidia-smi --query-gpu=index,memory.total,memory.used,memory.free \
+        --format=csv,noheader,nounits > /tmp/gpu.csv 2>/tmp/nvidia-smi.err; then
+        if ! gpu-reconcile-scheduler telemetry collect \
+          -input /tmp/gpu.csv \
+          -output /tmp/snapshot.json \
+          -node "$NODE_NAME" \
+          -form "{{ .Values.collector.form }}" \
+          -slice-count {{ .Values.collector.sliceCount }} \
+          {{- if .Values.collector.declaredFile }}
+          -declared-file "{{ .Values.collector.declaredFile }}" \
+          {{- end }}
+          -push-url "$PUSH_URL${sep}node=$NODE_NAME" \
+          -push-token-env EXTENDER_ADMIN_TOKEN; then
+          echo "collect failed; retrying on the next interval" >&2
+        fi
+      else
+        cat /tmp/nvidia-smi.err >&2 || true
+        echo "nvidia-smi failed; retrying on the next interval" >&2
+      fi
       sleep {{ .Values.collector.interval }}
     done
 ---
@@ -80,8 +93,8 @@ spec:
             - name: EXTENDER_ADMIN_TOKEN
               valueFrom:
                 secretKeyRef:
-                  name: {{ .Values.admin.existingSecret }}
-                  key: {{ .Values.admin.tokenKey }}
+                  name: {{ $secretName }}
+                  key: {{ $tokenKey }}
           resources:
             {{- toYaml .Values.collector.resources | nindent 12 }}
           securityContext:
