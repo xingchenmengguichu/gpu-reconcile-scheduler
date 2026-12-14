@@ -16,6 +16,7 @@ Every public claim in this repository has a page. A page separates what was meas
 | [trace-replay.md](trace-replay.md) | Deterministic 1,000-pod replay | Declared 1,150 failed startup attempts → 0; all paths 1,000/1,000; cumulative fairness is worse on this trace | `go run ./cmd/gpu-reconcile-scheduler sim -scenario trace` |
 | [dra-conformance.md](dra-conformance.md) | DRA driver on kind | Single/two-node: real kubelet registers the driver, the scheduler allocates claims, CDI injects stand-in devices; restart keeps claims bound | `bash test/e2e/dra/run.sh`; `bash test/e2e/dra/run-multi.sh` |
 | [dense-packing.md](dense-packing.md) | Dense light-edge packing | 5,000 small pods / 80 small cards: declared 8,690 failed starts → 0; 91% slice and 93% memory fill; pack 0→0.5 adds 0.2 pp | `go run ./cmd/gpu-reconcile-scheduler sim -scenario dense` |
+| [dense-sensitivity.md](dense-sensitivity.md) | Dense sweep across cards, hold, and margin | 27 cells: gate 0 failures and 5,000 starts everywhere; declared-only fails in 21/27 (none at 120 cards with hold ≤512 MiB); Packing −0.625 to +0.312 pp; margin no start cost | `go run ./experiments/dense-sensitivity -out experiments/dense-sensitivity/data/dense-sensitivity.csv` |
 | [trust-check.md](trust-check.md) | Cross-channel trust | **Not implemented**: the gate admits on measured alone; a negative test pins that behavior | `go test ./pkg/reconcile -run TestGateDoesNotCompareChannels -v` |
 | [boundaries.md](boundaries.md) | Claim limits | None | `make demo` |
 

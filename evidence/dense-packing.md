@@ -37,7 +37,7 @@ The `dense-fill` and `dense-fairness` lines are pinned by `pkg/scenarios/scenari
 ## Boundary
 
 - Synthetic and deterministic. No cluster, no GPU, no wall-clock. The 8,690 failures are modeled admission failures, not real container crashes.
-- One fixed profile. A different fleet size, pod-size mix, hold size, or tick budget can change the failure count and the packing delta; do not generalize the 0.2 pp density delta.
+- One fixed profile. A different fleet size, pod-size mix, hold size, or tick budget can change the failure count and the packing delta; do not generalize the 0.2 pp density delta. The [dense-sensitivity](dense-sensitivity.md) sweep varies the card count, hold, and margin: the declared-only failure count reaches zero at 120 cards with a 256 or 512 MiB hold.
 - The Packing term scores slices, not memory bytes; on this profile memory is the binding constraint for some cards, so slice-based packing is a coarse signal (see `docs/architecture` scoring notes).
 - The trace starts from an empty fleet; no steady-state arrival mix, no preemption, no eviction.
 - This is not a comparison against another scheduler and not a production workload.
