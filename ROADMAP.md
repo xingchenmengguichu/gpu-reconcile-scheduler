@@ -11,6 +11,7 @@ This roadmap is directional, not a commitment. Items move when tests, evidence, 
 | Standard kube-scheduler extender | Beta | `/extender/{filter,prioritize,preempt}`; node-level; needs a telemetry snapshot; no device enforcement |
 | CLI and MCP server | Beta | One binary; read-only MCP tools |
 | Operator console | Beta | Separate admin listener, disabled by default |
+| Telemetry collector | Beta | `telemetry collect` with admin push and Helm DaemonSet; local/CI kind e2e; image not published |
 | kube-scheduler framework adapter | Alpha | Scheduler-agnostic lifecycle is stable; the framework adapter is a scaffold |
 | Gang and preemption planning | Beta | All-or-none planning and victim selection; not wired to a cluster |
 | Real GPU validation | Single-card anchor | No production or multi-node claim |
@@ -25,11 +26,12 @@ This roadmap is directional, not a commitment. Items move when tests, evidence, 
 - Keep the 1,000-pod trace replay deterministic and separate from the unrun upstream comparison.
 - Keep the layout guard and the evidence provenance test green.
 - Keep [evidence/boundaries.md](evidence/boundaries.md) in sync with every claim.
+- Keep the [assessment](docs/architecture/assessment-2026-12.md) and [gap register](docs/operations/gap-register.md) current; a stale page is a defect.
 
 ## Next
 
-- Device enforcement: the dependency-free DRA allocation core (`pkg/dra`) covers pools, devices, claims, generations, in-use protection, ready delay, and a fake node lifecycle. `plugins/dra-driver` wraps it as a real kubelet DRA driver — plugin registration, ResourceSlice publication, CDI devices, a file-backed prepared-claim journal replayed on restart, and generation bumps when the device set changes. Single- and two-node kind conformance pass with synthetic devices (see [the DRA evidence page](evidence/dra-conformance.md)). The remaining work is a real multi-node GPU test, larger-cluster pool collision, and MIG/partition layout. See [DRA allocation core](docs/architecture/dra-core.md). A framework plugin alone does not make the kubelet use the chosen card; the standard device plugin API cannot read pod metadata.
-- Multi-node telemetry delivery: the extender merges a directory, the Helm collector DaemonSet template is shipped, and the collector image is not published. The declared view can be injected with `-declared-file`.
+- Device enforcement: the dependency-free DRA allocation core (`pkg/dra`) covers pools, devices, claims, generations, in-use protection, ready delay, and a fake node lifecycle. `plugins/dra-driver` wraps it as a real kubelet DRA driver — plugin registration, ResourceSlice publication, CDI devices, a file-backed prepared-claim journal replayed on restart, and a ResourceSlice generation bump when the device set changes; allocator/claim generation consistency is an open P0 (F-03). Single- and two-node kind conformance pass with synthetic devices (see [the DRA evidence page](evidence/dra-conformance.md)). The remaining work is a real multi-node GPU test, larger-cluster pool collision, and MIG/partition layout. See [DRA allocation core](docs/architecture/dra-core.md). A framework plugin alone does not make the kubelet use the chosen card; the standard device plugin API cannot read pod metadata.
+- Multi-node telemetry delivery: the extender merges a directory, the Helm collector DaemonSet template is shipped, and a local/CI kind e2e covers the collector image's push and filter path. The collector image is not published. The declared view can be injected with `-declared-file`.
 - Weighted service ledger: wire the library into a queue or scorer with a pre-registered experiment.
 - Capacity audit: `pkg/audit` implements the read-only A1–A4 checker over lease and directory snapshots, but it has no consumer or CLI. A CLI waits for a durable event stream.
 - Queue and quota admission above the device layer, with a clear Kueue boundary.
