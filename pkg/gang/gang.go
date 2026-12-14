@@ -196,10 +196,13 @@ func reserve(exec *execute.Executor, placements []model.Placement, pods []model.
 				Unreserve(exec, plan.LeaseIDs, nowMillis)
 				return Plan{}, fmt.Errorf("gang: pod %q: gate rejected card %q: %s", pods[i].ID, card.ID, decision.Reason)
 			}
-			if decision := checker.Check(pods[i], card); !decision.Admit {
-				Unreserve(exec, plan.LeaseIDs, nowMillis)
-				return Plan{}, fmt.Errorf("gang: pod %q: feasibility rejected card %q: %s", pods[i].ID, card.ID, decision.Reason)
-			}
+		}
+		// Feasibility is always checked. Reserve (the ungated path) must not
+		// skip the stale, slice, and declared-memory checks just because the
+		// caller did not pass a gate.
+		if decision := checker.Check(pods[i], card); !decision.Admit {
+			Unreserve(exec, plan.LeaseIDs, nowMillis)
+			return Plan{}, fmt.Errorf("gang: pod %q: card %q failed feasibility: %s", pods[i].ID, card.ID, decision.Reason)
 		}
 		lease := exec.Reserve(pods[i], placement, nowMillis)
 		if lease.ID == "" {

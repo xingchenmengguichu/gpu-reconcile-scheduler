@@ -36,6 +36,11 @@ func (s Scorer) Score(pod model.Pod, card model.Card) float64 {
 	if pod.Slices > card.FreeSlices() {
 		return 0
 	}
+	// A score must never override a memory hard constraint. Check both views so
+	// a declared fit on a card with no measured room (or the reverse) scores 0.
+	if pod.MemoryMiB > card.DeclaredFreeMiB || pod.MemoryMiB > card.MeasuredFreeMiB {
+		return 0
+	}
 	if s.Weights.Interference < 0 || s.Weights.Gap < 0 || s.Weights.Packing < 0 {
 		return 0
 	}
