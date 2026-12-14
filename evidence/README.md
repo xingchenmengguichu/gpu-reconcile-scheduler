@@ -9,6 +9,7 @@ Every public claim in this repository has a page. A page separates what was meas
 | [reconcile-gate.md](reconcile-gate.md) | Pre-bind reconciliation | Demo: 4 first-pass starts / 4 startup failures → 0 failures; 8/8 eventual | `go run ./cmd/gpu-reconcile-scheduler sim -scenario reconcile` |
 | [real-gap-anchor.md](real-gap-anchor.md) | Dual-track directory | Seven historical rows: gap `1088 + H` MiB; Spearman 1.0 | `go run ./cmd/gpu-reconcile-scheduler sim -scenario real-gap` |
 | [real-gap-remeasurement.md](real-gap-remeasurement.md) | Fresh single-card sweep | 280 rows: gap `1089 + H` MiB; max residual 0; raw CSV shipped | `python experiments/real-gap-anchor/measure.py`; `go run ./cmd/gpu-reconcile-scheduler sim -scenario real-gap` |
+| [small-pod-anchor.md](small-pod-anchor.md) | Many small tenants | ~90 MiB per small process beyond its hold; 8×256 MiB measures 2,749 MiB vs 2,048 declared | `python experiments/small-pod-anchor/measure_many.py --groups 1:256,2:256,4:256,8:256,4:512` |
 | [interference-placement.md](interference-placement.md) | Measured-load score | Demo 0/8 → 8/8 sensitive | `go run ./cmd/gpu-reconcile-scheduler sim -scenario interference` |
 | [idle-reclaim.md](idle-reclaim.md) | Five-state lease and reclaim | Demo 1 → 0 leases, free 6144 → 8192 MiB | `go run ./cmd/gpu-reconcile-scheduler sim -scenario reclaim` |
 | [governance-ledger.md](governance-ledger.md) | Cumulative fairness ledger | Demo 8.33 → 1.67 pp | `go run ./cmd/gpu-reconcile-scheduler sim -scenario ledger` |
