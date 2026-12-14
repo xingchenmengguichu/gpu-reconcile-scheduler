@@ -73,6 +73,7 @@ scenario=interference stock_sensitive=0/8 aware_sensitive=8/8
 scenario=reclaim active_before=1 reclaimed=1 free_mib=6144->8192
 scenario=ledger instantaneous=8.33pp cumulative=1.67pp
 scenario=real-gap H=0..6144 gap=1088+H spearman=1.0
+scenario=dense pods=5000 cards=80 declared_started=5000 declared_startup_failures=8690 gate_started=5000 gate_startup_failures=0 scored_started=5000 scored_startup_failures=0
 ```
 
 </details>

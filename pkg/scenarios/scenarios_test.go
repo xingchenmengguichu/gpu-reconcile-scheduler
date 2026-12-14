@@ -50,7 +50,27 @@ func TestRunUnknown(t *testing.T) {
 }
 
 func TestNames(t *testing.T) {
-	if len(Names()) != 8 {
+	if len(Names()) != 9 {
 		t.Fatalf("names = %v", Names())
+	}
+}
+
+// TestDenseExactValues pins the published dense-scenario numbers. The line is
+// also in hack/expected-demo.txt; these assertions make a silent drift fail
+// the unit tests before the docs check.
+func TestDenseExactValues(t *testing.T) {
+	var buffer bytes.Buffer
+	if err := Run("dense", &buffer); err != nil {
+		t.Fatal(err)
+	}
+	output := buffer.String()
+	for _, want := range []string{
+		"scenario=dense pods=5000 cards=80 declared_started=5000 declared_startup_failures=8690 gate_started=5000 gate_startup_failures=0 scored_started=5000 scored_startup_failures=0",
+		"dense-fill packing=off slice_peak=90.9% mem_peak=93.3% cards_peak=80 pods_per_card=7.3",
+		"dense-fill packing=on slice_peak=91.1% mem_peak=93.5% cards_peak=80 pods_per_card=7.3",
+	} {
+		if !strings.Contains(output, want) {
+			t.Fatalf("dense output misses %q:\n%s", want, output)
+		}
 	}
 }
