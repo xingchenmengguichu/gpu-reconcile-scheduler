@@ -87,6 +87,42 @@ func TestInfeasibleCardScoresZero(t *testing.T) {
 	}
 }
 
+func TestScoreRejectsInsufficientMemory(t *testing.T) {
+	scorer := Scorer{Weights: Weights{Interference: 1, Gap: 1, Packing: 1}}
+	pod := model.Pod{Slices: 1, MemoryMiB: 1024}
+	cases := []struct {
+		name string
+		card model.Card
+	}{
+		{
+			name: "declared-short",
+			card: model.Card{
+				ID: "declared-short", SliceCount: 8, MemoryMiB: 8192,
+				DeclaredFreeMiB: 512, MeasuredFreeMiB: 8192,
+			},
+		},
+		{
+			name: "measured-short",
+			card: model.Card{
+				ID: "measured-short", SliceCount: 8, MemoryMiB: 8192,
+				DeclaredFreeMiB: 8192, MeasuredFreeMiB: 512,
+			},
+		},
+	}
+	for _, tc := range cases {
+		if score := scorer.Score(pod, tc.card); score != 0 {
+			t.Fatalf("%s: card without enough memory should score 0, got %f", tc.name, score)
+		}
+	}
+	exact := model.Card{
+		ID: "exact", SliceCount: 8, MemoryMiB: 8192,
+		DeclaredFreeMiB: 1024, MeasuredFreeMiB: 1024,
+	}
+	if score := scorer.Score(pod, exact); score <= 0 {
+		t.Fatalf("a card with exactly enough memory should score above 0, got %f", score)
+	}
+}
+
 func TestScoreBounds(t *testing.T) {
 	scorer := Scorer{Weights: Weights{Interference: 2, Gap: 1, Packing: 0.5}}
 	pod := model.Pod{Slices: 1, MemoryMiB: 1024}

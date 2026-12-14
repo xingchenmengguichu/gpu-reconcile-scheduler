@@ -436,3 +436,23 @@ func TestReserveRejectsMeasuredShortfall(t *testing.T) {
 		t.Fatalf("failed reserve mutated the card: %+v", card)
 	}
 }
+
+func TestReserveRejectsStaleWithoutGate(t *testing.T) {
+	cards := []model.Card{{
+		ID: "card-0", Node: "node-0", SliceCount: 4, MemoryMiB: 8192,
+		DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192, Stale: true,
+	}}
+	exec := newExecutor(cards)
+	_, err := Reserve(exec,
+		[]model.Placement{{Node: "node-0", CardID: "card-0"}},
+		[]model.Pod{{ID: "pod-0", Slices: 1, MemoryMiB: 1024}},
+		0,
+	)
+	if err == nil {
+		t.Fatal("expected a stale-card error")
+	}
+	card, _ := exec.Directory.Card("card-0")
+	if card.UsedSlices != 0 || card.MeasuredFreeMiB != 8192 {
+		t.Fatalf("failed reserve mutated the card: %+v", card)
+	}
+}

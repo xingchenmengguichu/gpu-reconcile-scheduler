@@ -54,6 +54,7 @@ nav:
       - Repository layout: docs/architecture/repository-layout.md
       - First principles: docs/architecture/first-principles.md
       - Design review: docs/architecture/design-review.md
+      - Assessment 2026-12: docs/architecture/assessment-2026-12.md
       - Device enforcement: docs/architecture/device-enforcement.md
   - Interfaces: docs/interfaces/README.md
   - Glossary: docs/glossary.md
@@ -73,6 +74,7 @@ nav:
       - CI: docs/operations/ci.md
       - Publication checklist: docs/operations/publication-checklist.md
       - Maintenance: docs/operations/maintenance.md
+      - Gap register: docs/operations/gap-register.md
   - Integrations:
       - CLI: docs/integrations/cli.md
       - MCP: docs/integrations/mcp.md
