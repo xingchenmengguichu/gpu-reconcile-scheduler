@@ -121,9 +121,12 @@ sed -e "s|IMAGE_PLACEHOLDER|$IMAGE|g" test/e2e/kind/capacity-extender.yaml >"$tm
 kubectl -n "$NAMESPACE" apply -f "$tmp/extender.yaml"
 kubectl -n "$NAMESPACE" rollout status deployment/gpu-reconcile-capacity --timeout=180s
 
-# The second scheduler instance opts pods in with schedulerName and calls the
-# capacity extender through its Service.
+# The second scheduler instance opts pods in with its own schedulerName so a
+# co-located scheduler from another e2e (same cluster, different namespace)
+# cannot pick up these pods, and calls the capacity extender through its
+# Service.
 sed -e "s/NAMESPACE/$NAMESPACE/g" -e "s/gpu-reconcile-scheduler\./gpu-reconcile-capacity./g" \
+  -e "s/schedulerName: gpu-reconcile-scheduler/schedulerName: gpu-reconcile-capacity-scheduler/" \
   test/e2e/kind/scheduler-config.yaml >"$tmp/scheduler-config.yaml"
 kubectl -n "$NAMESPACE" create configmap scheduler-config \
   --from-file=config.yaml="$tmp/scheduler-config.yaml" \
@@ -250,7 +253,7 @@ metadata:
   annotations:
     gpu-reconcile/memory-mib: "1024"
 spec:
-  schedulerName: gpu-reconcile-scheduler
+  schedulerName: gpu-reconcile-capacity-scheduler
   restartPolicy: Never
   containers:
     - name: app
