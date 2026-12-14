@@ -97,3 +97,51 @@ jobs:
           kubectl -n dra-driver logs daemonset/dra-driver || true
           kubectl -n dra-driver describe pod || true
           kubectl get resourceslices -o yaml || true
+
+  kind-dra-multi:
+    name: kind DRA multi-node
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Detect prerequisites
+        id: preflight
+        run: |
+          ready=true
+          reason=""
+          if ! docker info >/dev/null 2>&1; then
+            ready=false
+            reason="Docker is unavailable"
+          fi
+          echo "ready=$ready" >> "$GITHUB_OUTPUT"
+          echo "reason=$reason" >> "$GITHUB_OUTPUT"
+
+      - name: Report preflight result
+        if: steps.preflight.outputs.ready != 'true'
+        run: |
+          echo "::notice::multi-node DRA conformance skipped: ${{ steps.preflight.outputs.reason }}"
+
+      - name: Create two-node kind cluster
+        if: steps.preflight.outputs.ready == 'true'
+        uses: helm/kind-action@v1
+        with:
+          cluster_name: gpu-reconcile-dra-multi
+          node_image: kindest/node:v1.32.0
+          config: deploy/dra/kind-config-multi.yaml
+
+      - name: Run multi-node DRA conformance
+        if: steps.preflight.outputs.ready == 'true'
+        env:
+          CLUSTER_NAME: gpu-reconcile-dra-multi
+          SKIP_CLUSTER_CREATE: "1"
+        run: bash test/e2e/dra/run-multi.sh
+
+      - name: Collect logs on failure
+        if: failure()
+        run: |
+          kubectl get nodes -o wide || true
+          kubectl get pods -A -o wide || true
+          kubectl -n dra-driver logs daemonset/dra-driver || true
+          kubectl get resourceslices -o yaml || true

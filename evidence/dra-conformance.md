@@ -2,24 +2,25 @@
 
 ## Claim
 
-The DRA driver module (`plugins/dra-driver`) passes single-node kind conformance on Kubernetes 1.32: a real kubelet discovers the driver through plugin registration, the default scheduler allocates `ResourceClaim` objects against the driver's published `ResourceSlice`, the driver prepares devices through `NodePrepareResources`, and the container runtime injects the CDI devices into the pod. Two claims bind to distinct devices; a third claim stays unallocated because both devices are held.
+The DRA driver module (`plugins/dra-driver`) passes kind conformance on Kubernetes 1.32, on one node and on two: a real kubelet discovers the driver through plugin registration, the default scheduler allocates `ResourceClaim` objects against the driver's published `ResourceSlice`, the driver prepares devices through `NodePrepareResources`, and the container runtime injects the CDI devices into the pod. On one node, two claims bind to distinct devices and a third claim stays unallocated because both devices are held; a driver-pod restart keeps both claims bound. On two nodes, each node publishes its own node-named pool and the workload spans both.
 
 ## Setup
 
-- kind cluster `gpu-reconcile-dra` from `deploy/dra/kind-config.yaml`: `kindest/node:v1.32.0`, the `DynamicResourceAllocation` feature gate on the API server, scheduler, controller manager, and kubelet, and containerd CDI spec dirs.
+- kind cluster from `deploy/dra/kind-config.yaml`: `kindest/node:v1.32.0`, the `DynamicResourceAllocation` feature gate on the API server, scheduler, controller manager, and kubelet, `resource.k8s.io/v1beta1` runtime config, and containerd's CDI support. The default cluster name carries the script PID so concurrent runs cannot collide, and every `kubectl` call runs against a throwaway kubeconfig.
 - Driver image `dra-driver:e2e`, built from `deploy/images/Dockerfile.dra-driver` (repo-root context, nested module) and loaded into kind. The image is built locally and never pushed.
 - `deploy/dra/`: RBAC (ResourceSlice write, ResourceClaim read), `DeviceClass gpu-reconcile` selecting `device.driver == 'dra.gpu-reconcile.io'`, and the driver DaemonSet publishing two synthetic devices per node with 8 GiB each.
-- `deploy/dra/workload.yaml`: three claims and three pods. Pods 1 and 2 print their `GPU_RECONCILE_FAKE_DEVICE` env var, read the injected device node at `/dev/<device>`, and sleep; pod 3 must never start.
+- `deploy/dra/workload.yaml`: three claims and three pods. Pods 1 and 2 print their `GPU_RECONCILE_FAKE_DEVICE` env var, read the injected device node at `/dev/gpu-reconcile-fake-<device>`, and sleep; pod 3 must never start.
+- `deploy/dra/kind-config-multi.yaml`: the same stack plus a worker node (the kubelet gate is set on both the init and join paths) for the two-node run.
 
 The devices are synthetic: the node pre-creates stand-in character devices `/dev/gpu-reconcile-fake-<device>` (`mknod`, major 1 minor 3, the null device), and a prepared container gets one env var plus the stand-in device injected under the same path. This proves the scheduling and device plumbing with the same CDI injection mechanism real GPU drivers use, not GPU hardware.
 
 ## Baseline
 
-Without a registered driver, the scheduler cannot allocate the claims: pods 1 and 2 stay Pending with `unsatisfiable` claims and nothing proves the CDI path. The tested run deploys the driver DaemonSet before the workload, so the only difference is the driver being present and registered.
+Without a registered driver, the scheduler cannot allocate the claims: pods 1 and 2 stay Pending with `unsatisfiable` claims and nothing proves the CDI path. The tested runs deploy the driver DaemonSet before the workload, so the only difference is the driver being present and registered.
 
 ## Result
 
-`bash test/e2e/dra/run.sh` exits 0. The driver DaemonSet becomes ready, the driver publishes `ResourceSlice` `dra-gpu-reconcile-io-<node>` with devices `gpu-0` and `gpu-1` at pool generation 1, kubelet registers the plugin on the registration socket, and the two workload pods reach `Running` with distinct injected devices. The third claim receives no `status.allocation` and pod 3 stays Pending for the full 120-second window.
+`bash test/e2e/dra/run.sh` exits 0. The driver DaemonSet becomes ready, the driver publishes `ResourceSlice` `dra-gpu-reconcile-io-<node>` with devices `gpu-0` and `gpu-1` at pool generation 1, kubelet registers the plugin on the registration socket, and the two workload pods reach `Running` with distinct injected devices. The third claim receives no `status.allocation` and pod 3 stays Pending for the full 120-second window. The driver pod restart replays the persisted journal and keeps both claims bound.
 
 The run's own assertions cover each step: exactly two published devices, `DEVICE=gpu-0 ... MOUNT_OK` in pod 1 and `DEVICE=gpu-1 ... MOUNT_OK` in pod 2 (distinct devices, each `MOUNT_OK` meaning the pod read its injected `/dev/gpu-reconcile-fake-<device>` node), no allocation for the over-subscribed claim, and a driver-pod restart that keeps both claims bound (the state journal is replayed, the CDI spec files are rewritten, and the unchanged device set keeps generation 1). The passing run's log ends:
 
@@ -36,21 +37,34 @@ driver restart recovered both claims (pods Running, CDI specs rewritten, generat
 
 The claim UIDs are per-run kube object UIDs and differ between runs.
 
+The multi-node script (`test/e2e/dra/run-multi.sh`) runs the same stack on a two-node cluster (`deploy/dra/kind-config-multi.yaml`) and exits 0 with:
+
+```text
+gpu-reconcile-dra-multi-992201-control-plane gpu-reconcile-dra-multi-992201-control-plane
+gpu-reconcile-dra-multi-992201-worker gpu-reconcile-dra-multi-992201-worker
+published devices: 4 across 2 pools
+nodes hosting workloads: 2
+== multi-node DRA conformance passed ==
+```
+
+Each node publishes one ResourceSlice whose pool name equals its node name (so pools cannot collide), and the three-pod workload spans both nodes.
+
 ## Boundary
 
 - Synthetic devices. No GPU hardware, no CUDA, no real memory accounting: the injected nodes are stand-in null devices and the env var is a label.
-- Single node, single driver replica, single run. No multi-node pool collision and no pool refresh under a live claim.
+- Two nodes is the largest run. No larger-cluster pool collision testing and no pool refresh under a live claim.
 - The driver keeps a file-backed journal of prepared claims and replays it on a driver-pod restart; a node restart clears the journal and the stand-in nodes, so kubelet re-prepares everything after that. There is no leader election and no reclaim controller.
 - This is a fixture proving the DRA path, not a production driver. The card-level enforcement claim on real GPUs remains open; see [evidence/boundaries.md](boundaries.md).
-- The kind run needs Docker, kind, kubectl, and network access to pull `kindest/node:v1.32.0`, `golang:1.27-bookworm`, `gcr.io/distroless/static-debian12:nonroot`, and `busybox:1.36`.
+- The kind runs need Docker, kind, kubectl, and network access to pull `kindest/node:v1.32.0`, `golang:1.27-bookworm`, `gcr.io/distroless/static-debian12:nonroot`, and `busybox:1.36`.
 
 ## Reproduce
 
 ```bash
 export PATH="$(go env GOPATH)/bin:$PATH"   # kind must be on PATH
-bash test/e2e/dra/run.sh
+bash test/e2e/dra/run.sh                   # single node, includes the restart segment
+bash test/e2e/dra/run-multi.sh             # two nodes
 # Optional, for the unit and gRPC socket conformance:
 (cd plugins/dra-driver && go test ./...)
 ```
 
-The script builds the driver image, creates and deletes the kind cluster, deploys `deploy/dra/`, and prints `== DRA conformance passed ==` on success. `KEEP_CLUSTER=1` keeps the cluster for inspection; `SKIP_CLUSTER_CREATE=1` reuses an existing cluster created with `deploy/dra/kind-config.yaml`.
+The scripts build the images, create and delete their kind clusters, deploy `deploy/dra/`, and print `== DRA conformance passed ==` / `== multi-node DRA conformance passed ==` on success. `KEEP_CLUSTER=1` keeps a cluster for inspection; `SKIP_CLUSTER_CREATE=1` reuses an existing cluster created with the matching config file.
