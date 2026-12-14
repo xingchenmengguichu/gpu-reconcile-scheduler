@@ -54,7 +54,12 @@ for tool in docker kind kubectl curl base64; do
   fi
 done
 
-tmp="$(mktemp -d)"
+# Isolate kubectl from the operator's default kubeconfig, like the capacity,
+# collector, and DRA scripts. A local e2e must never act on the current context.
+KUBECONFIG_DIR="$(mktemp -d)"
+export KUBECONFIG="${KUBECONFIG_DIR}/kubeconfig"
+tmp="$KUBECONFIG_DIR/work"
+mkdir -p "$tmp"
 created_cluster=0
 pf_pid=""
 cleanup() {
@@ -64,7 +69,7 @@ cleanup() {
   if [ "$created_cluster" = "1" ] && [ "$KEEP_CLUSTER" != "1" ]; then
     kind delete cluster --name "$CLUSTER_NAME" >/dev/null 2>&1 || true
   fi
-  rm -rf "$tmp"
+  rm -rf "$KUBECONFIG_DIR"
 }
 trap cleanup EXIT
 
@@ -75,6 +80,8 @@ if ! kind get clusters 2>/dev/null | grep -qx "$CLUSTER_NAME"; then
   fi
   kind create cluster --name "$CLUSTER_NAME" --wait 180s
   created_cluster=1
+else
+  kind export kubeconfig --name "$CLUSTER_NAME" --kubeconfig "$KUBECONFIG"
 fi
 
 echo "e2e: building and loading the extender image"

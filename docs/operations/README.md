@@ -1,6 +1,6 @@
 # Operations
 
-The reference core is a research prototype. This page covers the signals you can observe in the simulator and the extension surfaces, and the failure paths you can diagnose. It is not a production runbook. For triage cadence, deprecation, and release maintenance, see [maintenance.md](maintenance.md). The metric contract is in [metrics.md](metrics.md); the local stack is in [observability.md](observability.md); alerts and first checks are in [alerting.md](alerting.md) and [runbook.md](runbook.md); the operator console is in [control-panel.md](control-panel.md); the Grafana dashboards are in [deploy/dashboards/README.md](../../deploy/dashboards/README.md); the branch rules are in [branch-protection.md](branch-protection.md); the workflow and gate map is in [ci.md](ci.md).
+The reference core is a research prototype. This page covers the signals you can observe in the simulator and the extension surfaces, and the failure paths you can diagnose. It is not a production runbook. The current scorecard and owned gaps are in [assessment-2026-12](../architecture/assessment-2026-12.md) and the [gap register](gap-register.md). For triage cadence, deprecation, and release maintenance, see [maintenance.md](maintenance.md). The metric contract is in [metrics.md](metrics.md); the local stack is in [observability.md](observability.md); alerts and first checks are in [alerting.md](alerting.md) and [runbook.md](runbook.md); the operator console is in [control-panel.md](control-panel.md); the Grafana dashboards are in [deploy/dashboards/README.md](../../deploy/dashboards/README.md); the branch rules are in [branch-protection.md](branch-protection.md); the workflow and gate map is in [ci.md](ci.md).
 
 ## What runs
 
@@ -10,7 +10,7 @@ The reference core is a research prototype. This page covers the signals you can
 | HTTP decision service | Beta | Filter, prioritize, and plan preemption over HTTP; no bind |
 | CLI and MCP | Beta | One binary; read-only tools and a config validator |
 | File telemetry | Beta | `nvidia-smi` snapshot parser and exporter source |
-| Telemetry collector | Beta | `telemetry collect -push-url`; optional Helm DaemonSet; the collector image is not published. See [collector.md](collector.md) |
+| Telemetry collector | Beta | `telemetry collect -push-url`; optional Helm DaemonSet; a local/CI kind e2e checks the push and filter path; the collector image is not published. See [collector.md](collector.md) |
 | Operator console | Beta | Separate admin listener; margin, age, weights, gate switch |
 | DRA driver | Prototype | `plugins/dra-driver`: kubelet registration, ResourceSlice publication, CDI devices, prepared-claim journal; kind conformance with synthetic devices |
 | kube-scheduler adapter | Alpha | The scheduler-agnostic core implements Filter, Score, Reserve, PreBind, Unreserve, and a Bind callback; the framework adapter is a stub |
