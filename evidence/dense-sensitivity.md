@@ -90,6 +90,7 @@ Reading:
 - The CSV records starts, failures, peak slice and memory fill, occupied cards, pods per card, and fairness. It does not record placement latency, completion time, or preemption; margin or Packing may change timing without changing these peaks.
 - The declared-only failure count counts failed attempts, not pods; a pod stays pending and retries each tick.
 - This is not a comparison against another scheduler and not a production workload.
+- The [dense-capacity](dense-capacity.md) page runs the same profile at 10-30 cards: the gate keeps zero failures but starts 94.4-100% of declared-only, and margin 64 versus 256 leaves starts identical.
 
 ## Reproduce
 
