@@ -50,7 +50,7 @@ cd gpu-reconcile-scheduler
 make demo
 ```
 
-demo 跑四个确定性场景和一次硬件锚点算术重放，不需要 GPU 或集群。下面这张记分卡把输出翻译成每个场景回答的问题：
+demo 跑五个确定性场景和一次硬件锚点算术重放，不需要 GPU 或集群。下面这张记分卡把输出翻译成每个场景回答的问题：
 
 | 问题 | 基线 | 加入闭环 | 变化意味着什么 |
 |---|---|---|---|
@@ -62,7 +62,7 @@ demo 跑四个确定性场景和一次硬件锚点算术重放，不需要 GPU �
 
 在同样的模拟卡上，闭环消除了 4 次本可避免的启动失败，把敏感 Pod 隔离从 0 个变成 8 个，从一条空闲租约收回 2 GiB，并把份额误差降低约 80%。两条路径最终都放置 8/8；对账门用等待换取零失败启动。场景很小；方向和机制才是重点。
 
-每条场景输出都由 demo 打印；百分比和 GiB 数字是对这些输出行的算术。回收那一行的基线是同一条租约不做回收；demo 跑的是回收路径。原始输出：
+每条场景输出都由 demo 打印；百分比和 GiB 数字是对这些输出行的算术。回收那一行的基线是同一条租约不做回收；demo 跑的是回收路径。原始输出（节选）：
 
 <details>
 <summary>展开 demo 原始输出</summary>
@@ -86,6 +86,7 @@ scenario=dense pods=5000 cards=80 declared_started=5000 declared_startup_failure
 | `interference` | 2 张卡、16 个 Pod，一半敏感 | 邻居选择 |
 | `reclaim` | 一条 2 GiB 租约，空闲 10 秒 | 终态与容量归还 |
 | `ledger` | 3 个租户、12 轮、目标 50/30/20 | 累计记账 vs 陈旧样本 |
+| `dense` | 5,000 个 Pod、80 张小卡、512 MiB 隐藏占用 | 密集准入与 packing |
 | `real-gap` | `1088 + H` MiB 重放 | 声明与实测的差额算术 |
 
 `make demo` 不包含三个能力演示：`sim -scenario preempt` 打印 victim 计划，`sim -scenario gang` 打印全有或全无放置结果，`sim -scenario trace` 重放 1,000 个 Pod 的确定性 trace。
@@ -142,7 +143,7 @@ Kubernetes 的术语沿用常规做法；HTTP 决策服务有两个入口：面�
 | `pkg/` | 可被外部导入的库包；每个子目录是一个 Go package |
 | `internal/` | 私有 CLI、MCP 与生成的版本代码 |
 | `api/` | HTTP 线上类型 |
-| `plugins/` | 适配器产物：partition planner 与 kube-scheduler 脚手架 |
+| `plugins/` | 适配器产物：partition planner、kube-scheduler 脚手架与嵌套模块 DRA 驱动 |
 | `deploy/`、`test/`、`hack/` | 部署资产、测试与校验脚本 |
 | `docs/`、`evidence/` | 文档站与每个公开结论一页的证据 |
 

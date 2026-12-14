@@ -8,6 +8,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Added
 
+- Capacity-ledger and collector-image kind e2e: `test/e2e/kind/capacity.sh` drives the admin ingestion path to fill a 4 GiB card and reject the fifth pod with `measured_shortfall`; `test/e2e/kind/collector.sh` builds the collector image, pushes fixture snapshots, and asserts the standard filter admits then rejects.
+- Dense light-edge evidence: the `dense-sensitivity` and `dense-capacity` pre-registered sweeps, raw CSV, evidence pages, and frozen-criteria tests; both report their negative results.
 - DRA driver persistence and restart recovery: every prepare appends one entry to a JSON state file next to the plugin socket (`-state-file`), every unprepare removes the entries, and a restarted driver replays the entries through the allocation core's pinned path and rewrites the CDI spec files. Entries whose recorded generation no longer matches the published pool are pruned with a warning; a corrupt state file fails closed instead of being silently rewritten. Publishing a changed device set now bumps the pool generation during publish (unchanged sets keep it), so stale allocations always fail as DRA requires. The kind conformance restarts the driver pod and asserts both claims stay bound, the CDI specs are rewritten, and the generation is unchanged.
 - `plugins/dra-driver`: a kubelet Dynamic Resource Allocation driver over `pkg/dra` as a nested Go module. It registers with kubelet on one socket (`pluginregistration.Registration` plus `dra.v1beta1.DRAPlugin`), publishes one `ResourceSlice` per node with a continuing pool generation, validates each scheduler `AllocationResult` against the allocation core's pinned path, and writes atomically replaced per-claim CDI spec files. `pkg/dra` gained scheduler-pinned allocation (`Claim{DeviceID, PoolID, Generation}`). Kind single-node conformance (`test/e2e/dra/run.sh`, feature-gated cluster config in `deploy/dra/`) proves the scheduler → driver → kubelet → CDI → runtime path with synthetic devices; the optional `.github/workflows/dra-e2e.yml` runs it in CI. The image is not published and the devices are fixtures, not GPUs.
 - Two-node DRA conformance (`deploy/dra/kind-config-multi.yaml`, `test/e2e/dra/run-multi.sh`, and a `kind DRA multi-node` CI job): one driver replica and one node-named ResourceSlice per node (pools cannot collide), four devices across two pools, and a three-pod workload that spans both nodes.
@@ -46,6 +48,8 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- `Scorer.Score` returns 0 when the request exceeds declared or measured free memory, restoring the hard-constraint contract; `gang.Reserve` runs feasibility unconditionally so the ungated path rejects stale, slice, or declared-infeasible cards. Regression tests cover both.
+- `test/e2e/kind/run.sh` isolates `KUBECONFIG`; the tagged kube-scheduler adapter compiles and passes interface conformance in required CI.
 - The reconcile demo gives the stock and gated paths the same holder-release tick and retry budget. It reports `stock_startup_failures` and eventual starts instead of comparing a no-retry baseline with a retry path; both paths end at 8/8, and the gate avoids four failed starts.
 - The extender republishes `config_revision` and `feature_enabled` after startup `-config` updates, and rejects a negative `-margin-mib` or `-max-age` instead of silently disabling the age check.
 - Scoring and runtime weights reject NaN and infinite values, and the scorer returns 0 rather than NaN when the weight sum is not finite.
@@ -69,6 +73,11 @@ All notable changes to this project are documented here. The format follows
 ### Removed
 
 - The `cmd/sim` and `cmd/exporter` compatibility wrappers, the duplicate `plugins/extender` entry point, and the non-buildable `deploy/images/Dockerfile.plugin`. `cmd/gpu-reconcile-scheduler` is the only command entry; `hack/verify-layout.sh` enforces it.
+
+### Known issues
+
+- The DRA allocator generation is fixed at 1 while the publisher may bump the ResourceSlice generation; a device-set change can make a pinned claim stale (F-03/G-19).
+- The framework adapter hooks are TODOs; the tagged build proves compilation and interface conformance, not hook behavior (G-01).
 
 ## [0.0.6] - 2026-12-12
 
