@@ -43,7 +43,7 @@ module**: it carries the Kubernetes dependencies (`k8s.io/api`,
 ## Scope and limits
 
 - The devices are synthetic. There is no real GPU: a prepared container gets
-  an env var and a read-only mount of a small host file. This proves the
+  an env var and one stand-in character device node. This proves the
   scheduler → driver → kubelet → CDI → runtime path, nothing about hardware.
 - The driver is a single in-memory replica with a file-backed prepared-claim
   journal. There is no leader election and no reclaim controller; a node
@@ -63,6 +63,7 @@ cd plugins/dra-driver
 go test ./...                      # unit + gRPC-over-socket conformance
 docker build -f deploy/images/Dockerfile.dra-driver -t dra-driver:dev .
 bash test/e2e/dra/run.sh           # kind single-node conformance (docker, kind, kubectl)
+bash test/e2e/dra/run-multi.sh     # kind two-node conformance
 ```
 
 The kind run enables the `DynamicResourceAllocation` feature gate and the
@@ -70,4 +71,9 @@ The kind run enables the `DynamicResourceAllocation` feature gate and the
 kubelet, patches containerd's CDI support on, deploys the driver DaemonSet
 plus RBAC, a DeviceClass, a ResourceClaim, and a test pod, and asserts the
 pod runs with the injected device node and env in place, then asserts a
-second claim stays Pending once both devices are held.
+second claim stays Pending once both devices are held. It also restarts the
+driver pod and asserts the persisted claims survive. A second script,
+`test/e2e/dra/run-multi.sh`, runs the same stack on a two-node cluster
+(`deploy/dra/kind-config-multi.yaml`): one driver replica and one node-named
+ResourceSlice per node, four devices across two pools, and a three-pod
+workload that spans both nodes (`multi-node DRA conformance passed`).
