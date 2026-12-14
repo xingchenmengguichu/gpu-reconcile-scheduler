@@ -289,11 +289,20 @@ for i in $(seq 1 4); do
 done
 
 echo "e2e: the fifth pod must be rejected by the pushed ledger"
+# The scheduler retries the filtered pod on its own cadence; give the pushed
+# snapshot a moment to be visible before the assertion window opens.
+sleep 2
 make_pod "capacity-pod-5" | kubectl -n "$NAMESPACE" apply -f - >/dev/null
 for _ in $(seq 1 30); do
   node5="$(kubectl -n "$NAMESPACE" get pod capacity-pod-5 -o jsonpath='{.spec.nodeName}' 2>/dev/null || true)"
   if [ -n "$node5" ]; then
     echo "e2e: capacity-pod-5 was bound to $node5; the ledger did not reject it" >&2
+    echo "--- capacity extender logs ---" >&2
+    kubectl -n "$NAMESPACE" logs deployment/gpu-reconcile-capacity --tail=40 >&2 || true
+    echo "--- capacity pod describe ---" >&2
+    kubectl -n "$NAMESPACE" describe pod capacity-pod-5 >&2 || true
+    echo "--- extender filter metrics ---" >&2
+    kubectl -n "$NAMESPACE" get --raw "/api/v1/namespaces/$NAMESPACE/services/gpu-reconcile-capacity:8080/proxy/metrics" 2>&1 | grep -E "reason=|filter" >&2 || true
     exit 1
   fi
   sleep 1
