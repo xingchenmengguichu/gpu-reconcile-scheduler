@@ -31,11 +31,11 @@ var realGapCSV string
 
 // Names lists the scenarios accepted by Run.
 func Names() []string {
-	return []string{"reconcile", "interference", "reclaim", "ledger", "real-gap", "preempt", "gang", "trace"}
+	return []string{"reconcile", "interference", "reclaim", "ledger", "real-gap", "dense", "preempt", "gang", "trace"}
 }
 
-// Run writes the named scenario to w. "all" runs the five reference scenarios
-// that the README documents; the newer capability demos are named explicitly.
+// Run writes the named scenario to w. "all" runs the reference scenarios that
+// the README documents; the newer capability demos are named explicitly.
 func Run(name string, w io.Writer) error {
 	switch name {
 	case "all":
@@ -46,6 +46,7 @@ func Run(name string, w io.Writer) error {
 		if err := runRealGap(w); err != nil {
 			return err
 		}
+		runDense(w)
 	case "reconcile":
 		runReconcile(w)
 	case "interference":
@@ -56,6 +57,8 @@ func Run(name string, w io.Writer) error {
 		runLedger(w)
 	case "real-gap":
 		return runRealGap(w)
+	case "dense":
+		runDense(w)
 	case "preempt":
 		runPreempt(w)
 	case "gang":

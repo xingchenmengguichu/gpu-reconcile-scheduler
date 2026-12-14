@@ -33,6 +33,7 @@ while IFS= read -r line; do
       scenario=reclaim*) check_file evidence/idle-reclaim.md "$line" ;;
       scenario=ledger*) check_file evidence/governance-ledger.md "$line" ;;
       scenario=real-gap*) check_file evidence/real-gap-anchor.md "$line" ;;
+      scenario=dense*) check_file evidence/dense-packing.md "$line" ;;
     esac
   fi
 done < hack/expected-demo.txt

@@ -176,6 +176,7 @@ var comparisonEvidence = []string{
 	"evidence/interference-placement.md",
 	"evidence/idle-reclaim.md",
 	"evidence/governance-ledger.md",
+	"evidence/dense-packing.md",
 }
 
 func TestComparisonEvidenceHasBaseline(t *testing.T) {

@@ -39,12 +39,77 @@ const (
 
 const cardMemoryMiB int64 = 16_384
 
+// Config parameterizes one replay. DefaultConfig reproduces the published
+// trace exactly; the dense scenarios vary the fleet and pod sizes.
+type Config struct {
+	Pods             int
+	Cards            int
+	CardsPerNode     int
+	Ticks            int
+	ArrivalTicks     int
+	HiddenHoldMiB    int64
+	HiddenTicks      int
+	StaleWindowTicks int
+	CardMemoryMiB    int64
+	CardSliceCount   int
+	// PodSizesMiB cycles over the pods in order.
+	PodSizesMiB []int64
+	// TenantPlan cycles by pod index; it also fixes each tenant's target
+	// share (count of entries / plan length).
+	TenantPlan     []string
+	SensitiveEvery int
+	GateMarginMiB  int64
+	Weights        scoring.Weights
+}
+
+// DefaultConfig is the published trace profile.
+func DefaultConfig() Config {
+	return Config{
+		Pods:             1000,
+		Cards:            32,
+		CardsPerNode:     8,
+		Ticks:            60,
+		ArrivalTicks:     20,
+		HiddenHoldMiB:    1024,
+		HiddenTicks:      18,
+		StaleWindowTicks: 5,
+		CardMemoryMiB:    16_384,
+		CardSliceCount:   8,
+		PodSizesMiB:      []int64{1024, 2048, 4096, 8192},
+		TenantPlan:       []string{"tenant-a", "tenant-a", "tenant-a", "tenant-a", "tenant-a", "tenant-b", "tenant-b", "tenant-b", "tenant-c", "tenant-c"},
+		SensitiveEvery:   10,
+		GateMarginMiB:    512,
+		Weights:          scoring.Weights{Interference: 1, Gap: 1, Packing: 0.5},
+	}
+}
+
+// TenantTargets derives each tenant's target share in percent from the plan.
+func (c Config) TenantTargets() map[string]float64 {
+	counts := make(map[string]int)
+	for _, tenant := range c.TenantPlan {
+		counts[tenant]++
+	}
+	targets := make(map[string]float64, len(counts))
+	for tenant, count := range counts {
+		targets[tenant] = float64(count) * 100 / float64(len(c.TenantPlan))
+	}
+	return targets
+}
+
 // PathResult is one admission policy's trace result.
 type PathResult struct {
 	Started          int
 	StartupFailures  int
 	MedianPlaceTicks float64
 	P95PlaceTicks    float64
+	// SliceFillPeakPct is the peak fleet-wide used-slice share, in percent.
+	SliceFillPeakPct float64
+	// MemFillPeakPct is the peak fleet-wide used-memory share, in percent.
+	MemFillPeakPct float64
+	// CardsUsedPeak is the peak number of cards holding at least one lease.
+	CardsUsedPeak int
+	// PodsPerCardPeak is the peak active pods per occupied card.
+	PodsPerCardPeak float64
 }
 
 // FairnessResult compares a stale window with the cumulative run.
@@ -80,67 +145,120 @@ type world struct {
 	completions []completion
 	tenantUsage map[string]float64
 	tickUsage   map[int]map[string]float64
+	active      int
 }
 
 // Run executes the deterministic trace and the latency probe.
 func Run() Results {
+	return RunConfig(DefaultConfig())
+}
+
+// RunConfig executes the trace with an explicit profile. Run() is
+// RunConfig(DefaultConfig()).
+func RunConfig(cfg Config) Results {
 	var results Results
-	results.Declared, _ = runPath("declared")
-	results.Gate, _ = runPath("gate")
-	results.Scored, results.Fairness = runPath("scored")
+	results.Declared, _ = RunPath("declared", cfg, cfg.Weights)
+	results.Gate, _ = RunPath("gate", cfg, cfg.Weights)
+	results.Scored, results.Fairness = RunPath("scored", cfg, cfg.Weights)
 	return results
 }
 
-func initialCards() []model.Card {
-	cards := make([]model.Card, Cards)
+// RunPath runs one admission policy: "declared", "gate", or "scored".
+func RunPath(kind string, cfg Config, weights scoring.Weights) (PathResult, FairnessResult) {
+	w := newWorld(initialCards(cfg))
+	pods := tracePods(cfg)
+	pending := make([]tracePod, 0, cfg.Pods)
+	next := 0
+
+	for tick := 0; tick < cfg.Ticks; tick++ {
+		if tick == cfg.HiddenTicks {
+			releaseHold(w.dir, tick, cfg.HiddenHoldMiB)
+		}
+		w.complete(tick, cfg)
+		for next < len(pods) && pods[next].arrival <= tick {
+			pending = append(pending, pods[next])
+			next++
+		}
+		retry := make([]tracePod, 0, len(pending))
+		for _, pod := range pending {
+			started, startupFailure := try(w, kind, pod, tick, cfg, weights)
+			if started {
+				continue
+			}
+			if startupFailure {
+				w.result.StartupFailures++
+			}
+			retry = append(retry, pod)
+		}
+		pending = retry
+		w.sample()
+	}
+
+	w.result.MedianPlaceTicks, w.result.P95PlaceTicks = percentiles(w.placeTicks)
+	return w.result, fairness(w.tenantUsage, w.tickUsage, cfg)
+}
+
+func initialCards(cfg Config) []model.Card {
+	cardsPerNode := cfg.CardsPerNode
+	if cardsPerNode < 1 {
+		cardsPerNode = 1
+	}
+	cards := make([]model.Card, cfg.Cards)
 	for i := range cards {
+		hold := cfg.HiddenHoldMiB
+		if hold > cfg.CardMemoryMiB {
+			hold = cfg.CardMemoryMiB
+		}
 		cards[i] = model.Card{
 			ID:               fmt.Sprintf("card-%02d", i),
-			Node:             fmt.Sprintf("node-%d", i/8),
+			Node:             fmt.Sprintf("node-%d", i/cardsPerNode),
 			Form:             model.FormTimeSlice,
-			SliceCount:       8,
-			MemoryMiB:        cardMemoryMiB,
-			DeclaredFreeMiB:  cardMemoryMiB,
-			MeasuredFreeMiB:  cardMemoryMiB - HiddenHoldMiB,
-			MeasuredUsedMiB:  HiddenHoldMiB,
+			SliceCount:       cfg.CardSliceCount,
+			MemoryMiB:        cfg.CardMemoryMiB,
+			DeclaredFreeMiB:  cfg.CardMemoryMiB,
+			MeasuredFreeMiB:  cfg.CardMemoryMiB - hold,
+			MeasuredUsedMiB:  hold,
 			MeasuredAtMillis: 0,
 		}
 	}
 	return cards
 }
 
-func tracePods() []tracePod {
-	sizes := []int64{1024, 2048, 4096, 8192}
-	pods := make([]tracePod, Pods)
+func tracePods(cfg Config) []tracePod {
+	sizes := cfg.PodSizesMiB
+	if len(sizes) == 0 {
+		sizes = []int64{1024}
+	}
+	plan := cfg.TenantPlan
+	if len(plan) == 0 {
+		plan = []string{"tenant-a"}
+	}
+	sensitiveEvery := cfg.SensitiveEvery
+	if sensitiveEvery < 1 {
+		sensitiveEvery = cfg.Pods + 1
+	}
+	arrivalSpan := cfg.ArrivalTicks
+	if arrivalSpan < 1 {
+		arrivalSpan = 1
+	}
+	pods := make([]tracePod, cfg.Pods)
 	for i := range pods {
 		size := sizes[(i*7+i/3)%len(sizes)]
 		pods[i] = tracePod{
 			Pod: model.Pod{
 				ID: fmt.Sprintf("pod-%04d", i),
-				// One sharing slot per pod; memory is the binding constraint in
-				// this trace, so a card can hit the measured limit before its
-				// eight slots are full.
+				// One sharing slot per pod; memory and slots bound together
+				// in the dense profiles.
 				Slices:    1,
 				MemoryMiB: size,
-				Tenant:    tenantFor(i),
-				Sensitive: i%10 == 0,
+				Tenant:    plan[i%len(plan)],
+				Sensitive: i%sensitiveEvery == 0,
 			},
-			arrival:  i / (Pods / 20),
+			arrival:  i * arrivalSpan / cfg.Pods,
 			duration: 2 + (i*5)%9,
 		}
 	}
 	return pods
-}
-
-func tenantFor(i int) string {
-	switch i % 10 {
-	case 0, 1, 2, 3, 4:
-		return "tenant-a"
-	case 5, 6, 7:
-		return "tenant-b"
-	default:
-		return "tenant-c"
-	}
 }
 
 func newWorld(cards []model.Card) *world {
@@ -154,40 +272,7 @@ func newWorld(cards []model.Card) *world {
 	}
 }
 
-func runPath(kind string) (PathResult, FairnessResult) {
-	w := newWorld(initialCards())
-	pods := tracePods()
-	pending := make([]tracePod, 0, Pods)
-	next := 0
-
-	for tick := 0; tick < Ticks; tick++ {
-		if tick == HiddenTicks {
-			releaseHold(w.dir, tick)
-		}
-		w.complete(tick)
-		for next < len(pods) && pods[next].arrival <= tick {
-			pending = append(pending, pods[next])
-			next++
-		}
-		retry := make([]tracePod, 0, len(pending))
-		for _, pod := range pending {
-			started, startupFailure := try(w, kind, pod, tick)
-			if started {
-				continue
-			}
-			if startupFailure {
-				w.result.StartupFailures++
-			}
-			retry = append(retry, pod)
-		}
-		pending = retry
-	}
-
-	w.result.MedianPlaceTicks, w.result.P95PlaceTicks = percentiles(w.placeTicks)
-	return w.result, fairness(w.tenantUsage, w.tickUsage)
-}
-
-func try(w *world, kind string, pod tracePod, tick int) (started, startupFailure bool) {
+func try(w *world, kind string, pod tracePod, tick int, cfg Config, weights scoring.Weights) (started, startupFailure bool) {
 	snap := w.dir.Snapshot()
 	if kind == "declared" {
 		declaredFit := false
@@ -206,7 +291,7 @@ func try(w *world, kind string, pod tracePod, tick int) (started, startupFailure
 		return false, declaredFit
 	}
 
-	gate := reconcile.Gate{MarginMiB: 512}
+	gate := reconcile.Gate{MarginMiB: cfg.GateMarginMiB}
 	checker := feasibility.Checker{}
 	candidates := make([]model.Card, 0, len(snap.Cards))
 	for _, card := range snap.Cards {
@@ -223,7 +308,7 @@ func try(w *world, kind string, pod tracePod, tick int) (started, startupFailure
 	}
 	sort.Slice(candidates, func(i, j int) bool { return candidates[i].ID < candidates[j].ID })
 	if kind == "scored" {
-		scorer := scoring.Scorer{Weights: scoring.Weights{Interference: 1, Gap: 1, Packing: 0.5}}
+		scorer := scoring.Scorer{Weights: weights}
 		best := candidates[0]
 		bestScore := scorer.Score(pod.Pod, best)
 		for _, card := range candidates[1:] {
@@ -247,6 +332,7 @@ func (w *world) bind(pod tracePod, card model.Card, tick int) bool {
 		return false
 	}
 	w.result.Started++
+	w.active++
 	w.placeTicks = append(w.placeTicks, tick-pod.arrival)
 	w.completions = append(w.completions, completion{leaseID: l.ID, tick: tick + pod.duration})
 	w.tenantUsage[pod.Tenant] += float64(pod.MemoryMiB)
@@ -257,11 +343,12 @@ func (w *world) bind(pod tracePod, card model.Card, tick int) bool {
 	return true
 }
 
-func (w *world) complete(tick int) {
+func (w *world) complete(tick int, cfg Config) {
 	keep := w.completions[:0]
 	for _, c := range w.completions {
 		if c.tick <= tick {
 			w.exec.Complete(c.leaseID, int64(tick))
+			w.active--
 			continue
 		}
 		keep = append(keep, c)
@@ -269,10 +356,45 @@ func (w *world) complete(tick int) {
 	w.completions = keep
 }
 
-func releaseHold(dir *directory.Directory, tick int) {
+// sample records the peak fleet-wide occupancy at the end of a tick.
+func (w *world) sample() {
+	snap := w.dir.Snapshot()
+	usedSlices, totalSlices := 0, 0
+	usedMem, totalMem := int64(0), int64(0)
+	cardsUsed := 0
+	for _, card := range snap.Cards {
+		usedSlices += card.UsedSlices
+		totalSlices += card.SliceCount
+		usedMem += card.MemoryMiB - card.DeclaredFreeMiB
+		totalMem += card.MemoryMiB
+		if card.UsedSlices > 0 {
+			cardsUsed++
+		}
+	}
+	if totalSlices > 0 {
+		if pct := float64(usedSlices) * 100 / float64(totalSlices); pct > w.result.SliceFillPeakPct {
+			w.result.SliceFillPeakPct = pct
+		}
+	}
+	if totalMem > 0 {
+		if pct := float64(usedMem) * 100 / float64(totalMem); pct > w.result.MemFillPeakPct {
+			w.result.MemFillPeakPct = pct
+		}
+	}
+	if cardsUsed > w.result.CardsUsedPeak {
+		w.result.CardsUsedPeak = cardsUsed
+	}
+	if cardsUsed > 0 && w.active > 0 {
+		if per := float64(w.active) / float64(cardsUsed); per > w.result.PodsPerCardPeak {
+			w.result.PodsPerCardPeak = per
+		}
+	}
+}
+
+func releaseHold(dir *directory.Directory, tick int, holdMiB int64) {
 	dir.SetTime(int64(tick))
 	for _, card := range dir.Snapshot().Cards {
-		dir.SetMeasured(card.ID, card.MeasuredFreeMiB+HiddenHoldMiB, card.MeasuredUsedMiB-HiddenHoldMiB)
+		dir.SetMeasured(card.ID, card.MeasuredFreeMiB+holdMiB, card.MeasuredUsedMiB-holdMiB)
 	}
 }
 
@@ -288,29 +410,24 @@ func percentiles(values []int) (float64, float64) {
 	return at(0.5), at(0.95)
 }
 
-var targets = map[string]float64{
-	"tenant-a": 50,
-	"tenant-b": 30,
-	"tenant-c": 20,
-}
-
-func fairness(total map[string]float64, byTick map[int]map[string]float64) FairnessResult {
+func fairness(total map[string]float64, byTick map[int]map[string]float64, cfg Config) FairnessResult {
 	recent := make(map[string]float64)
 	for tick, usage := range byTick {
-		if tick < Ticks-StaleWindowTicks {
+		if tick < cfg.Ticks-cfg.StaleWindowTicks {
 			continue
 		}
 		for tenant, units := range usage {
 			recent[tenant] += units
 		}
 	}
+	tenantTargets := cfg.TenantTargets()
 	return FairnessResult{
-		StalePP:      deviation(recent),
-		CumulativePP: deviation(total),
+		StalePP:      deviation(recent, tenantTargets),
+		CumulativePP: deviation(total, tenantTargets),
 	}
 }
 
-func deviation(usage map[string]float64) float64 {
+func deviation(usage map[string]float64, tenantTargets map[string]float64) float64 {
 	total := 0.0
 	for _, units := range usage {
 		total += units
@@ -319,7 +436,7 @@ func deviation(usage map[string]float64) float64 {
 		return 0
 	}
 	max := 0.0
-	for tenant, target := range targets {
+	for tenant, target := range tenantTargets {
 		share := usage[tenant] / total * 100
 		if diff := math.Abs(share - target); diff > max {
 			max = diff
