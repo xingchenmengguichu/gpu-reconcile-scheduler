@@ -84,13 +84,14 @@ func SliceName(driverName, nodeName string) string {
 	return string(out)
 }
 
-// RestoreGeneration continues the generation counter of an existing slice so
-// a restarted driver never republishes a used generation.
+// RestoreGeneration adopts the stored slice's generation. Publishing an
+// unchanged device set reuses that generation (same content, same
+// generation, a legal no-op update); a changed set bumps it inside Publish.
 func (p *Publisher) RestoreGeneration(current int64) {
 	p.mu.Lock()
 	defer p.mu.Unlock()
-	if current >= p.generation {
-		p.generation = current + 1
+	if current > p.generation {
+		p.generation = current
 	}
 }
 

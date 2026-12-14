@@ -454,17 +454,15 @@ func TestPublisherBumpsGenerationOnDeviceChange(t *testing.T) {
 	if got := sink.slices[SliceName(testDriver, testNode)].Spec.Pool.Generation; got != 1 {
 		t.Fatalf("generation = %d, want 1", got)
 	}
-	// A changed device count is a new generation. The publisher sits on the
-	// next unused generation after restore and bumps once more for the
-	// change; skipping a generation is fine, strictly increasing is what
-	// DRA requires.
+	// A changed device count is exactly one new generation above the stored
+	// one.
 	changed := NewPublisher(testDriver, testNode, 3, 8192, sink, slog.Default())
 	changed.RestoreGeneration(1)
 	if err := changed.Publish(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if got := sink.slices[SliceName(testDriver, testNode)].Spec.Pool.Generation; got != 3 {
-		t.Fatalf("generation after change = %d, want 3", got)
+	if got := sink.slices[SliceName(testDriver, testNode)].Spec.Pool.Generation; got != 2 {
+		t.Fatalf("generation after change = %d, want 2", got)
 	}
 	if len(sink.slices[SliceName(testDriver, testNode)].Spec.Devices) != 3 {
 		t.Fatal("changed device set was not published")
@@ -524,12 +522,14 @@ func TestPublisherPublishesAndBumpsGeneration(t *testing.T) {
 	if got := sink.slices[SliceName(testDriver, testNode)].Spec.Pool.Generation; got != 2 {
 		t.Fatalf("generation = %d, want 2", got)
 	}
+	// Restoring the same device set reuses the stored generation: same
+	// content and same generation is a legal republish.
 	publisher.RestoreGeneration(5)
 	if err := publisher.Publish(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if got := sink.slices[SliceName(testDriver, testNode)].Spec.Pool.Generation; got != 6 {
-		t.Fatalf("generation after restore = %d, want 6", got)
+	if got := sink.slices[SliceName(testDriver, testNode)].Spec.Pool.Generation; got != 5 {
+		t.Fatalf("generation after restore = %d, want 5", got)
 	}
 }
 
