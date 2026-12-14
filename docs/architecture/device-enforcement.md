@@ -1,8 +1,9 @@
 # Device enforcement
 
 The extender decides whether a node may receive a GPU pod. It does not decide
-which physical device the container receives. This page records the options for
-closing that gap; it is a design note, not an implemented feature.
+which physical device the container receives. The separate `plugins/dra-driver`
+fixture implements a device path (ResourceSlice, CDI, and a synthetic device
+lifecycle); real GPU enforcement is still a design note, not a validated feature.
 
 ## Why node-level is not enough
 

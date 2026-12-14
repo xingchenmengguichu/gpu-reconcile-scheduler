@@ -10,11 +10,11 @@ The accurate positioning is a **research-prototype scheduling kernel plus pure-G
 
 | Sharp question | Short answer | Limit |
 |---|---|---|
-| Is the core correct? | The gate, lease, and ledger paths behave as documented in their tests. This assessment found **two contract-level correctness gaps in adjacent packages** (scoring and gang) and a **DRA generation inconsistency**; they are P0 below. | The framework adapter is a stub, the tagged plugin code is not compiled, and the core has no persistence or leader election. |
+| Is the core correct? | The gate, lease, and ledger paths behave as documented in their tests. The P0 batch fixed the scoring and gang contract gaps and the e2e kubeconfig isolation; the DRA generation inconsistency remains. | The framework adapter compiles but its hooks are stubs, and the core has no persistence or leader election. |
 | Is it useful? | It turns "declared fit" into "measured fit before bind" and gives every occupancy a terminal state. The demos and dense sweeps show the mechanism, including its negative results. | There is no real-cluster effect size, no multi-node GPU run, and no same-workload upstream comparison. |
 | Is it differentiated? | The combination of reconciliation-first admission and a terminal occupancy contract is the contribution. | It is integration and contract clarity, not a new algorithm; no upstream win is claimed. |
 
-**Overall: research prototype B / production D.** The B reflects mechanism clarity, evidence discipline, and a working core; the D reflects the P0 contract gaps, missing adapter, persistence/HA, real-world validation, and release artifacts. The score is not a benchmark.
+**Overall: research prototype B / production D+.** The B reflects mechanism clarity, evidence discipline, and a working core. The D+ reflects the fixed P0 contract gaps (scoring, gang, e2e isolation, tagged adapter compilation) and the still-missing persistence/HA, hook implementation, real-world validation, and registry release path. The score is not a benchmark.
 
 ## 1. Method and limits
 
@@ -24,7 +24,7 @@ What the previous archive assessment missed, and this one adds:
 
 - **Active-repo re-verification.** The archive's numbers are not evidence for this repository; every claim here points to a page, test, or command in this repository.
 - **Adversarial source audit.** The assessment re-read the code instead of trusting status pages; it found the contract gaps in §2.
-- **Security and supply chain truth.** A threat model and CI checks exist, but a full external scan has not completed and no image digest or SBOM artifact is published.
+- **Security and supply chain truth.** A threat model and CI checks exist, but a full external scan has not completed and no registry image, digest-pinned deployment, or deployed SBOM exists. The v0.0.6 release assets include SBOMs and signatures; they are not a registry deployment.
 - **Release truth.** `VERSION` and the chart agree, and v0.0.6 is published with SBOMs and signatures. There is no registry image or digest-pinned deployment, and new releases are paused. A registry-deployment claim would be false.
 - **Gap ownership and closure criteria.** The [gap register](../operations/gap-register.md) gives every gap an ID, a priority, a gate, and an acceptance test.
 - **Maintenance cadence.** The assessment is refreshed monthly and the register every batch; a stale page is a defect.
@@ -36,14 +36,14 @@ These are the findings that the existing evidence pages and status tables did no
 
 | ID | Finding | Evidence | Status | Severity |
 |---|---|---|---|---|
-| F-01 | `Scorer.Score` documents that a card which cannot hold the request scores 0, but it checks slices only; a card with insufficient declared or measured memory can receive a positive score | `pkg/scoring/scoring.go:32-41` | Source verified; no test covers the memory contract | P0 |
-| F-02 | Gang `Reserve` checks basic memory/slices but runs the gate, stale/margin check, and feasibility checker only when `gate != nil`; the unsafe path can reserve a stale card | `pkg/gang/gang.go:172-203`; `ReserveWithGate` is the safe path | Source verified; no test pins the unsafe path | P0 |
+| F-01 | `Scorer.Score` documents that a card which cannot hold the request scores 0, but it checks slices only; a card with insufficient declared or measured memory can receive a positive score | `pkg/scoring/scoring.go:32-41` | **Fixed**: memory checks and `TestScoreRejectsInsufficientMemory` (G-17) | P0 |
+| F-02 | Gang `Reserve` checks basic memory/slices but runs the gate, stale/margin check, and feasibility checker only when `gate != nil`; the unsafe path can reserve a stale card | `pkg/gang/gang.go:172-203`; `ReserveWithGate` is the safe path | **Fixed**: feasibility runs unconditionally; `TestReserveRejectsStaleWithoutGate` (G-18) | P0 |
 | F-03 | The DRA allocator pool generation is fixed at 1 while the publisher keeps and bumps a different generation; `capacityOf` returns the allocator value. A device-set change can make a pinned claim carry a stale generation | `plugins/dra-driver/cmd/dra-driver/main.go:72-86`; `internal/driver/publisher.go:100-125`; `internal/driver/server.go:193-211` | Source verified; no generation-change test | P0 |
-| F-04 | `test/e2e/kind/run.sh` does not isolate `KUBECONFIG`, unlike the capacity, collector, and DRA scripts. A local run can act on the operator's current context | `test/e2e/kind/run.sh:57-78`; compare `capacity.sh` and `collector.sh` | Source verified | P0 |
+| F-04 | `test/e2e/kind/run.sh` does not isolate `KUBECONFIG`, unlike the capacity, collector, and DRA scripts. A local run can act on the operator's current context | `test/e2e/kind/run.sh:57-78`; compare `capacity.sh` and `collector.sh` | **Fixed**: isolated `KUBECONFIG`; local e2e passed (G-22) | P0 |
 | F-05 | The Helm deployment hardcodes `-margin-mib=512` and `-max-age=10s`, so a `-config` file cannot change those values; the chart also has no writable volume for admin telemetry ingestion | `deploy/helm/gpu-reconcile-scheduler/templates/deployment.yaml:58-61,133-155` | Source verified; no rendered-chart test | P1 |
 | F-06 | The standard extender swallows inventory load errors and passes meta-victims through; a source audit also flags a catalog-cache stale-overwrite race and DRA pods without `nvidia.com/gpu` being admitted as non-GPU | `pkg/extender/standard.go:382,650-703`; `ExtenderPod` lacks `ResourceClaims` | Source verified for the error swallow; the race and DRA pod path need regression tests | P1 |
 | F-07 | The declared telemetry view has no `sensitive_used_mib` even though the collector page says it is supported; the CLI `-push-url` does not append the required `node` query, while the admin endpoint rejects a missing node | `pkg/telemetry/declared.go:22-25`; `internal/cli/telemetry.go:100-112`; `pkg/extender/admin.go:143-147` | Source verified; the chart appends the node, direct CLI use fails | P1 |
-| F-08 | The required CI gate excludes the nested DRA module, the tagged framework adapter, e2e, CodeQL, dependency review, and Scorecard; Dependabot does not watch `plugins/dra-driver` | [CI](../operations/ci.md); `.github/workflows/ci.yml`; `.github/dependabot.yml` | Source verified | P0 |
+| F-08 | The required CI gate excludes the nested DRA module, e2e, CodeQL, dependency review, and Scorecard; Dependabot does not watch `plugins/dra-driver` | [CI](../operations/ci.md); `.github/workflows/ci.yml`; `.github/dependabot.yml` | Partially fixed: the tagged adapter is in `ci gate`; the nested DRA module and optional workflows remain outside | P0 |
 | F-09 | Observability rules and dashboards query telemetry metrics that only the reference exporter publishes; the chart does not deploy that exporter, and the job label drifts between rules and the chart | `deploy/prometheus/rules.yaml`; `deploy/dashboards/operations.json`; Helm templates | Source audit; needs a metric-parity test | P1 |
 | F-10 | Several default manifests are demo-grade: the admin listener is plain HTTP, the collector defaults to HTTP and lacks a GPU resource/runtime contract, and the DRA fixture runs as root with hostPath mounts | [Threat model](../security/threat-model.md); Helm collector template; `deploy/dra/daemonset.yaml` | Source verified; documented as fixtures in places, not consistently | P1 |
 
@@ -51,14 +51,14 @@ These are the findings that the existing evidence pages and status tables did no
 
 | Dimension | Score | Strongest evidence | Largest gap |
 |---|---:|---|---|
-| Mechanism correctness | 7.0 | `go test ./...`, contract tests, [reconcile gate](../../evidence/reconcile-gate.md), [DRA conformance](../../evidence/dra-conformance.md) | F-01/F-02 contract gaps; F-03 DRA generation; adapter not implemented |
+| Mechanism correctness | 7.5 | `go test ./...`, contract tests, [reconcile gate](../../evidence/reconcile-gate.md), [DRA conformance](../../evidence/dra-conformance.md) | F-01/F-02 fixed with regression tests; F-03 DRA generation; adapter hooks not implemented |
 | Evidence discipline | 9.0 | 15 claim pages, `test/provenance`, pinned demo lines, negative results in [dense sensitivity](../../evidence/dense-sensitivity.md) and [dense capacity](../../evidence/dense-capacity.md) | Some status surfaces are stale; the register is new |
 | Simulation fidelity | 6.5 | [Real-gap re-measurement](../../evidence/real-gap-remeasurement.md), [small-pod anchor](../../evidence/small-pod-anchor.md), kind DRA/collector | No real cluster or multi-node GPU; traces are synthetic |
 | Scale and performance | 6.0 | Four microbenchmarks (`BenchmarkSnapshot`, `BenchmarkAllocate`, `BenchmarkDecision`, `BenchmarkScore`), dense 5,000 pods / 80 cards | No 10k-card p99 or sustained-scale evidence |
 | Kubernetes integration | 6.0 | Standard extender, kind scheduler e2e, DRA single/two-node conformance, collector push e2e | No real-cluster run; no device enforcement from the extender; DRA pods need explicit handling |
-| Plugin completeness | 4.0 | `pkg/plugin` lifecycle core; Filter/Score/NormalizeScore exist behind the tag | PreFilter/Reserve/PreBind/Bind adapters absent; `plugin.go` TODOs; tagged code not compiled |
+| Plugin completeness | 4.5 | `pkg/plugin` lifecycle core; tagged adapter compiles and passes interface conformance in CI | PreFilter/Reserve/PreBind/Bind and conversion absent; hook bodies are TODOs |
 | Failure, persistence, HA | 5.0 | `pkg/lease` Snapshot/Restore and tests; reclaim evidence | No persistence adapter, leader election, or multi-replica consistency; restart loses state |
-| Security and supply chain | 5.0 | Threat model, TLS/bearer token, distroless images, CodeQL, dependency review, gitleaks/sensitive guards | E2E kubeconfig isolation gap; admin/collector HTTP defaults; full scan incomplete; no published digest/SBOM |
+| Security and supply chain | 5.5 | Threat model, TLS/bearer token, distroless images, CodeQL, dependency review, gitleaks/sensitive guards, isolated e2e kubeconfigs | Admin/collector HTTP defaults; full scan incomplete; no registry digest/deployed SBOM |
 | Multi-tenancy and fairness | 6.5 | [Governance ledger](../../evidence/governance-ledger.md): 8.33 → 1.67 pp | Weighted service ledger is not wired; quota/cohort composition is untested |
 | Observability | 6.0 | Metrics contract, Prometheus registry, Alertmanager/Grafana assets, runbook | Metric drift between rules/dashboards and shipped components; no SLO/error-budget evidence |
 | Upstream comparison | 2.0 | Protocol and workload are recorded in `experiments/upstream-comparison/` | Not run; no same-workload win claim |
@@ -76,10 +76,10 @@ Completeness, listed separately: **7.0**. The reference loop is complete and evi
 | Mechanism | Cumulative accounting removes the instantaneous-share reset | [Governance ledger](../../evidence/governance-ledger.md) | Proven on the fixed 12-round trace |
 | Mechanism | The DRA driver registers, publishes ResourceSlices, injects CDI devices, and recovers prepared claims | [DRA conformance](../../evidence/dra-conformance.md) | Proven on single/two-node kind with synthetic devices |
 | Mechanism | The collector image can push a snapshot and drive the standard filter | [Collector push](../../evidence/collector-push.md) | Proven in the kind e2e |
-| Contract | A score never overrides a hard constraint | — | **Contradicted by F-01** for memory |
-| Contract | Gang reservation always re-checks the gate and feasibility | — | **Only via `ReserveWithGate`**; F-02 |
+| Contract | A score never overrides a hard constraint | — | **Fixed** in F-01; regression test |
+| Contract | Gang reservation always re-checks the gate and feasibility | — | **Fixed** via unconditional feasibility; regression test |
 | Contract | The DRA pool generation is a single source of truth | — | **At risk after a device-set change**; F-03 |
-| Contract | E2E scripts are isolated from the operator's kubeconfig | — | **False for `run.sh`**; F-04 |
+| Contract | E2E scripts are isolated from the operator's kubeconfig | — | **Fixed for `run.sh`**; capacity, collector, and DRA already isolated |
 | Effect | Dense light-edge traces show 8,690 declared-only failed starts → 0 gated | [Dense packing](../../evidence/dense-packing.md) | Conditional: synthetic trace |
 | Effect | The gate's zero-failure property is not a universal start-rate win | [Dense sensitivity](../../evidence/dense-sensitivity.md), [dense capacity](../../evidence/dense-capacity.md) | Conditioned and partly negative |
 | Effect | The declared-versus-measured gap is `1088 + H` MiB on the measured card | [Real-gap anchor](../../evidence/real-gap-anchor.md), [re-measurement](../../evidence/real-gap-remeasurement.md) | Conditional: single-card platform |
@@ -94,8 +94,8 @@ The negative results are first-class: the dense sensitivity `H1a` floor (24/27) 
 | Observe | `pkg/telemetry`, `pkg/exporter`, snapshot files | Real-gap and small-pod anchors | No DCGM/Prometheus production adapter; declared view lacks `sensitive_used_mib`; CLI push URL node mismatch |
 | Reconcile | `pkg/reconcile` gate with margin and age | [Reconcile gate](../../evidence/reconcile-gate.md) | False-reject rate under noisy/delayed telemetry is unmeasured |
 | Feasibility | `pkg/feasibility` hard constraints | Unit tests and exact-value scenario tests | Split/MIG/whole-card forms are not validated on real hardware |
-| Score | `pkg/scoring` two-way interference and gap | [Interference placement](../../evidence/interference-placement.md) | F-01: memory-infeasible cards can score positive; no topology model |
-| Execute | `pkg/execute`, `pkg/lease`, `pkg/gang` | Contract and state-machine tests | F-02: the ungated gang path can reserve a stale card; no real API Bind/Eviction |
+| Score | `pkg/scoring` two-way interference and gap | [Interference placement](../../evidence/interference-placement.md) | F-01 fixed; no topology model |
+| Execute | `pkg/execute`, `pkg/lease`, `pkg/gang` | Contract and state-machine tests | F-02 fixed; no real API Bind/Eviction |
 | Reclaim | Lease terminal transitions and `Executor.Reclaim` | [Idle reclaim](../../evidence/idle-reclaim.md) | Restart survival is unproven; no background reclaim controller |
 | Evaluate | `pkg/evaluate`, evidence pages, demo pins | `make demo`, `test/provenance` | No 10k-scale evidence and no upstream comparison |
 
@@ -108,7 +108,7 @@ The loop is complete **inside the simulator and the kind fixtures**. The four di
 - **Capacity shortfall.** At 10-30 cards the gate keeps zero startup failures, but it starts 94.4-100% of declared-only; the 95% floor holds in 12/27 cells. Margin 64 versus 256 leaves started counts identical. These are negative results against the pre-registered criteria, reported as such.
 - **Real anchors.** The single-card re-measurement has 280 rows with a stable `1089 + H` MiB gap; the small-pod anchor measures 2,749 MiB for eight 256 MiB holds against 2,048 MiB declared. Both are single-platform observations, not fleet results.
 - **DRA and collector.** The DRA driver passes single/two-node kind conformance with synthetic devices and recovers prepared claims after a restart. The collector image pushes a fixture snapshot through the admin endpoint and drives the standard filter's admit/reject path.
-- **What the tests did not catch.** F-01 and F-02 are contract-level: the tests exercise the gate and the exported helper paths, not the scorer's memory contract or the ungated `Reserve` path. A green suite is not a correctness proof for those paths.
+- **What the tests did not catch.** F-01 and F-02 were contract-level: the tests exercised the gate and the exported helper paths, not the scorer's memory contract or the ungated `Reserve` path. The assessment added the regression tests; a green suite before them was not a correctness proof for those paths.
 
 ## 7. Plugins and Kubernetes
 
@@ -118,7 +118,7 @@ The framework adapter is the largest plugin gap:
 
 - `plugins/kube-scheduler/plugin.go` is behind `//go:build k8s`.
 - It implements `Name`, `Filter`, `Score`, `ScoreExtensions`, and `NormalizeScore`; the conversion bodies are TODOs.
-- `plugins/kube-scheduler/go.mod` has no Kubernetes dependencies; `ci/plugin module` builds and tests only the untagged package. The tagged code is not compiled in CI.
+- `plugins/kube-scheduler/go.mod` pins `k8s.io/api` and `k8s.io/kube-scheduler` v0.35.12; `ci/plugin module` runs `go vet`, `go build`, and `go test` with `-tags k8s`. The tagged adapter compiles and passes interface conformance. The hook bodies and conversion are still TODOs.
 - PreFilter, Reserve, PreBind, and Bind adapters are absent; the preempt path has a planner but no eviction integration.
 
 The DRA driver is a separate nested module and does not depend on the framework adapter. It has a real kubelet registration path, ResourceSlice publication, CDI generation, and a file-backed prepared-claim journal; its backend is still synthetic. F-03 is a generation-consistency risk, not a claim that the current conformance tests fail.
@@ -134,7 +134,7 @@ The extender's fail-open behavior matters for the Kubernetes path: an inventory 
 - A partial bind can leave the directory and the lease store inconsistent; the runbook describes the recovery but the cluster path is not wired.
 - The reclaim controller does not survive a restart; capacity can be stranded until a manual reconcile.
 
-This is why the `production D` score is not a documentation issue: the operational contract is not durable yet.
+This is why the `production D+` score is not a documentation issue: the operational contract is not durable yet.
 
 ## 9. Security and supply chain
 
@@ -143,8 +143,7 @@ The threat model is explicit and honest: the pod spec is untrusted, the telemetr
 The gaps are equally clear:
 
 - A full external security scan has not completed (`scanner_enobufs` in this environment); the project must not claim a security certification.
-- `run.sh` does not isolate `KUBECONFIG` (F-04), so a local e2e can act on the operator's current context. Capacity, collector, and DRA scripts do isolate.
-- The admin listener is plain HTTP; the collector's default push URL is HTTP; the DRA fixture runs as root with hostPath mounts. These are demo-grade defaults, not a production security posture.
+- `run.sh` now isolates `KUBECONFIG` (F-04 fixed); capacity, collector, and DRA scripts already did. The admin listener is plain HTTP; the collector's default push URL is HTTP; the DRA fixture runs as root with hostPath mounts. These are demo-grade defaults, not a production security posture.
 - No registry image is published, so there is no digest-pinned deployment. The v0.0.6 release archives include SBOMs and signatures; they are not a registry deployment.
 - The extender's bearer token is a shared secret, not caller identity; a trusted in-cluster network is assumed.
 
@@ -158,7 +157,7 @@ The comparison protocol is recorded and the workload is fixed, but the result ta
 
 Maintenance is defined in [maintenance.md](../operations/maintenance.md): weekly dependency updates, evidence re-runs on behavior change, monthly stale-issue sweeps. This assessment adds a monthly scorecard refresh and a per-batch gap-register update.
 
-The maintenance audit found additional process gaps: the required `ci gate` excludes the nested DRA module, the tagged adapter, e2e, CodeQL, dependency review, and Scorecard; Dependabot does not watch `plugins/dra-driver` and targets `main` rather than `dev`; branch rules require zero approvals and do not enforce CODEOWNERS; about 19 remote branches have no open PR. These are in the [gap register](../operations/gap-register.md), not silently accepted.
+The maintenance audit found additional process gaps: the required `ci gate` excludes the nested DRA module, e2e, CodeQL, dependency review, and Scorecard; Dependabot does not watch `plugins/dra-driver` and targets `main` rather than `dev`; branch rules require zero approvals and do not enforce CODEOWNERS; about 19 remote branches have no open PR. These are in the [gap register](../operations/gap-register.md), not silently accepted.
 
 ## 12. Gap register and parallel execution
 
@@ -173,14 +172,14 @@ The [gap register](../operations/gap-register.md) is the authoritative list. The
 
 Per batch: at most three open PRs, branches from `dev`, one measurement chain at a time, merge serially after `make verify` and `ci gate`, then update the register.
 
-The first batch is reordered by the P0 findings:
+The P0 batch closed the first four items:
 
-1. Publish this assessment and the register.
-2. Fix F-01 (scoring memory contract) and F-02 (gang ungated reserve) with regression tests.
-3. Isolate `run.sh` with its own `KUBECONFIG` (F-04).
-4. Compile and test the tagged framework adapter; add it to required CI (F-08, G-01).
-5. Persistence/HA RFC and restart tests (G-02).
-6. Then the 10k scale evidence (G-03) and the remaining P1 items.
+1. Published this assessment and the register.
+2. Fixed F-01 (scoring memory contract) and F-02 (gang ungated reserve) with regression tests.
+3. Isolated `run.sh` with its own `KUBECONFIG` (F-04).
+4. Compiled and tested the tagged framework adapter in required CI; the hook bodies remain TODOs (G-01).
+
+Next: the persistence/HA RFC and restart tests (G-02), then the 10k scale evidence (G-03) and the remaining P1 items.
 
 ## 13. Do not claim
 
@@ -191,8 +190,8 @@ The first batch is reordered by the P0 findings:
 - Security certification while the full scan is incomplete.
 - A published, digest-pinned image or SBOM before the release is approved.
 - That the extender chooses or attaches a device; the DRA driver is the device path.
-- That a framework adapter exists in compiled form before the tagged CI job is green.
-- That the gang reservation path or the scorer is hard-constraint-safe before F-01/F-02 are fixed and tested.
+- That the framework adapter's hooks are implemented because the tagged build is green; the build proves compilation and interface conformance, not hook behavior.
+- That the scorer or gang path is hard-constraint-safe beyond the covered regression tests; F-03 and the adapter hooks remain open.
 
 ## Reproduce
 
@@ -210,6 +209,7 @@ bash test/e2e/kind/collector.sh
 bash test/e2e/dra/run.sh
 bash test/e2e/dra/run-multi.sh
 (cd plugins/dra-driver && go test ./...)
+(cd plugins/kube-scheduler && go test -tags k8s ./...)
 ```
 
 The e2e scripts need Docker and kind. The assessment itself introduces no numbers; every score points to the evidence or test named in its row. The F-01 to F-10 findings are source-level and become test-backed when the corresponding gap closes.

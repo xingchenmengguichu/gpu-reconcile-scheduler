@@ -2,8 +2,8 @@
 
 The Helm chart is a deployment skeleton for the extender, not a one-command
 production install. This page lists the prerequisites and the two ways to give
-the extender a telemetry source. The repository does not publish images while
-the release is paused.
+the extender a telemetry source. The repository does not publish registry
+images; v0.0.6 is a published release with archived images, not a registry push.
 
 ## Prerequisites
 

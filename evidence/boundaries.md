@@ -22,7 +22,7 @@ The project does not claim:
 |---|---|
 | Raw throughput advantage | No same-workload throughput benchmark exists in this repository |
 | Production readiness | In-memory state, no leader election, no persistence, no upgrade story |
-| Validation on a real multi-node cluster | The hardware evidence is a single-card anchor |
+| Validation on a real multi-node GPU cluster | Single-card anchor and two-node kind DRA fixture; no real multi-node GPU |
 | Real OOM prevention measured on hardware | Real OOM cannot be measured on the single-card platform |
 | A same-workload win over Volcano, Kueue, KAI, or HAMi | No head-to-head run; [upstream.md](../docs/comparisons/upstream.md) compares mechanisms only |
 | Generalization across GPU models, drivers, or sharing forms | One platform in the anchor |
@@ -39,6 +39,10 @@ What the project does claim:
 | Measured load in the score changes sensitive-pod placement in the reference demo | [interference-placement.md](interference-placement.md) |
 | A five-state lease with reclaim ends an idle occupancy in the reference demo | [idle-reclaim.md](idle-reclaim.md) |
 | A cumulative ledger reduces share deviation in the reference demo | [governance-ledger.md](governance-ledger.md) |
+| The DRA driver registers with kubelet, publishes ResourceSlices, writes CDI specs, and recovers prepared claims on single/two-node kind with synthetic devices | [dra-conformance.md](dra-conformance.md) |
+| Dense light-edge sweeps report declared-only vs gated admission and their sensitivity/capacity negative results | [dense-packing.md](dense-packing.md), [dense-sensitivity.md](dense-sensitivity.md), [dense-capacity.md](dense-capacity.md) |
+| A 1,000-pod deterministic replay is pinned; the declared path records failed startup attempts | [trace-replay.md](trace-replay.md) |
+| The single-card re-measurement has a stable `1089 + H` gap; eight 256 MiB holds measure 2,749 MiB | [real-gap-remeasurement.md](real-gap-remeasurement.md), [small-pod-anchor.md](small-pod-anchor.md) |
 | A cross-channel check rejects forged telemetry | **Not claimed**; no second channel is implemented |
 
 ## Boundary

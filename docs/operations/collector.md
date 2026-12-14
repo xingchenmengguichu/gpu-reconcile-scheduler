@@ -11,9 +11,10 @@ declared view, and the Helm DaemonSet template.
   The directory is where the admin endpoint writes each node's file.
 - The collector image contains both `nvidia-smi` and
   `gpu-reconcile-scheduler`. The repository ships
-  `deploy/images/Dockerfile.collector`; it does **not** publish the image
-  because the release is paused. Build and push it to a registry you control,
-  then set `collector.image.repository` and `collector.image.tag`.
+  `deploy/images/Dockerfile.collector`; it does **not** publish a registry image.
+  v0.0.6 is a published release with archived images, not a registry push.
+  Build and push the image to a registry you control, then set
+  `collector.image.repository` and `collector.image.tag`.
 - The admin token is in a Secret. The chart reads `collector.existingSecret`
   and `collector.tokenKey`; an empty `collector.existingSecret` falls back to
   `admin.existingSecret` and `admin.tokenKey`.
@@ -26,9 +27,12 @@ gpu-reconcile-scheduler telemetry collect \
   -input /tmp/gpu.csv \
   -output /tmp/snapshot.json \
   -node "$NODE_NAME" \
-  -push-url "http://gpu-reconcile-scheduler:9091/admin/telemetry" \
+  -push-url "http://gpu-reconcile-scheduler:9091/admin/telemetry?node=$NODE_NAME" \
   -push-token-env EXTENDER_ADMIN_TOKEN
 ```
+
+The admin endpoint requires the `node` query parameter. The CLI posts the URL
+as-is, so include it (the Helm chart appends it automatically).
 
 The command writes the snapshot locally and then POSTs the same JSON to the
 admin endpoint. The endpoint appends its own deterministic file name, validates
@@ -124,8 +128,9 @@ Without a `-declared-file`, the CSV has four fields, so the snapshot reports
   fire from this path.
 - The measured free-memory check and the sample-age check still work.
 
-The declared view can also carry `sensitive_used_mib` when the writer can
-attribute memory to sensitive pods; the snapshot parser accepts it.
+The declared view currently carries `declared_free_mib` and `used_slices`.
+`sensitive_used_mib` is not yet accepted by the parser; the writer cannot
+attribute sensitive memory through this path yet (G-23).
 
 ## Security and failure behavior
 

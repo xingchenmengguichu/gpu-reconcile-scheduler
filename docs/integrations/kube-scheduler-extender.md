@@ -198,16 +198,19 @@ not put a token literal in the scheduler configuration file.
 
 - The shipped `telemetry collect` command writes one node's cards and can POST
   the snapshot with `-push-url`. The Helm chart ships a collector DaemonSet
-  template and `deploy/images/Dockerfile.collector`; the image is not published
-  because the release is paused. See [telemetry collector](../operations/collector.md).
+  template and `deploy/images/Dockerfile.collector`; the repository does not
+  publish a registry image. v0.0.6 release assets are archived images, not a
+  registry push. See [telemetry collector](../operations/collector.md).
 - `nvidia-smi` does not expose allocator or sharing state, so the shipped
   collector writes `used_slices: 0` and no `declared_free_mib`. A deployment
   that admits by slice must use an allocator-aware snapshot that reports
   `used_slices`; otherwise the slice check treats every card as empty. The
   measured-memory check is unaffected, but `reconcile_gap_mib` stays zero with
   this collector.
-- There is no device plugin, CDI, MIG, or DRA enforcement. The extender decides
-  placement; another component must make the device available to the container.
+- The extender itself has no device plugin, CDI, MIG, or DRA enforcement. The
+  separate `plugins/dra-driver` fixture implements ResourceSlice publication,
+  CDI specs, and a synthetic device lifecycle; MIG and real GPU enforcement
+  remain absent. Another component must make the device available to the container.
 - Victim placement is known only from the `gpu-reconcile/card` annotation or the
   optional pod inventory. A scheduler that sends meta victims without an
   inventory receives a pass-through response.
