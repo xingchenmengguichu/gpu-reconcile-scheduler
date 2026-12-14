@@ -95,3 +95,15 @@ jobs:
           CLUSTER_NAME: gpu-reconcile
           SKIP_CLUSTER_CREATE: "1"
         run: bash test/e2e/kind/run.sh
+
+      # Reuses the cluster and the image built above. The capacity script
+      # drives the admin ingestion endpoint (the collector path) after every
+      # bind and asserts the fifth 1 GiB pod is rejected with
+      # measured_shortfall on a 4 GiB card.
+      - name: Run capacity ledger e2e
+        if: steps.preflight.outputs.ready == 'true'
+        env:
+          CLUSTER_NAME: gpu-reconcile
+          SKIP_CLUSTER_CREATE: "1"
+          IMAGE: gpu-reconcile-scheduler:e2e
+        run: bash test/e2e/kind/capacity.sh
