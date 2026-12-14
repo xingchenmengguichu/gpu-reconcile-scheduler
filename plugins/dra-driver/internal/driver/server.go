@@ -28,8 +28,9 @@ import (
 // API-server access the prepare path needs.
 type ClaimGetter func(ctx context.Context, namespace, name string) (*resourceapi.ResourceClaim, error)
 
-// Server is the kubelet-facing DRA plugin. It wraps one allocation core and
-// one CDI writer and is safe for concurrent gRPC calls.
+// Server is the kubelet-facing DRA plugin. It wraps one allocation core, one
+// CDI writer, and one optional state store, and is safe for concurrent gRPC
+// calls.
 type Server struct {
 	drapb.UnimplementedDRAPluginServer
 
@@ -37,12 +38,14 @@ type Server struct {
 	nodeName   string
 	allocator  *dra.Allocator
 	cdi        *CDIWriter
+	state      *StateStore
 	getClaim   ClaimGetter
 	log        *slog.Logger
 }
 
-// NewServer creates a plugin server over an allocator.
-func NewServer(driverName, nodeName string, allocator *dra.Allocator, cdi *CDIWriter, getClaim ClaimGetter, log *slog.Logger) (*Server, error) {
+// NewServer creates a plugin server over an allocator. The state store may be
+// nil, which disables persistence.
+func NewServer(driverName, nodeName string, allocator *dra.Allocator, cdi *CDIWriter, state *StateStore, getClaim ClaimGetter, log *slog.Logger) (*Server, error) {
 	if driverName == "" || nodeName == "" {
 		return nil, fmt.Errorf("driver: driver name and node name are required")
 	}
@@ -57,6 +60,7 @@ func NewServer(driverName, nodeName string, allocator *dra.Allocator, cdi *CDIWr
 		nodeName:   nodeName,
 		allocator:  allocator,
 		cdi:        cdi,
+		state:      state,
 		getClaim:   getClaim,
 		log:        log,
 	}, nil
@@ -87,9 +91,65 @@ func (s *Server) NodeUnprepareResources(ctx context.Context, req *drapb.NodeUnpr
 			resp.Claims[claim.UID] = &drapb.NodeUnprepareResourceResponse{Error: fmt.Sprintf("remove CDI spec: %v", err)}
 			continue
 		}
+		if s.state != nil {
+			if err := s.state.RemoveClaim(claim.UID); err != nil {
+				s.log.Warn("could not update state file", "claim", claim.UID, "error", err)
+			}
+		}
 		resp.Claims[claim.UID] = &drapb.NodeUnprepareResourceResponse{}
 	}
 	return resp, nil
+}
+
+// Recover replays the persisted prepared claims after a restart: each entry
+// whose device still exists at the recorded generation is re-bound through
+// the allocation core's pinned path and its CDI spec file is rewritten, so a
+// restart neither frees a device a running container still uses nor loses a
+// prepared claim. Entries that no longer match the published pool are dropped
+// with a warning; kubelet re-requests preparation for those claims and the
+// scheduler allocates against the new generation.
+func (s *Server) Recover() error {
+	if s.state == nil {
+		return nil
+	}
+	entries, err := s.state.Load()
+	if err != nil {
+		return fmt.Errorf("driver: load state: %w", err)
+	}
+	now := nowMillis()
+	recovered, dropped := 0, 0
+	for _, entry := range entries {
+		slices, memoryMiB, generation, ok := s.capacityOf(entry.Pool, entry.Device)
+		if ok && generation == entry.Generation {
+			coreClaim := dra.Claim{
+				UID:        entry.ClaimUID + "/" + entry.Device,
+				PodUID:     entry.PodUID,
+				Node:       s.nodeName,
+				Slices:     slices,
+				MemoryMiB:  memoryMiB,
+				DeviceID:   entry.Device,
+				PoolID:     entry.Pool,
+				Generation: entry.Generation,
+			}
+			if _, err := s.allocator.Allocate(coreClaim, now); err == nil {
+				prepared := []PreparedDevice{{PoolName: entry.Pool, DeviceName: entry.Device, Generation: entry.Generation}}
+				if err := s.cdi.Write(entry.ClaimUID, prepared); err != nil {
+					return fmt.Errorf("driver: rewrite CDI spec for claim %s: %w", entry.ClaimUID, err)
+				}
+				recovered++
+				continue
+			}
+		}
+		dropped++
+		if err := s.state.RemoveDropped(entry); err != nil {
+			return fmt.Errorf("driver: prune state: %w", err)
+		}
+		s.log.Warn("dropped stale prepared claim from state", "claim", entry.ClaimUID, "device", entry.Device, "generation", entry.Generation)
+	}
+	if recovered+dropped > 0 {
+		s.log.Info("recovered prepared claims", "recovered", recovered, "dropped", dropped)
+	}
+	return nil
 }
 
 // prepareClaim fetches the claim, reads the scheduler's AllocationResult, and
@@ -152,10 +212,26 @@ func (s *Server) prepareClaim(ctx context.Context, kubeClaim *drapb.Claim) *drap
 		if _, err := s.allocator.Allocate(coreClaim, now); err != nil {
 			return &drapb.NodePrepareResourceResponse{Error: fmt.Sprintf("prepare device %s: %v", result.Device, err)}
 		}
-		prepared = append(prepared, PreparedDevice{PoolName: result.Pool, DeviceName: result.Device, RequestName: result.Request})
+		prepared = append(prepared, PreparedDevice{PoolName: result.Pool, DeviceName: result.Device, RequestName: result.Request, Generation: generation})
 	}
 	if err := s.cdi.Write(kubeClaim.UID, prepared); err != nil {
 		return &drapb.NodePrepareResourceResponse{Error: fmt.Sprintf("write CDI spec: %v", err)}
+	}
+	if s.state != nil {
+		for _, device := range prepared {
+			entry := StateEntry{
+				ClaimUID:   kubeClaim.UID,
+				PodUID:     podUID,
+				Pool:       device.PoolName,
+				Device:     device.DeviceName,
+				Generation: device.Generation,
+			}
+			if err := s.state.Add(entry); err != nil {
+				// Persistence is a recovery aid; a failed write must not fail
+				// the prepare itself, but it is loud so the operator can fix it.
+				s.log.Warn("could not persist prepared claim", "claim", kubeClaim.UID, "device", device.DeviceName, "error", err)
+			}
+		}
 	}
 	devices := make([]*drapb.Device, 0, len(prepared))
 	for _, device := range prepared {

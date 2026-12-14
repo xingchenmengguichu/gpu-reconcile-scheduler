@@ -17,7 +17,9 @@
 # this proves the scheduling and device plumbing, not GPU hardware.
 #
 # Environment:
-#   CLUSTER_NAME        kind cluster name (default gpu-reconcile-dra)
+#   CLUSTER_NAME        kind cluster name (default gpu-reconcile-dra-<pid>;
+#                       the suffix keeps concurrent runs from sharing or
+#                       deleting each other's clusters)
 #   NAMESPACE           namespace for the driver and workload (default dra-driver)
 #   IMAGE               driver image tag (default dra-driver:e2e)
 #   NODE_IMAGE          kind node image (default kindest/node:v1.32.0)
@@ -25,7 +27,7 @@
 #   KEEP_CLUSTER        set to 1 to keep the cluster after the run
 set -euo pipefail
 
-CLUSTER_NAME="${CLUSTER_NAME:-gpu-reconcile-dra}"
+CLUSTER_NAME="${CLUSTER_NAME:-gpu-reconcile-dra-$$}"
 NAMESPACE="${NAMESPACE:-dra-driver}"
 IMAGE="${IMAGE:-dra-driver:e2e}"
 NODE_IMAGE="${NODE_IMAGE:-kindest/node:v1.32.0}"
@@ -65,10 +67,18 @@ for tool in docker kind kubectl; do
   fi
 done
 
+# Every kubectl call runs against an isolated kubeconfig that only ever holds
+# this script's kind cluster. If the cluster is gone, kubectl fails instead of
+# falling back to whatever context the operator's default kubeconfig has,
+# which could be a real cluster.
+KUBECONFIG_DIR="$(mktemp -d)"
+export KUBECONFIG="${KUBECONFIG_DIR}/kubeconfig"
+
 cleanup() {
   if [[ "$KEEP_CLUSTER" != "1" && "$SKIP_CLUSTER_CREATE" != "1" ]]; then
     kind delete cluster --name "$CLUSTER_NAME" >/dev/null 2>&1 || true
   fi
+  rm -rf "$KUBECONFIG_DIR"
 }
 trap cleanup EXIT
 
@@ -97,6 +107,9 @@ docker build -f deploy/images/Dockerfile.dra-workload -t dra-workload:e2e .
 if [[ "$SKIP_CLUSTER_CREATE" != "1" ]]; then
   echo "== creating kind cluster $CLUSTER_NAME ($NODE_IMAGE) =="
   kind create cluster --name "$CLUSTER_NAME" --image "$NODE_IMAGE" --config deploy/dra/kind-config.yaml --wait 300s
+else
+  # Reuse an existing cluster but still point the isolated kubeconfig at it.
+  kind export kubeconfig --name "$CLUSTER_NAME" --kubeconfig "$KUBECONFIG"
 fi
 
 echo "== loading images into kind =="
@@ -182,18 +195,56 @@ fi
 
 echo "== asserting the third claim stays unallocated =="
 for _ in $(seq 1 60); do
-  phase3="$(kubectl -n "$NAMESPACE" get pod dra-conformance-3 -o jsonpath='{.status.phase}' 2>/dev/null || echo Missing)"
-  alloc3="$(kubectl -n "$NAMESPACE" get resourceclaim fake-gpu-3 -o jsonpath='{.status.allocation}' 2>/dev/null || echo none)"
-  if [[ "$alloc3" != "" && "$alloc3" != "none" ]]; then
+  # An unreachable cluster must fail the run, never count as "not Running".
+  if ! phase3="$(kubectl -n "$NAMESPACE" get pod dra-conformance-3 -o jsonpath='{.status.phase}' 2>/dev/null)"; then
+    echo "e2e: cluster unreachable while checking the over-subscribed claim" >&2
+    exit 1
+  fi
+  if ! alloc3="$(kubectl -n "$NAMESPACE" get resourceclaim fake-gpu-3 -o jsonpath='{.status.allocation}' 2>/dev/null)"; then
+    echo "e2e: cluster unreachable while reading the over-subscribed claim" >&2
+    exit 1
+  fi
+  if [[ "$alloc3" != "" ]]; then
     echo "e2e: over-subscribed claim got an allocation: $alloc3" >&2
     exit 1
   fi
-  if [[ "$phase3" == "Running" ]]; then
+  if [[ "$phase3" == "Running" || "$phase3" == "Succeeded" ]]; then
     echo "e2e: over-subscribed pod started" >&2
     exit 1
   fi
   sleep 2
 done
 echo "over-subscribed claim correctly unallocated (pod phase: $phase3)"
+
+echo "== restarting the driver pod =="
+kubectl -n "$NAMESPACE" delete pod -l app=dra-driver
+kubectl -n "$NAMESPACE" rollout status daemonset/dra-driver --timeout=180s
+# The restarted driver replays its persisted state: the two prepared claims
+# stay bound, their CDI spec files are rewritten, and the unchanged device
+# set keeps the slice generation.
+cdi_count="0"
+for _ in $(seq 1 30); do
+  cdi_count="$(docker exec "$node" sh -c 'ls /var/run/cdi/*.yaml 2>/dev/null | wc -l')"
+  if [[ "$cdi_count" == "2" ]]; then
+    break
+  fi
+  sleep 2
+done
+if [[ "$cdi_count" != "2" ]]; then
+  echo "e2e: CDI spec files were not recovered after restart (found $cdi_count)" >&2
+  exit 1
+fi
+phase1="$(kubectl -n "$NAMESPACE" get pod dra-conformance-1 -o jsonpath='{.status.phase}')"
+phase2="$(kubectl -n "$NAMESPACE" get pod dra-conformance-2 -o jsonpath='{.status.phase}')"
+if [[ "$phase1" != "Running" || "$phase2" != "Running" ]]; then
+  echo "e2e: workload pods disturbed by driver restart: $phase1/$phase2" >&2
+  exit 1
+fi
+generation="$(kubectl get resourceslices -o jsonpath="{range .items[?(@.spec.driver=='dra.gpu-reconcile.io')]}{.spec.pool.generation}{end}")"
+if [[ "$generation" != "1" ]]; then
+  echo "e2e: unchanged device set bumped the generation to $generation" >&2
+  exit 1
+fi
+echo "driver restart recovered both claims (pods Running, CDI specs rewritten, generation $generation)"
 
 echo "== DRA conformance passed =="

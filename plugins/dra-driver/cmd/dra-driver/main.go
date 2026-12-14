@@ -45,6 +45,7 @@ func run() error {
 		pluginDir        string
 		cdiDir           string
 		deviceNodePrefix string
+		stateFile        string
 		kubeconfig       string
 		publish          bool
 	)
@@ -55,6 +56,7 @@ func run() error {
 	flag.StringVar(&pluginDir, "plugin-dir", "/var/lib/kubelet/plugins_registry", "kubelet plugin registration directory")
 	flag.StringVar(&cdiDir, "cdi-dir", "/var/run/cdi", "CDI spec directory the container runtime scans")
 	flag.StringVar(&deviceNodePrefix, "device-node-prefix", "/dev/gpu-reconcile-fake-", "path prefix of the node's stand-in character devices; device <d> uses <prefix><d>")
+	flag.StringVar(&stateFile, "state-file", "/var/lib/kubelet/plugins_registry/dra.gpu-reconcile.io/state.json", "file persisting prepared claims across restarts")
 	flag.StringVar(&kubeconfig, "kubeconfig", "", "kubeconfig path (empty means in-cluster config)")
 	flag.BoolVar(&publish, "publish", true, "publish a ResourceSlice for the node")
 	flag.Parse()
@@ -100,7 +102,8 @@ func run() error {
 		DriverName:       driverName,
 		DeviceNodePrefix: deviceNodePrefix,
 	}
-	server, err := driver.NewServer(driverName, nodeName, allocator, cdiWriter, getClaim, logger)
+	state := &driver.StateStore{Path: stateFile}
+	server, err := driver.NewServer(driverName, nodeName, allocator, cdiWriter, state, getClaim, logger)
 	if err != nil {
 		return err
 	}
@@ -112,13 +115,20 @@ func run() error {
 		sink := &driver.ClientSink{Slices: client.ResourceV1beta1().ResourceSlices()}
 		publisher := driver.NewPublisher(driverName, nodeName, deviceCount, deviceMemoryMiB, sink, logger)
 		// Continue the previous run's generation so a restarted driver never
-		// republishes a generation that existing allocations reference.
+		// republishes a generation that existing allocations reference. A
+		// changed device set bumps the generation inside Publish.
 		if existing, err := client.ResourceV1beta1().ResourceSlices().Get(ctx, driver.SliceName(driverName, nodeName), metav1.GetOptions{}); err == nil {
 			publisher.RestoreGeneration(existing.Spec.Pool.Generation)
 		}
 		if err := publishWithRetry(ctx, publisher); err != nil {
 			return err
 		}
+	}
+
+	// Replay persisted prepared claims after the slice is in place: entries
+	// whose generation no longer matches are dropped there.
+	if err := server.Recover(); err != nil {
+		return err
 	}
 
 	socketPath := filepath.Join(pluginDir, driverName+"-reg.sock")

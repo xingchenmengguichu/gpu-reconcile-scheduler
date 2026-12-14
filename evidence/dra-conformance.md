@@ -21,12 +21,16 @@ Without a registered driver, the scheduler cannot allocate the claims: pods 1 an
 
 `bash test/e2e/dra/run.sh` exits 0. The driver DaemonSet becomes ready, the driver publishes `ResourceSlice` `dra-gpu-reconcile-io-<node>` with devices `gpu-0` and `gpu-1` at pool generation 1, kubelet registers the plugin on the registration socket, and the two workload pods reach `Running` with distinct injected devices. The third claim receives no `status.allocation` and pod 3 stays Pending for the full 120-second window.
 
-The run's own assertions cover each step: exactly two published devices, `DEVICE=gpu-0 ... MOUNT_OK` in pod 1 and `DEVICE=gpu-1 ... MOUNT_OK` in pod 2 (distinct devices, each `MOUNT_OK` meaning the pod read its injected `/dev/gpu-reconcile-fake-<device>` node), and no allocation for the over-subscribed claim. The passing run's log ends:
+The run's own assertions cover each step: exactly two published devices, `DEVICE=gpu-0 ... MOUNT_OK` in pod 1 and `DEVICE=gpu-1 ... MOUNT_OK` in pod 2 (distinct devices, each `MOUNT_OK` meaning the pod read its injected `/dev/gpu-reconcile-fake-<device>` node), no allocation for the over-subscribed claim, and a driver-pod restart that keeps both claims bound (the state journal is replayed, the CDI spec files are rewritten, and the unchanged device set keeps generation 1). The passing run's log ends:
 
 ```text
-pod1: DEVICE=gpu-0 CLAIM=c129ed6c-bb11-4f9e-b5e4-ee144c30ec49 MOUNT_OK
-pod2: DEVICE=gpu-1 CLAIM=90a40fcb-4680-474d-871f-9ec19e8900b1 MOUNT_OK
+pod1: DEVICE=gpu-0 CLAIM=1e11da31-7d98-437e-a580-4b3d9a5dff0d MOUNT_OK
+pod2: DEVICE=gpu-1 CLAIM=1071d1d0-5758-4aad-96b3-b897e3fa6bc7 MOUNT_OK
 over-subscribed claim correctly unallocated (pod phase: Pending)
+== restarting the driver pod ==
+pod "dra-driver-c8cds" deleted from dra-driver namespace
+daemon set "dra-driver" successfully rolled out
+driver restart recovered both claims (pods Running, CDI specs rewritten, generation 1)
 == DRA conformance passed ==
 ```
 
@@ -35,8 +39,8 @@ The claim UIDs are per-run kube object UIDs and differ between runs.
 ## Boundary
 
 - Synthetic devices. No GPU hardware, no CUDA, no real memory accounting: the injected nodes are stand-in null devices and the env var is a label.
-- Single node, single driver replica, single run. No multi-node pool collision, no driver restart recovery, no pool refresh under a live claim.
-- The driver is in-memory: a restart re-publishes the slice (generation continued) and kubelet re-calls prepare. There is no persistence or leader election.
+- Single node, single driver replica, single run. No multi-node pool collision and no pool refresh under a live claim.
+- The driver keeps a file-backed journal of prepared claims and replays it on a driver-pod restart; a node restart clears the journal and the stand-in nodes, so kubelet re-prepares everything after that. There is no leader election and no reclaim controller.
 - This is a fixture proving the DRA path, not a production driver. The card-level enforcement claim on real GPUs remains open; see [evidence/boundaries.md](boundaries.md).
 - The kind run needs Docker, kind, kubectl, and network access to pull `kindest/node:v1.32.0`, `golang:1.27-bookworm`, `gcr.io/distroless/static-debian12:nonroot`, and `busybox:1.36`.
 
