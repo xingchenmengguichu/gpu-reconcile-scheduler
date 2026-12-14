@@ -79,7 +79,7 @@ func newTestServer(t *testing.T, allocator *dra.Allocator, claim *resourceapi.Re
 		}
 		return claim, nil
 	}
-	server, err := NewServer(testDriver, testNode, allocator, writer, getClaim, slog.Default())
+	server, err := NewServer(testDriver, testNode, allocator, writer, nil, getClaim, slog.Default())
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -321,6 +321,156 @@ func TestCDIWriter(t *testing.T) {
 	}
 }
 
+func TestStateStoreRoundTrip(t *testing.T) {
+	store := &StateStore{Path: filepath.Join(t.TempDir(), "state.json")}
+	entries, err := store.Load()
+	if err != nil || len(entries) != 0 {
+		t.Fatalf("missing file should load empty, got %v, %v", entries, err)
+	}
+	entry := StateEntry{ClaimUID: "uid-1", PodUID: "pod-1", Pool: testNode, Device: "gpu-0", Generation: 1}
+	if err := store.Add(entry); err != nil {
+		t.Fatal(err)
+	}
+	// Adding the same entry twice does not duplicate it.
+	if err := store.Add(entry); err != nil {
+		t.Fatal(err)
+	}
+	entries, err = store.Load()
+	if err != nil || len(entries) != 1 {
+		t.Fatalf("entries = %v, %v; want one", entries, err)
+	}
+	// A corrupt file is an error for reads and writes alike: silently
+	// rewriting it could free devices that running containers reference.
+	// The operator removes the file to start over.
+	if err := os.WriteFile(store.Path, []byte("{not json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Load(); err == nil {
+		t.Fatal("expected a corrupt-file error")
+	}
+	if err := store.RemoveClaim("uid-1"); err == nil {
+		t.Fatal("expected writes on a corrupt file to fail closed")
+	}
+	os.Remove(store.Path)
+	if err := store.Add(entry); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestPreparePersistsAndUnprepareDrops(t *testing.T) {
+	allocator := testAllocator(t)
+	dir := t.TempDir()
+	writer := &CDIWriter{Dir: dir, DriverName: testDriver, DeviceNodePrefix: "/dev/gpu-reconcile-fake-"}
+	store := &StateStore{Path: filepath.Join(t.TempDir(), "state.json")}
+	getClaim := func(context.Context, string, string) (*resourceapi.ResourceClaim, error) {
+		return allocatedClaim("uid-1", driverResult("gpu-0")), nil
+	}
+	server, err := NewServer(testDriver, testNode, allocator, writer, store, getClaim, slog.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := server.NodePrepareResources(context.Background(), &drapb.NodePrepareResourcesRequest{
+		Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-1", UID: "uid-1"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := store.Load()
+	if err != nil || len(entries) != 1 || entries[0].Device != "gpu-0" || entries[0].Generation != 1 {
+		t.Fatalf("state entries = %+v, %v", entries, err)
+	}
+	if _, err := server.NodeUnprepareResources(context.Background(), &drapb.NodeUnprepareResourcesRequest{
+		Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-1", UID: "uid-1"}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if entries, err = store.Load(); err != nil || len(entries) != 0 {
+		t.Fatalf("state after unprepare = %+v, %v", entries, err)
+	}
+}
+
+func TestRecoverReplaysAndPrunes(t *testing.T) {
+	allocator := testAllocator(t)
+	dir := t.TempDir()
+	writer := &CDIWriter{Dir: dir, DriverName: testDriver, DeviceNodePrefix: "/dev/gpu-reconcile-fake-"}
+	store := &StateStore{Path: filepath.Join(t.TempDir(), "state.json")}
+	getClaim := func(context.Context, string, string) (*resourceapi.ResourceClaim, error) {
+		return nil, errors.New("not used during recovery")
+	}
+	server, err := NewServer(testDriver, testNode, allocator, writer, store, getClaim, slog.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	// One valid entry at the current generation, one dropped because its
+	// device does not exist, one dropped for a stale generation.
+	good := StateEntry{ClaimUID: "uid-1", PodUID: "pod-1", Pool: testNode, Device: "gpu-0", Generation: 1}
+	unknown := StateEntry{ClaimUID: "uid-2", PodUID: "pod-2", Pool: testNode, Device: "gpu-9", Generation: 1}
+	stale := StateEntry{ClaimUID: "uid-3", PodUID: "pod-3", Pool: testNode, Device: "gpu-1", Generation: 7}
+	for _, entry := range []StateEntry{good, unknown, stale} {
+		if err := store.Add(entry); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := server.Recover(); err != nil {
+		t.Fatal(err)
+	}
+	claim, ok := allocator.Get("uid-1/gpu-0")
+	if !ok || claim.State != dra.ClaimAllocated || claim.DeviceID != "gpu-0" {
+		t.Fatalf("recovered claim = %+v, %v", claim, ok)
+	}
+	if _, ok := allocator.Get("uid-2/gpu-9"); ok {
+		t.Fatal("unknown-device entry was replayed")
+	}
+	if _, ok := allocator.Get("uid-3/gpu-1"); ok {
+		t.Fatal("stale-generation entry was replayed")
+	}
+	entries, err := store.Load()
+	if err != nil || len(entries) != 1 || entries[0].ClaimUID != "uid-1" {
+		t.Fatalf("pruned state = %+v, %v", entries, err)
+	}
+	// The CDI spec of the recovered claim was rewritten.
+	if _, err := os.Stat(writer.specPath("uid-1")); err != nil {
+		t.Fatalf("recovered spec missing: %v", err)
+	}
+	// Recovery is idempotent: the replayed claim already exists and binds the
+	// same device.
+	if err := server.Recover(); err != nil {
+		t.Fatalf("second recovery: %v", err)
+	}
+	if violations := allocator.Validate(); len(violations) != 0 {
+		t.Fatalf("validate: %v", violations)
+	}
+}
+
+func TestPublisherBumpsGenerationOnDeviceChange(t *testing.T) {
+	sink := &fakeSink{}
+	publisher := NewPublisher(testDriver, testNode, 2, 8192, sink, slog.Default())
+	if err := publisher.Publish(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	// Publishing the same set again keeps the generation.
+	if err := publisher.Publish(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := sink.slices[SliceName(testDriver, testNode)].Spec.Pool.Generation; got != 1 {
+		t.Fatalf("generation = %d, want 1", got)
+	}
+	// A changed device count is a new generation. The publisher sits on the
+	// next unused generation after restore and bumps once more for the
+	// change; skipping a generation is fine, strictly increasing is what
+	// DRA requires.
+	changed := NewPublisher(testDriver, testNode, 3, 8192, sink, slog.Default())
+	changed.RestoreGeneration(1)
+	if err := changed.Publish(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if got := sink.slices[SliceName(testDriver, testNode)].Spec.Pool.Generation; got != 3 {
+		t.Fatalf("generation after change = %d, want 3", got)
+	}
+	if len(sink.slices[SliceName(testDriver, testNode)].Spec.Devices) != 3 {
+		t.Fatal("changed device set was not published")
+	}
+}
+
 type fakeSink struct {
 	slices map[string]*resourceapi.ResourceSlice
 }
@@ -331,6 +481,16 @@ func (s *fakeSink) Ensure(_ context.Context, want *resourceapi.ResourceSlice) er
 	}
 	s.slices[want.Name] = want.DeepCopy()
 	return nil
+}
+
+func (s *fakeSink) Current(_ context.Context, name string) (*resourceapi.ResourceSlice, error) {
+	if s.slices == nil {
+		return nil, nil
+	}
+	if slice, ok := s.slices[name]; ok {
+		return slice.DeepCopy(), nil
+	}
+	return nil, nil
 }
 
 func TestPublisherPublishesAndBumpsGeneration(t *testing.T) {

@@ -8,6 +8,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"strings"
 	"sync"
 
 	resourceapi "k8s.io/api/resource/v1beta1"
@@ -16,9 +17,11 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// SliceSink persists one desired ResourceSlice.
+// SliceSink persists one desired ResourceSlice. Current returns the stored
+// slice or nil when it does not exist.
 type SliceSink interface {
 	Ensure(ctx context.Context, want *resourceapi.ResourceSlice) error
+	Current(ctx context.Context, name string) (*resourceapi.ResourceSlice, error)
 }
 
 // Publisher owns the desired device set and its slice generation.
@@ -91,12 +94,25 @@ func (p *Publisher) RestoreGeneration(current int64) {
 	}
 }
 
-// Publish writes the desired slice through the sink.
+// Publish writes the desired slice through the sink. When the stored slice
+// carries a different device set, the generation is bumped first: DRA treats
+// a slice with unchanged generation as unchanged content, so republished
+// devices at the same generation would not invalidate stale allocations.
 func (p *Publisher) Publish(ctx context.Context) error {
 	p.mu.Lock()
 	generation := p.generation
 	devices := append([]resourceapi.Device(nil), p.devices...)
 	p.mu.Unlock()
+
+	if existing, err := p.sink.Current(ctx, p.sliceName); err != nil {
+		return fmt.Errorf("publisher: read slice %s: %w", p.sliceName, err)
+	} else if existing != nil && !sameDeviceSet(existing.Spec.Devices, devices) {
+		p.mu.Lock()
+		p.generation++
+		generation = p.generation
+		p.mu.Unlock()
+		p.log.Info("device set changed; bumping pool generation", "slice", p.sliceName, "generation", generation)
+	}
 	want := &resourceapi.ResourceSlice{
 		ObjectMeta: metav1.ObjectMeta{Name: p.sliceName},
 		Spec: resourceapi.ResourceSliceSpec{
@@ -111,6 +127,32 @@ func (p *Publisher) Publish(ctx context.Context) error {
 	}
 	p.log.Info("published ResourceSlice", "slice", p.sliceName, "node", p.nodeName, "generation", generation, "devices", len(devices))
 	return nil
+}
+
+// sameDeviceSet compares device names and capacities, ignoring order and
+// attributes.
+func sameDeviceSet(existing, want []resourceapi.Device) bool {
+	if len(existing) != len(want) {
+		return false
+	}
+	key := func(device resourceapi.Device) string {
+		parts := []string{device.Name}
+		for _, cap := range device.Basic.Capacity {
+			parts = append(parts, cap.Value.String())
+		}
+		return strings.Join(parts, "/")
+	}
+	seen := make(map[string]int, len(existing))
+	for _, device := range existing {
+		seen[key(device)]++
+	}
+	for _, device := range want {
+		seen[key(device)]--
+		if seen[key(device)] < 0 {
+			return false
+		}
+	}
+	return true
 }
 
 // Refresh bumps the generation and republishes. Claims allocated against the
@@ -133,6 +175,18 @@ type SliceClient interface {
 	Get(ctx context.Context, name string, opts metav1.GetOptions) (*resourceapi.ResourceSlice, error)
 	Create(ctx context.Context, slice *resourceapi.ResourceSlice, opts metav1.CreateOptions) (*resourceapi.ResourceSlice, error)
 	Update(ctx context.Context, slice *resourceapi.ResourceSlice, opts metav1.UpdateOptions) (*resourceapi.ResourceSlice, error)
+}
+
+// Current returns the stored slice, or nil when it does not exist.
+func (c *ClientSink) Current(ctx context.Context, name string) (*resourceapi.ResourceSlice, error) {
+	slice, err := c.Slices.Get(ctx, name, metav1.GetOptions{})
+	if errors.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return slice, nil
 }
 
 // Ensure creates the slice when missing and updates it when the spec differs,

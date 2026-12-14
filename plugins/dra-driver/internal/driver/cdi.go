@@ -33,6 +33,7 @@ type PreparedDevice struct {
 	PoolName    string
 	DeviceName  string
 	RequestName string
+	Generation  int64
 }
 
 // QualifiedName is the CDI qualified device name of a device.

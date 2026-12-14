@@ -88,9 +88,11 @@ real gRPC server over a unix socket answers `GetInfo` (service name
 
 ## What remains
 
-- Cluster-scale hardening: driver persistence across restarts, pool refresh
-  during a live claim, device health changes, and node restarts are not
-  exercised; the driver is in-memory.
+- Cluster-scale hardening: pool refresh during a live claim is handled at the
+  slice level (a changed device set bumps the generation and stale claims
+  fail until kubelet re-prepares), but device health changes and node
+  restarts are not exercised; the driver keeps a file-backed journal of
+  prepared claims and replays it on restart.
 - MIG/partition layout and per-partition capacity.
 - A real multi-node GPU test. Until then, no card-level enforcement claim on
   hardware.

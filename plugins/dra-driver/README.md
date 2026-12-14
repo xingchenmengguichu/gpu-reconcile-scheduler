@@ -29,18 +29,30 @@ module**: it carries the Kubernetes dependencies (`k8s.io/api`,
    CDI injects them under the same path because CDI device nodes cannot be
    renamed. The kind conformance script creates them with `mknod`.
    `NodeUnprepareResources` releases the devices and removes the file.
+5. **Persists prepared claims**: every prepare appends one entry to a JSON
+   state file next to the plugin socket (`-state-file`), and every unprepare
+   removes the entries. On restart the driver replays the entries through the
+   allocation core's pinned path and rewrites the CDI spec files, so a
+   restart neither frees a device a running container still uses nor loses a
+   prepared claim. Entries whose recorded generation no longer matches the
+   published pool are dropped with a warning; kubelet re-requests those
+   claims and the scheduler allocates against the new generation. A corrupt
+   state file fails reads and writes closed rather than being silently
+   rewritten.
 
 ## Scope and limits
 
 - The devices are synthetic. There is no real GPU: a prepared container gets
   an env var and a read-only mount of a small host file. This proves the
   scheduler → driver → kubelet → CDI → runtime path, nothing about hardware.
-- The driver is in-memory: a restart re-publishes the slice (generation
-  continued) and kubelet re-calls `NodePrepareResources`. There is no
-  persistence, no leader election, and no reclaim controller.
-- A pool refresh changes the generation; allocations made against the old
-  generation fail until kubelet unprepares and re-prepares. The e2e does not
-  exercise refreshes.
+- The driver is a single in-memory replica with a file-backed prepared-claim
+  journal. There is no leader election and no reclaim controller; a node
+  restart clears the state file and the stand-in device nodes, so kubelet
+  re-prepares everything after such a restart.
+- Publishing the same device set keeps the slice generation; a changed device
+  set (for example a different `-device-count`) bumps the generation during
+  publish, and claims prepared against the previous generation fail until
+  kubelet unprepares and re-prepares them.
 - `NodePrepareResources` errors are per-claim strings in the response, which
   is the kubelet retry contract.
 
