@@ -198,15 +198,23 @@ now_ms() { date +%s%3N; }
 
 push_snapshot() {
   local used="$1"
-  local now free body
+  local now free body code
   now="$(now_ms)"
+  # The extender rejects a snapshot stamped ahead of its own clock. Keep the
+  # client stamp one second behind; -max-age=0 still accepts the older sample.
+  now=$((now - 1000))
   free=$((4096 - 1024 * used))
   body=$(cat <<EOF
 {"sampled_at_millis": $now, "cards": [{"id": "gpu-0", "node": "$node_name", "form": "timeslice", "slice_count": 8, "used_slices": $used, "memory_mib": 4096, "free_mib": $free, "used_mib": $((1024 * used)), "sampled_at_millis": $now}]}
 EOF
 )
-  curl -fsS -o /dev/null -H "Authorization: Bearer $admin_token" \
-    -X POST -d "$body" "$admin_url"
+  code="$(curl -sS -o "$tmp/telemetry-response.json" -w '%{http_code}' \
+    -H "Authorization: Bearer $admin_token" \
+    -X POST -d "$body" "$admin_url" || true)"
+  if [ "$code" != "200" ]; then
+    echo "e2e: telemetry push failed: HTTP $code: $(cat "$tmp/telemetry-response.json" 2>/dev/null)" >&2
+    return 1
+  fi
 }
 
 # A random local port avoids colliding with a stale forward from an earlier
