@@ -1,0 +1,91 @@
+# The capacity-ledger extender reads a telemetry directory that this test
+# updates through the admin ingestion endpoint after every bind. That is the
+# same path the collector uses, so the test exercises the real push contract
+# instead of patching a static ConfigMap.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gpu-reconcile-capacity
+  labels:
+    app: gpu-reconcile-capacity
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: gpu-reconcile-capacity
+  template:
+    metadata:
+      labels:
+        app: gpu-reconcile-capacity
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: extender
+          image: IMAGE_PLACEHOLDER
+          imagePullPolicy: Never
+          args:
+            - -addr=:8080
+            # The test drives the ledger itself; margin and age checks would
+            # add policy noise to the capacity assertion.
+            - -margin-mib=0
+            - -max-age=0
+            - -telemetry-dir=/var/lib/gpu-reconcile/telemetry
+            - -admin-addr=:9091
+          env:
+            - name: EXTENDER_ADMIN_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: capacity-token
+                  key: token
+          ports:
+            - name: http
+              containerPort: 8080
+            - name: admin
+              containerPort: 9091
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 2
+            periodSeconds: 2
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+          volumeMounts:
+            - name: telemetry
+              mountPath: /var/lib/gpu-reconcile/telemetry
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+      volumes:
+        - name: telemetry
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: gpu-reconcile-capacity
+  labels:
+    app: gpu-reconcile-capacity
+spec:
+  selector:
+    app: gpu-reconcile-capacity
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+    - name: admin
+      port: 9091
+      targetPort: admin
