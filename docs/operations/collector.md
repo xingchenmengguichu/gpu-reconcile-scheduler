@@ -158,7 +158,10 @@ snapshot values failed validation.
 
 - The chart and Dockerfile are shipped; the image is not. A stock
   `collector.enabled=true` needs a registry you control.
-- The kind e2e exercises the extender and scheduler, not the collector
-  DaemonSet. The push path is covered by unit tests in `internal/cli`.
+- The kind e2e builds the collector image and runs `telemetry collect` against
+  a fixture CSV, then asserts the free snapshot admits and the full snapshot
+  rejects with `measured_shortfall` (`test/e2e/kind/collector.sh`). It does
+  not run the DaemonSet's `nvidia-smi` loop or a real GPU; the push path is
+  also covered by unit tests in `internal/cli`.
 - There is no HA collector or aggregator. Each node pushes independently to
   the single extender admin listener.

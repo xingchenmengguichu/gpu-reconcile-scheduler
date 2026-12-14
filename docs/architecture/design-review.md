@@ -2,6 +2,8 @@
 
 This page interrogates the design: what is new, what is borrowed, what the evidence supports, and what breaks at scale. Read it before repeating a claim outside the repository.
 
+> Current scorecard: [assessment-2026-12](assessment-2026-12.md). Owned gaps: [gap register](../operations/gap-register.md).
+
 ## The contribution in one sentence
 
 A pre-bind reconciliation gate plus a terminal-state occupancy contract, expressed as seven narrow interfaces, with deterministic scenarios that show the mechanism.
@@ -62,7 +64,7 @@ The contribution is the gate and the occupancy contract.
 | Bind | `pkg/plugin` calls an injected callback; the adapter is absent | The plugin must not bind directly; the kubelet does |
 | Preempt | `pkg/preempt` plans victims with gate/freshness checks | Eviction API integration and a transactional executor |
 
-The plugin module is a scaffold behind a build tag. It does not import Kubernetes libraries in the default build.
+The plugin module is a scaffold behind a build tag. It does not import Kubernetes libraries in the default build. The tagged code is not compiled in CI and the adapter hooks are TODOs; see G-01 in the [gap register](../operations/gap-register.md).
 
 ## Comparison with upstream
 
@@ -94,4 +96,4 @@ The gate is complementary to these systems. It could sit inside a scheduler, und
 
 ## Bottom line
 
-The repository contains a small, honest mechanism with reproducible demos. It is not a production scheduler. The next milestone is a real kube-scheduler plugin with Reserve, PreBind, and a persistence design, plus a same-workload comparison.
+The repository contains a small, honest mechanism with reproducible demos. It is not a production scheduler. The next milestone is a real kube-scheduler plugin with Reserve, PreBind, and a persistence design, plus a same-workload comparison. The current scorecard and P0 findings are in [assessment-2026-12](assessment-2026-12.md); the owned gaps are in the [gap register](../operations/gap-register.md).

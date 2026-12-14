@@ -107,3 +107,14 @@ jobs:
           SKIP_CLUSTER_CREATE: "1"
           IMAGE: gpu-reconcile-scheduler:e2e
         run: bash test/e2e/kind/capacity.sh
+
+      # Builds the collector image, runs telemetry collect against a fixture
+      # CSV inside kind, and asserts the pushed snapshot drives the standard
+      # filter: free admits, full rejects with measured_shortfall.
+      - name: Run collector image e2e
+        if: steps.preflight.outputs.ready == 'true'
+        env:
+          CLUSTER_NAME: gpu-reconcile
+          SKIP_CLUSTER_CREATE: "1"
+          EXTENDER_IMAGE: gpu-reconcile-scheduler:e2e
+        run: bash test/e2e/kind/collector.sh
