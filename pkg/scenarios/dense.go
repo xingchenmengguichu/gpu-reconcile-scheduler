@@ -13,9 +13,9 @@ import (
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/scoring"
 )
 
-// denseConfig returns the fixed light-edge profile. packing is the Packing
+// DenseConfig returns the fixed light-edge profile. packing is the Packing
 // weight; 0 is the baseline.
-func denseConfig(packing float64) replay.Config {
+func DenseConfig(packing float64) replay.Config {
 	cfg := replay.DefaultConfig()
 	cfg.Pods = 5000
 	cfg.Cards = 80
@@ -35,8 +35,8 @@ func denseConfig(packing float64) replay.Config {
 }
 
 func runDense(w io.Writer) {
-	base := denseConfig(0)
-	packed := denseConfig(0.5)
+	base := DenseConfig(0)
+	packed := DenseConfig(0.5)
 
 	declared, _ := replay.RunPath("declared", base, base.Weights)
 	gate, _ := replay.RunPath("gate", base, base.Weights)
