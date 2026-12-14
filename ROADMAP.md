@@ -28,10 +28,10 @@ This roadmap is directional, not a commitment. Items move when tests, evidence, 
 
 ## Next
 
-- Device enforcement: the dependency-free DRA allocation core (`pkg/dra`) covers pools, devices, claims, generations, in-use protection, ready delay, and a fake node lifecycle. `plugins/dra-driver` wraps it as a real kubelet DRA driver — plugin registration, ResourceSlice publication, CDI devices — and passes single-node kind conformance with synthetic devices (see [the DRA evidence page](evidence/dra-conformance.md)). The remaining work is driver persistence, pool refresh under live claims, and a real multi-node GPU test. See [DRA allocation core](docs/architecture/dra-core.md). A framework plugin alone does not make the kubelet use the chosen card; the standard device plugin API cannot read pod metadata.
+- Device enforcement: the dependency-free DRA allocation core (`pkg/dra`) covers pools, devices, claims, generations, in-use protection, ready delay, and a fake node lifecycle. `plugins/dra-driver` wraps it as a real kubelet DRA driver — plugin registration, ResourceSlice publication, CDI devices, a file-backed prepared-claim journal replayed on restart, and generation bumps when the device set changes. Single- and two-node kind conformance pass with synthetic devices (see [the DRA evidence page](evidence/dra-conformance.md)). The remaining work is a real multi-node GPU test, larger-cluster pool collision, and MIG/partition layout. See [DRA allocation core](docs/architecture/dra-core.md). A framework plugin alone does not make the kubelet use the chosen card; the standard device plugin API cannot read pod metadata.
 - Multi-node telemetry delivery: the extender merges a directory, the Helm collector DaemonSet template is shipped, and the collector image is not published. The declared view can be injected with `-declared-file`.
 - Weighted service ledger: wire the library into a queue or scorer with a pre-registered experiment.
-- Capacity audit: a read-only checker over leases and directory state, then a CLI when a durable event stream exists.
+- Capacity audit: `pkg/audit` implements the read-only A1–A4 checker over lease and directory snapshots, but it has no consumer or CLI. A CLI waits for a durable event stream.
 - Queue and quota admission above the device layer, with a clear Kueue boundary.
 - Persistence and leader election for a multi-replica deployment.
 

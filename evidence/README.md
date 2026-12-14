@@ -13,10 +13,11 @@ Every public claim in this repository has a page. A page separates what was meas
 | [idle-reclaim.md](idle-reclaim.md) | Five-state lease and reclaim | Demo 1 → 0 leases, free 6144 → 8192 MiB | `go run ./cmd/gpu-reconcile-scheduler sim -scenario reclaim` |
 | [governance-ledger.md](governance-ledger.md) | Cumulative fairness ledger | Demo 8.33 → 1.67 pp | `go run ./cmd/gpu-reconcile-scheduler sim -scenario ledger` |
 | [trace-replay.md](trace-replay.md) | Deterministic 1,000-pod replay | Declared 1,150 failed startup attempts → 0; all paths 1,000/1,000; cumulative fairness is worse on this trace | `go run ./cmd/gpu-reconcile-scheduler sim -scenario trace` |
+| [dra-conformance.md](dra-conformance.md) | DRA driver on kind | Single/two-node: real kubelet registers the driver, the scheduler allocates claims, CDI injects stand-in devices; restart keeps claims bound | `bash test/e2e/dra/run.sh`; `bash test/e2e/dra/run-multi.sh` |
 | [trust-check.md](trust-check.md) | Cross-channel trust | **Not implemented**: the gate admits on measured alone; a negative test pins that behavior | `go test ./pkg/reconcile -run TestGateDoesNotCompareChannels -v` |
 | [boundaries.md](boundaries.md) | Claim limits | None | `make demo` |
 
-Every pinned `scenario=` line is listed in `hack/expected-demo.txt` and checked by `make docs-check` against the simulator, both README files, and the page above. The trace page uses `trace-` lines and is pinned by the `pkg/replay` tests instead.
+Every pinned `scenario=` line is listed in `hack/expected-demo.txt` and checked by `make docs-check` against the simulator, both README files, and the page above. Trace lines use the `trace-` prefix and are pinned by the `pkg/replay` tests; the DRA page is pinned by the e2e scripts and their assertions, not by the demo.
 
 ## Page structure
 

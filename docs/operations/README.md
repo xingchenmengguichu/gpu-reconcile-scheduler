@@ -12,6 +12,7 @@ The reference core is a research prototype. This page covers the signals you can
 | File telemetry | Beta | `nvidia-smi` snapshot parser and exporter source |
 | Telemetry collector | Beta | `telemetry collect -push-url`; optional Helm DaemonSet; the collector image is not published. See [collector.md](collector.md) |
 | Operator console | Beta | Separate admin listener; margin, age, weights, gate switch |
+| DRA driver | Prototype | `plugins/dra-driver`: kubelet registration, ResourceSlice publication, CDI devices, prepared-claim journal; kind conformance with synthetic devices |
 | kube-scheduler adapter | Alpha | The scheduler-agnostic core implements Filter, Score, Reserve, PreBind, Unreserve, and a Bind callback; the framework adapter is a stub |
 
 The core keeps cards, leases, events, and metrics in memory. A restart loses them. A deployment that needs durable state must add persistence before it can be operated as a service.
