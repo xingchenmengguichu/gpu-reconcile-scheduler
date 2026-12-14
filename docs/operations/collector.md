@@ -14,8 +14,9 @@ declared view, and the Helm DaemonSet template.
   `deploy/images/Dockerfile.collector`; it does **not** publish the image
   because the release is paused. Build and push it to a registry you control,
   then set `collector.image.repository` and `collector.image.tag`.
-- The admin token is in a Secret. The chart reads it through
-  `collector.existingSecret` and `collector.tokenKey`.
+- The admin token is in a Secret. The chart reads `collector.existingSecret`
+  and `collector.tokenKey`; an empty `collector.existingSecret` falls back to
+  `admin.existingSecret` and `admin.tokenKey`.
 
 ## One push
 
@@ -133,8 +134,11 @@ attribute memory to sensitive pods; the snapshot parser accepts it.
   through a public ingress.
 - The token is shared, not per-node. Any token holder can overwrite any node's
   file. This is an operator network, not a multi-tenant control plane.
-- A failed push exits non-zero; the shell loop continues on the next interval.
-  A malformed snapshot is rejected with HTTP 400 and is not written.
+- A failed push exits non-zero; the collect script logs the failure and
+  retries on the next interval without exiting. A malformed snapshot is
+  rejected with HTTP 400 and is not written; the same retry applies. A failed
+  `nvidia-smi` call is also logged and retried, and its stderr is forwarded to
+  the pod log.
 - The extender catalog re-parses a file when its mtime or size changes. An
   atomic rename by the admin endpoint is enough; there is no watch.
 

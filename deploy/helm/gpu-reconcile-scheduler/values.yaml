@@ -101,6 +101,8 @@ collector:
   # The script appends ?node=$NODE_NAME. Empty uses the chart Service and
   # the admin port; set it when the extender is deployed separately.
   pushURL: ""
+  # The admin bearer token secret. Empty falls back to admin.existingSecret;
+  # set this only when the collector authenticates with a different secret.
   existingSecret: ""
   tokenKey: token
   nodeSelector: {}
