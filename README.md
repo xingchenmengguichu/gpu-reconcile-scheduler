@@ -37,7 +37,7 @@ The pod waits. When the holder releases, the same pod is admitted. The rest of t
 | Lease every occupancy | Every bind opens a lease; complete, evict, or reclaim moves it to a terminal state and returns the capacity | `pkg/lease`, `pkg/execute` |
 | Account fairness over the run | Allocate from cumulative usage, not from one instant's share | `pkg/ledger` |
 
-A score never overrides a hard constraint. A stale card is rejected, not guessed.
+A hard constraint is checked before a score is used. A stale card is rejected, not guessed. The scorer's own memory check is a tracked P0 gap (F-01).
 
 The standard HTTP extender applies the gate and the score. The lease, reclaim,
 and ledger rows run in the reference simulator and exporter; the extender does
@@ -51,7 +51,7 @@ cd gpu-reconcile-scheduler
 make demo
 ```
 
-The demo runs four deterministic scenarios and a hardware-anchor arithmetic
+The demo runs five deterministic scenarios and a hardware-anchor arithmetic
 replay. It needs no GPU and no cluster. The scorecard translates the output into
 the question each scenario answers:
 
@@ -68,7 +68,7 @@ On the same simulated cards, the loop removes four avoidable startup failures, i
 Every scenario line is printed by the demo. The reclaim baseline is the same lease without reclaim; the demo exercises the reclaim path. Percentages and GiB values are arithmetic on the printed lines. The raw output:
 
 <details>
-<summary>Raw demo output</summary>
+<summary>Raw demo output (excerpt)</summary>
 
 ```text
 scenario=reconcile-gate stock_started=8/8 stock_startup_failures=4 gate_started=8/8 gate_startup_failures=0
@@ -89,6 +89,7 @@ The `real-gap` scenario also prints one line per hidden hold, from `H=0MiB gap=1
 | `interference` | 2 cards, 16 pods, half sensitive | The neighbor choice |
 | `reclaim` | One 2 GiB lease, idle for 10 s | The terminal state and capacity return |
 | `ledger` | 3 tenants, 12 rounds, target 50/30/20 | Cumulative versus stale-sample accounting |
+| `dense` | 5,000 pods, 80 small cards, 512 MiB hidden hold | Dense admission and Packing at fleet scale |
 | `real-gap` | `1088 + H` MiB replay | The declared-versus-measured gap arithmetic |
 
 Three additional capability demos are not part of `make demo`: `sim -scenario preempt` prints a victim plan, `sim -scenario gang` prints an all-or-none placement result, and `sim -scenario trace` replays a 1,000-pod deterministic trace.
@@ -123,8 +124,8 @@ occupancy contract, not a new scheduling algorithm.
 | Component | State | Notes |
 |---|---|---|
 | Reference core and simulator | stable | deterministic, no cluster required |
-| Core exporter (reference) | stable | scenario and snapshot-file sources; a production adapter replaces it |
-| Plugin core (scheduler-agnostic) | stable | Filter, Score, Reserve, PreBind, Unreserve, Bind callback |
+| Core exporter (reference) | beta | scenario and snapshot-file sources; a production adapter replaces it |
+| Plugin core (scheduler-agnostic) | beta | Filter, Score, Reserve, PreBind, Unreserve, Bind callback |
 | HTTP decision service | beta | card-based filter, prioritize, and preemption planning; no bind |
 | Standard kube-scheduler extender | beta | `/extender/{filter,prioritize,preempt}`; node-level, needs a telemetry snapshot; no device enforcement |
 | Gang and preemption planning | beta | all-or-none placement and victim selection; not wired to a cluster |
@@ -133,8 +134,11 @@ occupancy contract, not a new scheduling algorithm.
 | CLI and MCP server | beta | one binary, read-only MCP tools |
 | Observability stack | beta | Prometheus, Alertmanager, Grafana, file telemetry, runbook |
 | Operator console | beta | separate admin listener, disabled by default; margin, age, weights, gate switch |
+| Telemetry collector | beta | `telemetry collect` and Helm DaemonSet; local/CI kind e2e checks the admin push and filter path; image not published |
 | kube-scheduler adapter | scaffold | framework adapter; needs the kube-scheduler dependency |
 | Real GPU cluster | not yet | single-card anchor only; no production claim |
+
+> Known P0 gaps: the scorer's memory contract (F-01), the ungated gang reservation path (F-02), DRA allocator/publisher generation consistency (F-03), and e2e kubeconfig isolation (F-04). See the [assessment](docs/architecture/assessment-2026-12.md) and [gap register](docs/operations/gap-register.md).
 
 ## Why not X
 
@@ -169,6 +173,7 @@ table, stability notes, and the rules for adding code are in
 - [Interfaces](docs/interfaces/README.md)
 - [Evidence](evidence/README.md)
 - [Design review](docs/architecture/design-review.md)
+- [Assessment](docs/architecture/assessment-2026-12.md) · [Gap register](docs/operations/gap-register.md)
 - [Comparisons](docs/comparisons/upstream.md)
 - [Operations](docs/operations/README.md)
 - [Observability stack](docs/operations/observability.md)
