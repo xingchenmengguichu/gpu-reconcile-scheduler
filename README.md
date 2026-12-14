@@ -127,6 +127,7 @@ occupancy contract, not a new scheduling algorithm.
 | HTTP decision service | beta | card-based filter, prioritize, and preemption planning; no bind |
 | Standard kube-scheduler extender | beta | `/extender/{filter,prioritize,preempt}`; node-level, needs a telemetry snapshot; no device enforcement |
 | Gang and preemption planning | beta | all-or-none placement and victim selection; not wired to a cluster |
+| DRA driver (fixture) | prototype | `plugins/dra-driver`: ResourceSlice, CDI, kubelet registration; single/two-node kind conformance; synthetic devices |
 | Partition planner | prototype | placement plans only; DRA and CDI are not implemented |
 | CLI and MCP server | beta | one binary, read-only MCP tools |
 | Observability stack | beta | Prometheus, Alertmanager, Grafana, file telemetry, runbook |
@@ -151,7 +152,7 @@ occupancy contract, not a new scheduling algorithm.
 | `pkg/` | Importable library packages; each subdirectory is one Go package |
 | `internal/` | Private CLI, MCP, and generated version code |
 | `api/` | HTTP wire types |
-| `plugins/` | Adapter artifacts: the partition planner and the kube-scheduler scaffold |
+| `plugins/` | Adapter artifacts: the DRA driver, the partition planner, and the kube-scheduler scaffold |
 | `deploy/`, `test/`, `hack/` | Deployment assets, tests, and verification scripts |
 | `docs/`, `evidence/` | Documentation site and one page per public claim |
 

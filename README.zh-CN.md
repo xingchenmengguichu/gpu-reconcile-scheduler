@@ -116,6 +116,7 @@ Kubernetes 的术语沿用常规做法；HTTP 决策服务有两个入口：面�
 | HTTP 决策服务 | beta | 卡片协议的 filter、prioritize、抢占规划；不 bind |
 | 标准 kube-scheduler extender | beta | `/extender/{filter,prioritize,preempt}`；节点级，需要遥测快照；不做设备挂载 |
 | Gang 与抢占规划 | beta | 全有或全无放置与 victim 选择；未接入集群 |
+| DRA driver（fixture） | prototype | `plugins/dra-driver`：ResourceSlice、CDI、kubelet 注册；单/双节点 kind conformance；合成设备 |
 | Partition planner | prototype | 只输出放置计划；DRA/CDI 未实现 |
 | CLI 与 MCP | beta | 单一二进制，只读 MCP 工具 |
 | 可观测性栈 | beta | Prometheus、Alertmanager、Grafana、文件遥测、runbook |
