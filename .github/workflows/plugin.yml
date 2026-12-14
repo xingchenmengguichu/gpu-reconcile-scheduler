@@ -69,6 +69,21 @@ jobs:
         working-directory: plugins/kube-scheduler
         run: go test -race ./...
 
+      - name: go vet with the k8s tag
+        if: hashFiles('plugins/kube-scheduler/go.mod') != ''
+        working-directory: plugins/kube-scheduler
+        run: go vet -tags k8s ./...
+
+      - name: build with the k8s tag
+        if: hashFiles('plugins/kube-scheduler/go.mod') != ''
+        working-directory: plugins/kube-scheduler
+        run: go build -tags k8s ./...
+
+      - name: test with the k8s tag and race detector
+        if: hashFiles('plugins/kube-scheduler/go.mod') != ''
+        working-directory: plugins/kube-scheduler
+        run: go test -tags k8s -race ./...
+
       - name: Skip notice
         if: hashFiles('plugins/kube-scheduler/go.mod') == ''
         run: echo "plugins/kube-scheduler/go.mod is absent; plugin module checks skipped"

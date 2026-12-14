@@ -40,11 +40,11 @@ func (p *Plugin) Filter(ctx context.Context, state framework.CycleState, pod *v1
 }
 
 // Score ranks a node.
-func (p *Plugin) Score(ctx context.Context, state framework.CycleState, pod *v1.Pod, nodeName string) (int64, *framework.Status) {
+func (p *Plugin) Score(ctx context.Context, state framework.CycleState, pod *v1.Pod, nodeInfo framework.NodeInfo) (int64, *framework.Status) {
 	_ = ctx
 	_ = state
 	_ = pod
-	_ = nodeName
+	_ = nodeInfo
 	// TODO: convert the node's cards, apply scoring.Scorer, return the best card score.
 	return 0, framework.NewStatus(framework.Success)
 }

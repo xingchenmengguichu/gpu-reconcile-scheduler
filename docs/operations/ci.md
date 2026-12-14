@@ -18,7 +18,7 @@ workflow avoids `continue-on-error` for correctness checks such as staticcheck.
 | `ci` | `build and test` | push to `main`/`dev`, pull request to `main`/`dev`, dispatch | none | - | yes |
 | `ci` | `repository guards` | same as `ci` | none | - | yes |
 | `ci` | `layout guard` | inside `ci/repository guards` | none | - | via `repository guards` |
-| `ci` | `plugin module` | same as `ci`; no path filter | none; the untagged module runs on every event | - | yes |
+| `ci` | `plugin module` | same as `ci`; no path filter | none; the untagged and `k8s`-tagged module run on every event | - | yes |
 | `ci` | `lint` | same as `ci` | none | - | yes |
 | `ci` | `observability assets` | same as `ci` | individual steps print a notice when a file or Docker is absent; the job stays green | intentional | yes |
 | `ci` | `dco sign-off` | pull request only | push and dispatch; job-level `if` | intentional | yes; skip allowed |
@@ -26,23 +26,24 @@ workflow avoids `continue-on-error` for correctness checks such as staticcheck.
 | `labels` | `apply labels` | pull request opened, synchronize, reopened, ready for review | fork pull requests; job-level same-repo guard | intentional | no |
 | `codeql` | `analyze go` | push and pull request to `main`/`dev`, weekly schedule | none | - | no |
 | `dependency review` | `dependency review` | pull request | none | - | no |
-| `e2e` | `kind extender + scheduler` | push to `main` with paths, pull request with paths and `labeled`, dispatch | no workflow run when the path filter does not match; steps skip with a notice when Docker or kind is absent | intentional | no |
+| `e2e` | `kind extender smoke` | push to `main` with paths, pull request with paths and `labeled`, dispatch | no workflow run when the path filter does not match; steps skip with a notice when Docker or kind is absent. Runs `run.sh`, `capacity.sh`, and `collector.sh` | intentional | no |
+| `dra-e2e` | `dra single-node` / `dra two-node` | push to `main` with paths, pull request with paths, dispatch | no run when the path filter does not match; steps skip when Docker or kind is absent | intentional | no |
 | `main-guard` | `main guard` | push to `main` | no run on any other event | intentional | no |
 | `nightly` | `demo and evidence numbers` | schedule, dispatch | no run on pull requests | intentional | no |
-| `plugin` | `kube-scheduler plugin module` | push and pull request with the plugin path filter | no run when `plugins/kube-scheduler/**` is unchanged | intentional duplicate; `ci/plugin module` is the always-on check | no |
+| `plugin` | `kube-scheduler plugin module` | push and pull request with the plugin path filter | no run when `plugins/kube-scheduler/**` is unchanged | intentional duplicate, tagged and untagged; `ci/plugin module` is the always-on check | no |
 | `release` | `binaries, images, SBOM, signatures` | published release, dispatch | no run on pull requests | intentional | no |
 | `scorecard` | `OpenSSF scorecard` | branch protection rule, weekly schedule, push to `main` | no run on pull requests | intentional | no |
 
 ## What the gate does not cover
 
-`ci gate` depends on the jobs in this workflow only. `e2e`, CodeQL,
+`ci gate` depends on the jobs in this workflow only. `e2e`, `dra-e2e`, CodeQL,
 dependency review, and Scorecard are separate workflows and are not required
 contexts in the branch rulesets. The kind e2e is path-filtered and exits 0
 with a notice when Docker or the expected files are absent. A green `ci gate`
-therefore means the unit, guard, lint, plugin-untagged, observability, and DCO
-checks passed; it is not a cluster test or a security certification. Making
-those contexts required is a ruleset change, and it needs the checks to run on
-every pull request.
+therefore means the unit, guard, lint, plugin (untagged and tagged),
+observability, and DCO checks passed; it is not a cluster test or a security
+certification. Making those contexts required is a ruleset change, and it needs
+the checks to run on every pull request.
 
 ## Skipped versus absent
 
@@ -92,12 +93,18 @@ tracked Markdown file.
 ## Plugin module reality
 
 `plugins/kube-scheduler` is a nested module. `plugin.go` is guarded by
-`//go:build k8s`, and its `k8s.io/api` and `k8s.io/kube-scheduler` imports are
-not in `plugins/kube-scheduler/go.mod`. The `ci/plugin module` job runs
-`go build ./...` and `go test ./...` on the untagged package and prints a notice
-that the tagged code is not compiled. It does not run `go build -tags k8s` and
-does not claim that the framework hooks compile. Add the dependency set and a
-tagged test before changing that notice.
+`//go:build k8s`; the module pins `k8s.io/api` and `k8s.io/kube-scheduler`
+v0.35.12. The `ci/plugin module` job now runs the untagged checks and
+`go vet`, `go build`, and `go test` with `-tags k8s`, so the adapter compiles
+and its interface conformance test runs. The hook bodies are still TODOs and
+the conversion is not implemented; a green tagged build is not a hook-conformance
+result. The path-scoped `plugin` workflow repeats the tagged checks with the
+race detector.
+
+The pinned v0.35.12 set is the first staged framework module with
+`k8s.io/kube-scheduler/framework`; the kind fixtures use Kubernetes 1.32.
+Aligning the adapter version with the supported cluster is G-01 in the gap
+register.
 
 ## DCO
 

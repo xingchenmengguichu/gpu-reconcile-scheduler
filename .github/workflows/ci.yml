@@ -119,10 +119,6 @@ jobs:
           cache: true
           cache-dependency-path: plugins/kube-scheduler/go.mod
 
-      - name: Framework build tag notice
-        run: |
-          echo "::notice title=k8s build tag::The kube-scheduler framework hooks in plugins/kube-scheduler/plugin.go are guarded by //go:build k8s. This job builds and tests only the untagged package. The k8s.io/api and k8s.io/kube-scheduler dependency set is not in plugins/kube-scheduler/go.mod, so the tagged code is not compiled here and this job does not claim it compiles."
-
       - name: gofmt
         working-directory: plugins/kube-scheduler
         run: |
@@ -144,6 +140,21 @@ jobs:
       - name: test
         working-directory: plugins/kube-scheduler
         run: go test ./...
+
+      # The tagged build is the real framework-adapter check. The hook bodies
+      # are still TODOs; this proves the adapter compiles and satisfies the
+      # framework interfaces, not that the hooks are implemented.
+      - name: go vet with the k8s tag
+        working-directory: plugins/kube-scheduler
+        run: go vet -tags k8s ./...
+
+      - name: build with the k8s tag
+        working-directory: plugins/kube-scheduler
+        run: go build -tags k8s ./...
+
+      - name: test with the k8s tag
+        working-directory: plugins/kube-scheduler
+        run: go test -tags k8s ./...
 
   lint:
     name: lint
