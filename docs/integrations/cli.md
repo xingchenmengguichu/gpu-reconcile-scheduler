@@ -19,6 +19,7 @@ go run ./cmd/gpu-reconcile-scheduler <command> [flags]
 | `telemetry collect` | Parse an `nvidia-smi` CSV into a snapshot file. |
 | `alert-sink` | Receive Alertmanager webhooks for the local demo. |
 | `config validate` | Parse a JSON configuration file, reject unknown fields, and validate values. |
+| `audit` | Read a JSON snapshot and check capacity invariants A1-A4 without mutating any store. |
 | `version` | Print the build version (`-json` for JSON). |
 
 ## Examples
@@ -29,6 +30,7 @@ go run ./cmd/gpu-reconcile-scheduler exporter -addr=:9090 -interval 5s
 go run ./cmd/gpu-reconcile-scheduler extender -addr=:8080 -margin-mib=512 -max-age=10s
 go run ./cmd/gpu-reconcile-scheduler extender -addr=:8080 -telemetry-snapshot=/var/lib/gpu/snapshot.json
 go run ./cmd/gpu-reconcile-scheduler config validate -config ./config.json
+go run ./cmd/gpu-reconcile-scheduler audit -input ./audit.json
 go run ./cmd/gpu-reconcile-scheduler version
 ```
 
@@ -63,10 +65,35 @@ max age, gate switch, and scoring weights, and an explicit flag
 (`-margin-mib`, `-max-age`) wins over the file. Runtime changes after startup
 go through the operator console's `/admin/config`, not a file reload.
 
+## Capacity audit
+
+`audit` is a read-only consumer for the `pkg/audit` A1-A4 checks. It reads a
+JSON snapshot with snake_case keys and rejects unknown fields:
+
+```json
+{
+  "cards": [
+    {"id": "card-0", "node": "node-0", "slice_count": 4, "used_slices": 1,
+     "memory_mib": 8192, "declared_free_mib": 7168, "measured_free_mib": 7168}
+  ],
+  "leases": [
+    {"id": "lease-1", "pod_id": "pod-0", "card_id": "card-0", "node": "node-0",
+     "state": "active", "start_millis": 1, "memory_mib": 1024, "slices": 1}
+  ],
+  "base_declared": {"card-0": 8192}
+}
+```
+
+`base_declared` is optional; when a card is absent, only its slice and lease
+consistency are checked. A clean snapshot prints `audit: clean` and exits 0.
+Violations print one `audit: ...` line each and exit 1. It does not mutate the
+directory or leases and does not wire the weighted service ledger; see
+[operations](../operations/README.md).
+
 ## Exit codes
 
 | Code | Meaning |
 |---|---|
 | 0 | Success |
-| 1 | Runtime error (server, file, or validation) |
+| 1 | Runtime error (server, file, validation) or audit violations |
 | 2 | Usage error or unknown scenario/command |
