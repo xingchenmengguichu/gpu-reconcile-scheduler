@@ -83,6 +83,7 @@ adapters; the layout would be no clearer.
 | `pkg/metrics` | Dependency-free Prometheus text registry | Beta |
 | `pkg/exporter` | Reference core metrics exporter | Beta |
 | `pkg/extender` | HTTP card API and standard kube-scheduler extender | Beta |
+| `pkg/admission` | Single-writer journal-backed admission HTTP API | Beta |
 | `pkg/scenarios` | Deterministic reference scenarios | Reference only |
 
 `test/contract/interfaces_test.go` pins the seven stage interfaces. The wire
