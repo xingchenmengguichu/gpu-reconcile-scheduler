@@ -63,7 +63,7 @@ The contribution is the gate and the occupancy contract.
 | Reserve | `pkg/plugin` and the tagged adapter hold the chosen card with a pending lease and CycleState | Real-cluster conformance and failure injection |
 | PreBind | `pkg/plugin` and the tagged adapter activate the pending lease | Real-cluster bind failure rollback |
 | Bind | `pkg/plugin` calls an injected callback; the tagged adapter calls `BindFunc` or returns Skip | The plugin must not bind directly; the kubelet does |
-| Preempt | `pkg/preempt` plans victims with gate/freshness checks | Eviction API integration and a transactional executor |
+| Preempt | `pkg/preempt` plans victims with gate/freshness checks; `ExecuteWithHooks` preflights victims, evicts, binds, and rolls back on failure | The real Kubernetes Eviction API adapter is injected by the caller; no cluster eviction test yet |
 
 The plugin module compiles behind a build tag; the default build stays dependency-free. Tagged CI compiles and tests the adapter's conversion and lifecycle hooks with an injected `CardSource`; real kube-scheduler cluster conformance and device enforcement remain open. See G-01 in the [gap register](../operations/gap-register.md).
 
