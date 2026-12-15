@@ -88,6 +88,7 @@ func freshCard() model.Card {
 
 func TestPluginImplementsFrameworkInterfaces(t *testing.T) {
 	plugin := New(512)
+	var _ framework.PreFilterPlugin = plugin
 	var _ framework.FilterPlugin = plugin
 	var _ framework.ScorePlugin = plugin
 	var _ framework.ScoreExtensions = plugin
@@ -96,6 +97,62 @@ func TestPluginImplementsFrameworkInterfaces(t *testing.T) {
 	var _ framework.BindPlugin = plugin
 	if plugin.Name() != PluginName {
 		t.Fatalf("Name() = %q, want %q", plugin.Name(), PluginName)
+	}
+}
+
+func TestPreFilterValidatesAndCachesPod(t *testing.T) {
+	plugin := NewWithConfig(Config{
+		MarginMiB:    0,
+		MaxAgeMillis: 1000,
+		Cards:        StaticCardSource{"node-a": {freshCard()}},
+		Now:          fixedNow(1000),
+	})
+	node := fakeNode("node-a")
+	state := newFakeState()
+	pod := gpuPod("prefiltered", 1, 1024)
+	result, status := plugin.PreFilter(context.Background(), state, pod, []framework.NodeInfo{node})
+	if !status.IsSuccess() || result != nil {
+		t.Fatalf("prefilter = result %v, status %v: %s", result, status.Code(), status.Message())
+	}
+	if plugin.PreFilterExtensions() != nil {
+		t.Fatal("PreFilterExtensions should be nil without incremental state")
+	}
+	data, err := state.Read(podStateKey)
+	if err != nil {
+		t.Fatalf("read cached pod: %v", err)
+	}
+	cached, ok := data.(*podState)
+	if !ok || cached.pod.ID != "default/prefiltered" || cached.pod.Slices != 1 || cached.pod.MemoryMiB != 1024 {
+		t.Fatalf("cached pod = %#v", data)
+	}
+	if status := plugin.Filter(context.Background(), state, pod, node); !status.IsSuccess() {
+		t.Fatalf("filter after prefilter = %v: %s", status.Code(), status.Message())
+	}
+
+	cpu := &v1.Pod{}
+	cpu.Name = "web"
+	cpu.Namespace = "default"
+	cpuState := newFakeState()
+	if _, status := plugin.PreFilter(context.Background(), cpuState, cpu, nil); !status.IsSuccess() {
+		t.Fatalf("cpu prefilter = %v: %s", status.Code(), status.Message())
+	}
+	cpuData, err := cpuState.Read(podStateKey)
+	if err != nil {
+		t.Fatalf("read cached cpu pod: %v", err)
+	}
+	if cached, ok := cpuData.(*podState); !ok || cached.pod.Slices != 0 || cached.pod.MemoryMiB != 0 {
+		t.Fatalf("cached cpu pod = %#v", cpuData)
+	}
+
+	dra := gpuPod("dra", 1, 1024)
+	dra.Spec.ResourceClaims = []v1.PodResourceClaim{{Name: "gpu"}}
+	if _, status := plugin.PreFilter(context.Background(), newFakeState(), dra, []framework.NodeInfo{node}); status.Code() != framework.UnschedulableAndUnresolvable || !strings.Contains(status.Message(), "resource claims") {
+		t.Fatalf("dra prefilter = %v: %s", status.Code(), status.Message())
+	}
+	fractional := gpuPod("fractional", 1, 1024)
+	fractional.Spec.Containers[0].Resources.Requests[resourceGPU] = resource.MustParse("500m")
+	if _, status := plugin.PreFilter(context.Background(), newFakeState(), fractional, []framework.NodeInfo{node}); status.Code() != framework.UnschedulableAndUnresolvable {
+		t.Fatalf("fractional prefilter = %v: %s", status.Code(), status.Message())
 	}
 }
 

@@ -32,7 +32,10 @@ import (
 // PluginName is the framework plugin name.
 const PluginName = "GpuReconcileScheduler"
 
-const stateKey framework.StateKey = PluginName + "/lease"
+const (
+	stateKey    framework.StateKey = PluginName + "/lease"
+	podStateKey framework.StateKey = PluginName + "/pod"
+)
 
 var defaultWeights = scoring.Weights{Interference: 1, Gap: 1, Packing: 0.5}
 
@@ -61,6 +64,21 @@ func (d *cycleData) Clone() framework.StateData {
 		return nil
 	}
 	copied := *d
+	return &copied
+}
+
+// podState caches the converted pod for the scheduling cycle. PreFilter writes
+// it once; Filter, Score, and Reserve read it instead of reconverting v1.Pod.
+type podState struct {
+	pod model.Pod
+}
+
+// Clone implements framework.StateData.
+func (s *podState) Clone() framework.StateData {
+	if s == nil {
+		return nil
+	}
+	copied := *s
 	return &copied
 }
 
@@ -192,12 +210,43 @@ func readCycleData(state framework.CycleState) *cycleData {
 	return leaseData
 }
 
+func modelPodFor(state framework.CycleState, pod *v1.Pod) (model.Pod, error) {
+	if state != nil {
+		if data, err := state.Read(podStateKey); err == nil && data != nil {
+			if cached, ok := data.(*podState); ok {
+				return cached.pod, nil
+			}
+		}
+	}
+	return fromKubePod(pod)
+}
+
+// PreFilter validates the pod conversion once per scheduling cycle and caches
+// the shared model for Filter, Score, and Reserve. It deliberately does not
+// prune nodes: card availability and freshness are per-node facts, so Filter
+// reports them against each node instead of rejecting the whole pod.
+func (p *Plugin) PreFilter(ctx context.Context, state framework.CycleState, pod *v1.Pod, nodes []framework.NodeInfo) (*framework.PreFilterResult, *framework.Status) {
+	_ = ctx
+	_ = nodes
+	modelPod, err := fromKubePod(pod)
+	if err != nil {
+		return nil, framework.NewStatus(framework.UnschedulableAndUnresolvable, err.Error())
+	}
+	if state != nil {
+		state.Write(podStateKey, &podState{pod: modelPod})
+	}
+	return nil, framework.NewStatus(framework.Success)
+}
+
+// PreFilterExtensions returns nil: this plugin does not maintain incremental
+// add/remove pod state for preemption.
+func (p *Plugin) PreFilterExtensions() framework.PreFilterExtensions { return nil }
+
 // Filter rejects nodes whose measured cards cannot satisfy a GPU pod after the
 // reconciliation gate and hard feasibility checks.
 func (p *Plugin) Filter(ctx context.Context, state framework.CycleState, pod *v1.Pod, nodeInfo framework.NodeInfo) *framework.Status {
 	_ = ctx
-	_ = state
-	modelPod, err := fromKubePod(pod)
+	modelPod, err := modelPodFor(state, pod)
 	if err != nil {
 		return framework.NewStatus(framework.UnschedulableAndUnresolvable, err.Error())
 	}
@@ -230,8 +279,7 @@ func (p *Plugin) Filter(ctx context.Context, state framework.CycleState, pod *v1
 // Score ranks a node by the best feasible card score (0..100).
 func (p *Plugin) Score(ctx context.Context, state framework.CycleState, pod *v1.Pod, nodeInfo framework.NodeInfo) (int64, *framework.Status) {
 	_ = ctx
-	_ = state
-	modelPod, err := fromKubePod(pod)
+	modelPod, err := modelPodFor(state, pod)
 	if err != nil {
 		return 0, framework.NewStatus(framework.UnschedulableAndUnresolvable, err.Error())
 	}
@@ -307,7 +355,7 @@ func (p *Plugin) NormalizeScore(ctx context.Context, state framework.CycleState,
 // a pending lease, and stores the lease and placement in CycleState.
 func (p *Plugin) Reserve(ctx context.Context, state framework.CycleState, pod *v1.Pod, nodeName string) *framework.Status {
 	_ = ctx
-	modelPod, err := fromKubePod(pod)
+	modelPod, err := modelPodFor(state, pod)
 	if err != nil {
 		return framework.NewStatus(framework.UnschedulableAndUnresolvable, err.Error())
 	}

@@ -95,12 +95,13 @@ tracked Markdown file.
 
 `plugins/kube-scheduler` is a nested module. `plugin.go` is guarded by
 `//go:build k8s`; the module pins `k8s.io/api` and `k8s.io/kube-scheduler`
-v0.35.12. The `ci/plugin module` job now runs the untagged checks and
-`go vet`, `go build`, and `go test` with `-tags k8s`, so the adapter compiles
-and its interface conformance test runs. The hook bodies are still TODOs and
-the conversion is not implemented; a green tagged build is not a hook-conformance
-result. The path-scoped `plugin` workflow repeats the tagged checks with the
-race detector.
+v0.35.12. The `ci/plugin module` job runs the untagged checks and `go vet`,
+`go build`, and `go test` with `-tags k8s`. The tagged tests exercise conversion,
+PreFilter validation/caching, missing/stale card sources, DRA rejection, the
+reserve/bind/unreserve lifecycle, pending overlays, rollback, and bind failure
+with an injected `CardSource`; real kube-scheduler cluster conformance remains
+open. The path-scoped `plugin` workflow repeats the tagged checks with the race
+detector.
 
 The pinned v0.35.12 set is the first staged framework module with
 `k8s.io/kube-scheduler/framework`; the kind fixtures use Kubernetes 1.32.
