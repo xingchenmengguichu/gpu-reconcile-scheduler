@@ -57,7 +57,7 @@ func TestStatusClaimsAreConsistent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read gap register: %v", err)
 	}
-	for _, id := range []string{"G-02", "G-03", "G-17", "G-18", "G-19", "G-20", "G-21", "G-22", "G-23", "G-24"} {
+	for _, id := range []string{"G-02", "G-03", "G-17", "G-18", "G-19", "G-20", "G-21", "G-22", "G-23", "G-24", "G-25"} {
 		row := registerRow(t, string(register), id)
 		if !strings.HasSuffix(strings.TrimSpace(row), "| `done` |") {
 			t.Errorf("%s is not marked done in the gap register: %s", id, row)

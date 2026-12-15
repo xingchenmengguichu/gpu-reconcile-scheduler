@@ -237,6 +237,7 @@ its device, pool, and generation all match the current pool.
 | `replay.try` | snapshot per attempt without a redundant candidate sort (done) | avoid snapshot per attempt if profiling requires it |
 | `Ledger.Allocate` | \(O(KT)\) rescan per slot | max-heap \(O((K+T)\log T)\) with fixed tie-break |
 | `gang.PlanPlacements` | \(O(n_p n_c + n_p\log n_p)\) for \(n_p\) pods and \(n_c\) cards | indexing only if a workload requires it |
+| `execute.IdleCUSUM` | \(O(1)\) per observe/lease, bounded score | no service wiring or SM source yet |
 | `lease.Journal.Save` | \(O(L)\) full JSON rewrite per admission | append/compaction if the lease count grows |
 | `dra.Allocator.Allocate` | \(O(V \log V)\) candidate build/sort | index only if profiling requires it |
 

@@ -101,7 +101,7 @@ The negative results are first-class: the dense sensitivity `H1a` floor (24/27) 
 | Feasibility | `pkg/feasibility` hard constraints | Unit tests and exact-value scenario tests | Split/MIG/whole-card forms are not validated on real hardware |
 | Score | `pkg/scoring` two-way interference and gap | [Interference placement](../../evidence/interference-placement.md) | F-01 fixed; no topology model |
 | Execute | `pkg/execute`, `pkg/lease`, `pkg/gang` | Contract and state-machine tests | F-02 fixed; no real API Bind/Eviction |
-| Reclaim | Lease terminal transitions and `Executor.Reclaim` | [Idle reclaim](../../evidence/idle-reclaim.md) | The journal restores leases in tests, but reclaim after restart and any background controller are unproven (G-13) |
+| Reclaim | Lease terminal transitions, fixed-window `Executor.Reclaim`, and opt-in `Executor`/`IdleCUSUM` with cleanup buffer (`pkg/execute/idle.go`) | [Idle reclaim](../../evidence/idle-reclaim.md), `pkg/execute/idle_test.go` | Fixed window remains the default; opt-in CUSUM has no real SM source or service wiring; reclaim after restart and any background controller remain unproven (G-13) |
 | Evaluate | `pkg/evaluate`, evidence pages, demo pins | `make demo`, `test/provenance`, [scale 10k](../../evidence/scale-10k.md), [comparison matrix](../../evidence/comparison-matrix.md) | No upstream comparison; scale probe is single-process synthetic |
 
 The loop is complete **inside the simulator and the kind fixtures**. The four discontinuities are: real telemetry, real API bind/eviction, real multi-node GPU behavior, and durable state.
@@ -190,7 +190,7 @@ Recent changes closed:
 6. Added the formal model, experiment methodology, opt-in CUSUM sequential gate and cross-channel trust check, performance optimizations, API policy, and telemetry-noise evidence.
 7. Closed F-05/F-06/F-07/F-09 and G-03/G-20/G-21/G-23/G-24 with extender/telemetry/Helm fixes, chart render fixtures, metric-parity test, comparison-matrix evidence, and scale-10k evidence.
 
-Next: the adapter hooks (G-01), CUSUM idle detection and cleanup buffer in `pkg/lease`/`pkg/execute`, a split/multi-leg or gang exact/EDF decision, knowledge migration from the archive, and the owner-gated real-world items. Leader election and fencing are still absent and remain the HA boundary.
+Next: the adapter hooks (G-01), split/multi-leg scope (currently archive-only), knowledge migration from the archive, and the owner-gated real-world items. CUSUM idle detection with a cleanup buffer is now an opt-in library (G-25), not yet a service default. Leader election and fencing are still absent and remain the HA boundary.
 
 ## 13. Do not claim
 
