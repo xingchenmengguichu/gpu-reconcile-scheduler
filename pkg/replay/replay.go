@@ -314,56 +314,79 @@ func newWorld(cards []model.Card) *world {
 	}
 }
 
-func try(w *world, kind string, pod tracePod, tick int, cfg Config, weights scoring.Weights) (started, startupFailure bool) {
-	snap := w.dir.Snapshot()
+// Decision is the result of one full-candidate scan through the replay
+// policy. Scanned is len(cards); the latency probe uses it to prove every
+// decision examined the configured card count.
+type Decision struct {
+	Card        model.Card
+	Admitted    bool
+	DeclaredFit bool
+	Scanned     int
+}
+
+// Decide scans every card in cards and returns the card the policy would
+// choose. It mirrors RunPath's first-fit and scoring rules and is shared by
+// the trace and the scale latency probe. Cards are expected in snapshot order.
+func Decide(kind string, cards []model.Card, pod model.Pod, gate reconcile.Gate, checker feasibility.Checker, weights scoring.Weights) Decision {
+	decision := Decision{Scanned: len(cards)}
 	if kind == "declared" {
-		declaredFit := false
-		for _, card := range snap.Cards {
+		for _, card := range cards {
 			if card.DeclaredFreeMiB < pod.MemoryMiB || card.FreeSlices() < pod.Slices {
 				continue
 			}
-			declaredFit = true
+			decision.DeclaredFit = true
 			if card.MeasuredFreeMiB < pod.MemoryMiB {
 				continue
 			}
-			if w.bind(pod, card, tick) {
-				return true, false
+			if !decision.Admitted {
+				decision.Card = card
+				decision.Admitted = true
 			}
 		}
-		return false, declaredFit
+		return decision
 	}
-
-	gate := reconcile.Gate{MarginMiB: cfg.GateMarginMiB}
-	checker := feasibility.Checker{}
-	candidates := make([]model.Card, 0, len(snap.Cards))
-	for _, card := range snap.Cards {
-		if !gate.Check(pod.Pod, card).Admit {
-			continue
-		}
-		if !checker.Check(pod.Pod, card).Admit {
-			continue
-		}
-		candidates = append(candidates, card)
-	}
-	if len(candidates) == 0 {
-		return false, false
-	}
-	// Snapshot cards are already sorted by ID, so candidates keep that order.
 	if kind == "scored" {
 		scorer := scoring.Scorer{Weights: weights}
-		best := candidates[0]
-		bestScore := scorer.Score(pod.Pod, best)
-		for _, card := range candidates[1:] {
-			if score := scorer.Score(pod.Pod, card); score > bestScore {
-				best, bestScore = card, score
+		bestScore := 0.0
+		for _, card := range cards {
+			if !gate.Check(pod, card).Admit {
+				continue
+			}
+			if !checker.Check(pod, card).Admit {
+				continue
+			}
+			score := scorer.Score(pod, card)
+			if !decision.Admitted || score > bestScore {
+				decision.Card = card
+				decision.Admitted = true
+				bestScore = score
 			}
 		}
-		candidates = []model.Card{best}
+		return decision
 	}
-	for _, card := range candidates {
-		if w.bind(pod, card, tick) {
-			return true, false
+	for _, card := range cards {
+		if !gate.Check(pod, card).Admit {
+			continue
 		}
+		if !checker.Check(pod, card).Admit {
+			continue
+		}
+		if !decision.Admitted {
+			decision.Card = card
+			decision.Admitted = true
+		}
+	}
+	return decision
+}
+
+func try(w *world, kind string, pod tracePod, tick int, cfg Config, weights scoring.Weights) (started, startupFailure bool) {
+	snap := w.dir.Snapshot()
+	decision := Decide(kind, snap.Cards, pod.Pod, reconcile.Gate{MarginMiB: cfg.GateMarginMiB}, feasibility.Checker{}, weights)
+	if !decision.Admitted {
+		return false, kind == "declared" && decision.DeclaredFit
+	}
+	if w.bind(pod, decision.Card, tick) {
+		return true, false
 	}
 	return false, false
 }
