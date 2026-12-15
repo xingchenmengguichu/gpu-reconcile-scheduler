@@ -2,7 +2,36 @@
 // deviation from those targets.
 package ledger
 
-import "math"
+import (
+	"fmt"
+	"math"
+)
+
+const targetSumTolerance = 1e-6
+
+// ValidateTargets checks that target shares are non-empty, finite,
+// non-negative, and sum to 100 within 1e-6. New does not return an error for
+// compatibility; callers that accept untrusted targets should validate them
+// first.
+func ValidateTargets(targets []float64) error {
+	if len(targets) == 0 {
+		return fmt.Errorf("ledger: targets must not be empty")
+	}
+	sum := 0.0
+	for i, target := range targets {
+		if math.IsNaN(target) || math.IsInf(target, 0) {
+			return fmt.Errorf("ledger: target %d is not finite", i)
+		}
+		if target < 0 {
+			return fmt.Errorf("ledger: target %d is negative: %v", i, target)
+		}
+		sum += target
+	}
+	if math.Abs(sum-100) > targetSumTolerance {
+		return fmt.Errorf("ledger: targets sum to %v, want 100", sum)
+	}
+	return nil
+}
 
 // Ledger is a cumulative or stale-sample allocator. The zero value is not
 // usable; call New.
