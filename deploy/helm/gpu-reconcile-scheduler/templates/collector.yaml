@@ -98,10 +98,7 @@ spec:
           resources:
             {{- toYaml .Values.collector.resources | nindent 12 }}
           securityContext:
-            allowPrivilegeEscalation: false
-            readOnlyRootFilesystem: true
-            capabilities:
-              drop: ["ALL"]
+            {{- toYaml .Values.collector.securityContext | nindent 12 }}
           volumeMounts:
             - name: script
               mountPath: /scripts

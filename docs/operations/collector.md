@@ -120,6 +120,17 @@ converts, optionally merges the declared view, and pushes it, then
 `sleep interval`. The chart fails to render if `collector.enabled` is true
 without `admin.enabled` and an admin Secret.
 
+When `admin.enabled` is true and neither `telemetry.snapshotPath` nor
+`telemetry.snapshotDir` is set, the chart mounts an `emptyDir` at
+`admin.telemetryDir` (default `/var/lib/gpu-reconcile/telemetry`) and passes
+`-telemetry-dir`; the admin endpoint writes each node's snapshot there and the
+standard extender reads the same directory. Supply `extraVolumes` and
+`extraVolumeMounts` for a shared or persistent directory. The chart no longer
+hardcodes `-margin-mib` or `-max-age`; set them through the `-config` ConfigMap
+or `extraArgs` (the binary defaults are 512 MiB and 10s). The collector
+`securityContext` is a value so a custom image can override the non-root
+read-only defaults.
+
 ## What the shipped collector does not report
 
 Without a `-declared-file`, the CSV has four fields, so the snapshot reports
