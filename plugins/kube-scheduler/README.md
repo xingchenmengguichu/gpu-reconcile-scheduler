@@ -11,7 +11,7 @@ and tests both the untagged and `k8s`-tagged forms.
 
 | Hook | Adapter behavior |
 |---|---|
-| PreFilter | Convert and cache the pod in `CycleState`; reject DRA claims and invalid requests; does not prune nodes |
+| PreFilter | Convert and cache the pod in `CycleState`; reject DRA claims and invalid requests; deliberately does not prune nodes or implement `PreFilterExtensions` ([boundary](../../docs/architecture/prefilter-boundary.md)) |
 | Filter | Convert `v1.Pod`; apply `reconcile.Gate` and `feasibility.Checker` against the node's cards; reject a missing card source for GPU pods |
 | Score | Best feasible card score, clamped to 0..100; CPU-only pods are neutral |
 | Reserve | Select the best feasible card, hold capacity with a pending lease, and store the lease/placement in `CycleState` |
