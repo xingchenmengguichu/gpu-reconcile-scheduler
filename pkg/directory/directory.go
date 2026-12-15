@@ -12,16 +12,24 @@ import (
 type Directory struct {
 	mu       sync.RWMutex
 	cards    map[string]*model.Card
+	order    []string
 	atMillis int64
 }
 
-// New creates a directory from cards.
+// New creates a directory from cards. Card IDs are sorted once so Snapshot
+// copies in deterministic order without sorting on every call. A duplicate ID
+// keeps the last card, matching the map semantics.
 func New(cards []model.Card) *Directory {
 	d := &Directory{cards: make(map[string]*model.Card, len(cards))}
 	for i := range cards {
 		c := cards[i]
 		d.cards[c.ID] = &c
 	}
+	d.order = make([]string, 0, len(d.cards))
+	for id := range d.cards {
+		d.order = append(d.order, id)
+	}
+	sort.Strings(d.order)
 	return d
 }
 
@@ -30,11 +38,12 @@ func New(cards []model.Card) *Directory {
 func (d *Directory) Snapshot() model.Snapshot {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
-	out := make([]model.Card, 0, len(d.cards))
-	for _, c := range d.cards {
-		out = append(out, *c)
+	out := make([]model.Card, 0, len(d.order))
+	for _, id := range d.order {
+		if c, ok := d.cards[id]; ok {
+			out = append(out, *c)
+		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return model.Snapshot{Cards: out, AtMillis: d.atMillis}
 }
 

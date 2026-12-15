@@ -348,7 +348,7 @@ func try(w *world, kind string, pod tracePod, tick int, cfg Config, weights scor
 	if len(candidates) == 0 {
 		return false, false
 	}
-	sort.Slice(candidates, func(i, j int) bool { return candidates[i].ID < candidates[j].ID })
+	// Snapshot cards are already sorted by ID, so candidates keep that order.
 	if kind == "scored" {
 		scorer := scoring.Scorer{Weights: weights}
 		best := candidates[0]
