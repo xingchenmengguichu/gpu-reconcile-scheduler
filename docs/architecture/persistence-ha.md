@@ -129,8 +129,11 @@ is strictly before `now - retention`.
 `gpu-reconcile-scheduler serve -journal <path>` exposes a single-writer,
 journal-backed admission API from `pkg/admission`:
 
-- `POST /admit` validates a pod and card snapshot, applies the measured gate and
+- `POST /admit` resolves a pod's `card_id`/`node` from a trusted snapshot
+  source (`-telemetry-snapshot` or `-telemetry-dir`), subtracts live leases that
+  postdate the card sample from the free values, applies the measured gate and
   feasibility checks, and persists an active lease with `Store.Admit`;
+  `-allow-request-cards` is an explicit unsafe development-only fallback;
 - `POST /complete` and `POST /abort` move a lease to its terminal state with
   `Store.Complete` / `Store.Abort`;
 - `GET /status` reports epoch, revision, lease counts, and lease views;

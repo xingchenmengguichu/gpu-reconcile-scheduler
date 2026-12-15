@@ -20,6 +20,9 @@ func runServe(args []string, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	addr := fs.String("addr", ":8080", "listen address")
 	journal := fs.String("journal", "", "lease journal file (required)")
+	snapshot := fs.String("telemetry-snapshot", "", "trusted telemetry snapshot file for admission cards")
+	snapshotDir := fs.String("telemetry-dir", "", "directory of trusted *.json telemetry snapshots")
+	allowRequestCards := fs.Bool("allow-request-cards", false, "UNSAFE: accept cards from request bodies (trusted controller dev mode)")
 	margin := fs.Int64("margin-mib", 512, "reconciliation margin in MiB")
 	maxAge := fs.Duration("max-age", 10*time.Second, "maximum telemetry sample age; zero disables")
 	idleAfter := fs.Duration("idle-after", 5*time.Minute, "expire active leases idle for at least this duration")
@@ -33,6 +36,18 @@ func runServe(args []string, stderr io.Writer) int {
 	}
 	if *journal == "" {
 		fmt.Fprintln(stderr, "serve: -journal is required")
+		return 2
+	}
+	if *snapshot != "" && *snapshotDir != "" {
+		fmt.Fprintln(stderr, "serve: -telemetry-snapshot and -telemetry-dir are mutually exclusive")
+		return 2
+	}
+	if *allowRequestCards && (*snapshot != "" || *snapshotDir != "") {
+		fmt.Fprintln(stderr, "serve: -allow-request-cards cannot be combined with a telemetry snapshot source")
+		return 2
+	}
+	if !*allowRequestCards && *snapshot == "" && *snapshotDir == "" {
+		fmt.Fprintln(stderr, "serve: -telemetry-snapshot or -telemetry-dir is required (or explicit -allow-request-cards)")
 		return 2
 	}
 	if (*tlsCert == "") != (*tlsKey == "") {
@@ -68,18 +83,24 @@ func runServe(args []string, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "serve: %v\n", err)
 		return 1
 	}
+	var cards admission.CardSource
+	if !*allowRequestCards {
+		cards = admission.SnapshotCardSource{Path: *snapshot, Dir: *snapshotDir}
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	if err := admission.Run(ctx, admission.ServerOptions{
-		Addr:            *addr,
-		Store:           store,
-		Gate:            reconcile.Gate{MarginMiB: *margin, MaxAgeMillis: maxAge.Milliseconds()},
-		Token:           *authToken,
-		TLSCert:         *tlsCert,
-		TLSKey:          *tlsKey,
-		IdleAfterMillis: idleAfter.Milliseconds(),
-		RetentionMillis: retention.Milliseconds(),
-		Interval:        *interval,
+		Addr:              *addr,
+		Store:             store,
+		Gate:              reconcile.Gate{MarginMiB: *margin, MaxAgeMillis: maxAge.Milliseconds()},
+		Cards:             cards,
+		AllowRequestCards: *allowRequestCards,
+		Token:             *authToken,
+		TLSCert:           *tlsCert,
+		TLSKey:            *tlsKey,
+		IdleAfterMillis:   idleAfter.Milliseconds(),
+		RetentionMillis:   retention.Milliseconds(),
+		Interval:          *interval,
 	}); err != nil {
 		fmt.Fprintf(stderr, "serve: %v\n", err)
 		return 1

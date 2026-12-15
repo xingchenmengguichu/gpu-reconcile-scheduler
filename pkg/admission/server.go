@@ -14,14 +14,16 @@ import (
 
 // ServerOptions configures Run.
 type ServerOptions struct {
-	Addr            string
-	Store           *lease.Store
-	Gate            reconcile.Gate
-	Checker         feasibility.Checker
-	Token           string
-	TLSCert         string
-	TLSKey          string
-	IdleAfterMillis int64
+	Addr              string
+	Store             *lease.Store
+	Gate              reconcile.Gate
+	Checker           feasibility.Checker
+	Cards             CardSource
+	AllowRequestCards bool
+	Token             string
+	TLSCert           string
+	TLSKey            string
+	IdleAfterMillis   int64
 	// RetentionMillis enables terminal-lease compaction for leases whose
 	// EndMillis is strictly before now - RetentionMillis. Zero disables it.
 	RetentionMillis int64
@@ -108,11 +110,13 @@ func Run(ctx context.Context, opts ServerOptions) error {
 		return err
 	}
 	handler, err := NewHandler(Config{
-		Store:   opts.Store,
-		Gate:    opts.Gate,
-		Checker: opts.Checker,
-		Token:   opts.Token,
-		Now:     opts.Now,
+		Store:             opts.Store,
+		Gate:              opts.Gate,
+		Checker:           opts.Checker,
+		Cards:             opts.Cards,
+		AllowRequestCards: opts.AllowRequestCards,
+		Token:             opts.Token,
+		Now:               opts.Now,
 	})
 	if err != nil {
 		return err

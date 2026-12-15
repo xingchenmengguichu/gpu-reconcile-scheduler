@@ -248,11 +248,24 @@ while [ "$serve_port" = "$port" ] || [ "$serve_port" = "$admin_port" ]; do
   serve_port="$(free_port)"
 done
 serve_addr="127.0.0.1:$serve_port"
+serve_now_ms="$(( $(date +%s) * 1000 ))"
+cat >"$tmp/serve-snapshot.json" <<EOF
+{
+  "sampled_at_millis": $serve_now_ms,
+  "cards": [
+    {
+      "id": "card-0", "node": "node-a", "slice_count": 4, "used_slices": 0,
+      "memory_mib": 4096, "free_mib": 4096, "used_mib": 0, "declared_free_mib": 4096
+    }
+  ]
+}
+EOF
 "$bin" serve \
   -addr "$serve_addr" \
   -journal "$tmp/serve-journal.json" \
+  -telemetry-snapshot "$tmp/serve-snapshot.json" \
   -auth-token "$token" \
-  -max-age 120s \
+  -max-age 300s \
   -margin-mib 0 \
   -interval 1s >"$tmp/serve.log" 2>&1 &
 serve_pid=$!
@@ -276,15 +289,11 @@ wait_serve_http() {
 }
 wait_serve_http "http://$serve_addr/healthz" "admission readiness"
 
-serve_now_ms="$(( $(date +%s) * 1000 ))"
-cat >"$tmp/admit.json" <<EOF
+cat >"$tmp/admit.json" <<'EOF'
 {
   "pod": {"id": "serve-pod-1", "slices": 1, "memory_mib": 1024, "tenant": "smoke"},
-  "card": {
-    "id": "card-0", "node": "node-a", "slice_count": 4, "memory_mib": 4096,
-    "declared_free_mib": 4096, "measured_free_mib": 4096, "measured_used_mib": 0,
-    "measured_at_millis": $serve_now_ms, "stale": false
-  }
+  "card_id": "card-0",
+  "node": "node-a"
 }
 EOF
 curl -fsS -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \

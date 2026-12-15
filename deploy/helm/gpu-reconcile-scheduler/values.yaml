@@ -77,6 +77,12 @@ extraArgs: []
 admission:
   enabled: false
   journalPath: /var/lib/gpu-reconcile/leases.json
+  # Trusted card snapshots; one is required in admission mode. Mount the path
+  # with extraVolumes/extraVolumeMounts. snapshotPath and snapshotDir are
+  # mutually exclusive.
+  telemetry:
+    snapshotPath: ""
+    snapshotDir: ""
   marginMiB: 512
   maxAge: 10s
   idleAfter: 5m

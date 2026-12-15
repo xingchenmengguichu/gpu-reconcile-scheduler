@@ -22,10 +22,11 @@ func newTestHandler(t *testing.T, token string) (*Handler, string) {
 		t.Fatal(err)
 	}
 	handler, err := NewHandler(Config{
-		Store: store,
-		Gate:  reconcile.Gate{MarginMiB: 0, MaxAgeMillis: 1000},
-		Token: token,
-		Now:   func() int64 { return 1500 },
+		Store:             store,
+		Gate:              reconcile.Gate{MarginMiB: 0, MaxAgeMillis: 1000},
+		AllowRequestCards: true,
+		Token:             token,
+		Now:               func() int64 { return 1500 },
 	})
 	if err != nil {
 		t.Fatal(err)
