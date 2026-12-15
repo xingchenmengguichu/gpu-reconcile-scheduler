@@ -227,11 +227,11 @@ func (m *Manager) Snapshot() []model.Lease {
 }
 
 // Restore replaces the store with the saved leases. It is for a process
-// restart, not for multi-replica coordination: two processes restoring the
-// same state still need a leader election and a shared store. The caller must
-// also rebuild directory occupancy from the restored active/pending leases and
-// validate the result against a fresh measured snapshot; Restore does not
-// mutate the directory.
+// restart, not for multi-replica coordination: separate hosts restoring the
+// same state still need leader election and a linearizable shared store. The
+// caller must also rebuild directory occupancy from the restored active/pending
+// leases and validate the result against a fresh measured snapshot; Restore
+// does not mutate the directory.
 func (m *Manager) Restore(leases []model.Lease) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()

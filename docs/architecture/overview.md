@@ -49,7 +49,7 @@ The reference simulator in `pkg/scenarios/scenarios.go` wires the directory, gat
 | Leases | `lease.Manager` | Process | In-memory map by default; an opt-in single-writer journal can persist it |
 | Events and metrics | `evaluate.Recorder` | Process | In-memory slices and counters, guarded by a mutex |
 
-Without the lease journal, a restart loses leases; metrics always reset. The journal is single-writer and not wired into a shipped service, and the core has no leader election or multi-replica coordination. See [persistence and HA](persistence-ha.md); treat the rest as future work, not hidden behavior.
+Without the lease journal, a restart loses leases; metrics always reset. The journal serializes same-host shared-journal writers with an advisory lock and revision guard, but is not wired into an admission-serving service, and the core has no multi-host leader election or distributed coordination. See [persistence and HA](persistence-ha.md); treat the rest as future work, not hidden behavior.
 
 ## Configuration
 

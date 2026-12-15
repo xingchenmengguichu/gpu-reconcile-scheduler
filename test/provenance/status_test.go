@@ -35,6 +35,16 @@ func TestStatusClaimsAreConsistent(t *testing.T) {
 			"it has no consumer or CLI",
 			"wire the library into a queue or scorer",
 			"framework adapter is a scaffold",
+			"leader election and true concurrent-writer fencing remain open",
+		},
+		"docs/architecture/persistence-ha.md": {
+			"Two concurrent writers are unsupported",
+			"the check and save are not atomic",
+			"A multi-replica deployment needs:",
+			"no leader election or fencing",
+		},
+		"docs/architecture/math-model.md": {
+			"Two concurrent writers can both pass the",
 		},
 		"docs/faq.md": {
 			"framework adapter is still a scaffold",
@@ -94,6 +104,8 @@ func TestStatusClaimsAreConsistent(t *testing.T) {
 			"hook bodies and conversion are still TODOs",
 			"PreFilter, Reserve, PreBind, and Bind adapters are absent",
 			"PreFilter and real kube-scheduler conformance remain open",
+			"two concurrent writers can still overcommit",
+			"true concurrent-writer fencing, or safe concurrent writers",
 		},
 		"docs/architecture/overview.md": {
 			"Framework adapter stubs",
@@ -102,6 +114,7 @@ func TestStatusClaimsAreConsistent(t *testing.T) {
 			"planning only",
 			"Drain admissions; rebuild from the cluster",
 			"Neither adapter owns leases",
+			"The journal is single-writer and not wired into a shipped service",
 		},
 		"docs/architecture/repository-layout.md": {
 			"kube-scheduler scaffold",
@@ -156,7 +169,7 @@ func TestStatusClaimsAreConsistent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read gap register: %v", err)
 	}
-	for _, id := range []string{"G-01", "G-02", "G-03", "G-08", "G-09", "G-10", "G-12", "G-13", "G-14", "G-17", "G-18", "G-19", "G-20", "G-21", "G-22", "G-23", "G-24", "G-25", "G-27", "G-28", "G-29", "G-34"} {
+	for _, id := range []string{"G-01", "G-02", "G-03", "G-08", "G-09", "G-10", "G-12", "G-13", "G-14", "G-17", "G-18", "G-19", "G-20", "G-21", "G-22", "G-23", "G-24", "G-25", "G-27", "G-28", "G-29", "G-34", "G-35"} {
 		row := registerRow(t, string(register), id)
 		if !strings.HasSuffix(strings.TrimSpace(row), "| `done` |") {
 			t.Errorf("%s is not marked done in the gap register: %s", id, row)

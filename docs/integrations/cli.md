@@ -110,8 +110,9 @@ for each one, and exits cleanly on interrupt. `-json` cannot be combined with
 
 The command fails closed on a missing or future-dated card timestamp, a lease
 that names a missing card, or a lease that no longer fits the snapshot. It does
-not provide leader election or fencing and does not serve admissions: stop every
-other writer before running it against the same journal.
+not provide leader election or distributed fencing and does not serve
+admissions: stop every other writer before running it against the same journal
+(the same-host writer lock only rejects stale writes).
 
 ## Exit codes
 

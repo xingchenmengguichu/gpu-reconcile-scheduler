@@ -2,9 +2,11 @@
 
 > Status: design record ｜ last updated: 2026-12-15.
 >
-> This page defines the restart guarantee the repository now implements and the
-> multi-replica guarantee it does not. The implementation is in
-> `pkg/lease/journal.go`; the acceptance tests are in `pkg/lease/journal_test.go`.
+> This page defines the restart and same-host shared-journal guarantees the
+> repository now implements and the multi-replica guarantee it does not. The
+> implementation is in `pkg/lease/journal.go` and `pkg/lease/lock*.go`; the
+> acceptance tests are in `pkg/lease/journal_test.go` and
+> `pkg/lease/lock*_test.go`.
 
 ## Question
 
@@ -19,20 +21,27 @@ high availability?
    snapshot: a schema version plus the `model.Lease` records. The journal holds
    lease state only; cards come from a fresh measured snapshot and the directory
    is rebuilt from it.
-2. **Single writer.** Only the process that owns the journal may call
-   `Store.Admit` or `Store.Save`. The store reloads the journal before every
-   admission, checks the card's live occupancy, then acquires and persists the
-   lease. A restarted process or a handoff to a standby therefore cannot admit
-   capacity that the previous writer already saved.
+2. **Writers sharing one journal on one host serialize.** Every `Store`
+   operation takes an advisory sibling `.lock` file, then reloads/validates
+   before writing. Every journal rewrite advances a monotonic `revision`;
+   `Admit` reloads under the lock and saves only while disk state is unchanged,
+   and `Save` returns `ErrStaleRevision` instead of overwriting a newer
+   journal. A restarted process, an ordered handoff, or a concurrent sibling
+   writer sharing the journal on the same host therefore cannot admit capacity
+   that the previous writer already saved. The advisory lock assumes a local
+   or lock-honoring filesystem and is not leader election or multi-host
+   fencing.
 3. **Atomic replacement.** `Journal.Save` writes a temp file in the journal
    directory, syncs it, chmods it `0600`, and renames it over the target. A crash
    leaves the old complete file or the new complete file, never a partial one.
 4. **Fail closed.** A missing journal is an empty store. A corrupt journal, an
    unknown version, or an invalid lease is an error; the process must not start
    and silently discard live leases.
-5. **No HA claim.** There is no leader election, distributed lock, fencing
-   token, or shared database. Two concurrent writers are unsupported. The
-   journal is a restart and failover aid, not a replication protocol.
+5. **No multi-host HA claim.** There is no leader election, distributed lock,
+   distributed fencing token, or shared database. Separate hosts writing the
+   same journal are unsupported; the same-host advisory lock and revision guard
+   are not a substitute. The journal is a restart and shared-filesystem
+   handoff aid, not a replication protocol.
 
 ## Restart protocol
 
@@ -46,13 +55,13 @@ The caller, not the journal, owns directory reconstruction:
    error, not something to ignore.
 4. Run reclaim over the restored pending/active leases before admitting new
    work, so a lease that expired during downtime returns its capacity.
-5. Serve. Each admission reloads the journal, checks the card, and saves before
-   returning.
+5. Serve. Each admission takes the writer lock, reloads the journal, checks the
+   card, and saves before returning.
 
 The journal does not store cards, directory reservations, events, or metrics.
 Those remain reconstructed or lost, and the assessment records that boundary.
 
-## Double-admit boundary
+## Shared-journal writer boundary
 
 `Store.Admit` is safe across a **sequential** handoff:
 
@@ -62,22 +71,34 @@ Those remain reconstructed or lost, and the assessment records that boundary.
   that would overcommit C or duplicate pod 1.
 
 This is the acceptance case in `TestStoreRejectsDoubleAdmitAfterRestart`.
-It is not safe for two writers running at the same time: both can read the same
-journal before either writes, and the atomic rename does not serialize them. A
-concurrent deployment needs:
 
-- leader election (for example a Kubernetes `Lease` object) so only one writer
-  admits, and
-- a fencing mechanism so a paused old leader cannot write after a new leader
-  takes over.
+Two writers sharing the journal on the same host are serialized by the advisory
+`.lock` file and the revision guard. A second writer reloads under the lock,
+sees the first writer's admission, and either conflicts or writes the next
+revision; a store that still holds an older in-memory snapshot returns
+`ErrStaleRevision` from `Save` rather than overwriting the journal.
+`TestStoreConcurrentAdmitSerializesAcrossStores`,
+`TestStoreSaveRejectsStaleRevision`, and
+`TestWriterLockBlocksAcrossProcesses` cover this behavior. The lock is
+advisory: it covers a local filesystem or a shared filesystem that honors the
+platform lock. It does not cover separate hosts or an NFS-like mount that does
+not provide those semantics.
+
+A multi-replica deployment still needs:
+
+- leader election (for example a Kubernetes `Lease` object) so only one host
+  is the active writer, and
+- a linearizable fencing mechanism so a paused old leader cannot write after a
+  new leader takes over.
 
 `Store.Takeover` provides an ordered-handoff epoch guard: it reloads the
-journal, increments and persists the epoch, and a stale store returns
-`ErrFenced` on its next `Admit`, `Save`, or `Reload`. This is not leader
-election or a distributed lock: the epoch check and write are not atomic, so a
-paused writer that has not yet observed the takeover remains a concurrent-write
-hazard. The deployment contract is still one writer, and the scorecard does not
-claim HA.
+journal under the writer lock, increments and persists the epoch and revision,
+and a stale store returns `ErrFenced` on its next `Admit`, `Save`, `Reload`, or
+`Compact`. This is not leader election or a distributed lock. Combining the
+epoch guard with the same-host lock and revision check removes the local
+read-check-write race, but a separate host or a non-lock-honoring filesystem
+remains outside its protection. The deployment contract across hosts is still
+one writer, and the scorecard does not claim HA.
 
 ## Failure modes
 
@@ -89,15 +110,17 @@ claim HA.
 | Corrupt or unknown-version journal | `OpenStore` returns an error and the process must not serve | Restore the last good journal or explicitly start empty after reconciliation |
 | Disk full or rename failure | `Admit` marks the new lease failed and returns an error; the caller must not treat the placement as admitted | Fix storage and retry |
 | Stale pending lease | `Restore` keeps it; the caller runs reclaim before new admissions | Confirm the reservation timeout and reclaim |
-| Stale writer after takeover | The old `Store` returns `ErrFenced` on `Admit`, `Save`, or `Reload`; the journal keeps the new epoch | Stop the old writer and restart it from the journal |
-| Concurrent writers | Unsupported; last rename wins and both writers can overcommit | Elect one writer; do not run two |
+| Stale writer after takeover | The old `Store` returns `ErrFenced` on `Admit`, `Save`, `Reload`, or `Compact`; the journal keeps the new epoch | Stop the old writer and restart it from the journal |
+| Stale writer after a newer save at the same epoch | The old `Store` returns `ErrStaleRevision` from `Save`; the journal keeps the newer revision | Reload or reopen the store before writing |
+| Concurrent writers on one lock-honoring filesystem | Operations serialize under the advisory lock; one admission wins and the other conflicts, or an older store's `Save` returns `ErrStaleRevision` | Keep one logical writer; retry after reload on conflict |
+| Concurrent writers across hosts or a non-lock-honoring filesystem | Unsupported; last rename wins and both hosts can overcommit | Elect one host; do not run two replicas on the same journal |
 
 The journal retains terminal leases so sequence numbers and audit history
 survive. `Store.Compact(beforeMillis)` removes terminal leases whose `EndMillis`
 is strictly before the cutoff, keeps live and newer terminal leases, and
 persists `next_seq` so a later admission cannot reuse a removed lease ID.
-`Compact` is a single-writer maintenance operation under the current epoch;
-there is still no automatic retention scheduler or service wiring (G-27).
+`Compact` takes the writer lock and advances the revision; automatic retention
+scheduling is not wired into the recovery loop.
 
 ## Leader election boundary
 
@@ -105,18 +128,21 @@ A production design needs three pieces, only the handoff guard is implemented:
 
 1. **Ownership.** A Kubernetes `Lease` or equivalent object names the active
    writer and renews it. Not implemented.
-2. **Fencing epoch.** The journal records an optional `epoch` (0 when absent),
-   `Store.Takeover` increments and persists it, and a stale store returns
-   `ErrFenced` after the new epoch appears. This guards an ordered handoff; it
-   does not make concurrent writes safe because the check and save are not
-   atomic.
+2. **Fencing epoch and revision.** The journal records an optional `epoch` (0
+   when absent) and `revision` (0 when absent). `Store.Takeover` increments and
+   persists the epoch; a stale store returns `ErrFenced` after the new epoch
+   appears. Every write advances the revision under the same-host advisory
+   lock, and a stale writer's `Save` returns `ErrStaleRevision`. These guards
+   cover ordered handoff and same-host shared-journal writers; they do not
+   provide a distributed fencing token across hosts.
 3. **Takeover.** A new leader reloads the journal, calls `Takeover`, reconciles
    the directory, runs reclaim, then serves. `RestoreFromJournal`/the `recover`
-   CLI cover reload and reclaim; the election itself and an external lock remain
-   unimplemented.
+   CLI cover reload and reclaim; the election itself and a linearizable
+   multi-host storage remain unimplemented.
 
-Until those exist, the deployment contract is one replica with a persistent
-volume, or a manual stop-before-start handoff.
+Until those exist, a cross-host deployment contract is one replica with a
+persistent volume, or a manual stop-before-start handoff. Same-host writers
+sharing the journal serialize, but there is no high availability.
 
 ## Reclaim after restart
 
@@ -138,15 +164,15 @@ it loads a telemetry snapshot, rejects stale/invalid timestamps and invalid
 occupancy, reclaims idle leases, and saves the result ([CLI](../integrations/cli.md)).
 Its optional `-watch` mode uses `execute.RecoveryService` to run a foreground
 single-writer reclaim loop, save the journal after each reclaiming pass, and
-shut down cleanly on interrupt; it serves no admissions and still has no leader
-election or fencing. The library helpers and CLI remain single-writer tools;
-G-13 closes at the library/CLI boundary and G-27 at the journal-backed reclaim
-loop, not as a highly available scheduling daemon.
+shut down cleanly on interrupt; it serves no admissions and still has no
+multi-host leader election or distributed fencing. The library helpers and CLI
+remain single-writer tools; G-13 closes at the library/CLI boundary and G-27 at
+the journal-backed reclaim loop, not as a highly available scheduling daemon.
 
 ## Acceptance
 
 ```bash
-go test ./pkg/lease -run 'TestJournalRoundTripAndSequence|TestStoreRejectsDoubleAdmitAfterRestart|TestStoreTakeoverFencesOldWriter|TestStoreTakeoverStartsEpochOnMissingJournal|TestStoreCompactRemovesOldTerminalLeasesAndPreservesSequence|TestStoreRejectsPodLargerThanCard|TestOpenStoreRejectsCorruptJournal|TestJournalMissingFileIsEmpty' -v
+go test ./pkg/lease -run 'TestJournalRoundTripAndSequence|TestStoreRejectsDoubleAdmitAfterRestart|TestStoreTakeoverFencesOldWriter|TestStoreTakeoverStartsEpochOnMissingJournal|TestStoreCompactRemovesOldTerminalLeasesAndPreservesSequence|TestStoreConcurrentAdmitSerializesAcrossStores|TestStoreSaveRejectsStaleRevision|TestWriterLockBlocksAcrossProcesses|TestOpenStoreAcceptsLegacyJournalWithoutRevision|TestStoreRejectsPodLargerThanCard|TestOpenStoreRejectsCorruptJournal|TestJournalMissingFileIsEmpty' -v
 go test ./pkg/execute -run 'TestRestoreFromJournalReclaimsIdleAndKeepsLiveCapacity|TestRestoreFromJournalFailsClosedOnBadOccupancy' -v
 go test ./pkg/lease ./pkg/execute
 go test ./internal/cli -run TestRecoverCommandReclaimsIdleAndKeepsLive -v
@@ -160,10 +186,19 @@ go test ./internal/cli -run TestRecoverCommandReclaimsIdleAndKeepsLive -v
   proves the old store returns `ErrFenced` on `Admit`/`Save`/`Reload`, and shows
   the new store can admit and reopen with the new epoch.
 - `TestStoreTakeoverStartsEpochOnMissingJournal` starts at epoch 1 for a missing
-  journal and fails closed when the journal disappears after epoch 0.
+  journal and fails closed when the journal disappears after takeover.
 - `TestStoreCompactRemovesOldTerminalLeasesAndPreservesSequence` removes only
   terminal leases before the cutoff, preserves the epoch, and proves the next
   admission does not reuse a removed lease ID.
+- `TestStoreConcurrentAdmitSerializesAcrossStores` starts two stores on one
+  journal and one card; exactly one admission wins, the other returns
+  `ErrConflict`, and the reopened journal has one active lease.
+- `TestStoreSaveRejectsStaleRevision` advances one store and proves an older
+  store's `Save` returns `ErrStaleRevision` without overwriting the newer journal.
+- `TestWriterLockBlocksAcrossProcesses` starts a helper process that holds the
+  advisory lock and proves the parent blocks until the helper releases it.
+- `TestOpenStoreAcceptsLegacyJournalWithoutRevision` opens a v1 journal with no
+  `revision` field and verifies the next admission writes a revision.
 - `TestStoreRejectsPodLargerThanCard` rejects a pod that cannot fit an empty
   card.
 - `TestOpenStoreRejectsCorruptJournal` fails closed on invalid JSON, an unknown
@@ -181,11 +216,14 @@ go test ./internal/cli -run TestRecoverCommandReclaimsIdleAndKeepsLive -v
 ```bash
 go test ./pkg/lease -run TestStoreRejectsDoubleAdmitAfterRestart -v
 go test ./pkg/lease -run TestJournalRoundTripAndSequence -v
+go test ./pkg/lease -run 'TestStoreConcurrentAdmitSerializesAcrossStores|TestStoreSaveRejectsStaleRevision|TestWriterLockBlocksAcrossProcesses' -v
 ```
 
 ## What this does not claim
 
 - No high availability, leader election, or multi-replica consistency.
+- No multi-host concurrent-writer safety or distributed fencing; the advisory
+  lock covers one host or a lock-honoring filesystem.
 - No durable cards, directory reservations, events, or metrics.
 - No transaction across the journal and the device layer.
 - No production readiness; the assessment verdict and gap register remain the

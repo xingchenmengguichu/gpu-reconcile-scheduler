@@ -33,7 +33,7 @@ This page names the assets, the actors, the trust boundaries, and the threats th
 | Forged declared request | Overcommit | Feasibility check and measured gate | A tenant can still request more than it uses |
 | Forged measured value | Unsafe bind or false reject | Stale rejection and the margin gate; opt-in `pkg/trust` cross-channel check exists but is not wired into the default gate or extender | A privileged node root can forge both channels; collusion and in-tolerance false reports are not detected |
 | Stale replay | Unsafe bind | `Card.Stale` and the telemetry max-age policy | The adapter must set the flag correctly |
-| Lease leak | Stranded capacity | Terminal states, `Executor.Reclaim`, and `RestoreFromJournal` reclaim-before-serving (G-13) | Unsaved leases are lost on a crash before save; no background controller, leader election, or fencing (G-02 boundary) |
+| Lease leak | Stranded capacity | Terminal states, `Executor.Reclaim`, and `RestoreFromJournal` reclaim-before-serving (G-13) | Unsaved leases are lost on a crash before save; no multi-host leader election or distributed fencing (G-02/G-26 boundary), while same-host writers share an advisory lock and revision guard (G-35) |
 | Extender spoofing | Wrong admission decisions | TLS, optional bearer token, and in-cluster network policy | A shared token does not identify the scheduler |
 | Request flood | CPU or memory denial of service | 1 MiB body limit and server timeouts; no per-client rate limit | A trusted network is assumed |
 | Malicious image | Supply-chain compromise | Distroless base, SBOM, cosign signatures | Image archives are signed release artifacts but are not pushed to a registry |

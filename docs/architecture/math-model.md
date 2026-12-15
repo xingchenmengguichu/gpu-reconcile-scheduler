@@ -135,8 +135,10 @@ Invariants:
    start. The journal's `Store.Admit` reloads before checking occupancy so a
    handoff writer cannot re-admit saved capacity (`docs/architecture/persistence-ha.md`).
 
-The journal is **single-writer**. Two concurrent writers can both pass the
-reload-and-check window; leader election and fencing are outside this model.
+Same-host shared-journal writers serialize through the advisory lock and the
+monotonic revision check: `Admit` reloads under the lock and writes only an
+unchanged revision, while `Save` rejects a stale revision. Separate hosts,
+leader election, and distributed fencing are outside this model.
 
 ## 5. Fairness ledger
 
