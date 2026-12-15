@@ -3,6 +3,7 @@ package admission
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
@@ -211,6 +212,54 @@ func TestAdmissionReserveLifecycleAndHeartbeat(t *testing.T) {
 	got, ok := reopened.Manager().Get(reserved.Lease.ID)
 	if !ok || got.State != model.LeaseActive || got.LastActiveMillis != 1800 {
 		t.Fatalf("reopened active lease = %+v", got)
+	}
+}
+
+func TestAdmissionReadyAndFencedStatus(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "leases.json")
+	store, err := lease.OpenStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler, err := NewHandler(Config{
+		Store:             store,
+		AllowRequestCards: true,
+		Now:               func() int64 { return 1500 },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := handler.Mux()
+	if rec := doJSON(t, mux, http.MethodGet, "/readyz", nil, ""); rec.Code != http.StatusOK {
+		t.Fatalf("readyz code = %d, want 200", rec.Code)
+	}
+	if rec := doJSON(t, mux, http.MethodGet, "/status", nil, ""); rec.Code != http.StatusOK {
+		t.Fatalf("status code = %d, want 200", rec.Code)
+	}
+	next, err := lease.OpenStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := next.Takeover(); err != nil {
+		t.Fatal(err)
+	}
+	if rec := doJSON(t, mux, http.MethodGet, "/status", nil, ""); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("fenced status code = %d, want 503", rec.Code)
+	}
+
+	notReady, err := NewHandler(Config{
+		Store:             store,
+		AllowRequestCards: true,
+		Ready:             func() error { return errors.New("store unavailable") },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec := doJSON(t, notReady.Mux(), http.MethodGet, "/readyz", nil, ""); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("unready code = %d, want 503", rec.Code)
+	}
+	if rec := doJSON(t, notReady.Mux(), http.MethodGet, "/healthz", nil, ""); rec.Code != http.StatusOK {
+		t.Fatalf("healthz code = %d, want 200", rec.Code)
 	}
 }
 

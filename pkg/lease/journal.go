@@ -120,6 +120,9 @@ func (j *Journal) saveWithMetadata(leases []model.Lease, epoch uint64, nextSeq i
 		_ = os.Remove(file.Name())
 		return fmt.Errorf("lease: replace journal: %w", err)
 	}
+	if err := syncDir(dir); err != nil {
+		return fmt.Errorf("lease: sync journal directory: %w", err)
+	}
 	return nil
 }
 
@@ -220,6 +223,61 @@ func (s *Store) Revision() uint64 {
 	return s.revision
 }
 
+// Snapshot is a consistent read of the journal position and lease records.
+type Snapshot struct {
+	Epoch    uint64
+	Revision uint64
+	Leases   []model.Lease
+}
+
+// Snapshot reloads the journal under the writer lock and returns its epoch,
+// revision, and leases as one consistent view. A stale writer returns ErrFenced
+// or ErrStaleRevision rather than reporting local stale state.
+func (s *Store) Snapshot() (Snapshot, error) {
+	var snap Snapshot
+	err := s.withWriterLock(func() error {
+		if err := s.reloadLocked(); err != nil {
+			return err
+		}
+		snap = Snapshot{Epoch: s.epoch, Revision: s.revision, Leases: s.manager.Snapshot()}
+		return nil
+	})
+	if err != nil {
+		return Snapshot{}, err
+	}
+	return snap, nil
+}
+
+// CheckWritable verifies that the journal is readable and the journal
+// directory accepts an atomic temporary write, without changing lease state.
+func (s *Store) CheckWritable() error {
+	if s.journal.Path == "" {
+		return fmt.Errorf("lease: journal path is empty")
+	}
+	return s.withWriterLock(func() error {
+		if err := s.reloadLocked(); err != nil {
+			return err
+		}
+		dir := filepath.Dir(s.journal.Path)
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			return fmt.Errorf("lease: create journal dir: %w", err)
+		}
+		file, err := os.CreateTemp(dir, ".lease-probe-*")
+		if err != nil {
+			return fmt.Errorf("lease: probe journal directory: %w", err)
+		}
+		name := file.Name()
+		if err := file.Close(); err != nil {
+			_ = os.Remove(name)
+			return fmt.Errorf("lease: close journal probe: %w", err)
+		}
+		if err := os.Remove(name); err != nil {
+			return fmt.Errorf("lease: remove journal probe: %w", err)
+		}
+		return nil
+	})
+}
+
 // withWriterLock serializes Store operations and holds the advisory writer
 // lock for their duration. The in-process mutex is acquired before the file
 // lock so goroutines sharing one Store queue locally first.
@@ -234,9 +292,9 @@ func (s *Store) withWriterLock(fn func() error) (err error) {
 		return lockErr
 	}
 	defer func() {
-		if releaseErr := lock.release(); releaseErr != nil && err == nil {
-			err = releaseErr
-		}
+		// A release error after a committed write must not be reported as a
+		// failed admission; the operation already returned its durable result.
+		_ = lock.release()
 	}()
 	return fn()
 }
@@ -438,16 +496,30 @@ func (s *Store) Takeover() (uint64, error) {
 // directory; the caller must still validate telemetry and bind the placement
 // through the directory.
 func (s *Store) Admit(pod model.Pod, placement model.Placement, card model.Card, nowMillis int64) (model.Lease, error) {
-	return s.createLease(pod, placement, card, nowMillis, model.LeaseActive)
+	return s.createLease(pod, placement, card, nowMillis, model.LeaseActive, nil)
+}
+
+// AdmitWithCheck is Admit with an additional validation callback that runs
+// under the writer lock after the journal reload and before capacity checks and
+// persistence. It lets a service make snapshot/free-capacity decisions atomic
+// with the lease mutation across concurrent requests.
+func (s *Store) AdmitWithCheck(pod model.Pod, placement model.Placement, card model.Card, nowMillis int64, check func([]model.Lease) error) (model.Lease, error) {
+	return s.createLease(pod, placement, card, nowMillis, model.LeaseActive, check)
 }
 
 // Reserve persists a pending lease for the same capacity checks as Admit.
 // The lease is activated with Activate or released with Unreserve/Abort.
 func (s *Store) Reserve(pod model.Pod, placement model.Placement, card model.Card, nowMillis int64) (model.Lease, error) {
-	return s.createLease(pod, placement, card, nowMillis, model.LeasePending)
+	return s.createLease(pod, placement, card, nowMillis, model.LeasePending, nil)
 }
 
-func (s *Store) createLease(pod model.Pod, placement model.Placement, card model.Card, nowMillis int64, state model.LeaseState) (model.Lease, error) {
+// ReserveWithCheck is Reserve with an atomic validation callback, matching
+// AdmitWithCheck.
+func (s *Store) ReserveWithCheck(pod model.Pod, placement model.Placement, card model.Card, nowMillis int64, check func([]model.Lease) error) (model.Lease, error) {
+	return s.createLease(pod, placement, card, nowMillis, model.LeasePending, check)
+}
+
+func (s *Store) createLease(pod model.Pod, placement model.Placement, card model.Card, nowMillis int64, state model.LeaseState, check func([]model.Lease) error) (model.Lease, error) {
 	if nowMillis < 0 {
 		return model.Lease{}, fmt.Errorf("lease: nowMillis must be >= 0")
 	}
@@ -456,7 +528,13 @@ func (s *Store) createLease(pod model.Pod, placement model.Placement, card model
 		if err := s.reloadLocked(); err != nil {
 			return err
 		}
-		if err := checkAdmission(pod, placement, card, s.manager.List()); err != nil {
+		leases := s.manager.List()
+		if check != nil {
+			if err := check(leases); err != nil {
+				return err
+			}
+		}
+		if err := checkAdmission(pod, placement, card, leases); err != nil {
 			return err
 		}
 		if state == model.LeasePending {

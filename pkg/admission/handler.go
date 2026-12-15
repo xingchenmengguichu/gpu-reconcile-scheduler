@@ -42,6 +42,8 @@ type Config struct {
 	Token string
 	// Registry receives admission metrics; nil creates a private registry.
 	Registry *metrics.Registry
+	// Ready returns a non-nil error when /readyz should return 503.
+	Ready func() error
 	// Now overrides the clock for tests; nil uses time.Now.
 	Now func() int64
 }
@@ -55,6 +57,7 @@ type Handler struct {
 	allowRequestCards bool
 	token             string
 	registry          *metrics.Registry
+	ready             func() error
 	now               func() int64
 }
 
@@ -131,6 +134,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		allowRequestCards: cfg.AllowRequestCards,
 		token:             cfg.Token,
 		registry:          registry,
+		ready:             cfg.Ready,
 		now:               cfg.Now,
 	}, nil
 }
@@ -148,8 +152,22 @@ func (h *Handler) Mux() *http.ServeMux {
 	mux.HandleFunc("/status", h.instrument("status", h.authorize(h.status)))
 	mux.HandleFunc("/metrics", h.metrics)
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
-	mux.HandleFunc("/readyz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	mux.HandleFunc("/readyz", h.readyz)
 	return mux
+}
+
+func (h *Handler) readyz(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		writeError(w, http.StatusMethodNotAllowed, "method not allowed")
+		return
+	}
+	if h.ready != nil {
+		if err := h.ready(); err != nil {
+			writeError(w, http.StatusServiceUnavailable, err.Error())
+			return
+		}
+	}
+	w.WriteHeader(http.StatusOK)
 }
 
 type statusWriter struct {
@@ -210,19 +228,26 @@ func (h *Handler) metrics(w http.ResponseWriter, r *http.Request) {
 	if !requireMethod(w, r, http.MethodGet) {
 		return
 	}
-	h.updateGauges()
+	if err := h.updateGauges(); err != nil {
+		writeLeaseError(w, err)
+		return
+	}
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4")
 	if err := h.registry.WritePrometheus(w); err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 	}
 }
 
-func (h *Handler) updateGauges() {
+func (h *Handler) updateGauges() error {
+	snap, err := h.store.Snapshot()
+	if err != nil {
+		return err
+	}
 	counts := map[model.LeaseState]int{
 		model.LeasePending: 0, model.LeaseActive: 0, model.LeaseReleased: 0,
 		model.LeaseExpired: 0, model.LeaseFailed: 0,
 	}
-	for _, l := range h.store.Manager().List() {
+	for _, l := range snap.Leases {
 		counts[l.State]++
 	}
 	states := []model.LeaseState{
@@ -237,8 +262,9 @@ func (h *Handler) updateGauges() {
 		})
 	}
 	h.registry.ReplaceGauge("admission_leases", series)
-	h.registry.Set("admission_journal_epoch", nil, float64(h.store.Epoch()))
-	h.registry.Set("admission_journal_revision", nil, float64(h.store.Revision()))
+	h.registry.Set("admission_journal_epoch", nil, float64(snap.Epoch))
+	h.registry.Set("admission_journal_revision", nil, float64(snap.Revision))
+	return nil
 }
 
 func (h *Handler) authorize(next http.HandlerFunc) http.HandlerFunc {
@@ -315,24 +341,25 @@ func (h *Handler) admitRequest(w http.ResponseWriter, r *http.Request, reserve b
 		}
 		card = resolved
 	}
-	card = effectiveCard(card, h.store.Manager().List())
-	gate := h.gate
-	gate.NowMillis = now
-	if decision := gate.Check(pod, card); !decision.Admit {
-		writeError(w, http.StatusConflict, "gate: "+decision.Reason)
-		return
-	}
-	if fit := h.checker.Check(pod, card); !fit.Admit {
-		writeError(w, http.StatusConflict, "feasibility: "+fit.Reason)
-		return
-	}
 	placement := model.Placement{Node: card.Node, CardID: card.ID}
+	check := func(leases []model.Lease) error {
+		effective := effectiveCard(card, leases)
+		gate := h.gate
+		gate.NowMillis = now
+		if decision := gate.Check(pod, effective); !decision.Admit {
+			return &requestError{status: http.StatusConflict, message: "gate: " + decision.Reason}
+		}
+		if fit := h.checker.Check(pod, effective); !fit.Admit {
+			return &requestError{status: http.StatusConflict, message: "feasibility: " + fit.Reason}
+		}
+		return nil
+	}
 	var created model.Lease
 	var err error
 	if reserve {
-		created, err = h.store.Reserve(pod, placement, card, now)
+		created, err = h.store.ReserveWithCheck(pod, placement, card, now, check)
 	} else {
-		created, err = h.store.Admit(pod, placement, card, now)
+		created, err = h.store.AdmitWithCheck(pod, placement, card, now, check)
 	}
 	if err != nil {
 		writeLeaseError(w, err)
@@ -391,13 +418,17 @@ func (h *Handler) status(w http.ResponseWriter, r *http.Request) {
 	if !requireMethod(w, r, http.MethodGet) {
 		return
 	}
-	leases := h.store.Manager().List()
-	resp := StatusResponse{
-		Epoch:    h.store.Epoch(),
-		Revision: h.store.Revision(),
+	snap, err := h.store.Snapshot()
+	if err != nil {
+		writeLeaseError(w, err)
+		return
 	}
-	views := make([]LeaseView, 0, len(leases))
-	for _, l := range leases {
+	resp := StatusResponse{
+		Epoch:    snap.Epoch,
+		Revision: snap.Revision,
+	}
+	views := make([]LeaseView, 0, len(snap.Leases))
+	for _, l := range snap.Leases {
 		views = append(views, toLeaseView(l))
 		if l.State == model.LeaseActive || l.State == model.LeasePending {
 			resp.Live++
@@ -438,13 +469,27 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, out any) error {
 	return nil
 }
 
+type requestError struct {
+	status  int
+	message string
+}
+
+func (e *requestError) Error() string { return e.message }
+
 func writeLeaseError(w http.ResponseWriter, err error) {
+	var reqErr *requestError
+	if errors.As(err, &reqErr) {
+		writeError(w, reqErr.status, reqErr.message)
+		return
+	}
 	switch {
 	case errors.Is(err, lease.ErrLeaseNotFound):
 		writeError(w, http.StatusNotFound, err.Error())
 	case errors.Is(err, lease.ErrInvalidTransition), errors.Is(err, lease.ErrConflict), errors.Is(err, lease.ErrCapacity),
-		errors.Is(err, lease.ErrFenced), errors.Is(err, lease.ErrStaleRevision), errors.Is(err, lease.ErrClockRegression):
+		errors.Is(err, lease.ErrClockRegression):
 		writeError(w, http.StatusConflict, err.Error())
+	case errors.Is(err, lease.ErrFenced), errors.Is(err, lease.ErrStaleRevision):
+		writeError(w, http.StatusServiceUnavailable, err.Error())
 	default:
 		writeError(w, http.StatusInternalServerError, err.Error())
 	}
