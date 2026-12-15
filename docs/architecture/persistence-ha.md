@@ -107,7 +107,7 @@ one writer, and the scorecard does not claim HA.
 | Crash before `Save` | The lease exists only in memory and is lost; the directory is rebuilt from measurement | Reconcile the measured occupancy; the unsaved admission never returned success |
 | Crash after rename | The journal has the completed admission; restart restores it | None |
 | Crash during temp write | The old journal remains; the temp file is ignored | Remove the stale temp if it persists |
-| Corrupt or unknown-version journal | `OpenStore` returns an error and the process must not serve | Restore the last good journal or explicitly start empty after reconciliation |
+| Corrupt or unknown-version journal | `OpenStore` returns an error and the process must not serve; direct `Journal.Save` returns the load error and leaves the file untouched | Restore the last good journal or explicitly start empty after reconciliation |
 | Disk full or rename failure | `Admit` marks the new lease failed and returns an error; the caller must not treat the placement as admitted | Fix storage and retry |
 | Stale pending lease | `Restore` keeps it; the caller runs reclaim before new admissions | Confirm the reservation timeout and reclaim |
 | Stale writer after takeover | The old `Store` returns `ErrFenced` on `Admit`, `Save`, `Reload`, or `Compact`; the journal keeps the new epoch | Stop the old writer and restart it from the journal |

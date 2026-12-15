@@ -81,6 +81,7 @@ All notable changes to this project are documented here. The format follows
 
 ### Fixed
 
+- Lease journal fail-closed save: `Journal.Save` now returns read/decode/version errors for an existing journal instead of silently resetting epoch, revision, and next_seq; corrupt or unknown-version files remain untouched. `TestJournalSaveRejectsCorruptExistingFile` covers invalid JSON and unknown version.
 - Stale adapter and recovery prose: READMEs, FAQ, overview, design review, roadmap, repository layout, thesis alignment, and operations docs no longer describe the kube-scheduler adapter as a stub/scaffold or the preemption path as planning-only; `test/provenance/status_test.go` pins the corrected phrases.
 - Standard extender contract: pod-inventory load failures are counted (`inventory_load_errors_total`) and logged instead of swallowed, catalog reloads are serialized so a stale load cannot overwrite a newer key, and pods using DRA `resourceClaims`/`resources.claims` are rejected with HTTP 400 instead of being admitted as non-GPU.
 - Declared telemetry keeps `sensitive_used_mib` with range validation, and `telemetry collect -push-url` requires `-node`, appends `node=<node>` when absent, and rejects a mismatched node query without sending a request.

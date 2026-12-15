@@ -136,6 +136,33 @@ func TestOpenStoreRejectsCorruptJournal(t *testing.T) {
 	}
 }
 
+func TestJournalSaveRejectsCorruptExistingFile(t *testing.T) {
+	dir := t.TempDir()
+	cases := map[string]string{
+		"invalid json":    "{",
+		"unknown version": `{"version":99,"leases":[]}`,
+	}
+	for name, content := range cases {
+		t.Run(name, func(t *testing.T) {
+			path := filepath.Join(dir, name+".json")
+			if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			err := (&Journal{Path: path}).Save([]model.Lease{})
+			if err == nil {
+				t.Fatal("Journal.Save overwrote a corrupt or unknown-version journal")
+			}
+			got, readErr := os.ReadFile(path)
+			if readErr != nil {
+				t.Fatal(readErr)
+			}
+			if string(got) != content {
+				t.Fatalf("journal content changed after failed Save: got %q, want %q", got, content)
+			}
+		})
+	}
+}
+
 func TestJournalMissingFileIsEmpty(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "missing", "leases.json")
 	store, err := OpenStore(path)

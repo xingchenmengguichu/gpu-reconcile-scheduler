@@ -63,12 +63,18 @@ func (j *Journal) Load() ([]model.Lease, error) {
 // Save replaces the journal atomically: write a temp file in the same
 // directory, sync it, then rename over the target. A crash leaves either the
 // old complete file or the new complete file, never a partial one. The
-// existing epoch is preserved when the file is readable.
+// existing epoch, revision, and next_seq are preserved. An existing journal
+// that is unreadable, corrupt, or has an unknown version is an error: Save
+// must not silently reset metadata by overwriting it.
 func (j *Journal) Save(leases []model.Lease) error {
+	file, exists, err := j.loadFile()
+	if err != nil {
+		return err
+	}
 	epoch := uint64(0)
 	revision := uint64(0)
 	nextSeq := 0
-	if file, exists, err := j.loadFile(); err == nil && exists {
+	if exists {
 		epoch = file.Epoch
 		revision = file.Revision
 		nextSeq = file.NextSeq
