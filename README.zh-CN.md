@@ -3,7 +3,7 @@
 > 先对账，再调度。
 
 [![ci](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/actions/workflows/ci.yml)
-[![go](https://img.shields.io/badge/go-1.27-00ADD8)](https://go.dev)
+[![go](https://img.shields.io/badge/go-1.24%2B-00ADD8)](https://go.dev)
 [![license](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 [![status](https://img.shields.io/badge/status-research%20prototype-orange)](#状态)
 
@@ -106,21 +106,21 @@ demo 使用小的确定性输入。它不复现早期研究归档里的更大受
 2. **占用是有终态的契约。** 租约带 owner、放置、开始时间和唯一出口。回收在同一个操作里归还容量，过期租约不能继续占着显存。（`pkg/lease`、`pkg/execute`）
 3. **公平按整个运行周期记账。** 累计账本消除了“等下一轮就重新开始”的瞬时份额重置。（`pkg/ledger`）
 
-Kubernetes 的术语沿用常规做法；HTTP 决策服务有两个入口：面向已持有卡片信息的控制器使用卡片协议，面向上游调度器使用 `/extender` 下的标准 kube-scheduler extender 协议。framework adapter 仍是脚手架，extender 不选择也不挂载设备。七环拆分是本项目的结构。贡献是对账门和占用契约，不是新调度算法。
+Kubernetes 的术语沿用常规做法；HTTP 决策服务有两个入口：面向已持有卡片信息的控制器使用卡片协议，面向上游调度器使用 `/extender` 下的标准 kube-scheduler extender 协议。带标签测试的 framework adapter 实现了 PreFilter 校验/缓存、Filter/Score/Reserve/PreBind/Unreserve 以及注入 CardSource 的 Bind 回调；它尚未在真实 kube-scheduler 集群运行，也不挂载设备。extender 不选择也不挂载设备。七环拆分是本项目的结构。贡献是对账门和占用契约，不是新调度算法。
 
 ## 状态
 
 | 组件 | 状态 | 说明 |
 |---|---|---|
 | 参考核心与仿真 | stable | 确定性，无需集群 |
-| 核心指标导出器（参考） | stable | 场景与 snapshot 文件两种来源；生产适配器替换它 |
-| 插件核心（与调度器无关） | stable | Filter、Score、Reserve、PreBind、Unreserve、Bind 回调 |
+| 核心指标导出器（参考） | beta | 场景与 snapshot 文件两种来源；生产适配器替换它 |
+| 插件核心（与调度器无关） | beta | Filter、Score、Reserve、PreBind、Unreserve、Bind 回调 |
 | HTTP 决策服务 | beta | 卡片协议的 filter、prioritize、抢占规划；不 bind |
 | 标准 kube-scheduler extender | beta | `/extender/{filter,prioritize,preempt}`；节点级，需要遥测快照；不做设备挂载 |
-| Gang 与抢占规划 | beta | 全有或全无放置与 victim 选择；未接入集群 |
+| Gang 与抢占规划 | beta | 全有或全无放置；抢占规划器与注入钩子带回滚的事务执行器；未接入集群 |
 | DRA driver（fixture） | prototype | `plugins/dra-driver`：ResourceSlice、CDI、kubelet 注册；单/双节点 kind conformance；合成设备 |
 | Partition planner | prototype | 只输出放置计划；DRA/CDI 未实现 |
-| CLI 与 MCP | beta | 单一二进制，只读 MCP 工具 |
+| CLI 与 MCP | beta | 单一二进制，只读 MCP 工具、capacity audit 与单写者 journal `recover` 命令 |
 | 可观测性栈 | beta | Prometheus、Alertmanager、Grafana、文件遥测、runbook |
 | 操作台 | beta | 独立 admin 端口，默认关闭；可调余量、年龄、权重和门开关 |
 | kube-scheduler adapter | beta | tagged 适配器实现 PreFilter 校验/缓存、转换与各 hook（注入 CardSource），CI 测试；无真实集群运行或设备挂载 |
@@ -143,7 +143,7 @@ Kubernetes 的术语沿用常规做法；HTTP 决策服务有两个入口：面�
 | `pkg/` | 可被外部导入的库包；每个子目录是一个 Go package |
 | `internal/` | 私有 CLI、MCP 与生成的版本代码 |
 | `api/` | HTTP 线上类型 |
-| `plugins/` | 适配器产物：partition planner、kube-scheduler 脚手架与嵌套模块 DRA 驱动 |
+| `plugins/` | 适配器产物：partition planner、kube-scheduler adapter 与嵌套模块 DRA 驱动 |
 | `deploy/`、`test/`、`hack/` | 部署资产、测试与校验脚本 |
 | `docs/`、`evidence/` | 文档站与每个公开结论一页的证据 |
 

@@ -43,7 +43,7 @@ What the project does claim:
 | Dense light-edge sweeps report declared-only vs gated admission and their sensitivity/capacity negative results | [dense-packing.md](dense-packing.md), [dense-sensitivity.md](dense-sensitivity.md), [dense-capacity.md](dense-capacity.md) |
 | A 1,000-pod deterministic replay is pinned; the declared path records failed startup attempts | [trace-replay.md](trace-replay.md) |
 | The single-card re-measurement has a stable `1089 + H` gap; eight 256 MiB holds measure 2,749 MiB | [real-gap-remeasurement.md](real-gap-remeasurement.md), [small-pod-anchor.md](small-pod-anchor.md) |
-| A cross-channel check rejects forged telemetry | **Not claimed**; no second channel is implemented |
+| A cross-channel check rejects forged telemetry | **Not claimed**; the opt-in `pkg/trust` library exists, but it is not in the default gate/extender and collusion or in-tolerance false reports are not detected |
 
 ## Boundary
 

@@ -48,7 +48,7 @@ Targets are goals, not a warranty. A complex issue can take longer; the reporter
 In scope:
 
 - Admission decisions that accept a placement the measured state cannot satisfy.
-- Stale or forged telemetry accepted by the gate (the gate checks freshness and measured free memory; cross-channel agreement is not implemented).
+- Stale or forged telemetry accepted by the gate (the gate checks freshness and measured free memory; cross-channel agreement is an opt-in library in `pkg/trust`, not wired into the default gate or extender, and collusion/in-tolerance false reports are out of scope).
 - Lease states that keep capacity after a terminal transition, or lose capacity before one.
 - Crashes or panics reachable from a pod request, configuration file, or telemetry sample.
 - Path traversal, command injection, or unsafe deserialization in shipped tools.

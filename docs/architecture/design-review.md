@@ -46,7 +46,7 @@ or device enforcement. The contribution is the gate and the occupancy contract.
 |---|---|---|
 | Stale telemetry | The gate rejects the card | It does not refresh or repair the source |
 | Wrong measured value | The gate can reject a good card or admit a bad one | It does not validate the sensor |
-| Process restart | Leases survive with the opt-in single-writer journal; metrics and directory state still reset | `RestoreFromJournal` rebuilds occupancy and runs reclaim before serving (G-13); no service wiring, background controller, leader election, or fencing (G-02 boundary) |
+| Process restart | Leases survive with the opt-in single-writer journal; metrics and directory state still reset | `RestoreFromJournal`/`recover` rebuild occupancy and reclaim before serving (G-13); the journal has an ordered-handoff epoch guard, but there is no service wiring, background controller, leader election, or true concurrent-writer fencing (G-02/G-26 boundaries) |
 | Card removed from the cluster | Per-card gauges reset on each filter request | A concurrent request can overwrite the set; no cross-process TTL |
 | Multiple replicas | Two schedulers can admit the same card | No leader election or distributed lock |
 | Extender timeout | The caller decides whether to fall back | The extender has server timeouts and a request size limit, but no circuit breaker |
@@ -61,13 +61,13 @@ or device enforcement. The contribution is the gate and the occupancy contract.
 |---|---|---|
 | Filter | `pkg/plugin` and the tagged adapter implement it via `CardSource` conversion | Real kube-scheduler cluster conformance; no card source fallback |
 | Score | `pkg/plugin` and the tagged adapter implement it with 0..100 normalization | Tuning and real-cluster parity |
-| PreFilter | Tagged adapter validates and caches the pod conversion in `CycleState`; rejects DRA/fractional requests before node filtering | Node pruning/`PreFilterExtensions`, live card source, and real-cluster conformance |
+| PreFilter | Tagged adapter validates and caches the pod conversion in `CycleState`; rejects DRA/fractional requests before node filtering | Node pruning/`PreFilterExtensions`, informer/DCGM card source, and real-cluster conformance |
 | Reserve | `pkg/plugin` and the tagged adapter hold the chosen card with a pending lease and CycleState | Real-cluster conformance and failure injection |
 | PreBind | `pkg/plugin` and the tagged adapter activate the pending lease | Real-cluster bind failure rollback |
-| Bind | `pkg/plugin` calls an injected callback; the tagged adapter calls `BindFunc` or returns Skip | The plugin must not bind directly; the kubelet does |
+| Bind | `pkg/plugin` calls an injected callback; the tagged adapter calls `BindFunc` or returns Skip and releases lease state on failure | The adapter does not ship a real API client or cluster bind test |
 | Preempt | `pkg/preempt` plans victims with gate/freshness checks; `ExecuteWithHooks` preflights victims, evicts, binds, and rolls back on failure | The real Kubernetes Eviction API adapter is injected by the caller; no cluster eviction test yet |
 
-The plugin module compiles behind a build tag; the default build stays dependency-free. Tagged CI compiles and tests the adapter's conversion and lifecycle hooks with an injected `CardSource`; real kube-scheduler cluster conformance and device enforcement remain open. See G-01 in the [gap register](../operations/gap-register.md).
+The plugin module compiles behind a build tag; the default build stays dependency-free. Tagged CI compiles and tests the adapter's conversion, snapshot-backed card source, and lifecycle hooks with an injected `CardSource`; real kube-scheduler cluster conformance and device enforcement remain open. See G-01/G-30 in the [gap register](../operations/gap-register.md).
 
 ## Comparison with upstream
 
@@ -84,7 +84,7 @@ The gate is complementary to these systems. It could sit inside a scheduler, und
 
 1. Can the gate run inside kube-scheduler's PreFilter and Reserve without a separate extender? Partially answered: the tagged adapter implements PreFilter validation/caching and Reserve with pending leases; real framework conformance and PreFilter node pruning remain open.
 2. What is the false-reject rate under noisy or delayed telemetry? Partially answered by the synthetic decision-level sweep: at σ=64 MiB and margin 128 MiB, false admits 0.021%, false rejects 1.382%, stale accepts 0 (`evidence/telemetry-noise.md`); real DCGM noise and delayed/correlated traces remain open.
-3. How should leases persist and recover after a restart? Partially answered: a single-writer journal and restart tests exist (G-02), and `RestoreFromJournal` rebuilds occupancy and runs reclaim before serving (G-13); leader election, fencing, and service wiring remain.
+3. How should leases persist and recover after a restart? Partially answered: a single-writer journal with an ordered-handoff epoch guard and restart tests exist (G-02), and `RestoreFromJournal`/`recover` rebuild occupancy and run reclaim before serving (G-13); leader election, true concurrent-writer fencing, and service wiring remain (G-26/G-27).
 4. What is the p99 decision latency at 10,000 cards and 1,000 tenants? Partially answered on one Windows host: full-scan gate/scored p99 1.51-2.00 ms, 500 samples per path (`evidence/scale-10k.md`); it does not cover other hardware, bind/API calls, or concurrent load.
 5. Does the cumulative ledger compose with quota borrowing? The queue/quota boundary is documented in [quota-boundary.md](quota-boundary.md) with a contract test; a real quota/ledger composition and controller integration remain open.
 6. What margin policy fits each GPU model and driver version?
@@ -99,4 +99,4 @@ The gate is complementary to these systems. It could sit inside a scheduler, und
 
 ## Bottom line
 
-The repository contains a small, honest mechanism with reproducible demos. It is not a production scheduler. The next milestone is a real kube-scheduler plugin with Reserve, PreBind, and a persistence design, plus a same-workload comparison. The current scorecard and P0 findings are in [assessment-2026-12](assessment-2026-12.md); the owned gaps are in the [gap register](../operations/gap-register.md).
+The repository contains a small, honest mechanism with reproducible demos. It is not a production scheduler. The tagged adapter and single-writer recovery path exist; the next milestone is real kube-scheduler cluster conformance, leader election/fencing, and a same-workload comparison. The current scorecard and P0 findings are in [assessment-2026-12](assessment-2026-12.md); the owned gaps are in the [gap register](../operations/gap-register.md).

@@ -79,10 +79,10 @@ The public configuration has four sections---cluster, telemetry, reconcile, and 
 \section{Implementation}
 The reference core is a small Go module. The directory keeps declared and measured values per card. The reconciliation gate subtracts a margin from measured free memory. The feasibility checker validates slices and declared memory. The scorer combines two-way interference, the declared-measured gap, and best-fit packing. The executor binds through the directory and opens a lease; the lease manager reclaims idle contracts. The evaluator records events and aggregate metrics.
 
-Two adapters sit on top of the core. The HTTP decision service exposes a card-based protocol at \texttt{/filter}, \texttt{/prioritize}, and \texttt{/preempt}, and the standard kube-scheduler extender protocol under \texttt{/extender}. The scheduler-agnostic core implements the Filter, Score, Reserve, PreBind, Unreserve, and Bind-callback lifecycle. The kube-scheduler framework adapter lives in a nested module behind a build tag, compiles and passes interface conformance, and does not implement the hooks.
+Two adapters sit on top of the core. The HTTP decision service exposes a card-based protocol at \texttt{/filter}, \texttt{/prioritize}, and \texttt{/preempt}, and the standard kube-scheduler extender protocol under \texttt{/extender}. The scheduler-agnostic core implements the Filter, Score, Reserve, PreBind, Unreserve, and Bind-callback lifecycle. The tagged kube-scheduler framework adapter implements PreFilter validation/caching plus Filter, Score, Reserve, PreBind, Unreserve, and an injected Bind callback over a CardSource, including a file-snapshot source; tagged tests cover these hooks, but it has not run on a real kube-scheduler cluster or enforced a device.
 
 \section{Evaluation}
-We evaluate the mechanisms on deterministic reference scenarios and three pre-registered local experiments. The historical 146-class matrix from an earlier draft is not reproduced in this repository, and no same-workload comparison against an upstream scheduler is claimed. The table below reports the reference scenarios; the local experiments are summarized after it.
+We evaluate the mechanisms on deterministic reference scenarios and four pre-registered local experiments (comparison matrix, telemetry noise, scale-10k probe, and ledger wiring). The historical 146-class matrix from an earlier draft is not reproduced in this repository, and no same-workload comparison against an upstream scheduler is claimed. The table below reports the reference scenarios; the local experiments are summarized after it.
 
 \begin{table}[t]
 \centering
@@ -115,9 +115,11 @@ negative cost: the gate arms average 64.55--65.85 deadline misses versus 21.35
 for declared. In the 10k-card, 1k-tenant single-process probe, full-scan gate
 and scored decisions have p99 1.51--2.00 ms on the recorded Windows host and
 the gate starts 1,000/1,000 pods with zero failures at both 1k and 10k cards;
-the deterministic trace is byte-identical across two runs. These results do not
-establish fleet behavior, real-telemetry noise, or a win over an upstream
-scheduler.
+the deterministic trace is byte-identical across two runs. In the ledger-wiring
+experiment, weighted service-ledger ordering did not improve tight-load
+endpoint fairness over FIFO (0.839 pp deviation in both arms) while completion
+was equal. These results do not establish fleet behavior, real-telemetry noise,
+or a win over an upstream scheduler.
 
 \section{Related Work}
 Volcano~\cite{volcano} provides a batch pipeline with gang scheduling and a vGPU memory ratio. Kueue~\cite{kueue} provides quota admission and cohort borrowing. KAI~\cite{kai} provides fractional GPU and consolidation. HAMi~\cite{hami} provides an extender with per-pod device memory and core ratios. These systems are mature in their own scope. This work adds a reconciliation step, measured-load scoring, and terminal occupancy at the device level. We do not claim a same-workload win over any of them; the comparison is a mechanism comparison, not a benchmark victory.

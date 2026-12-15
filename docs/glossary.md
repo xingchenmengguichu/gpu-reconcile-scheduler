@@ -8,7 +8,7 @@ Terms used in the code, the evidence pages, and the comparisons.
 | Atomic bind | A bind that either places the whole request or leaves the card unchanged. A partial bind is a defect. |
 | Audit event | A record of a scheduling or lease transition. Used to reconstruct a decision. |
 | Controlled scenario | A deterministic simulator input with fixed cards and pods. It reproduces a mechanism, not a production workload. |
-| Cross-channel trust | A planned check that would require the declared and measured channels to agree. Not implemented; the gate checks measured free memory and sample freshness only. |
+| Cross-channel trust | Opt-in consistency checks in `pkg/trust` over source, timestamp, memory sum, sensitive value, declared leases, and self-report. Not wired into the default gate or extender; collusion and in-tolerance false reports are not detected. |
 | Cumulative ledger | Tenant usage accumulated over time instead of sampled at one instant. Used for fairness. |
 | Declared state | The accounting view: allocatable memory, requested slices, and the directory's free counters. |
 | Dual-track directory | A directory that keeps declared and measured values separately for every card. |
