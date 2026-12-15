@@ -3,14 +3,15 @@
 Status: **core lifecycle stable, framework adapter beta (tagged CI)**. The
 scheduler-agnostic core is in `pkg/plugin` and has tests. The kube-scheduler
 adapter pins `k8s.io/kube-scheduler` and `k8s.io/api` v0.35.12, compiles behind
-the `k8s` build tag, and delegates Filter, Score, Reserve, PreBind, Unreserve,
-and Bind to the shared lifecycle. CI's `plugin module` job compiles and tests
-both the untagged and `k8s`-tagged forms.
+the `k8s` build tag, and delegates PreFilter, Filter, Score, Reserve, PreBind,
+Unreserve, and Bind to the shared lifecycle. CI's `plugin module` job compiles
+and tests both the untagged and `k8s`-tagged forms.
 
 ## What the adapter implements
 
 | Hook | Adapter behavior |
 |---|---|
+| PreFilter | Convert and cache the pod in `CycleState`; reject DRA claims and invalid requests; does not prune nodes |
 | Filter | Convert `v1.Pod`; apply `reconcile.Gate` and `feasibility.Checker` against the node's cards; reject a missing card source for GPU pods |
 | Score | Best feasible card score, clamped to 0..100; CPU-only pods are neutral |
 | Reserve | Select the best feasible card, hold capacity with a pending lease, and store the lease/placement in `CycleState` |
@@ -65,11 +66,11 @@ the supported cluster remains tracked in G-01.
 ## Lifecycle
 
 ```text
-Filter -> Score -> Reserve (pending)
-                      |
-                 PreBind (active) -> Bind (injected callback)
-                      |
-                 Unreserve (failed, capacity returned)
+PreFilter (validate/cache) -> Filter -> Score -> Reserve (pending)
+                                                   |
+                                     PreBind (active) -> Bind (injected callback)
+                                                   |
+                                     Unreserve (failed, capacity returned)
 ```
 
 A pending lease that never reaches PreBind expires through `Executor.Reclaim`,

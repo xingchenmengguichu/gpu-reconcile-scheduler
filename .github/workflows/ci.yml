@@ -147,9 +147,9 @@ jobs:
         working-directory: plugins/kube-scheduler
         run: go test ./...
 
-      # The tagged build is the real framework-adapter check. The hook bodies
-      # are still TODOs; this proves the adapter compiles and satisfies the
-      # framework interfaces, not that the hooks are implemented.
+      # The tagged build and tests exercise the framework adapter conversion,
+      # PreFilter/Filter/Score/Reserve/PreBind/Unreserve/Bind hooks with an
+      # injected CardSource. This is not a real kube-scheduler cluster run.
       - name: go vet with the k8s tag
         working-directory: plugins/kube-scheduler
         run: go vet -tags k8s ./...

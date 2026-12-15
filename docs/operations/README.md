@@ -13,7 +13,7 @@ The reference core is a research prototype. This page covers the signals you can
 | Telemetry collector | Beta | `telemetry collect -push-url`; optional Helm DaemonSet; a local/CI kind e2e checks the push and filter path; the collector image is not published. See [collector.md](collector.md) |
 | Operator console | Beta | Separate admin listener; margin, age, weights, gate switch |
 | DRA driver | Prototype | `plugins/dra-driver`: kubelet registration, ResourceSlice publication, CDI devices, prepared-claim journal; kind conformance with synthetic devices |
-| kube-scheduler adapter | Alpha | The scheduler-agnostic core implements Filter, Score, Reserve, PreBind, Unreserve, and a Bind callback; the framework adapter is a stub |
+| kube-scheduler adapter | Alpha | The tagged framework adapter implements PreFilter validation/caching, Filter, Score, Reserve, PreBind, Unreserve, and a Bind callback with an injected `CardSource`; the shared lifecycle is in `pkg/plugin`. No real kube-scheduler cluster run or device enforcement |
 
 The core keeps cards, leases, events, and metrics in memory by default. `pkg/lease` now offers a single-writer JSON journal for lease state, with atomic replacement and a reload-before-admit conflict check; cards, events, and metrics still reset on restart. The recovery sequence, the double-admit boundary, and the missing leader election are in [persistence and HA](../architecture/persistence-ha.md). A deployment that needs durability or multiple replicas must still add the missing pieces before it can be operated as a service.
 

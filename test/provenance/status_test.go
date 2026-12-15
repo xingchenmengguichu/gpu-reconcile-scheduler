@@ -28,6 +28,7 @@ func TestStatusClaimsAreConsistent(t *testing.T) {
 			"10k-card p99 budget is still open",
 			"adapter hooks are still TODOs",
 			"reclaim after restore and any background controller are unproven",
+			"| PreFilter | Absent |",
 		},
 		"docs/architecture/assessment-2026-12.md": {
 			"no generation-change test",
@@ -37,6 +38,17 @@ func TestStatusClaimsAreConsistent(t *testing.T) {
 			"The framework adapter compiles but its hooks are stubs",
 			"the hook bodies remain TODOs",
 			"the adapter hooks remain open",
+			"conversion bodies are TODOs",
+			"hook bodies and conversion are still TODOs",
+			"PreFilter, Reserve, PreBind, and Bind adapters are absent",
+			"PreFilter and real kube-scheduler conformance remain open",
+		},
+		"docs/operations/README.md": {
+			"framework adapter is a stub",
+		},
+		"docs/operations/ci.md": {
+			"hook bodies are still TODOs",
+			"the conversion is not implemented",
 		},
 		"docs/security/threat-model.md": {
 			"a cross-channel check is not implemented",

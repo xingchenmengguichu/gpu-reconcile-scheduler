@@ -59,7 +59,7 @@ The contribution is the gate and the occupancy contract.
 |---|---|---|
 | Filter | `pkg/plugin` and the tagged adapter implement it via `CardSource` conversion | Real kube-scheduler cluster conformance; no card source fallback |
 | Score | `pkg/plugin` and the tagged adapter implement it with 0..100 normalization | Tuning and real-cluster parity |
-| PreFilter | Absent | A snapshot source and a stale-data policy |
+| PreFilter | Tagged adapter validates and caches the pod conversion in `CycleState`; rejects DRA/fractional requests before node filtering | Node pruning/`PreFilterExtensions`, live card source, and real-cluster conformance |
 | Reserve | `pkg/plugin` and the tagged adapter hold the chosen card with a pending lease and CycleState | Real-cluster conformance and failure injection |
 | PreBind | `pkg/plugin` and the tagged adapter activate the pending lease | Real-cluster bind failure rollback |
 | Bind | `pkg/plugin` calls an injected callback; the tagged adapter calls `BindFunc` or returns Skip | The plugin must not bind directly; the kubelet does |
@@ -80,7 +80,7 @@ The gate is complementary to these systems. It could sit inside a scheduler, und
 
 ## Open questions
 
-1. Can the gate run inside kube-scheduler's PreFilter and Reserve without a separate extender?
+1. Can the gate run inside kube-scheduler's PreFilter and Reserve without a separate extender? Partially answered: the tagged adapter implements PreFilter validation/caching and Reserve with pending leases; real framework conformance and PreFilter node pruning remain open.
 2. What is the false-reject rate under noisy or delayed telemetry? Partially answered by the synthetic decision-level sweep: at σ=64 MiB and margin 128 MiB, false admits 0.021%, false rejects 1.382%, stale accepts 0 (`evidence/telemetry-noise.md`); real DCGM noise and delayed/correlated traces remain open.
 3. How should leases persist and recover after a restart? Partially answered: a single-writer journal and restart tests exist (G-02), and `RestoreFromJournal` rebuilds occupancy and runs reclaim before serving (G-13); leader election, fencing, and service wiring remain.
 4. What is the p99 decision latency at 10,000 cards and 1,000 tenants? Partially answered on one Windows host: full-scan gate/scored p99 1.51-2.00 ms, 500 samples per path (`evidence/scale-10k.md`); it does not cover other hardware, bind/API calls, or concurrent load.

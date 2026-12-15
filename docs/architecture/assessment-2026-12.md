@@ -56,7 +56,7 @@ These are the findings that the existing evidence pages and status tables did no
 | Simulation fidelity | 6.5 | [Real-gap re-measurement](../../evidence/real-gap-remeasurement.md), [small-pod anchor](../../evidence/small-pod-anchor.md), [telemetry noise](../../evidence/telemetry-noise.md), kind DRA/collector | No real cluster or multi-node GPU; traces and noise are synthetic |
 | Scale and performance | 7.5 | [Scale 10k](../../evidence/scale-10k.md): full 10k-card decision p99 1.51-2.00 ms on the recorded Windows host, trace grid 2.5 s, gate 1,000/1,000 at both cells; four microbenchmarks | Single-process synthetic probe; Windows clock resolution; ample-capacity trace; no multi-node/fleet or sustained-load evidence |
 | Kubernetes integration | 6.0 | Standard extender, kind scheduler e2e, DRA single/two-node conformance, collector push e2e, tagged kube-scheduler adapter lifecycle tests | No real-cluster run; no device enforcement from the extender; DRA pods are rejected rather than resolved |
-| Plugin completeness | 7.0 | `pkg/plugin` lifecycle core; tagged adapter implements conversion, Filter/Score/Reserve/PreBind/Unreserve/Bind with `CardSource` and lifecycle tests in CI | No PreFilter, no real kube-scheduler cluster conformance, no device enforcement |
+| Plugin completeness | 7.0 | `pkg/plugin` lifecycle core; tagged adapter implements PreFilter validation/caching, conversion, Filter/Score/Reserve/PreBind/Unreserve/Bind with `CardSource` and lifecycle tests in CI | No real kube-scheduler cluster conformance, live telemetry CardSource wiring, or device enforcement |
 | Failure, persistence, HA | 5.5 | `pkg/lease` single-writer JSON journal with restart/double-admit tests; [persistence boundary](persistence-ha.md); `RestoreFromJournal` reclaim-before-serving tests; reclaim evidence | No leader election, fencing, background controller, or multi-replica consistency; cards, events, and metrics still reset on restart |
 | Security and supply chain | 5.5 | Threat model, TLS/bearer token, distroless images, CodeQL, dependency review, gitleaks/sensitive guards, isolated e2e kubeconfigs; [scan limitations](../security/scan-limitations.md) records the incomplete external scan | Admin/collector HTTP defaults; full scan incomplete; no registry digest/deployed SBOM |
 | Multi-tenancy and fairness | 6.5 | [Governance ledger](../../evidence/governance-ledger.md): 8.33 → 1.67 pp; [ledger-wiring](../../evidence/ledger-wiring.md) wires `ServiceLedger` into an experiment path and reports the negative endpoint-fairness result | No production service consumes the weighted ledger; quota/cohort composition is untested |
@@ -125,12 +125,12 @@ The loop is complete **inside the simulator and the kind fixtures**. The four di
 
 The standard extender is the most complete Kubernetes surface: `/extender/{filter,prioritize,preempt}`, a telemetry snapshot source, and a no-bind boundary. It is a node-level decision service; it does not choose or attach a device.
 
-The framework adapter is the largest plugin gap:
+The framework adapter has converted pods, hook bodies, and tagged CI tests, but it has not been run against a real kube-scheduler cluster:
 
 - `plugins/kube-scheduler/plugin.go` is behind `//go:build k8s`.
-- It implements `Name`, `Filter`, `Score`, `ScoreExtensions`, and `NormalizeScore`; the conversion bodies are TODOs.
-- `plugins/kube-scheduler/go.mod` pins `k8s.io/api` and `k8s.io/kube-scheduler` v0.35.12; `ci/plugin module` runs `go vet`, `go build`, and `go test` with `-tags k8s`. The tagged adapter compiles and passes interface conformance. The hook bodies and conversion are still TODOs.
-- PreFilter, Reserve, PreBind, and Bind adapters are absent; the preempt path has a planner but no eviction integration.
+- It implements `Name`, `PreFilter`, `Filter`, `Score`, `ScoreExtensions`, `NormalizeScore`, `Reserve`, `PreBind`, `Unreserve`, and `Bind` over `pkg/plugin`, using `v1.Pod` conversion and an injected `CardSource`. `PreFilter` validates and caches the converted pod in `CycleState`; it does not prune nodes. `PreFilterExtensions` returns nil.
+- `plugins/kube-scheduler/go.mod` pins `k8s.io/api` and `k8s.io/kube-scheduler` v0.35.12; `ci/plugin module` runs `go vet`, `go build`, and `go test` with `-tags k8s`. The tagged tests cover conversion, missing/stale card sources, DRA and fractional rejection, PreFilter validation, the reserve/bind/unreserve lifecycle, pending overlays, rollback, and bind failure.
+- Remaining work: real kube-scheduler cluster conformance, a live telemetry/informer `CardSource`, device enforcement, and a real Kubernetes Eviction API adapter (the preempt path has a transactional executor over injected eviction hooks, not a cluster client).
 
 The DRA driver is a separate nested module and does not depend on the framework adapter. It has a real kubelet registration path, ResourceSlice publication, CDI generation, and a file-backed prepared-claim journal; its backend is still synthetic. F-03 is fixed: the allocator owns the pool generation, the publisher adopts or bumps it through `ReplacePool`, and a partial prepare rolls back its allocations, CDI spec, and state entries.
 
@@ -206,7 +206,7 @@ Next: split/multi-leg scope (currently archive-only), selected archive research 
 - A published, digest-pinned image or SBOM before the release is approved.
 - That the extender chooses or attaches a device; the DRA driver is the device path.
 - That the framework adapter is validated on a real kube-scheduler cluster or enforces a device; the tagged tests prove conversion/lifecycle behavior with a CardSource, not cluster deployment or device identity.
-- That the scorer or gang path is hard-constraint-safe beyond the covered regression tests, or that the adapter hooks are validated beyond their tagged tests (PreFilter and real kube-scheduler conformance remain open).
+- That the scorer or gang path is hard-constraint-safe beyond the covered regression tests, or that the adapter hooks are validated beyond their tagged tests. The adapter validates and caches pods in PreFilter and implements Filter/Score/Reserve/PreBind/Bind, but it has no real kube-scheduler cluster conformance, no live telemetry CardSource wiring, no PreFilterExtensions, and no device enforcement.
 - That transactional preemption is a Kubernetes Eviction API client, or that the quota-boundary contract is a queue controller/CRD/webhook.
 
 ## Reproduce
