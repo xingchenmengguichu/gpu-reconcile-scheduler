@@ -76,8 +76,9 @@ make verify
 | Concurrency | `go test -race ./...` |
 | Documentation | Link check through `make verify` |
 | Evidence page | Reproduce command and exact output |
+| HTTP service or CLI wiring | Unit test plus `make smoke-local` for the loopback extender/CLI path |
 
-Tests use deterministic inputs. No wall-clock sleeps, no random seeds without a fixed seed, no network access in unit tests.
+Tests use deterministic inputs. No wall-clock sleeps, no random seeds without a fixed seed, no network access in unit tests. `make smoke-local` (`test/e2e/local/run.sh`) is the exception: it binds loopback ports, uses temporary files, and cleans up both the child process and the directory on exit. It needs no cluster or Docker.
 
 ## RFC and ADR
 

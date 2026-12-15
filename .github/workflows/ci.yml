@@ -65,6 +65,9 @@ jobs:
       - name: demo check
         run: bash hack/demo.sh
 
+      - name: local loopback smoke
+        run: bash test/e2e/local/run.sh
+
       - name: Upload coverage
         uses: actions/upload-artifact@v4
         with:
