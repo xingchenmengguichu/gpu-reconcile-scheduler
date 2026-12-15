@@ -85,7 +85,7 @@ in place.
 | Lease leak | Active lease with no work | Expire after the idle window; the executor returns capacity to the directory |
 | Double release | Executor or caller | Check the state before release; return false on an unknown or inactive lease |
 | Clock skew | Idle calculation | Use one clock source; log the sample time |
-| Lost state | Process restart | Drain admissions; rebuild from the cluster |
+| Lost state | Process restart | Restore leases from the opt-in journal (`recover`/`RestoreFromJournal`) and rebuild occupancy from a fresh snapshot; drain otherwise |
 
 ## Integration surfaces
 
@@ -107,10 +107,12 @@ already knows the cards, and the standard kube-scheduler extender protocol under
 `/extender` for a scheduler that sends nodes. The standard path reads a telemetry
 snapshot keyed by node and returns node names or scores; it never chooses or
 attaches a device. The plugin core is tested; the tagged kube-scheduler
-framework adapter implements its hooks with an injected CardSource, but has no
-real kube-scheduler cluster run or device enforcement. Neither adapter owns
-leases; the core does. A deployment that moves lease ownership into a plugin
-needs an RFC and a persistence design.
+framework adapter implements its hooks with an injected CardSource (including
+a file-snapshot source), but has no real kube-scheduler cluster run or device
+enforcement. The HTTP extender is stateless and owns no leases; the tagged
+adapter keeps pending/active leases in its in-process lease manager without
+journal or service wiring. A deployment that moves durable lease ownership
+into a plugin needs an RFC and a persistence design.
 
 ## Design boundaries
 

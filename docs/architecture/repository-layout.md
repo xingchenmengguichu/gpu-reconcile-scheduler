@@ -40,10 +40,11 @@ which prevents other modules from importing the library packages and breaks
 It is a plugin artifact with its own image target, not a CLI subcommand. The
 layout guard allows it and the README in that directory explains its scope.
 
-`plugins/dra-driver` is the other exception: a nested Go module with its own
-`cmd/dra-driver` command. It carries the Kubernetes dependencies so the root
-module stays dependency-free. Its `go.mod` replaces the root module with the
-parent directory, and its layout guard exemption is explicit.
+`plugins/kube-scheduler` and `plugins/dra-driver` are nested Go modules with
+their own commands (`cmd/dra-driver` for the DRA driver). They carry Kubernetes
+dependencies so the root module stays dependency-free; each `go.mod` replaces
+the root module with the parent directory, and each layout guard exemption is
+explicit.
 
 ## Why `pkg/` exists
 
@@ -68,6 +69,7 @@ adapters; the layout would be no clearer.
 | `pkg/execute` | Bind, reserve, activate, unreserve, evict, complete, reclaim | Stable |
 | `pkg/lease` | Lease lifecycle, single-owner terminal transitions, snapshot/restore | Stable |
 | `pkg/evaluate` | Bounded audit events and aggregate metrics | Beta |
+| `pkg/replay` | Deterministic trace replay, shared full-scan decision, and handlers | Beta |
 | `pkg/gang` | All-or-none placement planning | Beta |
 | `pkg/preempt` | Victim selection and post-preemption gate check | Beta |
 | `pkg/dra` | DRA allocation core: pools, devices, claims, generations, fake node lifecycle | Prototype |
@@ -75,6 +77,7 @@ adapters; the layout would be no clearer.
 | `pkg/ledger` | Cumulative fairness allocator and weighted service ledger | Beta |
 | `pkg/audit` | Read-only capacity invariant checker over directory and leases | Beta |
 | `pkg/telemetry` | Telemetry snapshot parsing, loading, and publishing | Beta |
+| `pkg/trust` | Opt-in cross-channel telemetry consistency checks | Beta |
 | `pkg/runtimeconfig` | Revisioned operator configuration with an audit trail | Beta |
 | `pkg/config` | JSON configuration surface and validation | Beta |
 | `pkg/metrics` | Dependency-free Prometheus text registry | Beta |

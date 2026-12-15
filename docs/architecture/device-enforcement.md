@@ -1,9 +1,12 @@
 # Device enforcement
 
 The extender decides whether a node may receive a GPU pod. It does not decide
-which physical device the container receives. The separate `plugins/dra-driver`
-fixture implements a device path (ResourceSlice, CDI, and a synthetic device
-lifecycle); real GPU enforcement is still a design note, not a validated feature.
+which physical device the container receives. The tagged kube-scheduler
+framework adapter can hold a chosen card in a pending/active lease, but it does
+not enforce device identity and has no real-cluster conformance run. The
+separate `plugins/dra-driver` fixture implements a device path (ResourceSlice,
+CDI, and a synthetic device lifecycle); real GPU enforcement is still a design
+note, not a validated feature.
 
 ## Why node-level is not enough
 
@@ -47,12 +50,14 @@ pod spec and therefore the only credible card-level guarantee in this table.
    projection and `partition/layout` planner are useful references for
    attributes, in-use protection, and deterministic placement, but they target
    an alpha API and are not ported.
-3. **Add a framework plugin for in-scheduler Filter/Score/Reserve/PreBind.**
-   The plugin can reuse `pkg/reconcile`, `pkg/feasibility`, `pkg/scoring`, and
-   `pkg/plugin`. `Reserve` creates a pending lease for the chosen card;
-   `PreBind` activates it; `Unreserve` rolls back. This removes the HTTP hop
-   and makes the lifecycle explicit, but it does not enforce the card: the
-   kubelet still asks the device plugin or DRA driver for a device.
+3. **Use the tagged framework adapter for in-scheduler
+   Filter/Score/Reserve/PreBind.** The adapter reuses `pkg/reconcile`,
+   `pkg/feasibility`, `pkg/scoring`, and `pkg/plugin`; it validates/caches in
+   `PreFilter`, holds pending/active leases in the injected lease manager, and
+   releases lease state on failed `Bind`/`Unreserve`. Tagged tests use an
+   injected `CardSource` (including a file-snapshot source); real
+   kube-scheduler cluster conformance and device enforcement are still open,
+   and the kubelet still asks the device plugin or DRA driver for a device.
 4. **Do not build a standalone scheduler until a DRA or shared-state device
    plugin path exists.** A standalone scheduler inherits queueing, HA, leader
    election, CRDs, and upgrade work that the standard extender avoids.
@@ -80,7 +85,7 @@ remain. See [DRA allocation core](dra-core.md).
 | Device enforcement | A DRA driver (or a documented shared-state device plugin design) must honor the persisted choice; the standard device plugin API cannot read pod metadata |
 | Failure recovery | `Unreserve` on a failed bind; a terminal lease transition on eviction |
 | Conformance | A real kube-scheduler test that asserts the container sees the chosen card |
-| HA | A shared lease store or a single-writer design; the current extender is stateless |
+| HA | A shared lease store or a single-writer design; the extender is stateless, the tagged adapter keeps in-process leases only, and the journal/recover path is single-writer with an ordered-handoff epoch guard |
 
 ## Old-repo ideas worth keeping
 
@@ -99,8 +104,9 @@ and a kind-only test. It is a design reference, not a dependency to add.
 ## Boundary
 
 This repository implements a DRA driver fixture (`plugins/dra-driver`) that
-proves the claim path on kind with synthetic devices. It does not implement a
-device plugin, MIG, or a framework plugin, and the fixture makes no claim about
-GPU hardware. The extender can reject a node whose measured card cannot hold
-the request; it cannot make the kubelet use that card. Any claim about
-card-level placement on real GPUs requires the work above.
+proves the claim path on kind with synthetic devices, and a tagged
+kube-scheduler framework adapter that has not been run on a real cluster. It
+does not implement a production device plugin or MIG, and the fixtures make no
+claim about GPU hardware. The extender can reject a node whose measured card
+cannot hold the request; it cannot make the kubelet use that card. Any claim
+about card-level placement on real GPUs requires the work above.

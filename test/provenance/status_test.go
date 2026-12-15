@@ -23,6 +23,12 @@ func TestStatusClaimsAreConsistent(t *testing.T) {
 		},
 		"README.zh-CN.md": {
 			"| kube-scheduler adapter | scaffold |",
+			"framework adapter 仍是脚手架",
+			"kube-scheduler 脚手架",
+			"| 核心指标导出器（参考） | stable |",
+			"| 插件核心（与调度器无关） | stable |",
+			"go-1.27-",
+			"| CLI 与 MCP | beta | 单一二进制，只读 MCP 工具 |",
 		},
 		"ROADMAP.md": {
 			"open P0 (F-03)",
@@ -41,6 +47,40 @@ func TestStatusClaimsAreConsistent(t *testing.T) {
 			"reclaim after restore and any background controller are unproven",
 			"| PreFilter | Absent |",
 			"framework adapter is a scaffold",
+			"The next milestone is a real kube-scheduler plugin",
+			"The plugin must not bind directly; the kubelet does",
+		},
+		"docs/architecture/device-enforcement.md": {
+			"Add a framework plugin for in-scheduler",
+			"does not implement a device plugin, MIG, or a framework plugin",
+			"the current extender is stateless",
+		},
+		"docs/architecture/quota-boundary.md": {
+			"future framework adapter",
+		},
+		"docs/architecture/first-principles.md": {
+			"Persistence, leader election, and a production reclaim controller are future work",
+		},
+		"docs/adr/0003-lease-terminal-state.md": {
+			"A production controller needs persistence and leader election, which are future work",
+		},
+		"docs/getting-started/install.md": {
+			"There is no leader election, persistence, CRD, or admission webhook",
+		},
+		"docs/glossary.md": {
+			"A planned check that would require the declared and measured channels",
+		},
+		"evidence/boundaries.md": {
+			"no second channel is implemented",
+		},
+		"SECURITY.md": {
+			"cross-channel agreement is not implemented",
+		},
+		"docs/security/scan-limitations.md": {
+			"Required CI runs `gitleaks`",
+		},
+		"docs/operations/publication-checklist.md": {
+			"CodeQL, dependency review, and Scorecard run on public pushes and pull requests",
 		},
 		"docs/architecture/assessment-2026-12.md": {
 			"no generation-change test",
@@ -60,6 +100,8 @@ func TestStatusClaimsAreConsistent(t *testing.T) {
 			"framework adapter is a skeleton",
 			"no production adapter yet",
 			"planning only",
+			"Drain admissions; rebuild from the cluster",
+			"Neither adapter owns leases",
 		},
 		"docs/architecture/repository-layout.md": {
 			"kube-scheduler scaffold",
@@ -74,6 +116,8 @@ func TestStatusClaimsAreConsistent(t *testing.T) {
 		"docs/operations/ci.md": {
 			"hook bodies are still TODOs",
 			"the conversion is not implemented",
+			"dra single-node",
+			"Aligning the adapter version with the supported cluster is G-01",
 		},
 		"docs/security/threat-model.md": {
 			"a cross-channel check is not implemented",
@@ -88,6 +132,8 @@ func TestStatusClaimsAreConsistent(t *testing.T) {
 			"persistence, and leader election are not implemented",
 			"framework adapter is a scaffold",
 			"hooks are stubs",
+			"three pre-registered local experiments",
+			"does not implement the hooks",
 		},
 		"pkg/plugin/plugin.go": {
 			"future adapter can call",
@@ -116,6 +162,21 @@ func TestStatusClaimsAreConsistent(t *testing.T) {
 			t.Errorf("%s is not marked done in the gap register: %s", id, row)
 		}
 	}
+	for _, id := range []string{"G-26", "G-27", "G-28", "G-29", "G-34"} {
+		row := registerRow(t, string(register), id)
+		if !strings.HasSuffix(strings.TrimSpace(row), "| `open` |") {
+			t.Errorf("%s is not marked open in the gap register: %s", id, row)
+		}
+	}
+	for _, id := range []string{"G-04", "G-05", "G-06", "G-07", "G-16", "G-30", "G-31", "G-32", "G-33"} {
+		row := registerRow(t, string(register), id)
+		if !strings.HasSuffix(strings.TrimSpace(row), "| `blocked (owner)` |") {
+			t.Errorf("%s is not marked blocked (owner) in the gap register: %s", id, row)
+		}
+	}
+	if row := registerRow(t, string(register), "G-11"); !strings.HasSuffix(strings.TrimSpace(row), "| `in-progress` |") {
+		t.Errorf("G-11 is not marked in-progress: %s", row)
+	}
 
 	assessment, err := os.ReadFile(filepath.Join(root, "docs/architecture/assessment-2026-12.md"))
 	if err != nil {
@@ -138,6 +199,34 @@ func TestStatusClaimsAreConsistent(t *testing.T) {
 	}
 	if !strings.Contains(string(alignment), "6e7bbd63") {
 		t.Error("thesis alignment does not pin the archive commit")
+	}
+}
+
+func TestPackageTablesListEveryPackage(t *testing.T) {
+	root := repoRoot(t)
+	entries, err := os.ReadDir(filepath.Join(root, "pkg"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	layout, err := os.ReadFile(filepath.Join(root, "docs/architecture/repository-layout.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	readme, err := os.ReadFile(filepath.Join(root, "pkg/README.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if !entry.IsDir() {
+			continue
+		}
+		name := entry.Name()
+		if !strings.Contains(string(layout), "| `pkg/"+name+"` |") {
+			t.Errorf("repository-layout package table is missing pkg/%s", name)
+		}
+		if !strings.Contains(string(readme), "| `"+name+"` |") {
+			t.Errorf("pkg/README package table is missing %s", name)
+		}
 	}
 }
 

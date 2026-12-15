@@ -58,7 +58,7 @@ still needs a queue controller and a quota-release hook on terminal leases.
   and releases it only after a terminal lease transition.
 - **Kueue/queue composition is an integration, not a new policy.** The active
   repository keeps its scheduling stage narrow; the queue layer can sit above
-  the HTTP extender or a future framework adapter.
+  the HTTP extender or the tagged kube-scheduler framework adapter.
 
 ## Open implementation work
 

@@ -14,6 +14,7 @@ notes, and the rules for adding a package are in
 | `execute` | Bind, reserve, evict, complete, reclaim |
 | `lease` | Occupancy lifecycle and terminal transitions |
 | `evaluate` | Audit events and aggregate metrics |
+| `replay` | Deterministic trace replay and shared full-scan decision |
 | `gang` | All-or-none placement planning |
 | `preempt` | Victim planning |
 | `dra` | DRA allocation core, pool generations, and fake node driver; wrapped by `plugins/dra-driver` |
@@ -21,6 +22,7 @@ notes, and the rules for adding a package are in
 | `ledger` | Cumulative and weighted fairness accounting |
 | `audit` | Read-only capacity invariant checks |
 | `telemetry` | Snapshot parsing and publishing |
+| `trust` | Opt-in cross-channel telemetry consistency checks |
 | `runtimeconfig` | Operator configuration store |
 | `config` | JSON configuration surface |
 | `metrics` | Prometheus text registry |

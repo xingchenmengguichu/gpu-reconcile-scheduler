@@ -52,10 +52,11 @@ sample timestamp in the future as stale (`pkg/reconcile/reconcile.go:30-55`).
 default path.
 
 **What the gate does not do.** It reads only the measured free memory. Declared
-memory is checked by feasibility, and there is no cross-channel consistency
-check in the default path (`evidence/trust-check.md`). The phrase "compare
-declared and measured before bind" therefore means the conjunction of the gate
-and feasibility, not an equality test between the two channels.
+memory is checked by feasibility; an opt-in cross-channel consistency library
+exists in `pkg/trust` (`evidence/trust-check.md`) but is not called by the
+default gate or extender. The phrase "compare declared and measured before
+bind" therefore means the conjunction of the gate and feasibility, not an
+equality test between the two channels.
 
 ### 2.2 Feasibility
 

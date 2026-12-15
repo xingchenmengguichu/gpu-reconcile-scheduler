@@ -4,9 +4,9 @@
 >
 > Scope: `gpu-reconcile-scheduler` (active) and the archived research repository
 > `gpu-sched-helper` at `r84-partition-readability@6e7bbd63`. This page is the
-> provenance map for the thesis materials. It does not modify the task book,
-> the opening report, or the thesis; the suggested edits below are proposals
-> for the owner to apply.
+> provenance map for the thesis materials. The owner approved and applied the
+> minimal local-only edits recorded in §5.1 on 2026-12-15; task-book, opening-
+> report, and thesis files remain outside this repository and are not committed.
 
 ## 1. Why this page exists
 
@@ -96,6 +96,15 @@ replacements.
 | Thesis `main.tex`: 学院/专业/学号/指导教师/完成日期 placeholders | Fill from the school template before submission | The current PDF still has placeholder comments |
 | Thesis front matter: no English abstract page before the TOC | Add an English abstract page if the school template requires it | The submission checklist claims one; the current source has only the Chinese abstract |
 | Abstract and keywords | Add "声明-实测对账；终态租约；Kubernetes 调度扩展" to the keywords; make the first sentence state the declared-versus-measured problem | Keeps the approved title while naming the contribution |
+
+### 5.1 Closeout application (2026-12-15)
+
+The owner approved minimal fact-alignment edits; they were applied locally only, with pre-edit backups kept in the local archive directory (the submission documents and full thesis PDF remain untracked and excluded from this repository):
+
+- **Task book (`任务书-钱文俊.docx`)**: header college unified to `计算机与信息工程学院`; problem framing made explicit as five classes; trust sentence describes the opt-in cross-channel consistency check and its non-detection boundary; the 146-class program is scoped to the earlier simulation archive while the current implementation's core subset is stated separately; the deliverable description names the HTTP extender and tagged framework adapter with no real-cluster/device-enforcement claim. Template structure, progress dates, 16 references, signature fields, and student fields were preserved.
+- **Opening report (`开题报告-钱文俊.docx`)**: "万卡集群" wording replaced by shared-GPU-cluster wording; problem framing aligned to five classes; trust-check sentence aligned to the opt-in boundary; validation paragraph distinguishes the archive 146-class result from the current reconstructed subset and rebuilt baseline family; Kubernetes integration sentence names the HTTP extender plus tagged adapter and states real-cluster validation remains future work. Structure, dates, references, and signature/fields were preserved.
+- **Chinese thesis LaTeX (`main.tex`, `ch01.tex`, `ch06.tex`, `ch07.tex`)**: added archive/active-repo provenance statements, qualified the 146-class capacity audit as archive evidence, added `终态租约` to keywords, and corrected the abstract's system/adaptation status; cover placeholders and English abstract were intentionally not added in this pass per owner decision. `check_thesis.py` passed all nine checks and the full PDF was rebuilt with tectonic.
+- **Not changed**: title, reference lists, progress dates, signature/approval fields, and personal submisson fields beyond the college-name unification.
 
 ## 6. Schedule reality map
 

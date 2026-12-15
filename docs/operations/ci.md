@@ -28,7 +28,7 @@ workflow avoids `continue-on-error` for correctness checks such as staticcheck.
 | `codeql` | `analyze go` | push and pull request to `main`/`dev`, weekly schedule | none | - | no |
 | `dependency review` | `dependency review` | pull request | none | - | no |
 | `e2e` | `kind extender smoke` | push to `main` with paths, pull request with paths and `labeled`, dispatch | no workflow run when the path filter does not match; steps skip with a notice when Docker or kind is absent. Runs `run.sh`, `capacity.sh`, and `collector.sh` | intentional | no |
-| `dra-e2e` | `dra single-node` / `dra two-node` | push to `main` with paths, pull request with paths, dispatch | no run when the path filter does not match; steps skip when Docker or kind is absent | intentional | no |
+| `dra-e2e` | `kind DRA conformance` / `kind DRA multi-node` | push to `main` with paths, pull request with paths, dispatch | no run when the path filter does not match; steps skip when Docker or kind is absent | intentional | no |
 | `main-guard` | `main guard` | push to `main` | no run on any other event | intentional | no |
 | `nightly` | `demo and evidence numbers` | schedule, dispatch | no run on pull requests | intentional | no |
 | `plugin` | `kube-scheduler plugin module` | push and pull request with the plugin path filter | no run when `plugins/kube-scheduler/**` is unchanged | intentional duplicate, tagged and untagged; `ci/plugin module` is the always-on check | no |
@@ -97,16 +97,17 @@ tracked Markdown file.
 `//go:build k8s`; the module pins `k8s.io/api` and `k8s.io/kube-scheduler`
 v0.35.12. The `ci/plugin module` job runs the untagged checks and `go vet`,
 `go build`, and `go test` with `-tags k8s`. The tagged tests exercise conversion,
-PreFilter validation/caching, missing/stale card sources, DRA rejection, the
-reserve/bind/unreserve lifecycle, pending overlays, rollback, and bind failure
-with an injected `CardSource`; real kube-scheduler cluster conformance remains
-open. The path-scoped `plugin` workflow repeats the tagged checks with the race
-detector.
+PreFilter validation/caching, missing/stale static and snapshot card sources,
+DRA rejection, the reserve/bind/unreserve lifecycle, pending overlays, rollback,
+and bind failure with an injected `CardSource`; real kube-scheduler cluster
+conformance remains open. The path-scoped `plugin` workflow repeats the tagged
+checks with the race detector.
 
 The pinned v0.35.12 set is the first staged framework module with
-`k8s.io/kube-scheduler/framework`; the kind fixtures use Kubernetes 1.32.
-Aligning the adapter version with the supported cluster is G-01 in the gap
-register.
+`k8s.io/kube-scheduler/framework`; the kind fixtures use Kubernetes 1.32 and
+kube-scheduler 1.31.14. Aligning the adapter version with the supported
+cluster remains an open integration item, independent of G-01's hook
+implementation.
 
 ## DCO
 
