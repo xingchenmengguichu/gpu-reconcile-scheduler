@@ -39,9 +39,11 @@ The pod waits. When the holder releases, the same pod is admitted. The rest of t
 
 A hard constraint is checked before a score is used. A stale card is rejected, not guessed. The scorer's memory hard constraint and the gang reservation feasibility path have regression tests (G-17, G-18).
 
-The standard HTTP extender applies the gate and the score. The lease, reclaim,
-and ledger rows run in the reference simulator and exporter; the extender does
-not create leases or consume the ledger.
+The standard HTTP extender applies the gate and the score. The single-writer
+`serve` admission service can persist and reclaim journaled leases with a
+trusted snapshot source; the reference simulator/exporter still own the
+lease/reclaim/ledger demonstrations, and the extender does not create leases or
+consume the ledger.
 
 ## Proof in 60 seconds
 

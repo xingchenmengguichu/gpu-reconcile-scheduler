@@ -8,16 +8,17 @@ first, then the card, then the process, then the configuration.
 The declared free memory exceeds the measured free memory by more than 2 GiB on
 one card for 10 minutes.
 
-1. Read `reconcile_gap_mib{node,card}` and `telemetry_sample_age_seconds`.
+1. Read `reconcile_gap_mib{node,card}` and `directory_stale_cards`.
 2. Check for an undeclared holder process on the node (`nvidia-smi`).
-3. Check whether the telemetry file or adapter is stale.
+3. Check whether the telemetry file or adapter is stale; the file exporter's
+   `telemetry_sample_age_seconds` is a separate metric.
 4. Do not lower `reconcile.margin_mib` to clear the alert.
 
 ## StaleCardTelemetry
 
 The extender received a card marked stale for 5 minutes.
 
-1. Check `telemetry_stale_cards` and the snapshot timestamp.
+1. Check `directory_stale_cards` and the snapshot timestamp.
 2. Check the node clock and the collector interval.
 3. If the card was removed, confirm the next request no longer includes it.
 4. Do not disable the max-age check to restore admissions.
@@ -41,6 +42,43 @@ Prometheus cannot scrape the extender.
 4. The recommended extender configuration uses `ignorable: false`, so a filter
    error or timeout blocks the pod; it does not fall back to stock placement.
    Confirm the scheduler configuration before changing anything.
+
+## AdmissionDown
+
+Prometheus cannot scrape the admission service (`job="admission"`).
+
+1. Check the pod, Service, ServiceMonitor component label (`admission`), and
+   `/healthz`/`/readyz` through a port-forward.
+2. Check that the Recreate rollout is not stuck on the journal PVC and that the
+   journal path is inside the mounted volume.
+3. Check the trusted snapshot mount and that `serve` has read access to it.
+4. Do not start a second replica or overlap old/new pods on the journal; this
+   service is single-writer with no leader election.
+
+## AdmissionNotReady
+
+The admission service reports `admission_ready == 0` for 5 minutes.
+
+1. Read `/readyz` and the service log; check that the journal is readable and
+   its directory accepts writes.
+2. Check for `ErrFenced`/`ErrStaleRevision` or a missing/corrupt journal after a
+   handoff; restore the last good journal or explicitly start a single writer.
+3. Check snapshot load errors, disk full conditions, and reclaim-loop failures.
+4. Do not delete lease records directly to clear readiness.
+
+## AdmissionErrorRateHigh
+
+More than 5 percent of admission requests returned HTTP 400 or above for 10
+minutes.
+
+1. Break down `admission_requests_total` and `admission_errors_total` by
+   `method` and `code`.
+2. A 409 includes expected gate/feasibility/capacity rejections; check the
+   error body and the request’s card snapshot.
+3. A 404 often means `card_id`/`node` does not match the trusted snapshot; a
+   503 means the store is fenced, stale, or unavailable.
+4. Check the auth token and whether long-lived clients are sending
+   `/heartbeat` before `-idle-after` expires their leases.
 
 ## ExtenderErrorRateHigh
 

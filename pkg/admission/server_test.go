@@ -8,6 +8,7 @@ import (
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/lease"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/reconcile"
 )
 
 func TestServerMaintainZeroIdleDisablesReclaim(t *testing.T) {
@@ -42,6 +43,38 @@ func TestServerMaintainZeroIdleDisablesReclaim(t *testing.T) {
 	}
 	if len(snap.Leases) != 1 || snap.Leases[0].State != model.LeaseExpired {
 		t.Fatalf("positive idle-after did not expire the lease: %+v", snap.Leases)
+	}
+}
+
+func TestRunCancelsCleanly(t *testing.T) {
+	dir := t.TempDir()
+	store, err := lease.OpenStore(filepath.Join(dir, "leases.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot := filepath.Join(dir, "snapshot.json")
+	writeSnapshot(t, snapshot, 1000, snapshotCard("card-a", "node-a"))
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan error, 1)
+	go func() {
+		done <- Run(ctx, ServerOptions{
+			Addr:     "127.0.0.1:0",
+			Store:    store,
+			Gate:     reconcile.Gate{MarginMiB: 0, MaxAgeMillis: 1000},
+			Cards:    SnapshotCardSource{Path: snapshot},
+			Interval: time.Hour,
+			Now:      func() int64 { return 1500 },
+		})
+	}()
+	time.Sleep(50 * time.Millisecond)
+	cancel()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("Run returned %v after cancel, want nil", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("Run did not shut down within 5s")
 	}
 }
 

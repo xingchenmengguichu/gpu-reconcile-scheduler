@@ -61,7 +61,7 @@ or device enforcement. The contribution is the gate and the occupancy contract.
 |---|---|---|
 | Filter | `pkg/plugin` and the tagged adapter implement it via `CardSource` conversion | Real kube-scheduler cluster conformance; no card source fallback |
 | Score | `pkg/plugin` and the tagged adapter implement it with 0..100 normalization | Tuning and real-cluster parity |
-| PreFilter | Tagged adapter validates and caches the pod conversion in `CycleState`; rejects DRA/fractional requests before node filtering | Node pruning/`PreFilterExtensions`, informer/DCGM card source, and real-cluster conformance |
+| PreFilter | Tagged adapter validates and caches the pod conversion in `CycleState`; rejects DRA/fractional requests before node filtering | Node pruning/`PreFilterExtensions` deliberately deferred in [prefilter-boundary.md](prefilter-boundary.md); informer/DCGM source (G-16) and real-cluster conformance remain |
 | Reserve | `pkg/plugin` and the tagged adapter hold the chosen card with a pending lease and CycleState | Real-cluster conformance and failure injection |
 | PreBind | `pkg/plugin` and the tagged adapter activate the pending lease | Real-cluster bind failure rollback |
 | Bind | `pkg/plugin` calls an injected callback; the tagged adapter calls `BindFunc` or returns Skip and releases lease state on failure | The adapter does not ship a real API client or cluster bind test |

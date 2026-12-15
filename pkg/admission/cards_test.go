@@ -1,10 +1,13 @@
 package admission
 
 import (
+	"bytes"
 	"encoding/json"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/api/protocol"
@@ -132,6 +135,70 @@ func TestAdmissionTrustedSnapshotAndSequentialCapacity(t *testing.T) {
 	}, "")
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("unknown card code = %d, want 404", rec.Code)
+	}
+}
+
+func TestAdmissionConcurrentCapacityUsesAtomicCheck(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "snapshot.json")
+	writeSnapshot(t, path, 1000, snapshotCard("card-a", "node-a"))
+	bodies := [][]byte{}
+	for _, memory := range []int64{1024, 2048} {
+		body, err := json.Marshal(AdmitRequest{
+			Pod:    protocol.Pod{ID: "pod-" + string(rune('a'+len(bodies))), Slices: 1, MemoryMiB: memory},
+			CardID: "card-a", Node: "node-a",
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		bodies = append(bodies, body)
+	}
+	for i := 0; i < 8; i++ {
+		store, err := lease.OpenStore(filepath.Join(t.TempDir(), "leases.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		handler, err := NewHandler(Config{
+			Store: store,
+			Gate:  reconcile.Gate{MarginMiB: 0, MaxAgeMillis: 1000},
+			Cards: SnapshotCardSource{Path: path},
+			Now:   func() int64 { return 1500 },
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		mux := handler.Mux()
+		start := make(chan struct{})
+		codes := make(chan int, 2)
+		var wg sync.WaitGroup
+		for _, body := range bodies {
+			wg.Add(1)
+			go func(body []byte) {
+				defer wg.Done()
+				<-start
+				req := httptest.NewRequest(http.MethodPost, "/admit", bytes.NewReader(body))
+				req.Header.Set("Content-Type", "application/json")
+				rec := httptest.NewRecorder()
+				mux.ServeHTTP(rec, req)
+				codes <- rec.Code
+			}(body)
+		}
+		close(start)
+		wg.Wait()
+		close(codes)
+		ok, conflict := 0, 0
+		for code := range codes {
+			switch code {
+			case http.StatusOK:
+				ok++
+			case http.StatusConflict:
+				conflict++
+			default:
+				t.Fatalf("iteration %d unexpected status %d", i, code)
+			}
+		}
+		if ok != 1 || conflict != 1 {
+			t.Fatalf("iteration %d: ok=%d conflict=%d, want one each", i, ok, conflict)
+		}
 	}
 }
 

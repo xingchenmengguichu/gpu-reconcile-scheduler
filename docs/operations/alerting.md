@@ -11,10 +11,14 @@ the synthetic core exporter cannot exercise the two `rules-core.yaml` alerts
 |---|---|---|
 | `deploy/prometheus/rules.yaml` | `ReconcileGapHigh`, `StaleCardTelemetry`, `ExtenderErrorRateHigh`, `ExtenderLatencyHigh`, `ExtenderDown`, `TelemetrySampleOld` | Extender and file exporter |
 | `deploy/prometheus/rules-core.yaml` | `LeaseReclaimStalled`, `ShareDeviationHigh` | A real scheduler adapter; the reference exporter cannot fire them |
-| `deploy/prometheus/recording.yaml` | request rate, error ratio, reject ratio | Extender |
+| `deploy/prometheus/recording.yaml` | request rate, error ratio, reject ratio (extender); admission request rate and error ratio | Extender and admission service |
+| Helm chart PrometheusRule (`admission.enabled`) | `AdmissionDown`, `AdmissionNotReady`, `AdmissionErrorRateHigh` | Admission service (`job="admission"`) |
+| Helm chart PrometheusRule (extender mode) | `ReconcileGapHigh`, `StaleCardTelemetry`, `ExtenderDown` | Extender (`job="extender"`) |
 
 Every alert carries a `severity`, a `component`, and a `runbook_url` that points
-at [runbook.md](runbook.md).
+at [runbook.md](runbook.md). The chart's ServiceMonitor sets the job label from
+`app.kubernetes.io/component`, so extender and admission modes select distinct
+job names and do not share rule expressions.
 
 ## Local delivery test
 
