@@ -24,6 +24,10 @@ tokens=(
   # as X-Operator or X-Content-Type-Options are not legacy identifiers.
   "$(printf 'X%s[0-9]' '-')"
   "$(printf '0/%s' '146')"
+  # Internal planning lane and phase labels are not part of the public record.
+  "$(printf '%s[1-9][a-z]?' 'W')"
+  "$(printf '%s[ -][0-9]' 'Batch')"
+  "$(printf 'P0 %s' 'batch')"
 )
 
 # Round codes are two digits after a capital R; use a regex because the

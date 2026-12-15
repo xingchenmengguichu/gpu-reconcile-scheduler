@@ -10,7 +10,7 @@ The accurate positioning is a **research-prototype scheduling kernel plus pure-G
 
 | Sharp question | Short answer | Limit |
 |---|---|---|
-| Is the core correct? | The gate, lease, and ledger paths behave as documented in their tests. The P0 batches fixed the scoring and gang contract gaps, the e2e kubeconfig isolation, and the DRA generation split; the DRA generation now has one owner and prepare rollback. | The framework adapter compiles but its hooks are stubs; the lease journal has no leader election or fencing. |
+| Is the core correct? | The gate, lease, and ledger paths behave as documented in their tests. Recent correctness fixes closed the scoring and gang contract gaps, the e2e kubeconfig isolation, and the DRA generation split; the DRA generation now has one owner and prepare rollback. | The framework adapter compiles but its hooks are stubs; the lease journal has no leader election or fencing. |
 | Is it useful? | It turns "declared fit" into "measured fit before bind" and gives every occupancy a terminal state. The demos and dense sweeps show the mechanism, including its negative results. | There is no real-cluster effect size, no multi-node GPU run, and no same-workload upstream comparison. |
 | Is it differentiated? | The combination of reconciliation-first admission and a terminal occupancy contract is the contribution. | It is integration and contract clarity, not a new algorithm; no upstream win is claimed. |
 
@@ -116,7 +116,7 @@ The loop is complete **inside the simulator and the kind fixtures**. The four di
 - **Telemetry noise.** At σ=64 MiB additive Gaussian noise and margin 128 MiB, the fixed gate has 22/106,398 false admits (0.021%) and 1,208/87,439 false rejects (1.382%); stale/flagged samples are never accepted; two passes are byte-identical. Margin-band accepts (18.59%) are the reported cost of the margin.
 - **Comparison matrix.** Across 3 loads × 20 seeds × 4 arms, gate arms have zero startup failures while declared records 2,570 (medium) and 15,454 (tight); completion is identical; the tight load has a negative cost (gate arms average 64.55-65.85 deadline misses vs 21.35 declared). Packing weight differences are small and directionally mixed.
 - **Scale 10k.** At 10,000 cards and 1,000 tenants, the full-scan gate/scored decisions measure p99 1.51-2.00 ms on the recorded Windows host (budgets 25/100 ms), the deterministic trace is byte-identical across two passes, and the gate starts 1,000/1,000 with zero failures at both 1k and 10k cards. The trace is ample-capacity and the probe single-process.
-- **What the tests did not catch.** F-01 and F-02 were contract-level: the tests exercised the gate and the exported helper paths, not the scorer's memory contract or the ungated `Reserve` path. The assessment added the regression tests; a green suite before them was not a correctness proof for those paths. F-06/F-07/F-09 were source-audit findings closed in Batch 2–3 with focused tests and render fixtures.
+- **What the tests did not catch.** F-01 and F-02 were contract-level: the tests exercised the gate and the exported helper paths, not the scorer's memory contract or the ungated `Reserve` path. The assessment added the regression tests; a green suite before them was not a correctness proof for those paths. F-06/F-07/F-09 were source-audit findings closed by the recent contract and evidence changes with focused tests and render fixtures.
 
 ## 7. Plugins and Kubernetes
 
@@ -165,7 +165,7 @@ The comparison protocol is recorded and the workload is fixed, but the result ta
 
 Maintenance is defined in [maintenance.md](../operations/maintenance.md): weekly dependency updates, evidence re-runs on behavior change, monthly stale-issue sweeps. This assessment adds a monthly scorecard refresh and a per-batch gap-register update.
 
-The maintenance audit found additional process gaps. Batch 2–3 closed the big ones: the nested DRA module and tagged plugin are in `ci gate` and Dependabot covers `plugins/dra-driver`. Remaining: e2e, CodeQL, dependency review, and Scorecard are still optional contexts, branch ruleset changes need the owner, and branch hygiene still needs a pass. These are in the [gap register](../operations/gap-register.md), not silently accepted.
+The maintenance audit found additional process gaps. The recent changes closed the big ones: the nested DRA module and tagged plugin are in `ci gate` and Dependabot covers `plugins/dra-driver`. Remaining: e2e, CodeQL, dependency review, and Scorecard are still optional contexts, branch ruleset changes need the owner, and branch hygiene still needs a pass. These are in the [gap register](../operations/gap-register.md), not silently accepted.
 
 ## 12. Gap register and parallel execution
 
@@ -173,14 +173,14 @@ The [gap register](../operations/gap-register.md) is the authoritative list. The
 
 | Lane | Scope | Gate |
 |---|---|---|
-| W1 Evidence | Pre-registered scale, failure-injection, and ledger experiments | Self; pre-registration and two runs |
-| W2 Engineering | P0 correctness fixes, framework adapter, persistence/HA, reclaim restart, audit CLI, ledger wiring | Self; tests and CI |
-| W3 Maintenance | CI gate, coverage/race/fuzz, dependencies, docs freshness, security scan, kubeconfig isolation | Self; ruleset changes need owner |
-| W4 Real-world | Real cluster read-only telemetry, real GPU multi-node/DRA/MIG, upstream, registry/release | Owner approval, item by item |
+| Evidence | Pre-registered scale, failure-injection, and ledger experiments | Self; pre-registration and two runs |
+| Engineering | Correctness fixes, framework adapter, persistence/HA, reclaim restart, audit CLI, ledger wiring | Self; tests and CI |
+| Maintenance | CI gate, coverage/race/fuzz, dependencies, docs freshness, security scan, kubeconfig isolation | Self; ruleset changes need owner |
+| Real-world | Real cluster read-only telemetry, real GPU multi-node/DRA/MIG, upstream, registry/release | Owner approval, item by item |
 
 Per batch: at most three open PRs, branches from `dev`, one measurement chain at a time, merge serially after `make verify` and `ci gate`, then update the register.
 
-The P0 batch and Batch 1–2 closed:
+Recent changes closed:
 
 1. Published this assessment and the register.
 2. Fixed F-01 (scoring memory contract) and F-02 (gang ungated reserve) with regression tests.
