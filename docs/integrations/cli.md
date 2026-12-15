@@ -105,8 +105,10 @@ current time); `-json` prints the same summary as JSON.
 With `-watch`, after printing the initial recovery summary the command keeps a
 foreground, single-writer reclaim loop on `-interval` (default `30s`), saves the
 journal whenever a pass expires leases, prints `recover: watch reclaimed ...`
-for each one, and exits cleanly on interrupt. `-json` cannot be combined with
-`-watch`.
+for each one, and exits cleanly on interrupt. `-retention` (default `0`,
+disabled) optionally compacts terminal leases whose end is older than the given
+duration on each pass; it requires `-watch`, rejects negative values, and must
+be `0` or at least `1ms`. `-json` cannot be combined with `-watch`.
 
 The command fails closed on a missing or future-dated card timestamp, a lease
 that names a missing card, or a lease that no longer fits the snapshot. It does

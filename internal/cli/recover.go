@@ -55,6 +55,7 @@ func runRecover(args []string, stdout, stderr io.Writer) int {
 	jsonOutput := fs.Bool("json", false, "print a JSON summary")
 	watch := fs.Bool("watch", false, "keep running as a single-writer reclaim loop until interrupted")
 	interval := fs.Duration("interval", 30*time.Second, "reclaim interval for -watch")
+	retention := fs.Duration("retention", 0, "with -watch, compact terminal leases older than this duration; 0 disables")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -72,6 +73,18 @@ func runRecover(args []string, stdout, stderr io.Writer) int {
 	}
 	if *watch && *interval <= 0 {
 		fmt.Fprintln(stderr, "recover: -interval must be > 0 with -watch")
+		return 2
+	}
+	if *retention < 0 {
+		fmt.Fprintln(stderr, "recover: -retention must be >= 0")
+		return 2
+	}
+	if *retention > 0 && !*watch {
+		fmt.Fprintln(stderr, "recover: -retention requires -watch")
+		return 2
+	}
+	if *retention > 0 && retention.Milliseconds() == 0 {
+		fmt.Fprintln(stderr, "recover: -retention must be 0 or at least 1ms")
 		return 2
 	}
 	if *watch && *jsonOutput {
@@ -129,9 +142,10 @@ func runRecover(args []string, stdout, stderr io.Writer) int {
 	}
 	if *watch {
 		service := &execute.RecoveryService{
-			Executor:        executor,
-			Store:           store,
-			IdleAfterMillis: idleAfter.Milliseconds(),
+			Executor:                executor,
+			Store:                   store,
+			IdleAfterMillis:         idleAfter.Milliseconds(),
+			TerminalRetentionMillis: retention.Milliseconds(),
 			OnReclaim: func(leases []model.Lease) {
 				for _, lease := range leases {
 					fmt.Fprintf(stdout, "recover: watch reclaimed %s pod=%s card=%s\n", lease.ID, lease.PodID, lease.Placement.CardID)

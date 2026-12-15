@@ -166,6 +166,15 @@ func TestRecoverCommandWatchFlagValidation(t *testing.T) {
 	if code := Run(append(append([]string{}, baseArgs...), "-watch", "-json", "-interval", "1s"), &stdout, &stderr); code != 2 {
 		t.Fatalf("watch json code = %d, want 2", code)
 	}
+	if code := Run(append(append([]string{}, baseArgs...), "-retention", "1s"), &stdout, &stderr); code != 2 {
+		t.Fatalf("one-shot retention code = %d, want 2", code)
+	}
+	if code := Run(append(append([]string{}, baseArgs...), "-watch", "-interval", "1s", "-retention", "-1s"), &stdout, &stderr); code != 2 {
+		t.Fatalf("negative retention code = %d, want 2", code)
+	}
+	if code := Run(append(append([]string{}, baseArgs...), "-watch", "-interval", "1s", "-retention", "1ns"), &stdout, &stderr); code != 2 {
+		t.Fatalf("sub-millisecond retention code = %d, want 2", code)
+	}
 }
 
 func TestRecoverCommandRejectsBadInputAndFailsClosed(t *testing.T) {
