@@ -1,9 +1,10 @@
 # Install on Kubernetes
 
-The Helm chart is a deployment skeleton for the extender, not a one-command
-production install. This page lists the prerequisites and the two ways to give
-the extender a telemetry source. The repository does not publish registry
-images; v0.0.6 is a published release with archived images, not a registry push.
+The Helm chart is a deployment skeleton for the extender or the single-writer
+admission service, not a one-command production install. This page lists the
+prerequisites and how to give either mode its telemetry source. The repository
+does not publish registry images; v0.0.6 is a published release with archived
+images, not a registry push.
 
 ## Prerequisites
 
@@ -12,7 +13,11 @@ images; v0.0.6 is a published release with archived images, not a registry push.
   `deploy/images/Dockerfile.extender`.
 - A telemetry source: a mounted snapshot file, a per-node directory, or the
   optional collector DaemonSet with an image built from
-  `deploy/images/Dockerfile.collector`.
+  `deploy/images/Dockerfile.collector`. Admission mode requires a mounted
+  snapshot source and a ReadWriteOnce journal PVC.
+- A bearer-token Secret for the extender API or admission API; admission mode
+  refuses to render without one unless `admission.allowUnauthenticated=true` is
+  explicitly set.
 - An admin token Secret if you enable the collector or the operator console.
 
 ## Build the extender image
@@ -39,9 +44,14 @@ token is compared in constant time and is not written to the chart values.
 A minimal values file with a mounted snapshot and the admin listener:
 
 ```yaml
+registry: registry.example
 image:
-  repository: registry.example/gpu-reconcile-scheduler
+  repository: gpu-reconcile-scheduler
   tag: 0.0.6
+
+auth:
+  existingSecret: gpu-reconcile-admin
+  key: token
 
 admin:
   enabled: true
@@ -67,6 +77,57 @@ For one file per node, set `telemetry.snapshotDir` instead of
 push, see the multi-node note in
 [kube-scheduler extender](../integrations/kube-scheduler-extender.md).
 
+## Admission mode
+
+Admission mode runs `gpu-reconcile-scheduler serve` instead of the extender. It
+requires a trusted snapshot source, a bearer-token Secret (or explicit
+`admission.allowUnauthenticated=true`), and one ReadWriteOnce journal PVC. The
+chart forces a `Recreate` rollout so old and new pods do not overlap on the
+journal, keeps a chart-created PVC on uninstall, and rejects extender-only
+admin/collector/telemetry-snapshot/config options.
+
+```yaml
+registry: registry.example
+image:
+  repository: gpu-reconcile-scheduler
+  tag: 0.0.6
+
+auth:
+  existingSecret: gpu-reconcile-admission
+  key: token
+
+admission:
+  enabled: true
+  journalPath: /var/lib/gpu-reconcile/leases.json
+  telemetry:
+    snapshotPath: /etc/gpu/snapshot.json
+  persistence:
+    mountPath: /var/lib/gpu-reconcile
+    size: 1Gi
+    keepOnUninstall: true
+
+extraVolumes:
+  - name: telemetry
+    hostPath:
+      path: /var/lib/gpu
+      type: Directory
+extraVolumeMounts:
+  - name: telemetry
+    mountPath: /etc/gpu
+    readOnly: true
+```
+
+Create the admission token Secret:
+
+```bash
+kubectl -n gpu-reconcile-system create secret generic gpu-reconcile-admission \
+  --from-literal=token="$(openssl rand -hex 16)"
+```
+
+The admission service is single-writer and single-replica; it has no leader
+election, distributed fencing, or HA. TLS is optional but recommended outside
+a trusted development network.
+
 ## Install
 
 ```bash
@@ -78,16 +139,21 @@ helm upgrade --install gpu-reconcile-scheduler \
 
 ## Verify
 
+The image is distroless and has no shell or `wget`; verify through a port
+forward:
+
 ```bash
 kubectl -n gpu-reconcile-system get pods
-kubectl -n gpu-reconcile-system exec deploy/gpu-reconcile-scheduler -- \
-  wget -qO- http://127.0.0.1:8080/readyz
-kubectl -n gpu-reconcile-system exec deploy/gpu-reconcile-scheduler -- \
-  wget -qO- http://127.0.0.1:8080/metrics | grep extender_requests_total
+kubectl -n gpu-reconcile-system port-forward service/gpu-reconcile-scheduler 8080:8080 &
+curl -fsS http://127.0.0.1:8080/readyz
+curl -fsS http://127.0.0.1:8080/metrics | grep -E 'extender_requests_total|admission_requests_total'
 ```
 
-Point kube-scheduler at the Service with the configuration in
-[kube-scheduler extender](../integrations/kube-scheduler-extender.md).
+In extender mode, point kube-scheduler at the Service with the configuration
+in [kube-scheduler extender](../integrations/kube-scheduler-extender.md). In
+admission mode, call `/admit`, `/reserve`, `/complete`, `/abort`, `/activate`,
+`/unreserve`, `/heartbeat`, and `/status` as documented in
+[CLI](../integrations/cli.md).
 
 ## Pitfalls
 
@@ -100,6 +166,9 @@ Point kube-scheduler at the Service with the configuration in
   `collector.image`; the chart requires an admin Secret.
 - **The extender is node-level.** It does not enforce a card; see
   [device enforcement](../architecture/device-enforcement.md).
+- **Admission mode is single-writer, not HA.** A chart-created journal PVC is
+  annotated `helm.sh/resource-policy: keep` by default; back up and restore the
+  journal before recreating the release, and do not scale replicas above one.
 - **One replica.** There is no leader election, CRD, or admission webhook;
   lease persistence is opt-in via the single-writer journal, `recover`, and
   the `serve` admission API (Helm `admission.enabled` uses a ReadWriteOnce

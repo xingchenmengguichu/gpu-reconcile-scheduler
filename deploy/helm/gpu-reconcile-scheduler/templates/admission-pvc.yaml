@@ -3,6 +3,10 @@ apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
   name: {{ include "gpu-reconcile-scheduler.fullname" . }}-admission
+  {{- if .Values.admission.persistence.keepOnUninstall }}
+  annotations:
+    helm.sh/resource-policy: keep
+  {{- end }}
   labels:
     {{- include "gpu-reconcile-scheduler.labels" . | nindent 4 }}
     app.kubernetes.io/component: admission

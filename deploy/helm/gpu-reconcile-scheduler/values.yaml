@@ -77,6 +77,9 @@ extraArgs: []
 admission:
   enabled: false
   journalPath: /var/lib/gpu-reconcile/leases.json
+  # Admission mode refuses to render without auth.existingSecret unless this
+  # explicit unsafe opt-out is set.
+  allowUnauthenticated: false
   # Trusted card snapshots; one is required in admission mode. Mount the path
   # with extraVolumes/extraVolumeMounts. snapshotPath and snapshotDir are
   # mutually exclusive.
@@ -94,6 +97,8 @@ admission:
     mountPath: /var/lib/gpu-reconcile
     size: 1Gi
     storageClassName: ""
+    # Keep a chart-created PVC on helm uninstall to avoid deleting the journal.
+    keepOnUninstall: true
 
 # The chart can mount an existing ConfigMap containing config.json. The
 # extender loads it with -config; explicit command-line flags still win.

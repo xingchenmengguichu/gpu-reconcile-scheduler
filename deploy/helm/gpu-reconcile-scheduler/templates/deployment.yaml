@@ -16,6 +16,17 @@
 {{- if .Values.extraArgs }}
 {{- fail "extraArgs is only supported in extender mode; use the admission values" }}
 {{- end }}
+{{- $mountPath := trimSuffix "/" .Values.admission.persistence.mountPath }}
+{{- $journalPath := .Values.admission.journalPath }}
+{{- if or (eq $mountPath "") (eq $journalPath "") }}
+{{- fail "admission.journalPath and admission.persistence.mountPath are required" }}
+{{- end }}
+{{- if not (hasPrefix (printf "%s/" $mountPath) $journalPath) }}
+{{- fail "admission.journalPath must be under admission.persistence.mountPath" }}
+{{- end }}
+{{- if and (not .Values.auth.existingSecret) (not .Values.admission.allowUnauthenticated) }}
+{{- fail "admission mode requires auth.existingSecret or explicit admission.allowUnauthenticated=true" }}
+{{- end }}
 {{- end }}
 apiVersion: apps/v1
 kind: Deployment
@@ -25,6 +36,12 @@ metadata:
     {{- include "gpu-reconcile-scheduler.labels" . | nindent 4 }}
 spec:
   replicas: 1
+  {{- if .Values.admission.enabled }}
+  # Single-writer journal ownership requires stop-before-start rollout on the
+  # ReadWriteOnce PVC; two pods must not overlap.
+  strategy:
+    type: Recreate
+  {{- end }}
   revisionHistoryLimit: 3
   selector:
     matchLabels:
