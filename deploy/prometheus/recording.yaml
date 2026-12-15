@@ -16,3 +16,15 @@ groups:
           sum(rate(reconcile_decisions_total{decision="reject"}[5m]))
           /
           clamp_min(sum(rate(reconcile_decisions_total[5m])), 0.001)
+
+  - name: gpu-reconcile-admission
+    interval: 30s
+    rules:
+      - record: scheduler:admission_request_rate:5m
+        expr: sum(rate(admission_requests_total[5m]))
+
+      - record: scheduler:admission_error_ratio:5m
+        expr: >-
+          sum(rate(admission_errors_total[5m]))
+          /
+          clamp_min(sum(rate(admission_requests_total[5m])), 0.001)

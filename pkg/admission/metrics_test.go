@@ -35,6 +35,8 @@ func TestAdmissionMetrics(t *testing.T) {
 		`admission_leases{state="released"} 0`,
 		`admission_journal_epoch 0`,
 		`admission_journal_revision 1`,
+		`admission_ready 1`,
+		`admission_request_duration_seconds_count`,
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("metrics missing %q:\n%s", want, body)

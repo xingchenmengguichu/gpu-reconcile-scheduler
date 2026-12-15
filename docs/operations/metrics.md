@@ -32,17 +32,19 @@ The per-card gauges (`reconcile_gap_mib`, `directory_stale_cards`) are reset at 
 
 ## Admission service metrics
 
-`gpu-reconcile-scheduler serve` exposes `GET /metrics` on its API port. Like the extender, `/metrics` is outside the optional bearer token check. The registry is private to the process; the lease gauges are refreshed from the journal-backed store on each scrape.
+`gpu-reconcile-scheduler serve` exposes `GET /metrics` on its API port. Like the extender, `/metrics` is outside the optional bearer token check. The registry is private to the process; the lease gauges and epoch/revision are refreshed from a consistent journal snapshot on each scrape.
 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
-| `admission_requests_total` | counter | `method` | Requests to `admit`, `complete`, `abort`, and `status`, including rejected requests |
-| `admission_errors_total` | counter | `method`, `code` | Requests with status 400 or above; `code` is `bad_request`, `unauthorized`, `not_found`, `method_not_allowed`, `conflict`, `internal`, or `other` |
+| `admission_requests_total` | counter | `method` | Requests to `admit`, `reserve`, `complete`, `abort`, `activate`, `unreserve`, `heartbeat`, and `status`, including rejected requests |
+| `admission_errors_total` | counter | `method`, `code` | Requests with status 400 or above; `code` is `bad_request`, `unauthorized`, `not_found`, `method_not_allowed`, `conflict`, `unavailable`, `internal`, or `other` |
+| `admission_request_duration_seconds` | histogram | `method` | Admission handler request latency |
 | `admission_leases` | gauge | `state` | Leases in each state (`pending`, `active`, `released`, `expired`, `failed`) at scrape time |
 | `admission_journal_epoch` | gauge | none | Writer epoch last loaded or written by the store |
 | `admission_journal_revision` | gauge | none | Journal revision last loaded or written by the store |
+| `admission_ready` | gauge | none | 1 when the handler readiness callback is satisfied, 0 otherwise |
 
-These metrics describe one single-writer process. They do not imply multi-replica consistency, leader election, or high availability.
+These metrics describe one single-writer process. They do not imply multi-replica consistency, leader election, or high availability. The Helm chart's PrometheusRule is mode-aware: admission mode renders `AdmissionDown`, `AdmissionNotReady`, and `AdmissionErrorRateHigh` against the `admission` job, while extender mode keeps the reconcile/extender rules. The operations dashboard panels remain extender-oriented; admission metrics are exposed for alerts and direct queries rather than a new dashboard.
 
 ## Core metrics
 

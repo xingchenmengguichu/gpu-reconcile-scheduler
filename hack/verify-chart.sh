@@ -111,4 +111,17 @@ grep -q 'jobLabel: app.kubernetes.io/component' <<<"$mon" || fail "service monit
 grep -q 'app.kubernetes.io/component: extender' <<<"$mon" || fail "service component label missing"
 grep -q 'up{job="extender"} == 0' <<<"$mon" || fail "prometheus rule job label does not match"
 
+mon_admission="$(render \
+  --set admission.enabled=true \
+  --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json \
+  --set auth.existingSecret=ci-admission-token \
+  --set observability.serviceMonitor.enabled=true \
+  --set observability.prometheusRule.enabled=true)"
+grep -q 'app.kubernetes.io/component: admission' <<<"$mon_admission" || fail "admission component label missing"
+grep -q 'up{job="admission"} == 0' <<<"$mon_admission" || fail "admission down rule job label does not match"
+grep -q 'admission_errors_total' <<<"$mon_admission" || fail "admission error-rate rule missing"
+if grep -q 'up{job="extender"} == 0' <<<"$mon_admission"; then
+  fail "admission mode must not render extender down rule"
+fi
+
 echo "chart: render fixtures passed"

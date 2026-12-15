@@ -22,18 +22,21 @@ high availability?
    lease state only; cards come from a fresh measured snapshot and the directory
    is rebuilt from it.
 2. **Writers sharing one journal on one host serialize.** Every `Store`
-   operation takes an advisory sibling `.lock` file, then reloads/validates
-   before writing. Every journal rewrite advances a monotonic `revision`;
-   `Admit` reloads under the lock and saves only while disk state is unchanged,
-   and `Save` returns `ErrStaleRevision` instead of overwriting a newer
-   journal. A restarted process, an ordered handoff, or a concurrent sibling
-   writer sharing the journal on the same host therefore cannot admit capacity
-   that the previous writer already saved. The advisory lock assumes a local
-   or lock-honoring filesystem and is not leader election or multi-host
-   fencing.
+   mutation and `Snapshot`/`CheckWritable` takes an advisory sibling `.lock`
+   file. Mutations reload/validate before writing; `Save` checks the expected
+   revision without reloading; `Epoch`, `Revision`, and the in-memory `Manager`
+   accessor are local reads. Every journal rewrite advances a monotonic
+   `revision`; `Admit`/`Reserve` reload under the lock and save only while disk
+   state is unchanged, and `Save` returns `ErrStaleRevision` instead of
+   overwriting a newer journal. A restarted process, an ordered handoff, or a
+   concurrent sibling writer sharing the journal on the same host therefore
+   cannot admit capacity that the previous writer already saved. The advisory
+   lock assumes a local or lock-honoring filesystem and is not leader election
+   or multi-host fencing.
 3. **Atomic replacement.** `Journal.Save` writes a temp file in the journal
-   directory, syncs it, chmods it `0600`, and renames it over the target. A crash
-   leaves the old complete file or the new complete file, never a partial one.
+   directory, syncs it, chmods it `0600`, and renames it over the target, then
+   fsyncs the parent directory on Unix. A crash leaves the old complete file or
+   the new complete file, never a partial one.
 4. **Fail closed.** A missing journal is an empty store. A corrupt journal, an
    unknown version, or an invalid lease is an error; the process must not start
    and silently discard live leases.
@@ -132,27 +135,37 @@ journal-backed admission API from `pkg/admission`:
 - `POST /admit` resolves a pod's `card_id`/`node` from a trusted snapshot
   source (`-telemetry-snapshot` or `-telemetry-dir`), subtracts live leases that
   postdate the card sample from the free values, applies the measured gate and
-  feasibility checks, and persists an active lease with `Store.Admit`;
-  `-allow-request-cards` is an explicit unsafe development-only fallback;
+  feasibility checks under the writer lock (`Store.AdmitWithCheck`), and
+  persists an active lease; `-allow-request-cards` is an explicit unsafe
+  development-only fallback;
 - `POST /reserve`, `/activate`, `/unreserve`, `/complete`, and `/abort` move
   leases through `Store.Reserve` / `Activate` / `Unreserve` / `Complete` /
   `Abort`; `POST /heartbeat` updates persisted activity for active or pending
   leases;
-- `GET /status` reports epoch, revision, lease counts, and lease views;
+- `GET /status` reports a consistent `Store.Snapshot` (epoch, revision, lease
+  counts, and lease views); a fenced or stale writer returns HTTP 503;
 - `/healthz`, `/readyz`, and `/metrics` are unauthenticated when bearer auth is
-  configured; API routes require `Authorization: Bearer <token>`.
+  configured; API routes require `Authorization: Bearer <token>`. `/readyz`
+  fails closed on readiness/store errors, and startup runs a journal
+  writability probe before listening.
 
 `serve` performs an initial reclaim and optional retention compaction before
 listening, runs a background `Store.Reclaim` loop on `-interval`, compacts
-terminal leases older than `-retention`, and shuts down gracefully. TLS
+terminal leases older than `-retention`, and shuts down gracefully, waiting for
+the reclaim loop. `-idle-after=0` disables fixed-window reclaim; long-running
+clients must call `/heartbeat` to keep leases active. TLS
 (`-tls-cert`/`-tls-key`) and bearer auth (`ADMISSION_AUTH_TOKEN` or
 `-auth-token`) are optional. The Helm chart can run this mode with
-`admission.enabled=true`, mounting a ReadWriteOnce journal PVC and keeping
-replicas at one; extender-only admin/collector/telemetry options are rejected.
+`admission.enabled=true`, mounting a ReadWriteOnce journal PVC with a
+`Recreate` rollout, retaining the chart-created PVC on uninstall by default,
+requiring auth or an explicit unauthenticated opt-out, and rejecting
+extender-only admin/collector/telemetry/config options. It also renders
+mode-aware admission alerts and metrics.
 
-The service is still single-writer: it uses the same-host advisory lock,
-revision guard, and ordered-handoff epoch guard, does not elect a leader, has
-no distributed fencing, and does not attach a device. It is not a high
+The service is still single-writer and standalone: it uses the same-host
+advisory lock, revision guard, and ordered-handoff epoch guard, does not elect a
+leader, has no distributed fencing, does not integrate with the extender or
+kube-scheduler adapter, and does not attach a device. It is not a high
 availability deployment.
 
 ## Leader election boundary

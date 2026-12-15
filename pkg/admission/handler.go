@@ -191,9 +191,11 @@ func (w *statusWriter) Write(body []byte) (int, error) {
 
 func (h *Handler) instrument(method string, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		start := time.Now()
 		h.registry.Add("admission_requests_total", metrics.Labels{"method": method}, 1)
 		rec := &statusWriter{ResponseWriter: w}
 		next(rec, r)
+		h.registry.Observe("admission_request_duration_seconds", metrics.Labels{"method": method}, time.Since(start).Seconds())
 		if rec.status >= 400 {
 			h.registry.Add("admission_errors_total", metrics.Labels{
 				"method": method,
@@ -264,6 +266,13 @@ func (h *Handler) updateGauges() error {
 	h.registry.ReplaceGauge("admission_leases", series)
 	h.registry.Set("admission_journal_epoch", nil, float64(snap.Epoch))
 	h.registry.Set("admission_journal_revision", nil, float64(snap.Revision))
+	ready := 1.0
+	if h.ready != nil {
+		if err := h.ready(); err != nil {
+			ready = 0
+		}
+	}
+	h.registry.Set("admission_ready", nil, ready)
 	return nil
 }
 
