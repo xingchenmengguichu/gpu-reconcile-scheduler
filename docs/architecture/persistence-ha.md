@@ -124,10 +124,12 @@ scheduling is not wired into the recovery loop.
 
 ## Leader election boundary
 
-A production design needs three pieces, only the handoff guard is implemented:
+[RFC 0001](../rfcs/0001-leader-election-fencing.md) is the draft design for
+multi-host ownership and fencing. It is not implemented; the three pieces below
+remain open.
 
 1. **Ownership.** A Kubernetes `Lease` or equivalent object names the active
-   writer and renews it. Not implemented.
+   writer and renews it. Not implemented. Ownership alone is not fencing.
 2. **Fencing epoch and revision.** The journal records an optional `epoch` (0
    when absent) and `revision` (0 when absent). `Store.Takeover` increments and
    persists the epoch; a stale store returns `ErrFenced` after the new epoch
