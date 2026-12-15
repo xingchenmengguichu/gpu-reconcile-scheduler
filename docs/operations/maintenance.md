@@ -17,6 +17,7 @@
 | Dependency update | Weekly, through Dependabot |
 | Evidence re-run | Every release and every behavior change |
 | Stale issue sweep | Monthly |
+| Scorecard and gap-register review | Monthly, and after every behavior change batch; refresh `assessment-2026-12.md` and the authoritative gap register |
 
 ## Ownership
 

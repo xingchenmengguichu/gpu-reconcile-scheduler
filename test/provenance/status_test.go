@@ -20,11 +20,14 @@ func TestStatusClaimsAreConsistent(t *testing.T) {
 		},
 		"ROADMAP.md": {
 			"open P0 (F-03)",
+			"it has no consumer or CLI",
+			"wire the library into a queue or scorer",
 		},
 		"docs/architecture/design-review.md": {
 			"not compiled in CI",
 			"10k-card p99 budget is still open",
 			"adapter hooks are still TODOs",
+			"reclaim after restore and any background controller are unproven",
 		},
 		"docs/architecture/assessment-2026-12.md": {
 			"no generation-change test",
@@ -32,6 +35,10 @@ func TestStatusClaimsAreConsistent(t *testing.T) {
 			"F-03 and the adapter hooks remain open",
 			"No 10k-card p99 or sustained-scale evidence",
 			"The framework adapter compiles but its hooks are stubs",
+		},
+		"docs/security/threat-model.md": {
+			"a cross-channel check is not implemented",
+			"reclaim after restore is not scheduled",
 		},
 		"evidence/idle-reclaim.md": {
 			"restart loses every lease",
@@ -59,7 +66,7 @@ func TestStatusClaimsAreConsistent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read gap register: %v", err)
 	}
-	for _, id := range []string{"G-01", "G-02", "G-03", "G-08", "G-09", "G-13", "G-17", "G-18", "G-19", "G-20", "G-21", "G-22", "G-23", "G-24", "G-25"} {
+	for _, id := range []string{"G-01", "G-02", "G-03", "G-08", "G-09", "G-10", "G-12", "G-13", "G-17", "G-18", "G-19", "G-20", "G-21", "G-22", "G-23", "G-24", "G-25"} {
 		row := registerRow(t, string(register), id)
 		if !strings.HasSuffix(strings.TrimSpace(row), "| `done` |") {
 			t.Errorf("%s is not marked done in the gap register: %s", id, row)

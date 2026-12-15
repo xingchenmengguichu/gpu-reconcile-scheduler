@@ -1,6 +1,6 @@
 # Threat model
 
-This page names the assets, the actors, the trust boundaries, and the threats the reference core does and does not handle. It is not a certification.
+This page names the assets, the actors, the trust boundaries, and the threats the reference core does and does not handle. It is not a certification; the incomplete external scan is recorded in [scan-limitations.md](scan-limitations.md).
 
 ## Assets
 
@@ -31,9 +31,9 @@ This page names the assets, the actors, the trust boundaries, and the threats th
 | Threat | Impact | Mitigation | Residual risk |
 |---|---|---|---|
 | Forged declared request | Overcommit | Feasibility check and measured gate | A tenant can still request more than it uses |
-| Forged measured value | Unsafe bind or false reject | Stale rejection and the margin gate; a cross-channel check is not implemented | A privileged node root can forge both channels |
+| Forged measured value | Unsafe bind or false reject | Stale rejection and the margin gate; opt-in `pkg/trust` cross-channel check exists but is not wired into the default gate or extender | A privileged node root can forge both channels; collusion and in-tolerance false reports are not detected |
 | Stale replay | Unsafe bind | `Card.Stale` and the telemetry max-age policy | The adapter must set the flag correctly |
-| Lease leak | Stranded capacity | Terminal states and `Executor.Reclaim` | A restart loses unsaved leases; reclaim after restore is not scheduled (G-13) |
+| Lease leak | Stranded capacity | Terminal states, `Executor.Reclaim`, and `RestoreFromJournal` reclaim-before-serving (G-13) | Unsaved leases are lost on a crash before save; no background controller, leader election, or fencing (G-02 boundary) |
 | Extender spoofing | Wrong admission decisions | TLS, optional bearer token, and in-cluster network policy | A shared token does not identify the scheduler |
 | Request flood | CPU or memory denial of service | 1 MiB body limit and server timeouts; no per-client rate limit | A trusted network is assumed |
 | Malicious image | Supply-chain compromise | Distroless base, SBOM, cosign signatures | Image archives are signed release artifacts but are not pushed to a registry |

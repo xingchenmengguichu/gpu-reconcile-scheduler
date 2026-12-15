@@ -44,7 +44,7 @@ The contribution is the gate and the occupancy contract.
 |---|---|---|
 | Stale telemetry | The gate rejects the card | It does not refresh or repair the source |
 | Wrong measured value | The gate can reject a good card or admit a bad one | It does not validate the sensor |
-| Process restart | Leases survive only with the opt-in journal; metrics and directory state are lost | `Snapshot`/`Restore` plus a single-writer journal exist; no service wiring, leader election, fencing, or reclaim-after-restart test (G-02, G-13) |
+| Process restart | Leases survive with the opt-in single-writer journal; metrics and directory state still reset | `RestoreFromJournal` rebuilds occupancy and runs reclaim before serving (G-13); no service wiring, background controller, leader election, or fencing (G-02 boundary) |
 | Card removed from the cluster | Per-card gauges reset on each filter request | A concurrent request can overwrite the set; no cross-process TTL |
 | Multiple replicas | Two schedulers can admit the same card | No leader election or distributed lock |
 | Extender timeout | The caller decides whether to fall back | The extender has server timeouts and a request size limit, but no circuit breaker |
@@ -82,7 +82,7 @@ The gate is complementary to these systems. It could sit inside a scheduler, und
 
 1. Can the gate run inside kube-scheduler's PreFilter and Reserve without a separate extender?
 2. What is the false-reject rate under noisy or delayed telemetry? Partially answered by the synthetic decision-level sweep: at σ=64 MiB and margin 128 MiB, false admits 0.021%, false rejects 1.382%, stale accepts 0 (`evidence/telemetry-noise.md`); real DCGM noise and delayed/correlated traces remain open.
-3. How should leases persist and recover after a restart? Partially answered: a single-writer journal and restart tests exist (G-02); leader election, fencing, service wiring, and reclaim after restore remain (G-13).
+3. How should leases persist and recover after a restart? Partially answered: a single-writer journal and restart tests exist (G-02), and `RestoreFromJournal` rebuilds occupancy and runs reclaim before serving (G-13); leader election, fencing, and service wiring remain.
 4. What is the p99 decision latency at 10,000 cards and 1,000 tenants? Partially answered on one Windows host: full-scan gate/scored p99 1.51-2.00 ms, 500 samples per path (`evidence/scale-10k.md`); it does not cover other hardware, bind/API calls, or concurrent load.
 5. Does the cumulative ledger compose with quota borrowing? The queue/quota boundary is documented in [quota-boundary.md](quota-boundary.md) with a contract test; a real quota/ledger composition and controller integration remain open.
 6. What margin policy fits each GPU model and driver version?

@@ -30,10 +30,12 @@ require a code-owner review while the project is solo.
 
 `ci gate` is the only required context. It is a job in
 [the CI workflow](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/.github/workflows/ci.yml) that waits for
-`build and test`, `repository guards`, `plugin module`, `lint`,
+`build and test`, `repository guards`, `plugin module`, `dra module`, `lint`,
 `observability assets`, and `dco sign-off`. A failure in any of them fails the
 gate; an intentional skip is allowed with a notice. The job-level and
-workflow-level skip rules are documented in [ci.md](ci.md).
+workflow-level skip rules are documented in [ci.md](ci.md). Optional contexts
+and ruleset changes are listed in
+[the CI contexts proposal](ci-contexts-proposal.md).
 
 Keeping one context means a new CI job does not require a ruleset edit as long
 as the gate depends on it. Do not add individual CI jobs as required contexts.
