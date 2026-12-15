@@ -21,7 +21,7 @@ The project does not claim:
 | Not claimed | Why |
 |---|---|
 | Raw throughput advantage | No same-workload throughput benchmark exists in this repository |
-| Production readiness | In-memory default; opt-in lease journal with same-host writer lock/revision guard, `recover`, and `recover -watch`; no multi-host leader election, HA, upgrade story, or admission-service wiring |
+| Production readiness | In-memory default; opt-in lease journal with same-host writer lock/revision guard, `recover`, `recover -watch`, and the single-writer `serve` admission API/Helm PVC mode; no multi-host leader election, HA, upgrade story, or device enforcement |
 | Validation on a real multi-node GPU cluster | Single-card anchor and two-node kind DRA fixture; no real multi-node GPU |
 | Real OOM prevention measured on hardware | Real OOM cannot be measured on the single-card platform |
 | A same-workload win over Volcano, Kueue, KAI, or HAMi | No head-to-head run; [upstream.md](../docs/comparisons/upstream.md) compares mechanisms only |

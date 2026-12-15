@@ -8,14 +8,14 @@ The reference core is a research prototype. This page covers the signals you can
 |---|---|---|
 | Reference core and simulator | Stable | Runs the loop in one process; no cluster |
 | HTTP decision service | Beta | Filter, prioritize, and plan preemption over HTTP; no bind |
-| CLI and MCP | Beta | One binary; read-only tools, a config validator, a read-only capacity audit command, and a single-writer journal recovery command ([CLI](../integrations/cli.md)) |
+| CLI and MCP | Beta | One binary; read-only tools, a config validator, a read-only capacity audit command, a single-writer journal recovery command, and the single-writer `serve` admission API ([CLI](../integrations/cli.md)) |
 | File telemetry | Beta | `nvidia-smi` snapshot parser and exporter source |
 | Telemetry collector | Beta | `telemetry collect -push-url`; optional Helm DaemonSet; a local/CI kind e2e checks the push and filter path; the collector image is not published. See [collector.md](collector.md) |
 | Operator console | Beta | Separate admin listener; margin, age, weights, gate switch |
 | DRA driver | Prototype | `plugins/dra-driver`: kubelet registration, ResourceSlice publication, CDI devices, prepared-claim journal; kind conformance with synthetic devices |
 | kube-scheduler adapter | Alpha | The tagged framework adapter implements PreFilter validation/caching, Filter, Score, Reserve, PreBind, Unreserve, and a Bind callback with an injected `CardSource`; the shared lifecycle is in `pkg/plugin`. No real kube-scheduler cluster run or device enforcement |
 
-The core keeps cards, leases, events, and metrics in memory by default. `pkg/lease` now offers a JSON journal for lease state, with atomic replacement, a reload-before-admit conflict check, and a same-host advisory writer lock plus revision guard; cards, events, and metrics still reset on restart. The recovery sequence, the shared-journal writer boundary, and the missing multi-host leader election are in [persistence and HA](../architecture/persistence-ha.md). A deployment that needs durability or multiple replicas must still add the missing pieces before it can be operated as a service.
+The core keeps cards, leases, events, and metrics in memory by default. `pkg/lease` offers a JSON journal for lease state, with atomic replacement, a reload-before-admit conflict check, and a same-host advisory writer lock plus revision guard; cards, events, and metrics still reset on restart. `pkg/admission` and `gpu-reconcile-scheduler serve` expose a single-writer journal-backed admission API with persisted lifecycle, reclaim/retention, and Prometheus metrics; the Helm chart can run it with a ReadWriteOnce PVC. The recovery sequence, the shared-journal writer boundary, and the missing multi-host leader election are in [persistence and HA](../architecture/persistence-ha.md). A deployment that needs multiple replicas or high availability must still add the missing pieces before it can be operated as a service.
 
 ## Signals
 

@@ -129,11 +129,12 @@ occupancy contract, not a new scheduling algorithm.
 | Core exporter (reference) | beta | scenario and snapshot-file sources; a production adapter replaces it |
 | Plugin core (scheduler-agnostic) | beta | Filter, Score, Reserve, PreBind, Unreserve, Bind callback |
 | HTTP decision service | beta | card-based filter, prioritize, and preemption planning; no bind |
+| Admission service | beta | single-writer journal-backed HTTP API (`serve`) with gate/feasibility checks, lifecycle, reclaim/retention, metrics, and optional Helm PVC mode; no HA |
 | Standard kube-scheduler extender | beta | `/extender/{filter,prioritize,preempt}`; node-level, needs a telemetry snapshot; no device enforcement |
 | Gang and preemption planning | beta | all-or-none placement and victim selection; not wired to a cluster |
 | DRA driver (fixture) | prototype | `plugins/dra-driver`: ResourceSlice, CDI, kubelet registration; single/two-node kind conformance; synthetic devices |
 | Partition planner | prototype | placement plans only; DRA and CDI are not implemented |
-| CLI and MCP server | beta | one binary, read-only MCP tools |
+| CLI and MCP server | beta | one binary, read-only MCP tools, plus `recover` and the single-writer `serve` admission API |
 | Observability stack | beta | Prometheus, Alertmanager, Grafana, file telemetry, runbook |
 | Operator console | beta | separate admin listener, disabled by default; margin, age, weights, gate switch |
 | Telemetry collector | beta | `telemetry collect` and Helm DaemonSet; local/CI kind e2e checks the admin push and filter path; image not published |

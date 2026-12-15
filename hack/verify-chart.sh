@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Render the Helm chart with the fixtures that lock the configuration contract:
 # no hardcoded margin/max-age flags, a writable admin telemetry directory, a
-# collector security-context override, and a single job label shared by the
-# ServiceMonitor and PrometheusRule.
+# collector security-context override, single-writer admission mode with a PVC,
+# and a single job label shared by the ServiceMonitor and PrometheusRule.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -73,6 +73,26 @@ collector="$(render \
   --set collector.securityContext.readOnlyRootFilesystem=false)"
 grep -q 'image: "registry.example/collector:v1"' <<<"$collector" || fail "collector image override not rendered"
 grep -q 'readOnlyRootFilesystem: false' <<<"$collector" || fail "collector security override not rendered"
+
+admission="$(render --set admission.enabled=true --set auth.existingSecret=ci-admission-token)"
+grep -q 'command:.*serve' <<<"$admission" || fail "admission serve command missing"
+grep -q -- '-journal=/var/lib/gpu-reconcile/leases.json' <<<"$admission" || fail "admission journal flag missing"
+grep -q -- '-retention=0s' <<<"$admission" || fail "admission retention flag missing"
+grep -q -- 'ADMISSION_AUTH_TOKEN' <<<"$admission" || fail "admission auth env missing"
+grep -q 'name: admission-data' <<<"$admission" || fail "admission data volume missing"
+grep -q 'claimName: gpu-reconcile-scheduler-admission' <<<"$admission" || fail "admission PVC claim missing"
+grep -q 'kind: PersistentVolumeClaim' <<<"$admission" || fail "admission PVC not rendered"
+grep -q 'app.kubernetes.io/component: admission' <<<"$admission" || fail "admission component label missing"
+
+claim="$(render --set admission.enabled=true --set admission.persistence.existingClaim=ci-claim)"
+grep -q 'claimName: ci-claim' <<<"$claim" || fail "existing admission claim not rendered"
+if grep -q 'kind: PersistentVolumeClaim' <<<"$claim"; then
+  fail "existing admission claim must not create a PVC"
+fi
+
+if render --set admission.enabled=true --set admin.enabled=true >/dev/null 2>&1; then
+  fail "admission mode must reject admin.enabled"
+fi
 
 mon="$(render --set observability.serviceMonitor.enabled=true --set observability.prometheusRule.enabled=true)"
 grep -q 'jobLabel: app.kubernetes.io/component' <<<"$mon" || fail "service monitor jobLabel missing"
