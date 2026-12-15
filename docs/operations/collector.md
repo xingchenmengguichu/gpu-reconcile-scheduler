@@ -27,12 +27,14 @@ gpu-reconcile-scheduler telemetry collect \
   -input /tmp/gpu.csv \
   -output /tmp/snapshot.json \
   -node "$NODE_NAME" \
-  -push-url "http://gpu-reconcile-scheduler:9091/admin/telemetry?node=$NODE_NAME" \
+  -push-url "http://gpu-reconcile-scheduler:9091/admin/telemetry" \
   -push-token-env EXTENDER_ADMIN_TOKEN
 ```
 
-The admin endpoint requires the `node` query parameter. The CLI posts the URL
-as-is, so include it (the Helm chart appends it automatically).
+The admin endpoint requires the `node` query parameter. The CLI appends
+`node=<node>` when the URL has no node query, accepts an explicit node query
+that matches `-node`, and rejects a mismatch. `-node` is required with
+`-push-url`; an explicit `?node=$NODE_NAME` is still accepted.
 
 The command writes the snapshot locally and then POSTs the same JSON to the
 admin endpoint. The endpoint appends its own deterministic file name, validates
@@ -52,7 +54,7 @@ that state can write a small JSON file and pass it with `-declared-file`:
 ```json
 {
   "cards": {
-    "card-0": {"declared_free_mib": 6144, "used_slices": 2},
+    "card-0": {"declared_free_mib": 6144, "used_slices": 2, "sensitive_used_mib": 512},
     "card-1": {"declared_free_mib": 7168, "used_slices": 1}
   }
 }
@@ -64,8 +66,9 @@ pushing. Rules:
 - Every card ID must exist in the nvidia-smi output; an unknown ID is an error.
 - `declared_free_mib` must be within `0..memory_mib`.
 - `used_slices` must be within `0..slice_count`.
+- `sensitive_used_mib` must be within `0..used_mib` and `0..memory_mib`.
 - A field or a card that is omitted keeps the nvidia-smi fallback (`declared =
-  free`, `used_slices = 0`).
+  free`, `used_slices = 0`, `sensitive_used_mib = 0`).
 - Unknown JSON fields are rejected.
 
 With this file, `reconcile_gap_mib` and the slice feasibility check see the
@@ -128,9 +131,10 @@ Without a `-declared-file`, the CSV has four fields, so the snapshot reports
   fire from this path.
 - The measured free-memory check and the sample-age check still work.
 
-The declared view currently carries `declared_free_mib` and `used_slices`.
-`sensitive_used_mib` is not yet accepted by the parser; the writer cannot
-attribute sensitive memory through this path yet (G-23).
+The declared view carries `declared_free_mib`, `used_slices`, and
+`sensitive_used_mib`. The nvidia-smi CSV has no process attribution, so the
+collector cannot derive `sensitive_used_mib` from it; an allocator view may
+supply the value and the parser validates and preserves it.
 
 ## Security and failure behavior
 
