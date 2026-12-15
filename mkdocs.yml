@@ -56,6 +56,8 @@ nav:
       - Design review: docs/architecture/design-review.md
       - Assessment 2026-12: docs/architecture/assessment-2026-12.md
       - Thesis alignment 2026-12: docs/architecture/thesis-alignment-2026-12.md
+      - Mathematical model: docs/architecture/math-model.md
+      - Experiment methodology: docs/architecture/experiment-methodology.md
       - Persistence and HA: docs/architecture/persistence-ha.md
       - Device enforcement: docs/architecture/device-enforcement.md
   - Interfaces: docs/interfaces/README.md
