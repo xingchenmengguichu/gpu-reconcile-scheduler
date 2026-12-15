@@ -71,8 +71,13 @@ concurrent deployment needs:
 - a fencing mechanism so a paused old leader cannot write after a new leader
   takes over.
 
-Neither is implemented. The RFC deliberately stops at the single-writer
-boundary, and the scorecard does not claim HA.
+`Store.Takeover` provides an ordered-handoff epoch guard: it reloads the
+journal, increments and persists the epoch, and a stale store returns
+`ErrFenced` on its next `Admit`, `Save`, or `Reload`. This is not leader
+election or a distributed lock: the epoch check and write are not atomic, so a
+paused writer that has not yet observed the takeover remains a concurrent-write
+hazard. The deployment contract is still one writer, and the scorecard does not
+claim HA.
 
 ## Failure modes
 
@@ -84,6 +89,7 @@ boundary, and the scorecard does not claim HA.
 | Corrupt or unknown-version journal | `OpenStore` returns an error and the process must not serve | Restore the last good journal or explicitly start empty after reconciliation |
 | Disk full or rename failure | `Admit` marks the new lease failed and returns an error; the caller must not treat the placement as admitted | Fix storage and retry |
 | Stale pending lease | `Restore` keeps it; the caller runs reclaim before new admissions | Confirm the reservation timeout and reclaim |
+| Stale writer after takeover | The old `Store` returns `ErrFenced` on `Admit`, `Save`, or `Reload`; the journal keeps the new epoch | Stop the old writer and restart it from the journal |
 | Concurrent writers | Unsupported; last rename wins and both writers can overcommit | Elect one writer; do not run two |
 
 The journal retains terminal leases so sequence numbers and audit history
@@ -92,15 +98,19 @@ policy before this is operated as a service.
 
 ## Leader election boundary
 
-A production design needs three pieces this RFC does not implement:
+A production design needs three pieces, only the handoff guard is implemented:
 
 1. **Ownership.** A Kubernetes `Lease` or equivalent object names the active
-   writer and renews it.
-2. **Fencing.** The journal records an epoch, and storage rejects a write from an
-   older epoch. The current file format has no epoch field.
-3. **Takeover.** A new leader reloads the journal, reconciles the directory, runs
-   reclaim, then serves. The reload-and-reconcile sequence already exists; the
-   election and fencing do not.
+   writer and renews it. Not implemented.
+2. **Fencing epoch.** The journal records an optional `epoch` (0 when absent),
+   `Store.Takeover` increments and persists it, and a stale store returns
+   `ErrFenced` after the new epoch appears. This guards an ordered handoff; it
+   does not make concurrent writes safe because the check and save are not
+   atomic.
+3. **Takeover.** A new leader reloads the journal, calls `Takeover`, reconciles
+   the directory, runs reclaim, then serves. `RestoreFromJournal`/the `recover`
+   CLI cover reload and reclaim; the election itself and an external lock remain
+   unimplemented.
 
 Until those exist, the deployment contract is one replica with a persistent
 volume, or a manual stop-before-start handoff.
@@ -130,7 +140,7 @@ library/CLI boundary rather than as a running production controller.
 ## Acceptance
 
 ```bash
-go test ./pkg/lease -run 'TestJournalRoundTripAndSequence|TestStoreRejectsDoubleAdmitAfterRestart|TestStoreRejectsPodLargerThanCard|TestOpenStoreRejectsCorruptJournal|TestJournalMissingFileIsEmpty' -v
+go test ./pkg/lease -run 'TestJournalRoundTripAndSequence|TestStoreRejectsDoubleAdmitAfterRestart|TestStoreTakeoverFencesOldWriter|TestStoreTakeoverStartsEpochOnMissingJournal|TestStoreRejectsPodLargerThanCard|TestOpenStoreRejectsCorruptJournal|TestJournalMissingFileIsEmpty' -v
 go test ./pkg/execute -run 'TestRestoreFromJournalReclaimsIdleAndKeepsLiveCapacity|TestRestoreFromJournalFailsClosedOnBadOccupancy' -v
 go test ./pkg/lease ./pkg/execute
 go test ./internal/cli -run TestRecoverCommandReclaimsIdleAndKeepsLive -v
@@ -140,6 +150,11 @@ go test ./internal/cli -run TestRecoverCommandReclaimsIdleAndKeepsLive -v
   continues the lease sequence.
 - `TestStoreRejectsDoubleAdmitAfterRestart` opens the same journal in a second
   store and rejects an overcommit and a duplicate pod.
+- `TestStoreTakeoverFencesOldWriter` bumps the journal epoch through `Takeover`,
+  proves the old store returns `ErrFenced` on `Admit`/`Save`/`Reload`, and shows
+  the new store can admit and reopen with the new epoch.
+- `TestStoreTakeoverStartsEpochOnMissingJournal` starts at epoch 1 for a missing
+  journal and fails closed when the journal disappears after epoch 0.
 - `TestStoreRejectsPodLargerThanCard` rejects a pod that cannot fit an empty
   card.
 - `TestOpenStoreRejectsCorruptJournal` fails closed on invalid JSON, an unknown

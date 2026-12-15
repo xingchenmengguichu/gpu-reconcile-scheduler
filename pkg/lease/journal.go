@@ -22,37 +22,55 @@ const journalVersion = 1
 
 type journalFile struct {
 	Version int           `json:"version"`
+	Epoch   uint64        `json:"epoch,omitempty"`
 	Leases  []model.Lease `json:"leases"`
+}
+
+func (j *Journal) loadFile() (journalFile, bool, error) {
+	if j.Path == "" {
+		return journalFile{}, false, fmt.Errorf("lease: journal path is empty")
+	}
+	data, err := os.ReadFile(j.Path)
+	if errors.Is(err, os.ErrNotExist) {
+		return journalFile{Version: journalVersion}, false, nil
+	}
+	if err != nil {
+		return journalFile{}, false, fmt.Errorf("lease: read journal %s: %w", j.Path, err)
+	}
+	var file journalFile
+	if err := json.Unmarshal(data, &file); err != nil {
+		return journalFile{}, false, fmt.Errorf("lease: decode journal %s: %w", j.Path, err)
+	}
+	if file.Version != journalVersion {
+		return journalFile{}, false, fmt.Errorf("lease: journal %s has version %d, want %d", j.Path, file.Version, journalVersion)
+	}
+	return file, true, nil
 }
 
 // Load returns the saved leases. A missing file is an empty journal; a
 // corrupt file or an unknown version is an error, because silently dropping
 // active leases would free capacity twice.
 func (j *Journal) Load() ([]model.Lease, error) {
-	if j.Path == "" {
-		return nil, fmt.Errorf("lease: journal path is empty")
-	}
-	data, err := os.ReadFile(j.Path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, fmt.Errorf("lease: read journal %s: %w", j.Path, err)
-	}
-	var file journalFile
-	if err := json.Unmarshal(data, &file); err != nil {
-		return nil, fmt.Errorf("lease: decode journal %s: %w", j.Path, err)
-	}
-	if file.Version != journalVersion {
-		return nil, fmt.Errorf("lease: journal %s has version %d, want %d", j.Path, file.Version, journalVersion)
+	file, exists, err := j.loadFile()
+	if err != nil || !exists {
+		return nil, err
 	}
 	return file.Leases, nil
 }
 
 // Save replaces the journal atomically: write a temp file in the same
 // directory, sync it, then rename over the target. A crash leaves either the
-// old complete file or the new complete file, never a partial one.
+// old complete file or the new complete file, never a partial one. The
+// existing epoch is preserved when the file is readable.
 func (j *Journal) Save(leases []model.Lease) error {
+	epoch := uint64(0)
+	if file, exists, err := j.loadFile(); err == nil && exists {
+		epoch = file.Epoch
+	}
+	return j.saveWithEpoch(leases, epoch)
+}
+
+func (j *Journal) saveWithEpoch(leases []model.Lease, epoch uint64) error {
 	if j.Path == "" {
 		return fmt.Errorf("lease: journal path is empty")
 	}
@@ -60,7 +78,7 @@ func (j *Journal) Save(leases []model.Lease) error {
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return fmt.Errorf("lease: create journal dir: %w", err)
 	}
-	data, err := json.Marshal(journalFile{Version: journalVersion, Leases: leases})
+	data, err := json.Marshal(journalFile{Version: journalVersion, Epoch: epoch, Leases: leases})
 	if err != nil {
 		return fmt.Errorf("lease: encode journal: %w", err)
 	}
@@ -95,18 +113,26 @@ func (j *Journal) Save(leases []model.Lease) error {
 
 // ErrConflict reports a placement that would overcommit a card or duplicate a
 // live pod. ErrCapacity reports a pod that cannot fit an empty card at all.
+// ErrFenced reports a writer whose journal epoch was superseded by a takeover.
 var (
 	ErrConflict = errors.New("lease: placement conflicts with a live lease")
 	ErrCapacity = errors.New("lease: pod does not fit the card")
+	ErrFenced   = errors.New("lease: writer epoch is stale")
 )
 
 // Store couples a Manager with a journal for restart-safe admission. It is
-// single-writer: only the elected leader may call Admit or Save. A caller
-// that mutates Manager() directly must call Save afterwards.
+// single-writer: only the elected leader may call Admit, Save, or Takeover. A
+// caller that mutates Manager() directly must call Save afterwards.
+//
+// epoch is an ordered-handoff fencing guard, not leader election: Takeover
+// increments and persists it, and a stale store returns ErrFenced on its next
+// Admit/Save. Concurrent writers still need an external lock or leader
+// election because the epoch check and write are not atomic.
 type Store struct {
 	mu      sync.Mutex
 	manager *Manager
 	journal *Journal
+	epoch   uint64
 }
 
 // OpenStore loads the journal, if any, into a new manager. A missing file is
@@ -114,22 +140,33 @@ type Store struct {
 func OpenStore(path string) (*Store, error) {
 	journal := &Journal{Path: path}
 	manager := New()
+	var epoch uint64
 	if path != "" {
-		leases, err := journal.Load()
+		file, exists, err := journal.loadFile()
 		if err != nil {
 			return nil, err
 		}
-		if err := manager.Restore(leases); err != nil {
-			return nil, err
+		if exists {
+			epoch = file.Epoch
+			if err := manager.Restore(file.Leases); err != nil {
+				return nil, err
+			}
 		}
 	}
-	return &Store{manager: manager, journal: journal}, nil
+	return &Store{manager: manager, journal: journal, epoch: epoch}, nil
 }
 
 // Manager returns the underlying manager. Direct mutations are not persisted
 // until Save. Admit reloads the journal first, so an unsaved direct mutation
 // can be discarded; use Save before handing off to another writer.
 func (s *Store) Manager() *Manager { return s.manager }
+
+// Epoch returns the writer epoch loaded from the journal.
+func (s *Store) Epoch() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.epoch
+}
 
 // Reload replaces the in-memory state with the journal. It is the handoff
 // path when a second process takes over the same single-writer journal.
@@ -139,22 +176,82 @@ func (s *Store) Reload() error {
 	return s.reloadLocked()
 }
 
+func (s *Store) checkEpochLocked() (journalFile, bool, error) {
+	if s.journal.Path == "" {
+		return journalFile{}, false, nil
+	}
+	file, exists, err := s.journal.loadFile()
+	if err != nil {
+		return journalFile{}, false, err
+	}
+	if !exists {
+		if s.epoch > 0 {
+			return journalFile{}, false, fmt.Errorf("%w: journal disappeared at epoch %d", ErrFenced, s.epoch)
+		}
+		return file, false, nil
+	}
+	if file.Epoch > s.epoch {
+		return journalFile{}, false, fmt.Errorf("%w: journal epoch %d is newer than writer epoch %d", ErrFenced, file.Epoch, s.epoch)
+	}
+	if file.Epoch < s.epoch {
+		return journalFile{}, false, fmt.Errorf("%w: journal epoch %d is older than writer epoch %d", ErrFenced, file.Epoch, s.epoch)
+	}
+	return file, true, nil
+}
+
 func (s *Store) reloadLocked() error {
 	if s.journal.Path == "" {
 		return nil
 	}
-	leases, err := s.journal.Load()
+	file, exists, err := s.checkEpochLocked()
 	if err != nil {
 		return err
 	}
-	return s.manager.Restore(leases)
+	if !exists {
+		return s.manager.Restore(nil)
+	}
+	return s.manager.Restore(file.Leases)
 }
 
-// Save writes the current snapshot to the journal.
+// Save writes the current snapshot to the journal after checking that no newer
+// takeover has appeared on disk.
 func (s *Store) Save() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.journal.Save(s.manager.Snapshot())
+	if _, _, err := s.checkEpochLocked(); err != nil {
+		return err
+	}
+	return s.journal.saveWithEpoch(s.manager.Snapshot(), s.epoch)
+}
+
+// Takeover reloads the journal, increments the writer epoch, and persists the
+// reloaded leases under the new epoch. An older Store sees the higher epoch and
+// returns ErrFenced on its next Admit or Save. This is an ordered handoff
+// guard, not leader election: stop the old writer before calling Takeover, and
+// do not run two writers concurrently.
+func (s *Store) Takeover() (uint64, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.journal.Path == "" {
+		return 0, fmt.Errorf("lease: journal path is empty")
+	}
+	file, exists, err := s.checkEpochLocked()
+	if err != nil {
+		return 0, err
+	}
+	if exists {
+		if err := s.manager.Restore(file.Leases); err != nil {
+			return 0, err
+		}
+	} else if err := s.manager.Restore(nil); err != nil {
+		return 0, err
+	}
+	next := s.epoch + 1
+	if err := s.journal.saveWithEpoch(s.manager.Snapshot(), next); err != nil {
+		return 0, err
+	}
+	s.epoch = next
+	return next, nil
 }
 
 // Admit reloads the journal, checks that the placement fits the card's live
@@ -178,7 +275,7 @@ func (s *Store) Admit(pod model.Pod, placement model.Placement, card model.Card,
 		return model.Lease{}, err
 	}
 	created := s.manager.Acquire(pod, placement, nowMillis)
-	if err := s.journal.Save(s.manager.Snapshot()); err != nil {
+	if err := s.journal.saveWithEpoch(s.manager.Snapshot(), s.epoch); err != nil {
 		s.manager.Claim(created.ID, []model.LeaseState{model.LeaseActive}, model.LeaseFailed, nowMillis)
 		return model.Lease{}, fmt.Errorf("lease: persist admission: %w", err)
 	}

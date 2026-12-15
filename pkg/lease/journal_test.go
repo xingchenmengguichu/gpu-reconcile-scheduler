@@ -152,3 +152,80 @@ func TestJournalMissingFileIsEmpty(t *testing.T) {
 		t.Fatalf("journal not created: %v", err)
 	}
 }
+
+func TestStoreTakeoverFencesOldWriter(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "leases.json")
+	card := model.Card{ID: "card-a", Node: "node-a", SliceCount: 4, MemoryMiB: 4096}
+	placement := model.Placement{Node: "node-a", CardID: "card-a"}
+	old, err := OpenStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if old.Epoch() != 0 {
+		t.Fatalf("initial epoch = %d, want 0", old.Epoch())
+	}
+	if _, err := old.Admit(model.Pod{ID: "pod-1", Slices: 1, MemoryMiB: 1024}, placement, card, 1000); err != nil {
+		t.Fatal(err)
+	}
+
+	next, err := OpenStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	epoch, err := next.Takeover()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if epoch != 1 || next.Epoch() != 1 {
+		t.Fatalf("takeover epoch = %d, store epoch = %d; want 1", epoch, next.Epoch())
+	}
+	if old.Epoch() != 0 {
+		t.Fatalf("old store epoch changed to %d", old.Epoch())
+	}
+	if _, err := old.Admit(model.Pod{ID: "pod-2", Slices: 1, MemoryMiB: 1024}, placement, card, 2000); !errors.Is(err, ErrFenced) {
+		t.Fatalf("stale Admit error = %v, want ErrFenced", err)
+	}
+	if err := old.Save(); !errors.Is(err, ErrFenced) {
+		t.Fatalf("stale Save error = %v, want ErrFenced", err)
+	}
+	if err := old.Reload(); !errors.Is(err, ErrFenced) {
+		t.Fatalf("stale Reload error = %v, want ErrFenced", err)
+	}
+	if _, err := next.Admit(model.Pod{ID: "pod-2", Slices: 1, MemoryMiB: 1024}, placement, card, 3000); err != nil {
+		t.Fatalf("new leader admit: %v", err)
+	}
+	reopened, err := OpenStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reopened.Epoch() != 1 || len(reopened.Manager().List()) != 2 {
+		t.Fatalf("reopened epoch = %d, leases = %+v", reopened.Epoch(), reopened.Manager().List())
+	}
+	if _, err := reopened.Takeover(); err != nil {
+		t.Fatalf("second takeover: %v", err)
+	}
+	if reopened.Epoch() != 2 {
+		t.Fatalf("second takeover epoch = %d, want 2", reopened.Epoch())
+	}
+}
+
+func TestStoreTakeoverStartsEpochOnMissingJournal(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "leases.json")
+	store, err := OpenStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	epoch, err := store.Takeover()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if epoch != 1 || store.Epoch() != 1 {
+		t.Fatalf("takeover epoch = %d, store epoch = %d; want 1", epoch, store.Epoch())
+	}
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Save(); !errors.Is(err, ErrFenced) {
+		t.Fatalf("Save after journal disappearance = %v, want ErrFenced", err)
+	}
+}
