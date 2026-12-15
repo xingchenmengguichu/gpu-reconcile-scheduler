@@ -16,6 +16,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"os"
 	"strings"
 	"time"
 
@@ -82,14 +83,17 @@ func (s *Server) NodePrepareResources(ctx context.Context, req *drapb.NodePrepar
 func (s *Server) NodeUnprepareResources(ctx context.Context, req *drapb.NodeUnprepareResourcesRequest) (*drapb.NodeUnprepareResourcesResponse, error) {
 	resp := &drapb.NodeUnprepareResourcesResponse{Claims: map[string]*drapb.NodeUnprepareResourceResponse{}}
 	for _, claim := range req.Claims {
+		// Remove the spec before releasing the device. If the removal fails,
+		// the claim stays allocated and a retry can still remove the spec; the
+		// opposite order would free the device while a stale spec remains.
+		if err := s.cdi.Remove(claim.UID); err != nil {
+			resp.Claims[claim.UID] = &drapb.NodeUnprepareResourceResponse{Error: fmt.Sprintf("remove CDI spec: %v", err)}
+			continue
+		}
 		for _, held := range s.allocator.Claims() {
 			if strings.HasPrefix(held.UID, claim.UID+"/") {
 				s.allocator.Release(held.UID)
 			}
-		}
-		if err := s.cdi.Remove(claim.UID); err != nil {
-			resp.Claims[claim.UID] = &drapb.NodeUnprepareResourceResponse{Error: fmt.Sprintf("remove CDI spec: %v", err)}
-			continue
 		}
 		if s.state != nil {
 			if err := s.state.RemoveClaim(claim.UID); err != nil {
@@ -189,9 +193,16 @@ func (s *Server) prepareClaim(ctx context.Context, kubeClaim *drapb.Claim) *drap
 	}
 	now := nowMillis()
 	prepared := make([]PreparedDevice, 0, len(results))
+	allocated := make([]string, 0, len(results))
+	// A retry may re-prepare a claim that already has a spec and allocations.
+	// Rollback must not delete that committed state; it only removes what this
+	// call created.
+	_, statErr := os.Stat(s.cdi.specPath(kubeClaim.UID))
+	fresh := os.IsNotExist(statErr)
 	for _, result := range results {
 		slices, memoryMiB, generation, ok := s.capacityOf(result.Pool, result.Device)
 		if !ok {
+			s.rollbackPrepare(kubeClaim.UID, allocated, fresh)
 			return &drapb.NodePrepareResourceResponse{Error: fmt.Sprintf("device %s/%s is not published by this driver", result.Pool, result.Device)}
 		}
 		coreClaim := dra.Claim{
@@ -209,12 +220,18 @@ func (s *Server) prepareClaim(ctx context.Context, kubeClaim *drapb.Claim) *drap
 			PoolID:     result.Pool,
 			Generation: generation,
 		}
+		_, existed := s.allocator.Get(coreClaim.UID)
 		if _, err := s.allocator.Allocate(coreClaim, now); err != nil {
+			s.rollbackPrepare(kubeClaim.UID, allocated, fresh)
 			return &drapb.NodePrepareResourceResponse{Error: fmt.Sprintf("prepare device %s: %v", result.Device, err)}
+		}
+		if !existed {
+			allocated = append(allocated, coreClaim.UID)
 		}
 		prepared = append(prepared, PreparedDevice{PoolName: result.Pool, DeviceName: result.Device, RequestName: result.Request, Generation: generation})
 	}
 	if err := s.cdi.Write(kubeClaim.UID, prepared); err != nil {
+		s.rollbackPrepare(kubeClaim.UID, allocated, fresh)
 		return &drapb.NodePrepareResourceResponse{Error: fmt.Sprintf("write CDI spec: %v", err)}
 	}
 	if s.state != nil {
@@ -227,9 +244,11 @@ func (s *Server) prepareClaim(ctx context.Context, kubeClaim *drapb.Claim) *drap
 				Generation: device.Generation,
 			}
 			if err := s.state.Add(entry); err != nil {
-				// Persistence is a recovery aid; a failed write must not fail
-				// the prepare itself, but it is loud so the operator can fix it.
-				s.log.Warn("could not persist prepared claim", "claim", kubeClaim.UID, "device", device.DeviceName, "error", err)
+				// A prepare must not report success when its recovery record is
+				// incomplete: roll the devices and the spec back so a retry
+				// starts from a clean state.
+				s.rollbackPrepare(kubeClaim.UID, allocated, fresh)
+				return &drapb.NodePrepareResourceResponse{Error: fmt.Sprintf("persist prepared claim for device %s: %v", device.DeviceName, err)}
 			}
 		}
 	}
@@ -244,6 +263,27 @@ func (s *Server) prepareClaim(ctx context.Context, kubeClaim *drapb.Claim) *drap
 	}
 	s.log.Info("prepared claim", "claim", kubeClaim.Name, "uid", kubeClaim.UID, "devices", len(devices))
 	return &drapb.NodePrepareResourceResponse{Devices: devices}
+}
+
+// rollbackPrepare releases the allocations a failed prepare made. For a fresh
+// claim it also removes the partial CDI spec and state entries; a re-prepare
+// of an existing claim keeps the committed spec and journal so a failed retry
+// does not tear down successful work.
+func (s *Server) rollbackPrepare(claimUID string, allocated []string, fresh bool) {
+	for _, uid := range allocated {
+		s.allocator.Release(uid)
+	}
+	if !fresh {
+		return
+	}
+	if err := s.cdi.Remove(claimUID); err != nil {
+		s.log.Warn("could not remove partial CDI spec", "claim", claimUID, "error", err)
+	}
+	if s.state != nil {
+		if err := s.state.RemoveClaim(claimUID); err != nil {
+			s.log.Warn("could not remove partial state entries", "claim", claimUID, "error", err)
+		}
+	}
 }
 
 // capacityOf looks up the capacity and active generation this driver has

@@ -1,0 +1,147 @@
+# Persistence and HA boundary
+
+> Status: design record ｜ last updated: 2026-12-15.
+>
+> This page defines the restart guarantee the repository now implements and the
+> multi-replica guarantee it does not. The implementation is in
+> `pkg/lease/journal.go`; the acceptance tests are in `pkg/lease/journal_test.go`.
+
+## Question
+
+A restart currently loses cards, leases, events, and metrics because the core is
+in memory ([operations](../operations/README.md)). What is the smallest
+persistence design that preserves occupancy across a restart without claiming
+high availability?
+
+## Decision
+
+1. **One JSON journal per writer.** `lease.Journal` stores the full lease
+   snapshot: a schema version plus the `model.Lease` records. The journal holds
+   lease state only; cards come from a fresh measured snapshot and the directory
+   is rebuilt from it.
+2. **Single writer.** Only the process that owns the journal may call
+   `Store.Admit` or `Store.Save`. The store reloads the journal before every
+   admission, checks the card's live occupancy, then acquires and persists the
+   lease. A restarted process or a handoff to a standby therefore cannot admit
+   capacity that the previous writer already saved.
+3. **Atomic replacement.** `Journal.Save` writes a temp file in the journal
+   directory, syncs it, chmods it `0600`, and renames it over the target. A crash
+   leaves the old complete file or the new complete file, never a partial one.
+4. **Fail closed.** A missing journal is an empty store. A corrupt journal, an
+   unknown version, or an invalid lease is an error; the process must not start
+   and silently discard live leases.
+5. **No HA claim.** There is no leader election, distributed lock, fencing
+   token, or shared database. Two concurrent writers are unsupported. The
+   journal is a restart and failover aid, not a replication protocol.
+
+## Restart protocol
+
+The caller, not the journal, owns directory reconstruction:
+
+1. Read a fresh measured snapshot and build the directory.
+2. `lease.OpenStore(path)` loads and validates the journal.
+3. Rebuild directory occupancy from the restored active and pending leases.
+   Validate the result against the measured snapshot; a lease on a card that no
+   longer exists, or occupancy above the measured capacity, is a reconciliation
+   error, not something to ignore.
+4. Run reclaim over the restored pending/active leases before admitting new
+   work, so a lease that expired during downtime returns its capacity.
+5. Serve. Each admission reloads the journal, checks the card, and saves before
+   returning.
+
+The journal does not store cards, directory reservations, events, or metrics.
+Those remain reconstructed or lost, and the assessment records that boundary.
+
+## Double-admit boundary
+
+`Store.Admit` is safe across a **sequential** handoff:
+
+- Writer A admits pod 1 on card C and saves.
+- Writer A stops.
+- Writer B opens the same journal, sees pod 1, and rejects a second admission
+  that would overcommit C or duplicate pod 1.
+
+This is the acceptance case in `TestStoreRejectsDoubleAdmitAfterRestart`.
+It is not safe for two writers running at the same time: both can read the same
+journal before either writes, and the atomic rename does not serialize them. A
+concurrent deployment needs:
+
+- leader election (for example a Kubernetes `Lease` object) so only one writer
+  admits, and
+- a fencing mechanism so a paused old leader cannot write after a new leader
+  takes over.
+
+Neither is implemented. The RFC deliberately stops at the single-writer
+boundary, and the scorecard does not claim HA.
+
+## Failure modes
+
+| Failure | Behavior | Operator action |
+|---|---|---|
+| Crash before `Save` | The lease exists only in memory and is lost; the directory is rebuilt from measurement | Reconcile the measured occupancy; the unsaved admission never returned success |
+| Crash after rename | The journal has the completed admission; restart restores it | None |
+| Crash during temp write | The old journal remains; the temp file is ignored | Remove the stale temp if it persists |
+| Corrupt or unknown-version journal | `OpenStore` returns an error and the process must not serve | Restore the last good journal or explicitly start empty after reconciliation |
+| Disk full or rename failure | `Admit` marks the new lease failed and returns an error; the caller must not treat the placement as admitted | Fix storage and retry |
+| Stale pending lease | `Restore` keeps it; the caller runs reclaim before new admissions | Confirm the reservation timeout and reclaim |
+| Concurrent writers | Unsupported; last rename wins and both writers can overcommit | Elect one writer; do not run two |
+
+The journal retains terminal leases so sequence numbers and audit history
+survive. There is no compaction yet; a long-running deployment needs a retention
+policy before this is operated as a service.
+
+## Leader election boundary
+
+A production design needs three pieces this RFC does not implement:
+
+1. **Ownership.** A Kubernetes `Lease` or equivalent object names the active
+   writer and renews it.
+2. **Fencing.** The journal records an epoch, and storage rejects a write from an
+   older epoch. The current file format has no epoch field.
+3. **Takeover.** A new leader reloads the journal, reconciles the directory, runs
+   reclaim, then serves. The reload-and-reconcile sequence already exists; the
+   election and fencing do not.
+
+Until those exist, the deployment contract is one replica with a persistent
+volume, or a manual stop-before-start handoff.
+
+## Reclaim after restart
+
+Restoring a lease does not return capacity by itself. Reclaim is a separate
+operation over restored pending/active leases. The journal makes that operation
+possible after a restart; it does not schedule it. The gap register keeps the
+reclaim-restart test (G-13) open until a restart scenario proves no capacity is
+stranded.
+
+## Acceptance
+
+```bash
+go test ./pkg/lease -run 'TestJournalRoundTripAndSequence|TestStoreRejectsDoubleAdmitAfterRestart|TestStoreRejectsPodLargerThanCard|TestOpenStoreRejectsCorruptJournal|TestJournalMissingFileIsEmpty' -v
+go test ./pkg/lease
+```
+
+- `TestJournalRoundTripAndSequence` restores active and terminal leases and
+  continues the lease sequence.
+- `TestStoreRejectsDoubleAdmitAfterRestart` opens the same journal in a second
+  store and rejects an overcommit and a duplicate pod.
+- `TestStoreRejectsPodLargerThanCard` rejects a pod that cannot fit an empty
+  card.
+- `TestOpenStoreRejectsCorruptJournal` fails closed on invalid JSON, an unknown
+  version, an empty ID, and a live lease without a pod.
+- `TestJournalMissingFileIsEmpty` treats a missing journal as empty and creates
+  the file on the first save.
+
+## Reproduce
+
+```bash
+go test ./pkg/lease -run TestStoreRejectsDoubleAdmitAfterRestart -v
+go test ./pkg/lease -run TestJournalRoundTripAndSequence -v
+```
+
+## What this does not claim
+
+- No high availability, leader election, or multi-replica consistency.
+- No durable cards, directory reservations, events, or metrics.
+- No transaction across the journal and the device layer.
+- No production readiness; the assessment verdict and gap register remain the
+  source of truth.

@@ -14,8 +14,9 @@ module**: it carries the Kubernetes dependencies (`k8s.io/api`,
    `dra.v1beta1.DRAPlugin`; `PluginInfo.Endpoint` is empty, which upstream
    kubelet resolves by reusing the registration socket.
 2. **Publishes a ResourceSlice** per node (`resource.k8s.io/v1beta1`): pool
-   name = node name, generation starts at 1 and continues from a published
-   slice after restart, one slice per pool.
+   name = node name, one slice per pool. The allocation core owns the pool
+   generation; the publisher adopts the stored slice generation or replaces
+   the pool at a newer generation when the device set changes.
 3. **Prepares claims**: on `NodePrepareResources` the driver reads the
    scheduler's `AllocationResult`, and for each result naming this driver it
    pins that exact device in the allocation core — exclusivity, health,
@@ -28,7 +29,8 @@ module**: it carries the Kubernetes dependencies (`k8s.io/api`,
    (`/dev/gpu-reconcile-fake-<device>`, character device `1:3` by default);
    CDI injects them under the same path because CDI device nodes cannot be
    renamed. The kind conformance script creates them with `mknod`.
-   `NodeUnprepareResources` releases the devices and removes the file.
+   `NodeUnprepareResources` removes the file before releasing the devices, so
+   a failed removal keeps the claim allocated and the retry can finish.
 5. **Persists prepared claims**: every prepare appends one entry to a JSON
    state file next to the plugin socket (`-state-file`), and every unprepare
    removes the entries. On restart the driver replays the entries through the
@@ -38,7 +40,9 @@ module**: it carries the Kubernetes dependencies (`k8s.io/api`,
    published pool are dropped with a warning; kubelet re-requests those
    claims and the scheduler allocates against the new generation. A corrupt
    state file fails reads and writes closed rather than being silently
-   rewritten.
+   rewritten. A prepare that fails partway releases its allocations and
+   removes its partial CDI spec and state entries; it never reports success
+   with an incomplete recovery record.
 
 ## Scope and limits
 
@@ -50,9 +54,10 @@ module**: it carries the Kubernetes dependencies (`k8s.io/api`,
   restart clears the state file and the stand-in device nodes, so kubelet
   re-prepares everything after such a restart.
 - Publishing the same device set keeps the slice generation; a changed device
-  set (for example a different `-device-count`) bumps the generation during
-  publish, and claims prepared against the previous generation fail until
-  kubelet unprepares and re-prepares them.
+  set (for example a different `-device-count`) replaces the allocator pool at
+  generation+1, so the slice and the allocation core cannot disagree. Claims
+  prepared against the previous generation become stale and fail until kubelet
+  unprepares and re-prepares them.
 - `NodePrepareResources` errors are per-claim strings in the response, which
   is the kubelet retry contract.
 

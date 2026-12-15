@@ -70,7 +70,8 @@ func run() error {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 
 	// The allocation core owns one pool named after the node. Its generation
-	// stays 1 for the process lifetime; the slice publisher mirrors it.
+	// is the single source of truth; the slice publisher mirrors it and bumps
+	// it through ReplacePool when the device set changes.
 	devices := make([]dra.Device, 0, deviceCount)
 	for i := 0; i < deviceCount; i++ {
 		id := fmt.Sprintf("gpu-%d", i)
@@ -113,13 +114,10 @@ func run() error {
 
 	if publish {
 		sink := &driver.ClientSink{Slices: client.ResourceV1beta1().ResourceSlices()}
-		publisher := driver.NewPublisher(driverName, nodeName, deviceCount, deviceMemoryMiB, sink, logger)
-		// Continue the previous run's generation so a restarted driver never
-		// republishes a generation that existing allocations reference. A
-		// changed device set bumps the generation inside Publish.
-		if existing, err := client.ResourceV1beta1().ResourceSlices().Get(ctx, driver.SliceName(driverName, nodeName), metav1.GetOptions{}); err == nil {
-			publisher.RestoreGeneration(existing.Spec.Pool.Generation)
-		}
+		publisher := driver.NewPublisher(driverName, nodeName, deviceCount, deviceMemoryMiB, allocator, sink, logger)
+		// Publish adopts the stored slice's generation or bumps the allocator
+		// when the device set changed, so a restart never republishes an older
+		// generation that existing allocations reference.
 		if err := publishWithRetry(ctx, publisher); err != nil {
 			return err
 		}
