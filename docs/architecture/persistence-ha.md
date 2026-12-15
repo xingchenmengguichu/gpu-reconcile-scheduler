@@ -108,16 +108,27 @@ volume, or a manual stop-before-start handoff.
 ## Reclaim after restart
 
 Restoring a lease does not return capacity by itself. Reclaim is a separate
-operation over restored pending/active leases. The journal makes that operation
-possible after a restart; it does not schedule it. The gap register keeps the
-reclaim-restart test (G-13) open until a restart scenario proves no capacity is
-stranded.
+operation over restored pending/active leases. `execute.RestoreFromJournal`
+implements the restart sequence in one call:
+
+1. open and validate the journal;
+2. rebuild directory occupancy from every restored active/pending lease;
+3. fail closed when a lease names a missing card or does not fit the fresh view;
+4. run `Executor.Reclaim` before the process serves and return any idle capacity;
+5. save the post-reclaim journal so the next admission sees the terminal states.
+
+`TestRestoreFromJournalReclaimsIdleAndKeepsLiveCapacity` proves the idle lease
+expires and its capacity returns while a live lease remains, and a third
+process reads the saved result without double-returning capacity. The helper
+does not schedule a background controller or wire itself into a service;
+G-13 is closed at the library boundary, not as a running production controller.
 
 ## Acceptance
 
 ```bash
 go test ./pkg/lease -run 'TestJournalRoundTripAndSequence|TestStoreRejectsDoubleAdmitAfterRestart|TestStoreRejectsPodLargerThanCard|TestOpenStoreRejectsCorruptJournal|TestJournalMissingFileIsEmpty' -v
-go test ./pkg/lease
+go test ./pkg/execute -run 'TestRestoreFromJournalReclaimsIdleAndKeepsLiveCapacity|TestRestoreFromJournalFailsClosedOnBadOccupancy' -v
+go test ./pkg/lease ./pkg/execute
 ```
 
 - `TestJournalRoundTripAndSequence` restores active and terminal leases and
@@ -130,6 +141,11 @@ go test ./pkg/lease
   version, an empty ID, and a live lease without a pod.
 - `TestJournalMissingFileIsEmpty` treats a missing journal as empty and creates
   the file on the first save.
+- `TestRestoreFromJournalReclaimsIdleAndKeepsLiveCapacity` rebuilds occupancy,
+  reclaims an idle restored lease, keeps the live lease, saves the result, and
+  refuses to double-return capacity across a third open.
+- `TestRestoreFromJournalFailsClosedOnBadOccupancy` rejects a restored lease on
+  a missing card or a fresh card that cannot hold it.
 
 ## Reproduce
 

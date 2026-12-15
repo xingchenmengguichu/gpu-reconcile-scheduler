@@ -101,7 +101,7 @@ The negative results are first-class: the dense sensitivity `H1a` floor (24/27) 
 | Feasibility | `pkg/feasibility` hard constraints | Unit tests and exact-value scenario tests | Split/MIG/whole-card forms are not validated on real hardware |
 | Score | `pkg/scoring` two-way interference and gap | [Interference placement](../../evidence/interference-placement.md) | F-01 fixed; no topology model |
 | Execute | `pkg/execute`, `pkg/lease`, `pkg/gang` | Contract and state-machine tests | F-02 fixed; no real API Bind/Eviction |
-| Reclaim | Lease terminal transitions, fixed-window `Executor.Reclaim`, and opt-in `Executor`/`IdleCUSUM` with cleanup buffer (`pkg/execute/idle.go`) | [Idle reclaim](../../evidence/idle-reclaim.md), `pkg/execute/idle_test.go` | Fixed window remains the default; opt-in CUSUM has no real SM source or service wiring; reclaim after restart and any background controller remain unproven (G-13) |
+| Reclaim | Lease terminal transitions, fixed-window `Executor.Reclaim`, opt-in `IdleCUSUM` with cleanup buffer (`pkg/execute/idle.go`), and restart reclaim (`pkg/execute/restore.go`) | [Idle reclaim](../../evidence/idle-reclaim.md), `pkg/execute/idle_test.go`, `pkg/execute/restore_test.go` | Fixed window remains the default; opt-in CUSUM has no real SM source or service wiring; `RestoreFromJournal` is a library path with no background controller (G-13 closed) |
 | Evaluate | `pkg/evaluate`, evidence pages, demo pins | `make demo`, `test/provenance`, [scale 10k](../../evidence/scale-10k.md), [comparison matrix](../../evidence/comparison-matrix.md) | No upstream comparison; scale probe is single-process synthetic |
 
 The loop is complete **inside the simulator and the kind fixtures**. The four discontinuities are: real telemetry, real API bind/eviction, real multi-node GPU behavior, and durable state.
@@ -140,7 +140,7 @@ The extender's failure behavior is now explicit for the Kubernetes path: an inve
 - The journal stores leases only. Cards, directory reservations, events, and metrics still reset on restart and must be rebuilt or reconciled.
 - There is no leader election, distributed lock, or fencing token. Two concurrent writers can both read the same journal and overcommit; the deployment contract is one writer.
 - A partial bind can leave the directory and the lease store inconsistent; the runbook describes the recovery but the cluster path is not wired.
-- Reclaim is not scheduled after restore; capacity can be stranded until the caller runs it. The restart-reclaim test (G-13) remains open.
+- `execute.RestoreFromJournal` now rebuilds occupancy, reclaims idle leases before serving, and saves the post-reclaim state (G-13). It is a single-writer library path; no background reclaim controller or service wiring exists.
 
 This is why the `production D+` score is not a documentation issue: the operational contract is durable for one writer, not highly available.
 
@@ -190,7 +190,7 @@ Recent changes closed:
 6. Added the formal model, experiment methodology, opt-in CUSUM sequential gate and cross-channel trust check, performance optimizations, API policy, and telemetry-noise evidence.
 7. Closed F-05/F-06/F-07/F-09 and G-03/G-20/G-21/G-23/G-24 with extender/telemetry/Helm fixes, chart render fixtures, metric-parity test, comparison-matrix evidence, and scale-10k evidence.
 
-Next: the adapter hooks (G-01), split/multi-leg scope (currently archive-only), knowledge migration from the archive, and the owner-gated real-world items. CUSUM idle detection with a cleanup buffer is now an opt-in library (G-25), not yet a service default. Leader election and fencing are still absent and remain the HA boundary.
+Next: the adapter hooks (G-01), split/multi-leg scope (currently archive-only), knowledge migration from the archive, and the owner-gated real-world items. CUSUM idle detection with a cleanup buffer is an opt-in library (G-25), and `RestoreFromJournal` covers reclaim before serving (G-13); neither is wired into a service default. Leader election and fencing are still absent and remain the HA boundary.
 
 ## 13. Do not claim
 

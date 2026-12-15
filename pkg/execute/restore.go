@@ -1,0 +1,65 @@
+package execute
+
+import (
+	"fmt"
+
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/directory"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/evaluate"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/lease"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
+)
+
+// RestoreFromJournal rebuilds an executor from a saved lease journal and a
+// fresh card snapshot, then runs reclaim before the process serves. It is the
+// single-writer restart path documented in docs/architecture/persistence-ha.md:
+//
+//  1. open and validate the journal;
+//  2. rebuild directory occupancy from every restored active/pending lease;
+//  3. fail closed if a lease names a missing card or does not fit the fresh view;
+//  4. expire leases idle for at least idleAfterMillis and return their capacity;
+//  5. persist the post-reclaim journal so the next admission sees it.
+//
+// It does not provide leader election, fencing, or a background reclaim
+// controller. The caller must still run the measured gate for new admissions.
+func RestoreFromJournal(journalPath string, cards []model.Card, nowMillis, idleAfterMillis int64) (*Executor, *lease.Store, []model.Lease, error) {
+	if idleAfterMillis < 0 {
+		return nil, nil, nil, fmt.Errorf("execute: idleAfterMillis must be >= 0")
+	}
+	store, err := lease.OpenStore(journalPath)
+	if err != nil {
+		return nil, nil, nil, err
+	}
+	dir := directory.New(cards)
+	for _, l := range store.Manager().List() {
+		if l.State != model.LeaseActive && l.State != model.LeasePending {
+			continue
+		}
+		pod := model.Pod{
+			ID: l.PodID, Slices: l.Slices, MemoryMiB: l.MemoryMiB,
+			Tenant: l.Tenant, Sensitive: l.Sensitive,
+		}
+		card, ok := dir.Card(l.Placement.CardID)
+		if !ok {
+			return nil, nil, nil, fmt.Errorf(
+				"execute: restored lease %q references missing card %q",
+				l.ID, l.Placement.CardID,
+			)
+		}
+		if _, ok := dir.TryBind(l.Placement.CardID, pod); !ok {
+			return nil, nil, nil, fmt.Errorf(
+				"execute: restored lease %q does not fit card %q (%d slices, %d MiB)",
+				l.ID, card.ID, card.SliceCount, card.MemoryMiB,
+			)
+		}
+	}
+	exec := &Executor{
+		Directory: dir,
+		Leases:    store.Manager(),
+		Recorder:  &evaluate.Recorder{},
+	}
+	reclaimed := exec.Reclaim(nowMillis, idleAfterMillis)
+	if err := store.Save(); err != nil {
+		return nil, nil, nil, fmt.Errorf("execute: save post-reclaim journal: %w", err)
+	}
+	return exec, store, reclaimed, nil
+}
