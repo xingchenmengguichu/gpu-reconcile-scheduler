@@ -18,6 +18,7 @@ import (
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/api/protocol"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/feasibility"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/lease"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/metrics"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/reconcile"
 )
@@ -30,19 +31,22 @@ type Config struct {
 	Gate    reconcile.Gate
 	Checker feasibility.Checker
 	// Token enables bearer authentication on the admission and status routes
-	// when non-empty. Health and readiness probes stay unauthenticated.
+	// when non-empty. Health, readiness, and metrics probes stay unauthenticated.
 	Token string
+	// Registry receives admission metrics; nil creates a private registry.
+	Registry *metrics.Registry
 	// Now overrides the clock for tests; nil uses time.Now.
 	Now func() int64
 }
 
 // Handler serves the admission HTTP API.
 type Handler struct {
-	store   *lease.Store
-	gate    reconcile.Gate
-	checker feasibility.Checker
-	token   string
-	now     func() int64
+	store    *lease.Store
+	gate     reconcile.Gate
+	checker  feasibility.Checker
+	token    string
+	registry *metrics.Registry
+	now      func() int64
 }
 
 // AdmitRequest is the /admit request body.
@@ -99,25 +103,118 @@ func NewHandler(cfg Config) (*Handler, error) {
 	if cfg.Now == nil {
 		cfg.Now = func() int64 { return time.Now().UnixMilli() }
 	}
+	registry := cfg.Registry
+	if registry == nil {
+		registry = metrics.New()
+	}
 	return &Handler{
-		store:   cfg.Store,
-		gate:    cfg.Gate,
-		checker: cfg.Checker,
-		token:   cfg.Token,
-		now:     cfg.Now,
+		store:    cfg.Store,
+		gate:     cfg.Gate,
+		checker:  cfg.Checker,
+		token:    cfg.Token,
+		registry: registry,
+		now:      cfg.Now,
 	}, nil
 }
 
 // Mux returns the admission routes.
 func (h *Handler) Mux() *http.ServeMux {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/admit", h.authorize(h.admit))
-	mux.HandleFunc("/complete", h.authorize(h.complete))
-	mux.HandleFunc("/abort", h.authorize(h.abort))
-	mux.HandleFunc("/status", h.authorize(h.status))
+	mux.HandleFunc("/admit", h.instrument("admit", h.authorize(h.admit)))
+	mux.HandleFunc("/complete", h.instrument("complete", h.authorize(h.complete)))
+	mux.HandleFunc("/abort", h.instrument("abort", h.authorize(h.abort)))
+	mux.HandleFunc("/status", h.instrument("status", h.authorize(h.status)))
+	mux.HandleFunc("/metrics", h.metrics)
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux.HandleFunc("/readyz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	return mux
+}
+
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *statusWriter) WriteHeader(status int) {
+	if w.status == 0 {
+		w.status = status
+	}
+	w.ResponseWriter.WriteHeader(status)
+}
+
+func (w *statusWriter) Write(body []byte) (int, error) {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	return w.ResponseWriter.Write(body)
+}
+
+func (h *Handler) instrument(method string, next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		h.registry.Add("admission_requests_total", metrics.Labels{"method": method}, 1)
+		rec := &statusWriter{ResponseWriter: w}
+		next(rec, r)
+		if rec.status >= 400 {
+			h.registry.Add("admission_errors_total", metrics.Labels{
+				"method": method,
+				"code":   statusCodeName(rec.status),
+			}, 1)
+		}
+	}
+}
+
+func statusCodeName(status int) string {
+	switch status {
+	case http.StatusBadRequest:
+		return "bad_request"
+	case http.StatusUnauthorized:
+		return "unauthorized"
+	case http.StatusNotFound:
+		return "not_found"
+	case http.StatusMethodNotAllowed:
+		return "method_not_allowed"
+	case http.StatusConflict:
+		return "conflict"
+	case http.StatusInternalServerError:
+		return "internal"
+	default:
+		return "other"
+	}
+}
+
+func (h *Handler) metrics(w http.ResponseWriter, r *http.Request) {
+	if !requireMethod(w, r, http.MethodGet) {
+		return
+	}
+	h.updateGauges()
+	w.Header().Set("Content-Type", "text/plain; version=0.0.4")
+	if err := h.registry.WritePrometheus(w); err != nil {
+		writeError(w, http.StatusInternalServerError, err.Error())
+	}
+}
+
+func (h *Handler) updateGauges() {
+	counts := map[model.LeaseState]int{
+		model.LeasePending: 0, model.LeaseActive: 0, model.LeaseReleased: 0,
+		model.LeaseExpired: 0, model.LeaseFailed: 0,
+	}
+	for _, l := range h.store.Manager().List() {
+		counts[l.State]++
+	}
+	states := []model.LeaseState{
+		model.LeasePending, model.LeaseActive, model.LeaseReleased,
+		model.LeaseExpired, model.LeaseFailed,
+	}
+	series := make([]metrics.Series, 0, len(states))
+	for _, state := range states {
+		series = append(series, metrics.Series{
+			Labels: metrics.Labels{"state": string(state)},
+			Value:  float64(counts[state]),
+		})
+	}
+	h.registry.ReplaceGauge("admission_leases", series)
+	h.registry.Set("admission_journal_epoch", nil, float64(h.store.Epoch()))
+	h.registry.Set("admission_journal_revision", nil, float64(h.store.Revision()))
 }
 
 func (h *Handler) authorize(next http.HandlerFunc) http.HandlerFunc {
