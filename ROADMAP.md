@@ -32,10 +32,10 @@ This roadmap is directional, not a commitment. Items move when tests, evidence, 
 
 - Device enforcement: the dependency-free DRA allocation core (`pkg/dra`) covers pools, devices, claims, generations, in-use protection, ready delay, and a fake node lifecycle. `plugins/dra-driver` wraps it as a real kubelet DRA driver — plugin registration, ResourceSlice publication, CDI devices, a file-backed prepared-claim journal replayed on restart, and a ResourceSlice generation bump when the device set changes; the allocator owns the pool generation and the publisher mirrors it (G-19 fixed). Single- and two-node kind conformance pass with synthetic devices (see [the DRA evidence page](evidence/dra-conformance.md)). The remaining work is a real multi-node GPU test, larger-cluster pool collision, and MIG/partition layout. See [DRA allocation core](docs/architecture/dra-core.md). A framework plugin alone does not make the kubelet use the chosen card; the standard device plugin API cannot read pod metadata.
 - Multi-node telemetry delivery: the extender merges a directory, the Helm collector DaemonSet template is shipped, and a local/CI kind e2e covers the collector image's push and filter path. The collector image is not published. The declared view can be injected with `-declared-file`.
-- Weighted service ledger: wire the library into a queue or scorer with a pre-registered experiment.
-- Capacity audit: `pkg/audit` implements the read-only A1–A4 checker over lease and directory snapshots, but it has no consumer or CLI. A CLI waits for a durable event stream.
-- Queue and quota admission above the device layer, with a clear Kueue boundary.
-- Persistence and leader election for a multi-replica deployment.
+- Weighted service ledger: `ServiceLedger` is wired into the pre-registered `experiments/ledger-wiring` policy path and reported a negative endpoint-fairness result ([evidence](evidence/ledger-wiring.md)); no production queue/scorer consumes it yet.
+- Capacity audit: `pkg/audit` provides read-only A1–A4 checks and `gpu-reconcile-scheduler audit -input <json>` is the CLI consumer; a durable event stream and live ingestion remain open.
+- Queue and quota admission above the device layer: the boundary is documented in [quota-boundary.md](docs/architecture/quota-boundary.md) with a contract test; no queue controller/CRD/webhook is implemented.
+- Persistence and leader election for a multi-replica deployment: a single-writer journal and `RestoreFromJournal` exist; leader election and fencing remain open.
 
 ## Later
 
