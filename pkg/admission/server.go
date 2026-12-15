@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/feasibility"
@@ -111,6 +112,10 @@ func Run(ctx context.Context, opts ServerOptions) error {
 	if err := opts.validate(); err != nil {
 		return err
 	}
+	if err := opts.Store.CheckWritable(); err != nil {
+		return fmt.Errorf("admission: journal not writable: %w", err)
+	}
+	var ready atomic.Bool
 	handler, err := NewHandler(Config{
 		Store:             opts.Store,
 		Gate:              opts.Gate,
@@ -118,7 +123,16 @@ func Run(ctx context.Context, opts ServerOptions) error {
 		Cards:             opts.Cards,
 		AllowRequestCards: opts.AllowRequestCards,
 		Token:             opts.Token,
-		Now:               opts.Now,
+		Ready: func() error {
+			if !ready.Load() {
+				return fmt.Errorf("admission: not ready")
+			}
+			if _, err := opts.Store.Snapshot(); err != nil {
+				return err
+			}
+			return nil
+		},
+		Now: opts.Now,
 	})
 	if err != nil {
 		return err
@@ -126,11 +140,16 @@ func Run(ctx context.Context, opts ServerOptions) error {
 	if err := opts.maintain(opts.nowMillis()); err != nil {
 		return err
 	}
+	ready.Store(true)
 
 	loopCtx, stopLoop := context.WithCancel(ctx)
 	defer stopLoop()
 	loopErr := make(chan error, 1)
-	go runReclaimLoop(loopCtx, opts, loopErr)
+	loopDone := make(chan struct{})
+	go func() {
+		defer close(loopDone)
+		runReclaimLoop(loopCtx, opts, loopErr)
+	}()
 
 	srv := &http.Server{
 		Addr:              opts.Addr,
@@ -157,10 +176,19 @@ func Run(ctx context.Context, opts ServerOptions) error {
 	}()
 
 	shutdown := func() error {
+		ready.Store(false)
 		stopLoop()
+		select {
+		case <-loopDone:
+		case <-time.After(5 * time.Second):
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
-		return srv.Shutdown(ctx)
+		if err := srv.Shutdown(ctx); err != nil {
+			_ = srv.Close()
+			return err
+		}
+		return nil
 	}
 
 	select {

@@ -247,6 +247,12 @@ func (m *Manager) Restore(leases []model.Lease) error {
 		if l.MemoryMiB < 0 || l.Slices < 0 {
 			return fmt.Errorf("lease: %q has a negative resource", l.ID)
 		}
+		if l.StartMillis < 0 || l.LastActiveMillis < 0 || l.EndMillis < 0 {
+			return fmt.Errorf("lease: %q has a negative timestamp", l.ID)
+		}
+		if l.LastActiveMillis < l.StartMillis {
+			return fmt.Errorf("lease: %q activity precedes start", l.ID)
+		}
 		if l.Placement.CardID == "" {
 			return fmt.Errorf("lease: %q has no card", l.ID)
 		}

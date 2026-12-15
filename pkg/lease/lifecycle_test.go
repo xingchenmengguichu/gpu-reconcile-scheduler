@@ -136,6 +136,49 @@ func TestStoreReserveActivateUnreserveAndHeartbeat(t *testing.T) {
 	}
 }
 
+func TestStoreCheckWritableAndSnapshotFencing(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "new", "leases.json")
+	store, err := OpenStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.CheckWritable(); err != nil {
+		t.Fatalf("CheckWritable on new path: %v", err)
+	}
+	snap, err := store.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Epoch != 0 || snap.Revision != 0 || len(snap.Leases) != 0 {
+		t.Fatalf("initial snapshot = %+v", snap)
+	}
+	card := model.Card{ID: "card-a", Node: "node-a", SliceCount: 2, MemoryMiB: 2048}
+	if _, err := store.Admit(model.Pod{ID: "pod-1", Slices: 1, MemoryMiB: 1024},
+		model.Placement{Node: "node-a", CardID: "card-a"}, card, 1000); err != nil {
+		t.Fatal(err)
+	}
+	snap, err = store.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snap.Revision != 1 || len(snap.Leases) != 1 || snap.Leases[0].State != model.LeaseActive {
+		t.Fatalf("snapshot after admit = %+v", snap)
+	}
+	next, err := OpenStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := next.Takeover(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Snapshot(); !errors.Is(err, ErrFenced) {
+		t.Fatalf("stale snapshot error = %v, want ErrFenced", err)
+	}
+	if err := store.CheckWritable(); !errors.Is(err, ErrFenced) {
+		t.Fatalf("stale writable check error = %v, want ErrFenced", err)
+	}
+}
+
 func TestStoreReclaimPersistsExpiredLeases(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "leases.json")
 	card := model.Card{ID: "card-a", Node: "node-a", SliceCount: 4, MemoryMiB: 4096}
