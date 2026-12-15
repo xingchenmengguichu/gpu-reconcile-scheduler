@@ -183,6 +183,7 @@ var comparisonEvidence = []string{
 	"evidence/telemetry-noise.md",
 	"evidence/comparison-matrix.md",
 	"evidence/scale-10k.md",
+	"evidence/ledger-wiring.md",
 }
 
 func TestComparisonEvidenceHasBaseline(t *testing.T) {
