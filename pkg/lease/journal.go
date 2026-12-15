@@ -135,6 +135,7 @@ var (
 	ErrStaleRevision     = errors.New("lease: journal revision is stale")
 	ErrLeaseNotFound     = errors.New("lease: lease not found")
 	ErrInvalidTransition = errors.New("lease: invalid lease transition")
+	ErrClockRegression   = errors.New("lease: timestamp moved backwards")
 )
 
 // Store couples a Manager with a journal for restart-safe admission. It is a
@@ -437,6 +438,19 @@ func (s *Store) Takeover() (uint64, error) {
 // directory; the caller must still validate telemetry and bind the placement
 // through the directory.
 func (s *Store) Admit(pod model.Pod, placement model.Placement, card model.Card, nowMillis int64) (model.Lease, error) {
+	return s.createLease(pod, placement, card, nowMillis, model.LeaseActive)
+}
+
+// Reserve persists a pending lease for the same capacity checks as Admit.
+// The lease is activated with Activate or released with Unreserve/Abort.
+func (s *Store) Reserve(pod model.Pod, placement model.Placement, card model.Card, nowMillis int64) (model.Lease, error) {
+	return s.createLease(pod, placement, card, nowMillis, model.LeasePending)
+}
+
+func (s *Store) createLease(pod model.Pod, placement model.Placement, card model.Card, nowMillis int64, state model.LeaseState) (model.Lease, error) {
+	if nowMillis < 0 {
+		return model.Lease{}, fmt.Errorf("lease: nowMillis must be >= 0")
+	}
 	var created model.Lease
 	err := s.withWriterLock(func() error {
 		if err := s.reloadLocked(); err != nil {
@@ -445,13 +459,17 @@ func (s *Store) Admit(pod model.Pod, placement model.Placement, card model.Card,
 		if err := checkAdmission(pod, placement, card, s.manager.List()); err != nil {
 			return err
 		}
-		created = s.manager.Acquire(pod, placement, nowMillis)
+		if state == model.LeasePending {
+			created = s.manager.Reserve(pod, placement, nowMillis)
+		} else {
+			created = s.manager.Acquire(pod, placement, nowMillis)
+		}
 		if err := s.checkRevisionLocked(); err != nil {
-			s.manager.Claim(created.ID, []model.LeaseState{model.LeaseActive}, model.LeaseFailed, nowMillis)
+			s.manager.Claim(created.ID, []model.LeaseState{state}, model.LeaseFailed, nowMillis)
 			return err
 		}
 		if err := s.journal.saveWithMetadata(s.manager.Snapshot(), s.epoch, s.manager.nextSequence(), s.revision+1); err != nil {
-			s.manager.Claim(created.ID, []model.LeaseState{model.LeaseActive}, model.LeaseFailed, nowMillis)
+			s.manager.Claim(created.ID, []model.LeaseState{state}, model.LeaseFailed, nowMillis)
 			return fmt.Errorf("lease: persist admission: %w", err)
 		}
 		s.revision++
@@ -461,6 +479,100 @@ func (s *Store) Admit(pod model.Pod, placement model.Placement, card model.Card,
 		return model.Lease{}, err
 	}
 	return created, nil
+}
+
+// Activate moves a pending lease to active and persists the journal under the
+// writer lock. Unknown or non-pending leases and backwards clocks are rejected
+// without changing state.
+func (s *Store) Activate(leaseID string, nowMillis int64) (model.Lease, error) {
+	if nowMillis < 0 {
+		return model.Lease{}, fmt.Errorf("lease: nowMillis must be >= 0")
+	}
+	var result model.Lease
+	err := s.withWriterLock(func() error {
+		if err := s.reloadLocked(); err != nil {
+			return err
+		}
+		if current, ok := s.manager.Get(leaseID); !ok {
+			return fmt.Errorf("%w: %q", ErrLeaseNotFound, leaseID)
+		} else if current.State != model.LeasePending {
+			return fmt.Errorf("%w: lease %q cannot move to %s", ErrInvalidTransition, leaseID, model.LeaseActive)
+		} else if nowMillis < current.StartMillis {
+			return fmt.Errorf("%w: lease %q starts at %d, now is %d", ErrClockRegression, leaseID, current.StartMillis, nowMillis)
+		}
+		before := s.manager.Snapshot()
+		seq := s.manager.nextSequence()
+		updated, ok := s.manager.Activate(leaseID, nowMillis)
+		if !ok {
+			return fmt.Errorf("%w: lease %q cannot move to %s", ErrInvalidTransition, leaseID, model.LeaseActive)
+		}
+		if err := s.checkRevisionLocked(); err != nil {
+			_ = restoreWithSequence(s.manager, before, seq)
+			return err
+		}
+		if err := s.journal.saveWithMetadata(s.manager.Snapshot(), s.epoch, s.manager.nextSequence(), s.revision+1); err != nil {
+			_ = restoreWithSequence(s.manager, before, seq)
+			return fmt.Errorf("lease: persist activate: %w", err)
+		}
+		s.revision++
+		result = updated
+		return nil
+	})
+	if err != nil {
+		return model.Lease{}, err
+	}
+	return result, nil
+}
+
+// Unreserve moves a pending lease to the failed terminal state.
+func (s *Store) Unreserve(leaseID string, nowMillis int64) (model.Lease, error) {
+	return s.transition(leaseID, []model.LeaseState{model.LeasePending}, model.LeaseFailed, nowMillis)
+}
+
+// MarkActive records activity on an active or pending lease and persists the
+// updated LastActiveMillis. Unknown or terminal leases and clocks that move
+// backwards are rejected.
+func (s *Store) MarkActive(leaseID string, nowMillis int64) (model.Lease, error) {
+	if nowMillis < 0 {
+		return model.Lease{}, fmt.Errorf("lease: nowMillis must be >= 0")
+	}
+	var result model.Lease
+	err := s.withWriterLock(func() error {
+		if err := s.reloadLocked(); err != nil {
+			return err
+		}
+		current, ok := s.manager.Get(leaseID)
+		if !ok {
+			return fmt.Errorf("%w: %q", ErrLeaseNotFound, leaseID)
+		}
+		if current.State != model.LeaseActive && current.State != model.LeasePending {
+			return fmt.Errorf("%w: lease %q is terminal", ErrInvalidTransition, leaseID)
+		}
+		if nowMillis < current.StartMillis || nowMillis < current.LastActiveMillis {
+			return fmt.Errorf("%w: lease %q activity at %d, now is %d", ErrClockRegression, leaseID, current.LastActiveMillis, nowMillis)
+		}
+		before := s.manager.Snapshot()
+		seq := s.manager.nextSequence()
+		if !s.manager.MarkActive(leaseID, nowMillis) {
+			return fmt.Errorf("%w: lease %q cannot be marked active", ErrInvalidTransition, leaseID)
+		}
+		updated, _ := s.manager.Get(leaseID)
+		if err := s.checkRevisionLocked(); err != nil {
+			_ = restoreWithSequence(s.manager, before, seq)
+			return err
+		}
+		if err := s.journal.saveWithMetadata(s.manager.Snapshot(), s.epoch, s.manager.nextSequence(), s.revision+1); err != nil {
+			_ = restoreWithSequence(s.manager, before, seq)
+			return fmt.Errorf("lease: persist activity: %w", err)
+		}
+		s.revision++
+		result = updated
+		return nil
+	})
+	if err != nil {
+		return model.Lease{}, err
+	}
+	return result, nil
 }
 
 // Complete moves an active lease to the released terminal state and persists
@@ -482,10 +594,16 @@ func (s *Store) Abort(leaseID string, nowMillis int64) (model.Lease, error) {
 }
 
 func (s *Store) transition(leaseID string, allowed []model.LeaseState, target model.LeaseState, nowMillis int64) (model.Lease, error) {
+	if nowMillis < 0 {
+		return model.Lease{}, fmt.Errorf("lease: nowMillis must be >= 0")
+	}
 	var result model.Lease
 	err := s.withWriterLock(func() error {
 		if err := s.reloadLocked(); err != nil {
 			return err
+		}
+		if current, exists := s.manager.Get(leaseID); exists && nowMillis < current.StartMillis {
+			return fmt.Errorf("%w: lease %q starts at %d, now is %d", ErrClockRegression, leaseID, current.StartMillis, nowMillis)
 		}
 		before := s.manager.Snapshot()
 		seq := s.manager.nextSequence()

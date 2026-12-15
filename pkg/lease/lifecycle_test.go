@@ -69,6 +69,73 @@ func TestStoreCompleteAbortAndRevision(t *testing.T) {
 	}
 }
 
+func TestStoreReserveActivateUnreserveAndHeartbeat(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "leases.json")
+	card := model.Card{ID: "card-a", Node: "node-a", SliceCount: 4, MemoryMiB: 4096}
+	placement := model.Placement{Node: "node-a", CardID: "card-a"}
+	store, err := OpenStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reserved, err := store.Reserve(model.Pod{ID: "pod-1", Slices: 1, MemoryMiB: 1024}, placement, card, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reserved.State != model.LeasePending {
+		t.Fatalf("reserved lease = %+v, want pending", reserved)
+	}
+	if _, err := store.Unreserve("lease-missing", 1500); !errors.Is(err, ErrLeaseNotFound) {
+		t.Fatalf("unreserve unknown error = %v, want ErrLeaseNotFound", err)
+	}
+	activated, err := store.Activate(reserved.ID, 2000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if activated.State != model.LeaseActive || activated.LastActiveMillis != 2000 {
+		t.Fatalf("activated lease = %+v", activated)
+	}
+	if _, err := store.Unreserve(reserved.ID, 2500); !errors.Is(err, ErrInvalidTransition) {
+		t.Fatalf("unreserve active error = %v, want ErrInvalidTransition", err)
+	}
+	active, err := store.MarkActive(reserved.ID, 3000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if active.LastActiveMillis != 3000 {
+		t.Fatalf("marked lease = %+v, want LastActiveMillis 3000", active)
+	}
+	if _, err := store.MarkActive(reserved.ID, 2500); !errors.Is(err, ErrClockRegression) {
+		t.Fatalf("backwards heartbeat error = %v, want ErrClockRegression", err)
+	}
+	pending, err := store.Reserve(model.Pod{ID: "pod-2", Slices: 1, MemoryMiB: 1024}, placement, card, 4000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	unreserved, err := store.Unreserve(pending.ID, 4500)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if unreserved.State != model.LeaseFailed {
+		t.Fatalf("unreserved lease = %+v, want failed", unreserved)
+	}
+	if _, err := store.Activate(pending.ID, 5000); !errors.Is(err, ErrInvalidTransition) {
+		t.Fatalf("activate terminal error = %v, want ErrInvalidTransition", err)
+	}
+
+	reopened, err := OpenStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, ok := reopened.Manager().Get(reserved.ID)
+	if !ok || got.State != model.LeaseActive || got.LastActiveMillis != 3000 {
+		t.Fatalf("reopened active lease = %+v", got)
+	}
+	gotPending, ok := reopened.Manager().Get(pending.ID)
+	if !ok || gotPending.State != model.LeaseFailed || gotPending.EndMillis != 4500 {
+		t.Fatalf("reopened unreserved lease = %+v", gotPending)
+	}
+}
+
 func TestStoreReclaimPersistsExpiredLeases(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "leases.json")
 	card := model.Card{ID: "card-a", Node: "node-a", SliceCount: 4, MemoryMiB: 4096}

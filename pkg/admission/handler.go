@@ -139,8 +139,12 @@ func NewHandler(cfg Config) (*Handler, error) {
 func (h *Handler) Mux() *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/admit", h.instrument("admit", h.authorize(h.admit)))
+	mux.HandleFunc("/reserve", h.instrument("reserve", h.authorize(h.reserve)))
 	mux.HandleFunc("/complete", h.instrument("complete", h.authorize(h.complete)))
 	mux.HandleFunc("/abort", h.instrument("abort", h.authorize(h.abort)))
+	mux.HandleFunc("/activate", h.instrument("activate", h.authorize(h.activate)))
+	mux.HandleFunc("/unreserve", h.instrument("unreserve", h.authorize(h.unreserve)))
+	mux.HandleFunc("/heartbeat", h.instrument("heartbeat", h.authorize(h.heartbeat)))
 	mux.HandleFunc("/status", h.instrument("status", h.authorize(h.status)))
 	mux.HandleFunc("/metrics", h.metrics)
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
@@ -253,6 +257,14 @@ func (h *Handler) authorize(next http.HandlerFunc) http.HandlerFunc {
 }
 
 func (h *Handler) admit(w http.ResponseWriter, r *http.Request) {
+	h.admitRequest(w, r, false)
+}
+
+func (h *Handler) reserve(w http.ResponseWriter, r *http.Request) {
+	h.admitRequest(w, r, true)
+}
+
+func (h *Handler) admitRequest(w http.ResponseWriter, r *http.Request, reserve bool) {
 	if !requireMethod(w, r, http.MethodPost) {
 		return
 	}
@@ -315,7 +327,13 @@ func (h *Handler) admit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	placement := model.Placement{Node: card.Node, CardID: card.ID}
-	created, err := h.store.Admit(pod, placement, card, now)
+	var created model.Lease
+	var err error
+	if reserve {
+		created, err = h.store.Reserve(pod, placement, card, now)
+	} else {
+		created, err = h.store.Admit(pod, placement, card, now)
+	}
 	if err != nil {
 		writeLeaseError(w, err)
 		return
@@ -329,6 +347,18 @@ func (h *Handler) complete(w http.ResponseWriter, r *http.Request) {
 
 func (h *Handler) abort(w http.ResponseWriter, r *http.Request) {
 	h.transition(w, r, h.store.Abort)
+}
+
+func (h *Handler) activate(w http.ResponseWriter, r *http.Request) {
+	h.transition(w, r, h.store.Activate)
+}
+
+func (h *Handler) unreserve(w http.ResponseWriter, r *http.Request) {
+	h.transition(w, r, h.store.Unreserve)
+}
+
+func (h *Handler) heartbeat(w http.ResponseWriter, r *http.Request) {
+	h.transition(w, r, h.store.MarkActive)
 }
 
 func (h *Handler) transition(w http.ResponseWriter, r *http.Request, apply func(string, int64) (model.Lease, error)) {
@@ -413,7 +443,7 @@ func writeLeaseError(w http.ResponseWriter, err error) {
 	case errors.Is(err, lease.ErrLeaseNotFound):
 		writeError(w, http.StatusNotFound, err.Error())
 	case errors.Is(err, lease.ErrInvalidTransition), errors.Is(err, lease.ErrConflict), errors.Is(err, lease.ErrCapacity),
-		errors.Is(err, lease.ErrFenced), errors.Is(err, lease.ErrStaleRevision):
+		errors.Is(err, lease.ErrFenced), errors.Is(err, lease.ErrStaleRevision), errors.Is(err, lease.ErrClockRegression):
 		writeError(w, http.StatusConflict, err.Error())
 	default:
 		writeError(w, http.StatusInternalServerError, err.Error())

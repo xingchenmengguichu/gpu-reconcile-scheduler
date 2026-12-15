@@ -134,8 +134,10 @@ journal-backed admission API from `pkg/admission`:
   postdate the card sample from the free values, applies the measured gate and
   feasibility checks, and persists an active lease with `Store.Admit`;
   `-allow-request-cards` is an explicit unsafe development-only fallback;
-- `POST /complete` and `POST /abort` move a lease to its terminal state with
-  `Store.Complete` / `Store.Abort`;
+- `POST /reserve`, `/activate`, `/unreserve`, `/complete`, and `/abort` move
+  leases through `Store.Reserve` / `Activate` / `Unreserve` / `Complete` /
+  `Abort`; `POST /heartbeat` updates persisted activity for active or pending
+  leases;
 - `GET /status` reports epoch, revision, lease counts, and lease views;
 - `/healthz`, `/readyz`, and `/metrics` are unauthenticated when bearer auth is
   configured; API routes require `Authorization: Bearer <token>`.

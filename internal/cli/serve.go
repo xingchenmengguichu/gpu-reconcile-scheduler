@@ -25,7 +25,7 @@ func runServe(args []string, stderr io.Writer) int {
 	allowRequestCards := fs.Bool("allow-request-cards", false, "UNSAFE: accept cards from request bodies (trusted controller dev mode)")
 	margin := fs.Int64("margin-mib", 512, "reconciliation margin in MiB")
 	maxAge := fs.Duration("max-age", 10*time.Second, "maximum telemetry sample age; zero disables")
-	idleAfter := fs.Duration("idle-after", 5*time.Minute, "expire active leases idle for at least this duration")
+	idleAfter := fs.Duration("idle-after", 5*time.Minute, "expire active leases idle for at least this duration; 0 disables fixed-window reclaim")
 	retention := fs.Duration("retention", 0, "remove terminal leases ended older than this duration; 0 disables")
 	interval := fs.Duration("interval", 30*time.Second, "reclaim loop interval")
 	tlsCert := fs.String("tls-cert", "", "TLS certificate file; requires -tls-key")

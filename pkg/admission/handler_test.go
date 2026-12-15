@@ -130,6 +130,90 @@ func TestAdmissionLifecycleAndStatus(t *testing.T) {
 	}
 }
 
+func TestAdmissionReserveLifecycleAndHeartbeat(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "leases.json")
+	store, err := lease.OpenStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := int64(1500)
+	handler, err := NewHandler(Config{
+		Store:             store,
+		Gate:              reconcile.Gate{MarginMiB: 0, MaxAgeMillis: 1000},
+		AllowRequestCards: true,
+		Now:               func() int64 { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mux := handler.Mux()
+	card := testCard()
+	rec := doJSON(t, mux, http.MethodPost, "/reserve", AdmitRequest{
+		Pod: protocol.Pod{ID: "pod-pending", Slices: 1, MemoryMiB: 1024}, Card: card,
+	}, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("reserve code = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var reserved LeaseResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &reserved); err != nil {
+		t.Fatal(err)
+	}
+	if reserved.Lease.State != string(model.LeasePending) {
+		t.Fatalf("reserved lease = %+v, want pending", reserved.Lease)
+	}
+	now = 1600
+	if rec := doJSON(t, mux, http.MethodPost, "/heartbeat", LeaseIDRequest{LeaseID: reserved.Lease.ID}, ""); rec.Code != http.StatusOK {
+		t.Fatalf("pending heartbeat code = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	now = 1700
+	if rec := doJSON(t, mux, http.MethodPost, "/activate", LeaseIDRequest{LeaseID: reserved.Lease.ID}, ""); rec.Code != http.StatusOK {
+		t.Fatalf("activate code = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	now = 1800
+	if rec := doJSON(t, mux, http.MethodPost, "/heartbeat", LeaseIDRequest{LeaseID: reserved.Lease.ID}, ""); rec.Code != http.StatusOK {
+		t.Fatalf("active heartbeat code = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	now = 1700
+	if rec := doJSON(t, mux, http.MethodPost, "/heartbeat", LeaseIDRequest{LeaseID: reserved.Lease.ID}, ""); rec.Code != http.StatusConflict {
+		t.Fatalf("backwards heartbeat code = %d, want 409", rec.Code)
+	}
+
+	now = 1900
+	rec = doJSON(t, mux, http.MethodPost, "/reserve", AdmitRequest{
+		Pod: protocol.Pod{ID: "pod-unreserve", Slices: 1, MemoryMiB: 1024}, Card: card,
+	}, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("second reserve code = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var second LeaseResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &second); err != nil {
+		t.Fatal(err)
+	}
+	if rec := doJSON(t, mux, http.MethodPost, "/unreserve", LeaseIDRequest{LeaseID: second.Lease.ID}, ""); rec.Code != http.StatusOK {
+		t.Fatalf("unreserve code = %d, body = %s", rec.Code, rec.Body.String())
+	}
+
+	rec = doJSON(t, mux, http.MethodGet, "/status", nil, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status code = %d", rec.Code)
+	}
+	var status StatusResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &status); err != nil {
+		t.Fatal(err)
+	}
+	if status.Live != 1 || status.Terminal != 1 {
+		t.Fatalf("status = %+v, want one live and one terminal lease", status)
+	}
+	reopened, err := lease.OpenStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got, ok := reopened.Manager().Get(reserved.Lease.ID)
+	if !ok || got.State != model.LeaseActive || got.LastActiveMillis != 1800 {
+		t.Fatalf("reopened active lease = %+v", got)
+	}
+}
+
 func TestAdmissionAuthMethodsAndValidation(t *testing.T) {
 	handler, _ := newTestHandler(t, "secret")
 	mux := handler.Mux()
