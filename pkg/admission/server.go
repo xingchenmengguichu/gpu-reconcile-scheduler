@@ -68,8 +68,10 @@ func (o ServerOptions) maintain(now int64) error {
 	if now < 0 {
 		return fmt.Errorf("admission: clock returned a negative timestamp")
 	}
-	if _, err := o.Store.Reclaim(now, o.IdleAfterMillis); err != nil {
-		return fmt.Errorf("admission: reclaim: %w", err)
+	if o.IdleAfterMillis > 0 {
+		if _, err := o.Store.Reclaim(now, o.IdleAfterMillis); err != nil {
+			return fmt.Errorf("admission: reclaim: %w", err)
+		}
 	}
 	if o.RetentionMillis > 0 {
 		cutoff := now - o.RetentionMillis

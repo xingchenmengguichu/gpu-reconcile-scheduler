@@ -135,8 +135,9 @@ loop runs on `-interval` (default `30s`). Flags:
   bodies; it cannot be combined with a snapshot source.
 - `-margin-mib` (default `512`) and `-max-age` (default `10s`): measured gate
   settings applied to every `/admit` request.
-- `-idle-after` (default `5m`): expire active or pending leases idle for at
-  least this long.
+- `-idle-after` (default `5m`): expire active or pending leases whose last
+  activity is at least this old; `0` disables fixed-window reclaim. Long-running
+  clients must call `/heartbeat` to keep a lease active.
 - `-retention` (default `0`, disabled): remove terminal leases ended older than
   this duration on each pass; must be `0` or at least `1ms`.
 - `-tls-cert` and `-tls-key`: optional TLS, required together.
@@ -162,9 +163,14 @@ admitted after the card sample from its free values, applies the gate and
 feasibility checks, and persists an active lease; gate/feasibility/capacity
 conflicts return HTTP 409, unknown cards HTTP 404, and an unavailable snapshot
 source HTTP 503. Request-supplied `card` bodies are rejected unless
-`-allow-request-cards` is explicitly set. `/complete` and `/abort` accept
-`{"lease_id":"lease-1"}` and persist terminal states (404 for an unknown lease,
-409 for an invalid transition). `/status` returns epoch, revision, live and
+`-allow-request-cards` is explicitly set. `/reserve` uses the same validation
+and persists a pending lease; `/activate` moves pending to active;
+`/unreserve` moves pending to failed; `/complete` releases a completed active
+lease; `/abort` fails an active or pending lease. These routes accept
+`{"lease_id":"lease-1"}` (404 unknown, 409 invalid transition). `/heartbeat`
+accepts the same body, updates the lease’s last active time, and rejects clocks
+that move backwards; active and pending leases idle past `-idle-after` are
+expired by the reclaim loop. `/status` returns epoch, revision, live and
 terminal counts, and lease views. `/metrics` serves the admission metrics
 documented in [metrics](../operations/metrics.md). The service is single-writer;
 it is not a leader election, multi-host fencing, or high availability mechanism.
