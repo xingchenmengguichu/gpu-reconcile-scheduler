@@ -102,10 +102,16 @@ restored active/pending lease, expires leases idle for at least `-idle-after`
 reclaimed or live lease. `-now-millis` sets a deterministic clock (`0` uses the
 current time); `-json` prints the same summary as JSON.
 
+With `-watch`, after printing the initial recovery summary the command keeps a
+foreground, single-writer reclaim loop on `-interval` (default `30s`), saves the
+journal whenever a pass expires leases, prints `recover: watch reclaimed ...`
+for each one, and exits cleanly on interrupt. `-json` cannot be combined with
+`-watch`.
+
 The command fails closed on a missing or future-dated card timestamp, a lease
 that names a missing card, or a lease that no longer fits the snapshot. It does
-not provide leader election or fencing: stop every other writer before running
-it against the same journal.
+not provide leader election or fencing and does not serve admissions: stop every
+other writer before running it against the same journal.
 
 ## Exit codes
 

@@ -1,10 +1,13 @@
 package cli
 
 import (
+	"context"
 	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
+	"os"
+	"os/signal"
 	"time"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/execute"
@@ -49,6 +52,8 @@ func runRecover(args []string, stdout, stderr io.Writer) int {
 	nowMillis := fs.Int64("now-millis", 0, "recovery clock in Unix milliseconds; 0 uses the current time")
 	idleAfter := fs.Duration("idle-after", defaultRecoverIdleAfter, "expire restored leases idle for at least this duration")
 	jsonOutput := fs.Bool("json", false, "print a JSON summary")
+	watch := fs.Bool("watch", false, "keep running as a single-writer reclaim loop until interrupted")
+	interval := fs.Duration("interval", 30*time.Second, "reclaim interval for -watch")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -62,6 +67,14 @@ func runRecover(args []string, stdout, stderr io.Writer) int {
 	}
 	if *idleAfter < 0 {
 		fmt.Fprintln(stderr, "recover: -idle-after must be >= 0")
+		return 2
+	}
+	if *watch && *interval <= 0 {
+		fmt.Fprintln(stderr, "recover: -interval must be > 0 with -watch")
+		return 2
+	}
+	if *watch && *jsonOutput {
+		fmt.Fprintln(stderr, "recover: -json cannot be combined with -watch")
 		return 2
 	}
 	now := *nowMillis
@@ -79,7 +92,7 @@ func runRecover(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 	}
-	_, store, reclaimed, err := execute.RestoreFromJournal(*journalPath, cards, now, idleAfter.Milliseconds())
+	executor, store, reclaimed, err := execute.RestoreFromJournal(*journalPath, cards, now, idleAfter.Milliseconds())
 	if err != nil {
 		fmt.Fprintf(stderr, "recover: %v\n", err)
 		return 1
@@ -112,6 +125,24 @@ func runRecover(args []string, stdout, stderr io.Writer) int {
 	}
 	for _, lease := range summary.Remaining {
 		fmt.Fprintf(stdout, "recover: live %s pod=%s card=%s state=%s\n", lease.ID, lease.PodID, lease.CardID, lease.State)
+	}
+	if *watch {
+		service := &execute.RecoveryService{
+			Executor:        executor,
+			Store:           store,
+			IdleAfterMillis: idleAfter.Milliseconds(),
+			OnReclaim: func(leases []model.Lease) {
+				for _, lease := range leases {
+					fmt.Fprintf(stdout, "recover: watch reclaimed %s pod=%s card=%s\n", lease.ID, lease.PodID, lease.Placement.CardID)
+				}
+			},
+		}
+		ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
+		defer stop()
+		if err := service.Run(ctx, *interval); err != nil {
+			fmt.Fprintf(stderr, "recover: watch: %v\n", err)
+			return 1
+		}
 	}
 	return 0
 }
