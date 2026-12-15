@@ -122,7 +122,8 @@ that can inform the active repository but is not active evidence. Status:
 
 | Archive asset | Archive path | Active status | Migration rule |
 |---|---|---|---|
-| Pain-point and scheduler research corpus | `docs/research/10_painpoints`, `20_tech_landscape`, `30_schedulers`, `40_papers`, `50_trends_2024_2026` | archive-only; not copied | If a note is migrated, re-check its issue/paper links and dates; cite the archive commit for the archive version |
+| Pain-point and scheduler research corpus | `docs/research/10_painpoints`, `20_tech_landscape`, `30_schedulers`, `40_papers`, `50_trends_2024_2026` | archive-only; curated index added | Index is [docs/research/README.md](../research/README.md); if a note is migrated, re-check links/dates and cite the archive commit |
+| Algorithm catalog | `docs/design/algorithm-catalog.md`, `mechanism-catalog.md` | indexed as active/archive status only | [docs/research/algorithm-catalog.md](../research/algorithm-catalog.md) records active vs opt-in vs archive-only, not archive numbers |
 | Experiment methodology and fairness rules | `docs/research/benchmark-methodology.md`, `experiment-methodology.md`, `comparison-fairness.md` | migrated as method | Active method is `docs/architecture/experiment-methodology.md`; no archived numbers move with it |
 | Formal system model and predicates | `docs/design/system-model.md` | migrated | Active model is `docs/architecture/math-model.md`; archive gaps and archived results stay archive-only |
 | Reconcile gate generations | `simulator/reconcile_gate.go`; `docs/design/idle-detection.md` | partial | Fixed gate is default; opt-in `pkg/reconcile/cusum.go` covers sequential/baseline modes; archived comparisons are not active evidence |
@@ -130,7 +131,7 @@ that can inform the active repository but is not active evidence. Status:
 | Cross-channel trust check | `simulator/telemetry_trust.go` | partial | Opt-in `pkg/trust` exists; default gate/extender do not call it; collusion and in-tolerance false reports are not detected |
 | Multi-leg split, gang exact/EDF, defrag, preemption, governance | `simulator/splitplan.go`, `gang.go`, `preemption.go`; `docs/design/governance.md` | archive-only or planner-only | No active multi-leg support; active gang/preempt are planners/libraries; governance remains archive-only |
 | Upstream calibration harness | `examples/upstream-bench/` | not migrated | Active protocol is `experiments/upstream-comparison/runbook.md`; running it needs owner approval and pinned upstream versions |
-| Figures and negative-result ledger | archive results and thesis figures | not migrated | Active negative results are the dense sensitivity/capacity pages, the comparison-matrix tight-load deadline cost, the trust collusion boundary, and the telemetry-noise margin-band cost; redraw thesis figures from active evidence or label the archive source |
+| Figures and negative-result ledger | archive results and thesis figures | negative ledger migrated as index; figures not migrated | Active negative results are indexed in [negative-results.md](negative-results.md); redraw thesis figures from active evidence or label the archive source |
 
 Active negative results are deliberately kept next to positive results; moving
 an archive number into an active evidence page would violate the provenance
