@@ -339,7 +339,8 @@ func TestReservePreBindBindUnreserve(t *testing.T) {
 	}
 	_ = node
 
-	// Bind failure is reported and no bind success is claimed.
+	// Bind failure is reported, no bind success is claimed, and the active lease
+	// is released immediately instead of waiting for idle reclaim.
 	failing := NewWithConfig(Config{
 		MarginMiB: 0,
 		Cards:     StaticCardSource{"node-a": {freshCard()}},
@@ -351,8 +352,56 @@ func TestReservePreBindBindUnreserve(t *testing.T) {
 	if status := failing.Reserve(context.Background(), bindState, bindPod, "node-a"); !status.IsSuccess() {
 		t.Fatalf("failing reserve = %v: %s", status.Code(), status.Message())
 	}
+	if status := failing.PreBind(context.Background(), bindState, bindPod, "node-a"); !status.IsSuccess() {
+		t.Fatalf("failing prebind = %v: %s", status.Code(), status.Message())
+	}
 	if status := failing.Bind(context.Background(), bindState, bindPod, "node-a"); status.IsSuccess() {
 		t.Fatal("bind failure should be reported as Error")
+	}
+	failingLeases := failing.leases.List()
+	if len(failingLeases) != 1 || failingLeases[0].State != model.LeaseFailed {
+		t.Fatalf("lease after failed bind = %+v, want failed", failingLeases)
+	}
+	failing.Unreserve(context.Background(), bindState, bindPod, "node-a")
+}
+
+type toggleCardSource struct {
+	cards map[string][]model.Card
+	fail  bool
+}
+
+func (s *toggleCardSource) NodeCards(nodeName string) ([]model.Card, error) {
+	if s.fail {
+		return nil, errors.New("telemetry unavailable")
+	}
+	cards, ok := s.cards[nodeName]
+	if !ok {
+		return nil, errors.New("no cards")
+	}
+	return append([]model.Card(nil), cards...), nil
+}
+
+func TestUnreserveReleasesLeaseWhenCardSourceFails(t *testing.T) {
+	source := &toggleCardSource{cards: map[string][]model.Card{"node-a": {freshCard()}}}
+	plugin := NewWithConfig(Config{
+		MarginMiB:    0,
+		MaxAgeMillis: 1000,
+		Cards:        source,
+		Now:          fixedNow(1000),
+	})
+	state := newFakeState()
+	pod := gpuPod("reserved", 1, 2048)
+	if status := plugin.Reserve(context.Background(), state, pod, "node-a"); !status.IsSuccess() {
+		t.Fatalf("reserve = %v: %s", status.Code(), status.Message())
+	}
+	leases := plugin.leases.List()
+	if len(leases) != 1 || leases[0].State != model.LeasePending {
+		t.Fatalf("leases after reserve = %+v", leases)
+	}
+	source.fail = true
+	plugin.Unreserve(context.Background(), state, pod, "node-a")
+	if lease, ok := plugin.leases.Get(leases[0].ID); !ok || lease.State != model.LeaseFailed {
+		t.Fatalf("lease after unreserve with failing card source = %+v, want failed", lease)
 	}
 }
 
