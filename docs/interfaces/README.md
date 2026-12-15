@@ -93,7 +93,7 @@ A caller that needs an error channel wraps the interface. The core does not intr
 
 `pkg/plugin` composes these interfaces into the scheduler lifecycle: Filter, Score, Reserve, PreBind, Unreserve, and a Bind callback. The core never calls the Kubernetes API.
 
-`LeaseManager` also exposes `Snapshot` and `Restore` for a persistence adapter. `Restore` is for a process restart, not for multi-replica coordination; HA still needs leader election and a shared store.
+`LeaseManager` also exposes `Snapshot` and `Restore` for a persistence adapter. `Restore` is for a process restart, not for multi-replica coordination; HA still needs leader election and a linearizable shared store (the same-host advisory lock covers one shared journal only).
 
 ## Where the implementations live
 

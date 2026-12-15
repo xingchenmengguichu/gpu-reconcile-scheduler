@@ -12,8 +12,8 @@ import (
 // RecoveryService couples a restored single-writer executor/store with a
 // periodic reclaim pass that persists terminal lease state after reclaiming.
 // It backs the `recover -watch` command. It does not serve admissions, elect a
-// leader, or add concurrency protection; another writer must not use the same
-// journal while the loop runs.
+// leader, or provide multi-host coordination; another writer must not use the
+// same journal while the loop runs.
 type RecoveryService struct {
 	Executor        *Executor
 	Store           *lease.Store

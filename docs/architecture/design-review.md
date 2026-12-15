@@ -46,9 +46,9 @@ or device enforcement. The contribution is the gate and the occupancy contract.
 |---|---|---|
 | Stale telemetry | The gate rejects the card | It does not refresh or repair the source |
 | Wrong measured value | The gate can reject a good card or admit a bad one | It does not validate the sensor |
-| Process restart | Leases survive with the opt-in single-writer journal; metrics and directory state still reset | `RestoreFromJournal`/`recover` rebuild occupancy and reclaim before serving (G-13); the journal has an ordered-handoff epoch guard, but there is no service wiring, background controller, leader election, or true concurrent-writer fencing (G-02/G-26 boundaries) |
+| Process restart | Leases survive with the opt-in journal; metrics and directory state still reset | `RestoreFromJournal`/`recover` rebuild occupancy and reclaim before serving (G-13); the journal has an ordered-handoff epoch guard plus a same-host advisory lock and revision guard (G-35), but there is no admission-serving service wiring, multi-host leader election, or distributed fencing (G-02/G-26 boundaries) |
 | Card removed from the cluster | Per-card gauges reset on each filter request | A concurrent request can overwrite the set; no cross-process TTL |
-| Multiple replicas | Two schedulers can admit the same card | No leader election or distributed lock |
+| Multiple replicas | Two schedulers on separate hosts can admit the same card | No leader election or distributed lock; same-host shared-journal writers serialize via the advisory lock/revision guard |
 | Extender timeout | The caller decides whether to fall back | The extender has server timeouts and a request size limit, but no circuit breaker |
 | Untrusted caller | The extender can serve TLS and check an optional bearer token; it does not identify the scheduler | It assumes a trusted in-cluster caller |
 | Large candidate set | Scoring is linear in cards; the ledger grows with tenants | A single-process 10k-card / 1k-tenant probe measures p99 1.51-2.00 ms on one Windows host (budgets 25/100 ms, `evidence/scale-10k.md`); it is not a fleet or production budget |
@@ -84,7 +84,7 @@ The gate is complementary to these systems. It could sit inside a scheduler, und
 
 1. Can the gate run inside kube-scheduler's PreFilter and Reserve without a separate extender? Partially answered: the tagged adapter implements PreFilter validation/caching and Reserve with pending leases; real framework conformance and PreFilter node pruning remain open.
 2. What is the false-reject rate under noisy or delayed telemetry? Partially answered by the synthetic decision-level sweep: at σ=64 MiB and margin 128 MiB, false admits 0.021%, false rejects 1.382%, stale accepts 0 (`evidence/telemetry-noise.md`); real DCGM noise and delayed/correlated traces remain open.
-3. How should leases persist and recover after a restart? Partially answered: a single-writer journal with an ordered-handoff epoch guard and restart tests exist (G-02), and `RestoreFromJournal`/`recover` rebuild occupancy and run reclaim before serving (G-13); leader election, true concurrent-writer fencing, and service wiring remain (G-26/G-27).
+3. How should leases persist and recover after a restart? Partially answered: a journal with an ordered-handoff epoch guard, same-host writer lock/revision guard, and restart tests exists (G-02, G-35), and `RestoreFromJournal`/`recover` rebuild occupancy and run reclaim before serving (G-13); multi-host leader election, distributed fencing, and admission-service wiring remain (G-26).
 4. What is the p99 decision latency at 10,000 cards and 1,000 tenants? Partially answered on one Windows host: full-scan gate/scored p99 1.51-2.00 ms, 500 samples per path (`evidence/scale-10k.md`); it does not cover other hardware, bind/API calls, or concurrent load.
 5. Does the cumulative ledger compose with quota borrowing? The queue/quota boundary is documented in [quota-boundary.md](quota-boundary.md) with a contract test; a real quota/ledger composition and controller integration remain open.
 6. What margin policy fits each GPU model and driver version?
@@ -99,4 +99,4 @@ The gate is complementary to these systems. It could sit inside a scheduler, und
 
 ## Bottom line
 
-The repository contains a small, honest mechanism with reproducible demos. It is not a production scheduler. The tagged adapter and single-writer recovery path exist; the next milestone is real kube-scheduler cluster conformance, leader election/fencing, and a same-workload comparison. The current scorecard and P0 findings are in [assessment-2026-12](assessment-2026-12.md); the owned gaps are in the [gap register](../operations/gap-register.md).
+The repository contains a small, honest mechanism with reproducible demos. It is not a production scheduler. The tagged adapter and shared-journal recovery path exist; the next milestone is real kube-scheduler cluster conformance, multi-host leader election/distributed fencing, and a same-workload comparison. The current scorecard and P0 findings are in [assessment-2026-12](assessment-2026-12.md); the owned gaps are in the [gap register](../operations/gap-register.md).

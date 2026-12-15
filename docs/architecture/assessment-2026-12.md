@@ -10,7 +10,7 @@ The accurate positioning is a **research-prototype scheduling kernel plus pure-G
 
 | Sharp question | Short answer | Limit |
 |---|---|---|
-| Is the core correct? | The gate, lease, and ledger paths behave as documented in their tests. Recent correctness fixes closed the scoring and gang contract gaps, the e2e kubeconfig isolation, and the DRA generation split; the DRA generation now has one owner and prepare rollback; the tagged kube-scheduler adapter implements PreFilter validation/caching and Filter/Score/Reserve/PreBind/Bind over a static or snapshot CardSource; the lease journal has an ordered-handoff epoch guard. | The framework adapter is not validated on a real kube-scheduler cluster and does not choose or attach a device; the lease journal has no leader election or true concurrent-writer fencing. |
+| Is the core correct? | The gate, lease, and ledger paths behave as documented in their tests. Recent correctness fixes closed the scoring and gang contract gaps, the e2e kubeconfig isolation, and the DRA generation split; the DRA generation now has one owner and prepare rollback; the tagged kube-scheduler adapter implements PreFilter validation/caching and Filter/Score/Reserve/PreBind/Bind over a static or snapshot CardSource; the lease journal has an ordered-handoff epoch guard plus a same-host advisory writer lock and revision guard. | The framework adapter is not validated on a real kube-scheduler cluster and does not choose or attach a device; there is no multi-host leader election or distributed fencing for the lease journal. |
 | Is it useful? | It turns "declared fit" into "measured fit before bind" and gives every occupancy a terminal state. The demos and dense sweeps show the mechanism, including its negative results. | There is no real-cluster effect size, no multi-node GPU run, and no same-workload upstream comparison. |
 | Is it differentiated? | The combination of reconciliation-first admission and a terminal occupancy contract is the contribution. | It is integration and contract clarity, not a new algorithm; no upstream win is claimed. |
 
@@ -57,7 +57,7 @@ These are the findings that the existing evidence pages and status tables did no
 | Scale and performance | 7.5 | [Scale 10k](../../evidence/scale-10k.md): full 10k-card decision p99 1.51-2.00 ms on the recorded Windows host, trace grid 2.5 s, gate 1,000/1,000 at both cells; four microbenchmarks | Single-process synthetic probe; Windows clock resolution; ample-capacity trace; no multi-node/fleet or sustained-load evidence |
 | Kubernetes integration | 6.0 | Standard extender, kind scheduler e2e, DRA single/two-node conformance, collector push e2e, tagged kube-scheduler adapter lifecycle tests | No real-cluster run; no device enforcement from the extender; DRA pods are rejected rather than resolved |
 | Plugin completeness | 7.0 | `pkg/plugin` lifecycle core; tagged adapter implements PreFilter validation/caching, conversion, Filter/Score/Reserve/PreBind/Unreserve/Bind with static/snapshot `CardSource`, and tagged tests in CI | No DCGM/Prometheus/informer source (G-16) or real kube-scheduler cluster conformance/device enforcement (G-30); PreFilter node pruning deliberately deferred in [prefilter-boundary.md](prefilter-boundary.md) (G-29 closed decision) |
-| Failure, persistence, HA | 5.5 | `pkg/lease` single-writer JSON journal with restart/double-admit tests, ordered-handoff epoch guard, and compaction (`Store.Compact` preserving `next_seq`); [persistence boundary](persistence-ha.md); `RestoreFromJournal`, `recover`, and `recover -watch`/`execute.RecoveryService` single-writer reclaim tests | No leader election or true concurrent-writer fencing (G-26) or multi-replica consistency; cards, events, and metrics still reset on restart |
+| Failure, persistence, HA | 5.5 | `pkg/lease` JSON journal with restart/double-admit tests, ordered-handoff epoch guard, same-host advisory writer lock and revision guard (G-35), and compaction (`Store.Compact` preserving `next_seq`); [persistence boundary](persistence-ha.md); `RestoreFromJournal`, `recover`, and `recover -watch`/`execute.RecoveryService` single-writer reclaim tests | No multi-host leader election or distributed fencing (G-26); cards, events, and metrics still reset on restart |
 | Security and supply chain | 5.5 | Threat model, TLS/bearer token, distroless images, sensitive guard in required CI, optional CodeQL/dependency review, isolated e2e kubeconfigs; [scan limitations](../security/scan-limitations.md) records the incomplete external scan | Admin/collector HTTP defaults; full scan incomplete (G-33); no registry digest/deployed SBOM |
 | Multi-tenancy and fairness | 6.5 | [Governance ledger](../../evidence/governance-ledger.md): 8.33 → 1.67 pp; [ledger-wiring](../../evidence/ledger-wiring.md) wires `ServiceLedger` into an experiment path and reports the negative endpoint-fairness result | No production service consumes the weighted ledger; quota/cohort composition is untested |
 | Observability | 6.5 | Metrics contract, Prometheus registry, Alertmanager/Grafana assets, parity test, aligned `job` label, runbook | Reference exporter is still a scenario source, not a production controller; no SLO/error-budget evidence |
@@ -85,6 +85,7 @@ Completeness, listed separately: **7.0**. The reference loop is complete and evi
 | Contract | The kube-scheduler adapter converts pods/nodes through a CardSource and drives Filter/Score/Reserve/PreBind/Unreserve/Bind | `plugins/kube-scheduler/plugin_test.go` (tagged CI) | Implemented in G-01; no real-cluster conformance or device enforcement |
 | Contract | Preemption rollback restores leases and capacity after partial eviction or bind failure | `pkg/preempt/transaction_test.go` | Library-tested in G-14; real Eviction API is an injected hook |
 | Contract | Quota-denied workloads never enter the device gate | `test/contract/quota_boundary_test.go` | Boundary contract tested in G-08; no queue controller is implemented |
+| Contract | Same-host writers sharing one lease journal serialize; a stale `Save` cannot overwrite newer state | `TestStoreConcurrentAdmitSerializesAcrossStores`, `TestStoreSaveRejectsStaleRevision`, `TestWriterLockBlocksAcrossProcesses` | Implemented in G-35; advisory-lock scope, not leader election or distributed fencing |
 | Effect | Dense light-edge traces show 8,690 declared-only failed starts → 0 gated | [Dense packing](../../evidence/dense-packing.md) | Conditional: synthetic trace |
 | Effect | The gate's zero-failure property is not a universal start-rate win | [Dense sensitivity](../../evidence/dense-sensitivity.md), [dense capacity](../../evidence/dense-capacity.md) | Conditioned and partly negative |
 | Effect | On the 3-load × 20-seed matrix the gate arms have 0 startup failures vs 2,570/15,454 declared failures in medium/tight; completion is equal; tight gate has more deadline misses (64.55-65.85 vs 21.35) | [Comparison matrix](../../evidence/comparison-matrix.md) | Synthetic, policy-level; negative deadline cost kept visible |
@@ -141,12 +142,12 @@ The extender's failure behavior is now explicit for the Kubernetes path: an inve
 
 ## 8. Failure, persistence, and HA
 
-`pkg/lease` now has a single-writer JSON journal with atomic replacement, sequence continuity, corrupt-journal rejection, and a reload-before-admit conflict check ([persistence boundary](persistence-ha.md)). A restarted process or a sequential standby cannot re-admit saved capacity. The remaining limits are explicit:
+`pkg/lease` now has a JSON journal with atomic replacement, sequence continuity, corrupt-journal rejection, reload-before-admit conflict checks, and an advisory same-host writer lock plus monotonic revision guard ([persistence boundary](persistence-ha.md)). A restarted process, a sequential standby, or concurrent writers sharing the journal on one lock-honoring filesystem cannot re-admit saved capacity or overwrite a newer revision. The remaining limits are explicit:
 
 - The journal stores leases only. Cards, directory reservations, events, and metrics still reset on restart and must be rebuilt or reconciled.
-- There is no leader election or distributed lock; two concurrent writers can still overcommit (G-26). `Store.Takeover` records an epoch and a stale store returns `ErrFenced`, which guards an ordered handoff only; it is not a leader elector or general fencing token.
+- There is no multi-host leader election or distributed fencing (G-26); two writers on separate hosts can still overcommit. `Store.Takeover` records an epoch and a stale store returns `ErrFenced`; `Save` returns `ErrStaleRevision` when disk state advanced. The advisory lock covers one host or a lock-honoring shared filesystem, not a multi-replica deployment; the epoch guard is not a leader elector or distributed fencing token.
 - The adapter releases lease state on a failed bind/Unreserve; a real Kubernetes bind/eviction API path is still not wired or cluster-tested.
-- `execute.RestoreFromJournal` and the `recover` CLI rebuild occupancy, reclaim idle leases before serving, and save the post-reclaim state (G-13). `recover -watch` (backed by `execute.RecoveryService`) runs a foreground single-writer reclaim loop, saves after each reclaiming pass, and stops cleanly on interrupt (G-27); it serves no admissions. `Store.Compact` removes old terminal leases while preserving `next_seq` and the epoch (G-28); automatic retention scheduling remains a service concern.
+- `execute.RestoreFromJournal` and the `recover` CLI rebuild occupancy, reclaim idle leases before serving, and save the post-reclaim state (G-13). `recover -watch` (backed by `execute.RecoveryService`) runs a foreground single-writer reclaim loop, saves after each reclaiming pass, and stops cleanly on interrupt (G-27); it serves no admissions. `Store.Compact` removes old terminal leases while preserving `next_seq`, epoch, and revision (G-28); automatic retention scheduling is not wired into the recovery loop.
 
 This is why the `production D+` score is not a documentation issue: the operational contract is durable for one writer, not highly available.
 
@@ -198,7 +199,7 @@ The gap register is authoritative; this table makes the complete residual bounda
 | Registry image/digest-pinned release | blocked | owner | G-07; `registry-readiness.md` |
 | Real DCGM/Prometheus telemetry and multi-node delivery | blocked | owner | G-16; `telemetry-adapter-plan.md` |
 | Required CI contexts/ruleset and branch hygiene | in-progress | owner decision | G-11; `ci-contexts-proposal.md` |
-| Leader election, true concurrent-writer fencing, HA | open | self/RFC | G-26; journal epoch guard covers ordered handoff only |
+| Multi-replica leader election, distributed fencing, HA | open | self/RFC | G-26; same-host advisory lock + revision guard covers one shared journal (G-35); epoch guard covers ordered handoff only |
 | Real kube-scheduler cluster conformance and device enforcement | blocked | owner | G-30 |
 | Split/multi-leg migration scope | blocked | owner decision; archive-only currently | G-31 |
 | Selected archive research notes/figures migration | blocked | owner decision; index-only currently | G-32 |
@@ -218,9 +219,10 @@ Recent changes closed:
 9. Added the cluster-free local loopback smoke check, adapter PreFilter validation/caching, the single-writer `recover` CLI, and corrected remaining stale adapter/recovery prose across the READMEs, FAQ, overview, roadmap, thesis alignment, and operations docs.
 10. Added `SnapshotCardSource` and adapter rollback hardening, the journal ordered-handoff epoch guard, explicit residual gap rows G-26–G-34, and the final stale-surface/CI/trust-doc sweep (#103–#105). Task book, opening report, and Chinese thesis received owner-approved minimal local edits with backups outside this repository.
 11. Closed G-28 (journal compaction preserving `next_seq` and epoch), added the `execute.Reclaimer` Step/Run loop primitive, and closed G-34 (`ledger.ValidateTargets` helper/tests) (#106–#109).
-12. Closed G-27 with `execute.RecoveryService` and `recover -watch` (foreground single-writer reclaim loop with journal persistence and clean interrupt shutdown) and G-29 with the documented [PreFilter boundary](prefilter-boundary.md) plus tagged test (#111–#112). Compiled thesis PDFs were aligned locally to the 53-page midterm report, with the old 210-page full PDF archived.
+12. Closed G-27 with `execute.RecoveryService` and `recover -watch` (foreground single-writer reclaim loop with journal persistence and clean interrupt shutdown) and G-29 with the documented [PreFilter boundary](prefilter-boundary.md) plus tagged test (#111–#112). Compiled thesis PDFs were temporarily aligned locally to the 53-page midterm report and then restored to the prior concise artifact on owner request; no repository artifact was changed.
+13. Closed G-35 with the same-host advisory writer lock (Unix `flock`, Windows `LockFileEx`), monotonic journal `revision`, stale-save rejection, and concurrent/cross-process tests. G-26 remains open for multi-host leader election and distributed fencing.
 
-Next: the complete residual list is the table above and the gap register. Among self-gated gaps only G-26 (leader election/RFC for true concurrent-writer fencing and HA) remains open; real-cluster/GPU/upstream/registry/telemetry/ruleset and split/archive-migration decisions remain owner-gated (G-04–G-07, G-11, G-16, G-30–G-33).
+Next: the complete residual list is the table above and the gap register. Among self-gated gaps only G-26 (multi-host leader election/RFC for distributed fencing and HA) remains open; real-cluster/GPU/upstream/registry/telemetry/ruleset and split/archive-migration decisions remain owner-gated (G-04–G-07, G-11, G-16, G-30–G-33).
 
 ## 13. Do not claim
 
@@ -234,7 +236,7 @@ Next: the complete residual list is the table above and the gap register. Among 
 - That the framework adapter is validated on a real kube-scheduler cluster or enforces a device; the tagged tests prove conversion/lifecycle behavior with a CardSource, not cluster deployment or device identity.
 - That the scorer or gang path is hard-constraint-safe beyond the covered regression tests, or that the adapter hooks are validated beyond their tagged tests. The adapter validates and caches pods in PreFilter, uses static/snapshot card sources, and implements Filter/Score/Reserve/PreBind/Bind, but it has no real kube-scheduler cluster conformance, no DCGM/Prometheus/informer source, no PreFilterExtensions, and no device enforcement.
 - That transactional preemption is a Kubernetes Eviction API client, or that the quota-boundary contract is a queue controller/CRD/webhook.
-- That `recover`, `recover -watch`, `execute.RecoveryService`, or the journal epoch guard provides admission serving, leader election, true concurrent-writer fencing, or safe concurrent writers; the watch mode is a foreground single-writer reclaim loop and the epoch guard covers ordered handoff only.
+- That `recover`, `recover -watch`, `execute.RecoveryService`, or the journal epoch/revision guards provide admission serving, multi-host leader election, or distributed fencing; the watch mode is a foreground reclaim loop and the same-host advisory lock covers one shared journal only. Separate hosts still require one writer or an external election and linearizable storage.
 
 ## Reproduce
 
@@ -248,7 +250,7 @@ bash hack/verify-links.sh
 bash hack/verify-docs.sh
 bash test/e2e/local/run.sh
 go test ./internal/cli -run TestRecoverCommandReclaimsIdleAndKeepsLive -v
-go test ./pkg/lease -run TestStoreTakeoverFencesOldWriter -v
+go test ./pkg/lease -run 'TestStoreTakeoverFencesOldWriter|TestStoreConcurrentAdmitSerializesAcrossStores|TestStoreSaveRejectsStaleRevision|TestWriterLockBlocksAcrossProcesses' -v
 bash test/e2e/kind/run.sh
 bash test/e2e/kind/capacity.sh
 bash test/e2e/kind/collector.sh

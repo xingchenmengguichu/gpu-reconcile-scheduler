@@ -84,4 +84,4 @@ The honest claim is narrow: a reconciliation step catches a class of unsafe bind
 
 The rules produce seven narrow interfaces: Directory, Reconciler, Feasibility, Scorer, Executor, LeaseManager, and Evaluator. Each has a small method set and no hidden state machine. The contracts are in [interfaces/README.md](../interfaces/README.md).
 
-The core is in-memory and single-process by default. A single-writer JSON journal, `RestoreFromJournal`, and the `recover` CLI exist as opt-in durability primitives; leader election, true concurrent-writer fencing, and a production background reclaim controller remain future work, not properties of the current code.
+The core is in-memory and single-process by default. A JSON lease journal with a same-host advisory writer lock and revision guard, `RestoreFromJournal`, `recover`, and the foreground `recover -watch` loop exist as opt-in durability primitives; multi-host leader election, distributed fencing, and a production admission-serving daemon remain future work, not properties of the current code.

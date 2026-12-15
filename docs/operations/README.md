@@ -15,7 +15,7 @@ The reference core is a research prototype. This page covers the signals you can
 | DRA driver | Prototype | `plugins/dra-driver`: kubelet registration, ResourceSlice publication, CDI devices, prepared-claim journal; kind conformance with synthetic devices |
 | kube-scheduler adapter | Alpha | The tagged framework adapter implements PreFilter validation/caching, Filter, Score, Reserve, PreBind, Unreserve, and a Bind callback with an injected `CardSource`; the shared lifecycle is in `pkg/plugin`. No real kube-scheduler cluster run or device enforcement |
 
-The core keeps cards, leases, events, and metrics in memory by default. `pkg/lease` now offers a single-writer JSON journal for lease state, with atomic replacement and a reload-before-admit conflict check; cards, events, and metrics still reset on restart. The recovery sequence, the double-admit boundary, and the missing leader election are in [persistence and HA](../architecture/persistence-ha.md). A deployment that needs durability or multiple replicas must still add the missing pieces before it can be operated as a service.
+The core keeps cards, leases, events, and metrics in memory by default. `pkg/lease` now offers a JSON journal for lease state, with atomic replacement, a reload-before-admit conflict check, and a same-host advisory writer lock plus revision guard; cards, events, and metrics still reset on restart. The recovery sequence, the shared-journal writer boundary, and the missing multi-host leader election are in [persistence and HA](../architecture/persistence-ha.md). A deployment that needs durability or multiple replicas must still add the missing pieces before it can be operated as a service.
 
 ## Signals
 

@@ -19,8 +19,9 @@ import (
 //  4. expire leases idle for at least idleAfterMillis and return their capacity;
 //  5. persist the post-reclaim journal so the next admission sees it.
 //
-// It does not provide leader election, fencing, or a background reclaim
-// controller. The caller must still run the measured gate for new admissions.
+// It does not provide leader election, distributed fencing, or a background
+// reclaim controller. The caller must still run the measured gate for new
+// admissions.
 func RestoreFromJournal(journalPath string, cards []model.Card, nowMillis, idleAfterMillis int64) (*Executor, *lease.Store, []model.Lease, error) {
 	if idleAfterMillis < 0 {
 		return nil, nil, nil, fmt.Errorf("execute: idleAfterMillis must be >= 0")

@@ -42,8 +42,9 @@ type recoverLease struct {
 // runRecover is the single-writer restart path as an operator command. It
 // rebuilds directory occupancy from a telemetry snapshot, expires restored
 // leases idle for at least -idle-after, saves the post-reclaim journal, and
-// prints the result. It does not provide leader election or fencing; two
-// operators must not run it against the same journal concurrently.
+// prints the result. It does not provide leader election or distributed
+// fencing; the same-host writer lock only rejects stale writes, so stop other
+// writers before running it against the same journal.
 func runRecover(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("recover", flag.ContinueOnError)
 	fs.SetOutput(stderr)

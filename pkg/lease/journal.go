@@ -21,10 +21,11 @@ type Journal struct {
 const journalVersion = 1
 
 type journalFile struct {
-	Version int           `json:"version"`
-	Epoch   uint64        `json:"epoch,omitempty"`
-	NextSeq int           `json:"next_seq,omitempty"`
-	Leases  []model.Lease `json:"leases"`
+	Version  int           `json:"version"`
+	Epoch    uint64        `json:"epoch,omitempty"`
+	Revision uint64        `json:"revision,omitempty"`
+	NextSeq  int           `json:"next_seq,omitempty"`
+	Leases   []model.Lease `json:"leases"`
 }
 
 func (j *Journal) loadFile() (journalFile, bool, error) {
@@ -65,15 +66,17 @@ func (j *Journal) Load() ([]model.Lease, error) {
 // existing epoch is preserved when the file is readable.
 func (j *Journal) Save(leases []model.Lease) error {
 	epoch := uint64(0)
+	revision := uint64(0)
 	nextSeq := 0
 	if file, exists, err := j.loadFile(); err == nil && exists {
 		epoch = file.Epoch
+		revision = file.Revision
 		nextSeq = file.NextSeq
 	}
-	return j.saveWithEpoch(leases, epoch, nextSeq)
+	return j.saveWithMetadata(leases, epoch, nextSeq, revision+1)
 }
 
-func (j *Journal) saveWithEpoch(leases []model.Lease, epoch uint64, nextSeq int) error {
+func (j *Journal) saveWithMetadata(leases []model.Lease, epoch uint64, nextSeq int, revision uint64) error {
 	if j.Path == "" {
 		return fmt.Errorf("lease: journal path is empty")
 	}
@@ -81,7 +84,7 @@ func (j *Journal) saveWithEpoch(leases []model.Lease, epoch uint64, nextSeq int)
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return fmt.Errorf("lease: create journal dir: %w", err)
 	}
-	data, err := json.Marshal(journalFile{Version: journalVersion, Epoch: epoch, NextSeq: nextSeq, Leases: leases})
+	data, err := json.Marshal(journalFile{Version: journalVersion, Epoch: epoch, Revision: revision, NextSeq: nextSeq, Leases: leases})
 	if err != nil {
 		return fmt.Errorf("lease: encode journal: %w", err)
 	}
@@ -117,25 +120,34 @@ func (j *Journal) saveWithEpoch(leases []model.Lease, epoch uint64, nextSeq int)
 // ErrConflict reports a placement that would overcommit a card or duplicate a
 // live pod. ErrCapacity reports a pod that cannot fit an empty card at all.
 // ErrFenced reports a writer whose journal epoch was superseded by a takeover.
+// ErrStaleRevision reports a writer whose expected journal revision was
+// superseded by another writer at the same epoch.
 var (
-	ErrConflict = errors.New("lease: placement conflicts with a live lease")
-	ErrCapacity = errors.New("lease: pod does not fit the card")
-	ErrFenced   = errors.New("lease: writer epoch is stale")
+	ErrConflict      = errors.New("lease: placement conflicts with a live lease")
+	ErrCapacity      = errors.New("lease: pod does not fit the card")
+	ErrFenced        = errors.New("lease: writer epoch is stale")
+	ErrStaleRevision = errors.New("lease: journal revision is stale")
 )
 
-// Store couples a Manager with a journal for restart-safe admission. It is
-// single-writer: only the elected leader may call Admit, Save, or Takeover. A
-// caller that mutates Manager() directly must call Save afterwards.
+// Store couples a Manager with a journal for restart-safe admission. It is a
+// single-writer store. Store operations use an advisory sibling lock file and
+// a compare-and-swap revision check: concurrent writers sharing the journal on
+// one host (or a filesystem that honors advisory locks) serialize, and a store
+// whose in-memory state was superseded cannot overwrite a newer journal.
 //
-// epoch is an ordered-handoff fencing guard, not leader election: Takeover
-// increments and persists it, and a stale store returns ErrFenced on its next
-// Admit/Save. Concurrent writers still need an external lock or leader
-// election because the epoch check and write are not atomic.
+// The lock is not leader election or distributed fencing. Separate hosts or
+// filesystems that do not honor advisory locks still require one writer.
+//
+// epoch is an ordered-handoff fencing guard: Takeover increments and persists
+// it, and a stale store returns ErrFenced on its next operation. A caller that
+// mutates Manager() directly must call Save afterwards; Save rejects a journal
+// revision that changed since the store last loaded or wrote it.
 type Store struct {
-	mu      sync.Mutex
-	manager *Manager
-	journal *Journal
-	epoch   uint64
+	mu       sync.Mutex
+	manager  *Manager
+	journal  *Journal
+	epoch    uint64
+	revision uint64
 }
 
 // OpenStore loads the journal, if any, into a new manager. A missing file is
@@ -143,7 +155,7 @@ type Store struct {
 func OpenStore(path string) (*Store, error) {
 	journal := &Journal{Path: path}
 	manager := New()
-	var epoch uint64
+	var epoch, revision uint64
 	if path != "" {
 		file, exists, err := journal.loadFile()
 		if err != nil {
@@ -151,12 +163,13 @@ func OpenStore(path string) (*Store, error) {
 		}
 		if exists {
 			epoch = file.Epoch
+			revision = file.Revision
 			if err := restoreWithSequence(manager, file.Leases, file.NextSeq); err != nil {
 				return nil, err
 			}
 		}
 	}
-	return &Store{manager: manager, journal: journal, epoch: epoch}, nil
+	return &Store{manager: manager, journal: journal, epoch: epoch, revision: revision}, nil
 }
 
 func restoreWithSequence(manager *Manager, leases []model.Lease, nextSeq int) error {
@@ -191,12 +204,33 @@ func (s *Store) Epoch() uint64 {
 	return s.epoch
 }
 
-// Reload replaces the in-memory state with the journal. It is the handoff
-// path when a second process takes over the same single-writer journal.
-func (s *Store) Reload() error {
+// withWriterLock serializes Store operations and holds the advisory writer
+// lock for their duration. The in-process mutex is acquired before the file
+// lock so goroutines sharing one Store queue locally first.
+func (s *Store) withWriterLock(fn func() error) (err error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	return s.reloadLocked()
+	if s.journal.Path == "" {
+		return fn()
+	}
+	lock, lockErr := acquireWriterLock(s.journal.Path)
+	if lockErr != nil {
+		return lockErr
+	}
+	defer func() {
+		if releaseErr := lock.release(); releaseErr != nil && err == nil {
+			err = releaseErr
+		}
+	}()
+	return fn()
+}
+
+// Reload replaces the in-memory state with the journal under the writer lock.
+// It is the handoff path when another writer takes over the same journal.
+func (s *Store) Reload() error {
+	return s.withWriterLock(func() error {
+		return s.reloadLocked()
+	})
 }
 
 func (s *Store) checkEpochLocked() (journalFile, bool, error) {
@@ -210,6 +244,9 @@ func (s *Store) checkEpochLocked() (journalFile, bool, error) {
 	if !exists {
 		if s.epoch > 0 {
 			return journalFile{}, false, fmt.Errorf("%w: journal disappeared at epoch %d", ErrFenced, s.epoch)
+		}
+		if s.revision > 0 {
+			return journalFile{}, false, fmt.Errorf("%w: journal disappeared at revision %d", ErrStaleRevision, s.revision)
 		}
 		return file, false, nil
 	}
@@ -231,114 +268,182 @@ func (s *Store) reloadLocked() error {
 		return err
 	}
 	if !exists {
-		return s.manager.Restore(nil)
+		if err := s.manager.Restore(nil); err != nil {
+			return err
+		}
+		s.revision = 0
+		return nil
 	}
-	return restoreWithSequence(s.manager, file.Leases, file.NextSeq)
+	if err := restoreWithSequence(s.manager, file.Leases, file.NextSeq); err != nil {
+		return err
+	}
+	s.revision = file.Revision
+	return nil
+}
+
+func (s *Store) checkRevisionLocked() error {
+	file, exists, err := s.checkEpochLocked()
+	if err != nil {
+		return err
+	}
+	if !exists {
+		if s.revision != 0 {
+			return fmt.Errorf("%w: journal disappeared at revision %d", ErrStaleRevision, s.revision)
+		}
+		return nil
+	}
+	if file.Revision != s.revision {
+		return fmt.Errorf("%w: journal revision %d is newer than writer revision %d", ErrStaleRevision, file.Revision, s.revision)
+	}
+	return nil
 }
 
 // Save writes the current snapshot to the journal after checking that no newer
-// takeover has appeared on disk.
+// takeover or revision has appeared on disk. A second writer that loaded the
+// same journal before the first saved cannot overwrite the newer state.
 func (s *Store) Save() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if _, _, err := s.checkEpochLocked(); err != nil {
-		return err
-	}
-	return s.journal.saveWithEpoch(s.manager.Snapshot(), s.epoch, s.manager.nextSequence())
+	return s.withWriterLock(func() error {
+		if err := s.checkRevisionLocked(); err != nil {
+			return err
+		}
+		if err := s.journal.saveWithMetadata(s.manager.Snapshot(), s.epoch, s.manager.nextSequence(), s.revision+1); err != nil {
+			return err
+		}
+		s.revision++
+		return nil
+	})
 }
 
 // Compact removes terminal leases whose EndMillis is strictly before
 // beforeMillis and rewrites the journal under the current epoch. Live leases
 // and newer terminal leases remain. The lease sequence is preserved in the
 // journal's next_seq field, so a later admission cannot reuse a removed ID.
-// It is a single-writer maintenance operation; stop other writers first.
+// It runs under the writer lock and advances the journal revision.
 func (s *Store) Compact(beforeMillis int64) (int, error) {
 	if beforeMillis < 0 {
 		return 0, fmt.Errorf("lease: compact cutoff must be >= 0")
 	}
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := s.reloadLocked(); err != nil {
-		return 0, err
-	}
-	before := s.manager.Snapshot()
-	kept := make([]model.Lease, 0, len(before))
-	removed := 0
-	for _, l := range before {
-		if isTerminal(l.State) && l.EndMillis < beforeMillis {
-			removed++
-			continue
+	var result int
+	err := s.withWriterLock(func() error {
+		if err := s.reloadLocked(); err != nil {
+			return err
 		}
-		kept = append(kept, l)
-	}
-	if removed == 0 {
-		return 0, nil
-	}
-	seq := s.manager.nextSequence()
-	if err := restoreWithSequence(s.manager, kept, seq); err != nil {
+		before := s.manager.Snapshot()
+		kept := make([]model.Lease, 0, len(before))
+		removed := 0
+		for _, l := range before {
+			if isTerminal(l.State) && l.EndMillis < beforeMillis {
+				removed++
+				continue
+			}
+			kept = append(kept, l)
+		}
+		if removed == 0 {
+			return nil
+		}
+		seq := s.manager.nextSequence()
+		if err := restoreWithSequence(s.manager, kept, seq); err != nil {
+			return err
+		}
+		if err := s.checkRevisionLocked(); err != nil {
+			_ = restoreWithSequence(s.manager, before, seq)
+			return err
+		}
+		if err := s.journal.saveWithMetadata(kept, s.epoch, seq, s.revision+1); err != nil {
+			_ = restoreWithSequence(s.manager, before, seq)
+			return fmt.Errorf("lease: persist compaction: %w", err)
+		}
+		s.revision++
+		result = removed
+		return nil
+	})
+	if err != nil {
 		return 0, err
 	}
-	if err := s.journal.saveWithEpoch(kept, s.epoch, seq); err != nil {
-		_ = restoreWithSequence(s.manager, before, seq)
-		return 0, fmt.Errorf("lease: persist compaction: %w", err)
-	}
-	return removed, nil
+	return result, nil
 }
 
 // Takeover reloads the journal, increments the writer epoch, and persists the
 // reloaded leases under the new epoch. An older Store sees the higher epoch and
 // returns ErrFenced on its next Admit or Save. This is an ordered handoff
-// guard, not leader election: stop the old writer before calling Takeover, and
-// do not run two writers concurrently.
+// guard, not leader election: use it when one writer stops and another takes
+// over; separate hosts still need an external leader election.
 func (s *Store) Takeover() (uint64, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if s.journal.Path == "" {
-		return 0, fmt.Errorf("lease: journal path is empty")
-	}
-	file, exists, err := s.checkEpochLocked()
+	var epoch uint64
+	err := s.withWriterLock(func() error {
+		if s.journal.Path == "" {
+			return fmt.Errorf("lease: journal path is empty")
+		}
+		file, exists, err := s.checkEpochLocked()
+		if err != nil {
+			return err
+		}
+		var revision uint64
+		if exists {
+			if err := restoreWithSequence(s.manager, file.Leases, file.NextSeq); err != nil {
+				return err
+			}
+			revision = file.Revision
+		} else {
+			if err := s.manager.Restore(nil); err != nil {
+				return err
+			}
+		}
+		s.revision = revision
+		if err := s.checkRevisionLocked(); err != nil {
+			return err
+		}
+		next := s.epoch + 1
+		if err := s.journal.saveWithMetadata(s.manager.Snapshot(), next, s.manager.nextSequence(), revision+1); err != nil {
+			return err
+		}
+		s.epoch = next
+		s.revision = revision + 1
+		epoch = next
+		return nil
+	})
 	if err != nil {
 		return 0, err
 	}
-	if exists {
-		if err := restoreWithSequence(s.manager, file.Leases, file.NextSeq); err != nil {
-			return 0, err
-		}
-	} else if err := s.manager.Restore(nil); err != nil {
-		return 0, err
-	}
-	next := s.epoch + 1
-	if err := s.journal.saveWithEpoch(s.manager.Snapshot(), next, s.manager.nextSequence()); err != nil {
-		return 0, err
-	}
-	s.epoch = next
-	return next, nil
+	return epoch, nil
 }
 
 // Admit reloads the journal, checks that the placement fits the card's live
 // occupancy, acquires an active lease, and persists it before returning. A
 // failed persist leaves the lease failed, so a retry cannot double-count it.
 //
-// Reloading before the check is what stops a restarted or new leader from
-// admitting a placement that the previous writer already saved. It does not
-// make two concurrent writers safe; that still needs leader election.
+// Reloading under the writer lock, then writing with the next journal revision
+// only while disk state is unchanged, makes concurrent admissions sharing the
+// journal on one host serialize: a restarted, new, or concurrent writer sees
+// the previous admission and cannot re-admit saved capacity. Multi-host
+// leader election and distributed fencing are still separate concerns.
 //
 // Admit manages leases only. It does not apply the measured gate or mutate the
 // directory; the caller must still validate telemetry and bind the placement
 // through the directory.
 func (s *Store) Admit(pod model.Pod, placement model.Placement, card model.Card, nowMillis int64) (model.Lease, error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	if err := s.reloadLocked(); err != nil {
+	var created model.Lease
+	err := s.withWriterLock(func() error {
+		if err := s.reloadLocked(); err != nil {
+			return err
+		}
+		if err := checkAdmission(pod, placement, card, s.manager.List()); err != nil {
+			return err
+		}
+		created = s.manager.Acquire(pod, placement, nowMillis)
+		if err := s.checkRevisionLocked(); err != nil {
+			s.manager.Claim(created.ID, []model.LeaseState{model.LeaseActive}, model.LeaseFailed, nowMillis)
+			return err
+		}
+		if err := s.journal.saveWithMetadata(s.manager.Snapshot(), s.epoch, s.manager.nextSequence(), s.revision+1); err != nil {
+			s.manager.Claim(created.ID, []model.LeaseState{model.LeaseActive}, model.LeaseFailed, nowMillis)
+			return fmt.Errorf("lease: persist admission: %w", err)
+		}
+		s.revision++
+		return nil
+	})
+	if err != nil {
 		return model.Lease{}, err
-	}
-	if err := checkAdmission(pod, placement, card, s.manager.List()); err != nil {
-		return model.Lease{}, err
-	}
-	created := s.manager.Acquire(pod, placement, nowMillis)
-	if err := s.journal.saveWithEpoch(s.manager.Snapshot(), s.epoch, s.manager.nextSequence()); err != nil {
-		s.manager.Claim(created.ID, []model.LeaseState{model.LeaseActive}, model.LeaseFailed, nowMillis)
-		return model.Lease{}, fmt.Errorf("lease: persist admission: %w", err)
 	}
 	return created, nil
 }
