@@ -229,3 +229,74 @@ func TestStoreTakeoverStartsEpochOnMissingJournal(t *testing.T) {
 		t.Fatalf("Save after journal disappearance = %v, want ErrFenced", err)
 	}
 }
+
+func TestStoreCompactRemovesOldTerminalLeasesAndPreservesSequence(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "leases.json")
+	card := model.Card{ID: "card-a", Node: "node-a", SliceCount: 4, MemoryMiB: 4096}
+	placement := model.Placement{Node: "node-a", CardID: "card-a"}
+	store, err := OpenStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	admit := func(pod string, at int64) model.Lease {
+		t.Helper()
+		lease, err := store.Admit(model.Pod{ID: pod, Slices: 1, MemoryMiB: 1024}, placement, card, at)
+		if err != nil {
+			t.Fatalf("admit %s: %v", pod, err)
+		}
+		return lease
+	}
+	lease1 := admit("pod-1", 1000)
+	if _, ok := store.Manager().Release(lease1.ID, model.LeaseReleased, 2000); !ok {
+		t.Fatal("release lease-1")
+	}
+	if err := store.Save(); err != nil {
+		t.Fatal(err)
+	}
+	lease2 := admit("pod-2", 3000)
+	if _, ok := store.Manager().Release(lease2.ID, model.LeaseReleased, 4000); !ok {
+		t.Fatal("release lease-2")
+	}
+	if err := store.Save(); err != nil {
+		t.Fatal(err)
+	}
+	lease3 := admit("pod-3", 5000)
+	if lease3.ID != "lease-3" {
+		t.Fatalf("lease-3 ID = %q", lease3.ID)
+	}
+	if _, err := store.Takeover(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Compact(-1); err == nil {
+		t.Fatal("negative cutoff should be rejected")
+	}
+	removed, err := store.Compact(3000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if removed != 1 {
+		t.Fatalf("removed = %d, want 1", removed)
+	}
+	reopened, err := OpenStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leases := reopened.Manager().List()
+	if len(leases) != 2 || leases[0].ID != "lease-2" || leases[1].ID != "lease-3" {
+		t.Fatalf("leases after compact = %+v", leases)
+	}
+	if reopened.Epoch() != 1 {
+		t.Fatalf("epoch after compact = %d, want 1", reopened.Epoch())
+	}
+	next, err := reopened.Admit(model.Pod{ID: "pod-4", Slices: 1, MemoryMiB: 1024}, placement, card, 6000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if next.ID != "lease-4" {
+		t.Fatalf("next lease after compact = %q, want lease-4", next.ID)
+	}
+	// A cutoff at or before an end timestamp keeps that terminal lease.
+	if removed, err := reopened.Compact(4000); err != nil || removed != 0 {
+		t.Fatalf("boundary compact = %d, %v; want 0, nil", removed, err)
+	}
+}

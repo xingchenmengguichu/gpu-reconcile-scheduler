@@ -23,6 +23,7 @@ const journalVersion = 1
 type journalFile struct {
 	Version int           `json:"version"`
 	Epoch   uint64        `json:"epoch,omitempty"`
+	NextSeq int           `json:"next_seq,omitempty"`
 	Leases  []model.Lease `json:"leases"`
 }
 
@@ -64,13 +65,15 @@ func (j *Journal) Load() ([]model.Lease, error) {
 // existing epoch is preserved when the file is readable.
 func (j *Journal) Save(leases []model.Lease) error {
 	epoch := uint64(0)
+	nextSeq := 0
 	if file, exists, err := j.loadFile(); err == nil && exists {
 		epoch = file.Epoch
+		nextSeq = file.NextSeq
 	}
-	return j.saveWithEpoch(leases, epoch)
+	return j.saveWithEpoch(leases, epoch, nextSeq)
 }
 
-func (j *Journal) saveWithEpoch(leases []model.Lease, epoch uint64) error {
+func (j *Journal) saveWithEpoch(leases []model.Lease, epoch uint64, nextSeq int) error {
 	if j.Path == "" {
 		return fmt.Errorf("lease: journal path is empty")
 	}
@@ -78,7 +81,7 @@ func (j *Journal) saveWithEpoch(leases []model.Lease, epoch uint64) error {
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return fmt.Errorf("lease: create journal dir: %w", err)
 	}
-	data, err := json.Marshal(journalFile{Version: journalVersion, Epoch: epoch, Leases: leases})
+	data, err := json.Marshal(journalFile{Version: journalVersion, Epoch: epoch, NextSeq: nextSeq, Leases: leases})
 	if err != nil {
 		return fmt.Errorf("lease: encode journal: %w", err)
 	}
@@ -148,12 +151,32 @@ func OpenStore(path string) (*Store, error) {
 		}
 		if exists {
 			epoch = file.Epoch
-			if err := manager.Restore(file.Leases); err != nil {
+			if err := restoreWithSequence(manager, file.Leases, file.NextSeq); err != nil {
 				return nil, err
 			}
 		}
 	}
 	return &Store{manager: manager, journal: journal, epoch: epoch}, nil
+}
+
+func restoreWithSequence(manager *Manager, leases []model.Lease, nextSeq int) error {
+	if err := manager.Restore(leases); err != nil {
+		return err
+	}
+	if nextSeq > 0 {
+		manager.mu.Lock()
+		if nextSeq > manager.seq {
+			manager.seq = nextSeq
+		}
+		manager.mu.Unlock()
+	}
+	return nil
+}
+
+func (m *Manager) nextSequence() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.seq
 }
 
 // Manager returns the underlying manager. Direct mutations are not persisted
@@ -210,7 +233,7 @@ func (s *Store) reloadLocked() error {
 	if !exists {
 		return s.manager.Restore(nil)
 	}
-	return s.manager.Restore(file.Leases)
+	return restoreWithSequence(s.manager, file.Leases, file.NextSeq)
 }
 
 // Save writes the current snapshot to the journal after checking that no newer
@@ -221,7 +244,45 @@ func (s *Store) Save() error {
 	if _, _, err := s.checkEpochLocked(); err != nil {
 		return err
 	}
-	return s.journal.saveWithEpoch(s.manager.Snapshot(), s.epoch)
+	return s.journal.saveWithEpoch(s.manager.Snapshot(), s.epoch, s.manager.nextSequence())
+}
+
+// Compact removes terminal leases whose EndMillis is strictly before
+// beforeMillis and rewrites the journal under the current epoch. Live leases
+// and newer terminal leases remain. The lease sequence is preserved in the
+// journal's next_seq field, so a later admission cannot reuse a removed ID.
+// It is a single-writer maintenance operation; stop other writers first.
+func (s *Store) Compact(beforeMillis int64) (int, error) {
+	if beforeMillis < 0 {
+		return 0, fmt.Errorf("lease: compact cutoff must be >= 0")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.reloadLocked(); err != nil {
+		return 0, err
+	}
+	before := s.manager.Snapshot()
+	kept := make([]model.Lease, 0, len(before))
+	removed := 0
+	for _, l := range before {
+		if isTerminal(l.State) && l.EndMillis < beforeMillis {
+			removed++
+			continue
+		}
+		kept = append(kept, l)
+	}
+	if removed == 0 {
+		return 0, nil
+	}
+	seq := s.manager.nextSequence()
+	if err := restoreWithSequence(s.manager, kept, seq); err != nil {
+		return 0, err
+	}
+	if err := s.journal.saveWithEpoch(kept, s.epoch, seq); err != nil {
+		_ = restoreWithSequence(s.manager, before, seq)
+		return 0, fmt.Errorf("lease: persist compaction: %w", err)
+	}
+	return removed, nil
 }
 
 // Takeover reloads the journal, increments the writer epoch, and persists the
@@ -240,14 +301,14 @@ func (s *Store) Takeover() (uint64, error) {
 		return 0, err
 	}
 	if exists {
-		if err := s.manager.Restore(file.Leases); err != nil {
+		if err := restoreWithSequence(s.manager, file.Leases, file.NextSeq); err != nil {
 			return 0, err
 		}
 	} else if err := s.manager.Restore(nil); err != nil {
 		return 0, err
 	}
 	next := s.epoch + 1
-	if err := s.journal.saveWithEpoch(s.manager.Snapshot(), next); err != nil {
+	if err := s.journal.saveWithEpoch(s.manager.Snapshot(), next, s.manager.nextSequence()); err != nil {
 		return 0, err
 	}
 	s.epoch = next
@@ -275,7 +336,7 @@ func (s *Store) Admit(pod model.Pod, placement model.Placement, card model.Card,
 		return model.Lease{}, err
 	}
 	created := s.manager.Acquire(pod, placement, nowMillis)
-	if err := s.journal.saveWithEpoch(s.manager.Snapshot(), s.epoch); err != nil {
+	if err := s.journal.saveWithEpoch(s.manager.Snapshot(), s.epoch, s.manager.nextSequence()); err != nil {
 		s.manager.Claim(created.ID, []model.LeaseState{model.LeaseActive}, model.LeaseFailed, nowMillis)
 		return model.Lease{}, fmt.Errorf("lease: persist admission: %w", err)
 	}

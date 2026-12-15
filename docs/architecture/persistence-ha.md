@@ -93,8 +93,11 @@ claim HA.
 | Concurrent writers | Unsupported; last rename wins and both writers can overcommit | Elect one writer; do not run two |
 
 The journal retains terminal leases so sequence numbers and audit history
-survive. There is no compaction yet; a long-running deployment needs a retention
-policy before this is operated as a service.
+survive. `Store.Compact(beforeMillis)` removes terminal leases whose `EndMillis`
+is strictly before the cutoff, keeps live and newer terminal leases, and
+persists `next_seq` so a later admission cannot reuse a removed lease ID.
+`Compact` is a single-writer maintenance operation under the current epoch;
+there is still no automatic retention scheduler or service wiring (G-27).
 
 ## Leader election boundary
 
@@ -140,7 +143,7 @@ library/CLI boundary rather than as a running production controller.
 ## Acceptance
 
 ```bash
-go test ./pkg/lease -run 'TestJournalRoundTripAndSequence|TestStoreRejectsDoubleAdmitAfterRestart|TestStoreTakeoverFencesOldWriter|TestStoreTakeoverStartsEpochOnMissingJournal|TestStoreRejectsPodLargerThanCard|TestOpenStoreRejectsCorruptJournal|TestJournalMissingFileIsEmpty' -v
+go test ./pkg/lease -run 'TestJournalRoundTripAndSequence|TestStoreRejectsDoubleAdmitAfterRestart|TestStoreTakeoverFencesOldWriter|TestStoreTakeoverStartsEpochOnMissingJournal|TestStoreCompactRemovesOldTerminalLeasesAndPreservesSequence|TestStoreRejectsPodLargerThanCard|TestOpenStoreRejectsCorruptJournal|TestJournalMissingFileIsEmpty' -v
 go test ./pkg/execute -run 'TestRestoreFromJournalReclaimsIdleAndKeepsLiveCapacity|TestRestoreFromJournalFailsClosedOnBadOccupancy' -v
 go test ./pkg/lease ./pkg/execute
 go test ./internal/cli -run TestRecoverCommandReclaimsIdleAndKeepsLive -v
@@ -155,6 +158,9 @@ go test ./internal/cli -run TestRecoverCommandReclaimsIdleAndKeepsLive -v
   the new store can admit and reopen with the new epoch.
 - `TestStoreTakeoverStartsEpochOnMissingJournal` starts at epoch 1 for a missing
   journal and fails closed when the journal disappears after epoch 0.
+- `TestStoreCompactRemovesOldTerminalLeasesAndPreservesSequence` removes only
+  terminal leases before the cutoff, preserves the epoch, and proves the next
+  admission does not reuse a removed lease ID.
 - `TestStoreRejectsPodLargerThanCard` rejects a pod that cannot fit an empty
   card.
 - `TestOpenStoreRejectsCorruptJournal` fails closed on invalid JSON, an unknown
