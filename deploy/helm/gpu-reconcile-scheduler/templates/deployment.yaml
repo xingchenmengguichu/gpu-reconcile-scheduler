@@ -1,3 +1,5 @@
+{{- $adminTelemetryDir := .Values.admin.telemetryDir | default "/var/lib/gpu-reconcile/telemetry" }}
+{{- $useAdminTelemetryDir := and .Values.admin.enabled (not .Values.telemetry.snapshotPath) (not .Values.telemetry.snapshotDir) }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -57,8 +59,6 @@ spec:
           # win over the file.
           args:
             - -addr=:8080
-            - -margin-mib=512
-            - -max-age=10s
             {{- if and .Values.telemetry.snapshotPath .Values.telemetry.snapshotDir }}
             {{- fail "telemetry.snapshotPath and telemetry.snapshotDir are mutually exclusive" }}
             {{- end }}
@@ -67,6 +67,8 @@ spec:
             {{- end }}
             {{- if .Values.telemetry.snapshotDir }}
             - -telemetry-dir={{ .Values.telemetry.snapshotDir }}
+            {{- else if $useAdminTelemetryDir }}
+            - -telemetry-dir={{ $adminTelemetryDir }}
             {{- end }}
             {{- if .Values.telemetry.inventoryPath }}
             - -pod-inventory={{ .Values.telemetry.inventoryPath }}
@@ -113,7 +115,7 @@ spec:
             periodSeconds: 10
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
-          {{- if or .Values.tls.enabled .Values.extraVolumeMounts .Values.config.existingConfigMap }}
+          {{- if or .Values.tls.enabled .Values.extraVolumeMounts .Values.config.existingConfigMap $useAdminTelemetryDir }}
           volumeMounts:
             {{- if .Values.tls.enabled }}
             - name: tls
@@ -125,6 +127,10 @@ spec:
               mountPath: {{ .Values.config.mountPath }}
               subPath: {{ .Values.config.key }}
               readOnly: true
+            {{- end }}
+            {{- if $useAdminTelemetryDir }}
+            - name: telemetry-admin
+              mountPath: {{ $adminTelemetryDir }}
             {{- end }}
             {{- with .Values.extraVolumeMounts }}
             {{- toYaml . | nindent 12 }}
@@ -149,6 +155,10 @@ spec:
             items:
               - key: {{ .Values.config.key }}
                 path: {{ .Values.config.key }}
+        {{- end }}
+        {{- if $useAdminTelemetryDir }}
+        - name: telemetry-admin
+          emptyDir: {}
         {{- end }}
         {{- with .Values.extraVolumes }}
         {{- toYaml . | nindent 8 }}

@@ -37,6 +37,11 @@ admin:
   port: 9091
   existingSecret: ""
   tokenKey: token
+  # Writable directory for admin telemetry ingestion. When enabled and neither
+  # telemetry.snapshotPath nor telemetry.snapshotDir is set, the chart mounts
+  # an emptyDir here and passes -telemetry-dir. Provide your own volume via
+  # extraVolumes/extraVolumeMounts for a persistent or shared directory.
+  telemetryDir: /var/lib/gpu-reconcile/telemetry
 
 # Optional Prometheus Operator resources. Both default to off so the chart does
 # not require the monitoring CRDs.
@@ -107,6 +112,13 @@ collector:
   tokenKey: token
   nodeSelector: {}
   tolerations: []
+  # Collector container security context. Override this when a custom image
+  # needs a different UID or filesystem policy.
+  securityContext:
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop: ["ALL"]
   resources:
     requests:
       cpu: 50m

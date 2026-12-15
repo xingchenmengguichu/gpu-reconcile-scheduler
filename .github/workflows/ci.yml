@@ -301,6 +301,9 @@ jobs:
       - name: Helm template collector
         run: helm template gpu-reconcile-scheduler deploy/helm/gpu-reconcile-scheduler --set collector.enabled=true --set admin.enabled=true --set admin.existingSecret=ci-admin >/dev/null
 
+      - name: Helm render fixtures
+        run: bash hack/verify-chart.sh
+
       - name: Kustomize build
         run: kubectl kustomize deploy/kustomize/overlay/dev >/dev/null
 
