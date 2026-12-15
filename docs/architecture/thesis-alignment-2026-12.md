@@ -48,17 +48,17 @@ Status values: `implemented` (active code and evidence exist), `partial`
 |---|---|---|---|---|
 | Declared and measured views recorded per card | `simulator/directory.go`; `docs/design/gpu-virtual-directory.md` | `pkg/directory`, `pkg/model` (`DeclaredFreeMiB`, `MeasuredFreeMiB`, `MeasuredAtMillis`) | `partial`: card-level dual view, no GVD row/lease-level measured view | Describe as a card-level dual view; do not call the active core a full GVD |
 | Pre-bind gate rejects when measured free minus margin is below the request | `simulator/reconcile_gate.go`; archive reconcile-gate results | `pkg/reconcile` plus `pkg/feasibility` | `implemented` | Keep; state that the gate reads measured memory and the feasibility check reads declared memory |
-| Three-generation gate: fixed threshold, sequential CUSUM, per-card baseline | `simulator/reconcile_gate.go`; `docs/design/idle-detection.md`; archive reconcile-gate results | none | `absent` | Migrate the sequential gate as opt-in (Batch 2); keep the fixed gate as default |
-| Cross-channel telemetry trust check | `simulator/telemetry_trust.go`; archive trust results | `evidence/trust-check.md` says not implemented | `absent` | Migrate as opt-in with the archive's negative limits; do not claim general forgery defense |
+| Three-generation gate: fixed threshold, sequential CUSUM, per-card baseline | `simulator/reconcile_gate.go`; `docs/design/idle-detection.md`; archive reconcile-gate results | `pkg/reconcile/cusum.go` (`Sequential` hysteresis and baseline modes), tests; fixed gate remains the default | `partial`: opt-in sequential gate with warmup/baseline; not wired into the default service or compared in the active matrix | Keep the fixed gate as default; claim only the opt-in library and its unit boundaries |
+| Cross-channel telemetry trust check | `simulator/telemetry_trust.go`; archive trust results | `pkg/trust` opt-in consistency check; `evidence/trust-check.md`; tests | `partial`: opt-in library, not in the default gate or extender; collusion and in-tolerance false reports are not detected | Claim only the opt-in checks and their negative limits; do not claim general forgery defense |
 | Four-dimensional scoring: fragmentation, topology, interference, reconciliation | `simulator/policy_l1.go`; `docs/design/scoring-model.md` | `pkg/scoring`: interference, gap, packing | `partial` | Formalize the active three-signal score; migrate missing dimensions only with new evidence |
 | Power-mean aggregation and tie-band proof | `docs/design/scoring-model.md`; thesis ch04 | linear weighted average | `absent` | Keep the archive method as an archived comparison; do not describe it as active behavior |
 | Terminal lease and idle reclaim | `simulator/directory.go`; `docs/design/idle-detection.md`; archive idle-detection results | `pkg/lease`, `pkg/execute` five-state lifecycle and fixed idle window | `partial`: fixed window, no CUSUM, no service wiring | State the fixed window; migrate CUSUM/cleanup buffer later |
 | Fairness ledger over served work | `simulator/usage_ledger.go`; archive tenant-ledger results | `pkg/ledger` greedy cumulative ledger; not wired into a scheduling path | `partial` | Describe as a library with a demo; do not claim end-to-end fair scheduling |
-| Multi-leg split across cards | `simulator/splitplan.go`; archive split results | none (`Placement` is one card) | `absent` | Decide in Batch 3: migrate or mark archive-only |
+| Multi-leg split across cards | `simulator/splitplan.go`; archive split results | none (`Placement` is one card) | `archive-only` in the current active scope | Do not claim multi-leg support; a future migration needs its own tests, pre-registration, and evidence |
 | Gang atomic placement | `simulator/gang.go`; archive gang results | `pkg/gang` planner and reservation library; no scheduler wiring | `partial` | Say planner/library, not cluster gang scheduling |
 | Preemption and deadline control | `simulator/preemption.go`; archive preemption results | `pkg/preempt` planner only | `partial` | Say victim planning only; no eviction executor |
 | Governance: quota, queue, admission, lifecycle | `docs/design/governance.md`; archive governance results | none | `absent` | Archive-only unless a later batch migrates it |
-| 146 scenario classes × 3 load levels × 20 repeats | `benchmarks/results/archive capacity-audit result` | dense 27-cell sweeps, 1k trace, small demos | `archive-only` for 146 classes; active has smaller sweeps | Cite the archive for the 146-class result; run a smaller active comparison matrix separately |
+| 146 scenario classes × 3 load levels × 20 repeats | `benchmarks/results/archive capacity-audit result` | dense 27-cell sweeps, 20-seed comparison matrix, 1k/10k scale probe, 1k trace, small demos | `archive-only` for 146 classes; active has smaller controlled sweeps | Cite the archive for the 146-class result; cite the active local matrices separately and do not merge the numbers |
 | Deployable pure-Go contract library and kube-scheduler extender demo | archive `scheduler/`, `k8splugin/` | `pkg/plugin`, `pkg/extender`, kind e2e; framework hooks are stubs | `partial` | Say extender demo; the framework adapter compiles but does not implement hooks |
 | Reproducible experiments and automated checks | archive `scripts/checks/`, `benchmarks/results/` | `make demo`, dense/trace experiments, `test/provenance`, guards | `implemented` for the active subset | Keep; state that the active subset is smaller |
 
@@ -85,11 +85,11 @@ replacements.
 
 | Document and current text | Suggested text | Reason |
 |---|---|---|
-| Opening report: "在万卡集群中，多个租户共用一台 GPU 服务器的情况很常见" | "在共享 GPU 集群中，多租户共用 GPU 卡或 GPU 服务器的情况很常见" | "万卡集群" and "一台服务器" are different scales; the active evidence does not support a 10k-cluster claim yet |
+| Opening report: "在万卡集群中，多个租户共用一台 GPU 服务器的情况很常见" | "在共享 GPU 集群中，多租户共用 GPU 卡或 GPU 服务器的情况很常见" | "万卡集群" and "一台服务器" are different scales; the active 10k-card evidence is a single-process synthetic probe, not a 10k-cluster validation |
 | Task book/opening report: "三类最常见的问题" followed by five problems | "五类问题：账实不符、邻居干扰、碎片、空占、超额占用；前两类与空占是主线" | The text lists five and the thesis abstract says five; make the count explicit |
-| Task book: "对账算法按固定阈值、序贯检测、基线差分三代演进，逐步降低健康卡被误拒的比例" | "固定阈值、序贯检测、基线差分分别覆盖不同盲区；旧仓证据显示不存在单一阈值全能点（σ≤5 时固定阈值更优，基线差分也有 σ=0 代价），新仓默认门为固定阈值，序贯门为迁移项" | The archive evidence is non-monotone; "逐步降低" is not supported |
+| Task book: "对账算法按固定阈值、序贯检测、基线差分三代演进，逐步降低健康卡被误拒的比例" | "固定阈值、序贯检测、基线差分分别覆盖不同盲区；旧仓证据显示不存在单一阈值全能点（σ≤5 时固定阈值更优，基线差分也有 σ=0 代价），新仓默认门为固定阈值，序贯门已作为 opt-in 库实现但未接入默认服务" | The archive evidence is non-monotone; "逐步降低" is not supported |
 | Task book/opening report: "146 类典型场景逐类和现有做法对比，负载分低、中、高三档，关键结果重复 20 次" | "前期旧仓仿真档案已完成 146 类、三档负载、20 次重复的对比（archived commit `6e7bbd63`）；本阶段在新仓复现核心子集（dense 27 格、1k trace、20-seed 对比矩阵），其余结果按 archive 证据引用" | 146 classes are archive evidence, not active-repo evidence |
-| Task book/opening report: "记录被人篡改或虚报时，用统计检查发现并绕开" | "旧仓已实现跨通道一致性校验并有正/负结果；新仓将其列为迁移项，完成前论文按新仓实际实现表述" | The active repository's `evidence/trust-check.md` says not implemented |
+| Task book/opening report: "记录被人篡改或虚报时，用统计检查发现并绕开" | "新仓提供 opt-in 的跨通道一致性校验库（`pkg/trust`），覆盖时间戳、来源、内存守恒、租约与自报越界；共谋与容差内虚报不检测，默认门与 extender 尚未接入" | The active implementation is opt-in and has explicit negative limits (`evidence/trust-check.md`) |
 | Task book/opening report: "和现有做法对比" | "与重实现的基线族对比（declared-first-fit、gate-first-fit、gate+scored、packing 等）；上游 HAMi/Volcano 同负载对比仅在真实 GPU 与固定版本条件满足后运行，不先写胜负" | The archive comparison is simulator baselines, not upstream binaries; no upstream run exists |
 | Task book schedule: stages 3–5 start 2026-12-15 | Keep the official dates, add an internal note: "前期旧仓完成预研与仿真档案；阶段 3–5 在新仓完成重构、迁移、对比矩阵与 10k 规模；阶段 6 论文定稿" | The thesis draft and archive already exist; the original schedule reads as if work starts from zero |
 | Submission checklist (task-book materials): `任务书-草稿.docx`, `开题报告-草稿-修订-v2.docx` | `任务书-钱文俊.docx`, `开题报告-钱文俊.docx` | The listed files do not exist; the actual submission copies are the new names |
@@ -103,8 +103,8 @@ replacements.
 |---|---|
 | 2026-11-19—12-05 选题与预研 | Archive research corpus, pain points, scheduler comparisons |
 | 12-06—12-14 开题与总体设计 | Task book and opening report submitted; active core already exists |
-| 12-15—2027-01-31 事实层与评分层 | Truth audit, formal model, comparison foundation, CUSUM gate/trust migration |
-| 02-01—03-15 机制增强与实验矩阵 | Comparison matrix, scale-10k, performance optimizations, remaining migration |
+| 12-15—2027-01-31 事实层与评分层 | Truth audit, formal model, comparison foundation, CUSUM gate/trust opt-in migration (done 12-15); telemetry-noise, comparison-matrix and scale-10k evidence |
+| 02-01—03-15 机制增强与实验矩阵 | CUSUM idle/reclaim and split/multi-leg scope decisions, framework hooks, knowledge migration from the archive |
 | 03-16—04-30 评估与收尾 | Evidence pages, pinned tests, negative results, midterm |
 | 05-01—06-10 论文与答辩 | Thesis/task-book suggestions applied by the owner, defense, open-source preparation |
 

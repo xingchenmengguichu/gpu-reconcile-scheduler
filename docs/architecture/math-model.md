@@ -206,7 +206,9 @@ The exact false-admit/false-reject curve for a noise distribution is measured by
 `experiments/telemetry-noise` (pre-registered before data). The fixed gate has
 no learned parameters; the margin is a policy input.
 
-The archived sequential/CUSUM gate is a migration target, not active behavior:
+The opt-in sequential gate (`reconcile.Sequential`) implements the archived
+CUSUM form with hysteresis or baseline mode, warmup, soft/hard thresholds, and
+a threshold cap; the fixed gate remains the default service path:
 
 \[
 S_k = \max(0, S_{k-1} + g_k - \kappa), \qquad \text{alarm when } S_k \ge h,
@@ -215,7 +217,8 @@ S_k = \max(0, S_{k-1} + g_k - \kappa), \qquad \text{alarm when } S_k \ge h,
 where \(g_k\) is the observed gap sample, \(\kappa\) a reference level, and
 \(h\) the alarm threshold. Its archived negative boundaries (no single threshold
 wins every noise profile; long gaps can still false-positive) must be carried
-with any migration.
+with any use; the active library is tested in `pkg/reconcile/cusum_test.go`
+but is not wired into the default gate or the comparison matrix.
 
 ## 8. DRA generation rule
 
@@ -230,8 +233,8 @@ its device, pool, and generation all match the current pool.
 
 | Operation | Current | Planned |
 |---|---|---|
-| `Directory.Snapshot` | \(O(C \log C)\) copy + sort per call | \(O(C)\) copy with cached ID order |
-| `replay.try` | snapshot per attempt plus candidate sort | remove redundant sort; benchmark snapshot cost |
+| `Directory.Snapshot` | \(O(C)\) copy with cached ID order (done) | — |
+| `replay.try` | snapshot per attempt without a redundant candidate sort (done) | avoid snapshot per attempt if profiling requires it |
 | `Ledger.Allocate` | \(O(KT)\) rescan per slot | max-heap \(O((K+T)\log T)\) with fixed tie-break |
 | `gang.PlanPlacements` | \(O(n_p n_c + n_p\log n_p)\) for \(n_p\) pods and \(n_c\) cards | indexing only if a workload requires it |
 | `lease.Journal.Save` | \(O(L)\) full JSON rewrite per admission | append/compaction if the lease count grows |
