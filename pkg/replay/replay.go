@@ -7,6 +7,7 @@ package replay
 import (
 	"fmt"
 	"math"
+	"math/rand"
 	"sort"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/directory"
@@ -60,6 +61,12 @@ type Config struct {
 	SensitiveEvery int
 	GateMarginMiB  int64
 	Weights        scoring.Weights
+	// Seed zero reproduces the published deterministic trace. A non-zero seed
+	// varies pod sizes and durations with a fixed PRNG; arrivals stay sorted.
+	Seed int64
+	// DeadlineTicks, when positive, gives each pod an absolute deadline at
+	// arrival + DeadlineTicks. Zero means no deadline.
+	DeadlineTicks int
 }
 
 // DefaultConfig is the published trace profile.
@@ -110,6 +117,15 @@ type PathResult struct {
 	CardsUsedPeak int
 	// PodsPerCardPeak is the peak active pods per occupied card.
 	PodsPerCardPeak float64
+	// Completed is the number of pods that finished within the trace window.
+	Completed int
+	// DeadlineMisses counts deadline-bearing pods that did not finish by
+	// their deadline or never finished.
+	DeadlineMisses int
+	// JCTMedianTicks and JCTP95Ticks are completion time minus arrival for
+	// completed pods, in ticks.
+	JCTMedianTicks float64
+	JCTP95Ticks    float64
 }
 
 // FairnessResult compares a stale window with the cumulative run.
@@ -133,8 +149,10 @@ type tracePod struct {
 }
 
 type completion struct {
-	leaseID string
-	tick    int
+	leaseID  string
+	tick     int
+	arrival  int
+	deadline int64
 }
 
 type world struct {
@@ -142,10 +160,12 @@ type world struct {
 	exec        *execute.Executor
 	result      PathResult
 	placeTicks  []int
+	jctTicks    []int
 	completions []completion
 	tenantUsage map[string]float64
 	tickUsage   map[int]map[string]float64
 	active      int
+	deadlineMet int
 }
 
 // Run executes the deterministic trace and the latency probe.
@@ -195,6 +215,14 @@ func RunPath(kind string, cfg Config, weights scoring.Weights) (PathResult, Fair
 	}
 
 	w.result.MedianPlaceTicks, w.result.P95PlaceTicks = percentiles(w.placeTicks)
+	w.result.JCTMedianTicks, w.result.JCTP95Ticks = percentiles(w.jctTicks)
+	deadlinePods := 0
+	for _, pod := range pods {
+		if pod.DeadlineMillis > 0 {
+			deadlinePods++
+		}
+	}
+	w.result.DeadlineMisses = deadlinePods - w.deadlineMet
 	return w.result, fairness(w.tenantUsage, w.tickUsage, cfg)
 }
 
@@ -241,10 +269,20 @@ func tracePods(cfg Config) []tracePod {
 	if arrivalSpan < 1 {
 		arrivalSpan = 1
 	}
+	var rng *rand.Rand
+	if cfg.Seed != 0 {
+		rng = rand.New(rand.NewSource(cfg.Seed))
+	}
 	pods := make([]tracePod, cfg.Pods)
 	for i := range pods {
 		size := sizes[(i*7+i/3)%len(sizes)]
-		pods[i] = tracePod{
+		duration := 2 + (i*5)%9
+		if rng != nil {
+			size = sizes[rng.Intn(len(sizes))]
+			duration = 2 + rng.Intn(9)
+		}
+		arrival := i * arrivalSpan / cfg.Pods
+		pod := tracePod{
 			Pod: model.Pod{
 				ID: fmt.Sprintf("pod-%04d", i),
 				// One sharing slot per pod; memory and slots bound together
@@ -254,9 +292,13 @@ func tracePods(cfg Config) []tracePod {
 				Tenant:    plan[i%len(plan)],
 				Sensitive: i%sensitiveEvery == 0,
 			},
-			arrival:  i * arrivalSpan / cfg.Pods,
-			duration: 2 + (i*5)%9,
+			arrival:  arrival,
+			duration: duration,
 		}
+		if cfg.DeadlineTicks > 0 {
+			pod.DeadlineMillis = int64(arrival + cfg.DeadlineTicks)
+		}
+		pods[i] = pod
 	}
 	return pods
 }
@@ -334,7 +376,12 @@ func (w *world) bind(pod tracePod, card model.Card, tick int) bool {
 	w.result.Started++
 	w.active++
 	w.placeTicks = append(w.placeTicks, tick-pod.arrival)
-	w.completions = append(w.completions, completion{leaseID: l.ID, tick: tick + pod.duration})
+	w.completions = append(w.completions, completion{
+		leaseID:  l.ID,
+		tick:     tick + pod.duration,
+		arrival:  pod.arrival,
+		deadline: pod.DeadlineMillis,
+	})
 	w.tenantUsage[pod.Tenant] += float64(pod.MemoryMiB)
 	if w.tickUsage[tick] == nil {
 		w.tickUsage[tick] = make(map[string]float64)
@@ -349,6 +396,11 @@ func (w *world) complete(tick int, cfg Config) {
 		if c.tick <= tick {
 			w.exec.Complete(c.leaseID, int64(tick))
 			w.active--
+			w.result.Completed++
+			w.jctTicks = append(w.jctTicks, c.tick-c.arrival)
+			if c.deadline > 0 && int64(c.tick) <= c.deadline {
+				w.deadlineMet++
+			}
 			continue
 		}
 		keep = append(keep, c)
