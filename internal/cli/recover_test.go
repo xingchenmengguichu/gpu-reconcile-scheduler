@@ -156,6 +156,18 @@ func TestRecoverCommandPreservesJournalEpoch(t *testing.T) {
 	}
 }
 
+func TestRecoverCommandWatchFlagValidation(t *testing.T) {
+	journalPath, snapshotPath := writeRecoverFixtures(t, []model.Lease{}, recoverSnapshotFixture)
+	var stdout, stderr bytes.Buffer
+	baseArgs := []string{"recover", "-journal", journalPath, "-snapshot", snapshotPath}
+	if code := Run(append(append([]string{}, baseArgs...), "-watch", "-interval", "0s"), &stdout, &stderr); code != 2 {
+		t.Fatalf("watch zero interval code = %d, want 2", code)
+	}
+	if code := Run(append(append([]string{}, baseArgs...), "-watch", "-json", "-interval", "1s"), &stdout, &stderr); code != 2 {
+		t.Fatalf("watch json code = %d, want 2", code)
+	}
+}
+
 func TestRecoverCommandRejectsBadInputAndFailsClosed(t *testing.T) {
 	dir := t.TempDir()
 	journalPath, snapshotPath := writeRecoverFixtures(t, []model.Lease{{

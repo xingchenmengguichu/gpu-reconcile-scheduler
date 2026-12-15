@@ -136,9 +136,12 @@ process reads the saved result without double-returning capacity. The
 `gpu-reconcile-scheduler recover` command exposes this sequence to an operator:
 it loads a telemetry snapshot, rejects stale/invalid timestamps and invalid
 occupancy, reclaims idle leases, and saves the result ([CLI](../integrations/cli.md)).
-Neither the library helper nor the CLI schedules a background controller or
-serves leases; both remain single-writer tools, and G-13 closes at the
-library/CLI boundary rather than as a running production controller.
+Its optional `-watch` mode uses `execute.RecoveryService` to run a foreground
+single-writer reclaim loop, save the journal after each reclaiming pass, and
+shut down cleanly on interrupt; it serves no admissions and still has no leader
+election or fencing. The library helpers and CLI remain single-writer tools;
+G-13 closes at the library/CLI boundary and G-27 at the journal-backed reclaim
+loop, not as a highly available scheduling daemon.
 
 ## Acceptance
 
