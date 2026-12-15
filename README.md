@@ -3,7 +3,7 @@
 > Reconcile the books before scheduling.
 
 [![ci](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/actions/workflows/ci.yml)
-[![go](https://img.shields.io/badge/go-1.27-00ADD8)](https://go.dev)
+[![go](https://img.shields.io/badge/go-1.24%2B-00ADD8)](https://go.dev)
 [![license](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 [![status](https://img.shields.io/badge/status-research%20prototype-orange)](#status)
 
@@ -37,7 +37,7 @@ The pod waits. When the holder releases, the same pod is admitted. The rest of t
 | Lease every occupancy | Every bind opens a lease; complete, evict, or reclaim moves it to a terminal state and returns the capacity | `pkg/lease`, `pkg/execute` |
 | Account fairness over the run | Allocate from cumulative usage, not from one instant's share | `pkg/ledger` |
 
-A hard constraint is checked before a score is used. A stale card is rejected, not guessed. The scorer's own memory check is a tracked P0 gap (F-01).
+A hard constraint is checked before a score is used. A stale card is rejected, not guessed. The scorer's memory hard constraint and the gang reservation feasibility path have regression tests (G-17, G-18).
 
 The standard HTTP extender applies the gate and the score. The lease, reclaim,
 and ledger rows run in the reference simulator and exporter; the extender does
@@ -138,7 +138,7 @@ occupancy contract, not a new scheduling algorithm.
 | kube-scheduler adapter | scaffold | framework adapter; needs the kube-scheduler dependency |
 | Real GPU cluster | not yet | single-card anchor only; no production claim |
 
-> Known P0 gaps: the scorer's memory contract (F-01), the ungated gang reservation path (F-02), DRA allocator/publisher generation consistency (F-03), and e2e kubeconfig isolation (F-04). See the [assessment](docs/architecture/assessment-2026-12.md) and [gap register](docs/operations/gap-register.md).
+> Known gaps and their current status are maintained in the [gap register](docs/operations/gap-register.md) and summarized in the [assessment](docs/architecture/assessment-2026-12.md). The earlier P0 findings F-01, F-02, F-03, and F-04 have regression tests (G-17, G-18, G-19, G-22); the largest open gaps are the framework hooks (G-01), real telemetry and cluster validation (G-04, G-16), and the upstream comparison (G-06).
 
 ## Why not X
 

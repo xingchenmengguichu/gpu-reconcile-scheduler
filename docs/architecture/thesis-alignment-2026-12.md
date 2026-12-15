@@ -1,0 +1,126 @@
+# Thesis alignment: task book, proposal, and the active repository
+
+> Status: audit record ｜ last updated: 2026-12-15.
+>
+> Scope: `gpu-reconcile-scheduler` (active) and the archived research repository
+> `gpu-sched-helper` at `r84-partition-readability@6e7bbd63`. This page is the
+> provenance map for the thesis materials. It does not modify the task book,
+> the opening report, or the thesis; the suggested edits below are proposals
+> for the owner to apply.
+
+## 1. Why this page exists
+
+The task book and opening report describe the archived simulator's full research
+program: GPU virtual directory, three generations of pre-bind reconciliation,
+four-dimensional scoring, multi-leg splitting, gang placement, preemption,
+governance, cross-channel trust checks, 146 scenario classes, and 20 repeats.
+The active repository is a clean-room implementation of a smaller kernel. Both
+are real work, but a claim from one is not evidence for the other.
+
+The active assessment already says that archived numbers are not evidence for
+this repository. This page extends that rule to the thesis materials and maps
+each public claim to its actual source.
+
+## 2. Evidence provenance policy
+
+1. **Active claims** cite only code, tests, evidence pages, and commands in
+   `gpu-reconcile-scheduler`.
+2. **Archived claims** cite `gpu-sched-helper` with the pinned commit
+   `6e7bbd63` on `r84-partition-readability` and the result document path.
+   The archive's `main` is older; do not cite it.
+3. A number is not moved between the two repositories. The real-gap offset is
+   `1088 + H` in the historical archive and `1089 + H` in the fresh active
+   remeasurement; they stay separate.
+4. An archived result may motivate a migration, but a migrated mechanism gets a
+   new implementation, new tests, and new evidence before it is claimed as
+   active.
+5. The active `paper/main.tex` is the English mechanism paper for this
+   repository. The Chinese thesis is a separate document; its chapters must
+   state which repository backs each chapter.
+
+## 3. Claim matrix
+
+Status values: `implemented` (active code and evidence exist), `partial`
+(active subset only), `absent` (not in the active repository), `archive-only`
+(the archive backs it and the active repository does not).
+
+| Claim in the task book, proposal, or thesis | Archive evidence | Active artifact | Active status | Action |
+|---|---|---|---|---|
+| Declared and measured views recorded per card | `simulator/directory.go`; `docs/design/gpu-virtual-directory.md` | `pkg/directory`, `pkg/model` (`DeclaredFreeMiB`, `MeasuredFreeMiB`, `MeasuredAtMillis`) | `partial`: card-level dual view, no GVD row/lease-level measured view | Describe as a card-level dual view; do not call the active core a full GVD |
+| Pre-bind gate rejects when measured free minus margin is below the request | `simulator/reconcile_gate.go`; archive reconcile-gate results | `pkg/reconcile` plus `pkg/feasibility` | `implemented` | Keep; state that the gate reads measured memory and the feasibility check reads declared memory |
+| Three-generation gate: fixed threshold, sequential CUSUM, per-card baseline | `simulator/reconcile_gate.go`; `docs/design/idle-detection.md`; archive reconcile-gate results | none | `absent` | Migrate the sequential gate as opt-in (Batch 2); keep the fixed gate as default |
+| Cross-channel telemetry trust check | `simulator/telemetry_trust.go`; archive trust results | `evidence/trust-check.md` says not implemented | `absent` | Migrate as opt-in with the archive's negative limits; do not claim general forgery defense |
+| Four-dimensional scoring: fragmentation, topology, interference, reconciliation | `simulator/policy_l1.go`; `docs/design/scoring-model.md` | `pkg/scoring`: interference, gap, packing | `partial` | Formalize the active three-signal score; migrate missing dimensions only with new evidence |
+| Power-mean aggregation and tie-band proof | `docs/design/scoring-model.md`; thesis ch04 | linear weighted average | `absent` | Keep the archive method as an archived comparison; do not describe it as active behavior |
+| Terminal lease and idle reclaim | `simulator/directory.go`; `docs/design/idle-detection.md`; archive idle-detection results | `pkg/lease`, `pkg/execute` five-state lifecycle and fixed idle window | `partial`: fixed window, no CUSUM, no service wiring | State the fixed window; migrate CUSUM/cleanup buffer later |
+| Fairness ledger over served work | `simulator/usage_ledger.go`; archive tenant-ledger results | `pkg/ledger` greedy cumulative ledger; not wired into a scheduling path | `partial` | Describe as a library with a demo; do not claim end-to-end fair scheduling |
+| Multi-leg split across cards | `simulator/splitplan.go`; archive split results | none (`Placement` is one card) | `absent` | Decide in Batch 3: migrate or mark archive-only |
+| Gang atomic placement | `simulator/gang.go`; archive gang results | `pkg/gang` planner and reservation library; no scheduler wiring | `partial` | Say planner/library, not cluster gang scheduling |
+| Preemption and deadline control | `simulator/preemption.go`; archive preemption results | `pkg/preempt` planner only | `partial` | Say victim planning only; no eviction executor |
+| Governance: quota, queue, admission, lifecycle | `docs/design/governance.md`; archive governance results | none | `absent` | Archive-only unless a later batch migrates it |
+| 146 scenario classes × 3 load levels × 20 repeats | `benchmarks/results/archive capacity-audit result` | dense 27-cell sweeps, 1k trace, small demos | `archive-only` for 146 classes; active has smaller sweeps | Cite the archive for the 146-class result; run a smaller active comparison matrix separately |
+| Deployable pure-Go contract library and kube-scheduler extender demo | archive `scheduler/`, `k8splugin/` | `pkg/plugin`, `pkg/extender`, kind e2e; framework hooks are stubs | `partial` | Say extender demo; the framework adapter compiles but does not implement hooks |
+| Reproducible experiments and automated checks | archive `scripts/checks/`, `benchmarks/results/` | `make demo`, dense/trace experiments, `test/provenance`, guards | `implemented` for the active subset | Keep; state that the active subset is smaller |
+
+## 4. Title assessment
+
+The title is **《共享 GPU 集群调度系统的设计与实验》**. It is consistent
+across the task book, the opening report, the Chinese thesis, and the defense
+script. The owner chose to keep it.
+
+- It is broad: "调度系统" could describe any scheduler, and "设计与实验" does
+  not name the contribution.
+- It is not wrong. The thesis does design a scheduling system and does run
+  controlled experiments.
+- The fix is in the abstract, keywords, and contribution paragraph, not the
+  title. Emphasize "声明-实测对账" and "终态租约" in the first three sentences
+  and add them to the keywords.
+- If the school later allows a title change, a mechanism-first title would be
+  more precise. Do not change it in this round.
+
+## 5. Suggested edits to the task book and opening report
+
+Do not edit the DOCX files without the owner's approval. These are the proposed
+replacements.
+
+| Document and current text | Suggested text | Reason |
+|---|---|---|
+| Opening report: "在万卡集群中，多个租户共用一台 GPU 服务器的情况很常见" | "在共享 GPU 集群中，多租户共用 GPU 卡或 GPU 服务器的情况很常见" | "万卡集群" and "一台服务器" are different scales; the active evidence does not support a 10k-cluster claim yet |
+| Task book/opening report: "三类最常见的问题" followed by five problems | "五类问题：账实不符、邻居干扰、碎片、空占、超额占用；前两类与空占是主线" | The text lists five and the thesis abstract says five; make the count explicit |
+| Task book: "对账算法按固定阈值、序贯检测、基线差分三代演进，逐步降低健康卡被误拒的比例" | "固定阈值、序贯检测、基线差分分别覆盖不同盲区；旧仓证据显示不存在单一阈值全能点（σ≤5 时固定阈值更优，基线差分也有 σ=0 代价），新仓默认门为固定阈值，序贯门为迁移项" | The archive evidence is non-monotone; "逐步降低" is not supported |
+| Task book/opening report: "146 类典型场景逐类和现有做法对比，负载分低、中、高三档，关键结果重复 20 次" | "前期旧仓仿真档案已完成 146 类、三档负载、20 次重复的对比（archived commit `6e7bbd63`）；本阶段在新仓复现核心子集（dense 27 格、1k trace、20-seed 对比矩阵），其余结果按 archive 证据引用" | 146 classes are archive evidence, not active-repo evidence |
+| Task book/opening report: "记录被人篡改或虚报时，用统计检查发现并绕开" | "旧仓已实现跨通道一致性校验并有正/负结果；新仓将其列为迁移项，完成前论文按新仓实际实现表述" | The active repository's `evidence/trust-check.md` says not implemented |
+| Task book/opening report: "和现有做法对比" | "与重实现的基线族对比（declared-first-fit、gate-first-fit、gate+scored、packing 等）；上游 HAMi/Volcano 同负载对比仅在真实 GPU 与固定版本条件满足后运行，不先写胜负" | The archive comparison is simulator baselines, not upstream binaries; no upstream run exists |
+| Task book schedule: stages 3–5 start 2026-12-15 | Keep the official dates, add an internal note: "前期旧仓完成预研与仿真档案；阶段 3–5 在新仓完成重构、迁移、对比矩阵与 10k 规模；阶段 6 论文定稿" | The thesis draft and archive already exist; the original schedule reads as if work starts from zero |
+| Submission checklist (task-book materials): `任务书-草稿.docx`, `开题报告-草稿-修订-v2.docx` | `任务书-钱文俊.docx`, `开题报告-钱文俊.docx` | The listed files do not exist; the actual submission copies are the new names |
+| Thesis `main.tex`: 学院/专业/学号/指导教师/完成日期 placeholders | Fill from the school template before submission | The current PDF still has placeholder comments |
+| Thesis front matter: no English abstract page before the TOC | Add an English abstract page if the school template requires it | The submission checklist claims one; the current source has only the Chinese abstract |
+| Abstract and keywords | Add "声明-实测对账；终态租约；Kubernetes 调度扩展" to the keywords; make the first sentence state the declared-versus-measured problem | Keeps the approved title while naming the contribution |
+
+## 6. Schedule reality map
+
+| Official stage | Actual work in this plan |
+|---|---|
+| 2026-11-19—12-05 选题与预研 | Archive research corpus, pain points, scheduler comparisons |
+| 12-06—12-14 开题与总体设计 | Task book and opening report submitted; active core already exists |
+| 12-15—2027-01-31 事实层与评分层 | Truth audit, formal model, comparison foundation, CUSUM gate/trust migration |
+| 02-01—03-15 机制增强与实验矩阵 | Comparison matrix, scale-10k, performance optimizations, remaining migration |
+| 03-16—04-30 评估与收尾 | Evidence pages, pinned tests, negative results, midterm |
+| 05-01—06-10 论文与答辩 | Thesis/task-book suggestions applied by the owner, defense, open-source preparation |
+
+## 7. What this page does not do
+
+- It does not edit the DOCX task book or opening report.
+- It does not merge archive scores or numbers into the active assessment.
+- It does not claim that the active repository has the archive's full feature
+  set, or that the archive's results were produced by the active code.
+
+## 8. Reproduce
+
+```bash
+go test ./test/provenance -run TestStatusClaimsAreConsistent -v
+bash hack/verify-links.sh
+```
+
+The claim matrix is a reading aid, not a measurement. The linked code, tests,
+and evidence pages are the authority.

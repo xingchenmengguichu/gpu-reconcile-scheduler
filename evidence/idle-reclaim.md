@@ -37,10 +37,10 @@ The demo shows the full transition: bind opens an active lease and subtracts 2 G
 
 ## Boundary
 
-- The lease store is in memory. A restart loses every lease, including active ones.
+- The default lease store is in memory; the opt-in single-writer journal preserves lease state across a restart ([persistence and HA](../docs/architecture/persistence-ha.md)). Cards, events, and metrics still reset.
 - `LeaseManager.Reclaim` alone does not update the directory; use `Executor.Reclaim` when capacity must be returned.
 - The idle window is a policy input. A short window can reclaim work that is slow to report; a long window keeps capacity idle.
-- The reference core has no production reclaim controller, no persistence, and no leader election.
+- The reference core has no production reclaim controller, no service wiring for the journal, and no leader election or HA.
 - A crashed runtime that never reports again depends on the lease expiry policy; the page does not claim that every idle source is covered.
 
 ## Reproduce
