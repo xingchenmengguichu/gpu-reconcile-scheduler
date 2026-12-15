@@ -57,7 +57,7 @@ These are the findings that the existing evidence pages and status tables did no
 | Scale and performance | 7.5 | [Scale 10k](../../evidence/scale-10k.md): full 10k-card decision p99 1.51-2.00 ms on the recorded Windows host, trace grid 2.5 s, gate 1,000/1,000 at both cells; four microbenchmarks | Single-process synthetic probe; Windows clock resolution; ample-capacity trace; no multi-node/fleet or sustained-load evidence |
 | Kubernetes integration | 6.0 | Standard extender, kind scheduler e2e, DRA single/two-node conformance, collector push e2e, tagged kube-scheduler adapter lifecycle tests | No real-cluster run; no device enforcement from the extender; DRA pods are rejected rather than resolved |
 | Plugin completeness | 7.0 | `pkg/plugin` lifecycle core; tagged adapter implements PreFilter validation/caching, conversion, Filter/Score/Reserve/PreBind/Unreserve/Bind with `CardSource` and lifecycle tests in CI | No real kube-scheduler cluster conformance, live telemetry CardSource wiring, or device enforcement |
-| Failure, persistence, HA | 5.5 | `pkg/lease` single-writer JSON journal with restart/double-admit tests; [persistence boundary](persistence-ha.md); `RestoreFromJournal` reclaim-before-serving tests; reclaim evidence | No leader election, fencing, background controller, or multi-replica consistency; cards, events, and metrics still reset on restart |
+| Failure, persistence, HA | 5.5 | `pkg/lease` single-writer JSON journal with restart/double-admit tests; [persistence boundary](persistence-ha.md); `RestoreFromJournal` and `recover` CLI reclaim-before-serving tests | No leader election, fencing, background controller, or multi-replica consistency; cards, events, and metrics still reset on restart |
 | Security and supply chain | 5.5 | Threat model, TLS/bearer token, distroless images, CodeQL, dependency review, gitleaks/sensitive guards, isolated e2e kubeconfigs; [scan limitations](../security/scan-limitations.md) records the incomplete external scan | Admin/collector HTTP defaults; full scan incomplete; no registry digest/deployed SBOM |
 | Multi-tenancy and fairness | 6.5 | [Governance ledger](../../evidence/governance-ledger.md): 8.33 → 1.67 pp; [ledger-wiring](../../evidence/ledger-wiring.md) wires `ServiceLedger` into an experiment path and reports the negative endpoint-fairness result | No production service consumes the weighted ledger; quota/cohort composition is untested |
 | Observability | 6.5 | Metrics contract, Prometheus registry, Alertmanager/Grafana assets, parity test, aligned `job` label, runbook | Reference exporter is still a scenario source, not a production controller; no SLO/error-budget evidence |
@@ -104,7 +104,7 @@ The negative results are first-class: the dense sensitivity `H1a` floor (24/27) 
 | Feasibility | `pkg/feasibility` hard constraints | Unit tests and exact-value scenario tests | Split/MIG/whole-card forms are not validated on real hardware |
 | Score | `pkg/scoring` two-way interference and gap | [Interference placement](../../evidence/interference-placement.md) | F-01 fixed; no topology model |
 | Execute | `pkg/execute`, `pkg/lease`, `pkg/gang` | Contract and state-machine tests | F-02 fixed; no real API Bind/Eviction |
-| Reclaim | Lease terminal transitions, fixed-window `Executor.Reclaim`, opt-in `IdleCUSUM` with cleanup buffer (`pkg/execute/idle.go`), and restart reclaim (`pkg/execute/restore.go`) | [Idle reclaim](../../evidence/idle-reclaim.md), `pkg/execute/idle_test.go`, `pkg/execute/restore_test.go` | Fixed window remains the default; opt-in CUSUM has no real SM source or service wiring; `RestoreFromJournal` is a library path with no background controller (G-13 closed) |
+| Reclaim | Lease terminal transitions, fixed-window `Executor.Reclaim`, opt-in `IdleCUSUM` with cleanup buffer (`pkg/execute/idle.go`), restart reclaim (`pkg/execute/restore.go`), and the `recover` CLI | [Idle reclaim](../../evidence/idle-reclaim.md), `pkg/execute/idle_test.go`, `pkg/execute/restore_test.go`, `internal/cli/recover_test.go` | Fixed window remains the default; opt-in CUSUM has no real SM source or service wiring; `RestoreFromJournal` and `recover` are single-writer library/CLI paths with no background controller (G-13 closed) |
 | Evaluate | `pkg/evaluate`, evidence pages, demo pins | `make demo`, `test/provenance`, [scale 10k](../../evidence/scale-10k.md), [comparison matrix](../../evidence/comparison-matrix.md) | No upstream comparison; scale probe is single-process synthetic |
 
 The loop is complete **inside the simulator and the kind fixtures**. The four discontinuities are: real telemetry, real API bind/eviction, real multi-node GPU behavior, and durable state.
@@ -143,7 +143,7 @@ The extender's failure behavior is now explicit for the Kubernetes path: an inve
 - The journal stores leases only. Cards, directory reservations, events, and metrics still reset on restart and must be rebuilt or reconciled.
 - There is no leader election, distributed lock, or fencing token. Two concurrent writers can both read the same journal and overcommit; the deployment contract is one writer.
 - A partial bind can leave the directory and the lease store inconsistent; the runbook describes the recovery but the cluster path is not wired.
-- `execute.RestoreFromJournal` now rebuilds occupancy, reclaims idle leases before serving, and saves the post-reclaim state (G-13). It is a single-writer library path; no background reclaim controller or service wiring exists.
+- `execute.RestoreFromJournal` and the `recover` CLI rebuild occupancy, reclaim idle leases before serving, and save the post-reclaim state (G-13). They are single-writer library/CLI paths; no background reclaim controller, service wiring, leader election, or fencing exists.
 
 This is why the `production D+` score is not a documentation issue: the operational contract is durable for one writer, not highly available.
 
@@ -193,8 +193,9 @@ Recent changes closed:
 6. Added the formal model, experiment methodology, opt-in CUSUM sequential gate and cross-channel trust check, performance optimizations, API policy, and telemetry-noise evidence.
 7. Closed F-05/F-06/F-07/F-09 and G-03/G-20/G-21/G-23/G-24 with extender/telemetry/Helm fixes, chart render fixtures, metric-parity test, comparison-matrix evidence, and scale-10k evidence.
 8. Closed G-01/G-08/G-09/G-10/G-12/G-13/G-14/G-25 with tagged adapter hooks, quota-boundary contract, ledger-wiring negative result, audit/restart/transactional preempt libraries, docs sweep, and scan-limitation record; prepared owner-gated protocols for G-04/G-05/G-06/G-07/G-16 and a CI-context decision packet for G-11.
+9. Added the cluster-free local loopback smoke check, adapter PreFilter validation/caching, the single-writer `recover` CLI, and corrected remaining stale adapter/recovery prose across the READMEs, FAQ, overview, roadmap, thesis alignment, and operations docs.
 
-Next: split/multi-leg scope (currently archive-only), selected archive research notes and figures, real kube-scheduler cluster conformance, leader election/fencing, and the owner-gated real-world items (G-04/G-05/G-06/G-07/G-11/G-16). CUSUM idle detection and restart reclaim remain opt-in library paths, not service defaults. Leader election and fencing are still absent and remain the HA boundary.
+Next: split/multi-leg scope (currently archive-only), selected archive research notes and figures, real kube-scheduler cluster conformance, leader election/fencing, and the owner-gated real-world items (G-04/G-05/G-06/G-07/G-11/G-16). CUSUM idle detection and restart reclaim remain opt-in; the recovery path includes the `recover` CLI but no background controller or service default. Leader election and fencing are still absent and remain the HA boundary.
 
 ## 13. Do not claim
 
@@ -208,6 +209,7 @@ Next: split/multi-leg scope (currently archive-only), selected archive research 
 - That the framework adapter is validated on a real kube-scheduler cluster or enforces a device; the tagged tests prove conversion/lifecycle behavior with a CardSource, not cluster deployment or device identity.
 - That the scorer or gang path is hard-constraint-safe beyond the covered regression tests, or that the adapter hooks are validated beyond their tagged tests. The adapter validates and caches pods in PreFilter and implements Filter/Score/Reserve/PreBind/Bind, but it has no real kube-scheduler cluster conformance, no live telemetry CardSource wiring, no PreFilterExtensions, and no device enforcement.
 - That transactional preemption is a Kubernetes Eviction API client, or that the quota-boundary contract is a queue controller/CRD/webhook.
+- That `recover` provides leader election, fencing, a background controller, or safe concurrent writers.
 
 ## Reproduce
 
@@ -219,6 +221,8 @@ bash hack/verify-naming.sh
 bash hack/verify-sensitive.sh
 bash hack/verify-links.sh
 bash hack/verify-docs.sh
+bash test/e2e/local/run.sh
+go test ./internal/cli -run TestRecoverCommandReclaimsIdleAndKeepsLive -v
 bash test/e2e/kind/run.sh
 bash test/e2e/kind/capacity.sh
 bash test/e2e/kind/collector.sh

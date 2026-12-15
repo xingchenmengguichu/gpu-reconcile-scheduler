@@ -27,8 +27,10 @@ A pre-bind reconciliation gate plus a terminal-state occupancy contract, express
 
 The seven-stage vocabulary is this project's structure. The HTTP decision
 service serves a card-based protocol and the standard kube-scheduler extender
-protocol under `/extender`; the kube-scheduler framework adapter is a scaffold.
-The contribution is the gate and the occupancy contract.
+protocol under `/extender`; the tagged kube-scheduler framework adapter
+implements PreFilter validation/caching, Filter/Score/Reserve/PreBind/Unreserve/Bind
+over an injected CardSource with CI tests, but has no real cluster conformance
+or device enforcement. The contribution is the gate and the occupancy contract.
 
 ## What the evidence supports
 

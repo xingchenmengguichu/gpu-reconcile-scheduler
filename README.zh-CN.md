@@ -123,7 +123,7 @@ Kubernetes 的术语沿用常规做法；HTTP 决策服务有两个入口：面�
 | CLI 与 MCP | beta | 单一二进制，只读 MCP 工具 |
 | 可观测性栈 | beta | Prometheus、Alertmanager、Grafana、文件遥测、runbook |
 | 操作台 | beta | 独立 admin 端口，默认关闭；可调余量、年龄、权重和门开关 |
-| kube-scheduler adapter | scaffold | 框架适配器；需要 kube-scheduler 依赖 |
+| kube-scheduler adapter | beta | tagged 适配器实现 PreFilter 校验/缓存、转换与各 hook（注入 CardSource），CI 测试；无真实集群运行或设备挂载 |
 | 真实 GPU 集群 | 未开始 | 只有单卡锚点；不声称生产可用 |
 
 ## 为什么不是 X

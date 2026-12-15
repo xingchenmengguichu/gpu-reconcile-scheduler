@@ -9,10 +9,10 @@ This roadmap is directional, not a commitment. Items move when tests, evidence, 
 | Reference core and simulator | Stable | Deterministic; no cluster required |
 | HTTP decision service | Beta | Card-based filter, prioritize, and preemption planning; no bind |
 | Standard kube-scheduler extender | Beta | `/extender/{filter,prioritize,preempt}`; node-level; needs a telemetry snapshot; no device enforcement |
-| CLI and MCP server | Beta | One binary; read-only MCP tools |
+| CLI and MCP server | Beta | One binary; read-only MCP tools plus `recover` for the single-writer lease journal |
 | Operator console | Beta | Separate admin listener, disabled by default |
 | Telemetry collector | Beta | `telemetry collect` with admin push and Helm DaemonSet; local/CI kind e2e; image not published |
-| kube-scheduler framework adapter | Alpha | Scheduler-agnostic lifecycle is stable; the framework adapter is a scaffold |
+| kube-scheduler framework adapter | Alpha | Tagged adapter implements PreFilter validation/caching, Filter/Score/Reserve/PreBind/Unreserve/Bind over an injected CardSource; no real cluster conformance or device enforcement |
 | Gang and preemption planning | Beta | All-or-none planning and victim selection; not wired to a cluster |
 | Real GPU validation | Single-card anchor | No production or multi-node claim |
 
@@ -35,12 +35,12 @@ This roadmap is directional, not a commitment. Items move when tests, evidence, 
 - Weighted service ledger: `ServiceLedger` is wired into the pre-registered `experiments/ledger-wiring` policy path and reported a negative endpoint-fairness result ([evidence](evidence/ledger-wiring.md)); no production queue/scorer consumes it yet.
 - Capacity audit: `pkg/audit` provides read-only A1–A4 checks and `gpu-reconcile-scheduler audit -input <json>` is the CLI consumer; a durable event stream and live ingestion remain open.
 - Queue and quota admission above the device layer: the boundary is documented in [quota-boundary.md](docs/architecture/quota-boundary.md) with a contract test; no queue controller/CRD/webhook is implemented.
-- Persistence and leader election for a multi-replica deployment: a single-writer journal and `RestoreFromJournal` exist; leader election and fencing remain open.
+- Persistence and leader election for a multi-replica deployment: a single-writer journal, `RestoreFromJournal`, and the `recover` CLI exist; leader election and fencing remain open.
 
 ## Later
 
 - Multi-node real-GPU experiments with recorded configurations and failure injections.
-- A reclaim controller that survives process restart without losing capacity.
+- A background reclaim controller and multi-replica deployment that survive process restart without losing capacity.
 - A same-workload harness against HAMi and Volcano, following [the comparison protocol](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/experiments/upstream-comparison/README.md). Until it runs, no win claim.
 - Production hardening: upgrade safety, HA Alertmanager, and long-term storage.
 

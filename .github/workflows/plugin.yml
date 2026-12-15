@@ -32,9 +32,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      # The plugin module exists, but the framework adapter is still a scaffold.
-      # The job runs the module checks anyway so a module-only regression is not
-      # hidden behind the root module's build tags.
+      # The plugin module implements the tagged framework adapter hooks with an
+      # injected CardSource. The job runs the module checks so a module-only
+      # regression is not hidden behind the root module's build tags.
       - name: Set up Go
         if: hashFiles('plugins/kube-scheduler/go.mod') != ''
         uses: actions/setup-go@v5

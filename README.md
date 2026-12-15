@@ -114,8 +114,10 @@ Each evidence page states the setup, the result, and the boundary. Read [evidenc
 The core vocabulary follows Kubernetes scheduling. The HTTP decision service
 exposes two surfaces: a card-based protocol for a controller that already knows
 the cards, and the standard kube-scheduler extender protocol under `/extender`
-for an upstream scheduler. The framework adapter remains a scaffold, and the
-extender does not choose or attach a device. The seven-stage split is this
+for an upstream scheduler. The tagged framework adapter implements PreFilter,
+Filter, Score, Reserve, PreBind, Unreserve, and Bind over an injected
+CardSource; it is tested in CI but has no real kube-scheduler cluster run or
+device enforcement. The extender does not choose or attach a device. The seven-stage split is this
 project's structure; the contribution is the reconciliation gate and the
 occupancy contract, not a new scheduling algorithm.
 
@@ -135,10 +137,10 @@ occupancy contract, not a new scheduling algorithm.
 | Observability stack | beta | Prometheus, Alertmanager, Grafana, file telemetry, runbook |
 | Operator console | beta | separate admin listener, disabled by default; margin, age, weights, gate switch |
 | Telemetry collector | beta | `telemetry collect` and Helm DaemonSet; local/CI kind e2e checks the admin push and filter path; image not published |
-| kube-scheduler adapter | beta | tagged adapter implements conversion and hooks over a CardSource with CI tests; no real cluster run or device enforcement |
+| kube-scheduler adapter | beta | tagged adapter implements PreFilter validation/caching, conversion, and hooks over a CardSource with CI tests; no real cluster run or device enforcement |
 | Real GPU cluster | not yet | single-card anchor only; no production claim |
 
-> Known gaps and their current status are maintained in the [gap register](docs/operations/gap-register.md) and summarized in the [assessment](docs/architecture/assessment-2026-12.md). The earlier P0 findings F-01, F-02, F-03, and F-04 have regression tests (G-17, G-18, G-19, G-22); the largest open gaps are the framework hooks (G-01), real telemetry and cluster validation (G-04, G-16), and the upstream comparison (G-06).
+> Known gaps and their current status are maintained in the [gap register](docs/operations/gap-register.md) and summarized in the [assessment](docs/architecture/assessment-2026-12.md). The earlier P0 findings F-01, F-02, F-03, and F-04 have regression tests (G-17, G-18, G-19, G-22); the largest remaining gaps are real telemetry and cluster validation (G-04, G-16), real GPU DRA/MIG (G-05), the upstream comparison (G-06), the registry/release path (G-07), and leader election/fencing for HA.
 
 ## Why not X
 
@@ -157,7 +159,7 @@ occupancy contract, not a new scheduling algorithm.
 | `pkg/` | Importable library packages; each subdirectory is one Go package |
 | `internal/` | Private CLI, MCP, and generated version code |
 | `api/` | HTTP wire types |
-| `plugins/` | Adapter artifacts: the DRA driver, the partition planner, and the kube-scheduler scaffold |
+| `plugins/` | Adapter artifacts: the DRA driver, the partition planner, and the kube-scheduler adapter |
 | `deploy/`, `test/`, `hack/` | Deployment assets, tests, and verification scripts |
 | `docs/`, `evidence/` | Documentation site and one page per public claim |
 
