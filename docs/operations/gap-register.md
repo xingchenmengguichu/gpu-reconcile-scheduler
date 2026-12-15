@@ -54,6 +54,7 @@ Priorities: **P0** correctness, security, or a blocker for the next milestone; *
 | Docs maintenance | 2026-12-14 | docs refresh | G-12 (in progress) | Assessment/register status sync and docs-freshness sweep |
 | Persistence and DRA | 2026-12-15 | #69–#76 | G-02, G-19 | Single-writer lease journal with restart/double-admit tests and RFC; DRA allocator generation ownership, prepare rollback, unprepare ordering; CUSUM gate and trust check opt-in; formal model/methodology; telemetry-noise evidence |
 | Contracts and evidence | 2026-12-15 | #77–#87 | G-03, G-13, G-20, G-21, G-23, G-24, G-25 | Comparison-matrix and scale-10k evidence with frozen tests; extender inventory/catalog/ResourceClaims fix; telemetry declared sensitive and push node; Helm admin telemetry volume and render fixtures; metric parity guard; docs refresh and gang boundary tests; opt-in CUSUM idle-reclaim with cleanup buffer; `RestoreFromJournal` reclaim-before-serving. Split/multi-leg remains archive-only. |
+| Contracts, research, owner packets | 2026-12-15 | #90–#98 | G-01, G-08, G-09, G-10, G-12, G-14 | Framework adapter hooks with tagged CI tests; ledger-wiring pre-registration/negative result; quota boundary contract; transactional preemption with rollback; security scan limitation and CI-context proposal; stale-surface sweep; research corpus and negative-results index; owner-gated read-only/telemetry/real-GPU/upstream/registry preparation packets. G-04/G-05/G-06/G-07/G-16 remain blocked (owner); G-11 remains in-progress for owner ruleset/context decision. |
 
 ## How a gap closes
 

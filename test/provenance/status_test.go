@@ -35,6 +35,8 @@ func TestStatusClaimsAreConsistent(t *testing.T) {
 			"F-03 and the adapter hooks remain open",
 			"No 10k-card p99 or sustained-scale evidence",
 			"The framework adapter compiles but its hooks are stubs",
+			"the hook bodies remain TODOs",
+			"the adapter hooks remain open",
 		},
 		"docs/security/threat-model.md": {
 			"a cross-channel check is not implemented",

@@ -14,7 +14,7 @@ The accurate positioning is a **research-prototype scheduling kernel plus pure-G
 | Is it useful? | It turns "declared fit" into "measured fit before bind" and gives every occupancy a terminal state. The demos and dense sweeps show the mechanism, including its negative results. | There is no real-cluster effect size, no multi-node GPU run, and no same-workload upstream comparison. |
 | Is it differentiated? | The combination of reconciliation-first admission and a terminal occupancy contract is the contribution. | It is integration and contract clarity, not a new algorithm; no upstream win is claimed. |
 
-**Overall: research prototype B / production D+.** The B reflects mechanism clarity, evidence discipline, and a working core. The D+ reflects the still-missing multi-replica HA and leader election, hook implementation, real-world validation, and registry release path, even after the P0 contract gaps (scoring, gang, e2e isolation, tagged adapter compilation, DRA generation) closed. The score is not a benchmark.
+**Overall: research prototype B / production D+.** The B reflects mechanism clarity, evidence discipline, and a working core. The D+ reflects the still-missing multi-replica HA and leader election, real-world validation and real kube-scheduler cluster conformance, and the registry release path, even after the contract and adapter-hook gaps closed. The score is not a benchmark.
 
 ## 1. Method and limits
 
@@ -52,18 +52,18 @@ These are the findings that the existing evidence pages and status tables did no
 | Dimension | Score | Strongest evidence | Largest gap |
 |---|---:|---|---|
 | Mechanism correctness | 7.5 | `go test ./...`, contract tests, [reconcile gate](../../evidence/reconcile-gate.md), [DRA conformance](../../evidence/dra-conformance.md), tagged adapter lifecycle tests | F-01/F-02/F-03 fixed with regression tests; adapter hooks covered by tagged CI tests but no real-cluster run |
-| Evidence discipline | 9.2 | 17 claim pages, `test/provenance`, pinned demo lines, pre-registered sweeps with frozen tests and negative results in [dense sensitivity](../../evidence/dense-sensitivity.md), [dense capacity](../../evidence/dense-capacity.md), [comparison matrix](../../evidence/comparison-matrix.md), and [scale 10k](../../evidence/scale-10k.md) | Some status surfaces can still drift; the register is living |
+| Evidence discipline | 9.2 | 18 claim pages, `test/provenance`, pinned demo lines, pre-registered sweeps with frozen tests and negative results in [dense sensitivity](../../evidence/dense-sensitivity.md), [dense capacity](../../evidence/dense-capacity.md), [comparison matrix](../../evidence/comparison-matrix.md), [scale 10k](../../evidence/scale-10k.md), and [ledger-wiring](../../evidence/ledger-wiring.md); [negative-results.md](negative-results.md) indexes them | Some status surfaces can still drift; the register is living |
 | Simulation fidelity | 6.5 | [Real-gap re-measurement](../../evidence/real-gap-remeasurement.md), [small-pod anchor](../../evidence/small-pod-anchor.md), [telemetry noise](../../evidence/telemetry-noise.md), kind DRA/collector | No real cluster or multi-node GPU; traces and noise are synthetic |
 | Scale and performance | 7.5 | [Scale 10k](../../evidence/scale-10k.md): full 10k-card decision p99 1.51-2.00 ms on the recorded Windows host, trace grid 2.5 s, gate 1,000/1,000 at both cells; four microbenchmarks | Single-process synthetic probe; Windows clock resolution; ample-capacity trace; no multi-node/fleet or sustained-load evidence |
-| Kubernetes integration | 6.0 | Standard extender, kind scheduler e2e, DRA single/two-node conformance, collector push e2e | No real-cluster run; no device enforcement from the extender; DRA pods need explicit handling |
+| Kubernetes integration | 6.0 | Standard extender, kind scheduler e2e, DRA single/two-node conformance, collector push e2e, tagged kube-scheduler adapter lifecycle tests | No real-cluster run; no device enforcement from the extender; DRA pods are rejected rather than resolved |
 | Plugin completeness | 7.0 | `pkg/plugin` lifecycle core; tagged adapter implements conversion, Filter/Score/Reserve/PreBind/Unreserve/Bind with `CardSource` and lifecycle tests in CI | No PreFilter, no real kube-scheduler cluster conformance, no device enforcement |
-| Failure, persistence, HA | 5.5 | `pkg/lease` single-writer JSON journal with restart/double-admit tests; [persistence boundary](persistence-ha.md); reclaim evidence | No leader election, fencing, or multi-replica consistency; cards, events, and metrics still reset on restart |
-| Security and supply chain | 5.5 | Threat model, TLS/bearer token, distroless images, CodeQL, dependency review, gitleaks/sensitive guards, isolated e2e kubeconfigs | Admin/collector HTTP defaults; full scan incomplete; no registry digest/deployed SBOM |
+| Failure, persistence, HA | 5.5 | `pkg/lease` single-writer JSON journal with restart/double-admit tests; [persistence boundary](persistence-ha.md); `RestoreFromJournal` reclaim-before-serving tests; reclaim evidence | No leader election, fencing, background controller, or multi-replica consistency; cards, events, and metrics still reset on restart |
+| Security and supply chain | 5.5 | Threat model, TLS/bearer token, distroless images, CodeQL, dependency review, gitleaks/sensitive guards, isolated e2e kubeconfigs; [scan limitations](../security/scan-limitations.md) records the incomplete external scan | Admin/collector HTTP defaults; full scan incomplete; no registry digest/deployed SBOM |
 | Multi-tenancy and fairness | 6.5 | [Governance ledger](../../evidence/governance-ledger.md): 8.33 → 1.67 pp; [ledger-wiring](../../evidence/ledger-wiring.md) wires `ServiceLedger` into an experiment path and reports the negative endpoint-fairness result | No production service consumes the weighted ledger; quota/cohort composition is untested |
 | Observability | 6.5 | Metrics contract, Prometheus registry, Alertmanager/Grafana assets, parity test, aligned `job` label, runbook | Reference exporter is still a scenario source, not a production controller; no SLO/error-budget evidence |
-| Upstream comparison | 2.0 | Protocol and workload are recorded in `experiments/upstream-comparison/` | Not run; no same-workload win claim |
-| Release and distribution | 3.5 | `VERSION` 0.0.6, chart, values, citation, and kustomize agree; v0.0.6 assets include SBOMs and signatures | No registry image or digest-pinned deployment; new releases paused; collector/DRA images not in the release path |
-| Documentation and maintenance | 8.0 | Docs site, CI map, maintenance cadence, repository guards | Stale status surfaces; CI nested-module blind spot; branch hygiene |
+| Upstream comparison | 2.0 | Protocol and workload are recorded in `experiments/upstream-comparison/`; `manifest.schema.json` and tests pin manifest fields and keep the result table empty | Not run; no same-workload win claim |
+| Release and distribution | 3.5 | `VERSION` 0.0.6, chart, values, citation, and kustomize agree; v0.0.6 assets include SBOMs and signatures; [registry readiness](../operations/registry-readiness.md) checklist prepared | No registry image or digest-pinned deployment; new releases paused; collector/DRA images not in the release path |
+| Documentation and maintenance | 8.0 | Docs site, CI map, maintenance cadence, repository guards, monthly scorecard/register review, stale-surface sweep | CI optional-context/ruleset decisions remain owner-gated; branch hygiene needs a pass |
 
 Completeness, listed separately: **7.0**. The reference loop is complete and evidenced; the production path is not.
 
@@ -82,6 +82,9 @@ Completeness, listed separately: **7.0**. The reference loop is complete and evi
 | Contract | E2E scripts are isolated from the operator's kubeconfig | — | **Fixed for `run.sh`**; capacity, collector, and DRA already isolated |
 | Contract | DRA claim pods are rejected by the standard extender instead of admitted as non-GPU | `TestExtenderPodRejectsResourceClaims` | **Fixed** in G-20; no device selection by the extender |
 | Contract | Dashboards/rules only query metrics with a shipped publisher and the chart uses one job label | `test/dashboards/parity_test.go`, `hack/verify-chart.sh` | **Fixed** in G-24 |
+| Contract | The kube-scheduler adapter converts pods/nodes through a CardSource and drives Filter/Score/Reserve/PreBind/Unreserve/Bind | `plugins/kube-scheduler/plugin_test.go` (tagged CI) | Implemented in G-01; no real-cluster conformance or device enforcement |
+| Contract | Preemption rollback restores leases and capacity after partial eviction or bind failure | `pkg/preempt/transaction_test.go` | Library-tested in G-14; real Eviction API is an injected hook |
+| Contract | Quota-denied workloads never enter the device gate | `test/contract/quota_boundary_test.go` | Boundary contract tested in G-08; no queue controller is implemented |
 | Effect | Dense light-edge traces show 8,690 declared-only failed starts → 0 gated | [Dense packing](../../evidence/dense-packing.md) | Conditional: synthetic trace |
 | Effect | The gate's zero-failure property is not a universal start-rate win | [Dense sensitivity](../../evidence/dense-sensitivity.md), [dense capacity](../../evidence/dense-capacity.md) | Conditioned and partly negative |
 | Effect | On the 3-load × 20-seed matrix the gate arms have 0 startup failures vs 2,570/15,454 declared failures in medium/tight; completion is equal; tight gate has more deadline misses (64.55-65.85 vs 21.35) | [Comparison matrix](../../evidence/comparison-matrix.md) | Synthetic, policy-level; negative deadline cost kept visible |
@@ -90,7 +93,7 @@ Completeness, listed separately: **7.0**. The reference loop is complete and evi
 | Effect | The declared-versus-measured gap is `1088 + H` MiB on the measured card | [Real-gap anchor](../../evidence/real-gap-anchor.md), [re-measurement](../../evidence/real-gap-remeasurement.md) | Conditional: single-card platform |
 | Product | The project is a production scheduler or beats an upstream scheduler | None | Not claimed |
 
-The negative results are first-class: the dense sensitivity `H1a` floor (24/27) was not met, the dense capacity `H2` and `H3` criteria were not met, and the comparison matrix reports higher tight-load deadline misses for the gate arms than for declared (64.55-65.85 vs 21.35). Those pages keep the same space as the positive results.
+The negative results are first-class: the dense sensitivity `H1a` floor (24/27) was not met, the dense capacity `H2` and `H3` criteria were not met, the comparison matrix reports higher tight-load deadline misses for the gate arms than for declared (64.55-65.85 vs 21.35), and the ledger-wiring experiment did not support its fairness hypothesis (identical 0.839 pp tight deviation). Those pages keep the same space as the positive results, and [negative-results.md](negative-results.md) indexes them.
 
 ## 5. Full-loop assessment
 
@@ -185,12 +188,13 @@ Recent changes closed:
 1. Published this assessment and the register.
 2. Fixed F-01 (scoring memory contract) and F-02 (gang ungated reserve) with regression tests.
 3. Isolated `run.sh` with its own `KUBECONFIG` (F-04).
-4. Compiled and tested the tagged framework adapter in required CI; the hook bodies remain TODOs (G-01).
+4. Implemented and tagged-tested the kube-scheduler adapter conversion and Filter/Score/Reserve/PreBind/Unreserve/Bind hooks over an injected CardSource (G-01).
 5. Made the allocator the single owner of the DRA pool generation, added prepare rollback and unprepare ordering, and added the single-writer lease journal with restart/double-admit tests (G-02, G-19).
 6. Added the formal model, experiment methodology, opt-in CUSUM sequential gate and cross-channel trust check, performance optimizations, API policy, and telemetry-noise evidence.
 7. Closed F-05/F-06/F-07/F-09 and G-03/G-20/G-21/G-23/G-24 with extender/telemetry/Helm fixes, chart render fixtures, metric-parity test, comparison-matrix evidence, and scale-10k evidence.
+8. Closed G-01/G-08/G-09/G-10/G-12/G-13/G-14/G-25 with tagged adapter hooks, quota-boundary contract, ledger-wiring negative result, audit/restart/transactional preempt libraries, docs sweep, and scan-limitation record; prepared owner-gated protocols for G-04/G-05/G-06/G-07/G-16 and a CI-context decision packet for G-11.
 
-Next: split/multi-leg scope (currently archive-only), knowledge migration from the archive, real kube-scheduler cluster conformance, and the owner-gated real-world items. CUSUM idle detection with a cleanup buffer is an opt-in library (G-25), and `RestoreFromJournal` covers reclaim before serving (G-13); neither is wired into a service default. Leader election and fencing are still absent and remain the HA boundary.
+Next: split/multi-leg scope (currently archive-only), selected archive research notes and figures, real kube-scheduler cluster conformance, leader election/fencing, and the owner-gated real-world items (G-04/G-05/G-06/G-07/G-11/G-16). CUSUM idle detection and restart reclaim remain opt-in library paths, not service defaults. Leader election and fencing are still absent and remain the HA boundary.
 
 ## 13. Do not claim
 
@@ -202,7 +206,8 @@ Next: split/multi-leg scope (currently archive-only), knowledge migration from t
 - A published, digest-pinned image or SBOM before the release is approved.
 - That the extender chooses or attaches a device; the DRA driver is the device path.
 - That the framework adapter is validated on a real kube-scheduler cluster or enforces a device; the tagged tests prove conversion/lifecycle behavior with a CardSource, not cluster deployment or device identity.
-- That the scorer or gang path is hard-constraint-safe beyond the covered regression tests; the adapter hooks remain open.
+- That the scorer or gang path is hard-constraint-safe beyond the covered regression tests, or that the adapter hooks are validated beyond their tagged tests (PreFilter and real kube-scheduler conformance remain open).
+- That transactional preemption is a Kubernetes Eviction API client, or that the quota-boundary contract is a queue controller/CRD/webhook.
 
 ## Reproduce
 
@@ -221,7 +226,8 @@ bash test/e2e/dra/run.sh
 bash test/e2e/dra/run-multi.sh
 (cd plugins/dra-driver && go test ./...)
 (cd plugins/kube-scheduler && go test -tags k8s ./...)
-go test ./experiments/comparison-matrix ./experiments/scale-10k ./experiments/telemetry-noise -run TestFrozenCriteria
+go test ./experiments/comparison-matrix ./experiments/scale-10k ./experiments/telemetry-noise ./experiments/ledger-wiring -run TestFrozenCriteria
+go test ./test/contract ./experiments/upstream-comparison
 bash hack/verify-chart.sh
 ```
 
