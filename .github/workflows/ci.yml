@@ -48,6 +48,9 @@ jobs:
       - name: test with race detector
         run: go test -race -coverprofile=coverage.out ./...
 
+      - name: fuzz smoke
+        run: go test ./pkg/extender -run '^$' -fuzz=FuzzExtenderPod -fuzztime=5s
+
       - name: build
         run: go build ./...
 
@@ -155,6 +158,39 @@ jobs:
       - name: test with the k8s tag
         working-directory: plugins/kube-scheduler
         run: go test -tags k8s ./...
+
+  dra:
+    name: dra module
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+          cache-dependency-path: plugins/dra-driver/go.mod
+
+      - name: gofmt
+        working-directory: plugins/dra-driver
+        run: |
+          files="$(gofmt -l .)"
+          if [ -n "$files" ]; then
+            echo "::error::gofmt found unformatted files"
+            echo "$files"
+            exit 1
+          fi
+
+      - name: go vet
+        working-directory: plugins/dra-driver
+        run: go vet ./...
+
+      - name: test
+        working-directory: plugins/dra-driver
+        run: go test ./...
 
   lint:
     name: lint
@@ -304,6 +340,7 @@ jobs:
       - build
       - guards
       - plugin
+      - dra
       - lint
       - observability
       - dco
@@ -317,6 +354,7 @@ jobs:
           BUILD: ${{ needs.build.result }}
           GUARDS: ${{ needs.guards.result }}
           PLUGIN: ${{ needs.plugin.result }}
+          DRA: ${{ needs.dra.result }}
           LINT: ${{ needs.lint.result }}
           OBSERVABILITY: ${{ needs.observability.result }}
           DCO: ${{ needs.dco.result }}
@@ -326,6 +364,7 @@ jobs:
             "build and test:$BUILD" \
             "repository guards:$GUARDS" \
             "plugin module:$PLUGIN" \
+            "dra module:$DRA" \
             "lint:$LINT" \
             "observability assets:$OBSERVABILITY" \
             "dco sign-off:$DCO"; do

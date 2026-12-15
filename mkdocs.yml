@@ -78,6 +78,7 @@ nav:
       - CI: docs/operations/ci.md
       - Publication checklist: docs/operations/publication-checklist.md
       - Maintenance: docs/operations/maintenance.md
+      - API stability: docs/operations/api-stability.md
       - Gap register: docs/operations/gap-register.md
   - Integrations:
       - CLI: docs/integrations/cli.md
