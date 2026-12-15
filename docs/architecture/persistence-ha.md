@@ -119,9 +119,13 @@ implements the restart sequence in one call:
 
 `TestRestoreFromJournalReclaimsIdleAndKeepsLiveCapacity` proves the idle lease
 expires and its capacity returns while a live lease remains, and a third
-process reads the saved result without double-returning capacity. The helper
-does not schedule a background controller or wire itself into a service;
-G-13 is closed at the library boundary, not as a running production controller.
+process reads the saved result without double-returning capacity. The
+`gpu-reconcile-scheduler recover` command exposes this sequence to an operator:
+it loads a telemetry snapshot, rejects stale/invalid timestamps and invalid
+occupancy, reclaims idle leases, and saves the result ([CLI](../integrations/cli.md)).
+Neither the library helper nor the CLI schedules a background controller or
+serves leases; both remain single-writer tools, and G-13 closes at the
+library/CLI boundary rather than as a running production controller.
 
 ## Acceptance
 
@@ -129,6 +133,7 @@ G-13 is closed at the library boundary, not as a running production controller.
 go test ./pkg/lease -run 'TestJournalRoundTripAndSequence|TestStoreRejectsDoubleAdmitAfterRestart|TestStoreRejectsPodLargerThanCard|TestOpenStoreRejectsCorruptJournal|TestJournalMissingFileIsEmpty' -v
 go test ./pkg/execute -run 'TestRestoreFromJournalReclaimsIdleAndKeepsLiveCapacity|TestRestoreFromJournalFailsClosedOnBadOccupancy' -v
 go test ./pkg/lease ./pkg/execute
+go test ./internal/cli -run TestRecoverCommandReclaimsIdleAndKeepsLive -v
 ```
 
 - `TestJournalRoundTripAndSequence` restores active and terminal leases and
