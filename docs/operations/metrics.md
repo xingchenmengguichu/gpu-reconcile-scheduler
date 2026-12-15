@@ -24,6 +24,7 @@ If the extender serves TLS (`-tls-cert` and `-tls-key`), set the scrape scheme t
 | `directory_stale_cards` | gauge | `node`, `card` | 1 when the last sample is stale, 0 otherwise |
 | `feasibility_rejections_total` | counter | `reason`, `node`, `card` | Hard-constraint failures after the gate passes |
 | `telemetry_ingest_total` | counter | `result` | Admin telemetry push attempts (`ok` or `rejected`) |
+| `inventory_load_errors_total` | counter | none | Pod inventory read, parse, or age failures during standard preempt (meta victims still pass through) |
 
 Reason codes are stable strings: `ok`, `stale_telemetry`, `measured_shortfall`, `slices`, and `declared_memory`.
 
