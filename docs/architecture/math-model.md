@@ -161,9 +161,10 @@ The reported deviation is
 
 The greedy rule is deterministic and \(O(KT)\) for \(K\) slots and \(T\) tenants.
 It is not an optimal apportionment rule; the active demo pins its behavior.
-Input validation (non-negative targets summing to 100) is a planned hardening
-item; callers currently pass well-formed targets. The ledger library is not
-wired into the scheduling path.
+`ledger.ValidateTargets` rejects empty, non-finite, negative, or non-100-summing
+targets within a \(10^{-6}\) tolerance; `ledger.New` preserves its historical
+no-error signature, so callers accepting untrusted targets must call the
+validator first. The ledger library is not wired into the scheduling path.
 
 ## 6. Gang planning
 
