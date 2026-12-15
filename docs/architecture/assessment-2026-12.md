@@ -10,7 +10,7 @@ The accurate positioning is a **research-prototype scheduling kernel plus pure-G
 
 | Sharp question | Short answer | Limit |
 |---|---|---|
-| Is the core correct? | The gate, lease, and ledger paths behave as documented in their tests. Recent correctness fixes closed the scoring and gang contract gaps, the e2e kubeconfig isolation, and the DRA generation split; the DRA generation now has one owner and prepare rollback. | The framework adapter compiles but its hooks are stubs; the lease journal has no leader election or fencing. |
+| Is the core correct? | The gate, lease, and ledger paths behave as documented in their tests. Recent correctness fixes closed the scoring and gang contract gaps, the e2e kubeconfig isolation, and the DRA generation split; the DRA generation now has one owner and prepare rollback; the kube-scheduler adapter implements its Filter/Score/Reserve/PreBind/Bind hooks over an injected CardSource. | The framework adapter is not validated on a real kube-scheduler cluster and does not choose or attach a device; the lease journal has no leader election or fencing. |
 | Is it useful? | It turns "declared fit" into "measured fit before bind" and gives every occupancy a terminal state. The demos and dense sweeps show the mechanism, including its negative results. | There is no real-cluster effect size, no multi-node GPU run, and no same-workload upstream comparison. |
 | Is it differentiated? | The combination of reconciliation-first admission and a terminal occupancy contract is the contribution. | It is integration and contract clarity, not a new algorithm; no upstream win is claimed. |
 
@@ -51,12 +51,12 @@ These are the findings that the existing evidence pages and status tables did no
 
 | Dimension | Score | Strongest evidence | Largest gap |
 |---|---:|---|---|
-| Mechanism correctness | 7.5 | `go test ./...`, contract tests, [reconcile gate](../../evidence/reconcile-gate.md), [DRA conformance](../../evidence/dra-conformance.md) | F-01/F-02/F-03 fixed with regression tests; adapter hooks not implemented |
+| Mechanism correctness | 7.5 | `go test ./...`, contract tests, [reconcile gate](../../evidence/reconcile-gate.md), [DRA conformance](../../evidence/dra-conformance.md), tagged adapter lifecycle tests | F-01/F-02/F-03 fixed with regression tests; adapter hooks covered by tagged CI tests but no real-cluster run |
 | Evidence discipline | 9.2 | 17 claim pages, `test/provenance`, pinned demo lines, pre-registered sweeps with frozen tests and negative results in [dense sensitivity](../../evidence/dense-sensitivity.md), [dense capacity](../../evidence/dense-capacity.md), [comparison matrix](../../evidence/comparison-matrix.md), and [scale 10k](../../evidence/scale-10k.md) | Some status surfaces can still drift; the register is living |
 | Simulation fidelity | 6.5 | [Real-gap re-measurement](../../evidence/real-gap-remeasurement.md), [small-pod anchor](../../evidence/small-pod-anchor.md), [telemetry noise](../../evidence/telemetry-noise.md), kind DRA/collector | No real cluster or multi-node GPU; traces and noise are synthetic |
 | Scale and performance | 7.5 | [Scale 10k](../../evidence/scale-10k.md): full 10k-card decision p99 1.51-2.00 ms on the recorded Windows host, trace grid 2.5 s, gate 1,000/1,000 at both cells; four microbenchmarks | Single-process synthetic probe; Windows clock resolution; ample-capacity trace; no multi-node/fleet or sustained-load evidence |
 | Kubernetes integration | 6.0 | Standard extender, kind scheduler e2e, DRA single/two-node conformance, collector push e2e | No real-cluster run; no device enforcement from the extender; DRA pods need explicit handling |
-| Plugin completeness | 4.5 | `pkg/plugin` lifecycle core; tagged adapter compiles and passes interface conformance in CI | PreFilter/Reserve/PreBind/Bind and conversion absent; hook bodies are TODOs |
+| Plugin completeness | 7.0 | `pkg/plugin` lifecycle core; tagged adapter implements conversion, Filter/Score/Reserve/PreBind/Unreserve/Bind with `CardSource` and lifecycle tests in CI | No PreFilter, no real kube-scheduler cluster conformance, no device enforcement |
 | Failure, persistence, HA | 5.5 | `pkg/lease` single-writer JSON journal with restart/double-admit tests; [persistence boundary](persistence-ha.md); reclaim evidence | No leader election, fencing, or multi-replica consistency; cards, events, and metrics still reset on restart |
 | Security and supply chain | 5.5 | Threat model, TLS/bearer token, distroless images, CodeQL, dependency review, gitleaks/sensitive guards, isolated e2e kubeconfigs | Admin/collector HTTP defaults; full scan incomplete; no registry digest/deployed SBOM |
 | Multi-tenancy and fairness | 6.5 | [Governance ledger](../../evidence/governance-ledger.md): 8.33 → 1.67 pp; [ledger-wiring](../../evidence/ledger-wiring.md) wires `ServiceLedger` into an experiment path and reports the negative endpoint-fairness result | No production service consumes the weighted ledger; quota/cohort composition is untested |
@@ -190,7 +190,7 @@ Recent changes closed:
 6. Added the formal model, experiment methodology, opt-in CUSUM sequential gate and cross-channel trust check, performance optimizations, API policy, and telemetry-noise evidence.
 7. Closed F-05/F-06/F-07/F-09 and G-03/G-20/G-21/G-23/G-24 with extender/telemetry/Helm fixes, chart render fixtures, metric-parity test, comparison-matrix evidence, and scale-10k evidence.
 
-Next: the adapter hooks (G-01), split/multi-leg scope (currently archive-only), knowledge migration from the archive, and the owner-gated real-world items. CUSUM idle detection with a cleanup buffer is an opt-in library (G-25), and `RestoreFromJournal` covers reclaim before serving (G-13); neither is wired into a service default. Leader election and fencing are still absent and remain the HA boundary.
+Next: split/multi-leg scope (currently archive-only), knowledge migration from the archive, real kube-scheduler cluster conformance, and the owner-gated real-world items. CUSUM idle detection with a cleanup buffer is an opt-in library (G-25), and `RestoreFromJournal` covers reclaim before serving (G-13); neither is wired into a service default. Leader election and fencing are still absent and remain the HA boundary.
 
 ## 13. Do not claim
 
@@ -201,7 +201,7 @@ Next: the adapter hooks (G-01), split/multi-leg scope (currently archive-only), 
 - Security certification while the full scan is incomplete.
 - A published, digest-pinned image or SBOM before the release is approved.
 - That the extender chooses or attaches a device; the DRA driver is the device path.
-- That the framework adapter's hooks are implemented because the tagged build is green; the build proves compilation and interface conformance, not hook behavior.
+- That the framework adapter is validated on a real kube-scheduler cluster or enforces a device; the tagged tests prove conversion/lifecycle behavior with a CardSource, not cluster deployment or device identity.
 - That the scorer or gang path is hard-constraint-safe beyond the covered regression tests; the adapter hooks remain open.
 
 ## Reproduce

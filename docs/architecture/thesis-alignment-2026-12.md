@@ -59,7 +59,7 @@ Status values: `implemented` (active code and evidence exist), `partial`
 | Preemption and deadline control | `simulator/preemption.go`; archive preemption results | `pkg/preempt` planner only | `partial` | Say victim planning only; no eviction executor |
 | Governance: quota, queue, admission, lifecycle | `docs/design/governance.md`; archive governance results | none | `absent` | Archive-only unless a later batch migrates it |
 | 146 scenario classes × 3 load levels × 20 repeats | `benchmarks/results/archive capacity-audit result` | dense 27-cell sweeps, 20-seed comparison matrix, 1k/10k scale probe, 1k trace, small demos | `archive-only` for 146 classes; active has smaller controlled sweeps | Cite the archive for the 146-class result; cite the active local matrices separately and do not merge the numbers |
-| Deployable pure-Go contract library and kube-scheduler extender demo | archive `scheduler/`, `k8splugin/` | `pkg/plugin`, `pkg/extender`, kind e2e; framework hooks are stubs | `partial` | Say extender demo; the framework adapter compiles but does not implement hooks |
+| Deployable pure-Go contract library and kube-scheduler extender demo | archive `scheduler/`, `k8splugin/` | `pkg/plugin`, `pkg/extender`, kind e2e; tagged adapter hooks implemented with an injected CardSource | `partial`: framework hooks have tagged tests, but no real kube-scheduler cluster run or device enforcement | Say tagged adapter with CardSource; do not claim cluster-level device placement |
 | Reproducible experiments and automated checks | archive `scripts/checks/`, `benchmarks/results/` | `make demo`, dense/trace experiments, `test/provenance`, guards | `implemented` for the active subset | Keep; state that the active subset is smaller |
 
 ## 4. Title assessment

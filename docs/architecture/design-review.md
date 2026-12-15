@@ -57,15 +57,15 @@ The contribution is the gate and the occupancy contract.
 
 | Hook | State | Missing work |
 |---|---|---|
-| Filter | `pkg/plugin` implements it; the kube-scheduler adapter is a stub | Kubernetes type conversion, conformance test |
-| Score | `pkg/plugin` implements it; the kube-scheduler adapter is a stub | Weight normalization, tie-break tests |
+| Filter | `pkg/plugin` and the tagged adapter implement it via `CardSource` conversion | Real kube-scheduler cluster conformance; no card source fallback |
+| Score | `pkg/plugin` and the tagged adapter implement it with 0..100 normalization | Tuning and real-cluster parity |
 | PreFilter | Absent | A snapshot source and a stale-data policy |
-| Reserve | `pkg/plugin` creates a pending lease; the adapter is absent | Adapter wiring and failure injection |
-| PreBind | `pkg/plugin` activates the pending lease; the adapter is absent | Adapter wiring and a bind-failure rollback path |
-| Bind | `pkg/plugin` calls an injected callback; the adapter is absent | The plugin must not bind directly; the kubelet does |
+| Reserve | `pkg/plugin` and the tagged adapter hold the chosen card with a pending lease and CycleState | Real-cluster conformance and failure injection |
+| PreBind | `pkg/plugin` and the tagged adapter activate the pending lease | Real-cluster bind failure rollback |
+| Bind | `pkg/plugin` calls an injected callback; the tagged adapter calls `BindFunc` or returns Skip | The plugin must not bind directly; the kubelet does |
 | Preempt | `pkg/preempt` plans victims with gate/freshness checks | Eviction API integration and a transactional executor |
 
-The plugin module is a scaffold behind a build tag. It does not import Kubernetes libraries in the default build. The tagged code is compiled and interface-conformance tested in CI, but the adapter hooks are still TODOs; see G-01 in the [gap register](../operations/gap-register.md).
+The plugin module compiles behind a build tag; the default build stays dependency-free. Tagged CI compiles and tests the adapter's conversion and lifecycle hooks with an injected `CardSource`; real kube-scheduler cluster conformance and device enforcement remain open. See G-01 in the [gap register](../operations/gap-register.md).
 
 ## Comparison with upstream
 
