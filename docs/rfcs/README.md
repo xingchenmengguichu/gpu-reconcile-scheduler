@@ -12,3 +12,9 @@ An RFC is a design issue that changes an interface, a config key, a dependency, 
 An unresolved objection blocks acceptance. A security fix can bypass the comment period and ship through [SECURITY.md](../../SECURITY.md), with a retrospective note.
 
 Do not open an RFC for a bug fix, a documentation correction, or a change that fits in one reviewable pull request.
+
+## Drafts in this repository
+
+| RFC | Title | Status |
+|---|---|---|
+| [0001](0001-leader-election-fencing.md) | Leader election and distributed fencing for the lease journal | Draft for discussion; G-26 remains open |

@@ -145,7 +145,7 @@ The extender's failure behavior is now explicit for the Kubernetes path: an inve
 `pkg/lease` now has a JSON journal with atomic replacement, sequence continuity, corrupt-journal rejection, reload-before-admit conflict checks, and an advisory same-host writer lock plus monotonic revision guard ([persistence boundary](persistence-ha.md)). A restarted process, a sequential standby, or concurrent writers sharing the journal on one lock-honoring filesystem cannot re-admit saved capacity or overwrite a newer revision. The remaining limits are explicit:
 
 - The journal stores leases only. Cards, directory reservations, events, and metrics still reset on restart and must be rebuilt or reconciled.
-- There is no multi-host leader election or distributed fencing (G-26); two writers on separate hosts can still overcommit. `Store.Takeover` records an epoch and a stale store returns `ErrFenced`; `Save` returns `ErrStaleRevision` when disk state advanced. The advisory lock covers one host or a lock-honoring shared filesystem, not a multi-replica deployment; the epoch guard is not a leader elector or distributed fencing token.
+- There is no multi-host leader election or distributed fencing (G-26); two writers on separate hosts can still overcommit. `Store.Takeover` records an epoch and a stale store returns `ErrFenced`; `Save` returns `ErrStaleRevision` when disk state advanced. The advisory lock covers one host or a lock-honoring shared filesystem, not a multi-replica deployment; the epoch guard is not a leader elector or distributed fencing token. [RFC 0001](../rfcs/0001-leader-election-fencing.md) is the draft protocol and acceptance plan; it is not implemented.
 - The adapter releases lease state on a failed bind/Unreserve; a real Kubernetes bind/eviction API path is still not wired or cluster-tested.
 - `execute.RestoreFromJournal` and the `recover` CLI rebuild occupancy, reclaim idle leases before serving, and save the post-reclaim state (G-13). `recover -watch` (backed by `execute.RecoveryService`) runs a foreground single-writer reclaim loop, saves after each reclaiming pass, and stops cleanly on interrupt (G-27); it serves no admissions. `Store.Compact` removes old terminal leases while preserving `next_seq`, epoch, and revision (G-28); automatic retention scheduling is not wired into the recovery loop.
 
@@ -199,7 +199,7 @@ The gap register is authoritative; this table makes the complete residual bounda
 | Registry image/digest-pinned release | blocked | owner | G-07; `registry-readiness.md` |
 | Real DCGM/Prometheus telemetry and multi-node delivery | blocked | owner | G-16; `telemetry-adapter-plan.md` |
 | Required CI contexts/ruleset and branch hygiene | in-progress | owner decision | G-11; `ci-contexts-proposal.md` |
-| Multi-replica leader election, distributed fencing, HA | open | self/RFC | G-26; same-host advisory lock + revision guard covers one shared journal (G-35); epoch guard covers ordered handoff only |
+| Multi-replica leader election, distributed fencing, HA | open | self/RFC | G-26; same-host advisory lock + revision guard covers one shared journal (G-35); epoch guard covers ordered handoff only; draft [RFC 0001](../rfcs/0001-leader-election-fencing.md) |
 | Real kube-scheduler cluster conformance and device enforcement | blocked | owner | G-30 |
 | Split/multi-leg migration scope | blocked | owner decision; archive-only currently | G-31 |
 | Selected archive research notes/figures migration | blocked | owner decision; index-only currently | G-32 |
@@ -221,8 +221,9 @@ Recent changes closed:
 11. Closed G-28 (journal compaction preserving `next_seq` and epoch), added the `execute.Reclaimer` Step/Run loop primitive, and closed G-34 (`ledger.ValidateTargets` helper/tests) (#106–#109).
 12. Closed G-27 with `execute.RecoveryService` and `recover -watch` (foreground single-writer reclaim loop with journal persistence and clean interrupt shutdown) and G-29 with the documented [PreFilter boundary](prefilter-boundary.md) plus tagged test (#111–#112). Compiled thesis PDFs were temporarily aligned locally to the 53-page midterm report and then restored to the prior concise artifact on owner request; no repository artifact was changed.
 13. Closed G-35 with the same-host advisory writer lock (Unix `flock`, Windows `LockFileEx`), monotonic journal `revision`, stale-save rejection, and concurrent/cross-process tests. G-26 remains open for multi-host leader election and distributed fencing.
+14. Published draft [RFC 0001](../rfcs/0001-leader-election-fencing.md): ownership versus fencing, the paused-leader failure model, linearizable-store options, and the acceptance tests required to close G-26. No implementation or HA claim.
 
-Next: the complete residual list is the table above and the gap register. Among self-gated gaps only G-26 (multi-host leader election/RFC for distributed fencing and HA) remains open; real-cluster/GPU/upstream/registry/telemetry/ruleset and split/archive-migration decisions remain owner-gated (G-04–G-07, G-11, G-16, G-30–G-33).
+Next: the complete residual list is the table above and the gap register. Among self-gated gaps only G-26 (multi-host leader election/distributed fencing and HA; draft [RFC 0001](../rfcs/0001-leader-election-fencing.md)) remains open; real-cluster/GPU/upstream/registry/telemetry/ruleset and split/archive-migration decisions remain owner-gated (G-04–G-07, G-11, G-16, G-30–G-33).
 
 ## 13. Do not claim
 
