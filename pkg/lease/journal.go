@@ -129,10 +129,12 @@ func (j *Journal) saveWithMetadata(leases []model.Lease, epoch uint64, nextSeq i
 // ErrStaleRevision reports a writer whose expected journal revision was
 // superseded by another writer at the same epoch.
 var (
-	ErrConflict      = errors.New("lease: placement conflicts with a live lease")
-	ErrCapacity      = errors.New("lease: pod does not fit the card")
-	ErrFenced        = errors.New("lease: writer epoch is stale")
-	ErrStaleRevision = errors.New("lease: journal revision is stale")
+	ErrConflict          = errors.New("lease: placement conflicts with a live lease")
+	ErrCapacity          = errors.New("lease: pod does not fit the card")
+	ErrFenced            = errors.New("lease: writer epoch is stale")
+	ErrStaleRevision     = errors.New("lease: journal revision is stale")
+	ErrLeaseNotFound     = errors.New("lease: lease not found")
+	ErrInvalidTransition = errors.New("lease: invalid lease transition")
 )
 
 // Store couples a Manager with a journal for restart-safe admission. It is a
@@ -208,6 +210,13 @@ func (s *Store) Epoch() uint64 {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	return s.epoch
+}
+
+// Revision returns the journal revision last loaded or written by this store.
+func (s *Store) Revision() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.revision
 }
 
 // withWriterLock serializes Store operations and holds the advisory writer
@@ -452,6 +461,97 @@ func (s *Store) Admit(pod model.Pod, placement model.Placement, card model.Card,
 		return model.Lease{}, err
 	}
 	return created, nil
+}
+
+// Complete moves an active lease to the released terminal state and persists
+// the journal under the writer lock. Unknown leases and non-active leases are
+// rejected without changing state.
+func (s *Store) Complete(leaseID string, nowMillis int64) (model.Lease, error) {
+	return s.transition(leaseID, []model.LeaseState{model.LeaseActive}, model.LeaseReleased, nowMillis)
+}
+
+// Abort moves an active or pending lease to the failed terminal state and
+// persists the journal under the writer lock. Unknown leases and already
+// terminal leases are rejected without changing state.
+func (s *Store) Abort(leaseID string, nowMillis int64) (model.Lease, error) {
+	return s.transition(leaseID,
+		[]model.LeaseState{model.LeaseActive, model.LeasePending},
+		model.LeaseFailed,
+		nowMillis,
+	)
+}
+
+func (s *Store) transition(leaseID string, allowed []model.LeaseState, target model.LeaseState, nowMillis int64) (model.Lease, error) {
+	var result model.Lease
+	err := s.withWriterLock(func() error {
+		if err := s.reloadLocked(); err != nil {
+			return err
+		}
+		before := s.manager.Snapshot()
+		seq := s.manager.nextSequence()
+		lease, ok := s.manager.Claim(leaseID, allowed, target, nowMillis)
+		if !ok {
+			if _, exists := s.manager.Get(leaseID); !exists {
+				return fmt.Errorf("%w: %q", ErrLeaseNotFound, leaseID)
+			}
+			return fmt.Errorf("%w: lease %q cannot move to %s", ErrInvalidTransition, leaseID, target)
+		}
+		if err := s.checkRevisionLocked(); err != nil {
+			_ = restoreWithSequence(s.manager, before, seq)
+			return err
+		}
+		if err := s.journal.saveWithMetadata(s.manager.Snapshot(), s.epoch, s.manager.nextSequence(), s.revision+1); err != nil {
+			_ = restoreWithSequence(s.manager, before, seq)
+			return fmt.Errorf("lease: persist %s: %w", target, err)
+		}
+		s.revision++
+		result = lease
+		return nil
+	})
+	if err != nil {
+		return model.Lease{}, err
+	}
+	return result, nil
+}
+
+// Reclaim expires active or pending leases that have been idle for at least
+// idleAfterMillis and persists the transition under the writer lock. A persist
+// failure restores the in-memory manager and returns no leases.
+func (s *Store) Reclaim(nowMillis, idleAfterMillis int64) ([]model.Lease, error) {
+	if nowMillis < 0 {
+		return nil, fmt.Errorf("lease: nowMillis must be >= 0")
+	}
+	if idleAfterMillis < 0 {
+		return nil, fmt.Errorf("lease: idleAfterMillis must be >= 0")
+	}
+	var expired []model.Lease
+	err := s.withWriterLock(func() error {
+		if err := s.reloadLocked(); err != nil {
+			return err
+		}
+		before := s.manager.Snapshot()
+		seq := s.manager.nextSequence()
+		expired = s.manager.Reclaim(nowMillis, idleAfterMillis)
+		if len(expired) == 0 {
+			return nil
+		}
+		if err := s.checkRevisionLocked(); err != nil {
+			_ = restoreWithSequence(s.manager, before, seq)
+			expired = nil
+			return err
+		}
+		if err := s.journal.saveWithMetadata(s.manager.Snapshot(), s.epoch, s.manager.nextSequence(), s.revision+1); err != nil {
+			_ = restoreWithSequence(s.manager, before, seq)
+			expired = nil
+			return fmt.Errorf("lease: persist reclaim: %w", err)
+		}
+		s.revision++
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return expired, nil
 }
 
 func checkAdmission(pod model.Pod, placement model.Placement, card model.Card, leases []model.Lease) error {
