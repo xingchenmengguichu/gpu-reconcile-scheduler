@@ -403,31 +403,32 @@ func (p *Plugin) Reserve(ctx context.Context, state framework.CycleState, pod *v
 	return framework.NewStatus(framework.Success)
 }
 
+// failLease releases a pending or active lease after a failed bind or an
+// unreserve. The adapter's directory view is rebuilt from telemetry on every
+// call, so lease state is the durable local fact; it must be released even when
+// the card source is temporarily unavailable.
+func (p *Plugin) failLease(leaseID string, nowMillis int64) bool {
+	_, ok := p.leases.Claim(
+		leaseID,
+		[]model.LeaseState{model.LeasePending, model.LeaseActive},
+		model.LeaseFailed,
+		nowMillis,
+	)
+	return ok
+}
+
 // Unreserve rolls back a pending reservation or aborts an active one. The
 // framework may call it even when Reserve was not called, so it is idempotent.
+// It does not require the node's card source to be available.
 func (p *Plugin) Unreserve(ctx context.Context, state framework.CycleState, pod *v1.Pod, nodeName string) {
 	_ = ctx
 	_ = pod
+	_ = nodeName
 	data := readCycleData(state)
 	if data == nil || data.LeaseID == "" {
 		return
 	}
-	nowMillis := p.nowMillis()
-	if l, ok := p.leases.Get(data.LeaseID); ok {
-		switch l.State {
-		case model.LeasePending, model.LeaseActive:
-			if cards, err := p.nodeCards(nodeName); err == nil {
-				if effective, effErr := p.effectiveCards(nodeName, cards); effErr == nil {
-					core := p.newCore(effective, nowMillis)
-					if l.State == model.LeasePending {
-						_ = core.Unreserve(data.LeaseID, nowMillis)
-					} else {
-						_ = core.Abort(data.LeaseID, "unreserve", nowMillis)
-					}
-				}
-			}
-		}
-	}
+	p.failLease(data.LeaseID, p.nowMillis())
 	if state != nil {
 		state.Delete(stateKey)
 	}
@@ -479,6 +480,10 @@ func (p *Plugin) Bind(ctx context.Context, state framework.CycleState, pod *v1.P
 		return framework.NewStatus(framework.Skip, "no_adapter_lease")
 	}
 	if err := p.bindFunc(modelPod, data.Placement); err != nil {
+		p.failLease(data.LeaseID, p.nowMillis())
+		if state != nil {
+			state.Delete(stateKey)
+		}
 		return framework.NewStatus(framework.Error, err.Error())
 	}
 	return framework.NewStatus(framework.Success)

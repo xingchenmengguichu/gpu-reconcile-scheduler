@@ -34,12 +34,25 @@ type CardSource interface {
 }
 ```
 
-`StaticCardSource` is provided for tests and fixtures. With no `CardSource`, a
-GPU pod is rejected (fail-closed) rather than treated as CPU-only. Active
-leases are assumed to be reflected by the telemetry snapshot; pending leases
-created by Reserve are overlaid onto the fresh card view until PreBind or
-Unreserve. Telemetry refresh/informer wiring is outside this module and remains
-an integration task.
+`StaticCardSource` is provided for tests and fixtures. `SnapshotCardSource`
+reads the collector's JSON snapshots from one file (`Path`) or a directory of
+`*.json` files (`Dir`), re-reading on each call through `pkg/telemetry.Load`:
+
+```go
+cards := kubescheduler.SnapshotCardSource{
+    Dir:          "/var/lib/gpu/telemetry",
+    MaxAgeMillis: 10_000,
+}
+```
+
+It rejects duplicate card IDs across files and returns an error for a node with
+no cards; stale flags are left on the cards so `Filter` reports the rejection
+reason. This is file-backed telemetry, not a DCGM/Prometheus client or a
+Kubernetes informer: live metric collection and informer wiring remain outside
+this module. With no `CardSource`, a GPU pod is rejected (fail-closed) rather
+than treated as CPU-only. Active leases are assumed to be reflected by the
+telemetry snapshot; pending leases created by Reserve are overlaid onto the
+fresh card view until PreBind or Unreserve.
 
 ## Pod conversion
 
@@ -60,8 +73,9 @@ go build -tags k8s ./...
 
 The module pins `k8s.io/api` and `k8s.io/kube-scheduler` to v0.35.12 because the
 staged framework package is absent in v0.32 and v0.35.12 is the first consistent
-set. The kind fixtures use Kubernetes 1.32; aligning the adapter version with
-the supported cluster remains tracked in G-01.
+set. The kind fixtures use Kubernetes 1.32 and kube-scheduler 1.31.14; aligning
+the adapter version with the supported cluster remains an open integration item,
+independent of G-01's hook implementation.
 
 ## Lifecycle
 
