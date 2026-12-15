@@ -76,20 +76,32 @@ grep -q 'readOnlyRootFilesystem: false' <<<"$collector" || fail "collector secur
 
 admission="$(render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token)"
 grep -q 'command:.*serve' <<<"$admission" || fail "admission serve command missing"
+grep -q 'type: Recreate' <<<"$admission" || fail "admission strategy must be Recreate"
 grep -q -- '-journal=/var/lib/gpu-reconcile/leases.json' <<<"$admission" || fail "admission journal flag missing"
+grep -q -- '-telemetry-snapshot=/etc/gpu/snapshot.json' <<<"$admission" || fail "admission snapshot flag missing"
 grep -q -- '-retention=0s' <<<"$admission" || fail "admission retention flag missing"
 grep -q -- 'ADMISSION_AUTH_TOKEN' <<<"$admission" || fail "admission auth env missing"
 grep -q 'name: admission-data' <<<"$admission" || fail "admission data volume missing"
 grep -q 'claimName: gpu-reconcile-scheduler-admission' <<<"$admission" || fail "admission PVC claim missing"
 grep -q 'kind: PersistentVolumeClaim' <<<"$admission" || fail "admission PVC not rendered"
+grep -q 'helm.sh/resource-policy: keep' <<<"$admission" || fail "admission PVC keep policy missing"
 grep -q 'app.kubernetes.io/component: admission' <<<"$admission" || fail "admission component label missing"
 
-claim="$(render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set admission.persistence.existingClaim=ci-claim)"
+claim="$(render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set admission.persistence.existingClaim=ci-claim --set auth.existingSecret=ci-admission-token)"
 grep -q 'claimName: ci-claim' <<<"$claim" || fail "existing admission claim not rendered"
 if grep -q 'kind: PersistentVolumeClaim' <<<"$claim"; then
   fail "existing admission claim must not create a PVC"
 fi
 
+dir_snapshot="$(render --set admission.enabled=true --set admission.telemetry.snapshotDir=/etc/gpu/snapshots --set auth.existingSecret=ci-admission-token)"
+grep -q -- '-telemetry-dir=/etc/gpu/snapshots' <<<"$dir_snapshot" || fail "admission snapshot directory flag missing"
+
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-token --set admission.journalPath=/tmp/leases.json >/dev/null 2>&1; then
+  fail "admission mode must reject a journal path outside the PVC mount"
+fi
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json >/dev/null 2>&1; then
+  fail "admission mode must require auth or explicit unauthenticated opt-in"
+fi
 if render --set admission.enabled=true --set admin.enabled=true >/dev/null 2>&1; then
   fail "admission mode must reject admin.enabled"
 fi

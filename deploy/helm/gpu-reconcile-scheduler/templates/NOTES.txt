@@ -1,4 +1,46 @@
 {{- $fullname := include "gpu-reconcile-scheduler.fullname" . -}}
+{{- if .Values.admission.enabled }}
+The single-writer admission service is deployed as {{ $fullname }} in namespace {{ .Release.Namespace }}.
+
+Image:
+  {{ include "gpu-reconcile-scheduler.image" . }}
+
+Journal:
+  path: {{ .Values.admission.journalPath }}
+  volume: {{ .Values.admission.persistence.existingClaim | default (printf "%s-admission" $fullname) }}
+  rollout: Recreate (stop-before-start; replicas stay at one)
+
+Check readiness:
+  kubectl -n {{ .Release.Namespace }} rollout status deployment/{{ $fullname }}
+
+Forward the HTTP port:
+  kubectl -n {{ .Release.Namespace }} port-forward service/{{ $fullname }} 8080:8080
+
+Health and metrics:
+  curl -fsS http://127.0.0.1:8080/healthz
+  curl -fsS http://127.0.0.1:8080/readyz
+  curl -fsS http://127.0.0.1:8080/metrics
+
+{{- if .Values.auth.existingSecret }}
+Authentication is enabled. Send "Authorization: Bearer <token>" on API routes;
+/metrics, /healthz, and /readyz stay open.
+{{- else }}
+Authentication is disabled by admission.allowUnauthenticated=true. Any caller
+that can reach the API can mutate leases; use only in an isolated development
+network.
+{{- end }}
+
+{{- if .Values.tls.enabled }}
+TLS is enabled on port 8080; use https:// in the port-forward URL.
+{{- else }}
+TLS is disabled; the API and bearer token travel in cleartext. Enable tls for
+non-development deployments.
+{{- end }}
+
+The admission service is single-writer and has no leader election, distributed
+fencing, or multi-replica HA. Mount the trusted snapshot path with
+extraVolumes/extraVolumeMounts.
+{{- else }}
 The GPU reconcile extender is deployed as {{ $fullname }} in namespace {{ .Release.Namespace }}.
 
 Image:
@@ -29,3 +71,4 @@ prioritize, and preempt; /metrics, /healthz, and /readyz stay open.
 {{- end }}
 
 The container runs as a non-root user with a read-only root filesystem.
+{{- end }}
