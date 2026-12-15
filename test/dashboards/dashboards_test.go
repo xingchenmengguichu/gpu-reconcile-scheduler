@@ -80,6 +80,7 @@ var metricLabels = map[string]map[string]bool{
 	"telemetry_cards":                          {"node": true},
 	"telemetry_snapshot_timestamp_seconds":     {},
 	"telemetry_load_errors_total":              {},
+	"inventory_load_errors_total":              {},
 	"up":                                       {"job": true, "instance": true},
 	"scheduler:extender_error_ratio:5m":        {},
 	"scheduler:extender_request_rate:5m":       {},
