@@ -57,7 +57,7 @@ These are the findings that the existing evidence pages and status tables did no
 | Scale and performance | 7.5 | [Scale 10k](../../evidence/scale-10k.md): full 10k-card decision p99 1.51-2.00 ms on the recorded Windows host, trace grid 2.5 s, gate 1,000/1,000 at both cells; four microbenchmarks | Single-process synthetic probe; Windows clock resolution; ample-capacity trace; no multi-node/fleet or sustained-load evidence |
 | Kubernetes integration | 6.0 | Standard extender, kind scheduler e2e, DRA single/two-node conformance, collector push e2e, tagged kube-scheduler adapter lifecycle tests | No real-cluster run; no device enforcement from the extender; DRA pods are rejected rather than resolved |
 | Plugin completeness | 7.0 | `pkg/plugin` lifecycle core; tagged adapter implements PreFilter validation/caching, conversion, Filter/Score/Reserve/PreBind/Unreserve/Bind with static/snapshot `CardSource`, and tagged tests in CI | No DCGM/Prometheus/informer source, no `PreFilterExtensions` node pruning, no real kube-scheduler cluster conformance or device enforcement (G-29/G-30) |
-| Failure, persistence, HA | 5.5 | `pkg/lease` single-writer JSON journal with restart/double-admit tests and ordered-handoff epoch guard; [persistence boundary](persistence-ha.md); `RestoreFromJournal` and `recover` CLI reclaim-before-serving tests | No leader election or true concurrent-writer fencing (G-26), background controller (G-27), or multi-replica consistency; cards, events, and metrics still reset on restart |
+| Failure, persistence, HA | 5.5 | `pkg/lease` single-writer JSON journal with restart/double-admit tests, ordered-handoff epoch guard, and compaction (`Store.Compact` preserving `next_seq`); [persistence boundary](persistence-ha.md); `RestoreFromJournal` and `recover` CLI reclaim-before-serving tests | No leader election or true concurrent-writer fencing (G-26), shipped background controller/service wiring (G-27), or multi-replica consistency; cards, events, and metrics still reset on restart |
 | Security and supply chain | 5.5 | Threat model, TLS/bearer token, distroless images, sensitive guard in required CI, optional CodeQL/dependency review, isolated e2e kubeconfigs; [scan limitations](../security/scan-limitations.md) records the incomplete external scan | Admin/collector HTTP defaults; full scan incomplete (G-33); no registry digest/deployed SBOM |
 | Multi-tenancy and fairness | 6.5 | [Governance ledger](../../evidence/governance-ledger.md): 8.33 → 1.67 pp; [ledger-wiring](../../evidence/ledger-wiring.md) wires `ServiceLedger` into an experiment path and reports the negative endpoint-fairness result | No production service consumes the weighted ledger; quota/cohort composition is untested |
 | Observability | 6.5 | Metrics contract, Prometheus registry, Alertmanager/Grafana assets, parity test, aligned `job` label, runbook | Reference exporter is still a scenario source, not a production controller; no SLO/error-budget evidence |
@@ -104,7 +104,7 @@ The negative results are first-class: the dense sensitivity `H1a` floor (24/27) 
 | Feasibility | `pkg/feasibility` hard constraints | Unit tests and exact-value scenario tests | Split/MIG/whole-card forms are not validated on real hardware |
 | Score | `pkg/scoring` two-way interference and gap | [Interference placement](../../evidence/interference-placement.md) | F-01 fixed; no topology model |
 | Execute | `pkg/execute`, `pkg/lease`, `pkg/gang` | Contract and state-machine tests | F-02 fixed; no real API Bind/Eviction |
-| Reclaim | Lease terminal transitions, fixed-window `Executor.Reclaim`, opt-in `IdleCUSUM` with cleanup buffer (`pkg/execute/idle.go`), restart reclaim (`pkg/execute/restore.go`), and the `recover` CLI | [Idle reclaim](../../evidence/idle-reclaim.md), `pkg/execute/idle_test.go`, `pkg/execute/restore_test.go`, `internal/cli/recover_test.go` | Fixed window remains the default; opt-in CUSUM has no real SM source or service wiring; `RestoreFromJournal` and `recover` are single-writer library/CLI paths with no background controller (G-13 closed) |
+| Reclaim | Lease terminal transitions, fixed-window `Executor.Reclaim`, opt-in `IdleCUSUM` with cleanup buffer (`pkg/execute/idle.go`), restart reclaim (`pkg/execute/restore.go`), the `Reclaimer` loop primitive (`pkg/execute/loop.go`), and the `recover` CLI | [Idle reclaim](../../evidence/idle-reclaim.md), `pkg/execute/idle_test.go`, `pkg/execute/restore_test.go`, `pkg/execute/loop_test.go`, `internal/cli/recover_test.go` | Fixed window remains the default; opt-in CUSUM has no real SM source or service wiring; `RestoreFromJournal` and `recover` are single-writer library/CLI paths; `Reclaimer` is a library primitive no shipped service starts (G-13 closed, G-27 open for service wiring) |
 | Evaluate | `pkg/evaluate`, evidence pages, demo pins | `make demo`, `test/provenance`, [scale 10k](../../evidence/scale-10k.md), [comparison matrix](../../evidence/comparison-matrix.md) | No upstream comparison; scale probe is single-process synthetic |
 
 The loop is complete **inside the simulator and the kind fixtures**. The four discontinuities are: real telemetry, real API bind/eviction, real multi-node GPU behavior, and durable state.
@@ -145,7 +145,7 @@ The extender's failure behavior is now explicit for the Kubernetes path: an inve
 - The journal stores leases only. Cards, directory reservations, events, and metrics still reset on restart and must be rebuilt or reconciled.
 - There is no leader election or distributed lock; two concurrent writers can still overcommit (G-26). `Store.Takeover` records an epoch and a stale store returns `ErrFenced`, which guards an ordered handoff only; it is not a leader elector or general fencing token.
 - The adapter releases lease state on a failed bind/Unreserve; a real Kubernetes bind/eviction API path is still not wired or cluster-tested.
-- `execute.RestoreFromJournal` and the `recover` CLI rebuild occupancy, reclaim idle leases before serving, and save the post-reclaim state (G-13). They are single-writer library/CLI paths; no background reclaim controller or service wiring exists (G-27), and journal retention/compaction is open (G-28).
+- `execute.RestoreFromJournal` and the `recover` CLI rebuild occupancy, reclaim idle leases before serving, and save the post-reclaim state (G-13). They are single-writer library/CLI paths; no background reclaim controller or service wiring exists (G-27), though `execute.Reclaimer` provides a tested Step/Run loop primitive. `Store.Compact` removes old terminal leases while preserving `next_seq` and the epoch (G-28); automatic retention scheduling remains a service concern.
 
 This is why the `production D+` score is not a documentation issue: the operational contract is durable for one writer, not highly available.
 
@@ -198,14 +198,12 @@ The gap register is authoritative; this table makes the complete residual bounda
 | Real DCGM/Prometheus telemetry and multi-node delivery | blocked | owner | G-16; `telemetry-adapter-plan.md` |
 | Required CI contexts/ruleset and branch hygiene | in-progress | owner decision | G-11; `ci-contexts-proposal.md` |
 | Leader election, true concurrent-writer fencing, HA | open | self/RFC | G-26; journal epoch guard covers ordered handoff only |
-| Background reclaim controller and service wiring | open | self | G-27 |
-| Journal retention/compaction | open | self | G-28 |
+| Background reclaim controller and service wiring | open | self; `Reclaimer` loop primitive exists, no shipped service starts it | G-27 |
 | PreFilterExtensions node pruning; live informer/DCGM CardSource | open | self + owner for live source | G-29/G-16 |
 | Real kube-scheduler cluster conformance and device enforcement | blocked | owner | G-30 |
 | Split/multi-leg migration scope | blocked | owner decision; archive-only currently | G-31 |
 | Selected archive research notes/figures migration | blocked | owner decision; index-only currently | G-32 |
 | External security scan completion/certification | blocked | owner/environment | G-33; G-10 records the limitation |
-| Ledger target validation | open | self | G-34; math-model §5 |
 | Explicit opt-in mechanisms not in default service: CUSUM gate/idle, trust, weighted ServiceLedger, PreFilter node pruning | by design | documented boundary | assessment §5; evidence pages |
 
 Recent changes closed:
@@ -220,8 +218,9 @@ Recent changes closed:
 8. Closed G-01/G-08/G-09/G-10/G-12/G-13/G-14/G-25 with tagged adapter hooks, quota-boundary contract, ledger-wiring negative result, audit/restart/transactional preempt libraries, docs sweep, and scan-limitation record; prepared owner-gated protocols for G-04/G-05/G-06/G-07/G-16 and a CI-context decision packet for G-11.
 9. Added the cluster-free local loopback smoke check, adapter PreFilter validation/caching, the single-writer `recover` CLI, and corrected remaining stale adapter/recovery prose across the READMEs, FAQ, overview, roadmap, thesis alignment, and operations docs.
 10. Added `SnapshotCardSource` and adapter rollback hardening, the journal ordered-handoff epoch guard, explicit residual gap rows G-26–G-34, and the final stale-surface/CI/trust-doc sweep (#103–#105). Task book, opening report, and Chinese thesis received owner-approved minimal local edits with backups outside this repository.
+11. Closed G-28 (journal compaction preserving `next_seq` and epoch), added the `execute.Reclaimer` Step/Run loop primitive (G-27 remains open for service wiring), and closed G-34 (`ledger.ValidateTargets` helper/tests) (#106–#109). The full thesis cover subtitle was removed locally and its PDF rebuilt.
 
-Next: the complete residual list is the table above and the gap register. Highest-value self-gated next steps are G-26 (leader election/true fencing design), G-27/G-28 (service reclaim loop and journal retention), G-29 (CardSource/PreFilterExtensions), and G-34 (ledger validation); real-cluster/GPU/upstream/registry/telemetry/ruleset and split/archive-migration decisions remain owner-gated (G-04–G-07, G-11, G-16, G-30–G-33).
+Next: the complete residual list is the table above and the gap register. Highest-value self-gated next steps are G-26 (leader election/true fencing design), G-27 (journal-backed service reclaim wiring around `Reclaimer`), and G-29 (live CardSource/PreFilterExtensions decision); real-cluster/GPU/upstream/registry/telemetry/ruleset and split/archive-migration decisions remain owner-gated (G-04–G-07, G-11, G-16, G-30–G-33).
 
 ## 13. Do not claim
 
@@ -235,7 +234,7 @@ Next: the complete residual list is the table above and the gap register. Highes
 - That the framework adapter is validated on a real kube-scheduler cluster or enforces a device; the tagged tests prove conversion/lifecycle behavior with a CardSource, not cluster deployment or device identity.
 - That the scorer or gang path is hard-constraint-safe beyond the covered regression tests, or that the adapter hooks are validated beyond their tagged tests. The adapter validates and caches pods in PreFilter, uses static/snapshot card sources, and implements Filter/Score/Reserve/PreBind/Bind, but it has no real kube-scheduler cluster conformance, no DCGM/Prometheus/informer source, no PreFilterExtensions, and no device enforcement.
 - That transactional preemption is a Kubernetes Eviction API client, or that the quota-boundary contract is a queue controller/CRD/webhook.
-- That `recover` or the journal epoch guard provides leader election, true concurrent-writer fencing, a background controller, or safe concurrent writers; the epoch guard covers ordered handoff only.
+- That `recover` or the journal epoch guard provides leader election, true concurrent-writer fencing, a background controller, or safe concurrent writers; the epoch guard covers ordered handoff only, and `execute.Reclaimer` is a library primitive not started by any shipped service.
 
 ## Reproduce
 
