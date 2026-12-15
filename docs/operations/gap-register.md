@@ -44,15 +44,15 @@ Priorities: **P0** correctness, security, or a blocker for the next milestone; *
 | G-23 | Declared telemetry loses `sensitive_used_mib`; CLI `-push-url` does not append the required node query | `pkg/telemetry/declared.go`; `internal/cli/telemetry.go`; `pkg/extender/admin.go`; assessment F-07 | P1 | self | Done: `sensitive_used_mib` is accepted, validated against `used_mib`, and round-trips; CLI appends `node=<node>` when absent, rejects a mismatch, and requires `-node` on push | `TestApplyDeclared`, `TestTelemetryCollectDeclaredSensitiveRoundTrip`, `TestTelemetryCollectRejectsMismatchedPushNode`, `TestTelemetryCollectAcceptsMatchingPushNode` | `done` |
 | G-24 | Observability rules/dashboards query metrics only the reference exporter publishes; job label drifts from the chart | `deploy/prometheus/rules.yaml`; `deploy/dashboards/operations.json`; Helm templates; `test/dashboards/parity_test.go`; assessment F-09 | P1 | self | Done: AST-backed parity test requires every shipped/referenced metric to match `docs/operations/metrics.md` and the registry publishers; charts emit `job="extender"` via `jobLabel` and render fixtures assert it | `TestShippedMetricsMatchDocs`, `TestRulesAndDashboardsReferenceShippedMetrics`, `hack/verify-chart.sh` | `done` |
 
-## Batch log
+## Change log
 
-| Batch | Date | PRs | Closed gaps | Notes |
+| Change set | Date | PRs | Closed gaps | Notes |
 |---|---|---|---|---|
-| 2026-12 assessment | 2026-12-14 | assessment + register | G-15 | First current assessment; P0 correctness findings added after the source audit |
-| 2026-12 P0 batch | 2026-12-14 | #65, #66, #67 | G-17, G-18, G-22 | Scoring/gang fixes, isolated e2e kubeconfig, tagged adapter compile/test. G-01 remains in-progress for hooks. |
-| 2026-12 docs maintenance | 2026-12-14 | this PR | G-12 (in progress) | Assessment/register status sync and docs-freshness sweep |
-| 2026-12 P0 batch 2 | 2026-12-15 | #69–#76 | G-02, G-19 | Single-writer lease journal with restart/double-admit tests and RFC; DRA allocator generation ownership, prepare rollback, unprepare ordering; CUSUM gate and trust check opt-in; formal model/methodology; telemetry-noise evidence |
-| 2026-12 Batch 2–3 | 2026-12-15 | #77–#82 | G-03, G-20, G-21, G-23, G-24 | Comparison-matrix and scale-10k evidence with frozen tests; extender inventory/catalog/ResourceClaims fix; telemetry declared sensitive and push node; Helm admin telemetry volume and render fixtures; metric parity guard. CUSUM idle-reclaim and split/multi-leg decisions remain open. |
+| Initial assessment and register | 2026-12-14 | assessment + register | G-15 | First current assessment; correctness findings added after the source audit |
+| Correctness fixes | 2026-12-14 | #65, #66, #67 | G-17, G-18, G-22 | Scoring/gang fixes, isolated e2e kubeconfig, tagged adapter compile/test. G-01 remains in-progress for hooks. |
+| Docs maintenance | 2026-12-14 | docs refresh | G-12 (in progress) | Assessment/register status sync and docs-freshness sweep |
+| Persistence and DRA | 2026-12-15 | #69–#76 | G-02, G-19 | Single-writer lease journal with restart/double-admit tests and RFC; DRA allocator generation ownership, prepare rollback, unprepare ordering; CUSUM gate and trust check opt-in; formal model/methodology; telemetry-noise evidence |
+| Contracts and evidence | 2026-12-15 | #77–#84 | G-03, G-20, G-21, G-23, G-24 | Comparison-matrix and scale-10k evidence with frozen tests; extender inventory/catalog/ResourceClaims fix; telemetry declared sensitive and push node; Helm admin telemetry volume and render fixtures; metric parity guard; docs refresh and gang boundary tests. CUSUM idle-reclaim and split/multi-leg decisions remain open. |
 
 ## How a gap closes
 
