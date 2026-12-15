@@ -101,5 +101,7 @@ Point kube-scheduler at the Service with the configuration in
 - **The extender is node-level.** It does not enforce a card; see
   [device enforcement](../architecture/device-enforcement.md).
 - **One replica.** There is no leader election, CRD, or admission webhook;
-  lease persistence is opt-in via the single-writer journal and `recover`
-  command, with no service wiring. See the [roadmap](../../ROADMAP.md).
+  lease persistence is opt-in via the single-writer journal, `recover`, and
+  the `serve` admission API (Helm `admission.enabled` uses a ReadWriteOnce
+  PVC). There is no multi-host HA or distributed fencing. See the
+  [roadmap](../../ROADMAP.md).

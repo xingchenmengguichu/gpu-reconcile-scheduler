@@ -36,6 +36,7 @@ func TestStatusClaimsAreConsistent(t *testing.T) {
 			"wire the library into a queue or scorer",
 			"framework adapter is a scaffold",
 			"leader election and true concurrent-writer fencing remain open",
+			"production admission-serving daemon remains a later step",
 		},
 		"docs/architecture/persistence-ha.md": {
 			"Two concurrent writers are unsupported",
@@ -60,6 +61,7 @@ func TestStatusClaimsAreConsistent(t *testing.T) {
 			"framework adapter is a scaffold",
 			"The next milestone is a real kube-scheduler plugin",
 			"The plugin must not bind directly; the kubelet does",
+			"no admission-serving service wiring",
 		},
 		"docs/architecture/device-enforcement.md": {
 			"Add a framework plugin for in-scheduler",
@@ -76,6 +78,7 @@ func TestStatusClaimsAreConsistent(t *testing.T) {
 			"A production controller needs persistence and leader election, which are future work",
 		},
 		"docs/getting-started/install.md": {
+			"with no service wiring",
 			"There is no leader election, persistence, CRD, or admission webhook",
 		},
 		"docs/glossary.md": {
@@ -83,6 +86,7 @@ func TestStatusClaimsAreConsistent(t *testing.T) {
 		},
 		"evidence/boundaries.md": {
 			"no second channel is implemented",
+			"admission-service wiring",
 		},
 		"SECURITY.md": {
 			"cross-channel agreement is not implemented",
@@ -117,6 +121,7 @@ func TestStatusClaimsAreConsistent(t *testing.T) {
 			"Drain admissions; rebuild from the cluster",
 			"Neither adapter owns leases",
 			"The journal is single-writer and not wired into a shipped service",
+			"not wired into an admission-serving service",
 		},
 		"docs/architecture/repository-layout.md": {
 			"kube-scheduler scaffold",
@@ -171,7 +176,7 @@ func TestStatusClaimsAreConsistent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read gap register: %v", err)
 	}
-	for _, id := range []string{"G-01", "G-02", "G-03", "G-08", "G-09", "G-10", "G-12", "G-13", "G-14", "G-17", "G-18", "G-19", "G-20", "G-21", "G-22", "G-23", "G-24", "G-25", "G-27", "G-28", "G-29", "G-34", "G-35", "G-36"} {
+	for _, id := range []string{"G-01", "G-02", "G-03", "G-08", "G-09", "G-10", "G-12", "G-13", "G-14", "G-17", "G-18", "G-19", "G-20", "G-21", "G-22", "G-23", "G-24", "G-25", "G-27", "G-28", "G-29", "G-34", "G-35", "G-36", "G-37"} {
 		row := registerRow(t, string(register), id)
 		if !strings.HasSuffix(strings.TrimSpace(row), "| `done` |") {
 			t.Errorf("%s is not marked done in the gap register: %s", id, row)

@@ -21,6 +21,7 @@ go run ./cmd/gpu-reconcile-scheduler <command> [flags]
 | `config validate` | Parse a JSON configuration file, reject unknown fields, and validate values. |
 | `audit` | Read a JSON snapshot and check capacity invariants A1-A4 without mutating any store. |
 | `recover` | Restore a lease journal against a telemetry snapshot, reclaim idle leases, and save the post-reclaim journal. |
+| `serve` | Serve the single-writer, journal-backed admission HTTP API (`/admit`, `/complete`, `/abort`, `/status`, `/metrics`). |
 | `version` | Print the build version (`-json` for JSON). |
 
 ## Examples
@@ -33,6 +34,7 @@ go run ./cmd/gpu-reconcile-scheduler extender -addr=:8080 -telemetry-snapshot=/v
 go run ./cmd/gpu-reconcile-scheduler config validate -config ./config.json
 go run ./cmd/gpu-reconcile-scheduler audit -input ./audit.json
 go run ./cmd/gpu-reconcile-scheduler recover -journal ./leases.json -snapshot ./snapshot.json -idle-after 5m
+go run ./cmd/gpu-reconcile-scheduler serve -journal ./leases.json -addr=:8080
 go run ./cmd/gpu-reconcile-scheduler version
 ```
 
@@ -116,10 +118,51 @@ not provide leader election or distributed fencing and does not serve
 admissions: stop every other writer before running it against the same journal
 (the same-host writer lock only rejects stale writes).
 
+## Admission service
+
+`serve` runs the single-writer, journal-backed admission API. It opens the
+journal fail-closed, performs an initial reclaim and optional retention
+compaction, then serves on `-addr` (default `:8080`) while a background reclaim
+loop runs on `-interval` (default `30s`). Flags:
+
+- `-journal <path>` (required): lease journal file; its parent directory is also
+  used for the advisory `.lock` file.
+- `-margin-mib` (default `512`) and `-max-age` (default `10s`): measured gate
+  settings applied to every `/admit` request.
+- `-idle-after` (default `5m`): expire active or pending leases idle for at
+  least this long.
+- `-retention` (default `0`, disabled): remove terminal leases ended older than
+  this duration on each pass; must be `0` or at least `1ms`.
+- `-tls-cert` and `-tls-key`: optional TLS, required together.
+- `-auth-token` (default `ADMISSION_AUTH_TOKEN`): optional shared bearer token.
+  Empty disables authentication; API and status routes require
+  `Authorization: Bearer <token>` when set. `/metrics`, `/healthz`, and `/readyz`
+  stay open.
+
+API shapes are JSON; unknown fields and extra JSON values are rejected:
+
+```bash
+curl -fsS -H "Authorization: Bearer $ADMISSION_AUTH_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"pod":{"id":"pod-1","slices":1,"memory_mib":1024,"tenant":"team-a"},"card":{"id":"card-0","node":"node-a","slice_count":4,"memory_mib":4096,"declared_free_mib":4096,"measured_free_mib":4096,"measured_used_mib":0,"measured_at_millis":1700000000000}}' \
+  http://127.0.0.1:8080/admit
+
+curl -fsS -H "Authorization: Bearer $ADMISSION_AUTH_TOKEN" \
+  http://127.0.0.1:8080/status
+```
+
+`/admit` applies the gate and feasibility checks and persists an active lease;
+gate/feasibility/capacity conflicts return HTTP 409. `/complete` and `/abort`
+accept `{"lease_id":"lease-1"}` and persist terminal states (404 for an unknown
+lease, 409 for an invalid transition). `/status` returns epoch, revision, live
+and terminal counts, and lease views. `/metrics` serves the admission metrics
+documented in [metrics](../operations/metrics.md). The service is single-writer;
+it is not a leader election, multi-host fencing, or high availability mechanism.
+
 ## Exit codes
 
 | Code | Meaning |
 |---|---|
-| 0 | Success |
+| 0 | Success, including graceful `serve`/`recover -watch` shutdown on interrupt |
 | 1 | Runtime error (server, file, validation) or audit violations |
 | 2 | Usage error or unknown scenario/command |

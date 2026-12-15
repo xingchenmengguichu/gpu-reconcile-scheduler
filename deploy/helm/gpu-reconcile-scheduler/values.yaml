@@ -18,13 +18,15 @@ resources:
     memory: 256Mi
 
 # The secret must contain tls.crt and tls.key. When enabled, probes and the
-# Prometheus scrape annotation switch to HTTPS.
+# Prometheus scrape annotation switch to HTTPS in either extender or admission
+# mode.
 tls:
   enabled: false
   secretName: ""
 
 # When existingSecret is set, the extender requires
-# "Authorization: Bearer <token>" on filter, prioritize, and preempt.
+# "Authorization: Bearer <token>" on filter, prioritize, and preempt; in
+# admission mode the serve API uses the same token via ADMISSION_AUTH_TOKEN.
 auth:
   existingSecret: ""
   key: token
@@ -67,6 +69,25 @@ telemetry:
 
 # Extra flags appended after the built-in flags, for example an admin listener.
 extraArgs: []
+
+# Optional single-writer admission service mode. When enabled the Deployment
+# runs `serve` instead of the extender, mounts a persistent journal volume, and
+# rejects extender-only admin/collector/telemetry/config/extraArgs options.
+# Replicas stay at one; this is not multi-replica HA or leader election.
+admission:
+  enabled: false
+  journalPath: /var/lib/gpu-reconcile/leases.json
+  marginMiB: 512
+  maxAge: 10s
+  idleAfter: 5m
+  retention: 0s
+  interval: 30s
+  persistence:
+    # Existing ReadWriteOnce PVC. Empty creates <fullname>-admission.
+    existingClaim: ""
+    mountPath: /var/lib/gpu-reconcile
+    size: 1Gi
+    storageClassName: ""
 
 # The chart can mount an existing ConfigMap containing config.json. The
 # extender loads it with -config; explicit command-line flags still win.

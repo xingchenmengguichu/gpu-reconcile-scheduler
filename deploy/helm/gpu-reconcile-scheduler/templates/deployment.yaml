@@ -1,5 +1,22 @@
 {{- $adminTelemetryDir := .Values.admin.telemetryDir | default "/var/lib/gpu-reconcile/telemetry" }}
 {{- $useAdminTelemetryDir := and .Values.admin.enabled (not .Values.telemetry.snapshotPath) (not .Values.telemetry.snapshotDir) }}
+{{- if .Values.admission.enabled }}
+{{- if .Values.admin.enabled }}
+{{- fail "admin.enabled is only supported in extender mode" }}
+{{- end }}
+{{- if .Values.collector.enabled }}
+{{- fail "collector.enabled is only supported in extender mode" }}
+{{- end }}
+{{- if or .Values.telemetry.snapshotPath .Values.telemetry.snapshotDir .Values.telemetry.inventoryPath }}
+{{- fail "telemetry snapshot/inventory options are only supported in extender mode" }}
+{{- end }}
+{{- if .Values.config.existingConfigMap }}
+{{- fail "config.existingConfigMap is only supported in extender mode" }}
+{{- end }}
+{{- if .Values.extraArgs }}
+{{- fail "extraArgs is only supported in extender mode; use the admission values" }}
+{{- end }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -34,13 +51,16 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       containers:
-        - name: extender
+        - name: {{ if .Values.admission.enabled }}admission{{ else }}extender{{ end }}
           image: {{ include "gpu-reconcile-scheduler.image" . }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
+          {{- if .Values.admission.enabled }}
+          command: ["/usr/local/bin/gpu-reconcile-scheduler", "serve"]
+          {{- end }}
           {{- if or .Values.auth.existingSecret .Values.admin.enabled }}
           env:
             {{- if .Values.auth.existingSecret }}
-            - name: EXTENDER_AUTH_TOKEN
+            - name: {{ if .Values.admission.enabled }}ADMISSION_AUTH_TOKEN{{ else }}EXTENDER_AUTH_TOKEN{{ end }}
               valueFrom:
                 secretKeyRef:
                   name: {{ .Values.auth.existingSecret }}
@@ -54,6 +74,22 @@ spec:
                   key: {{ .Values.admin.tokenKey }}
             {{- end }}
           {{- end }}
+          {{- if .Values.admission.enabled }}
+          # Single-writer journal-backed admission API. The journal volume stays
+          # ReadWriteOnce and replicas stay at one; multi-host HA is not provided.
+          args:
+            - -addr=:8080
+            - -journal={{ .Values.admission.journalPath }}
+            - -margin-mib={{ .Values.admission.marginMiB }}
+            - -max-age={{ .Values.admission.maxAge }}
+            - -idle-after={{ .Values.admission.idleAfter }}
+            - -retention={{ .Values.admission.retention }}
+            - -interval={{ .Values.admission.interval }}
+            {{- if .Values.tls.enabled }}
+            - -tls-cert=/etc/extender-tls/tls.crt
+            - -tls-key=/etc/extender-tls/tls.key
+            {{- end }}
+          {{- else }}
           # The extender reads flags, the optional -config file mounted from
           # config.existingConfigMap, and the admin listener. Explicit flags
           # win over the file.
@@ -86,6 +122,7 @@ spec:
             - -tls-cert=/etc/extender-tls/tls.crt
             - -tls-key=/etc/extender-tls/tls.key
             {{- end }}
+          {{- end }}
           ports:
             - name: http
               containerPort: 8080
@@ -115,12 +152,16 @@ spec:
             periodSeconds: 10
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
-          {{- if or .Values.tls.enabled .Values.extraVolumeMounts .Values.config.existingConfigMap $useAdminTelemetryDir }}
+          {{- if or .Values.tls.enabled .Values.extraVolumeMounts .Values.config.existingConfigMap $useAdminTelemetryDir .Values.admission.enabled }}
           volumeMounts:
             {{- if .Values.tls.enabled }}
             - name: tls
               mountPath: /etc/extender-tls
               readOnly: true
+            {{- end }}
+            {{- if .Values.admission.enabled }}
+            - name: admission-data
+              mountPath: {{ .Values.admission.persistence.mountPath }}
             {{- end }}
             {{- if .Values.config.existingConfigMap }}
             - name: config
@@ -147,6 +188,11 @@ spec:
         - name: tls
           secret:
             secretName: {{ required "tls.secretName is required when tls.enabled is true" .Values.tls.secretName }}
+        {{- end }}
+        {{- if .Values.admission.enabled }}
+        - name: admission-data
+          persistentVolumeClaim:
+            claimName: {{ .Values.admission.persistence.existingClaim | default (printf "%s-admission" (include "gpu-reconcile-scheduler.fullname" .)) }}
         {{- end }}
         {{- if .Values.config.existingConfigMap }}
         - name: config

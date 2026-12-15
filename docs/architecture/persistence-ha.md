@@ -124,6 +124,32 @@ takes an optional `TerminalRetentionMillis` (zero disables) and `recover -watch`
 exposes it as `-retention`; each pass compacts terminal leases whose `EndMillis`
 is strictly before `now - retention`.
 
+## Single-writer admission service
+
+`gpu-reconcile-scheduler serve -journal <path>` exposes a single-writer,
+journal-backed admission API from `pkg/admission`:
+
+- `POST /admit` validates a pod and card snapshot, applies the measured gate and
+  feasibility checks, and persists an active lease with `Store.Admit`;
+- `POST /complete` and `POST /abort` move a lease to its terminal state with
+  `Store.Complete` / `Store.Abort`;
+- `GET /status` reports epoch, revision, lease counts, and lease views;
+- `/healthz`, `/readyz`, and `/metrics` are unauthenticated when bearer auth is
+  configured; API routes require `Authorization: Bearer <token>`.
+
+`serve` performs an initial reclaim and optional retention compaction before
+listening, runs a background `Store.Reclaim` loop on `-interval`, compacts
+terminal leases older than `-retention`, and shuts down gracefully. TLS
+(`-tls-cert`/`-tls-key`) and bearer auth (`ADMISSION_AUTH_TOKEN` or
+`-auth-token`) are optional. The Helm chart can run this mode with
+`admission.enabled=true`, mounting a ReadWriteOnce journal PVC and keeping
+replicas at one; extender-only admin/collector/telemetry options are rejected.
+
+The service is still single-writer: it uses the same-host advisory lock,
+revision guard, and ordered-handoff epoch guard, does not elect a leader, has
+no distributed fencing, and does not attach a device. It is not a high
+availability deployment.
+
 ## Leader election boundary
 
 [RFC 0001](../rfcs/0001-leader-election-fencing.md) is the draft design for
@@ -171,9 +197,11 @@ single-writer reclaim loop, save the journal after each reclaiming pass, and
 shut down cleanly on interrupt; `-retention` optionally compacts terminal
 leases older than the retention window (zero disables, requires `-watch`). It
 serves no admissions and still has no multi-host leader election or distributed
-fencing. The library helpers and CLI remain single-writer tools; G-13 closes at
-the library/CLI boundary, G-27 at the journal-backed reclaim loop, and G-36 at
-optional retention wiring, not as a highly available scheduling daemon.
+fencing. The separate `serve` command is the single-writer admission API
+described above. The library helpers and CLIs remain single-writer tools; G-13
+closes at the library/CLI boundary, G-27 at the journal-backed reclaim loop,
+and G-36 at optional retention wiring, not as a highly available scheduling
+daemon.
 
 ## Acceptance
 
@@ -181,6 +209,7 @@ optional retention wiring, not as a highly available scheduling daemon.
 go test ./pkg/lease -run 'TestJournalRoundTripAndSequence|TestStoreRejectsDoubleAdmitAfterRestart|TestStoreTakeoverFencesOldWriter|TestStoreTakeoverStartsEpochOnMissingJournal|TestStoreCompactRemovesOldTerminalLeasesAndPreservesSequence|TestStoreConcurrentAdmitSerializesAcrossStores|TestStoreSaveRejectsStaleRevision|TestWriterLockBlocksAcrossProcesses|TestOpenStoreAcceptsLegacyJournalWithoutRevision|TestStoreRejectsPodLargerThanCard|TestOpenStoreRejectsCorruptJournal|TestJournalMissingFileIsEmpty' -v
 go test ./pkg/execute -run 'TestRestoreFromJournalReclaimsIdleAndKeepsLiveCapacity|TestRestoreFromJournalFailsClosedOnBadOccupancy|TestRecoveryServiceReclaimOnceCompactsTerminalLeases' -v
 go test ./pkg/lease ./pkg/execute
+go test ./pkg/admission ./internal/cli
 go test ./internal/cli -run TestRecoverCommandReclaimsIdleAndKeepsLive -v
 ```
 
@@ -218,6 +247,11 @@ go test ./internal/cli -run TestRecoverCommandReclaimsIdleAndKeepsLive -v
   a missing card or a fresh card that cannot hold it.
 - `TestRecoveryServiceReclaimOnceCompactsTerminalLeases` proves a retention
   pass removes an old terminal lease while keeping a live lease.
+- `TestStoreCompleteAbortAndRevision` and `TestStoreReclaimPersistsExpiredLeases`
+  cover persisted lifecycle transitions and reclaim rollback semantics.
+- `pkg/admission` tests cover HTTP admit/complete/abort/status, auth, validation,
+  metrics, and the `serve` flag/corrupt-journal guards; `test/e2e/local/run.sh`
+  exercises `serve` on loopback.
 
 ## Reproduce
 
