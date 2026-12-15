@@ -19,6 +19,7 @@ workflow avoids `continue-on-error` for correctness checks such as staticcheck.
 | `ci` | `repository guards` | same as `ci` | none | - | yes |
 | `ci` | `layout guard` | inside `ci/repository guards` | none | - | via `repository guards` |
 | `ci` | `plugin module` | same as `ci`; no path filter | none; the untagged and `k8s`-tagged module run on every event | - | yes |
+| `ci` | `dra module` | same as `ci`; no path filter | none; the nested DRA module runs on every event | - | yes |
 | `ci` | `lint` | same as `ci` | none | - | yes |
 | `ci` | `observability assets` | same as `ci` | individual steps print a notice when a file or Docker is absent; the job stays green | intentional | yes |
 | `ci` | `dco sign-off` | pull request only | push and dispatch; job-level `if` | intentional | yes; skip allowed |
@@ -40,10 +41,10 @@ workflow avoids `continue-on-error` for correctness checks such as staticcheck.
 dependency review, and Scorecard are separate workflows and are not required
 contexts in the branch rulesets. The kind e2e is path-filtered and exits 0
 with a notice when Docker or the expected files are absent. A green `ci gate`
-therefore means the unit, guard, lint, plugin (untagged and tagged),
-observability, and DCO checks passed; it is not a cluster test or a security
-certification. Making those contexts required is a ruleset change, and it needs
-the checks to run on every pull request.
+therefore means the unit, guard, lint, plugin (untagged and tagged), nested DRA
+module, observability, and DCO checks passed; it is not a cluster test or a
+security certification. Making those contexts required is a ruleset change,
+and it needs the checks to run on every pull request.
 
 ## Skipped versus absent
 
