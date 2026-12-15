@@ -20,6 +20,7 @@ go run ./cmd/gpu-reconcile-scheduler <command> [flags]
 | `alert-sink` | Receive Alertmanager webhooks for the local demo. |
 | `config validate` | Parse a JSON configuration file, reject unknown fields, and validate values. |
 | `audit` | Read a JSON snapshot and check capacity invariants A1-A4 without mutating any store. |
+| `recover` | Restore a lease journal against a telemetry snapshot, reclaim idle leases, and save the post-reclaim journal. |
 | `version` | Print the build version (`-json` for JSON). |
 
 ## Examples
@@ -31,6 +32,7 @@ go run ./cmd/gpu-reconcile-scheduler extender -addr=:8080 -margin-mib=512 -max-a
 go run ./cmd/gpu-reconcile-scheduler extender -addr=:8080 -telemetry-snapshot=/var/lib/gpu/snapshot.json
 go run ./cmd/gpu-reconcile-scheduler config validate -config ./config.json
 go run ./cmd/gpu-reconcile-scheduler audit -input ./audit.json
+go run ./cmd/gpu-reconcile-scheduler recover -journal ./leases.json -snapshot ./snapshot.json -idle-after 5m
 go run ./cmd/gpu-reconcile-scheduler version
 ```
 
@@ -89,6 +91,21 @@ consistency are checked. A clean snapshot prints `audit: clean` and exits 0.
 Violations print one `audit: ...` line each and exit 1. It does not mutate the
 directory or leases and does not wire the weighted service ledger; see
 [operations](../operations/README.md).
+
+## Journal recovery
+
+`recover` is the single-writer restart path from
+[persistence and HA](../architecture/persistence-ha.md). It reads the telemetry
+snapshot shape produced by `telemetry collect`, rebuilds occupancy from every
+restored active/pending lease, expires leases idle for at least `-idle-after`
+(default `5m`), saves the post-reclaim journal, and prints one line per
+reclaimed or live lease. `-now-millis` sets a deterministic clock (`0` uses the
+current time); `-json` prints the same summary as JSON.
+
+The command fails closed on a missing or future-dated card timestamp, a lease
+that names a missing card, or a lease that no longer fits the snapshot. It does
+not provide leader election or fencing: stop every other writer before running
+it against the same journal.
 
 ## Exit codes
 

@@ -8,7 +8,7 @@ The reference core is a research prototype. This page covers the signals you can
 |---|---|---|
 | Reference core and simulator | Stable | Runs the loop in one process; no cluster |
 | HTTP decision service | Beta | Filter, prioritize, and plan preemption over HTTP; no bind |
-| CLI and MCP | Beta | One binary; read-only tools, a config validator, and a read-only capacity audit command ([CLI](../integrations/cli.md)) |
+| CLI and MCP | Beta | One binary; read-only tools, a config validator, a read-only capacity audit command, and a single-writer journal recovery command ([CLI](../integrations/cli.md)) |
 | File telemetry | Beta | `nvidia-smi` snapshot parser and exporter source |
 | Telemetry collector | Beta | `telemetry collect -push-url`; optional Helm DaemonSet; a local/CI kind e2e checks the push and filter path; the collector image is not published. See [collector.md](collector.md) |
 | Operator console | Beta | Separate admin listener; margin, age, weights, gate switch |
@@ -112,7 +112,7 @@ extender through the `/admin/config` store.
 ## Rollback
 
 - Redeploy the previous image tag and chart version together.
-- Drain admissions before a restart unless the process uses the lease journal. Without it the in-memory store does not survive; with it, rebuild directory occupancy and run reclaim before serving ([persistence and HA](../architecture/persistence-ha.md)).
+- Drain admissions before a restart unless the process uses the lease journal. Without it the in-memory store does not survive; with it, run `gpu-reconcile-scheduler recover -journal <path> -snapshot <file>` before serving to rebuild occupancy and reclaim idle leases ([persistence and HA](../architecture/persistence-ha.md)).
 - Configuration is backward compatible within a patch line. A removed key needs an RFC.
 - Record the failing version, the restored version, and the symptom in the release issue.
 
