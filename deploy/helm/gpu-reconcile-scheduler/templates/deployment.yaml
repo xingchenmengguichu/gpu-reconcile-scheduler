@@ -80,6 +80,16 @@ spec:
           args:
             - -addr=:8080
             - -journal={{ .Values.admission.journalPath }}
+            {{- if and .Values.admission.telemetry.snapshotPath .Values.admission.telemetry.snapshotDir }}
+            {{- fail "admission.telemetry.snapshotPath and admission.telemetry.snapshotDir are mutually exclusive" }}
+            {{- end }}
+            {{- if .Values.admission.telemetry.snapshotPath }}
+            - -telemetry-snapshot={{ .Values.admission.telemetry.snapshotPath }}
+            {{- else if .Values.admission.telemetry.snapshotDir }}
+            - -telemetry-dir={{ .Values.admission.telemetry.snapshotDir }}
+            {{- else }}
+            {{- fail "admission mode requires admission.telemetry.snapshotPath or admission.telemetry.snapshotDir" }}
+            {{- end }}
             - -margin-mib={{ .Values.admission.marginMiB }}
             - -max-age={{ .Values.admission.maxAge }}
             - -idle-after={{ .Values.admission.idleAfter }}

@@ -74,7 +74,7 @@ collector="$(render \
 grep -q 'image: "registry.example/collector:v1"' <<<"$collector" || fail "collector image override not rendered"
 grep -q 'readOnlyRootFilesystem: false' <<<"$collector" || fail "collector security override not rendered"
 
-admission="$(render --set admission.enabled=true --set auth.existingSecret=ci-admission-token)"
+admission="$(render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token)"
 grep -q 'command:.*serve' <<<"$admission" || fail "admission serve command missing"
 grep -q -- '-journal=/var/lib/gpu-reconcile/leases.json' <<<"$admission" || fail "admission journal flag missing"
 grep -q -- '-retention=0s' <<<"$admission" || fail "admission retention flag missing"
@@ -84,7 +84,7 @@ grep -q 'claimName: gpu-reconcile-scheduler-admission' <<<"$admission" || fail "
 grep -q 'kind: PersistentVolumeClaim' <<<"$admission" || fail "admission PVC not rendered"
 grep -q 'app.kubernetes.io/component: admission' <<<"$admission" || fail "admission component label missing"
 
-claim="$(render --set admission.enabled=true --set admission.persistence.existingClaim=ci-claim)"
+claim="$(render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set admission.persistence.existingClaim=ci-claim)"
 grep -q 'claimName: ci-claim' <<<"$claim" || fail "existing admission claim not rendered"
 if grep -q 'kind: PersistentVolumeClaim' <<<"$claim"; then
   fail "existing admission claim must not create a PVC"

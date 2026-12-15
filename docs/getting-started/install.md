@@ -103,5 +103,6 @@ Point kube-scheduler at the Service with the configuration in
 - **One replica.** There is no leader election, CRD, or admission webhook;
   lease persistence is opt-in via the single-writer journal, `recover`, and
   the `serve` admission API (Helm `admission.enabled` uses a ReadWriteOnce
-  PVC). There is no multi-host HA or distributed fencing. See the
+  PVC and requires `admission.telemetry.snapshotPath` or `snapshotDir` mounted
+  into the pod). There is no multi-host HA or distributed fencing. See the
   [roadmap](../../ROADMAP.md).

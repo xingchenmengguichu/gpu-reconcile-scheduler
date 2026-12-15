@@ -34,7 +34,7 @@ go run ./cmd/gpu-reconcile-scheduler extender -addr=:8080 -telemetry-snapshot=/v
 go run ./cmd/gpu-reconcile-scheduler config validate -config ./config.json
 go run ./cmd/gpu-reconcile-scheduler audit -input ./audit.json
 go run ./cmd/gpu-reconcile-scheduler recover -journal ./leases.json -snapshot ./snapshot.json -idle-after 5m
-go run ./cmd/gpu-reconcile-scheduler serve -journal ./leases.json -addr=:8080
+go run ./cmd/gpu-reconcile-scheduler serve -journal ./leases.json -telemetry-snapshot ./snapshot.json -addr=:8080
 go run ./cmd/gpu-reconcile-scheduler version
 ```
 
@@ -127,6 +127,12 @@ loop runs on `-interval` (default `30s`). Flags:
 
 - `-journal <path>` (required): lease journal file; its parent directory is also
   used for the advisory `.lock` file.
+- `-telemetry-snapshot <path>` or `-telemetry-dir <dir>` (one required):
+  trusted telemetry snapshot source for admission cards. The service refreshes
+  it per request, rejects duplicate card IDs and cards without a node, and
+  resolves `/admit` by `card_id` and `node`. `-allow-request-cards` is an
+  explicit **unsafe development-only** mode that accepts cards from request
+  bodies; it cannot be combined with a snapshot source.
 - `-margin-mib` (default `512`) and `-max-age` (default `10s`): measured gate
   settings applied to every `/admit` request.
 - `-idle-after` (default `5m`): expire active or pending leases idle for at
@@ -144,18 +150,22 @@ API shapes are JSON; unknown fields and extra JSON values are rejected:
 ```bash
 curl -fsS -H "Authorization: Bearer $ADMISSION_AUTH_TOKEN" \
   -H 'Content-Type: application/json' \
-  -d '{"pod":{"id":"pod-1","slices":1,"memory_mib":1024,"tenant":"team-a"},"card":{"id":"card-0","node":"node-a","slice_count":4,"memory_mib":4096,"declared_free_mib":4096,"measured_free_mib":4096,"measured_used_mib":0,"measured_at_millis":1700000000000}}' \
+  -d '{"pod":{"id":"pod-1","slices":1,"memory_mib":1024,"tenant":"team-a"},"card_id":"card-0","node":"node-a"}' \
   http://127.0.0.1:8080/admit
 
 curl -fsS -H "Authorization: Bearer $ADMISSION_AUTH_TOKEN" \
   http://127.0.0.1:8080/status
 ```
 
-`/admit` applies the gate and feasibility checks and persists an active lease;
-gate/feasibility/capacity conflicts return HTTP 409. `/complete` and `/abort`
-accept `{"lease_id":"lease-1"}` and persist terminal states (404 for an unknown
-lease, 409 for an invalid transition). `/status` returns epoch, revision, live
-and terminal counts, and lease views. `/metrics` serves the admission metrics
+`/admit` resolves the card from the trusted snapshot, subtracts live leases
+admitted after the card sample from its free values, applies the gate and
+feasibility checks, and persists an active lease; gate/feasibility/capacity
+conflicts return HTTP 409, unknown cards HTTP 404, and an unavailable snapshot
+source HTTP 503. Request-supplied `card` bodies are rejected unless
+`-allow-request-cards` is explicitly set. `/complete` and `/abort` accept
+`{"lease_id":"lease-1"}` and persist terminal states (404 for an unknown lease,
+409 for an invalid transition). `/status` returns epoch, revision, live and
+terminal counts, and lease views. `/metrics` serves the admission metrics
 documented in [metrics](../operations/metrics.md). The service is single-writer;
 it is not a leader election, multi-host fencing, or high availability mechanism.
 

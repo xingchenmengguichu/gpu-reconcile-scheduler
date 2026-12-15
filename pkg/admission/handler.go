@@ -30,6 +30,13 @@ type Config struct {
 	Store   *lease.Store
 	Gate    reconcile.Gate
 	Checker feasibility.Checker
+	// Cards is the authoritative card source for admission decisions. It is
+	// required unless AllowRequestCards is explicitly enabled for trusted
+	// development callers.
+	Cards CardSource
+	// AllowRequestCards accepts cards from the request body. This is an explicit
+	// insecure development mode: callers can forge capacity and measurements.
+	AllowRequestCards bool
 	// Token enables bearer authentication on the admission and status routes
 	// when non-empty. Health, readiness, and metrics probes stay unauthenticated.
 	Token string
@@ -41,18 +48,24 @@ type Config struct {
 
 // Handler serves the admission HTTP API.
 type Handler struct {
-	store    *lease.Store
-	gate     reconcile.Gate
-	checker  feasibility.Checker
-	token    string
-	registry *metrics.Registry
-	now      func() int64
+	store             *lease.Store
+	gate              reconcile.Gate
+	checker           feasibility.Checker
+	cards             CardSource
+	allowRequestCards bool
+	token             string
+	registry          *metrics.Registry
+	now               func() int64
 }
 
-// AdmitRequest is the /admit request body.
+// AdmitRequest is the /admit request body. With a configured CardSource the
+// caller supplies pod, card_id, and node; the legacy card field is rejected.
+// The card field is only accepted when AllowRequestCards is explicitly set.
 type AdmitRequest struct {
-	Pod  protocol.Pod  `json:"pod"`
-	Card protocol.Card `json:"card"`
+	Pod    protocol.Pod  `json:"pod"`
+	CardID string        `json:"card_id,omitempty"`
+	Node   string        `json:"node,omitempty"`
+	Card   protocol.Card `json:"card,omitempty"`
 }
 
 // LeaseIDRequest is the /complete and /abort request body.
@@ -100,6 +113,9 @@ func NewHandler(cfg Config) (*Handler, error) {
 	if cfg.Store == nil {
 		return nil, fmt.Errorf("admission: store is required")
 	}
+	if cfg.Cards == nil && !cfg.AllowRequestCards {
+		return nil, fmt.Errorf("admission: a card source is required unless request cards are explicitly allowed")
+	}
 	if cfg.Now == nil {
 		cfg.Now = func() int64 { return time.Now().UnixMilli() }
 	}
@@ -108,12 +124,14 @@ func NewHandler(cfg Config) (*Handler, error) {
 		registry = metrics.New()
 	}
 	return &Handler{
-		store:    cfg.Store,
-		gate:     cfg.Gate,
-		checker:  cfg.Checker,
-		token:    cfg.Token,
-		registry: registry,
-		now:      cfg.Now,
+		store:             cfg.Store,
+		gate:              cfg.Gate,
+		checker:           cfg.Checker,
+		cards:             cfg.Cards,
+		allowRequestCards: cfg.AllowRequestCards,
+		token:             cfg.Token,
+		registry:          registry,
+		now:               cfg.Now,
 	}, nil
 }
 
@@ -175,6 +193,8 @@ func statusCodeName(status int) string {
 		return "method_not_allowed"
 	case http.StatusConflict:
 		return "conflict"
+	case http.StatusServiceUnavailable:
+		return "unavailable"
 	case http.StatusInternalServerError:
 		return "internal"
 	default:
@@ -245,17 +265,45 @@ func (h *Handler) admit(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if err := validateCard(req.Card); err != nil {
-		writeError(w, http.StatusBadRequest, err.Error())
-		return
-	}
-	pod := toPod(req.Pod)
-	card := toCard(req.Card)
 	now := h.now()
 	if now < 0 {
 		writeError(w, http.StatusInternalServerError, "admission: clock returned a negative timestamp")
 		return
 	}
+	pod := toPod(req.Pod)
+	var card model.Card
+	switch {
+	case req.Card != (protocol.Card{}):
+		if !h.allowRequestCards {
+			writeError(w, http.StatusBadRequest, "request-supplied cards are disabled; use card_id and node")
+			return
+		}
+		if err := validateCard(req.Card); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		card = toCard(req.Card)
+	case h.cards == nil:
+		writeError(w, http.StatusBadRequest, "card_id and node are required")
+		return
+	default:
+		if req.CardID == "" || req.Node == "" {
+			writeError(w, http.StatusBadRequest, "card_id and node are required")
+			return
+		}
+		cardList, err := h.cards.Cards(now)
+		if err != nil {
+			writeError(w, http.StatusServiceUnavailable, err.Error())
+			return
+		}
+		resolved, ok := findCard(cardList, req.Node, req.CardID)
+		if !ok {
+			writeError(w, http.StatusNotFound, fmt.Sprintf("card %q was not found on node %q", req.CardID, req.Node))
+			return
+		}
+		card = resolved
+	}
+	card = effectiveCard(card, h.store.Manager().List())
 	gate := h.gate
 	gate.NowMillis = now
 	if decision := gate.Check(pod, card); !decision.Admit {

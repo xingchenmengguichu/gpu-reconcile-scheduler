@@ -20,7 +20,10 @@ func TestServeRejectsInvalidFlags(t *testing.T) {
 		{name: "negative retention", args: []string{"serve", "-journal", journal, "-retention", "-1s"}},
 		{name: "sub-millisecond retention", args: []string{"serve", "-journal", journal, "-retention", "1ns"}},
 		{name: "zero interval", args: []string{"serve", "-journal", journal, "-interval", "0s"}},
-		{name: "missing TLS key", args: []string{"serve", "-journal", journal, "-tls-cert", "cert.pem"}},
+		{name: "missing card source", args: []string{"serve", "-journal", journal}},
+		{name: "both snapshot sources", args: []string{"serve", "-journal", journal, "-telemetry-snapshot", "a.json", "-telemetry-dir", "dir"}},
+		{name: "request cards with snapshot", args: []string{"serve", "-journal", journal, "-allow-request-cards", "-telemetry-snapshot", "a.json"}},
+		{name: "missing TLS key", args: []string{"serve", "-journal", journal, "-allow-request-cards", "-tls-cert", "cert.pem"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -38,7 +41,7 @@ func TestServeRejectsCorruptJournal(t *testing.T) {
 		t.Fatal(err)
 	}
 	var stdout, stderr bytes.Buffer
-	if code := Run([]string{"serve", "-journal", path}, &stdout, &stderr); code != 1 {
+	if code := Run([]string{"serve", "-journal", path, "-allow-request-cards"}, &stdout, &stderr); code != 1 {
 		t.Fatalf("code = %d, stderr = %s", code, stderr.String())
 	}
 }
