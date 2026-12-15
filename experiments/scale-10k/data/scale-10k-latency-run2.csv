@@ -1,0 +1,4 @@
+run,cards,tenants,path,samples,decision_p50_ns,decision_p99_ns,heap_alloc_bytes,heap_sys_bytes,go_version,goos,goarch,cpu
+2,10000,1000,declared,500,0,1506900,2005520,34492416,go1.24.0,windows,amd64,"Intel64 Family 6 Model 186 Stepping 2, GenuineIntel"
+2,10000,1000,gate,500,0,1506700,2008112,34492416,go1.24.0,windows,amd64,"Intel64 Family 6 Model 186 Stepping 2, GenuineIntel"
+2,10000,1000,scored,500,520600,1505600,2009136,34492416,go1.24.0,windows,amd64,"Intel64 Family 6 Model 186 Stepping 2, GenuineIntel"
