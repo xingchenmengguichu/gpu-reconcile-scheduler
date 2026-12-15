@@ -1,60 +1,78 @@
 # kube-scheduler plugin
 
-Status: **core lifecycle stable, framework shim alpha**. The scheduler-agnostic
-core is in `pkg/plugin` and has tests. The kube-scheduler shim pins
-`k8s.io/kube-scheduler` and `k8s.io/api` v0.35.12; it compiles behind the `k8s`
-build tag and its interface conformance test runs in CI. The hook bodies are
-still stubs.
+Status: **core lifecycle stable, framework adapter beta (tagged CI)**. The
+scheduler-agnostic core is in `pkg/plugin` and has tests. The kube-scheduler
+adapter pins `k8s.io/kube-scheduler` and `k8s.io/api` v0.35.12, compiles behind
+the `k8s` build tag, and delegates Filter, Score, Reserve, PreBind, Unreserve,
+and Bind to the shared lifecycle. CI's `plugin module` job compiles and tests
+both the untagged and `k8s`-tagged forms.
 
-## What the core implements
+## What the adapter implements
 
-| Hook | Core method | State |
-|---|---|---|
-| Filter | `plugin.Filter` | Gate and feasibility; returns the passing cards and the first rejection reason |
-| Score | `plugin.Score` | 0..100, deterministic tie-break by card ID |
-| Reserve | `plugin.Reserve` | Holds capacity and opens a **pending** lease |
-| PreBind | `plugin.PreBind` | Activates the pending lease |
-| Unreserve | `plugin.Unreserve` | Releases the pending lease and returns capacity |
-| Bind | `plugin.Bind` | Calls an injected `BindFunc`; without one it returns `ErrBindOwnedByScheduler` |
+| Hook | Adapter behavior |
+|---|---|
+| Filter | Convert `v1.Pod`; apply `reconcile.Gate` and `feasibility.Checker` against the node's cards; reject a missing card source for GPU pods |
+| Score | Best feasible card score, clamped to 0..100; CPU-only pods are neutral |
+| Reserve | Select the best feasible card, hold capacity with a pending lease, and store the lease/placement in `CycleState` |
+| PreBind | `PreBindPreFlight` skips pods without an adapter lease; `PreBind` activates the pending lease |
+| Unreserve | Roll back a pending lease or abort an active one; idempotent because the framework may call it without Reserve |
+| Bind | Call the injected `BindFunc`; without one return `Skip` so the scheduler's bind plugin owns the API call |
 
-The core never talks to the Kubernetes API. The adapter injects the bind call.
-The framework shim in `plugin.go` compiles and implements the Filter, Score, and
-NormalizeScore interfaces; its conversion and core-call bodies are still TODOs.
-The conversion file and the registration are listed under Wire format as not
-implemented.
+`pkg/plugin` remains the scheduler-agnostic lifecycle and the source of
+`Filter`/`Score`/`Reserve`/`PreBind`/`Unreserve`/`Abort`/`Bind`. The adapter
+never imports a Kubernetes client; binding is an injected callback.
 
-The module pins `k8s.io/api` and `k8s.io/kube-scheduler` to v0.35.12 because the
-staged framework package is absent in v0.32 and v0.35.12 is the first consistent
-set. The kind fixtures use Kubernetes 1.32; aligning the adapter version with
-the supported cluster is tracked in the gap register (G-01).
+## Card source
+
+`framework.NodeInfo` carries Kubernetes node and pod state, not measured GPU
+memory. The adapter therefore takes an explicit `CardSource`:
+
+```go
+type CardSource interface {
+    NodeCards(nodeName string) ([]model.Card, error)
+}
+```
+
+`StaticCardSource` is provided for tests and fixtures. With no `CardSource`, a
+GPU pod is rejected (fail-closed) rather than treated as CPU-only. Active
+leases are assumed to be reflected by the telemetry snapshot; pending leases
+created by Reserve are overlaid onto the fresh card view until PreBind or
+Unreserve. Telemetry refresh/informer wiring is outside this module and remains
+an integration task.
+
+## Pod conversion
+
+`pkg/extender`'s stable annotations are reused: `gpu-reconcile/slices`,
+`gpu-reconcile/memory-mib`, `gpu-reconcile/sensitive`, and
+`gpu-reconcile/tenant`. Requests use `nvidia.com/gpu` and `nvidia.com/gpumem`
+with Kubernetes init-container max semantics. Fractional GPU requests and
+pods using DRA `resourceClaims`/`resources.claims` are rejected; the adapter
+does not resolve a claim to a card.
 
 ## Enable
 
 ```bash
 cd plugins/kube-scheduler
-go mod tidy          # resolves the pinned k8s modules
-go build -tags k8s ./...
 go test -tags k8s ./...
+go build -tags k8s ./...
 ```
+
+The module pins `k8s.io/api` and `k8s.io/kube-scheduler` to v0.35.12 because the
+staged framework package is absent in v0.32 and v0.35.12 is the first consistent
+set. The kind fixtures use Kubernetes 1.32; aligning the adapter version with
+the supported cluster remains tracked in G-01.
 
 ## Lifecycle
 
 ```text
 Filter -> Score -> Reserve (pending)
                       |
-                 PreBind (active) -> Bind (adapter)
+                 PreBind (active) -> Bind (injected callback)
                       |
                  Unreserve (failed, capacity returned)
 ```
 
-A pending lease that never reaches PreBind expires through
-`Executor.Reclaim`, so a lost reservation cannot hold capacity forever.
-
-## Wire format
-
-The intended adapter converts `v1.Pod` and node metadata into the same
-`api/protocol` types used by the HTTP decision service. That conversion file
-(`convert.go`) and the framework registration are **not implemented**. The
-current `plugin.go` compiles behind the `k8s` build tag and implements the
-framework interfaces, but its hook bodies are TODOs; the supported adapter is
-the HTTP decision service in `pkg/extender`.
+A pending lease that never reaches PreBind expires through `Executor.Reclaim`,
+so a lost reservation cannot hold capacity forever. The adapter does not
+choose or attach a device; device identity remains the DRA driver's path, as
+described in `docs/architecture/device-enforcement.md`.

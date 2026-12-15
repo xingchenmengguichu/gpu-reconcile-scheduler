@@ -3,6 +3,7 @@ module github.com/xingchenmengguichu/gpu-reconcile-scheduler/plugins/kube-schedu
 go 1.25.0
 
 require (
+	github.com/xingchenmengguichu/gpu-reconcile-scheduler v0.0.0
 	k8s.io/api v0.35.12
 	k8s.io/kube-scheduler v0.35.12
 )

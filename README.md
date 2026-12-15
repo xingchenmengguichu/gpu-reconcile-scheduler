@@ -135,7 +135,7 @@ occupancy contract, not a new scheduling algorithm.
 | Observability stack | beta | Prometheus, Alertmanager, Grafana, file telemetry, runbook |
 | Operator console | beta | separate admin listener, disabled by default; margin, age, weights, gate switch |
 | Telemetry collector | beta | `telemetry collect` and Helm DaemonSet; local/CI kind e2e checks the admin push and filter path; image not published |
-| kube-scheduler adapter | scaffold | framework adapter; needs the kube-scheduler dependency |
+| kube-scheduler adapter | beta | tagged adapter implements conversion and hooks over a CardSource with CI tests; no real cluster run or device enforcement |
 | Real GPU cluster | not yet | single-card anchor only; no production claim |
 
 > Known gaps and their current status are maintained in the [gap register](docs/operations/gap-register.md) and summarized in the [assessment](docs/architecture/assessment-2026-12.md). The earlier P0 findings F-01, F-02, F-03, and F-04 have regression tests (G-17, G-18, G-19, G-22); the largest open gaps are the framework hooks (G-01), real telemetry and cluster validation (G-04, G-16), and the upstream comparison (G-06).
