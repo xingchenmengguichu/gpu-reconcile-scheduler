@@ -204,6 +204,62 @@ func TestReserveWithGateDisabledSkipsAgeCheck(t *testing.T) {
 	}
 }
 
+func TestReserveWithGateEnforcesMarginAndAgeBoundaries(t *testing.T) {
+	cases := []struct {
+		name       string
+		gate       reconcile.Gate
+		measuredAt int64
+		wantErr    bool
+	}{
+		{name: "margin equal", gate: reconcile.Gate{MarginMiB: 1024, NowMillis: 1500}, measuredAt: 1000},
+		{name: "margin one over", gate: reconcile.Gate{MarginMiB: 1025, NowMillis: 1500}, measuredAt: 1000, wantErr: true},
+		{name: "negative margin", gate: reconcile.Gate{MarginMiB: -1, NowMillis: 1500}, measuredAt: 1000, wantErr: true},
+		{name: "age equal", gate: reconcile.Gate{MaxAgeMillis: 500, NowMillis: 1500}, measuredAt: 1000},
+		{name: "age one over", gate: reconcile.Gate{MaxAgeMillis: 500, NowMillis: 1501}, measuredAt: 1000, wantErr: true},
+		{name: "future sample", gate: reconcile.Gate{MaxAgeMillis: 500, NowMillis: 1500}, measuredAt: 2000, wantErr: true},
+		{name: "missing timestamp", gate: reconcile.Gate{MaxAgeMillis: 500, NowMillis: 1500}, measuredAt: 0, wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cards := testCards()
+			cards[0].MeasuredFreeMiB = 2048
+			cards[0].MeasuredUsedMiB = 6144
+			cards[0].MeasuredAtMillis = tc.measuredAt
+			exec := newExecutor(cards)
+			plan, err := ReserveWithGate(exec,
+				[]model.Placement{{Node: "node-0", CardID: "card-0"}},
+				[]model.Pod{{ID: "pod-0", Slices: 1, MemoryMiB: 1024}},
+				tc.gate,
+				feasibility.Checker{},
+				1500,
+			)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("expected rejection; plan = %+v", plan)
+				}
+				card, _ := exec.Directory.Card("card-0")
+				if card.DeclaredFreeMiB != 8192 || card.MeasuredFreeMiB != 2048 || card.UsedSlices != 0 {
+					t.Fatalf("failed reserve mutated the card: %+v", card)
+				}
+				if len(exec.Leases.List()) != 0 {
+					t.Fatalf("failed reserve left leases: %+v", exec.Leases.List())
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(plan.LeaseIDs) != 1 {
+				t.Fatalf("lease IDs = %+v", plan.LeaseIDs)
+			}
+			card, _ := exec.Directory.Card("card-0")
+			if card.DeclaredFreeMiB != 7168 || card.MeasuredFreeMiB != 1024 || card.UsedSlices != 1 {
+				t.Fatalf("reserve capacity = %+v", card)
+			}
+		})
+	}
+}
+
 func TestReserveWithGateRollsBack(t *testing.T) {
 	cards := testCards()
 	cards[1].Stale = true
