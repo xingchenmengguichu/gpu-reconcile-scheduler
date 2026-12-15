@@ -30,6 +30,20 @@ Reason codes are stable strings: `ok`, `stale_telemetry`, `measured_shortfall`, 
 
 The per-card gauges (`reconcile_gap_mib`, `directory_stale_cards`) are reset at the start of each filter request, so they describe the cards in the most recent request. A card that leaves the request disappears. With concurrent requests, the last request wins; there is no cross-process TTL.
 
+## Admission service metrics
+
+`gpu-reconcile-scheduler serve` exposes `GET /metrics` on its API port. Like the extender, `/metrics` is outside the optional bearer token check. The registry is private to the process; the lease gauges are refreshed from the journal-backed store on each scrape.
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `admission_requests_total` | counter | `method` | Requests to `admit`, `complete`, `abort`, and `status`, including rejected requests |
+| `admission_errors_total` | counter | `method`, `code` | Requests with status 400 or above; `code` is `bad_request`, `unauthorized`, `not_found`, `method_not_allowed`, `conflict`, `internal`, or `other` |
+| `admission_leases` | gauge | `state` | Leases in each state (`pending`, `active`, `released`, `expired`, `failed`) at scrape time |
+| `admission_journal_epoch` | gauge | none | Writer epoch last loaded or written by the store |
+| `admission_journal_revision` | gauge | none | Journal revision last loaded or written by the store |
+
+These metrics describe one single-writer process. They do not imply multi-replica consistency, leader election, or high availability.
+
 ## Core metrics
 
 The reference extender does not own leases or the fairness ledger. The reference core exporter (`gpu-reconcile-scheduler exporter`) publishes these metrics from a deterministic scenario; a production adapter replaces it. The governance dashboard uses them.
