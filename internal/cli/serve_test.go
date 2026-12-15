@@ -1,0 +1,44 @@
+package cli
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestServeRejectsInvalidFlags(t *testing.T) {
+	journal := filepath.Join(t.TempDir(), "leases.json")
+	cases := []struct {
+		name string
+		args []string
+	}{
+		{name: "missing journal", args: []string{"serve"}},
+		{name: "negative margin", args: []string{"serve", "-journal", journal, "-margin-mib", "-1"}},
+		{name: "negative max age", args: []string{"serve", "-journal", journal, "-max-age", "-1s"}},
+		{name: "negative idle after", args: []string{"serve", "-journal", journal, "-idle-after", "-1s"}},
+		{name: "negative retention", args: []string{"serve", "-journal", journal, "-retention", "-1s"}},
+		{name: "sub-millisecond retention", args: []string{"serve", "-journal", journal, "-retention", "1ns"}},
+		{name: "zero interval", args: []string{"serve", "-journal", journal, "-interval", "0s"}},
+		{name: "missing TLS key", args: []string{"serve", "-journal", journal, "-tls-cert", "cert.pem"}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			if code := Run(tc.args, &stdout, &stderr); code != 2 {
+				t.Fatalf("code = %d, stderr = %s", code, stderr.String())
+			}
+		})
+	}
+}
+
+func TestServeRejectsCorruptJournal(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "leases.json")
+	if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	if code := Run([]string{"serve", "-journal", path}, &stdout, &stderr); code != 1 {
+		t.Fatalf("code = %d, stderr = %s", code, stderr.String())
+	}
+}

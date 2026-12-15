@@ -1,0 +1,170 @@
+package admission
+
+import (
+	"context"
+	"fmt"
+	"log"
+	"net/http"
+	"time"
+
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/feasibility"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/lease"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/reconcile"
+)
+
+// ServerOptions configures Run.
+type ServerOptions struct {
+	Addr            string
+	Store           *lease.Store
+	Gate            reconcile.Gate
+	Checker         feasibility.Checker
+	Token           string
+	TLSCert         string
+	TLSKey          string
+	IdleAfterMillis int64
+	// RetentionMillis enables terminal-lease compaction for leases whose
+	// EndMillis is strictly before now - RetentionMillis. Zero disables it.
+	RetentionMillis int64
+	Interval        time.Duration
+	// Now overrides the clock for tests; nil uses time.Now.
+	Now func() int64
+}
+
+func (o ServerOptions) validate() error {
+	if o.Store == nil {
+		return fmt.Errorf("admission: store is required")
+	}
+	if (o.TLSCert == "") != (o.TLSKey == "") {
+		return fmt.Errorf("admission: TLS certificate and key are required together")
+	}
+	if o.Gate.MarginMiB < 0 {
+		return fmt.Errorf("admission: margin must be >= 0")
+	}
+	if o.Gate.MaxAgeMillis < 0 {
+		return fmt.Errorf("admission: max age must be >= 0")
+	}
+	if o.IdleAfterMillis < 0 {
+		return fmt.Errorf("admission: idle-after must be >= 0")
+	}
+	if o.RetentionMillis < 0 {
+		return fmt.Errorf("admission: retention must be >= 0")
+	}
+	if o.Interval <= 0 {
+		return fmt.Errorf("admission: reclaim interval must be > 0")
+	}
+	return nil
+}
+
+func (o ServerOptions) nowMillis() int64 {
+	if o.Now != nil {
+		return o.Now()
+	}
+	return time.Now().UnixMilli()
+}
+
+func (o ServerOptions) maintain(now int64) error {
+	if now < 0 {
+		return fmt.Errorf("admission: clock returned a negative timestamp")
+	}
+	if _, err := o.Store.Reclaim(now, o.IdleAfterMillis); err != nil {
+		return fmt.Errorf("admission: reclaim: %w", err)
+	}
+	if o.RetentionMillis > 0 {
+		cutoff := now - o.RetentionMillis
+		if cutoff < 0 {
+			cutoff = 0
+		}
+		if _, err := o.Store.Compact(cutoff); err != nil {
+			return fmt.Errorf("admission: retention compaction: %w", err)
+		}
+	}
+	return nil
+}
+
+func runReclaimLoop(ctx context.Context, opts ServerOptions, errCh chan<- error) {
+	ticker := time.NewTicker(opts.Interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if err := opts.maintain(opts.nowMillis()); err != nil {
+				errCh <- err
+				return
+			}
+		}
+	}
+}
+
+// Run serves the admission API until ctx is cancelled or the server or reclaim
+// loop fails. It performs an initial reclaim and optional compaction before
+// listening. It returns nil after a graceful context-driven shutdown.
+func Run(ctx context.Context, opts ServerOptions) error {
+	if opts.Addr == "" {
+		opts.Addr = ":8080"
+	}
+	if err := opts.validate(); err != nil {
+		return err
+	}
+	handler, err := NewHandler(Config{
+		Store:   opts.Store,
+		Gate:    opts.Gate,
+		Checker: opts.Checker,
+		Token:   opts.Token,
+		Now:     opts.Now,
+	})
+	if err != nil {
+		return err
+	}
+	if err := opts.maintain(opts.nowMillis()); err != nil {
+		return err
+	}
+
+	loopCtx, stopLoop := context.WithCancel(ctx)
+	defer stopLoop()
+	loopErr := make(chan error, 1)
+	go runReclaimLoop(loopCtx, opts, loopErr)
+
+	srv := &http.Server{
+		Addr:              opts.Addr,
+		Handler:           handler.Mux(),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      15 * time.Second,
+		IdleTimeout:       60 * time.Second,
+	}
+	serveErr := make(chan error, 1)
+	go func() {
+		var err error
+		if opts.TLSCert != "" {
+			log.Printf("admission listening on %s (TLS)", opts.Addr)
+			err = srv.ListenAndServeTLS(opts.TLSCert, opts.TLSKey)
+		} else {
+			log.Printf("admission listening on %s", opts.Addr)
+			err = srv.ListenAndServe()
+		}
+		if err == http.ErrServerClosed {
+			err = nil
+		}
+		serveErr <- err
+	}()
+
+	shutdown := func() error {
+		stopLoop()
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		return srv.Shutdown(ctx)
+	}
+
+	select {
+	case <-ctx.Done():
+		return shutdown()
+	case err := <-serveErr:
+		_ = shutdown()
+		return err
+	case err := <-loopErr:
+		_ = shutdown()
+		return err
+	}
+}
