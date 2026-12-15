@@ -12,6 +12,7 @@ package extender
 import (
 	"encoding/json"
 	"fmt"
+	"log"
 	"math"
 	"net/http"
 	"os"
@@ -117,6 +118,7 @@ type MetaVictims struct {
 type ExtenderContainer struct {
 	Resources struct {
 		Requests map[string]json.RawMessage `json:"requests"`
+		Claims   []json.RawMessage          `json:"claims"`
 	} `json:"resources"`
 }
 
@@ -132,6 +134,7 @@ type ExtenderPod struct {
 		Priority       *int32              `json:"priority"`
 		Containers     []ExtenderContainer `json:"containers"`
 		InitContainers []ExtenderContainer `json:"initContainers"`
+		ResourceClaims []json.RawMessage   `json:"resourceClaims"`
 	} `json:"spec"`
 }
 
@@ -379,7 +382,16 @@ func (h *Handler) standardPreempt(w http.ResponseWriter, r *http.Request) {
 	var inventory map[string]inventoryEntry
 	if h.inventoryPath != "" {
 		state := h.store.Snapshot()
-		inventory, _ = loadInventory(h.inventoryPath, time.Now().UnixMilli(), state.MaxAgeMillis)
+		loaded, loadErr := loadInventory(h.inventoryPath, time.Now().UnixMilli(), state.MaxAgeMillis)
+		if loadErr != nil {
+			// Meta victims still pass through, but the failure is no longer
+			// silent: an operator can see it and a corrupt inventory cannot be
+			// mistaken for a complete one.
+			h.registry.Add("inventory_load_errors_total", nil, 1)
+			log.Printf("extender: pod inventory %s: %v", h.inventoryPath, loadErr)
+		} else {
+			inventory = loaded
+		}
 	}
 	for name, meta := range args.NodeNameToMetaVictims {
 		result[name] = meta
@@ -648,26 +660,21 @@ type catalogCache struct {
 }
 
 func (h *Handler) standardCatalog() (map[string][]model.Card, error) {
+	h.catalog.mu.Lock()
+	defer h.catalog.mu.Unlock()
 	key, err := h.catalogKey()
 	if err != nil {
 		return nil, err
 	}
-	h.catalog.mu.Lock()
 	if h.catalog.cards != nil && h.catalog.key == key {
-		cards := h.catalog.cards
-		h.catalog.mu.Unlock()
-		return cards, nil
+		return h.catalog.cards, nil
 	}
-	h.catalog.mu.Unlock()
-
 	cards, err := h.loadStandardCatalog()
 	if err != nil {
 		return nil, err
 	}
-	h.catalog.mu.Lock()
 	h.catalog.key = key
 	h.catalog.cards = cards
-	h.catalog.mu.Unlock()
 	return cards, nil
 }
 
@@ -779,6 +786,20 @@ func extenderPod(pod *ExtenderPod) (model.Pod, error) {
 	}
 	if id == "" {
 		return model.Pod{}, fmt.Errorf("extender: pod has neither name nor uid")
+	}
+	// A DRA pod can request a GPU through a ResourceClaim instead of
+	// nvidia.com/gpu. The standard extender cannot resolve a claim to a card,
+	// so it must reject the request rather than treat the pod as CPU-only and
+	// admit it on every node.
+	if len(pod.Spec.ResourceClaims) > 0 {
+		return model.Pod{}, fmt.Errorf("extender: pod %q uses spec.resourceClaims; the standard extender does not resolve DRA claims", id)
+	}
+	for _, containers := range [][]ExtenderContainer{pod.Spec.Containers, pod.Spec.InitContainers} {
+		for _, container := range containers {
+			if len(container.Resources.Claims) > 0 {
+				return model.Pod{}, fmt.Errorf("extender: pod %q uses resources.claims; the standard extender does not resolve DRA claims", id)
+			}
+		}
 	}
 	annotations := pod.Metadata.Annotations
 	slices, err := podRequest(id, pod.Spec.Containers, pod.Spec.InitContainers, resourceGPU)

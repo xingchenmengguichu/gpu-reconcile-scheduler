@@ -3,12 +3,15 @@ package extender
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/metrics"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
@@ -626,5 +629,142 @@ func TestExtenderPodUsesInitContainerMaximum(t *testing.T) {
 	}
 	if parsed.Slices != 2 || parsed.MemoryMiB != 2048 {
 		t.Fatalf("app sum should win when it is larger: %+v", parsed)
+	}
+}
+
+func TestStandardPreemptCountsInventoryErrors(t *testing.T) {
+	path := standardSnapshot(t, []map[string]any{
+		standardCard("card-x", "node-a", 0, 10240, 1024, 9216),
+	})
+	handler := standardHandler(t, path)
+	badInventory := filepath.Join(t.TempDir(), "inventory.json")
+	if err := os.WriteFile(badInventory, []byte("{not json"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	handler.inventoryPath = badInventory
+	rec := postPath(t, handler.Mux(), "/extender/preempt", map[string]any{
+		"Pod": gpuPod("train", 1, 4096),
+		"NodeNameToMetaVictims": map[string]any{
+			"node-a": map[string]any{"Pods": []map[string]any{{"UID": "v1"}}},
+		},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var result ExtenderPreemptionResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := result.NodeNameToMetaVictims["node-a"]; !ok {
+		t.Fatal("an unreadable inventory must still pass meta victims through")
+	}
+	var metricsText bytes.Buffer
+	if err := handler.registry.WritePrometheus(&metricsText); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(metricsText.String(), "inventory_load_errors_total 1") {
+		t.Fatalf("inventory error was not counted:\n%s", metricsText.String())
+	}
+}
+
+func TestExtenderPodRejectsResourceClaims(t *testing.T) {
+	var pod ExtenderPod
+	if err := json.Unmarshal([]byte(`{"metadata":{"name":"dra-pod"},"spec":{"resourceClaims":[{"name":"gpu"}]}}`), &pod); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := extenderPod(&pod); err == nil || !strings.Contains(err.Error(), "resourceClaims") {
+		t.Fatalf("pod-level ResourceClaims error = %v", err)
+	}
+
+	path := standardSnapshot(t, []map[string]any{
+		standardCard("card-q", "node-quiet", 2, 10240, 8192, 2048),
+	})
+	h := standardHandler(t, path).Mux()
+	rec := postPath(t, h, "/extender/filter", map[string]any{
+		"Pod": map[string]any{
+			"metadata": map[string]any{"name": "dra-pod", "namespace": "default"},
+			"spec": map[string]any{
+				"containers": []map[string]any{{
+					"resources": map[string]any{"claims": []map[string]any{{"name": "gpu"}}},
+				}},
+			},
+		},
+		"NodeNames": []string{"node-quiet"},
+	})
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("status = %d, want 400; body = %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "resources.claims") {
+		t.Fatalf("body = %q", rec.Body.String())
+	}
+}
+
+func TestStandardCatalogConcurrentReloads(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "snapshot.json")
+	writeStandardSnapshot(t, path, []map[string]any{
+		standardCard("card-a", "node-a", 0, 10240, 10240, 0),
+	})
+	handler := standardHandler(t, path)
+	writeAtomic := func(cards []map[string]any) {
+		body := map[string]any{"sampled_at_millis": standardStamp, "cards": cards}
+		data, err := json.Marshal(body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		tmp := path + ".tmp"
+		if err := os.WriteFile(tmp, data, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		var renameErr error
+		for attempt := 0; attempt < 100; attempt++ {
+			renameErr = os.Rename(tmp, path)
+			if renameErr == nil {
+				break
+			}
+			time.Sleep(time.Millisecond)
+		}
+		if renameErr != nil {
+			t.Fatal(renameErr)
+		}
+	}
+	errCh := make(chan string, 8)
+	var wg sync.WaitGroup
+	for i := 0; i < 4; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for j := 0; j < 100; j++ {
+				cards, err := handler.standardCatalog()
+				if err != nil {
+					errCh <- err.Error()
+					return
+				}
+				if len(cards) != 1 {
+					errCh <- fmt.Sprintf("catalog has %d nodes", len(cards))
+					return
+				}
+			}
+		}()
+	}
+	for j := 0; j < 100; j++ {
+		node := "node-a"
+		card := "card-a"
+		if j%2 == 1 {
+			node, card = "node-b", "card-b"
+		}
+		writeAtomic([]map[string]any{standardCard(card, node, 0, 10240, 10240, 0)})
+	}
+	wg.Wait()
+	close(errCh)
+	for msg := range errCh {
+		t.Fatal(msg)
+	}
+	writeAtomic([]map[string]any{standardCard("card-c", "node-c", 0, 10240, 10240, 0)})
+	cards, err := handler.standardCatalog()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := cards["node-c"]; !ok || len(cards) != 1 {
+		t.Fatalf("cache did not converge on the last snapshot: %+v", cards)
 	}
 }
