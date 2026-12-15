@@ -35,7 +35,7 @@ This roadmap is directional, not a commitment. Items move when tests, evidence, 
 - Weighted service ledger: `ServiceLedger` is wired into the pre-registered `experiments/ledger-wiring` policy path and reported a negative endpoint-fairness result ([evidence](evidence/ledger-wiring.md)); no production queue/scorer consumes it yet.
 - Capacity audit: `pkg/audit` provides read-only A1–A4 checks and `gpu-reconcile-scheduler audit -input <json>` is the CLI consumer; a durable event stream and live ingestion remain open.
 - Queue and quota admission above the device layer: the boundary is documented in [quota-boundary.md](docs/architecture/quota-boundary.md) with a contract test; no queue controller/CRD/webhook is implemented.
-- Persistence and leader election for a multi-replica deployment: a JSON lease journal with an ordered-handoff epoch guard, same-host advisory writer lock and revision guard, compaction, `RestoreFromJournal`, `recover`, and the foreground `recover -watch` reclaim loop exist; multi-host leader election and distributed fencing remain open (G-26; draft [RFC 0001](docs/rfcs/0001-leader-election-fencing.md)), while a production admission-serving daemon remains a later step.
+- Persistence and leader election for a multi-replica deployment: a JSON lease journal with an ordered-handoff epoch guard, same-host advisory writer lock and revision guard, compaction, `RestoreFromJournal`, `recover`, and the foreground `recover -watch` reclaim loop with optional terminal retention exist; multi-host leader election and distributed fencing remain open (G-26; draft [RFC 0001](docs/rfcs/0001-leader-election-fencing.md)), while a production admission-serving daemon remains a later step.
 
 ## Later
 

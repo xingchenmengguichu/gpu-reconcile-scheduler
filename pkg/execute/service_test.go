@@ -92,6 +92,60 @@ func TestRecoveryServiceReclaimOnceReportsSaveFailure(t *testing.T) {
 	}
 }
 
+func TestRecoveryServiceReclaimOnceCompactsTerminalLeases(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "leases.json")
+	store, err := lease.OpenStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	card := model.Card{ID: "card-a", Node: "node-a", SliceCount: 4, MemoryMiB: 4096}
+	placement := model.Placement{Node: "node-a", CardID: "card-a"}
+	oldLease, err := store.Admit(model.Pod{ID: "pod-old", Slices: 1, MemoryMiB: 1024}, placement, card, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := store.Manager().Release(oldLease.ID, model.LeaseReleased, 2000); !ok {
+		t.Fatal("release old lease")
+	}
+	if err := store.Save(); err != nil {
+		t.Fatal(err)
+	}
+	liveLease, err := store.Admit(model.Pod{ID: "pod-live", Slices: 1, MemoryMiB: 1024}, placement, card, 3000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cards := []model.Card{{ID: "card-a", Node: "node-a", SliceCount: 4, MemoryMiB: 4096, DeclaredFreeMiB: 4096, MeasuredFreeMiB: 4096, MeasuredAtMillis: 3000}}
+	exec, restoredStore, initiallyReclaimed, err := RestoreFromJournal(path, cards, 3000, 60000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(initiallyReclaimed) != 0 {
+		t.Fatalf("initial reclaim = %+v", initiallyReclaimed)
+	}
+	service := &RecoveryService{
+		Executor:                exec,
+		Store:                   restoredStore,
+		IdleAfterMillis:         60000,
+		TerminalRetentionMillis: 5000,
+	}
+	reclaimed, err := service.ReclaimOnce(10000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reclaimed) != 0 {
+		t.Fatalf("reclaimed = %+v, want none", reclaimed)
+	}
+	reopened, err := lease.OpenStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leases := reopened.Manager().List()
+	if len(leases) != 1 || leases[0].ID != liveLease.ID || leases[0].State != model.LeaseActive {
+		t.Fatalf("leases after retention compaction = %+v, want live lease %s", leases, liveLease.ID)
+	}
+}
+
 func TestRecoveryServiceValidationAndCancel(t *testing.T) {
 	if _, err := (&RecoveryService{}).ReclaimOnce(1); err == nil {
 		t.Fatal("nil service should fail validation")
@@ -108,6 +162,9 @@ func TestRecoveryServiceValidationAndCancel(t *testing.T) {
 	}
 	if err := (&RecoveryService{Executor: exec, Store: store, IdleAfterMillis: -1}).Run(context.Background(), time.Second); err == nil {
 		t.Fatal("negative idle window should fail")
+	}
+	if _, err := (&RecoveryService{Executor: exec, Store: store, IdleAfterMillis: 1000, TerminalRetentionMillis: -1}).ReclaimOnce(1); err == nil {
+		t.Fatal("negative terminal retention should fail")
 	}
 	if err := service.Run(context.Background(), 0); err == nil {
 		t.Fatal("non-positive interval should fail")

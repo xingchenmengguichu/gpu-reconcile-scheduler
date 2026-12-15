@@ -119,8 +119,10 @@ The journal retains terminal leases so sequence numbers and audit history
 survive. `Store.Compact(beforeMillis)` removes terminal leases whose `EndMillis`
 is strictly before the cutoff, keeps live and newer terminal leases, and
 persists `next_seq` so a later admission cannot reuse a removed lease ID.
-`Compact` takes the writer lock and advances the revision; automatic retention
-scheduling is not wired into the recovery loop.
+`Compact` takes the writer lock and advances the revision. `RecoveryService`
+takes an optional `TerminalRetentionMillis` (zero disables) and `recover -watch`
+exposes it as `-retention`; each pass compacts terminal leases whose `EndMillis`
+is strictly before `now - retention`.
 
 ## Leader election boundary
 
@@ -166,16 +168,18 @@ it loads a telemetry snapshot, rejects stale/invalid timestamps and invalid
 occupancy, reclaims idle leases, and saves the result ([CLI](../integrations/cli.md)).
 Its optional `-watch` mode uses `execute.RecoveryService` to run a foreground
 single-writer reclaim loop, save the journal after each reclaiming pass, and
-shut down cleanly on interrupt; it serves no admissions and still has no
-multi-host leader election or distributed fencing. The library helpers and CLI
-remain single-writer tools; G-13 closes at the library/CLI boundary and G-27 at
-the journal-backed reclaim loop, not as a highly available scheduling daemon.
+shut down cleanly on interrupt; `-retention` optionally compacts terminal
+leases older than the retention window (zero disables, requires `-watch`). It
+serves no admissions and still has no multi-host leader election or distributed
+fencing. The library helpers and CLI remain single-writer tools; G-13 closes at
+the library/CLI boundary, G-27 at the journal-backed reclaim loop, and G-36 at
+optional retention wiring, not as a highly available scheduling daemon.
 
 ## Acceptance
 
 ```bash
 go test ./pkg/lease -run 'TestJournalRoundTripAndSequence|TestStoreRejectsDoubleAdmitAfterRestart|TestStoreTakeoverFencesOldWriter|TestStoreTakeoverStartsEpochOnMissingJournal|TestStoreCompactRemovesOldTerminalLeasesAndPreservesSequence|TestStoreConcurrentAdmitSerializesAcrossStores|TestStoreSaveRejectsStaleRevision|TestWriterLockBlocksAcrossProcesses|TestOpenStoreAcceptsLegacyJournalWithoutRevision|TestStoreRejectsPodLargerThanCard|TestOpenStoreRejectsCorruptJournal|TestJournalMissingFileIsEmpty' -v
-go test ./pkg/execute -run 'TestRestoreFromJournalReclaimsIdleAndKeepsLiveCapacity|TestRestoreFromJournalFailsClosedOnBadOccupancy' -v
+go test ./pkg/execute -run 'TestRestoreFromJournalReclaimsIdleAndKeepsLiveCapacity|TestRestoreFromJournalFailsClosedOnBadOccupancy|TestRecoveryServiceReclaimOnceCompactsTerminalLeases' -v
 go test ./pkg/lease ./pkg/execute
 go test ./internal/cli -run TestRecoverCommandReclaimsIdleAndKeepsLive -v
 ```
@@ -212,6 +216,8 @@ go test ./internal/cli -run TestRecoverCommandReclaimsIdleAndKeepsLive -v
   refuses to double-return capacity across a third open.
 - `TestRestoreFromJournalFailsClosedOnBadOccupancy` rejects a restored lease on
   a missing card or a fresh card that cannot hold it.
+- `TestRecoveryServiceReclaimOnceCompactsTerminalLeases` proves a retention
+  pass removes an old terminal lease while keeping a live lease.
 
 ## Reproduce
 
