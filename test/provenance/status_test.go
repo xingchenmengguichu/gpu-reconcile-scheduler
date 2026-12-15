@@ -1,0 +1,98 @@
+package provenance
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// TestStatusClaimsAreConsistent pins the status surfaces that drifted before:
+// a finding marked fixed in the gap register must not still be described as
+// open in the README, ROADMAP, design review, assessment, evidence page, or
+// paper. It is a small guard against stale prose, not a semantic proof.
+func TestStatusClaimsAreConsistent(t *testing.T) {
+	root := repoRoot(t)
+	forbidden := map[string][]string{
+		"README.md": {
+			"tracked P0 gap (F-01)",
+			"Known P0 gaps",
+		},
+		"ROADMAP.md": {
+			"open P0 (F-03)",
+		},
+		"docs/architecture/design-review.md": {
+			"not compiled in CI",
+		},
+		"docs/architecture/assessment-2026-12.md": {
+			"no generation-change test",
+			"At risk after a device-set change",
+			"F-03 and the adapter hooks remain open",
+		},
+		"evidence/idle-reclaim.md": {
+			"restart loses every lease",
+			"no persistence",
+		},
+		"paper/main.tex": {
+			"has no Kubernetes dependencies",
+			"persistence, and leader election are not implemented",
+		},
+	}
+	for name, phrases := range forbidden {
+		body, err := os.ReadFile(filepath.Join(root, name))
+		if err != nil {
+			t.Fatalf("read %s: %v", name, err)
+		}
+		text := string(body)
+		for _, phrase := range phrases {
+			if strings.Contains(text, phrase) {
+				t.Errorf("%s still contains stale phrase %q", name, phrase)
+			}
+		}
+	}
+
+	register, err := os.ReadFile(filepath.Join(root, "docs/operations/gap-register.md"))
+	if err != nil {
+		t.Fatalf("read gap register: %v", err)
+	}
+	for _, id := range []string{"G-02", "G-17", "G-18", "G-19", "G-22"} {
+		row := registerRow(t, string(register), id)
+		if !strings.HasSuffix(strings.TrimSpace(row), "| `done` |") {
+			t.Errorf("%s is not marked done in the gap register: %s", id, row)
+		}
+	}
+
+	assessment, err := os.ReadFile(filepath.Join(root, "docs/architecture/assessment-2026-12.md"))
+	if err != nil {
+		t.Fatalf("read assessment: %v", err)
+	}
+	text := string(assessment)
+	for _, id := range []string{"F-01", "F-02", "F-03", "F-04"} {
+		row := registerRow(t, text, "| "+id+" |")
+		if !strings.Contains(row, "**Fixed**") {
+			t.Errorf("%s is not marked Fixed in the assessment: %s", id, row)
+		}
+	}
+	if !strings.Contains(text, "**Fixed** in F-03") {
+		t.Error("assessment claim ladder does not record the F-03 fix")
+	}
+
+	alignment, err := os.ReadFile(filepath.Join(root, "docs/architecture/thesis-alignment-2026-12.md"))
+	if err != nil {
+		t.Fatalf("read thesis alignment: %v", err)
+	}
+	if !strings.Contains(string(alignment), "6e7bbd63") {
+		t.Error("thesis alignment does not pin the archive commit")
+	}
+}
+
+func registerRow(t *testing.T, table, id string) string {
+	t.Helper()
+	for _, line := range strings.Split(table, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), id) || strings.HasPrefix(strings.TrimSpace(line), "| "+id+" |") {
+			return line
+		}
+	}
+	t.Fatalf("no row for %s", id)
+	return ""
+}

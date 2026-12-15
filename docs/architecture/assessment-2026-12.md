@@ -38,7 +38,7 @@ These are the findings that the existing evidence pages and status tables did no
 |---|---|---|---|---|
 | F-01 | `Scorer.Score` documents that a card which cannot hold the request scores 0, but it checks slices only; a card with insufficient declared or measured memory can receive a positive score | `pkg/scoring/scoring.go:32-41` | **Fixed**: memory checks and `TestScoreRejectsInsufficientMemory` (G-17) | P0 |
 | F-02 | Gang `Reserve` checks basic memory/slices but runs the gate, stale/margin check, and feasibility checker only when `gate != nil`; the unsafe path can reserve a stale card | `pkg/gang/gang.go:172-203`; `ReserveWithGate` is the safe path | **Fixed**: feasibility runs unconditionally; `TestReserveRejectsStaleWithoutGate` (G-18) | P0 |
-| F-03 | The DRA allocator pool generation is fixed at 1 while the publisher keeps and bumps a different generation; `capacityOf` returns the allocator value. A device-set change can make a pinned claim carry a stale generation | `plugins/dra-driver/cmd/dra-driver/main.go:72-86`; `internal/driver/publisher.go:100-125`; `internal/driver/server.go:193-211` | Source verified; no generation-change test | P0 |
+| F-03 | The DRA allocator pool generation was fixed at 1 while the publisher kept and bumped a different generation; `capacityOf` returned the allocator value. A device-set change could make a pinned claim carry a stale generation | `plugins/dra-driver/internal/driver/publisher.go`; `server.go` | **Fixed**: the allocator owns the generation; the publisher adopts the stored value or bumps through `ReplacePool`; prepare rollback and unprepare ordering have tests (G-19) | P0 |
 | F-04 | `test/e2e/kind/run.sh` does not isolate `KUBECONFIG`, unlike the capacity, collector, and DRA scripts. A local run can act on the operator's current context | `test/e2e/kind/run.sh:57-78`; compare `capacity.sh` and `collector.sh` | **Fixed**: isolated `KUBECONFIG`; local e2e passed (G-22) | P0 |
 | F-05 | The Helm deployment hardcodes `-margin-mib=512` and `-max-age=10s`, so a `-config` file cannot change those values; the chart also has no writable volume for admin telemetry ingestion | `deploy/helm/gpu-reconcile-scheduler/templates/deployment.yaml:58-61,133-155` | Source verified; no rendered-chart test | P1 |
 | F-06 | The standard extender swallows inventory load errors and passes meta-victims through; a source audit also flags a catalog-cache stale-overwrite race and DRA pods without `nvidia.com/gpu` being admitted as non-GPU | `pkg/extender/standard.go:382,650-703`; `ExtenderPod` lacks `ResourceClaims` | Source verified for the error swallow; the race and DRA pod path need regression tests | P1 |
@@ -51,7 +51,7 @@ These are the findings that the existing evidence pages and status tables did no
 
 | Dimension | Score | Strongest evidence | Largest gap |
 |---|---:|---|---|
-| Mechanism correctness | 7.5 | `go test ./...`, contract tests, [reconcile gate](../../evidence/reconcile-gate.md), [DRA conformance](../../evidence/dra-conformance.md) | F-01/F-02 fixed with regression tests; F-03 DRA generation; adapter hooks not implemented |
+| Mechanism correctness | 7.5 | `go test ./...`, contract tests, [reconcile gate](../../evidence/reconcile-gate.md), [DRA conformance](../../evidence/dra-conformance.md) | F-01/F-02/F-03 fixed with regression tests; adapter hooks not implemented |
 | Evidence discipline | 9.0 | 15 claim pages, `test/provenance`, pinned demo lines, negative results in [dense sensitivity](../../evidence/dense-sensitivity.md) and [dense capacity](../../evidence/dense-capacity.md) | Some status surfaces are stale; the register is new |
 | Simulation fidelity | 6.5 | [Real-gap re-measurement](../../evidence/real-gap-remeasurement.md), [small-pod anchor](../../evidence/small-pod-anchor.md), kind DRA/collector | No real cluster or multi-node GPU; traces are synthetic |
 | Scale and performance | 6.0 | Four microbenchmarks (`BenchmarkSnapshot`, `BenchmarkAllocate`, `BenchmarkDecision`, `BenchmarkScore`), dense 5,000 pods / 80 cards | No 10k-card p99 or sustained-scale evidence |
@@ -78,7 +78,7 @@ Completeness, listed separately: **7.0**. The reference loop is complete and evi
 | Mechanism | The collector image can push a snapshot and drive the standard filter | [Collector push](../../evidence/collector-push.md) | Proven in the kind e2e |
 | Contract | A score never overrides a hard constraint | — | **Fixed** in F-01; regression test |
 | Contract | Gang reservation always re-checks the gate and feasibility | — | **Fixed** via unconditional feasibility; regression test |
-| Contract | The DRA pool generation is a single source of truth | — | **At risk after a device-set change**; F-03 |
+| Contract | The DRA pool generation is a single source of truth | `TestPublisherBumpsGenerationOnDeviceChange`, `TestPublisherPublishesAndBumpsGeneration` | **Fixed** in F-03; regression tests |
 | Contract | E2E scripts are isolated from the operator's kubeconfig | — | **Fixed for `run.sh`**; capacity, collector, and DRA already isolated |
 | Effect | Dense light-edge traces show 8,690 declared-only failed starts → 0 gated | [Dense packing](../../evidence/dense-packing.md) | Conditional: synthetic trace |
 | Effect | The gate's zero-failure property is not a universal start-rate win | [Dense sensitivity](../../evidence/dense-sensitivity.md), [dense capacity](../../evidence/dense-capacity.md) | Conditioned and partly negative |
@@ -121,7 +121,7 @@ The framework adapter is the largest plugin gap:
 - `plugins/kube-scheduler/go.mod` pins `k8s.io/api` and `k8s.io/kube-scheduler` v0.35.12; `ci/plugin module` runs `go vet`, `go build`, and `go test` with `-tags k8s`. The tagged adapter compiles and passes interface conformance. The hook bodies and conversion are still TODOs.
 - PreFilter, Reserve, PreBind, and Bind adapters are absent; the preempt path has a planner but no eviction integration.
 
-The DRA driver is a separate nested module and does not depend on the framework adapter. It has a real kubelet registration path, ResourceSlice publication, CDI generation, and a file-backed prepared-claim journal; its backend is still synthetic. F-03 is a generation-consistency risk, not a claim that the current conformance tests fail.
+The DRA driver is a separate nested module and does not depend on the framework adapter. It has a real kubelet registration path, ResourceSlice publication, CDI generation, and a file-backed prepared-claim journal; its backend is still synthetic. F-03 is fixed: the allocator owns the pool generation, the publisher adopts or bumps it through `ReplacePool`, and a partial prepare rolls back its allocations, CDI spec, and state entries.
 
 The extender's fail-open behavior matters for the Kubernetes path: an inventory error is silently ignored (F-06), and a DRA pod without an `nvidia.com/gpu` request is not recognized as a GPU claim. Those need explicit tests before the extender is described as safe for DRA workloads.
 
@@ -192,7 +192,7 @@ Next: the 10k scale evidence (G-03), the adapter hooks (G-01), and the remaining
 - A published, digest-pinned image or SBOM before the release is approved.
 - That the extender chooses or attaches a device; the DRA driver is the device path.
 - That the framework adapter's hooks are implemented because the tagged build is green; the build proves compilation and interface conformance, not hook behavior.
-- That the scorer or gang path is hard-constraint-safe beyond the covered regression tests; F-03 and the adapter hooks remain open.
+- That the scorer or gang path is hard-constraint-safe beyond the covered regression tests; the adapter hooks remain open.
 
 ## Reproduce
 

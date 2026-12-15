@@ -64,7 +64,7 @@ The contribution is the gate and the occupancy contract.
 | Bind | `pkg/plugin` calls an injected callback; the adapter is absent | The plugin must not bind directly; the kubelet does |
 | Preempt | `pkg/preempt` plans victims with gate/freshness checks | Eviction API integration and a transactional executor |
 
-The plugin module is a scaffold behind a build tag. It does not import Kubernetes libraries in the default build. The tagged code is not compiled in CI and the adapter hooks are TODOs; see G-01 in the [gap register](../operations/gap-register.md).
+The plugin module is a scaffold behind a build tag. It does not import Kubernetes libraries in the default build. The tagged code is compiled and interface-conformance tested in CI, but the adapter hooks are still TODOs; see G-01 in the [gap register](../operations/gap-register.md).
 
 ## Comparison with upstream
 
