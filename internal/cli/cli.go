@@ -19,6 +19,7 @@ Commands:
   config    validate a JSON configuration file
   audit     check capacity invariants over a JSON snapshot
   recover   restore a lease journal, reclaim idle leases, and save the result
+  serve     serve the single-writer journal-backed admission API
   version   print the build version
 
 Run "gpu-reconcile-scheduler <command> -h" for command flags.
@@ -49,6 +50,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return runAudit(args[1:], stdout, stderr)
 	case "recover":
 		return runRecover(args[1:], stdout, stderr)
+	case "serve":
+		return runServe(args[1:], stderr)
 	case "version":
 		return runVersion(args[1:], stdout, stderr)
 	case "help", "-h", "--help":

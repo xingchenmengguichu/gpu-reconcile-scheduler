@@ -1,0 +1,88 @@
+package cli
+
+import (
+	"context"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/admission"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/lease"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/reconcile"
+)
+
+func runServe(args []string, stderr io.Writer) int {
+	fs := flag.NewFlagSet("serve", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	addr := fs.String("addr", ":8080", "listen address")
+	journal := fs.String("journal", "", "lease journal file (required)")
+	margin := fs.Int64("margin-mib", 512, "reconciliation margin in MiB")
+	maxAge := fs.Duration("max-age", 10*time.Second, "maximum telemetry sample age; zero disables")
+	idleAfter := fs.Duration("idle-after", 5*time.Minute, "expire active leases idle for at least this duration")
+	retention := fs.Duration("retention", 0, "remove terminal leases ended older than this duration; 0 disables")
+	interval := fs.Duration("interval", 30*time.Second, "reclaim loop interval")
+	tlsCert := fs.String("tls-cert", "", "TLS certificate file; requires -tls-key")
+	tlsKey := fs.String("tls-key", "", "TLS key file; requires -tls-cert")
+	authToken := fs.String("auth-token", os.Getenv("ADMISSION_AUTH_TOKEN"), "shared bearer token; empty disables authentication")
+	if err := fs.Parse(args); err != nil {
+		return 2
+	}
+	if *journal == "" {
+		fmt.Fprintln(stderr, "serve: -journal is required")
+		return 2
+	}
+	if (*tlsCert == "") != (*tlsKey == "") {
+		fmt.Fprintln(stderr, "serve: both -tls-cert and -tls-key are required for TLS")
+		return 2
+	}
+	if *margin < 0 {
+		fmt.Fprintln(stderr, "serve: -margin-mib must be >= 0")
+		return 2
+	}
+	if *maxAge < 0 {
+		fmt.Fprintln(stderr, "serve: -max-age must be >= 0")
+		return 2
+	}
+	if *idleAfter < 0 {
+		fmt.Fprintln(stderr, "serve: -idle-after must be >= 0")
+		return 2
+	}
+	if *retention < 0 {
+		fmt.Fprintln(stderr, "serve: -retention must be >= 0")
+		return 2
+	}
+	if *retention > 0 && retention.Milliseconds() == 0 {
+		fmt.Fprintln(stderr, "serve: -retention must be 0 or at least 1ms")
+		return 2
+	}
+	if *interval <= 0 {
+		fmt.Fprintln(stderr, "serve: -interval must be > 0")
+		return 2
+	}
+	store, err := lease.OpenStore(*journal)
+	if err != nil {
+		fmt.Fprintf(stderr, "serve: %v\n", err)
+		return 1
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if err := admission.Run(ctx, admission.ServerOptions{
+		Addr:            *addr,
+		Store:           store,
+		Gate:            reconcile.Gate{MarginMiB: *margin, MaxAgeMillis: maxAge.Milliseconds()},
+		Token:           *authToken,
+		TLSCert:         *tlsCert,
+		TLSKey:          *tlsKey,
+		IdleAfterMillis: idleAfter.Milliseconds(),
+		RetentionMillis: retention.Milliseconds(),
+		Interval:        *interval,
+	}); err != nil {
+		fmt.Fprintf(stderr, "serve: %v\n", err)
+		return 1
+	}
+	return 0
+}
