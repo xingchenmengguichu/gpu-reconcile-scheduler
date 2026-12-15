@@ -20,8 +20,9 @@ type DeclaredView struct {
 
 // DeclaredCard overrides one card's declared view. A nil field is unchanged.
 type DeclaredCard struct {
-	DeclaredFreeMiB *int64 `json:"declared_free_mib,omitempty"`
-	UsedSlices      *int   `json:"used_slices,omitempty"`
+	DeclaredFreeMiB  *int64 `json:"declared_free_mib,omitempty"`
+	UsedSlices       *int   `json:"used_slices,omitempty"`
+	SensitiveUsedMiB *int64 `json:"sensitive_used_mib,omitempty"`
 }
 
 // LoadDeclared reads the optional declared view. Unknown fields and an empty
@@ -79,6 +80,13 @@ func ApplyDeclared(snapshot *Snapshot, view DeclaredView) error {
 				return fmt.Errorf("telemetry: card %q used slices %d outside 0..%d", id, value, card.SliceCount)
 			}
 			card.UsedSlices = value
+		}
+		if entry.SensitiveUsedMiB != nil {
+			value := *entry.SensitiveUsedMiB
+			if value < 0 || value > card.UsedMiB || value > card.MemoryMiB {
+				return fmt.Errorf("telemetry: card %q sensitive used %d outside 0..%d", id, value, card.UsedMiB)
+			}
+			card.SensitiveUsedMiB = value
 		}
 	}
 	return nil

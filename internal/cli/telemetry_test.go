@@ -15,10 +15,11 @@ import (
 
 func TestTelemetryCollectPushes(t *testing.T) {
 	var snapshot telemetry.Snapshot
-	var method, authorization string
+	var method, authorization, nodeQuery string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		method = r.Method
 		authorization = r.Header.Get("Authorization")
+		nodeQuery = r.URL.Query().Get("node")
 		if err := json.NewDecoder(r.Body).Decode(&snapshot); err != nil {
 			t.Errorf("decode pushed snapshot: %v", err)
 		}
@@ -49,11 +50,107 @@ func TestTelemetryCollectPushes(t *testing.T) {
 	if authorization != "Bearer secret" {
 		t.Fatalf("authorization = %q", authorization)
 	}
+	if nodeQuery != "node-0" {
+		t.Fatalf("node query = %q, want node-0 appended by the CLI", nodeQuery)
+	}
 	if len(snapshot.Cards) != 2 || snapshot.Cards[0].ID != "card-0" {
 		t.Fatalf("pushed snapshot = %+v", snapshot)
 	}
 	if !strings.Contains(stdout.String(), "pushed 2 card(s)") {
 		t.Fatalf("stdout = %q", stdout.String())
+	}
+}
+
+func TestTelemetryCollectDeclaredSensitiveRoundTrip(t *testing.T) {
+	var snapshot telemetry.Snapshot
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&snapshot); err != nil {
+			t.Errorf("decode pushed snapshot: %v", err)
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	dir := t.TempDir()
+	input := filepath.Join(dir, "gpu.csv")
+	output := filepath.Join(dir, "snapshot.json")
+	declared := filepath.Join(dir, "declared.json")
+	if err := os.WriteFile(input, []byte("0, 8188, 1234, 6954\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(declared, []byte(`{"cards":{"card-0":{"declared_free_mib":6144,"used_slices":2,"sensitive_used_mib":512}}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	code := runTelemetry([]string{
+		"collect", "-input", input, "-output", output, "-node", "node-0",
+		"-declared-file", declared, "-push-url", server.URL,
+	}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("code = %d, stderr = %s", code, stderr.String())
+	}
+	if snapshot.Cards[0].SensitiveUsedMiB != 512 {
+		t.Fatalf("sensitive used did not round-trip: %+v", snapshot.Cards[0])
+	}
+	if snapshot.Cards[0].DeclaredFreeMiB == nil || *snapshot.Cards[0].DeclaredFreeMiB != 6144 {
+		t.Fatalf("declared free did not round-trip: %+v", snapshot.Cards[0])
+	}
+}
+
+func TestTelemetryCollectRejectsMismatchedPushNode(t *testing.T) {
+	requests := 0
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests++
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	dir := t.TempDir()
+	input := filepath.Join(dir, "gpu.csv")
+	output := filepath.Join(dir, "snapshot.json")
+	if err := os.WriteFile(input, []byte("0, 8188, 1234, 6954\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	code := runTelemetry([]string{
+		"collect", "-input", input, "-output", output, "-node", "node-0",
+		"-push-url", server.URL + "/admin/telemetry?node=node-1",
+	}, &stdout, &stderr)
+	if code != 1 {
+		t.Fatalf("code = %d, want 1", code)
+	}
+	if !strings.Contains(stderr.String(), "does not match") {
+		t.Fatalf("stderr = %q", stderr.String())
+	}
+	if requests != 0 {
+		t.Fatalf("mismatched push sent %d request(s)", requests)
+	}
+}
+
+func TestTelemetryCollectAcceptsMatchingPushNode(t *testing.T) {
+	var nodeQuery string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		nodeQuery = r.URL.Query().Get("node")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	dir := t.TempDir()
+	input := filepath.Join(dir, "gpu.csv")
+	output := filepath.Join(dir, "snapshot.json")
+	if err := os.WriteFile(input, []byte("0, 8188, 1234, 6954\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	code := runTelemetry([]string{
+		"collect", "-input", input, "-output", output, "-node", "node-0",
+		"-push-url", server.URL + "/admin/telemetry?node=node-0",
+	}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("code = %d, stderr = %s", code, stderr.String())
+	}
+	if nodeQuery != "node-0" {
+		t.Fatalf("node query = %q", nodeQuery)
 	}
 }
 

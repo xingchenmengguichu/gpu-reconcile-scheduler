@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/telemetry"
@@ -82,7 +83,7 @@ func runTelemetry(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "telemetry collect: -push-timeout must be > 0")
 			return 2
 		}
-		if err := pushSnapshot(*pushURL, os.Getenv(*tokenEnv), *pushTimeout, snapshot); err != nil {
+		if err := pushSnapshot(*pushURL, *node, os.Getenv(*tokenEnv), *pushTimeout, snapshot); err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1
 		}
@@ -91,7 +92,7 @@ func runTelemetry(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func pushSnapshot(rawURL, token string, timeout time.Duration, snapshot telemetry.Snapshot) error {
+func pushSnapshot(rawURL, node, token string, timeout time.Duration, snapshot telemetry.Snapshot) error {
 	parsed, err := url.Parse(rawURL)
 	if err != nil {
 		return fmt.Errorf("telemetry collect: invalid -push-url: %w", err)
@@ -102,11 +103,24 @@ func pushSnapshot(rawURL, token string, timeout time.Duration, snapshot telemetr
 	if parsed.Host == "" {
 		return fmt.Errorf("telemetry collect: -push-url has no host")
 	}
+	node = strings.TrimSpace(node)
+	if node == "" {
+		return fmt.Errorf("telemetry collect: -node is required with -push-url")
+	}
+	query := parsed.Query()
+	if existing := strings.TrimSpace(query.Get("node")); existing != "" {
+		if existing != node {
+			return fmt.Errorf("telemetry collect: -push-url node %q does not match -node %q", existing, node)
+		}
+	} else {
+		query.Set("node", node)
+		parsed.RawQuery = query.Encode()
+	}
 	data, err := json.Marshal(snapshot)
 	if err != nil {
 		return fmt.Errorf("telemetry collect: encode snapshot: %w", err)
 	}
-	request, err := http.NewRequest(http.MethodPost, rawURL, bytes.NewReader(data))
+	request, err := http.NewRequest(http.MethodPost, parsed.String(), bytes.NewReader(data))
 	if err != nil {
 		return fmt.Errorf("telemetry collect: build push request: %w", err)
 	}
