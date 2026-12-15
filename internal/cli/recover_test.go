@@ -126,6 +126,36 @@ func TestRecoverCommandJSONSummary(t *testing.T) {
 	}
 }
 
+func TestRecoverCommandPreservesJournalEpoch(t *testing.T) {
+	journalPath, snapshotPath := writeRecoverFixtures(t, []model.Lease{{
+		ID: "lease-1", PodID: "pod-1", Placement: model.Placement{Node: "node-a", CardID: "card-0"},
+		State: model.LeaseActive, StartMillis: 500, LastActiveMillis: 8000,
+		MemoryMiB: 1024, Slices: 1,
+	}}, recoverSnapshotFixture)
+	store, err := lease.OpenStore(journalPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Takeover(); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	code := Run([]string{
+		"recover", "-journal", journalPath, "-snapshot", snapshotPath,
+		"-now-millis", "9000", "-idle-after", "5s",
+	}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("code = %d, stderr = %s", code, stderr.String())
+	}
+	reopened, err := lease.OpenStore(journalPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reopened.Epoch() != 1 {
+		t.Fatalf("epoch after recover = %d, want 1", reopened.Epoch())
+	}
+}
+
 func TestRecoverCommandRejectsBadInputAndFailsClosed(t *testing.T) {
 	dir := t.TempDir()
 	journalPath, snapshotPath := writeRecoverFixtures(t, []model.Lease{{
