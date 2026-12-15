@@ -23,11 +23,13 @@ func TestStatusClaimsAreConsistent(t *testing.T) {
 		},
 		"docs/architecture/design-review.md": {
 			"not compiled in CI",
+			"10k-card p99 budget is still open",
 		},
 		"docs/architecture/assessment-2026-12.md": {
 			"no generation-change test",
 			"At risk after a device-set change",
 			"F-03 and the adapter hooks remain open",
+			"No 10k-card p99 or sustained-scale evidence",
 		},
 		"evidence/idle-reclaim.md": {
 			"restart loses every lease",
@@ -55,7 +57,7 @@ func TestStatusClaimsAreConsistent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read gap register: %v", err)
 	}
-	for _, id := range []string{"G-02", "G-17", "G-18", "G-19", "G-22"} {
+	for _, id := range []string{"G-02", "G-03", "G-17", "G-18", "G-19", "G-20", "G-21", "G-22", "G-23", "G-24"} {
 		row := registerRow(t, string(register), id)
 		if !strings.HasSuffix(strings.TrimSpace(row), "| `done` |") {
 			t.Errorf("%s is not marked done in the gap register: %s", id, row)
@@ -67,7 +69,7 @@ func TestStatusClaimsAreConsistent(t *testing.T) {
 		t.Fatalf("read assessment: %v", err)
 	}
 	text := string(assessment)
-	for _, id := range []string{"F-01", "F-02", "F-03", "F-04"} {
+	for _, id := range []string{"F-01", "F-02", "F-03", "F-04", "F-05", "F-06", "F-07", "F-09"} {
 		row := registerRow(t, text, "| "+id+" |")
 		if !strings.Contains(row, "**Fixed**") {
 			t.Errorf("%s is not marked Fixed in the assessment: %s", id, row)

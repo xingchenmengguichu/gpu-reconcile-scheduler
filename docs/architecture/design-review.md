@@ -34,8 +34,9 @@ The contribution is the gate and the occupancy contract.
 
 - The demo numbers are deterministic and checked by `make docs-check` against the simulator, both README files, and the evidence pages.
 - A larger controlled matrix from an earlier archive is not reproduced in this repository. The evidence pages state only what the shipped commands print; do not cite the earlier numbers as results of this repository.
-- There is no same-workload comparison against HAMi, Volcano, Kueue, or KAI. The project does not claim one.
+- There is no same-workload comparison against HAMi, Volcano, Kueue, or KAI. The project does not claim one. Local evidence is a policy-level comparison matrix (`evidence/comparison-matrix.md`) and a 10k-card single-process scale probe (`evidence/scale-10k.md`); both state their synthetic limits.
 - There is no real-cluster validation and no real OOM measurement. The single-card anchor measures free-memory accounting only.
+- Decision-level noise evidence exists (`evidence/telemetry-noise.md`): at σ=64 MiB and margin 128 MiB, false admits are 0.021% and false rejects 1.382%; stale samples are rejected. It uses synthetic independent noise, not real DCGM traces.
 
 ## Failure modes and scale limits
 
@@ -48,7 +49,7 @@ The contribution is the gate and the occupancy contract.
 | Multiple replicas | Two schedulers can admit the same card | No leader election or distributed lock |
 | Extender timeout | The caller decides whether to fall back | The extender has server timeouts and a request size limit, but no circuit breaker |
 | Untrusted caller | The extender can serve TLS and check an optional bearer token; it does not identify the scheduler | It assumes a trusted in-cluster caller |
-| Large candidate set | Scoring is linear in cards; the ledger grows with tenants | Benchmarks cover scoring, snapshots, and allocation; a 10k-card p99 budget is still open |
+| Large candidate set | Scoring is linear in cards; the ledger grows with tenants | A single-process 10k-card / 1k-tenant probe measures p99 1.51-2.00 ms on one Windows host (budgets 25/100 ms, `evidence/scale-10k.md`); it is not a fleet or production budget |
 | Privileged forgery | A node root can forge both channels | The gate is not an authentication boundary |
 | Multi-node fabric | The scheduler does not see collective communication | No topology model |
 
@@ -80,9 +81,9 @@ The gate is complementary to these systems. It could sit inside a scheduler, und
 ## Open questions
 
 1. Can the gate run inside kube-scheduler's PreFilter and Reserve without a separate extender?
-2. What is the false-reject rate under noisy or delayed telemetry?
+2. What is the false-reject rate under noisy or delayed telemetry? Partially answered by the synthetic decision-level sweep: at σ=64 MiB and margin 128 MiB, false admits 0.021%, false rejects 1.382%, stale accepts 0 (`evidence/telemetry-noise.md`); real DCGM noise and delayed/correlated traces remain open.
 3. How should leases persist and recover after a restart? Partially answered: a single-writer journal and restart tests exist (G-02); leader election, fencing, service wiring, and reclaim after restore remain (G-13).
-4. What is the p99 decision latency at 10,000 cards and 1,000 tenants?
+4. What is the p99 decision latency at 10,000 cards and 1,000 tenants? Partially answered on one Windows host: full-scan gate/scored p99 1.51-2.00 ms, 500 samples per path (`evidence/scale-10k.md`); it does not cover other hardware, bind/API calls, or concurrent load.
 5. Does the cumulative ledger compose with quota borrowing?
 6. What margin policy fits each GPU model and driver version?
 
@@ -91,7 +92,7 @@ The gate is complementary to these systems. It could sit inside a scheduler, und
 - Run `make demo`; a drifted line fails `make docs-check`.
 - Re-run the reference scenarios; if you add a controlled matrix, keep its harness and raw output in the repository with a command.
 - Add a same-workload HAMi or Volcano comparison; the project currently has none.
-- Inject telemetry noise and measure false rejects.
+- Inject telemetry noise and measure false rejects: the synthetic gate sweep is `experiments/telemetry-noise` (`evidence/telemetry-noise.md`); real telemetry noise remains an owner-gated run.
 - Run the plugin against a kind cluster and check Reserve/PreBind rollback.
 
 ## Bottom line
