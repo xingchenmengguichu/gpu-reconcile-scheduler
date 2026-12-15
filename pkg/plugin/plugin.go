@@ -1,7 +1,6 @@
 // Package plugin implements the scheduler-agnostic plugin lifecycle: Filter,
-// Score, Reserve, PreBind, Unreserve, and Bind. The kube-scheduler adapter is a
-// scaffold; this core is a library that a future adapter can call. The core
-// does not import Kubernetes types.
+// Score, Reserve, PreBind, Unreserve, and Bind. The tagged kube-scheduler
+// adapter calls this core; the core does not import Kubernetes types.
 package plugin
 
 import (

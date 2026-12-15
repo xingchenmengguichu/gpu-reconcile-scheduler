@@ -204,4 +204,37 @@ EOF
 grep -Fq '"config_version": "v1"' "$tmp/config.out" ||
   fail "config validate rejected the fixture: $(cat "$tmp/config.out")"
 
-echo "local-smoke: ok (filter admit/reject, DRA rejection, prioritize, audit, config)"
+now_ms="$(( $(date +%s) * 1000 + 5000 ))"
+idle_ms="$((now_ms - 60000))"
+live_ms="$((now_ms - 1000))"
+cat >"$tmp/recover-journal.json" <<EOF
+{
+  "version": 1,
+  "leases": [
+    {
+      "ID": "lease-1", "PodID": "pod-idle",
+      "Placement": {"Node": "node-a", "CardID": "card-0"},
+      "State": "active", "StartMillis": 1000, "EndMillis": 0,
+      "LastActiveMillis": $idle_ms, "MemoryMiB": 1024, "Slices": 1,
+      "Tenant": "", "Sensitive": false
+    },
+    {
+      "ID": "lease-2", "PodID": "pod-live",
+      "Placement": {"Node": "node-a", "CardID": "card-0"},
+      "State": "active", "StartMillis": 1000, "EndMillis": 0,
+      "LastActiveMillis": $live_ms, "MemoryMiB": 1024, "Slices": 1,
+      "Tenant": "", "Sensitive": false
+    }
+  ]
+}
+EOF
+"$bin" recover -journal "$tmp/recover-journal.json" -snapshot "$tmp/snapshot.json" \
+  -now-millis "$now_ms" -idle-after 30s >"$tmp/recover.out"
+grep -Fq 'recover: recovered 1 card(s); reclaimed 1 lease(s); remaining 1 live lease(s)' "$tmp/recover.out" ||
+  fail "recover did not reclaim the idle lease: $(cat "$tmp/recover.out")"
+grep -Fq 'recover: reclaimed lease-1 pod=pod-idle card=card-0' "$tmp/recover.out" ||
+  fail "recover did not report the idle lease: $(cat "$tmp/recover.out")"
+grep -Fq 'recover: live lease-2 pod=pod-live card=card-0 state=active' "$tmp/recover.out" ||
+  fail "recover did not keep the live lease: $(cat "$tmp/recover.out")"
+
+echo "local-smoke: ok (filter admit/reject, DRA rejection, prioritize, audit, config, recover)"

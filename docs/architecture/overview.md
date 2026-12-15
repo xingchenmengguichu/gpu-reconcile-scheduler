@@ -93,23 +93,24 @@ in place.
 |---|---|---|
 | Reference core and simulator | Stable | Seven interfaces; deterministic scenarios |
 | Core exporter | Reference | `gpu-reconcile-scheduler exporter`; scenario or snapshot-file metrics, not a controller |
-| Plugin core | Beta | `pkg/plugin`; Filter, Score, Reserve, PreBind, Unreserve, Bind callback; tested library, no production adapter yet |
+| Plugin core | Beta | `pkg/plugin`; Filter, Score, Reserve, PreBind, Unreserve, Bind callback; tagged kube-scheduler adapter tested in CI, no real cluster run |
 | HTTP decision service | Beta | Card-based filter, prioritize, and preemption planning; no bind |
 | Standard kube-scheduler extender | Beta | `/extender/{filter,prioritize,preempt}`; node-level; needs a telemetry snapshot; no device enforcement |
-| Gang and preemption planning | Beta | `pkg/gang`, `pkg/preempt`; planning only |
-| CLI and MCP | Beta | `cmd/gpu-reconcile-scheduler`; read-only MCP tools |
+| Gang and preemption planning | Beta | `pkg/gang` all-or-none planning; `pkg/preempt` planner plus transactional executor over injected eviction/bind hooks; no real Eviction API client |
+| CLI and MCP | Beta | `cmd/gpu-reconcile-scheduler`; read-only MCP tools plus `recover` for the single-writer lease journal |
 | Operator console | Beta | Separate admin listener; disabled by default |
 | Observability | Beta | Prometheus, Alertmanager, Grafana, file telemetry |
-| kube-scheduler framework adapter | Alpha | Framework adapter stubs; needs the kube-scheduler dependency; the standard HTTP extender is the supported path |
+| kube-scheduler framework adapter | Alpha | Tagged adapter implements PreFilter validation/caching, Filter/Score/Reserve/PreBind/Unreserve/Bind with an injected CardSource; no real cluster conformance or device enforcement |
 
 The extender is a separate process. It serves a card-based API for a caller that
 already knows the cards, and the standard kube-scheduler extender protocol under
 `/extender` for a scheduler that sends nodes. The standard path reads a telemetry
 snapshot keyed by node and returns node names or scores; it never chooses or
-attaches a device. The plugin core is tested; the kube-scheduler framework
-adapter is a skeleton until the framework dependency is available. Neither
-adapter owns leases; the core does. A deployment that moves lease ownership into
-a plugin needs an RFC and a persistence design.
+attaches a device. The plugin core is tested; the tagged kube-scheduler
+framework adapter implements its hooks with an injected CardSource, but has no
+real kube-scheduler cluster run or device enforcement. Neither adapter owns
+leases; the core does. A deployment that moves lease ownership into a plugin
+needs an RFC and a persistence design.
 
 ## Design boundaries
 

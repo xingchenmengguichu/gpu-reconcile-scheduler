@@ -6,7 +6,7 @@ No. It is a research prototype. The reference core is in-memory and single-proce
 
 ## Does it replace kube-scheduler?
 
-No. The supported integration path is the HTTP decision service. It serves a card-based protocol for a controller that already knows the cards, and the standard kube-scheduler extender protocol under `/extender` (`urlPrefix: .../extender`). The kube-scheduler framework adapter is still a scaffold: its Filter and Score hooks are stubs, and it does not implement Reserve, PreBind, or Bind. The extender chooses nodes, not devices; the core owns leases.
+No. The supported integration path is the HTTP decision service. It serves a card-based protocol for a controller that already knows the cards, and the standard kube-scheduler extender protocol under `/extender` (`urlPrefix: .../extender`). The tagged kube-scheduler framework adapter implements PreFilter validation/caching, Filter, Score, Reserve, PreBind, Unreserve, and a Bind callback over an injected `CardSource`, but it has no real kube-scheduler cluster run or device enforcement. The extender chooses nodes, not devices; the core owns leases.
 
 ## What is reconciliation?
 

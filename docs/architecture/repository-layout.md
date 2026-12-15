@@ -11,7 +11,7 @@ new contributor who knows Go but has not seen this repository.
 | `pkg/` | The public library surface. Each subdirectory is one Go package | Yes |
 | `internal/` | Private implementation used by the CLI and MCP server | No, by the Go toolchain |
 | `api/` | Wire types shared by the HTTP API and adapters | Yes |
-| `plugins/` | Adapter artifacts: the partition planner binary, the kube-scheduler scaffold, and the nested-module DRA driver | Depends on the plugin; see below |
+| `plugins/` | Adapter artifacts: the partition planner binary, the tagged kube-scheduler adapter, and the nested-module DRA driver | Depends on the plugin; see below |
 | `deploy/` | Helm, Kustomize, container files, dashboards, local observability stack | No |
 | `test/` | Contract, dashboard, provenance, and end-to-end tests | No |
 | `hack/` | Verification and build scripts, including the repository guards | No |

@@ -17,11 +17,22 @@ func TestStatusClaimsAreConsistent(t *testing.T) {
 		"README.md": {
 			"tracked P0 gap (F-01)",
 			"Known P0 gaps",
+			"framework adapter remains a scaffold",
+			"kube-scheduler scaffold",
+			"framework hooks (G-01)",
+		},
+		"README.zh-CN.md": {
+			"| kube-scheduler adapter | scaffold |",
 		},
 		"ROADMAP.md": {
 			"open P0 (F-03)",
 			"it has no consumer or CLI",
 			"wire the library into a queue or scorer",
+			"framework adapter is a scaffold",
+		},
+		"docs/faq.md": {
+			"framework adapter is still a scaffold",
+			"Filter and Score hooks are stubs",
 		},
 		"docs/architecture/design-review.md": {
 			"not compiled in CI",
@@ -29,6 +40,7 @@ func TestStatusClaimsAreConsistent(t *testing.T) {
 			"adapter hooks are still TODOs",
 			"reclaim after restore and any background controller are unproven",
 			"| PreFilter | Absent |",
+			"framework adapter is a scaffold",
 		},
 		"docs/architecture/assessment-2026-12.md": {
 			"no generation-change test",
@@ -42,6 +54,19 @@ func TestStatusClaimsAreConsistent(t *testing.T) {
 			"hook bodies and conversion are still TODOs",
 			"PreFilter, Reserve, PreBind, and Bind adapters are absent",
 			"PreFilter and real kube-scheduler conformance remain open",
+		},
+		"docs/architecture/overview.md": {
+			"Framework adapter stubs",
+			"framework adapter is a skeleton",
+			"no production adapter yet",
+			"planning only",
+		},
+		"docs/architecture/repository-layout.md": {
+			"kube-scheduler scaffold",
+		},
+		"docs/architecture/thesis-alignment-2026-12.md": {
+			"planner only",
+			"no eviction executor",
 		},
 		"docs/operations/README.md": {
 			"framework adapter is a stub",
@@ -61,6 +86,11 @@ func TestStatusClaimsAreConsistent(t *testing.T) {
 		"paper/main.tex": {
 			"has no Kubernetes dependencies",
 			"persistence, and leader election are not implemented",
+			"framework adapter is a scaffold",
+			"hooks are stubs",
+		},
+		"pkg/plugin/plugin.go": {
+			"future adapter can call",
 		},
 	}
 	for name, phrases := range forbidden {
