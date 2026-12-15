@@ -17,6 +17,7 @@ Commands:
   telemetry parse an nvidia-smi CSV into a snapshot
   alert-sink receive Alertmanager webhooks (demo helper)
   config    validate a JSON configuration file
+  audit     check capacity invariants over a JSON snapshot
   version   print the build version
 
 Run "gpu-reconcile-scheduler <command> -h" for command flags.
@@ -43,6 +44,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return runAlertSink(args[1:], stderr)
 	case "config":
 		return runConfig(args[1:], stdout, stderr)
+	case "audit":
+		return runAudit(args[1:], stdout, stderr)
 	case "version":
 		return runVersion(args[1:], stdout, stderr)
 	case "help", "-h", "--help":
