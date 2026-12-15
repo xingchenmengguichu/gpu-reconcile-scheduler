@@ -24,7 +24,7 @@ This page names the assets, the actors, the trust boundaries, and the threats th
 1. Pod spec to scheduler: request, tenant, and sensitive flag are untrusted values.
 2. Telemetry adapter to directory: measured values can be stale, delayed, or wrong.
 3. Extender HTTP: TLS is available and an optional bearer token gates the API paths. Neither identifies the scheduler; it assumes a trusted network or an authenticating proxy.
-4. Lease store: in memory; a restart loses every lease.
+4. Lease store: in memory by default. The optional journal is a single-writer file with mode `0600`; it stores pod, tenant, and placement identifiers, not credentials.
 
 ## Threats and mitigations
 
@@ -33,7 +33,7 @@ This page names the assets, the actors, the trust boundaries, and the threats th
 | Forged declared request | Overcommit | Feasibility check and measured gate | A tenant can still request more than it uses |
 | Forged measured value | Unsafe bind or false reject | Stale rejection and the margin gate; a cross-channel check is not implemented | A privileged node root can forge both channels |
 | Stale replay | Unsafe bind | `Card.Stale` and the telemetry max-age policy | The adapter must set the flag correctly |
-| Lease leak | Stranded capacity | Terminal states and `Executor.Reclaim` | A restart loses leases |
+| Lease leak | Stranded capacity | Terminal states and `Executor.Reclaim` | A restart loses unsaved leases; reclaim after restore is not scheduled (G-13) |
 | Extender spoofing | Wrong admission decisions | TLS, optional bearer token, and in-cluster network policy | A shared token does not identify the scheduler |
 | Request flood | CPU or memory denial of service | 1 MiB body limit and server timeouts; no per-client rate limit | A trusted network is assumed |
 | Malicious image | Supply-chain compromise | Distroless base, SBOM, cosign signatures | Image archives are signed release artifacts but are not pushed to a registry |

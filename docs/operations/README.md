@@ -15,7 +15,7 @@ The reference core is a research prototype. This page covers the signals you can
 | DRA driver | Prototype | `plugins/dra-driver`: kubelet registration, ResourceSlice publication, CDI devices, prepared-claim journal; kind conformance with synthetic devices |
 | kube-scheduler adapter | Alpha | The scheduler-agnostic core implements Filter, Score, Reserve, PreBind, Unreserve, and a Bind callback; the framework adapter is a stub |
 
-The core keeps cards, leases, events, and metrics in memory. A restart loses them. A deployment that needs durable state must add persistence before it can be operated as a service.
+The core keeps cards, leases, events, and metrics in memory by default. `pkg/lease` now offers a single-writer JSON journal for lease state, with atomic replacement and a reload-before-admit conflict check; cards, events, and metrics still reset on restart. The recovery sequence, the double-admit boundary, and the missing leader election are in [persistence and HA](../architecture/persistence-ha.md). A deployment that needs durability or multiple replicas must still add the missing pieces before it can be operated as a service.
 
 ## Signals
 
@@ -112,7 +112,7 @@ extender through the `/admin/config` store.
 ## Rollback
 
 - Redeploy the previous image tag and chart version together.
-- Drain admissions before a restart. The in-memory lease store does not survive the process.
+- Drain admissions before a restart unless the process uses the lease journal. Without it the in-memory store does not survive; with it, rebuild directory occupancy and run reclaim before serving ([persistence and HA](../architecture/persistence-ha.md)).
 - Configuration is backward compatible within a patch line. A removed key needs an RFC.
 - Record the failing version, the restored version, and the symptom in the release issue.
 

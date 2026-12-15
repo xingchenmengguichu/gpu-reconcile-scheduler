@@ -11,6 +11,8 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/dra"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 	resourceapi "k8s.io/api/resource/v1beta1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -24,22 +26,24 @@ type SliceSink interface {
 	Current(ctx context.Context, name string) (*resourceapi.ResourceSlice, error)
 }
 
-// Publisher owns the desired device set and its slice generation.
+// Publisher keeps the desired device set and publishes it at the allocation
+// core's pool generation. The allocator is the single source of truth: a
+// device-set change replaces the pool at a newer generation, which marks
+// claims against the old generation stale, and the slice mirrors that value.
 type Publisher struct {
 	mu         sync.Mutex
 	driverName string
 	nodeName   string
 	sliceName  string
-	generation int64
 	devices    []resourceapi.Device
+	allocator  *dra.Allocator
 	sink       SliceSink
 	log        *slog.Logger
 }
 
 // NewPublisher seeds a publisher with count devices of the given memory. The
-// first generation is 1; restoreFromExisting can continue a previous run's
-// generation instead.
-func NewPublisher(driverName, nodeName string, count int, deviceMemoryMiB int64, sink SliceSink, log *slog.Logger) *Publisher {
+// allocator must own the node's pool; its generation is authoritative.
+func NewPublisher(driverName, nodeName string, count int, deviceMemoryMiB int64, allocator *dra.Allocator, sink SliceSink, log *slog.Logger) *Publisher {
 	if log == nil {
 		log = slog.Default()
 	}
@@ -62,8 +66,8 @@ func NewPublisher(driverName, nodeName string, count int, deviceMemoryMiB int64,
 		driverName: driverName,
 		nodeName:   nodeName,
 		sliceName:  SliceName(driverName, nodeName),
-		generation: 1,
 		devices:    devices,
+		allocator:  allocator,
 		sink:       sink,
 		log:        log,
 	}
@@ -84,35 +88,45 @@ func SliceName(driverName, nodeName string) string {
 	return string(out)
 }
 
-// RestoreGeneration adopts the stored slice's generation. Publishing an
-// unchanged device set reuses that generation (same content, same
-// generation, a legal no-op update); a changed set bumps it inside Publish.
-func (p *Publisher) RestoreGeneration(current int64) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
-	if current > p.generation {
-		p.generation = current
-	}
-}
-
-// Publish writes the desired slice through the sink. When the stored slice
-// carries a different device set, the generation is bumped first: DRA treats
-// a slice with unchanged generation as unchanged content, so republished
-// devices at the same generation would not invalidate stale allocations.
+// Publish writes the desired slice through the sink at the allocator's pool
+// generation. A changed device set first replaces the allocator pool at a
+// newer generation, which is what invalidates allocations against the old
+// set; publishing the devices at the old generation would be a no-op to DRA.
+// A stored slice ahead of the allocator is adopted so a restart never
+// republishes an older generation.
 func (p *Publisher) Publish(ctx context.Context) error {
 	p.mu.Lock()
-	generation := p.generation
 	devices := append([]resourceapi.Device(nil), p.devices...)
 	p.mu.Unlock()
 
-	if existing, err := p.sink.Current(ctx, p.sliceName); err != nil {
+	generation, err := p.generation()
+	if err != nil {
+		return err
+	}
+	existing, err := p.sink.Current(ctx, p.sliceName)
+	if err != nil {
 		return fmt.Errorf("publisher: read slice %s: %w", p.sliceName, err)
-	} else if existing != nil && !sameDeviceSet(existing.Spec.Devices, devices) {
-		p.mu.Lock()
-		p.generation++
-		generation = p.generation
-		p.mu.Unlock()
-		p.log.Info("device set changed; bumping pool generation", "slice", p.sliceName, "generation", generation)
+	}
+	if existing != nil {
+		stored := existing.Spec.Pool.Generation
+		switch {
+		case !sameDeviceSet(existing.Spec.Devices, devices):
+			next := stored + 1
+			if next <= generation {
+				next = generation + 1
+			}
+			if err := p.replacePool(next); err != nil {
+				return err
+			}
+			generation = next
+			p.log.Info("device set changed; bumped pool generation", "slice", p.sliceName, "generation", generation)
+		case stored > generation:
+			if err := p.replacePool(stored); err != nil {
+				return err
+			}
+			generation = stored
+			p.log.Info("adopted stored pool generation", "slice", p.sliceName, "generation", generation)
+		}
 	}
 	want := &resourceapi.ResourceSlice{
 		ObjectMeta: metav1.ObjectMeta{Name: p.sliceName},
@@ -156,13 +170,52 @@ func sameDeviceSet(existing, want []resourceapi.Device) bool {
 	return true
 }
 
-// Refresh bumps the generation and republishes. Claims allocated against the
-// previous generation become stale.
+// Refresh replaces the pool at a newer generation and republishes. Claims
+// allocated against the previous generation become stale.
 func (p *Publisher) Refresh(ctx context.Context) error {
-	p.mu.Lock()
-	p.generation++
-	p.mu.Unlock()
+	generation, err := p.generation()
+	if err != nil {
+		return err
+	}
+	if err := p.replacePool(generation + 1); err != nil {
+		return err
+	}
 	return p.Publish(ctx)
+}
+
+// generation reads the allocator's authoritative pool generation.
+func (p *Publisher) generation() (int64, error) {
+	pool, ok := p.allocator.Pool(p.nodeName)
+	if !ok {
+		return 0, fmt.Errorf("publisher: allocator has no pool %q", p.nodeName)
+	}
+	return pool.Generation, nil
+}
+
+// replacePool installs the desired devices at a newer generation. The
+// allocator marks existing claims stale; kubelet re-prepares them.
+func (p *Publisher) replacePool(generation int64) error {
+	pool := dra.Pool{ID: p.nodeName, Node: p.nodeName, Generation: generation}
+	p.mu.Lock()
+	pool.Devices = make([]dra.Device, 0, len(p.devices))
+	for _, device := range p.devices {
+		memoryMiB := int64(0)
+		if device.Basic != nil {
+			if capacity, ok := device.Basic.Capacity[resourceapi.QualifiedName("mem")]; ok {
+				memoryMiB = capacity.Value.Value() / (1024 * 1024)
+			}
+		}
+		pool.Devices = append(pool.Devices, dra.Device{
+			ID:      device.Name,
+			Healthy: true,
+			Card:    model.Card{ID: device.Name, Node: p.nodeName, MemoryMiB: memoryMiB, SliceCount: 1},
+		})
+	}
+	p.mu.Unlock()
+	if _, err := p.allocator.ReplacePool(p.nodeName, pool); err != nil {
+		return fmt.Errorf("publisher: replace pool %q at generation %d: %w", p.nodeName, generation, err)
+	}
+	return nil
 }
 
 // ClientSink applies slices through the Kubernetes API with conflict retries.

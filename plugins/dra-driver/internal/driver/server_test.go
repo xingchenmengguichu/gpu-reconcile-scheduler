@@ -29,10 +29,16 @@ const (
 // testAllocator seeds one pool with two synthetic devices.
 func testAllocator(t *testing.T) *dra.Allocator {
 	t.Helper()
+	return testAllocatorAt(t, 1)
+}
+
+// testAllocatorAt seeds the same pool at a chosen generation.
+func testAllocatorAt(t *testing.T, generation int64) *dra.Allocator {
+	t.Helper()
 	allocator, err := dra.New([]dra.Pool{{
 		ID:         testNode,
 		Node:       testNode,
-		Generation: 1,
+		Generation: generation,
 		Devices: []dra.Device{
 			{ID: "gpu-0", Healthy: true, Card: model.Card{ID: "gpu-0", Node: testNode, MemoryMiB: 8192, SliceCount: 1}},
 			{ID: "gpu-1", Healthy: true, Card: model.Card{ID: "gpu-1", Node: testNode, MemoryMiB: 8192, SliceCount: 1}},
@@ -388,6 +394,189 @@ func TestPreparePersistsAndUnprepareDrops(t *testing.T) {
 	}
 }
 
+func TestPrepareRollsBackPartialAllocation(t *testing.T) {
+	allocator := testAllocator(t)
+	writer := &CDIWriter{Dir: t.TempDir(), DriverName: testDriver, DeviceNodePrefix: "/dev/gpu-reconcile-fake-"}
+	store := &StateStore{Path: filepath.Join(t.TempDir(), "state.json")}
+	// gpu-1 is already taken, so the second result fails after gpu-0 was
+	// allocated by this prepare.
+	if _, err := allocator.Allocate(dra.Claim{
+		UID: "other/claim", PodUID: "pod-other", Node: testNode,
+		Slices: 1, MemoryMiB: 8192, DeviceID: "gpu-1", PoolID: testNode, Generation: 1,
+	}, time.Now().UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	getClaim := func(context.Context, string, string) (*resourceapi.ResourceClaim, error) {
+		return allocatedClaim("uid-1", driverResult("gpu-0"), driverResult("gpu-1")), nil
+	}
+	server, err := NewServer(testDriver, testNode, allocator, writer, store, getClaim, slog.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := server.NodePrepareResources(context.Background(), &drapb.NodePrepareResourcesRequest{
+		Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-1", UID: "uid-1"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Claims["uid-1"].Error == "" {
+		t.Fatal("prepare unexpectedly succeeded")
+	}
+	claim, ok := allocator.Get("uid-1/gpu-0")
+	if ok && claim.State == dra.ClaimAllocated {
+		t.Fatal("partial allocation was not rolled back")
+	}
+	if _, err := os.Stat(writer.specPath("uid-1")); !os.IsNotExist(err) {
+		t.Fatalf("partial CDI spec exists: %v", err)
+	}
+	if entries, err := store.Load(); err != nil || len(entries) != 0 {
+		t.Fatalf("state entries = %+v, %v; want none", entries, err)
+	}
+}
+
+func TestPrepareRollsBackOnCDIWriteFailure(t *testing.T) {
+	allocator := testAllocator(t)
+	blocked := filepath.Join(t.TempDir(), "blocked")
+	if err := os.WriteFile(blocked, []byte("not a directory"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	writer := &CDIWriter{Dir: blocked, DriverName: testDriver, DeviceNodePrefix: "/dev/gpu-reconcile-fake-"}
+	store := &StateStore{Path: filepath.Join(t.TempDir(), "state.json")}
+	getClaim := func(context.Context, string, string) (*resourceapi.ResourceClaim, error) {
+		return allocatedClaim("uid-1", driverResult("gpu-0")), nil
+	}
+	server, err := NewServer(testDriver, testNode, allocator, writer, store, getClaim, slog.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := server.NodePrepareResources(context.Background(), &drapb.NodePrepareResourcesRequest{
+		Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-1", UID: "uid-1"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Claims["uid-1"].Error == "" {
+		t.Fatal("prepare unexpectedly succeeded")
+	}
+	pool, _ := allocator.Pool(testNode)
+	for _, device := range pool.Devices {
+		if device.ID == "gpu-0" && device.ClaimUID != "" {
+			t.Fatalf("device gpu-0 still claimed by %q", device.ClaimUID)
+		}
+	}
+	if entries, err := store.Load(); err != nil || len(entries) != 0 {
+		t.Fatalf("state entries = %+v, %v; want none", entries, err)
+	}
+}
+
+func TestPrepareRollsBackOnStateFailure(t *testing.T) {
+	allocator := testAllocator(t)
+	writer := &CDIWriter{Dir: t.TempDir(), DriverName: testDriver, DeviceNodePrefix: "/dev/gpu-reconcile-fake-"}
+	blocked := filepath.Join(t.TempDir(), "blocked")
+	if err := os.WriteFile(blocked, []byte("not a directory"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	store := &StateStore{Path: filepath.Join(blocked, "state.json")}
+	getClaim := func(context.Context, string, string) (*resourceapi.ResourceClaim, error) {
+		return allocatedClaim("uid-1", driverResult("gpu-0")), nil
+	}
+	server, err := NewServer(testDriver, testNode, allocator, writer, store, getClaim, slog.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := server.NodePrepareResources(context.Background(), &drapb.NodePrepareResourcesRequest{
+		Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-1", UID: "uid-1"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Claims["uid-1"].Error == "" {
+		t.Fatal("prepare unexpectedly succeeded")
+	}
+	pool, _ := allocator.Pool(testNode)
+	for _, device := range pool.Devices {
+		if device.ID == "gpu-0" && device.ClaimUID != "" {
+			t.Fatalf("device gpu-0 still claimed by %q", device.ClaimUID)
+		}
+	}
+	if _, err := os.Stat(writer.specPath("uid-1")); !os.IsNotExist(err) {
+		t.Fatalf("CDI spec exists after failed persist: %v", err)
+	}
+}
+
+func TestPrepareRetryKeepsCommittedSpecOnStateFailure(t *testing.T) {
+	allocator := testAllocator(t)
+	writer := &CDIWriter{Dir: t.TempDir(), DriverName: testDriver, DeviceNodePrefix: "/dev/gpu-reconcile-fake-"}
+	store := &StateStore{Path: filepath.Join(t.TempDir(), "state.json")}
+	getClaim := func(context.Context, string, string) (*resourceapi.ResourceClaim, error) {
+		return allocatedClaim("uid-1", driverResult("gpu-0")), nil
+	}
+	server, err := NewServer(testDriver, testNode, allocator, writer, store, getClaim, slog.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := &drapb.NodePrepareResourcesRequest{
+		Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-1", UID: "uid-1"}},
+	}
+	if resp, err := server.NodePrepareResources(context.Background(), request); err != nil || resp.Claims["uid-1"].Error != "" {
+		t.Fatalf("first prepare = %+v, %v", resp, err)
+	}
+	// A retry fails to persist, but the claim and spec from the first prepare
+	// are committed and must survive the rollback.
+	blocked := filepath.Join(t.TempDir(), "blocked")
+	if err := os.WriteFile(blocked, []byte("not a directory"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	server.state = &StateStore{Path: filepath.Join(blocked, "state.json")}
+	resp, err := server.NodePrepareResources(context.Background(), request)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Claims["uid-1"].Error == "" {
+		t.Fatal("retry unexpectedly succeeded")
+	}
+	if _, err := os.Stat(writer.specPath("uid-1")); err != nil {
+		t.Fatalf("committed spec was removed: %v", err)
+	}
+	if claim, ok := allocator.Get("uid-1/gpu-0"); !ok || claim.State != dra.ClaimAllocated {
+		t.Fatalf("claim = %+v, %v; want allocated", claim, ok)
+	}
+}
+
+func TestUnprepareKeepsClaimWhenCDIRemovalFails(t *testing.T) {
+	allocator := testAllocator(t)
+	writer := &CDIWriter{Dir: t.TempDir(), DriverName: testDriver, DeviceNodePrefix: "/dev/gpu-reconcile-fake-"}
+	server, err := NewServer(testDriver, testNode, allocator, writer, nil, nil, slog.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := allocator.Allocate(dra.Claim{
+		UID: "uid-1/gpu-0", PodUID: "pod-1", Node: testNode,
+		Slices: 1, MemoryMiB: 8192, DeviceID: "gpu-0", PoolID: testNode, Generation: 1,
+	}, time.Now().UnixMilli()); err != nil {
+		t.Fatal(err)
+	}
+	// A non-empty directory at the spec path makes removal fail.
+	if err := os.MkdirAll(writer.specPath("uid-1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(writer.specPath("uid-1"), "keep"), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	resp, err := server.NodeUnprepareResources(context.Background(), &drapb.NodeUnprepareResourcesRequest{
+		Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-1", UID: "uid-1"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.Claims["uid-1"].Error == "" {
+		t.Fatal("unprepare unexpectedly succeeded")
+	}
+	if claim, ok := allocator.Get("uid-1/gpu-0"); !ok || claim.State != dra.ClaimAllocated {
+		t.Fatalf("claim = %+v, %v; want allocated", claim, ok)
+	}
+}
+
 func TestRecoverReplaysAndPrunes(t *testing.T) {
 	allocator := testAllocator(t)
 	dir := t.TempDir()
@@ -443,7 +632,8 @@ func TestRecoverReplaysAndPrunes(t *testing.T) {
 
 func TestPublisherBumpsGenerationOnDeviceChange(t *testing.T) {
 	sink := &fakeSink{}
-	publisher := NewPublisher(testDriver, testNode, 2, 8192, sink, slog.Default())
+	allocator := testAllocator(t)
+	publisher := NewPublisher(testDriver, testNode, 2, 8192, allocator, sink, slog.Default())
 	if err := publisher.Publish(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -455,14 +645,17 @@ func TestPublisherBumpsGenerationOnDeviceChange(t *testing.T) {
 		t.Fatalf("generation = %d, want 1", got)
 	}
 	// A changed device count is exactly one new generation above the stored
-	// one.
-	changed := NewPublisher(testDriver, testNode, 3, 8192, sink, slog.Default())
-	changed.RestoreGeneration(1)
+	// one, and the allocator owns that value.
+	changed := NewPublisher(testDriver, testNode, 3, 8192, allocator, sink, slog.Default())
 	if err := changed.Publish(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if got := sink.slices[SliceName(testDriver, testNode)].Spec.Pool.Generation; got != 2 {
 		t.Fatalf("generation after change = %d, want 2", got)
+	}
+	pool, ok := allocator.Pool(testNode)
+	if !ok || pool.Generation != 2 || len(pool.Devices) != 3 {
+		t.Fatalf("allocator pool = %+v, %v; want generation 2 with 3 devices", pool, ok)
 	}
 	if len(sink.slices[SliceName(testDriver, testNode)].Spec.Devices) != 3 {
 		t.Fatal("changed device set was not published")
@@ -493,7 +686,8 @@ func (s *fakeSink) Current(_ context.Context, name string) (*resourceapi.Resourc
 
 func TestPublisherPublishesAndBumpsGeneration(t *testing.T) {
 	sink := &fakeSink{}
-	publisher := NewPublisher(testDriver, testNode, 2, 8192, sink, slog.Default())
+	allocator := testAllocator(t)
+	publisher := NewPublisher(testDriver, testNode, 2, 8192, allocator, sink, slog.Default())
 	if err := publisher.Publish(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -514,22 +708,25 @@ func TestPublisherPublishesAndBumpsGeneration(t *testing.T) {
 	if got := capacity.String(); got != "8Gi" {
 		t.Fatalf("capacity = %s, want 8Gi", got)
 	}
-	// Refresh bumps the generation; RestoreGeneration continues from a
-	// restarted process's published generation.
+	// Refresh bumps the allocator generation and the slice follows it.
 	if err := publisher.Refresh(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if got := sink.slices[SliceName(testDriver, testNode)].Spec.Pool.Generation; got != 2 {
 		t.Fatalf("generation = %d, want 2", got)
 	}
-	// Restoring the same device set reuses the stored generation: same
-	// content and same generation is a legal republish.
-	publisher.RestoreGeneration(5)
-	if err := publisher.Publish(context.Background()); err != nil {
+	if pool, _ := allocator.Pool(testNode); pool.Generation != 2 {
+		t.Fatalf("allocator generation = %d, want 2", pool.Generation)
+	}
+	// A restart seeds the allocator at the stored generation; republishing
+	// the same device set uses that generation instead of lowering it.
+	restored := testAllocatorAt(t, 5)
+	republished := NewPublisher(testDriver, testNode, 2, 8192, restored, sink, slog.Default())
+	if err := republished.Publish(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if got := sink.slices[SliceName(testDriver, testNode)].Spec.Pool.Generation; got != 5 {
-		t.Fatalf("generation after restore = %d, want 5", got)
+		t.Fatalf("generation after restart = %d, want 5", got)
 	}
 }
 

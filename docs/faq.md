@@ -2,7 +2,7 @@
 
 ## Is this a production scheduler?
 
-No. It is a research prototype. The reference core is in-memory, single-process, and has no leader election, persistence, or upgrade story. See [evidence/boundaries.md](../evidence/boundaries.md).
+No. It is a research prototype. The reference core is in-memory and single-process by default; an opt-in single-writer lease journal exists, but there is no leader election, high availability, or upgrade story. See [persistence and HA](architecture/persistence-ha.md) and [evidence/boundaries.md](../evidence/boundaries.md).
 
 ## Does it replace kube-scheduler?
 

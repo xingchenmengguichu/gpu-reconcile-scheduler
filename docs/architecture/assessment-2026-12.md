@@ -10,11 +10,11 @@ The accurate positioning is a **research-prototype scheduling kernel plus pure-G
 
 | Sharp question | Short answer | Limit |
 |---|---|---|
-| Is the core correct? | The gate, lease, and ledger paths behave as documented in their tests. The P0 batch fixed the scoring and gang contract gaps and the e2e kubeconfig isolation; the DRA generation inconsistency remains. | The framework adapter compiles but its hooks are stubs, and the core has no persistence or leader election. |
+| Is the core correct? | The gate, lease, and ledger paths behave as documented in their tests. The P0 batches fixed the scoring and gang contract gaps, the e2e kubeconfig isolation, and the DRA generation split; the DRA generation now has one owner and prepare rollback. | The framework adapter compiles but its hooks are stubs; the lease journal has no leader election or fencing. |
 | Is it useful? | It turns "declared fit" into "measured fit before bind" and gives every occupancy a terminal state. The demos and dense sweeps show the mechanism, including its negative results. | There is no real-cluster effect size, no multi-node GPU run, and no same-workload upstream comparison. |
 | Is it differentiated? | The combination of reconciliation-first admission and a terminal occupancy contract is the contribution. | It is integration and contract clarity, not a new algorithm; no upstream win is claimed. |
 
-**Overall: research prototype B / production D+.** The B reflects mechanism clarity, evidence discipline, and a working core. The D+ reflects the fixed P0 contract gaps (scoring, gang, e2e isolation, tagged adapter compilation) and the still-missing persistence/HA, hook implementation, real-world validation, and registry release path. The score is not a benchmark.
+**Overall: research prototype B / production D+.** The B reflects mechanism clarity, evidence discipline, and a working core. The D+ reflects the still-missing multi-replica HA and leader election, hook implementation, real-world validation, and registry release path, even after the P0 contract gaps (scoring, gang, e2e isolation, tagged adapter compilation, DRA generation) closed. The score is not a benchmark.
 
 ## 1. Method and limits
 
@@ -57,7 +57,7 @@ These are the findings that the existing evidence pages and status tables did no
 | Scale and performance | 6.0 | Four microbenchmarks (`BenchmarkSnapshot`, `BenchmarkAllocate`, `BenchmarkDecision`, `BenchmarkScore`), dense 5,000 pods / 80 cards | No 10k-card p99 or sustained-scale evidence |
 | Kubernetes integration | 6.0 | Standard extender, kind scheduler e2e, DRA single/two-node conformance, collector push e2e | No real-cluster run; no device enforcement from the extender; DRA pods need explicit handling |
 | Plugin completeness | 4.5 | `pkg/plugin` lifecycle core; tagged adapter compiles and passes interface conformance in CI | PreFilter/Reserve/PreBind/Bind and conversion absent; hook bodies are TODOs |
-| Failure, persistence, HA | 5.0 | `pkg/lease` Snapshot/Restore and tests; reclaim evidence | No persistence adapter, leader election, or multi-replica consistency; restart loses state |
+| Failure, persistence, HA | 5.5 | `pkg/lease` single-writer JSON journal with restart/double-admit tests; [persistence boundary](persistence-ha.md); reclaim evidence | No leader election, fencing, or multi-replica consistency; cards, events, and metrics still reset on restart |
 | Security and supply chain | 5.5 | Threat model, TLS/bearer token, distroless images, CodeQL, dependency review, gitleaks/sensitive guards, isolated e2e kubeconfigs | Admin/collector HTTP defaults; full scan incomplete; no registry digest/deployed SBOM |
 | Multi-tenancy and fairness | 6.5 | [Governance ledger](../../evidence/governance-ledger.md): 8.33 → 1.67 pp | Weighted service ledger is not wired; quota/cohort composition is untested |
 | Observability | 6.0 | Metrics contract, Prometheus registry, Alertmanager/Grafana assets, runbook | Metric drift between rules/dashboards and shipped components; no SLO/error-budget evidence |
@@ -96,7 +96,7 @@ The negative results are first-class: the dense sensitivity `H1a` floor (24/27) 
 | Feasibility | `pkg/feasibility` hard constraints | Unit tests and exact-value scenario tests | Split/MIG/whole-card forms are not validated on real hardware |
 | Score | `pkg/scoring` two-way interference and gap | [Interference placement](../../evidence/interference-placement.md) | F-01 fixed; no topology model |
 | Execute | `pkg/execute`, `pkg/lease`, `pkg/gang` | Contract and state-machine tests | F-02 fixed; no real API Bind/Eviction |
-| Reclaim | Lease terminal transitions and `Executor.Reclaim` | [Idle reclaim](../../evidence/idle-reclaim.md) | Restart survival is unproven; no background reclaim controller |
+| Reclaim | Lease terminal transitions and `Executor.Reclaim` | [Idle reclaim](../../evidence/idle-reclaim.md) | The journal restores leases in tests, but reclaim after restart and any background controller are unproven (G-13) |
 | Evaluate | `pkg/evaluate`, evidence pages, demo pins | `make demo`, `test/provenance` | No 10k-scale evidence and no upstream comparison |
 
 The loop is complete **inside the simulator and the kind fixtures**. The four discontinuities are: real telemetry, real API bind/eviction, real multi-node GPU behavior, and durable state.
@@ -127,18 +127,18 @@ The extender's fail-open behavior matters for the Kubernetes path: an inventory 
 
 ## 8. Failure, persistence, and HA
 
-`pkg/lease` already has `Snapshot` and `Restore` with duplicate and invalid-lease tests. That is a building block, not a persistence design. In the shipped core:
+`pkg/lease` now has a single-writer JSON journal with atomic replacement, sequence continuity, corrupt-journal rejection, and a reload-before-admit conflict check ([persistence boundary](persistence-ha.md)). A restarted process or a sequential standby cannot re-admit saved capacity. The remaining limits are explicit:
 
-- Cards, leases, events, and metrics are in memory; a restart loses them.
-- There is no leader election or distributed lock; two replicas can admit the same card.
+- The journal stores leases only. Cards, directory reservations, events, and metrics still reset on restart and must be rebuilt or reconciled.
+- There is no leader election, distributed lock, or fencing token. Two concurrent writers can both read the same journal and overcommit; the deployment contract is one writer.
 - A partial bind can leave the directory and the lease store inconsistent; the runbook describes the recovery but the cluster path is not wired.
-- The reclaim controller does not survive a restart; capacity can be stranded until a manual reconcile.
+- Reclaim is not scheduled after restore; capacity can be stranded until the caller runs it. The restart-reclaim test (G-13) remains open.
 
-This is why the `production D+` score is not a documentation issue: the operational contract is not durable yet.
+This is why the `production D+` score is not a documentation issue: the operational contract is durable for one writer, not highly available.
 
 ## 9. Security and supply chain
 
-The threat model is explicit and honest: the pod spec is untrusted, the telemetry adapter may be stale or wrong, the extender can serve TLS and an optional bearer token but does not identify the caller, and the lease store is in memory. The CI has CodeQL, dependency review, gitleaks, the sensitive guard, and distroless images.
+The threat model is explicit and honest: the pod spec is untrusted, the telemetry adapter may be stale or wrong, the extender can serve TLS and an optional bearer token but does not identify the caller, and the default lease store is in memory (the journal is opt-in, single-writer, and stores no credentials). The CI has CodeQL, dependency review, gitleaks, the sensitive guard, and distroless images.
 
 The gaps are equally clear:
 
@@ -178,8 +178,9 @@ The P0 batch closed the first four items:
 2. Fixed F-01 (scoring memory contract) and F-02 (gang ungated reserve) with regression tests.
 3. Isolated `run.sh` with its own `KUBECONFIG` (F-04).
 4. Compiled and tested the tagged framework adapter in required CI; the hook bodies remain TODOs (G-01).
+5. Made the allocator the single owner of the DRA pool generation, added prepare rollback and unprepare ordering, and added the single-writer lease journal with restart/double-admit tests (G-02, G-19).
 
-Next: the persistence/HA RFC and restart tests (G-02), then the 10k scale evidence (G-03) and the remaining P1 items.
+Next: the 10k scale evidence (G-03), the adapter hooks (G-01), and the remaining P1 items. Leader election and fencing are still absent and remain the HA boundary.
 
 ## 13. Do not claim
 

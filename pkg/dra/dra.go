@@ -368,6 +368,19 @@ func (a *Allocator) Get(claimUID string) (Claim, bool) {
 	return claim, ok
 }
 
+// Pool returns a copy of one pool by ID.
+func (a *Allocator) Pool(poolID string) (Pool, bool) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	pool, ok := a.pools[poolID]
+	if !ok {
+		return Pool{}, false
+	}
+	copied := pool
+	copied.Devices = append([]Device(nil), pool.Devices...)
+	return copied, true
+}
+
 // Pools returns a sorted copy of the published pools.
 func (a *Allocator) Pools() []Pool {
 	a.mu.Lock()

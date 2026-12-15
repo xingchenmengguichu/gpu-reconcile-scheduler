@@ -43,7 +43,7 @@ The contribution is the gate and the occupancy contract.
 |---|---|---|
 | Stale telemetry | The gate rejects the card | It does not refresh or repair the source |
 | Wrong measured value | The gate can reject a good card or admit a bad one | It does not validate the sensor |
-| Process restart | Leases and metrics are lost | `LeaseManager.Snapshot`/`Restore` exist; no shipped persistence adapter or leader election |
+| Process restart | Leases survive only with the opt-in journal; metrics and directory state are lost | `Snapshot`/`Restore` plus a single-writer journal exist; no service wiring, leader election, fencing, or reclaim-after-restart test (G-02, G-13) |
 | Card removed from the cluster | Per-card gauges reset on each filter request | A concurrent request can overwrite the set; no cross-process TTL |
 | Multiple replicas | Two schedulers can admit the same card | No leader election or distributed lock |
 | Extender timeout | The caller decides whether to fall back | The extender has server timeouts and a request size limit, but no circuit breaker |
@@ -81,7 +81,7 @@ The gate is complementary to these systems. It could sit inside a scheduler, und
 
 1. Can the gate run inside kube-scheduler's PreFilter and Reserve without a separate extender?
 2. What is the false-reject rate under noisy or delayed telemetry?
-3. How should leases persist and recover after a restart?
+3. How should leases persist and recover after a restart? Partially answered: a single-writer journal and restart tests exist (G-02); leader election, fencing, service wiring, and reclaim after restore remain (G-13).
 4. What is the p99 decision latency at 10,000 cards and 1,000 tenants?
 5. Does the cumulative ledger compose with quota borrowing?
 6. What margin policy fits each GPU model and driver version?
