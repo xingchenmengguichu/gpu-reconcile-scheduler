@@ -181,6 +181,7 @@ var comparisonEvidence = []string{
 	"evidence/dense-capacity.md",
 	"evidence/collector-push.md",
 	"evidence/telemetry-noise.md",
+	"evidence/comparison-matrix.md",
 }
 
 func TestComparisonEvidenceHasBaseline(t *testing.T) {
