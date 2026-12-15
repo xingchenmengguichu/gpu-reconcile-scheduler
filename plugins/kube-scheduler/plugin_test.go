@@ -405,6 +405,24 @@ func TestUnreserveReleasesLeaseWhenCardSourceFails(t *testing.T) {
 	}
 }
 
+func TestPreFilterDoesNotPruneOrRequireCardSource(t *testing.T) {
+	plugin := NewWithConfig(Config{MarginMiB: 1, Now: fixedNow(1000)})
+	state := newFakeState()
+	pod := gpuPod("no-prune", 1, 1024)
+	result, status := plugin.PreFilter(context.Background(), state, pod, []framework.NodeInfo{fakeNode("node-a"), fakeNode("node-b")})
+	if !status.IsSuccess() || result != nil {
+		t.Fatalf("prefilter = result %v, status %v: %s", result, status.Code(), status.Message())
+	}
+	if plugin.PreFilterExtensions() != nil {
+		t.Fatal("PreFilterExtensions should remain nil until node pruning and incremental state are designed")
+	}
+	// Without a CardSource, Filter reports a node-level Unschedulable outcome, not
+	// an UnschedulableAndUnresolvable node pruned away at PreFilter time.
+	if status := plugin.Filter(context.Background(), state, pod, fakeNode("node-a")); status.Code() != framework.Unschedulable {
+		t.Fatalf("filter without card source = %v: %s", status.Code(), status.Message())
+	}
+}
+
 func TestPreBindWithoutStateAndNormalize(t *testing.T) {
 	plugin := New(0)
 	state := newFakeState()
