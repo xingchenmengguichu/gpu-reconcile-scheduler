@@ -27,6 +27,7 @@ func runServe(args []string, stderr io.Writer) int {
 	maxAge := fs.Duration("max-age", 10*time.Second, "maximum telemetry sample age; zero disables")
 	idleAfter := fs.Duration("idle-after", 5*time.Minute, "expire active leases idle for at least this duration; 0 disables fixed-window reclaim")
 	retention := fs.Duration("retention", 0, "remove terminal leases ended older than this duration; 0 disables")
+	auditLog := fs.String("audit-log", "", "append-only admission audit log JSONL file; empty disables")
 	interval := fs.Duration("interval", 30*time.Second, "reclaim loop interval")
 	tlsCert := fs.String("tls-cert", "", "TLS certificate file; requires -tls-key")
 	tlsKey := fs.String("tls-key", "", "TLS key file; requires -tls-cert")
@@ -97,13 +98,22 @@ func runServe(args []string, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "serve: %v\n", err)
 		return 1
 	}
+	var audit *admission.AuditLog
+	if *auditLog != "" {
+		opened, err := admission.OpenAuditLog(*auditLog)
+		if err != nil {
+			fmt.Fprintf(stderr, "serve: %v\n", err)
+			return 1
+		}
+		audit = opened
+	}
 	var cards admission.CardSource
 	if !*allowRequestCards {
 		cards = admission.SnapshotCardSource{Path: *snapshot, Dir: *snapshotDir}
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	if err := admission.Run(ctx, admission.ServerOptions{
+	runErr := admission.Run(ctx, admission.ServerOptions{
 		Addr:              *addr,
 		Store:             store,
 		Gate:              reconcile.Gate{MarginMiB: *margin, MaxAgeMillis: maxAge.Milliseconds()},
@@ -111,13 +121,20 @@ func runServe(args []string, stderr io.Writer) int {
 		AllowRequestCards: *allowRequestCards,
 		Token:             *authToken,
 		Callers:           callers,
+		Audit:             audit,
 		TLSCert:           *tlsCert,
 		TLSKey:            *tlsKey,
 		IdleAfterMillis:   idleAfter.Milliseconds(),
 		RetentionMillis:   retention.Milliseconds(),
 		Interval:          *interval,
-	}); err != nil {
-		fmt.Fprintf(stderr, "serve: %v\n", err)
+	})
+	if audit != nil {
+		if closeErr := audit.Close(); closeErr != nil && runErr == nil {
+			runErr = closeErr
+		}
+	}
+	if runErr != nil {
+		fmt.Fprintf(stderr, "serve: %v\n", runErr)
 		return 1
 	}
 	return 0

@@ -24,6 +24,11 @@
 {{- if not (hasPrefix (printf "%s/" $mountPath) $journalPath) }}
 {{- fail "admission.journalPath must be under admission.persistence.mountPath" }}
 {{- end }}
+{{- if .Values.admission.auditLog }}
+{{- if not (hasPrefix (printf "%s/" $mountPath) .Values.admission.auditLog) }}
+{{- fail "admission.auditLog must be under admission.persistence.mountPath" }}
+{{- end }}
+{{- end }}
 {{- if and (not .Values.auth.existingSecret) (not .Values.admission.allowUnauthenticated) }}
 {{- fail "admission mode requires auth.existingSecret or explicit admission.allowUnauthenticated=true" }}
 {{- end }}
@@ -111,6 +116,9 @@ spec:
             - -max-age={{ .Values.admission.maxAge }}
             - -idle-after={{ .Values.admission.idleAfter }}
             - -retention={{ .Values.admission.retention }}
+            {{- if .Values.admission.auditLog }}
+            - -audit-log={{ .Values.admission.auditLog }}
+            {{- end }}
             - -interval={{ .Values.admission.interval }}
             {{- if .Values.tls.enabled }}
             - -tls-cert=/etc/extender-tls/tls.crt

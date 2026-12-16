@@ -89,7 +89,12 @@ admission:
   marginMiB: 512
   maxAge: 10s
   idleAfter: 5m
-  retention: 0s
+  # Append-only audit log on the journal PVC (`serve -audit-log`). Empty
+  # disables it. It records decisions, transitions, reclaim, and compaction.
+  auditLog: /var/lib/gpu-reconcile/events.jsonl
+  # Compact terminal leases older than this duration so the journal does not
+  # grow without bound; 0 disables. The audit log is retained separately.
+  retention: 24h
   interval: 30s
   persistence:
     # Existing ReadWriteOnce PVC. Empty creates <fullname>-admission.

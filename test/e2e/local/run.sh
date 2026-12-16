@@ -263,6 +263,7 @@ EOF
 "$bin" serve \
   -addr "$serve_addr" \
   -journal "$tmp/serve-journal.json" \
+  -audit-log "$tmp/serve-audit.jsonl" \
   -telemetry-snapshot "$tmp/serve-snapshot.json" \
   -auth-token "$token" \
   -max-age 300s \
@@ -319,5 +320,9 @@ unauth_status="$(curl -sS -o "$tmp/serve-unauth.out" -w '%{http_code}' "http://$
   fail "serve accepted an unauthenticated status request with HTTP $unauth_status"
 [ -s "$tmp/serve-journal.json" ] ||
   fail "serve did not persist the lease journal"
+[ -s "$tmp/serve-audit.jsonl" ] ||
+  fail "serve did not write the admission audit log"
+grep -Fq '"kind":"admit"' "$tmp/serve-audit.jsonl" && grep -Fq '"kind":"complete"' "$tmp/serve-audit.jsonl" ||
+  fail "serve audit log is missing decision events: $(cat "$tmp/serve-audit.jsonl")"
 
 echo "local-smoke: ok (filter admit/reject, DRA rejection, prioritize, audit, config, recover, serve)"

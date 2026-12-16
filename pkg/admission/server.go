@@ -23,9 +23,12 @@ type ServerOptions struct {
 	AllowRequestCards bool
 	Token             string
 	Callers           []Caller
-	TLSCert           string
-	TLSKey            string
-	IdleAfterMillis   int64
+	// Audit optionally persists append-only decision, lifecycle, reclaim, and
+	// compaction events.
+	Audit           *AuditLog
+	TLSCert         string
+	TLSKey          string
+	IdleAfterMillis int64
 	// RetentionMillis enables terminal-lease compaction for leases whose
 	// EndMillis is strictly before now - RetentionMillis. Zero disables it.
 	RetentionMillis int64
@@ -69,13 +72,30 @@ func (o ServerOptions) nowMillis() int64 {
 	return time.Now().UnixMilli()
 }
 
+func (o ServerOptions) recordAudit(event AuditEvent) {
+	if o.Audit == nil {
+		return
+	}
+	if err := o.Audit.Append(event); err != nil {
+		log.Printf("admission: audit append failed: %v", err)
+	}
+}
+
 func (o ServerOptions) maintain(now int64) error {
 	if now < 0 {
 		return fmt.Errorf("admission: clock returned a negative timestamp")
 	}
 	if o.IdleAfterMillis > 0 {
-		if _, err := o.Store.Reclaim(now, o.IdleAfterMillis); err != nil {
+		expired, err := o.Store.Reclaim(now, o.IdleAfterMillis)
+		if err != nil {
 			return fmt.Errorf("admission: reclaim: %w", err)
+		}
+		for _, l := range expired {
+			o.recordAudit(AuditEvent{
+				AtMillis: now, Kind: "reclaim", Outcome: "ok", Method: "reclaim",
+				PodID: l.PodID, CardID: l.Placement.CardID, Node: l.Placement.Node,
+				LeaseID: l.ID, State: string(l.State), Reason: "idle",
+			})
 		}
 	}
 	if o.RetentionMillis > 0 {
@@ -83,8 +103,15 @@ func (o ServerOptions) maintain(now int64) error {
 		if cutoff < 0 {
 			cutoff = 0
 		}
-		if _, err := o.Store.Compact(cutoff); err != nil {
+		removed, err := o.Store.Compact(cutoff)
+		if err != nil {
 			return fmt.Errorf("admission: retention compaction: %w", err)
+		}
+		if removed > 0 {
+			o.recordAudit(AuditEvent{
+				AtMillis: now, Kind: "compact", Outcome: "ok", Method: "compact",
+				Detail: fmt.Sprintf("removed=%d cutoff=%d", removed, cutoff),
+			})
 		}
 	}
 	return nil
@@ -128,6 +155,7 @@ func Run(ctx context.Context, opts ServerOptions) error {
 		AllowRequestCards: opts.AllowRequestCards,
 		Token:             opts.Token,
 		Callers:           opts.Callers,
+		Audit:             opts.Audit,
 		Ready: func() error {
 			if !ready.Load() {
 				return fmt.Errorf("admission: not ready")

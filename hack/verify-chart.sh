@@ -79,7 +79,8 @@ grep -q 'command:.*serve' <<<"$admission" || fail "admission serve command missi
 grep -q 'type: Recreate' <<<"$admission" || fail "admission strategy must be Recreate"
 grep -q -- '-journal=/var/lib/gpu-reconcile/leases.json' <<<"$admission" || fail "admission journal flag missing"
 grep -q -- '-telemetry-snapshot=/etc/gpu/snapshot.json' <<<"$admission" || fail "admission snapshot flag missing"
-grep -q -- '-retention=0s' <<<"$admission" || fail "admission retention flag missing"
+grep -q -- '-retention=24h' <<<"$admission" || fail "admission retention flag missing"
+grep -q -- '-audit-log=/var/lib/gpu-reconcile/events.jsonl' <<<"$admission" || fail "admission audit log flag missing"
 grep -q -- 'ADMISSION_AUTH_TOKEN' <<<"$admission" || fail "admission auth env missing"
 grep -q 'name: admission-data' <<<"$admission" || fail "admission data volume missing"
 grep -q 'claimName: gpu-reconcile-scheduler-admission' <<<"$admission" || fail "admission PVC claim missing"
@@ -98,6 +99,13 @@ grep -q -- '-telemetry-dir=/etc/gpu/snapshots' <<<"$dir_snapshot" || fail "admis
 
 if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-token --set admission.journalPath=/tmp/leases.json >/dev/null 2>&1; then
   fail "admission mode must reject a journal path outside the PVC mount"
+fi
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-token --set admission.auditLog=/tmp/events.jsonl >/dev/null 2>&1; then
+  fail "admission mode must reject an audit log path outside the PVC mount"
+fi
+no_audit="$(render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token --set admission.auditLog=)"
+if grep -q -- '-audit-log=' <<<"$no_audit"; then
+  fail "empty admission.auditLog should not pass -audit-log"
 fi
 if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json >/dev/null 2>&1; then
   fail "admission mode must require auth or explicit unauthenticated opt-in"
