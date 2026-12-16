@@ -29,7 +29,9 @@ rotated audit chain (4 segments, 321 events per run).
 - Audit rotation is 16,384 bytes with 4 backups; the journal and audit log are
   reopened read-only after the run.
 
-## Hypotheses and result
+## Result
+
+The pre-registered criteria and observed outcomes are:
 
 | Hypothesis | Criterion | Result |
 |---|---|---|
