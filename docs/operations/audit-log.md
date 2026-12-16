@@ -77,22 +77,26 @@ reconciliation source of truth.
 `-audit-backups <n>` (default `5`, required `>= 1` when rotation is enabled).
 Helm defaults to `104857600` bytes (100 MiB) with `5` backups; kustomize uses
 the same defaults. Before appending a record that would cross the threshold,
-the service closes the current file, renames it to `<path>.1`, shifts older
-segments to `.2`...`.N`, removes the oldest segment beyond `N`, fsyncs the
-parent directory, and opens a new current file. `sequence` remains monotonic
-across all segments and restarts. A single record larger than the threshold is
-written to an empty current file rather than looping.
+the service closes the current file, shifts older segments to `.2`...`.N`,
+removes the oldest segment beyond `N`, atomically renames the current file to
+`<path>.1`, fsyncs the parent directory, and opens a new current file.
+`sequence` remains monotonic across all segments and restarts. A single record
+larger than the threshold is written to an empty current file rather than
+looping.
 
 The rotated segments are ordinary audit files with the same format and mode.
 Operators must archive or ship them before they age out; the service does not
 upload them, and it deletes segments beyond `auditBackups` during rotation.
 `-audit-compress` (Helm `admission.auditCompress`, default `false`) gzips newly
-rotated segments as `<path>.N.gz`; it requires `-audit-log` and
+rotated segments as `<path>.N.gz` after the atomic `.N` rename, then removes
+the plain `.N` and fsyncs the directory; it requires `-audit-log` and
 `-audit-max-bytes > 0`. Existing plain `.N` segments remain readable, shift
 without recompression, and age out normally, so compression can be enabled on
-an existing log. Open/read validates gzip integrity and sequence continuity
-and fails closed on a corrupt gzip segment or on a logical index present in
-both plain and gzip form. Compression is not encryption or tamper-evidence.
+an existing log. A crash between installing identical `.N.gz` and removing the
+plain `.N` is healed on open by verifying the decompressed bytes match and
+removing the duplicate plain file; a differing or corrupt plain/gzip pair,
+corrupt gzip, or a sequence/format error still fails closed. Compression is not
+encryption or tamper-evidence.
 
 `gpu-reconcile-scheduler backup create -audit-log <path>` discovers and
 includes the current file plus contiguous `.1..N` segments (plain or `.gz`) in
@@ -120,7 +124,7 @@ subsequent appends fail instead of corrupting the log.
 ## Checks and acceptance
 
 ```bash
-go test ./pkg/admission -run 'TestAuditLogAppendReopenAndContinue|TestAuditLogRejectsCorruptLogs|TestAuditLogConcurrentAppend|TestAuditLogRotatesAndPreservesSequence|TestAuditLogPrunesOldBackups|TestAuditLogRotationRecoversSequenceFromBackup|TestAuditLogRotationRejectsCorruptBackup|TestAuditLogConcurrentAppendDuringRotation|TestAuditLogCompressedRotationPreservesSequence|TestAuditLogCompressedRotationRejectsCorruptGzipAndDuplicateForms|TestAuditLogMixedPlainAndCompressedBackups|TestBackupRestorePreservesCompressedAuditSegments|TestHandlerAuditEvents|TestServerMaintainRecordsReclaimAndCompactAudit' -v
+go test ./pkg/admission -run 'TestAuditLogAppendReopenAndContinue|TestAuditLogRejectsCorruptLogs|TestAuditLogConcurrentAppend|TestAuditLogRotatesAndPreservesSequence|TestAuditLogPrunesOldBackups|TestAuditLogRotationRecoversSequenceFromBackup|TestAuditLogRotationRejectsCorruptBackup|TestAuditLogConcurrentAppendDuringRotation|TestAuditLogCompressedRotationPreservesSequence|TestAuditLogCompressedRotationRejectsCorruptGzipAndDuplicateForms|TestAuditLogMixedPlainAndCompressedBackups|TestBackupRestorePreservesCompressedAuditSegments|TestAuditLogRecoversCrashDuplicatePlainAndGzip|TestAuditLogRecoversCrashPlainBackupWithoutCompression|TestAuditLogRejectsDifferingDuplicateAuditForms|TestHandlerAuditEvents|TestServerMaintainRecordsReclaimAndCompactAudit' -v
 go test ./pkg/admission ./internal/cli
 bash test/e2e/local/run.sh
 ```
