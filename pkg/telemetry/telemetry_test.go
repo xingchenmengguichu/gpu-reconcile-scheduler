@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -227,5 +228,14 @@ func TestWriteFileLeavesOnlyTheTarget(t *testing.T) {
 	}
 	if len(entries) != 1 || entries[0].Name() != "node.json" {
 		t.Fatalf("directory contains non-target files: %v", entries)
+	}
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != 0o600 {
+			t.Fatalf("snapshot mode = %o, want 600", info.Mode().Perm())
+		}
 	}
 }

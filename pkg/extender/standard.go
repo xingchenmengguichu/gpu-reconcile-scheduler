@@ -785,7 +785,7 @@ func (h *Handler) standardCatalog() (map[string][]model.Card, error) {
 	if h.catalog.cards != nil && h.catalog.key == key {
 		return h.catalog.cards, nil
 	}
-	cards, err := parseStandardCards(files, time.Now().UnixMilli())
+	cards, err := parseStandardCards(files, 0)
 	if err != nil {
 		return nil, err
 	}

@@ -5,6 +5,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 )
 
 // Parse converts nvidia-smi CSV rows into a snapshot. The input is the output
@@ -22,10 +24,18 @@ func Parse(output, node, form string, sliceCount int) (Snapshot, error) {
 // ParseAt is Parse with an injected clock.
 func ParseAt(output, node, form string, sliceCount int, nowMillis int64) (Snapshot, error) {
 	if form == "" {
-		form = "timeslice"
+		form = string(model.FormTimeSlice)
+	}
+	switch model.Form(form) {
+	case model.FormTimeSlice, model.FormVGPU, model.FormWhole:
+	default:
+		return Snapshot{}, fmt.Errorf("telemetry: unknown form %q", form)
 	}
 	if sliceCount <= 0 {
-		sliceCount = 4
+		return Snapshot{}, fmt.Errorf("telemetry: slice count must be > 0")
+	}
+	if nowMillis <= 0 {
+		return Snapshot{}, fmt.Errorf("telemetry: sample timestamp must be > 0")
 	}
 	snapshot := Snapshot{SampledAtMillis: nowMillis}
 	seen := make(map[int]struct{})
@@ -60,6 +70,12 @@ func ParseAt(output, node, form string, sliceCount int, nowMillis int64) (Snapsh
 		free, err := parseMiB(fields[3])
 		if err != nil {
 			return Snapshot{}, fmt.Errorf("telemetry: row %d free: %w", i+1, err)
+		}
+		if total <= 0 || used < 0 || free < 0 {
+			return Snapshot{}, fmt.Errorf("telemetry: row %d has invalid memory values total=%d used=%d free=%d", i+1, total, used, free)
+		}
+		if !model.ValidMemorySplit(total, free, used) {
+			return Snapshot{}, fmt.Errorf("telemetry: row %d memory split is inconsistent: total=%d used=%d free=%d", i+1, total, used, free)
 		}
 		snapshot.Cards = append(snapshot.Cards, Card{
 			ID:              fmt.Sprintf("card-%d", index),

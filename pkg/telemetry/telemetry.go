@@ -205,6 +205,10 @@ func WriteFile(path string, snapshot Snapshot) error {
 		tmp.Close()
 		return err
 	}
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return err
+	}
 	if err := tmp.Sync(); err != nil {
 		tmp.Close()
 		return err
@@ -212,5 +216,8 @@ func WriteFile(path string, snapshot Snapshot) error {
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(name, path)
+	if err := os.Rename(name, path); err != nil {
+		return err
+	}
+	return syncDir(dir)
 }
