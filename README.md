@@ -131,19 +131,19 @@ occupancy contract, not a new scheduling algorithm.
 | Core exporter (reference) | beta | scenario and snapshot-file sources; a production adapter replaces it |
 | Plugin core (scheduler-agnostic) | beta | Filter, Score, Reserve, PreBind, Unreserve, Bind callback |
 | HTTP decision service | beta | card-based filter, prioritize, and preemption planning; no bind |
-| Admission service | beta | single-writer journal-backed HTTP API (`serve`) with trusted snapshot checks, named callers/tenant allow-lists, create/transition `request_id` idempotency, lifecycle/reclaim/retention, bounded rotatable audit log, offline backup/verify/restore, Prometheus metrics, Go client and optional adapter lease delegation, Helm/kustomize PVC and named-caller/TLS overlays; no HA |
-| Standard kube-scheduler extender | beta | `/extender/{filter,prioritize,preempt}`; node-level, needs a telemetry snapshot; no device enforcement |
+| Admission service | beta | single-writer journal-backed HTTP API (`serve`) with trusted snapshot checks, named callers/tenant allow-lists, per-lease ownership, tenant-scoped `/status`, commit-time freshness, create/transition `request_id` idempotency and compaction tombstones, lifecycle/reclaim/retention, bounded rotatable audit log, bounded readiness/audit health, offline backup/verify/restore, Prometheus metrics, Go client and optional adapter lease delegation, Helm/kustomize PVC and named-caller/TLS overlays; no HA |
+| Standard kube-scheduler extender | beta | `/extender/{filter,prioritize,preempt}`; node-level, needs a telemetry snapshot; Kubernetes sidecar/overhead pod conversion and annotation lower bounds; no device enforcement |
 | Gang and preemption planning | beta | all-or-none placement and victim selection; not wired to a cluster |
 | DRA driver (fixture) | prototype | `plugins/dra-driver`: ResourceSlice, CDI, kubelet registration; single/two-node kind conformance; synthetic devices |
 | Partition planner | prototype | placement plans only; DRA and CDI are not implemented |
 | CLI and MCP server | beta | one binary, read-only MCP tools, plus `recover` and the single-writer `serve` admission API |
 | Observability stack | beta | Prometheus, Alertmanager, Grafana, file telemetry, runbook |
-| Operator console | beta | separate admin listener, disabled by default; margin, age, weights, gate switch |
-| Telemetry collector | beta | `telemetry collect` and Helm DaemonSet; local/CI kind e2e checks the admin push and filter path; image not published |
-| kube-scheduler adapter | beta | tagged adapter implements PreFilter validation/caching, conversion, and hooks over a CardSource with CI tests; no real cluster run or device enforcement |
+| Operator console | beta | separate admin listener, disabled by default; optional ingest-only telemetry token; margin, age, weights, gate switch |
+| Telemetry collector | beta | `telemetry collect` and Helm DaemonSet; optional ingest-only admin credential; local/CI kind e2e checks the admin push and filter path; image not published |
+| kube-scheduler adapter | beta | tagged adapter implements PreFilter validation/caching, Kubernetes sidecar/overhead conversion with annotation lower bounds, and hooks over a CardSource with CI tests; no real cluster run or device enforcement |
 | Real GPU cluster | not yet | single-card anchor only; no production claim |
 
-> Known gaps and their current status are maintained in the [gap register](docs/operations/gap-register.md) and summarized in the [assessment](docs/architecture/assessment-2026-12.md). The earlier P0 findings F-01, F-02, F-03, and F-04 have regression tests (G-17, G-18, G-19, G-22); G-43–G-50 cover admission caller identity/create and transition idempotency, client/adapter lease delegation, the rotatable audit log and backup CLI, Helm/kustomize named-caller/TLS parity, and optional admin/collector TLS. The largest remaining gaps are real telemetry and cluster validation (G-04, G-16), real GPU DRA/MIG (G-05), the upstream comparison (G-06), the registry/release path (G-07), and leader election/fencing for HA (G-26).
+> Known gaps and their current status are maintained in the [gap register](docs/operations/gap-register.md) and summarized in the [assessment](docs/architecture/assessment-2026-12.md). The earlier P0 findings F-01, F-02, F-03, and F-04 have regression tests (G-17, G-18, G-19, G-22); G-43–G-55 cover admission caller identity/create and transition idempotency, client/adapter lease delegation, the rotatable audit log and backup CLI, Helm/kustomize named-caller/TLS parity, optional admin/collector TLS, tenant-scoped status and commit-time freshness, compaction request-id tombstones, bounded readiness/audit health, pod conversion parity, and admin ingest-token separation. The largest remaining gaps are real telemetry and cluster validation (G-04, G-16), real GPU DRA/MIG (G-05), the upstream comparison (G-06), the registry/release path (G-07), and leader election/fencing for HA (G-26).
 
 ## Why not X
 

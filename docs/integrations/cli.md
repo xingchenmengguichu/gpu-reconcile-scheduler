@@ -230,8 +230,11 @@ accepts the same body, updates the lease’s last active time (a replay keeps th
 original timestamp), and rejects clocks that move backwards; active and pending
 leases idle past `-idle-after` are expired by the reclaim loop. `/status` returns
 epoch, revision, `audit_sequence` when audit is enabled, live and terminal
-counts, and lease views. `/metrics` serves the admission metrics documented in
-[metrics](../operations/metrics.md).
+counts, and lease views; a named caller with a tenant allow-list sees only
+leases in its allowed tenants (the shared token, empty tenant list, and
+unauthenticated mode keep the full view). `/readyz` rechecks journal
+writability with a bounded writer-lock wait and audit health; `/metrics` serves
+the admission metrics documented in [metrics](../operations/metrics.md).
 
 `/admit` and `/reserve` accept an optional `request_id` (1–128 printable
 non-space ASCII characters). Replaying the same id with the same pod, placement,
@@ -241,7 +244,8 @@ After retention compaction removes the terminal lease, the request id remains as
 a tombstone until the next retention window expires; a retry returns HTTP 409
 with a compacted-lease reason instead of creating a second lease. The optional
 Go client in `pkg/admission/client` wraps these routes (including
-`*WithRequestID` transition helpers and `NewRequestID`) and the tagged
+`*WithRequestID` transition helpers and `NewRequestID`) and reports response
+bodies above its 4 MiB bound as `ErrResponseTooLarge`; the tagged
 kube-scheduler adapter can delegate Reserve/PreBind/Unreserve lease ownership
 through `Config.Admission` ([RFC 0002](../rfcs/0002-admission-service-integration.md)).
 Completion stays a workload/controller client call. The service is

@@ -89,8 +89,9 @@ compress or upload them, and it deletes segments beyond `auditBackups` during
 rotation. `gpu-reconcile-scheduler backup create -audit-log <path>` discovers
 and includes the current file plus contiguous `.1..N` segments in its manifest;
 see [CLI](../integrations/cli.md#backup-and-restore). Lease compaction via
-`-retention` only removes old terminal leases from the lease journal and does
-not delete audit records.
+`-retention` only removes old terminal leases from the lease journal (while
+retaining bounded create-request tombstones for idempotency) and does not delete
+audit records.
 
 ## Fail-closed startup and integrity
 
