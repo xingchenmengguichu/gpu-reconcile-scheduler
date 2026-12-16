@@ -57,6 +57,14 @@
 {{- end }}
 {{- end }}
 {{- end }}
+{{- if .Values.admin.tls.enabled }}
+{{- if not .Values.admin.enabled }}
+{{- fail "admin.tls.enabled requires admin.enabled=true" }}
+{{- end }}
+{{- if not .Values.admin.tls.secretName }}
+{{- fail "admin.tls.secretName is required when admin.tls.enabled is true" }}
+{{- end }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -180,6 +188,10 @@ spec:
             {{- end }}
             {{- if .Values.admin.enabled }}
             - -admin-addr=:{{ .Values.admin.port }}
+            {{- if .Values.admin.tls.enabled }}
+            - -admin-tls-cert=/etc/extender-admin-tls/tls.crt
+            - -admin-tls-key=/etc/extender-admin-tls/tls.key
+            {{- end }}
             {{- end }}
             {{- with .Values.extraArgs }}
             {{- toYaml . | nindent 12 }}
@@ -218,11 +230,16 @@ spec:
             periodSeconds: 10
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
-          {{- if or .Values.tls.enabled .Values.extraVolumeMounts .Values.config.existingConfigMap $useAdminTelemetryDir .Values.admission.enabled }}
+          {{- if or .Values.tls.enabled .Values.extraVolumeMounts .Values.config.existingConfigMap $useAdminTelemetryDir .Values.admission.enabled .Values.admin.tls.enabled }}
           volumeMounts:
             {{- if .Values.tls.enabled }}
             - name: tls
               mountPath: /etc/extender-tls
+              readOnly: true
+            {{- end }}
+            {{- if .Values.admin.tls.enabled }}
+            - name: admin-tls
+              mountPath: /etc/extender-admin-tls
               readOnly: true
             {{- end }}
             {{- if .Values.admission.enabled }}
@@ -259,6 +276,11 @@ spec:
         - name: tls
           secret:
             secretName: {{ required "tls.secretName is required when tls.enabled is true" .Values.tls.secretName }}
+        {{- end }}
+        {{- if .Values.admin.tls.enabled }}
+        - name: admin-tls
+          secret:
+            secretName: {{ required "admin.tls.secretName is required when admin.tls.enabled is true" .Values.admin.tls.secretName }}
         {{- end }}
         {{- if .Values.admission.enabled }}
         - name: admission-data

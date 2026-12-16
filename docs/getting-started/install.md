@@ -38,6 +38,11 @@ kubectl -n gpu-reconcile-system create secret generic gpu-reconcile-admin \
 
 The same Secret is used by the extender admin listener and the collector. The
 token is compared in constant time and is not written to the chart values.
+The admin listener stays on plain HTTP by default; set `admin.tls.enabled=true`
+and `admin.tls.secretName` (a TLS Secret with `tls.crt`/`tls.key`) to serve it
+over TLS. When admin TLS is enabled, the chart collector uses an `https://`
+push URL by default; mount a private CA with `collector.extraVolumes`/
+`collector.extraVolumeMounts` and set `collector.pushCA` to its container path.
 
 ## Values
 

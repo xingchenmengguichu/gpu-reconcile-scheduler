@@ -21,8 +21,13 @@ export EXTENDER_ADMIN_TOKEN="$(openssl rand -hex 16)"
 gpu-reconcile-scheduler extender \
   -addr=:8080 \
   -admin-addr=127.0.0.1:8081 \
-  -admin-token="$EXTENDER_ADMIN_TOKEN"
+  -admin-token="$EXTENDER_ADMIN_TOKEN" \
+  -admin-tls-cert=admin-tls.crt \
+  -admin-tls-key=admin-tls.key
 ```
+
+Omitting `-admin-tls-cert`/`-admin-tls-key` keeps the admin listener on plain
+HTTP for backward compatibility; TLS requires both flags and `-admin-addr`.
 
 Open <http://127.0.0.1:8081/ui> and paste the token. The token is kept in the
 browser tab's session storage, not in a cookie or the page source.
@@ -56,6 +61,9 @@ holds the last 100 entries.
 - Bind the admin listener to localhost or a management network. The chart can
   expose it as a ClusterIP Service port when `admin.enabled` is true, with the
   token read from `admin.existingSecret`; do not put it behind a public ingress.
+  Set `admin.tls.enabled=true` and `admin.tls.secretName` to serve the admin
+  listener over TLS (the Secret needs `tls.crt`/`tls.key`); the default remains
+  plain HTTP unless that block is enabled.
   Restrict the port to the operator and collector networks with a NetworkPolicy
   (`networkPolicy.enabled` plus `adminFrom`/`apiFrom` in the chart).
 - The same listener accepts `POST /admin/telemetry?node=<node>` to ingest one
