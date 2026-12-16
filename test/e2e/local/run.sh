@@ -264,6 +264,8 @@ EOF
   -addr "$serve_addr" \
   -journal "$tmp/serve-journal.json" \
   -audit-log "$tmp/serve-audit.jsonl" \
+  -audit-max-bytes 250 \
+  -audit-backups 2 \
   -telemetry-snapshot "$tmp/serve-snapshot.json" \
   -auth-token "$token" \
   -max-age 300s \
@@ -322,7 +324,10 @@ unauth_status="$(curl -sS -o "$tmp/serve-unauth.out" -w '%{http_code}' "http://$
   fail "serve did not persist the lease journal"
 [ -s "$tmp/serve-audit.jsonl" ] ||
   fail "serve did not write the admission audit log"
-grep -Fq '"kind":"admit"' "$tmp/serve-audit.jsonl" && grep -Fq '"kind":"complete"' "$tmp/serve-audit.jsonl" ||
-  fail "serve audit log is missing decision events: $(cat "$tmp/serve-audit.jsonl")"
+[ -s "$tmp/serve-audit.jsonl.1" ] ||
+  fail "serve did not rotate the admission audit log at -audit-max-bytes"
+cat "$tmp"/serve-audit.jsonl* >"$tmp/serve-audit-all.out"
+grep -Fq '"kind":"admit"' "$tmp/serve-audit-all.out" && grep -Fq '"kind":"complete"' "$tmp/serve-audit-all.out" ||
+  fail "serve audit log is missing decision events: $(cat "$tmp/serve-audit-all.out")"
 
 echo "local-smoke: ok (filter admit/reject, DRA rejection, prioritize, audit, config, recover, serve)"

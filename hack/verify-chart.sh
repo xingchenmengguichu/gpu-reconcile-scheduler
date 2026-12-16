@@ -81,6 +81,8 @@ grep -q -- '-journal=/var/lib/gpu-reconcile/leases.json' <<<"$admission" || fail
 grep -q -- '-telemetry-snapshot=/etc/gpu/snapshot.json' <<<"$admission" || fail "admission snapshot flag missing"
 grep -q -- '-retention=24h' <<<"$admission" || fail "admission retention flag missing"
 grep -q -- '-audit-log=/var/lib/gpu-reconcile/events.jsonl' <<<"$admission" || fail "admission audit log flag missing"
+grep -q -- '-audit-max-bytes=104857600' <<<"$admission" || fail "admission audit rotation threshold missing"
+grep -q -- '-audit-backups=5' <<<"$admission" || fail "admission audit rotation backup count missing"
 grep -q -- 'ADMISSION_AUTH_TOKEN' <<<"$admission" || fail "admission auth env missing"
 grep -q 'name: admission-data' <<<"$admission" || fail "admission data volume missing"
 grep -q 'claimName: gpu-reconcile-scheduler-admission' <<<"$admission" || fail "admission PVC claim missing"
@@ -106,6 +108,20 @@ fi
 no_audit="$(render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token --set admission.auditLog=)"
 if grep -q -- '-audit-log=' <<<"$no_audit"; then
   fail "empty admission.auditLog should not pass -audit-log"
+fi
+if grep -q -- '-audit-max-bytes=' <<<"$no_audit"; then
+  fail "empty admission.auditLog should not pass rotation flags"
+fi
+no_rotation="$(render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token --set admission.auditMaxBytes=0)"
+grep -q -- '-audit-log=/var/lib/gpu-reconcile/events.jsonl' <<<"$no_rotation" || fail "audit log flag missing with rotation disabled"
+if grep -q -- '-audit-max-bytes=' <<<"$no_rotation"; then
+  fail "zero admission.auditMaxBytes should not pass rotation flags"
+fi
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token --set admission.auditMaxBytes=-1 >/dev/null 2>&1; then
+  fail "admission mode must reject negative auditMaxBytes"
+fi
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token --set admission.auditBackups=0 >/dev/null 2>&1; then
+  fail "admission mode must reject zero auditBackups when rotation is enabled"
 fi
 if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json >/dev/null 2>&1; then
   fail "admission mode must require auth or explicit unauthenticated opt-in"

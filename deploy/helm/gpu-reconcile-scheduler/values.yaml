@@ -92,6 +92,11 @@ admission:
   # Append-only audit log on the journal PVC (`serve -audit-log`). Empty
   # disables it. It records decisions, transitions, reclaim, and compaction.
   auditLog: /var/lib/gpu-reconcile/events.jsonl
+  # Rotate the audit log before it exceeds auditMaxBytes and keep at most
+  # auditBackups segments (events.jsonl.1 ... .N). Set auditMaxBytes: 0 to
+  # disable rotation; auditLog: "" disables the audit log itself.
+  auditMaxBytes: 104857600
+  auditBackups: 5
   # Compact terminal leases older than this duration so the journal does not
   # grow without bound; 0 disables. The audit log is retained separately.
   retention: 24h

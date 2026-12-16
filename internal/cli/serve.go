@@ -28,6 +28,8 @@ func runServe(args []string, stderr io.Writer) int {
 	idleAfter := fs.Duration("idle-after", 5*time.Minute, "expire active leases idle for at least this duration; 0 disables fixed-window reclaim")
 	retention := fs.Duration("retention", 0, "remove terminal leases ended older than this duration; 0 disables")
 	auditLog := fs.String("audit-log", "", "append-only admission audit log JSONL file; empty disables")
+	auditMaxBytes := fs.Int64("audit-max-bytes", 0, "rotate the audit log before it exceeds this many bytes; 0 disables rotation")
+	auditBackups := fs.Int("audit-backups", 5, "number of rotated audit log backups to keep when rotation is enabled")
 	interval := fs.Duration("interval", 30*time.Second, "reclaim loop interval")
 	tlsCert := fs.String("tls-cert", "", "TLS certificate file; requires -tls-key")
 	tlsKey := fs.String("tls-key", "", "TLS key file; requires -tls-cert")
@@ -76,6 +78,22 @@ func runServe(args []string, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "serve: -retention must be 0 or at least 1ms")
 		return 2
 	}
+	if *auditMaxBytes < 0 {
+		fmt.Fprintln(stderr, "serve: -audit-max-bytes must be >= 0")
+		return 2
+	}
+	if *auditBackups < 0 {
+		fmt.Fprintln(stderr, "serve: -audit-backups must be >= 0")
+		return 2
+	}
+	if *auditMaxBytes > 0 && *auditLog == "" {
+		fmt.Fprintln(stderr, "serve: -audit-max-bytes requires -audit-log")
+		return 2
+	}
+	if *auditMaxBytes > 0 && *auditBackups < 1 {
+		fmt.Fprintln(stderr, "serve: -audit-backups must be >= 1 when -audit-max-bytes is enabled")
+		return 2
+	}
 	if *interval <= 0 {
 		fmt.Fprintln(stderr, "serve: -interval must be > 0")
 		return 2
@@ -100,7 +118,10 @@ func runServe(args []string, stderr io.Writer) int {
 	}
 	var audit *admission.AuditLog
 	if *auditLog != "" {
-		opened, err := admission.OpenAuditLog(*auditLog)
+		opened, err := admission.OpenAuditLogWithOptions(*auditLog, admission.AuditLogOptions{
+			MaxBytes: *auditMaxBytes,
+			Backups:  *auditBackups,
+		})
 		if err != nil {
 			fmt.Fprintf(stderr, "serve: %v\n", err)
 			return 1
