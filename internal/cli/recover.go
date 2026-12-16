@@ -51,7 +51,7 @@ func runRecover(args []string, stdout, stderr io.Writer) int {
 	journalPath := fs.String("journal", "", "lease journal file")
 	snapshotPath := fs.String("snapshot", "", "telemetry snapshot JSON used to rebuild card occupancy")
 	nowMillis := fs.Int64("now-millis", 0, "recovery clock in Unix milliseconds; 0 uses the current time")
-	idleAfter := fs.Duration("idle-after", defaultRecoverIdleAfter, "expire restored leases idle for at least this duration")
+	idleAfter := fs.Duration("idle-after", defaultRecoverIdleAfter, "expire restored leases idle for at least this duration; 0 disables fixed-window reclaim")
 	jsonOutput := fs.Bool("json", false, "print a JSON summary")
 	watch := fs.Bool("watch", false, "keep running as a single-writer reclaim loop until interrupted")
 	interval := fs.Duration("interval", 30*time.Second, "reclaim interval for -watch")
