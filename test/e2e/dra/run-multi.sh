@@ -18,7 +18,7 @@
 #   CLUSTER_NAME        kind cluster name (default gpu-reconcile-dra-multi-<pid>)
 #   NAMESPACE           namespace for the driver and workload (default dra-driver)
 #   IMAGE               driver image tag (default dra-driver:e2e)
-#   NODE_IMAGE          kind node image (default kindest/node:v1.32.0)
+#   NODE_IMAGE          kind node image (default kindest/node:v1.35.8, digest pinned)
 #   SKIP_CLUSTER_CREATE set to 1 when the cluster already exists
 #   KEEP_CLUSTER        set to 1 to keep the cluster after the run
 set -euo pipefail
@@ -26,7 +26,7 @@ set -euo pipefail
 CLUSTER_NAME="${CLUSTER_NAME:-gpu-reconcile-dra-multi-$$}"
 NAMESPACE="${NAMESPACE:-dra-driver}"
 IMAGE="${IMAGE:-dra-driver:e2e}"
-NODE_IMAGE="${NODE_IMAGE:-kindest/node:v1.32.0}"
+NODE_IMAGE="${NODE_IMAGE:-kindest/node:v1.35.8@sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0}"
 SKIP_CLUSTER_CREATE="${SKIP_CLUSTER_CREATE:-0}"
 KEEP_CLUSTER="${KEEP_CLUSTER:-0}"
 

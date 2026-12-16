@@ -87,7 +87,9 @@ jobs:
         if: steps.preflight.outputs.ready == 'true'
         uses: helm/kind-action@v1
         with:
+          version: v0.33.0
           cluster_name: gpu-reconcile
+          node_image: kindest/node:v1.35.8@sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0
 
       - name: Run extender and kube-scheduler e2e
         if: steps.preflight.outputs.ready == 'true'

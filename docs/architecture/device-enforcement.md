@@ -69,9 +69,9 @@ devices, claims, pool generations, in-use protection (the union of the device
 claim and an external protector), ready delay, deterministic selection, and a
 scheduler-pinned allocation path. `plugins/dra-driver` is a real kubelet DRA
 driver module — plugin registration, ResourceSlice publication, CDI spec
-files, the `dra.v1beta1.DRAPlugin` gRPC surface, and a prepared-claim journal
-replayed on restart — and it passes single- and two-node kind conformance
-with synthetic devices (see
+files, the `dra.v1.DRAPlugin` gRPC surface (`resource.k8s.io/v1`), and a
+prepared-claim journal replayed on restart — and it passes single- and two-node
+kind conformance with synthetic devices (see
 [the conformance evidence](../../evidence/dra-conformance.md)). The devices
 are fixtures; GPU hardware enforcement and real multi-node GPU operation
 remain. See [DRA allocation core](dra-core.md).
