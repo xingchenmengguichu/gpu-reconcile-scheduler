@@ -298,7 +298,10 @@ for _ in $(seq 1 60); do
   while IFS= read -r driver_pod; do
     [[ -z "$driver_pod" ]] && continue
     driver_log="$(kubectl -n "$NAMESPACE" logs "$driver_pod" --tail=100 2>/dev/null || true)"
-    if grep -q "refusing to change the device set" <<<"$driver_log"; then
+    # Fail-closed refusal has two equivalent paths: a still-present slice with
+    # a changed device set, or a kubelet-wiped slice whose recorded claims name
+    # a device missing from the reduced desired set.
+    if grep -Eq "refusing to change the device set|not in the desired device set" <<<"$driver_log"; then
       refused="1"
       break
     fi
