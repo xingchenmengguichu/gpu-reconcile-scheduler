@@ -1,6 +1,6 @@
 # Upstream same-workload comparison runbook
 
-> Status: preparation only ｜ last updated: 2026-12-15.
+> Status: preparation only ｜ last updated: 2026-12-16.
 >
 > The result table in [README.md](README.md) is empty and stays empty until a
 > run produces raw logs and a manifest. This runbook describes how to run it
@@ -28,43 +28,63 @@ owner's item-by-item approval.
 
 ## Pinned manifest
 
-For every run, create `runs/<scheduler>-<run-id>/manifest.yaml` with:
+For every run, create `runs/<scheduler>-<run-id>/manifest.json` (JSON, also
+valid YAML 1.2) with the pinned fields:
 
-```yaml
-scheduler: hami | volcano | kueue | kai | this-project
-version: "recorded release or commit"
-image:
-  repository: "registry/image"
-  digest: "sha256:..."
-chart:
-  name: "chart name"
-  version: "chart version"
-valuesOverrides: "path or inline summary"
-hardware:
-  gpuModel: "recorded model"
-  gpuCount: 4
-  driver: "recorded driver"
-  nodeCount: 1
-workload:
-  csv: "experiments/upstream-comparison/workload.csv"
-  sha256: "recorded SHA-256 of the workload file"
-config:
-  marginMiB: 512
-  maxAge: "10s"
-  notes: "scheduler-specific configuration"
-runs: 5
-metrics:
-  placementRate: "definition from README.md"
-  startupFailures: "definition from README.md"
-  completion: "definition from README.md"
-  deadlineMisses: "definition from README.md"
-  p95DecisionLatency: "definition from README.md"
-  idleOccupancy: "definition from README.md"
-operator:
-  approvedBy: "owner"
-  approvedAt: "ISO-8601"
-  environment: "recorded cluster/namespace"
-rawLogs: "runs/<scheduler>-<run-id>/logs/"
+```json
+{
+  "scheduler": "hami",
+  "version": "recorded release or commit",
+  "image": {
+    "repository": "registry.example/upstream/image",
+    "digest": "sha256:<64 lowercase hex characters>"
+  },
+  "chart": {
+    "name": "chart name",
+    "version": "chart version",
+    "valuesOverrides": "path or inline summary"
+  },
+  "hardware": {
+    "gpuModel": "recorded model",
+    "gpuCount": 4,
+    "driver": "recorded driver",
+    "nodeCount": 1
+  },
+  "workload": {
+    "csv": "experiments/upstream-comparison/workload.csv",
+    "sha256": "<SHA-256 of the workload file>"
+  },
+  "config": {
+    "marginMiB": 512,
+    "maxAge": "10s",
+    "notes": "scheduler-specific configuration"
+  },
+  "runs": 5,
+  "metrics": {
+    "placementRate": "definition from README.md",
+    "startupFailures": "definition from README.md",
+    "completion": "definition from README.md",
+    "deadlineMisses": "definition from README.md",
+    "p95DecisionLatency": "definition from README.md",
+    "idleOccupancy": "definition from README.md"
+  },
+  "operator": {
+    "approvedBy": "owner",
+    "approvedAt": "2026-12-16T10:00:00Z",
+    "environment": "recorded cluster/namespace"
+  },
+  "rawLogs": "runs/<scheduler>-<run-id>/logs/"
+}
+```
+
+`operator.approvedAt` accepts RFC3339 or a date-only value; `config.maxAge` must be a
+non-negative Go duration. Validate the manifest and workload digest before
+adding any result row:
+
+```bash
+go run ./experiments/upstream-comparison/cmd/validate \
+  -manifest runs/<scheduler>-<run-id>/manifest.json \
+  -workload experiments/upstream-comparison/workload.csv
 ```
 
 The directory also keeps the raw scheduler logs, workload controller logs,
@@ -82,7 +102,9 @@ logs does not enter the result table.
    values.
 6. Store raw logs and the manifest; compute the metrics from the logs with a
    checked-in script, not by hand.
-7. Fill the result table in README.md only after the raw bundle is complete.
+7. Run `go run ./experiments/upstream-comparison/cmd/validate -manifest <manifest.json>`
+   and keep its `ok` output in the run bundle.
+8. Fill the result table in README.md only after the raw bundle is complete.
 
 ## Fairness rules
 
