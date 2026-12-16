@@ -95,7 +95,7 @@ in place.
 | Core exporter | Reference | `gpu-reconcile-scheduler exporter`; scenario or snapshot-file metrics, not a controller |
 | Plugin core | Beta | `pkg/plugin`; Filter, Score, Reserve, PreBind, Unreserve, Bind callback; tagged kube-scheduler adapter tested in CI, no real cluster run |
 | HTTP decision service | Beta | Card-based filter, prioritize, and preemption planning; no bind |
-| Admission service | Beta | Single-writer journal-backed HTTP API in `pkg/admission` (`serve`); trusted snapshots, named callers/tenant allow-lists, `request_id` idempotency, persisted lifecycle, reclaim/retention, optional audit log, Go client/adapter lease delegation, metrics, Helm/kustomize PVC modes; no HA or device enforcement |
+| Admission service | Beta | Single-writer journal-backed HTTP API in `pkg/admission` (`serve`); trusted snapshots, named callers/tenant allow-lists, create/transition `request_id` idempotency, persisted lifecycle, reclaim/retention, bounded rotatable audit log, offline backup/verify/restore, Go client/adapter lease delegation, metrics, Helm/kustomize PVC and named-caller/TLS overlays; no HA or device enforcement |
 | Standard kube-scheduler extender | Beta | `/extender/{filter,prioritize,preempt}`; node-level; needs a telemetry snapshot; no device enforcement |
 | Gang and preemption planning | Beta | `pkg/gang` all-or-none planning; `pkg/preempt` planner plus transactional executor over injected eviction/bind hooks; no real Eviction API client |
 | CLI and MCP | Beta | `cmd/gpu-reconcile-scheduler`; read-only MCP tools plus `recover` and the single-writer `serve` admission API |

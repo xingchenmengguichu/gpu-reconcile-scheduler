@@ -190,9 +190,21 @@ render mode-aware admission alerts and metrics.
 The audit log is append-only JSONL with fsync per event and strict sequence
 validation on startup. It is not a transactional outbox: the lease journal is
 committed first, and an audit append failure is logged and counted by
-`admission_audit_write_errors_total` without rolling back the lease. There is
-no automatic audit rotation yet, and a corrupt or truncated log fails startup
-closed ([audit log](../operations/audit-log.md)).
+`admission_audit_write_errors_total` without rolling back the lease. Size-based
+rotation (`-audit-max-bytes`/`-audit-backups`, Helm/kustomize defaults 100 MiB
+and 5 backups) retains `.1..N` segments with contiguous-sequence validation and
+recovery from the newest backup; partial writes are repaired or latch the log
+broken, and a corrupt or truncated segment still fails startup closed
+([audit log](../operations/audit-log.md), G-46).
+
+`gpu-reconcile-scheduler backup create|verify|restore` adds an offline backup
+workflow over the journal and audit segments: a SHA-256 manifest records sizes,
+hashes, journal epoch/revision, and audit last sequence; restore verifies the
+manifest and journal/audit continuity, writes atomically with `0600`, refuses
+existing targets without `-force`, and takes a non-blocking writer-lock probe.
+The writer must be stopped: the probe detects a concurrent transaction, not an
+idle `serve`, and hashes detect corruption rather than adversarial tampering
+(G-47).
 
 The service is still single-writer: it uses the same-host advisory lock,
 revision guard, and ordered-handoff epoch guard, does not elect a leader, has
@@ -343,8 +355,9 @@ go test ./pkg/lease -run 'TestStoreConcurrentAdmitSerializesAcrossStores|TestSto
 - No durable cards, directory reservations, or per-request metrics; cards come
   from telemetry snapshots, metrics are process-local, and lease gauges derive
   from the journal.
-- No automatic audit-log rotation or tamper-evidence; append failure does not
-  roll back the committed lease.
+- No audit-log compression/upload or tamper-evidence; rotation is size-based and
+  append failure does not roll back the committed lease. Backup manifests are
+  hashes, not signatures, and require a quiesced writer.
 - No transaction across the journal and the device layer.
 - No production readiness; the assessment verdict and gap register remain the
   source of truth.

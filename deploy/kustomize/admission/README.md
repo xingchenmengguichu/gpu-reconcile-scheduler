@@ -3,7 +3,7 @@
 This directory is the kustomize counterpart of the Helm chart's admission
 mode. It runs `gpu-reconcile-scheduler serve` with a single replica, a
 `Recreate` rollout, a ReadWriteOnce journal PVC, a mounted trusted snapshot,
-bearer auth, an fsynced audit log, and 24h terminal-lease compaction.
+bearer auth, a bounded fsynced audit log, and 24h terminal-lease compaction.
 
 It is a deployment skeleton, not a production install: the image tag is a
 placeholder, the repository does not publish registry images, and the service

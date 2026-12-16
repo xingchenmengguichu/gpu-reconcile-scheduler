@@ -28,7 +28,7 @@ notes, and the rules for adding a package are in
 | `metrics` | Prometheus text registry |
 | `exporter` | Reference metrics exporter |
 | `extender` | HTTP card API and kube-scheduler extender |
-| `admission` | Single-writer journal-backed admission HTTP API, audit log, and HTTP client (`pkg/admission/client`) |
+| `admission` | Single-writer journal-backed admission HTTP API, bounded audit log, backup/restore helpers, and HTTP client (`pkg/admission/client`) |
 | `scenarios` | Deterministic reference scenarios |
 
 `internal/` is not listed here: the Go toolchain prevents other modules from
