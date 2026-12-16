@@ -50,6 +50,46 @@ metrics); an owner-approved deviation must be recorded in a non-empty
 result table stays empty until an owner-approved run produces the manifest and
 raw logs.
 
+## Raw log format and scorer
+
+The raw event log for a run is a CSV with the exact header:
+
+```text
+timestamp_ms,event,pod_id,latency_ms,idle_ms
+```
+
+Rows must be in non-decreasing `timestamp_ms` order. Supported events:
+
+| Event | Required fields | Meaning |
+|---|---|---|
+| `offered` | `pod_id` | Pod offered to the workload |
+| `bound` | `pod_id` | Pod bound by the scheduler |
+| `startup_failed` | `pod_id` | Bound pod failed before its first workload step |
+| `completed` | `pod_id` | Pod finished before the deadline |
+| `deadline_missed` | `pod_id` | Explicit record that a pod finished late or did not finish |
+| `decision` | `latency_ms` | One scheduler decision latency sample |
+| `idle` | `idle_ms` | One lease-held idle segment with no active work |
+
+Pod events require an empty `latency_ms` and `idle_ms`; `decision` and `idle`
+require an empty `pod_id` and their own numeric field. The scorer rejects
+duplicate or out-of-order lifecycle events, negative values, and conflicts such
+as a pod completing after a deadline miss. Compute the six protocol metrics
+offline:
+
+```bash
+go run ./experiments/upstream-comparison/cmd/score \
+  -log runs/hami-run-1/logs/events.csv
+```
+
+It prints JSON with `placementRate`, `startupFailures`, `completion`,
+`deadlineMisses`, `p95DecisionLatency` (milliseconds), and `idleOccupancy`
+(card-seconds). `deadlineMisses` counts every offered pod without a `completed`
+event, including startup failures, explicit deadline misses, and pods that were
+never bound. `p95DecisionLatency` uses the nearest-rank method. The checked-in
+fixture `testdata/sample-log.csv` exercises the scorer; it is a format fixture,
+not a comparison result. The scorer does not run a cluster or fill the result
+table above.
+
 ## Metrics
 
 | Metric | Definition |
