@@ -32,6 +32,31 @@ func TestLoad(t *testing.T) {
 	}
 }
 
+func TestLoadRejectsTrailingData(t *testing.T) {
+	dir := t.TempDir()
+	valid := `{"config_version":"v1","cluster":{"nodes":1,"cards_per_node":2,"memory_mib":8192,"slice_count":4},"telemetry":{"max_age":"5s","sample_interval":"1s"},"reconcile":{"enabled":true,"margin_mib":256},"scoring":{"interference_weight":2,"gap_weight":1,"packing_weight":0.5}}`
+	for name, body := range map[string]string{
+		"second object":  valid + `{}`,
+		"trailing bytes": valid + `garbage`,
+		"trailing array": valid + ` []`,
+	} {
+		path := filepath.Join(dir, strings.ReplaceAll(name, " ", "-")+".json")
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := Load(path); err == nil {
+			t.Fatalf("Load accepted %s configuration", name)
+		}
+	}
+	okPath := filepath.Join(dir, "whitespace.json")
+	if err := os.WriteFile(okPath, []byte(valid+"\n\t "), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(okPath); err != nil {
+		t.Fatalf("Load rejected trailing whitespace: %v", err)
+	}
+}
+
 func TestDefault(t *testing.T) {
 	cfg := Default()
 	if cfg.Version != "v1" {
