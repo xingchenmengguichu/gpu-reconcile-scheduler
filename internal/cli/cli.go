@@ -18,6 +18,7 @@ Commands:
   alert-sink receive Alertmanager webhooks (demo helper)
   config    validate a JSON configuration file
   audit     check capacity invariants over a JSON snapshot
+  backup    create, verify, or restore an offline journal/audit backup
   recover   restore a lease journal, reclaim idle leases, and save the result
   serve     serve the single-writer journal-backed admission API
   version   print the build version
@@ -48,6 +49,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return runConfig(args[1:], stdout, stderr)
 	case "audit":
 		return runAudit(args[1:], stdout, stderr)
+	case "backup":
+		return runBackup(args[1:], stdout, stderr)
 	case "recover":
 		return runRecover(args[1:], stdout, stderr)
 	case "serve":

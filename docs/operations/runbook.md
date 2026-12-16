@@ -101,19 +101,27 @@ audit append failure.
 
 The lease journal and optional audit log are files on the ReadWriteOnce volume
 (`/var/lib/gpu-reconcile` in the Helm and kustomize defaults). There is no
-built-in backup job; the Helm PVC keep policy protects against uninstall, not
-against deletion or corruption.
+scheduled backup job; the Helm PVC keep policy protects against uninstall, not
+against deletion or corruption. Use the offline `backup` command when the
+binary is available (for example in a helper pod mounting the PVC); otherwise
+the manual copy sequence below remains valid.
 
-1. Quiesce the single writer before copying files: stop the pod (for example
-   scale the Deployment to 0) so no admission or reclaim write is in flight.
-   Do not run a second writer against the same volume.
-2. Mount the PVC in a temporary helper pod with a shell/copy tool; the
-   distroless admission image has no shell. Copy both `leases.json` and
-   `events.jsonl` (if audit is enabled) as a pair, and record the time and
-   revision from `/status` in the backup note.
-3. Restore the pair to the same paths with UID/GID 65532 ownership and mode
-   `0600` for `leases.json`. A corrupt or truncated journal or audit log fails
-   startup closed; do not truncate or hand-edit records to make it boot.
+1. Quiesce the single writer before backing up: stop the pod (for example
+   scale the Deployment to 0) so no admission, reclaim, or audit write is in
+   flight. Do not run a second writer against the same volume. The command's
+   non-blocking lock probe detects a concurrent write, not an idle `serve`.
+2. Run `gpu-reconcile-scheduler backup create -journal <leases.json>
+   [-audit-log <events.jsonl>] -output <backup-dir>`; it validates the journal
+   and audit chain (including rotated `.1..N` segments) and writes a SHA-256
+   `manifest.json`. Then run `backup verify -input <backup-dir>` and archive
+   the whole directory. Record `/status` revision/audit sequence in the backup
+   note before stopping the pod when possible.
+3. Restore only after removing the old writer: run `backup restore -input
+   <backup-dir> -journal <target> [-audit-log <target>]` (add `-force` only
+   when deliberately replacing targets). If using manual copy, copy both files
+   as a pair with UID/GID 65532 ownership and mode `0600`. A corrupt or
+   truncated journal or audit log fails startup closed; do not truncate or
+   hand-edit records to make it boot.
 4. Before scaling back to one replica, optionally validate the journal with
    `gpu-reconcile-scheduler recover -journal <path> -snapshot <snapshot.json>`
    or start `serve` with the trusted snapshot and check `/status` and

@@ -83,8 +83,11 @@ written to an empty current file rather than looping.
 The rotated segments are ordinary audit files with the same format and mode.
 Operators must archive or ship them before they age out; the service does not
 compress or upload them, and it deletes segments beyond `auditBackups` during
-rotation. Lease compaction via `-retention` only removes old terminal leases
-from the lease journal and does not delete audit records.
+rotation. `gpu-reconcile-scheduler backup create -audit-log <path>` discovers
+and includes the current file plus contiguous `.1..N` segments in its manifest;
+see [CLI](../integrations/cli.md#backup-and-restore). Lease compaction via
+`-retention` only removes old terminal leases from the lease journal and does
+not delete audit records.
 
 ## Fail-closed startup and integrity
 
