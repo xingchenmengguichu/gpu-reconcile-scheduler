@@ -10,6 +10,7 @@ import (
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/feasibility"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/lease"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/metrics"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/reconcile"
 )
 
@@ -33,6 +34,13 @@ type ServerOptions struct {
 	// EndMillis is strictly before now - RetentionMillis. Zero disables it.
 	RetentionMillis int64
 	Interval        time.Duration
+	// ReadyTimeout bounds the journal writability probe used by /readyz. Zero
+	// uses a short default; the probe returns 503 instead of blocking when a
+	// writer holds the store locks.
+	ReadyTimeout time.Duration
+	// Registry is shared with the handler so maintenance audit failures use
+	// the same metric as request audit failures. Nil creates a private one.
+	Registry *metrics.Registry
 	// Now overrides the clock for tests; nil uses time.Now.
 	Now func() int64
 }
@@ -62,6 +70,31 @@ func (o ServerOptions) validate() error {
 	if o.Interval <= 0 {
 		return fmt.Errorf("admission: reclaim interval must be > 0")
 	}
+	if o.ReadyTimeout < 0 {
+		return fmt.Errorf("admission: readiness timeout must be >= 0")
+	}
+	return nil
+}
+
+func (o ServerOptions) readyTimeout() time.Duration {
+	if o.ReadyTimeout > 0 {
+		return o.ReadyTimeout
+	}
+	return 2 * time.Second
+}
+
+func (o ServerOptions) readiness(ready bool) error {
+	if !ready {
+		return fmt.Errorf("admission: not ready")
+	}
+	if err := o.Store.CheckWritableWithin(o.readyTimeout()); err != nil {
+		return err
+	}
+	if o.Audit != nil {
+		if err := o.Audit.Health(); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -78,6 +111,9 @@ func (o ServerOptions) recordAudit(event AuditEvent) {
 	}
 	if err := o.Audit.Append(event); err != nil {
 		log.Printf("admission: audit append failed: %v", err)
+		if o.Registry != nil {
+			o.Registry.Add("admission_audit_write_errors_total", nil, 1)
+		}
 	}
 }
 
@@ -146,6 +182,9 @@ func Run(ctx context.Context, opts ServerOptions) error {
 	if err := opts.Store.CheckWritable(); err != nil {
 		return fmt.Errorf("admission: journal not writable: %w", err)
 	}
+	if opts.Registry == nil {
+		opts.Registry = metrics.New()
+	}
 	var ready atomic.Bool
 	handler, err := NewHandler(Config{
 		Store:             opts.Store,
@@ -156,14 +195,9 @@ func Run(ctx context.Context, opts ServerOptions) error {
 		Token:             opts.Token,
 		Callers:           opts.Callers,
 		Audit:             opts.Audit,
+		Registry:          opts.Registry,
 		Ready: func() error {
-			if !ready.Load() {
-				return fmt.Errorf("admission: not ready")
-			}
-			if _, err := opts.Store.Snapshot(); err != nil {
-				return err
-			}
-			return nil
+			return opts.readiness(ready.Load())
 		},
 		Now: opts.Now,
 	})

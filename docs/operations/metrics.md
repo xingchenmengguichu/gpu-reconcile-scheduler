@@ -39,7 +39,7 @@ The per-card gauges (`reconcile_gap_mib`, `directory_stale_cards`) are reset at 
 | `admission_requests_total` | counter | `method` | Requests to `admit`, `reserve`, `complete`, `abort`, `activate`, `unreserve`, `heartbeat`, and `status`, including rejected requests |
 | `admission_errors_total` | counter | `method`, `code` | Requests with status 400 or above; `code` is `bad_request`, `unauthorized`, `forbidden`, `not_found`, `method_not_allowed`, `conflict`, `unavailable`, `internal`, or `other` |
 | `admission_request_duration_seconds` | histogram | `method` | Admission handler request latency |
-| `admission_audit_write_errors_total` | counter | none | Failed appends to the configured `-audit-log`; the lease journal remains authoritative and the error is also logged |
+| `admission_audit_write_errors_total` | counter | none | Failed audit appends from request handling or reclaim/compaction maintenance; the lease journal remains authoritative and the error is also logged |
 | `admission_leases` | gauge | `state` | Leases in each state (`pending`, `active`, `released`, `expired`, `failed`) at scrape time |
 | `admission_journal_epoch` | gauge | none | Writer epoch last loaded or written by the store |
 | `admission_journal_revision` | gauge | none | Journal revision last loaded or written by the store |

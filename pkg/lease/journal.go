@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 )
@@ -252,31 +253,47 @@ func (s *Store) Snapshot() (Snapshot, error) {
 // CheckWritable verifies that the journal is readable and the journal
 // directory accepts an atomic temporary write, without changing lease state.
 func (s *Store) CheckWritable() error {
+	return s.withWriterLock(func() error {
+		return s.checkWritableLocked()
+	})
+}
+
+// CheckWritableWithin is CheckWritable with a bounded wait for the in-process
+// and advisory writer locks. It is intended for readiness probes: a held lock
+// returns ErrWriterBusy instead of blocking the probe indefinitely.
+func (s *Store) CheckWritableWithin(timeout time.Duration) error {
+	if timeout < 0 {
+		return fmt.Errorf("lease: writer lock timeout must be >= 0")
+	}
+	return s.withWriterLockTimeout(timeout, func() error {
+		return s.checkWritableLocked()
+	})
+}
+
+func (s *Store) checkWritableLocked() error {
 	if s.journal.Path == "" {
 		return fmt.Errorf("lease: journal path is empty")
 	}
-	return s.withWriterLock(func() error {
-		if err := s.reloadLocked(); err != nil {
-			return err
-		}
-		dir := filepath.Dir(s.journal.Path)
-		if err := os.MkdirAll(dir, 0o750); err != nil {
-			return fmt.Errorf("lease: create journal dir: %w", err)
-		}
-		file, err := os.CreateTemp(dir, ".lease-probe-*")
-		if err != nil {
-			return fmt.Errorf("lease: probe journal directory: %w", err)
-		}
-		name := file.Name()
-		if err := file.Close(); err != nil {
-			_ = os.Remove(name)
-			return fmt.Errorf("lease: close journal probe: %w", err)
-		}
-		if err := os.Remove(name); err != nil {
-			return fmt.Errorf("lease: remove journal probe: %w", err)
-		}
-		return nil
-	})
+	if err := s.reloadLocked(); err != nil {
+		return err
+	}
+	dir := filepath.Dir(s.journal.Path)
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return fmt.Errorf("lease: create journal dir: %w", err)
+	}
+	file, err := os.CreateTemp(dir, ".lease-probe-*")
+	if err != nil {
+		return fmt.Errorf("lease: probe journal directory: %w", err)
+	}
+	name := file.Name()
+	if err := file.Close(); err != nil {
+		_ = os.Remove(name)
+		return fmt.Errorf("lease: close journal probe: %w", err)
+	}
+	if err := os.Remove(name); err != nil {
+		return fmt.Errorf("lease: remove journal probe: %w", err)
+	}
+	return nil
 }
 
 // withWriterLock serializes Store operations and holds the advisory writer
@@ -295,6 +312,32 @@ func (s *Store) withWriterLock(fn func() error) (err error) {
 	defer func() {
 		// A release error after a committed write must not be reported as a
 		// failed admission; the operation already returned its durable result.
+		_ = lock.release()
+	}()
+	return fn()
+}
+
+func (s *Store) withWriterLockTimeout(timeout time.Duration, fn func() error) error {
+	deadline := time.Now().Add(timeout)
+	for !s.mu.TryLock() {
+		if time.Now().After(deadline) {
+			return fmt.Errorf("%w: in-process store lock held for %s", ErrWriterBusy, timeout)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	defer s.mu.Unlock()
+	if s.journal.Path == "" {
+		return fn()
+	}
+	remaining := time.Until(deadline)
+	if remaining < 0 {
+		remaining = 0
+	}
+	lock, err := acquireWriterLockWithin(s.journal.Path, remaining)
+	if err != nil {
+		return err
+	}
+	defer func() {
 		_ = lock.release()
 	}()
 	return fn()

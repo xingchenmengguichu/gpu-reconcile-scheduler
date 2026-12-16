@@ -55,6 +55,7 @@ type AuditLog struct {
 	maxBytes int64
 	backups  int
 	broken   error
+	lastErr  error
 }
 
 type auditSegment struct {
@@ -207,6 +208,7 @@ func (l *AuditLog) Append(event AuditEvent) error {
 	if l.maxBytes > 0 && l.size > 0 && l.size+int64(len(data)) > l.maxBytes {
 		if err := l.rotateLocked(); err != nil {
 			l.broken = fmt.Errorf("admission: audit log rotation failed: %w", err)
+			l.lastErr = l.broken
 			return l.broken
 		}
 	}
@@ -216,20 +218,25 @@ func (l *AuditLog) Append(event AuditEvent) error {
 		if written > 0 || err != nil {
 			if truncErr := l.file.Truncate(previousSize); truncErr != nil {
 				l.broken = fmt.Errorf("admission: audit log partial write could not be repaired: %w", truncErr)
+				l.lastErr = l.broken
 				return l.broken
 			}
 			_ = l.file.Sync()
 		}
 		if err != nil {
-			return fmt.Errorf("admission: write audit event: %w", err)
+			l.lastErr = fmt.Errorf("admission: write audit event: %w", err)
+			return l.lastErr
 		}
-		return fmt.Errorf("admission: short write to audit log: wrote %d of %d bytes", written, len(data))
+		l.lastErr = fmt.Errorf("admission: short write to audit log: wrote %d of %d bytes", written, len(data))
+		return l.lastErr
 	}
 	l.seq = event.Sequence
 	l.size = previousSize + int64(len(data))
 	if err := l.file.Sync(); err != nil {
-		return fmt.Errorf("admission: sync audit event: %w", err)
+		l.lastErr = fmt.Errorf("admission: sync audit event: %w", err)
+		return l.lastErr
 	}
+	l.lastErr = nil
 	return nil
 }
 
@@ -281,6 +288,27 @@ func (l *AuditLog) LastSequence() uint64 {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return l.seq
+}
+
+// Health reports whether the audit log can currently accept appends. A broken
+// rotation or partial-write latch stays failed; a transient write/sync error
+// clears after a later successful append.
+func (l *AuditLog) Health() error {
+	if l == nil {
+		return nil
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.broken != nil {
+		return l.broken
+	}
+	if l.lastErr != nil {
+		return fmt.Errorf("admission: last audit write failed: %w", l.lastErr)
+	}
+	if l.file == nil {
+		return fmt.Errorf("admission: audit log is closed")
+	}
+	return nil
 }
 
 // Path returns the configured audit log path.

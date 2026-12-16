@@ -177,8 +177,11 @@ journal-backed admission API from `pkg/admission`:
   the full view. A fenced or stale writer returns HTTP 503;
 - `/healthz`, `/readyz`, and `/metrics` are unauthenticated when bearer auth is
   configured; API routes require `Authorization: Bearer <token>`. `/readyz`
-  fails closed on readiness/store errors, and startup runs a journal
-  writability probe before listening.
+  rechecks journal writability/fencing with a bounded writer-lock wait and
+  checks audit-log health, returning 503 on corruption, a busy lock beyond the
+  probe timeout, or a broken/last-failed audit append. `/healthz` stays a
+  process-liveness probe, and startup still runs a journal writability probe
+  before listening.
 
 `serve` performs an initial reclaim and optional retention compaction before
 listening, runs a background `Store.Reclaim` loop on `-interval`, compacts
@@ -198,8 +201,11 @@ render mode-aware admission alerts and metrics.
 
 The audit log is append-only JSONL with fsync per event and strict sequence
 validation on startup. It is not a transactional outbox: the lease journal is
-committed first, and an audit append failure is logged and counted by
-`admission_audit_write_errors_total` without rolling back the lease. Size-based
+committed first, and an audit append failure from either request handling or
+maintenance is logged and counted by `admission_audit_write_errors_total`
+without rolling back the lease. The last write error remains visible to
+`/readyz` until a later successful append clears it; a broken rotation or
+partial-write latch stays failed. Size-based
 rotation (`-audit-max-bytes`/`-audit-backups`, Helm/kustomize defaults 100 MiB
 and 5 backups) retains `.1..N` segments with contiguous-sequence validation and
 recovery from the newest backup; partial writes are repaired or latch the log
