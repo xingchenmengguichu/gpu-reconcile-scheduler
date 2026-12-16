@@ -35,16 +35,28 @@ func RestoreFromJournal(journalPath string, cards []model.Card, nowMillis, idleA
 		if l.State != model.LeaseActive && l.State != model.LeasePending {
 			continue
 		}
-		pod := model.Pod{
-			ID: l.PodID, Slices: l.Slices, MemoryMiB: l.MemoryMiB,
-			Tenant: l.Tenant, Sensitive: l.Sensitive,
-		}
 		card, ok := dir.Card(l.Placement.CardID)
 		if !ok {
 			return nil, nil, nil, fmt.Errorf(
 				"execute: restored lease %q references missing card %q",
 				l.ID, l.Placement.CardID,
 			)
+		}
+		if l.Slices > card.SliceCount || l.MemoryMiB > card.MemoryMiB {
+			return nil, nil, nil, fmt.Errorf(
+				"execute: restored lease %q does not fit card %q (%d slices, %d MiB)",
+				l.ID, card.ID, card.SliceCount, card.MemoryMiB,
+			)
+		}
+		if !lease.OverlaysCardSnapshot(l, card.MeasuredAtMillis) {
+			// The fresh snapshot already reflects an active lease that started
+			// before the sample. Only verify its card exists and its request can
+			// fit the card at all; subtracting it again would double-count.
+			continue
+		}
+		pod := model.Pod{
+			ID: l.PodID, Slices: l.Slices, MemoryMiB: l.MemoryMiB,
+			Tenant: l.Tenant, Sensitive: l.Sensitive,
 		}
 		if _, ok := dir.TryBind(l.Placement.CardID, pod); !ok {
 			return nil, nil, nil, fmt.Errorf(
@@ -58,7 +70,10 @@ func RestoreFromJournal(journalPath string, cards []model.Card, nowMillis, idleA
 		Leases:    store.Manager(),
 		Recorder:  &evaluate.Recorder{},
 	}
-	reclaimed := exec.Reclaim(nowMillis, idleAfterMillis)
+	var reclaimed []model.Lease
+	if idleAfterMillis > 0 {
+		reclaimed = exec.Reclaim(nowMillis, idleAfterMillis)
+	}
 	if err := store.Save(); err != nil {
 		return nil, nil, nil, fmt.Errorf("execute: save post-reclaim journal: %w", err)
 	}

@@ -934,6 +934,14 @@ func integerResource(raw json.RawMessage) (int64, error) {
 	return parseIntegerQuantity(text)
 }
 
+// ParseIntegerQuantity parses the common Kubernetes resource quantity forms and
+// requires an exact non-negative int64. It is shared by the standard extender
+// and the kube-scheduler adapter so both reject fractional, negative, and
+// overflow values identically.
+func ParseIntegerQuantity(text string) (int64, error) {
+	return parseIntegerQuantity(text)
+}
+
 // parseIntegerQuantity parses the common Kubernetes resource quantity forms
 // and requires an exact non-negative integer. The standard extender stays
 // dependency-free, so this mirrors the integer subset of resource.Quantity

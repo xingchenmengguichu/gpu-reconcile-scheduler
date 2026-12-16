@@ -324,35 +324,25 @@ func RestoreBackup(opts RestoreOptions) (BackupManifest, error) {
 	if !manifest.AuditIncluded && strings.TrimSpace(opts.AuditLogPath) != "" {
 		return BackupManifest{}, fmt.Errorf("admission: backup does not include an audit log")
 	}
-	type auditRestore struct{ src, dst string }
-	targets := []string{opts.JournalPath}
-	var auditRestores []auditRestore
-	if manifest.AuditIncluded {
-		targets = append(targets, opts.AuditLogPath)
-		for _, entry := range manifest.Files {
-			if entry.Role != "audit_backup" {
-				continue
-			}
-			suffix := strings.TrimPrefix(entry.Name, backupAuditName+".")
-			target := opts.AuditLogPath + "." + suffix
-			targets = append(targets, target)
-			auditRestores = append(auditRestores, auditRestore{
-				src: filepath.Join(opts.InputDir, entry.Name),
-				dst: target,
-			})
-		}
-	}
-	for _, target := range targets {
-		if info, err := os.Stat(target); err == nil {
+	ops := planRestoreOperations(opts, manifest)
+	for _, op := range ops {
+		if info, err := os.Stat(op.dst); err == nil {
 			if info.IsDir() {
-				return BackupManifest{}, fmt.Errorf("admission: restore target %s is a directory", target)
+				return BackupManifest{}, fmt.Errorf("admission: restore target %s is a directory", op.dst)
 			}
 			if !opts.Force {
-				return BackupManifest{}, fmt.Errorf("admission: restore target %s exists; use -force to overwrite", target)
+				return BackupManifest{}, fmt.Errorf("admission: restore target %s exists; use -force to overwrite", op.dst)
 			}
 		} else if !errors.Is(err, os.ErrNotExist) {
-			return BackupManifest{}, fmt.Errorf("admission: stat restore target %s: %w", target, err)
+			return BackupManifest{}, fmt.Errorf("admission: stat restore target %s: %w", op.dst, err)
 		}
+	}
+	stale, err := restoreStaleAuditSegments(opts.AuditLogPath, manifest, ops)
+	if err != nil {
+		return BackupManifest{}, err
+	}
+	if len(stale) > 0 && !opts.Force {
+		return BackupManifest{}, fmt.Errorf("admission: restore target %s exists as a stale audit segment; use -force to overwrite", stale[0])
 	}
 	release, err := lease.TryLockWriter(opts.JournalPath)
 	if err != nil {
@@ -363,28 +353,16 @@ func RestoreBackup(opts RestoreOptions) (BackupManifest, error) {
 	}
 	defer func() { _ = release() }()
 
-	if err := restoreFile(filepath.Join(opts.InputDir, backupJournalName), opts.JournalPath); err != nil {
-		return BackupManifest{}, fmt.Errorf("admission: restore journal: %w", err)
+	marker := lease.RestoreMarkerPath(opts.JournalPath)
+	if _, err := os.Stat(marker); err == nil {
+		return BackupManifest{}, fmt.Errorf("admission: restore marker %s already exists; resolve the previous restore before retrying", marker)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return BackupManifest{}, fmt.Errorf("admission: stat restore marker %s: %w", marker, err)
 	}
-	if manifest.AuditIncluded {
-		if err := restoreFile(filepath.Join(opts.InputDir, backupAuditName), opts.AuditLogPath); err != nil {
-			return BackupManifest{}, fmt.Errorf("admission: restore audit log: %w", err)
-		}
-		for _, restore := range auditRestores {
-			if err := restoreFile(restore.src, restore.dst); err != nil {
-				return BackupManifest{}, fmt.Errorf("admission: restore audit segment %s: %w", filepath.Base(restore.src), err)
-			}
-		}
+	if err := applyRestorePlan(ops, stale, marker); err != nil {
+		return BackupManifest{}, err
 	}
 	return manifest, nil
-}
-
-func restoreFile(src, dst string) error {
-	data, err := os.ReadFile(src)
-	if err != nil {
-		return err
-	}
-	return atomicWriteFile(dst, data, 0o600)
 }
 
 func parseBackupAuditSegmentName(name string) (int, bool) {
@@ -422,7 +400,11 @@ func discoverAuditBackups(path string) ([]int, error) {
 			continue
 		}
 		if found[index] {
-			return nil, fmt.Errorf("admission: audit backup segment %s.%d exists in both plain and gzip form", path, index)
+			plain := auditBackupPath(path, index)
+			if err := healDuplicateAuditBackup(plain, plain+".gz", index); err != nil {
+				return nil, err
+			}
+			continue
 		}
 		found[index] = true
 		if index > maxIndex {

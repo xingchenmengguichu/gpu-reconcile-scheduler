@@ -58,7 +58,10 @@ func (s *RecoveryService) ReclaimOnce(nowMillis int64) ([]model.Lease, error) {
 	if nowMillis < 0 {
 		return nil, fmt.Errorf("execute: recovery service nowMillis must be >= 0")
 	}
-	reclaimed := s.Executor.Reclaim(nowMillis, s.IdleAfterMillis)
+	var reclaimed []model.Lease
+	if s.IdleAfterMillis > 0 {
+		reclaimed = s.Executor.Reclaim(nowMillis, s.IdleAfterMillis)
+	}
 	if len(reclaimed) > 0 {
 		if err := s.Store.Save(); err != nil {
 			return reclaimed, fmt.Errorf("execute: persist reclaim: %w", err)

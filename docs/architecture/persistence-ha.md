@@ -157,7 +157,10 @@ journal-backed admission API from `pkg/admission`:
   during migration. `/admit` and `/reserve` accept an optional `request_id`
   persisted on the lease; an identical retry returns the original lease with
   `replayed=true` without advancing the journal revision, while a different
-  payload or caller conflicts. Snapshot freshness and feasibility are
+  payload or caller conflicts. New leases also persist the create operation
+  kind (`admit` or `reserve`) and pod priority/deadline so replay compares all
+  create payload fields; legacy journals without these fields keep their
+  historical replay semantics. Snapshot freshness and feasibility are
   re-evaluated under the writer lock with a commit-time clock, so a sample that
   aged out while waiting for the lock returns 409 without creating a lease.
   Retention compaction moves removed create `request_id` values into bounded
@@ -229,11 +232,17 @@ indexes. Backup/verify/restore preserves the segment names and hashes
 `gpu-reconcile-scheduler backup create|verify|restore` adds an offline backup
 workflow over the journal and audit segments: a SHA-256 manifest records sizes,
 hashes, journal epoch/revision, and audit last sequence; restore verifies the
-manifest and journal/audit continuity, writes atomically with `0600`, refuses
-existing targets without `-force`, and takes a non-blocking writer-lock probe.
-The writer must be stopped: the probe detects a concurrent transaction, not an
-idle `serve`, and hashes detect corruption rather than adversarial tampering
-(G-47).
+manifest and journal/audit continuity, stages all target files in their target
+directories with fsync, preserves existing targets for rollback during
+installation, installs audit segments/current before the journal last, removes
+stale target audit segments only with `-force`, and writes targets with mode
+`0600`. A `<journal>.restore-in-progress` marker is created before targets are
+replaced and removed only after a successful install plus rollback cleanup;
+`OpenStore`/`Journal` fail closed while the marker exists, and an existing
+marker is refused by a new restore. The writer must be stopped: the probe
+detects a concurrent transaction, not an idle `serve`; manifest hashes verify
+backup contents and detect corruption rather than providing signatures or
+adversarial tamper-evidence (G-47, G-61).
 
 The service is still single-writer: it uses the same-host advisory lock,
 revision guard, and ordered-handoff epoch guard, does not elect a leader, has
@@ -272,17 +281,27 @@ operation over restored pending/active leases. `execute.RestoreFromJournal`
 implements the restart sequence in one call:
 
 1. open and validate the journal;
-2. rebuild directory occupancy from every restored active/pending lease;
-3. fail closed when a lease names a missing card or does not fit the fresh view;
-4. run `Executor.Reclaim` before the process serves and return any idle capacity;
+2. rebuild directory occupancy from pending leases and active leases that
+   started at or after the snapshot sample; active leases that started strictly
+   before the sample are assumed already reflected in the snapshot and are not
+   subtracted twice;
+3. fail closed when a lease names a missing card or its request can never fit
+   the card; post-sample/pending leases must also fit the snapshot's free view;
+4. run `Executor.Reclaim` when `idleAfterMillis > 0` (zero disables fixed-window
+   reclaim, matching `serve`) before the process serves and return any idle
+   capacity;
 5. save the post-reclaim journal so the next admission sees the terminal states.
 
 `TestRestoreFromJournalReclaimsIdleAndKeepsLiveCapacity` proves the idle lease
 expires and its capacity returns while a live lease remains, and a third
-process reads the saved result without double-returning capacity. The
-`gpu-reconcile-scheduler recover` command exposes this sequence to an operator:
-it loads a telemetry snapshot, rejects stale/invalid timestamps and invalid
-occupancy, reclaims idle leases, and saves the result ([CLI](../integrations/cli.md)).
+process reads the saved result without double-returning capacity. A running
+`Store` also rejects an offline restore that rewinds the same-epoch journal
+revision (`ErrStaleRevision`), while a newly opened process may intentionally
+start from the restored older journal. The `gpu-reconcile-scheduler recover`
+command exposes this sequence to an operator: it loads a telemetry snapshot,
+rejects stale/invalid timestamps and invalid occupancy, reclaims idle leases
+when `-idle-after > 0`, and saves the result
+([CLI](../integrations/cli.md)).
 Its optional `-watch` mode uses `execute.RecoveryService` to run a foreground
 single-writer reclaim loop, save the journal after each reclaiming pass, and
 shut down cleanly on interrupt; `-retention` optionally compacts terminal
@@ -384,9 +403,9 @@ go test ./pkg/lease -run 'TestStoreConcurrentAdmitSerializesAcrossStores|TestSto
 - No durable cards, directory reservations, or per-request metrics; cards come
   from telemetry snapshots, metrics are process-local, and lease gauges derive
   from the journal.
-- No audit-log compression/upload or tamper-evidence; rotation is size-based and
-  append failure does not roll back the committed lease. Backup manifests are
-  hashes, not signatures, and require a quiesced writer.
+- No audit-log upload or tamper-evidence; rotation is size-based with optional
+  gzip segments, and append failure does not roll back the committed lease.
+  Backup manifests are hashes, not signatures, and require a quiesced writer.
 - No transaction across the journal and the device layer.
 - No production readiness; the assessment verdict and gap register remain the
   source of truth.

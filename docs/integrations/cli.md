@@ -125,20 +125,26 @@ last with sizes, SHA-256 digests, journal epoch/revision, and audit last
 sequence. It rejects a non-empty output directory unless `-force` is set.
 `backup verify` re-hashes files, validates the journal with `lease.OpenStore`,
 checks audit segment continuity, and cross-checks metadata. `backup restore`
-verifies first, refuses existing targets unless `-force`, and writes targets
-atomically with mode `0600`. Manifest hashes detect accidental corruption and
-partial restores; they are not signatures or tamper-evidence. Use `-json` to
-print the manifest.
+verifies first, refuses existing targets (including stale audit segments)
+unless `-force`, stages every target as a fsynced temp file, preserves
+preexisting targets for rollback, installs audit segments/current before the
+journal last, and writes mode `0600`. It creates
+`<journal>.restore-in-progress` while applying targets; an interrupted or
+unrecoverable restore leaves the marker and `OpenStore`/`Journal` fail closed
+until an operator verifies the pair and removes it. Manifest hashes verify the
+backup contents and detect corruption; they are not signatures or
+tamper-evidence. Use `-json` to print the manifest.
 
 ## Journal recovery
 
 `recover` is the single-writer restart path from
 [persistence and HA](../architecture/persistence-ha.md). It reads the telemetry
-snapshot shape produced by `telemetry collect`, rebuilds occupancy from every
-restored active/pending lease, expires leases idle for at least `-idle-after`
-(default `5m`), saves the post-reclaim journal, and prints one line per
-reclaimed or live lease. `-now-millis` sets a deterministic clock (`0` uses the
-current time); `-json` prints the same summary as JSON.
+snapshot shape produced by `telemetry collect`, rebuilds occupancy from pending
+leases and active leases started at or after the snapshot sample, expires leases
+idle for at least `-idle-after` (default `5m`; `0` disables fixed-window
+reclaim), saves the post-reclaim journal, and prints one line per reclaimed or
+live lease. `-now-millis` sets a deterministic clock (`0` uses the current
+time); `-json` prints the same summary as JSON.
 
 With `-watch`, after printing the initial recovery summary the command keeps a
 foreground, single-writer reclaim loop on `-interval` (default `30s`), saves the
@@ -245,10 +251,13 @@ writability with a bounded writer-lock wait and audit health; `/metrics` serves
 the admission metrics documented in [metrics](../operations/metrics.md).
 
 `/admit` and `/reserve` accept an optional `request_id` (1–128 printable
-non-space ASCII characters). Replaying the same id with the same pod, placement,
-and resource payload returns the original lease with `"replayed":true` and does
-not advance the journal revision; a different payload or caller returns 409/403.
-After retention compaction removes the terminal lease, the request id remains as
+non-space ASCII characters). Replaying the same id with the same operation
+(`admit`/`reserve`), pod, placement, resource request, tenant, sensitivity,
+priority, and deadline returns the original lease with `"replayed":true` and
+does not advance the journal revision; a different payload or caller returns
+409/403. Legacy journals without the newer metadata keep their historical
+comparison semantics. After retention compaction removes the terminal lease,
+the request id remains as
 a tombstone until the next retention window expires; a retry returns HTTP 409
 with a compacted-lease reason instead of creating a second lease. The optional
 Go client in `pkg/admission/client` wraps these routes (including
