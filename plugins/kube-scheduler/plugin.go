@@ -11,6 +11,7 @@ package kubescheduler
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"math"
 	"time"
@@ -38,6 +39,10 @@ const (
 )
 
 var defaultWeights = scoring.Weights{Interference: 1, Gap: 1, Packing: 0.5}
+
+// ErrRemoteAdmissionLeases reports a local-only lease lifecycle call made while
+// Config.Admission delegates lease ownership to the HTTP admission service.
+var ErrRemoteAdmissionLeases = errors.New("kubescheduler: lease lifecycle is delegated to Config.Admission")
 
 // Config configures the adapter. Zero values are safe: the clock defaults to
 // time.Now, weights default to the reference weights, and a nil CardSource
@@ -367,6 +372,17 @@ func (p *Plugin) Reserve(ctx context.Context, state framework.CycleState, pod *v
 	if modelPod.Slices == 0 && modelPod.MemoryMiB == 0 {
 		return framework.NewStatus(framework.Success)
 	}
+	// A framework retry within the same scheduling cycle must reuse the lease
+	// already recorded in CycleState instead of creating a second pending
+	// reservation. This applies to both local and remote admission ownership.
+	if data := readCycleData(state); data != nil && data.LeaseID != "" && data.Placement.Node == nodeName {
+		if p.admission != nil {
+			return framework.NewStatus(framework.Success)
+		}
+		if existing, ok := p.leases.Get(data.LeaseID); ok && existing.State == model.LeasePending {
+			return framework.NewStatus(framework.Success)
+		}
+	}
 	cards, err := p.nodeCards(nodeName)
 	if err != nil {
 		return framework.NewStatus(framework.Unschedulable, err.Error())
@@ -492,7 +508,6 @@ func (p *Plugin) PreBind(ctx context.Context, state framework.CycleState, pod *v
 // Bind calls the injected BindFunc when configured. Returning Skip leaves the
 // actual API bind to the scheduler's configured bind plugin.
 func (p *Plugin) Bind(ctx context.Context, state framework.CycleState, pod *v1.Pod, nodeName string) *framework.Status {
-	_ = ctx
 	_ = nodeName
 	if p.bindFunc == nil {
 		return framework.NewStatus(framework.Skip, "bind_owned_by_scheduler")
@@ -513,6 +528,58 @@ func (p *Plugin) Bind(ctx context.Context, state framework.CycleState, pod *v1.P
 		return framework.NewStatus(framework.Error, err.Error())
 	}
 	return framework.NewStatus(framework.Success)
+}
+
+// LocalLeases returns a copy of the adapter's in-memory local lease records in
+// ID order. It returns nil when Config.Admission owns lease state through the
+// admission service. Local leases are not persisted across adapter restarts.
+func (p *Plugin) LocalLeases() []model.Lease {
+	if p.admission != nil {
+		return nil
+	}
+	return p.leases.List()
+}
+
+// CompleteLocalLease releases an active local lease after its workload
+// finishes, mirroring the admission service's /complete route. Completing an
+// already released local lease is idempotent. The adapter's card view is
+// rebuilt from the CardSource on each scheduling cycle, so local completion
+// only updates the in-memory lease record; kube-scheduler has no completion
+// hook, so a workload controller must call this method or use the remote
+// admission client's CompleteLeaseWithRequestID.
+func (p *Plugin) CompleteLocalLease(leaseID string, nowMillis int64) error {
+	if p.admission != nil {
+		return ErrRemoteAdmissionLeases
+	}
+	current, ok := p.leases.Get(leaseID)
+	if !ok {
+		return fmt.Errorf("kubescheduler: lease %q not found", leaseID)
+	}
+	if current.State == model.LeaseReleased {
+		return nil
+	}
+	if _, ok := p.leases.Claim(leaseID, []model.LeaseState{model.LeaseActive}, model.LeaseReleased, nowMillis); !ok {
+		return fmt.Errorf("kubescheduler: lease %q in state %q cannot be completed", leaseID, current.State)
+	}
+	return nil
+}
+
+// ReclaimLocalLeases expires local pending or active leases idle for at least
+// idleAfterMillis and returns them, mirroring Executor.Reclaim for an embedded
+// controller. It is local-mode only: the adapter rebuilds its card view from
+// the CardSource on each call, so no persistent directory capacity is released.
+// With Config.Admission set, the admission service owns fixed-window reclaim.
+func (p *Plugin) ReclaimLocalLeases(nowMillis, idleAfterMillis int64) ([]model.Lease, error) {
+	if p.admission != nil {
+		return nil, ErrRemoteAdmissionLeases
+	}
+	if nowMillis < 0 {
+		return nil, fmt.Errorf("kubescheduler: negative reclaim timestamp")
+	}
+	if idleAfterMillis < 0 {
+		return nil, fmt.Errorf("kubescheduler: idle duration must be >= 0")
+	}
+	return p.leases.Reclaim(nowMillis, idleAfterMillis), nil
 }
 
 var (
