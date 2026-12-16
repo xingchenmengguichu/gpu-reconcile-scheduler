@@ -38,6 +38,19 @@ func (c Card) FreeSlices() int { return c.SliceCount - c.UsedSlices }
 // value means the declared view overstates free capacity.
 func (c Card) GapMiB() int64 { return c.DeclaredFreeMiB - c.MeasuredFreeMiB }
 
+// ValidMemorySplit reports whether non-negative free and used memory fit
+// within total without overflowing int64. Use this instead of free+used >
+// total so malformed extreme values cannot wrap around and pass validation.
+func ValidMemorySplit(total, free, used int64) bool {
+	if total < 0 || free < 0 || used < 0 {
+		return false
+	}
+	if free > total || used > total {
+		return false
+	}
+	return used <= total-free
+}
+
 // Pod is a scheduling request.
 type Pod struct {
 	ID        string

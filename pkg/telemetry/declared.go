@@ -46,6 +46,13 @@ func LoadDeclared(path string) (DeclaredView, error) {
 	if err := decoder.Decode(&view); err != nil {
 		return view, fmt.Errorf("telemetry: declared view: %w", err)
 	}
+	var extra any
+	if err := decoder.Decode(&extra); err != io.EOF {
+		if err == nil {
+			return view, fmt.Errorf("telemetry: declared view must contain one JSON object")
+		}
+		return view, fmt.Errorf("telemetry: declared view: %w", err)
+	}
 	if len(view.Cards) == 0 {
 		return view, fmt.Errorf("telemetry: declared view has no cards")
 	}

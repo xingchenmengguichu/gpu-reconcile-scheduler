@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net/http"
 	"path/filepath"
 	"strings"
@@ -76,11 +77,8 @@ func (h *Handler) adminConfig(w http.ResponseWriter, r *http.Request) {
 	case http.MethodGet:
 		writeJSON(w, h.store.Snapshot())
 	case http.MethodPut:
-		r.Body = http.MaxBytesReader(w, r.Body, maxAdminBodyBytes)
 		var patch runtimeconfig.Patch
-		decoder := json.NewDecoder(r.Body)
-		decoder.DisallowUnknownFields()
-		if err := decoder.Decode(&patch); err != nil {
+		if err := decodeAdminJSON(w, r, maxAdminBodyBytes, &patch); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
@@ -162,9 +160,8 @@ func (h *Handler) adminTelemetry(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "invalid or missing node name", http.StatusBadRequest)
 		return
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxTelemetryBodyBytes)
 	var snapshot telemetry.Snapshot
-	if err := json.NewDecoder(r.Body).Decode(&snapshot); err != nil {
+	if err := decodeAdminJSON(w, r, maxTelemetryBodyBytes, &snapshot); err != nil {
 		h.registry.Add("telemetry_ingest_total", metrics.Labels{"result": "rejected"}, 1)
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
@@ -184,6 +181,26 @@ func (h *Handler) adminTelemetry(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"node": node, "cards": len(snapshot.Cards)})
 }
 
+func decodeAdminJSON(w http.ResponseWriter, r *http.Request, maxBytes int64, out any) error {
+	if r.Body == nil {
+		return fmt.Errorf("request body is required")
+	}
+	r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
+	decoder := json.NewDecoder(r.Body)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(out); err != nil {
+		return err
+	}
+	var extra any
+	if err := decoder.Decode(&extra); err != io.EOF {
+		if err == nil {
+			return fmt.Errorf("request body must contain one JSON object")
+		}
+		return err
+	}
+	return nil
+}
+
 func validateTelemetrySnapshot(snapshot telemetry.Snapshot, node string, nowMillis int64) error {
 	if snapshot.SampledAtMillis <= 0 {
 		return fmt.Errorf("snapshot has no sampled_at_millis")
@@ -199,6 +216,9 @@ func validateTelemetrySnapshot(snapshot telemetry.Snapshot, node string, nowMill
 		if strings.TrimSpace(card.ID) == "" {
 			return fmt.Errorf("card %d has no id", i)
 		}
+		if card.ID != strings.TrimSpace(card.ID) {
+			return fmt.Errorf("card %d id has leading or trailing whitespace", i)
+		}
 		if seen[card.ID] {
 			return fmt.Errorf("duplicate card id %q", card.ID)
 		}
@@ -209,7 +229,7 @@ func validateTelemetrySnapshot(snapshot telemetry.Snapshot, node string, nowMill
 		if card.MemoryMiB <= 0 || card.FreeMiB < 0 || card.UsedMiB < 0 {
 			return fmt.Errorf("card %q has an invalid memory value", card.ID)
 		}
-		if card.FreeMiB+card.UsedMiB > card.MemoryMiB {
+		if !model.ValidMemorySplit(card.MemoryMiB, card.FreeMiB, card.UsedMiB) {
 			return fmt.Errorf("card %q free and used exceed total", card.ID)
 		}
 		if card.SensitiveUsedMiB < 0 || card.SensitiveUsedMiB > card.UsedMiB || card.SensitiveUsedMiB > card.MemoryMiB {
@@ -229,6 +249,9 @@ func validateTelemetrySnapshot(snapshot telemetry.Snapshot, node string, nowMill
 		}
 		if card.DeclaredFreeMiB != nil && (*card.DeclaredFreeMiB < 0 || *card.DeclaredFreeMiB > card.MemoryMiB) {
 			return fmt.Errorf("card %q has an invalid declared free value", card.ID)
+		}
+		if card.SampledAtMillis < 0 {
+			return fmt.Errorf("card %q timestamp is negative", card.ID)
 		}
 		stamp := card.SampledAtMillis
 		if stamp == 0 {
