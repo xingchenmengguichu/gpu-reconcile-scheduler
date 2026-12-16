@@ -28,6 +28,9 @@ func TestTelemetryCollectValidatesPushBeforeWritingOutput(t *testing.T) {
 		{"http with ca", []string{"-push-url", "http://example.test", "-push-ca", badCA}},
 		{"bad ca", []string{"-push-url", "https://example.test", "-push-ca", badCA}},
 		{"missing ca", []string{"-push-url", "https://example.test", "-push-ca", filepath.Join(dir, "missing.pem")}},
+		{"zero slice count", []string{"-slice-count", "0"}},
+		{"negative slice count", []string{"-slice-count", "-1"}},
+		{"unknown form", []string{"-form", "bogus"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

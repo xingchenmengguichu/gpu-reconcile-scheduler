@@ -22,6 +22,9 @@ type Journal struct {
 
 const journalVersion = 1
 
+// journalRename is replaced in tests to inject a post-reload save failure.
+var journalRename = os.Rename
+
 type journalFile struct {
 	Version    int                `json:"version"`
 	Epoch      uint64             `json:"epoch,omitempty"`
@@ -136,7 +139,7 @@ func (j *Journal) saveWithMetadata(leases []model.Lease, tombstones []requestTom
 		_ = os.Remove(file.Name())
 		return fmt.Errorf("lease: chmod journal: %w", err)
 	}
-	if err := os.Rename(file.Name(), j.Path); err != nil {
+	if err := journalRename(file.Name(), j.Path); err != nil {
 		_ = os.Remove(file.Name())
 		return fmt.Errorf("lease: replace journal: %w", err)
 	}
@@ -589,6 +592,15 @@ func (s *Store) Takeover() (uint64, error) {
 		if err != nil {
 			return err
 		}
+		beforeLeases := s.manager.Snapshot()
+		beforeSeq := s.manager.nextSequence()
+		beforeRevision := s.revision
+		beforeEpoch := s.epoch
+		rollback := func() {
+			_ = restoreWithSequence(s.manager, beforeLeases, beforeSeq)
+			s.revision = beforeRevision
+			s.epoch = beforeEpoch
+		}
 		var revision uint64
 		var tombstones []requestTombstone
 		if exists {
@@ -610,10 +622,12 @@ func (s *Store) Takeover() (uint64, error) {
 		}
 		s.revision = revision
 		if err := s.checkRevisionLocked(); err != nil {
+			rollback()
 			return err
 		}
 		next := s.epoch + 1
 		if err := s.journal.saveWithMetadata(s.manager.Snapshot(), tombstones, next, s.manager.nextSequence(), revision+1); err != nil {
+			rollback()
 			return err
 		}
 		s.epoch = next
@@ -717,6 +731,9 @@ func (s *Store) createLease(pod model.Pod, placement model.Placement, card model
 				if existing.RequestID != opts.RequestID {
 					continue
 				}
+				if opts.Caller != "" && !opts.Admin && existing.Caller != opts.Caller {
+					return fmt.Errorf("%w: request_id %q belongs to another caller", ErrForbidden, opts.RequestID)
+				}
 				if existing.PodID != pod.ID || existing.Placement != placement ||
 					existing.Slices != pod.Slices || existing.MemoryMiB != pod.MemoryMiB ||
 					existing.Tenant != pod.Tenant || existing.Sensitive != pod.Sensitive {
@@ -728,9 +745,6 @@ func (s *Store) createLease(pod model.Pod, placement model.Placement, card model
 						existing.DeadlineMillis != pod.DeadlineMillis {
 						return fmt.Errorf("%w: request_id %q was already used for a different request", ErrConflict, opts.RequestID)
 					}
-				}
-				if opts.Caller != "" && !opts.Admin && existing.Caller != opts.Caller {
-					return fmt.Errorf("%w: request_id %q belongs to another caller", ErrForbidden, opts.RequestID)
 				}
 				created = existing
 				replayed = true

@@ -234,10 +234,12 @@ func rollback(exec *execute.Executor, evicted []model.Lease, beforeLeases []mode
 		if _, ok := exec.Directory.TryBind(lease.Placement.CardID, pod); !ok {
 			return fmt.Errorf("restore directory capacity for lease %q on card %q", lease.ID, lease.Placement.CardID)
 		}
-		exec.Recorder.Record(model.Event{
-			Kind: "preempt_rollback", PodID: lease.PodID, CardID: lease.Placement.CardID,
-			AtMillis: nowMillis, Detail: "preempt rollback",
-		})
+		if exec.Recorder != nil {
+			exec.Recorder.Record(model.Event{
+				Kind: "preempt_rollback", PodID: lease.PodID, CardID: lease.Placement.CardID,
+				AtMillis: nowMillis, Detail: "preempt rollback",
+			})
+		}
 	}
 	return nil
 }

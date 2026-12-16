@@ -122,6 +122,20 @@ func (o ServerOptions) nowMillis() int64 {
 	return time.Now().UnixMilli()
 }
 
+// writeTimeout keeps the HTTP write deadline beyond an allowed Store
+// operation wait plus response encoding time. A shorter fixed deadline can
+// truncate a mutation that committed after the client timed out.
+func (o ServerOptions) writeTimeout() time.Duration {
+	const base = 15 * time.Second
+	const grace = 5 * time.Second
+	if o.OperationTimeout > 0 && o.OperationTimeout < time.Duration(1<<62) {
+		if candidate := o.OperationTimeout + grace; candidate > base {
+			return candidate
+		}
+	}
+	return base
+}
+
 func (o ServerOptions) recordAudit(event AuditEvent) {
 	if o.Audit == nil {
 		return
@@ -254,7 +268,7 @@ func Run(ctx context.Context, opts ServerOptions) error {
 		Handler:           handler.Mux(),
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
-		WriteTimeout:      15 * time.Second,
+		WriteTimeout:      opts.writeTimeout(),
 		IdleTimeout:       60 * time.Second,
 	}
 	serveErr := make(chan error, 1)

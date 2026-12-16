@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"io"
 	"os"
 	"strings"
 )
@@ -83,8 +84,11 @@ func LoadCallersFile(path string) ([]Caller, error) {
 		return nil, fmt.Errorf("admission: decode caller config %s: %w", path, err)
 	}
 	var extra any
-	if err := dec.Decode(&extra); err == nil {
-		return nil, fmt.Errorf("admission: caller config %s must contain one JSON object", path)
+	if err := dec.Decode(&extra); err != io.EOF {
+		if err == nil {
+			return nil, fmt.Errorf("admission: caller config %s must contain one JSON object", path)
+		}
+		return nil, fmt.Errorf("admission: decode caller config %s trailing data: %w", path, err)
 	}
 	if err := ValidateCallers(cfg.Callers); err != nil {
 		return nil, err

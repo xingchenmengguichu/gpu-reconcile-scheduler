@@ -41,6 +41,10 @@ func runTelemetry(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "telemetry collect: -output is required")
 		return 2
 	}
+	if *slices <= 0 {
+		fmt.Fprintln(stderr, "telemetry collect: -slice-count must be > 0")
+		return 2
+	}
 	var push *preparedPush
 	if *pushURL != "" {
 		if *pushTimeout <= 0 {
