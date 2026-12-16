@@ -42,6 +42,7 @@ grep -q -- '-audit-max-bytes=104857600' <<<"$admission" || fail "admission audit
 grep -q -- '-audit-backups=5' <<<"$admission" || fail "admission audit rotation backup count missing"
 grep -q -- '-telemetry-snapshot=/etc/gpu-reconcile/telemetry/snapshot.json' <<<"$admission" || fail "admission snapshot flag missing"
 grep -q -- '-retention=24h' <<<"$admission" || fail "admission retention flag missing"
+grep -q -- '-operation-timeout=5s' <<<"$admission" || fail "admission operation timeout flag missing"
 grep -q 'name: ADMISSION_AUTH_TOKEN' <<<"$admission" || fail "admission auth env missing"
 grep -q 'name: gpu-reconcile-scheduler-admission-auth' <<<"$admission" || fail "admission auth secret reference missing"
 grep -q 'kind: PersistentVolumeClaim' <<<"$admission" || fail "admission PVC missing"

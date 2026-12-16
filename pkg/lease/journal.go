@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
@@ -161,12 +162,31 @@ var (
 // mutates Manager() directly must call Save afterwards; Save rejects a journal
 // revision that changed since the store last loaded or wrote it.
 type Store struct {
-	mu         sync.Mutex
-	manager    *Manager
-	journal    *Journal
-	epoch      uint64
-	revision   uint64
-	tombstones []requestTombstone
+	mu                    sync.Mutex
+	manager               *Manager
+	journal               *Journal
+	epoch                 uint64
+	revision              uint64
+	tombstones            []requestTombstone
+	operationTimeoutNanos atomic.Int64
+}
+
+// SetOperationTimeout bounds how long Store operations wait for the in-process
+// store mutex and the advisory writer lock before returning ErrWriterBusy. A
+// zero timeout (the default) preserves the blocking behavior. It applies to
+// ordinary Snapshot, mutation, reclaim, and compaction operations; the
+// readiness probe keeps its own explicit CheckWritableWithin timeout.
+func (s *Store) SetOperationTimeout(timeout time.Duration) error {
+	if timeout < 0 {
+		return fmt.Errorf("lease: operation timeout must be >= 0")
+	}
+	s.operationTimeoutNanos.Store(int64(timeout))
+	return nil
+}
+
+// OperationTimeout returns the configured ordinary-operation lock timeout.
+func (s *Store) OperationTimeout() time.Duration {
+	return time.Duration(s.operationTimeoutNanos.Load())
 }
 
 // OpenStore loads the journal, if any, into a new manager. A missing file is
@@ -309,7 +329,10 @@ func (s *Store) checkWritableLocked() error {
 // withWriterLock serializes Store operations and holds the advisory writer
 // lock for their duration. The in-process mutex is acquired before the file
 // lock so goroutines sharing one Store queue locally first.
-func (s *Store) withWriterLock(fn func() error) (err error) {
+func (s *Store) withWriterLock(fn func() error) error {
+	if timeout := s.OperationTimeout(); timeout > 0 {
+		return s.withWriterLockTimeout(timeout, fn)
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.journal.Path == "" {
