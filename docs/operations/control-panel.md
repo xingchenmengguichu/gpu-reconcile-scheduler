@@ -18,16 +18,22 @@ directory, leases, or a cluster.
 
 ```bash
 export EXTENDER_ADMIN_TOKEN="$(openssl rand -hex 16)"
+export EXTENDER_ADMIN_INGEST_TOKEN="$(openssl rand -hex 16)"
 gpu-reconcile-scheduler extender \
   -addr=:8080 \
   -admin-addr=127.0.0.1:8081 \
   -admin-token="$EXTENDER_ADMIN_TOKEN" \
+  -admin-ingest-token="$EXTENDER_ADMIN_INGEST_TOKEN" \
   -admin-tls-cert=admin-tls.crt \
   -admin-tls-key=admin-tls.key
 ```
 
-Omitting `-admin-tls-cert`/`-admin-tls-key` keeps the admin listener on plain
-HTTP for backward compatibility; TLS requires both flags and `-admin-addr`.
+Omitting `-admin-ingest-token` keeps the single-token behavior: telemetry
+ingestion also accepts the admin token. With both tokens set, the collector can
+use the ingest token for `POST /admin/telemetry` without gaining access to
+`/admin/config` or `/admin/audit`. Omitting `-admin-tls-cert`/`-admin-tls-key`
+keeps the admin listener on plain HTTP for backward compatibility; TLS requires
+both flags and `-admin-addr`.
 
 Open <http://127.0.0.1:8081/ui> and paste the token. The token is kept in the
 browser tab's session storage, not in a cookie or the page source.
@@ -67,7 +73,12 @@ holds the last 100 entries.
   Restrict the port to the operator and collector networks with a NetworkPolicy
   (`networkPolicy.enabled` plus `adminFrom`/`apiFrom` in the chart).
 - The same listener accepts `POST /admin/telemetry?node=<node>` to ingest one
-  node's snapshot. It requires the admin token and `-telemetry-dir`, and writes
-  the file atomically for the standard extender to merge.
+  node's snapshot. It requires the ingest token when `-admin-ingest-token` is
+  set (the admin token is also accepted), or the admin token in single-token
+  mode, plus `-telemetry-dir`; it writes the file atomically for the standard
+  extender to merge.
+- Helm `admin.ingestTokenKey` names an optional key in `admin.existingSecret`
+  for the ingest token and passes it to the extender and collector by default.
+  The default remains one admin token with access to all admin routes.
 - The console is an operator convenience, not a multi-tenant control plane. It
   has no per-user identity or role model.

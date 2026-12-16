@@ -26,24 +26,43 @@ const (
 	maxTelemetryBodyBytes = 16 << 20
 )
 
-// AdminMux returns the operator endpoints. The bearer token is required for
-// every /admin path; /ui only serves static assets and contains no secret.
+// AdminMux returns the operator endpoints with one admin bearer token. It is
+// the compatibility form of AdminMuxWithIngestToken.
 func (h *Handler) AdminMux(token string) http.Handler {
+	return h.AdminMuxWithIngestToken(token, "")
+}
+
+// AdminMuxWithIngestToken returns the operator endpoints. Config and audit
+// require the admin token; telemetry ingestion accepts the ingest token when
+// configured or the admin token. An empty ingest token keeps the single-token
+// behavior. /ui only serves static assets and contains no secret.
+func (h *Handler) AdminMuxWithIngestToken(adminToken, ingestToken string) http.Handler {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/admin/config", h.adminAuth(token, h.adminConfig))
-	mux.HandleFunc("/admin/audit", h.adminAuth(token, h.adminAudit))
-	mux.HandleFunc("/admin/telemetry", h.adminAuth(token, h.adminTelemetry))
+	mux.HandleFunc("/admin/config", h.adminAuth([]string{adminToken}, h.adminConfig))
+	mux.HandleFunc("/admin/audit", h.adminAuth([]string{adminToken}, h.adminAudit))
+	ingestTokens := []string{adminToken}
+	if ingestToken != "" {
+		ingestTokens = append(ingestTokens, ingestToken)
+	}
+	mux.HandleFunc("/admin/telemetry", h.adminAuth(ingestTokens, h.adminTelemetry))
 	mux.HandleFunc("/ui", h.ui)
 	mux.HandleFunc("/ui/", h.ui)
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	return mux
 }
 
-func (h *Handler) adminAuth(token string, next http.HandlerFunc) http.HandlerFunc {
+func (h *Handler) adminAuth(tokens []string, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		got := r.Header.Get("Authorization")
-		want := "Bearer " + token
-		if subtle.ConstantTimeCompare([]byte(got), []byte(want)) != 1 {
+		matched := 0
+		for _, token := range tokens {
+			if token == "" {
+				continue
+			}
+			want := "Bearer " + token
+			matched |= subtle.ConstantTimeCompare([]byte(got), []byte(want))
+		}
+		if matched != 1 {
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}

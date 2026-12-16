@@ -226,3 +226,91 @@ func TestLoadCallersFile(t *testing.T) {
 		t.Error("LoadCallersFile accepted an empty path")
 	}
 }
+
+func TestAdmissionStatusScopesLeasesToCallerTenants(t *testing.T) {
+	handler, _ := newCallerHandler(t, []Caller{
+		{Name: "scheduler-a", Token: "token-a", Tenants: []string{"team-a"}},
+		{Name: "scheduler-b", Token: "token-b", Tenants: []string{"team-b"}},
+	})
+	mux := handler.Mux()
+	card := testCard()
+	for _, tc := range []struct {
+		token, pod, tenant string
+	}{
+		{"token-a", "pod-a", "team-a"},
+		{"token-b", "pod-b", "team-b"},
+	} {
+		rec := doJSON(t, mux, http.MethodPost, "/admit", AdmitRequest{
+			Pod:  protocol.Pod{ID: tc.pod, Slices: 1, MemoryMiB: 1024, Tenant: tc.tenant},
+			Card: card,
+		}, tc.token)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("admit %s code = %d, body = %s", tc.pod, rec.Code, rec.Body.String())
+		}
+	}
+
+	for _, tc := range []struct {
+		token, tenant, pod string
+	}{
+		{"token-a", "team-a", "pod-a"},
+		{"token-b", "team-b", "pod-b"},
+	} {
+		rec := doJSON(t, mux, http.MethodGet, "/status", nil, tc.token)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status %s code = %d, body = %s", tc.token, rec.Code, rec.Body.String())
+		}
+		var status StatusResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &status); err != nil {
+			t.Fatal(err)
+		}
+		if len(status.Leases) != 1 || status.Leases[0].Tenant != tc.tenant || status.Leases[0].PodID != tc.pod {
+			t.Fatalf("status %s leases = %+v", tc.token, status.Leases)
+		}
+		if status.Live != 1 || status.Terminal != 0 {
+			t.Fatalf("status %s counts = live %d terminal %d", tc.token, status.Live, status.Terminal)
+		}
+	}
+}
+
+func TestAdmissionNamedCallerCannotMutateUnownedLease(t *testing.T) {
+	handler, _ := newCallerHandler(t, []Caller{
+		{Name: "scheduler-a", Token: "token-a", Tenants: []string{"team-a"}},
+	})
+	store := handler.store
+	pod := model.Pod{ID: "legacy-pod", Slices: 1, MemoryMiB: 1024, Tenant: "team-a"}
+	placement := model.Placement{Node: "node-a", CardID: "card-a"}
+	card := model.Card{
+		ID: "card-a", Node: "node-a", SliceCount: 4, MemoryMiB: 4096,
+		DeclaredFreeMiB: 4096, MeasuredFreeMiB: 4096, MeasuredAtMillis: 1000,
+	}
+	created, replayed, err := store.AdmitWithOptions(pod, placement, card, 1100, lease.CreateOptions{RequestID: "legacy-req"})
+	if err != nil || replayed {
+		t.Fatalf("unowned lease create = %+v replayed=%v err=%v", created, replayed, err)
+	}
+
+	if rec := doJSON(t, handler.Mux(), http.MethodPost, "/complete", LeaseIDRequest{LeaseID: created.ID}, "token-a"); rec.Code != http.StatusForbidden {
+		t.Fatalf("named caller transition of unowned lease code = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	replay := AdmitRequest{
+		Pod:       protocol.Pod{ID: "legacy-pod", Slices: 1, MemoryMiB: 1024, Tenant: "team-a"},
+		Card:      protocol.Card{ID: "card-a", Node: "node-a", SliceCount: 4, MemoryMiB: 4096, DeclaredFreeMiB: 4096, MeasuredFreeMiB: 4096, MeasuredAtMillis: 1000},
+		RequestID: "legacy-req",
+	}
+	if rec := doJSON(t, handler.Mux(), http.MethodPost, "/admit", replay, "token-a"); rec.Code != http.StatusForbidden {
+		t.Fatalf("named caller replay of unowned lease code = %d, body = %s", rec.Code, rec.Body.String())
+	}
+
+	admin, err := NewHandler(Config{
+		Store:             store,
+		Gate:              reconcile.Gate{MarginMiB: 0, MaxAgeMillis: 1000},
+		AllowRequestCards: true,
+		Token:             "shared",
+		Now:               func() int64 { return 1500 },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec := doJSON(t, admin.Mux(), http.MethodPost, "/complete", LeaseIDRequest{LeaseID: created.ID}, "shared"); rec.Code != http.StatusOK {
+		t.Fatalf("shared-token transition of unowned lease code = %d, body = %s", rec.Code, rec.Body.String())
+	}
+}
