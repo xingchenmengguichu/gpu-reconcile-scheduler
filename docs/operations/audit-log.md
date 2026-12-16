@@ -40,10 +40,10 @@ non-negative `at_millis`:
 | `sequence` | Log-assigned strictly increasing sequence; continues across restarts |
 | `at_millis` | Admission clock timestamp in Unix milliseconds |
 | `kind` | `admit`, `reserve`, `reject`, `activate`, `unreserve`, `complete`, `abort`, `heartbeat`, `reclaim`, or `compact` |
-| `outcome` | `ok`, `replay` (idempotent create replay), or `error` |
+| `outcome` | `ok`, `replay` (idempotent create or transition replay), or `error` |
 | `method` | HTTP route or maintenance operation |
 | `caller` | Authenticated caller name from `-auth-config`, `default` for the shared token, or empty when unauthenticated |
-| `request_id` | Optional create idempotency key |
+| `request_id` | Optional create key or most recent lifecycle-transition idempotency key |
 | `pod_id`, `card_id`, `node`, `lease_id` | Affected identifiers when known |
 | `state` | Resulting lease state when a lease exists |
 | `reason` | Gate/feasibility/validation error or reclaim reason |
@@ -53,7 +53,7 @@ non-negative `at_millis`:
 
 | State | Durability |
 |---|---|
-| Leases and their `request_id`/`caller` metadata | Durable in the lease journal; authoritative |
+| Leases and their `request_id`/`caller`/last-transition metadata | Durable in the lease journal; authoritative |
 | Admission decisions and lifecycle outcomes | Durable in the audit log when `-audit-log` is set and appends succeed |
 | Reclaim and compaction events | Durable in the audit log when maintenance writes succeed |
 | Per-request admission metrics (`admission_requests_total`, errors, latency) | Process-local; reset on restart |

@@ -83,6 +83,31 @@ callers:
 - Idempotency protects create retries across process restart because the key is
   stored on the lease in the journal.
 
+### Lifecycle transition replay
+
+`POST /complete`, `/abort`, `/activate`, `/unreserve`, and `/heartbeat` accept
+an optional `request_id` in the same body as `lease_id`:
+
+```json
+{"lease_id": "lease-1", "request_id": "complete-attempt-1"}
+```
+
+- The most recent keyed transition is persisted on the lease as `last_transition`
+  and `last_transition_request_id`; both survive restart.
+- A retry with the same `request_id` and the same transition method returns
+  HTTP 200 with the resulting lease and `"replayed": true`; the journal revision
+  does not advance and the lease (including `end_millis`/`last_active_millis`)
+  is unchanged. A heartbeat replay therefore does not extend activity.
+- Reusing the same `request_id` for a different transition method returns HTTP
+  409; another caller gets HTTP 403.
+- A transition without `request_id` clears the previous key, so an older key is
+  not mistakenly replayed after a newer unkeyed transition. Only the most recent
+  keyed transition is retained; a retry of an older transition after a newer
+  transition returns the normal invalid-transition/conflict error and callers
+  resolve it with `/status`.
+- `request_id` has the same 1–128 printable non-space ASCII constraint as the
+  create routes.
+
 ### Lifecycle mapping
 
 | Scheduler event | HTTP route | Lease transition |
@@ -112,15 +137,16 @@ expose the current lease state.
 
 - **Timeout after commit:** retry the same create with the same `request_id`;
   the response replays the committed lease instead of double-admitting.
-- **Timeout on a transition:** read `/status` or retry the transition. Invalid
-  transitions return 409; callers must not assume a 409 from a retry means the
-  original call failed.
+- **Timeout on a transition:** retry the same transition with the same
+  `request_id`; the response replays the resulting lease with
+  `"replayed": true`. Without a matching latest-transition key, an ambiguous
+  retry can return 409; resolve with `/status`. Callers must not assume a 409
+  from a retry means the original call failed.
 - **Fenced or stale writer:** `/status` and mutations return 503; the caller
   stops and operator intervention is required (single-writer boundary).
-- **Idempotency key on transitions:** not implemented. `complete`, `abort`,
-  `activate`, `unreserve`, and `heartbeat` are state-idempotent only in the
-  sense that a duplicate invalid transition returns 409; clients resolve
-  ambiguous outcomes with `/status`.
+- **Transition replay scope:** only the most recent keyed transition per lease
+  is retained. A retry of a superseded transition or a transition after a newer
+  unkeyed transition is not replayed.
 
 ## Composition with `pkg/plugin`
 
@@ -167,15 +193,22 @@ client/lifecycle contract, not real-cluster conformance.
 4. The tagged kube-scheduler adapter test runs Reserve → PreBind → Bind →
    Complete against the real HTTP handler, verifies Bind failure and Unreserve
    abort the lease, and verifies same-cycle retries replay one lease.
-5. `test/e2e/local/run.sh` verifies idempotent replay through the `serve`
-   binary on loopback.
+5. `test/e2e/local/run.sh` verifies idempotent create and transition replay
+   through the `serve` binary on loopback.
+6. `TestTransitionRequestIDReplayCompleteAndReopen`,
+   `TestTransitionReplayAcrossLifecycleAndClock`,
+   `TestConcurrentDuplicateCompleteReplay`,
+   `TestAdmissionTransitionRequestIDIdempotency`, and the client transition
+   request-id tests cover transition replay, conflicts, clock regressions,
+   audit events, and restart persistence.
 
 ## What this RFC does not do
 
 - It does not add multi-host leader election, distributed fencing, or HA
   (G-26).
 - It does not attach devices or prove kube-scheduler cluster conformance (G-30).
-- It does not make transitions idempotent with request ids or provide a
-  transactional outbox across the journal and an external bind API.
+- It retains only the most recent transition key per lease, does not make a
+  superseded transition replayable, and does not provide a transactional outbox
+  across the journal and an external bind API.
 - It does not turn metrics, cards, or audit events into durable state beyond
   the G-44 work.

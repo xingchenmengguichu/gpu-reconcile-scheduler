@@ -211,21 +211,28 @@ bodies are rejected unless `-allow-request-cards` is explicitly set. `/reserve`
 uses the same validation and persists a pending lease; `/activate` moves pending
 to active; `/unreserve` moves pending to failed; `/complete` releases a
 completed active lease; `/abort` fails an active or pending lease. These routes
-accept `{"lease_id":"lease-1"}` (404 unknown, 409 invalid transition, 403 when
-the lease caller does not match the authenticated caller). `/heartbeat` accepts
-the same body, updates the lease’s last active time, and rejects clocks that
-move backwards; active and pending leases idle past `-idle-after` are expired by
-the reclaim loop. `/status` returns epoch, revision, `audit_sequence` when audit
-is enabled, live and terminal counts, and lease views. `/metrics` serves the
-admission metrics documented in [metrics](../operations/metrics.md).
+accept `{"lease_id":"lease-1","request_id":"optional-id"}` (404 unknown, 409
+invalid transition or request-id kind conflict, 403 when the lease caller does
+not match the authenticated caller). When `request_id` matches the most recent
+transition of the same method on that lease, the route returns HTTP 200 with
+`"replayed":true` and does not rewrite the journal or change timestamps; a
+different method reusing the same id returns 409, and a transition without
+`request_id` clears the previous key so older keys are not replayed. `/heartbeat`
+accepts the same body, updates the lease’s last active time (a replay keeps the
+original timestamp), and rejects clocks that move backwards; active and pending
+leases idle past `-idle-after` are expired by the reclaim loop. `/status` returns
+epoch, revision, `audit_sequence` when audit is enabled, live and terminal
+counts, and lease views. `/metrics` serves the admission metrics documented in
+[metrics](../operations/metrics.md).
 
 `/admit` and `/reserve` accept an optional `request_id` (1–128 printable
 non-space ASCII characters). Replaying the same id with the same pod, placement,
 and resource payload returns the original lease with `"replayed":true` and does
 not advance the journal revision; a different payload or caller returns 409/403.
-The optional Go client in `pkg/admission/client` wraps these routes and the
-tagged kube-scheduler adapter can delegate Reserve/PreBind/Unreserve lease
-ownership through `Config.Admission` ([RFC 0002](../rfcs/0002-admission-service-integration.md)).
+The optional Go client in `pkg/admission/client` wraps these routes (including
+`*WithRequestID` transition helpers and `NewRequestID`) and the tagged
+kube-scheduler adapter can delegate Reserve/PreBind/Unreserve lease ownership
+through `Config.Admission` ([RFC 0002](../rfcs/0002-admission-service-integration.md)).
 Completion stays a workload/controller client call. The service is
 single-writer; it is not a leader election, multi-host fencing, or high
 availability mechanism.
