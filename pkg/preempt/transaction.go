@@ -83,9 +83,25 @@ func ExecuteWithHooks(exec *execute.Executor, req Request, plan VictimPlan, plac
 	if placement.CardID == "" || (req.Card.ID != "" && placement.CardID != req.Card.ID) {
 		return ExecutionResult{}, fmt.Errorf("%w: placement card %q does not match request card %q", ErrInvalidPlacement, placement.CardID, req.Card.ID)
 	}
+	card, ok := exec.Directory.Card(placement.CardID)
+	if !ok {
+		return ExecutionResult{}, fmt.Errorf("%w: card %q not found", ErrInvalidPlacement, placement.CardID)
+	}
+	if placement.Node != "" && card.Node != "" && placement.Node != card.Node {
+		return ExecutionResult{}, fmt.Errorf("%w: placement node %q does not match card node %q", ErrInvalidPlacement, placement.Node, card.Node)
+	}
+	if card.MemoryMiB < 0 || card.SliceCount < 0 || card.UsedSlices < 0 ||
+		card.UsedSlices > card.SliceCount || card.DeclaredFreeMiB < 0 || card.MeasuredFreeMiB < 0 || card.MeasuredUsedMiB < 0 ||
+		card.DeclaredFreeMiB > card.MemoryMiB ||
+		!validMemorySplit(card.MemoryMiB, card.MeasuredFreeMiB, card.MeasuredUsedMiB) {
+		return ExecutionResult{}, fmt.Errorf("%w: card %q has invalid capacity", ErrInvalidPlacement, placement.CardID)
+	}
 
 	byLease := make(map[string]Victim, len(req.Victims))
 	for _, victim := range req.Victims {
+		if _, duplicate := byLease[victim.LeaseID]; duplicate {
+			return ExecutionResult{}, fmt.Errorf("%w: duplicate victim %q in request", ErrInvalidVictim, victim.LeaseID)
+		}
 		byLease[victim.LeaseID] = victim
 	}
 	seen := make(map[string]struct{}, len(plan.Order))
@@ -102,8 +118,11 @@ func ExecuteWithHooks(exec *execute.Executor, req Request, plan VictimPlan, plac
 		if !ok {
 			return ExecutionResult{}, fmt.Errorf("%w: planned victim %q is not in the request", ErrInvalidVictim, leaseID)
 		}
-		if req.Card.ID != "" && victim.CardID != req.Card.ID {
-			return ExecutionResult{}, fmt.Errorf("%w: victim %q is on card %q, not %q", ErrInvalidVictim, leaseID, victim.CardID, req.Card.ID)
+		if victim.CardID != "" && victim.CardID != placement.CardID {
+			return ExecutionResult{}, fmt.Errorf("%w: victim %q is on card %q, not %q", ErrInvalidVictim, leaseID, victim.CardID, placement.CardID)
+		}
+		if victim.MemoryMiB < 0 || victim.Slices < 0 {
+			return ExecutionResult{}, fmt.Errorf("%w: victim %q has negative resources", ErrInvalidVictim, leaseID)
 		}
 		lease, ok := exec.Leases.Get(leaseID)
 		if !ok || lease.State != model.LeaseActive {
@@ -112,43 +131,50 @@ func ExecuteWithHooks(exec *execute.Executor, req Request, plan VictimPlan, plac
 		if lease.Placement.CardID != placement.CardID {
 			return ExecutionResult{}, fmt.Errorf("%w: lease %q is on card %q, not %q", ErrInvalidVictim, leaseID, lease.Placement.CardID, placement.CardID)
 		}
-		if victim.PodID != lease.PodID || victim.Slices != lease.Slices || victim.MemoryMiB != lease.MemoryMiB ||
-			(victim.CardID != "" && victim.CardID != lease.Placement.CardID) {
+		if lease.MemoryMiB < 0 || lease.Slices < 0 {
+			return ExecutionResult{}, fmt.Errorf("%w: lease %q has negative resources", ErrInvalidVictim, leaseID)
+		}
+		if victim.PodID != lease.PodID || victim.Slices != lease.Slices || victim.MemoryMiB != lease.MemoryMiB {
 			return ExecutionResult{}, fmt.Errorf("%w: victim %q accounting does not match stored lease", ErrInvalidVictim, leaseID)
 		}
 		leases = append(leases, lease)
 	}
-	// Recompute post-eviction capacity from the actual stored leases rather
-	// than trusting caller-supplied victim accounting.
+	// Recompute post-eviction capacity from the actual stored leases and the
+	// authoritative directory card rather than trusting caller-supplied values.
 	var releasedMemory int64
 	releasedSlices := 0
 	for _, lease := range leases {
-		releasedMemory += lease.MemoryMiB
-		releasedSlices += lease.Slices
-	}
-	after := req.Card
-	if after.ID == "" {
-		card, ok := exec.Directory.Card(placement.CardID)
-		if !ok {
-			return ExecutionResult{}, fmt.Errorf("%w: card %q not found", ErrInvalidPlacement, placement.CardID)
+		if lease.MemoryMiB > card.MemoryMiB-releasedMemory {
+			releasedMemory = card.MemoryMiB
+		} else {
+			releasedMemory += lease.MemoryMiB
 		}
-		after = card
+		if lease.Slices > card.SliceCount-releasedSlices {
+			releasedSlices = card.SliceCount
+		} else {
+			releasedSlices += lease.Slices
+		}
 	}
-	after.MeasuredFreeMiB += releasedMemory
-	if after.MeasuredFreeMiB > after.MemoryMiB {
+	after := card
+	if releasedMemory > after.MemoryMiB-after.MeasuredFreeMiB {
 		after.MeasuredFreeMiB = after.MemoryMiB
+	} else {
+		after.MeasuredFreeMiB += releasedMemory
 	}
-	after.DeclaredFreeMiB += releasedMemory
-	if after.DeclaredFreeMiB > after.MemoryMiB {
+	if releasedMemory > after.MemoryMiB-after.DeclaredFreeMiB {
 		after.DeclaredFreeMiB = after.MemoryMiB
+	} else {
+		after.DeclaredFreeMiB += releasedMemory
 	}
-	after.MeasuredUsedMiB -= releasedMemory
-	if after.MeasuredUsedMiB < 0 {
+	if releasedMemory > after.MeasuredUsedMiB {
 		after.MeasuredUsedMiB = 0
+	} else {
+		after.MeasuredUsedMiB -= releasedMemory
 	}
-	after.UsedSlices -= releasedSlices
-	if after.UsedSlices < 0 {
+	if releasedSlices > after.UsedSlices {
 		after.UsedSlices = 0
+	} else {
+		after.UsedSlices -= releasedSlices
 	}
 	if decision := req.Gate.Check(req.Pod, after); !decision.Admit {
 		return ExecutionResult{}, fmt.Errorf("%w: gate rejects after actual victim release: %s", ErrNotFeasible, decision.Reason)

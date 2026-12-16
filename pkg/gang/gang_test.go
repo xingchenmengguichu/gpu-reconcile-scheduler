@@ -86,7 +86,7 @@ func TestPlanPlacementsUnschedulable(t *testing.T) {
 		},
 		Cards: []model.Card{{
 			ID: "card-0", Node: "node-0", SliceCount: 4,
-			MemoryMiB: 8192, DeclaredFreeMiB: 8192, MeasuredFreeMiB: 16384,
+			MemoryMiB: 16384, DeclaredFreeMiB: 8192, MeasuredFreeMiB: 16384,
 		}},
 	}
 	_, err := PlanPlacements(req, reconcile.Gate{}, feasibility.Checker{})
