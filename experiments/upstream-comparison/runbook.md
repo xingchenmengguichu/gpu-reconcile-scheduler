@@ -102,8 +102,17 @@ logs does not enter the result table.
    occupancy from the scheduler and the workload runtime.
 5. Repeat five times; report the median and the p95 across runs, plus per-run
    values.
-6. Store raw logs and the manifest; compute the metrics from the logs with a
-   checked-in script, not by hand.
+6. Store raw logs and the manifest; write the raw event CSV with header
+   `timestamp_ms,event,pod_id,latency_ms,idle_ms` and compute the metrics with
+   the checked-in scorer, not by hand:
+
+   ```bash
+   go run ./experiments/upstream-comparison/cmd/score \
+     -log runs/<scheduler>-<run-id>/logs/events.csv \
+     -out runs/<scheduler>-<run-id>/score.json
+   ```
+
+   The event vocabulary and validation rules are in [README.md](README.md).
 7. Run `go run ./experiments/upstream-comparison/cmd/validate -manifest <manifest.json>`
    and keep its `ok` output in the run bundle.
 8. Fill the result table in README.md only after the raw bundle is complete.
