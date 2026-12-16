@@ -10,6 +10,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -23,6 +24,10 @@ import (
 )
 
 const maxResponseBytes = 4 << 20
+
+// ErrResponseTooLarge reports an admission response above the client's 4 MiB
+// safety bound. The response is not decoded partially.
+var ErrResponseTooLarge = errors.New("admission client: response exceeds 4 MiB limit")
 
 // Config configures a Client.
 type Config struct {
@@ -103,10 +108,13 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 		return fmt.Errorf("admission client: %s %s: %w", method, path, err)
 	}
 	defer resp.Body.Close()
-	limited := io.LimitReader(resp.Body, maxResponseBytes)
+	limited := io.LimitReader(resp.Body, maxResponseBytes+1)
 	data, err := io.ReadAll(limited)
 	if err != nil {
 		return fmt.Errorf("admission client: read response: %w", err)
+	}
+	if len(data) > maxResponseBytes {
+		return fmt.Errorf("%w: %s %s", ErrResponseTooLarge, method, path)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		apiErr := &APIError{StatusCode: resp.StatusCode}

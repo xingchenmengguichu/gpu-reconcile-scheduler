@@ -312,6 +312,9 @@ func (h *Handler) updateGauges() error {
 type callerIdentity struct {
 	Name    string
 	Tenants []string
+	// Admin marks the shared-token compatibility mode. Named callers still
+	// own only the leases they created.
+	Admin bool
 }
 
 type callerContextKey struct{}
@@ -364,7 +367,7 @@ func (h *Handler) authorize(next http.HandlerFunc) http.HandlerFunc {
 				writeError(w, http.StatusUnauthorized, "unauthorized")
 				return
 			}
-			identity = callerIdentity{Name: "default"}
+			identity = callerIdentity{Name: "default", Admin: true}
 		}
 		if identity.Name != "" {
 			r = r.WithContext(context.WithValue(r.Context(), callerContextKey{}, identity))
@@ -479,9 +482,13 @@ func (h *Handler) admitRequest(w http.ResponseWriter, r *http.Request, reserve b
 	}
 	placement := model.Placement{Node: card.Node, CardID: card.ID}
 	check := func(leases []model.Lease) error {
+		commitNow := h.now()
+		if commitNow < 0 {
+			return &requestError{status: http.StatusInternalServerError, message: "admission: clock returned a negative timestamp"}
+		}
 		effective := effectiveCard(card, leases)
 		gate := h.gate
-		gate.NowMillis = now
+		gate.NowMillis = commitNow
 		if decision := gate.Check(pod, effective); !decision.Admit {
 			return &requestError{status: http.StatusConflict, message: "gate: " + decision.Reason}
 		}
@@ -493,7 +500,7 @@ func (h *Handler) admitRequest(w http.ResponseWriter, r *http.Request, reserve b
 	var created model.Lease
 	replayed := false
 	var err error
-	opts := lease.CreateOptions{RequestID: req.RequestID, Caller: identity.Name, Check: check}
+	opts := lease.CreateOptions{RequestID: req.RequestID, Caller: identity.Name, Admin: identity.Admin, Check: check}
 	if reserve {
 		created, replayed, err = h.store.ReserveWithOptions(pod, placement, card, now, opts)
 	} else {
@@ -556,7 +563,8 @@ func (h *Handler) transition(w http.ResponseWriter, r *http.Request, method stri
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	caller := identityFrom(r).Name
+	identity := identityFrom(r)
+	caller := identity.Name
 	now := h.now()
 	if now < 0 {
 		writeError(w, http.StatusInternalServerError, "admission: clock returned a negative timestamp")
@@ -572,7 +580,7 @@ func (h *Handler) transition(w http.ResponseWriter, r *http.Request, method stri
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	opts := lease.TransitionOptions{Caller: caller, RequestID: req.RequestID, Kind: method}
+	opts := lease.TransitionOptions{Caller: caller, RequestID: req.RequestID, Kind: method, Admin: identity.Admin}
 	updated, replayed, err := apply(req.LeaseID, now, opts)
 	if err != nil {
 		h.recordAudit(AuditEvent{AtMillis: now, Kind: method, Outcome: "error", Method: method, Caller: caller, RequestID: req.RequestID, LeaseID: req.LeaseID, Reason: err.Error()})
@@ -605,8 +613,13 @@ func (h *Handler) status(w http.ResponseWriter, r *http.Request) {
 		Revision:      snap.Revision,
 		AuditSequence: h.audit.LastSequence(),
 	}
+	identity := identityFrom(r)
+	tenantScoped := len(identity.Tenants) > 0
 	views := make([]LeaseView, 0, len(snap.Leases))
 	for _, l := range snap.Leases {
+		if tenantScoped && !identity.allowsTenant(l.Tenant) {
+			continue
+		}
 		views = append(views, toLeaseView(l))
 		if l.State == model.LeaseActive || l.State == model.LeasePending {
 			resp.Live++

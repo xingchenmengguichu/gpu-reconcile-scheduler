@@ -3,9 +3,11 @@ package client
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/api/protocol"
@@ -247,5 +249,21 @@ func TestClientTransitionRequestIDs(t *testing.T) {
 	}
 	if len(firstID) != 32 || firstID == secondID {
 		t.Fatalf("request ids = %q, %q", firstID, secondID)
+	}
+}
+
+func TestClientReportsOversizedResponse(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, strings.Repeat("x", maxResponseBytes+1))
+	}))
+	t.Cleanup(server.Close)
+	c, err := New(server.URL, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = c.Status(context.Background())
+	if !errors.Is(err, ErrResponseTooLarge) {
+		t.Fatalf("oversized response error = %v, want ErrResponseTooLarge", err)
 	}
 }

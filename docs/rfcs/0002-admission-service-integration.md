@@ -51,9 +51,11 @@ callers:
   empty or duplicate values.
 - Tokens are compared in constant time. Callers without a tenant list may admit
   any tenant; a call-tenant mismatch returns HTTP 403.
-- The lease records `caller` for audit; transition routes require the caller to
-  match the lease owner when both are non-empty. Legacy journals with an empty
-  caller remain operable.
+- The lease records `caller` for audit; lifecycle transition routes require the
+  caller to match the lease owner. Named callers cannot mutate or replay a
+  legacy lease with an empty caller; the shared-token compatibility path
+  (`default` outside named-caller mode) can still release unowned leases during
+  migration.
 - The caller config file contains secrets and should be mounted mode `0600`.
 
 ### Create and replay
@@ -70,16 +72,19 @@ callers:
 ```
 
 - The service resolves the card from the trusted snapshot source, computes the
-  effective free capacity after post-sample live leases, and runs gate and
-  feasibility checks under the store writer lock.
+  effective free capacity after post-sample live leases, and runs gate
+  (including sample freshness) and feasibility checks under the store writer
+  lock using a fresh commit-time clock. A snapshot that aged out while waiting
+  for the lock returns HTTP 409 and does not create a lease.
 - `request_id` is optional. When present it must be 1–128 printable ASCII
   characters without whitespace.
 - A replay with the same id and identical pod/placement/resource fields returns
   HTTP 200 with the original lease and `"replayed": true`; the journal revision
   does not advance. A terminal original lease is returned as terminal.
-- A different payload or caller under the same id returns HTTP 409 or 403.
-  A duplicate live pod with a new id still returns HTTP 409 with the existing
-  lease ID in the error text.
+- A different payload or caller under the same id returns HTTP 409 or 403,
+  including a named caller replaying an unowned legacy request. A duplicate
+  live pod with a new id still returns HTTP 409 with the existing lease ID in
+  the error text.
 - Idempotency protects create retries across process restart because the key is
   stored on the lease in the journal.
 
@@ -170,9 +175,13 @@ client/lifecycle contract, not real-cluster conformance.
 - A valid caller token authorizes calling the API; tenant allow-lists restrict
   admission to named tenants. The service does not authenticate Kubernetes pod
   identities or prove that a pod exists.
-- Per-lease ownership is enforced when both the lease and request carry a
-  caller name. The shared-token mode records `default` and is not per-tenant
-  authorization.
+- Per-lease ownership is enforced for named callers; a named caller cannot
+  mutate or replay a lease with an empty legacy caller. The shared-token mode
+  records `default` and is not per-tenant authorization.
+- `/status` returns only leases in a named caller's tenant allow-list; an empty
+  tenant list, the shared `default` token, and unauthenticated deployment mode
+  keep the full view. Response bodies above the Go client's 4 MiB bound return
+  an explicit `ErrResponseTooLarge` instead of a partial decode.
 - `/metrics`, `/healthz`, and `/readyz` remain unauthenticated as documented.
 - TLS is optional on the service; deployments should terminate TLS in front or
   configure `-tls-cert`/`-tls-key`.

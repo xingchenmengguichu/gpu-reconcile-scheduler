@@ -488,10 +488,13 @@ func (s *Store) Takeover() (uint64, error) {
 // resource request returns the existing lease (replayed=true) without writing
 // the journal. Reusing the key with a different request fails with ErrConflict.
 // Caller records the authenticated identity and is enforced by the *As
-// transition methods. Check runs under the writer lock before capacity checks.
+// transition methods. Admin is the shared-token compatibility path and may
+// release or replay unowned legacy leases; named callers must match the owner.
+// Check runs under the writer lock before capacity checks.
 type CreateOptions struct {
 	RequestID string
 	Caller    string
+	Admin     bool
 	Check     func([]model.Lease) error
 }
 
@@ -570,7 +573,7 @@ func (s *Store) createLease(pod model.Pod, placement model.Placement, card model
 					existing.Tenant != pod.Tenant || existing.Sensitive != pod.Sensitive {
 					return fmt.Errorf("%w: request_id %q was already used for a different request", ErrConflict, opts.RequestID)
 				}
-				if opts.Caller != "" && existing.Caller != "" && existing.Caller != opts.Caller {
+				if opts.Caller != "" && !opts.Admin && existing.Caller != opts.Caller {
 					return fmt.Errorf("%w: request_id %q belongs to another caller", ErrForbidden, opts.RequestID)
 				}
 				created = existing
@@ -604,18 +607,23 @@ func (s *Store) createLease(pod model.Pod, placement model.Placement, card model
 	return created, replayed, nil
 }
 
-func callerAllowed(current model.Lease, caller string) bool {
-	return caller == "" || current.Caller == "" || current.Caller == caller
+func callerAllowed(current model.Lease, caller string, admin bool) bool {
+	if caller == "" || admin {
+		return true
+	}
+	return current.Caller == caller
 }
 
 // TransitionOptions configures an idempotent lifecycle transition. RequestID
 // is optional; the most recent keyed transition on a lease is persisted and an
 // identical retry with the same RequestID and Kind returns the resulting lease
-// without writing the journal. Caller enforces lease ownership.
+// without writing the journal. Caller enforces lease ownership; Admin is the
+// shared-token compatibility path for unowned legacy leases.
 type TransitionOptions struct {
 	Caller    string
 	RequestID string
 	Kind      string
+	Admin     bool
 }
 
 func (o TransitionOptions) withKind(kind string) (TransitionOptions, error) {
@@ -689,7 +697,7 @@ func (s *Store) ActivateWithOptions(leaseID string, nowMillis int64, opts Transi
 		if !ok {
 			return fmt.Errorf("%w: %q", ErrLeaseNotFound, leaseID)
 		}
-		if !callerAllowed(current, opts.Caller) {
+		if !callerAllowed(current, opts.Caller, opts.Admin) {
 			return fmt.Errorf("%w: lease %q", ErrForbidden, leaseID)
 		}
 		replay, err := transitionReplay(current, opts)
@@ -786,7 +794,7 @@ func (s *Store) MarkActiveWithOptions(leaseID string, nowMillis int64, opts Tran
 		if !ok {
 			return fmt.Errorf("%w: %q", ErrLeaseNotFound, leaseID)
 		}
-		if !callerAllowed(current, opts.Caller) {
+		if !callerAllowed(current, opts.Caller, opts.Admin) {
 			return fmt.Errorf("%w: lease %q", ErrForbidden, leaseID)
 		}
 		replay, err := transitionReplay(current, opts)
@@ -893,7 +901,7 @@ func (s *Store) transition(leaseID string, allowed []model.LeaseState, target mo
 		if !exists {
 			return fmt.Errorf("%w: %q", ErrLeaseNotFound, leaseID)
 		}
-		if !callerAllowed(current, opts.Caller) {
+		if !callerAllowed(current, opts.Caller, opts.Admin) {
 			return fmt.Errorf("%w: lease %q", ErrForbidden, leaseID)
 		}
 		replay, err := transitionReplay(current, opts)

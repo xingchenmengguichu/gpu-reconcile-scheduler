@@ -297,3 +297,41 @@ func TestAdmissionAuthMethodsAndValidation(t *testing.T) {
 		t.Fatalf("stale card code = %d, want 409", rec.Code)
 	}
 }
+
+func TestAdmissionRechecksSnapshotFreshnessAtCommit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "leases.json")
+	store, err := lease.OpenStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	calls := 0
+	handler, err := NewHandler(Config{
+		Store:             store,
+		Gate:              reconcile.Gate{MarginMiB: 0, MaxAgeMillis: 1000},
+		AllowRequestCards: true,
+		Now: func() int64 {
+			calls++
+			if calls == 1 {
+				return 1500
+			}
+			return 5000
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := doJSON(t, handler.Mux(), http.MethodPost, "/admit", AdmitRequest{
+		Pod:  protocol.Pod{ID: "pod-stale-commit", Slices: 1, MemoryMiB: 1024},
+		Card: testCard(),
+	}, "")
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("stale commit code = %d, want 409, body = %s", rec.Code, rec.Body.String())
+	}
+	snap, err := store.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snap.Leases) != 0 {
+		t.Fatalf("stale commit persisted leases: %+v", snap.Leases)
+	}
+}
