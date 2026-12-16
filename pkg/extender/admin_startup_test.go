@@ -32,7 +32,7 @@ func TestRunRejectsBusyAdminListener(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer listener.Close()
+	defer func() { _ = listener.Close() }()
 	err = Run(Options{
 		Addr: "127.0.0.1:0", AdminAddr: listener.Addr().String(), AdminToken: "secret",
 	})
