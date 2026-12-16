@@ -307,8 +307,8 @@ jobs:
       - name: Helm render fixtures
         run: bash hack/verify-chart.sh
 
-      - name: Kustomize build
-        run: kubectl kustomize deploy/kustomize/overlay/dev >/dev/null
+      - name: Kustomize render fixtures
+        run: bash hack/verify-kustomize.sh
 
       - name: Set up Python
         uses: actions/setup-python@v5

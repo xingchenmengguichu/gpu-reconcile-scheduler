@@ -1,0 +1,106 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gpu-reconcile-scheduler-admission
+  labels:
+    app.kubernetes.io/name: gpu-reconcile-scheduler
+    app.kubernetes.io/component: admission
+    app.kubernetes.io/part-of: gpu-reconcile-scheduler
+spec:
+  # Single-writer journal ownership: one replica and stop-before-start rollout.
+  # Multi-host leader election and distributed fencing are not implemented.
+  replicas: 1
+  strategy:
+    type: Recreate
+  revisionHistoryLimit: 3
+  selector:
+    matchLabels:
+      app.kubernetes.io/name: gpu-reconcile-scheduler
+      app.kubernetes.io/component: admission
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: gpu-reconcile-scheduler
+        app.kubernetes.io/component: admission
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "8080"
+        prometheus.io/path: "/metrics"
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: admission
+          # Placeholder image tag matching VERSION. The repository does not
+          # publish registry images; overlay or kubectl set image to a registry
+          # the cluster can pull before applying.
+          image: ghcr.io/xingchenmengguichu/gpu-reconcile-scheduler:0.0.6
+          imagePullPolicy: IfNotPresent
+          command: ["/usr/local/bin/gpu-reconcile-scheduler", "serve"]
+          env:
+            - name: ADMISSION_AUTH_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: gpu-reconcile-scheduler-admission-auth
+                  key: token
+          args:
+            - -addr=:8080
+            - -journal=/var/lib/gpu-reconcile/leases.json
+            - -audit-log=/var/lib/gpu-reconcile/events.jsonl
+            - -telemetry-snapshot=/etc/gpu-reconcile/telemetry/snapshot.json
+            - -margin-mib=512
+            - -max-age=10s
+            - -idle-after=5m
+            - -retention=24h
+            - -interval=30s
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 10
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          volumeMounts:
+            - name: admission-data
+              mountPath: /var/lib/gpu-reconcile
+            - name: telemetry
+              mountPath: /etc/gpu-reconcile/telemetry
+              readOnly: true
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+      volumes:
+        - name: admission-data
+          persistentVolumeClaim:
+            claimName: gpu-reconcile-scheduler-admission-data
+        - name: telemetry
+          configMap:
+            name: gpu-reconcile-scheduler-admission-snapshot
+            items:
+              - key: snapshot.json
+                path: snapshot.json

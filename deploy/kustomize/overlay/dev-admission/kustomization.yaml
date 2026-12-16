@@ -1,0 +1,20 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Development overlay for the single-writer admission service. It assumes the
+# namespace, auth Secret, and snapshot ConfigMap exist:
+#   kubectl create namespace gpu-reconcile-system
+#   kubectl -n gpu-reconcile-system create secret generic gpu-reconcile-scheduler-admission-auth --from-literal=token="$(openssl rand -hex 16)"
+#   kubectl -n gpu-reconcile-system create configmap gpu-reconcile-scheduler-admission-snapshot --from-file=snapshot.json=/path/to/snapshot.json
+resources:
+  - ../../admission
+
+namespace: gpu-reconcile-system
+
+labels:
+  - pairs:
+      environment: dev
+
+images:
+  - name: ghcr.io/xingchenmengguichu/gpu-reconcile-scheduler
+    newTag: dev
