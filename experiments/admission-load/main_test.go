@@ -1,0 +1,93 @@
+package main
+
+import (
+	"context"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestAdmissionLoadInvariants(t *testing.T) {
+	opts := defaultOptions()
+	opts.Run = 1
+	opts.Workers = 4
+	opts.Pods = 12
+	opts.Cards = 2
+	opts.StatusEvery = 2 * time.Millisecond
+	opts.AuditMaxBytes = 512
+	opts.AuditBackups = 4
+	summary, err := runLoad(context.Background(), opts)
+	if err != nil {
+		t.Fatalf("runLoad: %v", err)
+	}
+	if summary.Run != 1 || summary.Workers != 4 || summary.Pods != 12 || summary.Cards != 2 {
+		t.Fatalf("summary options = %+v", summary)
+	}
+	if summary.Errors != 0 {
+		t.Fatalf("summary errors = %d, want 0", summary.Errors)
+	}
+	if summary.Replays != 2*opts.Pods {
+		t.Fatalf("replays = %d, want %d", summary.Replays, 2*opts.Pods)
+	}
+	if summary.JournalLeases != opts.Pods || summary.JournalLive != 0 || summary.JournalTerminal != opts.Pods {
+		t.Fatalf("journal counts = leases %d live %d terminal %d, want %d/0/%d",
+			summary.JournalLeases, summary.JournalLive, summary.JournalTerminal, opts.Pods, opts.Pods)
+	}
+	if summary.AuditLastSequence < uint64(5*opts.Pods) {
+		t.Fatalf("audit last sequence = %d, want >= %d", summary.AuditLastSequence, 5*opts.Pods)
+	}
+	if summary.AuditSegments < 1 {
+		t.Fatalf("audit segments = %d, want at least one rotated segment", summary.AuditSegments)
+	}
+	if summary.Requests != summary.StatusRequests+5*opts.Pods+summary.AdmitConflicts {
+		t.Fatalf("requests = %d, want status %d + workload %d + conflicts %d",
+			summary.Requests, summary.StatusRequests, 5*opts.Pods, summary.AdmitConflicts)
+	}
+	if summary.Requests < 5*opts.Pods {
+		t.Fatalf("requests = %d, want >= %d", summary.Requests, 5*opts.Pods)
+	}
+	if summary.ElapsedMillis <= 0 || summary.ThroughputRPS <= 0 {
+		t.Fatalf("elapsed/throughput = %f ms / %f rps, want > 0", summary.ElapsedMillis, summary.ThroughputRPS)
+	}
+	if summary.P50Millis < 0 || summary.P95Millis < summary.P50Millis || summary.P99Millis < summary.P95Millis {
+		t.Fatalf("latency percentiles not ordered: %f/%f/%f", summary.P50Millis, summary.P95Millis, summary.P99Millis)
+	}
+	if summary.GoVersion == "" || summary.GOOS == "" || summary.GOARCH == "" {
+		t.Fatalf("platform fields missing: %+v", summary)
+	}
+}
+
+func TestOptionsValidate(t *testing.T) {
+	base := defaultOptions()
+	cases := []struct {
+		name   string
+		mutate func(*options)
+	}{
+		{"bad run", func(o *options) { o.Run = 3 }},
+		{"zero workers", func(o *options) { o.Workers = 0 }},
+		{"zero pods", func(o *options) { o.Pods = 0 }},
+		{"zero cards", func(o *options) { o.Cards = 0 }},
+		{"pods below workers", func(o *options) { o.Pods = 1; o.Workers = 2 }},
+		{"cards too large", func(o *options) { o.Workers = 1; o.Pods = 2; o.Cards = 5 }},
+		{"zero status interval", func(o *options) { o.StatusEvery = 0 }},
+		{"negative audit bytes", func(o *options) { o.AuditMaxBytes = -1 }},
+		{"negative audit backups", func(o *options) { o.AuditBackups = -1 }},
+		{"rotation without backups", func(o *options) { o.AuditMaxBytes = 1024; o.AuditBackups = 0 }},
+		{"empty token", func(o *options) { o.Token = " " }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			opts := base
+			tc.mutate(&opts)
+			if err := opts.validate(); err == nil {
+				t.Fatalf("validate accepted %+v", opts)
+			}
+		})
+	}
+	if err := base.validate(); err != nil {
+		t.Fatalf("default options rejected: %v", err)
+	}
+	if !strings.Contains(base.Token, "load") {
+		t.Fatalf("default token missing marker: %q", base.Token)
+	}
+}
