@@ -31,9 +31,24 @@ type journalFile struct {
 	Tombstones []requestTombstone `json:"request_tombstones,omitempty"`
 }
 
+// RestoreMarkerPath returns the marker written beside a journal target while
+// an offline backup restore is in progress. OpenStore and Journal load/save
+// fail closed while this marker exists so a partially restored journal/audit
+// pair cannot be served or overwritten until an operator verifies the targets
+// and removes the marker.
+func RestoreMarkerPath(journalPath string) string {
+	return journalPath + ".restore-in-progress"
+}
+
 func (j *Journal) loadFile() (journalFile, bool, error) {
 	if j.Path == "" {
 		return journalFile{}, false, fmt.Errorf("lease: journal path is empty")
+	}
+	marker := RestoreMarkerPath(j.Path)
+	if _, err := os.Stat(marker); err == nil {
+		return journalFile{}, false, fmt.Errorf("lease: incomplete restore marker %s exists; verify the restored journal/audit pair and remove the marker after recovery", marker)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return journalFile{}, false, fmt.Errorf("lease: check restore marker %s: %w", marker, err)
 	}
 	data, err := os.ReadFile(j.Path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -426,6 +441,9 @@ func (s *Store) reloadLocked() error {
 		s.tombstones = nil
 		return nil
 	}
+	if file.Revision < s.revision {
+		return fmt.Errorf("%w: journal revision %d is older than writer revision %d", ErrStaleRevision, file.Revision, s.revision)
+	}
 	if err := validateTombstones(file.Tombstones, file.Leases); err != nil {
 		return err
 	}
@@ -574,6 +592,9 @@ func (s *Store) Takeover() (uint64, error) {
 		var revision uint64
 		var tombstones []requestTombstone
 		if exists {
+			if file.Revision < s.revision {
+				return fmt.Errorf("%w: journal revision %d is older than writer revision %d", ErrStaleRevision, file.Revision, s.revision)
+			}
 			if err := validateTombstones(file.Tombstones, file.Leases); err != nil {
 				return err
 			}

@@ -6,6 +6,7 @@ import (
 	"sort"
 	"strings"
 
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/lease"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/telemetry"
 )
@@ -89,7 +90,7 @@ func effectiveCard(card model.Card, leases []model.Lease) model.Card {
 		if l.State != model.LeaseActive && l.State != model.LeasePending {
 			continue
 		}
-		if l.Placement.CardID != card.ID || l.StartMillis <= card.MeasuredAtMillis {
+		if l.Placement.CardID != card.ID || !lease.OverlaysCardSnapshot(l, card.MeasuredAtMillis) {
 			continue
 		}
 		postSlices += l.Slices
