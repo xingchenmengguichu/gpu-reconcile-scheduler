@@ -350,7 +350,6 @@ func scanAuditLog(path string, collect bool, events *[]AuditEvent) (auditSegment
 	if err != nil {
 		return auditSegment{}, fmt.Errorf("admission: stat audit log %s: %w", path, err)
 	}
-	segment := auditSegment{Size: info.Size()}
 	if info.Size() > 0 {
 		last := make([]byte, 1)
 		if _, err := file.ReadAt(last, info.Size()-1); err != nil {
@@ -363,7 +362,29 @@ func scanAuditLog(path string, collect bool, events *[]AuditEvent) (auditSegment
 	if _, err := file.Seek(0, io.SeekStart); err != nil {
 		return auditSegment{}, fmt.Errorf("admission: audit log %s: %w", path, err)
 	}
-	scanner := bufio.NewScanner(file)
+	segment, err := scanAuditReader(path, file, collect, events)
+	if err != nil {
+		return auditSegment{}, err
+	}
+	segment.Size = info.Size()
+	return segment, nil
+}
+
+func scanAuditBytes(path string, data []byte, collect bool, events *[]AuditEvent) (auditSegment, error) {
+	if len(data) > 0 && data[len(data)-1] != '\n' {
+		return auditSegment{}, fmt.Errorf("admission: audit log %s has a truncated trailing line", path)
+	}
+	segment, err := scanAuditReader(path, bytes.NewReader(data), collect, events)
+	if err != nil {
+		return auditSegment{}, err
+	}
+	segment.Size = int64(len(data))
+	return segment, nil
+}
+
+func scanAuditReader(path string, reader io.Reader, collect bool, events *[]AuditEvent) (auditSegment, error) {
+	var segment auditSegment
+	scanner := bufio.NewScanner(reader)
 	scanner.Buffer(make([]byte, 0, 64*1024), 4*1024*1024)
 	line := 0
 	for scanner.Scan() {

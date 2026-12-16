@@ -330,4 +330,19 @@ cat "$tmp"/serve-audit.jsonl* >"$tmp/serve-audit-all.out"
 grep -Fq '"kind":"admit"' "$tmp/serve-audit-all.out" && grep -Fq '"kind":"complete"' "$tmp/serve-audit-all.out" ||
   fail "serve audit log is missing decision events: $(cat "$tmp/serve-audit-all.out")"
 
-echo "local-smoke: ok (filter admit/reject, DRA rejection, prioritize, audit, config, recover, serve)"
+kill "$serve_pid" >/dev/null 2>&1 || true
+wait "$serve_pid" >/dev/null 2>&1 || true
+serve_pid=""
+"$bin" backup create \
+  -journal "$tmp/serve-journal.json" \
+  -audit-log "$tmp/serve-audit.jsonl" \
+  -output "$tmp/serve-backup" >"$tmp/backup-create.out"
+"$bin" backup verify -input "$tmp/serve-backup" >"$tmp/backup-verify.out"
+"$bin" backup restore \
+  -input "$tmp/serve-backup" \
+  -journal "$tmp/serve-restored-journal.json" \
+  -audit-log "$tmp/serve-restored-audit.jsonl" >"$tmp/backup-restore.out"
+[ -s "$tmp/serve-restored-journal.json" ] && [ -s "$tmp/serve-restored-audit.jsonl" ] ||
+  fail "backup restore did not write the journal/audit pair"
+
+echo "local-smoke: ok (filter admit/reject, DRA rejection, prioritize, audit, backup, config, recover, serve)"

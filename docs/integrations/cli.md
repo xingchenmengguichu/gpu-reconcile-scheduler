@@ -20,6 +20,7 @@ go run ./cmd/gpu-reconcile-scheduler <command> [flags]
 | `alert-sink` | Receive Alertmanager webhooks for the local demo. |
 | `config validate` | Parse a JSON configuration file, reject unknown fields, and validate values. |
 | `audit` | Read a JSON snapshot and check capacity invariants A1-A4 without mutating any store. |
+| `backup` | Create, verify, or restore an offline journal and optional audit-log backup with a SHA-256 manifest. |
 | `recover` | Restore a lease journal against a telemetry snapshot, reclaim idle leases, and save the post-reclaim journal. |
 | `serve` | Serve the single-writer, journal-backed admission HTTP API (lifecycle, status, metrics, caller identity, idempotency, audit log). |
 | `version` | Print the build version (`-json` for JSON). |
@@ -33,6 +34,9 @@ go run ./cmd/gpu-reconcile-scheduler extender -addr=:8080 -margin-mib=512 -max-a
 go run ./cmd/gpu-reconcile-scheduler extender -addr=:8080 -telemetry-snapshot=/var/lib/gpu/snapshot.json
 go run ./cmd/gpu-reconcile-scheduler config validate -config ./config.json
 go run ./cmd/gpu-reconcile-scheduler audit -input ./audit.json
+go run ./cmd/gpu-reconcile-scheduler backup create -journal ./leases.json -audit-log ./events.jsonl -output ./backup
+go run ./cmd/gpu-reconcile-scheduler backup verify -input ./backup
+go run ./cmd/gpu-reconcile-scheduler backup restore -input ./backup -journal ./leases.json -audit-log ./events.jsonl
 go run ./cmd/gpu-reconcile-scheduler recover -journal ./leases.json -snapshot ./snapshot.json -idle-after 5m
 go run ./cmd/gpu-reconcile-scheduler serve -journal ./leases.json -telemetry-snapshot ./snapshot.json -addr=:8080
 go run ./cmd/gpu-reconcile-scheduler version
@@ -93,6 +97,33 @@ consistency are checked. A clean snapshot prints `audit: clean` and exits 0.
 Violations print one `audit: ...` line each and exit 1. It does not mutate the
 directory or leases and does not wire the weighted service ledger; see
 [operations](../operations/README.md).
+
+## Backup and restore
+
+`backup` is the offline journal/audit backup tool. It refuses to run when the
+advisory writer lock is busy and requires the operator to stop `serve` (or
+`recover -watch`) before running; an idle writer is not detected by the lock
+probe, and no live/write-transactional backup is claimed.
+
+```bash
+gpu-reconcile-scheduler backup create \
+  -journal ./leases.json [-audit-log ./events.jsonl] -output ./backup [-force] [-json]
+gpu-reconcile-scheduler backup verify -input ./backup [-json]
+gpu-reconcile-scheduler backup restore \
+  -input ./backup -journal ./leases.json [-audit-log ./events.jsonl] [-force] [-json]
+```
+
+`backup create` validates the journal and the audit log (including rotated
+`.1..N` segments), copies them into fixed names (`journal.json`, `audit.jsonl`,
+`audit.jsonl.1...`) with temp-write/fsync/rename, and writes `manifest.json`
+last with sizes, SHA-256 digests, journal epoch/revision, and audit last
+sequence. It rejects a non-empty output directory unless `-force` is set.
+`backup verify` re-hashes files, validates the journal with `lease.OpenStore`,
+checks audit segment continuity, and cross-checks metadata. `backup restore`
+verifies first, refuses existing targets unless `-force`, and writes targets
+atomically with mode `0600`. Manifest hashes detect accidental corruption and
+partial restores; they are not signatures or tamper-evidence. Use `-json` to
+print the manifest.
 
 ## Journal recovery
 
