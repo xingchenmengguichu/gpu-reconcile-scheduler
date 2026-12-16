@@ -12,6 +12,7 @@ the synthetic core exporter cannot exercise the two `rules-core.yaml` alerts
 | `deploy/prometheus/rules.yaml` | `ReconcileGapHigh`, `StaleCardTelemetry`, `ExtenderErrorRateHigh`, `ExtenderLatencyHigh`, `ExtenderDown`, `TelemetrySampleOld` | Extender and file exporter |
 | `deploy/prometheus/rules-core.yaml` | `LeaseReclaimStalled`, `ShareDeviationHigh` | A real scheduler adapter; the reference exporter cannot fire them |
 | `deploy/prometheus/recording.yaml` | request rate, error ratio, reject ratio (extender); admission request rate and error ratio | Extender and admission service |
+| Helm chart PrometheusRule recording group | Same five recording rules in both modes so chart-only Operations dashboard queries resolve | Extender and admission service |
 | Helm chart PrometheusRule (`admission.enabled`) | `AdmissionDown`, `AdmissionNotReady`, `AdmissionErrorRateHigh` | Admission service (`job="admission"`) |
 | Helm chart PrometheusRule (extender mode) | `ReconcileGapHigh`, `StaleCardTelemetry`, `ExtenderDown` | Extender (`job="extender"`) |
 

@@ -149,9 +149,9 @@ the `gpu-reconcile/slices` annotation for whole-device requests.
 The file is written by the controller that knows the pod-to-card placement. The
 extender uses it only when every UID in a `NodeNameToMetaVictims` entry is
 present and its card is on the node. A missing UID, a stale or future timestamp,
-a duplicate UID, or a card that is not on the node makes the node pass through.
-Helm mounts it through `telemetry.inventoryPath` plus
-`extraVolumes`/`extraVolumeMounts`.
+or a card that is not on the node makes the node pass through; duplicate UIDs
+are deduplicated so the node remains evaluable. Helm mounts it through
+`telemetry.inventoryPath` plus `extraVolumes`/`extraVolumeMounts`.
 
 ### Multi-node telemetry ingestion
 

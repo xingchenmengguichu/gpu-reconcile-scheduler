@@ -57,6 +57,31 @@ func TestAdmissionLoadInvariants(t *testing.T) {
 	}
 }
 
+func TestCapacityConflictMessageRequiresMeasuredShortfall(t *testing.T) {
+	if !capacityConflictMessage("gate: measured_shortfall") {
+		t.Fatal("measured_shortfall conflict was not accepted")
+	}
+	for _, message := range []string{"", "gate: stale_telemetry", "feasibility: slices", "other conflict"} {
+		if capacityConflictMessage(message) {
+			t.Fatalf("unexpected conflict message %q was treated as capacity contention", message)
+		}
+	}
+}
+
+func TestRunLoadEnforcesRotationCriterion(t *testing.T) {
+	opts := defaultOptions()
+	opts.Run = 1
+	opts.Workers = 4
+	opts.Pods = 12
+	opts.Cards = 2
+	opts.StatusEvery = 2 * time.Millisecond
+	opts.AuditMaxBytes = 1 << 20
+	opts.AuditBackups = 4
+	if _, err := runLoad(context.Background(), opts); err == nil || !strings.Contains(err.Error(), "audit segments") {
+		t.Fatalf("runLoad without rotation err = %v, want audit segments failure", err)
+	}
+}
+
 func TestOptionsValidate(t *testing.T) {
 	base := defaultOptions()
 	cases := []struct {
