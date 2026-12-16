@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/signal"
 	"sort"
+	"sync"
 	"syscall"
 	"time"
 
@@ -228,6 +229,7 @@ type Handler struct {
 	requireTelemetry bool
 	inventoryPath    string
 	catalog          catalogCache
+	telemetryMu      sync.Mutex
 }
 
 // NewHandler creates a handler with the default feasibility checker and score
@@ -624,7 +626,7 @@ func validateCard(c protocol.Card) error {
 	if c.MemoryMiB < 0 || c.DeclaredFreeMiB < 0 || c.MeasuredFreeMiB < 0 || c.MeasuredUsedMiB < 0 || c.MeasuredAtMillis < 0 {
 		return fmt.Errorf("card %q has a negative memory or timestamp value", c.ID)
 	}
-	if c.DeclaredFreeMiB > c.MemoryMiB || c.MeasuredFreeMiB > c.MemoryMiB || c.MeasuredUsedMiB > c.MemoryMiB || c.MeasuredFreeMiB+c.MeasuredUsedMiB > c.MemoryMiB {
+	if c.DeclaredFreeMiB > c.MemoryMiB || !model.ValidMemorySplit(c.MemoryMiB, c.MeasuredFreeMiB, c.MeasuredUsedMiB) {
 		return fmt.Errorf("card %q has an inconsistent memory view", c.ID)
 	}
 	if c.SensitiveUsedMiB < 0 || c.SensitiveUsedMiB > c.MeasuredUsedMiB || c.SensitiveUsedMiB > c.MemoryMiB {

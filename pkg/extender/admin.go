@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -171,7 +172,26 @@ func (h *Handler) adminTelemetry(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
+	h.telemetryMu.Lock()
+	defer h.telemetryMu.Unlock()
 	path := filepath.Join(h.snapshotDir, nodeFileName(node))
+	if existingData, err := os.ReadFile(path); err == nil {
+		_, existing, parseErr := telemetry.ParseSnapshot(existingData, 0, 0)
+		if parseErr != nil {
+			h.registry.Add("telemetry_ingest_total", metrics.Labels{"result": "rejected"}, 1)
+			http.Error(w, "stored telemetry snapshot is unreadable", http.StatusInternalServerError)
+			return
+		}
+		if snapshot.SampledAtMillis <= existing.SampledAtMillis {
+			h.registry.Add("telemetry_ingest_total", metrics.Labels{"result": "rejected"}, 1)
+			http.Error(w, "snapshot is not newer than the stored sample", http.StatusConflict)
+			return
+		}
+	} else if !os.IsNotExist(err) {
+		h.registry.Add("telemetry_ingest_total", metrics.Labels{"result": "rejected"}, 1)
+		http.Error(w, "read stored telemetry snapshot failed", http.StatusInternalServerError)
+		return
+	}
 	if err := telemetry.WriteFile(path, snapshot); err != nil {
 		h.registry.Add("telemetry_ingest_total", metrics.Labels{"result": "rejected"}, 1)
 		http.Error(w, err.Error(), http.StatusInternalServerError)
