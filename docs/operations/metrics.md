@@ -45,7 +45,7 @@ The per-card gauges (`reconcile_gap_mib`, `directory_stale_cards`) are reset at 
 | `admission_journal_revision` | gauge | none | Journal revision last loaded or written by the store |
 | `admission_ready` | gauge | none | 1 when the handler readiness callback is satisfied, 0 otherwise |
 
-These metrics describe one single-writer process. They do not imply multi-replica consistency, leader election, or high availability. The Helm chart's PrometheusRule is mode-aware: admission mode renders `AdmissionDown`, `AdmissionNotReady`, and `AdmissionErrorRateHigh` against the `admission` job, while extender mode keeps the reconcile/extender rules. The operations dashboard panels remain extender-oriented; admission metrics are exposed for alerts and direct queries rather than a new dashboard.
+These metrics describe one single-writer process. They do not imply multi-replica consistency, leader election, or high availability. The Helm chart's PrometheusRule is mode-aware: admission mode renders `AdmissionDown`, `AdmissionNotReady`, and `AdmissionErrorRateHigh` against the `admission` job, while extender mode keeps the reconcile/extender rules. The Operations dashboard includes an admission service row (up/ready, request rate, error ratio, latency, leases by state, errors by code); the panels show no data when only the extender is deployed.
 
 ## Core metrics
 
@@ -100,7 +100,9 @@ set `gpu`, `scheduler`, `reconcile` drives the dashboard dropdown; the Node and
 Card variables narrow the panels that carry those labels, and the gap table
 links to the Reconcile dashboard with the card selected. The Operations
 dashboard adds health, error ratio, configuration revision, the gate switch,
-telemetry age, and an Alertmanager alert list.
+telemetry age, the admission service row (up, readiness, request rate, error
+ratio, latency, leases by state, errors by method/code), and an Alertmanager
+alert list.
 
 See [deploy/dashboards/README.md](../../deploy/dashboards/README.md) for the
 layout and provisioning steps. The local Prometheus, Alertmanager, and Grafana
