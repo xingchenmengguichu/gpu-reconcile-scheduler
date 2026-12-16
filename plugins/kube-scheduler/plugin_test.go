@@ -536,7 +536,7 @@ func TestFromKubePodQuantityForms(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s/%s: %v", tc.gpu, tc.memory, err)
 		}
-		if got.Slices != tc.wantSlices || got.MemoryMiB != tc.wantMemory {
+		if int64(got.Slices) != tc.wantSlices || got.MemoryMiB != tc.wantMemory {
 			t.Fatalf("%s/%s = %+v, want %d/%d", tc.gpu, tc.memory, got, tc.wantSlices, tc.wantMemory)
 		}
 	}
