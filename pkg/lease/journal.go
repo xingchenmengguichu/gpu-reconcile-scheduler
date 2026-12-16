@@ -21,11 +21,12 @@ type Journal struct {
 const journalVersion = 1
 
 type journalFile struct {
-	Version  int           `json:"version"`
-	Epoch    uint64        `json:"epoch,omitempty"`
-	Revision uint64        `json:"revision,omitempty"`
-	NextSeq  int           `json:"next_seq,omitempty"`
-	Leases   []model.Lease `json:"leases"`
+	Version    int                `json:"version"`
+	Epoch      uint64             `json:"epoch,omitempty"`
+	Revision   uint64             `json:"revision,omitempty"`
+	NextSeq    int                `json:"next_seq,omitempty"`
+	Leases     []model.Lease      `json:"leases"`
+	Tombstones []requestTombstone `json:"request_tombstones,omitempty"`
 }
 
 func (j *Journal) loadFile() (journalFile, bool, error) {
@@ -74,15 +75,17 @@ func (j *Journal) Save(leases []model.Lease) error {
 	epoch := uint64(0)
 	revision := uint64(0)
 	nextSeq := 0
+	var tombstones []requestTombstone
 	if exists {
 		epoch = file.Epoch
 		revision = file.Revision
 		nextSeq = file.NextSeq
+		tombstones = file.Tombstones
 	}
-	return j.saveWithMetadata(leases, epoch, nextSeq, revision+1)
+	return j.saveWithMetadata(leases, tombstones, epoch, nextSeq, revision+1)
 }
 
-func (j *Journal) saveWithMetadata(leases []model.Lease, epoch uint64, nextSeq int, revision uint64) error {
+func (j *Journal) saveWithMetadata(leases []model.Lease, tombstones []requestTombstone, epoch uint64, nextSeq int, revision uint64) error {
 	if j.Path == "" {
 		return fmt.Errorf("lease: journal path is empty")
 	}
@@ -90,7 +93,7 @@ func (j *Journal) saveWithMetadata(leases []model.Lease, epoch uint64, nextSeq i
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return fmt.Errorf("lease: create journal dir: %w", err)
 	}
-	data, err := json.Marshal(journalFile{Version: journalVersion, Epoch: epoch, Revision: revision, NextSeq: nextSeq, Leases: leases})
+	data, err := json.Marshal(journalFile{Version: journalVersion, Epoch: epoch, Revision: revision, NextSeq: nextSeq, Leases: leases, Tombstones: tombstones})
 	if err != nil {
 		return fmt.Errorf("lease: encode journal: %w", err)
 	}
@@ -140,6 +143,7 @@ var (
 	ErrInvalidTransition = errors.New("lease: invalid lease transition")
 	ErrClockRegression   = errors.New("lease: timestamp moved backwards")
 	ErrForbidden         = errors.New("lease: caller is not allowed to mutate this lease")
+	ErrRequestCompacted  = errors.New("lease: request_id refers to a compacted lease")
 )
 
 // Store couples a Manager with a journal for restart-safe admission. It is a
@@ -156,11 +160,12 @@ var (
 // mutates Manager() directly must call Save afterwards; Save rejects a journal
 // revision that changed since the store last loaded or wrote it.
 type Store struct {
-	mu       sync.Mutex
-	manager  *Manager
-	journal  *Journal
-	epoch    uint64
-	revision uint64
+	mu         sync.Mutex
+	manager    *Manager
+	journal    *Journal
+	epoch      uint64
+	revision   uint64
+	tombstones []requestTombstone
 }
 
 // OpenStore loads the journal, if any, into a new manager. A missing file is
@@ -169,6 +174,7 @@ func OpenStore(path string) (*Store, error) {
 	journal := &Journal{Path: path}
 	manager := New()
 	var epoch, revision uint64
+	var tombstones []requestTombstone
 	if path != "" {
 		file, exists, err := journal.loadFile()
 		if err != nil {
@@ -180,9 +186,13 @@ func OpenStore(path string) (*Store, error) {
 			if err := restoreWithSequence(manager, file.Leases, file.NextSeq); err != nil {
 				return nil, err
 			}
+			if err := validateTombstones(file.Tombstones, file.Leases); err != nil {
+				return nil, err
+			}
+			tombstones = append([]requestTombstone(nil), file.Tombstones...)
 		}
 	}
-	return &Store{manager: manager, journal: journal, epoch: epoch, revision: revision}, nil
+	return &Store{manager: manager, journal: journal, epoch: epoch, revision: revision, tombstones: tombstones}, nil
 }
 
 func restoreWithSequence(manager *Manager, leases []model.Lease, nextSeq int) error {
@@ -347,11 +357,16 @@ func (s *Store) reloadLocked() error {
 			return err
 		}
 		s.revision = 0
+		s.tombstones = nil
 		return nil
+	}
+	if err := validateTombstones(file.Tombstones, file.Leases); err != nil {
+		return err
 	}
 	if err := restoreWithSequence(s.manager, file.Leases, file.NextSeq); err != nil {
 		return err
 	}
+	s.tombstones = append([]requestTombstone(nil), file.Tombstones...)
 	s.revision = file.Revision
 	return nil
 }
@@ -381,7 +396,7 @@ func (s *Store) Save() error {
 		if err := s.checkRevisionLocked(); err != nil {
 			return err
 		}
-		if err := s.journal.saveWithMetadata(s.manager.Snapshot(), s.epoch, s.manager.nextSequence(), s.revision+1); err != nil {
+		if err := s.journal.saveWithMetadata(s.manager.Snapshot(), s.tombstones, s.epoch, s.manager.nextSequence(), s.revision+1); err != nil {
 			return err
 		}
 		s.revision++
@@ -389,14 +404,32 @@ func (s *Store) Save() error {
 	})
 }
 
+// CompactOptions configures tombstone retention during compaction. NowMillis
+// timestamps newly removed leases; TombstoneRetentionMillis removes tombstones
+// older than that window. Zero values keep the legacy Compact behavior.
+type CompactOptions struct {
+	NowMillis                int64
+	TombstoneRetentionMillis int64
+}
+
 // Compact removes terminal leases whose EndMillis is strictly before
 // beforeMillis and rewrites the journal under the current epoch. Live leases
 // and newer terminal leases remain. The lease sequence is preserved in the
 // journal's next_seq field, so a later admission cannot reuse a removed ID.
-// It runs under the writer lock and advances the journal revision.
+// Create request IDs of removed leases become bounded tombstones, so a late
+// retry returns ErrRequestCompacted instead of creating a second lease.
 func (s *Store) Compact(beforeMillis int64) (int, error) {
+	return s.CompactWithOptions(beforeMillis, CompactOptions{})
+}
+
+// CompactWithOptions is Compact with tombstone timestamp and retention
+// settings for the serve maintenance loop.
+func (s *Store) CompactWithOptions(beforeMillis int64, opts CompactOptions) (int, error) {
 	if beforeMillis < 0 {
 		return 0, fmt.Errorf("lease: compact cutoff must be >= 0")
+	}
+	if opts.NowMillis < 0 || opts.TombstoneRetentionMillis < 0 {
+		return 0, fmt.Errorf("lease: compact options must be >= 0")
 	}
 	var result int
 	err := s.withWriterLock(func() error {
@@ -404,17 +437,35 @@ func (s *Store) Compact(beforeMillis int64) (int, error) {
 			return err
 		}
 		before := s.manager.Snapshot()
+		beforeTombstones := append([]requestTombstone(nil), s.tombstones...)
 		kept := make([]model.Lease, 0, len(before))
+		tombstones := append([]requestTombstone(nil), s.tombstones...)
+		removedAt := opts.NowMillis
+		if removedAt == 0 {
+			removedAt = beforeMillis
+		}
 		removed := 0
 		for _, l := range before {
 			if isTerminal(l.State) && l.EndMillis < beforeMillis {
 				removed++
+				if l.RequestID != "" {
+					tombstones = append(tombstones, tombstoneForLease(l, removedAt))
+				}
 				continue
 			}
 			kept = append(kept, l)
 		}
-		if removed == 0 {
+		if opts.NowMillis > 0 && opts.TombstoneRetentionMillis > 0 {
+			cutoff := opts.NowMillis - opts.TombstoneRetentionMillis
+			if cutoff > 0 {
+				tombstones = pruneTombstones(tombstones, cutoff)
+			}
+		}
+		if removed == 0 && sameTombstones(beforeTombstones, tombstones) {
 			return nil
+		}
+		if err := validateTombstones(tombstones, kept); err != nil {
+			return err
 		}
 		seq := s.manager.nextSequence()
 		if err := restoreWithSequence(s.manager, kept, seq); err != nil {
@@ -424,10 +475,11 @@ func (s *Store) Compact(beforeMillis int64) (int, error) {
 			_ = restoreWithSequence(s.manager, before, seq)
 			return err
 		}
-		if err := s.journal.saveWithMetadata(kept, s.epoch, seq, s.revision+1); err != nil {
+		if err := s.journal.saveWithMetadata(kept, tombstones, s.epoch, seq, s.revision+1); err != nil {
 			_ = restoreWithSequence(s.manager, before, seq)
 			return fmt.Errorf("lease: persist compaction: %w", err)
 		}
+		s.tombstones = tombstones
 		s.revision++
 		result = removed
 		return nil
@@ -454,11 +506,16 @@ func (s *Store) Takeover() (uint64, error) {
 			return err
 		}
 		var revision uint64
+		var tombstones []requestTombstone
 		if exists {
+			if err := validateTombstones(file.Tombstones, file.Leases); err != nil {
+				return err
+			}
 			if err := restoreWithSequence(s.manager, file.Leases, file.NextSeq); err != nil {
 				return err
 			}
 			revision = file.Revision
+			tombstones = append([]requestTombstone(nil), file.Tombstones...)
 		} else {
 			if err := s.manager.Restore(nil); err != nil {
 				return err
@@ -469,11 +526,12 @@ func (s *Store) Takeover() (uint64, error) {
 			return err
 		}
 		next := s.epoch + 1
-		if err := s.journal.saveWithMetadata(s.manager.Snapshot(), next, s.manager.nextSequence(), revision+1); err != nil {
+		if err := s.journal.saveWithMetadata(s.manager.Snapshot(), tombstones, next, s.manager.nextSequence(), revision+1); err != nil {
 			return err
 		}
 		s.epoch = next
 		s.revision = revision + 1
+		s.tombstones = tombstones
 		epoch = next
 		return nil
 	})
@@ -580,6 +638,12 @@ func (s *Store) createLease(pod model.Pod, placement model.Placement, card model
 				replayed = true
 				return nil
 			}
+			if tomb, ok := s.tombstoneLocked(opts.RequestID); ok {
+				if opts.Caller != "" && tomb.Caller != "" && tomb.Caller != opts.Caller {
+					return fmt.Errorf("%w: request_id %q belongs to another caller", ErrForbidden, opts.RequestID)
+				}
+				return fmt.Errorf("%w: request_id %q belongs to lease %q", ErrRequestCompacted, opts.RequestID, tomb.LeaseID)
+			}
 		}
 		if opts.Check != nil {
 			if err := opts.Check(leases); err != nil {
@@ -594,7 +658,7 @@ func (s *Store) createLease(pod model.Pod, placement model.Placement, card model
 			s.manager.Claim(created.ID, []model.LeaseState{state}, model.LeaseFailed, nowMillis)
 			return err
 		}
-		if err := s.journal.saveWithMetadata(s.manager.Snapshot(), s.epoch, s.manager.nextSequence(), s.revision+1); err != nil {
+		if err := s.journal.saveWithMetadata(s.manager.Snapshot(), s.tombstones, s.epoch, s.manager.nextSequence(), s.revision+1); err != nil {
 			s.manager.Claim(created.ID, []model.LeaseState{state}, model.LeaseFailed, nowMillis)
 			return fmt.Errorf("lease: persist admission: %w", err)
 		}
@@ -725,7 +789,7 @@ func (s *Store) ActivateWithOptions(leaseID string, nowMillis int64, opts Transi
 			_ = restoreWithSequence(s.manager, before, seq)
 			return err
 		}
-		if err := s.journal.saveWithMetadata(s.manager.Snapshot(), s.epoch, s.manager.nextSequence(), s.revision+1); err != nil {
+		if err := s.journal.saveWithMetadata(s.manager.Snapshot(), s.tombstones, s.epoch, s.manager.nextSequence(), s.revision+1); err != nil {
 			_ = restoreWithSequence(s.manager, before, seq)
 			return fmt.Errorf("lease: persist activate: %w", err)
 		}
@@ -822,7 +886,7 @@ func (s *Store) MarkActiveWithOptions(leaseID string, nowMillis int64, opts Tran
 			_ = restoreWithSequence(s.manager, before, seq)
 			return err
 		}
-		if err := s.journal.saveWithMetadata(s.manager.Snapshot(), s.epoch, s.manager.nextSequence(), s.revision+1); err != nil {
+		if err := s.journal.saveWithMetadata(s.manager.Snapshot(), s.tombstones, s.epoch, s.manager.nextSequence(), s.revision+1); err != nil {
 			_ = restoreWithSequence(s.manager, before, seq)
 			return fmt.Errorf("lease: persist activity: %w", err)
 		}
@@ -926,7 +990,7 @@ func (s *Store) transition(leaseID string, allowed []model.LeaseState, target mo
 			_ = restoreWithSequence(s.manager, before, seq)
 			return err
 		}
-		if err := s.journal.saveWithMetadata(s.manager.Snapshot(), s.epoch, s.manager.nextSequence(), s.revision+1); err != nil {
+		if err := s.journal.saveWithMetadata(s.manager.Snapshot(), s.tombstones, s.epoch, s.manager.nextSequence(), s.revision+1); err != nil {
 			_ = restoreWithSequence(s.manager, before, seq)
 			return fmt.Errorf("lease: persist %s: %w", target, err)
 		}
@@ -966,7 +1030,7 @@ func (s *Store) Reclaim(nowMillis, idleAfterMillis int64) ([]model.Lease, error)
 			expired = nil
 			return err
 		}
-		if err := s.journal.saveWithMetadata(s.manager.Snapshot(), s.epoch, s.manager.nextSequence(), s.revision+1); err != nil {
+		if err := s.journal.saveWithMetadata(s.manager.Snapshot(), s.tombstones, s.epoch, s.manager.nextSequence(), s.revision+1); err != nil {
 			_ = restoreWithSequence(s.manager, before, seq)
 			expired = nil
 			return fmt.Errorf("lease: persist reclaim: %w", err)

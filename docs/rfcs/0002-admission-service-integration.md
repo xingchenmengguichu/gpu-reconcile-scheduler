@@ -86,7 +86,12 @@ callers:
   live pod with a new id still returns HTTP 409 with the existing lease ID in
   the error text.
 - Idempotency protects create retries across process restart because the key is
-  stored on the lease in the journal.
+  stored on the lease in the journal. When retention compaction removes the
+  terminal lease, its create `request_id` moves to a bounded tombstone; a late
+  retry returns HTTP 409 with a compacted-lease reason instead of creating a
+  second lease. Tombstones are pruned after one further retention window, after
+  which the old id is no longer protected; the guarantee window is documented in
+  the CLI/runbook.
 
 ### Lifecycle transition replay
 

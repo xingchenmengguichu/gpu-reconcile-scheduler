@@ -175,8 +175,11 @@ loop runs on `-interval` (default `30s`). Flags:
   activity is at least this old; `0` disables fixed-window reclaim. Long-running
   clients must call `/heartbeat` to keep a lease active.
 - `-retention` (default `0`, disabled): remove terminal leases ended older than
-  this duration on each pass; must be `0` or at least `1ms`. The Helm admission
-  mode defaults to `24h` and enables the audit log below.
+  this duration on each pass; must be `0` or at least `1ms`. Removed create
+  `request_id` values become bounded tombstones and are pruned after one
+  further retention window; a late retry returns 409 (`compacted lease`) until
+  then. The Helm admission mode defaults to `24h` and enables the audit log
+  below.
 - `-audit-log <path>`: optional append-only JSONL audit log with fsync per
   event; empty disables it. Existing records are validated on startup and a
   corrupt or out-of-order log fails closed. Helm admission mode defaults to
@@ -234,7 +237,10 @@ counts, and lease views. `/metrics` serves the admission metrics documented in
 non-space ASCII characters). Replaying the same id with the same pod, placement,
 and resource payload returns the original lease with `"replayed":true` and does
 not advance the journal revision; a different payload or caller returns 409/403.
-The optional Go client in `pkg/admission/client` wraps these routes (including
+After retention compaction removes the terminal lease, the request id remains as
+a tombstone until the next retention window expires; a retry returns HTTP 409
+with a compacted-lease reason instead of creating a second lease. The optional
+Go client in `pkg/admission/client` wraps these routes (including
 `*WithRequestID` transition helpers and `NewRequestID`) and the tagged
 kube-scheduler adapter can delegate Reserve/PreBind/Unreserve lease ownership
 through `Config.Admission` ([RFC 0002](../rfcs/0002-admission-service-integration.md)).
