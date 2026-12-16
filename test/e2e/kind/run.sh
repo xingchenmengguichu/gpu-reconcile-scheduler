@@ -9,7 +9,8 @@
 #   CLUSTER_NAME        kind cluster name (default gpu-reconcile-e2e)
 #   NAMESPACE           namespace for the extender and scheduler
 #   IMAGE               extender image tag (default gpu-reconcile-scheduler:e2e)
-#   SCHEDULER_IMAGE     kube-scheduler image
+#   SCHEDULER_IMAGE     kube-scheduler image (default kube-scheduler:v1.35.8)
+#   NODE_IMAGE          kind node image (default kindest/node:v1.35.8, digest pinned)
 #   SKIP_CLUSTER_CREATE set to 1 when the cluster already exists
 #   KEEP_CLUSTER        set to 1 to keep the cluster after the run
 set -euo pipefail
@@ -17,7 +18,8 @@ set -euo pipefail
 CLUSTER_NAME="${CLUSTER_NAME:-gpu-reconcile-e2e}"
 NAMESPACE="${NAMESPACE:-gpu-reconcile-system}"
 IMAGE="${IMAGE:-gpu-reconcile-scheduler:e2e}"
-SCHEDULER_IMAGE="${SCHEDULER_IMAGE:-registry.k8s.io/kube-scheduler:v1.31.14}"
+SCHEDULER_IMAGE="${SCHEDULER_IMAGE:-registry.k8s.io/kube-scheduler:v1.35.8}"
+NODE_IMAGE="${NODE_IMAGE:-kindest/node:v1.35.8@sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0}"
 SKIP_CLUSTER_CREATE="${SKIP_CLUSTER_CREATE:-0}"
 KEEP_CLUSTER="${KEEP_CLUSTER:-0}"
 
@@ -43,6 +45,7 @@ validate_dns_name CLUSTER_NAME "$CLUSTER_NAME"
 validate_dns_name NAMESPACE "$NAMESPACE"
 validate_image IMAGE "$IMAGE"
 validate_image SCHEDULER_IMAGE "$SCHEDULER_IMAGE"
+validate_image NODE_IMAGE "$NODE_IMAGE"
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 cd "$root"
@@ -78,7 +81,7 @@ if ! kind get clusters 2>/dev/null | grep -qx "$CLUSTER_NAME"; then
     echo "e2e: cluster $CLUSTER_NAME does not exist and SKIP_CLUSTER_CREATE=1" >&2
     exit 1
   fi
-  kind create cluster --name "$CLUSTER_NAME" --wait 180s
+  kind create cluster --name "$CLUSTER_NAME" --image "$NODE_IMAGE" --wait 180s
   created_cluster=1
 else
   kind export kubeconfig --name "$CLUSTER_NAME" --kubeconfig "$KUBECONFIG"

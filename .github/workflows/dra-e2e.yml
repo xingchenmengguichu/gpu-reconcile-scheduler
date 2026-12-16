@@ -75,12 +75,12 @@ jobs:
         if: steps.preflight.outputs.ready == 'true'
         uses: helm/kind-action@v1
         with:
+          version: v0.33.0
           cluster_name: gpu-reconcile-dra
-          node_image: kindest/node:v1.32.0
-          # The conformance config enables the DynamicResourceAllocation gate
-          # on every component, the resource.k8s.io/v1beta1 runtime config,
-          # and containerd's CDI support; without it the cluster has no DRA
-          # API at all.
+          node_image: kindest/node:v1.35.8@sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0
+          # The conformance config enables containerd's CDI support. Kubernetes
+          # 1.35 has DynamicResourceAllocation GA and resource.k8s.io/v1 on by
+          # default, so the config no longer carries a feature gate.
           config: deploy/dra/kind-config.yaml
 
       - name: Run DRA conformance
@@ -127,8 +127,9 @@ jobs:
         if: steps.preflight.outputs.ready == 'true'
         uses: helm/kind-action@v1
         with:
+          version: v0.33.0
           cluster_name: gpu-reconcile-dra-multi
-          node_image: kindest/node:v1.32.0
+          node_image: kindest/node:v1.35.8@sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0
           config: deploy/dra/kind-config-multi.yaml
 
       - name: Run multi-node DRA conformance

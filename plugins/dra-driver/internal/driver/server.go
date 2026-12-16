@@ -5,7 +5,7 @@
 // spec files.
 //
 // The gRPC surface is exactly the two kubelet-facing services a DRA driver
-// serves: dra.v1beta1.DRAPlugin (NodePrepareResources,
+// serves: dra.v1.DRAPlugin (NodePrepareResources,
 // NodeUnprepareResources) and pluginregistration.Registration (GetInfo,
 // NotifyRegistrationStatus). Both are served on one socket; kubelet reuses
 // the registration socket for the plugin API when PluginInfo.Endpoint is
@@ -22,8 +22,8 @@ import (
 	"time"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/dra"
-	resourceapi "k8s.io/api/resource/v1beta1"
-	drapb "k8s.io/kubelet/pkg/apis/dra/v1beta1"
+	resourceapi "k8s.io/api/resource/v1"
+	drapb "k8s.io/kubelet/pkg/apis/dra/v1"
 )
 
 // ClaimGetter fetches a ResourceClaim by namespace and name. It is the only
@@ -73,7 +73,7 @@ func NewServer(driverName, nodeName string, allocator *dra.Allocator, cdi *CDIWr
 func (s *Server) NodePrepareResources(ctx context.Context, req *drapb.NodePrepareResourcesRequest) (*drapb.NodePrepareResourcesResponse, error) {
 	resp := &drapb.NodePrepareResourcesResponse{Claims: map[string]*drapb.NodePrepareResourceResponse{}}
 	for _, claim := range req.Claims {
-		resp.Claims[claim.UID] = s.prepareClaim(ctx, claim)
+		resp.Claims[claim.Uid] = s.prepareClaim(ctx, claim)
 	}
 	return resp, nil
 }
@@ -87,22 +87,22 @@ func (s *Server) NodeUnprepareResources(ctx context.Context, req *drapb.NodeUnpr
 		// Remove the spec before releasing the device. If the removal fails,
 		// the claim stays allocated and a retry can still remove the spec; the
 		// opposite order would free the device while a stale spec remains.
-		if err := s.cdi.Remove(claim.UID); err != nil {
-			resp.Claims[claim.UID] = &drapb.NodeUnprepareResourceResponse{Error: fmt.Sprintf("remove CDI spec: %v", err)}
+		if err := s.cdi.Remove(claim.Uid); err != nil {
+			resp.Claims[claim.Uid] = &drapb.NodeUnprepareResourceResponse{Error: fmt.Sprintf("remove CDI spec: %v", err)}
 			continue
 		}
 		if s.state != nil {
-			if err := s.state.RemoveClaim(claim.UID); err != nil {
-				resp.Claims[claim.UID] = &drapb.NodeUnprepareResourceResponse{Error: fmt.Sprintf("remove prepared-claim state: %v", err)}
+			if err := s.state.RemoveClaim(claim.Uid); err != nil {
+				resp.Claims[claim.Uid] = &drapb.NodeUnprepareResourceResponse{Error: fmt.Sprintf("remove prepared-claim state: %v", err)}
 				continue
 			}
 		}
 		for _, held := range s.allocator.Claims() {
-			if strings.HasPrefix(held.UID, claim.UID+"/") {
+			if strings.HasPrefix(held.UID, claim.Uid+"/") {
 				s.allocator.Release(held.UID)
 			}
 		}
-		resp.Claims[claim.UID] = &drapb.NodeUnprepareResourceResponse{}
+		resp.Claims[claim.Uid] = &drapb.NodeUnprepareResourceResponse{}
 	}
 	return resp, nil
 }
@@ -196,15 +196,15 @@ func (s *Server) Recover() error {
 // one allocation-core claim with UID "<claimUID>/<device>" so exclusivity,
 // health, readiness, and pool generation are all enforced by the core.
 func (s *Server) prepareClaim(ctx context.Context, kubeClaim *drapb.Claim) *drapb.NodePrepareResourceResponse {
-	if kubeClaim.UID == "" {
+	if kubeClaim.Uid == "" {
 		return &drapb.NodePrepareResourceResponse{Error: "claim has no UID"}
 	}
 	claim, err := s.getClaim(ctx, kubeClaim.Namespace, kubeClaim.Name)
 	if err != nil {
 		return &drapb.NodePrepareResourceResponse{Error: fmt.Sprintf("fetch claim %s/%s: %v", kubeClaim.Namespace, kubeClaim.Name, err)}
 	}
-	if string(claim.UID) != kubeClaim.UID {
-		return &drapb.NodePrepareResourceResponse{Error: fmt.Sprintf("claim %s/%s has UID %s, not %s", kubeClaim.Namespace, kubeClaim.Name, claim.UID, kubeClaim.UID)}
+	if string(claim.UID) != kubeClaim.Uid {
+		return &drapb.NodePrepareResourceResponse{Error: fmt.Sprintf("claim %s/%s has UID %s, not %s", kubeClaim.Namespace, kubeClaim.Name, claim.UID, kubeClaim.Uid)}
 	}
 	allocation := claim.Status.Allocation
 	if allocation == nil {
@@ -219,7 +219,7 @@ func (s *Server) prepareClaim(ctx context.Context, kubeClaim *drapb.Claim) *drap
 	if len(results) == 0 {
 		return &drapb.NodePrepareResourceResponse{Error: fmt.Sprintf("claim %s/%s allocates no device from driver %s", kubeClaim.Namespace, kubeClaim.Name, s.driverName)}
 	}
-	podUID := kubeClaim.UID
+	podUID := kubeClaim.Uid
 	for _, consumer := range claim.Status.ReservedFor {
 		if consumer.Resource == "pods" && consumer.UID != "" {
 			podUID = string(consumer.UID)
@@ -232,16 +232,16 @@ func (s *Server) prepareClaim(ctx context.Context, kubeClaim *drapb.Claim) *drap
 	// A retry may re-prepare a claim that already has a spec and allocations.
 	// Rollback must not delete that committed state; it only removes what this
 	// call created.
-	_, statErr := os.Stat(s.cdi.specPath(kubeClaim.UID))
+	_, statErr := os.Stat(s.cdi.specPath(kubeClaim.Uid))
 	fresh := os.IsNotExist(statErr)
 	for _, result := range results {
 		slices, memoryMiB, generation, ok := s.capacityOf(result.Pool, result.Device)
 		if !ok {
-			s.rollbackPrepare(kubeClaim.UID, allocated, fresh)
+			s.rollbackPrepare(kubeClaim.Uid, allocated, fresh)
 			return &drapb.NodePrepareResourceResponse{Error: fmt.Sprintf("device %s/%s is not published by this driver", result.Pool, result.Device)}
 		}
 		coreClaim := dra.Claim{
-			UID:       kubeClaim.UID + "/" + result.Device,
+			UID:       kubeClaim.Uid + "/" + result.Device,
 			PodUID:    podUID,
 			Node:      s.nodeName,
 			Slices:    slices,
@@ -257,7 +257,7 @@ func (s *Server) prepareClaim(ctx context.Context, kubeClaim *drapb.Claim) *drap
 		}
 		_, existed := s.allocator.Get(coreClaim.UID)
 		if _, err := s.allocator.Allocate(coreClaim, now); err != nil {
-			s.rollbackPrepare(kubeClaim.UID, allocated, fresh)
+			s.rollbackPrepare(kubeClaim.Uid, allocated, fresh)
 			return &drapb.NodePrepareResourceResponse{Error: fmt.Sprintf("prepare device %s: %v", result.Device, err)}
 		}
 		if !existed {
@@ -265,14 +265,14 @@ func (s *Server) prepareClaim(ctx context.Context, kubeClaim *drapb.Claim) *drap
 		}
 		prepared = append(prepared, PreparedDevice{PoolName: result.Pool, DeviceName: result.Device, RequestName: result.Request, Generation: generation})
 	}
-	if err := s.cdi.Write(kubeClaim.UID, prepared); err != nil {
-		s.rollbackPrepare(kubeClaim.UID, allocated, fresh)
+	if err := s.cdi.Write(kubeClaim.Uid, prepared); err != nil {
+		s.rollbackPrepare(kubeClaim.Uid, allocated, fresh)
 		return &drapb.NodePrepareResourceResponse{Error: fmt.Sprintf("write CDI spec: %v", err)}
 	}
 	if s.state != nil {
 		for _, device := range prepared {
 			entry := StateEntry{
-				ClaimUID:   kubeClaim.UID,
+				ClaimUID:   kubeClaim.Uid,
 				PodUID:     podUID,
 				Pool:       device.PoolName,
 				Device:     device.DeviceName,
@@ -282,7 +282,7 @@ func (s *Server) prepareClaim(ctx context.Context, kubeClaim *drapb.Claim) *drap
 				// A prepare must not report success when its recovery record is
 				// incomplete: roll the devices and the spec back so a retry
 				// starts from a clean state.
-				s.rollbackPrepare(kubeClaim.UID, allocated, fresh)
+				s.rollbackPrepare(kubeClaim.Uid, allocated, fresh)
 				return &drapb.NodePrepareResourceResponse{Error: fmt.Sprintf("persist prepared claim for device %s: %v", device.DeviceName, err)}
 			}
 		}
@@ -293,10 +293,10 @@ func (s *Server) prepareClaim(ctx context.Context, kubeClaim *drapb.Claim) *drap
 			RequestNames: []string{device.RequestName},
 			PoolName:     device.PoolName,
 			DeviceName:   device.DeviceName,
-			CDIDeviceIDs: []string{s.cdi.QualifiedName(device.DeviceName)},
+			CdiDeviceIds: []string{s.cdi.QualifiedName(device.DeviceName)},
 		})
 	}
-	s.log.Info("prepared claim", "claim", kubeClaim.Name, "uid", kubeClaim.UID, "devices", len(devices))
+	s.log.Info("prepared claim", "claim", kubeClaim.Name, "uid", kubeClaim.Uid, "devices", len(devices))
 	return &drapb.NodePrepareResourceResponse{Devices: devices}
 }
 

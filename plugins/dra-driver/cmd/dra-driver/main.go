@@ -22,7 +22,7 @@ import (
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/dra"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/plugins/dra-driver/internal/driver"
-	resourceapi "k8s.io/api/resource/v1beta1"
+	resourceapi "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -95,7 +95,7 @@ func run() error {
 		return fmt.Errorf("dra-driver: build client: %w", err)
 	}
 	getClaim := func(ctx context.Context, namespace, name string) (*resourceapi.ResourceClaim, error) {
-		return client.ResourceV1beta1().ResourceClaims(namespace).Get(ctx, name, metav1.GetOptions{})
+		return client.ResourceV1().ResourceClaims(namespace).Get(ctx, name, metav1.GetOptions{})
 	}
 
 	cdiWriter := &driver.CDIWriter{
@@ -113,7 +113,7 @@ func run() error {
 	defer stop()
 
 	if publish {
-		sink := &driver.ClientSink{Slices: client.ResourceV1beta1().ResourceSlices()}
+		sink := &driver.ClientSink{Slices: client.ResourceV1().ResourceSlices()}
 		publisher := driver.NewPublisher(driverName, nodeName, deviceCount, deviceMemoryMiB, allocator, sink, logger)
 		// Publish adopts the stored slice's generation or bumps the allocator
 		// when the device set changed, so a restart never republishes an older

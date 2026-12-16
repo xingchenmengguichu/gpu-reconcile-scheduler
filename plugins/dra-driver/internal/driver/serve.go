@@ -14,7 +14,7 @@ import (
 	"path/filepath"
 
 	"google.golang.org/grpc"
-	drapb "k8s.io/kubelet/pkg/apis/dra/v1beta1"
+	drapb "k8s.io/kubelet/pkg/apis/dra/v1"
 	registerapi "k8s.io/kubelet/pkg/apis/pluginregistration/v1"
 )
 
@@ -56,8 +56,8 @@ func Serve(ctx context.Context, server *Server, driverName, socketPath string, l
 }
 
 // registrationServer answers kubelet's GetInfo. SupportedVersions carries the
-// gRPC service name the kubelet expects since 1.32 (v1beta1.DRAPlugin), and
-// an empty Endpoint tells kubelet to reuse this socket for the plugin API.
+// gRPC service name the kubelet expects since Kubernetes 1.34 (v1.DRAPlugin),
+// and an empty Endpoint tells kubelet to reuse this socket for the plugin API.
 type registrationServer struct {
 	registerapi.UnimplementedRegistrationServer
 	driverName string
