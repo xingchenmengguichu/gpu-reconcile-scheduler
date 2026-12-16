@@ -63,6 +63,11 @@ The admission service reports `admission_ready == 0` for 5 minutes.
    its directory accepts writes. Readiness re-runs a bounded writability probe
    (`ReadyTimeout`, default 2s); a persistent `ErrWriterBusy` means another
    writer or a stuck lock holder, not a reason to start a second writer.
+   Ordinary API operations are separately bounded by `-operation-timeout`
+   (default 5s) and return 503 while a lock stays busy; the reclaim loop logs
+   and retries on the next interval instead of exiting. A 503 from `/admit` or
+   a transition is safe to retry with the same `request_id` once the lock is
+   released.
 2. Check for `ErrFenced`/`ErrStaleRevision` or a missing/corrupt journal after a
    handoff; restore the last good journal or explicitly start a single writer.
 3. Check audit-log health: a last append failure or broken latch fails readiness
@@ -80,7 +85,8 @@ minutes.
 2. A 409 includes expected gate/feasibility/capacity rejections; check the
    error body and the request’s card snapshot.
 3. A 404 often means `card_id`/`node` does not match the trusted snapshot; a
-   503 means the store is fenced, stale, or unavailable.
+   503 means the store is fenced, stale, or busy on the journal writer lock;
+   retry an idempotent admission or transition once the lock holder finishes.
 4. Check the auth token and whether long-lived clients are sending
    `/heartbeat` before `-idle-after` expires their leases.
 5. If `-audit-log` is configured, read recent `reject` events for the exact
