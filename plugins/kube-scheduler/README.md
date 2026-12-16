@@ -92,6 +92,29 @@ PreFilter (validate/cache) -> Filter -> Score -> Reserve (pending)
 ```
 
 A pending lease that never reaches PreBind expires through `Executor.Reclaim`,
-so a lost reservation cannot hold capacity forever. The adapter does not
-choose or attach a device; device identity remains the DRA driver's path, as
-described in `docs/architecture/device-enforcement.md`.
+so a lost reservation cannot hold capacity forever. A repeated `Reserve` within
+the same scheduling cycle reuses the pending lease recorded in `CycleState`
+instead of creating a duplicate reservation, for both local and remote lease
+ownership.
+
+### Local lease completion and reclaim
+
+With `Config.Admission == nil` the adapter owns leases in memory and exposes
+three local-only helpers for an embedding controller or tests:
+
+- `LocalLeases()` returns a copy of the lease records.
+- `CompleteLocalLease(leaseID, nowMillis)` moves an active local lease to
+  `released` (already-released is idempotent) after the workload finishes.
+- `ReclaimLocalLeases(nowMillis, idleAfterMillis)` expires idle pending or
+  active local leases and returns them.
+
+These helpers only update the adapter's in-memory lease records: the adapter
+rebuilds its card view from the `CardSource` on every call, so local completion
+and reclaim do not release a persisted directory entry, and leases are lost on
+adapter restart. kube-scheduler has no completion hook; an embedding controller
+must call them explicitly. With `Config.Admission` set, the admission service
+owns lease persistence and fixed-window reclaim, and these helpers return
+`ErrRemoteAdmissionLeases` (use the client's `CompleteWithRequestID` etc.
+instead). The adapter does not choose or attach a device; device identity
+remains the DRA driver's path, as described in
+`docs/architecture/device-enforcement.md`.
