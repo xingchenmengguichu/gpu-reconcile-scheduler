@@ -183,8 +183,14 @@ func (a *Allocator) Allocate(claim Claim, nowMillis int64) (Claim, error) {
 		if existing.Node != claim.Node || existing.Slices != claim.Slices || existing.MemoryMiB != claim.MemoryMiB {
 			return Claim{}, fmt.Errorf("dra: claim %q was allocated with a different request", claim.UID)
 		}
+		if existing.PodUID != claim.PodUID {
+			return Claim{}, fmt.Errorf("dra: claim %q was allocated for pod %q, not %q", claim.UID, existing.PodUID, claim.PodUID)
+		}
 		if (claim.DeviceID != "" || claim.PoolID != "") && (existing.DeviceID != claim.DeviceID || existing.PoolID != claim.PoolID) {
 			return Claim{}, fmt.Errorf("dra: claim %q was allocated on device %q in pool %q", claim.UID, existing.DeviceID, existing.PoolID)
+		}
+		if claim.Generation != 0 && existing.Generation != claim.Generation {
+			return Claim{}, fmt.Errorf("dra: claim %q was allocated at generation %d, not %d", claim.UID, existing.Generation, claim.Generation)
 		}
 		return existing, nil
 	}
@@ -332,6 +338,9 @@ func (a *Allocator) ReplacePool(poolID string, pool Pool) ([]Claim, error) {
 	}
 	if pool.Node == "" {
 		pool.Node = current.Node
+	}
+	if pool.Node != current.Node {
+		return nil, fmt.Errorf("dra: pool %q belongs to node %q, not %q", poolID, current.Node, pool.Node)
 	}
 	if pool.Generation <= current.Generation {
 		return nil, fmt.Errorf("dra: pool %q generation %d is not newer than %d", poolID, pool.Generation, current.Generation)
