@@ -185,7 +185,9 @@ loop runs on `-interval` (default `30s`). Flags:
   corrupt or out-of-order log fails closed. Helm admission mode defaults to
   `/var/lib/gpu-reconcile/events.jsonl` on the journal PVC. See
   [the audit log](../operations/audit-log.md) for schema and durability
-  boundaries.
+  boundaries. `-audit-compress` gzips newly rotated segments as `.N.gz` and
+  requires `-audit-log` plus `-audit-max-bytes > 0`; existing plain segments
+  stay readable.
 - `-interval` (default `30s`): reclaim/compaction loop interval.
 - `-operation-timeout` (default `5s`): bound how long ordinary store
   operations (admission, transitions, status, reclaim, compaction) wait for the

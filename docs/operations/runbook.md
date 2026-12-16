@@ -126,7 +126,7 @@ the manual copy sequence below remains valid.
 2. Run `gpu-reconcile-scheduler backup create -journal <leases.json>
    [-audit-log <events.jsonl>] -output <backup-dir>`; it validates the journal
    (including compacted create-request tombstones) and audit chain (including
-   rotated `.1..N` segments) and writes a SHA-256
+   rotated `.1..N` and optional `.N.gz` segments) and writes a SHA-256
    `manifest.json`. Then run `backup verify -input <backup-dir>` and archive
    the whole directory. Record `/status` revision/audit sequence in the backup
    note before stopping the pod when possible.

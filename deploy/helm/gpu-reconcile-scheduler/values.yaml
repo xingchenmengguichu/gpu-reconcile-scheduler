@@ -117,6 +117,9 @@ admission:
   # disable rotation; auditLog: "" disables the audit log itself.
   auditMaxBytes: 104857600
   auditBackups: 5
+  # Gzip newly rotated audit segments as events.jsonl.N.gz when rotation is
+  # enabled; existing plain segments stay readable and age out normally.
+  auditCompress: false
   # Compact terminal leases older than this duration so the journal does not
   # grow without bound; 0 disables. The audit log is retained separately.
   retention: 24h

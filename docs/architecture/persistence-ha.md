@@ -219,7 +219,11 @@ partial-write latch stays failed. Size-based
 rotation (`-audit-max-bytes`/`-audit-backups`, Helm/kustomize defaults 100 MiB
 and 5 backups) retains `.1..N` segments with contiguous-sequence validation and
 recovery from the newest backup; partial writes are repaired or latch the log
-broken, and a corrupt or truncated segment still fails startup closed
+broken, and a corrupt or truncated segment still fails startup closed.
+`-audit-compress` / Helm `admission.auditCompress` optionally gzips newly
+rotated segments as `.N.gz`; plain and gzip segments can coexist while older
+plain segments age out, and open rejects corrupt gzip or duplicate plain/gzip
+indexes. Backup/verify/restore preserves the segment names and hashes
 ([audit log](../operations/audit-log.md), G-46).
 
 `gpu-reconcile-scheduler backup create|verify|restore` adds an offline backup
