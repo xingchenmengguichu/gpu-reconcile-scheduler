@@ -106,6 +106,27 @@ if render --set admin.enabled=true --set admin.existingSecret=ci-admin --set adm
   fail "admin TLS must require admin.tls.secretName"
 fi
 
+admin_ingest="$(render \
+  --set admin.enabled=true --set admin.existingSecret=ci-admin \
+  --set admin.ingestTokenKey=ingest-token \
+  --set collector.enabled=true \
+  --set collector.image.repository=registry.example/collector \
+  --set collector.image.tag=v1)"
+grep -q 'EXTENDER_ADMIN_INGEST_TOKEN' <<<"$admin_ingest" || fail "admin ingest token env not rendered"
+grep -q 'key: ingest-token' <<<"$admin_ingest" || fail "collector/admin ingest key not rendered"
+grep -q -- '-push-token-env EXTENDER_ADMIN_INGEST_TOKEN' <<<"$admin_ingest" || fail "collector push token env not switched to ingest token"
+if render --set admin.ingestTokenKey=ingest-token >/dev/null 2>&1; then
+  fail "admin.ingestTokenKey must require admin.enabled=true"
+fi
+
+monitor_tls="$(render \
+  --set tls.enabled=true --set tls.secretName=ci-tls \
+  --set observability.serviceMonitor.enabled=true \
+  --set observability.serviceMonitor.tlsConfig.ca.secret.name=ci-ca)"
+grep -q 'scheme: https' <<<"$monitor_tls" || fail "ServiceMonitor TLS scheme missing"
+grep -q 'tlsConfig:' <<<"$monitor_tls" || fail "ServiceMonitor tlsConfig missing"
+grep -q 'name: ci-ca' <<<"$monitor_tls" || fail "ServiceMonitor CA secret missing"
+
 admission="$(render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token)"
 grep -q 'command:.*serve' <<<"$admission" || fail "admission serve command missing"
 grep -q 'type: Recreate' <<<"$admission" || fail "admission strategy must be Recreate"

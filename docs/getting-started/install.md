@@ -36,13 +36,19 @@ kubectl -n gpu-reconcile-system create secret generic gpu-reconcile-admin \
   --from-literal=token="$(openssl rand -hex 16)"
 ```
 
-The same Secret is used by the extender admin listener and the collector. The
-token is compared in constant time and is not written to the chart values.
-The admin listener stays on plain HTTP by default; set `admin.tls.enabled=true`
-and `admin.tls.secretName` (a TLS Secret with `tls.crt`/`tls.key`) to serve it
-over TLS. When admin TLS is enabled, the chart collector uses an `https://`
-push URL by default; mount a private CA with `collector.extraVolumes`/
-`collector.extraVolumeMounts` and set `collector.pushCA` to its container path.
+The same Secret is used by the extender admin listener and the collector by
+default. To give the collector a least-privilege ingest credential, add a
+second key to that Secret and set `admin.ingestTokenKey` (and, for a custom
+collector secret, `collector.tokenKey`); `/admin/config` and `/admin/audit`
+continue to require `tokenKey`. The token is compared in constant time and is
+not written to the chart values. The admin listener stays on plain HTTP by
+default; set `admin.tls.enabled=true` and `admin.tls.secretName` (a TLS Secret
+with `tls.crt`/`tls.key`) to serve it over TLS. When admin TLS is enabled, the
+chart collector uses an `https://` push URL by default; mount a private CA with
+`collector.extraVolumes`/`collector.extraVolumeMounts` and set
+`collector.pushCA` to its container path. If Prometheus scrapes TLS, set
+`observability.serviceMonitor.tlsConfig` with the Prometheus Operator CA
+secret; kubelet probes require the node to trust the server certificate.
 
 ## Values
 

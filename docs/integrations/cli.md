@@ -49,10 +49,12 @@ authentication. The metrics and probe endpoints stay open. Setting
 extender protocol under `/extender`; `-pod-inventory` adds the UID-to-card view
 used for meta victims in preempt. An admin listener (`-admin-addr` plus
 `-admin-token`) serves the operator console, the config/audit API, and
-`POST /admin/telemetry` for per-node snapshot ingestion; add
-`-admin-tls-cert`/`-admin-tls-key` together with `-admin-addr` to serve that
-listener over TLS (the default remains HTTP). `telemetry collect -push-ca
-<pem>` adds a private CA bundle for an `https://` `-push-url`. See
+`POST /admin/telemetry` for per-node snapshot ingestion. `-admin-ingest-token`
+(environment `EXTENDER_ADMIN_INGEST_TOKEN`) is an optional ingest-only token
+that requires `-admin-addr`; without it the admin token also accepts
+telemetry. Add `-admin-tls-cert`/`-admin-tls-key` together with `-admin-addr`
+to serve that listener over TLS (the default remains HTTP). `telemetry collect
+-push-ca <pem>` adds a private CA bundle for an `https://` `-push-url`. See
 [kube-scheduler extender](kube-scheduler-extender.md).
 
 ## Configuration file

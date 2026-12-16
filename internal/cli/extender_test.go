@@ -13,6 +13,7 @@ func TestExtenderRejectsInvalidAdminTLSFlags(t *testing.T) {
 		{name: "cert without key", args: []string{"extender", "-admin-addr", ":9091", "-admin-token", "secret", "-admin-tls-cert", "cert.pem"}},
 		{name: "key without cert", args: []string{"extender", "-admin-addr", ":9091", "-admin-token", "secret", "-admin-tls-key", "key.pem"}},
 		{name: "tls without admin addr", args: []string{"extender", "-admin-tls-cert", "cert.pem", "-admin-tls-key", "key.pem"}},
+		{name: "ingest token without admin addr", args: []string{"extender", "-admin-ingest-token", "ingest-secret"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -39,6 +39,10 @@ admin:
   port: 9091
   existingSecret: ""
   tokenKey: token
+  # Optional key in admin.existingSecret containing a telemetry-ingest-only
+  # bearer token. When set, the extender exports EXTENDER_ADMIN_INGEST_TOKEN and
+  # the collector uses this key by default; config/audit still require tokenKey.
+  ingestTokenKey: ""
   # Optional TLS for the admin listener. Requires admin.enabled=true and a
   # Secret with tls.crt/tls.key. The extender API listener TLS stays top-level.
   tls:
@@ -58,6 +62,10 @@ observability:
   serviceMonitor:
     enabled: false
     interval: 30s
+    # Optional Prometheus Operator tlsConfig rendered under the endpoint when
+    # tls.enabled is true, for example a CA secret selector. Kubelet HTTP probes
+    # cannot carry a custom CA; the node must trust the server certificate.
+    tlsConfig: {}
 
 # The standard kube-scheduler extender protocol reads a telemetry snapshot and
 # serves /extender/filter, /extender/prioritize, and /extender/preempt. Set the
@@ -164,10 +172,11 @@ collector:
   # pushURL (for example /etc/ssl/custom-ca.pem mounted via
   # collector.extraVolumes/extraVolumeMounts). Passed as -push-ca when set.
   pushCA: ""
-  # The admin bearer token secret. Empty falls back to admin.existingSecret;
-  # set this only when the collector authenticates with a different secret.
+  # The admin bearer token secret. Empty falls back to admin.existingSecret.
+  # Empty tokenKey falls back to admin.ingestTokenKey when the admin secret is
+  # shared, otherwise admin.tokenKey; set it explicitly for a separate secret.
   existingSecret: ""
-  tokenKey: token
+  tokenKey: ""
   nodeSelector: {}
   tolerations: []
   # Collector container security context. Override this when a custom image

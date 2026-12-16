@@ -7,7 +7,9 @@ declared view, and the Helm DaemonSet template.
 
 ## Prerequisites
 
-- The extender runs with `-admin-addr`, `-admin-token`, and `-telemetry-dir`.
+- The extender runs with `-admin-addr`, `-admin-token`, and `-telemetry-dir`;
+  setting `-admin-ingest-token` (or Helm `admin.ingestTokenKey`) gives the
+  collector an ingest-only credential that cannot read audit or change config.
   The directory is where the admin endpoint writes each node's file.
 - The collector image contains both `nvidia-smi` and
   `gpu-reconcile-scheduler`. The repository ships
@@ -17,19 +19,24 @@ declared view, and the Helm DaemonSet template.
   `collector.image.repository` and `collector.image.tag`.
 - The admin token is in a Secret. The chart reads `collector.existingSecret`
   and `collector.tokenKey`; an empty `collector.existingSecret` falls back to
-  `admin.existingSecret` and `admin.tokenKey`.
+  `admin.existingSecret`. When `admin.ingestTokenKey` is set and the shared
+  admin Secret is used, the collector defaults to that ingest key and exports
+  it as `EXTENDER_ADMIN_INGEST_TOKEN`; `collector.tokenKey` overrides it.
 
 ## One push
 
 ```bash
-export EXTENDER_ADMIN_TOKEN="$(cat /path/to/admin-token)"
+export EXTENDER_ADMIN_INGEST_TOKEN="$(cat /path/to/ingest-token)"
 gpu-reconcile-scheduler telemetry collect \
   -input /tmp/gpu.csv \
   -output /tmp/snapshot.json \
   -node "$NODE_NAME" \
   -push-url "http://gpu-reconcile-scheduler:9091/admin/telemetry" \
-  -push-token-env EXTENDER_ADMIN_TOKEN
+  -push-token-env EXTENDER_ADMIN_INGEST_TOKEN
 ```
+
+If the extender runs without `-admin-ingest-token`, use
+`EXTENDER_ADMIN_TOKEN` with the admin token instead.
 
 The admin endpoint requires the `node` query parameter. The CLI appends
 `node=<node>` when the URL has no node query, accepts an explicit node query

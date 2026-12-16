@@ -1,6 +1,17 @@
 {{- if .Values.collector.enabled }}
 {{- $secretName := .Values.collector.existingSecret | default .Values.admin.existingSecret }}
-{{- $tokenKey := .Values.collector.tokenKey | default .Values.admin.tokenKey }}
+{{- $tokenKey := .Values.collector.tokenKey }}
+{{- if not $tokenKey }}
+{{- if and (not .Values.collector.existingSecret) .Values.admin.ingestTokenKey }}
+{{- $tokenKey = .Values.admin.ingestTokenKey }}
+{{- else }}
+{{- $tokenKey = .Values.admin.tokenKey }}
+{{- end }}
+{{- end }}
+{{- $tokenEnv := "EXTENDER_ADMIN_TOKEN" }}
+{{- if and .Values.admin.ingestTokenKey (eq $tokenKey .Values.admin.ingestTokenKey) }}
+{{- $tokenEnv = "EXTENDER_ADMIN_INGEST_TOKEN" }}
+{{- end }}
 {{- if not $secretName }}
 {{- fail "collector.enabled requires collector.existingSecret or admin.existingSecret so the collector can authenticate" }}
 {{- end }}
@@ -48,7 +59,7 @@ data:
           {{- if .Values.collector.pushCA }}
           -push-ca "{{ .Values.collector.pushCA }}" \
           {{- end }}
-          -push-token-env EXTENDER_ADMIN_TOKEN; then
+          -push-token-env {{ $tokenEnv }}; then
           echo "collect failed; retrying on the next interval" >&2
         fi
       else
@@ -97,7 +108,7 @@ spec:
                   fieldPath: spec.nodeName
             - name: PUSH_URL
               value: {{ $pushURL | quote }}
-            - name: EXTENDER_ADMIN_TOKEN
+            - name: {{ $tokenEnv }}
               valueFrom:
                 secretKeyRef:
                   name: {{ $secretName }}
