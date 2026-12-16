@@ -11,9 +11,9 @@ module**: it carries the Kubernetes dependencies (`k8s.io/api`,
 
 1. **Registers with kubelet**: one unix socket in the kubelet plugin
    directory serves both `pluginregistration.Registration` and
-   `dra.v1beta1.DRAPlugin`; `PluginInfo.Endpoint` is empty, which upstream
+   `dra.v1.DRAPlugin`; `PluginInfo.Endpoint` is empty, which upstream
    kubelet resolves by reusing the registration socket.
-2. **Publishes a ResourceSlice** per node (`resource.k8s.io/v1beta1`): pool
+2. **Publishes a ResourceSlice** per node (`resource.k8s.io/v1`): pool
    name = node name, one slice per pool. The allocation core owns the pool
    generation; the publisher adopts the stored slice generation or replaces
    the pool at a newer generation when the device set changes. A concurrent
@@ -78,14 +78,15 @@ bash test/e2e/dra/run.sh           # kind single-node conformance (docker, kind,
 bash test/e2e/dra/run-multi.sh     # kind two-node conformance
 ```
 
-The kind run enables the `DynamicResourceAllocation` feature gate and the
-`resource.k8s.io/v1beta1` API on the control plane plus the gate on the
-kubelet, patches containerd's CDI support on, deploys the driver DaemonSet
-plus RBAC, a DeviceClass, a ResourceClaim, and a test pod, and asserts the
-pod runs with the injected device node and env in place, then asserts a
-second claim stays Pending once both devices are held. It also restarts the
-driver pod and asserts the persisted claims survive. A second script,
-`test/e2e/dra/run-multi.sh`, runs the same stack on a two-node cluster
-(`deploy/dra/kind-config-multi.yaml`): one driver replica and one node-named
-ResourceSlice per node, four devices across two pools, and a three-pod
-workload that spans both nodes (`multi-node DRA conformance passed`).
+The kind run uses the Kubernetes 1.35 GA DRA defaults (`DynamicResourceAllocation`
+is locked on, `resource.k8s.io/v1` is served by default), patches containerd's
+CDI support on, deploys the driver DaemonSet plus RBAC, a DeviceClass, a
+ResourceClaim with the `exactly` request schema, and a test pod, and asserts the
+pod runs with the injected device node and env in place, then asserts a second
+claim stays Pending once both devices are held. It also restarts the driver pod
+and asserts the persisted claims survive. A second script, `test/e2e/dra/run-multi.sh`,
+runs the same stack on a two-node cluster (`deploy/dra/kind-config-multi.yaml`):
+one driver replica and one node-named ResourceSlice per node, four devices
+across two pools, and a three-pod workload that spans both nodes
+(`multi-node DRA conformance passed`). The kind node image is the digest-pinned
+`kindest/node:v1.35.8`; the module pins all `k8s.io/*` dependencies to v0.35.12.
