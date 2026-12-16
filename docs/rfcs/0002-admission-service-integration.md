@@ -172,11 +172,17 @@ expose the current lease state.
   the CardSource each call), and there is no automatic pod-completion watcher.
 - **Non-nil:** Reserve calls `ReservePod`, PreBind calls `ActivateLease`, and
   Unreserve or a failed Bind calls `AbortLease`. Filter/Score still use the
-  adapter's card source; the admission service owns the persistent lease
-  journal and atomic capacity check. Within-cycle Reserve reuse comes from
-  `CycleState`; local-only helpers return `ErrRemoteAdmissionLeases`, and
-  completion is reported by the workload/controller client using the admission
-  client's `CompleteWithRequestID` or `CompleteLease`.
+  adapter's card source and overlay pending leases reserved by this adapter
+  until activation or abort; a second replica's pending leases remain visible
+  only through the service's atomic reject/reserve check. The adapter writes a
+  bounded printable-ASCII attempt key into `CycleState` before calling
+  `ReservePod` so a same-cycle retry after a lost response reuses the same
+  `request_id`; a failed abort retains the lease ID for retry. The admission
+  service owns the persistent lease journal and atomic capacity check.
+  Within-cycle Reserve reuse comes from `CycleState`; local-only helpers return
+  `ErrRemoteAdmissionLeases`, and completion is reported by the
+  workload/controller client using the admission client's
+  `CompleteWithRequestID` or `CompleteLease`.
 
 The adapter never calls a shell, Kubernetes API bind, or device driver. Device
 enforcement remains [G-30](../operations/gap-register.md); this RFC proves the

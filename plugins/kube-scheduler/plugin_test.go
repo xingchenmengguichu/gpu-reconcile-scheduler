@@ -542,6 +542,60 @@ func TestFromKubePodQuantityForms(t *testing.T) {
 	}
 }
 
+func TestFromKubePodQuantityOverflowAndFractionRejected(t *testing.T) {
+	for _, raw := range []string{"500m", "-1", "9223372036854775808"} {
+		pod := gpuPod("bad-quantity", 1, 1024)
+		pod.Spec.Containers[0].Resources.Requests[resourceGPU] = resource.MustParse(raw)
+		if _, err := fromKubePod(pod); err == nil {
+			t.Errorf("fromKubePod accepted invalid GPU quantity %q", raw)
+		}
+	}
+}
+
+func TestRequestIDForIsBoundedPrintableAndAttemptSpecific(t *testing.T) {
+	longCard := strings.Repeat("卡", 200)
+	id := requestIDFor("ns/pod", "node-a", longCard, 1234)
+	if id == "" || len(id) > 128 {
+		t.Fatalf("request id length = %d, want 1..128", len(id))
+	}
+	for i := 0; i < len(id); i++ {
+		if id[i] < 0x21 || id[i] > 0x7e {
+			t.Fatalf("request id contains non-printable/non-ASCII byte %q", id[i])
+		}
+	}
+	if id != requestIDFor("ns/pod", "node-a", longCard, 1234) {
+		t.Fatal("request id is not deterministic for the same attempt")
+	}
+	if id == requestIDFor("ns/pod", "node-a", longCard, 1235) {
+		t.Fatal("request id reused for a later scheduling timestamp")
+	}
+}
+
+func TestLocalUnreserveRetainsStateWhenLeaseCannotBeAborted(t *testing.T) {
+	plugin := NewWithConfig(Config{
+		MarginMiB: 0, MaxAgeMillis: 1000,
+		Cards: StaticCardSource{"node-a": {freshCard()}},
+		Now:   fixedNow(1000),
+	})
+	state := newFakeState()
+	pod := gpuPod("local-abort-fail", 1, 1024)
+	if status := plugin.Reserve(context.Background(), state, pod, "node-a"); !status.IsSuccess() {
+		t.Fatalf("reserve = %v: %s", status.Code(), status.Message())
+	}
+	data := readCycleData(state)
+	if status := plugin.PreBind(context.Background(), state, pod, "node-a"); !status.IsSuccess() {
+		t.Fatalf("prebind = %v: %s", status.Code(), status.Message())
+	}
+	if err := plugin.CompleteLocalLease(data.LeaseID, 1500); err != nil {
+		t.Fatalf("CompleteLocalLease: %v", err)
+	}
+	plugin.Unreserve(context.Background(), state, pod, "node-a")
+	retained := readCycleData(state)
+	if retained == nil || retained.LeaseID != data.LeaseID {
+		t.Fatalf("state after failed local abort = %+v, want lease %s retained", retained, data.LeaseID)
+	}
+}
+
 func TestLocalReserveIsIdempotentWithinCycle(t *testing.T) {
 	plugin := NewWithConfig(Config{
 		MarginMiB:    0,

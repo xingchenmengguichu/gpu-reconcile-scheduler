@@ -52,7 +52,11 @@ Kubernetes informer: live metric collection and informer wiring remain outside
 this module. With no `CardSource`, a GPU pod is rejected (fail-closed) rather
 than treated as CPU-only. Active leases are assumed to be reflected by the
 telemetry snapshot; pending leases created by Reserve are overlaid onto the
-fresh card view until PreBind or Unreserve.
+fresh card view until PreBind or Unreserve. In remote admission mode the
+adapter overlays its own successfully reserved pending leases from this process;
+pending leases created by another scheduler replica are not visible until the
+admission service rejects a conflicting reserve, which remains the atomic
+safety boundary.
 
 ## Pod conversion
 
@@ -95,7 +99,17 @@ A pending lease that never reaches PreBind expires through `Executor.Reclaim`,
 so a lost reservation cannot hold capacity forever. A repeated `Reserve` within
 the same scheduling cycle reuses the pending lease recorded in `CycleState`
 instead of creating a duplicate reservation, for both local and remote lease
-ownership.
+ownership. Remote reserves write a bounded printable-ASCII attempt key (hash of
+pod, node, card, and scheduling timestamp, at most 128 bytes) into `CycleState`
+before the HTTP call and reuse it on same-cycle retries, including retries after
+a lost response. `Unreserve` and failed `Bind` retain the lease ID in
+`CycleState` when the abort call fails so a later retry can still release it.
+Remote pending leases created by this adapter are overlaid in Filter/Score until
+activation succeeds or abort clears them; active leases still rely on telemetry
+and cross-replica pending visibility relies on the admission service's atomic
+conflict check. Kubernetes quantity conversion reuses the extender's
+exact-integer arbitrary-precision parser, so fractional, negative, and overflow
+values are rejected identically.
 
 ### Local lease completion and reclaim
 
