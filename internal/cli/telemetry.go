@@ -197,11 +197,3 @@ func (p *preparedPush) send(snapshot telemetry.Snapshot) error {
 	}
 	return nil
 }
-
-func pushSnapshot(rawURL, node, token, caFile string, timeout time.Duration, snapshot telemetry.Snapshot) error {
-	prepared, err := preparePush(rawURL, node, token, caFile, timeout)
-	if err != nil {
-		return err
-	}
-	return prepared.send(snapshot)
-}
