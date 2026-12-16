@@ -164,12 +164,19 @@ expose the current lease state.
 `Config.Admission` field is optional:
 
 - **Nil (default):** Reserve/PreBind/Unreserve/Bind use the adapter's in-memory
-  `lease.Manager`, as before. Restart loses local leases.
+  `lease.Manager`, as before. Restart loses local leases. A repeated Reserve in
+  the same scheduling cycle reuses the pending lease stored in `CycleState`.
+  Local-mode callers can inspect and close embedded leases through
+  `LocalLeases`, `CompleteLocalLease`, and `ReclaimLocalLeases`; these helpers
+  update only in-memory lease records (the adapter rebuilds its card view from
+  the CardSource each call), and there is no automatic pod-completion watcher.
 - **Non-nil:** Reserve calls `ReservePod`, PreBind calls `ActivateLease`, and
   Unreserve or a failed Bind calls `AbortLease`. Filter/Score still use the
   adapter's card source; the admission service owns the persistent lease
-  journal and atomic capacity check. The adapter does not create or complete
-  leases itself, and completion is reported by the workload/controller client.
+  journal and atomic capacity check. Within-cycle Reserve reuse comes from
+  `CycleState`; local-only helpers return `ErrRemoteAdmissionLeases`, and
+  completion is reported by the workload/controller client using the admission
+  client's `CompleteWithRequestID` or `CompleteLease`.
 
 The adapter never calls a shell, Kubernetes API bind, or device driver. Device
 enforcement remains [G-30](../operations/gap-register.md); this RFC proves the

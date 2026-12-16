@@ -541,3 +541,93 @@ func TestFromKubePodQuantityForms(t *testing.T) {
 		}
 	}
 }
+
+func TestLocalReserveIsIdempotentWithinCycle(t *testing.T) {
+	plugin := NewWithConfig(Config{
+		MarginMiB:    0,
+		MaxAgeMillis: 1000,
+		Cards:        StaticCardSource{"node-a": {freshCard()}},
+		Now:          fixedNow(1000),
+	})
+	state := newFakeState()
+	pod := gpuPod("local-retry", 1, 1024)
+	if status := plugin.Reserve(context.Background(), state, pod, "node-a"); !status.IsSuccess() {
+		t.Fatalf("first reserve = %v: %s", status.Code(), status.Message())
+	}
+	first := readCycleData(state)
+	if status := plugin.Reserve(context.Background(), state, pod, "node-a"); !status.IsSuccess() {
+		t.Fatalf("second reserve = %v: %s", status.Code(), status.Message())
+	}
+	second := readCycleData(state)
+	if first == nil || second == nil || first.LeaseID != second.LeaseID {
+		t.Fatalf("retry lease ids = %+v / %+v, want the same lease", first, second)
+	}
+	leases := plugin.LocalLeases()
+	if len(leases) != 1 || leases[0].ID != first.LeaseID || leases[0].State != model.LeasePending {
+		t.Fatalf("local leases after retry = %+v, want one pending lease", leases)
+	}
+}
+
+func TestLocalLeaseCompletionAndReclaim(t *testing.T) {
+	plugin := NewWithConfig(Config{
+		MarginMiB:    0,
+		MaxAgeMillis: 1000,
+		Cards:        StaticCardSource{"node-a": {freshCard()}},
+		Now:          fixedNow(1000),
+		BindFunc:     func(model.Pod, model.Placement) error { return nil },
+	})
+	ctx := context.Background()
+	state := newFakeState()
+	pod := gpuPod("local-complete", 1, 1024)
+	for _, step := range []func() *framework.Status{
+		func() *framework.Status { return plugin.Reserve(ctx, state, pod, "node-a") },
+		func() *framework.Status { return plugin.PreBind(ctx, state, pod, "node-a") },
+		func() *framework.Status { return plugin.Bind(ctx, state, pod, "node-a") },
+	} {
+		if status := step(); !status.IsSuccess() {
+			t.Fatalf("lifecycle step = %v: %s", status.Code(), status.Message())
+		}
+	}
+	data := readCycleData(state)
+	if data == nil || data.LeaseID == "" {
+		t.Fatal("cycle data missing local lease")
+	}
+	leases := plugin.LocalLeases()
+	if len(leases) != 1 || leases[0].State != model.LeaseActive {
+		t.Fatalf("leases after bind = %+v, want one active lease", leases)
+	}
+	if err := plugin.CompleteLocalLease(data.LeaseID, 1500); err != nil {
+		t.Fatalf("CompleteLocalLease: %v", err)
+	}
+	if l, ok := plugin.leases.Get(data.LeaseID); !ok || l.State != model.LeaseReleased || l.EndMillis != 1500 {
+		t.Fatalf("lease after complete = %+v, ok=%v", l, ok)
+	}
+	if err := plugin.CompleteLocalLease(data.LeaseID, 1600); err != nil {
+		t.Fatalf("idempotent CompleteLocalLease: %v", err)
+	}
+	if err := plugin.CompleteLocalLease("lease-missing", 1600); err == nil {
+		t.Fatal("CompleteLocalLease accepted an unknown lease")
+	}
+
+	reclaimState := newFakeState()
+	reclaimPod := gpuPod("local-reclaim", 1, 1024)
+	if status := plugin.Reserve(ctx, reclaimState, reclaimPod, "node-a"); !status.IsSuccess() {
+		t.Fatalf("reclaim reserve = %v: %s", status.Code(), status.Message())
+	}
+	if status := plugin.PreBind(ctx, reclaimState, reclaimPod, "node-a"); !status.IsSuccess() {
+		t.Fatalf("reclaim prebind = %v: %s", status.Code(), status.Message())
+	}
+	expired, err := plugin.ReclaimLocalLeases(5000, 1000)
+	if err != nil {
+		t.Fatalf("ReclaimLocalLeases: %v", err)
+	}
+	if len(expired) != 1 || expired[0].State != model.LeaseExpired {
+		t.Fatalf("expired leases = %+v, want one expired active lease", expired)
+	}
+	if _, err := plugin.ReclaimLocalLeases(-1, 0); err == nil {
+		t.Fatal("ReclaimLocalLeases accepted a negative timestamp")
+	}
+	if _, err := plugin.ReclaimLocalLeases(1, -1); err == nil {
+		t.Fatal("ReclaimLocalLeases accepted a negative idle duration")
+	}
+}

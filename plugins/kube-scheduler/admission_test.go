@@ -187,3 +187,30 @@ func TestAdapterRemoteReserveIsIdempotentWithinCycle(t *testing.T) {
 		t.Fatalf("journal has %d leases, want 1: %+v", len(statusResp.Leases), statusResp.Leases)
 	}
 }
+
+func TestLocalLeaseHelpersRejectRemoteAdmission(t *testing.T) {
+	ctx := context.Background()
+	p, _, _ := newRemoteScheduler(t, nil)
+	if leases := p.LocalLeases(); leases != nil {
+		t.Fatalf("LocalLeases in remote mode = %+v, want nil", leases)
+	}
+	if err := p.CompleteLocalLease("lease-1", 1500); !errors.Is(err, ErrRemoteAdmissionLeases) {
+		t.Fatalf("CompleteLocalLease in remote mode err = %v, want ErrRemoteAdmissionLeases", err)
+	}
+	if _, err := p.ReclaimLocalLeases(1500, 1000); !errors.Is(err, ErrRemoteAdmissionLeases) {
+		t.Fatalf("ReclaimLocalLeases in remote mode err = %v, want ErrRemoteAdmissionLeases", err)
+	}
+	state := newFakeState()
+	pod := gpuPod("remote-cycle-reuse", 1, 1024)
+	if status := p.Reserve(ctx, state, pod, "node-a"); !status.IsSuccess() {
+		t.Fatalf("reserve = %v: %s", status.Code(), status.Message())
+	}
+	first := readCycleData(state)
+	if status := p.Reserve(ctx, state, pod, "node-a"); !status.IsSuccess() {
+		t.Fatalf("retry reserve = %v: %s", status.Code(), status.Message())
+	}
+	second := readCycleData(state)
+	if first == nil || second == nil || first.LeaseID != second.LeaseID {
+		t.Fatalf("cycle reuse = %+v / %+v, want the same lease", first, second)
+	}
+}
