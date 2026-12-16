@@ -1159,7 +1159,7 @@ func checkAdmission(pod model.Pod, placement model.Placement, card model.Card, l
 			continue
 		}
 		if live.PodID == pod.ID {
-			return fmt.Errorf("%w: pod %q already holds lease %q", ErrConflict, pod.ID, live.ID)
+			return fmt.Errorf("%w: pod %q already has a live lease", ErrConflict, pod.ID)
 		}
 		if live.Placement.CardID != placement.CardID {
 			continue

@@ -233,9 +233,13 @@ bodies are rejected unless `-allow-request-cards` is explicitly set. `/reserve`
 uses the same validation and persists a pending lease; `/activate` moves pending
 to active; `/unreserve` moves pending to failed; `/complete` releases a
 completed active lease; `/abort` fails an active or pending lease. These routes
-accept `{"lease_id":"lease-1","request_id":"optional-id"}` (404 unknown, 409
-invalid transition or request-id kind conflict, 403 when the lease caller does
-not match the authenticated caller). When `request_id` matches the most recent
+accept `{"lease_id":"lease-1","request_id":"optional-id"}` (404 unknown for
+unauthenticated or shared-token admin callers, 409 invalid transition or
+request-id kind conflict, 403 when the lease caller does not match the
+authenticated caller). Named callers receive the same 403 for an unknown or
+foreign lease ID so the route cannot be used to enumerate leases; duplicate-pod
+conflicts do not include the existing lease ID. When `request_id` matches the
+most recent
 transition of the same method on that lease, the route returns HTTP 200 with
 `"replayed":true` and does not rewrite the journal or change timestamps; a
 different method reusing the same id returns 409, and a transition without
@@ -246,7 +250,11 @@ leases idle past `-idle-after` are expired by the reclaim loop. `/status` return
 epoch, revision, `audit_sequence` when audit is enabled, live and terminal
 counts, and lease views; a named caller with a tenant allow-list sees only
 leases in its allowed tenants (the shared token, empty tenant list, and
-unauthenticated mode keep the full view). `/readyz` rechecks journal
+unauthenticated mode keep the full view). `/status` is scoped by tenant, not by
+caller, so named callers sharing a tenant see each other's leases. The shared
+token is the admin compatibility mode: it can admit any tenant and mutate or
+replay any lease, including unowned legacy leases; treat it as a superuser
+credential and prefer named callers with tenant allow-lists. `/readyz` rechecks journal
 writability with a bounded writer-lock wait and audit health; `/metrics` serves
 the admission metrics documented in [metrics](../operations/metrics.md).
 

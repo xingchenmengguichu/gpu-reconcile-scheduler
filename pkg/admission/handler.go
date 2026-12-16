@@ -584,7 +584,13 @@ func (h *Handler) transition(w http.ResponseWriter, r *http.Request, method stri
 	updated, replayed, err := apply(req.LeaseID, now, opts)
 	if err != nil {
 		h.recordAudit(AuditEvent{AtMillis: now, Kind: method, Outcome: "error", Method: method, Caller: caller, RequestID: req.RequestID, LeaseID: req.LeaseID, Reason: err.Error()})
-		writeLeaseError(w, err)
+		responseErr := err
+		if identity.Name != "" && !identity.Admin && errors.Is(err, lease.ErrLeaseNotFound) {
+			// Named callers get the same 403 for an unknown or foreign lease ID
+			// so the transition endpoints cannot be used to enumerate leases.
+			responseErr = fmt.Errorf("%w: lease %q", lease.ErrForbidden, req.LeaseID)
+		}
+		writeLeaseError(w, responseErr)
 		return
 	}
 	outcome := "ok"
