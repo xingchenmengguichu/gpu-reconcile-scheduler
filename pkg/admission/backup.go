@@ -151,9 +151,35 @@ func CreateBackup(opts BackupOptions) (BackupManifest, error) {
 		}
 	}
 
+	plannedOutput := map[string]bool{BackupManifestName: true, backupJournalName: true}
+	if opts.AuditLogPath != "" {
+		plannedOutput[backupAuditName] = true
+		for _, index := range auditIndices {
+			name := backupAuditName + "." + strconv.Itoa(index)
+			if auditBackupCompressed[index] {
+				name += ".gz"
+			}
+			plannedOutput[name] = true
+		}
+	}
+	var staleOutput []string
 	if entries, err := os.ReadDir(opts.OutputDir); err == nil {
 		if len(entries) > 0 && !opts.Force {
 			return BackupManifest{}, fmt.Errorf("admission: backup output directory %s is not empty; use -force to replace it", opts.OutputDir)
+		}
+		if opts.Force {
+			for _, entry := range entries {
+				info, statErr := entry.Info()
+				if statErr != nil {
+					return BackupManifest{}, fmt.Errorf("admission: inspect backup output entry %q: %w", entry.Name(), statErr)
+				}
+				if !info.Mode().IsRegular() || !isBackupArtifactName(entry.Name()) {
+					return BackupManifest{}, fmt.Errorf("admission: backup output directory %s contains unrelated entry %q; use a clean directory", opts.OutputDir, entry.Name())
+				}
+				if !plannedOutput[entry.Name()] {
+					staleOutput = append(staleOutput, filepath.Join(opts.OutputDir, entry.Name()))
+				}
+			}
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return BackupManifest{}, fmt.Errorf("admission: read backup output directory: %w", err)
@@ -192,6 +218,16 @@ func CreateBackup(opts BackupOptions) (BackupManifest, error) {
 			manifest.Files = append(manifest.Files, backupFileEntry(name, "audit_backup", data))
 		}
 		manifest.AuditLastSequence = auditLastSequence(opts.AuditLogPath, auditBytes, auditIndices)
+	}
+	for _, stale := range staleOutput {
+		if err := os.Remove(stale); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return BackupManifest{}, fmt.Errorf("admission: remove stale backup file %s: %w", stale, err)
+		}
+	}
+	if len(staleOutput) > 0 {
+		if err := syncAuditDir(opts.OutputDir); err != nil {
+			return BackupManifest{}, fmt.Errorf("admission: sync backup output directory: %w", err)
+		}
 	}
 	if err := writeBackupManifest(opts.OutputDir, manifest, opts.Force); err != nil {
 		return BackupManifest{}, err
@@ -273,6 +309,26 @@ func VerifyBackup(dir string) (BackupManifest, error) {
 	if len(seen) != len(expected)+len(backupIndexes) {
 		return BackupManifest{}, fmt.Errorf("admission: backup manifest lists %d files, want %d", len(seen), len(expected)+len(backupIndexes))
 	}
+	dirEntries, err := os.ReadDir(dir)
+	if err != nil {
+		return BackupManifest{}, fmt.Errorf("admission: read backup directory: %w", err)
+	}
+	allowed := map[string]bool{BackupManifestName: true}
+	for name := range seen {
+		allowed[name] = true
+	}
+	for _, entry := range dirEntries {
+		if !allowed[entry.Name()] {
+			return BackupManifest{}, fmt.Errorf("admission: backup directory contains unexpected entry %q", entry.Name())
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return BackupManifest{}, fmt.Errorf("admission: inspect backup entry %q: %w", entry.Name(), err)
+		}
+		if !info.Mode().IsRegular() {
+			return BackupManifest{}, fmt.Errorf("admission: backup entry %q is not a regular file", entry.Name())
+		}
+	}
 
 	journalPath := filepath.Join(dir, backupJournalName)
 	store, err := lease.OpenStore(journalPath)
@@ -324,7 +380,32 @@ func RestoreBackup(opts RestoreOptions) (BackupManifest, error) {
 	if !manifest.AuditIncluded && strings.TrimSpace(opts.AuditLogPath) != "" {
 		return BackupManifest{}, fmt.Errorf("admission: backup does not include an audit log")
 	}
+	if manifest.AuditIncluded && isAuditSegmentPath(opts.AuditLogPath, opts.JournalPath) {
+		return BackupManifest{}, fmt.Errorf("admission: restore journal target %s collides with the audit segment namespace of %s", opts.JournalPath, opts.AuditLogPath)
+	}
 	ops := planRestoreOperations(opts, manifest)
+	marker := lease.RestoreMarkerPath(opts.JournalPath)
+	lockPath := opts.JournalPath + ".lock"
+	seenTargets := make(map[string]string, len(ops))
+	registerTarget := func(path, label string) error {
+		key := canonicalRestorePath(path)
+		if previous, duplicate := seenTargets[key]; duplicate {
+			return fmt.Errorf("admission: restore target %s collides between %s and %s", path, previous, label)
+		}
+		switch key {
+		case canonicalRestorePath(marker):
+			return fmt.Errorf("admission: restore target %s collides with the restore marker %s", path, marker)
+		case canonicalRestorePath(lockPath):
+			return fmt.Errorf("admission: restore target %s collides with the writer lock %s", path, lockPath)
+		}
+		seenTargets[key] = label
+		return nil
+	}
+	for _, op := range ops {
+		if err := registerTarget(op.dst, op.label); err != nil {
+			return BackupManifest{}, err
+		}
+	}
 	for _, op := range ops {
 		if info, err := os.Stat(op.dst); err == nil {
 			if info.IsDir() {
@@ -341,6 +422,11 @@ func RestoreBackup(opts RestoreOptions) (BackupManifest, error) {
 	if err != nil {
 		return BackupManifest{}, err
 	}
+	for _, stalePath := range stale {
+		if err := registerTarget(stalePath, "stale audit segment"); err != nil {
+			return BackupManifest{}, err
+		}
+	}
 	if len(stale) > 0 && !opts.Force {
 		return BackupManifest{}, fmt.Errorf("admission: restore target %s exists as a stale audit segment; use -force to overwrite", stale[0])
 	}
@@ -353,7 +439,6 @@ func RestoreBackup(opts RestoreOptions) (BackupManifest, error) {
 	}
 	defer func() { _ = release() }()
 
-	marker := lease.RestoreMarkerPath(opts.JournalPath)
 	if _, err := os.Stat(marker); err == nil {
 		return BackupManifest{}, fmt.Errorf("admission: restore marker %s already exists; resolve the previous restore before retrying", marker)
 	} else if !errors.Is(err, os.ErrNotExist) {
@@ -377,6 +462,36 @@ func parseBackupAuditSegmentName(name string) (int, bool) {
 		return 0, false
 	}
 	return index, true
+}
+
+func isBackupArtifactName(name string) bool {
+	if name == BackupManifestName || name == backupJournalName || name == backupAuditName {
+		return true
+	}
+	_, ok := parseBackupAuditSegmentName(name)
+	return ok
+}
+
+func canonicalRestorePath(path string) string {
+	abs, err := filepath.Abs(path)
+	if err == nil {
+		return filepath.Clean(abs)
+	}
+	return filepath.Clean(path)
+}
+
+// isAuditSegmentPath reports whether candidate lies in the "<audit>.<n>[.gz]"
+// namespace that audit log rotation and restore use for rotated segments.
+func isAuditSegmentPath(auditLogPath, candidate string) bool {
+	prefix := canonicalRestorePath(auditLogPath) + "."
+	target := canonicalRestorePath(candidate)
+	if !strings.HasPrefix(target, prefix) {
+		return false
+	}
+	suffix := strings.TrimPrefix(target, prefix)
+	suffix = strings.TrimSuffix(suffix, ".gz")
+	index, err := strconv.Atoi(suffix)
+	return err == nil && index >= 1 && strconv.Itoa(index) == suffix
 }
 
 func discoverAuditBackups(path string) ([]int, error) {
