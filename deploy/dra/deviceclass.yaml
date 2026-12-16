@@ -1,6 +1,6 @@
 # One DeviceClass scoped to this driver. Selecting on device.driver keeps the
 # claim away from any other DRA driver that might publish devices on the node.
-apiVersion: resource.k8s.io/v1beta1
+apiVersion: resource.k8s.io/v1
 kind: DeviceClass
 metadata:
   name: gpu-reconcile

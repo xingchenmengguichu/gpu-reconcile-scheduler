@@ -81,9 +81,9 @@ go build -tags k8s ./...
 
 The module pins `k8s.io/api` and `k8s.io/kube-scheduler` to v0.35.12 because the
 staged framework package is absent in v0.32 and v0.35.12 is the first consistent
-set. The kind fixtures use Kubernetes 1.32 and kube-scheduler 1.31.14; aligning
-the adapter version with the supported cluster remains an open integration item,
-independent of G-01's hook implementation.
+set. The kind fixtures use `kindest/node:v1.35.8` and kube-scheduler v1.35.8,
+matching the adapter's Kubernetes 1.35 line; the compiled adapter is covered in
+CI, while real kube-scheduler cluster conformance remains open.
 
 ## Lifecycle
 
