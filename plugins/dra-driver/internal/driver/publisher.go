@@ -249,8 +249,13 @@ func (c *ClientSink) Ensure(ctx context.Context, want *resourceapi.ResourceSlice
 	for attempt := 0; attempt < 5; attempt++ {
 		existing, err := c.Slices.Get(ctx, want.Name, metav1.GetOptions{})
 		if errors.IsNotFound(err) {
-			if _, err := c.Slices.Create(ctx, want, metav1.CreateOptions{}); err == nil || errors.IsAlreadyExists(err) {
+			if _, err := c.Slices.Create(ctx, want, metav1.CreateOptions{}); err == nil {
 				return nil
+			} else if errors.IsAlreadyExists(err) {
+				// Another writer created the slice between Get and Create.
+				// Retry the loop so the stored generation/device set is
+				// compared and updated instead of reporting false success.
+				continue
 			} else {
 				return err
 			}

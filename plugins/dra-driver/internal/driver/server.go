@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"sort"
 	"strings"
 	"time"
 
@@ -90,14 +91,15 @@ func (s *Server) NodeUnprepareResources(ctx context.Context, req *drapb.NodeUnpr
 			resp.Claims[claim.UID] = &drapb.NodeUnprepareResourceResponse{Error: fmt.Sprintf("remove CDI spec: %v", err)}
 			continue
 		}
+		if s.state != nil {
+			if err := s.state.RemoveClaim(claim.UID); err != nil {
+				resp.Claims[claim.UID] = &drapb.NodeUnprepareResourceResponse{Error: fmt.Sprintf("remove prepared-claim state: %v", err)}
+				continue
+			}
+		}
 		for _, held := range s.allocator.Claims() {
 			if strings.HasPrefix(held.UID, claim.UID+"/") {
 				s.allocator.Release(held.UID)
-			}
-		}
-		if s.state != nil {
-			if err := s.state.RemoveClaim(claim.UID); err != nil {
-				s.log.Warn("could not update state file", "claim", claim.UID, "error", err)
 			}
 		}
 		resp.Claims[claim.UID] = &drapb.NodeUnprepareResourceResponse{}
@@ -121,8 +123,20 @@ func (s *Server) Recover() error {
 		return fmt.Errorf("driver: load state: %w", err)
 	}
 	now := nowMillis()
-	recovered, dropped := 0, 0
+	type recoveryGroup struct {
+		claimUID string
+		prepared []PreparedDevice
+		dropped  []StateEntry
+	}
+	groups := make(map[string]*recoveryGroup)
+	order := make([]string, 0)
 	for _, entry := range entries {
+		group, ok := groups[entry.ClaimUID]
+		if !ok {
+			group = &recoveryGroup{claimUID: entry.ClaimUID}
+			groups[entry.ClaimUID] = group
+			order = append(order, entry.ClaimUID)
+		}
 		slices, memoryMiB, generation, ok := s.capacityOf(entry.Pool, entry.Device)
 		if ok && generation == entry.Generation {
 			coreClaim := dra.Claim{
@@ -136,19 +150,40 @@ func (s *Server) Recover() error {
 				Generation: entry.Generation,
 			}
 			if _, err := s.allocator.Allocate(coreClaim, now); err == nil {
-				prepared := []PreparedDevice{{PoolName: entry.Pool, DeviceName: entry.Device, Generation: entry.Generation}}
-				if err := s.cdi.Write(entry.ClaimUID, prepared); err != nil {
-					return fmt.Errorf("driver: rewrite CDI spec for claim %s: %w", entry.ClaimUID, err)
-				}
-				recovered++
+				group.prepared = append(group.prepared, PreparedDevice{
+					PoolName: entry.Pool, DeviceName: entry.Device, Generation: entry.Generation,
+				})
 				continue
 			}
 		}
-		dropped++
-		if err := s.state.RemoveDropped(entry); err != nil {
-			return fmt.Errorf("driver: prune state: %w", err)
+		group.dropped = append(group.dropped, entry)
+	}
+	recovered, dropped := 0, 0
+	for _, claimUID := range order {
+		group := groups[claimUID]
+		sort.Slice(group.prepared, func(i, j int) bool {
+			if group.prepared[i].PoolName != group.prepared[j].PoolName {
+				return group.prepared[i].PoolName < group.prepared[j].PoolName
+			}
+			return group.prepared[i].DeviceName < group.prepared[j].DeviceName
+		})
+		if len(group.prepared) > 0 {
+			// One claim can own several devices; write one complete CDI spec
+			// rather than overwriting it once per device.
+			if err := s.cdi.Write(claimUID, group.prepared); err != nil {
+				return fmt.Errorf("driver: rewrite CDI spec for claim %s: %w", claimUID, err)
+			}
+			recovered += len(group.prepared)
+		} else if err := s.cdi.Remove(claimUID); err != nil {
+			return fmt.Errorf("driver: remove stale CDI spec for claim %s: %w", claimUID, err)
 		}
-		s.log.Warn("dropped stale prepared claim from state", "claim", entry.ClaimUID, "device", entry.Device, "generation", entry.Generation)
+		for _, entry := range group.dropped {
+			dropped++
+			if err := s.state.RemoveDropped(entry); err != nil {
+				return fmt.Errorf("driver: prune state: %w", err)
+			}
+			s.log.Warn("dropped stale prepared claim from state", "claim", entry.ClaimUID, "device", entry.Device, "generation", entry.Generation)
+		}
 	}
 	if recovered+dropped > 0 {
 		s.log.Info("recovered prepared claims", "recovered", recovered, "dropped", dropped)

@@ -5,6 +5,7 @@ import (
 	"fmt"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/execute"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/feasibility"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 )
 
@@ -111,7 +112,49 @@ func ExecuteWithHooks(exec *execute.Executor, req Request, plan VictimPlan, plac
 		if lease.Placement.CardID != placement.CardID {
 			return ExecutionResult{}, fmt.Errorf("%w: lease %q is on card %q, not %q", ErrInvalidVictim, leaseID, lease.Placement.CardID, placement.CardID)
 		}
+		if victim.PodID != lease.PodID || victim.Slices != lease.Slices || victim.MemoryMiB != lease.MemoryMiB ||
+			(victim.CardID != "" && victim.CardID != lease.Placement.CardID) {
+			return ExecutionResult{}, fmt.Errorf("%w: victim %q accounting does not match stored lease", ErrInvalidVictim, leaseID)
+		}
 		leases = append(leases, lease)
+	}
+	// Recompute post-eviction capacity from the actual stored leases rather
+	// than trusting caller-supplied victim accounting.
+	var releasedMemory int64
+	releasedSlices := 0
+	for _, lease := range leases {
+		releasedMemory += lease.MemoryMiB
+		releasedSlices += lease.Slices
+	}
+	after := req.Card
+	if after.ID == "" {
+		card, ok := exec.Directory.Card(placement.CardID)
+		if !ok {
+			return ExecutionResult{}, fmt.Errorf("%w: card %q not found", ErrInvalidPlacement, placement.CardID)
+		}
+		after = card
+	}
+	after.MeasuredFreeMiB += releasedMemory
+	if after.MeasuredFreeMiB > after.MemoryMiB {
+		after.MeasuredFreeMiB = after.MemoryMiB
+	}
+	after.DeclaredFreeMiB += releasedMemory
+	if after.DeclaredFreeMiB > after.MemoryMiB {
+		after.DeclaredFreeMiB = after.MemoryMiB
+	}
+	after.MeasuredUsedMiB -= releasedMemory
+	if after.MeasuredUsedMiB < 0 {
+		after.MeasuredUsedMiB = 0
+	}
+	after.UsedSlices -= releasedSlices
+	if after.UsedSlices < 0 {
+		after.UsedSlices = 0
+	}
+	if decision := req.Gate.Check(req.Pod, after); !decision.Admit {
+		return ExecutionResult{}, fmt.Errorf("%w: gate rejects after actual victim release: %s", ErrNotFeasible, decision.Reason)
+	}
+	if decision := (feasibility.Checker{}).Check(req.Pod, after); !decision.Admit {
+		return ExecutionResult{}, fmt.Errorf("%w: feasibility rejects after actual victim release: %s", ErrNotFeasible, decision.Reason)
 	}
 
 	beforeLeases := exec.Leases.Snapshot()

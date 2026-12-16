@@ -16,7 +16,9 @@ module**: it carries the Kubernetes dependencies (`k8s.io/api`,
 2. **Publishes a ResourceSlice** per node (`resource.k8s.io/v1beta1`): pool
    name = node name, one slice per pool. The allocation core owns the pool
    generation; the publisher adopts the stored slice generation or replaces
-   the pool at a newer generation when the device set changes.
+   the pool at a newer generation when the device set changes. A concurrent
+   create race (`AlreadyExists`) is retried so the stored generation and
+   device set are compared/updated instead of being reported as success.
 3. **Prepares claims**: on `NodePrepareResources` the driver reads the
    scheduler's `AllocationResult`, and for each result naming this driver it
    pins that exact device in the allocation core — exclusivity, health,
@@ -29,20 +31,25 @@ module**: it carries the Kubernetes dependencies (`k8s.io/api`,
    (`/dev/gpu-reconcile-fake-<device>`, character device `1:3` by default);
    CDI injects them under the same path because CDI device nodes cannot be
    renamed. The kind conformance script creates them with `mknod`.
-   `NodeUnprepareResources` removes the file before releasing the devices, so
-   a failed removal keeps the claim allocated and the retry can finish.
+   `NodeUnprepareResources` removes the CDI spec, then removes the persisted
+   state entries, and only then releases the devices. A CDI or state-removal
+   failure returns a per-claim error and keeps the claim allocated so the
+   kubelet retry can finish without leaving stale state that could resurrect a
+   released device.
 5. **Persists prepared claims**: every prepare appends one entry to a JSON
    state file next to the plugin socket (`-state-file`), and every unprepare
    removes the entries. On restart the driver replays the entries through the
-   allocation core's pinned path and rewrites the CDI spec files, so a
-   restart neither frees a device a running container still uses nor loses a
-   prepared claim. Entries whose recorded generation no longer matches the
-   published pool are dropped with a warning; kubelet re-requests those
-   claims and the scheduler allocates against the new generation. A corrupt
-   state file fails reads and writes closed rather than being silently
-   rewritten. A prepare that fails partway releases its allocations and
-   removes its partial CDI spec and state entries; it never reports success
-   with an incomplete recovery record.
+   allocation core's pinned path and rewrites one complete CDI spec per claim
+   containing every valid device (a multi-device claim is not overwritten one
+   device at a time), so a restart neither frees a device a running container
+   still uses nor loses a prepared claim. Entries whose recorded generation no
+   longer matches the published pool are dropped with a warning and the
+   remaining valid devices are rewritten; if no devices remain the stale CDI
+   spec is removed. Kubelet re-requests dropped claims and the scheduler
+   allocates against the new generation. A corrupt state file fails reads and
+   writes closed rather than being silently rewritten. A prepare that fails
+   partway releases its allocations and removes its partial CDI spec and state
+   entries; it never reports success with an incomplete recovery record.
 
 ## Scope and limits
 

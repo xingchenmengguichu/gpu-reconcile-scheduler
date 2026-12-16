@@ -88,6 +88,10 @@ func PlanPlacements(req Request, gate reconcile.Gate, checker feasibility.Checke
 		if card.ID == "" {
 			return nil, fmt.Errorf("%w: empty card id", ErrInvalidInventory)
 		}
+		if card.SliceCount < 0 || card.UsedSlices < 0 || card.UsedSlices > card.SliceCount ||
+			card.MemoryMiB < 0 || card.DeclaredFreeMiB < 0 || card.MeasuredFreeMiB < 0 {
+			return nil, fmt.Errorf("%w: card %q has invalid inventory counters", ErrInvalidInventory, card.ID)
+		}
 		if _, duplicate := cardSeen[card.ID]; duplicate {
 			return nil, fmt.Errorf("%w: duplicate card id %q", ErrInvalidInventory, card.ID)
 		}
@@ -183,6 +187,10 @@ func reserve(exec *execute.Executor, placements []model.Placement, pods []model.
 		if !ok {
 			Unreserve(exec, plan.LeaseIDs, nowMillis)
 			return Plan{}, fmt.Errorf("gang: pod %q: card %q not found", pods[i].ID, placement.CardID)
+		}
+		if placement.CardID == "" || placement.Node != card.Node {
+			Unreserve(exec, plan.LeaseIDs, nowMillis)
+			return Plan{}, fmt.Errorf("gang: pod %q: placement node %q does not match card %q node %q", pods[i].ID, placement.Node, placement.CardID, card.Node)
 		}
 		if card.FreeSlices() < pods[i].Slices || card.DeclaredFreeMiB < pods[i].MemoryMiB || card.MeasuredFreeMiB < pods[i].MemoryMiB {
 			Unreserve(exec, plan.LeaseIDs, nowMillis)
