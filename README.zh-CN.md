@@ -116,7 +116,7 @@ Kubernetes 的术语沿用常规做法；HTTP 决策服务有两个入口：面�
 | 核心指标导出器（参考） | beta | 场景与 snapshot 文件两种来源；生产适配器替换它 |
 | 插件核心（与调度器无关） | beta | Filter、Score、Reserve、PreBind、Unreserve、Bind 回调 |
 | HTTP 决策服务 | beta | 卡片协议的 filter、prioritize、抢占规划；不 bind |
-| 准入服务 | beta | 单写者 journal 准入 HTTP API（`serve`）：可信快照校验、命名调用方/租户白名单、逐租约所有权、租户范围 `/status`、提交时新鲜度重查、创建与迁移 `request_id` 幂等及压缩墓碑、生命周期/回收/保留、有界轮转审计日志、有界 readiness/审计健康、离线备份/校验/恢复、Prometheus 指标、Go 客户端与可选 adapter 租约委托、Helm/kustomize PVC 与命名调用方/TLS overlay；不提供 HA |
+| 准入服务 | beta | 单写者 journal 准入 HTTP API（`serve`）：可信快照校验、命名调用方/租户白名单、逐租约所有权、租户范围 `/status`、提交时新鲜度重查、创建与迁移 `request_id` 幂等及压缩墓碑、生命周期/回收/保留、有界操作超时与忙锁 503、有界轮转及可选 gzip 审计日志、有界 readiness/审计健康、离线备份/校验/恢复、Prometheus 指标、Go 客户端与 adapter 租约委托及本地完成/回收辅助、Helm/kustomize PVC 与命名调用方/TLS overlay；不提供 HA |
 | 标准 kube-scheduler extender | beta | `/extender/{filter,prioritize,preempt}`；节点级，需要遥测快照；Kubernetes sidecar/overhead 转换与注解下限；不做设备挂载 |
 | Gang 与抢占规划 | beta | 全有或全无放置；抢占规划器与注入钩子带回滚的事务执行器；未接入集群 |
 | DRA driver（fixture） | prototype | `plugins/dra-driver`：ResourceSlice、CDI、kubelet 注册；单/双节点 kind conformance；合成设备 |
