@@ -768,3 +768,98 @@ func TestStandardCatalogConcurrentReloads(t *testing.T) {
 		t.Fatalf("cache did not converge on the last snapshot: %+v", cards)
 	}
 }
+
+func TestExtenderPodSidecarAndOverheadMatchKubernetes(t *testing.T) {
+	var pod ExtenderPod
+	if err := json.Unmarshal([]byte(`{
+		"metadata":{"name":"sidecar","namespace":"default"},
+		"spec":{
+			"containers":[{"resources":{"requests":{"nvidia.com/gpu":"1","nvidia.com/gpumem":"1024"}}}],
+			"initContainers":[
+				{"restartPolicy":"Always","resources":{"requests":{"nvidia.com/gpu":"1","nvidia.com/gpumem":"1024"}}},
+				{"resources":{"requests":{"nvidia.com/gpu":"3","nvidia.com/gpumem":"4096"}}}
+			],
+			"overhead":{"nvidia.com/gpu":"1","nvidia.com/gpumem":"512"}
+		}
+	}`), &pod); err != nil {
+		t.Fatal(err)
+	}
+	got, err := extenderPod(&pod)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Slices != 4 || got.MemoryMiB != 4608 {
+		t.Fatalf("sidecar/overhead conversion = %+v, want slices 4 and memory 4608", got)
+	}
+
+	pod.Spec.InitContainers = pod.Spec.InitContainers[:1]
+	pod.Spec.Overhead = nil
+	got, err = extenderPod(&pod)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Slices != 2 || got.MemoryMiB != 2048 {
+		t.Fatalf("sidecar conversion = %+v, want slices 2 and memory 2048", got)
+	}
+}
+
+func TestExtenderPodRejectsAnnotationsBelowRequested(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		annotation map[string]string
+		wantErr    bool
+	}{
+		{"zero slices", map[string]string{AnnotationSlices: "0"}, true},
+		{"lower slices", map[string]string{AnnotationSlices: "1"}, true},
+		{"zero memory", map[string]string{AnnotationMemoryMiB: "0"}, true},
+		{"lower memory", map[string]string{AnnotationMemoryMiB: "1024"}, true},
+		{"raising", map[string]string{AnnotationSlices: "3", AnnotationMemoryMiB: "4096"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pod := ExtenderPod{}
+			pod.Metadata.Name = "annotations"
+			pod.Metadata.Namespace = "default"
+			pod.Metadata.Annotations = tc.annotation
+			pod.Spec.Containers = []ExtenderContainer{{
+				Resources: struct {
+					Requests map[string]json.RawMessage `json:"requests"`
+					Claims   []json.RawMessage          `json:"claims"`
+				}{Requests: map[string]json.RawMessage{
+					resourceGPU:          json.RawMessage(`"2"`),
+					resourceGPUMemoryMiB: json.RawMessage(`"2048"`),
+				}},
+			}}
+			_, err := extenderPod(&pod)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("extenderPod error = %v, wantErr %v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestExtenderPodQuantityFormsMatchKubernetes(t *testing.T) {
+	for _, tc := range []struct {
+		gpu, memory string
+		wantSlices  int64
+		wantMemory  int64
+	}{
+		{"1", "1", 1, 1},
+		{"1000m", "1.0", 1, 1},
+		{"1k", "2k", 1000, 2000},
+		{"1Ki", "1Mi", 1024, 1048576},
+	} {
+		value, err := parseIntegerQuantity(tc.gpu)
+		if err != nil || value != tc.wantSlices {
+			t.Fatalf("parse %q = %d, %v; want %d", tc.gpu, value, err, tc.wantSlices)
+		}
+		value, err = parseIntegerQuantity(tc.memory)
+		if err != nil || value != tc.wantMemory {
+			t.Fatalf("parse %q = %d, %v; want %d", tc.memory, value, err, tc.wantMemory)
+		}
+	}
+	for _, bad := range []string{"1.5", "1001m", "-1", "1.2.3", "bogus"} {
+		if _, err := parseIntegerQuantity(bad); err == nil {
+			t.Fatalf("parseIntegerQuantity(%q) succeeded, want error", bad)
+		}
+	}
+}

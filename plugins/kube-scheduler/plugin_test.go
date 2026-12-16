@@ -446,3 +446,98 @@ func TestPreBindWithoutStateAndNormalize(t *testing.T) {
 		t.Fatalf("normalized scores = %+v", scores)
 	}
 }
+
+func TestFromKubePodSidecarOverheadAndAnnotationBounds(t *testing.T) {
+	always := v1.ContainerRestartPolicyAlways
+	pod := gpuPod("sidecar", 1, 1024)
+	pod.Spec.InitContainers = []v1.Container{
+		{
+			Name:          "sidecar",
+			RestartPolicy: &always,
+			Resources: v1.ResourceRequirements{Requests: v1.ResourceList{
+				resourceGPU:          *resource.NewQuantity(1, resource.DecimalSI),
+				resourceGPUMemoryMiB: *resource.NewQuantity(1024, resource.DecimalSI),
+			}},
+		},
+		{
+			Name: "init",
+			Resources: v1.ResourceRequirements{Requests: v1.ResourceList{
+				resourceGPU:          *resource.NewQuantity(3, resource.DecimalSI),
+				resourceGPUMemoryMiB: *resource.NewQuantity(4096, resource.DecimalSI),
+			}},
+		},
+	}
+	pod.Spec.Overhead = v1.ResourceList{
+		resourceGPU:          *resource.NewQuantity(1, resource.DecimalSI),
+		resourceGPUMemoryMiB: *resource.NewQuantity(512, resource.DecimalSI),
+	}
+	got, err := fromKubePod(pod)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Slices != 4 || got.MemoryMiB != 4608 {
+		t.Fatalf("sidecar/overhead conversion = %+v, want slices 4 and memory 4608", got)
+	}
+
+	pod.Spec.InitContainers = pod.Spec.InitContainers[:1]
+	pod.Spec.Overhead = nil
+	got, err = fromKubePod(pod)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got.Slices != 2 || got.MemoryMiB != 2048 {
+		t.Fatalf("sidecar conversion = %+v, want slices 2 and memory 2048", got)
+	}
+
+	for _, tc := range []struct {
+		name       string
+		annotation map[string]string
+		wantErr    bool
+	}{
+		{"zero slices", map[string]string{"gpu-reconcile/slices": "0"}, true},
+		{"lower slices", map[string]string{"gpu-reconcile/slices": "1"}, true},
+		{"zero memory", map[string]string{"gpu-reconcile/memory-mib": "0"}, true},
+		{"lower memory", map[string]string{"gpu-reconcile/memory-mib": "1024"}, true},
+		{"raising", map[string]string{"gpu-reconcile/slices": "3", "gpu-reconcile/memory-mib": "4096"}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			check := gpuPod("annotations", 2, 2048)
+			check.Annotations = tc.annotation
+			_, err := fromKubePod(check)
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("fromKubePod error = %v, wantErr %v", err, tc.wantErr)
+			}
+		})
+	}
+}
+
+func TestFromKubePodQuantityForms(t *testing.T) {
+	for _, tc := range []struct {
+		gpu, memory string
+		wantSlices  int64
+		wantMemory  int64
+	}{
+		{"1", "1", 1, 1},
+		{"1000m", "1.0", 1, 1},
+		{"1k", "2k", 1000, 2000},
+		{"1Ki", "1Mi", 1024, 1048576},
+	} {
+		pod := &v1.Pod{}
+		pod.Name = "quantity"
+		pod.Namespace = "default"
+		pod.Spec.Containers = []v1.Container{{
+			Name: "main",
+			Resources: v1.ResourceRequirements{Requests: v1.ResourceList{
+				resourceGPU:          resource.MustParse(tc.gpu),
+				resourceGPUMemoryMiB: resource.MustParse(tc.memory),
+			}},
+		}}
+		got, err := fromKubePod(pod)
+		if err != nil {
+			t.Fatalf("%s/%s: %v", tc.gpu, tc.memory, err)
+		}
+		if int64(got.Slices) != tc.wantSlices || got.MemoryMiB != tc.wantMemory {
+			t.Fatalf("%s/%s = %+v, want %d/%d", tc.gpu, tc.memory, got, tc.wantSlices, tc.wantMemory)
+		}
+	}
+}
