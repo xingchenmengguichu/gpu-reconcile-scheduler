@@ -76,10 +76,51 @@ func auditBackupPath(path string, index int) string {
 	return fmt.Sprintf("%s.%d", path, index)
 }
 
+func healDuplicateAuditBackup(plain, gzPath string, index int) error {
+	gzFile, err := os.Open(gzPath)
+	if err != nil {
+		return fmt.Errorf("admission: audit backup segment %d exists in both plain and gzip form: %w", index, err)
+	}
+	gzReader, err := gzip.NewReader(gzFile)
+	if err != nil {
+		_ = gzFile.Close()
+		return fmt.Errorf("admission: audit backup segment %d exists in both plain and gzip form: %w", index, err)
+	}
+	decompressed, readErr := io.ReadAll(gzReader)
+	closeErr := gzReader.Close()
+	fileCloseErr := gzFile.Close()
+	if readErr != nil {
+		return fmt.Errorf("admission: audit backup segment %d exists in both plain and gzip form: %w", index, readErr)
+	}
+	if closeErr != nil {
+		return fmt.Errorf("admission: audit backup segment %d exists in both plain and gzip form: %w", index, closeErr)
+	}
+	if fileCloseErr != nil {
+		return fmt.Errorf("admission: audit backup segment %d exists in both plain and gzip form: %w", index, fileCloseErr)
+	}
+	plainData, err := os.ReadFile(plain)
+	if err != nil {
+		return fmt.Errorf("admission: audit backup segment %d exists in both plain and gzip form: %w", index, err)
+	}
+	if !bytes.Equal(plainData, decompressed) {
+		return fmt.Errorf("admission: audit backup segment %d exists in both plain and gzip form with different contents", index)
+	}
+	if err := os.Remove(plain); err != nil {
+		return fmt.Errorf("admission: remove healed plain audit backup segment %d: %w", index, err)
+	}
+	if err := syncAuditDir(filepath.Dir(plain)); err != nil {
+		return fmt.Errorf("admission: sync healed audit backup dir: %w", err)
+	}
+	return nil
+}
+
 // auditBackupLocation resolves one logical backup index to its path. Both the
-// legacy plain <path>.N and the compressed <path>.N.gz form are accepted;
-// having both for the same index is rejected. compressed reports whether the
-// resolved path is gzip-compressed.
+// legacy plain <path>.N and the compressed <path>.N.gz form are accepted. A
+// plain/gzip pair with identical contents is the recoverable crash state after
+// installing a compressed rotation segment but before removing its plain
+// source; the plain duplicate is removed. A pair with differing or invalid
+// content is rejected. compressed reports whether the resolved path is
+// gzip-compressed.
 func auditBackupLocation(path string, index int) (segmentPath string, compressed bool, exists bool, err error) {
 	plain := auditBackupPath(path, index)
 	plainInfo, plainErr := os.Stat(plain)
@@ -92,7 +133,13 @@ func auditBackupLocation(path string, index int) (segmentPath string, compressed
 		return "", false, false, fmt.Errorf("admission: stat audit backup %s: %w", gz, gzErr)
 	}
 	if plainErr == nil && gzErr == nil {
-		return "", false, false, fmt.Errorf("admission: audit backup segment %d exists in both plain and gzip form", index)
+		if plainInfo.IsDir() || gzInfo.IsDir() {
+			return "", false, false, fmt.Errorf("admission: audit backup segment %d exists in both plain and gzip form", index)
+		}
+		if err := healDuplicateAuditBackup(plain, gz, index); err != nil {
+			return "", false, false, err
+		}
+		return gz, true, true, nil
 	}
 	if plainErr == nil {
 		if plainInfo.IsDir() {
@@ -325,16 +372,16 @@ func (l *AuditLog) rotateLocked() error {
 			return fmt.Errorf("shift audit backup %d: %w", index, err)
 		}
 	}
+	backupOne := auditBackupPath(l.path, 1)
+	if err := os.Rename(l.path, backupOne); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return fmt.Errorf("rotate audit log: %w", err)
+	}
 	if l.compress {
-		if err := compressAuditSegment(l.path, auditBackupPath(l.path, 1)+".gz"); err != nil {
+		if err := compressAuditSegment(backupOne, backupOne+".gz"); err != nil {
 			return err
 		}
-		if err := os.Remove(l.path); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("remove rotated audit log: %w", err)
-		}
-	} else {
-		if err := os.Rename(l.path, auditBackupPath(l.path, 1)); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return fmt.Errorf("rotate audit log: %w", err)
+		if err := os.Remove(backupOne); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return fmt.Errorf("remove rotated audit log after compression: %w", err)
 		}
 	}
 	if err := syncAuditDir(filepath.Dir(l.path)); err != nil {

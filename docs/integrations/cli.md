@@ -251,10 +251,13 @@ writability with a bounded writer-lock wait and audit health; `/metrics` serves
 the admission metrics documented in [metrics](../operations/metrics.md).
 
 `/admit` and `/reserve` accept an optional `request_id` (1–128 printable
-non-space ASCII characters). Replaying the same id with the same pod, placement,
-and resource payload returns the original lease with `"replayed":true` and does
-not advance the journal revision; a different payload or caller returns 409/403.
-After retention compaction removes the terminal lease, the request id remains as
+non-space ASCII characters). Replaying the same id with the same operation
+(`admit`/`reserve`), pod, placement, resource request, tenant, sensitivity,
+priority, and deadline returns the original lease with `"replayed":true` and
+does not advance the journal revision; a different payload or caller returns
+409/403. Legacy journals without the newer metadata keep their historical
+comparison semantics. After retention compaction removes the terminal lease,
+the request id remains as
 a tombstone until the next retention window expires; a retry returns HTTP 409
 with a compacted-lease reason instead of creating a second lease. The optional
 Go client in `pkg/admission/client` wraps these routes (including

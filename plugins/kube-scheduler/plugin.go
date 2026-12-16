@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"sync"
 	"time"
 
 	v1 "k8s.io/api/core/v1"
@@ -64,6 +65,9 @@ type Config struct {
 type cycleData struct {
 	LeaseID   string
 	Placement model.Placement
+	// RequestID is the bounded create attempt key written before a remote
+	// Reserve call so a same-cycle transport retry replays the same attempt.
+	RequestID string
 }
 
 // Clone implements framework.StateData.
@@ -102,6 +106,9 @@ type Plugin struct {
 	weights      scoring.Weights
 	leases       *lease.Manager
 	admission    AdmissionClient
+
+	remotePendingMu sync.Mutex
+	remotePending   map[string]model.Lease
 }
 
 // New creates a plugin with the reconciliation margin and no card source. It
@@ -120,14 +127,15 @@ func NewWithConfig(cfg Config) *Plugin {
 		cfg.Weights = defaultWeights
 	}
 	return &Plugin{
-		marginMiB:    cfg.MarginMiB,
-		maxAgeMillis: cfg.MaxAgeMillis,
-		cards:        cfg.Cards,
-		now:          cfg.Now,
-		bindFunc:     cfg.BindFunc,
-		weights:      cfg.Weights,
-		leases:       lease.New(),
-		admission:    cfg.Admission,
+		marginMiB:     cfg.MarginMiB,
+		maxAgeMillis:  cfg.MaxAgeMillis,
+		cards:         cfg.Cards,
+		now:           cfg.Now,
+		bindFunc:      cfg.BindFunc,
+		weights:       cfg.Weights,
+		leases:        lease.New(),
+		admission:     cfg.Admission,
+		remotePending: make(map[string]model.Lease),
 	}
 }
 
@@ -163,19 +171,73 @@ func (p *Plugin) nodeCards(nodeName string) ([]model.Card, error) {
 // measured snapshot; only the scheduler's pending leases are local overlays.
 func (p *Plugin) effectiveCards(nodeName string, cards []model.Card) ([]model.Card, error) {
 	dir := directory.New(cards)
-	for _, l := range p.leases.List() {
-		if l.State != model.LeasePending || l.Placement.Node != nodeName {
-			continue
+	overlay := func(leases []model.Lease) error {
+		for _, l := range leases {
+			if l.State != model.LeasePending || l.Placement.Node != nodeName {
+				continue
+			}
+			pod := model.Pod{
+				ID: l.PodID, Slices: l.Slices, MemoryMiB: l.MemoryMiB,
+				Tenant: l.Tenant, Sensitive: l.Sensitive,
+			}
+			if _, ok := dir.TryBind(l.Placement.CardID, pod); !ok {
+				return fmt.Errorf("kubescheduler: pending lease %q no longer fits node %q", l.ID, nodeName)
+			}
 		}
-		pod := model.Pod{
-			ID: l.PodID, Slices: l.Slices, MemoryMiB: l.MemoryMiB,
-			Tenant: l.Tenant, Sensitive: l.Sensitive,
-		}
-		if _, ok := dir.TryBind(l.Placement.CardID, pod); !ok {
-			return nil, fmt.Errorf("kubescheduler: pending lease %q no longer fits node %q", l.ID, nodeName)
-		}
+		return nil
+	}
+	if err := overlay(p.leases.List()); err != nil {
+		return nil, err
+	}
+	if err := overlay(p.remotePendingLeases()); err != nil {
+		return nil, err
 	}
 	return dir.Snapshot().Cards, nil
+}
+
+func (p *Plugin) trackRemotePending(l model.Lease) {
+	if p.admission == nil || l.ID == "" || l.State != model.LeasePending {
+		return
+	}
+	p.remotePendingMu.Lock()
+	if p.remotePending == nil {
+		p.remotePending = make(map[string]model.Lease)
+	}
+	p.remotePending[l.ID] = l
+	p.remotePendingMu.Unlock()
+}
+
+func (p *Plugin) clearRemotePending(leaseID string) {
+	p.remotePendingMu.Lock()
+	delete(p.remotePending, leaseID)
+	p.remotePendingMu.Unlock()
+}
+
+func (p *Plugin) remotePendingLeases() []model.Lease {
+	p.remotePendingMu.Lock()
+	defer p.remotePendingMu.Unlock()
+	out := make([]model.Lease, 0, len(p.remotePending))
+	for _, l := range p.remotePending {
+		out = append(out, l)
+	}
+	return out
+}
+
+func (p *Plugin) completeRemoteReserve(ctx context.Context, state framework.CycleState, pod model.Pod, placement model.Placement, requestID string) *framework.Status {
+	created, err := p.admission.ReservePod(ctx, pod, placement.Node, placement.CardID, requestID)
+	if err != nil {
+		return framework.NewStatus(framework.Unschedulable, err.Error())
+	}
+	if state != nil {
+		state.Write(stateKey, &cycleData{LeaseID: created.ID, Placement: placement, RequestID: requestID})
+	}
+	if created.State == model.LeasePending {
+		if created.PodID == "" {
+			created.PodID = pod.ID
+		}
+		p.trackRemotePending(created)
+	}
+	return framework.NewStatus(framework.Success)
 }
 
 func (p *Plugin) newCore(cards []model.Card, nowMillis int64) *plugin.Plugin {
@@ -375,12 +437,18 @@ func (p *Plugin) Reserve(ctx context.Context, state framework.CycleState, pod *v
 	// A framework retry within the same scheduling cycle must reuse the lease
 	// already recorded in CycleState instead of creating a second pending
 	// reservation. This applies to both local and remote admission ownership.
-	if data := readCycleData(state); data != nil && data.LeaseID != "" && data.Placement.Node == nodeName {
-		if p.admission != nil {
-			return framework.NewStatus(framework.Success)
-		}
-		if existing, ok := p.leases.Get(data.LeaseID); ok && existing.State == model.LeasePending {
-			return framework.NewStatus(framework.Success)
+	if data := readCycleData(state); data != nil && data.Placement.Node == nodeName {
+		if data.LeaseID != "" {
+			if p.admission != nil {
+				return framework.NewStatus(framework.Success)
+			}
+			if existing, ok := p.leases.Get(data.LeaseID); ok && existing.State == model.LeasePending {
+				return framework.NewStatus(framework.Success)
+			}
+		} else if p.admission != nil && data.RequestID != "" && data.Placement.CardID != "" {
+			// Retry the same remote create attempt after a transport error with
+			// the request_id already recorded in CycleState.
+			return p.completeRemoteReserve(ctx, state, modelPod, data.Placement, data.RequestID)
 		}
 	}
 	cards, err := p.nodeCards(nodeName)
@@ -414,16 +482,18 @@ func (p *Plugin) Reserve(ctx context.Context, state framework.CycleState, pod *v
 		return framework.NewStatus(framework.Unschedulable, "no_cards")
 	}
 	placement := model.Placement{Node: nodeName, CardID: scored[0].CardID}
-	var created model.Lease
 	if p.admission != nil {
 		podName := modelPod.ID
 		if pod != nil && pod.UID != "" {
 			podName = string(pod.UID)
 		}
-		created, err = p.admission.ReservePod(ctx, modelPod, nodeName, placement.CardID, requestIDFor(podName, placement.CardID, nowMillis))
-	} else {
-		created, err = core.Reserve(modelPod, placement, nowMillis)
+		requestID := requestIDFor(podName, nodeName, placement.CardID, nowMillis)
+		if state != nil {
+			state.Write(stateKey, &cycleData{Placement: placement, RequestID: requestID})
+		}
+		return p.completeRemoteReserve(ctx, state, modelPod, placement, requestID)
 	}
+	created, err := core.Reserve(modelPod, placement, nowMillis)
 	if err != nil {
 		return framework.NewStatus(framework.Unschedulable, err.Error())
 	}
@@ -442,6 +512,9 @@ func (p *Plugin) failLease(ctx context.Context, leaseID string, nowMillis int64)
 		callCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_, err := p.admission.AbortLease(callCtx, leaseID)
+		if err == nil {
+			p.clearRemotePending(leaseID)
+		}
 		return err == nil
 	}
 	_, ok := p.leases.Claim(
@@ -450,6 +523,9 @@ func (p *Plugin) failLease(ctx context.Context, leaseID string, nowMillis int64)
 		model.LeaseFailed,
 		nowMillis,
 	)
+	if ok {
+		p.clearRemotePending(leaseID)
+	}
 	return ok
 }
 
@@ -464,8 +540,7 @@ func (p *Plugin) Unreserve(ctx context.Context, state framework.CycleState, pod 
 	if data == nil || data.LeaseID == "" {
 		return
 	}
-	p.failLease(ctx, data.LeaseID, p.nowMillis())
-	if state != nil {
+	if p.failLease(ctx, data.LeaseID, p.nowMillis()) && state != nil {
 		state.Delete(stateKey)
 	}
 }
@@ -475,7 +550,7 @@ func (p *Plugin) PreBindPreFlight(ctx context.Context, state framework.CycleStat
 	_ = ctx
 	_ = pod
 	_ = nodeName
-	if readCycleData(state) == nil {
+	if data := readCycleData(state); data == nil || data.LeaseID == "" {
 		return framework.NewStatus(framework.Skip)
 	}
 	return framework.NewStatus(framework.Success)
@@ -495,6 +570,7 @@ func (p *Plugin) PreBind(ctx context.Context, state framework.CycleState, pod *v
 		if _, err := p.admission.ActivateLease(ctx, data.LeaseID); err != nil {
 			return framework.NewStatus(framework.Error, err.Error())
 		}
+		p.clearRemotePending(data.LeaseID)
 		return framework.NewStatus(framework.Success)
 	}
 	exec := &execute.Executor{Leases: p.leases, Recorder: &evaluate.Recorder{}}
@@ -517,12 +593,11 @@ func (p *Plugin) Bind(ctx context.Context, state framework.CycleState, pod *v1.P
 		return framework.NewStatus(framework.Error, err.Error())
 	}
 	data := readCycleData(state)
-	if data == nil {
+	if data == nil || data.LeaseID == "" {
 		return framework.NewStatus(framework.Skip, "no_adapter_lease")
 	}
 	if err := p.bindFunc(modelPod, data.Placement); err != nil {
-		p.failLease(ctx, data.LeaseID, p.nowMillis())
-		if state != nil {
+		if p.failLease(ctx, data.LeaseID, p.nowMillis()) && state != nil {
 			state.Delete(stateKey)
 		}
 		return framework.NewStatus(framework.Error, err.Error())

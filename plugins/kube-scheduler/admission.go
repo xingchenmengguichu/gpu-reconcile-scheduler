@@ -24,11 +24,13 @@ type AdmissionClient interface {
 	AbortLease(ctx context.Context, leaseID string) (model.Lease, error)
 }
 
-// requestIDFor builds a bounded deterministic idempotency key for one
+// requestIDFor builds a bounded printable ASCII idempotency key for one
 // reservation attempt. Kubernetes UIDs are preferred; namespace/name is the
-// fallback for synthetic objects. The card and scheduling timestamp let a
-// later cycle retry reschedule while a same-cycle retry replays the lease.
-func requestIDFor(podName string, cardID string, nowMillis int64) string {
-	sum := sha256.Sum256([]byte(podName))
-	return fmt.Sprintf("%x/%s/%d", sum[:8], cardID, nowMillis)
+// fallback for synthetic objects. Hashing the pod, node, card, and scheduling
+// timestamp keeps the key deterministic within a cycle and within the
+// admission service's 128-byte printable-ASCII constraint regardless of card
+// ID length or characters.
+func requestIDFor(podName, nodeName, cardID string, nowMillis int64) string {
+	sum := sha256.Sum256([]byte(fmt.Sprintf("%s\x00%s\x00%s\x00%d", podName, nodeName, cardID, nowMillis)))
+	return fmt.Sprintf("lease-%x", sum[:16])
 }

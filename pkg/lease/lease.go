@@ -40,6 +40,10 @@ func (m *Manager) create(pod model.Pod, placement model.Placement, state model.L
 	defer m.mu.Unlock()
 	m.seq++
 	id := fmt.Sprintf("lease-%d", m.seq)
+	createKind := "admit"
+	if state == model.LeasePending {
+		createKind = "reserve"
+	}
 	l := model.Lease{
 		ID:               id,
 		PodID:            pod.ID,
@@ -51,6 +55,9 @@ func (m *Manager) create(pod model.Pod, placement model.Placement, state model.L
 		Slices:           pod.Slices,
 		Tenant:           pod.Tenant,
 		Sensitive:        pod.Sensitive,
+		Priority:         pod.Priority,
+		DeadlineMillis:   pod.DeadlineMillis,
+		CreateKind:       createKind,
 		RequestID:        requestID,
 		Caller:           caller,
 	}
@@ -303,6 +310,12 @@ func (m *Manager) Restore(leases []model.Lease) error {
 		}
 		if l.MemoryMiB < 0 || l.Slices < 0 {
 			return fmt.Errorf("lease: %q has a negative resource", l.ID)
+		}
+		if l.Priority < 0 || l.DeadlineMillis < 0 {
+			return fmt.Errorf("lease: %q has a negative priority or deadline", l.ID)
+		}
+		if l.CreateKind != "" && l.CreateKind != "admit" && l.CreateKind != "reserve" {
+			return fmt.Errorf("lease: %q has unknown create kind %q", l.ID, l.CreateKind)
 		}
 		if l.StartMillis < 0 || l.LastActiveMillis < 0 || l.EndMillis < 0 {
 			return fmt.Errorf("lease: %q has a negative timestamp", l.ID)
