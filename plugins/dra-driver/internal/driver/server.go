@@ -19,6 +19,7 @@ import (
 	"os"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/dra"
@@ -35,6 +36,12 @@ type ClaimGetter func(ctx context.Context, namespace, name string) (*resourceapi
 // calls.
 type Server struct {
 	drapb.UnimplementedDRAPluginServer
+
+	// mu serializes prepare, unprepare, and recovery. Kubelet can retry the
+	// same claim concurrently; without serialization two callers can both see
+	// an unclaimed device or write partial state and CDI files in different
+	// orders.
+	mu sync.Mutex
 
 	driverName string
 	nodeName   string
@@ -71,8 +78,16 @@ func NewServer(driverName, nodeName string, allocator *dra.Allocator, cdi *CDIWr
 // NodePrepareResources implements the kubelet DRA plugin API. Failures are
 // reported per claim in the response; kubelet retries claims with an error.
 func (s *Server) NodePrepareResources(ctx context.Context, req *drapb.NodePrepareResourcesRequest) (*drapb.NodePrepareResourcesResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	resp := &drapb.NodePrepareResourcesResponse{Claims: map[string]*drapb.NodePrepareResourceResponse{}}
+	if req == nil {
+		return resp, nil
+	}
 	for _, claim := range req.Claims {
+		if claim == nil {
+			continue
+		}
 		resp.Claims[claim.Uid] = s.prepareClaim(ctx, claim)
 	}
 	return resp, nil
@@ -82,8 +97,16 @@ func (s *Server) NodePrepareResources(ctx context.Context, req *drapb.NodePrepar
 // CDI spec file. Unknown claims are a no-op, which matches the kubelet's
 // retry behavior.
 func (s *Server) NodeUnprepareResources(ctx context.Context, req *drapb.NodeUnprepareResourcesRequest) (*drapb.NodeUnprepareResourcesResponse, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	resp := &drapb.NodeUnprepareResourcesResponse{Claims: map[string]*drapb.NodeUnprepareResourceResponse{}}
+	if req == nil {
+		return resp, nil
+	}
 	for _, claim := range req.Claims {
+		if claim == nil {
+			continue
+		}
 		// Remove the spec before releasing the device. If the removal fails,
 		// the claim stays allocated and a retry can still remove the spec; the
 		// opposite order would free the device while a stale spec remains.
@@ -118,6 +141,8 @@ func (s *Server) Recover() error {
 	if s.state == nil {
 		return nil
 	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	entries, err := s.state.Load()
 	if err != nil {
 		return fmt.Errorf("driver: load state: %w", err)
@@ -199,9 +224,15 @@ func (s *Server) prepareClaim(ctx context.Context, kubeClaim *drapb.Claim) *drap
 	if kubeClaim.Uid == "" {
 		return &drapb.NodePrepareResourceResponse{Error: "claim has no UID"}
 	}
+	if s.getClaim == nil {
+		return &drapb.NodePrepareResourceResponse{Error: "claim getter is not configured"}
+	}
 	claim, err := s.getClaim(ctx, kubeClaim.Namespace, kubeClaim.Name)
 	if err != nil {
 		return &drapb.NodePrepareResourceResponse{Error: fmt.Sprintf("fetch claim %s/%s: %v", kubeClaim.Namespace, kubeClaim.Name, err)}
+	}
+	if claim == nil {
+		return &drapb.NodePrepareResourceResponse{Error: fmt.Sprintf("fetch claim %s/%s: getter returned no claim", kubeClaim.Namespace, kubeClaim.Name)}
 	}
 	if string(claim.UID) != kubeClaim.Uid {
 		return &drapb.NodePrepareResourceResponse{Error: fmt.Sprintf("claim %s/%s has UID %s, not %s", kubeClaim.Namespace, kubeClaim.Name, claim.UID, kubeClaim.Uid)}
@@ -218,6 +249,14 @@ func (s *Server) prepareClaim(ctx context.Context, kubeClaim *drapb.Claim) *drap
 	}
 	if len(results) == 0 {
 		return &drapb.NodePrepareResourceResponse{Error: fmt.Sprintf("claim %s/%s allocates no device from driver %s", kubeClaim.Namespace, kubeClaim.Name, s.driverName)}
+	}
+	seenResult := make(map[string]struct{}, len(results))
+	for _, result := range results {
+		key := result.Pool + "\x00" + result.Device
+		if _, duplicate := seenResult[key]; duplicate {
+			return &drapb.NodePrepareResourceResponse{Error: fmt.Sprintf("claim %s/%s repeats allocated device %s/%s", kubeClaim.Namespace, kubeClaim.Name, result.Pool, result.Device)}
+		}
+		seenResult[key] = struct{}{}
 	}
 	podUID := kubeClaim.Uid
 	for _, consumer := range claim.Status.ReservedFor {

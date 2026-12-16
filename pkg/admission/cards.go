@@ -84,6 +84,17 @@ func findCard(cards []model.Card, node, cardID string) (model.Card, bool) {
 // when it was taken; subtracting those conservatively prevents sequential
 // requests from reusing the same free capacity while the snapshot is unchanged.
 func effectiveCard(card model.Card, leases []model.Lease) model.Card {
+	remaining := card.SliceCount - card.UsedSlices
+	if remaining < 0 {
+		remaining = 0
+	}
+	maxFree := card.DeclaredFreeMiB
+	if card.MeasuredFreeMiB > maxFree {
+		maxFree = card.MeasuredFreeMiB
+	}
+	if maxFree < 0 {
+		maxFree = 0
+	}
 	postSlices := 0
 	var postMemory int64
 	for _, l := range leases {
@@ -93,11 +104,22 @@ func effectiveCard(card model.Card, leases []model.Lease) model.Card {
 		if l.Placement.CardID != card.ID || !lease.OverlaysCardSnapshot(l, card.MeasuredAtMillis) {
 			continue
 		}
-		postSlices += l.Slices
-		postMemory += l.MemoryMiB
+		if l.Slices > 0 && postSlices < remaining {
+			if l.Slices >= remaining-postSlices {
+				postSlices = remaining
+			} else {
+				postSlices += l.Slices
+			}
+		}
+		if l.MemoryMiB > 0 && postMemory < maxFree {
+			if l.MemoryMiB >= maxFree-postMemory {
+				postMemory = maxFree
+			} else {
+				postMemory += l.MemoryMiB
+			}
+		}
 	}
 	if postSlices > 0 {
-		remaining := card.SliceCount - card.UsedSlices
 		if postSlices >= remaining {
 			card.UsedSlices = card.SliceCount
 		} else {

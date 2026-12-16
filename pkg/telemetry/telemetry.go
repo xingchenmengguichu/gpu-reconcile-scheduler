@@ -100,7 +100,7 @@ func ParseSnapshot(data []byte, nowMillis, maxAgeMillis int64) ([]model.Card, Sn
 			return nil, snapshot, fmt.Errorf("telemetry: card %q has unknown form %q", c.ID, c.Form)
 		}
 		stale := false
-		if c.UsedMiB > c.MemoryMiB || c.FreeMiB > c.MemoryMiB || c.FreeMiB+c.UsedMiB > c.MemoryMiB {
+		if !model.ValidMemorySplit(c.MemoryMiB, c.FreeMiB, c.UsedMiB) {
 			stale = true
 		}
 		if c.SensitiveUsedMiB < 0 || c.SensitiveUsedMiB > c.UsedMiB || c.SensitiveUsedMiB > c.MemoryMiB {

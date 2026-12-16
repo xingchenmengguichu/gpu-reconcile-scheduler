@@ -56,8 +56,19 @@ func (w *CDIWriter) Write(claimUID string, devices []PreparedDevice) error {
 	if len(devices) == 0 {
 		return fmt.Errorf("cdi: claim %q has no prepared devices", claimUID)
 	}
+	if claimUID == "" {
+		return fmt.Errorf("cdi: claim UID is required")
+	}
 	entries := make([]cdiDevice, 0, len(devices))
+	seen := make(map[string]struct{}, len(devices))
 	for _, device := range devices {
+		if device.DeviceName == "" {
+			return fmt.Errorf("cdi: claim %q has an empty device name", claimUID)
+		}
+		if _, duplicate := seen[device.DeviceName]; duplicate {
+			return fmt.Errorf("cdi: claim %q repeats device %q", claimUID, device.DeviceName)
+		}
+		seen[device.DeviceName] = struct{}{}
 		entries = append(entries, cdiDevice{
 			Name: device.DeviceName,
 			ContainerEdits: cdiEdits{
@@ -93,17 +104,26 @@ func (w *CDIWriter) Write(claimUID string, devices []PreparedDevice) error {
 		os.Remove(file.Name())
 		return fmt.Errorf("cdi: write spec: %w", err)
 	}
+	if err := os.Chmod(file.Name(), 0o644); err != nil {
+		file.Close()
+		os.Remove(file.Name())
+		return fmt.Errorf("cdi: chmod spec: %w", err)
+	}
+	if err := file.Sync(); err != nil {
+		file.Close()
+		os.Remove(file.Name())
+		return fmt.Errorf("cdi: sync spec: %w", err)
+	}
 	if err := file.Close(); err != nil {
 		os.Remove(file.Name())
 		return fmt.Errorf("cdi: close spec: %w", err)
 	}
-	if err := os.Chmod(file.Name(), 0o644); err != nil {
-		os.Remove(file.Name())
-		return fmt.Errorf("cdi: chmod spec: %w", err)
-	}
 	if err := os.Rename(file.Name(), path); err != nil {
 		os.Remove(file.Name())
 		return fmt.Errorf("cdi: rename spec: %w", err)
+	}
+	if err := syncDir(w.Dir); err != nil {
+		return fmt.Errorf("cdi: sync dir: %w", err)
 	}
 	return nil
 }
@@ -113,6 +133,11 @@ func (w *CDIWriter) Remove(claimUID string) error {
 	err := os.Remove(w.specPath(claimUID))
 	if err != nil && !os.IsNotExist(err) {
 		return fmt.Errorf("cdi: remove spec for claim %q: %w", claimUID, err)
+	}
+	if err == nil {
+		if err := syncDir(w.Dir); err != nil {
+			return fmt.Errorf("cdi: sync dir: %w", err)
+		}
 	}
 	return nil
 }
