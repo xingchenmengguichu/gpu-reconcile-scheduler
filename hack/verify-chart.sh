@@ -177,6 +177,14 @@ fi
 if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token --set admission.auditBackups=0 >/dev/null 2>&1; then
   fail "admission mode must reject zero auditBackups when rotation is enabled"
 fi
+compressed_audit="$(render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token --set admission.auditCompress=true)"
+grep -q -- '-audit-compress=true' <<<"$compressed_audit" || fail "admission audit compression flag missing"
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token --set admission.auditCompress=true --set admission.auditMaxBytes=0 >/dev/null 2>&1; then
+  fail "admission mode must reject auditCompress without positive auditMaxBytes"
+fi
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token --set admission.auditCompress=true --set admission.auditLog= >/dev/null 2>&1; then
+  fail "admission mode must reject auditCompress without auditLog"
+fi
 callers="$(render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set admission.authConfigSecret=ci-callers)"
 grep -q -- '-auth-config=/etc/gpu-reconcile/auth/callers.json' <<<"$callers" || fail "admission auth-config flag missing"
 grep -q 'name: admission-auth-config' <<<"$callers" || fail "admission auth-config volume or mount missing"
