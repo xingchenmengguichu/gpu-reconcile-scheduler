@@ -73,11 +73,12 @@ func TestRunbookNamesAllManifestFields(t *testing.T) {
 	}
 	text := string(runbook)
 	for _, field := range []string{
-		"scheduler:", "version:", "image:", "chart:", "hardware:", "workload:",
-		"config:", "runs:", "metrics:", "operator:", "rawLogs:",
+		"scheduler", "version", "image", "chart", "hardware", "workload",
+		"config", "runs", "metrics", "operator", "rawLogs",
 	} {
-		if !strings.Contains(text, field) {
-			t.Errorf("runbook manifest example is missing %q", field)
+		key := `"` + field + `":`
+		if !strings.Contains(text, key) {
+			t.Errorf("runbook manifest example is missing JSON field %s", key)
 		}
 	}
 }
