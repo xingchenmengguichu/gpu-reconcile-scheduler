@@ -59,4 +59,17 @@ if grep -q -- '-admin-addr' <<<"$admission"; then
   fail "admission overlay must not render the extender admin listener"
 fi
 
+hardened="$(render deploy/kustomize/overlay/dev-admission-hardened)"
+grep -q -- '-auth-config=/etc/gpu-reconcile/auth/callers.json' <<<"$hardened" || fail "hardened overlay auth-config flag missing"
+grep -q 'name: admission-auth-config' <<<"$hardened" || fail "hardened overlay auth-config volume/mount missing"
+grep -q 'secretName: gpu-reconcile-scheduler-admission-auth-config' <<<"$hardened" || fail "hardened overlay auth-config secret missing"
+if grep -q 'name: ADMISSION_AUTH_TOKEN' <<<"$hardened"; then
+  fail "hardened overlay must not set ADMISSION_AUTH_TOKEN"
+fi
+grep -q -- '-tls-cert=/etc/gpu-reconcile/tls/tls.crt' <<<"$hardened" || fail "hardened overlay TLS cert flag missing"
+grep -q -- '-tls-key=/etc/gpu-reconcile/tls/tls.key' <<<"$hardened" || fail "hardened overlay TLS key flag missing"
+grep -q 'secretName: gpu-reconcile-scheduler-admission-tls' <<<"$hardened" || fail "hardened overlay TLS secret missing"
+grep -q 'scheme: HTTPS' <<<"$hardened" || fail "hardened overlay probe scheme missing"
+grep -q 'prometheus.io/scheme: https' <<<"$hardened" || fail "hardened overlay Prometheus scheme annotation missing"
+
 echo "kustomize: render fixtures passed"

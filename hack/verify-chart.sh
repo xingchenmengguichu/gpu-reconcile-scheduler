@@ -123,6 +123,24 @@ fi
 if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token --set admission.auditBackups=0 >/dev/null 2>&1; then
   fail "admission mode must reject zero auditBackups when rotation is enabled"
 fi
+callers="$(render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set admission.authConfigSecret=ci-callers)"
+grep -q -- '-auth-config=/etc/gpu-reconcile/auth/callers.json' <<<"$callers" || fail "admission auth-config flag missing"
+grep -q 'name: admission-auth-config' <<<"$callers" || fail "admission auth-config volume or mount missing"
+grep -q 'secretName: ci-callers' <<<"$callers" || fail "admission auth-config secret reference missing"
+if grep -q 'ADMISSION_AUTH_TOKEN' <<<"$callers"; then
+  fail "admission auth-config mode must not set ADMISSION_AUTH_TOKEN"
+fi
+custom_callers="$(render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set admission.authConfigSecret=ci-callers --set admission.authConfigKey=named.json --set admission.authConfigMountPath=/etc/gpu/auth/)"
+grep -q -- '-auth-config=/etc/gpu/auth/named.json' <<<"$custom_callers" || fail "custom auth-config key/path not rendered"
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token --set admission.authConfigSecret=ci-callers >/dev/null 2>&1; then
+  fail "admission mode must reject both auth.existingSecret and admission.authConfigSecret"
+fi
+if render --set admission.authConfigSecret=ci-callers >/dev/null 2>&1; then
+  fail "extender mode must reject admission.authConfigSecret"
+fi
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set admission.authConfigSecret=ci-callers --set admission.authConfigKey= >/dev/null 2>&1; then
+  fail "admission mode must reject an empty authConfigKey"
+fi
 if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json >/dev/null 2>&1; then
   fail "admission mode must require auth or explicit unauthenticated opt-in"
 fi

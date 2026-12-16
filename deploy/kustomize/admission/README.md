@@ -18,15 +18,24 @@ enforcement.
 | `deployment.yaml` | One-replica `serve` Deployment with Recreate and PVC mount |
 | `service.yaml` | ClusterIP Service on port 8080 |
 | `pvc.yaml` | ReadWriteOnce journal/audit PVC |
-| `../overlay/dev-admission/kustomization.yaml` | Namespace, `dev` image tag, and dev label |
+| `../overlay/dev-admission/kustomization.yaml` | Namespace, `dev` image tag, dev label, shared-token Secret mode |
+| `../overlay/dev-admission-hardened/kustomization.yaml` | Named-caller `-auth-config` Secret and TLS Secret, HTTPS probes, no shared-token env |
 
-The Deployment expects two external objects in the target namespace:
+The base Deployment expects two external objects in the target namespace:
 
 - Secret `gpu-reconcile-scheduler-admission-auth` with key `token` (bearer
   token for the admission API);
 - ConfigMap `gpu-reconcile-scheduler-admission-snapshot` with key
   `snapshot.json` (the trusted telemetry snapshot shape produced by
   `gpu-reconcile-scheduler telemetry collect`).
+
+The hardened overlay expects instead:
+
+- Secret `gpu-reconcile-scheduler-admission-auth-config` with key
+  `callers.json` (the `serve -auth-config` JSON with named callers/tenants);
+- TLS Secret `gpu-reconcile-scheduler-admission-tls` with keys `tls.crt` and
+  `tls.key`;
+- the same snapshot ConfigMap.
 
 ## Deploy
 
@@ -44,6 +53,14 @@ kubectl -n gpu-reconcile-system create configmap \
 # Point the overlay or Deployment at an image the cluster can pull, for
 # example with `kubectl set image` or an overlay patch, then:
 kubectl apply -k deploy/kustomize/overlay/dev-admission
+
+# Hardened named-caller + TLS mode instead:
+kubectl -n gpu-reconcile-system create secret generic \
+  gpu-reconcile-scheduler-admission-auth-config \
+  --from-file=callers.json=/path/to/callers.json
+kubectl -n gpu-reconcile-system create secret tls \
+  gpu-reconcile-scheduler-admission-tls --cert=tls.crt --key=tls.key
+kubectl apply -k deploy/kustomize/overlay/dev-admission-hardened
 ```
 
 To deploy without the dev overlay's namespace and image tag, edit the base or
@@ -64,15 +81,17 @@ bash hack/verify-kustomize.sh
 - Kustomize does not add the Helm `resource-policy: keep` annotation. Do not
   delete the PVC casually; snapshot or copy the journal and audit file before
   pruning/replacing it.
-- TLS is not configured in this base. Add a TLS Secret mount and
-  `-tls-cert`/`-tls-key` args in your overlay, or terminate TLS in front of
-  the Service.
+- The base uses the single shared-token Secret mode and listens on HTTP.
+  Use `overlay/dev-admission-hardened` for named callers via `-auth-config` and
+  TLS on port 8080 (probes switch to HTTPS); or terminate TLS in front of the
+  Service. TLS certificates are mounted from the TLS Secret and are not
+  reloaded without a restart.
 - The snapshot ConfigMap is static. Replace it with a projected volume,
   persistent volume, or sidecar update in environments where telemetry
   changes continuously; the service re-reads the file on every request.
-- Authenticated callers can use named identities only through
-  `serve -auth-config`; this base uses the single shared `ADMIN`-style bearer
-  token from the Secret. See [RFC 0002](../../../docs/rfcs/0002-admission-service-integration.md)
+- Authenticated callers can use named identities through the hardened
+  overlay's `-auth-config`; the base uses the shared token from the Secret.
+  See [RFC 0002](../../../docs/rfcs/0002-admission-service-integration.md)
   and [CLI](../../../docs/integrations/cli.md).
 - No high availability, device enforcement, or production readiness is
   claimed.
