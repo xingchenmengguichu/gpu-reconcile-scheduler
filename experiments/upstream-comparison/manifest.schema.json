@@ -85,7 +85,7 @@
       "required": ["approvedBy", "approvedAt", "environment"],
       "properties": {
         "approvedBy": {"type": "string", "minLength": 1},
-        "approvedAt": {"type": "string", "minLength": 1, "description": "RFC3339 or YYYY-MM-DD"},
+        "approvedAt": {"type": "string", "minLength": 1, "description": "RFC3339 or date-only value"},
         "environment": {"type": "string", "minLength": 1}
       }
     },

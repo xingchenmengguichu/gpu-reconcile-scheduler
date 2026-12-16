@@ -167,7 +167,7 @@ func validateManifest(m Manifest, workloadCSV []byte) error {
 		return fmt.Errorf("upstream manifest: operator.approvedBy and operator.environment are required")
 	}
 	if _, err := parseApprovedAt(m.Operator.ApprovedAt); err != nil {
-		return fmt.Errorf("upstream manifest: operator.approvedAt %q must be RFC3339 or YYYY-MM-DD", m.Operator.ApprovedAt)
+		return fmt.Errorf("upstream manifest: operator.approvedAt %q must be an RFC3339 timestamp or date-only value", m.Operator.ApprovedAt)
 	}
 	if strings.TrimSpace(m.RawLogs) == "" {
 		return fmt.Errorf("upstream manifest: rawLogs is required")

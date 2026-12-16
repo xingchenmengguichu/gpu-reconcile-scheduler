@@ -77,7 +77,7 @@ valid YAML 1.2) with the pinned fields:
 }
 ```
 
-`operator.approvedAt` accepts RFC3339 or `YYYY-MM-DD`; `config.maxAge` must be a
+`operator.approvedAt` accepts RFC3339 or a date-only value; `config.maxAge` must be a
 non-negative Go duration. Validate the manifest and workload digest before
 adding any result row:
 
