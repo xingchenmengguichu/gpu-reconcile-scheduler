@@ -132,10 +132,14 @@ the manual copy sequence below remains valid.
    note before stopping the pod when possible.
 3. Restore only after removing the old writer: run `backup restore -input
    <backup-dir> -journal <target> [-audit-log <target>]` (add `-force` only
-   when deliberately replacing targets). If using manual copy, copy both files
+   when deliberately replacing targets or removing stale audit segments). If
+   using manual copy, copy both files
    as a pair with UID/GID 65532 ownership and mode `0600`. A corrupt or
    truncated journal or audit log fails startup closed; do not truncate or
-   hand-edit records to make it boot.
+   hand-edit records to make it boot. If a restore is interrupted or fails
+   mid-install, `<journal>.restore-in-progress` remains and startup fails
+   closed; inspect the rollback/target state, restore a consistent pair from
+   backup, and remove the marker only after verification.
 4. Before scaling back to one replica, optionally validate the journal with
    `gpu-reconcile-scheduler recover -journal <path> -snapshot <snapshot.json>`
    or start `serve` with the trusted snapshot and check `/status` and
