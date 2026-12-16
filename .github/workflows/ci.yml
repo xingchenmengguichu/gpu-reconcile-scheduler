@@ -254,7 +254,7 @@ jobs:
           cache-dependency-path: go.mod
 
       - name: Dashboard JSON tests
-        run: go test ./test/dashboards
+        run: go test ./test/dashboards ./test/observability
 
       - name: Observability check script
         run: |
