@@ -91,12 +91,12 @@ the extender does not change CPU-only scheduling.
 
 | Pod field | Extender field | Rule |
 |---|---|---|
-| `nvidia.com/gpu` (sum over containers) | `Slices` | Integer only; `500m` is rejected. |
-| `nvidia.com/gpumem` (sum over containers) | `MemoryMiB` | Integer MiB. |
+| `nvidia.com/gpu` (containers + restartable sidecars, max with regular init containers) | `Slices` | Exact non-negative integer quantity; fractional results such as `500m` are rejected. |
+| `nvidia.com/gpumem` (same Kubernetes aggregation, plus `spec.overhead`) | `MemoryMiB` | Exact non-negative integer MiB. |
 | `metadata.namespace/name` | `ID` | Used in reasons and logs. |
 | `spec.priority` | `Priority` | Preemption ordering. |
-| `gpu-reconcile/slices` | `Slices` | Overrides the extended resource. |
-| `gpu-reconcile/memory-mib` | `MemoryMiB` | Overrides the extended resource. |
+| `gpu-reconcile/slices` | `Slices` | Raises the extended resource; a lower value is rejected. |
+| `gpu-reconcile/memory-mib` | `MemoryMiB` | Raises the extended resource; a lower value is rejected. |
 | `gpu-reconcile/sensitive` | `Sensitive` | Boolean; enables the interference score. |
 | `gpu-reconcile/tenant` | `Tenant` | Free-form tenant label. |
 | `gpu-reconcile/card` | victim card | Preemption simulation only. |
