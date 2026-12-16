@@ -109,14 +109,18 @@ func TestStoreCallerOwnershipOnTransitions(t *testing.T) {
 		t.Fatalf("complete by owner: %v", err)
 	}
 
-	// A lease written without caller metadata remains operable by any caller
-	// for backward compatibility with legacy journals.
+	// A lease written without caller metadata is a legacy unowned lease.
+	// Named callers cannot mutate it; the shared-token admin compatibility
+	// path can still release it during migration.
 	legacy, err := store.Admit(model.Pod{ID: "pod-legacy", Slices: 1, MemoryMiB: 1024}, placement, card, 1300)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := store.CompleteAs(legacy.ID, "scheduler-b", 1400); err != nil {
-		t.Fatalf("complete legacy lease: %v", err)
+	if _, err := store.CompleteAs(legacy.ID, "scheduler-b", 1400); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("named caller complete legacy lease: err = %v, want ErrForbidden", err)
+	}
+	if _, _, err := store.CompleteWithOptions(legacy.ID, 1400, TransitionOptions{Caller: "default", Admin: true}); err != nil {
+		t.Fatalf("admin complete legacy lease: %v", err)
 	}
 }
 
