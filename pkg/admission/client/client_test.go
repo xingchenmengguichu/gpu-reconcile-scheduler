@@ -49,10 +49,76 @@ func newServer(t *testing.T) (*httptest.Server, string) {
 }
 
 func TestClientRejectsInvalidConfig(t *testing.T) {
-	for _, base := range []string{"", "not-a-url", "ftp://example.invalid"} {
+	for _, base := range []string{
+		"", "not-a-url", "ftp://example.invalid", "http://user:pass@example.test",
+		"http://example.test?x=1", "http://example.test/#frag", "http://:80", "http:///path",
+	} {
 		if _, err := New(base, ""); err == nil {
 			t.Errorf("New(%q) succeeded, want error", base)
 		}
+	}
+}
+
+func TestClientRejectsRedirects(t *testing.T) {
+	var targetHits int
+	var targetAuth string
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHits++
+		targetAuth = r.Header.Get("Authorization")
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(target.Close)
+	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/status", http.StatusTemporaryRedirect)
+	}))
+	t.Cleanup(redirect.Close)
+	c, err := NewWithConfig(Config{BaseURL: redirect.URL, Token: "secret", HTTPClient: &http.Client{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = c.Status(context.Background())
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusTemporaryRedirect {
+		t.Fatalf("redirect status error = %v, want 307 APIError", err)
+	}
+	if targetHits != 0 || targetAuth != "" {
+		t.Fatalf("redirect was followed: hits=%d auth=%q", targetHits, targetAuth)
+	}
+}
+
+func TestClientRejectsEmptyOrUnknownJSONResponses(t *testing.T) {
+	for name, body := range map[string]string{
+		"empty":          "",
+		"unknown field":  `{"leaves":[]}`,
+		"trailing value": `{"epoch":1}{}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, body)
+			}))
+			defer server.Close()
+			c, err := New(server.URL, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			status, err := c.Status(context.Background())
+			if err == nil {
+				t.Fatalf("Status accepted %s response: %+v", name, status)
+			}
+		})
+	}
+	// Ready has no response body to decode and still accepts an empty 204.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	c, err := New(server.URL, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Ready(context.Background()); err != nil {
+		t.Fatalf("Ready rejected 204: %v", err)
 	}
 }
 
