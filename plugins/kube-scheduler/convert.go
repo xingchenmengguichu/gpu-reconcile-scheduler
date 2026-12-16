@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	v1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/extender"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
@@ -99,12 +100,18 @@ func fromKubePod(pod *v1.Pod) (model.Pod, error) {
 		if err != nil || value < 0 {
 			return model.Pod{}, fmt.Errorf("kubescheduler: pod %q has an invalid %s annotation", id, extender.AnnotationSlices)
 		}
+		if value < slices {
+			return model.Pod{}, fmt.Errorf("kubescheduler: pod %q %s annotation %d is below the requested %d", id, extender.AnnotationSlices, value, slices)
+		}
 		slices = value
 	}
 	if raw := strings.TrimSpace(annotations[extender.AnnotationMemoryMiB]); raw != "" {
 		value, err := strconv.ParseInt(raw, 10, 64)
 		if err != nil || value < 0 {
 			return model.Pod{}, fmt.Errorf("kubescheduler: pod %q has an invalid %s annotation", id, extender.AnnotationMemoryMiB)
+		}
+		if value < memory {
+			return model.Pod{}, fmt.Errorf("kubescheduler: pod %q %s annotation %d is below the requested %d", id, extender.AnnotationMemoryMiB, value, memory)
 		}
 		memory = value
 	}
@@ -145,20 +152,45 @@ func podResource(pod *v1.Pod, name v1.ResourceName) (int64, error) {
 		}
 		sum += value
 	}
+	// Restartable init containers (sidecars) run alongside the application
+	// containers and add to the pod request. Regular init containers are
+	// scheduled as a peak, so the pod needs the larger of the two values.
 	maxInit := int64(0)
 	for i := range pod.Spec.InitContainers {
-		value, err := containerResource(pod, &pod.Spec.InitContainers[i], name)
+		container := &pod.Spec.InitContainers[i]
+		value, err := containerResource(pod, container, name)
 		if err != nil {
 			return 0, err
+		}
+		if restartsAlways(container) {
+			if value > math.MaxInt64-sum {
+				return 0, fmt.Errorf("kubescheduler: pod %q %s overflows", pod.Name, name)
+			}
+			sum += value
+			continue
 		}
 		if value > maxInit {
 			maxInit = value
 		}
 	}
 	if maxInit > sum {
-		return maxInit, nil
+		sum = maxInit
+	}
+	if quantity, ok := pod.Spec.Overhead[name]; ok {
+		value, err := quantityResource(pod.Name, name, quantity)
+		if err != nil {
+			return 0, err
+		}
+		if value > math.MaxInt64-sum {
+			return 0, fmt.Errorf("kubescheduler: pod %q %s overflows", pod.Name, name)
+		}
+		sum += value
 	}
 	return sum, nil
+}
+
+func restartsAlways(container *v1.Container) bool {
+	return container.RestartPolicy != nil && *container.RestartPolicy == v1.ContainerRestartPolicyAlways
 }
 
 func containerResource(pod *v1.Pod, container *v1.Container, name v1.ResourceName) (int64, error) {
@@ -169,12 +201,16 @@ func containerResource(pod *v1.Pod, container *v1.Container, name v1.ResourceNam
 	if !ok {
 		return 0, nil
 	}
+	return quantityResource(pod.Name, name, quantity)
+}
+
+func quantityResource(podName string, name v1.ResourceName, quantity resource.Quantity) (int64, error) {
 	if quantity.MilliValue()%1000 != 0 {
-		return 0, fmt.Errorf("kubescheduler: pod %q %s value %q is not an integer", pod.Name, name, quantity.String())
+		return 0, fmt.Errorf("kubescheduler: pod %q %s value %q is not an integer", podName, name, quantity.String())
 	}
 	value := quantity.Value()
 	if value < 0 {
-		return 0, fmt.Errorf("kubescheduler: pod %q %s value %q is negative", pod.Name, name, quantity.String())
+		return 0, fmt.Errorf("kubescheduler: pod %q %s value %q is negative", podName, name, quantity.String())
 	}
 	return value, nil
 }

@@ -21,7 +21,7 @@ If the extender serves TLS (`-tls-cert` and `-tls-key`), set the scrape scheme t
 | `extender_request_duration_seconds` | histogram | `method` | Request latency |
 | `reconcile_decisions_total` | counter | `decision`, `reason`, `node`, `card` | Gate decisions per card |
 | `reconcile_gap_mib` | gauge | `node`, `card` | Declared free minus measured free memory |
-| `directory_stale_cards` | gauge | `node`, `card` | 1 when the last sample is stale, 0 otherwise |
+| `directory_stale_cards` | gauge | `node`, `card` | 1 when the gate considers the sample stale (flag, future timestamp, or older than max age), 0 otherwise |
 | `feasibility_rejections_total` | counter | `reason`, `node`, `card` | Hard-constraint failures after the gate passes |
 | `telemetry_ingest_total` | counter | `result` | Admin telemetry push attempts (`ok` or `rejected`) |
 | `inventory_load_errors_total` | counter | none | Pod inventory read, parse, or age failures during standard preempt (meta victims still pass through) |

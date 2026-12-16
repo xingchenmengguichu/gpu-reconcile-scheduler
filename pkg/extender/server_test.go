@@ -312,3 +312,23 @@ func TestPreemptPlan(t *testing.T) {
 		t.Fatalf("unexpected plan: %+v", resp)
 	}
 }
+
+func TestFilterStaleGaugeUsesGateAge(t *testing.T) {
+	h := NewHandler(reconcile.Gate{MarginMiB: 0, MaxAgeMillis: 1000}, metrics.New())
+	req := protocol.FilterRequest{
+		Pod: protocol.Pod{ID: "pod-0", Slices: 1, MemoryMiB: 1024},
+		Cards: []protocol.Card{{
+			ID: "card-0", Node: "node-0", SliceCount: 4, MemoryMiB: 8192,
+			DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192,
+			MeasuredAtMillis: time.Now().Add(-2 * time.Second).UnixMilli(),
+		}},
+	}
+	post(t, h.filter, req)
+	rec := httptest.NewRecorder()
+	h.metrics(rec, httptest.NewRequest(http.MethodGet, "/metrics", nil))
+	out := rec.Body.String()
+	want := `directory_stale_cards{card="card-0",node="node-0"} 1`
+	if !strings.Contains(out, want) {
+		t.Fatalf("stale gauge did not include max-age:\n%s", out)
+	}
+}

@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"log"
 	"math"
+	"math/big"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -116,7 +117,8 @@ type MetaVictims struct {
 
 // ExtenderContainer is the subset of corev1.Container this extender reads.
 type ExtenderContainer struct {
-	Resources struct {
+	RestartPolicy string `json:"restartPolicy,omitempty"`
+	Resources     struct {
 		Requests map[string]json.RawMessage `json:"requests"`
 		Claims   []json.RawMessage          `json:"claims"`
 	} `json:"resources"`
@@ -131,10 +133,11 @@ type ExtenderPod struct {
 		Annotations map[string]string `json:"annotations"`
 	} `json:"metadata"`
 	Spec struct {
-		Priority       *int32              `json:"priority"`
-		Containers     []ExtenderContainer `json:"containers"`
-		InitContainers []ExtenderContainer `json:"initContainers"`
-		ResourceClaims []json.RawMessage   `json:"resourceClaims"`
+		Priority       *int32                     `json:"priority"`
+		Containers     []ExtenderContainer        `json:"containers"`
+		InitContainers []ExtenderContainer        `json:"initContainers"`
+		Overhead       map[string]json.RawMessage `json:"overhead"`
+		ResourceClaims []json.RawMessage          `json:"resourceClaims"`
 	} `json:"spec"`
 }
 
@@ -802,11 +805,11 @@ func extenderPod(pod *ExtenderPod) (model.Pod, error) {
 		}
 	}
 	annotations := pod.Metadata.Annotations
-	slices, err := podRequest(id, pod.Spec.Containers, pod.Spec.InitContainers, resourceGPU)
+	slices, err := podRequest(id, pod.Spec.Containers, pod.Spec.InitContainers, pod.Spec.Overhead, resourceGPU)
 	if err != nil {
 		return model.Pod{}, err
 	}
-	memory, err := podRequest(id, pod.Spec.Containers, pod.Spec.InitContainers, resourceGPUMemoryMiB)
+	memory, err := podRequest(id, pod.Spec.Containers, pod.Spec.InitContainers, pod.Spec.Overhead, resourceGPUMemoryMiB)
 	if err != nil {
 		return model.Pod{}, err
 	}
@@ -815,12 +818,18 @@ func extenderPod(pod *ExtenderPod) (model.Pod, error) {
 		if err != nil || value < 0 {
 			return model.Pod{}, fmt.Errorf("extender: pod %q has an invalid %s annotation", id, AnnotationSlices)
 		}
+		if value < slices {
+			return model.Pod{}, fmt.Errorf("extender: pod %q %s annotation %d is below the requested %d", id, AnnotationSlices, value, slices)
+		}
 		slices = value
 	}
 	if raw := strings.TrimSpace(annotations[AnnotationMemoryMiB]); raw != "" {
 		value, err := strconv.ParseInt(raw, 10, 64)
 		if err != nil || value < 0 {
 			return model.Pod{}, fmt.Errorf("extender: pod %q has an invalid %s annotation", id, AnnotationMemoryMiB)
+		}
+		if value < memory {
+			return model.Pod{}, fmt.Errorf("extender: pod %q %s annotation %d is below the requested %d", id, AnnotationMemoryMiB, value, memory)
 		}
 		memory = value
 	}
@@ -850,7 +859,7 @@ func extenderPod(pod *ExtenderPod) (model.Pod, error) {
 	}, nil
 }
 
-func podRequest(podID string, app, init []ExtenderContainer, resource string) (int64, error) {
+func podRequest(podID string, app, init []ExtenderContainer, overhead map[string]json.RawMessage, resource string) (int64, error) {
 	const maxInt64Value = int64(^uint64(0) >> 1)
 	sum := int64(0)
 	for _, container := range app {
@@ -867,8 +876,9 @@ func podRequest(podID string, app, init []ExtenderContainer, resource string) (i
 		}
 		sum += value
 	}
-	// Kubernetes schedules a pod using the larger of the sum of app containers
-	// and the largest init container for each resource.
+	// Restartable init containers (sidecars) run alongside the application
+	// containers, so they add to the base request. Regular init containers are
+	// a startup peak, so the pod needs the larger of the two values.
 	maxInit := int64(0)
 	for _, container := range init {
 		raw, ok := container.Resources.Requests[resource]
@@ -879,12 +889,29 @@ func podRequest(podID string, app, init []ExtenderContainer, resource string) (i
 		if err != nil {
 			return 0, fmt.Errorf("extender: pod %q %s: %w", podID, resource, err)
 		}
+		if container.RestartPolicy == "Always" {
+			if value > maxInt64Value-sum {
+				return 0, fmt.Errorf("extender: pod %q %s overflows", podID, resource)
+			}
+			sum += value
+			continue
+		}
 		if value > maxInit {
 			maxInit = value
 		}
 	}
 	if maxInit > sum {
-		return maxInit, nil
+		sum = maxInit
+	}
+	if raw, ok := overhead[resource]; ok {
+		value, err := integerResource(raw)
+		if err != nil {
+			return 0, fmt.Errorf("extender: pod %q overhead %s: %w", podID, resource, err)
+		}
+		if value > maxInt64Value-sum {
+			return 0, fmt.Errorf("extender: pod %q %s overflows", podID, resource)
+		}
+		sum += value
 	}
 	return sum, nil
 }
@@ -904,15 +931,168 @@ func integerResource(raw json.RawMessage) (int64, error) {
 	if text == "" {
 		return 0, nil
 	}
-	if strings.HasSuffix(text, "m") || strings.ContainsAny(text, ".eE") {
+	return parseIntegerQuantity(text)
+}
+
+// parseIntegerQuantity parses the common Kubernetes resource quantity forms
+// and requires an exact non-negative integer. The standard extender stays
+// dependency-free, so this mirrors the integer subset of resource.Quantity
+// used by the kube-scheduler adapter: decimal and binary suffixes, milli
+// units, and decimal exponents are accepted only when the result is an exact
+// integer.
+func parseIntegerQuantity(text string) (int64, error) {
+	if text == "" {
+		return 0, fmt.Errorf("empty quantity")
+	}
+	if allDigits(text) {
+		value, err := strconv.ParseInt(text, 10, 64)
+		if err != nil {
+			return 0, err
+		}
+		return value, nil
+	}
+	sign := int64(1)
+	body := text
+	if body[0] == '+' || body[0] == '-' {
+		if body[0] == '-' {
+			sign = -1
+		}
+		body = body[1:]
+	}
+	if body == "" {
+		return 0, fmt.Errorf("value %q is not a valid quantity", text)
+	}
+	mantissaEnd := 0
+	dotSeen := false
+	for mantissaEnd < len(body) {
+		c := body[mantissaEnd]
+		if c >= '0' && c <= '9' {
+			mantissaEnd++
+			continue
+		}
+		if c == '.' && !dotSeen {
+			dotSeen = true
+			mantissaEnd++
+			continue
+		}
+		break
+	}
+	if mantissaEnd == 0 || body[:mantissaEnd] == "." {
+		return 0, fmt.Errorf("value %q is not a valid quantity", text)
+	}
+	mantissa := body[:mantissaEnd]
+	suffix := body[mantissaEnd:]
+	exponent := 0
+	if len(suffix) >= 2 && (suffix[0] == 'e' || suffix[0] == 'E') {
+		next := suffix[1]
+		if next == '+' || next == '-' || (next >= '0' && next <= '9') {
+			expText := suffix[1:]
+			if expText[0] == '+' {
+				expText = expText[1:]
+			}
+			value, err := strconv.Atoi(expText)
+			if err != nil || value < -1000 || value > 1000 {
+				return 0, fmt.Errorf("value %q has an invalid exponent", text)
+			}
+			exponent = value
+			suffix = ""
+		}
+	}
+	rat, ok := quantityRatio(mantissa, suffix, exponent)
+	if !ok {
+		return 0, fmt.Errorf("value %q is not a valid quantity", text)
+	}
+	rat.Mul(rat, big.NewRat(sign, 1))
+	if !rat.IsInt() {
 		return 0, fmt.Errorf("value %q is not an integer", text)
 	}
-	value, err := strconv.ParseInt(text, 10, 64)
-	if err != nil {
-		return 0, err
-	}
-	if value < 0 {
+	if rat.Sign() < 0 {
 		return 0, fmt.Errorf("value %q is negative", text)
 	}
-	return value, nil
+	if !rat.Num().IsInt64() {
+		return 0, fmt.Errorf("value %q overflows int64", text)
+	}
+	return rat.Num().Int64(), nil
+}
+
+func allDigits(text string) bool {
+	if text == "" {
+		return false
+	}
+	for _, c := range text {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func quantityRatio(mantissa, suffix string, exponent int) (*big.Rat, bool) {
+	parts := strings.SplitN(mantissa, ".", 2)
+	digits := parts[0]
+	fractionDigits := 0
+	if len(parts) == 2 {
+		digits += parts[1]
+		fractionDigits = len(parts[1])
+	}
+	if digits == "" {
+		return nil, false
+	}
+	numerator := new(big.Int)
+	if _, ok := numerator.SetString(digits, 10); !ok {
+		return nil, false
+	}
+	rat := new(big.Rat).SetInt(numerator)
+	scale := exponent - fractionDigits
+	if scale > 1000 || scale < -1000 {
+		return nil, false
+	}
+	if scale > 0 {
+		rat.Mul(rat, new(big.Rat).SetInt(pow10(scale)))
+	} else if scale < 0 {
+		rat.Quo(rat, new(big.Rat).SetInt(pow10(-scale)))
+	}
+	var multiplier *big.Rat
+	switch suffix {
+	case "":
+		multiplier = big.NewRat(1, 1)
+	case "n":
+		multiplier = big.NewRat(1, 1_000_000_000)
+	case "u":
+		multiplier = big.NewRat(1, 1_000_000)
+	case "m":
+		multiplier = big.NewRat(1, 1_000)
+	case "k":
+		multiplier = big.NewRat(1_000, 1)
+	case "M":
+		multiplier = big.NewRat(1_000_000, 1)
+	case "G":
+		multiplier = big.NewRat(1_000_000_000, 1)
+	case "T":
+		multiplier = big.NewRat(1_000_000_000_000, 1)
+	case "P":
+		multiplier = big.NewRat(1_000_000_000_000_000, 1)
+	case "E":
+		multiplier = big.NewRat(1_000_000_000_000_000_000, 1)
+	case "Ki":
+		multiplier = big.NewRat(1<<10, 1)
+	case "Mi":
+		multiplier = big.NewRat(1<<20, 1)
+	case "Gi":
+		multiplier = big.NewRat(1<<30, 1)
+	case "Ti":
+		multiplier = big.NewRat(1<<40, 1)
+	case "Pi":
+		multiplier = big.NewRat(1<<50, 1)
+	case "Ei":
+		multiplier = new(big.Rat).SetInt(new(big.Int).Lsh(big.NewInt(1), 60))
+	default:
+		return nil, false
+	}
+	rat.Mul(rat, multiplier)
+	return rat, true
+}
+
+func pow10(n int) *big.Int {
+	return new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(n)), nil)
 }
