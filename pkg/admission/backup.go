@@ -400,7 +400,11 @@ func discoverAuditBackups(path string) ([]int, error) {
 			continue
 		}
 		if found[index] {
-			return nil, fmt.Errorf("admission: audit backup segment %s.%d exists in both plain and gzip form", path, index)
+			plain := auditBackupPath(path, index)
+			if err := healDuplicateAuditBackup(plain, plain+".gz", index); err != nil {
+				return nil, err
+			}
+			continue
 		}
 		found[index] = true
 		if index > maxIndex {

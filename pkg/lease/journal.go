@@ -709,6 +709,10 @@ func (s *Store) createLease(pod model.Pod, placement model.Placement, card model
 		}
 		leases := s.manager.List()
 		if opts.RequestID != "" {
+			createKind := "admit"
+			if state == model.LeasePending {
+				createKind = "reserve"
+			}
 			for _, existing := range leases {
 				if existing.RequestID != opts.RequestID {
 					continue
@@ -717,6 +721,13 @@ func (s *Store) createLease(pod model.Pod, placement model.Placement, card model
 					existing.Slices != pod.Slices || existing.MemoryMiB != pod.MemoryMiB ||
 					existing.Tenant != pod.Tenant || existing.Sensitive != pod.Sensitive {
 					return fmt.Errorf("%w: request_id %q was already used for a different request", ErrConflict, opts.RequestID)
+				}
+				if existing.CreateKind != "" {
+					if existing.CreateKind != createKind ||
+						existing.Priority != pod.Priority ||
+						existing.DeadlineMillis != pod.DeadlineMillis {
+						return fmt.Errorf("%w: request_id %q was already used for a different request", ErrConflict, opts.RequestID)
+					}
 				}
 				if opts.Caller != "" && !opts.Admin && existing.Caller != opts.Caller {
 					return fmt.Errorf("%w: request_id %q belongs to another caller", ErrForbidden, opts.RequestID)
