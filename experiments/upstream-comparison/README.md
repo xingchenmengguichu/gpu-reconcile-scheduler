@@ -28,6 +28,25 @@ be claimed before it exists.
 
 Record the image digests, chart versions, and any values override in the result.
 
+## Manifest validation
+
+Each run records a strict JSON manifest (`runs/<scheduler>-<run-id>/manifest.json`,
+which is also valid YAML 1.2) matching `manifest.schema.json`. Validate one
+offline before adding any result rows:
+
+```bash
+go run ./experiments/upstream-comparison/cmd/validate \
+  -manifest runs/hami-run-1/manifest.json \
+  -workload experiments/upstream-comparison/workload.csv
+```
+
+The validator rejects unknown fields, trailing JSON values, unsupported
+scheduler names, unpinned image digests, missing chart/hardware/operator/raw-log
+fields, invalid durations/timestamps, empty metric definitions, and a workload
+SHA-256 that does not match the supplied workload file. It does not run a
+cluster or validate a result table, and the result table stays empty until an
+owner-approved run produces the manifest and raw logs.
+
 ## Metrics
 
 | Metric | Definition |
