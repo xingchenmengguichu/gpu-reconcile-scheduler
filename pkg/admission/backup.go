@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"time"
@@ -257,8 +258,11 @@ func VerifyBackup(dir string) (BackupManifest, error) {
 	if manifest.AuditBackups < 0 {
 		return BackupManifest{}, fmt.Errorf("admission: backup manifest has a negative audit backup count")
 	}
+	if manifest.AuditBackups > len(manifest.Files) {
+		return BackupManifest{}, fmt.Errorf("admission: backup manifest audit backup count %d exceeds listed files %d", manifest.AuditBackups, len(manifest.Files))
+	}
 	seen := make(map[string]bool, len(manifest.Files))
-	backupIndexes := make(map[int]bool, manifest.AuditBackups)
+	backupIndexes := make(map[int]bool, len(manifest.Files))
 	for _, entry := range manifest.Files {
 		if filepath.Base(entry.Name) != entry.Name || strings.HasPrefix(entry.Name, ".") {
 			return BackupManifest{}, fmt.Errorf("admission: backup manifest has unsafe file name %q", entry.Name)
@@ -474,10 +478,32 @@ func isBackupArtifactName(name string) bool {
 
 func canonicalRestorePath(path string) string {
 	abs, err := filepath.Abs(path)
-	if err == nil {
-		return filepath.Clean(abs)
+	if err != nil {
+		abs = path
 	}
-	return filepath.Clean(path)
+	abs = filepath.Clean(abs)
+	if resolved, ok := resolveSymlinksBestEffort(abs); ok {
+		abs = resolved
+	}
+	if runtime.GOOS == "windows" {
+		abs = strings.ToLower(abs)
+	}
+	return abs
+}
+
+func resolveSymlinksBestEffort(path string) (string, bool) {
+	if resolved, err := filepath.EvalSymlinks(path); err == nil {
+		return filepath.Clean(resolved), true
+	}
+	parent := filepath.Dir(path)
+	if parent == path {
+		return "", false
+	}
+	resolvedParent, ok := resolveSymlinksBestEffort(parent)
+	if !ok {
+		return "", false
+	}
+	return filepath.Join(resolvedParent, filepath.Base(path)), true
 }
 
 // isAuditSegmentPath reports whether candidate lies in the "<audit>.<n>[.gz]"
@@ -651,9 +677,18 @@ func readBackupManifest(dir string) (BackupManifest, error) {
 	if strings.TrimSpace(dir) == "" {
 		return BackupManifest{}, fmt.Errorf("admission: backup directory is empty")
 	}
-	data, err := os.ReadFile(filepath.Join(dir, BackupManifestName))
+	const maxManifestBytes = 4 << 20
+	file, err := os.Open(filepath.Join(dir, BackupManifestName))
 	if err != nil {
 		return BackupManifest{}, fmt.Errorf("admission: read backup manifest: %w", err)
+	}
+	data, err := io.ReadAll(io.LimitReader(file, maxManifestBytes+1))
+	_ = file.Close()
+	if err != nil {
+		return BackupManifest{}, fmt.Errorf("admission: read backup manifest: %w", err)
+	}
+	if len(data) > maxManifestBytes {
+		return BackupManifest{}, fmt.Errorf("admission: backup manifest exceeds %d bytes", maxManifestBytes)
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
@@ -710,10 +745,5 @@ func atomicWriteFile(path string, data []byte, mode os.FileMode) error {
 }
 
 func samePath(a, b string) bool {
-	absA, errA := filepath.Abs(a)
-	absB, errB := filepath.Abs(b)
-	if errA == nil && errB == nil {
-		return absA == absB
-	}
-	return filepath.Clean(a) == filepath.Clean(b)
+	return canonicalRestorePath(a) == canonicalRestorePath(b)
 }

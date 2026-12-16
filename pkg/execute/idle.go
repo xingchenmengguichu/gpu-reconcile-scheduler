@@ -201,8 +201,8 @@ func (r *IdleCUSUM) expire(leaseID string, nowMillis int64) bool {
 		return false
 	}
 	r.exec.releaseCapacity(l)
-	r.exec.Recorder.Reclaimed()
-	r.exec.Recorder.Record(model.Event{
+	r.exec.recordReclaimed()
+	r.exec.recordEvent(model.Event{
 		Kind: "reclaim", PodID: l.PodID, CardID: l.Placement.CardID,
 		AtMillis: nowMillis, Detail: "idle_cusum",
 	})
