@@ -119,7 +119,7 @@ Kubernetes 的术语沿用常规做法；HTTP 决策服务有两个入口：面�
 | 准入服务 | beta | 单写者 journal 准入 HTTP API（`serve`）：可信快照校验、命名调用方/租户白名单、逐租约所有权、租户范围 `/status`、提交时新鲜度重查、创建与迁移 `request_id` 幂等及压缩墓碑、生命周期/回收/保留、有界操作超时与忙锁 503、有界轮转及崩溃可恢复的可选 gzip 审计日志、有界 readiness/审计健康、带回滚标记与陈旧段清理的分阶段离线备份/校验/恢复、Prometheus 指标、Go 客户端与 adapter 租约委托及本地完成/回收辅助、Helm/kustomize PVC 与命名调用方/TLS overlay；不提供 HA |
 | 标准 kube-scheduler extender | beta | `/extender/{filter,prioritize,preempt}`；节点级，需要遥测快照；Kubernetes sidecar/overhead 转换与注解下限；不做设备挂载 |
 | Gang 与抢占规划 | beta | 全有或全无放置；抢占规划器与注入钩子带回滚的事务执行器；未接入集群 |
-| DRA driver（fixture） | prototype | `plugins/dra-driver`：ResourceSlice、CDI、kubelet 注册；单/双节点 kind conformance；合成设备 |
+| DRA driver（fixture） | prototype | `plugins/dra-driver`：Kubernetes 1.35 GA `resource.k8s.io/v1`/`dra.v1`、ResourceSlice、CDI、kubelet 注册；单/双节点 kind conformance；合成设备 |
 | Partition planner | prototype | 只输出放置计划；DRA/CDI 未实现 |
 | CLI 与 MCP | beta | 单一二进制，只读 MCP 工具、capacity audit 与单写者 journal `recover`/`serve` 命令 |
 | 可观测性栈 | beta | Prometheus、Alertmanager、Grafana、文件遥测、runbook；Helm 两种模式都渲染共享 recording rules |
@@ -128,7 +128,7 @@ Kubernetes 的术语沿用常规做法；HTTP 决策服务有两个入口：面�
 | kube-scheduler adapter | beta | tagged 适配器实现 PreFilter 校验/缓存、Kubernetes sidecar/overhead 转换及注解下限与各 hook（注入 CardSource），CI 测试；无真实集群运行或设备挂载 |
 | 真实 GPU 集群 | 未开始 | 只有单卡锚点；不声称生产可用 |
 
-> 已知缺口与当前状态维护在 [缺口台账](docs/operations/gap-register.md) 与 [评估](docs/architecture/assessment-2026-12.md)；仍开放的 owner 门控与自门控项目（G-26、G-66、G-67 等）以该台账为准。
+> 已知缺口与当前状态维护在 [缺口台账](docs/operations/gap-register.md) 与 [评估](docs/architecture/assessment-2026-12.md)；Kubernetes 1.35 依赖/kind/chart 矩阵已对齐并纳入 CI（G-66 已关闭）；仍开放的 owner 门控与自门控项目（G-26、G-67 等）以该台账为准。
 
 ## 为什么不是 X
 

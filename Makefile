@@ -41,6 +41,7 @@ verify-all: verify verify-plugins
 
 verify-assets:
 	$(GO) test ./test/dashboards
+	$(GO) test ./test/observability
 	$(GO) test ./test/provenance
 	bash hack/verify-chart.sh
 	bash hack/verify-kustomize.sh

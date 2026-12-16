@@ -45,6 +45,7 @@ What the project does claim:
 | The single-card re-measurement has a stable `1089 + H` gap; eight 256 MiB holds measure 2,749 MiB | [real-gap-remeasurement.md](real-gap-remeasurement.md), [small-pod-anchor.md](small-pod-anchor.md) |
 | A cross-channel check rejects forged telemetry | **Not claimed**; the opt-in `pkg/trust` library exists, but it is not in the default gate/extender and collusion or in-tolerance false reports are not detected |
 | A 16-worker loopback admission load completes the mixed lifecycle with zero errors, released journal leases, and a valid rotated audit chain | [admission-load.md](admission-load.md); single-host synthetic probe, not a production soak or latency SLO |
+| An in-process admission restart preserves 8 live leases across restart 1, completes 64 pods with zero errors across two restarts, and reopens released leases plus a valid audit chain | [admission-restart.md](admission-restart.md); synthetic single-host loopback with in-process restarts, not an OS crash, power-loss, soak, or HA test |
 
 ## Boundary
 

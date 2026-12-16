@@ -146,9 +146,9 @@ make verify-plugins                # nested plugin/DRA modules; requires Go >= 1
 make verify-all                    # verify + verify-plugins
 ```
 
-`make verify` includes `verify-assets` (`test/dashboards`, `test/provenance`,
-chart/kustomize/observability static checks) and skips tool-dependent checks
-with a notice when a binary is absent. `verify-plugins` runs the nested module
-checks that `ci/plugin module` and `ci/dra module` run. Neither target runs
-GitHub Actions; the `ci gate` result remains the authoritative record for a
-pull request.
+`make verify` includes `verify-assets` (`test/dashboards`, `test/observability`,
+`test/provenance`, chart/kustomize/observability static checks) and skips
+tool-dependent checks with a notice when a binary is absent. `verify-plugins`
+runs the nested module checks that `ci/plugin module` and `ci/dra module` run.
+Neither target runs GitHub Actions; the `ci gate` result remains the
+authoritative record for a pull request.
