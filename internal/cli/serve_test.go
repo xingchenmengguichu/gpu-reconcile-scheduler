@@ -59,3 +59,16 @@ func TestServeRejectsCorruptCallerConfig(t *testing.T) {
 		t.Fatalf("code = %d, stderr = %s", code, stderr.String())
 	}
 }
+
+func TestServeRejectsCorruptAuditLog(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "events.jsonl")
+	if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	journal := filepath.Join(dir, "leases.json")
+	var stdout, stderr bytes.Buffer
+	if code := Run([]string{"serve", "-journal", journal, "-allow-request-cards", "-audit-log", path}, &stdout, &stderr); code != 1 {
+		t.Fatalf("code = %d, stderr = %s", code, stderr.String())
+	}
+}

@@ -13,6 +13,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"strings"
 	"time"
@@ -47,6 +48,8 @@ type Config struct {
 	// allow-lists, per-lease caller ownership, and audit attribution. Token and
 	// Callers are mutually exclusive.
 	Callers []Caller
+	// Audit optionally persists append-only decision and lifecycle events.
+	Audit *AuditLog
 	// Registry receives admission metrics; nil creates a private registry.
 	Registry *metrics.Registry
 	// Ready returns a non-nil error when /readyz should return 503.
@@ -64,6 +67,7 @@ type Handler struct {
 	allowRequestCards bool
 	token             string
 	callers           []Caller
+	audit             *AuditLog
 	registry          *metrics.Registry
 	ready             func() error
 	now               func() int64
@@ -112,11 +116,12 @@ type LeaseResponse struct {
 
 // StatusResponse reports the journal position and lease counts.
 type StatusResponse struct {
-	Epoch    uint64      `json:"epoch"`
-	Revision uint64      `json:"revision"`
-	Live     int         `json:"live"`
-	Terminal int         `json:"terminal"`
-	Leases   []LeaseView `json:"leases"`
+	Epoch         uint64      `json:"epoch"`
+	Revision      uint64      `json:"revision"`
+	AuditSequence uint64      `json:"audit_sequence,omitempty"`
+	Live          int         `json:"live"`
+	Terminal      int         `json:"terminal"`
+	Leases        []LeaseView `json:"leases"`
 }
 
 // ErrorResponse is a JSON error body.
@@ -155,6 +160,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		allowRequestCards: cfg.AllowRequestCards,
 		token:             cfg.Token,
 		callers:           append([]Caller(nil), cfg.Callers...),
+		audit:             cfg.Audit,
 		registry:          registry,
 		ready:             cfg.Ready,
 		now:               cfg.Now,
@@ -364,6 +370,24 @@ func (h *Handler) authorize(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+func (h *Handler) recordAudit(event AuditEvent) {
+	if h.audit == nil {
+		return
+	}
+	if err := h.audit.Append(event); err != nil {
+		log.Printf("admission: audit append failed: %v", err)
+		h.registry.Add("admission_audit_write_errors_total", nil, 1)
+	}
+}
+
+func (h *Handler) rejectAdmit(now int64, method string, identity callerIdentity, req AdmitRequest, cardID, node, reason string) {
+	h.recordAudit(AuditEvent{
+		AtMillis: now, Kind: "reject", Outcome: "error", Method: method,
+		Caller: identity.Name, RequestID: req.RequestID, PodID: req.Pod.ID,
+		CardID: cardID, Node: node, Reason: reason,
+	})
+}
+
 func (h *Handler) admit(w http.ResponseWriter, r *http.Request) {
 	h.admitRequest(w, r, false)
 }
@@ -373,6 +397,10 @@ func (h *Handler) reserve(w http.ResponseWriter, r *http.Request) {
 }
 
 func (h *Handler) admitRequest(w http.ResponseWriter, r *http.Request, reserve bool) {
+	method := "admit"
+	if reserve {
+		method = "reserve"
+	}
 	if !requireMethod(w, r, http.MethodPost) {
 		return
 	}
@@ -381,22 +409,26 @@ func (h *Handler) admitRequest(w http.ResponseWriter, r *http.Request, reserve b
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	identity := identityFrom(r)
+	now := h.now()
+	if now < 0 {
+		writeError(w, http.StatusInternalServerError, "admission: clock returned a negative timestamp")
+		return
+	}
 	if err := validatePod(req.Pod); err != nil {
+		h.rejectAdmit(now, method, identity, req, req.CardID, req.Node, err.Error())
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
 	if err := validateRequestID(req.RequestID); err != nil {
+		h.rejectAdmit(now, method, identity, req, req.CardID, req.Node, err.Error())
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	identity := identityFrom(r)
 	if identity.Name != "" && !identity.allowsTenant(req.Pod.Tenant) {
-		writeError(w, http.StatusForbidden, fmt.Sprintf("caller %q is not allowed to admit tenant %q", identity.Name, req.Pod.Tenant))
-		return
-	}
-	now := h.now()
-	if now < 0 {
-		writeError(w, http.StatusInternalServerError, "admission: clock returned a negative timestamp")
+		message := fmt.Sprintf("caller %q is not allowed to admit tenant %q", identity.Name, req.Pod.Tenant)
+		h.rejectAdmit(now, method, identity, req, req.CardID, req.Node, message)
+		writeError(w, http.StatusForbidden, message)
 		return
 	}
 	pod := toPod(req.Pod)
@@ -404,30 +436,40 @@ func (h *Handler) admitRequest(w http.ResponseWriter, r *http.Request, reserve b
 	switch {
 	case req.Card != (protocol.Card{}):
 		if !h.allowRequestCards {
-			writeError(w, http.StatusBadRequest, "request-supplied cards are disabled; use card_id and node")
+			message := "request-supplied cards are disabled; use card_id and node"
+			h.rejectAdmit(now, method, identity, req, req.CardID, req.Node, message)
+			writeError(w, http.StatusBadRequest, message)
 			return
 		}
 		if err := validateCard(req.Card); err != nil {
+			h.rejectAdmit(now, method, identity, req, req.Card.ID, req.Card.Node, err.Error())
 			writeError(w, http.StatusBadRequest, err.Error())
 			return
 		}
 		card = toCard(req.Card)
 	case h.cards == nil:
-		writeError(w, http.StatusBadRequest, "card_id and node are required")
+		message := "card_id and node are required"
+		h.rejectAdmit(now, method, identity, req, req.CardID, req.Node, message)
+		writeError(w, http.StatusBadRequest, message)
 		return
 	default:
 		if req.CardID == "" || req.Node == "" {
-			writeError(w, http.StatusBadRequest, "card_id and node are required")
+			message := "card_id and node are required"
+			h.rejectAdmit(now, method, identity, req, req.CardID, req.Node, message)
+			writeError(w, http.StatusBadRequest, message)
 			return
 		}
 		cardList, err := h.cards.Cards(now)
 		if err != nil {
+			h.rejectAdmit(now, method, identity, req, req.CardID, req.Node, err.Error())
 			writeError(w, http.StatusServiceUnavailable, err.Error())
 			return
 		}
 		resolved, ok := findCard(cardList, req.Node, req.CardID)
 		if !ok {
-			writeError(w, http.StatusNotFound, fmt.Sprintf("card %q was not found on node %q", req.CardID, req.Node))
+			message := fmt.Sprintf("card %q was not found on node %q", req.CardID, req.Node)
+			h.rejectAdmit(now, method, identity, req, req.CardID, req.Node, message)
+			writeError(w, http.StatusNotFound, message)
 			return
 		}
 		card = resolved
@@ -455,43 +497,54 @@ func (h *Handler) admitRequest(w http.ResponseWriter, r *http.Request, reserve b
 		created, replayed, err = h.store.AdmitWithOptions(pod, placement, card, now, opts)
 	}
 	if err != nil {
+		h.rejectAdmit(now, method, identity, req, card.ID, card.Node, err.Error())
 		writeLeaseError(w, err)
 		return
 	}
+	outcome := "ok"
+	if replayed {
+		outcome = "replay"
+	}
+	h.recordAudit(AuditEvent{
+		AtMillis: now, Kind: method, Outcome: outcome, Method: method,
+		Caller: identity.Name, RequestID: created.RequestID, PodID: created.PodID,
+		CardID: created.Placement.CardID, Node: created.Placement.Node,
+		LeaseID: created.ID, State: string(created.State),
+	})
 	writeJSON(w, http.StatusOK, LeaseResponse{Lease: toLeaseView(created), Replayed: replayed})
 }
 
 func (h *Handler) complete(w http.ResponseWriter, r *http.Request) {
-	h.transition(w, r, func(leaseID, caller string, now int64) (model.Lease, error) {
+	h.transition(w, r, "complete", func(leaseID, caller string, now int64) (model.Lease, error) {
 		return h.store.CompleteAs(leaseID, caller, now)
 	})
 }
 
 func (h *Handler) abort(w http.ResponseWriter, r *http.Request) {
-	h.transition(w, r, func(leaseID, caller string, now int64) (model.Lease, error) {
+	h.transition(w, r, "abort", func(leaseID, caller string, now int64) (model.Lease, error) {
 		return h.store.AbortAs(leaseID, caller, now)
 	})
 }
 
 func (h *Handler) activate(w http.ResponseWriter, r *http.Request) {
-	h.transition(w, r, func(leaseID, caller string, now int64) (model.Lease, error) {
+	h.transition(w, r, "activate", func(leaseID, caller string, now int64) (model.Lease, error) {
 		return h.store.ActivateAs(leaseID, caller, now)
 	})
 }
 
 func (h *Handler) unreserve(w http.ResponseWriter, r *http.Request) {
-	h.transition(w, r, func(leaseID, caller string, now int64) (model.Lease, error) {
+	h.transition(w, r, "unreserve", func(leaseID, caller string, now int64) (model.Lease, error) {
 		return h.store.UnreserveAs(leaseID, caller, now)
 	})
 }
 
 func (h *Handler) heartbeat(w http.ResponseWriter, r *http.Request) {
-	h.transition(w, r, func(leaseID, caller string, now int64) (model.Lease, error) {
+	h.transition(w, r, "heartbeat", func(leaseID, caller string, now int64) (model.Lease, error) {
 		return h.store.MarkActiveAs(leaseID, caller, now)
 	})
 }
 
-func (h *Handler) transition(w http.ResponseWriter, r *http.Request, apply func(string, string, int64) (model.Lease, error)) {
+func (h *Handler) transition(w http.ResponseWriter, r *http.Request, method string, apply func(string, string, int64) (model.Lease, error)) {
 	if !requireMethod(w, r, http.MethodPost) {
 		return
 	}
@@ -500,21 +553,28 @@ func (h *Handler) transition(w http.ResponseWriter, r *http.Request, apply func(
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if req.LeaseID == "" {
-		writeError(w, http.StatusBadRequest, "lease_id is required")
-		return
-	}
+	caller := identityFrom(r).Name
 	now := h.now()
 	if now < 0 {
 		writeError(w, http.StatusInternalServerError, "admission: clock returned a negative timestamp")
 		return
 	}
-	caller := identityFrom(r).Name
+	if req.LeaseID == "" {
+		h.recordAudit(AuditEvent{AtMillis: now, Kind: method, Outcome: "error", Method: method, Caller: caller, Reason: "lease_id is required"})
+		writeError(w, http.StatusBadRequest, "lease_id is required")
+		return
+	}
 	updated, err := apply(req.LeaseID, caller, now)
 	if err != nil {
+		h.recordAudit(AuditEvent{AtMillis: now, Kind: method, Outcome: "error", Method: method, Caller: caller, LeaseID: req.LeaseID, Reason: err.Error()})
 		writeLeaseError(w, err)
 		return
 	}
+	h.recordAudit(AuditEvent{
+		AtMillis: now, Kind: method, Outcome: "ok", Method: method, Caller: caller,
+		PodID: updated.PodID, CardID: updated.Placement.CardID, Node: updated.Placement.Node,
+		LeaseID: updated.ID, State: string(updated.State),
+	})
 	writeJSON(w, http.StatusOK, LeaseResponse{Lease: toLeaseView(updated)})
 }
 
@@ -528,8 +588,9 @@ func (h *Handler) status(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp := StatusResponse{
-		Epoch:    snap.Epoch,
-		Revision: snap.Revision,
+		Epoch:         snap.Epoch,
+		Revision:      snap.Revision,
+		AuditSequence: h.audit.LastSequence(),
 	}
 	views := make([]LeaseView, 0, len(snap.Leases))
 	for _, l := range snap.Leases {
