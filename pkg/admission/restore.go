@@ -64,7 +64,7 @@ func restoreStaleAuditSegments(auditLogPath string, manifest BackupManifest, ops
 	}
 	expected := make(map[string]bool, len(ops))
 	for _, op := range ops {
-		expected[filepath.Clean(op.dst)] = true
+		expected[canonicalRestorePath(op.dst)] = true
 	}
 	dir := filepath.Dir(auditLogPath)
 	entries, err := os.ReadDir(dir)
@@ -87,7 +87,7 @@ func restoreStaleAuditSegments(auditLogPath string, manifest BackupManifest, ops
 			continue
 		}
 		full := filepath.Join(dir, entry.Name())
-		if !expected[filepath.Clean(full)] {
+		if !expected[canonicalRestorePath(full)] {
 			stale = append(stale, full)
 		}
 	}

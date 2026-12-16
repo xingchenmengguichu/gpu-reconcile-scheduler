@@ -229,6 +229,9 @@ func (m *Manager) setTransitionMetadata(id, kind, requestID string) model.Lease 
 // a reservation timeout. The caller must return their capacity; the reference
 // executor does this in Executor.Reclaim.
 func (m *Manager) Reclaim(nowMillis, idleAfterMillis int64) []model.Lease {
+	if nowMillis < 0 || idleAfterMillis < 0 {
+		return nil
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var out []model.Lease
