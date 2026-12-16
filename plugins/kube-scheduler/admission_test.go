@@ -367,3 +367,53 @@ func TestAdapterRemotePendingLeaseOverlaysFilter(t *testing.T) {
 		t.Fatalf("Filter after activation = %v: %s", status.Code(), status.Message())
 	}
 }
+
+type replayGateClient struct {
+	AdmissionClient
+	fail bool
+}
+
+func (c *replayGateClient) ReservePod(ctx context.Context, pod model.Pod, node, cardID, requestID string) (model.Lease, error) {
+	if c.fail {
+		return model.Lease{}, errors.New("replay unavailable")
+	}
+	return c.AdmissionClient.ReservePod(ctx, pod, node, cardID, requestID)
+}
+
+func TestAdapterUnreserveReplaysLostResponseReserveAndAborts(t *testing.T) {
+	ctx := context.Background()
+	p, c, _ := newRemoteScheduler(t, nil)
+	initial := &failingReserveClient{AdmissionClient: c, failAfterCommit: true}
+	p.admission = initial
+	state := newFakeState()
+	pod := gpuPod("remote-lost-unreserve", 1, 1024)
+	if status := p.Reserve(ctx, state, pod, "node-a"); status.IsSuccess() {
+		t.Fatal("first reserve succeeded despite lost response")
+	}
+	data := readCycleData(state)
+	if data == nil || data.RequestID == "" || data.LeaseID != "" {
+		t.Fatalf("cycle state after lost response = %+v, want request id without lease", data)
+	}
+	replay := &replayGateClient{AdmissionClient: c, fail: true}
+	p.admission = replay
+	p.Unreserve(ctx, state, pod, "node-a")
+	if data := readCycleData(state); data == nil || data.RequestID == "" || data.LeaseID != "" {
+		t.Fatalf("cycle state after failed replay = %+v, want original pending request", data)
+	}
+	statusResp, err := c.Status(ctx)
+	if err != nil || statusResp.Live != 1 || statusResp.Terminal != 0 {
+		t.Fatalf("status after failed replay = %+v, err=%v", statusResp, err)
+	}
+	replay.fail = false
+	p.Unreserve(ctx, state, pod, "node-a")
+	if data := readCycleData(state); data != nil {
+		t.Fatalf("cycle state after recovered unreserve = %+v, want deleted", data)
+	}
+	statusResp, err = c.Status(ctx)
+	if err != nil || statusResp.Live != 0 || statusResp.Terminal != 1 || statusResp.Leases[0].State != string(model.LeaseFailed) {
+		t.Fatalf("status after recovered unreserve = %+v, err=%v", statusResp, err)
+	}
+	if leases := p.remotePendingLeases(); len(leases) != 0 {
+		t.Fatalf("remote pending after unreserve = %+v, want empty", leases)
+	}
+}
