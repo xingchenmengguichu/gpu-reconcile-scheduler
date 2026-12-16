@@ -372,8 +372,8 @@ func compressAuditSegment(src, dst string) error {
 	}
 	writer := gzip.NewWriter(tmp)
 	if _, err := io.Copy(writer, input); err != nil {
-		writer.Close()
-		tmp.Close()
+		_ = writer.Close()
+		_ = tmp.Close()
 		return fmt.Errorf("compress audit log: %w", err)
 	}
 	if err := writer.Close(); err != nil {
@@ -516,7 +516,7 @@ func scanAuditLog(path string, collect bool, events *[]AuditEvent) (auditSegment
 		if err != nil {
 			return auditSegment{}, fmt.Errorf("admission: open gzip audit log %s: %w", path, err)
 		}
-		defer gz.Close()
+		defer func() { _ = gz.Close() }()
 		reader = gz
 	}
 	tracked := &trailingNewlineReader{reader: reader}
