@@ -1,11 +1,12 @@
 # Admission concurrency load: mixed HTTP lifecycle under one writer
 
-> Status: pre-registration ｜ frozen: 2026-12-16 ｜ data: none yet.
+> Status: recorded ｜ frozen: 2026-12-16 ｜ data: two runs recorded 2026-12-16.
 >
-> This file fixes the question, workload, metrics, and invariant criteria
-> before the first run. The runner and invariant test land in this commit;
-> the recorded CSV rows and evidence page land in a later commit. If a
-> criterion changes after data exists, it is a new pre-registration.
+> This file fixed the question, workload, metrics, and invariant criteria
+> before the first run. The runner and invariant test landed in the
+> pre-registration commit; the recorded CSV rows and evidence page in the
+> following commit. If a criterion changes after data exists, it is a new
+> pre-registration.
 
 ## Question
 
@@ -109,8 +110,9 @@ label, output path, workers, pods, cards, status interval, audit rotation
 threshold/backups, and token. Defaults are the fixed inputs above. It fails
 closed on any invariant failure and writes one CSV row only after all checks
 pass. `main_test.go` runs a small 12-pod invariant pass and validates option
-rejection. The evidence page will be `evidence/admission-load.md` in the data
-commit; no result numbers are in this pre-registration commit.
+rejection. `evidence_test.go` pins the recorded CSV rows; see the
+[evidence page](../../evidence/admission-load.md) for the H1-H4 result and
+boundary.
 
 ## Reproduce
 
