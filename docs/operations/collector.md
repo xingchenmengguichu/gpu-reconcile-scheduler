@@ -42,6 +42,12 @@ that every card belongs to `node`, and writes atomically. The token comes from
 the environment variable named by `-push-token-env`; the flag never contains
 the token.
 
+When the admin listener uses TLS (`-admin-addr` with `-admin-tls-cert` and
+`-admin-tls-key`, or Helm `admin.tls.enabled=true`), use an `https://`
+`-push-url`. For a private CA, pass `-push-ca <pem>` (PEM bundle, requires an
+https URL); the collector still verifies certificates unless that bundle or
+the system roots trust them.
+
 `-push-timeout` defaults to 10 seconds. A non-2xx response fails the command
 with the status code.
 
@@ -99,6 +105,9 @@ collector:
   existingSecret: gpu-reconcile-admin
   interval: 5s
   declaredFile: /etc/gpu-reconcile/declared.json
+  # Optional for an https admin endpoint with a private CA; the chart passes
+  # -push-ca <path>. Mount the CA with extraVolumes/extraVolumeMounts.
+  # pushCA: /etc/gpu-reconcile/ca.pem
   extraVolumes:
     - name: declared
       configMap:

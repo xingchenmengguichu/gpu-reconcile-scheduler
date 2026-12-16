@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"encoding/json"
+	"encoding/pem"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -194,5 +195,74 @@ func TestTelemetryCollectRejectsInvalidPushURL(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), "http or https") {
 		t.Fatalf("stderr = %q", stderr.String())
+	}
+}
+
+func TestTelemetryCollectPushCA(t *testing.T) {
+	requests := 0
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		requests++
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+	dir := t.TempDir()
+	caPath := filepath.Join(dir, "push-ca.pem")
+	certPEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: server.Certificate().Raw})
+	if err := os.WriteFile(caPath, certPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	input := filepath.Join(dir, "gpu.csv")
+	output := filepath.Join(dir, "snapshot.json")
+	if err := os.WriteFile(input, []byte("0, 8188, 1234, 6954\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var stdout, stderr bytes.Buffer
+	code := runTelemetry([]string{
+		"collect", "-input", input, "-output", output, "-node", "node-0",
+		"-push-url", server.URL, "-push-ca", caPath,
+	}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("collect with CA code = %d, stderr = %s", code, stderr.String())
+	}
+	if requests != 1 {
+		t.Fatalf("requests = %d, want 1", requests)
+	}
+
+	stderr.Reset()
+	code = runTelemetry([]string{
+		"collect", "-input", input, "-output", output, "-node", "node-0",
+		"-push-url", server.URL,
+	}, &stdout, &stderr)
+	if code != 1 {
+		t.Fatalf("collect without CA code = %d, want 1", code)
+	}
+	if !strings.Contains(stderr.String(), "push") {
+		t.Fatalf("stderr without CA = %q", stderr.String())
+	}
+	if requests != 1 {
+		t.Fatalf("untrusted push reached server; requests = %d", requests)
+	}
+
+	badCA := filepath.Join(dir, "bad-ca.pem")
+	if err := os.WriteFile(badCA, []byte("not a certificate"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stderr.Reset()
+	code = runTelemetry([]string{
+		"collect", "-input", input, "-output", output, "-node", "node-0",
+		"-push-url", server.URL, "-push-ca", badCA,
+	}, &stdout, &stderr)
+	if code != 1 {
+		t.Fatalf("collect with bad CA code = %d, want 1", code)
+	}
+
+	stderr.Reset()
+	code = runTelemetry([]string{
+		"collect", "-input", input, "-output", output, "-node", "node-0",
+		"-push-url", "http://example.test", "-push-ca", caPath,
+	}, &stdout, &stderr)
+	if code != 1 || !strings.Contains(stderr.String(), "requires an https") {
+		t.Fatalf("http push with CA code = %d, stderr = %s", code, stderr.String())
 	}
 }

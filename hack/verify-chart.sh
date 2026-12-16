@@ -74,6 +74,38 @@ collector="$(render \
 grep -q 'image: "registry.example/collector:v1"' <<<"$collector" || fail "collector image override not rendered"
 grep -q 'readOnlyRootFilesystem: false' <<<"$collector" || fail "collector security override not rendered"
 
+collector_ca="$(render \
+  --set admin.enabled=true --set admin.existingSecret=ci-admin \
+  --set collector.enabled=true \
+  --set collector.image.repository=registry.example/collector \
+  --set collector.image.tag=v1 \
+  --set collector.pushCA=/etc/ssl/custom-ca.pem)"
+grep -q -- '-push-ca "/etc/ssl/custom-ca.pem"' <<<"$collector_ca" || fail "collector push CA flag missing"
+
+admin_tls="$(render \
+  --set admin.enabled=true --set admin.existingSecret=ci-admin \
+  --set admin.tls.enabled=true --set admin.tls.secretName=ci-admin-tls)"
+grep -q -- '-admin-tls-cert=/etc/extender-admin-tls/tls.crt' <<<"$admin_tls" || fail "admin TLS cert flag missing"
+grep -q -- '-admin-tls-key=/etc/extender-admin-tls/tls.key' <<<"$admin_tls" || fail "admin TLS key flag missing"
+grep -q 'secretName: ci-admin-tls' <<<"$admin_tls" || fail "admin TLS secret missing"
+grep -q 'name: admin-tls' <<<"$admin_tls" || fail "admin TLS volume mount missing"
+
+admin_collector="$(render \
+  --set admin.enabled=true --set admin.existingSecret=ci-admin \
+  --set admin.tls.enabled=true --set admin.tls.secretName=ci-admin-tls \
+  --set collector.enabled=true \
+  --set collector.image.repository=registry.example/collector \
+  --set collector.image.tag=v1 \
+  --set collector.pushCA=/etc/ssl/custom-ca.pem)"
+grep -q 'https://gpu-reconcile-scheduler:9091/admin/telemetry' <<<"$admin_collector" || fail "collector default push URL did not switch to https with admin TLS"
+grep -q -- '-push-ca "/etc/ssl/custom-ca.pem"' <<<"$admin_collector" || fail "collector push CA flag missing with admin TLS"
+if render --set admin.tls.enabled=true --set admin.tls.secretName=ci-admin-tls >/dev/null 2>&1; then
+  fail "admin TLS must require admin.enabled=true"
+fi
+if render --set admin.enabled=true --set admin.existingSecret=ci-admin --set admin.tls.enabled=true >/dev/null 2>&1; then
+  fail "admin TLS must require admin.tls.secretName"
+fi
+
 admission="$(render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token)"
 grep -q 'command:.*serve' <<<"$admission" || fail "admission serve command missing"
 grep -q 'type: Recreate' <<<"$admission" || fail "admission strategy must be Recreate"

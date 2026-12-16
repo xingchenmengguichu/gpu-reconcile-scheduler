@@ -2,6 +2,8 @@ package cli
 
 import (
 	"bytes"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -29,6 +31,7 @@ func runTelemetry(args []string, stdout, stderr io.Writer) int {
 	slices := fs.Int("slice-count", 4, "slice count per card")
 	declaredFile := fs.String("declared-file", "", "optional allocator view: declared_free_mib and used_slices per card")
 	pushURL := fs.String("push-url", "", "admin telemetry endpoint; POST the snapshot after writing")
+	pushCA := fs.String("push-ca", "", "optional PEM CA bundle for verifying an https -push-url")
 	tokenEnv := fs.String("push-token-env", "EXTENDER_ADMIN_TOKEN", "environment variable holding the bearer token")
 	pushTimeout := fs.Duration("push-timeout", 10*time.Second, "push request timeout")
 	if err := fs.Parse(args[1:]); err != nil {
@@ -83,7 +86,7 @@ func runTelemetry(args []string, stdout, stderr io.Writer) int {
 			fmt.Fprintln(stderr, "telemetry collect: -push-timeout must be > 0")
 			return 2
 		}
-		if err := pushSnapshot(*pushURL, *node, os.Getenv(*tokenEnv), *pushTimeout, snapshot); err != nil {
+		if err := pushSnapshot(*pushURL, *node, os.Getenv(*tokenEnv), *pushCA, *pushTimeout, snapshot); err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1
 		}
@@ -92,7 +95,7 @@ func runTelemetry(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func pushSnapshot(rawURL, node, token string, timeout time.Duration, snapshot telemetry.Snapshot) error {
+func pushSnapshot(rawURL, node, token, caFile string, timeout time.Duration, snapshot telemetry.Snapshot) error {
 	parsed, err := url.Parse(rawURL)
 	if err != nil {
 		return fmt.Errorf("telemetry collect: invalid -push-url: %w", err)
@@ -102,6 +105,9 @@ func pushSnapshot(rawURL, node, token string, timeout time.Duration, snapshot te
 	}
 	if parsed.Host == "" {
 		return fmt.Errorf("telemetry collect: -push-url has no host")
+	}
+	if caFile != "" && parsed.Scheme != "https" {
+		return fmt.Errorf("telemetry collect: -push-ca requires an https -push-url")
 	}
 	node = strings.TrimSpace(node)
 	if node == "" {
@@ -128,7 +134,22 @@ func pushSnapshot(rawURL, node, token string, timeout time.Duration, snapshot te
 	if token != "" {
 		request.Header.Set("Authorization", "Bearer "+token)
 	}
-	client := &http.Client{Timeout: timeout}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	if caFile != "" {
+		pemData, err := os.ReadFile(caFile)
+		if err != nil {
+			return fmt.Errorf("telemetry collect: read -push-ca: %w", err)
+		}
+		roots, err := x509.SystemCertPool()
+		if err != nil || roots == nil {
+			roots = x509.NewCertPool()
+		}
+		if !roots.AppendCertsFromPEM(pemData) {
+			return fmt.Errorf("telemetry collect: -push-ca %s contains no certificates", caFile)
+		}
+		transport.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
+	}
+	client := &http.Client{Timeout: timeout, Transport: transport}
 	response, err := client.Do(request)
 	if err != nil {
 		return fmt.Errorf("telemetry collect: push: %w", err)

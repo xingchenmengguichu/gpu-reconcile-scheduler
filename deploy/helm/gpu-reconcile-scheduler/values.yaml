@@ -39,6 +39,11 @@ admin:
   port: 9091
   existingSecret: ""
   tokenKey: token
+  # Optional TLS for the admin listener. Requires admin.enabled=true and a
+  # Secret with tls.crt/tls.key. The extender API listener TLS stays top-level.
+  tls:
+    enabled: false
+    secretName: ""
   # Writable directory for admin telemetry ingestion. When enabled and neither
   # telemetry.snapshotPath nor telemetry.snapshotDir is set, the chart mounts
   # an emptyDir here and passes -telemetry-dir. Provide your own volume via
@@ -155,6 +160,10 @@ collector:
   # The script appends ?node=$NODE_NAME. Empty uses the chart Service and
   # the admin port; set it when the extender is deployed separately.
   pushURL: ""
+  # Optional PEM CA bundle path inside the collector container for an https
+  # pushURL (for example /etc/ssl/custom-ca.pem mounted via
+  # collector.extraVolumes/extraVolumeMounts). Passed as -push-ca when set.
+  pushCA: ""
   # The admin bearer token secret. Empty falls back to admin.existingSecret;
   # set this only when the collector authenticates with a different secret.
   existingSecret: ""

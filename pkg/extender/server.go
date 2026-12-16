@@ -38,6 +38,10 @@ type Options struct {
 	AuthToken  string
 	AdminAddr  string
 	AdminToken string
+	// AdminTLSCert/AdminTLSKey optionally serve the admin listener over TLS.
+	// They are required together and valid only when AdminAddr is set.
+	AdminTLSCert string
+	AdminTLSKey  string
 	// TelemetrySnapshot enables the standard kube-scheduler extender protocol
 	// under /extender. The file is the snapshot written by the telemetry
 	// collector; it is re-read on every standard request.
@@ -104,6 +108,12 @@ func Run(opts Options) error {
 	if (opts.AdminAddr == "") != (opts.AdminToken == "") {
 		return fmt.Errorf("extender: -admin-addr and -admin-token are required together")
 	}
+	if (opts.AdminTLSCert == "") != (opts.AdminTLSKey == "") {
+		return fmt.Errorf("extender: -admin-tls-cert and -admin-tls-key are required together")
+	}
+	if opts.AdminTLSCert != "" && opts.AdminAddr == "" {
+		return fmt.Errorf("extender: -admin-tls-cert and -admin-tls-key require -admin-addr")
+	}
 	var admin *http.Server
 	if opts.AdminAddr != "" {
 		admin = &http.Server{
@@ -115,8 +125,12 @@ func Run(opts Options) error {
 			IdleTimeout:       60 * time.Second,
 		}
 		go func() {
-			log.Printf("extender admin listening on %s", opts.AdminAddr)
-			if err := admin.ListenAndServe(); err != nil && err != http.ErrServerClosed {
+			if opts.AdminTLSCert != "" {
+				log.Printf("extender admin listening on %s (TLS)", opts.AdminAddr)
+			} else {
+				log.Printf("extender admin listening on %s", opts.AdminAddr)
+			}
+			if err := serveAdmin(admin, opts.AdminTLSCert, opts.AdminTLSKey); err != nil && err != http.ErrServerClosed {
 				log.Printf("extender admin: %v", err)
 			}
 		}()
@@ -159,6 +173,13 @@ func Run(opts Options) error {
 		}
 		return server.Shutdown(ctx)
 	}
+}
+
+func serveAdmin(server *http.Server, tlsCert, tlsKey string) error {
+	if tlsCert != "" {
+		return server.ListenAndServeTLS(tlsCert, tlsKey)
+	}
+	return server.ListenAndServe()
 }
 
 // Handler is the HTTP decision service.

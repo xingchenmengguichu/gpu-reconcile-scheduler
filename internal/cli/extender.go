@@ -23,6 +23,8 @@ func runExtender(args []string, stderr io.Writer) int {
 	authToken := fs.String("auth-token", os.Getenv("EXTENDER_AUTH_TOKEN"), "shared bearer token; empty disables authentication")
 	adminAddr := fs.String("admin-addr", "", "admin listener address; empty disables the operator console")
 	adminToken := fs.String("admin-token", os.Getenv("EXTENDER_ADMIN_TOKEN"), "admin bearer token; required with -admin-addr")
+	adminTLSCert := fs.String("admin-tls-cert", "", "TLS certificate for the admin listener; requires -admin-tls-key and -admin-addr")
+	adminTLSKey := fs.String("admin-tls-key", "", "TLS key for the admin listener; requires -admin-tls-cert and -admin-addr")
 	snapshot := fs.String("telemetry-snapshot", "", "telemetry snapshot enabling the standard kube-scheduler extender at /extender")
 	snapshotDir := fs.String("telemetry-dir", "", "directory of *.json telemetry snapshots, one per node; mutually exclusive with -telemetry-snapshot")
 	requireTelemetry := fs.Bool("require-telemetry", false, "report not-ready when no telemetry source is configured")
@@ -37,6 +39,14 @@ func runExtender(args []string, stderr io.Writer) int {
 	}
 	if (*adminAddr == "") != (*adminToken == "") {
 		fmt.Fprintln(stderr, "both -admin-addr and -admin-token are required together")
+		return 2
+	}
+	if (*adminTLSCert == "") != (*adminTLSKey == "") {
+		fmt.Fprintln(stderr, "both -admin-tls-cert and -admin-tls-key are required together")
+		return 2
+	}
+	if *adminTLSCert != "" && *adminAddr == "" {
+		fmt.Fprintln(stderr, "-admin-tls-cert and -admin-tls-key require -admin-addr")
 		return 2
 	}
 	if *snapshot != "" && *snapshotDir != "" {
@@ -86,6 +96,8 @@ func runExtender(args []string, stderr io.Writer) int {
 		AuthToken:         *authToken,
 		AdminAddr:         *adminAddr,
 		AdminToken:        *adminToken,
+		AdminTLSCert:      *adminTLSCert,
+		AdminTLSKey:       *adminTLSKey,
 		TelemetrySnapshot: *snapshot,
 		TelemetryDir:      *snapshotDir,
 		RequireTelemetry:  *requireTelemetry,

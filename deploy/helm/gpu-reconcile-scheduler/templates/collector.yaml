@@ -9,7 +9,11 @@
 {{- fail "collector.enabled without collector.pushURL requires admin.enabled=true so the chart serves the admin listener" }}
 {{- end }}
 {{- end }}
-{{- $pushURL := .Values.collector.pushURL | default (printf "http://%s:%v/admin/telemetry" (include "gpu-reconcile-scheduler.fullname" .) .Values.admin.port) }}
+{{- $adminScheme := "http" }}
+{{- if .Values.admin.tls.enabled }}
+{{- $adminScheme = "https" }}
+{{- end }}
+{{- $pushURL := .Values.collector.pushURL | default (printf "%s://%s:%v/admin/telemetry" $adminScheme (include "gpu-reconcile-scheduler.fullname" .) .Values.admin.port) }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -41,6 +45,9 @@ data:
           -declared-file "{{ .Values.collector.declaredFile }}" \
           {{- end }}
           -push-url "$PUSH_URL${sep}node=$NODE_NAME" \
+          {{- if .Values.collector.pushCA }}
+          -push-ca "{{ .Values.collector.pushCA }}" \
+          {{- end }}
           -push-token-env EXTENDER_ADMIN_TOKEN; then
           echo "collect failed; retrying on the next interval" >&2
         fi
