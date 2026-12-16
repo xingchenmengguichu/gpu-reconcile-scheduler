@@ -232,6 +232,9 @@ The gap register is authoritative; this table makes the complete residual bounda
 | Split/multi-leg migration scope | blocked | owner decision; archive-only currently | G-31 |
 | Selected archive research notes/figures migration | blocked | owner decision; index-only currently | G-32 |
 | External security scan completion/certification | blocked | owner/environment | G-33; G-10 records the limitation |
+| Deployment/asset hardening follow-ups | open | self | G-79; collector/snapshotPath conflict, Recreate strategy, path collision cleaning, chart/version guards, DRA securityContext |
+| DRA restart generation-change safety and e2e recovery proof | open | self | G-80; live pre-restart container device reuse risk and e2e assertion coverage |
+| Preemption rollback concurrency and journal post-rename fsync semantics | open | self | G-81; transaction serialization and committed-state consistency |
 | Explicit opt-in mechanisms not in default service: CUSUM gate/idle, trust, weighted ServiceLedger, PreFilter node pruning | by design | documented boundary | assessment §5; evidence pages |
 
 Recent changes closed:
@@ -292,8 +295,14 @@ Recent changes closed:
 54. Closed G-70 with durable strict DRA StateStore writes and entry updates, serialized prepare/unprepare/recover with nil guards, synced CDI writes, and deterministic full-device publisher/slice comparison.
 55. Closed G-71 with CardSource-aware readiness, strict backup directory verification, managed-artifact-only force cleanup, and restore target/namespace/marker/lock collision checks.
 56. Closed G-72 with lost-response Unreserve replay/abort, secret/private directory exclusions in `.dockerignore`, Helm collector non-root/seccomp defaults with render guards, and the refreshed G-67 finding cell.
+57. Closed G-73 with DRA allocator replay PodUID/generation validation and rejection of pool node relocation.
+58. Closed G-74 with strict trailing-JSON handling in config, caller files, and extender HTTP, plus MCP age-overflow and card-split/form validation.
+59. Closed G-75 with telemetry CSV validation, synced snapshot writes, extender overflow-safe card validation, clock-relative catalog staleness, and serialized newer-only admin telemetry ingestion.
+60. Closed G-76 with audit overflow/malformed-card checks, saturated directory release, gang pod-ID validation, nil-safe recorders, consistent preempt stale planning, recovery tombstone pruning, Takeover rollback, backup manifest bounds, and symlink/Windows path canonicalization.
+61. Closed G-77 with admission client redirect/URL/JSON strictness, write-timeout coverage, bounded identifiers/audit events, and caller-ownership-first create replay.
+62. Closed G-78 with adapter post-sample active lease overlay, remote active tracking/pruning, and Kubernetes sidecar peak conversion; open self-gated residuals G-79–G-81 remain tracked.
 
-Next: the complete residual list is the table above and the gap register. `G-26` needs an owner decision on target/deployment storage before self-gated implementation; the open self-gated item is G-67 (a recorded live-stack observability run and evidence page; assets and smoke script are in place), plus broader multi-minute soak/failure-injection evidence beyond the G-60/G-61-style loopback probes. Real-cluster/GPU/upstream/registry/telemetry/ruleset and split/archive-migration decisions remain owner-gated (G-04–G-07, G-11, G-16, G-30–G-33).
+Next: the complete residual list is the table above and the gap register. `G-26` needs an owner decision on target/deployment storage before self-gated implementation; open self-gated items are G-67 (a recorded live-stack observability run and evidence page; assets and smoke script are in place), G-79 (deployment/asset hardening follow-ups), G-80 (DRA restart generation-change safety and e2e recovery proof), and G-81 (preemption rollback concurrency and post-rename journal fsync semantics), plus broader multi-minute soak/failure-injection evidence beyond the G-60/G-61-style loopback probes. Real-cluster/GPU/upstream/registry/telemetry/ruleset and split/archive-migration decisions remain owner-gated (G-04–G-07, G-11, G-16, G-30–G-33).
 
 ## 13. Do not claim
 
@@ -311,6 +320,7 @@ Next: the complete residual list is the table above and the gap register. `G-26`
 - That `serve` attaches a device, enforces GPU isolation, or has been validated on a real cluster; the optional adapter `AdmissionClient` delegates lease lifecycle requests only and proves the HTTP contract, not device enforcement or kube-scheduler cluster conformance.
 - That audit logs, cards, or metrics are automatically durable or tamper-evident: leases are durable in the journal; audit events are durable only when `-audit-log` is configured and appends succeed, bounded rotation retains only `auditBackups` segments and optional gzip compression is not encryption, tamper-evidence, or upload; cards come from telemetry snapshots; per-request metrics are process-local and lease gauges are derived from the journal.
 - That backup manifests are signatures or that backup/restore is safe with a live writer: hashes verify backup contents and detect corruption, the writer must be quiesced, staged restore rollback is best-effort on one filesystem, and an incomplete marker must be resolved manually (G-61). Backup verification rejects unexpected entries, force cleanup removes only managed backup artifacts, and restore rejects colliding target/marker/lock/audit-segment paths (G-71); none of this is a multi-host transaction.
+- That this second hardening round closes G-79–G-81 or proves real-cluster behavior: those deployment-asset, DRA restart generation-change, rollback-concurrency, and post-rename fsync residuals remain explicitly open self-gated items.
 - That local input-boundary, DRA-state, or adapter lost-response hardening proves real-cluster safety: tests cover local parser/store/controller fixtures, synthetic DRA devices, and tagged adapter fixtures only (G-68–G-70, G-72); no real cluster, device enforcement, or HA claim is added.
 - That lifecycle `request_id` replay covers arbitrary history: only the most recent keyed transition per lease is retained; older or superseded retries return normal conflicts/invalid transitions.
 - That extender admin or collector TLS is on by default, mutually authenticated, or hot-reloaded: TLS and private-CA options are opt-in, default listeners remain plaintext, and certificates are read at startup.

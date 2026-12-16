@@ -212,13 +212,13 @@ func TestStatusClaimsAreConsistent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read gap register: %v", err)
 	}
-	for _, id := range []string{"G-01", "G-02", "G-03", "G-08", "G-09", "G-10", "G-12", "G-13", "G-14", "G-17", "G-18", "G-19", "G-20", "G-21", "G-22", "G-23", "G-24", "G-25", "G-27", "G-28", "G-29", "G-34", "G-35", "G-36", "G-37", "G-38", "G-39", "G-40", "G-41", "G-42", "G-43", "G-44", "G-45", "G-46", "G-47", "G-48", "G-49", "G-50", "G-51", "G-52", "G-53", "G-54", "G-55", "G-56", "G-57", "G-58", "G-59", "G-60", "G-61", "G-62", "G-63", "G-64", "G-65", "G-66", "G-68", "G-69", "G-70", "G-71", "G-72"} {
+	for _, id := range []string{"G-01", "G-02", "G-03", "G-08", "G-09", "G-10", "G-12", "G-13", "G-14", "G-17", "G-18", "G-19", "G-20", "G-21", "G-22", "G-23", "G-24", "G-25", "G-27", "G-28", "G-29", "G-34", "G-35", "G-36", "G-37", "G-38", "G-39", "G-40", "G-41", "G-42", "G-43", "G-44", "G-45", "G-46", "G-47", "G-48", "G-49", "G-50", "G-51", "G-52", "G-53", "G-54", "G-55", "G-56", "G-57", "G-58", "G-59", "G-60", "G-61", "G-62", "G-63", "G-64", "G-65", "G-66", "G-68", "G-69", "G-70", "G-71", "G-72", "G-73", "G-74", "G-75", "G-76", "G-77", "G-78"} {
 		row := registerRow(t, string(register), id)
 		if !strings.HasSuffix(strings.TrimSpace(row), "| `done` |") {
 			t.Errorf("%s is not marked done in the gap register: %s", id, row)
 		}
 	}
-	for _, id := range []string{"G-26", "G-67"} {
+	for _, id := range []string{"G-26", "G-67", "G-79", "G-80", "G-81"} {
 		row := registerRow(t, string(register), id)
 		if !strings.HasSuffix(strings.TrimSpace(row), "| `open` |") {
 			t.Errorf("%s is not marked open in the gap register: %s", id, row)
