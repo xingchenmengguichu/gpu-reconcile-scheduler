@@ -58,6 +58,13 @@ func Load(path string, nowMillis, maxAgeMillis int64) ([]model.Card, Snapshot, e
 	if err != nil {
 		return nil, snapshot, err
 	}
+	return ParseSnapshot(data, nowMillis, maxAgeMillis)
+}
+
+// ParseSnapshot validates snapshot bytes and returns cards ready for the gate,
+// using the same size limit and checks as Load.
+func ParseSnapshot(data []byte, nowMillis, maxAgeMillis int64) ([]model.Card, Snapshot, error) {
+	var snapshot Snapshot
 	if len(data) > maxSnapshotBytes {
 		return nil, snapshot, fmt.Errorf("telemetry: snapshot exceeds %d bytes", maxSnapshotBytes)
 	}

@@ -10,6 +10,7 @@ package extender
 // upstream structs, which have no JSON tags: Pod, Nodes, NodeNames, Error.
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"log"
@@ -653,94 +654,27 @@ func cardStaleForGate(card model.Card, gate reconcile.Gate) bool {
 	return false
 }
 
-// catalogCache reuses a parsed node-to-card view until a snapshot file's mtime
-// or size changes. A scheduling request therefore does not re-parse every file
-// on every call, while an atomic rename by the collector invalidates it.
+// catalogCache reuses a parsed node-to-card view until the content of a
+// snapshot file changes. The key hashes the bytes of every snapshot file, so a
+// same-size rewrite that preserves mtime still invalidates the cache while
+// scheduling requests skip re-parsing unchanged files.
 type catalogCache struct {
 	mu    sync.Mutex
 	key   string
 	cards map[string][]model.Card
 }
 
-func (h *Handler) standardCatalog() (map[string][]model.Card, error) {
-	h.catalog.mu.Lock()
-	defer h.catalog.mu.Unlock()
-	key, err := h.catalogKey()
-	if err != nil {
-		return nil, err
-	}
-	if h.catalog.cards != nil && h.catalog.key == key {
-		return h.catalog.cards, nil
-	}
-	cards, err := h.loadStandardCatalog()
-	if err != nil {
-		return nil, err
-	}
-	h.catalog.key = key
-	h.catalog.cards = cards
-	return cards, nil
+type snapshotFile struct {
+	path string
+	data []byte
 }
 
-func (h *Handler) catalogKey() (string, error) {
-	var paths []string
-	switch {
-	case h.snapshotPath != "" && h.snapshotDir != "":
-		return "", fmt.Errorf("extender: set only one of -telemetry-snapshot and -telemetry-dir")
-	case h.snapshotPath != "":
-		paths = []string{h.snapshotPath}
-	case h.snapshotDir != "":
-		matches, err := filepath.Glob(filepath.Join(h.snapshotDir, "*.json"))
-		if err != nil {
-			return "", fmt.Errorf("extender: telemetry directory: %w", err)
-		}
-		if len(matches) == 0 {
-			return "", fmt.Errorf("extender: telemetry directory %q has no *.json snapshots", h.snapshotDir)
-		}
-		sort.Strings(matches)
-		paths = matches
-	default:
-		return "", fmt.Errorf("extender: no telemetry snapshot configured; set -telemetry-snapshot or -telemetry-dir")
-	}
-	var builder strings.Builder
-	for _, path := range paths {
-		info, err := os.Stat(path)
-		if err != nil {
-			return "", err
-		}
-		fmt.Fprintf(&builder, "%s|%d|%d;", path, info.ModTime().UnixNano(), info.Size())
-	}
-	return builder.String(), nil
-}
-
-func (h *Handler) loadStandardCatalog() (map[string][]model.Card, error) {
-	cards, err := h.standardCards()
-	if err != nil {
-		return nil, err
-	}
-	byNode := make(map[string][]model.Card)
-	for _, card := range cards {
-		if strings.TrimSpace(card.Node) == "" {
-			return nil, fmt.Errorf("extender: card %q has no node; the standard protocol keys capacity by node", card.ID)
-		}
-		byNode[card.Node] = append(byNode[card.Node], card)
-	}
-	for node := range byNode {
-		sort.Slice(byNode[node], func(i, j int) bool { return byNode[node][i].ID < byNode[node][j].ID })
-	}
-	return byNode, nil
-}
-
-// standardCards loads one snapshot file or merges every *.json file in the
-// snapshot directory. A card ID must be unique across the merged set, so a
-// collector that is restarted does not silently double a node's capacity. The
-// files are read in name order for a deterministic directory listing.
-func (h *Handler) standardCards() ([]model.Card, error) {
-	var paths []string
+func (h *Handler) standardSnapshotPaths() ([]string, error) {
 	switch {
 	case h.snapshotPath != "" && h.snapshotDir != "":
 		return nil, fmt.Errorf("extender: set only one of -telemetry-snapshot and -telemetry-dir")
 	case h.snapshotPath != "":
-		paths = []string{h.snapshotPath}
+		return []string{h.snapshotPath}, nil
 	case h.snapshotDir != "":
 		matches, err := filepath.Glob(filepath.Join(h.snapshotDir, "*.json"))
 		if err != nil {
@@ -750,15 +684,60 @@ func (h *Handler) standardCards() ([]model.Card, error) {
 			return nil, fmt.Errorf("extender: telemetry directory %q has no *.json snapshots", h.snapshotDir)
 		}
 		sort.Strings(matches)
-		paths = matches
+		return matches, nil
 	default:
 		return nil, fmt.Errorf("extender: no telemetry snapshot configured; set -telemetry-snapshot or -telemetry-dir")
 	}
-	nowMillis := time.Now().UnixMilli()
-	seen := make(map[string]string)
-	cards := make([]model.Card, 0, len(paths))
+}
+
+func (h *Handler) readStandardSnapshots() ([]snapshotFile, error) {
+	paths, err := h.standardSnapshotPaths()
+	if err != nil {
+		return nil, err
+	}
+	files := make([]snapshotFile, 0, len(paths))
 	for _, path := range paths {
-		loaded, _, err := telemetry.Load(path, nowMillis, 0)
+		data, err := readSnapshotFile(path)
+		if err != nil {
+			return nil, err
+		}
+		files = append(files, snapshotFile{path: path, data: data})
+	}
+	return files, nil
+}
+
+// readSnapshotFile retries a transient sharing violation while a collector
+// replaces a snapshot atomically on Windows.
+func readSnapshotFile(path string) ([]byte, error) {
+	var lastErr error
+	for attempt := 0; attempt < 5; attempt++ {
+		data, err := os.ReadFile(path)
+		if err == nil {
+			return data, nil
+		}
+		lastErr = err
+		if os.IsNotExist(err) {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	return nil, lastErr
+}
+
+func standardSnapshotKey(files []snapshotFile) string {
+	var builder strings.Builder
+	for _, file := range files {
+		sum := sha256.Sum256(file.data)
+		fmt.Fprintf(&builder, "%s|%d|%x;", file.path, len(file.data), sum)
+	}
+	return builder.String()
+}
+
+func parseStandardCards(files []snapshotFile, nowMillis int64) ([]model.Card, error) {
+	seen := make(map[string]string)
+	cards := make([]model.Card, 0, len(files))
+	for _, file := range files {
+		loaded, _, err := telemetry.ParseSnapshot(file.data, nowMillis, 0)
 		if err != nil {
 			return nil, err
 		}
@@ -767,13 +746,57 @@ func (h *Handler) standardCards() ([]model.Card, error) {
 				return nil, fmt.Errorf("extender: card %q has no node; the standard protocol keys capacity by node", card.ID)
 			}
 			if previous, duplicate := seen[card.ID]; duplicate {
-				return nil, fmt.Errorf("extender: card %q appears in both %s and %s", card.ID, previous, path)
+				return nil, fmt.Errorf("extender: card %q appears in both %s and %s", card.ID, previous, file.path)
 			}
-			seen[card.ID] = path
+			seen[card.ID] = file.path
 			cards = append(cards, card)
 		}
 	}
 	return cards, nil
+}
+
+func groupStandardCatalog(cards []model.Card) map[string][]model.Card {
+	byNode := make(map[string][]model.Card)
+	for _, card := range cards {
+		byNode[card.Node] = append(byNode[card.Node], card)
+	}
+	for node := range byNode {
+		sort.Slice(byNode[node], func(i, j int) bool { return byNode[node][i].ID < byNode[node][j].ID })
+	}
+	return byNode
+}
+
+func (h *Handler) standardCatalog() (map[string][]model.Card, error) {
+	h.catalog.mu.Lock()
+	defer h.catalog.mu.Unlock()
+	files, err := h.readStandardSnapshots()
+	if err != nil {
+		return nil, err
+	}
+	key := standardSnapshotKey(files)
+	if h.catalog.cards != nil && h.catalog.key == key {
+		return h.catalog.cards, nil
+	}
+	cards, err := parseStandardCards(files, time.Now().UnixMilli())
+	if err != nil {
+		return nil, err
+	}
+	catalog := groupStandardCatalog(cards)
+	h.catalog.key = key
+	h.catalog.cards = catalog
+	return catalog, nil
+}
+
+// standardCards loads one snapshot file or merges every *.json file in the
+// snapshot directory. A card ID must be unique across the merged set, so a
+// collector that is restarted does not silently double a node's capacity. The
+// files are read in name order for a deterministic directory listing.
+func (h *Handler) standardCards() ([]model.Card, error) {
+	files, err := h.readStandardSnapshots()
+	if err != nil {
+		return nil, err
+	}
+	return parseStandardCards(files, time.Now().UnixMilli())
 }
 
 func extenderPod(pod *ExtenderPod) (model.Pod, error) {

@@ -198,11 +198,19 @@ client/lifecycle contract, not real-cluster conformance.
   identities or prove that a pod exists.
 - Per-lease ownership is enforced for named callers; a named caller cannot
   mutate or replay a lease with an empty legacy caller. The shared-token mode
-  records `default` and is not per-tenant authorization.
+  records `default` and is the explicit admin compatibility mode: it can admit
+  any tenant and mutate/replay any lease, including unowned legacy leases, so
+  treat it as a superuser credential. Named callers with an empty tenant list
+  may admit any tenant and keep the full `/status` view but still own only the
+  leases they created.
 - `/status` returns only leases in a named caller's tenant allow-list; an empty
   tenant list, the shared `default` token, and unauthenticated deployment mode
-  keep the full view. Response bodies above the Go client's 4 MiB bound return
-  an explicit `ErrResponseTooLarge` instead of a partial decode.
+  keep the full view. `/status` is tenant-scoped, not caller-scoped: named
+  callers in one tenant see each other's lease views. Named callers receive the
+  same 403 for an unknown or foreign lease ID on transition routes, and a
+  duplicate-pod conflict does not include the existing lease ID. Response bodies
+  above the Go client's 4 MiB bound return an explicit `ErrResponseTooLarge`
+  instead of a partial decode.
 - `/metrics`, `/healthz`, and `/readyz` remain unauthenticated as documented.
 - TLS is optional on the service; deployments should terminate TLS in front or
   configure `-tls-cert`/`-tls-key`.

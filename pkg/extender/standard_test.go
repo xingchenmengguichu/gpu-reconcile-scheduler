@@ -486,6 +486,61 @@ func TestStandardCatalogCacheInvalidates(t *testing.T) {
 	}
 }
 
+func TestStandardCatalogCacheInvalidatesSameSizeSameMtimeRewrite(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "snapshot.json")
+	writeStandardSnapshot(t, path, []map[string]any{
+		standardCard("card-a", "node-a", 0, 10240, 10240, 0),
+	})
+	first, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	modTime := info.ModTime()
+	handler := standardHandler(t, path)
+	mux := handler.Mux()
+	request := func() *[]string {
+		rec := postPath(t, mux, "/extender/filter", map[string]any{
+			"Pod":       gpuPod("large", 1, 12000),
+			"NodeNames": []string{"node-a"},
+		})
+		var result ExtenderFilterResult
+		if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		return result.NodeNames
+	}
+	if names := request(); names != nil && len(*names) != 0 {
+		t.Fatalf("initial filter admitted the node: %v", names)
+	}
+	writeStandardSnapshot(t, path, []map[string]any{
+		standardCard("card-a", "node-a", 0, 20480, 20480, 0),
+	})
+	second, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(first) != len(second) {
+		t.Fatalf("fixture rewrite changed file size: %d -> %d", len(first), len(second))
+	}
+	if err := os.Chtimes(path, modTime, modTime); err != nil {
+		t.Fatal(err)
+	}
+	restored, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !restored.ModTime().Equal(modTime) {
+		t.Fatalf("fixture did not restore mtime: %v vs %v", restored.ModTime(), modTime)
+	}
+	if names := request(); names == nil || len(*names) != 1 || (*names)[0] != "node-a" {
+		t.Fatalf("cache did not invalidate after same-size same-mtime rewrite: %v", names)
+	}
+}
+
 func TestStandardPreemptUsesInventory(t *testing.T) {
 	path := standardSnapshot(t, []map[string]any{
 		standardCard("card-x", "node-a", 0, 10240, 1024, 9216),
