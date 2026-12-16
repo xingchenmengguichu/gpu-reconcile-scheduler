@@ -184,7 +184,14 @@ journal-backed admission API from `pkg/admission`:
   checks audit-log health, returning 503 on corruption, a busy lock beyond the
   probe timeout, or a broken/last-failed audit append. `/healthz` stays a
   process-liveness probe, and startup still runs a journal writability probe
-  before listening.
+  before listening;
+- ordinary Store operations and HTTP requests respect `-operation-timeout`
+  (Helm/kustomize default 5s; `0` waits indefinitely): waiting for the
+  in-process mutex or advisory writer lock beyond the deadline returns
+  `ErrWriterBusy` and HTTP 503 instead of hanging. The background
+  reclaim/compaction loop logs and skips a busy pass rather than terminating
+  the service. This bounds lock waits on one host; it is not leader election
+  or distributed fencing.
 
 `serve` performs an initial reclaim and optional retention compaction before
 listening, runs a background `Store.Reclaim` loop on `-interval`, compacts

@@ -681,7 +681,7 @@ func writeLeaseError(w http.ResponseWriter, err error) {
 	case errors.Is(err, lease.ErrInvalidTransition), errors.Is(err, lease.ErrConflict), errors.Is(err, lease.ErrCapacity),
 		errors.Is(err, lease.ErrClockRegression), errors.Is(err, lease.ErrRequestCompacted):
 		writeError(w, http.StatusConflict, err.Error())
-	case errors.Is(err, lease.ErrFenced), errors.Is(err, lease.ErrStaleRevision):
+	case errors.Is(err, lease.ErrFenced), errors.Is(err, lease.ErrStaleRevision), errors.Is(err, lease.ErrWriterBusy):
 		writeError(w, http.StatusServiceUnavailable, err.Error())
 	default:
 		writeError(w, http.StatusInternalServerError, err.Error())

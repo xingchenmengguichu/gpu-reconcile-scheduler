@@ -121,6 +121,9 @@ admission:
   # grow without bound; 0 disables. The audit log is retained separately.
   retention: 24h
   interval: 30s
+  # Bound ordinary store operations waiting for journal locks (`serve
+  # -operation-timeout`); 0 waits indefinitely. A held lock returns HTTP 503.
+  operationTimeout: 5s
   persistence:
     # Existing ReadWriteOnce PVC. Empty creates <fullname>-admission.
     existingClaim: ""

@@ -31,6 +31,7 @@ func runServe(args []string, stderr io.Writer) int {
 	auditMaxBytes := fs.Int64("audit-max-bytes", 0, "rotate the audit log before it exceeds this many bytes; 0 disables rotation")
 	auditBackups := fs.Int("audit-backups", 5, "number of rotated audit log backups to keep when rotation is enabled")
 	interval := fs.Duration("interval", 30*time.Second, "reclaim loop interval")
+	operationTimeout := fs.Duration("operation-timeout", 5*time.Second, "bound ordinary store operations waiting for locks; 0 waits indefinitely")
 	tlsCert := fs.String("tls-cert", "", "TLS certificate file; requires -tls-key")
 	tlsKey := fs.String("tls-key", "", "TLS key file; requires -tls-cert")
 	authToken := fs.String("auth-token", os.Getenv("ADMISSION_AUTH_TOKEN"), "shared bearer token; empty disables authentication")
@@ -98,6 +99,10 @@ func runServe(args []string, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "serve: -interval must be > 0")
 		return 2
 	}
+	if *operationTimeout < 0 {
+		fmt.Fprintln(stderr, "serve: -operation-timeout must be >= 0")
+		return 2
+	}
 	if *authConfig != "" && *authToken != "" {
 		fmt.Fprintln(stderr, "serve: -auth-config and -auth-token are mutually exclusive")
 		return 2
@@ -148,6 +153,7 @@ func runServe(args []string, stderr io.Writer) int {
 		IdleAfterMillis:   idleAfter.Milliseconds(),
 		RetentionMillis:   retention.Milliseconds(),
 		Interval:          *interval,
+		OperationTimeout:  *operationTimeout,
 	})
 	if audit != nil {
 		if closeErr := audit.Close(); closeErr != nil && runErr == nil {

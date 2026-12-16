@@ -186,6 +186,12 @@ loop runs on `-interval` (default `30s`). Flags:
   `/var/lib/gpu-reconcile/events.jsonl` on the journal PVC. See
   [the audit log](../operations/audit-log.md) for schema and durability
   boundaries.
+- `-interval` (default `30s`): reclaim/compaction loop interval.
+- `-operation-timeout` (default `5s`): bound how long ordinary store
+  operations (admission, transitions, status, reclaim, compaction) wait for the
+  in-process and advisory journal locks. A held lock returns HTTP 503 with the
+  `ErrWriterBusy` reason instead of blocking the request; `0` restores
+  indefinite waiting. `/readyz` keeps its separate 2s readiness probe timeout.
 - `-tls-cert` and `-tls-key`: optional TLS, required together.
 - `-auth-token` (default `ADMISSION_AUTH_TOKEN`): optional shared bearer token.
   Empty disables authentication; API and status routes require
