@@ -91,6 +91,13 @@ type Lease struct {
 	Slices           int
 	Tenant           string
 	Sensitive        bool
+	// Priority and DeadlineMillis preserve the create-payload fields checked on
+	// request_id replay. Legacy journals omit them; CreateKind records whether
+	// the lease was opened by admit or reserve so the same id cannot replay a
+	// different create operation.
+	Priority       int    `json:"priority,omitempty"`
+	DeadlineMillis int64  `json:"deadline_millis,omitempty"`
+	CreateKind     string `json:"create_kind,omitempty"`
 	// RequestID is the optional caller idempotency key for a create request.
 	// Replaying the same key with the same pod and placement returns the
 	// original lease instead of admitting twice.

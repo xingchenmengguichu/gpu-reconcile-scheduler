@@ -78,9 +78,12 @@ callers:
   for the lock returns HTTP 409 and does not create a lease.
 - `request_id` is optional. When present it must be 1–128 printable ASCII
   characters without whitespace.
-- A replay with the same id and identical pod/placement/resource fields returns
-  HTTP 200 with the original lease and `"replayed": true`; the journal revision
-  does not advance. A terminal original lease is returned as terminal.
+- A replay with the same id, operation (`/admit` versus `/reserve`), pod
+  identity, placement, resource request, tenant, sensitivity, priority, and
+  deadline returns HTTP 200 with the original lease and `"replayed": true`; the
+  journal revision does not advance. A terminal original lease is returned as
+  terminal. Legacy journals without create-operation/priority/deadline metadata
+  retain the historical comparison for retries of those older leases.
 - A different payload or caller under the same id returns HTTP 409 or 403,
   including a named caller replaying an unowned legacy request. A duplicate
   live pod with a new id still returns HTTP 409 with the existing lease ID in

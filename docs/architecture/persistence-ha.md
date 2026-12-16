@@ -157,7 +157,10 @@ journal-backed admission API from `pkg/admission`:
   during migration. `/admit` and `/reserve` accept an optional `request_id`
   persisted on the lease; an identical retry returns the original lease with
   `replayed=true` without advancing the journal revision, while a different
-  payload or caller conflicts. Snapshot freshness and feasibility are
+  payload or caller conflicts. New leases also persist the create operation
+  kind (`admit` or `reserve`) and pod priority/deadline so replay compares all
+  create payload fields; legacy journals without these fields keep their
+  historical replay semantics. Snapshot freshness and feasibility are
   re-evaluated under the writer lock with a commit-time clock, so a sample that
   aged out while waiting for the lock returns 409 without creating a lease.
   Retention compaction moves removed create `request_id` values into bounded
@@ -384,9 +387,9 @@ go test ./pkg/lease -run 'TestStoreConcurrentAdmitSerializesAcrossStores|TestSto
 - No durable cards, directory reservations, or per-request metrics; cards come
   from telemetry snapshots, metrics are process-local, and lease gauges derive
   from the journal.
-- No audit-log compression/upload or tamper-evidence; rotation is size-based and
-  append failure does not roll back the committed lease. Backup manifests are
-  hashes, not signatures, and require a quiesced writer.
+- No audit-log upload or tamper-evidence; rotation is size-based with optional
+  gzip segments, and append failure does not roll back the committed lease.
+  Backup manifests are hashes, not signatures, and require a quiesced writer.
 - No transaction across the journal and the device layer.
 - No production readiness; the assessment verdict and gap register remain the
   source of truth.
