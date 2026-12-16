@@ -5,10 +5,12 @@
 package driver
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"log/slog"
-	"strings"
+	"sort"
 	"sync"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/dra"
@@ -142,30 +144,32 @@ func (p *Publisher) Publish(ctx context.Context) error {
 	return nil
 }
 
-// sameDeviceSet compares device names and capacities, ignoring order and
-// attributes.
+// sameDeviceSet compares names, capacities, and attributes independent of
+// slice order. A canonical JSON encoding sorts device order and map keys so
+// Go map iteration cannot make identical sets look different.
 func sameDeviceSet(existing, want []resourceapi.Device) bool {
 	if len(existing) != len(want) {
 		return false
 	}
-	key := func(device resourceapi.Device) string {
-		parts := []string{device.Name}
-		for _, cap := range device.Capacity {
-			parts = append(parts, cap.Value.String())
-		}
-		return strings.Join(parts, "/")
+	left, ok := canonicalDeviceSet(existing)
+	if !ok {
+		return false
 	}
-	seen := make(map[string]int, len(existing))
-	for _, device := range existing {
-		seen[key(device)]++
+	right, ok := canonicalDeviceSet(want)
+	if !ok {
+		return false
 	}
-	for _, device := range want {
-		seen[key(device)]--
-		if seen[key(device)] < 0 {
-			return false
-		}
+	return bytes.Equal(left, right)
+}
+
+func canonicalDeviceSet(devices []resourceapi.Device) ([]byte, bool) {
+	sorted := append([]resourceapi.Device(nil), devices...)
+	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].Name < sorted[j].Name })
+	data, err := json.Marshal(sorted)
+	if err != nil {
+		return nil, false
 	}
-	return true
+	return data, true
 }
 
 // Refresh replaces the pool at a newer generation and republishes. Claims
@@ -285,7 +289,7 @@ func sliceEqual(existing, want *resourceapi.ResourceSlice) bool {
 		existing.Spec.Pool.Name == want.Spec.Pool.Name &&
 		existing.Spec.Pool.Generation == want.Spec.Pool.Generation &&
 		existing.Spec.Pool.ResourceSliceCount == want.Spec.Pool.ResourceSliceCount &&
-		len(existing.Spec.Devices) == len(want.Spec.Devices)
+		sameDeviceSet(existing.Spec.Devices, want.Spec.Devices)
 }
 
 func sameOptionalString(a, b *string) bool {
