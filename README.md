@@ -131,7 +131,7 @@ occupancy contract, not a new scheduling algorithm.
 | Core exporter (reference) | beta | scenario and snapshot-file sources; a production adapter replaces it |
 | Plugin core (scheduler-agnostic) | beta | Filter, Score, Reserve, PreBind, Unreserve, Bind callback |
 | HTTP decision service | beta | card-based filter, prioritize, and preemption planning; no bind |
-| Admission service | beta | single-writer journal-backed HTTP API (`serve`) with gate/feasibility checks, lifecycle, reclaim/retention, metrics, and optional Helm PVC mode; no HA |
+| Admission service | beta | single-writer journal-backed HTTP API (`serve`) with trusted snapshot checks, named callers/tenant allow-lists, `request_id` idempotency, lifecycle/reclaim/retention, durable audit log, Prometheus metrics, Go client and optional adapter lease delegation, Helm/kustomize PVC modes; no HA |
 | Standard kube-scheduler extender | beta | `/extender/{filter,prioritize,preempt}`; node-level, needs a telemetry snapshot; no device enforcement |
 | Gang and preemption planning | beta | all-or-none placement and victim selection; not wired to a cluster |
 | DRA driver (fixture) | prototype | `plugins/dra-driver`: ResourceSlice, CDI, kubelet registration; single/two-node kind conformance; synthetic devices |
@@ -143,7 +143,7 @@ occupancy contract, not a new scheduling algorithm.
 | kube-scheduler adapter | beta | tagged adapter implements PreFilter validation/caching, conversion, and hooks over a CardSource with CI tests; no real cluster run or device enforcement |
 | Real GPU cluster | not yet | single-card anchor only; no production claim |
 
-> Known gaps and their current status are maintained in the [gap register](docs/operations/gap-register.md) and summarized in the [assessment](docs/architecture/assessment-2026-12.md). The earlier P0 findings F-01, F-02, F-03, and F-04 have regression tests (G-17, G-18, G-19, G-22); the largest remaining gaps are real telemetry and cluster validation (G-04, G-16), real GPU DRA/MIG (G-05), the upstream comparison (G-06), the registry/release path (G-07), and leader election/fencing for HA.
+> Known gaps and their current status are maintained in the [gap register](docs/operations/gap-register.md) and summarized in the [assessment](docs/architecture/assessment-2026-12.md). The earlier P0 findings F-01, F-02, F-03, and F-04 have regression tests (G-17, G-18, G-19, G-22); G-43–G-45 now cover admission caller identity/idempotency/client integration, the durable audit log, and kustomize admission parity. The largest remaining gaps are real telemetry and cluster validation (G-04, G-16), real GPU DRA/MIG (G-05), the upstream comparison (G-06), the registry/release path (G-07), and leader election/fencing for HA (G-26).
 
 ## Why not X
 

@@ -49,7 +49,7 @@ The reference simulator in `pkg/scenarios/scenarios.go` wires the directory, gat
 | Leases | `lease.Manager` | Process | In-memory map by default; an opt-in single-writer journal can persist it |
 | Events and metrics | `evaluate.Recorder` | Process | In-memory slices and counters, guarded by a mutex |
 
-Without the lease journal, a restart loses leases; metrics always reset. The journal serializes same-host shared-journal writers with an advisory lock and revision guard, and `gpu-reconcile-scheduler serve` exposes a single-writer admission API with persisted lease lifecycle, reclaim, optional retention, and Prometheus metrics. It is still not a multi-host leader election or distributed coordination mechanism. See [persistence and HA](persistence-ha.md); treat the rest as future work, not hidden behavior.
+Without the lease journal, a restart loses leases; per-request metrics reset. The journal serializes same-host shared-journal writers with an advisory lock and revision guard, and `gpu-reconcile-scheduler serve` exposes a single-writer admission API with trusted snapshots, named callers, `request_id` idempotency, persisted lease lifecycle, reclaim/retention, an optional fsynced audit log, the Go client/adapter lease delegation path, and Prometheus metrics. It is still not a multi-host leader election or distributed coordination mechanism. See [persistence and HA](persistence-ha.md); treat the rest as future work, not hidden behavior.
 
 ## Configuration
 
@@ -95,7 +95,7 @@ in place.
 | Core exporter | Reference | `gpu-reconcile-scheduler exporter`; scenario or snapshot-file metrics, not a controller |
 | Plugin core | Beta | `pkg/plugin`; Filter, Score, Reserve, PreBind, Unreserve, Bind callback; tagged kube-scheduler adapter tested in CI, no real cluster run |
 | HTTP decision service | Beta | Card-based filter, prioritize, and preemption planning; no bind |
-| Admission service | Beta | Single-writer journal-backed HTTP API in `pkg/admission` (`serve`); persisted lifecycle, reclaim/retention, metrics, optional Helm PVC mode; no HA or device enforcement |
+| Admission service | Beta | Single-writer journal-backed HTTP API in `pkg/admission` (`serve`); trusted snapshots, named callers/tenant allow-lists, `request_id` idempotency, persisted lifecycle, reclaim/retention, optional audit log, Go client/adapter lease delegation, metrics, Helm/kustomize PVC modes; no HA or device enforcement |
 | Standard kube-scheduler extender | Beta | `/extender/{filter,prioritize,preempt}`; node-level; needs a telemetry snapshot; no device enforcement |
 | Gang and preemption planning | Beta | `pkg/gang` all-or-none planning; `pkg/preempt` planner plus transactional executor over injected eviction/bind hooks; no real Eviction API client |
 | CLI and MCP | Beta | `cmd/gpu-reconcile-scheduler`; read-only MCP tools plus `recover` and the single-writer `serve` admission API |
@@ -111,10 +111,12 @@ attaches a device. The plugin core is tested; the tagged kube-scheduler
 framework adapter implements its hooks with an injected CardSource (including
 a file-snapshot source), but has no real kube-scheduler cluster run or device
 enforcement. The HTTP extender is stateless and owns no leases; the tagged
-adapter keeps pending/active leases in its in-process lease manager without
-journal wiring. The separate `serve` process owns a single-writer journaled
-admission API. A deployment that moves durable lease ownership into the
-scheduler plugin needs an RFC and a persistence design.
+adapter uses its in-process lease manager by default and can optionally
+delegate Reserve/PreBind/Unreserve lease ownership to the separate `serve`
+process through `AdmissionClient` (G-43). The `serve` process owns the
+single-writer journaled admission API, optional durable audit log, and HTTP
+client; real kube-scheduler cluster conformance, device enforcement, and HA
+remain open (G-26, G-30).
 
 ## Design boundaries
 

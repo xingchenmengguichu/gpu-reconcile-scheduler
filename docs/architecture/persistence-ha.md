@@ -1,12 +1,13 @@
 # Persistence and HA boundary
 
-> Status: design record ｜ last updated: 2026-12-15.
+> Status: design record ｜ last updated: 2026-12-16.
 >
 > This page defines the restart and same-host shared-journal guarantees the
 > repository now implements and the multi-replica guarantee it does not. The
-> implementation is in `pkg/lease/journal.go` and `pkg/lease/lock*.go`; the
-> acceptance tests are in `pkg/lease/journal_test.go` and
-> `pkg/lease/lock*_test.go`.
+> implementation is in `pkg/lease/journal.go`, `pkg/lease/lock*.go`,
+> `pkg/admission`, and `internal/cli/serve.go`; the acceptance tests are in
+> `pkg/lease/*_test.go`, `pkg/admission/*_test.go`, `pkg/admission/client`,
+> and the tagged kube-scheduler adapter tests.
 
 ## Question
 
@@ -18,9 +19,11 @@ high availability?
 ## Decision
 
 1. **One JSON journal per writer.** `lease.Journal` stores the full lease
-   snapshot: a schema version plus the `model.Lease` records. The journal holds
-   lease state only; cards come from a fresh measured snapshot and the directory
-   is rebuilt from it.
+   snapshot: a schema version plus the `model.Lease` records (including an
+   optional caller and idempotency `request_id`). Cards come from a fresh
+   measured snapshot and the directory is rebuilt from it. Admission decision
+   and lifecycle audit events are a separate optional append-only log
+   ([audit log](../operations/audit-log.md)), not part of the lease journal.
 2. **Writers sharing one journal on one host serialize.** Every `Store`
    mutation and `Snapshot`/`CheckWritable` takes an advisory sibling `.lock`
    file. Mutations reload/validate before writing; `Save` checks the expected
@@ -61,8 +64,12 @@ The caller, not the journal, owns directory reconstruction:
 5. Serve. Each admission takes the writer lock, reloads the journal, checks the
    card, and saves before returning.
 
-The journal does not store cards, directory reservations, events, or metrics.
-Those remain reconstructed or lost, and the assessment records that boundary.
+The journal does not store cards, directory reservations, or metrics. Cards
+come from a fresh telemetry snapshot, per-request metrics remain process-local,
+and lease-state gauges derive from a journal snapshot. Admission audit events
+survive only when `serve -audit-log` is configured and appends succeed; cards
+and metrics are not made durable by the journal, and the assessment records
+that boundary.
 
 ## Shared-journal writer boundary
 
@@ -135,15 +142,27 @@ journal-backed admission API from `pkg/admission`:
 - `POST /admit` resolves a pod's `card_id`/`node` from a trusted snapshot
   source (`-telemetry-snapshot` or `-telemetry-dir`), subtracts live leases that
   postdate the card sample from the free values, applies the measured gate and
-  feasibility checks under the writer lock (`Store.AdmitWithCheck`), and
+  feasibility checks under the writer lock (`Store.AdmitWithOptions`), and
   persists an active lease; `-allow-request-cards` is an explicit unsafe
   development-only fallback;
 - `POST /reserve`, `/activate`, `/unreserve`, `/complete`, and `/abort` move
-  leases through `Store.Reserve` / `Activate` / `Unreserve` / `Complete` /
-  `Abort`; `POST /heartbeat` updates persisted activity for active or pending
-  leases;
-- `GET /status` reports a consistent `Store.Snapshot` (epoch, revision, lease
-  counts, and lease views); a fenced or stale writer returns HTTP 503;
+  leases through `Store.ReserveWithOptions` / `ActivateAs` / `UnreserveAs` /
+  `CompleteAs` / `AbortAs`; `POST /heartbeat` updates persisted activity for
+  active or pending leases;
+- callers authenticate with a named token (`-auth-config`) or the legacy
+  shared token (`default`). Named callers may be restricted to tenant
+  allow-lists; the creating caller is recorded on the lease and checked on
+  later transitions. `/admit` and `/reserve` accept an optional `request_id`
+  persisted on the lease; an identical retry returns the original lease with
+  `replayed=true` without advancing the journal revision, while a different
+  payload or caller conflicts;
+- `pkg/admission/client` wraps the HTTP API with timeout, strict decoding, and
+  typed lifecycle helpers. The tagged kube-scheduler adapter can delegate
+  Reserve/PreBind/Unreserve lease ownership to `serve` through
+  `Config.Admission`; completion remains a workload/controller client call;
+- `GET /status` reports a consistent `Store.Snapshot` (epoch, revision,
+  `audit_sequence` when audit is enabled, lease counts, and lease views); a
+  fenced or stale writer returns HTTP 503;
 - `/healthz`, `/readyz`, and `/metrics` are unauthenticated when bearer auth is
   configured; API routes require `Authorization: Bearer <token>`. `/readyz`
   fails closed on readiness/store errors, and startup runs a journal
@@ -151,22 +170,32 @@ journal-backed admission API from `pkg/admission`:
 
 `serve` performs an initial reclaim and optional retention compaction before
 listening, runs a background `Store.Reclaim` loop on `-interval`, compacts
-terminal leases older than `-retention`, and shuts down gracefully, waiting for
-the reclaim loop. `-idle-after=0` disables fixed-window reclaim; long-running
-clients must call `/heartbeat` to keep leases active. TLS
-(`-tls-cert`/`-tls-key`) and bearer auth (`ADMISSION_AUTH_TOKEN` or
-`-auth-token`) are optional. The Helm chart can run this mode with
-`admission.enabled=true`, mounting a ReadWriteOnce journal PVC with a
-`Recreate` rollout, retaining the chart-created PVC on uninstall by default,
-requiring auth or an explicit unauthenticated opt-out, and rejecting
-extender-only admin/collector/telemetry/config options. It also renders
-mode-aware admission alerts and metrics.
+terminal leases older than `-retention`, appends reclaim/compaction events to
+the optional audit log, and shuts down gracefully, waiting for the reclaim
+loop. `-idle-after=0` disables fixed-window reclaim; long-running clients must
+call `/heartbeat` to keep leases active. TLS (`-tls-cert`/`-tls-key`) and
+bearer auth (`ADMISSION_AUTH_TOKEN`, `-auth-token`, or `-auth-config`) are
+optional. The Helm chart runs this mode with `admission.enabled=true`,
+mounting a ReadWriteOnce journal PVC with a `Recreate` rollout, retaining the
+chart-created PVC on uninstall by default, requiring auth or an explicit
+unauthenticated opt-out, enabling `/var/lib/gpu-reconcile/events.jsonl` as the
+audit log and 24h lease compaction by default, and rejecting extender-only
+admin/collector/telemetry/config options. The `deploy/kustomize/admission`
+base and dev overlay provide a render-tested single-writer alternative. Both
+render mode-aware admission alerts and metrics.
 
-The service is still single-writer and standalone: it uses the same-host
-advisory lock, revision guard, and ordered-handoff epoch guard, does not elect a
-leader, has no distributed fencing, does not integrate with the extender or
-kube-scheduler adapter, and does not attach a device. It is not a high
-availability deployment.
+The audit log is append-only JSONL with fsync per event and strict sequence
+validation on startup. It is not a transactional outbox: the lease journal is
+committed first, and an audit append failure is logged and counted by
+`admission_audit_write_errors_total` without rolling back the lease. There is
+no automatic audit rotation yet, and a corrupt or truncated log fails startup
+closed ([audit log](../operations/audit-log.md)).
+
+The service is still single-writer: it uses the same-host advisory lock,
+revision guard, and ordered-handoff epoch guard, does not elect a leader, has
+no distributed fencing, and does not attach a device. Integration with the
+adapter covers the lease lifecycle contract and is not real-cluster
+conformance or device enforcement. It is not a high availability deployment.
 
 ## Leader election boundary
 
@@ -227,8 +256,10 @@ daemon.
 go test ./pkg/lease -run 'TestJournalRoundTripAndSequence|TestStoreRejectsDoubleAdmitAfterRestart|TestStoreTakeoverFencesOldWriter|TestStoreTakeoverStartsEpochOnMissingJournal|TestStoreCompactRemovesOldTerminalLeasesAndPreservesSequence|TestStoreConcurrentAdmitSerializesAcrossStores|TestStoreSaveRejectsStaleRevision|TestWriterLockBlocksAcrossProcesses|TestOpenStoreAcceptsLegacyJournalWithoutRevision|TestStoreRejectsPodLargerThanCard|TestOpenStoreRejectsCorruptJournal|TestJournalMissingFileIsEmpty' -v
 go test ./pkg/execute -run 'TestRestoreFromJournalReclaimsIdleAndKeepsLiveCapacity|TestRestoreFromJournalFailsClosedOnBadOccupancy|TestRecoveryServiceReclaimOnceCompactsTerminalLeases' -v
 go test ./pkg/lease ./pkg/execute
-go test ./pkg/admission ./internal/cli
+go test ./pkg/admission ./pkg/admission/client ./internal/cli
 go test ./internal/cli -run TestRecoverCommandReclaimsIdleAndKeepsLive -v
+go test ./pkg/admission -run 'TestAdmissionCallerIdentityTenantAndOwnership|TestAdmissionRequestIDIdempotency|TestAuditLogAppendReopenAndContinue|TestHandlerAuditEvents|TestServerMaintainRecordsReclaimAndCompactAudit' -v
+bash hack/verify-kustomize.sh
 ```
 
 - `TestJournalRoundTripAndSequence` restores active and terminal leases and
@@ -267,9 +298,24 @@ go test ./internal/cli -run TestRecoverCommandReclaimsIdleAndKeepsLive -v
   pass removes an old terminal lease while keeping a live lease.
 - `TestStoreCompleteAbortAndRevision` and `TestStoreReclaimPersistsExpiredLeases`
   cover persisted lifecycle transitions and reclaim rollback semantics.
+- `TestStoreAdmitWithOptionsReplaysRequestID`, `TestStoreCallerOwnershipOnTransitions`,
+  and `TestStoreConcurrentIdempotentAdmit` cover idempotent replay, conflict and
+  caller checks, cross-store serialization, and caller ownership.
+- `TestAdmissionCallerIdentityTenantAndOwnership`, `TestAdmissionRequestIDIdempotency`,
+  `TestLoadCallersFile`, and `pkg/admission/client` tests cover named callers,
+  tenant restrictions, replay wire responses, and the HTTP client.
+- `TestAdapterUsesRemoteAdmissionLifecycle`, `TestAdapterRemoteBindFailureAbortsLease`,
+  `TestAdapterRemoteUnreserveAbortsLease`, and
+  `TestAdapterRemoteReserveIsIdempotentWithinCycle` (tagged module) cover the
+  optional kube-scheduler adapter lease delegation.
+- `TestAuditLogAppendReopenAndContinue`, `TestAuditLogRejectsCorruptLogs`,
+  `TestAuditLogConcurrentAppend`, `TestHandlerAuditEvents`, and
+  `TestServerMaintainRecordsReclaimAndCompactAudit` cover durable audit
+  append/reopen, integrity validation, and handler/maintenance events.
 - `pkg/admission` tests cover HTTP admit/complete/abort/status, auth, validation,
-  metrics, and the `serve` flag/corrupt-journal guards; `test/e2e/local/run.sh`
-  exercises `serve` on loopback.
+  metrics, idempotency, audit, and the `serve` flag/corrupt-journal/caller/audit
+  guards; `test/e2e/local/run.sh` exercises `serve` replay and audit logging on
+  loopback; `bash hack/verify-kustomize.sh` covers the admission overlay.
 
 ## Reproduce
 
@@ -284,7 +330,11 @@ go test ./pkg/lease -run 'TestStoreConcurrentAdmitSerializesAcrossStores|TestSto
 - No high availability, leader election, or multi-replica consistency.
 - No multi-host concurrent-writer safety or distributed fencing; the advisory
   lock covers one host or a lock-honoring filesystem.
-- No durable cards, directory reservations, events, or metrics.
+- No durable cards, directory reservations, or per-request metrics; cards come
+  from telemetry snapshots, metrics are process-local, and lease gauges derive
+  from the journal.
+- No automatic audit-log rotation or tamper-evidence; append failure does not
+  roll back the committed lease.
 - No transaction across the journal and the device layer.
 - No production readiness; the assessment verdict and gap register remain the
   source of truth.
