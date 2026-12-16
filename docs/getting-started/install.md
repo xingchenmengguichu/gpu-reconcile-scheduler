@@ -124,6 +124,29 @@ kubectl -n gpu-reconcile-system create secret generic gpu-reconcile-admission \
   --from-literal=token="$(openssl rand -hex 16)"
 ```
 
+For named callers, tenant allow-lists, and per-lease ownership, create a
+Secret containing the `-auth-config` JSON and set `admission.authConfigSecret`
+instead of `auth.existingSecret` (the two are mutually exclusive):
+
+```bash
+cat >callers.json <<'EOF'
+{"callers":[{"name":"scheduler-a","token":"REPLACE_ME","tenants":["team-a"]}]}
+EOF
+kubectl -n gpu-reconcile-system create secret generic gpu-reconcile-callers \
+  --from-file=callers.json=callers.json
+```
+
+```yaml
+admission:
+  enabled: true
+  authConfigSecret: gpu-reconcile-callers
+  authConfigKey: callers.json
+```
+
+The secret is mounted read-only at `/etc/gpu-reconcile/auth` by default and is
+passed as `-auth-config`; no shared-token environment variable is rendered.
+The chart keeps `auth.existingSecret` for the single shared-token mode.
+
 The admission service is single-writer and single-replica; it has no leader
 election, distributed fencing, or HA. TLS is optional but recommended outside
 a trusted development network. Admission mode also enables the append-only
@@ -148,6 +171,13 @@ kubectl -n gpu-reconcile-system create configmap \
   --from-file=snapshot.json=/path/to/snapshot.json
 kubectl apply -k deploy/kustomize/overlay/dev-admission
 ```
+
+For named callers and TLS, use the hardened overlay: create a Secret named
+`gpu-reconcile-scheduler-admission-auth-config` with key `callers.json` and a
+TLS Secret named `gpu-reconcile-scheduler-admission-tls` with `tls.crt`/`tls.key`,
+then `kubectl apply -k deploy/kustomize/overlay/dev-admission-hardened`. It
+removes the shared token env, passes `-auth-config`, mounts TLS, and switches
+probes/annotations to HTTPS.
 
 The base uses placeholder image tag `0.0.6`; point your overlay or
 `kubectl set image` at a registry the cluster can pull. Kustomize does not

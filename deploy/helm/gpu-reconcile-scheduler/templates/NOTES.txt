@@ -22,8 +22,14 @@ Health and metrics:
   curl -fsS http://127.0.0.1:8080/metrics
 
 {{- if .Values.auth.existingSecret }}
-Authentication is enabled. Send "Authorization: Bearer <token>" on API routes;
-/metrics, /healthz, and /readyz stay open.
+Authentication is enabled with the shared token Secret. Send
+"Authorization: Bearer <token>" on API routes; /metrics, /healthz, and /readyz
+stay open.
+{{- else if .Values.admission.authConfigSecret }}
+Authentication is enabled with the named-caller config Secret
+({{ .Values.admission.authConfigSecret }}, key {{ .Values.admission.authConfigKey }}).
+Callers use their own bearer token, optional tenant allow-list, and per-lease
+ownership; /metrics, /healthz, and /readyz stay open.
 {{- else }}
 Authentication is disabled by admission.allowUnauthenticated=true. Any caller
 that can reach the API can mutate leases; use only in an isolated development

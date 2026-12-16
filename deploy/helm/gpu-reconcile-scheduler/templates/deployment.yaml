@@ -1,5 +1,9 @@
 {{- $adminTelemetryDir := .Values.admin.telemetryDir | default "/var/lib/gpu-reconcile/telemetry" }}
 {{- $useAdminTelemetryDir := and .Values.admin.enabled (not .Values.telemetry.snapshotPath) (not .Values.telemetry.snapshotDir) }}
+{{- if and (not .Values.admission.enabled) .Values.admission.authConfigSecret }}
+{{- fail "admission.authConfigSecret is only supported when admission.enabled is true" }}
+{{- end }}
+{{- $authConfigMountPath := trimSuffix "/" .Values.admission.authConfigMountPath }}
 {{- if .Values.admission.enabled }}
 {{- if .Values.admin.enabled }}
 {{- fail "admin.enabled is only supported in extender mode" }}
@@ -38,8 +42,19 @@
 {{- fail "admission.auditBackups must be >= 1 when admission.auditMaxBytes is positive" }}
 {{- end }}
 {{- end }}
-{{- if and (not .Values.auth.existingSecret) (not .Values.admission.allowUnauthenticated) }}
-{{- fail "admission mode requires auth.existingSecret or explicit admission.allowUnauthenticated=true" }}
+{{- if and .Values.auth.existingSecret .Values.admission.authConfigSecret }}
+{{- fail "auth.existingSecret and admission.authConfigSecret are mutually exclusive" }}
+{{- end }}
+{{- if and (not .Values.auth.existingSecret) (not .Values.admission.authConfigSecret) (not .Values.admission.allowUnauthenticated) }}
+{{- fail "admission mode requires auth.existingSecret, admission.authConfigSecret, or explicit admission.allowUnauthenticated=true" }}
+{{- end }}
+{{- if .Values.admission.authConfigSecret }}
+{{- if or (eq $authConfigMountPath "") (not (hasPrefix "/" $authConfigMountPath)) }}
+{{- fail "admission.authConfigMountPath must be an absolute path" }}
+{{- end }}
+{{- if eq .Values.admission.authConfigKey "" }}
+{{- fail "admission.authConfigKey is required with admission.authConfigSecret" }}
+{{- end }}
 {{- end }}
 {{- end }}
 apiVersion: apps/v1
@@ -132,6 +147,9 @@ spec:
             - -audit-backups={{ .Values.admission.auditBackups | int64 }}
             {{- end }}
             {{- end }}
+            {{- if .Values.admission.authConfigSecret }}
+            - -auth-config={{ $authConfigMountPath }}/{{ .Values.admission.authConfigKey }}
+            {{- end }}
             - -interval={{ .Values.admission.interval }}
             {{- if .Values.tls.enabled }}
             - -tls-cert=/etc/extender-tls/tls.crt
@@ -210,6 +228,11 @@ spec:
             {{- if .Values.admission.enabled }}
             - name: admission-data
               mountPath: {{ .Values.admission.persistence.mountPath }}
+            {{- if .Values.admission.authConfigSecret }}
+            - name: admission-auth-config
+              mountPath: {{ $authConfigMountPath }}
+              readOnly: true
+            {{- end }}
             {{- end }}
             {{- if .Values.config.existingConfigMap }}
             - name: config
@@ -241,6 +264,14 @@ spec:
         - name: admission-data
           persistentVolumeClaim:
             claimName: {{ .Values.admission.persistence.existingClaim | default (printf "%s-admission" (include "gpu-reconcile-scheduler.fullname" .)) }}
+        {{- if .Values.admission.authConfigSecret }}
+        - name: admission-auth-config
+          secret:
+            secretName: {{ .Values.admission.authConfigSecret }}
+            items:
+              - key: {{ .Values.admission.authConfigKey }}
+                path: {{ .Values.admission.authConfigKey }}
+        {{- end }}
         {{- end }}
         {{- if .Values.config.existingConfigMap }}
         - name: config

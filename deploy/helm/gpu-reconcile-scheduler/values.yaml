@@ -77,8 +77,15 @@ extraArgs: []
 admission:
   enabled: false
   journalPath: /var/lib/gpu-reconcile/leases.json
-  # Admission mode refuses to render without auth.existingSecret unless this
-  # explicit unsafe opt-out is set.
+  # Optional Secret containing a named-caller JSON file for `serve -auth-config`
+  # ({ "callers": [{"name": "...", "token": "...", "tenants": [...]}] }).
+  # Mutually exclusive with auth.existingSecret. The Secret is mounted read-only
+  # and never written to the journal or audit log.
+  authConfigSecret: ""
+  authConfigKey: callers.json
+  authConfigMountPath: /etc/gpu-reconcile/auth
+  # Admission mode refuses to render without auth.existingSecret or
+  # admission.authConfigSecret unless this explicit unsafe opt-out is set.
   allowUnauthenticated: false
   # Trusted card snapshots; one is required in admission mode. Mount the path
   # with extraVolumes/extraVolumeMounts. snapshotPath and snapshotDir are
