@@ -7,6 +7,7 @@ package config
 import (
 	"encoding/json"
 	"fmt"
+	"io"
 	"math"
 	"os"
 	"time"
@@ -119,6 +120,13 @@ func Load(path string) (Config, error) {
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&cfg); err != nil {
 		return cfg, err
+	}
+	var extra any
+	if err := decoder.Decode(&extra); err != io.EOF {
+		if err == nil {
+			return cfg, fmt.Errorf("config: file must contain one JSON object")
+		}
+		return cfg, fmt.Errorf("config: decode trailing data: %w", err)
 	}
 	if err := cfg.Validate(); err != nil {
 		return cfg, err
