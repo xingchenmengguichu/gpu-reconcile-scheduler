@@ -56,6 +56,11 @@ func TestStoreAdmitWithOptionsReplaysRequestID(t *testing.T) {
 	if _, _, err := store.AdmitWithOptions(pod, placement, card, 1200, otherCaller); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("request_id replay by another caller: err = %v, want ErrForbidden", err)
 	}
+	// A foreign caller must not learn payload mismatches through a different
+	// error even when it changes the pod fields.
+	if _, _, err := store.AdmitWithOptions(otherPod, placement, card, 1200, otherCaller); !errors.Is(err, ErrForbidden) {
+		t.Fatalf("foreign caller with different payload: err = %v, want ErrForbidden", err)
+	}
 	// A duplicate live pod with a new request id still conflicts.
 	secondRequest := opts
 	secondRequest.RequestID = "req-2"
