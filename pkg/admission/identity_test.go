@@ -206,10 +206,12 @@ func TestLoadCallersFile(t *testing.T) {
 		t.Fatalf("loaded callers = %+v", callers)
 	}
 	for name, body := range map[string]string{
-		"unknown field": `{"callers":[],"extra":true}`,
-		"duplicate":     `{"callers":[{"name":"a","token":"t"},{"name":"a","token":"u"}]}`,
-		"empty":         `{"callers":[]}`,
-		"trailing":      `{"callers":[{"name":"a","token":"t"}]}{}`,
+		"unknown field":  `{"callers":[],"extra":true}`,
+		"duplicate":      `{"callers":[{"name":"a","token":"t"},{"name":"a","token":"u"}]}`,
+		"empty":          `{"callers":[]}`,
+		"trailing":       `{"callers":[{"name":"a","token":"t"}]}{}`,
+		"trailing bytes": `{"callers":[{"name":"a","token":"t"}]} garbage`,
+		"trailing json":  `{"callers":[{"name":"a","token":"t"}]} []`,
 	} {
 		path := filepath.Join(dir, strings.ReplaceAll(name, " ", "-")+".json")
 		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
