@@ -2,6 +2,7 @@ package admission
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log"
 	"net/http"
@@ -38,6 +39,10 @@ type ServerOptions struct {
 	// uses a short default; the probe returns 503 instead of blocking when a
 	// writer holds the store locks.
 	ReadyTimeout time.Duration
+	// OperationTimeout bounds ordinary Store operations (admission, status,
+	// transitions, reclaim, compaction) and maps a held lock to HTTP 503.
+	// Zero leaves Store operations blocking until the lock is available.
+	OperationTimeout time.Duration
 	// Registry is shared with the handler so maintenance audit failures use
 	// the same metric as request audit failures. Nil creates a private one.
 	Registry *metrics.Registry
@@ -72,6 +77,9 @@ func (o ServerOptions) validate() error {
 	}
 	if o.ReadyTimeout < 0 {
 		return fmt.Errorf("admission: readiness timeout must be >= 0")
+	}
+	if o.OperationTimeout < 0 {
+		return fmt.Errorf("admission: operation timeout must be >= 0")
 	}
 	return nil
 }
@@ -165,6 +173,14 @@ func runReclaimLoop(ctx context.Context, opts ServerOptions, errCh chan<- error)
 			return
 		case <-ticker.C:
 			if err := opts.maintain(opts.nowMillis()); err != nil {
+				// A held journal lock is transient contention, not a reason to
+				// terminate the single writer. Ordinary operations remain
+				// bounded by OperationTimeout and /readyz reports busy; keep
+				// the loop alive and try again on the next tick.
+				if errors.Is(err, lease.ErrWriterBusy) {
+					log.Printf("admission: maintenance skipped: %v", err)
+					continue
+				}
 				errCh <- err
 				return
 			}
@@ -180,6 +196,9 @@ func Run(ctx context.Context, opts ServerOptions) error {
 		opts.Addr = ":8080"
 	}
 	if err := opts.validate(); err != nil {
+		return err
+	}
+	if err := opts.Store.SetOperationTimeout(opts.OperationTimeout); err != nil {
 		return err
 	}
 	if err := opts.Store.CheckWritable(); err != nil {

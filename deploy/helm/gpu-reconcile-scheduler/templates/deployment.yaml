@@ -169,6 +169,7 @@ spec:
             - -auth-config={{ $authConfigMountPath }}/{{ .Values.admission.authConfigKey }}
             {{- end }}
             - -interval={{ .Values.admission.interval }}
+            - -operation-timeout={{ .Values.admission.operationTimeout }}
             {{- if .Values.tls.enabled }}
             - -tls-cert=/etc/extender-tls/tls.crt
             - -tls-key=/etc/extender-tls/tls.key
