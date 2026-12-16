@@ -35,6 +35,9 @@ func TestCompactTombstoneReplaysAsRequestCompacted(t *testing.T) {
 	if _, _, err := store.AdmitWithOptions(pod, placement, card, 2500, CreateOptions{RequestID: "req-1", Caller: "caller-b"}); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("other-caller replay err = %v, want ErrForbidden", err)
 	}
+	if _, _, err := store.AdmitWithOptions(pod, placement, card, 2500, CreateOptions{RequestID: "req-1", Caller: "default", Admin: true}); !errors.Is(err, ErrRequestCompacted) {
+		t.Fatalf("admin replay err = %v, want ErrRequestCompacted", err)
+	}
 	snap, err := store.Snapshot()
 	if err != nil {
 		t.Fatal(err)

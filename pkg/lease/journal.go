@@ -639,7 +639,7 @@ func (s *Store) createLease(pod model.Pod, placement model.Placement, card model
 				return nil
 			}
 			if tomb, ok := s.tombstoneLocked(opts.RequestID); ok {
-				if opts.Caller != "" && tomb.Caller != "" && tomb.Caller != opts.Caller {
+				if opts.Caller != "" && !opts.Admin && tomb.Caller != opts.Caller {
 					return fmt.Errorf("%w: request_id %q belongs to another caller", ErrForbidden, opts.RequestID)
 				}
 				return fmt.Errorf("%w: request_id %q belongs to lease %q", ErrRequestCompacted, opts.RequestID, tomb.LeaseID)
