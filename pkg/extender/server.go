@@ -38,6 +38,10 @@ type Options struct {
 	AuthToken  string
 	AdminAddr  string
 	AdminToken string
+	// AdminIngestToken optionally limits telemetry ingestion to a token that
+	// cannot read audit or change configuration. Empty keeps AdminToken for
+	// ingestion as well. It requires AdminAddr.
+	AdminIngestToken string
 	// AdminTLSCert/AdminTLSKey optionally serve the admin listener over TLS.
 	// They are required together and valid only when AdminAddr is set.
 	AdminTLSCert string
@@ -108,6 +112,9 @@ func Run(opts Options) error {
 	if (opts.AdminAddr == "") != (opts.AdminToken == "") {
 		return fmt.Errorf("extender: -admin-addr and -admin-token are required together")
 	}
+	if opts.AdminIngestToken != "" && opts.AdminAddr == "" {
+		return fmt.Errorf("extender: -admin-ingest-token requires -admin-addr")
+	}
 	if (opts.AdminTLSCert == "") != (opts.AdminTLSKey == "") {
 		return fmt.Errorf("extender: -admin-tls-cert and -admin-tls-key are required together")
 	}
@@ -118,7 +125,7 @@ func Run(opts Options) error {
 	if opts.AdminAddr != "" {
 		admin = &http.Server{
 			Addr:              opts.AdminAddr,
-			Handler:           handler.AdminMux(opts.AdminToken),
+			Handler:           handler.AdminMuxWithIngestToken(opts.AdminToken, opts.AdminIngestToken),
 			ReadHeaderTimeout: 5 * time.Second,
 			ReadTimeout:       10 * time.Second,
 			WriteTimeout:      10 * time.Second,

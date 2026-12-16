@@ -177,3 +177,59 @@ func TestUI(t *testing.T) {
 		t.Fatalf("app.js status = %d, content type = %q", rec.Code, rec.Header().Get("Content-Type"))
 	}
 }
+
+func TestAdminIngestTokenCannotManageConfigOrAudit(t *testing.T) {
+	h := NewHandler(reconcile.Gate{}, nil)
+	h.snapshotDir = t.TempDir()
+	mux := h.AdminMuxWithIngestToken("admin-secret", "ingest-secret")
+
+	for _, route := range []struct {
+		method, path string
+		body         string
+	}{
+		{http.MethodGet, "/admin/config", ""},
+		{http.MethodPut, "/admin/config", `{"margin_mib": 1}`},
+		{http.MethodGet, "/admin/audit", ""},
+	} {
+		req := httptest.NewRequest(route.method, route.path, strings.NewReader(route.body))
+		req.Header.Set("Authorization", "Bearer ingest-secret")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("%s %s with ingest token = %d, want 401", route.method, route.path, rec.Code)
+		}
+	}
+
+	now := time.Now().UnixMilli()
+	body, err := json.Marshal(map[string]any{
+		"sampled_at_millis": now,
+		"cards": []map[string]any{{
+			"id": "card-a", "node": "node-a", "slice_count": 4,
+			"memory_mib": 8192, "free_mib": 6144, "used_mib": 2048,
+			"sampled_at_millis": now,
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/admin/telemetry?node=node-a", bytes.NewReader(body))
+	req.Header.Set("Authorization", "Bearer ingest-secret")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("ingest token telemetry = %d, body = %s", rec.Code, rec.Body.String())
+	}
+
+	for _, route := range []struct{ method, path, body string }{
+		{http.MethodGet, "/admin/config", ""},
+		{http.MethodGet, "/admin/audit", ""},
+	} {
+		req := httptest.NewRequest(route.method, route.path, strings.NewReader(route.body))
+		req.Header.Set("Authorization", "Bearer admin-secret")
+		rec := httptest.NewRecorder()
+		mux.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("admin token %s %s = %d, want 200", route.method, route.path, rec.Code)
+		}
+	}
+}

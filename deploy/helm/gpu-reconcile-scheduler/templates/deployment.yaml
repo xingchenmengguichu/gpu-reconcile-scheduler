@@ -3,6 +3,9 @@
 {{- if and (not .Values.admission.enabled) .Values.admission.authConfigSecret }}
 {{- fail "admission.authConfigSecret is only supported when admission.enabled is true" }}
 {{- end }}
+{{- if and .Values.admin.ingestTokenKey (not .Values.admin.enabled) }}
+{{- fail "admin.ingestTokenKey requires admin.enabled=true" }}
+{{- end }}
 {{- $authConfigMountPath := trimSuffix "/" .Values.admission.authConfigMountPath }}
 {{- if .Values.admission.enabled }}
 {{- if .Values.admin.enabled }}
@@ -126,6 +129,13 @@ spec:
                 secretKeyRef:
                   name: {{ required "admin.existingSecret is required when admin.enabled is true" .Values.admin.existingSecret }}
                   key: {{ .Values.admin.tokenKey }}
+            {{- if .Values.admin.ingestTokenKey }}
+            - name: EXTENDER_ADMIN_INGEST_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "admin.existingSecret is required when admin.enabled is true" .Values.admin.existingSecret }}
+                  key: {{ .Values.admin.ingestTokenKey }}
+            {{- end }}
             {{- end }}
           {{- end }}
           {{- if .Values.admission.enabled }}
