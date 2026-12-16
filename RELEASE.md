@@ -99,7 +99,7 @@ Pre-1.0, fixes land on the latest patch. After 1.0.0, security fixes backport to
 
 - Redeploy the previous image tag and chart version together. Do not mix versions.
 - Configuration is backward compatible within a patch line. A removed key is a breaking change and needs an RFC.
-- Lease state is in memory in the reference core. A rollback restarts the process and loses leases; drain admissions before rolling back.
+- The reference core simulator keeps leases in memory, but the single-writer admission service stores leases in its journal and survives process restart. For a journal-backed admission deployment, stop the writer before rollback or redeploy; use `backup create`/`verify` before changing state and `backup restore` if a verified restore is required, then check `/status` and `/readyz`. A plain extender or reference-core deployment without a journal still loses in-memory state on restart; drain admissions before rolling back those deployments. Do not run two writers against one journal during rollback.
 - Record the rollback in the release issue with the failing version, the restored version, and the observed symptom.
 
 ## 1.0.0 gate
