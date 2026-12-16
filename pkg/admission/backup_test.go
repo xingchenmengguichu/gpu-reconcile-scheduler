@@ -90,6 +90,43 @@ func TestCreateVerifyRestoreBackupRoundTrip(t *testing.T) {
 	}
 }
 
+func TestBackupRestorePreservesCompactedRequestTombstone(t *testing.T) {
+	dir := t.TempDir()
+	journal := filepath.Join(dir, "leases.json")
+	store, err := lease.OpenStore(journal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	card := model.Card{ID: "card-a", Node: "node-a", SliceCount: 2, MemoryMiB: 2048}
+	placement := model.Placement{Node: "node-a", CardID: "card-a"}
+	pod := model.Pod{ID: "pod-tombstone", Slices: 1, MemoryMiB: 1024}
+	created, _, err := store.AdmitWithOptions(pod, placement, card, 1000, lease.CreateOptions{RequestID: "backup-req"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Complete(created.ID, 1100); err != nil {
+		t.Fatal(err)
+	}
+	if removed, err := store.Compact(2000); err != nil || removed != 1 {
+		t.Fatalf("compact removed=%d err=%v", removed, err)
+	}
+	outDir := filepath.Join(t.TempDir(), "backup")
+	if _, err := CreateBackup(BackupOptions{JournalPath: journal, OutputDir: outDir}); err != nil {
+		t.Fatal(err)
+	}
+	restored := filepath.Join(t.TempDir(), "leases.json")
+	if _, err := RestoreBackup(RestoreOptions{InputDir: outDir, JournalPath: restored}); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := lease.OpenStore(restored)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := reopened.AdmitWithOptions(pod, placement, card, 2500, lease.CreateOptions{RequestID: "backup-req"}); !errors.Is(err, lease.ErrRequestCompacted) {
+		t.Fatalf("restored tombstone replay err = %v, want ErrRequestCompacted", err)
+	}
+}
+
 func TestCreateBackupRefusesBusyWriterAndNonEmptyOutput(t *testing.T) {
 	journal, _ := makeBackupFixture(t)
 	release, err := lease.TryLockWriter(journal)
