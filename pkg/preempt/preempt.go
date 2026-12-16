@@ -57,6 +57,16 @@ type VictimPlan struct {
 	Reason   string
 }
 
+func validMemorySplit(total, free, used int64) bool {
+	if total < 0 || free < 0 || used < 0 {
+		return false
+	}
+	if free > total || used > total {
+		return false
+	}
+	return used <= total-free
+}
+
 // Plan selects a victim set that releases enough measured memory and free
 // slices for the pod.
 //
@@ -73,13 +83,14 @@ func Plan(req Request) VictimPlan {
 		return VictimPlan{Feasible: false, Reason: ReasonInvalidRequest}
 	}
 	if req.Card.MemoryMiB < 0 || req.Card.SliceCount < 0 || req.Card.UsedSlices < 0 ||
-		req.Card.MeasuredFreeMiB < 0 || req.Card.DeclaredFreeMiB < 0 {
+		req.Card.MeasuredFreeMiB < 0 || req.Card.DeclaredFreeMiB < 0 || req.Card.MeasuredUsedMiB < 0 {
+		return VictimPlan{Feasible: false, Reason: ReasonInvalidRequest}
+	}
+	if req.Card.UsedSlices > req.Card.SliceCount || req.Card.DeclaredFreeMiB > req.Card.MemoryMiB ||
+		!validMemorySplit(req.Card.MemoryMiB, req.Card.MeasuredFreeMiB, req.Card.MeasuredUsedMiB) {
 		return VictimPlan{Feasible: false, Reason: ReasonInvalidRequest}
 	}
 	if req.Card.ID != "" {
-		if req.Card.UsedSlices > req.Card.SliceCount {
-			return VictimPlan{Feasible: false, Reason: ReasonInvalidRequest}
-		}
 		// A single-card plan cannot satisfy a request larger than the card.
 		if req.Pod.MemoryMiB > req.Card.MemoryMiB || req.Pod.Slices > req.Card.SliceCount {
 			return VictimPlan{Feasible: false, Reason: ReasonInsufficientAfterPreemption}
@@ -184,8 +195,16 @@ func Plan(req Request) VictimPlan {
 			continue
 		}
 		order = append(order, victim.LeaseID)
-		releasedMemory += victim.MemoryMiB
-		releasedSlices += victim.Slices
+		if victim.MemoryMiB > req.Card.MemoryMiB-releasedMemory {
+			releasedMemory = req.Card.MemoryMiB
+		} else {
+			releasedMemory += victim.MemoryMiB
+		}
+		if victim.Slices > req.Card.SliceCount-releasedSlices {
+			releasedSlices = req.Card.SliceCount
+		} else {
+			releasedSlices += victim.Slices
+		}
 		needMemory -= victim.MemoryMiB
 		if needMemory < 0 {
 			needMemory = 0
@@ -199,21 +218,25 @@ func Plan(req Request) VictimPlan {
 		return VictimPlan{Order: []string{}, Feasible: false, Reason: ReasonInsufficientAfterPreemption}
 	}
 	after := req.Card
-	after.MeasuredFreeMiB += releasedMemory
-	if after.MeasuredFreeMiB > after.MemoryMiB {
+	if releasedMemory > after.MemoryMiB-after.MeasuredFreeMiB {
 		after.MeasuredFreeMiB = after.MemoryMiB
+	} else {
+		after.MeasuredFreeMiB += releasedMemory
 	}
-	after.DeclaredFreeMiB += releasedMemory
-	if after.DeclaredFreeMiB > after.MemoryMiB {
+	if releasedMemory > after.MemoryMiB-after.DeclaredFreeMiB {
 		after.DeclaredFreeMiB = after.MemoryMiB
+	} else {
+		after.DeclaredFreeMiB += releasedMemory
 	}
-	after.MeasuredUsedMiB -= releasedMemory
-	if after.MeasuredUsedMiB < 0 {
+	if releasedMemory > after.MeasuredUsedMiB {
 		after.MeasuredUsedMiB = 0
+	} else {
+		after.MeasuredUsedMiB -= releasedMemory
 	}
-	after.UsedSlices -= releasedSlices
-	if after.UsedSlices < 0 {
+	if releasedSlices > after.UsedSlices {
 		after.UsedSlices = 0
+	} else {
+		after.UsedSlices -= releasedSlices
 	}
 	if decision := req.Gate.Check(req.Pod, after); !decision.Admit {
 		return VictimPlan{Order: []string{}, Feasible: false, Reason: ReasonWouldFailGate}

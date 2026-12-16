@@ -54,6 +54,16 @@ type Plan struct {
 	LeaseIDs   []string
 }
 
+func validMemorySplit(total, free, used int64) bool {
+	if total < 0 || free < 0 || used < 0 {
+		return false
+	}
+	if free > total || used > total {
+		return false
+	}
+	return used <= total-free
+}
+
 // PlanPlacements places every pod or none of them. It works on a local copy of
 // the cards. Pods are visited most-constrained-first: the number of cards that
 // pass the gate and feasibility check, ascending, then the original pod index.
@@ -89,7 +99,9 @@ func PlanPlacements(req Request, gate reconcile.Gate, checker feasibility.Checke
 			return nil, fmt.Errorf("%w: empty card id", ErrInvalidInventory)
 		}
 		if card.SliceCount < 0 || card.UsedSlices < 0 || card.UsedSlices > card.SliceCount ||
-			card.MemoryMiB < 0 || card.DeclaredFreeMiB < 0 || card.MeasuredFreeMiB < 0 {
+			card.MemoryMiB < 0 || card.DeclaredFreeMiB < 0 || card.MeasuredFreeMiB < 0 || card.MeasuredUsedMiB < 0 ||
+			card.DeclaredFreeMiB > card.MemoryMiB ||
+			!validMemorySplit(card.MemoryMiB, card.MeasuredFreeMiB, card.MeasuredUsedMiB) {
 			return nil, fmt.Errorf("%w: card %q has invalid inventory counters", ErrInvalidInventory, card.ID)
 		}
 		if _, duplicate := cardSeen[card.ID]; duplicate {
@@ -174,6 +186,9 @@ func ReserveWithGate(exec *execute.Executor, placements []model.Placement, pods 
 }
 
 func reserve(exec *execute.Executor, placements []model.Placement, pods []model.Pod, gate *reconcile.Gate, checker feasibility.Checker, nowMillis int64) (Plan, error) {
+	if exec == nil || exec.Directory == nil || exec.Leases == nil {
+		return Plan{}, fmt.Errorf("gang: executor is incomplete")
+	}
 	if len(placements) != len(pods) {
 		return Plan{}, fmt.Errorf("gang: %d placements for %d pods", len(placements), len(pods))
 	}
@@ -226,12 +241,18 @@ func reserve(exec *execute.Executor, placements []model.Placement, pods []model.
 // unknown, duplicated, or non-pending, none are activated and the group stays
 // pending.
 func Activate(exec *execute.Executor, leaseIDs []string, nowMillis int64) bool {
+	if exec == nil || exec.Leases == nil {
+		return false
+	}
 	return exec.ActivateAll(leaseIDs, nowMillis)
 }
 
 // Unreserve rolls back every pending lease in reverse order. Leases that are
 // unknown or already terminal are skipped.
 func Unreserve(exec *execute.Executor, leaseIDs []string, nowMillis int64) {
+	if exec == nil || exec.Directory == nil || exec.Leases == nil {
+		return
+	}
 	for i := len(leaseIDs) - 1; i >= 0; i-- {
 		exec.Unreserve(leaseIDs[i], nowMillis)
 	}
