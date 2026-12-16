@@ -79,6 +79,46 @@ minutes.
    503 means the store is fenced, stale, or unavailable.
 4. Check the auth token and whether long-lived clients are sending
    `/heartbeat` before `-idle-after` expires their leases.
+5. If `-audit-log` is configured, read recent `reject` events for the exact
+   gate, feasibility, tenant, caller, or card error text.
+
+## Admission audit log write failures
+
+`admission_audit_write_errors_total` is non-zero or the service log reports an
+audit append failure.
+
+1. Check the journal PVC for free space and read-only mounts; the audit log and
+   lease journal share the volume by default.
+2. Confirm the audit file is under the mounted PVC path and writable by UID
+   65532; a corrupt or truncated log fails startup rather than being rewritten.
+3. The lease journal remains authoritative: requests can still succeed while
+   audit appends fail, so do not assume the audit file is complete until the
+   counter stops increasing and a new event appears in the file.
+4. Do not delete the audit log to clear the alert; archive or repair the
+   storage first, and restore a consistent journal/audit pair from backup.
+
+## Admission journal backup and restore
+
+The lease journal and optional audit log are files on the ReadWriteOnce volume
+(`/var/lib/gpu-reconcile` in the Helm and kustomize defaults). There is no
+built-in backup job; the Helm PVC keep policy protects against uninstall, not
+against deletion or corruption.
+
+1. Quiesce the single writer before copying files: stop the pod (for example
+   scale the Deployment to 0) so no admission or reclaim write is in flight.
+   Do not run a second writer against the same volume.
+2. Mount the PVC in a temporary helper pod with a shell/copy tool; the
+   distroless admission image has no shell. Copy both `leases.json` and
+   `events.jsonl` (if audit is enabled) as a pair, and record the time and
+   revision from `/status` in the backup note.
+3. Restore the pair to the same paths with UID/GID 65532 ownership and mode
+   `0600` for `leases.json`. A corrupt or truncated journal or audit log fails
+   startup closed; do not truncate or hand-edit records to make it boot.
+4. Before scaling back to one replica, optionally validate the journal with
+   `gpu-reconcile-scheduler recover -journal <path> -snapshot <snapshot.json>`
+   or start `serve` with the trusted snapshot and check `/status` and
+   `/readyz`. Restore all replicas to one writer only; the service has no
+   leader election or distributed fencing.
 
 ## ExtenderErrorRateHigh
 
