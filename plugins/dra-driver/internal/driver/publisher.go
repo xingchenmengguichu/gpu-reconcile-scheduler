@@ -13,7 +13,7 @@ import (
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/dra"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
-	resourceapi "k8s.io/api/resource/v1beta1"
+	resourceapi "k8s.io/api/resource/v1"
 	"k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -52,13 +52,11 @@ func NewPublisher(driverName, nodeName string, count int, deviceMemoryMiB int64,
 		name := fmt.Sprintf("gpu-%d", i)
 		devices = append(devices, resourceapi.Device{
 			Name: name,
-			Basic: &resourceapi.BasicDevice{
-				Attributes: map[resourceapi.QualifiedName]resourceapi.DeviceAttribute{
-					resourceapi.QualifiedName("gpu-reconcile.io/type"): {StringValue: ptrTo("fake-gpu")},
-				},
-				Capacity: map[resourceapi.QualifiedName]resourceapi.DeviceCapacity{
-					resourceapi.QualifiedName("mem"): {Value: *resource.NewQuantity(deviceMemoryMiB*1024*1024, resource.BinarySI)},
-				},
+			Attributes: map[resourceapi.QualifiedName]resourceapi.DeviceAttribute{
+				resourceapi.QualifiedName("gpu-reconcile.io/type"): {StringValue: ptrTo("fake-gpu")},
+			},
+			Capacity: map[resourceapi.QualifiedName]resourceapi.DeviceCapacity{
+				resourceapi.QualifiedName("mem"): {Value: *resource.NewQuantity(deviceMemoryMiB*1024*1024, resource.BinarySI)},
 			},
 		})
 	}
@@ -132,7 +130,7 @@ func (p *Publisher) Publish(ctx context.Context) error {
 		ObjectMeta: metav1.ObjectMeta{Name: p.sliceName},
 		Spec: resourceapi.ResourceSliceSpec{
 			Driver:   p.driverName,
-			NodeName: p.nodeName,
+			NodeName: ptrTo(p.nodeName),
 			Pool:     resourceapi.ResourcePool{Name: p.nodeName, Generation: generation, ResourceSliceCount: 1},
 			Devices:  devices,
 		},
@@ -152,7 +150,7 @@ func sameDeviceSet(existing, want []resourceapi.Device) bool {
 	}
 	key := func(device resourceapi.Device) string {
 		parts := []string{device.Name}
-		for _, cap := range device.Basic.Capacity {
+		for _, cap := range device.Capacity {
 			parts = append(parts, cap.Value.String())
 		}
 		return strings.Join(parts, "/")
@@ -200,10 +198,8 @@ func (p *Publisher) replacePool(generation int64) error {
 	pool.Devices = make([]dra.Device, 0, len(p.devices))
 	for _, device := range p.devices {
 		memoryMiB := int64(0)
-		if device.Basic != nil {
-			if capacity, ok := device.Basic.Capacity[resourceapi.QualifiedName("mem")]; ok {
-				memoryMiB = capacity.Value.Value() / (1024 * 1024)
-			}
+		if capacity, ok := device.Capacity[resourceapi.QualifiedName("mem")]; ok {
+			memoryMiB = capacity.Value.Value() / (1024 * 1024)
 		}
 		pool.Devices = append(pool.Devices, dra.Device{
 			ID:      device.Name,
@@ -285,11 +281,18 @@ func sliceEqual(existing, want *resourceapi.ResourceSlice) bool {
 		return false
 	}
 	return existing.Spec.Driver == want.Spec.Driver &&
-		existing.Spec.NodeName == want.Spec.NodeName &&
+		sameOptionalString(existing.Spec.NodeName, want.Spec.NodeName) &&
 		existing.Spec.Pool.Name == want.Spec.Pool.Name &&
 		existing.Spec.Pool.Generation == want.Spec.Pool.Generation &&
 		existing.Spec.Pool.ResourceSliceCount == want.Spec.Pool.ResourceSliceCount &&
 		len(existing.Spec.Devices) == len(want.Spec.Devices)
+}
+
+func sameOptionalString(a, b *string) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
 }
 
 func ptrTo(value string) *string { return &value }

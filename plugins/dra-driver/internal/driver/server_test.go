@@ -14,10 +14,10 @@ import (
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials/insecure"
-	resourceapi "k8s.io/api/resource/v1beta1"
+	resourceapi "k8s.io/api/resource/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	drapb "k8s.io/kubelet/pkg/apis/dra/v1beta1"
+	drapb "k8s.io/kubelet/pkg/apis/dra/v1"
 	registerapi "k8s.io/kubelet/pkg/apis/pluginregistration/v1"
 )
 
@@ -96,7 +96,7 @@ func TestPreparePreparesAllocatedDevices(t *testing.T) {
 	allocator := testAllocator(t)
 	server, writer := newTestServer(t, allocator, allocatedClaim("claim-uid-1", driverResult("gpu-1")), nil)
 	resp, err := server.NodePrepareResources(context.Background(), &drapb.NodePrepareResourcesRequest{
-		Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-1", UID: "claim-uid-1"}},
+		Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-1", Uid: "claim-uid-1"}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -112,8 +112,8 @@ func TestPreparePreparesAllocatedDevices(t *testing.T) {
 	if device.PoolName != testNode || device.DeviceName != "gpu-1" || device.RequestNames[0] != "gpu" {
 		t.Fatalf("device = %+v", device)
 	}
-	if device.CDIDeviceIDs[0] != testDriver+"/gpu=gpu-1" {
-		t.Fatalf("CDI ID = %s", device.CDIDeviceIDs[0])
+	if device.CdiDeviceIds[0] != testDriver+"/gpu=gpu-1" {
+		t.Fatalf("CDI ID = %s", device.CdiDeviceIds[0])
 	}
 	// The spec file exists and names the mounted device.
 	data, err := os.ReadFile(writer.specPath("claim-uid-1"))
@@ -134,7 +134,7 @@ func TestPreparePreparesAllocatedDevices(t *testing.T) {
 func TestPrepareIsIdempotent(t *testing.T) {
 	allocator := testAllocator(t)
 	server, _ := newTestServer(t, allocator, allocatedClaim("claim-uid-1", driverResult("gpu-0")), nil)
-	req := &drapb.NodePrepareResourcesRequest{Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-1", UID: "claim-uid-1"}}}
+	req := &drapb.NodePrepareResourcesRequest{Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-1", Uid: "claim-uid-1"}}}
 	first, err := server.NodePrepareResources(context.Background(), req)
 	if err != nil {
 		t.Fatal(err)
@@ -185,7 +185,7 @@ func TestPrepareRejectsBadRequests(t *testing.T) {
 		allocator := testCase.allocator(t)
 		server, _ := newTestServer(t, allocator, testCase.claim, nil)
 		resp, err := server.NodePrepareResources(context.Background(), &drapb.NodePrepareResourcesRequest{
-			Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-1", UID: testCase.uid}},
+			Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-1", Uid: testCase.uid}},
 		})
 		if err != nil {
 			t.Fatalf("%s: %v", testCase.name, err)
@@ -200,7 +200,7 @@ func TestPrepareRejectsUIDMismatchAndFetchFailure(t *testing.T) {
 	allocator := testAllocator(t)
 	server, _ := newTestServer(t, allocator, allocatedClaim("uid-1", driverResult("gpu-0")), nil)
 	resp, err := server.NodePrepareResources(context.Background(), &drapb.NodePrepareResourcesRequest{
-		Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-1", UID: "uid-2"}},
+		Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-1", Uid: "uid-2"}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -211,7 +211,7 @@ func TestPrepareRejectsUIDMismatchAndFetchFailure(t *testing.T) {
 	allocator2 := testAllocator(t)
 	server2, _ := newTestServer(t, allocator2, nil, errors.New("api server down"))
 	resp2, err := server2.NodePrepareResources(context.Background(), &drapb.NodePrepareResourcesRequest{
-		Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-1", UID: "uid-1"}},
+		Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-1", Uid: "uid-1"}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -224,7 +224,7 @@ func TestPrepareRejectsUIDMismatchAndFetchFailure(t *testing.T) {
 func TestPrepareRejectsTakenDevice(t *testing.T) {
 	allocator := testAllocator(t)
 	server, _ := newTestServer(t, allocator, allocatedClaim("uid-1", driverResult("gpu-0")), nil)
-	req := &drapb.NodePrepareResourcesRequest{Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-1", UID: "uid-1"}}}
+	req := &drapb.NodePrepareResourcesRequest{Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-1", Uid: "uid-1"}}}
 	if _, err := server.NodePrepareResources(context.Background(), req); err != nil {
 		t.Fatal(err)
 	}
@@ -233,7 +233,7 @@ func TestPrepareRejectsTakenDevice(t *testing.T) {
 	second.Name = "claim-2"
 	server2, _ := newTestServer(t, allocator, second, nil)
 	resp, err := server2.NodePrepareResources(context.Background(), &drapb.NodePrepareResourcesRequest{
-		Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-2", UID: "uid-2"}},
+		Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-2", Uid: "uid-2"}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -247,7 +247,7 @@ func TestUnprepareReleasesAndRemovesSpec(t *testing.T) {
 	allocator := testAllocator(t)
 	server, writer := newTestServer(t, allocator, allocatedClaim("uid-1", driverResult("gpu-0"), driverResult("gpu-1")), nil)
 	if _, err := server.NodePrepareResources(context.Background(), &drapb.NodePrepareResourcesRequest{
-		Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-1", UID: "uid-1"}},
+		Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-1", Uid: "uid-1"}},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -257,7 +257,7 @@ func TestUnprepareReleasesAndRemovesSpec(t *testing.T) {
 	if _, err := os.Stat(writer.specPath("uid-1")); err != nil {
 		t.Fatalf("spec file missing: %v", err)
 	}
-	unreq := &drapb.NodeUnprepareResourcesRequest{Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-1", UID: "uid-1"}}}
+	unreq := &drapb.NodeUnprepareResourcesRequest{Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-1", Uid: "uid-1"}}}
 	resp, err := server.NodeUnprepareResources(context.Background(), unreq)
 	if err != nil {
 		t.Fatal(err)
@@ -282,7 +282,7 @@ func TestUnprepareReleasesAndRemovesSpec(t *testing.T) {
 	}
 	// The devices are reusable afterwards.
 	if _, err := server.NodePrepareResources(context.Background(), &drapb.NodePrepareResourcesRequest{
-		Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-1", UID: "uid-1"}},
+		Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-1", Uid: "uid-1"}},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -376,7 +376,7 @@ func TestPreparePersistsAndUnprepareDrops(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := server.NodePrepareResources(context.Background(), &drapb.NodePrepareResourcesRequest{
-		Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-1", UID: "uid-1"}},
+		Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-1", Uid: "uid-1"}},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -385,7 +385,7 @@ func TestPreparePersistsAndUnprepareDrops(t *testing.T) {
 		t.Fatalf("state entries = %+v, %v", entries, err)
 	}
 	if _, err := server.NodeUnprepareResources(context.Background(), &drapb.NodeUnprepareResourcesRequest{
-		Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-1", UID: "uid-1"}},
+		Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-1", Uid: "uid-1"}},
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -414,7 +414,7 @@ func TestPrepareRollsBackPartialAllocation(t *testing.T) {
 		t.Fatal(err)
 	}
 	resp, err := server.NodePrepareResources(context.Background(), &drapb.NodePrepareResourcesRequest{
-		Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-1", UID: "uid-1"}},
+		Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-1", Uid: "uid-1"}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -450,7 +450,7 @@ func TestPrepareRollsBackOnCDIWriteFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	resp, err := server.NodePrepareResources(context.Background(), &drapb.NodePrepareResourcesRequest{
-		Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-1", UID: "uid-1"}},
+		Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-1", Uid: "uid-1"}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -485,7 +485,7 @@ func TestPrepareRollsBackOnStateFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	resp, err := server.NodePrepareResources(context.Background(), &drapb.NodePrepareResourcesRequest{
-		Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-1", UID: "uid-1"}},
+		Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-1", Uid: "uid-1"}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -516,7 +516,7 @@ func TestPrepareRetryKeepsCommittedSpecOnStateFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	request := &drapb.NodePrepareResourcesRequest{
-		Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-1", UID: "uid-1"}},
+		Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-1", Uid: "uid-1"}},
 	}
 	if resp, err := server.NodePrepareResources(context.Background(), request); err != nil || resp.Claims["uid-1"].Error != "" {
 		t.Fatalf("first prepare = %+v, %v", resp, err)
@@ -564,7 +564,7 @@ func TestUnprepareKeepsClaimWhenCDIRemovalFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	resp, err := server.NodeUnprepareResources(context.Background(), &drapb.NodeUnprepareResourcesRequest{
-		Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-1", UID: "uid-1"}},
+		Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-1", Uid: "uid-1"}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -695,7 +695,7 @@ func TestPublisherPublishesAndBumpsGeneration(t *testing.T) {
 	if slice == nil {
 		t.Fatal("no slice published")
 	}
-	if slice.Spec.Driver != testDriver || slice.Spec.NodeName != testNode {
+	if slice.Spec.Driver != testDriver || slice.Spec.NodeName == nil || *slice.Spec.NodeName != testNode {
 		t.Fatalf("slice spec = %+v", slice.Spec)
 	}
 	if slice.Spec.Pool.Name != testNode || slice.Spec.Pool.Generation != 1 || slice.Spec.Pool.ResourceSliceCount != 1 {
@@ -704,7 +704,7 @@ func TestPublisherPublishesAndBumpsGeneration(t *testing.T) {
 	if len(slice.Spec.Devices) != 2 || slice.Spec.Devices[0].Name != "gpu-0" {
 		t.Fatalf("devices = %+v", slice.Spec.Devices)
 	}
-	capacity := slice.Spec.Devices[1].Basic.Capacity[resourceapi.QualifiedName("mem")].Value
+	capacity := slice.Spec.Devices[1].Capacity[resourceapi.QualifiedName("mem")].Value
 	if got := capacity.String(); got != "8Gi" {
 		t.Fatalf("capacity = %s, want 8Gi", got)
 	}
@@ -772,7 +772,7 @@ func TestGRPCServeConformance(t *testing.T) {
 
 	draClient := drapb.NewDRAPluginClient(conn)
 	prepared, err := draClient.NodePrepareResources(ctx, &drapb.NodePrepareResourcesRequest{
-		Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-1", UID: "uid-1"}},
+		Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-1", Uid: "uid-1"}},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -781,7 +781,7 @@ func TestGRPCServeConformance(t *testing.T) {
 		t.Fatalf("prepare response = %+v", got)
 	}
 	unprepared, err := draClient.NodeUnprepareResources(ctx, &drapb.NodeUnprepareResourcesRequest{
-		Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-1", UID: "uid-1"}},
+		Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-1", Uid: "uid-1"}},
 	})
 	if err != nil {
 		t.Fatal(err)

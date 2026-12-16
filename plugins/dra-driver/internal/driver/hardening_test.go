@@ -10,11 +10,11 @@ import (
 	"testing"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/dra"
-	resourceapi "k8s.io/api/resource/v1beta1"
+	resourceapi "k8s.io/api/resource/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	drapb "k8s.io/kubelet/pkg/apis/dra/v1beta1"
+	drapb "k8s.io/kubelet/pkg/apis/dra/v1"
 )
 
 func TestRecoverPreservesMultiDeviceCDISpec(t *testing.T) {
@@ -77,7 +77,7 @@ func TestUnprepareStateFailureKeepsAllocationAndRetries(t *testing.T) {
 		t.Fatal(err)
 	}
 	req := &drapb.NodePrepareResourcesRequest{
-		Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-1", UID: "uid-1"}},
+		Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-1", Uid: "uid-1"}},
 	}
 	if resp, err := server.NodePrepareResources(context.Background(), req); err != nil || resp.Claims["uid-1"].Error != "" {
 		t.Fatalf("prepare = %+v, %v", resp, err)
@@ -88,7 +88,7 @@ func TestUnprepareStateFailureKeepsAllocationAndRetries(t *testing.T) {
 	}
 	server.state = &StateStore{Path: filepath.Join(blocked, "state.json")}
 	unprepare := &drapb.NodeUnprepareResourcesRequest{
-		Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-1", UID: "uid-1"}},
+		Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-1", Uid: "uid-1"}},
 	}
 	resp, err := server.NodeUnprepareResources(context.Background(), unprepare)
 	if err != nil {
@@ -155,7 +155,7 @@ func TestClientSinkEnsureRetriesCreateRace(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "slice-race"},
 		Spec: resourceapi.ResourceSliceSpec{
 			Driver:   testDriver,
-			NodeName: testNode,
+			NodeName: ptrTo(testNode),
 			Pool: resourceapi.ResourcePool{
 				Name: testNode, Generation: 2, ResourceSliceCount: 1,
 			},

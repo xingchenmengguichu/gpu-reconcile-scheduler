@@ -1,23 +1,8 @@
-# Two-node kind configuration for DRA conformance. Same feature gates,
-# runtime config, and containerd CDI support as the single-node config, plus a
-# worker node. The kubelet gate must be set on both the init and join paths.
+# Two-node kind configuration for DRA conformance. Kubernetes 1.35 has
+# DynamicResourceAllocation GA and serves resource.k8s.io/v1 by default, so
+# this config only adds containerd's CDI spec dirs and the worker node.
 kind: Cluster
 apiVersion: kind.x-k8s.io/v1alpha4
-featureGates:
-  DynamicResourceAllocation: true
-runtimeConfig:
-  resource.k8s.io/v1beta1: true
-kubeadmConfigPatches:
-  - |
-    kind: InitConfiguration
-    nodeRegistration:
-      kubeletExtraArgs:
-        feature-gates: "DynamicResourceAllocation=true"
-  - |
-    kind: JoinConfiguration
-    nodeRegistration:
-      kubeletExtraArgs:
-        feature-gates: "DynamicResourceAllocation=true"
 containerdConfigPatches:
   - |-
     [plugins."io.containerd.grpc.v1.cri"]

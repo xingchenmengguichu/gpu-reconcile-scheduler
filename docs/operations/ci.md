@@ -25,7 +25,7 @@ workflow avoids `continue-on-error` for correctness checks such as staticcheck.
 | `ci` | `dco sign-off` | pull request only | push and dispatch; job-level `if` | intentional | yes; skip allowed |
 | `ci` | `ci gate` | after every `ci` job; `if: always()` | none | - | it is the context |
 | `labels` | `apply labels` | pull request opened, synchronize, reopened, ready for review | fork pull requests; job-level same-repo guard | intentional | no |
-| `codeql` | `analyze go` | push and pull request to `main`/`dev`, weekly schedule | none | - | no |
+| `codeql` | `analyze go (root, kube-scheduler, dra-driver)` | push and pull request to `main`/`dev`, weekly schedule | none | - | no |
 | `dependency review` | `dependency review` | pull request | none | - | no |
 | `e2e` | `kind extender smoke` | push to `main` with paths, pull request with paths and `labeled`, dispatch | no workflow run when the path filter does not match; steps skip with a notice when Docker or kind is absent. Runs `run.sh`, `capacity.sh`, and `collector.sh` | intentional | no |
 | `dra-e2e` | `kind DRA conformance` / `kind DRA multi-node` | push to `main` with paths, pull request with paths, dispatch | no run when the path filter does not match; steps skip when Docker or kind is absent | intentional | no |
@@ -91,23 +91,38 @@ The `lint` job uses [.markdownlint.json](../../.markdownlint.json). MD029
 steps split by fenced code blocks; the other enabled rules still apply to every
 tracked Markdown file.
 
+## Kubernetes compatibility matrix
+
+The repository pins one Kubernetes minor line, 1.35, across every component.
+The matrix is checked by `TestKubernetesVersionMatrix` in `test/provenance`
+so a version bump is one deliberate change rather than per-file drift:
+
+| Component | Kubernetes/API pin | Where checked |
+|---|---|---|
+| Helm chart and kustomize manifests | `kubeVersion: ">=1.35.0-0"` | `chart`/`ci/observability assets`, `TestKubernetesVersionMatrix` |
+| Standard extender e2e and capacity e2e | kind v0.33.0, `kindest/node:v1.35.8@sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0`, `registry.k8s.io/kube-scheduler:v1.35.8`, kubectl v1.35.8 | `e2e` workflow, `test/e2e/kind/*.sh`, `TestKubernetesVersionMatrix` |
+| kube-scheduler adapter module | `k8s.io/api` and `k8s.io/kube-scheduler` v0.35.12, Go 1.25 | `ci/plugin module`, `plugin` workflow |
+| DRA driver module | `k8s.io/api`, `k8s.io/apimachinery`, `k8s.io/client-go`, `k8s.io/kubelet` v0.35.12, Go 1.26, `resource.k8s.io/v1`, `dra.v1.DRAPlugin` | `ci/dra module`, `dra-e2e` workflow |
+| DRA kind fixtures | `kindest/node:v1.35.8` digest above, containerd CDI patch, GA DRA defaults (no feature gate/runtime config) | `test/e2e/dra/*.sh`, `deploy/dra/kind-config*.yaml`, `TestKubernetesVersionMatrix` |
+
+This is the tested build and fixture matrix, not a claim about live clusters:
+kube-scheduler conformance on a real cluster remains G-30, and the DRA devices
+remain synthetic. `release.yml` runs the nested module checks and the tagged
+plugin tests before artifacts are built, and CodeQL analyzes the root,
+kube-scheduler, and DRA modules in separate matrix jobs.
+
 ## Plugin module reality
 
 `plugins/kube-scheduler` is a nested module. `plugin.go` is guarded by
 `//go:build k8s`; the module pins `k8s.io/api` and `k8s.io/kube-scheduler`
-v0.35.12. The `ci/plugin module` job runs the untagged checks and `go vet`,
-`go build`, and `go test` with `-tags k8s`. The tagged tests exercise conversion,
-PreFilter validation/caching, missing/stale static and snapshot card sources,
-DRA rejection, the reserve/bind/unreserve lifecycle, pending overlays, rollback,
+v0.35.12, matching the DRA module's Kubernetes 1.35 dependency line. The
+`ci/plugin module` job runs the untagged checks and `go vet`, `go build`, and
+`go test` with `-tags k8s`. The tagged tests exercise conversion, PreFilter
+validation/caching, missing/stale static and snapshot card sources, DRA
+rejection, the reserve/bind/unreserve lifecycle, pending overlays, rollback,
 and bind failure with an injected `CardSource`; real kube-scheduler cluster
 conformance remains open. The path-scoped `plugin` workflow repeats the tagged
 checks with the race detector.
-
-The pinned v0.35.12 set is the first staged framework module with
-`k8s.io/kube-scheduler/framework`; the kind fixtures use Kubernetes 1.32 and
-kube-scheduler 1.31.14. Aligning the adapter version with the supported
-cluster remains an open integration item, independent of G-01's hook
-implementation.
 
 ## DCO
 
@@ -126,8 +141,14 @@ BASE=origin/dev HEAD=HEAD bash hack/verify-dco.sh
 bash hack/verify-ruleset.sh        # ruleset JSON, ci gate, dev/tag rules
 bash hack/verify-chart-version.sh  # VERSION == chart version == appVersion
 bash hack/verify-dco.sh            # sign-off on BASE..HEAD
-make verify                        # formatting, vet, tests, guards, demo
+make verify                        # formatting, vet, tests, guards, assets, demo
+make verify-plugins                # nested plugin/DRA modules; requires Go >= 1.26
+make verify-all                    # verify + verify-plugins
 ```
 
-`make verify` does not run GitHub Actions. The `ci gate` result remains the
-authoritative record for a pull request.
+`make verify` includes `verify-assets` (`test/dashboards`, `test/provenance`,
+chart/kustomize/observability static checks) and skips tool-dependent checks
+with a notice when a binary is absent. `verify-plugins` runs the nested module
+checks that `ci/plugin module` and `ci/dra module` run. Neither target runs
+GitHub Actions; the `ci gate` result remains the authoritative record for a
+pull request.
