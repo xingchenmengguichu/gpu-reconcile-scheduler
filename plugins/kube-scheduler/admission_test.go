@@ -8,6 +8,7 @@ import (
 	"net/http/httptest"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/admission"
 	admissionclient "github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/admission/client"
@@ -212,5 +213,157 @@ func TestLocalLeaseHelpersRejectRemoteAdmission(t *testing.T) {
 	second := readCycleData(state)
 	if first == nil || second == nil || first.LeaseID != second.LeaseID {
 		t.Fatalf("cycle reuse = %+v / %+v, want the same lease", first, second)
+	}
+}
+
+type failingReserveClient struct {
+	AdmissionClient
+	failAfterCommit bool
+	calls           int
+	ids             []string
+}
+
+func (f *failingReserveClient) ReservePod(ctx context.Context, pod model.Pod, node, cardID, requestID string) (model.Lease, error) {
+	f.calls++
+	f.ids = append(f.ids, requestID)
+	lease, err := f.AdmissionClient.ReservePod(ctx, pod, node, cardID, requestID)
+	if err != nil {
+		return model.Lease{}, err
+	}
+	if f.failAfterCommit && f.calls == 1 {
+		return model.Lease{}, errors.New("response lost after commit")
+	}
+	return lease, nil
+}
+
+func TestAdapterRemoteReserveRetriesTransportFailureWithSameKey(t *testing.T) {
+	ctx := context.Background()
+	p, c, store := newRemoteScheduler(t, nil)
+	wrapper := &failingReserveClient{AdmissionClient: c, failAfterCommit: true}
+	p.admission = wrapper
+	now := int64(1500)
+	p.now = func() time.Time { return time.UnixMilli(now) }
+	state := newFakeState()
+	pod := gpuPod("remote-transport", 1, 1024)
+	if status := p.Reserve(ctx, state, pod, "node-a"); status.IsSuccess() {
+		t.Fatal("first reserve succeeded despite lost response")
+	}
+	data := readCycleData(state)
+	if data == nil || data.RequestID == "" || data.LeaseID != "" {
+		t.Fatalf("cycle state after transport failure = %+v, want pending request id without lease", data)
+	}
+	now += 50
+	if status := p.Reserve(ctx, state, pod, "node-a"); !status.IsSuccess() {
+		t.Fatalf("same-cycle retry = %v: %s", status.Code(), status.Message())
+	}
+	if wrapper.calls != 2 || wrapper.ids[0] != wrapper.ids[1] {
+		t.Fatalf("reserve attempts = calls %d ids %v, want two attempts with one id", wrapper.calls, wrapper.ids)
+	}
+	data = readCycleData(state)
+	if data == nil || data.LeaseID == "" || data.RequestID != wrapper.ids[0] {
+		t.Fatalf("cycle state after retry = %+v", data)
+	}
+	snapshot, err := store.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshot.Leases) != 1 || snapshot.Leases[0].State != model.LeasePending || snapshot.Leases[0].ID != data.LeaseID {
+		t.Fatalf("journal after transport retry = %+v", snapshot.Leases)
+	}
+}
+
+type failingAbortClient struct {
+	AdmissionClient
+	fail bool
+}
+
+func (f *failingAbortClient) AbortLease(ctx context.Context, leaseID string) (model.Lease, error) {
+	if f.fail {
+		return model.Lease{}, errors.New("abort unavailable")
+	}
+	return f.AdmissionClient.AbortLease(ctx, leaseID)
+}
+
+func TestAdapterFailedAbortRetainsCycleStateAndRetries(t *testing.T) {
+	ctx := context.Background()
+	p, c, _ := newRemoteScheduler(t, nil)
+	wrapper := &failingAbortClient{AdmissionClient: c, fail: true}
+	p.admission = wrapper
+	state := newFakeState()
+	pod := gpuPod("remote-abort-retry", 1, 1024)
+	if status := p.Reserve(ctx, state, pod, "node-a"); !status.IsSuccess() {
+		t.Fatalf("reserve = %v: %s", status.Code(), status.Message())
+	}
+	leaseID := readCycleData(state).LeaseID
+	p.Unreserve(ctx, state, pod, "node-a")
+	data := readCycleData(state)
+	if data == nil || data.LeaseID != leaseID {
+		t.Fatalf("cycle state after failed abort = %+v, want lease %s retained", data, leaseID)
+	}
+	statusResp, err := c.Status(ctx)
+	if err != nil || statusResp.Live != 1 || statusResp.Terminal != 0 {
+		t.Fatalf("status after failed abort = %+v, err=%v", statusResp, err)
+	}
+	wrapper.fail = false
+	p.Unreserve(ctx, state, pod, "node-a")
+	if data := readCycleData(state); data != nil {
+		t.Fatalf("cycle state after successful abort = %+v, want deleted", data)
+	}
+	statusResp, err = c.Status(ctx)
+	if err != nil || statusResp.Live != 0 || statusResp.Terminal != 1 || statusResp.Leases[0].State != string(model.LeaseFailed) {
+		t.Fatalf("status after abort retry = %+v, err=%v", statusResp, err)
+	}
+}
+
+func TestAdapterBindFailureRetainsStateUntilAbortSucceeds(t *testing.T) {
+	ctx := context.Background()
+	p, c, _ := newRemoteScheduler(t, func(model.Pod, model.Placement) error {
+		return errors.New("bind rejected")
+	})
+	wrapper := &failingAbortClient{AdmissionClient: c, fail: true}
+	p.admission = wrapper
+	state := newFakeState()
+	pod := gpuPod("remote-bind-abort", 1, 1024)
+	if status := p.Reserve(ctx, state, pod, "node-a"); !status.IsSuccess() {
+		t.Fatalf("reserve = %v: %s", status.Code(), status.Message())
+	}
+	if status := p.PreBind(ctx, state, pod, "node-a"); !status.IsSuccess() {
+		t.Fatalf("prebind = %v: %s", status.Code(), status.Message())
+	}
+	if status := p.Bind(ctx, state, pod, "node-a"); status.IsSuccess() {
+		t.Fatal("bind succeeded despite BindFunc failure")
+	}
+	data := readCycleData(state)
+	if data == nil || data.LeaseID == "" {
+		t.Fatalf("cycle state after failed bind+abort = %+v, want lease retained", data)
+	}
+	wrapper.fail = false
+	p.Unreserve(ctx, state, pod, "node-a")
+	if data := readCycleData(state); data != nil {
+		t.Fatalf("cycle state after abort retry = %+v, want deleted", data)
+	}
+	statusResp, err := c.Status(ctx)
+	if err != nil || statusResp.Live != 0 || statusResp.Terminal != 1 || statusResp.Leases[0].State != string(model.LeaseFailed) {
+		t.Fatalf("status after abort retry = %+v, err=%v", statusResp, err)
+	}
+}
+
+func TestAdapterRemotePendingLeaseOverlaysFilter(t *testing.T) {
+	ctx := context.Background()
+	p, _, _ := newRemoteScheduler(t, nil)
+	firstState := newFakeState()
+	firstPod := gpuPod("remote-pending-pod", 3, 2048)
+	if status := p.Reserve(ctx, firstState, firstPod, "node-a"); !status.IsSuccess() {
+		t.Fatalf("first reserve = %v: %s", status.Code(), status.Message())
+	}
+	secondPod := gpuPod("remote-next-pod", 2, 1024)
+	if status := p.Filter(ctx, newFakeState(), secondPod, fakeNode("node-a")); status.IsSuccess() {
+		t.Fatal("Filter treated card as free despite remote pending reservation")
+	}
+	if status := p.PreBind(ctx, firstState, firstPod, "node-a"); !status.IsSuccess() {
+		t.Fatalf("prebind = %v: %s", status.Code(), status.Message())
+	}
+	if status := p.Filter(ctx, newFakeState(), secondPod, fakeNode("node-a")); !status.IsSuccess() {
+		t.Fatalf("Filter after activation = %v: %s", status.Code(), status.Message())
 	}
 }

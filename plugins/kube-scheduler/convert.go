@@ -205,12 +205,10 @@ func containerResource(pod *v1.Pod, container *v1.Container, name v1.ResourceNam
 }
 
 func quantityResource(podName string, name v1.ResourceName, quantity resource.Quantity) (int64, error) {
-	if quantity.MilliValue()%1000 != 0 {
-		return 0, fmt.Errorf("kubescheduler: pod %q %s value %q is not an integer", podName, name, quantity.String())
-	}
-	value := quantity.Value()
-	if value < 0 {
-		return 0, fmt.Errorf("kubescheduler: pod %q %s value %q is negative", podName, name, quantity.String())
+	text := quantity.String()
+	value, err := extender.ParseIntegerQuantity(text)
+	if err != nil {
+		return 0, fmt.Errorf("kubescheduler: pod %q %s value %q: %w", podName, name, text, err)
 	}
 	return value, nil
 }
