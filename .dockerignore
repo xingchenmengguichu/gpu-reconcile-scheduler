@@ -3,6 +3,13 @@
 .gitattributes
 .github
 .local
+.claude
+.zcode
+thesis
+.env
+.env.*
+*.pem
+*.key
 .site
 site
 dist

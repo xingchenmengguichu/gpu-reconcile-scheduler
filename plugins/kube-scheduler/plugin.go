@@ -533,11 +533,40 @@ func (p *Plugin) failLease(ctx context.Context, leaseID string, nowMillis int64)
 // framework may call it even when Reserve was not called, so it is idempotent.
 // It does not require the node's card source to be available.
 func (p *Plugin) Unreserve(ctx context.Context, state framework.CycleState, pod *v1.Pod, nodeName string) {
-	_ = ctx
-	_ = pod
 	_ = nodeName
 	data := readCycleData(state)
-	if data == nil || data.LeaseID == "" {
+	if data == nil {
+		return
+	}
+	if data.LeaseID == "" {
+		if p.admission == nil || data.RequestID == "" || data.Placement.CardID == "" {
+			return
+		}
+		// The remote Reserve may have committed while its response was lost.
+		// Replay the same request_id to learn the lease, persist it in
+		// CycleState, and abort it so the live reservation does not leak until
+		// idle reclaim.
+		podModel, err := modelPodFor(state, pod)
+		if err != nil {
+			return
+		}
+		created, err := p.admission.ReservePod(ctx, podModel, data.Placement.Node, data.Placement.CardID, data.RequestID)
+		if err != nil || created.ID == "" {
+			return
+		}
+		updated := &cycleData{LeaseID: created.ID, Placement: data.Placement, RequestID: data.RequestID}
+		if state != nil {
+			state.Write(stateKey, updated)
+		}
+		data = updated
+		if created.State == model.LeasePending {
+			if created.PodID == "" {
+				created.PodID = podModel.ID
+			}
+			p.trackRemotePending(created)
+		}
+	}
+	if data.LeaseID == "" {
 		return
 	}
 	if p.failLease(ctx, data.LeaseID, p.nowMillis()) && state != nil {

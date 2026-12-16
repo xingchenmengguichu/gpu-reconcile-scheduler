@@ -188,10 +188,13 @@ collector:
   # Collector container security context. Override this when a custom image
   # needs a different UID or filesystem policy.
   securityContext:
+    runAsNonRoot: true
     allowPrivilegeEscalation: false
     readOnlyRootFilesystem: true
     capabilities:
       drop: ["ALL"]
+    seccompProfile:
+      type: RuntimeDefault
   resources:
     requests:
       cpu: 50m

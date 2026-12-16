@@ -73,6 +73,9 @@ collector="$(render \
   --set collector.securityContext.readOnlyRootFilesystem=false)"
 grep -q 'image: "registry.example/collector:v1"' <<<"$collector" || fail "collector image override not rendered"
 grep -q 'readOnlyRootFilesystem: false' <<<"$collector" || fail "collector security override not rendered"
+grep -q 'runAsNonRoot: true' <<<"$collector" || fail "collector runAsNonRoot missing"
+grep -q 'runAsUser: 65532' <<<"$collector" || fail "collector runAsUser missing"
+grep -q 'type: RuntimeDefault' <<<"$collector" || fail "collector seccomp profile missing"
 
 collector_ca="$(render \
   --set admin.enabled=true --set admin.existingSecret=ci-admin \
