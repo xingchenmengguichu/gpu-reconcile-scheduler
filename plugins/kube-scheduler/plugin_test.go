@@ -475,8 +475,8 @@ func TestFromKubePodSidecarOverheadAndAnnotationBounds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.Slices != 4 || got.MemoryMiB != 4608 {
-		t.Fatalf("sidecar/overhead conversion = %+v, want slices 4 and memory 4608", got)
+	if got.Slices != 5 || got.MemoryMiB != 5632 {
+		t.Fatalf("sidecar/overhead conversion = %+v, want slices 5 and memory 5632", got)
 	}
 
 	pod.Spec.InitContainers = pod.Spec.InitContainers[:1]

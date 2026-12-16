@@ -166,14 +166,26 @@ func (p *Plugin) nodeCards(nodeName string) ([]model.Card, error) {
 	return cards, nil
 }
 
-// effectiveCards subtracts pending reservations that are not yet visible in
-// the telemetry snapshot. Active leases are expected to be reflected by the
-// measured snapshot; only the scheduler's pending leases are local overlays.
+// effectiveCards subtracts live leases that are not yet reflected in the
+// telemetry snapshot. Pending leases always need overlay; an active lease is
+// already reflected when it started before the card sample and otherwise must
+// be subtracted from the snapshot's free capacity.
 func (p *Plugin) effectiveCards(nodeName string, cards []model.Card) ([]model.Card, error) {
 	dir := directory.New(cards)
+	cardByID := make(map[string]model.Card, len(cards))
+	for _, card := range cards {
+		cardByID[card.ID] = card
+	}
 	overlay := func(leases []model.Lease) error {
 		for _, l := range leases {
-			if l.State != model.LeasePending || l.Placement.Node != nodeName {
+			if l.Placement.Node != nodeName || (l.State != model.LeasePending && l.State != model.LeaseActive) {
+				continue
+			}
+			card, ok := cardByID[l.Placement.CardID]
+			if !ok {
+				return fmt.Errorf("kubescheduler: live lease %q references unknown card %q on node %q", l.ID, l.Placement.CardID, nodeName)
+			}
+			if !lease.OverlaysCardSnapshot(l, card.MeasuredAtMillis) {
 				continue
 			}
 			pod := model.Pod{
@@ -181,7 +193,7 @@ func (p *Plugin) effectiveCards(nodeName string, cards []model.Card) ([]model.Ca
 				Tenant: l.Tenant, Sensitive: l.Sensitive,
 			}
 			if _, ok := dir.TryBind(l.Placement.CardID, pod); !ok {
-				return fmt.Errorf("kubescheduler: pending lease %q no longer fits node %q", l.ID, nodeName)
+				return fmt.Errorf("kubescheduler: live lease %q no longer fits node %q", l.ID, nodeName)
 			}
 		}
 		return nil
@@ -192,11 +204,29 @@ func (p *Plugin) effectiveCards(nodeName string, cards []model.Card) ([]model.Ca
 	if err := overlay(p.remotePendingLeases()); err != nil {
 		return nil, err
 	}
+	p.pruneRemoteReflected(nodeName, cardByID)
 	return dir.Snapshot().Cards, nil
 }
 
+func (p *Plugin) pruneRemoteReflected(nodeName string, cardByID map[string]model.Card) {
+	p.remotePendingMu.Lock()
+	defer p.remotePendingMu.Unlock()
+	for id, l := range p.remotePending {
+		if l.State != model.LeasePending && l.State != model.LeaseActive {
+			delete(p.remotePending, id)
+			continue
+		}
+		if l.State != model.LeaseActive || l.Placement.Node != nodeName {
+			continue
+		}
+		if card, ok := cardByID[l.Placement.CardID]; ok && !lease.OverlaysCardSnapshot(l, card.MeasuredAtMillis) {
+			delete(p.remotePending, id)
+		}
+	}
+}
+
 func (p *Plugin) trackRemotePending(l model.Lease) {
-	if p.admission == nil || l.ID == "" || l.State != model.LeasePending {
+	if p.admission == nil || l.ID == "" || (l.State != model.LeasePending && l.State != model.LeaseActive) {
 		return
 	}
 	p.remotePendingMu.Lock()
@@ -231,7 +261,7 @@ func (p *Plugin) completeRemoteReserve(ctx context.Context, state framework.Cycl
 	if state != nil {
 		state.Write(stateKey, &cycleData{LeaseID: created.ID, Placement: placement, RequestID: requestID})
 	}
-	if created.State == model.LeasePending {
+	if created.State == model.LeasePending || created.State == model.LeaseActive {
 		if created.PodID == "" {
 			created.PodID = pod.ID
 		}
@@ -559,7 +589,7 @@ func (p *Plugin) Unreserve(ctx context.Context, state framework.CycleState, pod 
 			state.Write(stateKey, updated)
 		}
 		data = updated
-		if created.State == model.LeasePending {
+		if created.State == model.LeasePending || created.State == model.LeaseActive {
 			if created.PodID == "" {
 				created.PodID = podModel.ID
 			}
@@ -596,10 +626,20 @@ func (p *Plugin) PreBind(ctx context.Context, state framework.CycleState, pod *v
 	}
 	nowMillis := p.nowMillis()
 	if p.admission != nil {
-		if _, err := p.admission.ActivateLease(ctx, data.LeaseID); err != nil {
+		activated, err := p.admission.ActivateLease(ctx, data.LeaseID)
+		if err != nil {
 			return framework.NewStatus(framework.Error, err.Error())
 		}
-		p.clearRemotePending(data.LeaseID)
+		if activated.ID == "" {
+			activated.ID = data.LeaseID
+			activated.Placement = data.Placement
+			activated.State = model.LeaseActive
+		}
+		if activated.State == model.LeaseActive {
+			p.trackRemotePending(activated)
+		} else {
+			p.clearRemotePending(data.LeaseID)
+		}
 		return framework.NewStatus(framework.Success)
 	}
 	exec := &execute.Executor{Leases: p.leases, Recorder: &evaluate.Recorder{}}

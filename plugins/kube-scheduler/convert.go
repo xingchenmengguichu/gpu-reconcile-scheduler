@@ -153,9 +153,12 @@ func podResource(pod *v1.Pod, name v1.ResourceName) (int64, error) {
 		sum += value
 	}
 	// Restartable init containers (sidecars) run alongside the application
-	// containers and add to the pod request. Regular init containers are
-	// scheduled as a peak, so the pod needs the larger of the two values.
+	// containers, so they add to the base request. A regular init container's
+	// startup peak includes the application containers, every sidecar (started
+	// before or after it) that remains running, and the sidecars declared before
+	// it. Kubernetes computes max(app + all sidecars, init_i + sidecars_before_i).
 	maxInit := int64(0)
+	sidecarsBefore := int64(0)
 	for i := range pod.Spec.InitContainers {
 		container := &pod.Spec.InitContainers[i]
 		value, err := containerResource(pod, container, name)
@@ -167,10 +170,17 @@ func podResource(pod *v1.Pod, name v1.ResourceName) (int64, error) {
 				return 0, fmt.Errorf("kubescheduler: pod %q %s overflows", pod.Name, name)
 			}
 			sum += value
+			if value > math.MaxInt64-sidecarsBefore {
+				return 0, fmt.Errorf("kubescheduler: pod %q %s overflows", pod.Name, name)
+			}
+			sidecarsBefore += value
 			continue
 		}
-		if value > maxInit {
-			maxInit = value
+		if value > math.MaxInt64-sidecarsBefore {
+			return 0, fmt.Errorf("kubescheduler: pod %q %s overflows", pod.Name, name)
+		}
+		if peak := value + sidecarsBefore; peak > maxInit {
+			maxInit = peak
 		}
 	}
 	if maxInit > sum {
