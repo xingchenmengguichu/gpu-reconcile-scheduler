@@ -172,6 +172,24 @@ func isTerminal(state model.LeaseState) bool {
 	return state == model.LeaseReleased || state == model.LeaseExpired || state == model.LeaseFailed
 }
 
+// OverlaysCardSnapshot reports whether a live lease must be subtracted from a
+// telemetry card snapshot on top of the snapshot's own occupancy. Pending
+// leases have not bound a pod and are always overlaid. Active leases are
+// assumed reflected in a sample when they started strictly before the sample
+// time; a same-millisecond start is treated conservatively as post-sample, and
+// leases started after the sample must be subtracted from free values. Terminal
+// leases never consume capacity.
+func OverlaysCardSnapshot(lease model.Lease, measuredAtMillis int64) bool {
+	switch lease.State {
+	case model.LeasePending:
+		return true
+	case model.LeaseActive:
+		return lease.StartMillis >= measuredAtMillis
+	default:
+		return false
+	}
+}
+
 // MarkActive records activity on an active or pending lease, which postpones
 // idle reclaim. It returns false for an unknown or terminal lease.
 func (m *Manager) MarkActive(id string, nowMillis int64) bool {
