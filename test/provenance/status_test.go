@@ -47,6 +47,7 @@ func TestStatusClaimsAreConsistent(t *testing.T) {
 			"does not integrate with the extender or kube-scheduler adapter",
 			"The journal does not store cards, directory reservations, events, or metrics",
 			"No durable cards, directory reservations, events, or metrics",
+			"No automatic audit-log rotation or tamper-evidence",
 		},
 		"docs/architecture/math-model.md": {
 			"Two concurrent writers can both pass the",
@@ -124,6 +125,8 @@ func TestStatusClaimsAreConsistent(t *testing.T) {
 			"That `serve` attaches a device, enforces GPU isolation, is wired into the extender or kube-scheduler adapter",
 			"That admission events, audit logs, cards, or metrics are durable; only the lease journal is persisted",
 			"other self-gated residuals are G-43 (service integration), G-44 (durable events/audit), and G-45 (kustomize admission parity)",
+			"no automatic audit rotation",
+			"admission audit log records decisions, replay, errors, lifecycle outcomes, reclaim, and compaction with strict sequence validation; it has no automatic rotation",
 		},
 		"docs/architecture/overview.md": {
 			"Framework adapter stubs",
@@ -147,6 +150,17 @@ func TestStatusClaimsAreConsistent(t *testing.T) {
 		"docs/operations/README.md": {
 			"framework adapter is a stub",
 			"cards, events, and metrics still reset on restart",
+		},
+		"docs/operations/audit-log.md": {
+			"There is no automatic audit-log rotation, compression, or retention",
+		},
+		"docs/rfcs/0002-admission-service-integration.md": {
+			"state-idempotent only in the",
+			"Idempotency key on transitions:** not implemented",
+		},
+		"deploy/kustomize/admission/README.md": {
+			"TLS is not configured in this base",
+			"Authenticated callers can use named identities only through",
 		},
 		"docs/operations/ci.md": {
 			"hook bodies are still TODOs",
@@ -192,7 +206,7 @@ func TestStatusClaimsAreConsistent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read gap register: %v", err)
 	}
-	for _, id := range []string{"G-01", "G-02", "G-03", "G-08", "G-09", "G-10", "G-12", "G-13", "G-14", "G-17", "G-18", "G-19", "G-20", "G-21", "G-22", "G-23", "G-24", "G-25", "G-27", "G-28", "G-29", "G-34", "G-35", "G-36", "G-37", "G-38", "G-39", "G-40", "G-41", "G-42", "G-43", "G-44", "G-45"} {
+	for _, id := range []string{"G-01", "G-02", "G-03", "G-08", "G-09", "G-10", "G-12", "G-13", "G-14", "G-17", "G-18", "G-19", "G-20", "G-21", "G-22", "G-23", "G-24", "G-25", "G-27", "G-28", "G-29", "G-34", "G-35", "G-36", "G-37", "G-38", "G-39", "G-40", "G-41", "G-42", "G-43", "G-44", "G-45", "G-46", "G-47", "G-48", "G-49", "G-50"} {
 		row := registerRow(t, string(register), id)
 		if !strings.HasSuffix(strings.TrimSpace(row), "| `done` |") {
 			t.Errorf("%s is not marked done in the gap register: %s", id, row)

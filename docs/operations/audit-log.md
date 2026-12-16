@@ -132,8 +132,11 @@ bash test/e2e/local/run.sh
   sequence.
 - `TestServerMaintainRecordsReclaimAndCompactAudit` proves maintenance records
   reclaim and compact events.
-- The local loopback smoke runs `serve -audit-log` and checks the file contains
-  admit and complete events.
+- `TestCreateVerifyRestoreBackupRoundTrip` and `TestVerifyBackupDetectsTampering`
+  prove audit rotation segments are included in backups, manifest hashes detect
+  corruption, and restore preserves the journal/audit pair.
+- The local loopback smoke runs `serve -audit-log` with rotation and checks the
+  files contain admit and complete events.
 
 ## Related
 
