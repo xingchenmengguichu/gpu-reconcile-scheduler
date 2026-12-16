@@ -26,6 +26,49 @@ services:
     ports:
       - "9099:9099"
 
+  admission:
+    build:
+      context: ../..
+      dockerfile: deploy/images/Dockerfile.extender
+    entrypoint: ["/usr/local/bin/gpu-reconcile-scheduler"]
+    command:
+      - serve
+      - -addr=:8081
+      - -journal=/var/lib/gpu-reconcile/leases.json
+      - -audit-log=/var/lib/gpu-reconcile/events.jsonl
+      - -audit-max-bytes=65536
+      - -audit-backups=3
+      - -telemetry-snapshot=/etc/gpu-reconcile/snapshot.json
+      - -margin-mib=0
+      - -max-age=0
+      - -retention=1h
+      - -interval=5s
+    volumes:
+      - ./admission/snapshot.json:/etc/gpu-reconcile/snapshot.json:ro
+      - admission-data:/var/lib/gpu-reconcile
+    ports:
+      - "8081:8081"
+
+  # Synthetic admission traffic for the local stack: one request every two
+  # seconds against the static snapshot. This is a demo generator, not a
+  # benchmark or a failure-injection harness.
+  admission-traffic:
+    image: curlimages/curl:8.11.0
+    depends_on:
+      - admission
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        i=0
+        while true; do
+          i=$$((i+1))
+          curl -sS -o /dev/null -X POST "http://admission:8081/admit" \
+            -H "Content-Type: application/json" \
+            -d "{\"pod\":{\"id\":\"smoke-$$i\",\"slices\":1,\"memory_mib\":512,\"tenant\":\"smoke\"},\"card_id\":\"gpu-0\",\"node\":\"node-a\",\"request_id\":\"smoke-$$i\"}" || true
+          sleep 2
+        done
+    restart: unless-stopped
+
   prometheus:
     image: prom/prometheus:v2.55.1
     command:
@@ -71,3 +114,4 @@ volumes:
   prometheus-data:
   alertmanager-data:
   grafana-data:
+  admission-data:
