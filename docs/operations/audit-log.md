@@ -64,8 +64,11 @@ non-negative `at_millis`:
 The audit log is not a transactional outbox. A lease commit is persisted to
 the journal first; the handler then appends the event. If the append fails,
 the request still reflects the committed lease, the service logs the error,
-and `admission_audit_write_errors_total` increments. An operator should alert
-on that counter and investigate the disk. The lease journal is the
+and `admission_audit_write_errors_total` increments. Maintenance reclaim and
+compaction audit failures increment the same counter. The audit log tracks the
+last append error and a broken latch; `/readyz` returns 503 while an error is
+unresolved, and a later successful append clears a transient error. An operator
+should alert on the counter and investigate the disk. The lease journal is the
 reconciliation source of truth.
 
 ## Rotation and bounds
