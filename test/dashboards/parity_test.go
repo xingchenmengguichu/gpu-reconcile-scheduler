@@ -215,6 +215,30 @@ func metricTokens(expression string) []string {
 	return metricTokenRe.FindAllString(text, -1)
 }
 
+// TestHelmPrometheusRuleIncludesRecordingRules keeps the chart-only
+// PrometheusRule in sync with the recording rules queried by the shipped
+// dashboards.
+func TestHelmPrometheusRuleIncludesRecordingRules(t *testing.T) {
+	root := filepath.Join("..", "..")
+	recordingData, err := os.ReadFile(filepath.Join(root, "deploy", "prometheus", "recording.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	templateData, err := os.ReadFile(filepath.Join(root, "deploy", "helm", "gpu-reconcile-scheduler", "templates", "prometheusrule.yaml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	records, _ := yamlMetricExpressions(string(recordingData))
+	if len(records) == 0 {
+		t.Fatal("recording.yaml defines no recording rules")
+	}
+	for _, record := range records {
+		if !strings.Contains(string(templateData), "record: "+record) {
+			t.Errorf("Helm PrometheusRule is missing recording rule %q", record)
+		}
+	}
+}
+
 func yamlMetricExpressions(text string) (records, expressions []string) {
 	lines := strings.Split(text, "\n")
 	for i := 0; i < len(lines); i++ {

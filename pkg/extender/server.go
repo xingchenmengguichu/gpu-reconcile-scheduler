@@ -6,9 +6,11 @@ package extender
 import (
 	"context"
 	"crypto/subtle"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -122,6 +124,7 @@ func Run(opts Options) error {
 		return fmt.Errorf("extender: -admin-tls-cert and -admin-tls-key require -admin-addr")
 	}
 	var admin *http.Server
+	var adminListener net.Listener
 	if opts.AdminAddr != "" {
 		admin = &http.Server{
 			Addr:              opts.AdminAddr,
@@ -131,16 +134,22 @@ func Run(opts Options) error {
 			WriteTimeout:      10 * time.Second,
 			IdleTimeout:       60 * time.Second,
 		}
-		go func() {
-			if opts.AdminTLSCert != "" {
-				log.Printf("extender admin listening on %s (TLS)", opts.AdminAddr)
-			} else {
-				log.Printf("extender admin listening on %s", opts.AdminAddr)
+		listener, err := net.Listen("tcp", opts.AdminAddr)
+		if err != nil {
+			return fmt.Errorf("extender: listen admin %s: %w", opts.AdminAddr, err)
+		}
+		if opts.AdminTLSCert != "" {
+			cert, err := tls.LoadX509KeyPair(opts.AdminTLSCert, opts.AdminTLSKey)
+			if err != nil {
+				_ = listener.Close()
+				return fmt.Errorf("extender: load admin TLS certificate: %w", err)
 			}
-			if err := serveAdmin(admin, opts.AdminTLSCert, opts.AdminTLSKey); err != nil && err != http.ErrServerClosed {
-				log.Printf("extender admin: %v", err)
-			}
-		}()
+			listener = tls.NewListener(listener, &tls.Config{
+				Certificates: []tls.Certificate{cert},
+				MinVersion:   tls.VersionTLS12,
+			})
+		}
+		adminListener = listener
 	}
 
 	server := &http.Server{
@@ -151,7 +160,19 @@ func Run(opts Options) error {
 		WriteTimeout:      15 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
-	errCh := make(chan error, 1)
+	errCh := make(chan error, 2)
+	if admin != nil {
+		go func() {
+			if opts.AdminTLSCert != "" {
+				log.Printf("extender admin listening on %s (TLS)", opts.AdminAddr)
+			} else {
+				log.Printf("extender admin listening on %s", opts.AdminAddr)
+			}
+			if err := admin.Serve(adminListener); err != nil && err != http.ErrServerClosed {
+				errCh <- fmt.Errorf("extender admin: %w", err)
+			}
+		}()
+	}
 	go func() {
 		if opts.TLSCert != "" {
 			log.Printf("extender listening on %s (TLS)", opts.Addr)
@@ -167,6 +188,12 @@ func Run(opts Options) error {
 	defer signal.Stop(signals)
 	select {
 	case err := <-errCh:
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if admin != nil {
+			_ = admin.Shutdown(ctx)
+		}
+		_ = server.Shutdown(ctx)
 		if err == http.ErrServerClosed {
 			return nil
 		}

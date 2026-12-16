@@ -84,10 +84,7 @@ func (h *Handler) adminConfig(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
-		actor := strings.TrimSpace(r.Header.Get("X-Operator"))
-		if actor == "" {
-			actor = "admin"
-		}
+		actor := "admin"
 		state, err := h.store.Update(patch, actor, time.Now().UnixMilli())
 		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)

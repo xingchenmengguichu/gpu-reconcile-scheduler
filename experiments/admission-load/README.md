@@ -39,10 +39,12 @@ in-process `httptest` listener.
 | Store operation timeout | 5 s | Runner |
 | Transport | Loopback `httptest` server, shared bearer token, one HTTP client with idle pool | Runner defaults |
 
-Every pod retries on HTTP 409 from a full card with a 500 µs sleep until its
-card is free; semantic rejections other than capacity, unexpected statuses,
-transport errors, or replay mismatches fail the run. The temporary journal,
-audit log, and directory are removed after the run.
+Every pod retries only on an HTTP 409 whose error message is the expected
+capacity-shortfall conflict (`gate: measured_shortfall`) with a 500 µs sleep
+until its card is free; other 409 reasons, unexpected statuses, transport
+errors, or replay mismatches fail the run. The runner also enforces at least
+one rotated audit segment in addition to sequence/reopen checks. The temporary
+journal, audit log, and directory are removed after the run.
 
 ## Metrics
 

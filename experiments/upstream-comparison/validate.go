@@ -84,6 +84,20 @@ type Manifest struct {
 	Metrics   map[string]string `json:"metrics"`
 	Operator  Operator          `json:"operator"`
 	RawLogs   string            `json:"rawLogs"`
+	// Deviation optionally records an owner-approved deviation from the default
+	// four-GPU/one-node/five-run/six-metric protocol.
+	Deviation string `json:"deviation,omitempty"`
+}
+
+const (
+	protocolGPUCount  = 4
+	protocolNodeCount = 1
+	protocolRuns      = 5
+)
+
+var protocolMetricNames = []string{
+	"placementRate", "startupFailures", "completion",
+	"deadlineMisses", "p95DecisionLatency", "idleOccupancy",
 }
 
 // ValidateManifest decodes one strict JSON manifest and validates it against
@@ -161,6 +175,19 @@ func validateManifest(m Manifest, workloadCSV []byte) error {
 	for name, definition := range m.Metrics {
 		if strings.TrimSpace(name) == "" || strings.TrimSpace(definition) == "" {
 			return fmt.Errorf("upstream manifest: metrics entries need a non-empty name and definition")
+		}
+	}
+	if strings.TrimSpace(m.Deviation) == "" {
+		if m.Hardware.GPUCount != protocolGPUCount || m.Hardware.NodeCount != protocolNodeCount {
+			return fmt.Errorf("upstream manifest: protocol requires hardware.gpuCount=%d and hardware.nodeCount=%d unless deviation is recorded", protocolGPUCount, protocolNodeCount)
+		}
+		if m.Runs != protocolRuns {
+			return fmt.Errorf("upstream manifest: protocol requires runs=%d unless deviation is recorded", protocolRuns)
+		}
+		for _, name := range protocolMetricNames {
+			if _, ok := m.Metrics[name]; !ok {
+				return fmt.Errorf("upstream manifest: protocol metric %q is required unless deviation is recorded", name)
+			}
 		}
 	}
 	if strings.TrimSpace(m.Operator.ApprovedBy) == "" || strings.TrimSpace(m.Operator.Environment) == "" {

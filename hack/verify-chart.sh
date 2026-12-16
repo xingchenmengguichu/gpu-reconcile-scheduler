@@ -227,5 +227,14 @@ grep -q 'admission_errors_total' <<<"$mon_admission" || fail "admission error-ra
 if grep -q 'up{job="extender"} == 0' <<<"$mon_admission"; then
   fail "admission mode must not render extender down rule"
 fi
+for rule in \
+  scheduler:extender_request_rate:5m \
+  scheduler:extender_error_ratio:5m \
+  scheduler:reconcile_reject_ratio:5m \
+  scheduler:admission_request_rate:5m \
+  scheduler:admission_error_ratio:5m; do
+  grep -q "record: $rule" <<<"$mon" || fail "extender-mode PrometheusRule is missing recording rule $rule"
+  grep -q "record: $rule" <<<"$mon_admission" || fail "admission-mode PrometheusRule is missing recording rule $rule"
+done
 
 echo "chart: render fixtures passed"

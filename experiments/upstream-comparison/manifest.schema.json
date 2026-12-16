@@ -89,6 +89,11 @@
         "environment": {"type": "string", "minLength": 1}
       }
     },
-    "rawLogs": {"type": "string", "minLength": 1}
+    "rawLogs": {"type": "string", "minLength": 1},
+    "deviation": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional owner-approved deviation from the default four-GPU/one-node/five-run/six-metric protocol"
+    }
   }
 }

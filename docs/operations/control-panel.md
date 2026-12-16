@@ -56,7 +56,11 @@ curl -s -H "Authorization: Bearer $EXTENDER_ADMIN_TOKEN" \
 
 `GET /admin/config` returns the current revision and settings. `PUT` accepts a
 partial JSON object; unknown fields are rejected by the decoder. The audit ring
-holds the last 100 entries.
+holds the last 100 entries. Audit entries record the fixed actor `admin`; a
+client-supplied `X-Operator` header is ignored rather than trusted for
+attribution. Admin listener bind/TLS load failures abort extender startup, and
+a runtime admin listener failure stops the process instead of leaving a
+partially available console.
 
 ## Security
 
@@ -81,4 +85,6 @@ holds the last 100 entries.
   for the ingest token and passes it to the extender and collector by default.
   The default remains one admin token with access to all admin routes.
 - The console is an operator convenience, not a multi-tenant control plane. It
-  has no per-user identity or role model.
+  has no per-user identity or role model; audit attribution is the fixed
+  `admin` actor (the `X-Operator` header is not trusted), and admin bind/TLS
+  configuration errors fail startup.

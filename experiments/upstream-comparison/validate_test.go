@@ -275,6 +275,32 @@ func TestValidateManifestFile(t *testing.T) {
 	}
 }
 
+func TestValidateManifestProtocolConstraintsAndDeviation(t *testing.T) {
+	cases := []struct {
+		name   string
+		mutate func(*Manifest)
+	}{
+		{"gpu count", func(m *Manifest) { m.Hardware.GPUCount = 2 }},
+		{"node count", func(m *Manifest) { m.Hardware.NodeCount = 2 }},
+		{"run count", func(m *Manifest) { m.Runs = 3 }},
+		{"missing metric", func(m *Manifest) { delete(m.Metrics, "p95DecisionLatency") }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			manifest := validManifest()
+			tc.mutate(&manifest)
+			err := ValidateManifest(manifestJSON(t, manifest), testWorkload())
+			if err == nil || !strings.Contains(err.Error(), "deviation") {
+				t.Fatalf("protocol violation err = %v, want deviation requirement", err)
+			}
+			manifest.Deviation = "owner-approved deviation recorded in run bundle"
+			if err := ValidateManifest(manifestJSON(t, manifest), testWorkload()); err != nil {
+				t.Fatalf("recorded deviation rejected: %v", err)
+			}
+		})
+	}
+}
+
 func TestManifestSchemaMatchesStructFields(t *testing.T) {
 	data, err := os.ReadFile("manifest.schema.json")
 	if err != nil {
@@ -295,11 +321,26 @@ func TestManifestSchemaMatchesStructFields(t *testing.T) {
 		tag := strings.Split(manifestType.Field(i).Tag.Get("json"), ",")[0]
 		structFields = append(structFields, tag)
 	}
-	required := append([]string(nil), schema.Required...)
-	sort.Strings(required)
+	properties := make([]string, 0, len(schema.Properties))
+	propertySet := make(map[string]bool, len(schema.Properties))
+	for name := range schema.Properties {
+		properties = append(properties, name)
+		propertySet[name] = true
+	}
+	sort.Strings(properties)
 	sort.Strings(structFields)
-	if !reflect.DeepEqual(required, structFields) {
-		t.Fatalf("schema required = %v, manifest struct fields = %v", required, structFields)
+	if !reflect.DeepEqual(properties, structFields) {
+		t.Fatalf("schema properties = %v, manifest struct fields = %v", properties, structFields)
+	}
+	required := make(map[string]bool, len(schema.Required))
+	for _, name := range schema.Required {
+		if !propertySet[name] {
+			t.Fatalf("schema required field %q has no property", name)
+		}
+		required[name] = true
+	}
+	if required["deviation"] {
+		t.Fatal("optional deviation field must not be schema-required")
 	}
 	enum := schema.Properties["scheduler"].Enum
 	allowed := make([]string, 0, len(allowedSchedulers))

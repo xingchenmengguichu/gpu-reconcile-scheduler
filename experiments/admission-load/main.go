@@ -171,31 +171,47 @@ type peer struct {
 }
 
 func (p *peer) postJSON(ctx context.Context, path string, body any, out any) (int, error) {
+	status, _, err := p.postJSONDetailed(ctx, path, body, out)
+	return status, err
+}
+
+func (p *peer) postJSONDetailed(ctx context.Context, path string, body any, out any) (int, string, error) {
 	data, err := json.Marshal(body)
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, p.baseURL+path, bytes.NewReader(data))
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+p.token)
 	resp, err := p.client.Do(req)
 	if err != nil {
-		return 0, err
+		return 0, "", err
 	}
 	defer resp.Body.Close()
 	bodyBytes, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return resp.StatusCode, err
+		return resp.StatusCode, "", err
 	}
-	if resp.StatusCode >= 200 && resp.StatusCode < 300 && out != nil {
-		if err := json.Unmarshal(bodyBytes, out); err != nil {
-			return resp.StatusCode, fmt.Errorf("decode %s response: %w", path, err)
+	if resp.StatusCode >= 200 && resp.StatusCode < 300 {
+		if out != nil {
+			if err := json.Unmarshal(bodyBytes, out); err != nil {
+				return resp.StatusCode, "", fmt.Errorf("decode %s response: %w", path, err)
+			}
 		}
+		return resp.StatusCode, "", nil
 	}
-	return resp.StatusCode, nil
+	var decoded admission.ErrorResponse
+	if json.Unmarshal(bodyBytes, &decoded) == nil {
+		return resp.StatusCode, decoded.Error, nil
+	}
+	return resp.StatusCode, strings.TrimSpace(string(bodyBytes)), nil
+}
+
+func capacityConflictMessage(message string) bool {
+	return strings.Contains(message, "gate: measured_shortfall")
 }
 
 func (p *peer) status(ctx context.Context) (admission.StatusResponse, int, error) {
@@ -392,7 +408,7 @@ func runLoad(parent context.Context, opts options) (loadSummary, error) {
 						return
 					}
 					reqStart := time.Now()
-					statusCode, err := p.postJSON(ctx, "/admit", admitRequest, &created)
+					statusCode, errorMessage, err := p.postJSONDetailed(ctx, "/admit", admitRequest, &created)
 					recorder.observe(time.Since(reqStart))
 					if err != nil {
 						if ctx.Err() == nil {
@@ -404,6 +420,10 @@ func runLoad(parent context.Context, opts options) (loadSummary, error) {
 						break
 					}
 					if statusCode == http.StatusConflict {
+						if !capacityConflictMessage(errorMessage) {
+							fail(fmt.Errorf("admission-load: pod %s admit returned unexpected conflict: %s", pod.ID, errorMessage))
+							return
+						}
 						recorder.mu.Lock()
 						recorder.conflicts++
 						recorder.mu.Unlock()
@@ -557,6 +577,9 @@ func runLoad(parent context.Context, opts options) (loadSummary, error) {
 	segments, err := countAuditSegments(auditPath)
 	if err != nil {
 		return loadSummary{}, fmt.Errorf("admission-load: count audit segments: %w", err)
+	}
+	if segments < 1 {
+		return loadSummary{}, fmt.Errorf("admission-load: audit segments = %d, want at least one rotated segment", segments)
 	}
 	recorder.mu.Lock()
 	requests := recorder.requests

@@ -78,8 +78,10 @@ valid YAML 1.2) with the pinned fields:
 ```
 
 `operator.approvedAt` accepts RFC3339 or a date-only value; `config.maxAge` must be a
-non-negative Go duration. Validate the manifest and workload digest before
-adding any result row:
+non-negative Go duration. The validator enforces four GPUs, one node, five runs,
+and the six named metrics unless the manifest records an owner-approved
+deviation in a non-empty `deviation` string. Validate the manifest and workload
+digest before adding any result row:
 
 ```bash
 go run ./experiments/upstream-comparison/cmd/validate \
