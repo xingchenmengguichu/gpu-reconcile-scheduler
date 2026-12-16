@@ -1146,6 +1146,9 @@ func checkAdmission(pod model.Pod, placement model.Placement, card model.Card, l
 	if placement.CardID == "" || card.ID != placement.CardID {
 		return fmt.Errorf("%w: placement card %q does not match card %q", ErrCapacity, placement.CardID, card.ID)
 	}
+	if card.SliceCount < 0 || card.MemoryMiB < 0 {
+		return fmt.Errorf("%w: card %q has invalid capacity", ErrCapacity, card.ID)
+	}
 	if pod.Slices < 0 || pod.MemoryMiB < 0 {
 		return fmt.Errorf("%w: pod %q has a negative request", ErrCapacity, pod.ID)
 	}
@@ -1154,6 +1157,7 @@ func checkAdmission(pod model.Pod, placement model.Placement, card model.Card, l
 	}
 	usedSlices := 0
 	usedMemory := int64(0)
+	overcommitted := false
 	for _, live := range leases {
 		if live.State != model.LeaseActive && live.State != model.LeasePending {
 			continue
@@ -1164,11 +1168,26 @@ func checkAdmission(pod model.Pod, placement model.Placement, card model.Card, l
 		if live.Placement.CardID != placement.CardID {
 			continue
 		}
-		usedSlices += live.Slices
-		usedMemory += live.MemoryMiB
+		if live.Slices < 0 || live.MemoryMiB < 0 {
+			return fmt.Errorf("%w: live lease %q has negative resources", ErrConflict, live.ID)
+		}
+		if !overcommitted {
+			if live.Slices > card.SliceCount-usedSlices || live.MemoryMiB > card.MemoryMiB-usedMemory {
+				overcommitted = true
+			} else {
+				usedSlices += live.Slices
+				usedMemory += live.MemoryMiB
+			}
+		}
 	}
-	if usedSlices+pod.Slices > card.SliceCount || usedMemory+pod.MemoryMiB > card.MemoryMiB {
-		return fmt.Errorf("%w: card %q has %d/%d slices and %d/%d MiB free, pod %q needs %d and %d", ErrConflict, card.ID, card.SliceCount-usedSlices, card.SliceCount, card.MemoryMiB-usedMemory, card.MemoryMiB, pod.ID, pod.Slices, pod.MemoryMiB)
+	freeSlices := card.SliceCount - usedSlices
+	freeMemory := card.MemoryMiB - usedMemory
+	if overcommitted {
+		freeSlices = 0
+		freeMemory = 0
+	}
+	if overcommitted || pod.Slices > freeSlices || pod.MemoryMiB > freeMemory {
+		return fmt.Errorf("%w: card %q has %d/%d slices and %d/%d MiB free, pod %q needs %d and %d", ErrConflict, card.ID, freeSlices, card.SliceCount, freeMemory, card.MemoryMiB, pod.ID, pod.Slices, pod.MemoryMiB)
 	}
 	return nil
 }
