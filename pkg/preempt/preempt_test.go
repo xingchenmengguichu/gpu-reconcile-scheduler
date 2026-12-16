@@ -260,8 +260,19 @@ func TestDoesNotPreemptEqualOrHigherPriority(t *testing.T) {
 	}
 }
 
-func TestGateDisabledIgnoresStaleAndMargin(t *testing.T) {
+func TestGateDisabledIgnoresMarginButNotStale(t *testing.T) {
 	card := testCard(0, 4, 0)
+	fresh := Plan(Request{
+		Pod:  model.Pod{ID: "pod-0", Slices: 1, MemoryMiB: 4096},
+		Card: card,
+		Gate: reconcile.Gate{Disabled: true, MarginMiB: 512},
+		Victims: []Victim{
+			{LeaseID: "lease-1", CardID: "card-0", Priority: 1, MemoryMiB: 4096, Slices: 1},
+		},
+	})
+	if !fresh.Feasible {
+		t.Fatalf("disabled gate should ignore margin for a fresh card: %+v", fresh)
+	}
 	card.Stale = true
 	plan := Plan(Request{
 		Pod:  model.Pod{ID: "pod-0", Slices: 1, MemoryMiB: 4096},
@@ -271,8 +282,8 @@ func TestGateDisabledIgnoresStaleAndMargin(t *testing.T) {
 			{LeaseID: "lease-1", CardID: "card-0", Priority: 1, MemoryMiB: 4096, Slices: 1},
 		},
 	})
-	if !plan.Feasible {
-		t.Fatalf("disabled gate should not reject a stale card: %+v", plan)
+	if plan.Feasible || plan.Reason != ReasonStale {
+		t.Fatalf("disabled gate must not plan stale cards that execution rejects: %+v", plan)
 	}
 }
 

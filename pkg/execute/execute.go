@@ -25,9 +25,33 @@ func (e *Executor) Bind(pod model.Pod, placement model.Placement, nowMillis int6
 		return model.Lease{}
 	}
 	l := e.Leases.Acquire(pod, placement, nowMillis)
-	e.Recorder.Admitted()
-	e.Recorder.Record(model.Event{Kind: "bind", PodID: pod.ID, CardID: placement.CardID, AtMillis: nowMillis})
+	e.recordAdmitted()
+	e.recordEvent(model.Event{Kind: "bind", PodID: pod.ID, CardID: placement.CardID, AtMillis: nowMillis})
 	return l
+}
+
+func (e *Executor) recordEvent(event model.Event) {
+	if e != nil && e.Recorder != nil {
+		e.Recorder.Record(event)
+	}
+}
+
+func (e *Executor) recordAdmitted() {
+	if e != nil && e.Recorder != nil {
+		e.Recorder.Admitted()
+	}
+}
+
+func (e *Executor) recordCompleted() {
+	if e != nil && e.Recorder != nil {
+		e.Recorder.Completed()
+	}
+}
+
+func (e *Executor) recordReclaimed() {
+	if e != nil && e.Recorder != nil {
+		e.Recorder.Reclaimed()
+	}
 }
 
 // Reserve applies a placement and opens a pending lease. The capacity is held
@@ -38,7 +62,7 @@ func (e *Executor) Reserve(pod model.Pod, placement model.Placement, nowMillis i
 		return model.Lease{}
 	}
 	l := e.Leases.Reserve(pod, placement, nowMillis)
-	e.Recorder.Record(model.Event{Kind: "reserve", PodID: pod.ID, CardID: placement.CardID, AtMillis: nowMillis})
+	e.recordEvent(model.Event{Kind: "reserve", PodID: pod.ID, CardID: placement.CardID, AtMillis: nowMillis})
 	return l
 }
 
@@ -49,7 +73,7 @@ func (e *Executor) Activate(leaseID string, nowMillis int64) bool {
 	if !ok {
 		return false
 	}
-	e.Recorder.Record(model.Event{Kind: "activate", PodID: l.PodID, CardID: l.Placement.CardID, AtMillis: nowMillis})
+	e.recordEvent(model.Event{Kind: "activate", PodID: l.PodID, CardID: l.Placement.CardID, AtMillis: nowMillis})
 	return true
 }
 
@@ -62,7 +86,7 @@ func (e *Executor) ActivateAll(leaseIDs []string, nowMillis int64) bool {
 		return false
 	}
 	for _, l := range leases {
-		e.Recorder.Record(model.Event{Kind: "activate", PodID: l.PodID, CardID: l.Placement.CardID, AtMillis: nowMillis})
+		e.recordEvent(model.Event{Kind: "activate", PodID: l.PodID, CardID: l.Placement.CardID, AtMillis: nowMillis})
 	}
 	return true
 }
@@ -75,7 +99,7 @@ func (e *Executor) Unreserve(leaseID string, nowMillis int64) bool {
 		return false
 	}
 	e.releaseCapacity(l)
-	e.Recorder.Record(model.Event{Kind: "unreserve", PodID: l.PodID, CardID: l.Placement.CardID, AtMillis: nowMillis})
+	e.recordEvent(model.Event{Kind: "unreserve", PodID: l.PodID, CardID: l.Placement.CardID, AtMillis: nowMillis})
 	return true
 }
 
@@ -91,7 +115,7 @@ func (e *Executor) Abort(leaseID, reason string, nowMillis int64) bool {
 		return false
 	}
 	e.releaseCapacity(l)
-	e.Recorder.Record(model.Event{Kind: "abort", PodID: l.PodID, CardID: l.Placement.CardID, AtMillis: nowMillis, Detail: reason})
+	e.recordEvent(model.Event{Kind: "abort", PodID: l.PodID, CardID: l.Placement.CardID, AtMillis: nowMillis, Detail: reason})
 	return true
 }
 
@@ -102,8 +126,8 @@ func (e *Executor) Evict(leaseID, reason string, nowMillis int64) bool {
 		return false
 	}
 	e.releaseCapacity(l)
-	e.Recorder.Reclaimed()
-	e.Recorder.Record(model.Event{Kind: "evict", PodID: l.PodID, CardID: l.Placement.CardID, AtMillis: nowMillis, Detail: reason})
+	e.recordReclaimed()
+	e.recordEvent(model.Event{Kind: "evict", PodID: l.PodID, CardID: l.Placement.CardID, AtMillis: nowMillis, Detail: reason})
 	return true
 }
 
@@ -114,7 +138,7 @@ func (e *Executor) Complete(leaseID string, nowMillis int64) bool {
 		return false
 	}
 	e.releaseCapacity(l)
-	e.Recorder.Completed()
+	e.recordCompleted()
 	return true
 }
 
@@ -137,8 +161,8 @@ func (e *Executor) Reclaim(nowMillis, idleAfterMillis int64) []model.Lease {
 	for _, l := range expired {
 		pod := model.Pod{ID: l.PodID, Slices: l.Slices, MemoryMiB: l.MemoryMiB, Tenant: l.Tenant, Sensitive: l.Sensitive}
 		e.Directory.Release(l.Placement.CardID, pod)
-		e.Recorder.Reclaimed()
-		e.Recorder.Record(model.Event{Kind: "reclaim", PodID: l.PodID, CardID: l.Placement.CardID, AtMillis: nowMillis, Detail: "idle"})
+		e.recordReclaimed()
+		e.recordEvent(model.Event{Kind: "reclaim", PodID: l.PodID, CardID: l.Placement.CardID, AtMillis: nowMillis, Detail: "idle"})
 	}
 	return expired
 }

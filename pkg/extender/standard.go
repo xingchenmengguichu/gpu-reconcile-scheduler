@@ -173,7 +173,7 @@ func (h *Handler) standardFilter(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxStandardBodyBytes)
 	var args ExtenderArgs
-	if err := json.NewDecoder(r.Body).Decode(&args); err != nil {
+	if err := decodeExtenderBody(r.Body, &args); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -292,7 +292,7 @@ func (h *Handler) standardPrioritize(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxStandardBodyBytes)
 	var args ExtenderArgs
-	if err := json.NewDecoder(r.Body).Decode(&args); err != nil {
+	if err := decodeExtenderBody(r.Body, &args); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -362,7 +362,7 @@ func (h *Handler) standardPreempt(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxStandardBodyBytes)
 	var args ExtenderPreemptionArgs
-	if err := json.NewDecoder(r.Body).Decode(&args); err != nil {
+	if err := decodeExtenderBody(r.Body, &args); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -785,7 +785,7 @@ func (h *Handler) standardCatalog() (map[string][]model.Card, error) {
 	if h.catalog.cards != nil && h.catalog.key == key {
 		return h.catalog.cards, nil
 	}
-	cards, err := parseStandardCards(files, time.Now().UnixMilli())
+	cards, err := parseStandardCards(files, 0)
 	if err != nil {
 		return nil, err
 	}

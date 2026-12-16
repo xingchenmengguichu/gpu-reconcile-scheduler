@@ -99,20 +99,56 @@ func (d *Directory) TryBind(cardID string, pod model.Pod) (model.Card, bool) {
 	return *c, true
 }
 
-// Release adds a pod back to both free-memory views.
+// Release adds a pod back to both free-memory views. Counters saturate at
+// zero and the card capacity so a stale or duplicate release cannot push the
+// snapshot outside valid bounds.
 func (d *Directory) Release(cardID string, pod model.Pod) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if c, ok := d.cards[cardID]; ok {
-		c.UsedSlices -= pod.Slices
-		c.DeclaredFreeMiB += pod.MemoryMiB
-		c.MeasuredFreeMiB += pod.MemoryMiB
-		c.MeasuredUsedMiB -= pod.MemoryMiB
-		if pod.Sensitive {
-			c.SensitiveUsedMiB -= pod.MemoryMiB
-			if c.SensitiveUsedMiB < 0 {
-				c.SensitiveUsedMiB = 0
-			}
+	c, ok := d.cards[cardID]
+	if !ok {
+		return
+	}
+	slices := pod.Slices
+	if slices < 0 {
+		slices = 0
+	}
+	memory := pod.MemoryMiB
+	if memory < 0 {
+		memory = 0
+	}
+	usedSlices := c.UsedSlices - slices
+	if usedSlices < 0 {
+		usedSlices = 0
+	}
+	if c.SliceCount >= 0 && usedSlices > c.SliceCount {
+		usedSlices = c.SliceCount
+	}
+	c.UsedSlices = usedSlices
+	addCapped := func(current, delta, limit int64) int64 {
+		if delta <= 0 {
+			return current
+		}
+		if current > limit-delta {
+			return limit
+		}
+		return current + delta
+	}
+	c.DeclaredFreeMiB = addCapped(c.DeclaredFreeMiB, memory, c.MemoryMiB)
+	c.MeasuredFreeMiB = addCapped(c.MeasuredFreeMiB, memory, c.MemoryMiB)
+	if memory >= c.MeasuredUsedMiB {
+		c.MeasuredUsedMiB = 0
+	} else {
+		c.MeasuredUsedMiB -= memory
+	}
+	if pod.Sensitive {
+		if memory >= c.SensitiveUsedMiB {
+			c.SensitiveUsedMiB = 0
+		} else {
+			c.SensitiveUsedMiB -= memory
+		}
+		if c.SensitiveUsedMiB > c.MeasuredUsedMiB {
+			c.SensitiveUsedMiB = c.MeasuredUsedMiB
 		}
 	}
 }

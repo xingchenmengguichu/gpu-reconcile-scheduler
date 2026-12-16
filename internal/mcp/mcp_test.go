@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"math"
 	"strings"
 	"testing"
 )
@@ -121,6 +122,89 @@ func TestScoreCardsRejectsInvalidCard(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !strings.Contains(output.String(), "invalid values") || !strings.Contains(output.String(), `"isError":true`) {
+		t.Fatalf("unexpected response: %s", output.String())
+	}
+}
+
+func TestMCPRejectsOverflowAndMalformedCards(t *testing.T) {
+	cases := []struct {
+		name   string
+		params map[string]any
+		want   string
+	}{
+		{
+			name: "age overflow",
+			params: map[string]any{
+				"name": "explain_reconcile",
+				"arguments": map[string]any{
+					"request_mib": 1024, "measured_free_mib": 4096, "margin_mib": 512,
+					"sample_age_ms": 1, "max_age_ms": math.MaxInt64,
+				},
+			},
+			want: "overflow",
+		},
+		{
+			name: "inconsistent memory split",
+			params: map[string]any{
+				"name": "score_cards",
+				"arguments": map[string]any{
+					"pod": map[string]any{"id": "p", "slices": 1, "memory_mib": 1024},
+					"cards": []map[string]any{{
+						"id": "card-0", "slice_count": 4, "used_slices": 1,
+						"memory_mib": 8192, "declared_free_mib": 8192,
+						"measured_free_mib": 7000, "measured_used_mib": 2000,
+					}},
+				},
+			},
+			want: "invalid values",
+		},
+		{
+			name: "unknown form",
+			params: map[string]any{
+				"name": "score_cards",
+				"arguments": map[string]any{
+					"pod": map[string]any{"id": "p", "slices": 1, "memory_mib": 1024},
+					"cards": []map[string]any{{
+						"id": "card-0", "form": "mig", "slice_count": 4, "used_slices": 1,
+						"memory_mib": 8192, "declared_free_mib": 8192,
+						"measured_free_mib": 7168, "measured_used_mib": 1024,
+					}},
+				},
+			},
+			want: "unknown form",
+		},
+	}
+	for _, tc := range cases {
+		var input bytes.Buffer
+		input.WriteString(call(1, "tools/call", tc.params))
+		var output bytes.Buffer
+		if err := Serve(&input, &output); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(output.String(), tc.want) || !strings.Contains(output.String(), `"isError":true`) {
+			t.Fatalf("%s: output = %s, want error containing %q", tc.name, output.String(), tc.want)
+		}
+	}
+}
+
+func TestScoreCardsValid(t *testing.T) {
+	var input bytes.Buffer
+	input.WriteString(call(1, "tools/call", map[string]any{
+		"name": "score_cards",
+		"arguments": map[string]any{
+			"pod": map[string]any{"id": "p", "slices": 1, "memory_mib": 1024},
+			"cards": []map[string]any{{
+				"id": "card-0", "form": "timeslice", "slice_count": 4, "used_slices": 1,
+				"memory_mib": 8192, "declared_free_mib": 7168,
+				"measured_free_mib": 7168, "measured_used_mib": 1024,
+			}},
+		},
+	}))
+	var output bytes.Buffer
+	if err := Serve(&input, &output); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), "card-0") || !strings.Contains(output.String(), "scores") || strings.Contains(output.String(), `"isError":true`) {
 		t.Fatalf("unexpected response: %s", output.String())
 	}
 }
