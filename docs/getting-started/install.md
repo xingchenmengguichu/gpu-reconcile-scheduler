@@ -126,7 +126,37 @@ kubectl -n gpu-reconcile-system create secret generic gpu-reconcile-admission \
 
 The admission service is single-writer and single-replica; it has no leader
 election, distributed fencing, or HA. TLS is optional but recommended outside
-a trusted development network.
+a trusted development network. Admission mode also enables the append-only
+audit log at `/var/lib/gpu-reconcile/events.jsonl` on the same PVC by default
+(`admission.auditLog`) and compacts terminal leases after 24h
+(`admission.retention`); see [the audit log](../operations/audit-log.md).
+
+## Kustomize alternative (admission)
+
+A kustomize base and dev overlay provide the same single-writer admission
+contract without Helm: one replica, `Recreate` rollout, ReadWriteOnce PVC,
+trusted snapshot ConfigMap mount, bearer-token Secret, audit log, and 24h
+retention. Create the namespace, auth Secret, and snapshot ConfigMap first:
+
+```bash
+kubectl create namespace gpu-reconcile-system
+kubectl -n gpu-reconcile-system create secret generic \
+  gpu-reconcile-scheduler-admission-auth \
+  --from-literal=token="$(openssl rand -hex 16)"
+kubectl -n gpu-reconcile-system create configmap \
+  gpu-reconcile-scheduler-admission-snapshot \
+  --from-file=snapshot.json=/path/to/snapshot.json
+kubectl apply -k deploy/kustomize/overlay/dev-admission
+```
+
+The base uses placeholder image tag `0.0.6`; point your overlay or
+`kubectl set image` at a registry the cluster can pull. Kustomize does not
+annotate the PVC to survive deletion, so back up the journal and audit file
+before removing it. See `deploy/kustomize/admission/README.md` in the
+repository for details and `bash hack/verify-kustomize.sh` for the local render
+check.
+The existing `deploy/kustomize/base` and `overlay/dev` remain the extender
+deployment path.
 
 ## Install
 
