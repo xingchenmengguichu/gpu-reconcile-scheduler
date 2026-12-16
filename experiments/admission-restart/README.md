@@ -1,6 +1,6 @@
 # Admission restart cutover: restart during live leases and active load
 
-> Status: pre-registered ｜ frozen: 2026-12-16 ｜ data: pending.
+> Status: recorded ｜ frozen: 2026-12-16 ｜ data: two runs recorded 2026-12-16.
 >
 > This file fixes the question, workload, metrics, and invariant criteria
 > before the first run. The runner and invariant test land in this
