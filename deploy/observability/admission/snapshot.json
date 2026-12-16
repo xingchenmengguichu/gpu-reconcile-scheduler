@@ -1,0 +1,17 @@
+{
+  "sampled_at_millis": 1,
+  "cards": [
+    {
+      "id": "gpu-0",
+      "node": "node-a",
+      "form": "timeslice",
+      "slice_count": 64,
+      "used_slices": 0,
+      "memory_mib": 65536,
+      "declared_free_mib": 65536,
+      "free_mib": 65536,
+      "used_mib": 0,
+      "sampled_at_millis": 1
+    }
+  ]
+}
