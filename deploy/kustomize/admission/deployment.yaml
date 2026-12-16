@@ -53,6 +53,8 @@ spec:
             - -addr=:8080
             - -journal=/var/lib/gpu-reconcile/leases.json
             - -audit-log=/var/lib/gpu-reconcile/events.jsonl
+            - -audit-max-bytes=104857600
+            - -audit-backups=5
             - -telemetry-snapshot=/etc/gpu-reconcile/telemetry/snapshot.json
             - -margin-mib=512
             - -max-age=10s

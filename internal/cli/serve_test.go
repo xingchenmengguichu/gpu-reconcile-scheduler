@@ -25,6 +25,10 @@ func TestServeRejectsInvalidFlags(t *testing.T) {
 		{name: "request cards with snapshot", args: []string{"serve", "-journal", journal, "-allow-request-cards", "-telemetry-snapshot", "a.json"}},
 		{name: "missing TLS key", args: []string{"serve", "-journal", journal, "-allow-request-cards", "-tls-cert", "cert.pem"}},
 		{name: "auth token and config", args: []string{"serve", "-journal", journal, "-allow-request-cards", "-auth-token", "secret", "-auth-config", "callers.json"}},
+		{name: "negative audit max bytes", args: []string{"serve", "-journal", journal, "-allow-request-cards", "-audit-max-bytes", "-1"}},
+		{name: "negative audit backups", args: []string{"serve", "-journal", journal, "-allow-request-cards", "-audit-backups", "-1"}},
+		{name: "audit rotation without log", args: []string{"serve", "-journal", journal, "-allow-request-cards", "-audit-max-bytes", "1024"}},
+		{name: "audit rotation without backups", args: []string{"serve", "-journal", journal, "-allow-request-cards", "-audit-log", filepath.Join(t.TempDir(), "events.jsonl"), "-audit-max-bytes", "1024", "-audit-backups", "0"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

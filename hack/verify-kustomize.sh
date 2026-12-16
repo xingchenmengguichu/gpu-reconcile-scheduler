@@ -38,6 +38,8 @@ grep -q 'type: Recreate' <<<"$admission" || fail "admission strategy must be Rec
 grep -q 'replicas: 1' <<<"$admission" || fail "admission replicas must be 1"
 grep -q -- '-journal=/var/lib/gpu-reconcile/leases.json' <<<"$admission" || fail "admission journal flag missing"
 grep -q -- '-audit-log=/var/lib/gpu-reconcile/events.jsonl' <<<"$admission" || fail "admission audit log flag missing"
+grep -q -- '-audit-max-bytes=104857600' <<<"$admission" || fail "admission audit rotation threshold missing"
+grep -q -- '-audit-backups=5' <<<"$admission" || fail "admission audit rotation backup count missing"
 grep -q -- '-telemetry-snapshot=/etc/gpu-reconcile/telemetry/snapshot.json' <<<"$admission" || fail "admission snapshot flag missing"
 grep -q -- '-retention=24h' <<<"$admission" || fail "admission retention flag missing"
 grep -q 'name: ADMISSION_AUTH_TOKEN' <<<"$admission" || fail "admission auth env missing"

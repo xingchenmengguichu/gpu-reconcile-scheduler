@@ -28,6 +28,15 @@
 {{- if not (hasPrefix (printf "%s/" $mountPath) .Values.admission.auditLog) }}
 {{- fail "admission.auditLog must be under admission.persistence.mountPath" }}
 {{- end }}
+{{- if lt (int64 .Values.admission.auditMaxBytes) 0 }}
+{{- fail "admission.auditMaxBytes must be >= 0" }}
+{{- end }}
+{{- if lt (int64 .Values.admission.auditBackups) 0 }}
+{{- fail "admission.auditBackups must be >= 0" }}
+{{- end }}
+{{- if and (gt (int64 .Values.admission.auditMaxBytes) 0) (lt (int64 .Values.admission.auditBackups) 1) }}
+{{- fail "admission.auditBackups must be >= 1 when admission.auditMaxBytes is positive" }}
+{{- end }}
 {{- end }}
 {{- if and (not .Values.auth.existingSecret) (not .Values.admission.allowUnauthenticated) }}
 {{- fail "admission mode requires auth.existingSecret or explicit admission.allowUnauthenticated=true" }}
@@ -118,6 +127,10 @@ spec:
             - -retention={{ .Values.admission.retention }}
             {{- if .Values.admission.auditLog }}
             - -audit-log={{ .Values.admission.auditLog }}
+            {{- if gt (int64 .Values.admission.auditMaxBytes) 0 }}
+            - -audit-max-bytes={{ .Values.admission.auditMaxBytes | int64 }}
+            - -audit-backups={{ .Values.admission.auditBackups | int64 }}
+            {{- end }}
             {{- end }}
             - -interval={{ .Values.admission.interval }}
             {{- if .Values.tls.enabled }}

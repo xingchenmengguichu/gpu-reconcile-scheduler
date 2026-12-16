@@ -11,16 +11,19 @@
 
 `gpu-reconcile-scheduler serve -audit-log <path>` opens the JSONL file at
 startup and appends one record per event with `fsync` after every line. The
-Helm admission mode enables it by default on the journal PVC:
+Helm and kustomize admission modes enable it by default on the journal PVC:
 
 ```yaml
 admission:
   auditLog: /var/lib/gpu-reconcile/events.jsonl
+  auditMaxBytes: 104857600
+  auditBackups: 5
 ```
 
-Set `admission.auditLog=""` to disable it. The path must be under
-`admission.persistence.mountPath`, like `admission.journalPath`. The file is
-created mode `0600` and its parent directory mode `0750`.
+Set `admission.auditLog=""` to disable the log, or `admission.auditMaxBytes: 0`
+to disable rotation. The path must be under `admission.persistence.mountPath`,
+like `admission.journalPath`. The file is created mode `0600` and its parent
+directory mode `0750`.
 
 ## Event shape
 
@@ -65,32 +68,60 @@ and `admission_audit_write_errors_total` increments. An operator should alert
 on that counter and investigate the disk. The lease journal is the
 reconciliation source of truth.
 
+## Rotation and bounds
+
+`serve` accepts `-audit-max-bytes <bytes>` (default `0`, disabled) and
+`-audit-backups <n>` (default `5`, required `>= 1` when rotation is enabled).
+Helm defaults to `104857600` bytes (100 MiB) with `5` backups; kustomize uses
+the same defaults. Before appending a record that would cross the threshold,
+the service closes the current file, renames it to `<path>.1`, shifts older
+segments to `.2`...`.N`, removes the oldest segment beyond `N`, fsyncs the
+parent directory, and opens a new current file. `sequence` remains monotonic
+across all segments and restarts. A single record larger than the threshold is
+written to an empty current file rather than looping.
+
+The rotated segments are ordinary audit files with the same format and mode.
+Operators must archive or ship them before they age out; the service does not
+compress or upload them, and it deletes segments beyond `auditBackups` during
+rotation. Lease compaction via `-retention` only removes old terminal leases
+from the lease journal and does not delete audit records.
+
 ## Fail-closed startup and integrity
 
-`OpenAuditLog` validates every existing line before appending. An unknown
-field, missing `kind`, non-increasing `sequence`, negative timestamp, empty
-line, or truncated trailing line fails startup instead of silently rewriting
-or dropping audit history. A crash during an append can leave at most a
+`OpenAuditLogWithOptions` validates the current segment and every retained
+rotation backup before appending. An unknown field, missing `kind`, a
+non-contiguous or duplicate `sequence`, multiple JSON values on one line,
+negative timestamp, empty line, truncated trailing line, missing `.1` while
+older backups exist, or a sequence gap between backups/current fails startup
+instead of silently rewriting or dropping audit history. If the current file
+is missing or empty after a rotation crash, the sequence resumes from the
+newest surviving backup. A crash during an append can leave at most a
 truncated last line; copy the file aside, inspect it, and truncate the partial
-line only after an explicit decision, or restore from backup.
-
-There is no automatic audit-log rotation, compression, or retention in this
-version. The file is append-only on the journal PVC; archive it with your
-cluster log/backup tooling. Lease compaction via `-retention` only removes old
-terminal leases from the lease journal and does not delete audit records.
+line only after an explicit decision, or restore from backup. A partial write
+or rotation failure during runtime is repaired or latched as broken so
+subsequent appends fail instead of corrupting the log.
 
 ## Checks and acceptance
 
 ```bash
-go test ./pkg/admission -run 'TestAuditLogAppendReopenAndContinue|TestAuditLogRejectsCorruptLogs|TestAuditLogConcurrentAppend|TestHandlerAuditEvents|TestServerMaintainRecordsReclaimAndCompactAudit' -v
+go test ./pkg/admission -run 'TestAuditLogAppendReopenAndContinue|TestAuditLogRejectsCorruptLogs|TestAuditLogConcurrentAppend|TestAuditLogRotatesAndPreservesSequence|TestAuditLogPrunesOldBackups|TestAuditLogRotationRecoversSequenceFromBackup|TestAuditLogRotationRejectsCorruptBackup|TestAuditLogConcurrentAppendDuringRotation|TestHandlerAuditEvents|TestServerMaintainRecordsReclaimAndCompactAudit' -v
 go test ./pkg/admission ./internal/cli
 bash test/e2e/local/run.sh
 ```
 
 - `TestAuditLogAppendReopenAndContinue` proves sequence continuity across
   close/reopen and mode-safe append after close.
-- `TestAuditLogRejectsCorruptLogs` proves malformed, empty, out-of-order, and
-  truncated logs fail closed.
+- `TestAuditLogRotatesAndPreservesSequence` and
+  `TestAuditLogPrunesOldBackups` prove bounded rotation, backup pruning, and
+  monotonic sequences across segments.
+- `TestAuditLogRotationRecoversSequenceFromBackup` proves a missing current
+  file resumes from the newest backup without reusing a sequence.
+- `TestAuditLogRotationRejectsCorruptBackup` proves corrupt, truncated,
+  missing-newest, and gapped backup sets fail closed.
+- `TestAuditLogConcurrentAppendDuringRotation` proves concurrent appends stay
+  well-formed and ordered while rotating.
+- `TestAuditLogRejectsCorruptLogs` proves malformed, empty, out-of-order,
+  gapped, multi-value, and truncated logs fail closed.
 - `TestAuditLogConcurrentAppend` proves concurrent appends have unique ordered
   sequences.
 - `TestHandlerAuditEvents` proves admit, replay, complete, and error events

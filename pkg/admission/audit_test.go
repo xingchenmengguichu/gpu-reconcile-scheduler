@@ -66,15 +66,17 @@ func TestAuditLogRejectsCorruptLogs(t *testing.T) {
 	dir := t.TempDir()
 	valid := `{"sequence":1,"at_millis":100,"kind":"admit"}` + "\n"
 	cases := map[string]string{
-		"bad json":       "{",
-		"empty line":     valid + "\n",
-		"unknown field":  `{"sequence":1,"at_millis":100,"kind":"admit","extra":true}` + "\n",
-		"missing kind":   `{"sequence":1,"at_millis":100}` + "\n",
-		"zero sequence":  `{"sequence":0,"at_millis":100,"kind":"admit"}` + "\n",
-		"duplicate seq":  valid + valid,
-		"out of order":   `{"sequence":2,"at_millis":100,"kind":"admit"}` + "\n" + valid,
-		"negative clock": `{"sequence":1,"at_millis":-1,"kind":"admit"}` + "\n",
-		"truncated tail": strings.TrimSuffix(valid, "\n"),
+		"bad json":        "{",
+		"empty line":      valid + "\n",
+		"unknown field":   `{"sequence":1,"at_millis":100,"kind":"admit","extra":true}` + "\n",
+		"missing kind":    `{"sequence":1,"at_millis":100}` + "\n",
+		"zero sequence":   `{"sequence":0,"at_millis":100,"kind":"admit"}` + "\n",
+		"duplicate seq":   valid + valid,
+		"out of order":    `{"sequence":2,"at_millis":100,"kind":"admit"}` + "\n" + valid,
+		"sequence gap":    `{"sequence":1,"at_millis":100,"kind":"admit"}` + "\n" + `{"sequence":3,"at_millis":101,"kind":"admit"}` + "\n",
+		"multiple values": `{"sequence":1,"at_millis":100,"kind":"admit"}{"sequence":2,"at_millis":101,"kind":"admit"}` + "\n",
+		"negative clock":  `{"sequence":1,"at_millis":-1,"kind":"admit"}` + "\n",
+		"truncated tail":  strings.TrimSuffix(valid, "\n"),
 	}
 	for name, body := range cases {
 		path := filepath.Join(dir, strings.ReplaceAll(name, " ", "-")+".jsonl")
