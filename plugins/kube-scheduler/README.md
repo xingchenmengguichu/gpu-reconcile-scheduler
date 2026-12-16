@@ -59,9 +59,13 @@ fresh card view until PreBind or Unreserve.
 `pkg/extender`'s stable annotations are reused: `gpu-reconcile/slices`,
 `gpu-reconcile/memory-mib`, `gpu-reconcile/sensitive`, and
 `gpu-reconcile/tenant`. Requests use `nvidia.com/gpu` and `nvidia.com/gpumem`
-with Kubernetes init-container max semantics. Fractional GPU requests and
-pods using DRA `resourceClaims`/`resources.claims` are rejected; the adapter
-does not resolve a claim to a card.
+with Kubernetes aggregation: containers and restartable (`restartPolicy:
+Always`) init sidecars add to the base request, regular init containers use
+the maximum rule, and `spec.overhead` is added after the maximum. Exact
+non-negative integer quantity forms agree with the standard extender, and
+annotations may raise but never lower the declared GPU request. Fractional
+GPU results and pods using DRA `resourceClaims`/`resources.claims` are
+rejected; the adapter does not resolve a claim to a card.
 
 ## Enable
 

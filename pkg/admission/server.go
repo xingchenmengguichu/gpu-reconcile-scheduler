@@ -139,7 +139,10 @@ func (o ServerOptions) maintain(now int64) error {
 		if cutoff < 0 {
 			cutoff = 0
 		}
-		removed, err := o.Store.Compact(cutoff)
+		removed, err := o.Store.CompactWithOptions(cutoff, lease.CompactOptions{
+			NowMillis:                now,
+			TombstoneRetentionMillis: o.RetentionMillis,
+		})
 		if err != nil {
 			return fmt.Errorf("admission: retention compaction: %w", err)
 		}

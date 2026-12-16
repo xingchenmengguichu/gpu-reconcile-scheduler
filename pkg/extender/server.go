@@ -299,7 +299,7 @@ func (h *Handler) filter(w http.ResponseWriter, r *http.Request) {
 	for _, c := range req.Cards {
 		card := toCard(c)
 		stale := 0.0
-		if card.Stale {
+		if cardStaleForGate(card, gate) {
 			stale = 1
 		}
 		labels := metrics.Labels{"node": card.Node, "card": card.ID}

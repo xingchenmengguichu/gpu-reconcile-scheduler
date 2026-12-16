@@ -160,10 +160,13 @@ journal-backed admission API from `pkg/admission`:
   payload or caller conflicts. Snapshot freshness and feasibility are
   re-evaluated under the writer lock with a commit-time clock, so a sample that
   aged out while waiting for the lock returns 409 without creating a lease.
-  Lifecycle transitions persist the most recent keyed
-  `last_transition`/`last_transition_request_id` and replay an identical retry
-  without rewriting the journal; a different kind or caller conflicts, and an
-  unkeyed transition clears the prior key;
+  Retention compaction moves removed create `request_id` values into bounded
+  journal tombstones; a retry returns 409 (`ErrRequestCompacted`/compacted-lease
+  reason) instead of creating a second lease until the tombstone is pruned
+  after the retention window. Lifecycle transitions persist the most recent
+  keyed `last_transition`/`last_transition_request_id` and replay an identical
+  retry without rewriting the journal; a different kind or caller conflicts,
+  and an unkeyed transition clears the prior key;
 - `pkg/admission/client` wraps the HTTP API with timeout, strict decoding, and
   typed lifecycle helpers; an oversized response returns an explicit
   `ErrResponseTooLarge` rather than a truncated decode. The tagged
