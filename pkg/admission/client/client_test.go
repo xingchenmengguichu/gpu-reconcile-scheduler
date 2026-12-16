@@ -1,0 +1,205 @@
+package client
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"net/http/httptest"
+	"path/filepath"
+	"testing"
+
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/api/protocol"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/admission"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/lease"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/reconcile"
+)
+
+func testCard() protocol.Card {
+	return protocol.Card{
+		ID: "card-a", Node: "node-a", SliceCount: 2, MemoryMiB: 2048,
+		DeclaredFreeMiB: 2048, MeasuredFreeMiB: 2048, MeasuredUsedMiB: 0,
+		MeasuredAtMillis: 1000,
+	}
+}
+
+func newServer(t *testing.T) (*httptest.Server, string) {
+	t.Helper()
+	journal := filepath.Join(t.TempDir(), "leases.json")
+	store, err := lease.OpenStore(journal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := int64(1500)
+	handler, err := admission.NewHandler(admission.Config{
+		Store:             store,
+		Gate:              reconcile.Gate{MarginMiB: 0, MaxAgeMillis: 1000},
+		AllowRequestCards: true,
+		Token:             "secret",
+		Now:               func() int64 { return now },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(handler.Mux())
+	t.Cleanup(server.Close)
+	return server, journal
+}
+
+func TestClientRejectsInvalidConfig(t *testing.T) {
+	for _, base := range []string{"", "not-a-url", "ftp://example.invalid"} {
+		if _, err := New(base, ""); err == nil {
+			t.Errorf("New(%q) succeeded, want error", base)
+		}
+	}
+}
+
+func TestClientLifecycleAndErrors(t *testing.T) {
+	server, journal := newServer(t)
+	ctx := context.Background()
+
+	unauth, err := New(server.URL, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := unauth.Ready(ctx); err != nil {
+		t.Fatalf("Ready without token: %v", err)
+	}
+	_, err = unauth.Status(ctx)
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated status error = %v, want 401 APIError", err)
+	}
+
+	wrong, err := New(server.URL, "wrong")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := wrong.Status(ctx); !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("wrong-token status error = %v, want 401 APIError", err)
+	}
+
+	c, err := New(server.URL, "secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pod := model.Pod{ID: "pod-remote", Slices: 1, MemoryMiB: 1024, Tenant: "team-a"}
+	request := admission.AdmitRequest{
+		Pod:       protocol.Pod{ID: pod.ID, Slices: pod.Slices, MemoryMiB: pod.MemoryMiB, Tenant: pod.Tenant, Sensitive: pod.Sensitive},
+		Card:      testCard(),
+		RequestID: "client-1",
+	}
+	reserved, err := c.Reserve(ctx, request)
+	if err != nil {
+		t.Fatalf("reserve: %v", err)
+	}
+	if reserved.Lease.State != string(model.LeasePending) || reserved.Lease.RequestID != "client-1" || reserved.Lease.Caller != "default" {
+		t.Fatalf("reserved = %+v", reserved)
+	}
+	replay, err := c.Reserve(ctx, request)
+	if err != nil {
+		t.Fatalf("reserve replay: %v", err)
+	}
+	if !replay.Replayed || replay.Lease.ID != reserved.Lease.ID {
+		t.Fatalf("reserve replay = %+v", replay)
+	}
+
+	activated, err := c.ActivateLease(ctx, reserved.Lease.ID)
+	if err != nil {
+		t.Fatalf("activate: %v", err)
+	}
+	if activated.State != model.LeaseActive {
+		t.Fatalf("activated state = %q", activated.State)
+	}
+	heartbeat, err := c.HeartbeatLease(ctx, reserved.Lease.ID)
+	if err != nil {
+		t.Fatalf("heartbeat: %v", err)
+	}
+	if heartbeat.LastActiveMillis != 1500 {
+		t.Fatalf("heartbeat last active = %d", heartbeat.LastActiveMillis)
+	}
+	completed, err := c.CompleteLease(ctx, reserved.Lease.ID)
+	if err != nil {
+		t.Fatalf("complete: %v", err)
+	}
+	if completed.State != model.LeaseReleased {
+		t.Fatalf("completed state = %q", completed.State)
+	}
+
+	status, err := c.Status(ctx)
+	if err != nil {
+		t.Fatalf("status: %v", err)
+	}
+	if status.Live != 0 || status.Terminal != 1 || len(status.Leases) != 1 {
+		t.Fatalf("status = %+v", status)
+	}
+
+	conflict := request
+	conflict.Pod.ID = "pod-too-big"
+	conflict.Pod.Slices = 5
+	conflict.RequestID = "client-2"
+	if _, err := c.Admit(ctx, conflict); !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusConflict {
+		t.Fatalf("oversized admit error = %v, want 409 APIError", err)
+	}
+	if _, err := c.Complete(ctx, "lease-missing"); !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusNotFound {
+		t.Fatalf("missing lease error = %v, want 404 APIError", err)
+	}
+
+	reopened, err := lease.OpenStore(journal)
+	if err != nil {
+		t.Fatal(err)
+	}
+	leases := reopened.Manager().List()
+	if len(leases) != 1 || leases[0].RequestID != "client-1" || leases[0].Caller != "default" || leases[0].State != model.LeaseReleased {
+		t.Fatalf("reopened leases = %+v", leases)
+	}
+}
+
+type staticCards []model.Card
+
+func (s staticCards) Cards(int64) ([]model.Card, error) {
+	return append([]model.Card(nil), s...), nil
+}
+
+func TestClientReservePodAbortLease(t *testing.T) {
+	store, err := lease.OpenStore(filepath.Join(t.TempDir(), "leases.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler, err := admission.NewHandler(admission.Config{
+		Store: store,
+		Gate:  reconcile.Gate{MarginMiB: 0, MaxAgeMillis: 1000},
+		Cards: staticCards{model.Card{
+			ID: "card-a", Node: "node-a", SliceCount: 2, MemoryMiB: 2048,
+			DeclaredFreeMiB: 2048, MeasuredFreeMiB: 2048, MeasuredUsedMiB: 0,
+			MeasuredAtMillis: 1000,
+		}},
+		Token: "secret",
+		Now:   func() int64 { return 1500 },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(handler.Mux())
+	t.Cleanup(server.Close)
+	ctx := context.Background()
+	c, err := New(server.URL, "secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	pod := model.Pod{ID: "pod-abort", Slices: 1, MemoryMiB: 1024}
+	reserved, err := c.ReservePod(ctx, pod, "node-a", "card-a", "client-abort-1")
+	if err != nil {
+		t.Fatalf("ReservePod: %v", err)
+	}
+	if reserved.ID == "" || reserved.State != model.LeasePending {
+		t.Fatalf("ReservePod lease = %+v", reserved)
+	}
+	aborted, err := c.AbortLease(ctx, reserved.ID)
+	if err != nil {
+		t.Fatalf("AbortLease: %v", err)
+	}
+	if aborted.State != model.LeaseFailed {
+		t.Fatalf("aborted state = %q, want failed", aborted.State)
+	}
+}

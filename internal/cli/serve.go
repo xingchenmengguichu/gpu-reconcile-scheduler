@@ -31,6 +31,7 @@ func runServe(args []string, stderr io.Writer) int {
 	tlsCert := fs.String("tls-cert", "", "TLS certificate file; requires -tls-key")
 	tlsKey := fs.String("tls-key", "", "TLS key file; requires -tls-cert")
 	authToken := fs.String("auth-token", os.Getenv("ADMISSION_AUTH_TOKEN"), "shared bearer token; empty disables authentication")
+	authConfig := fs.String("auth-config", "", "JSON file with named callers {name,token,tenants}; replaces -auth-token")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
@@ -78,6 +79,19 @@ func runServe(args []string, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "serve: -interval must be > 0")
 		return 2
 	}
+	if *authConfig != "" && *authToken != "" {
+		fmt.Fprintln(stderr, "serve: -auth-config and -auth-token are mutually exclusive")
+		return 2
+	}
+	var callers []admission.Caller
+	if *authConfig != "" {
+		loaded, err := admission.LoadCallersFile(*authConfig)
+		if err != nil {
+			fmt.Fprintf(stderr, "serve: %v\n", err)
+			return 1
+		}
+		callers = loaded
+	}
 	store, err := lease.OpenStore(*journal)
 	if err != nil {
 		fmt.Fprintf(stderr, "serve: %v\n", err)
@@ -96,6 +110,7 @@ func runServe(args []string, stderr io.Writer) int {
 		Cards:             cards,
 		AllowRequestCards: *allowRequestCards,
 		Token:             *authToken,
+		Callers:           callers,
 		TLSCert:           *tlsCert,
 		TLSKey:            *tlsKey,
 		IdleAfterMillis:   idleAfter.Milliseconds(),

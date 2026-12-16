@@ -1,0 +1,105 @@
+package admission
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"os"
+	"strings"
+)
+
+// Caller is one named bearer identity accepted by the admission service.
+// Tenants optionally restricts the caller to a set of tenant names; an empty
+// list allows every tenant.
+type Caller struct {
+	Name    string   `json:"name"`
+	Token   string   `json:"token"`
+	Tenants []string `json:"tenants,omitempty"`
+}
+
+type callerConfig struct {
+	Callers []Caller `json:"callers"`
+}
+
+// ValidateCallers checks a configured caller list for empty or duplicate
+// names and tokens. It is used by NewHandler and the CLI config loader.
+func ValidateCallers(callers []Caller) error {
+	if len(callers) == 0 {
+		return fmt.Errorf("admission: at least one caller is required")
+	}
+	names := make(map[string]struct{}, len(callers))
+	tokens := make(map[string]struct{}, len(callers))
+	for _, caller := range callers {
+		name := strings.TrimSpace(caller.Name)
+		if name == "" {
+			return fmt.Errorf("admission: caller name is required")
+		}
+		if name != caller.Name {
+			return fmt.Errorf("admission: caller name %q has leading or trailing whitespace", caller.Name)
+		}
+		if caller.Token == "" {
+			return fmt.Errorf("admission: caller %q has an empty token", name)
+		}
+		if _, duplicate := names[name]; duplicate {
+			return fmt.Errorf("admission: duplicate caller name %q", name)
+		}
+		if _, duplicate := tokens[caller.Token]; duplicate {
+			return fmt.Errorf("admission: duplicate token for caller %q", name)
+		}
+		names[name] = struct{}{}
+		tokens[caller.Token] = struct{}{}
+		tenants := make(map[string]struct{}, len(caller.Tenants))
+		for _, tenant := range caller.Tenants {
+			if strings.TrimSpace(tenant) == "" {
+				return fmt.Errorf("admission: caller %q has an empty tenant", name)
+			}
+			if _, duplicate := tenants[tenant]; duplicate {
+				return fmt.Errorf("admission: caller %q lists tenant %q twice", name, tenant)
+			}
+			tenants[tenant] = struct{}{}
+		}
+	}
+	return nil
+}
+
+// LoadCallersFile reads a JSON caller configuration from path. The file must
+// contain one object with a callers array and no unknown fields. Treat the
+// file as a secret: it contains bearer tokens and should be mode 0600.
+func LoadCallersFile(path string) ([]Caller, error) {
+	if path == "" {
+		return nil, fmt.Errorf("admission: caller config path is empty")
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return nil, fmt.Errorf("admission: read caller config %s: %w", path, err)
+	}
+	if len(data) > maxBodyBytes {
+		return nil, fmt.Errorf("admission: caller config %s is larger than %d bytes", path, maxBodyBytes)
+	}
+	var cfg callerConfig
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(&cfg); err != nil {
+		return nil, fmt.Errorf("admission: decode caller config %s: %w", path, err)
+	}
+	var extra any
+	if err := dec.Decode(&extra); err == nil {
+		return nil, fmt.Errorf("admission: caller config %s must contain one JSON object", path)
+	}
+	if err := ValidateCallers(cfg.Callers); err != nil {
+		return nil, err
+	}
+	return cfg.Callers, nil
+}
+
+func (c Caller) allowsTenant(tenant string) bool {
+	if len(c.Tenants) == 0 {
+		return true
+	}
+	for _, allowed := range c.Tenants {
+		if allowed == tenant {
+			return true
+		}
+	}
+	return false
+}

@@ -18,3 +18,4 @@ Do not open an RFC for a bug fix, a documentation correction, or a change that f
 | RFC | Title | Status |
 |---|---|---|
 | [0001](0001-leader-election-fencing.md) | Leader election and distributed fencing for the lease journal | Draft for discussion; G-26 remains open |
+| [0002](0002-admission-service-integration.md) | Admission service integration, caller identity, and idempotency | Implementation record for G-43; no HA or device-enforcement claim |

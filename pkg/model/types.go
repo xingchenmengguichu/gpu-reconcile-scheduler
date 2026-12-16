@@ -91,6 +91,12 @@ type Lease struct {
 	Slices           int
 	Tenant           string
 	Sensitive        bool
+	// RequestID is the optional caller idempotency key for a create request.
+	// Replaying the same key with the same pod and placement returns the
+	// original lease instead of admitting twice.
+	RequestID string `json:"request_id,omitempty"`
+	// Caller records the authenticated identity that created the lease.
+	Caller string `json:"caller,omitempty"`
 }
 
 // Snapshot is an immutable view of the directory at one instant.

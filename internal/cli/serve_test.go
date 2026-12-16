@@ -24,6 +24,7 @@ func TestServeRejectsInvalidFlags(t *testing.T) {
 		{name: "both snapshot sources", args: []string{"serve", "-journal", journal, "-telemetry-snapshot", "a.json", "-telemetry-dir", "dir"}},
 		{name: "request cards with snapshot", args: []string{"serve", "-journal", journal, "-allow-request-cards", "-telemetry-snapshot", "a.json"}},
 		{name: "missing TLS key", args: []string{"serve", "-journal", journal, "-allow-request-cards", "-tls-cert", "cert.pem"}},
+		{name: "auth token and config", args: []string{"serve", "-journal", journal, "-allow-request-cards", "-auth-token", "secret", "-auth-config", "callers.json"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -42,6 +43,19 @@ func TestServeRejectsCorruptJournal(t *testing.T) {
 	}
 	var stdout, stderr bytes.Buffer
 	if code := Run([]string{"serve", "-journal", path, "-allow-request-cards"}, &stdout, &stderr); code != 1 {
+		t.Fatalf("code = %d, stderr = %s", code, stderr.String())
+	}
+}
+
+func TestServeRejectsCorruptCallerConfig(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "callers.json")
+	if err := os.WriteFile(path, []byte(`{"callers":`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	journal := filepath.Join(dir, "leases.json")
+	var stdout, stderr bytes.Buffer
+	if code := Run([]string{"serve", "-journal", journal, "-allow-request-cards", "-auth-config", path}, &stdout, &stderr); code != 1 {
 		t.Fatalf("code = %d, stderr = %s", code, stderr.String())
 	}
 }

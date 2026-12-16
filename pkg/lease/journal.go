@@ -139,6 +139,7 @@ var (
 	ErrLeaseNotFound     = errors.New("lease: lease not found")
 	ErrInvalidTransition = errors.New("lease: invalid lease transition")
 	ErrClockRegression   = errors.New("lease: timestamp moved backwards")
+	ErrForbidden         = errors.New("lease: caller is not allowed to mutate this lease")
 )
 
 // Store couples a Manager with a journal for restart-safe admission. It is a
@@ -482,6 +483,18 @@ func (s *Store) Takeover() (uint64, error) {
 	return epoch, nil
 }
 
+// CreateOptions carries optional metadata for a lease creation. RequestID is
+// an idempotency key: replaying the same key with the same pod, placement, and
+// resource request returns the existing lease (replayed=true) without writing
+// the journal. Reusing the key with a different request fails with ErrConflict.
+// Caller records the authenticated identity and is enforced by the *As
+// transition methods. Check runs under the writer lock before capacity checks.
+type CreateOptions struct {
+	RequestID string
+	Caller    string
+	Check     func([]model.Lease) error
+}
+
 // Admit reloads the journal, checks that the placement fits the card's live
 // occupancy, acquires an active lease, and persists it before returning. A
 // failed persist leaves the lease failed, so a retry cannot double-count it.
@@ -496,7 +509,8 @@ func (s *Store) Takeover() (uint64, error) {
 // directory; the caller must still validate telemetry and bind the placement
 // through the directory.
 func (s *Store) Admit(pod model.Pod, placement model.Placement, card model.Card, nowMillis int64) (model.Lease, error) {
-	return s.createLease(pod, placement, card, nowMillis, model.LeaseActive, nil)
+	created, _, err := s.AdmitWithOptions(pod, placement, card, nowMillis, CreateOptions{})
+	return created, err
 }
 
 // AdmitWithCheck is Admit with an additional validation callback that runs
@@ -504,44 +518,75 @@ func (s *Store) Admit(pod model.Pod, placement model.Placement, card model.Card,
 // persistence. It lets a service make snapshot/free-capacity decisions atomic
 // with the lease mutation across concurrent requests.
 func (s *Store) AdmitWithCheck(pod model.Pod, placement model.Placement, card model.Card, nowMillis int64, check func([]model.Lease) error) (model.Lease, error) {
-	return s.createLease(pod, placement, card, nowMillis, model.LeaseActive, check)
+	created, _, err := s.AdmitWithOptions(pod, placement, card, nowMillis, CreateOptions{Check: check})
+	return created, err
+}
+
+// AdmitWithOptions creates an active lease with idempotency and caller
+// metadata. The boolean result is true when an existing lease was replayed
+// for RequestID instead of creating a new one.
+func (s *Store) AdmitWithOptions(pod model.Pod, placement model.Placement, card model.Card, nowMillis int64, opts CreateOptions) (model.Lease, bool, error) {
+	return s.createLease(pod, placement, card, nowMillis, model.LeaseActive, opts)
 }
 
 // Reserve persists a pending lease for the same capacity checks as Admit.
 // The lease is activated with Activate or released with Unreserve/Abort.
 func (s *Store) Reserve(pod model.Pod, placement model.Placement, card model.Card, nowMillis int64) (model.Lease, error) {
-	return s.createLease(pod, placement, card, nowMillis, model.LeasePending, nil)
+	created, _, err := s.ReserveWithOptions(pod, placement, card, nowMillis, CreateOptions{})
+	return created, err
 }
 
 // ReserveWithCheck is Reserve with an atomic validation callback, matching
 // AdmitWithCheck.
 func (s *Store) ReserveWithCheck(pod model.Pod, placement model.Placement, card model.Card, nowMillis int64, check func([]model.Lease) error) (model.Lease, error) {
-	return s.createLease(pod, placement, card, nowMillis, model.LeasePending, check)
+	created, _, err := s.ReserveWithOptions(pod, placement, card, nowMillis, CreateOptions{Check: check})
+	return created, err
 }
 
-func (s *Store) createLease(pod model.Pod, placement model.Placement, card model.Card, nowMillis int64, state model.LeaseState, check func([]model.Lease) error) (model.Lease, error) {
+// ReserveWithOptions creates a pending lease with idempotency and caller
+// metadata, matching AdmitWithOptions.
+func (s *Store) ReserveWithOptions(pod model.Pod, placement model.Placement, card model.Card, nowMillis int64, opts CreateOptions) (model.Lease, bool, error) {
+	return s.createLease(pod, placement, card, nowMillis, model.LeasePending, opts)
+}
+
+func (s *Store) createLease(pod model.Pod, placement model.Placement, card model.Card, nowMillis int64, state model.LeaseState, opts CreateOptions) (model.Lease, bool, error) {
 	if nowMillis < 0 {
-		return model.Lease{}, fmt.Errorf("lease: nowMillis must be >= 0")
+		return model.Lease{}, false, fmt.Errorf("lease: nowMillis must be >= 0")
 	}
 	var created model.Lease
+	replayed := false
 	err := s.withWriterLock(func() error {
 		if err := s.reloadLocked(); err != nil {
 			return err
 		}
 		leases := s.manager.List()
-		if check != nil {
-			if err := check(leases); err != nil {
+		if opts.RequestID != "" {
+			for _, existing := range leases {
+				if existing.RequestID != opts.RequestID {
+					continue
+				}
+				if existing.PodID != pod.ID || existing.Placement != placement ||
+					existing.Slices != pod.Slices || existing.MemoryMiB != pod.MemoryMiB ||
+					existing.Tenant != pod.Tenant || existing.Sensitive != pod.Sensitive {
+					return fmt.Errorf("%w: request_id %q was already used for a different request", ErrConflict, opts.RequestID)
+				}
+				if opts.Caller != "" && existing.Caller != "" && existing.Caller != opts.Caller {
+					return fmt.Errorf("%w: request_id %q belongs to another caller", ErrForbidden, opts.RequestID)
+				}
+				created = existing
+				replayed = true
+				return nil
+			}
+		}
+		if opts.Check != nil {
+			if err := opts.Check(leases); err != nil {
 				return err
 			}
 		}
 		if err := checkAdmission(pod, placement, card, leases); err != nil {
 			return err
 		}
-		if state == model.LeasePending {
-			created = s.manager.Reserve(pod, placement, nowMillis)
-		} else {
-			created = s.manager.Acquire(pod, placement, nowMillis)
-		}
+		created = s.manager.create(pod, placement, state, nowMillis, opts.RequestID, opts.Caller)
 		if err := s.checkRevisionLocked(); err != nil {
 			s.manager.Claim(created.ID, []model.LeaseState{state}, model.LeaseFailed, nowMillis)
 			return err
@@ -554,15 +599,26 @@ func (s *Store) createLease(pod model.Pod, placement model.Placement, card model
 		return nil
 	})
 	if err != nil {
-		return model.Lease{}, err
+		return model.Lease{}, false, err
 	}
-	return created, nil
+	return created, replayed, nil
+}
+
+func callerAllowed(current model.Lease, caller string) bool {
+	return caller == "" || current.Caller == "" || current.Caller == caller
 }
 
 // Activate moves a pending lease to active and persists the journal under the
 // writer lock. Unknown or non-pending leases and backwards clocks are rejected
 // without changing state.
 func (s *Store) Activate(leaseID string, nowMillis int64) (model.Lease, error) {
+	return s.ActivateAs(leaseID, "", nowMillis)
+}
+
+// ActivateAs is Activate with caller ownership enforcement. An empty caller or
+// a lease with no recorded caller skips the ownership check for compatibility
+// with legacy journals.
+func (s *Store) ActivateAs(leaseID, caller string, nowMillis int64) (model.Lease, error) {
 	if nowMillis < 0 {
 		return model.Lease{}, fmt.Errorf("lease: nowMillis must be >= 0")
 	}
@@ -573,6 +629,8 @@ func (s *Store) Activate(leaseID string, nowMillis int64) (model.Lease, error) {
 		}
 		if current, ok := s.manager.Get(leaseID); !ok {
 			return fmt.Errorf("%w: %q", ErrLeaseNotFound, leaseID)
+		} else if !callerAllowed(current, caller) {
+			return fmt.Errorf("%w: lease %q", ErrForbidden, leaseID)
 		} else if current.State != model.LeasePending {
 			return fmt.Errorf("%w: lease %q cannot move to %s", ErrInvalidTransition, leaseID, model.LeaseActive)
 		} else if nowMillis < current.StartMillis {
@@ -604,13 +662,23 @@ func (s *Store) Activate(leaseID string, nowMillis int64) (model.Lease, error) {
 
 // Unreserve moves a pending lease to the failed terminal state.
 func (s *Store) Unreserve(leaseID string, nowMillis int64) (model.Lease, error) {
-	return s.transition(leaseID, []model.LeaseState{model.LeasePending}, model.LeaseFailed, nowMillis)
+	return s.UnreserveAs(leaseID, "", nowMillis)
+}
+
+// UnreserveAs is Unreserve with caller ownership enforcement.
+func (s *Store) UnreserveAs(leaseID, caller string, nowMillis int64) (model.Lease, error) {
+	return s.transition(leaseID, caller, []model.LeaseState{model.LeasePending}, model.LeaseFailed, nowMillis)
 }
 
 // MarkActive records activity on an active or pending lease and persists the
 // updated LastActiveMillis. Unknown or terminal leases and clocks that move
 // backwards are rejected.
 func (s *Store) MarkActive(leaseID string, nowMillis int64) (model.Lease, error) {
+	return s.MarkActiveAs(leaseID, "", nowMillis)
+}
+
+// MarkActiveAs is MarkActive with caller ownership enforcement.
+func (s *Store) MarkActiveAs(leaseID, caller string, nowMillis int64) (model.Lease, error) {
 	if nowMillis < 0 {
 		return model.Lease{}, fmt.Errorf("lease: nowMillis must be >= 0")
 	}
@@ -622,6 +690,9 @@ func (s *Store) MarkActive(leaseID string, nowMillis int64) (model.Lease, error)
 		current, ok := s.manager.Get(leaseID)
 		if !ok {
 			return fmt.Errorf("%w: %q", ErrLeaseNotFound, leaseID)
+		}
+		if !callerAllowed(current, caller) {
+			return fmt.Errorf("%w: lease %q", ErrForbidden, leaseID)
 		}
 		if current.State != model.LeaseActive && current.State != model.LeasePending {
 			return fmt.Errorf("%w: lease %q is terminal", ErrInvalidTransition, leaseID)
@@ -657,21 +728,31 @@ func (s *Store) MarkActive(leaseID string, nowMillis int64) (model.Lease, error)
 // the journal under the writer lock. Unknown leases and non-active leases are
 // rejected without changing state.
 func (s *Store) Complete(leaseID string, nowMillis int64) (model.Lease, error) {
-	return s.transition(leaseID, []model.LeaseState{model.LeaseActive}, model.LeaseReleased, nowMillis)
+	return s.CompleteAs(leaseID, "", nowMillis)
+}
+
+// CompleteAs is Complete with caller ownership enforcement.
+func (s *Store) CompleteAs(leaseID, caller string, nowMillis int64) (model.Lease, error) {
+	return s.transition(leaseID, caller, []model.LeaseState{model.LeaseActive}, model.LeaseReleased, nowMillis)
 }
 
 // Abort moves an active or pending lease to the failed terminal state and
 // persists the journal under the writer lock. Unknown leases and already
 // terminal leases are rejected without changing state.
 func (s *Store) Abort(leaseID string, nowMillis int64) (model.Lease, error) {
-	return s.transition(leaseID,
+	return s.AbortAs(leaseID, "", nowMillis)
+}
+
+// AbortAs is Abort with caller ownership enforcement.
+func (s *Store) AbortAs(leaseID, caller string, nowMillis int64) (model.Lease, error) {
+	return s.transition(leaseID, caller,
 		[]model.LeaseState{model.LeaseActive, model.LeasePending},
 		model.LeaseFailed,
 		nowMillis,
 	)
 }
 
-func (s *Store) transition(leaseID string, allowed []model.LeaseState, target model.LeaseState, nowMillis int64) (model.Lease, error) {
+func (s *Store) transition(leaseID, caller string, allowed []model.LeaseState, target model.LeaseState, nowMillis int64) (model.Lease, error) {
 	if nowMillis < 0 {
 		return model.Lease{}, fmt.Errorf("lease: nowMillis must be >= 0")
 	}
@@ -680,8 +761,13 @@ func (s *Store) transition(leaseID string, allowed []model.LeaseState, target mo
 		if err := s.reloadLocked(); err != nil {
 			return err
 		}
-		if current, exists := s.manager.Get(leaseID); exists && nowMillis < current.StartMillis {
-			return fmt.Errorf("%w: lease %q starts at %d, now is %d", ErrClockRegression, leaseID, current.StartMillis, nowMillis)
+		if current, exists := s.manager.Get(leaseID); exists {
+			if !callerAllowed(current, caller) {
+				return fmt.Errorf("%w: lease %q", ErrForbidden, leaseID)
+			}
+			if nowMillis < current.StartMillis {
+				return fmt.Errorf("%w: lease %q starts at %d, now is %d", ErrClockRegression, leaseID, current.StartMillis, nowMillis)
+			}
 		}
 		before := s.manager.Snapshot()
 		seq := s.manager.nextSequence()

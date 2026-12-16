@@ -1,0 +1,181 @@
+# 0002: Admission service integration, caller identity, and idempotency
+
+- Status: Implementation record for G-43; open for discussion (no ADR claim)
+- Date: 2026-12-16
+- Scope: HTTP admission client, caller identity, request idempotency, and kube-scheduler adapter lease delegation
+- Tracking: [G-43](../operations/gap-register.md); related [persistence and HA](../architecture/persistence-ha.md), [RFC 0001](0001-leader-election-fencing.md)
+
+## Summary
+
+The single-writer `serve` admission API is a standalone HTTP service. This
+RFC defines how a scheduler-side caller integrates with it without pretending
+that the service is a cluster scheduler or a device enforcer:
+
+1. **Caller identity.** A request carries a bearer token that resolves to a
+   named caller. Named callers may be restricted to a tenant allow-list; the
+   creating caller is recorded on the lease and checked on later transitions.
+2. **Idempotent create.** `/admit` and `/reserve` accept an optional
+   `request_id`. Replaying the same id with the same pod, placement, and
+   resource payload returns the original lease (`replayed=true`) without a
+   journal write. Reusing the id for a different request is a conflict.
+3. **Lifecycle mapping.** `Reserve` creates a pending lease, `PreBind` maps to
+   `/activate`, bind failure or framework `Unreserve` maps to `/abort`, and
+   completion maps to `/complete`. The kube-scheduler adapter can delegate
+   lease ownership to the service through `AdmissionClient`; completion stays
+   outside the framework hooks because kube-scheduler has no completion hook.
+4. **In-process versus remote ownership.** The adapter keeps its in-memory
+   lease manager by default. Setting `Config.Admission` replaces local lease
+   ownership with remote calls; the card source still lives on the adapter for
+   Filter/Score, and the admission service re-validates the card snapshot and
+   live occupancy atomically under its writer lock.
+
+## Wire contract
+
+### Identity configuration
+
+`pkg/admission.Config.Callers` (and `serve -auth-config <json>`) accepts named
+callers:
+
+```json
+{
+  "callers": [
+    {"name": "scheduler-a", "token": "<secret-a>", "tenants": ["team-a"]},
+    {"name": "scheduler-b", "token": "<secret-b>"}
+  ]
+}
+```
+
+- Token and Callers are mutually exclusive. The legacy single `Token` maps to
+  the caller name `default`.
+- Names and tokens must be non-empty and unique; tenant lists must not contain
+  empty or duplicate values.
+- Tokens are compared in constant time. Callers without a tenant list may admit
+  any tenant; a call-tenant mismatch returns HTTP 403.
+- The lease records `caller` for audit; transition routes require the caller to
+  match the lease owner when both are non-empty. Legacy journals with an empty
+  caller remain operable.
+- The caller config file contains secrets and should be mounted mode `0600`.
+
+### Create and replay
+
+`POST /admit` and `POST /reserve` accept:
+
+```json
+{
+  "pod": {"id": "ns/pod", "slices": 1, "memory_mib": 1024, "tenant": "team-a"},
+  "card_id": "card-0",
+  "node": "node-a",
+  "request_id": "optional-up-to-128-printable-ascii"
+}
+```
+
+- The service resolves the card from the trusted snapshot source, computes the
+  effective free capacity after post-sample live leases, and runs gate and
+  feasibility checks under the store writer lock.
+- `request_id` is optional. When present it must be 1–128 printable ASCII
+  characters without whitespace.
+- A replay with the same id and identical pod/placement/resource fields returns
+  HTTP 200 with the original lease and `"replayed": true`; the journal revision
+  does not advance. A terminal original lease is returned as terminal.
+- A different payload or caller under the same id returns HTTP 409 or 403.
+  A duplicate live pod with a new id still returns HTTP 409 with the existing
+  lease ID in the error text.
+- Idempotency protects create retries across process restart because the key is
+  stored on the lease in the journal.
+
+### Lifecycle mapping
+
+| Scheduler event | HTTP route | Lease transition |
+|---|---|---|
+| Admit now (decoupled caller) | `POST /admit` | create active |
+| Reserve / choose card | `POST /reserve` | create pending |
+| PreBind | `POST /activate` | pending → active |
+| Unreserve / bind failure | `POST /abort` | pending or active → failed |
+| Pending rollback only | `POST /unreserve` | pending → failed |
+| Completion | `POST /complete` | active → released |
+| Heartbeat | `POST /heartbeat` | refresh `last_active_millis` |
+
+The Go client in `pkg/admission/client` wraps these routes with timeout,
+JSON decoding, `Authorization: Bearer`, and `*APIError{StatusCode, Message}`
+mapping. It also exposes model-typed helpers (`ReservePod`, `ActivateLease`,
+`UnreserveLease`, `CompleteLease`, `AbortLease`, `HeartbeatLease`) used by the
+kube-scheduler adapter.
+
+The adapter builds a bounded request id from the pod UID (or namespace/name),
+card ID, and scheduling timestamp. A same-cycle retry replays the pending lease;
+a later scheduling cycle gets a new key after reclaim or rollback. The adapter
+uses `/abort` for both framework `Unreserve` and failed binds because the
+combined route covers pending and active leases and the framework does not
+expose the current lease state.
+
+## Retries and failure semantics
+
+- **Timeout after commit:** retry the same create with the same `request_id`;
+  the response replays the committed lease instead of double-admitting.
+- **Timeout on a transition:** read `/status` or retry the transition. Invalid
+  transitions return 409; callers must not assume a 409 from a retry means the
+  original call failed.
+- **Fenced or stale writer:** `/status` and mutations return 503; the caller
+  stops and operator intervention is required (single-writer boundary).
+- **Idempotency key on transitions:** not implemented. `complete`, `abort`,
+  `activate`, `unreserve`, and `heartbeat` are state-idempotent only in the
+  sense that a duplicate invalid transition returns 409; clients resolve
+  ambiguous outcomes with `/status`.
+
+## Composition with `pkg/plugin`
+
+`pkg/plugin` remains the dependency-free in-process lifecycle. The adapter's
+`Config.Admission` field is optional:
+
+- **Nil (default):** Reserve/PreBind/Unreserve/Bind use the adapter's in-memory
+  `lease.Manager`, as before. Restart loses local leases.
+- **Non-nil:** Reserve calls `ReservePod`, PreBind calls `ActivateLease`, and
+  Unreserve or a failed Bind calls `AbortLease`. Filter/Score still use the
+  adapter's card source; the admission service owns the persistent lease
+  journal and atomic capacity check. The adapter does not create or complete
+  leases itself, and completion is reported by the workload/controller client.
+
+The adapter never calls a shell, Kubernetes API bind, or device driver. Device
+enforcement remains [G-30](../operations/gap-register.md); this RFC proves the
+client/lifecycle contract, not real-cluster conformance.
+
+## Security boundaries
+
+- A valid caller token authorizes calling the API; tenant allow-lists restrict
+  admission to named tenants. The service does not authenticate Kubernetes pod
+  identities or prove that a pod exists.
+- Per-lease ownership is enforced when both the lease and request carry a
+  caller name. The shared-token mode records `default` and is not per-tenant
+  authorization.
+- `/metrics`, `/healthz`, and `/readyz` remain unauthenticated as documented.
+- TLS is optional on the service; deployments should terminate TLS in front or
+  configure `-tls-cert`/`-tls-key`.
+- Audit events are separate from lease state and are covered by G-44.
+
+## Acceptance for closing G-43
+
+1. `pkg/lease` `AdmitWithOptions`/`ReserveWithOptions` persist `request_id` and
+   `caller`; replay returns the same lease without advancing the revision;
+   conflicts and cross-caller replay fail closed; ownership is enforced by
+   `*As` transitions; concurrent idempotent creates serialize across stores.
+2. `pkg/admission` validates named callers, enforces tenant restrictions and
+   per-lease ownership, rejects invalid request ids, and replays creates with
+   `replayed=true`. `LoadCallersFile` rejects unknown fields, duplicates, and
+   empty lists.
+3. `pkg/admission/client` exercises the full remote lifecycle and error mapping
+   against a live handler; `serve -auth-config` loads the same config.
+4. The tagged kube-scheduler adapter test runs Reserve → PreBind → Bind →
+   Complete against the real HTTP handler, verifies Bind failure and Unreserve
+   abort the lease, and verifies same-cycle retries replay one lease.
+5. `test/e2e/local/run.sh` verifies idempotent replay through the `serve`
+   binary on loopback.
+
+## What this RFC does not do
+
+- It does not add multi-host leader election, distributed fencing, or HA
+  (G-26).
+- It does not attach devices or prove kube-scheduler cluster conformance (G-30).
+- It does not make transitions idempotent with request ids or provide a
+  transactional outbox across the journal and an external bind API.
+- It does not turn metrics, cards, or audit events into durable state beyond
+  the G-44 work.

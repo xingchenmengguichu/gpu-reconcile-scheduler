@@ -293,13 +293,18 @@ cat >"$tmp/admit.json" <<'EOF'
 {
   "pod": {"id": "serve-pod-1", "slices": 1, "memory_mib": 1024, "tenant": "smoke"},
   "card_id": "card-0",
-  "node": "node-a"
+  "node": "node-a",
+  "request_id": "smoke-admit-1"
 }
 EOF
 curl -fsS -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
   --data-binary @"$tmp/admit.json" "http://$serve_addr/admit" >"$tmp/admit.out"
 grep -Fq '"id":"lease-1"' "$tmp/admit.out" && grep -Fq '"state":"active"' "$tmp/admit.out" ||
   fail "serve admit did not create an active lease: $(cat "$tmp/admit.out")"
+curl -fsS -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
+  --data-binary @"$tmp/admit.json" "http://$serve_addr/admit" >"$tmp/admit-replay.out"
+grep -Fq '"id":"lease-1"' "$tmp/admit-replay.out" && grep -Fq '"replayed":true' "$tmp/admit-replay.out" ||
+  fail "serve idempotent replay did not return the original lease: $(cat "$tmp/admit-replay.out")"
 
 curl -fsS -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
   --data '{"lease_id":"lease-1"}' "http://$serve_addr/complete" >"$tmp/complete.out"

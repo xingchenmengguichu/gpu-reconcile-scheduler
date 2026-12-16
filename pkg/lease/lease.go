@@ -26,16 +26,16 @@ func New() *Manager {
 // Acquire creates an active lease for a pod. The caller must already have
 // reserved the placement in the directory.
 func (m *Manager) Acquire(pod model.Pod, placement model.Placement, nowMillis int64) model.Lease {
-	return m.create(pod, placement, model.LeaseActive, nowMillis)
+	return m.create(pod, placement, model.LeaseActive, nowMillis, "", "")
 }
 
 // Reserve creates a pending lease. The caller must have reserved the placement
 // in the directory. PreBind activates the lease; Unreserve releases it.
 func (m *Manager) Reserve(pod model.Pod, placement model.Placement, nowMillis int64) model.Lease {
-	return m.create(pod, placement, model.LeasePending, nowMillis)
+	return m.create(pod, placement, model.LeasePending, nowMillis, "", "")
 }
 
-func (m *Manager) create(pod model.Pod, placement model.Placement, state model.LeaseState, nowMillis int64) model.Lease {
+func (m *Manager) create(pod model.Pod, placement model.Placement, state model.LeaseState, nowMillis int64, requestID, caller string) model.Lease {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.seq++
@@ -51,6 +51,8 @@ func (m *Manager) create(pod model.Pod, placement model.Placement, state model.L
 		Slices:           pod.Slices,
 		Tenant:           pod.Tenant,
 		Sensitive:        pod.Sensitive,
+		RequestID:        requestID,
+		Caller:           caller,
 	}
 	m.leases[id] = l
 	return l
@@ -236,6 +238,7 @@ func (m *Manager) Restore(leases []model.Lease) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	restored := make(map[string]model.Lease, len(leases))
+	requestIDs := make(map[string]string, len(leases))
 	next := 0
 	for _, l := range leases {
 		if l.ID == "" {
@@ -243,6 +246,12 @@ func (m *Manager) Restore(leases []model.Lease) error {
 		}
 		if _, exists := restored[l.ID]; exists {
 			return fmt.Errorf("lease: duplicate ID %q", l.ID)
+		}
+		if l.RequestID != "" {
+			if previous, exists := requestIDs[l.RequestID]; exists {
+				return fmt.Errorf("lease: request_id %q is shared by %q and %q", l.RequestID, previous, l.ID)
+			}
+			requestIDs[l.RequestID] = l.ID
 		}
 		if l.MemoryMiB < 0 || l.Slices < 0 {
 			return fmt.Errorf("lease: %q has a negative resource", l.ID)
