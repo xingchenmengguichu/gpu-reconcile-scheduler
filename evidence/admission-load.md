@@ -14,10 +14,9 @@ production, HA, GPU, or upstream results.
 ## Setup
 
 The experiment is pre-registered in
-[experiments/admission-load/README.md](../experiments/admission-load/README.md).
-It uses the shipped `pkg/admission` handler over an in-process loopback
-`httptest` server, a single journal file, and a rotating audit log in a
-temporary directory removed after the run.
+`experiments/admission-load/README.md`. It uses the shipped `pkg/admission`
+handler over an in-process loopback `httptest` server, a single journal file,
+and a rotating audit log in a temporary directory removed after the run.
 
 - Fixed inputs: 8 cards of one slice / 1,024 MiB, 16 workers, 128 pods of one
   slice / 1,024 MiB across 4 round-robin tenants, each worker pinned to
