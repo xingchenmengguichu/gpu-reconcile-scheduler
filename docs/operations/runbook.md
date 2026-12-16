@@ -60,11 +60,15 @@ Prometheus cannot scrape the admission service (`job="admission"`).
 The admission service reports `admission_ready == 0` for 5 minutes.
 
 1. Read `/readyz` and the service log; check that the journal is readable and
-   its directory accepts writes.
+   its directory accepts writes. Readiness re-runs a bounded writability probe
+   (`ReadyTimeout`, default 2s); a persistent `ErrWriterBusy` means another
+   writer or a stuck lock holder, not a reason to start a second writer.
 2. Check for `ErrFenced`/`ErrStaleRevision` or a missing/corrupt journal after a
    handoff; restore the last good journal or explicitly start a single writer.
-3. Check snapshot load errors, disk full conditions, and reclaim-loop failures.
-4. Do not delete lease records directly to clear readiness.
+3. Check audit-log health: a last append failure or broken latch fails readiness
+   until a later append succeeds or the storage is repaired.
+4. Check snapshot load errors, disk full conditions, and reclaim-loop failures.
+5. Do not delete lease records directly to clear readiness.
 
 ## AdmissionErrorRateHigh
 
@@ -92,7 +96,10 @@ audit append failure.
 2. Confirm the audit file is under the mounted PVC path and writable by UID
    65532; a corrupt or truncated log fails startup rather than being rewritten.
 3. The lease journal remains authoritative: requests can still succeed while
-   audit appends fail, so do not assume the audit file is complete until the
+   audit appends fail, and maintenance reclaim/compaction failures increment the
+   same counter. Readiness stays 503 until a later successful append clears a
+   transient error; a broken rotation/partial-write latch requires storage
+   repair and restart. Do not assume the audit file is complete until the
    counter stops increasing and a new event appears in the file.
 4. Do not delete the audit log to clear the alert; archive or repair the
    storage first, and restore a consistent journal/audit pair from backup.
@@ -112,7 +119,8 @@ the manual copy sequence below remains valid.
    non-blocking lock probe detects a concurrent write, not an idle `serve`.
 2. Run `gpu-reconcile-scheduler backup create -journal <leases.json>
    [-audit-log <events.jsonl>] -output <backup-dir>`; it validates the journal
-   and audit chain (including rotated `.1..N` segments) and writes a SHA-256
+   (including compacted create-request tombstones) and audit chain (including
+   rotated `.1..N` segments) and writes a SHA-256
    `manifest.json`. Then run `backup verify -input <backup-dir>` and archive
    the whole directory. Record `/status` revision/audit sequence in the backup
    note before stopping the pod when possible.
