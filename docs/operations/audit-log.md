@@ -85,13 +85,22 @@ written to an empty current file rather than looping.
 
 The rotated segments are ordinary audit files with the same format and mode.
 Operators must archive or ship them before they age out; the service does not
-compress or upload them, and it deletes segments beyond `auditBackups` during
-rotation. `gpu-reconcile-scheduler backup create -audit-log <path>` discovers
-and includes the current file plus contiguous `.1..N` segments in its manifest;
-see [CLI](../integrations/cli.md#backup-and-restore). Lease compaction via
-`-retention` only removes old terminal leases from the lease journal (while
-retaining bounded create-request tombstones for idempotency) and does not delete
-audit records.
+upload them, and it deletes segments beyond `auditBackups` during rotation.
+`-audit-compress` (Helm `admission.auditCompress`, default `false`) gzips newly
+rotated segments as `<path>.N.gz`; it requires `-audit-log` and
+`-audit-max-bytes > 0`. Existing plain `.N` segments remain readable, shift
+without recompression, and age out normally, so compression can be enabled on
+an existing log. Open/read validates gzip integrity and sequence continuity
+and fails closed on a corrupt gzip segment or on a logical index present in
+both plain and gzip form. Compression is not encryption or tamper-evidence.
+
+`gpu-reconcile-scheduler backup create -audit-log <path>` discovers and
+includes the current file plus contiguous `.1..N` segments (plain or `.gz`) in
+its manifest, preserves compressed names, and restore writes them back under
+the same names; see [CLI](../integrations/cli.md#backup-and-restore). Lease
+compaction via `-retention` only removes old terminal leases from the lease
+journal (while retaining bounded create-request tombstones for idempotency)
+and does not delete audit records.
 
 ## Fail-closed startup and integrity
 
@@ -111,7 +120,7 @@ subsequent appends fail instead of corrupting the log.
 ## Checks and acceptance
 
 ```bash
-go test ./pkg/admission -run 'TestAuditLogAppendReopenAndContinue|TestAuditLogRejectsCorruptLogs|TestAuditLogConcurrentAppend|TestAuditLogRotatesAndPreservesSequence|TestAuditLogPrunesOldBackups|TestAuditLogRotationRecoversSequenceFromBackup|TestAuditLogRotationRejectsCorruptBackup|TestAuditLogConcurrentAppendDuringRotation|TestHandlerAuditEvents|TestServerMaintainRecordsReclaimAndCompactAudit' -v
+go test ./pkg/admission -run 'TestAuditLogAppendReopenAndContinue|TestAuditLogRejectsCorruptLogs|TestAuditLogConcurrentAppend|TestAuditLogRotatesAndPreservesSequence|TestAuditLogPrunesOldBackups|TestAuditLogRotationRecoversSequenceFromBackup|TestAuditLogRotationRejectsCorruptBackup|TestAuditLogConcurrentAppendDuringRotation|TestAuditLogCompressedRotationPreservesSequence|TestAuditLogCompressedRotationRejectsCorruptGzipAndDuplicateForms|TestAuditLogMixedPlainAndCompressedBackups|TestBackupRestorePreservesCompressedAuditSegments|TestHandlerAuditEvents|TestServerMaintainRecordsReclaimAndCompactAudit' -v
 go test ./pkg/admission ./internal/cli
 bash test/e2e/local/run.sh
 ```
@@ -127,6 +136,13 @@ bash test/e2e/local/run.sh
   missing-newest, and gapped backup sets fail closed.
 - `TestAuditLogConcurrentAppendDuringRotation` proves concurrent appends stay
   well-formed and ordered while rotating.
+- `TestAuditLogCompressedRotationPreservesSequence`,
+  `TestAuditLogCompressedRotationRejectsCorruptGzipAndDuplicateForms`, and
+  `TestAuditLogMixedPlainAndCompressedBackups` prove gzip rotation, corrupt
+  gzip and duplicate-form rejection, sequence continuity across reopen, and
+  migration from plain to compressed segments.
+- `TestBackupRestorePreservesCompressedAuditSegments` proves backup/verify/
+  restore preserves `.N.gz` names and detects tampering.
 - `TestAuditLogRejectsCorruptLogs` proves malformed, empty, out-of-order,
   gapped, multi-value, and truncated logs fail closed.
 - `TestAuditLogConcurrentAppend` proves concurrent appends have unique ordered

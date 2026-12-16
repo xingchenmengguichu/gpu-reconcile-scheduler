@@ -45,6 +45,9 @@
 {{- fail "admission.auditBackups must be >= 1 when admission.auditMaxBytes is positive" }}
 {{- end }}
 {{- end }}
+{{- if and .Values.admission.auditCompress (or (not .Values.admission.auditLog) (le (int64 .Values.admission.auditMaxBytes) 0)) }}
+{{- fail "admission.auditCompress requires admission.auditLog and admission.auditMaxBytes > 0" }}
+{{- end }}
 {{- if and .Values.auth.existingSecret .Values.admission.authConfigSecret }}
 {{- fail "auth.existingSecret and admission.authConfigSecret are mutually exclusive" }}
 {{- end }}
@@ -163,6 +166,9 @@ spec:
             {{- if gt (int64 .Values.admission.auditMaxBytes) 0 }}
             - -audit-max-bytes={{ .Values.admission.auditMaxBytes | int64 }}
             - -audit-backups={{ .Values.admission.auditBackups | int64 }}
+            {{- if .Values.admission.auditCompress }}
+            - -audit-compress=true
+            {{- end }}
             {{- end }}
             {{- end }}
             {{- if .Values.admission.authConfigSecret }}

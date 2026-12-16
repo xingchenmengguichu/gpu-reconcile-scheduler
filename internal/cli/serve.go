@@ -30,6 +30,7 @@ func runServe(args []string, stderr io.Writer) int {
 	auditLog := fs.String("audit-log", "", "append-only admission audit log JSONL file; empty disables")
 	auditMaxBytes := fs.Int64("audit-max-bytes", 0, "rotate the audit log before it exceeds this many bytes; 0 disables rotation")
 	auditBackups := fs.Int("audit-backups", 5, "number of rotated audit log backups to keep when rotation is enabled")
+	auditCompress := fs.Bool("audit-compress", false, "gzip newly rotated audit log segments; requires audit rotation")
 	interval := fs.Duration("interval", 30*time.Second, "reclaim loop interval")
 	operationTimeout := fs.Duration("operation-timeout", 5*time.Second, "bound ordinary store operations waiting for locks; 0 waits indefinitely")
 	tlsCert := fs.String("tls-cert", "", "TLS certificate file; requires -tls-key")
@@ -95,6 +96,10 @@ func runServe(args []string, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "serve: -audit-backups must be >= 1 when -audit-max-bytes is enabled")
 		return 2
 	}
+	if *auditCompress && (*auditLog == "" || *auditMaxBytes <= 0) {
+		fmt.Fprintln(stderr, "serve: -audit-compress requires -audit-log and -audit-max-bytes > 0")
+		return 2
+	}
 	if *interval <= 0 {
 		fmt.Fprintln(stderr, "serve: -interval must be > 0")
 		return 2
@@ -126,6 +131,7 @@ func runServe(args []string, stderr io.Writer) int {
 		opened, err := admission.OpenAuditLogWithOptions(*auditLog, admission.AuditLogOptions{
 			MaxBytes: *auditMaxBytes,
 			Backups:  *auditBackups,
+			Compress: *auditCompress,
 		})
 		if err != nil {
 			fmt.Fprintf(stderr, "serve: %v\n", err)

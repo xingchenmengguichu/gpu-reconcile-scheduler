@@ -114,6 +114,7 @@ func CreateBackup(opts BackupOptions) (BackupManifest, error) {
 
 	var auditBytes []byte
 	var auditBackupBytes = map[int][]byte{}
+	auditBackupCompressed := map[int]bool{}
 	auditIndices := []int{}
 	if opts.AuditLogPath != "" {
 		if _, err := os.Stat(opts.AuditLogPath); err != nil {
@@ -134,11 +135,19 @@ func CreateBackup(opts BackupOptions) (BackupManifest, error) {
 			return BackupManifest{}, err
 		}
 		for _, index := range auditIndices {
-			data, err := os.ReadFile(auditBackupPath(opts.AuditLogPath, index))
+			segmentPath, compressed, exists, err := auditBackupLocation(opts.AuditLogPath, index)
+			if err != nil {
+				return BackupManifest{}, fmt.Errorf("admission: resolve backup audit segment %d: %w", index, err)
+			}
+			if !exists {
+				return BackupManifest{}, fmt.Errorf("admission: backup audit segment %d is missing", index)
+			}
+			data, err := os.ReadFile(segmentPath)
 			if err != nil {
 				return BackupManifest{}, fmt.Errorf("admission: read backup audit segment %d: %w", index, err)
 			}
 			auditBackupBytes[index] = data
+			auditBackupCompressed[index] = compressed
 		}
 	}
 
@@ -173,6 +182,9 @@ func CreateBackup(opts BackupOptions) (BackupManifest, error) {
 		manifest.Files = append(manifest.Files, backupFileEntry(backupAuditName, "audit", auditBytes))
 		for _, index := range auditIndices {
 			name := backupAuditName + "." + strconv.Itoa(index)
+			if auditBackupCompressed[index] {
+				name += ".gz"
+			}
 			data := auditBackupBytes[index]
 			if err := atomicWriteFile(filepath.Join(opts.OutputDir, name), data, 0o600); err != nil {
 				return BackupManifest{}, fmt.Errorf("admission: write backup audit segment %d: %w", index, err)
@@ -203,26 +215,39 @@ func VerifyBackup(dir string) (BackupManifest, error) {
 	expected := map[string]string{backupJournalName: "journal"}
 	if manifest.AuditIncluded {
 		expected[backupAuditName] = "audit"
-		for index := 1; index <= manifest.AuditBackups; index++ {
-			expected[backupAuditName+"."+strconv.Itoa(index)] = "audit_backup"
-		}
 	} else if manifest.AuditBackups != 0 || manifest.AuditLastSequence != 0 {
 		return BackupManifest{}, fmt.Errorf("admission: backup manifest has audit metadata without audit_included")
 	}
-	if len(manifest.Files) != len(expected) {
-		return BackupManifest{}, fmt.Errorf("admission: backup manifest lists %d files, want %d", len(manifest.Files), len(expected))
+	if manifest.AuditBackups < 0 {
+		return BackupManifest{}, fmt.Errorf("admission: backup manifest has a negative audit backup count")
 	}
 	seen := make(map[string]bool, len(manifest.Files))
+	backupIndexes := make(map[int]bool, manifest.AuditBackups)
 	for _, entry := range manifest.Files {
 		if filepath.Base(entry.Name) != entry.Name || strings.HasPrefix(entry.Name, ".") {
 			return BackupManifest{}, fmt.Errorf("admission: backup manifest has unsafe file name %q", entry.Name)
 		}
-		role, ok := expected[entry.Name]
-		if !ok || seen[entry.Name] {
-			return BackupManifest{}, fmt.Errorf("admission: backup manifest has unexpected or duplicate file %q", entry.Name)
+		if seen[entry.Name] {
+			return BackupManifest{}, fmt.Errorf("admission: backup manifest lists file %q twice", entry.Name)
 		}
-		if entry.Role != role {
-			return BackupManifest{}, fmt.Errorf("admission: backup file %q has role %q, want %q", entry.Name, entry.Role, role)
+		seen[entry.Name] = true
+		if entry.Role == "audit_backup" {
+			if !manifest.AuditIncluded {
+				return BackupManifest{}, fmt.Errorf("admission: backup manifest has unexpected file %q", entry.Name)
+			}
+			index, ok := parseBackupAuditSegmentName(entry.Name)
+			if !ok || index < 1 || index > manifest.AuditBackups {
+				return BackupManifest{}, fmt.Errorf("admission: backup manifest has unexpected file %q", entry.Name)
+			}
+			if backupIndexes[index] {
+				return BackupManifest{}, fmt.Errorf("admission: backup manifest has duplicate audit backup index %d", index)
+			}
+			backupIndexes[index] = true
+		} else {
+			role, ok := expected[entry.Name]
+			if !ok || entry.Role != role {
+				return BackupManifest{}, fmt.Errorf("admission: backup manifest has unexpected file %q or wrong role", entry.Name)
+			}
 		}
 		data, err := os.ReadFile(filepath.Join(dir, entry.Name))
 		if err != nil {
@@ -234,7 +259,19 @@ func VerifyBackup(dir string) (BackupManifest, error) {
 		if sha256Hex(data) != entry.SHA256 {
 			return BackupManifest{}, fmt.Errorf("admission: backup file %q SHA-256 does not match manifest", entry.Name)
 		}
-		seen[entry.Name] = true
+	}
+	if manifest.AuditIncluded {
+		if len(backupIndexes) != manifest.AuditBackups {
+			return BackupManifest{}, fmt.Errorf("admission: backup manifest lists %d audit backup files, want %d", len(backupIndexes), manifest.AuditBackups)
+		}
+		for index := 1; index <= manifest.AuditBackups; index++ {
+			if !backupIndexes[index] {
+				return BackupManifest{}, fmt.Errorf("admission: backup manifest is missing audit backup %d", index)
+			}
+		}
+	}
+	if len(seen) != len(expected)+len(backupIndexes) {
+		return BackupManifest{}, fmt.Errorf("admission: backup manifest lists %d files, want %d", len(seen), len(expected)+len(backupIndexes))
 	}
 
 	journalPath := filepath.Join(dir, backupJournalName)
@@ -287,11 +324,22 @@ func RestoreBackup(opts RestoreOptions) (BackupManifest, error) {
 	if !manifest.AuditIncluded && strings.TrimSpace(opts.AuditLogPath) != "" {
 		return BackupManifest{}, fmt.Errorf("admission: backup does not include an audit log")
 	}
+	type auditRestore struct{ src, dst string }
 	targets := []string{opts.JournalPath}
+	var auditRestores []auditRestore
 	if manifest.AuditIncluded {
 		targets = append(targets, opts.AuditLogPath)
-		for index := 1; index <= manifest.AuditBackups; index++ {
-			targets = append(targets, opts.AuditLogPath+"."+strconv.Itoa(index))
+		for _, entry := range manifest.Files {
+			if entry.Role != "audit_backup" {
+				continue
+			}
+			suffix := strings.TrimPrefix(entry.Name, backupAuditName+".")
+			target := opts.AuditLogPath + "." + suffix
+			targets = append(targets, target)
+			auditRestores = append(auditRestores, auditRestore{
+				src: filepath.Join(opts.InputDir, entry.Name),
+				dst: target,
+			})
 		}
 	}
 	for _, target := range targets {
@@ -322,11 +370,9 @@ func RestoreBackup(opts RestoreOptions) (BackupManifest, error) {
 		if err := restoreFile(filepath.Join(opts.InputDir, backupAuditName), opts.AuditLogPath); err != nil {
 			return BackupManifest{}, fmt.Errorf("admission: restore audit log: %w", err)
 		}
-		for index := 1; index <= manifest.AuditBackups; index++ {
-			name := backupAuditName + "." + strconv.Itoa(index)
-			target := opts.AuditLogPath + "." + strconv.Itoa(index)
-			if err := restoreFile(filepath.Join(opts.InputDir, name), target); err != nil {
-				return BackupManifest{}, fmt.Errorf("admission: restore audit segment %d: %w", index, err)
+		for _, restore := range auditRestores {
+			if err := restoreFile(restore.src, restore.dst); err != nil {
+				return BackupManifest{}, fmt.Errorf("admission: restore audit segment %s: %w", filepath.Base(restore.src), err)
 			}
 		}
 	}
@@ -339,6 +385,20 @@ func restoreFile(src, dst string) error {
 		return err
 	}
 	return atomicWriteFile(dst, data, 0o600)
+}
+
+func parseBackupAuditSegmentName(name string) (int, bool) {
+	prefix := backupAuditName + "."
+	if !strings.HasPrefix(name, prefix) {
+		return 0, false
+	}
+	suffix := strings.TrimPrefix(name, prefix)
+	suffix = strings.TrimSuffix(suffix, ".gz")
+	index, err := strconv.Atoi(suffix)
+	if err != nil || index < 1 || strconv.Itoa(index) != suffix {
+		return 0, false
+	}
+	return index, true
 }
 
 func discoverAuditBackups(path string) ([]int, error) {
@@ -356,9 +416,13 @@ func discoverAuditBackups(path string) ([]int, error) {
 			continue
 		}
 		suffix := strings.TrimPrefix(entry.Name(), prefix)
+		suffix = strings.TrimSuffix(suffix, ".gz")
 		index, err := strconv.Atoi(suffix)
-		if err != nil || index < 1 {
+		if err != nil || index < 1 || strconv.Itoa(index) != suffix {
 			continue
+		}
+		if found[index] {
+			return nil, fmt.Errorf("admission: audit backup segment %s.%d exists in both plain and gzip form", path, index)
 		}
 		found[index] = true
 		if index > maxIndex {
@@ -380,7 +444,13 @@ func discoverAuditBackups(path string) ([]int, error) {
 func validateBackupAuditChain(path string, current []byte, backupIndices []int) error {
 	var previousLast uint64
 	for _, index := range backupIndices {
-		segmentPath := auditBackupPath(path, index)
+		segmentPath, _, exists, err := auditBackupLocation(path, index)
+		if err != nil {
+			return fmt.Errorf("admission: audit backup segment %d validation: %w", index, err)
+		}
+		if !exists {
+			return fmt.Errorf("admission: audit backup segment %d is missing or empty", index)
+		}
 		segment, exists, err := loadAuditSegment(segmentPath)
 		if err != nil {
 			return fmt.Errorf("admission: audit backup segment %d validation: %w", index, err)
@@ -434,7 +504,11 @@ func descendingIndices(count int) []int {
 func auditLastSequence(path string, current []byte, backupIndices []int) uint64 {
 	var last uint64
 	for _, index := range backupIndices {
-		segment, exists, err := loadAuditSegment(auditBackupPath(path, index))
+		segmentPath, _, exists, err := auditBackupLocation(path, index)
+		if err != nil || !exists {
+			continue
+		}
+		segment, exists, err := loadAuditSegment(segmentPath)
 		if err == nil && exists && segment.Count > 0 {
 			last = segment.Last
 		}
