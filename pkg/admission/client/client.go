@@ -36,6 +36,7 @@ type Config struct {
 	// Token is sent as Authorization: Bearer <token> when non-empty.
 	Token string
 	// HTTPClient overrides the default client; it must have a sensible timeout.
+	// Redirects are always disabled so bearer credentials are not forwarded.
 	HTTPClient *http.Client
 }
 
@@ -67,15 +68,29 @@ func New(baseURL, token string) (*Client, error) {
 // NewWithConfig creates a client from cfg.
 func NewWithConfig(cfg Config) (*Client, error) {
 	parsed, err := url.Parse(strings.TrimSpace(cfg.BaseURL))
-	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" || parsed.Hostname() == "" {
 		return nil, fmt.Errorf("admission client: invalid base URL %q", cfg.BaseURL)
 	}
-	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+	scheme := strings.ToLower(parsed.Scheme)
+	if scheme != "http" && scheme != "https" {
 		return nil, fmt.Errorf("admission client: unsupported URL scheme %q", parsed.Scheme)
 	}
-	httpClient := cfg.HTTPClient
-	if httpClient == nil {
+	if parsed.User != nil {
+		return nil, fmt.Errorf("admission client: base URL must not include user info")
+	}
+	if parsed.RawQuery != "" || parsed.Fragment != "" {
+		return nil, fmt.Errorf("admission client: base URL must not include a query or fragment")
+	}
+	parsed.Scheme = scheme
+	var httpClient *http.Client
+	if cfg.HTTPClient == nil {
 		httpClient = &http.Client{Timeout: 10 * time.Second}
+	} else {
+		copied := *cfg.HTTPClient
+		httpClient = &copied
+	}
+	httpClient.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
 	}
 	return &Client{
 		baseURL: strings.TrimRight(parsed.String(), "/"),

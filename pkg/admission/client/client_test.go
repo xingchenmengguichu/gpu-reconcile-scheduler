@@ -49,10 +49,40 @@ func newServer(t *testing.T) (*httptest.Server, string) {
 }
 
 func TestClientRejectsInvalidConfig(t *testing.T) {
-	for _, base := range []string{"", "not-a-url", "ftp://example.invalid"} {
+	for _, base := range []string{
+		"", "not-a-url", "ftp://example.invalid", "http://user:pass@example.test",
+		"http://example.test?x=1", "http://example.test/#frag", "http://:80", "http:///path",
+	} {
 		if _, err := New(base, ""); err == nil {
 			t.Errorf("New(%q) succeeded, want error", base)
 		}
+	}
+}
+
+func TestClientRejectsRedirects(t *testing.T) {
+	var targetHits int
+	var targetAuth string
+	target := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		targetHits++
+		targetAuth = r.Header.Get("Authorization")
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(target.Close)
+	redirect := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, target.URL+"/status", http.StatusTemporaryRedirect)
+	}))
+	t.Cleanup(redirect.Close)
+	c, err := NewWithConfig(Config{BaseURL: redirect.URL, Token: "secret", HTTPClient: &http.Client{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = c.Status(context.Background())
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) || apiErr.StatusCode != http.StatusTemporaryRedirect {
+		t.Fatalf("redirect status error = %v, want 307 APIError", err)
+	}
+	if targetHits != 0 || targetAuth != "" {
+		t.Fatalf("redirect was followed: hits=%d auth=%q", targetHits, targetAuth)
 	}
 }
 
