@@ -33,19 +33,47 @@ jobs:
         with:
           go-version: "1.27.5"
           cache: true
-          cache-dependency-path: go.mod
+          cache-dependency-path: |
+            go.mod
+            plugins/kube-scheduler/go.mod
+            plugins/dra-driver/go.mod
 
       - name: Test and vet
         run: |
           go test ./...
           go vet ./...
+          go test ./test/dashboards
+
+      - name: Plugin module checks
+        working-directory: plugins/kube-scheduler
+        run: |
+          files="$(gofmt -l .)"
+          if [ -n "$files" ]; then echo "$files"; exit 1; fi
+          go vet ./...
+          go build ./...
+          go test ./...
+          go vet -tags k8s ./...
+          go build -tags k8s ./...
+          go test -tags k8s ./...
+
+      - name: DRA module checks
+        working-directory: plugins/dra-driver
+        run: |
+          files="$(gofmt -l .)"
+          if [ -n "$files" ]; then echo "$files"; exit 1; fi
+          go vet ./...
+          go build ./...
+          go test ./...
 
       - name: Repository guards
         run: |
           bash hack/verify-chart-version.sh
           bash hack/verify-naming.sh
+          bash hack/verify-layout.sh
           bash hack/verify-sensitive.sh
+          bash hack/verify-links.sh
           bash hack/verify-docs.sh
+          bash hack/verify-observability.sh
 
   artifacts:
     name: binaries, images, SBOM, signatures

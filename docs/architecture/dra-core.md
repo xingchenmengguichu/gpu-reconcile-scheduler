@@ -4,10 +4,11 @@ Status: **allocation core plus a real DRA driver module**. The core (`pkg/dra`)
 is dependency-free allocation logic. The driver module
 (`plugins/dra-driver`, a nested Go module) wraps it with the Kubernetes
 integration: kubelet plugin registration, `ResourceSlice` publication, CDI
-spec files, the `dra.v1beta1.DRAPlugin` gRPC surface, and a prepared-claim
+spec files, the `dra.v1.DRAPlugin` gRPC surface, and a prepared-claim
 journal replayed on restart. It runs against a real kubelet, scheduler, and
 container runtime in the single- and two-node kind conformance
-([evidence/dra-conformance.md](../../evidence/dra-conformance.md)).
+([evidence/dra-conformance.md](../../evidence/dra-conformance.md), pinned to
+Kubernetes 1.35.8 and the GA `resource.k8s.io/v1` API).
 The devices it publishes are synthetic, so this is not GPU enforcement on
 hardware.
 
@@ -85,7 +86,7 @@ standard library.
 
 `plugins/dra-driver/internal/driver` adds a wire-level conformance test: the
 real gRPC server over a unix socket answers `GetInfo` (service name
-`v1beta1.DRAPlugin`), `NodePrepareResources`, and `NodeUnprepareResources`.
+`v1.DRAPlugin`), `NodePrepareResources`, and `NodeUnprepareResources`.
 
 ## What remains
 

@@ -2,15 +2,15 @@
 
 ## Claim
 
-The DRA driver module (`plugins/dra-driver`) passes kind conformance on Kubernetes 1.32, on one node and on two: a real kubelet discovers the driver through plugin registration, the default scheduler allocates `ResourceClaim` objects against the driver's published `ResourceSlice`, the driver prepares devices through `NodePrepareResources`, and the container runtime injects the CDI devices into the pod. On one node, two claims bind to distinct devices and a third claim stays unallocated because both devices are held; a driver-pod restart keeps both claims bound. On two nodes, each node publishes its own node-named pool and the workload spans both.
+The DRA driver module (`plugins/dra-driver`) targets Kubernetes 1.35 with the GA `resource.k8s.io/v1` and `dra.v1` APIs, and the kind fixtures are pinned to `kindest/node:v1.35.8` (digest pinned). The path is conformance-tested on one node and on two: a real kubelet discovers the driver through plugin registration, the default scheduler allocates `ResourceClaim` objects against the driver's published `ResourceSlice`, the driver prepares devices through `NodePrepareResources`, and the container runtime injects the CDI devices into the pod. On one node, two claims bind to distinct devices and a third claim stays unallocated because both devices are held; a driver-pod restart keeps both claims bound. On two nodes, each node publishes its own node-named pool and the workload spans both. The log excerpt and timings below were recorded on the previous Kubernetes 1.32 fixture; the assertions are unchanged, and the 1.35 fixture runs in the `dra-e2e` workflow.
 
 ## Setup
 
-- kind cluster from `deploy/dra/kind-config.yaml`: `kindest/node:v1.32.0`, the `DynamicResourceAllocation` feature gate on the API server, scheduler, controller manager, and kubelet, `resource.k8s.io/v1beta1` runtime config, and containerd's CDI support. The default cluster name carries the script PID so concurrent runs cannot collide, and every `kubectl` call runs against a throwaway kubeconfig.
+- kind cluster from `deploy/dra/kind-config.yaml`: kind v0.33.0 with `kindest/node:v1.35.8` (digest pinned), Kubernetes 1.35 GA DRA defaults (`DynamicResourceAllocation` locked on, `resource.k8s.io/v1` served by default), and containerd's CDI support. The default cluster name carries the script PID so concurrent runs cannot collide, and every `kubectl` call runs against a throwaway kubeconfig.
 - Driver image `dra-driver:e2e`, built from `deploy/images/Dockerfile.dra-driver` (repo-root context, nested module) and loaded into kind. The image is built locally and never pushed.
 - `deploy/dra/`: RBAC (ResourceSlice write, ResourceClaim read), `DeviceClass gpu-reconcile` selecting `device.driver == 'dra.gpu-reconcile.io'`, and the driver DaemonSet publishing two synthetic devices per node with 8 GiB each.
 - `deploy/dra/workload.yaml`: three claims and three pods. Pods 1 and 2 print their `GPU_RECONCILE_FAKE_DEVICE` env var, read the injected device node at `/dev/gpu-reconcile-fake-<device>`, and sleep; pod 3 must never start.
-- `deploy/dra/kind-config-multi.yaml`: the same stack plus a worker node (the kubelet gate is set on both the init and join paths) for the two-node run.
+- `deploy/dra/kind-config-multi.yaml`: the same stack plus a worker node for the two-node run; Kubernetes 1.35 DRA needs no per-component feature-gate patch.
 
 The devices are synthetic: the node pre-creates stand-in character devices `/dev/gpu-reconcile-fake-<device>` (`mknod`, major 1 minor 3, the null device), and a prepared container gets one env var plus the stand-in device injected under the same path. This proves the scheduling and device plumbing with the same CDI injection mechanism real GPU drivers use, not GPU hardware.
 
@@ -55,7 +55,7 @@ Each node publishes one ResourceSlice whose pool name equals its node name (so p
 - Two nodes is the largest run. No larger-cluster pool collision testing and no pool refresh under a live claim.
 - The driver keeps a file-backed journal of prepared claims and replays it on a driver-pod restart; a node restart clears the journal and the stand-in nodes, so kubelet re-prepares everything after that. There is no leader election and no reclaim controller.
 - This is a fixture proving the DRA path, not a production driver. The card-level enforcement claim on real GPUs remains open; see [evidence/boundaries.md](boundaries.md).
-- The kind runs need Docker, kind, kubectl, and network access to pull `kindest/node:v1.32.0`, `golang:1.27-bookworm`, `gcr.io/distroless/static-debian12:nonroot`, and `busybox:1.36`.
+- The kind runs need Docker, kind v0.33.0, kubectl, and network access to pull `kindest/node:v1.35.8`, `golang:1.27-bookworm`, `gcr.io/distroless/static-debian12:nonroot`, and `busybox:1.36`.
 
 ## Reproduce
 

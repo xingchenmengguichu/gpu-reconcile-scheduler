@@ -2,7 +2,7 @@ SHELL := /bin/bash
 VERSION := $(shell cat VERSION)
 GO ?= go
 
-.PHONY: all build test race lint fmt fmt-check vet verify demo smoke-local docs docs-check images helm observability clean version version-check
+.PHONY: all build test race lint fmt fmt-check vet verify verify-all verify-assets verify-plugins demo smoke-local docs docs-check images helm observability clean version version-check
 
 all: verify
 
@@ -28,14 +28,30 @@ lint:
 	golangci-lint run ./...
 
 verify: fmt-check vet test version-check
+	@$(MAKE) verify-assets
 	bash hack/verify-layout.sh
 	bash hack/verify-naming.sh
 	bash hack/verify-sensitive.sh
 	bash hack/verify-links.sh
 	bash hack/verify-docs.sh
-	bash hack/verify-observability.sh
 	bash hack/verify-ruleset.sh
 	bash hack/demo.sh
+
+verify-all: verify verify-plugins
+
+verify-assets:
+	$(GO) test ./test/dashboards
+	$(GO) test ./test/provenance
+	bash hack/verify-chart.sh
+	bash hack/verify-kustomize.sh
+	bash hack/verify-observability.sh
+
+# The nested modules declare Go 1.25 and Go 1.26; run this target with a
+# toolchain that satisfies both. CI runs the same checks in ci.yml.
+verify-plugins:
+	cd plugins/kube-scheduler && $(GO) vet ./... && $(GO) build ./... && $(GO) test ./...
+	cd plugins/kube-scheduler && $(GO) vet -tags k8s ./... && $(GO) build -tags k8s ./... && $(GO) test -tags k8s ./...
+	cd plugins/dra-driver && $(GO) vet ./... && $(GO) build ./... && $(GO) test ./...
 
 demo:
 	bash hack/demo.sh

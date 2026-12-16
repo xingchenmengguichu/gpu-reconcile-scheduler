@@ -21,8 +21,9 @@ instances?
    IDs. The shipped driver backend is synthetic; if the backend change is not
    implemented, the run stops at a recorded limitation rather than claiming
    device enforcement.
-3. Kubernetes and DRA feature gates match the pinned driver API; the existing
-   kind fixtures use Kubernetes 1.32, so record any version deviation.
+3. Kubernetes and DRA feature gates match the pinned driver API; the driver and
+   kind fixtures target Kubernetes 1.35 (`resource.k8s.io/v1`, GA DRA defaults),
+   so record any version deviation.
 4. Every image and chart is pinned by digest; do not install a registry image
    without owner approval. Record driver, kubelet, container runtime, and CDI
    versions.
