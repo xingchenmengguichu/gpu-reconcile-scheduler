@@ -41,6 +41,19 @@ func runTelemetry(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "telemetry collect: -output is required")
 		return 2
 	}
+	var push *preparedPush
+	if *pushURL != "" {
+		if *pushTimeout <= 0 {
+			fmt.Fprintln(stderr, "telemetry collect: -push-timeout must be > 0")
+			return 2
+		}
+		prepared, err := preparePush(*pushURL, *node, os.Getenv(*tokenEnv), *pushCA, *pushTimeout)
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		push = prepared
+	}
 	var reader io.Reader = os.Stdin
 	if *input != "-" {
 		file, err := os.Open(*input)
@@ -81,12 +94,8 @@ func runTelemetry(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	fmt.Fprintf(stdout, "wrote %d card(s) to %s\n", len(snapshot.Cards), *output)
-	if *pushURL != "" {
-		if *pushTimeout <= 0 {
-			fmt.Fprintln(stderr, "telemetry collect: -push-timeout must be > 0")
-			return 2
-		}
-		if err := pushSnapshot(*pushURL, *node, os.Getenv(*tokenEnv), *pushCA, *pushTimeout, snapshot); err != nil {
+	if push != nil {
+		if err := push.send(snapshot); err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1
 		}
@@ -95,61 +104,88 @@ func runTelemetry(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func pushSnapshot(rawURL, node, token, caFile string, timeout time.Duration, snapshot telemetry.Snapshot) error {
+type preparedPush struct {
+	endpoint *url.URL
+	node     string
+	token    string
+	roots    *x509.CertPool
+	timeout  time.Duration
+}
+
+func preparePush(rawURL, node, token, caFile string, timeout time.Duration) (*preparedPush, error) {
+	if timeout <= 0 {
+		return nil, fmt.Errorf("telemetry collect: -push-timeout must be > 0")
+	}
 	parsed, err := url.Parse(rawURL)
 	if err != nil {
-		return fmt.Errorf("telemetry collect: invalid -push-url: %w", err)
+		return nil, fmt.Errorf("telemetry collect: invalid -push-url: %w", err)
 	}
 	if parsed.Scheme != "http" && parsed.Scheme != "https" {
-		return fmt.Errorf("telemetry collect: -push-url must use http or https")
+		return nil, fmt.Errorf("telemetry collect: -push-url must use http or https")
 	}
 	if parsed.Host == "" {
-		return fmt.Errorf("telemetry collect: -push-url has no host")
+		return nil, fmt.Errorf("telemetry collect: -push-url has no host")
 	}
 	if caFile != "" && parsed.Scheme != "https" {
-		return fmt.Errorf("telemetry collect: -push-ca requires an https -push-url")
+		return nil, fmt.Errorf("telemetry collect: -push-ca requires an https -push-url")
 	}
 	node = strings.TrimSpace(node)
 	if node == "" {
-		return fmt.Errorf("telemetry collect: -node is required with -push-url")
+		return nil, fmt.Errorf("telemetry collect: -node is required with -push-url")
 	}
 	query := parsed.Query()
 	if existing := strings.TrimSpace(query.Get("node")); existing != "" {
 		if existing != node {
-			return fmt.Errorf("telemetry collect: -push-url node %q does not match -node %q", existing, node)
+			return nil, fmt.Errorf("telemetry collect: -push-url node %q does not match -node %q", existing, node)
 		}
 	} else {
 		query.Set("node", node)
 		parsed.RawQuery = query.Encode()
 	}
-	data, err := json.Marshal(snapshot)
-	if err != nil {
-		return fmt.Errorf("telemetry collect: encode snapshot: %w", err)
-	}
-	request, err := http.NewRequest(http.MethodPost, parsed.String(), bytes.NewReader(data))
-	if err != nil {
-		return fmt.Errorf("telemetry collect: build push request: %w", err)
-	}
-	request.Header.Set("Content-Type", "application/json")
-	if token != "" {
-		request.Header.Set("Authorization", "Bearer "+token)
-	}
-	transport := http.DefaultTransport.(*http.Transport).Clone()
+	var roots *x509.CertPool
 	if caFile != "" {
 		pemData, err := os.ReadFile(caFile)
 		if err != nil {
-			return fmt.Errorf("telemetry collect: read -push-ca: %w", err)
+			return nil, fmt.Errorf("telemetry collect: read -push-ca: %w", err)
 		}
-		roots, err := x509.SystemCertPool()
+		roots, err = x509.SystemCertPool()
 		if err != nil || roots == nil {
 			roots = x509.NewCertPool()
 		}
 		if !roots.AppendCertsFromPEM(pemData) {
-			return fmt.Errorf("telemetry collect: -push-ca %s contains no certificates", caFile)
+			return nil, fmt.Errorf("telemetry collect: -push-ca %s contains no certificates", caFile)
 		}
-		transport.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
 	}
-	client := &http.Client{Timeout: timeout, Transport: transport}
+	return &preparedPush{endpoint: parsed, node: node, token: token, roots: roots, timeout: timeout}, nil
+}
+
+func (p *preparedPush) send(snapshot telemetry.Snapshot) error {
+	if p == nil || p.endpoint == nil {
+		return fmt.Errorf("telemetry collect: push target is not configured")
+	}
+	data, err := json.Marshal(snapshot)
+	if err != nil {
+		return fmt.Errorf("telemetry collect: encode snapshot: %w", err)
+	}
+	request, err := http.NewRequest(http.MethodPost, p.endpoint.String(), bytes.NewReader(data))
+	if err != nil {
+		return fmt.Errorf("telemetry collect: build push request: %w", err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	if p.token != "" {
+		request.Header.Set("Authorization", "Bearer "+p.token)
+	}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	if p.roots != nil {
+		transport.TLSClientConfig = &tls.Config{RootCAs: p.roots, MinVersion: tls.VersionTLS12}
+	}
+	client := &http.Client{
+		Timeout:   p.timeout,
+		Transport: transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
 	response, err := client.Do(request)
 	if err != nil {
 		return fmt.Errorf("telemetry collect: push: %w", err)
