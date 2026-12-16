@@ -99,10 +99,10 @@ func Plan(req Request) VictimPlan {
 			return VictimPlan{Feasible: false, Reason: ReasonInsufficientAfterPreemption}
 		}
 	}
+	if req.Card.Stale {
+		return VictimPlan{Feasible: false, Reason: ReasonStale}
+	}
 	if !req.Gate.Disabled {
-		if req.Card.Stale {
-			return VictimPlan{Feasible: false, Reason: ReasonStale}
-		}
 		if req.Gate.NowMillis > 0 && req.Card.MeasuredAtMillis > req.Gate.NowMillis {
 			return VictimPlan{Feasible: false, Reason: ReasonStale}
 		}

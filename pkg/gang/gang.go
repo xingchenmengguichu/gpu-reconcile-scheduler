@@ -192,6 +192,16 @@ func reserve(exec *execute.Executor, placements []model.Placement, pods []model.
 	if len(placements) != len(pods) {
 		return Plan{}, fmt.Errorf("gang: %d placements for %d pods", len(placements), len(pods))
 	}
+	podSeen := make(map[string]struct{}, len(pods))
+	for i, pod := range pods {
+		if pod.ID == "" {
+			return Plan{}, fmt.Errorf("gang: pod at index %d has no id", i)
+		}
+		if _, duplicate := podSeen[pod.ID]; duplicate {
+			return Plan{}, fmt.Errorf("gang: duplicate pod id %q", pod.ID)
+		}
+		podSeen[pod.ID] = struct{}{}
+	}
 
 	plan := Plan{
 		Placements: append([]model.Placement(nil), placements...),

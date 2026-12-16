@@ -75,7 +75,10 @@ func (s *RecoveryService) ReclaimOnce(nowMillis int64) ([]model.Lease, error) {
 		if cutoff < 0 {
 			cutoff = 0
 		}
-		if _, err := s.Store.Compact(cutoff); err != nil {
+		if _, err := s.Store.CompactWithOptions(cutoff, lease.CompactOptions{
+			NowMillis:                nowMillis,
+			TombstoneRetentionMillis: s.TerminalRetentionMillis,
+		}); err != nil {
 			return reclaimed, fmt.Errorf("execute: compact terminal leases: %w", err)
 		}
 	}
