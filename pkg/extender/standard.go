@@ -566,21 +566,29 @@ func victimsByCard(victims *Victims) (map[string][]model.Pod, bool, error) {
 
 func restoreCard(card model.Card, victims []model.Pod) model.Card {
 	for _, victim := range victims {
-		card.UsedSlices -= victim.Slices
-		if card.UsedSlices < 0 {
-			card.UsedSlices = 0
+		if victim.Slices >= 0 {
+			if victim.Slices >= card.UsedSlices {
+				card.UsedSlices = 0
+			} else {
+				card.UsedSlices -= victim.Slices
+			}
 		}
-		card.MeasuredFreeMiB += victim.MemoryMiB
-		if card.MeasuredFreeMiB > card.MemoryMiB {
-			card.MeasuredFreeMiB = card.MemoryMiB
-		}
-		card.DeclaredFreeMiB += victim.MemoryMiB
-		if card.DeclaredFreeMiB > card.MemoryMiB {
-			card.DeclaredFreeMiB = card.MemoryMiB
-		}
-		card.MeasuredUsedMiB -= victim.MemoryMiB
-		if card.MeasuredUsedMiB < 0 {
-			card.MeasuredUsedMiB = 0
+		if victim.MemoryMiB > 0 {
+			if victim.MemoryMiB >= card.MemoryMiB-card.MeasuredFreeMiB {
+				card.MeasuredFreeMiB = card.MemoryMiB
+			} else {
+				card.MeasuredFreeMiB += victim.MemoryMiB
+			}
+			if victim.MemoryMiB >= card.MemoryMiB-card.DeclaredFreeMiB {
+				card.DeclaredFreeMiB = card.MemoryMiB
+			} else {
+				card.DeclaredFreeMiB += victim.MemoryMiB
+			}
+			if victim.MemoryMiB >= card.MeasuredUsedMiB {
+				card.MeasuredUsedMiB = 0
+			} else {
+				card.MeasuredUsedMiB -= victim.MemoryMiB
+			}
 		}
 	}
 	return card
