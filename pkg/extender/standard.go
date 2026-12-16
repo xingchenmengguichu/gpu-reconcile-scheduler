@@ -908,9 +908,11 @@ func podRequest(podID string, app, init []ExtenderContainer, overhead map[string
 		sum += value
 	}
 	// Restartable init containers (sidecars) run alongside the application
-	// containers, so they add to the base request. Regular init containers are
-	// a startup peak, so the pod needs the larger of the two values.
+	// containers, so they add to the base request. A regular init container's
+	// startup peak includes the application containers, every sidecar that
+	// remains running, and the sidecars declared before it.
 	maxInit := int64(0)
+	sidecarsBefore := int64(0)
 	for _, container := range init {
 		raw, ok := container.Resources.Requests[resource]
 		if !ok {
@@ -925,10 +927,17 @@ func podRequest(podID string, app, init []ExtenderContainer, overhead map[string
 				return 0, fmt.Errorf("extender: pod %q %s overflows", podID, resource)
 			}
 			sum += value
+			if value > maxInt64Value-sidecarsBefore {
+				return 0, fmt.Errorf("extender: pod %q %s overflows", podID, resource)
+			}
+			sidecarsBefore += value
 			continue
 		}
-		if value > maxInit {
-			maxInit = value
+		if value > maxInt64Value-sidecarsBefore {
+			return 0, fmt.Errorf("extender: pod %q %s overflows", podID, resource)
+		}
+		if peak := value + sidecarsBefore; peak > maxInit {
+			maxInit = peak
 		}
 	}
 	if maxInit > sum {

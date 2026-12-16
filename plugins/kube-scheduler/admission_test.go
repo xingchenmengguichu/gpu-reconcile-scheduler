@@ -363,8 +363,16 @@ func TestAdapterRemotePendingLeaseOverlaysFilter(t *testing.T) {
 	if status := p.PreBind(ctx, firstState, firstPod, "node-a"); !status.IsSuccess() {
 		t.Fatalf("prebind = %v: %s", status.Code(), status.Message())
 	}
+	if status := p.Filter(ctx, newFakeState(), secondPod, fakeNode("node-a")); status.IsSuccess() {
+		t.Fatal("Filter ignored an active lease started after the card sample")
+	}
+	// Once a newer sample reflects the active lease, the overlay is released.
+	updated := freshCard()
+	updated.MeasuredAtMillis = 2000
+	p.cards = StaticCardSource{"node-a": {updated}}
+	p.now = fixedNow(3000)
 	if status := p.Filter(ctx, newFakeState(), secondPod, fakeNode("node-a")); !status.IsSuccess() {
-		t.Fatalf("Filter after activation = %v: %s", status.Code(), status.Message())
+		t.Fatalf("Filter after newer sample = %v: %s", status.Code(), status.Message())
 	}
 }
 
