@@ -49,6 +49,9 @@ type Config struct {
 	Now          func() time.Time
 	BindFunc     plugin.BindFunc
 	Weights      scoring.Weights
+	// Admission optionally delegates Reserve/PreBind/Unreserve lease ownership
+	// to the single-writer admission service. Nil keeps the in-process manager.
+	Admission AdmissionClient
 }
 
 // cycleData is stored in the framework CycleState between Filter/Reserve and
@@ -93,6 +96,7 @@ type Plugin struct {
 	bindFunc     plugin.BindFunc
 	weights      scoring.Weights
 	leases       *lease.Manager
+	admission    AdmissionClient
 }
 
 // New creates a plugin with the reconciliation margin and no card source. It
@@ -118,6 +122,7 @@ func NewWithConfig(cfg Config) *Plugin {
 		bindFunc:     cfg.BindFunc,
 		weights:      cfg.Weights,
 		leases:       lease.New(),
+		admission:    cfg.Admission,
 	}
 }
 
@@ -393,7 +398,16 @@ func (p *Plugin) Reserve(ctx context.Context, state framework.CycleState, pod *v
 		return framework.NewStatus(framework.Unschedulable, "no_cards")
 	}
 	placement := model.Placement{Node: nodeName, CardID: scored[0].CardID}
-	created, err := core.Reserve(modelPod, placement, nowMillis)
+	var created model.Lease
+	if p.admission != nil {
+		podName := modelPod.ID
+		if pod != nil && pod.UID != "" {
+			podName = string(pod.UID)
+		}
+		created, err = p.admission.ReservePod(ctx, modelPod, nodeName, placement.CardID, requestIDFor(podName, placement.CardID, nowMillis))
+	} else {
+		created, err = core.Reserve(modelPod, placement, nowMillis)
+	}
 	if err != nil {
 		return framework.NewStatus(framework.Unschedulable, err.Error())
 	}
@@ -407,7 +421,13 @@ func (p *Plugin) Reserve(ctx context.Context, state framework.CycleState, pod *v
 // unreserve. The adapter's directory view is rebuilt from telemetry on every
 // call, so lease state is the durable local fact; it must be released even when
 // the card source is temporarily unavailable.
-func (p *Plugin) failLease(leaseID string, nowMillis int64) bool {
+func (p *Plugin) failLease(ctx context.Context, leaseID string, nowMillis int64) bool {
+	if p.admission != nil {
+		callCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, err := p.admission.AbortLease(callCtx, leaseID)
+		return err == nil
+	}
 	_, ok := p.leases.Claim(
 		leaseID,
 		[]model.LeaseState{model.LeasePending, model.LeaseActive},
@@ -428,7 +448,7 @@ func (p *Plugin) Unreserve(ctx context.Context, state framework.CycleState, pod 
 	if data == nil || data.LeaseID == "" {
 		return
 	}
-	p.failLease(data.LeaseID, p.nowMillis())
+	p.failLease(ctx, data.LeaseID, p.nowMillis())
 	if state != nil {
 		state.Delete(stateKey)
 	}
@@ -455,6 +475,12 @@ func (p *Plugin) PreBind(ctx context.Context, state framework.CycleState, pod *v
 		return framework.NewStatus(framework.Skip)
 	}
 	nowMillis := p.nowMillis()
+	if p.admission != nil {
+		if _, err := p.admission.ActivateLease(ctx, data.LeaseID); err != nil {
+			return framework.NewStatus(framework.Error, err.Error())
+		}
+		return framework.NewStatus(framework.Success)
+	}
 	exec := &execute.Executor{Leases: p.leases, Recorder: &evaluate.Recorder{}}
 	core := &plugin.Plugin{Executor: exec}
 	if err := core.PreBind(data.LeaseID, nowMillis); err != nil {
@@ -480,7 +506,7 @@ func (p *Plugin) Bind(ctx context.Context, state framework.CycleState, pod *v1.P
 		return framework.NewStatus(framework.Skip, "no_adapter_lease")
 	}
 	if err := p.bindFunc(modelPod, data.Placement); err != nil {
-		p.failLease(data.LeaseID, p.nowMillis())
+		p.failLease(ctx, data.LeaseID, p.nowMillis())
 		if state != nil {
 			state.Delete(stateKey)
 		}

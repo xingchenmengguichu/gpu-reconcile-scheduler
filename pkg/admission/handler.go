@@ -7,12 +7,14 @@
 package admission
 
 import (
+	"context"
 	"crypto/subtle"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/api/protocol"
@@ -37,9 +39,14 @@ type Config struct {
 	// AllowRequestCards accepts cards from the request body. This is an explicit
 	// insecure development mode: callers can forge capacity and measurements.
 	AllowRequestCards bool
-	// Token enables bearer authentication on the admission and status routes
-	// when non-empty. Health, readiness, and metrics probes stay unauthenticated.
+	// Token enables a single shared bearer token on the admission and status
+	// routes when non-empty. Health, readiness, and metrics probes stay
+	// unauthenticated.
 	Token string
+	// Callers replaces Token with named bearer identities, optional tenant
+	// allow-lists, per-lease caller ownership, and audit attribution. Token and
+	// Callers are mutually exclusive.
+	Callers []Caller
 	// Registry receives admission metrics; nil creates a private registry.
 	Registry *metrics.Registry
 	// Ready returns a non-nil error when /readyz should return 503.
@@ -56,6 +63,7 @@ type Handler struct {
 	cards             CardSource
 	allowRequestCards bool
 	token             string
+	callers           []Caller
 	registry          *metrics.Registry
 	ready             func() error
 	now               func() int64
@@ -65,10 +73,11 @@ type Handler struct {
 // caller supplies pod, card_id, and node; the legacy card field is rejected.
 // The card field is only accepted when AllowRequestCards is explicitly set.
 type AdmitRequest struct {
-	Pod    protocol.Pod  `json:"pod"`
-	CardID string        `json:"card_id,omitempty"`
-	Node   string        `json:"node,omitempty"`
-	Card   protocol.Card `json:"card,omitempty"`
+	Pod       protocol.Pod  `json:"pod"`
+	CardID    string        `json:"card_id,omitempty"`
+	Node      string        `json:"node,omitempty"`
+	Card      protocol.Card `json:"card,omitempty"`
+	RequestID string        `json:"request_id,omitempty"`
 }
 
 // LeaseIDRequest is the /complete and /abort request body.
@@ -90,11 +99,15 @@ type LeaseView struct {
 	Slices           int    `json:"slices"`
 	Tenant           string `json:"tenant"`
 	Sensitive        bool   `json:"sensitive"`
+	RequestID        string `json:"request_id,omitempty"`
+	Caller           string `json:"caller,omitempty"`
 }
 
-// LeaseResponse wraps one lease in a response.
+// LeaseResponse wraps one lease in a response. Replayed is true when a create
+// request with a previously used request_id returned the original lease.
 type LeaseResponse struct {
-	Lease LeaseView `json:"lease"`
+	Lease    LeaseView `json:"lease"`
+	Replayed bool      `json:"replayed,omitempty"`
 }
 
 // StatusResponse reports the journal position and lease counts.
@@ -119,6 +132,14 @@ func NewHandler(cfg Config) (*Handler, error) {
 	if cfg.Cards == nil && !cfg.AllowRequestCards {
 		return nil, fmt.Errorf("admission: a card source is required unless request cards are explicitly allowed")
 	}
+	if cfg.Token != "" && len(cfg.Callers) > 0 {
+		return nil, fmt.Errorf("admission: token and callers are mutually exclusive")
+	}
+	if len(cfg.Callers) > 0 {
+		if err := ValidateCallers(cfg.Callers); err != nil {
+			return nil, err
+		}
+	}
 	if cfg.Now == nil {
 		cfg.Now = func() int64 { return time.Now().UnixMilli() }
 	}
@@ -133,6 +154,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		cards:             cfg.Cards,
 		allowRequestCards: cfg.AllowRequestCards,
 		token:             cfg.Token,
+		callers:           append([]Caller(nil), cfg.Callers...),
 		registry:          registry,
 		ready:             cfg.Ready,
 		now:               cfg.Now,
@@ -211,6 +233,8 @@ func statusCodeName(status int) string {
 		return "bad_request"
 	case http.StatusUnauthorized:
 		return "unauthorized"
+	case http.StatusForbidden:
+		return "forbidden"
 	case http.StatusNotFound:
 		return "not_found"
 	case http.StatusMethodNotAllowed:
@@ -276,16 +300,65 @@ func (h *Handler) updateGauges() error {
 	return nil
 }
 
+type callerIdentity struct {
+	Name    string
+	Tenants []string
+}
+
+type callerContextKey struct{}
+
+func identityFrom(r *http.Request) callerIdentity {
+	if r == nil {
+		return callerIdentity{}
+	}
+	identity, _ := r.Context().Value(callerContextKey{}).(callerIdentity)
+	return identity
+}
+
+func (id callerIdentity) allowsTenant(tenant string) bool {
+	return Caller{Name: id.Name, Tenants: id.Tenants}.allowsTenant(tenant)
+}
+
+func bearerToken(r *http.Request) (string, bool) {
+	const prefix = "Bearer "
+	auth := r.Header.Get("Authorization")
+	if len(auth) <= len(prefix) || !strings.HasPrefix(auth, prefix) {
+		return "", false
+	}
+	return auth[len(prefix):], true
+}
+
 func (h *Handler) authorize(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		if h.token != "" {
-			const prefix = "Bearer "
-			auth := r.Header.Get("Authorization")
-			if len(auth) != len(prefix)+len(h.token) || auth[:len(prefix)] != prefix ||
-				subtle.ConstantTimeCompare([]byte(auth[len(prefix):]), []byte(h.token)) != 1 {
+		identity := callerIdentity{}
+		switch {
+		case len(h.callers) > 0:
+			token, ok := bearerToken(r)
+			if !ok {
 				writeError(w, http.StatusUnauthorized, "unauthorized")
 				return
 			}
+			matched := false
+			for _, caller := range h.callers {
+				if subtle.ConstantTimeCompare([]byte(token), []byte(caller.Token)) == 1 {
+					identity = callerIdentity{Name: caller.Name, Tenants: append([]string(nil), caller.Tenants...)}
+					matched = true
+				}
+			}
+			if !matched {
+				writeError(w, http.StatusUnauthorized, "unauthorized")
+				return
+			}
+		case h.token != "":
+			token, ok := bearerToken(r)
+			if !ok || subtle.ConstantTimeCompare([]byte(token), []byte(h.token)) != 1 {
+				writeError(w, http.StatusUnauthorized, "unauthorized")
+				return
+			}
+			identity = callerIdentity{Name: "default"}
+		}
+		if identity.Name != "" {
+			r = r.WithContext(context.WithValue(r.Context(), callerContextKey{}, identity))
 		}
 		next(w, r)
 	}
@@ -310,6 +383,15 @@ func (h *Handler) admitRequest(w http.ResponseWriter, r *http.Request, reserve b
 	}
 	if err := validatePod(req.Pod); err != nil {
 		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := validateRequestID(req.RequestID); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	identity := identityFrom(r)
+	if identity.Name != "" && !identity.allowsTenant(req.Pod.Tenant) {
+		writeError(w, http.StatusForbidden, fmt.Sprintf("caller %q is not allowed to admit tenant %q", identity.Name, req.Pod.Tenant))
 		return
 	}
 	now := h.now()
@@ -364,40 +446,52 @@ func (h *Handler) admitRequest(w http.ResponseWriter, r *http.Request, reserve b
 		return nil
 	}
 	var created model.Lease
+	replayed := false
 	var err error
+	opts := lease.CreateOptions{RequestID: req.RequestID, Caller: identity.Name, Check: check}
 	if reserve {
-		created, err = h.store.ReserveWithCheck(pod, placement, card, now, check)
+		created, replayed, err = h.store.ReserveWithOptions(pod, placement, card, now, opts)
 	} else {
-		created, err = h.store.AdmitWithCheck(pod, placement, card, now, check)
+		created, replayed, err = h.store.AdmitWithOptions(pod, placement, card, now, opts)
 	}
 	if err != nil {
 		writeLeaseError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, LeaseResponse{Lease: toLeaseView(created)})
+	writeJSON(w, http.StatusOK, LeaseResponse{Lease: toLeaseView(created), Replayed: replayed})
 }
 
 func (h *Handler) complete(w http.ResponseWriter, r *http.Request) {
-	h.transition(w, r, h.store.Complete)
+	h.transition(w, r, func(leaseID, caller string, now int64) (model.Lease, error) {
+		return h.store.CompleteAs(leaseID, caller, now)
+	})
 }
 
 func (h *Handler) abort(w http.ResponseWriter, r *http.Request) {
-	h.transition(w, r, h.store.Abort)
+	h.transition(w, r, func(leaseID, caller string, now int64) (model.Lease, error) {
+		return h.store.AbortAs(leaseID, caller, now)
+	})
 }
 
 func (h *Handler) activate(w http.ResponseWriter, r *http.Request) {
-	h.transition(w, r, h.store.Activate)
+	h.transition(w, r, func(leaseID, caller string, now int64) (model.Lease, error) {
+		return h.store.ActivateAs(leaseID, caller, now)
+	})
 }
 
 func (h *Handler) unreserve(w http.ResponseWriter, r *http.Request) {
-	h.transition(w, r, h.store.Unreserve)
+	h.transition(w, r, func(leaseID, caller string, now int64) (model.Lease, error) {
+		return h.store.UnreserveAs(leaseID, caller, now)
+	})
 }
 
 func (h *Handler) heartbeat(w http.ResponseWriter, r *http.Request) {
-	h.transition(w, r, h.store.MarkActive)
+	h.transition(w, r, func(leaseID, caller string, now int64) (model.Lease, error) {
+		return h.store.MarkActiveAs(leaseID, caller, now)
+	})
 }
 
-func (h *Handler) transition(w http.ResponseWriter, r *http.Request, apply func(string, int64) (model.Lease, error)) {
+func (h *Handler) transition(w http.ResponseWriter, r *http.Request, apply func(string, string, int64) (model.Lease, error)) {
 	if !requireMethod(w, r, http.MethodPost) {
 		return
 	}
@@ -415,7 +509,8 @@ func (h *Handler) transition(w http.ResponseWriter, r *http.Request, apply func(
 		writeError(w, http.StatusInternalServerError, "admission: clock returned a negative timestamp")
 		return
 	}
-	updated, err := apply(req.LeaseID, now)
+	caller := identityFrom(r).Name
+	updated, err := apply(req.LeaseID, caller, now)
 	if err != nil {
 		writeLeaseError(w, err)
 		return
@@ -494,6 +589,8 @@ func writeLeaseError(w http.ResponseWriter, err error) {
 	switch {
 	case errors.Is(err, lease.ErrLeaseNotFound):
 		writeError(w, http.StatusNotFound, err.Error())
+	case errors.Is(err, lease.ErrForbidden):
+		writeError(w, http.StatusForbidden, err.Error())
 	case errors.Is(err, lease.ErrInvalidTransition), errors.Is(err, lease.ErrConflict), errors.Is(err, lease.ErrCapacity),
 		errors.Is(err, lease.ErrClockRegression):
 		writeError(w, http.StatusConflict, err.Error())
@@ -529,6 +626,21 @@ func validatePod(p protocol.Pod) error {
 	}
 	if p.Priority < 0 {
 		return fmt.Errorf("pod %q has a negative priority", p.ID)
+	}
+	return nil
+}
+
+func validateRequestID(requestID string) error {
+	if requestID == "" {
+		return nil
+	}
+	if len(requestID) > 128 {
+		return fmt.Errorf("request_id must be at most 128 bytes")
+	}
+	for _, r := range requestID {
+		if r < 0x21 || r > 0x7e {
+			return fmt.Errorf("request_id must contain printable non-space ASCII characters")
+		}
 	}
 	return nil
 }
@@ -584,5 +696,6 @@ func toLeaseView(l model.Lease) LeaseView {
 		State: string(l.State), StartMillis: l.StartMillis, EndMillis: l.EndMillis,
 		LastActiveMillis: l.LastActiveMillis, MemoryMiB: l.MemoryMiB, Slices: l.Slices,
 		Tenant: l.Tenant, Sensitive: l.Sensitive,
+		RequestID: l.RequestID, Caller: l.Caller,
 	}
 }

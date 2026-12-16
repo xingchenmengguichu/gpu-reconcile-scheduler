@@ -22,6 +22,7 @@ type ServerOptions struct {
 	Cards             CardSource
 	AllowRequestCards bool
 	Token             string
+	Callers           []Caller
 	TLSCert           string
 	TLSKey            string
 	IdleAfterMillis   int64
@@ -39,6 +40,9 @@ func (o ServerOptions) validate() error {
 	}
 	if (o.TLSCert == "") != (o.TLSKey == "") {
 		return fmt.Errorf("admission: TLS certificate and key are required together")
+	}
+	if o.Token != "" && len(o.Callers) > 0 {
+		return fmt.Errorf("admission: token and callers are mutually exclusive")
 	}
 	if o.Gate.MarginMiB < 0 {
 		return fmt.Errorf("admission: margin must be >= 0")
@@ -123,6 +127,7 @@ func Run(ctx context.Context, opts ServerOptions) error {
 		Cards:             opts.Cards,
 		AllowRequestCards: opts.AllowRequestCards,
 		Token:             opts.Token,
+		Callers:           opts.Callers,
 		Ready: func() error {
 			if !ready.Load() {
 				return fmt.Errorf("admission: not ready")
