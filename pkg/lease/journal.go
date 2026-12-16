@@ -608,6 +608,54 @@ func callerAllowed(current model.Lease, caller string) bool {
 	return caller == "" || current.Caller == "" || current.Caller == caller
 }
 
+// TransitionOptions configures an idempotent lifecycle transition. RequestID
+// is optional; the most recent keyed transition on a lease is persisted and an
+// identical retry with the same RequestID and Kind returns the resulting lease
+// without writing the journal. Caller enforces lease ownership.
+type TransitionOptions struct {
+	Caller    string
+	RequestID string
+	Kind      string
+}
+
+func (o TransitionOptions) withKind(kind string) (TransitionOptions, error) {
+	if o.Kind == "" {
+		o.Kind = kind
+	}
+	if o.Kind != kind {
+		return o, fmt.Errorf("lease: transition kind %q does not match %s", o.Kind, kind)
+	}
+	if len(o.RequestID) > 128 {
+		return o, fmt.Errorf("lease: request_id must be at most 128 bytes")
+	}
+	for _, r := range o.RequestID {
+		if r < 0x21 || r > 0x7e {
+			return o, fmt.Errorf("lease: request_id must contain printable non-space ASCII characters")
+		}
+	}
+	return o, nil
+}
+
+func transitionReplay(current model.Lease, opts TransitionOptions) (bool, error) {
+	if opts.RequestID == "" || current.LastTransitionRequestID != opts.RequestID {
+		return false, nil
+	}
+	if current.LastTransition == opts.Kind {
+		return true, nil
+	}
+	return false, fmt.Errorf("%w: request_id %q was already used for transition %q", ErrConflict, opts.RequestID, current.LastTransition)
+}
+
+func checkTransitionClock(current model.Lease, nowMillis int64) error {
+	if nowMillis < current.StartMillis {
+		return fmt.Errorf("%w: lease %q starts at %d, now is %d", ErrClockRegression, current.ID, current.StartMillis, nowMillis)
+	}
+	if nowMillis < current.LastActiveMillis {
+		return fmt.Errorf("%w: lease %q last active at %d, now is %d", ErrClockRegression, current.ID, current.LastActiveMillis, nowMillis)
+	}
+	return nil
+}
+
 // Activate moves a pending lease to active and persists the journal under the
 // writer lock. Unknown or non-pending leases and backwards clocks are rejected
 // without changing state.
@@ -615,33 +663,56 @@ func (s *Store) Activate(leaseID string, nowMillis int64) (model.Lease, error) {
 	return s.ActivateAs(leaseID, "", nowMillis)
 }
 
-// ActivateAs is Activate with caller ownership enforcement. An empty caller or
-// a lease with no recorded caller skips the ownership check for compatibility
-// with legacy journals.
+// ActivateAs is Activate with caller ownership enforcement.
 func (s *Store) ActivateAs(leaseID, caller string, nowMillis int64) (model.Lease, error) {
+	lease, _, err := s.ActivateWithOptions(leaseID, nowMillis, TransitionOptions{Caller: caller})
+	return lease, err
+}
+
+// ActivateWithOptions activates a pending lease with caller ownership and
+// optional idempotent replay.
+func (s *Store) ActivateWithOptions(leaseID string, nowMillis int64, opts TransitionOptions) (model.Lease, bool, error) {
+	opts, err := opts.withKind("activate")
+	if err != nil {
+		return model.Lease{}, false, err
+	}
 	if nowMillis < 0 {
-		return model.Lease{}, fmt.Errorf("lease: nowMillis must be >= 0")
+		return model.Lease{}, false, fmt.Errorf("lease: nowMillis must be >= 0")
 	}
 	var result model.Lease
-	err := s.withWriterLock(func() error {
+	replayed := false
+	err = s.withWriterLock(func() error {
 		if err := s.reloadLocked(); err != nil {
 			return err
 		}
-		if current, ok := s.manager.Get(leaseID); !ok {
+		current, ok := s.manager.Get(leaseID)
+		if !ok {
 			return fmt.Errorf("%w: %q", ErrLeaseNotFound, leaseID)
-		} else if !callerAllowed(current, caller) {
+		}
+		if !callerAllowed(current, opts.Caller) {
 			return fmt.Errorf("%w: lease %q", ErrForbidden, leaseID)
-		} else if current.State != model.LeasePending {
+		}
+		replay, err := transitionReplay(current, opts)
+		if err != nil {
+			return err
+		}
+		if replay {
+			result = current
+			replayed = true
+			return nil
+		}
+		if current.State != model.LeasePending {
 			return fmt.Errorf("%w: lease %q cannot move to %s", ErrInvalidTransition, leaseID, model.LeaseActive)
-		} else if nowMillis < current.StartMillis {
-			return fmt.Errorf("%w: lease %q starts at %d, now is %d", ErrClockRegression, leaseID, current.StartMillis, nowMillis)
+		}
+		if err := checkTransitionClock(current, nowMillis); err != nil {
+			return err
 		}
 		before := s.manager.Snapshot()
 		seq := s.manager.nextSequence()
-		updated, ok := s.manager.Activate(leaseID, nowMillis)
-		if !ok {
+		if _, ok := s.manager.Activate(leaseID, nowMillis); !ok {
 			return fmt.Errorf("%w: lease %q cannot move to %s", ErrInvalidTransition, leaseID, model.LeaseActive)
 		}
+		updated := s.manager.setTransitionMetadata(leaseID, opts.Kind, opts.RequestID)
 		if err := s.checkRevisionLocked(); err != nil {
 			_ = restoreWithSequence(s.manager, before, seq)
 			return err
@@ -655,9 +726,9 @@ func (s *Store) ActivateAs(leaseID, caller string, nowMillis int64) (model.Lease
 		return nil
 	})
 	if err != nil {
-		return model.Lease{}, err
+		return model.Lease{}, false, err
 	}
-	return result, nil
+	return result, replayed, nil
 }
 
 // Unreserve moves a pending lease to the failed terminal state.
@@ -667,7 +738,18 @@ func (s *Store) Unreserve(leaseID string, nowMillis int64) (model.Lease, error) 
 
 // UnreserveAs is Unreserve with caller ownership enforcement.
 func (s *Store) UnreserveAs(leaseID, caller string, nowMillis int64) (model.Lease, error) {
-	return s.transition(leaseID, caller, []model.LeaseState{model.LeasePending}, model.LeaseFailed, nowMillis)
+	lease, _, err := s.UnreserveWithOptions(leaseID, nowMillis, TransitionOptions{Caller: caller})
+	return lease, err
+}
+
+// UnreserveWithOptions moves a pending lease to failed with optional
+// idempotent replay.
+func (s *Store) UnreserveWithOptions(leaseID string, nowMillis int64, opts TransitionOptions) (model.Lease, bool, error) {
+	opts, err := opts.withKind("unreserve")
+	if err != nil {
+		return model.Lease{}, false, err
+	}
+	return s.transition(leaseID, []model.LeaseState{model.LeasePending}, model.LeaseFailed, nowMillis, opts)
 }
 
 // MarkActive records activity on an active or pending lease and persists the
@@ -679,11 +761,24 @@ func (s *Store) MarkActive(leaseID string, nowMillis int64) (model.Lease, error)
 
 // MarkActiveAs is MarkActive with caller ownership enforcement.
 func (s *Store) MarkActiveAs(leaseID, caller string, nowMillis int64) (model.Lease, error) {
+	lease, _, err := s.MarkActiveWithOptions(leaseID, nowMillis, TransitionOptions{Caller: caller})
+	return lease, err
+}
+
+// MarkActiveWithOptions records activity with caller ownership and optional
+// idempotent replay (a replay returns the prior lease without extending the
+// activity timestamp).
+func (s *Store) MarkActiveWithOptions(leaseID string, nowMillis int64, opts TransitionOptions) (model.Lease, bool, error) {
+	opts, err := opts.withKind("heartbeat")
+	if err != nil {
+		return model.Lease{}, false, err
+	}
 	if nowMillis < 0 {
-		return model.Lease{}, fmt.Errorf("lease: nowMillis must be >= 0")
+		return model.Lease{}, false, fmt.Errorf("lease: nowMillis must be >= 0")
 	}
 	var result model.Lease
-	err := s.withWriterLock(func() error {
+	replayed := false
+	err = s.withWriterLock(func() error {
 		if err := s.reloadLocked(); err != nil {
 			return err
 		}
@@ -691,21 +786,30 @@ func (s *Store) MarkActiveAs(leaseID, caller string, nowMillis int64) (model.Lea
 		if !ok {
 			return fmt.Errorf("%w: %q", ErrLeaseNotFound, leaseID)
 		}
-		if !callerAllowed(current, caller) {
+		if !callerAllowed(current, opts.Caller) {
 			return fmt.Errorf("%w: lease %q", ErrForbidden, leaseID)
+		}
+		replay, err := transitionReplay(current, opts)
+		if err != nil {
+			return err
+		}
+		if replay {
+			result = current
+			replayed = true
+			return nil
 		}
 		if current.State != model.LeaseActive && current.State != model.LeasePending {
 			return fmt.Errorf("%w: lease %q is terminal", ErrInvalidTransition, leaseID)
 		}
-		if nowMillis < current.StartMillis || nowMillis < current.LastActiveMillis {
-			return fmt.Errorf("%w: lease %q activity at %d, now is %d", ErrClockRegression, leaseID, current.LastActiveMillis, nowMillis)
+		if err := checkTransitionClock(current, nowMillis); err != nil {
+			return err
 		}
 		before := s.manager.Snapshot()
 		seq := s.manager.nextSequence()
 		if !s.manager.MarkActive(leaseID, nowMillis) {
 			return fmt.Errorf("%w: lease %q cannot be marked active", ErrInvalidTransition, leaseID)
 		}
-		updated, _ := s.manager.Get(leaseID)
+		updated := s.manager.setTransitionMetadata(leaseID, opts.Kind, opts.RequestID)
 		if err := s.checkRevisionLocked(); err != nil {
 			_ = restoreWithSequence(s.manager, before, seq)
 			return err
@@ -719,9 +823,9 @@ func (s *Store) MarkActiveAs(leaseID, caller string, nowMillis int64) (model.Lea
 		return nil
 	})
 	if err != nil {
-		return model.Lease{}, err
+		return model.Lease{}, false, err
 	}
-	return result, nil
+	return result, replayed, nil
 }
 
 // Complete moves an active lease to the released terminal state and persists
@@ -733,7 +837,18 @@ func (s *Store) Complete(leaseID string, nowMillis int64) (model.Lease, error) {
 
 // CompleteAs is Complete with caller ownership enforcement.
 func (s *Store) CompleteAs(leaseID, caller string, nowMillis int64) (model.Lease, error) {
-	return s.transition(leaseID, caller, []model.LeaseState{model.LeaseActive}, model.LeaseReleased, nowMillis)
+	lease, _, err := s.CompleteWithOptions(leaseID, nowMillis, TransitionOptions{Caller: caller})
+	return lease, err
+}
+
+// CompleteWithOptions completes an active lease with optional idempotent
+// replay.
+func (s *Store) CompleteWithOptions(leaseID string, nowMillis int64, opts TransitionOptions) (model.Lease, bool, error) {
+	opts, err := opts.withKind("complete")
+	if err != nil {
+		return model.Lease{}, false, err
+	}
+	return s.transition(leaseID, []model.LeaseState{model.LeaseActive}, model.LeaseReleased, nowMillis, opts)
 }
 
 // Abort moves an active or pending lease to the failed terminal state and
@@ -745,39 +860,60 @@ func (s *Store) Abort(leaseID string, nowMillis int64) (model.Lease, error) {
 
 // AbortAs is Abort with caller ownership enforcement.
 func (s *Store) AbortAs(leaseID, caller string, nowMillis int64) (model.Lease, error) {
-	return s.transition(leaseID, caller,
+	lease, _, err := s.AbortWithOptions(leaseID, nowMillis, TransitionOptions{Caller: caller})
+	return lease, err
+}
+
+// AbortWithOptions fails an active or pending lease with optional idempotent
+// replay.
+func (s *Store) AbortWithOptions(leaseID string, nowMillis int64, opts TransitionOptions) (model.Lease, bool, error) {
+	opts, err := opts.withKind("abort")
+	if err != nil {
+		return model.Lease{}, false, err
+	}
+	return s.transition(leaseID,
 		[]model.LeaseState{model.LeaseActive, model.LeasePending},
 		model.LeaseFailed,
 		nowMillis,
+		opts,
 	)
 }
 
-func (s *Store) transition(leaseID, caller string, allowed []model.LeaseState, target model.LeaseState, nowMillis int64) (model.Lease, error) {
+func (s *Store) transition(leaseID string, allowed []model.LeaseState, target model.LeaseState, nowMillis int64, opts TransitionOptions) (model.Lease, bool, error) {
 	if nowMillis < 0 {
-		return model.Lease{}, fmt.Errorf("lease: nowMillis must be >= 0")
+		return model.Lease{}, false, fmt.Errorf("lease: nowMillis must be >= 0")
 	}
 	var result model.Lease
+	replayed := false
 	err := s.withWriterLock(func() error {
 		if err := s.reloadLocked(); err != nil {
 			return err
 		}
-		if current, exists := s.manager.Get(leaseID); exists {
-			if !callerAllowed(current, caller) {
-				return fmt.Errorf("%w: lease %q", ErrForbidden, leaseID)
-			}
-			if nowMillis < current.StartMillis {
-				return fmt.Errorf("%w: lease %q starts at %d, now is %d", ErrClockRegression, leaseID, current.StartMillis, nowMillis)
-			}
+		current, exists := s.manager.Get(leaseID)
+		if !exists {
+			return fmt.Errorf("%w: %q", ErrLeaseNotFound, leaseID)
+		}
+		if !callerAllowed(current, opts.Caller) {
+			return fmt.Errorf("%w: lease %q", ErrForbidden, leaseID)
+		}
+		replay, err := transitionReplay(current, opts)
+		if err != nil {
+			return err
+		}
+		if replay {
+			result = current
+			replayed = true
+			return nil
+		}
+		if err := checkTransitionClock(current, nowMillis); err != nil {
+			return err
 		}
 		before := s.manager.Snapshot()
 		seq := s.manager.nextSequence()
-		lease, ok := s.manager.Claim(leaseID, allowed, target, nowMillis)
-		if !ok {
-			if _, exists := s.manager.Get(leaseID); !exists {
-				return fmt.Errorf("%w: %q", ErrLeaseNotFound, leaseID)
-			}
+		if _, ok := s.manager.Claim(leaseID, allowed, target, nowMillis); !ok {
 			return fmt.Errorf("%w: lease %q cannot move to %s", ErrInvalidTransition, leaseID, target)
 		}
+		updated := s.manager.setTransitionMetadata(leaseID, opts.Kind, opts.RequestID)
 		if err := s.checkRevisionLocked(); err != nil {
 			_ = restoreWithSequence(s.manager, before, seq)
 			return err
@@ -787,13 +923,13 @@ func (s *Store) transition(leaseID, caller string, allowed []model.LeaseState, t
 			return fmt.Errorf("lease: persist %s: %w", target, err)
 		}
 		s.revision++
-		result = lease
+		result = updated
 		return nil
 	})
 	if err != nil {
-		return model.Lease{}, err
+		return model.Lease{}, false, err
 	}
-	return result, nil
+	return result, replayed, nil
 }
 
 // Reclaim expires active or pending leases that have been idle for at least

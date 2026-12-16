@@ -97,6 +97,11 @@ type Lease struct {
 	RequestID string `json:"request_id,omitempty"`
 	// Caller records the authenticated identity that created the lease.
 	Caller string `json:"caller,omitempty"`
+	// LastTransition and LastTransitionRequestID record the most recent
+	// lifecycle transition that carried an idempotency key, so an identical
+	// transition retry can replay the resulting lease.
+	LastTransition          string `json:"last_transition,omitempty"`
+	LastTransitionRequestID string `json:"last_transition_request_id,omitempty"`
 }
 
 // Snapshot is an immutable view of the directory at one instant.

@@ -7,6 +7,8 @@ package client
 import (
 	"bytes"
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -139,34 +141,73 @@ func (c *Client) Reserve(ctx context.Context, req admission.AdmitRequest) (admis
 	return resp, err
 }
 
+// NewRequestID returns a random 128-bit lowercase hex idempotency key suitable
+// for create and lifecycle transition requests.
+func NewRequestID() (string, error) {
+	var data [16]byte
+	if _, err := rand.Read(data[:]); err != nil {
+		return "", fmt.Errorf("admission client: generate request id: %w", err)
+	}
+	return hex.EncodeToString(data[:]), nil
+}
+
 // Activate moves a pending lease to active.
 func (c *Client) Activate(ctx context.Context, leaseID string) (admission.LeaseResponse, error) {
-	return c.transition(ctx, "/activate", leaseID)
+	return c.transition(ctx, "/activate", leaseID, "")
+}
+
+// ActivateWithRequestID moves a pending lease to active with an idempotency
+// key. Replaying the same key against the latest transition returns the same
+// lease with Replayed=true.
+func (c *Client) ActivateWithRequestID(ctx context.Context, leaseID, requestID string) (admission.LeaseResponse, error) {
+	return c.transition(ctx, "/activate", leaseID, requestID)
 }
 
 // Unreserve moves a pending lease to failed.
 func (c *Client) Unreserve(ctx context.Context, leaseID string) (admission.LeaseResponse, error) {
-	return c.transition(ctx, "/unreserve", leaseID)
+	return c.transition(ctx, "/unreserve", leaseID, "")
+}
+
+// UnreserveWithRequestID moves a pending lease to failed with an idempotency
+// key.
+func (c *Client) UnreserveWithRequestID(ctx context.Context, leaseID, requestID string) (admission.LeaseResponse, error) {
+	return c.transition(ctx, "/unreserve", leaseID, requestID)
 }
 
 // Complete releases an active lease.
 func (c *Client) Complete(ctx context.Context, leaseID string) (admission.LeaseResponse, error) {
-	return c.transition(ctx, "/complete", leaseID)
+	return c.transition(ctx, "/complete", leaseID, "")
+}
+
+// CompleteWithRequestID releases an active lease with an idempotency key.
+func (c *Client) CompleteWithRequestID(ctx context.Context, leaseID, requestID string) (admission.LeaseResponse, error) {
+	return c.transition(ctx, "/complete", leaseID, requestID)
 }
 
 // Abort moves an active or pending lease to failed.
 func (c *Client) Abort(ctx context.Context, leaseID string) (admission.LeaseResponse, error) {
-	return c.transition(ctx, "/abort", leaseID)
+	return c.transition(ctx, "/abort", leaseID, "")
+}
+
+// AbortWithRequestID fails an active or pending lease with an idempotency key.
+func (c *Client) AbortWithRequestID(ctx context.Context, leaseID, requestID string) (admission.LeaseResponse, error) {
+	return c.transition(ctx, "/abort", leaseID, requestID)
 }
 
 // Heartbeat records activity on a live lease.
 func (c *Client) Heartbeat(ctx context.Context, leaseID string) (admission.LeaseResponse, error) {
-	return c.transition(ctx, "/heartbeat", leaseID)
+	return c.transition(ctx, "/heartbeat", leaseID, "")
 }
 
-func (c *Client) transition(ctx context.Context, path, leaseID string) (admission.LeaseResponse, error) {
+// HeartbeatWithRequestID records activity with an idempotency key. A replay
+// returns the prior lease without extending the activity timestamp.
+func (c *Client) HeartbeatWithRequestID(ctx context.Context, leaseID, requestID string) (admission.LeaseResponse, error) {
+	return c.transition(ctx, "/heartbeat", leaseID, requestID)
+}
+
+func (c *Client) transition(ctx context.Context, path, leaseID, requestID string) (admission.LeaseResponse, error) {
 	var resp admission.LeaseResponse
-	err := c.do(ctx, http.MethodPost, path, admission.LeaseIDRequest{LeaseID: leaseID}, &resp)
+	err := c.do(ctx, http.MethodPost, path, admission.LeaseIDRequest{LeaseID: leaseID, RequestID: requestID}, &resp)
 	return resp, err
 }
 
@@ -227,7 +268,12 @@ func (c *Client) ReservePod(ctx context.Context, pod model.Pod, node, cardID, re
 
 // ActivateLease activates a pending lease and returns the shared model.
 func (c *Client) ActivateLease(ctx context.Context, leaseID string) (model.Lease, error) {
-	resp, err := c.Activate(ctx, leaseID)
+	return c.ActivateLeaseWithRequestID(ctx, leaseID, "")
+}
+
+// ActivateLeaseWithRequestID activates a pending lease with an idempotency key.
+func (c *Client) ActivateLeaseWithRequestID(ctx context.Context, leaseID, requestID string) (model.Lease, error) {
+	resp, err := c.ActivateWithRequestID(ctx, leaseID, requestID)
 	if err != nil {
 		return model.Lease{}, err
 	}
@@ -236,7 +282,12 @@ func (c *Client) ActivateLease(ctx context.Context, leaseID string) (model.Lease
 
 // UnreserveLease releases a pending lease and returns the shared model.
 func (c *Client) UnreserveLease(ctx context.Context, leaseID string) (model.Lease, error) {
-	resp, err := c.Unreserve(ctx, leaseID)
+	return c.UnreserveLeaseWithRequestID(ctx, leaseID, "")
+}
+
+// UnreserveLeaseWithRequestID releases a pending lease with an idempotency key.
+func (c *Client) UnreserveLeaseWithRequestID(ctx context.Context, leaseID, requestID string) (model.Lease, error) {
+	resp, err := c.UnreserveWithRequestID(ctx, leaseID, requestID)
 	if err != nil {
 		return model.Lease{}, err
 	}
@@ -245,7 +296,12 @@ func (c *Client) UnreserveLease(ctx context.Context, leaseID string) (model.Leas
 
 // CompleteLease completes an active lease and returns the shared model.
 func (c *Client) CompleteLease(ctx context.Context, leaseID string) (model.Lease, error) {
-	resp, err := c.Complete(ctx, leaseID)
+	return c.CompleteLeaseWithRequestID(ctx, leaseID, "")
+}
+
+// CompleteLeaseWithRequestID completes an active lease with an idempotency key.
+func (c *Client) CompleteLeaseWithRequestID(ctx context.Context, leaseID, requestID string) (model.Lease, error) {
+	resp, err := c.CompleteWithRequestID(ctx, leaseID, requestID)
 	if err != nil {
 		return model.Lease{}, err
 	}
@@ -254,7 +310,12 @@ func (c *Client) CompleteLease(ctx context.Context, leaseID string) (model.Lease
 
 // AbortLease fails a live lease and returns the shared model.
 func (c *Client) AbortLease(ctx context.Context, leaseID string) (model.Lease, error) {
-	resp, err := c.Abort(ctx, leaseID)
+	return c.AbortLeaseWithRequestID(ctx, leaseID, "")
+}
+
+// AbortLeaseWithRequestID fails a live lease with an idempotency key.
+func (c *Client) AbortLeaseWithRequestID(ctx context.Context, leaseID, requestID string) (model.Lease, error) {
+	resp, err := c.AbortWithRequestID(ctx, leaseID, requestID)
 	if err != nil {
 		return model.Lease{}, err
 	}
@@ -263,7 +324,12 @@ func (c *Client) AbortLease(ctx context.Context, leaseID string) (model.Lease, e
 
 // HeartbeatLease refreshes a live lease and returns the shared model.
 func (c *Client) HeartbeatLease(ctx context.Context, leaseID string) (model.Lease, error) {
-	resp, err := c.Heartbeat(ctx, leaseID)
+	return c.HeartbeatLeaseWithRequestID(ctx, leaseID, "")
+}
+
+// HeartbeatLeaseWithRequestID refreshes a live lease with an idempotency key.
+func (c *Client) HeartbeatLeaseWithRequestID(ctx context.Context, leaseID, requestID string) (model.Lease, error) {
+	resp, err := c.HeartbeatWithRequestID(ctx, leaseID, requestID)
 	if err != nil {
 		return model.Lease{}, err
 	}

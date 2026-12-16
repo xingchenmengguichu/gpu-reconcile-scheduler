@@ -203,3 +203,49 @@ func TestClientReservePodAbortLease(t *testing.T) {
 		t.Fatalf("aborted state = %q, want failed", aborted.State)
 	}
 }
+
+func TestClientTransitionRequestIDs(t *testing.T) {
+	server, _ := newServer(t)
+	ctx := context.Background()
+	c, err := New(server.URL, "secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	admitted, err := c.Admit(ctx, admission.AdmitRequest{
+		Pod:       protocol.Pod{ID: "pod-client-idem", Slices: 1, MemoryMiB: 1024},
+		Card:      testCard(),
+		RequestID: "client-create-idem",
+	})
+	if err != nil {
+		t.Fatalf("admit: %v", err)
+	}
+	first, err := c.CompleteWithRequestID(ctx, admitted.Lease.ID, "client-complete-idem")
+	if err != nil {
+		t.Fatalf("complete with request id: %v", err)
+	}
+	if first.Replayed || first.Lease.State != string(model.LeaseReleased) {
+		t.Fatalf("complete response = %+v", first)
+	}
+	second, err := c.CompleteWithRequestID(ctx, admitted.Lease.ID, "client-complete-idem")
+	if err != nil {
+		t.Fatalf("complete replay: %v", err)
+	}
+	if !second.Replayed || second.Lease.EndMillis != first.Lease.EndMillis {
+		t.Fatalf("complete replay = %+v", second)
+	}
+	lease, err := c.CompleteLeaseWithRequestID(ctx, admitted.Lease.ID, "client-complete-idem")
+	if err != nil || lease.State != model.LeaseReleased {
+		t.Fatalf("model complete replay = %+v err=%v", lease, err)
+	}
+	firstID, err := NewRequestID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	secondID, err := NewRequestID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(firstID) != 32 || firstID == secondID {
+		t.Fatalf("request ids = %q, %q", firstID, secondID)
+	}
+}

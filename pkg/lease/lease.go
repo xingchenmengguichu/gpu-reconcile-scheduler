@@ -179,6 +179,26 @@ func (m *Manager) MarkActive(id string, nowMillis int64) bool {
 	return true
 }
 
+// setTransitionMetadata records or clears the idempotency metadata for the
+// most recent transition on a lease.
+func (m *Manager) setTransitionMetadata(id, kind, requestID string) model.Lease {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	l, ok := m.leases[id]
+	if !ok {
+		return l
+	}
+	if requestID == "" {
+		l.LastTransition = ""
+		l.LastTransitionRequestID = ""
+	} else {
+		l.LastTransition = kind
+		l.LastTransitionRequestID = requestID
+	}
+	m.leases[id] = l
+	return l
+}
+
 // Reclaim returns active or pending leases idle for at least idleAfterMillis
 // and moves them to the expired state. A pending lease uses the same window as
 // a reservation timeout. The caller must return their capacity; the reference
@@ -252,6 +272,16 @@ func (m *Manager) Restore(leases []model.Lease) error {
 				return fmt.Errorf("lease: request_id %q is shared by %q and %q", l.RequestID, previous, l.ID)
 			}
 			requestIDs[l.RequestID] = l.ID
+		}
+		if l.LastTransitionRequestID != "" && l.LastTransition == "" {
+			return fmt.Errorf("lease: %q has a transition request_id without a transition kind", l.ID)
+		}
+		if l.LastTransition != "" {
+			switch l.LastTransition {
+			case "activate", "unreserve", "complete", "abort", "heartbeat":
+			default:
+				return fmt.Errorf("lease: %q has unknown last transition %q", l.ID, l.LastTransition)
+			}
 		}
 		if l.MemoryMiB < 0 || l.Slices < 0 {
 			return fmt.Errorf("lease: %q has a negative resource", l.ID)

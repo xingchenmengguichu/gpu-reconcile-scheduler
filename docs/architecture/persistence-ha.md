@@ -155,7 +155,10 @@ journal-backed admission API from `pkg/admission`:
   later transitions. `/admit` and `/reserve` accept an optional `request_id`
   persisted on the lease; an identical retry returns the original lease with
   `replayed=true` without advancing the journal revision, while a different
-  payload or caller conflicts;
+  payload or caller conflicts. Lifecycle transitions persist the most recent
+  keyed `last_transition`/`last_transition_request_id` and replay an identical
+  retry without rewriting the journal; a different kind or caller conflicts,
+  and an unkeyed transition clears the prior key;
 - `pkg/admission/client` wraps the HTTP API with timeout, strict decoding, and
   typed lifecycle helpers. The tagged kube-scheduler adapter can delegate
   Reserve/PreBind/Unreserve lease ownership to `serve` through
@@ -302,8 +305,15 @@ bash hack/verify-kustomize.sh
   and `TestStoreConcurrentIdempotentAdmit` cover idempotent replay, conflict and
   caller checks, cross-store serialization, and caller ownership.
 - `TestAdmissionCallerIdentityTenantAndOwnership`, `TestAdmissionRequestIDIdempotency`,
+  `TestAdmissionTransitionRequestIDIdempotency`, `TestAdmissionReserveActivateReplayAndAudit`,
   `TestLoadCallersFile`, and `pkg/admission/client` tests cover named callers,
-  tenant restrictions, replay wire responses, and the HTTP client.
+  tenant restrictions, create/transition replay wire responses, audit events,
+  and the HTTP client.
+- `TestTransitionRequestIDReplayCompleteAndReopen`,
+  `TestTransitionReplayAcrossLifecycleAndClock`,
+  `TestConcurrentDuplicateCompleteReplay`, and
+  `TestRestoreRejectsMalformedTransitionMetadata` cover transition idempotency,
+  persist/reopen, clock regression, conflicts, and legacy validation.
 - `TestAdapterUsesRemoteAdmissionLifecycle`, `TestAdapterRemoteBindFailureAbortsLease`,
   `TestAdapterRemoteUnreserveAbortsLease`, and
   `TestAdapterRemoteReserveIsIdempotentWithinCycle` (tagged module) cover the

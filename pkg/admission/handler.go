@@ -84,9 +84,11 @@ type AdmitRequest struct {
 	RequestID string        `json:"request_id,omitempty"`
 }
 
-// LeaseIDRequest is the /complete and /abort request body.
+// LeaseIDRequest is the lifecycle transition request body. RequestID is an
+// optional idempotency key for the most recent transition on the lease.
 type LeaseIDRequest struct {
-	LeaseID string `json:"lease_id"`
+	LeaseID   string `json:"lease_id"`
+	RequestID string `json:"request_id,omitempty"`
 }
 
 // LeaseView is the wire representation of a lease.
@@ -108,7 +110,8 @@ type LeaseView struct {
 }
 
 // LeaseResponse wraps one lease in a response. Replayed is true when a create
-// request with a previously used request_id returned the original lease.
+// or lifecycle transition with a previously used request_id returned the
+// already-applied lease.
 type LeaseResponse struct {
 	Lease    LeaseView `json:"lease"`
 	Replayed bool      `json:"replayed,omitempty"`
@@ -515,36 +518,36 @@ func (h *Handler) admitRequest(w http.ResponseWriter, r *http.Request, reserve b
 }
 
 func (h *Handler) complete(w http.ResponseWriter, r *http.Request) {
-	h.transition(w, r, "complete", func(leaseID, caller string, now int64) (model.Lease, error) {
-		return h.store.CompleteAs(leaseID, caller, now)
+	h.transition(w, r, "complete", func(leaseID string, now int64, opts lease.TransitionOptions) (model.Lease, bool, error) {
+		return h.store.CompleteWithOptions(leaseID, now, opts)
 	})
 }
 
 func (h *Handler) abort(w http.ResponseWriter, r *http.Request) {
-	h.transition(w, r, "abort", func(leaseID, caller string, now int64) (model.Lease, error) {
-		return h.store.AbortAs(leaseID, caller, now)
+	h.transition(w, r, "abort", func(leaseID string, now int64, opts lease.TransitionOptions) (model.Lease, bool, error) {
+		return h.store.AbortWithOptions(leaseID, now, opts)
 	})
 }
 
 func (h *Handler) activate(w http.ResponseWriter, r *http.Request) {
-	h.transition(w, r, "activate", func(leaseID, caller string, now int64) (model.Lease, error) {
-		return h.store.ActivateAs(leaseID, caller, now)
+	h.transition(w, r, "activate", func(leaseID string, now int64, opts lease.TransitionOptions) (model.Lease, bool, error) {
+		return h.store.ActivateWithOptions(leaseID, now, opts)
 	})
 }
 
 func (h *Handler) unreserve(w http.ResponseWriter, r *http.Request) {
-	h.transition(w, r, "unreserve", func(leaseID, caller string, now int64) (model.Lease, error) {
-		return h.store.UnreserveAs(leaseID, caller, now)
+	h.transition(w, r, "unreserve", func(leaseID string, now int64, opts lease.TransitionOptions) (model.Lease, bool, error) {
+		return h.store.UnreserveWithOptions(leaseID, now, opts)
 	})
 }
 
 func (h *Handler) heartbeat(w http.ResponseWriter, r *http.Request) {
-	h.transition(w, r, "heartbeat", func(leaseID, caller string, now int64) (model.Lease, error) {
-		return h.store.MarkActiveAs(leaseID, caller, now)
+	h.transition(w, r, "heartbeat", func(leaseID string, now int64, opts lease.TransitionOptions) (model.Lease, bool, error) {
+		return h.store.MarkActiveWithOptions(leaseID, now, opts)
 	})
 }
 
-func (h *Handler) transition(w http.ResponseWriter, r *http.Request, method string, apply func(string, string, int64) (model.Lease, error)) {
+func (h *Handler) transition(w http.ResponseWriter, r *http.Request, method string, apply func(string, int64, lease.TransitionOptions) (model.Lease, bool, error)) {
 	if !requireMethod(w, r, http.MethodPost) {
 		return
 	}
@@ -560,22 +563,32 @@ func (h *Handler) transition(w http.ResponseWriter, r *http.Request, method stri
 		return
 	}
 	if req.LeaseID == "" {
-		h.recordAudit(AuditEvent{AtMillis: now, Kind: method, Outcome: "error", Method: method, Caller: caller, Reason: "lease_id is required"})
+		h.recordAudit(AuditEvent{AtMillis: now, Kind: method, Outcome: "error", Method: method, Caller: caller, RequestID: req.RequestID, Reason: "lease_id is required"})
 		writeError(w, http.StatusBadRequest, "lease_id is required")
 		return
 	}
-	updated, err := apply(req.LeaseID, caller, now)
+	if err := validateRequestID(req.RequestID); err != nil {
+		h.recordAudit(AuditEvent{AtMillis: now, Kind: method, Outcome: "error", Method: method, Caller: caller, RequestID: req.RequestID, LeaseID: req.LeaseID, Reason: err.Error()})
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	opts := lease.TransitionOptions{Caller: caller, RequestID: req.RequestID, Kind: method}
+	updated, replayed, err := apply(req.LeaseID, now, opts)
 	if err != nil {
-		h.recordAudit(AuditEvent{AtMillis: now, Kind: method, Outcome: "error", Method: method, Caller: caller, LeaseID: req.LeaseID, Reason: err.Error()})
+		h.recordAudit(AuditEvent{AtMillis: now, Kind: method, Outcome: "error", Method: method, Caller: caller, RequestID: req.RequestID, LeaseID: req.LeaseID, Reason: err.Error()})
 		writeLeaseError(w, err)
 		return
 	}
+	outcome := "ok"
+	if replayed {
+		outcome = "replay"
+	}
 	h.recordAudit(AuditEvent{
-		AtMillis: now, Kind: method, Outcome: "ok", Method: method, Caller: caller,
+		AtMillis: now, Kind: method, Outcome: outcome, Method: method, Caller: caller, RequestID: req.RequestID,
 		PodID: updated.PodID, CardID: updated.Placement.CardID, Node: updated.Placement.Node,
 		LeaseID: updated.ID, State: string(updated.State),
 	})
-	writeJSON(w, http.StatusOK, LeaseResponse{Lease: toLeaseView(updated)})
+	writeJSON(w, http.StatusOK, LeaseResponse{Lease: toLeaseView(updated), Replayed: replayed})
 }
 
 func (h *Handler) status(w http.ResponseWriter, r *http.Request) {

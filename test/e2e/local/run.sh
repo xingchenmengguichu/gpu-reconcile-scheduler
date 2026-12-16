@@ -310,9 +310,13 @@ grep -Fq '"id":"lease-1"' "$tmp/admit-replay.out" && grep -Fq '"replayed":true' 
   fail "serve idempotent replay did not return the original lease: $(cat "$tmp/admit-replay.out")"
 
 curl -fsS -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
-  --data '{"lease_id":"lease-1"}' "http://$serve_addr/complete" >"$tmp/complete.out"
+  --data '{"lease_id":"lease-1","request_id":"smoke-complete-1"}' "http://$serve_addr/complete" >"$tmp/complete.out"
 grep -Fq '"state":"released"' "$tmp/complete.out" ||
   fail "serve complete did not release the lease: $(cat "$tmp/complete.out")"
+curl -fsS -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
+  --data '{"lease_id":"lease-1","request_id":"smoke-complete-1"}' "http://$serve_addr/complete" >"$tmp/complete-replay.out"
+grep -Fq '"state":"released"' "$tmp/complete-replay.out" && grep -Fq '"replayed":true' "$tmp/complete-replay.out" ||
+  fail "serve complete replay did not return the released lease: $(cat "$tmp/complete-replay.out")"
 
 curl -fsS -H "Authorization: Bearer $token" "http://$serve_addr/status" >"$tmp/serve-status.out"
 grep -Fq '"live":0' "$tmp/serve-status.out" && grep -Fq '"terminal":1' "$tmp/serve-status.out" ||
