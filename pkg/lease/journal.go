@@ -717,6 +717,9 @@ func (s *Store) createLease(pod model.Pod, placement model.Placement, card model
 				if existing.RequestID != opts.RequestID {
 					continue
 				}
+				if opts.Caller != "" && !opts.Admin && existing.Caller != opts.Caller {
+					return fmt.Errorf("%w: request_id %q belongs to another caller", ErrForbidden, opts.RequestID)
+				}
 				if existing.PodID != pod.ID || existing.Placement != placement ||
 					existing.Slices != pod.Slices || existing.MemoryMiB != pod.MemoryMiB ||
 					existing.Tenant != pod.Tenant || existing.Sensitive != pod.Sensitive {
@@ -728,9 +731,6 @@ func (s *Store) createLease(pod model.Pod, placement model.Placement, card model
 						existing.DeadlineMillis != pod.DeadlineMillis {
 						return fmt.Errorf("%w: request_id %q was already used for a different request", ErrConflict, opts.RequestID)
 					}
-				}
-				if opts.Caller != "" && !opts.Admin && existing.Caller != opts.Caller {
-					return fmt.Errorf("%w: request_id %q belongs to another caller", ErrForbidden, opts.RequestID)
 				}
 				created = existing
 				replayed = true

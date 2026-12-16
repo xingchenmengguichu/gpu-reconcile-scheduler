@@ -141,10 +141,23 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 		}
 		return apiErr
 	}
-	if out == nil || len(bytes.TrimSpace(data)) == 0 {
+	if out == nil {
 		return nil
 	}
-	if err := json.Unmarshal(data, out); err != nil {
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 {
+		return fmt.Errorf("admission client: %s %s returned an empty JSON response", method, path)
+	}
+	decoder := json.NewDecoder(bytes.NewReader(trimmed))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(out); err != nil {
+		return fmt.Errorf("admission client: decode response: %w", err)
+	}
+	var extra any
+	if err := decoder.Decode(&extra); err != io.EOF {
+		if err == nil {
+			return fmt.Errorf("admission client: decode response: multiple JSON values")
+		}
 		return fmt.Errorf("admission client: decode response: %w", err)
 	}
 	return nil

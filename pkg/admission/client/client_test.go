@@ -86,6 +86,42 @@ func TestClientRejectsRedirects(t *testing.T) {
 	}
 }
 
+func TestClientRejectsEmptyOrUnknownJSONResponses(t *testing.T) {
+	for name, body := range map[string]string{
+		"empty":          "",
+		"unknown field":  `{"leaves":[]}`,
+		"trailing value": `{"epoch":1}{}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, body)
+			}))
+			defer server.Close()
+			c, err := New(server.URL, "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			status, err := c.Status(context.Background())
+			if err == nil {
+				t.Fatalf("Status accepted %s response: %+v", name, status)
+			}
+		})
+	}
+	// Ready has no response body to decode and still accepts an empty 204.
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer server.Close()
+	c, err := New(server.URL, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Ready(context.Background()); err != nil {
+		t.Fatalf("Ready rejected 204: %v", err)
+	}
+}
+
 func TestClientLifecycleAndErrors(t *testing.T) {
 	server, journal := newServer(t)
 	ctx := context.Background()

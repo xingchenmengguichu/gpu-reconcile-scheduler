@@ -28,6 +28,11 @@ import (
 
 const maxBodyBytes = 1 << 20
 
+const (
+	maxIdentifierBytes  = 1024
+	maxAuditReasonBytes = 4096
+)
+
 // Config configures an admission Handler.
 type Config struct {
 	Store   *lease.Store
@@ -376,10 +381,31 @@ func (h *Handler) authorize(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+func boundedAuditString(value string, limit int) string {
+	if len(value) > limit {
+		return ""
+	}
+	return value
+}
+
+func truncatedAuditReason(value string, limit int) string {
+	if len(value) <= limit {
+		return value
+	}
+	return value[:limit]
+}
+
 func (h *Handler) recordAudit(event AuditEvent) {
 	if h.audit == nil {
 		return
 	}
+	event.Caller = boundedAuditString(event.Caller, maxIdentifierBytes)
+	event.RequestID = boundedAuditString(event.RequestID, 128)
+	event.PodID = boundedAuditString(event.PodID, maxIdentifierBytes)
+	event.CardID = boundedAuditString(event.CardID, maxIdentifierBytes)
+	event.Node = boundedAuditString(event.Node, maxIdentifierBytes)
+	event.LeaseID = boundedAuditString(event.LeaseID, maxIdentifierBytes)
+	event.Reason = truncatedAuditReason(event.Reason, maxAuditReasonBytes)
 	if err := h.audit.Append(event); err != nil {
 		log.Printf("admission: audit append failed: %v", err)
 		h.registry.Add("admission_audit_write_errors_total", nil, 1)
@@ -428,6 +454,16 @@ func (h *Handler) admitRequest(w http.ResponseWriter, r *http.Request, reserve b
 	}
 	if err := validateRequestID(req.RequestID); err != nil {
 		h.rejectAdmit(now, method, identity, req, req.CardID, req.Node, err.Error())
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := validateIdentifier("card_id", req.CardID); err != nil {
+		h.rejectAdmit(now, method, identity, req, "", "", err.Error())
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := validateIdentifier("node", req.Node); err != nil {
+		h.rejectAdmit(now, method, identity, req, "", "", err.Error())
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
@@ -575,6 +611,11 @@ func (h *Handler) transition(w http.ResponseWriter, r *http.Request, method stri
 		writeError(w, http.StatusBadRequest, "lease_id is required")
 		return
 	}
+	if err := validateIdentifier("lease_id", req.LeaseID); err != nil {
+		h.recordAudit(AuditEvent{AtMillis: now, Kind: method, Outcome: "error", Method: method, Caller: caller, RequestID: req.RequestID, Reason: err.Error()})
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	if err := validateRequestID(req.RequestID); err != nil {
 		h.recordAudit(AuditEvent{AtMillis: now, Kind: method, Outcome: "error", Method: method, Caller: caller, RequestID: req.RequestID, LeaseID: req.LeaseID, Reason: err.Error()})
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -708,6 +749,12 @@ func validatePod(p protocol.Pod) error {
 	if p.ID == "" {
 		return fmt.Errorf("pod has no id")
 	}
+	if err := validateIdentifier("pod id", p.ID); err != nil {
+		return err
+	}
+	if err := validateIdentifier("pod tenant", p.Tenant); err != nil {
+		return err
+	}
 	if p.Slices < 0 {
 		return fmt.Errorf("pod %q has a negative slice count", p.ID)
 	}
@@ -719,6 +766,13 @@ func validatePod(p protocol.Pod) error {
 	}
 	if p.Priority < 0 {
 		return fmt.Errorf("pod %q has a negative priority", p.ID)
+	}
+	return nil
+}
+
+func validateIdentifier(label, value string) error {
+	if len(value) > maxIdentifierBytes {
+		return fmt.Errorf("%s must be at most %d bytes", label, maxIdentifierBytes)
 	}
 	return nil
 }
@@ -742,8 +796,17 @@ func validateCard(c protocol.Card) error {
 	if c.ID == "" {
 		return fmt.Errorf("card has no id")
 	}
+	if err := validateIdentifier("card id", c.ID); err != nil {
+		return err
+	}
 	if c.Node == "" {
 		return fmt.Errorf("card %q has no node", c.ID)
+	}
+	if err := validateIdentifier("card node", c.Node); err != nil {
+		return fmt.Errorf("card %q: %w", c.ID, err)
+	}
+	if len(c.Form) > 32 {
+		return fmt.Errorf("card %q has an unknown form", c.ID)
 	}
 	switch model.Form(c.Form) {
 	case "", model.FormTimeSlice, model.FormVGPU, model.FormWhole:

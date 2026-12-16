@@ -298,6 +298,10 @@ func (l *AuditLog) Append(event AuditEvent) error {
 		return fmt.Errorf("admission: encode audit event: %w", err)
 	}
 	data = append(data, '\n')
+	const maxAuditEventBytes = 1 << 20
+	if len(data) > maxAuditEventBytes {
+		return fmt.Errorf("admission: audit event is %d bytes, limit %d", len(data), maxAuditEventBytes)
+	}
 	if l.maxBytes > 0 && l.size > 0 && l.size+int64(len(data)) > l.maxBytes {
 		if err := l.rotateLocked(); err != nil {
 			l.broken = fmt.Errorf("admission: audit log rotation failed: %w", err)
