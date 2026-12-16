@@ -16,6 +16,7 @@ import sys
 
 paths = [
     *sorted(pathlib.Path("deploy/dashboards").glob("*.json")),
+    pathlib.Path("deploy/observability/admission/snapshot.json"),
     pathlib.Path(".mcp.json.example"),
 ]
 for path in paths:
@@ -36,11 +37,16 @@ for file in \
   [[ -f "$file" ]] || { echo "observability: missing $file" >&2; exit 1; }
 done
 
-if command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; then
   docker compose -f deploy/observability/docker-compose.yaml config >/dev/null
   echo "observability: docker compose config is valid"
 else
-  echo "observability: docker is unavailable; compose config skipped"
+  echo "observability: docker compose is unavailable; compose config skipped"
+fi
+
+if [[ -f hack/observability-smoke.sh ]]; then
+  bash -n hack/observability-smoke.sh
+  echo "observability: smoke script syntax is valid"
 fi
 
 if command -v promtool >/dev/null 2>&1; then
