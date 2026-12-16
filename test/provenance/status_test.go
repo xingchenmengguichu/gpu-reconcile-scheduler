@@ -44,6 +44,9 @@ func TestStatusClaimsAreConsistent(t *testing.T) {
 			"A multi-replica deployment needs:",
 			"no leader election or fencing",
 			"not wired into the recovery loop",
+			"does not integrate with the extender or kube-scheduler adapter",
+			"The journal does not store cards, directory reservations, events, or metrics",
+			"No durable cards, directory reservations, events, or metrics",
 		},
 		"docs/architecture/math-model.md": {
 			"Two concurrent writers can both pass the",
@@ -62,6 +65,9 @@ func TestStatusClaimsAreConsistent(t *testing.T) {
 			"The next milestone is a real kube-scheduler plugin",
 			"The plugin must not bind directly; the kubelet does",
 			"no admission-serving service wiring",
+		},
+		"deploy/dashboards/README.md": {
+			"Health, error ratio, configuration revision, switches, telemetry age, active alerts |",
 		},
 		"docs/architecture/device-enforcement.md": {
 			"Add a framework plugin for in-scheduler",
@@ -112,6 +118,12 @@ func TestStatusClaimsAreConsistent(t *testing.T) {
 			"two concurrent writers can still overcommit",
 			"true concurrent-writer fencing, or safe concurrent writers",
 			"automatic retention scheduling is not wired",
+			"admission metrics have no dashboard panels yet",
+			"admission service is standalone (G-43)",
+			"no extender/plugin integration (G-43)",
+			"That `serve` attaches a device, enforces GPU isolation, is wired into the extender or kube-scheduler adapter",
+			"That admission events, audit logs, cards, or metrics are durable; only the lease journal is persisted",
+			"other self-gated residuals are G-43 (service integration), G-44 (durable events/audit), and G-45 (kustomize admission parity)",
 		},
 		"docs/architecture/overview.md": {
 			"Framework adapter stubs",
@@ -122,6 +134,8 @@ func TestStatusClaimsAreConsistent(t *testing.T) {
 			"Neither adapter owns leases",
 			"The journal is single-writer and not wired into a shipped service",
 			"not wired into an admission-serving service",
+			"adapter keeps pending/active leases in its in-process lease manager without journal wiring",
+			"A deployment that moves durable lease ownership into the scheduler plugin needs an RFC and a persistence design",
 		},
 		"docs/architecture/repository-layout.md": {
 			"kube-scheduler scaffold",
@@ -132,6 +146,7 @@ func TestStatusClaimsAreConsistent(t *testing.T) {
 		},
 		"docs/operations/README.md": {
 			"framework adapter is a stub",
+			"cards, events, and metrics still reset on restart",
 		},
 		"docs/operations/ci.md": {
 			"hook bodies are still TODOs",
@@ -142,6 +157,7 @@ func TestStatusClaimsAreConsistent(t *testing.T) {
 		"docs/security/threat-model.md": {
 			"a cross-channel check is not implemented",
 			"reclaim after restore is not scheduled",
+			"Extender spoofing | Wrong admission decisions | TLS, optional bearer token, and in-cluster network policy | A shared token does not identify the scheduler",
 		},
 		"evidence/idle-reclaim.md": {
 			"restart loses every lease",
@@ -176,13 +192,13 @@ func TestStatusClaimsAreConsistent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read gap register: %v", err)
 	}
-	for _, id := range []string{"G-01", "G-02", "G-03", "G-08", "G-09", "G-10", "G-12", "G-13", "G-14", "G-17", "G-18", "G-19", "G-20", "G-21", "G-22", "G-23", "G-24", "G-25", "G-27", "G-28", "G-29", "G-34", "G-35", "G-36", "G-37", "G-38", "G-39", "G-40", "G-41", "G-42"} {
+	for _, id := range []string{"G-01", "G-02", "G-03", "G-08", "G-09", "G-10", "G-12", "G-13", "G-14", "G-17", "G-18", "G-19", "G-20", "G-21", "G-22", "G-23", "G-24", "G-25", "G-27", "G-28", "G-29", "G-34", "G-35", "G-36", "G-37", "G-38", "G-39", "G-40", "G-41", "G-42", "G-43", "G-44", "G-45"} {
 		row := registerRow(t, string(register), id)
 		if !strings.HasSuffix(strings.TrimSpace(row), "| `done` |") {
 			t.Errorf("%s is not marked done in the gap register: %s", id, row)
 		}
 	}
-	for _, id := range []string{"G-26", "G-43", "G-44", "G-45"} {
+	for _, id := range []string{"G-26"} {
 		row := registerRow(t, string(register), id)
 		if !strings.HasSuffix(strings.TrimSpace(row), "| `open` |") {
 			t.Errorf("%s is not marked open in the gap register: %s", id, row)

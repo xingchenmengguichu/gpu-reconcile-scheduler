@@ -21,7 +21,7 @@ go run ./cmd/gpu-reconcile-scheduler <command> [flags]
 | `config validate` | Parse a JSON configuration file, reject unknown fields, and validate values. |
 | `audit` | Read a JSON snapshot and check capacity invariants A1-A4 without mutating any store. |
 | `recover` | Restore a lease journal against a telemetry snapshot, reclaim idle leases, and save the post-reclaim journal. |
-| `serve` | Serve the single-writer, journal-backed admission HTTP API (`/admit`, `/complete`, `/abort`, `/status`, `/metrics`). |
+| `serve` | Serve the single-writer, journal-backed admission HTTP API (lifecycle, status, metrics, caller identity, idempotency, audit log). |
 | `version` | Print the build version (`-json` for JSON). |
 
 ## Examples
@@ -139,19 +139,32 @@ loop runs on `-interval` (default `30s`). Flags:
   activity is at least this old; `0` disables fixed-window reclaim. Long-running
   clients must call `/heartbeat` to keep a lease active.
 - `-retention` (default `0`, disabled): remove terminal leases ended older than
-  this duration on each pass; must be `0` or at least `1ms`.
+  this duration on each pass; must be `0` or at least `1ms`. The Helm admission
+  mode defaults to `24h` and enables the audit log below.
+- `-audit-log <path>`: optional append-only JSONL audit log with fsync per
+  event; empty disables it. Existing records are validated on startup and a
+  corrupt or out-of-order log fails closed. Helm admission mode defaults to
+  `/var/lib/gpu-reconcile/events.jsonl` on the journal PVC. See
+  [the audit log](../operations/audit-log.md) for schema and durability
+  boundaries.
 - `-tls-cert` and `-tls-key`: optional TLS, required together.
 - `-auth-token` (default `ADMISSION_AUTH_TOKEN`): optional shared bearer token.
   Empty disables authentication; API and status routes require
   `Authorization: Bearer <token>` when set. `/metrics`, `/healthz`, and `/readyz`
   stay open.
+- `-auth-config <path>`: JSON file with named callers
+  `{"callers":[{"name":"scheduler-a","token":"...","tenants":["team-a"]}]}`.
+  Replaces `-auth-token` (the flags are mutually exclusive). Names and tokens
+  must be unique; callers without `tenants` may admit any tenant. The file
+  contains secrets and should be mode `0600`; only caller names reach leases
+  and audit events.
 
 API shapes are JSON; unknown fields and extra JSON values are rejected:
 
 ```bash
 curl -fsS -H "Authorization: Bearer $ADMISSION_AUTH_TOKEN" \
   -H 'Content-Type: application/json' \
-  -d '{"pod":{"id":"pod-1","slices":1,"memory_mib":1024,"tenant":"team-a"},"card_id":"card-0","node":"node-a"}' \
+  -d '{"pod":{"id":"pod-1","slices":1,"memory_mib":1024,"tenant":"team-a"},"card_id":"card-0","node":"node-a","request_id":"attempt-1"}' \
   http://127.0.0.1:8080/admit
 
 curl -fsS -H "Authorization: Bearer $ADMISSION_AUTH_TOKEN" \
@@ -161,19 +174,30 @@ curl -fsS -H "Authorization: Bearer $ADMISSION_AUTH_TOKEN" \
 `/admit` resolves the card from the trusted snapshot, subtracts live leases
 admitted after the card sample from its free values, applies the gate and
 feasibility checks, and persists an active lease; gate/feasibility/capacity
-conflicts return HTTP 409, unknown cards HTTP 404, and an unavailable snapshot
-source HTTP 503. Request-supplied `card` bodies are rejected unless
-`-allow-request-cards` is explicitly set. `/reserve` uses the same validation
-and persists a pending lease; `/activate` moves pending to active;
-`/unreserve` moves pending to failed; `/complete` releases a completed active
-lease; `/abort` fails an active or pending lease. These routes accept
-`{"lease_id":"lease-1"}` (404 unknown, 409 invalid transition). `/heartbeat`
-accepts the same body, updates the lease’s last active time, and rejects clocks
-that move backwards; active and pending leases idle past `-idle-after` are
-expired by the reclaim loop. `/status` returns epoch, revision, live and
-terminal counts, and lease views. `/metrics` serves the admission metrics
-documented in [metrics](../operations/metrics.md). The service is single-writer;
-it is not a leader election, multi-host fencing, or high availability mechanism.
+conflicts return HTTP 409, unknown cards HTTP 404, tenant/caller violations
+HTTP 403, and an unavailable snapshot source HTTP 503. Request-supplied `card`
+bodies are rejected unless `-allow-request-cards` is explicitly set. `/reserve`
+uses the same validation and persists a pending lease; `/activate` moves pending
+to active; `/unreserve` moves pending to failed; `/complete` releases a
+completed active lease; `/abort` fails an active or pending lease. These routes
+accept `{"lease_id":"lease-1"}` (404 unknown, 409 invalid transition, 403 when
+the lease caller does not match the authenticated caller). `/heartbeat` accepts
+the same body, updates the lease’s last active time, and rejects clocks that
+move backwards; active and pending leases idle past `-idle-after` are expired by
+the reclaim loop. `/status` returns epoch, revision, `audit_sequence` when audit
+is enabled, live and terminal counts, and lease views. `/metrics` serves the
+admission metrics documented in [metrics](../operations/metrics.md).
+
+`/admit` and `/reserve` accept an optional `request_id` (1–128 printable
+non-space ASCII characters). Replaying the same id with the same pod, placement,
+and resource payload returns the original lease with `"replayed":true` and does
+not advance the journal revision; a different payload or caller returns 409/403.
+The optional Go client in `pkg/admission/client` wraps these routes and the
+tagged kube-scheduler adapter can delegate Reserve/PreBind/Unreserve lease
+ownership through `Config.Admission` ([RFC 0002](../rfcs/0002-admission-service-integration.md)).
+Completion stays a workload/controller client call. The service is
+single-writer; it is not a leader election, multi-host fencing, or high
+availability mechanism.
 
 ## Exit codes
 
