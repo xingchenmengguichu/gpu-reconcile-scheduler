@@ -103,6 +103,15 @@ func (o ServerOptions) readiness(ready bool) error {
 			return err
 		}
 	}
+	if o.Cards != nil {
+		cards, err := o.Cards.Cards(o.nowMillis())
+		if err != nil {
+			return fmt.Errorf("admission: card source: %w", err)
+		}
+		if len(cards) == 0 {
+			return fmt.Errorf("admission: card source returned no cards")
+		}
+	}
 	return nil
 }
 
