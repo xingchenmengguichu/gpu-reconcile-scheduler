@@ -35,6 +35,9 @@ jobs:
           - module: dra-driver
             path: plugins/dra-driver
             build: go build ./...
+          - module: etcd-backend
+            path: backends/etcd
+            build: go build ./...
     defaults:
       run:
         working-directory: ${{ matrix.path }}

@@ -58,12 +58,13 @@ shell-check:
 	for file in $$files; do bash -n "$$file" || exit 1; done; \
 	echo "shell: syntax ok"
 
-# Both nested modules declare Go 1.26; run this target with a
-# toolchain that satisfies it. CI runs the same checks in ci.yml.
+# Nested modules declare Go 1.26; run this target with a toolchain that
+# satisfies it. CI runs the same checks in ci.yml.
 verify-plugins:
 	cd plugins/kube-scheduler && $(GO) vet ./... && $(GO) build ./... && $(GO) test ./...
 	cd plugins/kube-scheduler && $(GO) vet -tags k8s ./... && $(GO) build -tags k8s ./... && $(GO) test -tags k8s ./...
 	cd plugins/dra-driver && $(GO) vet ./... && $(GO) build ./... && $(GO) test ./...
+	cd backends/etcd && $(GO) vet ./... && $(GO) build ./... && $(GO) test ./...
 
 demo:
 	bash hack/demo.sh

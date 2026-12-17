@@ -1,9 +1,10 @@
-// Package admission serves the single-writer, journal-backed admission API.
+// Package admission serves the admission API.
 //
 // It validates a pod request against a supplied card snapshot, applies the
-// measured gate and feasibility checks, and persists active leases through
-// lease.Store. The service is single-writer: it does not provide leader
-// election, multi-host fencing, or device enforcement.
+// measured gate and feasibility checks, and persists active leases through a
+// LeaseStore. The default file-backed store is single-writer; an external
+// linearizable backend can implement the same contract with distributed
+// fencing. The service does not enforce devices.
 package admission
 
 import (
@@ -35,7 +36,7 @@ const (
 
 // Config configures an admission Handler.
 type Config struct {
-	Store   *lease.Store
+	Store   LeaseStore
 	Gate    reconcile.Gate
 	Checker feasibility.Checker
 	// Cards is the authoritative card source for admission decisions. It is
@@ -70,7 +71,7 @@ type Config struct {
 
 // Handler serves the admission HTTP API.
 type Handler struct {
-	store             *lease.Store
+	store             LeaseStore
 	gate              reconcile.Gate
 	checker           feasibility.Checker
 	cards             CardSource
@@ -774,6 +775,9 @@ func (h *Handler) writeLeaseError(w http.ResponseWriter, method string, err erro
 		if errors.Is(err, lease.ErrCommitUncertain) {
 			h.registry.Add("admission_commit_uncertain_total", labels, 1)
 		}
+		if errors.Is(err, lease.ErrOutcomeUnknown) {
+			h.registry.Add("admission_outcome_unknown_total", labels, 1)
+		}
 	}
 	writeLeaseError(w, err)
 }
@@ -794,6 +798,11 @@ func writeLeaseError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusConflict, err.Error())
 	case errors.Is(err, lease.ErrFenced), errors.Is(err, lease.ErrStaleRevision), errors.Is(err, lease.ErrWriterBusy):
 		writeError(w, http.StatusServiceUnavailable, err.Error())
+	case errors.Is(err, lease.ErrOutcomeUnknown):
+		writeJSON(w, http.StatusServiceUnavailable, ErrorResponse{
+			Error: err.Error(),
+			Code:  "outcome_unknown",
+		})
 	case errors.Is(err, lease.ErrCommitUncertain):
 		// The journal rename committed; only directory durability is uncertain.
 		// Keep the 500 status for compatibility but expose an explicit code so

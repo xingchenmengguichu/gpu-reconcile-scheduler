@@ -46,6 +46,20 @@ updates:
         patterns:
           - "*"
 
+  - package-ecosystem: gomod
+    directory: /backends/etcd
+    target-branch: dev
+    schedule:
+      interval: weekly
+      day: monday
+      time: "04:25"
+      timezone: Etc/UTC
+    open-pull-requests-limit: 5
+    groups:
+      go-modules-etcd:
+        patterns:
+          - "*"
+
   - package-ecosystem: github-actions
     directory: /
     target-branch: dev

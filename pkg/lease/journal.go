@@ -24,11 +24,28 @@ import (
 // in-memory state; a Store sharing the file must Reload or reopen after an
 // external Save.
 type Journal struct {
-	Path string
+	Path    string
+	Backend SnapshotBackend
 
-	mu            sync.Mutex
-	revision      uint64
-	revisionKnown bool
+	mu              sync.Mutex
+	revision        uint64
+	revisionKnown   bool
+	backendRevision int64
+}
+
+// SnapshotBackend is a linearizable compare-and-swap store for the encoded
+// journal snapshot. External backends (for example etcd) implement it in a
+// separate module so the root module stays dependency-free. Load and
+// CompareAndSwap must validate the caller's current ownership; a stale writer
+// returns ErrFenced before reading or mutating state. CompareAndSwap returns
+// ErrOutcomeUnknown when it cannot determine whether the transaction committed;
+// callers must reconcile rather than retry blindly. Term is the current
+// monotonically increasing ownership term for observability.
+type SnapshotBackend interface {
+	Load() (data []byte, modRevision int64, exists bool, err error)
+	CompareAndSwap(expectedModRevision int64, data []byte) (int64, error)
+	CheckWritable() error
+	Term() uint64
 }
 
 const journalVersion = 1
@@ -59,6 +76,24 @@ func RestoreMarkerPath(journalPath string) string {
 }
 
 func (j *Journal) loadFile() (journalFile, bool, error) {
+	if j.Backend != nil {
+		data, modRevision, exists, err := j.Backend.Load()
+		if err != nil {
+			return journalFile{}, false, err
+		}
+		j.backendRevision = modRevision
+		if !exists {
+			return journalFile{Version: journalVersion}, false, nil
+		}
+		var file journalFile
+		if err := json.Unmarshal(data, &file); err != nil {
+			return journalFile{}, false, fmt.Errorf("lease: decode backend journal: %w", err)
+		}
+		if file.Version != journalVersion {
+			return journalFile{}, false, fmt.Errorf("lease: backend journal has version %d, want %d", file.Version, journalVersion)
+		}
+		return file, true, nil
+	}
 	if j.Path == "" {
 		return journalFile{}, false, fmt.Errorf("lease: journal path is empty")
 	}
@@ -170,16 +205,24 @@ func (j *Journal) withWriterLock(fn func() error) error {
 }
 
 func (j *Journal) saveWithMetadata(leases []model.Lease, tombstones []requestTombstone, epoch uint64, nextSeq int, revision uint64) error {
+	data, err := json.Marshal(journalFile{Version: journalVersion, Epoch: epoch, Revision: revision, NextSeq: nextSeq, Leases: leases, Tombstones: tombstones})
+	if err != nil {
+		return fmt.Errorf("lease: encode journal: %w", err)
+	}
+	if j.Backend != nil {
+		next, err := j.Backend.CompareAndSwap(j.backendRevision, data)
+		if err != nil {
+			return fmt.Errorf("lease: persist backend journal: %w", err)
+		}
+		j.backendRevision = next
+		return nil
+	}
 	if j.Path == "" {
 		return fmt.Errorf("lease: journal path is empty")
 	}
 	dir := filepath.Dir(j.Path)
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return fmt.Errorf("lease: create journal dir: %w", err)
-	}
-	data, err := json.Marshal(journalFile{Version: journalVersion, Epoch: epoch, Revision: revision, NextSeq: nextSeq, Leases: leases, Tombstones: tombstones})
-	if err != nil {
-		return fmt.Errorf("lease: encode journal: %w", err)
 	}
 	file, err := os.CreateTemp(dir, ".lease-journal-*.tmp")
 	if err != nil {
@@ -237,6 +280,10 @@ var (
 	// callers must keep their committed in-memory state rather than rolling it
 	// back; retrying or restoring from backup should verify the journal first.
 	ErrCommitUncertain = errors.New("lease: journal committed but directory sync failed")
+	// ErrOutcomeUnknown reports a backend transaction whose commit outcome
+	// could not be determined. Unlike ErrCommitUncertain, callers must reconcile
+	// the authoritative state before assuming commitment or retrying.
+	ErrOutcomeUnknown = errors.New("lease: backend transaction outcome is unknown")
 )
 
 // Store couples a Manager with a journal for restart-safe admission. It is a
@@ -305,6 +352,20 @@ func OpenStore(path string) (*Store, error) {
 		}
 	}
 	return &Store{manager: manager, journal: journal, epoch: epoch, revision: revision, tombstones: tombstones}, nil
+}
+
+// OpenStoreWithBackend opens a store whose snapshot is loaded and committed
+// through a linearizable backend. The backend must already hold current
+// ownership; a lost or stale session returns ErrFenced on load and every save.
+func OpenStoreWithBackend(backend SnapshotBackend) (*Store, error) {
+	if backend == nil {
+		return nil, fmt.Errorf("lease: snapshot backend is required")
+	}
+	store := &Store{manager: New(), journal: &Journal{Backend: backend}}
+	if err := store.Reload(); err != nil {
+		return nil, err
+	}
+	return store, nil
 }
 
 func restoreWithSequence(manager *Manager, leases []model.Lease, nextSeq int) error {
@@ -392,6 +453,12 @@ func (s *Store) CheckWritableWithin(timeout time.Duration) error {
 }
 
 func (s *Store) checkWritableLocked() error {
+	if s.journal.Backend != nil {
+		if err := s.reloadLocked(); err != nil {
+			return err
+		}
+		return s.journal.Backend.CheckWritable()
+	}
 	if s.journal.Path == "" {
 		return fmt.Errorf("lease: journal path is empty")
 	}
@@ -476,12 +543,18 @@ func (s *Store) Reload() error {
 }
 
 func (s *Store) checkEpochLocked() (journalFile, bool, error) {
-	if s.journal.Path == "" {
+	if s.journal.Path == "" && s.journal.Backend == nil {
 		return journalFile{}, false, nil
 	}
 	file, exists, err := s.journal.loadFile()
 	if err != nil {
 		return journalFile{}, false, err
+	}
+	if s.journal.Backend != nil {
+		// The backend owns the monotonic fencing term and rejects stale
+		// sessions in Load; keep the store epoch aligned with that term.
+		s.epoch = s.journal.Backend.Term()
+		return file, exists, nil
 	}
 	if !exists {
 		if s.epoch > 0 {
@@ -502,7 +575,7 @@ func (s *Store) checkEpochLocked() (journalFile, bool, error) {
 }
 
 func (s *Store) reloadLocked() error {
-	if s.journal.Path == "" {
+	if s.journal.Path == "" && s.journal.Backend == nil {
 		return nil
 	}
 	file, exists, err := s.checkEpochLocked()

@@ -119,6 +119,25 @@ read-check-write race, but a separate host or a non-lock-honoring filesystem
 remains outside its protection. The deployment contract across hosts is still
 one writer, and the scorecard does not claim HA.
 
+## etcd transactional backend (G-26 in progress)
+
+The owner selected etcd transactions on 2026-12-17. `pkg/lease` exposes a
+`SnapshotBackend` compare-and-swap contract without adding dependencies to the
+root module, and `backends/etcd` implements it with `client/v3`:
+
+- leadership uses an etcd election session; each term is recorded in a
+  persistent fence key checked by every read and write;
+- the lease snapshot is one key guarded by `ModRevision`; every mutation is a
+  transaction comparing the election key's create revision, the state key's
+  `ModRevision`, and then writing the next snapshot;
+- a stale or paused old leader returns `ErrFenced` before mutating; a lost
+  session stops serving; ambiguous etcd outcomes return `ErrOutcomeUnknown`
+  (HTTP `outcome_unknown`) instead of the file backend's `ErrCommitUncertain`;
+- `serve-etcd` is the first authority mode. Its audit log is intentionally not
+  wired to a per-pod file: a multi-replica deployment needs a shared durable
+  sink before audit logging can be claimed. The kube-scheduler adapter etcd
+  mode and the two-replica owner-cluster evidence remain open.
+
 ## Failure modes
 
 | Failure | Behavior | Operator action |

@@ -232,6 +232,45 @@ jobs:
         working-directory: plugins/dra-driver
         run: go test -race ./...
 
+  etcd:
+    name: etcd backend
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Set up Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+          cache-dependency-path: backends/etcd/go.mod
+
+      - name: gofmt
+        working-directory: backends/etcd
+        run: |
+          files="$(gofmt -l .)"
+          if [ -n "$files" ]; then
+            echo "::error::gofmt found unformatted files"
+            echo "$files"
+            exit 1
+          fi
+
+      - name: go vet
+        working-directory: backends/etcd
+        run: go vet ./...
+
+      - name: build
+        working-directory: backends/etcd
+        run: go build ./...
+
+      # The real-etcd integration test is skipped when ETCD_ENDPOINT is unset;
+      # the local recorded run and the owner-cluster run provide that evidence.
+      - name: test with race detector
+        working-directory: backends/etcd
+        run: go test -race ./...
+
   lint:
     name: lint
     runs-on: ubuntu-latest
@@ -267,6 +306,13 @@ jobs:
           working-directory: plugins/dra-driver
           args: --timeout=5m --config=../../.golangci.yml
 
+      - name: golangci-lint (etcd backend)
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
+        with:
+          version: v2.16.0
+          working-directory: backends/etcd
+          args: --timeout=5m --config=../../.golangci.yml
+
       - name: govulncheck
         run: |
           # v1.1.4 is too old to build with Go 1.27; pin the current x/vuln
@@ -276,6 +322,7 @@ jobs:
           "$bin" ./...
           (cd plugins/kube-scheduler && "$bin" ./... && "$bin" -tags=k8s ./...)
           (cd plugins/dra-driver && "$bin" ./...)
+          (cd backends/etcd && "$bin" ./...)
 
       - name: goreleaser check
         uses: goreleaser/goreleaser-action@e435ccd777264be153ace6237001ef4d979d3a7a # v6
@@ -415,6 +462,7 @@ jobs:
       - guards
       - plugin
       - dra
+      - etcd
       - lint
       - observability
       - dco
@@ -430,6 +478,7 @@ jobs:
           GUARDS: ${{ needs.guards.result }}
           PLUGIN: ${{ needs.plugin.result }}
           DRA: ${{ needs.dra.result }}
+          ETCD: ${{ needs.etcd.result }}
           LINT: ${{ needs.lint.result }}
           OBSERVABILITY: ${{ needs.observability.result }}
           DCO: ${{ needs.dco.result }}
@@ -440,6 +489,7 @@ jobs:
             "repository guards:$GUARDS" \
             "plugin module:$PLUGIN" \
             "dra module:$DRA" \
+            "etcd backend:$ETCD" \
             "lint:$LINT" \
             "observability assets:$OBSERVABILITY" \
             "dco sign-off:$DCO"; do
