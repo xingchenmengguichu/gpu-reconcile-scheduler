@@ -358,7 +358,7 @@ func TestStateStoreRoundTrip(t *testing.T) {
 	if err := store.RemoveClaim("uid-1"); err == nil {
 		t.Fatal("expected writes on a corrupt file to fail closed")
 	}
-	os.Remove(store.Path)
+	_ = os.Remove(store.Path)
 	if err := store.Add(entry); err != nil {
 		t.Fatal(err)
 	}
