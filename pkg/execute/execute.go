@@ -74,7 +74,7 @@ func (e *Executor) Bind(pod model.Pod, placement model.Placement, nowMillis int6
 }
 
 func (e *Executor) bindLocked(pod model.Pod, placement model.Placement, nowMillis int64) model.Lease {
-	if !e.placementMatches(placement) {
+	if nowMillis < 0 || !e.placementMatches(placement) {
 		return model.Lease{}
 	}
 	if _, ok := e.Directory.TryBind(placement.CardID, pod); !ok {
@@ -127,7 +127,7 @@ func (e *Executor) recordReclaimed() {
 func (e *Executor) Reserve(pod model.Pod, placement model.Placement, nowMillis int64) model.Lease {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if !e.placementMatches(placement) {
+	if nowMillis < 0 || !e.placementMatches(placement) {
 		return model.Lease{}
 	}
 	if _, ok := e.Directory.TryBind(placement.CardID, pod); !ok {
