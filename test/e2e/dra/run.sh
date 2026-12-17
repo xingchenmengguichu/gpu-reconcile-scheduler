@@ -219,24 +219,54 @@ for _ in $(seq 1 60); do
 done
 echo "over-subscribed claim correctly unallocated (pod phase: $phase3)"
 
-echo "== restarting the driver pod =="
+state_entries() {
+  docker exec "$node" sh -c 'grep -o claimUid /var/lib/kubelet/plugins_registry/dra.gpu-reconcile.io/state.json 2>/dev/null | wc -l' | tr -d '[:space:]'
+}
+cdi_specs() {
+  docker exec "$node" sh -c 'ls /var/run/cdi/gpu-reconcile-*.yaml 2>/dev/null | wc -l' | tr -d '[:space:]'
+}
+
+echo "== asserting host CDI specs and prepared-claim state before restart =="
+if [[ "$(cdi_specs)" != "2" ]]; then
+  echo "e2e: expected 2 host CDI specs before restart, found $(cdi_specs)" >&2
+  exit 1
+fi
+if [[ "$(state_entries)" != "2" ]]; then
+  echo "e2e: expected 2 prepared-claim state entries before restart, found $(state_entries)" >&2
+  exit 1
+fi
+# Remove the host CDI spec files so the restart must reconstruct them from the
+# persisted state file instead of succeeding because stale files were already
+# present. The driver pod's in-memory state is discarded by deleting the pod.
+docker exec "$node" sh -c 'rm -f /var/run/cdi/gpu-reconcile-*.yaml'
+if [[ "$(cdi_specs)" != "0" ]]; then
+  echo "e2e: failed to remove host CDI specs before restart" >&2
+  exit 1
+fi
+
+echo "== restarting the driver pod (recovery from persisted state) =="
 kubectl -n "$NAMESPACE" delete pod -l app=dra-driver
 kubectl -n "$NAMESPACE" rollout status daemonset/dra-driver --timeout=180s
-# The restarted driver replays its persisted state: the two prepared claims
-# stay bound, their CDI spec files are rewritten, and the unchanged device
-# set keeps the slice generation.
 cdi_count="0"
-for _ in $(seq 1 30); do
-  cdi_count="$(docker exec "$node" sh -c 'ls /var/run/cdi/*.yaml 2>/dev/null | wc -l')"
+for _ in $(seq 1 60); do
+  cdi_count="$(cdi_specs)"
   if [[ "$cdi_count" == "2" ]]; then
     break
   fi
   sleep 2
 done
 if [[ "$cdi_count" != "2" ]]; then
-  echo "e2e: CDI spec files were not recovered after restart (found $cdi_count)" >&2
+  echo "e2e: CDI spec files were not reconstructed after restart (found $cdi_count)" >&2
+  kubectl -n "$NAMESPACE" logs -l app=dra-driver --tail=100 || true
   exit 1
 fi
+cdi_body="$(docker exec "$node" sh -c 'cat /var/run/cdi/gpu-reconcile-*.yaml')"
+for d in "$dev1" "$dev2"; do
+  if ! grep -q "name: $d" <<<"$cdi_body"; then
+    echo "e2e: reconstructed CDI specs miss recovered device $d" >&2
+    exit 1
+  fi
+done
 phase1="$(kubectl -n "$NAMESPACE" get pod dra-conformance-1 -o jsonpath='{.status.phase}')"
 phase2="$(kubectl -n "$NAMESPACE" get pod dra-conformance-2 -o jsonpath='{.status.phase}')"
 if [[ "$phase1" != "Running" || "$phase2" != "Running" ]]; then
@@ -248,6 +278,96 @@ if [[ "$generation" != "1" ]]; then
   echo "e2e: unchanged device set bumped the generation to $generation" >&2
   exit 1
 fi
-echo "driver restart recovered both claims (pods Running, CDI specs rewritten, generation $generation)"
+if ! alloc3="$(kubectl -n "$NAMESPACE" get resourceclaim fake-gpu-3 -o jsonpath='{.status.allocation}' 2>/dev/null)"; then
+  echo "e2e: cluster unreachable while checking the over-subscribed claim after restart" >&2
+  exit 1
+fi
+if [[ "$alloc3" != "" ]]; then
+  echo "e2e: over-subscribed claim was allocated after restart: $alloc3" >&2
+  exit 1
+fi
+if [[ "$(state_entries)" != "2" ]]; then
+  echo "e2e: prepared-claim state was not preserved across restart" >&2
+  exit 1
+fi
+echo "driver restart reconstructed both CDI specs from state; old pods stayed Running at generation $generation"
+
+echo "== asserting a device-set change is refused while old claims are prepared =="
+kubectl -n "$NAMESPACE" patch daemonset dra-driver --type=json \
+  -p='[{"op":"replace","path":"/spec/template/spec/containers/0/args/1","value":"-device-count=1"}]'
+refused="0"
+for _ in $(seq 1 60); do
+  driver_pods="$(kubectl -n "$NAMESPACE" get pods -l app=dra-driver -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' 2>/dev/null | tr -d '\r' || true)"
+  while IFS= read -r driver_pod; do
+    [[ -z "$driver_pod" ]] && continue
+    driver_log="$(kubectl -n "$NAMESPACE" logs "$driver_pod" --tail=100 2>/dev/null || true)"
+    if grep -q "refusing to change the device set" <<<"$driver_log"; then
+      refused="1"
+      break
+    fi
+  done <<<"$driver_pods"
+  if [[ "$refused" == "1" ]]; then
+    break
+  fi
+  sleep 2
+done
+if [[ "$refused" != "1" ]]; then
+  echo "e2e: driver did not refuse a device-set change while prepared claims existed" >&2
+  kubectl -n "$NAMESPACE" get pods || true
+  kubectl -n "$NAMESPACE" logs -l app=dra-driver --tail=100 || true
+  exit 1
+fi
+sleep 2
+# Kubelet deletes ResourceSlices for a driver whose plugin stays deregistered
+# past its wipe delay. That is safe here (no slice means no new allocations);
+# if the slice still exists it must never carry a new generation or a reduced
+# device set.
+generation="$(kubectl get resourceslices -o jsonpath="{range .items[?(@.spec.driver=='dra.gpu-reconcile.io')]}{.spec.pool.generation}{end}" 2>/dev/null || true)"
+devices_after="$(kubectl get resourceslices -o jsonpath="{range .items[?(@.spec.driver=='dra.gpu-reconcile.io')]}{.spec.devices[*].name}{' '}{end}" 2>/dev/null || true)"
+device_count_after="$(printf '%s' "$devices_after" | wc -w | tr -d '[:space:]')"
+if [[ -n "$generation" ]]; then
+  if [[ "$generation" != "1" || "$device_count_after" != "2" ]]; then
+    echo "e2e: refused device-set change mutated the slice (generation=$generation devices=$device_count_after)" >&2
+    exit 1
+  fi
+else
+  echo "driver refused device-set change and kubelet removed the stale ResourceSlice; state and CDI specs remain authoritative"
+fi
+phase1="$(kubectl -n "$NAMESPACE" get pod dra-conformance-1 -o jsonpath='{.status.phase}')"
+phase2="$(kubectl -n "$NAMESPACE" get pod dra-conformance-2 -o jsonpath='{.status.phase}')"
+if [[ "$phase1" != "Running" || "$phase2" != "Running" ]]; then
+  echo "e2e: old workload pods disturbed by refused device-set change: $phase1/$phase2" >&2
+  exit 1
+fi
+if [[ "$(cdi_specs)" != "2" || "$(state_entries)" != "2" ]]; then
+  echo "e2e: refused device-set change removed host CDI specs or state entries" >&2
+  exit 1
+fi
+echo "device-set change refused; state, CDI specs, and running pods stayed intact"
+
+echo "== restoring the original device count and waiting for recovery =="
+kubectl -n "$NAMESPACE" patch daemonset dra-driver --type=json \
+  -p='[{"op":"replace","path":"/spec/template/spec/containers/0/args/1","value":"-device-count=2"}]'
+kubectl -n "$NAMESPACE" rollout status daemonset/dra-driver --timeout=180s
+recovered="0"
+for _ in $(seq 1 60); do
+  generation="$(kubectl get resourceslices -o jsonpath="{range .items[?(@.spec.driver=='dra.gpu-reconcile.io')]}{.spec.pool.generation}{end}" 2>/dev/null || true)"
+  devices_after="$(kubectl get resourceslices -o jsonpath="{range .items[?(@.spec.driver=='dra.gpu-reconcile.io')]}{.spec.devices[*].name}{' '}{end}" 2>/dev/null || true)"
+  device_count_after="$(printf '%s' "$devices_after" | wc -w | tr -d '[:space:]')"
+  phase1="$(kubectl -n "$NAMESPACE" get pod dra-conformance-1 -o jsonpath='{.status.phase}' 2>/dev/null || true)"
+  phase2="$(kubectl -n "$NAMESPACE" get pod dra-conformance-2 -o jsonpath='{.status.phase}' 2>/dev/null || true)"
+  if [[ "$generation" == "1" && "$device_count_after" == "2" && "$(cdi_specs)" == "2" && "$(state_entries)" == "2" && "$phase1" == "Running" && "$phase2" == "Running" ]]; then
+    recovered="1"
+    break
+  fi
+  sleep 2
+done
+if [[ "$recovered" != "1" ]]; then
+  echo "e2e: driver did not recover after restoring device-count=2 (generation=$generation devices=$device_count_after)" >&2
+  kubectl -n "$NAMESPACE" get pods || true
+  kubectl -n "$NAMESPACE" logs -l app=dra-driver --tail=100 || true
+  exit 1
+fi
+echo "driver recovered original claims after restoring device-count=2"
 
 echo "== DRA conformance passed =="
