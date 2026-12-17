@@ -47,9 +47,10 @@ The per-card gauges (`reconcile_gap_mib`, `directory_stale_cards`) are reset at 
 | `admission_fenced_total` | counter | `method` | Mutations or snapshots rejected because the store epoch was superseded (`ErrFenced`) |
 | `admission_stale_writer_total` | counter | `method` | Mutations or snapshots rejected because the journal revision advanced (`ErrStaleRevision`) |
 | `admission_commit_uncertain_total` | counter | `method` | Journal commits whose rename succeeded but directory fsync failed (`ErrCommitUncertain`); state is committed, durability uncertain |
+| `admission_outcome_unknown_total` | counter | `method` | Backend commits whose outcome could not be determined (`ErrOutcomeUnknown`); callers must reconcile before retrying, and state is not assumed committed |
 | `admission_ready` | gauge | none | 1 when the handler readiness callback is satisfied, 0 otherwise |
 
-These metrics describe one single-writer process. They do not imply multi-replica consistency, leader election, or high availability. The Helm chart's PrometheusRule is mode-aware: admission mode renders `AdmissionDown`, `AdmissionNotReady`, and `AdmissionErrorRateHigh` against the `admission` job, while extender mode keeps the reconcile/extender rules; both modes render the five `scheduler:*` recording rules used by the shipped dashboards. The Operations dashboard includes an admission service row (up/ready, request rate, error ratio, latency, leases by state, errors by code); the panels show no data when only the extender is deployed.
+These metrics describe one process. The file backend remains single-writer; the optional etcd backend adds election-based ownership and fencing but the metrics do not themselves imply high availability or an SLA. The Helm chart's PrometheusRule is mode-aware: admission mode renders `AdmissionDown`, `AdmissionNotReady`, and `AdmissionErrorRateHigh` against the `admission` job, while extender mode keeps the reconcile/extender rules; both modes render the five `scheduler:*` recording rules used by the shipped dashboards. The Operations dashboard includes an admission service row (up/ready, request rate, error ratio, latency, leases by state, errors by code); the panels show no data when only the extender is deployed.
 
 ## Core metrics
 
