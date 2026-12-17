@@ -178,8 +178,10 @@ supply the value and the parser validates and preserves it.
   rejected with HTTP 400 and is not written; the same retry applies. A failed
   `nvidia-smi` call is also logged and retried, and its stderr is forwarded to
   the pod log.
-- The extender catalog re-parses a file when its mtime or size changes. An
-  atomic rename by the admin endpoint is enough; there is no watch.
+- The standard extender catalog reads snapshot bytes on each standard request
+  and re-parses only when the content SHA-256 digest changes; a same-size,
+  same-mtime rewrite is still detected. An atomic rename by the admin endpoint
+  is recommended; there is no watch.
 
 ## Verify
 

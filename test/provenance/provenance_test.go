@@ -17,7 +17,8 @@ import (
 )
 
 var (
-	runCommandRe  = regexp.MustCompile(`go run\s+\./(cmd/[A-Za-z0-9_./-]+)`)
+	runCommandRe  = regexp.MustCompile(`go run\s+\./((?:cmd|experiments)/[A-Za-z0-9_./-]+)`)
+	pythonRunRe   = regexp.MustCompile(`python3?\s+([A-Za-z0-9_./-]+\.py)`)
 	testRunRe     = regexp.MustCompile(`go test\b[^\n]*?-run\s+(?:'([^']+)'|"([^"]+)"|(\S+))`)
 	scenarioRe    = regexp.MustCompile(`scenario=([a-z0-9-]+)`)
 	drivePathRe   = regexp.MustCompile(`(?:^|[\s` + "`" + `(])([A-Za-z]):[\\/]`)
@@ -212,6 +213,13 @@ func TestDocumentCommandsExist(t *testing.T) {
 		for _, match := range runCommandRe.FindAllStringSubmatch(text, -1) {
 			if _, err := os.Stat(filepath.Join(root, match[1])); err != nil {
 				t.Errorf("%s: go run path %q does not exist", rel, match[1])
+			}
+		}
+		for _, match := range pythonRunRe.FindAllStringSubmatch(text, -1) {
+			if strings.HasPrefix(match[1], "experiments/") {
+				if _, err := os.Stat(filepath.Join(root, match[1])); err != nil {
+					t.Errorf("%s: python script %q does not exist", rel, match[1])
+				}
 			}
 		}
 		for _, match := range testRunRe.FindAllStringSubmatch(text, -1) {

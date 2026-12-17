@@ -1,6 +1,7 @@
 # The driver runs on every node; the single-node kind cluster has one
 # control-plane node, hence the toleration. The plugin directory and the CDI
-# directory are the two host paths the driver writes.
+# directory are the two host paths the driver writes; a narrow root
+# initContainer creates and chowns them before the non-root driver starts.
 apiVersion: apps/v1
 kind: DaemonSet
 metadata:
@@ -19,7 +20,7 @@ spec:
     spec:
       serviceAccountName: dra-driver
       # The driver writes sockets, state, and CDI specs into hostPath mounts;
-      # those directories must be writable by UID 65532 on the node.
+      # the initContainer below prepares those directories for UID 65532.
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
@@ -30,6 +31,31 @@ spec:
         - key: node-role.kubernetes.io/control-plane
           operator: Exists
           effect: NoSchedule
+      initContainers:
+        # Stock kubelet creates the hostPath directories as root. This narrow
+        # root init step creates and hands them to UID 65532 with CAP_CHOWN
+        # only; the long-running driver stays non-root and drops all caps.
+        - name: prepare-host-dirs
+          image: dra-driver:e2e
+          imagePullPolicy: IfNotPresent
+          args:
+            - -prepare-host-dirs
+            - -plugin-dir=/var/lib/kubelet/plugins_registry
+            - -cdi-dir=/var/run/cdi
+          securityContext:
+            runAsNonRoot: false
+            runAsUser: 0
+            runAsGroup: 0
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+              add: ["CHOWN"]
+          volumeMounts:
+            - name: plugins
+              mountPath: /var/lib/kubelet/plugins_registry
+            - name: cdi
+              mountPath: /var/run/cdi
       containers:
         - name: driver
           image: dra-driver:e2e

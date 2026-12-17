@@ -80,6 +80,7 @@ func TestStatusClaimsAreConsistent(t *testing.T) {
 			"Add a framework plugin for in-scheduler",
 			"does not implement a device plugin, MIG, or a framework plugin",
 			"the current extender is stateless",
+			"the tagged adapter keeps in-process leases only",
 		},
 		"docs/architecture/quota-boundary.md": {
 			"future framework adapter",
@@ -173,6 +174,16 @@ func TestStatusClaimsAreConsistent(t *testing.T) {
 			"the conversion is not implemented",
 			"dra single-node",
 			"Aligning the adapter version with the supported cluster is G-01",
+		},
+		"plugins/kube-scheduler/README.md": {
+			"Active leases are assumed to be reflected by the",
+			"active leases still rely on telemetry",
+		},
+		"docs/operations/collector.md": {
+			"re-parses a file when its mtime or size changes",
+		},
+		"docs/integrations/kube-scheduler-extender.md": {
+			"parsed again only when a file's mtime or size changes",
 		},
 		"docs/security/threat-model.md": {
 			"a cross-channel check is not implemented",

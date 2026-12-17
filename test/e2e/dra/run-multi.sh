@@ -116,9 +116,6 @@ load_image dra-workload:e2e
 echo "== creating stand-in device nodes on every node =="
 while IFS= read -r node; do
   docker exec "$node" sh -c 'for d in 0 1; do [ -e /dev/gpu-reconcile-fake-gpu-$d ] || { mknod /dev/gpu-reconcile-fake-gpu-$d c 1 3 && chmod 444 /dev/gpu-reconcile-fake-gpu-$d; }; done'
-  # The non-root driver writes its socket, state, and CDI specs into these
-  # hostPath directories.
-  docker exec "$node" sh -c 'mkdir -p /var/lib/kubelet/plugins_registry /var/run/cdi && chown 65532:65532 /var/lib/kubelet/plugins_registry /var/run/cdi'
 done < <(kind get nodes --name "$CLUSTER_NAME")
 
 echo "== deploying RBAC, DeviceClass, and DaemonSet =="
@@ -167,27 +164,49 @@ echo "== applying claims and pods =="
 kubectl apply -f deploy/dra/workload.yaml
 
 running=0
+total=0
 for _ in $(seq 1 90); do
-  if ! phases="$(kubectl -n "$NAMESPACE" get pods -o jsonpath='{range .items[*]}{.status.phase}{"\n"}{end}' 2>/dev/null)"; then
+  if ! phases="$(kubectl -n "$NAMESPACE" get pods -l app=dra-conformance -o jsonpath='{range .items[*]}{.status.phase}{"\n"}{end}' 2>/dev/null)"; then
     echo "e2e: cluster unreachable while checking the workload" >&2
     exit 1
   fi
+  total="$(printf '%s\n' "$phases" | grep -c . || true)"
   running="$(printf '%s\n' "$phases" | grep -c '^Running$' || true)"
-  if [[ "$running" -ge 3 ]]; then
+  if [[ "$total" -eq 3 && "$running" -eq 3 ]]; then
     break
   fi
   sleep 2
 done
-if [[ "$running" -lt 3 ]]; then
-  echo "e2e: expected 3 Running workload pods, found $running" >&2
-  kubectl -n "$NAMESPACE" get pods || true
+if [[ "$total" -ne 3 || "$running" -ne 3 ]]; then
+  echo "e2e: expected 3 Running workload pods, found running=$running total=$total" >&2
+  kubectl -n "$NAMESPACE" get pods -l app=dra-conformance -o wide || true
+  kubectl -n "$NAMESPACE" describe pod dra-conformance-3 || true
+  kubectl -n "$NAMESPACE" get resourceclaims -o yaml || true
+  kubectl get resourceslices -o yaml || true
+  kubectl -n kube-system logs -l component=kube-scheduler --tail=100 || true
   exit 1
 fi
+
+echo "== asserting per-pod device injection =="
+for pod in dra-conformance-1 dra-conformance-2 dra-conformance-3; do
+  pod_logs=""
+  for _ in $(seq 1 30); do
+    if pod_logs="$(kubectl -n "$NAMESPACE" logs "pod/$pod" 2>/dev/null)" &&
+      grep -q 'DEVICE=gpu-' <<<"$pod_logs" && grep -q 'MOUNT_OK' <<<"$pod_logs"; then
+      break
+    fi
+    sleep 1
+  done
+  if ! grep -q 'DEVICE=gpu-' <<<"$pod_logs" || ! grep -q 'MOUNT_OK' <<<"$pod_logs"; then
+    echo "e2e: $pod has no injected device or mount: $pod_logs" >&2
+    exit 1
+  fi
+done
 
 echo "== asserting the pods spread device allocation across nodes =="
 # tr strips the CR that Windows kubectl adds, which would otherwise count one
 # node twice.
-nodes_used="$(kubectl -n "$NAMESPACE" get pods -o jsonpath='{range .items[*]}{.spec.nodeName}{"\n"}{end}' | tr -d '\r' | sort -u | wc -l | tr -d '[:space:]')"
+nodes_used="$(kubectl -n "$NAMESPACE" get pods -l app=dra-conformance -o jsonpath='{range .items[*]}{.spec.nodeName}{"\n"}{end}' | tr -d '\r' | sort -u | wc -l | tr -d '[:space:]')"
 echo "nodes hosting workloads: $nodes_used"
 if [[ "$nodes_used" -lt 2 ]]; then
   echo "e2e: the workload did not span both nodes" >&2

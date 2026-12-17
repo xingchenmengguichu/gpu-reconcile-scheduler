@@ -85,7 +85,7 @@ remain. See [DRA allocation core](dra-core.md).
 | Device enforcement | A DRA driver (or a documented shared-state device plugin design) must honor the persisted choice; the standard device plugin API cannot read pod metadata |
 | Failure recovery | `Unreserve` on a failed bind; a terminal lease transition on eviction |
 | Conformance | A real kube-scheduler test that asserts the container sees the chosen card |
-| HA | A shared lease store or a single-writer design; the extender is stateless, the tagged adapter keeps in-process leases only, and the journal/recover path is single-writer with an ordered-handoff epoch guard |
+| HA | A shared lease store or a single-writer design; the extender is stateless, the tagged adapter keeps in-process leases by default and can delegate reserve/prebind/unreserve to the single-writer admission service via `Config.Admission`, and the journal/recover path is single-writer with an ordered-handoff epoch guard |
 
 ## Old-repo ideas worth keeping
 

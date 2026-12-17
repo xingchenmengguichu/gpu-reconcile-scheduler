@@ -11,16 +11,19 @@
 `VERSION` 0.0.6 and the chart/values agree. v0.0.6 is published with binaries,
 checksums with a sigstore bundle, source/per-image SBOMs, signed OCI archives,
 and the Helm chart. There is no published registry image, no digest-pinned chart
-default, collector/DRA images are not in the release path, and the chart's
-`image.tag` is a tag, not a digest; supporting digest values would be a separate
-owner-approved chart change.
+default, the collector image is not in the release path (the extender,
+partition, and DRA-driver archives are built with per-image SBOMs and signed
+by the release workflow; no new release has been cut with the DRA SBOM
+addition), and
+the chart's `image.tag` is a tag, not a digest; supporting digest values would
+be a separate owner-approved chart change.
 
 ## Owner decision checklist
 
 - [ ] Approve registry, repository/namespaces, visibility, and retention.
 - [ ] Approve the exact release version and whether a release is unpaused.
 - [ ] Approve image build inputs (commit, Dockerfile, BuildKit flags) and the
-      collector/DRA image scope.
+      collector image scope; the DRA-driver archive is already in the release workflow build/SBOM/signature path.
 - [ ] Approve pushing signed images and attaching SBOM/provenance attestations.
 - [ ] Approve a chart change to accept a digest-pinned image value if required.
 - [ ] Approve the deployment verification target; no production writes without

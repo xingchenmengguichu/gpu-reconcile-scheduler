@@ -153,6 +153,7 @@ jobs:
             --build-arg VERSION="$version" \
             --tag "gpu-reconcile-partition:${version}-sbom" \
             --output "type=oci,dest=dist/images/partition-${version}-amd64.oci.tar" .
+          docker buildx build             --platform linux/amd64             --file deploy/images/Dockerfile.dra-driver             --tag "gpu-reconcile-dra-driver:${version}-sbom"             --output "type=oci,dest=dist/images/dra-driver-${version}-amd64.oci.tar" .
 
       - name: Install syft
         uses: anchore/sbom-action/download-syft@v0
@@ -169,11 +170,17 @@ jobs:
           fi
           for archive in "${archives[@]}"; do
             base="$(basename "$archive" .oci.tar)"
-            if syft "oci-archive:$archive" -o spdx-json > "dist/sbom/${base}.spdx.json"; then
-              :
-            else
-              echo "::warning::SBOM generation failed for ${archive}; source SBOM is still available"
+            if ! syft "oci-archive:$archive" -o spdx-json > "dist/sbom/${base}.spdx.json"; then
+              echo "::error::SBOM generation failed for ${archive}"
               rm -f "dist/sbom/${base}.spdx.json"
+              exit 1
+            fi
+          done
+          for archive in "${archives[@]}"; do
+            base="$(basename "$archive" .oci.tar)"
+            if [ ! -s "dist/sbom/${base}.spdx.json" ]; then
+              echo "::error::missing per-image SBOM for ${archive}"
+              exit 1
             fi
           done
 

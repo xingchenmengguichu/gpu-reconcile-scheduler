@@ -22,8 +22,8 @@ def check_pod(pod_spec, source, name):
         errors.append(f"{source}: {name}: pod securityContext.runAsUser must be 65532")
     if (pod_sc.get("seccompProfile") or {}).get("type") != "RuntimeDefault":
         errors.append(f"{source}: {name}: pod seccompProfile.type must be RuntimeDefault")
-    containers = pod_spec.get("containers") or []
-    if not containers:
+    containers = (pod_spec.get("initContainers") or []) + (pod_spec.get("containers") or [])
+    if not (pod_spec.get("containers") or []):
         errors.append(f"{source}: {name}: no containers")
     for container in containers:
         container_name = container.get("name", "<unnamed>")

@@ -269,6 +269,19 @@ if grep -q 'ADMISSION_AUTH_TOKEN' <<<"$callers"; then
 fi
 custom_callers="$(render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set admission.authConfigSecret=ci-callers --set admission.authConfigKey=named.json --set admission.authConfigMountPath=/etc/gpu/auth/)"
 grep -q -- '-auth-config=/etc/gpu/auth/named.json' <<<"$custom_callers" || fail "custom auth-config key/path not rendered"
+grep -q 'mountPath: /etc/gpu/auth' <<<"$custom_callers" || fail "custom auth-config mountPath was not cleaned"
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set admission.authConfigSecret=ci-callers --set admission.authConfigMountPath=/var/lib/gpu-reconcile >/dev/null 2>&1; then
+  fail "admission mode must reject authConfigMountPath equal to the persistence mount"
+fi
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set admission.authConfigSecret=ci-callers --set admission.authConfigMountPath=/var/lib/gpu-reconcile/auth >/dev/null 2>&1; then
+  fail "admission mode must reject authConfigMountPath nested under the persistence mount"
+fi
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set admission.authConfigSecret=ci-callers --set admission.authConfigMountPath=/etc/extender-tls --set tls.enabled=true --set tls.secretName=ci-tls >/dev/null 2>&1; then
+  fail "admission mode must reject authConfigMountPath colliding with TLS mount"
+fi
+cleaned_mounts="$(render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set admission.authConfigSecret=ci-callers --set admission.persistence.mountPath=/var/lib/gpu-reconcile/./data --set admission.journalPath=/var/lib/gpu-reconcile/data/leases.json --set admission.auditLog=/var/lib/gpu-reconcile/data/events.jsonl --set admission.authConfigMountPath=/etc/gpu/./auth)"
+grep -q 'mountPath: /var/lib/gpu-reconcile/data' <<<"$cleaned_mounts" || fail "admission persistence mountPath was not cleaned"
+grep -q -- '-auth-config=/etc/gpu/auth/callers.json' <<<"$cleaned_mounts" || fail "cleaned auth-config flag missing"
 if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token --set admission.authConfigSecret=ci-callers >/dev/null 2>&1; then
   fail "admission mode must reject both auth.existingSecret and admission.authConfigSecret"
 fi

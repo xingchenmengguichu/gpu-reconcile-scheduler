@@ -48,6 +48,7 @@ func run() error {
 		stateFile        string
 		kubeconfig       string
 		publish          bool
+		prepareDirs      bool
 	)
 	flag.StringVar(&driverName, "driver-name", "dra.gpu-reconcile.io", "DRA driver name (also the CDI vendor)")
 	flag.StringVar(&nodeName, "node-name", os.Getenv("NODE_NAME"), "node this driver runs on (default $NODE_NAME)")
@@ -59,8 +60,15 @@ func run() error {
 	flag.StringVar(&stateFile, "state-file", "/var/lib/kubelet/plugins_registry/dra.gpu-reconcile.io/state.json", "file persisting prepared claims across restarts")
 	flag.StringVar(&kubeconfig, "kubeconfig", "", "kubeconfig path (empty means in-cluster config)")
 	flag.BoolVar(&publish, "publish", true, "publish a ResourceSlice for the node")
+	flag.BoolVar(&prepareDirs, "prepare-host-dirs", false, "create and chown the host plugin/CDI directories, then exit")
 	flag.Parse()
 
+	if prepareDirs {
+		if err := prepareHostDirs(pluginDir, cdiDir, 65532, 65532); err != nil {
+			return err
+		}
+		return nil
+	}
 	if nodeName == "" {
 		return fmt.Errorf("dra-driver: -node-name is required (or set $NODE_NAME)")
 	}

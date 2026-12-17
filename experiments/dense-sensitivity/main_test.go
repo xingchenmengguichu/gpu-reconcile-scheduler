@@ -1,7 +1,9 @@
 package main
 
 import (
+	"crypto/sha256"
 	"encoding/csv"
+	"encoding/hex"
 	"os"
 	"strconv"
 	"testing"
@@ -23,6 +25,14 @@ type result struct {
 // criteria and the observed verdicts. A failure means the evidence page or the
 // replay changed; rerun the grid before editing this test.
 func TestFrozenCriteria(t *testing.T) {
+	data, err := os.ReadFile("data/dense-sensitivity.csv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum := sha256.Sum256(data)
+	if got := hex.EncodeToString(sum[:]); got != "4757aef7c35007c7d0aaca39bd4ca3ace296bd6b530c4837f2d74d4e1bfa9941" {
+		t.Fatalf("CSV SHA-256 = %s; rerun the grid before editing the test", got)
+	}
 	rows := readResults(t, "data/dense-sensitivity.csv")
 	if len(rows) != 27 {
 		t.Fatalf("rows = %d, want 27", len(rows))
