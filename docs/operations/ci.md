@@ -1,12 +1,15 @@
 # Continuous integration
 
-`ci gate` is the single required status context for `main` and `dev`. It is a
-job in [the CI workflow](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/.github/workflows/ci.yml) that depends
+`main` and `dev` require three status contexts: `ci gate`, `dependency review`,
+and `CodeQL`. `ci gate` is the aggregate job in
+[the CI workflow](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/.github/workflows/ci.yml) that depends
 on every other CI job and fails when a dependency reports `failure`,
 `cancelled`, or another non-success state. The only intentional skip is
 `dco sign-off` on a non-pull-request event; every other `skipped` result fails
-the gate. The branch rulesets require only this context, so adding a job does
-not require a ruleset edit as long as the gate depends on it.
+the gate. Adding a job to `ci.yml` does not require a ruleset edit as long as
+the gate depends on it. `dependency review` and `CodeQL` are always-on
+separate contexts: dependency review runs on every pull request, and `CodeQL`
+is the aggregate gate over the root, kube-scheduler, and DRA analyses.
 
 The gate does not run a test itself. It reads `needs.<job>.result`; a job that
 prints `continue-on-error` green still counts as success at the gate, so the
@@ -27,8 +30,8 @@ workflow avoids `continue-on-error` for correctness checks such as staticcheck.
 | `ci` | `dco sign-off` | pull request only | push and dispatch; job-level `if` | intentional | yes; skip allowed only on non-PR events |
 | `ci` | `ci gate` | after every `ci` job; `if: always()` | none | - | it is the context |
 | `labels` | `apply labels` | pull request opened, synchronize, reopened, ready for review | fork pull requests; job-level same-repo guard | intentional | no |
-| `codeql` | `analyze go (root, kube-scheduler, dra-driver)` | push and pull request to `main`/`dev`, weekly schedule | none | - | no |
-| `dependency review` | `dependency review` | pull request | none | - | no |
+| `codeql` | `CodeQL` (aggregate over `analyze go (root)`, `analyze go (kube-scheduler)`, `analyze go (dra-driver)`) | push and pull request to `main`/`dev`, weekly schedule | none | - | no; required context |
+| `dependency review` | `dependency review` | pull request | none | - | no; required context |
 | `e2e` | `kind extender smoke` | push to `main` with paths, pull request with paths and `labeled`, dispatch | no workflow run when the path filter does not match; steps skip with a notice when Docker or kind is absent. Runs `run.sh`, `capacity.sh`, and `collector.sh` | intentional | no |
 | `dra-e2e` | `kind DRA conformance` / `kind DRA multi-node` | push to `main` with paths, pull request with paths, dispatch | no run when the path filter does not match; steps skip when Docker or kind is absent | intentional | no |
 | `main-guard` | `main guard` | push to `main` | no run on any other event | intentional | no |
@@ -41,15 +44,15 @@ workflow avoids `continue-on-error` for correctness checks such as staticcheck.
 
 ## What the gate does not cover
 
-`ci gate` depends on the jobs in this workflow only. `e2e`, `dra-e2e`, CodeQL,
-dependency review, `observability-live`, `release-dry-run`, and Scorecard are
-separate workflows and are not required contexts in the branch rulesets. The
-kind e2e is path-filtered and exits 0 with a notice when Docker or the expected
-files are absent. A green `ci gate` therefore means the unit, guard, lint,
-plugin (untagged and tagged), nested DRA module, observability, and DCO checks
-passed; it is not a cluster test or a security certification. Making those
-contexts required is a ruleset change, and it needs the checks to run on every
-pull request.
+`ci gate` depends on the jobs in this workflow only. `e2e`, `dra-e2e`,
+`observability-live`, `release-dry-run`, and Scorecard are separate workflows
+and remain optional contexts; the kind e2e is path-filtered and exits 0 with a
+notice when Docker or the expected files are absent. `dependency review` and
+CodeQL run on every pull request with no path filter and are required. A green
+`ci gate` therefore means the unit, guard, lint, plugin (untagged and tagged),
+nested DRA module, observability, and DCO checks passed; it is not a cluster
+test or a security certification. The required contexts together still do not
+run a cluster workload or certify security.
 
 ## Skipped versus absent
 
@@ -65,7 +68,7 @@ non-pull-request event. A skipped `build and test`, `repository guards`,
 `plugin module`, `dra module`, `lint`, or `observability assets` result, or a
 skipped `dco sign-off` on a pull request, is a gate failure. The gate never
 treats an absent workflow as either one: if a required check is missing, the
-ruleset blocks the merge because the `ci gate` context is not reported at all.
+ruleset blocks the merge because that required context is not reported at all.
 
 ## Root causes found
 
@@ -170,7 +173,7 @@ BASE=origin/dev HEAD=HEAD bash hack/verify-dco.sh
 ## Local parity
 
 ```bash
-bash hack/verify-ruleset.sh        # ruleset JSON, ci gate, dev/tag rules
+bash hack/verify-ruleset.sh        # ruleset JSON, required contexts, dev/tag rules
 bash hack/verify-action-pins.sh    # every workflow action pinned to a full commit SHA
 bash hack/verify-action-pins.sh --self-test  # guard logic self-test
 bash hack/verify-chart-version.sh  # VERSION == chart version == appVersion
@@ -197,9 +200,8 @@ request.
 The `ci/repository guards` job runs a source guard for pull requests whose base
 is `main`: `github.head_ref` must be `dev` or match `hotfix/*`. Other head
 branches fail the guard and therefore `ci gate`. This is a CI-side backstop;
-the ruleset JSON files were not changed and no live ruleset was applied. Apply
-ruleset changes only through the owner path in
-[branch-protection.md](branch-protection.md).
+the source guard itself does not edit rulesets. Apply ruleset changes only
+through the owner path in [branch-protection.md](branch-protection.md).
 
 ## Action pinning, Dependabot, and base images
 
