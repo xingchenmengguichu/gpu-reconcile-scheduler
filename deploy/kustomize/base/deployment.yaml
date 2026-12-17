@@ -7,6 +7,10 @@ metadata:
     app.kubernetes.io/component: extender
 spec:
   replicas: 1
+  # One extender replica has in-process metrics/config state; stop old before
+  # starting the replacement instead of overlapping pods during a rollout.
+  strategy:
+    type: Recreate
   revisionHistoryLimit: 3
   selector:
     matchLabels:

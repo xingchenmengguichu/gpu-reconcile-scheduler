@@ -42,6 +42,57 @@ func TestServeRejectsInvalidFlags(t *testing.T) {
 	}
 }
 
+func TestServeRejectsAdmissionPathCollisions(t *testing.T) {
+	dir := t.TempDir()
+	journal := filepath.Join(dir, "leases.json")
+	audit := filepath.Join(dir, "events.jsonl")
+	sep := string(filepath.Separator)
+	cases := []struct {
+		name string
+		args []string
+	}{
+		{
+			name: "audit equals journal",
+			args: []string{"serve", "-journal", journal, "-allow-request-cards", "-audit-log", journal},
+		},
+		{
+			name: "unclean audit equals journal",
+			args: []string{"serve", "-journal", journal, "-allow-request-cards", "-audit-log", dir + sep + "." + sep + "leases.json"},
+		},
+		{
+			name: "audit equals journal lock",
+			args: []string{"serve", "-journal", journal, "-allow-request-cards", "-audit-log", journal + ".lock"},
+		},
+		{
+			name: "audit equals restore marker",
+			args: []string{"serve", "-journal", journal, "-allow-request-cards", "-audit-log", journal + ".restore-in-progress"},
+		},
+		{
+			name: "journal is audit segment",
+			args: []string{"serve", "-journal", audit + ".1", "-allow-request-cards", "-audit-log", audit},
+		},
+		{
+			name: "journal is compressed audit segment",
+			args: []string{"serve", "-journal", audit + ".12.gz", "-allow-request-cards", "-audit-log", audit},
+		},
+		{
+			name: "unclean journal is audit segment",
+			args: []string{"serve", "-journal", dir + sep + "sub" + sep + ".." + sep + "events.jsonl.1", "-allow-request-cards", "-audit-log", audit},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			if code := Run(tc.args, &stdout, &stderr); code != 2 {
+				t.Fatalf("code = %d, stderr = %s", code, stderr.String())
+			}
+			if !bytes.Contains(stderr.Bytes(), []byte("serve:")) {
+				t.Fatalf("stderr missing serve prefix: %s", stderr.String())
+			}
+		})
+	}
+}
+
 func TestServeRejectsCorruptJournal(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "leases.json")
 	if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
