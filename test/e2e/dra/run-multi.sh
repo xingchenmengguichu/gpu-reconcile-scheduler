@@ -116,9 +116,6 @@ load_image dra-workload:e2e
 echo "== creating stand-in device nodes on every node =="
 while IFS= read -r node; do
   docker exec "$node" sh -c 'for d in 0 1; do [ -e /dev/gpu-reconcile-fake-gpu-$d ] || { mknod /dev/gpu-reconcile-fake-gpu-$d c 1 3 && chmod 444 /dev/gpu-reconcile-fake-gpu-$d; }; done'
-  # The non-root driver writes its socket, state, and CDI specs into these
-  # hostPath directories.
-  docker exec "$node" sh -c 'mkdir -p /var/lib/kubelet/plugins_registry /var/run/cdi && chown 65532:65532 /var/lib/kubelet/plugins_registry /var/run/cdi'
 done < <(kind get nodes --name "$CLUSTER_NAME")
 
 echo "== deploying RBAC, DeviceClass, and DaemonSet =="

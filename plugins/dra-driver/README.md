@@ -74,9 +74,10 @@ module**: it carries the Kubernetes dependencies (`k8s.io/api`,
   claim is recorded; after those claims are unprepared, a restart replaces the
   allocator pool at generation+1 so the slice and allocation core cannot
   disagree. The driver DaemonSet runs as non-root UID 65532 with a read-only
-  root filesystem and `RuntimeDefault` seccomp; the node's plugin-registry and
-  CDI host directories must be writable by that UID (the kind e2e scripts chown
-  them on the throwaway node).
+  root filesystem and `RuntimeDefault` seccomp; a narrow root initContainer with
+  only CAP_CHOWN creates and hands the node's plugin-registry and CDI host
+  directories to that UID before the driver starts (the kind e2e scripts no
+  longer pre-chown them).
 - `NodePrepareResources` errors are per-claim strings in the response, which
   is the kubelet retry contract.
 
