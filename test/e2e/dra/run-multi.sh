@@ -179,7 +179,11 @@ for _ in $(seq 1 90); do
 done
 if [[ "$total" -ne 3 || "$running" -ne 3 ]]; then
   echo "e2e: expected 3 Running workload pods, found running=$running total=$total" >&2
-  kubectl -n "$NAMESPACE" get pods -l app=dra-conformance || true
+  kubectl -n "$NAMESPACE" get pods -l app=dra-conformance -o wide || true
+  kubectl -n "$NAMESPACE" describe pod dra-conformance-3 || true
+  kubectl -n "$NAMESPACE" get resourceclaims -o yaml || true
+  kubectl get resourceslices -o yaml || true
+  kubectl -n kube-system logs -l component=kube-scheduler --tail=100 || true
   exit 1
 fi
 
