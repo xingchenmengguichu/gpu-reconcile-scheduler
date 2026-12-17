@@ -42,8 +42,11 @@ go run ./experiments/upstream-comparison/cmd/validate \
 
 The validator rejects unknown fields, trailing JSON values, unsupported
 scheduler names, unpinned image digests, missing chart/hardware/operator/raw-log
-fields, invalid durations/timestamps, empty metric definitions, and a workload
-SHA-256 that does not match the supplied workload file. By default it enforces
+fields, invalid durations/timestamps, empty metric definitions, a workload path that
+is not the canonical `experiments/upstream-comparison/workload.csv` without a
+recorded deviation, a file-path mismatch between `-workload` and the manifest's
+`workload.csv`, and a workload SHA-256 that does not match the supplied workload
+file. By default it enforces
 the protocol constants (four GPUs, one node, five runs, and the six named
 metrics); an owner-approved deviation must be recorded in a non-empty
 `deviation` field. It does not run a cluster or validate a result table, and the

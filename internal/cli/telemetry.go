@@ -18,6 +18,10 @@ import (
 )
 
 func runTelemetry(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
+		fmt.Fprintln(stdout, "usage: gpu-reconcile-scheduler telemetry collect -input <csv|-> -output <file>")
+		return 0
+	}
 	if len(args) == 0 || args[0] != "collect" {
 		fmt.Fprintln(stderr, "usage: gpu-reconcile-scheduler telemetry collect -input <csv|-> -output <file>")
 		return 2
@@ -35,7 +39,7 @@ func runTelemetry(args []string, stdout, stderr io.Writer) int {
 	tokenEnv := fs.String("push-token-env", "EXTENDER_ADMIN_TOKEN", "environment variable holding the bearer token")
 	pushTimeout := fs.Duration("push-timeout", 10*time.Second, "push request timeout")
 	if err := fs.Parse(args[1:]); err != nil {
-		return 2
+		return flagParseExit(err)
 	}
 	if *output == "" {
 		fmt.Fprintln(stderr, "telemetry collect: -output is required")
