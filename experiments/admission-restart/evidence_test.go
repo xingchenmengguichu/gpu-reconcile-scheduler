@@ -112,5 +112,23 @@ func TestEvidenceDataPinned(t *testing.T) {
 		if row["go_version"] == "" || row["goos"] == "" || row["goarch"] == "" {
 			t.Fatalf("%s platform fields missing: %+v", tc.path, row)
 		}
+		for field, want := range map[string]map[string]string{
+			"data/admission-restart-run1.csv": {
+				"transport_retries": "138", "requests": "324", "replays": "129",
+				"elapsed_ms": "1023.945", "throughput_rps": "316.423",
+				"p50_ms": "8.045", "p95_ms": "75.853", "p99_ms": "147.876",
+				"audit_last_sequence": "321", "audit_segments": "4",
+			},
+			"data/admission-restart-run2.csv": {
+				"transport_retries": "128", "requests": "324", "replays": "129",
+				"elapsed_ms": "1043.884", "throughput_rps": "310.379",
+				"p50_ms": "7.325", "p95_ms": "71.522", "p99_ms": "129.479",
+				"audit_last_sequence": "321", "audit_segments": "4",
+			},
+		}[tc.path] {
+			if row[field] != want {
+				t.Fatalf("%s %s = %q, want %s", tc.path, field, row[field], want)
+			}
+		}
 	}
 }
