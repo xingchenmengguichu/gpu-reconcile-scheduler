@@ -82,7 +82,7 @@ func validMemorySplit(total, free, used int64) bool {
 func PlanPlacements(req Request, gate reconcile.Gate, checker feasibility.Checker) ([]model.Placement, error) {
 	podSeen := make(map[string]struct{}, len(req.Pods))
 	for _, pod := range req.Pods {
-		if pod.Slices < 0 || pod.MemoryMiB < 0 {
+		if pod.Slices < 0 || pod.MemoryMiB < 0 || pod.Priority < 0 || pod.DeadlineMillis < 0 {
 			return nil, &UnschedulableError{PodID: pod.ID, Reason: ReasonInvalidRequest}
 		}
 		if pod.ID == "" {
@@ -196,6 +196,9 @@ func reserve(exec *execute.Executor, placements []model.Placement, pods []model.
 	for i, pod := range pods {
 		if pod.ID == "" {
 			return Plan{}, fmt.Errorf("gang: pod at index %d has no id", i)
+		}
+		if pod.Slices < 0 || pod.MemoryMiB < 0 || pod.Priority < 0 || pod.DeadlineMillis < 0 {
+			return Plan{}, fmt.Errorf("gang: pod %q has a negative resource, priority, or deadline", pod.ID)
 		}
 		if _, duplicate := podSeen[pod.ID]; duplicate {
 			return Plan{}, fmt.Errorf("gang: duplicate pod id %q", pod.ID)

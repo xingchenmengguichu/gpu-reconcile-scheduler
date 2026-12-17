@@ -86,7 +86,17 @@ func (d *Directory) TryBind(cardID string, pod model.Pod) (model.Card, bool) {
 	if !ok || pod.Slices < 0 || pod.MemoryMiB < 0 {
 		return model.Card{}, false
 	}
-	if c.FreeSlices() < pod.Slices || c.DeclaredFreeMiB < pod.MemoryMiB || c.MeasuredFreeMiB < pod.MemoryMiB {
+	if c.SliceCount < 0 || c.UsedSlices < 0 || c.UsedSlices > c.SliceCount ||
+		c.DeclaredFreeMiB < 0 || c.MeasuredFreeMiB < 0 || c.MeasuredUsedMiB < 0 || c.SensitiveUsedMiB < 0 {
+		return *c, false
+	}
+	if pod.Slices > c.SliceCount-c.UsedSlices ||
+		c.DeclaredFreeMiB < pod.MemoryMiB || c.MeasuredFreeMiB < pod.MemoryMiB {
+		return *c, false
+	}
+	maxInt64 := int64(^uint64(0) >> 1)
+	if pod.MemoryMiB > maxInt64-c.MeasuredUsedMiB ||
+		(pod.Sensitive && pod.MemoryMiB > maxInt64-c.SensitiveUsedMiB) {
 		return *c, false
 	}
 	c.UsedSlices += pod.Slices
