@@ -31,9 +31,10 @@ Other workflows and current boundaries:
 | `release-dry-run` | pull requests touching release inputs; manual dispatch | Optional; verifies release preconditions and builds single-platform `linux/amd64` packaging with `contents: read` only; no signing, publish, or registry push |
 | `release` | not a pull-request workflow | Owner-gated and paused; splits `verify`/`build`/`sign`/`upload` permissions; `upload` runs only for a published `release` event with the `release` environment |
 
-Actions use version tags rather than full commit SHAs. Action SHA pinning is a
-pending G-97 follow-up on a separate dev branch/PR; no SHAs are invented here.
-The rulesets require zero approvals while the project has one maintainer.
+Workflow actions are pinned to verified full commit SHAs with tag comments
+(#202); `hack/verify-action-pins.sh` and its self-test run in `make verify`
+and `ci/repository guards`. The rulesets require zero approvals while the
+project has one maintainer.
 `.github/CODEOWNERS` routes review and path ownership, but
 `require_code_owner_review` is false while solo.
 
