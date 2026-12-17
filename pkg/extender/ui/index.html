@@ -3,74 +3,135 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>GPU Reconcile Scheduler / Operator console</title>
+  <meta name="color-scheme" content="light dark">
+  <meta name="description" content="Operator console for the GPU Reconcile Scheduler runtime settings.">
+  <title>Operator console · GPU Reconcile Scheduler</title>
   <link rel="stylesheet" href="/ui/style.css">
 </head>
 <body>
-  <header>
-    <div>
+  <a class="skip-link" href="#main">Skip to main content</a>
+
+  <header class="page-header">
+    <div class="title-block">
       <p class="eyebrow">GPU Reconcile Scheduler</p>
       <h1>Operator console</h1>
+      <p class="subtitle">Runtime settings for the pre-bind gate and scoring weights.</p>
     </div>
-    <a class="back" href="/metrics">metrics</a>
+    <a class="back" href="/metrics">Metrics</a>
   </header>
 
-  <main>
-    <section class="card">
-      <h2>Connection</h2>
-      <p class="note">The token stays in this browser tab. The admin listener is separate from the scheduling API and is disabled by default.</p>
-      <label>Bearer token
-        <input id="token" type="password" autocomplete="off" placeholder="EXTENDER_ADMIN_TOKEN">
-      </label>
-      <button id="connect" type="button">Connect</button>
-      <p id="status" class="status" role="status"></p>
-    </section>
+  <div class="content">
+    <p id="status" class="status" role="status" aria-live="polite" aria-atomic="true"></p>
 
-    <section class="card">
-      <h2>Reconciliation</h2>
-      <label class="switch">
-        <input id="enabled" type="checkbox">
-        <span>Gate enabled</span>
-      </label>
-      <div class="grid">
-        <label>Margin (MiB)
-          <input id="margin" type="number" min="0" step="1">
-        </label>
-        <label>Max sample age (ms)
-          <input id="max_age" type="number" min="0" step="1000">
-        </label>
-      </div>
-    </section>
+    <main id="main">
+      <section class="card" aria-labelledby="connection-title">
+        <div class="card-head">
+          <h2 id="connection-title">Connection</h2>
+          <span id="connection-badge" class="badge" data-state="offline">Not connected</span>
+        </div>
+        <p class="note">The token is kept only in this browser tab. The admin listener is separate from the scheduling API and is disabled by default.</p>
+        <form id="connect-form" class="connect-form" novalidate>
+          <div class="field grow">
+            <label for="token">Bearer token</label>
+            <input id="token" type="password" autocomplete="off" spellcheck="false" placeholder="EXTENDER_ADMIN_TOKEN" aria-describedby="token-help" required>
+          </div>
+          <div class="connect-actions">
+            <button id="connect" type="submit">Connect</button>
+            <button id="disconnect" type="button" class="secondary" hidden>Disconnect</button>
+          </div>
+        </form>
+        <p id="token-help" class="hint">The token is sent only in the Authorization header to this admin listener. It is never rendered on the page or written to logs.</p>
+      </section>
 
-    <section class="card">
-      <h2>Score weights</h2>
-      <div class="grid three">
-        <label>Interference
-          <input id="w_interference" type="number" min="0" step="0.1">
-        </label>
-        <label>Gap
-          <input id="w_gap" type="number" min="0" step="0.1">
-        </label>
-        <label>Packing
-          <input id="w_packing" type="number" min="0" step="0.1">
-        </label>
-      </div>
-      <div class="actions">
-        <button id="save" type="button">Apply</button>
-        <button id="reload" type="button" class="secondary">Reload</button>
-      </div>
-      <p id="revision" class="note"></p>
-    </section>
+      <section class="card" aria-labelledby="settings-title">
+        <div class="card-head">
+          <h2 id="settings-title">Runtime settings</h2>
+        </div>
+        <form id="settings-form" novalidate>
+          <fieldset id="settings-fields" class="fields" disabled>
+            <legend class="visually-hidden">Runtime settings</legend>
 
-    <section class="card">
-      <h2>Audit</h2>
-      <table>
-        <thead><tr><th>Time (UTC)</th><th>Actor</th><th>Revision</th><th>Fields</th></tr></thead>
-        <tbody id="audit"></tbody>
-      </table>
-    </section>
-  </main>
+            <div class="switch-row">
+              <div class="switch-copy">
+                <label id="enabled-label" for="enabled" class="row-title">Gate enabled</label>
+                <p id="enabled-help" class="hint">When off, declared-only fits are admitted without measured free-memory checks. Use only for a documented rollback.</p>
+              </div>
+              <label class="switch">
+                <input id="enabled" type="checkbox" role="switch" aria-checked="false" aria-labelledby="enabled-label" aria-describedby="enabled-help">
+                <span id="enabled-state" class="switch-state" aria-hidden="true">Off</span>
+              </label>
+            </div>
 
+            <div class="grid">
+              <div class="field">
+                <label for="margin">Margin (MiB)</label>
+                <input id="margin" type="number" min="0" step="1" inputmode="numeric" aria-describedby="margin-help margin-error">
+                <p id="margin-help" class="hint">Headroom subtracted from measured free memory.</p>
+                <p id="margin-error" class="field-error" hidden></p>
+              </div>
+              <div class="field">
+                <label for="max_age">Max sample age (ms)</label>
+                <input id="max_age" type="number" min="0" step="1000" inputmode="numeric" aria-describedby="max_age-help max_age-error">
+                <p id="max_age-help" class="hint">Telemetry older than this is stale. Use 0 to disable the age check.</p>
+                <p id="max_age-error" class="field-error" hidden></p>
+              </div>
+            </div>
+
+            <div class="section-head">
+              <h3>Score weights</h3>
+              <span id="weights-total" class="weight-total">Total: —</span>
+            </div>
+            <p id="weights-help" class="hint section-hint">Relative weights; at least one must be greater than 0 and the total must be finite.</p>
+            <div class="grid three">
+              <div class="field">
+                <label for="w_interference">Interference</label>
+                <input id="w_interference" type="number" min="0" step="0.1" inputmode="decimal" aria-describedby="weights-help weights-error w_interference-error">
+                <p id="w_interference-error" class="field-error" hidden></p>
+              </div>
+              <div class="field">
+                <label for="w_gap">Gap</label>
+                <input id="w_gap" type="number" min="0" step="0.1" inputmode="decimal" aria-describedby="weights-help weights-error w_gap-error">
+                <p id="w_gap-error" class="field-error" hidden></p>
+              </div>
+              <div class="field">
+                <label for="w_packing">Packing</label>
+                <input id="w_packing" type="number" min="0" step="0.1" inputmode="decimal" aria-describedby="weights-help weights-error w_packing-error">
+                <p id="w_packing-error" class="field-error" hidden></p>
+              </div>
+              <p id="weights-error" class="field-error" hidden></p>
+            </div>
+          </fieldset>
+
+          <div class="actions">
+            <button id="save" type="submit" disabled>Apply changes</button>
+            <button id="reload" type="button" class="secondary" title="Discard local edits and reload from the server" disabled>Reload</button>
+            <span id="dirty" class="badge badge-warn" hidden>Unsaved changes</span>
+            <p id="revision" class="revision">Not connected</p>
+          </div>
+        </form>
+      </section>
+
+      <section class="card" aria-labelledby="audit-title">
+        <div class="card-head">
+          <h2 id="audit-title">Audit</h2>
+          <span class="card-meta">Newest first · last 100 updates</span>
+        </div>
+        <div class="table-wrap">
+          <table>
+            <caption class="visually-hidden">Recent accepted configuration updates</caption>
+            <thead>
+              <tr><th scope="col">Time (UTC)</th><th scope="col">Actor</th><th scope="col">Revision</th><th scope="col">Fields</th></tr>
+            </thead>
+            <tbody id="audit">
+              <tr><td class="empty-cell" colspan="4">Connect to load the audit log.</td></tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <noscript><p class="noscript">JavaScript is required to use the operator console.</p></noscript>
   <script src="/ui/app.js"></script>
 </body>
 </html>
