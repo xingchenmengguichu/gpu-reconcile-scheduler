@@ -14,7 +14,7 @@ declared view, and the Helm DaemonSet template.
 - The collector image contains both `nvidia-smi` and
   `gpu-reconcile-scheduler`. The repository ships
   `deploy/images/Dockerfile.collector`; it does **not** publish a registry image.
-  v0.0.6 is a published release with archived images, not a registry push.
+  v0.0.7 is a published release with archived images, not a registry push.
   Build and push the image to a registry you control, then set
   `collector.image.repository` and `collector.image.tag`.
 - The admin token is in a Secret. The chart reads `collector.existingSecret`
@@ -40,8 +40,14 @@ If the extender runs without `-admin-ingest-token`, use
 
 The admin endpoint requires the `node` query parameter. The CLI appends
 `node=<node>` when the URL has no node query, accepts an explicit node query
-that matches `-node`, and rejects a mismatch. `-node` is required with
-`-push-url`; an explicit `?node=$NODE_NAME` is still accepted.
+that matches `-node`, and rejects a mismatch. `-node` is required for every
+collection so card IDs are globally unique across nodes; an explicit
+`?node=$NODE_NAME` is still accepted.
+
+The collector generates card IDs as `<node>/card-<index>` (for example
+`node-a/card-0`). This keeps the same GPU index on different nodes distinct
+when snapshot directories are merged; it is not stable across GPU reordering
+or MIG mode changes. A snapshot with no node is rejected.
 
 The command writes the snapshot locally and then POSTs the same JSON to the
 admin endpoint. The endpoint appends its own deterministic file name, validates
@@ -67,8 +73,8 @@ that state can write a small JSON file and pass it with `-declared-file`:
 ```json
 {
   "cards": {
-    "card-0": {"declared_free_mib": 6144, "used_slices": 2, "sensitive_used_mib": 512},
-    "card-1": {"declared_free_mib": 7168, "used_slices": 1}
+    "node-a/card-0": {"declared_free_mib": 6144, "used_slices": 2, "sensitive_used_mib": 512},
+    "node-a/card-1": {"declared_free_mib": 7168, "used_slices": 1}
   }
 }
 ```

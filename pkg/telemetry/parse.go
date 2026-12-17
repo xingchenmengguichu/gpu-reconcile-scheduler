@@ -15,7 +15,8 @@ import (
 //	nvidia-smi --query-gpu=index,memory.total,memory.used,memory.free \
 //	  --format=csv,noheader,nounits
 //
-// The card ID is derived from the GPU index; it is not stable across GPU
+// The card ID is "<node>/card-<index>" so the same GPU index on different
+// nodes cannot collide when snapshots are merged. It is not stable across GPU
 // reordering or MIG mode changes.
 func Parse(output, node, form string, sliceCount int) (Snapshot, error) {
 	return ParseAt(output, node, form, sliceCount, time.Now().UnixMilli())
@@ -23,6 +24,13 @@ func Parse(output, node, form string, sliceCount int) (Snapshot, error) {
 
 // ParseAt is Parse with an injected clock.
 func ParseAt(output, node, form string, sliceCount int, nowMillis int64) (Snapshot, error) {
+	node = strings.TrimSpace(node)
+	if node == "" {
+		return Snapshot{}, fmt.Errorf("telemetry: node is required")
+	}
+	if strings.Contains(node, "/") {
+		return Snapshot{}, fmt.Errorf("telemetry: node %q must not contain '/'", node)
+	}
 	if form == "" {
 		form = string(model.FormTimeSlice)
 	}
@@ -78,7 +86,7 @@ func ParseAt(output, node, form string, sliceCount int, nowMillis int64) (Snapsh
 			return Snapshot{}, fmt.Errorf("telemetry: row %d memory split is inconsistent: total=%d used=%d free=%d", i+1, total, used, free)
 		}
 		snapshot.Cards = append(snapshot.Cards, Card{
-			ID:              fmt.Sprintf("card-%d", index),
+			ID:              fmt.Sprintf("%s/card-%d", node, index),
 			Node:            node,
 			Form:            form,
 			SliceCount:      sliceCount,

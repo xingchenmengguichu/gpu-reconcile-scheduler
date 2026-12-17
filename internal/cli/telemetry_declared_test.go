@@ -18,7 +18,7 @@ func TestTelemetryCollectAppliesDeclaredFile(t *testing.T) {
 	if err := os.WriteFile(input, []byte("0, 8188, 1234, 6954\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(declared, []byte(`{"cards":{"card-0":{"declared_free_mib":5000,"used_slices":2}}}`), 0o600); err != nil {
+	if err := os.WriteFile(declared, []byte(`{"cards":{"node-0/card-0":{"declared_free_mib":5000,"used_slices":2}}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	var stdout, stderr bytes.Buffer
@@ -45,7 +45,7 @@ func TestTelemetryCollectRejectsUnknownDeclaredCard(t *testing.T) {
 	if err := os.WriteFile(input, []byte("0, 8188, 1234, 6954\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(declared, []byte(`{"cards":{"card-9":{"used_slices":1}}}`), 0o600); err != nil {
+	if err := os.WriteFile(declared, []byte(`{"cards":{"node-0/card-9":{"used_slices":1}}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	var stdout, stderr bytes.Buffer
