@@ -27,6 +27,7 @@ render() {
 base="$(render deploy/kustomize/base)"
 grep -q 'app.kubernetes.io/component: extender' <<<"$base" || fail "base extender component label missing"
 grep -q 'path: /readyz' <<<"$base" || fail "base extender readiness probe missing"
+grep -q 'type: Recreate' <<<"$base" || fail "base extender strategy must be Recreate"
 
 dev="$(render deploy/kustomize/overlay/dev)"
 grep -q 'namespace: gpu-reconcile-system' <<<"$dev" || fail "dev overlay namespace missing"
