@@ -317,6 +317,96 @@ if render --set admission.enabled=true --set admin.enabled=true >/dev/null 2>&1;
   fail "admission mode must reject admin.enabled"
 fi
 
+etcd_req=(
+  --set admission.enabled=true
+  --set admission.etcd.enabled=true
+  --set admission.etcd.prefix=ci-admission
+  --set admission.etcd.replicas=2
+  --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json
+  --set auth.existingSecret=ci-admission-token
+  --set admission.auditLog=
+)
+etcd="$(render "${etcd_req[@]}" \
+  --set 'admission.etcd.endpoints[0]=https://etcd-0:2379' \
+  --set 'admission.etcd.endpoints[1]=https://etcd-1:2379')"
+grep -Fq 'command: ["/usr/local/bin/serve-etcd"]' <<<"$etcd" || fail "admission etcd command missing"
+if grep -Fq 'command: ["/usr/local/bin/gpu-reconcile-scheduler", "serve"]' <<<"$etcd"; then
+  fail "admission etcd mode must not use the file serve command"
+fi
+grep -Fq 'replicas: 2' <<<"$etcd" || fail "admission etcd replica count missing"
+grep -Fq -- '-etcd-endpoints=https://etcd-0:2379,https://etcd-1:2379' <<<"$etcd" || fail "admission etcd endpoints flag missing"
+grep -Fq -- '-etcd-prefix=ci-admission' <<<"$etcd" || fail "admission etcd prefix flag missing"
+grep -Fq -- '-etcd-ttl=10s' <<<"$etcd" || fail "admission etcd TTL flag missing"
+grep -Fq -- '-telemetry-snapshot=/etc/gpu/snapshot.json' <<<"$etcd" || fail "admission etcd snapshot flag missing"
+grep -Fq 'readinessProbe:' <<<"$etcd" || fail "admission etcd readiness probe missing"
+grep -Fq 'ADMISSION_AUTH_TOKEN' <<<"$etcd" || fail "admission etcd API auth env missing"
+if grep -Fq -- '-etcd-holder=' <<<"$etcd"; then
+  fail "admission etcd mode must omit a static holder by default"
+fi
+for forbidden in '-journal=' '-audit-log=' '-audit-max-bytes=' '-audit-backups=' '-audit-compress='; do
+  if grep -Fq -- "$forbidden" <<<"$etcd"; then
+    fail "admission etcd mode must not render $forbidden"
+  fi
+done
+for forbidden in 'kind: PersistentVolumeClaim' 'name: admission-data' 'claimName:' 'livenessProbe:'; do
+  if grep -Fq "$forbidden" <<<"$etcd"; then
+    fail "admission etcd mode must not render $forbidden"
+  fi
+done
+
+etcd_tls="$(render "${etcd_req[@]}" \
+  --set 'admission.etcd.endpoints[0]=https://etcd-0:2379' \
+  --set admission.etcd.tls.enabled=true \
+  --set admission.etcd.tls.existingSecret=ci-etcd-tls \
+  --set admission.etcd.auth.existingSecret=ci-etcd-auth)"
+grep -Fq -- '-etcd-ca=/etc/gpu-reconcile/etcd-tls/ca.crt' <<<"$etcd_tls" || fail "admission etcd CA flag missing"
+grep -Fq -- '-etcd-cert=/etc/gpu-reconcile/etcd-tls/tls.crt' <<<"$etcd_tls" || fail "admission etcd cert flag missing"
+grep -Fq -- '-etcd-key=/etc/gpu-reconcile/etcd-tls/tls.key' <<<"$etcd_tls" || fail "admission etcd key flag missing"
+grep -Fq 'name: admission-etcd-tls' <<<"$etcd_tls" || fail "admission etcd TLS volume missing"
+grep -Fq 'mountPath: /etc/gpu-reconcile/etcd-tls' <<<"$etcd_tls" || fail "admission etcd TLS mount missing"
+grep -Fq 'secretName: ci-etcd-tls' <<<"$etcd_tls" || fail "admission etcd TLS secret missing"
+grep -Fq 'name: ETCD_USERNAME' <<<"$etcd_tls" || fail "admission etcd username env missing"
+grep -Fq 'name: ETCD_PASSWORD' <<<"$etcd_tls" || fail "admission etcd password env missing"
+grep -Fq 'key: username' <<<"$etcd_tls" || fail "admission etcd username key missing"
+grep -Fq 'key: password' <<<"$etcd_tls" || fail "admission etcd password key missing"
+
+etcd_single="$(render "${etcd_req[@]}" \
+  --set 'admission.etcd.endpoints[0]=https://etcd-0:2379' \
+  --set admission.etcd.replicas=1 \
+  --set admission.etcd.holder=ci-static)"
+grep -Fq -- '-etcd-holder=ci-static' <<<"$etcd_single" || fail "admission etcd single-replica static holder not rendered"
+
+if render --set admission.etcd.enabled=true --set admission.etcd.prefix=ci --set admission.etcd.endpoints[0]=https://etcd:2379 --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci >/dev/null 2>&1; then
+  fail "admission etcd mode must require admission.enabled=true"
+fi
+if render "${etcd_req[@]}" >/dev/null 2>&1; then
+  fail "admission etcd mode must require endpoints"
+fi
+if render "${etcd_req[@]}" --set 'admission.etcd.endpoints[0]=https://etcd:2379' --set admission.etcd.prefix= >/dev/null 2>&1; then
+  fail "admission etcd mode must require a prefix"
+fi
+if render "${etcd_req[@]}" --set 'admission.etcd.endpoints[0]=https://etcd:2379' --set admission.etcd.replicas=0 >/dev/null 2>&1; then
+  fail "admission etcd mode must reject replicas=0"
+fi
+if render "${etcd_req[@]}" --set 'admission.etcd.endpoints[0]=https://etcd:2379' --set admission.etcd.holder=ci-static >/dev/null 2>&1; then
+  fail "admission etcd mode must reject a static holder with replicas > 1"
+fi
+if render "${etcd_req[@]}" --set 'admission.etcd.endpoints[0]=https://etcd:2379' --set admission.auditLog=/var/lib/gpu-reconcile/events.jsonl >/dev/null 2>&1; then
+  fail "admission etcd mode must reject a non-empty auditLog"
+fi
+if render "${etcd_req[@]}" --set 'admission.etcd.endpoints[0]=https://etcd:2379' --set admission.etcd.tls.enabled=true >/dev/null 2>&1; then
+  fail "admission etcd TLS must require a Secret"
+fi
+if render "${etcd_req[@]}" --set 'admission.etcd.endpoints[0]=https://etcd:2379' --set admission.etcd.auth.existingSecret=ci-etcd --set admission.etcd.auth.usernameKey= >/dev/null 2>&1; then
+  fail "admission etcd auth must require credential key names"
+fi
+if render "${etcd_req[@]}" --set 'admission.etcd.endpoints[0]=https://etcd:2379' --set admission.telemetry.snapshotPath= >/dev/null 2>&1; then
+  fail "admission etcd mode must require a snapshot source"
+fi
+if render "${etcd_req[@]}" --set 'admission.etcd.endpoints[0]=https://etcd:2379' --set admission.telemetry.snapshotDir=/etc/gpu/snapshots >/dev/null 2>&1; then
+  fail "admission etcd mode must reject snapshotPath and snapshotDir together"
+fi
+
 mon="$(render --set observability.serviceMonitor.enabled=true --set observability.prometheusRule.enabled=true)"
 grep -q 'jobLabel: app.kubernetes.io/component' <<<"$mon" || fail "service monitor jobLabel missing"
 grep -q 'app.kubernetes.io/component: extender' <<<"$mon" || fail "service component label missing"
@@ -351,7 +441,8 @@ collector_clean="$(render \
   --set collector.image.tag=v1)"
 printf '%s\n' "$default" >"$tmp/default.yaml"
 printf '%s\n' "$admission" >"$tmp/admission.yaml"
+printf '%s\n' "$etcd" >"$tmp/etcd.yaml"
 printf '%s\n' "$collector_clean" >"$tmp/collector.yaml"
-check_security_context "$tmp/default.yaml" "$tmp/admission.yaml" "$tmp/collector.yaml"
+check_security_context "$tmp/default.yaml" "$tmp/admission.yaml" "$tmp/etcd.yaml" "$tmp/collector.yaml"
 
 echo "chart: render fixtures passed"
