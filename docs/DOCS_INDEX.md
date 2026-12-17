@@ -18,6 +18,7 @@
 - [`docs/adr/0002-seven-narrow-interfaces.md`](adr/0002-seven-narrow-interfaces.md)
 - [`docs/adr/0003-lease-terminal-state.md`](adr/0003-lease-terminal-state.md)
 - [`docs/adr/0004-etcd-authority-audit-backup-boundaries.md`](adr/0004-etcd-authority-audit-backup-boundaries.md)
+- [`docs/adr/0005-local-gap-scope.md`](adr/0005-local-gap-scope.md)
 - [`docs/adr/README.md`](adr/README.md)
 - [`docs/adr/template.md`](adr/template.md)
 

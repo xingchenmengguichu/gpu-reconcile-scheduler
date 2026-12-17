@@ -17,7 +17,7 @@
 | Idle CUSUM + cleanup buffer | `simulator/directory.go`, `docs/design/idle-detection.md` | partial (opt-in) | `pkg/execute/idle.go`; injected activity samples; fixed-window `Reclaim` remains default |
 | Cumulative tenant ledger | `simulator/usage_ledger.go` | partial | `pkg/ledger`; experiment wiring in `experiments/ledger-wiring` (fairness H1 not supported); no production queue/scorer wiring |
 | Gang all-or-none planning | `simulator/gang.go` | partial (library) | `pkg/gang` planner/reservation; no scheduler wiring |
-| Preemption planning | `simulator/preemption.go` | partial | `pkg/preempt` planner; transactional `ExecuteWithHooks` with rollback; real Eviction API adapter is injected |
+| Preemption planning | `simulator/preemption.go` | partial | `pkg/preempt` planner; transactional `ExecuteWithHooks` with rollback; local HTTP `policy/v1` Eviction client and hook adapter with `httptest` tests; no kubeconfig/cluster conformance |
 | Multi-leg split | `simulator/splitplan.go` | archive-only | Not in active scope; do not claim active multi-leg support |
 | DRA allocation and pool generation | archive `scheduler/dra.go` projection | implemented in fixture | `pkg/dra`, `plugins/dra-driver`; real GPU/MIG remains owner-gated |
 | Quota/queue boundary | archive governance notes | design record | `docs/architecture/quota-boundary.md` + contract test; no queue controller/CRD |

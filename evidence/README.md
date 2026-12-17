@@ -75,6 +75,19 @@ Do not present a demo value as a production or fleet value.
 - A missing measurement is stated, not filled with an estimate.
 - A stale page is a defect. Re-run the command when the code changes.
 
+## Provenance and upkeep notes
+
+Frozen evidence bytes are not edited to add metadata or rewrite history. Where
+an excerpt is historical, a repeat artifact is not checked in, or a raw log
+lives outside the repository, the page states that explicitly and links the
+tracking gap. Current G-101 notes are on
+[dense-capacity.md](dense-capacity.md), [dense-sensitivity.md](dense-sensitivity.md),
+[dra-conformance.md](dra-conformance.md), and
+[observability-live.md](observability-live.md); general rules are in
+[experiment methodology](../docs/architecture/experiment-methodology.md) and
+proposed scope is in [ADR 0005](../docs/adr/0005-local-gap-scope.md) (Proposed).
+Frozen CSV bytes/hashes and log-excerpt numbers are unchanged.
+
 ## Boundaries
 
 Read [boundaries.md](boundaries.md) before repeating a claim outside this repository. The page lists the claims this project does not make: raw throughput, production readiness, real-cluster validation, real OOM measurement on the single-card platform, and a same-workload win over Volcano, Kueue, KAI, or HAMi.

@@ -78,6 +78,11 @@ Reading:
 - **The margin does not change started counts at all in this grid.** For every `(cards, hold)` pair, margin 64 and margin 256 produce identical scored starts (H3a 0/9, H3b 9/9). The gate-started counts are also identical across margins. The 192 MiB per-card difference does not change how many pods fit over the run; it may change placement timing or latency, which this CSV does not record. This is the second grid to find no margin effect on starts, now under a real shortfall.
 - **The shortfall is a 10-30 card transition.** The 10- and 20-card cells start 1,629-3,400 pods; the 30-card cells start 4,863-5,000. The gate and declared paths converge at 30 cards with a 256 or 512 MiB hold.
 
+## Provenance notes
+
+- The current frozen CSV was last updated in commit `386b5bb` (2026-12-17) and is pinned by `TestFrozenCriteria` (SHA-256 `df9cd530727f7339469e965071ed5847384e670d479a4f4bc913d0c00a2d8ce0`). This deterministic simulator CSV has no wall-clock or host-measurement fields.
+- Validity check V1 (two consecutive byte-identical runs) was checked during the registered sweep, but a separate repeat CSV is not checked into `data/`; adding one requires a genuine rerun and remains open under G-101 (see [ADR 0005](../docs/adr/0005-local-gap-scope.md), Proposed). Do not copy the current file as a repeat artifact. The CSV has no commit/date/environment columns; changing its bytes would invalidate the pinned hash.
+
 ## Boundary
 
 - Synthetic and deterministic. No cluster, no GPU, no wall-clock. Declared failures are modeled admission failures, not container crashes.

@@ -118,17 +118,18 @@ Kubernetes 的术语沿用常规做法；HTTP 决策服务有两个入口：面�
 | HTTP 决策服务 | beta | 卡片协议的 filter、prioritize、抢占规划；不 bind |
 | 准入服务 | beta | 单写者 journal 准入 HTTP API（`serve`）：可信快照校验、命名调用方/租户白名单、逐租约所有权、租户范围 `/status`、提交时新鲜度重查、创建与迁移 `request_id` 幂等及压缩墓碑、生命周期/回收/保留、有界操作超时与忙锁 503、有界轮转及崩溃可恢复的可选 gzip 审计日志、有界 readiness/审计健康、带回滚标记与陈旧段清理的分阶段离线备份/校验/恢复、Prometheus 指标、Go 客户端与 adapter 租约委托及本地完成/回收辅助、Helm/kustomize PVC 与命名调用方/TLS overlay；另有本地测试覆盖的 etcd 后端/`serve-etcd`/Helm render/直接 adapter 模式；未做 owner 集群双副本验证，不提供 HA |
 | 标准 kube-scheduler extender | beta | `/extender/{filter,prioritize,preempt}`；节点级，需要遥测快照；Kubernetes sidecar/overhead 转换与注解下限；不做设备挂载 |
-| Gang 与抢占规划 | beta | 全有或全无放置；抢占规划器与注入钩子带回滚的事务执行器；未接入集群 |
+| Gang 与抢占规划 | beta | 全有或全无放置；抢占规划器与注入钩子带回滚的事务执行器；新增本地 HTTP `policy/v1` Eviction client adapter（`httptest` 覆盖，不读 kubeconfig/service-account，无 kind/真实集群验证）；未接入集群 |
+| 拓扑模型 | prototype（opt-in） | 调用方声明的 Node/Switch/Rack/Domain 层级与显式 PCIe/NVLink 链路，确定性过滤与整数排序；未接入默认调度路径，不做 fabric 发现或集合通信建模 |
 | DRA driver（fixture） | prototype | `plugins/dra-driver`：Kubernetes 1.35 GA `resource.k8s.io/v1`/`dra.v1`、ResourceSlice、CDI、kubelet 注册；单/双节点 kind conformance；合成设备 |
 | Partition planner | prototype | 只输出放置计划；DRA/CDI 未实现 |
 | CLI 与 MCP | beta | 单一二进制，只读 MCP 工具、capacity audit 与单写者 journal `recover`/`serve` 命令 |
 | 可观测性栈 | beta | Prometheus、Alertmanager、Grafana、文件遥测、runbook；Helm 两种模式都渲染共享 recording rules |
-| 操作台 | beta | 独立 admin 端口，默认关闭；可选 ingest-only 遥测 token；审计 actor 固定为 admin；可调余量、年龄、权重和门开关 |
+| 操作台 | beta | 独立 admin 端口，默认关闭；可选 ingest-only 遥测 token；嵌入式静态控制台支持明暗主题与移动端、可访问开关与校验、session-only token、非乐观部分 PUT、审计视图与收紧的静态资源安全头；单管理员 last-write-wins，无角色/ETag，审计 actor 固定为 admin |
 | 遥测采集器 | beta | `telemetry collect` 与 Helm DaemonSet；可选 ingest-only 管理员凭据；本地/CI kind e2e 检查 admin push 与 filter 路径；镜像未发布 |
 | kube-scheduler adapter | alpha | tagged 适配器实现 PreFilter 校验/缓存、Kubernetes sidecar/overhead 转换及注解下限与各 hook（注入 CardSource），CI 测试；支持本地内存、HTTP 准入和直接 store-backed 租约模式（均有本地测试）；无真实集群运行或设备挂载 |
 | 真实 GPU 集群 | 未开始 | 只有单卡锚点；不声称生产可用 |
 
-> 已知缺口与当前状态维护在 [缺口台账](docs/operations/gap-register.md) 与 [评估](docs/architecture/assessment-2026-12.md)；Kubernetes 1.35 依赖/kind/chart 矩阵已对齐并纳入 CI（G-66 已关闭）；G-97 已由 action/基础镜像 pin、无抑制 nested govulncheck 干净结果与 release 环境 reviewer 记录关闭；G-33 为 owner 接受的外部扫描限制（不声称安全认证）；G-26 为 in-progress：etcd 后端/`serve-etcd`/Helm render/直接 adapter 模式有本地测试，owner 集群双副本等验证被环境阻塞；其余 owner 门控项目以台账为准；G-67 已由合成的 live-stack 运行证据关闭（[evidence/observability-live.md](evidence/observability-live.md)），G-93–G-96 关闭了第 6 轮核心、适配器、证据与 CI/发布加固。
+> 已知缺口与当前状态维护在 [缺口台账](docs/operations/gap-register.md) 与 [评估](docs/architecture/assessment-2026-12.md)；Kubernetes 1.35 依赖/kind/chart 矩阵已对齐并纳入 CI（G-66 已关闭）；G-97 已由 action/基础镜像 pin、无抑制 nested govulncheck 干净结果与 release 环境 reviewer 记录关闭；G-33 为 owner 接受的外部扫描限制（不声称安全认证）；G-26 为 in-progress：etcd 后端/`serve-etcd`/Helm render/直接 adapter 模式（含独立本地 real-etcd 集成模块）有本地测试，共享审计/备份恢复/TLS ACL 与 owner 集群双副本等验证仍开放；G-98–G-101 仍开放，建议边界见 ADR 0005；其余 owner 门控项目以台账为准；G-67 已由合成的 live-stack 运行证据关闭（[evidence/observability-live.md](evidence/observability-live.md)），G-93–G-96 关闭了第 6 轮核心、适配器、证据与 CI/发布加固。
 
 分支、发布与构建状态（2026-12-17）：`VERSION` 为 0.0.7，v0.0.7 已从 main 合并提交 `658851c` 以 annotated tag `v0.0.7` 发布为 GitHub Release（不推送 registry）。v0.0.6 仍为此前已发布版本。CI 使用 Go 1.27.5 测试；`go 1.24+` 徽章只覆盖根模块（Go 1.24），`plugins/kube-scheduler`、`plugins/dra-driver` 与 `backends/etcd` 声明 Go 1.26（`golang.org/x/net` v0.64.0；`make verify-plugins` 需要 Go >= 1.26）。目标到代码/测试/证据的映射与 owner 决策见 [需求追溯矩阵](docs/architecture/requirements-traceability.md)。
 

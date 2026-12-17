@@ -4,6 +4,13 @@
 
 The DRA driver module (`plugins/dra-driver`) targets Kubernetes 1.35 with the GA `resource.k8s.io/v1` and `dra.v1` APIs, and the kind fixtures are pinned to `kindest/node:v1.35.8` (digest pinned). The path is conformance-tested on one node and on two: a real kubelet discovers the driver through plugin registration, the default scheduler allocates `ResourceClaim` objects against the driver's published `ResourceSlice`, the driver prepares devices through `NodePrepareResources`, and the container runtime injects the CDI devices into the pod. On one node, two claims bind to distinct devices and a third claim stays unallocated because both devices are held; a driver-pod restart keeps both claims bound. On two nodes, each node publishes its own node-named pool and the workload spans both. The Kubernetes 1.35 fixture passed the strengthened `dra-e2e` single-node and multi-node workflows in CI on 2026-12-17 (`over-subscribed claim correctly unallocated`, `driver restart recovered both claims`, `== DRA conformance passed ==`, `published devices: 4 across 2 pools`, all three workload pods Running with device/mount logs, `nodes hosting workloads: 2`, `== multi-node DRA conformance passed ==`). An earlier multi-node result counted driver pods as workload pods and did not verify the third pod; after fixing the workload's control-plane toleration and per-pod check, the multi-node run now actually asserts three workload pods across both nodes. The log excerpt below was recorded on the previous Kubernetes 1.32 fixture.
 
+> Evidence upkeep note (2026-12-18): the 1.35 CI claim above comes from the
+> strengthened `dra-e2e` workflows; the excerpt below is the previous Kubernetes
+> 1.32 fixture excerpt, kept only as a labeled historical sample. There is no full
+> 1.35 raw-log transcript in this repository yet. Refreshing the excerpt from a
+> reproducible 1.35 single/two-node kind run remains open under G-101 (see
+> [ADR 0005](../docs/adr/0005-local-gap-scope.md), Proposed).
+
 ## Setup
 
 - kind cluster from `deploy/dra/kind-config.yaml`: kind v0.33.0 with `kindest/node:v1.35.8` (digest pinned), Kubernetes 1.35 GA DRA defaults (`DynamicResourceAllocation` locked on, `resource.k8s.io/v1` served by default), and containerd's CDI support. The default cluster name carries the script PID so concurrent runs cannot collide, and every `kubectl` call runs against a throwaway kubeconfig.
@@ -22,7 +29,7 @@ Without a registered driver, the scheduler cannot allocate the claims: pods 1 an
 
 `bash test/e2e/dra/run.sh` exits 0. The driver DaemonSet becomes ready, the driver publishes `ResourceSlice` `dra-gpu-reconcile-io-<node>` with devices `gpu-0` and `gpu-1` at pool generation 1, kubelet registers the plugin on the registration socket, and the two workload pods reach `Running` with distinct injected devices. The third claim receives no `status.allocation` and pod 3 stays Pending for the full 120-second window. The driver pod restart replays the persisted journal and keeps both claims bound.
 
-The run's own assertions cover each step: exactly two published devices, `DEVICE=gpu-0 ... MOUNT_OK` in pod 1 and `DEVICE=gpu-1 ... MOUNT_OK` in pod 2 (distinct devices, each `MOUNT_OK` meaning the pod read its injected `/dev/gpu-reconcile-fake-<device>` node), no allocation for the over-subscribed claim, and a driver-pod restart that keeps both claims bound (the state journal is replayed, the CDI spec files are rewritten, and the unchanged device set keeps generation 1). The passing run's log ends:
+The run's own assertions cover each step: exactly two published devices, `DEVICE=gpu-0 ... MOUNT_OK` in pod 1 and `DEVICE=gpu-1 ... MOUNT_OK` in pod 2 (distinct devices, each `MOUNT_OK` meaning the pod read its injected `/dev/gpu-reconcile-fake-<device>` node), no allocation for the over-subscribed claim, and a driver-pod restart that keeps both claims bound (the state journal is replayed, the CDI spec files are rewritten, and the unchanged device set keeps generation 1). The previous Kubernetes 1.32 fixture's passing run ended with this historical excerpt (not the 1.35 run):
 
 ```text
 pod1: DEVICE=gpu-0 CLAIM=1e11da31-7d98-437e-a580-4b3d9a5dff0d MOUNT_OK
