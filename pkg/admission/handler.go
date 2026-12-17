@@ -474,7 +474,11 @@ func (h *Handler) admitRequest(w http.ResponseWriter, r *http.Request, reserve b
 		return
 	}
 	pod := toPod(req.Pod)
+	opts := lease.CreateOptions{RequestID: req.RequestID, Caller: identity.Name, Admin: identity.Admin}
 	var card model.Card
+	var created model.Lease
+	replayed := false
+	replayedEarly := false
 	switch {
 	case req.Card != (protocol.Card{}):
 		if !h.allowRequestCards {
@@ -501,51 +505,70 @@ func (h *Handler) admitRequest(w http.ResponseWriter, r *http.Request, reserve b
 			writeError(w, http.StatusBadRequest, message)
 			return
 		}
-		cardList, err := h.cards.Cards(now)
+		// Resolve an idempotent create replay before loading the snapshot so a
+		// temporary card-source outage does not hide an already-committed lease.
+		if req.RequestID != "" {
+			replayLease, found, lookupErr := h.store.LookupCreate(
+				pod, model.Placement{Node: req.Node, CardID: req.CardID}, reserve, opts,
+			)
+			if lookupErr != nil {
+				h.rejectAdmit(now, method, identity, req, req.CardID, req.Node, lookupErr.Error())
+				writeLeaseError(w, lookupErr)
+				return
+			}
+			if found {
+				created = replayLease
+				replayed = true
+				replayedEarly = true
+			}
+		}
+		if !replayedEarly {
+			cardList, err := h.cards.Cards(now)
+			if err != nil {
+				h.rejectAdmit(now, method, identity, req, req.CardID, req.Node, err.Error())
+				writeError(w, http.StatusServiceUnavailable, err.Error())
+				return
+			}
+			resolved, ok := findCard(cardList, req.Node, req.CardID)
+			if !ok {
+				message := fmt.Sprintf("card %q was not found on node %q", req.CardID, req.Node)
+				h.rejectAdmit(now, method, identity, req, req.CardID, req.Node, message)
+				writeError(w, http.StatusNotFound, message)
+				return
+			}
+			card = resolved
+		}
+	}
+	if !replayedEarly {
+		placement := model.Placement{Node: card.Node, CardID: card.ID}
+		check := func(leases []model.Lease) error {
+			commitNow := h.now()
+			if commitNow < 0 {
+				return &requestError{status: http.StatusInternalServerError, message: "admission: clock returned a negative timestamp"}
+			}
+			effective := effectiveCard(card, leases)
+			gate := h.gate
+			gate.NowMillis = commitNow
+			if decision := gate.Check(pod, effective); !decision.Admit {
+				return &requestError{status: http.StatusConflict, message: "gate: " + decision.Reason}
+			}
+			if fit := h.checker.Check(pod, effective); !fit.Admit {
+				return &requestError{status: http.StatusConflict, message: "feasibility: " + fit.Reason}
+			}
+			return nil
+		}
+		opts.Check = check
+		var err error
+		if reserve {
+			created, replayed, err = h.store.ReserveWithOptions(pod, placement, card, now, opts)
+		} else {
+			created, replayed, err = h.store.AdmitWithOptions(pod, placement, card, now, opts)
+		}
 		if err != nil {
-			h.rejectAdmit(now, method, identity, req, req.CardID, req.Node, err.Error())
-			writeError(w, http.StatusServiceUnavailable, err.Error())
+			h.rejectAdmit(now, method, identity, req, card.ID, card.Node, err.Error())
+			writeLeaseError(w, err)
 			return
 		}
-		resolved, ok := findCard(cardList, req.Node, req.CardID)
-		if !ok {
-			message := fmt.Sprintf("card %q was not found on node %q", req.CardID, req.Node)
-			h.rejectAdmit(now, method, identity, req, req.CardID, req.Node, message)
-			writeError(w, http.StatusNotFound, message)
-			return
-		}
-		card = resolved
-	}
-	placement := model.Placement{Node: card.Node, CardID: card.ID}
-	check := func(leases []model.Lease) error {
-		commitNow := h.now()
-		if commitNow < 0 {
-			return &requestError{status: http.StatusInternalServerError, message: "admission: clock returned a negative timestamp"}
-		}
-		effective := effectiveCard(card, leases)
-		gate := h.gate
-		gate.NowMillis = commitNow
-		if decision := gate.Check(pod, effective); !decision.Admit {
-			return &requestError{status: http.StatusConflict, message: "gate: " + decision.Reason}
-		}
-		if fit := h.checker.Check(pod, effective); !fit.Admit {
-			return &requestError{status: http.StatusConflict, message: "feasibility: " + fit.Reason}
-		}
-		return nil
-	}
-	var created model.Lease
-	replayed := false
-	var err error
-	opts := lease.CreateOptions{RequestID: req.RequestID, Caller: identity.Name, Admin: identity.Admin, Check: check}
-	if reserve {
-		created, replayed, err = h.store.ReserveWithOptions(pod, placement, card, now, opts)
-	} else {
-		created, replayed, err = h.store.AdmitWithOptions(pod, placement, card, now, opts)
-	}
-	if err != nil {
-		h.rejectAdmit(now, method, identity, req, card.ID, card.Node, err.Error())
-		writeLeaseError(w, err)
-		return
 	}
 	outcome := "ok"
 	if replayed {

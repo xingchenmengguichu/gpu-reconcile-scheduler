@@ -749,6 +749,74 @@ func (s *Store) ReserveWithOptions(pod model.Pod, placement model.Placement, car
 	return s.createLease(pod, placement, card, nowMillis, model.LeasePending, opts)
 }
 
+// LookupCreate checks whether opts.RequestID already owns a lease or tombstone
+// without requiring the card snapshot and without mutating the journal. It
+// lets callers replay a create response before resolving external card state.
+// An exact match returns the existing lease with replayed=true; caller or
+// payload mismatches return ErrForbidden/ErrConflict and a compacted request
+// returns ErrRequestCompacted.
+func (s *Store) LookupCreate(pod model.Pod, placement model.Placement, reserve bool, opts CreateOptions) (model.Lease, bool, error) {
+	if opts.RequestID == "" {
+		return model.Lease{}, false, nil
+	}
+	state := model.LeaseActive
+	if reserve {
+		state = model.LeasePending
+	}
+	var existing model.Lease
+	var replayed bool
+	err := s.withWriterLock(func() error {
+		if err := s.reloadLocked(); err != nil {
+			return err
+		}
+		var err error
+		existing, replayed, err = s.matchCreateReplay(s.manager.List(), pod, placement, state, opts)
+		return err
+	})
+	if err != nil {
+		return model.Lease{}, false, err
+	}
+	return existing, replayed, nil
+}
+
+// matchCreateReplay resolves an existing create request against the loaded
+// lease set. It preserves the caller-before-payload error precedence used by
+// createLease and handles compacted request tombstones.
+func (s *Store) matchCreateReplay(leases []model.Lease, pod model.Pod, placement model.Placement, state model.LeaseState, opts CreateOptions) (model.Lease, bool, error) {
+	createKind := "admit"
+	if state == model.LeasePending {
+		createKind = "reserve"
+	}
+	for _, existing := range leases {
+		if existing.RequestID != opts.RequestID {
+			continue
+		}
+		if opts.Caller != "" && !opts.Admin && existing.Caller != opts.Caller {
+			return model.Lease{}, false, fmt.Errorf("%w: request_id %q belongs to another caller", ErrForbidden, opts.RequestID)
+		}
+		if existing.PodID != pod.ID || existing.Placement != placement ||
+			existing.Slices != pod.Slices || existing.MemoryMiB != pod.MemoryMiB ||
+			existing.Tenant != pod.Tenant || existing.Sensitive != pod.Sensitive {
+			return model.Lease{}, false, fmt.Errorf("%w: request_id %q was already used for a different request", ErrConflict, opts.RequestID)
+		}
+		if existing.CreateKind != "" {
+			if existing.CreateKind != createKind ||
+				existing.Priority != pod.Priority ||
+				existing.DeadlineMillis != pod.DeadlineMillis {
+				return model.Lease{}, false, fmt.Errorf("%w: request_id %q was already used for a different request", ErrConflict, opts.RequestID)
+			}
+		}
+		return existing, true, nil
+	}
+	if tomb, ok := s.tombstoneLocked(opts.RequestID); ok {
+		if opts.Caller != "" && !opts.Admin && tomb.Caller != opts.Caller {
+			return model.Lease{}, false, fmt.Errorf("%w: request_id %q belongs to another caller", ErrForbidden, opts.RequestID)
+		}
+		return model.Lease{}, false, fmt.Errorf("%w: request_id %q belongs to lease %q", ErrRequestCompacted, opts.RequestID, tomb.LeaseID)
+	}
+	return model.Lease{}, false, nil
+}
+
 func (s *Store) createLease(pod model.Pod, placement model.Placement, card model.Card, nowMillis int64, state model.LeaseState, opts CreateOptions) (model.Lease, bool, error) {
 	if nowMillis < 0 {
 		return model.Lease{}, false, fmt.Errorf("lease: nowMillis must be >= 0")
@@ -761,38 +829,14 @@ func (s *Store) createLease(pod model.Pod, placement model.Placement, card model
 		}
 		leases := s.manager.List()
 		if opts.RequestID != "" {
-			createKind := "admit"
-			if state == model.LeasePending {
-				createKind = "reserve"
+			existing, replay, err := s.matchCreateReplay(leases, pod, placement, state, opts)
+			if err != nil {
+				return err
 			}
-			for _, existing := range leases {
-				if existing.RequestID != opts.RequestID {
-					continue
-				}
-				if opts.Caller != "" && !opts.Admin && existing.Caller != opts.Caller {
-					return fmt.Errorf("%w: request_id %q belongs to another caller", ErrForbidden, opts.RequestID)
-				}
-				if existing.PodID != pod.ID || existing.Placement != placement ||
-					existing.Slices != pod.Slices || existing.MemoryMiB != pod.MemoryMiB ||
-					existing.Tenant != pod.Tenant || existing.Sensitive != pod.Sensitive {
-					return fmt.Errorf("%w: request_id %q was already used for a different request", ErrConflict, opts.RequestID)
-				}
-				if existing.CreateKind != "" {
-					if existing.CreateKind != createKind ||
-						existing.Priority != pod.Priority ||
-						existing.DeadlineMillis != pod.DeadlineMillis {
-						return fmt.Errorf("%w: request_id %q was already used for a different request", ErrConflict, opts.RequestID)
-					}
-				}
+			if replay {
 				created = existing
 				replayed = true
 				return nil
-			}
-			if tomb, ok := s.tombstoneLocked(opts.RequestID); ok {
-				if opts.Caller != "" && !opts.Admin && tomb.Caller != opts.Caller {
-					return fmt.Errorf("%w: request_id %q belongs to another caller", ErrForbidden, opts.RequestID)
-				}
-				return fmt.Errorf("%w: request_id %q belongs to lease %q", ErrRequestCompacted, opts.RequestID, tomb.LeaseID)
 			}
 		}
 		if opts.Check != nil {
