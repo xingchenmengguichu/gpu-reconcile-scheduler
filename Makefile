@@ -37,6 +37,7 @@ verify: fmt-check vet test version-check shell-check
 	bash hack/verify-links.sh
 	bash hack/verify-docs.sh
 	bash hack/verify-ruleset.sh
+	bash hack/verify-image-pins.sh
 	bash hack/demo.sh
 
 verify-all: verify verify-plugins

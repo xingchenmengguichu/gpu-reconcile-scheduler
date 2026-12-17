@@ -17,7 +17,7 @@ workflow avoids `continue-on-error` for correctness checks such as staticcheck.
 | Workflow | Job | Trigger | Normal skip condition | Intentional | In `ci gate` |
 |---|---|---|---|---|---|
 | `ci` | `build and test` | push to `main`/`dev`, pull request to `main`/`dev`, dispatch | none | - | yes |
-| `ci` | `repository guards` | same as `ci` | none; includes the main PR source guard, guards (naming, layout, action pins, sensitive, links, rulesets, chart version), LICENSE check, shell syntax check, and release helper tests | - | yes |
+| `ci` | `repository guards` | same as `ci` | none; includes the main PR source guard, guards (naming, layout, action pins, image pins, sensitive, links, rulesets, chart version), LICENSE check, shell syntax check, and release helper tests | - | yes |
 | `ci` | `main pull request source guard` | inside `ci/repository guards` when base is `main` | non-`main` base or non-PR events; step-level `if` | intentional step skip | via `repository guards` |
 | `ci` | `layout guard` | inside `ci/repository guards` | none | - | via `repository guards` |
 | `ci` | `plugin module` | same as `ci`; no path filter | none; untagged and `k8s`-tagged vet/build/test run with the race detector on every event | - | yes |
@@ -174,6 +174,7 @@ bash hack/verify-ruleset.sh        # ruleset JSON, ci gate, dev/tag rules
 bash hack/verify-action-pins.sh    # every workflow action pinned to a full commit SHA
 bash hack/verify-action-pins.sh --self-test  # guard logic self-test
 bash hack/verify-chart-version.sh  # VERSION == chart version == appVersion
+bash hack/verify-image-pins.sh     # external base image digest pin guard
 bash hack/verify-dco.sh            # sign-off on BASE..HEAD
 bash test/release/run.sh           # release helper script tests
 bash hack/verify-release.sh --dry-run  # tag/version preconditions without gates
@@ -224,13 +225,47 @@ release-path changes. Dependabot PR #37 (the grouped GitHub Actions bump) is
 not merged as-is; port action updates in small PRs to `dev`, and keep the
 guard/lint checks green.
 
-Container base images in `deploy/images/` and the observability compose file
-use tags, not digest pins. Do not invent base-image digests. Updates arrive
-through the Dependabot `docker` ecosystem on `/deploy/images` targeting `dev`
-and are verified by image builds, the release dry-run, and the kind e2e.
-Base-image digest pinning remains an open G-97 item and is a separate
-owner-approved change once verified digests are recorded. Release-environment
-approvals also remain an open G-97 item in GitHub settings.
+### Base image digest pins (G-97)
+
+`hack/verify-image-pins.sh` scans `deploy/images/Dockerfile.*`, the
+observability compose file, `test/e2e/**`, `deploy/dra/*.yaml`, and
+`.github/workflows/*.yml` for external image references. It runs in
+`make verify` and `ci/repository guards` and fails on any new unpinned or
+malformed external `FROM`/`image:` reference. Local build tags
+(`gpu-reconcile-scheduler:*`, `gpu-reconcile-collector:*`, `dra-driver:*`,
+`dra-workload:*`, and `gpu-reconcile-observability-smoke-*`) are allowed.
+Already digest-pinned references, including `kindest/node`, are left as-is.
+
+As of 2026-12-17, no base-image reference could be pinned to a verified
+multi-arch manifest-list digest: from the working environment,
+`auth.docker.io`, `registry-1.docker.io`, `gcr.io`, and the
+`*-docker.pkg.dev` endpoints timed out, and `registry.k8s.io` redirected to
+`asia-east1-docker.pkg.dev`, which also timed out. No digest was invented or
+copied from a non-registry source. The following external references therefore
+remain tag-pinned and are explicitly allowlisted in the guard as known G-97
+blockers; pin each as `image:tag@sha256:<verified-manifest-list-digest>` once
+the authoritative registry is reachable, then remove its allowlist entry:
+
+| Image reference | Locations | Status |
+|---|---|---|
+| `golang:1.27-bookworm` | `deploy/images/Dockerfile.{dra-driver,extender,partition}` | unpinned (Docker Hub unreachable) |
+| `golang:1.27` | `deploy/images/Dockerfile.collector` | unpinned (Docker Hub unreachable) |
+| `gcr.io/distroless/static-debian12:nonroot` | `deploy/images/Dockerfile.{dra-driver,extender,partition}` | unpinned (gcr.io unreachable) |
+| `nvidia/cuda:12.4.0-base-ubuntu22.04` | `deploy/images/Dockerfile.collector` | unpinned (Docker Hub unreachable) |
+| `busybox:1.36` | `deploy/images/Dockerfile.dra-workload`, `deploy/observability/docker-compose.yaml` | unpinned (Docker Hub unreachable) |
+| `curlimages/curl:8.11.0` | `deploy/observability/docker-compose.yaml` | unpinned (Docker Hub unreachable) |
+| `prom/prometheus:v2.55.1` | `deploy/observability/docker-compose.yaml`, `.github/workflows/ci.yml` | unpinned (Docker Hub unreachable) |
+| `prom/alertmanager:v0.27.0` | `deploy/observability/docker-compose.yaml` | unpinned (Docker Hub unreachable) |
+| `grafana/grafana:11.4.0` | `deploy/observability/docker-compose.yaml` | unpinned (Docker Hub unreachable) |
+| `registry.k8s.io/pause:3.9` | `test/e2e/kind/run.sh`, `test/e2e/kind/capacity.sh` | unpinned (registry redirect unreachable) |
+| `registry.k8s.io/kube-scheduler:v1.35.8` | `test/e2e/kind/run.sh`, `test/e2e/kind/capacity.sh` | unpinned (registry redirect unreachable) |
+
+The existing `kindest/node` digest pins are unchanged. Dependabot `docker`
+entries for `/deploy/images` target `dev`, and updates are verified by image
+builds, the release dry-run, and the kind e2e. G-97 remains open for these
+unresolved base-image digests together with the other items in the
+[gap register](gap-register.md). Release-environment approvals also remain an
+open G-97 item in GitHub settings.
 
 ## Release verification and packaging
 
