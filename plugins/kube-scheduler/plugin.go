@@ -60,6 +60,9 @@ type Config struct {
 	// Admission optionally delegates Reserve/PreBind/Unreserve lease ownership
 	// to the single-writer admission service. Nil keeps the in-process manager.
 	Admission AdmissionClient
+	// Direct optionally delegates lease ownership to an external transactional
+	// store. Use NewWithDirectConfig; Direct and Admission are mutually exclusive.
+	Direct *DirectConfig
 }
 
 // cycleData is stored in the framework CycleState between Filter/Reserve and
@@ -114,6 +117,8 @@ type Plugin struct {
 	weights      scoring.Weights
 	leases       *lease.Manager
 	admission    AdmissionClient
+	direct       *directAuthority
+	initErr      error
 
 	remoteTimeout   time.Duration
 	remotePendingMu sync.Mutex
@@ -129,6 +134,15 @@ func New(marginMiB int64) *Plugin {
 
 // NewWithConfig creates a configured framework adapter.
 func NewWithConfig(cfg Config) *Plugin {
+	if cfg.Direct != nil {
+		p := newPlugin(cfg)
+		p.initErr = fmt.Errorf("%w: use NewWithDirectConfig", ErrDirectConfig)
+		return p
+	}
+	return newPlugin(cfg)
+}
+
+func newPlugin(cfg Config) *Plugin {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
@@ -246,7 +260,7 @@ func (p *Plugin) pruneRemoteReflected(nodeName string, cardByID map[string]model
 }
 
 func (p *Plugin) trackRemotePending(l model.Lease) {
-	if p.admission == nil || l.ID == "" || (l.State != model.LeasePending && l.State != model.LeaseActive) {
+	if (p.admission == nil && p.direct == nil) || l.ID == "" || (l.State != model.LeasePending && l.State != model.LeaseActive) {
 		return
 	}
 	p.remotePendingMu.Lock()
@@ -350,6 +364,9 @@ func modelPodFor(state framework.CycleState, pod *v1.Pod) (model.Pod, error) {
 func (p *Plugin) PreFilter(ctx context.Context, state framework.CycleState, pod *v1.Pod, nodes []framework.NodeInfo) (*framework.PreFilterResult, *framework.Status) {
 	_ = ctx
 	_ = nodes
+	if p.initErr != nil {
+		return nil, framework.NewStatus(framework.UnschedulableAndUnresolvable, p.initErr.Error())
+	}
 	modelPod, err := fromKubePod(pod)
 	if err != nil {
 		return nil, framework.NewStatus(framework.UnschedulableAndUnresolvable, err.Error())
@@ -368,6 +385,9 @@ func (p *Plugin) PreFilterExtensions() framework.PreFilterExtensions { return ni
 // reconciliation gate and hard feasibility checks.
 func (p *Plugin) Filter(ctx context.Context, state framework.CycleState, pod *v1.Pod, nodeInfo framework.NodeInfo) *framework.Status {
 	_ = ctx
+	if p.initErr != nil {
+		return framework.NewStatus(framework.Error, p.initErr.Error())
+	}
 	modelPod, err := modelPodFor(state, pod)
 	if err != nil {
 		return framework.NewStatus(framework.UnschedulableAndUnresolvable, err.Error())
@@ -401,6 +421,9 @@ func (p *Plugin) Filter(ctx context.Context, state framework.CycleState, pod *v1
 // Score ranks a node by the best feasible card score (0..100).
 func (p *Plugin) Score(ctx context.Context, state framework.CycleState, pod *v1.Pod, nodeInfo framework.NodeInfo) (int64, *framework.Status) {
 	_ = ctx
+	if p.initErr != nil {
+		return 0, framework.NewStatus(framework.Error, p.initErr.Error())
+	}
 	modelPod, err := modelPodFor(state, pod)
 	if err != nil {
 		return 0, framework.NewStatus(framework.UnschedulableAndUnresolvable, err.Error())
@@ -477,6 +500,9 @@ func (p *Plugin) NormalizeScore(ctx context.Context, state framework.CycleState,
 // a pending lease, and stores the lease and placement in CycleState.
 func (p *Plugin) Reserve(ctx context.Context, state framework.CycleState, pod *v1.Pod, nodeName string) *framework.Status {
 	_ = ctx
+	if p.initErr != nil {
+		return framework.NewStatus(framework.Error, p.initErr.Error())
+	}
 	modelPod, err := modelPodFor(state, pod)
 	if err != nil {
 		return framework.NewStatus(framework.UnschedulableAndUnresolvable, err.Error())
@@ -492,13 +518,21 @@ func (p *Plugin) Reserve(ctx context.Context, state framework.CycleState, pod *v
 			if p.admission != nil {
 				return framework.NewStatus(framework.Success)
 			}
+			if p.direct != nil {
+				return p.directCheckReserved(data.LeaseID)
+			}
 			if existing, ok := p.leases.Get(data.LeaseID); ok && existing.State == model.LeasePending {
 				return framework.NewStatus(framework.Success)
 			}
-		} else if p.admission != nil && data.RequestID != "" && data.Placement.CardID != "" {
-			// Retry the same remote create attempt after a transport error with
-			// the request_id already recorded in CycleState.
-			return p.completeRemoteReserve(ctx, state, modelPod, data.Placement, data.RequestID)
+		} else if data.RequestID != "" && data.Placement.CardID != "" {
+			// Retry the same create attempt after a transport error with the
+			// request_id already recorded in CycleState.
+			if p.admission != nil {
+				return p.completeRemoteReserve(ctx, state, modelPod, data.Placement, data.RequestID)
+			}
+			if p.direct != nil {
+				return p.completeDirectReserve(state, modelPod, data.Placement, data.RequestID)
+			}
 		}
 	}
 	cards, err := p.nodeCards(nodeName)
@@ -532,7 +566,7 @@ func (p *Plugin) Reserve(ctx context.Context, state framework.CycleState, pod *v
 		return framework.NewStatus(framework.Unschedulable, "no_cards")
 	}
 	placement := model.Placement{Node: nodeName, CardID: scored[0].CardID}
-	if p.admission != nil {
+	if p.admission != nil || p.direct != nil {
 		podName := modelPod.ID
 		if pod != nil && pod.UID != "" {
 			podName = string(pod.UID)
@@ -541,7 +575,10 @@ func (p *Plugin) Reserve(ctx context.Context, state framework.CycleState, pod *v
 		if state != nil {
 			state.Write(stateKey, &cycleData{Placement: placement, RequestID: requestID})
 		}
-		return p.completeRemoteReserve(ctx, state, modelPod, placement, requestID)
+		if p.admission != nil {
+			return p.completeRemoteReserve(ctx, state, modelPod, placement, requestID)
+		}
+		return p.completeDirectReserve(state, modelPod, placement, requestID)
 	}
 	created, err := core.Reserve(modelPod, placement, nowMillis)
 	if err != nil {
@@ -558,7 +595,7 @@ func (p *Plugin) Reserve(ctx context.Context, state framework.CycleState, pod *v
 // call, so lease state is the durable local fact; it must be released even when
 // the card source is temporarily unavailable.
 func (p *Plugin) failLease(state framework.CycleState, leaseID string, nowMillis int64) bool {
-	if p.admission != nil {
+	if p.admission != nil || p.direct != nil {
 		requestID := ""
 		if data := readCycleData(state); data != nil && data.LeaseID == leaseID {
 			updated := *data
@@ -572,6 +609,13 @@ func (p *Plugin) failLease(state framework.CycleState, leaseID string, nowMillis
 		}
 		if requestID == "" {
 			requestID = transitionRequestIDFor("abort", leaseID)
+		}
+		if p.direct != nil {
+			_, err := p.directAbort(leaseID, requestID)
+			if err == nil {
+				p.clearRemotePending(leaseID)
+			}
+			return err == nil
 		}
 		callCtx, cancel := p.remoteLifecycleContext()
 		defer cancel()
@@ -597,30 +641,66 @@ func (p *Plugin) failLease(state framework.CycleState, leaseID string, nowMillis
 // framework may call it even when Reserve was not called, so it is idempotent.
 // It does not require the node's card source to be available.
 func (p *Plugin) Unreserve(ctx context.Context, state framework.CycleState, pod *v1.Pod, nodeName string) {
+	_ = ctx
 	_ = nodeName
+	if p.initErr != nil {
+		return
+	}
 	data := readCycleData(state)
 	if data == nil {
 		return
 	}
 	if data.LeaseID == "" {
-		if p.admission == nil || data.RequestID == "" || data.Placement.CardID == "" {
+		if (p.admission == nil && p.direct == nil) || data.RequestID == "" || data.Placement.CardID == "" {
 			return
 		}
-		// The remote Reserve may have committed while its response was lost.
-		// Replay the same request_id to learn the lease, persist it in
+		// The remote/direct Reserve may have committed while its response was
+		// lost. Replay the same request_id to learn the lease, persist it in
 		// CycleState, and abort it so the live reservation does not leak until
-		// idle reclaim. Use an independent bounded context: the scheduling
-		// caller may already be canceled, and dropping the replay would leak
-		// the committed lease.
+		// idle reclaim.
 		podModel, err := modelPodFor(state, pod)
 		if err != nil {
 			return
 		}
-		callCtx, cancel := p.remoteLifecycleContext()
-		created, err := p.admission.ReservePod(callCtx, podModel, data.Placement.Node, data.Placement.CardID, data.RequestID)
-		cancel()
-		if err != nil || created.ID == "" {
-			return
+		var created model.Lease
+		if p.direct != nil {
+			if err := p.directAuthorityError(); err != nil {
+				return
+			}
+			// LookupCreate recovers a committed reservation by request ID
+			// without requiring card telemetry or mutating the store. A
+			// definite miss or compacted tombstone means no live lease to abort.
+			foundLease, found, lookupErr := p.direct.store.LookupCreate(podModel, data.Placement, true, lease.CreateOptions{
+				RequestID: data.RequestID,
+				Caller:    p.direct.caller,
+			})
+			if lookupErr != nil {
+				if errors.Is(lookupErr, lease.ErrRequestCompacted) {
+					if state != nil {
+						state.Delete(stateKey)
+					}
+					return
+				}
+				p.direct.noteError(lookupErr)
+				return
+			}
+			if !found {
+				if state != nil {
+					state.Delete(stateKey)
+				}
+				return
+			}
+			created = foundLease
+		} else {
+			// Use an independent bounded context: the scheduling caller may
+			// already be canceled, and dropping the replay would leak the
+			// committed lease.
+			callCtx, cancel := p.remoteLifecycleContext()
+			created, err = p.admission.ReservePod(callCtx, podModel, data.Placement.Node, data.Placement.CardID, data.RequestID)
+			cancel()
+			if err != nil || created.ID == "" {
+				return
+			}
 		}
 		updated := *data
 		updated.LeaseID = created.ID
@@ -659,12 +739,15 @@ func (p *Plugin) PreBind(ctx context.Context, state framework.CycleState, pod *v
 	_ = ctx
 	_ = pod
 	_ = nodeName
+	if p.initErr != nil {
+		return framework.NewStatus(framework.Error, p.initErr.Error())
+	}
 	data := readCycleData(state)
 	if data == nil || data.LeaseID == "" {
 		return framework.NewStatus(framework.Skip)
 	}
 	nowMillis := p.nowMillis()
-	if p.admission != nil {
+	if p.admission != nil || p.direct != nil {
 		updated := *data
 		if updated.ActivateRequestID == "" {
 			updated.ActivateRequestID = transitionRequestIDFor("activate", updated.LeaseID)
@@ -672,7 +755,13 @@ func (p *Plugin) PreBind(ctx context.Context, state framework.CycleState, pod *v
 				state.Write(stateKey, &updated)
 			}
 		}
-		activated, err := p.admission.ActivateLeaseWithRequestID(ctx, updated.LeaseID, updated.ActivateRequestID)
+		var activated model.Lease
+		var err error
+		if p.direct != nil {
+			activated, err = p.directActivate(updated.LeaseID, updated.ActivateRequestID)
+		} else {
+			activated, err = p.admission.ActivateLeaseWithRequestID(ctx, updated.LeaseID, updated.ActivateRequestID)
+		}
 		if err != nil {
 			return framework.NewStatus(framework.Error, err.Error())
 		}
@@ -700,6 +789,9 @@ func (p *Plugin) PreBind(ctx context.Context, state framework.CycleState, pod *v
 // actual API bind to the scheduler's configured bind plugin.
 func (p *Plugin) Bind(ctx context.Context, state framework.CycleState, pod *v1.Pod, nodeName string) *framework.Status {
 	_ = nodeName
+	if p.initErr != nil {
+		return framework.NewStatus(framework.Error, p.initErr.Error())
+	}
 	if p.bindFunc == nil {
 		return framework.NewStatus(framework.Skip, "bind_owned_by_scheduler")
 	}
@@ -710,6 +802,11 @@ func (p *Plugin) Bind(ctx context.Context, state framework.CycleState, pod *v1.P
 	data := readCycleData(state)
 	if data == nil || data.LeaseID == "" {
 		return framework.NewStatus(framework.Skip, "no_adapter_lease")
+	}
+	if p.direct != nil {
+		if err := p.directVerifyActive(data.LeaseID); err != nil {
+			return framework.NewStatus(framework.Error, err.Error())
+		}
 	}
 	if err := p.bindFunc(modelPod, data.Placement); err != nil {
 		if p.failLease(state, data.LeaseID, p.nowMillis()) && state != nil {
@@ -724,7 +821,7 @@ func (p *Plugin) Bind(ctx context.Context, state framework.CycleState, pod *v1.P
 // ID order. It returns nil when Config.Admission owns lease state through the
 // admission service. Local leases are not persisted across adapter restarts.
 func (p *Plugin) LocalLeases() []model.Lease {
-	if p.admission != nil {
+	if p.initErr != nil || p.admission != nil || p.direct != nil {
 		return nil
 	}
 	return p.leases.List()
@@ -738,7 +835,10 @@ func (p *Plugin) LocalLeases() []model.Lease {
 // hook, so a workload controller must call this method or use the remote
 // admission client's CompleteLeaseWithRequestID.
 func (p *Plugin) CompleteLocalLease(leaseID string, nowMillis int64) error {
-	if p.admission != nil {
+	if p.initErr != nil {
+		return p.initErr
+	}
+	if p.admission != nil || p.direct != nil {
 		return ErrRemoteAdmissionLeases
 	}
 	current, ok := p.leases.Get(leaseID)
@@ -760,7 +860,10 @@ func (p *Plugin) CompleteLocalLease(leaseID string, nowMillis int64) error {
 // the CardSource on each call, so no persistent directory capacity is released.
 // With Config.Admission set, the admission service owns fixed-window reclaim.
 func (p *Plugin) ReclaimLocalLeases(nowMillis, idleAfterMillis int64) ([]model.Lease, error) {
-	if p.admission != nil {
+	if p.initErr != nil {
+		return nil, p.initErr
+	}
+	if p.admission != nil || p.direct != nil {
 		return nil, ErrRemoteAdmissionLeases
 	}
 	if nowMillis < 0 {
