@@ -54,10 +54,11 @@ than treated as CPU-only. Pending leases created by Reserve are always overlaid
 onto the fresh card view, and active leases started at or after the telemetry
 sample timestamp are overlaid until a newer sample reflects them; this applies
 to both local and remote admission leases. In remote admission mode the adapter
-overlays its own successfully reserved pending leases from this process;
-pending leases created by another scheduler replica are not visible until the
-admission service rejects a conflicting reserve, which remains the atomic
-safety boundary.
+overlays only pending/active leases it reserved in this process; that remote
+pending overlay is per-process and resets on adapter restart. Pending leases
+created by another scheduler replica are not visible until the admission
+service rejects a conflicting reserve, which remains the atomic safety
+boundary.
 
 ## Pod conversion
 
@@ -103,11 +104,20 @@ instead of creating a duplicate reservation, for both local and remote lease
 ownership. Remote reserves write a bounded printable-ASCII attempt key (hash of
 pod, node, card, and scheduling timestamp, at most 128 bytes) into `CycleState`
 before the HTTP call and reuse it on same-cycle retries, including retries after
-a lost response. `Unreserve` and failed `Bind` retain the lease ID in
-`CycleState` when the abort call fails so a later retry can still release it.
+a lost response. Remote `PreBind` activations and aborts likewise store an
+activate/abort key in `CycleState` before the call and reuse the same key on
+retry after a lost response or 409, so the admission service replays the
+committed transition instead of the adapter misreporting failure or aborting a
+committed active lease. Ambiguous transition retries require the same key; a
+missing or different key cannot replay. `Unreserve` replays a lost Reserve
+response with an independent bounded background context (5s default), not the
+caller context, so caller cancellation does not leak a pending lease.
+`Unreserve` and failed `Bind` retain the lease ID and abort key in `CycleState`
+when the abort call fails so a later retry can still release it.
 Pending leases (local and remote) and active leases started at or after the
 telemetry sample are overlaid in Filter/Score until activation, abort, or a
-newer telemetry sample reflects them; cross-replica visibility of pending
+newer telemetry sample reflects them; the remote pending overlay is per-process
+and resets on adapter restart, and cross-replica visibility of pending
 leases still relies on the admission service's atomic conflict check. Kubernetes quantity conversion reuses the extender's
 exact-integer arbitrary-precision parser, so fractional, negative, and overflow
 values are rejected identically.

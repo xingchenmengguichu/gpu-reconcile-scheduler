@@ -122,6 +122,49 @@ func TestClientRejectsEmptyOrUnknownJSONResponses(t *testing.T) {
 	}
 }
 
+func TestClientExposesCommitUncertainCode(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusInternalServerError)
+		_, _ = io.WriteString(w, `{"error":"lease: journal committed but directory sync failed","code":"commit_uncertain"}`)
+	}))
+	defer server.Close()
+	c, err := New(server.URL, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = c.Admit(context.Background(), admission.AdmitRequest{})
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) {
+		t.Fatalf("error = %v, want *APIError", err)
+	}
+	if apiErr.StatusCode != http.StatusInternalServerError || apiErr.Code != admission.ErrorCodeCommitUncertain {
+		t.Fatalf("api error = %+v, want 500 with commit_uncertain code", apiErr)
+	}
+	if !apiErr.IsCommitUncertain() {
+		t.Fatal("APIError.IsCommitUncertain = false, want true")
+	}
+	if apiErr.Message != "lease: journal committed but directory sync failed" {
+		t.Fatalf("api error message = %q", apiErr.Message)
+	}
+
+	legacy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusConflict)
+		_, _ = io.WriteString(w, `{"error":"conflict"}`)
+	}))
+	defer legacy.Close()
+	legacyClient, err := New(legacy.URL, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = legacyClient.Admit(context.Background(), admission.AdmitRequest{})
+	var legacyErr *APIError
+	if !errors.As(err, &legacyErr) || legacyErr.Code != "" || legacyErr.IsCommitUncertain() {
+		t.Fatalf("legacy api error = %+v, want empty code", legacyErr)
+	}
+}
+
 func TestClientLifecycleAndErrors(t *testing.T) {
 	server, journal := newServer(t)
 	ctx := context.Background()

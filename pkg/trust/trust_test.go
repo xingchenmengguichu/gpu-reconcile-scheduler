@@ -9,13 +9,13 @@ import (
 func validSample() Sample {
 	return Sample{
 		Card: model.Card{
-			ID: "card-1", Node: "node-a", MemoryMiB: 4096,
+			ID: "card-1", Node: "node-a", SliceCount: 4, UsedSlices: 1, MemoryMiB: 4096,
 			DeclaredFreeMiB: 3072, MeasuredFreeMiB: 2560,
 			MeasuredUsedMiB: 1536, SensitiveUsedMiB: 512,
 			MeasuredAtMillis: 900,
 		},
 		Leases: []model.Lease{{
-			ID: "lease-1", PodID: "pod-1", MemoryMiB: 1024,
+			ID: "lease-1", PodID: "pod-1", MemoryMiB: 1024, Slices: 1,
 			Placement: model.Placement{Node: "node-a", CardID: "card-1"},
 			State:     model.LeaseActive,
 		}},
@@ -190,6 +190,53 @@ func TestCardAndLeaseArithmeticDoNotOverflow(t *testing.T) {
 	highTolerance.ToleranceMiB = maxInt64
 	if verdict := highTolerance.Check(tolerantCard); !verdict.OK {
 		t.Fatalf("high tolerance arithmetic flagged a valid sample: %+v", verdict)
+	}
+}
+
+func TestCardSliceFieldsValidated(t *testing.T) {
+	cases := map[string]func(*model.Card){
+		"negative slice count": func(c *model.Card) { c.SliceCount = -1 },
+		"negative used slices": func(c *model.Card) { c.UsedSlices = -1 },
+		"used above capacity":  func(c *model.Card) { c.UsedSlices = c.SliceCount + 1 },
+	}
+	for name, mutate := range cases {
+		t.Run(name, func(t *testing.T) {
+			sample := validSample()
+			mutate(&sample.Card)
+			if verdict := cfg.Check(sample); verdict.OK || !contains(verdict.Reasons, ReasonInvalidSample) {
+				t.Fatalf("invalid slice card verdict = %+v", verdict)
+			}
+		})
+	}
+}
+
+func TestLeaseSliceSumMismatch(t *testing.T) {
+	sample := validSample()
+	sample.Leases[0].Slices = 0 // card declares one used slice
+	if verdict := cfg.Check(sample); verdict.OK || !contains(verdict.Reasons, ReasonSliceSumMismatch) {
+		t.Fatalf("slice sum verdict = %+v", verdict)
+	}
+
+	sample = validSample()
+	sample.Card.UsedSlices = 2 // one more used slice than the live lease
+	if verdict := cfg.Check(sample); verdict.OK || !contains(verdict.Reasons, ReasonSliceSumMismatch) {
+		t.Fatalf("extra used slice verdict = %+v", verdict)
+	}
+
+	sample = validSample()
+	sample.Card.UsedSlices = 2
+	tolerant := cfg
+	tolerant.ToleranceSlices = 1
+	if verdict := tolerant.Check(sample); !verdict.OK {
+		t.Fatalf("slice tolerance rejected rounding: %+v", verdict)
+	}
+}
+
+func TestLeaseSliceExceedsCardRejected(t *testing.T) {
+	sample := validSample()
+	sample.Leases[0].Slices = sample.Card.SliceCount + 1
+	if verdict := cfg.Check(sample); verdict.OK || !contains(verdict.Reasons, ReasonInvalidLease) {
+		t.Fatalf("oversized lease slice verdict = %+v", verdict)
 	}
 }
 

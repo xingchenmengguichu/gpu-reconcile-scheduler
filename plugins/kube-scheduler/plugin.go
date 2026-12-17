@@ -37,6 +37,8 @@ const PluginName = "GpuReconcileScheduler"
 const (
 	stateKey    framework.StateKey = PluginName + "/lease"
 	podStateKey framework.StateKey = PluginName + "/pod"
+
+	defaultRemoteLifecycleTimeout = 5 * time.Second
 )
 
 var defaultWeights = scoring.Weights{Interference: 1, Gap: 1, Packing: 0.5}
@@ -68,6 +70,12 @@ type cycleData struct {
 	// RequestID is the bounded create attempt key written before a remote
 	// Reserve call so a same-cycle transport retry replays the same attempt.
 	RequestID string
+	// ActivateRequestID is the transition key written before a remote PreBind
+	// activation so a retry after a lost response or 409 replays it.
+	ActivateRequestID string
+	// AbortRequestID is the transition key written before a remote abort so a
+	// retry after a lost response or 409 replays the same abort.
+	AbortRequestID string
 }
 
 // Clone implements framework.StateData.
@@ -107,6 +115,7 @@ type Plugin struct {
 	leases       *lease.Manager
 	admission    AdmissionClient
 
+	remoteTimeout   time.Duration
 	remotePendingMu sync.Mutex
 	remotePending   map[string]model.Lease
 }
@@ -135,8 +144,19 @@ func NewWithConfig(cfg Config) *Plugin {
 		weights:       cfg.Weights,
 		leases:        lease.New(),
 		admission:     cfg.Admission,
+		remoteTimeout: defaultRemoteLifecycleTimeout,
 		remotePending: make(map[string]model.Lease),
 	}
+}
+
+// remoteLifecycleContext returns an independent bounded context for remote
+// rollback work that must finish even when the scheduling caller is canceled.
+func (p *Plugin) remoteLifecycleContext() (context.Context, context.CancelFunc) {
+	timeout := p.remoteTimeout
+	if timeout <= 0 {
+		timeout = defaultRemoteLifecycleTimeout
+	}
+	return context.WithTimeout(context.Background(), timeout)
 }
 
 // Name returns the plugin name.
@@ -537,11 +557,25 @@ func (p *Plugin) Reserve(ctx context.Context, state framework.CycleState, pod *v
 // unreserve. The adapter's directory view is rebuilt from telemetry on every
 // call, so lease state is the durable local fact; it must be released even when
 // the card source is temporarily unavailable.
-func (p *Plugin) failLease(ctx context.Context, leaseID string, nowMillis int64) bool {
+func (p *Plugin) failLease(state framework.CycleState, leaseID string, nowMillis int64) bool {
 	if p.admission != nil {
-		callCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		requestID := ""
+		if data := readCycleData(state); data != nil && data.LeaseID == leaseID {
+			updated := *data
+			if updated.AbortRequestID == "" {
+				updated.AbortRequestID = transitionRequestIDFor("abort", leaseID)
+				if state != nil {
+					state.Write(stateKey, &updated)
+				}
+			}
+			requestID = updated.AbortRequestID
+		}
+		if requestID == "" {
+			requestID = transitionRequestIDFor("abort", leaseID)
+		}
+		callCtx, cancel := p.remoteLifecycleContext()
 		defer cancel()
-		_, err := p.admission.AbortLease(callCtx, leaseID)
+		_, err := p.admission.AbortLeaseWithRequestID(callCtx, leaseID, requestID)
 		if err == nil {
 			p.clearRemotePending(leaseID)
 		}
@@ -575,20 +609,25 @@ func (p *Plugin) Unreserve(ctx context.Context, state framework.CycleState, pod 
 		// The remote Reserve may have committed while its response was lost.
 		// Replay the same request_id to learn the lease, persist it in
 		// CycleState, and abort it so the live reservation does not leak until
-		// idle reclaim.
+		// idle reclaim. Use an independent bounded context: the scheduling
+		// caller may already be canceled, and dropping the replay would leak
+		// the committed lease.
 		podModel, err := modelPodFor(state, pod)
 		if err != nil {
 			return
 		}
-		created, err := p.admission.ReservePod(ctx, podModel, data.Placement.Node, data.Placement.CardID, data.RequestID)
+		callCtx, cancel := p.remoteLifecycleContext()
+		created, err := p.admission.ReservePod(callCtx, podModel, data.Placement.Node, data.Placement.CardID, data.RequestID)
+		cancel()
 		if err != nil || created.ID == "" {
 			return
 		}
-		updated := &cycleData{LeaseID: created.ID, Placement: data.Placement, RequestID: data.RequestID}
+		updated := *data
+		updated.LeaseID = created.ID
 		if state != nil {
-			state.Write(stateKey, updated)
+			state.Write(stateKey, &updated)
 		}
-		data = updated
+		data = &updated
 		if created.State == model.LeasePending || created.State == model.LeaseActive {
 			if created.PodID == "" {
 				created.PodID = podModel.ID
@@ -599,7 +638,7 @@ func (p *Plugin) Unreserve(ctx context.Context, state framework.CycleState, pod 
 	if data.LeaseID == "" {
 		return
 	}
-	if p.failLease(ctx, data.LeaseID, p.nowMillis()) && state != nil {
+	if p.failLease(state, data.LeaseID, p.nowMillis()) && state != nil {
 		state.Delete(stateKey)
 	}
 }
@@ -626,7 +665,14 @@ func (p *Plugin) PreBind(ctx context.Context, state framework.CycleState, pod *v
 	}
 	nowMillis := p.nowMillis()
 	if p.admission != nil {
-		activated, err := p.admission.ActivateLease(ctx, data.LeaseID)
+		updated := *data
+		if updated.ActivateRequestID == "" {
+			updated.ActivateRequestID = transitionRequestIDFor("activate", updated.LeaseID)
+			if state != nil {
+				state.Write(stateKey, &updated)
+			}
+		}
+		activated, err := p.admission.ActivateLeaseWithRequestID(ctx, updated.LeaseID, updated.ActivateRequestID)
 		if err != nil {
 			return framework.NewStatus(framework.Error, err.Error())
 		}
@@ -666,7 +712,7 @@ func (p *Plugin) Bind(ctx context.Context, state framework.CycleState, pod *v1.P
 		return framework.NewStatus(framework.Skip, "no_adapter_lease")
 	}
 	if err := p.bindFunc(modelPod, data.Placement); err != nil {
-		if p.failLease(ctx, data.LeaseID, p.nowMillis()) && state != nil {
+		if p.failLease(state, data.LeaseID, p.nowMillis()) && state != nil {
 			state.Delete(stateKey)
 		}
 		return framework.NewStatus(framework.Error, err.Error())

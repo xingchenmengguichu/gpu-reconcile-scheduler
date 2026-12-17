@@ -29,7 +29,8 @@ SLA, or GPU measurement.
   decision calls `directory.Snapshot` and `replay.Decide` over all 10,000
   cards; the runner records the scanned count and exits as invalid if any
   sample scans fewer.
-- Percentiles use the nearest index on sorted samples. Memory is `MemStats`
+- Percentiles use the rounded-index quantile `sorted[round((n-1)q)]` on sorted
+  samples (0-based, `math.Round` half away from zero). Memory is `MemStats`
   `Alloc` and `Sys` after a forced GC at the end of each path.
 
 ## Baseline
@@ -73,8 +74,8 @@ different hashes, as pre-registered.
 
 **H4 (scale cost, exploratory): supported.** The trace grid finished in
 2.521 s (run 1) and 2.501 s (run 2), well under 45 minutes per run; no cell
-approached the 15-minute stop threshold, so the "engine not viable at this
-size" branch was not triggered.
+(all three paths for one card count) approached the 15-minute stop threshold,
+so the "engine not viable at this size" branch was not triggered.
 
 Trace rows (deterministic):
 
@@ -86,10 +87,12 @@ Trace rows (deterministic):
 The 10k cell spreads the same 1,000 pods over more cards, so the peak fill
 drops by roughly 10x while placement wait stays zero. The final 20-tick stale
 window has no active pods, so its share is undefined (blank) rather than
-0.00pp; cumulative active-memory occupancy deviates by 0.084 pp. After the
-frozen registration, fairness accounting was corrected from bind-tick totals to
-per-tick active occupancy and both deterministic passes were rerun; H1-H4 and
-the latency files are unchanged in scope.
+0.00pp; cumulative active-memory occupancy deviates by 0.084 pp. Fairness
+targets are arrival-count shares from the fixed tenant plan, while the measured
+units are active memory occupancy in MiB. After the frozen registration,
+fairness accounting was corrected from bind-tick totals to per-tick active
+occupancy and both deterministic passes were rerun; H1-H4 and the latency files
+are unchanged in scope.
 
 ## Boundary
 

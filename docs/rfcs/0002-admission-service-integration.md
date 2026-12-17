@@ -21,8 +21,10 @@ that the service is a cluster scheduler or a device enforcer:
 3. **Lifecycle mapping.** `Reserve` creates a pending lease, `PreBind` maps to
    `/activate`, bind failure or framework `Unreserve` maps to `/abort`, and
    completion maps to `/complete`. The kube-scheduler adapter can delegate
-   lease ownership to the service through `AdmissionClient`; completion stays
-   outside the framework hooks because kube-scheduler has no completion hook.
+   lease ownership to the service through `AdmissionClient`; it records create,
+   activate, and abort request ids in `CycleState` and reuses the same key on
+   ambiguous retries. Completion stays outside the framework hooks because
+   kube-scheduler has no completion hook.
 4. **In-process versus remote ownership.** The adapter keeps its in-memory
    lease manager by default. Setting `Config.Admission` replaces local lease
    ownership with remote calls; the card source still lives on the adapter for
@@ -141,10 +143,19 @@ kube-scheduler adapter.
 
 The adapter builds a bounded request id from the pod UID (or namespace/name),
 card ID, and scheduling timestamp. A same-cycle retry replays the pending lease;
-a later scheduling cycle gets a new key after reclaim or rollback. The adapter
+a later scheduling cycle gets a new key after reclaim or rollback. It also
+derives bounded printable-ASCII activate and abort transition keys from the
+lease ID and records them in `CycleState` before the remote call. The adapter
 uses `/abort` for both framework `Unreserve` and failed binds because the
 combined route covers pending and active leases and the framework does not
 expose the current lease state.
+
+Ambiguous transition retries require the same key: a request id is the only way
+the service recognizes a lost response or 409 as a retry of the transition it
+already committed. The adapter reuses the stored activate/abort key on retry so
+an ambiguous activation replays the active lease rather than reporting failure
+or leading to an abort of a committed active lease, and an ambiguous abort
+replays the failed lease rather than lingering as an error.
 
 ## Retries and failure semantics
 
@@ -152,9 +163,10 @@ expose the current lease state.
   the response replays the committed lease instead of double-admitting.
 - **Timeout on a transition:** retry the same transition with the same
   `request_id`; the response replays the resulting lease with
-  `"replayed": true`. Without a matching latest-transition key, an ambiguous
-  retry can return 409; resolve with `/status`. Callers must not assume a 409
-  from a retry means the original call failed.
+  `"replayed": true`. Ambiguous retries require the same key: without a matching
+  latest-transition key, an ambiguous retry can return 409; resolve with
+  `/status`. Callers must not assume a 409 from a retry means the original call
+  failed.
 - **Fenced or stale writer:** `/status` and mutations return 503; the caller
   stops and operator intervention is required (single-writer boundary).
 - **Transition replay scope:** only the most recent keyed transition per lease
@@ -173,17 +185,24 @@ expose the current lease state.
   `LocalLeases`, `CompleteLocalLease`, and `ReclaimLocalLeases`; these helpers
   update only in-memory lease records (the adapter rebuilds its card view from
   the CardSource each call), and there is no automatic pod-completion watcher.
-- **Non-nil:** Reserve calls `ReservePod`, PreBind calls `ActivateLease`, and
-  Unreserve or a failed Bind calls `AbortLease`. Filter/Score still use the
-  adapter's card source and overlay pending leases reserved by this adapter
-  until activation or abort; a second replica's pending leases remain visible
-  only through the service's atomic reject/reserve check. The adapter writes a
-  bounded printable-ASCII attempt key into `CycleState` before calling
-  `ReservePod` so a same-cycle retry after a lost response reuses the same
-  `request_id`; a failed abort retains the lease ID for retry. The admission
-  service owns the persistent lease journal and atomic capacity check.
-  Within-cycle Reserve reuse comes from `CycleState`; local-only helpers return
-  `ErrRemoteAdmissionLeases`, and completion is reported by the
+- **Non-nil:** Reserve calls `ReservePod`, PreBind calls
+  `ActivateLeaseWithRequestID`, and Unreserve or a failed Bind calls
+  `AbortLeaseWithRequestID`. Filter/Score still use the adapter's card source
+  and overlay pending leases reserved by this adapter until activation or
+  abort. The remote pending overlay is per-process and resets on adapter
+  restart: a second replica's pending leases remain visible only through the
+  service's atomic reject/reserve check. The adapter writes a bounded
+  printable-ASCII attempt key into `CycleState` before calling `ReservePod` so
+  a same-cycle retry after a lost response reuses the same `request_id`; it
+  likewise records activate and abort keys before those remote calls so a lost
+  response/409 retry replays the same transition. Ambiguous retries require
+  the same key; a failed abort retains the lease ID and abort key for retry.
+  Replaying a lost Reserve response during Unreserve uses an independent
+  bounded background context (5s default), not the scheduling caller's
+  context, so caller cancellation cannot leak a committed pending lease. The
+  admission service owns the persistent lease journal and atomic capacity
+  check. Within-cycle Reserve reuse comes from `CycleState`; local-only helpers
+  return `ErrRemoteAdmissionLeases`, and completion is reported by the
   workload/controller client using the admission client's
   `CompleteWithRequestID` or `CompleteLease`.
 

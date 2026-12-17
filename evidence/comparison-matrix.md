@@ -47,19 +47,20 @@ mean completion equal to declared: 500 in `light`, 1,000 in `medium`, 1,000 in
 every gate arm and load.
 
 **H3 (determinism): supported.** The two sequential runs produced identical
-raw and summary CSVs:
+raw and summary CSVs, matching the checked-in repeat files:
 
 - raw SHA-256:
   `5e97115958004c2ee4436919460c7cc3df9ac37f78507df80bd984c6534ada9a`
 - summary SHA-256:
   `95f2dce3b362f2a08dd2f0e8a9185984b44096245ad1752a162738ab9b32dcfa`
 
-The fairness columns use per-tick active-memory occupancy; after the frozen
-registration this was corrected from bind-tick accounting and both full passes
-were rerun. `light` and `medium` end with an empty stale window, so their
-`stale_pp` cells are blank (undefined) rather than 0.00pp; `tight` has active
-pods in the window (mean stale deviation 2.86-3.20 pp across arms). Hypotheses
-and criteria are unchanged.
+The fairness columns use per-tick active-memory occupancy (MiB); after the
+frozen registration this was corrected from bind-tick accounting and both full
+passes were rerun. The target shares are arrival-count shares from the fixed
+5:3:2 tenant plan, not memory-demand shares. `light` and `medium` end with an
+empty stale window, so their `stale_pp` cells are blank (undefined) rather than
+0.00pp; `tight` has active pods in the window (mean stale deviation 2.86-3.20
+pp across arms). Hypotheses and criteria are unchanged.
 
 **H4 (exploratory, no threshold): reported as-is.** The packing weight changes
 the path by a small amount and not in one direction:
@@ -109,12 +110,12 @@ go run ./experiments/comparison-matrix \
   -out experiments/comparison-matrix/data/comparison-matrix.csv \
   -summary experiments/comparison-matrix/data/comparison-matrix-summary.csv
 go run ./experiments/comparison-matrix \
-  -out /tmp/comparison-matrix-repeat.csv \
-  -summary /tmp/comparison-matrix-summary-repeat.csv
+  -out experiments/comparison-matrix/data/comparison-matrix-repeat.csv \
+  -summary experiments/comparison-matrix/data/comparison-matrix-summary-repeat.csv
 sha256sum experiments/comparison-matrix/data/comparison-matrix.csv \
-  /tmp/comparison-matrix-repeat.csv \
+  experiments/comparison-matrix/data/comparison-matrix-repeat.csv \
   experiments/comparison-matrix/data/comparison-matrix-summary.csv \
-  /tmp/comparison-matrix-summary-repeat.csv
+  experiments/comparison-matrix/data/comparison-matrix-summary-repeat.csv
 go test ./experiments/comparison-matrix -run TestFrozenCriteria -v
 ```
 

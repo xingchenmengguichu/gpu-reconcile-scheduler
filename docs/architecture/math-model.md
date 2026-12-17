@@ -1,6 +1,6 @@
 # Mathematical model of the active core
 
-> Status: formal model for the active repository ｜ last updated: 2026-12-15.
+> Status: formal model for the active repository ｜ last updated: 2026-12-17.
 >
 > This page defines the notation and the properties that the active code claims.
 > It describes `pkg/reconcile`, `pkg/feasibility`, `pkg/scoring`, `pkg/lease`,
@@ -42,14 +42,28 @@ With the gate enabled, a card is admitted only when
 \[
 G(p,c) \iff
 \neg z_c \;\land\;
-\bigl(A = 0 \lor (t_c > 0 \land t_c \le t \land t - t_c \le A)\bigr)
+\neg(t > 0 \land t_c > t) \;\land\;
+\bigl(A = 0 \lor (t_c > 0 \land t - t_c \le A)\bigr)
 \;\land\; R_c - \mu \ge m_p .
 \]
 
-The implementation also rejects negative requests or margin, and treats a
-sample timestamp in the future as stale (`pkg/reconcile/reconcile.go:30-55`).
+The future-sample rejection is independent of \(A\): a positive clock \(t\)
+with \(t_c > t\) is stale even when the age check is disabled (\(A=0\)). The
+age disjunction only governs how old a non-future sample may be. The
+implementation also rejects negative requests or margin, and treats a sample
+timestamp in the future as stale (`pkg/reconcile/reconcile.go:30-55`).
 `Disabled` bypasses every check; it is an explicit operator override, not the
 default path.
+
+**Input domain and overflow.** The predicates are stated over non-negative
+memory and slice quantities. The gate rejects negative requests and margin
+directly; telemetry, audit, and admission validation reject negative or
+overflowing card fields before scheduling, using
+`model.ValidMemorySplit(total, free, used)` so `free + used <= total` cannot
+wrap int64. Within that domain the comparison is evaluated as
+\(R_c - \mu \ge m_p\) on non-negative int64 values, so it avoids computing
+\(m_p + \mu\), which could overflow for extreme values. A card outside the
+domain is rejected upstream, not admitted by the gate.
 
 **What the gate does not do.** It reads only the measured free memory. Declared
 memory is checked by feasibility; an opt-in cross-channel consistency library
@@ -57,6 +71,14 @@ exists in `pkg/trust` (`evidence/trust-check.md`) but is not called by the
 default gate or extender. The phrase "compare declared and measured before
 bind" therefore means the conjunction of the gate and feasibility, not an
 equality test between the two channels.
+
+**Declared-channel fallback.** When no allocator-supplied declared view is
+configured (`-declared-file`), the collector defaults the declared channel to
+the measured one: \(D_c = R_c\) and \(u_c = 0\)
+(`docs/operations/collector.md`). In that fallback the gap \(D_c - R_c\) is
+structurally zero and the declared/lease checks below are vacuous; the declared
+channel is independent evidence only when a declared view is actually supplied.
+The API, journal schema, and gate semantics do not change under the fallback.
 
 ### 2.2 Feasibility
 
@@ -129,16 +151,56 @@ Invariants:
 2. **Capacity conservation.** For a card, the sum of slices and memory of live
    leases must not exceed its capacity when the directory and lease store are
    reconciled. The directory's `TryBind` is the atomic gate; `Executor.Reclaim`
-   returns capacity for the leases it expires exactly once.
+   returns capacity for the leases it expires exactly once. `Executor.Bind`,
+   `Executor.Reserve`, and `Tx.Bind` validate create preconditions (pod ID,
+   non-negative slices, memory, priority, and deadline) before `TryBind` and
+   roll the directory reservation back if lease creation returns a zero lease;
+   a failed bind records no admission counter or event.
 3. **No resurrection.** `Restore` rejects duplicate IDs, negative resources,
    unknown states, missing cards, and terminal leases that end before they
    start. The journal's `Store.Admit` reloads before checking occupancy so a
    handoff writer cannot re-admit saved capacity (`docs/architecture/persistence-ha.md`).
+4. **Commit uncertainty is not rollback.** If a journal atomic rename succeeds
+   but the parent-directory fsync fails, the save returns `ErrCommitUncertain`.
+   The new snapshot is on disk, and the store keeps the committed in-memory
+   state and revision instead of rolling back; admission maps the error to HTTP
+   500 with `ErrorResponse.Code = "commit_uncertain"`. Callers must reconcile or
+   replay idempotently rather than treating the operation as uncommitted.
+5. **Preemption revalidates before eviction.** `preempt.ExecuteWithHooks` holds
+   the executor transaction mutex across preflight, eviction, bind, and
+   rollback. Preflight validates every planned victim against the stored live
+   lease (pod, card, slices, memory, priority), enforces priority eligibility
+   with the `PrioritySet` legacy rule (an unspecified priority-0 preemptor
+   keeps priority out of victim selection; explicit priority 0 or a positive
+   preemptor priority may only displace a strictly lower-priority victim),
+   recomputes post-eviction capacity and gate/feasibility from the authoritative
+   card and actual leases, and restores the lease snapshot and directory
+   capacity if an eviction or bind fails. Transaction counters and events are
+   buffered and flushed only when the transaction succeeds.
 
 Same-host shared-journal writers serialize through the advisory lock and the
 monotonic revision check: `Admit` reloads under the lock and writes only an
-unchanged revision, while `Save` rejects a stale revision. Separate hosts,
-leader election, and distributed fencing are outside this model.
+unchanged revision, while `Save` rejects a stale revision. The exported
+`lease.Journal.Save` uses the same advisory lock and checks the revision this
+`Journal` last loaded or saved (a fresh `Journal` adopts the lock-protected
+on-disk revision), returning `ErrStaleRevision` rather than overwriting a newer
+write. Separate hosts, leader election, and distributed fencing are outside
+this model.
+
+### 4.1 Opt-in trust conservation
+
+`pkg/trust` is an opt-in consistency check over one card sample, its live
+leases, and an optional self-report; it is not called by the default gate or
+extender. In addition to the measured memory split, sensitive-used bound,
+declared-used/lease-memory match, and self-report bound, it requires
+\(S_c \ge 0\) and \(0 \le u_c \le S_c\), rejects live leases with negative or
+card-exceeding resources, and requires the live-lease slice total
+\(\sum_{L \text{ live on } c} L.\mathrm{Slices}\) to equal \(u_c\) within
+`ToleranceSlices` (`slice_sum_mismatch`). Live-lease memory must likewise match
+the declared used memory \(M_c - D_c\) within `ToleranceMiB`
+(`declared_lease_mismatch`). When telemetry uses the declared=measured fallback
+described in §2.1, the declared/lease memory equality and zero used slices are
+structurally satisfied and carry no independent evidence.
 
 ## 5. Fairness ledger
 
@@ -167,6 +229,16 @@ It is not an optimal apportionment rule; the active demo pins its behavior.
 targets within a \(10^{-6}\) tolerance; `ledger.New` preserves its historical
 no-error signature, so callers accepting untrusted targets must call the
 validator first. The ledger library is not wired into the scheduling path.
+
+In the replay fairness views (`stale_pp`, `cumulative_pp`, and the
+`ledger-wiring` `active_share_dev_pp`), \(\pi_i\) is derived from the tenant
+plan's entry counts, so it is a tenant's arrival-count share (for example five
+`a`, three `b`, and two `c` entries per ten pods gives 50/30/20), not a
+memory-demand share. The measured quantity is per-tick active admitted-memory
+occupancy in MiB, not pod count; a tenant with larger pods therefore
+contributes more memory per pod. These deviations compare memory occupancy
+against arrival-count target shares and do not claim a memory-demand-weighted
+fairness target.
 
 ## 6. Gang planning
 
@@ -241,7 +313,8 @@ its device, pool, and generation all match the current pool.
 | `replay.try` | snapshot per attempt without a redundant candidate sort (done) | avoid snapshot per attempt if profiling requires it |
 | `Ledger.Allocate` | \(O(KT)\) rescan per slot | max-heap \(O((K+T)\log T)\) with fixed tie-break |
 | `gang.PlanPlacements` | \(O(n_p n_c + n_p\log n_p)\) for \(n_p\) pods and \(n_c\) cards | indexing only if a workload requires it |
-| `execute.IdleCUSUM` | \(O(1)\) per observe/lease, bounded score | no service wiring or SM source yet |
+| `execute.IdleCUSUM` | amortized \(O(1 + (L+S)/256)\) per observe (a full `pruneLocked` scans \(L\) leases and \(S\) tracked states every 256 observations); bounded score | no service wiring or SM source yet |
+| `evaluate.Recorder.Record` | \(O(1)\) ring write after the 1024-event buffer fills; `Events` copies up to 1024 events in chronological order | — |
 | `lease.Journal.Save` | \(O(L)\) full JSON rewrite per admission | append/compaction if the lease count grows |
 | `dra.Allocator.Allocate` | \(O(V \log V)\) candidate build/sort | index only if profiling requires it |
 

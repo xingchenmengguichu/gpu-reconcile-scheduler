@@ -1,12 +1,12 @@
 # Telemetry noise: false admits and false rejects
 
-> Status: pre-registration ｜ frozen: 2026-12-15 ｜ data: none yet.
+> Status: recorded ｜ frozen: 2026-12-15 ｜ data: two runs recorded 2026-12-17.
 >
 > This file fixes the question, inputs, grid, metrics, hypotheses, and
-> thresholds before the first run. The runner, the CSV, the evidence page, and
-> the pinned test land in later commits. If a criterion changes after data
-> exists, the change is a new pre-registration with its own commit; the old
-> result is reported under the old criterion.
+> thresholds before the first run. The runner, recorded CSV/repeat files,
+> evidence page, and pinned test are in this repository. If a criterion changes
+> after data exists, the change is a new pre-registration with its own commit;
+> the old result is reported under the old criterion.
 
 ## Question
 
@@ -64,12 +64,14 @@ The CSV has one row per cell:
 sigma_mib, margin_mib, age_case, seeds, trials,
 unsafe, margin_band, safe,
 false_admit, false_reject, margin_violation_accept,
-accepted, accept_rate
+accepted, h2_violations, accept_rate
 ```
 
 Counts are summed over all seeds and trials in the cell; the rate columns are
 counts divided by the corresponding region size (empty when the region size is
-zero). The deterministic CSV is the only artifact; there is no wall-clock
+zero). `h2_violations` is the per-cell count of trial-by-trial margin
+monotonicity violations; H2 requires zero in every cell and in total. The
+deterministic CSV and its repeat file are the artifacts; there is no wall-clock
 metric in this experiment.
 
 ## Hypotheses and frozen criteria
@@ -92,7 +94,7 @@ not supported and the curve is reported as a negative result.
 in every cell and both runs (100% rejection).
 
 **H5 (determinism).** Two runs produce byte-identical CSV files (equal
-SHA-256).
+SHA-256), including the checked-in repeat file.
 
 ## Validity checks
 
@@ -127,8 +129,7 @@ Run the two passes sequentially with no other CPU-heavy work.
 
 ## Reproduce
 
-These commands are the contract for the later data commits. They are not
-available until the runner lands.
+The runner and recorded data files are in this repository.
 
 ```bash
 go run ./experiments/telemetry-noise -run 1 \
@@ -139,6 +140,8 @@ sha256sum experiments/telemetry-noise/data/telemetry-noise.csv \
   experiments/telemetry-noise/data/telemetry-noise-repeat.csv
 go test ./experiments/telemetry-noise -run TestFrozenCriteria -v
 ```
+
+Run the two passes sequentially with no other CPU-heavy work.
 
 ## Boundary
 

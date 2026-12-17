@@ -146,53 +146,52 @@ func runTrace() ([]traceRow, error) {
 			GateMarginMiB:    gateMarginMiB,
 			Weights:          weights,
 		}
-		declared, _, err := runPathWithTimeout("declared", c.cards, cfg)
-		if err != nil {
-			return nil, err
-		}
-		gate, _, err := runPathWithTimeout("gate", c.cards, cfg)
-		if err != nil {
-			return nil, err
-		}
-		scored, fairness, err := runPathWithTimeout("scored", c.cards, cfg)
-		if err != nil {
-			return nil, err
-		}
-		rows = append(rows, traceRow{
-			cards:               c.cards,
-			pods:                pods,
-			cardsPerNode:        cardsPerNode,
-			ticks:               ticks,
-			arrivalTicks:        arrivalTicks,
-			declaredPath:        declared,
-			gatePath:            gate,
-			scoredPath:          scored,
-			scoredFairness:      fairness,
-			scoredPlaceP50Ticks: scored.MedianPlaceTicks,
-			scoredPlaceP95Ticks: scored.P95PlaceTicks,
+		row, err := runWithCellTimeout(c.cards, cellTimeout, func() traceRow {
+			return runCell(c.cards, cfg)
 		})
+		if err != nil {
+			return nil, err
+		}
+		rows = append(rows, row)
 	}
 	return rows, nil
 }
 
-type pathOut struct {
-	result   replay.PathResult
-	fairness replay.FairnessResult
+// runCell runs every path in one cards cell. The cell timeout wraps the whole
+// cell so one slow path cannot consume the budget of the other paths.
+func runCell(cards int, cfg replay.Config) traceRow {
+	declared, _ := replay.RunPath("declared", cfg, weights)
+	gate, _ := replay.RunPath("gate", cfg, weights)
+	scored, fairness := replay.RunPath("scored", cfg, weights)
+	return traceRow{
+		cards:               cards,
+		pods:                pods,
+		cardsPerNode:        cardsPerNode,
+		ticks:               ticks,
+		arrivalTicks:        arrivalTicks,
+		declaredPath:        declared,
+		gatePath:            gate,
+		scoredPath:          scored,
+		scoredFairness:      fairness,
+		scoredPlaceP50Ticks: scored.MedianPlaceTicks,
+		scoredPlaceP95Ticks: scored.P95PlaceTicks,
+	}
 }
 
-func runPathWithTimeout(kind string, cards int, cfg replay.Config) (replay.PathResult, replay.FairnessResult, error) {
-	ch := make(chan pathOut, 1)
+func runWithCellTimeout(cards int, timeout time.Duration, run func() traceRow) (traceRow, error) {
+	ch := make(chan traceRow, 1)
 	go func() {
-		result, fairness := replay.RunPath(kind, cfg, weights)
-		ch <- pathOut{result: result, fairness: fairness}
+		ch <- run()
 	}()
+	timer := time.NewTimer(timeout)
+	defer timer.Stop()
 	select {
-	case out := <-ch:
-		return out.result, out.fairness, nil
-	case <-time.After(cellTimeout):
-		return replay.PathResult{}, replay.FairnessResult{}, fmt.Errorf(
-			"scale-10k: cell cards=%d path=%s exceeded %s: engine not viable at this size",
-			cards, kind, cellTimeout,
+	case row := <-ch:
+		return row, nil
+	case <-timer.C:
+		return traceRow{}, fmt.Errorf(
+			"scale-10k: cell cards=%d exceeded %s: engine not viable at this size",
+			cards, timeout,
 		)
 	}
 }

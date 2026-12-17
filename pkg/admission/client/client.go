@@ -50,7 +50,10 @@ type Client struct {
 // APIError is a non-2xx response from the admission service.
 type APIError struct {
 	StatusCode int
-	Message    string
+	// Code is the optional machine-readable error kind from ErrorResponse.Code.
+	// Empty means the server did not provide one (legacy response).
+	Code    string
+	Message string
 }
 
 func (e *APIError) Error() string {
@@ -58,6 +61,14 @@ func (e *APIError) Error() string {
 		return fmt.Sprintf("admission client: HTTP %d", e.StatusCode)
 	}
 	return fmt.Sprintf("admission client: HTTP %d: %s", e.StatusCode, e.Message)
+}
+
+// IsCommitUncertain reports whether the server committed a lease mutation but
+// could not confirm journal directory durability. The state is committed; a
+// caller should reconcile or replay with the original request_id rather than
+// rolling back or blindly retrying.
+func (e *APIError) IsCommitUncertain() bool {
+	return e != nil && e.Code == admission.ErrorCodeCommitUncertain
 }
 
 // New creates a client for baseURL.
@@ -134,8 +145,13 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		apiErr := &APIError{StatusCode: resp.StatusCode}
 		var decoded admission.ErrorResponse
-		if json.Unmarshal(data, &decoded) == nil && decoded.Error != "" {
-			apiErr.Message = decoded.Error
+		if json.Unmarshal(data, &decoded) == nil && (decoded.Error != "" || decoded.Code != "") {
+			apiErr.Code = decoded.Code
+			if decoded.Error != "" {
+				apiErr.Message = decoded.Error
+			} else {
+				apiErr.Message = strings.TrimSpace(string(data))
+			}
 		} else {
 			apiErr.Message = strings.TrimSpace(string(data))
 		}

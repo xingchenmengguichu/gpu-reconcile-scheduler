@@ -4,7 +4,21 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 )
+
+func TestPercentilesUseNearestRank(t *testing.T) {
+	latencies := []time.Duration{
+		1 * time.Millisecond, 2 * time.Millisecond, 3 * time.Millisecond, 4 * time.Millisecond,
+	}
+	p50, p95, p99 := percentilesMs(latencies)
+	if p50 != 2 || p95 != 4 || p99 != 4 {
+		t.Fatalf("nearest-rank percentiles = %v/%v/%v, want 2/4/4 ms", p50, p95, p99)
+	}
+	if a, b, c := percentilesMs(nil); a != 0 || b != 0 || c != 0 {
+		t.Fatalf("empty percentiles = %v/%v/%v, want 0", a, b, c)
+	}
+}
 
 func TestAdmissionRestartInvariants(t *testing.T) {
 	opts := defaultOptions()
