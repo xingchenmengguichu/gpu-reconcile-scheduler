@@ -1,0 +1,147 @@
+# Documentation index
+
+> Status: maintained index; last updated 2026-12-18.
+>
+> This index lists every Markdown document under `docs/`, `evidence/`, and `experiments/` with a relative link for published docs and evidence pages. Experiment READMEs are listed by repository path (experiments are excluded from the MkDocs site). Use [README.md](../README.md) for the project overview and [getting started](getting-started/quickstart.md) for the first run.
+
+## Docs
+
+### docs (top level)
+
+- [`docs/faq.md`](faq.md)
+- [`docs/glossary.md`](glossary.md)
+- [`docs/style-guide.md`](style-guide.md)
+
+### docs/adr
+
+- [`docs/adr/0001-reconcile-before-bind.md`](adr/0001-reconcile-before-bind.md)
+- [`docs/adr/0002-seven-narrow-interfaces.md`](adr/0002-seven-narrow-interfaces.md)
+- [`docs/adr/0003-lease-terminal-state.md`](adr/0003-lease-terminal-state.md)
+- [`docs/adr/README.md`](adr/README.md)
+- [`docs/adr/template.md`](adr/template.md)
+
+### docs/architecture
+
+- [`docs/architecture/assessment-2026-12.md`](architecture/assessment-2026-12.md)
+- [`docs/architecture/design-review.md`](architecture/design-review.md)
+- [`docs/architecture/device-enforcement.md`](architecture/device-enforcement.md)
+- [`docs/architecture/dra-core.md`](architecture/dra-core.md)
+- [`docs/architecture/experiment-methodology.md`](architecture/experiment-methodology.md)
+- [`docs/architecture/first-principles.md`](architecture/first-principles.md)
+- [`docs/architecture/math-model.md`](architecture/math-model.md)
+- [`docs/architecture/negative-results.md`](architecture/negative-results.md)
+- [`docs/architecture/overview.md`](architecture/overview.md)
+- [`docs/architecture/persistence-ha.md`](architecture/persistence-ha.md)
+- [`docs/architecture/prefilter-boundary.md`](architecture/prefilter-boundary.md)
+- [`docs/architecture/quota-boundary.md`](architecture/quota-boundary.md)
+- [`docs/architecture/repository-layout.md`](architecture/repository-layout.md)
+- [`docs/architecture/requirements-traceability.md`](architecture/requirements-traceability.md)
+- [`docs/architecture/thesis-alignment-2026-12.md`](architecture/thesis-alignment-2026-12.md)
+
+### docs/comparisons
+
+- [`docs/comparisons/capability-matrix.md`](comparisons/capability-matrix.md)
+- [`docs/comparisons/upstream.md`](comparisons/upstream.md)
+
+### docs/contributing
+
+- [`docs/contributing/review.md`](contributing/review.md)
+
+### docs/getting-started
+
+- [`docs/getting-started/install.md`](getting-started/install.md)
+- [`docs/getting-started/quickstart.md`](getting-started/quickstart.md)
+
+### docs/integrations
+
+- [`docs/integrations/cli.md`](integrations/cli.md)
+- [`docs/integrations/kube-scheduler-extender.md`](integrations/kube-scheduler-extender.md)
+- [`docs/integrations/mcp.md`](integrations/mcp.md)
+
+### docs/interfaces
+
+- [`docs/interfaces/README.md`](interfaces/README.md)
+
+### docs/operations
+
+- [`docs/operations/alerting.md`](operations/alerting.md)
+- [`docs/operations/api-stability.md`](operations/api-stability.md)
+- [`docs/operations/audit-log.md`](operations/audit-log.md)
+- [`docs/operations/branch-protection.md`](operations/branch-protection.md)
+- [`docs/operations/ci-contexts-proposal.md`](operations/ci-contexts-proposal.md)
+- [`docs/operations/ci.md`](operations/ci.md)
+- [`docs/operations/collector.md`](operations/collector.md)
+- [`docs/operations/control-panel.md`](operations/control-panel.md)
+- [`docs/operations/gap-register.md`](operations/gap-register.md)
+- [`docs/operations/maintenance.md`](operations/maintenance.md)
+- [`docs/operations/metrics.md`](operations/metrics.md)
+- [`docs/operations/observability.md`](operations/observability.md)
+- [`docs/operations/publication-checklist.md`](operations/publication-checklist.md)
+- [`docs/operations/read-only-cluster-validation.md`](operations/read-only-cluster-validation.md)
+- [`docs/operations/README.md`](operations/README.md)
+- [`docs/operations/real-gpu-dra-mig.md`](operations/real-gpu-dra-mig.md)
+- [`docs/operations/registry-readiness.md`](operations/registry-readiness.md)
+- [`docs/operations/runbook.md`](operations/runbook.md)
+- [`docs/operations/telemetry-adapter-plan.md`](operations/telemetry-adapter-plan.md)
+
+### docs/research
+
+- [`docs/research/algorithm-catalog.md`](research/algorithm-catalog.md)
+- [`docs/research/README.md`](research/README.md)
+
+### docs/rfcs
+
+- [`docs/rfcs/0001-leader-election-fencing.md`](rfcs/0001-leader-election-fencing.md)
+- [`docs/rfcs/0002-admission-service-integration.md`](rfcs/0002-admission-service-integration.md)
+- [`docs/rfcs/README.md`](rfcs/README.md)
+
+### docs/security
+
+- [`docs/security/scan-limitations.md`](security/scan-limitations.md)
+- [`docs/security/threat-model.md`](security/threat-model.md)
+
+## Evidence
+
+- [`evidence/admission-load.md`](../evidence/admission-load.md)
+- [`evidence/admission-restart.md`](../evidence/admission-restart.md)
+- [`evidence/boundaries.md`](../evidence/boundaries.md)
+- [`evidence/collector-push.md`](../evidence/collector-push.md)
+- [`evidence/comparison-matrix.md`](../evidence/comparison-matrix.md)
+- [`evidence/dense-capacity.md`](../evidence/dense-capacity.md)
+- [`evidence/dense-packing.md`](../evidence/dense-packing.md)
+- [`evidence/dense-sensitivity.md`](../evidence/dense-sensitivity.md)
+- [`evidence/dra-conformance.md`](../evidence/dra-conformance.md)
+- [`evidence/etcd-ha.md`](../evidence/etcd-ha.md)
+- [`evidence/governance-ledger.md`](../evidence/governance-ledger.md)
+- [`evidence/idle-reclaim.md`](../evidence/idle-reclaim.md)
+- [`evidence/interference-placement.md`](../evidence/interference-placement.md)
+- [`evidence/ledger-wiring.md`](../evidence/ledger-wiring.md)
+- [`evidence/observability-live.md`](../evidence/observability-live.md)
+- [`evidence/README.md`](../evidence/README.md)
+- [`evidence/real-gap-anchor.md`](../evidence/real-gap-anchor.md)
+- [`evidence/real-gap-remeasurement.md`](../evidence/real-gap-remeasurement.md)
+- [`evidence/reconcile-gate.md`](../evidence/reconcile-gate.md)
+- [`evidence/scale-10k.md`](../evidence/scale-10k.md)
+- [`evidence/small-pod-anchor.md`](../evidence/small-pod-anchor.md)
+- [`evidence/telemetry-noise.md`](../evidence/telemetry-noise.md)
+- [`evidence/trace-replay.md`](../evidence/trace-replay.md)
+- [`evidence/trust-check.md`](../evidence/trust-check.md)
+
+## Experiments
+
+- `experiments/admission-load/README.md`
+- `experiments/admission-restart/README.md`
+- `experiments/comparison-matrix/README.md`
+- `experiments/dense-capacity/README.md`
+- `experiments/dense-sensitivity/README.md`
+- `experiments/governance-ledger/README.md`
+- `experiments/interference-placement/README.md`
+- `experiments/lease-reclaim/README.md`
+- `experiments/ledger-wiring/README.md`
+- `experiments/real-gap-anchor/README.md`
+- `experiments/reconcile-gate/README.md`
+- `experiments/scale-10k/README.md`
+- `experiments/small-pod-anchor/README.md`
+- `experiments/telemetry-noise/README.md`
+- `experiments/upstream-comparison/README.md`
+- `experiments/upstream-comparison/runbook.md`

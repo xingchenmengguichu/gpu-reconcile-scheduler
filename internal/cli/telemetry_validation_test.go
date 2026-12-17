@@ -25,6 +25,7 @@ func TestTelemetryCollectValidatesPushBeforeWritingOutput(t *testing.T) {
 		{"mismatched node", []string{"-push-url", "http://example.test/admin/telemetry?node=node-1"}},
 		{"zero timeout", []string{"-push-url", "http://example.test", "-push-timeout", "0s"}},
 		{"missing node", []string{"-node", "", "-push-url", "http://example.test"}},
+		{"missing node without push", []string{"-node", ""}},
 		{"http with ca", []string{"-push-url", "http://example.test", "-push-ca", badCA}},
 		{"bad ca", []string{"-push-url", "https://example.test", "-push-ca", badCA}},
 		{"missing ca", []string{"-push-url", "https://example.test", "-push-ca", filepath.Join(dir, "missing.pem")}},

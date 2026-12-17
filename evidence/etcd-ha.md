@@ -1,9 +1,10 @@
-# etcd transactional lease backend — local real-etcd evidence
+# etcd transactional lease backend — local evidence
 
-> Status: local evidence only; G-26 remains open ｜ last updated: 2026-12-17.
+> Status: local evidence only; G-26 remains in-progress ｜ last updated: 2026-12-17.
 >
 > This page records local tests against a real etcd v3.7.5 server for the
-> `backends/etcd` storage backend and `serve-etcd` command. It is not an
+> `backends/etcd` storage backend and `serve-etcd` command, plus local Helm
+> render and fake-backend adapter tests for the opt-in etcd modes. It is not an
 > owner-cluster two-replica run, not a production HA claim, and not a security
 > certification.
 
@@ -64,6 +65,31 @@ Both processes and the local etcd data directory were stopped/removed after
 the run; test keys were deleted through the etcd client in the integration
 test cleanup.
 
+### Helm etcd render mode and adapter direct mode (local, no cluster)
+
+Local-only checks without etcd, kubeconfig, or cluster commands:
+
+- `bash hack/verify-chart.sh` passed render fixtures for the default file mode
+  and the opt-in `admission.etcd` mode: `serve-etcd` command, replicas,
+  endpoints/prefix, snapshot and auth flags, optional etcd auth/TLS mounts,
+  Readiness without liveness, no journal PVC/audit mount, and failure fixtures
+  for missing endpoints/prefix, non-empty `auditLog`, invalid replicas, static
+  holder with multiple replicas, and incomplete TLS/auth settings.
+- `cd plugins/kube-scheduler && go test -tags k8s ./...` passed the direct-mode
+  unit tests using an in-memory fake `LeadershipBackend` (no real etcd):
+  local/HTTP modes unchanged; `NewWithDirectConfig` validation and
+  `NewWithConfig` fail-closed behavior; Reserve/PreBind/Bind/complete lifecycle
+  with same-cycle replay; commit-time capacity and duplicate-pod rejection
+  across two plugin instances sharing a fake linearizable backend; pending
+  overlay; `LookupCreate` recovery for a lost Reserve response; abort-key retry
+  and Bind-failure rollback; ambiguous commit reconciliation for
+  Reserve/Activate/Abort/Complete; `Done` closure and `ErrFenced` fail-closed
+  latches (BindFunc not called); `CompleteDirectLease` idempotence and
+  `ReclaimDirectLeases` expiry; local helper rejection in direct mode.
+
+These checks are render/unit evidence only. The adapter was not run against a
+real etcd backend or deployed in a cluster.
+
 ## Result
 
 - `TestBackendFencingAndTakeoverAgainstRealEtcd` passed against real etcd: the
@@ -75,6 +101,9 @@ test cleanup.
   `replica-a` (`epoch=1`, `revision=2`), failed over to `replica-b`
   (`epoch=2`, same two leases), replayed `req-a1` with `replayed=true`, and
   admitted `lease-3` at `revision=3` (`live=3`).
+- Helm `admission.etcd` render fixtures and adapter direct-mode fake-backend
+  tests passed locally; neither mode has real-etcd adapter integration or
+  cluster validation.
 
 ## Reproduce
 
@@ -93,19 +122,25 @@ go build -o /tmp/serve-etcd ./cmd/serve-etcd
   -etcd-holder=replica-b -addr=127.0.0.1:18081 \
   -telemetry-snapshot=../../deploy/observability/admission/snapshot.json \
   -margin-mib=0 -max-age=0 -idle-after=0 -interval=2s
+
+# Local-only render/adapter checks (no cluster or etcd required):
+bash hack/verify-chart.sh
+cd plugins/kube-scheduler && go test -tags k8s ./...
 ```
 
 ## What this does not prove
 
 - It is not the owner-approved multi-node cluster run required by RFC 0001
-  acceptance item 6; the namespace/context/window still need owner confirmation
-  before any cluster write.
+  acceptance item 6; the owner reported on 2026-12-17 that no writable/read-only
+  cluster or GPU is available and no validation namespace is approved, so any
+  cluster write remains blocked.
 - The stale-leader case used server-side lease revocation, not a live process
   pause/SIGSTOP or a network partition proxy; ambiguous etcd response
   reconciliation was not exercised through a proxy.
-- The kube-scheduler adapter etcd authority mode, Helm etcd deployment mode,
-  two-replica Kubernetes manifests, and audit-log durability with a shared sink
-  are not implemented in this step.
+- The Helm `admission.etcd` mode is render-tested only and the kube-scheduler
+  adapter direct etcd mode has fake-backend unit tests only; the adapter has not
+  run against real etcd, the chart has not been deployed to a cluster, and
+  audit-log durability with a shared sink is not implemented.
 - No multi-minute soak, managed-etcd latency, TLS/ACL cluster test, or HA SLA
-  is claimed. G-26 stays open until the RFC 0001 acceptance evidence is
+  is claimed. G-26 remains in-progress until the RFC 0001 acceptance evidence is
   complete.

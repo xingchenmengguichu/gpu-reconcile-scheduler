@@ -25,6 +25,12 @@
 {{- if .Values.admission.telemetry.snapshotPath }}{{- $admissionSnapshotPath = clean .Values.admission.telemetry.snapshotPath }}{{- end }}
 {{- $admissionSnapshotDir := "" }}
 {{- if .Values.admission.telemetry.snapshotDir }}{{- $admissionSnapshotDir = clean .Values.admission.telemetry.snapshotDir }}{{- end }}
+{{- $snapshotDirPrefix := printf "%s/" $admissionSnapshotDir }}
+{{- $etcdEnabled := and .Values.admission.enabled .Values.admission.etcd.enabled }}
+{{- $etcdHolder := trim (toString .Values.admission.etcd.holder) }}
+{{- if and .Values.admission.etcd.enabled (not .Values.admission.enabled) }}
+{{- fail "admission.etcd.enabled requires admission.enabled=true" }}
+{{- end }}
 {{- if .Values.admission.enabled }}
 {{- if .Values.admin.enabled }}
 {{- fail "admin.enabled is only supported in extender mode" }}
@@ -41,6 +47,7 @@
 {{- if .Values.extraArgs }}
 {{- fail "extraArgs is only supported in extender mode; use the admission values" }}
 {{- end }}
+{{- if not $etcdEnabled }}
 {{- if or (eq $mountPath "") (eq $journalPath "") }}
 {{- fail "admission.journalPath and admission.persistence.mountPath are required" }}
 {{- end }}
@@ -77,6 +84,7 @@
 {{- if and .Values.admission.auditCompress (or (not $auditLog) (le (int64 .Values.admission.auditMaxBytes) 0)) }}
 {{- fail "admission.auditCompress requires admission.auditLog and admission.auditMaxBytes > 0" }}
 {{- end }}
+{{- end }}
 {{- if and .Values.auth.existingSecret .Values.admission.authConfigSecret }}
 {{- fail "auth.existingSecret and admission.authConfigSecret are mutually exclusive" }}
 {{- end }}
@@ -107,6 +115,7 @@
 {{- end }}
 {{- end }}
 {{- end }}
+{{- if not $etcdEnabled }}
 {{- if and $journalPath $admissionSnapshotPath (eq $journalPath $admissionSnapshotPath) }}
 {{- fail "admission.journalPath must not equal admission.telemetry.snapshotPath" }}
 {{- end }}
@@ -119,9 +128,11 @@
 {{- if and $auditLog $authConfigPath (eq $auditLog $authConfigPath) }}
 {{- fail "admission.auditLog must not equal the mounted admission.authConfigKey path" }}
 {{- end }}
+{{- end }}
 {{- if and $admissionSnapshotPath $authConfigPath (eq $admissionSnapshotPath $authConfigPath) }}
 {{- fail "admission.telemetry.snapshotPath must not equal the mounted admission.authConfigKey path" }}
 {{- end }}
+{{- if not $etcdEnabled }}
 {{- if and $admissionSnapshotPath (eq $admissionSnapshotPath (printf "%s.lock" $journalPath)) }}
 {{- fail "admission.telemetry.snapshotPath collides with the journal writer lock" }}
 {{- end }}
@@ -143,15 +154,55 @@
 {{- fail "the mounted admission.authConfigKey path collides with the rotated audit segment namespace of admission.auditLog" }}
 {{- end }}
 {{- end }}
-{{- $snapshotDirPrefix := printf "%s/" $admissionSnapshotDir }}
 {{- if and $admissionSnapshotDir (hasPrefix $snapshotDirPrefix $journalPath) (not (contains "/" (trimPrefix $snapshotDirPrefix $journalPath))) (hasSuffix ".json" $journalPath) }}
 {{- fail "admission.journalPath would be read as a telemetry snapshot inside admission.telemetry.snapshotDir" }}
 {{- end }}
 {{- if and $admissionSnapshotDir $auditLog (hasPrefix $snapshotDirPrefix $auditLog) (not (contains "/" (trimPrefix $snapshotDirPrefix $auditLog))) (hasSuffix ".json" $auditLog) }}
 {{- fail "admission.auditLog would be read as a telemetry snapshot inside admission.telemetry.snapshotDir" }}
 {{- end }}
+{{- end }}
 {{- if and $admissionSnapshotDir $authConfigPath (hasPrefix $snapshotDirPrefix $authConfigPath) (not (contains "/" (trimPrefix $snapshotDirPrefix $authConfigPath))) (hasSuffix ".json" $authConfigPath) }}
 {{- fail "the mounted admission.authConfigKey path would be read as a telemetry snapshot inside admission.telemetry.snapshotDir" }}
+{{- end }}
+{{- if $etcdEnabled }}
+{{- if $auditLog }}
+{{- fail "admission.etcd mode does not support admission.auditLog (no shared audit sink)" }}
+{{- end }}
+{{- if not .Values.admission.etcd.endpoints }}
+{{- fail "admission.etcd.endpoints is required when admission.etcd.enabled is true" }}
+{{- end }}
+{{- range $endpoint := .Values.admission.etcd.endpoints }}
+{{- if eq (trim (toString $endpoint)) "" }}
+{{- fail "admission.etcd.endpoints entries must not be empty" }}
+{{- end }}
+{{- end }}
+{{- if eq (trim (toString .Values.admission.etcd.prefix)) "" }}
+{{- fail "admission.etcd.prefix is required when admission.etcd.enabled is true" }}
+{{- end }}
+{{- if lt (int .Values.admission.etcd.replicas) 1 }}
+{{- fail "admission.etcd.replicas must be >= 1" }}
+{{- end }}
+{{- if and (ne $etcdHolder "") (gt (int .Values.admission.etcd.replicas) 1) }}
+{{- fail "admission.etcd.holder must be empty when admission.etcd.replicas > 1" }}
+{{- end }}
+{{- if .Values.admission.etcd.tls.enabled }}
+{{- if not .Values.admission.etcd.tls.existingSecret }}
+{{- fail "admission.etcd.tls.existingSecret is required when admission.etcd.tls.enabled is true" }}
+{{- end }}
+{{- if or (eq .Values.admission.etcd.tls.caKey "") (eq .Values.admission.etcd.tls.certKey "") (eq .Values.admission.etcd.tls.keyKey "") }}
+{{- fail "admission.etcd.tls caKey, certKey, and keyKey are required" }}
+{{- end }}
+{{- end }}
+{{- if .Values.admission.etcd.auth.existingSecret }}
+{{- if or (eq .Values.admission.etcd.auth.usernameKey "") (eq .Values.admission.etcd.auth.passwordKey "") }}
+{{- fail "admission.etcd.auth usernameKey and passwordKey are required" }}
+{{- end }}
+{{- end }}
+{{- if .Values.admission.etcd.tls.enabled }}
+{{- if or (eq $authConfigMountPath "/etc/gpu-reconcile/etcd-tls") (hasPrefix "/etc/gpu-reconcile/etcd-tls/" $authConfigMountPath) (hasPrefix (printf "%s/" $authConfigMountPath) "/etc/gpu-reconcile/etcd-tls") }}
+{{- fail "admission.authConfigMountPath must not collide with the etcd TLS mount" }}
+{{- end }}
+{{- end }}
 {{- end }}
 {{- end }}
 {{- if .Values.admin.tls.enabled }}
@@ -169,9 +220,10 @@ metadata:
   labels:
     {{- include "gpu-reconcile-scheduler.labels" . | nindent 4 }}
 spec:
-  replicas: 1
-  # One replica with in-process metrics/config state and (in admission mode)
-  # single-writer journal ownership: stop-before-start avoids overlapping pods.
+  replicas: {{ if $etcdEnabled }}{{ .Values.admission.etcd.replicas }}{{ else }}1{{ end }}
+  # Recreate avoids overlapping pods. In etcd mode followers are intentionally
+  # unready until they acquire leadership; a rolling update can deadlock while
+  # the old leader remains ready. File mode remains single-writer.
   strategy:
     type: Recreate
   revisionHistoryLimit: 3
@@ -203,11 +255,31 @@ spec:
         - name: {{ if .Values.admission.enabled }}admission{{ else }}extender{{ end }}
           image: {{ include "gpu-reconcile-scheduler.image" . }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
-          {{- if .Values.admission.enabled }}
+          {{- if $etcdEnabled }}
+          command: ["/usr/local/bin/serve-etcd"]
+          {{- else if .Values.admission.enabled }}
           command: ["/usr/local/bin/gpu-reconcile-scheduler", "serve"]
           {{- end }}
-          {{- if or .Values.auth.existingSecret .Values.admin.enabled }}
+          {{- if or .Values.auth.existingSecret .Values.admin.enabled $etcdEnabled }}
           env:
+            {{- if $etcdEnabled }}
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            {{- if .Values.admission.etcd.auth.existingSecret }}
+            - name: ETCD_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.admission.etcd.auth.existingSecret }}
+                  key: {{ .Values.admission.etcd.auth.usernameKey }}
+            - name: ETCD_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.admission.etcd.auth.existingSecret }}
+                  key: {{ .Values.admission.etcd.auth.passwordKey }}
+            {{- end }}
+            {{- end }}
             {{- if .Values.auth.existingSecret }}
             - name: {{ if .Values.admission.enabled }}ADMISSION_AUTH_TOKEN{{ else }}EXTENDER_AUTH_TOKEN{{ end }}
               valueFrom:
@@ -230,7 +302,46 @@ spec:
             {{- end }}
             {{- end }}
           {{- end }}
-          {{- if .Values.admission.enabled }}
+          {{- if $etcdEnabled }}
+          args:
+            - -addr=:8080
+            - -etcd-endpoints={{ join "," .Values.admission.etcd.endpoints }}
+            - -etcd-prefix={{ .Values.admission.etcd.prefix }}
+            {{- if $etcdHolder }}
+            - -etcd-holder={{ $etcdHolder }}
+            {{- end }}
+            - -etcd-ttl={{ .Values.admission.etcd.ttl }}
+            - -etcd-dial-timeout={{ .Values.admission.etcd.dialTimeout }}
+            - -etcd-operation-timeout={{ .Values.admission.etcd.operationTimeout }}
+            {{- if and .Values.admission.telemetry.snapshotPath .Values.admission.telemetry.snapshotDir }}
+            {{- fail "admission.telemetry.snapshotPath and admission.telemetry.snapshotDir are mutually exclusive" }}
+            {{- end }}
+            {{- if $admissionSnapshotPath }}
+            - -telemetry-snapshot={{ $admissionSnapshotPath }}
+            {{- else if $admissionSnapshotDir }}
+            - -telemetry-dir={{ $admissionSnapshotDir }}
+            {{- else }}
+            {{- fail "admission mode requires admission.telemetry.snapshotPath or admission.telemetry.snapshotDir" }}
+            {{- end }}
+            - -margin-mib={{ .Values.admission.marginMiB }}
+            - -max-age={{ .Values.admission.maxAge }}
+            - -idle-after={{ .Values.admission.idleAfter }}
+            - -retention={{ .Values.admission.retention }}
+            {{- if .Values.admission.authConfigSecret }}
+            - -auth-config={{ $authConfigMountPath }}/{{ .Values.admission.authConfigKey }}
+            {{- end }}
+            - -interval={{ .Values.admission.interval }}
+            - -operation-timeout={{ .Values.admission.operationTimeout }}
+            {{- if .Values.admission.etcd.tls.enabled }}
+            - -etcd-ca=/etc/gpu-reconcile/etcd-tls/{{ .Values.admission.etcd.tls.caKey }}
+            - -etcd-cert=/etc/gpu-reconcile/etcd-tls/{{ .Values.admission.etcd.tls.certKey }}
+            - -etcd-key=/etc/gpu-reconcile/etcd-tls/{{ .Values.admission.etcd.tls.keyKey }}
+            {{- end }}
+            {{- if .Values.tls.enabled }}
+            - -tls-cert=/etc/extender-tls/tls.crt
+            - -tls-key=/etc/extender-tls/tls.key
+            {{- end }}
+          {{- else if .Values.admission.enabled }}
           # Single-writer journal-backed admission API. The journal volume stays
           # ReadWriteOnce and replicas stay at one; multi-host HA is not provided.
           args:
@@ -325,6 +436,7 @@ spec:
               {{- end }}
             initialDelaySeconds: 2
             periodSeconds: 5
+          {{- if not $etcdEnabled }}
           livenessProbe:
             httpGet:
               path: /healthz
@@ -334,9 +446,10 @@ spec:
               {{- end }}
             initialDelaySeconds: 10
             periodSeconds: 10
+          {{- end }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
-          {{- if or .Values.tls.enabled .Values.extraVolumeMounts .Values.config.existingConfigMap $useAdminTelemetryDir .Values.admission.enabled .Values.admin.tls.enabled }}
+          {{- if or .Values.tls.enabled .Values.extraVolumeMounts .Values.config.existingConfigMap $useAdminTelemetryDir .Values.admin.tls.enabled (and .Values.admission.enabled (or (not $etcdEnabled) .Values.admission.authConfigSecret .Values.admission.etcd.tls.enabled)) }}
           volumeMounts:
             {{- if .Values.tls.enabled }}
             - name: tls
@@ -348,14 +461,19 @@ spec:
               mountPath: /etc/extender-admin-tls
               readOnly: true
             {{- end }}
-            {{- if .Values.admission.enabled }}
+            {{- if and .Values.admission.enabled (not $etcdEnabled) }}
             - name: admission-data
               mountPath: {{ $mountPath }}
+            {{- end }}
             {{- if .Values.admission.authConfigSecret }}
             - name: admission-auth-config
               mountPath: {{ $authConfigMountPath }}
               readOnly: true
             {{- end }}
+            {{- if and $etcdEnabled .Values.admission.etcd.tls.enabled }}
+            - name: admission-etcd-tls
+              mountPath: /etc/gpu-reconcile/etcd-tls
+              readOnly: true
             {{- end }}
             {{- if .Values.config.existingConfigMap }}
             - name: config
@@ -388,10 +506,11 @@ spec:
           secret:
             secretName: {{ required "admin.tls.secretName is required when admin.tls.enabled is true" .Values.admin.tls.secretName }}
         {{- end }}
-        {{- if .Values.admission.enabled }}
+        {{- if and .Values.admission.enabled (not $etcdEnabled) }}
         - name: admission-data
           persistentVolumeClaim:
             claimName: {{ .Values.admission.persistence.existingClaim | default (printf "%s-admission" (include "gpu-reconcile-scheduler.fullname" .)) }}
+        {{- end }}
         {{- if .Values.admission.authConfigSecret }}
         - name: admission-auth-config
           secret:
@@ -400,6 +519,17 @@ spec:
               - key: {{ .Values.admission.authConfigKey }}
                 path: {{ .Values.admission.authConfigKey }}
         {{- end }}
+        {{- if and $etcdEnabled .Values.admission.etcd.tls.enabled }}
+        - name: admission-etcd-tls
+          secret:
+            secretName: {{ .Values.admission.etcd.tls.existingSecret }}
+            items:
+              - key: {{ .Values.admission.etcd.tls.caKey }}
+                path: {{ .Values.admission.etcd.tls.caKey }}
+              - key: {{ .Values.admission.etcd.tls.certKey }}
+                path: {{ .Values.admission.etcd.tls.certKey }}
+              - key: {{ .Values.admission.etcd.tls.keyKey }}
+                path: {{ .Values.admission.etcd.tls.keyKey }}
         {{- end }}
         {{- if .Values.config.existingConfigMap }}
         - name: config

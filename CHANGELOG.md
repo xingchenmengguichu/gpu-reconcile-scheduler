@@ -6,6 +6,16 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+
+- Helm opt-in `admission.etcd` mode (G-26 in progress): the chart can render `serve-etcd` with multiple replicas, etcd endpoints/prefix, optional etcd auth/TLS, no journal PVC or local audit log, and read-only follower readiness; `hack/verify-chart.sh` covers render fixtures and failure cases. Local render support only, not cluster-validated; no HA claim.
+- kube-scheduler adapter direct etcd mode (G-26 in progress): `NewWithDirectConfig` / `DirectConfig` let the adapter own leases through a `LeadershipBackend` (for example `backends/etcd.Backend`) without importing etcd into the plugin module. Reserve checks gate/feasibility against the latest store leases under the store writer lock; PreBind/Unreserve/Bind use keyed transitions, active-lease verification before `BindFunc`, `Done`/`ErrFenced` sticky fail-closed latching, and ambiguous-outcome reconciliation by request ID. `CompleteDirectLease` and `ReclaimDirectLeases` are explicit embedding-controller hooks. Tested with a fake linearizable backend only; no real-etcd adapter integration, cluster validation, or HA claim.
+
+### Fixed
+
+- Multi-node telemetry snapshots no longer collide on the same GPU index: the collector now generates node-qualified card IDs (`<node>/card-<index>`), requires `-node`, rejects node names containing `/`, and documents the updated declared-view keys. Added parser, admission-directory, and extender-directory tests covering same-index cards from different nodes.
+- Refreshed stale status and release documentation (`assessment`, RFC 0001/RFC index, `SECURITY.md`, review guide, install guide, threat model, DRA core, design review, ROADMAP, READMEs, collector and observability evidence), added `docs/DOCS_INDEX.md` with full MkDocs navigation coverage, and strengthened `test/provenance/status_test.go` to guard version, required-context, and docs-index/nav consistency.
+
 ## [0.0.7] - 2026-12-17
 
 ### Added

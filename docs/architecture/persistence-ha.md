@@ -133,10 +133,21 @@ root module, and `backends/etcd` implements it with `client/v3`:
 - a stale or paused old leader returns `ErrFenced` before mutating; a lost
   session stops serving; ambiguous etcd outcomes return `ErrOutcomeUnknown`
   (HTTP `outcome_unknown`) instead of the file backend's `ErrCommitUncertain`;
-- `serve-etcd` is the first authority mode. Its audit log is intentionally not
-  wired to a per-pod file: a multi-replica deployment needs a shared durable
-  sink before audit logging can be claimed. The kube-scheduler adapter etcd
-  mode and the two-replica owner-cluster evidence remain open.
+- `serve-etcd` is the first authority mode; the Helm chart exposes it only as
+  an opt-in `admission.etcd` mode that requires endpoints/prefix, renders
+  multiple replicas without a journal PVC, and rejects a non-empty local audit
+  log. Its audit log is intentionally not wired to a per-pod file: a
+  multi-replica deployment needs a shared durable sink before audit logging can
+  be claimed. The tagged kube-scheduler adapter can also own leases directly
+  through `NewWithDirectConfig`/`DirectConfig` using a `LeadershipBackend`
+  (already-elected etcd backend, no etcd import in the plugin module): Reserve
+  rechecks capacity under the store writer lock, PreBind/Unreserve/Bind use
+  keyed store transitions and fail closed when `Done` closes or `ErrFenced` is
+  observed, and ambiguous commits are reconciled by request ID before latching.
+  Direct mode has local fake-backend tests only; the two-replica owner-cluster
+  evidence remains open. The owner reported on 2026-12-17 that no writable or
+  read-only cluster and no real GPU are available, so cluster validation is
+  deferred and no HA claim is made.
 
 ## Failure modes
 
@@ -203,8 +214,12 @@ journal-backed admission API from `pkg/admission`:
   typed lifecycle helpers; an oversized response returns an explicit
   `ErrResponseTooLarge` rather than a truncated decode. The tagged
   kube-scheduler adapter can delegate Reserve/PreBind/Unreserve lease ownership
-  to `serve` through `Config.Admission`; completion remains a
-  workload/controller client call;
+  to `serve` through `Config.Admission` (completion remains a
+  workload/controller client call) or own leases directly through
+  `NewWithDirectConfig` (`Direct` and `Admission` are mutually exclusive,
+  require a `CardSource` and stable `Caller`, and fail closed on lost
+  ownership); direct completion/reclaim use `CompleteDirectLease` and
+  `ReclaimDirectLeases` from the embedding controller;
 - `GET /status` reports a consistent `Store.Snapshot` (epoch, revision,
   optional operator-supplied `holder` label from `Config.Holder`,
   `audit_sequence` when audit is enabled, lease counts, and lease views). A
@@ -241,12 +256,16 @@ the optional audit log, and shuts down gracefully, waiting for the reclaim
 loop. `-idle-after=0` disables fixed-window reclaim; long-running clients must
 call `/heartbeat` to keep leases active. TLS (`-tls-cert`/`-tls-key`) and
 bearer auth (`ADMISSION_AUTH_TOKEN`, `-auth-token`, or `-auth-config`) are
-optional. The Helm chart runs this mode with `admission.enabled=true`,
+optional. The Helm chart runs this file mode with `admission.enabled=true`,
 mounting a ReadWriteOnce journal PVC with a `Recreate` rollout, retaining the
 chart-created PVC on uninstall by default, requiring auth or an explicit
 unauthenticated opt-out, enabling `/var/lib/gpu-reconcile/events.jsonl` as the
 audit log and 24h lease compaction by default, and rejecting extender-only
-admin/collector/telemetry/config options. The `deploy/kustomize/admission`
+admin/collector/telemetry/config options. With `admission.etcd.enabled=true`
+it instead renders `serve-etcd` with `admission.etcd.replicas` replicas, no
+journal PVC or local audit, etcd endpoints/prefix and optional etcd TLS/auth;
+non-leader replicas stay unready while campaigning. This chart mode is
+render-tested only and not cluster-validated. The `deploy/kustomize/admission`
 base and dev overlay provide a render-tested single-writer alternative. Both
 render mode-aware admission alerts and metrics.
 
@@ -290,27 +309,36 @@ conformance or device enforcement. It is not a high availability deployment.
 
 ## Leader election boundary
 
-[RFC 0001](../rfcs/0001-leader-election-fencing.md) is the draft design for
-multi-host ownership and fencing. It is not implemented; the three pieces below
-remain open.
+[RFC 0001](../rfcs/0001-leader-election-fencing.md) records the owner decisions
+for multi-host ownership and fencing and the local etcd implementation. The
+file-backed journal path remains single-writer/same-host guarded; the etcd path
+has local real-etcd tests and adapter fake-backend tests, not cluster-validated
+HA.
 
-1. **Ownership.** A Kubernetes `Lease` or equivalent object names the active
-   writer and renews it. Not implemented. Ownership alone is not fencing.
+1. **Ownership.** `backends/etcd` uses an etcd election session and persistent
+   fence term; `serve-etcd` campaigns for it and the Helm chart exposes the
+   opt-in `admission.etcd` render mode. Direct adapter etcd mode requires an
+   already-elected backend supplied by the embedding process. Ownership is not
+   implemented for the file journal, and only local tests cover the etcd path.
 2. **Fencing epoch and revision.** The journal records an optional `epoch` (0
-   when absent) and `revision` (0 when absent). `Store.Takeover` increments and
-   persists the epoch; a stale store returns `ErrFenced` after the new epoch
-   appears. Every write advances the revision under the same-host advisory
-   lock, and a stale writer's `Save` returns `ErrStaleRevision`. These guards
-   cover ordered handoff and same-host shared-journal writers; they do not
-   provide a distributed fencing token across hosts.
-3. **Takeover.** A new leader reloads the journal, calls `Takeover`, reconciles
-   the directory, runs reclaim, then serves. `RestoreFromJournal`/the `recover`
-   CLI cover reload and reclaim; the election itself and a linearizable
-   multi-host storage remain unimplemented.
+   when absent) and `revision` (0 when absent); `Store.Takeover` increments and
+   persists the epoch and stale stores/file saves return `ErrFenced` or
+   `ErrStaleRevision`. The etcd backend additionally compares the election
+   key's create revision and persistent term in every transaction, with
+   `ErrFenced` for stale writers and `ErrOutcomeUnknown` for ambiguous commits;
+   direct adapter mode reconciles or latches authority lost. These guard the
+   local path but are not cluster-validated or an HA SLA.
+3. **Takeover.** `serve-etcd` campaigns, reloads through the leased backend,
+   and serves on promotion; direct adapter mode relies on the backend's
+   leadership and refuses mutations once `Done` closes or fencing is observed.
+   `RestoreFromJournal`/the `recover` CLI cover file-journal reload and reclaim.
+   A two-replica owner-cluster run with failure injection remains required
+   before closing G-26; the owner reported no available cluster/GPU on
+   2026-12-17, so it is currently blocked.
 
-Until those exist, a cross-host deployment contract is one replica with a
+The file-journal cross-host deployment contract remains one replica with a
 persistent volume, or a manual stop-before-start handoff. Same-host writers
-sharing the journal serialize, but there is no high availability.
+sharing the journal serialize, but no HA is claimed.
 
 ## Reclaim after restart
 
@@ -344,9 +372,11 @@ Its optional `-watch` mode uses `execute.RecoveryService` to run a foreground
 single-writer reclaim loop, save the journal after each reclaiming pass, and
 shut down cleanly on interrupt; `-retention` optionally compacts terminal
 leases older than the retention window (zero disables, requires `-watch`). It
-serves no admissions and still has no multi-host leader election or distributed
-fencing. The separate `serve` command is the single-writer admission API
-described above. The library helpers and CLIs remain single-writer tools; G-13
+serves no admissions and, as a file-backed tool, has no multi-host leader
+election or distributed fencing. The separate `serve` command is the
+single-writer file admission API described above; the opt-in etcd path is
+described in the leader election boundary section. The library helpers and
+file CLIs remain single-writer tools; G-13
 closes at the library/CLI boundary, G-27 at the journal-backed reclaim loop,
 and G-36 at optional retention wiring, not as a highly available scheduling
 daemon.

@@ -14,7 +14,7 @@ new wire format:
 
 | Snapshot field | Source mapping | Validation |
 |---|---|---|
-| `card.id` | GPU index, or MIG instance UUID/ID with a stable node-local key | unique within the node; never reused across device sets |
+| `card.id` | Node-qualified key (`<node>/card-<index>` for the shipped collector), or MIG instance UUID/ID with a stable node-local key | globally unique across the merged snapshot set; never reused across device sets |
 | `card.node` | Node name from the cluster identity | must match the admin push `node` query or catalog key |
 | `card.memory_mib` | `DCGM_FI_DEV_FB_TOTAL` (bytes / 1,048,576) | positive integer MiB |
 | `card.free_mib` | `DCGM_FI_DEV_FB_FREE` (bytes / 1,048,576) | `0..memory_mib`; sum with used must not exceed memory |
@@ -41,13 +41,13 @@ boundaries. Before any real deployment, add fixture or injected-source tests
 for:
 
 1. byte-to-MiB conversion and integer rounding;
-2. missing card, duplicate card ID, missing node, and unknown node;
+2. missing card, true duplicate card ID, missing node, and unknown node;
 3. stale, future, and zero timestamps;
 4. memory sum overflow and `sensitive_used_mib > used_mib`;
 5. declared view merge with unknown cards and out-of-range values;
 6. per-node file isolation and atomic replace (existing collector e2e pattern);
-7. a multi-node directory merge with duplicate-card rejection and deterministic
-   ordering.
+7. a multi-node directory merge with node-qualified same-index cards accepted,
+   true duplicate-card IDs rejected, and deterministic ordering.
 
 The existing collector kind e2e (`test/e2e/kind/collector.sh`) covers fixture
 CSV parsing and admin push; it is not a DCGM or Prometheus test. Use the same

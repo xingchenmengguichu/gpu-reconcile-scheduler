@@ -1,5 +1,22 @@
 {{- $fullname := include "gpu-reconcile-scheduler.fullname" . -}}
 {{- if .Values.admission.enabled }}
+{{- if .Values.admission.etcd.enabled }}
+The etcd-backed admission service is deployed as {{ $fullname }} in namespace {{ .Release.Namespace }} with {{ .Values.admission.etcd.replicas }} replica(s).
+
+Image:
+  {{ include "gpu-reconcile-scheduler.image" . }}
+
+Etcd:
+  endpoints: {{ join "," .Values.admission.etcd.endpoints }}
+  prefix: {{ .Values.admission.etcd.prefix }}
+  rollout: Recreate (followers stay unready while campaigning; only the leader serves)
+
+Check the serving leader:
+  kubectl -n {{ .Release.Namespace }} get endpoints service/{{ $fullname }}
+  Only the ready leader appears in the Service; do not treat non-ready followers
+  or Deployment rollout status as proof that all replicas are ready.
+
+{{- else }}
 The single-writer admission service is deployed as {{ $fullname }} in namespace {{ .Release.Namespace }}.
 
 Image:
@@ -12,6 +29,8 @@ Journal:
 
 Check readiness:
   kubectl -n {{ .Release.Namespace }} rollout status deployment/{{ $fullname }}
+
+{{- end }}
 
 Forward the HTTP port:
   kubectl -n {{ .Release.Namespace }} port-forward service/{{ $fullname }} 8080:8080
@@ -43,9 +62,17 @@ TLS is disabled; the API and bearer token travel in cleartext. Enable tls for
 non-development deployments.
 {{- end }}
 
+{{- if .Values.admission.etcd.enabled }}
+Etcd mode uses election and transaction fencing, but this chart mode has not
+been validated on a real cluster and makes no HA/SLA claim. The journal PVC
+and local audit log are not used; set admission.auditLog to an empty value and
+mount an equivalent snapshot source for every replica. Lease backup/restore is
+now etcd's responsibility.
+{{- else }}
 The admission service is single-writer and has no leader election, distributed
 fencing, or multi-replica HA. Mount the trusted snapshot path with
 extraVolumes/extraVolumeMounts.
+{{- end }}
 {{- else }}
 The GPU reconcile extender is deployed as {{ $fullname }} in namespace {{ .Release.Namespace }}.
 
