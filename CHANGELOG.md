@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.0.7] - 2026-12-17
+
 ### Added
 
 - etcd transactional lease backend (G-26 in progress): the owner selected etcd v3 transactions and dual serve/adapter modes; RFC 0001 D1–D6 record the decisions. `pkg/lease.SnapshotBackend` adds a linearizable CAS storage contract without root-module dependencies; `backends/etcd` implements election-session ownership, persistent fence terms, transaction-checked `ModRevision` snapshots, `ErrFenced`, and `ErrOutcomeUnknown`; `serve-etcd` runs the admission service with leader failover; local real-etcd tests cover the full stale-writer mutation matrix, takeover terms, idempotent replay, capacity checks, and two-process HTTP failover (`evidence/etcd-ha.md`). Owner-cluster two-replica validation, Helm/adapter etcd modes, and shared audit durability remain open; no HA claim.

@@ -4,8 +4,8 @@ title: "gpu-reconcile-scheduler"
 abstract: "A reconciliation-first GPU scheduler for Kubernetes. Research prototype with a deterministic simulator, seven scheduling interfaces, and reproducible evidence pages."
 authors:
   - name: "The gpu-reconcile-scheduler Authors"
-version: 0.0.6
-date-released: 2026-12-12
+version: 0.0.7
+date-released: 2026-12-17
 license: Apache-2.0
 repository-code: "https://github.com/xingchenmengguichu/gpu-reconcile-scheduler"
 keywords:
