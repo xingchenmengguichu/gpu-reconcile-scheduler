@@ -5,7 +5,6 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"time"
 )
@@ -74,16 +73,12 @@ func restoreStaleAuditSegments(auditLogPath string, manifest BackupManifest, ops
 	if err != nil {
 		return nil, fmt.Errorf("admission: read restore target directory %s: %w", dir, err)
 	}
-	prefix := filepath.Base(auditLogPath) + "."
 	var stale []string
 	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasPrefix(entry.Name(), prefix) {
+		if entry.IsDir() {
 			continue
 		}
-		suffix := strings.TrimPrefix(entry.Name(), prefix)
-		suffix = strings.TrimSuffix(suffix, ".gz")
-		index, err := strconv.Atoi(suffix)
-		if err != nil || index < 1 || strconv.Itoa(index) != suffix {
+		if _, ok := auditBackupIndexForName(auditLogPath, entry.Name()); !ok {
 			continue
 		}
 		full := filepath.Join(dir, entry.Name())
