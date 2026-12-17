@@ -67,36 +67,10 @@ func (l *Ledger) Allocate(demand []int, slots int) []int {
 	if len(demand) != len(l.targets) || slots <= 0 {
 		return round
 	}
-	remaining := append([]int(nil), demand...)
-	for s := 0; s < slots; s++ {
-		best := -1
-		bestDeficit := math.Inf(-1)
-		for i := range remaining {
-			if remaining[i] <= 0 {
-				continue
-			}
-			base := l.totals
-			count := l.totalCount
-			if !l.cumulative {
-				base = l.sample
-				count = l.sampleCount
-			}
-			share := 0.0
-			if count > 0 {
-				share = float64(base[i]) * 100 / float64(count)
-			}
-			if deficit := l.targets[i] - share; deficit > bestDeficit {
-				bestDeficit = deficit
-				best = i
-			}
-		}
-		if best < 0 {
-			break
-		}
-		remaining[best]--
-		round[best]++
-		l.totals[best]++
-		l.totalCount++
+	if l.cumulative {
+		l.allocateCumulative(demand, slots, round)
+	} else {
+		l.allocateStale(demand, slots, round)
 	}
 	l.sample = round
 	l.sampleCount = sum(round)

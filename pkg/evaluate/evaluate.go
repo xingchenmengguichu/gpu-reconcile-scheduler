@@ -2,6 +2,7 @@
 package evaluate
 
 import (
+	"math"
 	"sync"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
@@ -74,11 +75,19 @@ func (r *Recorder) Reclaimed() {
 	r.m.Reclaimed++
 }
 
-// AddGap adds to the observed reconciliation gap.
+// AddGap adds to the observed reconciliation gap. The sum saturates at the
+// int64 bounds so extreme valid card gaps cannot wrap the metric.
 func (r *Recorder) AddGap(mib int64) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.m.ReconcileGapMiB += mib
+	switch {
+	case mib > 0 && r.m.ReconcileGapMiB > math.MaxInt64-mib:
+		r.m.ReconcileGapMiB = math.MaxInt64
+	case mib < 0 && r.m.ReconcileGapMiB < math.MinInt64-mib:
+		r.m.ReconcileGapMiB = math.MinInt64
+	default:
+		r.m.ReconcileGapMiB += mib
+	}
 }
 
 // Metrics returns a copy of the aggregate metrics.

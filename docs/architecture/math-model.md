@@ -1,6 +1,6 @@
 # Mathematical model of the active core
 
-> Status: formal model for the active repository ｜ last updated: 2026-12-17.
+> Status: formal model for the active repository ｜ last updated: 2026-12-18.
 >
 > This page defines the notation and the properties that the active code claims.
 > It describes `pkg/reconcile`, `pkg/feasibility`, `pkg/scoring`, `pkg/lease`,
@@ -214,8 +214,23 @@ counts \(n_i\), let \(N = \sum_i n_i\). The cumulative deficit is
 
 `Ledger.Allocate` assigns each slot greedily to the tenant with the largest
 deficit among tenants with remaining demand, in index order on ties
-(`pkg/ledger/ledger.go:36-75`). The non-cumulative mode uses the previous
-round's counts instead of cumulative counts.
+(`pkg/ledger/allocate.go`). The non-cumulative mode uses the previous round's
+counts instead of cumulative counts; its deficits are fixed for the round, so
+a deterministic max-heap serves each selected tenant's demand in one batch
+instead of rescanning per slot.
+
+For cumulative mode the implementation uses a deterministic tournament
+priority queue over the current deficits (a max-heap equivalent): each node
+stores the winning tenant at the current total count \(N\) and the next integer
+\(N\) at which that winner could change. Updating the selected tenant repairs
+one path in \(O(\log T)\), and crossing certificates refresh lazily only when
+the total-count clock reaches them. The queue is used within a precision guard
+on target magnitudes and total counts; equal finite targets use an exact
+min-heap on running totals, while non-finite targets, extreme target magnitudes,
+or extreme counts fall back to the original linear-scan allocation so its
+rounding, `NaN`/`-Inf` eligibility, tie-break, and overflow behavior are
+preserved exactly. The fast paths are deterministic and preserve the strict
+`>` scan order and lower-index tie-break.
 
 The reported deviation is
 
@@ -223,8 +238,12 @@ The reported deviation is
 \mathrm{dev} = \max_i \left|\frac{100 n_i}{N} - \pi_i\right|.
 \]
 
-The greedy rule is deterministic and \(O(KT)\) for \(K\) slots and \(T\) tenants.
-It is not an optimal apportionment rule; the active demo pins its behavior.
+The non-cumulative max-heap path is \(O(T + R \log T)\) time for \(R \le \min(T,K)\)
+served tenants and \(O(T)\) memory. The cumulative tournament queue is
+amortized \(O((K+T)\log T)\) for allowed targets/counts, with \(O(T)\) memory
+and an exact \(O(KT)\) fallback on pathological inputs; equal targets use
+\(O(K \log T)\) via the running-total min-heap. The rule is not an optimal
+apportionment rule; the active demo pins its behavior.
 `ledger.ValidateTargets` rejects empty, non-finite, negative, or non-100-summing
 targets within a \(10^{-6}\) tolerance; `ledger.New` preserves its historical
 no-error signature, so callers accepting untrusted targets must call the
@@ -311,7 +330,7 @@ its device, pool, and generation all match the current pool.
 |---|---|---|
 | `Directory.Snapshot` | \(O(C)\) copy with cached ID order (done) | — |
 | `replay.try` | snapshot per attempt without a redundant candidate sort (done) | avoid snapshot per attempt if profiling requires it |
-| `Ledger.Allocate` | \(O(KT)\) rescan per slot | max-heap \(O((K+T)\log T)\) with fixed tie-break |
+| `Ledger.Allocate` | non-cumulative max-heap batching \(O(T + R\log T)\); cumulative tournament priority queue amortized \(O((K+T)\log T)\) with exact \(O(KT)\) fallback outside the precision guard; equal-target min-heap \(O(K\log T)\) | further batching of consecutive cumulative wins only if profiling requires it |
 | `gang.PlanPlacements` | \(O(n_p n_c + n_p\log n_p)\) for \(n_p\) pods and \(n_c\) cards | indexing only if a workload requires it |
 | `execute.IdleCUSUM` | amortized \(O(1 + (L+S)/256)\) per observe (a full `pruneLocked` scans \(L\) leases and \(S\) tracked states every 256 observations); bounded score | no service wiring or SM source yet |
 | `evaluate.Recorder.Record` | \(O(1)\) ring write after the 1024-event buffer fills; `Events` copies up to 1024 events in chronological order | — |
