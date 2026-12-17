@@ -28,7 +28,7 @@
         "required_status_checks": [
           { "context": "ci gate" },
           { "context": "dependency review" },
-          { "context": "CodeQL" }
+          { "context": "codeql gate" }
         ]
       }
     }

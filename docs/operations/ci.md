@@ -1,14 +1,14 @@
 # Continuous integration
 
 `main` and `dev` require three status contexts: `ci gate`, `dependency review`,
-and `CodeQL`. `ci gate` is the aggregate job in
+and `codeql gate`. `ci gate` is the aggregate job in
 [the CI workflow](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/.github/workflows/ci.yml) that depends
 on every other CI job and fails when a dependency reports `failure`,
 `cancelled`, or another non-success state. The only intentional skip is
 `dco sign-off` on a non-pull-request event; every other `skipped` result fails
 the gate. Adding a job to `ci.yml` does not require a ruleset edit as long as
-the gate depends on it. `dependency review` and `CodeQL` are always-on
-separate contexts: dependency review runs on every pull request, and `CodeQL`
+the gate depends on it. `dependency review` and `codeql gate` are always-on
+separate contexts: dependency review runs on every pull request, and `codeql gate`
 is the aggregate gate over the root, kube-scheduler, and DRA analyses.
 
 The gate does not run a test itself. It reads `needs.<job>.result`; a job that
@@ -30,7 +30,7 @@ workflow avoids `continue-on-error` for correctness checks such as staticcheck.
 | `ci` | `dco sign-off` | pull request only | push and dispatch; job-level `if` | intentional | yes; skip allowed only on non-PR events |
 | `ci` | `ci gate` | after every `ci` job; `if: always()` | none | - | it is the context |
 | `labels` | `apply labels` | pull request opened, synchronize, reopened, ready for review | fork pull requests; job-level same-repo guard | intentional | no |
-| `codeql` | `CodeQL` (aggregate over `analyze go (root)`, `analyze go (kube-scheduler)`, `analyze go (dra-driver)`) | push and pull request to `main`/`dev`, weekly schedule | none | - | no; required context |
+| `codeql` | `codeql gate` (aggregate over `analyze go (root)`, `analyze go (kube-scheduler)`, `analyze go (dra-driver)`) | push and pull request to `main`/`dev`, weekly schedule | none | - | no; required context |
 | `dependency review` | `dependency review` | pull request | none | - | no; required context |
 | `e2e` | `kind extender smoke` | push to `main` with paths, pull request with paths and `labeled`, dispatch | no workflow run when the path filter does not match; steps skip with a notice when Docker or kind is absent. Runs `run.sh`, `capacity.sh`, and `collector.sh` | intentional | no |
 | `dra-e2e` | `kind DRA conformance` / `kind DRA multi-node` | push to `main` with paths, pull request with paths, dispatch | no run when the path filter does not match; steps skip when Docker or kind is absent | intentional | no |

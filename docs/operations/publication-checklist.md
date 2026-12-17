@@ -53,7 +53,7 @@ path in the tracked files or git objects.
 - [ ] `bash test/release/run.sh` and `bash hack/verify-release.sh --dry-run` pass.
 - [ ] Public-only workflows are green at least once; the `release-dry-run`
       workflow is green for release inputs.
-- [ ] `hack/verify-ruleset.sh` reports the required `ci gate`, `dependency review`, and `CodeQL` contexts for `main` and `dev`.
+- [ ] `hack/verify-ruleset.sh` reports the required `ci gate`, `dependency review`, and `codeql gate` contexts for `main` and `dev`.
 - [ ] The latest release has the checksums signature, the source SBOM, and the
       image signature bundle attached. Releases remain paused/owner-gated.
 - [ ] The release notes state the research boundary.

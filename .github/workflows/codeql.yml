@@ -64,7 +64,7 @@ jobs:
           category: /language:go-${{ matrix.module }}
 
   gate:
-    name: CodeQL
+    name: codeql gate
     needs: analyze
     if: always()
     runs-on: ubuntu-latest

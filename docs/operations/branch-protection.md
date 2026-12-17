@@ -17,8 +17,8 @@ files and live rulesets were not changed by it.
 
 | File | Target | Rules |
 |---|---|---|
-| [main.json](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/.github/rulesets/main.json) | branch `refs/heads/main` | deletion blocked, non-fast-forward blocked, pull request required, required status checks `ci gate`, `dependency review`, `CodeQL` |
-| [dev.json](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/.github/rulesets/dev.json) | branch `refs/heads/dev` | deletion blocked, non-fast-forward blocked, pull request required, required status checks `ci gate`, `dependency review`, `CodeQL` |
+| [main.json](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/.github/rulesets/main.json) | branch `refs/heads/main` | deletion blocked, non-fast-forward blocked, pull request required, required status checks `ci gate`, `dependency review`, `codeql gate` |
+| [dev.json](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/.github/rulesets/dev.json) | branch `refs/heads/dev` | deletion blocked, non-fast-forward blocked, pull request required, required status checks `ci gate`, `dependency review`, `codeql gate` |
 | [tags.json](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/.github/rulesets/tags.json) | tag `refs/tags/v*` | deletion and update blocked |
 
 For `main` and `dev`, the pull-request rule requires 0 approvals while the
@@ -39,13 +39,13 @@ require a code-owner review while the project is solo.
 `observability assets`, and `dco sign-off`. A failure in any of them fails the
 gate. Only `dco sign-off` may skip, and only on a non-pull-request event; any
 other skipped result fails the gate. `dependency review` runs on every pull
-request, and `CodeQL` is the aggregate job over the root, kube-scheduler, and
+request, and `codeql gate` is the aggregate job over the root, kube-scheduler, and
 DRA analyses in the CodeQL workflow. The job-level and workflow-level skip
 rules are documented in [ci.md](ci.md).
 
 Keeping one aggregate CI context means a new `ci` job does not require a
 ruleset edit as long as the gate depends on it. Do not add individual `ci`
-jobs as required contexts. `dependency review` and `CodeQL` are required
+jobs as required contexts. `dependency review` and `codeql gate` are required
 because they run on every pull request with no path filter; path-filtered
 `e2e`/`dra-e2e` remain optional, and `scorecard` stays outside PR contexts.
 
@@ -61,7 +61,7 @@ admin session from `gh auth`; it does not print a token or an API response
 body. A plan that does not support rulesets exits with a clear message.
 
 `bash hack/verify-ruleset.sh` validates every ruleset file, checks that
-`main` and `dev` require exactly `ci gate`, `dependency review`, and `CodeQL`,
+`main` and `dev` require exactly `ci gate`, `dependency review`, and `codeql gate`,
 verifies each context is a job name in its workflow, and checks the expected
 rules for `main`, `dev`, and `tags`. Run it after editing a ruleset or a CI
 job name.
@@ -73,7 +73,7 @@ ruleset** (or **New tag ruleset**) and import the JSON file.
 
 1. Open a pull request from `dev` (or `hotfix/*`) to `main`. Other head
    branches fail the CI main PR source guard.
-2. Wait for `ci gate`, `dependency review`, and `CodeQL`. Do not merge on a
+2. Wait for `ci gate`, `dependency review`, and `codeql gate`. Do not merge on a
    partially reported run.
 3. Self-review the diff and record the review in the pull request.
 4. Merge with a merge commit, not a direct push.
@@ -86,7 +86,7 @@ The release path is owner-gated and paused by default:
 
 1. Merge the version bump and release notes into `dev` through a pull request.
 2. Open a pull request from `dev` to `main`; wait for `ci gate`,
-   `dependency review`, and `CodeQL`, self-review, and merge with a merge
+   `dependency review`, and `codeql gate`, self-review, and merge with a merge
    commit.
 3. Run `bash hack/verify-release.sh --dry-run` on the release inputs if needed;
    the `release-dry-run` workflow also exercises the packaging path without

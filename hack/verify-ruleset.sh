@@ -93,7 +93,7 @@ if target == "branch":
             context = check.get("context")
             if context:
                 found_contexts.append(context)
-    expected_contexts = ["ci gate", "dependency review", "CodeQL"]
+    expected_contexts = ["ci gate", "dependency review", "codeql gate"]
     if name in ("main", "dev"):
         if len(found_contexts) != len(expected_contexts) or sorted(found_contexts) != sorted(expected_contexts):
             raise SystemExit(
@@ -124,7 +124,7 @@ while IFS= read -r context; do
   case "$context" in
     "ci gate") workflow=".github/workflows/ci.yml" ;;
     "dependency review") workflow=".github/workflows/dependency-review.yml" ;;
-    "CodeQL") workflow=".github/workflows/codeql.yml" ;;
+    "codeql gate") workflow=".github/workflows/codeql.yml" ;;
     *)
       echo "verify-ruleset: required context '$context' has no approved workflow mapping" >&2
       status=1

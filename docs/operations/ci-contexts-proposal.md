@@ -4,18 +4,18 @@
 > ruleset application recorded in the gap register ｜ last updated: 2026-12-17.
 >
 > The owner approved the three required contexts on 2026-12-17:
-> `ci gate`, `dependency review`, and `CodeQL`. The aggregate `CodeQL` job and
+> `ci gate`, `dependency review`, and `codeql gate`. The aggregate `codeql gate` job and
 > ruleset JSON files are updated in the repository; the live rulesets must
 > match them before G-11 closes.
 
 ## Current state
 
-`main` and `dev` require `ci gate`, `dependency review`, and `CodeQL`.
+`main` and `dev` require `ci gate`, `dependency review`, and `codeql gate`.
 `ci gate` aggregates `build and test`, `repository guards`, `plugin module`,
 `dra module`, `lint`, `observability assets`, and `dco sign-off`, and fails on
 any unexpected `skipped` result; only `dco sign-off` may skip, and only on a
 non-pull-request event. `dependency review` runs on every pull request.
-`CodeQL` is the aggregate job over the root, kube-scheduler, and DRA analyses
+`codeql gate` is the aggregate job over the root, kube-scheduler, and DRA analyses
 in `codeql.yml`; it succeeds only when every matrix analysis succeeds.
 
 `repository guards` includes the main pull request source guard: a pull request
@@ -27,7 +27,7 @@ Other workflows and current boundaries:
 | Workflow | Pull-request trigger | Current status |
 |---|---|---|
 | `dependency review` | every pull request, no path filter | Runs on every pull request; required |
-| `codeql` | pull requests and pushes to `main`/`dev`, weekly schedule, no path filter | `CodeQL` aggregate gate runs on every pull request; required |
+| `codeql` | pull requests and pushes to `main`/`dev`, weekly schedule, no path filter | `codeql gate` aggregate gate runs on every pull request; required |
 | `e2e` | path-filtered (`opened`, `synchronize`, `reopened`, `labeled`); no run when paths do not match; steps skip with a notice if Docker/kind is unavailable | Optional; not required |
 | `dra-e2e` | path-filtered (`opened`, `synchronize`, `reopened`); no run when paths do not match; steps skip with a notice if Docker/kind is unavailable | Optional; not required |
 | `scorecard` | no pull-request trigger (branch-protection rule, weekly schedule, push to `main`) | Optional; cannot be a PR required context without a trigger change |
@@ -47,9 +47,9 @@ project has one maintainer.
 1. Keep `ci gate` as the required aggregate context for the jobs in `ci.yml`.
    Do not add individual `ci` jobs as separate required contexts; add new
    correctness checks to the gate dependency list instead.
-2. Require `dependency review` and `CodeQL` as always-on contexts alongside
+2. Require `dependency review` and `codeql gate` as always-on contexts alongside
    `ci gate`. Both run on every pull request to `main` and `dev` with no path
-   filter or documented skip. `CodeQL` is one aggregate job in `codeql.yml`
+   filter or documented skip. `codeql gate` is one aggregate job in `codeql.yml`
    that fails unless every root, kube-scheduler, and DRA matrix analysis
    succeeds, rather than requiring three matrix job names.
 3. Keep path-filtered `e2e` and `dra-e2e` optional with an explicit accepted
