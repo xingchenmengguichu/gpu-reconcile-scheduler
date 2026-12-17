@@ -82,6 +82,19 @@ func TestStatusClaimsAreConsistent(t *testing.T) {
 			"the current extender is stateless",
 			"the tagged adapter keeps in-process leases only",
 		},
+		"evidence/trace-replay.md": {
+			"stale=0.00pp",
+			"cumulative=2.95pp",
+		},
+		"evidence/dense-packing.md": {
+			"stale=0.00pp",
+		},
+		"docs/architecture/negative-results.md": {
+			"Cumulative fairness is worse than the stale-window view",
+		},
+		"evidence/scale-10k.md": {
+			"b21cc94dc80fbfdc494edc0af0bd88b4145fd055c2b6b2c0b018e2a1098b2043",
+		},
 		"docs/architecture/quota-boundary.md": {
 			"future framework adapter",
 		},
@@ -223,7 +236,7 @@ func TestStatusClaimsAreConsistent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read gap register: %v", err)
 	}
-	for _, id := range []string{"G-01", "G-02", "G-03", "G-08", "G-09", "G-10", "G-12", "G-13", "G-14", "G-17", "G-18", "G-19", "G-20", "G-21", "G-22", "G-23", "G-24", "G-25", "G-27", "G-28", "G-29", "G-34", "G-35", "G-36", "G-37", "G-38", "G-39", "G-40", "G-41", "G-42", "G-43", "G-44", "G-45", "G-46", "G-47", "G-48", "G-49", "G-50", "G-51", "G-52", "G-53", "G-54", "G-55", "G-56", "G-57", "G-58", "G-59", "G-60", "G-61", "G-62", "G-63", "G-64", "G-65", "G-66", "G-68", "G-69", "G-70", "G-71", "G-72", "G-73", "G-74", "G-75", "G-76", "G-77", "G-78", "G-79", "G-80", "G-81"} {
+	for _, id := range []string{"G-01", "G-02", "G-03", "G-08", "G-09", "G-10", "G-12", "G-13", "G-14", "G-17", "G-18", "G-19", "G-20", "G-21", "G-22", "G-23", "G-24", "G-25", "G-27", "G-28", "G-29", "G-34", "G-35", "G-36", "G-37", "G-38", "G-39", "G-40", "G-41", "G-42", "G-43", "G-44", "G-45", "G-46", "G-47", "G-48", "G-49", "G-50", "G-51", "G-52", "G-53", "G-54", "G-55", "G-56", "G-57", "G-58", "G-59", "G-60", "G-61", "G-62", "G-63", "G-64", "G-65", "G-66", "G-68", "G-69", "G-70", "G-71", "G-72", "G-73", "G-74", "G-75", "G-76", "G-77", "G-78", "G-79", "G-80", "G-81", "G-82", "G-83", "G-84", "G-85", "G-86", "G-87", "G-88", "G-89", "G-90", "G-91", "G-92"} {
 		row := registerRow(t, string(register), id)
 		if !strings.HasSuffix(strings.TrimSpace(row), "| `done` |") {
 			t.Errorf("%s is not marked done in the gap register: %s", id, row)
