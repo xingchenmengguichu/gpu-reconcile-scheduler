@@ -25,11 +25,21 @@ import (
 	"go.etcd.io/etcd/client/v3/concurrency"
 )
 
+// Authority modes bind an etcd prefix to one lease-owning deployment mode.
+// A prefix cannot be shared between serve-etcd and direct adapter authority.
+const (
+	AuthorityServe   = "serve"
+	AuthorityAdapter = "adapter"
+)
+
 // Config configures an etcd-backed lease snapshot store.
 type Config struct {
-	Endpoints        []string
-	Prefix           string
-	Holder           string
+	Endpoints []string
+	Prefix    string
+	Holder    string
+	// Authority selects the exclusive authority mode bound to the prefix:
+	// AuthorityServe for serve-etcd or AuthorityAdapter for direct adapter mode.
+	Authority        string
 	TTL              time.Duration
 	DialTimeout      time.Duration
 	OperationTimeout time.Duration
@@ -44,6 +54,8 @@ type Backend struct {
 	session          *concurrency.Session
 	election         *concurrency.Election
 	prefix           string
+	authority        string
+	authorityKey     string
 	stateKey         string
 	fenceKey         string
 	leaderKey        string
@@ -75,6 +87,10 @@ func New(ctx context.Context, cfg Config) (*Backend, error) {
 	holder := strings.TrimSpace(cfg.Holder)
 	if holder == "" {
 		return nil, fmt.Errorf("lease/etcd: holder is required")
+	}
+	authority := strings.TrimSpace(cfg.Authority)
+	if authority != AuthorityServe && authority != AuthorityAdapter {
+		return nil, fmt.Errorf("lease/etcd: authority must be %q or %q", AuthorityServe, AuthorityAdapter)
 	}
 	ttl := cfg.TTL
 	if ttl <= 0 {
@@ -131,12 +147,19 @@ func New(ctx context.Context, cfg Config) (*Backend, error) {
 		session:          session,
 		election:         election,
 		prefix:           prefix,
+		authority:        authority,
+		authorityKey:     prefix + "/authority",
 		stateKey:         prefix + "/state",
 		fenceKey:         prefix + "/fence",
 		leaderKey:        leaderKey,
 		leaderCreateRev:  resp.Kvs[0].CreateRevision,
 		holder:           holder,
 		operationTimeout: operationTimeout,
+	}
+	if err := b.claimAuthority(opCtx); err != nil {
+		_ = session.Close()
+		_ = client.Close()
+		return nil, err
 	}
 	term, err := b.claimTerm(opCtx)
 	if err != nil {
@@ -146,6 +169,43 @@ func New(ctx context.Context, cfg Config) (*Backend, error) {
 	}
 	b.term.Store(term)
 	return b, nil
+}
+
+// claimAuthority binds a previously unclaimed prefix to this deployment mode.
+// A prefix already bound to the other mode is rejected fail-closed and is never
+// overwritten; operators must migrate/clean a prefix deliberately.
+func (b *Backend) claimAuthority(ctx context.Context) error {
+	for attempt := 0; attempt < 3; attempt++ {
+		resp, err := b.client.Get(ctx, b.authorityKey)
+		if err != nil {
+			return fmt.Errorf("lease/etcd: read authority: %w", err)
+		}
+		if len(resp.Kvs) == 0 {
+			tr, err := b.client.Txn(ctx).If(
+				clientv3.Compare(clientv3.CreateRevision(b.leaderKey), "=", b.leaderCreateRev),
+				clientv3.Compare(clientv3.CreateRevision(b.authorityKey), "=", 0),
+			).Then(clientv3.OpPut(b.authorityKey, b.authority)).Commit()
+			if err != nil {
+				return fmt.Errorf("lease/etcd: bind authority: %w", err)
+			}
+			if tr.Succeeded {
+				return nil
+			}
+			if err := b.verifyLeadership(ctx); err != nil {
+				return err
+			}
+			continue
+		}
+		if len(resp.Kvs) != 1 {
+			return fmt.Errorf("lease/etcd: unexpected authority marker state")
+		}
+		existing := strings.TrimSpace(string(resp.Kvs[0].Value))
+		if existing != b.authority {
+			return fmt.Errorf("%w: etcd prefix %q is bound to authority %q, refusing %q", lease.ErrFenced, b.prefix, existing, b.authority)
+		}
+		return nil
+	}
+	return fmt.Errorf("lease/etcd: could not bind authority marker")
 }
 
 func (b *Backend) claimTerm(ctx context.Context) (uint64, error) {

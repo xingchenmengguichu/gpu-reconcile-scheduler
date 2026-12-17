@@ -147,6 +147,7 @@ func run(args []string, stderr io.Writer) int {
 		Endpoints:        endpoints,
 		Prefix:           *prefix,
 		Holder:           *holder,
+		Authority:        etcd.AuthorityServe,
 		TTL:              *ttl,
 		DialTimeout:      *dialTimeout,
 		OperationTimeout: *etcdOpTimeout,
