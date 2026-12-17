@@ -40,6 +40,13 @@ func runServe(args []string, stderr io.Writer) int {
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
+	*journal = cleanCLIPath(*journal)
+	*snapshot = cleanCLIPath(*snapshot)
+	*snapshotDir = cleanCLIPath(*snapshotDir)
+	*auditLog = cleanCLIPath(*auditLog)
+	*authConfig = cleanCLIPath(*authConfig)
+	*tlsCert = cleanCLIPath(*tlsCert)
+	*tlsKey = cleanCLIPath(*tlsKey)
 	if *journal == "" {
 		fmt.Fprintln(stderr, "serve: -journal is required")
 		return 2
@@ -98,6 +105,10 @@ func runServe(args []string, stderr io.Writer) int {
 	}
 	if *auditCompress && (*auditLog == "" || *auditMaxBytes <= 0) {
 		fmt.Fprintln(stderr, "serve: -audit-compress requires -audit-log and -audit-max-bytes > 0")
+		return 2
+	}
+	if err := validateAdmissionPaths(*journal, *auditLog); err != nil {
+		fmt.Fprintf(stderr, "serve: %v\n", err)
 		return 2
 	}
 	if *interval <= 0 {

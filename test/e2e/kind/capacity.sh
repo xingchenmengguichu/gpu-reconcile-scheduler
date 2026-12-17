@@ -198,6 +198,7 @@ kubectl -n "$NAMESPACE" apply -f "$tmp/scheduler.yaml"
 kubectl -n "$NAMESPACE" rollout status deployment/gpu-reconcile-capacity-scheduler --timeout=180s
 
 now_ms() { date +%s%3N; }
+last_sample_ms=0
 
 push_snapshot() {
   local used="$1"
@@ -205,7 +206,13 @@ push_snapshot() {
   now="$(now_ms)"
   # The extender rejects a snapshot stamped ahead of its own clock. Keep the
   # client stamp one second behind; -max-age=0 still accepts the older sample.
+  # Also keep samples strictly increasing: rapid consecutive pushes can land in
+  # the same millisecond, and the admin endpoint rejects a non-newer sample.
   now=$((now - 1000))
+  if (( now <= last_sample_ms )); then
+    now=$((last_sample_ms + 1))
+  fi
+  last_sample_ms=$now
   free=$((4096 - 1024 * used))
   body=$(cat <<EOF
 {"sampled_at_millis": $now, "cards": [{"id": "gpu-0", "node": "$node_name", "form": "timeslice", "slice_count": 8, "used_slices": $used, "memory_mib": 4096, "free_mib": $free, "used_mib": $((1024 * used)), "sampled_at_millis": $now}]}

@@ -24,11 +24,22 @@ fail() {
 render() {
   helm template gpu-reconcile-scheduler "$chart" "$@"
 }
+check_security_context() {
+  local py=python
+  if ! "$py" -c 'import sys' >/dev/null 2>&1; then
+    py=python3
+  fi
+  if ! "$py" -c 'import yaml' >/dev/null 2>&1; then
+    fail "python with PyYAML is required for securityContext checks"
+  fi
+  "$py" hack/check_security_context.py "$@" || fail "rendered securityContext assertions failed"
+}
 
 default="$(render)"
 if grep -qE -- '(-margin-mib=|(^|[[:space:]])-max-age=)' <<<"$default"; then
   fail "default render must not hardcode margin or max-age flags"
 fi
+grep -q 'type: Recreate' <<<"$default" || fail "extender Deployment must use Recreate rollout"
 
 cfg="$(render --set config.existingConfigMap=extender-config)"
 grep -q -- '-config=/etc/gpu-reconcile/config.json' <<<"$cfg" || fail "config flag missing"
@@ -84,6 +95,21 @@ collector_ca="$(render \
   --set collector.image.tag=v1 \
   --set collector.pushCA=/etc/ssl/custom-ca.pem)"
 grep -q -- '-push-ca "/etc/ssl/custom-ca.pem"' <<<"$collector_ca" || fail "collector push CA flag missing"
+if render \
+  --set admin.enabled=true --set admin.existingSecret=ci-admin \
+  --set telemetry.snapshotPath=/etc/snapshot.json \
+  --set collector.enabled=true \
+  --set collector.image.repository=registry.example/collector \
+  --set collector.image.tag=v1 >/dev/null 2>&1; then
+  fail "collector with default admin pushURL must reject telemetry.snapshotPath"
+fi
+collector_dir="$(render \
+  --set admin.enabled=true --set admin.existingSecret=ci-admin \
+  --set telemetry.snapshotDir=/var/lib/telemetry \
+  --set collector.enabled=true \
+  --set collector.image.repository=registry.example/collector \
+  --set collector.image.tag=v1)"
+grep -q -- '-telemetry-dir=/var/lib/telemetry' <<<"$collector_dir" || fail "collector with writable snapshotDir must render telemetry-dir"
 
 admin_tls="$(render \
   --set admin.enabled=true --set admin.existingSecret=ci-admin \
@@ -159,9 +185,31 @@ grep -q -- '-telemetry-dir=/etc/gpu/snapshots' <<<"$dir_snapshot" || fail "admis
 if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-token --set admission.journalPath=/tmp/leases.json >/dev/null 2>&1; then
   fail "admission mode must reject a journal path outside the PVC mount"
 fi
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-token --set admission.journalPath=/var/lib/gpu-reconcile/../etc/leases.json >/dev/null 2>&1; then
+  fail "admission mode must clean and reject a journal path escaping the PVC mount"
+fi
 if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-token --set admission.auditLog=/tmp/events.jsonl >/dev/null 2>&1; then
   fail "admission mode must reject an audit log path outside the PVC mount"
 fi
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-token --set admission.auditLog=/var/lib/gpu-reconcile/../events.jsonl >/dev/null 2>&1; then
+  fail "admission mode must clean and reject an audit log path escaping the PVC mount"
+fi
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-token --set admission.auditLog=/var/lib/gpu-reconcile/leases.json >/dev/null 2>&1; then
+  fail "admission mode must reject auditLog equal to journalPath"
+fi
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-token --set admission.auditLog=/var/lib/gpu-reconcile/leases.json.lock >/dev/null 2>&1; then
+  fail "admission mode must reject auditLog colliding with the journal writer lock"
+fi
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-token --set admission.auditLog=/var/lib/gpu-reconcile/leases.json.restore-in-progress >/dev/null 2>&1; then
+  fail "admission mode must reject auditLog colliding with the journal restore marker"
+fi
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-token --set admission.journalPath=/var/lib/gpu-reconcile/events.jsonl.1 >/dev/null 2>&1; then
+  fail "admission mode must reject a journal path in the audit segment namespace"
+fi
+cleaned="$(render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/./snapshot.json --set auth.existingSecret=ci-admission-token --set admission.journalPath=/var/lib/gpu-reconcile/./leases.json --set admission.auditLog=/var/lib/gpu-reconcile/./events.jsonl)"
+grep -q -- '-journal=/var/lib/gpu-reconcile/leases.json' <<<"$cleaned" || fail "admission journal path was not cleaned"
+grep -q -- '-audit-log=/var/lib/gpu-reconcile/events.jsonl' <<<"$cleaned" || fail "admission audit log path was not cleaned"
+grep -q -- '-telemetry-snapshot=/etc/gpu/snapshot.json' <<<"$cleaned" || fail "admission telemetry snapshot path was not cleaned"
 no_audit="$(render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token --set admission.auditLog=)"
 if grep -q -- '-audit-log=' <<<"$no_audit"; then
   fail "empty admission.auditLog should not pass -audit-log"
@@ -239,5 +287,15 @@ for rule in \
   grep -q "record: $rule" <<<"$mon" || fail "extender-mode PrometheusRule is missing recording rule $rule"
   grep -q "record: $rule" <<<"$mon_admission" || fail "admission-mode PrometheusRule is missing recording rule $rule"
 done
+
+collector_clean="$(render \
+  --set admin.enabled=true --set admin.existingSecret=ci-admin \
+  --set collector.enabled=true \
+  --set collector.image.repository=registry.example/collector \
+  --set collector.image.tag=v1)"
+printf '%s\n' "$default" >"$tmp/default.yaml"
+printf '%s\n' "$admission" >"$tmp/admission.yaml"
+printf '%s\n' "$collector_clean" >"$tmp/collector.yaml"
+check_security_context "$tmp/default.yaml" "$tmp/admission.yaml" "$tmp/collector.yaml"
 
 echo "chart: render fixtures passed"

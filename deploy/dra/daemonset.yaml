@@ -18,6 +18,14 @@ spec:
         app: dra-driver
     spec:
       serviceAccountName: dra-driver
+      # The driver writes sockets, state, and CDI specs into hostPath mounts;
+      # those directories must be writable by UID 65532 on the node.
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
       tolerations:
         - key: node-role.kubernetes.io/control-plane
           operator: Exists
@@ -34,6 +42,11 @@ spec:
               valueFrom:
                 fieldRef:
                   fieldPath: spec.nodeName
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
           volumeMounts:
             - name: plugins
               mountPath: /var/lib/kubelet/plugins_registry

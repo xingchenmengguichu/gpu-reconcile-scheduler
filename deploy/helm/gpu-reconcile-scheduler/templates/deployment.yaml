@@ -6,7 +6,21 @@
 {{- if and .Values.admin.ingestTokenKey (not .Values.admin.enabled) }}
 {{- fail "admin.ingestTokenKey requires admin.enabled=true" }}
 {{- end }}
-{{- $authConfigMountPath := trimSuffix "/" .Values.admission.authConfigMountPath }}
+{{- $rawMountPath := .Values.admission.persistence.mountPath }}
+{{- $mountPath := "" }}
+{{- if $rawMountPath }}{{- $mountPath = clean $rawMountPath }}{{- end }}
+{{- $rawJournalPath := .Values.admission.journalPath }}
+{{- $journalPath := "" }}
+{{- if $rawJournalPath }}{{- $journalPath = clean $rawJournalPath }}{{- end }}
+{{- $auditLog := "" }}
+{{- if .Values.admission.auditLog }}{{- $auditLog = clean .Values.admission.auditLog }}{{- end }}
+{{- $rawAuthMount := .Values.admission.authConfigMountPath }}
+{{- $authConfigMountPath := "" }}
+{{- if $rawAuthMount }}{{- $authConfigMountPath = clean $rawAuthMount }}{{- end }}
+{{- $admissionSnapshotPath := "" }}
+{{- if .Values.admission.telemetry.snapshotPath }}{{- $admissionSnapshotPath = clean .Values.admission.telemetry.snapshotPath }}{{- end }}
+{{- $admissionSnapshotDir := "" }}
+{{- if .Values.admission.telemetry.snapshotDir }}{{- $admissionSnapshotDir = clean .Values.admission.telemetry.snapshotDir }}{{- end }}
 {{- if .Values.admission.enabled }}
 {{- if .Values.admin.enabled }}
 {{- fail "admin.enabled is only supported in extender mode" }}
@@ -23,17 +37,28 @@
 {{- if .Values.extraArgs }}
 {{- fail "extraArgs is only supported in extender mode; use the admission values" }}
 {{- end }}
-{{- $mountPath := trimSuffix "/" .Values.admission.persistence.mountPath }}
-{{- $journalPath := .Values.admission.journalPath }}
 {{- if or (eq $mountPath "") (eq $journalPath "") }}
 {{- fail "admission.journalPath and admission.persistence.mountPath are required" }}
 {{- end }}
 {{- if not (hasPrefix (printf "%s/" $mountPath) $journalPath) }}
 {{- fail "admission.journalPath must be under admission.persistence.mountPath" }}
 {{- end }}
-{{- if .Values.admission.auditLog }}
-{{- if not (hasPrefix (printf "%s/" $mountPath) .Values.admission.auditLog) }}
+{{- if $auditLog }}
+{{- if not (hasPrefix (printf "%s/" $mountPath) $auditLog) }}
 {{- fail "admission.auditLog must be under admission.persistence.mountPath" }}
+{{- end }}
+{{- if eq $auditLog $journalPath }}
+{{- fail "admission.auditLog must not equal admission.journalPath" }}
+{{- end }}
+{{- if eq $auditLog (printf "%s.lock" $journalPath) }}
+{{- fail "admission.auditLog collides with the journal writer lock" }}
+{{- end }}
+{{- if eq $auditLog (printf "%s.restore-in-progress" $journalPath) }}
+{{- fail "admission.auditLog collides with the journal restore marker" }}
+{{- end }}
+{{- $auditPrefix := printf "%s." $auditLog }}
+{{- if and (hasPrefix $auditPrefix $journalPath) (regexMatch "^[0-9]+(\\.gz)?$" (trimPrefix $auditPrefix $journalPath)) }}
+{{- fail "admission.journalPath collides with the rotated audit segment namespace of admission.auditLog" }}
 {{- end }}
 {{- if lt (int64 .Values.admission.auditMaxBytes) 0 }}
 {{- fail "admission.auditMaxBytes must be >= 0" }}
@@ -45,7 +70,7 @@
 {{- fail "admission.auditBackups must be >= 1 when admission.auditMaxBytes is positive" }}
 {{- end }}
 {{- end }}
-{{- if and .Values.admission.auditCompress (or (not .Values.admission.auditLog) (le (int64 .Values.admission.auditMaxBytes) 0)) }}
+{{- if and .Values.admission.auditCompress (or (not $auditLog) (le (int64 .Values.admission.auditMaxBytes) 0)) }}
 {{- fail "admission.auditCompress requires admission.auditLog and admission.auditMaxBytes > 0" }}
 {{- end }}
 {{- if and .Values.auth.existingSecret .Values.admission.authConfigSecret }}
@@ -79,12 +104,10 @@ metadata:
     {{- include "gpu-reconcile-scheduler.labels" . | nindent 4 }}
 spec:
   replicas: 1
-  {{- if .Values.admission.enabled }}
-  # Single-writer journal ownership requires stop-before-start rollout on the
-  # ReadWriteOnce PVC; two pods must not overlap.
+  # One replica with in-process metrics/config state and (in admission mode)
+  # single-writer journal ownership: stop-before-start avoids overlapping pods.
   strategy:
     type: Recreate
-  {{- end }}
   revisionHistoryLimit: 3
   selector:
     matchLabels:
@@ -146,14 +169,14 @@ spec:
           # ReadWriteOnce and replicas stay at one; multi-host HA is not provided.
           args:
             - -addr=:8080
-            - -journal={{ .Values.admission.journalPath }}
+            - -journal={{ $journalPath }}
             {{- if and .Values.admission.telemetry.snapshotPath .Values.admission.telemetry.snapshotDir }}
             {{- fail "admission.telemetry.snapshotPath and admission.telemetry.snapshotDir are mutually exclusive" }}
             {{- end }}
-            {{- if .Values.admission.telemetry.snapshotPath }}
-            - -telemetry-snapshot={{ .Values.admission.telemetry.snapshotPath }}
-            {{- else if .Values.admission.telemetry.snapshotDir }}
-            - -telemetry-dir={{ .Values.admission.telemetry.snapshotDir }}
+            {{- if $admissionSnapshotPath }}
+            - -telemetry-snapshot={{ $admissionSnapshotPath }}
+            {{- else if $admissionSnapshotDir }}
+            - -telemetry-dir={{ $admissionSnapshotDir }}
             {{- else }}
             {{- fail "admission mode requires admission.telemetry.snapshotPath or admission.telemetry.snapshotDir" }}
             {{- end }}
@@ -161,8 +184,8 @@ spec:
             - -max-age={{ .Values.admission.maxAge }}
             - -idle-after={{ .Values.admission.idleAfter }}
             - -retention={{ .Values.admission.retention }}
-            {{- if .Values.admission.auditLog }}
-            - -audit-log={{ .Values.admission.auditLog }}
+            {{- if $auditLog }}
+            - -audit-log={{ $auditLog }}
             {{- if gt (int64 .Values.admission.auditMaxBytes) 0 }}
             - -audit-max-bytes={{ .Values.admission.auditMaxBytes | int64 }}
             - -audit-backups={{ .Values.admission.auditBackups | int64 }}
