@@ -112,7 +112,7 @@ func runServe(args []string, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "serve: -audit-log must not end in .gz; use a plain .jsonl file and -audit-compress for rotated segments")
 		return 2
 	}
-	if err := validateAdmissionPaths(*journal, *auditLog); err != nil {
+	if err := validateAdmissionPaths(*journal, *auditLog, *snapshot, *snapshotDir, *authConfig, *tlsCert, *tlsKey); err != nil {
 		fmt.Fprintf(stderr, "serve: %v\n", err)
 		return 2
 	}

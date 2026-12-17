@@ -17,6 +17,10 @@
 {{- $rawAuthMount := .Values.admission.authConfigMountPath }}
 {{- $authConfigMountPath := "" }}
 {{- if $rawAuthMount }}{{- $authConfigMountPath = clean $rawAuthMount }}{{- end }}
+{{- $authConfigPath := "" }}
+{{- if and .Values.admission.authConfigSecret $authConfigMountPath .Values.admission.authConfigKey }}
+{{- $authConfigPath = clean (printf "%s/%s" $authConfigMountPath .Values.admission.authConfigKey) }}
+{{- end }}
 {{- $admissionSnapshotPath := "" }}
 {{- if .Values.admission.telemetry.snapshotPath }}{{- $admissionSnapshotPath = clean .Values.admission.telemetry.snapshotPath }}{{- end }}
 {{- $admissionSnapshotDir := "" }}
@@ -86,6 +90,55 @@
 {{- if eq .Values.admission.authConfigKey "" }}
 {{- fail "admission.authConfigKey is required with admission.authConfigSecret" }}
 {{- end }}
+{{- if or (contains "/" .Values.admission.authConfigKey) (contains "\\" .Values.admission.authConfigKey) (eq .Values.admission.authConfigKey ".") (eq .Values.admission.authConfigKey "..") }}
+{{- fail "admission.authConfigKey must be a single file name" }}
+{{- end }}
+{{- end }}
+{{- if and $journalPath $admissionSnapshotPath (eq $journalPath $admissionSnapshotPath) }}
+{{- fail "admission.journalPath must not equal admission.telemetry.snapshotPath" }}
+{{- end }}
+{{- if and $journalPath $authConfigPath (eq $journalPath $authConfigPath) }}
+{{- fail "admission.journalPath must not equal the mounted admission.authConfigKey path" }}
+{{- end }}
+{{- if and $auditLog $admissionSnapshotPath (eq $auditLog $admissionSnapshotPath) }}
+{{- fail "admission.auditLog must not equal admission.telemetry.snapshotPath" }}
+{{- end }}
+{{- if and $auditLog $authConfigPath (eq $auditLog $authConfigPath) }}
+{{- fail "admission.auditLog must not equal the mounted admission.authConfigKey path" }}
+{{- end }}
+{{- if and $admissionSnapshotPath $authConfigPath (eq $admissionSnapshotPath $authConfigPath) }}
+{{- fail "admission.telemetry.snapshotPath must not equal the mounted admission.authConfigKey path" }}
+{{- end }}
+{{- if and $admissionSnapshotPath (eq $admissionSnapshotPath (printf "%s.lock" $journalPath)) }}
+{{- fail "admission.telemetry.snapshotPath collides with the journal writer lock" }}
+{{- end }}
+{{- if and $admissionSnapshotPath (eq $admissionSnapshotPath (printf "%s.restore-in-progress" $journalPath)) }}
+{{- fail "admission.telemetry.snapshotPath collides with the journal restore marker" }}
+{{- end }}
+{{- if and $authConfigPath (eq $authConfigPath (printf "%s.lock" $journalPath)) }}
+{{- fail "the mounted admission.authConfigKey path collides with the journal writer lock" }}
+{{- end }}
+{{- if and $authConfigPath (eq $authConfigPath (printf "%s.restore-in-progress" $journalPath)) }}
+{{- fail "the mounted admission.authConfigKey path collides with the journal restore marker" }}
+{{- end }}
+{{- if $auditLog }}
+{{- $auditPrefix := printf "%s." $auditLog }}
+{{- if and $admissionSnapshotPath (hasPrefix $auditPrefix $admissionSnapshotPath) (regexMatch "^[0-9]+(\\.gz)?$" (trimPrefix $auditPrefix $admissionSnapshotPath)) }}
+{{- fail "admission.telemetry.snapshotPath collides with the rotated audit segment namespace of admission.auditLog" }}
+{{- end }}
+{{- if and $authConfigPath (hasPrefix $auditPrefix $authConfigPath) (regexMatch "^[0-9]+(\\.gz)?$" (trimPrefix $auditPrefix $authConfigPath)) }}
+{{- fail "the mounted admission.authConfigKey path collides with the rotated audit segment namespace of admission.auditLog" }}
+{{- end }}
+{{- end }}
+{{- $snapshotDirPrefix := printf "%s/" $admissionSnapshotDir }}
+{{- if and $admissionSnapshotDir (hasPrefix $snapshotDirPrefix $journalPath) (not (contains "/" (trimPrefix $snapshotDirPrefix $journalPath))) (hasSuffix ".json" $journalPath) }}
+{{- fail "admission.journalPath would be read as a telemetry snapshot inside admission.telemetry.snapshotDir" }}
+{{- end }}
+{{- if and $admissionSnapshotDir $auditLog (hasPrefix $snapshotDirPrefix $auditLog) (not (contains "/" (trimPrefix $snapshotDirPrefix $auditLog))) (hasSuffix ".json" $auditLog) }}
+{{- fail "admission.auditLog would be read as a telemetry snapshot inside admission.telemetry.snapshotDir" }}
+{{- end }}
+{{- if and $admissionSnapshotDir $authConfigPath (hasPrefix $snapshotDirPrefix $authConfigPath) (not (contains "/" (trimPrefix $snapshotDirPrefix $authConfigPath))) (hasSuffix ".json" $authConfigPath) }}
+{{- fail "the mounted admission.authConfigKey path would be read as a telemetry snapshot inside admission.telemetry.snapshotDir" }}
 {{- end }}
 {{- end }}
 {{- if .Values.admin.tls.enabled }}
