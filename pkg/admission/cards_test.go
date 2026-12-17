@@ -88,6 +88,19 @@ func TestSnapshotCardSourceLoadsFileAndDirectory(t *testing.T) {
 	}
 }
 
+func TestSnapshotCardSourceMergesNodeQualifiedIndexes(t *testing.T) {
+	dir := t.TempDir()
+	writeSnapshot(t, filepath.Join(dir, "node-a.json"), 1000, snapshotCard("node-a/card-0", "node-a"))
+	writeSnapshot(t, filepath.Join(dir, "node-b.json"), 1000, snapshotCard("node-b/card-0", "node-b"))
+	cards, err := (SnapshotCardSource{Dir: dir}).Cards(1500)
+	if err != nil {
+		t.Fatalf("merge node-qualified snapshots: %v", err)
+	}
+	if len(cards) != 2 || cards[0].Node != "node-a" || cards[1].Node != "node-b" {
+		t.Fatalf("merged node cards = %+v, want both nodes", cards)
+	}
+}
+
 func TestAdmissionTrustedSnapshotAndSequentialCapacity(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "snapshot.json")
 	writeSnapshot(t, path, 1000, snapshotCard("card-a", "node-a"))

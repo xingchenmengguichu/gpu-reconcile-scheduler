@@ -54,7 +54,7 @@ func TestTelemetryCollectPushes(t *testing.T) {
 	if nodeQuery != "node-0" {
 		t.Fatalf("node query = %q, want node-0 appended by the CLI", nodeQuery)
 	}
-	if len(snapshot.Cards) != 2 || snapshot.Cards[0].ID != "card-0" {
+	if len(snapshot.Cards) != 2 || snapshot.Cards[0].ID != "node-0/card-0" {
 		t.Fatalf("pushed snapshot = %+v", snapshot)
 	}
 	if !strings.Contains(stdout.String(), "pushed 2 card(s)") {
@@ -79,7 +79,7 @@ func TestTelemetryCollectDeclaredSensitiveRoundTrip(t *testing.T) {
 	if err := os.WriteFile(input, []byte("0, 8188, 1234, 6954\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(declared, []byte(`{"cards":{"card-0":{"declared_free_mib":6144,"used_slices":2,"sensitive_used_mib":512}}}`), 0o600); err != nil {
+	if err := os.WriteFile(declared, []byte(`{"cards":{"node-0/card-0":{"declared_free_mib":6144,"used_slices":2,"sensitive_used_mib":512}}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	var stdout, stderr bytes.Buffer

@@ -57,7 +57,8 @@ the Grafana dashboard is not provisioned, or the test alert is not delivered.
 - The alert sink is a local demo receiver; the run proves routing and delivery
   inside the compose network, not an on-call integration or SLO.
 - No production availability, latency, retention, or HA claim is made. G-26
-  (multi-host leader election and distributed fencing) remains open.
+  (owner-cluster etcd two-replica validation) remains in-progress; local etcd
+  backend/Helm render/direct adapter tests do not validate this stack.
 - The workflow is not part of `ci gate`; the static guards in `ci gate` remain
   separate from this live run.
 
