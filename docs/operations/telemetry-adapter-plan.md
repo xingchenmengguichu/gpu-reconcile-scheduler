@@ -1,6 +1,7 @@
 # Real telemetry adapter plan (owner-gated)
 
-> Status: preparation only ｜ last updated: 2026-12-15.
+> Status: local fixture adapter implemented; live adapter/deployment still
+> owner-gated ｜ last updated: 2026-12-18.
 >
 > This page prepares G-16: a DCGM/Prometheus telemetry adapter and real
 > multi-node delivery. No production adapter is deployed, no real DCGM or
@@ -34,6 +35,22 @@ timestamps from different scrapes in one snapshot.
 it, leave it zero and record that limitation. Do not derive it from total
 usage.
 
+## Local fixture adapter
+
+`pkg/telemetry/dcgm.go` provides `DCGMAdapter` for local fixture and
+injected-source testing. It parses Prometheus text lines for
+`DCGM_FI_DEV_FB_TOTAL`, `DCGM_FI_DEV_FB_FREE`, and `DCGM_FI_DEV_FB_USED`,
+requires a `node` label matching the configured node plus a `gpu` index or
+`uuid` label, converts bytes to MiB with half-up integer rounding, ignores
+unrelated metrics, rejects mixed/zero/conflicting timestamps, and validates the
+result through `ParseSnapshot` so freshness and memory semantics match file
+snapshots. Generated card IDs are node-qualified (`<node>/card-<index>` for GPU
+indices or `<node>/<uuid>` for UUIDs).
+
+This is an offline fixture adapter only: it is not a DCGM exporter client, a
+live Prometheus scraper, a Kubernetes informer, or a deployed production adapter.
+G-16 still requires the owner-approved real telemetry run below.
+
 ## Required tests before migration
 
 The adapter can reuse the existing `pkg/telemetry` parser and validation
@@ -48,6 +65,14 @@ for:
 6. per-node file isolation and atomic replace (existing collector e2e pattern);
 7. a multi-node directory merge with node-qualified same-index cards accepted,
    true duplicate-card IDs rejected, and deterministic ordering.
+
+`pkg/telemetry/dcgm_test.go` now covers items 1–5 with fixture input, including
+byte rounding, missing/duplicate metrics, missing/unknown nodes, fractional or
+overflowing bytes, staleness/future/zero timestamps, memory sum inconsistency,
+and declared-view range rejection. Same-index multi-node merge tests live in
+`pkg/admission/cards_test.go`, `pkg/extender/standard_test.go`, and
+`pkg/telemetry/collector_test.go`; item 6 remains covered by the collector
+kind e2e pattern.
 
 The existing collector kind e2e (`test/e2e/kind/collector.sh`) covers fixture
 CSV parsing and admin push; it is not a DCGM or Prometheus test. Use the same
@@ -67,7 +92,7 @@ owner-approved run records the environment.
 ## Boundary and acceptance
 
 G-16 closes only after an owner-approved real telemetry run records its
-configuration and evidence page. Until then the active repository supports only
-file snapshots, the collector fixture, and synthetic tests. Do not claim real
-DCGM/Prometheus coverage, multi-node delivery, or production telemetry from
-this preparation page.
+configuration and evidence page. Until then the active repository supports file
+snapshots, the collector fixture, the local DCGM Prometheus fixture adapter,
+and synthetic tests. Do not claim real DCGM/Prometheus coverage, multi-node
+delivery, or production telemetry from this preparation page.
