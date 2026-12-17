@@ -35,21 +35,10 @@ LOCAL_PATTERNS = [
 ]
 
 # External references whose multi-arch manifest-list digest could not be
-# resolved from the authoritative registry because the registry endpoints were
-# unreachable from the working environment. They stay tag-pinned (never guess
-# a digest) and are tracked in G-97 / docs/operations/ci.md. Remove an entry
-# once its verified digest is pinned.
-KNOWN_UNRESOLVED = {
-    "golang:1.27",
-    "nvidia/cuda:12.4.0-base-ubuntu22.04",
-    "busybox:1.36",
-    "curlimages/curl:8.11.0",
-    "prom/prometheus:v2.55.1",
-    "prom/alertmanager:v0.27.0",
-    "grafana/grafana:11.4.0",
-    "registry.k8s.io/pause:3.9",
-    "registry.k8s.io/kube-scheduler:v1.35.8",
-}
+# resolved from the authoritative registry remain explicitly allowlisted here
+# (never guess a digest) and are reported on every run. No entries remain:
+# all scanned references are digest-pinned.
+KNOWN_UNRESOLVED = set()
 
 pinned = []
 local_refs = []

@@ -86,31 +86,34 @@ run, and not a registry or deployment verification. The release workflow still
 builds multi-arch (`linux/amd64,linux/arm64`) plus single-platform `linux/amd64`
 archives on the owner-gated release path.
 
-## Remaining supply-chain follow-ups (G-97)
+## Supply-chain follow-ups (G-97)
 
-G-97 remains open; do not claim a secure supply chain until these are recorded:
+G-97 is addressed as of 2026-12-17; this is not a broader secure-supply-chain
+certification:
 
-- **Image digests.** `hack/verify-image-pins.sh` prevents new unpinned
-  references; `golang:1.27-bookworm` and `gcr.io/distroless/static-debian12:nonroot`
-  are pinned from resolved multi-platform build logs of run 50004734143 (#207).
-  The 14 remaining known-unresolved occurrences stay tag-pinned because other
-  registry manifests were unavailable; pin them in an owner-approved change.
-  A digest-pinned registry image in the chart is a separate G-07 chart change.
+- **Image digests (done).** `hack/verify-image-pins.sh` prevents new unpinned
+  references and now reports zero known-unresolved occurrences. The earlier
+  `golang:1.27-bookworm` and `gcr.io/distroless/static-debian12:nonroot` pins
+  came from resolved multi-platform build logs of run 50004734143; the
+  remaining nine references were pinned from manifest-list digests resolved by
+  GitHub-hosted run 50042273860. A digest-pinned registry image in the chart
+  remains a separate G-07 chart change.
 - **Action pins (done, #202).** All 79 external `uses:` references across the
   workflows are pinned to verified full commit SHAs with tag comments;
   `hack/verify-action-pins.sh` self-test and guard run in CI.
-- **Nested x/net advisories (partial).** `plugins/kube-scheduler` moved to
-  `golang.org/x/net` v0.60.0 and Go 1.26.0 (#205), clearing the earlier
-  GO-2026-6603/6611/6612/6617 findings, but nested scans still report
-  GO-2026-7051/7052 (fixed v0.64.0), module-level x/net advisories, otel/cel
-  findings, and Go 1.26.11 standard-library advisories fixed in Go 1.26.12.
-  Nested govulncheck remains disabled without suppression; details are in
-  [ci.md](ci.md).
-- **Release environment approvals.** Required reviewers and wait timers for the
-  `release` environment live in GitHub repository settings, not in a ruleset
-  file; confirm them before publishing a release.
-- Also tracked by G-97: the single-platform dry-run choice (keep single-platform
-  or add a separate scheduled multi-arch job).
+- **Nested advisories (done).** Both nested modules pin `golang.org/x/net`
+  v0.64.0; `plugins/kube-scheduler` also pins otel/otel-trace v1.47.0 and
+  cel-go v0.30.0. On 2026-12-17, govulncheck v1.11.0 (DB 2026-12-16) under Go
+  1.27.5 reported no vulnerabilities for the root, kube-scheduler (untagged and
+  tagged), and DRA modules without suppression; nested scans are enabled in
+  `ci/lint`.
+- **Release environment approvals (done).** The `release` environment has the
+  owner (`xingchenmengguichu`) as required reviewer, `prevent_self_review=false`,
+  wait timer 0, and admin bypass disabled. The approval gate applies to the
+  `upload` job only; `verify`, `build`, and `sign` run before it.
+- **Dry-run scope.** The dry-run remains single-platform `linux/amd64`; adding a
+  scheduled multi-arch job is optional future CI work and not a registry or HA
+  claim.
 
 ## Owner decision checklist
 

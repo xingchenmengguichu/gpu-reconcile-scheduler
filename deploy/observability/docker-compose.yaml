@@ -29,7 +29,7 @@ services:
   # The distroless admission image runs as UID 65532; prepare the named volume
   # so the non-root process can create its journal and audit log.
   admission-data-init:
-    image: busybox:1.36
+    image: busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662
     command: ["sh", "-c", "mkdir -p /var/lib/gpu-reconcile && chown -R 65532:65532 /var/lib/gpu-reconcile"]
     volumes:
       - admission-data:/var/lib/gpu-reconcile
@@ -65,7 +65,7 @@ services:
   # seconds against the static snapshot. This is a demo generator, not a
   # benchmark or a failure-injection harness.
   admission-traffic:
-    image: curlimages/curl:8.11.0
+    image: curlimages/curl:8.11.0@sha256:83a505ba2ba62f208ed6e410c268b7b9aa48f0f7b403c8108b9773b44199dbba
     depends_on:
       - admission
     entrypoint: ["/bin/sh", "-c"]
@@ -82,7 +82,7 @@ services:
     restart: unless-stopped
 
   prometheus:
-    image: prom/prometheus:v2.55.1
+    image: prom/prometheus:v2.55.1@sha256:2659f4c2ebb718e7695cb9b25ffa7d6be64db013daba13e05c875451cf51b0d3
     command:
       - "--config.file=/etc/prometheus/prometheus.yml"
       - "--storage.tsdb.path=/prometheus"
@@ -96,7 +96,7 @@ services:
       - "9091:9090"
 
   alertmanager:
-    image: prom/alertmanager:v0.27.0
+    image: prom/alertmanager:v0.27.0@sha256:e13b6ed5cb929eeaee733479dce55e10eb3bc2e9c4586c705a4e8da41e5eacf5
     command:
       - "--config.file=/etc/alertmanager/alertmanager.yml"
       - "--storage.path=/alertmanager"
@@ -107,7 +107,7 @@ services:
       - "9093:9093"
 
   grafana:
-    image: grafana/grafana:11.4.0
+    image: grafana/grafana:11.4.0@sha256:d8ea37798ccc41061a62ab080f2676dda6bf7815558499f901bdb0f533a456fb
     environment:
       GF_AUTH_ANONYMOUS_ENABLED: "true"
       GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
