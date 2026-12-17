@@ -124,9 +124,9 @@ func (r *IdleCUSUM) Buffered(leaseID string) bool {
 
 // Observe advances the detector for one lease with one normalized activity
 // sample. Unknown or terminal leases return IdleNone and clear any state.
-// Observe is the only mutating entry point; the detector is not safe for
-// concurrent use with a Reclaim that bypasses the same Executor lock, but its
-// own map is guarded and lease transitions use the Manager's atomic Claim.
+// Observe is the only mutating entry point. It holds the executor transaction
+// mutex alongside its own state lock so an expiry cannot race another
+// Executor mutation (for example a concurrent preemption rollback).
 func (r *IdleCUSUM) Observe(leaseID string, sample float64, nowMillis int64) (IdleDecision, error) {
 	if leaseID == "" {
 		return IdleNone, fmt.Errorf("execute: idle CUSUM requires a lease id")
@@ -136,6 +136,8 @@ func (r *IdleCUSUM) Observe(leaseID string, sample float64, nowMillis int64) (Id
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	r.exec.mu.Lock()
+	defer r.exec.mu.Unlock()
 	lease, ok := r.exec.Leases.Get(leaseID)
 	if !ok || (lease.State != model.LeaseActive && lease.State != model.LeasePending) {
 		delete(r.states, leaseID)
@@ -155,7 +157,7 @@ func (r *IdleCUSUM) Observe(leaseID string, sample float64, nowMillis int64) (Id
 		}
 		r.advance(state, sample)
 		if nowMillis-state.bufferedSince >= r.cfg.CleanupBufferMillis {
-			if !r.expire(leaseID, nowMillis) {
+			if !r.expireLocked(leaseID, nowMillis) {
 				delete(r.states, leaseID)
 				return IdleNone, nil
 			}
@@ -173,7 +175,7 @@ func (r *IdleCUSUM) Observe(leaseID string, sample float64, nowMillis int64) (Id
 		state.bufferedSince = nowMillis
 		return IdleBuffered, nil
 	}
-	if !r.expire(leaseID, nowMillis) {
+	if !r.expireLocked(leaseID, nowMillis) {
 		delete(r.states, leaseID)
 		return IdleNone, nil
 	}
@@ -191,7 +193,7 @@ func (r *IdleCUSUM) advance(state *idleState, sample float64) {
 	}
 }
 
-func (r *IdleCUSUM) expire(leaseID string, nowMillis int64) bool {
+func (r *IdleCUSUM) expireLocked(leaseID string, nowMillis int64) bool {
 	l, ok := r.exec.Leases.Claim(leaseID,
 		[]model.LeaseState{model.LeaseActive, model.LeasePending},
 		model.LeaseExpired,
