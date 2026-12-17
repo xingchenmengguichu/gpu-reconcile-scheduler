@@ -79,6 +79,30 @@ func TestServeRejectsAdmissionPathCollisions(t *testing.T) {
 			name: "unclean journal is audit segment",
 			args: []string{"serve", "-journal", dir + sep + "sub" + sep + ".." + sep + "events.jsonl.1", "-allow-request-cards", "-audit-log", audit},
 		},
+		{
+			name: "snapshot equals journal",
+			args: []string{"serve", "-journal", journal, "-telemetry-snapshot", journal},
+		},
+		{
+			name: "snapshot equals audit log",
+			args: []string{"serve", "-journal", journal, "-telemetry-snapshot", audit, "-audit-log", audit},
+		},
+		{
+			name: "auth config equals journal",
+			args: []string{"serve", "-journal", journal, "-allow-request-cards", "-auth-config", journal},
+		},
+		{
+			name: "tls cert equals journal",
+			args: []string{"serve", "-journal", journal, "-allow-request-cards", "-tls-cert", journal, "-tls-key", filepath.Join(dir, "tls.key")},
+		},
+		{
+			name: "snapshot in audit segment namespace",
+			args: []string{"serve", "-journal", journal, "-telemetry-snapshot", audit + ".1", "-audit-log", audit},
+		},
+		{
+			name: "telemetry dir contains journal json",
+			args: []string{"serve", "-journal", filepath.Join(dir, "snaps", "leases.json"), "-telemetry-dir", filepath.Join(dir, "snaps")},
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
