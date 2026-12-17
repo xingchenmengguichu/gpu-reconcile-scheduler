@@ -242,7 +242,7 @@ func TestStatusClaimsAreConsistent(t *testing.T) {
 			t.Errorf("%s is not marked done in the gap register: %s", id, row)
 		}
 	}
-	for _, id := range []string{"G-26", "G-97"} {
+	for _, id := range []string{"G-97"} {
 		row := registerRow(t, string(register), id)
 		if !strings.HasSuffix(strings.TrimSpace(row), "| `open` |") {
 			t.Errorf("%s is not marked open in the gap register: %s", id, row)
@@ -254,8 +254,11 @@ func TestStatusClaimsAreConsistent(t *testing.T) {
 			t.Errorf("%s is not marked blocked (owner) in the gap register: %s", id, row)
 		}
 	}
-	if row := registerRow(t, string(register), "G-11"); !strings.HasSuffix(strings.TrimSpace(row), "| `in-progress` |") {
-		t.Errorf("G-11 is not marked in-progress: %s", row)
+	for _, id := range []string{"G-11", "G-26"} {
+		row := registerRow(t, string(register), id)
+		if !strings.HasSuffix(strings.TrimSpace(row), "| `in-progress` |") {
+			t.Errorf("%s is not marked in-progress: %s", id, row)
+		}
 	}
 
 	assessment, err := os.ReadFile(filepath.Join(root, "docs/architecture/assessment-2026-12.md"))

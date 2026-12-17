@@ -1,0 +1,265 @@
+// Command serve-etcd runs the admission HTTP service with an etcd-backed
+// linearizable lease store and leader election. It is separate from the
+// dependency-free root serve command so the file backend remains the default.
+package main
+
+import (
+	"context"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"strconv"
+	"strings"
+	"sync/atomic"
+	"syscall"
+	"time"
+
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/backends/etcd"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/admission"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/lease"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/reconcile"
+)
+
+func main() {
+	os.Exit(run(os.Args[1:], os.Stderr))
+}
+
+func run(args []string, stderr io.Writer) int {
+	fs := flag.NewFlagSet("serve-etcd", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	addr := fs.String("addr", ":8080", "listen address")
+	endpointsFlag := fs.String("etcd-endpoints", os.Getenv("ETCD_ENDPOINTS"), "comma-separated etcd endpoints")
+	prefix := fs.String("etcd-prefix", "", "etcd key prefix (required)")
+	holder := fs.String("etcd-holder", defaultHolder(), "unique holder identity for this replica")
+	ttl := fs.Duration("etcd-ttl", 10*time.Second, "leader election TTL")
+	dialTimeout := fs.Duration("etcd-dial-timeout", 5*time.Second, "etcd dial timeout")
+	etcdOpTimeout := fs.Duration("etcd-operation-timeout", 5*time.Second, "etcd read/commit timeout")
+	etcdCA := fs.String("etcd-ca", "", "etcd CA bundle file")
+	etcdCert := fs.String("etcd-cert", "", "etcd client certificate file")
+	etcdKey := fs.String("etcd-key", "", "etcd client key file")
+	snapshot := fs.String("telemetry-snapshot", "", "trusted telemetry snapshot file for admission cards")
+	snapshotDir := fs.String("telemetry-dir", "", "directory of trusted *.json telemetry snapshots")
+	allowRequestCards := fs.Bool("allow-request-cards", false, "UNSAFE: accept cards from request bodies")
+	margin := fs.Int64("margin-mib", 512, "reconciliation margin in MiB")
+	maxAge := fs.Duration("max-age", 10*time.Second, "maximum telemetry sample age; zero disables")
+	idleAfter := fs.Duration("idle-after", 5*time.Minute, "expire active leases idle for at least this duration; 0 disables")
+	retention := fs.Duration("retention", 0, "remove terminal leases ended older than this duration; 0 disables")
+	interval := fs.Duration("interval", 30*time.Second, "reclaim loop interval")
+	operationTimeout := fs.Duration("operation-timeout", 5*time.Second, "bound ordinary store operations waiting for locks")
+	tlsCert := fs.String("tls-cert", "", "TLS certificate file; requires -tls-key")
+	tlsKey := fs.String("tls-key", "", "TLS key file; requires -tls-cert")
+	authToken := fs.String("auth-token", os.Getenv("ADMISSION_AUTH_TOKEN"), "shared bearer token; empty disables authentication")
+	authConfig := fs.String("auth-config", "", "JSON file with named callers {name,token,tenants}; replaces -auth-token")
+	if err := fs.Parse(args); err != nil {
+		if err == flag.ErrHelp {
+			return 0
+		}
+		return 2
+	}
+	endpoints := splitEndpoints(*endpointsFlag)
+	if len(endpoints) == 0 {
+		fmt.Fprintln(stderr, "serve-etcd: -etcd-endpoints is required")
+		return 2
+	}
+	if strings.TrimSpace(*prefix) == "" {
+		fmt.Fprintln(stderr, "serve-etcd: -etcd-prefix is required")
+		return 2
+	}
+	if strings.TrimSpace(*holder) == "" {
+		fmt.Fprintln(stderr, "serve-etcd: -etcd-holder must not be empty")
+		return 2
+	}
+	if *ttl < time.Second {
+		fmt.Fprintln(stderr, "serve-etcd: -etcd-ttl must be at least 1s")
+		return 2
+	}
+	if *dialTimeout <= 0 || *etcdOpTimeout <= 0 {
+		fmt.Fprintln(stderr, "serve-etcd: etcd timeouts must be > 0")
+		return 2
+	}
+	*snapshot = cleanPath(*snapshot)
+	*snapshotDir = cleanPath(*snapshotDir)
+	*authConfig = cleanPath(*authConfig)
+	*etcdCA = cleanPath(*etcdCA)
+	*etcdCert = cleanPath(*etcdCert)
+	*etcdKey = cleanPath(*etcdKey)
+	*tlsCert = cleanPath(*tlsCert)
+	*tlsKey = cleanPath(*tlsKey)
+	if *snapshot != "" && *snapshotDir != "" {
+		fmt.Fprintln(stderr, "serve-etcd: -telemetry-snapshot and -telemetry-dir are mutually exclusive")
+		return 2
+	}
+	if *allowRequestCards && (*snapshot != "" || *snapshotDir != "") {
+		fmt.Fprintln(stderr, "serve-etcd: -allow-request-cards cannot be combined with a telemetry snapshot source")
+		return 2
+	}
+	if !*allowRequestCards && *snapshot == "" && *snapshotDir == "" {
+		fmt.Fprintln(stderr, "serve-etcd: -telemetry-snapshot or -telemetry-dir is required (or explicit -allow-request-cards)")
+		return 2
+	}
+	if (*tlsCert == "") != (*tlsKey == "") {
+		fmt.Fprintln(stderr, "serve-etcd: both -tls-cert and -tls-key are required for TLS")
+		return 2
+	}
+	if (*etcdCert == "") != (*etcdKey == "") {
+		fmt.Fprintln(stderr, "serve-etcd: both -etcd-cert and -etcd-key are required for etcd client TLS")
+		return 2
+	}
+	if *margin < 0 || *maxAge < 0 || *idleAfter < 0 || *retention < 0 {
+		fmt.Fprintln(stderr, "serve-etcd: margin and duration flags must be >= 0")
+		return 2
+	}
+	if *interval <= 0 {
+		fmt.Fprintln(stderr, "serve-etcd: -interval must be > 0")
+		return 2
+	}
+	if *operationTimeout < 0 {
+		fmt.Fprintln(stderr, "serve-etcd: -operation-timeout must be >= 0")
+		return 2
+	}
+	if *authConfig != "" && *authToken != "" {
+		fmt.Fprintln(stderr, "serve-etcd: -auth-config and -auth-token are mutually exclusive")
+		return 2
+	}
+	var callers []admission.Caller
+	if *authConfig != "" {
+		loaded, err := admission.LoadCallersFile(*authConfig)
+		if err != nil {
+			fmt.Fprintf(stderr, "serve-etcd: %v\n", err)
+			return 1
+		}
+		callers = loaded
+	}
+	etcdTLS, err := loadEtcdTLS(*etcdCA, *etcdCert, *etcdKey)
+	if err != nil {
+		fmt.Fprintf(stderr, "serve-etcd: %v\n", err)
+		return 1
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	backend, err := etcd.New(ctx, etcd.Config{
+		Endpoints:        endpoints,
+		Prefix:           *prefix,
+		Holder:           *holder,
+		TTL:              *ttl,
+		DialTimeout:      *dialTimeout,
+		OperationTimeout: *etcdOpTimeout,
+		TLS:              etcdTLS,
+		Username:         os.Getenv("ETCD_USERNAME"),
+		Password:         os.Getenv("ETCD_PASSWORD"),
+	})
+	if err != nil {
+		fmt.Fprintf(stderr, "serve-etcd: %v\n", err)
+		return 1
+	}
+	store, err := lease.OpenStoreWithBackend(backend)
+	if err != nil {
+		_ = backend.Close()
+		fmt.Fprintf(stderr, "serve-etcd: %v\n", err)
+		return 1
+	}
+	var cards admission.CardSource
+	if !*allowRequestCards {
+		cards = admission.SnapshotCardSource{Path: *snapshot, Dir: *snapshotDir}
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	var lostLeadership atomic.Bool
+	go func() {
+		select {
+		case <-backend.Done():
+			lostLeadership.Store(true)
+			cancel()
+		case <-runCtx.Done():
+		}
+	}()
+	runErr := admission.Run(runCtx, admission.ServerOptions{
+		Addr:              *addr,
+		Store:             store,
+		Gate:              reconcile.Gate{MarginMiB: *margin, MaxAgeMillis: maxAge.Milliseconds()},
+		Cards:             cards,
+		AllowRequestCards: *allowRequestCards,
+		Token:             *authToken,
+		Callers:           callers,
+		TLSCert:           *tlsCert,
+		TLSKey:            *tlsKey,
+		IdleAfterMillis:   idleAfter.Milliseconds(),
+		RetentionMillis:   retention.Milliseconds(),
+		Interval:          *interval,
+		OperationTimeout:  *operationTimeout,
+		Holder:            *holder,
+	})
+	closeErr := backend.Close()
+	if runErr != nil {
+		fmt.Fprintf(stderr, "serve-etcd: %v\n", runErr)
+		return 1
+	}
+	if closeErr != nil {
+		fmt.Fprintf(stderr, "serve-etcd: %v\n", closeErr)
+		return 1
+	}
+	if lostLeadership.Load() {
+		fmt.Fprintln(stderr, "serve-etcd: leadership lost; stopped serving")
+		return 1
+	}
+	return 0
+}
+
+func splitEndpoints(raw string) []string {
+	var endpoints []string
+	for _, endpoint := range strings.Split(raw, ",") {
+		if trimmed := strings.TrimSpace(endpoint); trimmed != "" {
+			endpoints = append(endpoints, trimmed)
+		}
+	}
+	return endpoints
+}
+
+func cleanPath(path string) string {
+	if path == "" {
+		return ""
+	}
+	return filepath.Clean(path)
+}
+
+func defaultHolder() string {
+	host, _ := os.Hostname()
+	if host == "" {
+		host = "replica"
+	}
+	var buf [8]byte
+	_, _ = rand.Read(buf[:])
+	return host + "-" + strconv.Itoa(os.Getpid()) + "-" + fmt.Sprintf("%x", buf[:])
+}
+
+func loadEtcdTLS(caFile, certFile, keyFile string) (*tls.Config, error) {
+	if caFile == "" && certFile == "" && keyFile == "" {
+		return nil, nil
+	}
+	cfg := &tls.Config{MinVersion: tls.VersionTLS12}
+	if caFile != "" {
+		pem, err := os.ReadFile(caFile)
+		if err != nil {
+			return nil, fmt.Errorf("read etcd CA: %w", err)
+		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(pem) {
+			return nil, fmt.Errorf("etcd CA file contains no certificates")
+		}
+		cfg.RootCAs = pool
+	}
+	if certFile != "" {
+		pair, err := tls.LoadX509KeyPair(certFile, keyFile)
+		if err != nil {
+			return nil, fmt.Errorf("load etcd client certificate: %w", err)
+		}
+		cfg.Certificates = []tls.Certificate{pair}
+	}
+	return cfg, nil
+}

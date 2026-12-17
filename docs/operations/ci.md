@@ -9,7 +9,7 @@ on every other CI job and fails when a dependency reports `failure`,
 the gate. Adding a job to `ci.yml` does not require a ruleset edit as long as
 the gate depends on it. `dependency review` and `codeql gate` are always-on
 separate contexts: dependency review runs on every pull request, and `codeql gate`
-is the aggregate gate over the root, kube-scheduler, and DRA analyses.
+is the aggregate gate over the root, kube-scheduler, DRA, and etcd-backend analyses.
 
 The gate does not run a test itself. It reads `needs.<job>.result`; a job that
 prints `continue-on-error` green still counts as success at the gate, so the
@@ -25,12 +25,13 @@ workflow avoids `continue-on-error` for correctness checks such as staticcheck.
 | `ci` | `layout guard` | inside `ci/repository guards` | none | - | via `repository guards` |
 | `ci` | `plugin module` | same as `ci`; no path filter | none; untagged and `k8s`-tagged vet/build/test run with the race detector on every event | - | yes |
 | `ci` | `dra module` | same as `ci`; no path filter | none; nested DRA vet/test run with the race detector on every event | - | yes |
-| `ci` | `lint` | same as `ci` | none; root govulncheck, root and nested golangci-lint, plus `goreleaser check` and actionlint | - | yes |
+| `ci` | `etcd backend` | same as `ci`; no path filter | none; nested etcd backend vet/build/race tests; real-etcd integration test skips without `ETCD_ENDPOINT` | - | yes |
+| `ci` | `lint` | same as `ci` | none; root/nested govulncheck, root and nested golangci-lint, plus `goreleaser check` and actionlint | - | yes |
 | `ci` | `observability assets` | same as `ci` | individual steps print a notice when a file or Docker is absent; the job stays green | intentional | yes |
 | `ci` | `dco sign-off` | pull request only | push and dispatch; job-level `if` | intentional | yes; skip allowed only on non-PR events |
 | `ci` | `ci gate` | after every `ci` job; `if: always()` | none | - | it is the context |
 | `labels` | `apply labels` | pull request opened, synchronize, reopened, ready for review | fork pull requests; job-level same-repo guard | intentional | no |
-| `codeql` | `codeql gate` (aggregate over `analyze go (root)`, `analyze go (kube-scheduler)`, `analyze go (dra-driver)`) | push and pull request to `main`/`dev`, weekly schedule | none | - | no; required context |
+| `codeql` | `codeql gate` (aggregate over `analyze go (root)`, `analyze go (kube-scheduler)`, `analyze go (dra-driver)`, `analyze go (etcd-backend)`) | push and pull request to `main`/`dev`, weekly schedule | none | - | no; required context |
 | `dependency review` | `dependency review` | pull request | none | - | no; required context |
 | `e2e` | `kind extender smoke` | push to `main` with paths, pull request with paths and `labeled`, dispatch | no workflow run when the path filter does not match; steps skip with a notice when Docker or kind is absent. Runs `run.sh`, `capacity.sh`, and `collector.sh` | intentional | no |
 | `dra-e2e` | `kind DRA conformance` / `kind DRA multi-node` | push to `main` with paths, pull request with paths, dispatch | no run when the path filter does not match; steps skip when Docker or kind is absent | intentional | no |
@@ -65,7 +66,7 @@ skipped step is visible only inside the log.
 
 The gate accepts a successful job, or `dco sign-off` skipped on a
 non-pull-request event. A skipped `build and test`, `repository guards`,
-`plugin module`, `dra module`, `lint`, or `observability assets` result, or a
+`plugin module`, `dra module`, `etcd backend`, `lint`, or `observability assets` result, or a
 skipped `dco sign-off` on a pull request, is a gate failure. The gate never
 treats an absent workflow as either one: if a required check is missing, the
 ruleset blocks the merge because that required context is not reported at all.
@@ -125,8 +126,8 @@ This is the tested build and fixture matrix, not a claim about live clusters:
 kube-scheduler conformance on a real cluster remains G-30, and the DRA devices
 remain synthetic. `release.yml` runs `hack/verify-release.sh` (the full local
 `make verify-all`, including nested module and tagged plugin checks) before
-artifacts are built, and CodeQL analyzes the root, kube-scheduler, and DRA
-modules in separate matrix jobs.
+artifacts are built, and CodeQL analyzes the root, kube-scheduler, DRA, and
+etcd-backend modules in separate matrix jobs.
 
 ## Plugin module reality
 
@@ -182,7 +183,7 @@ bash hack/verify-dco.sh            # sign-off on BASE..HEAD
 bash test/release/run.sh           # release helper script tests
 bash hack/verify-release.sh --dry-run  # tag/version preconditions without gates
 make verify                        # formatting, vet, tests, guards, assets, demo, shell syntax
-make verify-plugins                # nested plugin/DRA modules; requires Go >= 1.26
+make verify-plugins                # nested plugin/DRA/etcd modules; requires Go >= 1.26
 make verify-all                    # verify + verify-plugins
 ```
 
@@ -191,7 +192,7 @@ make verify-all                    # verify + verify-plugins
 `verify-chart-version.sh`, and `test/release/run.sh`), `shell-check` (`bash -n`
 on every `hack/` and `test/` script), and skips tool-dependent checks with a
 notice when a binary is absent. `verify-plugins` runs the nested module checks
-that `ci/plugin module` and `ci/dra module` run. Neither target runs GitHub
+that `ci/plugin module`, `ci/dra module`, and `ci/etcd backend` run. Neither target runs GitHub
 Actions; the `ci gate` result remains the authoritative record for a pull
 request.
 
