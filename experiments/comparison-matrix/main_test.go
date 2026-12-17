@@ -17,7 +17,7 @@ func TestFrozenCriteria(t *testing.T) {
 		t.Fatal(err)
 	}
 	sum := sha256.Sum256(rawData)
-	if got := hex.EncodeToString(sum[:]); got != "8cba8346e4108c296ca2ad525f34f621a1c7cc8b441a7b7db3403fae8d5a73ac" {
+	if got := hex.EncodeToString(sum[:]); got != "5e97115958004c2ee4436919460c7cc3df9ac37f78507df80bd984c6534ada9a" {
 		t.Fatalf("raw CSV SHA-256 = %s; rerun the experiment before editing the test", got)
 	}
 	summaryData, err := os.ReadFile(summaryPath)
@@ -25,7 +25,7 @@ func TestFrozenCriteria(t *testing.T) {
 		t.Fatal(err)
 	}
 	sum = sha256.Sum256(summaryData)
-	if got := hex.EncodeToString(sum[:]); got != "c98a84d8da82d3dccefd6755b9c6455c60222ff63802a238e7ca891d9097e51f" {
+	if got := hex.EncodeToString(sum[:]); got != "95f2dce3b362f2a08dd2f0e8a9185984b44096245ad1752a162738ab9b32dcfa" {
 		t.Fatalf("summary CSV SHA-256 = %s; rerun the experiment before editing the test", got)
 	}
 

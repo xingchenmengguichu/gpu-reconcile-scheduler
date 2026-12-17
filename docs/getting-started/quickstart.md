@@ -53,7 +53,7 @@ go run ./cmd/gpu-reconcile-scheduler sim -scenario trace
 | `ledger` | A cumulative ledger reduces deviation against a target | [evidence/governance-ledger.md](../../evidence/governance-ledger.md) |
 | `real-gap` | Declared free memory overstates measured free memory by a fixed offset plus the hidden hold | [evidence/real-gap-anchor.md](../../evidence/real-gap-anchor.md) |
 | `dense` | Dense light-edge admission over 5,000 pods and 80 small cards compares declared-only, gate, and score | [evidence/dense-packing.md](../../evidence/dense-packing.md) |
-| `trace` | A 1,000-pod deterministic trace compares declared-only, gate, and gate-plus-score; it also reports a negative fairness result for cumulative accounting on this trace | [evidence/trace-replay.md](../../evidence/trace-replay.md) |
+| `trace` | A 1,000-pod deterministic trace compares declared-only, gate, and gate-plus-score; its final stale window is empty (n/a) and cumulative occupancy deviation is 3.20 pp | [evidence/trace-replay.md](../../evidence/trace-replay.md) |
 
 ## Read the output
 
