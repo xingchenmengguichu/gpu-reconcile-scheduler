@@ -1,0 +1,37 @@
+name: resolve image digests (temporary)
+
+on:
+  pull_request:
+    branches: [dev]
+
+permissions:
+  contents: read
+
+jobs:
+  resolve:
+    name: resolve image digests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Resolve manifest-list digests
+        run: |
+          set -u
+          refs=(
+            "docker.io/library/golang:1.27"
+            "docker.io/nvidia/cuda:12.4.0-base-ubuntu22.04"
+            "docker.io/library/busybox:1.36"
+            "docker.io/curlimages/curl:8.11.0"
+            "docker.io/prom/prometheus:v2.55.1"
+            "docker.io/prom/alertmanager:v0.27.0"
+            "docker.io/grafana/grafana:11.4.0"
+            "registry.k8s.io/pause:3.9"
+            "registry.k8s.io/kube-scheduler:v1.35.8"
+          )
+          for ref in "${refs[@]}"; do
+            echo "=== ${ref} ==="
+            docker buildx imagetools inspect "$ref" 2>&1 || true
+            echo
+          done
