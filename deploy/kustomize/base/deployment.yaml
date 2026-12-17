@@ -38,7 +38,7 @@ spec:
           # This tag is a placeholder from the release version. The repository
           # does not publish images; an overlay or `kubectl set image` must
           # point at a registry the cluster can pull before applying the base.
-          image: ghcr.io/xingchenmengguichu/gpu-reconcile-scheduler:0.0.6
+          image: ghcr.io/xingchenmengguichu/gpu-reconcile-scheduler:0.0.7
           imagePullPolicy: IfNotPresent
           ports:
             - name: http

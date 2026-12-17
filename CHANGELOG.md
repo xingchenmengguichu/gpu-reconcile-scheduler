@@ -6,6 +6,8 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+## [0.0.7] - 2026-12-17
+
 ### Added
 
 - Required CI contexts (G-11, owner-approved and live): `main` and `dev` require `ci gate`, `dependency review`, and an aggregate `codeql gate` job over the root, kube-scheduler, DRA, and etcd-backend analyses; path-filtered e2e/DRA e2e stay optional, Scorecard stays outside PR contexts, and 0 approvals/CODEOWNERS routing remain while solo. `hack/verify-ruleset.sh` checks the exact three-context set and maps each context to its workflow.

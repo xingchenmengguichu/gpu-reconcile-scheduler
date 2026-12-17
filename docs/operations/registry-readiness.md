@@ -1,15 +1,15 @@
 # Registry and release readiness checklist (owner-gated)
 
-> Status: preparation only ｜ last updated: 2026-12-17.
+> Status: v0.0.7 release approved without registry push ｜ last updated: 2026-12-17.
 >
-> This page prepares G-07. Releases are paused: do not bump `VERSION`, create a
-> tag, push an image, publish a release, or modify the chart release. Any
-> registry action needs the owner's explicit approval for that item and the
-> target digest.
+> This page prepares G-07. The owner approved cutting v0.0.7 as a GitHub
+> Release without a registry push on 2026-12-17. Do not push an image or publish
+> to a registry without separate item-by-item approval and a target digest.
 
 ## Current boundary
 
-`VERSION` 0.0.6 and the chart/values agree. v0.0.6 is published with binaries,
+`VERSION` 0.0.7 and the chart/values agree. v0.0.7 is the approved release
+commit; v0.0.6 remains the previously published release with binaries,
 checksums with a sigstore bundle, source and per-image SBOMs, signed OCI
 archives, and the Helm chart. There is no published registry image and no
 digest-pinned chart default; the chart's `image.tag` is a tag, not a digest,
@@ -20,10 +20,9 @@ workflow builds the extender, partition, and DRA-driver images via
 `hack/build-images.sh` (the single image-list source) as multi-arch OCI
 archives plus single-platform `linux/amd64` archives for per-image SBOMs,
 generates source and per-image SPDX SBOMs, writes a complete release manifest
-and checksums, and signs all image archives plus `checksums.txt`; no new release
-has been cut with these packaging changes. The chart fails fast if
-`collector.enabled=true` without an explicit `collector.image.repository` and
-`collector.image.tag`.
+and checksums, and signs all image archives plus `checksums.txt`. The chart
+fails fast if `collector.enabled=true` without an explicit
+`collector.image.repository` and `collector.image.tag`.
 
 Packaging boundaries:
 

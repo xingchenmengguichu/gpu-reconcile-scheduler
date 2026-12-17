@@ -2,7 +2,7 @@
 
 `VERSION` is the single source of truth for the release version. Every tag, image, chart, and citation derives from it.
 
-> Releases are currently paused and owner-gated. Do not bump `VERSION`, create a tag, publish a release, or push an image without the owner's explicit approval for that release. See [registry-readiness.md](docs/operations/registry-readiness.md).
+> Releases are owner-gated. The owner approved cutting v0.0.7 as a GitHub Release without a registry push on 2026-12-17; any future release, tag, or image push still requires explicit approval for that release. See [registry-readiness.md](docs/operations/registry-readiness.md).
 
 ## Release sequence (dev -> main -> tag)
 
@@ -57,13 +57,14 @@ One version string appears in several places. They move together in the same rel
 
 | Artifact | Value |
 |---|---|
-| `VERSION` | `0.0.6` |
-| Git tag | `v0.0.6` |
-| Container image tag | `0.0.6` |
-| Helm chart `version` | `0.0.6` |
-| Helm chart `appVersion` | `0.0.6` |
-| `CITATION.cff` `version` | `0.0.6` |
-| Kustomize base image tag | `0.0.6` |
+| `VERSION` | `0.0.7` |
+| Git tag | `v0.0.7` |
+| Container image tag | `0.0.7` |
+| Helm chart `version` | `0.0.7` |
+| Helm chart `appVersion` | `0.0.7` |
+| `CITATION.cff` `version` | `0.0.7` |
+| Kustomize base image tag | `0.0.7` |
+| Kustomize admission image tag | `0.0.7` |
 
 Compare the values before tagging. `bash hack/verify-chart-version.sh` checks
 `VERSION`, the chart, `values.yaml`, `CITATION.cff`, and the Kustomize base. A

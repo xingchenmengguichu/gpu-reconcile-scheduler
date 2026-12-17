@@ -17,7 +17,7 @@ This roadmap is directional, not a commitment. Items move when tests, evidence, 
 | Gang and preemption planning | Beta | All-or-none planning, victim selection, and transactional preemption executor over injected hooks; not wired to a cluster |
 | Real GPU validation | Single-card anchor | No production or multi-node claim |
 
-Branch, release, and build state (2026-12-17): `main` still points at the v0.0.6 integration commit (2026-12-12) and is behind the active `dev` branch; releases are paused by owner decision. CI tests with Go 1.27.5; the root module declares Go 1.24, `plugins/kube-scheduler` Go 1.25, and `plugins/dra-driver` Go 1.26 (`make verify-plugins` needs Go >= 1.26). The goal-to-code/test/evidence map and owner decision summary are in [requirements traceability](docs/architecture/requirements-traceability.md).
+Branch, release, and build state (2026-12-17): `VERSION` is 0.0.7; the owner approved v0.0.7 as a GitHub Release without a registry push, and `main` is updated from `dev` for that release. CI tests with Go 1.27.5; the root module declares Go 1.24, while `plugins/kube-scheduler`, `plugins/dra-driver`, and `backends/etcd` declare Go 1.26 (`make verify-plugins` needs Go >= 1.26). The goal-to-code/test/evidence map and owner decision summary are in [requirements traceability](docs/architecture/requirements-traceability.md).
 
 ## Now
 
