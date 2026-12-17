@@ -38,6 +38,7 @@ type idleState struct {
 	score         float64
 	buffered      bool
 	bufferedSince int64
+	lastSeen      int64
 }
 
 // IdleCUSUM is an opt-in sequential idle detector over a normalized activity
@@ -53,12 +54,13 @@ type idleState struct {
 // capacity. The fixed-window Executor.Reclaim path remains the default; this
 // detector is not wired into a shipped service and has no real SM source.
 type IdleCUSUM struct {
-	exec      *Executor
-	mu        sync.Mutex
-	cfg       IdleCUSUMConfig
-	kappa     float64
-	threshold float64
-	states    map[string]*idleState
+	exec         *Executor
+	mu           sync.Mutex
+	cfg          IdleCUSUMConfig
+	kappa        float64
+	threshold    float64
+	states       map[string]*idleState
+	observations uint64
 }
 
 // NewIdleCUSUM creates an opt-in idle detector over exec. The caller must
@@ -108,6 +110,10 @@ func NewIdleCUSUM(exec *Executor, cfg IdleCUSUMConfig) (*IdleCUSUM, error) {
 func (r *IdleCUSUM) Score(leaseID string) float64 {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if !r.liveLease(leaseID) {
+		delete(r.states, leaseID)
+		return 0
+	}
 	if state := r.states[leaseID]; state != nil {
 		return state.score
 	}
@@ -118,8 +124,42 @@ func (r *IdleCUSUM) Score(leaseID string) float64 {
 func (r *IdleCUSUM) Buffered(leaseID string) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if !r.liveLease(leaseID) {
+		delete(r.states, leaseID)
+		return false
+	}
 	state := r.states[leaseID]
 	return state != nil && state.buffered
+}
+
+// liveLease reports whether leaseID is still active or pending. The caller
+// holds r.mu; lease.Manager has its own lock and never calls back into the
+// detector, so this lock order is safe.
+func (r *IdleCUSUM) liveLease(leaseID string) bool {
+	if r.exec == nil || r.exec.Leases == nil || leaseID == "" {
+		return false
+	}
+	l, ok := r.exec.Leases.Get(leaseID)
+	return ok && (l.State == model.LeaseActive || l.State == model.LeasePending)
+}
+
+// pruneLocked drops detector state for leases that are no longer live. The
+// caller holds r.exec.mu and r.mu.
+func (r *IdleCUSUM) pruneLocked() {
+	if len(r.states) == 0 || r.exec == nil || r.exec.Leases == nil {
+		return
+	}
+	live := make(map[string]struct{})
+	for _, l := range r.exec.Leases.List() {
+		if l.State == model.LeaseActive || l.State == model.LeasePending {
+			live[l.ID] = struct{}{}
+		}
+	}
+	for leaseID := range r.states {
+		if _, ok := live[leaseID]; !ok {
+			delete(r.states, leaseID)
+		}
+	}
 }
 
 // Observe advances the detector for one lease with one normalized activity
@@ -131,22 +171,39 @@ func (r *IdleCUSUM) Observe(leaseID string, sample float64, nowMillis int64) (Id
 	if leaseID == "" {
 		return IdleNone, fmt.Errorf("execute: idle CUSUM requires a lease id")
 	}
+	if nowMillis < 0 {
+		return IdleNone, fmt.Errorf("execute: idle CUSUM requires nowMillis >= 0")
+	}
 	if math.IsNaN(sample) || math.IsInf(sample, 0) || sample < 0 || sample > 1 {
 		return IdleNone, fmt.Errorf("execute: idle CUSUM sample %v outside 0..1", sample)
 	}
-	r.mu.Lock()
-	defer r.mu.Unlock()
+	// Match the executor transaction lock order: mutations and WithTransaction
+	// callbacks hold exec.mu before any detector read (for example Score).
 	r.exec.mu.Lock()
 	defer r.exec.mu.Unlock()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.observations++
+	if r.observations%256 == 0 {
+		r.pruneLocked()
+	}
 	lease, ok := r.exec.Leases.Get(leaseID)
 	if !ok || (lease.State != model.LeaseActive && lease.State != model.LeasePending) {
 		delete(r.states, leaseID)
 		return IdleNone, nil
 	}
+	if nowMillis < lease.StartMillis || nowMillis < lease.LastActiveMillis {
+		return IdleNone, fmt.Errorf("execute: idle CUSUM clock %d precedes lease %q activity", nowMillis, leaseID)
+	}
 	state := r.states[leaseID]
 	if state == nil {
-		state = &idleState{}
+		state = &idleState{lastSeen: nowMillis}
 		r.states[leaseID] = state
+	} else {
+		if nowMillis < state.lastSeen {
+			return IdleNone, fmt.Errorf("execute: idle CUSUM clock %d regressed from %d", nowMillis, state.lastSeen)
+		}
+		state.lastSeen = nowMillis
 	}
 	if state.buffered {
 		if sample >= r.cfg.BusyThreshold {
