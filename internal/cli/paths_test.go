@@ -11,8 +11,7 @@ func TestCleanCLIPath(t *testing.T) {
 		t.Fatalf("cleanCLIPath(empty) = %q, want empty", got)
 	}
 	raw := filepath.Join(t.TempDir(), "sub", "..", "leases.json") + string(filepath.Separator)
-	want := filepath.Join(filepath.Dir(filepath.Dir(raw)), "leases.json")
-	want = filepath.Clean(strings.TrimSuffix(raw, string(filepath.Separator)))
+	want := filepath.Clean(strings.TrimSuffix(raw, string(filepath.Separator)))
 	if got := cleanCLIPath(raw); got != want {
 		t.Fatalf("cleanCLIPath(%q) = %q, want %q", raw, got, want)
 	}
