@@ -138,6 +138,25 @@ sed -e "s|IMAGE_PLACEHOLDER|$EXTENDER_IMAGE|g" test/e2e/kind/capacity-extender.y
 kubectl -n "$NAMESPACE" apply -f "$tmp/extender.yaml"
 kubectl -n "$NAMESPACE" rollout status deployment/gpu-reconcile-capacity --timeout=180s
 
+# Wait for the Service endpoint and kube-proxy routing before starting the
+# collector Job. rollout status covers the main HTTP listener; the admin port
+# Service path can lag briefly and a one-shot collector Job would fail on the
+# first connection refusal instead of testing ingestion.
+admin_endpoint=""
+for _ in $(seq 1 60); do
+  admin_endpoint="$(kubectl -n "$NAMESPACE" get endpoints gpu-reconcile-capacity -o jsonpath='{.subsets[0].addresses[0].ip}' 2>/dev/null || true)"
+  if [ -n "$admin_endpoint" ]; then
+    break
+  fi
+  sleep 1
+done
+if [ -z "$admin_endpoint" ]; then
+  echo "e2e: gpu-reconcile-capacity has no ready Service endpoint" >&2
+  kubectl -n "$NAMESPACE" describe endpoints gpu-reconcile-capacity >&2 || true
+  exit 1
+fi
+sleep 2
+
 kubectl -n "$NAMESPACE" create configmap collector-fixture-free \
   --from-literal=gpu.csv='0, 4096, 0, 4096' \
   --dry-run=client -o yaml | kubectl apply -f -
@@ -153,7 +172,7 @@ kind: Job
 metadata:
   name: $name
 spec:
-  backoffLimit: 0
+  backoffLimit: 2
   template:
     metadata:
       labels:
@@ -228,6 +247,8 @@ wait_job() {
     kubectl -n "$NAMESPACE" get pods -l "job-name=$name" -o wide >&2 || true
     kubectl -n "$NAMESPACE" describe pods -l "job-name=$name" >&2 || true
     kubectl -n "$NAMESPACE" logs -l "job-name=$name" --tail=100 >&2 || true
+    kubectl -n "$NAMESPACE" get endpoints gpu-reconcile-capacity -o yaml >&2 || true
+    kubectl -n "$NAMESPACE" logs deployment/gpu-reconcile-capacity --tail=100 >&2 || true
     exit 1
   fi
   kubectl -n "$NAMESPACE" logs "job/$name" --tail=20
