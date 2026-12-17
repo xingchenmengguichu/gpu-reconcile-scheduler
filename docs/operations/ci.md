@@ -17,7 +17,7 @@ workflow avoids `continue-on-error` for correctness checks such as staticcheck.
 | Workflow | Job | Trigger | Normal skip condition | Intentional | In `ci gate` |
 |---|---|---|---|---|---|
 | `ci` | `build and test` | push to `main`/`dev`, pull request to `main`/`dev`, dispatch | none | - | yes |
-| `ci` | `repository guards` | same as `ci` | none; includes the main PR source guard, guards, LICENSE check, shell syntax check, and release helper tests | - | yes |
+| `ci` | `repository guards` | same as `ci` | none; includes the main PR source guard, guards (naming, layout, action pins, sensitive, links, rulesets, chart version), LICENSE check, shell syntax check, and release helper tests | - | yes |
 | `ci` | `main pull request source guard` | inside `ci/repository guards` when base is `main` | non-`main` base or non-PR events; step-level `if` | intentional step skip | via `repository guards` |
 | `ci` | `layout guard` | inside `ci/repository guards` | none | - | via `repository guards` |
 | `ci` | `plugin module` | same as `ci`; no path filter | none; untagged and `k8s`-tagged vet/build/test run with the race detector on every event | - | yes |
@@ -171,6 +171,8 @@ BASE=origin/dev HEAD=HEAD bash hack/verify-dco.sh
 
 ```bash
 bash hack/verify-ruleset.sh        # ruleset JSON, ci gate, dev/tag rules
+bash hack/verify-action-pins.sh    # every workflow action pinned to a full commit SHA
+bash hack/verify-action-pins.sh --self-test  # guard logic self-test
 bash hack/verify-chart-version.sh  # VERSION == chart version == appVersion
 bash hack/verify-dco.sh            # sign-off on BASE..HEAD
 bash test/release/run.sh           # release helper script tests
@@ -200,25 +202,35 @@ ruleset changes only through the owner path in
 
 ## Action pinning, Dependabot, and base images
 
-All workflow actions use version tags (for example `actions/checkout@v4`, or a
-pinned release tag such as `ossf/scorecard-action@v2.6.0`) rather than full
-40-character commit SHAs. Full commit SHAs are not pinned in this change
-because no verified local SHA map was available; do not invent SHAs. This is a
-documented remaining supply-chain gap: pin the release path first in a
-follow-up PR using verified SHAs.
+All workflow `uses:` references in `.github/workflows/*.yml` are pinned to full
+40-character lowercase commit SHAs with a trailing version comment, for example
+`uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4`. Each
+tag or branch ref was resolved through the GitHub API and peeled to its commit;
+`actions/dependency-review-action@v4` resolves from the `v4` branch to its
+commit because no `v4` tag exists. Do not invent SHAs: re-resolve pins through
+the GitHub API when updating. `hack/verify-action-pins.sh` fails if any
+external action is not pinned to a 40-character lowercase hex commit SHA, runs
+in `make verify` and the `ci/repository guards` job, and has a small
+`--self-test` mode. The action-SHA portion of G-97 is addressed by this pin
+set; base-image digests and release-environment approvals remain open G-97
+items, and this change makes no broader secure-supply-chain claim.
 
 Dependabot entries in [`.github/dependabot.yml`](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/dev/.github/dependabot.yml)
 set `target-branch: dev`, so dependency and action updates land on `dev`.
-Dependabot PR #37 (the grouped GitHub Actions bump) is not merged as-is; port
-action updates in small PRs to `dev`, re-run the release dry-run workflow for
-release-path changes, and keep the guard/lint checks green.
+Dependabot can update the pinned SHAs and their trailing version comments
+through the `github-actions` ecosystem; review each update against
+`hack/verify-action-pins.sh` and re-run the release dry-run workflow for
+release-path changes. Dependabot PR #37 (the grouped GitHub Actions bump) is
+not merged as-is; port action updates in small PRs to `dev`, and keep the
+guard/lint checks green.
 
 Container base images in `deploy/images/` and the observability compose file
 use tags, not digest pins. Do not invent base-image digests. Updates arrive
 through the Dependabot `docker` ecosystem on `/deploy/images` targeting `dev`
 and are verified by image builds, the release dry-run, and the kind e2e.
-Digest pinning is a separate owner-approved change once verified digests are
-recorded.
+Base-image digest pinning remains an open G-97 item and is a separate
+owner-approved change once verified digests are recorded. Release-environment
+approvals also remain an open G-97 item in GitHub settings.
 
 ## Release verification and packaging
 
