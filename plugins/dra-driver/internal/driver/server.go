@@ -130,13 +130,15 @@ func (s *Server) NodeUnprepareResources(ctx context.Context, req *drapb.NodeUnpr
 	return resp, nil
 }
 
-// Recover replays the persisted prepared claims after a restart: each entry
-// whose device still exists at the recorded generation is re-bound through
-// the allocation core's pinned path and its CDI spec file is rewritten, so a
-// restart neither frees a device a running container still uses nor loses a
-// prepared claim. Entries that no longer match the published pool are dropped
-// with a warning; kubelet re-requests preparation for those claims and the
-// scheduler allocates against the new generation.
+// Recover replays the persisted prepared claims after a restart: every entry
+// must still name a device in the active pool at the recorded generation; each
+// is re-bound through the allocation core's pinned path and its CDI spec file
+// is rewritten, so a restart neither frees a device a running container still
+// uses nor loses a prepared claim. If any entry no longer matches the active
+// generation or device set, Recover fails closed before allocating or
+// rewriting anything, preserving old-generation state and CDI specs until an
+// operator resolves the claims. It never drops entries to make a device-set
+// change succeed.
 func (s *Server) Recover() error {
 	if s.state == nil {
 		return nil
@@ -147,43 +149,74 @@ func (s *Server) Recover() error {
 	if err != nil {
 		return fmt.Errorf("driver: load state: %w", err)
 	}
+	if len(entries) == 0 {
+		return nil
+	}
 	now := nowMillis()
 	type recoveryGroup struct {
 		claimUID string
 		prepared []PreparedDevice
-		dropped  []StateEntry
+	}
+	type plannedClaim struct {
+		group *recoveryGroup
+		core  dra.Claim
+		entry StateEntry
 	}
 	groups := make(map[string]*recoveryGroup)
 	order := make([]string, 0)
+	seenDevices := make(map[string]string, len(entries))
+	planned := make([]plannedClaim, 0, len(entries))
 	for _, entry := range entries {
+		slices, memoryMiB, generation, ok := s.capacityOf(entry.Pool, entry.Device)
+		if !ok {
+			return fmt.Errorf("driver: prepared claim %s references unknown device %s/%s; refusing to drop state", entry.ClaimUID, entry.Pool, entry.Device)
+		}
+		if generation != entry.Generation {
+			return fmt.Errorf("driver: prepared claim %s device %s/%s is recorded at generation %d but the active pool generation is %d; refusing to drop old-generation state", entry.ClaimUID, entry.Pool, entry.Device, entry.Generation, generation)
+		}
+		key := entry.Pool + "\x00" + entry.Device
+		if owner, duplicate := seenDevices[key]; duplicate {
+			return fmt.Errorf("driver: prepared claims %s and %s both reference device %s/%s; refusing to distribute one device twice", owner, entry.ClaimUID, entry.Pool, entry.Device)
+		}
+		seenDevices[key] = entry.ClaimUID
 		group, ok := groups[entry.ClaimUID]
 		if !ok {
 			group = &recoveryGroup{claimUID: entry.ClaimUID}
 			groups[entry.ClaimUID] = group
 			order = append(order, entry.ClaimUID)
 		}
-		slices, memoryMiB, generation, ok := s.capacityOf(entry.Pool, entry.Device)
-		if ok && generation == entry.Generation {
-			coreClaim := dra.Claim{
-				UID:        entry.ClaimUID + "/" + entry.Device,
-				PodUID:     entry.PodUID,
-				Node:       s.nodeName,
-				Slices:     slices,
-				MemoryMiB:  memoryMiB,
-				DeviceID:   entry.Device,
-				PoolID:     entry.Pool,
-				Generation: entry.Generation,
-			}
-			if _, err := s.allocator.Allocate(coreClaim, now); err == nil {
-				group.prepared = append(group.prepared, PreparedDevice{
-					PoolName: entry.Pool, DeviceName: entry.Device, Generation: entry.Generation,
-				})
-				continue
-			}
+		coreClaim := dra.Claim{
+			UID:        entry.ClaimUID + "/" + entry.Device,
+			PodUID:     entry.PodUID,
+			Node:       s.nodeName,
+			Slices:     slices,
+			MemoryMiB:  memoryMiB,
+			DeviceID:   entry.Device,
+			PoolID:     entry.Pool,
+			Generation: entry.Generation,
 		}
-		group.dropped = append(group.dropped, entry)
+		planned = append(planned, plannedClaim{group: group, core: coreClaim, entry: entry})
 	}
-	recovered, dropped := 0, 0
+	fresh := make([]string, 0, len(planned))
+	rollback := func() {
+		for _, uid := range fresh {
+			s.allocator.Release(uid)
+		}
+	}
+	for _, item := range planned {
+		_, existed := s.allocator.Get(item.core.UID)
+		if _, err := s.allocator.Allocate(item.core, now); err != nil {
+			rollback()
+			return fmt.Errorf("driver: recover prepared claim %s: %w", item.core.UID, err)
+		}
+		if !existed {
+			fresh = append(fresh, item.core.UID)
+		}
+		item.group.prepared = append(item.group.prepared, PreparedDevice{
+			PoolName: item.entry.Pool, DeviceName: item.entry.Device, Generation: item.entry.Generation,
+		})
+	}
+	recovered := 0
 	for _, claimUID := range order {
 		group := groups[claimUID]
 		sort.Slice(group.prepared, func(i, j int) bool {
@@ -192,27 +225,15 @@ func (s *Server) Recover() error {
 			}
 			return group.prepared[i].DeviceName < group.prepared[j].DeviceName
 		})
-		if len(group.prepared) > 0 {
-			// One claim can own several devices; write one complete CDI spec
-			// rather than overwriting it once per device.
-			if err := s.cdi.Write(claimUID, group.prepared); err != nil {
-				return fmt.Errorf("driver: rewrite CDI spec for claim %s: %w", claimUID, err)
-			}
-			recovered += len(group.prepared)
-		} else if err := s.cdi.Remove(claimUID); err != nil {
-			return fmt.Errorf("driver: remove stale CDI spec for claim %s: %w", claimUID, err)
+		// One claim can own several devices; write one complete CDI spec
+		// rather than overwriting it once per device.
+		if err := s.cdi.Write(claimUID, group.prepared); err != nil {
+			rollback()
+			return fmt.Errorf("driver: rewrite CDI spec for claim %s: %w", claimUID, err)
 		}
-		for _, entry := range group.dropped {
-			dropped++
-			if err := s.state.RemoveDropped(entry); err != nil {
-				return fmt.Errorf("driver: prune state: %w", err)
-			}
-			s.log.Warn("dropped stale prepared claim from state", "claim", entry.ClaimUID, "device", entry.Device, "generation", entry.Generation)
-		}
+		recovered += len(group.prepared)
 	}
-	if recovered+dropped > 0 {
-		s.log.Info("recovered prepared claims", "recovered", recovered, "dropped", dropped)
-	}
+	s.log.Info("recovered prepared claims", "recovered", recovered)
 	return nil
 }
 

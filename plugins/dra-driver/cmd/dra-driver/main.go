@@ -115,16 +115,19 @@ func run() error {
 	if publish {
 		sink := &driver.ClientSink{Slices: client.ResourceV1().ResourceSlices()}
 		publisher := driver.NewPublisher(driverName, nodeName, deviceCount, deviceMemoryMiB, allocator, sink, logger)
-		// Publish adopts the stored slice's generation or bumps the allocator
-		// when the device set changed, so a restart never republishes an older
-		// generation that existing allocations reference.
+		publisher.SetPreparedState(state)
+		// Publish adopts the stored slice's generation when the device set is
+		// unchanged, and refuses a device-set change or generation bump while
+		// persisted prepared claims still exist, so a restart never reuses a
+		// device a pre-restart container may still hold.
 		if err := publishWithRetry(ctx, publisher); err != nil {
 			return err
 		}
 	}
 
-	// Replay persisted prepared claims after the slice is in place: entries
-	// whose generation no longer matches are dropped there.
+	// Replay persisted prepared claims after the slice is in place: Recover
+	// fails closed if any entry no longer matches the active generation/device
+	// set instead of dropping old-generation state or CDI specs.
 	if err := server.Recover(); err != nil {
 		return err
 	}

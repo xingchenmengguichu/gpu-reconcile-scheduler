@@ -40,7 +40,25 @@ type Publisher struct {
 	devices    []resourceapi.Device
 	allocator  *dra.Allocator
 	sink       SliceSink
+	state      *StateStore
 	log        *slog.Logger
+}
+
+// SetPreparedState attaches the prepared-claim state store that Publish and
+// Refresh consult before changing the pool generation. While any prepared
+// claim is recorded, a device-set change or generation bump is refused because
+// the previous containers may still hold those devices; the state and CDI
+// specs are left intact until kubelet unprepares them.
+func (p *Publisher) SetPreparedState(store *StateStore) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.state = store
+}
+
+func (p *Publisher) preparedState() *StateStore {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.state
 }
 
 // NewPublisher seeds a publisher with count devices of the given memory. The
@@ -94,9 +112,15 @@ func SliceName(driverName, nodeName string) string {
 // set; publishing the devices at the old generation would be a no-op to DRA.
 // A stored slice ahead of the allocator is adopted so a restart never
 // republishes an older generation.
+//
+// When prepared-claim state is attached, Publish fails closed before changing
+// the pool or slice if any prepared claim exists and cannot be recovered at
+// the target generation/device set. It never drops old-generation state or
+// CDI specs to make a device-set change succeed.
 func (p *Publisher) Publish(ctx context.Context) error {
 	p.mu.Lock()
 	devices := append([]resourceapi.Device(nil), p.devices...)
+	state := p.state
 	p.mu.Unlock()
 
 	generation, err := p.generation()
@@ -107,26 +131,48 @@ func (p *Publisher) Publish(ctx context.Context) error {
 	if err != nil {
 		return fmt.Errorf("publisher: read slice %s: %w", p.sliceName, err)
 	}
+	var entries []StateEntry
+	if state != nil {
+		entries, err = state.Load()
+		if err != nil {
+			return fmt.Errorf("publisher: load prepared claims before publish: %w", err)
+		}
+	}
+	target := generation
+	replace := false
+	reason := ""
 	if existing != nil {
 		stored := existing.Spec.Pool.Generation
 		switch {
 		case !sameDeviceSet(existing.Spec.Devices, devices):
-			next := stored + 1
-			if next <= generation {
-				next = generation + 1
+			if len(entries) > 0 {
+				return fmt.Errorf("publisher: refusing to change the device set for pool %q: %d prepared claim(s) are still recorded; unprepare them before changing the device set", p.nodeName, len(entries))
 			}
-			if err := p.replacePool(next); err != nil {
-				return err
+			target = stored + 1
+			if target <= generation {
+				target = generation + 1
 			}
-			generation = next
-			p.log.Info("device set changed; bumped pool generation", "slice", p.sliceName, "generation", generation)
+			replace = true
+			reason = "device set changed; bumped pool generation"
 		case stored > generation:
-			if err := p.replacePool(stored); err != nil {
-				return err
-			}
-			generation = stored
-			p.log.Info("adopted stored pool generation", "slice", p.sliceName, "generation", generation)
+			target = stored
+			replace = true
+			reason = "adopted stored pool generation"
 		}
+	} else if len(entries) > 0 {
+		return fmt.Errorf("publisher: %d prepared claim(s) are recorded but ResourceSlice %s is missing; refusing to publish a fresh pool", len(entries), p.sliceName)
+	}
+	if len(entries) > 0 {
+		if err := p.validatePreparedEntries(entries, target, devices); err != nil {
+			return err
+		}
+	}
+	if replace {
+		if err := p.replacePool(target); err != nil {
+			return err
+		}
+		generation = target
+		p.log.Info(reason, "slice", p.sliceName, "generation", generation)
 	}
 	want := &resourceapi.ResourceSlice{
 		ObjectMeta: metav1.ObjectMeta{Name: p.sliceName},
@@ -141,6 +187,25 @@ func (p *Publisher) Publish(ctx context.Context) error {
 		return fmt.Errorf("publisher: ensure slice %s: %w", p.sliceName, err)
 	}
 	p.log.Info("published ResourceSlice", "slice", p.sliceName, "node", p.nodeName, "generation", generation, "devices", len(devices))
+	return nil
+}
+
+func (p *Publisher) validatePreparedEntries(entries []StateEntry, generation int64, devices []resourceapi.Device) error {
+	known := make(map[string]struct{}, len(devices))
+	for _, device := range devices {
+		known[device.Name] = struct{}{}
+	}
+	for _, entry := range entries {
+		if entry.Pool != p.nodeName {
+			return fmt.Errorf("publisher: prepared claim %s names pool %q, not node pool %q", entry.ClaimUID, entry.Pool, p.nodeName)
+		}
+		if _, ok := known[entry.Device]; !ok {
+			return fmt.Errorf("publisher: prepared claim %s names device %q that is not in the desired device set", entry.ClaimUID, entry.Device)
+		}
+		if entry.Generation != generation {
+			return fmt.Errorf("publisher: prepared claim %s is recorded at generation %d but the active pool generation is %d; refusing to publish over old-generation prepared devices", entry.ClaimUID, entry.Generation, generation)
+		}
+	}
 	return nil
 }
 
@@ -173,8 +238,20 @@ func canonicalDeviceSet(devices []resourceapi.Device) ([]byte, bool) {
 }
 
 // Refresh replaces the pool at a newer generation and republishes. Claims
-// allocated against the previous generation become stale.
+// allocated against the previous generation become stale. It fails closed
+// while prepared claims are recorded, because bumping the generation would
+// let a new claim reuse a device a running container still holds.
 func (p *Publisher) Refresh(ctx context.Context) error {
+	state := p.preparedState()
+	if state != nil {
+		entries, err := state.Load()
+		if err != nil {
+			return fmt.Errorf("publisher: load prepared claims before refresh: %w", err)
+		}
+		if len(entries) > 0 {
+			return fmt.Errorf("publisher: refusing to change the device set for pool %q: %d prepared claim(s) are still recorded; unprepare them first", p.nodeName, len(entries))
+		}
+	}
 	generation, err := p.generation()
 	if err != nil {
 		return err
