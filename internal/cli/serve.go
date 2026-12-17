@@ -76,8 +76,16 @@ func runServe(args []string, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "serve: -max-age must be >= 0")
 		return 2
 	}
+	if *maxAge > 0 && maxAge.Milliseconds() == 0 {
+		fmt.Fprintln(stderr, "serve: -max-age must be 0 or at least 1ms")
+		return 2
+	}
 	if *idleAfter < 0 {
 		fmt.Fprintln(stderr, "serve: -idle-after must be >= 0")
+		return 2
+	}
+	if *idleAfter > 0 && idleAfter.Milliseconds() == 0 {
+		fmt.Fprintln(stderr, "serve: -idle-after must be 0 or at least 1ms")
 		return 2
 	}
 	if *retention < 0 {

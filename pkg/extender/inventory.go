@@ -1,6 +1,7 @@
 package extender
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -50,7 +51,16 @@ func loadInventory(path string, nowMillis, maxAgeMillis int64) (map[string]inven
 		return nil, fmt.Errorf("extender: pod inventory exceeds %d bytes", maxInventoryBytes)
 	}
 	var inventory Inventory
-	if err := json.Unmarshal(data, &inventory); err != nil {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&inventory); err != nil {
+		return nil, fmt.Errorf("extender: pod inventory: %w", err)
+	}
+	var extra any
+	if err := decoder.Decode(&extra); err != io.EOF {
+		if err == nil {
+			return nil, fmt.Errorf("extender: pod inventory must contain one JSON object")
+		}
 		return nil, fmt.Errorf("extender: pod inventory: %w", err)
 	}
 	if inventory.SampledAtMillis <= 0 {

@@ -71,6 +71,10 @@ func runRecover(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "recover: -idle-after must be >= 0")
 		return 2
 	}
+	if *idleAfter > 0 && idleAfter.Milliseconds() == 0 {
+		fmt.Fprintln(stderr, "recover: -idle-after must be 0 or at least 1ms")
+		return 2
+	}
 	if *watch && *interval <= 0 {
 		fmt.Fprintln(stderr, "recover: -interval must be > 0 with -watch")
 		return 2
