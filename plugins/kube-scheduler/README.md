@@ -95,7 +95,7 @@ The adapter supports three mutually exclusive lease ownership modes:
 |---|---|---|
 | Local in-memory | default (`Config.Admission == nil`, `Config.Direct == nil`) | `pkg/lease.Manager` in this process; no persistence; local helpers below |
 | Remote HTTP admission | `Config.Admission` | single-writer `serve`/`serve-etcd` service over HTTP; adapter never touches the store |
-| Direct etcd-backed store | `NewWithDirectConfig(Config{Direct: &DirectConfig{Backend, Caller}})` | adapter opens `lease.OpenStoreWithBackend` against a backend that already holds leadership (for example `backends/etcd.Backend`) |
+| Direct etcd-backed store | `NewWithDirectConfig(Config{Direct: &DirectConfig{Backend, Caller}})` | adapter opens `lease.OpenStoreWithBackend` against a backend that already holds leadership (for example `backends/etcd.Backend` constructed with `Authority: etcd.AuthorityAdapter`) |
 
 Direct mode requires a `CardSource` and a stable logical `Caller`; `Direct` and
 `Admission` are mutually exclusive, and `NewWithConfig` fails closed if
@@ -120,8 +120,11 @@ closes. Local helpers return `ErrRemoteAdmissionLeases` and `LocalLeases`
 returns nil in direct mode.
 
 Direct mode is tested with a fake linearizable backend in
-`plugins/kube-scheduler/direct_test.go`; it is local evidence only, not a
-real-etcd adapter integration or a cluster HA claim. See
+`plugins/kube-scheduler/direct_test.go` and against a local real etcd endpoint
+in `test/integration/etcd-adapter` (a separate module so the plugin module does
+not import etcd). The etcd prefix is bound to one authority mode (`serve` for
+`serve-etcd`, `adapter` for direct mode); a mismatched mode is rejected with
+`ErrFenced`. It is local evidence only, not owner-cluster HA validation. See
 [RFC 0001](../../docs/rfcs/0001-leader-election-fencing.md) and
 [etcd local evidence](../../evidence/etcd-ha.md).
 

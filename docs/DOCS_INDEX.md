@@ -17,6 +17,7 @@
 - [`docs/adr/0001-reconcile-before-bind.md`](adr/0001-reconcile-before-bind.md)
 - [`docs/adr/0002-seven-narrow-interfaces.md`](adr/0002-seven-narrow-interfaces.md)
 - [`docs/adr/0003-lease-terminal-state.md`](adr/0003-lease-terminal-state.md)
+- [`docs/adr/0004-etcd-authority-audit-backup-boundaries.md`](adr/0004-etcd-authority-audit-backup-boundaries.md)
 - [`docs/adr/README.md`](adr/README.md)
 - [`docs/adr/template.md`](adr/template.md)
 
