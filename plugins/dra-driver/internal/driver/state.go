@@ -161,23 +161,6 @@ func (s *StateStore) RemoveClaim(claimUID string) error {
 	return s.writeLocked(kept)
 }
 
-// RemoveDropped drops one entry that recovery rejected.
-func (s *StateStore) RemoveDropped(entry StateEntry) error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	entries, err := s.loadLocked()
-	if err != nil {
-		return err
-	}
-	kept := entries[:0]
-	for _, existing := range entries {
-		if existing.ClaimUID != entry.ClaimUID || existing.Device != entry.Device {
-			kept = append(kept, existing)
-		}
-	}
-	return s.writeLocked(kept)
-}
-
 // loadLocked reads and strictly validates the entries; the caller holds the
 // lock.
 func (s *StateStore) loadLocked() ([]StateEntry, error) {

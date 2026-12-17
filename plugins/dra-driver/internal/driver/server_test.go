@@ -577,10 +577,82 @@ func TestUnprepareKeepsClaimWhenCDIRemovalFails(t *testing.T) {
 	}
 }
 
-func TestRecoverReplaysAndPrunes(t *testing.T) {
-	allocator := testAllocator(t)
-	dir := t.TempDir()
-	writer := &CDIWriter{Dir: dir, DriverName: testDriver, DeviceNodePrefix: "/dev/gpu-reconcile-fake-"}
+func TestRecoverRejectsUnrecoverableEntriesAndPreservesState(t *testing.T) {
+	cases := []struct {
+		name    string
+		entries []StateEntry
+		want    string
+	}{
+		{
+			name: "unknown device",
+			entries: []StateEntry{
+				{ClaimUID: "uid-good", PodUID: "pod-good", Pool: testNode, Device: "gpu-0", Generation: 1},
+				{ClaimUID: "uid-unknown", PodUID: "pod-unknown", Pool: testNode, Device: "gpu-9", Generation: 1},
+			},
+			want: "unknown device",
+		},
+		{
+			name: "stale generation",
+			entries: []StateEntry{
+				{ClaimUID: "uid-stale", PodUID: "pod-stale", Pool: testNode, Device: "gpu-1", Generation: 7},
+			},
+			want: "generation",
+		},
+		{
+			name: "duplicate device across claims",
+			entries: []StateEntry{
+				{ClaimUID: "uid-a", PodUID: "pod-a", Pool: testNode, Device: "gpu-0", Generation: 1},
+				{ClaimUID: "uid-b", PodUID: "pod-b", Pool: testNode, Device: "gpu-0", Generation: 1},
+			},
+			want: "both reference device",
+		},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			allocator := testAllocator(t)
+			writer := &CDIWriter{Dir: t.TempDir(), DriverName: testDriver, DeviceNodePrefix: "/dev/gpu-reconcile-fake-"}
+			store := &StateStore{Path: filepath.Join(t.TempDir(), "state.json")}
+			getClaim := func(context.Context, string, string) (*resourceapi.ResourceClaim, error) {
+				return nil, errors.New("not used during recovery")
+			}
+			server, err := NewServer(testDriver, testNode, allocator, writer, store, getClaim, slog.Default())
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, entry := range testCase.entries {
+				if err := store.Add(entry); err != nil {
+					t.Fatal(err)
+				}
+			}
+			// A pre-existing CDI spec for one entry must survive the failure.
+			keepUID := testCase.entries[len(testCase.entries)-1].ClaimUID
+			if err := writer.Write(keepUID, []PreparedDevice{{PoolName: testNode, DeviceName: "gpu-1", Generation: 7}}); err != nil {
+				t.Fatal(err)
+			}
+			err = server.Recover()
+			if err == nil || !strings.Contains(err.Error(), testCase.want) {
+				t.Fatalf("Recover error = %v, want substring %q", err, testCase.want)
+			}
+			if len(allocator.Claims()) != 0 {
+				t.Fatalf("failed recovery allocated claims: %+v", allocator.Claims())
+			}
+			entries, loadErr := store.Load()
+			if loadErr != nil || len(entries) != len(testCase.entries) {
+				t.Fatalf("state after failed recovery = %+v, err=%v; want %d entries preserved", entries, loadErr, len(testCase.entries))
+			}
+			if _, statErr := os.Stat(writer.specPath(keepUID)); statErr != nil {
+				t.Fatalf("CDI spec removed by failed recovery: %v", statErr)
+			}
+			if violations := allocator.Validate(); len(violations) != 0 {
+				t.Fatalf("validate: %v", violations)
+			}
+		})
+	}
+}
+
+func TestRecoverRejectsActiveGenerationMismatch(t *testing.T) {
+	allocator := testAllocatorAt(t, 2)
+	writer := &CDIWriter{Dir: t.TempDir(), DriverName: testDriver, DeviceNodePrefix: "/dev/gpu-reconcile-fake-"}
 	store := &StateStore{Path: filepath.Join(t.TempDir(), "state.json")}
 	getClaim := func(context.Context, string, string) (*resourceapi.ResourceClaim, error) {
 		return nil, errors.New("not used during recovery")
@@ -589,44 +661,25 @@ func TestRecoverReplaysAndPrunes(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// One valid entry at the current generation, one dropped because its
-	// device does not exist, one dropped for a stale generation.
-	good := StateEntry{ClaimUID: "uid-1", PodUID: "pod-1", Pool: testNode, Device: "gpu-0", Generation: 1}
-	unknown := StateEntry{ClaimUID: "uid-2", PodUID: "pod-2", Pool: testNode, Device: "gpu-9", Generation: 1}
-	stale := StateEntry{ClaimUID: "uid-3", PodUID: "pod-3", Pool: testNode, Device: "gpu-1", Generation: 7}
-	for _, entry := range []StateEntry{good, unknown, stale} {
-		if err := store.Add(entry); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if err := server.Recover(); err != nil {
+	if err := store.Add(StateEntry{ClaimUID: "uid-old", PodUID: "pod-old", Pool: testNode, Device: "gpu-0", Generation: 1}); err != nil {
 		t.Fatal(err)
 	}
-	claim, ok := allocator.Get("uid-1/gpu-0")
-	if !ok || claim.State != dra.ClaimAllocated || claim.DeviceID != "gpu-0" {
-		t.Fatalf("recovered claim = %+v, %v", claim, ok)
+	if err := writer.Write("uid-old", []PreparedDevice{{PoolName: testNode, DeviceName: "gpu-0", Generation: 1}}); err != nil {
+		t.Fatal(err)
 	}
-	if _, ok := allocator.Get("uid-2/gpu-9"); ok {
-		t.Fatal("unknown-device entry was replayed")
+	err = server.Recover()
+	if err == nil || !strings.Contains(err.Error(), "generation") {
+		t.Fatalf("Recover error = %v, want generation refusal", err)
 	}
-	if _, ok := allocator.Get("uid-3/gpu-1"); ok {
-		t.Fatal("stale-generation entry was replayed")
+	if _, ok := allocator.Get("uid-old/gpu-0"); ok {
+		t.Fatal("old-generation claim was replayed into the active pool")
 	}
-	entries, err := store.Load()
-	if err != nil || len(entries) != 1 || entries[0].ClaimUID != "uid-1" {
-		t.Fatalf("pruned state = %+v, %v", entries, err)
+	entries, loadErr := store.Load()
+	if loadErr != nil || len(entries) != 1 || entries[0].ClaimUID != "uid-old" {
+		t.Fatalf("old-generation state after failed recovery = %+v, err=%v", entries, loadErr)
 	}
-	// The CDI spec of the recovered claim was rewritten.
-	if _, err := os.Stat(writer.specPath("uid-1")); err != nil {
-		t.Fatalf("recovered spec missing: %v", err)
-	}
-	// Recovery is idempotent: the replayed claim already exists and binds the
-	// same device.
-	if err := server.Recover(); err != nil {
-		t.Fatalf("second recovery: %v", err)
-	}
-	if violations := allocator.Validate(); len(violations) != 0 {
-		t.Fatalf("validate: %v", violations)
+	if _, statErr := os.Stat(writer.specPath("uid-old")); statErr != nil {
+		t.Fatalf("old-generation CDI spec removed: %v", statErr)
 	}
 }
 
