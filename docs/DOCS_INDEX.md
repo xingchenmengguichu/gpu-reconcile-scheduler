@@ -24,6 +24,7 @@
 ### docs/architecture
 
 - [`docs/architecture/assessment-2026-12.md`](architecture/assessment-2026-12.md)
+- [`docs/architecture/design-interrogation-2026-12.md`](architecture/design-interrogation-2026-12.md)
 - [`docs/architecture/design-review.md`](architecture/design-review.md)
 - [`docs/architecture/device-enforcement.md`](architecture/device-enforcement.md)
 - [`docs/architecture/dra-core.md`](architecture/dra-core.md)
