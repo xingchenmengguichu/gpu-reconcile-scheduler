@@ -10,6 +10,10 @@ import (
 )
 
 func runConfig(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
+		fmt.Fprintln(stdout, "usage: gpu-reconcile-scheduler config validate -config <file>")
+		return 0
+	}
 	if len(args) == 0 || args[0] != "validate" {
 		fmt.Fprintln(stderr, "usage: gpu-reconcile-scheduler config validate -config <file>")
 		return 2
@@ -18,7 +22,7 @@ func runConfig(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	path := fs.String("config", "", "JSON configuration file")
 	if err := fs.Parse(args[1:]); err != nil {
-		return 2
+		return flagParseExit(err)
 	}
 	if *path == "" {
 		fmt.Fprintln(stderr, "config validate: -config is required")

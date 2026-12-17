@@ -7,6 +7,11 @@
 > test land in later commits. If a criterion changes after data exists, the
 > change is a new pre-registration with its own commit; the old result is
 > reported under the old criterion.
+>
+> Correction (2026-12-17): the original input table listed a 20-tick stale
+> window, but the runner computes endpoint cumulative share only and never
+> reads a stale window. The unused row was removed; criteria, runner, and data
+> are unchanged.
 
 ## Question
 
@@ -36,7 +41,6 @@ fairness claim, or an upstream comparison.
 | Ticks | 60 |
 | Arrival ticks | 20 |
 | Hidden hold ticks | 10 |
-| Stale window ticks | 20 |
 | Gate margin | 128 MiB |
 | Scoring path | `replay.Decide("scored", ...)` with weights 1/1/0.5 |
 | Deadline | arrival tick + 30 ticks |

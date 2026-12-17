@@ -2,6 +2,8 @@
 package cli
 
 import (
+	"errors"
+	"flag"
 	"fmt"
 	"io"
 )
@@ -14,7 +16,7 @@ Commands:
   exporter  serve the reference core metrics
   extender  serve the HTTP decision service
   mcp       serve the MCP tools over stdio
-  telemetry parse an nvidia-smi CSV into a snapshot
+  telemetry collect an nvidia-smi CSV into a snapshot
   alert-sink receive Alertmanager webhooks (demo helper)
   config    validate a JSON configuration file
   audit     check capacity invariants over a JSON snapshot
@@ -25,6 +27,15 @@ Commands:
 
 Run "gpu-reconcile-scheduler <command> -h" for command flags.
 `
+
+// flagParseExit maps flag.ErrHelp (-h/-help) to success and other parse
+// errors to the CLI usage exit code.
+func flagParseExit(err error) int {
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	return 2
+}
 
 // Run dispatches a command and returns a process exit code.
 func Run(args []string, stdout, stderr io.Writer) int {

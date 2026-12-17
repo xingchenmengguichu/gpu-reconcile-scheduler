@@ -152,6 +152,20 @@ func TestValidateManifestRejectsInvalidManifests(t *testing.T) {
 			wantSubstr: "does not match workload file",
 		},
 		{
+			name: "noncanonical workload path",
+			mutate: func(m map[string]any) {
+				m["workload"].(map[string]any)["csv"] = "other/workload.csv"
+			},
+			wantSubstr: "protocol requires workload.csv",
+		},
+		{
+			name: "unclean workload path",
+			mutate: func(m map[string]any) {
+				m["workload"].(map[string]any)["csv"] = "experiments/../experiments/upstream-comparison/workload.csv"
+			},
+			wantSubstr: "clean path",
+		},
+		{
 			name: "negative margin",
 			mutate: func(m map[string]any) {
 				m["config"].(map[string]any)["marginMiB"] = -1
@@ -258,7 +272,10 @@ func TestValidateManifestFile(t *testing.T) {
 	dir := t.TempDir()
 	manifestPath := filepath.Join(dir, "manifest.json")
 	workloadPath := filepath.Join(dir, "workload.csv")
-	if err := os.WriteFile(manifestPath, manifestJSON(t, validManifest()), 0o600); err != nil {
+	manifest := validManifest()
+	manifest.Workload.CSV = workloadPath
+	manifest.Deviation = "test fixture outside the canonical workload path"
+	if err := os.WriteFile(manifestPath, manifestJSON(t, manifest), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(workloadPath, testWorkload(), 0o600); err != nil {
@@ -272,6 +289,15 @@ func TestValidateManifestFile(t *testing.T) {
 	}
 	if err := ValidateManifestFile(manifestPath, filepath.Join(dir, "missing.csv")); err == nil {
 		t.Fatal("ValidateManifestFile accepted a missing workload")
+	}
+	mismatch := validManifest()
+	mismatch.Workload.CSV = filepath.Join(dir, "declared.csv")
+	mismatch.Deviation = "test fixture outside the canonical workload path"
+	if err := os.WriteFile(manifestPath, manifestJSON(t, mismatch), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := ValidateManifestFile(manifestPath, workloadPath); err == nil || !strings.Contains(err.Error(), "does not match supplied workload path") {
+		t.Fatalf("mismatched declared path error = %v", err)
 	}
 }
 
