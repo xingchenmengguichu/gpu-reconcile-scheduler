@@ -47,6 +47,7 @@ nav:
       - "Quickstart": docs/getting-started/quickstart.md
   - Architecture:
       - "Assessment: December 2026": docs/architecture/assessment-2026-12.md
+      - "Design interrogation: December 2026": docs/architecture/design-interrogation-2026-12.md
       - "Design review": docs/architecture/design-review.md
       - "Device enforcement": docs/architecture/device-enforcement.md
       - "DRA allocation core": docs/architecture/dra-core.md

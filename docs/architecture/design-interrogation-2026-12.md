@@ -1,0 +1,65 @@
+# Design interrogation — 2026-12-18
+
+> Module: active repository design audit ｜ Maintainer: repo owner ｜ Status: self-interrogation complete for the current boundary; owner-gated items remain open ｜ Last updated: 2026-12-18.
+
+This is an adversarial self-interrogation of the active repository, not an
+independent penetration test or external design audit. It re-reads code,
+tests, evidence, and deployment assets to answer the questions a skeptical
+reviewer would ask, and records where the answer is still a boundary rather
+than a proof.
+
+## Method
+
+- Re-read implementation and tests instead of trusting status prose.
+- For each design surface ask: what is claimed, what would falsify it, what
+  evidence proves it, and what is still untested or owner-gated.
+- Check that known gaps and limits have a tracking row or ADR; do not convert a
+  local fixture into a real-cluster or HA claim.
+- Primary records: [design review](design-review.md),
+  [assessment](assessment-2026-12.md),
+  [requirements traceability](requirements-traceability.md),
+  [gap register](../operations/gap-register.md), and RFC 0001/0002.
+
+## Interrogation matrix
+
+| Surface | Hard question / challenge | Current answer and evidence | Residual risk / exit criteria |
+|---|---|---|---|
+| Core mechanism | Does the gate reject a declared fit that measurement cannot satisfy? Does every occupancy have one terminal exit? | Yes in the reference core: reconcile gate/feasibility/scoring tests, five-state lease, reclaim/restore tests, `evidence/reconcile-gate.md`, `evidence/idle-reclaim.md`. | Reference core is not a production scheduler; real-cluster effect sizes remain G-30. |
+| Telemetry and identity | Can two nodes with the same GPU index collide or be confused? | Fixed: collector emits `<node>/card-<index>` and requires `-node`; node-qualified merge tests exist in telemetry/admission/extender/local e2e. `pkg/telemetry.DCGMAdapter` adds a local DCGM Prometheus fixture parser with node/missing/duplicate/timestamp tests. | Live DCGM/Prometheus scraping, real multi-node delivery, and real telemetry are G-16 (owner-gated); the fixture adapter is not deployed. |
+| Telemetry trust | Can a forged measured or declared value produce an unsafe bind? | The gate rejects stale values and declared shortfalls; `pkg/trust` cross-channel checking exists but is opt-in and not wired into the default gate/extender. | A privileged node root can forge both channels; trusted multi-channel deployment remains a design/evidence gap. |
+| Persistence and HA | Can a stale or paused old leader overwrite new state? | File journal has same-host advisory lock, revision guard, epoch guard; opt-in etcd backend has election-session ownership, persistent fence term, transaction CAS, local real-etcd stale-writer/takeover tests, Helm render mode, direct adapter fake+local real-etcd tests, and prefix authority binding (`serve` vs `adapter`). | Owner-cluster two-replica run, TLS/ACL cluster test, real SIGSTOP/network-partition evidence, and shared audit are open (G-26 in-progress); ADR 0004 records the audit/backup boundary. |
+| Etcd operations | What happens to audit and backup in etcd mode? | ADR 0004 records that etcd mode does not ship a shared audit sink or etcd snapshot/backup/restore workflow; local per-pod audit is rejected in Helm etcd mode and the file backup CLI remains file-only. | Deployments needing durable audit/backup must supply external mechanisms; implementing a shared transactional audit/backup design is a future RFC/ADR. |
+| Admission authorization and abuse | Can a caller escalate or flood the service? | Named callers, tenant allow-lists, per-lease ownership, scoped `/status`, replay/tombstone protections, body/timeout bounds, optional TLS/auth, and admin ingest-token split exist. Shared token is a documented superuser compatibility path; no mTLS, per-node token scope, per-client rate limit, or tamper-evident audit. | Treat as trusted-network/single-maintainer deployment; full threat model and hardening are documented, external security certification remains G-33/G-10 limitation. |
+| Extender and device enforcement | Does choosing a node enforce the chosen GPU/MIG device? | No: the standard extender is node-level; the DRA driver is the device path and has kind conformance with synthetic devices; CDI/recovery/generation tests exist. | Real GPU/MIG, device health, multi-node pool collision, and kube-scheduler/Eviction conformance remain G-05/G-30; partition planner is a planner prototype with no DRA/CDI implementation (tracked below). |
+| Scheduler adapter deployability | Is the kube-scheduler adapter a deployable scheduler artifact? | It is a tagged framework plugin with CardSource and local/HTTP/direct lease modes, plus local direct-etcd integration; it is not a standalone scheduler binary, BindFunc is injected, and there is no real Eviction API client or kind custom-scheduler e2e. | Add a local custom-scheduler/Eviction path or explicitly keep it library-only; real conformance remains G-30. |
+| Fairness, queue, gang, opt-in policy | Are ledger, CUSUM, trust, gang, and quota integrated by default? | They are libraries/planners or opt-in paths; weighted ledger is exercised only in the ledger-wiring experiment (negative result), gang is not consumed by HTTP/adapter, quota boundary is prose/contract only, CUSUM has no real slow-memory source. | Record explicit scope decisions for each (wire into a service or keep permanent library/opt-in) rather than letting “implemented” imply default capability; add tracking rows where missing. |
+| Evidence external validity | Do the experiments prove real-world performance? | No: deterministic simulator, synthetic noise, single-host loopback, in-process restart cutover, single-card anchor; upstream comparison table is empty; raw logs for DRA 1.35 claim still need refresh from old 1.32 excerpts. | External validity is explicitly bounded; improve repeat artifacts/metadata and refresh stale evidence logs locally; real GPU/cluster/upstream runs remain owner-gated. |
+| Release and operations | Does a green release mean production-deployable or HA? | No: v0.0.7 is a GitHub Release without registry push; chart image tags are unpinned/placeholder for local use; collector image is not in release path; no scheduled backup, SLO/error budget, HA Alertmanager/long-term storage, or upgrade/schema migration story. | Registry/deployment is G-07; operations gaps are explicit and require owner decisions; no production/HA claim. |
+| Documentation and governance | Can stale status prose slip through again? | `docs/DOCS_INDEX.md` now lists every docs/evidence/experiments Markdown file; MkDocs nav covers docs/evidence; `test/provenance/status_test.go` guards versions, required contexts, stale phrases, and index/nav coverage; RFC 0001 and ADR 0004 record current decisions. | Keep the status test and guarantee updates in the same PR as status changes; RFC 0001 remains Draft/decision record rather than a cluster-accepted HA proof. |
+
+## Questions we refuse to overclaim
+
+- No claim that the repository is “complete with no gaps” while owner-gated
+  cluster/GPU/registry/telemetry/upstream/security work is blocked.
+- No claim that etcd mode is HA or has shared audit/backup; only local real-etcd
+  tests and render fixtures exist.
+- No claim that the standard extender or adapter enforces device identity, or
+  that the DRA kind fixture proves real GPU/MIG behavior.
+- No claim that synthetic experiments generalize to a fleet, or that the
+  upstream comparison ran.
+- No security certification or independent red-team conclusion.
+
+## Follow-up tracking added by this interrogation
+
+The gap register tracks the remaining local-scope items explicitly:
+
+- G-98: opt-in/gang/ledger/CUSUM/trust consumption and scope decision.
+- G-99: partition planner DRA/CDI implementation or formal scope decision and
+  release-artifact alignment.
+- G-100: local deployable scheduler/Eviction API path and admission hardening
+  residuals (shared-token superuser, mTLS/rate-limit/tamper-evident audit).
+- G-101: refreshed DRA 1.35 raw-log evidence and denser repeat/metadata
+  upkeep.
+
+Owner-gated items remain G-04, G-05, G-06, G-07, G-16, G-30, and the cluster
+acceptance portion of G-26.
