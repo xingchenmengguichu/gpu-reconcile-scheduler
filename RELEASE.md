@@ -2,7 +2,7 @@
 
 `VERSION` is the single source of truth for the release version. Every tag, image, chart, and citation derives from it.
 
-> Releases are owner-gated. The owner approved cutting v0.0.7 as a GitHub Release without a registry push on 2026-12-17; any future release, tag, or image push still requires explicit approval for that release. See [registry-readiness.md](docs/operations/registry-readiness.md).
+> Releases are owner-gated. The owner approved v0.0.7 as a GitHub Release without a registry push on 2026-12-17 and it was published from main merge `658851c` with annotated tag `v0.0.7`; any future release, tag, or image push still requires explicit approval for that release. See [registry-readiness.md](docs/operations/registry-readiness.md).
 
 ## Release sequence (dev -> main -> tag)
 

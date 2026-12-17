@@ -1,19 +1,22 @@
 # Registry and release readiness checklist (owner-gated)
 
-> Status: v0.0.7 release approved without registry push ｜ last updated: 2026-12-17.
+> Status: v0.0.7 published without registry push ｜ last updated: 2026-12-17.
 >
-> This page prepares G-07. The owner approved cutting v0.0.7 as a GitHub
-> Release without a registry push on 2026-12-17. Do not push an image or publish
-> to a registry without separate item-by-item approval and a target digest.
+> This page prepares G-07. The owner approved and the repository published
+> v0.0.7 as a GitHub Release without a registry push on 2026-12-17. Do not push
+> an image or publish to a registry without separate item-by-item approval and
+> a target digest.
 
 ## Current boundary
 
-`VERSION` 0.0.7 and the chart/values agree. v0.0.7 is the approved release
-commit; v0.0.6 remains the previously published release with binaries,
-checksums with a sigstore bundle, source and per-image SBOMs, signed OCI
-archives, and the Helm chart. There is no published registry image and no
-digest-pinned chart default; the chart's `image.tag` is a tag, not a digest,
-and supporting digest values is a separate owner-approved chart change.
+`VERSION` 0.0.7 and the chart/values agree. v0.0.7 was published on
+2026-12-17 from main merge `658851c` with annotated tag `v0.0.7` (release
+workflow run 50057284912). v0.0.6 remains the previously published release
+with binaries, checksums with a sigstore bundle, source and per-image SBOMs,
+signed OCI archives, and the Helm chart. There is no published registry image
+and no digest-pinned chart default; the chart's `image.tag` is a tag, not a
+digest, and supporting digest values is a separate owner-approved chart
+change.
 
 The collector image is not in the release path (G-07 owner-gated). The release
 workflow builds the extender, partition, and DRA-driver images via

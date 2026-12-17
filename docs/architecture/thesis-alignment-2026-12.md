@@ -147,7 +147,18 @@ Active negative results are deliberately kept next to positive results; moving
 an archive number into an active evidence page would violate the provenance
 policy in §2.
 
-## 9. Reproduce
+## 9. Owner scope decision (2026-12-17)
+
+The owner confirmed that the archive `gpu` remains frozen as a research
+archive. No split/multi-leg migration and no archive research-note or figure
+migration will be performed in the active repository. G-31 and G-32 are closed
+as scope decisions: the active repository continues to claim no multi-leg
+support and promotes no archive numbers into active evidence. If either
+decision is revisited, it requires a new owner-approved migration with a
+source re-check and, for split/multi-leg, a pre-registered implementation with
+tests and evidence.
+
+## 10. Reproduce
 
 ```bash
 go test ./test/provenance -run TestStatusClaimsAreConsistent -v
