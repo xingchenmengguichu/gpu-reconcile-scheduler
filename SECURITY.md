@@ -68,7 +68,7 @@ Out of scope:
 - No credentials, tokens, kubeconfigs, private keys, or internal endpoints in the repository. `.env` files are ignored; do not commit them anyway.
 - The sensitive scan and naming guard run in CI. A hit fails the job and blocks the merge.
 - Dependencies stay minimal. The core module has no third-party dependency; a new dependency needs an RFC.
-- Prefer a commit SHA for actions in release and publishing workflows. The current workflows use major version tags tracked by Dependabot; SHA pinning for every action is a hardening backlog item.
+- Workflow actions are pinned to full commit SHAs with trailing version comments, verified by `hack/verify-action-pins.sh` and updated through Dependabot; base-image digests and release-environment approvals remain open G-97 follow-ups.
 - Images use a minimal base and run as a non-root user. Releases publish source, extender, and partition SBOMs plus signed OCI archives.
 - The release workflow signs the checksums file and the image archives with cosign and attaches the SBOM and signature bundles to the release. Verify them before deploying; the bundle is a Sigstore JSON file that `cosign verify-blob` can consume.
 - Dependency and vulnerability scans (`govulncheck`, CodeQL, dependency review, Scorecard) run in `.github/workflows/` on the public repository.
