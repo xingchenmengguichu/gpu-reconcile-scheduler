@@ -1,0 +1,65 @@
+name: observability-live
+
+# Live-stack smoke for G-67. Runs the Docker compose observability stack on a
+# GitHub-hosted runner and exercises the runtime smoke script. This workflow is
+# not part of `ci gate`; G-67 stays open until a green run is recorded and an
+# evidence page exists. No production or SLA claim is made.
+
+on:
+  push:
+    branches: [main, dev]
+    paths:
+      - "deploy/observability/**"
+      - "deploy/prometheus/**"
+      - "deploy/dashboards/**"
+      - "deploy/images/Dockerfile.extender"
+      - "hack/observability-smoke.sh"
+      - "hack/verify-observability.sh"
+      - "test/observability/**"
+      - ".github/workflows/observability-live.yml"
+  pull_request:
+    branches: [main, dev]
+    paths:
+      - "deploy/observability/**"
+      - "deploy/prometheus/**"
+      - "deploy/dashboards/**"
+      - "deploy/images/Dockerfile.extender"
+      - "hack/observability-smoke.sh"
+      - "hack/verify-observability.sh"
+      - "test/observability/**"
+      - ".github/workflows/observability-live.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: observability-live-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  smoke:
+    name: observability live smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Run live observability smoke
+        run: |
+          set -o pipefail
+          REQUIRE_DOCKER=1 bash hack/observability-smoke.sh 2>&1 | tee observability-smoke.log
+
+      - name: Upload live smoke logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: observability-live-logs
+          path: observability-smoke.log
+          if-no-files-found: warn
+          retention-days: 14

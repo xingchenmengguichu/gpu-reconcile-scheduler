@@ -83,6 +83,25 @@ collector="$(render \
   --set collector.image.tag=v1 \
   --set collector.securityContext.readOnlyRootFilesystem=false)"
 grep -q 'image: "registry.example/collector:v1"' <<<"$collector" || fail "collector image override not rendered"
+
+if collector_missing_image="$(render \
+  --set admin.enabled=true --set admin.existingSecret=ci-admin \
+  --set collector.enabled=true 2>&1)"; then
+  fail "collector.enabled without an explicit image must fail to render"
+fi
+grep -q 'collector.image.repository' <<<"$collector_missing_image" || fail "collector missing-image error must name collector.image.repository"
+if render \
+  --set admin.enabled=true --set admin.existingSecret=ci-admin \
+  --set collector.enabled=true \
+  --set collector.image.repository=registry.example/collector >/dev/null 2>&1; then
+  fail "collector.enabled without collector.image.tag must fail to render"
+fi
+if render \
+  --set admin.enabled=true --set admin.existingSecret=ci-admin \
+  --set collector.enabled=true \
+  --set collector.image.tag=v1 >/dev/null 2>&1; then
+  fail "collector.enabled without collector.image.repository must fail to render"
+fi
 grep -q 'readOnlyRootFilesystem: false' <<<"$collector" || fail "collector security override not rendered"
 grep -q 'runAsNonRoot: true' <<<"$collector" || fail "collector runAsNonRoot missing"
 grep -q 'runAsUser: 65532' <<<"$collector" || fail "collector runAsUser missing"

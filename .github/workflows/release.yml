@@ -1,102 +1,111 @@
 name: release
 
-# Images are built and archived only. There is no registry login, no
-# docker push, and no packages write permission. Publishing an image requires
-# explicit owner approval and a separate change to this workflow.
+# Owner-gated release pipeline. Releases are currently paused: do not bump
+# VERSION, create a tag, publish a release, or push images without the owner's
+# explicit approval. Images are built and archived only; there is no registry
+# login, no docker push, and no packages write permission.
+#
+# Jobs are split so permissions stay minimal: build has contents: read only,
+# sign has id-token: write for keyless cosign OIDC, and upload has
+# contents: write only and runs for a published release. Every checkout sets
+# persist-credentials: false.
+#
+# Remaining supply-chain gap: actions use version tags rather than full commit
+# SHAs because no verified local SHA map was available; see
+# docs/operations/ci.md ("Action pinning, Dependabot, and base images"). Pin
+# this path first in a follow-up dev PR with verified SHAs.
 
 on:
   release:
     types: [published]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to verify and build (must equal v<VERSION>)"
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ github.event.release.tag_name || github.ref }}
   cancel-in-progress: false
+
+env:
+  GO_VERSION: "1.27.5"
+  RELEASE_TAG: ${{ github.event.release.tag_name || github.event.inputs.tag }}
 
 jobs:
   verify:
     name: verify release commit
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 45
+    permissions:
+      contents: read
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.release.tag_name || github.sha }}
+          ref: ${{ github.event.release.tag_name || github.event.inputs.tag }}
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.27.5"
+          go-version: ${{ env.GO_VERSION }}
           cache: true
           cache-dependency-path: |
             go.mod
             plugins/kube-scheduler/go.mod
             plugins/dra-driver/go.mod
 
-      - name: Test and vet
-        run: |
-          go test ./...
-          go vet ./...
-          go test ./test/dashboards
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
 
-      - name: Plugin module checks
-        working-directory: plugins/kube-scheduler
-        run: |
-          files="$(gofmt -l .)"
-          if [ -n "$files" ]; then echo "$files"; exit 1; fi
-          go vet ./...
-          go build ./...
-          go test ./...
-          go vet -tags k8s ./...
-          go build -tags k8s ./...
-          go test -tags k8s ./...
+      - name: Install PyYAML
+        run: python -m pip install --quiet pyyaml
 
-      - name: DRA module checks
-        working-directory: plugins/dra-driver
-        run: |
-          files="$(gofmt -l .)"
-          if [ -n "$files" ]; then echo "$files"; exit 1; fi
-          go vet ./...
-          go build ./...
-          go test ./...
+      - name: Set up Helm
+        uses: azure/setup-helm@v4
 
-      - name: Repository guards
-        run: |
-          bash hack/verify-chart-version.sh
-          bash hack/verify-naming.sh
-          bash hack/verify-layout.sh
-          bash hack/verify-sensitive.sh
-          bash hack/verify-links.sh
-          bash hack/verify-docs.sh
-          bash hack/verify-observability.sh
+      - name: Set up kubectl
+        uses: azure/setup-kubectl@v4
+        with:
+          version: v1.35.8
 
-  artifacts:
-    name: binaries, images, SBOM, signatures
+      - name: Verify release tag and run local gates
+        env:
+          RELEASE_TAG: ${{ env.RELEASE_TAG }}
+        run: bash hack/verify-release.sh --tag "$RELEASE_TAG"
+
+  build:
+    name: binaries, images, SBOM, manifest
     needs: verify
     runs-on: ubuntu-latest
-    timeout-minutes: 60
-    environment: release
+    timeout-minutes: 90
     permissions:
-      contents: write
-      id-token: write
+      contents: read
     steps:
       - name: Checkout
         uses: actions/checkout@v4
         with:
-          ref: ${{ github.event.release.tag_name || github.sha }}
+          ref: ${{ github.event.release.tag_name || github.event.inputs.tag }}
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Set up Go
         uses: actions/setup-go@v5
         with:
-          go-version: "1.27.x"
+          go-version: ${{ env.GO_VERSION }}
           cache: true
-          cache-dependency-path: go.mod
+          cache-dependency-path: |
+            go.mod
+            plugins/kube-scheduler/go.mod
+            plugins/dra-driver/go.mod
 
       - name: Set up Helm
         uses: azure/setup-helm@v4
@@ -113,9 +122,10 @@ jobs:
         with:
           distribution: goreleaser
           version: "~> v2"
-          args: ${{ github.event_name == 'release' && 'release --clean --config .github/goreleaser.yaml' || 'release --snapshot --clean --config .github/goreleaser.yaml' }}
+          args: release --clean --skip=publish --config .github/goreleaser.yaml
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GORELEASER_CURRENT_TAG: ${{ env.RELEASE_TAG }}
 
       - name: Package Helm chart
         run: |
@@ -128,108 +138,157 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      - name: Build multi-arch image archives (no push)
+      - name: Build multi-arch and single-platform image archives (no push)
         env:
           PLATFORMS: linux/amd64,linux/arm64
           OUTPUT: oci
+          SBOM_ARCHIVES: "1"
+          REQUIRE_DOCKER: "1"
         run: bash hack/build-images.sh
-
-      - name: Build single-platform archives for image SBOMs
-        run: |
-          version="$(tr -d '[:space:]' < VERSION)"
-          mkdir -p dist/images
-          # syft does not read a multi-platform OCI image index. Build one
-          # amd64 archive per image with a single manifest so the scan can run;
-          # the multi-arch archives remain the signed release artifacts.
-          docker buildx build \
-            --platform linux/amd64 \
-            --file deploy/images/Dockerfile.extender \
-            --build-arg VERSION="$version" \
-            --tag "gpu-reconcile-extender:${version}-sbom" \
-            --output "type=oci,dest=dist/images/extender-${version}-amd64.oci.tar" .
-          docker buildx build \
-            --platform linux/amd64 \
-            --file deploy/images/Dockerfile.partition \
-            --build-arg VERSION="$version" \
-            --tag "gpu-reconcile-partition:${version}-sbom" \
-            --output "type=oci,dest=dist/images/partition-${version}-amd64.oci.tar" .
-          docker buildx build             --platform linux/amd64             --file deploy/images/Dockerfile.dra-driver             --tag "gpu-reconcile-dra-driver:${version}-sbom"             --output "type=oci,dest=dist/images/dra-driver-${version}-amd64.oci.tar" .
 
       - name: Install syft
         uses: anchore/sbom-action/download-syft@v0
 
-      - name: Generate SBOMs
-        run: |
-          mkdir -p dist/sbom
-          syft dir:. -o spdx-json > dist/sbom/source.spdx.json
-          shopt -s nullglob
-          archives=(dist/images/*-amd64.oci.tar)
-          if (( ${#archives[@]} == 0 )); then
-            echo "::warning::no single-platform image archives were produced; image SBOMs skipped"
-            exit 0
-          fi
-          for archive in "${archives[@]}"; do
-            base="$(basename "$archive" .oci.tar)"
-            if ! syft "oci-archive:$archive" -o spdx-json > "dist/sbom/${base}.spdx.json"; then
-              echo "::error::SBOM generation failed for ${archive}"
-              rm -f "dist/sbom/${base}.spdx.json"
-              exit 1
-            fi
-          done
-          for archive in "${archives[@]}"; do
-            base="$(basename "$archive" .oci.tar)"
-            if [ ! -s "dist/sbom/${base}.spdx.json" ]; then
-              echo "::error::missing per-image SBOM for ${archive}"
-              exit 1
-            fi
-          done
+      - name: Generate source and per-image SBOMs
+        run: bash hack/verify-release-sboms.sh
+
+      - name: Generate checksums and release manifest
+        run: bash hack/verify-release-assets.sh --write-manifest
+
+      - name: Verify release assets
+        run: bash hack/verify-release-assets.sh
+
+      - name: Upload intermediate release bundle
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-dist
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  sign:
+    name: sign artifacts
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.release.tag_name || github.event.inputs.tag }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Download release bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: release-dist
+          path: dist
 
       - name: Install cosign
         uses: sigstore/cosign-installer@v3
 
-      - name: Sign image archives (keyless, no registry push)
+      - name: Sign image archives and checksums (keyless, no registry push)
         run: |
+          set -euo pipefail
           shopt -s nullglob
           archives=(dist/images/*.oci.tar)
           if (( ${#archives[@]} == 0 )); then
-            echo "::warning::no image archives were produced; signing skipped"
-            exit 0
+            echo "::error::no image archives to sign"
+            exit 1
           fi
           for archive in "${archives[@]}"; do
             cosign sign-blob --yes --bundle "${archive}.sigstore.json" "$archive"
           done
-
-      - name: Sign checksums (keyless)
-        run: |
-          test -f dist/checksums.txt
+          if [[ ! -s dist/checksums.txt ]]; then
+            echo "::error::dist/checksums.txt is missing or empty"
+            exit 1
+          fi
           cosign sign-blob --yes --bundle dist/checksums.txt.sigstore.json dist/checksums.txt
 
-      - name: Verify checksums signature
-        run: |
-          test -f dist/checksums.txt
-          test -f dist/checksums.txt.sigstore.json
-          cosign verify-blob \
-            --bundle dist/checksums.txt.sigstore.json \
-            --certificate-identity-regexp "^https://github\.com/${GITHUB_REPOSITORY}/\.github/workflows/release\.yml@.*$" \
-            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
-            dist/checksums.txt
-
-      - name: Attach SBOM and signatures to the release
-        if: github.event_name == 'release'
+      - name: Verify all required signatures and assets
         env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          shopt -s nullglob
-          files=(dist/sbom/*.json dist/checksums.txt.sigstore.json dist/images/*.sigstore.json dist/images/*.oci.tar dist/*.tgz)
-          if (( ${#files[@]} == 0 )); then
-            echo "::warning::no SBOM or signature files to attach"
-            exit 0
-          fi
-          gh release upload "${{ github.event.release.tag_name }}" "${files[@]}" --clobber
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: bash hack/verify-release-assets.sh --verify-signatures
 
-      - name: Upload release artifacts
+      - name: Upload signed release bundle
         uses: actions/upload-artifact@v4
         with:
-          name: release-artifacts
+          name: release-signed
           path: dist/
-          if-no-files-found: warn
+          if-no-files-found: error
+          retention-days: 7
+
+  upload:
+    name: upload release assets
+    if: github.event_name == 'release'
+    needs: sign
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - name: Download signed release bundle
+        uses: actions/download-artifact@v4
+        with:
+          name: release-signed
+          path: dist
+
+      - name: Fail closed on missing expected assets
+        run: |
+          set -euo pipefail
+          for required in \
+            dist/checksums.txt \
+            dist/checksums.txt.sigstore.json \
+            dist/release-manifest.txt; do
+            if [[ ! -s "$required" ]]; then
+              echo "::error::missing or empty release asset: $required"
+              exit 1
+            fi
+          done
+          while read -r _ _ rel; do
+            if [[ ! -s "dist/$rel" ]]; then
+              echo "::error::missing or empty release asset: dist/$rel"
+              exit 1
+            fi
+          done < <(awk '!/^#/ && NF >= 3 {print $1, $2, $3}' dist/release-manifest.txt)
+          if ! (cd dist && sha256sum -c checksums.txt >/dev/null); then
+            echo "::error::checksums.txt does not verify"
+            exit 1
+          fi
+          shopt -s nullglob
+          archives=(dist/images/*.oci.tar)
+          signatures=(dist/images/*.sigstore.json)
+          sboms=(dist/sbom/*.json)
+          if (( ${#archives[@]} == 0 || ${#signatures[@]} == 0 || ${#sboms[@]} == 0 )); then
+            echo "::error::image archives, image signatures, or SBOMs are missing"
+            exit 1
+          fi
+
+      - name: Attach assets to the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          files=(
+            dist/*.tar.gz
+            dist/*.zip
+            dist/gpu-reconcile-scheduler-*.tgz
+            dist/checksums.txt
+            dist/checksums.txt.sigstore.json
+            dist/release-manifest.txt
+            dist/sbom/*.json
+            dist/images/*.oci.tar
+            dist/images/*.sigstore.json
+          )
+          if (( ${#files[@]} == 0 )); then
+            echo "::error::no release assets found to upload"
+            exit 1
+          fi
+          gh release upload "$TAG" "${files[@]}" --clobber --repo "$GITHUB_REPOSITORY"

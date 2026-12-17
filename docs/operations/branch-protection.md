@@ -2,11 +2,16 @@
 
 `main` is the release branch. `dev` is the integration branch. Changes reach
 `main` only through a pull request from `dev` (or a hotfix branch), and only
-after the required check passes. Release tags are protected separately.
+after the required check passes. Release tags are protected separately, and
+releases remain paused/owner-gated as described in
+[registry-readiness.md](registry-readiness.md) and [RELEASE.md](../../RELEASE.md).
 
 The repository is public, so GitHub rulesets are available and are the
 enforced control. [main-guard](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/.github/workflows/main-guard.yml) remains
-a visible backstop for a direct push.
+a visible backstop for a direct push. The CI `main pull request source guard`
+inside `ci/repository guards` also rejects pull requests into `main` whose head
+is not `dev` or `hotfix/*`. That guard is a CI check only; the ruleset JSON
+files and live rulesets were not changed by it.
 
 ## Rulesets
 
@@ -32,10 +37,10 @@ require a code-owner review while the project is solo.
 [the CI workflow](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/.github/workflows/ci.yml) that waits for
 `build and test`, `repository guards`, `plugin module`, `dra module`, `lint`,
 `observability assets`, and `dco sign-off`. A failure in any of them fails the
-gate; an intentional skip is allowed with a notice. The job-level and
-workflow-level skip rules are documented in [ci.md](ci.md). Optional contexts
-and ruleset changes are listed in
-[the CI contexts proposal](ci-contexts-proposal.md).
+gate. Only `dco sign-off` may skip, and only on a non-pull-request event; any
+other skipped result fails the gate. The job-level and workflow-level skip
+rules are documented in [ci.md](ci.md). Optional contexts and ruleset changes
+are listed in [the CI contexts proposal](ci-contexts-proposal.md).
 
 Keeping one context means a new CI job does not require a ruleset edit as long
 as the gate depends on it. Do not add individual CI jobs as required contexts.
@@ -60,12 +65,35 @@ ruleset** (or **New tag ruleset**) and import the JSON file.
 
 ## Manual review path
 
-1. Open a pull request from `dev` to `main`.
+1. Open a pull request from `dev` (or `hotfix/*`) to `main`. Other head
+   branches fail the CI main PR source guard.
 2. Wait for `ci gate`. Do not merge on a partially reported run.
 3. Self-review the diff and record the review in the pull request.
 4. Merge with a merge commit, not a direct push.
 5. If a direct push happens, the `main-guard` check fails; revert it and redo
    the change through a pull request.
+
+## Release sequence
+
+The release path is owner-gated and paused by default:
+
+1. Merge the version bump and release notes into `dev` through a pull request.
+2. Open a pull request from `dev` to `main`; wait for `ci gate`, self-review,
+   and merge with a merge commit.
+3. Run `bash hack/verify-release.sh --dry-run` on the release inputs if needed;
+   the `release-dry-run` workflow also exercises the packaging path without
+   publishing.
+4. From updated `main`, create an annotated tag and push it:
+   `git tag -a "v$(cat VERSION)" -m "Release v$(cat VERSION)"` then
+   `git push origin "v$(cat VERSION)"`.
+5. Publish the GitHub release (or dispatch the release workflow with the tag
+   input). The release workflow verifies the tag/version/main/dev conditions
+   before building; the owner approves the `release` environment and release
+   publication separately.
+
+The tag ruleset blocks deleting or moving `v*` tags, not creating a new tag at
+a new commit; the release checklist in [RELEASE.md](../../RELEASE.md) governs
+tag creation. This page did not apply or change any live ruleset.
 
 ## What this does not cover
 

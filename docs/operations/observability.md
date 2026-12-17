@@ -50,6 +50,17 @@ The script uses a dedicated compose project name and removes its containers
 and volumes on exit. It skips with a notice when Docker is unavailable; no
 live-stack evidence page is published until an actual stack run is recorded.
 
+## CI live smoke
+
+[.github/workflows/observability-live.yml](../../.github/workflows/observability-live.yml)
+runs `REQUIRE_DOCKER=1 bash hack/observability-smoke.sh` on `ubuntu-latest` for
+push/pull-request changes to the observability stack and on manual dispatch,
+then uploads `observability-smoke.log` as the `observability-live-logs`
+artifact. Start it manually from **Actions → observability-live → Run workflow**
+(or `gh workflow run observability-live.yml --ref dev`). The workflow is not
+part of `ci gate`. G-67 remains open and no live-stack evidence is claimed
+until a green run is recorded and an evidence page is added.
+
 ## Real telemetry
 
 On a GPU node, write a snapshot every few seconds:

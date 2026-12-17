@@ -155,14 +155,16 @@ networkPolicy:
 # Optional telemetry collector DaemonSet. It runs nvidia-smi, converts one
 # node's CSV to a snapshot, and pushes it to the extender admin endpoint.
 # The image must contain both nvidia-smi and gpu-reconcile-scheduler; this
-# repository does not publish it. admin.enabled must be true. With the default
-# chart pushURL, telemetry.snapshotPath is rejected because admin ingestion
-# needs a writable telemetry directory; use telemetry.snapshotDir or set an
-# explicit collector.pushURL instead.
+# repository does not publish it. When collector.enabled is true, set both
+# collector.image.repository and collector.image.tag explicitly; the chart
+# fails fast otherwise. admin.enabled must be true. With the default chart
+# pushURL, telemetry.snapshotPath is rejected because admin ingestion needs a
+# writable telemetry directory; use telemetry.snapshotDir or set an explicit
+# collector.pushURL instead.
 collector:
   enabled: false
   image:
-    repository: ghcr.io/xingchenmengguichu/gpu-reconcile-scheduler
+    repository: ""
     tag: ""
     pullPolicy: IfNotPresent
   interval: 5s

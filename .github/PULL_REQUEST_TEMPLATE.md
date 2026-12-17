@@ -21,6 +21,8 @@ Closes #
 - [ ] `bash hack/verify-links.sh`
 - [ ] `make docs-check`
 - [ ] New or changed behavior has a test
+- [ ] Release/packaging changes ran `bash hack/verify-release.sh --dry-run` (or the release-dry-run workflow)
+- [ ] `bash test/release/run.sh` when release scripts change
 - [ ] Documentation and evidence numbers updated when behavior changed
 - [ ] `make demo` output pasted when scheduling behavior changed
 
