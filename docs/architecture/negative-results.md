@@ -1,6 +1,6 @@
 # Active negative results ledger
 
-> Status: index of negative findings ｜ last updated: 2026-12-15.
+> Status: index of negative findings ｜ last updated: 2026-12-17.
 >
 > This page collects results that did not meet their pre-registered criteria or
 > expose a careful boundary. They remain part of the active evidence and get the
@@ -14,7 +14,7 @@
 | Comparison matrix | Tight-load gate arms have more deadline misses than declared (64.55-65.85 vs 21.35); completion is equal | [comparison-matrix](../../evidence/comparison-matrix.md) | `TestFrozenCriteria` in the experiment |
 | Telemetry noise | Margin-band accepts (18.59% at σ=64, margin 128) are a cost of the margin; synthetic independent noise only | [telemetry-noise](../../evidence/telemetry-noise.md) | `TestFrozenCriteria` in the experiment |
 | Trust check | Collusion and in-tolerance false reports are not detected; check is opt-in | [trust-check](../../evidence/trust-check.md) | `TestGateDoesNotCompareChannels` |
-| Ledger wiring | H1 fairness improvement was not supported: ledger and FIFO endpoint share deviation are identical (0.839 pp tight) | [ledger-wiring](../../evidence/ledger-wiring.md) | `TestFrozenCriteria` in the experiment |
+| Ledger wiring | H1 fairness improvement was not supported: the retired endpoint metric was identical (0.839 pp tight), and the new pre-registered per-tick active-occupancy metric is worse for the ledger (10.714 vs 5.681 pp tight; H1' not supported) | [ledger-wiring](../../evidence/ledger-wiring.md) | `TestFrozenCriteria` in the experiment |
 | Trace replay | Final stale window has no active pods (undefined n/a); cumulative occupancy fairness deviates 3.20 pp on the fixed trace | [trace-replay](../../evidence/trace-replay.md) | replay tests |
 | Real-gap anchors | Single-card platform only; no fleet/production false-OOM claim | [real-gap-anchor](../../evidence/real-gap-anchor.md), [re-measurement](../../evidence/real-gap-remeasurement.md) | anchor tests |
 | Scale 10k | Single-process Windows probe; ample-capacity trace; not a production SLA or fleet result | [scale-10k](../../evidence/scale-10k.md) | `TestFrozenCriteria` in the experiment |

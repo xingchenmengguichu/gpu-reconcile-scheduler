@@ -45,6 +45,7 @@ type counts struct {
 	falseReject     int
 	marginViolation int
 	accepted        int
+	h2Violations    int
 	trials          int
 }
 
@@ -112,17 +113,18 @@ func runExperiment() ([]cellRow, int, error) {
 					for _, margin := range margins {
 						gate := reconcile.Gate{MarginMiB: int64(margin), MaxAgeMillis: maxAgeMillis, NowMillis: nowMillis}
 						admit := gate.Check(pod, card).Admit
-						if rejectedAtSmaller && admit {
-							h2Violations++
-						}
-						if !admit {
-							rejectedAtSmaller = true
-						}
 						key := cellKey{sigma: sigma, margin: margin, age: age}
 						c := countsByCell[key]
 						if c == nil {
 							c = &counts{}
 							countsByCell[key] = c
+						}
+						if rejectedAtSmaller && admit {
+							h2Violations++
+							c.h2Violations++
+						}
+						if !admit {
+							rejectedAtSmaller = true
 						}
 						c.trials++
 						switch {
@@ -160,6 +162,7 @@ func runExperiment() ([]cellRow, int, error) {
 					trials: c.trials, unsafe: c.unsafe, marginBand: c.marginBand, safe: c.safe,
 					falseAdmit: c.falseAdmit, falseReject: c.falseReject,
 					marginViolation: c.marginViolation, accepted: c.accepted,
+					h2Violations: c.h2Violations,
 				})
 			}
 		}
@@ -179,13 +182,14 @@ type cellRow struct {
 	falseReject     int
 	marginViolation int
 	accepted        int
+	h2Violations    int
 }
 
 var header = []string{
 	"sigma_mib", "margin_mib", "age_case", "seeds", "trials",
 	"unsafe", "margin_band", "safe",
 	"false_admit", "false_reject", "margin_violation_accept",
-	"accepted", "accept_rate",
+	"accepted", "h2_violations", "accept_rate",
 }
 
 func writeCSV(path string, rows []cellRow) error {
@@ -207,7 +211,7 @@ func writeCSV(path string, rows []cellRow) error {
 			strconv.Itoa(r.seeds), strconv.Itoa(r.trials),
 			strconv.Itoa(r.unsafe), strconv.Itoa(r.marginBand), strconv.Itoa(r.safe),
 			strconv.Itoa(r.falseAdmit), strconv.Itoa(r.falseReject), strconv.Itoa(r.marginViolation),
-			strconv.Itoa(r.accepted), rate(r.accepted, r.trials),
+			strconv.Itoa(r.accepted), strconv.Itoa(r.h2Violations), rate(r.accepted, r.trials),
 		}
 		if err := w.Write(record); err != nil {
 			return err

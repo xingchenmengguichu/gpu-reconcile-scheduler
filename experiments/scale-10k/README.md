@@ -1,12 +1,12 @@
 # Scale 10k: decision latency and sustained admission
 
-> Status: pre-registration ｜ frozen: 2026-12-15 ｜ data: none yet.
+> Status: recorded ｜ frozen: 2026-12-15 ｜ data: recorded.
 >
 > This file fixes the question, inputs, grid, metrics, hypotheses, and
-> thresholds before the first run. The runner, the CSV, the evidence page, and
-> the pinned test land in later commits. If a criterion changes after data
-> exists, the change is a new pre-registration with its own commit; the old
-> result is reported under the old criterion.
+> thresholds before the first run. The runner, recorded CSV/repeat files,
+> evidence page, and pinned test are in this repository. If a criterion changes
+> after data exists, the change is a new pre-registration with its own commit;
+> the old result is reported under the old criterion.
 
 ## Question
 
@@ -89,9 +89,11 @@ go_version, goos, goarch, cpu
 ```
 
 `decision_*` is wall-clock time around one full decision: snapshot acquisition,
-candidate scan, gate and feasibility checks, and best-score selection. Memory is
-`runtime.MemStats` after a forced GC at the end of the path. Timing values are
-environment-specific and are not expected to be byte-identical across runs.
+candidate scan, gate and feasibility checks, and best-score selection. The
+percentile is the rounded-index quantile `sorted[round((n-1)q)]` (0-based,
+`math.Round` half away from zero). Memory is `runtime.MemStats` after a forced
+GC at the end of the path. Timing values are environment-specific and are not
+expected to be byte-identical across runs.
 
 ## Hypotheses and frozen criteria
 
@@ -110,10 +112,11 @@ CSV files (equal SHA-256), and both runs satisfy H1. The latency CSV is not
 subject to byte equality; both latency runs must satisfy H2.
 
 **H4 (scale cost, exploratory).** The full trace grid finishes within 45 minutes
-per run on the recorded machine. If a single cell exceeds 15 minutes, the runner
-stops that run and records "engine not viable at this size" rather than
-optimizing mid-run. This is a negative result about the current per-decision
-snapshot cost, reported in the same result section.
+per run on the recorded machine. If a single cell (all three paths for one card
+count, not each path separately) exceeds 15 minutes, the runner stops that run
+and records "engine not viable at this size" rather than optimizing mid-run.
+This is a negative result about the current per-decision snapshot cost,
+reported in the same result section.
 
 No memory threshold is set. Memory is recorded; a missing value invalidates the
 run.
@@ -162,8 +165,7 @@ an engine optimization is a separate change with its own before/after evidence.
 
 ## Reproduce
 
-These commands are the contract for the later data commits. They are not
-available until the runner lands.
+The runner and recorded data files are in this repository.
 
 ```bash
 go run ./experiments/scale-10k -run 1 \

@@ -62,7 +62,8 @@ go_version, goos, goarch, cpu
 409s. `replays` counts only replay responses (admit replay plus complete
 replay). `elapsed_ms` starts after server readiness and ends when all workers
 finish; the status poller is stopped before final checks. Percentiles use the
-nearest index over all observed request latencies. `journal_*` comes from
+nearest rank `sorted[ceil(q*n)-1]` over all observed request latencies (0-based,
+clamped to the sample bounds). `journal_*` comes from
 reopening the journal after the server closes; `audit_last_sequence` and
 `audit_segments` come from reopening the audit log with the same rotation
 options and counting retained rotated files. Timing and conflict counts depend

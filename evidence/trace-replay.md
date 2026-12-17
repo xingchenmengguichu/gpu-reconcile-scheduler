@@ -40,21 +40,23 @@ trace-fairness window_ticks=5 stale=n/a cumulative=3.20pp
 the declared path retries and eventually starts every pod. The gate's effect
 on this trace is avoided failed attempts, not more eventual placements.
 
-Fairness is measured over per-tick active tenant memory. The final five-tick
-window contains no active pods, so its share is undefined (`n/a`) rather than
-0.00 pp; cumulative occupancy across the run deviates from the 50/30/20 target
-by 3.20 pp. The earlier ledger demo uses a different fixed arrival pattern and
-reports the opposite direction. This page does not claim that the cumulative
-ledger always wins. A later correction changed the stale-window accounting
-from bind-tick totals to per-tick active occupancy and reran the trace; the
-claim above and the startup-failure pins are unchanged.
+Fairness is measured over per-tick active tenant memory (MiB). The target
+shares are arrival-count shares from the fixed tenant plan (50/30/20), not
+memory-demand shares. The final five-tick window contains no active pods, so
+its share is undefined (`n/a`) rather than 0.00 pp; cumulative occupancy across
+the run deviates from the target by 3.20 pp. The earlier ledger demo uses a
+different fixed arrival pattern and reports the opposite direction. This page
+does not claim that the cumulative ledger always wins. A later correction
+changed the stale-window accounting from bind-tick totals to per-tick active
+occupancy and reran the trace; the claim above and the startup-failure pins are
+unchanged.
 
 ## Boundary
 
 - The trace is synthetic and deterministic; it is not a production workload or a fleet.
 - All pods eventually start on this run, so the page does not show a placement-rate difference between the three paths.
 - The 32-card/1,000-pod shape is a simulation, not a cluster benchmark.
-- The fairness result depends on the fixed 50/30/20 targets and the five-tick window; a different trace can reverse it, and an empty window is reported as `n/a`, not as zero deviation.
+- The fairness result depends on the fixed 50/30/20 arrival-count targets and the five-tick window; a different trace can reverse it, and an empty window is reported as `n/a`, not as zero deviation.
 - Wall-clock p50/p99 is not reported. The local Windows clock ticks in milliseconds, so short decision probes measure zero. The benchmark is available with `go test ./pkg/replay -bench BenchmarkDecision -benchtime=100000x`; treat its ns/op as a local cost, not an SLA.
 - No upstream comparison follows from this page. The same-workload harness in `experiments/upstream-comparison` remains unrun.
 
