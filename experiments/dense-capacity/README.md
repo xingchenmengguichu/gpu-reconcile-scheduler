@@ -60,7 +60,9 @@ Each cell records two admission baselines and two scored paths:
 
 The `scored_off` path is the baseline for the Packing comparison. Deltas are
 computed from unrounded values before formatting. The CSV also carries the
-fairness values; they are descriptive, not part of a hypothesis.
+fairness values (per-tick active tenant-memory occupancy; a blank cell means
+the final window had no active pods); they are descriptive, not part of a
+hypothesis.
 
 ## Hypotheses and frozen criteria
 

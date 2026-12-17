@@ -22,15 +22,15 @@ The baseline is the scored path with the Packing weight set to 0: first-fit over
 scenario=dense pods=5000 cards=80 declared_started=5000 declared_startup_failures=8690 gate_started=5000 gate_startup_failures=0 scored_started=5000 scored_startup_failures=0
 dense-fill packing=off slice_peak=90.9% mem_peak=93.3% cards_peak=80 pods_per_card=7.3
 dense-fill packing=on slice_peak=91.1% mem_peak=93.5% cards_peak=80 pods_per_card=7.3
-dense-fairness packing=off stale=0.00pp cumulative=0.05pp
-dense-fairness packing=on stale=0.00pp cumulative=0.05pp
+dense-fairness packing=off stale=n/a cumulative=0.05pp
+dense-fairness packing=on stale=n/a cumulative=0.05pp
 ```
 
 Reading:
 
 - **Startup failures**: 8,690 on the declared-only path versus 0 on both gated paths. In this trace the hidden hold is what the measured check sees and the declared view does not, so the declared-only path repeatedly binds into an occupancy the measured channel cannot satisfy.
 - **Density**: the fleet reaches 91% slice fill and 93% memory fill with all 80 cards occupied. The Packing term adds 0.2 pp of peak slice fill on this profile — the trace is already saturated, so the term's main effect here is placement order, not extra capacity. This is a weak positive, not a headline win.
-- **Fairness**: both fairness views stay near zero because every pod eventually starts and the tenant mix is constant; this trace is not a fairness test.
+- **Fairness**: the final ten-tick window has no active pods, so the stale-window share is undefined (`n/a`); cumulative active-memory occupancy stays within 0.05 pp of the 50/30/20 target because the tenant mix is constant. This trace is not a fairness test; the earlier 0.00pp stale value was a bind-tick accounting artifact.
 
 The `dense-fill` and `dense-fairness` lines are pinned by `pkg/scenarios/scenarios_test.go` (`TestDenseExactValues`); the `scenario=dense` line is also pinned in `hack/expected-demo.txt` and the two READMEs.
 

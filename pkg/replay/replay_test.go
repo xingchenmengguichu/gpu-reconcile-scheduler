@@ -130,6 +130,28 @@ func TestReleaseHoldClampsToCardMemory(t *testing.T) {
 	}
 }
 
+func TestFairnessUsesActiveOccupancyNotBindTicks(t *testing.T) {
+	cfg := Config{
+		Pods: 2, Cards: 1, CardsPerNode: 1, Ticks: 2, ArrivalTicks: 1,
+		HiddenHoldMiB: 0, HiddenTicks: 99, StaleWindowTicks: 1,
+		CardMemoryMiB: 4096, CardSliceCount: 2, PodSizesMiB: []int64{1024, 512},
+		TenantPlan: []string{"a", "b"}, SensitiveEvery: 99, GateMarginMiB: 0,
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatal(err)
+	}
+	_, fairness := RunPath("gate", cfg, cfg.Weights)
+	// Both pods bind at tick 0 and remain active at tick 1, when the stale
+	// window is measured: a=1024, b=512 against a 50/50 target is 16.67pp.
+	// Bind-tick accounting would see no bind inside the window and return NaN.
+	if math.IsNaN(fairness.StalePP) || math.Abs(fairness.StalePP-16.666666666666664) > 1e-6 {
+		t.Fatalf("stale fairness = %v, want 16.67pp occupancy deviation", fairness.StalePP)
+	}
+	if !sameFloat(fairness.StalePP, fairness.CumulativePP) {
+		t.Fatalf("stale/cumulative occupancy fairness = %+v, want equal", fairness)
+	}
+}
+
 func TestFairnessTreatsEmptyWindowAsUndefined(t *testing.T) {
 	cfg := Config{Ticks: 10, StaleWindowTicks: 5, TenantPlan: []string{"a", "b"}}
 	byTick := map[int]map[string]float64{
