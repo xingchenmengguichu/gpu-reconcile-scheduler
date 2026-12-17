@@ -66,6 +66,10 @@ func runExtender(args []string, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "-max-age must be >= 0")
 		return 2
 	}
+	if *maxAge > 0 && maxAge.Milliseconds() == 0 {
+		fmt.Fprintln(stderr, "-max-age must be 0 or at least 1ms")
+		return 2
+	}
 	marginValue := *margin
 	maxAgeValue := *maxAge
 	var weights scoring.Weights

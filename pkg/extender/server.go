@@ -81,6 +81,12 @@ func Run(opts Options) error {
 	if opts.Addr == "" {
 		opts.Addr = ":8080"
 	}
+	if opts.MaxAge < 0 {
+		return fmt.Errorf("extender: max age must be >= 0")
+	}
+	if opts.MaxAge > 0 && opts.MaxAge.Milliseconds() == 0 {
+		return fmt.Errorf("extender: max age must be 0 or at least 1ms")
+	}
 	if opts.Registry == nil {
 		opts.Registry = metrics.New()
 	}
