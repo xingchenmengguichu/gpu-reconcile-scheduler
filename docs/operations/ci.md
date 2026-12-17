@@ -2,10 +2,11 @@
 
 `ci gate` is the single required status context for `main` and `dev`. It is a
 job in [the CI workflow](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/.github/workflows/ci.yml) that depends
-on every other CI job, fails when a dependency reports `failure`, `cancelled`,
-or another non-success state, and allows an intentional `skipped` result with a
-notice in the log. The branch rulesets require only this context, so adding a
-job does not require a ruleset edit as long as the gate depends on it.
+on every other CI job and fails when a dependency reports `failure`,
+`cancelled`, or another non-success state. The only intentional skip is
+`dco sign-off` on a non-pull-request event; every other `skipped` result fails
+the gate. The branch rulesets require only this context, so adding a job does
+not require a ruleset edit as long as the gate depends on it.
 
 The gate does not run a test itself. It reads `needs.<job>.result`; a job that
 prints `continue-on-error` green still counts as success at the gate, so the
@@ -16,13 +17,14 @@ workflow avoids `continue-on-error` for correctness checks such as staticcheck.
 | Workflow | Job | Trigger | Normal skip condition | Intentional | In `ci gate` |
 |---|---|---|---|---|---|
 | `ci` | `build and test` | push to `main`/`dev`, pull request to `main`/`dev`, dispatch | none | - | yes |
-| `ci` | `repository guards` | same as `ci` | none | - | yes |
+| `ci` | `repository guards` | same as `ci` | none; includes the main PR source guard, guards, LICENSE check, shell syntax check, and release helper tests | - | yes |
+| `ci` | `main pull request source guard` | inside `ci/repository guards` when base is `main` | non-`main` base or non-PR events; step-level `if` | intentional step skip | via `repository guards` |
 | `ci` | `layout guard` | inside `ci/repository guards` | none | - | via `repository guards` |
-| `ci` | `plugin module` | same as `ci`; no path filter | none; the untagged and `k8s`-tagged module run on every event | - | yes |
-| `ci` | `dra module` | same as `ci`; no path filter | none; the nested DRA module runs on every event | - | yes |
-| `ci` | `lint` | same as `ci` | none | - | yes |
+| `ci` | `plugin module` | same as `ci`; no path filter | none; untagged and `k8s`-tagged vet/build/test run with the race detector on every event | - | yes |
+| `ci` | `dra module` | same as `ci`; no path filter | none; nested DRA vet/test run with the race detector on every event | - | yes |
+| `ci` | `lint` | same as `ci` | none; root govulncheck, root and nested golangci-lint, plus `goreleaser check` and actionlint | - | yes |
 | `ci` | `observability assets` | same as `ci` | individual steps print a notice when a file or Docker is absent; the job stays green | intentional | yes |
-| `ci` | `dco sign-off` | pull request only | push and dispatch; job-level `if` | intentional | yes; skip allowed |
+| `ci` | `dco sign-off` | pull request only | push and dispatch; job-level `if` | intentional | yes; skip allowed only on non-PR events |
 | `ci` | `ci gate` | after every `ci` job; `if: always()` | none | - | it is the context |
 | `labels` | `apply labels` | pull request opened, synchronize, reopened, ready for review | fork pull requests; job-level same-repo guard | intentional | no |
 | `codeql` | `analyze go (root, kube-scheduler, dra-driver)` | push and pull request to `main`/`dev`, weekly schedule | none | - | no |
@@ -31,20 +33,23 @@ workflow avoids `continue-on-error` for correctness checks such as staticcheck.
 | `dra-e2e` | `kind DRA conformance` / `kind DRA multi-node` | push to `main` with paths, pull request with paths, dispatch | no run when the path filter does not match; steps skip when Docker or kind is absent | intentional | no |
 | `main-guard` | `main guard` | push to `main` | no run on any other event | intentional | no |
 | `nightly` | `demo and evidence numbers` | schedule, dispatch | no run on pull requests | intentional | no |
+| `observability-live` | `observability live smoke` | push to `main`/`dev` with paths, pull request with paths, dispatch | no run when the path filter does not match | intentional | no |
 | `plugin` | `kube-scheduler plugin module` | push and pull request with the plugin path filter | no run when `plugins/kube-scheduler/**` is unchanged | intentional duplicate, tagged and untagged; `ci/plugin module` is the always-on check | no |
-| `release` | `binaries, images, SBOM, signatures` | published release, dispatch | no run on pull requests | intentional | no |
+| `release` | `verify release commit`, `binaries, images, SBOM, manifest`, `sign artifacts`, `upload release assets` | published release, dispatch with the tag input | no run on pull requests; upload job runs only for a published `release` event | intentional | no |
+| `release-dry-run` | `verify release preconditions (dry run)`, `build and verify release assets (dry run)` | pull request touching release inputs, dispatch | no run when the path filter does not match | intentional; no publish, no signing | no |
 | `scorecard` | `OpenSSF scorecard` | branch protection rule, weekly schedule, push to `main` | no run on pull requests | intentional | no |
 
 ## What the gate does not cover
 
 `ci gate` depends on the jobs in this workflow only. `e2e`, `dra-e2e`, CodeQL,
-dependency review, and Scorecard are separate workflows and are not required
-contexts in the branch rulesets. The kind e2e is path-filtered and exits 0
-with a notice when Docker or the expected files are absent. A green `ci gate`
-therefore means the unit, guard, lint, plugin (untagged and tagged), nested DRA
-module, observability, and DCO checks passed; it is not a cluster test or a
-security certification. Making those contexts required is a ruleset change,
-and it needs the checks to run on every pull request.
+dependency review, `observability-live`, `release-dry-run`, and Scorecard are
+separate workflows and are not required contexts in the branch rulesets. The
+kind e2e is path-filtered and exits 0 with a notice when Docker or the expected
+files are absent. A green `ci gate` therefore means the unit, guard, lint,
+plugin (untagged and tagged), nested DRA module, observability, and DCO checks
+passed; it is not a cluster test or a security certification. Making those
+contexts required is a ruleset change, and it needs the checks to run on every
+pull request.
 
 ## Skipped versus absent
 
@@ -55,10 +60,12 @@ pull request checks; there is no "Skipped" badge to explain. A step-level `if`
 that is false does not skip the job: the job still reports success and the
 skipped step is visible only inside the log.
 
-The gate treats both a successful job and an intentionally skipped job as
-acceptable. It never treats an absent workflow as either one: if a required
-check is missing, the ruleset blocks the merge because the `ci gate` context is
-not reported at all.
+The gate accepts a successful job, or `dco sign-off` skipped on a
+non-pull-request event. A skipped `build and test`, `repository guards`,
+`plugin module`, `dra module`, `lint`, or `observability assets` result, or a
+skipped `dco sign-off` on a pull request, is a gate failure. The gate never
+treats an absent workflow as either one: if a required check is missing, the
+ruleset blocks the merge because the `ci gate` context is not reported at all.
 
 ## Root causes found
 
@@ -84,9 +91,15 @@ not reported at all.
 - **Staticcheck soft failure.** `staticcheck` used `continue-on-error: true` in
   the build job, so a static analysis failure could not block a merge. It now
   runs in `ci/lint` without `continue-on-error`; golangci-lint also enables the
-  staticcheck linter through [.golangci.yml](../../.golangci.yml).
+  staticcheck linter through [`.golangci.yml`](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/dev/.golangci.yml).
+- **Unexpected gate skips.** The old gate accepted every `skipped` result with
+  a notice. The gate now fails any unexpected skip; only the pull-request-only
+  `dco sign-off` job may skip on push/dispatch.
+- **LICENSE warning.** The guard job printed a warning and exited 0 when
+  `LICENSE` was absent. It now fails; `LICENSE` must exist with the Apache-2.0
+  text.
 
-The `lint` job uses [.markdownlint.json](../../.markdownlint.json). MD029
+The `lint` job uses [`.markdownlint.json`](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/dev/.markdownlint.json). MD029
 (ordered-list prefix) is disabled there because several runbooks use numbered
 steps split by fenced code blocks; the other enabled rules still apply to every
 tracked Markdown file.
@@ -107,9 +120,10 @@ so a version bump is one deliberate change rather than per-file drift:
 
 This is the tested build and fixture matrix, not a claim about live clusters:
 kube-scheduler conformance on a real cluster remains G-30, and the DRA devices
-remain synthetic. `release.yml` runs the nested module checks and the tagged
-plugin tests before artifacts are built, and CodeQL analyzes the root,
-kube-scheduler, and DRA modules in separate matrix jobs.
+remain synthetic. `release.yml` runs `hack/verify-release.sh` (the full local
+`make verify-all`, including nested module and tagged plugin checks) before
+artifacts are built, and CodeQL analyzes the root, kube-scheduler, and DRA
+modules in separate matrix jobs.
 
 ## Plugin module reality
 
@@ -117,12 +131,17 @@ kube-scheduler, and DRA modules in separate matrix jobs.
 `//go:build k8s`; the module pins `k8s.io/api` and `k8s.io/kube-scheduler`
 v0.35.12, matching the DRA module's Kubernetes 1.35 dependency line. The
 `ci/plugin module` job runs the untagged checks and `go vet`, `go build`, and
-`go test` with `-tags k8s`. The tagged tests exercise conversion, PreFilter
-validation/caching, missing/stale static and snapshot card sources, DRA
-rejection, the reserve/bind/unreserve lifecycle, pending overlays, rollback,
-and bind failure with an injected `CardSource`; real kube-scheduler cluster
-conformance remains open. The path-scoped `plugin` workflow repeats the tagged
-checks with the race detector.
+`go test` with `-tags k8s`, both with the race detector. The tagged tests
+exercise conversion, PreFilter validation/caching, missing/stale static and
+snapshot card sources, DRA rejection, the reserve/bind/unreserve lifecycle,
+pending overlays, rollback, and bind failure with an injected `CardSource`;
+real kube-scheduler cluster conformance remains open. The `ci/lint` job runs
+golangci-lint for the root and both nested modules and govulncheck for the root
+module. Nested-module govulncheck currently reports `golang.org/x/net`
+advisories (GO-2026-6603/6611/6612/6617) pulled in by the pinned Kubernetes
+client dependency; the dependency bump is tracked as a separate security
+follow-up rather than suppressed. The path-scoped `plugin` workflow repeats the
+tagged checks with the race detector.
 
 ## DCO
 
@@ -141,14 +160,90 @@ BASE=origin/dev HEAD=HEAD bash hack/verify-dco.sh
 bash hack/verify-ruleset.sh        # ruleset JSON, ci gate, dev/tag rules
 bash hack/verify-chart-version.sh  # VERSION == chart version == appVersion
 bash hack/verify-dco.sh            # sign-off on BASE..HEAD
-make verify                        # formatting, vet, tests, guards, assets, demo
+bash test/release/run.sh           # release helper script tests
+bash hack/verify-release.sh --dry-run  # tag/version preconditions without gates
+make verify                        # formatting, vet, tests, guards, assets, demo, shell syntax
 make verify-plugins                # nested plugin/DRA modules; requires Go >= 1.26
 make verify-all                    # verify + verify-plugins
 ```
 
 `make verify` includes `verify-assets` (`test/dashboards`, `test/observability`,
-`test/provenance`, chart/kustomize/observability static checks) and skips
-tool-dependent checks with a notice when a binary is absent. `verify-plugins`
-runs the nested module checks that `ci/plugin module` and `ci/dra module` run.
-Neither target runs GitHub Actions; the `ci gate` result remains the
-authoritative record for a pull request.
+`test/provenance`, chart/kustomize/manifest/observability static checks,
+`verify-chart-version.sh`, and `test/release/run.sh`), `shell-check` (`bash -n`
+on every `hack/` and `test/` script), and skips tool-dependent checks with a
+notice when a binary is absent. `verify-plugins` runs the nested module checks
+that `ci/plugin module` and `ci/dra module` run. Neither target runs GitHub
+Actions; the `ci gate` result remains the authoritative record for a pull
+request.
+
+## Main pull request source guard
+
+The `ci/repository guards` job runs a source guard for pull requests whose base
+is `main`: `github.head_ref` must be `dev` or match `hotfix/*`. Other head
+branches fail the guard and therefore `ci gate`. This is a CI-side backstop;
+the ruleset JSON files were not changed and no live ruleset was applied. Apply
+ruleset changes only through the owner path in
+[branch-protection.md](branch-protection.md).
+
+## Action pinning, Dependabot, and base images
+
+All workflow actions use version tags (for example `actions/checkout@v4`, or a
+pinned release tag such as `ossf/scorecard-action@v2.6.0`) rather than full
+40-character commit SHAs. Full commit SHAs are not pinned in this change
+because no verified local SHA map was available; do not invent SHAs. This is a
+documented remaining supply-chain gap: pin the release path first in a
+follow-up PR using verified SHAs.
+
+Dependabot entries in [`.github/dependabot.yml`](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/dev/.github/dependabot.yml)
+set `target-branch: dev`, so dependency and action updates land on `dev`.
+Dependabot PR #37 (the grouped GitHub Actions bump) is not merged as-is; port
+action updates in small PRs to `dev`, re-run the release dry-run workflow for
+release-path changes, and keep the guard/lint checks green.
+
+Container base images in `deploy/images/` and the observability compose file
+use tags, not digest pins. Do not invent base-image digests. Updates arrive
+through the Dependabot `docker` ecosystem on `/deploy/images` targeting `dev`
+and are verified by image builds, the release dry-run, and the kind e2e.
+Digest pinning is a separate owner-approved change once verified digests are
+recorded.
+
+## Release verification and packaging
+
+`hack/verify-release.sh` is the release gate. `--tag v$(cat VERSION)` requires
+the tag to equal `v<VERSION>`, `internal/version/version.go` to match
+`VERSION`, the tag to be annotated, the checked-out commit to match the tag,
+the tag to be reachable from `origin/main`, and `origin/dev` to be merged into
+the tag (unless `--skip-dev` is explicitly approved for a hotfix). It then runs
+`make verify-all`. `--dry-run` checks the tag-name/version consistency without
+requiring the tag or remote refs and is what `release-dry-run.yml` uses.
+
+`hack/build-images.sh` is the single source of the image list (`extender`,
+`partition`, `dra-driver`); `--list` prints it. For `OUTPUT=oci` it builds the
+multi-arch archive and a single-platform `linux/amd64` archive per image that
+syft can scan (`SBOM_ARCHIVES=1`). `REQUIRE_DOCKER=1` makes missing Docker or
+missing image inputs fail instead of skipping. `hack/verify-release-sboms.sh`
+reads the same image list to generate the source and per-image SPDX SBOMs.
+`hack/verify-release-assets.sh --write-manifest` fails closed on any missing or
+zero-byte expected asset and writes `dist/release-manifest.txt` plus the
+complete `dist/checksums.txt`; its default mode re-verifies both, and
+`--verify-signatures` requires and verifies a sigstore bundle for every image
+archive and for `checksums.txt`.
+
+The release workflow splits `verify`, `build`, `sign`, and `upload` jobs:
+`build` has `contents: read` only, `sign` has `id-token: write` for keyless
+cosign and `contents: read`, and `upload` has `contents: write` only for a
+published release event with the `release` environment. Every checkout sets
+`persist-credentials: false`; there is no registry login or `docker push`.
+`release-dry-run.yml` exercises the same verification and packaging path on
+pull requests/dispatch with no signing, no write permission, and no publish.
+
+## Observability live smoke (G-67)
+
+`observability-live.yml` runs `REQUIRE_DOCKER=1 bash hack/observability-smoke.sh`
+on `ubuntu-latest` for push/pull-request changes to the observability stack and
+for manual dispatch, and uploads `observability-smoke.log` as the
+`observability-live-logs` artifact. Trigger it from **Actions → observability-live
+→ Run workflow** (or `gh workflow run observability-live.yml --ref dev`). It is
+not part of `ci gate`. G-67 remains open and no live-stack evidence page is
+claimed until a green run is recorded; see
+[observability.md](observability.md#ci-live-smoke).

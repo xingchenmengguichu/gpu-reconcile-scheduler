@@ -82,6 +82,23 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: main pull request source guard
+        if: github.event_name == 'pull_request' && github.base_ref == 'main'
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+        run: |
+          case "$HEAD_REF" in
+            dev|hotfix/*)
+              echo "main pull request source: $HEAD_REF"
+              ;;
+            *)
+              echo "::error::pull requests into main must come from dev or hotfix/*; got '$HEAD_REF'"
+              exit 1
+              ;;
+          esac
 
       - name: naming guard
         run: bash hack/verify-naming.sh
@@ -104,16 +121,28 @@ jobs:
       - name: license check
         run: |
           if [ ! -f LICENSE ]; then
-            echo "::warning::LICENSE is not present yet; add Apache-2.0 before the first release"
-            exit 0
+            echo "::error::LICENSE is missing"
+            exit 1
           fi
           grep -q 'Apache License' LICENSE
           grep -q 'Version 2.0' LICENSE
 
+      - name: shell syntax check
+        run: |
+          count=0
+          while IFS= read -r file; do
+            bash -n "$file"
+            count=$((count + 1))
+          done < <(find hack test -type f -name '*.sh' | sort)
+          echo "shell syntax: $count script(s) checked"
+
+      - name: release helper tests
+        run: bash test/release/run.sh
+
   plugin:
     name: plugin module
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -143,9 +172,9 @@ jobs:
         working-directory: plugins/kube-scheduler
         run: go build ./...
 
-      - name: test
+      - name: test with race detector
         working-directory: plugins/kube-scheduler
-        run: go test ./...
+        run: go test -race ./...
 
       # The tagged build and tests exercise the framework adapter conversion,
       # PreFilter/Filter/Score/Reserve/PreBind/Unreserve/Bind hooks with an
@@ -158,14 +187,14 @@ jobs:
         working-directory: plugins/kube-scheduler
         run: go build -tags k8s ./...
 
-      - name: test with the k8s tag
+      - name: test with the k8s tag and race detector
         working-directory: plugins/kube-scheduler
-        run: go test -tags k8s ./...
+        run: go test -tags k8s -race ./...
 
   dra:
     name: dra module
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -191,9 +220,9 @@ jobs:
         working-directory: plugins/dra-driver
         run: go vet ./...
 
-      - name: test
+      - name: test with race detector
         working-directory: plugins/dra-driver
-        run: go test ./...
+        run: go test -race ./...
 
   lint:
     name: lint
@@ -210,11 +239,25 @@ jobs:
           cache: true
           cache-dependency-path: go.mod
 
-      - name: golangci-lint
+      - name: golangci-lint (root)
         uses: golangci/golangci-lint-action@v9
         with:
           version: v2.16.0
           args: --timeout=5m
+
+      - name: golangci-lint (kube-scheduler plugin)
+        uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.16.0
+          working-directory: plugins/kube-scheduler
+          args: --timeout=5m --build-tags=k8s --config=../../.golangci.yml
+
+      - name: golangci-lint (dra-driver)
+        uses: golangci/golangci-lint-action@v9
+        with:
+          version: v2.16.0
+          working-directory: plugins/dra-driver
+          args: --timeout=5m --config=../../.golangci.yml
 
       - name: govulncheck
         run: |
@@ -223,13 +266,24 @@ jobs:
           go install golang.org/x/vuln/cmd/govulncheck@039e9e7ff8de846d324f0c5d818718b35cb10194
           "$(go env GOPATH)/bin/govulncheck" ./...
 
+      - name: goreleaser check
+        uses: goreleaser/goreleaser-action@v6
+        with:
+          distribution: goreleaser
+          version: "~> v2"
+          args: check --config .github/goreleaser.yaml
+
       - name: actionlint
         run: |
           go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.7
-          # Workflow syntax and expression checks only; shellcheck is not
-          # installed in this job, and the shell blocks are covered by bash -n
-          # and the repository scripts.
-          "$(go env GOPATH)/bin/actionlint" -color -shellcheck=
+          args=(-color)
+          if command -v shellcheck >/dev/null 2>&1; then
+            echo "actionlint: shellcheck is available; running shell checks"
+          else
+            echo "::notice::shellcheck is unavailable; actionlint runs workflow syntax/expression checks only"
+            args+=(-shellcheck=)
+          fi
+          "$(go env GOPATH)/bin/actionlint" "${args[@]}"
 
       - name: markdownlint
         uses: DavidAnson/markdownlint-cli2-action@v19
@@ -307,10 +361,10 @@ jobs:
         run: helm template gpu-reconcile-scheduler deploy/helm/gpu-reconcile-scheduler >/dev/null
 
       - name: Helm lint collector
-        run: helm lint deploy/helm/gpu-reconcile-scheduler --set collector.enabled=true --set admin.enabled=true --set admin.existingSecret=ci-admin
+        run: helm lint deploy/helm/gpu-reconcile-scheduler --set collector.enabled=true --set collector.image.repository=registry.example/collector --set collector.image.tag=ci --set admin.enabled=true --set admin.existingSecret=ci-admin
 
       - name: Helm template collector
-        run: helm template gpu-reconcile-scheduler deploy/helm/gpu-reconcile-scheduler --set collector.enabled=true --set admin.enabled=true --set admin.existingSecret=ci-admin >/dev/null
+        run: helm template gpu-reconcile-scheduler deploy/helm/gpu-reconcile-scheduler --set collector.enabled=true --set collector.image.repository=registry.example/collector --set collector.image.tag=ci --set admin.enabled=true --set admin.existingSecret=ci-admin >/dev/null
 
       - name: Helm render fixtures
         run: bash hack/verify-chart.sh
@@ -360,6 +414,7 @@ jobs:
     steps:
       - name: Evaluate job results
         env:
+          EVENT_NAME: ${{ github.event_name }}
           BUILD: ${{ needs.build.result }}
           GUARDS: ${{ needs.guards.result }}
           PLUGIN: ${{ needs.plugin.result }}
@@ -384,7 +439,15 @@ jobs:
                 echo "$name: success"
                 ;;
               skipped)
-                echo "::notice title=$name::$name was skipped; the skip is intentional, see docs/operations/ci.md"
+                # Only the pull-request-only DCO job may skip, and only on a
+                # non-pull-request event. Any other skipped job fails the gate
+                # so a misconfigured if/needs cannot silently pass.
+                if [[ "$name" == "dco sign-off" && "$EVENT_NAME" != "pull_request" ]]; then
+                  echo "::notice title=$name::$name was skipped on $EVENT_NAME (pull-request-only job)"
+                else
+                  echo "::error title=$name::$name was skipped unexpectedly on $EVENT_NAME"
+                  status=1
+                fi
                 ;;
               *)
                 echo "::error title=$name::$name finished with '$result'"

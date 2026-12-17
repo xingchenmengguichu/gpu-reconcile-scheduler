@@ -1,4 +1,10 @@
 {{- if .Values.collector.enabled }}
+{{- if not .Values.collector.image.repository }}
+{{- fail "collector.enabled requires an explicit collector.image.repository; this chart does not publish a collector image (build deploy/images/Dockerfile.collector and set collector.image.repository and collector.image.tag)" }}
+{{- end }}
+{{- if not .Values.collector.image.tag }}
+{{- fail "collector.enabled requires an explicit collector.image.tag" }}
+{{- end }}
 {{- $secretName := .Values.collector.existingSecret | default .Values.admin.existingSecret }}
 {{- $tokenKey := .Values.collector.tokenKey }}
 {{- if not $tokenKey }}
@@ -108,7 +114,7 @@ spec:
       {{- end }}
       containers:
         - name: collector
-          image: "{{ .Values.collector.image.repository }}:{{ .Values.collector.image.tag | default .Chart.AppVersion }}"
+          image: "{{ .Values.collector.image.repository }}:{{ .Values.collector.image.tag }}"
           imagePullPolicy: {{ .Values.collector.image.pullPolicy }}
           command: ["/bin/sh", "/scripts/collect.sh"]
           env:

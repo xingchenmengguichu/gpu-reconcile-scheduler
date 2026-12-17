@@ -2,7 +2,7 @@ SHELL := /bin/bash
 VERSION := $(shell cat VERSION)
 GO ?= go
 
-.PHONY: all build test race lint fmt fmt-check vet verify verify-all verify-assets verify-plugins demo smoke-local docs docs-check images helm observability clean version version-check
+.PHONY: all build test race lint fmt fmt-check vet verify verify-all verify-assets verify-plugins shell-check demo smoke-local docs docs-check images helm observability clean version version-check
 
 all: verify
 
@@ -27,7 +27,7 @@ vet:
 lint:
 	golangci-lint run ./...
 
-verify: fmt-check vet test version-check
+verify: fmt-check vet test version-check shell-check
 	@$(MAKE) verify-assets
 	bash hack/verify-layout.sh
 	bash hack/verify-naming.sh
@@ -44,8 +44,16 @@ verify-assets:
 	$(GO) test ./test/observability
 	$(GO) test ./test/provenance
 	bash hack/verify-chart.sh
+	bash hack/verify-chart-version.sh
 	bash hack/verify-kustomize.sh
+	bash hack/verify-manifests.sh
 	bash hack/verify-observability.sh
+	bash test/release/run.sh
+
+shell-check:
+	@files="$$(find hack test -type f -name '*.sh' | sort)"; \
+	for file in $$files; do bash -n "$$file" || exit 1; done; \
+	echo "shell: syntax ok"
 
 # The nested modules declare Go 1.25 and Go 1.26; run this target with a
 # toolchain that satisfies both. CI runs the same checks in ci.yml.

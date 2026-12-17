@@ -134,7 +134,9 @@ collector:
 The DaemonSet runs a shell loop: `nvidia-smi` writes a CSV, the binary
 converts, optionally merges the declared view, and pushes it, then
 `sleep interval`. The chart fails to render if `collector.enabled` is true
-without `admin.enabled` and an admin Secret.
+without `admin.enabled`, an admin Secret, and an explicit
+`collector.image.repository` plus `collector.image.tag`; the collector image
+is not published (G-07 owner-gated).
 
 When `admin.enabled` is true and neither `telemetry.snapshotPath` nor
 `telemetry.snapshotDir` is set, the chart mounts an `emptyDir` at
@@ -198,7 +200,9 @@ snapshot values failed validation.
 ## Boundary
 
 - The chart and Dockerfile are shipped; the image is not. A stock
-  `collector.enabled=true` needs a registry you control.
+  `collector.enabled=true` requires an explicit `collector.image.repository`
+  and `collector.image.tag` pointing at a registry you control; the chart
+  fails fast when either is empty.
 - The kind e2e builds the collector image and runs `telemetry collect` against
   a fixture CSV, then asserts the free snapshot admits and the full snapshot
   rejects with `measured_shortfall` (`test/e2e/kind/collector.sh`). It does

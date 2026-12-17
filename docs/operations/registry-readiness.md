@@ -1,22 +1,40 @@
 # Registry and release readiness checklist (owner-gated)
 
-> Status: preparation only ｜ last updated: 2026-12-15.
+> Status: preparation only ｜ last updated: 2026-12-17.
 >
 > This page prepares G-07. Releases are paused: do not bump `VERSION`, create a
-> tag, push an image, or modify the chart release. Any registry action needs the
-> owner's explicit approval for that item and the target digest.
+> tag, push an image, publish a release, or modify the chart release. Any
+> registry action needs the owner's explicit approval for that item and the
+> target digest.
 
 ## Current boundary
 
 `VERSION` 0.0.6 and the chart/values agree. v0.0.6 is published with binaries,
-checksums with a sigstore bundle, source/per-image SBOMs, signed OCI archives,
-and the Helm chart. There is no published registry image, no digest-pinned chart
-default, the collector image is not in the release path (the extender,
-partition, and DRA-driver archives are built with per-image SBOMs and signed
-by the release workflow; no new release has been cut with the DRA SBOM
-addition), and
-the chart's `image.tag` is a tag, not a digest; supporting digest values would
-be a separate owner-approved chart change.
+checksums with a sigstore bundle, source and per-image SBOMs, signed OCI
+archives, and the Helm chart. There is no published registry image and no
+digest-pinned chart default; the chart's `image.tag` is a tag, not a digest,
+and supporting digest values is a separate owner-approved chart change.
+
+The collector image is not in the release path (G-07 owner-gated). The release
+workflow builds the extender, partition, and DRA-driver images via
+`hack/build-images.sh` (the single image-list source) as multi-arch OCI
+archives plus single-platform `linux/amd64` SBOM archives, generates source and
+per-image SPDX SBOMs, writes a complete release manifest and checksums, and
+signs all image archives plus `checksums.txt`; no new release has been cut with
+these packaging changes. The chart fails fast if `collector.enabled=true`
+without an explicit `collector.image.repository` and `collector.image.tag`.
+
+Packaging boundaries:
+
+- `partition` is a placement-plan CLI that emits plans to stdout and owns no
+  persistent state; it is not a controller or operator.
+- `dra-driver` uses synthetic devices for kind conformance; it is not a real
+  GPU/MIG device plugin or a live-cluster claim (G-05/G-30).
+- The collector image is not published; build `deploy/images/Dockerfile.collector`
+  and set both collector image fields for a registry you control.
+- Release verification is local/dry-run: `hack/verify-release.sh`,
+  `hack/verify-release-assets.sh`, and the `release-dry-run` workflow exercise
+  the release path without publishing.
 
 ## Owner decision checklist
 
@@ -28,6 +46,8 @@ be a separate owner-approved chart change.
 - [ ] Approve a chart change to accept a digest-pinned image value if required.
 - [ ] Approve the deployment verification target; no production writes without
       separate approval.
+- [ ] Approve any release publication; the release workflow requires the
+      `release` environment approval and never pushes to a registry.
 
 ## Verification before claiming a registry deployment
 
@@ -49,6 +69,6 @@ chat.
 
 ## Acceptance and boundary
 
-This checklist prepares G-07; it does not publish anything. G-07 closes only
-after the owner approves and a registry image plus digest-pinned deployment are
-verified with recorded artifacts.
+This checklist prepares G-07; it does not publish anything. G-07 remains
+`blocked (owner)` and closes only after the owner approves and a registry
+image plus digest-pinned deployment are verified with recorded artifacts.

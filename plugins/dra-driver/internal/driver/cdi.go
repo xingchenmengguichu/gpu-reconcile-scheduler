@@ -100,26 +100,26 @@ func (w *CDIWriter) Write(claimUID string, devices []PreparedDevice) error {
 		return fmt.Errorf("cdi: create temp file: %w", err)
 	}
 	if _, err := file.Write(data); err != nil {
-		file.Close()
-		os.Remove(file.Name())
+		_ = file.Close()
+		_ = os.Remove(file.Name())
 		return fmt.Errorf("cdi: write spec: %w", err)
 	}
 	if err := os.Chmod(file.Name(), 0o644); err != nil {
-		file.Close()
-		os.Remove(file.Name())
+		_ = file.Close()
+		_ = os.Remove(file.Name())
 		return fmt.Errorf("cdi: chmod spec: %w", err)
 	}
 	if err := file.Sync(); err != nil {
-		file.Close()
-		os.Remove(file.Name())
+		_ = file.Close()
+		_ = os.Remove(file.Name())
 		return fmt.Errorf("cdi: sync spec: %w", err)
 	}
 	if err := file.Close(); err != nil {
-		os.Remove(file.Name())
+		_ = os.Remove(file.Name())
 		return fmt.Errorf("cdi: close spec: %w", err)
 	}
 	if err := os.Rename(file.Name(), path); err != nil {
-		os.Remove(file.Name())
+		_ = os.Remove(file.Name())
 		return fmt.Errorf("cdi: rename spec: %w", err)
 	}
 	if err := syncDir(w.Dir); err != nil {

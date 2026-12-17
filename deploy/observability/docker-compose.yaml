@@ -26,11 +26,23 @@ services:
     ports:
       - "9099:9099"
 
+  # The distroless admission image runs as UID 65532; prepare the named volume
+  # so the non-root process can create its journal and audit log.
+  admission-data-init:
+    image: busybox:1.36
+    command: ["sh", "-c", "mkdir -p /var/lib/gpu-reconcile && chown -R 65532:65532 /var/lib/gpu-reconcile"]
+    volumes:
+      - admission-data:/var/lib/gpu-reconcile
+    restart: "no"
+
   admission:
     build:
       context: ../..
       dockerfile: deploy/images/Dockerfile.extender
     entrypoint: ["/usr/local/bin/gpu-reconcile-scheduler"]
+    depends_on:
+      admission-data-init:
+        condition: service_completed_successfully
     command:
       - serve
       - -addr=:8081
@@ -78,7 +90,7 @@ services:
       - "--web.enable-lifecycle"
     volumes:
       - ./prometheus:/etc/prometheus:ro
-      - ../../deploy/prometheus:/etc/prometheus/rules:ro
+      - ../../deploy/prometheus:/prometheus/rules:ro
       - prometheus-data:/prometheus
     ports:
       - "9091:9090"

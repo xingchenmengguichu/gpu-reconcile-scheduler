@@ -88,8 +88,8 @@ func (s *StateStore) writeLocked(entries []StateEntry) error {
 		return fmt.Errorf("state: create temp: %w", err)
 	}
 	cleanup := func() {
-		file.Close()
-		os.Remove(file.Name())
+		_ = file.Close()
+		_ = os.Remove(file.Name())
 	}
 	if _, err := file.Write(data); err != nil {
 		cleanup()
@@ -104,11 +104,11 @@ func (s *StateStore) writeLocked(entries []StateEntry) error {
 		return fmt.Errorf("state: sync: %w", err)
 	}
 	if err := file.Close(); err != nil {
-		os.Remove(file.Name())
+		_ = os.Remove(file.Name())
 		return fmt.Errorf("state: close: %w", err)
 	}
 	if err := os.Rename(file.Name(), s.Path); err != nil {
-		os.Remove(file.Name())
+		_ = os.Remove(file.Name())
 		return fmt.Errorf("state: rename: %w", err)
 	}
 	if err := syncDir(dir); err != nil {

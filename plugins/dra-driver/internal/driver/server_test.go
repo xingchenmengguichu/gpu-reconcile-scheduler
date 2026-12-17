@@ -294,7 +294,8 @@ func TestCDIWriter(t *testing.T) {
 		t.Fatalf("qualified name = %s", got)
 	}
 	// Deterministic file names, independent of characters in the UID.
-	if writer.specPath("a/b") != writer.specPath("a/b") {
+	firstPath := writer.specPath("a/b")
+	if firstPath != writer.specPath("a/b") {
 		t.Fatal("spec path is not deterministic")
 	}
 	if writer.specPath("a/b") == writer.specPath("a/c") {
@@ -357,7 +358,7 @@ func TestStateStoreRoundTrip(t *testing.T) {
 	if err := store.RemoveClaim("uid-1"); err == nil {
 		t.Fatal("expected writes on a corrupt file to fail closed")
 	}
-	os.Remove(store.Path)
+	_ = os.Remove(store.Path)
 	if err := store.Add(entry); err != nil {
 		t.Fatal(err)
 	}
@@ -809,7 +810,7 @@ func TestGRPCServeConformance(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 
 	registerClient := registerapi.NewRegistrationClient(conn)
 	info, err := registerClient.GetInfo(ctx, &registerapi.InfoRequest{})

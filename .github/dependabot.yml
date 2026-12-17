@@ -1,8 +1,12 @@
 version: 2
 
+# All ecosystems target dev. Port grouped action updates in small dev PRs
+# (#37 is not merged as-is); base images use tags, not invented digests. See
+# docs/operations/ci.md.
 updates:
   - package-ecosystem: gomod
     directory: /
+    target-branch: dev
     schedule:
       interval: weekly
       day: monday
@@ -16,6 +20,7 @@ updates:
 
   - package-ecosystem: gomod
     directory: /plugins/kube-scheduler
+    target-branch: dev
     schedule:
       interval: weekly
       day: monday
@@ -29,6 +34,7 @@ updates:
 
   - package-ecosystem: gomod
     directory: /plugins/dra-driver
+    target-branch: dev
     schedule:
       interval: weekly
       day: monday
@@ -42,6 +48,7 @@ updates:
 
   - package-ecosystem: github-actions
     directory: /
+    target-branch: dev
     schedule:
       interval: weekly
       day: monday
@@ -55,6 +62,7 @@ updates:
 
   - package-ecosystem: docker
     directory: /deploy/images
+    target-branch: dev
     schedule:
       interval: weekly
       day: monday
