@@ -36,6 +36,9 @@ func (m *Manager) Reserve(pod model.Pod, placement model.Placement, nowMillis in
 }
 
 func (m *Manager) create(pod model.Pod, placement model.Placement, state model.LeaseState, nowMillis int64, requestID, caller string) model.Lease {
+	if nowMillis < 0 {
+		return model.Lease{}
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.seq++
@@ -71,7 +74,7 @@ func (m *Manager) Activate(id string, nowMillis int64) (model.Lease, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	l, ok := m.leases[id]
-	if !ok || l.State != model.LeasePending {
+	if !ok || l.State != model.LeasePending || !liveClockOK(l, nowMillis) {
 		return l, false
 	}
 	l.State = model.LeaseActive
@@ -98,7 +101,7 @@ func (m *Manager) ActivateAll(ids []string, nowMillis int64) ([]model.Lease, boo
 		}
 		seen[id] = struct{}{}
 		l, ok := m.leases[id]
-		if !ok || l.State != model.LeasePending {
+		if !ok || l.State != model.LeasePending || !liveClockOK(l, nowMillis) {
 			return nil, false
 		}
 		leases = append(leases, l)
@@ -129,7 +132,7 @@ func (m *Manager) Release(id string, state model.LeaseState, nowMillis int64) (m
 	if !ok {
 		return model.Lease{}, false
 	}
-	if l.State != model.LeaseActive && l.State != model.LeasePending {
+	if (l.State != model.LeaseActive && l.State != model.LeasePending) || !liveClockOK(l, nowMillis) {
 		return l, false
 	}
 	l.State = state
@@ -159,7 +162,7 @@ func (m *Manager) Claim(id string, allowed []model.LeaseState, target model.Leas
 			break
 		}
 	}
-	if !allowedState {
+	if !allowedState || !liveClockOK(l, nowMillis) {
 		return l, false
 	}
 	l.State = target
@@ -170,6 +173,12 @@ func (m *Manager) Claim(id string, allowed []model.LeaseState, target model.Leas
 
 func isTerminal(state model.LeaseState) bool {
 	return state == model.LeaseReleased || state == model.LeaseExpired || state == model.LeaseFailed
+}
+
+// liveClockOK enforces non-negative, non-regressing transition timestamps for
+// in-memory mutations so snapshots always pass Manager.Restore validation.
+func liveClockOK(l model.Lease, nowMillis int64) bool {
+	return nowMillis >= 0 && nowMillis >= l.StartMillis && nowMillis >= l.LastActiveMillis
 }
 
 // OverlaysCardSnapshot reports whether a live lease must be subtracted from a
@@ -196,7 +205,7 @@ func (m *Manager) MarkActive(id string, nowMillis int64) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	l, ok := m.leases[id]
-	if !ok || (l.State != model.LeaseActive && l.State != model.LeasePending) {
+	if !ok || (l.State != model.LeaseActive && l.State != model.LeasePending) || !liveClockOK(l, nowMillis) {
 		return false
 	}
 	l.LastActiveMillis = nowMillis
