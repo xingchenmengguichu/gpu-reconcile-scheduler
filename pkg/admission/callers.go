@@ -38,6 +38,9 @@ func ValidateCallers(callers []Caller) error {
 		if name != caller.Name {
 			return fmt.Errorf("admission: caller name %q has leading or trailing whitespace", caller.Name)
 		}
+		if name == "default" {
+			return fmt.Errorf("admission: caller name %q is reserved for the shared-token compatibility identity", name)
+		}
 		if caller.Token == "" {
 			return fmt.Errorf("admission: caller %q has an empty token", name)
 		}
