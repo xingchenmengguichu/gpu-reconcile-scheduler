@@ -141,11 +141,14 @@ When `admin.enabled` is true and neither `telemetry.snapshotPath` nor
 `admin.telemetryDir` (default `/var/lib/gpu-reconcile/telemetry`) and passes
 `-telemetry-dir`; the admin endpoint writes each node's snapshot there and the
 standard extender reads the same directory. Supply `extraVolumes` and
-`extraVolumeMounts` for a shared or persistent directory. The chart no longer
-hardcodes `-margin-mib` or `-max-age`; set them through the `-config` ConfigMap
-or `extraArgs` (the binary defaults are 512 MiB and 10s). The collector
-`securityContext` is a value so a custom image can override the non-root
-read-only defaults.
+`extraVolumeMounts` for a shared or persistent directory. With the default
+chart `pushURL`, `collector.enabled` is rejected when `telemetry.snapshotPath`
+is set because admin ingestion needs a writable telemetry directory; use
+`telemetry.snapshotDir` or set an explicit `collector.pushURL` instead. The
+chart no longer hardcodes `-margin-mib` or `-max-age`; set them through the
+`-config` ConfigMap or `extraArgs` (the binary defaults are 512 MiB and 10s).
+The collector `securityContext` is a value so a custom image can override the
+non-root read-only defaults.
 
 ## What the shipped collector does not report
 

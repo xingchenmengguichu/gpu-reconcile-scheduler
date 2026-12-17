@@ -39,7 +39,11 @@ high availability?
 3. **Atomic replacement.** `Journal.Save` writes a temp file in the journal
    directory, syncs it, chmods it `0600`, and renames it over the target, then
    fsyncs the parent directory on Unix. A crash leaves the old complete file or
-   the new complete file, never a partial one.
+   the new complete file, never a partial one. If the rename succeeds but the
+   parent-directory fsync fails, the save returns `ErrCommitUncertain`: the new
+   snapshot is already visible on disk, so `Store` operations keep the
+   committed in-memory state and revision instead of rolling back and surface
+   the durability error to the caller.
 4. **Fail closed.** A missing journal is an empty store. A corrupt journal, an
    unknown version, or an invalid lease is an error; the process must not start
    and silently discard live leases.
@@ -116,6 +120,7 @@ one writer, and the scorecard does not claim HA.
 |---|---|---|
 | Crash before `Save` | The lease exists only in memory and is lost; the directory is rebuilt from measurement | Reconcile the measured occupancy; the unsaved admission never returned success |
 | Crash after rename | The journal has the completed admission; restart restores it | None |
+| Directory fsync fails after rename | The save returns `ErrCommitUncertain`; the new snapshot is visible on disk and the in-memory state/revision stay committed rather than rolling back | Verify storage durability and the journal before retrying; treat the operation as committed with uncertain durability, not as uncommitted |
 | Crash during temp write | The old journal remains; the temp file is ignored | Remove the stale temp if it persists |
 | Corrupt or unknown-version journal | `OpenStore` returns an error and the process must not serve; direct `Journal.Save` returns the load error and leaves the file untouched | Restore the last good journal or explicitly start empty after reconciliation |
 | Disk full or rename failure | `Admit` marks the new lease failed and returns an error; the caller must not treat the placement as admitted | Fix storage and retry |
