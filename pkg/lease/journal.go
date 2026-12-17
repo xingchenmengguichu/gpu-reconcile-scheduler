@@ -22,8 +22,12 @@ type Journal struct {
 
 const journalVersion = 1
 
-// journalRename is replaced in tests to inject a post-reload save failure.
-var journalRename = os.Rename
+// journalRename and journalSyncDir are replaced in tests to inject save
+// failures before and after the atomic rename.
+var (
+	journalRename  = os.Rename
+	journalSyncDir = syncDir
+)
 
 type journalFile struct {
 	Version    int                `json:"version"`
@@ -143,8 +147,12 @@ func (j *Journal) saveWithMetadata(leases []model.Lease, tombstones []requestTom
 		_ = os.Remove(file.Name())
 		return fmt.Errorf("lease: replace journal: %w", err)
 	}
-	if err := syncDir(dir); err != nil {
-		return fmt.Errorf("lease: sync journal directory: %w", err)
+	if err := journalSyncDir(dir); err != nil {
+		// The rename already replaced the target, so the new snapshot is visible
+		// on disk even though directory durability is uncertain. Callers must
+		// keep the matching in-memory state and surface this as observably
+		// different from a save that failed before the rename.
+		return fmt.Errorf("%w: %v", ErrCommitUncertain, err)
 	}
 	return nil
 }
@@ -164,6 +172,11 @@ var (
 	ErrClockRegression   = errors.New("lease: timestamp moved backwards")
 	ErrForbidden         = errors.New("lease: caller is not allowed to mutate this lease")
 	ErrRequestCompacted  = errors.New("lease: request_id refers to a compacted lease")
+	// ErrCommitUncertain reports a journal save whose atomic rename completed
+	// but whose directory fsync failed. The new snapshot is already on disk and
+	// callers must keep their committed in-memory state rather than rolling it
+	// back; retrying or restoring from backup should verify the journal first.
+	ErrCommitUncertain = errors.New("lease: journal committed but directory sync failed")
 )
 
 // Store couples a Manager with a journal for restart-safe admission. It is a
@@ -477,13 +490,19 @@ func (s *Store) checkRevisionLocked() error {
 
 // Save writes the current snapshot to the journal after checking that no newer
 // takeover or revision has appeared on disk. A second writer that loaded the
-// same journal before the first saved cannot overwrite the newer state.
+// same journal before the first saved cannot overwrite the newer state. If the
+// rename succeeds but the directory fsync fails, Save returns
+// ErrCommitUncertain and advances the in-memory revision because the new
+// snapshot is already on disk.
 func (s *Store) Save() error {
 	return s.withWriterLock(func() error {
 		if err := s.checkRevisionLocked(); err != nil {
 			return err
 		}
 		if err := s.journal.saveWithMetadata(s.manager.Snapshot(), s.tombstones, s.epoch, s.manager.nextSequence(), s.revision+1); err != nil {
+			if errors.Is(err, ErrCommitUncertain) {
+				s.revision++
+			}
 			return err
 		}
 		s.revision++
@@ -563,6 +582,12 @@ func (s *Store) CompactWithOptions(beforeMillis int64, opts CompactOptions) (int
 			return err
 		}
 		if err := s.journal.saveWithMetadata(kept, tombstones, s.epoch, seq, s.revision+1); err != nil {
+			if errors.Is(err, ErrCommitUncertain) {
+				s.tombstones = tombstones
+				s.revision++
+				result = removed
+				return fmt.Errorf("lease: persist compaction: %w", err)
+			}
 			_ = restoreWithSequence(s.manager, before, seq)
 			return fmt.Errorf("lease: persist compaction: %w", err)
 		}
@@ -572,6 +597,9 @@ func (s *Store) CompactWithOptions(beforeMillis int64, opts CompactOptions) (int
 		return nil
 	})
 	if err != nil {
+		if errors.Is(err, ErrCommitUncertain) {
+			return result, err
+		}
 		return 0, err
 	}
 	return result, nil
@@ -627,6 +655,13 @@ func (s *Store) Takeover() (uint64, error) {
 		}
 		next := s.epoch + 1
 		if err := s.journal.saveWithMetadata(s.manager.Snapshot(), tombstones, next, s.manager.nextSequence(), revision+1); err != nil {
+			if errors.Is(err, ErrCommitUncertain) {
+				s.epoch = next
+				s.revision = revision + 1
+				s.tombstones = tombstones
+				epoch = next
+				return err
+			}
 			rollback()
 			return err
 		}
@@ -637,6 +672,9 @@ func (s *Store) Takeover() (uint64, error) {
 		return nil
 	})
 	if err != nil {
+		if errors.Is(err, ErrCommitUncertain) {
+			return epoch, err
+		}
 		return 0, err
 	}
 	return epoch, nil
@@ -771,6 +809,10 @@ func (s *Store) createLease(pod model.Pod, placement model.Placement, card model
 			return err
 		}
 		if err := s.journal.saveWithMetadata(s.manager.Snapshot(), s.tombstones, s.epoch, s.manager.nextSequence(), s.revision+1); err != nil {
+			if errors.Is(err, ErrCommitUncertain) {
+				s.revision++
+				return fmt.Errorf("lease: persist admission: %w", err)
+			}
 			s.manager.Claim(created.ID, []model.LeaseState{state}, model.LeaseFailed, nowMillis)
 			return fmt.Errorf("lease: persist admission: %w", err)
 		}
@@ -778,6 +820,9 @@ func (s *Store) createLease(pod model.Pod, placement model.Placement, card model
 		return nil
 	})
 	if err != nil {
+		if errors.Is(err, ErrCommitUncertain) {
+			return created, replayed, err
+		}
 		return model.Lease{}, false, err
 	}
 	return created, replayed, nil
@@ -902,6 +947,11 @@ func (s *Store) ActivateWithOptions(leaseID string, nowMillis int64, opts Transi
 			return err
 		}
 		if err := s.journal.saveWithMetadata(s.manager.Snapshot(), s.tombstones, s.epoch, s.manager.nextSequence(), s.revision+1); err != nil {
+			if errors.Is(err, ErrCommitUncertain) {
+				s.revision++
+				result = updated
+				return fmt.Errorf("lease: persist activate: %w", err)
+			}
 			_ = restoreWithSequence(s.manager, before, seq)
 			return fmt.Errorf("lease: persist activate: %w", err)
 		}
@@ -910,6 +960,9 @@ func (s *Store) ActivateWithOptions(leaseID string, nowMillis int64, opts Transi
 		return nil
 	})
 	if err != nil {
+		if errors.Is(err, ErrCommitUncertain) {
+			return result, replayed, err
+		}
 		return model.Lease{}, false, err
 	}
 	return result, replayed, nil
@@ -999,6 +1052,11 @@ func (s *Store) MarkActiveWithOptions(leaseID string, nowMillis int64, opts Tran
 			return err
 		}
 		if err := s.journal.saveWithMetadata(s.manager.Snapshot(), s.tombstones, s.epoch, s.manager.nextSequence(), s.revision+1); err != nil {
+			if errors.Is(err, ErrCommitUncertain) {
+				s.revision++
+				result = updated
+				return fmt.Errorf("lease: persist activity: %w", err)
+			}
 			_ = restoreWithSequence(s.manager, before, seq)
 			return fmt.Errorf("lease: persist activity: %w", err)
 		}
@@ -1007,6 +1065,9 @@ func (s *Store) MarkActiveWithOptions(leaseID string, nowMillis int64, opts Tran
 		return nil
 	})
 	if err != nil {
+		if errors.Is(err, ErrCommitUncertain) {
+			return result, replayed, err
+		}
 		return model.Lease{}, false, err
 	}
 	return result, replayed, nil
@@ -1103,6 +1164,11 @@ func (s *Store) transition(leaseID string, allowed []model.LeaseState, target mo
 			return err
 		}
 		if err := s.journal.saveWithMetadata(s.manager.Snapshot(), s.tombstones, s.epoch, s.manager.nextSequence(), s.revision+1); err != nil {
+			if errors.Is(err, ErrCommitUncertain) {
+				s.revision++
+				result = updated
+				return fmt.Errorf("lease: persist %s: %w", target, err)
+			}
 			_ = restoreWithSequence(s.manager, before, seq)
 			return fmt.Errorf("lease: persist %s: %w", target, err)
 		}
@@ -1111,6 +1177,9 @@ func (s *Store) transition(leaseID string, allowed []model.LeaseState, target mo
 		return nil
 	})
 	if err != nil {
+		if errors.Is(err, ErrCommitUncertain) {
+			return result, replayed, err
+		}
 		return model.Lease{}, false, err
 	}
 	return result, replayed, nil
@@ -1143,6 +1212,10 @@ func (s *Store) Reclaim(nowMillis, idleAfterMillis int64) ([]model.Lease, error)
 			return err
 		}
 		if err := s.journal.saveWithMetadata(s.manager.Snapshot(), s.tombstones, s.epoch, s.manager.nextSequence(), s.revision+1); err != nil {
+			if errors.Is(err, ErrCommitUncertain) {
+				s.revision++
+				return fmt.Errorf("lease: persist reclaim: %w", err)
+			}
 			_ = restoreWithSequence(s.manager, before, seq)
 			expired = nil
 			return fmt.Errorf("lease: persist reclaim: %w", err)
@@ -1151,6 +1224,9 @@ func (s *Store) Reclaim(nowMillis, idleAfterMillis int64) ([]model.Lease, error)
 		return nil
 	})
 	if err != nil {
+		if errors.Is(err, ErrCommitUncertain) {
+			return expired, err
+		}
 		return nil, err
 	}
 	return expired, nil

@@ -120,12 +120,12 @@ func TestExecutePreemptionPartialEvictionRollsBack(t *testing.T) {
 	tx := newPreemptFixture(t)
 	calls := 0
 	hooks := ExecutionHooks{
-		Evict: func(exec *execute.Executor, leaseID string, nowMillis int64) bool {
+		Evict: func(tx *execute.Tx, leaseID string, nowMillis int64) bool {
 			calls++
 			if calls == 2 {
 				return false
 			}
-			return exec.Evict(leaseID, "preempt", nowMillis)
+			return tx.Evict(leaseID, "preempt", nowMillis)
 		},
 	}
 	result, err := ExecuteWithHooks(tx.exec, tx.req, tx.plan, tx.placement, 100, hooks)
@@ -148,7 +148,7 @@ func TestExecutePreemptionPartialEvictionRollsBack(t *testing.T) {
 func TestExecutePreemptionBindFailureRollsBack(t *testing.T) {
 	tx := newPreemptFixture(t)
 	hooks := ExecutionHooks{
-		Bind: func(*execute.Executor, model.Pod, model.Placement, int64) model.Lease {
+		Bind: func(*execute.Tx, model.Pod, model.Placement, int64) model.Lease {
 			return model.Lease{}
 		},
 	}
