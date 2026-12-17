@@ -52,6 +52,6 @@ func runDense(w io.Writer) {
 		off.SliceFillPeakPct, off.MemFillPeakPct, off.CardsUsedPeak, off.PodsPerCardPeak)
 	fmt.Fprintf(w, "dense-fill packing=on slice_peak=%.1f%% mem_peak=%.1f%% cards_peak=%d pods_per_card=%.1f\n",
 		on.SliceFillPeakPct, on.MemFillPeakPct, on.CardsUsedPeak, on.PodsPerCardPeak)
-	fmt.Fprintf(w, "dense-fairness packing=off stale=%.2fpp cumulative=%.2fpp\n", offFair.StalePP, offFair.CumulativePP)
-	fmt.Fprintf(w, "dense-fairness packing=on stale=%.2fpp cumulative=%.2fpp\n", onFair.StalePP, onFair.CumulativePP)
+	fmt.Fprintf(w, "dense-fairness packing=off stale=%s cumulative=%s\n", formatFairnessPP(offFair.StalePP), formatFairnessPP(offFair.CumulativePP))
+	fmt.Fprintf(w, "dense-fairness packing=on stale=%s cumulative=%s\n", formatFairnessPP(onFair.StalePP), formatFairnessPP(onFair.CumulativePP))
 }
