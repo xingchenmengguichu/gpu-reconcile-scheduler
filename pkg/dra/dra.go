@@ -492,8 +492,15 @@ func NewDriver(allocator *Allocator) *Driver {
 func (d *Driver) NodePrepareResources(claim Claim, nowMillis int64) (Claim, error) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if existing, ok := d.prepared[claim.UID]; ok {
-		return existing, nil
+	if _, ok := d.prepared[claim.UID]; ok {
+		// Revalidate replays against the allocator so changed identity, pins,
+		// generation, or pool replacement cannot silently reuse prepared state.
+		allocated, err := d.allocator.Allocate(claim, nowMillis)
+		if err != nil {
+			return Claim{}, err
+		}
+		d.prepared[claim.UID] = allocated
+		return allocated, nil
 	}
 	allocated, err := d.allocator.Allocate(claim, nowMillis)
 	if err != nil {
