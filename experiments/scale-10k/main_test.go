@@ -21,7 +21,7 @@ func TestFrozenCriteria(t *testing.T) {
 		t.Fatal(err)
 	}
 	sum := sha256.Sum256(trace)
-	const wantTraceSHA = "b21cc94dc80fbfdc494edc0af0bd88b4145fd055c2b6b2c0b018e2a1098b2043"
+	const wantTraceSHA = "bfce117b874d5043b25a06d3ab7c732628f001bf8ca56e866a490907f6047e23"
 	if got := hex.EncodeToString(sum[:]); got != wantTraceSHA {
 		t.Fatalf("trace CSV SHA-256 = %s; rerun the experiment before editing the test", got)
 	}

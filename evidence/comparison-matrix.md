@@ -50,9 +50,16 @@ every gate arm and load.
 raw and summary CSVs:
 
 - raw SHA-256:
-  `8cba8346e4108c296ca2ad525f34f621a1c7cc8b441a7b7db3403fae8d5a73ac`
+  `5e97115958004c2ee4436919460c7cc3df9ac37f78507df80bd984c6534ada9a`
 - summary SHA-256:
-  `c98a84d8da82d3dccefd6755b9c6455c60222ff63802a238e7ca891d9097e51f`
+  `95f2dce3b362f2a08dd2f0e8a9185984b44096245ad1752a162738ab9b32dcfa`
+
+The fairness columns use per-tick active-memory occupancy; after the frozen
+registration this was corrected from bind-tick accounting and both full passes
+were rerun. `light` and `medium` end with an empty stale window, so their
+`stale_pp` cells are blank (undefined) rather than 0.00pp; `tight` has active
+pods in the window (mean stale deviation 2.86-3.20 pp across arms). Hypotheses
+and criteria are unchanged.
 
 **H4 (exploratory, no threshold): reported as-is.** The packing weight changes
 the path by a small amount and not in one direction:

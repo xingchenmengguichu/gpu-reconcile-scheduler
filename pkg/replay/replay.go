@@ -91,16 +91,116 @@ func DefaultConfig() Config {
 }
 
 // TenantTargets derives each tenant's target share in percent from the plan.
+// An empty plan uses the same single-tenant default as tracePods.
 func (c Config) TenantTargets() map[string]float64 {
+	plan := c.TenantPlan
+	if len(plan) == 0 {
+		plan = []string{"tenant-a"}
+	}
 	counts := make(map[string]int)
-	for _, tenant := range c.TenantPlan {
+	for _, tenant := range plan {
 		counts[tenant]++
 	}
 	targets := make(map[string]float64, len(counts))
 	for tenant, count := range counts {
-		targets[tenant] = float64(count) * 100 / float64(len(c.TenantPlan))
+		targets[tenant] = float64(count) * 100 / float64(len(plan))
 	}
 	return targets
+}
+
+// Validate checks that a trace configuration has non-negative counts and a
+// hold that fits in card memory. RunConfig and RunPath normalize invalid
+// values defensively for legacy callers; new callers should reject errors from
+// Validate before running.
+func (c Config) Validate() error {
+	if c.Pods < 0 || c.Cards < 0 || c.CardsPerNode < 0 || c.Ticks < 0 || c.ArrivalTicks < 0 || c.HiddenTicks < 0 {
+		return fmt.Errorf("replay: pod, card, node, tick, arrival, and hidden tick counts must be >= 0")
+	}
+	if c.StaleWindowTicks < 0 || c.StaleWindowTicks > c.Ticks {
+		return fmt.Errorf("replay: stale window %d must be within 0..%d ticks", c.StaleWindowTicks, c.Ticks)
+	}
+	if c.CardMemoryMiB <= 0 || c.CardSliceCount <= 0 {
+		return fmt.Errorf("replay: card memory and slice count must be > 0")
+	}
+	if c.HiddenHoldMiB < 0 || c.HiddenHoldMiB > c.CardMemoryMiB {
+		return fmt.Errorf("replay: hidden hold %d must be within 0..%d MiB", c.HiddenHoldMiB, c.CardMemoryMiB)
+	}
+	for _, size := range c.PodSizesMiB {
+		if size <= 0 || size > c.CardMemoryMiB {
+			return fmt.Errorf("replay: pod size %d must be within 1..%d MiB", size, c.CardMemoryMiB)
+		}
+	}
+	for _, tenant := range c.TenantPlan {
+		if tenant == "" {
+			return fmt.Errorf("replay: tenant plan entries must be non-empty")
+		}
+	}
+	if c.SensitiveEvery < 0 || c.GateMarginMiB < 0 || c.DeadlineTicks < 0 {
+		return fmt.Errorf("replay: sensitive every, gate margin, and deadline ticks must be >= 0")
+	}
+	return nil
+}
+
+// normalized clamps legacy caller inputs so RunConfig/RunPath never panic or
+// create a card with an out-of-range memory split. Valid configurations are
+// unchanged.
+func (c Config) normalized() Config {
+	if c.Pods < 0 {
+		c.Pods = 0
+	}
+	if c.Cards < 0 {
+		c.Cards = 0
+	}
+	if c.CardsPerNode < 1 {
+		c.CardsPerNode = 1
+	}
+	if c.Ticks < 0 {
+		c.Ticks = 0
+	}
+	if c.ArrivalTicks < 0 {
+		c.ArrivalTicks = 0
+	}
+	if c.HiddenTicks < 0 {
+		c.HiddenTicks = 0
+	}
+	if c.CardMemoryMiB < 0 {
+		c.CardMemoryMiB = 0
+	}
+	if c.CardSliceCount < 0 {
+		c.CardSliceCount = 0
+	}
+	if c.StaleWindowTicks < 0 {
+		c.StaleWindowTicks = 0
+	}
+	if c.StaleWindowTicks > c.Ticks {
+		c.StaleWindowTicks = c.Ticks
+	}
+	c.HiddenHoldMiB = clampHold(c.HiddenHoldMiB, c.CardMemoryMiB)
+	for i, size := range c.PodSizesMiB {
+		if size < 0 {
+			c.PodSizesMiB[i] = 0
+		}
+	}
+	if c.SensitiveEvery < 0 {
+		c.SensitiveEvery = 0
+	}
+	if c.GateMarginMiB < 0 {
+		c.GateMarginMiB = 0
+	}
+	if c.DeadlineTicks < 0 {
+		c.DeadlineTicks = 0
+	}
+	return c
+}
+
+func clampHold(hold, memory int64) int64 {
+	if hold < 0 {
+		return 0
+	}
+	if hold > memory {
+		return memory
+	}
+	return hold
 }
 
 // PathResult is one admission policy's trace result.
@@ -149,10 +249,12 @@ type tracePod struct {
 }
 
 type completion struct {
-	leaseID  string
-	tick     int
-	arrival  int
-	deadline int64
+	leaseID   string
+	tick      int
+	arrival   int
+	deadline  int64
+	tenant    string
+	memoryMiB int64
 }
 
 type world struct {
@@ -162,7 +264,7 @@ type world struct {
 	placeTicks  []int
 	jctTicks    []int
 	completions []completion
-	tenantUsage map[string]float64
+	activeUsage map[string]int64
 	tickUsage   map[int]map[string]float64
 	active      int
 	deadlineMet int
@@ -176,6 +278,7 @@ func Run() Results {
 // RunConfig executes the trace with an explicit profile. Run() is
 // RunConfig(DefaultConfig()).
 func RunConfig(cfg Config) Results {
+	cfg = cfg.normalized()
 	var results Results
 	results.Declared, _ = RunPath("declared", cfg, cfg.Weights)
 	results.Gate, _ = RunPath("gate", cfg, cfg.Weights)
@@ -185,6 +288,7 @@ func RunConfig(cfg Config) Results {
 
 // RunPath runs one admission policy: "declared", "gate", or "scored".
 func RunPath(kind string, cfg Config, weights scoring.Weights) (PathResult, FairnessResult) {
+	cfg = cfg.normalized()
 	w := newWorld(initialCards(cfg))
 	pods := tracePods(cfg)
 	pending := make([]tracePod, 0, cfg.Pods)
@@ -192,7 +296,7 @@ func RunPath(kind string, cfg Config, weights scoring.Weights) (PathResult, Fair
 
 	for tick := 0; tick < cfg.Ticks; tick++ {
 		if tick == cfg.HiddenTicks {
-			releaseHold(w.dir, tick, cfg.HiddenHoldMiB)
+			releaseHold(w.dir, tick, clampHold(cfg.HiddenHoldMiB, cfg.CardMemoryMiB))
 		}
 		w.complete(tick, cfg)
 		for next < len(pods) && pods[next].arrival <= tick {
@@ -212,6 +316,7 @@ func RunPath(kind string, cfg Config, weights scoring.Weights) (PathResult, Fair
 		}
 		pending = retry
 		w.sample()
+		w.sampleUsage(tick)
 	}
 
 	w.result.MedianPlaceTicks, w.result.P95PlaceTicks = percentiles(w.placeTicks)
@@ -223,7 +328,7 @@ func RunPath(kind string, cfg Config, weights scoring.Weights) (PathResult, Fair
 		}
 	}
 	w.result.DeadlineMisses = deadlinePods - w.deadlineMet
-	return w.result, fairness(w.tenantUsage, w.tickUsage, cfg)
+	return w.result, fairness(w.tickUsage, cfg)
 }
 
 func initialCards(cfg Config) []model.Card {
@@ -233,10 +338,7 @@ func initialCards(cfg Config) []model.Card {
 	}
 	cards := make([]model.Card, cfg.Cards)
 	for i := range cards {
-		hold := cfg.HiddenHoldMiB
-		if hold > cfg.CardMemoryMiB {
-			hold = cfg.CardMemoryMiB
-		}
+		hold := clampHold(cfg.HiddenHoldMiB, cfg.CardMemoryMiB)
 		cards[i] = model.Card{
 			ID:               fmt.Sprintf("card-%02d", i),
 			Node:             fmt.Sprintf("node-%d", i/cardsPerNode),
@@ -309,7 +411,7 @@ func newWorld(cards []model.Card) *world {
 	return &world{
 		dir:         dir,
 		exec:        &execute.Executor{Directory: dir, Leases: leases, Recorder: &evaluate.Recorder{}},
-		tenantUsage: make(map[string]float64),
+		activeUsage: make(map[string]int64),
 		tickUsage:   make(map[int]map[string]float64),
 	}
 }
@@ -400,16 +502,14 @@ func (w *world) bind(pod tracePod, card model.Card, tick int) bool {
 	w.active++
 	w.placeTicks = append(w.placeTicks, tick-pod.arrival)
 	w.completions = append(w.completions, completion{
-		leaseID:  l.ID,
-		tick:     tick + pod.duration,
-		arrival:  pod.arrival,
-		deadline: pod.DeadlineMillis,
+		leaseID:   l.ID,
+		tick:      tick + pod.duration,
+		arrival:   pod.arrival,
+		deadline:  pod.DeadlineMillis,
+		tenant:    pod.Tenant,
+		memoryMiB: pod.MemoryMiB,
 	})
-	w.tenantUsage[pod.Tenant] += float64(pod.MemoryMiB)
-	if w.tickUsage[tick] == nil {
-		w.tickUsage[tick] = make(map[string]float64)
-	}
-	w.tickUsage[tick][pod.Tenant] += float64(pod.MemoryMiB)
+	w.activeUsage[pod.Tenant] += pod.MemoryMiB
 	return true
 }
 
@@ -418,6 +518,10 @@ func (w *world) complete(tick int, cfg Config) {
 	for _, c := range w.completions {
 		if c.tick <= tick {
 			w.exec.Complete(c.leaseID, int64(tick))
+			w.activeUsage[c.tenant] -= c.memoryMiB
+			if w.activeUsage[c.tenant] <= 0 {
+				delete(w.activeUsage, c.tenant)
+			}
 			w.active--
 			w.result.Completed++
 			w.jctTicks = append(w.jctTicks, c.tick-c.arrival)
@@ -466,6 +570,24 @@ func (w *world) sample() {
 	}
 }
 
+// sampleUsage records active tenant memory at the end of tick so the
+// stale-window fairness view measures concurrent occupancy instead of only
+// counting binds that happened to occur inside the window.
+func (w *world) sampleUsage(tick int) {
+	if len(w.activeUsage) == 0 {
+		return
+	}
+	usage := make(map[string]float64, len(w.activeUsage))
+	for tenant, units := range w.activeUsage {
+		if units > 0 {
+			usage[tenant] = float64(units)
+		}
+	}
+	if len(usage) > 0 {
+		w.tickUsage[tick] = usage
+	}
+}
+
 func releaseHold(dir *directory.Directory, tick int, holdMiB int64) {
 	dir.SetTime(int64(tick))
 	for _, card := range dir.Snapshot().Cards {
@@ -485,20 +607,27 @@ func percentiles(values []int) (float64, float64) {
 	return at(0.5), at(0.95)
 }
 
-func fairness(total map[string]float64, byTick map[int]map[string]float64, cfg Config) FairnessResult {
+// fairness compares tenant occupancy share in the final StaleWindowTicks with
+// cumulative occupancy across the whole run. An empty window (or a run with no
+// active pods) has no defined share and returns NaN rather than a misleading
+// 0.00pp.
+func fairness(byTick map[int]map[string]float64, cfg Config) FairnessResult {
 	recent := make(map[string]float64)
+	cumulative := make(map[string]float64)
+	window := cfg.StaleWindowTicks
+	start := cfg.Ticks - window
 	for tick, usage := range byTick {
-		if tick < cfg.Ticks-cfg.StaleWindowTicks {
-			continue
-		}
 		for tenant, units := range usage {
-			recent[tenant] += units
+			cumulative[tenant] += units
+			if window > 0 && tick >= start {
+				recent[tenant] += units
+			}
 		}
 	}
 	tenantTargets := cfg.TenantTargets()
 	return FairnessResult{
 		StalePP:      deviation(recent, tenantTargets),
-		CumulativePP: deviation(total, tenantTargets),
+		CumulativePP: deviation(cumulative, tenantTargets),
 	}
 }
 
@@ -507,8 +636,8 @@ func deviation(usage map[string]float64, tenantTargets map[string]float64) float
 	for _, units := range usage {
 		total += units
 	}
-	if total == 0 {
-		return 0
+	if total <= 0 {
+		return math.NaN()
 	}
 	max := 0.0
 	for tenant, target := range tenantTargets {

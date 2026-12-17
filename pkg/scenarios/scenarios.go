@@ -8,6 +8,7 @@ import (
 	"encoding/csv"
 	"fmt"
 	"io"
+	"math"
 	"strconv"
 	"strings"
 
@@ -385,8 +386,15 @@ func runTrace(w io.Writer) {
 		result.Declared.Started, result.Declared.StartupFailures,
 		result.Gate.Started, result.Gate.StartupFailures,
 		result.Scored.Started, result.Scored.StartupFailures)
-	fmt.Fprintf(w, "trace-fairness window_ticks=%d stale=%.2fpp cumulative=%.2fpp\n",
-		replay.StaleWindowTicks, result.Fairness.StalePP, result.Fairness.CumulativePP)
+	fmt.Fprintf(w, "trace-fairness window_ticks=%d stale=%s cumulative=%s\n",
+		replay.StaleWindowTicks, formatFairnessPP(result.Fairness.StalePP), formatFairnessPP(result.Fairness.CumulativePP))
+}
+
+func formatFairnessPP(value float64) string {
+	if math.IsNaN(value) || math.IsInf(value, 0) {
+		return "n/a"
+	}
+	return fmt.Sprintf("%.2fpp", value)
 }
 
 func runRealGap(w io.Writer) error {

@@ -16,7 +16,7 @@ Three factors vary:
 | Undeclared hold | 256, 512, 1024 | MiB per card |
 | Gate margin | 64, 128, 256 | MiB |
 
-The run is the full 3 x 3 x 3 factorial in cards/hold/margin order. The replay is deterministic; two consecutive full runs produced byte-identical CSV files.
+The run is the full 3 x 3 x 3 factorial in cards/hold/margin order. The replay is deterministic; two consecutive full runs produced byte-identical CSV files. After the frozen registration, the fairness columns were corrected from bind-tick accounting to per-tick active-memory occupancy (blank when the window is empty) and the full grid was rerun; hypotheses and criteria are unchanged.
 
 ## Baseline
 
@@ -27,7 +27,7 @@ The baseline for the Packing comparison is the gate plus score with Packing weig
 Validity checks passed:
 
 - V0: the center cell reproduces the published dense row (declared failures 8,690; gate and scored failures zero; Packing off peak slice 90.9% and memory 93.3%; Packing on 91.1% and 93.5%).
-- V1: the repeat run is byte-identical. CSV SHA-256: `3b3f1926b3dbb2f1a7ba4833287b42fc5be601c64ab2f21a274bbe1e8d0ea22f`. The raw 27-row CSV is `experiments/dense-sensitivity/data/dense-sensitivity.csv`.
+- V1: the repeat run is byte-identical. CSV SHA-256: `4757aef7c35007c7d0aaca39bd4ca3ace296bd6b530c4837f2d74d4e1bfa9941`. The raw 27-row CSV is `experiments/dense-sensitivity/data/dense-sensitivity.csv`.
 
 All 27 cells (every path starts 5,000; gate failures, Packing-off failures, and Packing-on failures are zero in every cell). The table rounds peaks to one decimal and deltas to three; the CSV keeps three decimals for every float field.
 
