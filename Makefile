@@ -31,6 +31,8 @@ verify: fmt-check vet test version-check shell-check
 	@$(MAKE) verify-assets
 	bash hack/verify-layout.sh
 	bash hack/verify-naming.sh
+	bash hack/verify-action-pins.sh --self-test
+	bash hack/verify-action-pins.sh
 	bash hack/verify-sensitive.sh
 	bash hack/verify-links.sh
 	bash hack/verify-docs.sh
