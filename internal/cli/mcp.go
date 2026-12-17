@@ -14,7 +14,7 @@ func runMCP(args []string, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	transport := fs.String("transport", "stdio", "transport; only stdio is supported")
 	if err := fs.Parse(args); err != nil {
-		return 2
+		return flagParseExit(err)
 	}
 	if *transport != "stdio" {
 		fmt.Fprintf(stderr, "mcp: unsupported transport %q; only stdio is supported\n", *transport)

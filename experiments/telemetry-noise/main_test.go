@@ -108,3 +108,16 @@ func TestFrozenCriteria(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateRun(t *testing.T) {
+	for _, valid := range []int{1, 2} {
+		if err := validateRun(valid); err != nil {
+			t.Fatalf("validateRun(%d) = %v, want nil", valid, err)
+		}
+	}
+	for _, invalid := range []int{0, -1, 3} {
+		if err := validateRun(invalid); err == nil {
+			t.Fatalf("validateRun(%d) accepted", invalid)
+		}
+	}
+}

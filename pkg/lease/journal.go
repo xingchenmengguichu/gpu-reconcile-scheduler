@@ -1277,6 +1277,12 @@ func (s *Store) Reclaim(nowMillis, idleAfterMillis int64) ([]model.Lease, error)
 }
 
 func checkAdmission(pod model.Pod, placement model.Placement, card model.Card, leases []model.Lease) error {
+	if pod.ID == "" {
+		return fmt.Errorf("%w: pod has no id", ErrCapacity)
+	}
+	if pod.Priority < 0 || pod.DeadlineMillis < 0 {
+		return fmt.Errorf("%w: pod %q has negative priority or deadline", ErrCapacity, pod.ID)
+	}
 	if placement.CardID == "" || card.ID != placement.CardID {
 		return fmt.Errorf("%w: placement card %q does not match card %q", ErrCapacity, placement.CardID, card.ID)
 	}

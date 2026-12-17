@@ -62,6 +62,8 @@ func reconcileGate(margin int64) reconcile.Gate { return reconcile.Gate{MarginMi
 
 func TestExecutePreemptionSuccess(t *testing.T) {
 	tx := newPreemptFixture(t)
+	beforeMetrics := tx.exec.Recorder.Metrics()
+	beforeEvents := tx.exec.Recorder.Events()
 	result, err := Execute(tx.exec, tx.req, tx.plan, tx.placement, 100)
 	if err != nil {
 		t.Fatal(err)
@@ -83,6 +85,26 @@ func TestExecutePreemptionSuccess(t *testing.T) {
 	if card.UsedSlices != 1 || card.DeclaredFreeMiB != 0 || card.MeasuredFreeMiB != 0 {
 		t.Fatalf("card after preemption = %+v", card)
 	}
+	metrics := tx.exec.Recorder.Metrics()
+	if metrics.Reclaimed != beforeMetrics.Reclaimed+2 || metrics.Admitted != beforeMetrics.Admitted+1 {
+		t.Fatalf("committed metrics = %+v, baseline %+v", metrics, beforeMetrics)
+	}
+	if got := countEvents(tx.exec.Recorder.Events(), "evict") - countEvents(beforeEvents, "evict"); got != 2 {
+		t.Fatalf("committed evict events delta = %d, want 2", got)
+	}
+	if got := countEvents(tx.exec.Recorder.Events(), "bind") - countEvents(beforeEvents, "bind"); got != 1 {
+		t.Fatalf("committed bind events delta = %d, want 1", got)
+	}
+}
+
+func countEvents(events []model.Event, kind string) int {
+	count := 0
+	for _, event := range events {
+		if event.Kind == kind {
+			count++
+		}
+	}
+	return count
 }
 
 func TestExecutePreemptionPreflightRejectsInvalid(t *testing.T) {
@@ -118,6 +140,8 @@ func TestExecutePreemptionPreflightRejectsInvalid(t *testing.T) {
 
 func TestExecutePreemptionPartialEvictionRollsBack(t *testing.T) {
 	tx := newPreemptFixture(t)
+	beforeMetrics := tx.exec.Recorder.Metrics()
+	beforeEvents := tx.exec.Recorder.Events()
 	calls := 0
 	hooks := ExecutionHooks{
 		Evict: func(tx *execute.Tx, leaseID string, nowMillis int64) bool {
@@ -143,6 +167,20 @@ func TestExecutePreemptionPartialEvictionRollsBack(t *testing.T) {
 		t.Fatalf("unexpected rollback failure: %v", err)
 	}
 	assertRestored(t, tx)
+	metrics := tx.exec.Recorder.Metrics()
+	if metrics.Reclaimed != beforeMetrics.Reclaimed || metrics.Admitted != beforeMetrics.Admitted {
+		t.Fatalf("rolled-back metrics = %+v, baseline %+v", metrics, beforeMetrics)
+	}
+	events := tx.exec.Recorder.Events()
+	if got := countEvents(events, "evict") - countEvents(beforeEvents, "evict"); got != 0 {
+		t.Fatalf("rolled-back evict event delta = %d, want 0", got)
+	}
+	if got := countEvents(events, "bind") - countEvents(beforeEvents, "bind"); got != 0 {
+		t.Fatalf("rolled-back bind event delta = %d, want 0", got)
+	}
+	if got := countEvents(events, "preempt_rollback") - countEvents(beforeEvents, "preempt_rollback"); got != 1 {
+		t.Fatalf("rollback event delta = %d, want 1", got)
+	}
 }
 
 func TestExecutePreemptionBindFailureRollsBack(t *testing.T) {

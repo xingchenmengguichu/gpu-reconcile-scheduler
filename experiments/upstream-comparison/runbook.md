@@ -80,8 +80,11 @@ valid YAML 1.2) with the pinned fields:
 `operator.approvedAt` accepts RFC3339 or a date-only value; `config.maxAge` must be a
 non-negative Go duration. The validator enforces four GPUs, one node, five runs,
 and the six named metrics unless the manifest records an owner-approved
-deviation in a non-empty `deviation` string. Validate the manifest and workload
-digest before adding any result row:
+deviation in a non-empty `deviation` string. Without a recorded deviation the
+manifest's `workload.csv` must be the canonical
+`experiments/upstream-comparison/workload.csv`, and the file validator requires
+the supplied `-workload` path to match it, in addition to the SHA-256 digest.
+Validate the manifest and workload digest before adding any result row:
 
 ```bash
 go run ./experiments/upstream-comparison/cmd/validate \
