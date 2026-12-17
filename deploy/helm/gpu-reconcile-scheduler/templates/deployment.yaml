@@ -93,6 +93,19 @@
 {{- if or (contains "/" .Values.admission.authConfigKey) (contains "\\" .Values.admission.authConfigKey) (eq .Values.admission.authConfigKey ".") (eq .Values.admission.authConfigKey "..") }}
 {{- fail "admission.authConfigKey must be a single file name" }}
 {{- end }}
+{{- if or (eq $authConfigMountPath $mountPath) (hasPrefix (printf "%s/" $mountPath) $authConfigMountPath) (hasPrefix (printf "%s/" $authConfigMountPath) $mountPath) }}
+{{- fail "admission.authConfigMountPath must not equal, contain, or be nested under admission.persistence.mountPath" }}
+{{- end }}
+{{- if .Values.tls.enabled }}
+{{- if or (eq $authConfigMountPath "/etc/extender-tls") (hasPrefix "/etc/extender-tls/" $authConfigMountPath) (hasPrefix (printf "%s/" $authConfigMountPath) "/etc/extender-tls") }}
+{{- fail "admission.authConfigMountPath must not collide with the /etc/extender-tls mount" }}
+{{- end }}
+{{- end }}
+{{- if .Values.admin.tls.enabled }}
+{{- if or (eq $authConfigMountPath "/etc/extender-admin-tls") (hasPrefix "/etc/extender-admin-tls/" $authConfigMountPath) (hasPrefix (printf "%s/" $authConfigMountPath) "/etc/extender-admin-tls") }}
+{{- fail "admission.authConfigMountPath must not collide with the /etc/extender-admin-tls mount" }}
+{{- end }}
+{{- end }}
 {{- end }}
 {{- if and $journalPath $admissionSnapshotPath (eq $journalPath $admissionSnapshotPath) }}
 {{- fail "admission.journalPath must not equal admission.telemetry.snapshotPath" }}
@@ -337,7 +350,7 @@ spec:
             {{- end }}
             {{- if .Values.admission.enabled }}
             - name: admission-data
-              mountPath: {{ .Values.admission.persistence.mountPath }}
+              mountPath: {{ $mountPath }}
             {{- if .Values.admission.authConfigSecret }}
             - name: admission-auth-config
               mountPath: {{ $authConfigMountPath }}
