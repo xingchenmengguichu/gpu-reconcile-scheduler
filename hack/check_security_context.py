@@ -60,7 +60,7 @@ def main(argv):
         path = pathlib.Path(raw_path)
         try:
             documents = list(yaml.safe_load_all(path.read_text(encoding="utf-8")))
-        except Exception as error:  # noqa: BLE001 - report parse failure clearly
+        except Exception as error:
             print(f"security-context: {path}: parse failed: {error}", file=sys.stderr)
             failed = True
             continue
