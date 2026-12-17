@@ -1236,6 +1236,9 @@ func checkAdmission(pod model.Pod, placement model.Placement, card model.Card, l
 	if placement.CardID == "" || card.ID != placement.CardID {
 		return fmt.Errorf("%w: placement card %q does not match card %q", ErrCapacity, placement.CardID, card.ID)
 	}
+	if placement.Node != "" && card.Node != "" && placement.Node != card.Node {
+		return fmt.Errorf("%w: placement node %q does not match card %q node %q", ErrCapacity, placement.Node, card.ID, card.Node)
+	}
 	if card.SliceCount < 0 || card.MemoryMiB < 0 {
 		return fmt.Errorf("%w: card %q has invalid capacity", ErrCapacity, card.ID)
 	}
