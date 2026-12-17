@@ -118,6 +118,11 @@ func executeLocked(tx *execute.Tx, req Request, plan VictimPlan, placement model
 		!validMemorySplit(card.MemoryMiB, card.MeasuredFreeMiB, card.MeasuredUsedMiB) {
 		return ExecutionResult{}, fmt.Errorf("%w: card %q has invalid capacity", ErrInvalidPlacement, placement.CardID)
 	}
+	// The incoming pod must satisfy the same create preconditions as Plan so a
+	// forged or stale plan cannot evict victims for a pod that can never bind.
+	if req.Pod.ID == "" || req.Pod.Slices < 0 || req.Pod.MemoryMiB < 0 || req.Pod.Priority < 0 || req.Pod.DeadlineMillis < 0 {
+		return ExecutionResult{}, fmt.Errorf("%w: incoming pod has invalid fields", ErrNotFeasible)
+	}
 
 	byLease := make(map[string]Victim, len(req.Victims))
 	for _, victim := range req.Victims {
@@ -158,6 +163,16 @@ func executeLocked(tx *execute.Tx, req Request, plan VictimPlan, placement model
 		}
 		if victim.PodID != lease.PodID || victim.Slices != lease.Slices || victim.MemoryMiB != lease.MemoryMiB {
 			return ExecutionResult{}, fmt.Errorf("%w: victim %q accounting does not match stored lease", ErrInvalidVictim, leaseID)
+		}
+		if victim.Priority != lease.Priority {
+			return ExecutionResult{}, fmt.Errorf("%w: victim %q priority does not match stored lease", ErrInvalidVictim, leaseID)
+		}
+		// Revalidate priority eligibility with the same legacy semantics as
+		// Plan: an unspecified priority 0 preemptor (PrioritySet false) keeps
+		// priority out of victim selection, while an explicit priority 0 or a
+		// positive preemptor priority may only displace a strictly lower one.
+		if (req.PrioritySet || req.Pod.Priority > 0) && lease.Priority >= req.Pod.Priority {
+			return ExecutionResult{}, fmt.Errorf("%w: victim %q priority %d is not lower than preemptor priority %d", ErrInvalidVictim, leaseID, lease.Priority, req.Pod.Priority)
 		}
 		leases = append(leases, lease)
 	}

@@ -60,6 +60,13 @@ responses must all fail closed.
   journal files are not authoritative in a multi-host mode.
 - **R6 Observability.** Expose current holder identity, epoch/revision, renew or
   commit failures, and fenced rejections; never log credentials or tokens.
+  Partial status: the single-writer implementation exposes epoch/revision and an
+  optional operator-supplied `holder` label on `/status` and
+  `admission_journal_holder_info`, plus `admission_fenced_total`,
+  `admission_stale_writer_total`, and `admission_commit_uncertain_total`
+  counters. Distributed holder ownership, renew failures, and a cross-host
+  fencing token remain unimplemented; the `holder` label is observability
+  metadata, not leader election.
 - **R7 Evidence gate.** G-26 closes only with tests against the real chosen
   storage primitive, including process pause/failure injection, and a recorded
   deployment configuration. Synthetic mocks alone do not satisfy the gate.

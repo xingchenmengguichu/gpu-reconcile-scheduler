@@ -16,8 +16,19 @@ import (
 // Journal persists one lease snapshot as a JSON file. It is a single-writer
 // restart aid, not a multi-replica store: leader election and a shared
 // database are out of scope. See docs/architecture/persistence-ha.md.
+//
+// Save takes the same-host advisory writer lock Store uses and checks the
+// revision last loaded or saved by this Journal, so a raw Journal write cannot
+// race a Store operation or overwrite a newer revision it has not observed.
+// Save still replaces the whole snapshot and does not update a Store's
+// in-memory state; a Store sharing the file must Reload or reopen after an
+// external Save.
 type Journal struct {
 	Path string
+
+	mu            sync.Mutex
+	revision      uint64
+	revisionKnown bool
 }
 
 const journalVersion = 1
@@ -76,12 +87,22 @@ func (j *Journal) loadFile() (journalFile, bool, error) {
 
 // Load returns the saved leases. A missing file is an empty journal; a
 // corrupt file or an unknown version is an error, because silently dropping
-// active leases would free capacity twice.
+// active leases would free capacity twice. A successful load records the
+// observed revision so a later Save rejects a concurrent newer write.
 func (j *Journal) Load() ([]model.Lease, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
 	file, exists, err := j.loadFile()
-	if err != nil || !exists {
+	if err != nil {
 		return nil, err
 	}
+	if !exists {
+		j.revision = 0
+		j.revisionKnown = true
+		return nil, nil
+	}
+	j.revision = file.Revision
+	j.revisionKnown = true
 	return file.Leases, nil
 }
 
@@ -91,22 +112,61 @@ func (j *Journal) Load() ([]model.Lease, error) {
 // existing epoch, revision, and next_seq are preserved. An existing journal
 // that is unreadable, corrupt, or has an unknown version is an error: Save
 // must not silently reset metadata by overwriting it.
+//
+// Save holds the same-host advisory writer lock as Store and compares the
+// journal revision with the revision this Journal last loaded or saved (when
+// known) before advancing it. A concurrent newer revision returns
+// ErrStaleRevision instead of overwriting it. A fresh Journal without a prior
+// Load/Save accepts the lock-protected on-disk revision as its baseline.
 func (j *Journal) Save(leases []model.Lease) error {
-	file, exists, err := j.loadFile()
+	return j.withWriterLock(func() error {
+		file, exists, err := j.loadFile()
+		if err != nil {
+			return err
+		}
+		epoch := uint64(0)
+		revision := uint64(0)
+		nextSeq := 0
+		var tombstones []requestTombstone
+		if exists {
+			epoch = file.Epoch
+			revision = file.Revision
+			nextSeq = file.NextSeq
+			tombstones = file.Tombstones
+		}
+		if j.revisionKnown && revision != j.revision {
+			if !exists && j.revision != 0 {
+				return fmt.Errorf("%w: journal disappeared at revision %d", ErrStaleRevision, j.revision)
+			}
+			return fmt.Errorf("%w: journal revision %d is newer than writer revision %d", ErrStaleRevision, revision, j.revision)
+		}
+		next := revision + 1
+		if err := j.saveWithMetadata(leases, tombstones, epoch, nextSeq, next); err != nil {
+			if errors.Is(err, ErrCommitUncertain) {
+				j.revision = next
+				j.revisionKnown = true
+			}
+			return err
+		}
+		j.revision = next
+		j.revisionKnown = true
+		return nil
+	})
+}
+
+// withWriterLock serializes Journal writes on the in-process mutex and the
+// advisory writer lock shared with Store operations.
+func (j *Journal) withWriterLock(fn func() error) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	lock, err := acquireWriterLock(j.Path)
 	if err != nil {
 		return err
 	}
-	epoch := uint64(0)
-	revision := uint64(0)
-	nextSeq := 0
-	var tombstones []requestTombstone
-	if exists {
-		epoch = file.Epoch
-		revision = file.Revision
-		nextSeq = file.NextSeq
-		tombstones = file.Tombstones
-	}
-	return j.saveWithMetadata(leases, tombstones, epoch, nextSeq, revision+1)
+	defer func() {
+		_ = lock.release()
+	}()
+	return fn()
 }
 
 func (j *Journal) saveWithMetadata(leases []model.Lease, tombstones []requestTombstone, epoch uint64, nextSeq int, revision uint64) error {

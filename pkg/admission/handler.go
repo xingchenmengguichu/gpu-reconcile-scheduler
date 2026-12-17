@@ -57,6 +57,11 @@ type Config struct {
 	Audit *AuditLog
 	// Registry receives admission metrics; nil creates a private registry.
 	Registry *metrics.Registry
+	// Holder is an optional operator-supplied identity for the active
+	// single-writer process, exposed on /status and the
+	// admission_journal_holder_info gauge. It is observability metadata, not a
+	// leader-election or distributed fencing token.
+	Holder string
 	// Ready returns a non-nil error when /readyz should return 503.
 	Ready func() error
 	// Now overrides the clock for tests; nil uses time.Now.
@@ -74,6 +79,7 @@ type Handler struct {
 	callers           []Caller
 	audit             *AuditLog
 	registry          *metrics.Registry
+	holder            string
 	ready             func() error
 	now               func() int64
 }
@@ -126,15 +132,25 @@ type LeaseResponse struct {
 type StatusResponse struct {
 	Epoch         uint64      `json:"epoch"`
 	Revision      uint64      `json:"revision"`
+	Holder        string      `json:"holder,omitempty"`
 	AuditSequence uint64      `json:"audit_sequence,omitempty"`
 	Live          int         `json:"live"`
 	Terminal      int         `json:"terminal"`
 	Leases        []LeaseView `json:"leases"`
 }
 
-// ErrorResponse is a JSON error body.
+// ErrorCodeCommitUncertain marks a mutation whose journal rename completed but
+// whose directory fsync failed. The lease state is committed in memory and on
+// disk, but durability across a crash is uncertain; callers must not roll back
+// or blindly retry without checking the journal or replaying an idempotency key.
+const ErrorCodeCommitUncertain = "commit_uncertain"
+
+// ErrorResponse is a JSON error body. Code is an optional machine-readable
+// error kind; it is omitted for compatibility with callers that only read
+// Error.
 type ErrorResponse struct {
 	Error string `json:"error"`
+	Code  string `json:"code,omitempty"`
 }
 
 // NewHandler creates an admission handler.
@@ -170,6 +186,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		callers:           append([]Caller(nil), cfg.Callers...),
 		audit:             cfg.Audit,
 		registry:          registry,
+		holder:            cfg.Holder,
 		ready:             cfg.Ready,
 		now:               cfg.Now,
 	}, nil
@@ -269,7 +286,7 @@ func (h *Handler) metrics(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err := h.updateGauges(); err != nil {
-		writeLeaseError(w, err)
+		h.writeLeaseError(w, "metrics", err)
 		return
 	}
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4")
@@ -304,6 +321,10 @@ func (h *Handler) updateGauges() error {
 	h.registry.ReplaceGauge("admission_leases", series)
 	h.registry.Set("admission_journal_epoch", nil, float64(snap.Epoch))
 	h.registry.Set("admission_journal_revision", nil, float64(snap.Revision))
+	h.registry.ReplaceGauge("admission_journal_holder_info", []metrics.Series{{
+		Labels: metrics.Labels{"holder": h.holder},
+		Value:  1,
+	}})
 	ready := 1.0
 	if h.ready != nil {
 		if err := h.ready(); err != nil {
@@ -513,7 +534,7 @@ func (h *Handler) admitRequest(w http.ResponseWriter, r *http.Request, reserve b
 			)
 			if lookupErr != nil {
 				h.rejectAdmit(now, method, identity, req, req.CardID, req.Node, lookupErr.Error())
-				writeLeaseError(w, lookupErr)
+				h.writeLeaseError(w, method, lookupErr)
 				return
 			}
 			if found {
@@ -566,7 +587,7 @@ func (h *Handler) admitRequest(w http.ResponseWriter, r *http.Request, reserve b
 		}
 		if err != nil {
 			h.rejectAdmit(now, method, identity, req, card.ID, card.Node, err.Error())
-			writeLeaseError(w, err)
+			h.writeLeaseError(w, method, err)
 			return
 		}
 	}
@@ -654,7 +675,7 @@ func (h *Handler) transition(w http.ResponseWriter, r *http.Request, method stri
 			// so the transition endpoints cannot be used to enumerate leases.
 			responseErr = fmt.Errorf("%w: lease %q", lease.ErrForbidden, req.LeaseID)
 		}
-		writeLeaseError(w, responseErr)
+		h.writeLeaseError(w, method, responseErr)
 		return
 	}
 	outcome := "ok"
@@ -675,12 +696,13 @@ func (h *Handler) status(w http.ResponseWriter, r *http.Request) {
 	}
 	snap, err := h.store.Snapshot()
 	if err != nil {
-		writeLeaseError(w, err)
+		h.writeLeaseError(w, "status", err)
 		return
 	}
 	resp := StatusResponse{
 		Epoch:         snap.Epoch,
 		Revision:      snap.Revision,
+		Holder:        h.holder,
 		AuditSequence: h.audit.LastSequence(),
 	}
 	identity := identityFrom(r)
@@ -737,6 +759,25 @@ type requestError struct {
 
 func (e *requestError) Error() string { return e.message }
 
+// writeLeaseError writes a lease error response and updates the G-26
+// observability counters. Fenced and stale-writer rejections, and commit
+// uncertainties, get dedicated counters in addition to the HTTP error code.
+func (h *Handler) writeLeaseError(w http.ResponseWriter, method string, err error) {
+	if h != nil && h.registry != nil {
+		labels := metrics.Labels{"method": method}
+		if errors.Is(err, lease.ErrFenced) {
+			h.registry.Add("admission_fenced_total", labels, 1)
+		}
+		if errors.Is(err, lease.ErrStaleRevision) {
+			h.registry.Add("admission_stale_writer_total", labels, 1)
+		}
+		if errors.Is(err, lease.ErrCommitUncertain) {
+			h.registry.Add("admission_commit_uncertain_total", labels, 1)
+		}
+	}
+	writeLeaseError(w, err)
+}
+
 func writeLeaseError(w http.ResponseWriter, err error) {
 	var reqErr *requestError
 	if errors.As(err, &reqErr) {
@@ -753,6 +794,14 @@ func writeLeaseError(w http.ResponseWriter, err error) {
 		writeError(w, http.StatusConflict, err.Error())
 	case errors.Is(err, lease.ErrFenced), errors.Is(err, lease.ErrStaleRevision), errors.Is(err, lease.ErrWriterBusy):
 		writeError(w, http.StatusServiceUnavailable, err.Error())
+	case errors.Is(err, lease.ErrCommitUncertain):
+		// The journal rename committed; only directory durability is uncertain.
+		// Keep the 500 status for compatibility but expose an explicit code so
+		// clients do not treat it as a generic uncommitted failure.
+		writeJSON(w, http.StatusInternalServerError, ErrorResponse{
+			Error: err.Error(),
+			Code:  ErrorCodeCommitUncertain,
+		})
 	default:
 		writeError(w, http.StatusInternalServerError, err.Error())
 	}

@@ -2,7 +2,7 @@
 
 This page interrogates the design: what is new, what is borrowed, what the evidence supports, and what breaks at scale. Read it before repeating a claim outside the repository.
 
-> Current scorecard: [assessment-2026-12](assessment-2026-12.md). Owned gaps: [gap register](../operations/gap-register.md).
+> Current scorecard: [assessment-2026-12](assessment-2026-12.md). Owned gaps: [gap register](../operations/gap-register.md). Requirements-to-code/test/evidence map and owner decisions: [requirements traceability](requirements-traceability.md).
 
 ## The contribution in one sentence
 

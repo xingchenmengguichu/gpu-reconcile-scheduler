@@ -12,21 +12,24 @@ import (
 type Recorder struct {
 	mu     sync.Mutex
 	events []model.Event
+	start  int
 	m      model.Metrics
 }
 
 const maxEvents = 1024
 
 // Record appends an audit event. The oldest event is dropped when the buffer
-// is full.
+// is full. The buffer is a ring: once full, each record overwrites the oldest
+// slot in O(1) instead of shifting the whole buffer.
 func (r *Recorder) Record(e model.Event) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.events = append(r.events, e)
-	if len(r.events) > maxEvents {
-		copy(r.events, r.events[len(r.events)-maxEvents:])
-		r.events = r.events[:maxEvents]
+	if len(r.events) < maxEvents {
+		r.events = append(r.events, e)
+		return
 	}
+	r.events[r.start] = e
+	r.start = (r.start + 1) % maxEvents
 }
 
 // Admitted increments the admitted counter.
@@ -85,11 +88,19 @@ func (r *Recorder) Metrics() model.Metrics {
 	return r.m
 }
 
-// Events returns a copy of the audit events.
+// Events returns a copy of the audit events in chronological (oldest first)
+// order. When the ring has wrapped, the logical order starts at the oldest
+// retained slot.
 func (r *Recorder) Events() []model.Event {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	out := make([]model.Event, len(r.events))
-	copy(out, r.events)
+	n := len(r.events)
+	out := make([]model.Event, n)
+	if n < maxEvents || r.start == 0 {
+		copy(out, r.events)
+		return out
+	}
+	copied := copy(out, r.events[r.start:])
+	copy(out[copied:], r.events[:r.start])
 	return out
 }
