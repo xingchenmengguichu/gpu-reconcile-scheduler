@@ -26,16 +26,19 @@ const (
 	ReasonMemorySumMismatch     = "memory_sum_mismatch"
 	ReasonSensitiveExceedsUsed  = "sensitive_exceeds_used"
 	ReasonDeclaredLeaseMismatch = "declared_lease_mismatch"
+	ReasonSliceSumMismatch      = "slice_sum_mismatch"
 	ReasonSelfReportExceeds     = "self_report_exceeds_measured"
 	ReasonInvalidLease          = "invalid_lease"
 )
 
 // Config controls the consistency check. Zero values disable the age/now
-// checks but not the structural checks.
+// checks but not the structural checks. ToleranceMiB and ToleranceSlices allow
+// small measurement rounding in the memory and slice conservation checks.
 type Config struct {
-	ToleranceMiB int64
-	MaxAgeMillis int64
-	NowMillis    int64
+	ToleranceMiB    int64
+	ToleranceSlices int
+	MaxAgeMillis    int64
+	NowMillis       int64
 }
 
 // Sample is one card view plus optional independently sourced fields.
@@ -76,6 +79,10 @@ func (c Config) Check(sample Sample) Verdict {
 	if tol < 0 {
 		tol = 0
 	}
+	sliceTol := c.ToleranceSlices
+	if sliceTol < 0 {
+		sliceTol = 0
+	}
 	verdict := Verdict{OK: true}
 	fail := func(reason, detail string) {
 		verdict.OK = false
@@ -91,6 +98,10 @@ func (c Config) Check(sample Sample) Verdict {
 		card.MeasuredUsedMiB < 0 || card.MeasuredUsedMiB > card.MemoryMiB ||
 		card.SensitiveUsedMiB < 0 {
 		fail(ReasonInvalidSample, "a memory field is out of range")
+		return verdict
+	}
+	if card.SliceCount < 0 || card.UsedSlices < 0 || card.UsedSlices > card.SliceCount {
+		fail(ReasonInvalidSample, "a slice field is out of range")
 		return verdict
 	}
 	if card.Stale {
@@ -125,6 +136,8 @@ func (c Config) Check(sample Sample) Verdict {
 	declaredUsed := card.MemoryMiB - card.DeclaredFreeMiB
 	leaseSum := int64(0)
 	leaseSumValid := true
+	leaseSliceSum := int64(0)
+	sliceSumValid := true
 	seenLeases := make(map[string]struct{})
 	for _, lease := range sample.Leases {
 		if lease.Placement.CardID != card.ID {
@@ -145,19 +158,40 @@ func (c Config) Check(sample Sample) Verdict {
 		if lease.MemoryMiB < 0 || lease.Slices < 0 {
 			fail(ReasonInvalidLease, fmt.Sprintf("lease %q has negative resources", lease.ID))
 			leaseSumValid = false
+			sliceSumValid = false
+			continue
+		}
+		if lease.MemoryMiB > card.MemoryMiB || lease.Slices > card.SliceCount {
+			fail(ReasonInvalidLease, fmt.Sprintf("lease %q exceeds card capacity", lease.ID))
+			leaseSumValid = false
+			sliceSumValid = false
 			continue
 		}
 		sum, ok := addInt64(leaseSum, lease.MemoryMiB)
 		if !ok {
 			fail(ReasonInvalidLease, "live lease memory sum overflows int64")
 			leaseSumValid = false
+			sliceSumValid = false
 			continue
 		}
 		leaseSum = sum
+		sliceSum, sliceOK := addInt64(leaseSliceSum, int64(lease.Slices))
+		if !sliceOK {
+			fail(ReasonInvalidLease, "live lease slice sum overflows int64")
+			leaseSumValid = false
+			sliceSumValid = false
+			continue
+		}
+		leaseSliceSum = sliceSum
 	}
 	if leaseSumValid {
 		if diff := absDiff(declaredUsed, leaseSum); diff > tol {
 			fail(ReasonDeclaredLeaseMismatch, fmt.Sprintf("declared used %d differs from live lease memory %d by %d MiB", declaredUsed, leaseSum, diff))
+		}
+	}
+	if sliceSumValid {
+		if diff := absDiff(int64(card.UsedSlices), leaseSliceSum); diff > int64(sliceTol) {
+			fail(ReasonSliceSumMismatch, fmt.Sprintf("used slices %d differ from live lease slices %d by %d", card.UsedSlices, leaseSliceSum, diff))
 		}
 	}
 

@@ -1,6 +1,6 @@
 # Persistence and HA boundary
 
-> Status: design record ｜ last updated: 2026-12-16.
+> Status: design record ｜ last updated: 2026-12-17.
 >
 > This page defines the restart and same-host shared-journal guarantees the
 > repository now implements and the multi-replica guarantee it does not. The
@@ -31,7 +31,12 @@ high availability?
    accessor are local reads. Every journal rewrite advances a monotonic
    `revision`; `Admit`/`Reserve` reload under the lock and save only while disk
    state is unchanged, and `Save` returns `ErrStaleRevision` instead of
-   overwriting a newer journal. A restarted process, an ordered handoff, or a
+   overwriting a newer journal. The exported `lease.Journal.Save` uses the same
+   advisory lock and checks the revision this `Journal` last loaded
+   (`Journal.Load`) or saved before advancing it; a fresh `Journal` adopts the
+   lock-protected on-disk revision as its baseline. A `Store` sharing the file
+   must `Reload` or reopen after an external `Journal.Save`, whose stale save
+   returns `ErrStaleRevision`. A restarted process, an ordered handoff, or a
    concurrent sibling writer sharing the journal on the same host therefore
    cannot admit capacity that the previous writer already saved. The advisory
    lock assumes a local or lock-honoring filesystem and is not leader election
@@ -120,7 +125,7 @@ one writer, and the scorecard does not claim HA.
 |---|---|---|
 | Crash before `Save` | The lease exists only in memory and is lost; the directory is rebuilt from measurement | Reconcile the measured occupancy; the unsaved admission never returned success |
 | Crash after rename | The journal has the completed admission; restart restores it | None |
-| Directory fsync fails after rename | The save returns `ErrCommitUncertain`; the new snapshot is visible on disk and the in-memory state/revision stay committed rather than rolling back | Verify storage durability and the journal before retrying; treat the operation as committed with uncertain durability, not as uncommitted |
+| Directory fsync fails after rename | The save returns `ErrCommitUncertain`; the new snapshot is visible on disk and the in-memory state/revision stay committed rather than rolling back. Admission returns HTTP 500 with `ErrorResponse.Code = "commit_uncertain"` and increments `admission_commit_uncertain_total`; the lease state is committed, but durability is uncertain | Verify storage durability and the journal before retrying; treat the operation as committed with uncertain durability, not as uncommitted, and reconcile or replay with the original `request_id` |
 | Crash during temp write | The old journal remains; the temp file is ignored | Remove the stale temp if it persists |
 | Corrupt or unknown-version journal | `OpenStore` returns an error and the process must not serve; direct `Journal.Save` returns the load error and leaves the file untouched | Restore the last good journal or explicitly start empty after reconciliation |
 | Disk full or rename failure | `Admit` marks the new lease failed and returns an error; the caller must not treat the placement as admitted | Fix storage and retry |
@@ -182,10 +187,19 @@ journal-backed admission API from `pkg/admission`:
   to `serve` through `Config.Admission`; completion remains a
   workload/controller client call;
 - `GET /status` reports a consistent `Store.Snapshot` (epoch, revision,
+  optional operator-supplied `holder` label from `Config.Holder`,
   `audit_sequence` when audit is enabled, lease counts, and lease views). A
   named caller with a tenant allow-list sees only leases in its allowed
   tenants; the shared token, empty tenant list, and unauthenticated mode keep
-  the full view. A fenced or stale writer returns HTTP 503;
+  the full view. A fenced or stale writer returns HTTP 503. `holder` is
+  observability metadata for the active single writer, not a leader-election
+  claim or a fencing token. `/metrics` publishes `admission_journal_epoch`,
+  `admission_journal_revision`, `admission_journal_holder_info`, and the
+  `admission_fenced_total`, `admission_stale_writer_total`, and
+  `admission_commit_uncertain_total` counters (labelled by `method`); a
+  mutation that returns `ErrCommitUncertain` maps to HTTP 500 with
+  `ErrorResponse.Code = "commit_uncertain"` because the lease state is
+  committed while durability is uncertain;
 - `/healthz`, `/readyz`, and `/metrics` are unauthenticated when bearer auth is
   configured; API routes require `Authorization: Bearer <token>`. `/readyz`
   rechecks journal writability/fencing with a bounded writer-lock wait and
@@ -404,7 +418,9 @@ go test ./pkg/lease -run 'TestStoreConcurrentAdmitSerializesAcrossStores|TestSto
 
 - No high availability, leader election, or multi-replica consistency.
 - No multi-host concurrent-writer safety or distributed fencing; the advisory
-  lock covers one host or a lock-honoring filesystem.
+  lock covers one host or a lock-honoring filesystem. The admission `holder`
+  label and journal epoch/revision gauges are local observability, not
+  ownership or fencing.
 - No durable cards, directory reservations, or per-request metrics; cards come
   from telemetry snapshots, metrics are process-local, and lease gauges derive
   from the journal.

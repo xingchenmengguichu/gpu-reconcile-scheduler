@@ -19,17 +19,27 @@ sample, its live leases, and an optional self-reported usage value:
 
 | Check | Failure reason |
 |---|---|
-| Card ID/capacity present and memory fields in range | `invalid_sample` |
+| Card ID/capacity present, memory and slice fields in range | `invalid_sample` |
 | Stale flag, positive sample timestamp, age and future clock | `stale_sample`, `future_sample` |
 | Optional source card ID matches the card | `source_mismatch` |
 | Optional inner timestamp matches the card timestamp | `timestamp_mismatch` |
 | Measured free + measured used equals capacity within tolerance | `memory_sum_mismatch` |
 | Sensitive used does not exceed measured used | `sensitive_exceeds_used` |
 | Declared used equals the live-lease memory total within tolerance | `declared_lease_mismatch` |
+| Card used slices equals the live-lease slice total within tolerance | `slice_sum_mismatch` |
 | Optional self-report does not exceed measured used | `self_report_exceeds_measured` |
+| Live leases have IDs, no duplicates, non-negative resources, and fit card capacity | `invalid_lease` |
 
 The check is deterministic and fails closed on any violation. It is model-level
 consistency, not attestation.
+
+**Declared-channel fallback:** when the collector has no allocator-supplied
+declared view, telemetry defaults `declared_free_mib` to the measured free
+memory and `used_slices` to zero (`docs/operations/collector.md`). In that
+fallback the declared/lease memory equality and slice conservation checks are
+structurally satisfied but carry no independent information; the declared
+channel is meaningful only when a declared view is supplied. The trust API
+does not change under the fallback.
 
 ## Result
 
@@ -40,7 +50,8 @@ The unit tests pin both directions and the limits:
 - a self-report **below** the measured aggregate is accepted because it can be
   the declared-versus-measured gap, not a forgery;
 - stale/future timestamps, source/timestamp mismatches, memory-sum errors,
-  sensitive-over-used, and declared/lease mismatches are rejected;
+  sensitive-over-used, declared/lease mismatches, invalid card slice fields,
+  and lease-slice/used-slice mismatches are rejected;
 - a colluding sample whose card and self-report agree with each other passes,
   because no independent channel exists to contradict it.
 
