@@ -183,14 +183,14 @@ cat >"$tmp/audit.json" <<'EOF'
 {
   "cards": [
     {
-      "id": "card-0", "node": "node-a", "slice_count": 4, "used_slices": 0,
+      "id": "node-a/card-0", "node": "node-a", "slice_count": 4, "used_slices": 0,
       "memory_mib": 4096, "declared_free_mib": 4096, "measured_free_mib": 4096,
       "measured_used_mib": 0, "sensitive_used_mib": 0,
       "measured_at_millis": 1000, "stale": false
     }
   ],
   "leases": [],
-  "base_declared": {"card-0": 4096}
+  "base_declared": {"node-a/card-0": 4096}
 }
 EOF
 "$bin" audit -input "$tmp/audit.json" >"$tmp/audit.out"
@@ -219,14 +219,14 @@ cat >"$tmp/recover-journal.json" <<EOF
   "leases": [
     {
       "ID": "lease-1", "PodID": "pod-idle",
-      "Placement": {"Node": "node-a", "CardID": "card-0"},
+      "Placement": {"Node": "node-a", "CardID": "node-a/card-0"},
       "State": "active", "StartMillis": 1000, "EndMillis": 0,
       "LastActiveMillis": $idle_ms, "MemoryMiB": 1024, "Slices": 1,
       "Tenant": "", "Sensitive": false
     },
     {
       "ID": "lease-2", "PodID": "pod-live",
-      "Placement": {"Node": "node-a", "CardID": "card-0"},
+      "Placement": {"Node": "node-a", "CardID": "node-a/card-0"},
       "State": "active", "StartMillis": 1000, "EndMillis": 0,
       "LastActiveMillis": $live_ms, "MemoryMiB": 1024, "Slices": 1,
       "Tenant": "", "Sensitive": false
@@ -238,9 +238,9 @@ EOF
   -now-millis "$now_ms" -idle-after 30s >"$tmp/recover.out"
 grep -Fq 'recover: recovered 1 card(s); reclaimed 1 lease(s); remaining 1 live lease(s)' "$tmp/recover.out" ||
   fail "recover did not reclaim the idle lease: $(cat "$tmp/recover.out")"
-grep -Fq 'recover: reclaimed lease-1 pod=pod-idle card=card-0' "$tmp/recover.out" ||
+grep -Fq 'recover: reclaimed lease-1 pod=pod-idle card=node-a/card-0' "$tmp/recover.out" ||
   fail "recover did not report the idle lease: $(cat "$tmp/recover.out")"
-grep -Fq 'recover: live lease-2 pod=pod-live card=card-0 state=active' "$tmp/recover.out" ||
+grep -Fq 'recover: live lease-2 pod=pod-live card=node-a/card-0 state=active' "$tmp/recover.out" ||
   fail "recover did not keep the live lease: $(cat "$tmp/recover.out")"
 
 serve_port="$(free_port)"
@@ -254,7 +254,7 @@ cat >"$tmp/serve-snapshot.json" <<EOF
   "sampled_at_millis": $serve_now_ms,
   "cards": [
     {
-      "id": "card-0", "node": "node-a", "slice_count": 4, "used_slices": 0,
+      "id": "node-a/card-0", "node": "node-a", "slice_count": 4, "used_slices": 0,
       "memory_mib": 4096, "free_mib": 4096, "used_mib": 0, "declared_free_mib": 4096
     }
   ]
@@ -295,7 +295,7 @@ wait_serve_http "http://$serve_addr/healthz" "admission readiness"
 cat >"$tmp/admit.json" <<'EOF'
 {
   "pod": {"id": "serve-pod-1", "slices": 1, "memory_mib": 1024, "tenant": "smoke"},
-  "card_id": "card-0",
+  "card_id": "node-a/card-0",
   "node": "node-a",
   "request_id": "smoke-admit-1"
 }

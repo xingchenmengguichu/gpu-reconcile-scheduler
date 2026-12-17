@@ -349,6 +349,29 @@ func TestStandardCatalogMergesDirectory(t *testing.T) {
 	}
 }
 
+func TestStandardCatalogMergesNodeQualifiedDuplicateIndexes(t *testing.T) {
+	dir := t.TempDir()
+	writeStandardSnapshot(t, filepath.Join(dir, "node-a.json"), []map[string]any{
+		standardCard("node-a/card-0", "node-a", 0, 10240, 10240, 0),
+	})
+	writeStandardSnapshot(t, filepath.Join(dir, "node-b.json"), []map[string]any{
+		standardCard("node-b/card-0", "node-b", 0, 10240, 10240, 0),
+	})
+	h := NewHandler(reconcile.Gate{}, metrics.New())
+	h.snapshotDir = dir
+	rec := postPath(t, h.Mux(), "/extender/filter", map[string]any{
+		"Pod":       gpuPod("train", 1, 1024),
+		"NodeNames": []string{"node-a", "node-b"},
+	})
+	var result ExtenderFilterResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Error != "" || result.NodeNames == nil || len(*result.NodeNames) != 2 {
+		t.Fatalf("node-qualified same-index cards should merge: %+v", result)
+	}
+}
+
 func TestStandardCatalogRejectsDuplicateCardAcrossFiles(t *testing.T) {
 	dir := t.TempDir()
 	writeStandardSnapshot(t, filepath.Join(dir, "a.json"), []map[string]any{
