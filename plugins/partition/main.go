@@ -2,7 +2,9 @@
 package main
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -30,18 +32,29 @@ type response struct {
 }
 
 func main() {
-	input := flag.String("input", "", "JSON request file; reads standard input when empty")
-	flag.Parse()
+	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+}
 
-	data, err := readInput(*input)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "partition: %v\n", err)
-		os.Exit(1)
+func run(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	fs := flag.NewFlagSet("partition", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	input := fs.String("input", "", "JSON request file; reads standard input when empty")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
 	}
-	var req request
-	if err := json.Unmarshal(data, &req); err != nil {
-		fmt.Fprintf(os.Stderr, "partition: decode request: %v\n", err)
-		os.Exit(1)
+
+	data, err := readInput(*input, stdin)
+	if err != nil {
+		fmt.Fprintf(stderr, "partition: %v\n", err)
+		return 1
+	}
+	req, err := decodeRequest(data)
+	if err != nil {
+		fmt.Fprintf(stderr, "partition: decode request: %v\n", err)
+		return 1
 	}
 
 	cards := make([]model.Card, 0, len(req.Cards))
@@ -54,23 +67,49 @@ func main() {
 	}
 	placements, err := plan(cards, pods)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "partition: %v\n", err)
-		os.Exit(1)
+		fmt.Fprintf(stderr, "partition: %v\n", err)
+		return 1
 	}
 
 	resp := response{Placements: make([]placement, 0, len(placements))}
 	for _, p := range placements {
 		resp.Placements = append(resp.Placements, placement{Node: p.Node, CardID: p.CardID})
 	}
-	if err := json.NewEncoder(os.Stdout).Encode(resp); err != nil {
-		fmt.Fprintf(os.Stderr, "partition: write plan: %v\n", err)
-		os.Exit(1)
+	if err := json.NewEncoder(stdout).Encode(resp); err != nil {
+		fmt.Fprintf(stderr, "partition: write plan: %v\n", err)
+		return 1
 	}
+	return 0
 }
 
-func readInput(name string) ([]byte, error) {
+// decodeRequest strictly decodes one JSON object. Unknown fields and trailing
+// values are rejected instead of silently ignored.
+func decodeRequest(data []byte) (request, error) {
+	var req request
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&req); err != nil {
+		if errors.Is(err, io.EOF) {
+			return request{}, fmt.Errorf("request body is empty")
+		}
+		return request{}, err
+	}
+	var extra any
+	if err := decoder.Decode(&extra); err != io.EOF {
+		if err == nil {
+			return request{}, fmt.Errorf("request body must contain one JSON object")
+		}
+		return request{}, err
+	}
+	return req, nil
+}
+
+func readInput(name string, stdin io.Reader) ([]byte, error) {
 	if name == "" {
-		return io.ReadAll(os.Stdin)
+		if stdin == nil {
+			return nil, fmt.Errorf("standard input is unavailable")
+		}
+		return io.ReadAll(stdin)
 	}
 	return os.ReadFile(name)
 }

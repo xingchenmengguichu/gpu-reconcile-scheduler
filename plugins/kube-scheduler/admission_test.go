@@ -5,6 +5,7 @@ package kubescheduler
 import (
 	"context"
 	"errors"
+	"net/http"
 	"net/http/httptest"
 	"path/filepath"
 	"testing"
@@ -274,14 +275,46 @@ func TestAdapterRemoteReserveRetriesTransportFailureWithSameKey(t *testing.T) {
 
 type failingAbortClient struct {
 	AdmissionClient
-	fail bool
+	fail     bool
+	firstErr error
+	calls    int
+	ids      []string
 }
 
-func (f *failingAbortClient) AbortLease(ctx context.Context, leaseID string) (model.Lease, error) {
+func (f *failingAbortClient) AbortLeaseWithRequestID(ctx context.Context, leaseID, requestID string) (model.Lease, error) {
+	f.calls++
+	f.ids = append(f.ids, requestID)
 	if f.fail {
 		return model.Lease{}, errors.New("abort unavailable")
 	}
-	return f.AdmissionClient.AbortLease(ctx, leaseID)
+	lease, err := f.AdmissionClient.AbortLeaseWithRequestID(ctx, leaseID, requestID)
+	if err != nil {
+		return model.Lease{}, err
+	}
+	if f.calls == 1 && f.firstErr != nil {
+		return model.Lease{}, f.firstErr
+	}
+	return lease, nil
+}
+
+type failingActivateClient struct {
+	AdmissionClient
+	firstErr error
+	calls    int
+	ids      []string
+}
+
+func (f *failingActivateClient) ActivateLeaseWithRequestID(ctx context.Context, leaseID, requestID string) (model.Lease, error) {
+	f.calls++
+	f.ids = append(f.ids, requestID)
+	lease, err := f.AdmissionClient.ActivateLeaseWithRequestID(ctx, leaseID, requestID)
+	if err != nil {
+		return model.Lease{}, err
+	}
+	if f.calls == 1 && f.firstErr != nil {
+		return model.Lease{}, f.firstErr
+	}
+	return lease, nil
 }
 
 func TestAdapterFailedAbortRetainsCycleStateAndRetries(t *testing.T) {
@@ -297,8 +330,12 @@ func TestAdapterFailedAbortRetainsCycleStateAndRetries(t *testing.T) {
 	leaseID := readCycleData(state).LeaseID
 	p.Unreserve(ctx, state, pod, "node-a")
 	data := readCycleData(state)
-	if data == nil || data.LeaseID != leaseID {
-		t.Fatalf("cycle state after failed abort = %+v, want lease %s retained", data, leaseID)
+	if data == nil || data.LeaseID != leaseID || data.AbortRequestID == "" {
+		t.Fatalf("cycle state after failed abort = %+v, want lease %s and abort key retained", data, leaseID)
+	}
+	abortKey := data.AbortRequestID
+	if len(wrapper.ids) != 1 || wrapper.ids[0] != abortKey {
+		t.Fatalf("abort request ids = %v, want %q", wrapper.ids, abortKey)
 	}
 	statusResp, err := c.Status(ctx)
 	if err != nil || statusResp.Live != 1 || statusResp.Terminal != 0 {
@@ -308,6 +345,9 @@ func TestAdapterFailedAbortRetainsCycleStateAndRetries(t *testing.T) {
 	p.Unreserve(ctx, state, pod, "node-a")
 	if data := readCycleData(state); data != nil {
 		t.Fatalf("cycle state after successful abort = %+v, want deleted", data)
+	}
+	if wrapper.calls != 2 || len(wrapper.ids) != 2 || wrapper.ids[0] != wrapper.ids[1] {
+		t.Fatalf("abort attempts = calls %d ids %v, want two attempts with one key", wrapper.calls, wrapper.ids)
 	}
 	statusResp, err = c.Status(ctx)
 	if err != nil || statusResp.Live != 0 || statusResp.Terminal != 1 || statusResp.Leases[0].State != string(model.LeaseFailed) {
@@ -423,5 +463,255 @@ func TestAdapterUnreserveReplaysLostResponseReserveAndAborts(t *testing.T) {
 	}
 	if leases := p.remotePendingLeases(); len(leases) != 0 {
 		t.Fatalf("remote pending after unreserve = %+v, want empty", leases)
+	}
+}
+
+func TestAdapterPreBindRetriesSameTransitionKeyAfterLostResponseOr409(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		firstErr error
+	}{
+		{name: "lost response", firstErr: errors.New("activate response lost after commit")},
+		{name: "conflict 409", firstErr: &admissionclient.APIError{StatusCode: http.StatusConflict, Message: "transition conflict"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			p, c, _ := newRemoteScheduler(t, nil)
+			wrapper := &failingActivateClient{AdmissionClient: c, firstErr: tc.firstErr}
+			p.admission = wrapper
+			state := newFakeState()
+			pod := gpuPod("remote-prebind-retry", 1, 1024)
+			if status := p.Reserve(ctx, state, pod, "node-a"); !status.IsSuccess() {
+				t.Fatalf("reserve = %v: %s", status.Code(), status.Message())
+			}
+			leaseID := readCycleData(state).LeaseID
+			if status := p.PreBind(ctx, state, pod, "node-a"); status.IsSuccess() {
+				t.Fatal("first PreBind succeeded despite ambiguous response")
+			}
+			data := readCycleData(state)
+			if data == nil || data.LeaseID != leaseID || data.ActivateRequestID == "" {
+				t.Fatalf("cycle state after ambiguous PreBind = %+v, want lease and activate key", data)
+			}
+			activateKey := data.ActivateRequestID
+			statusResp, err := c.Status(ctx)
+			if err != nil || statusResp.Live != 1 || statusResp.Terminal != 0 || statusResp.Leases[0].State != string(model.LeaseActive) {
+				t.Fatalf("status after committed activation = %+v, err=%v", statusResp, err)
+			}
+			if status := p.PreBind(ctx, state, pod, "node-a"); !status.IsSuccess() {
+				t.Fatalf("PreBind retry = %v: %s", status.Code(), status.Message())
+			}
+			if wrapper.calls != 2 || len(wrapper.ids) != 2 || wrapper.ids[0] != activateKey || wrapper.ids[1] != activateKey {
+				t.Fatalf("activate attempts = calls %d ids %v, want two attempts with %q", wrapper.calls, wrapper.ids, activateKey)
+			}
+			data = readCycleData(state)
+			if data == nil || data.LeaseID != leaseID || data.ActivateRequestID != activateKey {
+				t.Fatalf("cycle state after PreBind retry = %+v", data)
+			}
+			statusResp, err = c.Status(ctx)
+			if err != nil || statusResp.Live != 1 || statusResp.Terminal != 0 || statusResp.Leases[0].State != string(model.LeaseActive) {
+				t.Fatalf("status after PreBind retry = %+v, err=%v; committed active lease must not be aborted", statusResp, err)
+			}
+		})
+	}
+}
+
+func TestAdapterUnreserveRetriesSameAbortKeyAfterLostResponseOr409(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		firstErr error
+	}{
+		{name: "lost response", firstErr: errors.New("abort response lost after commit")},
+		{name: "conflict 409", firstErr: &admissionclient.APIError{StatusCode: http.StatusConflict, Message: "transition conflict"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := context.Background()
+			p, c, _ := newRemoteScheduler(t, nil)
+			state := newFakeState()
+			pod := gpuPod("remote-abort-ambiguous", 1, 1024)
+			if status := p.Reserve(ctx, state, pod, "node-a"); !status.IsSuccess() {
+				t.Fatalf("reserve = %v: %s", status.Code(), status.Message())
+			}
+			if status := p.PreBind(ctx, state, pod, "node-a"); !status.IsSuccess() {
+				t.Fatalf("prebind = %v: %s", status.Code(), status.Message())
+			}
+			leaseID := readCycleData(state).LeaseID
+			wrapper := &failingAbortClient{AdmissionClient: c, firstErr: tc.firstErr}
+			p.admission = wrapper
+			p.Unreserve(ctx, state, pod, "node-a")
+			data := readCycleData(state)
+			if data == nil || data.LeaseID != leaseID || data.AbortRequestID == "" {
+				t.Fatalf("cycle state after ambiguous abort = %+v, want lease and abort key", data)
+			}
+			abortKey := data.AbortRequestID
+			if wrapper.calls != 1 || len(wrapper.ids) != 1 || wrapper.ids[0] != abortKey {
+				t.Fatalf("first abort attempts = calls %d ids %v, want %q", wrapper.calls, wrapper.ids, abortKey)
+			}
+			statusResp, err := c.Status(ctx)
+			if err != nil || statusResp.Live != 0 || statusResp.Terminal != 1 || statusResp.Leases[0].State != string(model.LeaseFailed) {
+				t.Fatalf("status after committed abort = %+v, err=%v", statusResp, err)
+			}
+			p.Unreserve(ctx, state, pod, "node-a")
+			if data := readCycleData(state); data != nil {
+				t.Fatalf("cycle state after abort replay = %+v, want deleted", data)
+			}
+			if wrapper.calls != 2 || len(wrapper.ids) != 2 || wrapper.ids[0] != abortKey || wrapper.ids[1] != abortKey {
+				t.Fatalf("abort attempts = calls %d ids %v, want two attempts with %q", wrapper.calls, wrapper.ids, abortKey)
+			}
+			statusResp, err = c.Status(ctx)
+			if err != nil || statusResp.Live != 0 || statusResp.Terminal != 1 || statusResp.Leases[0].State != string(model.LeaseFailed) {
+				t.Fatalf("status after abort replay = %+v, err=%v", statusResp, err)
+			}
+			if leases := p.remotePendingLeases(); len(leases) != 0 {
+				t.Fatalf("remote pending after abort replay = %+v, want empty", leases)
+			}
+		})
+	}
+}
+
+func TestAdapterRemoteUnreserveReplayIgnoresCanceledCallerContext(t *testing.T) {
+	p, c, store := newRemoteScheduler(t, nil)
+	wrapper := &failingReserveClient{AdmissionClient: c, failAfterCommit: true}
+	p.admission = wrapper
+	state := newFakeState()
+	pod := gpuPod("remote-canceled-replay", 1, 1024)
+	if status := p.Reserve(context.Background(), state, pod, "node-a"); status.IsSuccess() {
+		t.Fatal("first reserve succeeded despite lost response")
+	}
+	if data := readCycleData(state); data == nil || data.RequestID == "" || data.LeaseID != "" {
+		t.Fatalf("cycle state after lost response = %+v, want pending request id", data)
+	}
+	caller, cancel := context.WithCancel(context.Background())
+	cancel()
+	p.Unreserve(caller, state, pod, "node-a")
+	if data := readCycleData(state); data != nil {
+		t.Fatalf("cycle state after canceled-context unreserve = %+v, want deleted", data)
+	}
+	if wrapper.calls != 2 {
+		t.Fatalf("reserve attempts = %d, want create plus background replay", wrapper.calls)
+	}
+	statusResp, err := c.Status(context.Background())
+	if err != nil || statusResp.Live != 0 || statusResp.Terminal != 1 || statusResp.Leases[0].State != string(model.LeaseFailed) {
+		t.Fatalf("status after canceled-context unreserve = %+v, err=%v", statusResp, err)
+	}
+	snapshot, err := store.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(snapshot.Leases) != 1 || snapshot.Leases[0].State != model.LeaseFailed {
+		t.Fatalf("journal after canceled-context unreserve = %+v", snapshot.Leases)
+	}
+}
+
+func TestAdapterRemoteUnreserveAbortIgnoresCanceledCallerContext(t *testing.T) {
+	p, c, _ := newRemoteScheduler(t, nil)
+	state := newFakeState()
+	pod := gpuPod("remote-canceled-abort", 1, 1024)
+	if status := p.Reserve(context.Background(), state, pod, "node-a"); !status.IsSuccess() {
+		t.Fatalf("reserve = %v: %s", status.Code(), status.Message())
+	}
+	caller, cancel := context.WithCancel(context.Background())
+	cancel()
+	p.Unreserve(caller, state, pod, "node-a")
+	if data := readCycleData(state); data != nil {
+		t.Fatalf("cycle state after canceled-context abort = %+v, want deleted", data)
+	}
+	statusResp, err := c.Status(context.Background())
+	if err != nil || statusResp.Live != 0 || statusResp.Terminal != 1 || statusResp.Leases[0].State != string(model.LeaseFailed) {
+		t.Fatalf("status after canceled-context abort = %+v, err=%v", statusResp, err)
+	}
+}
+
+type blockingReserveClient struct {
+	AdmissionClient
+	calls       int
+	hadDeadline bool
+	deadline    time.Duration
+}
+
+func (b *blockingReserveClient) ReservePod(ctx context.Context, _ model.Pod, _, _, _ string) (model.Lease, error) {
+	b.calls++
+	if deadline, ok := ctx.Deadline(); ok {
+		b.hadDeadline = true
+		b.deadline = time.Until(deadline)
+	}
+	<-ctx.Done()
+	return model.Lease{}, ctx.Err()
+}
+
+func TestAdapterRemoteUnreserveReplayUsesBoundedBackgroundTimeout(t *testing.T) {
+	p, c, _ := newRemoteScheduler(t, nil)
+	p.remoteTimeout = 20 * time.Millisecond
+	wrapper := &blockingReserveClient{AdmissionClient: c}
+	p.admission = wrapper
+	state := newFakeState()
+	state.Write(stateKey, &cycleData{
+		Placement: model.Placement{Node: "node-a", CardID: "card-a"},
+		RequestID: "create-timeout-key",
+	})
+	pod := gpuPod("remote-timeout-replay", 1, 1024)
+	start := time.Now()
+	p.Unreserve(context.Background(), state, pod, "node-a")
+	elapsed := time.Since(start)
+	if wrapper.calls != 1 {
+		t.Fatalf("replay calls = %d, want 1", wrapper.calls)
+	}
+	if !wrapper.hadDeadline || wrapper.deadline <= 0 || wrapper.deadline > time.Second {
+		t.Fatalf("replay context deadline = %v (present=%v), want bounded background timeout", wrapper.deadline, wrapper.hadDeadline)
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("replay blocked for %v, want bounded timeout", elapsed)
+	}
+	data := readCycleData(state)
+	if data == nil || data.RequestID != "create-timeout-key" || data.LeaseID != "" {
+		t.Fatalf("cycle state after timed-out replay = %+v, want pending request retained", data)
+	}
+}
+
+type blockingAbortClient struct {
+	AdmissionClient
+	calls       int
+	requestIDs  []string
+	hadDeadline bool
+	deadline    time.Duration
+}
+
+func (b *blockingAbortClient) AbortLeaseWithRequestID(ctx context.Context, _ string, requestID string) (model.Lease, error) {
+	b.calls++
+	b.requestIDs = append(b.requestIDs, requestID)
+	if deadline, ok := ctx.Deadline(); ok {
+		b.hadDeadline = true
+		b.deadline = time.Until(deadline)
+	}
+	<-ctx.Done()
+	return model.Lease{}, ctx.Err()
+}
+
+func TestAdapterRemoteUnreserveAbortUsesBoundedBackgroundTimeout(t *testing.T) {
+	ctx := context.Background()
+	p, c, _ := newRemoteScheduler(t, nil)
+	state := newFakeState()
+	pod := gpuPod("remote-timeout-abort", 1, 1024)
+	if status := p.Reserve(ctx, state, pod, "node-a"); !status.IsSuccess() {
+		t.Fatalf("reserve = %v: %s", status.Code(), status.Message())
+	}
+	leaseID := readCycleData(state).LeaseID
+	p.remoteTimeout = 20 * time.Millisecond
+	wrapper := &blockingAbortClient{AdmissionClient: c}
+	p.admission = wrapper
+	start := time.Now()
+	p.Unreserve(ctx, state, pod, "node-a")
+	elapsed := time.Since(start)
+	if wrapper.calls != 1 || len(wrapper.requestIDs) != 1 || wrapper.requestIDs[0] == "" {
+		t.Fatalf("abort attempts = calls %d ids %v, want one keyed attempt", wrapper.calls, wrapper.requestIDs)
+	}
+	if !wrapper.hadDeadline || wrapper.deadline <= 0 || wrapper.deadline > time.Second {
+		t.Fatalf("abort context deadline = %v (present=%v), want bounded background timeout", wrapper.deadline, wrapper.hadDeadline)
+	}
+	if elapsed > 2*time.Second {
+		t.Fatalf("abort blocked for %v, want bounded timeout", elapsed)
+	}
+	data := readCycleData(state)
+	if data == nil || data.LeaseID != leaseID || data.AbortRequestID != wrapper.requestIDs[0] {
+		t.Fatalf("cycle state after timed-out abort = %+v, want lease and abort key retained", data)
 	}
 }
