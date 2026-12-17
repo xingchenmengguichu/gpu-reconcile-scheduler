@@ -118,6 +118,9 @@ jobs:
       - name: chart version check
         run: bash hack/verify-chart-version.sh
 
+      - name: image pin check
+        run: bash hack/verify-image-pins.sh
+
       - name: license check
         run: |
           if [ ! -f LICENSE ]; then
