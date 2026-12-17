@@ -55,11 +55,13 @@ type ExecutionResult struct {
 }
 
 // ExecutionHooks lets an adapter inject the eviction and bind boundaries
-// without making pkg/preempt depend on a Kubernetes client. A nil hook uses
-// the in-memory execute.Executor method.
+// without making pkg/preempt depend on a Kubernetes client. The hooks run
+// inside the executor transaction lock and receive its Tx handle: mutations
+// must use tx.Evict/tx.Bind rather than Executor methods, which would deadlock.
+// A nil hook uses the in-memory execute.Tx methods.
 type ExecutionHooks struct {
-	Evict func(exec *execute.Executor, leaseID string, nowMillis int64) bool
-	Bind  func(exec *execute.Executor, pod model.Pod, placement model.Placement, nowMillis int64) model.Lease
+	Evict func(tx *execute.Tx, leaseID string, nowMillis int64) bool
+	Bind  func(tx *execute.Tx, pod model.Pod, placement model.Placement, nowMillis int64) model.Lease
 }
 
 // Execute applies a feasible VictimPlan transactionally against exec:
@@ -72,9 +74,29 @@ func Execute(exec *execute.Executor, req Request, plan VictimPlan, placement mod
 	return ExecuteWithHooks(exec, req, plan, placement, nowMillis, ExecutionHooks{})
 }
 
-// ExecuteWithHooks is Execute with injectable eviction/bind seams.
+// ExecuteWithHooks is Execute with injectable eviction/bind seams. The full
+// preflight and mutation sequence holds the executor transaction lock, so a
+// concurrent lifecycle transition cannot change a victim between validation
+// and eviction or be overwritten by a rollback snapshot.
 func ExecuteWithHooks(exec *execute.Executor, req Request, plan VictimPlan, placement model.Placement, nowMillis int64, hooks ExecutionHooks) (ExecutionResult, error) {
-	if exec == nil || exec.Directory == nil || exec.Leases == nil {
+	if exec == nil {
+		return ExecutionResult{}, fmt.Errorf("%w: executor is nil", ErrInvalidVictim)
+	}
+	var result ExecutionResult
+	err := exec.WithTransaction(func(tx *execute.Tx) error {
+		var runErr error
+		result, runErr = executeLocked(tx, req, plan, placement, nowMillis, hooks)
+		return runErr
+	})
+	if err != nil {
+		return result, err
+	}
+	return result, nil
+}
+
+func executeLocked(tx *execute.Tx, req Request, plan VictimPlan, placement model.Placement, nowMillis int64, hooks ExecutionHooks) (ExecutionResult, error) {
+	exec := tx.Executor()
+	if exec.Directory == nil || exec.Leases == nil {
 		return ExecutionResult{}, fmt.Errorf("%w: executor is incomplete", ErrInvalidVictim)
 	}
 	if !plan.Feasible {
@@ -189,12 +211,12 @@ func ExecuteWithHooks(exec *execute.Executor, req Request, plan VictimPlan, plac
 	for i, leaseID := range plan.Order {
 		ok := false
 		if hooks.Evict != nil {
-			ok = hooks.Evict(exec, leaseID, nowMillis)
+			ok = hooks.Evict(tx, leaseID, nowMillis)
 		} else {
-			ok = exec.Evict(leaseID, "preempt", nowMillis)
+			ok = tx.Evict(leaseID, "preempt", nowMillis)
 		}
 		if !ok {
-			rollbackErr := rollback(exec, evictedLeases, beforeLeases, nowMillis)
+			rollbackErr := rollback(tx, evictedLeases, beforeLeases, nowMillis)
 			return ExecutionResult{Evicted: evicted}, &ExecutionError{
 				Evicted: evicted, FailedLease: leaseID, Cause: fmt.Errorf("evict returned false"), RollbackErr: rollbackErr,
 			}
@@ -205,12 +227,12 @@ func ExecuteWithHooks(exec *execute.Executor, req Request, plan VictimPlan, plac
 
 	var created model.Lease
 	if hooks.Bind != nil {
-		created = hooks.Bind(exec, req.Pod, placement, nowMillis)
+		created = hooks.Bind(tx, req.Pod, placement, nowMillis)
 	} else {
-		created = exec.Bind(req.Pod, placement, nowMillis)
+		created = tx.Bind(req.Pod, placement, nowMillis)
 	}
 	if created.ID == "" {
-		rollbackErr := rollback(exec, evictedLeases, beforeLeases, nowMillis)
+		rollbackErr := rollback(tx, evictedLeases, beforeLeases, nowMillis)
 		return ExecutionResult{Evicted: evicted}, &ExecutionError{
 			Evicted: evicted, BindFailed: true, Cause: fmt.Errorf("bind returned no lease"), RollbackErr: rollbackErr,
 		}
@@ -218,11 +240,12 @@ func ExecuteWithHooks(exec *execute.Executor, req Request, plan VictimPlan, plac
 	return ExecutionResult{Evicted: evicted, LeaseID: created.ID}, nil
 }
 
-func rollback(exec *execute.Executor, evicted []model.Lease, beforeLeases []model.Lease, nowMillis int64) error {
+func rollback(tx *execute.Tx, evicted []model.Lease, beforeLeases []model.Lease, nowMillis int64) error {
 	if len(evicted) == 0 {
 		return nil
 	}
-	if err := exec.Leases.Restore(beforeLeases); err != nil {
+	exec := tx.Executor()
+	if err := tx.RestoreLeases(beforeLeases); err != nil {
 		return fmt.Errorf("restore leases: %w", err)
 	}
 	for i := len(evicted) - 1; i >= 0; i-- {

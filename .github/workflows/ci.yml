@@ -253,6 +253,14 @@ jobs:
           cache: true
           cache-dependency-path: go.mod
 
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install MkDocs
+        run: pip install mkdocs-material
+
       - name: Dashboard JSON tests
         run: go test ./test/dashboards ./test/observability
 
@@ -310,13 +318,8 @@ jobs:
       - name: Kustomize render fixtures
         run: bash hack/verify-kustomize.sh
 
-      - name: Set up Python
-        uses: actions/setup-python@v5
-        with:
-          python-version: "3.12"
-
-      - name: Install MkDocs
-        run: pip install mkdocs-material
+      - name: Static manifest security-context checks
+        run: bash hack/verify-manifests.sh
 
       - name: MkDocs strict build
         run: bash hack/build-docs.sh --strict

@@ -19,6 +19,9 @@
 {{- if not .Values.admin.enabled }}
 {{- fail "collector.enabled without collector.pushURL requires admin.enabled=true so the chart serves the admin listener" }}
 {{- end }}
+{{- if .Values.telemetry.snapshotPath }}
+{{- fail "collector.enabled with the default admin pushURL requires a writable telemetry directory; telemetry.snapshotPath disables admin telemetry ingestion, so use telemetry.snapshotDir or set collector.pushURL" }}
+{{- end }}
 {{- end }}
 {{- $adminScheme := "http" }}
 {{- if .Values.admin.tls.enabled }}

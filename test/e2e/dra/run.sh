@@ -121,6 +121,9 @@ load_image dra-workload:e2e
 echo "== creating stand-in device nodes on the node =="
 node="$(kind get nodes --name "$CLUSTER_NAME" | head -1)"
 docker exec "$node" sh -c 'for d in 0 1; do [ -e /dev/gpu-reconcile-fake-gpu-$d ] || { mknod /dev/gpu-reconcile-fake-gpu-$d c 1 3 && chmod 444 /dev/gpu-reconcile-fake-gpu-$d; }; done'
+# The driver DaemonSet runs as non-root UID 65532; its hostPath plugin and
+# CDI directories must be writable by that UID on this throwaway node.
+docker exec "$node" sh -c 'mkdir -p /var/lib/kubelet/plugins_registry /var/run/cdi && chown 65532:65532 /var/lib/kubelet/plugins_registry /var/run/cdi'
 
 echo "== deploying RBAC, DeviceClass, and DaemonSet =="
 kubectl create namespace "$NAMESPACE" --dry-run=client -o yaml | kubectl apply -f -

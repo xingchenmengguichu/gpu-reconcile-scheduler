@@ -2,6 +2,8 @@
 package execute
 
 import (
+	"sync"
+
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/directory"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/evaluate"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/lease"
@@ -9,11 +11,56 @@ import (
 )
 
 // Executor binds pods and releases their capacity on completion, eviction, or
-// idle reclaim.
+// idle reclaim. Mutating methods serialize on an internal transaction mutex so
+// multi-step operations (notably transactional preemption) cannot race a
+// concurrent lifecycle transition and overwrite it during rollback.
 type Executor struct {
 	Directory *directory.Directory
 	Leases    *lease.Manager
 	Recorder  *evaluate.Recorder
+
+	mu sync.Mutex
+}
+
+// Tx is a handle to an executor whose transaction mutex is held by
+// Executor.WithTransaction. Methods on Tx mutate without re-acquiring the
+// mutex; they must only be used inside the callback passed to WithTransaction.
+type Tx struct {
+	e *Executor
+}
+
+// WithTransaction runs fn while holding the executor's transaction mutex.
+// Every mutating Executor method takes the same mutex, so lifecycle work either
+// completes before fn starts or blocks until fn finishes. Callers should use
+// the supplied Tx for mutations inside fn instead of calling Executor methods,
+// which would deadlock.
+func (e *Executor) WithTransaction(fn func(*Tx) error) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return fn(&Tx{e: e})
+}
+
+// Executor returns the underlying executor while the transaction lock is held.
+// It is intended for read access to Directory, Leases, and Recorder inside a
+// WithTransaction callback; mutations must still go through Tx or the
+// directory/manager methods that do not re-enter Executor.
+func (tx *Tx) Executor() *Executor { return tx.e }
+
+// Bind applies a placement and opens an active lease inside a transaction.
+func (tx *Tx) Bind(pod model.Pod, placement model.Placement, nowMillis int64) model.Lease {
+	return tx.e.bindLocked(pod, placement, nowMillis)
+}
+
+// Evict releases an active lease and returns its capacity inside a transaction.
+func (tx *Tx) Evict(leaseID, reason string, nowMillis int64) bool {
+	return tx.e.evictLocked(leaseID, reason, nowMillis)
+}
+
+// RestoreLeases replaces the in-memory lease set inside a transaction. It is
+// the transactional rollback seam; the executor lock prevents concurrent
+// lifecycle work from being overwritten by the restored snapshot.
+func (tx *Tx) RestoreLeases(leases []model.Lease) error {
+	return tx.e.Leases.Restore(leases)
 }
 
 // Bind applies a placement and opens an active lease. It is the direct path
@@ -21,6 +68,12 @@ type Executor struct {
 // requests that exceed the current declared or measured free capacity return a
 // zero Lease and do not mutate the directory.
 func (e *Executor) Bind(pod model.Pod, placement model.Placement, nowMillis int64) model.Lease {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.bindLocked(pod, placement, nowMillis)
+}
+
+func (e *Executor) bindLocked(pod model.Pod, placement model.Placement, nowMillis int64) model.Lease {
 	if _, ok := e.Directory.TryBind(placement.CardID, pod); !ok {
 		return model.Lease{}
 	}
@@ -58,6 +111,8 @@ func (e *Executor) recordReclaimed() {
 // until Activate or Unreserve. Unknown cards and requests that exceed the
 // current declared or measured free capacity return a zero Lease.
 func (e *Executor) Reserve(pod model.Pod, placement model.Placement, nowMillis int64) model.Lease {
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	if _, ok := e.Directory.TryBind(placement.CardID, pod); !ok {
 		return model.Lease{}
 	}
@@ -69,6 +124,8 @@ func (e *Executor) Reserve(pod model.Pod, placement model.Placement, nowMillis i
 // Activate moves a pending lease to active after PreBind succeeds. The capacity
 // was already held by Reserve.
 func (e *Executor) Activate(leaseID string, nowMillis int64) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	l, ok := e.Leases.Activate(leaseID, nowMillis)
 	if !ok {
 		return false
@@ -81,6 +138,8 @@ func (e *Executor) Activate(leaseID string, nowMillis int64) bool {
 // unknown, duplicated, or not pending, none are activated and the directory
 // capacity remains reserved.
 func (e *Executor) ActivateAll(leaseIDs []string, nowMillis int64) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	leases, ok := e.Leases.ActivateAll(leaseIDs, nowMillis)
 	if !ok {
 		return false
@@ -94,6 +153,8 @@ func (e *Executor) ActivateAll(leaseIDs []string, nowMillis int64) bool {
 // Unreserve releases a pending lease and returns its capacity. It is the
 // rollback path when PreBind or Bind fails.
 func (e *Executor) Unreserve(leaseID string, nowMillis int64) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	l, ok := e.Leases.Claim(leaseID, []model.LeaseState{model.LeasePending}, model.LeaseFailed, nowMillis)
 	if !ok {
 		return false
@@ -106,6 +167,8 @@ func (e *Executor) Unreserve(leaseID string, nowMillis int64) bool {
 // Abort releases an active or pending lease after a bind failure. It is the
 // recovery path for a PreBind that succeeded and a Bind that failed.
 func (e *Executor) Abort(leaseID, reason string, nowMillis int64) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	l, ok := e.Leases.Claim(leaseID,
 		[]model.LeaseState{model.LeaseActive, model.LeasePending},
 		model.LeaseFailed,
@@ -121,6 +184,12 @@ func (e *Executor) Abort(leaseID, reason string, nowMillis int64) bool {
 
 // Evict releases an active lease and returns its capacity.
 func (e *Executor) Evict(leaseID, reason string, nowMillis int64) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.evictLocked(leaseID, reason, nowMillis)
+}
+
+func (e *Executor) evictLocked(leaseID, reason string, nowMillis int64) bool {
 	l, ok := e.Leases.Claim(leaseID, []model.LeaseState{model.LeaseActive}, model.LeaseFailed, nowMillis)
 	if !ok {
 		return false
@@ -133,6 +202,8 @@ func (e *Executor) Evict(leaseID, reason string, nowMillis int64) bool {
 
 // Complete releases an active lease after a successful run.
 func (e *Executor) Complete(leaseID string, nowMillis int64) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	l, ok := e.Leases.Claim(leaseID, []model.LeaseState{model.LeaseActive}, model.LeaseReleased, nowMillis)
 	if !ok {
 		return false
@@ -151,12 +222,20 @@ func (e *Executor) releaseCapacity(l model.Lease) {
 // adapter should call it when the workload reports progress; without a caller,
 // reclaim measures time since bind, not true idleness.
 func (e *Executor) MarkActive(leaseID string, nowMillis int64) bool {
+	e.mu.Lock()
+	defer e.mu.Unlock()
 	return e.Leases.MarkActive(leaseID, nowMillis)
 }
 
 // Reclaim expires leases idle for at least idleAfterMillis and returns their
 // capacity to the directory in the same operation.
 func (e *Executor) Reclaim(nowMillis, idleAfterMillis int64) []model.Lease {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return e.reclaimLocked(nowMillis, idleAfterMillis)
+}
+
+func (e *Executor) reclaimLocked(nowMillis, idleAfterMillis int64) []model.Lease {
 	expired := e.Leases.Reclaim(nowMillis, idleAfterMillis)
 	for _, l := range expired {
 		pod := model.Pod{ID: l.PodID, Slices: l.Slices, MemoryMiB: l.MemoryMiB, Tenant: l.Tenant, Sensitive: l.Sensitive}

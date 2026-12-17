@@ -21,7 +21,7 @@ func TestExecuteRejectsForgedCardBeforeEviction(t *testing.T) {
 	plan := VictimPlan{Order: []string{tx.v1.ID, tx.v2.ID}, Feasible: true}
 	evictions := 0
 	hooks := ExecutionHooks{
-		Evict: func(*execute.Executor, string, int64) bool {
+		Evict: func(*execute.Tx, string, int64) bool {
 			evictions++
 			return true
 		},
