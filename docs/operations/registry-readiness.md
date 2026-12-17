@@ -12,8 +12,9 @@
 checksums with a sigstore bundle, source/per-image SBOMs, signed OCI archives,
 and the Helm chart. There is no published registry image, no digest-pinned chart
 default, the collector image is not in the release path (the extender,
-partition, and DRA-driver archives are built, SBOM-scanned, and signed by the
-release workflow; no new release has been cut with the DRA SBOM addition), and
+partition, and DRA-driver archives are built with per-image SBOMs and signed
+by the release workflow; no new release has been cut with the DRA SBOM
+addition), and
 the chart's `image.tag` is a tag, not a digest; supporting digest values would
 be a separate owner-approved chart change.
 
