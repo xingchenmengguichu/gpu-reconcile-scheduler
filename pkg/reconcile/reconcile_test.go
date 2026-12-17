@@ -1,6 +1,7 @@
 package reconcile
 
 import (
+	"math"
 	"testing"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
@@ -113,5 +114,30 @@ func TestGateDisabledAdmits(t *testing.T) {
 	decision := gate.Check(model.Pod{MemoryMiB: 4096}, card)
 	if !decision.Admit || decision.Reason != ReasonOK {
 		t.Fatalf("disabled gate should admit: %+v", decision)
+	}
+}
+
+func TestGateExtremeMarginAndFreeValuesDoNotOverflow(t *testing.T) {
+	max := int64(math.MaxInt64)
+	card := model.Card{
+		ID: "card-0", MemoryMiB: max, DeclaredFreeMiB: max,
+		MeasuredFreeMiB: max, MeasuredAtMillis: 1,
+	}
+	gate := Gate{MarginMiB: max, MaxAgeMillis: max, NowMillis: max}
+	if decision := gate.Check(model.Pod{MemoryMiB: 0}, card); !decision.Admit {
+		t.Fatalf("max free minus max margin should admit a zero request: %+v", decision)
+	}
+	if decision := gate.Check(model.Pod{MemoryMiB: 1}, card); decision.Admit || decision.Reason != ReasonMeasuredShortfall {
+		t.Fatalf("max free minus max margin should reject a positive request: %+v", decision)
+	}
+
+	empty := model.Card{ID: "card-empty", MemoryMiB: max, MeasuredFreeMiB: 0, MeasuredAtMillis: 1}
+	if decision := gate.Check(model.Pod{MemoryMiB: 0}, empty); decision.Admit || decision.Reason != ReasonMeasuredShortfall {
+		t.Fatalf("zero free minus max margin must not wrap to positive: %+v", decision)
+	}
+
+	noMargin := Gate{}
+	if decision := noMargin.Check(model.Pod{MemoryMiB: max}, card); !decision.Admit {
+		t.Fatalf("max measured free should admit a max request at zero margin: %+v", decision)
 	}
 }
