@@ -138,13 +138,18 @@ root module, and `backends/etcd` implements it with `client/v3`:
   multiple replicas without a journal PVC, and rejects a non-empty local audit
   log. Its audit log is intentionally not wired to a per-pod file: a
   multi-replica deployment needs a shared durable sink before audit logging can
-  be claimed. The tagged kube-scheduler adapter can also own leases directly
-  through `NewWithDirectConfig`/`DirectConfig` using a `LeadershipBackend`
+  be claimed. Each etcd prefix is bound on first leadership to an authority
+  marker (`prefix/authority`): `serve-etcd` binds `serve`, direct adapter
+  deployments bind `adapter`, and a backend requesting the other mode fails
+  closed with `ErrFenced` instead of mixing authorities on one prefix. The
+  tagged kube-scheduler adapter can also own leases directly through
+  `NewWithDirectConfig`/`DirectConfig` using a `LeadershipBackend`
   (already-elected etcd backend, no etcd import in the plugin module): Reserve
   rechecks capacity under the store writer lock, PreBind/Unreserve/Bind use
   keyed store transitions and fail closed when `Done` closes or `ErrFenced` is
   observed, and ambiguous commits are reconciled by request ID before latching.
-  Direct mode has local fake-backend tests only; the two-replica owner-cluster
+  Direct mode has fake-backend tests plus a separate local real-etcd integration
+  module (`test/integration/etcd-adapter`); the two-replica owner-cluster
   evidence remains open. The owner reported on 2026-12-17 that no writable or
   read-only cluster and no real GPU are available, so cluster validation is
   deferred and no HA claim is made.

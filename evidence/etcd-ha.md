@@ -1,12 +1,12 @@
 # etcd transactional lease backend — local evidence
 
-> Status: local evidence only; G-26 remains in-progress ｜ last updated: 2026-12-17.
+> Status: local evidence only; G-26 remains in-progress ｜ last updated: 2026-12-18.
 >
 > This page records local tests against a real etcd v3.7.5 server for the
 > `backends/etcd` storage backend and `serve-etcd` command, plus local Helm
-> render and fake-backend adapter tests for the opt-in etcd modes. It is not an
-> owner-cluster two-replica run, not a production HA claim, and not a security
-> certification.
+> render, fake-backend adapter, and direct-adapter real-etcd integration tests
+> for the opt-in etcd modes. It is not an owner-cluster two-replica run, not a
+> production HA claim, and not a security certification.
 
 ## What was tested
 
@@ -39,7 +39,10 @@ Result: `ok` for `backends/etcd` and `backends/etcd/cmd/serve-etcd`.
 - capacity and duplicate-pod checks still reject overcommit;
 - a direct CAS with an old `ModRevision` returns `ErrStaleRevision`;
 - revocation of the second replica's session fences it; a third replica takes
-  over with term 3 and observes both committed leases.
+  over with term 3 and observes both committed leases;
+- `TestBackendConfigRequiresKnownAuthority` rejects an empty/unknown authority;
+  `TestBackendRejectsMixedAuthorityAgainstRealEtcd` shows a `serve`-bound prefix
+  rejects an `adapter` backend with `ErrFenced` and accepts a same-mode takeover.
 
 The root lease tests additionally exercise the `SnapshotBackend` contract with
 an in-memory fake (`TestOpenStoreWithBackendUsesLinearizableContract`,
@@ -86,9 +89,15 @@ Local-only checks without etcd, kubeconfig, or cluster commands:
   Reserve/Activate/Abort/Complete; `Done` closure and `ErrFenced` fail-closed
   latches (BindFunc not called); `CompleteDirectLease` idempotence and
   `ReclaimDirectLeases` expiry; local helper rejection in direct mode.
+- `test/integration/etcd-adapter` (separate module, no etcd dependency added to
+  the plugin module) passed against local etcd v3.7.5:
+  `TestDirectAdapterLifecycleFailoverAndAuthorityAgainstRealEtcd` covers
+  Reserve/PreBind/Bind, authority loss after leader close, takeover at term 2,
+  completion, and rejection of `serve` authority on an `adapter`-bound prefix.
 
-These checks are render/unit evidence only. The adapter was not run against a
-real etcd backend or deployed in a cluster.
+These checks are local render/unit/real-etcd evidence only. The adapter has not
+been deployed in an owner cluster; shared audit durability and etcd backup/restore
+are not implemented (ADR 0004 records these boundaries).
 
 ## Result
 
@@ -101,9 +110,9 @@ real etcd backend or deployed in a cluster.
   `replica-a` (`epoch=1`, `revision=2`), failed over to `replica-b`
   (`epoch=2`, same two leases), replayed `req-a1` with `replayed=true`, and
   admitted `lease-3` at `revision=3` (`live=3`).
-- Helm `admission.etcd` render fixtures and adapter direct-mode fake-backend
-  tests passed locally; neither mode has real-etcd adapter integration or
-  cluster validation.
+- Helm `admission.etcd` render fixtures, adapter direct-mode fake-backend tests,
+  and the separate real-etcd adapter integration test passed locally; the
+  adapter and Helm mode still have no owner-cluster deployment validation.
 
 ## Reproduce
 
@@ -126,6 +135,10 @@ go build -o /tmp/serve-etcd ./cmd/serve-etcd
 # Local-only render/adapter checks (no cluster or etcd required):
 bash hack/verify-chart.sh
 cd plugins/kube-scheduler && go test -tags k8s ./...
+
+# Direct adapter integration against local etcd:
+cd test/integration/etcd-adapter
+ETCD_ENDPOINT=http://127.0.0.1:2379 go test -tags k8s -v ./...
 ```
 
 ## What this does not prove
@@ -137,10 +150,11 @@ cd plugins/kube-scheduler && go test -tags k8s ./...
 - The stale-leader case used server-side lease revocation, not a live process
   pause/SIGSTOP or a network partition proxy; ambiguous etcd response
   reconciliation was not exercised through a proxy.
-- The Helm `admission.etcd` mode is render-tested only and the kube-scheduler
-  adapter direct etcd mode has fake-backend unit tests only; the adapter has not
-  run against real etcd, the chart has not been deployed to a cluster, and
-  audit-log durability with a shared sink is not implemented.
+- The Helm `admission.etcd` mode is render-tested only and the chart has not been
+  deployed to a cluster. The adapter direct mode has local fake-backend and
+  local real-etcd integration tests, but no cluster deployment or owner-cluster
+  two-replica run; shared audit durability and etcd backup/restore are not
+  implemented (ADR 0004).
 - No multi-minute soak, managed-etcd latency, TLS/ACL cluster test, or HA SLA
   is claimed. G-26 remains in-progress until the RFC 0001 acceptance evidence is
   complete.

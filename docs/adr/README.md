@@ -9,6 +9,7 @@ An Architecture Decision Record (ADR) records a decision that changes an interfa
 | [0001](0001-reconcile-before-bind.md) | Reconcile measured state before bind | Accepted |
 | [0002](0002-seven-narrow-interfaces.md) | Seven narrow interfaces | Accepted |
 | [0003](0003-lease-terminal-state.md) | Lease as an occupancy contract | Accepted |
+| [0004](0004-etcd-authority-audit-backup-boundaries.md) | Etcd authority, audit, and backup boundaries | Accepted |
 
 ## Format
 
