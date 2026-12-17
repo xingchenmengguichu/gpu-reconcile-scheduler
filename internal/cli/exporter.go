@@ -24,10 +24,18 @@ func runExporter(args []string, stdout, stderr io.Writer) int {
 	snapshot := fs.String("snapshot", "", "telemetry snapshot file (file source)")
 	maxAge := fs.Duration("max-age", 15*time.Second, "maximum telemetry sample age (file source)")
 	if err := fs.Parse(args); err != nil {
-		return 2
+		return flagParseExit(err)
 	}
 	if *interval <= 0 {
 		fmt.Fprintln(stderr, "exporter: -interval must be > 0")
+		return 2
+	}
+	if *maxAge < 0 {
+		fmt.Fprintln(stderr, "exporter: -max-age must be >= 0")
+		return 2
+	}
+	if *maxAge > 0 && maxAge.Milliseconds() == 0 {
+		fmt.Fprintln(stderr, "exporter: -max-age must be 0 or at least 1ms")
 		return 2
 	}
 

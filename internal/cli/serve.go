@@ -39,7 +39,7 @@ func runServe(args []string, stderr io.Writer) int {
 	authToken := fs.String("auth-token", os.Getenv("ADMISSION_AUTH_TOKEN"), "shared bearer token; empty disables authentication")
 	authConfig := fs.String("auth-config", "", "JSON file with named callers {name,token,tenants}; replaces -auth-token")
 	if err := fs.Parse(args); err != nil {
-		return 2
+		return flagParseExit(err)
 	}
 	*journal = cleanCLIPath(*journal)
 	*snapshot = cleanCLIPath(*snapshot)
@@ -76,8 +76,16 @@ func runServe(args []string, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "serve: -max-age must be >= 0")
 		return 2
 	}
+	if *maxAge > 0 && maxAge.Milliseconds() == 0 {
+		fmt.Fprintln(stderr, "serve: -max-age must be 0 or at least 1ms")
+		return 2
+	}
 	if *idleAfter < 0 {
 		fmt.Fprintln(stderr, "serve: -idle-after must be >= 0")
+		return 2
+	}
+	if *idleAfter > 0 && idleAfter.Milliseconds() == 0 {
+		fmt.Fprintln(stderr, "serve: -idle-after must be 0 or at least 1ms")
 		return 2
 	}
 	if *retention < 0 {

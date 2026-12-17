@@ -58,7 +58,7 @@ func runAudit(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	path := fs.String("input", "", "JSON audit snapshot file (cards, leases, optional base_declared)")
 	if err := fs.Parse(args); err != nil {
-		return 2
+		return flagParseExit(err)
 	}
 	if *path == "" {
 		fmt.Fprintln(stderr, "audit: -input is required")

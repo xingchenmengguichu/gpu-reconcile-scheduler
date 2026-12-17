@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -90,9 +91,10 @@ type Manifest struct {
 }
 
 const (
-	protocolGPUCount  = 4
-	protocolNodeCount = 1
-	protocolRuns      = 5
+	protocolGPUCount    = 4
+	protocolNodeCount   = 1
+	protocolRuns        = 5
+	protocolWorkloadCSV = "experiments/upstream-comparison/workload.csv"
 )
 
 var protocolMetricNames = []string{
@@ -108,20 +110,28 @@ func ValidateManifest(data, workloadCSV []byte) error {
 	if len(bytes.TrimSpace(workloadCSV)) == 0 {
 		return fmt.Errorf("upstream manifest: workload csv is empty")
 	}
+	manifest, err := decodeManifest(data)
+	if err != nil {
+		return err
+	}
+	return validateManifest(manifest, workloadCSV)
+}
+
+func decodeManifest(data []byte) (Manifest, error) {
 	var manifest Manifest
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&manifest); err != nil {
-		return fmt.Errorf("upstream manifest: decode: %w", err)
+		return Manifest{}, fmt.Errorf("upstream manifest: decode: %w", err)
 	}
 	var extra any
 	if err := dec.Decode(&extra); err != io.EOF {
 		if err == nil {
-			return fmt.Errorf("upstream manifest: must contain one JSON object")
+			return Manifest{}, fmt.Errorf("upstream manifest: must contain one JSON object")
 		}
-		return fmt.Errorf("upstream manifest: trailing data: %w", err)
+		return Manifest{}, fmt.Errorf("upstream manifest: trailing data: %w", err)
 	}
-	return validateManifest(manifest, workloadCSV)
+	return manifest, nil
 }
 
 func validateManifest(m Manifest, workloadCSV []byte) error {
@@ -148,6 +158,16 @@ func validateManifest(m Manifest, workloadCSV []byte) error {
 	}
 	if strings.TrimSpace(m.Workload.CSV) == "" {
 		return fmt.Errorf("upstream manifest: workload.csv is required")
+	}
+	if m.Workload.CSV != strings.TrimSpace(m.Workload.CSV) {
+		return fmt.Errorf("upstream manifest: workload.csv must not have leading or trailing whitespace")
+	}
+	cleanedCSV := filepath.ToSlash(filepath.Clean(filepath.FromSlash(m.Workload.CSV)))
+	if cleanedCSV != filepath.ToSlash(m.Workload.CSV) {
+		return fmt.Errorf("upstream manifest: workload.csv %q must be a clean path", m.Workload.CSV)
+	}
+	if cleanedCSV != protocolWorkloadCSV && strings.TrimSpace(m.Deviation) == "" {
+		return fmt.Errorf("upstream manifest: protocol requires workload.csv=%s unless deviation is recorded", protocolWorkloadCSV)
 	}
 	if !sha256Pattern.MatchString(m.Workload.SHA256) {
 		return fmt.Errorf("upstream manifest: workload.sha256 %q must be 64 lowercase hex characters", m.Workload.SHA256)
@@ -226,5 +246,26 @@ func ValidateManifestFile(manifestPath, workloadPath string) error {
 	if err != nil {
 		return fmt.Errorf("upstream manifest: read %s: %w", workloadPath, err)
 	}
-	return ValidateManifest(manifestData, workloadData)
+	if len(bytes.TrimSpace(workloadData)) == 0 {
+		return fmt.Errorf("upstream manifest: workload csv is empty")
+	}
+	manifest, err := decodeManifest(manifestData)
+	if err != nil {
+		return err
+	}
+	if err := validateManifest(manifest, workloadData); err != nil {
+		return err
+	}
+	absDeclared, err := filepath.Abs(filepath.FromSlash(manifest.Workload.CSV))
+	if err != nil {
+		return fmt.Errorf("upstream manifest: resolve workload.csv %q: %w", manifest.Workload.CSV, err)
+	}
+	absSupplied, err := filepath.Abs(workloadPath)
+	if err != nil {
+		return fmt.Errorf("upstream manifest: resolve workload path %q: %w", workloadPath, err)
+	}
+	if filepath.Clean(absDeclared) != filepath.Clean(absSupplied) {
+		return fmt.Errorf("upstream manifest: workload.csv %q does not match supplied workload path %q", manifest.Workload.CSV, workloadPath)
+	}
+	return nil
 }

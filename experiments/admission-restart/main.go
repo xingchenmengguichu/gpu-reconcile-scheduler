@@ -635,10 +635,18 @@ func runLoad(parent context.Context, opts options) (summary, error) {
 	ctx, cancel := context.WithCancel(parent)
 	defer cancel()
 	var errOnce sync.Once
+	var loadErrMu sync.Mutex
 	var loadErr error
+	loadErrValue := func() error {
+		loadErrMu.Lock()
+		defer loadErrMu.Unlock()
+		return loadErr
+	}
 	fail := func(err error) {
 		errOnce.Do(func() {
+			loadErrMu.Lock()
 			loadErr = err
+			loadErrMu.Unlock()
 			recorder.mu.Lock()
 			recorder.errors++
 			recorder.mu.Unlock()
@@ -683,8 +691,8 @@ func runLoad(parent context.Context, opts options) (summary, error) {
 		}(i)
 	}
 	admitWG.Wait()
-	if loadErr != nil {
-		return summary{}, loadErr
+	if err := loadErrValue(); err != nil {
+		return summary{}, err
 	}
 	statusBefore, err := state.peer.status(ctx)
 	if err != nil {
@@ -752,8 +760,8 @@ func runLoad(parent context.Context, opts options) (summary, error) {
 		}(i)
 	}
 	completeWG.Wait()
-	if loadErr != nil {
-		return summary{}, loadErr
+	if err := loadErrValue(); err != nil {
+		return summary{}, err
 	}
 	statusAfterPre, err := state.peer.status(ctx)
 	if err != nil {
@@ -822,12 +830,12 @@ func runLoad(parent context.Context, opts options) (summary, error) {
 		}
 	}()
 	workersWG.Wait()
-	if loadErr == nil && !restartStarted.Load() {
+	if loadErrValue() == nil && !restartStarted.Load() {
 		cancel()
 		<-coordDone
 		return summary{}, fmt.Errorf("admission-restart: load restart did not trigger")
 	}
-	if loadErr != nil {
+	if loadErrValue() != nil {
 		cancel()
 	}
 	<-coordDone
@@ -839,8 +847,8 @@ func runLoad(parent context.Context, opts options) (summary, error) {
 	default:
 	}
 	elapsed := time.Since(start)
-	if loadErr != nil {
-		return summary{}, loadErr
+	if err := loadErrValue(); err != nil {
+		return summary{}, err
 	}
 
 	finalStatus, err := state.peer.status(context.Background())

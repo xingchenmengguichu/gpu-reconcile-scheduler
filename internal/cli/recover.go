@@ -57,7 +57,7 @@ func runRecover(args []string, stdout, stderr io.Writer) int {
 	interval := fs.Duration("interval", 30*time.Second, "reclaim interval for -watch")
 	retention := fs.Duration("retention", 0, "with -watch, compact terminal leases older than this duration; 0 disables")
 	if err := fs.Parse(args); err != nil {
-		return 2
+		return flagParseExit(err)
 	}
 	if *journalPath == "" || *snapshotPath == "" {
 		fmt.Fprintln(stderr, "recover: -journal and -snapshot are required")
@@ -69,6 +69,10 @@ func runRecover(args []string, stdout, stderr io.Writer) int {
 	}
 	if *idleAfter < 0 {
 		fmt.Fprintln(stderr, "recover: -idle-after must be >= 0")
+		return 2
+	}
+	if *idleAfter > 0 && idleAfter.Milliseconds() == 0 {
+		fmt.Fprintln(stderr, "recover: -idle-after must be 0 or at least 1ms")
 		return 2
 	}
 	if *watch && *interval <= 0 {

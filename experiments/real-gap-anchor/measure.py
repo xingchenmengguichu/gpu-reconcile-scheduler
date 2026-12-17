@@ -32,8 +32,8 @@ def main() -> int:
     if not torch.cuda.is_available():
         print("CUDA is not available", file=sys.stderr)
         return 1
-    if args.step_mib <= 0 or args.repeats <= 0 or args.baseline_runs < 0:
-        print("step, repeats, and baseline-runs must be positive", file=sys.stderr)
+    if args.max_mib < 0 or args.step_mib <= 0 or args.repeats <= 0 or args.baseline_runs < 0 or args.reserve_mib < 0:
+        print("max-mib and reserve-mib must be >= 0; step and repeats must be > 0; baseline-runs must be >= 0", file=sys.stderr)
         return 2
 
     free, total = torch.cuda.mem_get_info()
@@ -59,8 +59,12 @@ def main() -> int:
             continue
         holder = []
         try:
-            for _ in range(h_mib // 256):
-                holder.append(torch.empty(256 * 1024 * 1024, dtype=torch.uint8, device="cuda"))
+            remaining_bytes = h_mib * 2**20
+            chunk_bytes = 256 * 2**20
+            while remaining_bytes > 0:
+                size = min(chunk_bytes, remaining_bytes)
+                holder.append(torch.empty(size, dtype=torch.uint8, device="cuda"))
+                remaining_bytes -= size
             torch.cuda.synchronize()
             after, _ = torch.cuda.mem_get_info()
         finally:

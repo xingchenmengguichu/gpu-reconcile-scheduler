@@ -15,7 +15,7 @@ func runAlertSink(args []string, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	addr := fs.String("addr", ":9099", "listen address")
 	if err := fs.Parse(args); err != nil {
-		return 2
+		return flagParseExit(err)
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/alerts", func(w http.ResponseWriter, r *http.Request) {
