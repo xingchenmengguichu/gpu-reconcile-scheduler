@@ -571,6 +571,30 @@ func TestRequestIDForIsBoundedPrintableAndAttemptSpecific(t *testing.T) {
 	}
 }
 
+func TestTransitionRequestIDForIsBoundedPrintableAndKindSpecific(t *testing.T) {
+	activate := transitionRequestIDFor("activate", "lease-abc")
+	abort := transitionRequestIDFor("abort", "lease-abc")
+	for _, id := range []string{activate, abort} {
+		if id == "" || len(id) > 128 {
+			t.Fatalf("transition request id length = %d, want 1..128", len(id))
+		}
+		for i := 0; i < len(id); i++ {
+			if id[i] < 0x21 || id[i] > 0x7e {
+				t.Fatalf("transition request id contains non-printable/non-ASCII byte %q", id[i])
+			}
+		}
+	}
+	if activate != transitionRequestIDFor("activate", "lease-abc") || abort != transitionRequestIDFor("abort", "lease-abc") {
+		t.Fatal("transition request id is not deterministic for the same lease and kind")
+	}
+	if activate == abort {
+		t.Fatal("activate and abort request ids collide for the same lease")
+	}
+	if activate == transitionRequestIDFor("activate", "lease-other") {
+		t.Fatal("transition request id reused for a different lease")
+	}
+}
+
 func TestLocalUnreserveRetainsStateWhenLeaseCannotBeAborted(t *testing.T) {
 	plugin := NewWithConfig(Config{
 		MarginMiB: 0, MaxAgeMillis: 1000,
