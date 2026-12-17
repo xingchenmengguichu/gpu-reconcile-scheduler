@@ -83,10 +83,12 @@ telemetry:
 # Extra flags appended after the built-in flags, for example an admin listener.
 extraArgs: []
 
-# Optional single-writer admission service mode. When enabled the Deployment
-# runs `serve` instead of the extender, mounts a persistent journal volume, and
-# rejects extender-only admin/collector/telemetry/config/extraArgs options.
-# Replicas stay at one; this is not multi-replica HA or leader election.
+# Optional admission service mode. The default file mode runs `serve`, mounts
+# a persistent journal volume, and stays single-replica/single-writer. The
+# opt-in `admission.etcd` mode below runs `serve-etcd` with multiple replicas,
+# no journal PVC, and etcd election/fencing; it is render-tested only and is
+# not a cluster-validated HA/SLA claim. Both modes reject extender-only
+# admin/collector/telemetry/config/extraArgs options.
 admission:
   enabled: false
   journalPath: /var/lib/gpu-reconcile/leases.json
@@ -127,6 +129,34 @@ admission:
   # Bound ordinary store operations waiting for journal locks (`serve
   # -operation-timeout`); 0 waits indefinitely. A held lock returns HTTP 503.
   operationTimeout: 5s
+  # Optional etcd transactional backend mode. Disabled by default and requires
+  # admission.enabled=true. It replaces the journal PVC with an external etcd
+  # cluster and allows multiple replicas using etcd leader election and
+  # transaction fencing. This is local render support only; it has not been
+  # validated on a real cluster and makes no HA/SLA claim. admission.auditLog
+  # must be empty because there is no shared durable audit sink in this mode.
+  etcd:
+    enabled: false
+    endpoints: []
+    prefix: ""
+    # Optional static holder. Leave empty so serve-etcd generates a unique
+    # identity per process; a static holder is rejected with replicas > 1.
+    holder: ""
+    ttl: 10s
+    dialTimeout: 5s
+    operationTimeout: 5s
+    replicas: 2
+    auth:
+      # Optional Secret with ETCD_USERNAME/ETCD_PASSWORD keys.
+      existingSecret: ""
+      usernameKey: username
+      passwordKey: password
+    tls:
+      enabled: false
+      existingSecret: ""
+      caKey: ca.crt
+      certKey: tls.crt
+      keyKey: tls.key
   persistence:
     # Existing ReadWriteOnce PVC. Empty creates <fullname>-admission.
     existingClaim: ""

@@ -1,4 +1,4 @@
-{{- if and .Values.admission.enabled (not .Values.admission.persistence.existingClaim) }}
+{{- if and .Values.admission.enabled (not .Values.admission.etcd.enabled) (not .Values.admission.persistence.existingClaim) }}
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:

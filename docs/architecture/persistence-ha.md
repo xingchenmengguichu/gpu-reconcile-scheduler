@@ -133,10 +133,15 @@ root module, and `backends/etcd` implements it with `client/v3`:
 - a stale or paused old leader returns `ErrFenced` before mutating; a lost
   session stops serving; ambiguous etcd outcomes return `ErrOutcomeUnknown`
   (HTTP `outcome_unknown`) instead of the file backend's `ErrCommitUncertain`;
-- `serve-etcd` is the first authority mode. Its audit log is intentionally not
-  wired to a per-pod file: a multi-replica deployment needs a shared durable
-  sink before audit logging can be claimed. The kube-scheduler adapter etcd
-  mode and the two-replica owner-cluster evidence remain open.
+- `serve-etcd` is the first authority mode; the Helm chart exposes it only as
+  an opt-in `admission.etcd` mode that requires endpoints/prefix, renders
+  multiple replicas without a journal PVC, and rejects a non-empty local audit
+  log. Its audit log is intentionally not wired to a per-pod file: a
+  multi-replica deployment needs a shared durable sink before audit logging can
+  be claimed. The kube-scheduler adapter etcd mode and the two-replica
+  owner-cluster evidence remain open. The owner reported on 2026-12-17 that no
+  writable or read-only cluster and no real GPU are available, so cluster
+  validation is deferred and no HA claim is made.
 
 ## Failure modes
 
@@ -241,12 +246,16 @@ the optional audit log, and shuts down gracefully, waiting for the reclaim
 loop. `-idle-after=0` disables fixed-window reclaim; long-running clients must
 call `/heartbeat` to keep leases active. TLS (`-tls-cert`/`-tls-key`) and
 bearer auth (`ADMISSION_AUTH_TOKEN`, `-auth-token`, or `-auth-config`) are
-optional. The Helm chart runs this mode with `admission.enabled=true`,
+optional. The Helm chart runs this file mode with `admission.enabled=true`,
 mounting a ReadWriteOnce journal PVC with a `Recreate` rollout, retaining the
 chart-created PVC on uninstall by default, requiring auth or an explicit
 unauthenticated opt-out, enabling `/var/lib/gpu-reconcile/events.jsonl` as the
 audit log and 24h lease compaction by default, and rejecting extender-only
-admin/collector/telemetry/config options. The `deploy/kustomize/admission`
+admin/collector/telemetry/config options. With `admission.etcd.enabled=true`
+it instead renders `serve-etcd` with `admission.etcd.replicas` replicas, no
+journal PVC or local audit, etcd endpoints/prefix and optional etcd TLS/auth;
+non-leader replicas stay unready while campaigning. This chart mode is
+render-tested only and not cluster-validated. The `deploy/kustomize/admission`
 base and dev overlay provide a render-tested single-writer alternative. Both
 render mode-aware admission alerts and metrics.
 
