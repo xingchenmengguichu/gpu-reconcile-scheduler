@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"encoding/json"
 	"flag"
 	"fmt"
@@ -15,7 +16,7 @@ func runAlertSink(args []string, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	addr := fs.String("addr", ":9099", "listen address")
 	if err := fs.Parse(args); err != nil {
-		return 2
+		return flagParseExit(err)
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/alerts", func(w http.ResponseWriter, r *http.Request) {
@@ -24,8 +25,13 @@ func runAlertSink(args []string, stderr io.Writer) int {
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
-		var payload []map[string]any
-		if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1<<20)).Decode(&payload); err != nil {
+		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		payload, err := decodeAlertPayload(body)
+		if err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
@@ -52,4 +58,33 @@ func runAlertSink(args []string, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+// decodeAlertPayload accepts both the legacy JSON array of alert objects and
+// the Alertmanager v0.27 webhook envelope ({"status":"...","alerts":[...]}).
+func decodeAlertPayload(body []byte) ([]map[string]any, error) {
+	trimmed := bytes.TrimSpace(body)
+	if len(trimmed) == 0 {
+		return nil, io.ErrUnexpectedEOF
+	}
+	if trimmed[0] == '[' {
+		var alerts []map[string]any
+		if err := json.Unmarshal(trimmed, &alerts); err != nil {
+			return nil, err
+		}
+		return alerts, nil
+	}
+	var envelope struct {
+		Status string           `json:"status"`
+		Alerts []map[string]any `json:"alerts"`
+	}
+	if err := json.Unmarshal(trimmed, &envelope); err != nil {
+		return nil, err
+	}
+	for _, alert := range envelope.Alerts {
+		if _, ok := alert["status"]; !ok && envelope.Status != "" {
+			alert["status"] = envelope.Status
+		}
+	}
+	return envelope.Alerts, nil
 }

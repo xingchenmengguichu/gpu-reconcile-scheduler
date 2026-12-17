@@ -7,6 +7,9 @@ package config
 import (
 	"encoding/json"
 	"fmt"
+	"io"
+	"math"
+	"os"
 	"time"
 )
 
@@ -88,9 +91,9 @@ type ReconcileConfig struct {
 
 // ScoringConfig controls the soft score.
 type ScoringConfig struct {
-	InterferenceWeight  float64 `json:"interference_weight"`
-	AccountingWeight    float64 `json:"accounting_weight"`
-	FragmentationWeight float64 `json:"fragmentation_weight"`
+	InterferenceWeight float64 `json:"interference_weight"`
+	GapWeight          float64 `json:"gap_weight"`
+	PackingWeight      float64 `json:"packing_weight"`
 }
 
 // Default returns the documented defaults.
@@ -100,8 +103,35 @@ func Default() Config {
 		Cluster:   ClusterConfig{Nodes: 1, CardsPerNode: 8, MemoryMiB: 24576, SliceCount: 4},
 		Telemetry: TelemetryConfig{MaxAge: Duration(10 * time.Second), SampleInterval: Duration(time.Second)},
 		Reconcile: ReconcileConfig{Enabled: true, MarginMiB: 512},
-		Scoring:   ScoringConfig{InterferenceWeight: 1.0, AccountingWeight: 1.0, FragmentationWeight: 0.5},
+		Scoring:   ScoringConfig{InterferenceWeight: 1.0, GapWeight: 1.0, PackingWeight: 0.5},
 	}
+}
+
+// Load reads and validates a JSON configuration file. Unknown fields are
+// rejected so a typo cannot silently become a no-op.
+func Load(path string) (Config, error) {
+	var cfg Config
+	file, err := os.Open(path)
+	if err != nil {
+		return cfg, err
+	}
+	defer func() { _ = file.Close() }()
+	decoder := json.NewDecoder(file)
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&cfg); err != nil {
+		return cfg, err
+	}
+	var extra any
+	if err := decoder.Decode(&extra); err != io.EOF {
+		if err == nil {
+			return cfg, fmt.Errorf("config: file must contain one JSON object")
+		}
+		return cfg, fmt.Errorf("config: decode trailing data: %w", err)
+	}
+	if err := cfg.Validate(); err != nil {
+		return cfg, err
+	}
+	return cfg, nil
 }
 
 // Validate rejects values that would make the gate or the score undefined.
@@ -121,14 +151,22 @@ func (c Config) Validate() error {
 	if c.Telemetry.MaxAge < 0 {
 		return fmt.Errorf("config: telemetry.max_age must be >= 0")
 	}
+	if c.Telemetry.MaxAge > 0 && c.Telemetry.MaxAge.Milliseconds() == 0 {
+		return fmt.Errorf("config: telemetry.max_age must be 0 or at least 1ms")
+	}
 	if c.Telemetry.SampleInterval <= 0 {
 		return fmt.Errorf("config: telemetry.sample_interval must be > 0")
 	}
-	if c.Scoring.InterferenceWeight < 0 || c.Scoring.AccountingWeight < 0 || c.Scoring.FragmentationWeight < 0 {
-		return fmt.Errorf("config: scoring weights must be >= 0")
+	if !finiteWeight(c.Scoring.InterferenceWeight) || !finiteWeight(c.Scoring.GapWeight) || !finiteWeight(c.Scoring.PackingWeight) {
+		return fmt.Errorf("config: scoring weights must be finite and >= 0")
 	}
-	if c.Scoring.InterferenceWeight+c.Scoring.AccountingWeight+c.Scoring.FragmentationWeight <= 0 {
-		return fmt.Errorf("config: at least one scoring weight must be > 0")
+	total := c.Scoring.InterferenceWeight + c.Scoring.GapWeight + c.Scoring.PackingWeight
+	if total <= 0 || math.IsInf(total, 0) {
+		return fmt.Errorf("config: at least one scoring weight must be > 0 and the sum must be finite")
 	}
 	return nil
+}
+
+func finiteWeight(v float64) bool {
+	return v >= 0 && !math.IsNaN(v) && !math.IsInf(v, 0)
 }

@@ -1,0 +1,14 @@
+# Two-node kind configuration for DRA conformance. Kubernetes 1.35 has
+# DynamicResourceAllocation GA and serves resource.k8s.io/v1 by default, so
+# this config only adds containerd's CDI spec dirs and the worker node.
+kind: Cluster
+apiVersion: kind.x-k8s.io/v1alpha4
+containerdConfigPatches:
+  - |-
+    [plugins."io.containerd.grpc.v1.cri"]
+      enable_cdi = true
+    [plugins."io.containerd.grpc.v1.cri".cdi]
+      cdi_spec_dirs = ["/etc/cdi", "/var/run/cdi"]
+nodes:
+  - role: control-plane
+  - role: worker

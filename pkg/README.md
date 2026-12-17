@@ -1,0 +1,36 @@
+# Public packages
+
+Each subdirectory is one importable Go package. The full table, stability
+notes, and the rules for adding a package are in
+[docs/architecture/repository-layout.md](../docs/architecture/repository-layout.md).
+
+| Package | One-line purpose |
+|---|---|
+| `model` | Domain types and the seven stage interfaces |
+| `directory` | Declared and measured card state |
+| `reconcile` | Pre-bind reconciliation gate |
+| `feasibility` | Hard placement constraints |
+| `scoring` | Soft placement score |
+| `execute` | Bind, reserve, evict, complete, reclaim |
+| `lease` | Occupancy lifecycle and terminal transitions |
+| `evaluate` | Audit events and aggregate metrics |
+| `replay` | Deterministic trace replay and shared full-scan decision |
+| `gang` | All-or-none placement planning |
+| `preempt` | Victim planning |
+| `dra` | DRA allocation core, pool generations, and fake node driver; wrapped by `plugins/dra-driver` |
+| `plugin` | Scheduler-agnostic plugin lifecycle |
+| `ledger` | Cumulative and weighted fairness accounting |
+| `audit` | Read-only capacity invariant checks |
+| `telemetry` | Snapshot parsing and publishing |
+| `trust` | Opt-in cross-channel telemetry consistency checks |
+| `runtimeconfig` | Operator configuration store |
+| `config` | JSON configuration surface |
+| `metrics` | Prometheus text registry |
+| `exporter` | Reference metrics exporter |
+| `extender` | HTTP card API and kube-scheduler extender |
+| `admission` | Single-writer journal-backed admission HTTP API, bounded audit log, backup/restore helpers, and HTTP client (`pkg/admission/client`) |
+| `scenarios` | Deterministic reference scenarios |
+
+`internal/` is not listed here: the Go toolchain prevents other modules from
+importing it. `api/protocol` is the wire contract and is imported as a separate
+top-level package.

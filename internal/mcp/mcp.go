@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"sort"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/internal/version"
@@ -209,6 +210,9 @@ func callTool(call toolCall) (string, error) {
 		if args.RequestMiB < 0 || args.MeasuredFreeMiB < 0 || args.MarginMiB < 0 || args.SampleAgeMillis < 0 || args.MaxAgeMillis < 0 {
 			return "", fmt.Errorf("request, memory, margin, and age values must be >= 0")
 		}
+		if args.MaxAgeMillis > math.MaxInt64-args.SampleAgeMillis {
+			return "", fmt.Errorf("sample age and max age overflow")
+		}
 		now := args.MaxAgeMillis + args.SampleAgeMillis
 		stamp := args.MaxAgeMillis
 		if stamp <= 0 {
@@ -255,15 +259,24 @@ func callTool(call toolCall) (string, error) {
 			return "", fmt.Errorf("pod slices and memory must be >= 0")
 		}
 		for _, c := range args.Cards {
-			if c.SliceCount < 0 || c.UsedSlices < 0 || c.UsedSlices > c.SliceCount || c.MemoryMiB < 0 || c.DeclaredFreeMiB < 0 || c.MeasuredFreeMiB < 0 || c.MeasuredUsedMiB < 0 {
+			if c.SliceCount < 0 || c.UsedSlices < 0 || c.UsedSlices > c.SliceCount || c.MemoryMiB < 0 || c.DeclaredFreeMiB < 0 ||
+				c.MeasuredFreeMiB < 0 || c.MeasuredUsedMiB < 0 || c.DeclaredFreeMiB > c.MemoryMiB ||
+				!model.ValidMemorySplit(c.MemoryMiB, c.MeasuredFreeMiB, c.MeasuredUsedMiB) {
 				return "", fmt.Errorf("card %q has invalid values", c.ID)
+			}
+			if c.Form != "" {
+				switch model.Form(c.Form) {
+				case model.FormTimeSlice, model.FormVGPU, model.FormWhole:
+				default:
+					return "", fmt.Errorf("card %q has unknown form %q", c.ID, c.Form)
+				}
 			}
 		}
 		pod := model.Pod{
 			ID: args.Pod.ID, Slices: args.Pod.Slices, MemoryMiB: args.Pod.MemoryMiB,
 			Priority: args.Pod.Priority, Tenant: args.Pod.Tenant, Sensitive: args.Pod.Sensitive,
 		}
-		scorer := scoring.Scorer{Weights: scoring.Weights{Interference: 1, Accounting: 1, Fragmentation: 0.5}}
+		scorer := scoring.Scorer{Weights: scoring.Weights{Interference: 1, Gap: 1, Packing: 0.5}}
 		type scored struct {
 			CardID string  `json:"card_id"`
 			Score  float64 `json:"score"`

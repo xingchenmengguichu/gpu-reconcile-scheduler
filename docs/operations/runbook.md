@@ -8,16 +8,17 @@ first, then the card, then the process, then the configuration.
 The declared free memory exceeds the measured free memory by more than 2 GiB on
 one card for 10 minutes.
 
-1. Read `reconcile_gap_mib{node,card}` and `telemetry_sample_age_seconds`.
+1. Read `reconcile_gap_mib{node,card}` and `directory_stale_cards`.
 2. Check for an undeclared holder process on the node (`nvidia-smi`).
-3. Check whether the telemetry file or adapter is stale.
+3. Check whether the telemetry file or adapter is stale; the file exporter's
+   `telemetry_sample_age_seconds` is a separate metric.
 4. Do not lower `reconcile.margin_mib` to clear the alert.
 
 ## StaleCardTelemetry
 
 The extender received a card marked stale for 5 minutes.
 
-1. Check `telemetry_stale_cards` and the snapshot timestamp.
+1. Check `directory_stale_cards` and the snapshot timestamp.
 2. Check the node clock and the collector interval.
 3. If the card was removed, confirm the next request no longer includes it.
 4. Do not disable the max-age check to restore admissions.
@@ -38,8 +39,112 @@ Prometheus cannot scrape the extender.
 1. Check the pod and service endpoints.
 2. Check `/healthz` from inside the cluster.
 3. Check the scrape annotation or ServiceMonitor and the port.
-4. A scheduler extender timeout should fall back to stock placement; confirm the
-   scheduler configuration before changing anything.
+4. The recommended extender configuration uses `ignorable: false`, so a filter
+   error or timeout blocks the pod; it does not fall back to stock placement.
+   Confirm the scheduler configuration before changing anything.
+
+## AdmissionDown
+
+Prometheus cannot scrape the admission service (`job="admission"`).
+
+1. Check the pod, Service, ServiceMonitor component label (`admission`), and
+   `/healthz`/`/readyz` through a port-forward.
+2. Check that the Recreate rollout is not stuck on the journal PVC and that the
+   journal path is inside the mounted volume.
+3. Check the trusted snapshot mount and that `serve` has read access to it.
+4. Do not start a second replica or overlap old/new pods on the journal; this
+   service is single-writer with no leader election.
+
+## AdmissionNotReady
+
+The admission service reports `admission_ready == 0` for 5 minutes.
+
+1. Read `/readyz` and the service log; check that the journal is readable and
+   its directory accepts writes. Readiness re-runs a bounded writability probe
+   (`ReadyTimeout`, default 2s); a persistent `ErrWriterBusy` means another
+   writer or a stuck lock holder, not a reason to start a second writer.
+   Ordinary API operations are separately bounded by `-operation-timeout`
+   (default 5s) and return 503 while a lock stays busy; the reclaim loop logs
+   and retries on the next interval instead of exiting. A 503 from `/admit` or
+   a transition is safe to retry with the same `request_id` once the lock is
+   released.
+2. Check for `ErrFenced`/`ErrStaleRevision` or a missing/corrupt journal after a
+   handoff; restore the last good journal or explicitly start a single writer.
+3. Check audit-log health: a last append failure or broken latch fails readiness
+   until a later append succeeds or the storage is repaired.
+4. Check snapshot load errors, disk full conditions, and reclaim-loop failures.
+5. Do not delete lease records directly to clear readiness.
+
+## AdmissionErrorRateHigh
+
+More than 5 percent of admission requests returned HTTP 400 or above for 10
+minutes.
+
+1. Break down `admission_requests_total` and `admission_errors_total` by
+   `method` and `code`.
+2. A 409 includes expected gate/feasibility/capacity rejections; check the
+   error body and the request’s card snapshot.
+3. A 404 often means `card_id`/`node` does not match the trusted snapshot; a
+   503 means the store is fenced, stale, or busy on the journal writer lock;
+   retry an idempotent admission or transition once the lock holder finishes.
+4. Check the auth token and whether long-lived clients are sending
+   `/heartbeat` before `-idle-after` expires their leases.
+5. If `-audit-log` is configured, read recent `reject` events for the exact
+   gate, feasibility, tenant, caller, or card error text.
+
+## Admission audit log write failures
+
+`admission_audit_write_errors_total` is non-zero or the service log reports an
+audit append failure.
+
+1. Check the journal PVC for free space and read-only mounts; the audit log and
+   lease journal share the volume by default.
+2. Confirm the audit file is under the mounted PVC path and writable by UID
+   65532; a corrupt or truncated log fails startup rather than being rewritten.
+3. The lease journal remains authoritative: requests can still succeed while
+   audit appends fail, and maintenance reclaim/compaction failures increment the
+   same counter. Readiness stays 503 until a later successful append clears a
+   transient error; a broken rotation/partial-write latch requires storage
+   repair and restart. Do not assume the audit file is complete until the
+   counter stops increasing and a new event appears in the file.
+4. Do not delete the audit log to clear the alert; archive or repair the
+   storage first, and restore a consistent journal/audit pair from backup.
+
+## Admission journal backup and restore
+
+The lease journal and optional audit log are files on the ReadWriteOnce volume
+(`/var/lib/gpu-reconcile` in the Helm and kustomize defaults). There is no
+scheduled backup job; the Helm PVC keep policy protects against uninstall, not
+against deletion or corruption. Use the offline `backup` command when the
+binary is available (for example in a helper pod mounting the PVC); otherwise
+the manual copy sequence below remains valid.
+
+1. Quiesce the single writer before backing up: stop the pod (for example
+   scale the Deployment to 0) so no admission, reclaim, or audit write is in
+   flight. Do not run a second writer against the same volume. The command's
+   non-blocking lock probe detects a concurrent write, not an idle `serve`.
+2. Run `gpu-reconcile-scheduler backup create -journal <leases.json>
+   [-audit-log <events.jsonl>] -output <backup-dir>`; it validates the journal
+   (including compacted create-request tombstones) and audit chain (including
+   rotated `.1..N` and optional `.N.gz` segments) and writes a SHA-256
+   `manifest.json`. Then run `backup verify -input <backup-dir>` and archive
+   the whole directory. Record `/status` revision/audit sequence in the backup
+   note before stopping the pod when possible.
+3. Restore only after removing the old writer: run `backup restore -input
+   <backup-dir> -journal <target> [-audit-log <target>]` (add `-force` only
+   when deliberately replacing targets or removing stale audit segments). If
+   using manual copy, copy both files
+   as a pair with UID/GID 65532 ownership and mode `0600`. A corrupt or
+   truncated journal or audit log fails startup closed; do not truncate or
+   hand-edit records to make it boot. If a restore is interrupted or fails
+   mid-install, `<journal>.restore-in-progress` remains and startup fails
+   closed; inspect the rollback/target state, restore a consistent pair from
+   backup, and remove the marker only after verification.
+4. Before scaling back to one replica, optionally validate the journal with
+   `gpu-reconcile-scheduler recover -journal <path> -snapshot <snapshot.json>`
+   or start `serve` with the trusted snapshot and check `/status` and
+   `/readyz`. Restore all replicas to one writer only; the service has no
+   leader election or distributed fencing.
 
 ## ExtenderErrorRateHigh
 

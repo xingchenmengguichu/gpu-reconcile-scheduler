@@ -1,13 +1,13 @@
 # Threat model
 
-This page names the assets, the actors, the trust boundaries, and the threats the reference core does and does not handle. It is not a certification.
+This page names the assets, the actors, the trust boundaries, and the threats the reference core does and does not handle. It is not a certification; the incomplete external scan is recorded in [scan-limitations.md](scan-limitations.md).
 
 ## Assets
 
 - GPU capacity and the lease ledger.
 - The measured telemetry channel.
 - Tenant fairness history.
-- The extender's admission decisions.
+- The extender's admission decisions and the admission service's journal/audit records.
 
 ## Actors
 
@@ -17,24 +17,26 @@ This page names the assets, the actors, the trust boundaries, and the threats th
 | Node root | Trusted for the node; can forge both channels |
 | Device plugin and telemetry adapter | Trusted to report; may be stale or buggy |
 | kube-scheduler and extender caller | Trusted in-cluster; the extender supports TLS and an optional shared bearer token, but does not identify the caller |
+| Admission API caller | Authenticated by a named bearer token with optional tenant allow-list (`-auth-config`) or the shared token (`default`); the creating caller is recorded and checked on later lease transitions. The shared token is the admin compatibility mode: full `/status`, any tenant, and any lease or unowned legacy lease. Named callers with an empty tenant list keep the full `/status` view and may admit any tenant but still own only their own leases |
 | Contributor | Untrusted until review |
 
 ## Trust boundaries
 
 1. Pod spec to scheduler: request, tenant, and sensitive flag are untrusted values.
 2. Telemetry adapter to directory: measured values can be stale, delayed, or wrong.
-3. Extender HTTP: TLS is available and an optional bearer token gates the API paths. Neither identifies the scheduler; it assumes a trusted network or an authenticating proxy.
-4. Lease store: in memory; a restart loses every lease.
+3. Extender HTTP: TLS is available and an optional bearer token gates the API paths. Neither identifies the scheduler; it assumes a trusted network or an authenticating proxy. The admin listener is plain HTTP by default unless `-admin-tls-cert`/`-admin-tls-key` (Helm `admin.tls`) are set. Admin config/audit require the admin token; telemetry ingestion accepts an optional separate `-admin-ingest-token` (Helm `admin.ingestTokenKey`) so a compromised collector does not also hold config/audit privileges. Without that split, the default remains one shared admin token. Audit attribution is the fixed `admin` actor; the request `X-Operator` header is ignored. Collector push supports HTTPS with `-push-ca` for private roots.
+4. Admission HTTP and caller config: TLS and bearer auth are optional; `-auth-config` carries tokens and must be protected as a secret. Named callers constrain tenants and lease ownership, while shared-token mode maps every caller to `default` with admin compatibility: full `/status`, admission for any tenant, and mutation/replay of any lease including unowned legacy leases. Treat the shared token as a superuser credential and prefer named callers with tenant allow-lists. `/status` is scoped by tenant allow-list, not by caller; callers sharing a tenant see each other's lease views. Named-caller transition errors and duplicate-pod conflicts avoid disclosing whether a lease ID exists or which lease a duplicate pod holds.
+5. Lease store and audit log: in memory by default. The optional journal is a single-writer file with mode `0600`; it stores pod, tenant, placement, caller, and request identifiers, not credentials. The optional audit log is an append-only `0600` JSONL file on the same volume with the same identifier class; it is not tamper-evident.
 
 ## Threats and mitigations
 
 | Threat | Impact | Mitigation | Residual risk |
 |---|---|---|---|
 | Forged declared request | Overcommit | Feasibility check and measured gate | A tenant can still request more than it uses |
-| Forged measured value | Unsafe bind or false reject | Stale rejection and the margin gate; a cross-channel check is not implemented | A privileged node root can forge both channels |
+| Forged measured value | Unsafe bind or false reject | Stale rejection and the margin gate; opt-in `pkg/trust` cross-channel check exists but is not wired into the default gate or extender | A privileged node root can forge both channels; collusion and in-tolerance false reports are not detected |
 | Stale replay | Unsafe bind | `Card.Stale` and the telemetry max-age policy | The adapter must set the flag correctly |
-| Lease leak | Stranded capacity | Terminal states and `Executor.Reclaim` | A restart loses leases |
-| Extender spoofing | Wrong admission decisions | TLS, optional bearer token, and in-cluster network policy | A shared token does not identify the scheduler |
+| Lease leak | Stranded capacity | Terminal states, `Executor.Reclaim`, and `RestoreFromJournal` reclaim-before-serving (G-13) | Unsaved leases are lost on a crash before save; no multi-host leader election or distributed fencing (G-02/G-26 boundary), while same-host writers share an advisory lock and revision guard (G-35) |
+| Extender/admission spoofing | Wrong admission decisions | TLS, bearer token, in-cluster network policy; optional admin ingest-token split, admission named callers, tenant allow-lists, per-lease caller ownership, scoped `/status`, and commit-time snapshot/`request_id` replay | The extender API token is shared and does not identify the scheduler; admin single-token mode grants config/audit; admission shared-token mode maps to `default` and is an admin compatibility/superuser path; a valid caller token does not prove Kubernetes pod identity; `/status` is tenant-scoped so callers in one tenant see each other's leases |
 | Request flood | CPU or memory denial of service | 1 MiB body limit and server timeouts; no per-client rate limit | A trusted network is assumed |
 | Malicious image | Supply-chain compromise | Distroless base, SBOM, cosign signatures | Image archives are signed release artifacts but are not pushed to a registry |
 | Privileged forgery | Both channels are untrusted | None | Out of scope |
@@ -42,7 +44,7 @@ This page names the assets, the actors, the trust boundaries, and the threats th
 ## Out of scope
 
 - Kernel-level forgery, compromised signing keys, and physical access.
-- Tenant authentication and authorization.
+- Kubernetes tenant authentication and authorization beyond admission caller tenant allow-lists.
 - Network policy and admission control.
 - A production audit or penetration test.
 

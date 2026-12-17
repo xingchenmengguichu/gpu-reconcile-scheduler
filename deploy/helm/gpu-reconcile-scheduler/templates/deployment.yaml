@@ -1,3 +1,167 @@
+{{- $adminTelemetryDir := .Values.admin.telemetryDir | default "/var/lib/gpu-reconcile/telemetry" }}
+{{- $useAdminTelemetryDir := and .Values.admin.enabled (not .Values.telemetry.snapshotPath) (not .Values.telemetry.snapshotDir) }}
+{{- if and (not .Values.admission.enabled) .Values.admission.authConfigSecret }}
+{{- fail "admission.authConfigSecret is only supported when admission.enabled is true" }}
+{{- end }}
+{{- if and .Values.admin.ingestTokenKey (not .Values.admin.enabled) }}
+{{- fail "admin.ingestTokenKey requires admin.enabled=true" }}
+{{- end }}
+{{- $rawMountPath := .Values.admission.persistence.mountPath }}
+{{- $mountPath := "" }}
+{{- if $rawMountPath }}{{- $mountPath = clean $rawMountPath }}{{- end }}
+{{- $rawJournalPath := .Values.admission.journalPath }}
+{{- $journalPath := "" }}
+{{- if $rawJournalPath }}{{- $journalPath = clean $rawJournalPath }}{{- end }}
+{{- $auditLog := "" }}
+{{- if .Values.admission.auditLog }}{{- $auditLog = clean .Values.admission.auditLog }}{{- end }}
+{{- $rawAuthMount := .Values.admission.authConfigMountPath }}
+{{- $authConfigMountPath := "" }}
+{{- if $rawAuthMount }}{{- $authConfigMountPath = clean $rawAuthMount }}{{- end }}
+{{- $authConfigPath := "" }}
+{{- if and .Values.admission.authConfigSecret $authConfigMountPath .Values.admission.authConfigKey }}
+{{- $authConfigPath = clean (printf "%s/%s" $authConfigMountPath .Values.admission.authConfigKey) }}
+{{- end }}
+{{- $admissionSnapshotPath := "" }}
+{{- if .Values.admission.telemetry.snapshotPath }}{{- $admissionSnapshotPath = clean .Values.admission.telemetry.snapshotPath }}{{- end }}
+{{- $admissionSnapshotDir := "" }}
+{{- if .Values.admission.telemetry.snapshotDir }}{{- $admissionSnapshotDir = clean .Values.admission.telemetry.snapshotDir }}{{- end }}
+{{- if .Values.admission.enabled }}
+{{- if .Values.admin.enabled }}
+{{- fail "admin.enabled is only supported in extender mode" }}
+{{- end }}
+{{- if .Values.collector.enabled }}
+{{- fail "collector.enabled is only supported in extender mode" }}
+{{- end }}
+{{- if or .Values.telemetry.snapshotPath .Values.telemetry.snapshotDir .Values.telemetry.inventoryPath }}
+{{- fail "telemetry snapshot/inventory options are only supported in extender mode" }}
+{{- end }}
+{{- if .Values.config.existingConfigMap }}
+{{- fail "config.existingConfigMap is only supported in extender mode" }}
+{{- end }}
+{{- if .Values.extraArgs }}
+{{- fail "extraArgs is only supported in extender mode; use the admission values" }}
+{{- end }}
+{{- if or (eq $mountPath "") (eq $journalPath "") }}
+{{- fail "admission.journalPath and admission.persistence.mountPath are required" }}
+{{- end }}
+{{- if not (hasPrefix (printf "%s/" $mountPath) $journalPath) }}
+{{- fail "admission.journalPath must be under admission.persistence.mountPath" }}
+{{- end }}
+{{- if $auditLog }}
+{{- if not (hasPrefix (printf "%s/" $mountPath) $auditLog) }}
+{{- fail "admission.auditLog must be under admission.persistence.mountPath" }}
+{{- end }}
+{{- if eq $auditLog $journalPath }}
+{{- fail "admission.auditLog must not equal admission.journalPath" }}
+{{- end }}
+{{- if eq $auditLog (printf "%s.lock" $journalPath) }}
+{{- fail "admission.auditLog collides with the journal writer lock" }}
+{{- end }}
+{{- if eq $auditLog (printf "%s.restore-in-progress" $journalPath) }}
+{{- fail "admission.auditLog collides with the journal restore marker" }}
+{{- end }}
+{{- $auditPrefix := printf "%s." $auditLog }}
+{{- if and (hasPrefix $auditPrefix $journalPath) (regexMatch "^[0-9]+(\\.gz)?$" (trimPrefix $auditPrefix $journalPath)) }}
+{{- fail "admission.journalPath collides with the rotated audit segment namespace of admission.auditLog" }}
+{{- end }}
+{{- if lt (int64 .Values.admission.auditMaxBytes) 0 }}
+{{- fail "admission.auditMaxBytes must be >= 0" }}
+{{- end }}
+{{- if lt (int64 .Values.admission.auditBackups) 0 }}
+{{- fail "admission.auditBackups must be >= 0" }}
+{{- end }}
+{{- if and (gt (int64 .Values.admission.auditMaxBytes) 0) (lt (int64 .Values.admission.auditBackups) 1) }}
+{{- fail "admission.auditBackups must be >= 1 when admission.auditMaxBytes is positive" }}
+{{- end }}
+{{- end }}
+{{- if and .Values.admission.auditCompress (or (not $auditLog) (le (int64 .Values.admission.auditMaxBytes) 0)) }}
+{{- fail "admission.auditCompress requires admission.auditLog and admission.auditMaxBytes > 0" }}
+{{- end }}
+{{- if and .Values.auth.existingSecret .Values.admission.authConfigSecret }}
+{{- fail "auth.existingSecret and admission.authConfigSecret are mutually exclusive" }}
+{{- end }}
+{{- if and (not .Values.auth.existingSecret) (not .Values.admission.authConfigSecret) (not .Values.admission.allowUnauthenticated) }}
+{{- fail "admission mode requires auth.existingSecret, admission.authConfigSecret, or explicit admission.allowUnauthenticated=true" }}
+{{- end }}
+{{- if .Values.admission.authConfigSecret }}
+{{- if or (eq $authConfigMountPath "") (not (hasPrefix "/" $authConfigMountPath)) }}
+{{- fail "admission.authConfigMountPath must be an absolute path" }}
+{{- end }}
+{{- if eq .Values.admission.authConfigKey "" }}
+{{- fail "admission.authConfigKey is required with admission.authConfigSecret" }}
+{{- end }}
+{{- if or (contains "/" .Values.admission.authConfigKey) (contains "\\" .Values.admission.authConfigKey) (eq .Values.admission.authConfigKey ".") (eq .Values.admission.authConfigKey "..") }}
+{{- fail "admission.authConfigKey must be a single file name" }}
+{{- end }}
+{{- if or (eq $authConfigMountPath $mountPath) (hasPrefix (printf "%s/" $mountPath) $authConfigMountPath) (hasPrefix (printf "%s/" $authConfigMountPath) $mountPath) }}
+{{- fail "admission.authConfigMountPath must not equal, contain, or be nested under admission.persistence.mountPath" }}
+{{- end }}
+{{- if .Values.tls.enabled }}
+{{- if or (eq $authConfigMountPath "/etc/extender-tls") (hasPrefix "/etc/extender-tls/" $authConfigMountPath) (hasPrefix (printf "%s/" $authConfigMountPath) "/etc/extender-tls") }}
+{{- fail "admission.authConfigMountPath must not collide with the /etc/extender-tls mount" }}
+{{- end }}
+{{- end }}
+{{- if .Values.admin.tls.enabled }}
+{{- if or (eq $authConfigMountPath "/etc/extender-admin-tls") (hasPrefix "/etc/extender-admin-tls/" $authConfigMountPath) (hasPrefix (printf "%s/" $authConfigMountPath) "/etc/extender-admin-tls") }}
+{{- fail "admission.authConfigMountPath must not collide with the /etc/extender-admin-tls mount" }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if and $journalPath $admissionSnapshotPath (eq $journalPath $admissionSnapshotPath) }}
+{{- fail "admission.journalPath must not equal admission.telemetry.snapshotPath" }}
+{{- end }}
+{{- if and $journalPath $authConfigPath (eq $journalPath $authConfigPath) }}
+{{- fail "admission.journalPath must not equal the mounted admission.authConfigKey path" }}
+{{- end }}
+{{- if and $auditLog $admissionSnapshotPath (eq $auditLog $admissionSnapshotPath) }}
+{{- fail "admission.auditLog must not equal admission.telemetry.snapshotPath" }}
+{{- end }}
+{{- if and $auditLog $authConfigPath (eq $auditLog $authConfigPath) }}
+{{- fail "admission.auditLog must not equal the mounted admission.authConfigKey path" }}
+{{- end }}
+{{- if and $admissionSnapshotPath $authConfigPath (eq $admissionSnapshotPath $authConfigPath) }}
+{{- fail "admission.telemetry.snapshotPath must not equal the mounted admission.authConfigKey path" }}
+{{- end }}
+{{- if and $admissionSnapshotPath (eq $admissionSnapshotPath (printf "%s.lock" $journalPath)) }}
+{{- fail "admission.telemetry.snapshotPath collides with the journal writer lock" }}
+{{- end }}
+{{- if and $admissionSnapshotPath (eq $admissionSnapshotPath (printf "%s.restore-in-progress" $journalPath)) }}
+{{- fail "admission.telemetry.snapshotPath collides with the journal restore marker" }}
+{{- end }}
+{{- if and $authConfigPath (eq $authConfigPath (printf "%s.lock" $journalPath)) }}
+{{- fail "the mounted admission.authConfigKey path collides with the journal writer lock" }}
+{{- end }}
+{{- if and $authConfigPath (eq $authConfigPath (printf "%s.restore-in-progress" $journalPath)) }}
+{{- fail "the mounted admission.authConfigKey path collides with the journal restore marker" }}
+{{- end }}
+{{- if $auditLog }}
+{{- $auditPrefix := printf "%s." $auditLog }}
+{{- if and $admissionSnapshotPath (hasPrefix $auditPrefix $admissionSnapshotPath) (regexMatch "^[0-9]+(\\.gz)?$" (trimPrefix $auditPrefix $admissionSnapshotPath)) }}
+{{- fail "admission.telemetry.snapshotPath collides with the rotated audit segment namespace of admission.auditLog" }}
+{{- end }}
+{{- if and $authConfigPath (hasPrefix $auditPrefix $authConfigPath) (regexMatch "^[0-9]+(\\.gz)?$" (trimPrefix $auditPrefix $authConfigPath)) }}
+{{- fail "the mounted admission.authConfigKey path collides with the rotated audit segment namespace of admission.auditLog" }}
+{{- end }}
+{{- end }}
+{{- $snapshotDirPrefix := printf "%s/" $admissionSnapshotDir }}
+{{- if and $admissionSnapshotDir (hasPrefix $snapshotDirPrefix $journalPath) (not (contains "/" (trimPrefix $snapshotDirPrefix $journalPath))) (hasSuffix ".json" $journalPath) }}
+{{- fail "admission.journalPath would be read as a telemetry snapshot inside admission.telemetry.snapshotDir" }}
+{{- end }}
+{{- if and $admissionSnapshotDir $auditLog (hasPrefix $snapshotDirPrefix $auditLog) (not (contains "/" (trimPrefix $snapshotDirPrefix $auditLog))) (hasSuffix ".json" $auditLog) }}
+{{- fail "admission.auditLog would be read as a telemetry snapshot inside admission.telemetry.snapshotDir" }}
+{{- end }}
+{{- if and $admissionSnapshotDir $authConfigPath (hasPrefix $snapshotDirPrefix $authConfigPath) (not (contains "/" (trimPrefix $snapshotDirPrefix $authConfigPath))) (hasSuffix ".json" $authConfigPath) }}
+{{- fail "the mounted admission.authConfigKey path would be read as a telemetry snapshot inside admission.telemetry.snapshotDir" }}
+{{- end }}
+{{- end }}
+{{- if .Values.admin.tls.enabled }}
+{{- if not .Values.admin.enabled }}
+{{- fail "admin.tls.enabled requires admin.enabled=true" }}
+{{- end }}
+{{- if not .Values.admin.tls.secretName }}
+{{- fail "admin.tls.secretName is required when admin.tls.enabled is true" }}
+{{- end }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -6,6 +170,10 @@ metadata:
     {{- include "gpu-reconcile-scheduler.labels" . | nindent 4 }}
 spec:
   replicas: 1
+  # One replica with in-process metrics/config state and (in admission mode)
+  # single-writer journal ownership: stop-before-start avoids overlapping pods.
+  strategy:
+    type: Recreate
   revisionHistoryLimit: 3
   selector:
     matchLabels:
@@ -32,23 +200,81 @@ spec:
         seccompProfile:
           type: RuntimeDefault
       containers:
-        - name: extender
+        - name: {{ if .Values.admission.enabled }}admission{{ else }}extender{{ end }}
           image: {{ include "gpu-reconcile-scheduler.image" . }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
-          {{- if .Values.auth.existingSecret }}
+          {{- if .Values.admission.enabled }}
+          command: ["/usr/local/bin/gpu-reconcile-scheduler", "serve"]
+          {{- end }}
+          {{- if or .Values.auth.existingSecret .Values.admin.enabled }}
           env:
-            - name: EXTENDER_AUTH_TOKEN
+            {{- if .Values.auth.existingSecret }}
+            - name: {{ if .Values.admission.enabled }}ADMISSION_AUTH_TOKEN{{ else }}EXTENDER_AUTH_TOKEN{{ end }}
               valueFrom:
                 secretKeyRef:
                   name: {{ .Values.auth.existingSecret }}
                   key: {{ .Values.auth.key }}
+            {{- end }}
+            {{- if .Values.admin.enabled }}
+            - name: EXTENDER_ADMIN_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "admin.existingSecret is required when admin.enabled is true" .Values.admin.existingSecret }}
+                  key: {{ .Values.admin.tokenKey }}
+            {{- if .Values.admin.ingestTokenKey }}
+            - name: EXTENDER_ADMIN_INGEST_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ required "admin.existingSecret is required when admin.enabled is true" .Values.admin.existingSecret }}
+                  key: {{ .Values.admin.ingestTokenKey }}
+            {{- end }}
+            {{- end }}
           {{- end }}
-          # The extender reads these two flags; the mounted config file mirrors
-          # the documented config surface and is reserved for the config loader.
+          {{- if .Values.admission.enabled }}
+          # Single-writer journal-backed admission API. The journal volume stays
+          # ReadWriteOnce and replicas stay at one; multi-host HA is not provided.
           args:
             - -addr=:8080
-            - -margin-mib=512
-            - -max-age=10s
+            - -journal={{ $journalPath }}
+            {{- if and .Values.admission.telemetry.snapshotPath .Values.admission.telemetry.snapshotDir }}
+            {{- fail "admission.telemetry.snapshotPath and admission.telemetry.snapshotDir are mutually exclusive" }}
+            {{- end }}
+            {{- if $admissionSnapshotPath }}
+            - -telemetry-snapshot={{ $admissionSnapshotPath }}
+            {{- else if $admissionSnapshotDir }}
+            - -telemetry-dir={{ $admissionSnapshotDir }}
+            {{- else }}
+            {{- fail "admission mode requires admission.telemetry.snapshotPath or admission.telemetry.snapshotDir" }}
+            {{- end }}
+            - -margin-mib={{ .Values.admission.marginMiB }}
+            - -max-age={{ .Values.admission.maxAge }}
+            - -idle-after={{ .Values.admission.idleAfter }}
+            - -retention={{ .Values.admission.retention }}
+            {{- if $auditLog }}
+            - -audit-log={{ $auditLog }}
+            {{- if gt (int64 .Values.admission.auditMaxBytes) 0 }}
+            - -audit-max-bytes={{ .Values.admission.auditMaxBytes | int64 }}
+            - -audit-backups={{ .Values.admission.auditBackups | int64 }}
+            {{- if .Values.admission.auditCompress }}
+            - -audit-compress=true
+            {{- end }}
+            {{- end }}
+            {{- end }}
+            {{- if .Values.admission.authConfigSecret }}
+            - -auth-config={{ $authConfigMountPath }}/{{ .Values.admission.authConfigKey }}
+            {{- end }}
+            - -interval={{ .Values.admission.interval }}
+            - -operation-timeout={{ .Values.admission.operationTimeout }}
+            {{- if .Values.tls.enabled }}
+            - -tls-cert=/etc/extender-tls/tls.crt
+            - -tls-key=/etc/extender-tls/tls.key
+            {{- end }}
+          {{- else }}
+          # The extender reads flags, the optional -config file mounted from
+          # config.existingConfigMap, and the admin listener. Explicit flags
+          # win over the file.
+          args:
+            - -addr=:8080
             {{- if and .Values.telemetry.snapshotPath .Values.telemetry.snapshotDir }}
             {{- fail "telemetry.snapshotPath and telemetry.snapshotDir are mutually exclusive" }}
             {{- end }}
@@ -57,6 +283,21 @@ spec:
             {{- end }}
             {{- if .Values.telemetry.snapshotDir }}
             - -telemetry-dir={{ .Values.telemetry.snapshotDir }}
+            {{- else if $useAdminTelemetryDir }}
+            - -telemetry-dir={{ $adminTelemetryDir }}
+            {{- end }}
+            {{- if .Values.telemetry.inventoryPath }}
+            - -pod-inventory={{ .Values.telemetry.inventoryPath }}
+            {{- end }}
+            {{- if .Values.config.existingConfigMap }}
+            - -config={{ .Values.config.mountPath }}
+            {{- end }}
+            {{- if .Values.admin.enabled }}
+            - -admin-addr=:{{ .Values.admin.port }}
+            {{- if .Values.admin.tls.enabled }}
+            - -admin-tls-cert=/etc/extender-admin-tls/tls.crt
+            - -admin-tls-key=/etc/extender-admin-tls/tls.key
+            {{- end }}
             {{- end }}
             {{- with .Values.extraArgs }}
             {{- toYaml . | nindent 12 }}
@@ -65,10 +306,16 @@ spec:
             - -tls-cert=/etc/extender-tls/tls.crt
             - -tls-key=/etc/extender-tls/tls.key
             {{- end }}
+          {{- end }}
           ports:
             - name: http
               containerPort: 8080
               protocol: TCP
+            {{- if .Values.admin.enabled }}
+            - name: admin
+              containerPort: {{ .Values.admin.port }}
+              protocol: TCP
+            {{- end }}
           readinessProbe:
             httpGet:
               path: /readyz
@@ -89,12 +336,36 @@ spec:
             periodSeconds: 10
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
-          {{- if or .Values.tls.enabled .Values.extraVolumeMounts }}
+          {{- if or .Values.tls.enabled .Values.extraVolumeMounts .Values.config.existingConfigMap $useAdminTelemetryDir .Values.admission.enabled .Values.admin.tls.enabled }}
           volumeMounts:
             {{- if .Values.tls.enabled }}
             - name: tls
               mountPath: /etc/extender-tls
               readOnly: true
+            {{- end }}
+            {{- if .Values.admin.tls.enabled }}
+            - name: admin-tls
+              mountPath: /etc/extender-admin-tls
+              readOnly: true
+            {{- end }}
+            {{- if .Values.admission.enabled }}
+            - name: admission-data
+              mountPath: {{ $mountPath }}
+            {{- if .Values.admission.authConfigSecret }}
+            - name: admission-auth-config
+              mountPath: {{ $authConfigMountPath }}
+              readOnly: true
+            {{- end }}
+            {{- end }}
+            {{- if .Values.config.existingConfigMap }}
+            - name: config
+              mountPath: {{ .Values.config.mountPath }}
+              subPath: {{ .Values.config.key }}
+              readOnly: true
+            {{- end }}
+            {{- if $useAdminTelemetryDir }}
+            - name: telemetry-admin
+              mountPath: {{ $adminTelemetryDir }}
             {{- end }}
             {{- with .Values.extraVolumeMounts }}
             {{- toYaml . | nindent 12 }}
@@ -111,6 +382,36 @@ spec:
         - name: tls
           secret:
             secretName: {{ required "tls.secretName is required when tls.enabled is true" .Values.tls.secretName }}
+        {{- end }}
+        {{- if .Values.admin.tls.enabled }}
+        - name: admin-tls
+          secret:
+            secretName: {{ required "admin.tls.secretName is required when admin.tls.enabled is true" .Values.admin.tls.secretName }}
+        {{- end }}
+        {{- if .Values.admission.enabled }}
+        - name: admission-data
+          persistentVolumeClaim:
+            claimName: {{ .Values.admission.persistence.existingClaim | default (printf "%s-admission" (include "gpu-reconcile-scheduler.fullname" .)) }}
+        {{- if .Values.admission.authConfigSecret }}
+        - name: admission-auth-config
+          secret:
+            secretName: {{ .Values.admission.authConfigSecret }}
+            items:
+              - key: {{ .Values.admission.authConfigKey }}
+                path: {{ .Values.admission.authConfigKey }}
+        {{- end }}
+        {{- end }}
+        {{- if .Values.config.existingConfigMap }}
+        - name: config
+          configMap:
+            name: {{ .Values.config.existingConfigMap }}
+            items:
+              - key: {{ .Values.config.key }}
+                path: {{ .Values.config.key }}
+        {{- end }}
+        {{- if $useAdminTelemetryDir }}
+        - name: telemetry-admin
+          emptyDir: {}
         {{- end }}
         {{- with .Values.extraVolumes }}
         {{- toYaml . | nindent 8 }}

@@ -2,11 +2,11 @@
 
 ## Is this a production scheduler?
 
-No. It is a research prototype. The reference core is in-memory, single-process, and has no leader election, persistence, or upgrade story. See [evidence/boundaries.md](../evidence/boundaries.md).
+No. It is a research prototype. The reference core is in-memory and single-process by default; an opt-in lease journal with a same-host advisory writer lock and revision guard exists, but there is no multi-host leader election, high availability, or upgrade story. See [persistence and HA](architecture/persistence-ha.md) and [evidence/boundaries.md](../evidence/boundaries.md).
 
 ## Does it replace kube-scheduler?
 
-No. The supported integration path is the HTTP decision service. It serves a card-based protocol for a controller that already knows the cards, and the standard kube-scheduler extender protocol under `/extender` (`urlPrefix: .../extender`). The kube-scheduler framework adapter is still a scaffold: its Filter and Score hooks are stubs, and it does not implement Reserve, PreBind, or Bind. The extender chooses nodes, not devices; the core owns leases.
+No. The supported integration path is the HTTP decision service. It serves a card-based protocol for a controller that already knows the cards, and the standard kube-scheduler extender protocol under `/extender` (`urlPrefix: .../extender`). The tagged kube-scheduler framework adapter implements PreFilter validation/caching, Filter, Score, Reserve, PreBind, Unreserve, and a Bind callback over an injected `CardSource`, but it has no real kube-scheduler cluster run or device enforcement. The extender chooses nodes, not devices; the core owns leases.
 
 ## What is reconciliation?
 
@@ -42,11 +42,11 @@ It rejects binds whose measured free memory cannot cover the request plus margin
 
 ## Was this validated on a real cluster?
 
-No. The real evidence is a single-card anchor. The rest of the evidence comes from deterministic reference scenarios. A larger controlled matrix from an earlier archive is not reproduced in this repository. There is no multi-node deployment claim.
+No real GPU cluster. The real evidence is a single-card anchor. The rest of the evidence comes from deterministic reference scenarios and kind fixtures; the DRA driver has single/two-node kind conformance with synthetic devices. There is no real multi-node GPU or production deployment claim.
 
 ## Why does the demo print numbers from a simulator?
 
-The simulator reproduces a mechanism on controlled inputs. It is deterministic and needs no GPU. It is the only evidence source in this repository; each evidence page states the demo boundary.
+The simulator reproduces a mechanism on controlled inputs. It is deterministic and needs no GPU. It is the main evidence source in this repository; the single-card anchors and kind e2e add hardware and protocol evidence. Each evidence page states its boundary.
 
 ## How do I reproduce a number?
 

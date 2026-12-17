@@ -30,8 +30,8 @@ function fill(state) {
   document.getElementById("margin").value = state.margin_mib;
   document.getElementById("max_age").value = state.max_age_ms;
   document.getElementById("w_interference").value = state.weights.interference;
-  document.getElementById("w_accounting").value = state.weights.accounting;
-  document.getElementById("w_fragmentation").value = state.weights.fragmentation;
+  document.getElementById("w_gap").value = state.weights.gap;
+  document.getElementById("w_packing").value = state.weights.packing;
   revisionLine.textContent = "Revision " + state.revision;
 }
 
@@ -42,8 +42,8 @@ function readForm() {
     max_age_ms: Number(document.getElementById("max_age").value),
     weights: {
       interference: Number(document.getElementById("w_interference").value),
-      accounting: Number(document.getElementById("w_accounting").value),
-      fragmentation: Number(document.getElementById("w_fragmentation").value)
+      gap: Number(document.getElementById("w_gap").value),
+      packing: Number(document.getElementById("w_packing").value)
     }
   };
 }

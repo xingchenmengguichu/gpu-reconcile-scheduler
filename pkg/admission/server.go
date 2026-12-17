@@ -1,0 +1,320 @@
+package admission
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"sync/atomic"
+	"time"
+
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/feasibility"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/lease"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/metrics"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/reconcile"
+)
+
+// ServerOptions configures Run.
+type ServerOptions struct {
+	Addr              string
+	Store             LeaseStore
+	Gate              reconcile.Gate
+	Checker           feasibility.Checker
+	Cards             CardSource
+	AllowRequestCards bool
+	Token             string
+	Callers           []Caller
+	// Audit optionally persists append-only decision, lifecycle, reclaim, and
+	// compaction events.
+	Audit           *AuditLog
+	TLSCert         string
+	TLSKey          string
+	IdleAfterMillis int64
+	// RetentionMillis enables terminal-lease compaction for leases whose
+	// EndMillis is strictly before now - RetentionMillis. Zero disables it.
+	RetentionMillis int64
+	Interval        time.Duration
+	// ReadyTimeout bounds the journal writability probe used by /readyz. Zero
+	// uses a short default; the probe returns 503 instead of blocking when a
+	// writer holds the store locks.
+	ReadyTimeout time.Duration
+	// OperationTimeout bounds ordinary Store operations (admission, status,
+	// transitions, reclaim, compaction) and maps a held lock to HTTP 503.
+	// Zero leaves Store operations blocking until the lock is available.
+	OperationTimeout time.Duration
+	// Registry is shared with the handler so maintenance audit failures use
+	// the same metric as request audit failures. Nil creates a private one.
+	Registry *metrics.Registry
+	// Holder is optional operator-supplied ownership metadata exposed on
+	// /status and the journal holder gauge.
+	Holder string
+	// Now overrides the clock for tests; nil uses time.Now.
+	Now func() int64
+}
+
+func (o ServerOptions) validate() error {
+	if o.Store == nil {
+		return fmt.Errorf("admission: store is required")
+	}
+	if (o.TLSCert == "") != (o.TLSKey == "") {
+		return fmt.Errorf("admission: TLS certificate and key are required together")
+	}
+	if o.Token != "" && len(o.Callers) > 0 {
+		return fmt.Errorf("admission: token and callers are mutually exclusive")
+	}
+	if o.Gate.MarginMiB < 0 {
+		return fmt.Errorf("admission: margin must be >= 0")
+	}
+	if o.Gate.MaxAgeMillis < 0 {
+		return fmt.Errorf("admission: max age must be >= 0")
+	}
+	if o.IdleAfterMillis < 0 {
+		return fmt.Errorf("admission: idle-after must be >= 0")
+	}
+	if o.RetentionMillis < 0 {
+		return fmt.Errorf("admission: retention must be >= 0")
+	}
+	if o.Interval <= 0 {
+		return fmt.Errorf("admission: reclaim interval must be > 0")
+	}
+	if o.ReadyTimeout < 0 {
+		return fmt.Errorf("admission: readiness timeout must be >= 0")
+	}
+	if o.OperationTimeout < 0 {
+		return fmt.Errorf("admission: operation timeout must be >= 0")
+	}
+	return nil
+}
+
+func (o ServerOptions) readyTimeout() time.Duration {
+	if o.ReadyTimeout > 0 {
+		return o.ReadyTimeout
+	}
+	return 2 * time.Second
+}
+
+func (o ServerOptions) readiness(ready bool) error {
+	if !ready {
+		return fmt.Errorf("admission: not ready")
+	}
+	if err := o.Store.CheckWritableWithin(o.readyTimeout()); err != nil {
+		return err
+	}
+	if o.Audit != nil {
+		if err := o.Audit.Health(); err != nil {
+			return err
+		}
+	}
+	if o.Cards != nil {
+		cards, err := o.Cards.Cards(o.nowMillis())
+		if err != nil {
+			return fmt.Errorf("admission: card source: %w", err)
+		}
+		if len(cards) == 0 {
+			return fmt.Errorf("admission: card source returned no cards")
+		}
+	}
+	return nil
+}
+
+func (o ServerOptions) nowMillis() int64 {
+	if o.Now != nil {
+		return o.Now()
+	}
+	return time.Now().UnixMilli()
+}
+
+// writeTimeout keeps the HTTP write deadline beyond an allowed Store
+// operation wait plus response encoding time. A shorter fixed deadline can
+// truncate a mutation that committed after the client timed out.
+func (o ServerOptions) writeTimeout() time.Duration {
+	const base = 15 * time.Second
+	const grace = 5 * time.Second
+	if o.OperationTimeout > 0 && o.OperationTimeout < time.Duration(1<<62) {
+		if candidate := o.OperationTimeout + grace; candidate > base {
+			return candidate
+		}
+	}
+	return base
+}
+
+func (o ServerOptions) recordAudit(event AuditEvent) {
+	if o.Audit == nil {
+		return
+	}
+	if err := o.Audit.Append(event); err != nil {
+		log.Printf("admission: audit append failed: %v", err)
+		if o.Registry != nil {
+			o.Registry.Add("admission_audit_write_errors_total", nil, 1)
+		}
+	}
+}
+
+func (o ServerOptions) maintain(now int64) error {
+	if now < 0 {
+		return fmt.Errorf("admission: clock returned a negative timestamp")
+	}
+	if o.IdleAfterMillis > 0 {
+		expired, err := o.Store.Reclaim(now, o.IdleAfterMillis)
+		if err != nil {
+			return fmt.Errorf("admission: reclaim: %w", err)
+		}
+		for _, l := range expired {
+			o.recordAudit(AuditEvent{
+				AtMillis: now, Kind: "reclaim", Outcome: "ok", Method: "reclaim",
+				PodID: l.PodID, CardID: l.Placement.CardID, Node: l.Placement.Node,
+				LeaseID: l.ID, State: string(l.State), Reason: "idle",
+			})
+		}
+	}
+	if o.RetentionMillis > 0 {
+		cutoff := now - o.RetentionMillis
+		if cutoff < 0 {
+			cutoff = 0
+		}
+		removed, err := o.Store.CompactWithOptions(cutoff, lease.CompactOptions{
+			NowMillis:                now,
+			TombstoneRetentionMillis: o.RetentionMillis,
+		})
+		if err != nil {
+			return fmt.Errorf("admission: retention compaction: %w", err)
+		}
+		if removed > 0 {
+			o.recordAudit(AuditEvent{
+				AtMillis: now, Kind: "compact", Outcome: "ok", Method: "compact",
+				Detail: fmt.Sprintf("removed=%d cutoff=%d", removed, cutoff),
+			})
+		}
+	}
+	return nil
+}
+
+func runReclaimLoop(ctx context.Context, opts ServerOptions, errCh chan<- error) {
+	ticker := time.NewTicker(opts.Interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			if err := opts.maintain(opts.nowMillis()); err != nil {
+				// A held journal lock is transient contention, not a reason to
+				// terminate the single writer. Ordinary operations remain
+				// bounded by OperationTimeout and /readyz reports busy; keep
+				// the loop alive and try again on the next tick.
+				if errors.Is(err, lease.ErrWriterBusy) {
+					log.Printf("admission: maintenance skipped: %v", err)
+					continue
+				}
+				errCh <- err
+				return
+			}
+		}
+	}
+}
+
+// Run serves the admission API until ctx is cancelled or the server or reclaim
+// loop fails. It performs an initial reclaim and optional compaction before
+// listening. It returns nil after a graceful context-driven shutdown.
+func Run(ctx context.Context, opts ServerOptions) error {
+	if opts.Addr == "" {
+		opts.Addr = ":8080"
+	}
+	if err := opts.validate(); err != nil {
+		return err
+	}
+	if err := opts.Store.SetOperationTimeout(opts.OperationTimeout); err != nil {
+		return err
+	}
+	if err := opts.Store.CheckWritable(); err != nil {
+		return fmt.Errorf("admission: journal not writable: %w", err)
+	}
+	if opts.Registry == nil {
+		opts.Registry = metrics.New()
+	}
+	var ready atomic.Bool
+	handler, err := NewHandler(Config{
+		Store:             opts.Store,
+		Gate:              opts.Gate,
+		Checker:           opts.Checker,
+		Cards:             opts.Cards,
+		AllowRequestCards: opts.AllowRequestCards,
+		Token:             opts.Token,
+		Callers:           opts.Callers,
+		Audit:             opts.Audit,
+		Registry:          opts.Registry,
+		Holder:            opts.Holder,
+		Ready: func() error {
+			return opts.readiness(ready.Load())
+		},
+		Now: opts.Now,
+	})
+	if err != nil {
+		return err
+	}
+	if err := opts.maintain(opts.nowMillis()); err != nil {
+		return err
+	}
+	ready.Store(true)
+
+	loopCtx, stopLoop := context.WithCancel(ctx)
+	defer stopLoop()
+	loopErr := make(chan error, 1)
+	loopDone := make(chan struct{})
+	go func() {
+		defer close(loopDone)
+		runReclaimLoop(loopCtx, opts, loopErr)
+	}()
+
+	srv := &http.Server{
+		Addr:              opts.Addr,
+		Handler:           handler.Mux(),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       15 * time.Second,
+		WriteTimeout:      opts.writeTimeout(),
+		IdleTimeout:       60 * time.Second,
+	}
+	serveErr := make(chan error, 1)
+	go func() {
+		var err error
+		if opts.TLSCert != "" {
+			log.Printf("admission listening on %s (TLS)", opts.Addr)
+			err = srv.ListenAndServeTLS(opts.TLSCert, opts.TLSKey)
+		} else {
+			log.Printf("admission listening on %s", opts.Addr)
+			err = srv.ListenAndServe()
+		}
+		if err == http.ErrServerClosed {
+			err = nil
+		}
+		serveErr <- err
+	}()
+
+	shutdown := func() error {
+		ready.Store(false)
+		stopLoop()
+		select {
+		case <-loopDone:
+		case <-time.After(5 * time.Second):
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		defer cancel()
+		if err := srv.Shutdown(ctx); err != nil {
+			_ = srv.Close()
+			return err
+		}
+		return nil
+	}
+
+	select {
+	case <-ctx.Done():
+		return shutdown()
+	case err := <-serveErr:
+		_ = shutdown()
+		return err
+	case err := <-loopErr:
+		_ = shutdown()
+		return err
+	}
+}

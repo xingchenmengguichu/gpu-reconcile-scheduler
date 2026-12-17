@@ -48,10 +48,18 @@ nav:
   - Home: README.md
   - Getting started:
       - Quickstart: docs/getting-started/quickstart.md
+      - Install on Kubernetes: docs/getting-started/install.md
   - Architecture:
       - Overview: docs/architecture/overview.md
+      - Repository layout: docs/architecture/repository-layout.md
       - First principles: docs/architecture/first-principles.md
       - Design review: docs/architecture/design-review.md
+      - Assessment 2026-12: docs/architecture/assessment-2026-12.md
+      - Thesis alignment 2026-12: docs/architecture/thesis-alignment-2026-12.md
+      - Mathematical model: docs/architecture/math-model.md
+      - Experiment methodology: docs/architecture/experiment-methodology.md
+      - Persistence and HA: docs/architecture/persistence-ha.md
+      - Device enforcement: docs/architecture/device-enforcement.md
   - Interfaces: docs/interfaces/README.md
   - Glossary: docs/glossary.md
   - Comparisons:
@@ -60,15 +68,19 @@ nav:
   - Operations:
       - Operations: docs/operations/README.md
       - Metrics: docs/operations/metrics.md
+      - Admission audit log: docs/operations/audit-log.md
       - Observability: docs/operations/observability.md
       - Alerting: docs/operations/alerting.md
       - Runbook: docs/operations/runbook.md
       - Operator console: docs/operations/control-panel.md
+      - Telemetry collector: docs/operations/collector.md
       - Dashboards: deploy/dashboards/README.md
       - Branch protection: docs/operations/branch-protection.md
       - CI: docs/operations/ci.md
       - Publication checklist: docs/operations/publication-checklist.md
       - Maintenance: docs/operations/maintenance.md
+      - API stability: docs/operations/api-stability.md
+      - Gap register: docs/operations/gap-register.md
   - Integrations:
       - CLI: docs/integrations/cli.md
       - MCP: docs/integrations/mcp.md

@@ -3,6 +3,7 @@
 package telemetry
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -16,19 +17,25 @@ import (
 
 const maxSnapshotBytes = 16 << 20
 
-// Card is one GPU sample in the snapshot file. DeclaredFreeMiB is optional; an
-// allocator adapter can provide it independently of the measured free value.
+// Card is one GPU sample in the snapshot file. DeclaredFreeMiB is optional; a
+// nil pointer means the collector did not provide the declared channel, while
+// a pointer to zero means the allocator reports zero free memory. The two cases
+// must not be merged.
 type Card struct {
-	ID              string `json:"id"`
-	Node            string `json:"node"`
-	Form            string `json:"form,omitempty"`
-	SliceCount      int    `json:"slice_count"`
-	UsedSlices      int    `json:"used_slices"`
-	MemoryMiB       int64  `json:"memory_mib"`
-	FreeMiB         int64  `json:"free_mib"`
-	UsedMiB         int64  `json:"used_mib"`
-	DeclaredFreeMiB int64  `json:"declared_free_mib,omitempty"`
-	SampledAtMillis int64  `json:"sampled_at_millis,omitempty"`
+	ID         string `json:"id"`
+	Node       string `json:"node"`
+	Form       string `json:"form,omitempty"`
+	SliceCount int    `json:"slice_count"`
+	UsedSlices int    `json:"used_slices"`
+	MemoryMiB  int64  `json:"memory_mib"`
+	FreeMiB    int64  `json:"free_mib"`
+	UsedMiB    int64  `json:"used_mib"`
+	// SensitiveUsedMiB is optional. A collector that knows which processes
+	// belong to sensitive pods can report it; the nvidia-smi collector cannot,
+	// and a missing value keeps the one-way interference policy.
+	SensitiveUsedMiB int64  `json:"sensitive_used_mib,omitempty"`
+	DeclaredFreeMiB  *int64 `json:"declared_free_mib,omitempty"`
+	SampledAtMillis  int64  `json:"sampled_at_millis,omitempty"`
 }
 
 // Snapshot is the collector output.
@@ -52,10 +59,26 @@ func Load(path string, nowMillis, maxAgeMillis int64) ([]model.Card, Snapshot, e
 	if err != nil {
 		return nil, snapshot, err
 	}
+	return ParseSnapshot(data, nowMillis, maxAgeMillis)
+}
+
+// ParseSnapshot validates snapshot bytes and returns cards ready for the gate,
+// using the same size limit and checks as Load.
+func ParseSnapshot(data []byte, nowMillis, maxAgeMillis int64) ([]model.Card, Snapshot, error) {
+	var snapshot Snapshot
 	if len(data) > maxSnapshotBytes {
 		return nil, snapshot, fmt.Errorf("telemetry: snapshot exceeds %d bytes", maxSnapshotBytes)
 	}
-	if err := json.Unmarshal(data, &snapshot); err != nil {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&snapshot); err != nil {
+		return nil, snapshot, fmt.Errorf("telemetry: %w", err)
+	}
+	var extra any
+	if err := decoder.Decode(&extra); err != io.EOF {
+		if err == nil {
+			return nil, snapshot, fmt.Errorf("telemetry: snapshot must contain one JSON object")
+		}
 		return nil, snapshot, fmt.Errorf("telemetry: %w", err)
 	}
 	if len(snapshot.Cards) == 0 {
@@ -87,15 +110,18 @@ func Load(path string, nowMillis, maxAgeMillis int64) ([]model.Card, Snapshot, e
 			return nil, snapshot, fmt.Errorf("telemetry: card %q has unknown form %q", c.ID, c.Form)
 		}
 		stale := false
-		if c.UsedMiB > c.MemoryMiB || c.FreeMiB > c.MemoryMiB || c.FreeMiB+c.UsedMiB > c.MemoryMiB {
+		if !model.ValidMemorySplit(c.MemoryMiB, c.FreeMiB, c.UsedMiB) {
 			stale = true
 		}
-		if c.DeclaredFreeMiB < 0 || c.DeclaredFreeMiB > c.MemoryMiB {
+		if c.SensitiveUsedMiB < 0 || c.SensitiveUsedMiB > c.UsedMiB || c.SensitiveUsedMiB > c.MemoryMiB {
 			stale = true
 		}
-		declared := c.DeclaredFreeMiB
-		if declared == 0 {
-			declared = c.FreeMiB
+		if c.DeclaredFreeMiB != nil && (*c.DeclaredFreeMiB < 0 || *c.DeclaredFreeMiB > c.MemoryMiB) {
+			stale = true
+		}
+		declared := c.FreeMiB
+		if c.DeclaredFreeMiB != nil {
+			declared = *c.DeclaredFreeMiB
 		}
 		stamp := c.SampledAtMillis
 		if stamp <= 0 {
@@ -120,6 +146,7 @@ func Load(path string, nowMillis, maxAgeMillis int64) ([]model.Card, Snapshot, e
 			DeclaredFreeMiB:  declared,
 			MeasuredFreeMiB:  c.FreeMiB,
 			MeasuredUsedMiB:  c.UsedMiB,
+			SensitiveUsedMiB: c.SensitiveUsedMiB,
 			MeasuredAtMillis: stamp,
 			Stale:            stale,
 		})
@@ -175,7 +202,10 @@ func WriteFile(path string, snapshot Snapshot) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	tmp, err := os.CreateTemp(dir, "telemetry-*.json")
+	// Keep the temporary name out of the *.json glob the standard catalog
+	// watches. A visible in-progress file would otherwise be parsed as a
+	// snapshot and could fail the whole catalog.
+	tmp, err := os.CreateTemp(dir, ".telemetry-*")
 	if err != nil {
 		return err
 	}
@@ -185,8 +215,19 @@ func WriteFile(path string, snapshot Snapshot) error {
 		tmp.Close()
 		return err
 	}
+	if err := tmp.Chmod(0o600); err != nil {
+		tmp.Close()
+		return err
+	}
+	if err := tmp.Sync(); err != nil {
+		tmp.Close()
+		return err
+	}
 	if err := tmp.Close(); err != nil {
 		return err
 	}
-	return os.Rename(name, path)
+	if err := os.Rename(name, path); err != nil {
+		return err
+	}
+	return syncDir(dir)
 }

@@ -1,0 +1,34 @@
+# Build the DRA driver. The build context must be the repository root because
+# the plugin module replaces the root module with its parent directory. This
+# image is built and loaded into kind for conformance; it is never pushed.
+# Plain Dockerfile syntax: no BuildKit frontend download, so air-gapped and
+# flaky-network machines can build it.
+FROM golang:1.27-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS build
+
+WORKDIR /src
+
+# The replaced root module only needs its go.mod to resolve the module graph.
+COPY go.mod ./
+
+# The plugin module carries the Kubernetes dependencies.
+COPY plugins/dra-driver/go.mod plugins/dra-driver/go.sum ./plugins/dra-driver/
+WORKDIR /src/plugins/dra-driver
+RUN go mod download
+
+WORKDIR /src
+COPY pkg/ pkg/
+COPY plugins/dra-driver/ plugins/dra-driver/
+
+WORKDIR /src/plugins/dra-driver
+RUN CGO_ENABLED=0 go build \
+    -trimpath \
+    -ldflags "-s -w" \
+    -o /out/dra-driver ./cmd/dra-driver
+
+FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
+
+# The DaemonSet runs as non-root UID 65532 and writes its socket, state, and
+# CDI specs into hostPath mounts that must be writable by that UID. The base
+# image already defaults to the nonroot user, so no root override is needed.
+COPY --from=build /out/dra-driver /usr/local/bin/dra-driver
+ENTRYPOINT ["/usr/local/bin/dra-driver"]

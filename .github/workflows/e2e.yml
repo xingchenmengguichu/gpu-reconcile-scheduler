@@ -11,6 +11,8 @@ on:
       - "pkg/extender/**"
       - "cmd/gpu-reconcile-scheduler/**"
       - "pkg/**"
+      - "internal/**"
+      - "plugins/**"
       - "api/**"
       - "deploy/**"
       - "test/e2e/**"
@@ -23,6 +25,8 @@ on:
       - "pkg/extender/**"
       - "cmd/gpu-reconcile-scheduler/**"
       - "pkg/**"
+      - "internal/**"
+      - "plugins/**"
       - "api/**"
       - "deploy/**"
       - "test/e2e/**"
@@ -45,7 +49,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
 
       # Skip cleanly when Docker is unavailable or the extender has not landed.
       - name: Detect prerequisites
@@ -81,9 +85,11 @@ jobs:
 
       - name: Create kind cluster
         if: steps.preflight.outputs.ready == 'true'
-        uses: helm/kind-action@v1
+        uses: helm/kind-action@ef37e7f390d99f746eb8b610417061a60e82a6cc # v1
         with:
+          version: v0.33.0
           cluster_name: gpu-reconcile
+          node_image: kindest/node:v1.35.8@sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0
 
       - name: Run extender and kube-scheduler e2e
         if: steps.preflight.outputs.ready == 'true'
@@ -91,3 +97,26 @@ jobs:
           CLUSTER_NAME: gpu-reconcile
           SKIP_CLUSTER_CREATE: "1"
         run: bash test/e2e/kind/run.sh
+
+      # Reuses the cluster and the image built above. The capacity script
+      # drives the admin ingestion endpoint (the collector path) after every
+      # bind and asserts the fifth 1 GiB pod is rejected with
+      # measured_shortfall on a 4 GiB card.
+      - name: Run capacity ledger e2e
+        if: steps.preflight.outputs.ready == 'true'
+        env:
+          CLUSTER_NAME: gpu-reconcile
+          SKIP_CLUSTER_CREATE: "1"
+          IMAGE: gpu-reconcile-scheduler:e2e
+        run: bash test/e2e/kind/capacity.sh
+
+      # Builds the collector image, runs telemetry collect against a fixture
+      # CSV inside kind, and asserts the pushed snapshot drives the standard
+      # filter: free admits, full rejects with measured_shortfall.
+      - name: Run collector image e2e
+        if: steps.preflight.outputs.ready == 'true'
+        env:
+          CLUSTER_NAME: gpu-reconcile
+          SKIP_CLUSTER_CREATE: "1"
+          EXTENDER_IMAGE: gpu-reconcile-scheduler:e2e
+        run: bash test/e2e/kind/collector.sh

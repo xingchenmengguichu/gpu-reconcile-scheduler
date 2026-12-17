@@ -1,51 +1,145 @@
 # kube-scheduler plugin
 
-Status: **core lifecycle stable, framework shim alpha**. The scheduler-agnostic
-core is in `pkg/plugin` and has tests. The kube-scheduler shim needs
-`k8s.io/kube-scheduler` and `k8s.io/api`; this environment has no network
-access, so the module is not built by default.
+Status: **core lifecycle stable, framework adapter beta (tagged CI)**. The
+scheduler-agnostic core is in `pkg/plugin` and has tests. The kube-scheduler
+adapter pins `k8s.io/kube-scheduler` and `k8s.io/api` v0.35.12, compiles behind
+the `k8s` build tag, and delegates PreFilter, Filter, Score, Reserve, PreBind,
+Unreserve, and Bind to the shared lifecycle. CI's `plugin module` job compiles
+and tests both the untagged and `k8s`-tagged forms.
 
-## What the core implements
+## What the adapter implements
 
-| Hook | Core method | State |
-|---|---|---|
-| Filter | `plugin.Filter` | Gate and feasibility; returns the passing cards and the first rejection reason |
-| Score | `plugin.Score` | 0..100, deterministic tie-break by card ID |
-| Reserve | `plugin.Reserve` | Holds capacity and opens a **pending** lease |
-| PreBind | `plugin.PreBind` | Activates the pending lease |
-| Unreserve | `plugin.Unreserve` | Releases the pending lease and returns capacity |
-| Bind | `plugin.Bind` | Calls an injected `BindFunc`; without one it returns `ErrBindOwnedByScheduler` |
+| Hook | Adapter behavior |
+|---|---|
+| PreFilter | Convert and cache the pod in `CycleState`; reject DRA claims and invalid requests; deliberately does not prune nodes or implement `PreFilterExtensions` ([boundary](../../docs/architecture/prefilter-boundary.md)) |
+| Filter | Convert `v1.Pod`; apply `reconcile.Gate` and `feasibility.Checker` against the node's cards; reject a missing card source for GPU pods |
+| Score | Best feasible card score, clamped to 0..100; CPU-only pods are neutral |
+| Reserve | Select the best feasible card, hold capacity with a pending lease, and store the lease/placement in `CycleState` |
+| PreBind | `PreBindPreFlight` skips pods without an adapter lease; `PreBind` activates the pending lease |
+| Unreserve | Roll back a pending lease or abort an active one; idempotent because the framework may call it without Reserve |
+| Bind | Call the injected `BindFunc`; without one return `Skip` so the scheduler's bind plugin owns the API call |
 
-The core never talks to the Kubernetes API. The adapter injects the bind call.
-The framework shim in `plugin.go` is still a stub; it converts the framework
-types and calls the core methods once the dependencies are available.
+`pkg/plugin` remains the scheduler-agnostic lifecycle and the source of
+`Filter`/`Score`/`Reserve`/`PreBind`/`Unreserve`/`Abort`/`Bind`. The adapter
+never imports a Kubernetes client; binding is an injected callback.
+
+## Card source
+
+`framework.NodeInfo` carries Kubernetes node and pod state, not measured GPU
+memory. The adapter therefore takes an explicit `CardSource`:
+
+```go
+type CardSource interface {
+    NodeCards(nodeName string) ([]model.Card, error)
+}
+```
+
+`StaticCardSource` is provided for tests and fixtures. `SnapshotCardSource`
+reads the collector's JSON snapshots from one file (`Path`) or a directory of
+`*.json` files (`Dir`), re-reading on each call through `pkg/telemetry.Load`:
+
+```go
+cards := kubescheduler.SnapshotCardSource{
+    Dir:          "/var/lib/gpu/telemetry",
+    MaxAgeMillis: 10_000,
+}
+```
+
+It rejects duplicate card IDs across files and returns an error for a node with
+no cards; stale flags are left on the cards so `Filter` reports the rejection
+reason. This is file-backed telemetry, not a DCGM/Prometheus client or a
+Kubernetes informer: live metric collection and informer wiring remain outside
+this module. With no `CardSource`, a GPU pod is rejected (fail-closed) rather
+than treated as CPU-only. Pending leases created by Reserve are always overlaid
+onto the fresh card view, and active leases started at or after the telemetry
+sample timestamp are overlaid until a newer sample reflects them; this applies
+to both local and remote admission leases. In remote admission mode the adapter
+overlays only pending/active leases it reserved in this process; that remote
+pending overlay is per-process and resets on adapter restart. Pending leases
+created by another scheduler replica are not visible until the admission
+service rejects a conflicting reserve, which remains the atomic safety
+boundary.
+
+## Pod conversion
+
+`pkg/extender`'s stable annotations are reused: `gpu-reconcile/slices`,
+`gpu-reconcile/memory-mib`, `gpu-reconcile/sensitive`, and
+`gpu-reconcile/tenant`. Requests use `nvidia.com/gpu` and `nvidia.com/gpumem`
+with Kubernetes aggregation: containers and restartable (`restartPolicy:
+Always`) init sidecars add to the base request, regular init containers use
+the maximum rule, and `spec.overhead` is added after the maximum. Exact
+non-negative integer quantity forms agree with the standard extender, and
+annotations may raise but never lower the declared GPU request. Fractional
+GPU results and pods using DRA `resourceClaims`/`resources.claims` are
+rejected; the adapter does not resolve a claim to a card.
 
 ## Enable
 
 ```bash
 cd plugins/kube-scheduler
-go mod tidy          # requires network access
-go build -tags k8s ./...
 go test -tags k8s ./...
+go build -tags k8s ./...
 ```
+
+The module pins `k8s.io/api` and `k8s.io/kube-scheduler` to v0.35.12 because the
+staged framework package is absent in v0.32 and v0.35.12 is the first consistent
+set. The kind fixtures use `kindest/node:v1.35.8` and kube-scheduler v1.35.8,
+matching the adapter's Kubernetes 1.35 line; the compiled adapter is covered in
+CI, while real kube-scheduler cluster conformance remains open.
 
 ## Lifecycle
 
 ```text
-Filter -> Score -> Reserve (pending)
-                      |
-                 PreBind (active) -> Bind (adapter)
-                      |
-                 Unreserve (failed, capacity returned)
+PreFilter (validate/cache) -> Filter -> Score -> Reserve (pending)
+                                                   |
+                                     PreBind (active) -> Bind (injected callback)
+                                                   |
+                                     Unreserve (failed, capacity returned)
 ```
 
-A pending lease that never reaches PreBind expires through
-`Executor.Reclaim`, so a lost reservation cannot hold capacity forever.
+A pending lease that never reaches PreBind expires through `Executor.Reclaim`,
+so a lost reservation cannot hold capacity forever. A repeated `Reserve` within
+the same scheduling cycle reuses the pending lease recorded in `CycleState`
+instead of creating a duplicate reservation, for both local and remote lease
+ownership. Remote reserves write a bounded printable-ASCII attempt key (hash of
+pod, node, card, and scheduling timestamp, at most 128 bytes) into `CycleState`
+before the HTTP call and reuse it on same-cycle retries, including retries after
+a lost response. Remote `PreBind` activations and aborts likewise store an
+activate/abort key in `CycleState` before the call and reuse the same key on
+retry after a lost response or 409, so the admission service replays the
+committed transition instead of the adapter misreporting failure or aborting a
+committed active lease. Ambiguous transition retries require the same key; a
+missing or different key cannot replay. `Unreserve` replays a lost Reserve
+response with an independent bounded background context (5s default), not the
+caller context, so caller cancellation does not leak a pending lease.
+`Unreserve` and failed `Bind` retain the lease ID and abort key in `CycleState`
+when the abort call fails so a later retry can still release it.
+Pending leases (local and remote) and active leases started at or after the
+telemetry sample are overlaid in Filter/Score until activation, abort, or a
+newer telemetry sample reflects them; the remote pending overlay is per-process
+and resets on adapter restart, and cross-replica visibility of pending
+leases still relies on the admission service's atomic conflict check. Kubernetes quantity conversion reuses the extender's
+exact-integer arbitrary-precision parser, so fractional, negative, and overflow
+values are rejected identically.
 
-## Wire format
+### Local lease completion and reclaim
 
-The intended adapter converts `v1.Pod` and node metadata into the same
-`api/protocol` types used by the HTTP decision service. That conversion file
-(`convert.go`) and the framework registration are **not implemented**. The
-current `plugin.go` only records the intended hooks behind the `k8s` build tag;
-the supported adapter is the HTTP decision service in `pkg/extender`.
+With `Config.Admission == nil` the adapter owns leases in memory and exposes
+three local-only helpers for an embedding controller or tests:
+
+- `LocalLeases()` returns a copy of the lease records.
+- `CompleteLocalLease(leaseID, nowMillis)` moves an active local lease to
+  `released` (already-released is idempotent) after the workload finishes.
+- `ReclaimLocalLeases(nowMillis, idleAfterMillis)` expires idle pending or
+  active local leases and returns them.
+
+These helpers only update the adapter's in-memory lease records: the adapter
+rebuilds its card view from the `CardSource` on every call, so local completion
+and reclaim do not release a persisted directory entry, and leases are lost on
+adapter restart. kube-scheduler has no completion hook; an embedding controller
+must call them explicitly. With `Config.Admission` set, Reserve/PreBind/Unreserve/Bind delegate to the
+admission service, which owns lease persistence and fixed-window reclaim, and
+these local helpers return `ErrRemoteAdmissionLeases` (use the client's `CompleteWithRequestID` etc.
+instead). The adapter does not choose or attach a device; device identity
+remains the DRA driver's path, as described in
+`docs/architecture/device-enforcement.md`.

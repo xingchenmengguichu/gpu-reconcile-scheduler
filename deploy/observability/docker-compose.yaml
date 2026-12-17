@@ -26,8 +26,63 @@ services:
     ports:
       - "9099:9099"
 
+  # The distroless admission image runs as UID 65532; prepare the named volume
+  # so the non-root process can create its journal and audit log.
+  admission-data-init:
+    image: busybox:1.36@sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662
+    command: ["sh", "-c", "mkdir -p /var/lib/gpu-reconcile && chown -R 65532:65532 /var/lib/gpu-reconcile"]
+    volumes:
+      - admission-data:/var/lib/gpu-reconcile
+    restart: "no"
+
+  admission:
+    build:
+      context: ../..
+      dockerfile: deploy/images/Dockerfile.extender
+    entrypoint: ["/usr/local/bin/gpu-reconcile-scheduler"]
+    depends_on:
+      admission-data-init:
+        condition: service_completed_successfully
+    command:
+      - serve
+      - -addr=:8081
+      - -journal=/var/lib/gpu-reconcile/leases.json
+      - -audit-log=/var/lib/gpu-reconcile/events.jsonl
+      - -audit-max-bytes=65536
+      - -audit-backups=3
+      - -telemetry-snapshot=/etc/gpu-reconcile/snapshot.json
+      - -margin-mib=0
+      - -max-age=0
+      - -retention=1h
+      - -interval=5s
+    volumes:
+      - ./admission/snapshot.json:/etc/gpu-reconcile/snapshot.json:ro
+      - admission-data:/var/lib/gpu-reconcile
+    ports:
+      - "8081:8081"
+
+  # Synthetic admission traffic for the local stack: one request every two
+  # seconds against the static snapshot. This is a demo generator, not a
+  # benchmark or a failure-injection harness.
+  admission-traffic:
+    image: curlimages/curl:8.11.0@sha256:83a505ba2ba62f208ed6e410c268b7b9aa48f0f7b403c8108b9773b44199dbba
+    depends_on:
+      - admission
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        i=0
+        while true; do
+          i=$$((i+1))
+          curl -sS -o /dev/null -X POST "http://admission:8081/admit" \
+            -H "Content-Type: application/json" \
+            -d "{\"pod\":{\"id\":\"smoke-$$i\",\"slices\":1,\"memory_mib\":512,\"tenant\":\"smoke\"},\"card_id\":\"gpu-0\",\"node\":\"node-a\",\"request_id\":\"smoke-$$i\"}" || true
+          sleep 2
+        done
+    restart: unless-stopped
+
   prometheus:
-    image: prom/prometheus:v2.55.1
+    image: prom/prometheus:v2.55.1@sha256:2659f4c2ebb718e7695cb9b25ffa7d6be64db013daba13e05c875451cf51b0d3
     command:
       - "--config.file=/etc/prometheus/prometheus.yml"
       - "--storage.tsdb.path=/prometheus"
@@ -35,13 +90,13 @@ services:
       - "--web.enable-lifecycle"
     volumes:
       - ./prometheus:/etc/prometheus:ro
-      - ../../deploy/prometheus:/etc/prometheus/rules:ro
+      - ../../deploy/prometheus:/prometheus/rules:ro
       - prometheus-data:/prometheus
     ports:
       - "9091:9090"
 
   alertmanager:
-    image: prom/alertmanager:v0.27.0
+    image: prom/alertmanager:v0.27.0@sha256:e13b6ed5cb929eeaee733479dce55e10eb3bc2e9c4586c705a4e8da41e5eacf5
     command:
       - "--config.file=/etc/alertmanager/alertmanager.yml"
       - "--storage.path=/alertmanager"
@@ -52,7 +107,7 @@ services:
       - "9093:9093"
 
   grafana:
-    image: grafana/grafana:11.4.0
+    image: grafana/grafana:11.4.0@sha256:d8ea37798ccc41061a62ab080f2676dda6bf7815558499f901bdb0f533a456fb
     environment:
       GF_AUTH_ANONYMOUS_ENABLED: "true"
       GF_AUTH_ANONYMOUS_ORG_ROLE: Admin
@@ -71,3 +126,4 @@ volumes:
   prometheus-data:
   alertmanager-data:
   grafana-data:
+  admission-data:

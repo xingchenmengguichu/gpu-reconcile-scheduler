@@ -14,6 +14,7 @@ type Card struct {
 	DeclaredFreeMiB  int64  `json:"declared_free_mib"`
 	MeasuredFreeMiB  int64  `json:"measured_free_mib"`
 	MeasuredUsedMiB  int64  `json:"measured_used_mib"`
+	SensitiveUsedMiB int64  `json:"sensitive_used_mib,omitempty"`
 	MeasuredAtMillis int64  `json:"measured_at_millis"`
 	Stale            bool   `json:"stale"`
 }
@@ -25,8 +26,11 @@ type Pod struct {
 	MemoryMiB      int64  `json:"memory_mib"`
 	DeadlineMillis int64  `json:"deadline_ms"`
 	Priority       int    `json:"priority,omitempty"`
-	Tenant         string `json:"tenant"`
-	Sensitive      bool   `json:"sensitive"`
+	// PrioritySet distinguishes an explicit priority 0 from an omitted field.
+	// The legacy payload treated both as "unspecified".
+	PrioritySet bool   `json:"priority_set,omitempty"`
+	Tenant      string `json:"tenant"`
+	Sensitive   bool   `json:"sensitive"`
 }
 
 // FilterRequest is the extender filter payload.

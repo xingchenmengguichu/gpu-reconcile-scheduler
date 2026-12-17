@@ -7,7 +7,7 @@ import (
 )
 
 func TestQuietCardScoresHigher(t *testing.T) {
-	scorer := Scorer{Weights: Weights{Interference: 2, Accounting: 1, Fragmentation: 0.5}}
+	scorer := Scorer{Weights: Weights{Interference: 2, Gap: 1, Packing: 0.5}}
 	pod := model.Pod{Slices: 1, MemoryMiB: 1024, Sensitive: true}
 	quiet := model.Card{ID: "quiet", SliceCount: 8, MemoryMiB: 8192, DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192}
 	noisy := model.Card{ID: "noisy", SliceCount: 8, MemoryMiB: 8192, DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192, MeasuredUsedMiB: 4096}
@@ -29,8 +29,8 @@ func TestNonSensitiveIgnoresInterference(t *testing.T) {
 	}
 }
 
-func TestAccountingPenalty(t *testing.T) {
-	scorer := Scorer{Weights: Weights{Interference: 1, Accounting: 1, Fragmentation: 0}}
+func TestGapPenalty(t *testing.T) {
+	scorer := Scorer{Weights: Weights{Interference: 1, Gap: 1, Packing: 0}}
 	pod := model.Pod{Slices: 1, MemoryMiB: 1024}
 	aligned := model.Card{ID: "aligned", SliceCount: 8, MemoryMiB: 8192, DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192}
 	gapped := model.Card{ID: "gapped", SliceCount: 8, MemoryMiB: 8192, DeclaredFreeMiB: 8192, MeasuredFreeMiB: 4096}
@@ -41,8 +41,90 @@ func TestAccountingPenalty(t *testing.T) {
 	}
 }
 
+func TestPackingPrefersFullerCard(t *testing.T) {
+	scorer := Scorer{Weights: Weights{Packing: 1}}
+	pod := model.Pod{Slices: 1, MemoryMiB: 1024}
+	small := model.Card{
+		ID: "small", SliceCount: 2, UsedSlices: 1,
+		MemoryMiB: 8192, DeclaredFreeMiB: 4096, MeasuredFreeMiB: 4096,
+	}
+	large := model.Card{
+		ID: "large", SliceCount: 8,
+		MemoryMiB: 8192, DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192,
+	}
+	if scorer.Score(pod, small) <= scorer.Score(pod, large) {
+		t.Fatalf("best-fit should prefer the fuller card: small=%f large=%f",
+			scorer.Score(pod, small), scorer.Score(pod, large))
+	}
+}
+
+func TestNonSensitiveAvoidsSensitiveCard(t *testing.T) {
+	scorer := Scorer{Weights: Weights{Interference: 1}}
+	pod := model.Pod{Slices: 1, MemoryMiB: 1024}
+	sensitive := model.Card{
+		ID: "sensitive", SliceCount: 8, MemoryMiB: 8192,
+		DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192, SensitiveUsedMiB: 4096,
+	}
+	quiet := model.Card{
+		ID: "quiet", SliceCount: 8, MemoryMiB: 8192,
+		DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192,
+	}
+	if scorer.Score(pod, quiet) <= scorer.Score(pod, sensitive) {
+		t.Fatalf("a non-sensitive pod should avoid sensitive occupancy: quiet=%f sensitive=%f",
+			scorer.Score(pod, quiet), scorer.Score(pod, sensitive))
+	}
+}
+
+func TestInfeasibleCardScoresZero(t *testing.T) {
+	scorer := Scorer{Weights: Weights{Interference: 1, Gap: 1, Packing: 1}}
+	pod := model.Pod{Slices: 2, MemoryMiB: 1024}
+	card := model.Card{
+		ID: "full", SliceCount: 2, UsedSlices: 1,
+		MemoryMiB: 8192, DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192,
+	}
+	if score := scorer.Score(pod, card); score != 0 {
+		t.Fatalf("a card without enough free slices should score 0, got %f", score)
+	}
+}
+
+func TestScoreRejectsInsufficientMemory(t *testing.T) {
+	scorer := Scorer{Weights: Weights{Interference: 1, Gap: 1, Packing: 1}}
+	pod := model.Pod{Slices: 1, MemoryMiB: 1024}
+	cases := []struct {
+		name string
+		card model.Card
+	}{
+		{
+			name: "declared-short",
+			card: model.Card{
+				ID: "declared-short", SliceCount: 8, MemoryMiB: 8192,
+				DeclaredFreeMiB: 512, MeasuredFreeMiB: 8192,
+			},
+		},
+		{
+			name: "measured-short",
+			card: model.Card{
+				ID: "measured-short", SliceCount: 8, MemoryMiB: 8192,
+				DeclaredFreeMiB: 8192, MeasuredFreeMiB: 512,
+			},
+		},
+	}
+	for _, tc := range cases {
+		if score := scorer.Score(pod, tc.card); score != 0 {
+			t.Fatalf("%s: card without enough memory should score 0, got %f", tc.name, score)
+		}
+	}
+	exact := model.Card{
+		ID: "exact", SliceCount: 8, MemoryMiB: 8192,
+		DeclaredFreeMiB: 1024, MeasuredFreeMiB: 1024,
+	}
+	if score := scorer.Score(pod, exact); score <= 0 {
+		t.Fatalf("a card with exactly enough memory should score above 0, got %f", score)
+	}
+}
+
 func TestScoreBounds(t *testing.T) {
-	scorer := Scorer{Weights: Weights{Interference: 2, Accounting: 1, Fragmentation: 0.5}}
+	scorer := Scorer{Weights: Weights{Interference: 2, Gap: 1, Packing: 0.5}}
 	pod := model.Pod{Slices: 1, MemoryMiB: 1024}
 	cases := []model.Card{
 		{ID: "full", SliceCount: 8, MemoryMiB: 8192, DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192},
@@ -66,7 +148,7 @@ func TestZeroWeights(t *testing.T) {
 }
 
 func TestInvalidCardScoresZero(t *testing.T) {
-	scorer := Scorer{Weights: Weights{Interference: 1, Accounting: 1, Fragmentation: 1}}
+	scorer := Scorer{Weights: Weights{Interference: 1, Gap: 1, Packing: 1}}
 	pod := model.Pod{Slices: 1, MemoryMiB: 1024}
 	if score := scorer.Score(pod, model.Card{ID: "empty", MemoryMiB: 0, SliceCount: 0}); score != 0 {
 		t.Fatalf("empty card score = %f, want 0", score)

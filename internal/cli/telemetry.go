@@ -1,15 +1,27 @@
 package cli
 
 import (
+	"bytes"
+	"crypto/tls"
+	"crypto/x509"
+	"encoding/json"
 	"flag"
 	"fmt"
 	"io"
+	"net/http"
+	"net/url"
 	"os"
+	"strings"
+	"time"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/telemetry"
 )
 
 func runTelemetry(args []string, stdout, stderr io.Writer) int {
+	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
+		fmt.Fprintln(stdout, "usage: gpu-reconcile-scheduler telemetry collect -input <csv|-> -output <file>")
+		return 0
+	}
 	if len(args) == 0 || args[0] != "collect" {
 		fmt.Fprintln(stderr, "usage: gpu-reconcile-scheduler telemetry collect -input <csv|-> -output <file>")
 		return 2
@@ -21,12 +33,34 @@ func runTelemetry(args []string, stdout, stderr io.Writer) int {
 	node := fs.String("node", "", "node name")
 	form := fs.String("form", "timeslice", "sharing form")
 	slices := fs.Int("slice-count", 4, "slice count per card")
+	declaredFile := fs.String("declared-file", "", "optional allocator view: declared_free_mib and used_slices per card")
+	pushURL := fs.String("push-url", "", "admin telemetry endpoint; POST the snapshot after writing")
+	pushCA := fs.String("push-ca", "", "optional PEM CA bundle for verifying an https -push-url")
+	tokenEnv := fs.String("push-token-env", "EXTENDER_ADMIN_TOKEN", "environment variable holding the bearer token")
+	pushTimeout := fs.Duration("push-timeout", 10*time.Second, "push request timeout")
 	if err := fs.Parse(args[1:]); err != nil {
-		return 2
+		return flagParseExit(err)
 	}
 	if *output == "" {
 		fmt.Fprintln(stderr, "telemetry collect: -output is required")
 		return 2
+	}
+	if *slices <= 0 {
+		fmt.Fprintln(stderr, "telemetry collect: -slice-count must be > 0")
+		return 2
+	}
+	var push *preparedPush
+	if *pushURL != "" {
+		if *pushTimeout <= 0 {
+			fmt.Fprintln(stderr, "telemetry collect: -push-timeout must be > 0")
+			return 2
+		}
+		prepared, err := preparePush(*pushURL, *node, os.Getenv(*tokenEnv), *pushCA, *pushTimeout)
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		push = prepared
 	}
 	var reader io.Reader = os.Stdin
 	if *input != "-" {
@@ -52,10 +86,122 @@ func runTelemetry(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
+	if *declaredFile != "" {
+		view, err := telemetry.LoadDeclared(*declaredFile)
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		if err := telemetry.ApplyDeclared(&snapshot, view); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+	}
 	if err := telemetry.WriteFile(*output, snapshot); err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
 	fmt.Fprintf(stdout, "wrote %d card(s) to %s\n", len(snapshot.Cards), *output)
+	if push != nil {
+		if err := push.send(snapshot); err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		fmt.Fprintf(stdout, "pushed %d card(s) to %s\n", len(snapshot.Cards), *pushURL)
+	}
 	return 0
+}
+
+type preparedPush struct {
+	endpoint *url.URL
+	node     string
+	token    string
+	roots    *x509.CertPool
+	timeout  time.Duration
+}
+
+func preparePush(rawURL, node, token, caFile string, timeout time.Duration) (*preparedPush, error) {
+	if timeout <= 0 {
+		return nil, fmt.Errorf("telemetry collect: -push-timeout must be > 0")
+	}
+	parsed, err := url.Parse(rawURL)
+	if err != nil {
+		return nil, fmt.Errorf("telemetry collect: invalid -push-url: %w", err)
+	}
+	if parsed.Scheme != "http" && parsed.Scheme != "https" {
+		return nil, fmt.Errorf("telemetry collect: -push-url must use http or https")
+	}
+	if parsed.Host == "" {
+		return nil, fmt.Errorf("telemetry collect: -push-url has no host")
+	}
+	if caFile != "" && parsed.Scheme != "https" {
+		return nil, fmt.Errorf("telemetry collect: -push-ca requires an https -push-url")
+	}
+	node = strings.TrimSpace(node)
+	if node == "" {
+		return nil, fmt.Errorf("telemetry collect: -node is required with -push-url")
+	}
+	query := parsed.Query()
+	if existing := strings.TrimSpace(query.Get("node")); existing != "" {
+		if existing != node {
+			return nil, fmt.Errorf("telemetry collect: -push-url node %q does not match -node %q", existing, node)
+		}
+	} else {
+		query.Set("node", node)
+		parsed.RawQuery = query.Encode()
+	}
+	var roots *x509.CertPool
+	if caFile != "" {
+		pemData, err := os.ReadFile(caFile)
+		if err != nil {
+			return nil, fmt.Errorf("telemetry collect: read -push-ca: %w", err)
+		}
+		roots, err = x509.SystemCertPool()
+		if err != nil || roots == nil {
+			roots = x509.NewCertPool()
+		}
+		if !roots.AppendCertsFromPEM(pemData) {
+			return nil, fmt.Errorf("telemetry collect: -push-ca %s contains no certificates", caFile)
+		}
+	}
+	return &preparedPush{endpoint: parsed, node: node, token: token, roots: roots, timeout: timeout}, nil
+}
+
+func (p *preparedPush) send(snapshot telemetry.Snapshot) error {
+	if p == nil || p.endpoint == nil {
+		return fmt.Errorf("telemetry collect: push target is not configured")
+	}
+	data, err := json.Marshal(snapshot)
+	if err != nil {
+		return fmt.Errorf("telemetry collect: encode snapshot: %w", err)
+	}
+	request, err := http.NewRequest(http.MethodPost, p.endpoint.String(), bytes.NewReader(data))
+	if err != nil {
+		return fmt.Errorf("telemetry collect: build push request: %w", err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	if p.token != "" {
+		request.Header.Set("Authorization", "Bearer "+p.token)
+	}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	if p.roots != nil {
+		transport.TLSClientConfig = &tls.Config{RootCAs: p.roots, MinVersion: tls.VersionTLS12}
+	}
+	client := &http.Client{
+		Timeout:   p.timeout,
+		Transport: transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	response, err := client.Do(request)
+	if err != nil {
+		return fmt.Errorf("telemetry collect: push: %w", err)
+	}
+	defer func() { _ = response.Body.Close() }()
+	_, _ = io.Copy(io.Discard, io.LimitReader(response.Body, 1<<20))
+	if response.StatusCode < 200 || response.StatusCode >= 300 {
+		return fmt.Errorf("telemetry collect: push returned %s", response.Status)
+	}
+	return nil
 }

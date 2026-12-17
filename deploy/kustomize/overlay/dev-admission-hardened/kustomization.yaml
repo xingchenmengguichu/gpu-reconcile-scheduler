@@ -1,0 +1,72 @@
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+
+# Hardened admission overlay: named callers via -auth-config and TLS on the
+# service port. It assumes the namespace, snapshot ConfigMap, named-caller
+# Secret (key callers.json), and TLS Secret (keys tls.crt/tls.key) exist:
+#   kubectl create namespace gpu-reconcile-system
+#   kubectl -n gpu-reconcile-system create secret generic gpu-reconcile-scheduler-admission-auth-config --from-file=callers.json=/path/to/callers.json
+#   kubectl -n gpu-reconcile-system create secret tls gpu-reconcile-scheduler-admission-tls --cert=tls.crt --key=tls.key
+#   kubectl -n gpu-reconcile-system create configmap gpu-reconcile-scheduler-admission-snapshot --from-file=snapshot.json=/path/to/snapshot.json
+resources:
+  - ../../admission
+
+namespace: gpu-reconcile-system
+
+labels:
+  - pairs:
+      environment: dev
+
+images:
+  - name: ghcr.io/xingchenmengguichu/gpu-reconcile-scheduler
+    newTag: dev
+
+patches:
+  - target:
+      kind: Deployment
+      name: gpu-reconcile-scheduler-admission
+    patch: |-
+      - op: remove
+        path: /spec/template/spec/containers/0/env
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: -auth-config=/etc/gpu-reconcile/auth/callers.json
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: -tls-cert=/etc/gpu-reconcile/tls/tls.crt
+      - op: add
+        path: /spec/template/spec/containers/0/args/-
+        value: -tls-key=/etc/gpu-reconcile/tls/tls.key
+      - op: add
+        path: /spec/template/spec/containers/0/volumeMounts/-
+        value:
+          name: admission-auth-config
+          mountPath: /etc/gpu-reconcile/auth
+          readOnly: true
+      - op: add
+        path: /spec/template/spec/containers/0/volumeMounts/-
+        value:
+          name: admission-tls
+          mountPath: /etc/gpu-reconcile/tls
+          readOnly: true
+      - op: add
+        path: /spec/template/spec/volumes/-
+        value:
+          name: admission-auth-config
+          secret:
+            secretName: gpu-reconcile-scheduler-admission-auth-config
+      - op: add
+        path: /spec/template/spec/volumes/-
+        value:
+          name: admission-tls
+          secret:
+            secretName: gpu-reconcile-scheduler-admission-tls
+      - op: add
+        path: /spec/template/metadata/annotations/prometheus.io~1scheme
+        value: https
+      - op: add
+        path: /spec/template/spec/containers/0/readinessProbe/httpGet/scheme
+        value: HTTPS
+      - op: add
+        path: /spec/template/spec/containers/0/livenessProbe/httpGet/scheme
+        value: HTTPS

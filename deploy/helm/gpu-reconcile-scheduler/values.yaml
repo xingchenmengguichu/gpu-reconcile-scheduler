@@ -6,7 +6,7 @@ registry: ghcr.io
 
 image:
   repository: xingchenmengguichu/gpu-reconcile-scheduler
-  tag: 0.0.6
+  tag: 0.0.7
   pullPolicy: IfNotPresent
 
 resources:
@@ -18,16 +18,41 @@ resources:
     memory: 256Mi
 
 # The secret must contain tls.crt and tls.key. When enabled, probes and the
-# Prometheus scrape annotation switch to HTTPS.
+# Prometheus scrape annotation switch to HTTPS in either extender or admission
+# mode.
 tls:
   enabled: false
   secretName: ""
 
 # When existingSecret is set, the extender requires
-# "Authorization: Bearer <token>" on filter, prioritize, and preempt.
+# "Authorization: Bearer <token>" on filter, prioritize, and preempt; in
+# admission mode the serve API uses the same token via ADMISSION_AUTH_TOKEN.
 auth:
   existingSecret: ""
   key: token
+
+# Optional admin listener. It serves the operator console, the config/audit
+# API, and the telemetry ingestion endpoint. The token must come from an
+# existing Secret; the Service exposes the port inside the cluster only.
+admin:
+  enabled: false
+  port: 9091
+  existingSecret: ""
+  tokenKey: token
+  # Optional key in admin.existingSecret containing a telemetry-ingest-only
+  # bearer token. When set, the extender exports EXTENDER_ADMIN_INGEST_TOKEN and
+  # the collector uses this key by default; config/audit still require tokenKey.
+  ingestTokenKey: ""
+  # Optional TLS for the admin listener. Requires admin.enabled=true and a
+  # Secret with tls.crt/tls.key. The extender API listener TLS stays top-level.
+  tls:
+    enabled: false
+    secretName: ""
+  # Writable directory for admin telemetry ingestion. When enabled and neither
+  # telemetry.snapshotPath nor telemetry.snapshotDir is set, the chart mounts
+  # an emptyDir here and passes -telemetry-dir. Provide your own volume via
+  # extraVolumes/extraVolumeMounts for a persistent or shared directory.
+  telemetryDir: /var/lib/gpu-reconcile/telemetry
 
 # Optional Prometheus Operator resources. Both default to off so the chart does
 # not require the monitoring CRDs.
@@ -37,6 +62,10 @@ observability:
   serviceMonitor:
     enabled: false
     interval: 30s
+    # Optional Prometheus Operator tlsConfig rendered under the endpoint when
+    # tls.enabled is true, for example a CA secret selector. Kubelet HTTP probes
+    # cannot carry a custom CA; the node must trust the server certificate.
+    tlsConfig: {}
 
 # The standard kube-scheduler extender protocol reads a telemetry snapshot and
 # serves /extender/filter, /extender/prioritize, and /extender/preempt. Set the
@@ -47,15 +76,138 @@ observability:
 telemetry:
   snapshotPath: ""
   snapshotDir: ""
+  # Optional UID-to-card inventory used to evaluate meta victims in the
+  # standard preempt request. Mount it with extraVolumes/extraVolumeMounts.
+  inventoryPath: ""
 
 # Extra flags appended after the built-in flags, for example an admin listener.
 extraArgs: []
 
+# Optional single-writer admission service mode. When enabled the Deployment
+# runs `serve` instead of the extender, mounts a persistent journal volume, and
+# rejects extender-only admin/collector/telemetry/config/extraArgs options.
+# Replicas stay at one; this is not multi-replica HA or leader election.
+admission:
+  enabled: false
+  journalPath: /var/lib/gpu-reconcile/leases.json
+  # Optional Secret containing a named-caller JSON file for `serve -auth-config`
+  # ({ "callers": [{"name": "...", "token": "...", "tenants": [...]}] }).
+  # Mutually exclusive with auth.existingSecret. The Secret is mounted read-only
+  # and never written to the journal or audit log.
+  authConfigSecret: ""
+  authConfigKey: callers.json
+  authConfigMountPath: /etc/gpu-reconcile/auth
+  # Admission mode refuses to render without auth.existingSecret or
+  # admission.authConfigSecret unless this explicit unsafe opt-out is set.
+  allowUnauthenticated: false
+  # Trusted card snapshots; one is required in admission mode. Mount the path
+  # with extraVolumes/extraVolumeMounts. snapshotPath and snapshotDir are
+  # mutually exclusive.
+  telemetry:
+    snapshotPath: ""
+    snapshotDir: ""
+  marginMiB: 512
+  maxAge: 10s
+  idleAfter: 5m
+  # Append-only audit log on the journal PVC (`serve -audit-log`). Empty
+  # disables it. It records decisions, transitions, reclaim, and compaction.
+  auditLog: /var/lib/gpu-reconcile/events.jsonl
+  # Rotate the audit log before it exceeds auditMaxBytes and keep at most
+  # auditBackups segments (events.jsonl.1 ... .N). Set auditMaxBytes: 0 to
+  # disable rotation; auditLog: "" disables the audit log itself.
+  auditMaxBytes: 104857600
+  auditBackups: 5
+  # Gzip newly rotated audit segments as events.jsonl.N.gz when rotation is
+  # enabled; existing plain segments stay readable and age out normally.
+  auditCompress: false
+  # Compact terminal leases older than this duration so the journal does not
+  # grow without bound; 0 disables. The audit log is retained separately.
+  retention: 24h
+  interval: 30s
+  # Bound ordinary store operations waiting for journal locks (`serve
+  # -operation-timeout`); 0 waits indefinitely. A held lock returns HTTP 503.
+  operationTimeout: 5s
+  persistence:
+    # Existing ReadWriteOnce PVC. Empty creates <fullname>-admission.
+    existingClaim: ""
+    mountPath: /var/lib/gpu-reconcile
+    size: 1Gi
+    storageClassName: ""
+    # Keep a chart-created PVC on helm uninstall to avoid deleting the journal.
+    keepOnUninstall: true
+
+# The chart can mount an existing ConfigMap containing config.json. The
+# extender loads it with -config; explicit command-line flags still win.
+config:
+  existingConfigMap: ""
+  key: config.json
+  mountPath: /etc/gpu-reconcile/config.json
+
+# Optional NetworkPolicy. Off by default because it needs a CNI that enforces
+# policies. Empty apiFrom/adminFrom allow every source on that port; set
+# namespaceSelector/podSelector to restrict the scheduling API and the admin
+# ingestion/console port.
+networkPolicy:
+  enabled: false
+  apiFrom: []
+  adminFrom: []
+
+# Optional telemetry collector DaemonSet. It runs nvidia-smi, converts one
+# node's CSV to a snapshot, and pushes it to the extender admin endpoint.
+# The image must contain both nvidia-smi and gpu-reconcile-scheduler; this
+# repository does not publish it. When collector.enabled is true, set both
+# collector.image.repository and collector.image.tag explicitly; the chart
+# fails fast otherwise. admin.enabled must be true. With the default chart
+# pushURL, telemetry.snapshotPath is rejected because admin ingestion needs a
+# writable telemetry directory; use telemetry.snapshotDir or set an explicit
+# collector.pushURL instead.
+collector:
+  enabled: false
+  image:
+    repository: ""
+    tag: ""
+    pullPolicy: IfNotPresent
+  interval: 5s
+  form: timeslice
+  sliceCount: 4
+  # Optional allocator view mounted into the collector; the path is passed to
+  # telemetry collect -declared-file. Mount it with collector.extraVolumes and
+  # collector.extraVolumeMounts.
+  declaredFile: ""
+  extraVolumes: []
+  extraVolumeMounts: []
+  # The script appends ?node=$NODE_NAME. Empty uses the chart Service and
+  # the admin port; set it when the extender is deployed separately.
+  pushURL: ""
+  # Optional PEM CA bundle path inside the collector container for an https
+  # pushURL (for example /etc/ssl/custom-ca.pem mounted via
+  # collector.extraVolumes/extraVolumeMounts). Passed as -push-ca when set.
+  pushCA: ""
+  # The admin bearer token secret. Empty falls back to admin.existingSecret.
+  # Empty tokenKey falls back to admin.ingestTokenKey when the admin secret is
+  # shared, otherwise admin.tokenKey; set it explicitly for a separate secret.
+  existingSecret: ""
+  tokenKey: ""
+  nodeSelector: {}
+  tolerations: []
+  # Collector container security context. Override this when a custom image
+  # needs a different UID or filesystem policy.
+  securityContext:
+    runAsNonRoot: true
+    allowPrivilegeEscalation: false
+    readOnlyRootFilesystem: true
+    capabilities:
+      drop: ["ALL"]
+    seccompProfile:
+      type: RuntimeDefault
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 200m
+      memory: 128Mi
+
 # Extra volumes and mounts for the telemetry snapshot or a TLS sidecar.
 extraVolumes: []
 extraVolumeMounts: []
-
-# The extender validates a config file with "config validate" but does not load
-# one at runtime yet. The ConfigMap is off by default so it is not a dead object.
-config:
-  create: false

@@ -1,6 +1,6 @@
 # Architecture overview
 
-`gpu-reconcile-scheduler` is a reconciliation-first GPU scheduler for Kubernetes. It is a research prototype, not a production scheduler. The core loop is Observe, Reconcile, Feasibility, Score, Execute, Reclaim, and Evaluate.
+`gpu-reconcile-scheduler` is a reconciliation-first GPU scheduling loop and kube-scheduler extender. It is a research prototype, not a production scheduler. The core loop is Observe, Reconcile, Feasibility, Score, Execute, Reclaim, and Evaluate. Goals, claims, tests, evidence, and owner-gated boundaries are mapped in [requirements traceability](requirements-traceability.md).
 
 The repository separates the scheduling loop into seven stages. Each stage has one package, one interface, and a narrow responsibility.
 
@@ -13,7 +13,7 @@ The repository separates the scheduling loop into seven stages. Each stage has o
 | Observe | `pkg/directory` | Keep declared and measured card state; return an immutable snapshot | Mark a stale card; the gate rejects it |
 | Reconcile | `pkg/reconcile` | Compare measured free memory and the request plus margin | Reject the card with a reason |
 | Feasibility | `pkg/feasibility` | Check free slices, declared memory, and freshness | Skip the card |
-| Score | `pkg/scoring` | Rank feasible cards by measured interference for sensitive pods, accounting, and fragmentation | Deterministic tie-break |
+| Score | `pkg/scoring` | Rank feasible cards by measured interference for sensitive pods, gap, and packing | Deterministic tie-break |
 | Execute | `pkg/execute` | Bind the pod, update the directory, open a lease, record the event | A partial bind is a defect; stop and repair it |
 | Reclaim | `pkg/lease`, `pkg/execute` | Track five lease states; expire idle active leases and return their capacity | The executor returns capacity in the same operation |
 | Evaluate | `pkg/evaluate` | Record audit events and aggregate metrics | Keep the event |
@@ -46,10 +46,10 @@ The reference simulator in `pkg/scenarios/scenarios.go` wires the directory, gat
 |---|---|---|---|
 | Cards | `directory.Directory` | Process | Declared and measured counters, guarded by a read-write lock |
 | Snapshot | Caller | One decision | A copy; later directory changes do not mutate it |
-| Leases | `lease.Manager` | Process | In-memory map, guarded by a mutex |
+| Leases | `lease.Manager` | Process | In-memory map by default; an opt-in single-writer journal can persist it |
 | Events and metrics | `evaluate.Recorder` | Process | In-memory slices and counters, guarded by a mutex |
 
-A restart loses leases and metrics. The reference core has no persistence, leader election, or multi-replica coordination. Treat those as future work, not hidden behavior.
+Without the lease journal, a restart loses leases; per-request metrics reset. The journal serializes same-host shared-journal writers with an advisory lock and revision guard, and `gpu-reconcile-scheduler serve` exposes a single-writer admission API with trusted snapshots, named callers, `request_id` idempotency, persisted lease lifecycle, reclaim/retention, an optional fsynced audit log, the Go client/adapter lease delegation path, and Prometheus metrics. It is still not a multi-host leader election or distributed coordination mechanism. See [persistence and HA](persistence-ha.md); treat the rest as future work, not hidden behavior.
 
 ## Configuration
 
@@ -60,13 +60,19 @@ A restart loses leases and metrics. The reference core has no persistence, leade
 | Cluster | `nodes`, `cards_per_node`, `memory_mib`, `slice_count` | Simulated shape |
 | Telemetry | `max_age`, `sample_interval` | Freshness policy; the gate rejects a sample older than `max_age` or later than the scheduling clock |
 | Reconcile | `enabled`, `margin_mib` | Pre-bind gate; `enabled=false` is an explicit operator override |
-| Scoring | `interference_weight`, `accounting_weight`, `fragmentation_weight` | Score weights |
+| Scoring | `interference_weight`, `gap_weight`, `packing_weight` | Score weights |
 
 Defaults live in `config.Default()`; `Config.Validate` rejects negative margins,
 negative weights, and a configuration with no scoring signal. A change to a
 default is a behavior change and needs a test and an evidence update. The
 unimplemented `governance` and `fault` sections were removed so the public
 surface has no dead switches.
+
+The HTTP extender can load this file with `-config` at startup. The file
+supplies the margin, max age, gate switch, and scoring weights; explicit flags
+win, and the scenarios and exporter use the same schema for their defaults.
+After startup, changes go through `/admin/config`; the file is not reloaded
+in place.
 
 ## Failure modes
 
@@ -79,31 +85,38 @@ surface has no dead switches.
 | Lease leak | Active lease with no work | Expire after the idle window; the executor returns capacity to the directory |
 | Double release | Executor or caller | Check the state before release; return false on an unknown or inactive lease |
 | Clock skew | Idle calculation | Use one clock source; log the sample time |
-| Lost state | Process restart | Drain admissions; rebuild from the cluster |
+| Lost state | Process restart | Restore leases from the opt-in journal (`recover`/`RestoreFromJournal`) and rebuild occupancy from a fresh snapshot; drain otherwise |
 
 ## Integration surfaces
 
 | Surface | State | Contract |
 |---|---|---|
 | Reference core and simulator | Stable | Seven interfaces; deterministic scenarios |
-| Core exporter | Stable | `gpu-reconcile-scheduler exporter`; scenario or snapshot-file metrics |
-| Plugin core | Stable | `pkg/plugin`; Filter, Score, Reserve, PreBind, Unreserve, Bind callback |
+| Core exporter | Reference | `gpu-reconcile-scheduler exporter`; scenario or snapshot-file metrics, not a controller |
+| Plugin core | Beta | `pkg/plugin`; Filter, Score, Reserve, PreBind, Unreserve, Bind callback; tagged kube-scheduler adapter tested in CI, no real cluster run |
 | HTTP decision service | Beta | Card-based filter, prioritize, and preemption planning; no bind |
+| Admission service | Beta | Single-writer journal-backed HTTP API in `pkg/admission` (`serve`); trusted snapshots, named callers/tenant allow-lists, create/transition `request_id` idempotency, persisted lifecycle, reclaim/retention, bounded rotatable audit log, offline backup/verify/restore, Go client/adapter lease delegation, metrics, Helm/kustomize PVC and named-caller/TLS overlays; no HA or device enforcement |
 | Standard kube-scheduler extender | Beta | `/extender/{filter,prioritize,preempt}`; node-level; needs a telemetry snapshot; no device enforcement |
-| Gang and preemption planning | Beta | `pkg/gang`, `pkg/preempt`; planning only |
-| CLI and MCP | Beta | `cmd/gpu-reconcile-scheduler`; read-only MCP tools |
+| Gang and preemption planning | Beta | `pkg/gang` all-or-none planning; `pkg/preempt` planner plus transactional executor over injected eviction/bind hooks; no real Eviction API client |
+| CLI and MCP | Beta | `cmd/gpu-reconcile-scheduler`; read-only MCP tools plus `recover` and the single-writer `serve` admission API |
 | Operator console | Beta | Separate admin listener; disabled by default |
 | Observability | Beta | Prometheus, Alertmanager, Grafana, file telemetry |
-| kube-scheduler framework adapter | Alpha | Framework adapter stubs; needs the kube-scheduler dependency; the standard HTTP extender is the supported path |
+| kube-scheduler framework adapter | Alpha | Tagged adapter implements PreFilter validation/caching, Filter/Score/Reserve/PreBind/Unreserve/Bind with an injected CardSource; no real cluster conformance or device enforcement |
 
 The extender is a separate process. It serves a card-based API for a caller that
 already knows the cards, and the standard kube-scheduler extender protocol under
 `/extender` for a scheduler that sends nodes. The standard path reads a telemetry
 snapshot keyed by node and returns node names or scores; it never chooses or
-attaches a device. The plugin core is tested; the kube-scheduler framework
-adapter is a skeleton until the framework dependency is available. Neither
-adapter owns leases; the core does. A deployment that moves lease ownership into
-a plugin needs an RFC and a persistence design.
+attaches a device. The plugin core is tested; the tagged kube-scheduler
+framework adapter implements its hooks with an injected CardSource (including
+a file-snapshot source), but has no real kube-scheduler cluster run or device
+enforcement. The HTTP extender is stateless and owns no leases; the tagged
+adapter uses its in-process lease manager by default and can optionally
+delegate Reserve/PreBind/Unreserve lease ownership to the separate `serve`
+process through `AdmissionClient` (G-43). The `serve` process owns the
+single-writer journaled admission API, optional durable audit log, and HTTP
+client; real kube-scheduler cluster conformance, device enforcement, and HA
+remain open (G-26, G-30).
 
 ## Design boundaries
 

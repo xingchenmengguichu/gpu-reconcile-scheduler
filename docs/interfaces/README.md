@@ -49,8 +49,8 @@ type Evaluator interface {
 | Reconciler | Pure decision. Reads the pod and the card; does not bind, acquire a lease, or mutate the directory. | A stale card is rejected, never admitted by default |
 | Feasibility | Hard constraints only: freshness, free slices, declared memory. A score cannot override it. | A stale or too-small card returns `false` |
 | Scorer | Higher is better. Pure function of the pod and the card. Deterministic for equal inputs. | A missing weight means that signal contributes zero |
-| Executor | `Bind` validates and updates the directory atomically, opens an active lease, and records admission. `Reserve` holds capacity with a pending lease. `Activate` moves a pending lease to active after PreBind. `Unreserve` rolls a pending lease back and returns capacity. `Abort` releases an active or pending lease after a bind failure. `Evict` releases an active lease and returns capacity. `Reclaim` expires idle leases and returns their capacity in one operation. | `Bind` returns a zero lease for an unknown card or insufficient capacity; `Evict` returns `false` for an unknown or non-active lease; `Activate` and `Unreserve` return `false` for a lease in the wrong state |
-| LeaseManager | The interface's `Acquire` creates an active lease and `Release` moves an active or pending lease to a terminal state. The concrete `lease.Manager` additionally exposes `Reserve`, `Activate`, `Claim`, `Snapshot`, and `Restore` for the reservation and persistence paths. `Reclaim` expires active or pending leases idle for at least the window; it changes lease state only. | `Release` returns `false` for an unknown ID, a non-terminal target state, or a lease already in a terminal state |
+| Executor | `Bind` validates and updates the directory atomically, opens an active lease, and records admission. `Reserve` holds capacity with a pending lease. `Activate` moves a pending lease to active after PreBind. `Unreserve` rolls a pending lease back and returns capacity. The concrete `execute.Executor` also exposes `Abort` to release an active or pending lease after a bind failure; it is not part of the `Executor` interface. `Evict` releases an active lease and returns capacity. `Reclaim` expires idle leases and returns their capacity in one operation. | `Bind` returns a zero lease for an unknown card or insufficient capacity; `Evict` returns `false` for an unknown or non-active lease; `Activate` and `Unreserve` return `false` for a lease in the wrong state |
+| LeaseManager | The interface's `Acquire` creates an active lease and `Release` moves an active or pending lease to a terminal state. The concrete `lease.Manager` additionally exposes `Reserve`, `Activate`, `Claim`, `Snapshot`, and `Restore`; `lease.Store` adds an opt-in single-writer JSON journal and a reload-before-admit conflict check. `Reclaim` expires active or pending leases idle for at least the window; it changes lease state only. | `Release` returns `false` for an unknown ID, a non-terminal target state, or a lease already in a terminal state |
 | Evaluator | `Record` appends an audit event. `Metrics` returns a copy. | A zero event is still recorded |
 
 ## State machine
@@ -93,7 +93,7 @@ A caller that needs an error channel wraps the interface. The core does not intr
 
 `pkg/plugin` composes these interfaces into the scheduler lifecycle: Filter, Score, Reserve, PreBind, Unreserve, and a Bind callback. The core never calls the Kubernetes API.
 
-`LeaseManager` also exposes `Snapshot` and `Restore` for a persistence adapter. `Restore` is for a process restart, not for multi-replica coordination; HA still needs leader election and a shared store.
+`LeaseManager` also exposes `Snapshot` and `Restore` for a persistence adapter. `Restore` is for a process restart, not for multi-replica coordination; HA still needs leader election and a linearizable shared store (the same-host advisory lock covers one shared journal only).
 
 ## Where the implementations live
 

@@ -115,3 +115,17 @@ func TestRestoreDuplicate(t *testing.T) {
 		t.Fatal("duplicate lease IDs must be rejected")
 	}
 }
+
+func TestRestoreRejectsInvalidLease(t *testing.T) {
+	cases := []model.Lease{
+		{ID: "lease-1", State: model.LeaseActive},
+		{ID: "lease-1", State: "bogus", PodID: "pod-0", Placement: model.Placement{CardID: "card-0"}},
+		{ID: "lease-1", State: model.LeaseActive, PodID: "pod-0", Placement: model.Placement{CardID: "card-0"}, MemoryMiB: -1},
+		{ID: "lease-1", State: model.LeaseReleased, PodID: "pod-0", Placement: model.Placement{CardID: "card-0"}, StartMillis: 5, EndMillis: 4},
+	}
+	for _, lease := range cases {
+		if err := New().Restore([]model.Lease{lease}); err == nil {
+			t.Fatalf("invalid lease was accepted: %+v", lease)
+		}
+	}
+}

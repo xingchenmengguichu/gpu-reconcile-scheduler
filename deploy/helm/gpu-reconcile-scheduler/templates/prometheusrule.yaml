@@ -7,6 +7,66 @@ metadata:
     {{- include "gpu-reconcile-scheduler.labels" . | nindent 4 }}
 spec:
   groups:
+    - name: gpu-reconcile-scheduler-recording
+      interval: 30s
+      rules:
+        - record: scheduler:extender_request_rate:5m
+          expr: sum(rate(extender_requests_total[5m]))
+        - record: scheduler:extender_error_ratio:5m
+          expr: >-
+            sum(rate(extender_errors_total[5m]))
+            /
+            clamp_min(sum(rate(extender_requests_total[5m])), 0.001)
+        - record: scheduler:reconcile_reject_ratio:5m
+          expr: >-
+            sum(rate(reconcile_decisions_total{decision="reject"}[5m]))
+            /
+            clamp_min(sum(rate(reconcile_decisions_total[5m])), 0.001)
+        - record: scheduler:admission_request_rate:5m
+          expr: sum(rate(admission_requests_total[5m]))
+        - record: scheduler:admission_error_ratio:5m
+          expr: >-
+            sum(rate(admission_errors_total[5m]))
+            /
+            clamp_min(sum(rate(admission_requests_total[5m])), 0.001)
+    {{- if .Values.admission.enabled }}
+    - name: gpu-reconcile-scheduler-admission
+      interval: 30s
+      rules:
+        - alert: AdmissionDown
+          expr: up{job="admission"} == 0
+          for: 5m
+          labels:
+            severity: critical
+            component: admission
+          annotations:
+            summary: Admission service scrape target is down
+            description: Prometheus has failed to scrape the admission service for 5 minutes.
+            runbook_url: https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#admissiondown
+        - alert: AdmissionNotReady
+          expr: admission_ready == 0
+          for: 5m
+          labels:
+            severity: warning
+            component: admission
+          annotations:
+            summary: Admission service reports not ready
+            description: The admission service has reported not ready for 5 minutes.
+            runbook_url: https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#admissionnotready
+        - alert: AdmissionErrorRateHigh
+          expr: >-
+            sum(rate(admission_errors_total[5m]))
+            /
+            clamp_min(sum(rate(admission_requests_total[5m])), 0.001) > 0.05
+          for: 10m
+          labels:
+            severity: warning
+            component: admission
+          annotations:
+            summary: Admission service error rate is above 5 percent
+            description: More than 5 percent of admission requests returned 400 or above for 10 minutes.
+            runbook_url: https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#admissionerrorratehigh
+    {{- else }}
     - name: gpu-reconcile-scheduler
       interval: 30s
       rules:
@@ -31,7 +91,7 @@ spec:
             description: The extender has seen a stale sample for 5 minutes.
             runbook_url: https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#stalecardtelemetry
         - alert: ExtenderDown
-          expr: up{namespace="{{ .Release.Namespace }}"} == 0
+          expr: up{job="extender"} == 0
           for: 5m
           labels:
             severity: critical
@@ -40,4 +100,5 @@ spec:
             summary: Extender scrape target is down
             description: Prometheus has failed to scrape the extender for 5 minutes.
             runbook_url: https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#extenderdown
+    {{- end }}
 {{- end }}

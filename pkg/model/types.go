@@ -13,15 +13,20 @@ const (
 // Card is one GPU device. Declared and measured values are kept separately;
 // the gap between them is the reason reconciliation exists.
 type Card struct {
-	ID               string
-	Node             string
-	Form             Form
-	SliceCount       int
-	UsedSlices       int
-	MemoryMiB        int64
-	DeclaredFreeMiB  int64
-	MeasuredFreeMiB  int64
-	MeasuredUsedMiB  int64
+	ID              string
+	Node            string
+	Form            Form
+	SliceCount      int
+	UsedSlices      int
+	MemoryMiB       int64
+	DeclaredFreeMiB int64
+	MeasuredFreeMiB int64
+	MeasuredUsedMiB int64
+	// SensitiveUsedMiB is the measured used memory attributed to sensitive
+	// pods. It is a subset of MeasuredUsedMiB and is used to keep noisy pods
+	// away from a card that already hosts sensitive work. A snapshot that does
+	// not carry it leaves it at zero.
+	SensitiveUsedMiB int64
 	MeasuredAtMillis int64
 	Stale            bool
 }
@@ -32,6 +37,19 @@ func (c Card) FreeSlices() int { return c.SliceCount - c.UsedSlices }
 // GapMiB returns declared free memory minus measured free memory. A positive
 // value means the declared view overstates free capacity.
 func (c Card) GapMiB() int64 { return c.DeclaredFreeMiB - c.MeasuredFreeMiB }
+
+// ValidMemorySplit reports whether non-negative free and used memory fit
+// within total without overflowing int64. Use this instead of free+used >
+// total so malformed extreme values cannot wrap around and pass validation.
+func ValidMemorySplit(total, free, used int64) bool {
+	if total < 0 || free < 0 || used < 0 {
+		return false
+	}
+	if free > total || used > total {
+		return false
+	}
+	return used <= total-free
+}
 
 // Pod is a scheduling request.
 type Pod struct {
@@ -85,6 +103,25 @@ type Lease struct {
 	MemoryMiB        int64
 	Slices           int
 	Tenant           string
+	Sensitive        bool
+	// Priority and DeadlineMillis preserve the create-payload fields checked on
+	// request_id replay. Legacy journals omit them; CreateKind records whether
+	// the lease was opened by admit or reserve so the same id cannot replay a
+	// different create operation.
+	Priority       int    `json:"priority,omitempty"`
+	DeadlineMillis int64  `json:"deadline_millis,omitempty"`
+	CreateKind     string `json:"create_kind,omitempty"`
+	// RequestID is the optional caller idempotency key for a create request.
+	// Replaying the same key with the same pod and placement returns the
+	// original lease instead of admitting twice.
+	RequestID string `json:"request_id,omitempty"`
+	// Caller records the authenticated identity that created the lease.
+	Caller string `json:"caller,omitempty"`
+	// LastTransition and LastTransitionRequestID record the most recent
+	// lifecycle transition that carried an idempotency key, so an identical
+	// transition retry can replay the resulting lease.
+	LastTransition          string `json:"last_transition,omitempty"`
+	LastTransitionRequestID string `json:"last_transition_request_id,omitempty"`
 }
 
 // Snapshot is an immutable view of the directory at one instant.

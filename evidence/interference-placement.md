@@ -20,6 +20,13 @@ no accounting gap, so the measured-load difference is what changes the score.
 
 A larger controlled matrix is not reproduced in this repository.
 
+## Baseline
+
+The baseline is first-fit on the declared view: both classes fill the first
+card in arrival order, with no score. The tested path binds the noisy half to
+one card first, then scores each sensitive pod and sends it to the quieter
+card. Both paths use the same pods and card shape.
+
 ## Result
 
 | Path | Sensitive pods on the quiet card |
@@ -52,4 +59,6 @@ Expected line:
 scenario=interference stock_sensitive=0/8 aware_sensitive=8/8
 ```
 
-The scorer is in `pkg/scoring/scoring.go`. The interference weight is configured under `scoring.interference_weight` in `pkg/config/config.go`.
+The scorer is in `pkg/scoring/scoring.go`. The default interference weight is
+in `pkg/config/config.go`; the extender applies `-config` at startup and the
+`/admin/config` store afterwards, with explicit flags taking precedence.

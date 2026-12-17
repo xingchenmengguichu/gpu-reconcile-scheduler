@@ -1,0 +1,157 @@
+package cli
+
+import (
+	"bytes"
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func TestServeRejectsInvalidFlags(t *testing.T) {
+	journal := filepath.Join(t.TempDir(), "leases.json")
+	cases := []struct {
+		name string
+		args []string
+	}{
+		{name: "missing journal", args: []string{"serve"}},
+		{name: "negative margin", args: []string{"serve", "-journal", journal, "-margin-mib", "-1"}},
+		{name: "negative max age", args: []string{"serve", "-journal", journal, "-max-age", "-1s"}},
+		{name: "negative idle after", args: []string{"serve", "-journal", journal, "-idle-after", "-1s"}},
+		{name: "negative retention", args: []string{"serve", "-journal", journal, "-retention", "-1s"}},
+		{name: "sub-millisecond retention", args: []string{"serve", "-journal", journal, "-retention", "1ns"}},
+		{name: "zero interval", args: []string{"serve", "-journal", journal, "-interval", "0s"}},
+		{name: "missing card source", args: []string{"serve", "-journal", journal}},
+		{name: "both snapshot sources", args: []string{"serve", "-journal", journal, "-telemetry-snapshot", "a.json", "-telemetry-dir", "dir"}},
+		{name: "request cards with snapshot", args: []string{"serve", "-journal", journal, "-allow-request-cards", "-telemetry-snapshot", "a.json"}},
+		{name: "missing TLS key", args: []string{"serve", "-journal", journal, "-allow-request-cards", "-tls-cert", "cert.pem"}},
+		{name: "auth token and config", args: []string{"serve", "-journal", journal, "-allow-request-cards", "-auth-token", "secret", "-auth-config", "callers.json"}},
+		{name: "negative audit max bytes", args: []string{"serve", "-journal", journal, "-allow-request-cards", "-audit-max-bytes", "-1"}},
+		{name: "negative audit backups", args: []string{"serve", "-journal", journal, "-allow-request-cards", "-audit-backups", "-1"}},
+		{name: "audit rotation without log", args: []string{"serve", "-journal", journal, "-allow-request-cards", "-audit-max-bytes", "1024"}},
+		{name: "audit rotation without backups", args: []string{"serve", "-journal", journal, "-allow-request-cards", "-audit-log", filepath.Join(t.TempDir(), "events.jsonl"), "-audit-max-bytes", "1024", "-audit-backups", "0"}},
+		{name: "audit compress without rotation", args: []string{"serve", "-journal", journal, "-allow-request-cards", "-audit-log", filepath.Join(t.TempDir(), "events.jsonl"), "-audit-compress"}},
+		{name: "audit compress without log", args: []string{"serve", "-journal", journal, "-allow-request-cards", "-audit-max-bytes", "1024", "-audit-compress"}},
+		{name: "gzip audit log path", args: []string{"serve", "-journal", journal, "-allow-request-cards", "-audit-log", filepath.Join(t.TempDir(), "events.gz")}},
+		{name: "uppercase gzip audit log path", args: []string{"serve", "-journal", journal, "-allow-request-cards", "-audit-log", filepath.Join(t.TempDir(), "events.GZ")}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			if code := Run(tc.args, &stdout, &stderr); code != 2 {
+				t.Fatalf("code = %d, stderr = %s", code, stderr.String())
+			}
+		})
+	}
+}
+
+func TestServeRejectsAdmissionPathCollisions(t *testing.T) {
+	dir := t.TempDir()
+	journal := filepath.Join(dir, "leases.json")
+	audit := filepath.Join(dir, "events.jsonl")
+	sep := string(filepath.Separator)
+	cases := []struct {
+		name string
+		args []string
+	}{
+		{
+			name: "audit equals journal",
+			args: []string{"serve", "-journal", journal, "-allow-request-cards", "-audit-log", journal},
+		},
+		{
+			name: "unclean audit equals journal",
+			args: []string{"serve", "-journal", journal, "-allow-request-cards", "-audit-log", dir + sep + "." + sep + "leases.json"},
+		},
+		{
+			name: "audit equals journal lock",
+			args: []string{"serve", "-journal", journal, "-allow-request-cards", "-audit-log", journal + ".lock"},
+		},
+		{
+			name: "audit equals restore marker",
+			args: []string{"serve", "-journal", journal, "-allow-request-cards", "-audit-log", journal + ".restore-in-progress"},
+		},
+		{
+			name: "journal is audit segment",
+			args: []string{"serve", "-journal", audit + ".1", "-allow-request-cards", "-audit-log", audit},
+		},
+		{
+			name: "journal is compressed audit segment",
+			args: []string{"serve", "-journal", audit + ".12.gz", "-allow-request-cards", "-audit-log", audit},
+		},
+		{
+			name: "unclean journal is audit segment",
+			args: []string{"serve", "-journal", dir + sep + "sub" + sep + ".." + sep + "events.jsonl.1", "-allow-request-cards", "-audit-log", audit},
+		},
+		{
+			name: "snapshot equals journal",
+			args: []string{"serve", "-journal", journal, "-telemetry-snapshot", journal},
+		},
+		{
+			name: "snapshot equals audit log",
+			args: []string{"serve", "-journal", journal, "-telemetry-snapshot", audit, "-audit-log", audit},
+		},
+		{
+			name: "auth config equals journal",
+			args: []string{"serve", "-journal", journal, "-allow-request-cards", "-auth-config", journal},
+		},
+		{
+			name: "tls cert equals journal",
+			args: []string{"serve", "-journal", journal, "-allow-request-cards", "-tls-cert", journal, "-tls-key", filepath.Join(dir, "tls.key")},
+		},
+		{
+			name: "snapshot in audit segment namespace",
+			args: []string{"serve", "-journal", journal, "-telemetry-snapshot", audit + ".1", "-audit-log", audit},
+		},
+		{
+			name: "telemetry dir contains journal json",
+			args: []string{"serve", "-journal", filepath.Join(dir, "snaps", "leases.json"), "-telemetry-dir", filepath.Join(dir, "snaps")},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			if code := Run(tc.args, &stdout, &stderr); code != 2 {
+				t.Fatalf("code = %d, stderr = %s", code, stderr.String())
+			}
+			if !bytes.Contains(stderr.Bytes(), []byte("serve:")) {
+				t.Fatalf("stderr missing serve prefix: %s", stderr.String())
+			}
+		})
+	}
+}
+
+func TestServeRejectsCorruptJournal(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "leases.json")
+	if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	if code := Run([]string{"serve", "-journal", path, "-allow-request-cards"}, &stdout, &stderr); code != 1 {
+		t.Fatalf("code = %d, stderr = %s", code, stderr.String())
+	}
+}
+
+func TestServeRejectsCorruptCallerConfig(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "callers.json")
+	if err := os.WriteFile(path, []byte(`{"callers":`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	journal := filepath.Join(dir, "leases.json")
+	var stdout, stderr bytes.Buffer
+	if code := Run([]string{"serve", "-journal", journal, "-allow-request-cards", "-auth-config", path}, &stdout, &stderr); code != 1 {
+		t.Fatalf("code = %d, stderr = %s", code, stderr.String())
+	}
+}
+
+func TestServeRejectsCorruptAuditLog(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "events.jsonl")
+	if err := os.WriteFile(path, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	journal := filepath.Join(dir, "leases.json")
+	var stdout, stderr bytes.Buffer
+	if code := Run([]string{"serve", "-journal", journal, "-allow-request-cards", "-audit-log", path}, &stdout, &stderr); code != 1 {
+		t.Fatalf("code = %d, stderr = %s", code, stderr.String())
+	}
+}

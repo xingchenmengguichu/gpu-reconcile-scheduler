@@ -6,7 +6,7 @@ Review is how the repository keeps the core small and the claims honest. This pa
 
 A pull request merges only when:
 
-- `ci gate` passes. It aggregates `build and test` (gofmt, vet, race tests, build, docs, demo), `repository guards` (naming, sensitive, links, rulesets, chart version, license), `plugin module` (untagged kube-scheduler module), `lint` (golangci-lint, staticcheck, govulncheck, actionlint, markdownlint), `observability assets` (dashboards, Prometheus rules, Helm, Kustomize, MkDocs), and `dco sign-off`.
+- `ci gate` passes. It aggregates `build and test` (gofmt, vet, race tests, fuzz smoke, build, docs, demo, local loopback smoke), `repository guards` (naming, layout, action pins, sensitive, links, rulesets, chart version, license), `plugin module` (untagged and `k8s`-tagged kube-scheduler module), `dra module`, `lint` (golangci-lint, staticcheck, govulncheck, actionlint, markdownlint), `observability assets` (dashboards, Prometheus rules, Helm, Kustomize, MkDocs), and `dco sign-off`.
 - While the project has one maintainer, the ruleset requires 0 approvals and the owner records a self-review. When a second maintainer joins, one code-owner approval is required; an interface, dependency, or security change needs two.
 - The hand-written diff stays at or below 400 lines, or the pull request explains why it cannot be split.
 - The author signs off (DCO) and the title follows Conventional Commits.

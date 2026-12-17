@@ -1,8 +1,8 @@
 # Observability stack
 
-The local stack runs the extender, the reference exporter, Prometheus,
-Alertmanager, Grafana, and an alert sink. It is a demo and a development aid,
-not a production deployment.
+The local stack runs the extender, the reference exporter, an admission
+service with synthetic traffic, Prometheus, Alertmanager, Grafana, and an
+alert sink. It is a demo and a development aid, not a production deployment.
 
 ## Run
 
@@ -14,13 +14,54 @@ docker compose -f deploy/observability/docker-compose.yaml up -d
 |---|---|
 | <http://127.0.0.1:8080/metrics> | Extender metrics |
 | <http://127.0.0.1:9090/metrics> | Reference core metrics |
+| <http://127.0.0.1:8081/metrics> | Admission metrics (`/healthz`, `/readyz`, `/status`) |
 | <http://127.0.0.1:9091> | Prometheus |
 | <http://127.0.0.1:9093> | Alertmanager |
 | <http://127.0.0.1:3000> | Grafana (anonymous admin in the demo) |
 
+The admission service uses the synthetic snapshot in
+`deploy/observability/admission/snapshot.json` with margin and sample-age
+checks disabled for the demo. `admission-traffic` posts one admitted pod every
+two seconds to exercise the admission API and its recording rules. The whole
+stack is unauthenticated for local use; do not expose it.
+
 Grafana provisions the Prometheus and Alertmanager datasources and loads the
 dashboards from `deploy/dashboards`. The anonymous admin setting is for the
 local stack only; do not copy it into a shared environment.
+
+## Runtime smoke
+
+`hack/observability-smoke.sh` builds and starts the stack, waits for admission,
+Prometheus, Alertmanager, and Grafana, then checks at runtime that:
+
+- all three Prometheus scrape jobs (`extender`, `exporter`, `admission`) are up;
+- all five `scheduler:*` recording rules are loaded and admission metrics
+  records live request traffic;
+- Grafana has the Prometheus/Alertmanager datasources and the provisioned
+  `gpu-reconcile-operations` dashboard;
+- Alertmanager delivers a test alert to `alert-sink`.
+
+```bash
+bash hack/observability-smoke.sh
+REQUIRE_DOCKER=1 bash hack/observability-smoke.sh  # fail instead of skipping
+```
+
+The script uses a dedicated compose project name and removes its containers
+and volumes on exit. It skips with a notice when Docker is unavailable; a local
+skip is not evidence. The recorded synthetic CI run is in
+[observability-live.md](../../evidence/observability-live.md).
+
+## CI live smoke
+
+[`.github/workflows/observability-live.yml`](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/dev/.github/workflows/observability-live.yml)
+runs `REQUIRE_DOCKER=1 bash hack/observability-smoke.sh` on `ubuntu-latest` for
+push/pull-request changes to the observability stack and on manual dispatch,
+then uploads `observability-smoke.log` as the `observability-live-logs`
+artifact. Start it manually from **Actions → observability-live → Run workflow**
+(or `gh workflow run observability-live.yml --ref dev`). The workflow is not
+part of `ci gate`. G-67 is closed by the green `dev` run 50001436649 and the
+synthetic evidence page [observability-live.md](../../evidence/observability-live.md);
+no production/SLA claim is made.
 
 ## Real telemetry
 

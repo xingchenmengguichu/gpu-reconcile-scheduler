@@ -54,9 +54,25 @@ type Plan struct {
 	LeaseIDs   []string
 }
 
+func validMemorySplit(total, free, used int64) bool {
+	if total < 0 || free < 0 || used < 0 {
+		return false
+	}
+	if free > total || used > total {
+		return false
+	}
+	return used <= total-free
+}
+
 // PlanPlacements places every pod or none of them. It works on a local copy of
-// the cards, visits pods in input order, and considers cards in ID order. The
-// returned placements use the same index as the pod slice.
+// the cards. Pods are visited most-constrained-first: the number of cards that
+// pass the gate and feasibility check, ascending, then the original pod index.
+// Cards are considered in ID order. The returned placements use the same index
+// as the pod slice.
+//
+// The ordering is a heuristic, not an exact two-dimensional packing proof. It
+// removes the common greedy false negative where a large pod is placed after a
+// small pod has consumed the only card that could hold it.
 //
 // A pod must pass the reconciliation gate and the feasibility check before it
 // is placed. Capacity consumed by an earlier pod is subtracted from the local
@@ -82,6 +98,12 @@ func PlanPlacements(req Request, gate reconcile.Gate, checker feasibility.Checke
 		if card.ID == "" {
 			return nil, fmt.Errorf("%w: empty card id", ErrInvalidInventory)
 		}
+		if card.SliceCount < 0 || card.UsedSlices < 0 || card.UsedSlices > card.SliceCount ||
+			card.MemoryMiB < 0 || card.DeclaredFreeMiB < 0 || card.MeasuredFreeMiB < 0 || card.MeasuredUsedMiB < 0 ||
+			card.DeclaredFreeMiB > card.MemoryMiB ||
+			!validMemorySplit(card.MemoryMiB, card.MeasuredFreeMiB, card.MeasuredUsedMiB) {
+			return nil, fmt.Errorf("%w: card %q has invalid inventory counters", ErrInvalidInventory, card.ID)
+		}
 		if _, duplicate := cardSeen[card.ID]; duplicate {
 			return nil, fmt.Errorf("%w: duplicate card id %q", ErrInvalidInventory, card.ID)
 		}
@@ -90,8 +112,29 @@ func PlanPlacements(req Request, gate reconcile.Gate, checker feasibility.Checke
 	cards := append([]model.Card(nil), req.Cards...)
 	sort.Slice(cards, func(i, j int) bool { return cards[i].ID < cards[j].ID })
 
-	placements := make([]model.Placement, 0, len(req.Pods))
-	for _, pod := range req.Pods {
+	// Count eligible cards before any placement. The count is only an ordering
+	// hint; capacity is still re-checked for each pod against the updated copy.
+	ordered := make([]int, len(req.Pods))
+	counts := make([]int, len(req.Pods))
+	for i := range ordered {
+		ordered[i] = i
+		for _, card := range cards {
+			if gate.Check(req.Pods[i], card).Admit && checker.Check(req.Pods[i], card).Admit {
+				counts[i]++
+			}
+		}
+	}
+	sort.SliceStable(ordered, func(i, j int) bool {
+		left, right := ordered[i], ordered[j]
+		if counts[left] != counts[right] {
+			return counts[left] < counts[right]
+		}
+		return left < right
+	})
+
+	placements := make([]model.Placement, len(req.Pods))
+	for _, podIndex := range ordered {
+		pod := req.Pods[podIndex]
 		chosen := -1
 		reason := ReasonNoCards
 		for i := range cards {
@@ -115,7 +158,7 @@ func PlanPlacements(req Request, gate reconcile.Gate, checker feasibility.Checke
 			return nil, &UnschedulableError{PodID: pod.ID, Reason: reason}
 		}
 		card := &cards[chosen]
-		placements = append(placements, model.Placement{Node: card.Node, CardID: card.ID})
+		placements[podIndex] = model.Placement{Node: card.Node, CardID: card.ID}
 		card.UsedSlices += pod.Slices
 		card.DeclaredFreeMiB -= pod.MemoryMiB
 		card.MeasuredFreeMiB -= pod.MemoryMiB
@@ -132,8 +175,32 @@ func PlanPlacements(req Request, gate reconcile.Gate, checker feasibility.Checke
 // returns no lease, Reserve rolls back the leases it already opened and returns
 // an error. The caller must treat the group as unplaced.
 func Reserve(exec *execute.Executor, placements []model.Placement, pods []model.Pod, nowMillis int64) (Plan, error) {
+	return reserve(exec, placements, pods, nil, feasibility.Checker{}, nowMillis)
+}
+
+// ReserveWithGate re-checks the reconciliation gate and hard feasibility for
+// each card immediately before reserving it. Use it when planning and
+// reservation are separated in time and the telemetry may have changed.
+func ReserveWithGate(exec *execute.Executor, placements []model.Placement, pods []model.Pod, gate reconcile.Gate, checker feasibility.Checker, nowMillis int64) (Plan, error) {
+	return reserve(exec, placements, pods, &gate, checker, nowMillis)
+}
+
+func reserve(exec *execute.Executor, placements []model.Placement, pods []model.Pod, gate *reconcile.Gate, checker feasibility.Checker, nowMillis int64) (Plan, error) {
+	if exec == nil || exec.Directory == nil || exec.Leases == nil {
+		return Plan{}, fmt.Errorf("gang: executor is incomplete")
+	}
 	if len(placements) != len(pods) {
 		return Plan{}, fmt.Errorf("gang: %d placements for %d pods", len(placements), len(pods))
+	}
+	podSeen := make(map[string]struct{}, len(pods))
+	for i, pod := range pods {
+		if pod.ID == "" {
+			return Plan{}, fmt.Errorf("gang: pod at index %d has no id", i)
+		}
+		if _, duplicate := podSeen[pod.ID]; duplicate {
+			return Plan{}, fmt.Errorf("gang: duplicate pod id %q", pod.ID)
+		}
+		podSeen[pod.ID] = struct{}{}
 	}
 
 	plan := Plan{
@@ -146,12 +213,29 @@ func Reserve(exec *execute.Executor, placements []model.Placement, pods []model.
 			Unreserve(exec, plan.LeaseIDs, nowMillis)
 			return Plan{}, fmt.Errorf("gang: pod %q: card %q not found", pods[i].ID, placement.CardID)
 		}
+		if placement.CardID == "" || placement.Node != card.Node {
+			Unreserve(exec, plan.LeaseIDs, nowMillis)
+			return Plan{}, fmt.Errorf("gang: pod %q: placement node %q does not match card %q node %q", pods[i].ID, placement.Node, placement.CardID, card.Node)
+		}
 		if card.FreeSlices() < pods[i].Slices || card.DeclaredFreeMiB < pods[i].MemoryMiB || card.MeasuredFreeMiB < pods[i].MemoryMiB {
 			Unreserve(exec, plan.LeaseIDs, nowMillis)
 			return Plan{}, fmt.Errorf(
 				"gang: pod %q: card %q has %d free slices, %d declared MiB, and %d measured MiB",
 				pods[i].ID, placement.CardID, card.FreeSlices(), card.DeclaredFreeMiB, card.MeasuredFreeMiB,
 			)
+		}
+		if gate != nil {
+			if decision := gate.Check(pods[i], card); !decision.Admit {
+				Unreserve(exec, plan.LeaseIDs, nowMillis)
+				return Plan{}, fmt.Errorf("gang: pod %q: gate rejected card %q: %s", pods[i].ID, card.ID, decision.Reason)
+			}
+		}
+		// Feasibility is always checked. Reserve (the ungated path) must not
+		// skip the stale, slice, and declared-memory checks just because the
+		// caller did not pass a gate.
+		if decision := checker.Check(pods[i], card); !decision.Admit {
+			Unreserve(exec, plan.LeaseIDs, nowMillis)
+			return Plan{}, fmt.Errorf("gang: pod %q: card %q failed feasibility: %s", pods[i].ID, card.ID, decision.Reason)
 		}
 		lease := exec.Reserve(pods[i], placement, nowMillis)
 		if lease.ID == "" {
@@ -163,32 +247,22 @@ func Reserve(exec *execute.Executor, placements []model.Placement, pods []model.
 	return plan, nil
 }
 
-// Activate promotes every pending lease to active. It validates the whole set
-// before changing any state, so one unknown or non-pending lease leaves the
-// group pending and returns false.
+// Activate promotes every pending lease to active atomically. If any lease is
+// unknown, duplicated, or non-pending, none are activated and the group stays
+// pending.
 func Activate(exec *execute.Executor, leaseIDs []string, nowMillis int64) bool {
-	seen := make(map[string]struct{}, len(leaseIDs))
-	for _, leaseID := range leaseIDs {
-		if _, duplicate := seen[leaseID]; duplicate {
-			return false
-		}
-		seen[leaseID] = struct{}{}
-		lease, ok := exec.Leases.Get(leaseID)
-		if !ok || lease.State != model.LeasePending {
-			return false
-		}
+	if exec == nil || exec.Leases == nil {
+		return false
 	}
-	for _, leaseID := range leaseIDs {
-		if !exec.Activate(leaseID, nowMillis) {
-			return false
-		}
-	}
-	return true
+	return exec.ActivateAll(leaseIDs, nowMillis)
 }
 
 // Unreserve rolls back every pending lease in reverse order. Leases that are
 // unknown or already terminal are skipped.
 func Unreserve(exec *execute.Executor, leaseIDs []string, nowMillis int64) {
+	if exec == nil || exec.Directory == nil || exec.Leases == nil {
+		return
+	}
 	for i := len(leaseIDs) - 1; i >= 0; i-- {
 		exec.Unreserve(leaseIDs[i], nowMillis)
 	}

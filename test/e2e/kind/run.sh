@@ -9,7 +9,8 @@
 #   CLUSTER_NAME        kind cluster name (default gpu-reconcile-e2e)
 #   NAMESPACE           namespace for the extender and scheduler
 #   IMAGE               extender image tag (default gpu-reconcile-scheduler:e2e)
-#   SCHEDULER_IMAGE     kube-scheduler image
+#   SCHEDULER_IMAGE     kube-scheduler image (default kube-scheduler:v1.35.8)
+#   NODE_IMAGE          kind node image (default kindest/node:v1.35.8, digest pinned)
 #   SKIP_CLUSTER_CREATE set to 1 when the cluster already exists
 #   KEEP_CLUSTER        set to 1 to keep the cluster after the run
 set -euo pipefail
@@ -17,7 +18,8 @@ set -euo pipefail
 CLUSTER_NAME="${CLUSTER_NAME:-gpu-reconcile-e2e}"
 NAMESPACE="${NAMESPACE:-gpu-reconcile-system}"
 IMAGE="${IMAGE:-gpu-reconcile-scheduler:e2e}"
-SCHEDULER_IMAGE="${SCHEDULER_IMAGE:-registry.k8s.io/kube-scheduler:v1.31.14}"
+SCHEDULER_IMAGE="${SCHEDULER_IMAGE:-registry.k8s.io/kube-scheduler:v1.35.8@sha256:f4334826c53876b700f73cd06a69c405c6f882a4116c5813786e046ee6eca1ac}"
+NODE_IMAGE="${NODE_IMAGE:-kindest/node:v1.35.8@sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0}"
 SKIP_CLUSTER_CREATE="${SKIP_CLUSTER_CREATE:-0}"
 KEEP_CLUSTER="${KEEP_CLUSTER:-0}"
 
@@ -43,6 +45,7 @@ validate_dns_name CLUSTER_NAME "$CLUSTER_NAME"
 validate_dns_name NAMESPACE "$NAMESPACE"
 validate_image IMAGE "$IMAGE"
 validate_image SCHEDULER_IMAGE "$SCHEDULER_IMAGE"
+validate_image NODE_IMAGE "$NODE_IMAGE"
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 cd "$root"
@@ -54,7 +57,12 @@ for tool in docker kind kubectl curl base64; do
   fi
 done
 
-tmp="$(mktemp -d)"
+# Isolate kubectl from the operator's default kubeconfig, like the capacity,
+# collector, and DRA scripts. A local e2e must never act on the current context.
+KUBECONFIG_DIR="$(mktemp -d)"
+export KUBECONFIG="${KUBECONFIG_DIR}/kubeconfig"
+tmp="$KUBECONFIG_DIR/work"
+mkdir -p "$tmp"
 created_cluster=0
 pf_pid=""
 cleanup() {
@@ -64,7 +72,7 @@ cleanup() {
   if [ "$created_cluster" = "1" ] && [ "$KEEP_CLUSTER" != "1" ]; then
     kind delete cluster --name "$CLUSTER_NAME" >/dev/null 2>&1 || true
   fi
-  rm -rf "$tmp"
+  rm -rf "$KUBECONFIG_DIR"
 }
 trap cleanup EXIT
 
@@ -73,8 +81,10 @@ if ! kind get clusters 2>/dev/null | grep -qx "$CLUSTER_NAME"; then
     echo "e2e: cluster $CLUSTER_NAME does not exist and SKIP_CLUSTER_CREATE=1" >&2
     exit 1
   fi
-  kind create cluster --name "$CLUSTER_NAME" --wait 180s
+  kind create cluster --name "$CLUSTER_NAME" --image "$NODE_IMAGE" --wait 180s
   created_cluster=1
+else
+  kind export kubeconfig --name "$CLUSTER_NAME" --kubeconfig "$KUBECONFIG"
 fi
 
 echo "e2e: building and loading the extender image"
@@ -188,7 +198,7 @@ spec:
   restartPolicy: Never
   containers:
     - name: app
-      image: registry.k8s.io/pause:3.9
+      image: registry.k8s.io/pause:3.9@sha256:7031c1b283388d2c2e09b57badb803c05ebed362dc88d84b480cc47f72a21097
       resources:
         requests:
           nvidia.com/gpu: "1"
@@ -206,7 +216,7 @@ spec:
   restartPolicy: Never
   containers:
     - name: app
-      image: registry.k8s.io/pause:3.9
+      image: registry.k8s.io/pause:3.9@sha256:7031c1b283388d2c2e09b57badb803c05ebed362dc88d84b480cc47f72a21097
       resources:
         requests:
           nvidia.com/gpu: "1"

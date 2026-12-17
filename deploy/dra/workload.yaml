@@ -1,0 +1,117 @@
+# Conformance workload: three one-device claims. On a single-node cluster
+# (two devices) the first two pods run and the third stays unallocated; on a
+# two-node cluster (four devices) all three run and span both nodes. Each pod
+# asserts its device through the CDI mount and env.
+apiVersion: resource.k8s.io/v1
+kind: ResourceClaim
+metadata:
+  name: fake-gpu-1
+  namespace: dra-driver
+spec:
+  devices:
+    requests:
+      - name: gpu
+        exactly:
+          deviceClassName: gpu-reconcile
+---
+apiVersion: resource.k8s.io/v1
+kind: ResourceClaim
+metadata:
+  name: fake-gpu-2
+  namespace: dra-driver
+spec:
+  devices:
+    requests:
+      - name: gpu
+        exactly:
+          deviceClassName: gpu-reconcile
+---
+apiVersion: resource.k8s.io/v1
+kind: ResourceClaim
+metadata:
+  name: fake-gpu-3
+  namespace: dra-driver
+spec:
+  devices:
+    requests:
+      - name: gpu
+        exactly:
+          deviceClassName: gpu-reconcile
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: dra-conformance-1
+  namespace: dra-driver
+  labels:
+    app: dra-conformance
+spec:
+  restartPolicy: Never
+  # Allow the control-plane node in a two-node kind cluster to host workload
+  # pods; the driver DaemonSet already tolerates the same taint.
+  tolerations:
+    - key: node-role.kubernetes.io/control-plane
+      operator: Exists
+      effect: NoSchedule
+  resourceClaims:
+    - name: gpu
+      resourceClaimName: fake-gpu-1
+  containers:
+    - name: test
+      image: dra-workload:e2e
+      command: ["sh", "-c", "echo DEVICE=$GPU_RECONCILE_FAKE_DEVICE CLAIM=$GPU_RECONCILE_CLAIM; cat /dev/gpu-reconcile-fake-$GPU_RECONCILE_FAKE_DEVICE >/dev/null && echo MOUNT_OK; sleep 300"]
+      resources:
+        claims:
+          - name: gpu
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: dra-conformance-2
+  namespace: dra-driver
+  labels:
+    app: dra-conformance
+spec:
+  restartPolicy: Never
+  # Allow the control-plane node in a two-node kind cluster to host workload
+  # pods; the driver DaemonSet already tolerates the same taint.
+  tolerations:
+    - key: node-role.kubernetes.io/control-plane
+      operator: Exists
+      effect: NoSchedule
+  resourceClaims:
+    - name: gpu
+      resourceClaimName: fake-gpu-2
+  containers:
+    - name: test
+      image: dra-workload:e2e
+      command: ["sh", "-c", "echo DEVICE=$GPU_RECONCILE_FAKE_DEVICE CLAIM=$GPU_RECONCILE_CLAIM; cat /dev/gpu-reconcile-fake-$GPU_RECONCILE_FAKE_DEVICE >/dev/null && echo MOUNT_OK; sleep 300"]
+      resources:
+        claims:
+          - name: gpu
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: dra-conformance-3
+  namespace: dra-driver
+  labels:
+    app: dra-conformance
+spec:
+  restartPolicy: Never
+  # Allow the control-plane node in a two-node kind cluster to host workload
+  # pods; the driver DaemonSet already tolerates the same taint.
+  tolerations:
+    - key: node-role.kubernetes.io/control-plane
+      operator: Exists
+      effect: NoSchedule
+  resourceClaims:
+    - name: gpu
+      resourceClaimName: fake-gpu-3
+  containers:
+    - name: test
+      image: dra-workload:e2e
+      command: ["sh", "-c", "echo DEVICE=$GPU_RECONCILE_FAKE_DEVICE CLAIM=$GPU_RECONCILE_CLAIM; cat /dev/gpu-reconcile-fake-$GPU_RECONCILE_FAKE_DEVICE >/dev/null && echo MOUNT_OK; sleep 300"]
+      resources:
+        claims:
+          - name: gpu

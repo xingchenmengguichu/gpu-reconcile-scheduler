@@ -1,14 +1,23 @@
 // Package scoring ranks feasible cards.
 package scoring
 
-import "github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
+import (
+	"math"
+
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
+)
 
 // Weights controls the contribution of each signal. A zero weight removes the
 // signal; if every weight is zero the score is zero.
 type Weights struct {
-	Interference  float64
-	Accounting    float64
-	Fragmentation float64
+	Interference float64
+	// Gap penalizes a card whose declared free memory overstates the measured
+	// value.
+	Gap float64
+	// Packing rewards the best-fit card: the one that is fullest after the
+	// placement while still fitting. A high value keeps small pods off empty
+	// large cards so a large pod can still use them.
+	Packing float64
 }
 
 // Scorer implements the Scorer interface. Higher is better, and the result is
@@ -17,33 +26,52 @@ type Scorer struct {
 	Weights Weights
 }
 
-// Score returns a 0..100 score for placing the pod on the card. An invalid card
-// or request scores 0, so an unknown or malformed card cannot outrank a healthy
-// one.
+// Score returns a 0..100 score for placing the pod on the card. A card that
+// cannot hold the request, an invalid card, or a malformed request scores 0,
+// so a score never overrides a hard constraint.
 func (s Scorer) Score(pod model.Pod, card model.Card) float64 {
 	if card.MemoryMiB <= 0 || card.SliceCount <= 0 || pod.Slices < 0 || pod.MemoryMiB < 0 {
 		return 0
 	}
-	// The interference term is a policy input: a sensitive workload prefers a
-	// card with low measured used memory, while a non-sensitive workload is
-	// neutral on this signal. Accounting and fragmentation still apply to both.
-	interference := 100.0
+	if pod.Slices > card.FreeSlices() {
+		return 0
+	}
+	// A score must never override a memory hard constraint. Check both views so
+	// a declared fit on a card with no measured room (or the reverse) scores 0.
+	if pod.MemoryMiB > card.DeclaredFreeMiB || pod.MemoryMiB > card.MeasuredFreeMiB {
+		return 0
+	}
+	if s.Weights.Interference < 0 || s.Weights.Gap < 0 || s.Weights.Packing < 0 {
+		return 0
+	}
+
+	// The interference term is a policy input. A sensitive workload prefers a
+	// card with low measured used memory. A non-sensitive workload avoids a
+	// card that already hosts sensitive work, so a later noisy pod cannot undo
+	// an earlier isolation decision.
+	var interference float64
 	if pod.Sensitive {
 		projected := card.MeasuredUsedMiB + pod.MemoryMiB
 		if projected > card.MemoryMiB {
 			projected = card.MemoryMiB
 		}
 		interference = clamp(100 - float64(projected)*100/float64(card.MemoryMiB))
+	} else {
+		interference = clamp(100 - float64(card.SensitiveUsedMiB)*100/float64(card.MemoryMiB))
 	}
-	accounting := clamp(100 - float64(card.GapMiB())*100/float64(card.MemoryMiB))
-	fragmentation := clamp(float64(card.FreeSlices()-pod.Slices) * 100 / float64(card.SliceCount))
-	total := s.Weights.Interference + s.Weights.Accounting + s.Weights.Fragmentation
-	if total <= 0 {
+	gap := clamp(100 - float64(card.GapMiB())*100/float64(card.MemoryMiB))
+	packing := clamp(float64(card.UsedSlices+pod.Slices) * 100 / float64(card.SliceCount))
+	total := s.Weights.Interference + s.Weights.Gap + s.Weights.Packing
+	if total <= 0 || math.IsNaN(total) || math.IsInf(total, 0) {
 		return 0
 	}
-	return (s.Weights.Interference*interference +
-		s.Weights.Accounting*accounting +
-		s.Weights.Fragmentation*fragmentation) / total
+	score := (s.Weights.Interference*interference +
+		s.Weights.Gap*gap +
+		s.Weights.Packing*packing) / total
+	if math.IsNaN(score) || math.IsInf(score, 0) {
+		return 0
+	}
+	return clamp(score)
 }
 
 func clamp(v float64) float64 {

@@ -1,0 +1,109 @@
+# DRA driver (conformance fixture)
+
+A kubelet Dynamic Resource Allocation driver built on the repository's
+allocation core (`pkg/dra`, see [the DRA core design](../../docs/architecture/dra-core.md)).
+This plugin is a **nested Go
+module**: it carries the Kubernetes dependencies (`k8s.io/api`,
+`k8s.io/apimachinery`, `k8s.io/client-go`, `k8s.io/kubelet`,
+`google.golang.org/grpc`) so the root module stays dependency-free.
+
+## What it does
+
+1. **Registers with kubelet**: one unix socket in the kubelet plugin
+   directory serves both `pluginregistration.Registration` and
+   `dra.v1.DRAPlugin`; `PluginInfo.Endpoint` is empty, which upstream
+   kubelet resolves by reusing the registration socket.
+2. **Publishes a ResourceSlice** per node (`resource.k8s.io/v1`): pool
+   name = node name, one slice per pool. The allocation core owns the pool
+   generation; the publisher adopts the stored slice generation or replaces
+   the pool at a newer generation when the device set changes. While any
+   prepared claim is recorded, the publisher refuses a device-set change or
+   generation bump instead of dropping old-generation state, so a pre-restart
+   container's device cannot be freed or reused. If kubelet removes the slice
+   while the plugin is deregistered, the publisher rebuilds it at the common
+   generation recorded by the prepared claims when the desired device set
+   still contains every recorded device; mixed generations or missing devices
+   fail closed. A concurrent create race (`AlreadyExists`) is retried so the
+   stored generation and device set are compared/updated instead of being
+   reported as success.
+3. **Prepares claims**: on `NodePrepareResources` the driver reads the
+   scheduler's `AllocationResult`, and for each result naming this driver it
+   pins that exact device in the allocation core — exclusivity, health,
+   readiness, pool identity, and capacity are all enforced by `pkg/dra`.
+   Each prepared device yields a CDI device ID
+   `<driver>/gpu=<device>`.
+4. **Writes CDI spec files**: one atomically written YAML file per claim in
+   the CDI directory; a device maps to one env var and one injected device
+   node. The node must pre-create the stand-in character devices
+   (`/dev/gpu-reconcile-fake-<device>`, character device `1:3` by default);
+   CDI injects them under the same path because CDI device nodes cannot be
+   renamed. The kind conformance script creates them with `mknod`.
+   `NodeUnprepareResources` removes the CDI spec, then removes the persisted
+   state entries, and only then releases the devices. A CDI or state-removal
+   failure returns a per-claim error and keeps the claim allocated so the
+   kubelet retry can finish without leaving stale state that could resurrect a
+   released device.
+5. **Persists prepared claims**: every prepare appends one entry to a JSON
+   state file next to the plugin socket (`-state-file`), and every unprepare
+   removes the entries. On restart the driver replays the entries through the
+   allocation core's pinned path and rewrites one complete CDI spec per claim
+   containing every valid device (a multi-device claim is not overwritten one
+   device at a time), so a restart neither frees a device a running container
+   still uses nor loses a prepared claim. Recovery validates every entry
+   against the active pool generation and device set before allocating
+   anything; an unknown device, stale generation, or duplicate device across
+   claims fails closed and preserves the state entries and CDI specs for
+   operator resolution instead of dropping them. Kubelet must unprepare old
+   claims before a device-set change can proceed. A corrupt state file fails
+   reads and writes closed rather than being silently rewritten. A prepare
+   that fails partway releases its allocations and removes its partial CDI
+   spec and state entries; it never reports success with an incomplete
+   recovery record.
+
+## Scope and limits
+
+- The devices are synthetic. There is no real GPU: a prepared container gets
+  an env var and one stand-in character device node. This proves the
+  scheduler → driver → kubelet → CDI → runtime path, nothing about hardware.
+- The driver is a single in-memory replica with a file-backed prepared-claim
+  journal. There is no leader election and no reclaim controller; a node
+  restart clears the state file and the stand-in device nodes, so kubelet
+  re-prepares everything after such a restart.
+- Publishing the same device set keeps the slice generation. A changed device
+  set (for example a different `-device-count`) is refused while any prepared
+  claim is recorded; after those claims are unprepared, a restart replaces the
+  allocator pool at generation+1 so the slice and allocation core cannot
+  disagree. The driver DaemonSet runs as non-root UID 65532 with a read-only
+  root filesystem and `RuntimeDefault` seccomp; a narrow root initContainer with
+  only CAP_CHOWN creates and hands the node's plugin-registry and CDI host
+  directories to that UID before the driver starts (the kind e2e scripts no
+  longer pre-chown them).
+- `NodePrepareResources` errors are per-claim strings in the response, which
+  is the kubelet retry contract.
+
+## Build and conformance
+
+```bash
+cd plugins/dra-driver
+go test ./...                      # unit + gRPC-over-socket conformance
+docker build -f deploy/images/Dockerfile.dra-driver -t dra-driver:dev .
+bash test/e2e/dra/run.sh           # kind single-node conformance (docker, kind, kubectl)
+bash test/e2e/dra/run-multi.sh     # kind two-node conformance
+```
+
+The kind run uses the Kubernetes 1.35 GA DRA defaults (`DynamicResourceAllocation`
+is locked on, `resource.k8s.io/v1` is served by default), patches containerd's
+CDI support on, deploys the driver DaemonSet plus RBAC, a DeviceClass, a
+ResourceClaim with the `exactly` request schema, and a test pod, and asserts the
+pod runs with the injected device node and env in place, then asserts a second
+claim stays Pending once both devices are held. Before restarting the driver it
+removes the host CDI specs so recovery must reconstruct them from the persisted
+state, and it asserts the old pods stay Running while a device-set change
+(`-device-count=1`) is refused without changing the slice generation, state, or
+CDI specs; restoring `-device-count=2` recovers the original claims. A second
+script, `test/e2e/dra/run-multi.sh`, runs the same stack on a two-node cluster
+(`deploy/dra/kind-config-multi.yaml`): one driver replica and one node-named
+ResourceSlice per node, four devices across two pools, and a three-pod workload
+that spans both nodes (`multi-node DRA conformance passed`). The kind node image
+is the digest-pinned `kindest/node:v1.35.8`; the module pins all `k8s.io/*`
+dependencies to v0.35.12.

@@ -3,7 +3,7 @@
 > Reconcile the books before scheduling.
 
 [![ci](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/actions/workflows/ci.yml)
-[![go](https://img.shields.io/badge/go-1.27-00ADD8)](https://go.dev)
+[![go](https://img.shields.io/badge/go-1.24%2B-00ADD8)](https://go.dev)
 [![license](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 [![status](https://img.shields.io/badge/status-research%20prototype-orange)](#status)
 
@@ -37,7 +37,13 @@ The pod waits. When the holder releases, the same pod is admitted. The rest of t
 | Lease every occupancy | Every bind opens a lease; complete, evict, or reclaim moves it to a terminal state and returns the capacity | `pkg/lease`, `pkg/execute` |
 | Account fairness over the run | Allocate from cumulative usage, not from one instant's share | `pkg/ledger` |
 
-A score never overrides a hard constraint. A stale card is rejected, not guessed.
+A hard constraint is checked before a score is used. A stale card is rejected, not guessed. The scorer's memory hard constraint and the gang reservation feasibility path have regression tests (G-17, G-18).
+
+The standard HTTP extender applies the gate and the score. The single-writer
+`serve` admission service can persist and reclaim journaled leases with a
+trusted snapshot source; the reference simulator/exporter still own the
+lease/reclaim/ledger demonstrations, and the extender does not create leases or
+consume the ledger.
 
 ## Proof in 60 seconds
 
@@ -47,30 +53,32 @@ cd gpu-reconcile-scheduler
 make demo
 ```
 
-The demo runs four deterministic scenarios and a hardware-anchor arithmetic
+The demo runs five deterministic scenarios and a hardware-anchor arithmetic
 replay. It needs no GPU and no cluster. The scorecard translates the output into
 the question each scenario answers:
 
 | Question | Baseline | With the loop | What the change means |
 |---|---|---|---|
-| How many pods get placed? | 4 of 8 pods | 8 of 8 pods | Same 4 cards and 8 pods. The stock path leaves half the pods unplaced; the gate waits for the holder to release and places all 8. |
+| How many pods start on the first pass? | 4 of 8 | 0 of 8 | Same 4 cards, 8 pods, release point, and retry budget. The stock path binds on the declared view; the gate defers every bind until the holder releases. |
+| How many pods fail the measured startup check? | 4 | 0 | The stock path binds four pods that cannot start; the gate avoids those failures. Both paths eventually start 8 of 8, so the gain is fewer failed starts, not more eventual placement. |
 | How many sensitive pods are isolated on a quiet card? | 0 of 8 pods | 8 of 8 pods | The stock path mixes sensitive and noisy pods; the score moves sensitive pods to the quiet card. |
 | How much capacity comes back? | lease stays active | 2 GiB returned | One 2 GiB lease is idle for 10 seconds; reclaim expires it and returns the capacity to the card. |
 | How far from the target share? | 8.33 pp | 1.67 pp | Maximum deviation from a 50/30/20 target over a fixed 12-round trace. Lower is better. |
 
-On the same simulated cards, the loop doubles the number of placed pods, isolates all eight sensitive pods, returns 2 GiB from one idle lease, and cuts the fairness error by about 80%. The scenarios are small; the direction and the mechanism are the point.
+On the same simulated cards, the loop removes four avoidable startup failures, isolates all eight sensitive pods, returns 2 GiB from one idle lease, and cuts the fairness error by about 80%. Eventual placement is 8 of 8 in both paths; the gate trades a wait for zero failed starts. The scenarios are small; the direction and the mechanism are the point.
 
 Every scenario line is printed by the demo. The reclaim baseline is the same lease without reclaim; the demo exercises the reclaim path. Percentages and GiB values are arithmetic on the printed lines. The raw output:
 
 <details>
-<summary>Raw demo output</summary>
+<summary>Raw demo output (excerpt)</summary>
 
 ```text
-scenario=reconcile-gate stock_placed=4/8 stock_unplaced=4 reconcile_placed=8/8 reconcile_unplaced=0
+scenario=reconcile-gate stock_started=8/8 stock_startup_failures=4 gate_started=8/8 gate_startup_failures=0
 scenario=interference stock_sensitive=0/8 aware_sensitive=8/8
 scenario=reclaim active_before=1 reclaimed=1 free_mib=6144->8192
 scenario=ledger instantaneous=8.33pp cumulative=1.67pp
 scenario=real-gap H=0..6144 gap=1088+H spearman=1.0
+scenario=dense pods=5000 cards=80 declared_started=5000 declared_startup_failures=8690 gate_started=5000 gate_startup_failures=0 scored_started=5000 scored_startup_failures=0
 ```
 
 </details>
@@ -79,15 +87,16 @@ The `real-gap` scenario also prints one line per hidden hold, from `H=0MiB gap=1
 
 | Scenario | Setup | What it isolates |
 |---|---|---|
-| `reconcile` | 4 cards, 8 pods of 3.7 GiB; declared 8 GiB, measured 4 GiB; margin 0.5 GiB | The admission rule; output label `reconcile-gate` |
+| `reconcile` | 4 cards, 8 pods of 3.7 GiB; declared 8 GiB, measured 4 GiB; margin 0.5 GiB | The admission timing and startup-failure count; output label `reconcile-gate` |
 | `interference` | 2 cards, 16 pods, half sensitive | The neighbor choice |
 | `reclaim` | One 2 GiB lease, idle for 10 s | The terminal state and capacity return |
 | `ledger` | 3 tenants, 12 rounds, target 50/30/20 | Cumulative versus stale-sample accounting |
+| `dense` | 5,000 pods, 80 small cards, 512 MiB hidden hold | Dense admission and Packing at fleet scale |
 | `real-gap` | `1088 + H` MiB replay | The declared-versus-measured gap arithmetic |
 
-Two additional capability demos are not part of `make demo`: `sim -scenario preempt` prints a victim plan, and `sim -scenario gang` prints an all-or-none placement result.
+Three additional capability demos are not part of `make demo`: `sim -scenario preempt` prints a victim plan, `sim -scenario gang` prints an all-or-none placement result, and `sim -scenario trace` replays a 1,000-pod deterministic trace.
 
-The baseline and with-loop columns in each row use the same cards and pods; only the admission rule or the score changes. The gain comes from the decision, not from more hardware.
+The baseline and with-loop columns in each row use the same cards, pods, release point, and retry budget; only the admission rule or the score changes. The gain comes from the decision, not from more hardware.
 
 ### What the demo does not show
 
@@ -107,8 +116,10 @@ Each evidence page states the setup, the result, and the boundary. Read [evidenc
 The core vocabulary follows Kubernetes scheduling. The HTTP decision service
 exposes two surfaces: a card-based protocol for a controller that already knows
 the cards, and the standard kube-scheduler extender protocol under `/extender`
-for an upstream scheduler. The framework adapter remains a scaffold, and the
-extender does not choose or attach a device. The seven-stage split is this
+for an upstream scheduler. The tagged framework adapter implements PreFilter,
+Filter, Score, Reserve, PreBind, Unreserve, and Bind over an injected
+CardSource; it is tested in CI but has no real kube-scheduler cluster run or
+device enforcement. The extender does not choose or attach a device. The seven-stage split is this
 project's structure; the contribution is the reconciliation gate and the
 occupancy contract, not a new scheduling algorithm.
 
@@ -117,17 +128,24 @@ occupancy contract, not a new scheduling algorithm.
 | Component | State | Notes |
 |---|---|---|
 | Reference core and simulator | stable | deterministic, no cluster required |
-| Core exporter (reference) | stable | scenario and snapshot-file sources; a production adapter replaces it |
-| Plugin core (scheduler-agnostic) | stable | Filter, Score, Reserve, PreBind, Unreserve, Bind callback |
+| Core exporter (reference) | beta | scenario and snapshot-file sources; a production adapter replaces it |
+| Plugin core (scheduler-agnostic) | beta | Filter, Score, Reserve, PreBind, Unreserve, Bind callback |
 | HTTP decision service | beta | card-based filter, prioritize, and preemption planning; no bind |
-| Standard kube-scheduler extender | beta | `/extender/{filter,prioritize,preempt}`; node-level, needs a telemetry snapshot; no device enforcement |
-| Gang and preemption planning | beta | all-or-none placement and victim selection; not wired to a cluster |
+| Admission service | beta | single-writer journal-backed HTTP API (`serve`) with trusted snapshot checks, named callers/tenant allow-lists, per-lease ownership, tenant-scoped `/status`, commit-time freshness, create/transition `request_id` idempotency and compaction tombstones, lifecycle/reclaim/retention, bounded operation timeouts/HTTP 503 busy mapping, bounded rotatable audit log with crash-recoverable optional gzip segments, bounded readiness/audit health, staged offline backup/verify/restore with rollback marker and stale-segment checks, Prometheus metrics, Go client and adapter lease delegation with local completion/reclaim helpers, Helm/kustomize PVC and named-caller/TLS overlays; no HA |
+| Standard kube-scheduler extender | beta | `/extender/{filter,prioritize,preempt}`; node-level, needs a telemetry snapshot; Kubernetes sidecar/overhead pod conversion and annotation lower bounds; no device enforcement |
+| Gang and preemption planning | beta | all-or-none placement, victim selection, and a transactional executor over injected hooks; not wired to a cluster |
+| DRA driver (fixture) | prototype | `plugins/dra-driver`: Kubernetes 1.35 GA `resource.k8s.io/v1`/`dra.v1`, ResourceSlice, CDI, kubelet registration; single/two-node kind conformance; synthetic devices |
 | Partition planner | prototype | placement plans only; DRA and CDI are not implemented |
-| CLI and MCP server | beta | one binary, read-only MCP tools |
+| CLI and MCP server | beta | one binary, read-only MCP tools, capacity audit, plus `recover` and the single-writer `serve` admission API |
 | Observability stack | beta | Prometheus, Alertmanager, Grafana, file telemetry, runbook |
-| Operator console | beta | separate admin listener, disabled by default; margin, age, weights, gate switch |
-| kube-scheduler adapter | scaffold | framework adapter; needs the kube-scheduler dependency |
+| Operator console | beta | separate admin listener, disabled by default; optional ingest-only telemetry token; margin, age, weights, gate switch |
+| Telemetry collector | beta | `telemetry collect` and Helm DaemonSet; optional ingest-only admin credential; local/CI kind e2e checks the admin push and filter path; image not published |
+| kube-scheduler adapter | alpha | tagged adapter implements PreFilter validation/caching, Kubernetes sidecar/overhead conversion with annotation lower bounds, and hooks over a CardSource with CI tests; no real cluster run or device enforcement |
 | Real GPU cluster | not yet | single-card anchor only; no production claim |
+
+> Known gaps and their current status are maintained in the [gap register](docs/operations/gap-register.md) and summarized in the [assessment](docs/architecture/assessment-2026-12.md). The earlier P0 findings F-01, F-02, F-03, and F-04 have regression tests (G-17, G-18, G-19, G-22); G-43–G-66 cover admission caller identity/create and transition idempotency, client/adapter lease delegation and local lifecycle helpers, the restorable/crash-recoverable rotatable audit log and backup CLI, Helm/kustomize named-caller/TLS parity, optional admin/collector TLS, tenant-scoped status, commit-time freshness and named-caller disclosure minimization, compaction request-id tombstones, bounded readiness/audit health and ordinary operation timeouts, pod conversion parity, admin ingest-token separation, strict offline upstream protocol validation and raw-log scoring, concurrent and restart-cutover loopback admission evidence, snapshot-aware recovery/revision fencing, adapter retry/pending hardening, DRA multi-device recovery, preempt/gang validation, shared Helm recording rules, and a Kubernetes 1.35 matrix across modules, chart, and kind fixtures. G-97 is closed by action/base-image pins, clean unsuppressed nested govulncheck scans, and the recorded release-environment reviewer; G-33 is an owner-accepted external-scan limitation (not a security certification). The largest remaining gaps are real telemetry and cluster validation (G-04, G-16), real GPU DRA/MIG (G-05), the unrun upstream comparison (G-06), the registry/release path (G-07), and etcd-based leader election/fencing for HA (G-26). G-67 is closed by the synthetic live-stack run recorded in [evidence/observability-live.md](evidence/observability-live.md); G-93–G-96 close the round-6 core, adapter, evidence, and CI/release hardening.
+
+Branch, release, and build state (2026-12-17): `VERSION` is 0.0.7 and the owner approved cutting v0.0.7 as a GitHub Release without a registry push; `main` is updated from `dev` for that release. v0.0.6 remains the previously published release. CI tests with Go 1.27.5; the `go 1.24+` badge covers the root module (Go 1.24), while `plugins/kube-scheduler`, `plugins/dra-driver`, and `backends/etcd` declare Go 1.26 (`golang.org/x/net` v0.64.0; `make verify-plugins` needs Go >= 1.26). The goal-to-code/test/evidence map and owner decisions are in [requirements traceability](docs/architecture/requirements-traceability.md).
 
 ## Why not X
 
@@ -138,13 +156,32 @@ occupancy contract, not a new scheduling algorithm.
 | KAI | fractional GPU, consolidation | reconciliation-first admission and terminal occupancy | no better consolidation claim |
 | HAMi | extender, per-pod device memory and core ratios | declared-vs-measured gap, stale telemetry, terminal leases | no HAMi compatibility or win claim |
 
+## Repository map
+
+| Path | What it is |
+|---|---|
+| `cmd/gpu-reconcile-scheduler` | The only command entry point |
+| `pkg/` | Importable library packages; each subdirectory is one Go package |
+| `internal/` | Private CLI, MCP, and generated version code |
+| `api/` | HTTP wire types |
+| `plugins/` | Adapter artifacts: the DRA driver, the partition planner, and the kube-scheduler adapter |
+| `deploy/`, `test/`, `hack/` | Deployment assets, tests, and verification scripts |
+| `docs/`, `evidence/` | Documentation site and one page per public claim |
+
+`pkg/` is the public library surface, not an application layer. The package
+table, stability notes, and the rules for adding code are in
+[Repository layout](docs/architecture/repository-layout.md).
+
 ## Documentation
 
 - [Quickstart](docs/getting-started/quickstart.md)
+- [Repository layout](docs/architecture/repository-layout.md)
 - [First principles](docs/architecture/first-principles.md)
 - [Interfaces](docs/interfaces/README.md)
 - [Evidence](evidence/README.md)
 - [Design review](docs/architecture/design-review.md)
+- [Requirements traceability](docs/architecture/requirements-traceability.md)
+- [Assessment](docs/architecture/assessment-2026-12.md) · [Gap register](docs/operations/gap-register.md)
 - [Comparisons](docs/comparisons/upstream.md)
 - [Operations](docs/operations/README.md)
 - [Observability stack](docs/operations/observability.md)

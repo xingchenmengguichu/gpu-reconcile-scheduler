@@ -63,17 +63,26 @@ uses and ignores unknown fields.
        managedResources:
          - name: nvidia.com/gpu
            ignoredByScheduler: true
+         - name: nvidia.com/gpumem
+           ignoredByScheduler: true
    ```
+
+   Both GPU resources are managed by the extender. A pod that requests only
+   `nvidia.com/gpumem` is not sent to the extender unless that resource is
+   listed here; the scheduler would otherwise reject it before the extender is
+   consulted.
 
    `ignoredByScheduler: true` lets the extender own the `nvidia.com/gpu`
    budget. Keep `ignorable: false` so a filter error blocks the pod instead of
    silently oversubscribing. The extender is the only component that checks the
    measured channel, so skipping it on error would remove the admission step.
 
-The telemetry source is re-read on every standard request. The extender does
-not watch it; an atomic rename by the collector is enough. `/readyz` reports
-503 when a configured source cannot be read, while `/healthz` stays a liveness
-probe. The Helm chart uses `/readyz` for readiness.
+The telemetry source is read on every standard request and parsed again only
+when its content SHA-256 digest changes; a same-size, same-mtime rewrite is
+still detected. An atomic rename by the collector is recommended; the extender
+does not watch it. `/readyz` reads the source directly so
+it reports 503 when a configured source cannot be read, while `/healthz` stays a
+liveness probe. The Helm chart uses `/readyz` for readiness.
 
 ## Pod contract
 
@@ -83,12 +92,12 @@ the extender does not change CPU-only scheduling.
 
 | Pod field | Extender field | Rule |
 |---|---|---|
-| `nvidia.com/gpu` (sum over containers) | `Slices` | Integer only; `500m` is rejected. |
-| `nvidia.com/gpumem` (sum over containers) | `MemoryMiB` | Integer MiB. |
+| `nvidia.com/gpu` (containers + restartable sidecars, max with regular init containers) | `Slices` | Exact non-negative integer quantity; fractional results such as `500m` are rejected. |
+| `nvidia.com/gpumem` (same Kubernetes aggregation, plus `spec.overhead`) | `MemoryMiB` | Exact non-negative integer MiB. |
 | `metadata.namespace/name` | `ID` | Used in reasons and logs. |
 | `spec.priority` | `Priority` | Preemption ordering. |
-| `gpu-reconcile/slices` | `Slices` | Overrides the extended resource. |
-| `gpu-reconcile/memory-mib` | `MemoryMiB` | Overrides the extended resource. |
+| `gpu-reconcile/slices` | `Slices` | Raises the extended resource; a lower value is rejected. |
+| `gpu-reconcile/memory-mib` | `MemoryMiB` | Raises the extended resource; a lower value is rejected. |
 | `gpu-reconcile/sensitive` | `Sensitive` | Boolean; enables the interference score. |
 | `gpu-reconcile/tenant` | `Tenant` | Free-form tenant label. |
 | `gpu-reconcile/card` | victim card | Preemption simulation only. |
@@ -96,6 +105,14 @@ the extender does not change CPU-only scheduling.
 The whole-GPU case needs a slice count that matches the card. If the card has
 eight slices, a pod that must own the device sets `gpu-reconcile/slices: "8"`;
 requesting `nvidia.com/gpu: 1` means one slice.
+
+**Contract warning.** This mapping differs from the usual meaning of the
+`nvidia.com/gpu` extended resource, where `1` means one whole device. A pod
+that asks for `nvidia.com/gpu: 1` is treated as one sharing slot and can be
+admitted on a card with one free slot and little free memory. Do not mix this
+extender with a device plugin that treats the same count as a whole GPU unless
+the deployment defines the contract explicitly; use a distinct resource name or
+the `gpu-reconcile/slices` annotation for whole-device requests.
 
 ## Decision semantics
 
@@ -105,12 +122,59 @@ requesting `nvidia.com/gpu: 1` means one slice.
   with no card in the snapshot fails with `no_cards`.
 - **Prioritize** scores the best card on each node and maps the 0..100 internal
   score to the extender range 0..10. A non-GPU pod receives 10 on every node.
-- **Preempt** simulates the victims only when a victim carries
-  `gpu-reconcile/card` matching a card in the snapshot. Victims with no card
-  placement, meta victims that carry only a UID, and nodes missing from the
-  snapshot pass through unchanged. The extender never removes a node it cannot
-  evaluate, and it never binds.
+- **Preempt** simulates full victims only when every victim carries a
+  `gpu-reconcile/card` annotation that matches a card in the snapshot. If any
+  victim has no annotation or an unknown card, the node passes through. Meta
+  victims that carry only a UID are resolved through the optional pod inventory;
+  without one they pass through unchanged. Duplicate victim UIDs are counted
+  once, and a victim whose resources exceed the card also passes the node
+  through. The standard path does not rank victims by priority, restart cost,
+  or PDB violations; it only asks whether one card fits after releasing the
+  attributed victims. The extender never removes a node it cannot evaluate,
+  and it never binds.
 - **No bind.** The scheduler owns binding. The extender has no `/bind` route.
+
+### Meta victims and the optional inventory
+
+`-pod-inventory` points at a JSON file:
+
+```json
+{
+  "sampled_at_millis": 1760000000000,
+  "pods": [
+    {"uid": "5f1c...", "card": "card-0", "slices": 1, "memory_mib": 1024}
+  ]
+}
+```
+
+The file is written by the controller that knows the pod-to-card placement. The
+extender uses it only when every UID in a `NodeNameToMetaVictims` entry is
+present and its card is on the node. A missing UID, a stale or future timestamp,
+or a card that is not on the node makes the node pass through; duplicate UIDs
+are deduplicated so the node remains evaluable. Helm mounts it through
+`telemetry.inventoryPath` plus `extraVolumes`/`extraVolumeMounts`.
+
+### Multi-node telemetry ingestion
+
+A collector can push one node's snapshot to the admin listener instead of
+requiring a shared ReadWriteMany volume:
+
+```bash
+curl -fsS -X POST \
+  -H "Authorization: Bearer $EXTENDER_ADMIN_TOKEN" \
+  -H "Content-Type: application/json" \
+  --data-binary @snapshot.json \
+  "http://gpu-reconcile-scheduler:9091/admin/telemetry?node=$NODE_NAME"
+```
+
+The endpoint requires `-admin-addr`, an admin token, and `-telemetry-dir`. It
+validates that every card belongs to the named node, rejects duplicates, future
+timestamps, and invalid memory values, and writes one deterministic per-node
+file atomically; the standard catalog groups by the card's `node` field, not by
+the file name. Helm exposes this through `admin.enabled`, `admin.existingSecret`,
+`admin.tokenKey`, and `admin.port`; the admin port is a ClusterIP Service and
+should be restricted to the collector network. A missing `-telemetry-dir`
+returns HTTP 409.
 
 ## Failure behavior
 
@@ -133,18 +197,24 @@ not put a token literal in the scheduler configuration file.
 
 ## Limitations
 
-- The shipped `telemetry collect` command writes one node's cards. A
-  multi-node deployment needs a shared volume or another way to deliver every
-  node's file to `-telemetry-dir`; the repository does not ship that delivery
-  mechanism (a DaemonSet with a shared ReadWriteMany volume is the usual path).
+- The shipped `telemetry collect` command writes one node's cards and can POST
+  the snapshot with `-push-url`. The Helm chart ships a collector DaemonSet
+  template and `deploy/images/Dockerfile.collector`; the repository does not
+  publish a registry image. v0.0.6 release assets are archived images, not a
+  registry push. See [telemetry collector](../operations/collector.md).
 - `nvidia-smi` does not expose allocator or sharing state, so the shipped
-  collector writes `used_slices: 0`. A deployment that admits by slice must use
-  an allocator-aware snapshot that reports `used_slices`; otherwise the slice
-  check treats every card as empty. The measured-memory check is unaffected.
-- There is no device plugin, CDI, MIG, or DRA enforcement. The extender decides
-  placement; another component must make the device available to the container.
-- Victim placement is known only from the `gpu-reconcile/card` annotation. A
-  scheduler that sends meta victims receives a pass-through response.
+  collector writes `used_slices: 0` and no `declared_free_mib`. A deployment
+  that admits by slice must use an allocator-aware snapshot that reports
+  `used_slices`; otherwise the slice check treats every card as empty. The
+  measured-memory check is unaffected, but `reconcile_gap_mib` stays zero with
+  this collector.
+- The extender itself has no device plugin, CDI, MIG, or DRA enforcement. The
+  separate `plugins/dra-driver` fixture implements ResourceSlice publication,
+  CDI specs, and a synthetic device lifecycle; MIG and real GPU enforcement
+  remain absent. Another component must make the device available to the container.
+- Victim placement is known only from the `gpu-reconcile/card` annotation or the
+  optional pod inventory. A scheduler that sends meta victims without an
+  inventory receives a pass-through response.
 - A request that carries full Node objects is capped at 4 MiB, which covers
   roughly several hundred nodes. Set `nodeCacheCapable: true` so the scheduler
   sends `NodeNames` only; the extender reads node capacity from the snapshot
@@ -152,6 +222,8 @@ not put a token literal in the scheduler configuration file.
 - There is no HA or leader election, and the score resolution is 0..10.
 - `test/e2e/kind/run.sh` runs a real kube-scheduler instance with this extender
   in kind and asserts that a fitting GPU pod is bound to the node while an
-  oversized pod is rejected with `measured_shortfall`. It needs Docker and kind;
-  when either is unavailable the e2e workflow prints a skip notice instead of
-  pretending the path passed.
+  oversized pod is rejected with `measured_shortfall`. It needs Docker and
+  kind; the workflow installs kind and skips with a notice when Docker is
+  unavailable. The script itself hard-fails if kind is missing. The current
+  e2e runs with margin 0 and age 0 to isolate the filter and measured-shortfall
+  path; those policies are unit-tested, not cluster-tested.

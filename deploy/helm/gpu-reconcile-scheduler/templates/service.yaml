@@ -4,6 +4,7 @@ metadata:
   name: {{ include "gpu-reconcile-scheduler.fullname" . }}
   labels:
     {{- include "gpu-reconcile-scheduler.labels" . | nindent 4 }}
+    app.kubernetes.io/component: {{ if .Values.admission.enabled }}admission{{ else }}extender{{ end }}
 spec:
   type: ClusterIP
   selector:
@@ -13,3 +14,9 @@ spec:
       port: 8080
       targetPort: http
       protocol: TCP
+    {{- if .Values.admin.enabled }}
+    - name: admin
+      port: {{ .Values.admin.port }}
+      targetPort: admin
+      protocol: TCP
+    {{- end }}

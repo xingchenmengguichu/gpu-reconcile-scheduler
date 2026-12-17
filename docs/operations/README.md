@@ -1,6 +1,6 @@
 # Operations
 
-The reference core is a research prototype. This page covers the signals you can observe in the simulator and the extension surfaces, and the failure paths you can diagnose. It is not a production runbook. For triage cadence, deprecation, and release maintenance, see [maintenance.md](maintenance.md). The metric contract is in [metrics.md](metrics.md); the local stack is in [observability.md](observability.md); alerts and first checks are in [alerting.md](alerting.md) and [runbook.md](runbook.md); the operator console is in [control-panel.md](control-panel.md); the Grafana dashboards are in [deploy/dashboards/README.md](../../deploy/dashboards/README.md); the branch rules are in [branch-protection.md](branch-protection.md); the workflow and gate map is in [ci.md](ci.md).
+The reference core is a research prototype. This page covers the signals you can observe in the simulator and the extension surfaces, and the failure paths you can diagnose. It is not a production runbook. The current scorecard and owned gaps are in [assessment-2026-12](../architecture/assessment-2026-12.md) and the [gap register](gap-register.md). For triage cadence, deprecation, and release maintenance, see [maintenance.md](maintenance.md). The metric contract is in [metrics.md](metrics.md); admission audit events and durability boundaries are in [audit-log.md](audit-log.md); the local stack is in [observability.md](observability.md); alerts and first checks are in [alerting.md](alerting.md) and [runbook.md](runbook.md); the operator console is in [control-panel.md](control-panel.md); the Grafana dashboards are in [deploy/dashboards/README.md](../../deploy/dashboards/README.md); the branch rules are in [branch-protection.md](branch-protection.md); the workflow and gate map is in [ci.md](ci.md).
 
 ## What runs
 
@@ -8,12 +8,14 @@ The reference core is a research prototype. This page covers the signals you can
 |---|---|---|
 | Reference core and simulator | Stable | Runs the loop in one process; no cluster |
 | HTTP decision service | Beta | Filter, prioritize, and plan preemption over HTTP; no bind |
-| CLI and MCP | Beta | One binary; read-only tools and a config validator |
+| CLI and MCP | Beta | One binary; read-only tools, a config validator, a read-only capacity audit command, a single-writer journal recovery command, and the single-writer `serve` admission API ([CLI](../integrations/cli.md)) |
 | File telemetry | Beta | `nvidia-smi` snapshot parser and exporter source |
+| Telemetry collector | Beta | `telemetry collect -push-url`; optional Helm DaemonSet; a local/CI kind e2e checks the push and filter path; the collector image is not published. See [collector.md](collector.md) |
 | Operator console | Beta | Separate admin listener; margin, age, weights, gate switch |
-| kube-scheduler adapter | Alpha | The scheduler-agnostic core implements Filter, Score, Reserve, PreBind, Unreserve, and a Bind callback; the framework adapter is a stub |
+| DRA driver | Prototype | `plugins/dra-driver`: kubelet registration, ResourceSlice publication, CDI devices, prepared-claim journal; kind conformance with synthetic devices |
+| kube-scheduler adapter | Alpha | The tagged framework adapter implements PreFilter validation/caching, Filter, Score, Reserve, PreBind, Unreserve, and a Bind callback with an injected `CardSource`; the shared lifecycle is in `pkg/plugin`. No real kube-scheduler cluster run or device enforcement |
 
-The core keeps cards, leases, events, and metrics in memory. A restart loses them. A deployment that needs durable state must add persistence before it can be operated as a service.
+The core keeps cards, leases, events, and metrics in memory by default. `pkg/lease` offers a JSON journal for lease state, with atomic replacement, a reload-before-admit conflict check, and a same-host advisory writer lock plus revision guard; cards and per-request metrics still reset on restart. `pkg/admission` and `gpu-reconcile-scheduler serve` expose a single-writer journal-backed admission API with trusted snapshots, named callers, create/transition `request_id` idempotency, persisted lifecycle, reclaim/retention, a bounded rotatable audit log ([audit-log.md](audit-log.md)), offline backup/verify/restore ([CLI](../integrations/cli.md#backup-and-restore)), client/adapter lease delegation, and Prometheus metrics; the Helm chart and kustomize admission overlays run it with a ReadWriteOnce PVC, with named-caller and TLS options. Extender admin TLS and collector private-CA push are opt-in (`admin.tls`, `collector.pushCA`). The recovery sequence, the shared-journal writer boundary, and the missing multi-host leader election are in [persistence and HA](../architecture/persistence-ha.md). A deployment that needs multiple replicas or high availability must still add the missing pieces before it can be operated as a service.
 
 ## Signals
 
@@ -96,6 +98,9 @@ Audit events carry the pod, the card, the time, and a detail string. An empty au
 ## Configuration changes
 
 Change one key at a time. Record the old value, the new value, and the scenario output.
+`pkg/config` is the schema used by `config validate` and by `extender -config`
+at startup; explicit flags win. After startup, apply a change to a running
+extender through the `/admin/config` store.
 
 | Key group | Risk | Guard |
 |---|---|---|
@@ -107,7 +112,7 @@ Change one key at a time. Record the old value, the new value, and the scenario 
 ## Rollback
 
 - Redeploy the previous image tag and chart version together.
-- Drain admissions before a restart. The in-memory lease store does not survive the process.
+- Drain admissions before a restart unless the process uses the lease journal. Without it the in-memory store does not survive; with it, run `gpu-reconcile-scheduler recover -journal <path> -snapshot <file>` before serving to rebuild occupancy and reclaim idle leases ([persistence and HA](../architecture/persistence-ha.md)).
 - Configuration is backward compatible within a patch line. A removed key needs an RFC.
 - Record the failing version, the restored version, and the symptom in the release issue.
 

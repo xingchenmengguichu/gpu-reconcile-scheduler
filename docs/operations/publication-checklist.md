@@ -50,10 +50,12 @@ path in the tracked files or git objects.
 ## CI and release
 
 - [ ] `make verify`, `make demo`, `helm template`, and `kubectl kustomize`.
-- [ ] Public-only workflows are green at least once.
-- [ ] `hack/verify-ruleset.sh` reports the `ci gate` context for `main` and `dev`.
+- [ ] `bash test/release/run.sh` and `bash hack/verify-release.sh --dry-run` pass.
+- [ ] Public-only workflows are green at least once; the `release-dry-run`
+      workflow is green for release inputs.
+- [ ] `hack/verify-ruleset.sh` reports the required `ci gate`, `dependency review`, and `codeql gate` contexts for `main` and `dev`.
 - [ ] The latest release has the checksums signature, the source SBOM, and the
-      image signature bundle attached.
+      image signature bundle attached. Releases remain paused/owner-gated.
 - [ ] The release notes state the research boundary.
 
 ## Documentation
@@ -74,6 +76,7 @@ path in the tracked files or git objects.
 
 - 2026-12-12: repository made public.
 - 2026-12-12: ruleset `main` applied and updated to require the single `ci gate` context; `dev` and `tags` rulesets applied. Pull requests are required, force updates and deletions are blocked, and tag `v*` updates are blocked.
+- 2026-12-17: G-11 closed; live `main` and `dev` rulesets updated to require `ci gate`, `dependency review`, and `codeql gate` with 0 approvals and no bypass actors (owner-approved; workflow/ruleset files and `hack/verify-ruleset.sh` merged via PR #208).
 - 2026-12-12: secret scanning and push protection enabled; Dependabot security updates enabled.
-- 2026-12-12: v0.0.4 and v0.0.5 released; the v0.0.5 assets include the multi-arch and amd64 image archives, per-platform SBOMs, and cosign bundles.
-- Public-only workflows: CodeQL, dependency review, and Scorecard run on public pushes and pull requests; the first public pull requests were green under the rulesets.
+- 2026-12-12: v0.0.4, v0.0.5, and v0.0.6 released; the v0.0.6 assets include the multi-arch and single-platform amd64 image archives, source and per-image SBOMs, cosign bundles, and the Helm chart archive.
+- Public-only workflows: CodeQL and dependency review run on public pushes and pull requests; Scorecard runs on branch-protection pushes, weekly schedule, and manual dispatch, not pull requests; the first public pull requests were green under the rulesets.

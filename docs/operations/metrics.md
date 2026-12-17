@@ -10,23 +10,47 @@ prometheus.io/path: "/metrics"
 
 The registry is in `pkg/metrics`. It has no third-party dependency and writes the Prometheus text format directly.
 
-If the extender serves TLS (`-tls-cert` and `-tls-key`), set the scrape scheme to `https` and configure the CA. The Helm chart adds the `prometheus.io/scheme` annotation and switches the probes when `tls.enabled` is set. `/metrics` is intentionally outside the optional bearer token check so the scrape does not need API credentials.
+If the extender serves TLS (`-tls-cert` and `-tls-key`), set the scrape scheme to `https` and configure the CA. The Helm chart adds the `prometheus.io/scheme` annotation, switches the probes when `tls.enabled` is set, and renders `observability.serviceMonitor.tlsConfig` under the ServiceMonitor endpoint for CA/insecure-skip settings. Kubelet HTTP probes cannot carry a custom CA, so the node must trust the certificate or its issuer. `/metrics` is intentionally outside the optional bearer token check so the scrape does not need API credentials.
 
 ## Extender metrics
 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
 | `extender_requests_total` | counter | `method` | Requests to filter, prioritize, and preempt |
-| `extender_errors_total` | counter | `method` | Responses with status 400 or above |
+| `extender_errors_total` | counter | `method` | Responses with status 400 or above, plus a standard filter result that carries `Error` |
 | `extender_request_duration_seconds` | histogram | `method` | Request latency |
 | `reconcile_decisions_total` | counter | `decision`, `reason`, `node`, `card` | Gate decisions per card |
 | `reconcile_gap_mib` | gauge | `node`, `card` | Declared free minus measured free memory |
-| `directory_stale_cards` | gauge | `node`, `card` | 1 when the last sample is stale, 0 otherwise |
+| `directory_stale_cards` | gauge | `node`, `card` | 1 when the gate considers the sample stale (flag, future timestamp, or older than max age), 0 otherwise |
 | `feasibility_rejections_total` | counter | `reason`, `node`, `card` | Hard-constraint failures after the gate passes |
+| `telemetry_ingest_total` | counter | `result` | Admin telemetry push attempts (`ok` or `rejected`) |
+| `inventory_load_errors_total` | counter | none | Pod inventory read, parse, or age failures during standard preempt (meta victims still pass through) |
 
 Reason codes are stable strings: `ok`, `stale_telemetry`, `measured_shortfall`, `slices`, and `declared_memory`.
 
 The per-card gauges (`reconcile_gap_mib`, `directory_stale_cards`) are reset at the start of each filter request, so they describe the cards in the most recent request. A card that leaves the request disappears. With concurrent requests, the last request wins; there is no cross-process TTL.
+
+## Admission service metrics
+
+`gpu-reconcile-scheduler serve` exposes `GET /metrics` on its API port. Like the extender, `/metrics` is outside the optional bearer token check. The registry is private to the process; the lease gauges and epoch/revision are refreshed from a consistent journal snapshot on each scrape.
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `admission_requests_total` | counter | `method` | Requests to `admit`, `reserve`, `complete`, `abort`, `activate`, `unreserve`, `heartbeat`, and `status`, including rejected requests |
+| `admission_errors_total` | counter | `method`, `code` | Requests with status 400 or above; `code` is `bad_request`, `unauthorized`, `forbidden`, `not_found`, `method_not_allowed`, `conflict`, `unavailable`, `internal`, or `other` |
+| `admission_request_duration_seconds` | histogram | `method` | Admission handler request latency |
+| `admission_audit_write_errors_total` | counter | none | Failed audit appends from request handling or reclaim/compaction maintenance; the lease journal remains authoritative and the error is also logged |
+| `admission_leases` | gauge | `state` | Leases in each state (`pending`, `active`, `released`, `expired`, `failed`) at scrape time |
+| `admission_journal_epoch` | gauge | none | Writer epoch last loaded or written by the store |
+| `admission_journal_revision` | gauge | none | Journal revision last loaded or written by the store |
+| `admission_journal_holder_info` | gauge | `holder` | Always 1; carries the operator-supplied `Config.Holder` label (observability only, not leader election or fencing) |
+| `admission_fenced_total` | counter | `method` | Mutations or snapshots rejected because the store epoch was superseded (`ErrFenced`) |
+| `admission_stale_writer_total` | counter | `method` | Mutations or snapshots rejected because the journal revision advanced (`ErrStaleRevision`) |
+| `admission_commit_uncertain_total` | counter | `method` | Journal commits whose rename succeeded but directory fsync failed (`ErrCommitUncertain`); state is committed, durability uncertain |
+| `admission_outcome_unknown_total` | counter | `method` | Backend commits whose outcome could not be determined (`ErrOutcomeUnknown`); callers must reconcile before retrying, and state is not assumed committed |
+| `admission_ready` | gauge | none | 1 when the handler readiness callback is satisfied, 0 otherwise |
+
+These metrics describe one process. The file backend remains single-writer; the optional etcd backend adds election-based ownership and fencing but the metrics do not themselves imply high availability or an SLA. The Helm chart's PrometheusRule is mode-aware: admission mode renders `AdmissionDown`, `AdmissionNotReady`, and `AdmissionErrorRateHigh` against the `admission` job, while extender mode keeps the reconcile/extender rules; both modes render the five `scheduler:*` recording rules used by the shipped dashboards. The Operations dashboard includes an admission service row (up/ready, request rate, error ratio, latency, leases by state, errors by code); the panels show no data when only the extender is deployed.
 
 ## Core metrics
 
@@ -81,7 +105,9 @@ set `gpu`, `scheduler`, `reconcile` drives the dashboard dropdown; the Node and
 Card variables narrow the panels that carry those labels, and the gap table
 links to the Reconcile dashboard with the card selected. The Operations
 dashboard adds health, error ratio, configuration revision, the gate switch,
-telemetry age, and an Alertmanager alert list.
+telemetry age, the admission service row (up, readiness, request rate, error
+ratio, latency, leases by state, errors by method/code), and an Alertmanager
+alert list.
 
 See [deploy/dashboards/README.md](../../deploy/dashboards/README.md) for the
 layout and provisioning steps. The local Prometheus, Alertmanager, and Grafana

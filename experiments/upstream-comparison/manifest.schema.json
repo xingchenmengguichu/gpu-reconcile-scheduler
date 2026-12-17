@@ -1,0 +1,99 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/gpu-reconcile-scheduler/upstream-manifest.schema.json",
+  "title": "Upstream same-workload run manifest",
+  "description": "Required fields for experiments/upstream-comparison run manifests. A run without this manifest and raw logs does not enter a result table.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "scheduler",
+    "version",
+    "image",
+    "chart",
+    "hardware",
+    "workload",
+    "config",
+    "runs",
+    "metrics",
+    "operator",
+    "rawLogs"
+  ],
+  "properties": {
+    "scheduler": {
+      "type": "string",
+      "enum": ["hami", "volcano", "kueue", "kai", "this-project"]
+    },
+    "version": {"type": "string", "minLength": 1},
+    "image": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["repository", "digest"],
+      "properties": {
+        "repository": {"type": "string", "minLength": 1},
+        "digest": {"type": "string", "pattern": "^sha256:[0-9a-f]{64}$"}
+      }
+    },
+    "chart": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["name", "version"],
+      "properties": {
+        "name": {"type": "string", "minLength": 1},
+        "version": {"type": "string", "minLength": 1},
+        "valuesOverrides": {"type": "string"}
+      }
+    },
+    "hardware": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["gpuModel", "gpuCount", "driver", "nodeCount"],
+      "properties": {
+        "gpuModel": {"type": "string", "minLength": 1},
+        "gpuCount": {"type": "integer", "minimum": 1},
+        "driver": {"type": "string", "minLength": 1},
+        "nodeCount": {"type": "integer", "minimum": 1}
+      }
+    },
+    "workload": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["csv", "sha256"],
+      "properties": {
+        "csv": {"type": "string", "minLength": 1},
+        "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+      }
+    },
+    "config": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["marginMiB", "maxAge"],
+      "properties": {
+        "marginMiB": {"type": "integer", "minimum": 0},
+        "maxAge": {"type": "string", "minLength": 1, "description": "Non-negative Go duration"},
+        "notes": {"type": "string"}
+      }
+    },
+    "runs": {"type": "integer", "minimum": 1},
+    "metrics": {
+      "type": "object",
+      "minProperties": 1,
+      "additionalProperties": {"type": "string", "minLength": 1}
+    },
+    "operator": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["approvedBy", "approvedAt", "environment"],
+      "properties": {
+        "approvedBy": {"type": "string", "minLength": 1},
+        "approvedAt": {"type": "string", "minLength": 1, "description": "RFC3339 or date-only value"},
+        "environment": {"type": "string", "minLength": 1}
+      }
+    },
+    "rawLogs": {"type": "string", "minLength": 1},
+    "deviation": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Optional owner-approved deviation from the default four-GPU/one-node/five-run/six-metric protocol"
+    }
+  }
+}

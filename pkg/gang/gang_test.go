@@ -86,7 +86,7 @@ func TestPlanPlacementsUnschedulable(t *testing.T) {
 		},
 		Cards: []model.Card{{
 			ID: "card-0", Node: "node-0", SliceCount: 4,
-			MemoryMiB: 8192, DeclaredFreeMiB: 8192, MeasuredFreeMiB: 16384,
+			MemoryMiB: 16384, DeclaredFreeMiB: 8192, MeasuredFreeMiB: 16384,
 		}},
 	}
 	_, err := PlanPlacements(req, reconcile.Gate{}, feasibility.Checker{})
@@ -126,6 +126,155 @@ func TestPlanPlacementsCapacityExhaustion(t *testing.T) {
 	}
 	if unschedulable.PodID != "pod-1" || unschedulable.Reason != feasibility.ReasonSlices {
 		t.Fatalf("unschedulable = %+v", unschedulable)
+	}
+}
+
+func TestActivateIsAtomic(t *testing.T) {
+	exec := newExecutor(testCards())
+	pods := []model.Pod{
+		{ID: "pod-0", Slices: 1, MemoryMiB: 1024},
+		{ID: "pod-1", Slices: 1, MemoryMiB: 1024},
+	}
+	placements := []model.Placement{
+		{Node: "node-0", CardID: "card-0"},
+		{Node: "node-0", CardID: "card-1"},
+	}
+	plan, err := Reserve(exec, placements, pods, 10)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if Activate(exec, []string{plan.LeaseIDs[0], "missing"}, 20) {
+		t.Fatal("activation with an unknown lease must fail")
+	}
+	for _, leaseID := range plan.LeaseIDs {
+		lease, _ := exec.Leases.Get(leaseID)
+		if lease.State != model.LeasePending {
+			t.Fatalf("lease %s changed state after a rejected group activation: %+v", leaseID, lease)
+		}
+	}
+	if !Activate(exec, plan.LeaseIDs, 20) {
+		t.Fatal("all-pending activation failed")
+	}
+	for _, leaseID := range plan.LeaseIDs {
+		lease, _ := exec.Leases.Get(leaseID)
+		if lease.State != model.LeaseActive {
+			t.Fatalf("lease %s is %s, want active", leaseID, lease.State)
+		}
+	}
+}
+
+func TestReserveWithGateRejectsStale(t *testing.T) {
+	cards := testCards()
+	cards[0].Stale = true
+	exec := newExecutor(cards)
+	_, err := ReserveWithGate(exec,
+		[]model.Placement{{Node: "node-0", CardID: "card-0"}},
+		[]model.Pod{{ID: "pod-0", Slices: 1, MemoryMiB: 1024}},
+		reconcile.Gate{}, feasibility.Checker{}, 0,
+	)
+	if err == nil {
+		t.Fatal("expected a gate rejection")
+	}
+	card, _ := exec.Directory.Card("card-0")
+	if card.DeclaredFreeMiB != 8192 || card.UsedSlices != 0 {
+		t.Fatalf("failed reserve mutated the card: %+v", card)
+	}
+	for _, lease := range exec.Leases.List() {
+		if lease.State == model.LeasePending || lease.State == model.LeaseActive {
+			t.Fatalf("failed reserve left a live lease: %+v", lease)
+		}
+	}
+}
+
+func TestReserveWithGateDisabledSkipsAgeCheck(t *testing.T) {
+	cards := testCards()
+	cards[0].MeasuredAtMillis = 0
+	exec := newExecutor(cards)
+	plan, err := ReserveWithGate(exec,
+		[]model.Placement{{Node: "node-0", CardID: "card-0"}},
+		[]model.Pod{{ID: "pod-0", Slices: 1, MemoryMiB: 1024}},
+		reconcile.Gate{Disabled: true, MaxAgeMillis: 1000, NowMillis: 2000},
+		feasibility.Checker{}, 0,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(plan.LeaseIDs) != 1 {
+		t.Fatalf("lease IDs = %v", plan.LeaseIDs)
+	}
+}
+
+func TestReserveWithGateEnforcesMarginAndAgeBoundaries(t *testing.T) {
+	cases := []struct {
+		name       string
+		gate       reconcile.Gate
+		measuredAt int64
+		wantErr    bool
+	}{
+		{name: "margin equal", gate: reconcile.Gate{MarginMiB: 1024, NowMillis: 1500}, measuredAt: 1000},
+		{name: "margin one over", gate: reconcile.Gate{MarginMiB: 1025, NowMillis: 1500}, measuredAt: 1000, wantErr: true},
+		{name: "negative margin", gate: reconcile.Gate{MarginMiB: -1, NowMillis: 1500}, measuredAt: 1000, wantErr: true},
+		{name: "age equal", gate: reconcile.Gate{MaxAgeMillis: 500, NowMillis: 1500}, measuredAt: 1000},
+		{name: "age one over", gate: reconcile.Gate{MaxAgeMillis: 500, NowMillis: 1501}, measuredAt: 1000, wantErr: true},
+		{name: "future sample", gate: reconcile.Gate{MaxAgeMillis: 500, NowMillis: 1500}, measuredAt: 2000, wantErr: true},
+		{name: "missing timestamp", gate: reconcile.Gate{MaxAgeMillis: 500, NowMillis: 1500}, measuredAt: 0, wantErr: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cards := testCards()
+			cards[0].MeasuredFreeMiB = 2048
+			cards[0].MeasuredUsedMiB = 6144
+			cards[0].MeasuredAtMillis = tc.measuredAt
+			exec := newExecutor(cards)
+			plan, err := ReserveWithGate(exec,
+				[]model.Placement{{Node: "node-0", CardID: "card-0"}},
+				[]model.Pod{{ID: "pod-0", Slices: 1, MemoryMiB: 1024}},
+				tc.gate,
+				feasibility.Checker{},
+				1500,
+			)
+			if tc.wantErr {
+				if err == nil {
+					t.Fatalf("expected rejection; plan = %+v", plan)
+				}
+				card, _ := exec.Directory.Card("card-0")
+				if card.DeclaredFreeMiB != 8192 || card.MeasuredFreeMiB != 2048 || card.UsedSlices != 0 {
+					t.Fatalf("failed reserve mutated the card: %+v", card)
+				}
+				if len(exec.Leases.List()) != 0 {
+					t.Fatalf("failed reserve left leases: %+v", exec.Leases.List())
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(plan.LeaseIDs) != 1 {
+				t.Fatalf("lease IDs = %+v", plan.LeaseIDs)
+			}
+			card, _ := exec.Directory.Card("card-0")
+			if card.DeclaredFreeMiB != 7168 || card.MeasuredFreeMiB != 1024 || card.UsedSlices != 1 {
+				t.Fatalf("reserve capacity = %+v", card)
+			}
+		})
+	}
+}
+
+func TestReserveWithGateRollsBack(t *testing.T) {
+	cards := testCards()
+	cards[1].Stale = true
+	exec := newExecutor(cards)
+	_, err := ReserveWithGate(exec,
+		[]model.Placement{{Node: "node-0", CardID: "card-0"}, {Node: "node-0", CardID: "card-1"}},
+		[]model.Pod{{ID: "pod-0", Slices: 1, MemoryMiB: 1024}, {ID: "pod-1", Slices: 1, MemoryMiB: 1024}},
+		reconcile.Gate{}, feasibility.Checker{}, 0,
+	)
+	if err == nil {
+		t.Fatal("expected the stale second card to fail")
+	}
+	card, _ := exec.Directory.Card("card-0")
+	if card.DeclaredFreeMiB != 8192 || card.UsedSlices != 0 {
+		t.Fatalf("rollback did not restore the first card: %+v", card)
 	}
 }
 
@@ -297,6 +446,33 @@ func TestPlanRejectsInvalidRequest(t *testing.T) {
 	}
 }
 
+func TestPlanPlacementsMostConstrainedFirst(t *testing.T) {
+	// Input-order greedy places pod-0 on card-0, then pod-1 cannot fit. The
+	// most-constrained-first order places pod-1 on card-0 and pod-0 on card-1.
+	cards := []model.Card{
+		{ID: "card-0", Node: "node-0", SliceCount: 2, MemoryMiB: 8192, DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192},
+		{ID: "card-1", Node: "node-0", SliceCount: 1, MemoryMiB: 8192, DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192},
+	}
+	req := Request{
+		Pods: []model.Pod{
+			{ID: "pod-0", Slices: 1, MemoryMiB: 2048},
+			{ID: "pod-1", Slices: 2, MemoryMiB: 4096},
+		},
+		Cards: cards,
+	}
+	placements, err := PlanPlacements(req, reconcile.Gate{}, feasibility.Checker{})
+	if err != nil {
+		t.Fatalf("expected a feasible group: %v", err)
+	}
+	want := []model.Placement{
+		{Node: "node-0", CardID: "card-1"},
+		{Node: "node-0", CardID: "card-0"},
+	}
+	if !reflect.DeepEqual(placements, want) {
+		t.Fatalf("placements = %+v, want %+v", placements, want)
+	}
+}
+
 func TestReserveRejectsMeasuredShortfall(t *testing.T) {
 	cards := []model.Card{{
 		ID: "card-0", Node: "node-0", SliceCount: 4, MemoryMiB: 8192,
@@ -313,6 +489,26 @@ func TestReserveRejectsMeasuredShortfall(t *testing.T) {
 	}
 	card, _ := exec.Directory.Card("card-0")
 	if card.UsedSlices != 0 || card.MeasuredFreeMiB != 1024 {
+		t.Fatalf("failed reserve mutated the card: %+v", card)
+	}
+}
+
+func TestReserveRejectsStaleWithoutGate(t *testing.T) {
+	cards := []model.Card{{
+		ID: "card-0", Node: "node-0", SliceCount: 4, MemoryMiB: 8192,
+		DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192, Stale: true,
+	}}
+	exec := newExecutor(cards)
+	_, err := Reserve(exec,
+		[]model.Placement{{Node: "node-0", CardID: "card-0"}},
+		[]model.Pod{{ID: "pod-0", Slices: 1, MemoryMiB: 1024}},
+		0,
+	)
+	if err == nil {
+		t.Fatal("expected a stale-card error")
+	}
+	card, _ := exec.Directory.Card("card-0")
+	if card.UsedSlices != 0 || card.MeasuredFreeMiB != 8192 {
 		t.Fatalf("failed reserve mutated the card: %+v", card)
 	}
 }

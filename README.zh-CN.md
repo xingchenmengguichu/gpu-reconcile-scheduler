@@ -3,9 +3,9 @@
 > 先对账，再调度。
 
 [![ci](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/actions/workflows/ci.yml)
-[![go](https://img.shields.io/badge/go-1.27-00ADD8)](https://go.dev)
+[![go](https://img.shields.io/badge/go-1.24%2B-00ADD8)](https://go.dev)
 [![license](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
-[![status](https://img.shields.io/badge/status-research%20prototype-orange)](#状态)
+[![status](https://img.shields.io/badge/status-research%20prototype-orange)](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/dev/README.zh-CN.md#状态)
 
 [English](README.md)
 
@@ -39,6 +39,9 @@ Pod 等待。占用释放后，同一个 Pod 被接纳。闭环的其余部分�
 
 评分不能覆盖硬约束。陈旧卡只能拒绝、不能猜。
 
+标准 HTTP extender 只执行对账门和评分。租约、回收与账本这三行由参考仿真器和
+exporter 运行；extender 本身不创建租约，也不消费账本。
+
 ## 60 秒证明
 
 ```bash
@@ -47,28 +50,30 @@ cd gpu-reconcile-scheduler
 make demo
 ```
 
-demo 跑四个确定性场景和一次硬件锚点算术重放，不需要 GPU 或集群。下面这张记分卡把输出翻译成每个场景回答的问题：
+demo 跑五个确定性场景和一次硬件锚点算术重放，不需要 GPU 或集群。下面这张记分卡把输出翻译成每个场景回答的问题：
 
 | 问题 | 基线 | 加入闭环 | 变化意味着什么 |
 |---|---|---|---|
-| 放下多少 Pod？ | 8 个里的 4 个 | 8 个里的 8 个 | 同样 4 张卡、8 个 Pod。常规路径让一半 Pod 无处可放；对账门等占用释放后把 8 个全部放下。 |
+| 第一轮能启动多少 Pod？ | 8 个里的 4 个 | 8 个里的 0 个 | 同样 4 张卡、8 个 Pod、同一释放点和同一重试预算。常规路径按声明直接绑定；对账门等占用释放后才绑定。 |
+| 多少 Pod 在实测启动检查中失败？ | 4 个 | 0 个 | 常规路径绑定了 4 个启动不了的 Pod；对账门避免了这 4 次失败。两条路径最终都启动 8/8，收益是更少失败启动，不是更多最终放置。 |
 | 多少敏感 Pod 被隔离到安静的卡？ | 8 个里的 0 个 | 8 个里的 8 个 | 常规路径混放敏感与吵闹 Pod；评分把敏感 Pod 移到安静的卡。 |
 | 收回多少容量？ | 租约继续占用 | 收回 2 GiB | 一条 2 GiB 租约空闲 10 秒；回收让它过期并把容量还给卡。 |
 | 离目标份额多远？ | 8.33 pp | 1.67 pp | 固定 12 轮、50/30/20 目标下的最大偏差；越低越好。 |
 
-在同样的模拟卡上，闭环把放下的 Pod 数翻倍，把敏感 Pod 隔离从 0 个变成 8 个，从一条空闲租约收回 2 GiB，并把份额误差降低约 80%。场景很小；方向和机制才是重点。
+在同样的模拟卡上，闭环消除了 4 次本可避免的启动失败，把敏感 Pod 隔离从 0 个变成 8 个，从一条空闲租约收回 2 GiB，并把份额误差降低约 80%。两条路径最终都放置 8/8；对账门用等待换取零失败启动。场景很小；方向和机制才是重点。
 
-每条场景输出都由 demo 打印；百分比和 GiB 数字是对这些输出行的算术。回收那一行的基线是同一条租约不做回收；demo 跑的是回收路径。原始输出：
+每条场景输出都由 demo 打印；百分比和 GiB 数字是对这些输出行的算术。回收那一行的基线是同一条租约不做回收；demo 跑的是回收路径。原始输出（节选）：
 
 <details>
 <summary>展开 demo 原始输出</summary>
 
 ```text
-scenario=reconcile-gate stock_placed=4/8 stock_unplaced=4 reconcile_placed=8/8 reconcile_unplaced=0
+scenario=reconcile-gate stock_started=8/8 stock_startup_failures=4 gate_started=8/8 gate_startup_failures=0
 scenario=interference stock_sensitive=0/8 aware_sensitive=8/8
 scenario=reclaim active_before=1 reclaimed=1 free_mib=6144->8192
 scenario=ledger instantaneous=8.33pp cumulative=1.67pp
 scenario=real-gap H=0..6144 gap=1088+H spearman=1.0
+scenario=dense pods=5000 cards=80 declared_started=5000 declared_startup_failures=8690 gate_started=5000 gate_startup_failures=0 scored_started=5000 scored_startup_failures=0
 ```
 
 </details>
@@ -77,15 +82,16 @@ scenario=real-gap H=0..6144 gap=1088+H spearman=1.0
 
 | 场景 | 设置 | 隔离的变量 |
 |---|---|---|
-| `reconcile` | 4 张卡、8 个 3.7 GiB 的 Pod；声明 8 GiB、实测 4 GiB；余量 0.5 GiB | 准入规则；输出标签为 `reconcile-gate` |
+| `reconcile` | 4 张卡、8 个 3.7 GiB 的 Pod；声明 8 GiB、实测 4 GiB；余量 0.5 GiB | 准入时机与启动失败计数；输出标签为 `reconcile-gate` |
 | `interference` | 2 张卡、16 个 Pod，一半敏感 | 邻居选择 |
 | `reclaim` | 一条 2 GiB 租约，空闲 10 秒 | 终态与容量归还 |
 | `ledger` | 3 个租户、12 轮、目标 50/30/20 | 累计记账 vs 陈旧样本 |
+| `dense` | 5,000 个 Pod、80 张小卡、512 MiB 隐藏占用 | 密集准入与 packing |
 | `real-gap` | `1088 + H` MiB 重放 | 声明与实测的差额算术 |
 
-`make demo` 不包含两个能力演示：`sim -scenario preempt` 打印 victim 计划，`sim -scenario gang` 打印全有或全无放置结果。
+`make demo` 不包含三个能力演示：`sim -scenario preempt` 打印 victim 计划，`sim -scenario gang` 打印全有或全无放置结果，`sim -scenario trace` 重放 1,000 个 Pod 的确定性 trace。
 
-每一行的基线与加入闭环使用同样的模拟卡和 Pod，只改准入规则或评分。收益来自决策，不是来自更多硬件。
+每一行的基线与加入闭环使用同样的模拟卡、Pod、释放点和重试预算，只改准入规则或评分。收益来自决策，不是来自更多硬件。
 
 ### demo 不展示什么
 
@@ -100,24 +106,31 @@ demo 使用小的确定性输入。它不复现早期研究归档里的更大受
 2. **占用是有终态的契约。** 租约带 owner、放置、开始时间和唯一出口。回收在同一个操作里归还容量，过期租约不能继续占着显存。（`pkg/lease`、`pkg/execute`）
 3. **公平按整个运行周期记账。** 累计账本消除了“等下一轮就重新开始”的瞬时份额重置。（`pkg/ledger`）
 
-Kubernetes 的术语沿用常规做法；HTTP 决策服务有两个入口：面向已持有卡片信息的控制器使用卡片协议，面向上游调度器使用 `/extender` 下的标准 kube-scheduler extender 协议。framework adapter 仍是脚手架，extender 不选择也不挂载设备。七环拆分是本项目的结构。贡献是对账门和占用契约，不是新调度算法。
+Kubernetes 的术语沿用常规做法；HTTP 决策服务有两个入口：面向已持有卡片信息的控制器使用卡片协议，面向上游调度器使用 `/extender` 下的标准 kube-scheduler extender 协议。带标签测试的 framework adapter 实现了 PreFilter 校验/缓存、Filter/Score/Reserve/PreBind/Unreserve 以及注入 CardSource 的 Bind 回调；它尚未在真实 kube-scheduler 集群运行，也不挂载设备。extender 不选择也不挂载设备。七环拆分是本项目的结构。贡献是对账门和占用契约，不是新调度算法。
 
 ## 状态
 
 | 组件 | 状态 | 说明 |
 |---|---|---|
 | 参考核心与仿真 | stable | 确定性，无需集群 |
-| 核心指标导出器（参考） | stable | 场景与 snapshot 文件两种来源；生产适配器替换它 |
-| 插件核心（与调度器无关） | stable | Filter、Score、Reserve、PreBind、Unreserve、Bind 回调 |
+| 核心指标导出器（参考） | beta | 场景与 snapshot 文件两种来源；生产适配器替换它 |
+| 插件核心（与调度器无关） | beta | Filter、Score、Reserve、PreBind、Unreserve、Bind 回调 |
 | HTTP 决策服务 | beta | 卡片协议的 filter、prioritize、抢占规划；不 bind |
-| 标准 kube-scheduler extender | beta | `/extender/{filter,prioritize,preempt}`；节点级，需要遥测快照；不做设备挂载 |
-| Gang 与抢占规划 | beta | 全有或全无放置与 victim 选择；未接入集群 |
+| 准入服务 | beta | 单写者 journal 准入 HTTP API（`serve`）：可信快照校验、命名调用方/租户白名单、逐租约所有权、租户范围 `/status`、提交时新鲜度重查、创建与迁移 `request_id` 幂等及压缩墓碑、生命周期/回收/保留、有界操作超时与忙锁 503、有界轮转及崩溃可恢复的可选 gzip 审计日志、有界 readiness/审计健康、带回滚标记与陈旧段清理的分阶段离线备份/校验/恢复、Prometheus 指标、Go 客户端与 adapter 租约委托及本地完成/回收辅助、Helm/kustomize PVC 与命名调用方/TLS overlay；不提供 HA |
+| 标准 kube-scheduler extender | beta | `/extender/{filter,prioritize,preempt}`；节点级，需要遥测快照；Kubernetes sidecar/overhead 转换与注解下限；不做设备挂载 |
+| Gang 与抢占规划 | beta | 全有或全无放置；抢占规划器与注入钩子带回滚的事务执行器；未接入集群 |
+| DRA driver（fixture） | prototype | `plugins/dra-driver`：Kubernetes 1.35 GA `resource.k8s.io/v1`/`dra.v1`、ResourceSlice、CDI、kubelet 注册；单/双节点 kind conformance；合成设备 |
 | Partition planner | prototype | 只输出放置计划；DRA/CDI 未实现 |
-| CLI 与 MCP | beta | 单一二进制，只读 MCP 工具 |
-| 可观测性栈 | beta | Prometheus、Alertmanager、Grafana、文件遥测、runbook |
-| 操作台 | beta | 独立 admin 端口，默认关闭；可调余量、年龄、权重和门开关 |
-| kube-scheduler adapter | scaffold | 框架适配器；需要 kube-scheduler 依赖 |
+| CLI 与 MCP | beta | 单一二进制，只读 MCP 工具、capacity audit 与单写者 journal `recover`/`serve` 命令 |
+| 可观测性栈 | beta | Prometheus、Alertmanager、Grafana、文件遥测、runbook；Helm 两种模式都渲染共享 recording rules |
+| 操作台 | beta | 独立 admin 端口，默认关闭；可选 ingest-only 遥测 token；审计 actor 固定为 admin；可调余量、年龄、权重和门开关 |
+| 遥测采集器 | beta | `telemetry collect` 与 Helm DaemonSet；可选 ingest-only 管理员凭据；本地/CI kind e2e 检查 admin push 与 filter 路径；镜像未发布 |
+| kube-scheduler adapter | alpha | tagged 适配器实现 PreFilter 校验/缓存、Kubernetes sidecar/overhead 转换及注解下限与各 hook（注入 CardSource），CI 测试；无真实集群运行或设备挂载 |
 | 真实 GPU 集群 | 未开始 | 只有单卡锚点；不声称生产可用 |
+
+> 已知缺口与当前状态维护在 [缺口台账](docs/operations/gap-register.md) 与 [评估](docs/architecture/assessment-2026-12.md)；Kubernetes 1.35 依赖/kind/chart 矩阵已对齐并纳入 CI（G-66 已关闭）；G-97 已由 action/基础镜像 pin、无抑制 nested govulncheck 干净结果与 release 环境 reviewer 记录关闭；G-33 为 owner 接受的外部扫描限制（不声称安全认证）；仍开放的 owner 门控项目（G-26 等）以台账为准；G-67 已由合成的 live-stack 运行证据关闭（[evidence/observability-live.md](evidence/observability-live.md)），G-93–G-96 关闭了第 6 轮核心、适配器、证据与 CI/发布加固。
+
+分支、发布与构建状态（2026-12-17）：`VERSION` 为 0.0.7，owner 已批准以 GitHub Release 形式发布 v0.0.7（不推送 registry）；`main` 从 `dev` 更新以形成该发布。v0.0.6 仍为此前已发布版本。CI 使用 Go 1.27.5 测试；`go 1.24+` 徽章只覆盖根模块（Go 1.24），`plugins/kube-scheduler`、`plugins/dra-driver` 与 `backends/etcd` 声明 Go 1.26（`golang.org/x/net` v0.64.0；`make verify-plugins` 需要 Go >= 1.26）。目标到代码/测试/证据的映射与 owner 决策见 [需求追溯矩阵](docs/architecture/requirements-traceability.md)。
 
 ## 为什么不是 X
 
@@ -128,10 +141,27 @@ Kubernetes 的术语沿用常规做法；HTTP 决策服务有两个入口：面�
 | KAI | 分数卡、整理 | 对账优先的准入与占用终态 | 不声称整理更强 |
 | HAMi | extender、按 Pod 设备显存与核心比例 | 声明/实测差、陈旧遥测、租约终态 | 不声称兼容 HAMi 或胜出 |
 
+## 仓库结构
+
+| 路径 | 是什么 |
+|---|---|
+| `cmd/gpu-reconcile-scheduler` | 唯一的命令行入口 |
+| `pkg/` | 可被外部导入的库包；每个子目录是一个 Go package |
+| `internal/` | 私有 CLI、MCP 与生成的版本代码 |
+| `api/` | HTTP 线上类型 |
+| `plugins/` | 适配器产物：partition planner、kube-scheduler adapter 与嵌套模块 DRA 驱动 |
+| `deploy/`、`test/`、`hack/` | 部署资产、测试与校验脚本 |
+| `docs/`、`evidence/` | 文档站与每个公开结论一页的证据 |
+
+`pkg/` 是公开库表面，不是应用分层。逐包职责、稳定性与新增代码规则见
+[仓库结构](docs/architecture/repository-layout.md)。
+
 ## 文档
 
 - [快速开始](docs/getting-started/quickstart.md)
+- [仓库结构](docs/architecture/repository-layout.md)
 - [第一性原理](docs/architecture/first-principles.md)
+- [需求追溯](docs/architecture/requirements-traceability.md)
 - [接口](docs/interfaces/README.md)
 - [证据](evidence/README.md)
 - [设计拷问](docs/architecture/design-review.md)

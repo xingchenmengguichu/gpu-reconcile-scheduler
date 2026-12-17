@@ -40,7 +40,7 @@ The paper makes three contributions:
 \begin{itemize}[leftmargin=1.2em]
   \item \textbf{Verify before bind.} A placement is valid only if the measured view can satisfy it.
   \item \textbf{Every occupancy has a terminal state.} A lease is acquired, released, expired, or failed; there is no fourth option.
-  \item \textbf{Score what you measured.} Interference and accounting signals come from the measured view, not from a static label.
+  \item \textbf{Score what you measured.} Interference and declared-measured gap signals come from the measured view, not from a static label.
   \item \textbf{Fairness is cumulative.} Instantaneous shares reward arrival order; a ledger rewards served work~\cite{drf}.
 \end{itemize}
 
@@ -54,7 +54,7 @@ Figure~\ref{fig:loop} shows the seven stages. Each stage owns one interface and 
   \node[stage] (observe) {Observe\\dual-track directory};
   \node[stage, right=of observe] (reconcile) {Reconcile\\declared vs measured};
   \node[stage, right=of reconcile] (feasible) {Feasibility\\slices / memory / freshness};
-  \node[stage, below=of feasible] (score) {Score\\interference / accounting};
+  \node[stage, below=of feasible] (score) {Score\\interference / gap / packing};
   \node[stage, left=of score] (execute) {Execute\\bind / lease};
   \node[stage, left=of execute] (reclaim) {Reclaim\\lease / idle};
   \node[stage, below=of reclaim] (evaluate) {Evaluate\\metrics / audit};
@@ -71,18 +71,18 @@ Figure~\ref{fig:loop} shows the seven stages. Each stage owns one interface and 
 \end{figure}
 
 \subsection{Interfaces}
-The core defines seven interfaces: \texttt{Directory}, \texttt{Reconciler}, \texttt{Feasibility}, \texttt{Scorer}, \texttt{Executor}, \texttt{LeaseManager}, and \texttt{Evaluator}. Each has at most five methods. The implementation in this repository is dependency-free; the HTTP decision service adapts the same interfaces to a card-based wire format. The kube-scheduler adapter is a scaffold, not a working framework plugin.
+The core defines seven interfaces: \texttt{Directory}, \texttt{Reconciler}, \texttt{Feasibility}, \texttt{Scorer}, \texttt{Executor}, \texttt{LeaseManager}, and \texttt{Evaluator}. Each has at most five methods. The implementation in this repository is dependency-free; the HTTP decision service adapts the same interfaces to a card-based wire format. The tagged kube-scheduler adapter implements PreFilter validation/caching plus Filter, Score, Reserve, PreBind, Unreserve, and an injected Bind callback over a CardSource; it has tagged tests, but it has not been run against a real kube-scheduler cluster and does not enforce device identity.
 
 \subsection{Configuration}
 The public configuration has four sections---cluster, telemetry, reconcile, and scoring. The surface is deliberately small; a mechanism that is not implemented does not get a switch. The unimplemented governance and fault sections from an earlier draft were removed.
 
 \section{Implementation}
-The reference core is a small Go module. The directory keeps declared and measured values per card. The reconciliation gate subtracts a margin from measured free memory. The feasibility checker validates slices and declared memory. The scorer combines interference, accounting, and fragmentation. The executor binds through the directory and opens a lease; the lease manager reclaims idle contracts. The evaluator records events and aggregate metrics.
+The reference core is a small Go module. The directory keeps declared and measured values per card. The reconciliation gate subtracts a margin from measured free memory. The feasibility checker validates slices and declared memory. The scorer combines two-way interference, the declared-measured gap, and best-fit packing. The executor binds through the directory and opens a lease; the lease manager reclaims idle contracts. The evaluator records events and aggregate metrics.
 
-Two adapters sit on top of the core. The HTTP decision service exposes \texttt{/filter}, \texttt{/prioritize}, \texttt{/preempt}, and health endpoints; its protocol is card-based, not the kube-scheduler extender API. The scheduler-agnostic core implements the Filter, Score, Reserve, PreBind, Unreserve, and Bind-callback lifecycle. The kube-scheduler framework adapter is a scaffold; it has no Kubernetes dependencies and does not implement the hooks.
+Two adapters sit on top of the core. The HTTP decision service exposes a card-based protocol at \texttt{/filter}, \texttt{/prioritize}, and \texttt{/preempt}, and the standard kube-scheduler extender protocol under \texttt{/extender}. The scheduler-agnostic core implements the Filter, Score, Reserve, PreBind, Unreserve, and Bind-callback lifecycle. The tagged kube-scheduler framework adapter implements PreFilter validation/caching plus Filter, Score, Reserve, PreBind, Unreserve, and an injected Bind callback over a CardSource, including a file-snapshot source; tagged tests cover these hooks, but it has not run on a real kube-scheduler cluster or enforced a device.
 
 \section{Evaluation}
-We evaluate the mechanisms on deterministic reference scenarios. The controlled research matrix from an earlier draft is not reproduced in this repository, so the table below reports only the reference scenarios. The numbers show the mechanism on small fixed inputs, not a production gain.
+We evaluate the mechanisms on deterministic reference scenarios and four pre-registered local experiments (comparison matrix, telemetry noise, scale-10k probe, and ledger wiring). The historical 146-class matrix from an earlier draft is not reproduced in this repository, and no same-workload comparison against an upstream scheduler is claimed. The table below reports the reference scenarios; the local experiments are summarized after it.
 
 \begin{table}[t]
 \centering
@@ -91,7 +91,7 @@ We evaluate the mechanisms on deterministic reference scenarios. The controlled 
 \toprule
 Mechanism & Baseline & With the loop \\
 \midrule
-Pre-bind reconciliation & 4/8 placed & 8/8 placed \\
+Pre-bind reconciliation & 4 startup failures & 0 failures (8/8 placed both) \\
 Interference-aware score & 0/8 sensitive isolated & 8/8 \\
 Cumulative ledger & 8.33 pp & 1.67 pp \\
 Idle reclaim & 1 active lease & 0 active, 2 GiB returned \\
@@ -103,14 +103,29 @@ Real single-GPU anchor & declared free & gap = 1088 + H MiB \\
 \end{table}
 
 The direction is consistent across the reference scenarios, but the absolute
-values are small. A controlled matrix is not reproduced in this repository, so
-the paper does not report one.
+values are small. The local experiments are policy-level and synthetic, not
+production or upstream results. In the pre-registered noise sweep
+(20 seeds, 10,000 trials per cell), at $\sigma=64$ MiB and margin 128 MiB the
+fixed gate has 0.021\% false admits and 1.382\% false rejects; stale samples
+are never accepted, and the margin-band accept rate is 18.59\%. In the
+three-load, 20-seed comparison matrix, the gate arms have zero startup failures
+while declared records 2,570 failures in the medium load and 15,454 in the
+tight load; completion is equal across arms. The tight load also shows a
+negative cost: the gate arms average 64.55--65.85 deadline misses versus 21.35
+for declared. In the 10k-card, 1k-tenant single-process probe, full-scan gate
+and scored decisions have p99 1.51--2.00 ms on the recorded Windows host and
+the gate starts 1,000/1,000 pods with zero failures at both 1k and 10k cards;
+the deterministic trace is byte-identical across two runs. In the ledger-wiring
+experiment, weighted service-ledger ordering did not improve tight-load
+endpoint fairness over FIFO (0.839 pp deviation in both arms) while completion
+was equal. These results do not establish fleet behavior, real-telemetry noise,
+or a win over an upstream scheduler.
 
 \section{Related Work}
 Volcano~\cite{volcano} provides a batch pipeline with gang scheduling and a vGPU memory ratio. Kueue~\cite{kueue} provides quota admission and cohort borrowing. KAI~\cite{kai} provides fractional GPU and consolidation. HAMi~\cite{hami} provides an extender with per-pod device memory and core ratios. These systems are mature in their own scope. This work adds a reconciliation step, measured-load scoring, and terminal occupancy at the device level. We do not claim a same-workload win over any of them; the comparison is a mechanism comparison, not a benchmark victory.
 
 \section{Limitations}
-The reference implementation is not a production scheduler. The real-cluster path is not validated. The single-GPU anchor proves the accounting gap, not a real out-of-memory failure; the platform overcommits memory. The reference scenarios are small and fixed, and raw throughput superiority is not claimed. The HTTP decision service uses a card-based protocol, not the kube-scheduler extender API; the kube-scheduler adapter is a scaffold and does not implement the binding hooks. Gang placement exists as a planning library, not as a scheduler wiring. Queueing, device enforcement, persistence, and leader election are not implemented.
+The reference implementation is not a production scheduler. The real-cluster path is not validated. The single-GPU anchor proves the accounting gap, not a real out-of-memory failure; the platform overcommits memory. The reference scenarios are small and fixed, and raw throughput superiority is not claimed. The HTTP decision service serves both a card-based protocol and the standard kube-scheduler extender protocol; the standard path decides a node, not a card. The tagged kube-scheduler framework adapter implements PreFilter validation, Filter/Score/Reserve/PreBind/Unreserve, and an injected Bind callback over a CardSource, but it has not been validated against a real kube-scheduler cluster and does not enforce device identity. Gang placement exists as a planning library, not as a scheduler wiring. Queueing and device enforcement are not implemented. Persistence is an opt-in single-writer lease journal with a single-writer recovery CLI, not wired into a shipped service, and there is no leader election or high availability.
 
 \section{Conclusion}
 Reconciliation is a better first step than ranking on unverified facts. The seven-stage loop, the seven interfaces, and the lease lifecycle make the design testable and replaceable. The controlled results show where the mechanism helps and where it does not. The next step is a real shared cluster with read-only telemetry, not more synthetic matrices.

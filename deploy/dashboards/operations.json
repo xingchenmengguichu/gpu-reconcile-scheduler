@@ -1,6 +1,6 @@
 {
   "annotations": {"list": []},
-  "description": "Operational view of the decision service, leases, telemetry freshness, runtime configuration, and active alerts.",
+  "description": "Operational view of the decision service, leases, telemetry freshness, runtime configuration, active alerts, and the single-writer admission service.",
   "editable": true,
   "graphTooltip": 1,
   "links": [
@@ -194,7 +194,123 @@
     {
       "collapsed": false,
       "gridPos": {"h": 1, "w": 24, "x": 0, "y": 25},
-      "id": 16,
+      "id": 19,
+      "panels": [],
+      "title": "Admission service",
+      "type": "row"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "${datasource}"},
+      "description": "1 when Prometheus scrapes the admission ServiceMonitor target. A zero or no data means the admission service is down or only the extender is deployed.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {"mode": "thresholds"},
+          "mappings": [
+            {"options": {"0": {"color": "red", "text": "down"}, "1": {"color": "green", "text": "up"}}, "type": "value"}
+          ],
+          "thresholds": {"mode": "absolute", "steps": [{"color": "red", "value": null}, {"color": "green", "value": 1}]},
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {"h": 5, "w": 6, "x": 0, "y": 26},
+      "id": 20,
+      "options": {"colorMode": "value", "graphMode": "none", "justifyMode": "auto", "orientation": "auto", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "textMode": "auto"},
+      "targets": [{"datasource": {"type": "prometheus", "uid": "${datasource}"}, "expr": "max(up{job=\"admission\"})", "refId": "A"}],
+      "title": "Admission up",
+      "type": "stat"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "${datasource}"},
+      "description": "1 when the admission readiness callback succeeds (ready flag set and a consistent journal snapshot readable). Zero means /readyz is failing.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {"mode": "thresholds"},
+          "mappings": [
+            {"options": {"0": {"color": "red", "text": "not ready"}, "1": {"color": "green", "text": "ready"}}, "type": "value"}
+          ],
+          "thresholds": {"mode": "absolute", "steps": [{"color": "red", "value": null}, {"color": "green", "value": 1}]},
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {"h": 5, "w": 6, "x": 6, "y": 26},
+      "id": 21,
+      "options": {"colorMode": "value", "graphMode": "none", "justifyMode": "auto", "orientation": "auto", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "textMode": "auto"},
+      "targets": [{"datasource": {"type": "prometheus", "uid": "${datasource}"}, "expr": "max(admission_ready)", "refId": "A"}],
+      "title": "Admission ready",
+      "type": "stat"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "${datasource}"},
+      "description": "Admission API requests per second across all methods. A drop to zero while pods are scheduling means the scheduler stopped calling serve.",
+      "fieldConfig": {"defaults": {"color": {"mode": "thresholds"}, "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}]}, "unit": "ops"}, "overrides": []},
+      "gridPos": {"h": 5, "w": 6, "x": 12, "y": 26},
+      "id": 22,
+      "options": {"colorMode": "value", "graphMode": "area", "justifyMode": "auto", "orientation": "auto", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "textMode": "auto"},
+      "targets": [{"datasource": {"type": "prometheus", "uid": "${datasource}"}, "expr": "scheduler:admission_request_rate:5m", "refId": "A"}],
+      "title": "Admission requests",
+      "type": "stat"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "${datasource}"},
+      "description": "Admission responses with status 400 or above divided by all requests over five minutes. A sustained value above 5 percent suggests auth, snapshot, card selection, or store fencing trouble.",
+      "fieldConfig": {"defaults": {"color": {"mode": "thresholds"}, "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "orange", "value": 0.01}, {"color": "red", "value": 0.05}]}, "unit": "percentunit"}, "overrides": []},
+      "gridPos": {"h": 5, "w": 6, "x": 18, "y": 26},
+      "id": 23,
+      "options": {"colorMode": "value", "graphMode": "area", "justifyMode": "auto", "orientation": "auto", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "textMode": "auto"},
+      "targets": [{"datasource": {"type": "prometheus", "uid": "${datasource}"}, "expr": "scheduler:admission_error_ratio:5m", "refId": "A"}],
+      "title": "Admission error ratio",
+      "type": "stat"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "${datasource}"},
+      "description": "Admission requests by route (admit, reserve, activate, complete, abort, unreserve, heartbeat, status). Use this to confirm the scheduler is exercising the intended lifecycle.",
+      "fieldConfig": {"defaults": {"color": {"mode": "palette-classic"}, "custom": {"fillOpacity": 6, "lineWidth": 2, "showPoints": "never"}, "unit": "ops"}, "overrides": []},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 31},
+      "id": 24,
+      "options": {"legend": {"displayMode": "table", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [{"datasource": {"type": "prometheus", "uid": "${datasource}"}, "expr": "sum by (method) (rate(admission_requests_total[$__rate_interval]))", "legendFormat": "{{method}}", "refId": "A"}],
+      "title": "Admission requests by method",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "${datasource}"},
+      "description": "95th percentile admission handler latency. Compare with the scheduler client timeout and watch for journal lock contention.",
+      "fieldConfig": {"defaults": {"color": {"mode": "thresholds"}, "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "orange", "value": 0.5}, {"color": "red", "value": 1}]}, "unit": "seconds"}, "overrides": []},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 31},
+      "id": 25,
+      "options": {"legend": {"displayMode": "table", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [{"datasource": {"type": "prometheus", "uid": "${datasource}"}, "expr": "histogram_quantile(0.95, sum by (le) (rate(admission_request_duration_seconds_bucket[$__rate_interval])))", "legendFormat": "p95", "refId": "A"}],
+      "title": "Admission p95 latency",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "${datasource}"},
+      "description": "Leases by state at scrape time, from a consistent journal snapshot. Pending and active leases are live; released, expired, and failed are terminal.",
+      "fieldConfig": {"defaults": {"color": {"mode": "palette-classic"}, "custom": {"fillOpacity": 6, "lineWidth": 2, "showPoints": "never"}, "unit": "short"}, "overrides": []},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 39},
+      "id": 26,
+      "options": {"legend": {"displayMode": "table", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [{"datasource": {"type": "prometheus", "uid": "${datasource}"}, "expr": "sum by (state) (admission_leases)", "legendFormat": "{{state}}", "refId": "A"}],
+      "title": "Admission leases by state",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "${datasource}"},
+      "description": "Admission error rate by route and status class. Expected 409 rejections can be normal; a spike in 401, 403, 404, or 503 needs the runbook checks.",
+      "fieldConfig": {"defaults": {"color": {"mode": "palette-classic"}, "custom": {"fillOpacity": 6, "lineWidth": 2, "showPoints": "never"}, "unit": "ops"}, "overrides": []},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 39},
+      "id": 27,
+      "options": {"legend": {"displayMode": "table", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [{"datasource": {"type": "prometheus", "uid": "${datasource}"}, "expr": "sum by (method, code) (rate(admission_errors_total[$__rate_interval]))", "legendFormat": "{{method}}/{{code}}", "refId": "A"}],
+      "title": "Admission errors by method and code",
+      "type": "timeseries"
+    },
+    {
+      "collapsed": false,
+      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 47},
+      "id": 28,
       "panels": [],
       "title": "Alerts",
       "type": "row"
@@ -202,16 +318,16 @@
     {
       "datasource": {"type": "alertmanager", "uid": "${alertmanager}"},
       "description": "Active alerts from Alertmanager. The linked runbook page explains the first checks for each alert.",
-      "gridPos": {"h": 8, "w": 16, "x": 0, "y": 26},
-      "id": 17,
+      "gridPos": {"h": 8, "w": 16, "x": 0, "y": 48},
+      "id": 29,
       "options": {"alertInstanceLabelFilter": "", "alertName": "", "dashboardAlerts": false, "maxItems": 10, "stateFilter": {"firing": true, "inactive": false, "normal": false, "pending": true}, "tags": []},
       "title": "Active alerts",
       "type": "alertlist"
     },
     {
-      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 26},
-      "id": 18,
-      "options": {"content": "### Runbook\n\n- [ReconcileGapHigh](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#reconcilegaphigh)\n- [StaleCardTelemetry](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#stalecardtelemetry)\n- [ExtenderDown](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#extenderdown)\n- [TelemetrySampleOld](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#telemetrysampleold)\n\nThe operator console on the admin listener can change the margin, max age, and gate switch. It is disabled by default.", "mode": "markdown"},
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 48},
+      "id": 30,
+      "options": {"content": "### Runbook\n\n- [ReconcileGapHigh](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#reconcilegaphigh)\n- [StaleCardTelemetry](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#stalecardtelemetry)\n- [ExtenderDown](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#extenderdown)\n- [TelemetrySampleOld](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#telemetrysampleold)\n- [AdmissionDown](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#admissiondown)\n- [AdmissionNotReady](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#admissionnotready)\n- [AdmissionErrorRateHigh](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#admissionerrorratehigh)\n\nThe operator console on the admin listener can change the margin, max age, and gate switch. It is disabled by default.", "mode": "markdown"},
       "title": "Runbook",
       "type": "text"
     }

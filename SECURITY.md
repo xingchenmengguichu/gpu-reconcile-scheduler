@@ -48,7 +48,7 @@ Targets are goals, not a warranty. A complex issue can take longer; the reporter
 In scope:
 
 - Admission decisions that accept a placement the measured state cannot satisfy.
-- Stale or forged telemetry accepted by the gate (the gate checks freshness and measured free memory; cross-channel agreement is not implemented).
+- Stale or forged telemetry accepted by the gate (the gate checks freshness and measured free memory; cross-channel agreement is an opt-in library in `pkg/trust`, not wired into the default gate or extender, and collusion/in-tolerance false reports are out of scope).
 - Lease states that keep capacity after a terminal transition, or lose capacity before one.
 - Crashes or panics reachable from a pod request, configuration file, or telemetry sample.
 - Path traversal, command injection, or unsafe deserialization in shipped tools.
@@ -68,7 +68,7 @@ Out of scope:
 - No credentials, tokens, kubeconfigs, private keys, or internal endpoints in the repository. `.env` files are ignored; do not commit them anyway.
 - The sensitive scan and naming guard run in CI. A hit fails the job and blocks the merge.
 - Dependencies stay minimal. The core module has no third-party dependency; a new dependency needs an RFC.
-- Prefer a commit SHA for actions in release and publishing workflows. The current workflows use major version tags tracked by Dependabot; SHA pinning for every action is a hardening backlog item.
+- Workflow actions are pinned to full commit SHAs with trailing version comments, verified by `hack/verify-action-pins.sh` and updated through Dependabot; base-image digests and release-environment approvals remain open G-97 follow-ups.
 - Images use a minimal base and run as a non-root user. Releases publish source, extender, and partition SBOMs plus signed OCI archives.
 - The release workflow signs the checksums file and the image archives with cosign and attaches the SBOM and signature bundles to the release. Verify them before deploying; the bundle is a Sigstore JSON file that `cosign verify-blob` can consume.
 - Dependency and vulnerability scans (`govulncheck`, CodeQL, dependency review, Scorecard) run in `.github/workflows/` on the public repository.

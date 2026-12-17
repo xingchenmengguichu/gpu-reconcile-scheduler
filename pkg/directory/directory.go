@@ -12,16 +12,24 @@ import (
 type Directory struct {
 	mu       sync.RWMutex
 	cards    map[string]*model.Card
+	order    []string
 	atMillis int64
 }
 
-// New creates a directory from cards.
+// New creates a directory from cards. Card IDs are sorted once so Snapshot
+// copies in deterministic order without sorting on every call. A duplicate ID
+// keeps the last card, matching the map semantics.
 func New(cards []model.Card) *Directory {
 	d := &Directory{cards: make(map[string]*model.Card, len(cards))}
 	for i := range cards {
 		c := cards[i]
 		d.cards[c.ID] = &c
 	}
+	d.order = make([]string, 0, len(d.cards))
+	for id := range d.cards {
+		d.order = append(d.order, id)
+	}
+	sort.Strings(d.order)
 	return d
 }
 
@@ -30,11 +38,12 @@ func New(cards []model.Card) *Directory {
 func (d *Directory) Snapshot() model.Snapshot {
 	d.mu.RLock()
 	defer d.mu.RUnlock()
-	out := make([]model.Card, 0, len(d.cards))
-	for _, c := range d.cards {
-		out = append(out, *c)
+	out := make([]model.Card, 0, len(d.order))
+	for _, id := range d.order {
+		if c, ok := d.cards[id]; ok {
+			out = append(out, *c)
+		}
 	}
-	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	return model.Snapshot{Cards: out, AtMillis: d.atMillis}
 }
 
@@ -61,6 +70,9 @@ func (d *Directory) Bind(cardID string, pod model.Pod) {
 		c.DeclaredFreeMiB -= pod.MemoryMiB
 		c.MeasuredFreeMiB -= pod.MemoryMiB
 		c.MeasuredUsedMiB += pod.MemoryMiB
+		if pod.Sensitive {
+			c.SensitiveUsedMiB += pod.MemoryMiB
+		}
 	}
 }
 
@@ -81,18 +93,63 @@ func (d *Directory) TryBind(cardID string, pod model.Pod) (model.Card, bool) {
 	c.DeclaredFreeMiB -= pod.MemoryMiB
 	c.MeasuredFreeMiB -= pod.MemoryMiB
 	c.MeasuredUsedMiB += pod.MemoryMiB
+	if pod.Sensitive {
+		c.SensitiveUsedMiB += pod.MemoryMiB
+	}
 	return *c, true
 }
 
-// Release adds a pod back to both free-memory views.
+// Release adds a pod back to both free-memory views. Counters saturate at
+// zero and the card capacity so a stale or duplicate release cannot push the
+// snapshot outside valid bounds.
 func (d *Directory) Release(cardID string, pod model.Pod) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if c, ok := d.cards[cardID]; ok {
-		c.UsedSlices -= pod.Slices
-		c.DeclaredFreeMiB += pod.MemoryMiB
-		c.MeasuredFreeMiB += pod.MemoryMiB
-		c.MeasuredUsedMiB -= pod.MemoryMiB
+	c, ok := d.cards[cardID]
+	if !ok {
+		return
+	}
+	slices := pod.Slices
+	if slices < 0 {
+		slices = 0
+	}
+	memory := pod.MemoryMiB
+	if memory < 0 {
+		memory = 0
+	}
+	usedSlices := c.UsedSlices - slices
+	if usedSlices < 0 {
+		usedSlices = 0
+	}
+	if c.SliceCount >= 0 && usedSlices > c.SliceCount {
+		usedSlices = c.SliceCount
+	}
+	c.UsedSlices = usedSlices
+	addCapped := func(current, delta, limit int64) int64 {
+		if delta <= 0 {
+			return current
+		}
+		if current > limit-delta {
+			return limit
+		}
+		return current + delta
+	}
+	c.DeclaredFreeMiB = addCapped(c.DeclaredFreeMiB, memory, c.MemoryMiB)
+	c.MeasuredFreeMiB = addCapped(c.MeasuredFreeMiB, memory, c.MemoryMiB)
+	if memory >= c.MeasuredUsedMiB {
+		c.MeasuredUsedMiB = 0
+	} else {
+		c.MeasuredUsedMiB -= memory
+	}
+	if pod.Sensitive {
+		if memory >= c.SensitiveUsedMiB {
+			c.SensitiveUsedMiB = 0
+		} else {
+			c.SensitiveUsedMiB -= memory
+		}
+		if c.SensitiveUsedMiB > c.MeasuredUsedMiB {
+			c.SensitiveUsedMiB = c.MeasuredUsedMiB
+		}
 	}
 }
 

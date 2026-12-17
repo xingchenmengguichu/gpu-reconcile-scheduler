@@ -24,6 +24,10 @@ tokens=(
   # as X-Operator or X-Content-Type-Options are not legacy identifiers.
   "$(printf 'X%s[0-9]' '-')"
   "$(printf '0/%s' '146')"
+  # Internal planning lane and phase labels are not part of the public record.
+  "$(printf '%s[1-9][a-z]?' 'W')"
+  "$(printf '%s[ -][0-9]' 'Batch')"
+  "$(printf 'P0 %s' 'batch')"
 )
 
 # Round codes are two digits after a capital R; use a regex because the
@@ -34,6 +38,11 @@ pattern="$(IFS='|'; printf '%s|%s' "${tokens[*]}" "$round_pattern")"
 
 hits=0
 while IFS= read -r -d '' file; do
+  # go.sum lines are content hashes, not identifiers; their base64 noise
+  # triggers the fragments without carrying any legacy name.
+  case "$file" in
+    go.sum|*/go.sum) continue ;;
+  esac
   # -I skips binary files; an empty file produces no matches.
   while IFS= read -r match; do
     printf '%s\n' "$file: $match"

@@ -10,14 +10,19 @@ package extender
 // upstream structs, which have no JSON tags: Pod, Nodes, NodeNames, Error.
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
+	"log"
 	"math"
+	"math/big"
 	"net/http"
+	"os"
 	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/metrics"
@@ -111,6 +116,15 @@ type MetaVictims struct {
 	NumPDBViolations int64      `json:"NumPDBViolations"`
 }
 
+// ExtenderContainer is the subset of corev1.Container this extender reads.
+type ExtenderContainer struct {
+	RestartPolicy string `json:"restartPolicy,omitempty"`
+	Resources     struct {
+		Requests map[string]json.RawMessage `json:"requests"`
+		Claims   []json.RawMessage          `json:"claims"`
+	} `json:"resources"`
+}
+
 // ExtenderPod is the subset of corev1.Pod this extender reads.
 type ExtenderPod struct {
 	Metadata struct {
@@ -120,12 +134,11 @@ type ExtenderPod struct {
 		Annotations map[string]string `json:"annotations"`
 	} `json:"metadata"`
 	Spec struct {
-		Priority   *int32 `json:"priority"`
-		Containers []struct {
-			Resources struct {
-				Requests map[string]json.RawMessage `json:"requests"`
-			} `json:"resources"`
-		} `json:"containers"`
+		Priority       *int32                     `json:"priority"`
+		Containers     []ExtenderContainer        `json:"containers"`
+		InitContainers []ExtenderContainer        `json:"initContainers"`
+		Overhead       map[string]json.RawMessage `json:"overhead"`
+		ResourceClaims []json.RawMessage          `json:"resourceClaims"`
 	} `json:"spec"`
 }
 
@@ -136,9 +149,14 @@ type ExtenderNodeList struct {
 }
 
 // ready reports whether the configured telemetry source can be read. The card
-// API works without a snapshot, so an unconfigured standard path stays ready.
+// API works without a snapshot, so an unconfigured standard path stays ready
+// unless -require-telemetry makes the missing source a readiness failure.
 func (h *Handler) ready(w http.ResponseWriter, _ *http.Request) {
 	if h.snapshotPath == "" && h.snapshotDir == "" {
+		if h.requireTelemetry {
+			http.Error(w, "no telemetry source configured", http.StatusServiceUnavailable)
+			return
+		}
 		w.WriteHeader(http.StatusOK)
 		return
 	}
@@ -155,7 +173,7 @@ func (h *Handler) standardFilter(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxStandardBodyBytes)
 	var args ExtenderArgs
-	if err := json.NewDecoder(r.Body).Decode(&args); err != nil {
+	if err := decodeExtenderBody(r.Body, &args); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -178,6 +196,9 @@ func (h *Handler) standardFilter(w http.ResponseWriter, r *http.Request) {
 	}
 	cards, err := h.standardCatalog()
 	if err != nil {
+		// The standard protocol reports a catalog failure with HTTP 200 and an
+		// Error field; count it as an error even though the status is 200.
+		h.registry.Add("extender_errors_total", metrics.Labels{"method": "standard_filter"}, 1)
 		writeJSON(w, ExtenderFilterResult{Error: err.Error()})
 		return
 	}
@@ -192,7 +213,7 @@ func (h *Handler) standardFilter(w http.ResponseWriter, r *http.Request) {
 	for _, nodeCards := range cards {
 		for _, card := range nodeCards {
 			stale := 0.0
-			if card.Stale {
+			if cardStaleForGate(card, gate) {
 				stale = 1
 			}
 			labels := metrics.Labels{"node": card.Node, "card": card.ID}
@@ -233,7 +254,6 @@ func (h *Handler) standardFilter(w http.ResponseWriter, r *http.Request) {
 				continue
 			}
 			ok = true
-			break
 		}
 		if ok {
 			admitted = append(admitted, name)
@@ -272,7 +292,7 @@ func (h *Handler) standardPrioritize(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxStandardBodyBytes)
 	var args ExtenderArgs
-	if err := json.NewDecoder(r.Body).Decode(&args); err != nil {
+	if err := decodeExtenderBody(r.Body, &args); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -342,7 +362,7 @@ func (h *Handler) standardPreempt(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxStandardBodyBytes)
 	var args ExtenderPreemptionArgs
-	if err := json.NewDecoder(r.Body).Decode(&args); err != nil {
+	if err := decodeExtenderBody(r.Body, &args); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -363,20 +383,45 @@ func (h *Handler) standardPreempt(w http.ResponseWriter, r *http.Request) {
 	}
 	cards, catalogErr := h.standardCatalog()
 	gate := h.standardGate()
+	var inventory map[string]inventoryEntry
+	if h.inventoryPath != "" {
+		state := h.store.Snapshot()
+		loaded, loadErr := loadInventory(h.inventoryPath, time.Now().UnixMilli(), state.MaxAgeMillis)
+		if loadErr != nil {
+			// Meta victims still pass through, but the failure is no longer
+			// silent: an operator can see it and a corrupt inventory cannot be
+			// mistaken for a complete one.
+			h.registry.Add("inventory_load_errors_total", nil, 1)
+			log.Printf("extender: pod inventory %s: %v", h.inventoryPath, loadErr)
+		} else {
+			inventory = loaded
+		}
+	}
 	for name, meta := range args.NodeNameToMetaVictims {
 		result[name] = meta
+		if inventory == nil || catalogErr != nil || len(cards[name]) == 0 {
+			continue
+		}
+		byCard, complete := metaVictimsByCard(meta, inventory)
+		if !complete {
+			continue
+		}
+		nodeCards := make(map[string]model.Card, len(cards[name]))
+		for _, card := range cards[name] {
+			nodeCards[card.ID] = card
+		}
+		known, feasible := h.evaluateVictimCards(byCard, pod, nodeCards, gate)
+		if known && !feasible {
+			delete(result, name)
+		}
 	}
 	for name, victims := range args.NodeNameToVictims {
 		if catalogErr != nil || len(cards[name]) == 0 {
 			result[name] = metaFromFull(victims)
 			continue
 		}
-		byCard, err := victimsByCard(victims)
-		if err != nil {
-			result[name] = metaFromFull(victims)
-			continue
-		}
-		if len(byCard) == 0 {
+		byCard, complete, err := victimsByCard(victims)
+		if err != nil || !complete || len(byCard) == 0 {
 			result[name] = metaFromFull(victims)
 			continue
 		}
@@ -384,29 +429,71 @@ func (h *Handler) standardPreempt(w http.ResponseWriter, r *http.Request) {
 		for _, card := range cards[name] {
 			nodeCards[card.ID] = card
 		}
-		matched := false
-		feasible := false
-		for cardID, victimPods := range byCard {
-			card, ok := nodeCards[cardID]
-			if !ok {
-				continue
-			}
-			matched = true
-			restored := restoreCard(card, victimPods)
-			if decision := gate.Check(pod, restored); !decision.Admit {
-				continue
-			}
-			if decision := h.checker.Check(pod, restored); !decision.Admit {
-				continue
-			}
-			feasible = true
-			break
-		}
-		if !matched || feasible {
+		known, feasible := h.evaluateVictimCards(byCard, pod, nodeCards, gate)
+		if !known || feasible {
 			result[name] = metaFromFull(victims)
 		}
 	}
 	writeJSON(w, ExtenderPreemptionResult{NodeNameToMetaVictims: result})
+}
+
+// evaluateVictimCards reports whether every victim card is known and whether
+// releasing all victims on any one card makes the node feasible. A partial
+// view is not used to drop a node.
+func (h *Handler) evaluateVictimCards(byCard map[string][]model.Pod, pod model.Pod, nodeCards map[string]model.Card, gate reconcile.Gate) (known, feasible bool) {
+	for cardID := range byCard {
+		if _, ok := nodeCards[cardID]; !ok {
+			return false, false
+		}
+	}
+	for cardID, victimPods := range byCard {
+		card := nodeCards[cardID]
+		for _, victim := range victimPods {
+			// A victim cannot release more than the card holds. Treat an
+			// impossible resource as an incomplete view and pass through.
+			if victim.MemoryMiB > card.MemoryMiB || victim.Slices > card.SliceCount {
+				return false, false
+			}
+		}
+		restored := restoreCard(card, victimPods)
+		if decision := gate.Check(pod, restored); !decision.Admit {
+			continue
+		}
+		if decision := h.checker.Check(pod, restored); !decision.Admit {
+			continue
+		}
+		return true, true
+	}
+	return true, false
+}
+
+// metaVictimsByCard resolves UIDs through the inventory. complete is false
+// when any UID is missing, which keeps the node pass-through.
+func metaVictimsByCard(meta *MetaVictims, inventory map[string]inventoryEntry) (map[string][]model.Pod, bool) {
+	grouped := make(map[string][]model.Pod)
+	if meta == nil || len(meta.Pods) == 0 {
+		return grouped, false
+	}
+	seen := make(map[string]struct{}, len(meta.Pods))
+	for _, pod := range meta.Pods {
+		if pod == nil {
+			return nil, false
+		}
+		uid := strings.TrimSpace(pod.UID)
+		if uid == "" {
+			return nil, false
+		}
+		if _, duplicate := seen[uid]; duplicate {
+			continue
+		}
+		seen[uid] = struct{}{}
+		entry, ok := inventory[uid]
+		if !ok {
+			return nil, false
+		}
+		grouped[entry.cardID] = append(grouped[entry.cardID], entry.pod)
+	}
+	return grouped, len(grouped) > 0
 }
 
 func copyMetaVictims(dst map[string]*MetaVictims, src map[string]*MetaVictims) {
@@ -435,45 +522,73 @@ func metaFromFull(victims *Victims) *MetaVictims {
 	return &MetaVictims{Pods: pods, NumPDBViolations: victims.NumPDBViolations}
 }
 
-func victimsByCard(victims *Victims) (map[string][]model.Pod, error) {
+// victimsByCard groups victim pods by their explicit card annotation. The
+// complete flag is false when any victim has no placement annotation; in that
+// case the caller must pass the node through instead of dropping it based on a
+// partial view.
+func victimsByCard(victims *Victims) (map[string][]model.Pod, bool, error) {
 	grouped := make(map[string][]model.Pod)
 	if victims == nil {
-		return grouped, nil
+		return grouped, true, nil
 	}
+	complete := true
+	seen := make(map[string]struct{}, len(victims.Pods))
 	for _, pod := range victims.Pods {
 		if pod == nil {
+			complete = false
 			continue
 		}
+		key := strings.TrimSpace(pod.Metadata.UID)
+		if key == "" {
+			key = strings.TrimSpace(pod.Metadata.Namespace) + "/" + strings.TrimSpace(pod.Metadata.Name)
+		}
+		if key == "/" {
+			complete = false
+			continue
+		}
+		if _, duplicate := seen[key]; duplicate {
+			continue
+		}
+		seen[key] = struct{}{}
 		cardID := strings.TrimSpace(pod.Metadata.Annotations[AnnotationCard])
 		if cardID == "" {
+			complete = false
 			continue
 		}
 		parsed, err := extenderPod(pod)
 		if err != nil {
-			return nil, err
+			return nil, false, err
 		}
 		grouped[cardID] = append(grouped[cardID], parsed)
 	}
-	return grouped, nil
+	return grouped, complete, nil
 }
 
 func restoreCard(card model.Card, victims []model.Pod) model.Card {
 	for _, victim := range victims {
-		card.UsedSlices -= victim.Slices
-		if card.UsedSlices < 0 {
-			card.UsedSlices = 0
+		if victim.Slices >= 0 {
+			if victim.Slices >= card.UsedSlices {
+				card.UsedSlices = 0
+			} else {
+				card.UsedSlices -= victim.Slices
+			}
 		}
-		card.MeasuredFreeMiB += victim.MemoryMiB
-		if card.MeasuredFreeMiB > card.MemoryMiB {
-			card.MeasuredFreeMiB = card.MemoryMiB
-		}
-		card.DeclaredFreeMiB += victim.MemoryMiB
-		if card.DeclaredFreeMiB > card.MemoryMiB {
-			card.DeclaredFreeMiB = card.MemoryMiB
-		}
-		card.MeasuredUsedMiB -= victim.MemoryMiB
-		if card.MeasuredUsedMiB < 0 {
-			card.MeasuredUsedMiB = 0
+		if victim.MemoryMiB > 0 {
+			if victim.MemoryMiB >= card.MemoryMiB-card.MeasuredFreeMiB {
+				card.MeasuredFreeMiB = card.MemoryMiB
+			} else {
+				card.MeasuredFreeMiB += victim.MemoryMiB
+			}
+			if victim.MemoryMiB >= card.MemoryMiB-card.DeclaredFreeMiB {
+				card.DeclaredFreeMiB = card.MemoryMiB
+			} else {
+				card.DeclaredFreeMiB += victim.MemoryMiB
+			}
+			if victim.MemoryMiB >= card.MeasuredUsedMiB {
+				card.MeasuredUsedMiB = 0
+			} else {
+				card.MeasuredUsedMiB -= victim.MemoryMiB
+			}
 		}
 	}
 	return card
@@ -529,35 +644,45 @@ func (h *Handler) standardGate() reconcile.Gate {
 	}
 }
 
-func (h *Handler) standardCatalog() (map[string][]model.Card, error) {
-	cards, err := h.standardCards()
-	if err != nil {
-		return nil, err
+// cardStaleForGate reports the staleness the gate would see, including the
+// configured sample age. telemetry.Load is called with maxAge=0 because the
+// gate owns the age policy; the dashboard gauge must use the same policy.
+func cardStaleForGate(card model.Card, gate reconcile.Gate) bool {
+	if card.Stale {
+		return true
 	}
-	byNode := make(map[string][]model.Card)
-	for _, card := range cards {
-		if strings.TrimSpace(card.Node) == "" {
-			return nil, fmt.Errorf("extender: card %q has no node; the standard protocol keys capacity by node", card.ID)
+	if gate.NowMillis > 0 && card.MeasuredAtMillis > gate.NowMillis {
+		return true
+	}
+	if gate.MaxAgeMillis > 0 {
+		if card.MeasuredAtMillis <= 0 || gate.NowMillis-card.MeasuredAtMillis > gate.MaxAgeMillis {
+			return true
 		}
-		byNode[card.Node] = append(byNode[card.Node], card)
 	}
-	for node := range byNode {
-		sort.Slice(byNode[node], func(i, j int) bool { return byNode[node][i].ID < byNode[node][j].ID })
-	}
-	return byNode, nil
+	return false
 }
 
-// standardCards loads one snapshot file or merges every *.json file in the
-// snapshot directory. A card ID must be unique across the merged set, so a
-// collector that is restarted does not silently double a node's capacity. The
-// files are read in name order for a deterministic directory listing.
-func (h *Handler) standardCards() ([]model.Card, error) {
-	var paths []string
+// catalogCache reuses a parsed node-to-card view until the content of a
+// snapshot file changes. The key hashes the bytes of every snapshot file, so a
+// same-size rewrite that preserves mtime still invalidates the cache while
+// scheduling requests skip re-parsing unchanged files.
+type catalogCache struct {
+	mu    sync.Mutex
+	key   string
+	cards map[string][]model.Card
+}
+
+type snapshotFile struct {
+	path string
+	data []byte
+}
+
+func (h *Handler) standardSnapshotPaths() ([]string, error) {
 	switch {
 	case h.snapshotPath != "" && h.snapshotDir != "":
 		return nil, fmt.Errorf("extender: set only one of -telemetry-snapshot and -telemetry-dir")
 	case h.snapshotPath != "":
-		paths = []string{h.snapshotPath}
+		return []string{h.snapshotPath}, nil
 	case h.snapshotDir != "":
 		matches, err := filepath.Glob(filepath.Join(h.snapshotDir, "*.json"))
 		if err != nil {
@@ -567,27 +692,119 @@ func (h *Handler) standardCards() ([]model.Card, error) {
 			return nil, fmt.Errorf("extender: telemetry directory %q has no *.json snapshots", h.snapshotDir)
 		}
 		sort.Strings(matches)
-		paths = matches
+		return matches, nil
 	default:
 		return nil, fmt.Errorf("extender: no telemetry snapshot configured; set -telemetry-snapshot or -telemetry-dir")
 	}
-	nowMillis := time.Now().UnixMilli()
-	seen := make(map[string]string)
-	cards := make([]model.Card, 0, len(paths))
+}
+
+func (h *Handler) readStandardSnapshots() ([]snapshotFile, error) {
+	paths, err := h.standardSnapshotPaths()
+	if err != nil {
+		return nil, err
+	}
+	files := make([]snapshotFile, 0, len(paths))
 	for _, path := range paths {
-		loaded, _, err := telemetry.Load(path, nowMillis, 0)
+		data, err := readSnapshotFile(path)
+		if err != nil {
+			return nil, err
+		}
+		files = append(files, snapshotFile{path: path, data: data})
+	}
+	return files, nil
+}
+
+// readSnapshotFile retries a transient sharing violation while a collector
+// replaces a snapshot atomically on Windows.
+func readSnapshotFile(path string) ([]byte, error) {
+	var lastErr error
+	for attempt := 0; attempt < 5; attempt++ {
+		data, err := os.ReadFile(path)
+		if err == nil {
+			return data, nil
+		}
+		lastErr = err
+		if os.IsNotExist(err) {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	return nil, lastErr
+}
+
+func standardSnapshotKey(files []snapshotFile) string {
+	var builder strings.Builder
+	for _, file := range files {
+		sum := sha256.Sum256(file.data)
+		fmt.Fprintf(&builder, "%s|%d|%x;", file.path, len(file.data), sum)
+	}
+	return builder.String()
+}
+
+func parseStandardCards(files []snapshotFile, nowMillis int64) ([]model.Card, error) {
+	seen := make(map[string]string)
+	cards := make([]model.Card, 0, len(files))
+	for _, file := range files {
+		loaded, _, err := telemetry.ParseSnapshot(file.data, nowMillis, 0)
 		if err != nil {
 			return nil, err
 		}
 		for _, card := range loaded {
-			if previous, duplicate := seen[card.ID]; duplicate {
-				return nil, fmt.Errorf("extender: card %q appears in both %s and %s", card.ID, previous, path)
+			if strings.TrimSpace(card.Node) == "" {
+				return nil, fmt.Errorf("extender: card %q has no node; the standard protocol keys capacity by node", card.ID)
 			}
-			seen[card.ID] = path
+			if previous, duplicate := seen[card.ID]; duplicate {
+				return nil, fmt.Errorf("extender: card %q appears in both %s and %s", card.ID, previous, file.path)
+			}
+			seen[card.ID] = file.path
 			cards = append(cards, card)
 		}
 	}
 	return cards, nil
+}
+
+func groupStandardCatalog(cards []model.Card) map[string][]model.Card {
+	byNode := make(map[string][]model.Card)
+	for _, card := range cards {
+		byNode[card.Node] = append(byNode[card.Node], card)
+	}
+	for node := range byNode {
+		sort.Slice(byNode[node], func(i, j int) bool { return byNode[node][i].ID < byNode[node][j].ID })
+	}
+	return byNode
+}
+
+func (h *Handler) standardCatalog() (map[string][]model.Card, error) {
+	h.catalog.mu.Lock()
+	defer h.catalog.mu.Unlock()
+	files, err := h.readStandardSnapshots()
+	if err != nil {
+		return nil, err
+	}
+	key := standardSnapshotKey(files)
+	if h.catalog.cards != nil && h.catalog.key == key {
+		return h.catalog.cards, nil
+	}
+	cards, err := parseStandardCards(files, 0)
+	if err != nil {
+		return nil, err
+	}
+	catalog := groupStandardCatalog(cards)
+	h.catalog.key = key
+	h.catalog.cards = catalog
+	return catalog, nil
+}
+
+// standardCards loads one snapshot file or merges every *.json file in the
+// snapshot directory. A card ID must be unique across the merged set, so a
+// collector that is restarted does not silently double a node's capacity. The
+// files are read in name order for a deterministic directory listing.
+func (h *Handler) standardCards() ([]model.Card, error) {
+	files, err := h.readStandardSnapshots()
+	if err != nil {
+		return nil, err
+	}
+	return parseStandardCards(files, time.Now().UnixMilli())
 }
 
 func extenderPod(pod *ExtenderPod) (model.Pod, error) {
@@ -604,35 +821,36 @@ func extenderPod(pod *ExtenderPod) (model.Pod, error) {
 	if id == "" {
 		return model.Pod{}, fmt.Errorf("extender: pod has neither name nor uid")
 	}
-	annotations := pod.Metadata.Annotations
-	slices := int64(0)
-	for _, container := range pod.Spec.Containers {
-		raw, ok := container.Resources.Requests[resourceGPU]
-		if !ok {
-			continue
-		}
-		value, err := integerResource(raw)
-		if err != nil {
-			return model.Pod{}, fmt.Errorf("extender: pod %q %s: %w", id, resourceGPU, err)
-		}
-		slices += value
+	// A DRA pod can request a GPU through a ResourceClaim instead of
+	// nvidia.com/gpu. The standard extender cannot resolve a claim to a card,
+	// so it must reject the request rather than treat the pod as CPU-only and
+	// admit it on every node.
+	if len(pod.Spec.ResourceClaims) > 0 {
+		return model.Pod{}, fmt.Errorf("extender: pod %q uses spec.resourceClaims; the standard extender does not resolve DRA claims", id)
 	}
-	memory := int64(0)
-	for _, container := range pod.Spec.Containers {
-		raw, ok := container.Resources.Requests[resourceGPUMemoryMiB]
-		if !ok {
-			continue
+	for _, containers := range [][]ExtenderContainer{pod.Spec.Containers, pod.Spec.InitContainers} {
+		for _, container := range containers {
+			if len(container.Resources.Claims) > 0 {
+				return model.Pod{}, fmt.Errorf("extender: pod %q uses resources.claims; the standard extender does not resolve DRA claims", id)
+			}
 		}
-		value, err := integerResource(raw)
-		if err != nil {
-			return model.Pod{}, fmt.Errorf("extender: pod %q %s: %w", id, resourceGPUMemoryMiB, err)
-		}
-		memory += value
+	}
+	annotations := pod.Metadata.Annotations
+	slices, err := podRequest(id, pod.Spec.Containers, pod.Spec.InitContainers, pod.Spec.Overhead, resourceGPU)
+	if err != nil {
+		return model.Pod{}, err
+	}
+	memory, err := podRequest(id, pod.Spec.Containers, pod.Spec.InitContainers, pod.Spec.Overhead, resourceGPUMemoryMiB)
+	if err != nil {
+		return model.Pod{}, err
 	}
 	if raw := strings.TrimSpace(annotations[AnnotationSlices]); raw != "" {
 		value, err := strconv.ParseInt(raw, 10, 64)
 		if err != nil || value < 0 {
 			return model.Pod{}, fmt.Errorf("extender: pod %q has an invalid %s annotation", id, AnnotationSlices)
+		}
+		if value < slices {
+			return model.Pod{}, fmt.Errorf("extender: pod %q %s annotation %d is below the requested %d", id, AnnotationSlices, value, slices)
 		}
 		slices = value
 	}
@@ -640,6 +858,9 @@ func extenderPod(pod *ExtenderPod) (model.Pod, error) {
 		value, err := strconv.ParseInt(raw, 10, 64)
 		if err != nil || value < 0 {
 			return model.Pod{}, fmt.Errorf("extender: pod %q has an invalid %s annotation", id, AnnotationMemoryMiB)
+		}
+		if value < memory {
+			return model.Pod{}, fmt.Errorf("extender: pod %q %s annotation %d is below the requested %d", id, AnnotationMemoryMiB, value, memory)
 		}
 		memory = value
 	}
@@ -669,6 +890,72 @@ func extenderPod(pod *ExtenderPod) (model.Pod, error) {
 	}, nil
 }
 
+func podRequest(podID string, app, init []ExtenderContainer, overhead map[string]json.RawMessage, resource string) (int64, error) {
+	const maxInt64Value = int64(^uint64(0) >> 1)
+	sum := int64(0)
+	for _, container := range app {
+		raw, ok := container.Resources.Requests[resource]
+		if !ok {
+			continue
+		}
+		value, err := integerResource(raw)
+		if err != nil {
+			return 0, fmt.Errorf("extender: pod %q %s: %w", podID, resource, err)
+		}
+		if value > maxInt64Value-sum {
+			return 0, fmt.Errorf("extender: pod %q %s overflows", podID, resource)
+		}
+		sum += value
+	}
+	// Restartable init containers (sidecars) run alongside the application
+	// containers, so they add to the base request. A regular init container's
+	// startup peak includes the application containers, every sidecar that
+	// remains running, and the sidecars declared before it.
+	maxInit := int64(0)
+	sidecarsBefore := int64(0)
+	for _, container := range init {
+		raw, ok := container.Resources.Requests[resource]
+		if !ok {
+			continue
+		}
+		value, err := integerResource(raw)
+		if err != nil {
+			return 0, fmt.Errorf("extender: pod %q %s: %w", podID, resource, err)
+		}
+		if container.RestartPolicy == "Always" {
+			if value > maxInt64Value-sum {
+				return 0, fmt.Errorf("extender: pod %q %s overflows", podID, resource)
+			}
+			sum += value
+			if value > maxInt64Value-sidecarsBefore {
+				return 0, fmt.Errorf("extender: pod %q %s overflows", podID, resource)
+			}
+			sidecarsBefore += value
+			continue
+		}
+		if value > maxInt64Value-sidecarsBefore {
+			return 0, fmt.Errorf("extender: pod %q %s overflows", podID, resource)
+		}
+		if peak := value + sidecarsBefore; peak > maxInit {
+			maxInit = peak
+		}
+	}
+	if maxInit > sum {
+		sum = maxInit
+	}
+	if raw, ok := overhead[resource]; ok {
+		value, err := integerResource(raw)
+		if err != nil {
+			return 0, fmt.Errorf("extender: pod %q overhead %s: %w", podID, resource, err)
+		}
+		if value > maxInt64Value-sum {
+			return 0, fmt.Errorf("extender: pod %q %s overflows", podID, resource)
+		}
+		sum += value
+	}
+	return sum, nil
+}
+
 func integerResource(raw json.RawMessage) (int64, error) {
 	text := strings.TrimSpace(string(raw))
 	if text == "" {
@@ -684,15 +971,176 @@ func integerResource(raw json.RawMessage) (int64, error) {
 	if text == "" {
 		return 0, nil
 	}
-	if strings.HasSuffix(text, "m") || strings.ContainsAny(text, ".eE") {
+	return parseIntegerQuantity(text)
+}
+
+// ParseIntegerQuantity parses the common Kubernetes resource quantity forms and
+// requires an exact non-negative int64. It is shared by the standard extender
+// and the kube-scheduler adapter so both reject fractional, negative, and
+// overflow values identically.
+func ParseIntegerQuantity(text string) (int64, error) {
+	return parseIntegerQuantity(text)
+}
+
+// parseIntegerQuantity parses the common Kubernetes resource quantity forms
+// and requires an exact non-negative integer. The standard extender stays
+// dependency-free, so this mirrors the integer subset of resource.Quantity
+// used by the kube-scheduler adapter: decimal and binary suffixes, milli
+// units, and decimal exponents are accepted only when the result is an exact
+// integer.
+func parseIntegerQuantity(text string) (int64, error) {
+	if text == "" {
+		return 0, fmt.Errorf("empty quantity")
+	}
+	if allDigits(text) {
+		value, err := strconv.ParseInt(text, 10, 64)
+		if err != nil {
+			return 0, err
+		}
+		return value, nil
+	}
+	sign := int64(1)
+	body := text
+	if body[0] == '+' || body[0] == '-' {
+		if body[0] == '-' {
+			sign = -1
+		}
+		body = body[1:]
+	}
+	if body == "" {
+		return 0, fmt.Errorf("value %q is not a valid quantity", text)
+	}
+	mantissaEnd := 0
+	dotSeen := false
+	for mantissaEnd < len(body) {
+		c := body[mantissaEnd]
+		if c >= '0' && c <= '9' {
+			mantissaEnd++
+			continue
+		}
+		if c == '.' && !dotSeen {
+			dotSeen = true
+			mantissaEnd++
+			continue
+		}
+		break
+	}
+	if mantissaEnd == 0 || body[:mantissaEnd] == "." {
+		return 0, fmt.Errorf("value %q is not a valid quantity", text)
+	}
+	mantissa := body[:mantissaEnd]
+	suffix := body[mantissaEnd:]
+	exponent := 0
+	if len(suffix) >= 2 && (suffix[0] == 'e' || suffix[0] == 'E') {
+		next := suffix[1]
+		if next == '+' || next == '-' || (next >= '0' && next <= '9') {
+			expText := suffix[1:]
+			if expText[0] == '+' {
+				expText = expText[1:]
+			}
+			value, err := strconv.Atoi(expText)
+			if err != nil || value < -1000 || value > 1000 {
+				return 0, fmt.Errorf("value %q has an invalid exponent", text)
+			}
+			exponent = value
+			suffix = ""
+		}
+	}
+	rat, ok := quantityRatio(mantissa, suffix, exponent)
+	if !ok {
+		return 0, fmt.Errorf("value %q is not a valid quantity", text)
+	}
+	rat.Mul(rat, big.NewRat(sign, 1))
+	if !rat.IsInt() {
 		return 0, fmt.Errorf("value %q is not an integer", text)
 	}
-	value, err := strconv.ParseInt(text, 10, 64)
-	if err != nil {
-		return 0, err
-	}
-	if value < 0 {
+	if rat.Sign() < 0 {
 		return 0, fmt.Errorf("value %q is negative", text)
 	}
-	return value, nil
+	if !rat.Num().IsInt64() {
+		return 0, fmt.Errorf("value %q overflows int64", text)
+	}
+	return rat.Num().Int64(), nil
+}
+
+func allDigits(text string) bool {
+	if text == "" {
+		return false
+	}
+	for _, c := range text {
+		if c < '0' || c > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func quantityRatio(mantissa, suffix string, exponent int) (*big.Rat, bool) {
+	parts := strings.SplitN(mantissa, ".", 2)
+	digits := parts[0]
+	fractionDigits := 0
+	if len(parts) == 2 {
+		digits += parts[1]
+		fractionDigits = len(parts[1])
+	}
+	if digits == "" {
+		return nil, false
+	}
+	numerator := new(big.Int)
+	if _, ok := numerator.SetString(digits, 10); !ok {
+		return nil, false
+	}
+	rat := new(big.Rat).SetInt(numerator)
+	scale := exponent - fractionDigits
+	if scale > 1000 || scale < -1000 {
+		return nil, false
+	}
+	if scale > 0 {
+		rat.Mul(rat, new(big.Rat).SetInt(pow10(scale)))
+	} else if scale < 0 {
+		rat.Quo(rat, new(big.Rat).SetInt(pow10(-scale)))
+	}
+	var multiplier *big.Rat
+	switch suffix {
+	case "":
+		multiplier = big.NewRat(1, 1)
+	case "n":
+		multiplier = big.NewRat(1, 1_000_000_000)
+	case "u":
+		multiplier = big.NewRat(1, 1_000_000)
+	case "m":
+		multiplier = big.NewRat(1, 1_000)
+	case "k":
+		multiplier = big.NewRat(1_000, 1)
+	case "M":
+		multiplier = big.NewRat(1_000_000, 1)
+	case "G":
+		multiplier = big.NewRat(1_000_000_000, 1)
+	case "T":
+		multiplier = big.NewRat(1_000_000_000_000, 1)
+	case "P":
+		multiplier = big.NewRat(1_000_000_000_000_000, 1)
+	case "E":
+		multiplier = big.NewRat(1_000_000_000_000_000_000, 1)
+	case "Ki":
+		multiplier = big.NewRat(1<<10, 1)
+	case "Mi":
+		multiplier = big.NewRat(1<<20, 1)
+	case "Gi":
+		multiplier = big.NewRat(1<<30, 1)
+	case "Ti":
+		multiplier = big.NewRat(1<<40, 1)
+	case "Pi":
+		multiplier = big.NewRat(1<<50, 1)
+	case "Ei":
+		multiplier = new(big.Rat).SetInt(new(big.Int).Lsh(big.NewInt(1), 60))
+	default:
+		return nil, false
+	}
+	rat.Mul(rat, multiplier)
+	return rat, true
+}
+
+func pow10(n int) *big.Int {
+	return new(big.Int).Exp(big.NewInt(10), big.NewInt(int64(n)), nil)
 }

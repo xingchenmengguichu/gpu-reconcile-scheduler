@@ -2,62 +2,781 @@
 
 // Package kubescheduler is the kube-scheduler framework adapter.
 //
-// The build tag keeps the core module dependency-free. Run `go mod tidy`
-// with network access, then `go build -tags k8s ./...`.
+// The build tag keeps the core module dependency-free. The adapter converts
+// Kubernetes Pod/NodeInfo values to the shared model and delegates the
+// lifecycle to pkg/plugin. Card telemetry enters through an explicit
+// CardSource; a missing source fails closed for GPU pods instead of treating
+// the node as CPU-only.
 package kubescheduler
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"math"
+	"sync"
+	"time"
 
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/kube-scheduler/framework"
+
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/directory"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/evaluate"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/execute"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/feasibility"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/lease"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/plugin"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/reconcile"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/scoring"
 )
 
 // PluginName is the framework plugin name.
 const PluginName = "GpuReconcileScheduler"
 
-// Plugin implements FilterPlugin and ScorePlugin.
-type Plugin struct {
-	marginMiB int64
+const (
+	stateKey    framework.StateKey = PluginName + "/lease"
+	podStateKey framework.StateKey = PluginName + "/pod"
+
+	defaultRemoteLifecycleTimeout = 5 * time.Second
+)
+
+var defaultWeights = scoring.Weights{Interference: 1, Gap: 1, Packing: 0.5}
+
+// ErrRemoteAdmissionLeases reports a local-only lease lifecycle call made while
+// Config.Admission delegates lease ownership to the HTTP admission service.
+var ErrRemoteAdmissionLeases = errors.New("kubescheduler: lease lifecycle is delegated to Config.Admission")
+
+// Config configures the adapter. Zero values are safe: the clock defaults to
+// time.Now, weights default to the reference weights, and a nil CardSource
+// makes GPU pods fail closed.
+type Config struct {
+	MarginMiB    int64
+	MaxAgeMillis int64
+	Cards        CardSource
+	Now          func() time.Time
+	BindFunc     plugin.BindFunc
+	Weights      scoring.Weights
+	// Admission optionally delegates Reserve/PreBind/Unreserve lease ownership
+	// to the single-writer admission service. Nil keeps the in-process manager.
+	Admission AdmissionClient
 }
 
-// New creates a plugin with the reconciliation margin.
+// cycleData is stored in the framework CycleState between Filter/Reserve and
+// PreBind/Unreserve/Bind.
+type cycleData struct {
+	LeaseID   string
+	Placement model.Placement
+	// RequestID is the bounded create attempt key written before a remote
+	// Reserve call so a same-cycle transport retry replays the same attempt.
+	RequestID string
+	// ActivateRequestID is the transition key written before a remote PreBind
+	// activation so a retry after a lost response or 409 replays it.
+	ActivateRequestID string
+	// AbortRequestID is the transition key written before a remote abort so a
+	// retry after a lost response or 409 replays the same abort.
+	AbortRequestID string
+}
+
+// Clone implements framework.StateData.
+func (d *cycleData) Clone() framework.StateData {
+	if d == nil {
+		return nil
+	}
+	copied := *d
+	return &copied
+}
+
+// podState caches the converted pod for the scheduling cycle. PreFilter writes
+// it once; Filter, Score, and Reserve read it instead of reconverting v1.Pod.
+type podState struct {
+	pod model.Pod
+}
+
+// Clone implements framework.StateData.
+func (s *podState) Clone() framework.StateData {
+	if s == nil {
+		return nil
+	}
+	copied := *s
+	return &copied
+}
+
+// Plugin implements the kube-scheduler framework hooks over the shared
+// pkg/plugin lifecycle. Filter and Score are stateless; Reserve, PreBind,
+// Unreserve, and Bind use the shared lease Manager and the CycleState lease.
+type Plugin struct {
+	marginMiB    int64
+	maxAgeMillis int64
+	cards        CardSource
+	now          func() time.Time
+	bindFunc     plugin.BindFunc
+	weights      scoring.Weights
+	leases       *lease.Manager
+	admission    AdmissionClient
+
+	remoteTimeout   time.Duration
+	remotePendingMu sync.Mutex
+	remotePending   map[string]model.Lease
+}
+
+// New creates a plugin with the reconciliation margin and no card source. It
+// is kept for interface conformance and CPU-only pods; use NewWithConfig for
+// a card source and lifecycle wiring.
 func New(marginMiB int64) *Plugin {
-	return &Plugin{marginMiB: marginMiB}
+	return NewWithConfig(Config{MarginMiB: marginMiB})
+}
+
+// NewWithConfig creates a configured framework adapter.
+func NewWithConfig(cfg Config) *Plugin {
+	if cfg.Now == nil {
+		cfg.Now = time.Now
+	}
+	if cfg.Weights == (scoring.Weights{}) {
+		cfg.Weights = defaultWeights
+	}
+	return &Plugin{
+		marginMiB:     cfg.MarginMiB,
+		maxAgeMillis:  cfg.MaxAgeMillis,
+		cards:         cfg.Cards,
+		now:           cfg.Now,
+		bindFunc:      cfg.BindFunc,
+		weights:       cfg.Weights,
+		leases:        lease.New(),
+		admission:     cfg.Admission,
+		remoteTimeout: defaultRemoteLifecycleTimeout,
+		remotePending: make(map[string]model.Lease),
+	}
+}
+
+// remoteLifecycleContext returns an independent bounded context for remote
+// rollback work that must finish even when the scheduling caller is canceled.
+func (p *Plugin) remoteLifecycleContext() (context.Context, context.CancelFunc) {
+	timeout := p.remoteTimeout
+	if timeout <= 0 {
+		timeout = defaultRemoteLifecycleTimeout
+	}
+	return context.WithTimeout(context.Background(), timeout)
 }
 
 // Name returns the plugin name.
 func (p *Plugin) Name() string { return PluginName }
 
-// Filter rejects nodes whose measured free memory cannot satisfy the pod.
-func (p *Plugin) Filter(ctx context.Context, state framework.CycleState, pod *v1.Pod, nodeInfo framework.NodeInfo) *framework.Status {
-	_ = ctx
-	_ = state
-	_ = pod
-	_ = nodeInfo
-	// TODO: convert NodeInfo cards, apply reconcile.Gate and feasibility.Checker.
+func (p *Plugin) nowMillis() int64 { return p.now().UnixMilli() }
+
+func (p *Plugin) gate(nowMillis int64) reconcile.Gate {
+	return reconcile.Gate{
+		MarginMiB:    p.marginMiB,
+		MaxAgeMillis: p.maxAgeMillis,
+		NowMillis:    nowMillis,
+	}
+}
+
+func (p *Plugin) nodeCards(nodeName string) ([]model.Card, error) {
+	if p.cards == nil {
+		return nil, fmt.Errorf("kubescheduler: no card source configured for node %q", nodeName)
+	}
+	cards, err := p.cards.NodeCards(nodeName)
+	if err != nil {
+		return nil, err
+	}
+	if len(cards) == 0 {
+		return nil, fmt.Errorf("kubescheduler: node %q has no cards", nodeName)
+	}
+	return cards, nil
+}
+
+// effectiveCards subtracts live leases that are not yet reflected in the
+// telemetry snapshot. Pending leases always need overlay; an active lease is
+// already reflected when it started before the card sample and otherwise must
+// be subtracted from the snapshot's free capacity.
+func (p *Plugin) effectiveCards(nodeName string, cards []model.Card) ([]model.Card, error) {
+	dir := directory.New(cards)
+	cardByID := make(map[string]model.Card, len(cards))
+	for _, card := range cards {
+		cardByID[card.ID] = card
+	}
+	overlay := func(leases []model.Lease) error {
+		for _, l := range leases {
+			if l.Placement.Node != nodeName || (l.State != model.LeasePending && l.State != model.LeaseActive) {
+				continue
+			}
+			card, ok := cardByID[l.Placement.CardID]
+			if !ok {
+				return fmt.Errorf("kubescheduler: live lease %q references unknown card %q on node %q", l.ID, l.Placement.CardID, nodeName)
+			}
+			if !lease.OverlaysCardSnapshot(l, card.MeasuredAtMillis) {
+				continue
+			}
+			pod := model.Pod{
+				ID: l.PodID, Slices: l.Slices, MemoryMiB: l.MemoryMiB,
+				Tenant: l.Tenant, Sensitive: l.Sensitive,
+			}
+			if _, ok := dir.TryBind(l.Placement.CardID, pod); !ok {
+				return fmt.Errorf("kubescheduler: live lease %q no longer fits node %q", l.ID, nodeName)
+			}
+		}
+		return nil
+	}
+	if err := overlay(p.leases.List()); err != nil {
+		return nil, err
+	}
+	if err := overlay(p.remotePendingLeases()); err != nil {
+		return nil, err
+	}
+	p.pruneRemoteReflected(nodeName, cardByID)
+	return dir.Snapshot().Cards, nil
+}
+
+func (p *Plugin) pruneRemoteReflected(nodeName string, cardByID map[string]model.Card) {
+	p.remotePendingMu.Lock()
+	defer p.remotePendingMu.Unlock()
+	for id, l := range p.remotePending {
+		if l.State != model.LeasePending && l.State != model.LeaseActive {
+			delete(p.remotePending, id)
+			continue
+		}
+		if l.State != model.LeaseActive || l.Placement.Node != nodeName {
+			continue
+		}
+		if card, ok := cardByID[l.Placement.CardID]; ok && !lease.OverlaysCardSnapshot(l, card.MeasuredAtMillis) {
+			delete(p.remotePending, id)
+		}
+	}
+}
+
+func (p *Plugin) trackRemotePending(l model.Lease) {
+	if p.admission == nil || l.ID == "" || (l.State != model.LeasePending && l.State != model.LeaseActive) {
+		return
+	}
+	p.remotePendingMu.Lock()
+	if p.remotePending == nil {
+		p.remotePending = make(map[string]model.Lease)
+	}
+	p.remotePending[l.ID] = l
+	p.remotePendingMu.Unlock()
+}
+
+func (p *Plugin) clearRemotePending(leaseID string) {
+	p.remotePendingMu.Lock()
+	delete(p.remotePending, leaseID)
+	p.remotePendingMu.Unlock()
+}
+
+func (p *Plugin) remotePendingLeases() []model.Lease {
+	p.remotePendingMu.Lock()
+	defer p.remotePendingMu.Unlock()
+	out := make([]model.Lease, 0, len(p.remotePending))
+	for _, l := range p.remotePending {
+		out = append(out, l)
+	}
+	return out
+}
+
+func (p *Plugin) completeRemoteReserve(ctx context.Context, state framework.CycleState, pod model.Pod, placement model.Placement, requestID string) *framework.Status {
+	created, err := p.admission.ReservePod(ctx, pod, placement.Node, placement.CardID, requestID)
+	if err != nil {
+		return framework.NewStatus(framework.Unschedulable, err.Error())
+	}
+	if state != nil {
+		state.Write(stateKey, &cycleData{LeaseID: created.ID, Placement: placement, RequestID: requestID})
+	}
+	if created.State == model.LeasePending || created.State == model.LeaseActive {
+		if created.PodID == "" {
+			created.PodID = pod.ID
+		}
+		p.trackRemotePending(created)
+	}
 	return framework.NewStatus(framework.Success)
 }
 
-// Score ranks a node.
-func (p *Plugin) Score(ctx context.Context, state framework.CycleState, pod *v1.Pod, nodeName string) (int64, *framework.Status) {
+func (p *Plugin) newCore(cards []model.Card, nowMillis int64) *plugin.Plugin {
+	dir := directory.New(cards)
+	return &plugin.Plugin{
+		Directory: dir,
+		Executor: &execute.Executor{
+			Directory: dir,
+			Leases:    p.leases,
+			Recorder:  &evaluate.Recorder{},
+		},
+		Gate:     p.gate(nowMillis),
+		Checker:  feasibility.Checker{},
+		Scorer:   scoring.Scorer{Weights: p.weights},
+		BindFunc: p.bindFunc,
+	}
+}
+
+func nodeNameOf(nodeInfo framework.NodeInfo) (string, error) {
+	if nodeInfo == nil || nodeInfo.Node() == nil {
+		return "", fmt.Errorf("kubescheduler: node info is empty")
+	}
+	name := nodeInfo.Node().Name
+	if name == "" {
+		return "", fmt.Errorf("kubescheduler: node has no name")
+	}
+	return name, nil
+}
+
+func readCycleData(state framework.CycleState) *cycleData {
+	if state == nil {
+		return nil
+	}
+	data, err := state.Read(stateKey)
+	if err != nil || data == nil {
+		return nil
+	}
+	leaseData, ok := data.(*cycleData)
+	if !ok {
+		return nil
+	}
+	return leaseData
+}
+
+func modelPodFor(state framework.CycleState, pod *v1.Pod) (model.Pod, error) {
+	if state != nil {
+		if data, err := state.Read(podStateKey); err == nil && data != nil {
+			if cached, ok := data.(*podState); ok {
+				return cached.pod, nil
+			}
+		}
+	}
+	return fromKubePod(pod)
+}
+
+// PreFilter validates the pod conversion once per scheduling cycle and caches
+// the shared model for Filter, Score, and Reserve. It deliberately does not
+// prune nodes: card availability and freshness are per-node facts, so Filter
+// reports them against each node instead of rejecting the whole pod.
+func (p *Plugin) PreFilter(ctx context.Context, state framework.CycleState, pod *v1.Pod, nodes []framework.NodeInfo) (*framework.PreFilterResult, *framework.Status) {
 	_ = ctx
-	_ = state
-	_ = pod
-	_ = nodeName
-	// TODO: convert the node's cards, apply scoring.Scorer, return the best card score.
-	return 0, framework.NewStatus(framework.Success)
+	_ = nodes
+	modelPod, err := fromKubePod(pod)
+	if err != nil {
+		return nil, framework.NewStatus(framework.UnschedulableAndUnresolvable, err.Error())
+	}
+	if state != nil {
+		state.Write(podStateKey, &podState{pod: modelPod})
+	}
+	return nil, framework.NewStatus(framework.Success)
+}
+
+// PreFilterExtensions returns nil: this plugin does not maintain incremental
+// add/remove pod state for preemption.
+func (p *Plugin) PreFilterExtensions() framework.PreFilterExtensions { return nil }
+
+// Filter rejects nodes whose measured cards cannot satisfy a GPU pod after the
+// reconciliation gate and hard feasibility checks.
+func (p *Plugin) Filter(ctx context.Context, state framework.CycleState, pod *v1.Pod, nodeInfo framework.NodeInfo) *framework.Status {
+	_ = ctx
+	modelPod, err := modelPodFor(state, pod)
+	if err != nil {
+		return framework.NewStatus(framework.UnschedulableAndUnresolvable, err.Error())
+	}
+	if modelPod.Slices == 0 && modelPod.MemoryMiB == 0 {
+		return framework.NewStatus(framework.Success)
+	}
+	nodeName, err := nodeNameOf(nodeInfo)
+	if err != nil {
+		return framework.NewStatus(framework.UnschedulableAndUnresolvable, err.Error())
+	}
+	cards, err := p.nodeCards(nodeName)
+	if err != nil {
+		return framework.NewStatus(framework.Unschedulable, err.Error())
+	}
+	effective, err := p.effectiveCards(nodeName, cards)
+	if err != nil {
+		return framework.NewStatus(framework.Unschedulable, err.Error())
+	}
+	nowMillis := p.nowMillis()
+	ids, reason := p.newCore(effective, nowMillis).Filter(modelPod, effective, nowMillis)
+	if len(ids) == 0 {
+		if reason == "" {
+			reason = "no_cards"
+		}
+		return framework.NewStatus(framework.Unschedulable, reason)
+	}
+	return framework.NewStatus(framework.Success)
+}
+
+// Score ranks a node by the best feasible card score (0..100).
+func (p *Plugin) Score(ctx context.Context, state framework.CycleState, pod *v1.Pod, nodeInfo framework.NodeInfo) (int64, *framework.Status) {
+	_ = ctx
+	modelPod, err := modelPodFor(state, pod)
+	if err != nil {
+		return 0, framework.NewStatus(framework.UnschedulableAndUnresolvable, err.Error())
+	}
+	if modelPod.Slices == 0 && modelPod.MemoryMiB == 0 {
+		return 0, framework.NewStatus(framework.Success)
+	}
+	nodeName, err := nodeNameOf(nodeInfo)
+	if err != nil {
+		return 0, framework.NewStatus(framework.UnschedulableAndUnresolvable, err.Error())
+	}
+	cards, err := p.nodeCards(nodeName)
+	if err != nil {
+		return 0, framework.NewStatus(framework.Unschedulable, err.Error())
+	}
+	effective, err := p.effectiveCards(nodeName, cards)
+	if err != nil {
+		return 0, framework.NewStatus(framework.Unschedulable, err.Error())
+	}
+	nowMillis := p.nowMillis()
+	core := p.newCore(effective, nowMillis)
+	ids, reason := core.Filter(modelPod, effective, nowMillis)
+	if len(ids) == 0 {
+		if reason == "" {
+			reason = "no_cards"
+		}
+		return 0, framework.NewStatus(framework.Unschedulable, reason)
+	}
+	passing := make([]model.Card, 0, len(ids))
+	for _, card := range effective {
+		for _, id := range ids {
+			if card.ID == id {
+				passing = append(passing, card)
+				break
+			}
+		}
+	}
+	best := 0.0
+	for _, scored := range core.Score(modelPod, passing) {
+		if scored.Score > best {
+			best = scored.Score
+		}
+	}
+	score := int64(math.Round(best))
+	if score < 0 {
+		score = 0
+	}
+	if score > framework.MaxNodeScore {
+		score = framework.MaxNodeScore
+	}
+	return score, framework.NewStatus(framework.Success)
 }
 
 // ScoreExtensions returns the normalizer.
 func (p *Plugin) ScoreExtensions() framework.ScoreExtensions { return p }
 
-// NormalizeScore normalizes scores to 0..100.
+// NormalizeScore clamps scores into the framework 0..100 range.
 func (p *Plugin) NormalizeScore(ctx context.Context, state framework.CycleState, pod *v1.Pod, scores framework.NodeScoreList) *framework.Status {
 	_ = ctx
 	_ = state
 	_ = pod
-	_ = scores
-	// TODO: normalize with the same rule as the extender.
+	for i := range scores {
+		if scores[i].Score < 0 {
+			scores[i].Score = 0
+		}
+		if scores[i].Score > framework.MaxNodeScore {
+			scores[i].Score = framework.MaxNodeScore
+		}
+	}
 	return framework.NewStatus(framework.Success)
 }
+
+// Reserve selects the best feasible card on nodeName, holds its capacity with
+// a pending lease, and stores the lease and placement in CycleState.
+func (p *Plugin) Reserve(ctx context.Context, state framework.CycleState, pod *v1.Pod, nodeName string) *framework.Status {
+	_ = ctx
+	modelPod, err := modelPodFor(state, pod)
+	if err != nil {
+		return framework.NewStatus(framework.UnschedulableAndUnresolvable, err.Error())
+	}
+	if modelPod.Slices == 0 && modelPod.MemoryMiB == 0 {
+		return framework.NewStatus(framework.Success)
+	}
+	// A framework retry within the same scheduling cycle must reuse the lease
+	// already recorded in CycleState instead of creating a second pending
+	// reservation. This applies to both local and remote admission ownership.
+	if data := readCycleData(state); data != nil && data.Placement.Node == nodeName {
+		if data.LeaseID != "" {
+			if p.admission != nil {
+				return framework.NewStatus(framework.Success)
+			}
+			if existing, ok := p.leases.Get(data.LeaseID); ok && existing.State == model.LeasePending {
+				return framework.NewStatus(framework.Success)
+			}
+		} else if p.admission != nil && data.RequestID != "" && data.Placement.CardID != "" {
+			// Retry the same remote create attempt after a transport error with
+			// the request_id already recorded in CycleState.
+			return p.completeRemoteReserve(ctx, state, modelPod, data.Placement, data.RequestID)
+		}
+	}
+	cards, err := p.nodeCards(nodeName)
+	if err != nil {
+		return framework.NewStatus(framework.Unschedulable, err.Error())
+	}
+	effective, err := p.effectiveCards(nodeName, cards)
+	if err != nil {
+		return framework.NewStatus(framework.Unschedulable, err.Error())
+	}
+	nowMillis := p.nowMillis()
+	core := p.newCore(effective, nowMillis)
+	ids, reason := core.Filter(modelPod, effective, nowMillis)
+	if len(ids) == 0 {
+		if reason == "" {
+			reason = "no_cards"
+		}
+		return framework.NewStatus(framework.Unschedulable, reason)
+	}
+	passing := make([]model.Card, 0, len(ids))
+	for _, card := range effective {
+		for _, id := range ids {
+			if card.ID == id {
+				passing = append(passing, card)
+				break
+			}
+		}
+	}
+	scored := core.Score(modelPod, passing)
+	if len(scored) == 0 {
+		return framework.NewStatus(framework.Unschedulable, "no_cards")
+	}
+	placement := model.Placement{Node: nodeName, CardID: scored[0].CardID}
+	if p.admission != nil {
+		podName := modelPod.ID
+		if pod != nil && pod.UID != "" {
+			podName = string(pod.UID)
+		}
+		requestID := requestIDFor(podName, nodeName, placement.CardID, nowMillis)
+		if state != nil {
+			state.Write(stateKey, &cycleData{Placement: placement, RequestID: requestID})
+		}
+		return p.completeRemoteReserve(ctx, state, modelPod, placement, requestID)
+	}
+	created, err := core.Reserve(modelPod, placement, nowMillis)
+	if err != nil {
+		return framework.NewStatus(framework.Unschedulable, err.Error())
+	}
+	if state != nil {
+		state.Write(stateKey, &cycleData{LeaseID: created.ID, Placement: placement})
+	}
+	return framework.NewStatus(framework.Success)
+}
+
+// failLease releases a pending or active lease after a failed bind or an
+// unreserve. The adapter's directory view is rebuilt from telemetry on every
+// call, so lease state is the durable local fact; it must be released even when
+// the card source is temporarily unavailable.
+func (p *Plugin) failLease(state framework.CycleState, leaseID string, nowMillis int64) bool {
+	if p.admission != nil {
+		requestID := ""
+		if data := readCycleData(state); data != nil && data.LeaseID == leaseID {
+			updated := *data
+			if updated.AbortRequestID == "" {
+				updated.AbortRequestID = transitionRequestIDFor("abort", leaseID)
+				if state != nil {
+					state.Write(stateKey, &updated)
+				}
+			}
+			requestID = updated.AbortRequestID
+		}
+		if requestID == "" {
+			requestID = transitionRequestIDFor("abort", leaseID)
+		}
+		callCtx, cancel := p.remoteLifecycleContext()
+		defer cancel()
+		_, err := p.admission.AbortLeaseWithRequestID(callCtx, leaseID, requestID)
+		if err == nil {
+			p.clearRemotePending(leaseID)
+		}
+		return err == nil
+	}
+	_, ok := p.leases.Claim(
+		leaseID,
+		[]model.LeaseState{model.LeasePending, model.LeaseActive},
+		model.LeaseFailed,
+		nowMillis,
+	)
+	if ok {
+		p.clearRemotePending(leaseID)
+	}
+	return ok
+}
+
+// Unreserve rolls back a pending reservation or aborts an active one. The
+// framework may call it even when Reserve was not called, so it is idempotent.
+// It does not require the node's card source to be available.
+func (p *Plugin) Unreserve(ctx context.Context, state framework.CycleState, pod *v1.Pod, nodeName string) {
+	_ = nodeName
+	data := readCycleData(state)
+	if data == nil {
+		return
+	}
+	if data.LeaseID == "" {
+		if p.admission == nil || data.RequestID == "" || data.Placement.CardID == "" {
+			return
+		}
+		// The remote Reserve may have committed while its response was lost.
+		// Replay the same request_id to learn the lease, persist it in
+		// CycleState, and abort it so the live reservation does not leak until
+		// idle reclaim. Use an independent bounded context: the scheduling
+		// caller may already be canceled, and dropping the replay would leak
+		// the committed lease.
+		podModel, err := modelPodFor(state, pod)
+		if err != nil {
+			return
+		}
+		callCtx, cancel := p.remoteLifecycleContext()
+		created, err := p.admission.ReservePod(callCtx, podModel, data.Placement.Node, data.Placement.CardID, data.RequestID)
+		cancel()
+		if err != nil || created.ID == "" {
+			return
+		}
+		updated := *data
+		updated.LeaseID = created.ID
+		if state != nil {
+			state.Write(stateKey, &updated)
+		}
+		data = &updated
+		if created.State == model.LeasePending || created.State == model.LeaseActive {
+			if created.PodID == "" {
+				created.PodID = podModel.ID
+			}
+			p.trackRemotePending(created)
+		}
+	}
+	if data.LeaseID == "" {
+		return
+	}
+	if p.failLease(state, data.LeaseID, p.nowMillis()) && state != nil {
+		state.Delete(stateKey)
+	}
+}
+
+// PreBindPreFlight reports whether this plugin reserved a lease for the pod.
+func (p *Plugin) PreBindPreFlight(ctx context.Context, state framework.CycleState, pod *v1.Pod, nodeName string) *framework.Status {
+	_ = ctx
+	_ = pod
+	_ = nodeName
+	if data := readCycleData(state); data == nil || data.LeaseID == "" {
+		return framework.NewStatus(framework.Skip)
+	}
+	return framework.NewStatus(framework.Success)
+}
+
+// PreBind activates the pending lease created by Reserve.
+func (p *Plugin) PreBind(ctx context.Context, state framework.CycleState, pod *v1.Pod, nodeName string) *framework.Status {
+	_ = ctx
+	_ = pod
+	_ = nodeName
+	data := readCycleData(state)
+	if data == nil || data.LeaseID == "" {
+		return framework.NewStatus(framework.Skip)
+	}
+	nowMillis := p.nowMillis()
+	if p.admission != nil {
+		updated := *data
+		if updated.ActivateRequestID == "" {
+			updated.ActivateRequestID = transitionRequestIDFor("activate", updated.LeaseID)
+			if state != nil {
+				state.Write(stateKey, &updated)
+			}
+		}
+		activated, err := p.admission.ActivateLeaseWithRequestID(ctx, updated.LeaseID, updated.ActivateRequestID)
+		if err != nil {
+			return framework.NewStatus(framework.Error, err.Error())
+		}
+		if activated.ID == "" {
+			activated.ID = data.LeaseID
+			activated.Placement = data.Placement
+			activated.State = model.LeaseActive
+		}
+		if activated.State == model.LeaseActive {
+			p.trackRemotePending(activated)
+		} else {
+			p.clearRemotePending(data.LeaseID)
+		}
+		return framework.NewStatus(framework.Success)
+	}
+	exec := &execute.Executor{Leases: p.leases, Recorder: &evaluate.Recorder{}}
+	core := &plugin.Plugin{Executor: exec}
+	if err := core.PreBind(data.LeaseID, nowMillis); err != nil {
+		return framework.NewStatus(framework.Error, err.Error())
+	}
+	return framework.NewStatus(framework.Success)
+}
+
+// Bind calls the injected BindFunc when configured. Returning Skip leaves the
+// actual API bind to the scheduler's configured bind plugin.
+func (p *Plugin) Bind(ctx context.Context, state framework.CycleState, pod *v1.Pod, nodeName string) *framework.Status {
+	_ = nodeName
+	if p.bindFunc == nil {
+		return framework.NewStatus(framework.Skip, "bind_owned_by_scheduler")
+	}
+	modelPod, err := fromKubePod(pod)
+	if err != nil {
+		return framework.NewStatus(framework.Error, err.Error())
+	}
+	data := readCycleData(state)
+	if data == nil || data.LeaseID == "" {
+		return framework.NewStatus(framework.Skip, "no_adapter_lease")
+	}
+	if err := p.bindFunc(modelPod, data.Placement); err != nil {
+		if p.failLease(state, data.LeaseID, p.nowMillis()) && state != nil {
+			state.Delete(stateKey)
+		}
+		return framework.NewStatus(framework.Error, err.Error())
+	}
+	return framework.NewStatus(framework.Success)
+}
+
+// LocalLeases returns a copy of the adapter's in-memory local lease records in
+// ID order. It returns nil when Config.Admission owns lease state through the
+// admission service. Local leases are not persisted across adapter restarts.
+func (p *Plugin) LocalLeases() []model.Lease {
+	if p.admission != nil {
+		return nil
+	}
+	return p.leases.List()
+}
+
+// CompleteLocalLease releases an active local lease after its workload
+// finishes, mirroring the admission service's /complete route. Completing an
+// already released local lease is idempotent. The adapter's card view is
+// rebuilt from the CardSource on each scheduling cycle, so local completion
+// only updates the in-memory lease record; kube-scheduler has no completion
+// hook, so a workload controller must call this method or use the remote
+// admission client's CompleteLeaseWithRequestID.
+func (p *Plugin) CompleteLocalLease(leaseID string, nowMillis int64) error {
+	if p.admission != nil {
+		return ErrRemoteAdmissionLeases
+	}
+	current, ok := p.leases.Get(leaseID)
+	if !ok {
+		return fmt.Errorf("kubescheduler: lease %q not found", leaseID)
+	}
+	if current.State == model.LeaseReleased {
+		return nil
+	}
+	if _, ok := p.leases.Claim(leaseID, []model.LeaseState{model.LeaseActive}, model.LeaseReleased, nowMillis); !ok {
+		return fmt.Errorf("kubescheduler: lease %q in state %q cannot be completed", leaseID, current.State)
+	}
+	return nil
+}
+
+// ReclaimLocalLeases expires local pending or active leases idle for at least
+// idleAfterMillis and returns them, mirroring Executor.Reclaim for an embedded
+// controller. It is local-mode only: the adapter rebuilds its card view from
+// the CardSource on each call, so no persistent directory capacity is released.
+// With Config.Admission set, the admission service owns fixed-window reclaim.
+func (p *Plugin) ReclaimLocalLeases(nowMillis, idleAfterMillis int64) ([]model.Lease, error) {
+	if p.admission != nil {
+		return nil, ErrRemoteAdmissionLeases
+	}
+	if nowMillis < 0 {
+		return nil, fmt.Errorf("kubescheduler: negative reclaim timestamp")
+	}
+	if idleAfterMillis < 0 {
+		return nil, fmt.Errorf("kubescheduler: idle duration must be >= 0")
+	}
+	return p.leases.Reclaim(nowMillis, idleAfterMillis), nil
+}
+
+var (
+	_ framework.FilterPlugin    = (*Plugin)(nil)
+	_ framework.ScorePlugin     = (*Plugin)(nil)
+	_ framework.ScoreExtensions = (*Plugin)(nil)
+	_ framework.ReservePlugin   = (*Plugin)(nil)
+	_ framework.PreBindPlugin   = (*Plugin)(nil)
+	_ framework.BindPlugin      = (*Plugin)(nil)
+)

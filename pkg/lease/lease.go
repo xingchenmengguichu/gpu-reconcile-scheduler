@@ -26,20 +26,28 @@ func New() *Manager {
 // Acquire creates an active lease for a pod. The caller must already have
 // reserved the placement in the directory.
 func (m *Manager) Acquire(pod model.Pod, placement model.Placement, nowMillis int64) model.Lease {
-	return m.create(pod, placement, model.LeaseActive, nowMillis)
+	return m.create(pod, placement, model.LeaseActive, nowMillis, "", "")
 }
 
 // Reserve creates a pending lease. The caller must have reserved the placement
 // in the directory. PreBind activates the lease; Unreserve releases it.
 func (m *Manager) Reserve(pod model.Pod, placement model.Placement, nowMillis int64) model.Lease {
-	return m.create(pod, placement, model.LeasePending, nowMillis)
+	return m.create(pod, placement, model.LeasePending, nowMillis, "", "")
 }
 
-func (m *Manager) create(pod model.Pod, placement model.Placement, state model.LeaseState, nowMillis int64) model.Lease {
+func (m *Manager) create(pod model.Pod, placement model.Placement, state model.LeaseState, nowMillis int64, requestID, caller string) model.Lease {
+	if nowMillis < 0 || pod.ID == "" || pod.Slices < 0 || pod.MemoryMiB < 0 ||
+		pod.Priority < 0 || pod.DeadlineMillis < 0 || placement.CardID == "" {
+		return model.Lease{}
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.seq++
 	id := fmt.Sprintf("lease-%d", m.seq)
+	createKind := "admit"
+	if state == model.LeasePending {
+		createKind = "reserve"
+	}
 	l := model.Lease{
 		ID:               id,
 		PodID:            pod.ID,
@@ -50,6 +58,12 @@ func (m *Manager) create(pod model.Pod, placement model.Placement, state model.L
 		MemoryMiB:        pod.MemoryMiB,
 		Slices:           pod.Slices,
 		Tenant:           pod.Tenant,
+		Sensitive:        pod.Sensitive,
+		Priority:         pod.Priority,
+		DeadlineMillis:   pod.DeadlineMillis,
+		CreateKind:       createKind,
+		RequestID:        requestID,
+		Caller:           caller,
 	}
 	m.leases[id] = l
 	return l
@@ -61,7 +75,7 @@ func (m *Manager) Activate(id string, nowMillis int64) (model.Lease, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	l, ok := m.leases[id]
-	if !ok || l.State != model.LeasePending {
+	if !ok || l.State != model.LeasePending || !liveClockOK(l, nowMillis) {
 		return l, false
 	}
 	l.State = model.LeaseActive
@@ -70,9 +84,45 @@ func (m *Manager) Activate(id string, nowMillis int64) (model.Lease, bool) {
 	return l, true
 }
 
+// ActivateAll moves a set of pending leases to active under one lock. It
+// validates every lease before changing any state, so a duplicate, unknown, or
+// non-pending ID leaves the whole set pending. This is the group-activation
+// primitive used by gang admission.
+func (m *Manager) ActivateAll(ids []string, nowMillis int64) ([]model.Lease, bool) {
+	if len(ids) == 0 {
+		return nil, true
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	seen := make(map[string]struct{}, len(ids))
+	leases := make([]model.Lease, 0, len(ids))
+	for _, id := range ids {
+		if _, duplicate := seen[id]; duplicate {
+			return nil, false
+		}
+		seen[id] = struct{}{}
+		l, ok := m.leases[id]
+		if !ok || l.State != model.LeasePending || !liveClockOK(l, nowMillis) {
+			return nil, false
+		}
+		leases = append(leases, l)
+	}
+	for i, l := range leases {
+		l.State = model.LeaseActive
+		l.LastActiveMillis = nowMillis
+		m.leases[l.ID] = l
+		leases[i] = l
+	}
+	return leases, true
+}
+
 // Release moves an active or pending lease to a terminal state. It returns
 // false for an unknown lease, a lease that is already terminal, or a target
 // state that is not terminal.
+//
+// Release changes the lease record only; it does not return directory capacity.
+// Use Executor.Unreserve, Executor.Evict, or Executor.Complete when the
+// capacity must be returned exactly once.
 func (m *Manager) Release(id string, state model.LeaseState, nowMillis int64) (model.Lease, bool) {
 	if !isTerminal(state) {
 		return model.Lease{}, false
@@ -83,7 +133,7 @@ func (m *Manager) Release(id string, state model.LeaseState, nowMillis int64) (m
 	if !ok {
 		return model.Lease{}, false
 	}
-	if l.State != model.LeaseActive && l.State != model.LeasePending {
+	if (l.State != model.LeaseActive && l.State != model.LeasePending) || !liveClockOK(l, nowMillis) {
 		return l, false
 	}
 	l.State = state
@@ -113,7 +163,7 @@ func (m *Manager) Claim(id string, allowed []model.LeaseState, target model.Leas
 			break
 		}
 	}
-	if !allowedState {
+	if !allowedState || !liveClockOK(l, nowMillis) {
 		return l, false
 	}
 	l.State = target
@@ -126,13 +176,37 @@ func isTerminal(state model.LeaseState) bool {
 	return state == model.LeaseReleased || state == model.LeaseExpired || state == model.LeaseFailed
 }
 
+// liveClockOK enforces non-negative, non-regressing transition timestamps for
+// in-memory mutations so snapshots always pass Manager.Restore validation.
+func liveClockOK(l model.Lease, nowMillis int64) bool {
+	return nowMillis >= 0 && nowMillis >= l.StartMillis && nowMillis >= l.LastActiveMillis
+}
+
+// OverlaysCardSnapshot reports whether a live lease must be subtracted from a
+// telemetry card snapshot on top of the snapshot's own occupancy. Pending
+// leases have not bound a pod and are always overlaid. Active leases are
+// assumed reflected in a sample when they started strictly before the sample
+// time; a same-millisecond start is treated conservatively as post-sample, and
+// leases started after the sample must be subtracted from free values. Terminal
+// leases never consume capacity.
+func OverlaysCardSnapshot(lease model.Lease, measuredAtMillis int64) bool {
+	switch lease.State {
+	case model.LeasePending:
+		return true
+	case model.LeaseActive:
+		return lease.StartMillis >= measuredAtMillis
+	default:
+		return false
+	}
+}
+
 // MarkActive records activity on an active or pending lease, which postpones
 // idle reclaim. It returns false for an unknown or terminal lease.
 func (m *Manager) MarkActive(id string, nowMillis int64) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	l, ok := m.leases[id]
-	if !ok || (l.State != model.LeaseActive && l.State != model.LeasePending) {
+	if !ok || (l.State != model.LeaseActive && l.State != model.LeasePending) || !liveClockOK(l, nowMillis) {
 		return false
 	}
 	l.LastActiveMillis = nowMillis
@@ -140,11 +214,34 @@ func (m *Manager) MarkActive(id string, nowMillis int64) bool {
 	return true
 }
 
+// setTransitionMetadata records or clears the idempotency metadata for the
+// most recent transition on a lease.
+func (m *Manager) setTransitionMetadata(id, kind, requestID string) model.Lease {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	l, ok := m.leases[id]
+	if !ok {
+		return l
+	}
+	if requestID == "" {
+		l.LastTransition = ""
+		l.LastTransitionRequestID = ""
+	} else {
+		l.LastTransition = kind
+		l.LastTransitionRequestID = requestID
+	}
+	m.leases[id] = l
+	return l
+}
+
 // Reclaim returns active or pending leases idle for at least idleAfterMillis
 // and moves them to the expired state. A pending lease uses the same window as
 // a reservation timeout. The caller must return their capacity; the reference
 // executor does this in Executor.Reclaim.
 func (m *Manager) Reclaim(nowMillis, idleAfterMillis int64) []model.Lease {
+	if nowMillis < 0 || idleAfterMillis < 0 {
+		return nil
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	var out []model.Lease
@@ -190,15 +287,16 @@ func (m *Manager) Snapshot() []model.Lease {
 }
 
 // Restore replaces the store with the saved leases. It is for a process
-// restart, not for multi-replica coordination: two processes restoring the
-// same state still need a leader election and a shared store. The caller must
-// also rebuild directory occupancy from the restored active/pending leases and
-// validate the result against a fresh measured snapshot; Restore does not
-// mutate the directory.
+// restart, not for multi-replica coordination: separate hosts restoring the
+// same state still need leader election and a linearizable shared store. The
+// caller must also rebuild directory occupancy from the restored active/pending
+// leases and validate the result against a fresh measured snapshot; Restore
+// does not mutate the directory.
 func (m *Manager) Restore(leases []model.Lease) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	restored := make(map[string]model.Lease, len(leases))
+	requestIDs := make(map[string]string, len(leases))
 	next := 0
 	for _, l := range leases {
 		if l.ID == "" {
@@ -206,6 +304,52 @@ func (m *Manager) Restore(leases []model.Lease) error {
 		}
 		if _, exists := restored[l.ID]; exists {
 			return fmt.Errorf("lease: duplicate ID %q", l.ID)
+		}
+		if l.RequestID != "" {
+			if previous, exists := requestIDs[l.RequestID]; exists {
+				return fmt.Errorf("lease: request_id %q is shared by %q and %q", l.RequestID, previous, l.ID)
+			}
+			requestIDs[l.RequestID] = l.ID
+		}
+		if l.LastTransitionRequestID != "" && l.LastTransition == "" {
+			return fmt.Errorf("lease: %q has a transition request_id without a transition kind", l.ID)
+		}
+		if l.LastTransition != "" {
+			switch l.LastTransition {
+			case "activate", "unreserve", "complete", "abort", "heartbeat":
+			default:
+				return fmt.Errorf("lease: %q has unknown last transition %q", l.ID, l.LastTransition)
+			}
+		}
+		if l.MemoryMiB < 0 || l.Slices < 0 {
+			return fmt.Errorf("lease: %q has a negative resource", l.ID)
+		}
+		if l.Priority < 0 || l.DeadlineMillis < 0 {
+			return fmt.Errorf("lease: %q has a negative priority or deadline", l.ID)
+		}
+		if l.CreateKind != "" && l.CreateKind != "admit" && l.CreateKind != "reserve" {
+			return fmt.Errorf("lease: %q has unknown create kind %q", l.ID, l.CreateKind)
+		}
+		if l.StartMillis < 0 || l.LastActiveMillis < 0 || l.EndMillis < 0 {
+			return fmt.Errorf("lease: %q has a negative timestamp", l.ID)
+		}
+		if l.LastActiveMillis < l.StartMillis {
+			return fmt.Errorf("lease: %q activity precedes start", l.ID)
+		}
+		if l.Placement.CardID == "" {
+			return fmt.Errorf("lease: %q has no card", l.ID)
+		}
+		switch l.State {
+		case model.LeasePending, model.LeaseActive:
+			if l.PodID == "" {
+				return fmt.Errorf("lease: live lease %q has no pod", l.ID)
+			}
+		case model.LeaseReleased, model.LeaseExpired, model.LeaseFailed:
+			if l.EndMillis < l.StartMillis {
+				return fmt.Errorf("lease: terminal lease %q ends before it starts", l.ID)
+			}
+		default:
+			return fmt.Errorf("lease: %q has unknown state %q", l.ID, l.State)
 		}
 		restored[l.ID] = l
 		if strings.HasPrefix(l.ID, "lease-") {

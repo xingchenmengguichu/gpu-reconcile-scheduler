@@ -1,0 +1,3 @@
+cards,pods,cards_per_node,ticks,arrival_ticks,declared_started,declared_startup_failures,gate_started,gate_startup_failures,scored_started,scored_startup_failures,scored_place_ticks_p50,scored_place_ticks_p95,scored_slice_peak_pct,scored_mem_peak_pct,scored_cards_peak,scored_pods_per_card,scored_stale_pp,scored_cumulative_pp
+1000,1000,8,60,20,1000,0,1000,0,1000,0,0.000,0.000,3.750,3.862,63,5.263,,0.084
+10000,1000,8,60,20,1000,0,1000,0,1000,0,0.000,0.000,0.375,0.386,63,5.263,,0.084

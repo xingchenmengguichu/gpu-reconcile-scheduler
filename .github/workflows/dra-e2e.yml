@@ -1,0 +1,156 @@
+name: dra-e2e
+
+# DRA conformance on a single-node kind cluster. Optional and not part of the
+# required ci gate: the driver is a fixture with synthetic devices, and the
+# run needs Docker plus a kind node image. Path filters mean GitHub shows no
+# run at all when no matching file changed; adding a label does not bypass
+# path filters, so use workflow_dispatch to force a run.
+on:
+  push:
+    branches: [main]
+    paths:
+      - "plugins/dra-driver/**"
+      - "pkg/dra/**"
+      - "pkg/model/**"
+      - "deploy/dra/**"
+      - "deploy/images/Dockerfile.dra-driver"
+      - "deploy/images/Dockerfile.dra-workload"
+      - "go.mod"
+      - "go.sum"
+      - "test/e2e/dra/**"
+      - ".github/workflows/dra-e2e.yml"
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - "plugins/dra-driver/**"
+      - "pkg/dra/**"
+      - "pkg/model/**"
+      - "deploy/dra/**"
+      - "deploy/images/Dockerfile.dra-driver"
+      - "deploy/images/Dockerfile.dra-workload"
+      - "go.mod"
+      - "go.sum"
+      - "test/e2e/dra/**"
+      - ".github/workflows/dra-e2e.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: dra-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  kind-dra-conformance:
+    name: kind DRA conformance
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Detect prerequisites
+        id: preflight
+        run: |
+          ready=true
+          reason=""
+          if ! docker info >/dev/null 2>&1; then
+            ready=false
+            reason="Docker is unavailable"
+          fi
+          echo "ready=$ready" >> "$GITHUB_OUTPUT"
+          echo "reason=$reason" >> "$GITHUB_OUTPUT"
+
+      - name: Report preflight result
+        if: steps.preflight.outputs.ready != 'true'
+        run: |
+          echo "::notice::DRA conformance skipped: ${{ steps.preflight.outputs.reason }}"
+          {
+            echo "### DRA conformance skipped"
+            echo ""
+            echo "${{ steps.preflight.outputs.reason }}"
+            echo ""
+            echo "The job exits 0 by design. The ci gate does not require this workflow."
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Unit and gRPC conformance tests
+        if: steps.preflight.outputs.ready == 'true'
+        working-directory: plugins/dra-driver
+        run: go test ./...
+
+      - name: Create kind cluster
+        if: steps.preflight.outputs.ready == 'true'
+        uses: helm/kind-action@ef37e7f390d99f746eb8b610417061a60e82a6cc # v1
+        with:
+          version: v0.33.0
+          cluster_name: gpu-reconcile-dra
+          node_image: kindest/node:v1.35.8@sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0
+          # The conformance config enables containerd's CDI support. Kubernetes
+          # 1.35 has DynamicResourceAllocation GA and resource.k8s.io/v1 on by
+          # default, so the config no longer carries a feature gate.
+          config: deploy/dra/kind-config.yaml
+
+      - name: Run DRA conformance
+        if: steps.preflight.outputs.ready == 'true'
+        env:
+          CLUSTER_NAME: gpu-reconcile-dra
+          SKIP_CLUSTER_CREATE: "1"
+        run: bash test/e2e/dra/run.sh
+
+      - name: Collect logs on failure
+        if: failure()
+        run: |
+          kubectl get pods -A -o wide || true
+          kubectl -n dra-driver logs daemonset/dra-driver || true
+          kubectl -n dra-driver describe pod || true
+          kubectl get resourceslices -o yaml || true
+
+  kind-dra-multi:
+    name: kind DRA multi-node
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Detect prerequisites
+        id: preflight
+        run: |
+          ready=true
+          reason=""
+          if ! docker info >/dev/null 2>&1; then
+            ready=false
+            reason="Docker is unavailable"
+          fi
+          echo "ready=$ready" >> "$GITHUB_OUTPUT"
+          echo "reason=$reason" >> "$GITHUB_OUTPUT"
+
+      - name: Report preflight result
+        if: steps.preflight.outputs.ready != 'true'
+        run: |
+          echo "::notice::multi-node DRA conformance skipped: ${{ steps.preflight.outputs.reason }}"
+
+      - name: Create two-node kind cluster
+        if: steps.preflight.outputs.ready == 'true'
+        uses: helm/kind-action@ef37e7f390d99f746eb8b610417061a60e82a6cc # v1
+        with:
+          version: v0.33.0
+          cluster_name: gpu-reconcile-dra-multi
+          node_image: kindest/node:v1.35.8@sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0
+          config: deploy/dra/kind-config-multi.yaml
+
+      - name: Run multi-node DRA conformance
+        if: steps.preflight.outputs.ready == 'true'
+        env:
+          CLUSTER_NAME: gpu-reconcile-dra-multi
+          SKIP_CLUSTER_CREATE: "1"
+        run: bash test/e2e/dra/run-multi.sh
+
+      - name: Collect logs on failure
+        if: failure()
+        run: |
+          kubectl get nodes -o wide || true
+          kubectl get pods -A -o wide || true
+          kubectl -n dra-driver logs daemonset/dra-driver || true
+          kubectl get resourceslices -o yaml || true

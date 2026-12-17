@@ -1,0 +1,2 @@
+run,workers,pods,cards,pre_restart_pods,restarts,downtime_probes,transport_retries,requests,status_requests,admit_conflicts,replays,errors,elapsed_ms,throughput_rps,p50_ms,p95_ms,p99_ms,journal_leases,journal_live,journal_terminal,audit_last_sequence,audit_segments,go_version,goos,goarch,cpu
+2,8,64,8,8,2,2,128,324,4,0,129,0,1043.884,310.379,7.325,71.522,129.479,64,0,64,321,4,go1.24.0,windows,amd64,"Intel64 Family 6 Model 186 Stepping 2, GenuineIntel"

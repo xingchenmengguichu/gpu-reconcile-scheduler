@@ -1,0 +1,1469 @@
+package lease
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
+)
+
+// Journal persists one lease snapshot as a JSON file. It is a single-writer
+// restart aid, not a multi-replica store: leader election and a shared
+// database are out of scope. See docs/architecture/persistence-ha.md.
+//
+// Save takes the same-host advisory writer lock Store uses and checks the
+// revision last loaded or saved by this Journal, so a raw Journal write cannot
+// race a Store operation or overwrite a newer revision it has not observed.
+// Save still replaces the whole snapshot and does not update a Store's
+// in-memory state; a Store sharing the file must Reload or reopen after an
+// external Save.
+type Journal struct {
+	Path    string
+	Backend SnapshotBackend
+
+	mu              sync.Mutex
+	revision        uint64
+	revisionKnown   bool
+	backendRevision int64
+}
+
+// SnapshotBackend is a linearizable compare-and-swap store for the encoded
+// journal snapshot. External backends (for example etcd) implement it in a
+// separate module so the root module stays dependency-free. Load and
+// CompareAndSwap must validate the caller's current ownership; a stale writer
+// returns ErrFenced before reading or mutating state. CompareAndSwap returns
+// ErrOutcomeUnknown when it cannot determine whether the transaction committed;
+// callers must reconcile rather than retry blindly. Term is the current
+// monotonically increasing ownership term for observability.
+type SnapshotBackend interface {
+	Load() (data []byte, modRevision int64, exists bool, err error)
+	CompareAndSwap(expectedModRevision int64, data []byte) (int64, error)
+	CheckWritable() error
+	Term() uint64
+}
+
+const journalVersion = 1
+
+// journalRename and journalSyncDir are replaced in tests to inject save
+// failures before and after the atomic rename.
+var (
+	journalRename  = os.Rename
+	journalSyncDir = syncDir
+)
+
+type journalFile struct {
+	Version    int                `json:"version"`
+	Epoch      uint64             `json:"epoch,omitempty"`
+	Revision   uint64             `json:"revision,omitempty"`
+	NextSeq    int                `json:"next_seq,omitempty"`
+	Leases     []model.Lease      `json:"leases"`
+	Tombstones []requestTombstone `json:"request_tombstones,omitempty"`
+}
+
+// RestoreMarkerPath returns the marker written beside a journal target while
+// an offline backup restore is in progress. OpenStore and Journal load/save
+// fail closed while this marker exists so a partially restored journal/audit
+// pair cannot be served or overwritten until an operator verifies the targets
+// and removes the marker.
+func RestoreMarkerPath(journalPath string) string {
+	return journalPath + ".restore-in-progress"
+}
+
+func (j *Journal) loadFile() (journalFile, bool, error) {
+	if j.Backend != nil {
+		data, modRevision, exists, err := j.Backend.Load()
+		if err != nil {
+			return journalFile{}, false, err
+		}
+		j.backendRevision = modRevision
+		if !exists {
+			return journalFile{Version: journalVersion}, false, nil
+		}
+		var file journalFile
+		if err := json.Unmarshal(data, &file); err != nil {
+			return journalFile{}, false, fmt.Errorf("lease: decode backend journal: %w", err)
+		}
+		if file.Version != journalVersion {
+			return journalFile{}, false, fmt.Errorf("lease: backend journal has version %d, want %d", file.Version, journalVersion)
+		}
+		return file, true, nil
+	}
+	if j.Path == "" {
+		return journalFile{}, false, fmt.Errorf("lease: journal path is empty")
+	}
+	marker := RestoreMarkerPath(j.Path)
+	if _, err := os.Stat(marker); err == nil {
+		return journalFile{}, false, fmt.Errorf("lease: incomplete restore marker %s exists; verify the restored journal/audit pair and remove the marker after recovery", marker)
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return journalFile{}, false, fmt.Errorf("lease: check restore marker %s: %w", marker, err)
+	}
+	data, err := os.ReadFile(j.Path)
+	if errors.Is(err, os.ErrNotExist) {
+		return journalFile{Version: journalVersion}, false, nil
+	}
+	if err != nil {
+		return journalFile{}, false, fmt.Errorf("lease: read journal %s: %w", j.Path, err)
+	}
+	var file journalFile
+	if err := json.Unmarshal(data, &file); err != nil {
+		return journalFile{}, false, fmt.Errorf("lease: decode journal %s: %w", j.Path, err)
+	}
+	if file.Version != journalVersion {
+		return journalFile{}, false, fmt.Errorf("lease: journal %s has version %d, want %d", j.Path, file.Version, journalVersion)
+	}
+	return file, true, nil
+}
+
+// Load returns the saved leases. A missing file is an empty journal; a
+// corrupt file or an unknown version is an error, because silently dropping
+// active leases would free capacity twice. A successful load records the
+// observed revision so a later Save rejects a concurrent newer write.
+func (j *Journal) Load() ([]model.Lease, error) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	file, exists, err := j.loadFile()
+	if err != nil {
+		return nil, err
+	}
+	if !exists {
+		j.revision = 0
+		j.revisionKnown = true
+		return nil, nil
+	}
+	j.revision = file.Revision
+	j.revisionKnown = true
+	return file.Leases, nil
+}
+
+// Save replaces the journal atomically: write a temp file in the same
+// directory, sync it, then rename over the target. A crash leaves either the
+// old complete file or the new complete file, never a partial one. The
+// existing epoch, revision, and next_seq are preserved. An existing journal
+// that is unreadable, corrupt, or has an unknown version is an error: Save
+// must not silently reset metadata by overwriting it.
+//
+// Save holds the same-host advisory writer lock as Store and compares the
+// journal revision with the revision this Journal last loaded or saved (when
+// known) before advancing it. A concurrent newer revision returns
+// ErrStaleRevision instead of overwriting it. A fresh Journal without a prior
+// Load/Save accepts the lock-protected on-disk revision as its baseline.
+func (j *Journal) Save(leases []model.Lease) error {
+	return j.withWriterLock(func() error {
+		file, exists, err := j.loadFile()
+		if err != nil {
+			return err
+		}
+		epoch := uint64(0)
+		revision := uint64(0)
+		nextSeq := 0
+		var tombstones []requestTombstone
+		if exists {
+			epoch = file.Epoch
+			revision = file.Revision
+			nextSeq = file.NextSeq
+			tombstones = file.Tombstones
+		}
+		if j.revisionKnown && revision != j.revision {
+			if !exists && j.revision != 0 {
+				return fmt.Errorf("%w: journal disappeared at revision %d", ErrStaleRevision, j.revision)
+			}
+			return fmt.Errorf("%w: journal revision %d is newer than writer revision %d", ErrStaleRevision, revision, j.revision)
+		}
+		next := revision + 1
+		if err := j.saveWithMetadata(leases, tombstones, epoch, nextSeq, next); err != nil {
+			if errors.Is(err, ErrCommitUncertain) {
+				j.revision = next
+				j.revisionKnown = true
+			}
+			return err
+		}
+		j.revision = next
+		j.revisionKnown = true
+		return nil
+	})
+}
+
+// withWriterLock serializes Journal writes on the in-process mutex and the
+// advisory writer lock shared with Store operations.
+func (j *Journal) withWriterLock(fn func() error) error {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	lock, err := acquireWriterLock(j.Path)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = lock.release()
+	}()
+	return fn()
+}
+
+func (j *Journal) saveWithMetadata(leases []model.Lease, tombstones []requestTombstone, epoch uint64, nextSeq int, revision uint64) error {
+	data, err := json.Marshal(journalFile{Version: journalVersion, Epoch: epoch, Revision: revision, NextSeq: nextSeq, Leases: leases, Tombstones: tombstones})
+	if err != nil {
+		return fmt.Errorf("lease: encode journal: %w", err)
+	}
+	if j.Backend != nil {
+		next, err := j.Backend.CompareAndSwap(j.backendRevision, data)
+		if err != nil {
+			return fmt.Errorf("lease: persist backend journal: %w", err)
+		}
+		j.backendRevision = next
+		return nil
+	}
+	if j.Path == "" {
+		return fmt.Errorf("lease: journal path is empty")
+	}
+	dir := filepath.Dir(j.Path)
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return fmt.Errorf("lease: create journal dir: %w", err)
+	}
+	file, err := os.CreateTemp(dir, ".lease-journal-*.tmp")
+	if err != nil {
+		return fmt.Errorf("lease: create journal temp: %w", err)
+	}
+	if _, err := file.Write(data); err != nil {
+		file.Close()
+		_ = os.Remove(file.Name())
+		return fmt.Errorf("lease: write journal: %w", err)
+	}
+	if err := file.Sync(); err != nil {
+		file.Close()
+		_ = os.Remove(file.Name())
+		return fmt.Errorf("lease: sync journal: %w", err)
+	}
+	if err := file.Close(); err != nil {
+		_ = os.Remove(file.Name())
+		return fmt.Errorf("lease: close journal: %w", err)
+	}
+	if err := os.Chmod(file.Name(), 0o600); err != nil {
+		_ = os.Remove(file.Name())
+		return fmt.Errorf("lease: chmod journal: %w", err)
+	}
+	if err := journalRename(file.Name(), j.Path); err != nil {
+		_ = os.Remove(file.Name())
+		return fmt.Errorf("lease: replace journal: %w", err)
+	}
+	if err := journalSyncDir(dir); err != nil {
+		// The rename already replaced the target, so the new snapshot is visible
+		// on disk even though directory durability is uncertain. Callers must
+		// keep the matching in-memory state and surface this as observably
+		// different from a save that failed before the rename.
+		return fmt.Errorf("%w: %v", ErrCommitUncertain, err)
+	}
+	return nil
+}
+
+// ErrConflict reports a placement that would overcommit a card or duplicate a
+// live pod. ErrCapacity reports a pod that cannot fit an empty card at all.
+// ErrFenced reports a writer whose journal epoch was superseded by a takeover.
+// ErrStaleRevision reports a writer whose expected journal revision was
+// superseded by another writer at the same epoch.
+var (
+	ErrConflict          = errors.New("lease: placement conflicts with a live lease")
+	ErrCapacity          = errors.New("lease: pod does not fit the card")
+	ErrFenced            = errors.New("lease: writer epoch is stale")
+	ErrStaleRevision     = errors.New("lease: journal revision is stale")
+	ErrLeaseNotFound     = errors.New("lease: lease not found")
+	ErrInvalidTransition = errors.New("lease: invalid lease transition")
+	ErrClockRegression   = errors.New("lease: timestamp moved backwards")
+	ErrForbidden         = errors.New("lease: caller is not allowed to mutate this lease")
+	ErrRequestCompacted  = errors.New("lease: request_id refers to a compacted lease")
+	// ErrCommitUncertain reports a journal save whose atomic rename completed
+	// but whose directory fsync failed. The new snapshot is already on disk and
+	// callers must keep their committed in-memory state rather than rolling it
+	// back; retrying or restoring from backup should verify the journal first.
+	ErrCommitUncertain = errors.New("lease: journal committed but directory sync failed")
+	// ErrOutcomeUnknown reports a backend transaction whose commit outcome
+	// could not be determined. Unlike ErrCommitUncertain, callers must reconcile
+	// the authoritative state before assuming commitment or retrying.
+	ErrOutcomeUnknown = errors.New("lease: backend transaction outcome is unknown")
+)
+
+// Store couples a Manager with a journal for restart-safe admission. It is a
+// single-writer store. Store operations use an advisory sibling lock file and
+// a compare-and-swap revision check: concurrent writers sharing the journal on
+// one host (or a filesystem that honors advisory locks) serialize, and a store
+// whose in-memory state was superseded cannot overwrite a newer journal.
+//
+// The lock is not leader election or distributed fencing. Separate hosts or
+// filesystems that do not honor advisory locks still require one writer.
+//
+// epoch is an ordered-handoff fencing guard: Takeover increments and persists
+// it, and a stale store returns ErrFenced on its next operation. A caller that
+// mutates Manager() directly must call Save afterwards; Save rejects a journal
+// revision that changed since the store last loaded or wrote it.
+type Store struct {
+	mu                    sync.Mutex
+	manager               *Manager
+	journal               *Journal
+	epoch                 uint64
+	revision              uint64
+	tombstones            []requestTombstone
+	operationTimeoutNanos atomic.Int64
+}
+
+// SetOperationTimeout bounds how long Store operations wait for the in-process
+// store mutex and the advisory writer lock before returning ErrWriterBusy. A
+// zero timeout (the default) preserves the blocking behavior. It applies to
+// ordinary Snapshot, mutation, reclaim, and compaction operations; the
+// readiness probe keeps its own explicit CheckWritableWithin timeout.
+func (s *Store) SetOperationTimeout(timeout time.Duration) error {
+	if timeout < 0 {
+		return fmt.Errorf("lease: operation timeout must be >= 0")
+	}
+	s.operationTimeoutNanos.Store(int64(timeout))
+	return nil
+}
+
+// OperationTimeout returns the configured ordinary-operation lock timeout.
+func (s *Store) OperationTimeout() time.Duration {
+	return time.Duration(s.operationTimeoutNanos.Load())
+}
+
+// OpenStore loads the journal, if any, into a new manager. A missing file is
+// an empty store; a corrupt or invalid journal is an error.
+func OpenStore(path string) (*Store, error) {
+	journal := &Journal{Path: path}
+	manager := New()
+	var epoch, revision uint64
+	var tombstones []requestTombstone
+	if path != "" {
+		file, exists, err := journal.loadFile()
+		if err != nil {
+			return nil, err
+		}
+		if exists {
+			epoch = file.Epoch
+			revision = file.Revision
+			if err := restoreWithSequence(manager, file.Leases, file.NextSeq); err != nil {
+				return nil, err
+			}
+			if err := validateTombstones(file.Tombstones, file.Leases); err != nil {
+				return nil, err
+			}
+			tombstones = append([]requestTombstone(nil), file.Tombstones...)
+		}
+	}
+	return &Store{manager: manager, journal: journal, epoch: epoch, revision: revision, tombstones: tombstones}, nil
+}
+
+// OpenStoreWithBackend opens a store whose snapshot is loaded and committed
+// through a linearizable backend. The backend must already hold current
+// ownership; a lost or stale session returns ErrFenced on load and every save.
+func OpenStoreWithBackend(backend SnapshotBackend) (*Store, error) {
+	if backend == nil {
+		return nil, fmt.Errorf("lease: snapshot backend is required")
+	}
+	store := &Store{manager: New(), journal: &Journal{Backend: backend}}
+	if err := store.Reload(); err != nil {
+		return nil, err
+	}
+	return store, nil
+}
+
+func restoreWithSequence(manager *Manager, leases []model.Lease, nextSeq int) error {
+	if err := manager.Restore(leases); err != nil {
+		return err
+	}
+	if nextSeq > 0 {
+		manager.mu.Lock()
+		if nextSeq > manager.seq {
+			manager.seq = nextSeq
+		}
+		manager.mu.Unlock()
+	}
+	return nil
+}
+
+func (m *Manager) nextSequence() int {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.seq
+}
+
+// Manager returns the underlying manager. Direct mutations are not persisted
+// until Save. Admit reloads the journal first, so an unsaved direct mutation
+// can be discarded; use Save before handing off to another writer.
+func (s *Store) Manager() *Manager { return s.manager }
+
+// Epoch returns the writer epoch loaded from the journal.
+func (s *Store) Epoch() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.epoch
+}
+
+// Revision returns the journal revision last loaded or written by this store.
+func (s *Store) Revision() uint64 {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.revision
+}
+
+// Snapshot is a consistent read of the journal position and lease records.
+type Snapshot struct {
+	Epoch    uint64
+	Revision uint64
+	Leases   []model.Lease
+}
+
+// Snapshot reloads the journal under the writer lock and returns its epoch,
+// revision, and leases as one consistent view. A stale writer returns ErrFenced
+// or ErrStaleRevision rather than reporting local stale state.
+func (s *Store) Snapshot() (Snapshot, error) {
+	var snap Snapshot
+	err := s.withWriterLock(func() error {
+		if err := s.reloadLocked(); err != nil {
+			return err
+		}
+		snap = Snapshot{Epoch: s.epoch, Revision: s.revision, Leases: s.manager.Snapshot()}
+		return nil
+	})
+	if err != nil {
+		return Snapshot{}, err
+	}
+	return snap, nil
+}
+
+// CheckWritable verifies that the journal is readable and the journal
+// directory accepts an atomic temporary write, without changing lease state.
+func (s *Store) CheckWritable() error {
+	return s.withWriterLock(func() error {
+		return s.checkWritableLocked()
+	})
+}
+
+// CheckWritableWithin is CheckWritable with a bounded wait for the in-process
+// and advisory writer locks. It is intended for readiness probes: a held lock
+// returns ErrWriterBusy instead of blocking the probe indefinitely.
+func (s *Store) CheckWritableWithin(timeout time.Duration) error {
+	if timeout < 0 {
+		return fmt.Errorf("lease: writer lock timeout must be >= 0")
+	}
+	return s.withWriterLockTimeout(timeout, func() error {
+		return s.checkWritableLocked()
+	})
+}
+
+func (s *Store) checkWritableLocked() error {
+	if s.journal.Backend != nil {
+		if err := s.reloadLocked(); err != nil {
+			return err
+		}
+		return s.journal.Backend.CheckWritable()
+	}
+	if s.journal.Path == "" {
+		return fmt.Errorf("lease: journal path is empty")
+	}
+	if err := s.reloadLocked(); err != nil {
+		return err
+	}
+	dir := filepath.Dir(s.journal.Path)
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return fmt.Errorf("lease: create journal dir: %w", err)
+	}
+	file, err := os.CreateTemp(dir, ".lease-probe-*")
+	if err != nil {
+		return fmt.Errorf("lease: probe journal directory: %w", err)
+	}
+	name := file.Name()
+	if err := file.Close(); err != nil {
+		_ = os.Remove(name)
+		return fmt.Errorf("lease: close journal probe: %w", err)
+	}
+	if err := os.Remove(name); err != nil {
+		return fmt.Errorf("lease: remove journal probe: %w", err)
+	}
+	return nil
+}
+
+// withWriterLock serializes Store operations and holds the advisory writer
+// lock for their duration. The in-process mutex is acquired before the file
+// lock so goroutines sharing one Store queue locally first.
+func (s *Store) withWriterLock(fn func() error) error {
+	if timeout := s.OperationTimeout(); timeout > 0 {
+		return s.withWriterLockTimeout(timeout, fn)
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.journal.Path == "" {
+		return fn()
+	}
+	lock, lockErr := acquireWriterLock(s.journal.Path)
+	if lockErr != nil {
+		return lockErr
+	}
+	defer func() {
+		// A release error after a committed write must not be reported as a
+		// failed admission; the operation already returned its durable result.
+		_ = lock.release()
+	}()
+	return fn()
+}
+
+func (s *Store) withWriterLockTimeout(timeout time.Duration, fn func() error) error {
+	deadline := time.Now().Add(timeout)
+	for !s.mu.TryLock() {
+		if time.Now().After(deadline) {
+			return fmt.Errorf("%w: in-process store lock held for %s", ErrWriterBusy, timeout)
+		}
+		time.Sleep(time.Millisecond)
+	}
+	defer s.mu.Unlock()
+	if s.journal.Path == "" {
+		return fn()
+	}
+	remaining := time.Until(deadline)
+	if remaining < 0 {
+		remaining = 0
+	}
+	lock, err := acquireWriterLockWithin(s.journal.Path, remaining)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		_ = lock.release()
+	}()
+	return fn()
+}
+
+// Reload replaces the in-memory state with the journal under the writer lock.
+// It is the handoff path when another writer takes over the same journal.
+func (s *Store) Reload() error {
+	return s.withWriterLock(func() error {
+		return s.reloadLocked()
+	})
+}
+
+func (s *Store) checkEpochLocked() (journalFile, bool, error) {
+	if s.journal.Path == "" && s.journal.Backend == nil {
+		return journalFile{}, false, nil
+	}
+	file, exists, err := s.journal.loadFile()
+	if err != nil {
+		return journalFile{}, false, err
+	}
+	if s.journal.Backend != nil {
+		// The backend owns the monotonic fencing term and rejects stale
+		// sessions in Load; keep the store epoch aligned with that term.
+		s.epoch = s.journal.Backend.Term()
+		return file, exists, nil
+	}
+	if !exists {
+		if s.epoch > 0 {
+			return journalFile{}, false, fmt.Errorf("%w: journal disappeared at epoch %d", ErrFenced, s.epoch)
+		}
+		if s.revision > 0 {
+			return journalFile{}, false, fmt.Errorf("%w: journal disappeared at revision %d", ErrStaleRevision, s.revision)
+		}
+		return file, false, nil
+	}
+	if file.Epoch > s.epoch {
+		return journalFile{}, false, fmt.Errorf("%w: journal epoch %d is newer than writer epoch %d", ErrFenced, file.Epoch, s.epoch)
+	}
+	if file.Epoch < s.epoch {
+		return journalFile{}, false, fmt.Errorf("%w: journal epoch %d is older than writer epoch %d", ErrFenced, file.Epoch, s.epoch)
+	}
+	return file, true, nil
+}
+
+func (s *Store) reloadLocked() error {
+	if s.journal.Path == "" && s.journal.Backend == nil {
+		return nil
+	}
+	file, exists, err := s.checkEpochLocked()
+	if err != nil {
+		return err
+	}
+	if !exists {
+		if err := s.manager.Restore(nil); err != nil {
+			return err
+		}
+		s.revision = 0
+		s.tombstones = nil
+		return nil
+	}
+	if file.Revision < s.revision {
+		return fmt.Errorf("%w: journal revision %d is older than writer revision %d", ErrStaleRevision, file.Revision, s.revision)
+	}
+	if err := validateTombstones(file.Tombstones, file.Leases); err != nil {
+		return err
+	}
+	if err := restoreWithSequence(s.manager, file.Leases, file.NextSeq); err != nil {
+		return err
+	}
+	s.tombstones = append([]requestTombstone(nil), file.Tombstones...)
+	s.revision = file.Revision
+	return nil
+}
+
+func (s *Store) checkRevisionLocked() error {
+	file, exists, err := s.checkEpochLocked()
+	if err != nil {
+		return err
+	}
+	if !exists {
+		if s.revision != 0 {
+			return fmt.Errorf("%w: journal disappeared at revision %d", ErrStaleRevision, s.revision)
+		}
+		return nil
+	}
+	if file.Revision != s.revision {
+		return fmt.Errorf("%w: journal revision %d is newer than writer revision %d", ErrStaleRevision, file.Revision, s.revision)
+	}
+	return nil
+}
+
+// Save writes the current snapshot to the journal after checking that no newer
+// takeover or revision has appeared on disk. A second writer that loaded the
+// same journal before the first saved cannot overwrite the newer state. If the
+// rename succeeds but the directory fsync fails, Save returns
+// ErrCommitUncertain and advances the in-memory revision because the new
+// snapshot is already on disk.
+func (s *Store) Save() error {
+	return s.withWriterLock(func() error {
+		if err := s.checkRevisionLocked(); err != nil {
+			return err
+		}
+		if err := s.journal.saveWithMetadata(s.manager.Snapshot(), s.tombstones, s.epoch, s.manager.nextSequence(), s.revision+1); err != nil {
+			if errors.Is(err, ErrCommitUncertain) {
+				s.revision++
+			}
+			return err
+		}
+		s.revision++
+		return nil
+	})
+}
+
+// CompactOptions configures tombstone retention during compaction. NowMillis
+// timestamps newly removed leases; TombstoneRetentionMillis removes tombstones
+// older than that window. Zero values keep the legacy Compact behavior.
+type CompactOptions struct {
+	NowMillis                int64
+	TombstoneRetentionMillis int64
+}
+
+// Compact removes terminal leases whose EndMillis is strictly before
+// beforeMillis and rewrites the journal under the current epoch. Live leases
+// and newer terminal leases remain. The lease sequence is preserved in the
+// journal's next_seq field, so a later admission cannot reuse a removed ID.
+// Create request IDs of removed leases become bounded tombstones, so a late
+// retry returns ErrRequestCompacted instead of creating a second lease.
+func (s *Store) Compact(beforeMillis int64) (int, error) {
+	return s.CompactWithOptions(beforeMillis, CompactOptions{})
+}
+
+// CompactWithOptions is Compact with tombstone timestamp and retention
+// settings for the serve maintenance loop.
+func (s *Store) CompactWithOptions(beforeMillis int64, opts CompactOptions) (int, error) {
+	if beforeMillis < 0 {
+		return 0, fmt.Errorf("lease: compact cutoff must be >= 0")
+	}
+	if opts.NowMillis < 0 || opts.TombstoneRetentionMillis < 0 {
+		return 0, fmt.Errorf("lease: compact options must be >= 0")
+	}
+	var result int
+	err := s.withWriterLock(func() error {
+		if err := s.reloadLocked(); err != nil {
+			return err
+		}
+		before := s.manager.Snapshot()
+		beforeTombstones := append([]requestTombstone(nil), s.tombstones...)
+		kept := make([]model.Lease, 0, len(before))
+		tombstones := append([]requestTombstone(nil), s.tombstones...)
+		removedAt := opts.NowMillis
+		if removedAt == 0 {
+			removedAt = beforeMillis
+		}
+		removed := 0
+		for _, l := range before {
+			if isTerminal(l.State) && l.EndMillis < beforeMillis {
+				removed++
+				if l.RequestID != "" {
+					tombstones = append(tombstones, tombstoneForLease(l, removedAt))
+				}
+				continue
+			}
+			kept = append(kept, l)
+		}
+		if opts.NowMillis > 0 && opts.TombstoneRetentionMillis > 0 {
+			cutoff := opts.NowMillis - opts.TombstoneRetentionMillis
+			if cutoff > 0 {
+				tombstones = pruneTombstones(tombstones, cutoff)
+			}
+		}
+		if removed == 0 && sameTombstones(beforeTombstones, tombstones) {
+			return nil
+		}
+		if err := validateTombstones(tombstones, kept); err != nil {
+			return err
+		}
+		seq := s.manager.nextSequence()
+		if err := restoreWithSequence(s.manager, kept, seq); err != nil {
+			return err
+		}
+		if err := s.checkRevisionLocked(); err != nil {
+			_ = restoreWithSequence(s.manager, before, seq)
+			return err
+		}
+		if err := s.journal.saveWithMetadata(kept, tombstones, s.epoch, seq, s.revision+1); err != nil {
+			if errors.Is(err, ErrCommitUncertain) {
+				s.tombstones = tombstones
+				s.revision++
+				result = removed
+				return fmt.Errorf("lease: persist compaction: %w", err)
+			}
+			_ = restoreWithSequence(s.manager, before, seq)
+			return fmt.Errorf("lease: persist compaction: %w", err)
+		}
+		s.tombstones = tombstones
+		s.revision++
+		result = removed
+		return nil
+	})
+	if err != nil {
+		if errors.Is(err, ErrCommitUncertain) {
+			return result, err
+		}
+		return 0, err
+	}
+	return result, nil
+}
+
+// Takeover reloads the journal, increments the writer epoch, and persists the
+// reloaded leases under the new epoch. An older Store sees the higher epoch and
+// returns ErrFenced on its next Admit or Save. This is an ordered handoff
+// guard, not leader election: use it when one writer stops and another takes
+// over; separate hosts still need an external leader election.
+func (s *Store) Takeover() (uint64, error) {
+	var epoch uint64
+	err := s.withWriterLock(func() error {
+		if s.journal.Path == "" {
+			return fmt.Errorf("lease: journal path is empty")
+		}
+		file, exists, err := s.checkEpochLocked()
+		if err != nil {
+			return err
+		}
+		beforeLeases := s.manager.Snapshot()
+		beforeSeq := s.manager.nextSequence()
+		beforeRevision := s.revision
+		beforeEpoch := s.epoch
+		rollback := func() {
+			_ = restoreWithSequence(s.manager, beforeLeases, beforeSeq)
+			s.revision = beforeRevision
+			s.epoch = beforeEpoch
+		}
+		var revision uint64
+		var tombstones []requestTombstone
+		if exists {
+			if file.Revision < s.revision {
+				return fmt.Errorf("%w: journal revision %d is older than writer revision %d", ErrStaleRevision, file.Revision, s.revision)
+			}
+			if err := validateTombstones(file.Tombstones, file.Leases); err != nil {
+				return err
+			}
+			if err := restoreWithSequence(s.manager, file.Leases, file.NextSeq); err != nil {
+				return err
+			}
+			revision = file.Revision
+			tombstones = append([]requestTombstone(nil), file.Tombstones...)
+		} else {
+			if err := s.manager.Restore(nil); err != nil {
+				return err
+			}
+		}
+		s.revision = revision
+		if err := s.checkRevisionLocked(); err != nil {
+			rollback()
+			return err
+		}
+		next := s.epoch + 1
+		if err := s.journal.saveWithMetadata(s.manager.Snapshot(), tombstones, next, s.manager.nextSequence(), revision+1); err != nil {
+			if errors.Is(err, ErrCommitUncertain) {
+				s.epoch = next
+				s.revision = revision + 1
+				s.tombstones = tombstones
+				epoch = next
+				return err
+			}
+			rollback()
+			return err
+		}
+		s.epoch = next
+		s.revision = revision + 1
+		s.tombstones = tombstones
+		epoch = next
+		return nil
+	})
+	if err != nil {
+		if errors.Is(err, ErrCommitUncertain) {
+			return epoch, err
+		}
+		return 0, err
+	}
+	return epoch, nil
+}
+
+// CreateOptions carries optional metadata for a lease creation. RequestID is
+// an idempotency key: replaying the same key with the same pod, placement, and
+// resource request returns the existing lease (replayed=true) without writing
+// the journal. Reusing the key with a different request fails with ErrConflict.
+// Caller records the authenticated identity and is enforced by the *As
+// transition methods. Admin is the shared-token compatibility path and may
+// release or replay unowned legacy leases; named callers must match the owner.
+// Check runs under the writer lock before capacity checks.
+type CreateOptions struct {
+	RequestID string
+	Caller    string
+	Admin     bool
+	Check     func([]model.Lease) error
+}
+
+// Admit reloads the journal, checks that the placement fits the card's live
+// occupancy, acquires an active lease, and persists it before returning. A
+// failed persist leaves the lease failed, so a retry cannot double-count it.
+//
+// Reloading under the writer lock, then writing with the next journal revision
+// only while disk state is unchanged, makes concurrent admissions sharing the
+// journal on one host serialize: a restarted, new, or concurrent writer sees
+// the previous admission and cannot re-admit saved capacity. Multi-host
+// leader election and distributed fencing are still separate concerns.
+//
+// Admit manages leases only. It does not apply the measured gate or mutate the
+// directory; the caller must still validate telemetry and bind the placement
+// through the directory.
+func (s *Store) Admit(pod model.Pod, placement model.Placement, card model.Card, nowMillis int64) (model.Lease, error) {
+	created, _, err := s.AdmitWithOptions(pod, placement, card, nowMillis, CreateOptions{})
+	return created, err
+}
+
+// AdmitWithCheck is Admit with an additional validation callback that runs
+// under the writer lock after the journal reload and before capacity checks and
+// persistence. It lets a service make snapshot/free-capacity decisions atomic
+// with the lease mutation across concurrent requests.
+func (s *Store) AdmitWithCheck(pod model.Pod, placement model.Placement, card model.Card, nowMillis int64, check func([]model.Lease) error) (model.Lease, error) {
+	created, _, err := s.AdmitWithOptions(pod, placement, card, nowMillis, CreateOptions{Check: check})
+	return created, err
+}
+
+// AdmitWithOptions creates an active lease with idempotency and caller
+// metadata. The boolean result is true when an existing lease was replayed
+// for RequestID instead of creating a new one.
+func (s *Store) AdmitWithOptions(pod model.Pod, placement model.Placement, card model.Card, nowMillis int64, opts CreateOptions) (model.Lease, bool, error) {
+	return s.createLease(pod, placement, card, nowMillis, model.LeaseActive, opts)
+}
+
+// Reserve persists a pending lease for the same capacity checks as Admit.
+// The lease is activated with Activate or released with Unreserve/Abort.
+func (s *Store) Reserve(pod model.Pod, placement model.Placement, card model.Card, nowMillis int64) (model.Lease, error) {
+	created, _, err := s.ReserveWithOptions(pod, placement, card, nowMillis, CreateOptions{})
+	return created, err
+}
+
+// ReserveWithCheck is Reserve with an atomic validation callback, matching
+// AdmitWithCheck.
+func (s *Store) ReserveWithCheck(pod model.Pod, placement model.Placement, card model.Card, nowMillis int64, check func([]model.Lease) error) (model.Lease, error) {
+	created, _, err := s.ReserveWithOptions(pod, placement, card, nowMillis, CreateOptions{Check: check})
+	return created, err
+}
+
+// ReserveWithOptions creates a pending lease with idempotency and caller
+// metadata, matching AdmitWithOptions.
+func (s *Store) ReserveWithOptions(pod model.Pod, placement model.Placement, card model.Card, nowMillis int64, opts CreateOptions) (model.Lease, bool, error) {
+	return s.createLease(pod, placement, card, nowMillis, model.LeasePending, opts)
+}
+
+// LookupCreate checks whether opts.RequestID already owns a lease or tombstone
+// without requiring the card snapshot and without mutating the journal. It
+// lets callers replay a create response before resolving external card state.
+// An exact match returns the existing lease with replayed=true; caller or
+// payload mismatches return ErrForbidden/ErrConflict and a compacted request
+// returns ErrRequestCompacted.
+func (s *Store) LookupCreate(pod model.Pod, placement model.Placement, reserve bool, opts CreateOptions) (model.Lease, bool, error) {
+	if opts.RequestID == "" {
+		return model.Lease{}, false, nil
+	}
+	state := model.LeaseActive
+	if reserve {
+		state = model.LeasePending
+	}
+	var existing model.Lease
+	var replayed bool
+	err := s.withWriterLock(func() error {
+		if err := s.reloadLocked(); err != nil {
+			return err
+		}
+		var err error
+		existing, replayed, err = s.matchCreateReplay(s.manager.List(), pod, placement, state, opts)
+		return err
+	})
+	if err != nil {
+		return model.Lease{}, false, err
+	}
+	return existing, replayed, nil
+}
+
+// matchCreateReplay resolves an existing create request against the loaded
+// lease set. It preserves the caller-before-payload error precedence used by
+// createLease and handles compacted request tombstones.
+func (s *Store) matchCreateReplay(leases []model.Lease, pod model.Pod, placement model.Placement, state model.LeaseState, opts CreateOptions) (model.Lease, bool, error) {
+	createKind := "admit"
+	if state == model.LeasePending {
+		createKind = "reserve"
+	}
+	for _, existing := range leases {
+		if existing.RequestID != opts.RequestID {
+			continue
+		}
+		if opts.Caller != "" && !opts.Admin && existing.Caller != opts.Caller {
+			return model.Lease{}, false, fmt.Errorf("%w: request_id %q belongs to another caller", ErrForbidden, opts.RequestID)
+		}
+		if existing.PodID != pod.ID || existing.Placement != placement ||
+			existing.Slices != pod.Slices || existing.MemoryMiB != pod.MemoryMiB ||
+			existing.Tenant != pod.Tenant || existing.Sensitive != pod.Sensitive {
+			return model.Lease{}, false, fmt.Errorf("%w: request_id %q was already used for a different request", ErrConflict, opts.RequestID)
+		}
+		if existing.CreateKind != "" {
+			if existing.CreateKind != createKind ||
+				existing.Priority != pod.Priority ||
+				existing.DeadlineMillis != pod.DeadlineMillis {
+				return model.Lease{}, false, fmt.Errorf("%w: request_id %q was already used for a different request", ErrConflict, opts.RequestID)
+			}
+		}
+		return existing, true, nil
+	}
+	if tomb, ok := s.tombstoneLocked(opts.RequestID); ok {
+		if opts.Caller != "" && !opts.Admin && tomb.Caller != opts.Caller {
+			return model.Lease{}, false, fmt.Errorf("%w: request_id %q belongs to another caller", ErrForbidden, opts.RequestID)
+		}
+		return model.Lease{}, false, fmt.Errorf("%w: request_id %q belongs to lease %q", ErrRequestCompacted, opts.RequestID, tomb.LeaseID)
+	}
+	return model.Lease{}, false, nil
+}
+
+func (s *Store) createLease(pod model.Pod, placement model.Placement, card model.Card, nowMillis int64, state model.LeaseState, opts CreateOptions) (model.Lease, bool, error) {
+	if nowMillis < 0 {
+		return model.Lease{}, false, fmt.Errorf("lease: nowMillis must be >= 0")
+	}
+	var created model.Lease
+	replayed := false
+	err := s.withWriterLock(func() error {
+		if err := s.reloadLocked(); err != nil {
+			return err
+		}
+		leases := s.manager.List()
+		if opts.RequestID != "" {
+			existing, replay, err := s.matchCreateReplay(leases, pod, placement, state, opts)
+			if err != nil {
+				return err
+			}
+			if replay {
+				created = existing
+				replayed = true
+				return nil
+			}
+		}
+		if opts.Check != nil {
+			if err := opts.Check(leases); err != nil {
+				return err
+			}
+		}
+		if err := checkAdmission(pod, placement, card, leases); err != nil {
+			return err
+		}
+		created = s.manager.create(pod, placement, state, nowMillis, opts.RequestID, opts.Caller)
+		if err := s.checkRevisionLocked(); err != nil {
+			s.manager.Claim(created.ID, []model.LeaseState{state}, model.LeaseFailed, nowMillis)
+			return err
+		}
+		if err := s.journal.saveWithMetadata(s.manager.Snapshot(), s.tombstones, s.epoch, s.manager.nextSequence(), s.revision+1); err != nil {
+			if errors.Is(err, ErrCommitUncertain) {
+				s.revision++
+				return fmt.Errorf("lease: persist admission: %w", err)
+			}
+			s.manager.Claim(created.ID, []model.LeaseState{state}, model.LeaseFailed, nowMillis)
+			return fmt.Errorf("lease: persist admission: %w", err)
+		}
+		s.revision++
+		return nil
+	})
+	if err != nil {
+		if errors.Is(err, ErrCommitUncertain) {
+			return created, replayed, err
+		}
+		return model.Lease{}, false, err
+	}
+	return created, replayed, nil
+}
+
+func callerAllowed(current model.Lease, caller string, admin bool) bool {
+	if caller == "" || admin {
+		return true
+	}
+	return current.Caller == caller
+}
+
+// TransitionOptions configures an idempotent lifecycle transition. RequestID
+// is optional; the most recent keyed transition on a lease is persisted and an
+// identical retry with the same RequestID and Kind returns the resulting lease
+// without writing the journal. Caller enforces lease ownership; Admin is the
+// shared-token compatibility path for unowned legacy leases.
+type TransitionOptions struct {
+	Caller    string
+	RequestID string
+	Kind      string
+	Admin     bool
+}
+
+func (o TransitionOptions) withKind(kind string) (TransitionOptions, error) {
+	if o.Kind == "" {
+		o.Kind = kind
+	}
+	if o.Kind != kind {
+		return o, fmt.Errorf("lease: transition kind %q does not match %s", o.Kind, kind)
+	}
+	if len(o.RequestID) > 128 {
+		return o, fmt.Errorf("lease: request_id must be at most 128 bytes")
+	}
+	for _, r := range o.RequestID {
+		if r < 0x21 || r > 0x7e {
+			return o, fmt.Errorf("lease: request_id must contain printable non-space ASCII characters")
+		}
+	}
+	return o, nil
+}
+
+func transitionReplay(current model.Lease, opts TransitionOptions) (bool, error) {
+	if opts.RequestID == "" || current.LastTransitionRequestID != opts.RequestID {
+		return false, nil
+	}
+	if current.LastTransition == opts.Kind {
+		return true, nil
+	}
+	return false, fmt.Errorf("%w: request_id %q was already used for transition %q", ErrConflict, opts.RequestID, current.LastTransition)
+}
+
+func checkTransitionClock(current model.Lease, nowMillis int64) error {
+	if nowMillis < current.StartMillis {
+		return fmt.Errorf("%w: lease %q starts at %d, now is %d", ErrClockRegression, current.ID, current.StartMillis, nowMillis)
+	}
+	if nowMillis < current.LastActiveMillis {
+		return fmt.Errorf("%w: lease %q last active at %d, now is %d", ErrClockRegression, current.ID, current.LastActiveMillis, nowMillis)
+	}
+	return nil
+}
+
+// Activate moves a pending lease to active and persists the journal under the
+// writer lock. Unknown or non-pending leases and backwards clocks are rejected
+// without changing state.
+func (s *Store) Activate(leaseID string, nowMillis int64) (model.Lease, error) {
+	return s.ActivateAs(leaseID, "", nowMillis)
+}
+
+// ActivateAs is Activate with caller ownership enforcement.
+func (s *Store) ActivateAs(leaseID, caller string, nowMillis int64) (model.Lease, error) {
+	lease, _, err := s.ActivateWithOptions(leaseID, nowMillis, TransitionOptions{Caller: caller})
+	return lease, err
+}
+
+// ActivateWithOptions activates a pending lease with caller ownership and
+// optional idempotent replay.
+func (s *Store) ActivateWithOptions(leaseID string, nowMillis int64, opts TransitionOptions) (model.Lease, bool, error) {
+	opts, err := opts.withKind("activate")
+	if err != nil {
+		return model.Lease{}, false, err
+	}
+	if nowMillis < 0 {
+		return model.Lease{}, false, fmt.Errorf("lease: nowMillis must be >= 0")
+	}
+	var result model.Lease
+	replayed := false
+	err = s.withWriterLock(func() error {
+		if err := s.reloadLocked(); err != nil {
+			return err
+		}
+		current, ok := s.manager.Get(leaseID)
+		if !ok {
+			return fmt.Errorf("%w: %q", ErrLeaseNotFound, leaseID)
+		}
+		if !callerAllowed(current, opts.Caller, opts.Admin) {
+			return fmt.Errorf("%w: lease %q", ErrForbidden, leaseID)
+		}
+		replay, err := transitionReplay(current, opts)
+		if err != nil {
+			return err
+		}
+		if replay {
+			result = current
+			replayed = true
+			return nil
+		}
+		if current.State != model.LeasePending {
+			return fmt.Errorf("%w: lease %q cannot move to %s", ErrInvalidTransition, leaseID, model.LeaseActive)
+		}
+		if err := checkTransitionClock(current, nowMillis); err != nil {
+			return err
+		}
+		before := s.manager.Snapshot()
+		seq := s.manager.nextSequence()
+		if _, ok := s.manager.Activate(leaseID, nowMillis); !ok {
+			return fmt.Errorf("%w: lease %q cannot move to %s", ErrInvalidTransition, leaseID, model.LeaseActive)
+		}
+		updated := s.manager.setTransitionMetadata(leaseID, opts.Kind, opts.RequestID)
+		if err := s.checkRevisionLocked(); err != nil {
+			_ = restoreWithSequence(s.manager, before, seq)
+			return err
+		}
+		if err := s.journal.saveWithMetadata(s.manager.Snapshot(), s.tombstones, s.epoch, s.manager.nextSequence(), s.revision+1); err != nil {
+			if errors.Is(err, ErrCommitUncertain) {
+				s.revision++
+				result = updated
+				return fmt.Errorf("lease: persist activate: %w", err)
+			}
+			_ = restoreWithSequence(s.manager, before, seq)
+			return fmt.Errorf("lease: persist activate: %w", err)
+		}
+		s.revision++
+		result = updated
+		return nil
+	})
+	if err != nil {
+		if errors.Is(err, ErrCommitUncertain) {
+			return result, replayed, err
+		}
+		return model.Lease{}, false, err
+	}
+	return result, replayed, nil
+}
+
+// Unreserve moves a pending lease to the failed terminal state.
+func (s *Store) Unreserve(leaseID string, nowMillis int64) (model.Lease, error) {
+	return s.UnreserveAs(leaseID, "", nowMillis)
+}
+
+// UnreserveAs is Unreserve with caller ownership enforcement.
+func (s *Store) UnreserveAs(leaseID, caller string, nowMillis int64) (model.Lease, error) {
+	lease, _, err := s.UnreserveWithOptions(leaseID, nowMillis, TransitionOptions{Caller: caller})
+	return lease, err
+}
+
+// UnreserveWithOptions moves a pending lease to failed with optional
+// idempotent replay.
+func (s *Store) UnreserveWithOptions(leaseID string, nowMillis int64, opts TransitionOptions) (model.Lease, bool, error) {
+	opts, err := opts.withKind("unreserve")
+	if err != nil {
+		return model.Lease{}, false, err
+	}
+	return s.transition(leaseID, []model.LeaseState{model.LeasePending}, model.LeaseFailed, nowMillis, opts)
+}
+
+// MarkActive records activity on an active or pending lease and persists the
+// updated LastActiveMillis. Unknown or terminal leases and clocks that move
+// backwards are rejected.
+func (s *Store) MarkActive(leaseID string, nowMillis int64) (model.Lease, error) {
+	return s.MarkActiveAs(leaseID, "", nowMillis)
+}
+
+// MarkActiveAs is MarkActive with caller ownership enforcement.
+func (s *Store) MarkActiveAs(leaseID, caller string, nowMillis int64) (model.Lease, error) {
+	lease, _, err := s.MarkActiveWithOptions(leaseID, nowMillis, TransitionOptions{Caller: caller})
+	return lease, err
+}
+
+// MarkActiveWithOptions records activity with caller ownership and optional
+// idempotent replay (a replay returns the prior lease without extending the
+// activity timestamp).
+func (s *Store) MarkActiveWithOptions(leaseID string, nowMillis int64, opts TransitionOptions) (model.Lease, bool, error) {
+	opts, err := opts.withKind("heartbeat")
+	if err != nil {
+		return model.Lease{}, false, err
+	}
+	if nowMillis < 0 {
+		return model.Lease{}, false, fmt.Errorf("lease: nowMillis must be >= 0")
+	}
+	var result model.Lease
+	replayed := false
+	err = s.withWriterLock(func() error {
+		if err := s.reloadLocked(); err != nil {
+			return err
+		}
+		current, ok := s.manager.Get(leaseID)
+		if !ok {
+			return fmt.Errorf("%w: %q", ErrLeaseNotFound, leaseID)
+		}
+		if !callerAllowed(current, opts.Caller, opts.Admin) {
+			return fmt.Errorf("%w: lease %q", ErrForbidden, leaseID)
+		}
+		replay, err := transitionReplay(current, opts)
+		if err != nil {
+			return err
+		}
+		if replay {
+			result = current
+			replayed = true
+			return nil
+		}
+		if current.State != model.LeaseActive && current.State != model.LeasePending {
+			return fmt.Errorf("%w: lease %q is terminal", ErrInvalidTransition, leaseID)
+		}
+		if err := checkTransitionClock(current, nowMillis); err != nil {
+			return err
+		}
+		before := s.manager.Snapshot()
+		seq := s.manager.nextSequence()
+		if !s.manager.MarkActive(leaseID, nowMillis) {
+			return fmt.Errorf("%w: lease %q cannot be marked active", ErrInvalidTransition, leaseID)
+		}
+		updated := s.manager.setTransitionMetadata(leaseID, opts.Kind, opts.RequestID)
+		if err := s.checkRevisionLocked(); err != nil {
+			_ = restoreWithSequence(s.manager, before, seq)
+			return err
+		}
+		if err := s.journal.saveWithMetadata(s.manager.Snapshot(), s.tombstones, s.epoch, s.manager.nextSequence(), s.revision+1); err != nil {
+			if errors.Is(err, ErrCommitUncertain) {
+				s.revision++
+				result = updated
+				return fmt.Errorf("lease: persist activity: %w", err)
+			}
+			_ = restoreWithSequence(s.manager, before, seq)
+			return fmt.Errorf("lease: persist activity: %w", err)
+		}
+		s.revision++
+		result = updated
+		return nil
+	})
+	if err != nil {
+		if errors.Is(err, ErrCommitUncertain) {
+			return result, replayed, err
+		}
+		return model.Lease{}, false, err
+	}
+	return result, replayed, nil
+}
+
+// Complete moves an active lease to the released terminal state and persists
+// the journal under the writer lock. Unknown leases and non-active leases are
+// rejected without changing state.
+func (s *Store) Complete(leaseID string, nowMillis int64) (model.Lease, error) {
+	return s.CompleteAs(leaseID, "", nowMillis)
+}
+
+// CompleteAs is Complete with caller ownership enforcement.
+func (s *Store) CompleteAs(leaseID, caller string, nowMillis int64) (model.Lease, error) {
+	lease, _, err := s.CompleteWithOptions(leaseID, nowMillis, TransitionOptions{Caller: caller})
+	return lease, err
+}
+
+// CompleteWithOptions completes an active lease with optional idempotent
+// replay.
+func (s *Store) CompleteWithOptions(leaseID string, nowMillis int64, opts TransitionOptions) (model.Lease, bool, error) {
+	opts, err := opts.withKind("complete")
+	if err != nil {
+		return model.Lease{}, false, err
+	}
+	return s.transition(leaseID, []model.LeaseState{model.LeaseActive}, model.LeaseReleased, nowMillis, opts)
+}
+
+// Abort moves an active or pending lease to the failed terminal state and
+// persists the journal under the writer lock. Unknown leases and already
+// terminal leases are rejected without changing state.
+func (s *Store) Abort(leaseID string, nowMillis int64) (model.Lease, error) {
+	return s.AbortAs(leaseID, "", nowMillis)
+}
+
+// AbortAs is Abort with caller ownership enforcement.
+func (s *Store) AbortAs(leaseID, caller string, nowMillis int64) (model.Lease, error) {
+	lease, _, err := s.AbortWithOptions(leaseID, nowMillis, TransitionOptions{Caller: caller})
+	return lease, err
+}
+
+// AbortWithOptions fails an active or pending lease with optional idempotent
+// replay.
+func (s *Store) AbortWithOptions(leaseID string, nowMillis int64, opts TransitionOptions) (model.Lease, bool, error) {
+	opts, err := opts.withKind("abort")
+	if err != nil {
+		return model.Lease{}, false, err
+	}
+	return s.transition(leaseID,
+		[]model.LeaseState{model.LeaseActive, model.LeasePending},
+		model.LeaseFailed,
+		nowMillis,
+		opts,
+	)
+}
+
+func (s *Store) transition(leaseID string, allowed []model.LeaseState, target model.LeaseState, nowMillis int64, opts TransitionOptions) (model.Lease, bool, error) {
+	if nowMillis < 0 {
+		return model.Lease{}, false, fmt.Errorf("lease: nowMillis must be >= 0")
+	}
+	var result model.Lease
+	replayed := false
+	err := s.withWriterLock(func() error {
+		if err := s.reloadLocked(); err != nil {
+			return err
+		}
+		current, exists := s.manager.Get(leaseID)
+		if !exists {
+			return fmt.Errorf("%w: %q", ErrLeaseNotFound, leaseID)
+		}
+		if !callerAllowed(current, opts.Caller, opts.Admin) {
+			return fmt.Errorf("%w: lease %q", ErrForbidden, leaseID)
+		}
+		replay, err := transitionReplay(current, opts)
+		if err != nil {
+			return err
+		}
+		if replay {
+			result = current
+			replayed = true
+			return nil
+		}
+		if err := checkTransitionClock(current, nowMillis); err != nil {
+			return err
+		}
+		before := s.manager.Snapshot()
+		seq := s.manager.nextSequence()
+		if _, ok := s.manager.Claim(leaseID, allowed, target, nowMillis); !ok {
+			return fmt.Errorf("%w: lease %q cannot move to %s", ErrInvalidTransition, leaseID, target)
+		}
+		updated := s.manager.setTransitionMetadata(leaseID, opts.Kind, opts.RequestID)
+		if err := s.checkRevisionLocked(); err != nil {
+			_ = restoreWithSequence(s.manager, before, seq)
+			return err
+		}
+		if err := s.journal.saveWithMetadata(s.manager.Snapshot(), s.tombstones, s.epoch, s.manager.nextSequence(), s.revision+1); err != nil {
+			if errors.Is(err, ErrCommitUncertain) {
+				s.revision++
+				result = updated
+				return fmt.Errorf("lease: persist %s: %w", target, err)
+			}
+			_ = restoreWithSequence(s.manager, before, seq)
+			return fmt.Errorf("lease: persist %s: %w", target, err)
+		}
+		s.revision++
+		result = updated
+		return nil
+	})
+	if err != nil {
+		if errors.Is(err, ErrCommitUncertain) {
+			return result, replayed, err
+		}
+		return model.Lease{}, false, err
+	}
+	return result, replayed, nil
+}
+
+// Reclaim expires active or pending leases that have been idle for at least
+// idleAfterMillis and persists the transition under the writer lock. A persist
+// failure restores the in-memory manager and returns no leases.
+func (s *Store) Reclaim(nowMillis, idleAfterMillis int64) ([]model.Lease, error) {
+	if nowMillis < 0 {
+		return nil, fmt.Errorf("lease: nowMillis must be >= 0")
+	}
+	if idleAfterMillis < 0 {
+		return nil, fmt.Errorf("lease: idleAfterMillis must be >= 0")
+	}
+	var expired []model.Lease
+	err := s.withWriterLock(func() error {
+		if err := s.reloadLocked(); err != nil {
+			return err
+		}
+		before := s.manager.Snapshot()
+		seq := s.manager.nextSequence()
+		expired = s.manager.Reclaim(nowMillis, idleAfterMillis)
+		if len(expired) == 0 {
+			return nil
+		}
+		if err := s.checkRevisionLocked(); err != nil {
+			_ = restoreWithSequence(s.manager, before, seq)
+			expired = nil
+			return err
+		}
+		if err := s.journal.saveWithMetadata(s.manager.Snapshot(), s.tombstones, s.epoch, s.manager.nextSequence(), s.revision+1); err != nil {
+			if errors.Is(err, ErrCommitUncertain) {
+				s.revision++
+				return fmt.Errorf("lease: persist reclaim: %w", err)
+			}
+			_ = restoreWithSequence(s.manager, before, seq)
+			expired = nil
+			return fmt.Errorf("lease: persist reclaim: %w", err)
+		}
+		s.revision++
+		return nil
+	})
+	if err != nil {
+		if errors.Is(err, ErrCommitUncertain) {
+			return expired, err
+		}
+		return nil, err
+	}
+	return expired, nil
+}
+
+func checkAdmission(pod model.Pod, placement model.Placement, card model.Card, leases []model.Lease) error {
+	if pod.ID == "" {
+		return fmt.Errorf("%w: pod has no id", ErrCapacity)
+	}
+	if pod.Priority < 0 || pod.DeadlineMillis < 0 {
+		return fmt.Errorf("%w: pod %q has negative priority or deadline", ErrCapacity, pod.ID)
+	}
+	if placement.CardID == "" || card.ID != placement.CardID {
+		return fmt.Errorf("%w: placement card %q does not match card %q", ErrCapacity, placement.CardID, card.ID)
+	}
+	if placement.Node != "" && card.Node != "" && placement.Node != card.Node {
+		return fmt.Errorf("%w: placement node %q does not match card %q node %q", ErrCapacity, placement.Node, card.ID, card.Node)
+	}
+	if card.SliceCount < 0 || card.MemoryMiB < 0 {
+		return fmt.Errorf("%w: card %q has invalid capacity", ErrCapacity, card.ID)
+	}
+	if pod.Slices < 0 || pod.MemoryMiB < 0 {
+		return fmt.Errorf("%w: pod %q has a negative request", ErrCapacity, pod.ID)
+	}
+	if pod.Slices > card.SliceCount || pod.MemoryMiB > card.MemoryMiB {
+		return fmt.Errorf("%w: pod %q needs %d slices and %d MiB, card %q has %d and %d", ErrCapacity, pod.ID, pod.Slices, pod.MemoryMiB, card.ID, card.SliceCount, card.MemoryMiB)
+	}
+	usedSlices := 0
+	usedMemory := int64(0)
+	overcommitted := false
+	for _, live := range leases {
+		if live.State != model.LeaseActive && live.State != model.LeasePending {
+			continue
+		}
+		if live.PodID == pod.ID {
+			return fmt.Errorf("%w: pod %q already has a live lease", ErrConflict, pod.ID)
+		}
+		if live.Placement.CardID != placement.CardID {
+			continue
+		}
+		if live.Slices < 0 || live.MemoryMiB < 0 {
+			return fmt.Errorf("%w: live lease %q has negative resources", ErrConflict, live.ID)
+		}
+		if !overcommitted {
+			if live.Slices > card.SliceCount-usedSlices || live.MemoryMiB > card.MemoryMiB-usedMemory {
+				overcommitted = true
+			} else {
+				usedSlices += live.Slices
+				usedMemory += live.MemoryMiB
+			}
+		}
+	}
+	freeSlices := card.SliceCount - usedSlices
+	freeMemory := card.MemoryMiB - usedMemory
+	if overcommitted {
+		freeSlices = 0
+		freeMemory = 0
+	}
+	if overcommitted || pod.Slices > freeSlices || pod.MemoryMiB > freeMemory {
+		return fmt.Errorf("%w: card %q has %d/%d slices and %d/%d MiB free, pod %q needs %d and %d", ErrConflict, card.ID, freeSlices, card.SliceCount, freeMemory, card.MemoryMiB, pod.ID, pod.Slices, pod.MemoryMiB)
+	}
+	return nil
+}

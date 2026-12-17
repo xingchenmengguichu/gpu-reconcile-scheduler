@@ -20,5 +20,5 @@ Every occupancy is a lease with an owner, a placement, a start time, and a state
 ## Consequences
 
 - Every occupancy has one exit and one capacity return.
-- A restart loses leases; the deployment must drain admissions before a restart.
-- A production controller needs persistence and leader election, which are future work.
+- Update 2026-12-15: a restart loses in-memory leases unless the opt-in single-writer journal is used; `RestoreFromJournal` and the `recover` CLI rebuild occupancy and reclaim before serving.
+- A production controller still needs multi-host leader election and distributed fencing; the journal's same-host advisory lock, epoch guard, and revision check are not a distributed lock (future work).

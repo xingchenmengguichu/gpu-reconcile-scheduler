@@ -1,0 +1,412 @@
+// Publisher keeps one ResourceSlice per node in sync with the local device
+// set. The pool name is the node name so pools from different nodes cannot
+// collide, and every device change bumps the pool generation, which invalidates
+// allocations that were made against the previous generation.
+package driver
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"fmt"
+	"log/slog"
+	"sort"
+	"sync"
+
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/dra"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
+	resourceapi "k8s.io/api/resource/v1"
+	"k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
+
+// SliceSink persists one desired ResourceSlice. Current returns the stored
+// slice or nil when it does not exist.
+type SliceSink interface {
+	Ensure(ctx context.Context, want *resourceapi.ResourceSlice) error
+	Current(ctx context.Context, name string) (*resourceapi.ResourceSlice, error)
+}
+
+// Publisher keeps the desired device set and publishes it at the allocation
+// core's pool generation. The allocator is the single source of truth: a
+// device-set change replaces the pool at a newer generation, which marks
+// claims against the old generation stale, and the slice mirrors that value.
+type Publisher struct {
+	mu         sync.Mutex
+	driverName string
+	nodeName   string
+	sliceName  string
+	devices    []resourceapi.Device
+	allocator  *dra.Allocator
+	sink       SliceSink
+	state      *StateStore
+	log        *slog.Logger
+}
+
+// SetPreparedState attaches the prepared-claim state store that Publish and
+// Refresh consult before changing the pool generation. While any prepared
+// claim is recorded, a device-set change or generation bump is refused because
+// the previous containers may still hold those devices; the state and CDI
+// specs are left intact until kubelet unprepares them.
+func (p *Publisher) SetPreparedState(store *StateStore) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.state = store
+}
+
+func (p *Publisher) preparedState() *StateStore {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.state
+}
+
+// NewPublisher seeds a publisher with count devices of the given memory. The
+// allocator must own the node's pool; its generation is authoritative.
+func NewPublisher(driverName, nodeName string, count int, deviceMemoryMiB int64, allocator *dra.Allocator, sink SliceSink, log *slog.Logger) *Publisher {
+	if log == nil {
+		log = slog.Default()
+	}
+	devices := make([]resourceapi.Device, 0, count)
+	for i := 0; i < count; i++ {
+		name := fmt.Sprintf("gpu-%d", i)
+		devices = append(devices, resourceapi.Device{
+			Name: name,
+			Attributes: map[resourceapi.QualifiedName]resourceapi.DeviceAttribute{
+				resourceapi.QualifiedName("gpu-reconcile.io/type"): {StringValue: ptrTo("fake-gpu")},
+			},
+			Capacity: map[resourceapi.QualifiedName]resourceapi.DeviceCapacity{
+				resourceapi.QualifiedName("mem"): {Value: *resource.NewQuantity(deviceMemoryMiB*1024*1024, resource.BinarySI)},
+			},
+		})
+	}
+	return &Publisher{
+		driverName: driverName,
+		nodeName:   nodeName,
+		sliceName:  SliceName(driverName, nodeName),
+		devices:    devices,
+		allocator:  allocator,
+		sink:       sink,
+		log:        log,
+	}
+}
+
+// SliceName maps a driver and node to the single ResourceSlice name this
+// driver publishes per node.
+func SliceName(driverName, nodeName string) string {
+	name := driverName + "-" + nodeName
+	out := make([]byte, 0, len(name))
+	for _, char := range name {
+		if (char >= 'a' && char <= 'z') || (char >= '0' && char <= '9') || char == '-' {
+			out = append(out, byte(char))
+		} else {
+			out = append(out, '-')
+		}
+	}
+	return string(out)
+}
+
+// Publish writes the desired slice through the sink at the allocator's pool
+// generation. A changed device set first replaces the allocator pool at a
+// newer generation, which is what invalidates allocations against the old
+// set; publishing the devices at the old generation would be a no-op to DRA.
+// A stored slice ahead of the allocator is adopted so a restart never
+// republishes an older generation.
+//
+// When prepared-claim state is attached, Publish fails closed before changing
+// the pool or slice if any prepared claim exists and cannot be recovered at
+// the target generation/device set. It never drops old-generation state or
+// CDI specs to make a device-set change succeed. If kubelet removed the
+// ResourceSlice after the plugin stayed deregistered (a normal DRA lifecycle),
+// Publish rebuilds it at the common generation recorded by the prepared claims
+// when the desired device set still contains every recorded device.
+func (p *Publisher) Publish(ctx context.Context) error {
+	p.mu.Lock()
+	devices := append([]resourceapi.Device(nil), p.devices...)
+	state := p.state
+	p.mu.Unlock()
+
+	generation, err := p.generation()
+	if err != nil {
+		return err
+	}
+	existing, err := p.sink.Current(ctx, p.sliceName)
+	if err != nil {
+		return fmt.Errorf("publisher: read slice %s: %w", p.sliceName, err)
+	}
+	var entries []StateEntry
+	if state != nil {
+		entries, err = state.Load()
+		if err != nil {
+			return fmt.Errorf("publisher: load prepared claims before publish: %w", err)
+		}
+	}
+	target := generation
+	replace := false
+	reason := ""
+	if existing != nil {
+		stored := existing.Spec.Pool.Generation
+		switch {
+		case !sameDeviceSet(existing.Spec.Devices, devices):
+			if len(entries) > 0 {
+				return fmt.Errorf("publisher: refusing to change the device set for pool %q: %d prepared claim(s) are still recorded; unprepare them before changing the device set", p.nodeName, len(entries))
+			}
+			target = stored + 1
+			if target <= generation {
+				target = generation + 1
+			}
+			replace = true
+			reason = "device set changed; bumped pool generation"
+		case stored > generation:
+			target = stored
+			replace = true
+			reason = "adopted stored pool generation"
+		}
+	} else if len(entries) > 0 {
+		recordedGeneration, err := preparedGeneration(entries)
+		if err != nil {
+			return err
+		}
+		if recordedGeneration < generation {
+			return fmt.Errorf("publisher: %d prepared claim(s) are recorded at generation %d but the allocator is already at generation %d; refusing to rebuild a lower generation", len(entries), recordedGeneration, generation)
+		}
+		target = recordedGeneration
+		if target > generation {
+			replace = true
+			reason = "rebuilt missing ResourceSlice at recorded generation"
+		}
+	}
+	if len(entries) > 0 {
+		if err := p.validatePreparedEntries(entries, target, devices); err != nil {
+			return err
+		}
+	}
+	if replace {
+		if err := p.replacePool(target); err != nil {
+			return err
+		}
+		generation = target
+		p.log.Info(reason, "slice", p.sliceName, "generation", generation)
+	}
+	want := &resourceapi.ResourceSlice{
+		ObjectMeta: metav1.ObjectMeta{Name: p.sliceName},
+		Spec: resourceapi.ResourceSliceSpec{
+			Driver:   p.driverName,
+			NodeName: ptrTo(p.nodeName),
+			Pool:     resourceapi.ResourcePool{Name: p.nodeName, Generation: generation, ResourceSliceCount: 1},
+			Devices:  devices,
+		},
+	}
+	if err := p.sink.Ensure(ctx, want); err != nil {
+		return fmt.Errorf("publisher: ensure slice %s: %w", p.sliceName, err)
+	}
+	p.log.Info("published ResourceSlice", "slice", p.sliceName, "node", p.nodeName, "generation", generation, "devices", len(devices))
+	return nil
+}
+
+// preparedGeneration returns the single positive generation shared by all
+// prepared-claim entries. Mixed or non-positive generations cannot safely
+// rebuild a missing pool.
+func preparedGeneration(entries []StateEntry) (int64, error) {
+	if len(entries) == 0 {
+		return 0, nil
+	}
+	generation := entries[0].Generation
+	if generation <= 0 {
+		return 0, fmt.Errorf("publisher: prepared claim %s has invalid generation %d; refusing to rebuild a missing ResourceSlice", entries[0].ClaimUID, generation)
+	}
+	for _, entry := range entries[1:] {
+		if entry.Generation != generation {
+			return 0, fmt.Errorf("publisher: prepared claims span generations %d and %d; refusing to rebuild a missing ResourceSlice", generation, entry.Generation)
+		}
+	}
+	return generation, nil
+}
+
+func (p *Publisher) validatePreparedEntries(entries []StateEntry, generation int64, devices []resourceapi.Device) error {
+	known := make(map[string]struct{}, len(devices))
+	for _, device := range devices {
+		known[device.Name] = struct{}{}
+	}
+	for _, entry := range entries {
+		if entry.Pool != p.nodeName {
+			return fmt.Errorf("publisher: prepared claim %s names pool %q, not node pool %q", entry.ClaimUID, entry.Pool, p.nodeName)
+		}
+		if _, ok := known[entry.Device]; !ok {
+			return fmt.Errorf("publisher: prepared claim %s names device %q that is not in the desired device set", entry.ClaimUID, entry.Device)
+		}
+		if entry.Generation != generation {
+			return fmt.Errorf("publisher: prepared claim %s is recorded at generation %d but the active pool generation is %d; refusing to publish over old-generation prepared devices", entry.ClaimUID, entry.Generation, generation)
+		}
+	}
+	return nil
+}
+
+// sameDeviceSet compares names, capacities, and attributes independent of
+// slice order. A canonical JSON encoding sorts device order and map keys so
+// Go map iteration cannot make identical sets look different.
+func sameDeviceSet(existing, want []resourceapi.Device) bool {
+	if len(existing) != len(want) {
+		return false
+	}
+	left, ok := canonicalDeviceSet(existing)
+	if !ok {
+		return false
+	}
+	right, ok := canonicalDeviceSet(want)
+	if !ok {
+		return false
+	}
+	return bytes.Equal(left, right)
+}
+
+func canonicalDeviceSet(devices []resourceapi.Device) ([]byte, bool) {
+	sorted := append([]resourceapi.Device(nil), devices...)
+	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].Name < sorted[j].Name })
+	data, err := json.Marshal(sorted)
+	if err != nil {
+		return nil, false
+	}
+	return data, true
+}
+
+// Refresh replaces the pool at a newer generation and republishes. Claims
+// allocated against the previous generation become stale. It fails closed
+// while prepared claims are recorded, because bumping the generation would
+// let a new claim reuse a device a running container still holds.
+func (p *Publisher) Refresh(ctx context.Context) error {
+	state := p.preparedState()
+	if state != nil {
+		entries, err := state.Load()
+		if err != nil {
+			return fmt.Errorf("publisher: load prepared claims before refresh: %w", err)
+		}
+		if len(entries) > 0 {
+			return fmt.Errorf("publisher: refusing to change the device set for pool %q: %d prepared claim(s) are still recorded; unprepare them first", p.nodeName, len(entries))
+		}
+	}
+	generation, err := p.generation()
+	if err != nil {
+		return err
+	}
+	if err := p.replacePool(generation + 1); err != nil {
+		return err
+	}
+	return p.Publish(ctx)
+}
+
+// generation reads the allocator's authoritative pool generation.
+func (p *Publisher) generation() (int64, error) {
+	pool, ok := p.allocator.Pool(p.nodeName)
+	if !ok {
+		return 0, fmt.Errorf("publisher: allocator has no pool %q", p.nodeName)
+	}
+	return pool.Generation, nil
+}
+
+// replacePool installs the desired devices at a newer generation. The
+// allocator marks existing claims stale; kubelet re-prepares them.
+func (p *Publisher) replacePool(generation int64) error {
+	pool := dra.Pool{ID: p.nodeName, Node: p.nodeName, Generation: generation}
+	p.mu.Lock()
+	pool.Devices = make([]dra.Device, 0, len(p.devices))
+	for _, device := range p.devices {
+		memoryMiB := int64(0)
+		if capacity, ok := device.Capacity[resourceapi.QualifiedName("mem")]; ok {
+			memoryMiB = capacity.Value.Value() / (1024 * 1024)
+		}
+		pool.Devices = append(pool.Devices, dra.Device{
+			ID:      device.Name,
+			Healthy: true,
+			Card:    model.Card{ID: device.Name, Node: p.nodeName, MemoryMiB: memoryMiB, SliceCount: 1},
+		})
+	}
+	p.mu.Unlock()
+	if _, err := p.allocator.ReplacePool(p.nodeName, pool); err != nil {
+		return fmt.Errorf("publisher: replace pool %q at generation %d: %w", p.nodeName, generation, err)
+	}
+	return nil
+}
+
+// ClientSink applies slices through the Kubernetes API with conflict retries.
+type ClientSink struct {
+	// Slices is the ResourceSlice namespace-less client.
+	Slices SliceClient
+}
+
+// SliceClient is the subset of the typed client the sink needs.
+type SliceClient interface {
+	Get(ctx context.Context, name string, opts metav1.GetOptions) (*resourceapi.ResourceSlice, error)
+	Create(ctx context.Context, slice *resourceapi.ResourceSlice, opts metav1.CreateOptions) (*resourceapi.ResourceSlice, error)
+	Update(ctx context.Context, slice *resourceapi.ResourceSlice, opts metav1.UpdateOptions) (*resourceapi.ResourceSlice, error)
+}
+
+// Current returns the stored slice, or nil when it does not exist.
+func (c *ClientSink) Current(ctx context.Context, name string) (*resourceapi.ResourceSlice, error) {
+	slice, err := c.Slices.Get(ctx, name, metav1.GetOptions{})
+	if errors.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return slice, nil
+}
+
+// Ensure creates the slice when missing and updates it when the spec differs,
+// retrying on API conflicts.
+func (c *ClientSink) Ensure(ctx context.Context, want *resourceapi.ResourceSlice) error {
+	for attempt := 0; attempt < 5; attempt++ {
+		existing, err := c.Slices.Get(ctx, want.Name, metav1.GetOptions{})
+		if errors.IsNotFound(err) {
+			if _, err := c.Slices.Create(ctx, want, metav1.CreateOptions{}); err == nil {
+				return nil
+			} else if errors.IsAlreadyExists(err) {
+				// Another writer created the slice between Get and Create.
+				// Retry the loop so the stored generation/device set is
+				// compared and updated instead of reporting false success.
+				continue
+			} else {
+				return err
+			}
+		}
+		if err != nil {
+			return err
+		}
+		if sliceEqual(existing, want) {
+			return nil
+		}
+		updated := want.DeepCopy()
+		updated.ResourceVersion = existing.ResourceVersion
+		if _, err := c.Slices.Update(ctx, updated, metav1.UpdateOptions{}); err != nil {
+			if errors.IsConflict(err) {
+				continue
+			}
+			return err
+		}
+		return nil
+	}
+	return fmt.Errorf("ensure slice %s: too many conflicts", want.Name)
+}
+
+// sliceEqual compares the fields this driver owns.
+func sliceEqual(existing, want *resourceapi.ResourceSlice) bool {
+	if existing == nil {
+		return false
+	}
+	return existing.Spec.Driver == want.Spec.Driver &&
+		sameOptionalString(existing.Spec.NodeName, want.Spec.NodeName) &&
+		existing.Spec.Pool.Name == want.Spec.Pool.Name &&
+		existing.Spec.Pool.Generation == want.Spec.Pool.Generation &&
+		existing.Spec.Pool.ResourceSliceCount == want.Spec.Pool.ResourceSliceCount &&
+		sameDeviceSet(existing.Spec.Devices, want.Spec.Devices)
+}
+
+func sameOptionalString(a, b *string) bool {
+	if a == nil || b == nil {
+		return a == b
+	}
+	return *a == *b
+}
+
+func ptrTo(value string) *string { return &value }

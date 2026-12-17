@@ -1,93 +1,131 @@
 name: release
 
-# Images are built and archived only. There is no registry login, no
-# docker push, and no packages write permission. Publishing an image requires
-# explicit owner approval and a separate change to this workflow.
+# Owner-gated release pipeline. Releases are currently paused: do not bump
+# VERSION, create a tag, publish a release, or push images without the owner's
+# explicit approval. Images are built and archived only; there is no registry
+# login, no docker push, and no packages write permission.
+#
+# Jobs are split so permissions stay minimal: build has contents: read only,
+# sign has id-token: write for keyless cosign OIDC, and upload has
+# contents: write only and runs for a published release. Every checkout sets
+# persist-credentials: false.
+#
+# Workflow actions are pinned to full commit SHAs with trailing version
+# comments and verified by hack/verify-action-pins.sh; base-image digests and
+# release-environment approvals remain open G-97 items. See
+# docs/operations/ci.md ("Action pinning, Dependabot, and base images").
 
 on:
   release:
     types: [published]
   workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to verify and build (must equal v<VERSION>)"
+        required: true
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ github.event.release.tag_name || github.ref }}
   cancel-in-progress: false
+
+env:
+  GO_VERSION: "1.27.5"
+  RELEASE_TAG: ${{ github.event.release.tag_name || github.event.inputs.tag }}
 
 jobs:
   verify:
     name: verify release commit
     runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          ref: ${{ github.event.release.tag_name || github.sha }}
-          fetch-depth: 0
-
-      - name: Set up Go
-        uses: actions/setup-go@v5
-        with:
-          go-version: "1.27.5"
-          cache: true
-          cache-dependency-path: go.mod
-
-      - name: Test and vet
-        run: |
-          go test ./...
-          go vet ./...
-
-      - name: Repository guards
-        run: |
-          bash hack/verify-chart-version.sh
-          bash hack/verify-naming.sh
-          bash hack/verify-sensitive.sh
-          bash hack/verify-docs.sh
-
-  artifacts:
-    name: binaries, images, SBOM, signatures
-    needs: verify
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    environment: release
+    timeout-minutes: 45
     permissions:
-      contents: write
-      id-token: write
+      contents: read
     steps:
       - name: Checkout
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          ref: ${{ github.event.release.tag_name || github.sha }}
+          ref: ${{ github.event.release.tag_name || github.event.inputs.tag }}
           fetch-depth: 0
+          persist-credentials: false
 
       - name: Set up Go
-        uses: actions/setup-go@v5
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
         with:
-          go-version: "1.27.x"
+          go-version: ${{ env.GO_VERSION }}
           cache: true
-          cache-dependency-path: go.mod
+          cache-dependency-path: |
+            go.mod
+            plugins/kube-scheduler/go.mod
+            plugins/dra-driver/go.mod
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5
+        with:
+          python-version: "3.12"
+
+      - name: Install PyYAML
+        run: python -m pip install --quiet pyyaml
 
       - name: Set up Helm
-        uses: azure/setup-helm@v4
+        uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4
+
+      - name: Set up kubectl
+        uses: azure/setup-kubectl@776406bce94f63e41d621b960d78ee25c8b76ede # v4
+        with:
+          version: v1.35.8
+
+      - name: Verify release tag and run local gates
+        env:
+          RELEASE_TAG: ${{ env.RELEASE_TAG }}
+        run: bash hack/verify-release.sh --tag "$RELEASE_TAG"
+
+  build:
+    name: binaries, images, SBOM, manifest
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.release.tag_name || github.event.inputs.tag }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+          cache-dependency-path: |
+            go.mod
+            plugins/kube-scheduler/go.mod
+            plugins/dra-driver/go.mod
+
+      - name: Set up Helm
+        uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4
 
       - name: Check GoReleaser configuration
-        uses: goreleaser/goreleaser-action@v6
+        uses: goreleaser/goreleaser-action@e435ccd777264be153ace6237001ef4d979d3a7a # v6
         with:
           distribution: goreleaser
           version: "~> v2"
           args: check --config .github/goreleaser.yaml
 
       - name: Build binaries with GoReleaser
-        uses: goreleaser/goreleaser-action@v6
+        uses: goreleaser/goreleaser-action@e435ccd777264be153ace6237001ef4d979d3a7a # v6
         with:
           distribution: goreleaser
           version: "~> v2"
-          args: ${{ github.event_name == 'release' && 'release --clean --config .github/goreleaser.yaml' || 'release --snapshot --clean --config .github/goreleaser.yaml' }}
+          args: release --clean --skip=publish --config .github/goreleaser.yaml
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GORELEASER_CURRENT_TAG: ${{ env.RELEASE_TAG }}
 
       - name: Package Helm chart
         run: |
@@ -95,106 +133,162 @@ jobs:
           helm package deploy/helm/gpu-reconcile-scheduler --destination dist
 
       - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
+        uses: docker/setup-qemu-action@c7c53464625b32c7a7e944ae62b3e17d2b600130 # v3
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3
 
-      - name: Build multi-arch image archives (no push)
+      - name: Build multi-arch and single-platform image archives (no push)
         env:
           PLATFORMS: linux/amd64,linux/arm64
           OUTPUT: oci
+          SBOM_ARCHIVES: "1"
+          REQUIRE_DOCKER: "1"
         run: bash hack/build-images.sh
 
-      - name: Build single-platform archives for image SBOMs
-        run: |
-          version="$(tr -d '[:space:]' < VERSION)"
-          mkdir -p dist/images
-          # syft does not read a multi-platform OCI image index. Build one
-          # amd64 archive per image with a single manifest so the scan can run;
-          # the multi-arch archives remain the signed release artifacts.
-          docker buildx build \
-            --platform linux/amd64 \
-            --file deploy/images/Dockerfile.extender \
-            --build-arg VERSION="$version" \
-            --tag "gpu-reconcile-extender:${version}-sbom" \
-            --output "type=oci,dest=dist/images/extender-${version}-amd64.oci.tar" .
-          docker buildx build \
-            --platform linux/amd64 \
-            --file deploy/images/Dockerfile.partition \
-            --build-arg VERSION="$version" \
-            --tag "gpu-reconcile-partition:${version}-sbom" \
-            --output "type=oci,dest=dist/images/partition-${version}-amd64.oci.tar" .
-
       - name: Install syft
-        uses: anchore/sbom-action/download-syft@v0
+        uses: anchore/sbom-action/download-syft@e22c389904149dbc22b58101806040fa8d37a610 # v0
 
-      - name: Generate SBOMs
-        run: |
-          mkdir -p dist/sbom
-          syft dir:. -o spdx-json > dist/sbom/source.spdx.json
-          shopt -s nullglob
-          archives=(dist/images/*-amd64.oci.tar)
-          if (( ${#archives[@]} == 0 )); then
-            echo "::warning::no single-platform image archives were produced; image SBOMs skipped"
-            exit 0
-          fi
-          for archive in "${archives[@]}"; do
-            base="$(basename "$archive" .oci.tar)"
-            if syft "oci-archive:$archive" -o spdx-json > "dist/sbom/${base}.spdx.json"; then
-              :
-            else
-              echo "::warning::SBOM generation failed for ${archive}; source SBOM is still available"
-              rm -f "dist/sbom/${base}.spdx.json"
-            fi
-          done
+      - name: Generate source and per-image SBOMs
+        run: bash hack/verify-release-sboms.sh
+
+      - name: Generate checksums and release manifest
+        run: bash hack/verify-release-assets.sh --write-manifest
+
+      - name: Verify release assets
+        run: bash hack/verify-release-assets.sh
+
+      - name: Upload intermediate release bundle
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-dist
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  sign:
+    name: sign artifacts
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ github.event.release.tag_name || github.event.inputs.tag }}
+          fetch-depth: 1
+          persist-credentials: false
+
+      - name: Download release bundle
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-dist
+          path: dist
 
       - name: Install cosign
-        uses: sigstore/cosign-installer@v3
+        uses: sigstore/cosign-installer@398d4b0eeef1380460a10c8013a76f728fb906ac # v3
 
-      - name: Sign image archives (keyless, no registry push)
+      - name: Sign image archives and checksums (keyless, no registry push)
         run: |
+          set -euo pipefail
           shopt -s nullglob
           archives=(dist/images/*.oci.tar)
           if (( ${#archives[@]} == 0 )); then
-            echo "::warning::no image archives were produced; signing skipped"
-            exit 0
+            echo "::error::no image archives to sign"
+            exit 1
           fi
           for archive in "${archives[@]}"; do
             cosign sign-blob --yes --bundle "${archive}.sigstore.json" "$archive"
           done
-
-      - name: Sign checksums (keyless)
-        run: |
-          test -f dist/checksums.txt
+          if [[ ! -s dist/checksums.txt ]]; then
+            echo "::error::dist/checksums.txt is missing or empty"
+            exit 1
+          fi
           cosign sign-blob --yes --bundle dist/checksums.txt.sigstore.json dist/checksums.txt
 
-      - name: Verify checksums signature
-        run: |
-          test -f dist/checksums.txt
-          test -f dist/checksums.txt.sigstore.json
-          cosign verify-blob \
-            --bundle dist/checksums.txt.sigstore.json \
-            --certificate-identity-regexp "^https://github\.com/${GITHUB_REPOSITORY}/\.github/workflows/release\.yml@.*$" \
-            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
-            dist/checksums.txt
+      - name: Verify all required signatures and assets
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: bash hack/verify-release-assets.sh --verify-signatures
 
-      - name: Attach SBOM and signatures to the release
-        if: github.event_name == 'release'
+      - name: Upload signed release bundle
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release-signed
+          path: dist/
+          if-no-files-found: error
+          retention-days: 7
+
+  upload:
+    name: upload release assets
+    if: github.event_name == 'release'
+    needs: sign
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - name: Download signed release bundle
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release-signed
+          path: dist
+
+      - name: Fail closed on missing expected assets
+        run: |
+          set -euo pipefail
+          for required in \
+            dist/checksums.txt \
+            dist/checksums.txt.sigstore.json \
+            dist/release-manifest.txt; do
+            if [[ ! -s "$required" ]]; then
+              echo "::error::missing or empty release asset: $required"
+              exit 1
+            fi
+          done
+          while read -r _ _ rel; do
+            if [[ ! -s "dist/$rel" ]]; then
+              echo "::error::missing or empty release asset: dist/$rel"
+              exit 1
+            fi
+          done < <(awk '!/^#/ && NF >= 3 {print $1, $2, $3}' dist/release-manifest.txt)
+          if ! (cd dist && sha256sum -c checksums.txt >/dev/null); then
+            echo "::error::checksums.txt does not verify"
+            exit 1
+          fi
+          shopt -s nullglob
+          archives=(dist/images/*.oci.tar)
+          signatures=(dist/images/*.sigstore.json)
+          sboms=(dist/sbom/*.json)
+          if (( ${#archives[@]} == 0 || ${#signatures[@]} == 0 || ${#sboms[@]} == 0 )); then
+            echo "::error::image archives, image signatures, or SBOMs are missing"
+            exit 1
+          fi
+
+      - name: Attach assets to the release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.release.tag_name }}
         run: |
+          set -euo pipefail
           shopt -s nullglob
-          files=(dist/sbom/*.json dist/checksums.txt.sigstore.json dist/images/*.sigstore.json dist/images/*.oci.tar dist/*.tgz)
+          files=(
+            dist/*.tar.gz
+            dist/*.zip
+            dist/gpu-reconcile-scheduler-*.tgz
+            dist/checksums.txt
+            dist/checksums.txt.sigstore.json
+            dist/release-manifest.txt
+            dist/sbom/*.json
+            dist/images/*.oci.tar
+            dist/images/*.sigstore.json
+          )
           if (( ${#files[@]} == 0 )); then
-            echo "::warning::no SBOM or signature files to attach"
-            exit 0
+            echo "::error::no release assets found to upload"
+            exit 1
           fi
-          gh release upload "${{ github.event.release.tag_name }}" "${files[@]}" --clobber
-
-      - name: Upload release artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: release-artifacts
-          path: dist/
-          if-no-files-found: warn
+          gh release upload "$TAG" "${files[@]}" --clobber --repo "$GITHUB_REPOSITORY"

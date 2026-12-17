@@ -22,6 +22,9 @@ Thumbs.db
 .env
 .env.*
 *.local
+/.local/
+/thesis/
+/artifacts/
 
 # Generated
 /internal/version/version_generated.go

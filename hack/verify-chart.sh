@@ -1,0 +1,357 @@
+#!/usr/bin/env bash
+# Render the Helm chart with the fixtures that lock the configuration contract:
+# no hardcoded margin/max-age flags, a writable admin telemetry directory, a
+# collector security-context override, single-writer admission mode with a PVC,
+# and a single job label shared by the ServiceMonitor and PrometheusRule.
+set -euo pipefail
+
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$root"
+# Keep POSIX paths in --set values intact when run from Git Bash on Windows.
+export MSYS_NO_PATHCONV=1
+export MSYS2_ARG_CONV_EXCL='*'
+
+if ! command -v helm >/dev/null 2>&1; then
+  echo "chart: helm is unavailable; render checks skipped"
+  exit 0
+fi
+
+chart="deploy/helm/gpu-reconcile-scheduler"
+fail() {
+  echo "chart: $1" >&2
+  exit 1
+}
+render() {
+  helm template gpu-reconcile-scheduler "$chart" "$@"
+}
+check_security_context() {
+  local py=python
+  if ! "$py" -c 'import sys' >/dev/null 2>&1; then
+    py=python3
+  fi
+  if ! "$py" -c 'import yaml' >/dev/null 2>&1; then
+    fail "python with PyYAML is required for securityContext checks"
+  fi
+  "$py" hack/check_security_context.py "$@" || fail "rendered securityContext assertions failed"
+}
+
+default="$(render)"
+if grep -qE -- '(-margin-mib=|(^|[[:space:]])-max-age=)' <<<"$default"; then
+  fail "default render must not hardcode margin or max-age flags"
+fi
+grep -q 'type: Recreate' <<<"$default" || fail "extender Deployment must use Recreate rollout"
+
+cfg="$(render --set config.existingConfigMap=extender-config)"
+grep -q -- '-config=/etc/gpu-reconcile/config.json' <<<"$cfg" || fail "config flag missing"
+if grep -q -- '-margin-mib=' <<<"$cfg"; then
+  fail "config render overrides the config file margin with a flag"
+fi
+
+tmp="$(mktemp -d ./.chart-fixture.XXXXXX)"
+trap 'rm -rf "$tmp"' EXIT
+cat >"$tmp/extra.yaml" <<'EOF'
+extraArgs:
+  - -margin-mib=256
+  - -max-age=5s
+EOF
+extra="$(render -f "$tmp/extra.yaml")"
+grep -q -- '-margin-mib=256' <<<"$extra" || fail "extraArgs margin not rendered"
+grep -q -- '-max-age=5s' <<<"$extra" || fail "extraArgs max-age not rendered"
+
+admin="$(render --set admin.enabled=true --set admin.existingSecret=ci-admin)"
+grep -q -- '-admin-addr=:9091' <<<"$admin" || fail "admin address missing"
+grep -q -- '-telemetry-dir=/var/lib/gpu-reconcile/telemetry' <<<"$admin" || fail "admin telemetry dir flag missing"
+grep -q 'name: telemetry-admin' <<<"$admin" || fail "admin telemetry volume missing"
+grep -q 'emptyDir: {}' <<<"$admin" || fail "admin telemetry emptyDir missing"
+
+dir="$(render --set admin.enabled=true --set admin.existingSecret=ci-admin --set telemetry.snapshotDir=/var/lib/telemetry)"
+grep -q -- '-telemetry-dir=/var/lib/telemetry' <<<"$dir" || fail "snapshotDir not passed"
+if grep -q -- '-telemetry-dir=/var/lib/gpu-reconcile/telemetry' <<<"$dir"; then
+  fail "duplicate telemetry-dir flags"
+fi
+
+path="$(render --set admin.enabled=true --set admin.existingSecret=ci-admin --set telemetry.snapshotPath=/etc/snapshot.json)"
+grep -q -- '-telemetry-snapshot=/etc/snapshot.json' <<<"$path" || fail "snapshotPath not passed"
+if grep -q -- '-telemetry-dir=' <<<"$path"; then
+  fail "telemetry-dir must not be set together with snapshotPath"
+fi
+
+collector="$(render \
+  --set admin.enabled=true --set admin.existingSecret=ci-admin \
+  --set collector.enabled=true \
+  --set collector.image.repository=registry.example/collector \
+  --set collector.image.tag=v1 \
+  --set collector.securityContext.readOnlyRootFilesystem=false)"
+grep -q 'image: "registry.example/collector:v1"' <<<"$collector" || fail "collector image override not rendered"
+
+if collector_missing_image="$(render \
+  --set admin.enabled=true --set admin.existingSecret=ci-admin \
+  --set collector.enabled=true 2>&1)"; then
+  fail "collector.enabled without an explicit image must fail to render"
+fi
+grep -q 'collector.image.repository' <<<"$collector_missing_image" || fail "collector missing-image error must name collector.image.repository"
+if render \
+  --set admin.enabled=true --set admin.existingSecret=ci-admin \
+  --set collector.enabled=true \
+  --set collector.image.repository=registry.example/collector >/dev/null 2>&1; then
+  fail "collector.enabled without collector.image.tag must fail to render"
+fi
+if render \
+  --set admin.enabled=true --set admin.existingSecret=ci-admin \
+  --set collector.enabled=true \
+  --set collector.image.tag=v1 >/dev/null 2>&1; then
+  fail "collector.enabled without collector.image.repository must fail to render"
+fi
+grep -q 'readOnlyRootFilesystem: false' <<<"$collector" || fail "collector security override not rendered"
+grep -q 'runAsNonRoot: true' <<<"$collector" || fail "collector runAsNonRoot missing"
+grep -q 'runAsUser: 65532' <<<"$collector" || fail "collector runAsUser missing"
+grep -q 'type: RuntimeDefault' <<<"$collector" || fail "collector seccomp profile missing"
+
+collector_ca="$(render \
+  --set admin.enabled=true --set admin.existingSecret=ci-admin \
+  --set collector.enabled=true \
+  --set collector.image.repository=registry.example/collector \
+  --set collector.image.tag=v1 \
+  --set collector.pushCA=/etc/ssl/custom-ca.pem)"
+grep -q -- '-push-ca "/etc/ssl/custom-ca.pem"' <<<"$collector_ca" || fail "collector push CA flag missing"
+if render \
+  --set admin.enabled=true --set admin.existingSecret=ci-admin \
+  --set telemetry.snapshotPath=/etc/snapshot.json \
+  --set collector.enabled=true \
+  --set collector.image.repository=registry.example/collector \
+  --set collector.image.tag=v1 >/dev/null 2>&1; then
+  fail "collector with default admin pushURL must reject telemetry.snapshotPath"
+fi
+collector_dir="$(render \
+  --set admin.enabled=true --set admin.existingSecret=ci-admin \
+  --set telemetry.snapshotDir=/var/lib/telemetry \
+  --set collector.enabled=true \
+  --set collector.image.repository=registry.example/collector \
+  --set collector.image.tag=v1)"
+grep -q -- '-telemetry-dir=/var/lib/telemetry' <<<"$collector_dir" || fail "collector with writable snapshotDir must render telemetry-dir"
+
+admin_tls="$(render \
+  --set admin.enabled=true --set admin.existingSecret=ci-admin \
+  --set admin.tls.enabled=true --set admin.tls.secretName=ci-admin-tls)"
+grep -q -- '-admin-tls-cert=/etc/extender-admin-tls/tls.crt' <<<"$admin_tls" || fail "admin TLS cert flag missing"
+grep -q -- '-admin-tls-key=/etc/extender-admin-tls/tls.key' <<<"$admin_tls" || fail "admin TLS key flag missing"
+grep -q 'secretName: ci-admin-tls' <<<"$admin_tls" || fail "admin TLS secret missing"
+grep -q 'name: admin-tls' <<<"$admin_tls" || fail "admin TLS volume mount missing"
+
+admin_collector="$(render \
+  --set admin.enabled=true --set admin.existingSecret=ci-admin \
+  --set admin.tls.enabled=true --set admin.tls.secretName=ci-admin-tls \
+  --set collector.enabled=true \
+  --set collector.image.repository=registry.example/collector \
+  --set collector.image.tag=v1 \
+  --set collector.pushCA=/etc/ssl/custom-ca.pem)"
+grep -q 'https://gpu-reconcile-scheduler:9091/admin/telemetry' <<<"$admin_collector" || fail "collector default push URL did not switch to https with admin TLS"
+grep -q -- '-push-ca "/etc/ssl/custom-ca.pem"' <<<"$admin_collector" || fail "collector push CA flag missing with admin TLS"
+if render --set admin.tls.enabled=true --set admin.tls.secretName=ci-admin-tls >/dev/null 2>&1; then
+  fail "admin TLS must require admin.enabled=true"
+fi
+if render --set admin.enabled=true --set admin.existingSecret=ci-admin --set admin.tls.enabled=true >/dev/null 2>&1; then
+  fail "admin TLS must require admin.tls.secretName"
+fi
+
+admin_ingest="$(render \
+  --set admin.enabled=true --set admin.existingSecret=ci-admin \
+  --set admin.ingestTokenKey=ingest-token \
+  --set collector.enabled=true \
+  --set collector.image.repository=registry.example/collector \
+  --set collector.image.tag=v1)"
+grep -q 'EXTENDER_ADMIN_INGEST_TOKEN' <<<"$admin_ingest" || fail "admin ingest token env not rendered"
+grep -q 'key: ingest-token' <<<"$admin_ingest" || fail "collector/admin ingest key not rendered"
+grep -q -- '-push-token-env EXTENDER_ADMIN_INGEST_TOKEN' <<<"$admin_ingest" || fail "collector push token env not switched to ingest token"
+if render --set admin.ingestTokenKey=ingest-token >/dev/null 2>&1; then
+  fail "admin.ingestTokenKey must require admin.enabled=true"
+fi
+
+monitor_tls="$(render \
+  --set tls.enabled=true --set tls.secretName=ci-tls \
+  --set observability.serviceMonitor.enabled=true \
+  --set observability.serviceMonitor.tlsConfig.ca.secret.name=ci-ca)"
+grep -q 'scheme: https' <<<"$monitor_tls" || fail "ServiceMonitor TLS scheme missing"
+grep -q 'tlsConfig:' <<<"$monitor_tls" || fail "ServiceMonitor tlsConfig missing"
+grep -q 'name: ci-ca' <<<"$monitor_tls" || fail "ServiceMonitor CA secret missing"
+
+admission="$(render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token)"
+grep -q 'command:.*serve' <<<"$admission" || fail "admission serve command missing"
+grep -q 'type: Recreate' <<<"$admission" || fail "admission strategy must be Recreate"
+grep -q -- '-journal=/var/lib/gpu-reconcile/leases.json' <<<"$admission" || fail "admission journal flag missing"
+grep -q -- '-telemetry-snapshot=/etc/gpu/snapshot.json' <<<"$admission" || fail "admission snapshot flag missing"
+grep -q -- '-retention=24h' <<<"$admission" || fail "admission retention flag missing"
+grep -q -- '-operation-timeout=5s' <<<"$admission" || fail "admission operation timeout flag missing"
+grep -q -- '-audit-log=/var/lib/gpu-reconcile/events.jsonl' <<<"$admission" || fail "admission audit log flag missing"
+grep -q -- '-audit-max-bytes=104857600' <<<"$admission" || fail "admission audit rotation threshold missing"
+grep -q -- '-audit-backups=5' <<<"$admission" || fail "admission audit rotation backup count missing"
+grep -q -- 'ADMISSION_AUTH_TOKEN' <<<"$admission" || fail "admission auth env missing"
+grep -q 'name: admission-data' <<<"$admission" || fail "admission data volume missing"
+grep -q 'claimName: gpu-reconcile-scheduler-admission' <<<"$admission" || fail "admission PVC claim missing"
+grep -q 'kind: PersistentVolumeClaim' <<<"$admission" || fail "admission PVC not rendered"
+grep -q 'helm.sh/resource-policy: keep' <<<"$admission" || fail "admission PVC keep policy missing"
+grep -q 'app.kubernetes.io/component: admission' <<<"$admission" || fail "admission component label missing"
+
+claim="$(render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set admission.persistence.existingClaim=ci-claim --set auth.existingSecret=ci-admission-token)"
+grep -q 'claimName: ci-claim' <<<"$claim" || fail "existing admission claim not rendered"
+if grep -q 'kind: PersistentVolumeClaim' <<<"$claim"; then
+  fail "existing admission claim must not create a PVC"
+fi
+
+dir_snapshot="$(render --set admission.enabled=true --set admission.telemetry.snapshotDir=/etc/gpu/snapshots --set auth.existingSecret=ci-admission-token)"
+grep -q -- '-telemetry-dir=/etc/gpu/snapshots' <<<"$dir_snapshot" || fail "admission snapshot directory flag missing"
+
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-token --set admission.journalPath=/tmp/leases.json >/dev/null 2>&1; then
+  fail "admission mode must reject a journal path outside the PVC mount"
+fi
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-token --set admission.journalPath=/var/lib/gpu-reconcile/../etc/leases.json >/dev/null 2>&1; then
+  fail "admission mode must clean and reject a journal path escaping the PVC mount"
+fi
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-token --set admission.auditLog=/tmp/events.jsonl >/dev/null 2>&1; then
+  fail "admission mode must reject an audit log path outside the PVC mount"
+fi
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-token --set admission.auditLog=/var/lib/gpu-reconcile/../events.jsonl >/dev/null 2>&1; then
+  fail "admission mode must clean and reject an audit log path escaping the PVC mount"
+fi
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-token --set admission.auditLog=/var/lib/gpu-reconcile/leases.json >/dev/null 2>&1; then
+  fail "admission mode must reject auditLog equal to journalPath"
+fi
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-token --set admission.auditLog=/var/lib/gpu-reconcile/leases.json.lock >/dev/null 2>&1; then
+  fail "admission mode must reject auditLog colliding with the journal writer lock"
+fi
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-token --set admission.auditLog=/var/lib/gpu-reconcile/leases.json.restore-in-progress >/dev/null 2>&1; then
+  fail "admission mode must reject auditLog colliding with the journal restore marker"
+fi
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-token --set admission.journalPath=/var/lib/gpu-reconcile/events.jsonl.1 >/dev/null 2>&1; then
+  fail "admission mode must reject a journal path in the audit segment namespace"
+fi
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-token --set admission.journalPath=/etc/gpu/snapshot.json >/dev/null 2>&1; then
+  fail "admission mode must reject journalPath equal to telemetry.snapshotPath"
+fi
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/var/lib/gpu-reconcile/events.jsonl --set auth.existingSecret=ci-token >/dev/null 2>&1; then
+  fail "admission mode must reject snapshotPath equal to auditLog"
+fi
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/var/lib/gpu-reconcile/events.jsonl.1 --set auth.existingSecret=ci-token >/dev/null 2>&1; then
+  fail "admission mode must reject a snapshot path in the audit segment namespace"
+fi
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/var/lib/gpu-reconcile/leases.json.lock --set auth.existingSecret=ci-token >/dev/null 2>&1; then
+  fail "admission mode must reject a snapshot path colliding with the journal writer lock"
+fi
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set admission.authConfigSecret=ci-callers --set admission.authConfigMountPath=/var/lib/gpu-reconcile --set admission.authConfigKey=leases.json >/dev/null 2>&1; then
+  fail "admission mode must reject authConfig path equal to journalPath"
+fi
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu-reconcile/auth/callers.json --set admission.authConfigSecret=ci-callers >/dev/null 2>&1; then
+  fail "admission mode must reject snapshotPath equal to mounted authConfig path"
+fi
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set admission.authConfigSecret=ci-callers --set admission.authConfigKey=../leases.json >/dev/null 2>&1; then
+  fail "admission mode must reject an authConfigKey containing path separators"
+fi
+if render --set admission.enabled=true --set admission.telemetry.snapshotDir=/var/lib/gpu-reconcile --set auth.existingSecret=ci-token >/dev/null 2>&1; then
+  fail "admission mode must reject snapshotDir containing the json journal path"
+fi
+cleaned="$(render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/./snapshot.json --set auth.existingSecret=ci-admission-token --set admission.journalPath=/var/lib/gpu-reconcile/./leases.json --set admission.auditLog=/var/lib/gpu-reconcile/./events.jsonl)"
+grep -q -- '-journal=/var/lib/gpu-reconcile/leases.json' <<<"$cleaned" || fail "admission journal path was not cleaned"
+grep -q -- '-audit-log=/var/lib/gpu-reconcile/events.jsonl' <<<"$cleaned" || fail "admission audit log path was not cleaned"
+grep -q -- '-telemetry-snapshot=/etc/gpu/snapshot.json' <<<"$cleaned" || fail "admission telemetry snapshot path was not cleaned"
+no_audit="$(render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token --set admission.auditLog=)"
+if grep -q -- '-audit-log=' <<<"$no_audit"; then
+  fail "empty admission.auditLog should not pass -audit-log"
+fi
+if grep -q -- '-audit-max-bytes=' <<<"$no_audit"; then
+  fail "empty admission.auditLog should not pass rotation flags"
+fi
+no_rotation="$(render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token --set admission.auditMaxBytes=0)"
+grep -q -- '-audit-log=/var/lib/gpu-reconcile/events.jsonl' <<<"$no_rotation" || fail "audit log flag missing with rotation disabled"
+if grep -q -- '-audit-max-bytes=' <<<"$no_rotation"; then
+  fail "zero admission.auditMaxBytes should not pass rotation flags"
+fi
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token --set admission.auditMaxBytes=-1 >/dev/null 2>&1; then
+  fail "admission mode must reject negative auditMaxBytes"
+fi
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token --set admission.auditBackups=0 >/dev/null 2>&1; then
+  fail "admission mode must reject zero auditBackups when rotation is enabled"
+fi
+compressed_audit="$(render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token --set admission.auditCompress=true)"
+grep -q -- '-audit-compress=true' <<<"$compressed_audit" || fail "admission audit compression flag missing"
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token --set admission.auditCompress=true --set admission.auditMaxBytes=0 >/dev/null 2>&1; then
+  fail "admission mode must reject auditCompress without positive auditMaxBytes"
+fi
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token --set admission.auditCompress=true --set admission.auditLog= >/dev/null 2>&1; then
+  fail "admission mode must reject auditCompress without auditLog"
+fi
+callers="$(render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set admission.authConfigSecret=ci-callers)"
+grep -q -- '-auth-config=/etc/gpu-reconcile/auth/callers.json' <<<"$callers" || fail "admission auth-config flag missing"
+grep -q 'name: admission-auth-config' <<<"$callers" || fail "admission auth-config volume or mount missing"
+grep -q 'secretName: ci-callers' <<<"$callers" || fail "admission auth-config secret reference missing"
+if grep -q 'ADMISSION_AUTH_TOKEN' <<<"$callers"; then
+  fail "admission auth-config mode must not set ADMISSION_AUTH_TOKEN"
+fi
+custom_callers="$(render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set admission.authConfigSecret=ci-callers --set admission.authConfigKey=named.json --set admission.authConfigMountPath=/etc/gpu/auth/)"
+grep -q -- '-auth-config=/etc/gpu/auth/named.json' <<<"$custom_callers" || fail "custom auth-config key/path not rendered"
+grep -q 'mountPath: /etc/gpu/auth' <<<"$custom_callers" || fail "custom auth-config mountPath was not cleaned"
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set admission.authConfigSecret=ci-callers --set admission.authConfigMountPath=/var/lib/gpu-reconcile >/dev/null 2>&1; then
+  fail "admission mode must reject authConfigMountPath equal to the persistence mount"
+fi
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set admission.authConfigSecret=ci-callers --set admission.authConfigMountPath=/var/lib/gpu-reconcile/auth >/dev/null 2>&1; then
+  fail "admission mode must reject authConfigMountPath nested under the persistence mount"
+fi
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set admission.authConfigSecret=ci-callers --set admission.authConfigMountPath=/etc/extender-tls --set tls.enabled=true --set tls.secretName=ci-tls >/dev/null 2>&1; then
+  fail "admission mode must reject authConfigMountPath colliding with TLS mount"
+fi
+cleaned_mounts="$(render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set admission.authConfigSecret=ci-callers --set admission.persistence.mountPath=/var/lib/gpu-reconcile/./data --set admission.journalPath=/var/lib/gpu-reconcile/data/leases.json --set admission.auditLog=/var/lib/gpu-reconcile/data/events.jsonl --set admission.authConfigMountPath=/etc/gpu/./auth)"
+grep -q 'mountPath: /var/lib/gpu-reconcile/data' <<<"$cleaned_mounts" || fail "admission persistence mountPath was not cleaned"
+grep -q -- '-auth-config=/etc/gpu/auth/callers.json' <<<"$cleaned_mounts" || fail "cleaned auth-config flag missing"
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token --set admission.authConfigSecret=ci-callers >/dev/null 2>&1; then
+  fail "admission mode must reject both auth.existingSecret and admission.authConfigSecret"
+fi
+if render --set admission.authConfigSecret=ci-callers >/dev/null 2>&1; then
+  fail "extender mode must reject admission.authConfigSecret"
+fi
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set admission.authConfigSecret=ci-callers --set admission.authConfigKey= >/dev/null 2>&1; then
+  fail "admission mode must reject an empty authConfigKey"
+fi
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json >/dev/null 2>&1; then
+  fail "admission mode must require auth or explicit unauthenticated opt-in"
+fi
+if render --set admission.enabled=true --set admin.enabled=true >/dev/null 2>&1; then
+  fail "admission mode must reject admin.enabled"
+fi
+
+mon="$(render --set observability.serviceMonitor.enabled=true --set observability.prometheusRule.enabled=true)"
+grep -q 'jobLabel: app.kubernetes.io/component' <<<"$mon" || fail "service monitor jobLabel missing"
+grep -q 'app.kubernetes.io/component: extender' <<<"$mon" || fail "service component label missing"
+grep -q 'up{job="extender"} == 0' <<<"$mon" || fail "prometheus rule job label does not match"
+
+mon_admission="$(render \
+  --set admission.enabled=true \
+  --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json \
+  --set auth.existingSecret=ci-admission-token \
+  --set observability.serviceMonitor.enabled=true \
+  --set observability.prometheusRule.enabled=true)"
+grep -q 'app.kubernetes.io/component: admission' <<<"$mon_admission" || fail "admission component label missing"
+grep -q 'up{job="admission"} == 0' <<<"$mon_admission" || fail "admission down rule job label does not match"
+grep -q 'admission_errors_total' <<<"$mon_admission" || fail "admission error-rate rule missing"
+if grep -q 'up{job="extender"} == 0' <<<"$mon_admission"; then
+  fail "admission mode must not render extender down rule"
+fi
+for rule in \
+  scheduler:extender_request_rate:5m \
+  scheduler:extender_error_ratio:5m \
+  scheduler:reconcile_reject_ratio:5m \
+  scheduler:admission_request_rate:5m \
+  scheduler:admission_error_ratio:5m; do
+  grep -q "record: $rule" <<<"$mon" || fail "extender-mode PrometheusRule is missing recording rule $rule"
+  grep -q "record: $rule" <<<"$mon_admission" || fail "admission-mode PrometheusRule is missing recording rule $rule"
+done
+
+collector_clean="$(render \
+  --set admin.enabled=true --set admin.existingSecret=ci-admin \
+  --set collector.enabled=true \
+  --set collector.image.repository=registry.example/collector \
+  --set collector.image.tag=v1)"
+printf '%s\n' "$default" >"$tmp/default.yaml"
+printf '%s\n' "$admission" >"$tmp/admission.yaml"
+printf '%s\n' "$collector_clean" >"$tmp/collector.yaml"
+check_security_context "$tmp/default.yaml" "$tmp/admission.yaml" "$tmp/collector.yaml"
+
+echo "chart: render fixtures passed"

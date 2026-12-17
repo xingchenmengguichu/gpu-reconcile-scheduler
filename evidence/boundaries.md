@@ -21,8 +21,8 @@ The project does not claim:
 | Not claimed | Why |
 |---|---|
 | Raw throughput advantage | No same-workload throughput benchmark exists in this repository |
-| Production readiness | In-memory state, no leader election, no persistence, no upgrade story |
-| Validation on a real multi-node cluster | The hardware evidence is a single-card anchor |
+| Production readiness | In-memory default; opt-in lease journal with same-host writer lock/revision guard, bounded operation timeouts, `recover`, `recover -watch`, and the single-writer `serve` admission API with caller identity, idempotency, bounded audit log with optional gzip rotation, local adapter completion/reclaim helpers, client/adapter lease delegation, offline backup/restore, Helm/kustomize PVC modes, and dashboard panels; no multi-host leader election, HA, upgrade story, live-stack observability evidence, or device enforcement |
+| Validation on a real multi-node GPU cluster | Single-card anchor and two-node kind DRA fixture; no real multi-node GPU |
 | Real OOM prevention measured on hardware | Real OOM cannot be measured on the single-card platform |
 | A same-workload win over Volcano, Kueue, KAI, or HAMi | No head-to-head run; [upstream.md](../docs/comparisons/upstream.md) compares mechanisms only |
 | Generalization across GPU models, drivers, or sharing forms | One platform in the anchor |
@@ -39,7 +39,13 @@ What the project does claim:
 | Measured load in the score changes sensitive-pod placement in the reference demo | [interference-placement.md](interference-placement.md) |
 | A five-state lease with reclaim ends an idle occupancy in the reference demo | [idle-reclaim.md](idle-reclaim.md) |
 | A cumulative ledger reduces share deviation in the reference demo | [governance-ledger.md](governance-ledger.md) |
-| A cross-channel check rejects forged telemetry | **Not claimed**; no second channel is implemented |
+| The DRA driver registers with kubelet, publishes ResourceSlices, writes CDI specs, and recovers prepared claims on single/two-node kind with synthetic devices | [dra-conformance.md](dra-conformance.md) |
+| Dense light-edge sweeps report declared-only vs gated admission and their sensitivity/capacity negative results | [dense-packing.md](dense-packing.md), [dense-sensitivity.md](dense-sensitivity.md), [dense-capacity.md](dense-capacity.md) |
+| A 1,000-pod deterministic replay is pinned; the declared path records failed startup attempts | [trace-replay.md](trace-replay.md) |
+| The single-card re-measurement has a stable `1089 + H` gap; eight 256 MiB holds measure 2,749 MiB | [real-gap-remeasurement.md](real-gap-remeasurement.md), [small-pod-anchor.md](small-pod-anchor.md) |
+| A cross-channel check rejects forged telemetry | **Not claimed**; the opt-in `pkg/trust` library exists, but it is not in the default gate/extender and collusion or in-tolerance false reports are not detected |
+| A 16-worker loopback admission load completes the mixed lifecycle with zero errors, released journal leases, and a valid rotated audit chain | [admission-load.md](admission-load.md); single-host synthetic probe, not a production soak or latency SLO |
+| An in-process admission restart preserves 8 live leases across restart 1, completes 64 pods with zero errors across two restarts, and reopens released leases plus a valid audit chain | [admission-restart.md](admission-restart.md); synthetic single-host loopback with in-process restarts, not an OS crash, power-loss, soak, or HA test |
 
 ## Boundary
 

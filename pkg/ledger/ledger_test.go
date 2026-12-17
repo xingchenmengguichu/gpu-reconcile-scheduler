@@ -72,3 +72,33 @@ func TestAllocateRejectsNonPositiveSlots(t *testing.T) {
 		}
 	}
 }
+
+func TestValidateTargetsAcceptsWellFormedShares(t *testing.T) {
+	for _, targets := range [][]float64{
+		{50, 30, 20},
+		{100},
+		{33.333333, 33.333333, 33.333334},
+		{99.9999999, 0.0000001},
+	} {
+		if err := ValidateTargets(targets); err != nil {
+			t.Errorf("ValidateTargets(%v) = %v", targets, err)
+		}
+	}
+}
+
+func TestValidateTargetsRejectsInvalidShares(t *testing.T) {
+	cases := map[string][]float64{
+		"empty":        {},
+		"negative":     {-10, 60, 50},
+		"nan":          {math.NaN(), 100},
+		"positive inf": {math.Inf(1), 0},
+		"negative inf": {math.Inf(-1), 100},
+		"sum low":      {50, 30, 19.99999},
+		"sum high":     {50, 30, 20.00001},
+	}
+	for name, targets := range cases {
+		if err := ValidateTargets(targets); err == nil {
+			t.Errorf("%s: ValidateTargets(%v) accepted invalid targets", name, targets)
+		}
+	}
+}

@@ -1,8 +1,8 @@
 # Command line
 
-`gpu-reconcile-scheduler` is the unified entry point. The older `cmd/sim` and
-`cmd/exporter` paths remain as compatibility wrappers until `0.1.0`; new scripts
-should use the subcommands below. Removal is recorded in the changelog.
+`gpu-reconcile-scheduler` is the only command entry point. The earlier
+`cmd/sim` and `cmd/exporter` wrappers were removed before `0.1.0`; every
+subcommand below lives in the same binary.
 
 ```bash
 go run ./cmd/gpu-reconcile-scheduler <command> [flags]
@@ -19,6 +19,10 @@ go run ./cmd/gpu-reconcile-scheduler <command> [flags]
 | `telemetry collect` | Parse an `nvidia-smi` CSV into a snapshot file. |
 | `alert-sink` | Receive Alertmanager webhooks for the local demo. |
 | `config validate` | Parse a JSON configuration file, reject unknown fields, and validate values. |
+| `audit` | Read a JSON snapshot and check capacity invariants A1-A4 without mutating any store. |
+| `backup` | Create, verify, or restore an offline journal and optional audit-log backup with a SHA-256 manifest. |
+| `recover` | Restore a lease journal against a telemetry snapshot, reclaim idle leases, and save the post-reclaim journal. |
+| `serve` | Serve the single-writer, journal-backed admission HTTP API (lifecycle, status, metrics, caller identity, idempotency, audit log). |
 | `version` | Print the build version (`-json` for JSON). |
 
 ## Examples
@@ -29,6 +33,12 @@ go run ./cmd/gpu-reconcile-scheduler exporter -addr=:9090 -interval 5s
 go run ./cmd/gpu-reconcile-scheduler extender -addr=:8080 -margin-mib=512 -max-age=10s
 go run ./cmd/gpu-reconcile-scheduler extender -addr=:8080 -telemetry-snapshot=/var/lib/gpu/snapshot.json
 go run ./cmd/gpu-reconcile-scheduler config validate -config ./config.json
+go run ./cmd/gpu-reconcile-scheduler audit -input ./audit.json
+go run ./cmd/gpu-reconcile-scheduler backup create -journal ./leases.json -audit-log ./events.jsonl -output ./backup
+go run ./cmd/gpu-reconcile-scheduler backup verify -input ./backup
+go run ./cmd/gpu-reconcile-scheduler backup restore -input ./backup -journal ./leases.json -audit-log ./events.jsonl
+go run ./cmd/gpu-reconcile-scheduler recover -journal ./leases.json -snapshot ./snapshot.json -idle-after 5m
+go run ./cmd/gpu-reconcile-scheduler serve -journal ./leases.json -telemetry-snapshot ./snapshot.json -addr=:8080
 go run ./cmd/gpu-reconcile-scheduler version
 ```
 
@@ -36,7 +46,15 @@ The extender accepts `-tls-cert`/`-tls-key` together and an optional
 `-auth-token` (default `EXTENDER_AUTH_TOKEN`). An empty token disables
 authentication. The metrics and probe endpoints stay open. Setting
 `-telemetry-snapshot` or `-telemetry-dir` enables the standard kube-scheduler
-extender protocol under `/extender`; see
+extender protocol under `/extender`; `-pod-inventory` adds the UID-to-card view
+used for meta victims in preempt. An admin listener (`-admin-addr` plus
+`-admin-token`) serves the operator console, the config/audit API, and
+`POST /admin/telemetry` for per-node snapshot ingestion. `-admin-ingest-token`
+(environment `EXTENDER_ADMIN_INGEST_TOKEN`) is an optional ingest-only token
+that requires `-admin-addr`; without it the admin token also accepts
+telemetry. Add `-admin-tls-cert`/`-admin-tls-key` together with `-admin-addr`
+to serve that listener over TLS (the default remains HTTP). `telemetry collect
+-push-ca <pem>` adds a private CA bundle for an `https://` `-push-url`. See
 [kube-scheduler extender](kube-scheduler-extender.md).
 
 ## Configuration file
@@ -50,18 +68,222 @@ Go duration string or an integer nanosecond count.
   "cluster": {"nodes": 1, "cards_per_node": 8, "memory_mib": 24576, "slice_count": 4},
   "telemetry": {"max_age": "10s", "sample_interval": "1s"},
   "reconcile": {"enabled": true, "margin_mib": 512},
-  "scoring": {"interference_weight": 1.0, "accounting_weight": 1.0, "fragmentation_weight": 0.5}
+  "scoring": {"interference_weight": 1.0, "gap_weight": 1.0, "packing_weight": 0.5}
 }
 ```
 
 `config validate` prints the normalized configuration on success. The extender
-does not read the file yet; the validator exists so a deployment can check its
-configuration before the loader lands.
+loads the same file with `-config` at startup: the file supplies the margin,
+max age, gate switch, and scoring weights, and an explicit flag
+(`-margin-mib`, `-max-age`) wins over the file. Runtime changes after startup
+go through the operator console's `/admin/config`, not a file reload.
+
+## Capacity audit
+
+`audit` is a read-only consumer for the `pkg/audit` A1-A4 checks. It reads a
+JSON snapshot with snake_case keys and rejects unknown fields:
+
+```json
+{
+  "cards": [
+    {"id": "card-0", "node": "node-0", "slice_count": 4, "used_slices": 1,
+     "memory_mib": 8192, "declared_free_mib": 7168, "measured_free_mib": 7168}
+  ],
+  "leases": [
+    {"id": "lease-1", "pod_id": "pod-0", "card_id": "card-0", "node": "node-0",
+     "state": "active", "start_millis": 1, "memory_mib": 1024, "slices": 1}
+  ],
+  "base_declared": {"card-0": 8192}
+}
+```
+
+`base_declared` is optional; when a card is absent, only its slice and lease
+consistency are checked. A clean snapshot prints `audit: clean` and exits 0.
+Violations print one `audit: ...` line each and exit 1. It does not mutate the
+directory or leases and does not wire the weighted service ledger; see
+[operations](../operations/README.md).
+
+## Backup and restore
+
+`backup` is the offline journal/audit backup tool. It refuses to run when the
+advisory writer lock is busy and requires the operator to stop `serve` (or
+`recover -watch`) before running; an idle writer is not detected by the lock
+probe, and no live/write-transactional backup is claimed.
+
+```bash
+gpu-reconcile-scheduler backup create \
+  -journal ./leases.json [-audit-log ./events.jsonl] -output ./backup [-force] [-json]
+gpu-reconcile-scheduler backup verify -input ./backup [-json]
+gpu-reconcile-scheduler backup restore \
+  -input ./backup -journal ./leases.json [-audit-log ./events.jsonl] [-force] [-json]
+```
+
+`backup create` validates the journal and the audit log (including rotated
+`.1..N` segments), copies them into fixed names (`journal.json`, `audit.jsonl`,
+`audit.jsonl.1...`) with temp-write/fsync/rename, and writes `manifest.json`
+last with sizes, SHA-256 digests, journal epoch/revision, and audit last
+sequence. It rejects a non-empty output directory unless `-force` is set.
+`backup verify` re-hashes files, validates the journal with `lease.OpenStore`,
+checks audit segment continuity, and cross-checks metadata. `backup restore`
+verifies first, refuses existing targets (including stale audit segments)
+unless `-force`, stages every target as a fsynced temp file, preserves
+preexisting targets for rollback, installs audit segments/current before the
+journal last, and writes mode `0600`. It creates
+`<journal>.restore-in-progress` while applying targets; an interrupted or
+unrecoverable restore leaves the marker and `OpenStore`/`Journal` fail closed
+until an operator verifies the pair and removes it. Manifest hashes verify the
+backup contents and detect corruption; they are not signatures or
+tamper-evidence. Use `-json` to print the manifest.
+
+## Journal recovery
+
+`recover` is the single-writer restart path from
+[persistence and HA](../architecture/persistence-ha.md). It reads the telemetry
+snapshot shape produced by `telemetry collect`, rebuilds occupancy from pending
+leases and active leases started at or after the snapshot sample, expires leases
+idle for at least `-idle-after` (default `5m`; `0` disables fixed-window
+reclaim), saves the post-reclaim journal, and prints one line per reclaimed or
+live lease. `-now-millis` sets a deterministic clock (`0` uses the current
+time); `-json` prints the same summary as JSON.
+
+With `-watch`, after printing the initial recovery summary the command keeps a
+foreground, single-writer reclaim loop on `-interval` (default `30s`), saves the
+journal whenever a pass expires leases, prints `recover: watch reclaimed ...`
+for each one, and exits cleanly on interrupt. `-retention` (default `0`,
+disabled) optionally compacts terminal leases whose end is older than the given
+duration on each pass; it requires `-watch`, rejects negative values, and must
+be `0` or at least `1ms`. `-json` cannot be combined with `-watch`.
+
+The command fails closed on a missing or future-dated card timestamp, a lease
+that names a missing card, or a lease that no longer fits the snapshot. It does
+not provide leader election or distributed fencing and does not serve
+admissions: stop every other writer before running it against the same journal
+(the same-host writer lock only rejects stale writes).
+
+## Admission service
+
+`serve` runs the single-writer, journal-backed admission API. It opens the
+journal fail-closed, performs an initial reclaim and optional retention
+compaction, then serves on `-addr` (default `:8080`) while a background reclaim
+loop runs on `-interval` (default `30s`). Flags:
+
+- `-journal <path>` (required): lease journal file; its parent directory is also
+  used for the advisory `.lock` file.
+- `-telemetry-snapshot <path>` or `-telemetry-dir <dir>` (one required):
+  trusted telemetry snapshot source for admission cards. The service refreshes
+  it per request, rejects duplicate card IDs and cards without a node, and
+  resolves `/admit` by `card_id` and `node`. `-allow-request-cards` is an
+  explicit **unsafe development-only** mode that accepts cards from request
+  bodies; it cannot be combined with a snapshot source.
+- `-margin-mib` (default `512`) and `-max-age` (default `10s`): measured gate
+  settings applied to every `/admit` request.
+- `-idle-after` (default `5m`): expire active or pending leases whose last
+  activity is at least this old; `0` disables fixed-window reclaim. Long-running
+  clients must call `/heartbeat` to keep a lease active.
+- `-retention` (default `0`, disabled): remove terminal leases ended older than
+  this duration on each pass; must be `0` or at least `1ms`. Removed create
+  `request_id` values become bounded tombstones and are pruned after one
+  further retention window; a late retry returns 409 (`compacted lease`) until
+  then. The Helm admission mode defaults to `24h` and enables the audit log
+  below.
+- `-audit-log <path>`: optional append-only JSONL audit log with fsync per
+  event; empty disables it. Existing records are validated on startup and a
+  corrupt or out-of-order log fails closed. Helm admission mode defaults to
+  `/var/lib/gpu-reconcile/events.jsonl` on the journal PVC. See
+  [the audit log](../operations/audit-log.md) for schema and durability
+  boundaries. `-audit-compress` gzips newly rotated segments as `.N.gz` and
+  requires `-audit-log` plus `-audit-max-bytes > 0`; existing plain segments
+  stay readable.
+- `-interval` (default `30s`): reclaim/compaction loop interval.
+- `-operation-timeout` (default `5s`): bound how long ordinary store
+  operations (admission, transitions, status, reclaim, compaction) wait for the
+  in-process and advisory journal locks. A held lock returns HTTP 503 with the
+  `ErrWriterBusy` reason instead of blocking the request; `0` restores
+  indefinite waiting. `/readyz` keeps its separate 2s readiness probe timeout.
+- `-tls-cert` and `-tls-key`: optional TLS, required together.
+- `-auth-token` (default `ADMISSION_AUTH_TOKEN`): optional shared bearer token.
+  Empty disables authentication; API and status routes require
+  `Authorization: Bearer <token>` when set. `/metrics`, `/healthz`, and `/readyz`
+  stay open.
+- `-auth-config <path>`: JSON file with named callers
+  `{"callers":[{"name":"scheduler-a","token":"...","tenants":["team-a"]}]}`.
+  Replaces `-auth-token` (the flags are mutually exclusive). Names and tokens
+  must be unique; callers without `tenants` may admit any tenant. The file
+  contains secrets and should be mode `0600`; only caller names reach leases
+  and audit events.
+
+API shapes are JSON; unknown fields and extra JSON values are rejected:
+
+```bash
+curl -fsS -H "Authorization: Bearer $ADMISSION_AUTH_TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"pod":{"id":"pod-1","slices":1,"memory_mib":1024,"tenant":"team-a"},"card_id":"card-0","node":"node-a","request_id":"attempt-1"}' \
+  http://127.0.0.1:8080/admit
+
+curl -fsS -H "Authorization: Bearer $ADMISSION_AUTH_TOKEN" \
+  http://127.0.0.1:8080/status
+```
+
+`/admit` resolves the card from the trusted snapshot, subtracts live leases
+admitted after the card sample from its free values, applies the gate and
+feasibility checks, and persists an active lease; gate/feasibility/capacity
+conflicts return HTTP 409, unknown cards HTTP 404, tenant/caller violations
+HTTP 403, and an unavailable snapshot source HTTP 503. Request-supplied `card`
+bodies are rejected unless `-allow-request-cards` is explicitly set. `/reserve`
+uses the same validation and persists a pending lease; `/activate` moves pending
+to active; `/unreserve` moves pending to failed; `/complete` releases a
+completed active lease; `/abort` fails an active or pending lease. These routes
+accept `{"lease_id":"lease-1","request_id":"optional-id"}` (404 unknown for
+unauthenticated or shared-token admin callers, 409 invalid transition or
+request-id kind conflict, 403 when the lease caller does not match the
+authenticated caller). Named callers receive the same 403 for an unknown or
+foreign lease ID so the route cannot be used to enumerate leases; duplicate-pod
+conflicts do not include the existing lease ID. When `request_id` matches the
+most recent
+transition of the same method on that lease, the route returns HTTP 200 with
+`"replayed":true` and does not rewrite the journal or change timestamps; a
+different method reusing the same id returns 409, and a transition without
+`request_id` clears the previous key so older keys are not replayed. `/heartbeat`
+accepts the same body, updates the lease’s last active time (a replay keeps the
+original timestamp), and rejects clocks that move backwards; active and pending
+leases idle past `-idle-after` are expired by the reclaim loop. `/status` returns
+epoch, revision, `audit_sequence` when audit is enabled, live and terminal
+counts, and lease views; a named caller with a tenant allow-list sees only
+leases in its allowed tenants (the shared token, empty tenant list, and
+unauthenticated mode keep the full view). `/status` is scoped by tenant, not by
+caller, so named callers sharing a tenant see each other's leases. The shared
+token is the admin compatibility mode: it can admit any tenant and mutate or
+replay any lease, including unowned legacy leases; treat it as a superuser
+credential and prefer named callers with tenant allow-lists. `/readyz` rechecks journal
+writability with a bounded writer-lock wait and audit health; `/metrics` serves
+the admission metrics documented in [metrics](../operations/metrics.md).
+
+`/admit` and `/reserve` accept an optional `request_id` (1–128 printable
+non-space ASCII characters). Replaying the same id with the same operation
+(`admit`/`reserve`), pod, placement, resource request, tenant, sensitivity,
+priority, and deadline returns the original lease with `"replayed":true` and
+does not advance the journal revision; a different payload or caller returns
+409/403. Legacy journals without the newer metadata keep their historical
+comparison semantics. After retention compaction removes the terminal lease,
+the request id remains as
+a tombstone until the next retention window expires; a retry returns HTTP 409
+with a compacted-lease reason instead of creating a second lease. The optional
+Go client in `pkg/admission/client` wraps these routes (including
+`*WithRequestID` transition helpers and `NewRequestID`) and reports response
+bodies above its 4 MiB bound as `ErrResponseTooLarge`; the tagged
+kube-scheduler adapter can delegate Reserve/PreBind/Unreserve lease ownership
+through `Config.Admission` ([RFC 0002](../rfcs/0002-admission-service-integration.md)).
+The adapter stores create, activate, and abort request ids in `CycleState` and
+reuses the same key on ambiguous retries; ambiguous transition retries require
+the same key, and the adapter's remote pending overlay is per-process.
+Completion stays a workload/controller client call. The service is
+single-writer; it is not a leader election, multi-host fencing, or high
+availability mechanism.
 
 ## Exit codes
 
 | Code | Meaning |
 |---|---|
-| 0 | Success |
-| 1 | Runtime error (server, file, or validation) |
+| 0 | Success, including graceful `serve`/`recover -watch` shutdown on interrupt |
+| 1 | Runtime error (server, file, validation) or audit violations |
 | 2 | Usage error or unknown scenario/command |

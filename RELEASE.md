@@ -2,10 +2,28 @@
 
 `VERSION` is the single source of truth for the release version. Every tag, image, chart, and citation derives from it.
 
-```bash
-make version
-git tag "v$(cat VERSION)"
-```
+> Releases are owner-gated. The owner approved cutting v0.0.7 as a GitHub Release without a registry push on 2026-12-17; any future release, tag, or image push still requires explicit approval for that release. See [registry-readiness.md](docs/operations/registry-readiness.md).
+
+## Release sequence (dev -> main -> tag)
+
+1. Land changes on `dev` through pull requests with green required checks (`ci gate`, `dependency review`, and `codeql gate`).
+2. Bump `VERSION` and synchronize the version artifacts in a pull request to `dev`; merge it after checks pass.
+3. Open the release pull request from `dev` to `main` (or `hotfix/*` for an owner-approved hotfix). The CI main PR source guard rejects other head branches. Wait for the required checks, self-review, and merge with a merge commit.
+4. From the updated `main`, create an annotated tag and push it:
+
+   ```bash
+   git switch main
+   git pull --ff-only
+   make version
+   git tag -a "v$(cat VERSION)" -m "Release v$(cat VERSION)"
+   git push origin "v$(cat VERSION)"
+   ```
+
+   Release tags are annotated and never moved. `hack/verify-release.sh --tag "v$(cat VERSION)"` checks the tag, `internal/version/version.go`, `origin/main` reachability, and that `origin/dev` is merged into the release commit before running `make verify-all`.
+5. Publish the GitHub release for the tag (or dispatch the release workflow with the `tag` input). The workflow verifies preconditions and runs the full gate before building; the `release` environment approval gates the upload job. No tag is created by the workflow and no image is pushed to a registry.
+6. Post-release, download the attached assets into the expected `dist/` layout (binary archives, chart, `images/*.oci.tar`, `sbom/*.json`, `release-manifest.txt`, `checksums.txt`, and sigstore bundles) and run `bash hack/verify-release-assets.sh --dist <dir>`. Add `--verify-signatures` with cosign and `GITHUB_REPOSITORY` (or `COSIGN_CERTIFICATE_IDENTITY_REGEXP`) to verify every image archive and `checksums.txt` signature bundle. Record the result; this verifies release assets, not a registry deployment.
+
+The dry-run path is `bash hack/verify-release.sh --dry-run` locally (tag-name/version consistency without requiring the tag or remote refs) or the `release-dry-run` workflow (pull request touching release inputs or manual dispatch). The workflow builds and verifies binaries, the chart, single-platform `linux/amd64` image archives, SBOMs, manifest, and checksums with `contents: read` only; it does not sign, publish, or push to a registry. Run 50004734143 on pull request #201 (`2c134bb`) is dry-run packaging evidence only: it is not multi-arch build, signed-release, or registry evidence. The release workflow builds multi-arch plus single-platform `linux/amd64` archives and signs them on the owner-gated release path.
 
 ## Version policy
 
@@ -31,7 +49,7 @@ Promotion path: development build, test build, release candidate, final. A hotfi
 
 ## Branch rules
 
-`main` is the release branch; `dev` is the integration branch. Changes reach `dev` through a pull request and move to `main` in a release merge. Both branches require a green `ci gate`, one approval when a second maintainer exists, and no force pushes or deletions. Release tags are annotated and never moved; the tag ruleset blocks deletion and a forced move. The full rule set and the apply command are in [docs/operations/branch-protection.md](docs/operations/branch-protection.md).
+`main` is the release branch; `dev` is the integration branch. Changes reach `dev` through a pull request and move to `main` in a release merge. Both branches require green `ci gate`, `dependency review`, and `codeql gate` checks, one approval when a second maintainer exists, and no force pushes or deletions. Release tags are annotated and never moved; the tag ruleset blocks deletion and a forced move. The full rule set and the apply command are in [docs/operations/branch-protection.md](docs/operations/branch-protection.md).
 
 ## Artifact synchronization
 
@@ -39,13 +57,14 @@ One version string appears in several places. They move together in the same rel
 
 | Artifact | Value |
 |---|---|
-| `VERSION` | `0.0.6` |
-| Git tag | `v0.0.6` |
-| Container image tag | `0.0.6` |
-| Helm chart `version` | `0.0.6` |
-| Helm chart `appVersion` | `0.0.6` |
-| `CITATION.cff` `version` | `0.0.6` |
-| Kustomize base image tag | `0.0.6` |
+| `VERSION` | `0.0.7` |
+| Git tag | `v0.0.7` |
+| Container image tag | `0.0.7` |
+| Helm chart `version` | `0.0.7` |
+| Helm chart `appVersion` | `0.0.7` |
+| `CITATION.cff` `version` | `0.0.7` |
+| Kustomize base image tag | `0.0.7` |
+| Kustomize admission image tag | `0.0.7` |
 
 Compare the values before tagging. `bash hack/verify-chart-version.sh` checks
 `VERSION`, the chart, `values.yaml`, `CITATION.cff`, and the Kustomize base. A
@@ -55,30 +74,63 @@ set `image.repository`/`image.tag` to a registry it can pull.
 
 ## Release checklist
 
-1. Confirm the release branch and a clean working tree.
-2. Bump `VERSION` according to the policy. Pre-1.0, increment the patch number.
-3. Update `CITATION.cff` and the changelog.
-4. Run the full gate:
+Owner approval is required before any step that bumps `VERSION`, creates a tag, publishes a release, or pushes an image.
+
+1. Confirm the release branch and a clean working tree, and confirm owner approval for the release (version, unpause, and scope).
+2. Bump `VERSION` according to the policy. Pre-1.0, increment the patch number. Update the synchronized version artifacts (`internal/version/version.go`, chart version/appVersion, `values.yaml`, `CITATION.cff`, Kustomize base) and the changelog, and land them through a `dev` pull request with green required checks.
+3. Run the full gate and dry-run preconditions:
 
 ```bash
-make verify
-make demo
+make verify-all
+bash hack/verify-release.sh --dry-run
+bash test/release/run.sh
 ```
 
-5. Build the image and chart with the same version:
+   The `release-dry-run` workflow exercises single-platform `linux/amd64` packaging on release-input pull requests; it is packaging evidence only, not a signed release.
+4. Open the release pull request from `dev` to `main` (or `hotfix/*`). The CI main pull request source guard rejects other head branches. Wait for the required checks, self-review, and merge with a merge commit.
+5. From the updated `main`, create the annotated tag and push it:
 
-```bash
-make images
-make helm
-```
+   ```bash
+   git switch main
+   git pull --ff-only
+   make version
+   git tag -a "v$(cat VERSION)" -m "Release v$(cat VERSION)"
+   git push origin "v$(cat VERSION)"
+   ```
 
-6. The release workflow generates the SBOMs, checksums, chart archive, and signatures. The job verifies the release commit before building.
-7. Verify the chart renders and the image starts with the default configuration.
-8. Commit the version bump, tag `v<VERSION>`, and push the tag.
-9. Publish the release notes with the demo output, artifact digests, upgrade notes, and rollback steps.
+6. Publish the GitHub release for the tag, or dispatch the release workflow with the `tag` input. The workflow (`hack/verify-release.sh` then build) checks tag == `v$(cat VERSION)`, `internal/version/version.go`, tag reachability from `origin/main`, and that `origin/dev` is merged, then runs the full gate. It builds binaries with GoReleaser, packages the Helm chart, builds multi-arch and single-platform amd64 image archives via `hack/build-images.sh`, generates source and per-image SBOMs with `hack/verify-release-sboms.sh`, writes `release-manifest.txt` and complete `checksums.txt` with `hack/verify-release-assets.sh --write-manifest`, signs every image archive and `checksums.txt` (keyless cosign), verifies all required signatures, and uploads the assets only for a published `release` event after the `release` environment approval. The workflow does not create a tag or push to a registry.
+7. Post-release, place the downloaded assets in the expected `dist/` layout and verify them:
+
+   ```bash
+   bash hack/verify-release-assets.sh --dist <dir>
+   # with cosign and GITHUB_REPOSITORY or COSIGN_CERTIFICATE_IDENTITY_REGEXP:
+   bash hack/verify-release-assets.sh --dist <dir> --verify-signatures
+   ```
+
+   Record the verification output. This checks release assets and signatures, not a registry deployment.
+8. If building local artifacts, verify the chart renders and the image starts with the default configuration; build the image and chart with the same version if needed (`make images`, `make helm`).
+9. Publish release notes with the demo output, artifact digests, upgrade notes, and rollback steps.
 10. Announce the release in the channels listed in [SUPPORT.md](SUPPORT.md).
 
 Do not release from a dirty tree. Do not move or force-push a release tag. If a tag is wrong, publish a new patch version.
+
+## Packaging and boundaries
+
+- `hack/build-images.sh` is the single image-list source: `extender`, `partition`, and `dra-driver`. With `OUTPUT=oci`, it builds multi-arch OCI archives and single-platform `linux/amd64` archives that syft can scan. `REQUIRE_DOCKER=1` fails instead of skipping; missing or empty archives fail closed. Images are archived only; there is no registry login or push.
+- `hack/verify-release-assets.sh` requires the 6 GoReleaser binary archives, the Helm chart archive, every image archive and SBOM, and both checksum/manifest files. It fails on any missing or zero-byte asset. Each binary archive includes `LICENSE`, `NOTICE`, and `README.md` via `.github/goreleaser.yaml`.
+- The collector image is not in the release path and remains G-07 owner-gated. `deploy/images/Dockerfile.collector` is local-only; the chart fails fast when `collector.enabled=true` without an explicit `collector.image.repository` and `collector.image.tag`.
+- The DRA driver archive uses synthetic devices for kind conformance; real GPU/MIG support remains G-05/G-30 owner-gated, not a live-cluster claim. `partition` is a placement-plan CLI with no persistent state or controller.
+- Base images and workflow actions are digest/SHA pinned; no digests or SHAs are invented. All 28 scanned external image references are pinned (including collector, observability, and kind e2e images), and `hack/verify-image-pins.sh` reports zero known-unresolved occurrences. Dependabot's docker ecosystem targets `dev` for `deploy/images` updates.
+- `release-dry-run` builds single-platform `linux/amd64` image archives only and has `contents: read` only; it does not sign, publish, or push. Multi-arch archives and keyless signing remain on the owner-gated release workflow path.
+
+## Supply-chain status (G-97)
+
+G-97 is addressed as of 2026-12-17; no broader secure-supply-chain certification is claimed:
+
+- **Image digests.** All scanned external images are multi-platform manifest-list digest pinned from actual registry/build logs (runs 50004734143 and 50042273860); a digest-pinned registry image in the chart remains a separate G-07 chart change.
+- **Action pins.** All 79 external workflow `uses:` references are pinned to verified full commit SHAs and guarded by `hack/verify-action-pins.sh`.
+- **Nested advisories.** Both nested modules pin `golang.org/x/net` v0.64.0; the kube-scheduler module also pins otel v1.47.0 and cel-go v0.30.0. On 2026-12-17, govulncheck v1.11.0 (DB 2026-12-16) under Go 1.27.5 reported no vulnerabilities for root, kube-scheduler (untagged/tagged), and DRA modules; nested scans are enabled without suppression.
+- **Release environment approvals.** The `release` environment has the owner as required reviewer, self-review allowed, wait timer 0, and admin bypass disabled; the approval gates the upload job. See [docs/operations/ci.md](docs/operations/ci.md) and [docs/operations/registry-readiness.md](docs/operations/registry-readiness.md).
 
 ## Release notes
 
@@ -99,7 +151,7 @@ Pre-1.0, fixes land on the latest patch. After 1.0.0, security fixes backport to
 
 - Redeploy the previous image tag and chart version together. Do not mix versions.
 - Configuration is backward compatible within a patch line. A removed key is a breaking change and needs an RFC.
-- Lease state is in memory in the reference core. A rollback restarts the process and loses leases; drain admissions before rolling back.
+- The reference core simulator keeps leases in memory, but the single-writer admission service stores leases in its journal and survives process restart. For a journal-backed admission deployment, stop the writer before rollback or redeploy; use `backup create`/`verify` before changing state and `backup restore` if a verified restore is required, then check `/status` and `/readyz`. A plain extender or reference-core deployment without a journal still loses in-memory state on restart; drain admissions before rolling back those deployments. Do not run two writers against one journal during rollback.
 - Record the rollback in the release issue with the failing version, the restored version, and the observed symptom.
 
 ## 1.0.0 gate

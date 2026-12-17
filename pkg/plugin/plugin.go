@@ -1,7 +1,6 @@
 // Package plugin implements the scheduler-agnostic plugin lifecycle: Filter,
-// Score, Reserve, PreBind, Unreserve, and Bind. The kube-scheduler adapter is a
-// scaffold; this core is a library that a future adapter can call. The core
-// does not import Kubernetes types.
+// Score, Reserve, PreBind, Unreserve, and Bind. The tagged kube-scheduler
+// adapter calls this core; the core does not import Kubernetes types.
 package plugin
 
 import (
@@ -97,6 +96,9 @@ func (p *Plugin) Reserve(pod model.Pod, placement model.Placement, nowMillis int
 	card, ok := p.Directory.Card(placement.CardID)
 	if !ok {
 		return model.Lease{}, ErrUnknownCard
+	}
+	if placement.Node != "" && card.Node != "" && placement.Node != card.Node {
+		return model.Lease{}, fmt.Errorf("plugin: placement node %q does not match card %q node %q", placement.Node, card.ID, card.Node)
 	}
 	gate := p.Gate
 	gate.NowMillis = nowMillis

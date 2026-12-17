@@ -2,6 +2,8 @@
 package cli
 
 import (
+	"errors"
+	"flag"
 	"fmt"
 	"io"
 )
@@ -14,13 +16,26 @@ Commands:
   exporter  serve the reference core metrics
   extender  serve the HTTP decision service
   mcp       serve the MCP tools over stdio
-  telemetry parse an nvidia-smi CSV into a snapshot
+  telemetry collect an nvidia-smi CSV into a snapshot
   alert-sink receive Alertmanager webhooks (demo helper)
   config    validate a JSON configuration file
+  audit     check capacity invariants over a JSON snapshot
+  backup    create, verify, or restore an offline journal/audit backup
+  recover   restore a lease journal, reclaim idle leases, and save the result
+  serve     serve the single-writer journal-backed admission API
   version   print the build version
 
 Run "gpu-reconcile-scheduler <command> -h" for command flags.
 `
+
+// flagParseExit maps flag.ErrHelp (-h/-help) to success and other parse
+// errors to the CLI usage exit code.
+func flagParseExit(err error) int {
+	if errors.Is(err, flag.ErrHelp) {
+		return 0
+	}
+	return 2
+}
 
 // Run dispatches a command and returns a process exit code.
 func Run(args []string, stdout, stderr io.Writer) int {
@@ -43,6 +58,14 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return runAlertSink(args[1:], stderr)
 	case "config":
 		return runConfig(args[1:], stdout, stderr)
+	case "audit":
+		return runAudit(args[1:], stdout, stderr)
+	case "backup":
+		return runBackup(args[1:], stdout, stderr)
+	case "recover":
+		return runRecover(args[1:], stdout, stderr)
+	case "serve":
+		return runServe(args[1:], stderr)
 	case "version":
 		return runVersion(args[1:], stdout, stderr)
 	case "help", "-h", "--help":

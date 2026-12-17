@@ -6,13 +6,17 @@ package extender
 import (
 	"context"
 	"crypto/subtle"
+	"crypto/tls"
 	"encoding/json"
 	"fmt"
+	"io"
 	"log"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"sort"
+	"sync"
 	"syscall"
 	"time"
 
@@ -38,6 +42,14 @@ type Options struct {
 	AuthToken  string
 	AdminAddr  string
 	AdminToken string
+	// AdminIngestToken optionally limits telemetry ingestion to a token that
+	// cannot read audit or change configuration. Empty keeps AdminToken for
+	// ingestion as well. It requires AdminAddr.
+	AdminIngestToken string
+	// AdminTLSCert/AdminTLSKey optionally serve the admin listener over TLS.
+	// They are required together and valid only when AdminAddr is set.
+	AdminTLSCert string
+	AdminTLSKey  string
 	// TelemetrySnapshot enables the standard kube-scheduler extender protocol
 	// under /extender. The file is the snapshot written by the telemetry
 	// collector; it is re-read on every standard request.
@@ -46,13 +58,34 @@ type Options struct {
 	// file or the directory, not both. One file per node is the usual layout
 	// when collectors share a volume.
 	TelemetryDir string
-	Registry     *metrics.Registry
+	// RequireTelemetry makes /readyz return 503 when no telemetry source is
+	// configured. The card API can run without one; a deployment that points
+	// kube-scheduler at /extender should set this so a green readiness probe
+	// cannot hide a path that rejects every GPU pod.
+	RequireTelemetry bool
+	// PodInventory is an optional UID-to-card view used to evaluate meta
+	// victims in the standard preempt request. Without it, meta victims pass
+	// through unchanged.
+	PodInventory string
+	// Weights overrides the default scoring weights at startup. A zero value
+	// keeps the defaults.
+	Weights scoring.Weights
+	// ReconcileEnabled overrides the gate's enabled state at startup. Nil keeps
+	// the value derived from the gate (enabled by default).
+	ReconcileEnabled *bool
+	Registry         *metrics.Registry
 }
 
 // Run starts the HTTP server and blocks until it fails.
 func Run(opts Options) error {
 	if opts.Addr == "" {
 		opts.Addr = ":8080"
+	}
+	if opts.MaxAge < 0 {
+		return fmt.Errorf("extender: max age must be >= 0")
+	}
+	if opts.MaxAge > 0 && opts.MaxAge.Milliseconds() == 0 {
+		return fmt.Errorf("extender: max age must be 0 or at least 1ms")
 	}
 	if opts.Registry == nil {
 		opts.Registry = metrics.New()
@@ -64,6 +97,24 @@ func Run(opts Options) error {
 	handler.token = opts.AuthToken
 	handler.snapshotPath = opts.TelemetrySnapshot
 	handler.snapshotDir = opts.TelemetryDir
+	handler.requireTelemetry = opts.RequireTelemetry
+	handler.inventoryPath = opts.PodInventory
+	if opts.Weights != (scoring.Weights{}) {
+		weights := runtimeconfig.WeightsJSON{
+			Interference: opts.Weights.Interference,
+			Gap:          opts.Weights.Gap,
+			Packing:      opts.Weights.Packing,
+		}
+		if _, err := handler.store.Update(runtimeconfig.Patch{Weights: &weights}, "startup", time.Now().UnixMilli()); err != nil {
+			return fmt.Errorf("extender: scoring weights: %w", err)
+		}
+	}
+	if opts.ReconcileEnabled != nil {
+		if _, err := handler.store.Update(runtimeconfig.Patch{ReconcileEnabled: opts.ReconcileEnabled}, "startup", time.Now().UnixMilli()); err != nil {
+			return fmt.Errorf("extender: reconcile switch: %w", err)
+		}
+	}
+	handler.publishConfigMetrics(handler.store.Snapshot())
 	if opts.TelemetrySnapshot != "" && opts.TelemetryDir != "" {
 		return fmt.Errorf("extender: -telemetry-snapshot and -telemetry-dir are mutually exclusive")
 	}
@@ -71,22 +122,42 @@ func Run(opts Options) error {
 	if (opts.AdminAddr == "") != (opts.AdminToken == "") {
 		return fmt.Errorf("extender: -admin-addr and -admin-token are required together")
 	}
+	if opts.AdminIngestToken != "" && opts.AdminAddr == "" {
+		return fmt.Errorf("extender: -admin-ingest-token requires -admin-addr")
+	}
+	if (opts.AdminTLSCert == "") != (opts.AdminTLSKey == "") {
+		return fmt.Errorf("extender: -admin-tls-cert and -admin-tls-key are required together")
+	}
+	if opts.AdminTLSCert != "" && opts.AdminAddr == "" {
+		return fmt.Errorf("extender: -admin-tls-cert and -admin-tls-key require -admin-addr")
+	}
 	var admin *http.Server
+	var adminListener net.Listener
 	if opts.AdminAddr != "" {
 		admin = &http.Server{
 			Addr:              opts.AdminAddr,
-			Handler:           handler.AdminMux(opts.AdminToken),
+			Handler:           handler.AdminMuxWithIngestToken(opts.AdminToken, opts.AdminIngestToken),
 			ReadHeaderTimeout: 5 * time.Second,
 			ReadTimeout:       10 * time.Second,
 			WriteTimeout:      10 * time.Second,
 			IdleTimeout:       60 * time.Second,
 		}
-		go func() {
-			log.Printf("extender admin listening on %s", opts.AdminAddr)
-			if err := admin.ListenAndServe(); err != nil && err != http.ErrServerClosed {
-				log.Printf("extender admin: %v", err)
+		listener, err := net.Listen("tcp", opts.AdminAddr)
+		if err != nil {
+			return fmt.Errorf("extender: listen admin %s: %w", opts.AdminAddr, err)
+		}
+		if opts.AdminTLSCert != "" {
+			cert, err := tls.LoadX509KeyPair(opts.AdminTLSCert, opts.AdminTLSKey)
+			if err != nil {
+				_ = listener.Close()
+				return fmt.Errorf("extender: load admin TLS certificate: %w", err)
 			}
-		}()
+			listener = tls.NewListener(listener, &tls.Config{
+				Certificates: []tls.Certificate{cert},
+				MinVersion:   tls.VersionTLS12,
+			})
+		}
+		adminListener = listener
 	}
 
 	server := &http.Server{
@@ -97,7 +168,19 @@ func Run(opts Options) error {
 		WriteTimeout:      15 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
-	errCh := make(chan error, 1)
+	errCh := make(chan error, 2)
+	if admin != nil {
+		go func() {
+			if opts.AdminTLSCert != "" {
+				log.Printf("extender admin listening on %s (TLS)", opts.AdminAddr)
+			} else {
+				log.Printf("extender admin listening on %s", opts.AdminAddr)
+			}
+			if err := admin.Serve(adminListener); err != nil && err != http.ErrServerClosed {
+				errCh <- fmt.Errorf("extender admin: %w", err)
+			}
+		}()
+	}
 	go func() {
 		if opts.TLSCert != "" {
 			log.Printf("extender listening on %s (TLS)", opts.Addr)
@@ -113,6 +196,12 @@ func Run(opts Options) error {
 	defer signal.Stop(signals)
 	select {
 	case err := <-errCh:
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if admin != nil {
+			_ = admin.Shutdown(ctx)
+		}
+		_ = server.Shutdown(ctx)
 		if err == http.ErrServerClosed {
 			return nil
 		}
@@ -128,15 +217,26 @@ func Run(opts Options) error {
 	}
 }
 
+func serveAdmin(server *http.Server, tlsCert, tlsKey string) error {
+	if tlsCert != "" {
+		return server.ListenAndServeTLS(tlsCert, tlsKey)
+	}
+	return server.ListenAndServe()
+}
+
 // Handler is the HTTP decision service.
 type Handler struct {
-	gate         reconcile.Gate
-	checker      feasibility.Checker
-	registry     *metrics.Registry
-	store        *runtimeconfig.Store
-	token        string
-	snapshotPath string
-	snapshotDir  string
+	gate             reconcile.Gate
+	checker          feasibility.Checker
+	registry         *metrics.Registry
+	store            *runtimeconfig.Store
+	token            string
+	snapshotPath     string
+	snapshotDir      string
+	requireTelemetry bool
+	inventoryPath    string
+	catalog          catalogCache
+	telemetryMu      sync.Mutex
 }
 
 // NewHandler creates a handler with the default feasibility checker and score
@@ -149,7 +249,7 @@ func NewHandler(gate reconcile.Gate, registry *metrics.Registry) *Handler {
 		ReconcileEnabled: !gate.Disabled,
 		MarginMiB:        gate.MarginMiB,
 		MaxAgeMillis:     gate.MaxAgeMillis,
-		Weights:          scoring.Weights{Interference: 1, Accounting: 1, Fragmentation: 0.5},
+		Weights:          scoring.Weights{Interference: 1, Gap: 1, Packing: 0.5},
 	})
 	return NewHandlerWithStore(gate, registry, store)
 }
@@ -164,7 +264,7 @@ func NewHandlerWithStore(gate reconcile.Gate, registry *metrics.Registry, store 
 			ReconcileEnabled: !gate.Disabled,
 			MarginMiB:        gate.MarginMiB,
 			MaxAgeMillis:     gate.MaxAgeMillis,
-			Weights:          scoring.Weights{Interference: 1, Accounting: 1, Fragmentation: 0.5},
+			Weights:          scoring.Weights{Interference: 1, Gap: 1, Packing: 0.5},
 		})
 	}
 	handler := &Handler{
@@ -195,13 +295,28 @@ func (h *Handler) Mux() *http.ServeMux {
 	return mux
 }
 
+func decodeExtenderBody(reader io.Reader, out any) error {
+	decoder := json.NewDecoder(reader)
+	if err := decoder.Decode(out); err != nil {
+		return err
+	}
+	var extra any
+	if err := decoder.Decode(&extra); err != io.EOF {
+		if err == nil {
+			return fmt.Errorf("request body must contain one JSON object")
+		}
+		return err
+	}
+	return nil
+}
+
 func (h *Handler) filter(w http.ResponseWriter, r *http.Request) {
 	if !requirePost(w, r) {
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
 	var req protocol.FilterRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeExtenderBody(r.Body, &req); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -235,7 +350,7 @@ func (h *Handler) filter(w http.ResponseWriter, r *http.Request) {
 	for _, c := range req.Cards {
 		card := toCard(c)
 		stale := 0.0
-		if card.Stale {
+		if cardStaleForGate(card, gate) {
 			stale = 1
 		}
 		labels := metrics.Labels{"node": card.Node, "card": card.ID}
@@ -280,7 +395,7 @@ func (h *Handler) prioritize(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
 	var req protocol.PrioritizeRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeExtenderBody(r.Body, &req); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -326,7 +441,7 @@ func (h *Handler) preempt(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
 	var req protocol.PreemptRequest
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+	if err := decodeExtenderBody(r.Body, &req); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -391,7 +506,10 @@ func (h *Handler) preempt(w http.ResponseWriter, r *http.Request) {
 		NowMillis:    time.Now().UnixMilli(),
 		Disabled:     !state.ReconcileEnabled,
 	}
-	plan := preempt.Plan(preempt.Request{Pod: toPod(req.Pod), Card: toCard(req.Card), Victims: candidates, Gate: gate})
+	plan := preempt.Plan(preempt.Request{
+		Pod: toPod(req.Pod), Card: toCard(req.Card), Victims: candidates,
+		Gate: gate, PrioritySet: req.Pod.PrioritySet,
+	})
 	writeJSON(w, protocol.PreemptResponse{Order: plan.Order, Feasible: plan.Feasible, Reason: plan.Reason})
 }
 
@@ -530,8 +648,11 @@ func validateCard(c protocol.Card) error {
 	if c.MemoryMiB < 0 || c.DeclaredFreeMiB < 0 || c.MeasuredFreeMiB < 0 || c.MeasuredUsedMiB < 0 || c.MeasuredAtMillis < 0 {
 		return fmt.Errorf("card %q has a negative memory or timestamp value", c.ID)
 	}
-	if c.DeclaredFreeMiB > c.MemoryMiB || c.MeasuredFreeMiB > c.MemoryMiB || c.MeasuredUsedMiB > c.MemoryMiB || c.MeasuredFreeMiB+c.MeasuredUsedMiB > c.MemoryMiB {
+	if c.DeclaredFreeMiB > c.MemoryMiB || !model.ValidMemorySplit(c.MemoryMiB, c.MeasuredFreeMiB, c.MeasuredUsedMiB) {
 		return fmt.Errorf("card %q has an inconsistent memory view", c.ID)
+	}
+	if c.SensitiveUsedMiB < 0 || c.SensitiveUsedMiB > c.MeasuredUsedMiB || c.SensitiveUsedMiB > c.MemoryMiB {
+		return fmt.Errorf("card %q has an invalid sensitive used value", c.ID)
 	}
 	return nil
 }
@@ -556,6 +677,7 @@ func toCard(c protocol.Card) model.Card {
 		ID: c.ID, Node: c.Node, Form: model.Form(c.Form),
 		SliceCount: c.SliceCount, UsedSlices: c.UsedSlices, MemoryMiB: c.MemoryMiB,
 		DeclaredFreeMiB: c.DeclaredFreeMiB, MeasuredFreeMiB: c.MeasuredFreeMiB,
-		MeasuredUsedMiB: c.MeasuredUsedMiB, MeasuredAtMillis: c.MeasuredAtMillis, Stale: c.Stale,
+		MeasuredUsedMiB: c.MeasuredUsedMiB, SensitiveUsedMiB: c.SensitiveUsedMiB,
+		MeasuredAtMillis: c.MeasuredAtMillis, Stale: c.Stale,
 	}
 }

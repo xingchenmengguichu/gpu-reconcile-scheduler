@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -33,6 +34,48 @@ func TestLoad(t *testing.T) {
 	}
 	if cards[0].GapMiB() != 0 {
 		t.Fatalf("gap = %d, want 0", cards[0].GapMiB())
+	}
+}
+
+func TestLoadKeepsSensitiveUsed(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "telemetry.json")
+	if err := WriteFile(path, Snapshot{
+		SampledAtMillis: 10_000,
+		Cards: []Card{{
+			ID: "card-0", Node: "node-0", SliceCount: 4, MemoryMiB: 8192,
+			UsedMiB: 4096, FreeMiB: 4096, SensitiveUsedMiB: 1024,
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cards, _, err := Load(path, 10_000, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cards) != 1 || cards[0].SensitiveUsedMiB != 1024 {
+		t.Fatalf("sensitive used memory did not survive the load: %+v", cards)
+	}
+}
+
+func TestLoadMarksSensitiveAboveUsedStale(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "telemetry.json")
+	if err := WriteFile(path, Snapshot{
+		SampledAtMillis: 10_000,
+		Cards: []Card{{
+			ID: "card-0", Node: "node-0", SliceCount: 4, MemoryMiB: 8192,
+			UsedMiB: 1024, FreeMiB: 7168, SensitiveUsedMiB: 2048,
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cards, _, err := Load(path, 10_000, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cards) != 1 || !cards[0].Stale {
+		t.Fatalf("sensitive used above used must be stale: %+v", cards)
 	}
 }
 
@@ -107,6 +150,38 @@ func TestLoadKeepsDeclaredChannelSeparate(t *testing.T) {
 	}
 }
 
+func TestLoadKeepsExplicitDeclaredZero(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "telemetry.json")
+	data := []byte(`{"sampled_at_millis":1000,"cards":[{"id":"card-0","node":"node-0","slice_count":4,"memory_mib":8192,"free_mib":6144,"used_mib":2048,"declared_free_mib":0}]}`)
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cards, _, err := Load(path, 1000, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cards[0].DeclaredFreeMiB != 0 || cards[0].Stale {
+		t.Fatalf("explicit declared zero was rewritten or marked stale: %+v", cards[0])
+	}
+	if cards[0].GapMiB() != -6144 {
+		t.Fatalf("gap = %d, want -6144", cards[0].GapMiB())
+	}
+
+	omitted := filepath.Join(dir, "omitted.json")
+	data = []byte(`{"sampled_at_millis":1000,"cards":[{"id":"card-0","node":"node-0","slice_count":4,"memory_mib":8192,"free_mib":6144,"used_mib":2048}]}`)
+	if err := os.WriteFile(omitted, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cards, _, err = Load(omitted, 1000, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cards[0].DeclaredFreeMiB != 6144 || cards[0].GapMiB() != 0 {
+		t.Fatalf("omitted declared free should fall back to measured: %+v", cards[0])
+	}
+}
+
 func TestLoadRejectsDuplicate(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "telemetry.json")
@@ -133,5 +208,34 @@ func TestPublish(t *testing.T) {
 	}
 	if !strings.Contains(out.String(), `telemetry_sample_age_seconds{card="card-0",node="node-0"} 1`) {
 		t.Fatalf("metrics output missing age:\n%s", out.String())
+	}
+}
+
+func TestWriteFileLeavesOnlyTheTarget(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "node.json")
+	if err := WriteFile(path, Snapshot{
+		SampledAtMillis: 10_000,
+		Cards: []Card{{
+			ID: "card-0", Node: "node-0", SliceCount: 4, MemoryMiB: 8192, FreeMiB: 8192,
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(entries) != 1 || entries[0].Name() != "node.json" {
+		t.Fatalf("directory contains non-target files: %v", entries)
+	}
+	if runtime.GOOS != "windows" {
+		info, err := os.Stat(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if info.Mode().Perm() != 0o600 {
+			t.Fatalf("snapshot mode = %o, want 600", info.Mode().Perm())
+		}
 	}
 }

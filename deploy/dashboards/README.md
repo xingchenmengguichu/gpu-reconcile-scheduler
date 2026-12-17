@@ -7,7 +7,7 @@ Four Grafana dashboards cover the scheduler. They share the tag set `gpu`, `sche
 | `overview.json` | `gpu-reconcile-overview` | Traffic, decisions, capacity, extender latency |
 | `reconcile.json` | `gpu-reconcile-reconcile` | Gap per card, decision reasons, feasibility failures |
 | `governance.json` | `gpu-reconcile-governance` | Fairness, leases, completion; requires the core exporter |
-| `operations.json` | `gpu-reconcile-operations` | Health, error ratio, configuration revision, switches, telemetry age, active alerts |
+| `operations.json` | `gpu-reconcile-operations` | Health, error ratio, configuration revision, switches, telemetry age, admission service health/leases/latency, active alerts |
 
 ## Layout
 

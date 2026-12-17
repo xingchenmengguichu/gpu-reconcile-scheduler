@@ -20,7 +20,7 @@ func TestAlreadyFits(t *testing.T) {
 		Pod:  model.Pod{ID: "pod-0", Slices: 1, MemoryMiB: 2048},
 		Card: testCard(4096, 4, 0),
 		Victims: []Victim{
-			{LeaseID: "lease-1", Priority: 1, MemoryMiB: 4096, Slices: 1},
+			{LeaseID: "lease-1", CardID: "card-0", Priority: 1, MemoryMiB: 4096, Slices: 1},
 		},
 	})
 	if !plan.Feasible || len(plan.Order) != 0 || plan.Reason != "" {
@@ -33,7 +33,7 @@ func TestOneVictimEnough(t *testing.T) {
 		Pod:  model.Pod{ID: "pod-0", Slices: 1, MemoryMiB: 4096},
 		Card: testCard(1024, 4, 0),
 		Victims: []Victim{
-			{LeaseID: "lease-1", Priority: 1, RestartCost: 5, MemoryMiB: 4096, Slices: 1},
+			{LeaseID: "lease-1", CardID: "card-0", Priority: 1, RestartCost: 5, MemoryMiB: 4096, Slices: 1},
 		},
 	})
 	if !plan.Feasible {
@@ -47,10 +47,10 @@ func TestOneVictimEnough(t *testing.T) {
 func TestNeedsTwoVictims(t *testing.T) {
 	plan := Plan(Request{
 		Pod:  model.Pod{ID: "pod-0", Slices: 5, MemoryMiB: 4096},
-		Card: testCard(1024, 4, 0),
+		Card: testCard(1024, 6, 2),
 		Victims: []Victim{
-			{LeaseID: "lease-2", Priority: 2, RestartCost: 1, MemoryMiB: 1024, Slices: 1},
-			{LeaseID: "lease-1", Priority: 1, RestartCost: 9, MemoryMiB: 2048, Slices: 0},
+			{LeaseID: "lease-2", CardID: "card-0", Priority: 2, RestartCost: 1, MemoryMiB: 1024, Slices: 1},
+			{LeaseID: "lease-1", CardID: "card-0", Priority: 1, RestartCost: 9, MemoryMiB: 2048, Slices: 0},
 		},
 	})
 	if !plan.Feasible {
@@ -66,8 +66,8 @@ func TestImpossible(t *testing.T) {
 		Pod:  model.Pod{ID: "pod-0", Slices: 1, MemoryMiB: 4096},
 		Card: testCard(1024, 4, 0),
 		Victims: []Victim{
-			{LeaseID: "lease-1", Priority: 1, MemoryMiB: 1024, Slices: 1},
-			{LeaseID: "lease-2", Priority: 2, MemoryMiB: 1024, Slices: 1},
+			{LeaseID: "lease-1", CardID: "card-0", Priority: 1, MemoryMiB: 1024, Slices: 1},
+			{LeaseID: "lease-2", CardID: "card-0", Priority: 2, MemoryMiB: 1024, Slices: 1},
 		},
 	})
 	if plan.Feasible {
@@ -86,8 +86,8 @@ func TestDeterministicOrder(t *testing.T) {
 		Pod:  model.Pod{ID: "pod-0", Slices: 2, MemoryMiB: 4096},
 		Card: testCard(0, 2, 0),
 		Victims: []Victim{
-			{LeaseID: "lease-b", Priority: 2, RestartCost: 1, MemoryMiB: 2048, Slices: 1},
-			{LeaseID: "lease-a", Priority: 2, RestartCost: 1, MemoryMiB: 2048, Slices: 1},
+			{LeaseID: "lease-b", CardID: "card-0", Priority: 2, RestartCost: 1, MemoryMiB: 2048, Slices: 1},
+			{LeaseID: "lease-a", CardID: "card-0", Priority: 2, RestartCost: 1, MemoryMiB: 2048, Slices: 1},
 		},
 	}
 	first := Plan(request)
@@ -106,8 +106,8 @@ func TestPriorityBeatsRestartCost(t *testing.T) {
 		Pod:  model.Pod{ID: "pod-0", Slices: 1, MemoryMiB: 4096},
 		Card: testCard(0, 4, 0),
 		Victims: []Victim{
-			{LeaseID: "lease-expensive", Priority: 2, RestartCost: 0, MemoryMiB: 4096, Slices: 1},
-			{LeaseID: "lease-low", Priority: 1, RestartCost: 100, MemoryMiB: 4096, Slices: 1},
+			{LeaseID: "lease-expensive", CardID: "card-0", Priority: 2, RestartCost: 0, MemoryMiB: 4096, Slices: 1},
+			{LeaseID: "lease-low", CardID: "card-0", Priority: 1, RestartCost: 100, MemoryMiB: 4096, Slices: 1},
 		},
 	})
 	if want := []string{"lease-low"}; !reflect.DeepEqual(plan.Order, want) {
@@ -120,8 +120,8 @@ func TestLargestReleaseTieBreak(t *testing.T) {
 		Pod:  model.Pod{ID: "pod-0", Slices: 1, MemoryMiB: 4096},
 		Card: testCard(0, 4, 0),
 		Victims: []Victim{
-			{LeaseID: "lease-a", Priority: 1, RestartCost: 1, MemoryMiB: 2048, Slices: 1},
-			{LeaseID: "lease-z", Priority: 1, RestartCost: 1, MemoryMiB: 4096, Slices: 1},
+			{LeaseID: "lease-a", CardID: "card-0", Priority: 1, RestartCost: 1, MemoryMiB: 2048, Slices: 1},
+			{LeaseID: "lease-z", CardID: "card-0", Priority: 1, RestartCost: 1, MemoryMiB: 4096, Slices: 1},
 		},
 	})
 	if want := []string{"lease-z"}; !reflect.DeepEqual(plan.Order, want) {
@@ -157,17 +157,145 @@ func TestIgnoresInvalidVictims(t *testing.T) {
 	}
 }
 
+func TestDeduplicatesVictimLeaseIDs(t *testing.T) {
+	plan := Plan(Request{
+		Pod:  model.Pod{ID: "pod-0", Slices: 1, MemoryMiB: 4096},
+		Card: testCard(0, 4, 0),
+		Victims: []Victim{
+			{LeaseID: "lease-1", CardID: "card-0", Priority: 1, MemoryMiB: 2048},
+			{LeaseID: "lease-1", CardID: "card-0", Priority: 1, MemoryMiB: 2048},
+		},
+	})
+	if plan.Feasible {
+		t.Fatalf("a duplicate lease must not release capacity twice: %+v", plan)
+	}
+}
+
+func TestRequiresExplicitVictimCard(t *testing.T) {
+	unknown := Plan(Request{
+		Pod:  model.Pod{ID: "pod-0", Slices: 1, MemoryMiB: 4096},
+		Card: testCard(0, 4, 0),
+		Victims: []Victim{
+			{LeaseID: "lease-1", Priority: 1, MemoryMiB: 4096, Slices: 1},
+		},
+	})
+	if unknown.Feasible {
+		t.Fatalf("a victim with no card must not be credited to the target card: %+v", unknown)
+	}
+	known := Plan(Request{
+		Pod:  model.Pod{ID: "pod-0", Slices: 1, MemoryMiB: 4096},
+		Card: testCard(0, 4, 0),
+		Victims: []Victim{
+			{LeaseID: "lease-1", CardID: "card-0", Priority: 1, MemoryMiB: 4096, Slices: 1},
+		},
+	})
+	if !known.Feasible {
+		t.Fatalf("a victim on the target card should be feasible: %+v", known)
+	}
+}
+
+func TestRejectsVictimAboveCardCapacity(t *testing.T) {
+	plan := Plan(Request{
+		Pod:  model.Pod{ID: "pod-0", Slices: 1, MemoryMiB: 2048},
+		Card: testCard(0, 4, 0),
+		Victims: []Victim{
+			{LeaseID: "lease-1", CardID: "card-0", Priority: 1, MemoryMiB: 1 << 40, Slices: 1},
+		},
+	})
+	if plan.Feasible {
+		t.Fatalf("a victim larger than the card must be ignored: %+v", plan)
+	}
+}
+
+func TestRejectsRequestAboveCardCapacity(t *testing.T) {
+	plan := Plan(Request{
+		Pod:  model.Pod{ID: "pod-0", Slices: 1, MemoryMiB: 9000},
+		Card: testCard(0, 4, 0),
+		Victims: []Victim{
+			{LeaseID: "lease-1", CardID: "card-0", Priority: 1, MemoryMiB: 4096, Slices: 1},
+		},
+	})
+	if plan.Feasible || plan.Reason != ReasonInsufficientAfterPreemption {
+		t.Fatalf("a request larger than the card must be infeasible: %+v", plan)
+	}
+}
+
+func TestExplicitZeroPriorityDoesNotPreemptEqualPriority(t *testing.T) {
+	plan := Plan(Request{
+		Pod:         model.Pod{ID: "pod-0", Slices: 1, MemoryMiB: 4096},
+		Card:        testCard(0, 4, 0),
+		PrioritySet: true,
+		Victims: []Victim{
+			{LeaseID: "lease-1", CardID: "card-0", Priority: 0, MemoryMiB: 4096, Slices: 1},
+		},
+	})
+	if plan.Feasible {
+		t.Fatalf("an explicit priority-0 preemptor must not displace an equal-priority victim: %+v", plan)
+	}
+
+	negative := Plan(Request{
+		Pod:         model.Pod{ID: "pod-0", Slices: 1, MemoryMiB: 4096},
+		Card:        testCard(0, 4, 0),
+		PrioritySet: true,
+		Victims: []Victim{
+			{LeaseID: "lease-1", CardID: "card-0", Priority: -1, MemoryMiB: 4096, Slices: 1},
+		},
+	})
+	if !negative.Feasible {
+		t.Fatalf("a priority-0 preemptor may displace a negative-priority victim: %+v", negative)
+	}
+}
+
 func TestDoesNotPreemptEqualOrHigherPriority(t *testing.T) {
 	plan := Plan(Request{
 		Pod:  model.Pod{ID: "pod-0", Slices: 1, MemoryMiB: 4096, Priority: 5},
 		Card: testCard(0, 4, 0),
 		Victims: []Victim{
-			{LeaseID: "lease-equal", Priority: 5, MemoryMiB: 4096, Slices: 1},
-			{LeaseID: "lease-higher", Priority: 6, MemoryMiB: 4096, Slices: 1},
+			{LeaseID: "lease-equal", CardID: "card-0", Priority: 5, MemoryMiB: 4096, Slices: 1},
+			{LeaseID: "lease-higher", CardID: "card-0", Priority: 6, MemoryMiB: 4096, Slices: 1},
 		},
 	})
 	if plan.Feasible {
 		t.Fatalf("equal or higher priority victims must not be preempted: %+v", plan)
+	}
+}
+
+func TestGateDisabledIgnoresMarginButNotStale(t *testing.T) {
+	card := testCard(0, 4, 0)
+	fresh := Plan(Request{
+		Pod:  model.Pod{ID: "pod-0", Slices: 1, MemoryMiB: 4096},
+		Card: card,
+		Gate: reconcile.Gate{Disabled: true, MarginMiB: 512},
+		Victims: []Victim{
+			{LeaseID: "lease-1", CardID: "card-0", Priority: 1, MemoryMiB: 4096, Slices: 1},
+		},
+	})
+	if !fresh.Feasible {
+		t.Fatalf("disabled gate should ignore margin for a fresh card: %+v", fresh)
+	}
+	card.Stale = true
+	plan := Plan(Request{
+		Pod:  model.Pod{ID: "pod-0", Slices: 1, MemoryMiB: 4096},
+		Card: card,
+		Gate: reconcile.Gate{Disabled: true, MarginMiB: 512},
+		Victims: []Victim{
+			{LeaseID: "lease-1", CardID: "card-0", Priority: 1, MemoryMiB: 4096, Slices: 1},
+		},
+	})
+	if plan.Feasible || plan.Reason != ReasonStale {
+		t.Fatalf("disabled gate must not plan stale cards that execution rejects: %+v", plan)
+	}
+}
+
+func TestAlreadyFitsDeclaredShortfall(t *testing.T) {
+	card := testCard(4096, 4, 0)
+	card.DeclaredFreeMiB = 1024
+	plan := Plan(Request{
+		Pod:  model.Pod{ID: "pod-0", Slices: 1, MemoryMiB: 2048},
+		Card: card,
+	})
+	if plan.Feasible || plan.Reason != ReasonWouldFailGate {
+		t.Fatalf("already-fits declared shortfall plan = %+v", plan)
 	}
 }
 
@@ -179,7 +307,7 @@ func TestRejectsStaleCard(t *testing.T) {
 		Card: card,
 		Gate: reconcile.Gate{MarginMiB: 512, MaxAgeMillis: 10_000, NowMillis: 10_000},
 		Victims: []Victim{
-			{LeaseID: "lease-1", Priority: 1, MemoryMiB: 4096, Slices: 1},
+			{LeaseID: "lease-1", CardID: "card-0", Priority: 1, MemoryMiB: 4096, Slices: 1},
 		},
 	})
 	if plan.Feasible || plan.Reason != ReasonStale {
