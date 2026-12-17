@@ -107,7 +107,7 @@ func runServe(args []string, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "serve: -audit-compress requires -audit-log and -audit-max-bytes > 0")
 		return 2
 	}
-	if err := validateAdmissionPaths(*journal, *auditLog); err != nil {
+	if err := validateAdmissionPaths(*journal, *auditLog, *snapshot, *snapshotDir, *authConfig, *tlsCert, *tlsKey); err != nil {
 		fmt.Fprintf(stderr, "serve: %v\n", err)
 		return 2
 	}
