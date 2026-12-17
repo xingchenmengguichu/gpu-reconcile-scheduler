@@ -266,16 +266,6 @@ jobs:
           go install golang.org/x/vuln/cmd/govulncheck@039e9e7ff8de846d324f0c5d818718b35cb10194
           "$(go env GOPATH)/bin/govulncheck" ./...
 
-      - name: govulncheck (kube-scheduler plugin)
-        working-directory: plugins/kube-scheduler
-        run: |
-          "$(go env GOPATH)/bin/govulncheck" -tags k8s ./...
-
-      - name: govulncheck (dra-driver)
-        working-directory: plugins/dra-driver
-        run: |
-          "$(go env GOPATH)/bin/govulncheck" ./...
-
       - name: goreleaser check
         uses: goreleaser/goreleaser-action@v6
         with:

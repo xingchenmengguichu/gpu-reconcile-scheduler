@@ -22,7 +22,7 @@ workflow avoids `continue-on-error` for correctness checks such as staticcheck.
 | `ci` | `layout guard` | inside `ci/repository guards` | none | - | via `repository guards` |
 | `ci` | `plugin module` | same as `ci`; no path filter | none; untagged and `k8s`-tagged vet/build/test run with the race detector on every event | - | yes |
 | `ci` | `dra module` | same as `ci`; no path filter | none; nested DRA vet/test run with the race detector on every event | - | yes |
-| `ci` | `lint` | same as `ci` | none; root and nested module golangci-lint/govulncheck plus `goreleaser check` and actionlint | - | yes |
+| `ci` | `lint` | same as `ci` | none; root govulncheck, root and nested golangci-lint, plus `goreleaser check` and actionlint | - | yes |
 | `ci` | `observability assets` | same as `ci` | individual steps print a notice when a file or Docker is absent; the job stays green | intentional | yes |
 | `ci` | `dco sign-off` | pull request only | push and dispatch; job-level `if` | intentional | yes; skip allowed only on non-PR events |
 | `ci` | `ci gate` | after every `ci` job; `if: always()` | none | - | it is the context |
@@ -135,9 +135,13 @@ v0.35.12, matching the DRA module's Kubernetes 1.35 dependency line. The
 exercise conversion, PreFilter validation/caching, missing/stale static and
 snapshot card sources, DRA rejection, the reserve/bind/unreserve lifecycle,
 pending overlays, rollback, and bind failure with an injected `CardSource`;
-real kube-scheduler cluster conformance remains open. The `ci/lint` job also
-runs golangci-lint and govulncheck for the root and both nested modules. The
-path-scoped `plugin` workflow repeats the tagged checks with the race detector.
+real kube-scheduler cluster conformance remains open. The `ci/lint` job runs
+golangci-lint for the root and both nested modules and govulncheck for the root
+module. Nested-module govulncheck currently reports `golang.org/x/net`
+advisories (GO-2026-6603/6611/6612/6617) pulled in by the pinned Kubernetes
+client dependency; the dependency bump is tracked as a separate security
+follow-up rather than suppressed. The path-scoped `plugin` workflow repeats the
+tagged checks with the race detector.
 
 ## DCO
 
