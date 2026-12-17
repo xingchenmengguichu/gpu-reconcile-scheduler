@@ -36,7 +36,8 @@ func (m *Manager) Reserve(pod model.Pod, placement model.Placement, nowMillis in
 }
 
 func (m *Manager) create(pod model.Pod, placement model.Placement, state model.LeaseState, nowMillis int64, requestID, caller string) model.Lease {
-	if nowMillis < 0 {
+	if nowMillis < 0 || pod.ID == "" || pod.Slices < 0 || pod.MemoryMiB < 0 ||
+		pod.Priority < 0 || pod.DeadlineMillis < 0 || placement.CardID == "" {
 		return model.Lease{}
 	}
 	m.mu.Lock()
