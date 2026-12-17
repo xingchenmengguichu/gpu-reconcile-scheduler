@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Validate every ruleset file, check that each required status context is a
-# job name in ci.yml, and check the expected rules for main, dev, and tags.
+# Validate every ruleset file, check that main and dev require the approved
+# status contexts, verify each context is a job name in its workflow, and check
+# the expected rules for main, dev, and tags.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -16,8 +17,6 @@ else
   echo "verify-ruleset: python3 or python is required" >&2
   exit 2
 fi
-
-ci=".github/workflows/ci.yml"
 
 shopt -s nullglob
 files=(.github/rulesets/*.json)
@@ -94,8 +93,12 @@ if target == "branch":
             context = check.get("context")
             if context:
                 found_contexts.append(context)
-    if "ci gate" not in found_contexts:
-        raise SystemExit(f"{path}: the required status checks must include 'ci gate'")
+    expected_contexts = ["ci gate", "dependency review", "codeql gate"]
+    if name in ("main", "dev"):
+        if len(found_contexts) != len(expected_contexts) or sorted(found_contexts) != sorted(expected_contexts):
+            raise SystemExit(
+                f"{path}: required status checks must be exactly: {', '.join(expected_contexts)}"
+            )
     for context in found_contexts:
         print(context)
 
@@ -118,8 +121,18 @@ while IFS= read -r context; do
   context="${context%$'\r'}"
   [[ -z "$context" ]] && continue
   checked=$((checked + 1))
-  if ! grep -Fxq "    name: $context" "$ci"; then
-    echo "verify-ruleset: required context '$context' is not a job name in $ci" >&2
+  case "$context" in
+    "ci gate") workflow=".github/workflows/ci.yml" ;;
+    "dependency review") workflow=".github/workflows/dependency-review.yml" ;;
+    "codeql gate") workflow=".github/workflows/codeql.yml" ;;
+    *)
+      echo "verify-ruleset: required context '$context' has no approved workflow mapping" >&2
+      status=1
+      continue
+      ;;
+  esac
+  if ! grep -Fxq "    name: $context" "$workflow"; then
+    echo "verify-ruleset: required context '$context' is not a job name in $workflow" >&2
     status=1
   fi
 done <"$contexts"

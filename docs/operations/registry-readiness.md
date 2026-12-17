@@ -44,10 +44,10 @@ is:
 
 1. Bump `VERSION` and the synchronized version artifacts (`internal/version/version.go`,
    chart version/appVersion, `values.yaml`, `CITATION.cff`, Kustomize base) in a
-   pull request to `dev`; merge after `ci gate` passes.
+   pull request to `dev`; merge after required checks pass.
 2. Open the release pull request from `dev` to `main` (or `hotfix/*`); the CI
    main pull request source guard rejects other head branches. Wait for
-   `ci gate`, self-review, and merge with a merge commit.
+   required checks, self-review, and merge with a merge commit.
 3. From the updated `main`, create an annotated tag `v$(cat VERSION)` and push
    it. Release tags are annotated and never moved. `hack/verify-release.sh
    --tag "v$(cat VERSION)"` requires the annotated tag, matching
