@@ -120,4 +120,12 @@ remain open (G-26, G-30).
 
 ## Design boundaries
 
-The architecture is deliberately small. It does not model network topology, collective communication, GPU model differences, or multi-node placement. Those are research questions, not implemented features. The claim boundary is in [boundaries.md](../../evidence/boundaries.md).
+The active scheduling path is deliberately small. It does not model network
+topology, collective communication, GPU model differences, or multi-node
+placement, and those remain research questions rather than production
+features. An opt-in, standalone `pkg/topology` library validates a
+caller-declared hierarchy and explicit PCIe/NVLink links and provides
+deterministic integer filtering and ranking for local experiments; it is not
+wired into the gate, scorer, plugin, or partition planner, and it does not
+discover real fabrics. The claim boundary is in
+[boundaries.md](../../evidence/boundaries.md).

@@ -67,9 +67,10 @@ type ExecutionHooks struct {
 // Execute applies a feasible VictimPlan transactionally against exec:
 // preflight validates every victim, then evicts in plan order and binds the
 // incoming pod. If an eviction or bind fails, already evicted capacity and
-// lease state are restored and ExecutionError is returned. The real
-// Kubernetes Eviction API adapter is a caller-supplied ExecutionHooks.Evict
-// implementation; this function does not call a cluster API.
+// lease state are restored and ExecutionError is returned. Callers can inject
+// the local Kubernetes Eviction API HTTP adapter through NewEvictionHook or
+// supply their own ExecutionHooks.Evict implementation; Execute itself does
+// not call a cluster API and no real-cluster conformance is claimed.
 func Execute(exec *execute.Executor, req Request, plan VictimPlan, placement model.Placement, nowMillis int64) (ExecutionResult, error) {
 	return ExecuteWithHooks(exec, req, plan, placement, nowMillis, ExecutionHooks{})
 }
