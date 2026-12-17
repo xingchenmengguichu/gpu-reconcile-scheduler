@@ -1,6 +1,6 @@
 # Experiment methodology
 
-> Status: method for the active repository ｜ last updated: 2026-12-15.
+> Status: method for the active repository ｜ last updated: 2026-12-17.
 >
 > Adapted from the archived `gpu-sched-helper` methodology
 > (`docs/design/benchmark-methodology.md`, `experiment-methodology.md`,
@@ -72,11 +72,29 @@ blocked on hardware and owner approval.
 | Slice fill peak | Peak used slices divided by slice capacity |
 | Memory fill peak | Peak used memory divided by memory capacity |
 | Idle occupancy | Card-seconds held by a live lease with no active work |
-| Fairness deviation | Maximum absolute share error against the target shares |
+| Fairness deviation | Maximum absolute share error of measured active tenant-memory occupancy against arrival-count target shares from the tenant plan (not a memory-demand target); aggregation is defined in each experiment |
 | Decision latency | Wall-clock time for one full decision over the candidate set |
 
 The first eight are deterministic for a fixed trace and implementation; the
 last is a measured quantity and is reported with its platform.
+
+### Percentile definitions
+
+The exact percentile method differs by metric family and is pinned by tests
+rather than unified silently:
+
+- `pkg/replay` JCT and place-tick percentiles use the floor-index quantile
+  `sorted[floor((n-1)q)]`.
+- Experiment trace summaries that compute their own percentiles
+  (`experiments/ledger-wiring`, `experiments/scale-10k`) use the rounded-index
+  quantile `sorted[round((n-1)q)]` (0-based; `math.Round`, half away from zero).
+- Request-latency percentiles in `experiments/admission-load` and
+  `experiments/admission-restart` use nearest-rank
+  `sorted[ceil(q*n)-1]`, clamped to `[0,n-1]`.
+- The upstream comparison protocol uses nearest-rank for p95 decision latency.
+
+Changing one of these definitions changes reported values and requires a rerun
+and evidence update under the methodology rules.
 
 ## 5. Baselines
 

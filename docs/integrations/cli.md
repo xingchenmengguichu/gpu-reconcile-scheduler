@@ -273,6 +273,9 @@ Go client in `pkg/admission/client` wraps these routes (including
 bodies above its 4 MiB bound as `ErrResponseTooLarge`; the tagged
 kube-scheduler adapter can delegate Reserve/PreBind/Unreserve lease ownership
 through `Config.Admission` ([RFC 0002](../rfcs/0002-admission-service-integration.md)).
+The adapter stores create, activate, and abort request ids in `CycleState` and
+reuses the same key on ambiguous retries; ambiguous transition retries require
+the same key, and the adapter's remote pending overlay is per-process.
 Completion stays a workload/controller client call. The service is
 single-writer; it is not a leader election, multi-host fencing, or high
 availability mechanism.

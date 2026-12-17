@@ -1,9 +1,9 @@
 # Dense capacity sweep
 
 This page fixes the capacity-shortfall experiment before any cell runs. The
-criteria, the grid, and the runner are one commit; the result page and its CSV
-are a later commit. Every cell is reported, including cells that contradict a
-hypothesis.
+criteria, the grid, and the runner were frozen together; the result page and
+its CSV are recorded in this repository. Every cell is reported, including
+cells that contradict a hypothesis.
 
 ## Question
 
@@ -60,9 +60,9 @@ Each cell records two admission baselines and two scored paths:
 
 The `scored_off` path is the baseline for the Packing comparison. Deltas are
 computed from unrounded values before formatting. The CSV also carries the
-fairness values (per-tick active tenant-memory occupancy; a blank cell means
-the final window had no active pods); they are descriptive, not part of a
-hypothesis.
+fairness values (per-tick active tenant-memory occupancy in MiB, compared with
+arrival-count target shares from the tenant plan; a blank cell means the final
+window had no active pods); they are descriptive, not part of a hypothesis.
 
 ## Hypotheses and frozen criteria
 

@@ -10,7 +10,7 @@ import (
 )
 
 type cellMetrics struct {
-	seeds, trials, unsafe, band, safe, falseAdmit, falseReject, marginViolation, accepted int
+	seeds, trials, unsafe, band, safe, falseAdmit, falseReject, marginViolation, accepted, h2Violations int
 }
 
 func TestFrozenCriteria(t *testing.T) {
@@ -20,8 +20,15 @@ func TestFrozenCriteria(t *testing.T) {
 		t.Fatal(err)
 	}
 	sum := sha256.Sum256(data)
-	if got := hex.EncodeToString(sum[:]); got != "4052e362e33886d435d1bbebd3cae1031db87908646d2f4f36a9be6889ed0330" {
+	if got := hex.EncodeToString(sum[:]); got != "3d95ce62071f526b7d746c46b4716900b22d80664e3e0b003d00a9409e8e98ca" {
 		t.Fatalf("CSV SHA-256 = %s; rerun the experiment before editing the test", got)
+	}
+	repeat, err := os.ReadFile("data/telemetry-noise-repeat.csv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(data) != string(repeat) {
+		t.Fatal("H5 failed: telemetry-noise.csv and telemetry-noise-repeat.csv differ")
 	}
 	file, err := os.Open(path)
 	if err != nil {
@@ -35,17 +42,18 @@ func TestFrozenCriteria(t *testing.T) {
 	if len(records) != 76 {
 		t.Fatalf("rows = %d, want 76 including header", len(records))
 	}
-	if len(records[0]) != 13 || records[0][0] != "sigma_mib" || records[0][12] != "accept_rate" {
+	if len(records[0]) != 14 || records[0][0] != "sigma_mib" || records[0][12] != "h2_violations" || records[0][13] != "accept_rate" {
 		t.Fatalf("header = %v", records[0])
 	}
 	type key struct{ sigma, margin, age string }
 	rows := make(map[key]cellMetrics, 75)
+	h2Total := 0
 	for _, rec := range records[1:] {
-		if len(rec) != 13 {
+		if len(rec) != 14 {
 			t.Fatalf("row %v has %d columns", rec, len(rec))
 		}
-		nums := make([]int, 9)
-		for i := 0; i < 9; i++ {
+		nums := make([]int, 10)
+		for i := 0; i < 10; i++ {
 			n, err := strconv.Atoi(rec[i+3])
 			if err != nil {
 				t.Fatalf("row %v: %v", rec, err)
@@ -54,7 +62,7 @@ func TestFrozenCriteria(t *testing.T) {
 		}
 		m := cellMetrics{
 			seeds: nums[0], trials: nums[1], unsafe: nums[2], band: nums[3], safe: nums[4],
-			falseAdmit: nums[5], falseReject: nums[6], marginViolation: nums[7], accepted: nums[8],
+			falseAdmit: nums[5], falseReject: nums[6], marginViolation: nums[7], accepted: nums[8], h2Violations: nums[9],
 		}
 		k := key{sigma: rec[0], margin: rec[1], age: rec[2]}
 		rows[k] = m
@@ -64,6 +72,13 @@ func TestFrozenCriteria(t *testing.T) {
 		if m.unsafe+m.band+m.safe != m.trials {
 			t.Fatalf("cell %v regions do not sum to trials", k)
 		}
+		if m.h2Violations != 0 {
+			t.Fatalf("H2 failed: cell %v has %d persisted violations", k, m.h2Violations)
+		}
+		h2Total += m.h2Violations
+	}
+	if h2Total != 0 {
+		t.Fatalf("H2 failed: total persisted h2_violations = %d", h2Total)
 	}
 
 	for _, margin := range []string{"0", "64", "128", "256", "512"} {
