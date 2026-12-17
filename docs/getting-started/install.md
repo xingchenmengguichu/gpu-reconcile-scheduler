@@ -218,8 +218,8 @@ then `kubectl apply -k deploy/kustomize/overlay/dev-admission-hardened`. It
 removes the shared token env, passes `-auth-config`, mounts TLS, and switches
 probes/annotations to HTTPS.
 
-The base uses placeholder image tag `0.0.6`; point your overlay or
-`kubectl set image` at a registry the cluster can pull. Kustomize does not
+The base uses image tag `0.0.7`; no registry image is published, so point your
+overlay or `kubectl set image` at a registry the cluster can pull. Kustomize does not
 annotate the PVC to survive deletion, so back up the journal and audit file
 before removing it. See `deploy/kustomize/admission/README.md` in the
 repository for details and `bash hack/verify-kustomize.sh` for the local render
@@ -271,5 +271,6 @@ admission mode, call `/admit`, `/reserve`, `/complete`, `/abort`, `/activate`,
   above one. The opt-in etcd mode supports multiple replicas with election and
   transaction fencing, but it has local render/unit evidence only; it has not
   been validated on a real cluster and makes no HA claim. No CRD or admission
-  webhook is included; etcd backup/restore replaces journal backup in that
-  mode. See the [roadmap](../../ROADMAP.md).
+  webhook is included. Etcd mode has no shipped backup/restore workflow or
+  shared audit sink yet; stop writers and take an external etcd snapshot you
+  own until those are implemented. See the [roadmap](../../ROADMAP.md).

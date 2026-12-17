@@ -11,7 +11,7 @@ A pull request merges only when:
 - The hand-written diff stays at or below 400 lines, or the pull request explains why it cannot be split.
 - The author signs off (DCO) and the title follows Conventional Commits.
 
-The rulesets on `main` and `dev` require the single `ci gate` context. The workflow map and the skip rules are in [docs/operations/ci.md](../operations/ci.md); the rule sets are in [docs/operations/branch-protection.md](../operations/branch-protection.md).
+The rulesets on `main` and `dev` require `ci gate`, `dependency review`, and the aggregate `codeql gate` contexts (G-11). The workflow map and the skip rules are in [docs/operations/ci.md](../operations/ci.md); the rule sets are in [docs/operations/branch-protection.md](../operations/branch-protection.md).
 
 ## Author checklist
 
