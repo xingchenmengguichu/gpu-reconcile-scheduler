@@ -6,9 +6,9 @@
 
 ## Release sequence (dev -> main -> tag)
 
-1. Land changes on `dev` through pull requests with a green `ci gate`.
+1. Land changes on `dev` through pull requests with green required checks (`ci gate`, `dependency review`, and `codeql gate`).
 2. Bump `VERSION` and synchronize the version artifacts in a pull request to `dev`; merge it after checks pass.
-3. Open the release pull request from `dev` to `main` (or `hotfix/*` for an owner-approved hotfix). The CI main PR source guard rejects other head branches. Wait for `ci gate`, self-review, and merge with a merge commit.
+3. Open the release pull request from `dev` to `main` (or `hotfix/*` for an owner-approved hotfix). The CI main PR source guard rejects other head branches. Wait for the required checks, self-review, and merge with a merge commit.
 4. From the updated `main`, create an annotated tag and push it:
 
    ```bash
@@ -49,7 +49,7 @@ Promotion path: development build, test build, release candidate, final. A hotfi
 
 ## Branch rules
 
-`main` is the release branch; `dev` is the integration branch. Changes reach `dev` through a pull request and move to `main` in a release merge. Both branches require a green `ci gate`, one approval when a second maintainer exists, and no force pushes or deletions. Release tags are annotated and never moved; the tag ruleset blocks deletion and a forced move. The full rule set and the apply command are in [docs/operations/branch-protection.md](docs/operations/branch-protection.md).
+`main` is the release branch; `dev` is the integration branch. Changes reach `dev` through a pull request and move to `main` in a release merge. Both branches require green `ci gate`, `dependency review`, and `codeql gate` checks, one approval when a second maintainer exists, and no force pushes or deletions. Release tags are annotated and never moved; the tag ruleset blocks deletion and a forced move. The full rule set and the apply command are in [docs/operations/branch-protection.md](docs/operations/branch-protection.md).
 
 ## Artifact synchronization
 
@@ -76,7 +76,7 @@ set `image.repository`/`image.tag` to a registry it can pull.
 Owner approval is required before any step that bumps `VERSION`, creates a tag, publishes a release, or pushes an image.
 
 1. Confirm the release branch and a clean working tree, and confirm owner approval for the release (version, unpause, and scope).
-2. Bump `VERSION` according to the policy. Pre-1.0, increment the patch number. Update the synchronized version artifacts (`internal/version/version.go`, chart version/appVersion, `values.yaml`, `CITATION.cff`, Kustomize base) and the changelog, and land them through a `dev` pull request with green `ci gate`.
+2. Bump `VERSION` according to the policy. Pre-1.0, increment the patch number. Update the synchronized version artifacts (`internal/version/version.go`, chart version/appVersion, `values.yaml`, `CITATION.cff`, Kustomize base) and the changelog, and land them through a `dev` pull request with green required checks.
 3. Run the full gate and dry-run preconditions:
 
 ```bash
@@ -86,7 +86,7 @@ bash test/release/run.sh
 ```
 
    The `release-dry-run` workflow exercises single-platform `linux/amd64` packaging on release-input pull requests; it is packaging evidence only, not a signed release.
-4. Open the release pull request from `dev` to `main` (or `hotfix/*`). The CI main pull request source guard rejects other head branches. Wait for `ci gate`, self-review, and merge with a merge commit.
+4. Open the release pull request from `dev` to `main` (or `hotfix/*`). The CI main pull request source guard rejects other head branches. Wait for the required checks, self-review, and merge with a merge commit.
 5. From the updated `main`, create the annotated tag and push it:
 
    ```bash

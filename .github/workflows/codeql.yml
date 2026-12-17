@@ -62,3 +62,21 @@ jobs:
         uses: github/codeql-action/analyze@107d1bed955603d0450c957e04541fd3660ec063 # v3
         with:
           category: /language:go-${{ matrix.module }}
+
+  gate:
+    name: codeql gate
+    needs: analyze
+    if: always()
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - name: Require all CodeQL analyses to succeed
+        env:
+          ANALYZE_RESULT: ${{ needs.analyze.result }}
+        run: |
+          if [ "$ANALYZE_RESULT" != "success" ]; then
+            echo "CodeQL analyze result: $ANALYZE_RESULT" >&2
+            exit 1
+          fi

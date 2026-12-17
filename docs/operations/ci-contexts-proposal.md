@@ -1,29 +1,33 @@
-# CI contexts and ruleset proposal (owner decision packet)
+# CI contexts and ruleset decision record
 
-> Status: owner decision packet ｜ last updated: 2026-12-17.
+> Status: owner-approved decision, workflow and ruleset files updated; live
+> ruleset application recorded in the gap register ｜ last updated: 2026-12-17.
 >
-> This is a proposal only. The active workflows, required contexts, and GitHub
-> rulesets have not been changed. Applying a ruleset or making optional checks
-> required needs the owner's approval.
+> The owner approved the three required contexts on 2026-12-17:
+> `ci gate`, `dependency review`, and `codeql gate`. The aggregate `codeql gate` job and
+> ruleset JSON files are updated in the repository; the live rulesets must
+> match them before G-11 closes.
 
 ## Current state
 
-`ci gate` is the single required aggregate context for `main` and `dev`. It
-aggregates `build and test`, `repository guards`, `plugin module`,
-`dra module`, `lint`, `observability assets`, and `dco sign-off`, and it now
-fails on any unexpected `skipped` result; only `dco sign-off` may skip, and
-only on a non-pull-request event.
+`main` and `dev` require `ci gate`, `dependency review`, and `codeql gate`.
+`ci gate` aggregates `build and test`, `repository guards`, `plugin module`,
+`dra module`, `lint`, `observability assets`, and `dco sign-off`, and fails on
+any unexpected `skipped` result; only `dco sign-off` may skip, and only on a
+non-pull-request event. `dependency review` runs on every pull request.
+`codeql gate` is the aggregate job over the root, kube-scheduler, and DRA analyses
+in `codeql.yml`; it succeeds only when every matrix analysis succeeds.
 
 `repository guards` includes the main pull request source guard: a pull request
 into `main` must come from `dev` or a `hotfix/*` branch. This is a CI-side
-backstop; the ruleset JSON files are unchanged and no live ruleset was applied.
+backstop; the ruleset source guard is not changed by it.
 
 Other workflows and current boundaries:
 
 | Workflow | Pull-request trigger | Current status |
 |---|---|---|
-| `dependency review` | every pull request, no path filter | Runs on every pull request; not required |
-| `codeql` | pull requests and pushes to `main`/`dev`, weekly schedule, no path filter | Runs on every pull request; not required |
+| `dependency review` | every pull request, no path filter | Runs on every pull request; required |
+| `codeql` | pull requests and pushes to `main`/`dev`, weekly schedule, no path filter | `codeql gate` aggregate gate runs on every pull request; required |
 | `e2e` | path-filtered (`opened`, `synchronize`, `reopened`, `labeled`); no run when paths do not match; steps skip with a notice if Docker/kind is unavailable | Optional; not required |
 | `dra-e2e` | path-filtered (`opened`, `synchronize`, `reopened`); no run when paths do not match; steps skip with a notice if Docker/kind is unavailable | Optional; not required |
 | `scorecard` | no pull-request trigger (branch-protection rule, weekly schedule, push to `main`) | Optional; cannot be a PR required context without a trigger change |
@@ -38,22 +42,21 @@ project has one maintainer.
 `.github/CODEOWNERS` routes review and path ownership, but
 `require_code_owner_review` is false while solo.
 
-## Recommendation (for owner approval, not applied)
+## Owner decision (approved 2026-12-17)
 
-1. Keep `ci gate` as the single required aggregate context for the jobs in
-   `ci.yml`. Do not add individual `ci` jobs as separate required contexts; add
-   new correctness checks to the gate dependency list instead.
-2. Recommend adding `dependency review` and CodeQL as always-on required
-   contexts. Both already run on every pull request to `main` and `dev` with no
-   path filter or documented skip. CodeQL reports three matrix job names
-   (`analyze go (root)`, `analyze go (kube-scheduler)`,
-   `analyze go (dra-driver)`); require all three, or add one aggregate gate
-   job in `codeql.yml` first if a single CodeQL context is preferred.
+1. Keep `ci gate` as the required aggregate context for the jobs in `ci.yml`.
+   Do not add individual `ci` jobs as separate required contexts; add new
+   correctness checks to the gate dependency list instead.
+2. Require `dependency review` and `codeql gate` as always-on contexts alongside
+   `ci gate`. Both run on every pull request to `main` and `dev` with no path
+   filter or documented skip. `codeql gate` is one aggregate job in `codeql.yml`
+   that fails unless every root, kube-scheduler, and DRA matrix analysis
+   succeeds, rather than requiring three matrix job names.
 3. Keep path-filtered `e2e` and `dra-e2e` optional with an explicit accepted
    risk: a pull request that does not match their path filters has no kind e2e
    result at all, and a matching pull request can report green while Docker or
-   kind steps skip with a notice. `ci gate` does not cover cluster behavior.
-   The owner accepts that residual risk and relies on manual
+   kind steps skip with a notice. The required contexts do not cover cluster
+   behavior. The owner accepts that residual risk and relies on manual
    `workflow_dispatch` before a release or when changing kind/DRA paths. If a
    reliable always-on runner is available later, move the check into `ci gate`
    rather than requiring a path-filtered workflow.
@@ -63,27 +66,23 @@ project has one maintainer.
    Do not enable `require_code_owner_review` while solo. Revisit approvals
    (1, or 2 for interface, dependency, or security changes), CODEOWNERS
    enforcement, and the required context list when a second maintainer joins.
-6. Apply any accepted change as one owner-approved ruleset/CI update; do not
-   bundle a release, tag, or registry action with it.
+6. Apply the ruleset change separately from any release, tag, or registry
+   action. The owner-approved workflow/rule files must be merged to `dev`
+   before the live rulesets are applied; `hack/verify-ruleset.sh` asserts the
+   exact three-context set and maps each context to its workflow file.
 
-Implementation note for an owner-approved change: `hack/verify-ruleset.sh`
-currently asserts that every required context is a job name in `ci.yml` and
-that required approvals are 0 while solo. Changing the required contexts or
-approval policy requires updating that check (or moving/aggregating the checks
-in `ci.yml`) together with `.github/rulesets/main.json`, `.github/rulesets/dev.json`,
-the branch-protection page, and the CI map.
+## Acceptance criteria
 
-## Acceptance criteria for a future owner-approved change
-
-- Every required check runs on every pull request to `main` and `dev`, or the
-  rule is documented as an intentional skip with a visible notice.
+- Every required check runs on every pull request to `main` and `dev`, with no
+  path filter or intentional skip.
 - `hack/verify-ruleset.sh` passes and the live ruleset matches the repository
   file after the owner applies it.
 - The branch-protection page and CI map are updated in the same change.
-- No release, tag, or registry change is bundled with a ruleset decision.
+- No release, tag, or registry change is bundled with the ruleset decision.
 
 ## What is not done
 
-No workflow, ruleset, branch hygiene deletion, or approval-policy change is
-applied by this page. The ruleset JSON files were not edited. G-11 remains
-in progress until the owner approves the specific context/ruleset change.
+Branch hygiene deletions and approval-policy changes are separate owner
+decisions; 0 approvals and CODEOWNERS routing remain in force. G-11 closes only
+after the live `main` and `dev` rulesets are verified to match the repository
+files.
