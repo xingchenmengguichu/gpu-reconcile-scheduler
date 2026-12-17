@@ -26,18 +26,44 @@ type Executor struct {
 // Executor.WithTransaction. Methods on Tx mutate without re-acquiring the
 // mutex; they must only be used inside the callback passed to WithTransaction.
 type Tx struct {
-	e *Executor
+	e         *Executor
+	admitted  int
+	reclaimed int
+	events    []model.Event
 }
 
 // WithTransaction runs fn while holding the executor's transaction mutex.
 // Every mutating Executor method takes the same mutex, so lifecycle work either
 // completes before fn starts or blocks until fn finishes. Callers should use
 // the supplied Tx for mutations inside fn instead of calling Executor methods,
-// which would deadlock.
+// which would deadlock. Recorder counters and events from Tx mutations are
+// buffered until fn succeeds so a rolled-back transaction leaves no eviction
+// or admission accounting behind.
 func (e *Executor) WithTransaction(fn func(*Tx) error) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	return fn(&Tx{e: e})
+	tx := &Tx{e: e}
+	err := fn(tx)
+	if err != nil {
+		return err
+	}
+	tx.flush()
+	return nil
+}
+
+func (tx *Tx) flush() {
+	if tx.e == nil || tx.e.Recorder == nil {
+		return
+	}
+	for i := 0; i < tx.admitted; i++ {
+		tx.e.Recorder.Admitted()
+	}
+	for i := 0; i < tx.reclaimed; i++ {
+		tx.e.Recorder.Reclaimed()
+	}
+	for _, event := range tx.events {
+		tx.e.Recorder.Record(event)
+	}
 }
 
 // Executor returns the underlying executor while the transaction lock is held.
@@ -48,12 +74,30 @@ func (tx *Tx) Executor() *Executor { return tx.e }
 
 // Bind applies a placement and opens an active lease inside a transaction.
 func (tx *Tx) Bind(pod model.Pod, placement model.Placement, nowMillis int64) model.Lease {
-	return tx.e.bindLocked(pod, placement, nowMillis)
+	e := tx.e
+	if nowMillis < 0 || !e.placementMatches(placement) {
+		return model.Lease{}
+	}
+	if _, ok := e.Directory.TryBind(placement.CardID, pod); !ok {
+		return model.Lease{}
+	}
+	l := e.Leases.Acquire(pod, placement, nowMillis)
+	tx.admitted++
+	tx.events = append(tx.events, model.Event{Kind: "bind", PodID: pod.ID, CardID: placement.CardID, AtMillis: nowMillis})
+	return l
 }
 
 // Evict releases an active lease and returns its capacity inside a transaction.
 func (tx *Tx) Evict(leaseID, reason string, nowMillis int64) bool {
-	return tx.e.evictLocked(leaseID, reason, nowMillis)
+	e := tx.e
+	l, ok := e.Leases.Claim(leaseID, []model.LeaseState{model.LeaseActive}, model.LeaseFailed, nowMillis)
+	if !ok {
+		return false
+	}
+	e.releaseCapacity(l)
+	tx.reclaimed++
+	tx.events = append(tx.events, model.Event{Kind: "evict", PodID: l.PodID, CardID: l.Placement.CardID, AtMillis: nowMillis, Detail: reason})
+	return true
 }
 
 // RestoreLeases replaces the in-memory lease set inside a transaction. It is
