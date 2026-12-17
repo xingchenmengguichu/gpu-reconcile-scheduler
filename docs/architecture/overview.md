@@ -18,7 +18,7 @@ The repository separates the scheduling loop into seven stages. Each stage has o
 | Reclaim | `pkg/lease`, `pkg/execute` | Track five lease states; expire idle active leases and return their capacity | The executor returns capacity in the same operation |
 | Evaluate | `pkg/evaluate` | Record audit events and aggregate metrics | Keep the event |
 
-The domain types live in `pkg/model/types.go`. The interfaces live in `pkg/model/interfaces.go` and are documented in [interfaces/README.md](../interfaces/README.md). The cumulative fairness ledger is in `pkg/ledger`; it is a policy library used by the reference simulator and exporter, not one of the seven stage interfaces, and no HTTP or plugin adapter consumes it yet.
+The domain types live in `pkg/model/types.go`. The interfaces live in `pkg/model/interfaces.go` and are documented in [interfaces/README.md](../interfaces/README.md). The cumulative fairness ledger is in `pkg/ledger`; it is a policy library used by the reference simulator and exporter, not one of the seven stage interfaces, and no HTTP or plugin adapter consumes it yet. Gang placement (`pkg/gang`), opt-in idle CUSUM (`pkg/execute.IdleCUSUM`), and cross-channel trust checks (`pkg/trust`) follow the same library/opt-in boundary; [ADR 0005](../adr/0005-local-gap-scope.md) (Proposed) records the scope decision and G-98 remains open.
 
 ## Control flow
 
@@ -97,11 +97,13 @@ in place.
 | HTTP decision service | Beta | Card-based filter, prioritize, and preemption planning; no bind |
 | Admission service | Beta | Single-writer journal-backed HTTP API in `pkg/admission` (`serve`); trusted snapshots, named callers/tenant allow-lists, create/transition `request_id` idempotency, persisted lifecycle, reclaim/retention, bounded rotatable audit log, offline backup/verify/restore, Go client/adapter lease delegation, metrics, Helm/kustomize PVC and named-caller/TLS overlays; no HA or device enforcement |
 | Standard kube-scheduler extender | Beta | `/extender/{filter,prioritize,preempt}`; node-level; needs a telemetry snapshot; no device enforcement |
-| Gang and preemption planning | Beta | `pkg/gang` all-or-none planning; `pkg/preempt` planner plus transactional executor over injected eviction/bind hooks; no real Eviction API client |
+| Gang and preemption planning | Beta | `pkg/gang` all-or-none planning; `pkg/preempt` planner plus transactional executor over injected eviction/bind hooks and a local HTTP `policy/v1` Eviction client adapter with `httptest` tests; no kind/cluster Eviction conformance; library/planner boundary per [ADR 0005](../adr/0005-local-gap-scope.md) (Proposed) |
+| Topology model | Prototype (opt-in) | `pkg/topology` validates a caller-declared Node -> Switch -> Rack -> Domain hierarchy and explicit PCIe/NVLink links, filters constraints, and ranks with deterministic int64 scores; not wired into the default scheduler; no fabric discovery or collective model |
 | CLI and MCP | Beta | `cmd/gpu-reconcile-scheduler`; read-only MCP tools plus `recover` and the single-writer `serve` admission API |
-| Operator console | Beta | Separate admin listener; disabled by default |
+| Operator console | Beta | Separate admin listener (disabled by default) serving an embedded static console: session-only token, gate/margin/age/weight switches with non-optimistic partial PUTs, audit view, responsive/accessible light-dark UI; single-admin last-write-wins, no roles or ETag concurrency |
 | Observability | Beta | Prometheus, Alertmanager, Grafana, file telemetry |
-| kube-scheduler framework adapter | Alpha | Tagged adapter implements PreFilter validation/caching, Filter/Score/Reserve/PreBind/Unreserve/Bind with an injected CardSource; no real cluster conformance or device enforcement |
+| Partition planner | Prototype | `plugins/partition` JSON inventory to placement plan using shared gang/feasibility libraries; planner-only, no DRA ResourceSlice/CDI/device-node/MIG/kubelet/bind/persistence; not a deployable runtime component (G-99 open; [ADR 0005](../adr/0005-local-gap-scope.md) Proposed) |
+| kube-scheduler framework adapter | Alpha | Tagged adapter implements PreFilter validation/caching, Filter/Score/Reserve/PreBind/Unreserve/Bind with an injected CardSource; no real cluster conformance or device enforcement; framework/library-only boundary with no standalone scheduler binary (a separate local HTTP Eviction client adapter is `httptest`-only; G-100 open; [ADR 0005](../adr/0005-local-gap-scope.md) Proposed) |
 
 The extender is a separate process. It serves a card-based API for a caller that
 already knows the cards, and the standard kube-scheduler extender protocol under
@@ -116,7 +118,11 @@ delegate Reserve/PreBind/Unreserve lease ownership to the separate `serve`
 process through `AdmissionClient` (G-43). The `serve` process owns the
 single-writer journaled admission API, optional durable audit log, and HTTP
 client; real kube-scheduler cluster conformance, device enforcement, and HA
-remain open (G-26, G-30).
+remain open (G-26, G-30). Per [ADR 0005](../adr/0005-local-gap-scope.md)
+(Proposed), the adapter stays a framework/library boundary without a standalone
+scheduler binary; the local HTTP Eviction client adapter is `httptest`-only and
+has no kind/cluster conformance (G-100 open), and admission keeps the documented
+shared-token compatibility path and prototype hardening limits.
 
 ## Design boundaries
 

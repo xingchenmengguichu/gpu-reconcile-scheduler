@@ -1,6 +1,6 @@
 # Experiment methodology
 
-> Status: method for the active repository ｜ last updated: 2026-12-17.
+> Status: method for the active repository ｜ last updated: 2026-12-18.
 >
 > Adapted from the archived `gpu-sched-helper` methodology
 > (`docs/design/benchmark-methodology.md`, `experiment-methodology.md`,
@@ -123,3 +123,31 @@ hardware, and must use the same metric definitions.
   one card is not a cluster; a mechanism difference is not an upstream win.
 - The archived 146-class audit and 20-seed results remain archive evidence.
   If they are cited, label them with the archive commit and path.
+
+## 7. Evidence metadata, repeat artifacts, and raw logs
+
+- Frozen artifacts are immutable: do not rewrite a committed CSV, pinned hash,
+  or log excerpt to add metadata or update a version label. Record provenance in
+  a dated note and perform any refresh as a genuine new run.
+- Record the source commit and date with every result; record `go version`,
+  `GOOS`, `GOARCH`, `CPU`, and quiet-window status for measured/wall-clock
+  quantities. Among the checked-in experiment CSVs, admission-load,
+  admission-restart, and scale-10k latency files already include
+  `go_version`/`goos`/`goarch`/`cpu`; deterministic simulator CSVs do not carry
+  environment columns, and no checked-in CSV carries commit/date columns. Their
+  frozen bytes stay unchanged and metadata is noted out-of-band; future CSVs
+  should include these fields or a sidecar.
+- A deterministic experiment that claims a byte-identical repeat must check in
+  the repeat artifact and pin it. If the repeat artifact is missing, the page
+  says so instead of copying the current file. The dense capacity/sensitivity
+  pages currently record this check-in gap (G-101, 2026-12-18).
+- Raw-log excerpts name the fixture/version/date that produced them. If the page
+  claim is newer than the excerpt, label the excerpt historical and mark the
+  refresh pending. Summary pages link the raw artifact or workflow log and do
+  not present a summary as a raw transcript. The observability workflow uploads
+  `observability-smoke.log` as the `observability-live-logs` artifact; the page
+  currently summarizes it (G-101).
+- Proposed scope is in [ADR 0005](../adr/0005-local-gap-scope.md) (Proposed);
+  G-101 remains open until the DRA 1.35 excerpt, dense repeat artifacts, metadata
+  fields/sidecars, and durable raw-log capture are refreshed or provided by
+  genuine runs.

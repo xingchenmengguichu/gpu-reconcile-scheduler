@@ -82,6 +82,11 @@ Reading:
 - **Packing stays marginal in magnitude, not in sign.** The peak slice delta ranges from −0.625 to +0.312 pp; the memory delta from −0.234 to +0.391 pp. The sign depends on the cell, so the center cell's +0.2 pp is illustrative, not universal. At 120 cards with a 256 or 512 MiB hold there is slack and Packing has no effect at all.
 - **Margin does not bind in this grid.** Margins 64, 128, and 256 produce identical start counts, failures, and peaks in every cell. This supports H3, but it is a weak test because no cell reaches a capacity shortfall where the margin could reject a pod. Placement latency is not measured here.
 
+## Provenance notes
+
+- The current frozen CSV was last updated in commit `386b5bb` (2026-12-17) and is pinned by `TestFrozenCriteria` (SHA-256 `4757aef7c35007c7d0aaca39bd4ca3ace296bd6b530c4837f2d74d4e1bfa9941`). This deterministic simulator CSV has no wall-clock or host-measurement fields.
+- Validity check V1 (two consecutive byte-identical runs) was checked during the registered sweep, but a separate repeat CSV is not checked into `data/`; adding one requires a genuine rerun and remains open under G-101 (see [ADR 0005](../docs/adr/0005-local-gap-scope.md), Proposed). Do not copy the current file as a repeat artifact. The CSV has no commit/date/environment columns; changing its bytes would invalidate the pinned hash.
+
 ## Boundary
 
 - Synthetic and deterministic. No cluster, no GPU, no wall-clock. Declared failures are modeled admission failures, not container crashes.

@@ -21,7 +21,14 @@ and tests both the untagged and `k8s`-tagged forms.
 
 `pkg/plugin` remains the scheduler-agnostic lifecycle and the source of
 `Filter`/`Score`/`Reserve`/`PreBind`/`Unreserve`/`Abort`/`Bind`. The adapter
-never imports a Kubernetes client; binding is an injected callback.
+never imports a Kubernetes client; binding is an injected callback. This module
+is a framework plugin library, not a standalone scheduler binary. A separate
+local HTTP `policy/v1` Eviction client adapter and `NewEvictionHook` bridge live
+in `pkg/preempt` with `httptest` coverage; they load no kubeconfig or
+service-account credentials and have no kind/cluster conformance.
+[ADR 0005](../../docs/adr/0005-local-gap-scope.md) (Proposed, G-100 open) keeps
+this framework/library boundary while real kube-scheduler cluster conformance
+remains G-30.
 
 ## Card source
 

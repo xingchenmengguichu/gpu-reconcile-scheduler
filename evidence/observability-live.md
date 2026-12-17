@@ -61,6 +61,12 @@ the Grafana dashboard is not provisioned, or the test alert is not delivered.
   backend/Helm render/direct adapter tests do not validate this stack.
 - The workflow is not part of `ci gate`; the static guards in `ci gate` remain
   separate from this live run.
+- Raw log provenance: `.github/workflows/observability-live.yml` uploads the
+  full `observability-smoke.log` as the `observability-live-logs` artifact; this
+  repository does not store that raw log. The Result block above is the summary
+  printed by `hack/observability-smoke.sh`, not a full transcript. Keeping a
+  durable raw-log snapshot or explicit artifact-retention policy remains open
+  under G-101 (see [ADR 0005](../docs/adr/0005-local-gap-scope.md), Proposed).
 
 ## Reproduce
 

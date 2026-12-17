@@ -10,6 +10,7 @@ An Architecture Decision Record (ADR) records a decision that changes an interfa
 | [0002](0002-seven-narrow-interfaces.md) | Seven narrow interfaces | Accepted |
 | [0003](0003-lease-terminal-state.md) | Lease as an occupancy contract | Accepted |
 | [0004](0004-etcd-authority-audit-backup-boundaries.md) | Etcd authority, audit, and backup boundaries | Accepted |
+| [0005](0005-local-gap-scope.md) | Local gap scope: opt-in mechanisms, partition, adapter/eviction, and evidence upkeep | Proposed |
 
 ## Format
 

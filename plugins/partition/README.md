@@ -2,6 +2,11 @@
 
 Status: **planner prototype; DRA ResourceSlice and CDI preparation are not implemented**. The command reads a card and pod inventory, plans a first-fit
 placement for the group, and prints the plan. It is not a device plugin.
+Scope is planner-only per [ADR 0005](../../docs/adr/0005-local-gap-scope.md)
+(Proposed, G-99 open): release tooling can currently build a partition image
+from this command, but it is not a deployable runtime component; removing it
+from the release image list or explicitly labeling it prototype-only remains an
+open owner follow-up.
 
 ## Run
 
