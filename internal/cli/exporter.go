@@ -30,6 +30,14 @@ func runExporter(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "exporter: -interval must be > 0")
 		return 2
 	}
+	if *maxAge < 0 {
+		fmt.Fprintln(stderr, "exporter: -max-age must be >= 0")
+		return 2
+	}
+	if *maxAge > 0 && maxAge.Milliseconds() == 0 {
+		fmt.Fprintln(stderr, "exporter: -max-age must be 0 or at least 1ms")
+		return 2
+	}
 
 	registry := metrics.New()
 	var ready atomic.Bool

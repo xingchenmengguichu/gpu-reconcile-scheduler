@@ -151,6 +151,9 @@ func (c Config) Validate() error {
 	if c.Telemetry.MaxAge < 0 {
 		return fmt.Errorf("config: telemetry.max_age must be >= 0")
 	}
+	if c.Telemetry.MaxAge > 0 && c.Telemetry.MaxAge.Milliseconds() == 0 {
+		return fmt.Errorf("config: telemetry.max_age must be 0 or at least 1ms")
+	}
 	if c.Telemetry.SampleInterval <= 0 {
 		return fmt.Errorf("config: telemetry.sample_interval must be > 0")
 	}
