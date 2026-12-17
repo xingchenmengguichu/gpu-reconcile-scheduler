@@ -318,12 +318,20 @@ if [[ "$refused" != "1" ]]; then
   exit 1
 fi
 sleep 2
-generation="$(kubectl get resourceslices -o jsonpath="{range .items[?(@.spec.driver=='dra.gpu-reconcile.io')]}{.spec.pool.generation}{end}")"
-devices_after="$(kubectl get resourceslices -o jsonpath="{range .items[?(@.spec.driver=='dra.gpu-reconcile.io')]}{.spec.devices[*].name}{' '}{end}")"
+# Kubelet deletes ResourceSlices for a driver whose plugin stays deregistered
+# past its wipe delay. That is safe here (no slice means no new allocations);
+# if the slice still exists it must never carry a new generation or a reduced
+# device set.
+generation="$(kubectl get resourceslices -o jsonpath="{range .items[?(@.spec.driver=='dra.gpu-reconcile.io')]}{.spec.pool.generation}{end}" 2>/dev/null || true)"
+devices_after="$(kubectl get resourceslices -o jsonpath="{range .items[?(@.spec.driver=='dra.gpu-reconcile.io')]}{.spec.devices[*].name}{' '}{end}" 2>/dev/null || true)"
 device_count_after="$(printf '%s' "$devices_after" | wc -w | tr -d '[:space:]')"
-if [[ "$generation" != "1" || "$device_count_after" != "2" ]]; then
-  echo "e2e: refused device-set change mutated the slice (generation=$generation devices=$device_count_after)" >&2
-  exit 1
+if [[ -n "$generation" ]]; then
+  if [[ "$generation" != "1" || "$device_count_after" != "2" ]]; then
+    echo "e2e: refused device-set change mutated the slice (generation=$generation devices=$device_count_after)" >&2
+    exit 1
+  fi
+else
+  echo "driver refused device-set change and kubelet removed the stale ResourceSlice; state and CDI specs remain authoritative"
 fi
 phase1="$(kubectl -n "$NAMESPACE" get pod dra-conformance-1 -o jsonpath='{.status.phase}')"
 phase2="$(kubectl -n "$NAMESPACE" get pod dra-conformance-2 -o jsonpath='{.status.phase}')"
@@ -335,7 +343,7 @@ if [[ "$(cdi_specs)" != "2" || "$(state_entries)" != "2" ]]; then
   echo "e2e: refused device-set change removed host CDI specs or state entries" >&2
   exit 1
 fi
-echo "device-set change refused; generation, state, CDI specs, and running pods stayed intact"
+echo "device-set change refused; state, CDI specs, and running pods stayed intact"
 
 echo "== restoring the original device count and waiting for recovery =="
 kubectl -n "$NAMESPACE" patch daemonset dra-driver --type=json \

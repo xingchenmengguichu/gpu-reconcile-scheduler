@@ -116,7 +116,10 @@ func SliceName(driverName, nodeName string) string {
 // When prepared-claim state is attached, Publish fails closed before changing
 // the pool or slice if any prepared claim exists and cannot be recovered at
 // the target generation/device set. It never drops old-generation state or
-// CDI specs to make a device-set change succeed.
+// CDI specs to make a device-set change succeed. If kubelet removed the
+// ResourceSlice after the plugin stayed deregistered (a normal DRA lifecycle),
+// Publish rebuilds it at the common generation recorded by the prepared claims
+// when the desired device set still contains every recorded device.
 func (p *Publisher) Publish(ctx context.Context) error {
 	p.mu.Lock()
 	devices := append([]resourceapi.Device(nil), p.devices...)
@@ -160,7 +163,18 @@ func (p *Publisher) Publish(ctx context.Context) error {
 			reason = "adopted stored pool generation"
 		}
 	} else if len(entries) > 0 {
-		return fmt.Errorf("publisher: %d prepared claim(s) are recorded but ResourceSlice %s is missing; refusing to publish a fresh pool", len(entries), p.sliceName)
+		recordedGeneration, err := preparedGeneration(entries)
+		if err != nil {
+			return err
+		}
+		if recordedGeneration < generation {
+			return fmt.Errorf("publisher: %d prepared claim(s) are recorded at generation %d but the allocator is already at generation %d; refusing to rebuild a lower generation", len(entries), recordedGeneration, generation)
+		}
+		target = recordedGeneration
+		if target > generation {
+			replace = true
+			reason = "rebuilt missing ResourceSlice at recorded generation"
+		}
 	}
 	if len(entries) > 0 {
 		if err := p.validatePreparedEntries(entries, target, devices); err != nil {
@@ -188,6 +202,25 @@ func (p *Publisher) Publish(ctx context.Context) error {
 	}
 	p.log.Info("published ResourceSlice", "slice", p.sliceName, "node", p.nodeName, "generation", generation, "devices", len(devices))
 	return nil
+}
+
+// preparedGeneration returns the single positive generation shared by all
+// prepared-claim entries. Mixed or non-positive generations cannot safely
+// rebuild a missing pool.
+func preparedGeneration(entries []StateEntry) (int64, error) {
+	if len(entries) == 0 {
+		return 0, nil
+	}
+	generation := entries[0].Generation
+	if generation <= 0 {
+		return 0, fmt.Errorf("publisher: prepared claim %s has invalid generation %d; refusing to rebuild a missing ResourceSlice", entries[0].ClaimUID, generation)
+	}
+	for _, entry := range entries[1:] {
+		if entry.Generation != generation {
+			return 0, fmt.Errorf("publisher: prepared claims span generations %d and %d; refusing to rebuild a missing ResourceSlice", generation, entry.Generation)
+		}
+	}
+	return generation, nil
 }
 
 func (p *Publisher) validatePreparedEntries(entries []StateEntry, generation int64, devices []resourceapi.Device) error {
