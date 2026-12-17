@@ -3,25 +3,33 @@ name: dra-e2e
 # DRA conformance on a single-node kind cluster. Optional and not part of the
 # required ci gate: the driver is a fixture with synthetic devices, and the
 # run needs Docker plus a kind node image. Path filters mean GitHub shows no
-# run at all when no matching file changed; dispatch manually or add the
-# `dra-e2e` label to force a run.
+# run at all when no matching file changed; adding a label does not bypass
+# path filters, so use workflow_dispatch to force a run.
 on:
   push:
     branches: [main]
     paths:
       - "plugins/dra-driver/**"
       - "pkg/dra/**"
+      - "pkg/model/**"
       - "deploy/dra/**"
       - "deploy/images/Dockerfile.dra-driver"
+      - "deploy/images/Dockerfile.dra-workload"
+      - "go.mod"
+      - "go.sum"
       - "test/e2e/dra/**"
       - ".github/workflows/dra-e2e.yml"
   pull_request:
-    types: [opened, synchronize, reopened, labeled]
+    types: [opened, synchronize, reopened]
     paths:
       - "plugins/dra-driver/**"
       - "pkg/dra/**"
+      - "pkg/model/**"
       - "deploy/dra/**"
       - "deploy/images/Dockerfile.dra-driver"
+      - "deploy/images/Dockerfile.dra-workload"
+      - "go.mod"
+      - "go.sum"
       - "test/e2e/dra/**"
       - ".github/workflows/dra-e2e.yml"
   workflow_dispatch:

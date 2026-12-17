@@ -42,6 +42,8 @@ kind: Pod
 metadata:
   name: dra-conformance-1
   namespace: dra-driver
+  labels:
+    app: dra-conformance
 spec:
   restartPolicy: Never
   resourceClaims:
@@ -60,6 +62,8 @@ kind: Pod
 metadata:
   name: dra-conformance-2
   namespace: dra-driver
+  labels:
+    app: dra-conformance
 spec:
   restartPolicy: Never
   resourceClaims:
@@ -78,6 +82,8 @@ kind: Pod
 metadata:
   name: dra-conformance-3
   namespace: dra-driver
+  labels:
+    app: dra-conformance
 spec:
   restartPolicy: Never
   resourceClaims:

@@ -275,8 +275,12 @@ filter() {
 
 sleep 1
 free_response="$(filter "$(pod_body collector-free)")"
-if ! printf '%s' "$free_response" | grep -q "\"$node_name\""; then
+if ! printf '%s' "$free_response" | grep -Fq "\"NodeNames\":[\"$node_name\"]"; then
   echo "e2e: the free snapshot did not admit the node: $free_response" >&2
+  exit 1
+fi
+if printf '%s' "$free_response" | grep -Fq 'measured_shortfall'; then
+  echo "e2e: the free snapshot response also contained a rejection: $free_response" >&2
   exit 1
 fi
 echo "e2e: the free snapshot admits the node"
