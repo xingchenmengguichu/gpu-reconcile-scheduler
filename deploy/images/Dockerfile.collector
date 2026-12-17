@@ -10,7 +10,7 @@ COPY . .
 RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" \
     -o /out/gpu-reconcile-scheduler ./cmd/gpu-reconcile-scheduler
 
-FROM nvidia/cuda:12.4.0-base-ubuntu22.04@sha256:80d4d9ac041242f6ae5d05f9be262b3374e0e0b8bb5a49c6c3e94e192cde4a44
+FROM nvidia/cuda:13.5.1-base-ubuntu22.04@sha256:54a7adf1daad7d948668121eeeb69a8ad244b0f2bea589e729b0472e3a5d4936
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/*
