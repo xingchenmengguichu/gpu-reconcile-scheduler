@@ -10,6 +10,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 )
@@ -76,6 +77,39 @@ func auditBackupPath(path string, index int) string {
 	return fmt.Sprintf("%s.%d", path, index)
 }
 
+// auditSyncDir is a test seam for verifying directory-fsync ordering during
+// rotation and compressed-segment installation.
+var auditSyncDir = syncAuditDir
+
+func validateAuditLogPath(path string) error {
+	if strings.TrimSpace(path) == "" {
+		return fmt.Errorf("admission: audit log path is empty")
+	}
+	if strings.HasSuffix(strings.ToLower(path), ".gz") {
+		return fmt.Errorf("admission: audit log path %q must not end in .gz; use a plain .jsonl file and enable compression for rotated segments", path)
+	}
+	return nil
+}
+
+// auditBackupIndexForName returns the backup index encoded in a directory
+// entry name, using canonical path folding so Windows case differences match
+// the same segment that os.Stat resolves.
+func auditBackupIndexForName(path, name string) (int, bool) {
+	candidate := filepath.Join(filepath.Dir(path), name)
+	prefix := canonicalRestorePath(path) + "."
+	canonical := canonicalRestorePath(candidate)
+	if !strings.HasPrefix(canonical, prefix) {
+		return 0, false
+	}
+	suffix := strings.TrimPrefix(canonical, prefix)
+	suffix = strings.TrimSuffix(suffix, ".gz")
+	index, err := strconv.Atoi(suffix)
+	if err != nil || index < 1 || strconv.Itoa(index) != suffix {
+		return 0, false
+	}
+	return index, true
+}
+
 func healDuplicateAuditBackup(plain, gzPath string, index int) error {
 	gzFile, err := os.Open(gzPath)
 	if err != nil {
@@ -108,7 +142,7 @@ func healDuplicateAuditBackup(plain, gzPath string, index int) error {
 	if err := os.Remove(plain); err != nil {
 		return fmt.Errorf("admission: remove healed plain audit backup segment %d: %w", index, err)
 	}
-	if err := syncAuditDir(filepath.Dir(plain)); err != nil {
+	if err := auditSyncDir(filepath.Dir(plain)); err != nil {
 		return fmt.Errorf("admission: sync healed audit backup dir: %w", err)
 	}
 	return nil
@@ -167,8 +201,8 @@ func OpenAuditLog(path string) (*AuditLog, error) {
 // when current is missing or empty, and returns an append-only log. The file
 // is mode 0600 because it may include pod, card, and caller identifiers.
 func OpenAuditLogWithOptions(path string, opts AuditLogOptions) (*AuditLog, error) {
-	if strings.TrimSpace(path) == "" {
-		return nil, fmt.Errorf("admission: audit log path is empty")
+	if err := validateAuditLogPath(path); err != nil {
+		return nil, err
 	}
 	if opts.MaxBytes < 0 {
 		return nil, fmt.Errorf("admission: audit max bytes must be >= 0")
@@ -187,13 +221,12 @@ func OpenAuditLogWithOptions(path string, opts AuditLogOptions) (*AuditLog, erro
 	if err != nil {
 		return nil, fmt.Errorf("admission: audit log %s: %w", path, err)
 	}
-	backupLimit := opts.Backups
-	if backupLimit < 1 {
-		backupLimit = 1
+	indices, err := discoverAuditBackups(path)
+	if err != nil {
+		return nil, fmt.Errorf("admission: audit log open: %w", err)
 	}
 	var segments []auditSegment
-	anyBackup := false
-	for index := backupLimit; index >= 1; index-- {
+	for _, index := range indices {
 		backupPath, _, exists, err := auditBackupLocation(path, index)
 		if err != nil {
 			return nil, fmt.Errorf("admission: audit log open: %w", err)
@@ -208,18 +241,10 @@ func OpenAuditLogWithOptions(path string, opts AuditLogOptions) (*AuditLog, erro
 		if !exists {
 			continue
 		}
-		anyBackup = true
 		if segment.Count == 0 {
 			return nil, fmt.Errorf("admission: audit log backup %s is empty", backupPath)
 		}
 		segments = append(segments, segment)
-	}
-	if anyBackup {
-		if _, _, exists, err := auditBackupLocation(path, 1); err != nil {
-			return nil, fmt.Errorf("admission: audit log open: %w", err)
-		} else if !exists {
-			return nil, fmt.Errorf("admission: audit log backup %s is missing while newer backups exist", auditBackupPath(path, 1))
-		}
 	}
 	var previousLast uint64
 	for index, segment := range segments {
@@ -351,11 +376,24 @@ func (l *AuditLog) rotateLocked() error {
 		}
 		l.file = nil
 	}
-	oldest, _, exists, err := auditBackupLocation(l.path, l.backups)
+	dir := filepath.Dir(l.path)
+	indices, err := discoverAuditBackups(l.path)
 	if err != nil {
 		return err
 	}
-	if exists {
+	// Remove every segment that would fall outside the configured retention
+	// window, including leftovers from an earlier, larger Backups setting.
+	for _, index := range indices {
+		if index < l.backups {
+			continue
+		}
+		oldest, _, exists, err := auditBackupLocation(l.path, index)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			continue
+		}
 		if err := os.Remove(oldest); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("remove oldest audit backup: %w", err)
 		}
@@ -376,9 +414,17 @@ func (l *AuditLog) rotateLocked() error {
 			return fmt.Errorf("shift audit backup %d: %w", index, err)
 		}
 	}
+	if err := auditSyncDir(dir); err != nil {
+		return fmt.Errorf("sync audit log dir after shifting backups: %w", err)
+	}
 	backupOne := auditBackupPath(l.path, 1)
 	if err := os.Rename(l.path, backupOne); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("rotate audit log: %w", err)
+	}
+	// Make the new backup name durable before compression can remove its
+	// source; otherwise a crash can lose both copies.
+	if err := auditSyncDir(dir); err != nil {
+		return fmt.Errorf("sync audit log dir after rename: %w", err)
 	}
 	if l.compress {
 		if err := compressAuditSegment(backupOne, backupOne+".gz"); err != nil {
@@ -387,13 +433,17 @@ func (l *AuditLog) rotateLocked() error {
 		if err := os.Remove(backupOne); err != nil && !errors.Is(err, os.ErrNotExist) {
 			return fmt.Errorf("remove rotated audit log after compression: %w", err)
 		}
-	}
-	if err := syncAuditDir(filepath.Dir(l.path)); err != nil {
-		return fmt.Errorf("sync audit log dir: %w", err)
+		if err := auditSyncDir(dir); err != nil {
+			return fmt.Errorf("sync audit log dir after compression: %w", err)
+		}
 	}
 	file, err := openAuditFile(l.path)
 	if err != nil {
 		return err
+	}
+	if err := auditSyncDir(dir); err != nil {
+		_ = file.Close()
+		return fmt.Errorf("sync audit log dir after open: %w", err)
 	}
 	l.file = file
 	l.size = 0
@@ -442,6 +492,9 @@ func compressAuditSegment(src, dst string) error {
 		return fmt.Errorf("install compressed audit log: %w", err)
 	}
 	cleaned = true
+	if err := auditSyncDir(filepath.Dir(dst)); err != nil {
+		return fmt.Errorf("sync compressed audit log dir: %w", err)
+	}
 	return nil
 }
 

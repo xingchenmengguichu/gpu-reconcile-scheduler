@@ -522,22 +522,18 @@ func isAuditSegmentPath(auditLogPath, candidate string) bool {
 
 func discoverAuditBackups(path string) ([]int, error) {
 	dir := filepath.Dir(path)
-	base := filepath.Base(path)
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		return nil, fmt.Errorf("admission: read audit backup dir: %w", err)
 	}
-	prefix := base + "."
 	found := map[int]bool{}
 	maxIndex := 0
 	for _, entry := range entries {
-		if entry.IsDir() || !strings.HasPrefix(entry.Name(), prefix) {
+		if entry.IsDir() {
 			continue
 		}
-		suffix := strings.TrimPrefix(entry.Name(), prefix)
-		suffix = strings.TrimSuffix(suffix, ".gz")
-		index, err := strconv.Atoi(suffix)
-		if err != nil || index < 1 || strconv.Itoa(index) != suffix {
+		index, ok := auditBackupIndexForName(path, entry.Name())
+		if !ok {
 			continue
 		}
 		if found[index] {

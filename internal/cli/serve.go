@@ -7,6 +7,7 @@ import (
 	"io"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -105,6 +106,10 @@ func runServe(args []string, stderr io.Writer) int {
 	}
 	if *auditCompress && (*auditLog == "" || *auditMaxBytes <= 0) {
 		fmt.Fprintln(stderr, "serve: -audit-compress requires -audit-log and -audit-max-bytes > 0")
+		return 2
+	}
+	if *auditLog != "" && strings.HasSuffix(strings.ToLower(*auditLog), ".gz") {
+		fmt.Fprintln(stderr, "serve: -audit-log must not end in .gz; use a plain .jsonl file and -audit-compress for rotated segments")
 		return 2
 	}
 	if err := validateAdmissionPaths(*journal, *auditLog); err != nil {
