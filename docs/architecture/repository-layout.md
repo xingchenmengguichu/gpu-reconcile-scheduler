@@ -12,6 +12,7 @@ new contributor who knows Go but has not seen this repository.
 | `internal/` | Private implementation used by the CLI and MCP server | No, by the Go toolchain |
 | `api/` | Wire types shared by the HTTP API and adapters | Yes |
 | `plugins/` | Adapter artifacts: the partition planner binary, the tagged kube-scheduler adapter, and the nested-module DRA driver | Depends on the plugin; see below |
+| `backends/` | Nested storage backend modules; `backends/etcd` implements the linearizable lease snapshot backend without adding etcd dependencies to the root module | No; nested module |
 | `deploy/` | Helm, Kustomize, container files, dashboards, local observability stack | No |
 | `test/` | Contract, dashboard, provenance, and end-to-end tests | No |
 | `hack/` | Verification and build scripts, including the repository guards | No |
@@ -44,7 +45,9 @@ layout guard allows it and the README in that directory explains its scope.
 their own commands (`cmd/dra-driver` for the DRA driver). They carry Kubernetes
 dependencies so the root module stays dependency-free; each `go.mod` replaces
 the root module with the parent directory, and each layout guard exemption is
-explicit.
+explicit. `backends/etcd` follows the same pattern for the optional etcd
+transactional lease backend and its `serve-etcd` command; the root module and
+the default file-backed `serve` command do not import it.
 
 ## Why `pkg/` exists
 

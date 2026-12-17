@@ -1,7 +1,7 @@
 # 0001: Leader election and distributed fencing for the lease journal
 
-- Status: Draft for discussion (not accepted; no ADR yet)
-- Date: 2026-12-15
+- Status: Draft; owner selected etcd transactions and dual deployment modes on 2026-12-17 (no HA claim until acceptance)
+- Date: 2026-12-15 (decision records updated 2026-12-17)
 - Scope: multi-replica lease admission, reclaim, and journal ownership
 - Tracking: [G-26](../operations/gap-register.md); related [persistence and HA boundary](../architecture/persistence-ha.md) and [ADR 0003](../adr/0003-lease-terminal-state.md)
 
@@ -147,18 +147,18 @@ the API server before a timeout.
 
 ## Owner decision checklist and decision records
 
-This RFC does not choose a storage primitive or implementation. The owner
-records each decision (with date, rationale, and required tests/evidence)
-before an implementation is merged. `Open` means no decision is recorded.
+This RFC records the owner direction selected on 2026-12-17. Implementation
+details that are not yet validated remain explicit follow-ups; an `Open` item
+means no owner decision is recorded.
 
 | ID | Decision | Options and what must be recorded | Recorded decision |
 |---|---|---|---|
-| D1 | Storage primitive | Kubernetes transactional object (`resourceVersion`-guarded API updates) vs etcd or another external linearizable database; record the store, consistency model, fencing-token representation, and whether cards/events/metrics share the backend or remain reconstructed views | Open |
-| D2 | Latency and availability budget | Per-admission latency budget (for example p50/p99) and behavior when the store is slow or unavailable; R2 puts a synchronous fencing commit on the admission path | Open |
-| D3 | Authoritative admission owner | kube-scheduler framework adapter, HTTP extender, or standalone admission service; record which component owns the admission/reclaim transaction and how timeouts and retries map to `ErrFenced` or ambiguous commit outcomes | Open |
-| D4 | Migration and drain | How an existing local journal is exported, drained, or cut over; how the old writer is stopped or sealed; rollback to single-writer; interaction with backup and restore | Open |
-| D5 | In-flight bind/eviction reconciliation | Idempotency and fencing for bind/eviction hooks that may reach the runtime API before a timeout; how a stale leader's in-flight side effects are detected and reconciled | Open |
-| D6 | Validation target and evidence | Approved cluster/namespace/window and deployment configuration for the two-replica run in the acceptance section; record commands, raw logs, and failure injections | Open |
+| D1 | Storage primitive | Kubernetes transactional object (`resourceVersion`-guarded API updates) vs etcd or another external linearizable database; record the store, consistency model, fencing-token representation, and whether cards/events/metrics share the backend or remain reconstructed views | **etcd v3 transactions** selected by owner 2026-12-17. Snapshot state is stored under one key with etcd `ModRevision` CAS; a persistent fence term and the election key's create revision are compared in every state-changing transaction. Cards remain telemetry-sourced, metrics remain process-local, and a local per-pod audit file is not made multi-replica durable. |
+| D2 | Latency and availability budget | Per-admission latency budget (for example p50/p99) and behavior when the store is slow or unavailable; R2 puts a synchronous fencing commit on the admission path | Implementation default: 5s etcd operation timeout, fail closed on ownership loss or ambiguous outcome (`ErrOutcomeUnknown` reconciled before retry). No p50/p99 SLO is claimed until the approved-cluster run records it. |
+| D3 | Authoritative admission owner | kube-scheduler framework adapter, HTTP extender, or standalone admission service; record which component owns the admission/reclaim transaction and how timeouts and retries map to `ErrFenced` or ambiguous commit outcomes | **Both standalone `serve` and kube-scheduler adapter supported as deployment modes** selected by owner 2026-12-17; they are mutually exclusive authority modes for one etcd prefix. The first implementation is the standalone `serve-etcd` command; direct adapter etcd mode remains a follow-up until its tests and evidence exist. |
+| D4 | Migration and drain | How an existing local journal is exported, drained, or cut over; how the old writer is stopped or sealed; rollback to single-writer; interaction with backup and restore | One-way export/import from a stopped local journal into an empty etcd prefix; no dual-write. Rollback stops etcd writers and restores the last local journal backup; backup/restore remains file-oriented until an etcd snapshot procedure is recorded. |
+| D5 | In-flight bind/eviction reconciliation | Idempotency and fencing for bind/eviction hooks that may reach the runtime API before a timeout; how a stale leader's in-flight side effects are detected and reconciled | Request IDs and existing idempotent hooks remain required; etcd fences lease commits, not external bind/eviction side effects. Real-cluster reconciliation evidence remains a G-26/G-30 follow-up; no claim until recorded. |
+| D6 | Validation target and evidence | Approved cluster/namespace/window and deployment configuration for the two-replica run in the acceptance section; record commands, raw logs, and failure injections | Owner-provided writable non-production cluster; exact kubeconfig context/namespace/window must be confirmed before any cluster write. Local real-etcd tests and a two-replica cluster run with raw logs are required before G-26 closes. |
 
 Decision record format (one note per decision): date, owner, decision,
 alternatives rejected, rationale, required tests/evidence, and follow-up issue.

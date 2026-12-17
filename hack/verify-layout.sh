@@ -52,6 +52,12 @@ fi
 if [[ -f plugins/dra-driver/go.mod ]] && ! grep -q 'replace github.com/xingchenmengguichu/gpu-reconcile-scheduler => \.\./\.\.' plugins/dra-driver/go.mod; then
   fail "plugins/dra-driver/go.mod must replace the root module with ../.."
 fi
+if grep -qE '^[[:space:]]*backends/' go.mod 2>/dev/null; then
+  fail "go.mod must not reference the nested backend module"
+fi
+if [[ -f backends/etcd/go.mod ]] && ! grep -q 'replace github.com/xingchenmengguichu/gpu-reconcile-scheduler => \.\./\.\.' backends/etcd/go.mod; then
+  fail "backends/etcd/go.mod must replace the root module with ../.."
+fi
 
 if [[ ! -f docs/architecture/repository-layout.md ]]; then
   fail "docs/architecture/repository-layout.md is missing"

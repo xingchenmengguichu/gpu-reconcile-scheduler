@@ -18,7 +18,7 @@ import (
 // ServerOptions configures Run.
 type ServerOptions struct {
 	Addr              string
-	Store             *lease.Store
+	Store             LeaseStore
 	Gate              reconcile.Gate
 	Checker           feasibility.Checker
 	Cards             CardSource
@@ -46,6 +46,9 @@ type ServerOptions struct {
 	// Registry is shared with the handler so maintenance audit failures use
 	// the same metric as request audit failures. Nil creates a private one.
 	Registry *metrics.Registry
+	// Holder is optional operator-supplied ownership metadata exposed on
+	// /status and the journal holder gauge.
+	Holder string
 	// Now overrides the clock for tests; nil uses time.Now.
 	Now func() int64
 }
@@ -241,6 +244,7 @@ func Run(ctx context.Context, opts ServerOptions) error {
 		Callers:           opts.Callers,
 		Audit:             opts.Audit,
 		Registry:          opts.Registry,
+		Holder:            opts.Holder,
 		Ready: func() error {
 			return opts.readiness(ready.Load())
 		},

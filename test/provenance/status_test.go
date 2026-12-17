@@ -242,16 +242,16 @@ func TestStatusClaimsAreConsistent(t *testing.T) {
 			t.Errorf("%s is not marked done in the gap register: %s", id, row)
 		}
 	}
-	for _, id := range []string{"G-26"} {
-		row := registerRow(t, string(register), id)
-		if !strings.HasSuffix(strings.TrimSpace(row), "| `open` |") {
-			t.Errorf("%s is not marked open in the gap register: %s", id, row)
-		}
-	}
 	for _, id := range []string{"G-04", "G-05", "G-06", "G-07", "G-16", "G-30", "G-31", "G-32"} {
 		row := registerRow(t, string(register), id)
 		if !strings.HasSuffix(strings.TrimSpace(row), "| `blocked (owner)` |") {
 			t.Errorf("%s is not marked blocked (owner) in the gap register: %s", id, row)
+		}
+	}
+	for _, id := range []string{"G-26"} {
+		row := registerRow(t, string(register), id)
+		if !strings.HasSuffix(strings.TrimSpace(row), "| `in-progress` |") {
+			t.Errorf("%s is not marked in-progress: %s", id, row)
 		}
 	}
 

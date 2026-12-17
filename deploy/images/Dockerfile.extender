@@ -5,9 +5,13 @@ FROM golang:1.27-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e6
 
 WORKDIR /src
 
-# The core module has no third-party dependencies, so this layer stays small.
+# The core module has no third-party dependencies; the etcd backend is a
+# separate nested module used only by the optional serve-etcd command.
 COPY go.mod ./
 RUN go mod download
+
+COPY backends/etcd/go.mod backends/etcd/go.sum ./backends/etcd/
+RUN cd backends/etcd && go mod download
 
 COPY . .
 
@@ -17,6 +21,12 @@ RUN CGO_ENABLED=0 go build \
     -o /out/gpu-reconcile-scheduler \
     ./cmd/gpu-reconcile-scheduler
 
+RUN cd backends/etcd && CGO_ENABLED=0 go build \
+    -trimpath \
+    -ldflags "-s -w" \
+    -o /out/serve-etcd \
+    ./cmd/serve-etcd
+
 FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
 
 # The extender keeps its state in memory and reads the API server. The same
@@ -24,6 +34,7 @@ FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c
 # telemetry ingestion needs a writable -telemetry-dir. Otherwise a read-only
 # root filesystem is enough.
 COPY --from=build /out/gpu-reconcile-scheduler /usr/local/bin/gpu-reconcile-scheduler
+COPY --from=build /out/serve-etcd /usr/local/bin/serve-etcd
 
 USER nonroot:nonroot
 EXPOSE 8080
