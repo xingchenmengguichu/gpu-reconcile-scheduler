@@ -53,7 +53,7 @@ or device enforcement. The contribution is the gate and the occupancy contract.
 | Untrusted caller | The extender can serve TLS and check an optional shared bearer token, with an optional ingest-only admin token split; the admission service can check named callers, tenant allow-lists, per-lease caller ownership, and tenant-scoped status | The extender does not identify the scheduler; admission shared-token mode maps to `default`, TLS is optional, and a valid token does not prove pod identity |
 | Large candidate set | Scoring is linear in cards; the ledger grows with tenants | A single-process 10k-card / 1k-tenant probe measures p99 1.51-2.00 ms on one Windows host (budgets 25/100 ms, `evidence/scale-10k.md`); it is not a fleet or production budget |
 | Privileged forgery | A node root can forge both channels | The gate is not an authentication boundary |
-| Multi-node fabric | The scheduler does not see collective communication | No topology model |
+| Multi-node fabric | The scheduler does not see collective communication | No topology model in the active scheduler; opt-in `pkg/topology` validates a caller-declared hierarchy and explicit links only (no fabric discovery, bandwidth measurement, or collective awareness) |
 
 ## Plugin readiness
 

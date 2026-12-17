@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -121,15 +122,10 @@ func (h *Handler) ui(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	name := "ui/index.html"
-	contentType := "text/html; charset=utf-8"
-	switch r.URL.Path {
-	case "/ui/app.js":
-		name = "ui/app.js"
-		contentType = "text/javascript; charset=utf-8"
-	case "/ui/style.css":
-		name = "ui/style.css"
-		contentType = "text/css; charset=utf-8"
+	name, contentType, ok := uiAsset(r.URL.Path)
+	if !ok {
+		http.NotFound(w, r)
+		return
 	}
 	data, err := uiFS.ReadFile(name)
 	if err != nil {
@@ -137,9 +133,31 @@ func (h *Handler) ui(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", contentType)
-	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'")
+	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Cache-Control", "no-store")
+	if r.Method == http.MethodHead {
+		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+		return
+	}
 	_, _ = w.Write(data)
+}
+
+// uiAsset maps the public console paths to embedded assets. Unknown paths get
+// a 404 instead of silently falling back to index.html.
+func uiAsset(path string) (name, contentType string, ok bool) {
+	switch path {
+	case "/ui", "/ui/", "/ui/index.html":
+		return "ui/index.html", "text/html; charset=utf-8", true
+	case "/ui/app.js":
+		return "ui/app.js", "text/javascript; charset=utf-8", true
+	case "/ui/style.css":
+		return "ui/style.css", "text/css; charset=utf-8", true
+	default:
+		return "", "", false
+	}
 }
 
 // adminTelemetry accepts one node's snapshot and writes it atomically to the
