@@ -20,6 +20,17 @@ fail() {
   exit 1
 }
 
+check_security_context() {
+  local py=python
+  if ! "$py" -c 'import sys' >/dev/null 2>&1; then
+    py=python3
+  fi
+  if ! "$py" -c 'import yaml' >/dev/null 2>&1; then
+    fail "python with PyYAML is required for securityContext checks"
+  fi
+  "$py" hack/check_security_context.py "$@" || fail "rendered securityContext assertions failed"
+}
+
 render() {
   kubectl kustomize "$1"
 }
@@ -73,5 +84,13 @@ grep -q -- '-tls-key=/etc/gpu-reconcile/tls/tls.key' <<<"$hardened" || fail "har
 grep -q 'secretName: gpu-reconcile-scheduler-admission-tls' <<<"$hardened" || fail "hardened overlay TLS secret missing"
 grep -q 'scheme: HTTPS' <<<"$hardened" || fail "hardened overlay probe scheme missing"
 grep -q 'prometheus.io/scheme: https' <<<"$hardened" || fail "hardened overlay Prometheus scheme annotation missing"
+
+tmp="$(mktemp -d ./.kustomize-fixture.XXXXXX)"
+trap 'rm -rf "$tmp"' EXIT
+printf '%s\n' "$base" >"$tmp/base.yaml"
+printf '%s\n' "$dev" >"$tmp/dev.yaml"
+printf '%s\n' "$admission" >"$tmp/admission.yaml"
+printf '%s\n' "$hardened" >"$tmp/hardened.yaml"
+check_security_context "$tmp/base.yaml" "$tmp/dev.yaml" "$tmp/admission.yaml" "$tmp/hardened.yaml"
 
 echo "kustomize: render fixtures passed"

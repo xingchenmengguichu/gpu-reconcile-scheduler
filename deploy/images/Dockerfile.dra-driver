@@ -27,9 +27,8 @@ RUN CGO_ENABLED=0 go build \
 
 FROM gcr.io/distroless/static-debian12:nonroot
 
-# Root is required: the driver creates unix sockets in the kubelet plugin
-# directory and CDI spec files in /var/run/cdi, both host-mounted. The base
-# image sets USER nonroot; this overrides it for the DaemonSet only.
+# The DaemonSet runs as non-root UID 65532 and writes its socket, state, and
+# CDI specs into hostPath mounts that must be writable by that UID. The base
+# image already defaults to the nonroot user, so no root override is needed.
 COPY --from=build /out/dra-driver /usr/local/bin/dra-driver
-USER 0:0
 ENTRYPOINT ["/usr/local/bin/dra-driver"]

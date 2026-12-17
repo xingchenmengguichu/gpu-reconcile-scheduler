@@ -24,6 +24,16 @@ fail() {
 render() {
   helm template gpu-reconcile-scheduler "$chart" "$@"
 }
+check_security_context() {
+  local py=python
+  if ! "$py" -c 'import sys' >/dev/null 2>&1; then
+    py=python3
+  fi
+  if ! "$py" -c 'import yaml' >/dev/null 2>&1; then
+    fail "python with PyYAML is required for securityContext checks"
+  fi
+  "$py" hack/check_security_context.py "$@" || fail "rendered securityContext assertions failed"
+}
 
 default="$(render)"
 if grep -qE -- '(-margin-mib=|(^|[[:space:]])-max-age=)' <<<"$default"; then
@@ -277,5 +287,15 @@ for rule in \
   grep -q "record: $rule" <<<"$mon" || fail "extender-mode PrometheusRule is missing recording rule $rule"
   grep -q "record: $rule" <<<"$mon_admission" || fail "admission-mode PrometheusRule is missing recording rule $rule"
 done
+
+collector_clean="$(render \
+  --set admin.enabled=true --set admin.existingSecret=ci-admin \
+  --set collector.enabled=true \
+  --set collector.image.repository=registry.example/collector \
+  --set collector.image.tag=v1)"
+printf '%s\n' "$default" >"$tmp/default.yaml"
+printf '%s\n' "$admission" >"$tmp/admission.yaml"
+printf '%s\n' "$collector_clean" >"$tmp/collector.yaml"
+check_security_context "$tmp/default.yaml" "$tmp/admission.yaml" "$tmp/collector.yaml"
 
 echo "chart: render fixtures passed"
