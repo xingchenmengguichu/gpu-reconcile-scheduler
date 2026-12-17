@@ -27,6 +27,7 @@ const (
 	ReasonSensitiveExceedsUsed  = "sensitive_exceeds_used"
 	ReasonDeclaredLeaseMismatch = "declared_lease_mismatch"
 	ReasonSelfReportExceeds     = "self_report_exceeds_measured"
+	ReasonInvalidLease          = "invalid_lease"
 )
 
 // Config controls the consistency check. Zero values disable the age/now
@@ -112,38 +113,89 @@ func (c Config) Check(sample Sample) Verdict {
 		fail(ReasonTimestampMismatch, fmt.Sprintf("inner timestamp %d does not match card timestamp %d", sample.SampleAtMillis, card.MeasuredAtMillis))
 	}
 
-	if diff := abs64(card.MeasuredFreeMiB + card.MeasuredUsedMiB - card.MemoryMiB); diff > tol {
+	if sum, ok := addInt64(card.MeasuredFreeMiB, card.MeasuredUsedMiB); !ok {
+		fail(ReasonMemorySumMismatch, "measured free + used overflows int64")
+	} else if diff := absDiff(sum, card.MemoryMiB); diff > tol {
 		fail(ReasonMemorySumMismatch, fmt.Sprintf("measured free + used differs from capacity by %d MiB", diff))
 	}
-	if card.SensitiveUsedMiB > card.MeasuredUsedMiB+tol {
+	if exceedsBy(card.SensitiveUsedMiB, card.MeasuredUsedMiB, tol) {
 		fail(ReasonSensitiveExceedsUsed, fmt.Sprintf("sensitive used %d exceeds measured used %d", card.SensitiveUsedMiB, card.MeasuredUsedMiB))
 	}
 
 	declaredUsed := card.MemoryMiB - card.DeclaredFreeMiB
 	leaseSum := int64(0)
+	leaseSumValid := true
+	seenLeases := make(map[string]struct{})
 	for _, lease := range sample.Leases {
 		if lease.Placement.CardID != card.ID {
 			continue
 		}
-		if lease.State == model.LeaseActive || lease.State == model.LeasePending {
-			leaseSum += lease.MemoryMiB
+		if lease.State != model.LeaseActive && lease.State != model.LeasePending {
+			continue
 		}
+		if lease.ID == "" {
+			fail(ReasonInvalidLease, "live lease has no id")
+			continue
+		}
+		if _, duplicate := seenLeases[lease.ID]; duplicate {
+			fail(ReasonInvalidLease, fmt.Sprintf("duplicate live lease %q", lease.ID))
+			continue
+		}
+		seenLeases[lease.ID] = struct{}{}
+		if lease.MemoryMiB < 0 || lease.Slices < 0 {
+			fail(ReasonInvalidLease, fmt.Sprintf("lease %q has negative resources", lease.ID))
+			leaseSumValid = false
+			continue
+		}
+		sum, ok := addInt64(leaseSum, lease.MemoryMiB)
+		if !ok {
+			fail(ReasonInvalidLease, "live lease memory sum overflows int64")
+			leaseSumValid = false
+			continue
+		}
+		leaseSum = sum
 	}
-	if diff := abs64(declaredUsed - leaseSum); diff > tol {
-		fail(ReasonDeclaredLeaseMismatch, fmt.Sprintf("declared used %d differs from live lease memory %d by %d MiB", declaredUsed, leaseSum, diff))
+	if leaseSumValid {
+		if diff := absDiff(declaredUsed, leaseSum); diff > tol {
+			fail(ReasonDeclaredLeaseMismatch, fmt.Sprintf("declared used %d differs from live lease memory %d by %d MiB", declaredUsed, leaseSum, diff))
+		}
 	}
 
-	if sample.ReportedUsedMiB >= 0 {
-		if sample.ReportedUsedMiB > card.MeasuredUsedMiB+tol {
-			fail(ReasonSelfReportExceeds, fmt.Sprintf("self-report %d exceeds measured used %d", sample.ReportedUsedMiB, card.MeasuredUsedMiB))
-		}
+	if sample.ReportedUsedMiB >= 0 && exceedsBy(sample.ReportedUsedMiB, card.MeasuredUsedMiB, tol) {
+		fail(ReasonSelfReportExceeds, fmt.Sprintf("self-report %d exceeds measured used %d", sample.ReportedUsedMiB, card.MeasuredUsedMiB))
 	}
 	return verdict
 }
 
-func abs64(v int64) int64 {
-	if v < 0 {
-		return -v
+const (
+	maxInt64 = int64(^uint64(0) >> 1)
+	minInt64 = -maxInt64 - 1
+)
+
+// addInt64 returns a+b and false when the result would overflow.
+func addInt64(a, b int64) (int64, bool) {
+	if b > 0 && a > maxInt64-b {
+		return 0, false
 	}
-	return v
+	if b < 0 && a < minInt64-b {
+		return 0, false
+	}
+	return a + b, true
+}
+
+// absDiff returns |a-b| for non-negative a and b without overflowing.
+func absDiff(a, b int64) int64 {
+	if a >= b {
+		return a - b
+	}
+	return b - a
+}
+
+// exceedsBy reports whether a-b exceeds tol without overflowing; a, b, and
+// tol are non-negative.
+func exceedsBy(a, b, tol int64) bool {
+	if a <= b {
+		return false
+	}
+	return a-b > tol
 }

@@ -16,7 +16,7 @@ Three factors vary:
 | Undeclared hold | 256, 512, 1024 | MiB per card |
 | Gate margin | 64, 128, 256 | MiB |
 
-The run is the full 3 x 3 x 3 factorial in cards/hold/margin order. The replay is deterministic; two consecutive full runs produced byte-identical CSV files.
+The run is the full 3 x 3 x 3 factorial in cards/hold/margin order. The replay is deterministic; two consecutive full runs produced byte-identical CSV files. After the frozen registration, the fairness columns were corrected from bind-tick accounting to per-tick active-memory occupancy (an empty window is blank, not 0.00pp) and the full grid was rerun; hypotheses and criteria are unchanged.
 
 ## Baseline
 
@@ -27,7 +27,7 @@ The baseline for the gate comparison is the declared-only path: it binds on decl
 Validity and repeatability passed:
 
 - V0: 18 of 27 cells have `gate_started` below 4,750, so the grid reaches a capacity shortfall (the criterion was at least 12).
-- V1: the repeat run is byte-identical. CSV SHA-256: `ec7c9c2ee362cdb5d0139b48e9bbd27c275a1e2db4f4aff10658b6795e0bca6c`. The raw 27-row CSV is `experiments/dense-capacity/data/dense-capacity.csv`.
+- V1: the repeat run is byte-identical. CSV SHA-256: `df9cd530727f7339469e965071ed5847384e670d479a4f4bc913d0c00a2d8ce0`. The raw 27-row CSV is `experiments/dense-capacity/data/dense-capacity.csv`.
 
 All 27 cells. Gate failures are zero in every cell; the ratio is `gate_started / declared_started`.
 

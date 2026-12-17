@@ -78,7 +78,9 @@ stale_pp, cumulative_pp
   completed pods.
 - `slice_fill_peak_pct` / `mem_fill_peak_pct`: peak fleet-wide occupancy.
 - `stale_pp` / `cumulative_pp`: fairness deviation of the stale-window and
-  cumulative views in percentage points.
+  cumulative views in percentage points, computed from per-tick active tenant
+  memory occupancy. A blank `stale_pp` means the final window had no active
+  pods and the share is undefined, not zero.
 
 Summary CSV columns, one row per load, arm, metric:
 

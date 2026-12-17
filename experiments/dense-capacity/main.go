@@ -7,6 +7,7 @@ import (
 	"encoding/csv"
 	"flag"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -121,6 +122,9 @@ func runCell(cards int, hold, margin int64) []string {
 }
 
 func formatFloat(value float64) string {
+	if math.IsNaN(value) || math.IsInf(value, 0) {
+		return ""
+	}
 	return strconv.FormatFloat(value, 'f', 3, 64)
 }
 

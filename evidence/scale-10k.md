@@ -67,7 +67,7 @@ V4; the budgets are far above that resolution. Each row has 500 samples,
 
 **H3 (determinism): supported.** The two deterministic trace CSVs are
 byte-identical with SHA-256
-`b21cc94dc80fbfdc494edc0af0bd88b4145fd055c2b6b2c0b018e2a1098b2043`.
+`bfce117b874d5043b25a06d3ab7c732628f001bf8ca56e866a490907f6047e23`.
 Both runs satisfy H1. The latency CSVs are environment-specific and have
 different hashes, as pre-registered.
 
@@ -80,11 +80,16 @@ Trace rows (deterministic):
 
 | Cards | Declared started/failures | Gate started/failures | Scored started/failures | Scored place p50/p95 ticks | Slice peak % | Mem peak % | Cards peak | Pods/card | Stale pp | Cumulative pp |
 |---:|---|---|---|---|---|---:|---:|---:|---:|---:|---:|
-| 1,000 | 1,000/0 | 1,000/0 | 1,000/0 | 0/0 | 3.750 | 3.862 | 63 | 5.263 | 0.000 | 0.072 |
-| 10,000 | 1,000/0 | 1,000/0 | 1,000/0 | 0/0 | 0.375 | 0.386 | 63 | 5.263 | 0.000 | 0.072 |
+| 1,000 | 1,000/0 | 1,000/0 | 1,000/0 | 0/0 | 3.750 | 3.862 | 63 | 5.263 | — | 0.084 |
+| 10,000 | 1,000/0 | 1,000/0 | 1,000/0 | 0/0 | 0.375 | 0.386 | 63 | 5.263 | — | 0.084 |
 
 The 10k cell spreads the same 1,000 pods over more cards, so the peak fill
-drops by roughly 10x while placement wait stays zero.
+drops by roughly 10x while placement wait stays zero. The final 20-tick stale
+window has no active pods, so its share is undefined (blank) rather than
+0.00pp; cumulative active-memory occupancy deviates by 0.084 pp. After the
+frozen registration, fairness accounting was corrected from bind-tick totals to
+per-tick active occupancy and both deterministic passes were rerun; H1-H4 and
+the latency files are unchanged in scope.
 
 ## Boundary
 

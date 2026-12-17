@@ -68,6 +68,8 @@ func TestDenseExactValues(t *testing.T) {
 		"scenario=dense pods=5000 cards=80 declared_started=5000 declared_startup_failures=8690 gate_started=5000 gate_startup_failures=0 scored_started=5000 scored_startup_failures=0",
 		"dense-fill packing=off slice_peak=90.9% mem_peak=93.3% cards_peak=80 pods_per_card=7.3",
 		"dense-fill packing=on slice_peak=91.1% mem_peak=93.5% cards_peak=80 pods_per_card=7.3",
+		"dense-fairness packing=off stale=n/a cumulative=0.05pp",
+		"dense-fairness packing=on stale=n/a cumulative=0.05pp",
 	} {
 		if !strings.Contains(output, want) {
 			t.Fatalf("dense output misses %q:\n%s", want, output)

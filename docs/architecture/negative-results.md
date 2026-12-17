@@ -15,7 +15,7 @@
 | Telemetry noise | Margin-band accepts (18.59% at σ=64, margin 128) are a cost of the margin; synthetic independent noise only | [telemetry-noise](../../evidence/telemetry-noise.md) | `TestFrozenCriteria` in the experiment |
 | Trust check | Collusion and in-tolerance false reports are not detected; check is opt-in | [trust-check](../../evidence/trust-check.md) | `TestGateDoesNotCompareChannels` |
 | Ledger wiring | H1 fairness improvement was not supported: ledger and FIFO endpoint share deviation are identical (0.839 pp tight) | [ledger-wiring](../../evidence/ledger-wiring.md) | `TestFrozenCriteria` in the experiment |
-| Trace replay | Cumulative fairness is worse than the stale-window view on the fixed trace | [trace-replay](../../evidence/trace-replay.md) | replay tests |
+| Trace replay | Final stale window has no active pods (undefined n/a); cumulative occupancy fairness deviates 3.20 pp on the fixed trace | [trace-replay](../../evidence/trace-replay.md) | replay tests |
 | Real-gap anchors | Single-card platform only; no fleet/production false-OOM claim | [real-gap-anchor](../../evidence/real-gap-anchor.md), [re-measurement](../../evidence/real-gap-remeasurement.md) | anchor tests |
 | Scale 10k | Single-process Windows probe; ample-capacity trace; not a production SLA or fleet result | [scale-10k](../../evidence/scale-10k.md) | `TestFrozenCriteria` in the experiment |
 | Security scan | External scan incomplete (`scanner_enobufs`); no certification claim | [scan-limitations](../security/scan-limitations.md) | status guard / document check |
