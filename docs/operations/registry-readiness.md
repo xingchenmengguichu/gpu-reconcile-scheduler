@@ -18,11 +18,12 @@ and supporting digest values is a separate owner-approved chart change.
 The collector image is not in the release path (G-07 owner-gated). The release
 workflow builds the extender, partition, and DRA-driver images via
 `hack/build-images.sh` (the single image-list source) as multi-arch OCI
-archives plus single-platform `linux/amd64` SBOM archives, generates source and
-per-image SPDX SBOMs, writes a complete release manifest and checksums, and
-signs all image archives plus `checksums.txt`; no new release has been cut with
-these packaging changes. The chart fails fast if `collector.enabled=true`
-without an explicit `collector.image.repository` and `collector.image.tag`.
+archives plus single-platform `linux/amd64` archives for per-image SBOMs,
+generates source and per-image SPDX SBOMs, writes a complete release manifest
+and checksums, and signs all image archives plus `checksums.txt`; no new release
+has been cut with these packaging changes. The chart fails fast if
+`collector.enabled=true` without an explicit `collector.image.repository` and
+`collector.image.tag`.
 
 Packaging boundaries:
 
@@ -36,10 +37,78 @@ Packaging boundaries:
   `hack/verify-release-assets.sh`, and the `release-dry-run` workflow exercise
   the release path without publishing.
 
+## Release sequence (owner-gated)
+
+Once the owner approves a release (version, unpause, and scope), the sequence
+is:
+
+1. Bump `VERSION` and the synchronized version artifacts (`internal/version/version.go`,
+   chart version/appVersion, `values.yaml`, `CITATION.cff`, Kustomize base) in a
+   pull request to `dev`; merge after `ci gate` passes.
+2. Open the release pull request from `dev` to `main` (or `hotfix/*`); the CI
+   main pull request source guard rejects other head branches. Wait for
+   `ci gate`, self-review, and merge with a merge commit.
+3. From the updated `main`, create an annotated tag `v$(cat VERSION)` and push
+   it. Release tags are annotated and never moved. `hack/verify-release.sh
+   --tag "v$(cat VERSION)"` requires the annotated tag, matching
+   `internal/version/version.go`, reachability from `origin/main`, and
+   `origin/dev` merged into the release commit before running `make verify-all`.
+4. Publish the GitHub release for the tag, or dispatch the release workflow
+   with the `tag` input. The workflow verifies preconditions and runs the full
+   gate, then builds binaries, chart, multi-arch plus single-platform
+   `linux/amd64` image archives, SBOMs, manifest, and checksums; signs every
+   image archive and `checksums.txt` (keyless cosign, `id-token: write` only in
+   the `sign` job); and uploads assets only for a published `release` event
+   after the `release` environment approval. `verify` and `build` use
+   `contents: read`; `upload` uses `contents: write`; there is no registry login
+   or `docker push`, and the workflow does not create a tag.
+5. Post-release, verify the attached assets with
+   `bash hack/verify-release-assets.sh --dist <dir>` after placing the
+   downloaded files in the expected `dist/` layout (binary archives, chart,
+   `images/*.oci.tar`, `sbom/*.json`, `release-manifest.txt`, `checksums.txt`,
+   and sigstore bundles). Add `--verify-signatures` with cosign and
+   `GITHUB_REPOSITORY` (or `COSIGN_CERTIFICATE_IDENTITY_REGEXP`) to verify each
+   image archive and `checksums.txt` signature bundle. Record the result; this
+   verifies release assets, not a registry deployment.
+
+## Dry-run evidence
+
+`release-dry-run` run
+[50004734143](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/actions/runs/50004734143)
+on pull request #201 (`2c134bb`) passed both jobs on 2026-12-17: `verify
+release preconditions (dry run)` and `build and verify release assets (dry
+run)`. It built binaries, the chart, single-platform `linux/amd64` image
+archives, source and per-image SBOMs, and verified manifest/checksums. The
+workflow has `contents: read` only, no `id-token`, no cosign signing, no GitHub
+release upload, and no registry push. This is evidence for the single-platform
+packaging wiring only: it is not multi-arch build evidence, not a signed-release
+run, and not a registry or deployment verification. The release workflow still
+builds multi-arch (`linux/amd64,linux/arm64`) plus single-platform `linux/amd64`
+archives on the owner-gated release path.
+
+## Remaining supply-chain follow-ups (G-97)
+
+G-97 remains open; do not claim a secure supply chain until these are recorded:
+
+- **Image digests.** Container base images are tag-pinned; no digests are
+  invented. Pin verified base-image digests in an owner-approved change. A
+  digest-pinned registry image in the chart is a separate G-07 chart change.
+- **Action pins.** Workflow actions are tag-pinned; full commit-SHA pinning is
+  pending a separate dev branch/PR with verified SHAs.
+- **Release environment approvals.** Required reviewers and wait timers for the
+  `release` environment live in GitHub repository settings, not in a ruleset
+  file; confirm them before publishing a release.
+- Also tracked by G-97: nested-module `golang.org/x/net` advisories and the
+  single-platform dry-run choice (keep single-platform or add a separate
+  scheduled multi-arch job).
+
 ## Owner decision checklist
 
 - [ ] Approve registry, repository/namespaces, visibility, and retention.
 - [ ] Approve the exact release version and whether a release is unpaused.
+- [ ] Approve the release sequence (version bump on `dev` -> `dev` to `main`
+      merge -> annotated tag on `main` -> release publish -> post-release
+      `hack/verify-release-assets.sh`) and each owner-gated step.
 - [ ] Approve image build inputs (commit, Dockerfile, BuildKit flags) and the
       collector image scope; the DRA-driver archive is already in the release workflow build/SBOM/signature path.
 - [ ] Approve pushing signed images and attaching SBOM/provenance attestations.

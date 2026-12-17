@@ -74,6 +74,39 @@ responses must all fail closed.
   default and is never silently treated as multi-replica safe. Moving a journal
   to a new backend is an explicit migration.
 
+## Implemented same-host guards and test references
+
+The repository implements and tests only the single-host and ordered-handoff
+guards below. They do not satisfy R1–R5 across hosts, do not provide leader
+election or a distributed fencing token, and do not close G-26:
+
+- `TestStoreRejectsDoubleAdmitAfterRestart` — sequential handoff sees saved
+  leases and rejects overcommit or duplicate admission.
+- `TestStoreConcurrentAdmitSerializesAcrossStores` — two stores sharing one
+  journal on one host produce one winner and no overcommit.
+- `TestStoreSaveRejectsStaleRevision` and
+  `TestJournalSaveRejectsStaleRevisionAgainstStore` — stale in-memory writers
+  return `ErrStaleRevision` instead of overwriting newer state.
+- `TestWriterLockBlocksAcrossProcesses`, `TestJournalSaveWaitsForWriterLock`,
+  and `TestJournalSaveSerializesWithConcurrentStoreWrites` — the advisory
+  writer lock serializes same-host processes.
+- `TestStoreTakeoverFencesOldWriter` and
+  `TestStoreTakeoverStartsEpochOnMissingJournal` — `Store.Takeover` advances
+  the persisted epoch and the old store returns `ErrFenced`; this is an
+  ordered-handoff guard, not leader election.
+- `TestStoreRejectsOlderRevisionSameEpoch`,
+  `TestTakeoverRestoresStateOnSaveFailure`, and
+  `TestTakeoverCommitUncertainAdoptsEpoch` — restore/takeover fail closed.
+- `TestStoreCheckWritableAndSnapshotFencing` — writable and snapshot fencing
+  after takeover.
+
+The `holder` label on `/status` and `admission_journal_holder_info` is
+operator-supplied observability metadata, not leadership; the
+`admission_fenced_total`, `admission_stale_writer_total`, and
+`admission_commit_uncertain_total` counters are not a distributed ownership
+protocol. No cross-host test exists because no cross-host storage or elector is
+implemented.
+
 ## Options
 
 | Option | Ownership | Atomic fencing | Assessment |
@@ -112,10 +145,31 @@ would stop admissions immediately. Bind and eviction hooks would need
 idempotency or their own fencing because a Kubernetes API call may have reached
 the API server before a timeout.
 
+## Owner decision checklist and decision records
+
+This RFC does not choose a storage primitive or implementation. The owner
+records each decision (with date, rationale, and required tests/evidence)
+before an implementation is merged. `Open` means no decision is recorded.
+
+| ID | Decision | Options and what must be recorded | Recorded decision |
+|---|---|---|---|
+| D1 | Storage primitive | Kubernetes transactional object (`resourceVersion`-guarded API updates) vs etcd or another external linearizable database; record the store, consistency model, fencing-token representation, and whether cards/events/metrics share the backend or remain reconstructed views | Open |
+| D2 | Latency and availability budget | Per-admission latency budget (for example p50/p99) and behavior when the store is slow or unavailable; R2 puts a synchronous fencing commit on the admission path | Open |
+| D3 | Authoritative admission owner | kube-scheduler framework adapter, HTTP extender, or standalone admission service; record which component owns the admission/reclaim transaction and how timeouts and retries map to `ErrFenced` or ambiguous commit outcomes | Open |
+| D4 | Migration and drain | How an existing local journal is exported, drained, or cut over; how the old writer is stopped or sealed; rollback to single-writer; interaction with backup and restore | Open |
+| D5 | In-flight bind/eviction reconciliation | Idempotency and fencing for bind/eviction hooks that may reach the runtime API before a timeout; how a stale leader's in-flight side effects are detected and reconciled | Open |
+| D6 | Validation target and evidence | Approved cluster/namespace/window and deployment configuration for the two-replica run in the acceptance section; record commands, raw logs, and failure injections | Open |
+
+Decision record format (one note per decision): date, owner, decision,
+alternatives rejected, rationale, required tests/evidence, and follow-up issue.
+
 ## Acceptance for closing G-26
 
 Close G-26 only after the owner selects the target deployment and a real
-linearizable storage primitive, and the repository records:
+linearizable storage primitive, and the repository records the distributed
+tests below. The implemented same-host tests listed above are not a substitute;
+for example, the paused-old-leader and concurrent-replica tests must run
+against the real chosen store, not only a local journal or synthetic mock.
 
 1. A paused old leader test: the old leader is blocked after reading state and
    before committing; a new leader acquires a higher term and admits work; the old
@@ -132,22 +186,10 @@ linearizable storage primitive, and the repository records:
    configuration, commands, raw logs, and failure injections. No HA claim is
    made before this evidence exists.
 
-## Open questions
-
-- Which deployment target and backend are in scope: Kubernetes-only transactional
-  object, etcd, or a relational database?
-- What is the acceptable per-admission latency and availability impact of a
-  synchronous fencing commit on the critical path?
-- Does the kube-scheduler framework adapter or the HTTP extender own the
-  authoritative admission transaction? How are timeouts and retries mapped?
-- How should an existing local journal be imported or drained during migration?
-- Do cards, events, and metrics need durable storage in the same backend, or do
-  they remain reconstructed views outside this RFC?
-- How should a stale leader's already-in-flight bind or eviction call be
-  reconciled with the runtime API?
-
 ## What this RFC does not do
 
+- It does not choose the storage primitive or make any decision in the owner
+  checklist; those decisions remain open in G-26.
 - It does not change code, dependencies, configuration defaults, or deployment
   manifests.
 - It does not close G-26; the gap stays open until the acceptance evidence exists.
