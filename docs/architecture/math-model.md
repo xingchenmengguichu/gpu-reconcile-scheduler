@@ -168,6 +168,16 @@ targets within a \(10^{-6}\) tolerance; `ledger.New` preserves its historical
 no-error signature, so callers accepting untrusted targets must call the
 validator first. The ledger library is not wired into the scheduling path.
 
+In the replay fairness views (`stale_pp`, `cumulative_pp`, and the
+`ledger-wiring` `active_share_dev_pp`), \(\pi_i\) is derived from the tenant
+plan's entry counts, so it is a tenant's arrival-count share (for example five
+`a`, three `b`, and two `c` entries per ten pods gives 50/30/20), not a
+memory-demand share. The measured quantity is per-tick active admitted-memory
+occupancy in MiB, not pod count; a tenant with larger pods therefore
+contributes more memory per pod. These deviations compare memory occupancy
+against arrival-count target shares and do not claim a memory-demand-weighted
+fairness target.
+
 ## 6. Gang planning
 
 A gang request is a set of pods \(P'\) and cards \(C'\). A feasible plan is an

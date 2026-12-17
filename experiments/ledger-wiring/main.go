@@ -71,10 +71,12 @@ type tracePod struct {
 }
 
 type completion struct {
-	leaseID  string
-	tick     int
-	arrival  int
-	deadline int64
+	leaseID   string
+	tick      int
+	arrival   int
+	deadline  int64
+	tenant    string
+	memoryMiB int64
 }
 
 type rawRow struct {
@@ -86,7 +88,7 @@ type rawRow struct {
 	deadlineMisses int
 	jctP50         float64
 	jctP95         float64
-	deviationPP    float64
+	activeDevPP    float64
 }
 
 func main() {
@@ -182,7 +184,9 @@ func runArm(ld load, seed int64, arm string, pods []tracePod) rawRow {
 	next := 0
 	completions := make([]completion, 0, ld.pods)
 	jctTicks := make([]float64, 0, ld.pods)
-	admittedMemory := make(map[string]int64)
+	activeMemory := make(map[string]int64)
+	activeDevSum := 0.0
+	activeTicks := 0
 	startedCount := 0
 	completed := 0
 	deadlineMet := 0
@@ -200,6 +204,10 @@ func runArm(ld load, seed int64, arm string, pods []tracePod) rawRow {
 				if int64(c.tick) <= c.deadline {
 					deadlineMet++
 				}
+				activeMemory[c.tenant] -= c.memoryMiB
+				if activeMemory[c.tenant] <= 0 {
+					delete(activeMemory, c.tenant)
+				}
 				continue
 			}
 			keep = append(keep, c)
@@ -209,55 +217,63 @@ func runArm(ld load, seed int64, arm string, pods []tracePod) rawRow {
 			pending = append(pending, pods[next])
 			next++
 		}
-		if len(pending) == 0 {
-			continue
-		}
 		if arm == "service_ledger" {
 			service.Decay()
 		}
-		retry := make([]tracePod, 0, len(pending))
-		tryPod := func(pod tracePod) bool {
-			snap := dir.Snapshot()
-			decision := replay.Decide("scored", snap.Cards, pod.Pod, gate, checker, scoringWeights)
-			if !decision.Admitted {
-				return false
-			}
-			placement := model.Placement{Node: decision.Card.Node, CardID: decision.Card.ID}
-			created := exec.Bind(pod.Pod, placement, int64(tick))
-			if created.ID == "" {
-				return false
-			}
-			completions = append(completions, completion{
-				leaseID: created.ID, tick: tick + pod.duration,
-				arrival: pod.arrival, deadline: pod.DeadlineMillis,
-			})
-			startedCount++
-			admittedMemory[pod.Tenant] += pod.MemoryMiB
-			if arm == "service_ledger" {
-				service.Observe(pod.Tenant, pod.MemoryMiB)
-			}
-			return true
-		}
-		if arm == "fifo" {
-			for _, pod := range pending {
-				if !tryPod(pod) {
-					retry = append(retry, pod)
+		if len(pending) > 0 {
+			retry := make([]tracePod, 0, len(pending))
+			tryPod := func(pod tracePod) bool {
+				snap := dir.Snapshot()
+				decision := replay.Decide("scored", snap.Cards, pod.Pod, gate, checker, scoringWeights)
+				if !decision.Admitted {
+					return false
 				}
+				placement := model.Placement{Node: decision.Card.Node, CardID: decision.Card.ID}
+				created := exec.Bind(pod.Pod, placement, int64(tick))
+				if created.ID == "" {
+					return false
+				}
+				completions = append(completions, completion{
+					leaseID: created.ID, tick: tick + pod.duration,
+					arrival: pod.arrival, deadline: pod.DeadlineMillis,
+					tenant: pod.Tenant, memoryMiB: pod.MemoryMiB,
+				})
+				startedCount++
+				activeMemory[pod.Tenant] += pod.MemoryMiB
+				if arm == "service_ledger" {
+					service.Observe(pod.Tenant, pod.MemoryMiB)
+				}
+				return true
 			}
-		} else {
-			ordered := service.Order([]string{"a", "b", "c"})
-			for _, tenant := range ordered {
+			if arm == "fifo" {
 				for _, pod := range pending {
-					if pod.Tenant != tenant {
-						continue
-					}
 					if !tryPod(pod) {
 						retry = append(retry, pod)
 					}
 				}
+			} else {
+				ordered := service.Order([]string{"a", "b", "c"})
+				for _, tenant := range ordered {
+					for _, pod := range pending {
+						if pod.Tenant != tenant {
+							continue
+						}
+						if !tryPod(pod) {
+							retry = append(retry, pod)
+						}
+					}
+				}
 			}
+			pending = retry
 		}
-		pending = retry
+		if len(activeMemory) > 0 {
+			activeDevSum += deviation(activeMemory, tenantTargets)
+			activeTicks++
+		}
+	}
+	activeDev := 0.0
+	if activeTicks > 0 {
+		activeDev = activeDevSum / float64(activeTicks)
 	}
 	p50, p95 := percentiles(jctTicks)
 	deadlinePods := 0
@@ -275,7 +291,7 @@ func runArm(ld load, seed int64, arm string, pods []tracePod) rawRow {
 		deadlineMisses: deadlinePods - deadlineMet,
 		jctP50:         p50,
 		jctP95:         p95,
-		deviationPP:    deviation(admittedMemory, tenantTargets),
+		activeDevPP:    activeDev,
 	}
 }
 
@@ -318,7 +334,7 @@ func percentiles(values []float64) (float64, float64) {
 
 var rawHeader = []string{
 	"load", "seed", "arm", "started", "completed", "deadline_misses",
-	"jct_p50_ticks", "jct_p95_ticks", "cum_share_dev_pp",
+	"jct_p50_ticks", "jct_p95_ticks", "active_share_dev_pp",
 }
 
 func writeRaw(path string, rows []rawRow) error {
@@ -339,7 +355,7 @@ func writeRaw(path string, rows []rawRow) error {
 			r.load, strconv.FormatInt(r.seed, 10), r.arm,
 			strconv.Itoa(r.started), strconv.Itoa(r.completed),
 			strconv.Itoa(r.deadlineMisses),
-			formatFloat(r.jctP50), formatFloat(r.jctP95), formatFloat(r.deviationPP),
+			formatFloat(r.jctP50), formatFloat(r.jctP95), formatFloat(r.activeDevPP),
 		}
 		if err := writer.Write(record); err != nil {
 			return err
@@ -361,7 +377,7 @@ var metrics = []metric{
 	{name: "deadline_misses", value: func(r rawRow) float64 { return float64(r.deadlineMisses) }, better: "lower"},
 	{name: "jct_p50_ticks", value: func(r rawRow) float64 { return r.jctP50 }, better: "lower"},
 	{name: "jct_p95_ticks", value: func(r rawRow) float64 { return r.jctP95 }, better: "lower"},
-	{name: "cum_share_dev_pp", value: func(r rawRow) float64 { return r.deviationPP }, better: "lower"},
+	{name: "active_share_dev_pp", value: func(r rawRow) float64 { return r.activeDevPP }, better: "lower"},
 }
 
 func writeSummary(path string, rows []rawRow) error {

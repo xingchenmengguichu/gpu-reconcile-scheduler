@@ -69,8 +69,9 @@ restart, after restart, after phase-A completion, final). `replays` counts
 every validated response with `replayed=true` (the two explicit replays per pod
 plus any replay returned by a request retried after a lost response).
 `elapsed_ms` starts after server readiness and ends after phase-B workers and
-the load-phase restart finish. Percentiles use the nearest index over all
-observed request latencies. `journal_*` comes from reopening the journal after
+the load-phase restart finish. Percentiles use the nearest rank
+`sorted[ceil(q*n)-1]` over all observed request latencies (0-based, clamped to
+the sample bounds). `journal_*` comes from reopening the journal after
 the server closes; `audit_last_sequence` and `audit_segments` come from
 reopening the audit log with the same rotation options and counting retained
 rotated files. Timing, conflict counts, and transport retries depend on host

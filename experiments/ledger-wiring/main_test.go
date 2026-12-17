@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"encoding/csv"
 	"encoding/hex"
+	"math"
 	"os"
 	"strconv"
 	"testing"
@@ -17,7 +18,7 @@ func TestFrozenCriteria(t *testing.T) {
 		t.Fatal(err)
 	}
 	sum := sha256.Sum256(rawData)
-	if got := hex.EncodeToString(sum[:]); got != "f60cdf801c133748dd7b91a7564a5371e314ed96c7849b38e1c56b250a05ccd1" {
+	if got := hex.EncodeToString(sum[:]); got != "98a9245aa1ae44d71688dc6ee168fb921bd917a4c23c2f3ac1f29a7b4ca548cb" {
 		t.Fatalf("raw CSV SHA-256 = %s; rerun the experiment before editing the test", got)
 	}
 	summaryData, err := os.ReadFile(summaryPath)
@@ -25,8 +26,24 @@ func TestFrozenCriteria(t *testing.T) {
 		t.Fatal(err)
 	}
 	sum = sha256.Sum256(summaryData)
-	if got := hex.EncodeToString(sum[:]); got != "1501b49bee6649780cdbcf73ceb7d1966fdaaea1abd8a222fa30a8c82f774b06" {
+	if got := hex.EncodeToString(sum[:]); got != "d385dfc76ab9ced7656b281a57b93717d49db9d48ad13c5d5b4f49dfcb028d64" {
 		t.Fatalf("summary CSV SHA-256 = %s; rerun the experiment before editing the test", got)
+	}
+	for _, pair := range [][2]string{
+		{rawPath, "data/ledger-wiring-repeat.csv"},
+		{summaryPath, "data/ledger-wiring-summary-repeat.csv"},
+	} {
+		first, err := os.ReadFile(pair[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		repeat, err := os.ReadFile(pair[1])
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(first) != string(repeat) {
+			t.Fatalf("H3 failed: %s and %s differ", pair[0], pair[1])
+		}
 	}
 
 	raw := readCSV(t, rawPath)
@@ -35,7 +52,7 @@ func TestFrozenCriteria(t *testing.T) {
 	}
 	wantRawHeader := []string{
 		"load", "seed", "arm", "started", "completed", "deadline_misses",
-		"jct_p50_ticks", "jct_p95_ticks", "cum_share_dev_pp",
+		"jct_p50_ticks", "jct_p95_ticks", "active_share_dev_pp",
 	}
 	checkHeader(t, raw[0], wantRawHeader)
 	summary := readCSV(t, summaryPath)
@@ -53,7 +70,7 @@ func TestFrozenCriteria(t *testing.T) {
 	seen := make(map[key]bool, 120)
 	type agg struct {
 		started, completed, misses int
-		deviation                  float64
+		activeDeviation            float64
 	}
 	totals := make(map[string]*agg)
 	cells := map[string]bool{"light": true, "medium": true, "tight": true}
@@ -90,7 +107,7 @@ func TestFrozenCriteria(t *testing.T) {
 		a.started += started
 		a.completed += completed
 		a.misses += misses
-		a.deviation += deviation
+		a.activeDeviation += deviation
 		wantPods := 1000
 		if load == "light" {
 			wantPods = 500
@@ -103,19 +120,19 @@ func TestFrozenCriteria(t *testing.T) {
 		t.Fatalf("unique cells = %d, want 120", len(seen))
 	}
 
-	// H1 (fairness) is not supported: the ledger arm did not beat FIFO by
-	// 0.5 pp in the tight load; pin the negative result so the page cannot
-	// silently drop it.
+	// H1' (fairness replacement, 2026-12-17 addendum) is not supported: the
+	// ledger arm did not beat FIFO by 0.5 pp in the tight load; it is worse.
+	// Pin the negative result so the page cannot silently drop it.
 	fifo := totals["tight/fifo"]
 	ledger := totals["tight/service_ledger"]
 	if fifo == nil || ledger == nil {
 		t.Fatal("missing tight load aggregates")
 	}
-	if fifo.deviation-ledger.deviation >= 0.5*20-1e-9 {
-		t.Fatalf("H1 unexpectedly supported: fifo=%f ledger=%f", fifo.deviation, ledger.deviation)
+	if (fifo.activeDeviation-ledger.activeDeviation)/20 >= 0.5-1e-9 {
+		t.Fatalf("H1' unexpectedly supported: fifo=%f ledger=%f", fifo.activeDeviation, ledger.activeDeviation)
 	}
-	if diff := fifo.deviation - ledger.deviation; diff < -1e-9 || diff > 1e-9 {
-		t.Fatalf("pinned tight deviation difference = %f, want 0", diff)
+	if math.Abs(fifo.activeDeviation-113.622) > 1e-6 || math.Abs(ledger.activeDeviation-214.274) > 1e-6 {
+		t.Fatalf("pinned tight active deviation sums = %f/%f, want 113.622/214.274", fifo.activeDeviation, ledger.activeDeviation)
 	}
 	// H2 (completion) is supported: completion equals FIFO in every load.
 	for _, load := range []string{"light", "medium", "tight"} {
@@ -125,6 +142,16 @@ func TestFrozenCriteria(t *testing.T) {
 	}
 	if fifo.misses != 1301 || ledger.misses != 1290 {
 		t.Fatalf("tight deadline misses = %d/%d, want fifo 1301 ledger 1290", fifo.misses, ledger.misses)
+	}
+}
+
+func TestPercentilesUseRoundedIndex(t *testing.T) {
+	p50, p95 := percentiles([]float64{10, 20, 30, 40, 50})
+	if p50 != 30 || p95 != 50 {
+		t.Fatalf("rounded-index percentiles = %v/%v, want 30/50", p50, p95)
+	}
+	if p50, p95 := percentiles(nil); p50 != 0 || p95 != 0 {
+		t.Fatalf("empty percentiles = %v/%v, want 0", p50, p95)
 	}
 }
 
