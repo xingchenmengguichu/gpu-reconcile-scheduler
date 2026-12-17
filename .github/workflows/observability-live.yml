@@ -2,8 +2,8 @@ name: observability-live
 
 # Live-stack smoke for G-67. Runs the Docker compose observability stack on a
 # GitHub-hosted runner and exercises the runtime smoke script. This workflow is
-# not part of `ci gate`; G-67 stays open until a green run is recorded and an
-# evidence page exists. No production or SLA claim is made.
+# not part of `ci gate`; G-67 is closed by the green dev run 50001436649 and
+# evidence/observability-live.md. No production or SLA claim is made.
 
 on:
   push:

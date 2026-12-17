@@ -234,8 +234,10 @@ The release workflow splits `verify`, `build`, `sign`, and `upload` jobs:
 cosign and `contents: read`, and `upload` has `contents: write` only for a
 published release event with the `release` environment. Every checkout sets
 `persist-credentials: false`; there is no registry login or `docker push`.
-`release-dry-run.yml` exercises the same verification and packaging path on
-pull requests/dispatch with no signing, no write permission, and no publish.
+`release-dry-run.yml` exercises verification, single-platform amd64 image
+archives, SBOMs, manifest/checksums, and no signing/write/publish on pull
+requests/dispatch; the release workflow builds the multi-arch archives on the
+owner-gated release path.
 
 ## Observability live smoke (G-67)
 
@@ -244,6 +246,6 @@ on `ubuntu-latest` for push/pull-request changes to the observability stack and
 for manual dispatch, and uploads `observability-smoke.log` as the
 `observability-live-logs` artifact. Trigger it from **Actions → observability-live
 → Run workflow** (or `gh workflow run observability-live.yml --ref dev`). It is
-not part of `ci gate`. G-67 remains open and no live-stack evidence page is
-claimed until a green run is recorded; see
-[observability.md](observability.md#ci-live-smoke).
+not part of `ci gate`. G-67 is closed by the green `dev` run 50001436649 and the
+synthetic evidence page [observability-live.md](../../evidence/observability-live.md);
+see [observability.md](observability.md#ci-live-smoke).

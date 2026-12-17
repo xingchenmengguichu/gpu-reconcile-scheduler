@@ -134,9 +134,12 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3
 
-      - name: Build multi-arch and single-platform image archives (no push)
+      - name: Build single-platform image archives (no push)
+        # The dry run verifies packaging, SBOM, and manifest wiring without
+        # paying for two QEMU architectures on every release-input PR. The
+        # release workflow still builds the multi-arch archives.
         env:
-          PLATFORMS: linux/amd64,linux/arm64
+          PLATFORMS: linux/amd64
           OUTPUT: oci
           SBOM_ARCHIVES: "1"
           REQUIRE_DOCKER: "1"

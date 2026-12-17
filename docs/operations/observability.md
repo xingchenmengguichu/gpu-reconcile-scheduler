@@ -47,8 +47,9 @@ REQUIRE_DOCKER=1 bash hack/observability-smoke.sh  # fail instead of skipping
 ```
 
 The script uses a dedicated compose project name and removes its containers
-and volumes on exit. It skips with a notice when Docker is unavailable; no
-live-stack evidence page is published until an actual stack run is recorded.
+and volumes on exit. It skips with a notice when Docker is unavailable; a local
+skip is not evidence. The recorded synthetic CI run is in
+[observability-live.md](../../evidence/observability-live.md).
 
 ## CI live smoke
 
@@ -58,8 +59,9 @@ push/pull-request changes to the observability stack and on manual dispatch,
 then uploads `observability-smoke.log` as the `observability-live-logs`
 artifact. Start it manually from **Actions → observability-live → Run workflow**
 (or `gh workflow run observability-live.yml --ref dev`). The workflow is not
-part of `ci gate`. G-67 remains open and no live-stack evidence is claimed
-until a green run is recorded and an evidence page is added.
+part of `ci gate`. G-67 is closed by the green `dev` run 50001436649 and the
+synthetic evidence page [observability-live.md](../../evidence/observability-live.md);
+no production/SLA claim is made.
 
 ## Real telemetry
 
