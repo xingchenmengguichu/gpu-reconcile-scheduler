@@ -1,6 +1,7 @@
-# Conformance workload: two claims that each take one of the two synthetic
-# devices, plus a third claim that must stay unallocated once both devices
-# are held. Each pod asserts its device through the CDI mount and env.
+# Conformance workload: three one-device claims. On a single-node cluster
+# (two devices) the first two pods run and the third stays unallocated; on a
+# two-node cluster (four devices) all three run and span both nodes. Each pod
+# asserts its device through the CDI mount and env.
 apiVersion: resource.k8s.io/v1
 kind: ResourceClaim
 metadata:
@@ -110,7 +111,7 @@ spec:
   containers:
     - name: test
       image: dra-workload:e2e
-      command: ["sh", "-c", "echo should never run; sleep 300"]
+      command: ["sh", "-c", "echo DEVICE=$GPU_RECONCILE_FAKE_DEVICE CLAIM=$GPU_RECONCILE_CLAIM; cat /dev/gpu-reconcile-fake-$GPU_RECONCILE_FAKE_DEVICE >/dev/null && echo MOUNT_OK; sleep 300"]
       resources:
         claims:
           - name: gpu
