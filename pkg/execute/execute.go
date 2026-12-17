@@ -72,16 +72,29 @@ func (tx *Tx) flush() {
 // directory/manager methods that do not re-enter Executor.
 func (tx *Tx) Executor() *Executor { return tx.e }
 
+// validCreatePod reports whether the pod fields satisfy the lease create
+// preconditions. It must run before Directory.TryBind so an invalid pod cannot
+// deduct directory capacity and then fail lease creation with a zero lease.
+func validCreatePod(pod model.Pod) bool {
+	return pod.ID != "" && pod.Slices >= 0 && pod.MemoryMiB >= 0 && pod.Priority >= 0 && pod.DeadlineMillis >= 0
+}
+
 // Bind applies a placement and opens an active lease inside a transaction.
 func (tx *Tx) Bind(pod model.Pod, placement model.Placement, nowMillis int64) model.Lease {
 	e := tx.e
-	if nowMillis < 0 || !e.placementMatches(placement) {
+	if nowMillis < 0 || !validCreatePod(pod) || !e.placementMatches(placement) {
 		return model.Lease{}
 	}
 	if _, ok := e.Directory.TryBind(placement.CardID, pod); !ok {
 		return model.Lease{}
 	}
 	l := e.Leases.Acquire(pod, placement, nowMillis)
+	if l.ID == "" {
+		// Defensive rollback: lease create rejected the pod after the directory
+		// accepted it. Return the capacity and record no admission or event.
+		e.Directory.Release(placement.CardID, pod)
+		return model.Lease{}
+	}
 	tx.admitted++
 	tx.events = append(tx.events, model.Event{Kind: "bind", PodID: pod.ID, CardID: placement.CardID, AtMillis: nowMillis})
 	return l
@@ -118,13 +131,19 @@ func (e *Executor) Bind(pod model.Pod, placement model.Placement, nowMillis int6
 }
 
 func (e *Executor) bindLocked(pod model.Pod, placement model.Placement, nowMillis int64) model.Lease {
-	if nowMillis < 0 || !e.placementMatches(placement) {
+	if nowMillis < 0 || !validCreatePod(pod) || !e.placementMatches(placement) {
 		return model.Lease{}
 	}
 	if _, ok := e.Directory.TryBind(placement.CardID, pod); !ok {
 		return model.Lease{}
 	}
 	l := e.Leases.Acquire(pod, placement, nowMillis)
+	if l.ID == "" {
+		// Defensive rollback: lease create rejected the pod after the directory
+		// accepted it. Return the capacity and record no admission or event.
+		e.Directory.Release(placement.CardID, pod)
+		return model.Lease{}
+	}
 	e.recordAdmitted()
 	e.recordEvent(model.Event{Kind: "bind", PodID: pod.ID, CardID: placement.CardID, AtMillis: nowMillis})
 	return l
@@ -171,13 +190,18 @@ func (e *Executor) recordReclaimed() {
 func (e *Executor) Reserve(pod model.Pod, placement model.Placement, nowMillis int64) model.Lease {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if nowMillis < 0 || !e.placementMatches(placement) {
+	if nowMillis < 0 || !validCreatePod(pod) || !e.placementMatches(placement) {
 		return model.Lease{}
 	}
 	if _, ok := e.Directory.TryBind(placement.CardID, pod); !ok {
 		return model.Lease{}
 	}
 	l := e.Leases.Reserve(pod, placement, nowMillis)
+	if l.ID == "" {
+		// Defensive rollback: see bindLocked.
+		e.Directory.Release(placement.CardID, pod)
+		return model.Lease{}
+	}
 	e.recordEvent(model.Event{Kind: "reserve", PodID: pod.ID, CardID: placement.CardID, AtMillis: nowMillis})
 	return l
 }
