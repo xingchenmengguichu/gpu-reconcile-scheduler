@@ -222,11 +222,19 @@ EOF
 
 wait_job() {
   local name="$1"
-  kubectl -n "$NAMESPACE" wait --for=condition=Complete "job/$name" --timeout=180s
+  if ! kubectl -n "$NAMESPACE" wait --for=condition=Complete "job/$name" --timeout=180s; then
+    echo "e2e: $name did not Complete within 180s" >&2
+    kubectl -n "$NAMESPACE" describe "job/$name" >&2 || true
+    kubectl -n "$NAMESPACE" get pods -l "job-name=$name" -o wide >&2 || true
+    kubectl -n "$NAMESPACE" describe pods -l "job-name=$name" >&2 || true
+    kubectl -n "$NAMESPACE" logs -l "job-name=$name" --tail=100 >&2 || true
+    exit 1
+  fi
   kubectl -n "$NAMESPACE" logs "job/$name" --tail=20
   if ! kubectl -n "$NAMESPACE" logs "job/$name" | grep -q 'pushed 1 card(s)'; then
     echo "e2e: $name did not report a successful push" >&2
     kubectl -n "$NAMESPACE" describe "job/$name" >&2 || true
+    kubectl -n "$NAMESPACE" logs -l "job-name=$name" --tail=100 >&2 || true
     exit 1
   fi
 }
