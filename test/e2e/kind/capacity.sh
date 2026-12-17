@@ -21,7 +21,7 @@ set -euo pipefail
 CLUSTER_NAME="${CLUSTER_NAME:-gpu-reconcile-capacity-$$}"
 NAMESPACE="${NAMESPACE:-gpu-reconcile-capacity}"
 IMAGE="${IMAGE:-gpu-reconcile-scheduler:capacity}"
-SCHEDULER_IMAGE="${SCHEDULER_IMAGE:-registry.k8s.io/kube-scheduler:v1.35.8}"
+SCHEDULER_IMAGE="${SCHEDULER_IMAGE:-registry.k8s.io/kube-scheduler:v1.35.8@sha256:f4334826c53876b700f73cd06a69c405c6f882a4116c5813786e046ee6eca1ac}"
 NODE_IMAGE="${NODE_IMAGE:-kindest/node:v1.35.8@sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0}"
 SKIP_CLUSTER_CREATE="${SKIP_CLUSTER_CREATE:-0}"
 KEEP_CLUSTER="${KEEP_CLUSTER:-0}"
@@ -275,7 +275,7 @@ spec:
   restartPolicy: Never
   containers:
     - name: app
-      image: registry.k8s.io/pause:3.9
+      image: registry.k8s.io/pause:3.9@sha256:7031c1b283388d2c2e09b57badb803c05ebed362dc88d84b480cc47f72a21097
       resources:
         requests:
           nvidia.com/gpu: "1"

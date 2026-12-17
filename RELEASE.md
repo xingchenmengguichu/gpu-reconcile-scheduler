@@ -119,17 +119,17 @@ Do not release from a dirty tree. Do not move or force-push a release tag. If a 
 - `hack/verify-release-assets.sh` requires the 6 GoReleaser binary archives, the Helm chart archive, every image archive and SBOM, and both checksum/manifest files. It fails on any missing or zero-byte asset. Each binary archive includes `LICENSE`, `NOTICE`, and `README.md` via `.github/goreleaser.yaml`.
 - The collector image is not in the release path and remains G-07 owner-gated. `deploy/images/Dockerfile.collector` is local-only; the chart fails fast when `collector.enabled=true` without an explicit `collector.image.repository` and `collector.image.tag`.
 - The DRA driver archive uses synthetic devices for kind conformance; real GPU/MIG support remains G-05/G-30 owner-gated, not a live-cluster claim. `partition` is a placement-plan CLI with no persistent state or controller.
-- Base images are tag-based, not digest-pinned; no digests are invented. Dependabot's docker ecosystem targets `dev` for `deploy/images` updates. Full commit-SHA pinning of workflow actions is a documented remaining gap in [docs/operations/ci.md](docs/operations/ci.md) until verified SHAs are applied in a follow-up dev branch/PR.
+- Base images and workflow actions are digest/SHA pinned; no digests or SHAs are invented. All 28 scanned external image references are pinned (including collector, observability, and kind e2e images), and `hack/verify-image-pins.sh` reports zero known-unresolved occurrences. Dependabot's docker ecosystem targets `dev` for `deploy/images` updates.
 - `release-dry-run` builds single-platform `linux/amd64` image archives only and has `contents: read` only; it does not sign, publish, or push. Multi-arch archives and keyless signing remain on the owner-gated release workflow path.
 
-## Open supply-chain follow-ups (G-97)
+## Supply-chain status (G-97)
 
-G-97 remains open; no secure-supply-chain claim is made until these are recorded:
+G-97 is addressed as of 2026-12-17; no broader secure-supply-chain certification is claimed:
 
-- **Image digests.** Container base images are tag-pinned, not digest-pinned; pin verified digests in an owner-approved change. A digest-pinned registry image in the chart is a separate G-07 chart change.
-- **Action pins.** Workflow actions are tag-pinned, not full commit SHAs; pin verified SHAs in a separate dev branch/PR.
-- **Release environment approvals.** Required reviewers and wait timers for the `release` environment are GitHub repository settings, not repository files; confirm them before publishing a release.
-- Nested-module `golang.org/x/net` advisories (GO-2026-6603/6611/6612/6617) remain tracked in G-97 until the dependency bump and an unsuppressed govulncheck pass.
+- **Image digests.** All scanned external images are multi-platform manifest-list digest pinned from actual registry/build logs (runs 50004734143 and 50042273860); a digest-pinned registry image in the chart remains a separate G-07 chart change.
+- **Action pins.** All 79 external workflow `uses:` references are pinned to verified full commit SHAs and guarded by `hack/verify-action-pins.sh`.
+- **Nested advisories.** Both nested modules pin `golang.org/x/net` v0.64.0; the kube-scheduler module also pins otel v1.47.0 and cel-go v0.30.0. On 2026-12-17, govulncheck v1.11.0 (DB 2026-12-16) under Go 1.27.5 reported no vulnerabilities for root, kube-scheduler (untagged/tagged), and DRA modules; nested scans are enabled without suppression.
+- **Release environment approvals.** The `release` environment has the owner as required reviewer, self-review allowed, wait timer 0, and admin bypass disabled; the approval gates the upload job. See [docs/operations/ci.md](docs/operations/ci.md) and [docs/operations/registry-readiness.md](docs/operations/registry-readiness.md).
 
 ## Release notes
 

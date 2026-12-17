@@ -138,26 +138,16 @@ v0.35.12, matching the DRA module's Kubernetes 1.35 dependency line. The
 exercise conversion, PreFilter validation/caching, missing/stale static and
 snapshot card sources, DRA rejection, the reserve/bind/unreserve lifecycle,
 pending overlays, rollback, and bind failure with an injected `CardSource`;
-real kube-scheduler cluster conformance remains open. The module now declares
-Go 1.26 and requires `golang.org/x/net` v0.60.0 (upgraded from v0.56.0); the
-DRA module remains on `golang.org/x/net` v0.60.0. The `ci/lint` job runs
+real kube-scheduler cluster conformance remains open. Both nested modules now
+pin `golang.org/x/net` v0.64.0; `plugins/kube-scheduler` also pins
+`go.opentelemetry.io/otel`/`otel/trace` v1.47.0 and `github.com/google/cel-go`
+v0.30.0, while `k8s.io/*` stays at v0.35.12. The `ci/lint` job runs
 golangci-lint for the root and both nested modules and govulncheck for the root
-module only. The nested-module govulncheck scans are not enabled because they
-still fail without suppression (local scan: govulncheck v1.11.0, vulnerability
-DB 2026-12-16, Go 1.26.11). The v0.60.0 bump clears the earlier
-GO-2026-6603/6611/6612/6617 advisories, but both nested modules still report
-`golang.org/x/net` GO-2026-7051 and GO-2026-7052 (fixed in v0.64.0; the
-kube-scheduler scan reaches GO-2026-7052 and the DRA scan reaches both) and
-module-level GO-2026-6866/6860 (fixed in v0.62.0). Both scans also report Go
-standard-library advisories GO-2026-7049/7039/7037 fixed in Go 1.26.12, because
-the local toolchain is Go 1.26.11. The kube-scheduler scan additionally reports
-package-level GO-2026-6974 (`go.opentelemetry.io/otel/trace` v1.41.0, fixed in
-v1.47.0) and GO-2026-6094 (`github.com/google/cel-go` v0.26.0, fixed in
-v0.30.0), plus module-level GO-2026-6975/5158 (`go.opentelemetry.io/otel`
-v1.41.0). Enabling the nested scans requires moving both modules to a compatible
-`golang.org/x/net` >= v0.64.0 (and a patched Go toolchain) first; findings are
-recorded rather than suppressed. The path-scoped `plugin` workflow repeats the
-tagged checks with the race detector.
+module, the kube-scheduler module (untagged and `-tags k8s`), and the DRA
+module. On 2026-12-17, govulncheck v1.11.0 (vulnerability DB 2026-12-16) under
+Go 1.27.5 reported `No vulnerabilities found.` for the root, kube-scheduler
+(untagged and tagged), and DRA modules without suppression. The path-scoped
+`plugin` workflow repeats the tagged checks with the race detector.
 
 ## DCO
 
@@ -214,9 +204,9 @@ commit because no `v4` tag exists. Do not invent SHAs: re-resolve pins through
 the GitHub API when updating. `hack/verify-action-pins.sh` fails if any
 external action is not pinned to a 40-character lowercase hex commit SHA, runs
 in `make verify` and the `ci/repository guards` job, and has a small
-`--self-test` mode. The action-SHA portion of G-97 is addressed by this pin
-set; base-image digests and release-environment approvals remain open G-97
-items, and this change makes no broader secure-supply-chain claim.
+`--self-test` mode. Action SHA pinning is part of the closed G-97 set; all
+base images are digest-pinned and the release environment approval is recorded,
+but this makes no broader secure-supply-chain or certification claim.
 
 Dependabot entries in [`.github/dependabot.yml`](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/dev/.github/dependabot.yml)
 set `target-branch: dev`, so dependency and action updates land on `dev`.
@@ -238,37 +228,34 @@ malformed external `FROM`/`image:` reference. Local build tags
 `dra-workload:*`, and `gpu-reconcile-observability-smoke-*`) are allowed.
 Already digest-pinned references, including `kindest/node`, are left as-is.
 
-As of 2026-12-17, two base images are pinned from actual resolved multi-platform
-build logs in successful release-dry-run run 50004734143:
-`golang:1.27-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f`
-and
-`gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab`.
-The remaining references could not be resolved from the working environment
-(`auth.docker.io`, `registry-1.docker.io`, `gcr.io`, `*-docker.pkg.dev`, and
-`registry.k8s.io` redirects timed out); no digest was invented or copied from a
-non-registry source. They remain tag-pinned and explicitly allowlisted in the
-guard as known G-97 blockers; pin each as
-`image:tag@sha256:<verified-manifest-list-digest>` once reachable, then remove
-its allowlist entry:
+As of 2026-12-17, all external references scanned by the guard are
+digest-pinned; `KNOWN_UNRESOLVED` is empty. The earlier `golang:1.27-bookworm`
+and `gcr.io/distroless/static-debian12:nonroot` pins came from resolved
+multi-platform build logs in release-dry-run run 50004734143. The remaining
+nine references were pinned from the manifest-list digests printed by the
+GitHub-hosted resolution job in run
+[50042273860](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/actions/runs/50042273860);
+the temporary pull request branch was closed without merge:
 
-| Image reference | Locations | Status |
+| Image reference | Digest | Locations |
 |---|---|---|
-| `golang:1.27` | `deploy/images/Dockerfile.collector` | unpinned (Docker Hub unreachable) |
-| `nvidia/cuda:12.4.0-base-ubuntu22.04` | `deploy/images/Dockerfile.collector` | unpinned (Docker Hub unreachable) |
-| `busybox:1.36` | `deploy/images/Dockerfile.dra-workload`, `deploy/observability/docker-compose.yaml` | unpinned (Docker Hub unreachable) |
-| `curlimages/curl:8.11.0` | `deploy/observability/docker-compose.yaml` | unpinned (Docker Hub unreachable) |
-| `prom/prometheus:v2.55.1` | `deploy/observability/docker-compose.yaml`, `.github/workflows/ci.yml` | unpinned (Docker Hub unreachable) |
-| `prom/alertmanager:v0.27.0` | `deploy/observability/docker-compose.yaml` | unpinned (Docker Hub unreachable) |
-| `grafana/grafana:11.4.0` | `deploy/observability/docker-compose.yaml` | unpinned (Docker Hub unreachable) |
-| `registry.k8s.io/pause:3.9` | `test/e2e/kind/run.sh`, `test/e2e/kind/capacity.sh` | unpinned (registry redirect unreachable) |
-| `registry.k8s.io/kube-scheduler:v1.35.8` | `test/e2e/kind/run.sh`, `test/e2e/kind/capacity.sh` | unpinned (registry redirect unreachable) |
+| `golang:1.27` | `sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb` | `deploy/images/Dockerfile.collector` |
+| `nvidia/cuda:12.4.0-base-ubuntu22.04` | `sha256:80d4d9ac041242f6ae5d05f9be262b3374e0e0b8bb5a49c6c3e94e192cde4a44` | `deploy/images/Dockerfile.collector` |
+| `busybox:1.36` | `sha256:73aaf090f3d85aa34ee199857f03fa3a95c8ede2ffd4cc2cdb5b94e566b11662` | `deploy/images/Dockerfile.dra-workload`, `deploy/observability/docker-compose.yaml` |
+| `curlimages/curl:8.11.0` | `sha256:83a505ba2ba62f208ed6e410c268b7b9aa48f0f7b403c8108b9773b44199dbba` | `deploy/observability/docker-compose.yaml` |
+| `prom/prometheus:v2.55.1` | `sha256:2659f4c2ebb718e7695cb9b25ffa7d6be64db013daba13e05c875451cf51b0d3` | `deploy/observability/docker-compose.yaml`, `.github/workflows/ci.yml` |
+| `prom/alertmanager:v0.27.0` | `sha256:e13b6ed5cb929eeaee733479dce55e10eb3bc2e9c4586c705a4e8da41e5eacf5` | `deploy/observability/docker-compose.yaml` |
+| `grafana/grafana:11.4.0` | `sha256:d8ea37798ccc41061a62ab080f2676dda6bf7815558499f901bdb0f533a456fb` | `deploy/observability/docker-compose.yaml` |
+| `registry.k8s.io/pause:3.9` | `sha256:7031c1b283388d2c2e09b57badb803c05ebed362dc88d84b480cc47f72a21097` | `test/e2e/kind/run.sh`, `test/e2e/kind/capacity.sh` |
+| `registry.k8s.io/kube-scheduler:v1.35.8` | `sha256:f4334826c53876b700f73cd06a69c405c6f882a4116c5813786e046ee6eca1ac` | `test/e2e/kind/run.sh`, `test/e2e/kind/capacity.sh` |
 
 The existing `kindest/node` digest pins are unchanged. Dependabot `docker`
 entries for `/deploy/images` target `dev`, and updates are verified by image
-builds, the release dry-run, and the kind e2e. G-97 remains open for these
-unresolved base-image digests together with the other items in the
-[gap register](gap-register.md). Release-environment approvals also remain an
-open G-97 item in GitHub settings.
+builds, the release dry-run, and the kind e2e. No digest was invented or copied
+from a non-registry source. The release environment now has the owner
+(`xingchenmengguichu`) as required reviewer with self-review allowed, wait
+timer 0, and admin bypass disabled; see the [gap register](gap-register.md)
+G-97 row and [registry-readiness.md](registry-readiness.md).
 
 ## Release verification and packaging
 

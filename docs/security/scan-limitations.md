@@ -1,21 +1,28 @@
 # Security scan limitations
 
-> Status: limitation record ｜ last updated: 2026-12-15.
+> Status: owner-accepted limitation record ｜ last updated: 2026-12-17.
 >
 > This page records why the active repository cannot claim a complete external
-> security scan. It is not a security certification, a penetration test, or a
-> clean bill of health.
+> security scan. On 2026-12-17 the owner accepted this documented limitation
+> and authorized local reproducible scans in place of a complete external scan.
+> This is not a security certification, a penetration test, or a clean bill of
+> health.
 
 ## What is known
 
 - The local sensitive-pattern guard (`hack/verify-sensitive.sh`) reports clean
   on the tracked tree.
-- Required CI runs the sensitive guard; CodeQL analysis and dependency review
-  run as separate workflows (not required branch contexts yet), and there is no
-  gitleaks workflow in this repository. The `ci gate` job aggregates the build,
-  guard, plugin, DRA, lint, observability, and DCO checks; CodeQL, dependency
-  review, and Scorecard are not required branch contexts yet (see the [CI
-  proposal](../operations/ci-contexts-proposal.md)).
+- Required CI runs the sensitive guard; CodeQL (aggregate context
+  `codeql gate`) and dependency review are required branch contexts after the
+  owner-approved G-11 change, and there is no gitleaks workflow in this
+  repository. The `ci gate` job aggregates the build, guard, plugin, DRA, lint,
+  observability, and DCO checks.
+- Local scans run on 2026-12-17 with Go 1.27.5 and govulncheck v1.11.0
+  (vulnerability DB 2026-12-16): the root module, `plugins/kube-scheduler`
+  (untagged and `-tags k8s`), and `plugins/dra-driver` all returned
+  `No vulnerabilities found.` without suppression; `hack/verify-sensitive.sh`
+  reported clean. These are dependency/vulnerability and sensitive-pattern
+  scans, not a full external security audit.
 - The threat model names the trust boundaries, the shared-token limitation,
   plain-HTTP admin/collector defaults, and the synthetic DRA fixture's
   root/hostPath boundary. See [threat-model.md](threat-model.md).
@@ -44,7 +51,8 @@ credentials, internal hostnames, or sensitive-pattern contents into the record.
 ## Acceptance and boundary
 
 This explicit limitation page satisfies the documentation half of G-10: no
-claim of a complete scan or security certification is made. Closing the
-limitation itself requires a completed scan report in a healthy environment.
-Until then, the repository states the gap plainly rather than treating a green
-`ci gate` as a security verdict.
+claim of a complete scan or security certification is made. G-33 is closed by
+explicit owner sign-off on 2026-12-17 accepting the Mimosa `scanner_enobufs`
+limitation together with the local govulncheck/sensitive-guard results above;
+the limitation remains recorded and must be revisited if a healthy external
+scanner becomes available. A green `ci gate` is not a security verdict.

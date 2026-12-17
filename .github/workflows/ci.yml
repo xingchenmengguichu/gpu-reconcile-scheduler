@@ -272,7 +272,10 @@ jobs:
           # v1.1.4 is too old to build with Go 1.27; pin the current x/vuln
           # commit, which requires Go 1.26 or later.
           go install golang.org/x/vuln/cmd/govulncheck@039e9e7ff8de846d324f0c5d818718b35cb10194
-          "$(go env GOPATH)/bin/govulncheck" ./...
+          bin="$(go env GOPATH)/bin/govulncheck"
+          "$bin" ./...
+          (cd plugins/kube-scheduler && "$bin" ./... && "$bin" -tags=k8s ./...)
+          (cd plugins/dra-driver && "$bin" ./...)
 
       - name: goreleaser check
         uses: goreleaser/goreleaser-action@e435ccd777264be153ace6237001ef4d979d3a7a # v6
@@ -348,7 +351,7 @@ jobs:
             docker run --rm \
               -v "$PWD:/work" -w /work \
               --entrypoint promtool \
-              prom/prometheus:v2.55.1 \
+              prom/prometheus:v2.55.1@sha256:2659f4c2ebb718e7695cb9b25ffa7d6be64db013daba13e05c875451cf51b0d3 \
               check rules deploy/prometheus/rules-core.yaml deploy/prometheus/rules.yaml deploy/prometheus/recording.yaml
           else
             echo "::notice::Docker is unavailable; promtool check skipped"

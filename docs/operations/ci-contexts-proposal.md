@@ -1,12 +1,11 @@
 # CI contexts and ruleset decision record
 
-> Status: owner-approved decision, workflow and ruleset files updated; live
-> ruleset application recorded in the gap register ｜ last updated: 2026-12-17.
+> Status: owner-approved and live-applied; G-11 closed ｜ last updated: 2026-12-17.
 >
 > The owner approved the three required contexts on 2026-12-17:
-> `ci gate`, `dependency review`, and `codeql gate`. The aggregate `codeql gate` job and
-> ruleset JSON files are updated in the repository; the live rulesets must
-> match them before G-11 closes.
+> `ci gate`, `dependency review`, and `codeql gate`. The aggregate `codeql gate`
+> job and ruleset JSON files were merged to `dev`; the live `main` and `dev`
+> rulesets were updated and verified to require exactly those three contexts.
 
 ## Current state
 
@@ -83,6 +82,7 @@ project has one maintainer.
 ## What is not done
 
 Branch hygiene deletions and approval-policy changes are separate owner
-decisions; 0 approvals and CODEOWNERS routing remain in force. G-11 closes only
-after the live `main` and `dev` rulesets are verified to match the repository
-files.
+decisions; 0 approvals and CODEOWNERS routing remain in force. G-11 is closed:
+the live `main` and `dev` rulesets were verified on 2026-12-17 to require
+`ci gate`, `dependency review`, and `codeql gate`, with 0 approvals and no
+bypass actors.
