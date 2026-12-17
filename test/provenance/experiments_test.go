@@ -53,7 +53,7 @@ func TestExperimentCommandsAndOutputPathsExist(t *testing.T) {
 		t.Fatal(err)
 	}
 	runRe := regexp.MustCompile(`go run\s+\./(experiments/[A-Za-z0-9_./-]+)`)
-	flagRe := regexp.MustCompile(`-(?:latency-out|summary|out)\s+([^\s\\` + "`" + `]+)`)
+	flagRe := regexp.MustCompile(`(?:^|\s)-(?:latency-out|summary|out)\s+([^\s\\` + "`" + `]+)`)
 	testRunRe := regexp.MustCompile(`go test\b[^\n]*?-run\s+(?:'([^']+)'|"([^"]+)"|(\S+))`)
 	names := testNames(t, root)
 
@@ -82,7 +82,11 @@ func TestExperimentCommandsAndOutputPathsExist(t *testing.T) {
 			}
 		}
 		for _, match := range flagMatches {
-			flag := strings.TrimPrefix(strings.Split(match[0], " ")[0], "-")
+			field := strings.Fields(strings.TrimSpace(match[0]))
+			if len(field) == 0 {
+				continue
+			}
+			flag := strings.TrimPrefix(field[0], "-")
 			if len(mainSource) > 0 && !strings.Contains(string(mainSource), `"`+flag+`"`) {
 				t.Errorf("%s: documented flag -%s is not defined in experiments/%s/main.go", rel, flag, experimentDir)
 			}

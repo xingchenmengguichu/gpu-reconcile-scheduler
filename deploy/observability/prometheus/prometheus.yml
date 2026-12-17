@@ -3,9 +3,9 @@ global:
   evaluation_interval: 30s
 
 rule_files:
-  - /etc/prometheus/rules/rules.yaml
-  - /etc/prometheus/rules/rules-core.yaml
-  - /etc/prometheus/rules/recording.yaml
+  - /prometheus/rules/rules.yaml
+  - /prometheus/rules/rules-core.yaml
+  - /prometheus/rules/recording.yaml
 
 alerting:
   alertmanagers:

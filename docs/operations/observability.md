@@ -52,7 +52,7 @@ live-stack evidence page is published until an actual stack run is recorded.
 
 ## CI live smoke
 
-[.github/workflows/observability-live.yml](../../.github/workflows/observability-live.yml)
+[`.github/workflows/observability-live.yml`](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/dev/.github/workflows/observability-live.yml)
 runs `REQUIRE_DOCKER=1 bash hack/observability-smoke.sh` on `ubuntu-latest` for
 push/pull-request changes to the observability stack and on manual dispatch,
 then uploads `observability-smoke.log` as the `observability-live-logs`

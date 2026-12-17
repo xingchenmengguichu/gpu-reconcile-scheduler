@@ -91,7 +91,7 @@ ruleset blocks the merge because the `ci gate` context is not reported at all.
 - **Staticcheck soft failure.** `staticcheck` used `continue-on-error: true` in
   the build job, so a static analysis failure could not block a merge. It now
   runs in `ci/lint` without `continue-on-error`; golangci-lint also enables the
-  staticcheck linter through [.golangci.yml](../../.golangci.yml).
+  staticcheck linter through [`.golangci.yml`](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/dev/.golangci.yml).
 - **Unexpected gate skips.** The old gate accepted every `skipped` result with
   a notice. The gate now fails any unexpected skip; only the pull-request-only
   `dco sign-off` job may skip on push/dispatch.
@@ -99,7 +99,7 @@ ruleset blocks the merge because the `ci gate` context is not reported at all.
   `LICENSE` was absent. It now fails; `LICENSE` must exist with the Apache-2.0
   text.
 
-The `lint` job uses [.markdownlint.json](../../.markdownlint.json). MD029
+The `lint` job uses [`.markdownlint.json`](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/dev/.markdownlint.json). MD029
 (ordered-list prefix) is disabled there because several runbooks use numbered
 steps split by fenced code blocks; the other enabled rules still apply to every
 tracked Markdown file.
@@ -190,7 +190,7 @@ because no verified local SHA map was available; do not invent SHAs. This is a
 documented remaining supply-chain gap: pin the release path first in a
 follow-up PR using verified SHAs.
 
-Dependabot entries in [.github/dependabot.yml](../../.github/dependabot.yml)
+Dependabot entries in [`.github/dependabot.yml`](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/dev/.github/dependabot.yml)
 set `target-branch: dev`, so dependency and action updates land on `dev`.
 Dependabot PR #37 (the grouped GitHub Actions bump) is not merged as-is; port
 action updates in small PRs to `dev`, re-run the release dry-run workflow for

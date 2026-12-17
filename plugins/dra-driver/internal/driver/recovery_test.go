@@ -104,7 +104,7 @@ func TestPublisherPreparedStateFailClosedCases(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "not in the desired device set") {
 			t.Fatalf("Publish with missing slice and reduced device set error = %v, want refusal", err)
 		}
-		if sink.slices != nil && len(sink.slices) != 0 {
+		if len(sink.slices) != 0 {
 			t.Fatalf("Publish created slice despite mismatched device set: %+v", sink.slices)
 		}
 	})
@@ -127,7 +127,7 @@ func TestPublisherPreparedStateFailClosedCases(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), "span generations") {
 			t.Fatalf("Publish with mixed prepared generations error = %v, want refusal", err)
 		}
-		if sink.slices != nil && len(sink.slices) != 0 {
+		if len(sink.slices) != 0 {
 			t.Fatalf("Publish created slice despite mixed generations: %+v", sink.slices)
 		}
 	})
