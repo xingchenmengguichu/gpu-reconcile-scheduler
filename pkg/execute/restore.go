@@ -42,6 +42,12 @@ func RestoreFromJournal(journalPath string, cards []model.Card, nowMillis, idleA
 				l.ID, l.Placement.CardID,
 			)
 		}
+		if l.Placement.Node != "" && card.Node != "" && l.Placement.Node != card.Node {
+			return nil, nil, nil, fmt.Errorf(
+				"execute: restored lease %q node %q does not match card %q node %q",
+				l.ID, l.Placement.Node, card.ID, card.Node,
+			)
+		}
 		if l.Slices > card.SliceCount || l.MemoryMiB > card.MemoryMiB {
 			return nil, nil, nil, fmt.Errorf(
 				"execute: restored lease %q does not fit card %q (%d slices, %d MiB)",

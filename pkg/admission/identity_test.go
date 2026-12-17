@@ -175,6 +175,7 @@ func TestNewHandlerRejectsInvalidCallerConfig(t *testing.T) {
 	}{
 		{name: "token and callers", token: "secret", callers: []Caller{{Name: "a", Token: "a"}}},
 		{name: "empty name", callers: []Caller{{Name: "", Token: "a"}}},
+		{name: "reserved default name", callers: []Caller{{Name: "default", Token: "a"}}},
 		{name: "empty token", callers: []Caller{{Name: "a", Token: ""}}},
 		{name: "duplicate name", callers: []Caller{{Name: "a", Token: "a1"}, {Name: "a", Token: "a2"}}},
 		{name: "duplicate token", callers: []Caller{{Name: "a", Token: "same"}, {Name: "b", Token: "same"}}},
