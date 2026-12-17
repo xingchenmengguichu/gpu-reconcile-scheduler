@@ -39,7 +39,8 @@ H1 (zero-noise sanity): **supported** — zero false admits, false rejects, and
 margin-violation accepts at every margin.
 
 H2 (margin monotonicity): **supported** — 0 trial-by-trial violations across
-the grid; accepted counts are non-increasing with margin in every cell.
+the grid; the persisted `h2_violations` column is zero in every cell and in
+total, and accepted counts are non-increasing with margin in every cell.
 
 H3 (noise trade-off at fresh, σ=64, margin=128): **supported** — false-admit
 22/106,398 = 0.021% (bound 1%); false-reject 1,208/87,439 = 1.382% (bound 5%).
@@ -48,8 +49,9 @@ Margin-band accepts are 1,146/6,163 = 18.59% and have no threshold.
 H4 (stale rejection): **supported** — zero accepts in every expired/flagged
 cell.
 
-H5 (determinism): **supported** — both passes produced the same SHA-256:
-`4052e362e33886d435d1bbebd3cae1031db87908646d2f4f36a9be6889ed0330`.
+H5 (determinism): **supported** — both passes and the checked-in repeat file
+produced the same SHA-256:
+`3d95ce62071f526b7d746c46b4716900b22d80664e3e0b003d00a9409e8e98ca`.
 
 Fresh samples, margin 128 MiB:
 
@@ -81,8 +83,8 @@ table is in `experiments/telemetry-noise/data/telemetry-noise.csv`.
 
 ```bash
 go run ./experiments/telemetry-noise -run 1 -out experiments/telemetry-noise/data/telemetry-noise.csv
-go run ./experiments/telemetry-noise -run 2 -out /tmp/telemetry-noise-repeat.csv
-sha256sum experiments/telemetry-noise/data/telemetry-noise.csv /tmp/telemetry-noise-repeat.csv
+go run ./experiments/telemetry-noise -run 2 -out experiments/telemetry-noise/data/telemetry-noise-repeat.csv
+sha256sum experiments/telemetry-noise/data/telemetry-noise.csv experiments/telemetry-noise/data/telemetry-noise-repeat.csv
 go test ./experiments/telemetry-noise -run TestFrozenCriteria -v
 ```
 

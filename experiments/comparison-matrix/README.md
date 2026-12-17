@@ -1,12 +1,12 @@
 # Comparison matrix: declared, gate, and scored paths
 
-> Status: pre-registration ｜ frozen: 2026-12-15 ｜ data: none yet.
+> Status: recorded ｜ frozen: 2026-12-15 ｜ data: two runs recorded 2026-12-17.
 >
 > This file fixes the question, load grid, arms, metrics, hypotheses, and
-> thresholds before the first run. The runner is in `main.go`; the CSV, the
-> evidence page, and the pinned test land in a later commit. If a criterion
-> changes after data exists, the change is a new pre-registration with its own
-> commit; the old result is reported under the old criterion.
+> thresholds before the first run. The runner, recorded CSV/repeat files,
+> evidence page, and pinned test are in this repository. If a criterion changes
+> after data exists, the change is a new pre-registration with its own commit;
+> the old result is reported under the old criterion.
 
 ## Question
 
@@ -75,12 +75,14 @@ stale_pp, cumulative_pp
 - `deadline_misses`: deadline-bearing pods that finished after their deadline or
   never finished.
 - `jct_p50_ticks` / `jct_p95_ticks`: completion time minus arrival for
-  completed pods.
+  completed pods, using `pkg/replay`'s floor-index quantile
+  `sorted[floor((n-1)q)]` (see [experiment methodology](../../docs/architecture/experiment-methodology.md)).
 - `slice_fill_peak_pct` / `mem_fill_peak_pct`: peak fleet-wide occupancy.
 - `stale_pp` / `cumulative_pp`: fairness deviation of the stale-window and
   cumulative views in percentage points, computed from per-tick active tenant
-  memory occupancy. A blank `stale_pp` means the final window had no active
-  pods and the share is undefined, not zero.
+  memory occupancy (MiB). The target shares are the arrival-count shares of the
+  fixed 5:3:2 tenant plan, not memory-demand shares. A blank `stale_pp` means
+  the final window had no active pods and the share is undefined, not zero.
 
 Summary CSV columns, one row per load, arm, metric:
 
@@ -106,7 +108,7 @@ the mean `completed` count is at least the declared arm's mean. Paired
 load-arm comparisons meet the condition.
 
 **H3 (determinism).** Two runs of the raw CSV and the summary CSV are
-byte-identical (equal SHA-256).
+byte-identical (equal SHA-256), including the checked-in repeat files.
 
 **H4 (exploratory, no threshold).** The difference between `gate_scored` and
 `gate_scored_packing` is reported for all metrics. No directional threshold is
@@ -137,18 +139,19 @@ pre-registered; a negative or flat difference is reported as-is.
 
 ## Reproduce
 
-These commands are the contract for the later data commit. The runner exists in
-this commit; the data files do not.
+The runner and recorded data files are in this repository.
 
 ```bash
 go run ./experiments/comparison-matrix \
   -out experiments/comparison-matrix/data/comparison-matrix.csv \
   -summary experiments/comparison-matrix/data/comparison-matrix-summary.csv
 go run ./experiments/comparison-matrix \
-  -out /tmp/comparison-matrix-repeat.csv \
-  -summary /tmp/comparison-matrix-summary-repeat.csv
+  -out experiments/comparison-matrix/data/comparison-matrix-repeat.csv \
+  -summary experiments/comparison-matrix/data/comparison-matrix-summary-repeat.csv
 sha256sum experiments/comparison-matrix/data/comparison-matrix.csv \
-  /tmp/comparison-matrix-repeat.csv
+  experiments/comparison-matrix/data/comparison-matrix-repeat.csv \
+  experiments/comparison-matrix/data/comparison-matrix-summary.csv \
+  experiments/comparison-matrix/data/comparison-matrix-summary-repeat.csv
 go test ./experiments/comparison-matrix -run TestFrozenCriteria -v
 ```
 

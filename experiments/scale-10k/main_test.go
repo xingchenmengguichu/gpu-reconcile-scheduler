@@ -6,8 +6,39 @@ import (
 	"encoding/hex"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
+	"time"
 )
+
+func TestPercentilesUseRoundedIndex(t *testing.T) {
+	p50, p99 := percentiles([]float64{10, 20, 30, 40, 50})
+	if p50 != 30 || p99 != 50 {
+		t.Fatalf("rounded-index percentiles = %v/%v, want 30/50", p50, p99)
+	}
+	if p50, p99 := percentiles(nil); p50 != 0 || p99 != 0 {
+		t.Fatalf("empty percentiles = %v/%v, want 0", p50, p99)
+	}
+}
+
+func TestCellTimeoutBoundsWholeCell(t *testing.T) {
+	done := make(chan struct{})
+	_, err := runWithCellTimeout(1000, 10*time.Millisecond, func() traceRow {
+		<-done
+		return traceRow{}
+	})
+	close(done)
+	if err == nil {
+		t.Fatal("runWithCellTimeout did not time out")
+	}
+	if !strings.Contains(err.Error(), "cell cards=1000 exceeded") || !strings.Contains(err.Error(), "engine not viable at this size") {
+		t.Fatalf("timeout error = %q", err)
+	}
+	row, err := runWithCellTimeout(1000, time.Second, func() traceRow { return traceRow{cards: 1000} })
+	if err != nil || row.cards != 1000 {
+		t.Fatalf("fast cell = %+v, err=%v", row, err)
+	}
+}
 
 func TestFrozenCriteria(t *testing.T) {
 	tracePath := "data/scale-10k.csv"
