@@ -1,6 +1,6 @@
 # Architecture overview
 
-`gpu-reconcile-scheduler` is a reconciliation-first GPU scheduling loop and kube-scheduler extender. It is a research prototype, not a production scheduler. The core loop is Observe, Reconcile, Feasibility, Score, Execute, Reclaim, and Evaluate.
+`gpu-reconcile-scheduler` is a reconciliation-first GPU scheduling loop and kube-scheduler extender. It is a research prototype, not a production scheduler. The core loop is Observe, Reconcile, Feasibility, Score, Execute, Reclaim, and Evaluate. Goals, claims, tests, evidence, and owner-gated boundaries are mapped in [requirements traceability](requirements-traceability.md).
 
 The repository separates the scheduling loop into seven stages. Each stage has one package, one interface, and a narrow responsibility.
 

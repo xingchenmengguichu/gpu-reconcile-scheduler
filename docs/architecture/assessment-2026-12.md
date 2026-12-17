@@ -195,7 +195,7 @@ The comparison protocol and workload are recorded and are not run. The dependenc
 
 ## 11. Release and maintenance
 
-`VERSION` 0.0.6, the chart, values, citation, and kustomize agree. v0.0.6 is published (2026-12-12) with binaries, checksums with a sigstore bundle, source and per-image SBOMs, signed OCI archives, and the Helm chart. The deployment path is still incomplete: no registry push, no digest-pinned chart default, and the collector image is not in the release path; the DRA-driver archive is included in the release workflow build/SBOM/signature path after the per-image SBOM fix, though no new release has been cut. New releases remain paused by owner decision.
+`VERSION` 0.0.6, the chart, values, citation, and kustomize agree. v0.0.6 is published (2026-12-12) with binaries, checksums with a sigstore bundle, source and per-image SBOMs, signed OCI archives, and the Helm chart. The deployment path is still incomplete: no registry push, no digest-pinned chart default, and the collector image is not in the release path; the DRA-driver archive is included in the release workflow build/SBOM/signature path after the per-image SBOM fix, though no new release has been cut. New releases remain paused by owner decision. `main` still points at the v0.0.6 integration commit (2026-12-12) and is behind the active `dev` branch; the `dev` branch carries current work that is not part of the v0.0.6 release.
 
 Maintenance is defined in [maintenance.md](../operations/maintenance.md): weekly dependency updates, evidence re-runs on behavior change, monthly stale-issue sweeps. This assessment adds a monthly scorecard refresh and a per-batch gap-register update.
 
@@ -203,7 +203,7 @@ The maintenance audit found additional process gaps. The recent changes closed t
 
 ## 12. Gap register and parallel execution
 
-The [gap register](../operations/gap-register.md) is the authoritative list. The execution model has four lanes:
+The [gap register](../operations/gap-register.md) is the authoritative list; the [requirements traceability matrix](requirements-traceability.md) maps active goals and claims to code, tests, evidence, and the owner decisions summarized below. The execution model has four lanes:
 
 | Lane | Scope | Gate |
 |---|---|---|

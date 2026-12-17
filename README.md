@@ -133,17 +133,19 @@ occupancy contract, not a new scheduling algorithm.
 | HTTP decision service | beta | card-based filter, prioritize, and preemption planning; no bind |
 | Admission service | beta | single-writer journal-backed HTTP API (`serve`) with trusted snapshot checks, named callers/tenant allow-lists, per-lease ownership, tenant-scoped `/status`, commit-time freshness, create/transition `request_id` idempotency and compaction tombstones, lifecycle/reclaim/retention, bounded operation timeouts/HTTP 503 busy mapping, bounded rotatable audit log with crash-recoverable optional gzip segments, bounded readiness/audit health, staged offline backup/verify/restore with rollback marker and stale-segment checks, Prometheus metrics, Go client and adapter lease delegation with local completion/reclaim helpers, Helm/kustomize PVC and named-caller/TLS overlays; no HA |
 | Standard kube-scheduler extender | beta | `/extender/{filter,prioritize,preempt}`; node-level, needs a telemetry snapshot; Kubernetes sidecar/overhead pod conversion and annotation lower bounds; no device enforcement |
-| Gang and preemption planning | beta | all-or-none placement and victim selection; not wired to a cluster |
+| Gang and preemption planning | beta | all-or-none placement, victim selection, and a transactional executor over injected hooks; not wired to a cluster |
 | DRA driver (fixture) | prototype | `plugins/dra-driver`: Kubernetes 1.35 GA `resource.k8s.io/v1`/`dra.v1`, ResourceSlice, CDI, kubelet registration; single/two-node kind conformance; synthetic devices |
 | Partition planner | prototype | placement plans only; DRA and CDI are not implemented |
-| CLI and MCP server | beta | one binary, read-only MCP tools, plus `recover` and the single-writer `serve` admission API |
+| CLI and MCP server | beta | one binary, read-only MCP tools, capacity audit, plus `recover` and the single-writer `serve` admission API |
 | Observability stack | beta | Prometheus, Alertmanager, Grafana, file telemetry, runbook |
 | Operator console | beta | separate admin listener, disabled by default; optional ingest-only telemetry token; margin, age, weights, gate switch |
 | Telemetry collector | beta | `telemetry collect` and Helm DaemonSet; optional ingest-only admin credential; local/CI kind e2e checks the admin push and filter path; image not published |
-| kube-scheduler adapter | beta | tagged adapter implements PreFilter validation/caching, Kubernetes sidecar/overhead conversion with annotation lower bounds, and hooks over a CardSource with CI tests; no real cluster run or device enforcement |
+| kube-scheduler adapter | alpha | tagged adapter implements PreFilter validation/caching, Kubernetes sidecar/overhead conversion with annotation lower bounds, and hooks over a CardSource with CI tests; no real cluster run or device enforcement |
 | Real GPU cluster | not yet | single-card anchor only; no production claim |
 
 > Known gaps and their current status are maintained in the [gap register](docs/operations/gap-register.md) and summarized in the [assessment](docs/architecture/assessment-2026-12.md). The earlier P0 findings F-01, F-02, F-03, and F-04 have regression tests (G-17, G-18, G-19, G-22); G-43–G-66 cover admission caller identity/create and transition idempotency, client/adapter lease delegation and local lifecycle helpers, the restorable/crash-recoverable rotatable audit log and backup CLI, Helm/kustomize named-caller/TLS parity, optional admin/collector TLS, tenant-scoped status, commit-time freshness and named-caller disclosure minimization, compaction request-id tombstones, bounded readiness/audit health and ordinary operation timeouts, pod conversion parity, admin ingest-token separation, strict offline upstream protocol validation and raw-log scoring, concurrent and restart-cutover loopback admission evidence, snapshot-aware recovery/revision fencing, adapter retry/pending hardening, DRA multi-device recovery, preempt/gang validation, shared Helm recording rules, and a Kubernetes 1.35 matrix across modules, chart, and kind fixtures. The largest remaining gaps are real telemetry and cluster validation (G-04, G-16), real GPU DRA/MIG (G-05), the unrun upstream comparison (G-06), the registry/release path (G-07), leader election/fencing for HA (G-26), and a recorded live-stack observability run/evidence page (G-67).
+
+Branch, release, and build state (2026-12-17): `main` still points at the v0.0.6 integration commit (2026-12-12) and is behind the active `dev` branch; releases are paused by owner decision. CI tests with Go 1.27.5; the `go 1.24+` badge covers the root module (Go 1.24), while `plugins/kube-scheduler` declares Go 1.25 and `plugins/dra-driver` declares Go 1.26 (`make verify-plugins` needs Go >= 1.26). The goal-to-code/test/evidence map and owner decisions are in [requirements traceability](docs/architecture/requirements-traceability.md).
 
 ## Why not X
 
@@ -178,6 +180,7 @@ table, stability notes, and the rules for adding code are in
 - [Interfaces](docs/interfaces/README.md)
 - [Evidence](evidence/README.md)
 - [Design review](docs/architecture/design-review.md)
+- [Requirements traceability](docs/architecture/requirements-traceability.md)
 - [Assessment](docs/architecture/assessment-2026-12.md) · [Gap register](docs/operations/gap-register.md)
 - [Comparisons](docs/comparisons/upstream.md)
 - [Operations](docs/operations/README.md)
