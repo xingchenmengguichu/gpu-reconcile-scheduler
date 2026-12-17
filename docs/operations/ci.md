@@ -114,7 +114,7 @@ so a version bump is one deliberate change rather than per-file drift:
 |---|---|---|
 | Helm chart and kustomize manifests | `kubeVersion: ">=1.35.0-0"` | `chart`/`ci/observability assets`, `TestKubernetesVersionMatrix` |
 | Standard extender e2e and capacity e2e | kind v0.33.0, `kindest/node:v1.35.8@sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0`, `registry.k8s.io/kube-scheduler:v1.35.8`, kubectl v1.35.8 | `e2e` workflow, `test/e2e/kind/*.sh`, `TestKubernetesVersionMatrix` |
-| kube-scheduler adapter module | `k8s.io/api` and `k8s.io/kube-scheduler` v0.35.12, Go 1.25 | `ci/plugin module`, `plugin` workflow |
+| kube-scheduler adapter module | `k8s.io/api` and `k8s.io/kube-scheduler` v0.35.12, Go 1.26 | `ci/plugin module`, `plugin` workflow |
 | DRA driver module | `k8s.io/api`, `k8s.io/apimachinery`, `k8s.io/client-go`, `k8s.io/kubelet` v0.35.12, Go 1.26, `resource.k8s.io/v1`, `dra.v1.DRAPlugin` | `ci/dra module`, `dra-e2e` workflow |
 | DRA kind fixtures | `kindest/node:v1.35.8` digest above, containerd CDI patch, GA DRA defaults (no feature gate/runtime config) | `test/e2e/dra/*.sh`, `deploy/dra/kind-config*.yaml`, `TestKubernetesVersionMatrix` |
 
@@ -135,12 +135,25 @@ v0.35.12, matching the DRA module's Kubernetes 1.35 dependency line. The
 exercise conversion, PreFilter validation/caching, missing/stale static and
 snapshot card sources, DRA rejection, the reserve/bind/unreserve lifecycle,
 pending overlays, rollback, and bind failure with an injected `CardSource`;
-real kube-scheduler cluster conformance remains open. The `ci/lint` job runs
+real kube-scheduler cluster conformance remains open. The module now declares
+Go 1.26 and requires `golang.org/x/net` v0.60.0 (upgraded from v0.56.0); the
+DRA module remains on `golang.org/x/net` v0.60.0. The `ci/lint` job runs
 golangci-lint for the root and both nested modules and govulncheck for the root
-module. Nested-module govulncheck currently reports `golang.org/x/net`
-advisories (GO-2026-6603/6611/6612/6617) pulled in by the pinned Kubernetes
-client dependency; the dependency bump is tracked as a separate security
-follow-up rather than suppressed. The path-scoped `plugin` workflow repeats the
+module only. The nested-module govulncheck scans are not enabled because they
+still fail without suppression (local scan: govulncheck v1.11.0, vulnerability
+DB 2026-12-16, Go 1.26.11). The v0.60.0 bump clears the earlier
+GO-2026-6603/6611/6612/6617 advisories, but both nested modules still report
+`golang.org/x/net` GO-2026-7051 and GO-2026-7052 (fixed in v0.64.0; the
+kube-scheduler scan reaches GO-2026-7052 and the DRA scan reaches both) and
+module-level GO-2026-6866/6860 (fixed in v0.62.0). Both scans also report Go
+standard-library advisories GO-2026-7049/7039/7037 fixed in Go 1.26.12, because
+the local toolchain is Go 1.26.11. The kube-scheduler scan additionally reports
+package-level GO-2026-6974 (`go.opentelemetry.io/otel/trace` v1.41.0, fixed in
+v1.47.0) and GO-2026-6094 (`github.com/google/cel-go` v0.26.0, fixed in
+v0.30.0), plus module-level GO-2026-6975/5158 (`go.opentelemetry.io/otel`
+v1.41.0). Enabling the nested scans requires moving both modules to a compatible
+`golang.org/x/net` >= v0.64.0 (and a patched Go toolchain) first; findings are
+recorded rather than suppressed. The path-scoped `plugin` workflow repeats the
 tagged checks with the race detector.
 
 ## DCO
