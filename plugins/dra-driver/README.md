@@ -19,9 +19,13 @@ module**: it carries the Kubernetes dependencies (`k8s.io/api`,
    the pool at a newer generation when the device set changes. While any
    prepared claim is recorded, the publisher refuses a device-set change or
    generation bump instead of dropping old-generation state, so a pre-restart
-   container's device cannot be freed or reused. A concurrent create race
-   (`AlreadyExists`) is retried so the stored generation and device set are
-   compared/updated instead of being reported as success.
+   container's device cannot be freed or reused. If kubelet removes the slice
+   while the plugin is deregistered, the publisher rebuilds it at the common
+   generation recorded by the prepared claims when the desired device set
+   still contains every recorded device; mixed generations or missing devices
+   fail closed. A concurrent create race (`AlreadyExists`) is retried so the
+   stored generation and device set are compared/updated instead of being
+   reported as success.
 3. **Prepares claims**: on `NodePrepareResources` the driver reads the
    scheduler's `AllocationResult`, and for each result naming this driver it
    pins that exact device in the allocation core — exclusivity, health,
