@@ -206,6 +206,30 @@ fi
 if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-token --set admission.journalPath=/var/lib/gpu-reconcile/events.jsonl.1 >/dev/null 2>&1; then
   fail "admission mode must reject a journal path in the audit segment namespace"
 fi
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-token --set admission.journalPath=/etc/gpu/snapshot.json >/dev/null 2>&1; then
+  fail "admission mode must reject journalPath equal to telemetry.snapshotPath"
+fi
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/var/lib/gpu-reconcile/events.jsonl --set auth.existingSecret=ci-token >/dev/null 2>&1; then
+  fail "admission mode must reject snapshotPath equal to auditLog"
+fi
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/var/lib/gpu-reconcile/events.jsonl.1 --set auth.existingSecret=ci-token >/dev/null 2>&1; then
+  fail "admission mode must reject a snapshot path in the audit segment namespace"
+fi
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/var/lib/gpu-reconcile/leases.json.lock --set auth.existingSecret=ci-token >/dev/null 2>&1; then
+  fail "admission mode must reject a snapshot path colliding with the journal writer lock"
+fi
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set admission.authConfigSecret=ci-callers --set admission.authConfigMountPath=/var/lib/gpu-reconcile --set admission.authConfigKey=leases.json >/dev/null 2>&1; then
+  fail "admission mode must reject authConfig path equal to journalPath"
+fi
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu-reconcile/auth/callers.json --set admission.authConfigSecret=ci-callers >/dev/null 2>&1; then
+  fail "admission mode must reject snapshotPath equal to mounted authConfig path"
+fi
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set admission.authConfigSecret=ci-callers --set admission.authConfigKey=../leases.json >/dev/null 2>&1; then
+  fail "admission mode must reject an authConfigKey containing path separators"
+fi
+if render --set admission.enabled=true --set admission.telemetry.snapshotDir=/var/lib/gpu-reconcile --set auth.existingSecret=ci-token >/dev/null 2>&1; then
+  fail "admission mode must reject snapshotDir containing the json journal path"
+fi
 cleaned="$(render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/./snapshot.json --set auth.existingSecret=ci-admission-token --set admission.journalPath=/var/lib/gpu-reconcile/./leases.json --set admission.auditLog=/var/lib/gpu-reconcile/./events.jsonl)"
 grep -q -- '-journal=/var/lib/gpu-reconcile/leases.json' <<<"$cleaned" || fail "admission journal path was not cleaned"
 grep -q -- '-audit-log=/var/lib/gpu-reconcile/events.jsonl' <<<"$cleaned" || fail "admission audit log path was not cleaned"
