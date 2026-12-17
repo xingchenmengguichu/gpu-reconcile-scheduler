@@ -3,7 +3,7 @@
 # image is built and loaded into kind for conformance; it is never pushed.
 # Plain Dockerfile syntax: no BuildKit frontend download, so air-gapped and
 # flaky-network machines can build it.
-FROM golang:1.27-bookworm AS build
+FROM golang:1.27-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS build
 
 WORKDIR /src
 
@@ -25,7 +25,7 @@ RUN CGO_ENABLED=0 go build \
     -ldflags "-s -w" \
     -o /out/dra-driver ./cmd/dra-driver
 
-FROM gcr.io/distroless/static-debian12:nonroot
+FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
 
 # The DaemonSet runs as non-root UID 65532 and writes its socket, state, and
 # CDI specs into hostPath mounts that must be writable by that UID. The base

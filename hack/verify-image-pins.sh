@@ -40,9 +40,7 @@ LOCAL_PATTERNS = [
 # a digest) and are tracked in G-97 / docs/operations/ci.md. Remove an entry
 # once its verified digest is pinned.
 KNOWN_UNRESOLVED = {
-    "golang:1.27-bookworm",
     "golang:1.27",
-    "gcr.io/distroless/static-debian12:nonroot",
     "nvidia/cuda:12.4.0-base-ubuntu22.04",
     "busybox:1.36",
     "curlimages/curl:8.11.0",
