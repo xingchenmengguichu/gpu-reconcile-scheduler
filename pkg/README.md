@@ -11,6 +11,7 @@ notes, and the rules for adding a package are in
 | `reconcile` | Pre-bind reconciliation gate |
 | `feasibility` | Hard placement constraints |
 | `scoring` | Soft placement score |
+| `topology` | Opt-in deterministic hierarchy/link model, constraint filter, and integer ranking; not wired into the default scheduler |
 | `execute` | Bind, reserve, evict, complete, reclaim |
 | `lease` | Occupancy lifecycle and terminal transitions |
 | `evaluate` | Audit events and aggregate metrics |

@@ -1,12 +1,13 @@
 # Mathematical model of the active core
 
-> Status: formal model for the active repository ｜ last updated: 2026-12-17.
+> Status: formal model for the active repository ｜ last updated: 2026-12-18.
 >
 > This page defines the notation and the properties that the active code claims.
 > It describes `pkg/reconcile`, `pkg/feasibility`, `pkg/scoring`, `pkg/lease`,
-> `pkg/execute`, `pkg/ledger`, `pkg/gang`, and the DRA generation rule. It does
-> not import the archived repository's formulas as active behavior; where an
-> archive method is relevant it is marked as a migration target.
+> `pkg/execute`, `pkg/ledger`, `pkg/gang`, the DRA generation rule, and the
+> opt-in `pkg/topology` model. It does not import the archived repository's
+> formulas as active behavior; where an archive method is relevant it is marked
+> as a migration target.
 
 ## 1. Notation
 
@@ -317,15 +318,62 @@ its device, pool, and generation all match the current pool.
 | `evaluate.Recorder.Record` | \(O(1)\) ring write after the 1024-event buffer fills; `Events` copies up to 1024 events in chronological order | — |
 | `lease.Journal.Save` | \(O(L)\) full JSON rewrite per admission | append/compaction if the lease count grows |
 | `dra.Allocator.Allocate` | \(O(V \log V)\) candidate build/sort | index only if profiling requires it |
+| `topology.Rank` (opt-in) | \(O(C \log C + CP)\) for \(C\) candidates and \(P\) peers, bounded by \(CP \le 10^7\) | no index unless a caller requires it |
 
 The planned column is not a claim about current performance; it is the target
 of the optimization batch, which must preserve deterministic outputs and be
 measured with benchmarks.
 
-## 10. Reproduce
+## 10. Opt-in topology model
+
+`pkg/topology` is a standalone, dependency-free library. The active gate,
+feasibility check, scorer, plugin, extender, and partition planner do not call
+it, so it changes no default placement or score result.
+
+A caller declares endpoints with bounded `Node`, `Switch`, `Rack`, and `Domain`
+labels plus explicit undirected `pcie` or `nvlink` links. `New` validates
+non-empty bounded labels, tree consistency (one node maps to one
+switch/rack/domain; one switch to one rack/domain; one rack to one domain),
+unique endpoint IDs, known link endpoints, no self-links, and at most one link
+per pair. Empty or invalid specs and oversized inputs fail closed; the zero
+value has no topology and every query fails closed.
+
+For endpoints \(a,b\), hierarchy distance \(d(a,b) \in \{0,1,2,3,4\}\) is the
+first differing boundary: same node (0), same switch (1), same rack (2), same
+domain (3), different domain (4). For a non-empty peer set \(Q\), each peer
+\(q\) contributes:
+
+- locality \(L_q = 1000(4-d(a,q))/4\);
+- fault-domain spread \(F_q = 1000\) when `Domain(a) != Domain(q)`, else 0;
+- bandwidth tier \(B_q = 1000\) for an explicit NVLink link, \(500\) for PCIe,
+  and \(0\) when no direct link is declared (no hardware tier is assumed).
+
+With integer weights \(w_L,w_F,w_B \in [0,10^6]\), not all zero, and integer
+floor averages \(\bar L,\bar F,\bar B\), `Rank` returns
+
+\[
+\mathrm{score}(a) = \left\lfloor
+\frac{w_L \bar L + w_F \bar F + w_B \bar B}{w_L+w_F+w_B}
+\right\rfloor \in [0,1000].
+\]
+
+All arithmetic is int64; no floating-point value is used. Candidates must exist
+in the topology and satisfy the exact-match/wildcard `Constraint`; missing
+candidates are excluded, while an unknown peer, invalid constraint, invalid
+weights, duplicate IDs, or limit overflow returns an error. Results are ordered
+by score descending then card ID ascending; with no peers every candidate
+scores 0 and the card-ID tie-break decides. The input bounds are 10,000
+endpoints, candidates, and peers; 100,000 links; 128-byte labels; and at most
+\(10^7\) candidate-peer pairs per rank. This is a local logical model, not
+fabric discovery, bandwidth measurement, collective-communication awareness,
+or real-cluster validation.
+
+## 11. Reproduce
 
 ```bash
-go test ./pkg/reconcile ./pkg/feasibility ./pkg/scoring ./pkg/lease ./pkg/execute ./pkg/ledger ./pkg/gang
+go test ./pkg/reconcile ./pkg/feasibility ./pkg/scoring ./pkg/lease ./pkg/execute ./pkg/ledger ./pkg/gang ./pkg/topology
 go test ./pkg/reconcile -run TestGateMonotoneInMarginAndMeasuredFree -v
 go test ./pkg/ledger -run TestDeviationMatchesDefinition -v
+go test ./pkg/topology -run TestRankExactScoresSinglePeer -v
+go test ./pkg/topology -bench BenchmarkRank -run '^$'
 ```
