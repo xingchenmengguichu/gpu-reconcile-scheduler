@@ -74,6 +74,9 @@ func (e *Executor) Bind(pod model.Pod, placement model.Placement, nowMillis int6
 }
 
 func (e *Executor) bindLocked(pod model.Pod, placement model.Placement, nowMillis int64) model.Lease {
+	if !e.placementMatches(placement) {
+		return model.Lease{}
+	}
 	if _, ok := e.Directory.TryBind(placement.CardID, pod); !ok {
 		return model.Lease{}
 	}
@@ -81,6 +84,17 @@ func (e *Executor) bindLocked(pod model.Pod, placement model.Placement, nowMilli
 	e.recordAdmitted()
 	e.recordEvent(model.Event{Kind: "bind", PodID: pod.ID, CardID: placement.CardID, AtMillis: nowMillis})
 	return l
+}
+
+// placementMatches rejects a placement whose node conflicts with the
+// authoritative card node. Empty fields are tolerated for legacy callers that
+// omit node on one side, matching the audit checker's rule.
+func (e *Executor) placementMatches(placement model.Placement) bool {
+	card, ok := e.Directory.Card(placement.CardID)
+	if !ok {
+		return false
+	}
+	return placement.Node == "" || card.Node == "" || placement.Node == card.Node
 }
 
 func (e *Executor) recordEvent(event model.Event) {
@@ -113,6 +127,9 @@ func (e *Executor) recordReclaimed() {
 func (e *Executor) Reserve(pod model.Pod, placement model.Placement, nowMillis int64) model.Lease {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if !e.placementMatches(placement) {
+		return model.Lease{}
+	}
 	if _, ok := e.Directory.TryBind(placement.CardID, pod); !ok {
 		return model.Lease{}
 	}

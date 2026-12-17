@@ -97,6 +97,9 @@ func (p *Plugin) Reserve(pod model.Pod, placement model.Placement, nowMillis int
 	if !ok {
 		return model.Lease{}, ErrUnknownCard
 	}
+	if placement.Node != "" && card.Node != "" && placement.Node != card.Node {
+		return model.Lease{}, fmt.Errorf("plugin: placement node %q does not match card %q node %q", placement.Node, card.ID, card.Node)
+	}
 	gate := p.Gate
 	gate.NowMillis = nowMillis
 	if decision := gate.Check(pod, card); !decision.Admit {
