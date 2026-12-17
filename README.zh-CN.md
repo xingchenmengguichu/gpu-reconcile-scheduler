@@ -130,7 +130,7 @@ Kubernetes 的术语沿用常规做法；HTTP 决策服务有两个入口：面�
 
 > 已知缺口与当前状态维护在 [缺口台账](docs/operations/gap-register.md) 与 [评估](docs/architecture/assessment-2026-12.md)；Kubernetes 1.35 依赖/kind/chart 矩阵已对齐并纳入 CI（G-66 已关闭）；仍开放的 owner 门控与自门控项目（G-26、G-97 等）以该台账为准；G-67 已由合成的 live-stack 运行证据关闭（[evidence/observability-live.md](evidence/observability-live.md)），G-93–G-96 关闭了第 6 轮核心、适配器、证据与 CI/发布加固。
 
-分支、发布与构建状态（2026-12-17）：`main` 仍停在 v0.0.6 集成提交（2026-12-12），落后于活跃的 `dev` 分支；发布已按仓库所有者决定暂停。CI 使用 Go 1.27.5 测试；`go 1.24+` 徽章只覆盖根模块（Go 1.24），`plugins/kube-scheduler` 声明 Go 1.25，`plugins/dra-driver` 声明 Go 1.26（`make verify-plugins` 需要 Go >= 1.26）。目标到代码/测试/证据的映射与 owner 决策见 [需求追溯矩阵](docs/architecture/requirements-traceability.md)。
+分支、发布与构建状态（2026-12-17）：`main` 仍停在 v0.0.6 集成提交（2026-12-12），落后于活跃的 `dev` 分支；发布已按仓库所有者决定暂停。CI 使用 Go 1.27.5 测试；`go 1.24+` 徽章只覆盖根模块（Go 1.24），`plugins/kube-scheduler` 与 `plugins/dra-driver` 均声明 Go 1.26（`golang.org/x/net` v0.60.0 要求；`make verify-plugins` 需要 Go >= 1.26）。目标到代码/测试/证据的映射与 owner 决策见 [需求追溯矩阵](docs/architecture/requirements-traceability.md)。
 
 ## 为什么不是 X
 

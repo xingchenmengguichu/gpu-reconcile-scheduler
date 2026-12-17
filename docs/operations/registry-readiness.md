@@ -90,17 +90,27 @@ archives on the owner-gated release path.
 
 G-97 remains open; do not claim a secure supply chain until these are recorded:
 
-- **Image digests.** Container base images are tag-pinned; no digests are
-  invented. Pin verified base-image digests in an owner-approved change. A
-  digest-pinned registry image in the chart is a separate G-07 chart change.
-- **Action pins.** Workflow actions are tag-pinned; full commit-SHA pinning is
-  pending a separate dev branch/PR with verified SHAs.
+- **Image digests.** Container base images are still tag-pinned; no digests
+  were available from the authoritative registries in this environment.
+  `hack/verify-image-pins.sh` now prevents new unpinned references and tracks
+  the 20 known-unresolved occurrences; pin verified manifests in an
+  owner-approved change. A digest-pinned registry image in the chart is a
+  separate G-07 chart change.
+- **Action pins (done, #202).** All 79 external `uses:` references across the
+  workflows are pinned to verified full commit SHAs with tag comments;
+  `hack/verify-action-pins.sh` self-test and guard run in CI.
+- **Nested x/net advisories (partial).** `plugins/kube-scheduler` moved to
+  `golang.org/x/net` v0.60.0 and Go 1.26.0 (#205), clearing the earlier
+  GO-2026-6603/6611/6612/6617 findings, but nested scans still report
+  GO-2026-7051/7052 (fixed v0.64.0), module-level x/net advisories, otel/cel
+  findings, and Go 1.26.11 standard-library advisories fixed in Go 1.26.12.
+  Nested govulncheck remains disabled without suppression; details are in
+  [ci.md](ci.md).
 - **Release environment approvals.** Required reviewers and wait timers for the
   `release` environment live in GitHub repository settings, not in a ruleset
   file; confirm them before publishing a release.
-- Also tracked by G-97: nested-module `golang.org/x/net` advisories and the
-  single-platform dry-run choice (keep single-platform or add a separate
-  scheduled multi-arch job).
+- Also tracked by G-97: the single-platform dry-run choice (keep single-platform
+  or add a separate scheduled multi-arch job).
 
 ## Owner decision checklist
 
