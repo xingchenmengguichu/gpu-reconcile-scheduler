@@ -129,6 +129,70 @@ func TestColludingForgeryPasses(t *testing.T) {
 	}
 }
 
+func TestNegativeAndDuplicateLeasesRejected(t *testing.T) {
+	sample := validSample()
+	sample.Card.DeclaredFreeMiB = 4096
+	sample.Card.MeasuredFreeMiB = 4096
+	sample.Card.MeasuredUsedMiB = 0
+	sample.Card.SensitiveUsedMiB = 0
+	sample.ReportedUsedMiB = 0
+	sample.Leases = []model.Lease{
+		{ID: "lease-a", MemoryMiB: 1024, Placement: model.Placement{CardID: "card-1"}, State: model.LeaseActive},
+		{ID: "lease-b", MemoryMiB: -1024, Placement: model.Placement{CardID: "card-1"}, State: model.LeaseActive},
+	}
+	if verdict := cfg.Check(sample); verdict.OK || !contains(verdict.Reasons, ReasonInvalidLease) {
+		t.Fatalf("negative lease verdict = %+v", verdict)
+	}
+	sample.Leases = []model.Lease{
+		{ID: "lease-a", MemoryMiB: 1024, Placement: model.Placement{CardID: "card-1"}, State: model.LeaseActive},
+		{ID: "lease-a", MemoryMiB: 1024, Placement: model.Placement{CardID: "card-1"}, State: model.LeaseActive},
+	}
+	if verdict := cfg.Check(sample); verdict.OK || !contains(verdict.Reasons, ReasonInvalidLease) {
+		t.Fatalf("duplicate lease verdict = %+v", verdict)
+	}
+	sample.Leases = []model.Lease{
+		{ID: "lease-min", MemoryMiB: -1 << 63, Placement: model.Placement{CardID: "card-1"}, State: model.LeaseActive},
+	}
+	if verdict := cfg.Check(sample); verdict.OK || !contains(verdict.Reasons, ReasonInvalidLease) {
+		t.Fatalf("min-int lease verdict = %+v", verdict)
+	}
+}
+
+func TestCardAndLeaseArithmeticDoNotOverflow(t *testing.T) {
+	extreme := Sample{Card: model.Card{
+		ID: "card-extreme", MemoryMiB: maxInt64, DeclaredFreeMiB: maxInt64,
+		MeasuredFreeMiB: maxInt64, MeasuredUsedMiB: maxInt64,
+		MeasuredAtMillis: 900,
+	}}
+	if verdict := cfg.Check(extreme); verdict.OK || !contains(verdict.Reasons, ReasonMemorySumMismatch) {
+		t.Fatalf("overflowing card sum verdict = %+v", verdict)
+	}
+
+	sample := validSample()
+	sample.Card.DeclaredFreeMiB = 0
+	sample.Leases = []model.Lease{
+		{ID: "lease-a", MemoryMiB: maxInt64, Placement: model.Placement{CardID: "card-1"}, State: model.LeaseActive},
+		{ID: "lease-b", MemoryMiB: maxInt64, Placement: model.Placement{CardID: "card-1"}, State: model.LeaseActive},
+	}
+	if verdict := cfg.Check(sample); verdict.OK || !contains(verdict.Reasons, ReasonInvalidLease) {
+		t.Fatalf("overflowing lease sum verdict = %+v", verdict)
+	}
+
+	tolerantCard := Sample{
+		Card: model.Card{
+			ID: "card-max", MemoryMiB: maxInt64, DeclaredFreeMiB: maxInt64,
+			MeasuredFreeMiB: 0, MeasuredUsedMiB: maxInt64,
+			MeasuredAtMillis: 900,
+		},
+		ReportedUsedMiB: maxInt64,
+	}
+	highTolerance := cfg
+	highTolerance.ToleranceMiB = maxInt64
+	if verdict := highTolerance.Check(tolerantCard); !verdict.OK {
+		t.Fatalf("high tolerance arithmetic flagged a valid sample: %+v", verdict)
+	}
+}
+
 func contains(reasons []string, prefix string) bool {
 	for _, reason := range reasons {
 		if len(reason) >= len(prefix) && reason[:len(prefix)] == prefix {
