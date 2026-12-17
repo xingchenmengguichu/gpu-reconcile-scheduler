@@ -39,7 +39,7 @@ func runServe(args []string, stderr io.Writer) int {
 	authToken := fs.String("auth-token", os.Getenv("ADMISSION_AUTH_TOKEN"), "shared bearer token; empty disables authentication")
 	authConfig := fs.String("auth-config", "", "JSON file with named callers {name,token,tenants}; replaces -auth-token")
 	if err := fs.Parse(args); err != nil {
-		return 2
+		return flagParseExit(err)
 	}
 	*journal = cleanCLIPath(*journal)
 	*snapshot = cleanCLIPath(*snapshot)

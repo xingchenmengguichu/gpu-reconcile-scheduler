@@ -80,3 +80,44 @@ func TestConfigValidate(t *testing.T) {
 		t.Fatalf("config output = %q", out.String())
 	}
 }
+
+func TestCommandHelpExitsZero(t *testing.T) {
+	cases := [][]string{
+		{"sim", "-h"},
+		{"exporter", "-h"},
+		{"extender", "-h"},
+		{"mcp", "-h"},
+		{"telemetry", "-h"},
+		{"telemetry", "collect", "-h"},
+		{"alert-sink", "-h"},
+		{"config", "-h"},
+		{"config", "validate", "-h"},
+		{"audit", "-h"},
+		{"backup", "-h"},
+		{"backup", "create", "-h"},
+		{"backup", "verify", "-h"},
+		{"backup", "restore", "-h"},
+		{"recover", "-h"},
+		{"serve", "-h"},
+		{"version", "-h"},
+	}
+	for _, args := range cases {
+		var out, errOut bytes.Buffer
+		if code := Run(args, &out, &errOut); code != 0 {
+			t.Errorf("Run(%v) exit = %d, want 0; stderr=%q", args, code, errOut.String())
+		}
+	}
+}
+
+func TestUsageListsTelemetryCollectNotParse(t *testing.T) {
+	var out, errOut bytes.Buffer
+	if code := Run([]string{"help"}, &out, &errOut); code != 0 {
+		t.Fatalf("help exit = %d", code)
+	}
+	if !strings.Contains(out.String(), "telemetry collect an nvidia-smi CSV") {
+		t.Fatalf("usage missing telemetry collect line: %s", out.String())
+	}
+	if strings.Contains(out.String(), "telemetry parse") {
+		t.Fatalf("usage still advertises telemetry parse: %s", out.String())
+	}
+}

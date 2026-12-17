@@ -32,7 +32,7 @@ func runExtender(args []string, stderr io.Writer) int {
 	inventory := fs.String("pod-inventory", "", "UID-to-card inventory for standard preempt meta victims")
 	configPath := fs.String("config", "", "JSON config file for defaults; explicit flags win")
 	if err := fs.Parse(args); err != nil {
-		return 2
+		return flagParseExit(err)
 	}
 	if (*tlsCert == "") != (*tlsKey == "") {
 		fmt.Fprintln(stderr, "both -tls-cert and -tls-key are required for TLS")

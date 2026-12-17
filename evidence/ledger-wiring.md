@@ -24,8 +24,12 @@ order changes.
 - Fixed inputs: 4,096 MiB cards, 8 slices, 8 cards per node, 1-slice pods,
   256/512/1,024 MiB sizes, 50/30/20 tenant plan (`a`/`b`/`c`), ledger weights
   5/3/2, half-life 10 ticks, service units = admitted pod MiB, sensitive every
-  10 pods, 60 ticks, arrival through tick 20, hidden hold 10 ticks, stale
-  window 20, gate margin 128 MiB, deadline arrival + 30, seeds 1..20.
+  10 pods, 60 ticks, arrival through tick 20, hidden hold 10 ticks, gate
+  margin 128 MiB, deadline arrival + 30, seeds 1..20. The original
+  pre-registration listed a 20-tick stale window, but the runner computes the
+  endpoint cumulative share only and never reads a stale window; the unused
+  input was removed from this page and the README without changing criteria or
+  data.
 - Arms: `fifo` (arrival order) and `service_ledger` (decay once per tick,
   `ServiceLedger.Order`, then `Observe(tenant, pod.MemoryMiB)` per admission).
 - 3 loads × 20 seeds × 2 arms = 120 runs.
