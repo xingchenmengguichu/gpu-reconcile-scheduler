@@ -76,14 +76,13 @@ func (d *directAuthority) check() error {
 	}
 }
 
-func (d *directAuthority) noteError(err error) error {
+func (d *directAuthority) noteError(err error) {
 	if err == nil {
-		return nil
+		return
 	}
 	if errors.Is(err, lease.ErrFenced) || errors.Is(err, lease.ErrOutcomeUnknown) {
 		d.lost.Store(true)
 	}
-	return err
 }
 
 // NewWithDirectConfig creates an adapter whose lease lifecycle is backed by an
@@ -281,7 +280,8 @@ func (p *Plugin) directActivate(leaseID, requestID string) (model.Lease, error) 
 		if errors.Is(err, lease.ErrOutcomeUnknown) {
 			return p.directReconcileTransition(leaseID, requestID, "activate", model.LeaseActive, err)
 		}
-		return model.Lease{}, p.direct.noteError(err)
+		p.direct.noteError(err)
+		return model.Lease{}, err
 	}
 	return activated, nil
 }
@@ -298,7 +298,8 @@ func (p *Plugin) directAbort(leaseID, requestID string) (model.Lease, error) {
 		if errors.Is(err, lease.ErrOutcomeUnknown) {
 			return p.directReconcileTransition(leaseID, requestID, "abort", model.LeaseFailed, err)
 		}
-		return model.Lease{}, p.direct.noteError(err)
+		p.direct.noteError(err)
+		return model.Lease{}, err
 	}
 	return aborted, nil
 }
@@ -309,7 +310,8 @@ func (p *Plugin) directVerifyActive(leaseID string) error {
 	}
 	snap, err := p.direct.store.Snapshot()
 	if err != nil {
-		return p.direct.noteError(err)
+		p.direct.noteError(err)
+		return err
 	}
 	for _, existing := range snap.Leases {
 		if existing.ID == leaseID {
@@ -349,7 +351,8 @@ func (p *Plugin) CompleteDirectLease(leaseID, requestID string, nowMillis int64)
 			p.clearRemotePending(leaseID)
 			return reconciled, nil
 		}
-		return model.Lease{}, p.direct.noteError(err)
+		p.direct.noteError(err)
+		return model.Lease{}, err
 	}
 	p.clearRemotePending(leaseID)
 	return completed, nil
@@ -370,7 +373,8 @@ func (p *Plugin) ReclaimDirectLeases(nowMillis, idleAfterMillis int64) ([]model.
 	}
 	expired, err := p.direct.store.Reclaim(nowMillis, idleAfterMillis)
 	if err != nil {
-		return nil, p.direct.noteError(err)
+		p.direct.noteError(err)
+		return nil, err
 	}
 	for _, l := range expired {
 		p.clearRemotePending(l.ID)
