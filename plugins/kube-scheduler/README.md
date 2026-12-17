@@ -53,12 +53,12 @@ this module. With no `CardSource`, a GPU pod is rejected (fail-closed) rather
 than treated as CPU-only. Pending leases created by Reserve are always overlaid
 onto the fresh card view, and active leases started at or after the telemetry
 sample timestamp are overlaid until a newer sample reflects them; this applies
-to both local and remote admission leases. In remote admission mode the adapter
-overlays only pending/active leases it reserved in this process; that remote
-pending overlay is per-process and resets on adapter restart. Pending leases
-created by another scheduler replica are not visible until the admission
-service rejects a conflicting reserve, which remains the atomic safety
-boundary.
+to local, remote HTTP, and direct store-backed leases. In remote and direct
+modes the adapter overlays only pending/active leases it reserved in this
+process; that overlay is per-process and resets on adapter restart. Pending
+leases created by another scheduler replica are not visible in Filter/Score;
+remote mode relies on the admission service's atomic conflict check, while
+direct mode adds a store-backed commit-time capacity check inside Reserve.
 
 ## Pod conversion
 
@@ -87,6 +87,44 @@ set. The kind fixtures use `kindest/node:v1.35.8` and kube-scheduler v1.35.8,
 matching the adapter's Kubernetes 1.35 line; the compiled adapter is covered in
 CI, while real kube-scheduler cluster conformance remains open.
 
+## Lease ownership modes
+
+The adapter supports three mutually exclusive lease ownership modes:
+
+| Mode | Configuration | Ownership and persistence |
+|---|---|---|
+| Local in-memory | default (`Config.Admission == nil`, `Config.Direct == nil`) | `pkg/lease.Manager` in this process; no persistence; local helpers below |
+| Remote HTTP admission | `Config.Admission` | single-writer `serve`/`serve-etcd` service over HTTP; adapter never touches the store |
+| Direct etcd-backed store | `NewWithDirectConfig(Config{Direct: &DirectConfig{Backend, Caller}})` | adapter opens `lease.OpenStoreWithBackend` against a backend that already holds leadership (for example `backends/etcd.Backend`) |
+
+Direct mode requires a `CardSource` and a stable logical `Caller`; `Direct` and
+`Admission` are mutually exclusive, and `NewWithConfig` fails closed if
+`Direct` is set. The plugin module defines its own `LeadershipBackend`
+interface (`lease.SnapshotBackend` plus `Done() <-chan struct{}`) so it does not
+import an etcd client. Reserve submits through `Store.ReserveWithOptions` with
+a commit-time `Check` callback that recomputes effective card capacity from the
+latest store leases and applies the gate and feasibility check under the store
+writer lock; same-cycle retries reuse the create request ID. PreBind uses
+`ActivateWithOptions`; Unreserve and failed Bind use `AbortWithOptions` with
+persisted transition keys; Bind verifies ownership and an active lease through
+the store before invoking `BindFunc`. When `Done` closes, `ErrFenced` is
+returned, or an ambiguous commit cannot be reconciled, the adapter latches
+authority lost and refuses further mutations until a new backend/plugin is
+constructed. Ambiguous commits are reconciled by request ID and authoritative
+state before latching; a confirmed-unapplied transition keeps its key so the
+same request key can be retried. `CompleteDirectLease(leaseID, requestID,
+nowMillis)` and leader-only `ReclaimDirectLeases(nowMillis, idleAfterMillis)`
+are explicit embedding-controller responsibilities because kube-scheduler has
+no completion or reclaim hook; the controller must stop reclaim when `Done`
+closes. Local helpers return `ErrRemoteAdmissionLeases` and `LocalLeases`
+returns nil in direct mode.
+
+Direct mode is tested with a fake linearizable backend in
+`plugins/kube-scheduler/direct_test.go`; it is local evidence only, not a
+real-etcd adapter integration or a cluster HA claim. See
+[RFC 0001](../../docs/rfcs/0001-leader-election-fencing.md) and
+[etcd local evidence](../../evidence/etcd-ha.md).
+
 ## Lifecycle
 
 ```text
@@ -100,32 +138,38 @@ PreFilter (validate/cache) -> Filter -> Score -> Reserve (pending)
 A pending lease that never reaches PreBind expires through `Executor.Reclaim`,
 so a lost reservation cannot hold capacity forever. A repeated `Reserve` within
 the same scheduling cycle reuses the pending lease recorded in `CycleState`
-instead of creating a duplicate reservation, for both local and remote lease
-ownership. Remote reserves write a bounded printable-ASCII attempt key (hash of
-pod, node, card, and scheduling timestamp, at most 128 bytes) into `CycleState`
-before the HTTP call and reuse it on same-cycle retries, including retries after
-a lost response. Remote `PreBind` activations and aborts likewise store an
-activate/abort key in `CycleState` before the call and reuse the same key on
-retry after a lost response or 409, so the admission service replays the
+instead of creating a duplicate reservation, for local, remote, and direct
+lease ownership. Remote reserves write a bounded printable-ASCII attempt key
+(hash of pod, node, card, and scheduling timestamp, at most 128 bytes) into
+`CycleState` before the HTTP call and reuse it on same-cycle retries, including
+retries after a lost response. Remote `PreBind` activations and aborts likewise
+store an activate/abort key in `CycleState` before the call and reuse the same
+key on retry after a lost response or 409, so the admission service replays the
 committed transition instead of the adapter misreporting failure or aborting a
 committed active lease. Ambiguous transition retries require the same key; a
-missing or different key cannot replay. `Unreserve` replays a lost Reserve
-response with an independent bounded background context (5s default), not the
-caller context, so caller cancellation does not leak a pending lease.
-`Unreserve` and failed `Bind` retain the lease ID and abort key in `CycleState`
-when the abort call fails so a later retry can still release it.
-Pending leases (local and remote) and active leases started at or after the
-telemetry sample are overlaid in Filter/Score until activation, abort, or a
-newer telemetry sample reflects them; the remote pending overlay is per-process
-and resets on adapter restart, and cross-replica visibility of pending
-leases still relies on the admission service's atomic conflict check. Kubernetes quantity conversion reuses the extender's
+missing or different key cannot replay. Direct mode uses the same
+create/activate/abort/complete request IDs against the Store, reconciles
+ambiguous commits by request ID and authoritative state, and fails closed once
+ownership is lost. `Unreserve` replays a lost Reserve response with an
+independent bounded background context (5s default), not the caller context, so
+caller cancellation does not leak a pending lease (direct mode recovers a
+committed lease with `LookupCreate` by request ID instead). `Unreserve` and
+failed `Bind` retain the lease ID and abort key in `CycleState` when the abort
+call fails so a later retry can still release it.
+Pending leases (local, remote, and direct) and active leases started at or after
+the telemetry sample are overlaid in Filter/Score until activation, abort, or a
+newer telemetry sample reflects them; the remote/direct pending overlay is
+per-process and resets on adapter restart, and cross-replica visibility of
+pending leases relies on the admission service's atomic conflict check or the
+direct Store commit-time check. Kubernetes quantity conversion reuses the extender's
 exact-integer arbitrary-precision parser, so fractional, negative, and overflow
 values are rejected identically.
 
 ### Local lease completion and reclaim
 
-With `Config.Admission == nil` the adapter owns leases in memory and exposes
-three local-only helpers for an embedding controller or tests:
+With `Config.Admission == nil` and `Config.Direct == nil` the adapter owns
+leases in memory and exposes three local-only helpers for an embedding
+controller or tests:
 
 - `LocalLeases()` returns a copy of the lease records.
 - `CompleteLocalLease(leaseID, nowMillis)` moves an active local lease to
@@ -140,6 +184,9 @@ adapter restart. kube-scheduler has no completion hook; an embedding controller
 must call them explicitly. With `Config.Admission` set, Reserve/PreBind/Unreserve/Bind delegate to the
 admission service, which owns lease persistence and fixed-window reclaim, and
 these local helpers return `ErrRemoteAdmissionLeases` (use the client's `CompleteWithRequestID` etc.
-instead). The adapter does not choose or attach a device; device identity
-remains the DRA driver's path, as described in
+instead). With `Config.Direct` set, the Store owns persistence and the parent
+automatically reclaims idle leases; use `CompleteDirectLease` and
+`ReclaimDirectLeases` from the embedding controller instead, and the local
+helpers also return `ErrRemoteAdmissionLeases`. The adapter does not choose or
+attach a device; device identity remains the DRA driver's path, as described in
 `docs/architecture/device-enforcement.md`.

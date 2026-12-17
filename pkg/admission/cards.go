@@ -79,6 +79,13 @@ func findCard(cards []model.Card, node, cardID string) (model.Card, bool) {
 	return model.Card{}, false
 }
 
+// EffectiveCard is the exported form of effectiveCard for direct
+// store-backed admission clients that must apply the same commit-time capacity
+// accounting outside the HTTP handler.
+func EffectiveCard(card model.Card, leases []model.Lease) model.Card {
+	return effectiveCard(card, leases)
+}
+
 // effectiveCard subtracts live reservations admitted after the card sample from
 // the snapshot free values. A sample cannot include leases that did not exist
 // when it was taken; subtracting those conservatively prevents sequential
