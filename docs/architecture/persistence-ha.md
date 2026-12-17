@@ -372,9 +372,11 @@ Its optional `-watch` mode uses `execute.RecoveryService` to run a foreground
 single-writer reclaim loop, save the journal after each reclaiming pass, and
 shut down cleanly on interrupt; `-retention` optionally compacts terminal
 leases older than the retention window (zero disables, requires `-watch`). It
-serves no admissions and still has no multi-host leader election or distributed
-fencing. The separate `serve` command is the single-writer admission API
-described above. The library helpers and CLIs remain single-writer tools; G-13
+serves no admissions and, as a file-backed tool, has no multi-host leader
+election or distributed fencing. The separate `serve` command is the
+single-writer file admission API described above; the opt-in etcd path is
+described in the leader election boundary section. The library helpers and
+file CLIs remain single-writer tools; G-13
 closes at the library/CLI boundary, G-27 at the journal-backed reclaim loop,
 and G-36 at optional retention wiring, not as a highly available scheduling
 daemon.

@@ -14,6 +14,7 @@ All notable changes to this project are documented here. The format follows
 ### Fixed
 
 - Multi-node telemetry snapshots no longer collide on the same GPU index: the collector now generates node-qualified card IDs (`<node>/card-<index>`), requires `-node`, rejects node names containing `/`, and documents the updated declared-view keys. Added parser, admission-directory, and extender-directory tests covering same-index cards from different nodes.
+- Refreshed stale status and release documentation (`assessment`, RFC 0001/RFC index, `SECURITY.md`, review guide, install guide, threat model, DRA core, design review, ROADMAP, READMEs, collector and observability evidence), added `docs/DOCS_INDEX.md` with full MkDocs navigation coverage, and strengthened `test/provenance/status_test.go` to guard version, required-context, and docs-index/nav consistency.
 
 ## [0.0.7] - 2026-12-17
 
