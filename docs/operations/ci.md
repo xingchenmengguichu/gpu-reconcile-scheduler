@@ -236,21 +236,22 @@ malformed external `FROM`/`image:` reference. Local build tags
 `dra-workload:*`, and `gpu-reconcile-observability-smoke-*`) are allowed.
 Already digest-pinned references, including `kindest/node`, are left as-is.
 
-As of 2026-12-17, no base-image reference could be pinned to a verified
-multi-arch manifest-list digest: from the working environment,
-`auth.docker.io`, `registry-1.docker.io`, `gcr.io`, and the
-`*-docker.pkg.dev` endpoints timed out, and `registry.k8s.io` redirected to
-`asia-east1-docker.pkg.dev`, which also timed out. No digest was invented or
-copied from a non-registry source. The following external references therefore
-remain tag-pinned and are explicitly allowlisted in the guard as known G-97
-blockers; pin each as `image:tag@sha256:<verified-manifest-list-digest>` once
-the authoritative registry is reachable, then remove its allowlist entry:
+As of 2026-12-17, two base images are pinned from actual resolved multi-platform
+build logs in successful release-dry-run run 50004734143:
+`golang:1.27-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f`
+and
+`gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab`.
+The remaining references could not be resolved from the working environment
+(`auth.docker.io`, `registry-1.docker.io`, `gcr.io`, `*-docker.pkg.dev`, and
+`registry.k8s.io` redirects timed out); no digest was invented or copied from a
+non-registry source. They remain tag-pinned and explicitly allowlisted in the
+guard as known G-97 blockers; pin each as
+`image:tag@sha256:<verified-manifest-list-digest>` once reachable, then remove
+its allowlist entry:
 
 | Image reference | Locations | Status |
 |---|---|---|
-| `golang:1.27-bookworm` | `deploy/images/Dockerfile.{dra-driver,extender,partition}` | unpinned (Docker Hub unreachable) |
 | `golang:1.27` | `deploy/images/Dockerfile.collector` | unpinned (Docker Hub unreachable) |
-| `gcr.io/distroless/static-debian12:nonroot` | `deploy/images/Dockerfile.{dra-driver,extender,partition}` | unpinned (gcr.io unreachable) |
 | `nvidia/cuda:12.4.0-base-ubuntu22.04` | `deploy/images/Dockerfile.collector` | unpinned (Docker Hub unreachable) |
 | `busybox:1.36` | `deploy/images/Dockerfile.dra-workload`, `deploy/observability/docker-compose.yaml` | unpinned (Docker Hub unreachable) |
 | `curlimages/curl:8.11.0` | `deploy/observability/docker-compose.yaml` | unpinned (Docker Hub unreachable) |

@@ -90,12 +90,12 @@ archives on the owner-gated release path.
 
 G-97 remains open; do not claim a secure supply chain until these are recorded:
 
-- **Image digests.** Container base images are still tag-pinned; no digests
-  were available from the authoritative registries in this environment.
-  `hack/verify-image-pins.sh` now prevents new unpinned references and tracks
-  the 20 known-unresolved occurrences; pin verified manifests in an
-  owner-approved change. A digest-pinned registry image in the chart is a
-  separate G-07 chart change.
+- **Image digests.** `hack/verify-image-pins.sh` prevents new unpinned
+  references; `golang:1.27-bookworm` and `gcr.io/distroless/static-debian12:nonroot`
+  are pinned from resolved multi-platform build logs of run 50004734143 (#207).
+  The 14 remaining known-unresolved occurrences stay tag-pinned because other
+  registry manifests were unavailable; pin them in an owner-approved change.
+  A digest-pinned registry image in the chart is a separate G-07 chart change.
 - **Action pins (done, #202).** All 79 external `uses:` references across the
   workflows are pinned to verified full commit SHAs with tag comments;
   `hack/verify-action-pins.sh` self-test and guard run in CI.
