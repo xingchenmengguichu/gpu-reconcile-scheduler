@@ -38,6 +38,49 @@ both flags and `-admin-addr`.
 Open <http://127.0.0.1:8081/ui> and paste the token. The token is kept in the
 browser tab's session storage, not in a cookie or the page source.
 
+## Console behavior
+
+- **Connection.** Settings stay disabled until `GET /admin/config` succeeds.
+  On success the token is stored in `sessionStorage` and the password field is
+  cleared; it is never written back into the DOM, rendered, or logged. A page
+  refresh with a stored token reconnects automatically without pre-filling the
+  field. While connected, `Connect` is hidden until a new token is typed, at
+  which point it becomes `Switch token`. `Disconnect` clears the stored token
+  and resets the settings and audit view. A `401` clears the token and returns
+  the console to the disconnected state.
+- **Switch and fields.** `Gate enabled` is a native checkbox with
+  `role="switch"`, synced `aria-checked`, visible On/Off text, and keyboard
+  operation; it is disabled while connecting, loading, or saving. The numbers
+  and switch are wrapped in a disabled fieldset until connected. Labels,
+  hints, and inline errors are associated with their inputs.
+- **Editing and applying.** The console tracks the last server snapshot. It
+  enables `Apply changes` only when a field differs from that snapshot and
+  marks unsaved edits. Applying is non-optimistic and sends a partial `PUT`
+  containing only the changed fields (`weights` is sent as one object when any
+  weight changes). The server response replaces the local form and revision,
+  then the audit table refreshes. Buttons, fields, and the token input are
+  disabled while a request is in flight; overlapping requests are prevented
+  and stale responses are ignored.
+- **Errors and validation.** Client-side validation mirrors the server:
+  `margin_mib` and `max_age_ms` must be non-negative integers (`0` is valid),
+  each weight must be finite and `>= 0`, and the weight total must be finite
+  and greater than `0`. Invalid fields show inline messages, set
+  `aria-invalid`, and receive focus on submit. A rejected `PUT` keeps the local
+  edits and the previous server snapshot so the operator can correct and
+  retry. `Reload` discards unsaved edits and says so in the status message.
+  Requests time out after 15 seconds. A failed audit refresh after a successful
+  config load or save is reported as a warning instead of replacing the
+  success message. After an ambiguous timeout, use `Reload` to confirm the
+  server revision before applying again.
+- **Layout and audit.** The page is fully static HTML, CSS, and JavaScript
+  served from the embedded assets: no build step, external fonts, CDN, or
+  third-party dependencies. It follows light/dark `color-scheme`, stacks
+  fields and buttons on narrow screens, stacks the audit table into labelled
+  rows below 560px, and respects `prefers-reduced-motion`. Audit rows are
+  built with DOM text nodes (`textContent`), never HTML injection; values from
+  the API are rendered as text. The audit table shows newest entries first and
+  an explicit empty state. Status messages use a live region (`role="status"`).
+
 ## API
 
 ```bash
@@ -88,3 +131,9 @@ partially available console.
   has no per-user identity or role model; audit attribution is the fixed
   `admin` actor (the `X-Operator` header is not trusted), and admin bind/TLS
   configuration errors fail startup.
+- Console assets are served with a self-only Content-Security-Policy (no inline
+  script or style, no external origins), `X-Content-Type-Options: nosniff`,
+  `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and
+  `Cache-Control: no-store`. Only `GET` and `HEAD` are accepted on `/ui` and
+  its assets; unknown `/ui/*` paths return `404`. The UI HTML and assets never
+  contain the admin token.
