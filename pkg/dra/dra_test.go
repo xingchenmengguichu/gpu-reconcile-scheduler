@@ -198,6 +198,54 @@ func TestFakeDriverPrepareUnprepare(t *testing.T) {
 	}
 }
 
+func TestDriverPrepareReplayValidatesRequestAndGeneration(t *testing.T) {
+	allocator := newTestAllocator(t, testDevice("device-a", "node-a"), testDevice("device-b", "node-a"))
+	driver := NewDriver(allocator)
+	base := testClaim("claim-1")
+	first, err := driver.NodePrepareResources(base, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changedPod := base
+	changedPod.PodUID = "pod-other"
+	if _, err := driver.NodePrepareResources(changedPod, 1000); err == nil {
+		t.Fatal("changed PodUID replay was accepted")
+	}
+	changedRequest := base
+	changedRequest.MemoryMiB = 2048
+	if _, err := driver.NodePrepareResources(changedRequest, 1000); err == nil {
+		t.Fatal("changed request replay was accepted")
+	}
+	changedPin := base
+	changedPin.DeviceID = "device-b"
+	changedPin.PoolID = first.PoolID
+	changedPin.Generation = first.Generation
+	if _, err := driver.NodePrepareResources(changedPin, 1000); err == nil {
+		t.Fatal("changed device pin replay was accepted")
+	}
+	changedGeneration := base
+	changedGeneration.Generation = first.Generation + 1
+	if _, err := driver.NodePrepareResources(changedGeneration, 1000); err == nil {
+		t.Fatal("changed generation replay was accepted")
+	}
+	replay, err := driver.NodePrepareResources(base, 1000)
+	if err != nil || replay.DeviceID != first.DeviceID {
+		t.Fatalf("identical replay = %+v, %v", replay, err)
+	}
+	if _, err := allocator.ReplacePool("pool-a", testPool("pool-a", "node-a", 2, testDevice("device-new", "node-a"))); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := driver.NodePrepareResources(base, 1000); err == nil || !strings.Contains(err.Error(), "stale") {
+		t.Fatalf("replay after pool replacement error = %v, want stale", err)
+	}
+	if err := driver.NodeUnprepareResources("claim-1"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := driver.Prepared("claim-1"); ok {
+		t.Fatal("stale claim remained prepared")
+	}
+}
+
 func TestAllocatePinnedDevice(t *testing.T) {
 	allocator := newTestAllocator(t, testDevice("device-a", "node-a"), testDevice("device-b", "node-a"))
 	pinned := Claim{UID: "claim-1", PodUID: "pod-1", Node: "node-a", Slices: 1, MemoryMiB: 1024, DeviceID: "device-b", PoolID: "pool-a", Generation: 1}
