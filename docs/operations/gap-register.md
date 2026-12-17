@@ -1,6 +1,6 @@
 # Gap register
 
-> Status: living document ｜ last updated: 2026-12-16.
+> Status: living document ｜ last updated: 2026-12-17.
 >
 > This register is the authoritative list of gaps for the active repository. A gap closes only when its acceptance evidence exists and is linked. A gap without an owner, a gate, and a test stays open.
 
