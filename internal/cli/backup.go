@@ -24,6 +24,9 @@ func runBackup(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	switch args[0] {
+	case "-h", "--help":
+		fmt.Fprint(stdout, backupUsage)
+		return 0
 	case "create":
 		return runBackupCreate(args[1:], stdout, stderr)
 	case "verify":
@@ -46,7 +49,7 @@ func runBackupCreate(args []string, stdout, stderr io.Writer) int {
 	force := fs.Bool("force", false, "replace files in a non-empty output directory")
 	jsonOut := fs.Bool("json", false, "print the manifest as JSON")
 	if err := fs.Parse(args); err != nil {
-		return 2
+		return flagParseExit(err)
 	}
 	if fs.NArg() != 0 || *journal == "" || *output == "" {
 		fmt.Fprintln(stderr, "backup create: -journal and -output are required")
@@ -71,7 +74,7 @@ func runBackupVerify(args []string, stdout, stderr io.Writer) int {
 	input := fs.String("input", "", "backup directory to verify (required)")
 	jsonOut := fs.Bool("json", false, "print the manifest as JSON")
 	if err := fs.Parse(args); err != nil {
-		return 2
+		return flagParseExit(err)
 	}
 	if fs.NArg() != 0 || *input == "" {
 		fmt.Fprintln(stderr, "backup verify: -input is required")
@@ -94,7 +97,7 @@ func runBackupRestore(args []string, stdout, stderr io.Writer) int {
 	force := fs.Bool("force", false, "overwrite existing target files")
 	jsonOut := fs.Bool("json", false, "print the manifest as JSON")
 	if err := fs.Parse(args); err != nil {
-		return 2
+		return flagParseExit(err)
 	}
 	if fs.NArg() != 0 || *input == "" || *journal == "" {
 		fmt.Fprintln(stderr, "backup restore: -input and -journal are required")

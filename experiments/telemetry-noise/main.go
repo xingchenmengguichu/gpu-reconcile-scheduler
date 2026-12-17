@@ -54,7 +54,10 @@ func main() {
 	flag.StringVar(&outPath, "out", "experiments/telemetry-noise/data/telemetry-noise.csv", "CSV output")
 	flag.IntVar(&run, "run", 1, "run label for the operator (not written to the CSV)")
 	flag.Parse()
-	_ = run
+	if err := validateRun(run); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
 
 	rows, h2Violations, err := runExperiment()
 	if err != nil {
@@ -212,6 +215,13 @@ func writeCSV(path string, rows []cellRow) error {
 	}
 	w.Flush()
 	return w.Error()
+}
+
+func validateRun(run int) error {
+	if run != 1 && run != 2 {
+		return fmt.Errorf("telemetry-noise: -run must be 1 or 2")
+	}
+	return nil
 }
 
 func rate(numerator, denominator int) string {
