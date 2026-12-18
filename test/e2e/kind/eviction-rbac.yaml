@@ -1,0 +1,41 @@
+# Least-privilege identity for the Eviction smoke helper: it may only create
+# pods/eviction in its own namespace. The script reads the token and CA from
+# this ServiceAccount token Secret into explicit files for the Go helper.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: eviction-smoke-probe
+  namespace: NAMESPACE
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: eviction-smoke-probe
+  namespace: NAMESPACE
+rules:
+  - apiGroups: [""]
+    resources: ["pods/eviction"]
+    verbs: ["create"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: eviction-smoke-probe
+  namespace: NAMESPACE
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: eviction-smoke-probe
+subjects:
+  - kind: ServiceAccount
+    name: eviction-smoke-probe
+    namespace: NAMESPACE
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: eviction-smoke-probe-token
+  namespace: NAMESPACE
+  annotations:
+    kubernetes.io/service-account.name: eviction-smoke-probe
+type: kubernetes.io/service-account-token
