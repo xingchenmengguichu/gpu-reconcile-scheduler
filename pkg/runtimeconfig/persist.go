@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync"
 	"unicode"
 	"unicode/utf8"
 
@@ -423,7 +424,7 @@ func Open(path string, initial State) (*Store, error) {
 	if path == "" {
 		return nil, fmt.Errorf("runtimeconfig: persistence path is empty")
 	}
-	data, err := os.ReadFile(path)
+	data, err := readPersistedFile(path)
 	switch {
 	case err == nil:
 		if len(data) > maxPersistedFileBytes {
@@ -472,7 +473,7 @@ func (s *Store) Reload() (State, error) {
 	if s.path == "" {
 		return s.state, fmt.Errorf("runtimeconfig: store is not file-backed")
 	}
-	data, err := os.ReadFile(s.path)
+	data, err := readPersistedFile(s.path)
 	if err != nil {
 		return s.state, fmt.Errorf("%w: read %s: %v", ErrPersistence, s.path, err)
 	}
@@ -490,6 +491,9 @@ func (s *Store) Reload() (State, error) {
 }
 
 func writeAtomicFile(path string, data []byte) error {
+	lock := persistenceLock(path)
+	lock.Lock()
+	defer lock.Unlock()
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return fmt.Errorf("create directory: %v", err)
@@ -522,6 +526,29 @@ func writeAtomicFile(path string, data []byte) error {
 		return fmt.Errorf("sync parent directory: %v", err)
 	}
 	return nil
+}
+
+// persistenceLocks serializes reads and atomic replacements for one path
+// within this process. It does not provide cross-process locking; the store
+// remains a single-writer contract. Serializing matches Windows share-mode
+// behavior and keeps concurrent in-process reloads from observing a rename
+// window while leaving cross-process ownership to the caller.
+var persistenceLocks sync.Map // map[string]*sync.RWMutex
+
+func persistenceLock(path string) *sync.RWMutex {
+	key := filepath.Clean(path)
+	if absolute, err := filepath.Abs(key); err == nil {
+		key = absolute
+	}
+	value, _ := persistenceLocks.LoadOrStore(key, &sync.RWMutex{})
+	return value.(*sync.RWMutex)
+}
+
+func readPersistedFile(path string) ([]byte, error) {
+	lock := persistenceLock(path)
+	lock.RLock()
+	defer lock.RUnlock()
+	return os.ReadFile(path)
 }
 
 // syncDirectory fsyncs the parent directory after an atomic rename. Windows
