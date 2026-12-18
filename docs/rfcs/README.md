@@ -19,3 +19,4 @@ Do not open an RFC for a bug fix, a documentation correction, or a change that f
 |---|---|---|
 | [0001](0001-leader-election-fencing.md) | Leader election and distributed fencing for the lease journal | Draft; D1–D6 owner decisions recorded 2026-12-17; local etcd backend/Helm render/direct adapter modes implemented; G-26 in-progress, owner-cluster validation blocked |
 | [0002](0002-admission-service-integration.md) | Admission service integration, caller identity, and idempotency | Implementation record for G-43; no HA or device-enforcement claim |
+| [0003](0003-etcd-audit-and-snapshot-boundary.md) | Shared etcd audit sink and etcd snapshot backup/restore boundary | Proposed; no implementation claim; ADR 0004 boundary unchanged, G-26 open |
