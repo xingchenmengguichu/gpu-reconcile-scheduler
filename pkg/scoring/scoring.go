@@ -4,6 +4,7 @@ package scoring
 import (
 	"math"
 
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/feasibility"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 )
 
@@ -24,6 +25,10 @@ type Weights struct {
 // normalized to 0..100 regardless of the weight scale.
 type Scorer struct {
 	Weights Weights
+	// FormPolicy optionally enforces model.Card.Form. Zero and legacy keep
+	// the existing aggregate behavior; strict makes whole/vgpu cards exclusive
+	// full-card leases and rejects empty/unknown forms with a zero score.
+	FormPolicy feasibility.FormPolicy
 }
 
 // Score returns a 0..100 score for placing the pod on the card. A card that
@@ -31,6 +36,9 @@ type Scorer struct {
 // so a score never overrides a hard constraint.
 func (s Scorer) Score(pod model.Pod, card model.Card) float64 {
 	if card.MemoryMiB <= 0 || card.SliceCount <= 0 || pod.Slices < 0 || pod.MemoryMiB < 0 {
+		return 0
+	}
+	if decision := feasibility.CheckFormPolicy(s.FormPolicy, pod, card); !decision.Admit {
 		return 0
 	}
 	if pod.Slices > card.FreeSlices() {

@@ -124,6 +124,9 @@ func executeLocked(tx *execute.Tx, req Request, plan VictimPlan, placement model
 	if req.Pod.ID == "" || req.Pod.Slices < 0 || req.Pod.MemoryMiB < 0 || req.Pod.Priority < 0 || req.Pod.DeadlineMillis < 0 {
 		return ExecutionResult{}, fmt.Errorf("%w: incoming pod has invalid fields", ErrNotFeasible)
 	}
+	if err := req.FormPolicy.Validate(); err != nil {
+		return ExecutionResult{}, fmt.Errorf("%w: %v", ErrNotFeasible, err)
+	}
 	if !validRequestClocks(req) {
 		return ExecutionResult{}, fmt.Errorf("%w: request has an invalid clock", ErrNotFeasible)
 	}
@@ -232,7 +235,7 @@ func executeLocked(tx *execute.Tx, req Request, plan VictimPlan, placement model
 	if decision := req.Gate.Check(req.Pod, after); !decision.Admit {
 		return ExecutionResult{}, fmt.Errorf("%w: gate rejects after actual victim release: %s", ErrNotFeasible, decision.Reason)
 	}
-	if decision := (feasibility.Checker{}).Check(req.Pod, after); !decision.Admit {
+	if decision := (feasibility.Checker{FormPolicy: req.FormPolicy}).Check(req.Pod, after); !decision.Admit {
 		return ExecutionResult{}, fmt.Errorf("%w: feasibility rejects after actual victim release: %s", ErrNotFeasible, decision.Reason)
 	}
 

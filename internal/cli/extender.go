@@ -10,6 +10,7 @@ import (
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/config"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/extender"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/feasibility"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/scheduling"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/scoring"
 )
@@ -39,6 +40,7 @@ func runExtender(args []string, stderr io.Writer) int {
 	topologyFile := fs.String("topology-file", "", "topology JSON file enabling the opt-in fragmentation/topology scoring policy")
 	fragmentationWeight := fs.Float64("fragmentation-weight", 0, "opt-in fragmentation weight; 0 disables the policy")
 	topologyWeight := fs.Float64("topology-weight", 0, "opt-in topology headroom weight; 0 disables the policy")
+	formPolicy := fs.String("form-policy", "", "card form policy: legacy (default) or strict")
 	configPath := fs.String("config", "", "JSON config file for defaults; explicit flags win")
 	if err := fs.Parse(args); err != nil {
 		return flagParseExit(err)
@@ -86,6 +88,7 @@ func runExtender(args []string, stderr io.Writer) int {
 	topologyFileValue := *topologyFile
 	fragmentationWeightValue := *fragmentationWeight
 	topologyWeightValue := *topologyWeight
+	formPolicyValue := feasibility.FormPolicy(*formPolicy)
 	var weights scoring.Weights
 	weightsSet := false
 	var reconcileEnabledValue *bool
@@ -147,6 +150,9 @@ func runExtender(args []string, stderr io.Writer) int {
 			enabled := cfg.Reconcile.Enabled
 			reconcileEnabledValue = &enabled
 		}
+		if !explicit["form-policy"] {
+			formPolicyValue = cfg.FormPolicy
+		}
 	}
 	if weightsSet {
 		if !finiteNonNegative(weights.Interference) || !finiteNonNegative(weights.Gap) || !finiteNonNegative(weights.Packing) {
@@ -165,6 +171,10 @@ func runExtender(args []string, stderr io.Writer) int {
 	}
 	if err := policyWeights.Validate(); err != nil {
 		fmt.Fprintf(stderr, "extender: %v\n", err)
+		return 2
+	}
+	if err := formPolicyValue.Validate(); err != nil {
+		fmt.Fprintf(stderr, "extender: form-policy: %v\n", err)
 		return 2
 	}
 	if err := extender.Run(extender.Options{
@@ -188,6 +198,7 @@ func runExtender(args []string, stderr io.Writer) int {
 		TopologyFile:        topologyFileValue,
 		FragmentationWeight: fragmentationWeightValue,
 		TopologyWeight:      topologyWeightValue,
+		FormPolicy:          formPolicyValue,
 	}); err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1

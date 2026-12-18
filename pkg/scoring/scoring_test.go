@@ -3,6 +3,7 @@ package scoring
 import (
 	"testing"
 
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/feasibility"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 )
 
@@ -152,5 +153,60 @@ func TestInvalidCardScoresZero(t *testing.T) {
 	pod := model.Pod{Slices: 1, MemoryMiB: 1024}
 	if score := scorer.Score(pod, model.Card{ID: "empty", MemoryMiB: 0, SliceCount: 0}); score != 0 {
 		t.Fatalf("empty card score = %f, want 0", score)
+	}
+}
+
+func TestFormPolicyScoring(t *testing.T) {
+	weights := Weights{Interference: 1, Gap: 1, Packing: 0.5}
+	whole := model.Card{
+		ID: "whole", Form: model.FormWhole, SliceCount: 4, MemoryMiB: 8192,
+		DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192,
+	}
+	timeslice := model.Card{
+		ID: "timeslice", Form: model.FormTimeSlice, SliceCount: 4, MemoryMiB: 8192,
+		DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192,
+	}
+	emptyForm := model.Card{
+		ID: "empty", SliceCount: 4, MemoryMiB: 8192,
+		DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192,
+	}
+	fullPod := model.Pod{ID: "full", Slices: 4, MemoryMiB: 8192}
+	partialPod := model.Pod{ID: "partial", Slices: 1, MemoryMiB: 1024}
+
+	legacy := Scorer{Weights: weights}
+	if legacy.Score(partialPod, whole) <= 0 {
+		t.Fatal("legacy whole-card partial score should stay positive")
+	}
+	strict := Scorer{Weights: weights, FormPolicy: feasibility.FormPolicyStrict}
+	if score := strict.Score(partialPod, whole); score != 0 {
+		t.Fatalf("strict partial whole-card score = %f, want 0", score)
+	}
+	if score := strict.Score(fullPod, whole); score <= 0 {
+		t.Fatalf("strict full-card score = %f, want > 0", score)
+	}
+	if score := strict.Score(partialPod, timeslice); score <= 0 {
+		t.Fatalf("strict timeslice partial score = %f, want > 0", score)
+	}
+	if score := strict.Score(partialPod, emptyForm); score != 0 {
+		t.Fatalf("strict empty-form score = %f, want 0", score)
+	}
+	if score := strict.Score(fullPod, model.Card{
+		ID: "unknown", Form: model.Form("mig"), SliceCount: 4, MemoryMiB: 8192,
+		DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192,
+	}); score != 0 {
+		t.Fatalf("strict unknown-form score = %f, want 0", score)
+	}
+	if score := (Scorer{Weights: weights, FormPolicy: feasibility.FormPolicy("bogus")}).Score(partialPod, timeslice); score != 0 {
+		t.Fatalf("invalid policy score = %f, want 0", score)
+	}
+	// Zero and explicit legacy policies must match exactly.
+	for _, pod := range []model.Pod{fullPod, partialPod} {
+		for _, card := range []model.Card{whole, timeslice, emptyForm} {
+			got := (Scorer{Weights: weights, FormPolicy: feasibility.FormPolicyLegacy}).Score(pod, card)
+			want := legacy.Score(pod, card)
+			if got != want {
+				t.Fatalf("legacy score mismatch for %s/%s: got %f want %f", pod.ID, card.ID, got, want)
+			}
+		}
 	}
 }
