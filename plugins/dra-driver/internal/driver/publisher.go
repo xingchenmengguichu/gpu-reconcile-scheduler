@@ -21,6 +21,17 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
+// ResourceSlice device attributes. Legacy publishers publish only the type
+// attribute; mapped publishers add canonical card identity attributes when the
+// corresponding identity value is present.
+const (
+	attributeType           = resourceapi.QualifiedName("gpu-reconcile.io/type")
+	attributeCardID         = resourceapi.QualifiedName("gpu-reconcile.io/card-id")
+	attributeCardUUID       = resourceapi.QualifiedName("gpu-reconcile.io/card-uuid")
+	attributeCardPCIAddress = resourceapi.QualifiedName("gpu-reconcile.io/card-pci-address")
+	attributeForm           = resourceapi.QualifiedName("gpu-reconcile.io/form")
+)
+
 // SliceSink persists one desired ResourceSlice. Current returns the stored
 // slice or nil when it does not exist.
 type SliceSink interface {
@@ -33,15 +44,17 @@ type SliceSink interface {
 // device-set change replaces the pool at a newer generation, which marks
 // claims against the old generation stale, and the slice mirrors that value.
 type Publisher struct {
-	mu         sync.Mutex
-	driverName string
-	nodeName   string
-	sliceName  string
-	devices    []resourceapi.Device
-	allocator  *dra.Allocator
-	sink       SliceSink
-	state      *StateStore
-	log        *slog.Logger
+	mu          sync.Mutex
+	driverName  string
+	nodeName    string
+	sliceName   string
+	devices     []resourceapi.Device
+	cardDevices []dra.Device
+	mapped      bool
+	allocator   *dra.Allocator
+	sink        SliceSink
+	state       *StateStore
+	log         *slog.Logger
 }
 
 // SetPreparedState attaches the prepared-claim state store that Publish and
@@ -61,19 +74,27 @@ func (p *Publisher) preparedState() *StateStore {
 	return p.state
 }
 
-// NewPublisher seeds a publisher with count devices of the given memory. The
-// allocator must own the node's pool; its generation is authoritative.
+// NewPublisher seeds a publisher with count synthetic legacy devices of the
+// given memory. The allocator must own the node's pool; its generation is
+// authoritative. The published slice and replacement cards match the legacy
+// synthetic identity exactly.
 func NewPublisher(driverName, nodeName string, count int, deviceMemoryMiB int64, allocator *dra.Allocator, sink SliceSink, log *slog.Logger) *Publisher {
 	if log == nil {
 		log = slog.Default()
 	}
 	devices := make([]resourceapi.Device, 0, count)
+	cardDevices := make([]dra.Device, 0, count)
 	for i := 0; i < count; i++ {
 		name := fmt.Sprintf("gpu-%d", i)
+		cardDevices = append(cardDevices, dra.Device{
+			ID:      name,
+			Healthy: true,
+			Card:    model.Card{ID: name, Node: nodeName, MemoryMiB: deviceMemoryMiB, SliceCount: 1},
+		})
 		devices = append(devices, resourceapi.Device{
 			Name: name,
 			Attributes: map[resourceapi.QualifiedName]resourceapi.DeviceAttribute{
-				resourceapi.QualifiedName("gpu-reconcile.io/type"): {StringValue: ptrTo("fake-gpu")},
+				attributeType: {StringValue: ptrTo("fake-gpu")},
 			},
 			Capacity: map[resourceapi.QualifiedName]resourceapi.DeviceCapacity{
 				resourceapi.QualifiedName("mem"): {Value: *resource.NewQuantity(deviceMemoryMiB*1024*1024, resource.BinarySI)},
@@ -81,13 +102,69 @@ func NewPublisher(driverName, nodeName string, count int, deviceMemoryMiB int64,
 		})
 	}
 	return &Publisher{
-		driverName: driverName,
-		nodeName:   nodeName,
-		sliceName:  SliceName(driverName, nodeName),
-		devices:    devices,
-		allocator:  allocator,
-		sink:       sink,
-		log:        log,
+		driverName:  driverName,
+		nodeName:    nodeName,
+		sliceName:   SliceName(driverName, nodeName),
+		devices:     devices,
+		cardDevices: cardDevices,
+		allocator:   allocator,
+		sink:        sink,
+		log:         log,
+	}
+}
+
+// NewPublisherWithDevices seeds a publisher from explicit mapped devices. It
+// preserves each Device.Card identity (node, canonical card ID, UUID, PCI
+// address, form) and capacity for slice attributes and pool replacement.
+// Enabling or changing a mapping changes the published device set and bumps
+// the pool generation on publish; existing claims must be unprepared and the
+// node drained before that generation change is allowed, because persisted
+// prepared claims fail closed against a changed device set.
+func NewPublisherWithDevices(driverName, nodeName string, cardDevices []dra.Device, allocator *dra.Allocator, sink SliceSink, log *slog.Logger) *Publisher {
+	if log == nil {
+		log = slog.Default()
+	}
+	copied := append([]dra.Device(nil), cardDevices...)
+	sort.SliceStable(copied, func(i, j int) bool { return copied[i].ID < copied[j].ID })
+	devices := make([]resourceapi.Device, 0, len(copied))
+	for _, cardDevice := range copied {
+		devices = append(devices, mappedSliceDevice(cardDevice))
+	}
+	return &Publisher{
+		driverName:  driverName,
+		nodeName:    nodeName,
+		sliceName:   SliceName(driverName, nodeName),
+		devices:     devices,
+		cardDevices: copied,
+		mapped:      true,
+		allocator:   allocator,
+		sink:        sink,
+		log:         log,
+	}
+}
+
+func mappedSliceDevice(device dra.Device) resourceapi.Device {
+	attributes := map[resourceapi.QualifiedName]resourceapi.DeviceAttribute{
+		attributeType: {StringValue: ptrTo("fake-gpu")},
+	}
+	if device.Card.ID != "" {
+		attributes[attributeCardID] = resourceapi.DeviceAttribute{StringValue: ptrTo(device.Card.ID)}
+	}
+	if device.Card.UUID != "" {
+		attributes[attributeCardUUID] = resourceapi.DeviceAttribute{StringValue: ptrTo(device.Card.UUID)}
+	}
+	if device.Card.PCIAddress != "" {
+		attributes[attributeCardPCIAddress] = resourceapi.DeviceAttribute{StringValue: ptrTo(device.Card.PCIAddress)}
+	}
+	if device.Card.Form != "" {
+		attributes[attributeForm] = resourceapi.DeviceAttribute{StringValue: ptrTo(string(device.Card.Form))}
+	}
+	return resourceapi.Device{
+		Name:       device.ID,
+		Attributes: attributes,
+		Capacity: map[resourceapi.QualifiedName]resourceapi.DeviceCapacity{
+			resourceapi.QualifiedName("mem"): {Value: *resource.NewQuantity(device.Card.MemoryMiB*1024*1024, resource.BinarySI)},
+		},
 	}
 }
 
@@ -119,17 +196,24 @@ func SliceName(driverName, nodeName string) string {
 // CDI specs to make a device-set change succeed. If kubelet removed the
 // ResourceSlice after the plugin stayed deregistered (a normal DRA lifecycle),
 // Publish rebuilds it at the common generation recorded by the prepared claims
-// when the desired device set still contains every recorded device.
+// when the desired device set still contains every recorded device. That
+// rebuild is refused for mapped publishers because StateEntry does not record
+// mapped card identity, so a changed mapping under the same device name could
+// otherwise be republished at the recorded generation while prepared claims
+// still hold the old card.
 func (p *Publisher) Publish(ctx context.Context) error {
 	p.mu.Lock()
 	devices := append([]resourceapi.Device(nil), p.devices...)
+	cardDevices := append([]dra.Device(nil), p.cardDevices...)
+	mapped := p.mapped
 	state := p.state
 	p.mu.Unlock()
 
-	generation, err := p.generation()
-	if err != nil {
-		return err
+	pool, ok := p.allocator.Pool(p.nodeName)
+	if !ok {
+		return fmt.Errorf("publisher: allocator has no pool %q", p.nodeName)
 	}
+	generation := pool.Generation
 	existing, err := p.sink.Current(ctx, p.sliceName)
 	if err != nil {
 		return fmt.Errorf("publisher: read slice %s: %w", p.sliceName, err)
@@ -147,7 +231,7 @@ func (p *Publisher) Publish(ctx context.Context) error {
 	if existing != nil {
 		stored := existing.Spec.Pool.Generation
 		switch {
-		case !sameDeviceSet(existing.Spec.Devices, devices):
+		case !sameDeviceSet(existing.Spec.Devices, devices) || (mapped && !sameCardSet(pool.Devices, cardDevices)):
 			if len(entries) > 0 {
 				return fmt.Errorf("publisher: refusing to change the device set for pool %q: %d prepared claim(s) are still recorded; unprepare them before changing the device set", p.nodeName, len(entries))
 			}
@@ -163,6 +247,9 @@ func (p *Publisher) Publish(ctx context.Context) error {
 			reason = "adopted stored pool generation"
 		}
 	} else if len(entries) > 0 {
+		if mapped {
+			return fmt.Errorf("publisher: refusing to rebuild missing ResourceSlice for mapped pool %q: %d prepared claim(s) are still recorded; unprepare and drain before rebuilding because persisted state does not record mapped card identity", p.nodeName, len(entries))
+		}
 		recordedGeneration, err := preparedGeneration(entries)
 		if err != nil {
 			return err
@@ -270,6 +357,34 @@ func canonicalDeviceSet(devices []resourceapi.Device) ([]byte, bool) {
 	return data, true
 }
 
+// sameCardSet compares the desired mapped card identities and capacities with
+// the allocator pool's cards independent of order. It catches card-only
+// changes (for example slice_count, which ResourceSlice does not publish)
+// while sameDeviceSet catches published attributes and capacity changes.
+func sameCardSet(poolDevices, want []dra.Device) bool {
+	if len(poolDevices) != len(want) {
+		return false
+	}
+	left := append([]dra.Device(nil), poolDevices...)
+	right := append([]dra.Device(nil), want...)
+	sort.SliceStable(left, func(i, j int) bool { return left[i].ID < left[j].ID })
+	sort.SliceStable(right, func(i, j int) bool { return right[i].ID < right[j].ID })
+	for i := range left {
+		leftCard, rightCard := left[i].Card, right[i].Card
+		if left[i].ID != right[i].ID ||
+			leftCard.ID != rightCard.ID ||
+			leftCard.Node != rightCard.Node ||
+			leftCard.UUID != rightCard.UUID ||
+			leftCard.PCIAddress != rightCard.PCIAddress ||
+			leftCard.Form != rightCard.Form ||
+			leftCard.MemoryMiB != rightCard.MemoryMiB ||
+			leftCard.SliceCount != rightCard.SliceCount {
+			return false
+		}
+	}
+	return true
+}
+
 // Refresh replaces the pool at a newer generation and republishes. Claims
 // allocated against the previous generation become stale. It fails closed
 // while prepared claims are recorded, because bumping the generation would
@@ -305,21 +420,20 @@ func (p *Publisher) generation() (int64, error) {
 }
 
 // replacePool installs the desired devices at a newer generation. The
-// allocator marks existing claims stale; kubelet re-prepares them.
+// allocator marks existing claims stale; kubelet re-prepares them. Mapped card
+// identity is copied from the publisher's source devices rather than
+// reconstructed from ResourceSlice attributes or capacity.
 func (p *Publisher) replacePool(generation int64) error {
 	pool := dra.Pool{ID: p.nodeName, Node: p.nodeName, Generation: generation}
 	p.mu.Lock()
-	pool.Devices = make([]dra.Device, 0, len(p.devices))
-	for _, device := range p.devices {
-		memoryMiB := int64(0)
-		if capacity, ok := device.Capacity[resourceapi.QualifiedName("mem")]; ok {
-			memoryMiB = capacity.Value.Value() / (1024 * 1024)
+	pool.Devices = make([]dra.Device, 0, len(p.cardDevices))
+	for _, device := range p.cardDevices {
+		copied := device
+		copied.Healthy = true
+		if copied.Card.Node == "" {
+			copied.Card.Node = p.nodeName
 		}
-		pool.Devices = append(pool.Devices, dra.Device{
-			ID:      device.Name,
-			Healthy: true,
-			Card:    model.Card{ID: device.Name, Node: p.nodeName, MemoryMiB: memoryMiB, SliceCount: 1},
-		})
+		pool.Devices = append(pool.Devices, copied)
 	}
 	p.mu.Unlock()
 	if _, err := p.allocator.ReplacePool(p.nodeName, pool); err != nil {
