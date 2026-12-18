@@ -98,11 +98,15 @@ const (
 
 // Lease is an occupancy contract. Every lease reaches a terminal state.
 type Lease struct {
-	ID               string
-	PodID            string
-	Placement        Placement
-	State            LeaseState
-	StartMillis      int64
+	ID          string
+	PodID       string
+	Placement   Placement
+	State       LeaseState
+	StartMillis int64
+	// ActivationMillis records when a pending lease became active. It is zero
+	// for pending leases and for legacy active leases that predate the field;
+	// readers fall back to StartMillis for those legacy records.
+	ActivationMillis int64 `json:"activation_millis,omitempty"`
 	EndMillis        int64
 	LastActiveMillis int64
 	MemoryMiB        int64

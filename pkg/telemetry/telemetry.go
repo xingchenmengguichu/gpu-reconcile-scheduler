@@ -9,6 +9,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/metrics"
@@ -20,7 +21,10 @@ const maxSnapshotBytes = 16 << 20
 // Card is one GPU sample in the snapshot file. DeclaredFreeMiB is optional; a
 // nil pointer means the collector did not provide the declared channel, while
 // a pointer to zero means the allocator reports zero free memory. The two cases
-// must not be merged.
+// must not be merged. Legacy 4-column snapshots omit the field; ParseSnapshot
+// falls back to measured free when building model.Card, so gap is structurally
+// zero for those snapshots and must not be treated as independent evidence of
+// declared/measured agreement.
 type Card struct {
 	ID         string `json:"id"`
 	Node       string `json:"node"`
@@ -34,7 +38,9 @@ type Card struct {
 	UsedMiB    int64  `json:"used_mib"`
 	// SensitiveUsedMiB is optional. A collector that knows which processes
 	// belong to sensitive pods can report it; the nvidia-smi collector cannot,
-	// and a missing value keeps the one-way interference policy.
+	// and a missing value keeps the one-way interference policy. Because the
+	// field is a plain int64, a missing value and an explicit zero are
+	// indistinguishable after conversion to model.Card.
 	SensitiveUsedMiB int64  `json:"sensitive_used_mib,omitempty"`
 	DeclaredFreeMiB  *int64 `json:"declared_free_mib,omitempty"`
 	SampledAtMillis  int64  `json:"sampled_at_millis,omitempty"`
@@ -96,6 +102,9 @@ func ParseSnapshot(data []byte, nowMillis, maxAgeMillis int64) ([]model.Card, Sn
 			return nil, snapshot, fmt.Errorf("telemetry: duplicate card id %q", c.ID)
 		}
 		seen[c.ID] = true
+		if err := validateSnapshotNode(c.Node); err != nil {
+			return nil, snapshot, fmt.Errorf("telemetry: card %q: %w", c.ID, err)
+		}
 		if err := model.ValidateCardIdentity(model.Card{
 			ID: c.ID, Node: c.Node, UUID: c.UUID, PCIAddress: c.PCIAddress,
 		}); err != nil {
@@ -126,6 +135,10 @@ func ParseSnapshot(data []byte, nowMillis, maxAgeMillis int64) ([]model.Card, Sn
 		if c.DeclaredFreeMiB != nil && (*c.DeclaredFreeMiB < 0 || *c.DeclaredFreeMiB > c.MemoryMiB) {
 			stale = true
 		}
+		// Legacy 4-column snapshots omit declared_free_mib. model.Card has a
+		// single int64 declared value, so the fallback copies measured free to
+		// keep the card usable; it is not an independent declared observation
+		// and makes GapMiB structurally zero for these snapshots.
 		declared := c.FreeMiB
 		if c.DeclaredFreeMiB != nil {
 			declared = *c.DeclaredFreeMiB
@@ -164,6 +177,27 @@ func ParseSnapshot(data []byte, nowMillis, maxAgeMillis int64) ([]model.Card, Sn
 		return nil, snapshot, fmt.Errorf("telemetry: %w", err)
 	}
 	return cards, snapshot, nil
+}
+
+// validateSnapshotNode rejects node labels that cannot key a snapshot card.
+// Node labels key card IDs as "<node>/card-<index>", so empty, slash-bearing,
+// padded, or control-bearing labels would make IDs ambiguous or unkeyable.
+func validateSnapshotNode(node string) error {
+	if strings.TrimSpace(node) == "" {
+		return fmt.Errorf("node is required")
+	}
+	if node != strings.TrimSpace(node) {
+		return fmt.Errorf("node %q must not have leading or trailing whitespace", node)
+	}
+	if strings.Contains(node, "/") {
+		return fmt.Errorf("node %q must not contain '/'", node)
+	}
+	for _, r := range node {
+		if r < 0x20 || r == 0x7f {
+			return fmt.Errorf("node %q contains control characters", node)
+		}
+	}
+	return nil
 }
 
 // Publish replaces the telemetry gauges in the registry. Each family is

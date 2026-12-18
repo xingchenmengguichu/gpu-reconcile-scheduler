@@ -101,13 +101,30 @@ func EffectiveCard(card model.Card, leases []model.Lease) model.Card {
 }
 
 // effectiveCard subtracts live reservations admitted after the card sample from
-// the snapshot free values. A sample cannot include leases that did not exist
+// the snapshot free values and bounds the result by the committed requests of
+// live leases on the card. A sample cannot include leases that did not exist
 // when it was taken; subtracting those conservatively prevents sequential
 // requests from reusing the same free capacity while the snapshot is unchanged.
+//
+// The snapshot/overlay bound and the lease-commitment bound are combined with
+// the conservative minimum rather than subtracting an already-reflected lease
+// again, so a pre-sample active lease is not double-counted. The commitment
+// bound also closes the underused-active-lease gap: when measured usage is
+// below an active lease request, remaining capacity cannot exceed card capacity
+// minus the sum of live lease requests. Actual per-lease usage is not part of
+// model.Lease, so the full committed request remains reserved here.
 func effectiveCard(card model.Card, leases []model.Lease) model.Card {
 	remaining := card.SliceCount - card.UsedSlices
 	if remaining < 0 {
 		remaining = 0
+	}
+	totalSlices := card.SliceCount
+	if totalSlices < 0 {
+		totalSlices = 0
+	}
+	totalMemory := card.MemoryMiB
+	if totalMemory < 0 {
+		totalMemory = 0
 	}
 	maxFree := card.DeclaredFreeMiB
 	if card.MeasuredFreeMiB > maxFree {
@@ -118,11 +135,30 @@ func effectiveCard(card model.Card, leases []model.Lease) model.Card {
 	}
 	postSlices := 0
 	var postMemory int64
+	committedSlices := 0
+	var committedMemory int64
 	for _, l := range leases {
 		if l.State != model.LeaseActive && l.State != model.LeasePending {
 			continue
 		}
-		if l.Placement.CardID != card.ID || !lease.OverlaysCardSnapshot(l, card.MeasuredAtMillis) {
+		if l.Placement.CardID != card.ID {
+			continue
+		}
+		if l.Slices > 0 && committedSlices < totalSlices {
+			if l.Slices >= totalSlices-committedSlices {
+				committedSlices = totalSlices
+			} else {
+				committedSlices += l.Slices
+			}
+		}
+		if l.MemoryMiB > 0 && committedMemory < totalMemory {
+			if l.MemoryMiB >= totalMemory-committedMemory {
+				committedMemory = totalMemory
+			} else {
+				committedMemory += l.MemoryMiB
+			}
+		}
+		if !lease.OverlaysCardSnapshot(l, card.MeasuredAtMillis) {
 			continue
 		}
 		if l.Slices > 0 && postSlices < remaining {
@@ -150,6 +186,18 @@ func effectiveCard(card model.Card, leases []model.Lease) model.Card {
 	if postMemory > 0 {
 		card.DeclaredFreeMiB = subtractFloorZero(card.DeclaredFreeMiB, postMemory)
 		card.MeasuredFreeMiB = subtractFloorZero(card.MeasuredFreeMiB, postMemory)
+	}
+	if committedSlices > card.UsedSlices {
+		card.UsedSlices = committedSlices
+	}
+	if committedMemory > 0 {
+		freeLimit := totalMemory - committedMemory
+		if card.DeclaredFreeMiB > freeLimit {
+			card.DeclaredFreeMiB = freeLimit
+		}
+		if card.MeasuredFreeMiB > freeLimit {
+			card.MeasuredFreeMiB = freeLimit
+		}
 	}
 	return card
 }

@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/api/protocol"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/feasibility"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/metrics"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/reconcile"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/scheduling"
@@ -200,6 +201,60 @@ func TestExtenderPolicyFailClosed(t *testing.T) {
 			t.Fatalf("valid zero policy rejected: %v", err)
 		}
 	})
+}
+
+func TestStandardPrioritizePolicyHonorsStrictFormPolicy(t *testing.T) {
+	path := standardSnapshot(t, []map[string]any{
+		formStandardCard("card-whole", "node-whole", "whole", 0, 8192, 8192, 0),
+		formStandardCard("card-ts", "node-ts", "timeslice", 0, 8192, 8192, 0),
+	})
+	topo, err := topology.New(topology.Spec{Endpoints: []topology.Endpoint{
+		{ID: "card-whole", Node: "node-whole", Switch: "switch-0", Rack: "rack-0", Domain: "domain-0"},
+		{ID: "card-ts", Node: "node-ts", Switch: "switch-0", Rack: "rack-0", Domain: "domain-0"},
+	}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := standardHandler(t, path)
+	if err := h.ConfigureFormPolicy(feasibility.FormPolicyStrict); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.ConfigurePolicy(topo, scheduling.Weights{Fragmentation: 100}); err != nil {
+		t.Fatal(err)
+	}
+	rec := postPath(t, h.Mux(), "/extender/prioritize", map[string]any{
+		"Pod":       gpuPod("partial", 1, 1024),
+		"NodeNames": []string{"node-whole", "node-ts"},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("prioritize status = %d: %s", rec.Code, rec.Body.String())
+	}
+	var scores HostPriorityList
+	if err := json.Unmarshal(rec.Body.Bytes(), &scores); err != nil {
+		t.Fatal(err)
+	}
+	if len(scores) != 1 || scores[0].Host != "node-ts" || scores[0].Score <= 0 {
+		t.Fatalf("strict policy prioritize = %+v, want only node-ts", scores)
+	}
+}
+
+func TestStandardPrioritizePolicyRejectsMalformedInventoryCard(t *testing.T) {
+	path := standardSnapshot(t, []map[string]any{
+		standardCard("card-a", "node-a", 3, 8192, 2048, 6144),
+		standardCard("card-b", "node-b", 1, 8192, 9000, 1024),
+	})
+	topo := policyTestTopology(t, "card-a", "card-b")
+	h := standardHandler(t, path)
+	if err := h.ConfigurePolicy(topo, scheduling.Weights{Fragmentation: 100}); err != nil {
+		t.Fatal(err)
+	}
+	rec := postPath(t, h.Mux(), "/extender/prioritize", map[string]any{
+		"Pod":       gpuPod("pod", 1, 1024),
+		"NodeNames": []string{"node-a"},
+	})
+	if rec.Code != http.StatusServiceUnavailable || rec.Body.Len() == 0 {
+		t.Fatalf("malformed inventory policy status = %d body = %q, want 503", rec.Code, rec.Body.String())
+	}
 }
 
 func TestRunPolicyValidation(t *testing.T) {

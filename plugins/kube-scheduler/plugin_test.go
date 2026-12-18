@@ -148,8 +148,16 @@ func TestPreFilterValidatesAndCachesPod(t *testing.T) {
 
 	dra := gpuPod("dra", 1, 1024)
 	dra.Spec.ResourceClaims = []v1.PodResourceClaim{{Name: "gpu"}}
-	if _, status := plugin.PreFilter(context.Background(), newFakeState(), dra, []framework.NodeInfo{node}); status.Code() != framework.UnschedulableAndUnresolvable || !strings.Contains(status.Message(), "resource claims") {
+	draState := newFakeState()
+	if _, status := plugin.PreFilter(context.Background(), draState, dra, []framework.NodeInfo{node}); !status.IsSuccess() {
 		t.Fatalf("dra prefilter = %v: %s", status.Code(), status.Message())
+	}
+	draData, err := draState.Read(podStateKey)
+	if err != nil {
+		t.Fatalf("read cached DRA pod: %v", err)
+	}
+	if cached, ok := draData.(*podState); !ok || !cached.unmanaged || cached.pod.ID != "" {
+		t.Fatalf("cached DRA pod = %#v, want unmanaged marker", draData)
 	}
 	fractional := gpuPod("fractional", 1, 1024)
 	fractional.Spec.Containers[0].Resources.Requests[resourceGPU] = resource.MustParse("500m")
@@ -231,9 +239,10 @@ func TestFilterAndScoreLifecycle(t *testing.T) {
 	stale := freshCard()
 	stale.Stale = true
 	stalePlugin := NewWithConfig(Config{
-		MarginMiB: 128,
-		Cards:     StaticCardSource{"node-a": {stale}},
-		Now:       fixedNow(1000),
+		MarginMiB:    128,
+		MaxAgeMillis: 1000,
+		Cards:        StaticCardSource{"node-a": {stale}},
+		Now:          fixedNow(1000),
 	})
 	status = stalePlugin.Filter(context.Background(), newFakeState(), pod, node)
 	if status.IsSuccess() || status.Code() != framework.Unschedulable {
@@ -243,7 +252,7 @@ func TestFilterAndScoreLifecycle(t *testing.T) {
 		t.Fatalf("stale reason = %q", status.Message())
 	}
 
-	noSource := NewWithConfig(Config{MarginMiB: 128, Now: fixedNow(1000)})
+	noSource := NewWithConfig(Config{MarginMiB: 128, MaxAgeMillis: 1000, Now: fixedNow(1000)})
 	if status := noSource.Filter(context.Background(), newFakeState(), pod, node); status.IsSuccess() {
 		t.Fatal("GPU pod without card source must fail closed")
 	}
@@ -260,8 +269,21 @@ func TestFilterAndScoreLifecycle(t *testing.T) {
 
 	dra := gpuPod("dra", 1, 1024)
 	dra.Spec.ResourceClaims = []v1.PodResourceClaim{{Name: "gpu"}}
-	if status := plugin.Filter(context.Background(), newFakeState(), dra, node); status.Code() != framework.UnschedulableAndUnresolvable {
+	draState := newFakeState()
+	if status := plugin.Filter(context.Background(), draState, dra, node); !status.IsSuccess() {
 		t.Fatalf("DRA filter status = %v: %s", status.Code(), status.Message())
+	}
+	if score, status := plugin.Score(context.Background(), draState, dra, node); !status.IsSuccess() || score != 0 {
+		t.Fatalf("DRA score = %d/%v: %s", score, status.Code(), status.Message())
+	}
+	if status := plugin.Reserve(context.Background(), draState, dra, "node-a"); !status.IsSuccess() {
+		t.Fatalf("DRA reserve status = %v: %s", status.Code(), status.Message())
+	}
+	if data := readCycleData(draState); data != nil {
+		t.Fatalf("DRA reserve wrote cycle lease data: %+v", data)
+	}
+	if leases := plugin.LocalLeases(); len(leases) != 0 {
+		t.Fatalf("DRA pod created local leases: %+v", leases)
 	}
 }
 
@@ -344,10 +366,11 @@ func TestReservePreBindBindUnreserve(t *testing.T) {
 	// Bind failure is reported, no bind success is claimed, and the active lease
 	// is released immediately instead of waiting for idle reclaim.
 	failing := NewWithConfig(Config{
-		MarginMiB: 0,
-		Cards:     StaticCardSource{"node-a": {freshCard()}},
-		Now:       fixedNow(1000),
-		BindFunc:  func(model.Pod, model.Placement) error { return errors.New("api bind failed") },
+		MarginMiB:    0,
+		MaxAgeMillis: 1000,
+		Cards:        StaticCardSource{"node-a": {freshCard()}},
+		Now:          fixedNow(1000),
+		BindFunc:     func(model.Pod, model.Placement) error { return errors.New("api bind failed") },
 	})
 	bindState := newFakeState()
 	bindPod := gpuPod("failing", 1, 1024)
@@ -408,7 +431,7 @@ func TestUnreserveReleasesLeaseWhenCardSourceFails(t *testing.T) {
 }
 
 func TestPreFilterDoesNotPruneOrRequireCardSource(t *testing.T) {
-	plugin := NewWithConfig(Config{MarginMiB: 1, Now: fixedNow(1000)})
+	plugin := NewWithConfig(Config{MarginMiB: 1, MaxAgeMillis: 1000, Now: fixedNow(1000)})
 	state := newFakeState()
 	pod := gpuPod("no-prune", 1, 1024)
 	result, status := plugin.PreFilter(context.Background(), state, pod, []framework.NodeInfo{fakeNode("node-a"), fakeNode("node-b")})

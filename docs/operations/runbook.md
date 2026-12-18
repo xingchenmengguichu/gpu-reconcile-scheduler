@@ -72,7 +72,9 @@ The admission service reports `admission_ready == 0` for 5 minutes.
    handoff; restore the last good journal or explicitly start a single writer.
 3. Check audit-log health: a last append failure or broken latch fails readiness
    until a later append succeeds or the storage is repaired.
-4. Check snapshot load errors, disk full conditions, and reclaim-loop failures.
+4. Check snapshot load errors (including no fresh lease-owned card under the
+   configured gate/ownership policy), disk full conditions, and reclaim-loop
+   failures.
 5. Do not delete lease records directly to clear readiness.
 
 ## AdmissionErrorRateHigh

@@ -75,6 +75,98 @@ func TestAnalyzePlacementExactAggregateScores(t *testing.T) {
 	}
 }
 
+func TestAnalyzePlacementsMultiScopeResidualsAndFullInventory(t *testing.T) {
+	topo := mustTopology(t, Spec{Endpoints: []Endpoint{
+		{ID: "card-a", Node: "node-a", Switch: "switch-0", Rack: "rack-0", Domain: "domain-0"},
+		{ID: "card-b", Node: "node-a", Switch: "switch-0", Rack: "rack-0", Domain: "domain-0"},
+		{ID: "card-c", Node: "node-b", Switch: "switch-1", Rack: "rack-0", Domain: "domain-0"},
+		{ID: "card-d", Node: "node-c", Switch: "switch-2", Rack: "rack-1", Domain: "domain-1"},
+	}})
+	cards := []model.Card{
+		{ID: "card-a", Node: "node-a", SliceCount: 4, UsedSlices: 1, MemoryMiB: 8192, DeclaredFreeMiB: 6144, MeasuredFreeMiB: 6144, MeasuredUsedMiB: 2048},
+		{ID: "card-b", Node: "node-a", SliceCount: 4, UsedSlices: 2, MemoryMiB: 4096, DeclaredFreeMiB: 2048, MeasuredFreeMiB: 2048, MeasuredUsedMiB: 2048},
+		{ID: "card-c", Node: "node-b", SliceCount: 4, UsedSlices: 0, MemoryMiB: 8192, DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192, MeasuredUsedMiB: 0},
+		{ID: "card-d", Node: "node-c", SliceCount: 4, UsedSlices: 0, MemoryMiB: 4096, DeclaredFreeMiB: 4096, MeasuredFreeMiB: 4096, MeasuredUsedMiB: 0},
+	}
+	pod := model.Pod{ID: "pod", Slices: 1, MemoryMiB: 1024}
+	// Only one candidate is requested; all four cards still form the inventory
+	// used for node/switch/rack/domain aggregation.
+	results, err := topo.AnalyzePlacements(cards, pod, []string{"card-c"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(results) != 1 {
+		t.Fatalf("results = %+v, want one", results)
+	}
+	got := results[0]
+	want := PlacementAnalysis{
+		CardID: "card-c", Node: "node-b", Switch: "switch-1", Rack: "rack-0", Domain: "domain-0",
+		ResidualCard:       Capacity{Slices: 3, MemoryMiB: 7168},
+		ResidualNode:       Capacity{Slices: 3, MemoryMiB: 7168},
+		ResidualSwitch:     Capacity{Slices: 3, MemoryMiB: 7168},
+		ResidualRack:       Capacity{Slices: 8, MemoryMiB: 15360},
+		ResidualDomain:     Capacity{Slices: 8, MemoryMiB: 15360},
+		TotalCard:          Capacity{Slices: 4, MemoryMiB: 8192},
+		TotalNode:          Capacity{Slices: 4, MemoryMiB: 8192},
+		TotalSwitch:        Capacity{Slices: 4, MemoryMiB: 8192},
+		TotalRack:          Capacity{Slices: 12, MemoryMiB: 20480},
+		TotalDomain:        Capacity{Slices: 12, MemoryMiB: 20480},
+		StrandedMiB:        0,
+		StrandedProxy:      0,
+		CardHeadroom:       812,
+		FragmentationScore: 906,
+		TopologyScore:      760,
+		Score:              833,
+	}
+	if got != want {
+		t.Fatalf("analysis = %+v\nwant      = %+v", got, want)
+	}
+}
+
+func TestAnalyzePlacementFragmentationSemantics(t *testing.T) {
+	topo := capacityTopology(t)
+	pod := model.Pod{ID: "pod", Slices: 1, MemoryMiB: 1024}
+	cards := []model.Card{
+		{ID: "card-a", Node: "node-a", SliceCount: 4, UsedSlices: 0, MemoryMiB: 8192, DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192, MeasuredUsedMiB: 0},
+		{ID: "card-b", Node: "node-b", SliceCount: 4, UsedSlices: 0, MemoryMiB: 8192, DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192, MeasuredUsedMiB: 0},
+	}
+	roomy, err := topo.AnalyzePlacement(cards, pod, "card-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if roomy.StrandedMiB != 0 || roomy.StrandedProxy != 0 {
+		t.Fatalf("roomy inventory should have no stranded blocks: %+v", roomy)
+	}
+	// A second placement of the same shape still fits after the first, so the
+	// post-placement residual is not counted as stranded.
+	if roomy.ResidualCard != (Capacity{Slices: 3, MemoryMiB: 7168}) {
+		t.Fatalf("residual card = %+v", roomy.ResidualCard)
+	}
+	if roomy.FragmentationScore != (roomy.CardHeadroom+CapacityScoreMax)/2 {
+		t.Fatalf("fragmentation score = %d, want average of headroom and inverse stranded proxy", roomy.FragmentationScore)
+	}
+
+	// A card whose residual memory cannot fit another same-shape pod counts
+	// that residual as stranded; a card with enough headroom does not.
+	tight := []model.Card{
+		{ID: "card-a", Node: "node-a", SliceCount: 4, UsedSlices: 3, MemoryMiB: 2048, DeclaredFreeMiB: 1536, MeasuredFreeMiB: 1536, MeasuredUsedMiB: 512},
+		{ID: "card-b", Node: "node-b", SliceCount: 4, UsedSlices: 0, MemoryMiB: 8192, DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192, MeasuredUsedMiB: 0},
+	}
+	packed, err := topo.AnalyzePlacement(tight, pod, "card-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if packed.ResidualCard != (Capacity{Slices: 0, MemoryMiB: 512}) {
+		t.Fatalf("tight residual card = %+v", packed.ResidualCard)
+	}
+	if packed.StrandedMiB != 512 {
+		t.Fatalf("tight stranded = %d, want 512 (residual cannot fit another pod)", packed.StrandedMiB)
+	}
+	if packed.StrandedProxy != 50 {
+		t.Fatalf("tight stranded proxy = %d, want 50 (512/10240)", packed.StrandedProxy)
+	}
+}
+
 func TestAnalyzePlacementsDeterministicAcrossInputOrder(t *testing.T) {
 	topo := capacityTopology(t)
 	cards := packedAndRoomyCards()
@@ -159,6 +251,40 @@ func TestAnalyzePlacementFailsClosed(t *testing.T) {
 		bad[0].UsedSlices = 9
 		if _, err := topo.AnalyzePlacement(bad, pod, "card-a"); !errors.Is(err, ErrInvalidCard) {
 			t.Fatalf("error = %v, want ErrInvalidCard", err)
+		}
+	})
+	t.Run("non-candidate malformed card", func(t *testing.T) {
+		bad := append([]model.Card(nil), cards...)
+		bad[1].MeasuredFreeMiB = 9000
+		if _, err := topo.AnalyzePlacement(bad, pod, "card-a"); !errors.Is(err, ErrInvalidCard) {
+			t.Fatalf("error = %v, want ErrInvalidCard", err)
+		}
+	})
+	for _, tc := range []struct {
+		name   string
+		mutate func(*model.Card)
+	}{
+		{"negative declared free", func(c *model.Card) { c.DeclaredFreeMiB = -1 }},
+		{"negative measured free", func(c *model.Card) { c.MeasuredFreeMiB = -1 }},
+		{"measured free above total", func(c *model.Card) { c.MeasuredFreeMiB = c.MemoryMiB + 1 }},
+		{"declared free above total", func(c *model.Card) { c.DeclaredFreeMiB = c.MemoryMiB + 1 }},
+		{"negative measured used", func(c *model.Card) { c.MeasuredUsedMiB = -1 }},
+		{"inconsistent measured split", func(c *model.Card) { c.MeasuredUsedMiB = c.MemoryMiB - c.MeasuredFreeMiB + 1 }},
+		{"negative sensitive used", func(c *model.Card) { c.SensitiveUsedMiB = -1 }},
+		{"sensitive used above measured used", func(c *model.Card) { c.SensitiveUsedMiB = c.MeasuredUsedMiB + 1 }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			bad := append([]model.Card(nil), cards...)
+			tc.mutate(&bad[1])
+			// card-b is not a candidate; full-inventory validation must still fail.
+			if _, err := topo.AnalyzePlacement(bad, pod, "card-a"); !errors.Is(err, ErrInvalidCard) {
+				t.Fatalf("error = %v, want ErrInvalidCard", err)
+			}
+		})
+	}
+	t.Run("memory capacity insufficient", func(t *testing.T) {
+		if _, err := topo.AnalyzePlacement(packedAndRoomyCards(), model.Pod{Slices: 1, MemoryMiB: 3000}, "card-a"); !errors.Is(err, ErrInsufficientCapacity) {
+			t.Fatalf("error = %v, want ErrInsufficientCapacity", err)
 		}
 	})
 	t.Run("duplicate inventory", func(t *testing.T) {

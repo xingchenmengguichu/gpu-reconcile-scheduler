@@ -47,7 +47,7 @@ type Evaluator interface {
 |---|---|---|
 | Directory | `Snapshot` returns a copy; later mutations do not change it. `Card` reports whether the card exists. | Unknown card returns the zero value and `false` |
 | Reconciler | Pure decision. Reads the pod and the card; does not bind, acquire a lease, or mutate the directory. | A stale card is rejected, never admitted by default |
-| Feasibility | Hard constraints only: freshness, free slices, declared memory. Optional `FormPolicy=strict` additionally requires `timeslice` sharing or an exclusive empty full-card `whole`/`vgpu` request (`form_policy` rejection); zero/`legacy` preserves the original rule. A score cannot override it. | A stale or too-small card, or a strict form-policy violation, returns `false`; empty/unknown forms fail in strict mode |
+| Feasibility | Hard constraints only: freshness, free slices, declared memory. Optional `FormPolicy=strict` additionally requires `timeslice` sharing or an exclusive empty full-card `whole`/`vgpu` request that reserves all card slices with a positive memory request no larger than card capacity (`form_policy` rejection); the normal gate margin/freshness/measured-free check still applies to that memory request. Zero/`legacy` preserves the original rule. A score cannot override it. | A stale or too-small card, or a strict form-policy violation, returns `false`; empty/unknown forms fail in strict mode |
 | Scorer | Higher is better. Pure function of the pod and the card. Deterministic for equal inputs. | A missing weight means that signal contributes zero |
 | Executor | `Bind` validates and updates the directory atomically, opens an active lease, and records admission. `Reserve` holds capacity with a pending lease. `Activate` moves a pending lease to active after PreBind. `Unreserve` rolls a pending lease back and returns capacity. The concrete `execute.Executor` also exposes `Abort` to release an active or pending lease after a bind failure; it is not part of the `Executor` interface. `Evict` releases an active lease and returns capacity. `Reclaim` expires idle leases and returns their capacity in one operation. | `Bind` returns a zero lease for an unknown card or insufficient capacity; `Evict` returns `false` for an unknown or non-active lease; `Activate` and `Unreserve` return `false` for a lease in the wrong state |
 | LeaseManager | The interface's `Acquire` creates an active lease and `Release` moves an active or pending lease to a terminal state. The concrete `lease.Manager` additionally exposes `Reserve`, `Activate`, `Claim`, `Snapshot`, and `Restore`; `lease.Store` adds an opt-in single-writer JSON journal and a reload-before-admit conflict check. `Reclaim` expires active or pending leases idle for at least the window; it changes lease state only. | `Release` returns `false` for an unknown ID, a non-terminal target state, or a lease already in a terminal state |
@@ -62,7 +62,11 @@ type Evaluator interface {
 protocol that needs a pending phase uses `Reserve`/`Activate`/`Release` and must
 test every transition. `Executor.Reserve`, `Executor.Activate`, and
 `Executor.Unreserve` wrap those methods and keep the directory and the lease in
-step.
+step. Active leases carry an optional activation timestamp used by the shared
+snapshot overlay: pending leases always overlay, and active leases overlay a
+sample when their activation timestamp (or start timestamp for direct-acquire
+or legacy leases without one) is at or after the sample timestamp, with a
+same-millisecond timestamp treated conservatively as post-sample.
 
 Capacity return and the terminal state are two sides of the same transition. `Executor.Evict`, `Executor.Complete`, and `Executor.Reclaim` update the directory and the lease together. A direct `LeaseManager.Release` or `LeaseManager.Reclaim` updates only the lease record; use the executor when capacity must be returned. `Release` rejects a lease that is already terminal; the executor checks the active state before completion or eviction.
 
@@ -72,7 +76,7 @@ Capacity return and the terminal state are two sides of the same transition. `Ex
 |---|---|
 | `Card` | `SliceCount`, `UsedSlices`, `MemoryMiB`, `DeclaredFreeMiB`, `MeasuredFreeMiB`, `MeasuredUsedMiB`, `MeasuredAtMillis`, `Stale`, `Form`, optional `UUID`, optional `PCIAddress` |
 | `Pod` | `Slices`, `MemoryMiB`, `DurationMillis`, `DeadlineMillis`, `Tenant`, `Sensitive` |
-| `Lease` | `ID`, `PodID`, `Placement`, `State`, `StartMillis`, `LastActiveMillis`, `MemoryMiB`, `Slices`, `Tenant` |
+| `Lease` | `ID`, `PodID`, `Placement`, `State`, `StartMillis`, optional activation timestamp, `LastActiveMillis`, `MemoryMiB`, `Slices`, `Tenant` |
 | `Decision` | `Admit`, `Reason` |
 | `Metrics` | Admission, rejection, startup failure, completion, deadline, reclaim, and gap counters |
 

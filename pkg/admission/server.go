@@ -14,6 +14,7 @@ import (
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/feasibility"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/lease"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/metrics"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/reconcile"
 )
 
@@ -138,15 +139,60 @@ func (o ServerOptions) readiness(ready bool) error {
 		}
 	}
 	if o.Cards != nil {
-		cards, err := o.Cards.Cards(o.nowMillis())
+		now := o.nowMillis()
+		cards, err := o.Cards.Cards(now)
 		if err != nil {
 			return fmt.Errorf("admission: card source: %w", err)
 		}
 		if len(cards) == 0 {
 			return fmt.Errorf("admission: card source returned no cards")
 		}
+		gate := o.Gate
+		gate.NowMillis = now
+		fresh := make([]model.Card, 0, len(cards))
+		for _, card := range cards {
+			if cardFreshForGate(card, gate) {
+				fresh = append(fresh, card)
+			}
+		}
+		if len(fresh) == 0 {
+			return fmt.Errorf("admission: card source has no fresh cards for the configured gate")
+		}
+		if o.Ownership != nil {
+			owned := 0
+			for _, card := range fresh {
+				if o.Ownership.Check(card, cardownership.CardOwnerLease) == nil {
+					owned++
+				}
+			}
+			if owned == 0 {
+				return fmt.Errorf("admission: card source has no fresh lease-owned cards matching the ownership manifest")
+			}
+		}
 	}
 	return nil
+}
+
+// cardFreshForGate mirrors the staleness predicates of reconcile.Gate.Check
+// without requiring request capacity. When the gate is Disabled, Gate.Check
+// admits every card regardless of timestamps, so readiness treats all cards as
+// fresh and aligns with admission behavior.
+func cardFreshForGate(card model.Card, gate reconcile.Gate) bool {
+	if gate.Disabled {
+		return true
+	}
+	if card.Stale {
+		return false
+	}
+	if gate.NowMillis > 0 && card.MeasuredAtMillis > gate.NowMillis {
+		return false
+	}
+	if gate.MaxAgeMillis > 0 {
+		if gate.NowMillis <= 0 || card.MeasuredAtMillis <= 0 || gate.NowMillis-card.MeasuredAtMillis > gate.MaxAgeMillis {
+			return false
+		}
+	}
+	return true
 }
 
 func (o ServerOptions) nowMillis() int64 {

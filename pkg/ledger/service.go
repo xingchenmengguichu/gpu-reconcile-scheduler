@@ -18,6 +18,10 @@ import (
 // A half-life of zero (or any non-finite value) disables the ledger: Decay and
 // Observe are no-ops and Order returns the input order unchanged. A weight that
 // is missing, non-finite, or not positive is treated as 1.
+//
+// Decay removes tenants whose decayed usage falls to the near-zero floor so an
+// unbounded stream of one-off tenant names cannot grow the usage map forever;
+// Reset clears all usage explicitly.
 type ServiceLedger struct {
 	mu       sync.Mutex
 	weights  map[string]float64
@@ -65,8 +69,14 @@ func (l *ServiceLedger) Enabled() bool {
 	return l != nil && l.halfLife > 0 && !math.IsNaN(l.halfLife) && !math.IsInf(l.halfLife, 0)
 }
 
-// Decay applies one tick of exponential decay. It is a no-op when the ledger is
-// disabled or has no history.
+// serviceUsageFloor is the decayed usage below which a tenant entry is pruned.
+// It is far below one service unit, so meaningful history is preserved while
+// decayed-away tenants release map entry.
+const serviceUsageFloor = 1e-12
+
+// Decay applies one tick of exponential decay and prunes entries that have
+// decayed to the near-zero floor. It is a no-op when the ledger is disabled or
+// has no history.
 func (l *ServiceLedger) Decay() {
 	if !l.Enabled() {
 		return
@@ -78,8 +88,24 @@ func (l *ServiceLedger) Decay() {
 	}
 	alpha := math.Exp2(-1 / l.halfLife)
 	for tenant, usage := range l.usage {
-		l.usage[tenant] = usage * alpha
+		next := usage * alpha
+		if next <= serviceUsageFloor {
+			delete(l.usage, tenant)
+			continue
+		}
+		l.usage[tenant] = next
 	}
+}
+
+// Reset clears all recorded usage while keeping configured weights and
+// half-life. It is safe to call on a nil receiver and on a disabled ledger.
+func (l *ServiceLedger) Reset() {
+	if l == nil {
+		return
+	}
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.usage = make(map[string]float64)
 }
 
 // Observe records service units for a tenant. Non-positive units are ignored.

@@ -100,6 +100,12 @@ func NewWithDirectConfig(cfg Config) (*Plugin, error) {
 		return nil, fmt.Errorf("%w: Cards is required in direct mode", ErrDirectConfig)
 	}
 	direct := *cfg.Direct
+	if direct.Backend == nil {
+		return nil, fmt.Errorf("%w: Backend is required", ErrDirectConfig)
+	}
+	if strings.TrimSpace(direct.Caller) == "" {
+		return nil, fmt.Errorf("%w: Caller is required", ErrDirectConfig)
+	}
 	cfg.Direct = nil
 	p := newPluginWithMode(cfg, true)
 	if p.initErr != nil {

@@ -5,6 +5,7 @@ package kubescheduler
 import (
 	"fmt"
 	"math"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -29,6 +30,15 @@ type CardSource interface {
 	NodeCards(nodeName string) ([]model.Card, error)
 }
 
+// ClusterCardSource is the optional full-cluster inventory capability used by
+// the topology/fragmentation scoring policy. The policy's residual analysis
+// needs every card in the cluster, not only the node currently being scored,
+// so a CardSource that does not implement AllCards fails closed when policy
+// weights are enabled. Legacy scoring never calls AllCards.
+type ClusterCardSource interface {
+	AllCards() ([]model.Card, error)
+}
+
 // StaticCardSource is a deterministic in-memory card source for tests and
 // fixture runs. It returns a copy so callers cannot mutate the source.
 type StaticCardSource map[string][]model.Card
@@ -46,9 +56,45 @@ func (s StaticCardSource) NodeCards(nodeName string) ([]model.Card, error) {
 	return copied, nil
 }
 
+// AllCards implements ClusterCardSource. It returns a sorted copy of every
+// node's cards and validates identities across the whole collection so a
+// duplicate card or UUID cannot silently corrupt full-cluster analysis.
+func (s StaticCardSource) AllCards() ([]model.Card, error) {
+	nodes := make([]string, 0, len(s))
+	total := 0
+	for node, cards := range s {
+		nodes = append(nodes, node)
+		total += len(cards)
+	}
+	sort.Strings(nodes)
+	all := make([]model.Card, 0, total)
+	for _, node := range nodes {
+		all = append(all, s[node]...)
+	}
+	if len(all) == 0 {
+		return nil, fmt.Errorf("kubescheduler: card source has no cards")
+	}
+	for _, card := range all {
+		if strings.TrimSpace(card.ID) == "" {
+			return nil, fmt.Errorf("kubescheduler: cluster card source has a card with no id")
+		}
+	}
+	if err := model.ValidateCardIdentities(all); err != nil {
+		return nil, fmt.Errorf("kubescheduler: cluster card source: %w", err)
+	}
+	sort.Slice(all, func(i, j int) bool {
+		if all[i].Node != all[j].Node {
+			return all[i].Node < all[j].Node
+		}
+		return all[i].ID < all[j].ID
+	})
+	return all, nil
+}
+
 // hasResourceClaims reports whether the pod requests a device through DRA
-// claims. The framework adapter cannot resolve a claim to a card, so it must
-// reject the pod instead of admitting it as a CPU-only workload.
+// claims. Such pods are unmanaged by the lease adapter (every hook passes them
+// through), and fromKubePod still refuses to convert one into a lease pod so a
+// claim can never be mistaken for a CPU-only workload.
 func hasResourceClaims(pod *v1.Pod) bool {
 	if pod == nil {
 		return false

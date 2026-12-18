@@ -491,7 +491,8 @@ func TestHydrationConfigRequiresSupportedSourceAndMode(t *testing.T) {
 		t.Fatal("NewWithDirectConfig accepted negative LeaseRefresh")
 	}
 	p, err := NewWithDirectConfig(Config{
-		Cards: cards, Now: fixedNow(1500),
+		MaxAgeMillis: 1000,
+		Cards:        cards, Now: fixedNow(1500),
 		Direct:        &DirectConfig{Backend: backend, Caller: "adapter-a"},
 		HydrateLeases: true,
 	})

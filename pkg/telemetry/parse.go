@@ -21,6 +21,10 @@ import (
 // collide when snapshots are merged. It is not stable across GPU reordering or
 // MIG mode changes; the optional identity fields are additive and never rewrite
 // the ID.
+//
+// Parse stamps every card with time.Now() at parse time. A caller that reads or
+// replays input of unknown age must capture the sample time before reading and
+// call ParseAt so delayed input cannot appear fresh.
 func Parse(output, node, form string, sliceCount int) (Snapshot, error) {
 	return ParseAt(output, node, form, sliceCount, time.Now().UnixMilli())
 }
@@ -28,11 +32,8 @@ func Parse(output, node, form string, sliceCount int) (Snapshot, error) {
 // ParseAt is Parse with an injected clock.
 func ParseAt(output, node, form string, sliceCount int, nowMillis int64) (Snapshot, error) {
 	node = strings.TrimSpace(node)
-	if node == "" {
-		return Snapshot{}, fmt.Errorf("telemetry: node is required")
-	}
-	if strings.Contains(node, "/") {
-		return Snapshot{}, fmt.Errorf("telemetry: node %q must not contain '/'", node)
+	if err := validateSnapshotNode(node); err != nil {
+		return Snapshot{}, fmt.Errorf("telemetry: %w", err)
 	}
 	if form == "" {
 		form = string(model.FormTimeSlice)

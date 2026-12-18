@@ -137,8 +137,9 @@ v0.35.12, matching the DRA module's Kubernetes 1.35 dependency line. The
 `ci/plugin module` job runs the untagged checks and `go vet`, `go build`, and
 `go test` with `-tags k8s`, both with the race detector. The tagged tests
 exercise conversion, PreFilter validation/caching, missing/stale static and
-snapshot card sources, DRA rejection, the reserve/bind/unreserve lifecycle,
-pending overlays, rollback, and bind failure with an injected `CardSource`;
+snapshot card sources, DRA-claim pass-through/fractional rejection, the
+reserve/bind/unreserve lifecycle, pending overlays, rollback, and bind failure
+with an injected `CardSource`;
 real kube-scheduler cluster conformance remains open. Both nested modules now
 pin `golang.org/x/net` v0.64.0; `plugins/kube-scheduler` also pins
 `go.opentelemetry.io/otel`/`otel/trace` v1.47.0 and `github.com/google/cel-go`

@@ -139,6 +139,31 @@ func TestPolicyOptInChangesSelectionDeterministically(t *testing.T) {
 	}
 }
 
+func TestPolicyOptInUsesFullInventoryScope(t *testing.T) {
+	topo := testPolicyTopology(t)
+	cards := testPolicyCards()
+	pod := model.Pod{ID: "pod", Slices: 1, MemoryMiB: 1024}
+	policy := Policy{
+		Base:     scoring.Scorer{Weights: testBaseWeights},
+		Weights:  Weights{Fragmentation: 100},
+		Topology: topo,
+	}
+	full, err := policy.Score(Request{Pod: pod, Inventory: cards, CandidateIDs: []string{"card-a"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	subset, err := policy.Score(Request{Pod: pod, Inventory: []model.Card{cards[0]}, CandidateIDs: []string{"card-a"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(full) != 1 || len(subset) != 1 {
+		t.Fatalf("scores full=%+v subset=%+v", full, subset)
+	}
+	if full[0].Score == subset[0].Score {
+		t.Fatalf("full inventory score %v equals subset score; non-candidate inventory was ignored", full[0].Score)
+	}
+}
+
 func TestPolicyScoresStayWithinBounds(t *testing.T) {
 	topo := testPolicyTopology(t)
 	cards := testPolicyCards()

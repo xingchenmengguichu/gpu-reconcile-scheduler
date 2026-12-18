@@ -91,10 +91,15 @@ mapped card identity.
 A strict ownership manifest (`-ownership-file`) assigns canonical cards to
 `dra` or `lease` and rejects duplicate, conflicting, or overlapping entries.
 The DRA driver requires every published card to be assigned to `dra` with
-matching identity at startup. This is a static deployment mutual-exclusion
-contract: admission/extender do not read the manifest in this change, shared
-atomic occupancy is not implemented, and operators must keep the two paths on
-disjoint card sets.
+matching identity at startup. The manifest is enforced bilaterally through the
+shared `pkg/cardownership` package: admission rejects new creates on non-lease
+cards while preserving replays, the extender filters standard snapshot cards to
+`lease` ownership and rejects caller-supplied non-lease cards, and the tagged
+kube-scheduler adapter enforces `lease` ownership on local, remote, and direct
+paths (ADR 0008). All processes must share one manifest. This static
+deployment mutual-exclusion contract is not a shared atomic occupancy
+authority; shared atomic occupancy is not implemented, and operators must keep
+the two paths on disjoint card sets.
 
 ## Conformance tests
 

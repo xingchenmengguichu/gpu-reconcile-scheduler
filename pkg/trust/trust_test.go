@@ -248,3 +248,31 @@ func contains(reasons []string, prefix string) bool {
 	}
 	return false
 }
+
+func TestNegativeConfigFailsClosed(t *testing.T) {
+	cases := map[string]func(*Config){
+		"negative now":              func(c *Config) { c.NowMillis = -1 },
+		"negative max age":          func(c *Config) { c.MaxAgeMillis = -1 },
+		"negative memory tolerance": func(c *Config) { c.ToleranceMiB = -1 },
+		"negative slice tolerance":  func(c *Config) { c.ToleranceSlices = -1 },
+	}
+	for name, mutate := range cases {
+		t.Run(name, func(t *testing.T) {
+			c := cfg
+			mutate(&c)
+			verdict := c.Check(validSample())
+			if verdict.OK || !contains(verdict.Reasons, ReasonInvalidConfig) {
+				t.Fatalf("negative config verdict = %+v, want invalid_config", verdict)
+			}
+		})
+	}
+	// A negative clock must not turn an old sample into a pass.
+	old := validSample()
+	old.Card.MeasuredAtMillis = 1
+	old.SampleAtMillis = 1
+	c := cfg
+	c.NowMillis = -1
+	if verdict := c.Check(old); verdict.OK {
+		t.Fatalf("negative clock admitted old sample: %+v", verdict)
+	}
+}

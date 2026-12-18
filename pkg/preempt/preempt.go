@@ -164,8 +164,10 @@ func recentVictim(req Request, victim Victim) bool {
 //
 // If the pod already fits, the plan is feasible with an empty order. If the
 // candidates cannot close both deficits, the plan is infeasible with
-// ReasonInsufficientAfterPreemption. Invalid or negative clocks fail closed
-// with ReasonInvalidRequest.
+// ReasonInsufficientAfterPreemption. Invalid or negative clocks, unknown
+// protections, and duplicate victim lease IDs (even when one duplicate would
+// have been filtered out) fail closed with ReasonInvalidRequest, matching
+// Execute's duplicate-victim rejection.
 func Plan(req Request) VictimPlan {
 	if req.Pod.Slices < 0 || req.Pod.MemoryMiB < 0 || req.Pod.Priority < 0 || req.Gate.MarginMiB < 0 {
 		return VictimPlan{Feasible: false, Reason: ReasonInvalidRequest}
@@ -176,10 +178,15 @@ func Plan(req Request) VictimPlan {
 	if !validRequestClocks(req) {
 		return VictimPlan{Feasible: false, Reason: ReasonInvalidRequest}
 	}
+	seenLeaseIDs := make(map[string]struct{}, len(req.Victims))
 	for _, victim := range req.Victims {
 		if !validProtection(victim.Protection) || !validVictimClocks(req, victim) {
 			return VictimPlan{Feasible: false, Reason: ReasonInvalidRequest}
 		}
+		if _, duplicate := seenLeaseIDs[victim.LeaseID]; duplicate {
+			return VictimPlan{Feasible: false, Reason: ReasonInvalidRequest}
+		}
+		seenLeaseIDs[victim.LeaseID] = struct{}{}
 	}
 	if req.Card.MemoryMiB < 0 || req.Card.SliceCount < 0 || req.Card.UsedSlices < 0 ||
 		req.Card.MeasuredFreeMiB < 0 || req.Card.DeclaredFreeMiB < 0 || req.Card.MeasuredUsedMiB < 0 {
@@ -241,12 +248,8 @@ func Plan(req Request) VictimPlan {
 	}
 
 	victims := make([]Victim, 0, len(req.Victims))
-	seen := make(map[string]struct{}, len(req.Victims))
 	for _, victim := range req.Victims {
 		if victim.LeaseID == "" || victim.MemoryMiB < 0 || victim.Slices < 0 {
-			continue
-		}
-		if _, duplicate := seen[victim.LeaseID]; duplicate {
 			continue
 		}
 		if victim.Protection == ProtectionNever || recentVictim(req, victim) {
@@ -269,7 +272,6 @@ func Plan(req Request) VictimPlan {
 		if (req.PrioritySet || req.Pod.Priority > 0) && victim.Priority >= req.Pod.Priority {
 			continue
 		}
-		seen[victim.LeaseID] = struct{}{}
 		victims = append(victims, victim)
 	}
 	sort.SliceStable(victims, func(i, j int) bool {

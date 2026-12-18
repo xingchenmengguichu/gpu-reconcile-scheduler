@@ -12,6 +12,7 @@ package extender
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log"
 	"math"
@@ -153,9 +154,11 @@ type ExtenderNodeList struct {
 // ready reports whether the configured telemetry source can serve decisions.
 // The card API works without a snapshot, so an unconfigured standard path
 // stays ready unless -require-telemetry makes the missing source a readiness
-// failure. A configured snapshot must also contain at least one card that is
-// fresh under the gate's current max-age predicate; otherwise every GPU filter
-// request would reject all cards as stale even though the file parses.
+// failure. A configured snapshot is read through the same ownership-filtered
+// catalog the decision paths use: at least one eligible card must be fresh
+// under the gate's current staleness predicate, otherwise every GPU filter
+// request would reject all cards as stale or report no cards even though the
+// file parses.
 func (h *Handler) ready(w http.ResponseWriter, _ *http.Request) {
 	if h.snapshotPath == "" && h.snapshotDir == "" {
 		if h.requireTelemetry {
@@ -165,17 +168,25 @@ func (h *Handler) ready(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		return
 	}
-	cards, err := h.standardCards()
+	cards, err := h.standardCatalog()
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
 		return
 	}
 	gate := h.standardGate()
-	for _, card := range cards {
-		if !cardStaleForGate(card, gate) {
-			w.WriteHeader(http.StatusOK)
-			return
+	eligible := 0
+	for _, nodeCards := range cards {
+		for _, card := range nodeCards {
+			eligible++
+			if !cardStaleForGate(card, gate) {
+				w.WriteHeader(http.StatusOK)
+				return
+			}
 		}
+	}
+	if eligible == 0 {
+		http.Error(w, "telemetry snapshot has no eligible lease cards after ownership filtering", http.StatusServiceUnavailable)
+		return
 	}
 	http.Error(w, "telemetry snapshot is stale", http.StatusServiceUnavailable)
 }
@@ -190,13 +201,19 @@ func (h *Handler) standardFilter(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	pod, err := extenderPod(args.Pod)
+	names, raw, err := standardNodeSet(&args)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	names, raw, err := standardNodeSet(&args)
+	pod, err := extenderPod(args.Pod)
 	if err != nil {
+		if errors.Is(err, errUnmanagedPod) {
+			// DRA-claim pods are outside the lease/card extender path. Pass all
+			// nodes through so the scheduler's DRA path can handle them.
+			writeStandardFilter(w, &args, names, raw, nil)
+			return
+		}
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -309,13 +326,21 @@ func (h *Handler) standardPrioritize(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	pod, err := extenderPod(args.Pod)
+	names, _, err := standardNodeSet(&args)
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	names, _, err := standardNodeSet(&args)
+	pod, err := extenderPod(args.Pod)
 	if err != nil {
+		if errors.Is(err, errUnmanagedPod) {
+			result := make(HostPriorityList, 0, len(names))
+			for _, name := range names {
+				result = append(result, HostPriority{Host: name, Score: MaxExtenderPriority})
+			}
+			writeJSON(w, result)
+			return
+		}
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -416,7 +441,7 @@ func (h *Handler) standardPreempt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pod, err := extenderPod(args.Pod)
-	if err != nil {
+	if err != nil && !errors.Is(err, errUnmanagedPod) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -424,7 +449,7 @@ func (h *Handler) standardPreempt(w http.ResponseWriter, r *http.Request) {
 	// so unknown victim placement is passed through instead of dropping a node
 	// that may still be feasible. A wrong drop blocks preemption entirely.
 	result := make(map[string]*MetaVictims, len(args.NodeNameToMetaVictims)+len(args.NodeNameToVictims))
-	if pod.Slices == 0 && pod.MemoryMiB == 0 {
+	if errors.Is(err, errUnmanagedPod) || (pod.Slices == 0 && pod.MemoryMiB == 0) {
 		copyMetaVictims(result, args.NodeNameToMetaVictims)
 		copyFullVictims(result, args.NodeNameToVictims)
 		writeJSON(w, ExtenderPreemptionResult{NodeNameToMetaVictims: result})
@@ -487,20 +512,29 @@ func (h *Handler) standardPreempt(w http.ResponseWriter, r *http.Request) {
 }
 
 // evaluateVictimCards reports whether every victim card is known and whether
-// releasing all victims on any one card makes the node feasible. A partial
-// view is not used to drop a node.
+// releasing all victims on any one card makes the node feasible. A partial or
+// malformed view is not used to drop a node.
 func (h *Handler) evaluateVictimCards(byCard map[string][]model.Pod, pod model.Pod, nodeCards map[string]model.Card, gate reconcile.Gate) (known, feasible bool) {
+	if pod.Slices < 0 || pod.MemoryMiB < 0 {
+		return false, false
+	}
 	for cardID := range byCard {
-		if _, ok := nodeCards[cardID]; !ok {
+		card, ok := nodeCards[cardID]
+		if !ok {
+			return false, false
+		}
+		if !validPreemptCard(card) {
 			return false, false
 		}
 	}
 	for cardID, victimPods := range byCard {
 		card := nodeCards[cardID]
 		for _, victim := range victimPods {
-			// A victim cannot release more than the card holds. Treat an
-			// impossible resource as an incomplete view and pass through.
-			if victim.MemoryMiB > card.MemoryMiB || victim.Slices > card.SliceCount {
+			// A victim cannot release more than the card holds, and a negative
+			// resource is malformed. Treat an impossible victim as an
+			// incomplete view and pass through.
+			if victim.Slices < 0 || victim.MemoryMiB < 0 ||
+				victim.MemoryMiB > card.MemoryMiB || victim.Slices > card.SliceCount {
 				return false, false
 			}
 		}
@@ -514,6 +548,28 @@ func (h *Handler) evaluateVictimCards(byCard map[string][]model.Pod, pod model.P
 		return true, true
 	}
 	return true, false
+}
+
+// validPreemptCard rejects malformed cards before restoreCard arithmetic could
+// make an impossible release look feasible. It mirrors the snapshot memory and
+// slice invariants needed to make restoreCard overflow-safe.
+func validPreemptCard(card model.Card) bool {
+	if card.MemoryMiB <= 0 || card.SliceCount <= 0 ||
+		card.UsedSlices < 0 || card.UsedSlices > card.SliceCount {
+		return false
+	}
+	if card.DeclaredFreeMiB < 0 || card.DeclaredFreeMiB > card.MemoryMiB ||
+		card.MeasuredFreeMiB < 0 || card.MeasuredFreeMiB > card.MemoryMiB ||
+		card.MeasuredUsedMiB < 0 || card.MeasuredUsedMiB > card.MemoryMiB {
+		return false
+	}
+	if !model.ValidMemorySplit(card.MemoryMiB, card.MeasuredFreeMiB, card.MeasuredUsedMiB) {
+		return false
+	}
+	if card.SensitiveUsedMiB < 0 || card.SensitiveUsedMiB > card.MeasuredUsedMiB || card.SensitiveUsedMiB > card.MemoryMiB {
+		return false
+	}
+	return true
 }
 
 // metaVictimsByCard resolves UIDs through the inventory. complete is false
@@ -606,6 +662,9 @@ func victimsByCard(victims *Victims) (map[string][]model.Pod, bool, error) {
 		}
 		parsed, err := extenderPod(pod)
 		if err != nil {
+			if errors.Is(err, errUnmanagedPod) {
+				return grouped, false, nil
+			}
 			return nil, false, err
 		}
 		grouped[cardID] = append(grouped[cardID], parsed)
@@ -694,9 +753,15 @@ func (h *Handler) standardGate() reconcile.Gate {
 }
 
 // cardStaleForGate reports the staleness the gate would see, including the
-// configured sample age. telemetry.Load is called with maxAge=0 because the
-// gate owns the age policy; the dashboard gauge must use the same policy.
+// configured sample age. telemetry.ParseSnapshot is called with maxAge=0
+// because the gate owns the age policy; the dashboard gauge must use the same
+// policy. When the gate is disabled, reconcile.Gate.Check bypasses the stale
+// flag, future timestamps, and max-age, so this predicate reports not stale to
+// keep readiness and metrics aligned with decisions.
 func cardStaleForGate(card model.Card, gate reconcile.Gate) bool {
+	if gate.Disabled {
+		return false
+	}
 	if card.Stale {
 		return true
 	}
@@ -704,7 +769,8 @@ func cardStaleForGate(card model.Card, gate reconcile.Gate) bool {
 		return true
 	}
 	if gate.MaxAgeMillis > 0 {
-		if card.MeasuredAtMillis <= 0 || gate.NowMillis-card.MeasuredAtMillis > gate.MaxAgeMillis {
+		if gate.NowMillis <= 0 || card.MeasuredAtMillis <= 0 ||
+			card.MeasuredAtMillis < gate.NowMillis-gate.MaxAgeMillis {
 			return true
 		}
 	}
@@ -885,6 +951,11 @@ func (h *Handler) standardCards() ([]model.Card, error) {
 	return parseStandardCards(files, time.Now().UnixMilli())
 }
 
+// errUnmanagedPod marks a pod whose devices are handled outside the lease/card
+// extender path (for example DRA resource claims). Callers pass such pods
+// through without admitting, scoring, reserving, or preempting them.
+var errUnmanagedPod = errors.New("extender: unmanaged pod")
+
 func extenderPod(pod *ExtenderPod) (model.Pod, error) {
 	if pod == nil {
 		return model.Pod{}, fmt.Errorf("extender: request has no pod")
@@ -904,12 +975,12 @@ func extenderPod(pod *ExtenderPod) (model.Pod, error) {
 	// so it must reject the request rather than treat the pod as CPU-only and
 	// admit it on every node.
 	if len(pod.Spec.ResourceClaims) > 0 {
-		return model.Pod{}, fmt.Errorf("extender: pod %q uses spec.resourceClaims; the standard extender does not resolve DRA claims", id)
+		return model.Pod{}, fmt.Errorf("%w: pod %q uses spec.resourceClaims; the standard extender does not resolve DRA claims", errUnmanagedPod, id)
 	}
 	for _, containers := range [][]ExtenderContainer{pod.Spec.Containers, pod.Spec.InitContainers} {
 		for _, container := range containers {
 			if len(container.Resources.Claims) > 0 {
-				return model.Pod{}, fmt.Errorf("extender: pod %q uses resources.claims; the standard extender does not resolve DRA claims", id)
+				return model.Pod{}, fmt.Errorf("%w: pod %q uses resources.claims; the standard extender does not resolve DRA claims", errUnmanagedPod, id)
 			}
 		}
 	}

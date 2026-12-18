@@ -4,6 +4,7 @@ import (
 	"testing"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/reconcile"
 )
 
 func TestFits(t *testing.T) {
@@ -101,9 +102,13 @@ func TestStrictFormPolicyTable(t *testing.T) {
 	}{
 		{"whole full card", model.Pod{Slices: 4, MemoryMiB: 8192}, whole, true, ReasonOK},
 		{"vgpu full card", model.Pod{Slices: 4, MemoryMiB: 8192}, vgpu, true, ReasonOK},
+		{"whole full slices partial memory", model.Pod{Slices: 4, MemoryMiB: 4096}, whole, true, ReasonOK},
+		{"vgpu full slices partial memory", model.Pod{Slices: 4, MemoryMiB: 2048}, vgpu, true, ReasonOK},
 		{"whole zero slices bypass", model.Pod{Slices: 0, MemoryMiB: 8192}, whole, false, ReasonFormPolicy},
-		{"whole partial memory", model.Pod{Slices: 4, MemoryMiB: 4096}, whole, false, ReasonFormPolicy},
+		{"whole zero memory request", model.Pod{Slices: 4, MemoryMiB: 0}, whole, false, ReasonFormPolicy},
+		{"whole request exceeds card memory", model.Pod{Slices: 4, MemoryMiB: 8193}, whole, false, ReasonFormPolicy},
 		{"whole partial slices", model.Pod{Slices: 3, MemoryMiB: 8192}, whole, false, ReasonFormPolicy},
+		{"whole partial slices and memory", model.Pod{Slices: 3, MemoryMiB: 4096}, whole, false, ReasonFormPolicy},
 		{"vgpu partial request", model.Pod{Slices: 1, MemoryMiB: 1024}, vgpu, false, ReasonFormPolicy},
 		{"whole second lease with remaining slices", model.Pod{Slices: 3, MemoryMiB: 8192}, secondWhole, false, ReasonFormPolicy},
 		{"vgpu non-empty declared counters", model.Pod{Slices: 4, MemoryMiB: 8192}, secondVGPU, false, ReasonFormPolicy},
@@ -126,6 +131,40 @@ func TestStrictFormPolicyTable(t *testing.T) {
 				t.Fatalf("decision = %+v, want admit=%v reason=%q", got, tc.admit, tc.reason)
 			}
 		})
+	}
+}
+
+func TestStrictFullCardFormFitsRealMeasuredSplitWithMargin(t *testing.T) {
+	// Real cards can reserve memory outside the schedulable total: measured
+	// free+used is below the nominal card memory. With a positive gate margin,
+	// an exact nominal-memory request cannot fit even though the form matches.
+	card := model.Card{
+		ID: "whole-real", Node: "node-a", Form: model.FormWhole, SliceCount: 4, UsedSlices: 0,
+		MemoryMiB: 8192, DeclaredFreeMiB: 8192, MeasuredFreeMiB: 7000, MeasuredUsedMiB: 900,
+		MeasuredAtMillis: 1_000,
+	}
+	checker := Checker{FormPolicy: FormPolicyStrict}
+	gate := reconcile.Gate{MarginMiB: 512, MaxAgeMillis: 5_000, NowMillis: 2_000}
+
+	partial := model.Pod{ID: "pod-partial", Slices: 4, MemoryMiB: 6_400}
+	if decision := checker.Check(partial, card); !decision.Admit || decision.Reason != ReasonOK {
+		t.Fatalf("strict form rejected a full-slice partial-memory request: %+v", decision)
+	}
+	if decision := gate.Check(partial, card); !decision.Admit || decision.Reason != ReasonOK {
+		t.Fatalf("gate rejected a request within measured free minus margin: %+v", decision)
+	}
+
+	nominal := model.Pod{ID: "pod-nominal", Slices: 4, MemoryMiB: 8192}
+	if decision := checker.Check(nominal, card); !decision.Admit || decision.Reason != ReasonOK {
+		t.Fatalf("strict form rejected a nominal full-slice request within card memory: %+v", decision)
+	}
+	if decision := gate.Check(nominal, card); decision.Admit || decision.Reason != reconcile.ReasonMeasuredShortfall {
+		t.Fatalf("gate accepted a nominal request above measured free minus margin: %+v", decision)
+	}
+
+	tooBig := model.Pod{ID: "pod-too-big", Slices: 4, MemoryMiB: 8193}
+	if decision := checker.Check(tooBig, card); decision.Admit || decision.Reason != ReasonFormPolicy {
+		t.Fatalf("strict form accepted a request above card memory: %+v", decision)
 	}
 }
 

@@ -19,11 +19,11 @@ import (
 
 func runTelemetry(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 1 && (args[0] == "-h" || args[0] == "--help") {
-		fmt.Fprintln(stdout, "usage: gpu-reconcile-scheduler telemetry collect -input <csv|-> -output <file>")
+		fmt.Fprintln(stdout, "usage: gpu-reconcile-scheduler telemetry collect -input <csv|-> -output <file> [-sampled-at <unix-ms>]")
 		return 0
 	}
 	if len(args) == 0 || args[0] != "collect" {
-		fmt.Fprintln(stderr, "usage: gpu-reconcile-scheduler telemetry collect -input <csv|-> -output <file>")
+		fmt.Fprintln(stderr, "usage: gpu-reconcile-scheduler telemetry collect -input <csv|-> -output <file> [-sampled-at <unix-ms>]")
 		return 2
 	}
 	fs := flag.NewFlagSet("telemetry collect", flag.ContinueOnError)
@@ -33,6 +33,7 @@ func runTelemetry(args []string, stdout, stderr io.Writer) int {
 	node := fs.String("node", "", "node name")
 	form := fs.String("form", "timeslice", "sharing form")
 	slices := fs.Int("slice-count", 4, "slice count per card")
+	sampledAt := fs.Int64("sampled-at", 0, "sample timestamp in Unix milliseconds; defaults to the current time captured before reading input")
 	declaredFile := fs.String("declared-file", "", "optional allocator view: declared_free_mib and used_slices per card")
 	pushURL := fs.String("push-url", "", "admin telemetry endpoint; POST the snapshot after writing")
 	pushCA := fs.String("push-ca", "", "optional PEM CA bundle for verifying an https -push-url")
@@ -40,6 +41,27 @@ func runTelemetry(args []string, stdout, stderr io.Writer) int {
 	pushTimeout := fs.Duration("push-timeout", 10*time.Second, "push request timeout")
 	if err := fs.Parse(args[1:]); err != nil {
 		return flagParseExit(err)
+	}
+	sampledAtSet := false
+	fs.Visit(func(f *flag.Flag) {
+		if f.Name == "sampled-at" {
+			sampledAtSet = true
+		}
+	})
+	// Capture the default sample time before opening or reading the input so a
+	// slow read can only overstate sample age, never make old data look fresh.
+	capturedAt := time.Now().UnixMilli()
+	stamp := capturedAt
+	if sampledAtSet {
+		if *sampledAt <= 0 {
+			fmt.Fprintln(stderr, "telemetry collect: -sampled-at must be > 0")
+			return 2
+		}
+		if *sampledAt > capturedAt {
+			fmt.Fprintln(stderr, "telemetry collect: -sampled-at must not be in the future")
+			return 2
+		}
+		stamp = *sampledAt
 	}
 	if *output == "" {
 		fmt.Fprintln(stderr, "telemetry collect: -output is required")
@@ -85,7 +107,7 @@ func runTelemetry(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "telemetry collect: input exceeds 4 MiB")
 		return 1
 	}
-	snapshot, err := telemetry.Parse(string(data), *node, *form, *slices)
+	snapshot, err := telemetry.ParseAt(string(data), *node, *form, *slices, stamp)
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1

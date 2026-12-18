@@ -121,6 +121,18 @@ func TestRunRejectsUnknownAndTrailingJSON(t *testing.T) {
 			body: validRequest + "\n" + `{"cards":[],"pods":[]}`,
 			want: "one JSON object",
 		},
+		"duplicate top-level": {
+			body: `{"cards":[],"cards":[],"pods":[]}`,
+			want: "duplicate JSON key",
+		},
+		"duplicate card field": {
+			body: `{"cards":[{"id":"card-0","id":"card-1"}],"pods":[]}`,
+			want: "duplicate JSON key",
+		},
+		"duplicate pod case": {
+			body: `{"cards":[],"pods":[{"id":"pod-0","Id":"pod-1"}]}`,
+			want: "duplicate JSON key",
+		},
 		"trailing garbage": {body: validRequest + " trailing", want: "decode request"},
 		"empty body":       {body: " \n", want: "empty"},
 	} {
@@ -147,7 +159,7 @@ func TestLayoutModePlace(t *testing.T) {
 	    "name": "mixed", "compute_slices": 7, "memory_mib": 81920,
 	    "profiles": [
 	      {"name": "1g", "slices": 1, "memory_mib": 1024, "align": 1, "max_per_gpu": 7},
-	      {"name": "3g", "slices": 4, "memory_mib": 4096, "align": 4, "max_per_gpu": 2},
+	      {"name": "3g", "slices": 4, "memory_mib": 4096, "align": 4, "max_per_gpu": 1},
 	      {"name": "3g.unaligned", "slices": 3, "memory_mib": 3072, "align": 1, "max_per_gpu": 2}
 	    ]
 	  },
@@ -283,7 +295,15 @@ func TestLayoutModeStrictJSONAndValidation(t *testing.T) {
 			body: `{"operation":"place","catalog":{"name":"a","compute_slices":1,"memory_mib":1,"profiles":[],"bogus":1},"layouts":[],"profile":"1g"}`,
 			want: "unknown field",
 		},
-		"trailing value":   {body: valid + "\n" + valid, want: "one JSON object"},
+		"trailing value": {body: valid + "\n" + valid, want: "one JSON object"},
+		"duplicate profile": {
+			body: strings.Replace(valid, `"profile": "1g"`, `"profile": "1g", "profile": "1g"`, 1),
+			want: "duplicate JSON key",
+		},
+		"duplicate catalog field": {
+			body: strings.Replace(valid, `"compute_slices": 7`, `"compute_slices": 7, "compute_slices": 7`, 1),
+			want: "duplicate JSON key",
+		},
 		"trailing garbage": {body: valid + " tail", want: "decode request"},
 		"empty body":       {body: " \n", want: "empty"},
 		"missing catalog":  {body: `{"operation":"place","layouts":[],"profile":"1g"}`, want: "catalog is required"},
@@ -350,5 +370,28 @@ func TestRunHelpAndFlagErrors(t *testing.T) {
 	stderr.Reset()
 	if code := run([]string{"-unknown"}, nil, &stdout, &stderr); code != 2 {
 		t.Fatalf("unknown flag exit = %d, want 2; stderr = %q", code, stderr.String())
+	}
+}
+
+func TestRunRejectsOversizedInput(t *testing.T) {
+	oversized := strings.Repeat(" ", maxInputBytes+1)
+	path := filepath.Join(t.TempDir(), "oversized.json")
+	if err := os.WriteFile(path, []byte(oversized), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct {
+		args  []string
+		stdin string
+	}{
+		"stdin": {stdin: oversized},
+		"file":  {args: []string{"-input", path}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			code := run(tc.args, strings.NewReader(tc.stdin), &stdout, &stderr)
+			if code != 1 || stdout.Len() != 0 || !strings.Contains(stderr.String(), "exceeds") {
+				t.Fatalf("oversized exit=%d stdout=%q stderr=%q", code, stdout.String(), stderr.String())
+			}
+		})
 	}
 }

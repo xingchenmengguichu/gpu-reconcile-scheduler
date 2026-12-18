@@ -131,6 +131,9 @@ func Run(opts Options) error {
 	if opts.MaxAge > 0 && opts.MaxAge.Milliseconds() == 0 {
 		return fmt.Errorf("extender: max age must be 0 or at least 1ms")
 	}
+	if opts.MarginMiB < 0 {
+		return fmt.Errorf("extender: margin must be >= 0")
+	}
 	if opts.Registry == nil {
 		opts.Registry = metrics.New()
 	}
@@ -154,7 +157,11 @@ func Run(opts Options) error {
 		store = opened
 		runtimeConfigLoaded = opened.LoadedFromFile()
 	} else {
-		store = runtimeconfig.New(initialState)
+		created, err := runtimeconfig.New(initialState)
+		if err != nil {
+			return fmt.Errorf("extender: runtime config: %w", err)
+		}
+		store = created
 	}
 	handler := NewHandlerWithStore(gate, opts.Registry, store)
 	handler.token = opts.AuthToken
@@ -466,19 +473,31 @@ func (h *Handler) scoringPolicy(base scoring.Weights) scheduling.Policy {
 	}
 }
 
+// defaultRuntimeStore builds the process-local store for a handler gate.
+// NewHandler and NewHandlerWithStore predate runtimeconfig.New's error return
+// and cannot return an error without changing their public signatures; an
+// invalid gate is a programming error, so fail loudly rather than keeping an
+// invalid state that the admin API would later reject.
+func defaultRuntimeStore(gate reconcile.Gate) *runtimeconfig.Store {
+	store, err := runtimeconfig.New(runtimeconfig.State{
+		ReconcileEnabled: !gate.Disabled,
+		MarginMiB:        gate.MarginMiB,
+		MaxAgeMillis:     gate.MaxAgeMillis,
+		Weights:          scoring.Weights{Interference: 1, Gap: 1, Packing: 0.5},
+	})
+	if err != nil {
+		panic(fmt.Sprintf("extender: invalid handler runtime config: %v", err))
+	}
+	return store
+}
+
 // NewHandler creates a handler with the default feasibility checker and score
 // weights. The runtime store starts from the supplied gate.
 func NewHandler(gate reconcile.Gate, registry *metrics.Registry) *Handler {
 	if registry == nil {
 		registry = metrics.New()
 	}
-	store := runtimeconfig.New(runtimeconfig.State{
-		ReconcileEnabled: !gate.Disabled,
-		MarginMiB:        gate.MarginMiB,
-		MaxAgeMillis:     gate.MaxAgeMillis,
-		Weights:          scoring.Weights{Interference: 1, Gap: 1, Packing: 0.5},
-	})
-	return NewHandlerWithStore(gate, registry, store)
+	return NewHandlerWithStore(gate, registry, defaultRuntimeStore(gate))
 }
 
 // NewHandlerWithStore creates a handler over an existing runtime store.
@@ -487,12 +506,7 @@ func NewHandlerWithStore(gate reconcile.Gate, registry *metrics.Registry, store 
 		registry = metrics.New()
 	}
 	if store == nil {
-		store = runtimeconfig.New(runtimeconfig.State{
-			ReconcileEnabled: !gate.Disabled,
-			MarginMiB:        gate.MarginMiB,
-			MaxAgeMillis:     gate.MaxAgeMillis,
-			Weights:          scoring.Weights{Interference: 1, Gap: 1, Packing: 0.5},
-		})
+		store = defaultRuntimeStore(gate)
 	}
 	handler := &Handler{
 		gate:     gate,

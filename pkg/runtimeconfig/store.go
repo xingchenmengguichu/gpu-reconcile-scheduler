@@ -132,10 +132,16 @@ type Store struct {
 	loaded   bool
 }
 
-// New creates a store at revision 1.
-func New(initial State) *Store {
+// New validates initial and creates an in-memory store at revision 1. Invalid
+// initial state (negative margin or max age, non-finite/negative/zero-sum
+// weights) fails closed with an error, matching Open's validation of a newly
+// created persisted file.
+func New(initial State) (*Store, error) {
 	initial.Revision = 1
-	return &Store{state: initial, maxAudit: 100}
+	if err := validateState(initial); err != nil {
+		return nil, err
+	}
+	return &Store{state: initial, maxAudit: 100}, nil
 }
 
 // Snapshot returns a copy of the current state.
@@ -158,6 +164,13 @@ func (s *Store) Update(patch Patch, actor string, nowMillis int64) (State, error
 // mutation or audit append so callers cannot pollute audit attribution.
 // UpdateWithOptions is concurrency-safe: the revision check, mutation, and
 // audit append happen under one lock.
+//
+// For a file-backed store, a persistence failure before the atomic rename
+// returns the previous state and leaves memory/audit unchanged. If the rename
+// completed but the parent-directory fsync failed, the new state and audit
+// entry are committed in memory and on disk and the returned error wraps both
+// ErrPersistence and ErrCommitUncertain; the returned State is the committed
+// next state.
 func (s *Store) UpdateWithOptions(patch Patch, actor string, nowMillis int64, opts UpdateOptions) (State, error) {
 	reason := sanitizeReason(opts.Reason)
 	s.mu.Lock()
@@ -250,7 +263,15 @@ func (s *Store) UpdateWithOptions(patch Patch, actor string, nowMillis int64, op
 			return s.state, fmt.Errorf("%w: encode: %v", ErrPersistence, err)
 		}
 		if err := writeAtomicFile(s.path, data); err != nil {
-			return s.state, fmt.Errorf("%w: %v", ErrPersistence, err)
+			wrapped := fmt.Errorf("%w: %w", ErrPersistence, err)
+			if errors.Is(err, ErrCommitUncertain) {
+				// The target was already replaced. Keep memory and audit aligned
+				// with the committed file and surface the durability uncertainty.
+				s.state = next
+				s.audit = nextAudit
+				return next, wrapped
+			}
+			return s.state, wrapped
 		}
 	}
 	s.state = next

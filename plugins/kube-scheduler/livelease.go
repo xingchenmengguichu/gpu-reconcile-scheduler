@@ -51,7 +51,10 @@ func validHydratedLease(l model.Lease, nodeName string) bool {
 	if l.State != model.LeasePending && l.State != model.LeaseActive {
 		return false
 	}
-	if l.StartMillis < 0 || l.Slices < 0 || l.MemoryMiB < 0 {
+	if l.StartMillis < 0 || l.ActivationMillis < 0 || l.Slices < 0 || l.MemoryMiB < 0 {
+		return false
+	}
+	if l.ActivationMillis > 0 && l.ActivationMillis < l.StartMillis {
 		return false
 	}
 	return true

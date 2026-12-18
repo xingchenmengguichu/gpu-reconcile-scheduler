@@ -49,8 +49,12 @@ authentication. The metrics and probe endpoints stay open. Setting
 `-telemetry-snapshot` or `-telemetry-dir` enables the standard kube-scheduler
 extender protocol under `/extender`; `-pod-inventory` adds the UID-to-card view
 used for meta victims in preempt. `-require-telemetry` makes `/readyz` return
-503 when no telemetry source is configured; `/readyz` also returns 503 when
-every configured snapshot card is stale under `-max-age`. An admin listener
+503 when no telemetry source is configured. When a source is configured,
+`/readyz` aligns with ownership-filtered and disabled-gate decision behavior:
+with the gate enabled it requires at least one fresh lease-owned card (applying
+`-ownership-file` when set) and returns 503 when every card is stale or
+filtered out, while a disabled gate does not fail readiness solely on stale
+cards. An admin listener
 (`-admin-addr` plus `-admin-token` or `-admin-auth-config`) serves the operator
 console, the config/audit/overview API, and `POST /admin/telemetry` for per-node
 snapshot ingestion. `-admin-ingest-token` (environment
@@ -61,8 +65,10 @@ listener over TLS (the default remains HTTP); add `-admin-client-ca <pem>` with
 those TLS flags to require and verify a client certificate (mTLS, opt-in).
 `-runtime-config-file <path>` optionally persists runtime configuration to a
 single-writer strict JSON file loaded at startup (default empty keeps
-process-local state; corrupt/invalid files fail startup; no cross-process lock
-or multi-replica consistency).
+process-local state; corrupt/invalid/duplicate-key files fail startup;
+pre-rename failures leave in-memory state unchanged, while a post-rename
+directory-sync failure is commit-uncertain and retains the committed in-memory
+state/revision; no cross-process lock or multi-replica consistency).
 
 `-admin-auth-config <path>` loads a strict static named-identity JSON file at
 startup: `{"identities":[{"name":"ops","role":"operator","token":"..."}]}`. It
@@ -90,8 +96,11 @@ the corresponding `-config` field. Opt-in topology policy flags are
 disable the policy and preserve legacy scoring exactly). The topology file is
 validated strictly at startup; missing/partial mappings fail closed when a
 policy weight is positive. Optional `-form-policy=legacy|strict` (default
-legacy) enforces exclusive full-card `whole`/`vgpu` placement under strict;
-`serve` and the separate `serve-etcd` entrypoint accept the same flag.
+legacy) enforces exclusive full-card `whole`/`vgpu` placement under strict by
+requiring an empty card, all card slices reserved, and a positive memory
+request no larger than card capacity under the normal gate margin/freshness/
+measured-free check; `serve` and the separate `serve-etcd` entrypoint accept
+the same flag.
 Optional `-ownership-file` (extender, serve, and serve-etcd) loads a strict
 static ownership manifest and limits new creates/decisions to `lease`-owned
 cards with matching node/card_id/UUID/PCI identity; legacy paths without the
@@ -99,7 +108,10 @@ flag are unchanged. `serve` and `serve-etcd` also accept opt-in in-memory
 per-credential limits `-rate-limit-per-second` and `-rate-limit-burst`
 (default 0 disables; requires auth and returns 429/Retry-After above the
 limit). `telemetry collect -push-ca <pem>` adds a private
-CA bundle for an `https://` `-push-url`. `serve-etcd` remains a separate image
+CA bundle for an `https://` `-push-url`, and `-sampled-at <unix-ms>` sets the
+snapshot sample time explicitly (when omitted, a conservative collection
+timestamp is used rather than a later post-parse clock; see
+[telemetry collector](../operations/collector.md)). `serve-etcd` remains a separate image
 entrypoint for etcd-mode admission, invoked by the Helm chart rather than a
 subcommand of this binary. See [kube-scheduler extender](kube-scheduler-extender.md).
 
@@ -316,7 +328,9 @@ caller, so named callers sharing a tenant see each other's leases. The shared
 token is the admin compatibility mode: it can admit any tenant and mutate or
 replay any lease, including unowned legacy leases; treat it as a superuser
 credential and prefer named callers with tenant allow-lists. `/readyz` rechecks journal
-writability with a bounded writer-lock wait and audit health; `/metrics` serves
+writability with a bounded writer-lock wait and audit health; when a card
+source is configured it also requires at least one fresh lease-owned card under
+the effective gate/ownership policy; `/metrics` serves
 the admission metrics documented in [metrics](../operations/metrics.md).
 
 `/admit` and `/reserve` accept an optional `request_id` (1–128 printable

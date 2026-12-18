@@ -80,9 +80,12 @@ uses and ignores unknown fields.
 The telemetry source is read on every standard request and parsed again only
 when its content SHA-256 digest changes; a same-size, same-mtime rewrite is
 still detected. An atomic rename by the collector is recommended; the extender
-does not watch it. `/readyz` reads the source directly so
-it reports 503 when a configured source cannot be read, while `/healthz` stays a
-liveness probe. The Helm chart uses `/readyz` for readiness.
+does not watch it. `/readyz` reads the source directly and aligns with
+ownership-filtered and disabled-gate decision behavior: it reports 503 when a
+configured source cannot be read, is empty, or has no fresh lease-owned card
+under the gate when the gate is enabled (applying `-ownership-file`), while a
+disabled gate does not fail readiness solely because cards are stale.
+`/healthz` stays a liveness probe. The Helm chart uses `/readyz` for readiness.
 
 ## Pod contract
 
@@ -139,9 +142,13 @@ the `gpu-reconcile/slices` annotation for whole-device requests.
 The extender and its standard path accept `-form-policy` (or config
 `form_policy`) with `legacy` (default, omitted) or `strict`. Strict mode keeps
 `timeslice` cards on aggregate slice/memory sharing and treats `whole`/`vgpu`
-cards as exclusive full-card leases: the card must be empty and the pod must
-request the entire card (`slices` and `memory_mib` equal the card capacity).
-Empty or unknown forms fail with `form_policy`; legacy behavior is unchanged.
+cards as exclusive full-card leases: the card must be empty, the pod must
+reserve all card slices (`slices` equal the card slice count), and its memory
+request may be any positive value up to the card capacity (`0 < memory_mib <=
+card memory`). The normal gate margin, freshness, and measured-free check
+still applies to that memory request; the pod no longer has to request total
+card memory. Empty or unknown forms fail with `form_policy`; legacy behavior is
+unchanged.
 The same policy is available in the admission service, plugin core, MCP
 scoring, and kube-scheduler adapter. Telemetry snapshots that omit `form` keep
 their historical `timeslice` default; callers that pass an empty `model.Card.Form`
@@ -160,6 +167,18 @@ snapshot. Hydrated leases are merged through `effectiveCards` with per-node TTL
 caching, lease-ID dedupe, and local-transition cache invalidation; commit-time
 store checks remain authoritative. Hydration does not provide a distributed
 lease lock or HA guarantee.
+
+### Adapter topology inventory and DRA claims
+
+When the tagged adapter enables the opt-in fragmentation/topology weights, it
+requires and evaluates the full-cluster card inventory rather than only the
+node-local card set, so node/rack/domain headroom is computed against all known
+cards and missing or inconsistent cluster coverage fails closed. The lease
+scheduler plugin treats pods that request devices through DRA resource claims
+as unmanaged and passes them through so the separate DRA path can handle them
+instead of globally rejecting them; no lease or card capacity is consumed.
+Remote admission requests and responses also use hardened validation and error
+classification.
 
 ### Static ownership policy
 

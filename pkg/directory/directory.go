@@ -2,6 +2,7 @@
 package directory
 
 import (
+	"fmt"
 	"sort"
 	"sync"
 
@@ -16,9 +17,30 @@ type Directory struct {
 	atMillis int64
 }
 
+// validCardState reports whether a card carries a consistent capacity view.
+func validCardState(c model.Card) bool {
+	if c.MemoryMiB <= 0 || c.SliceCount < 0 || c.UsedSlices < 0 || c.UsedSlices > c.SliceCount {
+		return false
+	}
+	if c.DeclaredFreeMiB < 0 || c.DeclaredFreeMiB > c.MemoryMiB {
+		return false
+	}
+	if c.MeasuredFreeMiB < 0 || c.MeasuredFreeMiB > c.MemoryMiB || c.MeasuredUsedMiB < 0 || c.MeasuredUsedMiB > c.MemoryMiB {
+		return false
+	}
+	if !model.ValidMemorySplit(c.MemoryMiB, c.MeasuredFreeMiB, c.MeasuredUsedMiB) {
+		return false
+	}
+	if c.SensitiveUsedMiB < 0 || c.SensitiveUsedMiB > c.MeasuredUsedMiB || c.SensitiveUsedMiB > c.MemoryMiB {
+		return false
+	}
+	return true
+}
+
 // New creates a directory from cards. Card IDs are sorted once so Snapshot
 // copies in deterministic order without sorting on every call. A duplicate ID
-// keeps the last card, matching the map semantics.
+// keeps the last card, matching the map semantics; prefer NewChecked when the
+// inventory must be validated fail-closed.
 func New(cards []model.Card) *Directory {
 	d := &Directory{cards: make(map[string]*model.Card, len(cards))}
 	for i := range cards {
@@ -31,6 +53,34 @@ func New(cards []model.Card) *Directory {
 	}
 	sort.Strings(d.order)
 	return d
+}
+
+// NewChecked creates a directory from cards after fail-closed validation. It
+// rejects empty or duplicate card IDs, conflicting optional identities, and
+// cards with inconsistent capacity counters.
+func NewChecked(cards []model.Card) (*Directory, error) {
+	if err := model.ValidateCardIdentities(cards); err != nil {
+		return nil, fmt.Errorf("directory: %w", err)
+	}
+	for i, c := range cards {
+		if c.ID == "" {
+			return nil, fmt.Errorf("directory: card at index %d has empty id", i)
+		}
+		if !validCardState(c) {
+			return nil, fmt.Errorf("directory: card %q has invalid capacity counters", c.ID)
+		}
+	}
+	d := &Directory{cards: make(map[string]*model.Card, len(cards))}
+	for i := range cards {
+		c := cards[i]
+		d.cards[c.ID] = &c
+	}
+	d.order = make([]string, 0, len(d.cards))
+	for id := range d.cards {
+		d.order = append(d.order, id)
+	}
+	sort.Strings(d.order)
+	return d, nil
 }
 
 // Snapshot returns a copy of all cards, sorted by card ID so callers see a
@@ -77,8 +127,9 @@ func (d *Directory) Bind(cardID string, pod model.Pod) {
 }
 
 // TryBind validates the request against the card and applies the bind under
-// one write lock. It returns false for an unknown card, a negative request, or
-// a request that exceeds slices, declared free memory, or measured free memory.
+// one write lock. It returns false for an unknown card, a malformed card or
+// request, or a request that exceeds slices, declared free memory, or measured
+// free memory.
 func (d *Directory) TryBind(cardID string, pod model.Pod) (model.Card, bool) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -86,8 +137,7 @@ func (d *Directory) TryBind(cardID string, pod model.Pod) (model.Card, bool) {
 	if !ok || pod.Slices < 0 || pod.MemoryMiB < 0 {
 		return model.Card{}, false
 	}
-	if c.SliceCount < 0 || c.UsedSlices < 0 || c.UsedSlices > c.SliceCount ||
-		c.DeclaredFreeMiB < 0 || c.MeasuredFreeMiB < 0 || c.MeasuredUsedMiB < 0 || c.SensitiveUsedMiB < 0 {
+	if !validCardState(*c) {
 		return *c, false
 	}
 	if pod.Slices > c.SliceCount-c.UsedSlices ||
@@ -111,12 +161,13 @@ func (d *Directory) TryBind(cardID string, pod model.Pod) (model.Card, bool) {
 
 // Release adds a pod back to both free-memory views. Counters saturate at
 // zero and the card capacity so a stale or duplicate release cannot push the
-// snapshot outside valid bounds.
+// snapshot outside valid bounds. A malformed card is left unchanged rather than
+// being repaired into a valid-looking state.
 func (d *Directory) Release(cardID string, pod model.Pod) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	c, ok := d.cards[cardID]
-	if !ok {
+	if !ok || !validCardState(*c) {
 		return
 	}
 	slices := pod.Slices
@@ -131,7 +182,7 @@ func (d *Directory) Release(cardID string, pod model.Pod) {
 	if usedSlices < 0 {
 		usedSlices = 0
 	}
-	if c.SliceCount >= 0 && usedSlices > c.SliceCount {
+	if usedSlices > c.SliceCount {
 		usedSlices = c.SliceCount
 	}
 	c.UsedSlices = usedSlices
@@ -157,22 +208,47 @@ func (d *Directory) Release(cardID string, pod model.Pod) {
 		} else {
 			c.SensitiveUsedMiB -= memory
 		}
-		if c.SensitiveUsedMiB > c.MeasuredUsedMiB {
-			c.SensitiveUsedMiB = c.MeasuredUsedMiB
-		}
+	}
+	if c.SensitiveUsedMiB > c.MeasuredUsedMiB {
+		c.SensitiveUsedMiB = c.MeasuredUsedMiB
 	}
 }
 
-// SetMeasured updates the measured view of a card and stamps it with the
-// directory clock set by SetTime.
-func (d *Directory) SetMeasured(cardID string, freeMiB, usedMiB int64) {
+// SetMeasuredChecked validates and updates the measured view of a card,
+// stamping it with the directory clock set by SetTime. Invalid free/used splits,
+// unknown cards, malformed cards, and updates that would drop measured used
+// below existing sensitive usage are rejected.
+func (d *Directory) SetMeasuredChecked(cardID string, freeMiB, usedMiB int64) error {
+	if freeMiB < 0 || usedMiB < 0 {
+		return fmt.Errorf("directory: card %q has negative measured values", cardID)
+	}
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	if c, ok := d.cards[cardID]; ok {
-		c.MeasuredFreeMiB = freeMiB
-		c.MeasuredUsedMiB = usedMiB
-		c.MeasuredAtMillis = d.atMillis
+	c, ok := d.cards[cardID]
+	if !ok {
+		return fmt.Errorf("directory: unknown card %q", cardID)
 	}
+	if !validCardState(*c) {
+		return fmt.Errorf("directory: card %q has invalid capacity counters", cardID)
+	}
+	if freeMiB > c.MemoryMiB || usedMiB > c.MemoryMiB ||
+		!model.ValidMemorySplit(c.MemoryMiB, freeMiB, usedMiB) {
+		return fmt.Errorf("directory: card %q measured split %d/%d exceeds %d MiB", cardID, freeMiB, usedMiB, c.MemoryMiB)
+	}
+	if c.SensitiveUsedMiB > usedMiB {
+		return fmt.Errorf("directory: card %q sensitive used %d exceeds measured used %d", cardID, c.SensitiveUsedMiB, usedMiB)
+	}
+	c.MeasuredFreeMiB = freeMiB
+	c.MeasuredUsedMiB = usedMiB
+	c.MeasuredAtMillis = d.atMillis
+	return nil
+}
+
+// SetMeasured updates the measured view of a card and stamps it with the
+// directory clock set by SetTime. Invalid updates are ignored fail-closed; use
+// SetMeasuredChecked to observe validation errors.
+func (d *Directory) SetMeasured(cardID string, freeMiB, usedMiB int64) {
+	_ = d.SetMeasuredChecked(cardID, freeMiB, usedMiB)
 }
 
 // SetStale marks a card's telemetry as stale.
