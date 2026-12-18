@@ -32,8 +32,10 @@ auth:
   key: token
 
 # Optional admin listener. It serves the operator console, the config/audit
-# API, and the telemetry ingestion endpoint. The token must come from an
-# existing Secret; the Service exposes the port inside the cluster only.
+# API, and the telemetry ingestion endpoint. Credentials come from either an
+# existing Secret with shared token keys (admin.existingSecret) or a read-only
+# mounted named-identity Secret (admin.authConfigSecret); the two are mutually
+# exclusive. The Service exposes the port inside the cluster only.
 admin:
   enabled: false
   port: 9091
@@ -43,6 +45,17 @@ admin:
   # bearer token. When set, the extender exports EXTENDER_ADMIN_INGEST_TOKEN and
   # the collector uses this key by default; config/audit still require tokenKey.
   ingestTokenKey: ""
+  # Optional Secret with a strict JSON admin identity file for
+  # `-admin-auth-config`: {"identities":[{"name":"ops","role":"operator","token":"..."}]}.
+  # Fixed roles: viewer (GET config/overview/audit), operator (viewer + PUT
+  # config), ingest (POST telemetry only), admin (all admin routes). Mutually
+  # exclusive with admin.existingSecret, admin.tokenKey changes, and
+  # admin.ingestTokenKey; requires admin.enabled=true. The Secret is mounted
+  # read-only and never logged. When the collector is enabled with this mode,
+  # set collector.existingSecret/tokenKey to a token matching an ingest identity.
+  authConfigSecret: ""
+  authConfigKey: identities.json
+  authConfigMountPath: /etc/gpu-reconcile/admin-auth
   # Optional TLS for the admin listener. Requires admin.enabled=true and a
   # Secret with tls.crt/tls.key. The extender API listener TLS stays top-level.
   tls:
@@ -249,6 +262,8 @@ collector:
   # The admin bearer token secret. Empty falls back to admin.existingSecret.
   # Empty tokenKey falls back to admin.ingestTokenKey when the admin secret is
   # shared, otherwise admin.tokenKey; set it explicitly for a separate secret.
+  # When admin.authConfigSecret is used, set collector.existingSecret and a
+  # tokenKey whose token matches an ingest identity in that config file.
   existingSecret: ""
   tokenKey: ""
   nodeSelector: {}
