@@ -73,7 +73,11 @@ type Options struct {
 	// ReconcileEnabled overrides the gate's enabled state at startup. Nil keeps
 	// the value derived from the gate (enabled by default).
 	ReconcileEnabled *bool
-	Registry         *metrics.Registry
+	// TopologyPolicy is an optional read-only summary reported by
+	// /admin/overview. Nil omits the field; the topology owner may populate a
+	// JSON-serializable value without changing the console contract.
+	TopologyPolicy any
+	Registry       *metrics.Registry
 }
 
 // Run starts the HTTP server and blocks until it fails.
@@ -99,6 +103,7 @@ func Run(opts Options) error {
 	handler.snapshotDir = opts.TelemetryDir
 	handler.requireTelemetry = opts.RequireTelemetry
 	handler.inventoryPath = opts.PodInventory
+	handler.topologyPolicy = opts.TopologyPolicy
 	if opts.Weights != (scoring.Weights{}) {
 		weights := runtimeconfig.WeightsJSON{
 			Interference: opts.Weights.Interference,
@@ -235,6 +240,7 @@ type Handler struct {
 	snapshotDir      string
 	requireTelemetry bool
 	inventoryPath    string
+	topologyPolicy   any
 	catalog          catalogCache
 	telemetryMu      sync.Mutex
 }

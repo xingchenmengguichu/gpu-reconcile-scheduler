@@ -165,6 +165,10 @@ func TestUIAssetsAreOfflineAndInjectionSafe(t *testing.T) {
 		`id="enabled"`, `id="margin"`, `id="max_age"`,
 		`id="w_interference"`, `id="w_gap"`, `id="w_packing"`,
 		`id="save"`, `id="reload"`, `id="revision"`, `id="audit"`,
+		`id="overview-config"`, `id="overview-revision"`, `id="overview-ready"`,
+		`id="overview-ready-reason"`, `id="overview-telemetry"`, `id="overview-inventory"`,
+		`id="overview-topology-row"`, `id="overview-topology"`, `id="overview-error"`,
+		`id="overview-telemetry-error"`, `id="overview-inventory-error"`,
 	}
 	for _, fragment := range requiredIDs {
 		if !strings.Contains(index, fragment) {
@@ -179,8 +183,14 @@ func TestUIAssetsAreOfflineAndInjectionSafe(t *testing.T) {
 		`aria-labelledby="enabled-label"`,
 		`role="status"`,
 		`aria-live="polite"`,
+		`tabindex="-1"`,
 		`<fieldset id="settings-fields"`,
 		`for="margin"`, `for="max_age"`, `for="w_interference"`, `for="w_gap"`, `for="w_packing"`,
+		`process-local; resets on restart`,
+		`aria-labelledby="overview-title"`,
+		`id="overview-persistence"`,
+		`<th scope="col" id="audit-col-changes">Changes</th>`,
+		`colspan="5"`,
 	}
 	for _, fragment := range requiredMarkup {
 		if !strings.Contains(index, fragment) {
@@ -202,13 +212,27 @@ func TestUIAssetsAreOfflineAndInjectionSafe(t *testing.T) {
 	}
 	for _, required := range []string{
 		"textContent", "sessionStorage", "Authorization", "AbortController",
-		"aria-checked", "/admin/config", "/admin/audit",
+		"aria-checked", "/admin/config", "/admin/audit", "/admin/overview",
 		`cache: "no-store"`, `credentials: "same-origin"`, "JSON.stringify",
 		`addEventListener("submit"`,
+		"If-Match", "X-Audit-Reason", "error.status === 409",
+		"Your edits are kept", "confirmRiskyChanges", "window.confirm",
+		"disable the gate", "set max sample age to 0",
+		"item.changes", "cell-label",
 	} {
 		if !strings.Contains(js, required) {
 			t.Errorf("app.js is missing %q", required)
 		}
+	}
+	// Conflict handling must keep the current local edits instead of refilling
+	// the form from the server response.
+	conflictBlock := regexp.MustCompile(`(?s)error\.status === 409.*?return;`).FindString(js)
+	if conflictBlock == "" || strings.Contains(conflictBlock, "fillState") {
+		t.Error("409 conflict handling should preserve edits without refilling state")
+	}
+	confirmBlock := regexp.MustCompile(`(?s)function confirmRiskyChanges\(result\).*?\n  \}`).FindString(js)
+	if confirmBlock == "" || !strings.Contains(confirmBlock, "window.confirm") {
+		t.Error("risky changes must pass through window.confirm")
 	}
 	idPattern := regexp.MustCompile(`getElementById\("([^"]+)"\)`)
 	matches := idPattern.FindAllStringSubmatch(js, -1)
@@ -229,6 +253,9 @@ func TestUIAssetsAreOfflineAndInjectionSafe(t *testing.T) {
 		"[hidden]",
 		"prefers-reduced-motion",
 		`input[role="switch"]`,
+		".overview-grid",
+		".cell-label",
+		".status:focus",
 	} {
 		if !strings.Contains(css, required) {
 			t.Errorf("style.css is missing %q", required)
@@ -236,5 +263,8 @@ func TestUIAssetsAreOfflineAndInjectionSafe(t *testing.T) {
 	}
 	if strings.Contains(css, "@import") || strings.Contains(css, "url(") {
 		t.Error("style.css should not load external resources")
+	}
+	if strings.Contains(css, "attr(data-label)") {
+		t.Error("mobile table labels must be real DOM text, not only CSS data-label content")
 	}
 }

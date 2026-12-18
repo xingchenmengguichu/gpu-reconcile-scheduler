@@ -22,9 +22,9 @@ type Config struct {
 	Scoring   ScoringConfig   `json:"scoring"`
 }
 
-// ClusterConfig describes the simulated or observed cluster. The reference
-// simulator and exporter use it; the HTTP service receives per-request cards
-// and does not read these fields.
+// ClusterConfig describes the simulated or observed cluster for documentation
+// and offline tooling. The HTTP extender and admission services receive cards
+// per request or from snapshots and do not read these fields at runtime.
 type ClusterConfig struct {
 	Nodes        int   `json:"nodes"`
 	CardsPerNode int   `json:"cards_per_node"`
@@ -83,7 +83,9 @@ func (d Duration) MarshalJSON() ([]byte, error) {
 	return json.Marshal(d.String())
 }
 
-// ReconcileConfig controls the pre-bind gate.
+// ReconcileConfig controls the pre-bind gate. Enabled is read by the extender
+// CLI at startup when -config is passed; runtime changes go through the admin
+// API and are process-local.
 type ReconcileConfig struct {
 	Enabled   bool  `json:"enabled"`
 	MarginMiB int64 `json:"margin_mib"`

@@ -1,5 +1,9 @@
 {{- $adminTelemetryDir := .Values.admin.telemetryDir | default "/var/lib/gpu-reconcile/telemetry" }}
 {{- $useAdminTelemetryDir := and .Values.admin.enabled (not .Values.telemetry.snapshotPath) (not .Values.telemetry.snapshotDir) }}
+{{- $extender := .Values.extender | default dict }}
+{{- $extenderWeights := $extender.weights | default dict }}
+{{- $extenderHasWeights := or (not (kindIs "invalid" $extenderWeights.interference)) (not (kindIs "invalid" $extenderWeights.gap)) (not (kindIs "invalid" $extenderWeights.packing)) }}
+{{- $extenderHasOverrides := or (not (kindIs "invalid" $extender.reconcileEnabled)) (not (kindIs "invalid" $extender.marginMiB)) (ne (toString $extender.maxAge) "") $extender.requireTelemetry $extenderHasWeights }}
 {{- if and (not .Values.admission.enabled) .Values.admission.authConfigSecret }}
 {{- fail "admission.authConfigSecret is only supported when admission.enabled is true" }}
 {{- end }}
@@ -34,6 +38,9 @@
 {{- if .Values.admission.enabled }}
 {{- if .Values.admin.enabled }}
 {{- fail "admin.enabled is only supported in extender mode" }}
+{{- end }}
+{{- if $extenderHasOverrides }}
+{{- fail "extender.* overrides are only supported in extender mode; use admission.* values" }}
 {{- end }}
 {{- if .Values.collector.enabled }}
 {{- fail "collector.enabled is only supported in extender mode" }}
@@ -383,7 +390,9 @@ spec:
           {{- else }}
           # The extender reads flags, the optional -config file mounted from
           # config.existingConfigMap, and the admin listener. Explicit flags
-          # win over the file.
+          # win over the file per field. Precedence: binary defaults < config
+          # file < flags rendered from extender.* < extraArgs (appended last).
+          # Runtime console edits stay process-local and reset on restart.
           args:
             - -addr=:8080
             {{- if and .Values.telemetry.snapshotPath .Values.telemetry.snapshotDir }}
@@ -402,6 +411,30 @@ spec:
             {{- end }}
             {{- if .Values.config.existingConfigMap }}
             - -config={{ .Values.config.mountPath }}
+            {{- end }}
+            {{- if not (kindIs "invalid" $extender.reconcileEnabled) }}
+            - -reconcile-enabled={{ $extender.reconcileEnabled }}
+            {{- end }}
+            {{- if not (kindIs "invalid" $extender.marginMiB) }}
+            {{- if lt (int64 $extender.marginMiB) 0 }}
+            {{- fail "extender.marginMiB must be >= 0" }}
+            {{- end }}
+            - -margin-mib={{ $extender.marginMiB }}
+            {{- end }}
+            {{- if and (not (kindIs "invalid" $extender.maxAge)) (ne (toString $extender.maxAge) "") }}
+            - -max-age={{ $extender.maxAge }}
+            {{- end }}
+            {{- if $extender.requireTelemetry }}
+            - -require-telemetry=true
+            {{- end }}
+            {{- if not (kindIs "invalid" $extenderWeights.interference) }}
+            - -interference-weight={{ $extenderWeights.interference }}
+            {{- end }}
+            {{- if not (kindIs "invalid" $extenderWeights.gap) }}
+            - -gap-weight={{ $extenderWeights.gap }}
+            {{- end }}
+            {{- if not (kindIs "invalid" $extenderWeights.packing) }}
+            - -packing-weight={{ $extenderWeights.packing }}
             {{- end }}
             {{- if .Values.admin.enabled }}
             - -admin-addr=:{{ .Values.admin.port }}
