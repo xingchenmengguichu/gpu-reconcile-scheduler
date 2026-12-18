@@ -171,8 +171,10 @@ grep -Fq '"FailedNodes":{"node-a":"slices"}' "$tmp/filter-big.out" ||
 dra_status="$(curl -sS -o "$tmp/filter-dra.out" -w '%{http_code}' \
   -H 'Content-Type: application/json' --data-binary @"$tmp/filter-dra.json" \
   "http://$addr/extender/filter")"
-[ "$dra_status" = "400" ] ||
-  fail "filter accepted DRA claims with HTTP $dra_status: $(cat "$tmp/filter-dra.out")"
+[ "$dra_status" = "200" ] ||
+  fail "filter did not pass through DRA claims with HTTP 200: $dra_status $(cat "$tmp/filter-dra.out")"
+grep -Fq '"NodeNames":["node-a"]' "$tmp/filter-dra.out" ||
+  fail "filter did not pass the DRA-claim pod through: $(cat "$tmp/filter-dra.out")"
 
 curl -fsS -H 'Content-Type: application/json' --data-binary @"$tmp/prioritize.json" \
   "http://$addr/extender/prioritize" >"$tmp/prioritize.out"
@@ -349,4 +351,4 @@ serve_pid=""
 [ -s "$tmp/serve-restored-journal.json" ] && [ -s "$tmp/serve-restored-audit.jsonl" ] ||
   fail "backup restore did not write the journal/audit pair"
 
-echo "local-smoke: ok (filter admit/reject, DRA rejection, prioritize, audit, backup, config, recover, serve)"
+echo "local-smoke: ok (filter admit/reject, DRA pass-through, prioritize, audit, backup, config, recover, serve)"
