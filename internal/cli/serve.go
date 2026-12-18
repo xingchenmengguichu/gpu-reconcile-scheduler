@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/admission"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/feasibility"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/lease"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/reconcile"
 )
@@ -26,6 +27,7 @@ func runServe(args []string, stderr io.Writer) int {
 	allowRequestCards := fs.Bool("allow-request-cards", false, "UNSAFE: accept cards from request bodies (trusted controller dev mode)")
 	margin := fs.Int64("margin-mib", 512, "reconciliation margin in MiB")
 	maxAge := fs.Duration("max-age", 10*time.Second, "maximum telemetry sample age; zero disables")
+	formPolicy := fs.String("form-policy", "", "card form policy: legacy (default) or strict")
 	idleAfter := fs.Duration("idle-after", 5*time.Minute, "expire active leases idle for at least this duration; 0 disables fixed-window reclaim")
 	retention := fs.Duration("retention", 0, "remove terminal leases ended older than this duration; 0 disables")
 	auditLog := fs.String("audit-log", "", "append-only admission audit log JSONL file; empty disables")
@@ -40,6 +42,11 @@ func runServe(args []string, stderr io.Writer) int {
 	authConfig := fs.String("auth-config", "", "JSON file with named callers {name,token,tenants}; replaces -auth-token")
 	if err := fs.Parse(args); err != nil {
 		return flagParseExit(err)
+	}
+	formPolicyValue := feasibility.FormPolicy(*formPolicy)
+	if err := formPolicyValue.Validate(); err != nil {
+		fmt.Fprintf(stderr, "serve: -form-policy: %v\n", err)
+		return 2
 	}
 	*journal = cleanCLIPath(*journal)
 	*snapshot = cleanCLIPath(*snapshot)
@@ -173,6 +180,7 @@ func runServe(args []string, stderr io.Writer) int {
 		Addr:              *addr,
 		Store:             store,
 		Gate:              reconcile.Gate{MarginMiB: *margin, MaxAgeMillis: maxAge.Milliseconds()},
+		Checker:           feasibility.Checker{FormPolicy: formPolicyValue},
 		Cards:             cards,
 		AllowRequestCards: *allowRequestCards,
 		Token:             *authToken,

@@ -98,6 +98,10 @@ extender:
   maxAge: ""
   # Make /readyz return 503 when no telemetry source is configured.
   requireTelemetry: false
+  # Optional card form policy: "legacy" or "strict". Empty omits -form-policy
+  # and preserves the legacy aggregate behavior; strict enforces exclusive
+  # full-card whole/vgpu leases.
+  formPolicy: ""
   # Optional base scoring weights. Null fields fall back to the config file or
   # binary defaults (interference 1, gap 1, packing 0.5).
   weights:
@@ -135,6 +139,10 @@ admission:
     snapshotDir: ""
   marginMiB: 512
   maxAge: 10s
+  # Optional card form policy: "legacy" or "strict". Empty omits -form-policy
+  # and preserves the legacy aggregate behavior; strict enforces exclusive
+  # full-card whole/vgpu leases.
+  formPolicy: ""
   idleAfter: 5m
   # Append-only audit log on the journal PVC (`serve -audit-log`). Empty
   # disables it. It records decisions, transitions, reclaim, and compaction.
