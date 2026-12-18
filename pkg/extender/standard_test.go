@@ -454,6 +454,79 @@ func TestReadyRejectsEmptyNode(t *testing.T) {
 	}
 }
 
+func writeTimedSnapshot(t *testing.T, cards []map[string]any, sampledAt int64) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "snapshot.json")
+	body := map[string]any{"sampled_at_millis": sampledAt, "cards": cards}
+	data, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func readyStatus(t *testing.T, h *Handler) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, "/readyz", nil)
+	rec := httptest.NewRecorder()
+	h.Mux().ServeHTTP(rec, req)
+	return rec
+}
+
+func TestReadyRejectsStaleSnapshotUnderMaxAge(t *testing.T) {
+	path := standardSnapshot(t, []map[string]any{
+		standardCard("card-a", "node-a", 0, 10240, 10240, 0),
+	})
+	h := NewHandler(reconcile.Gate{MarginMiB: 0, MaxAgeMillis: 1000}, metrics.New())
+	h.snapshotPath = path
+	rec := readyStatus(t, h)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("stale snapshot ready status = %d, want 503", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "stale") {
+		t.Fatalf("stale ready body = %q, want stale explanation", rec.Body.String())
+	}
+	// The same snapshot must reject every node as stale in the filter path.
+	filterRec := postPath(t, h.Mux(), "/extender/filter", map[string]any{
+		"Pod":       gpuPod("train", 1, 1024),
+		"NodeNames": []string{"node-a"},
+	})
+	var result ExtenderFilterResult
+	if err := json.Unmarshal(filterRec.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.FailedNodes["node-a"] != reconcile.ReasonStale {
+		t.Fatalf("filter reason = %q, want %q", result.FailedNodes["node-a"], reconcile.ReasonStale)
+	}
+}
+
+func TestReadyAcceptsFreshSnapshotUnderMaxAge(t *testing.T) {
+	now := time.Now().UnixMilli()
+	card := standardCard("card-a", "node-a", 0, 10240, 10240, 0)
+	card["sampled_at_millis"] = now
+	path := writeTimedSnapshot(t, []map[string]any{card}, now)
+	h := NewHandler(reconcile.Gate{MarginMiB: 0, MaxAgeMillis: 10_000}, metrics.New())
+	h.snapshotPath = path
+	if rec := readyStatus(t, h); rec.Code != http.StatusOK {
+		t.Fatalf("fresh snapshot ready status = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestReadyRejectsFutureSnapshotUnderMaxAge(t *testing.T) {
+	future := time.Now().Add(time.Minute).UnixMilli()
+	card := standardCard("card-a", "node-a", 0, 10240, 10240, 0)
+	card["sampled_at_millis"] = future
+	path := writeTimedSnapshot(t, []map[string]any{card}, future)
+	h := NewHandler(reconcile.Gate{MarginMiB: 0, MaxAgeMillis: 10_000}, metrics.New())
+	h.snapshotPath = path
+	if rec := readyStatus(t, h); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("future snapshot ready status = %d, want 503", rec.Code)
+	}
+}
+
 func TestStandardPreemptPassesThroughPartialVictimPlacement(t *testing.T) {
 	path := standardSnapshot(t, []map[string]any{
 		standardCard("card-x", "node-a", 0, 10240, 1024, 9216),

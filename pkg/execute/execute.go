@@ -120,6 +120,35 @@ func (tx *Tx) RestoreLeases(leases []model.Lease) error {
 	return tx.e.Leases.Restore(leases)
 }
 
+// Reserve applies a placement and opens a pending lease inside a transaction.
+// Rollback is the caller's responsibility while the transaction is still open,
+// using Tx.Unreserve before returning an error.
+func (tx *Tx) Reserve(pod model.Pod, placement model.Placement, nowMillis int64) model.Lease {
+	if tx == nil || tx.e == nil {
+		return model.Lease{}
+	}
+	l := tx.e.reserveLocked(pod, placement, nowMillis)
+	if l.ID == "" {
+		return model.Lease{}
+	}
+	tx.events = append(tx.events, model.Event{Kind: "reserve", PodID: pod.ID, CardID: placement.CardID, AtMillis: nowMillis})
+	return l
+}
+
+// Unreserve releases a pending lease and returns its capacity inside a
+// transaction.
+func (tx *Tx) Unreserve(leaseID string, nowMillis int64) bool {
+	if tx == nil || tx.e == nil {
+		return false
+	}
+	l, ok := tx.e.unreserveLocked(leaseID, nowMillis)
+	if !ok {
+		return false
+	}
+	tx.events = append(tx.events, model.Event{Kind: "unreserve", PodID: l.PodID, CardID: l.Placement.CardID, AtMillis: nowMillis})
+	return true
+}
+
 // Bind applies a placement and opens an active lease. It is the direct path
 // used when there is no separate Reserve/PreBind phase. Unknown cards and
 // requests that exceed the current declared or measured free capacity return a
@@ -190,6 +219,15 @@ func (e *Executor) recordReclaimed() {
 func (e *Executor) Reserve(pod model.Pod, placement model.Placement, nowMillis int64) model.Lease {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	l := e.reserveLocked(pod, placement, nowMillis)
+	if l.ID == "" {
+		return model.Lease{}
+	}
+	e.recordEvent(model.Event{Kind: "reserve", PodID: pod.ID, CardID: placement.CardID, AtMillis: nowMillis})
+	return l
+}
+
+func (e *Executor) reserveLocked(pod model.Pod, placement model.Placement, nowMillis int64) model.Lease {
 	if nowMillis < 0 || !validCreatePod(pod) || !e.placementMatches(placement) {
 		return model.Lease{}
 	}
@@ -202,7 +240,6 @@ func (e *Executor) Reserve(pod model.Pod, placement model.Placement, nowMillis i
 		e.Directory.Release(placement.CardID, pod)
 		return model.Lease{}
 	}
-	e.recordEvent(model.Event{Kind: "reserve", PodID: pod.ID, CardID: placement.CardID, AtMillis: nowMillis})
 	return l
 }
 
@@ -240,13 +277,21 @@ func (e *Executor) ActivateAll(leaseIDs []string, nowMillis int64) bool {
 func (e *Executor) Unreserve(leaseID string, nowMillis int64) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	l, ok := e.Leases.Claim(leaseID, []model.LeaseState{model.LeasePending}, model.LeaseFailed, nowMillis)
+	l, ok := e.unreserveLocked(leaseID, nowMillis)
 	if !ok {
 		return false
 	}
-	e.releaseCapacity(l)
 	e.recordEvent(model.Event{Kind: "unreserve", PodID: l.PodID, CardID: l.Placement.CardID, AtMillis: nowMillis})
 	return true
+}
+
+func (e *Executor) unreserveLocked(leaseID string, nowMillis int64) (model.Lease, bool) {
+	l, ok := e.Leases.Claim(leaseID, []model.LeaseState{model.LeasePending}, model.LeaseFailed, nowMillis)
+	if !ok {
+		return l, false
+	}
+	e.releaseCapacity(l)
+	return l, true
 }
 
 // Abort releases an active or pending lease after a bind failure. It is the

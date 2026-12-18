@@ -1,6 +1,7 @@
 package execute
 
 import (
+	"errors"
 	"sync"
 	"testing"
 
@@ -170,6 +171,53 @@ func TestConcurrentReserveDoesNotOvercommit(t *testing.T) {
 	card, _ := dir.Card("card-0")
 	if card.UsedSlices != 4 || card.DeclaredFreeMiB != 4096 || card.MeasuredFreeMiB != 4096 {
 		t.Fatalf("card overcommitted: %+v", card)
+	}
+}
+
+func TestTxReserveUnreserveBuffersEventsUntilCommit(t *testing.T) {
+	exec, dir := newExecutor()
+	placement := model.Placement{Node: "node-0", CardID: "card-0"}
+	errRollback := errors.New("rollback")
+	err := exec.WithTransaction(func(tx *Tx) error {
+		first := tx.Reserve(model.Pod{ID: "pod-0", Slices: 1, MemoryMiB: 1024}, placement, 10)
+		if first.ID == "" {
+			t.Fatal("Tx.Reserve returned no lease")
+		}
+		if !tx.Unreserve(first.ID, 20) {
+			t.Fatal("Tx.Unreserve rejected a pending lease")
+		}
+		if events := exec.Recorder.Events(); len(events) != 0 {
+			t.Fatalf("uncommitted transaction recorded events: %+v", events)
+		}
+		return errRollback
+	})
+	if !errors.Is(err, errRollback) {
+		t.Fatalf("transaction error = %v, want rollback sentinel", err)
+	}
+	if events := exec.Recorder.Events(); len(events) != 0 {
+		t.Fatalf("rolled-back transaction recorded events: %+v", events)
+	}
+	card, _ := dir.Card("card-0")
+	if card.UsedSlices != 0 || card.DeclaredFreeMiB != 8192 || card.MeasuredFreeMiB != 8192 {
+		t.Fatalf("rolled-back transaction left capacity consumed: %+v", card)
+	}
+	if lease, ok := exec.Leases.Get("lease-1"); !ok || lease.State != model.LeaseFailed {
+		t.Fatalf("rolled-back lease = %+v, ok=%v, want failed", lease, ok)
+	}
+
+	err = exec.WithTransaction(func(tx *Tx) error {
+		l := tx.Reserve(model.Pod{ID: "pod-commit", Slices: 1, MemoryMiB: 1024}, placement, 30)
+		if l.ID == "" {
+			t.Fatal("committed Tx.Reserve returned no lease")
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	events := exec.Recorder.Events()
+	if len(events) != 1 || events[0].Kind != "reserve" || events[0].PodID != "pod-commit" {
+		t.Fatalf("committed transaction events = %+v, want one reserve event", events)
 	}
 }
 
