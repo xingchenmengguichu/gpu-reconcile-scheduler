@@ -117,7 +117,14 @@ direction check. A failure of H3b is a defect, not a trade-off.
 
 ```bash
 go run ./experiments/dense-capacity -out experiments/dense-capacity/data/dense-capacity.csv
+go run ./experiments/dense-capacity -out experiments/dense-capacity/data/dense-capacity-repeat.csv
+sha256sum experiments/dense-capacity/data/dense-capacity.csv experiments/dense-capacity/data/dense-capacity-repeat.csv
+go test ./experiments/dense-capacity -run 'TestFrozenCriteria|TestRepeatArtifactMatchesFrozen' -v
 ```
 
 The runner uses the deterministic replay and the dense profile from
-`pkg/scenarios`; only the three factors vary.
+`pkg/scenarios`; only the three factors vary. New artifacts can carry a strict
+`artifactmeta/v1` sidecar written by `experiments/internal/artifactmeta`; the
+checked-in repeat artifact has the sidecar
+`data/dense-capacity-repeat.csv.meta.json`, while the frozen base CSV has no
+sidecar and its bytes are not rewritten.

@@ -125,7 +125,14 @@ H3 is supported when both criteria hold.
 
 ```bash
 go run ./experiments/dense-sensitivity -out experiments/dense-sensitivity/data/dense-sensitivity.csv
+go run ./experiments/dense-sensitivity -out experiments/dense-sensitivity/data/dense-sensitivity-repeat.csv
+sha256sum experiments/dense-sensitivity/data/dense-sensitivity.csv experiments/dense-sensitivity/data/dense-sensitivity-repeat.csv
+go test ./experiments/dense-sensitivity -run 'TestFrozenCriteria|TestRepeatArtifactMatchesFrozen' -v
 ```
 
 The runner uses the deterministic replay and the dense profile from
-`pkg/scenarios`; only the three factors vary.
+`pkg/scenarios`; only the three factors vary. New artifacts can carry a strict
+`artifactmeta/v1` sidecar written by `experiments/internal/artifactmeta`; the
+checked-in repeat artifact has the sidecar
+`data/dense-sensitivity-repeat.csv.meta.json`, while the frozen base CSV has no
+sidecar and its bytes are not rewritten.
