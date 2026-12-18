@@ -121,6 +121,7 @@
 - [`evidence/governance-ledger.md`](../evidence/governance-ledger.md)
 - [`evidence/idle-reclaim.md`](../evidence/idle-reclaim.md)
 - [`evidence/interference-placement.md`](../evidence/interference-placement.md)
+- [`evidence/k3s-gpu-smoke.md`](../evidence/k3s-gpu-smoke.md)
 - [`evidence/ledger-wiring.md`](../evidence/ledger-wiring.md)
 - [`evidence/observability-live.md`](../evidence/observability-live.md)
 - [`evidence/README.md`](../evidence/README.md)
@@ -142,6 +143,7 @@
 - `experiments/dense-sensitivity/README.md`
 - `experiments/governance-ledger/README.md`
 - `experiments/interference-placement/README.md`
+- `experiments/k3s-gpu-smoke/README.md`
 - `experiments/lease-reclaim/README.md`
 - `experiments/ledger-wiring/README.md`
 - `experiments/real-gap-anchor/README.md`

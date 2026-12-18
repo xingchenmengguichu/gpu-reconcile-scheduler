@@ -1,0 +1,74 @@
+# One-shot collector push. The runner creates the collector-fixture ConfigMap
+# from a live nvidia-smi CSV and the extender-admin-token Secret with a
+# per-run random token; neither value is stored in the repository.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: collector-push
+  labels:
+    app: collector-smoke
+spec:
+  backoffLimit: 2
+  template:
+    metadata:
+      labels:
+        app: collector-smoke
+    spec:
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: collector
+          image: EXTENDER_IMAGE_PLACEHOLDER
+          imagePullPolicy: IfNotPresent
+          command: ["/usr/local/bin/gpu-reconcile-scheduler"]
+          args:
+            - telemetry
+            - collect
+            - -input
+            - /fixtures/gpu.csv
+            - -output
+            - /tmp/snapshot.json
+            - -node
+            - $(NODE_NAME)
+            - -form
+            - timeslice
+            - -slice-count
+            - "4"
+            - -push-url
+            - http://gpu-reconcile-scheduler.NAMESPACE.svc.cluster.local:9091/admin/telemetry?node=$(NODE_NAME)
+            - -push-token-env
+            - EXTENDER_ADMIN_TOKEN
+          env:
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            - name: EXTENDER_ADMIN_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: extender-admin-token
+                  key: token
+          volumeMounts:
+            - name: fixtures
+              mountPath: /fixtures
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+      volumes:
+        - name: fixtures
+          configMap:
+            name: collector-fixture
+        - name: tmp
+          emptyDir: {}

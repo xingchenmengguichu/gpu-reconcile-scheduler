@@ -1,0 +1,89 @@
+# Standard kube-scheduler extender used by the k3s GPU smoke. The collector
+# pushes one telemetry snapshot into the extender's admin listener; the
+# extender reads it from -telemetry-dir for standard filter requests.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gpu-reconcile-scheduler
+  labels:
+    app: gpu-reconcile-scheduler
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: gpu-reconcile-scheduler
+  template:
+    metadata:
+      labels:
+        app: gpu-reconcile-scheduler
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: extender
+          image: EXTENDER_IMAGE_PLACEHOLDER
+          imagePullPolicy: IfNotPresent
+          args:
+            - -addr=:8080
+            - -admin-addr=:9091
+            - -margin-mib=0
+            - -max-age=0
+            - -telemetry-dir=/var/lib/gpu-reconcile/telemetry
+          env:
+            - name: EXTENDER_ADMIN_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: extender-admin-token
+                  key: token
+          ports:
+            - name: http
+              containerPort: 8080
+            - name: admin
+              containerPort: 9091
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 2
+            periodSeconds: 2
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+          volumeMounts:
+            - name: telemetry
+              mountPath: /var/lib/gpu-reconcile/telemetry
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+      volumes:
+        - name: telemetry
+          emptyDir: {}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: gpu-reconcile-scheduler
+  labels:
+    app: gpu-reconcile-scheduler
+spec:
+  selector:
+    app: gpu-reconcile-scheduler
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+    - name: admin
+      port: 9091
+      targetPort: admin
