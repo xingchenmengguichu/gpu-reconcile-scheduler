@@ -92,6 +92,13 @@ F(p,c) \iff
 age; the gate owns the age check. A placement is admitted by the core only
 when \(G(p,c) \land F(p,c)\).
 
+With opt-in `FormPolicy=strict`, \(F\) is conjoined with the card-form
+predicate: `timeslice` keeps the inequality above; `whole` and `vgpu` require
+a positive-capacity card with \(u_c=0\), \(D_c=M_c\), \(s_p=S_c\), and
+\(m_p=M_c\), so a whole/vGPU card can host at most one full-card lease. Empty
+or unknown forms fail with reason `form_policy`. The zero/`legacy` policy adds
+no constraint and preserves the original predicate.
+
 ### 2.3 Monotonicity
 
 For fixed \(p,c\) with fresh telemetry:

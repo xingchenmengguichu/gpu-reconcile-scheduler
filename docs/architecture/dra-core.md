@@ -69,6 +69,33 @@ standard library.
 - Selection is deterministic for the same published state.
 - `Validate` reports broken state after a restore or pool replacement.
 
+## Canonical card identity and ownership
+
+The DRA core can optionally carry a canonical card identity separate from the
+DRA device name: `Device.Card` holds `ID`, node, optional UUID/PCI address,
+form, and capacity. Strict helpers in `pkg/dra` can parse a `-device-map` file
+and validate mappings with the shared `pkg/model` identity rules: card IDs and
+UUIDs are globally unique, PCI addresses are node-local, pool and card node
+must agree, and capacity/form values are valid. Without a mapping the legacy
+synthetic `gpu-N` behavior and default `pool/device` card IDs are unchanged.
+
+Mapped publishers preserve the card identity through pool replacement and
+publish optional `gpu-reconcile.io/card-id`, `card-uuid`,
+`card-pci-address`, and `form` attributes on ResourceSlice devices. Attribute,
+identity, form, or capacity changes use the existing device-set comparison to
+bump the pool generation; enabling or changing a mapping requires
+unprepare/drain. A mapped publisher refuses to rebuild a missing ResourceSlice
+while prepared claims remain recorded because persisted state does not record
+mapped card identity.
+
+A strict ownership manifest (`-ownership-file`) assigns canonical cards to
+`dra` or `lease` and rejects duplicate, conflicting, or overlapping entries.
+The DRA driver requires every published card to be assigned to `dra` with
+matching identity at startup. This is a static deployment mutual-exclusion
+contract: admission/extender do not read the manifest in this change, shared
+atomic occupancy is not implemented, and operators must keep the two paths on
+disjoint card sets.
+
 ## Conformance tests
 
 `pkg/dra/dra_test.go` covers:

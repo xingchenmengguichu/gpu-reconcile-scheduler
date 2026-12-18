@@ -239,6 +239,17 @@ journal-backed admission API from `pkg/admission`:
   mutation that returns `ErrCommitUncertain` maps to HTTP 500 with
   `ErrorResponse.Code = "commit_uncertain"` because the lease state is
   committed while durability is uncertain;
+- `GET /live-leases` is an additive read-only visibility route for cross-replica
+  capacity hydration. It returns only pending/active summaries (`id`, `node`,
+  `card_id`, `state`, `start_millis`, `slices`, `memory_mib`), optionally
+  filtered by exact `node`; it omits pod, tenant, caller, request id, and
+  terminal history. Shared/admin credentials, named callers without a tenant
+  restriction, and the legacy unauthenticated mode may read it; named callers
+  with a tenant allow-list receive HTTP 403. Existing `/status` handling is
+  unchanged. The tagged kube-scheduler adapter can opt into TTL-cached
+  hydration through `HydrateLeases`/`LeaseRefresh` (from this route in remote
+  mode or from the direct store snapshot); lease-ID dedupe, TTL refresh, and
+  local-transition invalidation keep the overlay advisory, and commit-time store checks remain authoritative;
 - `/healthz`, `/readyz`, and `/metrics` are unauthenticated when bearer auth is
   configured; API routes require `Authorization: Bearer <token>`. `/readyz`
   rechecks journal writability/fencing with a bounded writer-lock wait and
@@ -457,8 +468,14 @@ bash hack/verify-kustomize.sh
   append/reopen, integrity validation, and handler/maintenance events.
 - `pkg/admission` tests cover HTTP admit/complete/abort/status, auth, validation,
   metrics, idempotency, audit, and the `serve` flag/corrupt-journal/caller/audit
-  guards; `test/e2e/local/run.sh` exercises `serve` replay and audit logging on
-  loopback; `bash hack/verify-kustomize.sh` covers the admission overlay.
+  guards; `live_leases_test.go` covers minimized payloads, tenant-scoped 403,
+  full-visibility access, deterministic ordering, and strict query/method
+  validation. `plugins/kube-scheduler/livelease_test.go` covers opt-in
+  remote/direct cross-replica and restart hydration, activation/terminal
+  invalidation, TTL refresh failure, dedupe, noise handling, and cache
+  concurrency. `test/e2e/local/run.sh` exercises `serve` replay and audit
+  logging on loopback; `bash hack/verify-kustomize.sh` covers the admission
+  overlay.
 
 ## Reproduce
 

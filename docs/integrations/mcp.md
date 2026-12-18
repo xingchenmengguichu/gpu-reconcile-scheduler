@@ -47,7 +47,7 @@ not commit a client configuration that contains a personal path.
 | `list_scenarios` | none | The scenario names. |
 | `run_scenario` | `{"scenario":"ledger"}` | The exact text the demo prints. |
 | `explain_reconcile` | `{"request_mib":4096,"measured_free_mib":4096,"margin_mib":512,"sample_age_ms":1000,"max_age_ms":10000}` | `{"admit":false,"reason":"measured_shortfall"}` |
-| `score_cards` | `{"pod":{...},"cards":[...]}` | Cards sorted by score, highest first. |
+| `score_cards` | `{"pod":{...},"cards":[...],"form_policy":"legacy"}` (policy optional; `strict` opt-in) | Cards sorted by score, highest first. |
 | `describe_config` | none | The default public configuration. |
 
 The server speaks newline-delimited JSON-RPC 2.0 and implements `initialize`,
