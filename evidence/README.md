@@ -94,7 +94,7 @@ under G-101. Current G-101 notes are on
 [dra-conformance.md](dra-conformance.md), and
 [observability-live.md](observability-live.md); general rules are in
 [experiment methodology](../docs/architecture/experiment-methodology.md) and
-proposed scope is in [ADR 0005](../docs/adr/0005-local-gap-scope.md) (Proposed).
+accepted scope is in [ADR 0005](../docs/adr/0005-local-gap-scope.md) (Accepted).
 
 ## Boundaries
 

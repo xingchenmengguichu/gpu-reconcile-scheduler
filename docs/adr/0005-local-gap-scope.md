@@ -27,9 +27,10 @@ is a scope decision rather than a bug fix:
   observability page summarizes a workflow raw log.
 
 The owner accepted these scope boundaries on 2026-12-18. This ADR records one
-accepted boundary per item. G-98 through G-101 remain `open` in the
-[gap register](../operations/gap-register.md) for the remaining follow-ups
-below; the G-99 release-list change lands with this acceptance. The original
+accepted boundary per item. G-98 and G-99 are closed by this acceptance (the
+library/opt-in boundary and the release-list removal); G-100 and G-101 remain
+`open` in the [gap register](../operations/gap-register.md) for their remaining
+follow-ups below. The original
 proposal changed no code, tests, frozen evidence bytes or hashes, release
 artifacts, or existing accepted ADRs. Owner-gated items (G-04, G-05, G-06,
 G-07, G-16, G-30, and the cluster acceptance portion of G-26) are unchanged.
@@ -203,8 +204,9 @@ policy.
 
 ## Consequences
 
-- G-98 through G-101 remain `open` in the gap register for their remaining
-  follow-ups; this ADR is an accepted scope record, not closure evidence.
+- G-98 and G-99 are closed by this accepted scope decision; G-100 and G-101
+  remain `open` in the gap register for their remaining follow-ups. This ADR is
+  an accepted scope record, not closure evidence for owner-gated items.
 - The default scheduling and admission behavior is unchanged; release tooling
   no longer builds, archives, or signs the partition planner image. The design
   records now say explicitly what is a library, what is planner-only, what is a

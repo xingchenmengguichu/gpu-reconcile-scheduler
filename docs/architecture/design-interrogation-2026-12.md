@@ -81,15 +81,16 @@ The gap register tracks the remaining local-scope items explicitly:
 Owner-gated items remain G-04, G-05, G-06, G-07, G-16, G-30, and the cluster
 acceptance portion of G-26.
 
-Closure review 2026-12-18: [ADR 0005](../adr/0005-local-gap-scope.md) (Proposed)
+Closure review 2026-12-18: [ADR 0005](../adr/0005-local-gap-scope.md) (later
+Accepted; see the local score-uplift wave below)
 records the recommended scope decisions for these four rows — opt-in mechanisms
 stay library/opt-in surfaces; `plugins/partition` stays planner-only with
 release-image removal recommended as a follow-up; the kube-scheduler adapter
 and local HTTP Eviction client stay library/framework boundaries with documented
 admission hardening limits; and evidence-upkeep rules plus provenance notes
 cover the DRA 1.32 excerpt, dense repeat artifacts, CSV metadata, and
-observability summary. Because the ADR is Proposed, the owner has not confirmed
-the decisions, and the kind custom-scheduler/Eviction harness, DRA 1.35 raw-log
+observability summary. When that review was written the ADR was Proposed and
+the owner had not yet confirmed the decisions; the kind custom-scheduler/Eviction harness, DRA 1.35 raw-log
 refresh, dense repeat artifacts, CSV metadata, durable raw-log capture, and
 release-artifact alignment are not landed, G-98–G-101 remain `open` in the gap
 register.
@@ -110,3 +111,16 @@ per-credential rate limiting, dense repeat artifacts/sidecars, and the
 default-path opt-in guard. G-105, G-98–G-101, and owner-gated items remain
 open as documented; no HA, cluster, GPU, registry, or security-certification
 claim is added.
+
+Local score-uplift wave (2026-12-18): [ADR 0009](../adr/0009-local-evidence-eviction-config-etcd.md)
+(Accepted) records the sanitized single-node k3s real-GPU smoke evidence,
+local Eviction probe/kind harness, optional single-writer file-backed runtime
+config, optional admin/admission client-CA mTLS, per-node ingest scope, and
+local real-etcd fault evidence with RFC 0003. ADR 0005 is accepted: G-98
+stays library/opt-in and G-99 stays planner-only with the partition image
+removed from release lists. G-100, G-101, and G-105 retain their remaining
+boundaries (kind run/real-cluster Eviction, DRA 1.35 raw logs/durable
+observability logs, cross-process/multi-replica config and full RBAC); G-26,
+G-30, G-04–G-07, and G-16 remain owner-gated/in-progress. The local k3s smoke
+is single-node soft-sharing evidence, not isolation, OOM, multi-node, HA, or
+real-cluster proof; no security certification or production claim is added.

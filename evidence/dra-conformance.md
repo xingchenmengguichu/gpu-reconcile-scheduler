@@ -9,7 +9,7 @@ The DRA driver module (`plugins/dra-driver`) targets Kubernetes 1.35 with the GA
 > 1.32 fixture excerpt, kept only as a labeled historical sample. There is no full
 > 1.35 raw-log transcript in this repository yet. Refreshing the excerpt from a
 > reproducible 1.35 single/two-node kind run remains open under G-101 (see
-> [ADR 0005](../docs/adr/0005-local-gap-scope.md), Proposed).
+> [ADR 0005](../docs/adr/0005-local-gap-scope.md), Accepted).
 
 ## Setup
 
