@@ -75,6 +75,10 @@ type Options struct {
 	// ReconcileEnabled overrides the gate's enabled state at startup. Nil keeps
 	// the value derived from the gate (enabled by default).
 	ReconcileEnabled *bool
+	// TopologyPolicy is an optional read-only summary reported by
+	// /admin/overview. Nil omits the field; when a topology policy is loaded
+	// and this is nil, a default endpoint summary is published automatically.
+	TopologyPolicy any
 	// Topology enables the opt-in fragmentation/topology scoring policy when
 	// FragmentationWeight or TopologyWeight is positive. Set at most one of
 	// Topology and TopologyFile. When both weights are zero the existing
@@ -133,6 +137,16 @@ func Run(opts Options) error {
 		Topology:      opts.TopologyWeight,
 	}); err != nil {
 		return fmt.Errorf("extender: topology policy: %w", err)
+	}
+	if opts.TopologyPolicy != nil {
+		handler.topologyPolicy = opts.TopologyPolicy
+	} else if policyTopology != nil && policyTopology.Valid() {
+		handler.topologyPolicy = map[string]any{
+			"configured":           true,
+			"endpoints":            policyTopology.Len(),
+			"fragmentation_weight": opts.FragmentationWeight,
+			"topology_weight":      opts.TopologyWeight,
+		}
 	}
 	if opts.Weights != (scoring.Weights{}) {
 		weights := runtimeconfig.WeightsJSON{
@@ -270,6 +284,7 @@ type Handler struct {
 	snapshotDir      string
 	requireTelemetry bool
 	inventoryPath    string
+	topologyPolicy   any
 	catalog          catalogCache
 	telemetryMu      sync.Mutex
 	policyTopology   *topology.Topology

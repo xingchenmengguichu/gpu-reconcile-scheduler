@@ -21,7 +21,7 @@
   </header>
 
   <div class="content">
-    <p id="status" class="status" role="status" aria-live="polite" aria-atomic="true"></p>
+    <p id="status" class="status" role="status" aria-live="polite" aria-atomic="true" tabindex="-1"></p>
 
     <main id="main">
       <section class="card" aria-labelledby="connection-title">
@@ -43,6 +43,46 @@
         <p id="token-help" class="hint">The token is sent only in the Authorization header to this admin listener. It is never rendered on the page or written to logs.</p>
       </section>
 
+      <section class="card" aria-labelledby="overview-title">
+        <div class="card-head">
+          <h2 id="overview-title">Runtime status</h2>
+          <span class="card-meta">Read-only</span>
+        </div>
+        <p id="overview-persistence" class="note">Runtime configuration is process-local; resets on restart. It is not persisted across process restarts or replicated between replicas.</p>
+        <dl class="overview-grid">
+          <div class="overview-item">
+            <dt>Effective config</dt>
+            <dd id="overview-config">Not loaded</dd>
+          </div>
+          <div class="overview-item">
+            <dt>Revision</dt>
+            <dd id="overview-revision">Not loaded</dd>
+          </div>
+          <div class="overview-item">
+            <dt>Readiness</dt>
+            <dd>
+              <span id="overview-ready" class="badge" data-state="offline">Unknown</span>
+              <span id="overview-ready-reason" class="hint"></span>
+            </dd>
+          </div>
+          <div class="overview-item">
+            <dt>Telemetry</dt>
+            <dd id="overview-telemetry">Not loaded</dd>
+          </div>
+          <div class="overview-item">
+            <dt>Pod inventory</dt>
+            <dd id="overview-inventory">Not loaded</dd>
+          </div>
+          <div id="overview-topology-row" class="overview-item" hidden>
+            <dt>Topology policy</dt>
+            <dd id="overview-topology"></dd>
+          </div>
+        </dl>
+        <p id="overview-telemetry-error" class="field-error" hidden></p>
+        <p id="overview-inventory-error" class="field-error" hidden></p>
+        <p id="overview-error" class="field-error" hidden></p>
+      </section>
+
       <section class="card" aria-labelledby="settings-title">
         <div class="card-head">
           <h2 id="settings-title">Runtime settings</h2>
@@ -54,7 +94,7 @@
             <div class="switch-row">
               <div class="switch-copy">
                 <label id="enabled-label" for="enabled" class="row-title">Gate enabled</label>
-                <p id="enabled-help" class="hint">When off, declared-only fits are admitted without measured free-memory checks. Use only for a documented rollback.</p>
+                <p id="enabled-help" class="hint">When off, declared-only fits are admitted without measured free-memory checks. Use only for a documented rollback. Disabling asks for confirmation.</p>
               </div>
               <label class="switch">
                 <input id="enabled" type="checkbox" role="switch" aria-checked="false" aria-labelledby="enabled-label" aria-describedby="enabled-help">
@@ -72,7 +112,7 @@
               <div class="field">
                 <label for="max_age">Max sample age (ms)</label>
                 <input id="max_age" type="number" min="0" step="1000" inputmode="numeric" aria-describedby="max_age-help max_age-error">
-                <p id="max_age-help" class="hint">Telemetry older than this is stale. Use 0 to disable the age check.</p>
+                <p id="max_age-help" class="hint">Telemetry older than this is stale. Use 0 to disable the age check; setting 0 asks for confirmation.</p>
                 <p id="max_age-error" class="field-error" hidden></p>
               </div>
             </div>
@@ -120,10 +160,10 @@
           <table>
             <caption class="visually-hidden">Recent accepted configuration updates</caption>
             <thead>
-              <tr><th scope="col">Time (UTC)</th><th scope="col">Actor</th><th scope="col">Revision</th><th scope="col">Fields</th></tr>
+              <tr><th scope="col" id="audit-col-time">Time (UTC)</th><th scope="col" id="audit-col-actor">Actor</th><th scope="col" id="audit-col-revision">Revision</th><th scope="col" id="audit-col-fields">Fields</th><th scope="col" id="audit-col-changes">Changes</th></tr>
             </thead>
             <tbody id="audit">
-              <tr><td class="empty-cell" colspan="4">Connect to load the audit log.</td></tr>
+              <tr><td class="empty-cell" colspan="5">Connect to load the audit log.</td></tr>
             </tbody>
           </table>
         </div>

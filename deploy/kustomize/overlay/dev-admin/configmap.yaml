@@ -1,0 +1,13 @@
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: gpu-reconcile-scheduler-extender-config
+data:
+  config.json: |
+    {
+      "config_version": "v1",
+      "cluster": {"nodes": 1, "cards_per_node": 8, "memory_mib": 24576, "slice_count": 4},
+      "telemetry": {"max_age": "10s", "sample_interval": "1s"},
+      "reconcile": {"enabled": true, "margin_mib": 512},
+      "scoring": {"interference_weight": 1, "gap_weight": 1, "packing_weight": 0.5}
+    }

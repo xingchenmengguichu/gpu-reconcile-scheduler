@@ -5,12 +5,23 @@ package runtimeconfig
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
+	"strings"
 	"sync"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/scoring"
 )
+
+// ErrRevisionConflict is returned when an update's expected revision does not
+// match the current revision. No state or audit entry changes on conflict.
+var ErrRevisionConflict = errors.New("runtimeconfig: revision conflict")
+
+// maxAuditReasonBytes bounds the optional operator note stored per audit entry.
+const maxAuditReasonBytes = 200
 
 // State is the runtime configuration visible to the service.
 type State struct {
@@ -82,12 +93,30 @@ type Patch struct {
 	Weights          *WeightsJSON `json:"weights"`
 }
 
+// AuditChange records the old and new value of one setting that changed.
+// Old and New are safe configuration values only: booleans, integers, or a
+// WeightsJSON copy. They never contain tokens or credentials.
+type AuditChange struct {
+	Field string `json:"field"`
+	Old   any    `json:"old"`
+	New   any    `json:"new"`
+}
+
 // AuditEntry records one accepted update.
 type AuditEntry struct {
-	AtMillis int64    `json:"at_ms"`
-	Actor    string   `json:"actor"`
-	Revision int64    `json:"revision"`
-	Fields   []string `json:"fields"`
+	AtMillis int64         `json:"at_ms"`
+	Actor    string        `json:"actor"`
+	Reason   string        `json:"reason,omitempty"`
+	Revision int64         `json:"revision"`
+	Fields   []string      `json:"fields"`
+	Changes  []AuditChange `json:"changes,omitempty"`
+}
+
+// UpdateOptions carries optional optimistic-concurrency and audit context.
+// ExpectedRevision nil keeps the unconditional behavior of Update.
+type UpdateOptions struct {
+	ExpectedRevision *int64
+	Reason           string
 }
 
 // Store is a concurrency-safe runtime configuration store.
@@ -113,25 +142,49 @@ func (s *Store) Snapshot() State {
 
 // Update validates and applies a patch, then records an audit entry.
 func (s *Store) Update(patch Patch, actor string, nowMillis int64) (State, error) {
+	return s.UpdateWithOptions(patch, actor, nowMillis, UpdateOptions{})
+}
+
+// UpdateWithOptions validates and applies a patch with optional revision
+// precondition and audit note. A non-nil ExpectedRevision that differs from the
+// current revision returns an error wrapping ErrRevisionConflict before any
+// validation or mutation. UpdateWithOptions is concurrency-safe: the revision
+// check, mutation, and audit append happen under one lock.
+func (s *Store) UpdateWithOptions(patch Patch, actor string, nowMillis int64, opts UpdateOptions) (State, error) {
 	if actor == "" {
 		actor = "unknown"
 	}
+	reason := sanitizeReason(opts.Reason)
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if opts.ExpectedRevision != nil && *opts.ExpectedRevision != s.state.Revision {
+		return s.state, fmt.Errorf("%w: expected revision %d, current %d", ErrRevisionConflict, *opts.ExpectedRevision, s.state.Revision)
+	}
 
+	previous := s.state
 	next := s.state
 	fields := make([]string, 0, 4)
+	changes := make([]AuditChange, 0, 4)
 	if patch.ReconcileEnabled != nil {
 		next.ReconcileEnabled = *patch.ReconcileEnabled
 		fields = append(fields, "reconcile_enabled")
+		if next.ReconcileEnabled != previous.ReconcileEnabled {
+			changes = append(changes, AuditChange{Field: "reconcile_enabled", Old: previous.ReconcileEnabled, New: next.ReconcileEnabled})
+		}
 	}
 	if patch.MarginMiB != nil {
 		next.MarginMiB = *patch.MarginMiB
 		fields = append(fields, "margin_mib")
+		if next.MarginMiB != previous.MarginMiB {
+			changes = append(changes, AuditChange{Field: "margin_mib", Old: previous.MarginMiB, New: next.MarginMiB})
+		}
 	}
 	if patch.MaxAgeMillis != nil {
 		next.MaxAgeMillis = *patch.MaxAgeMillis
 		fields = append(fields, "max_age_ms")
+		if next.MaxAgeMillis != previous.MaxAgeMillis {
+			changes = append(changes, AuditChange{Field: "max_age_ms", Old: previous.MaxAgeMillis, New: next.MaxAgeMillis})
+		}
 	}
 	if patch.Weights != nil {
 		next.Weights = scoring.Weights{
@@ -140,6 +193,15 @@ func (s *Store) Update(patch Patch, actor string, nowMillis int64) (State, error
 			Packing:      patch.Weights.Packing,
 		}
 		fields = append(fields, "weights")
+		oldWeights := WeightsJSON{
+			Interference: previous.Weights.Interference,
+			Gap:          previous.Weights.Gap,
+			Packing:      previous.Weights.Packing,
+		}
+		newWeights := *patch.Weights
+		if newWeights != oldWeights {
+			changes = append(changes, AuditChange{Field: "weights", Old: oldWeights, New: newWeights})
+		}
 	}
 	if len(fields) == 0 {
 		return s.state, fmt.Errorf("runtimeconfig: empty patch")
@@ -158,18 +220,48 @@ func (s *Store) Update(patch Patch, actor string, nowMillis int64) (State, error
 		return s.state, fmt.Errorf("runtimeconfig: at least one weight must be > 0 and the sum must be finite")
 	}
 
-	next.Revision = s.state.Revision + 1
+	next.Revision = previous.Revision + 1
 	s.state = next
 	s.audit = append(s.audit, AuditEntry{
 		AtMillis: nowMillis,
 		Actor:    actor,
+		Reason:   reason,
 		Revision: next.Revision,
 		Fields:   fields,
+		Changes:  changes,
 	})
 	if len(s.audit) > s.maxAudit {
 		s.audit = s.audit[len(s.audit)-s.maxAudit:]
 	}
 	return next, nil
+}
+
+// sanitizeReason normalizes an optional audit note, removes control characters
+// through whitespace collapsing, and bounds it to maxAuditReasonBytes bytes
+// without splitting a UTF-8 rune.
+func sanitizeReason(reason string) string {
+	reason = strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return ' '
+		}
+		return r
+	}, reason)
+	reason = strings.Join(strings.Fields(reason), " ")
+	if len(reason) <= maxAuditReasonBytes {
+		return reason
+	}
+	cut := 0
+	for i, r := range reason {
+		size := utf8.RuneLen(r)
+		if size < 0 {
+			size = 1
+		}
+		if i+size > maxAuditReasonBytes {
+			break
+		}
+		cut = i + size
+	}
+	return strings.TrimSpace(reason[:cut])
 }
 
 func finiteWeight(v float64) bool {
@@ -184,6 +276,7 @@ func (s *Store) Audit() []AuditEntry {
 	for i, entry := range s.audit {
 		out[i] = entry
 		out[i].Fields = append([]string(nil), entry.Fields...)
+		out[i].Changes = append([]AuditChange(nil), entry.Changes...)
 	}
 	return out
 }

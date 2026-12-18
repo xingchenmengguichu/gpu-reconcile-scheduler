@@ -6,6 +6,7 @@ import (
 	"embed"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -14,6 +15,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/metrics"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
@@ -27,6 +29,7 @@ var uiFS embed.FS
 const (
 	maxAdminBodyBytes     = 64 * 1024
 	maxTelemetryBodyBytes = 16 << 20
+	maxOverviewErrorBytes = 240
 )
 
 // AdminMux returns the operator endpoints with one admin bearer token. It is
@@ -43,6 +46,7 @@ func (h *Handler) AdminMuxWithIngestToken(adminToken, ingestToken string) http.H
 	mux := http.NewServeMux()
 	mux.HandleFunc("/admin/config", h.adminAuth([]string{adminToken}, h.adminConfig))
 	mux.HandleFunc("/admin/audit", h.adminAuth([]string{adminToken}, h.adminAudit))
+	mux.HandleFunc("/admin/overview", h.adminAuth([]string{adminToken}, h.adminOverview))
 	ingestTokens := []string{adminToken}
 	if ingestToken != "" {
 		ingestTokens = append(ingestTokens, ingestToken)
@@ -56,6 +60,10 @@ func (h *Handler) AdminMuxWithIngestToken(adminToken, ingestToken string) http.H
 
 func (h *Handler) adminAuth(tokens []string, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Referrer-Policy", "no-referrer")
 		got := r.Header.Get("Authorization")
 		matched := 0
 		for _, token := range tokens {
@@ -69,7 +77,6 @@ func (h *Handler) adminAuth(tokens []string, next http.HandlerFunc) http.Handler
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		w.Header().Set("Cache-Control", "no-store")
 		next(w, r)
 	}
 }
@@ -77,25 +84,208 @@ func (h *Handler) adminAuth(tokens []string, next http.HandlerFunc) http.Handler
 func (h *Handler) adminConfig(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
-		writeJSON(w, h.store.Snapshot())
+		state := h.store.Snapshot()
+		w.Header().Set("ETag", `"`+strconv.FormatInt(state.Revision, 10)+`"`)
+		writeJSON(w, state)
 	case http.MethodPut:
+		expected, err := parseIfMatch(r.Header.Get("If-Match"))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 		var patch runtimeconfig.Patch
 		if err := decodeAdminJSON(w, r, maxAdminBodyBytes, &patch); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		actor := "admin"
-		state, err := h.store.Update(patch, actor, time.Now().UnixMilli())
+		state, err := h.store.UpdateWithOptions(patch, actor, time.Now().UnixMilli(), runtimeconfig.UpdateOptions{
+			ExpectedRevision: expected,
+			Reason:           r.Header.Get("X-Audit-Reason"),
+		})
 		if err != nil {
+			if errors.Is(err, runtimeconfig.ErrRevisionConflict) {
+				current := h.store.Snapshot()
+				w.Header().Set("ETag", `"`+strconv.FormatInt(current.Revision, 10)+`"`)
+				http.Error(w, err.Error(), http.StatusConflict)
+				return
+			}
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		h.publishConfigMetrics(state)
+		w.Header().Set("ETag", `"`+strconv.FormatInt(state.Revision, 10)+`"`)
 		writeJSON(w, state)
 	default:
 		w.Header().Set("Allow", "GET, PUT")
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+// parseIfMatch accepts an optional revision precondition in ETag form
+// ("3", W/"3", or 3). An empty header or "*" means no revision check.
+func parseIfMatch(header string) (*int64, error) {
+	header = strings.TrimSpace(header)
+	if header == "" || header == "*" {
+		return nil, nil
+	}
+	value := strings.TrimPrefix(header, "W/")
+	if len(value) >= 2 && value[0] == '"' && value[len(value)-1] == '"' {
+		value = value[1 : len(value)-1]
+	}
+	revision, err := strconv.ParseInt(strings.TrimSpace(value), 10, 64)
+	if err != nil || revision < 0 {
+		return nil, fmt.Errorf("invalid If-Match revision %q", header)
+	}
+	return &revision, nil
+}
+
+// overviewResponse is the read-only operator status payload. It contains only
+// effective runtime settings and load state; it never includes tokens.
+type overviewResponse struct {
+	Config         runtimeconfig.State `json:"config"`
+	Revision       int64               `json:"revision"`
+	ProcessLocal   bool                `json:"process_local"`
+	Persistence    string              `json:"persistence"`
+	Health         overviewHealth      `json:"health"`
+	Readiness      overviewReadiness   `json:"readiness"`
+	Telemetry      overviewTelemetry   `json:"telemetry"`
+	Inventory      overviewInventory   `json:"inventory"`
+	TopologyPolicy any                 `json:"topology_policy,omitempty"`
+}
+
+type overviewHealth struct {
+	Status string `json:"status"`
+}
+
+type overviewReadiness struct {
+	Ready  bool   `json:"ready"`
+	State  string `json:"state"`
+	Reason string `json:"reason,omitempty"`
+}
+
+type overviewTelemetry struct {
+	Configured bool   `json:"configured"`
+	State      string `json:"state"`
+	Source     string `json:"source"`
+	AgeMillis  *int64 `json:"age_ms,omitempty"`
+	FreshCards int    `json:"fresh_cards"`
+	StaleCards int    `json:"stale_cards"`
+	LastError  string `json:"last_error,omitempty"`
+}
+
+type overviewInventory struct {
+	Configured bool   `json:"configured"`
+	State      string `json:"state"`
+	Pods       int    `json:"pods"`
+	LastError  string `json:"last_error,omitempty"`
+}
+
+func (h *Handler) adminOverview(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	state := h.store.Snapshot()
+	now := time.Now().UnixMilli()
+	overview := overviewResponse{
+		Config:         state,
+		Revision:       state.Revision,
+		ProcessLocal:   true,
+		Persistence:    "process-local; resets on restart",
+		Health:         overviewHealth{Status: "ok"},
+		Telemetry:      overviewTelemetry{State: "disabled", Source: "none"},
+		Inventory:      overviewInventory{Configured: h.inventoryPath != "", State: "disabled"},
+		TopologyPolicy: h.topologyPolicy,
+	}
+
+	ready := true
+	reason := ""
+	switch {
+	case h.snapshotPath != "" && h.snapshotDir != "":
+		ready = false
+		reason = "telemetry snapshot and directory are both configured"
+		overview.Telemetry.Configured = true
+		overview.Telemetry.State = "error"
+		overview.Telemetry.Source = "ambiguous"
+		overview.Telemetry.LastError = reason
+	case h.snapshotPath != "":
+		overview.Telemetry.Configured = true
+		overview.Telemetry.Source = "snapshot"
+	case h.snapshotDir != "":
+		overview.Telemetry.Configured = true
+		overview.Telemetry.Source = "directory"
+	}
+	if !overview.Telemetry.Configured {
+		if h.requireTelemetry {
+			ready = false
+			reason = "no telemetry source configured"
+		}
+	} else if ready {
+		cards, err := h.standardCards()
+		if err != nil {
+			ready = false
+			reason = err.Error()
+			overview.Telemetry.State = "error"
+			overview.Telemetry.LastError = boundedOverviewError(err.Error())
+		} else {
+			overview.Telemetry.State = "ok"
+			gate := h.standardGate()
+			var newest int64
+			for _, card := range cards {
+				if cardStaleForGate(card, gate) {
+					overview.Telemetry.StaleCards++
+				} else {
+					overview.Telemetry.FreshCards++
+				}
+				if card.MeasuredAtMillis > newest {
+					newest = card.MeasuredAtMillis
+				}
+			}
+			if newest > 0 && now >= newest {
+				age := now - newest
+				overview.Telemetry.AgeMillis = &age
+			}
+		}
+	}
+
+	if h.inventoryPath != "" {
+		entries, err := loadInventory(h.inventoryPath, now, state.MaxAgeMillis)
+		if err != nil {
+			overview.Inventory.State = "error"
+			overview.Inventory.LastError = boundedOverviewError(err.Error())
+		} else {
+			overview.Inventory.State = "ok"
+			overview.Inventory.Pods = len(entries)
+		}
+	}
+
+	overview.Readiness = overviewReadiness{Ready: ready, State: "ready"}
+	if !ready {
+		overview.Readiness.State = "not_ready"
+		overview.Readiness.Reason = boundedOverviewError(reason)
+	}
+	writeJSON(w, overview)
+}
+
+func boundedOverviewError(message string) string {
+	message = strings.Join(strings.Fields(message), " ")
+	if len(message) <= maxOverviewErrorBytes {
+		return message
+	}
+	cut := 0
+	for i, r := range message {
+		size := utf8.RuneLen(r)
+		if size < 0 {
+			size = 1
+		}
+		if i+size > maxOverviewErrorBytes {
+			break
+		}
+		cut = i + size
+	}
+	return strings.TrimSpace(message[:cut])
 }
 
 func (h *Handler) adminAudit(w http.ResponseWriter, r *http.Request) {
