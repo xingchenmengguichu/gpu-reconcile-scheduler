@@ -146,13 +146,43 @@ func normalizePool(pool Pool, existing map[string]Pool) (Pool, error) {
 		if device.Card.MemoryMiB <= 0 || device.Card.SliceCount < 0 {
 			return Pool{}, fmt.Errorf("dra: device %q has an invalid capacity", device.ID)
 		}
+		if device.Card.Node != "" && device.Card.Node != pool.Node {
+			return Pool{}, fmt.Errorf("dra: device %q card node %q does not match pool %q node %q", device.ID, device.Card.Node, pool.ID, pool.Node)
+		}
+		device.Card.Node = pool.Node
 		if device.Card.ID == "" {
 			device.Card.ID = pool.ID + "/" + device.ID
 		}
-		device.Card.Node = pool.Node
+		if err := validateCardForm(device.Card.Form); err != nil {
+			return Pool{}, fmt.Errorf("dra: device %q: %w", device.ID, err)
+		}
+		if err := model.ValidateCardIdentity(device.Card); err != nil {
+			return Pool{}, fmt.Errorf("dra: device %q: %w", device.ID, err)
+		}
 		normalized.Devices[i] = device
 	}
 	sort.Slice(normalized.Devices, func(i, j int) bool { return normalized.Devices[i].ID < normalized.Devices[j].ID })
+	// Card identity is shared across pools: canonical card IDs and UUIDs are
+	// globally unique, while PCI addresses are unique per node. Validate the
+	// new pool together with existing pools so a replacement cannot introduce
+	// an alias or a conflicting identity.
+	existingIDs := make([]string, 0, len(existing))
+	for id := range existing {
+		existingIDs = append(existingIDs, id)
+	}
+	sort.Strings(existingIDs)
+	cards := make([]model.Card, 0)
+	for _, id := range existingIDs {
+		for _, device := range existing[id].Devices {
+			cards = append(cards, device.Card)
+		}
+	}
+	for _, device := range normalized.Devices {
+		cards = append(cards, device.Card)
+	}
+	if err := model.ValidateCardIdentities(cards); err != nil {
+		return Pool{}, fmt.Errorf("dra: pool %q: %w", pool.ID, err)
+	}
 	return normalized, nil
 }
 
