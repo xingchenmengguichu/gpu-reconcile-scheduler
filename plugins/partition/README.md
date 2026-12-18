@@ -28,6 +28,40 @@ The request uses the `api/protocol` card and pod fields:
 }
 ```
 
+## Layout mode
+
+`-mode layout` selects the planner-only partition layout/repartition mode
+(default `-mode gang` preserves the existing placement behavior). The input is
+strict JSON with one JSON object and no unknown fields:
+
+```json
+{
+  "operation": "place",
+  "catalog": {
+    "name": "a100-80gb",
+    "compute_slices": 7,
+    "memory_mib": 81920,
+    "profiles": [
+      {"name": "1g.10gb", "slices": 1, "memory_mib": 10240, "align": 1, "max_per_gpu": 7},
+      {"name": "2g.20gb", "slices": 2, "memory_mib": 20480, "align": 2, "max_per_gpu": 3}
+    ]
+  },
+  "layouts": [
+    {"gpu": "gpu-0", "instances": []}
+  ],
+  "profile": "2g.20gb"
+}
+```
+
+For `"operation": "repartition"`, provide exactly one layout and an explicit
+`"in_use": ["instance-id", ...]` list containing the caller's union of active
+leases and allocated-but-unprepared claims. In-use instances are never
+destroyed. The planner chooses the minimum destroyed instance count, then
+minimum destroyed slice count, then lexicographic IDs, and returns the smallest
+aligned legal start after destruction. It never mutates a device, DRA
+ResourceSlice, CDI spec, kubelet, or persisted state; callers remain responsible
+for verifying the plan and applying it through their own authority.
+
 ## Output
 
 ```json
@@ -47,3 +81,4 @@ emit a partial plan.
 - No `ResourceSlice`, CDI spec, device node, MIG profile, or kubelet call.
 - No bind. The scheduler owns placement and binding.
 - No persistent state. The plan goes to standard output only.
+- Layout/repartition mode is a planner-only model from [ADR 0006](../../docs/adr/0006-local-identity-policy-and-archive-boundaries.md), not a MIG/DRA runtime implementation; malformed, unknown, overlapping, unaligned, or over-limit layouts fail closed with no partial plan.

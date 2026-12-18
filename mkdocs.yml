@@ -113,6 +113,7 @@ nav:
           - "0003: Lease as an occupancy contract": docs/adr/0003-lease-terminal-state.md
           - "0004: Etcd authority, audit, and backup boundaries": docs/adr/0004-etcd-authority-audit-backup-boundaries.md
           - "0005: Local gap scope: opt-in mechanisms, partition, adapter/eviction, and evidence upkeep": docs/adr/0005-local-gap-scope.md
+          - "0006: Local identity, opt-in topology/fragmentation policy, console concurrency, and archive boundaries": docs/adr/0006-local-identity-policy-and-archive-boundaries.md
           - "Architecture decisions": docs/adr/README.md
           - "NNNN: Short decision title": docs/adr/template.md
   - Evidence:
