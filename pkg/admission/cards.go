@@ -8,6 +8,7 @@ import (
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/lease"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/nodemap"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/telemetry"
 )
 
@@ -24,6 +25,9 @@ type CardSource interface {
 type SnapshotCardSource struct {
 	Path string
 	Dir  string
+	// NodeMap optionally resolves node aliases to canonical names while
+	// loading. Card IDs are never rewritten. A nil map keeps exact node names.
+	NodeMap *nodemap.Map
 }
 
 // Cards loads and validates the configured snapshot source.
@@ -57,6 +61,13 @@ func (s SnapshotCardSource) Cards(nowMillis int64) ([]model.Card, error) {
 			if strings.TrimSpace(card.Node) == "" {
 				return nil, fmt.Errorf("admission: card %q has no node", card.ID)
 			}
+			if s.NodeMap != nil {
+				canonical, err := s.NodeMap.Canonical(card.Node)
+				if err != nil {
+					return nil, fmt.Errorf("admission: card %q node: %w", card.ID, err)
+				}
+				card.Node = canonical
+			}
 			if previous, duplicate := seen[card.ID]; duplicate {
 				return nil, fmt.Errorf("admission: card %q appears in both %s and %s", card.ID, previous, path)
 			}
@@ -66,6 +77,9 @@ func (s SnapshotCardSource) Cards(nowMillis int64) ([]model.Card, error) {
 	}
 	if len(cards) == 0 {
 		return nil, fmt.Errorf("admission: snapshot source has no cards")
+	}
+	if err := model.ValidateCardIdentities(cards); err != nil {
+		return nil, fmt.Errorf("admission: %w", err)
 	}
 	return cards, nil
 }

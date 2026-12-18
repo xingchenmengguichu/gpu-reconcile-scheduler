@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 )
 
 const maxDeclaredBytes = 4 << 20
@@ -20,9 +22,11 @@ type DeclaredView struct {
 
 // DeclaredCard overrides one card's declared view. A nil field is unchanged.
 type DeclaredCard struct {
-	DeclaredFreeMiB  *int64 `json:"declared_free_mib,omitempty"`
-	UsedSlices       *int   `json:"used_slices,omitempty"`
-	SensitiveUsedMiB *int64 `json:"sensitive_used_mib,omitempty"`
+	DeclaredFreeMiB  *int64  `json:"declared_free_mib,omitempty"`
+	UsedSlices       *int    `json:"used_slices,omitempty"`
+	SensitiveUsedMiB *int64  `json:"sensitive_used_mib,omitempty"`
+	UUID             *string `json:"uuid,omitempty"`
+	PCIAddress       *string `json:"pci_address,omitempty"`
 }
 
 // LoadDeclared reads the optional declared view. Unknown fields and an empty
@@ -95,6 +99,35 @@ func ApplyDeclared(snapshot *Snapshot, view DeclaredView) error {
 			}
 			card.SensitiveUsedMiB = value
 		}
+		if entry.UUID != nil {
+			value := *entry.UUID
+			if value == "" {
+				return fmt.Errorf("telemetry: card %q declared uuid is empty", id)
+			}
+			if err := model.ValidateCardUUID(value); err != nil {
+				return fmt.Errorf("telemetry: card %q: %w", id, err)
+			}
+			if card.UUID != "" && card.UUID != value {
+				return fmt.Errorf("telemetry: card %q declared uuid %q conflicts with snapshot uuid %q", id, value, card.UUID)
+			}
+			card.UUID = value
+		}
+		if entry.PCIAddress != nil {
+			value := *entry.PCIAddress
+			if value == "" {
+				return fmt.Errorf("telemetry: card %q declared pci address is empty", id)
+			}
+			if err := model.ValidateCardPCIAddress(value); err != nil {
+				return fmt.Errorf("telemetry: card %q: %w", id, err)
+			}
+			if card.PCIAddress != "" && card.PCIAddress != value {
+				return fmt.Errorf("telemetry: card %q declared pci address %q conflicts with snapshot pci address %q", id, value, card.PCIAddress)
+			}
+			card.PCIAddress = value
+		}
+	}
+	if err := validateSnapshotCardIdentities(snapshot.Cards); err != nil {
+		return err
 	}
 	return nil
 }

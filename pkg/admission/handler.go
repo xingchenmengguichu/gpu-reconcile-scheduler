@@ -906,6 +906,9 @@ func validateCard(c protocol.Card) error {
 	if c.SensitiveUsedMiB < 0 || c.SensitiveUsedMiB > c.MeasuredUsedMiB || c.SensitiveUsedMiB > c.MemoryMiB {
 		return fmt.Errorf("card %q has an invalid sensitive used value", c.ID)
 	}
+	if err := model.ValidateCardIdentity(model.Card{ID: c.ID, UUID: c.UUID, PCIAddress: c.PCIAddress}); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -919,7 +922,7 @@ func toPod(p protocol.Pod) model.Pod {
 
 func toCard(c protocol.Card) model.Card {
 	return model.Card{
-		ID: c.ID, Node: c.Node, Form: model.Form(c.Form),
+		ID: c.ID, Node: c.Node, UUID: c.UUID, PCIAddress: c.PCIAddress, Form: model.Form(c.Form),
 		SliceCount: c.SliceCount, UsedSlices: c.UsedSlices, MemoryMiB: c.MemoryMiB,
 		DeclaredFreeMiB: c.DeclaredFreeMiB, MeasuredFreeMiB: c.MeasuredFreeMiB,
 		MeasuredUsedMiB: c.MeasuredUsedMiB, SensitiveUsedMiB: c.SensitiveUsedMiB,

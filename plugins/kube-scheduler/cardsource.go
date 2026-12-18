@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/nodemap"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/telemetry"
 )
 
@@ -27,6 +28,9 @@ type SnapshotCardSource struct {
 	MaxAgeMillis int64
 	// Now overrides the wall clock for tests and fixture runs.
 	Now func() time.Time
+	// NodeMap optionally resolves node aliases to canonical names while
+	// loading. Card IDs are never rewritten. A nil map keeps exact node names.
+	NodeMap *nodemap.Map
 }
 
 // NodeCards implements CardSource.
@@ -48,7 +52,16 @@ func (s SnapshotCardSource) NodeCards(nodeName string) ([]model.Card, error) {
 	if s.Now != nil {
 		now = s.Now()
 	}
+	targetNode := nodeName
+	if s.NodeMap != nil {
+		resolved, err := s.NodeMap.Canonical(nodeName)
+		if err != nil {
+			return nil, fmt.Errorf("kubescheduler: node %q: %w", nodeName, err)
+		}
+		targetNode = resolved
+	}
 	cards := make([]model.Card, 0)
+	all := make([]model.Card, 0)
 	seen := make(map[string]struct{})
 	for _, path := range paths {
 		loaded, _, err := telemetry.Load(path, now.UnixMilli(), s.MaxAgeMillis)
@@ -60,10 +73,23 @@ func (s SnapshotCardSource) NodeCards(nodeName string) ([]model.Card, error) {
 				return nil, fmt.Errorf("kubescheduler: duplicate card id %q across snapshots", card.ID)
 			}
 			seen[card.ID] = struct{}{}
-			if card.Node == nodeName {
+			cardNode := card.Node
+			if s.NodeMap != nil {
+				resolved, err := s.NodeMap.Canonical(card.Node)
+				if err != nil {
+					return nil, fmt.Errorf("kubescheduler: card %q node: %w", card.ID, err)
+				}
+				cardNode = resolved
+				card.Node = resolved
+			}
+			all = append(all, card)
+			if cardNode == targetNode {
 				cards = append(cards, card)
 			}
 		}
+	}
+	if err := model.ValidateCardIdentities(all); err != nil {
+		return nil, fmt.Errorf("kubescheduler: %w", err)
 	}
 	if len(cards) == 0 {
 		return nil, fmt.Errorf("kubescheduler: no cards for node %q", nodeName)

@@ -720,6 +720,7 @@ func validatePod(p protocol.Pod) error {
 
 func validateCards(cards []protocol.Card) error {
 	seen := make(map[string]struct{}, len(cards))
+	models := make([]model.Card, 0, len(cards))
 	for _, card := range cards {
 		if _, duplicate := seen[card.ID]; duplicate {
 			return fmt.Errorf("duplicate card id %q", card.ID)
@@ -728,6 +729,10 @@ func validateCards(cards []protocol.Card) error {
 		if err := validateCard(card); err != nil {
 			return err
 		}
+		models = append(models, toCard(card))
+	}
+	if err := model.ValidateCardIdentities(models); err != nil {
+		return err
 	}
 	return nil
 }
@@ -753,6 +758,9 @@ func validateCard(c protocol.Card) error {
 	if c.SensitiveUsedMiB < 0 || c.SensitiveUsedMiB > c.MeasuredUsedMiB || c.SensitiveUsedMiB > c.MemoryMiB {
 		return fmt.Errorf("card %q has an invalid sensitive used value", c.ID)
 	}
+	if err := model.ValidateCardIdentity(model.Card{ID: c.ID, UUID: c.UUID, PCIAddress: c.PCIAddress}); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -773,7 +781,7 @@ func toPod(p protocol.Pod) model.Pod {
 
 func toCard(c protocol.Card) model.Card {
 	return model.Card{
-		ID: c.ID, Node: c.Node, Form: model.Form(c.Form),
+		ID: c.ID, Node: c.Node, UUID: c.UUID, PCIAddress: c.PCIAddress, Form: model.Form(c.Form),
 		SliceCount: c.SliceCount, UsedSlices: c.UsedSlices, MemoryMiB: c.MemoryMiB,
 		DeclaredFreeMiB: c.DeclaredFreeMiB, MeasuredFreeMiB: c.MeasuredFreeMiB,
 		MeasuredUsedMiB: c.MeasuredUsedMiB, SensitiveUsedMiB: c.SensitiveUsedMiB,
