@@ -140,6 +140,7 @@
 - `experiments/comparison-matrix/README.md`
 - `experiments/dense-capacity/README.md`
 - `experiments/dense-sensitivity/README.md`
+- `experiments/eviction-smoke/README.md`
 - `experiments/governance-ledger/README.md`
 - `experiments/interference-placement/README.md`
 - `experiments/lease-reclaim/README.md`
