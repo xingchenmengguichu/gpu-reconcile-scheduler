@@ -9,6 +9,7 @@ import (
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/config"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/extender"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/scheduling"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/scoring"
 )
 
@@ -30,6 +31,9 @@ func runExtender(args []string, stderr io.Writer) int {
 	snapshotDir := fs.String("telemetry-dir", "", "directory of *.json telemetry snapshots, one per node; mutually exclusive with -telemetry-snapshot")
 	requireTelemetry := fs.Bool("require-telemetry", false, "report not-ready when no telemetry source is configured")
 	inventory := fs.String("pod-inventory", "", "UID-to-card inventory for standard preempt meta victims")
+	topologyFile := fs.String("topology-file", "", "topology JSON file enabling the opt-in fragmentation/topology scoring policy")
+	fragmentationWeight := fs.Float64("fragmentation-weight", 0, "opt-in fragmentation weight; 0 disables the policy")
+	topologyWeight := fs.Float64("topology-weight", 0, "opt-in topology headroom weight; 0 disables the policy")
 	configPath := fs.String("config", "", "JSON config file for defaults; explicit flags win")
 	if err := fs.Parse(args); err != nil {
 		return flagParseExit(err)
@@ -72,8 +76,14 @@ func runExtender(args []string, stderr io.Writer) int {
 	}
 	marginValue := *margin
 	maxAgeValue := *maxAge
+	topologyFileValue := *topologyFile
+	fragmentationWeightValue := *fragmentationWeight
+	topologyWeightValue := *topologyWeight
 	var weights scoring.Weights
 	var reconcileEnabled *bool
+	// Precedence for topology settings: explicit flags > -config values >
+	// built-in defaults (topology off, zero weights). Setting both weights to
+	// zero disables the opt-in policy even when a topology file is supplied.
 	if *configPath != "" {
 		cfg, err := config.Load(*configPath)
 		if err != nil {
@@ -88,6 +98,17 @@ func runExtender(args []string, stderr io.Writer) int {
 		if !explicit["max-age"] {
 			maxAgeValue = time.Duration(cfg.Telemetry.MaxAge)
 		}
+		if cfg.Topology != nil {
+			if !explicit["topology-file"] {
+				topologyFileValue = cfg.Topology.File
+			}
+			if !explicit["fragmentation-weight"] {
+				fragmentationWeightValue = cfg.Topology.FragmentationWeight
+			}
+			if !explicit["topology-weight"] {
+				topologyWeightValue = cfg.Topology.TopologyWeight
+			}
+		}
 		weights = scoring.Weights{
 			Interference: cfg.Scoring.InterferenceWeight,
 			Gap:          cfg.Scoring.GapWeight,
@@ -96,24 +117,35 @@ func runExtender(args []string, stderr io.Writer) int {
 		enabled := cfg.Reconcile.Enabled
 		reconcileEnabled = &enabled
 	}
+	policyWeights := scheduling.Weights{
+		Fragmentation: fragmentationWeightValue,
+		Topology:      topologyWeightValue,
+	}
+	if err := policyWeights.Validate(); err != nil {
+		fmt.Fprintf(stderr, "extender: %v\n", err)
+		return 2
+	}
 	if err := extender.Run(extender.Options{
-		Addr:              *addr,
-		MarginMiB:         marginValue,
-		MaxAge:            maxAgeValue,
-		TLSCert:           *tlsCert,
-		TLSKey:            *tlsKey,
-		AuthToken:         *authToken,
-		AdminAddr:         *adminAddr,
-		AdminToken:        *adminToken,
-		AdminIngestToken:  *adminIngestToken,
-		AdminTLSCert:      *adminTLSCert,
-		AdminTLSKey:       *adminTLSKey,
-		TelemetrySnapshot: *snapshot,
-		TelemetryDir:      *snapshotDir,
-		RequireTelemetry:  *requireTelemetry,
-		PodInventory:      *inventory,
-		Weights:           weights,
-		ReconcileEnabled:  reconcileEnabled,
+		Addr:                *addr,
+		MarginMiB:           marginValue,
+		MaxAge:              maxAgeValue,
+		TLSCert:             *tlsCert,
+		TLSKey:              *tlsKey,
+		AuthToken:           *authToken,
+		AdminAddr:           *adminAddr,
+		AdminToken:          *adminToken,
+		AdminIngestToken:    *adminIngestToken,
+		AdminTLSCert:        *adminTLSCert,
+		AdminTLSKey:         *adminTLSKey,
+		TelemetrySnapshot:   *snapshot,
+		TelemetryDir:        *snapshotDir,
+		RequireTelemetry:    *requireTelemetry,
+		PodInventory:        *inventory,
+		Weights:             weights,
+		ReconcileEnabled:    reconcileEnabled,
+		TopologyFile:        topologyFileValue,
+		FragmentationWeight: fragmentationWeightValue,
+		TopologyWeight:      topologyWeightValue,
 	}); err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
