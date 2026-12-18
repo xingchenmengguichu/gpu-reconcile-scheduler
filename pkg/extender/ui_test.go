@@ -164,11 +164,17 @@ func TestUIAssetsAreOfflineAndInjectionSafe(t *testing.T) {
 		`id="status"`, `id="token"`, `id="connect"`, `id="disconnect"`,
 		`id="enabled"`, `id="margin"`, `id="max_age"`,
 		`id="w_interference"`, `id="w_gap"`, `id="w_packing"`,
-		`id="save"`, `id="reload"`, `id="revision"`, `id="audit"`,
-		`id="overview-config"`, `id="overview-revision"`, `id="overview-ready"`,
-		`id="overview-ready-reason"`, `id="overview-telemetry"`, `id="overview-inventory"`,
-		`id="overview-topology-row"`, `id="overview-topology"`, `id="overview-error"`,
-		`id="overview-telemetry-error"`, `id="overview-inventory-error"`,
+		`id="audit_reason"`, `id="save"`, `id="reload"`, `id="revision"`, `id="audit"`,
+		`id="overview-card"`, `id="refresh-status"`, `id="access-badge"`,
+		`id="overview-refreshed"`, `id="overview-config"`, `id="overview-health"`,
+		`id="overview-revision"`, `id="overview-ready"`, `id="overview-ready-cell"`,
+		`id="overview-ready-reason"`, `id="overview-telemetry-item"`,
+		`id="overview-telemetry-state"`, `id="overview-telemetry"`, `id="overview-inventory-item"`,
+		`id="overview-inventory-state"`, `id="overview-inventory"`,
+		`id="overview-topology-row"`, `id="overview-topology"`,
+		`id="overview-form-policy-row"`, `id="overview-form-policy"`,
+		`id="overview-error"`, `id="overview-telemetry-error"`, `id="overview-inventory-error"`,
+		`id="settings-readonly"`, `id="settings-readonly-note"`, `id="audit-card"`,
 	}
 	for _, fragment := range requiredIDs {
 		if !strings.Contains(index, fragment) {
@@ -186,16 +192,25 @@ func TestUIAssetsAreOfflineAndInjectionSafe(t *testing.T) {
 		`tabindex="-1"`,
 		`<fieldset id="settings-fields"`,
 		`for="margin"`, `for="max_age"`, `for="w_interference"`, `for="w_gap"`, `for="w_packing"`,
+		`for="audit_reason"`, `maxlength="200"`, `id="audit_reason-help"`,
 		`process-local; resets on restart`,
 		`aria-labelledby="overview-title"`,
 		`id="overview-persistence"`,
+		`aria-controls="overview-card audit-card"`,
+		`aria-describedby="overview-telemetry-error"`,
+		`aria-describedby="overview-inventory-error"`,
+		`<th scope="col" id="audit-col-reason">Reason</th>`,
 		`<th scope="col" id="audit-col-changes">Changes</th>`,
-		`colspan="5"`,
+		`colspan="6"`,
+		`Metrics remain on the scheduling API listener, not this admin listener.`,
 	}
 	for _, fragment := range requiredMarkup {
 		if !strings.Contains(index, fragment) {
 			t.Errorf("index.html is missing %s", fragment)
 		}
+	}
+	if strings.Contains(index, `href="/metrics"`) {
+		t.Error("index.html links to /metrics on the admin listener")
 	}
 
 	js := assets["app.js"]
@@ -218,11 +233,23 @@ func TestUIAssetsAreOfflineAndInjectionSafe(t *testing.T) {
 		"If-Match", "X-Audit-Reason", "error.status === 409",
 		"Your edits are kept", "confirmRiskyChanges", "window.confirm",
 		"disable the gate", "set max sample age to 0",
-		"item.changes", "cell-label",
+		"item.changes", "item.reason", "cell-label",
+		"refreshStatus", "Refresh status", "refreshOverview", "renderAudit",
+		"beforeunload", "confirmDiscard", "Discard unsaved changes",
+		"normalizeReason", "can_write", "form_policy", "renderAccess",
+		"formatWeightSummary", "formatDurationMs", "formatTopology", "formatFormPolicy",
+		"overviewTelemetryState", "overviewInventoryState", "overviewHealth",
+		"has-error", "overviewFormPolicy", "overviewRefreshed",
 	} {
 		if !strings.Contains(js, required) {
 			t.Errorf("app.js is missing %q", required)
 		}
+	}
+	if strings.Contains(js, "operator console") {
+		t.Error("app.js still hardcodes the operator console audit reason")
+	}
+	if strings.Contains(js, `"X-Audit-Reason": "operator console"`) {
+		t.Error("app.js still hardcodes the audit reason header")
 	}
 	// Conflict handling must keep the current local edits instead of refilling
 	// the form from the server response.
@@ -253,7 +280,14 @@ func TestUIAssetsAreOfflineAndInjectionSafe(t *testing.T) {
 		"[hidden]",
 		"prefers-reduced-motion",
 		`input[role="switch"]`,
+		"input[type=\"text\"]",
 		".overview-grid",
+		".card-tools",
+		".overview-item.has-error",
+		".overview-error",
+		".reason-field",
+		`.badge[data-state="error"]`,
+		`.badge[data-state="readonly"]`,
 		".cell-label",
 		".status:focus",
 	} {

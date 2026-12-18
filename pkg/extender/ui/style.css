@@ -143,19 +143,6 @@ h1 {
   font-size: 0.92rem;
 }
 
-.back {
-  padding: 0.4rem 0.7rem;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--card);
-  color: var(--link);
-  font-size: 0.85rem;
-  font-weight: 600;
-  text-decoration: none;
-}
-
-.back:hover { background: var(--accent-soft); }
-
 .content {
   max-width: 980px;
   margin: 0 auto;
@@ -225,6 +212,23 @@ h3 {
   font-size: 0.78rem;
 }
 
+.card-tools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.card-tools button {
+  min-inline-size: 0;
+  padding: 0.4rem 0.75rem;
+  font-size: 0.8rem;
+}
+
+#overview-refreshed {
+  font-variant-numeric: tabular-nums;
+}
+
 .note {
   margin: 0 0 1rem;
   color: var(--muted);
@@ -246,6 +250,18 @@ h3 {
   border: 1px solid var(--line);
   border-radius: 10px;
   background: var(--surface);
+}
+
+.overview-item.has-error {
+  border-color: var(--error);
+}
+
+.overview-item dd .overview-error {
+  flex-basis: 100%;
+}
+
+.overview-card-error {
+  margin-top: 0.75rem;
 }
 
 .overview-item dt {
@@ -297,6 +313,18 @@ h3 {
 }
 
 .badge[data-state="pending"] {
+  border-color: transparent;
+  background: var(--warn-soft);
+  color: var(--warn);
+}
+
+.badge[data-state="error"] {
+  border-color: transparent;
+  background: var(--error-soft);
+  color: var(--error);
+}
+
+.badge[data-state="readonly"] {
   border-color: transparent;
   background: var(--warn-soft);
   color: var(--warn);
@@ -361,7 +389,8 @@ h3 {
 }
 
 input[type="password"],
-input[type="number"] {
+input[type="number"],
+input[type="text"] {
   inline-size: 100%;
   min-inline-size: 0;
   padding: 0.56rem 0.7rem;
@@ -377,7 +406,8 @@ input[type="number"] {
 input[type="password"]::placeholder { color: var(--muted); opacity: 0.75; }
 
 input[type="password"]:focus,
-input[type="number"]:focus {
+input[type="number"]:focus,
+input[type="text"]:focus {
   outline: none;
   border-color: var(--accent);
   box-shadow: 0 0 0 3px var(--focus-ring);
@@ -503,6 +533,8 @@ input:disabled {
 }
 
 .section-hint { margin-bottom: 0.7rem; }
+
+.reason-field { margin-top: 0.9rem; }
 
 .weight-total {
   color: var(--muted);
@@ -631,6 +663,9 @@ td:last-child {
 
 .cell-value { min-inline-size: 0; }
 
+td:nth-child(4) .cell-value { overflow-wrap: anywhere; }
+td:nth-child(5) .cell-value { white-space: nowrap; }
+
 .empty-cell,
 .empty-cell:last-child {
   padding: 1.1rem 0.5rem;
@@ -660,6 +695,12 @@ td:last-child {
   .connect-form .field { flex-basis: 100%; }
   .connect-actions { inline-size: 100%; }
   .connect-actions button { flex: 1 1 0; }
+
+  .card-tools {
+    inline-size: 100%;
+    justify-content: flex-start;
+  }
+  .card-tools button { flex: 1 1 auto; }
 
   .switch-row { align-items: flex-start; }
 
@@ -716,6 +757,8 @@ td:last-child {
   }
 
   .cell-value { overflow-wrap: anywhere; }
+  td:nth-child(4) .cell-value,
+  td:nth-child(5) .cell-value { white-space: normal; }
 
   td.empty-cell {
     display: block;
