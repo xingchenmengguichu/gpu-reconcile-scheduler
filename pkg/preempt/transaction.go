@@ -124,6 +124,9 @@ func executeLocked(tx *execute.Tx, req Request, plan VictimPlan, placement model
 	if req.Pod.ID == "" || req.Pod.Slices < 0 || req.Pod.MemoryMiB < 0 || req.Pod.Priority < 0 || req.Pod.DeadlineMillis < 0 {
 		return ExecutionResult{}, fmt.Errorf("%w: incoming pod has invalid fields", ErrNotFeasible)
 	}
+	if !validRequestClocks(req) {
+		return ExecutionResult{}, fmt.Errorf("%w: request has an invalid clock", ErrNotFeasible)
+	}
 
 	byLease := make(map[string]Victim, len(req.Victims))
 	for _, victim := range req.Victims {
@@ -145,6 +148,18 @@ func executeLocked(tx *execute.Tx, req Request, plan VictimPlan, placement model
 		victim, ok := byLease[leaseID]
 		if !ok {
 			return ExecutionResult{}, fmt.Errorf("%w: planned victim %q is not in the request", ErrInvalidVictim, leaseID)
+		}
+		if !validProtection(victim.Protection) {
+			return ExecutionResult{}, fmt.Errorf("%w: victim %q has unknown protection %q", ErrInvalidVictim, leaseID, victim.Protection)
+		}
+		if !validVictimClocks(req, victim) {
+			return ExecutionResult{}, fmt.Errorf("%w: victim %q has an invalid start clock", ErrInvalidVictim, leaseID)
+		}
+		if victim.Protection == ProtectionNever {
+			return ExecutionResult{}, fmt.Errorf("%w: victim %q is protected (never)", ErrInvalidVictim, leaseID)
+		}
+		if recentVictim(req, victim) {
+			return ExecutionResult{}, fmt.Errorf("%w: victim %q is still inside its minimum runtime", ErrInvalidVictim, leaseID)
 		}
 		if victim.CardID != "" && victim.CardID != placement.CardID {
 			return ExecutionResult{}, fmt.Errorf("%w: victim %q is on card %q, not %q", ErrInvalidVictim, leaseID, victim.CardID, placement.CardID)
