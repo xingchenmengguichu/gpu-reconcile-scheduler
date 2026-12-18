@@ -178,6 +178,11 @@ Invariants:
    card and actual leases, and restores the lease snapshot and directory
    capacity if an eviction or bind fails. Transaction counters and events are
    buffered and flushed only when the transaction succeeds.
+   Optional victim `Never` protection is never selected; `BestEffort` victims
+   sort after normal victims and are used only when normal victims cannot close
+   the deficit; a positive `MinRuntimeMillis` requires a valid clock and skips
+   victims with `NowMillis - StartMillis < MinRuntimeMillis`. Zero/unset fields
+   preserve the legacy ordering and selection exactly (ADR 0006).
 
 Same-host shared-journal writers serialize through the advisory lock and the
 monotonic revision check: `Admit` reloads under the lock and writes only an
@@ -338,6 +343,8 @@ its device, pool, and generation all match the current pool.
 | `lease.Journal.Save` | \(O(L)\) full JSON rewrite per admission | append/compaction if the lease count grows |
 | `dra.Allocator.Allocate` | \(O(V \log V)\) candidate build/sort | index only if profiling requires it |
 | `topology.Rank` (opt-in) | \(O(C \log C + CP)\) for \(C\) candidates and \(P\) peers, bounded by \(CP \le 10^7\) | no index unless a caller requires it |
+| `scheduling.Policy.Score` (opt-in) | base parity path when weights are zero; analysis \(O(C + \text{cards})\) plus policy sort \(O(C \log C)\) when enabled | no index unless a caller requires it |
+| `partitionlayout.PlanRepartition` (planner-only) | bounded subset search over eligible candidates, ≤ `MaxRepartitionCandidates=20` and `MaxSearchSteps=1<<20`; fail-closed beyond limits | exact search only for small layouts; no runtime device integration |
 
 The planned column is not a claim about current performance; it is the target
 of the optimization batch, which must preserve deterministic outputs and be
@@ -386,6 +393,29 @@ endpoints, candidates, and peers; 100,000 links; 128-byte labels; and at most
 \(10^7\) candidate-peer pairs per rank. This is a local logical model, not
 fabric discovery, bandwidth measurement, collective-communication awareness,
 or real-cluster validation.
+
+`pkg/topology` also exposes deterministic aggregate-capacity proxies over a
+card inventory and the declared hierarchy (`AnalyzePlacement(s)`): post-placement
+residual slice/memory ratios on the card and node/switch/rack/domain, plus a
+stranded-memory proxy for residual blocks too small to fit the same pod shape.
+These are coarse capacity proxies, not allocation-hole maps or hardware
+measurements. `pkg/scheduling.Policy` blends the legacy base score \(B \in
+[0,100]\) with normalized fragmentation \(F\) and topology headroom \(T\) only
+when explicit weights \(w_F,w_T\) are positive:
+
+\[
+\mathrm{score} = \operatorname{clamp}_{0,100}\left(
+\frac{w_b B + w_F F + w_T T}{w_b + w_F + w_T}\right)\quad (w_b>0),
+\qquad
+\frac{w_F F + w_T T}{w_F + w_T}\quad (w_b=0),
+\]
+
+where \(w_b\) is the base scoring weight total. When both opt-in weights are
+zero or absent, the legacy scorer path is used unchanged (exact scores and
+card-ID tie-break) and topology is not consulted; invalid weights or missing
+topology mappings fail closed. Topology JSON loading is strict (unknown,
+duplicate, or trailing input rejected), and no implicit peer/group or hardware
+inference is performed.
 
 ## 11. Reproduce
 

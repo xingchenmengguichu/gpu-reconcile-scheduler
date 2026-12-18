@@ -19,6 +19,7 @@ go run ./cmd/gpu-reconcile-scheduler <command> [flags]
 | `telemetry collect` | Parse an `nvidia-smi` CSV into a snapshot file. |
 | `alert-sink` | Receive Alertmanager webhooks for the local demo. |
 | `config validate` | Parse a JSON configuration file, reject unknown fields, and validate values. |
+| `topology validate` | Strictly decode a topology JSON declaration and report endpoint/link counts without changing state. |
 | `audit` | Read a JSON snapshot and check capacity invariants A1-A4 without mutating any store. |
 | `backup` | Create, verify, or restore an offline journal and optional audit-log backup with a SHA-256 manifest. |
 | `recover` | Restore a lease journal against a telemetry snapshot, reclaim idle leases, and save the post-reclaim journal. |
@@ -47,15 +48,27 @@ The extender accepts `-tls-cert`/`-tls-key` together and an optional
 authentication. The metrics and probe endpoints stay open. Setting
 `-telemetry-snapshot` or `-telemetry-dir` enables the standard kube-scheduler
 extender protocol under `/extender`; `-pod-inventory` adds the UID-to-card view
-used for meta victims in preempt. An admin listener (`-admin-addr` plus
-`-admin-token`) serves the operator console, the config/audit API, and
-`POST /admin/telemetry` for per-node snapshot ingestion. `-admin-ingest-token`
-(environment `EXTENDER_ADMIN_INGEST_TOKEN`) is an optional ingest-only token
-that requires `-admin-addr`; without it the admin token also accepts
-telemetry. Add `-admin-tls-cert`/`-admin-tls-key` together with `-admin-addr`
-to serve that listener over TLS (the default remains HTTP). `telemetry collect
--push-ca <pem>` adds a private CA bundle for an `https://` `-push-url`. See
-[kube-scheduler extender](kube-scheduler-extender.md).
+used for meta victims in preempt. `-require-telemetry` makes `/readyz` return
+503 when no telemetry source is configured; `/readyz` also returns 503 when
+every configured snapshot card is stale under `-max-age`. An admin listener
+(`-admin-addr` plus `-admin-token`) serves the operator console, the
+config/audit/overview API, and `POST /admin/telemetry` for per-node snapshot
+ingestion. `-admin-ingest-token` (environment `EXTENDER_ADMIN_INGEST_TOKEN`)
+is an optional ingest-only token that requires `-admin-addr`; without it the
+admin token also accepts telemetry. Add
+`-admin-tls-cert`/`-admin-tls-key` together with `-admin-addr` to serve that
+listener over TLS (the default remains HTTP).
+
+Extender scoring flags are `-reconcile-enabled`, `-interference-weight`,
+`-gap-weight`, and `-packing-weight`; each explicitly supplied flag overrides
+the corresponding `-config` field. Opt-in topology policy flags are
+`-topology-file`, `-fragmentation-weight`, and `-topology-weight` (defaults 0
+disable the policy and preserve legacy scoring exactly). The topology file is
+validated strictly at startup; missing/partial mappings fail closed when a
+policy weight is positive. `telemetry collect -push-ca <pem>` adds a private
+CA bundle for an `https://` `-push-url`. `serve-etcd` remains a separate image
+entrypoint for etcd-mode admission, invoked by the Helm chart rather than a
+subcommand of this binary. See [kube-scheduler extender](kube-scheduler-extender.md).
 
 ## Configuration file
 
@@ -68,15 +81,22 @@ Go duration string or an integer nanosecond count.
   "cluster": {"nodes": 1, "cards_per_node": 8, "memory_mib": 24576, "slice_count": 4},
   "telemetry": {"max_age": "10s", "sample_interval": "1s"},
   "reconcile": {"enabled": true, "margin_mib": 512},
-  "scoring": {"interference_weight": 1.0, "gap_weight": 1.0, "packing_weight": 0.5}
+  "scoring": {"interference_weight": 1.0, "gap_weight": 1.0, "packing_weight": 0.5},
+  "topology": {"file": "/etc/gpu-reconcile/topology.json", "fragmentation_weight": 0, "topology_weight": 0}
 }
 ```
 
 `config validate` prints the normalized configuration on success. The extender
 loads the same file with `-config` at startup: the file supplies the margin,
-max age, gate switch, and scoring weights, and an explicit flag
-(`-margin-mib`, `-max-age`) wins over the file. Runtime changes after startup
-go through the operator console's `/admin/config`, not a file reload.
+max age, gate switch, scoring weights, and optional topology policy; explicit
+flags win per field over the file. Helm `extender.*` values render the
+corresponding flags, with `extraArgs` appended last. Runtime base-weight/gate
+changes after startup go through the operator console's `/admin/config` and are
+process-local, not a file reload; topology policy is startup-only. `cluster.*`
+and `telemetry.sample_interval` are documented/offline configuration fields, not
+consumed by the HTTP extender or admission service at runtime. `topology
+validate -file topology.json` validates the strict topology declaration (and
+MCP exposes the same check as `validate_topology`).
 
 ## Capacity audit
 

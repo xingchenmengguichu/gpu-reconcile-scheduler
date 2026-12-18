@@ -80,6 +80,18 @@ browser tab's session storage, not in a cookie or the page source.
   built with DOM text nodes (`textContent`), never HTML injection; values from
   the API are rendered as text. The audit table shows newest entries first and
   an explicit empty state. Status messages use a live region (`role="status"`).
+- **Overview and concurrency.** The read-only Runtime status card loads
+  `GET /admin/overview`: effective config/revision, readiness, telemetry
+  source/age/fresh/stale counts or last error, inventory state, and optional
+  topology policy summary. It never renders tokens. `GET /admin/config`
+  returns an ETag revision and the UI sends `If-Match` with each partial PUT;
+  a concurrent change returns `409`, keeps local edits, and asks the operator
+  to Reload. Older clients that omit `If-Match` keep unconditional behavior.
+  The UI sends a bounded `X-Audit-Reason` note; audit entries render changed
+  old/new values and the reason. Disabling the gate or setting
+  `max_age_ms=0` requires explicit confirmation. Runtime changes are
+  process-local and reset on restart; they are never persisted or replicated
+  by this console.
 
 ## API
 
@@ -90,19 +102,30 @@ curl -s -H "Authorization: Bearer $EXTENDER_ADMIN_TOKEN" \
 curl -s -X PUT \
   -H "Authorization: Bearer $EXTENDER_ADMIN_TOKEN" \
   -H 'Content-Type: application/json' \
+  -H 'If-Match: "1"' \
+  -H 'X-Audit-Reason: margin rollback' \
   -d '{"margin_mib":256}' \
   http://127.0.0.1:8081/admin/config
+
+curl -s -H "Authorization: Bearer $EXTENDER_ADMIN_TOKEN" \
+  http://127.0.0.1:8081/admin/overview
 
 curl -s -H "Authorization: Bearer $EXTENDER_ADMIN_TOKEN" \
   http://127.0.0.1:8081/admin/audit
 ```
 
-`GET /admin/config` returns the current revision and settings. `PUT` accepts a
-partial JSON object; unknown fields are rejected by the decoder. The audit ring
-holds the last 100 entries. Audit entries record the fixed actor `admin`; a
+`GET /admin/config` returns the current revision and settings plus an ETag.
+`PUT` accepts a partial JSON object; unknown fields are rejected by the
+decoder. Optional `If-Match` accepts a revision in ETag form and returns `409`
+with the current ETag when it does not match; omitting it keeps legacy
+unconditional behavior. `X-Audit-Reason` is sanitized and bounded. The audit
+ring holds the last 100 entries and records per-field old/new values for
+changed non-secret settings. Audit entries record the fixed actor `admin`; a
 client-supplied `X-Operator` header is ignored rather than trusted for
-attribution. Admin listener bind/TLS load failures abort extender startup, and
-a runtime admin listener failure stops the process instead of leaving a
+attribution. `GET /admin/overview` is admin-token-only and returns read-only
+runtime, readiness, telemetry, inventory, and optional topology summary
+without secrets. Admin listener bind/TLS load failures abort extender startup,
+and a runtime admin listener failure stops the process instead of leaving a
 partially available console.
 
 ## Security
@@ -130,7 +153,9 @@ partially available console.
 - The console is an operator convenience, not a multi-tenant control plane. It
   has no per-user identity or role model; audit attribution is the fixed
   `admin` actor (the `X-Operator` header is not trusted), and admin bind/TLS
-  configuration errors fail startup.
+  configuration errors fail startup. Runtime configuration is process-local
+  and resets on restart; there is no durable or cross-replica configuration
+  store (G-105 open).
 - Console assets are served with a self-only Content-Security-Policy (no inline
   script or style, no external origins), `X-Content-Type-Options: nosniff`,
   `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and
