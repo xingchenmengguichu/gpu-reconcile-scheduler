@@ -25,8 +25,9 @@ func runExtender(args []string, stderr io.Writer) int {
 	tlsKey := fs.String("tls-key", "", "TLS key file; requires -tls-cert")
 	authToken := fs.String("auth-token", os.Getenv("EXTENDER_AUTH_TOKEN"), "shared bearer token; empty disables authentication")
 	adminAddr := fs.String("admin-addr", "", "admin listener address; empty disables the operator console")
-	adminToken := fs.String("admin-token", os.Getenv("EXTENDER_ADMIN_TOKEN"), "admin bearer token; required with -admin-addr")
+	adminToken := fs.String("admin-token", os.Getenv("EXTENDER_ADMIN_TOKEN"), "admin bearer token; required with -admin-addr unless -admin-auth-config is set")
 	adminIngestToken := fs.String("admin-ingest-token", os.Getenv("EXTENDER_ADMIN_INGEST_TOKEN"), "optional ingest-only bearer token; requires -admin-addr and falls back to -admin-token")
+	adminAuthConfig := fs.String("admin-auth-config", "", "strict JSON file with named admin identities {identities:[{name,role,token}]}; requires -admin-addr and is additive with legacy tokens")
 	adminTLSCert := fs.String("admin-tls-cert", "", "TLS certificate for the admin listener; requires -admin-tls-key and -admin-addr")
 	adminTLSKey := fs.String("admin-tls-key", "", "TLS key for the admin listener; requires -admin-tls-cert and -admin-addr")
 	snapshot := fs.String("telemetry-snapshot", "", "telemetry snapshot enabling the standard kube-scheduler extender at /extender")
@@ -49,8 +50,16 @@ func runExtender(args []string, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "both -tls-cert and -tls-key are required for TLS")
 		return 2
 	}
-	if (*adminAddr == "") != (*adminToken == "") {
+	if *adminAddr == "" && *adminToken != "" {
 		fmt.Fprintln(stderr, "both -admin-addr and -admin-token are required together")
+		return 2
+	}
+	if *adminAuthConfig != "" && *adminAddr == "" {
+		fmt.Fprintln(stderr, "-admin-auth-config requires -admin-addr")
+		return 2
+	}
+	if *adminAddr != "" && *adminToken == "" && *adminAuthConfig == "" {
+		fmt.Fprintln(stderr, "both -admin-addr and -admin-token are required together; -admin-auth-config may replace -admin-token")
 		return 2
 	}
 	if *adminIngestToken != "" && *adminAddr == "" {
@@ -187,6 +196,7 @@ func runExtender(args []string, stderr io.Writer) int {
 		AdminAddr:           *adminAddr,
 		AdminToken:          *adminToken,
 		AdminIngestToken:    *adminIngestToken,
+		AdminAuthConfig:     *adminAuthConfig,
 		AdminTLSCert:        *adminTLSCert,
 		AdminTLSKey:         *adminTLSKey,
 		TelemetrySnapshot:   *snapshot,

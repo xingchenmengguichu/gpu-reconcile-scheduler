@@ -47,6 +47,58 @@
 {{- if and .Values.admin.ingestTokenKey (not .Values.admin.enabled) }}
 {{- fail "admin.ingestTokenKey requires admin.enabled=true" }}
 {{- end }}
+{{- $rawAdminAuthMount := .Values.admin.authConfigMountPath }}
+{{- $adminAuthMountPath := "" }}
+{{- if $rawAdminAuthMount }}{{- $adminAuthMountPath = clean $rawAdminAuthMount }}{{- end }}
+{{- $adminAuthConfigPath := "" }}
+{{- if and .Values.admin.authConfigSecret $adminAuthMountPath .Values.admin.authConfigKey }}
+{{- $adminAuthConfigPath = clean (printf "%s/%s" $adminAuthMountPath .Values.admin.authConfigKey) }}
+{{- end }}
+{{- if and .Values.admin.authConfigSecret (not .Values.admin.enabled) }}
+{{- fail "admin.authConfigSecret requires admin.enabled=true" }}
+{{- end }}
+{{- if and .Values.admin.authConfigSecret .Values.admin.existingSecret }}
+{{- fail "admin.existingSecret and admin.authConfigSecret are mutually exclusive" }}
+{{- end }}
+{{- if and .Values.admin.authConfigSecret .Values.admin.ingestTokenKey }}
+{{- fail "admin.ingestTokenKey requires admin.existingSecret and is mutually exclusive with admin.authConfigSecret" }}
+{{- end }}
+{{- if and .Values.admin.authConfigSecret .Values.admin.tokenKey (ne (toString .Values.admin.tokenKey) "token") }}
+{{- fail "admin.tokenKey requires admin.existingSecret and is mutually exclusive with admin.authConfigSecret" }}
+{{- end }}
+{{- if .Values.admin.authConfigSecret }}
+{{- if or (eq $adminAuthMountPath "") (not (hasPrefix "/" $adminAuthMountPath)) }}
+{{- fail "admin.authConfigMountPath must be an absolute path" }}
+{{- end }}
+{{- if eq (toString .Values.admin.authConfigKey) "" }}
+{{- fail "admin.authConfigKey is required with admin.authConfigSecret" }}
+{{- end }}
+{{- if or (contains "/" (toString .Values.admin.authConfigKey)) (contains "\\" (toString .Values.admin.authConfigKey)) (eq (toString .Values.admin.authConfigKey) ".") (eq (toString .Values.admin.authConfigKey) "..") }}
+{{- fail "admin.authConfigKey must be a single file name" }}
+{{- end }}
+{{- if .Values.tls.enabled }}
+{{- if or (eq $adminAuthMountPath "/etc/extender-tls") (hasPrefix "/etc/extender-tls/" $adminAuthMountPath) (hasPrefix (printf "%s/" $adminAuthMountPath) "/etc/extender-tls") }}
+{{- fail "admin.authConfigMountPath must not collide with the /etc/extender-tls mount" }}
+{{- end }}
+{{- end }}
+{{- if .Values.admin.tls.enabled }}
+{{- if or (eq $adminAuthMountPath "/etc/extender-admin-tls") (hasPrefix "/etc/extender-admin-tls/" $adminAuthMountPath) (hasPrefix (printf "%s/" $adminAuthMountPath) "/etc/extender-admin-tls") }}
+{{- fail "admin.authConfigMountPath must not collide with the /etc/extender-admin-tls mount" }}
+{{- end }}
+{{- end }}
+{{- if $useAdminTelemetryDir }}
+{{- $adminTelemetryClean := clean $adminTelemetryDir }}
+{{- if or (eq $adminAuthMountPath $adminTelemetryClean) (hasPrefix (printf "%s/" $adminTelemetryClean) $adminAuthMountPath) (hasPrefix (printf "%s/" $adminAuthMountPath) $adminTelemetryClean) }}
+{{- fail "admin.authConfigMountPath must not equal, contain, or be nested under admin.telemetryDir" }}
+{{- end }}
+{{- end }}
+{{- if .Values.config.existingConfigMap }}
+{{- $configMountClean := clean .Values.config.mountPath }}
+{{- if or (eq $adminAuthMountPath $configMountClean) (hasPrefix (printf "%s/" $adminAuthMountPath) $configMountClean) (hasPrefix (printf "%s/" $configMountClean) $adminAuthMountPath) }}
+{{- fail "admin.authConfigMountPath must not collide with config.mountPath" }}
+{{- end }}
+{{- end }}
+{{- end }}
 {{- $rawMountPath := .Values.admission.persistence.mountPath }}
 {{- $mountPath := "" }}
 {{- if $rawMountPath }}{{- $mountPath = clean $rawMountPath }}{{- end }}
@@ -304,7 +356,7 @@ spec:
           {{- else if .Values.admission.enabled }}
           command: ["/usr/local/bin/gpu-reconcile-scheduler", "serve"]
           {{- end }}
-          {{- if or .Values.auth.existingSecret .Values.admin.enabled $etcdEnabled }}
+          {{- if or .Values.auth.existingSecret (and .Values.admin.enabled (not .Values.admin.authConfigSecret)) $etcdEnabled }}
           env:
             {{- if $etcdEnabled }}
             - name: POD_NAME
@@ -332,6 +384,7 @@ spec:
                   key: {{ .Values.auth.key }}
             {{- end }}
             {{- if .Values.admin.enabled }}
+            {{- if not .Values.admin.authConfigSecret }}
             - name: EXTENDER_ADMIN_TOKEN
               valueFrom:
                 secretKeyRef:
@@ -343,6 +396,7 @@ spec:
                 secretKeyRef:
                   name: {{ required "admin.existingSecret is required when admin.enabled is true" .Values.admin.existingSecret }}
                   key: {{ .Values.admin.ingestTokenKey }}
+            {{- end }}
             {{- end }}
             {{- end }}
           {{- end }}
@@ -492,6 +546,9 @@ spec:
             {{- end }}
             {{- if .Values.admin.enabled }}
             - -admin-addr=:{{ .Values.admin.port }}
+            {{- if .Values.admin.authConfigSecret }}
+            - -admin-auth-config={{ $adminAuthConfigPath }}
+            {{- end }}
             {{- if .Values.admin.tls.enabled }}
             - -admin-tls-cert=/etc/extender-admin-tls/tls.crt
             - -admin-tls-key=/etc/extender-admin-tls/tls.key
@@ -536,7 +593,7 @@ spec:
           {{- end }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
-          {{- if or .Values.tls.enabled .Values.extraVolumeMounts .Values.config.existingConfigMap $useAdminTelemetryDir .Values.admin.tls.enabled (and .Values.admission.enabled (or (not $etcdEnabled) .Values.admission.authConfigSecret .Values.admission.etcd.tls.enabled)) }}
+          {{- if or .Values.tls.enabled .Values.extraVolumeMounts .Values.config.existingConfigMap $useAdminTelemetryDir .Values.admin.tls.enabled .Values.admin.authConfigSecret (and .Values.admission.enabled (or (not $etcdEnabled) .Values.admission.authConfigSecret .Values.admission.etcd.tls.enabled)) }}
           volumeMounts:
             {{- if .Values.tls.enabled }}
             - name: tls
@@ -546,6 +603,11 @@ spec:
             {{- if .Values.admin.tls.enabled }}
             - name: admin-tls
               mountPath: /etc/extender-admin-tls
+              readOnly: true
+            {{- end }}
+            {{- if .Values.admin.authConfigSecret }}
+            - name: admin-auth-config
+              mountPath: {{ $adminAuthMountPath }}
               readOnly: true
             {{- end }}
             {{- if and .Values.admission.enabled (not $etcdEnabled) }}
@@ -592,6 +654,14 @@ spec:
         - name: admin-tls
           secret:
             secretName: {{ required "admin.tls.secretName is required when admin.tls.enabled is true" .Values.admin.tls.secretName }}
+        {{- end }}
+        {{- if .Values.admin.authConfigSecret }}
+        - name: admin-auth-config
+          secret:
+            secretName: {{ .Values.admin.authConfigSecret }}
+            items:
+              - key: {{ .Values.admin.authConfigKey }}
+                path: {{ .Values.admin.authConfigKey }}
         {{- end }}
         {{- if and .Values.admission.enabled (not $etcdEnabled) }}
         - name: admission-data

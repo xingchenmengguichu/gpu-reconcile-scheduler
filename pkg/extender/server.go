@@ -48,6 +48,12 @@ type Options struct {
 	// cannot read audit or change configuration. Empty keeps AdminToken for
 	// ingestion as well. It requires AdminAddr.
 	AdminIngestToken string
+	// AdminAuthConfig optionally points to a strict JSON file with static named
+	// admin identities: {"identities":[{"name":"ops","role":"operator","token":"..."}]}.
+	// It requires AdminAddr and allows AdminToken to be empty. When legacy
+	// tokens are also set, the credentials form an additive union; duplicate
+	// tokens across the union fail startup. It is read once at startup.
+	AdminAuthConfig string
 	// AdminTLSCert/AdminTLSKey optionally serve the admin listener over TLS.
 	// They are required together and valid only when AdminAddr is set.
 	AdminTLSCert string
@@ -174,8 +180,14 @@ func Run(opts Options) error {
 		return fmt.Errorf("extender: -telemetry-snapshot and -telemetry-dir are mutually exclusive")
 	}
 
-	if (opts.AdminAddr == "") != (opts.AdminToken == "") {
+	if opts.AdminAddr == "" && opts.AdminToken != "" {
 		return fmt.Errorf("extender: -admin-addr and -admin-token are required together")
+	}
+	if opts.AdminAddr == "" && opts.AdminAuthConfig != "" {
+		return fmt.Errorf("extender: -admin-auth-config requires -admin-addr")
+	}
+	if opts.AdminAddr != "" && opts.AdminToken == "" && opts.AdminAuthConfig == "" {
+		return fmt.Errorf("extender: -admin-addr requires -admin-token or -admin-auth-config")
 	}
 	if opts.AdminIngestToken != "" && opts.AdminAddr == "" {
 		return fmt.Errorf("extender: -admin-ingest-token requires -admin-addr")
@@ -186,12 +198,28 @@ func Run(opts Options) error {
 	if opts.AdminTLSCert != "" && opts.AdminAddr == "" {
 		return fmt.Errorf("extender: -admin-tls-cert and -admin-tls-key require -admin-addr")
 	}
+	var adminHandler http.Handler
+	if opts.AdminAddr != "" {
+		if opts.AdminAuthConfig != "" {
+			authConfig, err := LoadAdminAuthConfig(opts.AdminAuthConfig)
+			if err != nil {
+				return fmt.Errorf("extender: admin auth config: %w", err)
+			}
+			authMux, err := handler.AdminMuxWithAuthConfig(authConfig, opts.AdminToken, opts.AdminIngestToken)
+			if err != nil {
+				return fmt.Errorf("extender: admin auth config: %w", err)
+			}
+			adminHandler = authMux
+		} else {
+			adminHandler = handler.AdminMuxWithIngestToken(opts.AdminToken, opts.AdminIngestToken)
+		}
+	}
 	var admin *http.Server
 	var adminListener net.Listener
 	if opts.AdminAddr != "" {
 		admin = &http.Server{
 			Addr:              opts.AdminAddr,
-			Handler:           handler.AdminMuxWithIngestToken(opts.AdminToken, opts.AdminIngestToken),
+			Handler:           adminHandler,
 			ReadHeaderTimeout: 5 * time.Second,
 			ReadTimeout:       10 * time.Second,
 			WriteTimeout:      10 * time.Second,
@@ -325,6 +353,15 @@ func (h *Handler) ConfigureFormPolicy(policy feasibility.FormPolicy) error {
 	}
 	h.checker.FormPolicy = policy
 	return nil
+}
+
+// formPolicyName reports the effective startup card form policy for read-only
+// overview output. Zero and legacy both use the legacy behavior.
+func (h *Handler) formPolicyName() string {
+	if h.checker.FormPolicy == feasibility.FormPolicyStrict {
+		return string(feasibility.FormPolicyStrict)
+	}
+	return string(feasibility.FormPolicyLegacy)
 }
 
 func (h *Handler) policyEnabled() bool { return h.policyWeights.Enabled() }
