@@ -129,8 +129,8 @@ func TestReadinessRequiresLeaseOwnedCardUnderOwnership(t *testing.T) {
 func TestNewHandlerValidatesGateValues(t *testing.T) {
 	store := readinessTestStore(t)
 	for name, gate := range map[string]reconcile.Gate{
-		"bad-margin": reconcile.Gate{MarginMiB: -1, MaxAgeMillis: 1000},
-		"bad-maxage": reconcile.Gate{MarginMiB: 0, MaxAgeMillis: -1},
+		"bad-margin": {MarginMiB: -1, MaxAgeMillis: 1000},
+		"bad-maxage": {MarginMiB: 0, MaxAgeMillis: -1},
 	} {
 		t.Run(name, func(t *testing.T) {
 			if _, err := NewHandler(Config{Store: store, Gate: gate, AllowRequestCards: true}); err == nil {
