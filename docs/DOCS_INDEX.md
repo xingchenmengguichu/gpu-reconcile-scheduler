@@ -99,6 +99,7 @@
 
 - [`docs/rfcs/0001-leader-election-fencing.md`](rfcs/0001-leader-election-fencing.md)
 - [`docs/rfcs/0002-admission-service-integration.md`](rfcs/0002-admission-service-integration.md)
+- [`docs/rfcs/0003-etcd-audit-and-snapshot-boundary.md`](rfcs/0003-etcd-audit-and-snapshot-boundary.md)
 - [`docs/rfcs/README.md`](rfcs/README.md)
 
 ### docs/security
