@@ -84,6 +84,9 @@ func (o ServerOptions) validate() error {
 	if o.OperationTimeout < 0 {
 		return fmt.Errorf("admission: operation timeout must be >= 0")
 	}
+	if err := o.Checker.Validate(); err != nil {
+		return fmt.Errorf("admission: %w", err)
+	}
 	return nil
 }
 

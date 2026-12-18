@@ -5,6 +5,7 @@ import (
 	"math"
 	"sort"
 
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/feasibility"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/reconcile"
 )
@@ -23,6 +24,10 @@ const ReasonWouldFailGate = "would_fail_gate"
 
 // ReasonInvalidRequest is returned for a negative incoming request.
 const ReasonInvalidRequest = "invalid_request"
+
+// ReasonFormPolicy is returned when strict form policy rejects the incoming
+// request or the card state after victim release.
+const ReasonFormPolicy = feasibility.ReasonFormPolicy
 
 // Protection is an optional eviction protection class for a victim. The zero
 // value is the legacy normal class and preserves existing ordering exactly.
@@ -81,6 +86,10 @@ type Request struct {
 	// until the window passes. Negative clocks fail closed.
 	NowMillis        int64
 	MinRuntimeMillis int64
+	// FormPolicy optionally enforces Card.Form. Zero and legacy preserve the
+	// existing behavior; strict requires an exclusive full-card whole/vgpu
+	// lease after victim release and rejects empty/unknown forms.
+	FormPolicy feasibility.FormPolicy
 }
 
 // VictimPlan is an ordered victim list. Order is empty when the pod already
@@ -161,6 +170,9 @@ func Plan(req Request) VictimPlan {
 	if req.Pod.Slices < 0 || req.Pod.MemoryMiB < 0 || req.Pod.Priority < 0 || req.Gate.MarginMiB < 0 {
 		return VictimPlan{Feasible: false, Reason: ReasonInvalidRequest}
 	}
+	if err := req.FormPolicy.Validate(); err != nil {
+		return VictimPlan{Feasible: false, Reason: ReasonInvalidRequest}
+	}
 	if !validRequestClocks(req) {
 		return VictimPlan{Feasible: false, Reason: ReasonInvalidRequest}
 	}
@@ -221,6 +233,9 @@ func Plan(req Request) VictimPlan {
 	if needMemory == 0 && needSlices == 0 {
 		if req.Card.DeclaredFreeMiB < req.Pod.MemoryMiB {
 			return VictimPlan{Order: []string{}, Feasible: false, Reason: ReasonWouldFailGate}
+		}
+		if decision := feasibility.CheckFormPolicy(req.FormPolicy, req.Pod, req.Card); !decision.Admit {
+			return VictimPlan{Order: []string{}, Feasible: false, Reason: ReasonFormPolicy}
 		}
 		return VictimPlan{Order: order, Feasible: true}
 	}
@@ -336,6 +351,9 @@ func Plan(req Request) VictimPlan {
 	}
 	if after.DeclaredFreeMiB < req.Pod.MemoryMiB || after.FreeSlices() < req.Pod.Slices {
 		return VictimPlan{Order: []string{}, Feasible: false, Reason: ReasonWouldFailGate}
+	}
+	if decision := feasibility.CheckFormPolicy(req.FormPolicy, req.Pod, after); !decision.Admit {
+		return VictimPlan{Order: []string{}, Feasible: false, Reason: ReasonFormPolicy}
 	}
 	return VictimPlan{Order: order, Feasible: true}
 }

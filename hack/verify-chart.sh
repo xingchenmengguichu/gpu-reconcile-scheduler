@@ -39,7 +39,7 @@ default="$(render)"
 if grep -qE -- '(-margin-mib=|(^|[[:space:]])-max-age=)' <<<"$default"; then
   fail "default render must not hardcode margin or max-age flags"
 fi
-if grep -qE -- '(-reconcile-enabled=|-require-telemetry=|-interference-weight=|-gap-weight=|-packing-weight=)' <<<"$default"; then
+if grep -qE -- '(-reconcile-enabled=|-require-telemetry=|-interference-weight=|-gap-weight=|-packing-weight=|-form-policy=)' <<<"$default"; then
   fail "default render must not hardcode extender override flags"
 fi
 grep -q 'type: Recreate' <<<"$default" || fail "extender Deployment must use Recreate rollout"
@@ -55,6 +55,7 @@ extender_values="$(render \
   --set extender.marginMiB=256 \
   --set extender.maxAge=5s \
   --set extender.requireTelemetry=true \
+  --set extender.formPolicy=strict \
   --set extender.weights.interference=2 \
   --set extender.weights.gap=0 \
   --set extender.weights.packing=0.25)"
@@ -63,6 +64,7 @@ for expected in \
   '-margin-mib=256' \
   '-max-age=5s' \
   '-require-telemetry=true' \
+  '-form-policy=strict' \
   '-interference-weight=2' \
   '-gap-weight=0' \
   '-packing-weight=0.25'; do
@@ -79,8 +81,14 @@ grep -q -- '-max-age=0' <<<"$extender_zero_age" || fail "extender.maxAge=0 must 
 if render --set extender.marginMiB=-1 >/dev/null 2>&1; then
   fail "extender.marginMiB must reject negative values"
 fi
+if render --set extender.formPolicy=bogus >/dev/null 2>&1; then
+  fail "extender.formPolicy must reject unknown values"
+fi
 if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-token --set extender.marginMiB=256 >/dev/null 2>&1; then
   fail "admission mode must reject extender.* overrides"
+fi
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-token --set extender.formPolicy=strict >/dev/null 2>&1; then
+  fail "admission mode must reject extender.formPolicy"
 fi
 
 tmp="$(mktemp -d ./.chart-fixture.XXXXXX)"
@@ -213,6 +221,14 @@ grep -q 'name: ci-ca' <<<"$monitor_tls" || fail "ServiceMonitor CA secret missin
 
 admission="$(render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token)"
 grep -q 'command:.*serve' <<<"$admission" || fail "admission serve command missing"
+if grep -q -- '-form-policy=' <<<"$admission"; then
+  fail "default admission render must omit -form-policy"
+fi
+admission_strict="$(render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token --set admission.formPolicy=strict)"
+grep -q -- '-form-policy=strict' <<<"$admission_strict" || fail "admission.formPolicy=strict flag missing"
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token --set admission.formPolicy=bogus >/dev/null 2>&1; then
+  fail "admission.formPolicy must reject unknown values"
+fi
 grep -q 'type: Recreate' <<<"$admission" || fail "admission strategy must be Recreate"
 grep -q -- '-journal=/var/lib/gpu-reconcile/leases.json' <<<"$admission" || fail "admission journal flag missing"
 grep -q -- '-telemetry-snapshot=/etc/gpu/snapshot.json' <<<"$admission" || fail "admission snapshot flag missing"
@@ -374,6 +390,13 @@ grep -Fq -- '-etcd-endpoints=https://etcd-0:2379,https://etcd-1:2379' <<<"$etcd"
 grep -Fq -- '-etcd-prefix=ci-admission' <<<"$etcd" || fail "admission etcd prefix flag missing"
 grep -Fq -- '-etcd-ttl=10s' <<<"$etcd" || fail "admission etcd TTL flag missing"
 grep -Fq -- '-telemetry-snapshot=/etc/gpu/snapshot.json' <<<"$etcd" || fail "admission etcd snapshot flag missing"
+if grep -Fq -- '-form-policy=' <<<"$etcd"; then
+  fail "default admission etcd render must omit -form-policy"
+fi
+etcd_strict="$(render "${etcd_req[@]}" \
+  --set 'admission.etcd.endpoints[0]=https://etcd-0:2379' \
+  --set admission.formPolicy=strict)"
+grep -Fq -- '-form-policy=strict' <<<"$etcd_strict" || fail "admission etcd form policy flag missing"
 grep -Fq 'readinessProbe:' <<<"$etcd" || fail "admission etcd readiness probe missing"
 grep -Fq 'ADMISSION_AUTH_TOKEN' <<<"$etcd" || fail "admission etcd API auth env missing"
 if grep -Fq -- '-etcd-holder=' <<<"$etcd"; then

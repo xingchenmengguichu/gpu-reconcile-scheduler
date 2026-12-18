@@ -86,6 +86,10 @@ type Config struct {
 	// enabled; negative values are rejected. It is ignored when HydrateLeases
 	// is false.
 	LeaseRefresh time.Duration
+	// FormPolicy optionally enforces model.Card.Form. Zero and legacy preserve
+	// existing aggregate behavior; strict enforces exclusive full-card
+	// whole/vgpu leases and fails closed on empty/unknown forms.
+	FormPolicy feasibility.FormPolicy
 }
 
 // cycleData is stored in the framework CycleState between Filter/Reserve and
@@ -140,6 +144,7 @@ type Plugin struct {
 	weights        scoring.Weights
 	policyWeights  scheduling.Weights
 	policyTopology *topology.Topology
+	formPolicy     feasibility.FormPolicy
 	leases         *lease.Manager
 	admission      AdmissionClient
 	direct         *directAuthority
@@ -197,6 +202,7 @@ func newPluginWithMode(cfg Config, directMode bool) *Plugin {
 		now:                 cfg.Now,
 		bindFunc:            cfg.BindFunc,
 		weights:             cfg.Weights,
+		formPolicy:          cfg.FormPolicy,
 		leases:              lease.New(),
 		admission:           cfg.Admission,
 		remoteTimeout:       defaultRemoteLifecycleTimeout,
@@ -204,7 +210,10 @@ func newPluginWithMode(cfg Config, directMode bool) *Plugin {
 		hydrationEntries:    make(map[string]*liveLeaseCacheEntry),
 		hydrationGeneration: make(map[string]uint64),
 	}
-	if err := p.configureHydration(cfg, directMode); err != nil {
+	if err := cfg.FormPolicy.Validate(); err != nil {
+		p.initErr = fmt.Errorf("kubescheduler: form policy: %w", err)
+	}
+	if err := p.configureHydration(cfg, directMode); err != nil && p.initErr == nil {
 		p.initErr = err
 	}
 	if err := p.configureScoringPolicy(cfg); err != nil && p.initErr == nil {
@@ -281,9 +290,10 @@ func (p *Plugin) policyEnabled() bool { return p.policyWeights.Enabled() }
 
 func (p *Plugin) scoringPolicy() scheduling.Policy {
 	return scheduling.Policy{
-		Base:     scoring.Scorer{Weights: p.weights},
-		Weights:  p.policyWeights,
-		Topology: p.policyTopology,
+		Base:       scoring.Scorer{Weights: p.weights, FormPolicy: p.formPolicy},
+		Weights:    p.policyWeights,
+		Topology:   p.policyTopology,
+		FormPolicy: p.formPolicy,
 	}
 }
 
@@ -454,8 +464,8 @@ func (p *Plugin) newCore(cards []model.Card, nowMillis int64) *plugin.Plugin {
 			Recorder:  &evaluate.Recorder{},
 		},
 		Gate:     p.gate(nowMillis),
-		Checker:  feasibility.Checker{},
-		Scorer:   scoring.Scorer{Weights: p.weights},
+		Checker:  feasibility.Checker{FormPolicy: p.formPolicy},
+		Scorer:   scoring.Scorer{Weights: p.weights, FormPolicy: p.formPolicy},
 		BindFunc: p.bindFunc,
 	}
 }

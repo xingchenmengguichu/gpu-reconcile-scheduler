@@ -11,6 +11,8 @@ import (
 	"math"
 	"os"
 	"time"
+
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/feasibility"
 )
 
 // Config is the root configuration.
@@ -21,6 +23,10 @@ type Config struct {
 	Reconcile ReconcileConfig `json:"reconcile"`
 	Scoring   ScoringConfig   `json:"scoring"`
 	Topology  *TopologyConfig `json:"topology,omitempty"`
+	// FormPolicy optionally enforces Card.Form. Empty and "legacy" preserve
+	// the existing aggregate behavior; "strict" opts into exclusive full-card
+	// whole/vgpu leases and fails closed on empty/unknown forms.
+	FormPolicy feasibility.FormPolicy `json:"form_policy,omitempty"`
 }
 
 // ClusterConfig describes the simulated or observed cluster for documentation
@@ -183,6 +189,9 @@ func (c Config) Validate() error {
 		if math.IsInf(c.Topology.FragmentationWeight+c.Topology.TopologyWeight, 0) {
 			return fmt.Errorf("config: topology weight sum must be finite")
 		}
+	}
+	if err := c.FormPolicy.Validate(); err != nil {
+		return fmt.Errorf("config: form_policy: %w", err)
 	}
 	return nil
 }

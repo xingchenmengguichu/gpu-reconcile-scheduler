@@ -80,6 +80,9 @@ func validMemorySplit(total, free, used int64) bool {
 // result is an UnschedulableError holding the pod ID and the first reason seen
 // while scanning the cards.
 func PlanPlacements(req Request, gate reconcile.Gate, checker feasibility.Checker) ([]model.Placement, error) {
+	if err := checker.FormPolicy.Validate(); err != nil {
+		return nil, fmt.Errorf("gang: form policy: %w", err)
+	}
 	podSeen := make(map[string]struct{}, len(req.Pods))
 	for _, pod := range req.Pods {
 		if pod.Slices < 0 || pod.MemoryMiB < 0 || pod.Priority < 0 || pod.DeadlineMillis < 0 {
@@ -188,7 +191,20 @@ func ReserveWithGate(exec *execute.Executor, placements []model.Placement, pods 
 	return reserve(exec, placements, pods, &gate, checker, nowMillis)
 }
 
+// ReserveWithFormPolicy reserves every placement using the supplied card form
+// policy. Zero and legacy preserve Reserve; strict enforces exclusive
+// full-card whole/vgpu leases during the transactional commit checks.
+func ReserveWithFormPolicy(exec *execute.Executor, placements []model.Placement, pods []model.Pod, policy feasibility.FormPolicy, nowMillis int64) (Plan, error) {
+	if err := policy.Validate(); err != nil {
+		return Plan{}, fmt.Errorf("gang: form policy: %w", err)
+	}
+	return reserve(exec, placements, pods, nil, feasibility.Checker{FormPolicy: policy}, nowMillis)
+}
+
 func reserve(exec *execute.Executor, placements []model.Placement, pods []model.Pod, gate *reconcile.Gate, checker feasibility.Checker, nowMillis int64) (Plan, error) {
+	if err := checker.FormPolicy.Validate(); err != nil {
+		return Plan{}, fmt.Errorf("gang: form policy: %w", err)
+	}
 	if exec == nil || exec.Directory == nil || exec.Leases == nil {
 		return Plan{}, fmt.Errorf("gang: executor is incomplete")
 	}
@@ -229,6 +245,9 @@ func reserve(exec *execute.Executor, placements []model.Placement, pods []model.
 			}
 			if placement.CardID == "" || placement.Node != card.Node {
 				return fmt.Errorf("gang: pod %q: placement node %q does not match card %q node %q", pods[i].ID, placement.Node, placement.CardID, card.Node)
+			}
+			if decision := feasibility.CheckFormPolicy(checker.FormPolicy, pods[i], card); !decision.Admit {
+				return fmt.Errorf("gang: pod %q: card %q failed feasibility: %s", pods[i].ID, card.ID, decision.Reason)
 			}
 			if card.FreeSlices() < pods[i].Slices || card.DeclaredFreeMiB < pods[i].MemoryMiB || card.MeasuredFreeMiB < pods[i].MemoryMiB {
 				return fmt.Errorf(

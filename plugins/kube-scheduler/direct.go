@@ -148,7 +148,7 @@ func (p *Plugin) directReserve(pod model.Pod, placement model.Placement, request
 			if decision := gate.Check(pod, effective); !decision.Admit {
 				return fmt.Errorf("%w: gate: %s", errDirectInfeasible, decision.Reason)
 			}
-			if fit := (feasibility.Checker{}).Check(pod, effective); !fit.Admit {
+			if fit := (feasibility.Checker{FormPolicy: p.formPolicy}).Check(pod, effective); !fit.Admit {
 				return fmt.Errorf("%w: feasibility: %s", errDirectInfeasible, fit.Reason)
 			}
 			return nil
