@@ -21,6 +21,7 @@
 - [`docs/adr/0005-local-gap-scope.md`](adr/0005-local-gap-scope.md)
 - [`docs/adr/0006-local-identity-policy-and-archive-boundaries.md`](adr/0006-local-identity-policy-and-archive-boundaries.md)
 - [`docs/adr/0007-live-lease-form-and-dra-identity.md`](adr/0007-live-lease-form-and-dra-identity.md)
+- [`docs/adr/0008-console-roles-ownership-rate-limit-and-evidence.md`](adr/0008-console-roles-ownership-rate-limit-and-evidence.md)
 - [`docs/adr/README.md`](adr/README.md)
 - [`docs/adr/template.md`](adr/template.md)
 

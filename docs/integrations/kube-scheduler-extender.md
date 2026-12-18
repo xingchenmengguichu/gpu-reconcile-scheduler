@@ -161,6 +161,23 @@ caching, lease-ID dedupe, and local-transition cache invalidation; commit-time
 store checks remain authoritative. Hydration does not provide a distributed
 lease lock or HA guarantee.
 
+### Static ownership policy
+
+An optional strict ownership manifest (`-ownership-file` on the extender,
+`serve`, and `serve-etcd`; `Config.Ownership` on the adapter) declares each
+canonical card as owned by `dra` or `lease`, with node/card_id/UUID/PCI identity
+matching. It binds identity only, not form or capacity. With it enabled, the
+extender standard path keeps only `lease`-owned snapshot cards and rejects
+caller-supplied DRA/unlisted/conflicting card-API cards; admission rejects new
+creates for non-lease cards with `card_ownership` without mutating the journal
+while preserving idempotent replays/transitions; adapter node cards and
+Filter/Score/Reserve paths (local, remote, and direct) enforce `lease`
+ownership. The DRA driver checks its published cards are `dra`-owned. All
+processes must share the same manifest; a stale or mismatched manifest remains
+a deployment risk because this is a static configuration agreement, not a
+shared atomic occupancy authority. Helm `ownership.file` optionally renders
+the flag; mount the manifest with `extraVolumes`/`extraVolumeMounts`.
+
 ### Meta victims and the optional inventory
 
 `-pod-inventory` points at a JSON file:
@@ -227,8 +244,8 @@ not put a token literal in the scheduler configuration file.
 - The shipped `telemetry collect` command writes one node's cards and can POST
   the snapshot with `-push-url`. The Helm chart ships a collector DaemonSet
   template and `deploy/images/Dockerfile.collector`; the repository does not
-  publish a registry image. v0.0.6 release assets are archived images, not a
-  registry push. See [telemetry collector](../operations/collector.md).
+  publish a registry image. v0.0.7 GitHub Release assets are archived images,
+  not a registry push. See [telemetry collector](../operations/collector.md).
 - `nvidia-smi` does not expose allocator or sharing state, so the shipped
   collector writes `used_slices: 0` and no `declared_free_mib`. A deployment
   that admits by slice must use an allocator-aware snapshot that reports

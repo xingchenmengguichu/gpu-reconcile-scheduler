@@ -1,6 +1,6 @@
 # kube-scheduler plugin
 
-Status: **core lifecycle stable, framework adapter beta (tagged CI)**. The
+Status: **core lifecycle stable, framework adapter alpha (tagged CI)**. The
 scheduler-agnostic core is in `pkg/plugin` and has tests. The kube-scheduler
 adapter pins `k8s.io/kube-scheduler` and `k8s.io/api` v0.35.12, compiles behind
 the `k8s` build tag, and delegates PreFilter, Filter, Score, Reserve, PreBind,

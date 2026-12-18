@@ -27,7 +27,7 @@ deployment that needs the measured card must add one of the mechanisms below.
 | Standard extender only | Nowhere; the device plugin chooses | Node has at least one card that passes the gate | Already implemented |
 | Extender + pod annotation | A controller or webhook writes `gpu-reconcile/card`; nothing in the standard device plugin path reads it | No enforcement guarantee | Not a supported path; see the note below |
 | kube-scheduler framework plugin | Inside the scheduler, in `Filter`/`Score`/`Reserve`/`PreBind` | Reserve can hold the card and PreBind can persist the choice | High; needs `k8s.io/kube-scheduler`/`k8s.io/kubernetes` dependencies and a scheduler build; still does not make the kubelet use the card |
-| DRA | The scheduler's DRA plugin allocates a `ResourceClaim` whose device is the card | Device identity and allocation are part of the pod spec | High; needs a DRA driver, ResourceSlice publication, and Kubernetes 1.31+ |
+| DRA | The scheduler's DRA plugin allocates a `ResourceClaim` whose device is the card | Device identity and allocation are part of the pod spec | High; needs a DRA driver, ResourceSlice publication, and Kubernetes 1.35 GA `resource.k8s.io/v1` |
 | Standalone scheduler | Our own scheduling loop with an informer, queue, and bind | Full control | Very high; duplicates kube-scheduler |
 
 The annotation row is not a supported enforcement path. The standard device
@@ -53,11 +53,14 @@ pod spec and therefore the only credible card-level guarantee in this table.
 3. **Use the tagged framework adapter for in-scheduler
    Filter/Score/Reserve/PreBind.** The adapter reuses `pkg/reconcile`,
    `pkg/feasibility`, `pkg/scoring`, and `pkg/plugin`; it validates/caches in
-   `PreFilter`, holds pending/active leases in the injected lease manager, and
-   releases lease state on failed `Bind`/`Unreserve`. Tagged tests use an
-   injected `CardSource` (including a file-snapshot source); real
-   kube-scheduler cluster conformance and device enforcement are still open,
-   and the kubelet still asks the device plugin or DRA driver for a device.
+   `PreFilter`, holds pending/active leases in the injected lease manager (or
+   delegates to HTTP admission / a direct etcd-backed store), supports optional
+   TTL-cached live-lease hydration, strict card form policy, and static
+   ownership filtering, and releases lease state on failed `Bind`/`Unreserve`.
+   Tagged tests use an injected `CardSource` (including a file-snapshot
+   source); real kube-scheduler cluster conformance and device enforcement are
+   still open, and the kubelet still asks the device plugin or DRA driver for a
+   device.
 4. **Do not build a standalone scheduler until a DRA or shared-state device
    plugin path exists.** A standalone scheduler inherits queueing, HA, leader
    election, CRDs, and upgrade work that the standard extender avoids.
@@ -74,7 +77,13 @@ prepared-claim journal replayed on restart — and it passes single- and two-nod
 kind conformance with synthetic devices (see
 [the conformance evidence](../../evidence/dra-conformance.md)). The devices
 are fixtures; GPU hardware enforcement and real multi-node GPU operation
-remain. See [DRA allocation core](dra-core.md).
+remain. Optional `-device-map` maps DRA devices to canonical card IDs/UUID/PCI/
+form and publishes ResourceSlice identity attributes; optional `-ownership-file`
+enforces the static `dra`/`lease` ownership contract, and the same shared
+`pkg/cardownership` manifest is optionally enforced by admission new creates,
+extender decisions, and adapter reserve paths. This bilateral static contract
+does not provide a shared atomic occupancy authority or change node-level
+device attachment. See [DRA allocation core](dra-core.md).
 
 ## What a framework plugin must solve
 
