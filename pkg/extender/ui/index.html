@@ -17,7 +17,6 @@
       <h1>Operator console</h1>
       <p class="subtitle">Runtime settings for the pre-bind gate and scoring weights.</p>
     </div>
-    <a class="back" href="/metrics">Metrics</a>
   </header>
 
   <div class="content">
@@ -29,7 +28,7 @@
           <h2 id="connection-title">Connection</h2>
           <span id="connection-badge" class="badge" data-state="offline">Not connected</span>
         </div>
-        <p class="note">The token is kept only in this browser tab. The admin listener is separate from the scheduling API and is disabled by default.</p>
+        <p class="note">The token is kept only in this browser tab. The admin listener is separate from the scheduling API and is disabled by default. Metrics remain on the scheduling API listener, not this admin listener.</p>
         <form id="connect-form" class="connect-form" novalidate>
           <div class="field grow">
             <label for="token">Bearer token</label>
@@ -43,10 +42,14 @@
         <p id="token-help" class="hint">The token is sent only in the Authorization header to this admin listener. It is never rendered on the page or written to logs.</p>
       </section>
 
-      <section class="card" aria-labelledby="overview-title">
+      <section id="overview-card" class="card" aria-labelledby="overview-title">
         <div class="card-head">
           <h2 id="overview-title">Runtime status</h2>
-          <span class="card-meta">Read-only</span>
+          <div class="card-tools">
+            <span id="access-badge" class="badge" data-state="online" hidden></span>
+            <span id="overview-refreshed" class="card-meta">Not refreshed</span>
+            <button id="refresh-status" type="button" class="secondary" title="Reload runtime status and audit log without changing form edits" aria-controls="overview-card audit-card" disabled>Refresh status</button>
+          </div>
         </div>
         <p id="overview-persistence" class="note">Runtime configuration is process-local; resets on restart. It is not persisted across process restarts or replicated between replicas.</p>
         <dl class="overview-grid">
@@ -55,38 +58,54 @@
             <dd id="overview-config">Not loaded</dd>
           </div>
           <div class="overview-item">
+            <dt>Health</dt>
+            <dd><span id="overview-health" class="badge" data-state="offline">Unknown</span></dd>
+          </div>
+          <div class="overview-item">
             <dt>Revision</dt>
             <dd id="overview-revision">Not loaded</dd>
           </div>
           <div class="overview-item">
             <dt>Readiness</dt>
-            <dd>
+            <dd id="overview-ready-cell" aria-describedby="overview-ready-reason">
               <span id="overview-ready" class="badge" data-state="offline">Unknown</span>
               <span id="overview-ready-reason" class="hint"></span>
             </dd>
           </div>
-          <div class="overview-item">
+          <div id="overview-telemetry-item" class="overview-item">
             <dt>Telemetry</dt>
-            <dd id="overview-telemetry">Not loaded</dd>
+            <dd aria-describedby="overview-telemetry-error">
+              <span id="overview-telemetry-state" class="badge" data-state="offline">Unknown</span>
+              <span id="overview-telemetry">Not loaded</span>
+              <p id="overview-telemetry-error" class="field-error overview-error" aria-live="polite" hidden></p>
+            </dd>
           </div>
-          <div class="overview-item">
+          <div id="overview-inventory-item" class="overview-item">
             <dt>Pod inventory</dt>
-            <dd id="overview-inventory">Not loaded</dd>
+            <dd aria-describedby="overview-inventory-error">
+              <span id="overview-inventory-state" class="badge" data-state="offline">Unknown</span>
+              <span id="overview-inventory">Not loaded</span>
+              <p id="overview-inventory-error" class="field-error overview-error" aria-live="polite" hidden></p>
+            </dd>
           </div>
           <div id="overview-topology-row" class="overview-item" hidden>
             <dt>Topology policy</dt>
             <dd id="overview-topology"></dd>
           </div>
+          <div id="overview-form-policy-row" class="overview-item" hidden>
+            <dt>Form policy</dt>
+            <dd id="overview-form-policy"></dd>
+          </div>
         </dl>
-        <p id="overview-telemetry-error" class="field-error" hidden></p>
-        <p id="overview-inventory-error" class="field-error" hidden></p>
-        <p id="overview-error" class="field-error" hidden></p>
+        <p id="overview-error" class="field-error overview-card-error" aria-live="polite" hidden></p>
       </section>
 
       <section class="card" aria-labelledby="settings-title">
         <div class="card-head">
           <h2 id="settings-title">Runtime settings</h2>
+          <span id="settings-readonly" class="badge badge-warn" hidden>Read-only access</span>
         </div>
+        <p id="settings-readonly-note" class="note" hidden>This token has read-only access. Configuration fields and Apply are disabled; Refresh status and the audit log remain available.</p>
         <form id="settings-form" novalidate>
           <fieldset id="settings-fields" class="fields" disabled>
             <legend class="visually-hidden">Runtime settings</legend>
@@ -140,18 +159,24 @@
               </div>
               <p id="weights-error" class="field-error" hidden></p>
             </div>
+
+            <div class="field reason-field">
+              <label for="audit_reason">Audit reason (optional)</label>
+              <input id="audit_reason" type="text" maxlength="200" autocomplete="off" spellcheck="false" placeholder="Short note for the audit log" aria-describedby="audit_reason-help">
+              <p id="audit_reason-help" class="hint">Printable ASCII, up to 200 characters. Sent as X-Audit-Reason only when non-empty and cleared after a successful apply.</p>
+            </div>
           </fieldset>
 
           <div class="actions">
             <button id="save" type="submit" disabled>Apply changes</button>
-            <button id="reload" type="button" class="secondary" title="Discard local edits and reload from the server" disabled>Reload</button>
+            <button id="reload" type="button" class="secondary" title="Discard local edits and reload configuration, status, and audit from the server" disabled>Reload</button>
             <span id="dirty" class="badge badge-warn" hidden>Unsaved changes</span>
             <p id="revision" class="revision">Not connected</p>
           </div>
         </form>
       </section>
 
-      <section class="card" aria-labelledby="audit-title">
+      <section id="audit-card" class="card" aria-labelledby="audit-title">
         <div class="card-head">
           <h2 id="audit-title">Audit</h2>
           <span class="card-meta">Newest first · last 100 updates</span>
@@ -160,10 +185,10 @@
           <table>
             <caption class="visually-hidden">Recent accepted configuration updates</caption>
             <thead>
-              <tr><th scope="col" id="audit-col-time">Time (UTC)</th><th scope="col" id="audit-col-actor">Actor</th><th scope="col" id="audit-col-revision">Revision</th><th scope="col" id="audit-col-fields">Fields</th><th scope="col" id="audit-col-changes">Changes</th></tr>
+              <tr><th scope="col" id="audit-col-time">Time (UTC)</th><th scope="col" id="audit-col-actor">Actor</th><th scope="col" id="audit-col-revision">Revision</th><th scope="col" id="audit-col-reason">Reason</th><th scope="col" id="audit-col-fields">Fields</th><th scope="col" id="audit-col-changes">Changes</th></tr>
             </thead>
             <tbody id="audit">
-              <tr><td class="empty-cell" colspan="5">Connect to load the audit log.</td></tr>
+              <tr><td class="empty-cell" colspan="6">Connect to load the audit log.</td></tr>
             </tbody>
           </table>
         </div>

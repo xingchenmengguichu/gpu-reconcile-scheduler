@@ -36,7 +36,10 @@ keeps the admin listener on plain HTTP for backward compatibility; TLS requires
 both flags and `-admin-addr`.
 
 Open <http://127.0.0.1:8081/ui> and paste the token. The token is kept in the
-browser tab's session storage, not in a cookie or the page source.
+browser tab's session storage, not in a cookie or the page source. Prometheus
+metrics remain on the scheduling API listener (`/metrics` on `:8080` by
+default); the admin listener does not serve or proxy `/metrics` and the console
+does not link to it.
 
 ## Console behavior
 
@@ -46,52 +49,119 @@ browser tab's session storage, not in a cookie or the page source.
   refresh with a stored token reconnects automatically without pre-filling the
   field. While connected, `Connect` is hidden until a new token is typed, at
   which point it becomes `Switch token`. `Disconnect` clears the stored token
-  and resets the settings and audit view. A `401` clears the token and returns
-  the console to the disconnected state.
+  and resets the settings, overview, and audit view. A `401` clears the token
+  and returns the console to the disconnected state. Disconnecting or switching
+  tokens with unsaved configuration edits or an audit reason asks for
+  confirmation first, and a `beforeunload` guard asks the browser to confirm
+  leaving the page while edits or an audit reason are unsaved.
 - **Switch and fields.** `Gate enabled` is a native checkbox with
   `role="switch"`, synced `aria-checked`, visible On/Off text, and keyboard
-  operation; it is disabled while connecting, loading, or saving. The numbers
-  and switch are wrapped in a disabled fieldset until connected. Labels,
-  hints, and inline errors are associated with their inputs.
+  operation; it is disabled while connecting, loading, or saving. The numbers,
+  switch, and optional audit reason are wrapped in a disabled fieldset until
+  connected. Labels, hints, and inline errors are associated with their inputs.
+- **Audit reason.** `Audit reason (optional)` accepts printable ASCII up to 200
+  characters. Leading/trailing whitespace is trimmed, internal whitespace is
+  collapsed, and control or non-ASCII characters are removed before sending.
+  The normalized value is sent in `X-Audit-Reason` only when non-empty and is
+  cleared after a successful apply. Failed applies and rejected risky changes
+  keep the text so the operator can retry.
 - **Editing and applying.** The console tracks the last server snapshot. It
-  enables `Apply changes` only when a field differs from that snapshot and
-  marks unsaved edits. Applying is non-optimistic and sends a partial `PUT`
-  containing only the changed fields (`weights` is sent as one object when any
-  weight changes). The server response replaces the local form and revision,
-  then the audit table refreshes. Buttons, fields, and the token input are
-  disabled while a request is in flight; overlapping requests are prevented
-  and stale responses are ignored.
+  enables `Apply changes` only when a configuration field differs from that
+  snapshot and marks unsaved edits. Applying is non-optimistic and sends a
+  partial `PUT` containing only the changed fields (`weights` is sent as one
+  object when any weight changes). The server response replaces the local form
+  and revision, then the audit and overview refresh. Buttons, fields, and the
+  token input are disabled while a request is in flight; overlapping requests
+  are prevented and stale responses are ignored.
 - **Errors and validation.** Client-side validation mirrors the server:
   `margin_mib` and `max_age_ms` must be non-negative integers (`0` is valid),
   each weight must be finite and `>= 0`, and the weight total must be finite
   and greater than `0`. Invalid fields show inline messages, set
   `aria-invalid`, and receive focus on submit. A rejected `PUT` keeps the local
   edits and the previous server snapshot so the operator can correct and
-  retry. `Reload` discards unsaved edits and says so in the status message.
-  Requests time out after 15 seconds. A failed audit refresh after a successful
-  config load or save is reported as a warning instead of replacing the
-  success message. After an ambiguous timeout, use `Reload` to confirm the
-  server revision before applying again.
+  retry. Full `Reload` discards unsaved edits and says so in the status message;
+  it asks for confirmation first when configuration edits or an audit reason
+  are unsaved. Requests
+  time out after 15 seconds. A failed audit refresh after a successful config
+  load or save is reported as a warning instead of replacing the success
+  message. After an ambiguous timeout, use `Reload` to confirm the server
+  revision before applying again.
+- **Status refresh.** `Refresh status` reloads only `GET /admin/overview` and
+  `GET /admin/audit` and updates the `Updated HH:MM:SS UTC` timestamp. It never
+  refetches `/admin/config`, so unsaved form edits, the dirty badge, and the
+  Apply state are preserved. If the overview refresh fails, the previous
+  overview remains visible with a card-level error and the status message
+  reports the failure. Full `Reload` remains the separate destructive action
+  that refetches configuration, audit, and overview.
 - **Layout and audit.** The page is fully static HTML, CSS, and JavaScript
   served from the embedded assets: no build step, external fonts, CDN, or
   third-party dependencies. It follows light/dark `color-scheme`, stacks
   fields and buttons on narrow screens, stacks the audit table into labelled
   rows below 560px, and respects `prefers-reduced-motion`. Audit rows are
   built with DOM text nodes (`textContent`), never HTML injection; values from
-  the API are rendered as text. The audit table shows newest entries first and
-  an explicit empty state. Status messages use a live region (`role="status"`).
+  the API are rendered as text. The audit table shows newest entries first,
+  includes `Time (UTC)`, `Actor`, `Revision`, `Reason`, `Fields`, and `Changes`
+  columns (empty reasons render as `—`), and has an explicit empty state.
+  Status messages use a live region (`role="status"`).
 - **Overview and concurrency.** The read-only Runtime status card loads
-  `GET /admin/overview`: effective config/revision, readiness, telemetry
-  source/age/fresh/stale counts or last error, inventory state, and optional
-  topology policy summary. It never renders tokens. `GET /admin/config`
-  returns an ETag revision and the UI sends `If-Match` with each partial PUT;
-  a concurrent change returns `409`, keeps local edits, and asks the operator
-  to Reload. Older clients that omit `If-Match` keep unconditional behavior.
-  The UI sends a bounded `X-Audit-Reason` note; audit entries render changed
-  old/new values and the reason. Disabling the gate or setting
+  `GET /admin/overview`. Effective config labels each weight
+  (`Interference`, `Gap`, `Packing`) with a normalized percentage when the
+  weight total is positive. Durations such as `max_age_ms` and telemetry sample
+  age are formatted in human-readable units (ms, s, min, h). The card shows
+  health, readiness, telemetry, and pod inventory state badges, a formatted
+  topology policy summary, and `form_policy` when present. Telemetry and
+  inventory errors are rendered inside their items with `has-error` styling and
+  `aria-describedby`/`aria-live` associations; overview fetch failures use a
+  card-level error region. `GET /admin/config` returns an ETag revision and the
+  UI sends `If-Match` with each partial PUT; a concurrent change returns `409`,
+  keeps local edits, and asks the operator to Reload. Older clients that omit
+  `If-Match` keep unconditional behavior. Disabling the gate or setting
   `max_age_ms=0` requires explicit confirmation. Runtime changes are
   process-local and reset on restart; they are never persisted or replicated
   by this console.
+- **Optional access and form policy fields.** `/admin/overview` may include
+  `"access": {"role": "viewer|operator|admin|ingest", "can_write": bool}` and
+  `"form_policy": "legacy|strict"`. When `access.can_write` is `false`, the
+  console shows a `Read-only` badge, disables configuration fields, the audit
+  reason input, and `Apply changes`, and keeps `Refresh status` and the audit
+  view available; status messages also announce the read-only state. When
+  `access` is absent, the console treats the session as writable for backward
+  compatibility. `form_policy` is rendered as `Legacy` or `Strict` when
+  present and hidden otherwise.
+
+## Screenshots
+
+The screenshots below use synthetic runtime, telemetry, inventory, and audit
+fixtures only.
+
+![Operator console in light mode](../assets/console-light.png)
+
+![Operator console in dark mode](../assets/console-dark.png)
+
+![Operator console on a 390px wide mobile viewport](../assets/console-mobile.png)
+
+![Operator console with read-only access](../assets/console-readonly.png)
+
+### Optional local capture
+
+`hack/capture-console.py` captures the screenshots and checks the console in a
+real browser. It builds the local extender, serves the real embedded `/ui`
+assets (verifying security headers and CSP through the real server), mocks the
+admin JSON endpoints with deterministic synthetic data, and checks desktop
+light/dark rendering, a 390x844 mobile viewport, read-only mode, audit reason
+submission and rendering, status refresh preserving dirty edits, dirty
+confirmation dialogs, the `beforeunload` guard, and invalid-field focus/ARIA
+behavior. It requires a local Python Playwright installation with Chromium and
+a Go toolchain:
+
+```bash
+python hack/capture-console.py
+```
+
+The script is not a required CI check. When Python Playwright is unavailable it
+prints a skip message and exits successfully without modifying screenshots. It
+generates a throwaway admin token per run in memory and never prints or stores
+it.
 
 ## API
 
@@ -124,9 +194,10 @@ changed non-secret settings. Audit entries record the fixed actor `admin`; a
 client-supplied `X-Operator` header is ignored rather than trusted for
 attribution. `GET /admin/overview` is admin-token-only and returns read-only
 runtime, readiness, telemetry, inventory, and optional topology summary
-without secrets. Admin listener bind/TLS load failures abort extender startup,
-and a runtime admin listener failure stops the process instead of leaving a
-partially available console.
+without secrets; optional `access` and `form_policy` fields follow the
+backward-compatible contract above. Admin listener bind/TLS load failures abort
+extender startup, and a runtime admin listener failure stops the process
+instead of leaving a partially available console.
 
 ## Security
 
@@ -151,14 +222,17 @@ partially available console.
   for the ingest token and passes it to the extender and collector by default.
   The default remains one admin token with access to all admin routes.
 - The console is an operator convenience, not a multi-tenant control plane. It
-  has no per-user identity or role model; audit attribution is the fixed
-  `admin` actor (the `X-Operator` header is not trusted), and admin bind/TLS
-  configuration errors fail startup. Runtime configuration is process-local
-  and resets on restart; there is no durable or cross-replica configuration
-  store (G-105 open).
+  does not enforce roles on its own; it only reflects the optional
+  `access.can_write` value returned by `/admin/overview` to disable editing
+  affordances, while the admin listener remains the server-side authority.
+  Audit attribution is the fixed `admin` actor (the `X-Operator` header is not
+  trusted), and admin bind/TLS configuration errors fail startup. Runtime
+  configuration is process-local and resets on restart; there is no durable or
+  cross-replica configuration store (G-105 open).
 - Console assets are served with a self-only Content-Security-Policy (no inline
   script or style, no external origins), `X-Content-Type-Options: nosniff`,
   `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and
   `Cache-Control: no-store`. Only `GET` and `HEAD` are accepted on `/ui` and
   its assets; unknown `/ui/*` paths return `404`. The UI HTML and assets never
-  contain the admin token.
+  contain the admin token. The admin listener does not expose `/metrics`;
+  scraping stays on the scheduling API listener.
