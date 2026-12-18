@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/api/protocol"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/cardownership"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/feasibility"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/metrics"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
@@ -100,7 +101,13 @@ type Options struct {
 	// FormPolicy optionally enforces Card.Form. Zero and legacy preserve the
 	// existing aggregate behavior; strict enforces exclusive full-card leases.
 	FormPolicy feasibility.FormPolicy
-	Registry   *metrics.Registry
+	// Ownership optionally enforces a static card ownership manifest. Standard
+	// snapshot paths keep only cards owned by "lease"; legacy card API requests
+	// reject caller-supplied cards owned by another path, unlisted, or with a
+	// conflicting identity. Nil preserves legacy behavior. It is a static
+	// configuration agreement, not a shared atomic occupancy authority.
+	Ownership *cardownership.Policy
+	Registry  *metrics.Registry
 }
 
 // Run starts the HTTP server and blocks until it fails.
@@ -149,6 +156,9 @@ func Run(opts Options) error {
 	}
 	if err := handler.ConfigureFormPolicy(opts.FormPolicy); err != nil {
 		return fmt.Errorf("extender: form policy: %w", err)
+	}
+	if err := handler.ConfigureOwnership(opts.Ownership); err != nil {
+		return fmt.Errorf("extender: ownership policy: %w", err)
 	}
 	if opts.TopologyPolicy != nil {
 		handler.topologyPolicy = opts.TopologyPolicy
@@ -323,6 +333,9 @@ type Handler struct {
 	telemetryMu      sync.Mutex
 	policyTopology   *topology.Topology
 	policyWeights    scheduling.Weights
+	// Ownership is the optional compiled static card ownership policy. Nil
+	// leaves legacy card-API and standard snapshot behavior unchanged.
+	Ownership *cardownership.Policy
 }
 
 // ConfigurePolicy sets the opt-in fragmentation/topology policy. Zero weights
@@ -353,6 +366,50 @@ func (h *Handler) ConfigureFormPolicy(policy feasibility.FormPolicy) error {
 	}
 	h.checker.FormPolicy = policy
 	return nil
+}
+
+// ConfigureOwnership validates and sets the optional static card ownership
+// policy for all card API and standard protocol decisions. Nil disables the
+// policy and preserves legacy behavior. Changing the policy invalidates the
+// cached standard catalog.
+func (h *Handler) ConfigureOwnership(policy *cardownership.Policy) error {
+	if policy != nil {
+		if err := policy.Validate(); err != nil {
+			return err
+		}
+	}
+	h.Ownership = policy
+	h.catalog.mu.Lock()
+	h.catalog.cards = nil
+	h.catalog.key = ""
+	h.catalog.ownership = policy
+	h.catalog.mu.Unlock()
+	return nil
+}
+
+// checkCardOwnership rejects caller-supplied protocol cards that are not
+// owned by the lease path when ownership enforcement is active. Snapshot
+// cards are filtered instead of rejected because a snapshot legitimately
+// contains both DRA- and lease-owned cards.
+func (h *Handler) checkCardOwnership(cards []protocol.Card) error {
+	if h.Ownership == nil {
+		return nil
+	}
+	for _, card := range cards {
+		if err := h.Ownership.Check(toCard(card), cardownership.CardOwnerLease); err != nil {
+			return fmt.Errorf("card_ownership: %w", err)
+		}
+	}
+	return nil
+}
+
+// validateOwnedCards validates protocol cards and, when ownership enforcement
+// is active, rejects caller-supplied cards that are not lease-owned.
+func (h *Handler) validateOwnedCards(cards []protocol.Card) error {
+	if err := validateCards(cards); err != nil {
+		return err
+	}
+	return h.checkCardOwnership(cards)
 }
 
 // formPolicyName reports the effective startup card form policy for read-only
@@ -460,7 +517,7 @@ func (h *Handler) filter(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	if err := validateCards(req.Cards); err != nil {
+	if err := h.validateOwnedCards(req.Cards); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -539,7 +596,7 @@ func (h *Handler) prioritize(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	if err := validateCards(req.Cards); err != nil {
+	if err := h.validateOwnedCards(req.Cards); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -624,6 +681,10 @@ func (h *Handler) preempt(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := validateCard(req.Card); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if err := h.checkCardOwnership([]protocol.Card{req.Card}); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}

@@ -31,6 +31,15 @@ auth:
   existingSecret: ""
   key: token
 
+# Optional static card ownership manifest path inside the container, passed as
+# -ownership-file in extender, admission file, and admission etcd modes. Leave
+# empty to render no flag and preserve legacy behavior. Mount the manifest with
+# extraVolumes/extraVolumeMounts; the chart does not create it. The manifest
+# binds node/card_id/UUID/PCI identity only and is a static configuration
+# agreement, not a shared atomic occupancy authority.
+ownership:
+  file: ""
+
 # Optional admin listener. It serves the operator console, the config/audit
 # API, and the telemetry ingestion endpoint. Credentials come from either an
 # existing Secret with shared token keys (admin.existingSecret) or a read-only

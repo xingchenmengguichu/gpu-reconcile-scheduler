@@ -20,6 +20,7 @@ import (
 	v1 "k8s.io/api/core/v1"
 	"k8s.io/kube-scheduler/framework"
 
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/cardownership"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/directory"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/evaluate"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/execute"
@@ -48,6 +49,10 @@ var defaultWeights = scoring.Weights{Interference: 1, Gap: 1, Packing: 0.5}
 // ErrRemoteAdmissionLeases reports a local-only lease lifecycle call made while
 // Config.Admission delegates lease ownership to the HTTP admission service.
 var ErrRemoteAdmissionLeases = errors.New("kubescheduler: lease lifecycle is delegated to Config.Admission")
+
+// errCardOwnership marks a node or placement rejected because the card is not
+// assigned to owner "lease" in the configured ownership manifest.
+var errCardOwnership = errors.New("kubescheduler: card_ownership")
 
 // Config configures the adapter. Zero values are safe: the clock defaults to
 // time.Now, weights default to the reference weights, and a nil CardSource
@@ -90,6 +95,14 @@ type Config struct {
 	// existing aggregate behavior; strict enforces exclusive full-card
 	// whole/vgpu leases and fails closed on empty/unknown forms.
 	FormPolicy feasibility.FormPolicy
+	// Ownership optionally enforces a static card ownership manifest. Node
+	// card selection, Filter, Score, and local/direct/remote Reserve consider
+	// only cards owned by "lease" with matching node/card_id/UUID/PCI identity;
+	// a node with no lease-owned card is unschedulable before any lease
+	// mutation. Remote admission remains authoritative for its own creates and
+	// idempotent replays. Nil preserves legacy behavior. It is a static
+	// configuration agreement, not a shared atomic occupancy authority.
+	Ownership *cardownership.Policy
 }
 
 // cycleData is stored in the framework CycleState between Filter/Reserve and
@@ -145,6 +158,7 @@ type Plugin struct {
 	policyWeights  scheduling.Weights
 	policyTopology *topology.Topology
 	formPolicy     feasibility.FormPolicy
+	ownership      *cardownership.Policy
 	leases         *lease.Manager
 	admission      AdmissionClient
 	direct         *directAuthority
@@ -212,6 +226,15 @@ func newPluginWithMode(cfg Config, directMode bool) *Plugin {
 	}
 	if err := cfg.FormPolicy.Validate(); err != nil {
 		p.initErr = fmt.Errorf("kubescheduler: form policy: %w", err)
+	}
+	if cfg.Ownership != nil {
+		if err := cfg.Ownership.Validate(); err != nil {
+			if p.initErr == nil {
+				p.initErr = fmt.Errorf("kubescheduler: ownership policy: %w", err)
+			}
+		} else {
+			p.ownership = cfg.Ownership
+		}
 	}
 	if err := p.configureHydration(cfg, directMode); err != nil && p.initErr == nil {
 		p.initErr = err
@@ -320,7 +343,7 @@ func (p *Plugin) gate(nowMillis int64) reconcile.Gate {
 	}
 }
 
-func (p *Plugin) nodeCards(nodeName string) ([]model.Card, error) {
+func (p *Plugin) allNodeCards(nodeName string) ([]model.Card, error) {
 	if p.cards == nil {
 		return nil, fmt.Errorf("kubescheduler: no card source configured for node %q", nodeName)
 	}
@@ -332,6 +355,65 @@ func (p *Plugin) nodeCards(nodeName string) ([]model.Card, error) {
 		return nil, fmt.Errorf("kubescheduler: node %q has no cards", nodeName)
 	}
 	return cards, nil
+}
+
+// nodeCards returns the cards on nodeName eligible for lease decisions. When
+// an ownership policy is active only cards assigned to "lease" with matching
+// identity are returned; a node left with no eligible cards fails closed.
+func (p *Plugin) nodeCards(nodeName string) ([]model.Card, error) {
+	cards, err := p.allNodeCards(nodeName)
+	if err != nil {
+		return nil, err
+	}
+	if p.ownership == nil {
+		return cards, nil
+	}
+	if err := model.ValidateCardIdentities(cards); err != nil {
+		return nil, fmt.Errorf("kubescheduler: node %q: %w", nodeName, err)
+	}
+	allowed := make([]model.Card, 0, len(cards))
+	var firstRejection error
+	for _, card := range cards {
+		if err := p.ownership.Check(card, cardownership.CardOwnerLease); err != nil {
+			if firstRejection == nil {
+				firstRejection = err
+			}
+			continue
+		}
+		allowed = append(allowed, card)
+	}
+	if len(allowed) == 0 {
+		if firstRejection != nil {
+			return nil, fmt.Errorf("%w: node %q has no lease-owned cards: %v", errCardOwnership, nodeName, firstRejection)
+		}
+		return nil, fmt.Errorf("%w: node %q has no lease-owned cards", errCardOwnership, nodeName)
+	}
+	return allowed, nil
+}
+
+// cardForPlacement resolves a placement against the node's published cards and
+// enforces ownership before a direct-mode reserve can mutate the store.
+func (p *Plugin) cardForPlacement(placement model.Placement) (model.Card, error) {
+	if placement.Node == "" || placement.CardID == "" {
+		return model.Card{}, fmt.Errorf("kubescheduler: placement is missing a node or card id")
+	}
+	cards, err := p.allNodeCards(placement.Node)
+	if err != nil {
+		return model.Card{}, err
+	}
+	card, ok := findCard(cards, placement.CardID)
+	if !ok {
+		return model.Card{}, fmt.Errorf("kubescheduler: card %q not found on node %q", placement.CardID, placement.Node)
+	}
+	if p.ownership != nil {
+		if err := model.ValidateCardIdentities(cards); err != nil {
+			return model.Card{}, fmt.Errorf("kubescheduler: node %q: %w", placement.Node, err)
+		}
+		if err := p.ownership.Check(card, cardownership.CardOwnerLease); err != nil {
+			return model.Card{}, fmt.Errorf("%w: node %q card %q: %v", errCardOwnership, placement.Node, placement.CardID, err)
+		}
+	}
+	return card, nil
 }
 
 // effectiveCardsContext subtracts live leases that are not yet reflected in
@@ -762,7 +844,25 @@ func (p *Plugin) Reserve(ctx context.Context, state framework.CycleState, pod *v
 	if len(scored) == 0 {
 		return framework.NewStatus(framework.Unschedulable, "no_cards")
 	}
-	placement := model.Placement{Node: nodeName, CardID: scored[0].CardID}
+	selectedID := scored[0].CardID
+	var selected model.Card
+	selectedFound := false
+	for _, card := range effective {
+		if card.ID == selectedID {
+			selected = card
+			selectedFound = true
+			break
+		}
+	}
+	if !selectedFound {
+		return framework.NewStatus(framework.Unschedulable, "no_cards")
+	}
+	if p.ownership != nil {
+		if err := p.ownership.Check(selected, cardownership.CardOwnerLease); err != nil {
+			return framework.NewStatus(framework.Unschedulable, errCardOwnership.Error()+": "+err.Error())
+		}
+	}
+	placement := model.Placement{Node: nodeName, CardID: selectedID}
 	if p.admission != nil || p.direct != nil {
 		podName := modelPod.ID
 		if pod != nil && pod.UID != "" {

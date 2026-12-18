@@ -25,6 +25,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/cardownership"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/metrics"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/reconcile"
@@ -715,9 +716,10 @@ func cardStaleForGate(card model.Card, gate reconcile.Gate) bool {
 // same-size rewrite that preserves mtime still invalidates the cache while
 // scheduling requests skip re-parsing unchanged files.
 type catalogCache struct {
-	mu    sync.Mutex
-	key   string
-	cards map[string][]model.Card
+	mu        sync.Mutex
+	key       string
+	ownership *cardownership.Policy
+	cards     map[string][]model.Card
 }
 
 type snapshotFile struct {
@@ -850,15 +852,23 @@ func (h *Handler) standardCatalog() (map[string][]model.Card, error) {
 		return nil, err
 	}
 	key := standardSnapshotKey(files)
-	if h.catalog.cards != nil && h.catalog.key == key {
+	if h.catalog.cards != nil && h.catalog.key == key && h.catalog.ownership == h.Ownership {
 		return h.catalog.cards, nil
 	}
 	cards, err := parseStandardCards(files, 0)
 	if err != nil {
 		return nil, err
 	}
+	if h.Ownership != nil {
+		// A telemetry snapshot legitimately contains both DRA- and lease-owned
+		// cards. Standard decision paths consider only cards assigned to the
+		// lease path with matching identity; nodes left with no cards are
+		// reported as no_cards by the callers.
+		cards = h.Ownership.Filter(cards, cardownership.CardOwnerLease)
+	}
 	catalog := groupStandardCatalog(cards)
 	h.catalog.key = key
+	h.catalog.ownership = h.Ownership
 	h.catalog.cards = catalog
 	return catalog, nil
 }

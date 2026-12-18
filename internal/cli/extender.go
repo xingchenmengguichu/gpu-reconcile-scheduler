@@ -8,6 +8,7 @@ import (
 	"os"
 	"time"
 
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/cardownership"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/config"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/extender"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/feasibility"
@@ -42,10 +43,12 @@ func runExtender(args []string, stderr io.Writer) int {
 	fragmentationWeight := fs.Float64("fragmentation-weight", 0, "opt-in fragmentation weight; 0 disables the policy")
 	topologyWeight := fs.Float64("topology-weight", 0, "opt-in topology headroom weight; 0 disables the policy")
 	formPolicy := fs.String("form-policy", "", "card form policy: legacy (default) or strict")
+	ownershipFile := fs.String("ownership-file", "", "strict JSON card ownership manifest; standard paths keep only owner=lease cards and caller-supplied non-lease cards are rejected")
 	configPath := fs.String("config", "", "JSON config file for defaults; explicit flags win")
 	if err := fs.Parse(args); err != nil {
 		return flagParseExit(err)
 	}
+	*ownershipFile = cleanCLIPath(*ownershipFile)
 	if (*tlsCert == "") != (*tlsKey == "") {
 		fmt.Fprintln(stderr, "both -tls-cert and -tls-key are required for TLS")
 		return 2
@@ -186,6 +189,15 @@ func runExtender(args []string, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "extender: form-policy: %v\n", err)
 		return 2
 	}
+	var ownership *cardownership.Policy
+	if *ownershipFile != "" {
+		loaded, err := cardownership.LoadPolicy(*ownershipFile)
+		if err != nil {
+			fmt.Fprintf(stderr, "extender: ownership file: %v\n", err)
+			return 1
+		}
+		ownership = loaded
+	}
 	if err := extender.Run(extender.Options{
 		Addr:                *addr,
 		MarginMiB:           marginValue,
@@ -209,6 +221,7 @@ func runExtender(args []string, stderr io.Writer) int {
 		FragmentationWeight: fragmentationWeightValue,
 		TopologyWeight:      topologyWeightValue,
 		FormPolicy:          formPolicyValue,
+		Ownership:           ownership,
 	}); err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1

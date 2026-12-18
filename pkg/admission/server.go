@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/cardownership"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/feasibility"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/lease"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/metrics"
@@ -23,8 +24,12 @@ type ServerOptions struct {
 	Checker           feasibility.Checker
 	Cards             CardSource
 	AllowRequestCards bool
-	Token             string
-	Callers           []Caller
+	// Ownership optionally enforces the static ownership manifest for new
+	// creates. It is mutually exclusive with AllowRequestCards and validated
+	// before serving.
+	Ownership *cardownership.Policy
+	Token     string
+	Callers   []Caller
 	// RateLimit enables opt-in per-credential in-memory token-bucket rate
 	// limiting. Zero values disable it; when enabled, Token or Callers
 	// authentication is required.
@@ -60,6 +65,14 @@ type ServerOptions struct {
 func (o ServerOptions) validate() error {
 	if o.Store == nil {
 		return fmt.Errorf("admission: store is required")
+	}
+	if o.AllowRequestCards && o.Ownership != nil {
+		return fmt.Errorf("admission: ownership cannot be combined with request-supplied cards")
+	}
+	if o.Ownership != nil {
+		if err := o.Ownership.Validate(); err != nil {
+			return fmt.Errorf("admission: ownership: %w", err)
+		}
 	}
 	if (o.TLSCert == "") != (o.TLSKey == "") {
 		return fmt.Errorf("admission: TLS certificate and key are required together")
@@ -250,6 +263,7 @@ func Run(ctx context.Context, opts ServerOptions) error {
 		Checker:           opts.Checker,
 		Cards:             opts.Cards,
 		AllowRequestCards: opts.AllowRequestCards,
+		Ownership:         opts.Ownership,
 		Token:             opts.Token,
 		Callers:           opts.Callers,
 		RateLimit:         opts.RateLimit,

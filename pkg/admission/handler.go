@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/api/protocol"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/cardownership"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/feasibility"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/lease"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/metrics"
@@ -47,7 +48,18 @@ type Config struct {
 	Cards CardSource
 	// AllowRequestCards accepts cards from the request body. This is an explicit
 	// insecure development mode: callers can forge capacity and measurements.
+	// It is rejected at startup when Ownership is configured because the
+	// ownership manifest binds trusted node/card_id/UUID/PCI identity.
 	AllowRequestCards bool
+	// Ownership optionally enforces a static card ownership manifest for new
+	// create admissions. A resolved card must be owned by "lease" with matching
+	// node/card_id/UUID/PCI identity; DRA-owned, unlisted, or conflicting cards
+	// are rejected with ErrorCodeCardOwnership before any lease/journal
+	// mutation. Idempotent replays, lifecycle transitions, reclaim, and
+	// completion are intentionally unaffected. This is a static configuration
+	// agreement, not a shared atomic occupancy authority, and cannot be combined
+	// with AllowRequestCards.
+	Ownership *cardownership.Policy
 	// Token enables a single shared bearer token on the admission, status, and
 	// live-leases routes when non-empty. Health, readiness, and metrics probes
 	// stay unauthenticated. When neither Token nor Callers is configured, those
@@ -86,6 +98,7 @@ type Handler struct {
 	checker           feasibility.Checker
 	cards             CardSource
 	allowRequestCards bool
+	ownership         *cardownership.Policy
 	token             string
 	callers           []Caller
 	rateLimiter       *rateLimiter
@@ -178,6 +191,12 @@ type LiveLeasesResponse struct {
 // or blindly retry without checking the journal or replaying an idempotency key.
 const ErrorCodeCommitUncertain = "commit_uncertain"
 
+// ErrorCodeCardOwnership marks a new create rejection because the resolved
+// card is not assigned to owner "lease" in the configured ownership manifest,
+// or its published identity conflicts with the manifest entry. The lease
+// journal is not mutated for such a rejection.
+const ErrorCodeCardOwnership = "card_ownership"
+
 // ErrorResponse is a JSON error body. Code is an optional machine-readable
 // error kind; it is omitted for compatibility with callers that only read
 // Error.
@@ -191,8 +210,16 @@ func NewHandler(cfg Config) (*Handler, error) {
 	if cfg.Store == nil {
 		return nil, fmt.Errorf("admission: store is required")
 	}
+	if cfg.AllowRequestCards && cfg.Ownership != nil {
+		return nil, fmt.Errorf("admission: ownership cannot be combined with request-supplied cards")
+	}
 	if cfg.Cards == nil && !cfg.AllowRequestCards {
 		return nil, fmt.Errorf("admission: a card source is required unless request cards are explicitly allowed")
+	}
+	if cfg.Ownership != nil {
+		if err := cfg.Ownership.Validate(); err != nil {
+			return nil, fmt.Errorf("admission: ownership: %w", err)
+		}
 	}
 	if cfg.Token != "" && len(cfg.Callers) > 0 {
 		return nil, fmt.Errorf("admission: token and callers are mutually exclusive")
@@ -229,6 +256,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		checker:           cfg.Checker,
 		cards:             cfg.Cards,
 		allowRequestCards: cfg.AllowRequestCards,
+		ownership:         cfg.Ownership,
 		token:             cfg.Token,
 		callers:           append([]Caller(nil), cfg.Callers...),
 		rateLimiter:       limiter,
@@ -615,6 +643,21 @@ func (h *Handler) admitRequest(w http.ResponseWriter, r *http.Request, reserve b
 		}
 	}
 	if !replayedEarly {
+		// Ownership is enforced only for new creates after authoritative card
+		// resolution and before any store mutation. Early replays have already
+		// returned the committed lease above, so an ownership change or snapshot
+		// outage cannot hide an idempotent replay.
+		if h.ownership != nil {
+			if ownershipErr := h.ownership.Check(card, cardownership.CardOwnerLease); ownershipErr != nil {
+				message := ErrorCodeCardOwnership + ": " + ownershipErr.Error()
+				h.rejectAdmit(now, method, identity, req, card.ID, card.Node, ErrorCodeCardOwnership)
+				writeJSON(w, http.StatusConflict, ErrorResponse{
+					Error: message,
+					Code:  ErrorCodeCardOwnership,
+				})
+				return
+			}
+		}
 		placement := model.Placement{Node: card.Node, CardID: card.ID}
 		check := func(leases []model.Lease) error {
 			commitNow := h.now()

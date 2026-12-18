@@ -21,6 +21,7 @@ notes, and the rules for adding a package are in
 | `gang` | All-or-none placement planning |
 | `preempt` | Victim planning |
 | `dra` | DRA allocation core, pool generations, and fake node driver; wrapped by `plugins/dra-driver` |
+| `cardownership` | Shared strict card ownership manifest and compiled static `dra`/`lease` policy for DRA, admission, extender, and kube-scheduler adapter |
 | `partitionlayout` | Pure planner-only GPU slice layout/repartition model with explicit in-use protection |
 | `plugin` | Scheduler-agnostic plugin lifecycle |
 | `ledger` | Cumulative and weighted fairness accounting |

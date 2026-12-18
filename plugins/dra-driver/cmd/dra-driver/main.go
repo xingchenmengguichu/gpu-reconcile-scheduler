@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/cardownership"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/dra"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/plugins/dra-driver/internal/driver"
@@ -194,7 +195,7 @@ func checkStartupOwnership(allocator *dra.Allocator, nodeName, ownershipFile str
 	if ownershipFile == "" {
 		return nil
 	}
-	manifest, err := dra.LoadOwnershipManifest(ownershipFile)
+	policy, err := cardownership.LoadPolicy(ownershipFile)
 	if err != nil {
 		return err
 	}
@@ -206,7 +207,15 @@ func checkStartupOwnership(allocator *dra.Allocator, nodeName, ownershipFile str
 	for _, device := range pool.Devices {
 		cards = append(cards, device.Card)
 	}
-	return dra.CheckCardOwnership(manifest, cards, dra.CardOwnerDRA)
+	if err := model.ValidateCardIdentities(cards); err != nil {
+		return fmt.Errorf("dra-driver: %w", err)
+	}
+	for _, card := range cards {
+		if err := policy.Check(card, cardownership.CardOwnerDRA); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // loadConfig prefers an explicit kubeconfig and falls back to in-cluster

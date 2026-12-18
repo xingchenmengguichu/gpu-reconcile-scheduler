@@ -1,8 +1,10 @@
 package dra
 
 import (
-	"fmt"
+	"errors"
+	"strings"
 
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/cardownership"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 )
 
@@ -10,39 +12,36 @@ import (
 // ownership manifest is a static mutual-exclusion deployment contract: both
 // paths must be configured with disjoint ownership, and startup checks fail
 // closed on overlaps. It is not a shared atomic occupancy authority.
-type CardOwner string
+//
+// The manifest types and validation live in pkg/cardownership so every lease
+// consumer shares the same strict rules. The aliases and wrappers here keep
+// the original DRA package surface and error prefix compatible.
+type CardOwner = cardownership.CardOwner
 
 const (
 	// CardOwnerDRA assigns a card to the DRA driver path.
-	CardOwnerDRA CardOwner = "dra"
+	CardOwnerDRA = cardownership.CardOwnerDRA
 	// CardOwnerLease assigns a card to the admission/lease path.
-	CardOwnerLease CardOwner = "lease"
+	CardOwnerLease = cardownership.CardOwnerLease
 )
 
 // CardOwnership declares one canonical card and its owning path.
-type CardOwnership struct {
-	Node       string    `json:"node"`
-	CardID     string    `json:"card_id"`
-	UUID       string    `json:"uuid,omitempty"`
-	PCIAddress string    `json:"pci_address,omitempty"`
-	Owner      CardOwner `json:"owner"`
-}
+type CardOwnership = cardownership.CardOwnership
 
 // OwnershipManifest is the strict JSON ownership file shape:
 //
 //	{"cards":[{"node":"node-a","card_id":"node-a/card-0",
 //	  "uuid":"GPU-...","pci_address":"0000:01:00.0","owner":"dra"}]}
-type OwnershipManifest struct {
-	Cards []CardOwnership `json:"cards"`
-}
+type OwnershipManifest = cardownership.OwnershipManifest
 
-func validateCardOwner(owner CardOwner) error {
-	switch owner {
-	case CardOwnerDRA, CardOwnerLease:
+// draOwnershipError translates shared validation errors back to the historical
+// "dra:" prefix without changing the underlying message.
+func draOwnershipError(err error) error {
+	if err == nil {
 		return nil
-	default:
-		return fmt.Errorf("dra: ownership owner %q must be %q or %q", owner, CardOwnerDRA, CardOwnerLease)
 	}
+	message := strings.TrimPrefix(err.Error(), "cardownership: ")
+	return errors.New("dra: " + message)
 }
 
 // ValidateOwnershipManifest validates owner values, canonical card identity
@@ -50,92 +49,26 @@ func validateCardOwner(owner CardOwner) error {
 // and UUIDs are global; PCI uniqueness is per node; identity rules are shared
 // with model.ValidateCardIdentities.
 func ValidateOwnershipManifest(manifest *OwnershipManifest) error {
-	if manifest == nil {
-		return fmt.Errorf("dra: ownership manifest is nil")
-	}
-	if len(manifest.Cards) == 0 {
-		return fmt.Errorf("dra: ownership manifest has no cards")
-	}
-	cards := make([]model.Card, 0, len(manifest.Cards))
-	for _, entry := range manifest.Cards {
-		if err := validateDRAIdentifier("ownership node", entry.Node, false, maxNameBytes); err != nil {
-			return err
-		}
-		if err := validateDRAIdentifier("ownership card_id", entry.CardID, true, maxCardIDBytes); err != nil {
-			return err
-		}
-		if err := validateCardOwner(entry.Owner); err != nil {
-			return err
-		}
-		card := model.Card{ID: entry.CardID, Node: entry.Node, UUID: entry.UUID, PCIAddress: entry.PCIAddress}
-		if err := model.ValidateCardIdentity(card); err != nil {
-			return fmt.Errorf("dra: ownership: %w", err)
-		}
-		cards = append(cards, card)
-	}
-	type ownershipRef struct {
-		owner CardOwner
-	}
-	checkOverlap := func(kind, key string, owners map[string]ownershipRef, owner CardOwner) error {
-		previous, seen := owners[key]
-		if !seen {
-			owners[key] = ownershipRef{owner: owner}
-			return nil
-		}
-		if previous.owner != owner {
-			return fmt.Errorf("dra: ownership overlap for %s %q between %q and %q", kind, key, previous.owner, owner)
-		}
-		return nil
-	}
-	cardOwners := make(map[string]ownershipRef, len(manifest.Cards))
-	uuidOwners := make(map[string]ownershipRef, len(manifest.Cards))
-	pciOwners := make(map[string]ownershipRef, len(manifest.Cards))
-	for _, entry := range manifest.Cards {
-		if err := checkOverlap("card id", entry.CardID, cardOwners, entry.Owner); err != nil {
-			return err
-		}
-		if entry.UUID != "" {
-			if err := checkOverlap("uuid", entry.UUID, uuidOwners, entry.Owner); err != nil {
-				return err
-			}
-		}
-		if entry.PCIAddress != "" {
-			if err := checkOverlap("pci address", entry.Node+"\x00"+entry.PCIAddress, pciOwners, entry.Owner); err != nil {
-				return err
-			}
-		}
-	}
-	if err := model.ValidateCardIdentities(cards); err != nil {
-		return fmt.Errorf("dra: ownership: %w", err)
-	}
-	return nil
-}
-
-// Validate validates the manifest.
-func (m *OwnershipManifest) Validate() error {
-	return ValidateOwnershipManifest(m)
+	return draOwnershipError(cardownership.ValidateOwnershipManifest(manifest))
 }
 
 // ParseOwnershipManifest strictly decodes and validates an ownership manifest.
 func ParseOwnershipManifest(data []byte) (*OwnershipManifest, error) {
-	var manifest OwnershipManifest
-	if err := decodeStrictJSON(data, &manifest, "ownership manifest"); err != nil {
-		return nil, err
+	manifest, err := cardownership.ParseOwnershipManifest(data)
+	if err != nil {
+		return nil, draOwnershipError(err)
 	}
-	if err := ValidateOwnershipManifest(&manifest); err != nil {
-		return nil, err
-	}
-	return &manifest, nil
+	return manifest, nil
 }
 
 // LoadOwnershipManifest reads, strictly decodes, and validates an ownership
 // manifest file.
 func LoadOwnershipManifest(path string) (*OwnershipManifest, error) {
-	data, err := readConfigFile(path, "ownership manifest")
+	manifest, err := cardownership.LoadOwnershipManifest(path)
 	if err != nil {
-		return nil, err
+		return nil, draOwnershipError(err)
 	}
-	return ParseOwnershipManifest(data)
+	return manifest, nil
 }
 
 // CheckCardOwnership fails closed unless every published card has a manifest
@@ -145,34 +78,5 @@ func LoadOwnershipManifest(path string) (*OwnershipManifest, error) {
 // other nodes or owned by the other path; those entries are not required to
 // appear in this card set.
 func CheckCardOwnership(manifest *OwnershipManifest, cards []model.Card, owner CardOwner) error {
-	if err := validateCardOwner(owner); err != nil {
-		return err
-	}
-	if err := ValidateOwnershipManifest(manifest); err != nil {
-		return err
-	}
-	if err := model.ValidateCardIdentities(cards); err != nil {
-		return fmt.Errorf("dra: ownership check: %w", err)
-	}
-	byCardID := make(map[string]CardOwnership, len(manifest.Cards))
-	for _, entry := range manifest.Cards {
-		byCardID[entry.CardID] = entry
-	}
-	for _, card := range cards {
-		if card.ID == "" || card.Node == "" {
-			return fmt.Errorf("dra: ownership check card is missing an id or node")
-		}
-		entry, ok := byCardID[card.ID]
-		if !ok {
-			return fmt.Errorf("dra: card %q on node %q is missing from the ownership manifest", card.ID, card.Node)
-		}
-		if entry.Owner != owner {
-			return fmt.Errorf("dra: card %q on node %q is owned by %q, not %q", card.ID, card.Node, entry.Owner, owner)
-		}
-		if entry.Node != card.Node || entry.UUID != card.UUID || entry.PCIAddress != card.PCIAddress {
-			return fmt.Errorf("dra: ownership entry for card %q conflicts with published identity: manifest node/card/uuid/pci %q/%q/%q/%q, published %q/%q/%q/%q",
-				card.ID, entry.Node, entry.CardID, entry.UUID, entry.PCIAddress, card.Node, card.ID, card.UUID, card.PCIAddress)
-		}
-	}
-	return nil
+	return draOwnershipError(cardownership.CheckCardOwnership(manifest, cards, owner))
 }
