@@ -1,0 +1,78 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://example.invalid/gpu-reconcile-scheduler/artifactmeta.schema.json",
+  "title": "Experiment artifact metadata sidecar",
+  "description": "Strict provenance sidecar for new experiment artifacts. The file path is <artifact>.meta.json. Historical frozen CSVs are not rewritten to add sidecars.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "artifact_path",
+    "artifact_sha256",
+    "source_commit",
+    "working_tree_state",
+    "generated_at",
+    "command",
+    "runner",
+    "go_version",
+    "goos",
+    "goarch",
+    "cpu"
+  ],
+  "properties": {
+    "schema": {
+      "const": "artifactmeta/v1"
+    },
+    "artifact_path": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Repo-relative artifact path with forward slashes, without leading slash, drive letter, or '..' segments."
+    },
+    "artifact_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "source_commit": {
+      "type": "string",
+      "pattern": "^(unknown|[0-9a-f]{40})$",
+      "description": "40-character lowercase git commit of the experiment source, or explicit 'unknown'. Never inferred or invented."
+    },
+    "working_tree_state": {
+      "type": "string",
+      "enum": ["clean", "dirty", "unknown"],
+      "description": "Working-tree state at generation time; 'dirty' is recorded when uncommitted changes or untracked files existed."
+    },
+    "generated_at": {
+      "type": "string",
+      "format": "date-time",
+      "description": "RFC3339 UTC timestamp written by the helper."
+    },
+    "command": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Reproduction command recorded as a single line."
+    },
+    "runner": {
+      "type": "string",
+      "minLength": 1,
+      "description": "Experiment package or runner that produced the artifact."
+    },
+    "go_version": {
+      "type": "string",
+      "minLength": 1
+    },
+    "goos": {
+      "type": "string",
+      "minLength": 1
+    },
+    "goarch": {
+      "type": "string",
+      "minLength": 1
+    },
+    "cpu": {
+      "type": "string",
+      "minLength": 1,
+      "description": "CPU model from the platform environment, or explicit 'unknown'."
+    }
+  }
+}
