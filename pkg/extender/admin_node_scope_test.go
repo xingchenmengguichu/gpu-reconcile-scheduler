@@ -106,7 +106,6 @@ func TestAdminTelemetryEnforcesIngestNodeScope(t *testing.T) {
 	})
 
 	t.Run("unscoped named ingest and legacy tokens stay compatible", func(t *testing.T) {
-		_, mux := newMux(t)
 		for _, tc := range []struct{ token, node string }{
 			{"ingest-all-token", "node-a"},
 			{"ingest-all-token", "node-c"},
@@ -114,6 +113,7 @@ func TestAdminTelemetryEnforcesIngestNodeScope(t *testing.T) {
 			{"legacy-admin", "node-c"},
 			{"root-token", "node-c"},
 		} {
+			_, mux := newMux(t)
 			if rec := postTelemetry(t, mux, tc.token, tc.node); rec.Code != http.StatusOK {
 				t.Fatalf("token %s node %s status = %d, want 200; body = %s", tc.token, tc.node, rec.Code, rec.Body.String())
 			}
