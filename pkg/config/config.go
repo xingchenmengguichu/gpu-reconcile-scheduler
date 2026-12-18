@@ -20,6 +20,7 @@ type Config struct {
 	Telemetry TelemetryConfig `json:"telemetry"`
 	Reconcile ReconcileConfig `json:"reconcile"`
 	Scoring   ScoringConfig   `json:"scoring"`
+	Topology  *TopologyConfig `json:"topology,omitempty"`
 }
 
 // ClusterConfig describes the simulated or observed cluster for documentation
@@ -98,6 +99,15 @@ type ScoringConfig struct {
 	PackingWeight      float64 `json:"packing_weight"`
 }
 
+// TopologyConfig is the opt-in fragmentation/topology policy surface. It is
+// absent by default; when present with zero weights the legacy scoring path is
+// unchanged. File points at a strict topology JSON declaration.
+type TopologyConfig struct {
+	File                string  `json:"file,omitempty"`
+	FragmentationWeight float64 `json:"fragmentation_weight,omitempty"`
+	TopologyWeight      float64 `json:"topology_weight,omitempty"`
+}
+
 // Default returns the documented defaults.
 func Default() Config {
 	return Config{
@@ -165,6 +175,14 @@ func (c Config) Validate() error {
 	total := c.Scoring.InterferenceWeight + c.Scoring.GapWeight + c.Scoring.PackingWeight
 	if total <= 0 || math.IsInf(total, 0) {
 		return fmt.Errorf("config: at least one scoring weight must be > 0 and the sum must be finite")
+	}
+	if c.Topology != nil {
+		if !finiteWeight(c.Topology.FragmentationWeight) || !finiteWeight(c.Topology.TopologyWeight) {
+			return fmt.Errorf("config: topology weights must be finite and >= 0")
+		}
+		if math.IsInf(c.Topology.FragmentationWeight+c.Topology.TopologyWeight, 0) {
+			return fmt.Errorf("config: topology weight sum must be finite")
+		}
 	}
 	return nil
 }

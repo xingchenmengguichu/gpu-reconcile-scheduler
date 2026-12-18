@@ -10,6 +10,7 @@ import (
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/config"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/extender"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/scheduling"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/scoring"
 )
 
@@ -35,6 +36,9 @@ func runExtender(args []string, stderr io.Writer) int {
 	interferenceWeight := fs.Float64("interference-weight", 1, "scoring interference weight; explicit flag wins over config scoring.interference_weight")
 	gapWeight := fs.Float64("gap-weight", 1, "scoring gap weight; explicit flag wins over config scoring.gap_weight")
 	packingWeight := fs.Float64("packing-weight", 0.5, "scoring packing weight; explicit flag wins over config scoring.packing_weight")
+	topologyFile := fs.String("topology-file", "", "topology JSON file enabling the opt-in fragmentation/topology scoring policy")
+	fragmentationWeight := fs.Float64("fragmentation-weight", 0, "opt-in fragmentation weight; 0 disables the policy")
+	topologyWeight := fs.Float64("topology-weight", 0, "opt-in topology headroom weight; 0 disables the policy")
 	configPath := fs.String("config", "", "JSON config file for defaults; explicit flags win")
 	if err := fs.Parse(args); err != nil {
 		return flagParseExit(err)
@@ -79,6 +83,9 @@ func runExtender(args []string, stderr io.Writer) int {
 	maxAgeValue := *maxAge
 	explicit := make(map[string]bool)
 	fs.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
+	topologyFileValue := *topologyFile
+	fragmentationWeightValue := *fragmentationWeight
+	topologyWeightValue := *topologyWeight
 	var weights scoring.Weights
 	weightsSet := false
 	var reconcileEnabledValue *bool
@@ -105,6 +112,17 @@ func runExtender(args []string, stderr io.Writer) int {
 		}
 		if !explicit["max-age"] {
 			maxAgeValue = time.Duration(cfg.Telemetry.MaxAge)
+		}
+		if cfg.Topology != nil {
+			if !explicit["topology-file"] {
+				topologyFileValue = cfg.Topology.File
+			}
+			if !explicit["fragmentation-weight"] {
+				fragmentationWeightValue = cfg.Topology.FragmentationWeight
+			}
+			if !explicit["topology-weight"] {
+				topologyWeightValue = cfg.Topology.TopologyWeight
+			}
 		}
 		cfgWeights := scoring.Weights{
 			Interference: cfg.Scoring.InterferenceWeight,
@@ -141,24 +159,35 @@ func runExtender(args []string, stderr io.Writer) int {
 			return 2
 		}
 	}
+	policyWeights := scheduling.Weights{
+		Fragmentation: fragmentationWeightValue,
+		Topology:      topologyWeightValue,
+	}
+	if err := policyWeights.Validate(); err != nil {
+		fmt.Fprintf(stderr, "extender: %v\n", err)
+		return 2
+	}
 	if err := extender.Run(extender.Options{
-		Addr:              *addr,
-		MarginMiB:         marginValue,
-		MaxAge:            maxAgeValue,
-		TLSCert:           *tlsCert,
-		TLSKey:            *tlsKey,
-		AuthToken:         *authToken,
-		AdminAddr:         *adminAddr,
-		AdminToken:        *adminToken,
-		AdminIngestToken:  *adminIngestToken,
-		AdminTLSCert:      *adminTLSCert,
-		AdminTLSKey:       *adminTLSKey,
-		TelemetrySnapshot: *snapshot,
-		TelemetryDir:      *snapshotDir,
-		RequireTelemetry:  *requireTelemetry,
-		PodInventory:      *inventory,
-		Weights:           weights,
-		ReconcileEnabled:  reconcileEnabledValue,
+		Addr:                *addr,
+		MarginMiB:           marginValue,
+		MaxAge:              maxAgeValue,
+		TLSCert:             *tlsCert,
+		TLSKey:              *tlsKey,
+		AuthToken:           *authToken,
+		AdminAddr:           *adminAddr,
+		AdminToken:          *adminToken,
+		AdminIngestToken:    *adminIngestToken,
+		AdminTLSCert:        *adminTLSCert,
+		AdminTLSKey:         *adminTLSKey,
+		TelemetrySnapshot:   *snapshot,
+		TelemetryDir:        *snapshotDir,
+		RequireTelemetry:    *requireTelemetry,
+		PodInventory:        *inventory,
+		Weights:             weights,
+		ReconcileEnabled:    reconcileEnabledValue,
+		TopologyFile:        topologyFileValue,
+		FragmentationWeight: fragmentationWeightValue,
+		TopologyWeight:      topologyWeightValue,
 	}); err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1

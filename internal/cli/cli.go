@@ -19,6 +19,7 @@ Commands:
   telemetry collect an nvidia-smi CSV into a snapshot
   alert-sink receive Alertmanager webhooks (demo helper)
   config    validate a JSON configuration file
+  topology  validate a JSON topology declaration and report counts
   audit     check capacity invariants over a JSON snapshot
   backup    create, verify, or restore an offline journal/audit backup
   recover   restore a lease journal, reclaim idle leases, and save the result
@@ -58,6 +59,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return runAlertSink(args[1:], stderr)
 	case "config":
 		return runConfig(args[1:], stdout, stderr)
+	case "topology":
+		return runTopology(args[1:], stdout, stderr)
 	case "audit":
 		return runAudit(args[1:], stdout, stderr)
 	case "backup":

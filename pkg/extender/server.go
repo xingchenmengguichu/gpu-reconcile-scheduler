@@ -27,7 +27,9 @@ import (
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/preempt"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/reconcile"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/runtimeconfig"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/scheduling"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/scoring"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/topology"
 )
 
 const maxBodyBytes = 1 << 20
@@ -74,10 +76,22 @@ type Options struct {
 	// the value derived from the gate (enabled by default).
 	ReconcileEnabled *bool
 	// TopologyPolicy is an optional read-only summary reported by
-	// /admin/overview. Nil omits the field; the topology owner may populate a
-	// JSON-serializable value without changing the console contract.
+	// /admin/overview. Nil omits the field; when a topology policy is loaded
+	// and this is nil, a default endpoint summary is published automatically.
 	TopologyPolicy any
-	Registry       *metrics.Registry
+	// Topology enables the opt-in fragmentation/topology scoring policy when
+	// FragmentationWeight or TopologyWeight is positive. Set at most one of
+	// Topology and TopologyFile. When both weights are zero the existing
+	// scoring.Scorer path is used exactly.
+	Topology *topology.Topology
+	// TopologyFile loads a strict topology JSON declaration at startup. The
+	// file is validated even when both opt-in weights are zero.
+	TopologyFile string
+	// FragmentationWeight and TopologyWeight are the opt-in policy weights.
+	// Zero keeps the policy disabled.
+	FragmentationWeight float64
+	TopologyWeight      float64
+	Registry            *metrics.Registry
 }
 
 // Run starts the HTTP server and blocks until it fails.
@@ -103,7 +117,37 @@ func Run(opts Options) error {
 	handler.snapshotDir = opts.TelemetryDir
 	handler.requireTelemetry = opts.RequireTelemetry
 	handler.inventoryPath = opts.PodInventory
-	handler.topologyPolicy = opts.TopologyPolicy
+	if opts.Topology != nil && opts.TopologyFile != "" {
+		return fmt.Errorf("extender: set only one of Topology and TopologyFile")
+	}
+	policyTopology := opts.Topology
+	if opts.TopologyFile != "" {
+		spec, err := topology.LoadSpec(opts.TopologyFile)
+		if err != nil {
+			return fmt.Errorf("extender: topology file: %w", err)
+		}
+		loaded, err := topology.New(spec)
+		if err != nil {
+			return fmt.Errorf("extender: topology file: %w", err)
+		}
+		policyTopology = loaded
+	}
+	if err := handler.ConfigurePolicy(policyTopology, scheduling.Weights{
+		Fragmentation: opts.FragmentationWeight,
+		Topology:      opts.TopologyWeight,
+	}); err != nil {
+		return fmt.Errorf("extender: topology policy: %w", err)
+	}
+	if opts.TopologyPolicy != nil {
+		handler.topologyPolicy = opts.TopologyPolicy
+	} else if policyTopology != nil && policyTopology.Valid() {
+		handler.topologyPolicy = map[string]any{
+			"configured":           true,
+			"endpoints":            policyTopology.Len(),
+			"fragmentation_weight": opts.FragmentationWeight,
+			"topology_weight":      opts.TopologyWeight,
+		}
+	}
 	if opts.Weights != (scoring.Weights{}) {
 		weights := runtimeconfig.WeightsJSON{
 			Interference: opts.Weights.Interference,
@@ -243,6 +287,37 @@ type Handler struct {
 	topologyPolicy   any
 	catalog          catalogCache
 	telemetryMu      sync.Mutex
+	policyTopology   *topology.Topology
+	policyWeights    scheduling.Weights
+}
+
+// ConfigurePolicy sets the opt-in fragmentation/topology policy. Zero weights
+// disable the policy and leave the existing scoring path untouched. Invalid
+// weights, an invalid topology pointer, or positive weights without a topology
+// fail closed.
+func (h *Handler) ConfigurePolicy(topo *topology.Topology, weights scheduling.Weights) error {
+	if err := weights.Validate(); err != nil {
+		return err
+	}
+	if topo != nil && !topo.Valid() {
+		return fmt.Errorf("extender: topology is invalid")
+	}
+	if weights.Enabled() && (topo == nil || !topo.Valid()) {
+		return fmt.Errorf("extender: topology is required when fragmentation or topology weight is positive")
+	}
+	h.policyTopology = topo
+	h.policyWeights = weights
+	return nil
+}
+
+func (h *Handler) policyEnabled() bool { return h.policyWeights.Enabled() }
+
+func (h *Handler) scoringPolicy(base scoring.Weights) scheduling.Policy {
+	return scheduling.Policy{
+		Base:     scoring.Scorer{Weights: base},
+		Weights:  h.policyWeights,
+		Topology: h.policyTopology,
+	}
 }
 
 // NewHandler creates a handler with the default feasibility checker and score
@@ -421,7 +496,7 @@ func (h *Handler) prioritize(w http.ResponseWriter, r *http.Request) {
 	gate.Disabled = !state.ReconcileEnabled
 	gate.NowMillis = time.Now().UnixMilli()
 	scorer := scoring.Scorer{Weights: state.Weights}
-	scores := make([]protocol.CardScore, 0, len(req.Cards))
+	feasible := make([]model.Card, 0, len(req.Cards))
 	for _, c := range req.Cards {
 		card := toCard(c)
 		if decision := gate.Check(pod, card); !decision.Admit {
@@ -430,6 +505,39 @@ func (h *Handler) prioritize(w http.ResponseWriter, r *http.Request) {
 		if decision := h.checker.Check(pod, card); !decision.Admit {
 			continue
 		}
+		feasible = append(feasible, card)
+	}
+	if len(feasible) == 0 {
+		writeJSON(w, protocol.PrioritizeResponse{Scores: []protocol.CardScore{}})
+		return
+	}
+	if h.policyEnabled() {
+		inventory := make([]model.Card, 0, len(req.Cards))
+		for _, c := range req.Cards {
+			inventory = append(inventory, toCard(c))
+		}
+		candidateIDs := make([]string, 0, len(feasible))
+		for _, card := range feasible {
+			candidateIDs = append(candidateIDs, card.ID)
+		}
+		ranked, err := h.scoringPolicy(state.Weights).Score(scheduling.Request{
+			Pod:          pod,
+			Inventory:    inventory,
+			CandidateIDs: candidateIDs,
+		})
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		scores := make([]protocol.CardScore, 0, len(ranked))
+		for _, scored := range ranked {
+			scores = append(scores, protocol.CardScore{CardID: scored.CardID, Score: scored.Score})
+		}
+		writeJSON(w, protocol.PrioritizeResponse{Scores: scores})
+		return
+	}
+	scores := make([]protocol.CardScore, 0, len(feasible))
+	for _, card := range feasible {
 		scores = append(scores, protocol.CardScore{CardID: card.ID, Score: scorer.Score(pod, card)})
 	}
 	sort.SliceStable(scores, func(i, j int) bool {

@@ -28,6 +28,7 @@ import (
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/metrics"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/reconcile"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/scheduling"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/scoring"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/telemetry"
 )
@@ -332,31 +333,56 @@ func (h *Handler) standardPrioritize(w http.ResponseWriter, r *http.Request) {
 	}
 	gate := h.standardGate()
 	state := h.store.Snapshot()
-	scorer := scoring.Scorer{Weights: state.Weights}
-	for _, name := range names {
-		best := -1.0
-		for _, card := range cards[name] {
-			if decision := gate.Check(pod, card); !decision.Admit {
+	if !h.policyEnabled() {
+		scorer := scoring.Scorer{Weights: state.Weights}
+		for _, name := range names {
+			best := -1.0
+			for _, card := range cards[name] {
+				if decision := gate.Check(pod, card); !decision.Admit {
+					continue
+				}
+				if decision := h.checker.Check(pod, card); !decision.Admit {
+					continue
+				}
+				if score := scorer.Score(pod, card); score > best {
+					best = score
+				}
+			}
+			if best < 0 {
 				continue
 			}
-			if decision := h.checker.Check(pod, card); !decision.Admit {
+			result = append(result, HostPriority{Host: name, Score: standardHostScore(best)})
+		}
+	} else {
+		inventory := standardCatalogCardList(cards)
+		for _, name := range names {
+			candidateIDs := make([]string, 0, len(cards[name]))
+			for _, card := range cards[name] {
+				if decision := gate.Check(pod, card); !decision.Admit {
+					continue
+				}
+				if decision := h.checker.Check(pod, card); !decision.Admit {
+					continue
+				}
+				candidateIDs = append(candidateIDs, card.ID)
+			}
+			if len(candidateIDs) == 0 {
 				continue
 			}
-			if score := scorer.Score(pod, card); score > best {
-				best = score
+			ranked, err := h.scoringPolicy(state.Weights).Score(scheduling.Request{
+				Pod:          pod,
+				Inventory:    inventory,
+				CandidateIDs: candidateIDs,
+			})
+			if err != nil {
+				http.Error(w, err.Error(), http.StatusServiceUnavailable)
+				return
 			}
+			if len(ranked) == 0 {
+				continue
+			}
+			result = append(result, HostPriority{Host: name, Score: standardHostScore(ranked[0].Score)})
 		}
-		if best < 0 {
-			continue
-		}
-		score := int64(math.Round(best * float64(MaxExtenderPriority) / 100))
-		if score < 0 {
-			score = 0
-		}
-		if score > MaxExtenderPriority {
-			score = MaxExtenderPriority
-		}
-		result = append(result, HostPriority{Host: name, Score: score})
 	}
 	sort.SliceStable(result, func(i, j int) bool {
 		if result[i].Score == result[j].Score {
@@ -365,6 +391,17 @@ func (h *Handler) standardPrioritize(w http.ResponseWriter, r *http.Request) {
 		return result[i].Score > result[j].Score
 	})
 	writeJSON(w, result)
+}
+
+func standardHostScore(best float64) int64 {
+	score := int64(math.Round(best * float64(MaxExtenderPriority) / 100))
+	if score < 0 {
+		score = 0
+	}
+	if score > MaxExtenderPriority {
+		score = MaxExtenderPriority
+	}
+	return score
 }
 
 func (h *Handler) standardPreempt(w http.ResponseWriter, r *http.Request) {
@@ -783,6 +820,23 @@ func groupStandardCatalog(cards []model.Card) map[string][]model.Card {
 		sort.Slice(byNode[node], func(i, j int) bool { return byNode[node][i].ID < byNode[node][j].ID })
 	}
 	return byNode
+}
+
+// standardCatalogCardList flattens a catalog in node-name order for
+// deterministic placement analysis. Cards within a node are already sorted.
+func standardCatalogCardList(catalog map[string][]model.Card) []model.Card {
+	nodes := make([]string, 0, len(catalog))
+	cards := 0
+	for node, nodeCards := range catalog {
+		nodes = append(nodes, node)
+		cards += len(nodeCards)
+	}
+	sort.Strings(nodes)
+	out := make([]model.Card, 0, cards)
+	for _, node := range nodes {
+		out = append(out, catalog[node]...)
+	}
+	return out
 }
 
 func (h *Handler) standardCatalog() (map[string][]model.Card, error) {
