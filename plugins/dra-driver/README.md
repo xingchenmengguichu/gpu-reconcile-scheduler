@@ -23,7 +23,11 @@ module**: it carries the Kubernetes dependencies (`k8s.io/api`,
    while the plugin is deregistered, the publisher rebuilds it at the common
    generation recorded by the prepared claims when the desired device set
    still contains every recorded device; mixed generations or missing devices
-   fail closed. A concurrent create race (`AlreadyExists`) is retried so the
+   fail closed. For mapped publishers this missing-slice rebuild is refused
+   while any prepared claim is recorded, because persisted state does not
+   carry mapped card identity and a changed mapping under the same device name
+   could otherwise be republished at the recorded generation. A concurrent
+   create race (`AlreadyExists`) is retried so the
    stored generation and device set are compared/updated instead of being
    reported as success.
 3. **Prepares claims**: on `NodePrepareResources` the driver reads the
@@ -59,6 +63,73 @@ module**: it carries the Kubernetes dependencies (`k8s.io/api`,
    that fails partway releases its allocations and removes its partial CDI
    spec and state entries; it never reports success with an incomplete
    recovery record.
+
+## Card identity mapping and mutual exclusion
+
+By default the driver keeps the legacy synthetic `gpu-N` devices on node
+`node-a`-style pools. Two optional strict JSON files add canonical card
+identity and a deployment mutual-exclusion contract; unrelated timing,
+retry, and legacy behavior is unchanged while both flags are absent.
+
+- `-device-map <file>` maps each DRA `(pool, device)` to a canonical card
+  identity `(node, card_id, UUID, PCIAddress, Form)` and capacity. The file is
+  one JSON object; unknown fields, trailing data, invalid identifiers,
+  cross-node mappings, duplicate devices, duplicate/conflicting canonical card
+  IDs, UUIDs, or node-local PCI addresses, and invalid capacities/forms fail
+  closed. A mapping file may carry entries for several nodes; each driver uses
+  only its own node's entries and fails if none match.
+- `-ownership-file <file>` declares canonical cards owned by `dra` or `lease`.
+  Startup fails closed unless every card the driver publishes is assigned to
+  `dra` and its node, card ID, UUID, and PCI address exactly match the
+  manifest. Overlaps, duplicates, conflicting identities, and unknown owners
+  are rejected by the manifest loader.
+
+```json
+{
+  "devices": [
+    {
+      "pool": "node-a",
+      "device": "gpu-0",
+      "node": "node-a",
+      "card_id": "node-a/card-0",
+      "uuid": "GPU-0000",
+      "pci_address": "0000:01:00.0",
+      "form": "whole",
+      "memory_mib": 8192,
+      "slice_count": 1
+    }
+  ]
+}
+```
+
+```json
+{
+  "cards": [
+    {
+      "node": "node-a",
+      "card_id": "node-a/card-0",
+      "uuid": "GPU-0000",
+      "pci_address": "0000:01:00.0",
+      "owner": "dra"
+    }
+  ]
+}
+```
+
+Mapped ResourceSlice devices keep the existing type attribute and add
+`gpu-reconcile.io/card-id`, `gpu-reconcile.io/card-uuid`,
+`gpu-reconcile.io/card-pci-address`, and `gpu-reconcile.io/form` when the
+identity value is present. The publisher preserves the mapped card identity
+for allocator pool replacement. Enabling or changing a mapping changes the
+device set and bumps the pool generation, so existing claims must be
+unprepared and the node drained before rollout; persisted prepared claims fail
+closed against a changed device set.
+
+The ownership manifest is a static deployment contract, not a shared atomic
+occupancy authority. Operators must assign disjoint canonical cards to `dra`
+and `lease`, configure the admission/lease path with the complement, and start
+the driver with the manifest; the DRA driver validates only its own cards at
+startup. The admission/extender path is not wired to this manifest.
 
 ## Scope and limits
 
