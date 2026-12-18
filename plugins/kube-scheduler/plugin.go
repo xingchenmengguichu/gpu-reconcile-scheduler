@@ -123,6 +123,12 @@ type Plugin struct {
 	remoteTimeout   time.Duration
 	remotePendingMu sync.Mutex
 	remotePending   map[string]model.Lease
+
+	// localReserveMu serializes local-mode Reserve cycles. Local mode rebuilds
+	// a directory from telemetry on every call, so concurrent cycles would
+	// otherwise each filter against the same pre-lease capacity and oversubscribe
+	// a card. It is never acquired in remote/direct mode.
+	localReserveMu sync.Mutex
 }
 
 // New creates a plugin with the reconciliation margin and no card source. It
@@ -538,6 +544,16 @@ func (p *Plugin) Reserve(ctx context.Context, state framework.CycleState, pod *v
 	cards, err := p.nodeCards(nodeName)
 	if err != nil {
 		return framework.NewStatus(framework.Unschedulable, err.Error())
+	}
+	// In local mode every cycle rebuilds its own directory from telemetry, so
+	// two concurrent cycles could both see the same free capacity before either
+	// pending lease exists. Serialize the rebuild, filter, score, and reserve
+	// critical section under a plugin-level mutex. Remote/direct modes own lease
+	// commitment outside this process and must not hold this lock across their
+	// network calls.
+	if p.admission == nil && p.direct == nil {
+		p.localReserveMu.Lock()
+		defer p.localReserveMu.Unlock()
 	}
 	effective, err := p.effectiveCards(nodeName, cards)
 	if err != nil {

@@ -148,9 +148,12 @@ type ExtenderNodeList struct {
 	Items []json.RawMessage `json:"items"`
 }
 
-// ready reports whether the configured telemetry source can be read. The card
-// API works without a snapshot, so an unconfigured standard path stays ready
-// unless -require-telemetry makes the missing source a readiness failure.
+// ready reports whether the configured telemetry source can serve decisions.
+// The card API works without a snapshot, so an unconfigured standard path
+// stays ready unless -require-telemetry makes the missing source a readiness
+// failure. A configured snapshot must also contain at least one card that is
+// fresh under the gate's current max-age predicate; otherwise every GPU filter
+// request would reject all cards as stale even though the file parses.
 func (h *Handler) ready(w http.ResponseWriter, _ *http.Request) {
 	if h.snapshotPath == "" && h.snapshotDir == "" {
 		if h.requireTelemetry {
@@ -160,11 +163,19 @@ func (h *Handler) ready(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		return
 	}
-	if _, err := h.standardCards(); err != nil {
+	cards, err := h.standardCards()
+	if err != nil {
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
 		return
 	}
-	w.WriteHeader(http.StatusOK)
+	gate := h.standardGate()
+	for _, card := range cards {
+		if !cardStaleForGate(card, gate) {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+	}
+	http.Error(w, "telemetry snapshot is stale", http.StatusServiceUnavailable)
 }
 
 func (h *Handler) standardFilter(w http.ResponseWriter, r *http.Request) {

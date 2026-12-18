@@ -5,7 +5,9 @@ package kubescheduler
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -643,6 +645,87 @@ func TestLocalReserveIsIdempotentWithinCycle(t *testing.T) {
 	leases := plugin.LocalLeases()
 	if len(leases) != 1 || leases[0].ID != first.LeaseID || leases[0].State != model.LeasePending {
 		t.Fatalf("local leases after retry = %+v, want one pending lease", leases)
+	}
+}
+
+type barrierCardSource struct {
+	cards   []model.Card
+	want    int
+	mu      sync.Mutex
+	arrived int
+	release chan struct{}
+}
+
+func (s *barrierCardSource) NodeCards(string) ([]model.Card, error) {
+	s.mu.Lock()
+	s.arrived++
+	if s.arrived == s.want {
+		close(s.release)
+	}
+	s.mu.Unlock()
+	<-s.release
+	return append([]model.Card(nil), s.cards...), nil
+}
+
+func TestLocalConcurrentReserveSerializesCapacity(t *testing.T) {
+	const workers = 8
+	cards := []model.Card{{
+		ID: "card-a", Node: "node-a", SliceCount: 1, MemoryMiB: 4096,
+		DeclaredFreeMiB: 4096, MeasuredFreeMiB: 4096, MeasuredUsedMiB: 0,
+		MeasuredAtMillis: 1000,
+	}}
+	source := &barrierCardSource{cards: cards, want: workers, release: make(chan struct{})}
+	plugin := NewWithConfig(Config{
+		MarginMiB:    0,
+		MaxAgeMillis: 1000,
+		Cards:        source,
+		Now:          fixedNow(1000),
+	})
+	states := make([]*fakeCycleState, workers)
+	pods := make([]*v1.Pod, workers)
+	for i := range states {
+		states[i] = newFakeState()
+		pods[i] = gpuPod(fmt.Sprintf("race-%d", i), 1, 1024)
+	}
+	statuses := make(chan *framework.Status, workers)
+	var wg sync.WaitGroup
+	for i := 0; i < workers; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			statuses <- plugin.Reserve(context.Background(), states[i], pods[i], "node-a")
+		}(i)
+	}
+	wg.Wait()
+	close(statuses)
+
+	succeeded, unschedulable := 0, 0
+	for status := range statuses {
+		switch {
+		case status.IsSuccess():
+			succeeded++
+		case status.Code() == framework.Unschedulable:
+			unschedulable++
+		default:
+			t.Fatalf("unexpected reserve status = %v: %s", status.Code(), status.Message())
+		}
+	}
+	if succeeded != 1 || unschedulable != workers-1 {
+		t.Fatalf("reserve outcomes = %d success, %d unschedulable; want 1 and %d", succeeded, unschedulable, workers-1)
+	}
+
+	leases := plugin.LocalLeases()
+	if len(leases) != 1 || leases[0].State != model.LeasePending {
+		t.Fatalf("local leases after concurrent reserve = %+v, want exactly one pending lease", leases)
+	}
+	recorded := 0
+	for _, state := range states {
+		if data := readCycleData(state); data != nil && data.LeaseID == leases[0].ID {
+			recorded++
+		}
+	}
+	if recorded != 1 {
+		t.Fatalf("cycle states recording lease %q = %d, want 1", leases[0].ID, recorded)
 	}
 }
 
