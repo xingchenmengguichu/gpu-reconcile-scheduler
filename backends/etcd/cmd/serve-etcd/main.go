@@ -22,6 +22,7 @@ import (
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/backends/etcd"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/admission"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/feasibility"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/lease"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/reconcile"
 )
@@ -48,6 +49,7 @@ func run(args []string, stderr io.Writer) int {
 	allowRequestCards := fs.Bool("allow-request-cards", false, "UNSAFE: accept cards from request bodies")
 	margin := fs.Int64("margin-mib", 512, "reconciliation margin in MiB")
 	maxAge := fs.Duration("max-age", 10*time.Second, "maximum telemetry sample age; zero disables")
+	formPolicy := fs.String("form-policy", "", "card form policy: legacy (default) or strict")
 	idleAfter := fs.Duration("idle-after", 5*time.Minute, "expire active leases idle for at least this duration; 0 disables")
 	retention := fs.Duration("retention", 0, "remove terminal leases ended older than this duration; 0 disables")
 	interval := fs.Duration("interval", 30*time.Second, "reclaim loop interval")
@@ -60,6 +62,11 @@ func run(args []string, stderr io.Writer) int {
 		if err == flag.ErrHelp {
 			return 0
 		}
+		return 2
+	}
+	formPolicyValue := feasibility.FormPolicy(*formPolicy)
+	if err := formPolicyValue.Validate(); err != nil {
+		fmt.Fprintf(stderr, "serve-etcd: -form-policy: %v\n", err)
 		return 2
 	}
 	endpoints := splitEndpoints(*endpointsFlag)
@@ -184,6 +191,7 @@ func run(args []string, stderr io.Writer) int {
 		Addr:              *addr,
 		Store:             store,
 		Gate:              reconcile.Gate{MarginMiB: *margin, MaxAgeMillis: maxAge.Milliseconds()},
+		Checker:           feasibility.Checker{FormPolicy: formPolicyValue},
 		Cards:             cards,
 		AllowRequestCards: *allowRequestCards,
 		Token:             *authToken,

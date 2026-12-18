@@ -170,6 +170,9 @@ func NewHandler(cfg Config) (*Handler, error) {
 			return nil, err
 		}
 	}
+	if err := cfg.Checker.Validate(); err != nil {
+		return nil, fmt.Errorf("admission: %w", err)
+	}
 	if cfg.Now == nil {
 		cfg.Now = func() int64 { return time.Now().UnixMilli() }
 	}

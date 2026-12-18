@@ -10,6 +10,7 @@ import (
 	"math"
 	"sort"
 
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/feasibility"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/scoring"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/topology"
@@ -57,9 +58,13 @@ func (w Weights) Enabled() bool {
 // weights are zero, Topology is not consulted and the result matches the base
 // scoring.Scorer exactly.
 type Policy struct {
-	Base     scoring.Scorer
-	Weights  Weights
-	Topology *topology.Topology
+	Base    scoring.Scorer
+	Weights Weights
+	// FormPolicy optionally enforces model.Card.Form. Zero and legacy keep
+	// the existing behavior; strict rejects empty/unknown forms and enforces
+	// exclusive full-card leases for whole/vgpu cards with a zero score.
+	FormPolicy feasibility.FormPolicy
+	Topology   *topology.Topology
 }
 
 // Request selects candidates to score from a complete card inventory. The
@@ -91,6 +96,15 @@ func (p Policy) Validate() error {
 	if err := validateBaseWeights(p.Base.Weights); err != nil {
 		return err
 	}
+	if err := p.FormPolicy.Validate(); err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidPolicy, err)
+	}
+	if err := p.Base.FormPolicy.Validate(); err != nil {
+		return fmt.Errorf("%w: %v", ErrInvalidPolicy, err)
+	}
+	if p.FormPolicy != "" && p.Base.FormPolicy != "" && p.FormPolicy != p.Base.FormPolicy {
+		return fmt.Errorf("%w: conflicting base and policy form policies", ErrInvalidPolicy)
+	}
 	if p.Topology != nil && !p.Topology.Valid() {
 		return fmt.Errorf("%w: topology is invalid", ErrInvalidPolicy)
 	}
@@ -114,10 +128,22 @@ func (p Policy) Score(req Request) ([]ScoredCard, error) {
 	if err != nil {
 		return nil, err
 	}
+	formPolicy := p.FormPolicy
+	if formPolicy == "" {
+		formPolicy = p.Base.FormPolicy
+	}
 	if !p.Weights.Enabled() {
 		scores := make([]ScoredCard, 0, len(cards))
+		base := p.Base
+		if base.FormPolicy == "" {
+			base.FormPolicy = formPolicy
+		}
 		for _, card := range cards {
-			scores = append(scores, ScoredCard{CardID: card.ID, Score: p.Base.Score(req.Pod, card)})
+			score := 0.0
+			if feasibility.CheckFormPolicy(formPolicy, req.Pod, card).Admit {
+				score = base.Score(req.Pod, card)
+			}
+			scores = append(scores, ScoredCard{CardID: card.ID, Score: score})
 		}
 		sortScored(scores)
 		return scores, nil
@@ -133,6 +159,10 @@ func (p Policy) Score(req Request) ([]ScoredCard, error) {
 	newTotal := p.Weights.Fragmentation + p.Weights.Topology
 	scores := make([]ScoredCard, 0, len(cards))
 	for i, card := range cards {
+		if !feasibility.CheckFormPolicy(formPolicy, req.Pod, card).Admit {
+			scores = append(scores, ScoredCard{CardID: card.ID, Score: 0})
+			continue
+		}
 		baseScore := p.Base.Score(req.Pod, card)
 		fragmentation := float64(analyses[i].FragmentationScore) / 10
 		topologyScore := float64(analyses[i].TopologyScore) / 10

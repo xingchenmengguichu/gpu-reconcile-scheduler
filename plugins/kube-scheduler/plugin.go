@@ -74,6 +74,10 @@ type Config struct {
 	TopologyFile        string
 	FragmentationWeight float64
 	TopologyWeight      float64
+	// FormPolicy optionally enforces model.Card.Form. Zero and legacy preserve
+	// existing aggregate behavior; strict enforces exclusive full-card
+	// whole/vgpu leases and fails closed on empty/unknown forms.
+	FormPolicy feasibility.FormPolicy
 }
 
 // cycleData is stored in the framework CycleState between Filter/Reserve and
@@ -128,6 +132,7 @@ type Plugin struct {
 	weights        scoring.Weights
 	policyWeights  scheduling.Weights
 	policyTopology *topology.Topology
+	formPolicy     feasibility.FormPolicy
 	leases         *lease.Manager
 	admission      AdmissionClient
 	direct         *directAuthority
@@ -175,12 +180,15 @@ func newPlugin(cfg Config) *Plugin {
 		now:           cfg.Now,
 		bindFunc:      cfg.BindFunc,
 		weights:       cfg.Weights,
+		formPolicy:    cfg.FormPolicy,
 		leases:        lease.New(),
 		admission:     cfg.Admission,
 		remoteTimeout: defaultRemoteLifecycleTimeout,
 		remotePending: make(map[string]model.Lease),
 	}
-	if err := p.configureScoringPolicy(cfg); err != nil {
+	if err := cfg.FormPolicy.Validate(); err != nil {
+		p.initErr = fmt.Errorf("kubescheduler: form policy: %w", err)
+	} else if err := p.configureScoringPolicy(cfg); err != nil {
 		p.initErr = err
 	}
 	return p
@@ -229,9 +237,10 @@ func (p *Plugin) policyEnabled() bool { return p.policyWeights.Enabled() }
 
 func (p *Plugin) scoringPolicy() scheduling.Policy {
 	return scheduling.Policy{
-		Base:     scoring.Scorer{Weights: p.weights},
-		Weights:  p.policyWeights,
-		Topology: p.policyTopology,
+		Base:       scoring.Scorer{Weights: p.weights, FormPolicy: p.formPolicy},
+		Weights:    p.policyWeights,
+		Topology:   p.policyTopology,
+		FormPolicy: p.formPolicy,
 	}
 }
 
@@ -386,8 +395,8 @@ func (p *Plugin) newCore(cards []model.Card, nowMillis int64) *plugin.Plugin {
 			Recorder:  &evaluate.Recorder{},
 		},
 		Gate:     p.gate(nowMillis),
-		Checker:  feasibility.Checker{},
-		Scorer:   scoring.Scorer{Weights: p.weights},
+		Checker:  feasibility.Checker{FormPolicy: p.formPolicy},
+		Scorer:   scoring.Scorer{Weights: p.weights, FormPolicy: p.formPolicy},
 		BindFunc: p.bindFunc,
 	}
 }

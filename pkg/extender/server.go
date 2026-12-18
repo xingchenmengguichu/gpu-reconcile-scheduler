@@ -91,7 +91,10 @@ type Options struct {
 	// Zero keeps the policy disabled.
 	FragmentationWeight float64
 	TopologyWeight      float64
-	Registry            *metrics.Registry
+	// FormPolicy optionally enforces Card.Form. Zero and legacy preserve the
+	// existing aggregate behavior; strict enforces exclusive full-card leases.
+	FormPolicy feasibility.FormPolicy
+	Registry   *metrics.Registry
 }
 
 // Run starts the HTTP server and blocks until it fails.
@@ -137,6 +140,9 @@ func Run(opts Options) error {
 		Topology:      opts.TopologyWeight,
 	}); err != nil {
 		return fmt.Errorf("extender: topology policy: %w", err)
+	}
+	if err := handler.ConfigureFormPolicy(opts.FormPolicy); err != nil {
+		return fmt.Errorf("extender: form policy: %w", err)
 	}
 	if opts.TopologyPolicy != nil {
 		handler.topologyPolicy = opts.TopologyPolicy
@@ -310,13 +316,25 @@ func (h *Handler) ConfigurePolicy(topo *topology.Topology, weights scheduling.We
 	return nil
 }
 
+// ConfigureFormPolicy validates and sets the card form policy for all card
+// API and standard protocol decisions. Zero and legacy preserve existing
+// behavior; invalid values fail closed.
+func (h *Handler) ConfigureFormPolicy(policy feasibility.FormPolicy) error {
+	if err := policy.Validate(); err != nil {
+		return err
+	}
+	h.checker.FormPolicy = policy
+	return nil
+}
+
 func (h *Handler) policyEnabled() bool { return h.policyWeights.Enabled() }
 
 func (h *Handler) scoringPolicy(base scoring.Weights) scheduling.Policy {
 	return scheduling.Policy{
-		Base:     scoring.Scorer{Weights: base},
-		Weights:  h.policyWeights,
-		Topology: h.policyTopology,
+		Base:       scoring.Scorer{Weights: base, FormPolicy: h.checker.FormPolicy},
+		Weights:    h.policyWeights,
+		Topology:   h.policyTopology,
+		FormPolicy: h.checker.FormPolicy,
 	}
 }
 
@@ -623,6 +641,7 @@ func (h *Handler) preempt(w http.ResponseWriter, r *http.Request) {
 	plan := preempt.Plan(preempt.Request{
 		Pod: toPod(req.Pod), Card: toCard(req.Card), Victims: candidates,
 		Gate: gate, PrioritySet: req.Pod.PrioritySet,
+		FormPolicy: h.checker.FormPolicy,
 	})
 	writeJSON(w, protocol.PreemptResponse{Order: plan.Order, Feasible: plan.Feasible, Reason: plan.Reason})
 }

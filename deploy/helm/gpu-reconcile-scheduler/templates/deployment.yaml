@@ -2,8 +2,18 @@
 {{- $useAdminTelemetryDir := and .Values.admin.enabled (not .Values.telemetry.snapshotPath) (not .Values.telemetry.snapshotDir) }}
 {{- $extender := .Values.extender | default dict }}
 {{- $extenderWeights := $extender.weights | default dict }}
+{{- $extenderFormPolicy := "" }}
+{{- if $extender.formPolicy }}{{- $extenderFormPolicy = trim (toString $extender.formPolicy) }}{{- end }}
+{{- if and $extenderFormPolicy (not (has $extenderFormPolicy (list "legacy" "strict"))) }}
+{{- fail "extender.formPolicy must be legacy or strict" }}
+{{- end }}
+{{- $admissionFormPolicy := "" }}
+{{- if .Values.admission.formPolicy }}{{- $admissionFormPolicy = trim (toString .Values.admission.formPolicy) }}{{- end }}
+{{- if and $admissionFormPolicy (not (has $admissionFormPolicy (list "legacy" "strict"))) }}
+{{- fail "admission.formPolicy must be legacy or strict" }}
+{{- end }}
 {{- $extenderHasWeights := or (not (kindIs "invalid" $extenderWeights.interference)) (not (kindIs "invalid" $extenderWeights.gap)) (not (kindIs "invalid" $extenderWeights.packing)) }}
-{{- $extenderHasOverrides := or (not (kindIs "invalid" $extender.reconcileEnabled)) (not (kindIs "invalid" $extender.marginMiB)) (ne (toString $extender.maxAge) "") $extender.requireTelemetry $extenderHasWeights }}
+{{- $extenderHasOverrides := or (not (kindIs "invalid" $extender.reconcileEnabled)) (not (kindIs "invalid" $extender.marginMiB)) (ne (toString $extender.maxAge) "") $extender.requireTelemetry $extenderFormPolicy $extenderHasWeights }}
 {{- if and (not .Values.admission.enabled) .Values.admission.authConfigSecret }}
 {{- fail "admission.authConfigSecret is only supported when admission.enabled is true" }}
 {{- end }}
@@ -332,6 +342,9 @@ spec:
             {{- end }}
             - -margin-mib={{ .Values.admission.marginMiB }}
             - -max-age={{ .Values.admission.maxAge }}
+            {{- if $admissionFormPolicy }}
+            - -form-policy={{ $admissionFormPolicy }}
+            {{- end }}
             - -idle-after={{ .Values.admission.idleAfter }}
             - -retention={{ .Values.admission.retention }}
             {{- if .Values.admission.authConfigSecret }}
@@ -366,6 +379,9 @@ spec:
             {{- end }}
             - -margin-mib={{ .Values.admission.marginMiB }}
             - -max-age={{ .Values.admission.maxAge }}
+            {{- if $admissionFormPolicy }}
+            - -form-policy={{ $admissionFormPolicy }}
+            {{- end }}
             - -idle-after={{ .Values.admission.idleAfter }}
             - -retention={{ .Values.admission.retention }}
             {{- if $auditLog }}
@@ -426,6 +442,9 @@ spec:
             {{- end }}
             {{- if $extender.requireTelemetry }}
             - -require-telemetry=true
+            {{- end }}
+            {{- if $extenderFormPolicy }}
+            - -form-policy={{ $extenderFormPolicy }}
             {{- end }}
             {{- if not (kindIs "invalid" $extenderWeights.interference) }}
             - -interference-weight={{ $extenderWeights.interference }}

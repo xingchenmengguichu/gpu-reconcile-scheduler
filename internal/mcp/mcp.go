@@ -14,6 +14,7 @@ import (
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/internal/version"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/config"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/feasibility"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/reconcile"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/scenarios"
@@ -169,6 +170,10 @@ func tools() []map[string]any {
 				"properties": map[string]any{
 					"pod":   map[string]any{"type": "object"},
 					"cards": map[string]any{"type": "array"},
+					"form_policy": map[string]any{
+						"type":        "string",
+						"description": "card form policy: empty/legacy (default) or strict.",
+					},
 				},
 				"required": []string{"pod", "cards"},
 			},
@@ -241,7 +246,8 @@ func callTool(call toolCall) (string, error) {
 		return marshal(map[string]any{"admit": decision.Admit, "reason": decision.Reason})
 	case "score_cards":
 		var args struct {
-			Pod struct {
+			FormPolicy string `json:"form_policy"`
+			Pod        struct {
 				ID        string `json:"id"`
 				Slices    int    `json:"slices"`
 				MemoryMiB int64  `json:"memory_mib"`
@@ -270,6 +276,10 @@ func callTool(call toolCall) (string, error) {
 		if args.Pod.Slices < 0 || args.Pod.MemoryMiB < 0 {
 			return "", fmt.Errorf("pod slices and memory must be >= 0")
 		}
+		formPolicy := feasibility.FormPolicy(args.FormPolicy)
+		if err := formPolicy.Validate(); err != nil {
+			return "", fmt.Errorf("form_policy: %w", err)
+		}
 		for _, c := range args.Cards {
 			if c.SliceCount < 0 || c.UsedSlices < 0 || c.UsedSlices > c.SliceCount || c.MemoryMiB < 0 || c.DeclaredFreeMiB < 0 ||
 				c.MeasuredFreeMiB < 0 || c.MeasuredUsedMiB < 0 || c.DeclaredFreeMiB > c.MemoryMiB ||
@@ -288,7 +298,7 @@ func callTool(call toolCall) (string, error) {
 			ID: args.Pod.ID, Slices: args.Pod.Slices, MemoryMiB: args.Pod.MemoryMiB,
 			Priority: args.Pod.Priority, Tenant: args.Pod.Tenant, Sensitive: args.Pod.Sensitive,
 		}
-		scorer := scoring.Scorer{Weights: scoring.Weights{Interference: 1, Gap: 1, Packing: 0.5}}
+		scorer := scoring.Scorer{Weights: scoring.Weights{Interference: 1, Gap: 1, Packing: 0.5}, FormPolicy: formPolicy}
 		type scored struct {
 			CardID string  `json:"card_id"`
 			Score  float64 `json:"score"`
