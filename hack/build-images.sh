@@ -37,7 +37,6 @@ image="${registry}/${repository}"
 # name|dockerfile|required input|tag suffix
 image_specs=(
   "extender|deploy/images/Dockerfile.extender|cmd/gpu-reconcile-scheduler/main.go|${version}"
-  "partition|deploy/images/Dockerfile.partition|plugins/partition/main.go|partition-${version}"
   "dra-driver|deploy/images/Dockerfile.dra-driver|plugins/dra-driver/go.mod|dra-driver-${version}"
 )
 

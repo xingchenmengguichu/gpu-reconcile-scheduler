@@ -116,10 +116,10 @@ Do not release from a dirty tree. Do not move or force-push a release tag. If a 
 
 ## Packaging and boundaries
 
-- `hack/build-images.sh` is the single image-list source: `extender`, `partition`, and `dra-driver`. With `OUTPUT=oci`, it builds multi-arch OCI archives and single-platform `linux/amd64` archives that syft can scan. `REQUIRE_DOCKER=1` fails instead of skipping; missing or empty archives fail closed. Images are archived only; there is no registry login or push.
+- `hack/build-images.sh` is the single image-list source: `extender` and `dra-driver`. With `OUTPUT=oci`, it builds multi-arch OCI archives and single-platform `linux/amd64` archives that syft can scan. `REQUIRE_DOCKER=1` fails instead of skipping; missing or empty archives fail closed. Images are archived only; there is no registry login or push.
 - `hack/verify-release-assets.sh` requires the 6 GoReleaser binary archives, the Helm chart archive, every image archive and SBOM, and both checksum/manifest files. It fails on any missing or zero-byte asset. Each binary archive includes `LICENSE`, `NOTICE`, and `README.md` via `.github/goreleaser.yaml`.
 - The collector image is not in the release path and remains G-07 owner-gated. `deploy/images/Dockerfile.collector` is local-only; the chart fails fast when `collector.enabled=true` without an explicit `collector.image.repository` and `collector.image.tag`.
-- The DRA driver archive uses synthetic devices for kind conformance; real GPU/MIG support remains G-05/G-30 owner-gated, not a live-cluster claim. `partition` is a placement-plan CLI with no persistent state or controller.
+- The DRA driver archive uses synthetic devices for kind conformance; real GPU/MIG support remains G-05/G-30 owner-gated, not a live-cluster claim. The partition planner (`plugins/partition`) is planner-only and excluded from the release image list, archive, SBOM, and signing path; run it from source with `go run ./plugins/partition`.
 - Base images and workflow actions are digest/SHA pinned; no digests or SHAs are invented. All 28 scanned external image references are pinned (including collector, observability, and kind e2e images), and `hack/verify-image-pins.sh` reports zero known-unresolved occurrences. Dependabot's docker ecosystem targets `dev` for `deploy/images` updates.
 - `release-dry-run` builds single-platform `linux/amd64` image archives only and has `contents: read` only; it does not sign, publish, or push. Multi-arch archives and keyless signing remain on the owner-gated release workflow path.
 
