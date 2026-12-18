@@ -128,8 +128,14 @@ closed against a changed device set.
 The ownership manifest is a static deployment contract, not a shared atomic
 occupancy authority. Operators must assign disjoint canonical cards to `dra`
 and `lease`, configure the admission/lease path with the complement, and start
-the driver with the manifest; the DRA driver validates only its own cards at
-startup. The admission/extender path is not wired to this manifest.
+the driver with the manifest. The DRA driver validates its own cards at
+startup; since ADR 0008 the shared `pkg/cardownership` manifest is also
+enforced bilaterally by admission new creates, extender decisions, and the
+tagged kube-scheduler adapter's local/remote/direct paths (preserving
+idempotent replays). Shared atomic DRA/lease occupancy remains open.
+
+See [ADR 0007](../../docs/adr/0007-live-lease-form-and-dra-identity.md) and
+[ADR 0008](../../docs/adr/0008-console-roles-ownership-rate-limit-and-evidence.md).
 
 ## Scope and limits
 

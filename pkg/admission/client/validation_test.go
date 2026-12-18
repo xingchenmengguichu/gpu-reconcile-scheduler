@@ -84,6 +84,8 @@ func TestClientRejectsInvalidLeaseResponses(t *testing.T) {
 		"wrong pod":               func(v *admission.LeaseView) { v.PodID = "default/other" },
 		"wrong node":              func(v *admission.LeaseView) { v.Node = "node-b" },
 		"wrong card":              func(v *admission.LeaseView) { v.CardID = "card-b" },
+		"wrong slices":            func(v *admission.LeaseView) { v.Slices = 2 },
+		"wrong memory":            func(v *admission.LeaseView) { v.MemoryMiB = 2048 },
 	}
 	for name, mutate := range mutations {
 		t.Run(name, func(t *testing.T) {

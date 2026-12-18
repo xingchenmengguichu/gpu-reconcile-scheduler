@@ -122,7 +122,8 @@ func validProtection(protection Protection) bool {
 // validRequestClocks rejects negative clocks and a missing clock when a
 // minimum runtime is requested. Zero/zero preserves the legacy no-check path.
 func validRequestClocks(req Request) bool {
-	if req.NowMillis < 0 || req.MinRuntimeMillis < 0 {
+	if req.NowMillis < 0 || req.MinRuntimeMillis < 0 ||
+		req.Gate.MarginMiB < 0 || req.Gate.MaxAgeMillis < 0 || req.Gate.NowMillis < 0 {
 		return false
 	}
 	if req.MinRuntimeMillis > 0 && req.NowMillis <= 0 {

@@ -1,12 +1,11 @@
 package admission
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
-	"io"
 	"os"
 	"strings"
+
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/strictjson"
 )
 
 // Caller is one named bearer identity accepted by the admission service.
@@ -81,17 +80,8 @@ func LoadCallersFile(path string) ([]Caller, error) {
 		return nil, fmt.Errorf("admission: caller config %s is larger than %d bytes", path, maxBodyBytes)
 	}
 	var cfg callerConfig
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&cfg); err != nil {
+	if err := strictjson.Decode(data, &cfg); err != nil {
 		return nil, fmt.Errorf("admission: decode caller config %s: %w", path, err)
-	}
-	var extra any
-	if err := dec.Decode(&extra); err != io.EOF {
-		if err == nil {
-			return nil, fmt.Errorf("admission: caller config %s must contain one JSON object", path)
-		}
-		return nil, fmt.Errorf("admission: decode caller config %s trailing data: %w", path, err)
 	}
 	if err := ValidateCallers(cfg.Callers); err != nil {
 		return nil, err

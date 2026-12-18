@@ -220,6 +220,11 @@ func TestAnalyzePlacementFailsClosed(t *testing.T) {
 			t.Fatalf("error = %v, want ErrInvalidRequest", err)
 		}
 	})
+	t.Run("incomplete inventory", func(t *testing.T) {
+		if _, err := topo.AnalyzePlacement(cards[1:], pod, "card-b"); !errors.Is(err, ErrIncompleteInventory) {
+			t.Fatalf("error = %v, want ErrIncompleteInventory", err)
+		}
+	})
 	t.Run("missing card mapping", func(t *testing.T) {
 		withUnknown := append(append([]model.Card(nil), cards...), model.Card{
 			ID: "card-x", Node: "node-x", SliceCount: 4, MemoryMiB: 8192,

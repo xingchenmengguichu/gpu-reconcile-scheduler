@@ -490,6 +490,9 @@ func validateLeaseResponse(op string, resp admission.LeaseResponse, req admissio
 	if cardID != "" && view.CardID != cardID {
 		return fmt.Errorf("%w: %s: lease %q is on card %q, not requested %q", ErrInvalidResponse, op, view.ID, view.CardID, cardID)
 	}
+	if view.Slices != req.Pod.Slices || view.MemoryMiB != req.Pod.MemoryMiB {
+		return fmt.Errorf("%w: %s: lease %q resources %d slices/%d MiB do not match requested %d/%d", ErrInvalidResponse, op, view.ID, view.Slices, view.MemoryMiB, req.Pod.Slices, req.Pod.MemoryMiB)
+	}
 	return nil
 }
 

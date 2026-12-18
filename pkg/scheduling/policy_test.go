@@ -149,18 +149,11 @@ func TestPolicyOptInUsesFullInventoryScope(t *testing.T) {
 		Topology: topo,
 	}
 	full, err := policy.Score(Request{Pod: pod, Inventory: cards, CandidateIDs: []string{"card-a"}})
-	if err != nil {
-		t.Fatal(err)
+	if err != nil || len(full) != 1 {
+		t.Fatalf("full inventory = %+v, %v", full, err)
 	}
-	subset, err := policy.Score(Request{Pod: pod, Inventory: []model.Card{cards[0]}, CandidateIDs: []string{"card-a"}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(full) != 1 || len(subset) != 1 {
-		t.Fatalf("scores full=%+v subset=%+v", full, subset)
-	}
-	if full[0].Score == subset[0].Score {
-		t.Fatalf("full inventory score %v equals subset score; non-candidate inventory was ignored", full[0].Score)
+	if _, err := policy.Score(Request{Pod: pod, Inventory: []model.Card{cards[0]}, CandidateIDs: []string{"card-a"}}); !errors.Is(err, topology.ErrIncompleteInventory) {
+		t.Fatalf("subset inventory err = %v, want topology.ErrIncompleteInventory", err)
 	}
 }
 
@@ -310,7 +303,7 @@ func TestPolicyEmptyCandidates(t *testing.T) {
 	topo := testPolicyTopology(t)
 	policy := Policy{Base: scoring.Scorer{Weights: testBaseWeights}, Weights: Weights{Fragmentation: 1}, Topology: topo}
 	got, err := policy.Score(Request{Pod: model.Pod{ID: "pod", Slices: 1, MemoryMiB: 1024}})
-	if err != nil || len(got) != 0 {
-		t.Fatalf("empty inventory = %+v, %v", got, err)
+	if !errors.Is(err, topology.ErrIncompleteInventory) || len(got) != 0 {
+		t.Fatalf("empty inventory = %+v, %v, want topology.ErrIncompleteInventory", got, err)
 	}
 }

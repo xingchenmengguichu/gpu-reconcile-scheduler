@@ -79,3 +79,6 @@ G-04 closes only after an owner-approved run has recorded the configuration,
 read-only inputs, and decision outputs with an empty write log. This page and
 the RBAC manifest only prepare that run. They do not prove real-cluster
 behavior, device enforcement, production readiness, or a security certification.
+A separate owner-approved single-node write smoke is prepared in
+[single-node live validation](single-node-live-validation.md); it has a narrower
+Tier A scope and does not broaden this read-only protocol.

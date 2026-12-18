@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"math/bits"
+	"sort"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 )
@@ -119,6 +120,9 @@ func (t *Topology) AnalyzePlacements(cards []model.Card, pod model.Pod, candidat
 		if len(candidateIDs) > 0 {
 			return nil, fmt.Errorf("%w: candidate card %q has no inventory entry", ErrUnknownEndpoint, candidateIDs[0])
 		}
+		if t.Len() > 0 {
+			return nil, fmt.Errorf("%w: inventory is empty; topology declares %d endpoint(s)", ErrIncompleteInventory, t.Len())
+		}
 		return []PlacementAnalysis{}, nil
 	}
 
@@ -197,6 +201,17 @@ func (t *Topology) AnalyzePlacements(cards []model.Card, pod model.Pod, candidat
 		}
 		cardIndex[card.ID] = len(states)
 		states = append(states, state)
+	}
+
+	if len(cardIndex) != len(t.endpoints) {
+		missing := make([]string, 0, len(t.endpoints)-len(cardIndex))
+		for id := range t.endpoints {
+			if _, ok := cardIndex[id]; !ok {
+				missing = append(missing, id)
+			}
+		}
+		sort.Strings(missing)
+		return nil, fmt.Errorf("%w: inventory has %d card(s) for %d topology endpoint(s); missing %q", ErrIncompleteInventory, len(cardIndex), len(t.endpoints), missing)
 	}
 
 	podCapacity := Capacity{Slices: int64(pod.Slices), MemoryMiB: pod.MemoryMiB}

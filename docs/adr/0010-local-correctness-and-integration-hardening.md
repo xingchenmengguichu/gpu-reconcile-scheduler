@@ -105,9 +105,10 @@ deployment, or fabricated live sample is claimed (G-16 remains owner-gated).
 - **Duplicate JSON keys.** The shared strict JSON decoder used by node maps,
   persisted runtime config, and partition-plugin requests rejects duplicate
   object keys (including case-only duplicates) in addition to unknown fields
-  and trailing values; topology keeps its own duplicate-key loader. Other
-  existing JSON decoders retain their current unknown-field/trailing-data
-  behavior with no broader claim.
+  and trailing values; topology keeps its own duplicate-key loader. ADR 0011
+  extends the shared decoder to admission/extender request bodies and
+  caller/admin auth configs. Other existing JSON decoders retain their current
+  unknown-field/trailing-data behavior with no broader claim.
 - **Preemption duplicates.** Duplicate victim lease IDs in plans or requests
   are rejected instead of being double-counted or double-evicted.
 - **Trust clocks.** The opt-in trust check rejects negative clock or
