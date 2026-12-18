@@ -51,13 +51,28 @@ extender protocol under `/extender`; `-pod-inventory` adds the UID-to-card view
 used for meta victims in preempt. `-require-telemetry` makes `/readyz` return
 503 when no telemetry source is configured; `/readyz` also returns 503 when
 every configured snapshot card is stale under `-max-age`. An admin listener
-(`-admin-addr` plus `-admin-token`) serves the operator console, the
-config/audit/overview API, and `POST /admin/telemetry` for per-node snapshot
-ingestion. `-admin-ingest-token` (environment `EXTENDER_ADMIN_INGEST_TOKEN`)
-is an optional ingest-only token that requires `-admin-addr`; without it the
-admin token also accepts telemetry. Add
+(`-admin-addr` plus `-admin-token` or `-admin-auth-config`) serves the operator
+console, the config/audit/overview API, and `POST /admin/telemetry` for per-node
+snapshot ingestion. `-admin-ingest-token` (environment
+`EXTENDER_ADMIN_INGEST_TOKEN`) is an optional ingest-only token that requires
+`-admin-addr`; without it the admin token also accepts telemetry. Add
 `-admin-tls-cert`/`-admin-tls-key` together with `-admin-addr` to serve that
 listener over TLS (the default remains HTTP).
+
+`-admin-auth-config <path>` loads a strict static named-identity JSON file at
+startup: `{"identities":[{"name":"ops","role":"operator","token":"..."}]}`. It
+requires `-admin-addr` and may replace `-admin-token`; legacy tokens, when also
+set, form an additive union with duplicate tokens rejected at startup. Roles
+are `viewer` (GET `/admin/config`, `/admin/overview`, `/admin/audit`), `operator`
+(viewer plus PUT `/admin/config`), `ingest` (POST `/admin/telemetry` only), and
+`admin` (all admin routes). Unknown roles, empty/duplicate names or tokens,
+reserved names (`admin`, `unknown`, `startup`), oversized values, unknown
+fields, and trailing JSON fail startup without echoing tokens. Audit entries
+use the identity name (legacy admin is `admin`); overview includes `form_policy`
+and `access: {"role":"...","can_write":bool}`. Helm values
+`admin.authConfigSecret`/`admin.authConfigKey`/`admin.authConfigMountPath` mount
+the Secret read-only and are mutually exclusive with `admin.existingSecret` and
+legacy token keys.
 
 Extender scoring flags are `-reconcile-enabled`, `-interference-weight`,
 `-gap-weight`, and `-packing-weight`; each explicitly supplied flag overrides

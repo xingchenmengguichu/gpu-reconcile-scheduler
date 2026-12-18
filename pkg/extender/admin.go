@@ -58,12 +58,16 @@ func (h *Handler) AdminMuxWithIngestToken(adminToken, ingestToken string) http.H
 	return mux
 }
 
+func setAdminSecurityHeaders(w http.ResponseWriter) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+}
+
 func (h *Handler) adminAuth(tokens []string, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("X-Frame-Options", "DENY")
-		w.Header().Set("Referrer-Policy", "no-referrer")
+		setAdminSecurityHeaders(w)
 		got := r.Header.Get("Authorization")
 		matched := 0
 		for _, token := range tokens {
@@ -99,6 +103,9 @@ func (h *Handler) adminConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		actor := "admin"
+		if principal, ok := AdminPrincipalFromContext(r.Context()); ok {
+			actor = principal.Name
+		}
 		state, err := h.store.UpdateWithOptions(patch, actor, time.Now().UnixMilli(), runtimeconfig.UpdateOptions{
 			ExpectedRevision: expected,
 			Reason:           r.Header.Get("X-Audit-Reason"),
@@ -152,6 +159,15 @@ type overviewResponse struct {
 	Telemetry      overviewTelemetry   `json:"telemetry"`
 	Inventory      overviewInventory   `json:"inventory"`
 	TopologyPolicy any                 `json:"topology_policy,omitempty"`
+	FormPolicy     string              `json:"form_policy"`
+	Access         overviewAccess      `json:"access"`
+}
+
+// overviewAccess reports the authenticated caller's static role. It contains
+// no identity token or credential material.
+type overviewAccess struct {
+	Role     string `json:"role"`
+	CanWrite bool   `json:"can_write"`
 }
 
 type overviewHealth struct {
@@ -189,6 +205,10 @@ func (h *Handler) adminOverview(w http.ResponseWriter, r *http.Request) {
 	}
 	state := h.store.Snapshot()
 	now := time.Now().UnixMilli()
+	role := AdminRoleAdmin
+	if principal, ok := AdminPrincipalFromContext(r.Context()); ok {
+		role = principal.Role
+	}
 	overview := overviewResponse{
 		Config:         state,
 		Revision:       state.Revision,
@@ -198,6 +218,11 @@ func (h *Handler) adminOverview(w http.ResponseWriter, r *http.Request) {
 		Telemetry:      overviewTelemetry{State: "disabled", Source: "none"},
 		Inventory:      overviewInventory{Configured: h.inventoryPath != "", State: "disabled"},
 		TopologyPolicy: h.topologyPolicy,
+		FormPolicy:     h.formPolicyName(),
+		Access: overviewAccess{
+			Role:     string(role),
+			CanWrite: adminRoleAllows(role, adminPermissionWriteConfig),
+		},
 	}
 
 	ready := true

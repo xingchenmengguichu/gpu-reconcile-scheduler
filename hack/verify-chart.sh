@@ -39,8 +39,11 @@ default="$(render)"
 if grep -qE -- '(-margin-mib=|(^|[[:space:]])-max-age=)' <<<"$default"; then
   fail "default render must not hardcode margin or max-age flags"
 fi
-if grep -qE -- '(-reconcile-enabled=|-require-telemetry=|-interference-weight=|-gap-weight=|-packing-weight=|-form-policy=|-ownership-file=)' <<<"$default"; then
+if grep -qE -- '(-reconcile-enabled=|-require-telemetry=|-interference-weight=|-gap-weight=|-packing-weight=|-form-policy=|-ownership-file=|-admin-auth-config=)' <<<"$default"; then
   fail "default render must not hardcode extender override flags"
+fi
+if grep -q 'admin-auth-config' <<<"$default"; then
+  fail "default render must not mount admin auth config"
 fi
 grep -q 'type: Recreate' <<<"$default" || fail "extender Deployment must use Recreate rollout"
 
@@ -214,6 +217,68 @@ grep -q 'key: ingest-token' <<<"$admin_ingest" || fail "collector/admin ingest k
 grep -q -- '-push-token-env EXTENDER_ADMIN_INGEST_TOKEN' <<<"$admin_ingest" || fail "collector push token env not switched to ingest token"
 if render --set admin.ingestTokenKey=ingest-token >/dev/null 2>&1; then
   fail "admin.ingestTokenKey must require admin.enabled=true"
+fi
+
+admin_auth="$(render --set admin.enabled=true --set admin.authConfigSecret=ci-admin-auth)"
+grep -q -- '-admin-auth-config=/etc/gpu-reconcile/admin-auth/identities.json' <<<"$admin_auth" || fail "admin auth config flag missing"
+grep -q 'name: admin-auth-config' <<<"$admin_auth" || fail "admin auth config volume or mount missing"
+grep -q 'secretName: ci-admin-auth' <<<"$admin_auth" || fail "admin auth config secret reference missing"
+grep -q 'readOnly: true' <<<"$admin_auth" || fail "admin auth config mount must be read-only"
+if grep -q 'EXTENDER_ADMIN_TOKEN' <<<"$admin_auth"; then
+  fail "admin auth config mode must not render EXTENDER_ADMIN_TOKEN"
+fi
+if grep -q 'EXTENDER_ADMIN_INGEST_TOKEN' <<<"$admin_auth"; then
+  fail "admin auth config mode must not render the ingest token env"
+fi
+admin_auth_custom="$(render \
+  --set admin.enabled=true --set admin.authConfigSecret=ci-admin-auth \
+  --set admin.authConfigKey=named.json \
+  --set admin.authConfigMountPath=/etc/gpu/admin-auth/)"
+grep -q -- '-admin-auth-config=/etc/gpu/admin-auth/named.json' <<<"$admin_auth_custom" || fail "custom admin auth config key/path not rendered"
+grep -q 'mountPath: /etc/gpu/admin-auth' <<<"$admin_auth_custom" || fail "custom admin auth config mountPath was not cleaned"
+if render --set admin.authConfigSecret=ci-admin-auth >/dev/null 2>&1; then
+  fail "admin.authConfigSecret must require admin.enabled=true"
+fi
+if render --set admin.enabled=true --set admin.existingSecret=ci-admin --set admin.authConfigSecret=ci-admin-auth >/dev/null 2>&1; then
+  fail "admin.authConfigSecret and admin.existingSecret must be mutually exclusive"
+fi
+if render --set admin.enabled=true --set admin.authConfigSecret=ci-admin-auth --set admin.ingestTokenKey=ingest-token >/dev/null 2>&1; then
+  fail "admin.ingestTokenKey must be rejected with admin.authConfigSecret"
+fi
+if render --set admin.enabled=true --set admin.authConfigSecret=ci-admin-auth --set admin.tokenKey=custom >/dev/null 2>&1; then
+  fail "admin.tokenKey override must be rejected with admin.authConfigSecret"
+fi
+if render --set admin.enabled=true --set admin.authConfigSecret=ci-admin-auth --set admin.authConfigKey= >/dev/null 2>&1; then
+  fail "admin.authConfigSecret must require admin.authConfigKey"
+fi
+if render --set admin.enabled=true --set admin.authConfigSecret=ci-admin-auth --set admin.authConfigKey=../identities.json >/dev/null 2>&1; then
+  fail "admin.authConfigSecret must reject a key with a path separator"
+fi
+if render --set admin.enabled=true --set admin.authConfigSecret=ci-admin-auth --set admin.authConfigMountPath=relative/path >/dev/null 2>&1; then
+  fail "admin.authConfigMountPath must be absolute"
+fi
+if render --set admin.enabled=true --set admin.authConfigSecret=ci-admin-auth --set admin.authConfigMountPath=/etc/extender-admin-tls --set admin.tls.enabled=true --set admin.tls.secretName=ci-admin-tls >/dev/null 2>&1; then
+  fail "admin.authConfigMountPath must not collide with the admin TLS mount"
+fi
+if render --set admin.enabled=true --set admin.authConfigSecret=ci-admin-auth --set admin.authConfigMountPath=/etc/extender-tls --set tls.enabled=true --set tls.secretName=ci-tls >/dev/null 2>&1; then
+  fail "admin.authConfigMountPath must not collide with the API TLS mount"
+fi
+if render --set admin.enabled=true --set admin.authConfigSecret=ci-admin-auth --set admin.authConfigMountPath=/var/lib/gpu-reconcile/telemetry >/dev/null 2>&1; then
+  fail "admin.authConfigMountPath must not collide with admin.telemetryDir"
+fi
+admin_auth_collector="$(render \
+  --set admin.enabled=true --set admin.authConfigSecret=ci-admin-auth \
+  --set collector.enabled=true \
+  --set collector.existingSecret=ci-collector-token \
+  --set collector.image.repository=registry.example/collector \
+  --set collector.image.tag=v1)"
+grep -q 'name: ci-collector-token' <<<"$admin_auth_collector" || fail "collector token secret missing in admin auth config mode"
+if render \
+  --set admin.enabled=true --set admin.authConfigSecret=ci-admin-auth \
+  --set collector.enabled=true \
+  --set collector.image.repository=registry.example/collector \
+  --set collector.image.tag=v1 >/dev/null 2>&1; then
+  fail "collector with admin.authConfigSecret must require collector.existingSecret"
 fi
 
 monitor_tls="$(render \
