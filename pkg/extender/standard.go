@@ -760,6 +760,9 @@ func parseStandardCards(files []snapshotFile, nowMillis int64) ([]model.Card, er
 			cards = append(cards, card)
 		}
 	}
+	if err := model.ValidateCardIdentities(cards); err != nil {
+		return nil, fmt.Errorf("extender: %w", err)
+	}
 	return cards, nil
 }
 

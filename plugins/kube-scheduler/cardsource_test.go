@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/nodemap"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/telemetry"
 )
 
@@ -104,6 +105,88 @@ func TestSnapshotCardSourceRejectsDuplicateCards(t *testing.T) {
 	source := SnapshotCardSource{Dir: dir, Now: fixedNow(10_000)}
 	if _, err := source.NodeCards("node-a"); err == nil || !strings.Contains(err.Error(), "duplicate card id") {
 		t.Fatalf("duplicate card error = %v", err)
+	}
+}
+
+func TestSnapshotCardSourceRejectsDuplicateIdentities(t *testing.T) {
+	dir := t.TempDir()
+	writeTelemetrySnapshot(t, filepath.Join(dir, "node-a.json"), telemetry.Snapshot{
+		SampledAtMillis: 9_000,
+		Cards: []telemetry.Card{{
+			ID: "node-a/card-0", Node: "node-a", UUID: "GPU-a", PCIAddress: "0000:01:00.0",
+			SliceCount: 4, MemoryMiB: 4096, FreeMiB: 4096, UsedMiB: 0,
+		}},
+	})
+	writeTelemetrySnapshot(t, filepath.Join(dir, "node-b.json"), telemetry.Snapshot{
+		SampledAtMillis: 9_000,
+		Cards: []telemetry.Card{{
+			ID: "node-b/card-0", Node: "node-b", UUID: "GPU-b", PCIAddress: "0000:02:00.0",
+			SliceCount: 4, MemoryMiB: 4096, FreeMiB: 4096, UsedMiB: 0,
+		}},
+	})
+	cards, err := (SnapshotCardSource{Dir: dir, Now: fixedNow(10_000)}).NodeCards("node-a")
+	if err != nil || len(cards) != 1 || cards[0].UUID != "GPU-a" || cards[0].PCIAddress != "0000:01:00.0" {
+		t.Fatalf("identity cards = %+v, err=%v", cards, err)
+	}
+
+	dupUUID := t.TempDir()
+	writeTelemetrySnapshot(t, filepath.Join(dupUUID, "node-a.json"), telemetry.Snapshot{
+		SampledAtMillis: 9_000,
+		Cards: []telemetry.Card{{
+			ID: "node-a/card-0", Node: "node-a", UUID: "GPU-shared",
+			SliceCount: 4, MemoryMiB: 4096, FreeMiB: 4096, UsedMiB: 0,
+		}},
+	})
+	writeTelemetrySnapshot(t, filepath.Join(dupUUID, "node-b.json"), telemetry.Snapshot{
+		SampledAtMillis: 9_000,
+		Cards: []telemetry.Card{{
+			ID: "node-b/card-0", Node: "node-b", UUID: "GPU-shared",
+			SliceCount: 4, MemoryMiB: 4096, FreeMiB: 4096, UsedMiB: 0,
+		}},
+	})
+	if _, err := (SnapshotCardSource{Dir: dupUUID, Now: fixedNow(10_000)}).NodeCards("node-a"); err == nil || !strings.Contains(err.Error(), "duplicate card uuid") {
+		t.Fatalf("duplicate uuid error = %v", err)
+	}
+
+	dupPCI := t.TempDir()
+	writeTelemetrySnapshot(t, filepath.Join(dupPCI, "node-a.json"), telemetry.Snapshot{
+		SampledAtMillis: 9_000,
+		Cards: []telemetry.Card{{
+			ID: "node-a/card-0", Node: "node-a", PCIAddress: "0000:01:00.0",
+			SliceCount: 4, MemoryMiB: 4096, FreeMiB: 4096, UsedMiB: 0,
+		}},
+	})
+	writeTelemetrySnapshot(t, filepath.Join(dupPCI, "node-a-second.json"), telemetry.Snapshot{
+		SampledAtMillis: 9_000,
+		Cards: []telemetry.Card{{
+			ID: "node-a/card-1", Node: "node-a", PCIAddress: "0000:01:00.0",
+			SliceCount: 4, MemoryMiB: 4096, FreeMiB: 4096, UsedMiB: 0,
+		}},
+	})
+	if _, err := (SnapshotCardSource{Dir: dupPCI, Now: fixedNow(10_000)}).NodeCards("node-a"); err == nil || !strings.Contains(err.Error(), "duplicate card pci address") {
+		t.Fatalf("duplicate pci error = %v", err)
+	}
+}
+
+func TestSnapshotCardSourceNodeMapPreservesIDs(t *testing.T) {
+	dir := t.TempDir()
+	writeTelemetrySnapshot(t, filepath.Join(dir, "gpu-a.json"), telemetry.Snapshot{
+		SampledAtMillis: 9_000,
+		Cards: []telemetry.Card{{
+			ID: "gpu-a/card-0", Node: "gpu-a",
+			SliceCount: 4, MemoryMiB: 4096, FreeMiB: 4096, UsedMiB: 0,
+		}},
+	})
+	mapping, err := nodemap.ParseJSON([]byte(`{"nodes":[{"canonical":"node-a","aliases":["gpu-a"]}]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cards, err := (SnapshotCardSource{Dir: dir, Now: fixedNow(10_000), NodeMap: mapping}).NodeCards("node-a")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cards) != 1 || cards[0].Node != "node-a" || cards[0].ID != "gpu-a/card-0" {
+		t.Fatalf("mapped cards = %+v, want canonical node and unchanged ID", cards)
 	}
 }
 

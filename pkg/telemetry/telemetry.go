@@ -24,6 +24,8 @@ const maxSnapshotBytes = 16 << 20
 type Card struct {
 	ID         string `json:"id"`
 	Node       string `json:"node"`
+	UUID       string `json:"uuid,omitempty"`
+	PCIAddress string `json:"pci_address,omitempty"`
 	Form       string `json:"form,omitempty"`
 	SliceCount int    `json:"slice_count"`
 	UsedSlices int    `json:"used_slices"`
@@ -94,6 +96,11 @@ func ParseSnapshot(data []byte, nowMillis, maxAgeMillis int64) ([]model.Card, Sn
 			return nil, snapshot, fmt.Errorf("telemetry: duplicate card id %q", c.ID)
 		}
 		seen[c.ID] = true
+		if err := model.ValidateCardIdentity(model.Card{
+			ID: c.ID, Node: c.Node, UUID: c.UUID, PCIAddress: c.PCIAddress,
+		}); err != nil {
+			return nil, snapshot, fmt.Errorf("telemetry: %w", err)
+		}
 		if c.MemoryMiB <= 0 || c.FreeMiB < 0 || c.UsedMiB < 0 {
 			return nil, snapshot, fmt.Errorf("telemetry: card %q has an invalid memory value", c.ID)
 		}
@@ -139,6 +146,8 @@ func ParseSnapshot(data []byte, nowMillis, maxAgeMillis int64) ([]model.Card, Sn
 		cards = append(cards, model.Card{
 			ID:               c.ID,
 			Node:             c.Node,
+			UUID:             c.UUID,
+			PCIAddress:       c.PCIAddress,
 			Form:             model.Form(form),
 			SliceCount:       c.SliceCount,
 			UsedSlices:       c.UsedSlices,
@@ -150,6 +159,9 @@ func ParseSnapshot(data []byte, nowMillis, maxAgeMillis int64) ([]model.Card, Sn
 			MeasuredAtMillis: stamp,
 			Stale:            stale,
 		})
+	}
+	if err := model.ValidateCardIdentities(cards); err != nil {
+		return nil, snapshot, fmt.Errorf("telemetry: %w", err)
 	}
 	return cards, snapshot, nil
 }

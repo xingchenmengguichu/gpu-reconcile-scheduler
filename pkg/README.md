@@ -12,6 +12,7 @@ notes, and the rules for adding a package are in
 | `feasibility` | Hard placement constraints |
 | `scoring` | Soft placement score |
 | `topology` | Opt-in deterministic hierarchy/link model, constraint filter, and integer ranking; not wired into the default scheduler |
+| `nodemap` | Strict JSON node alias resolver (canonical names and aliases; no CardID rewriting) |
 | `execute` | Bind, reserve, evict, complete, reclaim |
 | `lease` | Occupancy lifecycle and terminal transitions |
 | `evaluate` | Audit events and aggregate metrics |

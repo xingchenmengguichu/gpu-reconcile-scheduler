@@ -13,8 +13,13 @@ const (
 // Card is one GPU device. Declared and measured values are kept separately;
 // the gap between them is the reason reconciliation exists.
 type Card struct {
-	ID              string
-	Node            string
+	ID   string
+	Node string
+	// UUID and PCIAddress are optional stable device identities. Empty means
+	// the collector did not report them; legacy cards keep empty values and
+	// the existing ID-based behavior is unchanged.
+	UUID            string `json:"uuid,omitempty"`
+	PCIAddress      string `json:"pci_address,omitempty"`
 	Form            Form
 	SliceCount      int
 	UsedSlices      int
