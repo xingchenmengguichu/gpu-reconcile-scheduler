@@ -12,6 +12,33 @@
 {{- if and $admissionFormPolicy (not (has $admissionFormPolicy (list "legacy" "strict"))) }}
 {{- fail "admission.formPolicy must be legacy or strict" }}
 {{- end }}
+{{- $rateLimit := .Values.admission.rateLimit | default dict }}
+{{- $rateLimitPerSecond := float64 0 }}
+{{- if not (kindIs "invalid" $rateLimit.perSecond) }}{{- $rateLimitPerSecond = float64 $rateLimit.perSecond }}{{- end }}
+{{- $rateLimitBurst := int64 0 }}
+{{- if not (kindIs "invalid" $rateLimit.burst) }}{{- $rateLimitBurst = int64 $rateLimit.burst }}{{- end }}
+{{- if lt $rateLimitPerSecond 0.0 }}
+{{- fail "admission.rateLimit.perSecond must be >= 0" }}
+{{- end }}
+{{- if gt $rateLimitPerSecond 1000000000.0 }}
+{{- fail "admission.rateLimit.perSecond must be <= 1000000000" }}
+{{- end }}
+{{- if lt $rateLimitBurst 0 }}
+{{- fail "admission.rateLimit.burst must be >= 0" }}
+{{- end }}
+{{- if gt $rateLimitBurst 1000000000 }}
+{{- fail "admission.rateLimit.burst must be <= 1000000000" }}
+{{- end }}
+{{- $rateLimitEnabled := or (gt $rateLimitPerSecond 0.0) (gt $rateLimitBurst 0) }}
+{{- if and $rateLimitEnabled (le $rateLimitBurst 0) }}
+{{- fail "admission.rateLimit.burst must be > 0 when rate limiting is enabled" }}
+{{- end }}
+{{- if and $rateLimitEnabled (not .Values.admission.enabled) }}
+{{- fail "admission.rateLimit is only supported when admission.enabled is true" }}
+{{- end }}
+{{- if and $rateLimitEnabled (not .Values.auth.existingSecret) (not .Values.admission.authConfigSecret) }}
+{{- fail "admission.rateLimit requires auth.existingSecret or admission.authConfigSecret" }}
+{{- end }}
 {{- $extenderHasWeights := or (not (kindIs "invalid" $extenderWeights.interference)) (not (kindIs "invalid" $extenderWeights.gap)) (not (kindIs "invalid" $extenderWeights.packing)) }}
 {{- $extenderHasOverrides := or (not (kindIs "invalid" $extender.reconcileEnabled)) (not (kindIs "invalid" $extender.marginMiB)) (ne (toString $extender.maxAge) "") $extender.requireTelemetry $extenderFormPolicy $extenderHasWeights }}
 {{- if and (not .Values.admission.enabled) .Values.admission.authConfigSecret }}
@@ -404,6 +431,10 @@ spec:
             {{- if .Values.admission.authConfigSecret }}
             - -auth-config={{ $authConfigMountPath }}/{{ .Values.admission.authConfigKey }}
             {{- end }}
+            {{- if $rateLimitEnabled }}
+            - -rate-limit-per-second={{ $rateLimitPerSecond }}
+            - -rate-limit-burst={{ $rateLimitBurst }}
+            {{- end }}
             - -interval={{ .Values.admission.interval }}
             - -operation-timeout={{ .Values.admission.operationTimeout }}
             {{- if .Values.admission.etcd.tls.enabled }}
@@ -450,6 +481,10 @@ spec:
             {{- end }}
             {{- if .Values.admission.authConfigSecret }}
             - -auth-config={{ $authConfigMountPath }}/{{ .Values.admission.authConfigKey }}
+            {{- end }}
+            {{- if $rateLimitEnabled }}
+            - -rate-limit-per-second={{ $rateLimitPerSecond }}
+            - -rate-limit-burst={{ $rateLimitBurst }}
             {{- end }}
             - -interval={{ .Values.admission.interval }}
             - -operation-timeout={{ .Values.admission.operationTimeout }}

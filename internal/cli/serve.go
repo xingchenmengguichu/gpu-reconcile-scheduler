@@ -40,12 +40,19 @@ func runServe(args []string, stderr io.Writer) int {
 	tlsKey := fs.String("tls-key", "", "TLS key file; requires -tls-cert")
 	authToken := fs.String("auth-token", os.Getenv("ADMISSION_AUTH_TOKEN"), "shared bearer token; empty disables authentication")
 	authConfig := fs.String("auth-config", "", "JSON file with named callers {name,token,tenants}; replaces -auth-token")
+	rateLimitPerSecond := fs.Float64("rate-limit-per-second", 0, "opt-in per-credential in-memory token refill rate; zero with burst zero disables")
+	rateLimitBurst := fs.Int("rate-limit-burst", 0, "opt-in per-credential token bucket burst capacity; zero with per-second zero disables")
 	if err := fs.Parse(args); err != nil {
 		return flagParseExit(err)
 	}
 	formPolicyValue := feasibility.FormPolicy(*formPolicy)
 	if err := formPolicyValue.Validate(); err != nil {
 		fmt.Fprintf(stderr, "serve: -form-policy: %v\n", err)
+		return 2
+	}
+	rateLimit := admission.RateLimit{PerSecond: *rateLimitPerSecond, Burst: *rateLimitBurst}
+	if err := rateLimit.Validate(); err != nil {
+		fmt.Fprintf(stderr, "serve: -rate-limit-per-second/-rate-limit-burst: %v\n", err)
 		return 2
 	}
 	*journal = cleanCLIPath(*journal)
@@ -152,6 +159,10 @@ func runServe(args []string, stderr io.Writer) int {
 		}
 		callers = loaded
 	}
+	if rateLimit.Enabled() && *authToken == "" && len(callers) == 0 {
+		fmt.Fprintln(stderr, "serve: -rate-limit-per-second/-rate-limit-burst requires -auth-token or -auth-config")
+		return 2
+	}
 	store, err := lease.OpenStore(*journal)
 	if err != nil {
 		fmt.Fprintf(stderr, "serve: %v\n", err)
@@ -185,6 +196,7 @@ func runServe(args []string, stderr io.Writer) int {
 		AllowRequestCards: *allowRequestCards,
 		Token:             *authToken,
 		Callers:           callers,
+		RateLimit:         rateLimit,
 		Audit:             audit,
 		TLSCert:           *tlsCert,
 		TLSKey:            *tlsKey,
