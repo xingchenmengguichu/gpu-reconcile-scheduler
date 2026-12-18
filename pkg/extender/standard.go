@@ -197,7 +197,7 @@ func (h *Handler) standardFilter(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxStandardBodyBytes)
 	var args ExtenderArgs
-	if err := decodeExtenderBody(r.Body, &args); err != nil {
+	if err := decodeStandardExtenderBody(r.Body, &args); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -322,7 +322,7 @@ func (h *Handler) standardPrioritize(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxStandardBodyBytes)
 	var args ExtenderArgs
-	if err := decodeExtenderBody(r.Body, &args); err != nil {
+	if err := decodeStandardExtenderBody(r.Body, &args); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -436,7 +436,7 @@ func (h *Handler) standardPreempt(w http.ResponseWriter, r *http.Request) {
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxStandardBodyBytes)
 	var args ExtenderPreemptionArgs
-	if err := decodeExtenderBody(r.Body, &args); err != nil {
+	if err := decodeStandardExtenderBody(r.Body, &args); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}

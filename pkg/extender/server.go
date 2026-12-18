@@ -563,6 +563,24 @@ func decodeExtenderBody(reader io.Reader, out any) error {
 	return strictjson.Decode(data, out)
 }
 
+// decodeStandardExtenderBody validates duplicate keys and trailing data while
+// tolerating unknown Kubernetes fields in the upstream wire request. The
+// standard extender intentionally decodes only the fields it needs, so unknown
+// fields must not turn a valid scheduler request into HTTP 400.
+func decodeStandardExtenderBody(reader io.Reader, out any) error {
+	data, err := io.ReadAll(reader)
+	if err != nil {
+		return err
+	}
+	if err := strictjson.Validate(data); err != nil {
+		return err
+	}
+	if err := json.Unmarshal(data, out); err != nil {
+		return err
+	}
+	return nil
+}
+
 func (h *Handler) filter(w http.ResponseWriter, r *http.Request) {
 	if !requirePost(w, r) {
 		return
