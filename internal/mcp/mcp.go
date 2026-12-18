@@ -18,6 +18,7 @@ import (
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/reconcile"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/scenarios"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/scoring"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/topology"
 )
 
 const protocolVersion = "2024-11-05"
@@ -177,6 +178,17 @@ func tools() []map[string]any {
 			"description": "Return the default public configuration.",
 			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
 		},
+		{
+			"name":        "validate_topology",
+			"description": "Validate a topology JSON declaration and report endpoint/link counts without changing state.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"topology": map[string]any{"type": "object", "description": "Topology JSON with endpoints and optional links."},
+				},
+				"required": []string{"topology"},
+			},
+		},
 	}
 }
 
@@ -300,6 +312,25 @@ func callTool(call toolCall) (string, error) {
 		return marshal(map[string]any{"scores": out})
 	case "describe_config":
 		return marshal(config.Default())
+	case "validate_topology":
+		var args struct {
+			Topology json.RawMessage `json:"topology"`
+		}
+		if err := json.Unmarshal(call.Arguments, &args); err != nil {
+			return "", fmt.Errorf("invalid arguments: %w", err)
+		}
+		if len(bytes.TrimSpace(args.Topology)) == 0 || string(bytes.TrimSpace(args.Topology)) == "null" {
+			return "", fmt.Errorf("topology is required")
+		}
+		spec, err := topology.DecodeSpec(args.Topology)
+		if err != nil {
+			return "", err
+		}
+		return marshal(map[string]any{
+			"valid":     true,
+			"endpoints": len(spec.Endpoints),
+			"links":     len(spec.Links),
+		})
 	default:
 		return "", fmt.Errorf("unknown tool %q", call.Name)
 	}

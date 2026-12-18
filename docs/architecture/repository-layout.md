@@ -71,6 +71,7 @@ adapters; the layout would be no clearer.
 | `pkg/scoring` | Soft score: two-way interference, declared-measured gap, best-fit packing | Stable |
 | `pkg/topology` | Opt-in deterministic hierarchy/link model, constraint filter, and integer ranking | Prototype (opt-in; not wired) |
 | `pkg/nodemap` | Strict JSON node alias/canonical-name resolver; never rewrites Card IDs | Beta |
+| `pkg/scheduling` | Opt-in policy composing base score with fragmentation/topology weights; zero weights preserve legacy path | Prototype (opt-in) |
 | `pkg/execute` | Bind, reserve, activate, unreserve, evict, complete, reclaim | Stable |
 | `pkg/lease` | Lease lifecycle, single-owner terminal transitions, snapshot/restore | Stable |
 | `pkg/evaluate` | Bounded audit events and aggregate metrics | Beta |

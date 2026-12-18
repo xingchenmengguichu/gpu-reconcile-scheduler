@@ -101,6 +101,9 @@ func NewWithDirectConfig(cfg Config) (*Plugin, error) {
 	direct := *cfg.Direct
 	cfg.Direct = nil
 	p := newPlugin(cfg)
+	if p.initErr != nil {
+		return nil, p.initErr
+	}
 	authority, err := newDirectAuthority(direct.Backend, direct.Caller)
 	if err != nil {
 		return nil, err

@@ -13,6 +13,7 @@ notes, and the rules for adding a package are in
 | `scoring` | Soft placement score |
 | `topology` | Opt-in deterministic hierarchy/link model, constraint filter, and integer ranking; not wired into the default scheduler |
 | `nodemap` | Strict JSON node alias resolver (canonical names and aliases; no CardID rewriting) |
+| `scheduling` | Opt-in policy composing base scoring with fragmentation/topology headroom weights; zero weights preserve legacy scoring |
 | `execute` | Bind, reserve, evict, complete, reclaim |
 | `lease` | Occupancy lifecycle and terminal transitions |
 | `evaluate` | Audit events and aggregate metrics |
