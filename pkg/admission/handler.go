@@ -39,7 +39,11 @@ const (
 
 // Config configures an admission Handler.
 type Config struct {
-	Store   LeaseStore
+	Store LeaseStore
+	// Gate applies the pre-bind reconciliation gate to admitted pods. Negative
+	// MarginMiB or MaxAgeMillis values are rejected at construction. A zero
+	// MaxAgeMillis disables only the age check (matching reconcile.Gate);
+	// Gate.Disabled is the explicit override that bypasses the gate entirely.
 	Gate    reconcile.Gate
 	Checker feasibility.Checker
 	// Cards is the authoritative card source for admission decisions. It is
@@ -135,6 +139,7 @@ type LeaseView struct {
 	Node             string `json:"node"`
 	State            string `json:"state"`
 	StartMillis      int64  `json:"start_millis"`
+	ActivationMillis int64  `json:"activation_millis,omitempty"`
 	EndMillis        int64  `json:"end_millis"`
 	LastActiveMillis int64  `json:"last_active_millis"`
 	MemoryMiB        int64  `json:"memory_mib"`
@@ -169,13 +174,14 @@ type StatusResponse struct {
 // lifecycle fields so another adapter replica can hydrate capacity visibility
 // without disclosing lease ownership or history.
 type LiveLeaseView struct {
-	ID          string `json:"id"`
-	Node        string `json:"node"`
-	CardID      string `json:"card_id"`
-	State       string `json:"state"`
-	StartMillis int64  `json:"start_millis"`
-	Slices      int    `json:"slices"`
-	MemoryMiB   int64  `json:"memory_mib"`
+	ID               string `json:"id"`
+	Node             string `json:"node"`
+	CardID           string `json:"card_id"`
+	State            string `json:"state"`
+	StartMillis      int64  `json:"start_millis"`
+	ActivationMillis int64  `json:"activation_millis"`
+	Slices           int    `json:"slices"`
+	MemoryMiB        int64  `json:"memory_mib"`
 }
 
 // LiveLeasesResponse is the GET /live-leases response wrapper. Leases contains
@@ -209,6 +215,12 @@ type ErrorResponse struct {
 func NewHandler(cfg Config) (*Handler, error) {
 	if cfg.Store == nil {
 		return nil, fmt.Errorf("admission: store is required")
+	}
+	if cfg.Gate.MarginMiB < 0 {
+		return nil, fmt.Errorf("admission: margin must be >= 0")
+	}
+	if cfg.Gate.MaxAgeMillis < 0 {
+		return nil, fmt.Errorf("admission: max age must be >= 0")
 	}
 	if cfg.AllowRequestCards && cfg.Ownership != nil {
 		return nil, fmt.Errorf("admission: ownership cannot be combined with request-supplied cards")
@@ -857,13 +869,14 @@ func (h *Handler) liveLeases(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		views = append(views, LiveLeaseView{
-			ID:          l.ID,
-			Node:        l.Placement.Node,
-			CardID:      l.Placement.CardID,
-			State:       string(l.State),
-			StartMillis: l.StartMillis,
-			Slices:      l.Slices,
-			MemoryMiB:   l.MemoryMiB,
+			ID:               l.ID,
+			Node:             l.Placement.Node,
+			CardID:           l.Placement.CardID,
+			State:            string(l.State),
+			StartMillis:      l.StartMillis,
+			ActivationMillis: l.ActivationMillis,
+			Slices:           l.Slices,
+			MemoryMiB:        l.MemoryMiB,
 		})
 	}
 	sort.Slice(views, func(i, j int) bool { return views[i].ID < views[j].ID })
@@ -1109,8 +1122,8 @@ func toCard(c protocol.Card) model.Card {
 func toLeaseView(l model.Lease) LeaseView {
 	return LeaseView{
 		ID: l.ID, PodID: l.PodID, CardID: l.Placement.CardID, Node: l.Placement.Node,
-		State: string(l.State), StartMillis: l.StartMillis, EndMillis: l.EndMillis,
-		LastActiveMillis: l.LastActiveMillis, MemoryMiB: l.MemoryMiB, Slices: l.Slices,
+		State: string(l.State), StartMillis: l.StartMillis, ActivationMillis: l.ActivationMillis,
+		EndMillis: l.EndMillis, LastActiveMillis: l.LastActiveMillis, MemoryMiB: l.MemoryMiB, Slices: l.Slices,
 		Tenant: l.Tenant, Sensitive: l.Sensitive,
 		RequestID: l.RequestID, Caller: l.Caller,
 	}

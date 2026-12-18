@@ -68,6 +68,14 @@ collector paths.
 `-push-timeout` defaults to 10 seconds. A non-2xx response fails the command
 with the status code.
 
+Each snapshot carries a sample timestamp. `-sampled-at <unix-ms>` sets it
+explicitly; when the flag is omitted, the parser/CLI record a conservative
+collection timestamp rather than a later post-parse clock, so slow conversion
+or push work cannot make an older sample look fresher. Generated and explicit
+timestamps must be positive; the admin endpoint and gate policy reject future
+timestamps. The Helm DaemonSet invokes the same `telemetry collect` command and
+inherits this default behavior.
+
 ## Declared view and slices
 
 `nvidia-smi` reports total, used, and free memory; it does not report the
@@ -103,9 +111,13 @@ zero used slices.
 The extender can be used for the card API without any telemetry source. A
 deployment that points kube-scheduler at `/extender` should add
 `-require-telemetry` (for example through `extraArgs`) so `/readyz` returns 503
-when neither `-telemetry-snapshot` nor `-telemetry-dir` is configured. Without
-the flag, `/readyz` is green and every GPU filter request fails with
-`no_cards`.
+when neither `-telemetry-snapshot` nor `-telemetry-dir` is configured. When a
+source is configured, `/readyz` parses it and aligns with ownership-filtered
+and disabled-gate decision behavior: with the gate enabled it requires at least
+one fresh lease-owned card (applying `-ownership-file` when set), returning 503
+if every card is stale or filtered out; a disabled gate does not fail readiness
+solely because cards are stale. Without the flag or a configured source,
+`/readyz` is green and every GPU filter request fails with `no_cards`.
 
 ## Helm DaemonSet
 

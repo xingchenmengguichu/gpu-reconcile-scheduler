@@ -1059,6 +1059,9 @@ func checkTransitionClock(current model.Lease, nowMillis int64) error {
 	if nowMillis < current.LastActiveMillis {
 		return fmt.Errorf("%w: lease %q last active at %d, now is %d", ErrClockRegression, current.ID, current.LastActiveMillis, nowMillis)
 	}
+	if current.ActivationMillis > 0 && nowMillis < current.ActivationMillis {
+		return fmt.Errorf("%w: lease %q activates at %d, now is %d", ErrClockRegression, current.ID, current.ActivationMillis, nowMillis)
+	}
 	return nil
 }
 

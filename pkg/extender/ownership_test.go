@@ -57,6 +57,49 @@ func TestExtenderConfigureOwnershipValidation(t *testing.T) {
 	}
 }
 
+func TestExtenderReadyUsesOwnershipFilteredCatalog(t *testing.T) {
+	t.Run("all DRA cards", func(t *testing.T) {
+		path := standardSnapshot(t, []map[string]any{
+			ownershipStandardSnapshotCard("card-dra", "node-dra", "GPU-DRA", "0000:02:00.0"),
+		})
+		h := standardHandler(t, path)
+		if err := h.ConfigureOwnership(extenderOwnershipPolicy(t)); err != nil {
+			t.Fatal(err)
+		}
+		rec := readyStatus(t, h)
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("all-DRA ready status = %d, want 503: %s", rec.Code, rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), "no eligible") {
+			t.Fatalf("all-DRA ready body = %q, want clear ownership reason", rec.Body.String())
+		}
+		// The decision path also has no eligible cards for that node.
+		filterRec := postPath(t, h.Mux(), "/extender/filter", map[string]any{
+			"Pod":       gpuPod("train", 1, 1024),
+			"NodeNames": []string{"node-dra"},
+		})
+		var result ExtenderFilterResult
+		if err := json.Unmarshal(filterRec.Body.Bytes(), &result); err != nil {
+			t.Fatal(err)
+		}
+		if result.FailedNodes["node-dra"] != "no_cards" {
+			t.Fatalf("all-DRA filter failed nodes = %+v, want no_cards", result.FailedNodes)
+		}
+	})
+	t.Run("all lease cards", func(t *testing.T) {
+		path := standardSnapshot(t, []map[string]any{
+			ownershipStandardSnapshotCard("card-lease", "node-lease", "GPU-LEASE", "0000:01:00.0"),
+		})
+		h := standardHandler(t, path)
+		if err := h.ConfigureOwnership(extenderOwnershipPolicy(t)); err != nil {
+			t.Fatal(err)
+		}
+		if rec := readyStatus(t, h); rec.Code != http.StatusOK {
+			t.Fatalf("all-lease ready status = %d, want 200: %s", rec.Code, rec.Body.String())
+		}
+	})
+}
+
 func TestExtenderStandardPathFiltersOwnership(t *testing.T) {
 	path := standardSnapshot(t, []map[string]any{
 		ownershipStandardSnapshotCard("card-lease", "node-lease", "GPU-LEASE", "0000:01:00.0"),

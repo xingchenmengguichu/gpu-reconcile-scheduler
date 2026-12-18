@@ -1,11 +1,92 @@
 package telemetry
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 )
+
+func TestLegacyParseDeclaredFallbackIsNotIndependentEvidence(t *testing.T) {
+	snapshot, err := ParseAt("0, 8192, 4096, 4096\n", "node-a", "timeslice", 4, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snapshot.Cards[0].DeclaredFreeMiB != nil {
+		t.Fatalf("4-column parse invented a declared channel: %+v", snapshot.Cards[0])
+	}
+	path := filepath.Join(t.TempDir(), "snapshot.json")
+	if err := WriteFile(path, snapshot); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "declared_free_mib") {
+		t.Fatalf("legacy snapshot wrote a declared channel: %s", raw)
+	}
+	cards, loaded, err := Load(path, 1000, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cards) != 1 || cards[0].DeclaredFreeMiB != 4096 || cards[0].MeasuredFreeMiB != 4096 || cards[0].GapMiB() != 0 {
+		t.Fatalf("fallback card = %+v, want declared==measured==4096", cards)
+	}
+	if loaded.Cards[0].DeclaredFreeMiB != nil {
+		t.Fatalf("loaded legacy snapshot gained declared provenance: %+v", loaded.Cards[0])
+	}
+
+	declared := int64(2048)
+	if err := ApplyDeclared(&loaded, DeclaredView{Cards: map[string]DeclaredCard{
+		"node-a/card-0": {DeclaredFreeMiB: &declared},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteFile(path, loaded); err != nil {
+		t.Fatal(err)
+	}
+	cards, _, err = Load(path, 1000, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cards[0].DeclaredFreeMiB != 2048 || cards[0].GapMiB() != -2048 {
+		t.Fatalf("declared view did not replace fallback: %+v", cards[0])
+	}
+}
+
+func TestApplyDeclaredLeavesUnlistedCardUnknown(t *testing.T) {
+	snapshot := Snapshot{SampledAtMillis: 1000, Cards: []Card{
+		{ID: "card-0", Node: "node-a", MemoryMiB: 8192, SliceCount: 4, FreeMiB: 8192, UsedMiB: 0},
+		{ID: "card-1", Node: "node-a", MemoryMiB: 8192, SliceCount: 4, FreeMiB: 8192, UsedMiB: 0},
+	}}
+	declared := int64(4096)
+	if err := ApplyDeclared(&snapshot, DeclaredView{Cards: map[string]DeclaredCard{
+		"card-0": {DeclaredFreeMiB: &declared},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if snapshot.Cards[1].DeclaredFreeMiB != nil {
+		t.Fatalf("unlisted card gained declared channel: %+v", snapshot.Cards[1])
+	}
+	data, err := json.Marshal(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var decoded struct {
+		Cards []map[string]any `json:"cards"`
+	}
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := decoded.Cards[0]["declared_free_mib"]; !ok {
+		t.Fatalf("listed card lost declared channel in JSON: %s", data)
+	}
+	if _, ok := decoded.Cards[1]["declared_free_mib"]; ok {
+		t.Fatalf("unlisted card serialized an invented declared channel: %s", data)
+	}
+}
 
 func TestApplyDeclared(t *testing.T) {
 	declared := int64(4096)

@@ -15,6 +15,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/scoring"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/strictjson"
 )
 
 const (
@@ -25,11 +26,19 @@ const (
 
 var (
 	// ErrPersistence reports a failed read, encode, write, or save of the
-	// file-backed runtime configuration. A failed update leaves the in-memory
-	// state and audit ring unchanged.
+	// file-backed runtime configuration. A failure before the target file is
+	// replaced leaves the in-memory state and audit ring unchanged. A failure
+	// after replacement (directory fsync) also wraps ErrCommitUncertain and
+	// leaves memory and audit at the committed revision.
 	ErrPersistence = errors.New("runtimeconfig: persistence failed")
+	// ErrCommitUncertain reports an update whose atomic rename already replaced
+	// the configuration file but whose parent-directory fsync failed. The new
+	// state and audit entry are committed in memory and on disk; durability of
+	// the rename is uncertain, so callers must not retry blindly as if the
+	// update had failed.
+	ErrCommitUncertain = errors.New("runtimeconfig: configuration committed but directory sync failed")
 	// ErrInvalidFile reports a persisted configuration file that is corrupt,
-	// truncated, has an unknown field, or fails schema/value validation.
+	// truncated, has an unknown field, duplicate key, or invalid schema/value.
 	ErrInvalidFile = errors.New("runtimeconfig: invalid persisted configuration")
 )
 
@@ -145,18 +154,9 @@ func decodePersistedDocument(data []byte) (State, []AuditEntry, error) {
 	if len(data) > maxPersistedFileBytes {
 		return zero, nil, fmt.Errorf("file is larger than %d bytes", maxPersistedFileBytes)
 	}
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
 	var doc persistedDocumentIn
-	if err := decoder.Decode(&doc); err != nil {
+	if err := strictjson.Decode(data, &doc); err != nil {
 		return zero, nil, fmt.Errorf("decode: %w", err)
-	}
-	var extra any
-	if err := decoder.Decode(&extra); err != io.EOF {
-		if err == nil {
-			return zero, nil, fmt.Errorf("file must contain one JSON object")
-		}
-		return zero, nil, fmt.Errorf("decode trailing data: %w", err)
 	}
 	if doc.SchemaVersion == nil {
 		return zero, nil, fmt.Errorf("schema_version is required")
@@ -393,17 +393,8 @@ func decodeChangeValue(field string, raw json.RawMessage) (any, error) {
 
 func decodePersistedWeights(raw []byte) (WeightsJSON, error) {
 	var in persistedWeightsIn
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&in); err != nil {
+	if err := strictjson.Decode(raw, &in); err != nil {
 		return WeightsJSON{}, fmt.Errorf("expected a weights object: %w", err)
-	}
-	var extra any
-	if err := decoder.Decode(&extra); err != io.EOF {
-		if err == nil {
-			return WeightsJSON{}, fmt.Errorf("weights must be one JSON object")
-		}
-		return WeightsJSON{}, fmt.Errorf("weights has trailing data: %w", err)
 	}
 	return weightsFromPersisted(in)
 }
@@ -452,7 +443,7 @@ func Open(path string, initial State) (*Store, error) {
 			return nil, fmt.Errorf("%w: encode: %v", ErrPersistence, err)
 		}
 		if err := writeAtomicFile(path, serialized); err != nil {
-			return nil, fmt.Errorf("%w: %v", ErrPersistence, err)
+			return nil, fmt.Errorf("%w: %w", ErrPersistence, err)
 		}
 		return store, nil
 	default:
@@ -519,7 +510,11 @@ func writeAtomicFile(path string, data []byte) error {
 		return fmt.Errorf("replace configuration file: %v", err)
 	}
 	if err := syncDirectory(dir); err != nil {
-		return fmt.Errorf("sync parent directory: %v", err)
+		// The rename already replaced the target, so the new file is visible
+		// even though directory durability is uncertain. Callers must commit
+		// the matching in-memory state and expose this distinctly from a
+		// failure that happened before the rename.
+		return fmt.Errorf("%w: %v", ErrCommitUncertain, err)
 	}
 	return nil
 }
@@ -544,12 +539,37 @@ func readPersistedFile(path string) ([]byte, error) {
 	lock := persistenceLock(path)
 	lock.RLock()
 	defer lock.RUnlock()
-	return os.ReadFile(path)
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = file.Close() }()
+	// Bound the read before decoding. The extra byte distinguishes an
+	// oversized file from one exactly at the limit without reading the rest.
+	return io.ReadAll(io.LimitReader(file, maxPersistedFileBytes+1))
+}
+
+// syncDirectoryHook guards the injectable directory-sync function used by
+// fault-injection tests. Production code reads the default unless a test
+// installs an override through setSyncDirectoryForTest.
+var syncDirectoryHook struct {
+	mu sync.RWMutex
+	fn func(string) error
 }
 
 // syncDirectory fsyncs the parent directory after an atomic rename. Windows
 // does not support directory fsync; Linux deployments get the durability step.
 func syncDirectory(path string) error {
+	syncDirectoryHook.mu.RLock()
+	fn := syncDirectoryHook.fn
+	syncDirectoryHook.mu.RUnlock()
+	if fn != nil {
+		return fn(path)
+	}
+	return syncDirectoryDefault(path)
+}
+
+func syncDirectoryDefault(path string) error {
 	if runtime.GOOS == "windows" {
 		return nil
 	}
@@ -559,6 +579,21 @@ func syncDirectory(path string) error {
 	}
 	defer dir.Close()
 	return dir.Sync()
+}
+
+// setSyncDirectoryForTest installs fn as the directory-sync implementation
+// until the returned restore function is called. Tests must not run in
+// parallel while the hook is active.
+func setSyncDirectoryForTest(fn func(string) error) (restore func()) {
+	syncDirectoryHook.mu.Lock()
+	previous := syncDirectoryHook.fn
+	syncDirectoryHook.fn = fn
+	syncDirectoryHook.mu.Unlock()
+	return func() {
+		syncDirectoryHook.mu.Lock()
+		syncDirectoryHook.fn = previous
+		syncDirectoryHook.mu.Unlock()
+	}
 }
 
 func validateState(state State) error {

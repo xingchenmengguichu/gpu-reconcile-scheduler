@@ -38,6 +38,52 @@ func (s SnapshotCardSource) NodeCards(nodeName string) ([]model.Card, error) {
 	if nodeName == "" {
 		return nil, fmt.Errorf("kubescheduler: node name is empty")
 	}
+	all, err := s.loadAllCards()
+	if err != nil {
+		return nil, err
+	}
+	targetNode := nodeName
+	if s.NodeMap != nil {
+		resolved, err := s.NodeMap.Canonical(nodeName)
+		if err != nil {
+			return nil, fmt.Errorf("kubescheduler: node %q: %w", nodeName, err)
+		}
+		targetNode = resolved
+	}
+	cards := make([]model.Card, 0)
+	for _, card := range all {
+		if card.Node == targetNode {
+			cards = append(cards, card)
+		}
+	}
+	if len(cards) == 0 {
+		return nil, fmt.Errorf("kubescheduler: no cards for node %q", nodeName)
+	}
+	sort.Slice(cards, func(i, j int) bool { return cards[i].ID < cards[j].ID })
+	return cards, nil
+}
+
+// AllCards implements ClusterCardSource. It returns every validated card in
+// the configured snapshot source sorted by node then card id so topology
+// analysis sees a complete deterministic inventory.
+func (s SnapshotCardSource) AllCards() ([]model.Card, error) {
+	all, err := s.loadAllCards()
+	if err != nil {
+		return nil, err
+	}
+	if len(all) == 0 {
+		return nil, fmt.Errorf("kubescheduler: snapshot source has no cards")
+	}
+	sort.Slice(all, func(i, j int) bool {
+		if all[i].Node != all[j].Node {
+			return all[i].Node < all[j].Node
+		}
+		return all[i].ID < all[j].ID
+	})
+	return all, nil
+}
+
+func (s SnapshotCardSource) loadAllCards() ([]model.Card, error) {
 	if (s.Path == "") == (s.Dir == "") {
 		return nil, fmt.Errorf("kubescheduler: exactly one of snapshot path or directory must be set")
 	}
@@ -52,15 +98,6 @@ func (s SnapshotCardSource) NodeCards(nodeName string) ([]model.Card, error) {
 	if s.Now != nil {
 		now = s.Now()
 	}
-	targetNode := nodeName
-	if s.NodeMap != nil {
-		resolved, err := s.NodeMap.Canonical(nodeName)
-		if err != nil {
-			return nil, fmt.Errorf("kubescheduler: node %q: %w", nodeName, err)
-		}
-		targetNode = resolved
-	}
-	cards := make([]model.Card, 0)
 	all := make([]model.Card, 0)
 	seen := make(map[string]struct{})
 	for _, path := range paths {
@@ -73,29 +110,23 @@ func (s SnapshotCardSource) NodeCards(nodeName string) ([]model.Card, error) {
 				return nil, fmt.Errorf("kubescheduler: duplicate card id %q across snapshots", card.ID)
 			}
 			seen[card.ID] = struct{}{}
-			cardNode := card.Node
 			if s.NodeMap != nil {
 				resolved, err := s.NodeMap.Canonical(card.Node)
 				if err != nil {
 					return nil, fmt.Errorf("kubescheduler: card %q node: %w", card.ID, err)
 				}
-				cardNode = resolved
 				card.Node = resolved
 			}
 			all = append(all, card)
-			if cardNode == targetNode {
-				cards = append(cards, card)
-			}
 		}
+	}
+	if len(all) == 0 {
+		return nil, fmt.Errorf("kubescheduler: snapshot source has no cards")
 	}
 	if err := model.ValidateCardIdentities(all); err != nil {
 		return nil, fmt.Errorf("kubescheduler: %w", err)
 	}
-	if len(cards) == 0 {
-		return nil, fmt.Errorf("kubescheduler: no cards for node %q", nodeName)
-	}
-	sort.Slice(cards, func(i, j int) bool { return cards[i].ID < cards[j].ID })
-	return cards, nil
+	return all, nil
 }
 
 func (s SnapshotCardSource) snapshotPaths() ([]string, error) {

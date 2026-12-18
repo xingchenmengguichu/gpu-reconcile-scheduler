@@ -29,6 +29,7 @@ notes, and the rules for adding a package are in
 | `telemetry` | Snapshot parsing and publishing |
 | `trust` | Opt-in cross-channel telemetry consistency checks |
 | `runtimeconfig` | Operator configuration store |
+| `strictjson` | Strict duplicate-key/unknown-field JSON decoder shared by configuration parsers |
 | `config` | JSON configuration surface |
 | `metrics` | Prometheus text registry |
 | `exporter` | Reference metrics exporter |

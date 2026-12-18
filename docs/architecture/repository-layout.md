@@ -77,7 +77,7 @@ adapters; the layout would be no clearer.
 | `pkg/execute` | Bind, reserve, activate, unreserve, evict, complete, reclaim | Stable |
 | `pkg/lease` | Lease lifecycle, single-owner terminal transitions, snapshot/restore | Stable |
 | `pkg/evaluate` | Bounded audit events and aggregate metrics | Beta |
-| `pkg/replay` | Deterministic trace replay, shared full-scan decision, and handlers | Beta |
+| `pkg/replay` | Deterministic trace replay, shared full-scan decision, and config validation | Beta |
 | `pkg/gang` | All-or-none placement planning | Beta |
 | `pkg/preempt` | Victim selection and post-preemption gate check | Beta |
 | `pkg/dra` | DRA allocation core: pools, devices, claims, generations, fake node lifecycle | Prototype |
@@ -89,6 +89,7 @@ adapters; the layout would be no clearer.
 | `pkg/telemetry` | Telemetry snapshot parsing, loading, and publishing | Beta |
 | `pkg/trust` | Opt-in cross-channel telemetry consistency checks | Beta |
 | `pkg/runtimeconfig` | Revisioned operator configuration with an audit trail | Beta |
+| `pkg/strictjson` | Strict duplicate-key/unknown-field JSON decoder shared by configuration parsers | Beta |
 | `pkg/config` | JSON configuration surface and validation | Beta |
 | `pkg/metrics` | Dependency-free Prometheus text registry | Beta |
 | `pkg/exporter` | Reference core metrics exporter | Beta |

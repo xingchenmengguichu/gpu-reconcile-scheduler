@@ -1,7 +1,9 @@
 # Device enforcement
 
 The extender decides whether a node may receive a GPU pod. It does not decide
-which physical device the container receives. The tagged kube-scheduler
+which physical device the container receives, and it keeps no reservation or
+lease across decisions: concurrent or repeated decisions against one telemetry
+snapshot can over-admit memory until the next sample. The tagged kube-scheduler
 framework adapter can hold a chosen card in a pending/active lease, but it does
 not enforce device identity and has no real-cluster conformance run. The
 separate `plugins/dra-driver` fixture implements a device path (ResourceSlice,

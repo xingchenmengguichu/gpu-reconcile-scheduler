@@ -8,8 +8,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/telemetry"
 )
@@ -195,6 +197,118 @@ func TestTelemetryCollectRejectsInvalidPushURL(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), "http or https") {
 		t.Fatalf("stderr = %q", stderr.String())
+	}
+}
+
+func TestTelemetryCollectExplicitSampledAtPropagatesToFileAndPush(t *testing.T) {
+	var pushed telemetry.Snapshot
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if err := json.NewDecoder(r.Body).Decode(&pushed); err != nil {
+			t.Errorf("decode pushed snapshot: %v", err)
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer server.Close()
+
+	dir := t.TempDir()
+	input := filepath.Join(dir, "gpu.csv")
+	output := filepath.Join(dir, "snapshot.json")
+	if err := os.WriteFile(input, []byte("0, 8188, 1234, 6954\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const sampleAt int64 = 1_700_000_000_000
+	var stdout, stderr bytes.Buffer
+	code := runTelemetry([]string{
+		"collect", "-input", input, "-output", output, "-node", "node-0",
+		"-sampled-at", strconv.FormatInt(sampleAt, 10), "-push-url", server.URL,
+	}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("code = %d, stderr = %s", code, stderr.String())
+	}
+	if pushed.SampledAtMillis != sampleAt || len(pushed.Cards) != 1 || pushed.Cards[0].SampledAtMillis != sampleAt {
+		t.Fatalf("pushed snapshot timestamp = %+v, want %d", pushed, sampleAt)
+	}
+	cards, snapshot, err := telemetry.Load(output, sampleAt, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if snapshot.SampledAtMillis != sampleAt || len(cards) != 1 || cards[0].MeasuredAtMillis != sampleAt {
+		t.Fatalf("file snapshot timestamp = %+v, cards = %+v, want %d", snapshot, cards, sampleAt)
+	}
+	staleCards, _, err := telemetry.Load(output, sampleAt+10_000, 1_000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(staleCards) != 1 || !staleCards[0].Stale {
+		t.Fatalf("explicit old sample was not stale under max-age: %+v", staleCards)
+	}
+}
+
+func TestTelemetryCollectDefaultSampledAtIsConservative(t *testing.T) {
+	dir := t.TempDir()
+	input := filepath.Join(dir, "gpu.csv")
+	output := filepath.Join(dir, "snapshot.json")
+	if err := os.WriteFile(input, []byte("0, 8188, 1234, 6954\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before := time.Now().UnixMilli()
+	var stdout, stderr bytes.Buffer
+	code := runTelemetry([]string{
+		"collect", "-input", input, "-output", output, "-node", "node-0",
+	}, &stdout, &stderr)
+	after := time.Now().UnixMilli()
+	if code != 0 {
+		t.Fatalf("code = %d, stderr = %s", code, stderr.String())
+	}
+	data, err := os.ReadFile(output)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var snapshot telemetry.Snapshot
+	if err := json.Unmarshal(data, &snapshot); err != nil {
+		t.Fatal(err)
+	}
+	if snapshot.SampledAtMillis < before || snapshot.SampledAtMillis > after {
+		t.Fatalf("default timestamp = %d, want within [%d, %d]", snapshot.SampledAtMillis, before, after)
+	}
+	if len(snapshot.Cards) != 1 || snapshot.Cards[0].SampledAtMillis != snapshot.SampledAtMillis {
+		t.Fatalf("card timestamps = %+v, want %d", snapshot.Cards, snapshot.SampledAtMillis)
+	}
+}
+
+func TestTelemetryCollectRejectsInvalidSampledAt(t *testing.T) {
+	cases := []struct {
+		name  string
+		value string
+	}{
+		{"zero", "0"},
+		{"negative", "-1"},
+		{"future", strconv.FormatInt(time.Now().Add(time.Hour).UnixMilli(), 10)},
+		{"not a number", "abc"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			input := filepath.Join(dir, "gpu.csv")
+			output := filepath.Join(dir, "snapshot.json")
+			if err := os.WriteFile(input, []byte("0, 8188, 1234, 6954\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			var stdout, stderr bytes.Buffer
+			code := runTelemetry([]string{
+				"collect", "-input", input, "-output", output, "-node", "node-0",
+				"-sampled-at", tc.value,
+			}, &stdout, &stderr)
+			if code == 0 {
+				t.Fatalf("runTelemetry accepted -sampled-at %q", tc.value)
+			}
+			if !strings.Contains(stderr.String(), "sampled-at") {
+				t.Fatalf("stderr = %q, want sampled-at error", stderr.String())
+			}
+			if _, err := os.Stat(output); !os.IsNotExist(err) {
+				t.Fatalf("invalid -sampled-at wrote output snapshot: %v", err)
+			}
+		})
 	}
 }
 

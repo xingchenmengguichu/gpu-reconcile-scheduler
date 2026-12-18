@@ -11,8 +11,17 @@ import (
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/scoring"
 )
 
+func mustNewStore(t *testing.T, initial State) *Store {
+	t.Helper()
+	store, err := New(initial)
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	return store
+}
+
 func TestUpdate(t *testing.T) {
-	store := New(State{
+	store := mustNewStore(t, State{
 		ReconcileEnabled: true,
 		MarginMiB:        512,
 		MaxAgeMillis:     10_000,
@@ -34,7 +43,7 @@ func TestUpdate(t *testing.T) {
 }
 
 func TestUpdateRejectsInvalid(t *testing.T) {
-	store := New(State{
+	store := mustNewStore(t, State{
 		ReconcileEnabled: true,
 		MarginMiB:        512,
 		MaxAgeMillis:     10_000,
@@ -89,7 +98,7 @@ func TestStateJSON(t *testing.T) {
 }
 
 func TestUpdateBoundariesAndPartialPreserve(t *testing.T) {
-	store := New(State{
+	store := mustNewStore(t, State{
 		ReconcileEnabled: true,
 		MarginMiB:        512,
 		MaxAgeMillis:     10_000,
@@ -164,7 +173,7 @@ func TestUpdateRejectsMoreInvalidBoundaries(t *testing.T) {
 	}
 	for name, patch := range cases {
 		t.Run(name, func(t *testing.T) {
-			store := New(initial)
+			store := mustNewStore(t, initial)
 			if _, err := store.Update(patch, "admin", 1); err == nil {
 				t.Fatal("expected validation error")
 			}
@@ -183,7 +192,7 @@ func TestUpdateRejectsMoreInvalidBoundaries(t *testing.T) {
 }
 
 func TestUpdateWithOptionsRevisionConflict(t *testing.T) {
-	store := New(State{
+	store := mustNewStore(t, State{
 		ReconcileEnabled: true,
 		MarginMiB:        512,
 		MaxAgeMillis:     10_000,
@@ -246,7 +255,7 @@ func TestUpdateWithOptionsRevisionConflict(t *testing.T) {
 }
 
 func TestUpdateAuditChangesOnlyForChangedValues(t *testing.T) {
-	store := New(State{
+	store := mustNewStore(t, State{
 		ReconcileEnabled: true,
 		MarginMiB:        512,
 		MaxAgeMillis:     10_000,
@@ -292,7 +301,7 @@ func TestUpdateAuditChangesOnlyForChangedValues(t *testing.T) {
 }
 
 func TestAuditReasonIsBounded(t *testing.T) {
-	store := New(State{
+	store := mustNewStore(t, State{
 		ReconcileEnabled: true,
 		MarginMiB:        512,
 		MaxAgeMillis:     10_000,
@@ -315,7 +324,7 @@ func TestAuditReasonIsBounded(t *testing.T) {
 }
 
 func TestConcurrentUpdatesRespectPrecondition(t *testing.T) {
-	store := New(State{
+	store := mustNewStore(t, State{
 		ReconcileEnabled: true,
 		MarginMiB:        512,
 		MaxAgeMillis:     10_000,
@@ -368,7 +377,7 @@ func TestConcurrentUpdatesRespectPrecondition(t *testing.T) {
 }
 
 func TestConcurrentUpdatesSerializable(t *testing.T) {
-	store := New(State{
+	store := mustNewStore(t, State{
 		ReconcileEnabled: true,
 		MarginMiB:        512,
 		MaxAgeMillis:     10_000,
@@ -417,7 +426,7 @@ func int64Ptr(value int64) *int64 { return &value }
 func boolPtr(value bool) *bool { return &value }
 
 func TestAuditRingKeepsLatestEntries(t *testing.T) {
-	store := New(State{
+	store := mustNewStore(t, State{
 		ReconcileEnabled: true,
 		MarginMiB:        512,
 		MaxAgeMillis:     10_000,
@@ -438,5 +447,38 @@ func TestAuditRingKeepsLatestEntries(t *testing.T) {
 	}
 	if entries[0].AtMillis != 6 {
 		t.Fatalf("oldest audit timestamp = %d, want 6", entries[0].AtMillis)
+	}
+}
+
+func TestNewValidatesInitialState(t *testing.T) {
+	valid := State{
+		ReconcileEnabled: true,
+		MarginMiB:        512,
+		MaxAgeMillis:     10_000,
+		Weights:          scoring.Weights{Interference: 1},
+	}
+	store, err := New(valid)
+	if err != nil {
+		t.Fatalf("New valid: %v", err)
+	}
+	if store.Snapshot().Revision != 1 {
+		t.Fatalf("initial revision = %d, want 1", store.Snapshot().Revision)
+	}
+	cases := map[string]State{
+		"negative margin":  {MarginMiB: -1, Weights: scoring.Weights{Interference: 1}},
+		"negative max age": {MaxAgeMillis: -1, Weights: scoring.Weights{Interference: 1}},
+		"zero weights":     {Weights: scoring.Weights{}},
+		"nan weight":       {Weights: scoring.Weights{Interference: math.NaN()}},
+		"infinite weight":  {Weights: scoring.Weights{Interference: math.Inf(1)}},
+		"overflowing sum":  {Weights: scoring.Weights{Interference: math.MaxFloat64, Gap: math.MaxFloat64}},
+		"negative weight":  {Weights: scoring.Weights{Interference: -1, Gap: 2}},
+	}
+	for name, initial := range cases {
+		t.Run(name, func(t *testing.T) {
+			store, err := New(initial)
+			if err == nil || store != nil {
+				t.Fatalf("New accepted invalid initial state: store=%v err=%v", store, err)
+			}
+		})
 	}
 }

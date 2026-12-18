@@ -47,6 +47,14 @@ result through `ParseSnapshot` so freshness and memory semantics match file
 snapshots. Generated card IDs are node-qualified (`<node>/card-<index>` for GPU
 indices or `<node>/<uuid>` for UUIDs).
 
+The fixture adapter requires an explicit sample timestamp (or per-line
+Prometheus timestamps) and does not fabricate a live scrape time. The collector
+CLI/parser expose an explicit sample timestamp option (`-sampled-at`, Unix
+milliseconds) and otherwise use a conservative collection timestamp rather than
+a later post-parse clock, so slow conversion cannot make an old sample look
+fresher; generated timestamps must be positive and future samples are rejected
+by ingestion/gate policy (ADR 0010).
+
 This is an offline fixture adapter only: it is not a DCGM exporter client, a
 live Prometheus scraper, a Kubernetes informer, or a deployed production adapter.
 G-16 still requires the owner-approved real telemetry run below.

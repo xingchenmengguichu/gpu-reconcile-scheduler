@@ -85,7 +85,7 @@ func TestLiveLeasesRouteMinimizedFilteredAndSorted(t *testing.T) {
 	}
 	expectedKeys := map[string]bool{
 		"id": true, "node": true, "card_id": true, "state": true,
-		"start_millis": true, "slices": true, "memory_mib": true,
+		"start_millis": true, "activation_millis": true, "slices": true, "memory_mib": true,
 	}
 	for index, entry := range entries {
 		fields, ok := entry.(map[string]any)
@@ -118,11 +118,12 @@ func TestLiveLeasesRouteMinimizedFilteredAndSorted(t *testing.T) {
 	}
 	if resp.Leases[0].Node != "node-a" || resp.Leases[0].CardID != "card-a" ||
 		resp.Leases[0].State != "active" || resp.Leases[0].StartMillis != 1500 ||
-		resp.Leases[0].Slices != 1 || resp.Leases[0].MemoryMiB != 1024 {
+		resp.Leases[0].ActivationMillis != 1500 || resp.Leases[0].Slices != 1 || resp.Leases[0].MemoryMiB != 1024 {
 		t.Fatalf("active summary = %+v", resp.Leases[0])
 	}
 	if resp.Leases[1].Node != "node-b" || resp.Leases[1].CardID != "card-b" ||
-		resp.Leases[1].State != "pending" || resp.Leases[1].Slices != 2 || resp.Leases[1].MemoryMiB != 2048 {
+		resp.Leases[1].State != "pending" || resp.Leases[1].ActivationMillis != 0 ||
+		resp.Leases[1].Slices != 2 || resp.Leases[1].MemoryMiB != 2048 {
 		t.Fatalf("pending summary = %+v", resp.Leases[1])
 	}
 

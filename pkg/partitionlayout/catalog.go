@@ -39,6 +39,12 @@ const (
 	MaxRepartitionCandidates = 20
 	// MaxSearchSteps caps the deterministic combination search.
 	MaxSearchSteps = 1 << 20
+	// MaxFitEvaluations caps the number of placement-fit evaluations a
+	// PlanRepartition call may perform, including the initial no-op fit check
+	// and each candidate destroy-set check. Reaching the budget fails closed
+	// (ok=false) before the subset search can run away even when the raw
+	// combination count is below MaxSearchSteps.
+	MaxFitEvaluations = 1 << 16
 )
 
 var (
@@ -80,7 +86,7 @@ func DefaultA100() Catalog {
 		Profiles: []Profile{
 			{Name: "1g.10gb", Slices: 1, MemoryMiB: 10240, Align: 1, MaxPerGPU: 7},
 			{Name: "2g.20gb", Slices: 2, MemoryMiB: 20480, Align: 2, MaxPerGPU: 3},
-			{Name: "3g.40gb", Slices: 4, MemoryMiB: 40960, Align: 4, MaxPerGPU: 2},
+			{Name: "3g.40gb", Slices: 3, MemoryMiB: 40960, Align: 3, MaxPerGPU: 2},
 			{Name: "4g.40gb", Slices: 4, MemoryMiB: 40960, Align: 4, MaxPerGPU: 1},
 			{Name: "7g.80gb", Slices: 7, MemoryMiB: 81920, Align: 7, MaxPerGPU: 1},
 		},
@@ -88,8 +94,17 @@ func DefaultA100() Catalog {
 }
 
 // Profile looks up a profile by name. The boolean is false when the profile
-// is unknown or the catalog itself is invalid.
+// is unknown or the catalog itself is invalid; the catalog invariants are
+// validated before lookup, matching the fail-closed package contract.
 func (c Catalog) Profile(name string) (Profile, bool) {
+	if err := c.Validate(); err != nil {
+		return Profile{}, false
+	}
+	return c.findProfile(name)
+}
+
+// findProfile scans an already validated catalog.
+func (c Catalog) findProfile(name string) (Profile, bool) {
 	for _, profile := range c.Profiles {
 		if profile.Name == name {
 			return profile, true
@@ -135,6 +150,11 @@ func (c Catalog) Validate() error {
 		}
 		if p.MaxPerGPU <= 0 || p.MaxPerGPU > MaxInstancesPerCard {
 			return fmt.Errorf("%w: profile %q max_per_gpu %d is outside 1..%d", ErrInvalidCatalog, p.Name, p.MaxPerGPU, MaxInstancesPerCard)
+		}
+		// At least some instance count up to MaxPerGPU must be placeable in
+		// the slice count. Use division to avoid overflow.
+		if p.MaxPerGPU > c.ComputeSlices/p.Slices {
+			return fmt.Errorf("%w: profile %q max_per_gpu %d times slices %d exceeds compute_slices %d", ErrInvalidCatalog, p.Name, p.MaxPerGPU, p.Slices, c.ComputeSlices)
 		}
 	}
 	return nil
@@ -188,7 +208,7 @@ func (l Layout) Validate(cat Catalog) error {
 		if instance.GPU != l.GPU {
 			return fmt.Errorf("%w: instance %q gpu %q does not match layout gpu %q", ErrInvalidLayout, instance.ID, instance.GPU, l.GPU)
 		}
-		profile, ok := cat.Profile(instance.Profile)
+		profile, ok := cat.findProfile(instance.Profile)
 		if !ok {
 			return fmt.Errorf("%w: instance %q uses unknown profile %q", ErrInvalidLayout, instance.ID, instance.Profile)
 		}

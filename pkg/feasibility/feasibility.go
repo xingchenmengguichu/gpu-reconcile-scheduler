@@ -46,6 +46,15 @@ func (p FormPolicy) Strict() bool { return p == FormPolicyStrict }
 // unchanged. Strict policy keeps aggregate sharing for timeslice cards, makes
 // whole and vgpu cards exclusive full-card leases, and fails closed for empty,
 // unknown, or invalid policies.
+//
+// Whole/vgpu exclusivity is enforced by requiring a full-slice request and an
+// unused declared card (SliceCount > 0, MemoryMiB > 0, UsedSlices == 0,
+// DeclaredFreeMiB == MemoryMiB, pod.Slices == card.SliceCount, and a positive
+// request memory within card.MemoryMiB). The request memory does not have to
+// equal the nominal card memory: the reconciliation gate still applies the
+// measured free-minus-margin check, and real cards can reserve memory outside
+// the schedulable free total. Once the first full-slice lease binds,
+// UsedSlices == SliceCount blocks another strict lease on the same card.
 func CheckFormPolicy(policy FormPolicy, pod model.Pod, card model.Card) model.Decision {
 	switch policy {
 	case "", FormPolicyLegacy:
@@ -64,7 +73,8 @@ func checkStrictForm(pod model.Pod, card model.Card) model.Decision {
 	case model.FormWhole, model.FormVGPU:
 		if card.SliceCount <= 0 || card.MemoryMiB <= 0 ||
 			card.UsedSlices != 0 || card.DeclaredFreeMiB != card.MemoryMiB ||
-			pod.Slices != card.SliceCount || pod.MemoryMiB != card.MemoryMiB {
+			pod.Slices != card.SliceCount || pod.MemoryMiB <= 0 ||
+			pod.MemoryMiB > card.MemoryMiB {
 			return model.Decision{Admit: false, Reason: ReasonFormPolicy}
 		}
 		return model.Decision{Admit: true, Reason: ReasonOK}

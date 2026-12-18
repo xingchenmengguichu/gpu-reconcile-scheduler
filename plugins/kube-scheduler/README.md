@@ -11,7 +11,7 @@ and tests both the untagged and `k8s`-tagged forms.
 
 | Hook | Adapter behavior |
 |---|---|
-| PreFilter | Convert and cache the pod in `CycleState`; reject DRA claims and invalid requests; deliberately does not prune nodes or implement `PreFilterExtensions` ([boundary](../../docs/architecture/prefilter-boundary.md)) |
+| PreFilter | Convert and cache the pod in `CycleState`; reject invalid requests; mark DRA-claim pods as unmanaged and pass them through so the separate DRA path can handle them; deliberately does not prune nodes or implement `PreFilterExtensions` ([boundary](../../docs/architecture/prefilter-boundary.md)) |
 | Filter | Convert `v1.Pod`; apply `reconcile.Gate` and `feasibility.Checker` against the node's cards; reject a missing card source for GPU pods |
 | Score | Best feasible card score, clamped to 0..100; CPU-only pods are neutral |
 | Reserve | Select the best feasible card, hold capacity with a pending lease, and store the lease/placement in `CycleState` |
@@ -86,8 +86,10 @@ Always`) init sidecars add to the base request, regular init containers use
 the maximum rule, and `spec.overhead` is added after the maximum. Exact
 non-negative integer quantity forms agree with the standard extender, and
 annotations may raise but never lower the declared GPU request. Fractional
-GPU results and pods using DRA `resourceClaims`/`resources.claims` are
-rejected; the adapter does not resolve a claim to a card.
+GPU results are rejected with invalid requests. Pods using DRA
+`resourceClaims`/`resources.claims` are marked unmanaged and passed through
+without leasing or scoring; the adapter does not resolve a claim to a card,
+so the separate DRA path handles them.
 
 ## Enable
 

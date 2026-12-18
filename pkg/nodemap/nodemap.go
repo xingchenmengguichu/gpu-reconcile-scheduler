@@ -21,12 +21,12 @@
 package nodemap
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
 	"io"
 	"os"
 	"strings"
+
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/strictjson"
 )
 
 const (
@@ -63,23 +63,15 @@ type Map struct {
 	unknownPolicy UnknownPolicy
 }
 
-// ParseJSON strictly decodes a JSON configuration. Unknown fields, trailing
-// values, an empty node list, and malformed names are rejected.
+// ParseJSON strictly decodes a JSON configuration. Unknown fields, duplicate
+// object keys at any nesting level, trailing values, an empty node list, and
+// malformed names are rejected.
 func ParseJSON(data []byte) (*Map, error) {
 	if len(data) > maxConfigBytes {
 		return nil, fmt.Errorf("nodemap: config exceeds %d bytes", maxConfigBytes)
 	}
 	var cfg Config
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&cfg); err != nil {
-		return nil, fmt.Errorf("nodemap: config: %w", err)
-	}
-	var extra any
-	if err := decoder.Decode(&extra); err != io.EOF {
-		if err == nil {
-			return nil, fmt.Errorf("nodemap: config must contain one JSON object")
-		}
+	if err := strictjson.Decode(data, &cfg); err != nil {
 		return nil, fmt.Errorf("nodemap: config: %w", err)
 	}
 	return New(cfg)

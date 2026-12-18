@@ -62,6 +62,11 @@ func TestPluginStrictFilter(t *testing.T) {
 	if len(ids) != 1 || ids[0] != "whole" || reason != "" {
 		t.Fatalf("full whole filter = %v/%q, want whole", ids, reason)
 	}
+	partialMemory := model.Pod{ID: "partial-memory", Slices: 4, MemoryMiB: 4096}
+	ids, reason = plugin.Filter(partialMemory, []model.Card{whole}, 1000)
+	if len(ids) != 1 || ids[0] != "whole" || reason != "" {
+		t.Fatalf("full-slice partial-memory whole filter = %v/%q, want whole", ids, reason)
+	}
 
 	legacy := newFormPolicyPlugin([]model.Card{whole}, feasibility.FormPolicyLegacy)
 	if ids, _ := legacy.Filter(partial, []model.Card{whole}, 1000); len(ids) != 1 {

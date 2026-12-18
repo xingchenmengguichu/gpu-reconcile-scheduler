@@ -7,6 +7,8 @@ package driver
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"log/slog"
@@ -43,6 +45,15 @@ type SliceSink interface {
 // core's pool generation. The allocator is the single source of truth: a
 // device-set change replaces the pool at a newer generation, which marks
 // claims against the old generation stale, and the slice mirrors that value.
+//
+// Publish and Refresh hold the allocator lifecycle lock shared with Server
+// prepare/unprepare/recovery, so a generation bump cannot interleave with a
+// prepare that allocated at the old generation and has not yet persisted its
+// prepared state. When prepared-claim state is attached, the last published
+// device/mapping digest is also persisted; a changed mapping fails closed
+// until an operator drains claims and removes the persisted state file,
+// because Kubernetes DeviceRequestAllocationResult carries no generation or
+// card identity for allocated-but-unprepared claims.
 type Publisher struct {
 	mu          sync.Mutex
 	driverName  string
@@ -55,6 +66,20 @@ type Publisher struct {
 	sink        SliceSink
 	state       *StateStore
 	log         *slog.Logger
+	// testHookBeforeLock, when non-nil, runs immediately before the publisher
+	// acquires the allocator lifecycle lock. Tests use it to coordinate
+	// deterministic interleavings with Server prepare/recovery.
+	testHookBeforeLock func()
+}
+
+func (p *Publisher) acquireLifecycle() func() {
+	p.mu.Lock()
+	hook := p.testHookBeforeLock
+	p.mu.Unlock()
+	if hook != nil {
+		hook()
+	}
+	return p.allocator.LockLifecycle()
 }
 
 // SetPreparedState attaches the prepared-claim state store that Publish and
@@ -202,6 +227,13 @@ func SliceName(driverName, nodeName string) string {
 // otherwise be republished at the recorded generation while prepared claims
 // still hold the old card.
 func (p *Publisher) Publish(ctx context.Context) error {
+	unlock := p.acquireLifecycle()
+	defer unlock()
+	return p.publishLocked(ctx)
+}
+
+// publishLocked is Publish with the allocator lifecycle lock already held.
+func (p *Publisher) publishLocked(ctx context.Context) error {
 	p.mu.Lock()
 	devices := append([]resourceapi.Device(nil), p.devices...)
 	cardDevices := append([]dra.Device(nil), p.cardDevices...)
@@ -268,6 +300,13 @@ func (p *Publisher) Publish(ctx context.Context) error {
 			return err
 		}
 	}
+	digest := ""
+	if state != nil {
+		digest, err = p.checkMappingDigest(state)
+		if err != nil {
+			return err
+		}
+	}
 	if replace {
 		if err := p.replacePool(target); err != nil {
 			return err
@@ -287,8 +326,93 @@ func (p *Publisher) Publish(ctx context.Context) error {
 	if err := p.sink.Ensure(ctx, want); err != nil {
 		return fmt.Errorf("publisher: ensure slice %s: %w", p.sliceName, err)
 	}
+	if state != nil {
+		if err := state.RecordMappingDigest(digest); err != nil {
+			return fmt.Errorf("publisher: record mapping digest for pool %q: %w", p.nodeName, err)
+		}
+	}
 	p.log.Info("published ResourceSlice", "slice", p.sliceName, "node", p.nodeName, "generation", generation, "devices", len(devices))
 	return nil
+}
+
+// checkMappingDigest computes the current mapping digest and rejects a change
+// relative to the persisted baseline before any pool replacement or slice
+// update.
+func (p *Publisher) checkMappingDigest(state *StateStore) (string, error) {
+	digest, err := p.mappingDigest()
+	if err != nil {
+		return "", err
+	}
+	storedDigest, err := state.MappingDigest()
+	if err != nil {
+		return "", fmt.Errorf("publisher: load mapping digest before publish: %w", err)
+	}
+	if storedDigest != "" && storedDigest != digest {
+		return "", fmt.Errorf("publisher: refusing device/mapping change for pool %q: persisted mapping digest %s differs from current %s; drain allocated claims and remove %s to acknowledge a changed mapping", p.nodeName, storedDigest, digest, state.Path)
+	}
+	return digest, nil
+}
+
+// mappingDigest returns a stable SHA-256 digest of the published device set
+// and mapped card identities/capacities. It is persisted with the prepared
+// state so a later process with a different mapping fails closed even when no
+// prepared claim exists yet: Kubernetes AllocationResult does not carry the
+// pool generation or mapped card identity, so an allocated-but-unprepared
+// claim could otherwise be prepared against a different card under the same
+// device name.
+func (p *Publisher) mappingDigest() (string, error) {
+	p.mu.Lock()
+	devices := append([]resourceapi.Device(nil), p.devices...)
+	cardDevices := append([]dra.Device(nil), p.cardDevices...)
+	mapped := p.mapped
+	p.mu.Unlock()
+	deviceSet, ok := canonicalDeviceSet(devices)
+	if !ok {
+		return "", fmt.Errorf("publisher: canonicalize devices for mapping digest")
+	}
+	type cardDigest struct {
+		ID         string     `json:"id"`
+		CardID     string     `json:"card_id"`
+		Node       string     `json:"node"`
+		UUID       string     `json:"uuid"`
+		PCIAddress string     `json:"pci_address"`
+		Form       model.Form `json:"form"`
+		SliceCount int        `json:"slice_count"`
+		MemoryMiB  int64      `json:"memory_mib"`
+	}
+	cards := make([]cardDigest, 0, len(cardDevices))
+	for _, device := range cardDevices {
+		cards = append(cards, cardDigest{
+			ID: device.ID, CardID: device.Card.ID, Node: device.Card.Node,
+			UUID: device.Card.UUID, PCIAddress: device.Card.PCIAddress,
+			Form: device.Card.Form, SliceCount: device.Card.SliceCount,
+			MemoryMiB: device.Card.MemoryMiB,
+		})
+	}
+	sort.SliceStable(cards, func(i, j int) bool {
+		if cards[i].ID != cards[j].ID {
+			return cards[i].ID < cards[j].ID
+		}
+		if cards[i].CardID != cards[j].CardID {
+			return cards[i].CardID < cards[j].CardID
+		}
+		return cards[i].Node < cards[j].Node
+	})
+	payload := struct {
+		Mapped  bool            `json:"mapped"`
+		Devices json.RawMessage `json:"devices"`
+		Cards   []cardDigest    `json:"cards"`
+	}{
+		Mapped:  mapped,
+		Devices: json.RawMessage(deviceSet),
+		Cards:   cards,
+	}
+	data, err := json.Marshal(payload)
+	if err != nil {
+		return "", fmt.Errorf("publisher: encode mapping digest: %w", err)
+	}
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:]), nil
 }
 
 // preparedGeneration returns the single positive generation shared by all
@@ -388,8 +512,12 @@ func sameCardSet(poolDevices, want []dra.Device) bool {
 // Refresh replaces the pool at a newer generation and republishes. Claims
 // allocated against the previous generation become stale. It fails closed
 // while prepared claims are recorded, because bumping the generation would
-// let a new claim reuse a device a running container still holds.
+// let a new claim reuse a device a running container still holds. The
+// allocator lifecycle lock is held across the state check, generation bump,
+// and republish so Server prepare/unprepare/recovery cannot interleave.
 func (p *Publisher) Refresh(ctx context.Context) error {
+	unlock := p.acquireLifecycle()
+	defer unlock()
 	state := p.preparedState()
 	if state != nil {
 		entries, err := state.Load()
@@ -400,6 +528,11 @@ func (p *Publisher) Refresh(ctx context.Context) error {
 			return fmt.Errorf("publisher: refusing to change the device set for pool %q: %d prepared claim(s) are still recorded; unprepare them first", p.nodeName, len(entries))
 		}
 	}
+	if state != nil {
+		if _, err := p.checkMappingDigest(state); err != nil {
+			return err
+		}
+	}
 	generation, err := p.generation()
 	if err != nil {
 		return err
@@ -407,7 +540,7 @@ func (p *Publisher) Refresh(ctx context.Context) error {
 	if err := p.replacePool(generation + 1); err != nil {
 		return err
 	}
-	return p.Publish(ctx)
+	return p.publishLocked(ctx)
 }
 
 // generation reads the allocator's authoritative pool generation.

@@ -31,11 +31,14 @@ const (
 	ReasonSliceSumMismatch      = "slice_sum_mismatch"
 	ReasonSelfReportExceeds     = "self_report_exceeds_measured"
 	ReasonInvalidLease          = "invalid_lease"
+	ReasonInvalidConfig         = "invalid_config"
 )
 
 // Config controls the consistency check. Zero values disable the age/now
 // checks but not the structural checks. ToleranceMiB and ToleranceSlices allow
 // small measurement rounding in the memory and slice conservation checks.
+// Negative clock, age, or tolerance values fail closed with ReasonInvalidConfig
+// instead of silently disabling a check or clamping the tolerance.
 type Config struct {
 	ToleranceMiB    int64
 	ToleranceSlices int
@@ -209,19 +212,17 @@ func (v *Verdict) add(reason, detail string) {
 // reason and OK is true only when no reason was added.
 func (c Config) Check(sample Sample) Verdict {
 	card := sample.Card
-	tol := c.ToleranceMiB
-	if tol < 0 {
-		tol = 0
-	}
-	sliceTol := c.ToleranceSlices
-	if sliceTol < 0 {
-		sliceTol = 0
-	}
 	verdict := Verdict{OK: true}
 	fail := func(reason, detail string) {
 		verdict.OK = false
 		verdict.add(reason, detail)
 	}
+	if c.NowMillis < 0 || c.MaxAgeMillis < 0 || c.ToleranceMiB < 0 || c.ToleranceSlices < 0 {
+		fail(ReasonInvalidConfig, "now_ms, max_age_ms, and tolerances must be >= 0")
+		return verdict
+	}
+	tol := c.ToleranceMiB
+	sliceTol := c.ToleranceSlices
 
 	if card.ID == "" || card.MemoryMiB <= 0 {
 		fail(ReasonInvalidSample, "card id or capacity is missing")

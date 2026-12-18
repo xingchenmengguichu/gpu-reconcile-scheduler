@@ -56,8 +56,13 @@ type PlacementAnalysis struct {
 	StrandedProxy int
 	// CardHeadroom is the residual slice/memory ratio on the candidate card.
 	CardHeadroom int
-	// FragmentationScore rewards candidate-card headroom and a low stranded
-	// proxy: (CardHeadroom + (CapacityScoreMax - StrandedProxy)) / 2.
+	// FragmentationScore combines candidate-card headroom with the inverse of
+	// the global stranded proxy: (CardHeadroom + (CapacityScoreMax -
+	// StrandedProxy)) / 2. It is a coarse roominess/fragmentation heuristic,
+	// not a best-fit packing score: a card with more post-placement free
+	// capacity scores higher, and residual capacity in blocks too small for
+	// another pod of the same shape lowers the score. Callers that want
+	// best-fit packing should use scoring.Weights.Packing.
 	FragmentationScore int
 	// TopologyScore is the average residual ratio across the candidate's node,
 	// switch, rack, and domain scopes.
@@ -282,6 +287,9 @@ func cardCapacity(card model.Card) (Capacity, Capacity, error) {
 	}
 	if !model.ValidMemorySplit(card.MemoryMiB, card.MeasuredFreeMiB, card.MeasuredUsedMiB) {
 		return Capacity{}, Capacity{}, fmt.Errorf("inconsistent measured memory split")
+	}
+	if card.SensitiveUsedMiB < 0 || card.SensitiveUsedMiB > card.MeasuredUsedMiB || card.SensitiveUsedMiB > card.MemoryMiB {
+		return Capacity{}, Capacity{}, fmt.Errorf("invalid sensitive used memory")
 	}
 	freeMemory := card.DeclaredFreeMiB
 	if card.MeasuredFreeMiB < freeMemory {

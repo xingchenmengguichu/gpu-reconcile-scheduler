@@ -46,7 +46,7 @@ The reference simulator in `pkg/scenarios/scenarios.go` wires the directory, gat
 |---|---|---|---|
 | Cards | `directory.Directory` | Process | Declared and measured counters, guarded by a read-write lock |
 | Snapshot | Caller | One decision | A copy; later directory changes do not mutate it |
-| Leases | `lease.Manager` | Process | In-memory map by default; an opt-in single-writer journal can persist it |
+| Leases | `lease.Manager` | Process | In-memory map by default; an opt-in single-writer journal can persist it. Active leases carry an optional activation timestamp so post-sample PreBind activation remains in capacity overlays |
 | Events and metrics | `evaluate.Recorder` | Process | In-memory slices and counters, guarded by a mutex |
 
 Without the lease journal, a restart loses leases; per-request metrics reset. The journal serializes same-host shared-journal writers with an advisory lock and revision guard, and `gpu-reconcile-scheduler serve` exposes a single-writer admission API with trusted snapshots, named callers, `request_id` idempotency, persisted lease lifecycle, reclaim/retention, an optional fsynced audit log, the Go client/adapter lease delegation path, and Prometheus metrics. It is still not a multi-host leader election or distributed coordination mechanism. See [persistence and HA](persistence-ha.md); treat the rest as future work, not hidden behavior.
@@ -62,7 +62,7 @@ Without the lease journal, a restart loses leases; per-request metrics reset. Th
 | Reconcile | `enabled`, `margin_mib` | Pre-bind gate; `enabled=false` is an explicit operator override |
 | Scoring | `interference_weight`, `gap_weight`, `packing_weight` | Score weights |
 | Topology | `file`, `fragmentation_weight`, `topology_weight` | Optional startup-only opt-in scoring policy; zero/missing weights keep legacy scoring |
-| Form policy | `form_policy` | Optional `legacy` (default) or `strict` exclusive full-card policy |
+| Form policy | `form_policy` | Optional `legacy` (default) or `strict` exclusive full-card policy; strict requires empty `whole`/`vgpu` cards, all card slices reserved, and `0 < pod memory <= card capacity` under the normal gate |
 
 Defaults live in `config.Default()`; `Config.Validate` rejects negative margins,
 negative weights, a configuration with no scoring signal, invalid form-policy
@@ -76,7 +76,10 @@ supplies the margin, max age, gate switch, scoring weights, optional form
 policy, and optional topology policy; explicit flags win, and the scenarios and
 exporter use the same schema for their defaults. After startup, runtime
 gate/weight changes go through `/admin/config`; the file is not reloaded in
-place and topology/form-policy inputs are startup-only.
+place and topology/form-policy inputs are startup-only. Strict `whole`/`vgpu`
+placement still enforces the normal gate margin, freshness, and measured-free
+check against the pod's memory request instead of requiring total card memory
+(ADR 0010).
 
 ## Failure modes
 
@@ -99,15 +102,15 @@ place and topology/form-policy inputs are startup-only.
 | Core exporter | Reference | `gpu-reconcile-scheduler exporter`; scenario or snapshot-file metrics, not a controller |
 | Plugin core | Beta | `pkg/plugin`; Filter, Score, Reserve, PreBind, Unreserve, Bind callback; tagged kube-scheduler adapter tested in CI, no real cluster run |
 | HTTP decision service | Beta | Card-based filter, prioritize, and preemption planning; no bind |
-| Admission service | Beta | Single-writer journal-backed HTTP API in `pkg/admission` (`serve`); trusted snapshots, named callers/tenant allow-lists, create/transition `request_id` idempotency, persisted lifecycle, reclaim/retention, bounded rotatable audit log, offline backup/verify/restore, minimized full-visibility `/live-leases`, optional ownership-manifest enforcement for new creates, opt-in per-credential in-memory rate limiting, Go client/adapter lease delegation, metrics, Helm/kustomize PVC and named-caller/TLS overlays; no HA or device enforcement |
-| Standard kube-scheduler extender | Beta | `/extender/{filter,prioritize,preempt}`; node-level; needs a telemetry snapshot; optional opt-in strict `Card.Form` policy via `-form-policy` (legacy default), optional `-ownership-file` static lease-ownership filter, and optional admin named identities/roles; no device enforcement |
+| Admission service | Beta | Single-writer journal-backed HTTP API in `pkg/admission` (`serve`); trusted snapshots, named callers/tenant allow-lists, create/transition `request_id` idempotency, persisted lifecycle, reclaim/retention, bounded rotatable audit log, offline backup/verify/restore, minimized full-visibility `/live-leases`, optional ownership-manifest enforcement for new creates, opt-in per-credential in-memory rate limiting, Go client/adapter lease delegation, metrics, Helm/kustomize PVC and named-caller/TLS overlays; readiness checks card-source freshness and lease-owned card availability; no HA or device enforcement |
+| Standard kube-scheduler extender | Beta | `/extender/{filter,prioritize,preempt}`; node-level; needs a telemetry snapshot; optional opt-in strict `Card.Form` policy via `-form-policy` (legacy default), optional `-ownership-file` static lease-ownership filter, and optional admin named identities/roles; readiness aligns with ownership-filtered and disabled-gate decision behavior; no device enforcement |
 | Gang and preemption planning | Beta | `pkg/gang` all-or-none planning; `pkg/preempt` planner plus transactional executor over injected eviction/bind hooks and a local HTTP `policy/v1` Eviction client adapter with `httptest` tests; no kind/cluster Eviction conformance; library/planner boundary per [ADR 0005](../adr/0005-local-gap-scope.md) (Accepted) |
 | Topology model | Prototype (opt-in) | `pkg/topology` validates a caller-declared Node -> Switch -> Rack -> Domain hierarchy and explicit PCIe/NVLink links, filters constraints, ranks with deterministic int64 scores, and provides strict JSON plus aggregate fragmentation/headroom proxies; `pkg/scheduling` composes base scoring only when explicit weights are configured; not wired into default scheduling, no fabric discovery or collective model |
 | CLI and MCP | Beta | `cmd/gpu-reconcile-scheduler`; read-only MCP tools plus `recover` and the single-writer `serve` admission API |
 | Operator console | Beta | Separate admin listener (disabled by default) serving an embedded static console with browser-tested light/dark/mobile/read-only views and checked-in synthetic screenshots: session-only token, gate/margin/age/weight switches with non-optimistic partial PUTs, optional `If-Match` revision preconditions/409, explicit audit reasons and old/new values, non-destructive status refresh, read-only `/admin/overview` status with optional access/form-policy fields, risky-change confirmations, responsive accessible UI; optional static named admin roles (`viewer`/`operator`/`ingest`/`admin`), optional single-writer file-backed runtime config, optional admin/admission client-CA mTLS, and per-node ingest scope; legacy shared token remains compatible; process-local unless the file path is configured (G-105 open; no cross-replica/full RBAC claim) |
 | Observability | Beta | Prometheus, Alertmanager, Grafana, file telemetry |
 | Partition planner | Prototype | `plugins/partition` JSON inventory to placement plan using shared gang/feasibility libraries, plus `-mode layout` using `pkg/partitionlayout` maximum-free-span placement/minimum-destruction repartitioning with explicit in-use protection; planner-only, no DRA ResourceSlice/CDI/device-node/MIG/kubelet/bind/persistence; not a deployable runtime component or release image (G-99 done; [ADR 0005](../adr/0005-local-gap-scope.md) Accepted, [ADR 0006](../adr/0006-local-identity-policy-and-archive-boundaries.md)) |
-| kube-scheduler framework adapter | Alpha | Tagged adapter implements PreFilter validation/caching, Filter/Score/Reserve/PreBind/Unreserve/Bind with an injected CardSource; local Reserve is serialized and gang reservation transactional; optional node alias/identity, opt-in topology policy, opt-in strict form policy, opt-in static ownership enforcement, and opt-in live-lease hydration (remote `/live-leases` or direct store snapshot) are supported; no real cluster conformance or device enforcement; framework/library-only boundary with no standalone scheduler binary (separate local HTTP Eviction client adapter is `httptest`-only; G-100 open; [ADR 0005](../adr/0005-local-gap-scope.md) Accepted, [ADR 0006](../adr/0006-local-identity-policy-and-archive-boundaries.md), [ADR 0007](../adr/0007-live-lease-form-and-dra-identity.md), [ADR 0008](../adr/0008-console-roles-ownership-rate-limit-and-evidence.md)) |
+| kube-scheduler framework adapter | Alpha | Tagged adapter implements PreFilter validation/caching, Filter/Score/Reserve/PreBind/Unreserve/Bind with an injected CardSource; local Reserve is serialized and gang reservation transactional; optional node alias/identity, opt-in topology policy (requiring full-cluster inventory for fragmentation/topology weights), opt-in strict form policy, opt-in static ownership enforcement, and opt-in live-lease hydration (remote `/live-leases` or direct store snapshot) are supported; DRA-claim pods pass through as unmanaged so the separate DRA path can handle them; remote validation/error classification is hardened; no real cluster conformance or device enforcement; framework/library-only boundary with no standalone scheduler binary (separate local HTTP Eviction client adapter is `httptest`-only; G-100 open; [ADR 0005](../adr/0005-local-gap-scope.md) Accepted, [ADR 0006](../adr/0006-local-identity-policy-and-archive-boundaries.md), [ADR 0007](../adr/0007-live-lease-form-and-dra-identity.md), [ADR 0008](../adr/0008-console-roles-ownership-rate-limit-and-evidence.md), [ADR 0010](../adr/0010-local-correctness-and-integration-hardening.md)) |
 
 The extender is a separate process. It serves a card-based API for a caller that
 already knows the cards, and the standard kube-scheduler extender protocol under
@@ -130,7 +133,10 @@ shared-token compatibility path and prototype hardening limits. [ADR 0007](../ad
 records the opt-in strict form policy, minimized live-lease hydration, and DRA
 canonical identity/static ownership contract; its cross-replica visibility is
 advisory and the static ownership manifest does not create a shared atomic
-occupancy authority.
+occupancy authority. [ADR 0010](../adr/0010-local-correctness-and-integration-hardening.md)
+records the local activation-overlay, strict whole/vGPU memory-fit, DRA-claim
+pass-through, collector timestamp, readiness, and persistence/validation
+hardening changes; it adds no owner-gated evidence or closure.
 
 ## Design boundaries
 

@@ -23,6 +23,7 @@
 - [`docs/adr/0007-live-lease-form-and-dra-identity.md`](adr/0007-live-lease-form-and-dra-identity.md)
 - [`docs/adr/0008-console-roles-ownership-rate-limit-and-evidence.md`](adr/0008-console-roles-ownership-rate-limit-and-evidence.md)
 - [`docs/adr/0009-local-evidence-eviction-config-etcd.md`](adr/0009-local-evidence-eviction-config-etcd.md)
+- [`docs/adr/0010-local-correctness-and-integration-hardening.md`](adr/0010-local-correctness-and-integration-hardening.md)
 - [`docs/adr/README.md`](adr/README.md)
 - [`docs/adr/template.md`](adr/template.md)
 

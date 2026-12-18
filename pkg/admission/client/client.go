@@ -29,6 +29,13 @@ const maxResponseBytes = 4 << 20
 // safety bound. The response is not decoded partially.
 var ErrResponseTooLarge = errors.New("admission client: response exceeds 4 MiB limit")
 
+// ErrInvalidResponse reports a 2xx admission response that violates the wire
+// contract: malformed JSON, a missing or empty lease object, missing required
+// lease fields, a negative resource/timestamp, an unexpected state, or a
+// lease whose pod, card, node, or id does not match the request. Callers must
+// treat this as a protocol error, never as a schedulable or rejectable result.
+var ErrInvalidResponse = errors.New("admission client: invalid response")
+
 // Config configures a Client.
 type Config struct {
 	// BaseURL is the admission service root, for example http://127.0.0.1:8080.
@@ -69,6 +76,43 @@ func (e *APIError) Error() string {
 // rolling back or blindly retrying.
 func (e *APIError) IsCommitUncertain() bool {
 	return e != nil && e.Code == admission.ErrorCodeCommitUncertain
+}
+
+// IsRejection reports whether the API error is a definitive admission
+// rejection that scheduling callers may surface as Unschedulable. Only 400
+// (malformed/unsupported request such as an invalid form), 404 (unknown card),
+// and 409 (gate, feasibility/form, capacity, conflict, or card ownership) are
+// rejections. Authentication/authorization failures (401/403), rate limiting
+// (429), server failures (5xx including commit_uncertain), and unavailable
+// writers are operational or protocol errors, not scheduling decisions.
+func (e *APIError) IsRejection() bool {
+	if e == nil {
+		return false
+	}
+	if e.Code == admission.ErrorCodeCommitUncertain || e.Code == "outcome_unknown" {
+		return false
+	}
+	switch e.StatusCode {
+	case http.StatusBadRequest, http.StatusNotFound, http.StatusConflict:
+		return true
+	default:
+		return false
+	}
+}
+
+// IsRejection reports whether err is an *APIError that represents a definitive
+// admission rejection. Transport, timeout, decode, response-validation, and
+// non-rejection API errors return false.
+func IsRejection(err error) bool {
+	var apiErr *APIError
+	return errors.As(err, &apiErr) && apiErr.IsRejection()
+}
+
+// IsCommitUncertain reports whether err is an *APIError with the
+// commit_uncertain code.
+func IsCommitUncertain(err error) bool {
+	var apiErr *APIError
+	return errors.As(err, &apiErr) && apiErr.IsCommitUncertain()
 }
 
 // New creates a client for baseURL.
@@ -162,35 +206,49 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 	}
 	trimmed := bytes.TrimSpace(data)
 	if len(trimmed) == 0 {
-		return fmt.Errorf("admission client: %s %s returned an empty JSON response", method, path)
+		return fmt.Errorf("%w: %s %s returned an empty JSON response", ErrInvalidResponse, method, path)
 	}
 	decoder := json.NewDecoder(bytes.NewReader(trimmed))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(out); err != nil {
-		return fmt.Errorf("admission client: decode response: %w", err)
+		return fmt.Errorf("%w: %s %s decode response: %v", ErrInvalidResponse, method, path, err)
 	}
 	var extra any
 	if err := decoder.Decode(&extra); err != io.EOF {
 		if err == nil {
-			return fmt.Errorf("admission client: decode response: multiple JSON values")
+			return fmt.Errorf("%w: %s %s decode response: multiple JSON values", ErrInvalidResponse, method, path)
 		}
-		return fmt.Errorf("admission client: decode response: %w", err)
+		return fmt.Errorf("%w: %s %s decode response: %v", ErrInvalidResponse, method, path, err)
 	}
 	return nil
 }
 
-// Admit creates an active lease.
+// Admit creates an active lease. The response must carry a complete active
+// lease matching the request's pod and placement; an empty or truncated 200
+// response is rejected with ErrInvalidResponse.
 func (c *Client) Admit(ctx context.Context, req admission.AdmitRequest) (admission.LeaseResponse, error) {
 	var resp admission.LeaseResponse
-	err := c.do(ctx, http.MethodPost, "/admit", req, &resp)
-	return resp, err
+	if err := c.do(ctx, http.MethodPost, "/admit", req, &resp); err != nil {
+		return admission.LeaseResponse{}, err
+	}
+	if err := validateLeaseResponse("admit", resp, req, model.LeaseActive); err != nil {
+		return admission.LeaseResponse{}, err
+	}
+	return resp, nil
 }
 
-// Reserve creates a pending lease.
+// Reserve creates a pending lease. A new reservation is pending; an idempotent
+// replay may return the same lease already active, so both live states are
+// accepted while terminal states and mismatched identities are rejected.
 func (c *Client) Reserve(ctx context.Context, req admission.AdmitRequest) (admission.LeaseResponse, error) {
 	var resp admission.LeaseResponse
-	err := c.do(ctx, http.MethodPost, "/reserve", req, &resp)
-	return resp, err
+	if err := c.do(ctx, http.MethodPost, "/reserve", req, &resp); err != nil {
+		return admission.LeaseResponse{}, err
+	}
+	if err := validateLeaseResponse("reserve", resp, req, model.LeasePending, model.LeaseActive); err != nil {
+		return admission.LeaseResponse{}, err
+	}
+	return resp, nil
 }
 
 // NewRequestID returns a random 128-bit lowercase hex idempotency key suitable
@@ -205,62 +263,67 @@ func NewRequestID() (string, error) {
 
 // Activate moves a pending lease to active.
 func (c *Client) Activate(ctx context.Context, leaseID string) (admission.LeaseResponse, error) {
-	return c.transition(ctx, "/activate", leaseID, "")
+	return c.transition(ctx, "/activate", leaseID, "", model.LeaseActive)
 }
 
 // ActivateWithRequestID moves a pending lease to active with an idempotency
 // key. Replaying the same key against the latest transition returns the same
 // lease with Replayed=true.
 func (c *Client) ActivateWithRequestID(ctx context.Context, leaseID, requestID string) (admission.LeaseResponse, error) {
-	return c.transition(ctx, "/activate", leaseID, requestID)
+	return c.transition(ctx, "/activate", leaseID, requestID, model.LeaseActive)
 }
 
 // Unreserve moves a pending lease to failed.
 func (c *Client) Unreserve(ctx context.Context, leaseID string) (admission.LeaseResponse, error) {
-	return c.transition(ctx, "/unreserve", leaseID, "")
+	return c.transition(ctx, "/unreserve", leaseID, "", model.LeaseFailed)
 }
 
 // UnreserveWithRequestID moves a pending lease to failed with an idempotency
 // key.
 func (c *Client) UnreserveWithRequestID(ctx context.Context, leaseID, requestID string) (admission.LeaseResponse, error) {
-	return c.transition(ctx, "/unreserve", leaseID, requestID)
+	return c.transition(ctx, "/unreserve", leaseID, requestID, model.LeaseFailed)
 }
 
 // Complete releases an active lease.
 func (c *Client) Complete(ctx context.Context, leaseID string) (admission.LeaseResponse, error) {
-	return c.transition(ctx, "/complete", leaseID, "")
+	return c.transition(ctx, "/complete", leaseID, "", model.LeaseReleased)
 }
 
 // CompleteWithRequestID releases an active lease with an idempotency key.
 func (c *Client) CompleteWithRequestID(ctx context.Context, leaseID, requestID string) (admission.LeaseResponse, error) {
-	return c.transition(ctx, "/complete", leaseID, requestID)
+	return c.transition(ctx, "/complete", leaseID, requestID, model.LeaseReleased)
 }
 
 // Abort moves an active or pending lease to failed.
 func (c *Client) Abort(ctx context.Context, leaseID string) (admission.LeaseResponse, error) {
-	return c.transition(ctx, "/abort", leaseID, "")
+	return c.transition(ctx, "/abort", leaseID, "", model.LeaseFailed)
 }
 
 // AbortWithRequestID fails an active or pending lease with an idempotency key.
 func (c *Client) AbortWithRequestID(ctx context.Context, leaseID, requestID string) (admission.LeaseResponse, error) {
-	return c.transition(ctx, "/abort", leaseID, requestID)
+	return c.transition(ctx, "/abort", leaseID, requestID, model.LeaseFailed)
 }
 
 // Heartbeat records activity on a live lease.
 func (c *Client) Heartbeat(ctx context.Context, leaseID string) (admission.LeaseResponse, error) {
-	return c.transition(ctx, "/heartbeat", leaseID, "")
+	return c.transition(ctx, "/heartbeat", leaseID, "", model.LeasePending, model.LeaseActive)
 }
 
 // HeartbeatWithRequestID records activity with an idempotency key. A replay
 // returns the prior lease without extending the activity timestamp.
 func (c *Client) HeartbeatWithRequestID(ctx context.Context, leaseID, requestID string) (admission.LeaseResponse, error) {
-	return c.transition(ctx, "/heartbeat", leaseID, requestID)
+	return c.transition(ctx, "/heartbeat", leaseID, requestID, model.LeasePending, model.LeaseActive)
 }
 
-func (c *Client) transition(ctx context.Context, path, leaseID, requestID string) (admission.LeaseResponse, error) {
+func (c *Client) transition(ctx context.Context, path, leaseID, requestID string, expected ...model.LeaseState) (admission.LeaseResponse, error) {
 	var resp admission.LeaseResponse
-	err := c.do(ctx, http.MethodPost, path, admission.LeaseIDRequest{LeaseID: leaseID, RequestID: requestID}, &resp)
-	return resp, err
+	if err := c.do(ctx, http.MethodPost, path, admission.LeaseIDRequest{LeaseID: leaseID, RequestID: requestID}, &resp); err != nil {
+		return admission.LeaseResponse{}, err
+	}
+	if err := validateLeaseResponseForID(path, resp, leaseID, expected...); err != nil {
+		return admission.LeaseResponse{}, err
+	}
+	return resp, nil
 }
 
 // Status returns the journal position and lease views.
@@ -302,17 +365,21 @@ func (c *Client) LiveLeases(ctx context.Context, node string) ([]model.Lease, er
 		if view.State != string(model.LeasePending) && view.State != string(model.LeaseActive) {
 			return nil, fmt.Errorf("admission client: live lease %q has non-live state %q", view.ID, view.State)
 		}
-		if view.StartMillis < 0 || view.Slices < 0 || view.MemoryMiB < 0 {
+		if view.StartMillis < 0 || view.ActivationMillis < 0 || view.Slices < 0 || view.MemoryMiB < 0 {
 			return nil, fmt.Errorf("admission client: live lease %q has a negative value", view.ID)
+		}
+		if view.ActivationMillis > 0 && view.ActivationMillis < view.StartMillis {
+			return nil, fmt.Errorf("admission client: live lease %q activates before it starts", view.ID)
 		}
 		seen[view.ID] = struct{}{}
 		leases = append(leases, model.Lease{
-			ID:          view.ID,
-			Placement:   model.Placement{Node: view.Node, CardID: view.CardID},
-			State:       model.LeaseState(view.State),
-			StartMillis: view.StartMillis,
-			Slices:      view.Slices,
-			MemoryMiB:   view.MemoryMiB,
+			ID:               view.ID,
+			Placement:        model.Placement{Node: view.Node, CardID: view.CardID},
+			State:            model.LeaseState(view.State),
+			StartMillis:      view.StartMillis,
+			ActivationMillis: view.ActivationMillis,
+			Slices:           view.Slices,
+			MemoryMiB:        view.MemoryMiB,
 		})
 	}
 	return leases, nil
@@ -336,13 +403,121 @@ func protocolPod(pod model.Pod) protocol.Pod {
 	}
 }
 
-func leaseFromView(view admission.LeaseView) model.Lease {
+func validLeaseState(state model.LeaseState) bool {
+	switch state {
+	case model.LeasePending, model.LeaseActive, model.LeaseReleased, model.LeaseExpired, model.LeaseFailed:
+		return true
+	default:
+		return false
+	}
+}
+
+// validateLeaseView enforces the structural wire contract for a decoded
+// LeaseView. JSON decoding with DisallowUnknownFields alone accepts {} and
+// partially filled objects, so every required identity and non-negative
+// resource/timestamp field is checked explicitly.
+func validateLeaseView(op string, view admission.LeaseView) error {
+	if strings.TrimSpace(view.ID) == "" {
+		return fmt.Errorf("%w: %s: lease id is empty", ErrInvalidResponse, op)
+	}
+	if strings.TrimSpace(view.PodID) == "" {
+		return fmt.Errorf("%w: %s: lease %q has no pod_id", ErrInvalidResponse, op, view.ID)
+	}
+	if strings.TrimSpace(view.CardID) == "" {
+		return fmt.Errorf("%w: %s: lease %q has no card_id", ErrInvalidResponse, op, view.ID)
+	}
+	if strings.TrimSpace(view.Node) == "" {
+		return fmt.Errorf("%w: %s: lease %q has no node", ErrInvalidResponse, op, view.ID)
+	}
+	state := model.LeaseState(view.State)
+	if !validLeaseState(state) {
+		return fmt.Errorf("%w: %s: lease %q has invalid state %q", ErrInvalidResponse, op, view.ID, view.State)
+	}
+	if view.StartMillis < 0 || view.ActivationMillis < 0 || view.EndMillis < 0 || view.LastActiveMillis < 0 {
+		return fmt.Errorf("%w: %s: lease %q has a negative timestamp", ErrInvalidResponse, op, view.ID)
+	}
+	if view.ActivationMillis > 0 && view.ActivationMillis < view.StartMillis {
+		return fmt.Errorf("%w: %s: lease %q activates before it starts", ErrInvalidResponse, op, view.ID)
+	}
+	if view.EndMillis > 0 && view.EndMillis < view.StartMillis {
+		return fmt.Errorf("%w: %s: lease %q ends before it starts", ErrInvalidResponse, op, view.ID)
+	}
+	if view.ActivationMillis > 0 && view.EndMillis > 0 && view.ActivationMillis > view.EndMillis {
+		return fmt.Errorf("%w: %s: lease %q activates after it ends", ErrInvalidResponse, op, view.ID)
+	}
+	if view.MemoryMiB < 0 || view.Slices < 0 {
+		return fmt.Errorf("%w: %s: lease %q has a negative resource value", ErrInvalidResponse, op, view.ID)
+	}
+	return nil
+}
+
+func expectedLeaseState(state model.LeaseState, expected []model.LeaseState) bool {
+	if len(expected) == 0 {
+		return true
+	}
+	for _, candidate := range expected {
+		if state == candidate {
+			return true
+		}
+	}
+	return false
+}
+
+// validateLeaseResponse validates a decoded LeaseResponse against the
+// structural contract, the expected lifecycle state set, and the create
+// request's pod/placement identity.
+func validateLeaseResponse(op string, resp admission.LeaseResponse, req admission.AdmitRequest, expected ...model.LeaseState) error {
+	if err := validateLeaseView(op, resp.Lease); err != nil {
+		return err
+	}
+	view := resp.Lease
+	if !expectedLeaseState(model.LeaseState(view.State), expected) {
+		return fmt.Errorf("%w: %s: lease %q has state %q, want %v", ErrInvalidResponse, op, view.ID, view.State, expected)
+	}
+	if req.Pod.ID != "" && view.PodID != req.Pod.ID {
+		return fmt.Errorf("%w: %s: lease %q belongs to pod %q, not requested %q", ErrInvalidResponse, op, view.ID, view.PodID, req.Pod.ID)
+	}
+	node, cardID := req.Node, req.CardID
+	if node == "" {
+		node = req.Card.Node
+	}
+	if cardID == "" {
+		cardID = req.Card.ID
+	}
+	if node != "" && view.Node != node {
+		return fmt.Errorf("%w: %s: lease %q is on node %q, not requested %q", ErrInvalidResponse, op, view.ID, view.Node, node)
+	}
+	if cardID != "" && view.CardID != cardID {
+		return fmt.Errorf("%w: %s: lease %q is on card %q, not requested %q", ErrInvalidResponse, op, view.ID, view.CardID, cardID)
+	}
+	return nil
+}
+
+func validateLeaseResponseForID(op string, resp admission.LeaseResponse, leaseID string, expected ...model.LeaseState) error {
+	if err := validateLeaseView(op, resp.Lease); err != nil {
+		return err
+	}
+	view := resp.Lease
+	if leaseID != "" && view.ID != leaseID {
+		return fmt.Errorf("%w: %s: response lease %q does not match requested lease %q", ErrInvalidResponse, op, view.ID, leaseID)
+	}
+	if !expectedLeaseState(model.LeaseState(view.State), expected) {
+		return fmt.Errorf("%w: %s: lease %q has state %q, want %v", ErrInvalidResponse, op, view.ID, view.State, expected)
+	}
+	return nil
+}
+
+func leaseFromView(view admission.LeaseView) (model.Lease, error) {
+	if err := validateLeaseView("lease", view); err != nil {
+		return model.Lease{}, err
+	}
 	return model.Lease{
 		ID:               view.ID,
 		PodID:            view.PodID,
 		Placement:        model.Placement{Node: view.Node, CardID: view.CardID},
 		State:            model.LeaseState(view.State),
 		StartMillis:      view.StartMillis,
+		ActivationMillis: view.ActivationMillis,
 		EndMillis:        view.EndMillis,
 		LastActiveMillis: view.LastActiveMillis,
 		MemoryMiB:        view.MemoryMiB,
@@ -351,7 +526,7 @@ func leaseFromView(view admission.LeaseView) model.Lease {
 		Sensitive:        view.Sensitive,
 		RequestID:        view.RequestID,
 		Caller:           view.Caller,
-	}
+	}, nil
 }
 
 // ReservePod reserves a pending lease and returns the shared lease model. It
@@ -363,7 +538,7 @@ func (c *Client) ReservePod(ctx context.Context, pod model.Pod, node, cardID, re
 	if err != nil {
 		return model.Lease{}, err
 	}
-	return leaseFromView(resp.Lease), nil
+	return leaseFromView(resp.Lease)
 }
 
 // ActivateLease activates a pending lease and returns the shared model.
@@ -377,7 +552,7 @@ func (c *Client) ActivateLeaseWithRequestID(ctx context.Context, leaseID, reques
 	if err != nil {
 		return model.Lease{}, err
 	}
-	return leaseFromView(resp.Lease), nil
+	return leaseFromView(resp.Lease)
 }
 
 // UnreserveLease releases a pending lease and returns the shared model.
@@ -391,7 +566,7 @@ func (c *Client) UnreserveLeaseWithRequestID(ctx context.Context, leaseID, reque
 	if err != nil {
 		return model.Lease{}, err
 	}
-	return leaseFromView(resp.Lease), nil
+	return leaseFromView(resp.Lease)
 }
 
 // CompleteLease completes an active lease and returns the shared model.
@@ -405,7 +580,7 @@ func (c *Client) CompleteLeaseWithRequestID(ctx context.Context, leaseID, reques
 	if err != nil {
 		return model.Lease{}, err
 	}
-	return leaseFromView(resp.Lease), nil
+	return leaseFromView(resp.Lease)
 }
 
 // AbortLease fails a live lease and returns the shared model.
@@ -419,7 +594,7 @@ func (c *Client) AbortLeaseWithRequestID(ctx context.Context, leaseID, requestID
 	if err != nil {
 		return model.Lease{}, err
 	}
-	return leaseFromView(resp.Lease), nil
+	return leaseFromView(resp.Lease)
 }
 
 // HeartbeatLease refreshes a live lease and returns the shared model.
@@ -433,5 +608,5 @@ func (c *Client) HeartbeatLeaseWithRequestID(ctx context.Context, leaseID, reque
 	if err != nil {
 		return model.Lease{}, err
 	}
-	return leaseFromView(resp.Lease), nil
+	return leaseFromView(resp.Lease)
 }

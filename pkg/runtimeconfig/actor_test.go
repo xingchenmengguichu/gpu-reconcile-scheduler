@@ -8,8 +8,9 @@ import (
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/scoring"
 )
 
-func newActorTestStore() *Store {
-	return New(State{
+func newActorTestStore(t *testing.T) *Store {
+	t.Helper()
+	return mustNewStore(t, State{
 		ReconcileEnabled: true,
 		MarginMiB:        512,
 		MaxAgeMillis:     10_000,
@@ -34,7 +35,7 @@ func TestUpdateRejectsInvalidActor(t *testing.T) {
 	}
 	for _, actor := range invalidActors {
 		t.Run(actorLabel(actor), func(t *testing.T) {
-			store := newActorTestStore()
+			store := newActorTestStore(t)
 			if _, err := store.UpdateWithOptions(Patch{MarginMiB: &margin}, actor, 1, UpdateOptions{}); err == nil {
 				t.Fatalf("UpdateWithOptions accepted invalid actor %q", actor)
 			}
@@ -57,7 +58,7 @@ func TestUpdateAcceptsBoundedPrintableActor(t *testing.T) {
 	actors := []string{"admin", "ops", "team@example", "ops-1", strings.Repeat("a", maxAuditActorBytes)}
 	for _, actor := range actors {
 		t.Run(actorLabel(actor), func(t *testing.T) {
-			store := newActorTestStore()
+			store := newActorTestStore(t)
 			if _, err := store.Update(Patch{MarginMiB: &margin}, actor, 1); err != nil {
 				t.Fatalf("Update rejected actor %q: %v", actor, err)
 			}
@@ -70,7 +71,7 @@ func TestUpdateAcceptsBoundedPrintableActor(t *testing.T) {
 }
 
 func TestRevisionConflictPrecedesActorValidation(t *testing.T) {
-	store := newActorTestStore()
+	store := newActorTestStore(t)
 	stale := int64(7)
 	margin := int64(128)
 	_, err := store.UpdateWithOptions(Patch{MarginMiB: &margin}, "", 1, UpdateOptions{ExpectedRevision: &stale})

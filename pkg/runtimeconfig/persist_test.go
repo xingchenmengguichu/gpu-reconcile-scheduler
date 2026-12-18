@@ -163,12 +163,15 @@ func TestOpenRejectsInvalidPersistedFiles(t *testing.T) {
 		return data
 	}
 	cases := map[string][]byte{
-		"corrupt json":    []byte(`{"schema_version":1,`),
-		"empty file":      []byte(``),
-		"truncated":       baseData[:len(baseData)/2],
-		"trailing object": append(append([]byte(nil), baseData...), []byte(`{}`)...),
-		"non object":      []byte(`[]`),
-		"oversized":       bytes.Repeat([]byte(" "), maxPersistedFileBytes+1),
+		"corrupt json":               []byte(`{"schema_version":1,`),
+		"empty file":                 []byte(``),
+		"truncated":                  baseData[:len(baseData)/2],
+		"trailing object":            append(append([]byte(nil), baseData...), []byte(`{}`)...),
+		"non object":                 []byte(`[]`),
+		"oversized":                  bytes.Repeat([]byte(" "), maxPersistedFileBytes+1),
+		"duplicate state":            duplicatePersistedField(t, baseData, `"state":`, `"state":{},"state":`),
+		"duplicate audit":            duplicatePersistedField(t, baseData, `"audit":`, `"audit":[],"audit":`),
+		"duplicate nested state key": duplicatePersistedField(t, baseData, `"margin_mib":`, `"margin_mib":0,"margin_mib":`),
 		"unknown top field": func() []byte {
 			doc := clone()
 			doc["extra"] = true
@@ -356,8 +359,8 @@ func TestPersistentUpdateFailureLeavesMemoryConsistent(t *testing.T) {
 	nextMargin := int64(128)
 	if _, err := store.Update(Patch{MarginMiB: &nextMargin}, "ops", 2); err == nil {
 		t.Fatal("Update succeeded despite storage failure")
-	} else if !errors.Is(err, ErrPersistence) {
-		t.Fatalf("Update error = %v, want ErrPersistence", err)
+	} else if !errors.Is(err, ErrPersistence) || errors.Is(err, ErrCommitUncertain) {
+		t.Fatalf("Update error = %v, want ErrPersistence without ErrCommitUncertain", err)
 	}
 	snapshot := store.Snapshot()
 	if snapshot.Revision != 2 || snapshot.MarginMiB != 256 {
@@ -416,7 +419,7 @@ func TestOpenValidatesInitialAndPath(t *testing.T) {
 	if _, err := os.Stat(path); !os.IsNotExist(err) {
 		t.Fatalf("invalid initial Open created file: %v", err)
 	}
-	store := New(persistTestInitial())
+	store := mustNewStore(t, persistTestInitial())
 	if store.FileBacked() || store.LoadedFromFile() {
 		t.Fatal("New reported file-backed state")
 	}
@@ -514,5 +517,127 @@ func TestPersistedErrorDoesNotContainSecrets(t *testing.T) {
 		t.Fatal("Open accepted unknown field")
 	} else if strings.Contains(err.Error(), secret) {
 		t.Fatalf("error leaked secret content: %v", err)
+	}
+}
+
+func duplicatePersistedField(t *testing.T, base []byte, target, replacement string) []byte {
+	t.Helper()
+	var compact bytes.Buffer
+	if err := json.Compact(&compact, base); err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(compact.Bytes(), []byte(target)) {
+		t.Fatalf("compact output does not contain %s", target)
+	}
+	return bytes.Replace(compact.Bytes(), []byte(target), []byte(replacement), 1)
+}
+
+func TestUpdateCommitUncertainKeepsCommittedStateAndAudit(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "runtime-config.json")
+	store, err := Open(path, persistTestInitial())
+	if err != nil {
+		t.Fatal(err)
+	}
+	restore := setSyncDirectoryForTest(func(string) error {
+		return errors.New("injected directory fsync failure")
+	})
+	t.Cleanup(restore)
+
+	nextMargin := int64(256)
+	next, err := store.Update(Patch{MarginMiB: &nextMargin}, "ops", 2)
+	if err == nil {
+		t.Fatal("Update succeeded despite directory sync failure")
+	}
+	if !errors.Is(err, ErrPersistence) || !errors.Is(err, ErrCommitUncertain) {
+		t.Fatalf("Update error = %v, want ErrPersistence and ErrCommitUncertain", err)
+	}
+	if next.Revision != 2 || next.MarginMiB != 256 {
+		t.Fatalf("returned committed state = %+v, want revision 2 margin 256", next)
+	}
+	if snapshot := store.Snapshot(); snapshot != next {
+		t.Fatalf("in-memory state = %+v, want committed %+v", snapshot, next)
+	}
+	audit := store.Audit()
+	if len(audit) != 1 || audit[0].Revision != 2 || audit[0].Actor != "ops" {
+		t.Fatalf("audit = %+v, want one committed entry", audit)
+	}
+	// The renamed file and Reload both expose the same committed revision.
+	if state, err := store.Reload(); err != nil || state != next {
+		t.Fatalf("Reload = (%+v, %v), want (%+v, nil)", state, err, next)
+	}
+	reopened, err := Open(path, persistTestInitial())
+	if err != nil {
+		t.Fatalf("reopen after commit uncertain: %v", err)
+	}
+	if got := reopened.Snapshot(); got != next || len(reopened.Audit()) != 1 {
+		t.Fatalf("reopened = %+v audit=%d, want %+v audit=1", got, len(reopened.Audit()), next)
+	}
+
+	restore()
+	nextMargin = 128
+	next, err = store.Update(Patch{MarginMiB: &nextMargin}, "ops", 3)
+	if err != nil {
+		t.Fatalf("update after sync recovery: %v", err)
+	}
+	if next.Revision != 3 || next.MarginMiB != 128 {
+		t.Fatalf("state after recovery = %+v", next)
+	}
+}
+
+func TestOpenInitialCommitUncertain(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "runtime-config.json")
+	restore := setSyncDirectoryForTest(func(string) error {
+		return errors.New("injected directory fsync failure")
+	})
+	t.Cleanup(restore)
+	if store, err := Open(path, persistTestInitial()); err == nil || store != nil {
+		t.Fatalf("Open = (%v, %v), want error on commit uncertain", store, err)
+	} else if !errors.Is(err, ErrPersistence) || !errors.Is(err, ErrCommitUncertain) {
+		t.Fatalf("Open error = %v, want ErrPersistence and ErrCommitUncertain", err)
+	}
+	restore()
+	reopened, err := Open(path, State{
+		MarginMiB:    999,
+		MaxAgeMillis: 1,
+		Weights:      scoring.Weights{Interference: 1},
+	})
+	if err != nil {
+		t.Fatalf("reopen after commit uncertain initial write: %v", err)
+	}
+	if got := reopened.Snapshot(); got.Revision != 1 || got.MarginMiB != persistTestInitial().MarginMiB {
+		t.Fatalf("reopened initial state = %+v", got)
+	}
+}
+
+func TestReadPersistedFileBoundsReadAndReloadOversized(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "runtime-config.json")
+	if err := os.WriteFile(path, bytes.Repeat([]byte(" "), maxPersistedFileBytes+100), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	data, err := readPersistedFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(data) != maxPersistedFileBytes+1 {
+		t.Fatalf("bounded read length = %d, want %d", len(data), maxPersistedFileBytes+1)
+	}
+	if store, err := Open(path, persistTestInitial()); err == nil || !errors.Is(err, ErrInvalidFile) {
+		t.Fatalf("Open oversized = (%v, %v), want ErrInvalidFile", store, err)
+	}
+
+	okPath := filepath.Join(t.TempDir(), "ok.json")
+	store, err := Open(okPath, persistTestInitial())
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := store.Snapshot()
+	if err := os.WriteFile(okPath, bytes.Repeat([]byte(" "), maxPersistedFileBytes+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Reload(); !errors.Is(err, ErrInvalidFile) {
+		t.Fatalf("Reload oversized error = %v, want ErrInvalidFile", err)
+	}
+	if got := store.Snapshot(); got != before {
+		t.Fatalf("failed oversized Reload changed state: %+v", got)
 	}
 }

@@ -416,20 +416,33 @@ func newWorld(cards []model.Card) *world {
 	}
 }
 
+// ReasonInvalidPolicy is reported by Decide for a policy kind other than
+// declared, gate, or scored.
+const ReasonInvalidPolicy = "invalid_policy"
+
 // Decision is the result of one full-candidate scan through the replay
-// policy. Scanned is len(cards); the latency probe uses it to prove every
-// decision examined the configured card count.
+// policy. Scanned is len(cards) for a valid policy and zero for an unknown
+// policy; the latency probe uses it to prove every decision examined the
+// configured card count. Reason is non-empty when the policy kind is invalid.
 type Decision struct {
 	Card        model.Card
 	Admitted    bool
 	DeclaredFit bool
 	Scanned     int
+	Reason      string
 }
 
 // Decide scans every card in cards and returns the card the policy would
 // choose. It mirrors RunPath's first-fit and scoring rules and is shared by
 // the trace and the scale latency probe. Cards are expected in snapshot order.
+// An unknown policy kind fails closed with Admitted false, Scanned 0, and
+// ReasonInvalidPolicy instead of falling through to the gate policy.
 func Decide(kind string, cards []model.Card, pod model.Pod, gate reconcile.Gate, checker feasibility.Checker, weights scoring.Weights) Decision {
+	switch kind {
+	case "declared", "gate", "scored":
+	default:
+		return Decision{Reason: ReasonInvalidPolicy}
+	}
 	decision := Decision{Scanned: len(cards)}
 	if kind == "declared" {
 		for _, card := range cards {

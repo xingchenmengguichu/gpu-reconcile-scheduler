@@ -5,7 +5,6 @@
 package main
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -19,6 +18,7 @@ import (
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/partitionlayout"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/reconcile"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/strictjson"
 )
 
 type request struct {
@@ -224,21 +224,12 @@ func planLayoutRequest(data []byte) (layoutResponse, error) {
 	}
 }
 
-// decodeStrict decodes one JSON object. Unknown fields and trailing values are
-// rejected instead of silently ignored.
+// decodeStrict decodes one JSON object. Duplicate keys at any nesting level,
+// unknown fields, and trailing values are rejected instead of silently ignored.
 func decodeStrict(data []byte, dst any) error {
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(dst); err != nil {
-		if errors.Is(err, io.EOF) {
+	if err := strictjson.Decode(data, dst); err != nil {
+		if errors.Is(err, strictjson.ErrEmpty) {
 			return fmt.Errorf("request body is empty")
-		}
-		return err
-	}
-	var extra any
-	if err := decoder.Decode(&extra); err != io.EOF {
-		if err == nil {
-			return fmt.Errorf("request body must contain one JSON object")
 		}
 		return err
 	}
@@ -263,14 +254,32 @@ func decodeLayoutRequest(data []byte) (layoutRequest, error) {
 	return req, nil
 }
 
+const maxInputBytes = 4 << 20
+
 func readInput(name string, stdin io.Reader) ([]byte, error) {
+	var reader io.Reader
 	if name == "" {
 		if stdin == nil {
 			return nil, fmt.Errorf("standard input is unavailable")
 		}
-		return io.ReadAll(stdin)
+		reader = stdin
+	} else {
+		file, err := os.Open(name)
+		if err != nil {
+			return nil, err
+		}
+		defer func() { _ = file.Close() }()
+		reader = file
 	}
-	return os.ReadFile(name)
+	// Bound the read before parsing so oversized input cannot exhaust memory.
+	data, err := io.ReadAll(io.LimitReader(reader, maxInputBytes+1))
+	if err != nil {
+		return nil, err
+	}
+	if len(data) > maxInputBytes {
+		return nil, fmt.Errorf("input exceeds %d bytes", maxInputBytes)
+	}
+	return data, nil
 }
 
 // plan places the group with the shared gang planner. The reconciliation gate

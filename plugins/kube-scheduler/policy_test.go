@@ -199,6 +199,7 @@ func TestPluginPolicyFailsClosed(t *testing.T) {
 		validPath := filepath.Join(dir, "valid.json")
 		spec := topology.Spec{Endpoints: []topology.Endpoint{
 			{ID: packed.ID, Node: "node-a", Switch: "switch-0", Rack: "rack-0", Domain: "domain-0"},
+			{ID: roomy.ID, Node: "node-b", Switch: "switch-0", Rack: "rack-0", Domain: "domain-0"},
 		}}
 		data, err := json.Marshal(spec)
 		if err != nil {

@@ -50,6 +50,10 @@ type Server struct {
 	state      *StateStore
 	getClaim   ClaimGetter
 	log        *slog.Logger
+	// testAfterAllocate, when non-nil, runs after the per-claim allocations
+	// succeed and before CDI/state persistence while the lifecycle lock is
+	// held. Tests use it to coordinate deterministic Refresh interleavings.
+	testAfterAllocate func()
 }
 
 // NewServer creates a plugin server over an allocator. The state store may be
@@ -78,6 +82,8 @@ func NewServer(driverName, nodeName string, allocator *dra.Allocator, cdi *CDIWr
 // NodePrepareResources implements the kubelet DRA plugin API. Failures are
 // reported per claim in the response; kubelet retries claims with an error.
 func (s *Server) NodePrepareResources(ctx context.Context, req *drapb.NodePrepareResourcesRequest) (*drapb.NodePrepareResourcesResponse, error) {
+	unlock := s.allocator.LockLifecycle()
+	defer unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	resp := &drapb.NodePrepareResourcesResponse{Claims: map[string]*drapb.NodePrepareResourceResponse{}}
@@ -97,6 +103,8 @@ func (s *Server) NodePrepareResources(ctx context.Context, req *drapb.NodePrepar
 // CDI spec file. Unknown claims are a no-op, which matches the kubelet's
 // retry behavior.
 func (s *Server) NodeUnprepareResources(ctx context.Context, req *drapb.NodeUnprepareResourcesRequest) (*drapb.NodeUnprepareResourcesResponse, error) {
+	unlock := s.allocator.LockLifecycle()
+	defer unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	resp := &drapb.NodeUnprepareResourcesResponse{Claims: map[string]*drapb.NodeUnprepareResourceResponse{}}
@@ -143,6 +151,8 @@ func (s *Server) Recover() error {
 	if s.state == nil {
 		return nil
 	}
+	unlock := s.allocator.LockLifecycle()
+	defer unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	entries, err := s.state.Load()
@@ -204,12 +214,12 @@ func (s *Server) Recover() error {
 		}
 	}
 	for _, item := range planned {
-		_, existed := s.allocator.Get(item.core.UID)
-		if _, err := s.allocator.Allocate(item.core, now); err != nil {
+		freshAllocation, err := s.allocatePrepared(item.core, now)
+		if err != nil {
 			rollback()
 			return fmt.Errorf("driver: recover prepared claim %s: %w", item.core.UID, err)
 		}
-		if !existed {
+		if freshAllocation {
 			fresh = append(fresh, item.core.UID)
 		}
 		item.group.prepared = append(item.group.prepared, PreparedDevice{
@@ -306,24 +316,33 @@ func (s *Server) prepareClaim(ctx context.Context, kubeClaim *drapb.Claim) *drap
 			Node:      s.nodeName,
 			Slices:    slices,
 			MemoryMiB: memoryMiB,
-			// The allocation result names the pool and device but carries no
-			// generation, so the pin uses this process's active generation.
-			// A restart that changed the device set publishes a new slice and
-			// the scheduler re-allocates; prepared claims keep the old
-			// generation until kubelet calls unprepare and prepare again.
+			// Kubernetes DeviceRequestAllocationResult names only the pool
+			// and device; it carries no generation or mapped card identity.
+			// The pin therefore uses this process's active published
+			// generation and identity. Prepared claims are protected by the
+			// published slice generation and persisted state/digest; an
+			// allocated-but-unprepared claim cannot be distinguished locally
+			// from one allocated against a changed mapping, so Publisher
+			// refuses a mapping change when the persisted digest differs.
+			// With -publish=false there is no published slice generation
+			// baseline at all; that mode relies on the operator never changing
+			// the mapping under live scheduler allocations.
 			DeviceID:   result.Device,
 			PoolID:     result.Pool,
 			Generation: generation,
 		}
-		_, existed := s.allocator.Get(coreClaim.UID)
-		if _, err := s.allocator.Allocate(coreClaim, now); err != nil {
+		freshAllocation, err := s.allocatePrepared(coreClaim, now)
+		if err != nil {
 			s.rollbackPrepare(kubeClaim.Uid, allocated, fresh)
 			return &drapb.NodePrepareResourceResponse{Error: fmt.Sprintf("prepare device %s: %v", result.Device, err)}
 		}
-		if !existed {
+		if freshAllocation {
 			allocated = append(allocated, coreClaim.UID)
 		}
 		prepared = append(prepared, PreparedDevice{PoolName: result.Pool, DeviceName: result.Device, RequestName: result.Request, Generation: generation})
+	}
+	if s.testAfterAllocate != nil {
+		s.testAfterAllocate()
 	}
 	if err := s.cdi.Write(kubeClaim.Uid, prepared); err != nil {
 		s.rollbackPrepare(kubeClaim.Uid, allocated, fresh)
@@ -358,6 +377,27 @@ func (s *Server) prepareClaim(ctx context.Context, kubeClaim *drapb.Claim) *drap
 	}
 	s.log.Info("prepared claim", "claim", kubeClaim.Name, "uid", kubeClaim.Uid, "devices", len(devices))
 	return &drapb.NodePrepareResourceResponse{Devices: devices}
+}
+
+// allocatePrepared allocates one core claim after clearing stale or released
+// records so a kubelet retry can re-prepare after a pool replacement or
+// unprepare instead of failing permanently with "already stale". It returns
+// fresh=true when the record was created or overwritten by this call and must
+// therefore be released if the prepare later rolls back.
+func (s *Server) allocatePrepared(coreClaim dra.Claim, now int64) (bool, error) {
+	existing, existed := s.allocator.Get(coreClaim.UID)
+	committed := existed && existing.State == dra.ClaimAllocated
+	if existed && existing.State == dra.ClaimStale {
+		// A stale record has no live device in the active pool; release it
+		// (marking it released) before allocating the fresh active-generation
+		// claim. Allocate would also overwrite stale via a pinned newer
+		// generation, but releasing keeps cleanup explicit for unpinned retries.
+		_, _ = s.allocator.Release(coreClaim.UID)
+	}
+	if _, err := s.allocator.Allocate(coreClaim, now); err != nil {
+		return false, err
+	}
+	return !committed, nil
 }
 
 // rollbackPrepare releases the allocations a failed prepare made. For a fresh

@@ -29,14 +29,20 @@ legacy policy preserves every existing aggregate decision.
 
 In `strict` mode, `timeslice` keeps aggregate slice/memory sharing. `whole`
 and `vgpu` are exclusive single-lease full-card forms: the card must have
-positive capacity and be completely empty (`UsedSlices == 0` and
-`DeclaredFreeMiB == MemoryMiB`), and the pod must request the whole card
-(`Slices == SliceCount` and `MemoryMiB == MemoryMiB`). Empty or unknown forms
-fail closed. The same canonical check is used by feasibility, scoring,
-scheduling policy, gang, admission commit checks, the plugin core, preempt
-planning/execution, the extender card and standard paths, MCP scoring, and the
-kube-scheduler adapter's local, remote, and direct reserve paths. A rejected
-card receives reason `form_policy` or score zero.
+positive capacity and be empty (`UsedSlices == 0` and
+`DeclaredFreeMiB == MemoryMiB`), and the pod must reserve all card slices
+(`Slices == SliceCount`) with a positive memory request no larger than card
+capacity (`0 < MemoryMiB <= card.MemoryMiB`). The normal gate margin, freshness,
+and measured-free check and the feasibility declared-memory check still apply
+to that memory request. **Amended by [ADR 0010](0010-local-correctness-and-integration-hardening.md):**
+the original text required `MemoryMiB == card.MemoryMiB`, which conflicted with
+the default margin and real usable capacity; ADR 0010 replaces that condition
+with the slice-reservation rule. Empty or unknown forms fail closed. The same
+canonical check is used by feasibility, scoring, scheduling policy, gang,
+admission commit checks, the plugin core, preempt planning/execution, the
+extender card and standard paths, MCP scoring, and the kube-scheduler adapter's
+local, remote, and direct reserve paths. A rejected card receives reason
+`form_policy` or score zero.
 
 The policy is configured with `-form-policy` on `extender`, `serve`, and
 `serve-etcd`, the optional `form_policy` config field, adapter
@@ -87,10 +93,15 @@ persisted state does not store the mapped card identity.
 A strict ownership manifest (`-ownership-file`) assigns canonical cards to
 `dra` or `lease` and rejects duplicate, conflicting, or overlapping entries.
 At startup the DRA driver requires every published card to be assigned to
-`dra` with matching identity. This is a static deployment mutual-exclusion
-contract; admission/extender do not read the manifest in this change and no
-shared atomic occupancy authority is claimed. Deployments using both paths must
-use disjoint card sets and preserve the documented drain preconditions.
+`dra` with matching identity. **Updated by [ADR 0008](0008-console-roles-ownership-rate-limit-and-evidence.md):**
+the initial ADR 0007 scope enforced this manifest only in the DRA driver;
+ADR 0008 extended it bilaterally through the shared `pkg/cardownership`
+package so admission new creates, extender decisions, and the tagged
+kube-scheduler adapter's local/remote/direct paths enforce `lease` ownership
+while preserving replays. All processes must share the same manifest. This
+remains a static deployment mutual-exclusion contract, not a shared atomic
+occupancy authority; deployments using both paths must use disjoint card sets
+and preserve the documented drain preconditions.
 
 ## Alternatives
 

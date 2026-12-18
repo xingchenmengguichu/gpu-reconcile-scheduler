@@ -45,6 +45,9 @@ func TestCatalogValidationFailClosed(t *testing.T) {
 		"profile zero align":  func(c *Catalog) { c.Profiles[0].Align = 0 },
 		"profile high align":  func(c *Catalog) { c.Profiles[0].Align = c.ComputeSlices + 1 },
 		"profile zero max":    func(c *Catalog) { c.Profiles[0].MaxPerGPU = 0 },
+		"profile max exceeds slices": func(c *Catalog) {
+			c.Profiles[0].MaxPerGPU = c.ComputeSlices/c.Profiles[0].Slices + 1
+		},
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -145,7 +148,7 @@ func TestFitsAlignedAndUnalignedProfiles(t *testing.T) {
 		Name: "mixed", ComputeSlices: 7, MemoryMiB: 81920,
 		Profiles: []Profile{
 			{Name: "1g", Slices: 1, MemoryMiB: 1024, Align: 1, MaxPerGPU: 7},
-			{Name: "3g", Slices: 4, MemoryMiB: 4096, Align: 4, MaxPerGPU: 2},
+			{Name: "3g", Slices: 4, MemoryMiB: 4096, Align: 4, MaxPerGPU: 1},
 			{Name: "3g.unaligned", Slices: 3, MemoryMiB: 3072, Align: 1, MaxPerGPU: 2},
 		},
 	}
@@ -404,5 +407,77 @@ func TestPlanRepartitionInvalidInputsAndLimits(t *testing.T) {
 	}
 	if _, _, ok := PlanRepartition(bigLayout, big, "all", nil); ok {
 		t.Fatal("search above MaxRepartitionCandidates did not fail closed")
+	}
+}
+
+func TestDefaultA100ProfileCapacityConsistency(t *testing.T) {
+	cat := DefaultA100()
+	if err := cat.Validate(); err != nil {
+		t.Fatalf("DefaultA100 invalid: %v", err)
+	}
+	for _, profile := range cat.Profiles {
+		if profile.MaxPerGPU > cat.ComputeSlices/profile.Slices {
+			t.Fatalf("profile %q max_per_gpu %d * slices %d exceeds compute_slices %d",
+				profile.Name, profile.MaxPerGPU, profile.Slices, cat.ComputeSlices)
+		}
+		if profile.MaxPerGPU*profile.Slices > cat.ComputeSlices {
+			t.Fatalf("profile %q capacity overflow", profile.Name)
+		}
+	}
+	p3, ok := cat.Profile("3g.40gb")
+	if !ok {
+		t.Fatal("3g.40gb missing")
+	}
+	if p3.Slices != 3 || p3.Align != 3 || p3.MaxPerGPU != 2 {
+		t.Fatalf("3g.40gb = %+v, want slices 3 align 3 max_per_gpu 2", p3)
+	}
+	p4, ok := cat.Profile("4g.40gb")
+	if !ok || p4.Slices != 4 {
+		t.Fatalf("4g.40gb = (%+v, %v), want slices 4", p4, ok)
+	}
+}
+
+func TestCatalogProfileRejectsInvalidCatalog(t *testing.T) {
+	bad := DefaultA100()
+	bad.MemoryMiB = 0
+	if _, ok := bad.Profile("1g.10gb"); ok {
+		t.Fatal("invalid catalog lookup returned a profile")
+	}
+	unknownPolicy := DefaultA100()
+	unknownPolicy.Profiles[0].MaxPerGPU = unknownPolicy.ComputeSlices + 1
+	if _, ok := unknownPolicy.Profile("1g.10gb"); ok {
+		t.Fatal("catalog violating max_per_gpu capacity returned a profile")
+	}
+}
+
+func TestPlanRepartitionFitEvaluationBudget(t *testing.T) {
+	build := func(n int) (Catalog, Layout) {
+		cat := Catalog{
+			Name: "budget", ComputeSlices: n, MemoryMiB: 1 << 20,
+			Profiles: []Profile{
+				{Name: "1g", Slices: 1, MemoryMiB: 1024, Align: 1, MaxPerGPU: n},
+				{Name: "full", Slices: n, MemoryMiB: int64(n) * 1024, Align: 1, MaxPerGPU: 1},
+			},
+		}
+		layout := Layout{GPU: "gpu0"}
+		for i := 0; i < n; i++ {
+			layout.Instances = append(layout.Instances, Instance{
+				ID: MakeInstanceID("gpu0", "1g", i), GPU: "gpu0", Profile: "1g", Start: i, State: StateReady,
+			})
+		}
+		return cat, layout
+	}
+	// 16 candidates requiring all 16 destroyed needs exactly
+	// 1 + sum(C(16,1..15)) + 1 = MaxFitEvaluations fit evaluations.
+	cat16, layout16 := build(16)
+	destroy, start, ok := PlanRepartition(layout16, cat16, "full", nil)
+	if !ok || start != 0 || len(destroy) != 16 {
+		t.Fatalf("16-candidate boundary plan = (%v, %d, %v), want all 16 destroyed", destroy, start, ok)
+	}
+	// 17 candidates needing all 17 exceeds the deterministic budget and must
+	// fail closed before enumerating the full 2^17 subset space.
+	cat17, layout17 := build(17)
+	if destroy, start, ok := PlanRepartition(layout17, cat17, "full", nil); ok {
+		t.Fatalf("17-candidate over-budget plan = (%v, %d), want fail closed", destroy, start)
 	}
 }

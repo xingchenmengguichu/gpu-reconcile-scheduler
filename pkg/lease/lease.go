@@ -65,6 +65,11 @@ func (m *Manager) create(pod model.Pod, placement model.Placement, state model.L
 		RequestID:        requestID,
 		Caller:           caller,
 	}
+	if state == model.LeaseActive {
+		// Direct admit/acquire creates an already-active lease. Pending
+		// reservations leave ActivationMillis zero until Activate assigns it.
+		l.ActivationMillis = nowMillis
+	}
 	m.leases[id] = l
 	return l
 }
@@ -79,6 +84,7 @@ func (m *Manager) Activate(id string, nowMillis int64) (model.Lease, bool) {
 		return l, false
 	}
 	l.State = model.LeaseActive
+	l.ActivationMillis = nowMillis
 	l.LastActiveMillis = nowMillis
 	m.leases[id] = l
 	return l, true
@@ -109,6 +115,7 @@ func (m *Manager) ActivateAll(ids []string, nowMillis int64) ([]model.Lease, boo
 	}
 	for i, l := range leases {
 		l.State = model.LeaseActive
+		l.ActivationMillis = nowMillis
 		l.LastActiveMillis = nowMillis
 		m.leases[l.ID] = l
 		leases[i] = l
@@ -179,22 +186,30 @@ func isTerminal(state model.LeaseState) bool {
 // liveClockOK enforces non-negative, non-regressing transition timestamps for
 // in-memory mutations so snapshots always pass Manager.Restore validation.
 func liveClockOK(l model.Lease, nowMillis int64) bool {
-	return nowMillis >= 0 && nowMillis >= l.StartMillis && nowMillis >= l.LastActiveMillis
+	if nowMillis < 0 || nowMillis < l.StartMillis || nowMillis < l.LastActiveMillis {
+		return false
+	}
+	return l.ActivationMillis <= 0 || nowMillis >= l.ActivationMillis
 }
 
 // OverlaysCardSnapshot reports whether a live lease must be subtracted from a
 // telemetry card snapshot on top of the snapshot's own occupancy. Pending
-// leases have not bound a pod and are always overlaid. Active leases are
-// assumed reflected in a sample when they started strictly before the sample
-// time; a same-millisecond start is treated conservatively as post-sample, and
-// leases started after the sample must be subtracted from free values. Terminal
-// leases never consume capacity.
+// leases have not bound a pod and are always overlaid. Active leases use the
+// activation timestamp so a lease reserved before a sample and activated after
+// it is still overlaid; legacy active journals without ActivationMillis fall
+// back to StartMillis. An activation/start at or after the sample time is
+// treated conservatively as post-sample, while older active leases are assumed
+// reflected in the sample. Terminal leases never consume capacity.
 func OverlaysCardSnapshot(lease model.Lease, measuredAtMillis int64) bool {
 	switch lease.State {
 	case model.LeasePending:
 		return true
 	case model.LeaseActive:
-		return lease.StartMillis >= measuredAtMillis
+		activatedAt := lease.ActivationMillis
+		if activatedAt <= 0 {
+			activatedAt = lease.StartMillis
+		}
+		return activatedAt >= measuredAtMillis
 	default:
 		return false
 	}
@@ -250,6 +265,9 @@ func (m *Manager) Reclaim(nowMillis, idleAfterMillis int64) []model.Lease {
 			continue
 		}
 		if nowMillis-l.LastActiveMillis < idleAfterMillis {
+			continue
+		}
+		if l.ActivationMillis > 0 && nowMillis < l.ActivationMillis {
 			continue
 		}
 		l.State = model.LeaseExpired
@@ -330,23 +348,36 @@ func (m *Manager) Restore(leases []model.Lease) error {
 		if l.CreateKind != "" && l.CreateKind != "admit" && l.CreateKind != "reserve" {
 			return fmt.Errorf("lease: %q has unknown create kind %q", l.ID, l.CreateKind)
 		}
-		if l.StartMillis < 0 || l.LastActiveMillis < 0 || l.EndMillis < 0 {
+		if l.StartMillis < 0 || l.LastActiveMillis < 0 || l.EndMillis < 0 || l.ActivationMillis < 0 {
 			return fmt.Errorf("lease: %q has a negative timestamp", l.ID)
 		}
 		if l.LastActiveMillis < l.StartMillis {
 			return fmt.Errorf("lease: %q activity precedes start", l.ID)
 		}
+		if l.ActivationMillis > 0 && l.ActivationMillis < l.StartMillis {
+			return fmt.Errorf("lease: %q activation precedes start", l.ID)
+		}
 		if l.Placement.CardID == "" {
 			return fmt.Errorf("lease: %q has no card", l.ID)
 		}
 		switch l.State {
-		case model.LeasePending, model.LeaseActive:
+		case model.LeasePending:
+			if l.ActivationMillis != 0 {
+				return fmt.Errorf("lease: pending lease %q has an activation timestamp", l.ID)
+			}
+			if l.PodID == "" {
+				return fmt.Errorf("lease: live lease %q has no pod", l.ID)
+			}
+		case model.LeaseActive:
 			if l.PodID == "" {
 				return fmt.Errorf("lease: live lease %q has no pod", l.ID)
 			}
 		case model.LeaseReleased, model.LeaseExpired, model.LeaseFailed:
 			if l.EndMillis < l.StartMillis {
 				return fmt.Errorf("lease: terminal lease %q ends before it starts", l.ID)
+			}
+			if l.ActivationMillis > 0 && l.EndMillis > 0 && l.ActivationMillis > l.EndMillis {
+				return fmt.Errorf("lease: terminal lease %q activates after it ends", l.ID)
 			}
 		default:
 			return fmt.Errorf("lease: %q has unknown state %q", l.ID, l.State)

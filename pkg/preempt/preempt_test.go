@@ -157,17 +157,35 @@ func TestIgnoresInvalidVictims(t *testing.T) {
 	}
 }
 
-func TestDeduplicatesVictimLeaseIDs(t *testing.T) {
-	plan := Plan(Request{
-		Pod:  model.Pod{ID: "pod-0", Slices: 1, MemoryMiB: 4096},
-		Card: testCard(0, 4, 0),
-		Victims: []Victim{
+func TestRejectsDuplicateVictimLeaseIDs(t *testing.T) {
+	cases := map[string][]Victim{
+		"both selectable": {
 			{LeaseID: "lease-1", CardID: "card-0", Priority: 1, MemoryMiB: 2048},
 			{LeaseID: "lease-1", CardID: "card-0", Priority: 1, MemoryMiB: 2048},
 		},
-	})
-	if plan.Feasible {
-		t.Fatalf("a duplicate lease must not release capacity twice: %+v", plan)
+		"first protected": {
+			{LeaseID: "lease-1", CardID: "card-0", Priority: 1, MemoryMiB: 4096, Protection: Never},
+			{LeaseID: "lease-1", CardID: "card-0", Priority: 1, MemoryMiB: 4096},
+		},
+		"first filtered card": {
+			{LeaseID: "lease-1", CardID: "card-1", Priority: 1, MemoryMiB: 4096},
+			{LeaseID: "lease-1", CardID: "card-0", Priority: 1, MemoryMiB: 4096},
+		},
+	}
+	for name, victims := range cases {
+		t.Run(name, func(t *testing.T) {
+			plan := Plan(Request{
+				Pod:     model.Pod{ID: "pod-0", Slices: 1, MemoryMiB: 4096},
+				Card:    testCard(0, 4, 0),
+				Victims: victims,
+			})
+			if plan.Feasible || plan.Reason != ReasonInvalidRequest {
+				t.Fatalf("duplicate victims plan = %+v, want invalid_request", plan)
+			}
+			if len(plan.Order) != 0 {
+				t.Fatalf("duplicate victims returned order %v", plan.Order)
+			}
+		})
 	}
 }
 

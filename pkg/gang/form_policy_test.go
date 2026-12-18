@@ -31,7 +31,9 @@ func TestPlanPlacementsStrictFormPolicy(t *testing.T) {
 	cards := formPolicyCards()
 	strict := feasibility.Checker{FormPolicy: feasibility.FormPolicyStrict}
 
-	// Partial requests on whole/vgpu cards are rejected; timeslice sharing stays.
+	// Slice-partial requests on whole/vgpu cards are rejected; timeslice sharing
+	// stays. A full-slice request with partial memory is accepted by the strict
+	// form policy because the gate enforces measured free minus margin.
 	_, err := PlanPlacements(Request{
 		Pods:  []model.Pod{{ID: "partial", Slices: 1, MemoryMiB: 1024}},
 		Cards: cards[:1],
@@ -40,8 +42,19 @@ func TestPlanPlacementsStrictFormPolicy(t *testing.T) {
 	if !errors.As(err, &unschedulable) || unschedulable.Reason != feasibility.ReasonFormPolicy {
 		t.Fatalf("partial whole request err = %v, want form_policy unschedulable", err)
 	}
-
+	partialMemory := model.Pod{ID: "whole-partial-memory", Slices: 4, MemoryMiB: 4096}
 	placements, err := PlanPlacements(Request{
+		Pods:  []model.Pod{partialMemory},
+		Cards: cards[:1],
+	}, reconcile.Gate{}, strict)
+	if err != nil {
+		t.Fatalf("full-slice partial-memory whole request rejected: %v", err)
+	}
+	if len(placements) != 1 || placements[0].CardID != "card-0" {
+		t.Fatalf("full-slice partial-memory placements = %+v, want card-0", placements)
+	}
+
+	placements, err = PlanPlacements(Request{
 		Pods: []model.Pod{
 			{ID: "ts-1", Slices: 2, MemoryMiB: 4096},
 			{ID: "ts-2", Slices: 2, MemoryMiB: 4096},

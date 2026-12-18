@@ -29,6 +29,14 @@ type Scorer struct {
 	// the existing aggregate behavior; strict makes whole/vgpu cards exclusive
 	// full-card leases and rejects empty/unknown forms with a zero score.
 	FormPolicy feasibility.FormPolicy
+	// SensitiveUsedUnknown opts into a conservative interpretation of a zero
+	// SensitiveUsedMiB on a non-sensitive pod. model.Card cannot distinguish
+	// "the collector reported no sensitive work" from "sensitive attribution
+	// was not reported"; the default false preserves the existing one-way
+	// policy (zero is treated as no sensitive occupancy). When true and
+	// SensitiveUsedMiB is zero, MeasuredUsedMiB is used as the upper bound on
+	// possible sensitive occupancy.
+	SensitiveUsedUnknown bool
 }
 
 // Score returns a 0..100 score for placing the pod on the card. A card that
@@ -36,6 +44,9 @@ type Scorer struct {
 // so a score never overrides a hard constraint.
 func (s Scorer) Score(pod model.Pod, card model.Card) float64 {
 	if card.MemoryMiB <= 0 || card.SliceCount <= 0 || pod.Slices < 0 || pod.MemoryMiB < 0 {
+		return 0
+	}
+	if !validScoringCard(card) {
 		return 0
 	}
 	if decision := feasibility.CheckFormPolicy(s.FormPolicy, pod, card); !decision.Admit {
@@ -59,14 +70,22 @@ func (s Scorer) Score(pod model.Pod, card model.Card) float64 {
 	// an earlier isolation decision.
 	var interference float64
 	if pod.Sensitive {
-		projected := card.MeasuredUsedMiB + pod.MemoryMiB
-		if projected > card.MemoryMiB {
-			projected = card.MemoryMiB
+		// Compute measured used + pod memory without overflowing int64; the
+		// result is clamped to the card total below.
+		projected := card.MemoryMiB
+		if pod.MemoryMiB <= card.MemoryMiB-card.MeasuredUsedMiB {
+			projected = card.MeasuredUsedMiB + pod.MemoryMiB
 		}
 		interference = clamp(100 - float64(projected)*100/float64(card.MemoryMiB))
 	} else {
-		interference = clamp(100 - float64(card.SensitiveUsedMiB)*100/float64(card.MemoryMiB))
+		sensitiveUsed := card.SensitiveUsedMiB
+		if s.SensitiveUsedUnknown && sensitiveUsed == 0 {
+			sensitiveUsed = card.MeasuredUsedMiB
+		}
+		interference = clamp(100 - float64(sensitiveUsed)*100/float64(card.MemoryMiB))
 	}
+	// Both free values are validated to 0..MemoryMiB, so GapMiB cannot
+	// overflow int64 here.
 	gap := clamp(100 - float64(card.GapMiB())*100/float64(card.MemoryMiB))
 	packing := clamp(float64(card.UsedSlices+pod.Slices) * 100 / float64(card.SliceCount))
 	total := s.Weights.Interference + s.Weights.Gap + s.Weights.Packing
@@ -80,6 +99,31 @@ func (s Scorer) Score(pod model.Pod, card model.Card) float64 {
 		return 0
 	}
 	return clamp(score)
+}
+
+// validScoringCard rejects negative or out-of-range fields and bounds the
+// declared/measured free values by total memory so GapMiB and packing
+// arithmetic cannot overflow. It intentionally does not require measured
+// free + used == total because some callers supply partial snapshots with one
+// measured component; the hard-constraint checks above still require both
+// free views to fit the request.
+func validScoringCard(card model.Card) bool {
+	if card.UsedSlices < 0 || card.UsedSlices > card.SliceCount {
+		return false
+	}
+	if card.DeclaredFreeMiB < 0 || card.DeclaredFreeMiB > card.MemoryMiB {
+		return false
+	}
+	if card.MeasuredFreeMiB < 0 || card.MeasuredFreeMiB > card.MemoryMiB {
+		return false
+	}
+	if card.MeasuredUsedMiB < 0 || card.MeasuredUsedMiB > card.MemoryMiB {
+		return false
+	}
+	if card.SensitiveUsedMiB < 0 || card.SensitiveUsedMiB > card.MemoryMiB {
+		return false
+	}
+	return true
 }
 
 func clamp(v float64) float64 {

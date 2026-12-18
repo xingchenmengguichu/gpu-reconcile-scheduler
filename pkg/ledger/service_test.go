@@ -177,3 +177,32 @@ func TestServiceLedgerConcurrentAccess(t *testing.T) {
 		t.Fatalf("concurrent observations were lost: a=%v b=%v", l.Usage("a"), l.Usage("b"))
 	}
 }
+
+func TestServiceLedgerDecayPrunesNearZeroAndReset(t *testing.T) {
+	l := NewService(nil, 1)
+	l.Observe("stale", 8)
+	l.Observe("active", 8)
+	for i := 0; i < 60; i++ {
+		l.Decay()
+		l.Observe("active", 8)
+	}
+	if _, exists := l.usage["stale"]; exists {
+		t.Fatalf("stale tenant remained after decay: %v", l.usage["stale"])
+	}
+	if got := l.Usage("stale"); got != 0 {
+		t.Fatalf("stale usage = %v, want 0", got)
+	}
+	if len(l.usage) != 1 || l.Usage("active") <= 0 {
+		t.Fatalf("active tenant lost during prune: %v", l.usage)
+	}
+	l.Reset()
+	if len(l.usage) != 0 || l.Usage("active") != 0 || l.Share("active") != 0 {
+		t.Fatalf("Reset did not clear usage: %v", l.usage)
+	}
+	l.Observe("active", 4)
+	if got := l.Usage("active"); got != 4 {
+		t.Fatalf("usage after Reset = %v, want 4", got)
+	}
+	var nilLedger *ServiceLedger
+	nilLedger.Reset()
+}

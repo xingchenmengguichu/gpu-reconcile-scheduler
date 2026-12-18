@@ -7,7 +7,7 @@ import "sort"
 func occupiedSlots(cat Catalog, layout Layout) []bool {
 	occupied := make([]bool, cat.ComputeSlices)
 	for _, instance := range layout.Instances {
-		profile, _ := cat.Profile(instance.Profile)
+		profile, _ := cat.findProfile(instance.Profile)
 		for slot := instance.Start; slot < instance.Start+profile.Slices; slot++ {
 			occupied[slot] = true
 		}
@@ -20,7 +20,7 @@ func fitStart(cat Catalog, layout Layout, profile Profile) (int, bool) {
 	count := 0
 	var usedMemory int64
 	for _, instance := range layout.Instances {
-		existing, ok := cat.Profile(instance.Profile)
+		existing, ok := cat.findProfile(instance.Profile)
 		if !ok {
 			return 0, false
 		}
@@ -64,7 +64,7 @@ func (c Catalog) Fits(layout Layout, profile string) (start int, ok bool) {
 	if err := c.Validate(); err != nil {
 		return 0, false
 	}
-	p, ok := c.Profile(profile)
+	p, ok := c.findProfile(profile)
 	if !ok {
 		return 0, false
 	}
@@ -80,7 +80,7 @@ func placementStarts(cat Catalog, layout Layout, profile Profile) []int {
 	count := 0
 	var usedMemory int64
 	for _, instance := range layout.Instances {
-		existing, ok := cat.Profile(instance.Profile)
+		existing, ok := cat.findProfile(instance.Profile)
 		if !ok {
 			return nil
 		}
@@ -149,7 +149,7 @@ func FindPlacement(layouts []Layout, cat Catalog, profile string) (gpu string, s
 	if err := cat.Validate(); err != nil {
 		return "", 0, false
 	}
-	p, exists := cat.Profile(profile)
+	p, exists := cat.findProfile(profile)
 	if !exists {
 		return "", 0, false
 	}
@@ -201,21 +201,36 @@ func FindPlacement(layouts []Layout, cat Catalog, profile string) (gpu string, s
 // profile placement that fits after destruction is always the smallest legal
 // start. If the profile already fits, the result is a no-op with a nil destroy
 // list. Impossible plans, invalid input, more than MaxRepartitionCandidates
-// eligible candidates, and searches exceeding MaxSearchSteps fail closed with
-// ok=false.
+// eligible candidates, and searches exceeding MaxSearchSteps or
+// MaxFitEvaluations fail closed with ok=false before unbounded work.
 func PlanRepartition(layout Layout, cat Catalog, profile string, inUse func(id string) bool) (destroy []string, start int, ok bool) {
 	if err := cat.Validate(); err != nil {
 		return nil, 0, false
 	}
-	p, exists := cat.Profile(profile)
+	p, exists := cat.findProfile(profile)
 	if !exists {
 		return nil, 0, false
 	}
 	if err := layout.Validate(cat); err != nil {
 		return nil, 0, false
 	}
-	if fit, fits := fitStart(cat, layout, p); fits {
-		return nil, fit, true
+	var exceeded bool
+	fitEvaluations := 0
+	reserveFit := func() bool {
+		if fitEvaluations >= MaxFitEvaluations {
+			exceeded = true
+			return false
+		}
+		fitEvaluations++
+		return true
+	}
+	if reserveFit() {
+		if fit, fits := fitStart(cat, layout, p); fits {
+			return nil, fit, true
+		}
+	}
+	if exceeded {
+		return nil, 0, false
 	}
 
 	instances := sortedInstances(layout.Instances)
@@ -232,7 +247,6 @@ func PlanRepartition(layout Layout, cat Catalog, profile string, inUse func(id s
 
 	var (
 		steps      int
-		exceeded   bool
 		bestIDs    []string
 		bestSlices int
 		bestStart  int
@@ -241,7 +255,11 @@ func PlanRepartition(layout Layout, cat Catalog, profile string, inUse func(id s
 
 	// fitsAfterDestroy checks placement with the chosen candidate indices
 	// removed. Remaining instances keep their original deterministic order.
+	// Each call consumes one fit evaluation from the deterministic budget.
 	fitsAfterDestroy := func(chosen []int) (int, bool) {
+		if !reserveFit() {
+			return 0, false
+		}
 		destroyedIDs := make(map[string]struct{}, len(chosen))
 		for _, index := range chosen {
 			destroyedIDs[candidates[index].ID] = struct{}{}
@@ -258,7 +276,7 @@ func PlanRepartition(layout Layout, cat Catalog, profile string, inUse func(id s
 
 	candidateSlices := make([]int, len(candidates))
 	for i, instance := range candidates {
-		instanceProfile, _ := cat.Profile(instance.Profile)
+		instanceProfile, _ := cat.findProfile(instance.Profile)
 		candidateSlices[i] = instanceProfile.Slices
 	}
 
@@ -291,7 +309,7 @@ func PlanRepartition(layout Layout, cat Catalog, profile string, inUse func(id s
 				}
 			}
 			placement, fits := fitsAfterDestroy(combo)
-			if !fits {
+			if exceeded || !fits {
 				return
 			}
 			if !found || slices < bestSlices || (slices == bestSlices && lessStrings(ids, bestIDs)) {
