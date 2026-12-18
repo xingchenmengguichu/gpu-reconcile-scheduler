@@ -3,6 +3,8 @@
 
   const STORAGE_KEY = "gpuReconcileAdminToken";
   const MAX_ERROR_LENGTH = 240;
+  const MAX_REASON_LENGTH = 200;
+  const MAX_OVERVIEW_VALUE_LENGTH = 200;
   const REQUEST_TIMEOUT_MS = 15000;
 
   const dom = {
@@ -12,7 +14,13 @@
     token: document.getElementById("token"),
     connect: document.getElementById("connect"),
     disconnect: document.getElementById("disconnect"),
+    overviewCard: document.getElementById("overview-card"),
+    refreshStatus: document.getElementById("refresh-status"),
+    accessBadge: document.getElementById("access-badge"),
+    overviewRefreshed: document.getElementById("overview-refreshed"),
     settingsForm: document.getElementById("settings-form"),
+    settingsReadonly: document.getElementById("settings-readonly"),
+    settingsReadonlyNote: document.getElementById("settings-readonly-note"),
     fields: document.getElementById("settings-fields"),
     enabled: document.getElementById("enabled"),
     enabledState: document.getElementById("enabled-state"),
@@ -28,19 +36,27 @@
     wPackingError: document.getElementById("w_packing-error"),
     weightsError: document.getElementById("weights-error"),
     weightsTotal: document.getElementById("weights-total"),
+    reason: document.getElementById("audit_reason"),
     save: document.getElementById("save"),
     reload: document.getElementById("reload"),
     dirty: document.getElementById("dirty"),
     revision: document.getElementById("revision"),
     audit: document.getElementById("audit"),
     overviewConfig: document.getElementById("overview-config"),
+    overviewHealth: document.getElementById("overview-health"),
     overviewRevision: document.getElementById("overview-revision"),
     overviewReady: document.getElementById("overview-ready"),
     overviewReadyReason: document.getElementById("overview-ready-reason"),
+    overviewTelemetryItem: document.getElementById("overview-telemetry-item"),
+    overviewTelemetryState: document.getElementById("overview-telemetry-state"),
     overviewTelemetry: document.getElementById("overview-telemetry"),
+    overviewInventoryItem: document.getElementById("overview-inventory-item"),
+    overviewInventoryState: document.getElementById("overview-inventory-state"),
     overviewInventory: document.getElementById("overview-inventory"),
     overviewTopologyRow: document.getElementById("overview-topology-row"),
     overviewTopology: document.getElementById("overview-topology"),
+    overviewFormPolicyRow: document.getElementById("overview-form-policy-row"),
+    overviewFormPolicy: document.getElementById("overview-form-policy"),
     overviewTelemetryError: document.getElementById("overview-telemetry-error"),
     overviewInventoryError: document.getElementById("overview-inventory-error"),
     overviewError: document.getElementById("overview-error")
@@ -58,11 +74,16 @@
   let activeToken = "";
   let connected = false;
   let busy = "";
+  let refreshing = false;
   let serverState = null;
   let dirty = false;
   let touched = new Set();
   let loadController = null;
   let loadSeq = 0;
+  let statusController = null;
+  let canWrite = true;
+  let accessKnown = false;
+  let accessRole = "";
 
   function readStoredToken() {
     try {
@@ -309,21 +330,42 @@
   }
 
   function syncControls() {
+    const locked = Boolean(busy) || refreshing;
     const busyConnect = !connected && (busy === "connect" || busy === "loading");
     const tokenDraft = dom.token.value.trim().length > 0;
+    const readOnly = accessKnown && !canWrite;
+
     dom.connect.hidden = connected && !tokenDraft;
-    dom.connect.disabled = Boolean(busy) || (connected && !tokenDraft);
+    dom.connect.disabled = locked || (connected && !tokenDraft);
     dom.connect.textContent = busyConnect ? "Connecting..." : (connected ? "Switch token" : "Connect");
     dom.disconnect.hidden = !activeToken && !connected;
-    dom.disconnect.disabled = Boolean(busy);
-    dom.save.disabled = !connected || Boolean(busy) || !dirty;
+    dom.disconnect.disabled = locked;
+    dom.save.disabled = !connected || !canWrite || locked || !dirty;
     dom.save.textContent = busy === "saving" ? "Applying..." : "Apply changes";
-    dom.reload.disabled = !activeToken || Boolean(busy);
+    dom.reload.disabled = !activeToken || locked;
     dom.reload.textContent = busy === "loading" && connected ? "Reloading..." : "Reload";
+    dom.refreshStatus.disabled = !connected || locked;
+    dom.refreshStatus.textContent = refreshing ? "Refreshing..." : "Refresh status";
     dom.token.disabled = Boolean(busy);
-    dom.fields.disabled = !connected || Boolean(busy);
+    dom.fields.disabled = !connected || !canWrite || Boolean(busy);
     dom.settingsForm.setAttribute("aria-busy", busy ? "true" : "false");
     dom.connectForm.setAttribute("aria-busy", busy === "connect" || busy === "loading" ? "true" : "false");
+    dom.overviewCard.setAttribute(
+      "aria-busy",
+      refreshing || busy === "connect" || busy === "loading" || busy === "saving" ? "true" : "false"
+    );
+
+    dom.settingsReadonly.hidden = !readOnly;
+    dom.settingsReadonlyNote.hidden = !readOnly;
+    if (accessKnown) {
+      dom.accessBadge.hidden = false;
+      dom.accessBadge.dataset.state = canWrite ? "online" : "readonly";
+      dom.accessBadge.textContent = (canWrite ? "Writable" : "Read-only") + (accessRole ? " · " + accessRole : "");
+    } else {
+      dom.accessBadge.hidden = true;
+      dom.accessBadge.dataset.state = "offline";
+      dom.accessBadge.textContent = "";
+    }
 
     const connecting = !connected && Boolean(busy === "connect" || busy === "loading");
     let state = "offline";
@@ -389,8 +431,190 @@
     dom.wInterference.value = String(state.weights.interference);
     dom.wGap.value = String(state.weights.gap);
     dom.wPacking.value = String(state.weights.packing);
+    dom.reason.value = "";
     dom.revision.textContent = "Revision " + state.revision;
     updateFormState(false);
+  }
+
+  function normalizeAccess(raw) {
+    if (!raw || typeof raw !== "object") return null;
+    const role = typeof raw.role === "string" ? truncateText(raw.role.trim(), 32) : "";
+    return { canWrite: raw.can_write !== false, role: role };
+  }
+
+  function renderAccess(access) {
+    if (access) {
+      accessKnown = true;
+      canWrite = access.canWrite;
+      accessRole = access.role;
+    } else {
+      accessKnown = false;
+      canWrite = true;
+      accessRole = "";
+    }
+    syncControls();
+  }
+
+  function resetAccess() {
+    accessKnown = false;
+    canWrite = true;
+    accessRole = "";
+  }
+
+  function normalizeReason(value) {
+    if (typeof value !== "string") return "";
+    const collapsed = value.replace(/\s+/g, " ").trim();
+    let printable = "";
+    for (let index = 0; index < collapsed.length; index += 1) {
+      const code = collapsed.charCodeAt(index);
+      if (code >= 0x20 && code <= 0x7e) {
+        printable += collapsed.charAt(index);
+      }
+    }
+    return printable.replace(/\s+/g, " ").trim().slice(0, MAX_REASON_LENGTH).trim();
+  }
+
+  function truncateText(value, maxLength) {
+    const text = String(value);
+    if (text.length <= maxLength) return text;
+    return text.slice(0, maxLength) + "…";
+  }
+
+  function formatNumber(value, fractionDigits) {
+    if (typeof value !== "number" || !Number.isFinite(value)) return "—";
+    if (fractionDigits === undefined) {
+      return String(Number(value.toPrecision(12)));
+    }
+    return String(Number(value.toFixed(fractionDigits)));
+  }
+
+  function formatDurationMs(value) {
+    if (typeof value !== "number" || !Number.isFinite(value)) return "—";
+    if (value === 0) return "0 ms";
+    const magnitude = Math.abs(value);
+    if (magnitude < 1000) return formatNumber(value, 0) + " ms";
+    const seconds = value / 1000;
+    if (magnitude < 60000) {
+      return formatNumber(seconds, magnitude < 10000 ? 2 : 1) + " s";
+    }
+    const totalSeconds = Math.round(seconds);
+    const sign = totalSeconds < 0 ? "-" : "";
+    const remaining = Math.abs(totalSeconds);
+    const hours = Math.floor(remaining / 3600);
+    const minutes = Math.floor((remaining % 3600) / 60);
+    const secs = remaining % 60;
+    const parts = [];
+    if (hours) parts.push(hours + " h");
+    if (minutes) parts.push(minutes + " min");
+    if (secs && !hours) parts.push(secs + " s");
+    if (parts.length === 0) parts.push("0 s");
+    return sign + parts.join(" ");
+  }
+
+  function formatWeightSummary(weights) {
+    const entries = [
+      { label: "Interference", value: weights.interference },
+      { label: "Gap", value: weights.gap },
+      { label: "Packing", value: weights.packing }
+    ];
+    const numeric = entries.every((entry) => typeof entry.value === "number" && Number.isFinite(entry.value));
+    const sum = numeric ? entries.reduce((total, entry) => total + entry.value, 0) : Number.NaN;
+    const hasTotal = numeric && Number.isFinite(sum) && sum > 0;
+    return entries.map((entry) => {
+      const value = formatNumber(entry.value, 4);
+      if (hasTotal) {
+        return entry.label + " " + value + " (" + formatNumber((entry.value / sum) * 100, 1) + "%)";
+      }
+      return entry.label + " " + value;
+    }).join(" · ");
+  }
+
+  function formatOverviewConfig(config) {
+    if (!config || typeof config !== "object") return "Unavailable";
+    const weights = config.weights && typeof config.weights === "object" ? config.weights : {};
+    const margin = typeof config.margin_mib === "number" && Number.isFinite(config.margin_mib)
+      ? formatNumber(config.margin_mib, 0) + " MiB"
+      : "—";
+    let maxAge = formatDurationMs(config.max_age_ms);
+    if (config.max_age_ms === 0) maxAge += " (age check off)";
+    return (config.reconcile_enabled ? "Gate on" : "Gate off") +
+      " · Margin " + margin +
+      " · Max sample age " + maxAge +
+      " · Weights: " + formatWeightSummary(weights);
+  }
+
+  function formatOverviewTelemetry(telemetry) {
+    if (!telemetry || typeof telemetry !== "object" || !telemetry.configured) {
+      return "Not configured";
+    }
+    let text = "Source: " + display(telemetry.source);
+    if (telemetry.state === "error") {
+      return text;
+    }
+    text += " · " + display(telemetry.fresh_cards) + " fresh / " + display(telemetry.stale_cards) + " stale";
+    const age = Number(telemetry.age_ms);
+    if (telemetry.age_ms !== null && telemetry.age_ms !== undefined && Number.isFinite(age)) {
+      text += " · newest sample age " + formatDurationMs(age);
+    }
+    return text;
+  }
+
+  function formatOverviewInventory(inventory) {
+    if (!inventory || typeof inventory !== "object" || !inventory.configured) {
+      return "Not configured";
+    }
+    if (inventory.state === "error") {
+      return "Configured · unavailable";
+    }
+    return "Configured · " + display(inventory.pods) + " pod(s)";
+  }
+
+  function formatTopologyValue(key, value) {
+    if (key === "configured" && typeof value === "boolean") {
+      return value ? "Configured" : "Not configured";
+    }
+    if (value === null || value === undefined) return "";
+    if (typeof value === "boolean") return value ? "Yes" : "No";
+    if (typeof value === "number") return formatNumber(value, 4);
+    if (typeof value === "string") return truncateText(value, 80);
+    if (Array.isArray(value)) return value.length + " item(s)";
+    try {
+      return truncateText(JSON.stringify(value), 120);
+    } catch (_error) {
+      return "—";
+    }
+  }
+
+  function formatTopology(topology) {
+    if (topology === null || topology === undefined) return "";
+    if (typeof topology === "string") return truncateText(topology, MAX_OVERVIEW_VALUE_LENGTH);
+    if (typeof topology !== "object") return truncateText(String(topology), MAX_OVERVIEW_VALUE_LENGTH);
+    const labels = {
+      mode: "Mode",
+      endpoints: "Endpoints",
+      fragmentation_weight: "Fragmentation weight",
+      topology_weight: "Topology weight"
+    };
+    const parts = [];
+    Object.keys(topology).forEach((key) => {
+      const formatted = formatTopologyValue(key, topology[key]);
+      if (formatted === "") return;
+      if (key === "configured" && typeof topology[key] === "boolean") {
+        parts.push(formatted);
+        return;
+      }
+      parts.push((labels[key] || key) + ": " + formatted);
+    });
+    if (parts.length === 0) return "Configured";
+    return truncateText(parts.join(" · "), MAX_OVERVIEW_VALUE_LENGTH);
+  }
+
+  function formatFormPolicy(value) {
+    if (value === null || value === undefined || value === "") return "";
+    const text = String(value);
+    if (text === "legacy") return "Legacy";
+    if (text === "strict") return "Strict";
+    return truncateText(text, 40);
   }
 
   function formatTime(value) {
@@ -398,6 +622,10 @@
     const date = new Date(ms);
     if (!Number.isFinite(ms) || Number.isNaN(date.getTime())) return "—";
     return date.toISOString().replace("T", " ").slice(0, 19);
+  }
+
+  function formatClockUTC(date) {
+    return date.toISOString().slice(11, 19) + " UTC";
   }
 
   function display(value) {
@@ -429,7 +657,7 @@
     const row = document.createElement("tr");
     const cell = document.createElement("td");
     cell.className = "empty-cell";
-    cell.colSpan = 5;
+    cell.colSpan = 6;
     cell.textContent = message;
     row.append(cell);
     dom.audit.append(row);
@@ -464,6 +692,7 @@
         makeAuditCell("Time (UTC)", formatTime(item.at_ms)),
         makeAuditCell("Actor", display(item.actor)),
         makeAuditCell("Revision", display(item.revision)),
+        makeAuditCell("Reason", display(item.reason)),
         makeAuditCell("Fields", fieldsValue),
         makeAuditCell("Changes", formatChanges(item.changes))
       );
@@ -478,35 +707,26 @@
     renderAudit(data);
   }
 
-  function formatOverviewConfig(config) {
-    if (!config || typeof config !== "object") return "Unavailable";
-    const weights = config.weights && typeof config.weights === "object" ? config.weights : {};
-    return (config.reconcile_enabled ? "Gate on" : "Gate off") +
-      " · Margin " + display(config.margin_mib) + " MiB" +
-      " · Max age " + display(config.max_age_ms) + " ms" +
-      " · Weights " + display(weights.interference) + " / " + display(weights.gap) + " / " + display(weights.packing);
+  function setBadge(element, state, label) {
+    element.dataset.state = state;
+    element.textContent = label;
   }
 
-  function formatOverviewTelemetry(telemetry) {
-    if (!telemetry || typeof telemetry !== "object" || !telemetry.configured) {
-      return "Not configured";
+  function renderStateBadge(element, rawState, fallbackLabel, okLabel) {
+    const value = typeof rawState === "string" ? rawState.toLowerCase() : "";
+    if (value === "ok" || value === "healthy" || value === "ready" || value === "online") {
+      setBadge(element, "online", okLabel || "OK");
+    } else if (value === "error" || value === "failed" || value === "unhealthy" || value === "not_ready") {
+      setBadge(element, "error", value === "not_ready" ? "Not ready" : "Error");
+    } else if (value === "disabled" || value === "off" || value === "none") {
+      setBadge(element, "offline", "Disabled");
+    } else if (value === "degraded" || value === "warning" || value === "warn") {
+      setBadge(element, "pending", "Degraded");
+    } else if (value) {
+      setBadge(element, "offline", truncateText(value, 24));
+    } else {
+      setBadge(element, "offline", fallbackLabel || "Unknown");
     }
-    let text = "Source: " + display(telemetry.source) +
-      " · " + display(telemetry.fresh_cards) + " fresh / " + display(telemetry.stale_cards) + " stale";
-    if (telemetry.age_ms !== null && telemetry.age_ms !== undefined) {
-      text += " · newest sample age " + display(telemetry.age_ms) + " ms";
-    }
-    return text;
-  }
-
-  function formatOverviewInventory(inventory) {
-    if (!inventory || typeof inventory !== "object" || !inventory.configured) {
-      return "Not configured";
-    }
-    if (inventory.state === "error") {
-      return "Configured · unavailable";
-    }
-    return "Configured · " + display(inventory.pods) + " pod(s)";
   }
 
   function setOverviewError(element, message) {
@@ -514,19 +734,30 @@
     element.hidden = !message;
   }
 
+  function setItemError(item, element, message) {
+    element.textContent = message || "";
+    element.hidden = !message;
+    if (item) item.classList.toggle("has-error", Boolean(message));
+  }
+
   function resetOverview(message) {
     const empty = message || "Not loaded";
     dom.overviewConfig.textContent = empty;
     dom.overviewRevision.textContent = empty;
-    dom.overviewReady.textContent = "Unknown";
-    dom.overviewReady.dataset.state = "offline";
+    setBadge(dom.overviewReady, "offline", "Unknown");
     dom.overviewReadyReason.textContent = "";
+    setBadge(dom.overviewHealth, "offline", "Unknown");
+    setBadge(dom.overviewTelemetryState, "offline", "Unknown");
+    setBadge(dom.overviewInventoryState, "offline", "Unknown");
     dom.overviewTelemetry.textContent = empty;
     dom.overviewInventory.textContent = empty;
     dom.overviewTopologyRow.hidden = true;
     dom.overviewTopology.textContent = "";
-    setOverviewError(dom.overviewTelemetryError, "");
-    setOverviewError(dom.overviewInventoryError, "");
+    dom.overviewFormPolicyRow.hidden = true;
+    dom.overviewFormPolicy.textContent = "";
+    dom.overviewRefreshed.textContent = "Not refreshed";
+    setItemError(dom.overviewTelemetryItem, dom.overviewTelemetryError, "");
+    setItemError(dom.overviewInventoryItem, dom.overviewInventoryError, "");
     setOverviewError(dom.overviewError, "");
   }
 
@@ -536,40 +767,60 @@
       setOverviewError(dom.overviewError, "Unexpected overview response from the server.");
       return;
     }
+    renderAccess(normalizeAccess(data.access));
     const config = data.config && typeof data.config === "object" ? data.config : null;
     dom.overviewConfig.textContent = formatOverviewConfig(config);
     const revision = config && config.revision !== undefined ? config.revision : data.revision;
     dom.overviewRevision.textContent = revision !== undefined && revision !== null
       ? "Revision " + display(revision)
       : "—";
+
+    const health = data.health && typeof data.health === "object" ? data.health : {};
+    renderStateBadge(dom.overviewHealth, health.status, "Unknown", "Healthy");
+
     const readiness = data.readiness && typeof data.readiness === "object" ? data.readiness : {};
     const ready = Boolean(readiness.ready);
-    dom.overviewReady.textContent = ready ? "Ready" : "Not ready";
-    dom.overviewReady.dataset.state = ready ? "online" : "offline";
-    dom.overviewReadyReason.textContent = readiness.reason ? String(readiness.reason) : "";
+    setBadge(dom.overviewReady, ready ? "online" : "error", ready ? "Ready" : "Not ready");
+    dom.overviewReadyReason.textContent = readiness.reason
+      ? truncateText(String(readiness.reason), MAX_ERROR_LENGTH)
+      : "";
+
+    const telemetry = data.telemetry && typeof data.telemetry === "object" ? data.telemetry : {};
+    renderStateBadge(dom.overviewTelemetryState, telemetry.state, "Unknown", "OK");
     dom.overviewTelemetry.textContent = formatOverviewTelemetry(data.telemetry);
+    const telemetryError = telemetry.last_error
+      ? truncateText(String(telemetry.last_error), MAX_ERROR_LENGTH)
+      : "";
+    setItemError(dom.overviewTelemetryItem, dom.overviewTelemetryError, telemetryError);
+
+    const inventory = data.inventory && typeof data.inventory === "object" ? data.inventory : {};
+    renderStateBadge(dom.overviewInventoryState, inventory.state, "Unknown", "OK");
     dom.overviewInventory.textContent = formatOverviewInventory(data.inventory);
-    const telemetryError = data.telemetry && typeof data.telemetry === "object" && data.telemetry.last_error
-      ? String(data.telemetry.last_error)
+    const inventoryError = inventory.last_error
+      ? truncateText(String(inventory.last_error), MAX_ERROR_LENGTH)
       : "";
-    setOverviewError(dom.overviewTelemetryError, telemetryError);
-    const inventoryError = data.inventory && typeof data.inventory === "object" && data.inventory.last_error
-      ? String(data.inventory.last_error)
-      : "";
-    setOverviewError(dom.overviewInventoryError, inventoryError);
+    setItemError(dom.overviewInventoryItem, dom.overviewInventoryError, inventoryError);
+
     const topology = data.topology_policy;
     if (topology !== null && topology !== undefined) {
       dom.overviewTopologyRow.hidden = false;
-      try {
-        dom.overviewTopology.textContent = typeof topology === "string" ? topology : JSON.stringify(topology);
-      } catch (_error) {
-        dom.overviewTopology.textContent = "Configured";
-      }
+      dom.overviewTopology.textContent = formatTopology(topology);
     } else {
       dom.overviewTopologyRow.hidden = true;
       dom.overviewTopology.textContent = "";
     }
+
+    const formPolicy = formatFormPolicy(data.form_policy);
+    if (formPolicy) {
+      dom.overviewFormPolicyRow.hidden = false;
+      dom.overviewFormPolicy.textContent = formPolicy;
+    } else {
+      dom.overviewFormPolicyRow.hidden = true;
+      dom.overviewFormPolicy.textContent = "";
+    }
+
     setOverviewError(dom.overviewError, "");
+    dom.overviewRefreshed.textContent = "Updated " + formatClockUTC(new Date());
   }
 
   async function refreshOverview(signal) {
@@ -600,6 +851,16 @@
     return window.confirm(message);
   }
 
+  function hasUnsavedChanges() {
+    return connected && (dirty || normalizeReason(dom.reason.value).length > 0);
+  }
+
+  function confirmDiscard(action) {
+    if (!hasUnsavedChanges()) return true;
+    if (typeof window.confirm !== "function") return false;
+    return window.confirm("Discard unsaved changes and " + action + "?");
+  }
+
   function resetSettingsView() {
     dom.enabled.checked = false;
     syncSwitch();
@@ -610,6 +871,7 @@
       field.error.textContent = "";
       field.error.hidden = true;
     });
+    dom.reason.value = "";
     dom.weightsError.textContent = "";
     dom.weightsError.hidden = true;
     dom.weightsTotal.textContent = formatTotal(null);
@@ -623,8 +885,10 @@
 
   function resetSessionView() {
     resetSettingsView();
-    resetOverview();
+    resetAccess();
+    resetOverview("Not loaded");
     clearAudit("Connect to load the audit log.");
+    syncControls();
   }
 
   function dropToken() {
@@ -651,7 +915,7 @@
 
   async function loadConfig(options) {
     const opts = options || {};
-    if (busy) return;
+    if (busy || refreshing) return;
     const source = opts.source || "initial";
     const fromConnect = Boolean(opts.fromConnect);
     busy = fromConnect ? "connect" : "loading";
@@ -708,6 +972,9 @@
       } else {
         message = "Connected. Revision " + state.revision + ".";
       }
+      if (accessKnown && !canWrite) {
+        message += " Read-only access: configuration editing is disabled.";
+      }
       if (auditError || overviewError) {
         const failures = [];
         if (auditError) failures.push("Audit refresh failed: " + errorText(auditError));
@@ -745,12 +1012,90 @@
     }
   }
 
+  async function refreshStatus() {
+    if (busy || refreshing || !connected || !activeToken) return;
+    refreshing = true;
+    syncControls();
+    setStatus("Refreshing status and audit log...", "info");
+    if (statusController) {
+      statusController.abort();
+    }
+    statusController = new AbortController();
+    const controller = statusController;
+    const signal = controller.signal;
+    let overviewError = null;
+    let auditError = null;
+
+    try {
+      try {
+        const data = await api("/admin/overview", { signal: signal });
+        if (statusController !== controller) return;
+        renderOverview(data);
+      } catch (error) {
+        if (isAbortError(error)) return;
+        if (error.status === 401) {
+          handleUnauthorized();
+          return;
+        }
+        overviewError = error;
+        setOverviewError(dom.overviewError, "Status refresh failed: " + errorText(error));
+      }
+      if (statusController !== controller) return;
+
+      try {
+        const data = await api("/admin/audit", { signal: signal });
+        if (statusController !== controller) return;
+        renderAudit(data);
+      } catch (error) {
+        if (isAbortError(error)) return;
+        if (error.status === 401) {
+          handleUnauthorized();
+          return;
+        }
+        auditError = error;
+      }
+      if (statusController !== controller) return;
+
+      const stamp = formatClockUTC(new Date());
+      if (overviewError && auditError) {
+        setStatus(
+          "Status refresh failed: " + errorText(overviewError) +
+          " Audit refresh failed: " + errorText(auditError),
+          "error"
+        );
+      } else if (overviewError) {
+        setStatus("Status refresh failed: " + errorText(overviewError), "error");
+      } else if (auditError) {
+        setStatus(
+          "Status refreshed at " + stamp + ", but audit refresh failed: " + errorText(auditError),
+          "warn"
+        );
+      } else {
+        let message = "Status and audit refreshed at " + stamp + ".";
+        if (accessKnown && !canWrite) {
+          message += " This token is read-only; configuration editing stays disabled.";
+        }
+        setStatus(message, "ok");
+      }
+    } finally {
+      if (statusController === controller) {
+        statusController = null;
+      }
+      refreshing = false;
+      syncControls();
+    }
+  }
+
   async function connect() {
-    if (busy) return;
+    if (busy || refreshing) return;
     const candidate = dom.token.value.trim();
     if (!candidate) {
       setStatus("Enter the admin token to connect.", "warn");
       dom.token.focus();
+      return;
+    }
+    if (connected && hasUnsavedChanges() && !confirmDiscard("switch token")) {
+      setStatus("Token switch cancelled. Your edits are kept.", "info");
       return;
     }
     activeToken = candidate;
@@ -760,7 +1105,11 @@
   }
 
   function disconnect() {
-    if (busy) return;
+    if (busy || refreshing) return;
+    if (!confirmDiscard("disconnect")) {
+      setStatus("Disconnect cancelled. Your edits are kept.", "info");
+      return;
+    }
     dropToken();
     connected = false;
     resetSessionView();
@@ -770,7 +1119,11 @@
   }
 
   function reload() {
-    if (busy || !activeToken) return;
+    if (busy || refreshing || !activeToken) return;
+    if (!confirmDiscard("reload configuration from the server")) {
+      setStatus("Reload cancelled. Your edits are kept.", "info");
+      return;
+    }
     loadConfig({ source: "reload" });
   }
 
@@ -786,7 +1139,11 @@
 
   async function save(event) {
     if (event) event.preventDefault();
-    if (busy || !connected || !activeToken) return;
+    if (busy || refreshing || !connected || !activeToken) return;
+    if (!canWrite) {
+      setStatus("Read-only access: configuration editing is disabled.", "warn");
+      return;
+    }
     const result = updateFormState(true);
     if (!result.valid) {
       setStatus("Fix the highlighted fields before applying.", "error");
@@ -803,17 +1160,22 @@
       return;
     }
 
+    const reason = normalizeReason(dom.reason.value);
+    const headers = {
+      "Content-Type": "application/json",
+      "If-Match": '"' + String(serverState.revision) + '"'
+    };
+    if (reason) {
+      headers["X-Audit-Reason"] = reason;
+    }
+
     busy = "saving";
     syncControls();
     setStatus("Applying changes...", "info");
     try {
       const raw = await api("/admin/config", {
         method: "PUT",
-        headers: {
-          "Content-Type": "application/json",
-          "If-Match": '"' + String(serverState.revision) + '"',
-          "X-Audit-Reason": "operator console"
-        },
+        headers: headers,
         body: JSON.stringify(result.patch)
       });
       const state = normalizeState(raw);
@@ -878,6 +1240,7 @@
     dom.disconnect.addEventListener("click", disconnect);
     dom.token.addEventListener("input", syncControls);
     dom.reload.addEventListener("click", reload);
+    dom.refreshStatus.addEventListener("click", refreshStatus);
     dom.settingsForm.addEventListener("submit", (event) => {
       event.preventDefault();
       save(event);
@@ -895,6 +1258,12 @@
         touched.add(name);
         updateFormState(false);
       });
+    });
+    window.addEventListener("beforeunload", (event) => {
+      if (!hasUnsavedChanges()) return undefined;
+      event.preventDefault();
+      event.returnValue = "";
+      return "";
     });
   }
 

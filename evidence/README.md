@@ -78,15 +78,22 @@ Do not present a demo value as a production or fleet value.
 ## Provenance and upkeep notes
 
 Frozen evidence bytes are not edited to add metadata or rewrite history. Where
-an excerpt is historical, a repeat artifact is not checked in, or a raw log
-lives outside the repository, the page states that explicitly and links the
-tracking gap. Current G-101 notes are on
+an excerpt is historical or a raw log lives outside the repository, the page
+states that explicitly and links the tracking gap. The dense capacity and
+dense sensitivity repeat passes are now checked in beside their frozen base
+CSVs with strict `artifactmeta/v1` sidecars (`<artifact>.meta.json`); the
+frozen base bytes, pinned hashes, and log-excerpt numbers are unchanged.
+Future or new experiment artifacts can use the strict JSON schema and
+write/validate helpers under `experiments/internal/artifactmeta`
+(`schema.json` in that package) and the `artifactmeta` command; historical
+CSVs are not retroactively annotated. The
+DRA 1.35 raw-log refresh and durable observability raw-log storage remain open
+under G-101. Current G-101 notes are on
 [dense-capacity.md](dense-capacity.md), [dense-sensitivity.md](dense-sensitivity.md),
 [dra-conformance.md](dra-conformance.md), and
 [observability-live.md](observability-live.md); general rules are in
 [experiment methodology](../docs/architecture/experiment-methodology.md) and
 proposed scope is in [ADR 0005](../docs/adr/0005-local-gap-scope.md) (Proposed).
-Frozen CSV bytes/hashes and log-excerpt numbers are unchanged.
 
 ## Boundaries
 
