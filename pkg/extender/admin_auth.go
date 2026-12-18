@@ -1,14 +1,13 @@
 package extender
 
 import (
-	"bytes"
 	"context"
 	"crypto/subtle"
-	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
+
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/strictjson"
 )
 
 const (
@@ -155,17 +154,8 @@ func ParseAdminAuthConfig(data []byte) (AdminAuthConfig, error) {
 	if len(data) > maxAdminAuthConfigBytes {
 		return config, fmt.Errorf("extender: admin auth config is larger than %d bytes", maxAdminAuthConfigBytes)
 	}
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&config); err != nil {
+	if err := strictjson.Decode(data, &config); err != nil {
 		return config, fmt.Errorf("extender: decode admin auth config: %w", err)
-	}
-	var extra any
-	if err := decoder.Decode(&extra); err != io.EOF {
-		if err == nil {
-			return config, fmt.Errorf("extender: admin auth config must contain one JSON object")
-		}
-		return config, fmt.Errorf("extender: decode admin auth config trailing data: %w", err)
 	}
 	if err := ValidateAdminAuthConfig(config); err != nil {
 		return config, err

@@ -30,6 +30,7 @@ import (
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/runtimeconfig"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/scheduling"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/scoring"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/strictjson"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/topology"
 )
 
@@ -478,26 +479,40 @@ func (h *Handler) scoringPolicy(base scoring.Weights) scheduling.Policy {
 // and cannot return an error without changing their public signatures; an
 // invalid gate is a programming error, so fail loudly rather than keeping an
 // invalid state that the admin API would later reject.
-func defaultRuntimeStore(gate reconcile.Gate) *runtimeconfig.Store {
-	store, err := runtimeconfig.New(runtimeconfig.State{
+func defaultRuntimeStore(gate reconcile.Gate) (*runtimeconfig.Store, error) {
+	return runtimeconfig.New(runtimeconfig.State{
 		ReconcileEnabled: !gate.Disabled,
 		MarginMiB:        gate.MarginMiB,
 		MaxAgeMillis:     gate.MaxAgeMillis,
 		Weights:          scoring.Weights{Interference: 1, Gap: 1, Packing: 0.5},
 	})
-	if err != nil {
-		panic(fmt.Sprintf("extender: invalid handler runtime config: %v", err))
-	}
-	return store
 }
 
-// NewHandler creates a handler with the default feasibility checker and score
-// weights. The runtime store starts from the supplied gate.
-func NewHandler(gate reconcile.Gate, registry *metrics.Registry) *Handler {
+// NewHandlerChecked creates a handler with the default feasibility checker and
+// score weights after validating the supplied gate. Unlike NewHandler it
+// returns an error instead of panicking on an invalid gate.
+func NewHandlerChecked(gate reconcile.Gate, registry *metrics.Registry) (*Handler, error) {
 	if registry == nil {
 		registry = metrics.New()
 	}
-	return NewHandlerWithStore(gate, registry, defaultRuntimeStore(gate))
+	store, err := defaultRuntimeStore(gate)
+	if err != nil {
+		return nil, fmt.Errorf("extender: invalid handler runtime config: %w", err)
+	}
+	return NewHandlerWithStore(gate, registry, store), nil
+}
+
+// NewHandler creates a handler with the default feasibility checker and score
+// weights. The runtime store starts from the supplied gate. It preserves the
+// historical no-error constructor signature and panics on an invalid gate;
+// new callers that may receive untrusted configuration should use
+// NewHandlerChecked.
+func NewHandler(gate reconcile.Gate, registry *metrics.Registry) *Handler {
+	handler, err := NewHandlerChecked(gate, registry)
+	if err != nil {
+		panic(err.Error())
+	}
+	return handler
 }
 
 // NewHandlerWithStore creates a handler over an existing runtime store.
@@ -506,7 +521,11 @@ func NewHandlerWithStore(gate reconcile.Gate, registry *metrics.Registry, store 
 		registry = metrics.New()
 	}
 	if store == nil {
-		store = defaultRuntimeStore(gate)
+		created, err := defaultRuntimeStore(gate)
+		if err != nil {
+			panic(fmt.Sprintf("extender: invalid handler runtime config: %v", err))
+		}
+		store = created
 	}
 	handler := &Handler{
 		gate:     gate,
@@ -537,15 +556,26 @@ func (h *Handler) Mux() *http.ServeMux {
 }
 
 func decodeExtenderBody(reader io.Reader, out any) error {
-	decoder := json.NewDecoder(reader)
-	if err := decoder.Decode(out); err != nil {
+	data, err := io.ReadAll(reader)
+	if err != nil {
 		return err
 	}
-	var extra any
-	if err := decoder.Decode(&extra); err != io.EOF {
-		if err == nil {
-			return fmt.Errorf("request body must contain one JSON object")
-		}
+	return strictjson.Decode(data, out)
+}
+
+// decodeStandardExtenderBody validates duplicate keys and trailing data while
+// tolerating unknown Kubernetes fields in the upstream wire request. The
+// standard extender intentionally decodes only the fields it needs, so unknown
+// fields must not turn a valid scheduler request into HTTP 400.
+func decodeStandardExtenderBody(reader io.Reader, out any) error {
+	data, err := io.ReadAll(reader)
+	if err != nil {
+		return err
+	}
+	if err := strictjson.Validate(data); err != nil {
+		return err
+	}
+	if err := json.Unmarshal(data, out); err != nil {
 		return err
 	}
 	return nil

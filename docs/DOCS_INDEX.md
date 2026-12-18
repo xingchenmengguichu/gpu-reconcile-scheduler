@@ -24,6 +24,7 @@
 - [`docs/adr/0008-console-roles-ownership-rate-limit-and-evidence.md`](adr/0008-console-roles-ownership-rate-limit-and-evidence.md)
 - [`docs/adr/0009-local-evidence-eviction-config-etcd.md`](adr/0009-local-evidence-eviction-config-etcd.md)
 - [`docs/adr/0010-local-correctness-and-integration-hardening.md`](adr/0010-local-correctness-and-integration-hardening.md)
+- [`docs/adr/0011-pre-live-correctness-and-single-node-validation.md`](adr/0011-pre-live-correctness-and-single-node-validation.md)
 - [`docs/adr/README.md`](adr/README.md)
 - [`docs/adr/template.md`](adr/template.md)
 
@@ -90,6 +91,7 @@
 - [`docs/operations/real-gpu-dra-mig.md`](operations/real-gpu-dra-mig.md)
 - [`docs/operations/registry-readiness.md`](operations/registry-readiness.md)
 - [`docs/operations/runbook.md`](operations/runbook.md)
+- [`docs/operations/single-node-live-validation.md`](operations/single-node-live-validation.md)
 - [`docs/operations/telemetry-adapter-plan.md`](operations/telemetry-adapter-plan.md)
 
 ### docs/research

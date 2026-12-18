@@ -150,8 +150,8 @@ func (p *Plugin) directReserve(pod model.Pod, placement model.Placement, request
 	opts := lease.CreateOptions{
 		RequestID: requestID,
 		Caller:    p.direct.caller,
-		Check: func(leases []model.Lease) error {
-			commitNow := p.nowMillis()
+		Now:       p.nowMillis,
+		CheckAt: func(leases []model.Lease, commitNow int64) error {
 			if commitNow < 0 {
 				return fmt.Errorf("kubescheduler: negative commit timestamp")
 			}

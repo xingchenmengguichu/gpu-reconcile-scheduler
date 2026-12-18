@@ -38,7 +38,7 @@ func TestRestoreFromJournalRejectsOverflowingSnapshotCard(t *testing.T) {
 	if err == nil {
 		t.Fatal("restore accepted an overflowing snapshot card")
 	}
-	if !strings.Contains(err.Error(), "does not fit card") {
-		t.Fatalf("restore error = %v, want fail-closed capacity error", err)
+	if !strings.Contains(err.Error(), "invalid card snapshot") {
+		t.Fatalf("restore error = %v, want fail-closed card snapshot error", err)
 	}
 }

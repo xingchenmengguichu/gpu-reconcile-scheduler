@@ -522,7 +522,10 @@ func (p *Plugin) cardForPlacement(placement model.Placement) (model.Card, error)
 // and optionally hydrated leases are merged and deduplicated by lease ID
 // through this single point.
 func (p *Plugin) effectiveCardsContext(ctx context.Context, nodeName string, cards []model.Card) ([]model.Card, error) {
-	dir := directory.New(cards)
+	dir, err := directory.NewChecked(cards)
+	if err != nil {
+		return nil, fmt.Errorf("kubescheduler: node %q invalid card snapshot: %w", nodeName, err)
+	}
 	cardByID := make(map[string]model.Card, len(cards))
 	for _, card := range cards {
 		cardByID[card.ID] = card
@@ -642,6 +645,10 @@ func validateRemoteReserveLease(created model.Lease, pod model.Pod, placement mo
 	}
 	if created.State != model.LeasePending && created.State != model.LeaseActive {
 		return fmt.Errorf("%w: reserve lease %q has unexpected state %q", errRemoteProtocol, created.ID, created.State)
+	}
+	if created.Slices != pod.Slices || created.MemoryMiB != pod.MemoryMiB ||
+		created.Tenant != pod.Tenant || created.Sensitive != pod.Sensitive {
+		return fmt.Errorf("%w: reserve lease %q resources/tenant %d slices/%d MiB/%q/sensitive=%v do not match request %d/%d/%q/%v", errRemoteProtocol, created.ID, created.Slices, created.MemoryMiB, created.Tenant, created.Sensitive, pod.Slices, pod.MemoryMiB, pod.Tenant, pod.Sensitive)
 	}
 	if created.StartMillis < 0 || created.EndMillis < 0 || created.LastActiveMillis < 0 ||
 		created.Slices < 0 || created.MemoryMiB < 0 {

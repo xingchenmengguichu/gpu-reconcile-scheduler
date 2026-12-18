@@ -30,7 +30,10 @@ func RestoreFromJournal(journalPath string, cards []model.Card, nowMillis, idleA
 	if err != nil {
 		return nil, nil, nil, err
 	}
-	dir := directory.New(cards)
+	dir, err := directory.NewChecked(cards)
+	if err != nil {
+		return nil, nil, nil, fmt.Errorf("execute: invalid card snapshot: %w", err)
+	}
 	for _, l := range store.Manager().List() {
 		if l.State != model.LeaseActive && l.State != model.LeasePending {
 			continue

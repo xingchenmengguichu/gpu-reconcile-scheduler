@@ -28,6 +28,7 @@ import (
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/metrics"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/reconcile"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/strictjson"
 )
 
 const maxBodyBytes = 1 << 20
@@ -589,7 +590,7 @@ func (h *Handler) admitRequest(w http.ResponseWriter, r *http.Request, reserve b
 		return
 	}
 	pod := toPod(req.Pod)
-	opts := lease.CreateOptions{RequestID: req.RequestID, Caller: identity.Name, Admin: identity.Admin}
+	opts := lease.CreateOptions{RequestID: req.RequestID, Caller: identity.Name, Admin: identity.Admin, Now: h.now}
 	var card model.Card
 	var created model.Lease
 	replayed := false
@@ -671,8 +672,7 @@ func (h *Handler) admitRequest(w http.ResponseWriter, r *http.Request, reserve b
 			}
 		}
 		placement := model.Placement{Node: card.Node, CardID: card.ID}
-		check := func(leases []model.Lease) error {
-			commitNow := h.now()
+		checkAt := func(leases []model.Lease, commitNow int64) error {
 			if commitNow < 0 {
 				return &requestError{status: http.StatusInternalServerError, message: "admission: clock returned a negative timestamp"}
 			}
@@ -687,7 +687,7 @@ func (h *Handler) admitRequest(w http.ResponseWriter, r *http.Request, reserve b
 			}
 			return nil
 		}
-		opts.Check = check
+		opts.CheckAt = checkAt
 		var err error
 		if reserve {
 			created, replayed, err = h.store.ReserveWithOptions(pod, placement, card, now, opts)
@@ -927,19 +927,11 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, out any) error {
 		return fmt.Errorf("request body is required")
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxBodyBytes)
-	dec := json.NewDecoder(r.Body)
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(out); err != nil {
+	data, err := io.ReadAll(r.Body)
+	if err != nil {
 		return err
 	}
-	var extra any
-	if err := dec.Decode(&extra); err != io.EOF {
-		if err == nil {
-			return fmt.Errorf("request body must contain one JSON object")
-		}
-		return err
-	}
-	return nil
+	return strictjson.Decode(data, out)
 }
 
 type requestError struct {

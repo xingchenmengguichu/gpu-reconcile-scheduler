@@ -29,7 +29,7 @@ service-account credentials. A local kind smoke harness
 (`experiments/eviction-smoke` and `test/e2e/kind/eviction.sh`) calls the
 Eviction API with an explicit API URL, token file, and CA file and checks the
 hook's local lease transition. It is fixture evidence only:
-[ADR 0005](../../docs/adr/0005-local-gap-scope.md) (Proposed, G-100 open) keeps
+[ADR 0005](../../docs/adr/0005-local-gap-scope.md) (Accepted, G-100 open) keeps
 this framework/library boundary, and real kube-scheduler cluster conformance
 remains open as G-30.
 
@@ -41,6 +41,12 @@ memory. The adapter therefore takes an explicit `CardSource`:
 ```go
 type CardSource interface {
     NodeCards(nodeName string) ([]model.Card, error)
+}
+
+// Optional capability used by the opt-in topology/fragmentation policy:
+type ClusterCardSource interface {
+    CardSource
+    AllCards() ([]model.Card, error)
 }
 ```
 
@@ -57,13 +63,17 @@ cards := kubescheduler.SnapshotCardSource{
 
 It rejects duplicate card IDs across files and returns an error for a node with
 no cards; stale flags are left on the cards so `Filter` reports the rejection
-reason. This is file-backed telemetry, not a DCGM/Prometheus client or a
-Kubernetes informer: live metric collection and informer wiring remain outside
-this module. With no `CardSource`, a GPU pod is rejected (fail-closed) rather
-than treated as CPU-only. Pending leases created by Reserve are always overlaid
-onto the fresh card view, and active leases started at or after the telemetry
-sample timestamp are overlaid until a newer sample reflects them; this applies
-to local, remote HTTP, and direct store-backed leases. In remote and direct
+reason. Both built-in sources also implement `AllCards`; the opt-in
+topology/fragmentation policy requires a `ClusterCardSource` whose inventory
+covers every declared topology endpoint, and fails closed on missing coverage.
+This is file-backed telemetry, not a DCGM/Prometheus client or a Kubernetes
+informer: live metric collection and informer wiring remain outside this
+module. With no `CardSource`, a GPU pod is rejected (fail-closed) rather than
+treated as CPU-only. Pending leases created by Reserve are always overlaid onto
+the fresh card view, and active leases whose activation timestamp (or legacy
+start timestamp) is at or after the telemetry sample timestamp are overlaid
+until a newer sample reflects them; this applies to local, remote HTTP, and
+direct store-backed leases. In remote and direct
 modes the adapter overlays only pending/active leases it reserved in this
 process by default; that overlay is per-process and resets on adapter restart.
 `Config.HydrateLeases` (with `Config.LeaseRefresh`) opts into cross-replica and
@@ -194,9 +204,10 @@ caller cancellation does not leak a pending lease (direct mode recovers a
 committed lease with `LookupCreate` by request ID instead). `Unreserve` and
 failed `Bind` retain the lease ID and abort key in `CycleState` when the abort
 call fails so a later retry can still release it.
-Pending leases (local, remote, and direct) and active leases started at or after
-the telemetry sample are overlaid in Filter/Score until activation, abort, or a
-newer telemetry sample reflects them; the remote/direct pending overlay is
+Pending leases (local, remote, and direct) and active leases whose activation
+timestamp (or legacy start timestamp) is at or after the telemetry sample are
+overlaid in Filter/Score until activation, abort, or a newer telemetry sample
+reflects them; the remote/direct pending overlay is
 per-process and resets on adapter restart, and cross-replica visibility of
 pending leases relies on the admission service's atomic conflict check or the
 direct Store commit-time check. Kubernetes quantity conversion reuses the extender's

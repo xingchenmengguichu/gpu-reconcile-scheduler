@@ -825,7 +825,15 @@ type CreateOptions struct {
 	RequestID string
 	Caller    string
 	Admin     bool
-	Check     func([]model.Lease) error
+	// Check runs under the writer lock before capacity checks. It receives no
+	// clock; CheckAt is preferred when a caller needs commit-time validation.
+	Check func([]model.Lease) error
+	// CheckAt runs under the writer lock with the commit timestamp chosen for
+	// the lease. It is mutually exclusive with Check.
+	CheckAt func([]model.Lease, int64) error
+	// Now optionally supplies the commit clock while the writer lock is held.
+	// When nil, nowMillis passed to the create call is used.
+	Now func() int64
 }
 
 // Admit reloads the journal, checks that the placement fits the card's live
@@ -954,6 +962,9 @@ func (s *Store) createLease(pod model.Pod, placement model.Placement, card model
 	if nowMillis < 0 {
 		return model.Lease{}, false, fmt.Errorf("lease: nowMillis must be >= 0")
 	}
+	if opts.Check != nil && opts.CheckAt != nil {
+		return model.Lease{}, false, fmt.Errorf("lease: CreateOptions.Check and CheckAt are mutually exclusive")
+	}
 	var created model.Lease
 	replayed := false
 	err := s.withWriterLock(func() error {
@@ -972,7 +983,18 @@ func (s *Store) createLease(pod model.Pod, placement model.Placement, card model
 				return nil
 			}
 		}
-		if opts.Check != nil {
+		commitNow := nowMillis
+		if opts.Now != nil {
+			commitNow = opts.Now()
+			if commitNow < 0 {
+				return fmt.Errorf("lease: commit clock returned a negative timestamp")
+			}
+		}
+		if opts.CheckAt != nil {
+			if err := opts.CheckAt(leases, commitNow); err != nil {
+				return err
+			}
+		} else if opts.Check != nil {
 			if err := opts.Check(leases); err != nil {
 				return err
 			}
@@ -980,9 +1002,9 @@ func (s *Store) createLease(pod model.Pod, placement model.Placement, card model
 		if err := checkAdmission(pod, placement, card, leases); err != nil {
 			return err
 		}
-		created = s.manager.create(pod, placement, state, nowMillis, opts.RequestID, opts.Caller)
+		created = s.manager.create(pod, placement, state, commitNow, opts.RequestID, opts.Caller)
 		if err := s.checkRevisionLocked(); err != nil {
-			s.manager.Claim(created.ID, []model.LeaseState{state}, model.LeaseFailed, nowMillis)
+			s.manager.Claim(created.ID, []model.LeaseState{state}, model.LeaseFailed, commitNow)
 			return err
 		}
 		if err := s.journal.saveWithMetadata(s.manager.Snapshot(), s.tombstones, s.epoch, s.manager.nextSequence(), s.revision+1); err != nil {
@@ -990,7 +1012,7 @@ func (s *Store) createLease(pod model.Pod, placement model.Placement, card model
 				s.revision++
 				return fmt.Errorf("lease: persist admission: %w", err)
 			}
-			s.manager.Claim(created.ID, []model.LeaseState{state}, model.LeaseFailed, nowMillis)
+			s.manager.Claim(created.ID, []model.LeaseState{state}, model.LeaseFailed, commitNow)
 			return fmt.Errorf("lease: persist admission: %w", err)
 		}
 		s.revision++

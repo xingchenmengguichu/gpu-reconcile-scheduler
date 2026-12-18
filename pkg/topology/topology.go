@@ -50,6 +50,7 @@ var (
 	ErrUnknownEndpoint       = errors.New("topology: unknown endpoint")
 	ErrInvalidCard           = errors.New("topology: invalid card capacity")
 	ErrInsufficientCapacity  = errors.New("topology: insufficient capacity")
+	ErrIncompleteInventory   = errors.New("topology: incomplete inventory")
 )
 
 // Hierarchy distance values. The distance is the number of hierarchy
