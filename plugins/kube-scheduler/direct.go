@@ -100,7 +100,7 @@ func NewWithDirectConfig(cfg Config) (*Plugin, error) {
 	}
 	direct := *cfg.Direct
 	cfg.Direct = nil
-	p := newPlugin(cfg)
+	p := newPluginWithMode(cfg, true)
 	if p.initErr != nil {
 		return nil, p.initErr
 	}
@@ -206,6 +206,7 @@ func (p *Plugin) completeDirectReserve(state framework.CycleState, pod model.Pod
 		}
 		p.trackRemotePending(created)
 	}
+	p.invalidateHydration(placement.Node)
 	return framework.NewStatus(framework.Success)
 }
 
@@ -352,12 +353,14 @@ func (p *Plugin) CompleteDirectLease(leaseID, requestID string, nowMillis int64)
 				return model.Lease{}, recErr
 			}
 			p.clearRemotePending(leaseID)
+			p.invalidateHydration(reconciled.Placement.Node)
 			return reconciled, nil
 		}
 		p.direct.noteError(err)
 		return model.Lease{}, err
 	}
 	p.clearRemotePending(leaseID)
+	p.invalidateHydration(completed.Placement.Node)
 	return completed, nil
 }
 
@@ -381,6 +384,7 @@ func (p *Plugin) ReclaimDirectLeases(nowMillis, idleAfterMillis int64) ([]model.
 	}
 	for _, l := range expired {
 		p.clearRemotePending(l.ID)
+		p.invalidateHydration(l.Placement.Node)
 	}
 	return expired, nil
 }
