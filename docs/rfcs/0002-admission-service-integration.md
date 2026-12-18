@@ -141,6 +141,28 @@ mapping. It also exposes model-typed helpers (`ReservePod`, `ActivateLease`,
 `UnreserveLease`, `CompleteLease`, `AbortLease`, `HeartbeatLease`) used by the
 kube-scheduler adapter.
 
+### Live lease visibility addendum (ADR 0007/0008)
+
+`GET /live-leases` is an additive read-only route (optional exact `node=`
+query) returning only `pending` and `active` summaries: `id`, `node`,
+`card_id`, `state`, `start_millis`, `slices`, and `memory_mib`, sorted by lease
+ID. It omits pod, tenant, caller, request id, and terminal history. Only
+full-visibility credentials may read it: the shared/admin token, a named caller
+with no tenant allow-list, or the legacy unauthenticated mode; named callers
+with a tenant allow-list receive HTTP 403. `GET /status` retains its existing
+tenant-scoped shape. The client exposes `LiveLeases(ctx, node)`, and the
+tagged adapter can opt into TTL-cached hydration through `HydrateLeases` /
+`LeaseRefresh` (remote `/live-leases` or direct store snapshot) with lease-ID
+dedupe, local-transition invalidation, and commit-time store checks remaining
+authoritative.
+
+Optional admission safeguards added by ADR 0008 do not change the lifecycle
+contract: `-ownership-file` rejects new creates for unlisted/DRA/conflicting
+cards with `card_ownership` before mutation while preserving replays and
+transitions; `-rate-limit-per-second/-rate-limit-burst` limits authenticated
+credentials per process and returns 429 with `Retry-After` and code
+`rate_limited`. Neither claims durable/cross-replica coordination.
+
 The adapter builds a bounded request id from the pod UID (or namespace/name),
 card ID, and scheduling timestamp. A same-cycle retry replays the pending lease;
 a later scheduling cycle gets a new key after reclaim or rollback. It also
@@ -229,7 +251,14 @@ client/lifecycle contract, not real-cluster conformance.
   same 403 for an unknown or foreign lease ID on transition routes, and a
   duplicate-pod conflict does not include the existing lease ID. Response bodies
   above the Go client's 4 MiB bound return an explicit `ErrResponseTooLarge`
-  instead of a partial decode.
+  instead of a partial decode. `/live-leases` is limited to full-visibility
+  credentials and returns minimized pending/active summaries only; tenant-scoped
+  named callers receive 403.
+- Optional per-credential rate limiting is in-process only and keyed by the
+  authenticated credential name (`default` for the shared token); forwarded
+  headers are ignored, health/readiness/metrics remain exempt, and unauthenticated
+  requests do not consume buckets. It does not defend token guessing or impose
+  cross-replica limits.
 - `/metrics`, `/healthz`, and `/readyz` remain unauthenticated as documented.
 - TLS is optional on the service; deployments should terminate TLS in front or
   configure `-tls-cert`/`-tls-key`.

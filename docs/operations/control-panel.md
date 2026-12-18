@@ -35,6 +35,17 @@ use the ingest token for `POST /admin/telemetry` without gaining access to
 keeps the admin listener on plain HTTP for backward compatibility; TLS requires
 both flags and `-admin-addr`.
 
+An optional `-admin-auth-config` file (strict JSON, mounted read-only from a
+Secret; Helm `admin.authConfigSecret`/`admin.authConfigKey`/`admin.authConfigMountPath`)
+adds static named bearer identities with fixed roles `viewer` (GET config,
+overview, audit), `operator` (viewer plus PUT config), `ingest` (POST telemetry
+only), or `admin` (all admin routes). A viewer or operator session gets a
+read-only or writable console according to the server-returned
+`overview.access`; the admin listener remains authoritative. Legacy
+`-admin-token` and `-admin-ingest-token` remain additive compatibility
+credentials with actor names `admin` and `ingest`; duplicate tokens are
+rejected and tokens are never logged or returned.
+
 Open <http://127.0.0.1:8081/ui> and paste the token. The token is kept in the
 browser tab's session storage, not in a cookie or the page source. Prometheus
 metrics remain on the scheduling API listener (`/metrics` on `:8080` by
@@ -190,19 +201,20 @@ decoder. Optional `If-Match` accepts a revision in ETag form and returns `409`
 with the current ETag when it does not match; omitting it keeps legacy
 unconditional behavior. `X-Audit-Reason` is sanitized and bounded. The audit
 ring holds the last 100 entries and records per-field old/new values for
-changed non-secret settings. Audit entries record the fixed actor `admin`; a
-client-supplied `X-Operator` header is ignored rather than trusted for
-attribution. `GET /admin/overview` is admin-token-only and returns read-only
-runtime, readiness, telemetry, inventory, and optional topology summary
-without secrets; optional `access` and `form_policy` fields follow the
-backward-compatible contract above. Admin listener bind/TLS load failures abort
-extender startup, and a runtime admin listener failure stops the process
-instead of leaving a partially available console.
+changed non-secret settings. Audit entries record the authenticated identity
+name (`admin`/`ingest` for legacy tokens); a client-supplied `X-Operator` header
+is ignored rather than trusted for attribution. `GET /admin/overview` is
+admin-token-only and returns read-only runtime, readiness, telemetry,
+inventory, optional topology summary, `form_policy`, and `access` metadata
+without secrets. Admin listener bind/TLS load failures abort extender startup,
+and a runtime admin listener failure stops the process instead of leaving a
+partially available console.
 
 ## Security
 
 - The admin listener is separate from the scheduling API and is disabled unless
-  both `-admin-addr` and `-admin-token` are set.
+  `-admin-addr` and an admin credential (`-admin-token` and/or a valid
+  `-admin-auth-config`) are set.
 - The token is compared in constant time and defaults to `EXTENDER_ADMIN_TOKEN`; the `-admin-token` flag is also accepted, but an environment variable is preferred so it does not appear in the process list. Do not
   put it in a flag in a shared process list or in git.
 - Bind the admin listener to localhost or a management network. The chart can
@@ -222,13 +234,15 @@ instead of leaving a partially available console.
   for the ingest token and passes it to the extender and collector by default.
   The default remains one admin token with access to all admin routes.
 - The console is an operator convenience, not a multi-tenant control plane. It
-  does not enforce roles on its own; it only reflects the optional
-  `access.can_write` value returned by `/admin/overview` to disable editing
-  affordances, while the admin listener remains the server-side authority.
-  Audit attribution is the fixed `admin` actor (the `X-Operator` header is not
-  trusted), and admin bind/TLS configuration errors fail startup. Runtime
-  configuration is process-local and resets on restart; there is no durable or
-  cross-replica configuration store (G-105 open).
+  does not enforce roles on its own; server-side route/method checks enforce the
+  optional static roles, and the console reflects `access.can_write` to disable
+  editing affordances while the admin listener remains authoritative. Audit
+  attribution is the authenticated identity name (legacy tokens map to
+  `admin`/`ingest`; `X-Operator` is not trusted), and admin bind/TLS
+  configuration errors fail startup. Runtime configuration is process-local and
+  resets on restart; there is no durable or cross-replica configuration store
+  (G-105 open), and named identities are static bearer tokens without rotation,
+  SSO, mTLS, or durable RBAC.
 - Console assets are served with a self-only Content-Security-Policy (no inline
   script or style, no external origins), `X-Content-Type-Options: nosniff`,
   `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and

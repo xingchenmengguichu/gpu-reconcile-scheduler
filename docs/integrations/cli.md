@@ -66,7 +66,7 @@ set, form an additive union with duplicate tokens rejected at startup. Roles
 are `viewer` (GET `/admin/config`, `/admin/overview`, `/admin/audit`), `operator`
 (viewer plus PUT `/admin/config`), `ingest` (POST `/admin/telemetry` only), and
 `admin` (all admin routes). Unknown roles, empty/duplicate names or tokens,
-reserved names (`admin`, `unknown`, `startup`), oversized values, unknown
+reserved names (`admin`, `ingest`, `unknown`, `startup`), oversized values, unknown
 fields, and trailing JSON fail startup without echoing tokens. Audit entries
 use the identity name (legacy admin is `admin`); overview includes `form_policy`
 and `access: {"role":"...","can_write":bool}`. Helm values
@@ -82,7 +82,14 @@ disable the policy and preserve legacy scoring exactly). The topology file is
 validated strictly at startup; missing/partial mappings fail closed when a
 policy weight is positive. Optional `-form-policy=legacy|strict` (default
 legacy) enforces exclusive full-card `whole`/`vgpu` placement under strict;
-`serve` and the separate `serve-etcd` entrypoint accept the same flag. `telemetry collect -push-ca <pem>` adds a private
+`serve` and the separate `serve-etcd` entrypoint accept the same flag.
+Optional `-ownership-file` (extender, serve, and serve-etcd) loads a strict
+static ownership manifest and limits new creates/decisions to `lease`-owned
+cards with matching node/card_id/UUID/PCI identity; legacy paths without the
+flag are unchanged. `serve` and `serve-etcd` also accept opt-in in-memory
+per-credential limits `-rate-limit-per-second` and `-rate-limit-burst`
+(default 0 disables; requires auth and returns 429/Retry-After above the
+limit). `telemetry collect -push-ca <pem>` adds a private
 CA bundle for an `https://` `-push-url`. `serve-etcd` remains a separate image
 entrypoint for etcd-mode admission, invoked by the Helm chart rather than a
 subcommand of this binary. See [kube-scheduler extender](kube-scheduler-extender.md).
@@ -314,10 +321,14 @@ kube-scheduler adapter can delegate Reserve/PreBind/Unreserve lease ownership
 through `Config.Admission` ([RFC 0002](../rfcs/0002-admission-service-integration.md)).
 The adapter stores create, activate, and abort request ids in `CycleState` and
 reuses the same key on ambiguous retries; ambiguous transition retries require
-the same key, and the adapter's remote pending overlay is per-process.
-Completion stays a workload/controller client call. The service is
-single-writer; it is not a leader election, multi-host fencing, or high
-availability mechanism.
+the same key. Its remote pending overlay is per-process by default; the adapter
+can opt into TTL-cached hydration from `GET /live-leases` (or the direct store
+snapshot) with `Config.HydrateLeases`/`LeaseRefresh`, while commit-time store
+checks remain authoritative. Optional `-ownership-file` rejects non-lease cards
+for new creates while preserving replays and transitions. Completion stays a
+workload/controller client call. The service is single-writer; it is not a
+leader election, multi-host fencing, or high availability mechanism. Per-credential
+rate limits are per-process and reset on restart.
 
 ## Exit codes
 

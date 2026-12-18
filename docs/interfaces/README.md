@@ -47,7 +47,7 @@ type Evaluator interface {
 |---|---|---|
 | Directory | `Snapshot` returns a copy; later mutations do not change it. `Card` reports whether the card exists. | Unknown card returns the zero value and `false` |
 | Reconciler | Pure decision. Reads the pod and the card; does not bind, acquire a lease, or mutate the directory. | A stale card is rejected, never admitted by default |
-| Feasibility | Hard constraints only: freshness, free slices, declared memory. A score cannot override it. | A stale or too-small card returns `false` |
+| Feasibility | Hard constraints only: freshness, free slices, declared memory. Optional `FormPolicy=strict` additionally requires `timeslice` sharing or an exclusive empty full-card `whole`/`vgpu` request (`form_policy` rejection); zero/`legacy` preserves the original rule. A score cannot override it. | A stale or too-small card, or a strict form-policy violation, returns `false`; empty/unknown forms fail in strict mode |
 | Scorer | Higher is better. Pure function of the pod and the card. Deterministic for equal inputs. | A missing weight means that signal contributes zero |
 | Executor | `Bind` validates and updates the directory atomically, opens an active lease, and records admission. `Reserve` holds capacity with a pending lease. `Activate` moves a pending lease to active after PreBind. `Unreserve` rolls a pending lease back and returns capacity. The concrete `execute.Executor` also exposes `Abort` to release an active or pending lease after a bind failure; it is not part of the `Executor` interface. `Evict` releases an active lease and returns capacity. `Reclaim` expires idle leases and returns their capacity in one operation. | `Bind` returns a zero lease for an unknown card or insufficient capacity; `Evict` returns `false` for an unknown or non-active lease; `Activate` and `Unreserve` return `false` for a lease in the wrong state |
 | LeaseManager | The interface's `Acquire` creates an active lease and `Release` moves an active or pending lease to a terminal state. The concrete `lease.Manager` additionally exposes `Reserve`, `Activate`, `Claim`, `Snapshot`, and `Restore`; `lease.Store` adds an opt-in single-writer JSON journal and a reload-before-admit conflict check. `Reclaim` expires active or pending leases idle for at least the window; it changes lease state only. | `Release` returns `false` for an unknown ID, a non-terminal target state, or a lease already in a terminal state |
@@ -70,13 +70,13 @@ Capacity return and the terminal state are two sides of the same transition. `Ex
 
 | Type | Fields that matter to a decision |
 |---|---|
-| `Card` | `SliceCount`, `UsedSlices`, `MemoryMiB`, `DeclaredFreeMiB`, `MeasuredFreeMiB`, `MeasuredUsedMiB`, `MeasuredAtMillis`, `Stale` |
+| `Card` | `SliceCount`, `UsedSlices`, `MemoryMiB`, `DeclaredFreeMiB`, `MeasuredFreeMiB`, `MeasuredUsedMiB`, `MeasuredAtMillis`, `Stale`, `Form`, optional `UUID`, optional `PCIAddress` |
 | `Pod` | `Slices`, `MemoryMiB`, `DurationMillis`, `DeadlineMillis`, `Tenant`, `Sensitive` |
 | `Lease` | `ID`, `PodID`, `Placement`, `State`, `StartMillis`, `LastActiveMillis`, `MemoryMiB`, `Slices`, `Tenant` |
 | `Decision` | `Admit`, `Reason` |
 | `Metrics` | Admission, rejection, startup failure, completion, deadline, reclaim, and gap counters |
 
-`GapMiB()` returns declared free memory minus measured free memory. A positive value means the declared view overstates free capacity. `MeasuredAtMillis` is the sample time; the gate rejects a sample older than the configured max age or later than the scheduling clock, and a card with no timestamp is stale when the age check is enabled.
+`GapMiB()` returns declared free memory minus measured free memory. A positive value means the declared view overstates free capacity. `MeasuredAtMillis` is the sample time; the gate rejects a sample older than the configured max age or later than the scheduling clock, and a card with no timestamp is stale when the age check is enabled. Optional `Form`, `UUID`, and `PCIAddress` are additive metadata; strict form enforcement is opt-in, and card identity validation lives in `pkg/model/identity.go` (UUID globally unique, PCI node-local). `pkg/cardownership` adds a static `dra`/`lease` ownership manifest used by DRA/admission/extender/adapter policy paths without changing the seven interfaces.
 
 ## Error handling
 

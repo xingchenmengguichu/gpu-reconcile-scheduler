@@ -61,18 +61,22 @@ Without the lease journal, a restart loses leases; per-request metrics reset. Th
 | Telemetry | `max_age`, `sample_interval` | Freshness policy; the gate rejects a sample older than `max_age` or later than the scheduling clock |
 | Reconcile | `enabled`, `margin_mib` | Pre-bind gate; `enabled=false` is an explicit operator override |
 | Scoring | `interference_weight`, `gap_weight`, `packing_weight` | Score weights |
+| Topology | `file`, `fragmentation_weight`, `topology_weight` | Optional startup-only opt-in scoring policy; zero/missing weights keep legacy scoring |
+| Form policy | `form_policy` | Optional `legacy` (default) or `strict` exclusive full-card policy |
 
 Defaults live in `config.Default()`; `Config.Validate` rejects negative margins,
-negative weights, and a configuration with no scoring signal. A change to a
-default is a behavior change and needs a test and an evidence update. The
-unimplemented `governance` and `fault` sections were removed so the public
-surface has no dead switches.
+negative weights, a configuration with no scoring signal, invalid form-policy
+values, and non-finite/negative topology weights. A change to a default is a
+behavior change and needs a test and an evidence update. The unimplemented
+`governance` and `fault` sections were removed so the public surface has no dead
+switches.
 
 The HTTP extender can load this file with `-config` at startup. The file
-supplies the margin, max age, gate switch, and scoring weights; explicit flags
-win, and the scenarios and exporter use the same schema for their defaults.
-After startup, changes go through `/admin/config`; the file is not reloaded
-in place.
+supplies the margin, max age, gate switch, scoring weights, optional form
+policy, and optional topology policy; explicit flags win, and the scenarios and
+exporter use the same schema for their defaults. After startup, runtime
+gate/weight changes go through `/admin/config`; the file is not reloaded in
+place and topology/form-policy inputs are startup-only.
 
 ## Failure modes
 
@@ -95,15 +99,15 @@ in place.
 | Core exporter | Reference | `gpu-reconcile-scheduler exporter`; scenario or snapshot-file metrics, not a controller |
 | Plugin core | Beta | `pkg/plugin`; Filter, Score, Reserve, PreBind, Unreserve, Bind callback; tagged kube-scheduler adapter tested in CI, no real cluster run |
 | HTTP decision service | Beta | Card-based filter, prioritize, and preemption planning; no bind |
-| Admission service | Beta | Single-writer journal-backed HTTP API in `pkg/admission` (`serve`); trusted snapshots, named callers/tenant allow-lists, create/transition `request_id` idempotency, persisted lifecycle, reclaim/retention, bounded rotatable audit log, offline backup/verify/restore, minimized full-visibility `/live-leases`, Go client/adapter lease delegation, metrics, Helm/kustomize PVC and named-caller/TLS overlays; no HA or device enforcement |
-| Standard kube-scheduler extender | Beta | `/extender/{filter,prioritize,preempt}`; node-level; needs a telemetry snapshot; optional opt-in strict `Card.Form` policy via `-form-policy` (legacy default); no device enforcement |
+| Admission service | Beta | Single-writer journal-backed HTTP API in `pkg/admission` (`serve`); trusted snapshots, named callers/tenant allow-lists, create/transition `request_id` idempotency, persisted lifecycle, reclaim/retention, bounded rotatable audit log, offline backup/verify/restore, minimized full-visibility `/live-leases`, optional ownership-manifest enforcement for new creates, opt-in per-credential in-memory rate limiting, Go client/adapter lease delegation, metrics, Helm/kustomize PVC and named-caller/TLS overlays; no HA or device enforcement |
+| Standard kube-scheduler extender | Beta | `/extender/{filter,prioritize,preempt}`; node-level; needs a telemetry snapshot; optional opt-in strict `Card.Form` policy via `-form-policy` (legacy default), optional `-ownership-file` static lease-ownership filter, and optional admin named identities/roles; no device enforcement |
 | Gang and preemption planning | Beta | `pkg/gang` all-or-none planning; `pkg/preempt` planner plus transactional executor over injected eviction/bind hooks and a local HTTP `policy/v1` Eviction client adapter with `httptest` tests; no kind/cluster Eviction conformance; library/planner boundary per [ADR 0005](../adr/0005-local-gap-scope.md) (Proposed) |
 | Topology model | Prototype (opt-in) | `pkg/topology` validates a caller-declared Node -> Switch -> Rack -> Domain hierarchy and explicit PCIe/NVLink links, filters constraints, ranks with deterministic int64 scores, and provides strict JSON plus aggregate fragmentation/headroom proxies; `pkg/scheduling` composes base scoring only when explicit weights are configured; not wired into default scheduling, no fabric discovery or collective model |
 | CLI and MCP | Beta | `cmd/gpu-reconcile-scheduler`; read-only MCP tools plus `recover` and the single-writer `serve` admission API |
-| Operator console | Beta | Separate admin listener (disabled by default) serving an embedded static console: session-only token, gate/margin/age/weight switches with non-optimistic partial PUTs, optional `If-Match` revision preconditions/409, audit old/new values and bounded reason, read-only `/admin/overview` status, risky-change confirmation, responsive/light-dark accessible UI; process-local config, single-admin shared token, no roles or durable/multi-replica store (G-105 open) |
+| Operator console | Beta | Separate admin listener (disabled by default) serving an embedded static console with browser-tested light/dark/mobile/read-only views and checked-in synthetic screenshots: session-only token, gate/margin/age/weight switches with non-optimistic partial PUTs, optional `If-Match` revision preconditions/409, explicit audit reasons and old/new values, non-destructive status refresh, read-only `/admin/overview` status with optional access/form-policy fields, risky-change confirmations, responsive accessible UI; optional static named admin roles (`viewer`/`operator`/`ingest`/`admin`) and legacy shared token; process-local config, no durable/multi-replica store or full RBAC (G-105 open) |
 | Observability | Beta | Prometheus, Alertmanager, Grafana, file telemetry |
 | Partition planner | Prototype | `plugins/partition` JSON inventory to placement plan using shared gang/feasibility libraries, plus `-mode layout` using `pkg/partitionlayout` maximum-free-span placement/minimum-destruction repartitioning with explicit in-use protection; planner-only, no DRA ResourceSlice/CDI/device-node/MIG/kubelet/bind/persistence; not a deployable runtime component (G-99 open; [ADR 0005](../adr/0005-local-gap-scope.md) Proposed, [ADR 0006](../adr/0006-local-identity-policy-and-archive-boundaries.md)) |
-| kube-scheduler framework adapter | Alpha | Tagged adapter implements PreFilter validation/caching, Filter/Score/Reserve/PreBind/Unreserve/Bind with an injected CardSource; local Reserve is serialized and gang reservation transactional; optional node alias/identity, opt-in topology policy, opt-in strict form policy, and opt-in live-lease hydration (remote `/live-leases` or direct store snapshot) are supported; no real cluster conformance or device enforcement; framework/library-only boundary with no standalone scheduler binary (separate local HTTP Eviction client adapter is `httptest`-only; G-100 open; [ADR 0005](../adr/0005-local-gap-scope.md) Proposed, [ADR 0006](../adr/0006-local-identity-policy-and-archive-boundaries.md), [ADR 0007](../adr/0007-live-lease-form-and-dra-identity.md)) |
+| kube-scheduler framework adapter | Alpha | Tagged adapter implements PreFilter validation/caching, Filter/Score/Reserve/PreBind/Unreserve/Bind with an injected CardSource; local Reserve is serialized and gang reservation transactional; optional node alias/identity, opt-in topology policy, opt-in strict form policy, opt-in static ownership enforcement, and opt-in live-lease hydration (remote `/live-leases` or direct store snapshot) are supported; no real cluster conformance or device enforcement; framework/library-only boundary with no standalone scheduler binary (separate local HTTP Eviction client adapter is `httptest`-only; G-100 open; [ADR 0005](../adr/0005-local-gap-scope.md) Proposed, [ADR 0006](../adr/0006-local-identity-policy-and-archive-boundaries.md), [ADR 0007](../adr/0007-live-lease-form-and-dra-identity.md), [ADR 0008](../adr/0008-console-roles-ownership-rate-limit-and-evidence.md)) |
 
 The extender is a separate process. It serves a card-based API for a caller that
 already knows the cards, and the standard kube-scheduler extender protocol under
@@ -130,12 +134,13 @@ occupancy authority.
 
 ## Design boundaries
 
-The active scheduling path is deliberately small. It does not model network
-topology, collective communication, GPU model differences, or multi-node
-placement, and those remain research questions rather than production
-features. An opt-in, standalone `pkg/topology` library validates a
+The active scheduling path is deliberately small. By default it does not model
+network topology, collective communication, GPU model differences, or
+multi-node placement, and those remain research questions rather than
+production features. An opt-in `pkg/topology` library validates a
 caller-declared hierarchy and explicit PCIe/NVLink links and provides
-deterministic integer filtering and ranking for local experiments; it is not
-wired into the gate, scorer, plugin, or partition planner, and it does not
-discover real fabrics. The claim boundary is in
-[boundaries.md](../../evidence/boundaries.md).
+deterministic integer filtering/ranking; `pkg/scheduling` wires it into the
+extender and kube-scheduler adapter only when explicit fragmentation/topology
+weights are configured and otherwise leaves the legacy gate/scorer/plugin path
+unchanged. It does not discover real fabrics, measure bandwidth, or model
+collectives. The claim boundary is in [boundaries.md](../../evidence/boundaries.md).
