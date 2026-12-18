@@ -270,6 +270,54 @@ func (c *Client) Status(ctx context.Context) (admission.StatusResponse, error) {
 	return resp, err
 }
 
+// LiveLeases returns the minimized pending/active lease summaries from
+// GET /live-leases, optionally filtered to an exact node. The returned leases
+// carry only the fields needed for capacity hydration (identity, placement,
+// state, start time, slices, and memory); ownership and terminal fields remain
+// empty. A nil or malformed leases array and non-live entries are rejected so
+// an incompatible server response cannot silently drop or invent capacity.
+func (c *Client) LiveLeases(ctx context.Context, node string) ([]model.Lease, error) {
+	path := "/live-leases"
+	if node != "" {
+		query := url.Values{}
+		query.Set("node", node)
+		path += "?" + query.Encode()
+	}
+	var resp admission.LiveLeasesResponse
+	if err := c.do(ctx, http.MethodGet, path, nil, &resp); err != nil {
+		return nil, err
+	}
+	if resp.Leases == nil {
+		return nil, fmt.Errorf("admission client: GET /live-leases returned no leases array")
+	}
+	leases := make([]model.Lease, 0, len(resp.Leases))
+	seen := make(map[string]struct{}, len(resp.Leases))
+	for _, view := range resp.Leases {
+		if view.ID == "" || view.Node == "" || view.CardID == "" {
+			return nil, fmt.Errorf("admission client: live lease is missing id, node, or card_id")
+		}
+		if _, duplicate := seen[view.ID]; duplicate {
+			return nil, fmt.Errorf("admission client: live lease %q appears more than once", view.ID)
+		}
+		if view.State != string(model.LeasePending) && view.State != string(model.LeaseActive) {
+			return nil, fmt.Errorf("admission client: live lease %q has non-live state %q", view.ID, view.State)
+		}
+		if view.StartMillis < 0 || view.Slices < 0 || view.MemoryMiB < 0 {
+			return nil, fmt.Errorf("admission client: live lease %q has a negative value", view.ID)
+		}
+		seen[view.ID] = struct{}{}
+		leases = append(leases, model.Lease{
+			ID:          view.ID,
+			Placement:   model.Placement{Node: view.Node, CardID: view.CardID},
+			State:       model.LeaseState(view.State),
+			StartMillis: view.StartMillis,
+			Slices:      view.Slices,
+			MemoryMiB:   view.MemoryMiB,
+		})
+	}
+	return leases, nil
+}
+
 // Ready checks /readyz.
 func (c *Client) Ready(ctx context.Context) error {
 	return c.do(ctx, http.MethodGet, "/readyz", nil, nil)

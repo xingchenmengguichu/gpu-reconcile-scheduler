@@ -74,6 +74,18 @@ type Config struct {
 	TopologyFile        string
 	FragmentationWeight float64
 	TopologyWeight      float64
+	// HydrateLeases opts into refreshing pending/active lease summaries for a
+	// node before Filter/Score/Reserve capacity overlay. It is disabled by
+	// default, making no refresh calls and leaving legacy behavior unchanged.
+	// In remote mode Admission must implement LiveLeaseSource; in direct mode
+	// the authoritative store snapshot is read without HTTP. Local mode does
+	// not support hydration.
+	HydrateLeases bool
+	// LeaseRefresh is how long a per-node hydrated live-lease snapshot is reused
+	// before refreshing. Zero uses defaultLeaseRefresh when HydrateLeases is
+	// enabled; negative values are rejected. It is ignored when HydrateLeases
+	// is false.
+	LeaseRefresh time.Duration
 }
 
 // cycleData is stored in the framework CycleState between Filter/Reserve and
@@ -137,6 +149,12 @@ type Plugin struct {
 	remotePendingMu sync.Mutex
 	remotePending   map[string]model.Lease
 
+	hydrateLeases       bool
+	leaseRefresh        time.Duration
+	hydrationMu         sync.Mutex
+	hydrationEntries    map[string]*liveLeaseCacheEntry
+	hydrationGeneration map[string]uint64
+
 	// localReserveMu serializes local-mode Reserve cycles. Local mode rebuilds
 	// a directory from telemetry on every call, so concurrent cycles would
 	// otherwise each filter against the same pre-lease capacity and oversubscribe
@@ -162,6 +180,10 @@ func NewWithConfig(cfg Config) *Plugin {
 }
 
 func newPlugin(cfg Config) *Plugin {
+	return newPluginWithMode(cfg, false)
+}
+
+func newPluginWithMode(cfg Config, directMode bool) *Plugin {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
@@ -169,21 +191,51 @@ func newPlugin(cfg Config) *Plugin {
 		cfg.Weights = defaultWeights
 	}
 	p := &Plugin{
-		marginMiB:     cfg.MarginMiB,
-		maxAgeMillis:  cfg.MaxAgeMillis,
-		cards:         cfg.Cards,
-		now:           cfg.Now,
-		bindFunc:      cfg.BindFunc,
-		weights:       cfg.Weights,
-		leases:        lease.New(),
-		admission:     cfg.Admission,
-		remoteTimeout: defaultRemoteLifecycleTimeout,
-		remotePending: make(map[string]model.Lease),
+		marginMiB:           cfg.MarginMiB,
+		maxAgeMillis:        cfg.MaxAgeMillis,
+		cards:               cfg.Cards,
+		now:                 cfg.Now,
+		bindFunc:            cfg.BindFunc,
+		weights:             cfg.Weights,
+		leases:              lease.New(),
+		admission:           cfg.Admission,
+		remoteTimeout:       defaultRemoteLifecycleTimeout,
+		remotePending:       make(map[string]model.Lease),
+		hydrationEntries:    make(map[string]*liveLeaseCacheEntry),
+		hydrationGeneration: make(map[string]uint64),
 	}
-	if err := p.configureScoringPolicy(cfg); err != nil {
+	if err := p.configureHydration(cfg, directMode); err != nil {
+		p.initErr = err
+	}
+	if err := p.configureScoringPolicy(cfg); err != nil && p.initErr == nil {
 		p.initErr = err
 	}
 	return p
+}
+
+func (p *Plugin) configureHydration(cfg Config, directMode bool) error {
+	if cfg.LeaseRefresh < 0 {
+		return fmt.Errorf("kubescheduler: LeaseRefresh must be >= 0")
+	}
+	if !cfg.HydrateLeases {
+		return nil
+	}
+	p.hydrateLeases = true
+	p.leaseRefresh = cfg.LeaseRefresh
+	if p.leaseRefresh == 0 {
+		p.leaseRefresh = defaultLeaseRefresh
+	}
+	switch {
+	case cfg.Admission != nil:
+		if _, ok := cfg.Admission.(LiveLeaseSource); !ok {
+			return fmt.Errorf("kubescheduler: HydrateLeases requires Admission to implement LiveLeaseSource")
+		}
+	case directMode:
+		// Direct mode hydrates from the authoritative store snapshot.
+	default:
+		return fmt.Errorf("kubescheduler: HydrateLeases requires Admission or Direct mode")
+	}
+	return nil
 }
 
 // configureScoringPolicy resolves and validates the opt-in topology policy.
@@ -272,43 +324,44 @@ func (p *Plugin) nodeCards(nodeName string) ([]model.Card, error) {
 	return cards, nil
 }
 
-// effectiveCards subtracts live leases that are not yet reflected in the
-// telemetry snapshot. Pending leases always need overlay; an active lease is
-// already reflected when it started before the card sample and otherwise must
-// be subtracted from the snapshot's free capacity.
-func (p *Plugin) effectiveCards(nodeName string, cards []model.Card) ([]model.Card, error) {
+// effectiveCardsContext subtracts live leases that are not yet reflected in
+// the telemetry snapshot. Pending leases always need overlay; an active lease
+// is already reflected when it started before the card sample and otherwise
+// must be subtracted from the snapshot's free capacity. Local, remotePending,
+// and optionally hydrated leases are merged and deduplicated by lease ID
+// through this single point.
+func (p *Plugin) effectiveCardsContext(ctx context.Context, nodeName string, cards []model.Card) ([]model.Card, error) {
 	dir := directory.New(cards)
 	cardByID := make(map[string]model.Card, len(cards))
 	for _, card := range cards {
 		cardByID[card.ID] = card
 	}
-	overlay := func(leases []model.Lease) error {
-		for _, l := range leases {
-			if l.Placement.Node != nodeName || (l.State != model.LeasePending && l.State != model.LeaseActive) {
-				continue
-			}
-			card, ok := cardByID[l.Placement.CardID]
-			if !ok {
-				return fmt.Errorf("kubescheduler: live lease %q references unknown card %q on node %q", l.ID, l.Placement.CardID, nodeName)
-			}
-			if !lease.OverlaysCardSnapshot(l, card.MeasuredAtMillis) {
-				continue
-			}
-			pod := model.Pod{
-				ID: l.PodID, Slices: l.Slices, MemoryMiB: l.MemoryMiB,
-				Tenant: l.Tenant, Sensitive: l.Sensitive,
-			}
-			if _, ok := dir.TryBind(l.Placement.CardID, pod); !ok {
-				return fmt.Errorf("kubescheduler: live lease %q no longer fits node %q", l.ID, nodeName)
-			}
+	var hydrated []model.Lease
+	if p.hydrateLeases {
+		fetched, err := p.hydratedLeases(ctx, nodeName)
+		if err != nil {
+			return nil, err
 		}
-		return nil
+		hydrated = fetched
 	}
-	if err := overlay(p.leases.List()); err != nil {
-		return nil, err
-	}
-	if err := overlay(p.remotePendingLeases()); err != nil {
-		return nil, err
+	for _, l := range p.mergedLiveLeases(nodeName, cardByID, hydrated) {
+		if l.State != model.LeasePending && l.State != model.LeaseActive {
+			continue
+		}
+		card, ok := cardByID[l.Placement.CardID]
+		if !ok {
+			return nil, fmt.Errorf("kubescheduler: live lease %q references unknown card %q on node %q", l.ID, l.Placement.CardID, nodeName)
+		}
+		if !lease.OverlaysCardSnapshot(l, card.MeasuredAtMillis) {
+			continue
+		}
+		pod := model.Pod{
+			ID: l.PodID, Slices: l.Slices, MemoryMiB: l.MemoryMiB,
+			Tenant: l.Tenant, Sensitive: l.Sensitive,
+		}
+		if _, ok := dir.TryBind(l.Placement.CardID, pod); !ok {
+			return nil, fmt.Errorf("kubescheduler: live lease %q no longer fits node %q", l.ID, nodeName)
+		}
 	}
 	p.pruneRemoteReflected(nodeName, cardByID)
 	return dir.Snapshot().Cards, nil
@@ -316,10 +369,11 @@ func (p *Plugin) effectiveCards(nodeName string, cards []model.Card) ([]model.Ca
 
 func (p *Plugin) pruneRemoteReflected(nodeName string, cardByID map[string]model.Card) {
 	p.remotePendingMu.Lock()
-	defer p.remotePendingMu.Unlock()
+	removed := false
 	for id, l := range p.remotePending {
 		if l.State != model.LeasePending && l.State != model.LeaseActive {
 			delete(p.remotePending, id)
+			removed = true
 			continue
 		}
 		if l.State != model.LeaseActive || l.Placement.Node != nodeName {
@@ -327,7 +381,12 @@ func (p *Plugin) pruneRemoteReflected(nodeName string, cardByID map[string]model
 		}
 		if card, ok := cardByID[l.Placement.CardID]; ok && !lease.OverlaysCardSnapshot(l, card.MeasuredAtMillis) {
 			delete(p.remotePending, id)
+			removed = true
 		}
+	}
+	p.remotePendingMu.Unlock()
+	if removed {
+		p.invalidateHydration(nodeName)
 	}
 }
 
@@ -341,12 +400,20 @@ func (p *Plugin) trackRemotePending(l model.Lease) {
 	}
 	p.remotePending[l.ID] = l
 	p.remotePendingMu.Unlock()
+	p.invalidateHydration(l.Placement.Node)
 }
 
 func (p *Plugin) clearRemotePending(leaseID string) {
 	p.remotePendingMu.Lock()
+	nodeName := ""
+	if l, ok := p.remotePending[leaseID]; ok {
+		nodeName = l.Placement.Node
+	}
 	delete(p.remotePending, leaseID)
 	p.remotePendingMu.Unlock()
+	if nodeName != "" {
+		p.invalidateHydration(nodeName)
+	}
 }
 
 func (p *Plugin) remotePendingLeases() []model.Lease {
@@ -373,6 +440,7 @@ func (p *Plugin) completeRemoteReserve(ctx context.Context, state framework.Cycl
 		}
 		p.trackRemotePending(created)
 	}
+	p.invalidateHydration(placement.Node)
 	return framework.NewStatus(framework.Success)
 }
 
@@ -418,6 +486,13 @@ func readCycleData(state framework.CycleState) *cycleData {
 	return leaseData
 }
 
+func nodeFromCycleData(state framework.CycleState) string {
+	if data := readCycleData(state); data != nil {
+		return data.Placement.Node
+	}
+	return ""
+}
+
 func modelPodFor(state framework.CycleState, pod *v1.Pod) (model.Pod, error) {
 	if state != nil {
 		if data, err := state.Read(podStateKey); err == nil && data != nil {
@@ -456,7 +531,6 @@ func (p *Plugin) PreFilterExtensions() framework.PreFilterExtensions { return ni
 // Filter rejects nodes whose measured cards cannot satisfy a GPU pod after the
 // reconciliation gate and hard feasibility checks.
 func (p *Plugin) Filter(ctx context.Context, state framework.CycleState, pod *v1.Pod, nodeInfo framework.NodeInfo) *framework.Status {
-	_ = ctx
 	if p.initErr != nil {
 		return framework.NewStatus(framework.Error, p.initErr.Error())
 	}
@@ -475,7 +549,7 @@ func (p *Plugin) Filter(ctx context.Context, state framework.CycleState, pod *v1
 	if err != nil {
 		return framework.NewStatus(framework.Unschedulable, err.Error())
 	}
-	effective, err := p.effectiveCards(nodeName, cards)
+	effective, err := p.effectiveCardsContext(ctx, nodeName, cards)
 	if err != nil {
 		return framework.NewStatus(framework.Unschedulable, err.Error())
 	}
@@ -492,7 +566,6 @@ func (p *Plugin) Filter(ctx context.Context, state framework.CycleState, pod *v1
 
 // Score ranks a node by the best feasible card score (0..100).
 func (p *Plugin) Score(ctx context.Context, state framework.CycleState, pod *v1.Pod, nodeInfo framework.NodeInfo) (int64, *framework.Status) {
-	_ = ctx
 	if p.initErr != nil {
 		return 0, framework.NewStatus(framework.Error, p.initErr.Error())
 	}
@@ -511,7 +584,7 @@ func (p *Plugin) Score(ctx context.Context, state framework.CycleState, pod *v1.
 	if err != nil {
 		return 0, framework.NewStatus(framework.Unschedulable, err.Error())
 	}
-	effective, err := p.effectiveCards(nodeName, cards)
+	effective, err := p.effectiveCardsContext(ctx, nodeName, cards)
 	if err != nil {
 		return 0, framework.NewStatus(framework.Unschedulable, err.Error())
 	}
@@ -637,7 +710,7 @@ func (p *Plugin) Reserve(ctx context.Context, state framework.CycleState, pod *v
 		p.localReserveMu.Lock()
 		defer p.localReserveMu.Unlock()
 	}
-	effective, err := p.effectiveCards(nodeName, cards)
+	effective, err := p.effectiveCardsContext(ctx, nodeName, cards)
 	if err != nil {
 		return framework.NewStatus(framework.Unschedulable, err.Error())
 	}
@@ -728,6 +801,7 @@ func (p *Plugin) failLease(state framework.CycleState, leaseID string, nowMillis
 			_, err := p.directAbort(leaseID, requestID)
 			if err == nil {
 				p.clearRemotePending(leaseID)
+				p.invalidateHydration(nodeFromCycleData(state))
 			}
 			return err == nil
 		}
@@ -736,6 +810,7 @@ func (p *Plugin) failLease(state framework.CycleState, leaseID string, nowMillis
 		_, err := p.admission.AbortLeaseWithRequestID(callCtx, leaseID, requestID)
 		if err == nil {
 			p.clearRemotePending(leaseID)
+			p.invalidateHydration(nodeFromCycleData(state))
 		}
 		return err == nil
 	}
@@ -747,6 +822,7 @@ func (p *Plugin) failLease(state framework.CycleState, leaseID string, nowMillis
 	)
 	if ok {
 		p.clearRemotePending(leaseID)
+		p.invalidateHydration(nodeFromCycleData(state))
 	}
 	return ok
 }
@@ -889,6 +965,7 @@ func (p *Plugin) PreBind(ctx context.Context, state framework.CycleState, pod *v
 		} else {
 			p.clearRemotePending(data.LeaseID)
 		}
+		p.invalidateHydration(data.Placement.Node)
 		return framework.NewStatus(framework.Success)
 	}
 	exec := &execute.Executor{Leases: p.leases, Recorder: &evaluate.Recorder{}}

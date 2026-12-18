@@ -16,6 +16,8 @@ import (
 	"io"
 	"log"
 	"net/http"
+	"net/url"
+	"sort"
 	"strings"
 	"time"
 
@@ -46,13 +48,17 @@ type Config struct {
 	// AllowRequestCards accepts cards from the request body. This is an explicit
 	// insecure development mode: callers can forge capacity and measurements.
 	AllowRequestCards bool
-	// Token enables a single shared bearer token on the admission and status
-	// routes when non-empty. Health, readiness, and metrics probes stay
-	// unauthenticated.
+	// Token enables a single shared bearer token on the admission, status, and
+	// live-leases routes when non-empty. Health, readiness, and metrics probes
+	// stay unauthenticated. When neither Token nor Callers is configured, those
+	// routes keep the legacy open mode and require no Authorization header.
 	Token string
 	// Callers replaces Token with named bearer identities, optional tenant
 	// allow-lists, per-lease caller ownership, and audit attribution. Token and
-	// Callers are mutually exclusive.
+	// Callers are mutually exclusive. /live-leases is limited to full-visibility
+	// identities: the shared token, a named caller with no tenant allow-list, or
+	// the legacy open mode; a named caller with a non-empty tenant allow-list
+	// receives 403.
 	Callers []Caller
 	// Audit optionally persists append-only decision and lifecycle events.
 	Audit *AuditLog
@@ -140,6 +146,27 @@ type StatusResponse struct {
 	Leases        []LeaseView `json:"leases"`
 }
 
+// LiveLeaseView is the minimized lease summary returned by GET /live-leases.
+// It intentionally omits pod, tenant, caller, request id, and terminal
+// lifecycle fields so another adapter replica can hydrate capacity visibility
+// without disclosing lease ownership or history.
+type LiveLeaseView struct {
+	ID          string `json:"id"`
+	Node        string `json:"node"`
+	CardID      string `json:"card_id"`
+	State       string `json:"state"`
+	StartMillis int64  `json:"start_millis"`
+	Slices      int    `json:"slices"`
+	MemoryMiB   int64  `json:"memory_mib"`
+}
+
+// LiveLeasesResponse is the GET /live-leases response wrapper. Leases contains
+// only pending and active leases, filtered by the optional exact node query
+// parameter and sorted by lease ID.
+type LiveLeasesResponse struct {
+	Leases []LiveLeaseView `json:"leases"`
+}
+
 // ErrorCodeCommitUncertain marks a mutation whose journal rename completed but
 // whose directory fsync failed. The lease state is committed in memory and on
 // disk, but durability across a crash is uncertain; callers must not roll back
@@ -204,6 +231,7 @@ func (h *Handler) Mux() *http.ServeMux {
 	mux.HandleFunc("/unreserve", h.instrument("unreserve", h.authorize(h.unreserve)))
 	mux.HandleFunc("/heartbeat", h.instrument("heartbeat", h.authorize(h.heartbeat)))
 	mux.HandleFunc("/status", h.instrument("status", h.authorize(h.status)))
+	mux.HandleFunc("/live-leases", h.instrument("live-leases", h.authorize(h.liveLeases)))
 	mux.HandleFunc("/metrics", h.metrics)
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux.HandleFunc("/readyz", h.readyz)
@@ -722,6 +750,86 @@ func (h *Handler) status(w http.ResponseWriter, r *http.Request) {
 	}
 	resp.Leases = views
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// liveLeases serves GET /live-leases: a minimized, read-only view of pending
+// and active leases for cross-replica or restart hydration. Only full-visibility
+// identities may read it; tenant-scoped named callers receive 403 because the
+// response cannot be tenant-filtered without disclosing fields this route
+// intentionally omits.
+func (h *Handler) liveLeases(w http.ResponseWriter, r *http.Request) {
+	if !requireMethod(w, r, http.MethodGet) {
+		return
+	}
+	identity := identityFrom(r)
+	if len(identity.Tenants) > 0 {
+		writeError(w, http.StatusForbidden, fmt.Sprintf("caller %q is not allowed to read all live leases", identity.Name))
+		return
+	}
+	if r.ContentLength > 0 {
+		writeError(w, http.StatusBadRequest, "live-leases does not accept a request body")
+		return
+	}
+	node, err := parseLiveLeasesQuery(r.URL.RawQuery)
+	if err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	snap, err := h.store.Snapshot()
+	if err != nil {
+		h.writeLeaseError(w, "live-leases", err)
+		return
+	}
+	views := make([]LiveLeaseView, 0, len(snap.Leases))
+	for _, l := range snap.Leases {
+		if l.State != model.LeasePending && l.State != model.LeaseActive {
+			continue
+		}
+		if node != "" && l.Placement.Node != node {
+			continue
+		}
+		views = append(views, LiveLeaseView{
+			ID:          l.ID,
+			Node:        l.Placement.Node,
+			CardID:      l.Placement.CardID,
+			State:       string(l.State),
+			StartMillis: l.StartMillis,
+			Slices:      l.Slices,
+			MemoryMiB:   l.MemoryMiB,
+		})
+	}
+	sort.Slice(views, func(i, j int) bool { return views[i].ID < views[j].ID })
+	writeJSON(w, http.StatusOK, LiveLeasesResponse{Leases: views})
+}
+
+func parseLiveLeasesQuery(rawQuery string) (string, error) {
+	if rawQuery == "" {
+		return "", nil
+	}
+	values, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		return "", fmt.Errorf("invalid query: %w", err)
+	}
+	for key, entries := range values {
+		if key != "node" {
+			return "", fmt.Errorf("unknown query parameter %q", key)
+		}
+		if len(entries) != 1 {
+			return "", fmt.Errorf("query parameter %q must be specified once", key)
+		}
+	}
+	entries, ok := values["node"]
+	if !ok {
+		return "", nil
+	}
+	node := entries[0]
+	if node == "" {
+		return "", fmt.Errorf("node must not be empty")
+	}
+	if err := validateIdentifier("node", node); err != nil {
+		return "", err
+	}
+	return node, nil
 }
 
 func requireMethod(w http.ResponseWriter, r *http.Request, method string) bool {
