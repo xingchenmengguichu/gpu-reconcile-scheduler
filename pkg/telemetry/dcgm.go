@@ -50,7 +50,9 @@ func (a DCGMAdapter) Parse(input string, sampledAtMillis int64) ([]model.Card, S
 		form = string(model.FormTimeSlice)
 	}
 	type cardAccum struct {
-		values map[string]int64
+		values     map[string]int64
+		uuid       string
+		pciAddress string
 	}
 	cards := make(map[string]*cardAccum)
 	var lineTimestamp int64
@@ -85,7 +87,26 @@ func (a DCGMAdapter) Parse(input string, sampledAtMillis int64) ([]model.Card, S
 		if nodeLabel != node {
 			return nil, Snapshot{}, fmt.Errorf("telemetry: DCGM line %d belongs to unknown node %q, want %q", lineNo+1, nodeLabel, node)
 		}
-		key := strings.TrimSpace(labels["uuid"])
+		uuidLabel := strings.TrimSpace(labels["uuid"])
+		if uuidLabel != "" {
+			if err := model.ValidateCardUUID(uuidLabel); err != nil {
+				return nil, Snapshot{}, fmt.Errorf("telemetry: DCGM line %d: %w", lineNo+1, err)
+			}
+		}
+		pciBus := strings.TrimSpace(labels["pci_bus_id"])
+		pciAddress := strings.TrimSpace(labels["pci_address"])
+		if pciBus != "" && pciAddress != "" && pciBus != pciAddress {
+			return nil, Snapshot{}, fmt.Errorf("telemetry: DCGM line %d has conflicting pci_bus_id and pci_address labels", lineNo+1)
+		}
+		if pciBus == "" {
+			pciBus = pciAddress
+		}
+		if pciBus != "" {
+			if err := model.ValidateCardPCIAddress(pciBus); err != nil {
+				return nil, Snapshot{}, fmt.Errorf("telemetry: DCGM line %d: %w", lineNo+1, err)
+			}
+		}
+		key := uuidLabel
 		if key == "" {
 			key = strings.TrimSpace(labels["gpu"])
 		}
@@ -104,6 +125,18 @@ func (a DCGMAdapter) Parse(input string, sampledAtMillis int64) ([]model.Card, S
 		if card == nil {
 			card = &cardAccum{values: make(map[string]int64, 3)}
 			cards[id] = card
+		}
+		if uuidLabel != "" {
+			if card.uuid != "" && card.uuid != uuidLabel {
+				return nil, Snapshot{}, fmt.Errorf("telemetry: DCGM card %q has conflicting uuid labels %q and %q", id, card.uuid, uuidLabel)
+			}
+			card.uuid = uuidLabel
+		}
+		if pciBus != "" {
+			if card.pciAddress != "" && card.pciAddress != pciBus {
+				return nil, Snapshot{}, fmt.Errorf("telemetry: DCGM card %q has conflicting pci labels %q and %q", id, card.pciAddress, pciBus)
+			}
+			card.pciAddress = pciBus
 		}
 		if _, exists := card.values[metric]; exists {
 			return nil, Snapshot{}, fmt.Errorf("telemetry: DCGM card %q has duplicate %s metric", id, metric)
@@ -150,7 +183,8 @@ func (a DCGMAdapter) Parse(input string, sampledAtMillis int64) ([]model.Card, S
 			return nil, Snapshot{}, fmt.Errorf("telemetry: DCGM card %q used: %w", id, err)
 		}
 		snapshot.Cards = append(snapshot.Cards, Card{
-			ID: id, Node: node, Form: form, SliceCount: a.SliceCount,
+			ID: id, Node: node, UUID: cards[id].uuid, PCIAddress: cards[id].pciAddress,
+			Form: form, SliceCount: a.SliceCount,
 			MemoryMiB: totalMiB, FreeMiB: freeMiB, UsedMiB: usedMiB,
 			SampledAtMillis: timestamp,
 		})

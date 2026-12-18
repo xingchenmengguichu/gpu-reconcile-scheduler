@@ -92,6 +92,8 @@ func TestCommandHelpExitsZero(t *testing.T) {
 		{"alert-sink", "-h"},
 		{"config", "-h"},
 		{"config", "validate", "-h"},
+		{"topology", "-h"},
+		{"topology", "validate", "-h"},
 		{"audit", "-h"},
 		{"backup", "-h"},
 		{"backup", "create", "-h"},

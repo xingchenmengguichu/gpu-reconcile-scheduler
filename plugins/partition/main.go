@@ -294,7 +294,7 @@ func toPod(p protocol.Pod) model.Pod {
 
 func toCard(c protocol.Card) model.Card {
 	return model.Card{
-		ID: c.ID, Node: c.Node, Form: model.Form(c.Form),
+		ID: c.ID, Node: c.Node, UUID: c.UUID, PCIAddress: c.PCIAddress, Form: model.Form(c.Form),
 		SliceCount: c.SliceCount, UsedSlices: c.UsedSlices, MemoryMiB: c.MemoryMiB,
 		DeclaredFreeMiB: c.DeclaredFreeMiB, MeasuredFreeMiB: c.MeasuredFreeMiB,
 		MeasuredUsedMiB: c.MeasuredUsedMiB, MeasuredAtMillis: c.MeasuredAtMillis, Stale: c.Stale,
