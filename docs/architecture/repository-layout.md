@@ -79,6 +79,7 @@ adapters; the layout would be no clearer.
 | `pkg/gang` | All-or-none placement planning | Beta |
 | `pkg/preempt` | Victim selection and post-preemption gate check | Beta |
 | `pkg/dra` | DRA allocation core: pools, devices, claims, generations, fake node lifecycle | Prototype |
+| `pkg/partitionlayout` | Planner-only slice layout and minimal-destruction repartition model with explicit in-use protection | Prototype (planner-only) |
 | `pkg/plugin` | Scheduler-agnostic Filter/Score/Reserve/PreBind/Unreserve/Bind lifecycle | Beta |
 | `pkg/ledger` | Cumulative fairness allocator and weighted service ledger | Beta |
 | `pkg/audit` | Read-only capacity invariant checker over directory and leases | Beta |

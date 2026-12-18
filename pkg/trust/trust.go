@@ -10,7 +10,9 @@
 package trust
 
 import (
+	"errors"
 	"fmt"
+	"math"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 )
@@ -61,6 +63,138 @@ type Sample struct {
 type Verdict struct {
 	OK      bool
 	Reasons []string
+}
+
+// BoundaryPolicy selects which decision band owns a value exactly equal to a
+// threshold. The zero value defaults to BoundaryLower.
+type BoundaryPolicy string
+
+const (
+	// BoundaryLower keeps an equal value in the lower band (value <= threshold).
+	BoundaryLower BoundaryPolicy = "lower"
+	// BoundaryUpper puts an equal value in the upper band (value >= threshold).
+	BoundaryUpper BoundaryPolicy = "upper"
+)
+
+// DecisionThresholds is a sorted, strictly increasing list of non-negative
+// decision thresholds and the boundary/tie policy.
+type DecisionThresholds struct {
+	Values   []float64
+	Boundary BoundaryPolicy
+}
+
+// ReportingDirection describes how the reported value relates to the aggregate
+// channel value, independent of whether a threshold was crossed.
+type ReportingDirection string
+
+const (
+	ReportingConsistent ReportingDirection = "consistent"
+	ReportingOver       ReportingDirection = "over_reporting"
+	ReportingUnder      ReportingDirection = "under_reporting"
+)
+
+// DecisionFlip is the result of CheckDecisionFlip.
+type DecisionFlip struct {
+	// Flip is true when the reported and aggregate values fall in different
+	// decision bands (on opposite sides of at least one threshold).
+	Flip bool
+	// ReportedBand and AggregateBand are band indexes in 0..len(thresholds):
+	// band 0 is below the first threshold and each threshold increments it.
+	ReportedBand  int
+	AggregateBand int
+	Direction     ReportingDirection
+	// TrustedValue is the aggregate channel value, recommended when callers
+	// should fall back from the reported channel.
+	TrustedValue float64
+	// Fallback is true when Flip is true: callers should fall back to the
+	// aggregate channel's TrustedValue instead of the reported value.
+	Fallback bool
+}
+
+var (
+	// ErrInvalidThresholds reports empty, non-finite, negative, or unsorted
+	// thresholds, or an unknown boundary policy.
+	ErrInvalidThresholds = errors.New("trust: invalid decision thresholds")
+	// ErrInvalidChannelValue reports a non-finite or negative channel value.
+	ErrInvalidChannelValue = errors.New("trust: invalid channel value")
+)
+
+// CheckDecisionFlip classifies caller-supplied reported and aggregate channel
+// values against decision thresholds and reports whether they would cause
+// opposite decisions. The aggregate/measured channel is recommended as the
+// trusted value on a flip.
+//
+// This is a pure what-if helper, not a new default gate and not a collusion
+// detector: two channels that move together, or a false value that stays inside
+// the same decision band, are not detected. It is not wired to the default
+// reconciliation gate. Invalid thresholds or channel values fail closed with
+// an error.
+func CheckDecisionFlip(reported, aggregate float64, thresholds DecisionThresholds) (DecisionFlip, error) {
+	boundary := thresholds.Boundary
+	if boundary == "" {
+		boundary = BoundaryLower
+	}
+	if boundary != BoundaryLower && boundary != BoundaryUpper {
+		return DecisionFlip{}, fmt.Errorf("%w: unknown boundary policy %q", ErrInvalidThresholds, boundary)
+	}
+	if len(thresholds.Values) == 0 {
+		return DecisionFlip{}, fmt.Errorf("%w: at least one threshold is required", ErrInvalidThresholds)
+	}
+	for i, threshold := range thresholds.Values {
+		if math.IsNaN(threshold) || math.IsInf(threshold, 0) || threshold < 0 {
+			return DecisionFlip{}, fmt.Errorf("%w: threshold %d is not a finite non-negative number", ErrInvalidThresholds, i)
+		}
+		if i > 0 && threshold <= thresholds.Values[i-1] {
+			return DecisionFlip{}, fmt.Errorf("%w: thresholds must be strictly increasing at index %d", ErrInvalidThresholds, i)
+		}
+	}
+	validateChannel := func(name string, value float64) error {
+		if math.IsNaN(value) || math.IsInf(value, 0) || value < 0 {
+			return fmt.Errorf("%w: %s must be a finite non-negative number", ErrInvalidChannelValue, name)
+		}
+		return nil
+	}
+	if err := validateChannel("reported", reported); err != nil {
+		return DecisionFlip{}, err
+	}
+	if err := validateChannel("aggregate", aggregate); err != nil {
+		return DecisionFlip{}, err
+	}
+
+	band := func(value float64) int {
+		index := 0
+		for _, threshold := range thresholds.Values {
+			var crossed bool
+			if boundary == BoundaryUpper {
+				crossed = value >= threshold
+			} else {
+				crossed = value > threshold
+			}
+			if !crossed {
+				break
+			}
+			index++
+		}
+		return index
+	}
+	reportedBand := band(reported)
+	aggregateBand := band(aggregate)
+	direction := ReportingConsistent
+	switch {
+	case reported > aggregate:
+		direction = ReportingOver
+	case reported < aggregate:
+		direction = ReportingUnder
+	}
+	flip := reportedBand != aggregateBand
+	return DecisionFlip{
+		Flip:          flip,
+		ReportedBand:  reportedBand,
+		AggregateBand: aggregateBand,
+		Direction:     direction,
+		TrustedValue:  aggregate,
+		Fallback:      flip,
+	}, nil
 }
 
 func (v *Verdict) add(reason, detail string) {
