@@ -3,6 +3,7 @@ package gang
 import (
 	"errors"
 	"reflect"
+	"sync"
 	"testing"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/directory"
@@ -275,6 +276,83 @@ func TestReserveWithGateRollsBack(t *testing.T) {
 	card, _ := exec.Directory.Card("card-0")
 	if card.DeclaredFreeMiB != 8192 || card.UsedSlices != 0 {
 		t.Fatalf("rollback did not restore the first card: %+v", card)
+	}
+	if events := exec.Recorder.Events(); len(events) != 0 {
+		t.Fatalf("failed reservation leaked recorder events: %+v", events)
+	}
+	for _, lease := range exec.Leases.List() {
+		if lease.State == model.LeasePending || lease.State == model.LeaseActive {
+			t.Fatalf("failed reservation left a live lease: %+v", lease)
+		}
+	}
+}
+
+func TestConcurrentReserveIsTransactional(t *testing.T) {
+	placements := []model.Placement{
+		{Node: "node-0", CardID: "card-0"},
+		{Node: "node-0", CardID: "card-0"},
+	}
+	podGroups := [][]model.Pod{
+		{{ID: "a-0", Slices: 1, MemoryMiB: 1024}, {ID: "a-1", Slices: 1, MemoryMiB: 1024}},
+		{{ID: "b-0", Slices: 1, MemoryMiB: 1024}, {ID: "b-1", Slices: 1, MemoryMiB: 1024}},
+	}
+	type result struct {
+		group int
+		plan  Plan
+		err   error
+	}
+	for iteration := 0; iteration < 20; iteration++ {
+		exec := newExecutor([]model.Card{{
+			ID: "card-0", Node: "node-0", SliceCount: 2,
+			MemoryMiB: 8192, DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192,
+		}})
+		start := make(chan struct{})
+		results := make(chan result, len(podGroups))
+		var wg sync.WaitGroup
+		for group, pods := range podGroups {
+			wg.Add(1)
+			go func(group int, pods []model.Pod) {
+				defer wg.Done()
+				<-start
+				plan, err := Reserve(exec, placements, pods, 10)
+				results <- result{group: group, plan: plan, err: err}
+			}(group, pods)
+		}
+		close(start)
+		wg.Wait()
+		close(results)
+
+		succeeded, failed := 0, 0
+		for r := range results {
+			switch {
+			case r.err == nil:
+				succeeded++
+				if len(r.plan.LeaseIDs) != len(placements) {
+					t.Fatalf("iteration %d: winning group leased %v, want %d leases", iteration, r.plan.LeaseIDs, len(placements))
+				}
+			case r.err != nil:
+				failed++
+				if len(r.plan.LeaseIDs) != 0 {
+					t.Fatalf("iteration %d: failed group returned partial plan %+v: %v", iteration, r.plan, r.err)
+				}
+			}
+		}
+		if succeeded != 1 || failed != 1 {
+			t.Fatalf("iteration %d: outcomes = %d succeeded, %d failed; want 1 and 1", iteration, succeeded, failed)
+		}
+		card, _ := exec.Directory.Card("card-0")
+		if card.UsedSlices != 2 || card.DeclaredFreeMiB != 6144 || card.MeasuredFreeMiB != 6144 {
+			t.Fatalf("iteration %d: card state = %+v, want two committed slices", iteration, card)
+		}
+		leases := exec.Leases.List()
+		if len(leases) != 2 {
+			t.Fatalf("iteration %d: leases = %+v, want two pending leases with no partial rollback records", iteration, leases)
+		}
+		for _, l := range leases {
+			if l.State != model.LeasePending {
+				t.Fatalf("iteration %d: lease %q is %s, want pending", iteration, l.ID, l.State)
+			}
+		}
 	}
 }
 
