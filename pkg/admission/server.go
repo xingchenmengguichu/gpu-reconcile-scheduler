@@ -30,6 +30,10 @@ type ServerOptions struct {
 	Ownership *cardownership.Policy
 	Token     string
 	Callers   []Caller
+	// RateLimit enables opt-in per-credential in-memory token-bucket rate
+	// limiting. Zero values disable it; when enabled, Token or Callers
+	// authentication is required.
+	RateLimit RateLimit
 	// Audit optionally persists append-only decision, lifecycle, reclaim, and
 	// compaction events.
 	Audit           *AuditLog
@@ -75,6 +79,9 @@ func (o ServerOptions) validate() error {
 	}
 	if o.Token != "" && len(o.Callers) > 0 {
 		return fmt.Errorf("admission: token and callers are mutually exclusive")
+	}
+	if err := validateRateLimitAuth(o.RateLimit, o.Token, o.Callers); err != nil {
+		return err
 	}
 	if o.Gate.MarginMiB < 0 {
 		return fmt.Errorf("admission: margin must be >= 0")
@@ -259,6 +266,7 @@ func Run(ctx context.Context, opts ServerOptions) error {
 		Ownership:         opts.Ownership,
 		Token:             opts.Token,
 		Callers:           opts.Callers,
+		RateLimit:         opts.RateLimit,
 		Audit:             opts.Audit,
 		Registry:          opts.Registry,
 		Holder:            opts.Holder,

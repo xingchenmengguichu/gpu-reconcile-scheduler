@@ -72,6 +72,10 @@ type Config struct {
 	// the legacy open mode; a named caller with a non-empty tenant allow-list
 	// receives 403.
 	Callers []Caller
+	// RateLimit enables opt-in in-memory token-bucket rate limiting keyed by
+	// the authenticated credential identity. Zero values disable it. When
+	// enabled, Token or Callers authentication is required.
+	RateLimit RateLimit
 	// Audit optionally persists append-only decision and lifecycle events.
 	Audit *AuditLog
 	// Registry receives admission metrics; nil creates a private registry.
@@ -97,6 +101,7 @@ type Handler struct {
 	ownership         *cardownership.Policy
 	token             string
 	callers           []Caller
+	rateLimiter       *rateLimiter
 	audit             *AuditLog
 	registry          *metrics.Registry
 	holder            string
@@ -224,6 +229,9 @@ func NewHandler(cfg Config) (*Handler, error) {
 			return nil, err
 		}
 	}
+	if err := validateRateLimitAuth(cfg.RateLimit, cfg.Token, cfg.Callers); err != nil {
+		return nil, err
+	}
 	if err := cfg.Checker.Validate(); err != nil {
 		return nil, fmt.Errorf("admission: %w", err)
 	}
@@ -234,6 +242,14 @@ func NewHandler(cfg Config) (*Handler, error) {
 	if registry == nil {
 		registry = metrics.New()
 	}
+	var limiter *rateLimiter
+	if cfg.RateLimit.Enabled() {
+		names := make([]string, 0, len(cfg.Callers))
+		for _, caller := range cfg.Callers {
+			names = append(names, caller.Name)
+		}
+		limiter = newRateLimiter(cfg.RateLimit, names)
+	}
 	return &Handler{
 		store:             cfg.Store,
 		gate:              cfg.Gate,
@@ -243,6 +259,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		ownership:         cfg.Ownership,
 		token:             cfg.Token,
 		callers:           append([]Caller(nil), cfg.Callers...),
+		rateLimiter:       limiter,
 		audit:             cfg.Audit,
 		registry:          registry,
 		holder:            cfg.Holder,
@@ -254,15 +271,18 @@ func NewHandler(cfg Config) (*Handler, error) {
 // Mux returns the admission routes.
 func (h *Handler) Mux() *http.ServeMux {
 	mux := http.NewServeMux()
-	mux.HandleFunc("/admit", h.instrument("admit", h.authorize(h.admit)))
-	mux.HandleFunc("/reserve", h.instrument("reserve", h.authorize(h.reserve)))
-	mux.HandleFunc("/complete", h.instrument("complete", h.authorize(h.complete)))
-	mux.HandleFunc("/abort", h.instrument("abort", h.authorize(h.abort)))
-	mux.HandleFunc("/activate", h.instrument("activate", h.authorize(h.activate)))
-	mux.HandleFunc("/unreserve", h.instrument("unreserve", h.authorize(h.unreserve)))
-	mux.HandleFunc("/heartbeat", h.instrument("heartbeat", h.authorize(h.heartbeat)))
-	mux.HandleFunc("/status", h.instrument("status", h.authorize(h.status)))
-	mux.HandleFunc("/live-leases", h.instrument("live-leases", h.authorize(h.liveLeases)))
+	// Authentication runs before rate limiting so unauthenticated requests
+	// never consume or create caller bucket state. Health, readiness, and
+	// metrics probes stay unauthenticated and exempt.
+	mux.HandleFunc("/admit", h.instrument("admit", h.authorize(h.rateLimit("admit", h.admit))))
+	mux.HandleFunc("/reserve", h.instrument("reserve", h.authorize(h.rateLimit("reserve", h.reserve))))
+	mux.HandleFunc("/complete", h.instrument("complete", h.authorize(h.rateLimit("complete", h.complete))))
+	mux.HandleFunc("/abort", h.instrument("abort", h.authorize(h.rateLimit("abort", h.abort))))
+	mux.HandleFunc("/activate", h.instrument("activate", h.authorize(h.rateLimit("activate", h.activate))))
+	mux.HandleFunc("/unreserve", h.instrument("unreserve", h.authorize(h.rateLimit("unreserve", h.unreserve))))
+	mux.HandleFunc("/heartbeat", h.instrument("heartbeat", h.authorize(h.rateLimit("heartbeat", h.heartbeat))))
+	mux.HandleFunc("/status", h.instrument("status", h.authorize(h.rateLimit("status", h.status))))
+	mux.HandleFunc("/live-leases", h.instrument("live-leases", h.authorize(h.rateLimit("live-leases", h.liveLeases))))
 	mux.HandleFunc("/metrics", h.metrics)
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux.HandleFunc("/readyz", h.readyz)
@@ -332,6 +352,8 @@ func statusCodeName(status int) string {
 		return "method_not_allowed"
 	case http.StatusConflict:
 		return "conflict"
+	case http.StatusTooManyRequests:
+		return "rate_limited"
 	case http.StatusServiceUnavailable:
 		return "unavailable"
 	case http.StatusInternalServerError:
