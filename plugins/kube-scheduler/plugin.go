@@ -28,7 +28,9 @@ import (
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/plugin"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/reconcile"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/scheduling"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/scoring"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/topology"
 )
 
 // PluginName is the framework plugin name.
@@ -63,6 +65,15 @@ type Config struct {
 	// Direct optionally delegates lease ownership to an external transactional
 	// store. Use NewWithDirectConfig; Direct and Admission are mutually exclusive.
 	Direct *DirectConfig
+	// Topology, TopologyFile, FragmentationWeight, and TopologyWeight opt into
+	// the deterministic fragmentation/topology scoring policy for Score and
+	// Reserve selection. Set at most one of Topology and TopologyFile. When both
+	// weights are zero the legacy scoring.Scorer path is used exactly; positive
+	// weights without a valid topology fail closed.
+	Topology            *topology.Topology
+	TopologyFile        string
+	FragmentationWeight float64
+	TopologyWeight      float64
 }
 
 // cycleData is stored in the framework CycleState between Filter/Reserve and
@@ -109,16 +120,18 @@ func (s *podState) Clone() framework.StateData {
 // pkg/plugin lifecycle. Filter and Score are stateless; Reserve, PreBind,
 // Unreserve, and Bind use the shared lease Manager and the CycleState lease.
 type Plugin struct {
-	marginMiB    int64
-	maxAgeMillis int64
-	cards        CardSource
-	now          func() time.Time
-	bindFunc     plugin.BindFunc
-	weights      scoring.Weights
-	leases       *lease.Manager
-	admission    AdmissionClient
-	direct       *directAuthority
-	initErr      error
+	marginMiB      int64
+	maxAgeMillis   int64
+	cards          CardSource
+	now            func() time.Time
+	bindFunc       plugin.BindFunc
+	weights        scoring.Weights
+	policyWeights  scheduling.Weights
+	policyTopology *topology.Topology
+	leases         *lease.Manager
+	admission      AdmissionClient
+	direct         *directAuthority
+	initErr        error
 
 	remoteTimeout   time.Duration
 	remotePendingMu sync.Mutex
@@ -149,7 +162,7 @@ func newPlugin(cfg Config) *Plugin {
 	if cfg.Weights == (scoring.Weights{}) {
 		cfg.Weights = defaultWeights
 	}
-	return &Plugin{
+	p := &Plugin{
 		marginMiB:     cfg.MarginMiB,
 		maxAgeMillis:  cfg.MaxAgeMillis,
 		cards:         cfg.Cards,
@@ -160,6 +173,59 @@ func newPlugin(cfg Config) *Plugin {
 		admission:     cfg.Admission,
 		remoteTimeout: defaultRemoteLifecycleTimeout,
 		remotePending: make(map[string]model.Lease),
+	}
+	if err := p.configureScoringPolicy(cfg); err != nil {
+		p.initErr = err
+	}
+	return p
+}
+
+// configureScoringPolicy resolves and validates the opt-in topology policy.
+// Zero weights with no topology leave the plugin on the legacy scoring path.
+func (p *Plugin) configureScoringPolicy(cfg Config) error {
+	if cfg.Topology != nil && cfg.TopologyFile != "" {
+		return fmt.Errorf("kubescheduler: set only one of Topology and TopologyFile")
+	}
+	var topo *topology.Topology
+	if cfg.Topology != nil {
+		if !cfg.Topology.Valid() {
+			return fmt.Errorf("kubescheduler: topology is invalid")
+		}
+		topo = cfg.Topology
+	}
+	if cfg.TopologyFile != "" {
+		spec, err := topology.LoadSpec(cfg.TopologyFile)
+		if err != nil {
+			return fmt.Errorf("kubescheduler: topology file: %w", err)
+		}
+		loaded, err := topology.New(spec)
+		if err != nil {
+			return fmt.Errorf("kubescheduler: topology file: %w", err)
+		}
+		topo = loaded
+	}
+	weights := scheduling.Weights{
+		Fragmentation: cfg.FragmentationWeight,
+		Topology:      cfg.TopologyWeight,
+	}
+	if err := weights.Validate(); err != nil {
+		return fmt.Errorf("kubescheduler: topology policy: %w", err)
+	}
+	if weights.Enabled() && (topo == nil || !topo.Valid()) {
+		return fmt.Errorf("kubescheduler: topology is required when fragmentation or topology weight is positive")
+	}
+	p.policyWeights = weights
+	p.policyTopology = topo
+	return nil
+}
+
+func (p *Plugin) policyEnabled() bool { return p.policyWeights.Enabled() }
+
+func (p *Plugin) scoringPolicy() scheduling.Policy {
+	return scheduling.Policy{
+		Base:     scoring.Scorer{Weights: p.weights},
+		Weights:  p.policyWeights,
+		Topology: p.policyTopology,
 	}
 }
 
@@ -462,9 +528,25 @@ func (p *Plugin) Score(ctx context.Context, state framework.CycleState, pod *v1.
 		}
 	}
 	best := 0.0
-	for _, scored := range core.Score(modelPod, passing) {
-		if scored.Score > best {
-			best = scored.Score
+	if p.policyEnabled() {
+		ranked, err := p.scoringPolicy().Score(scheduling.Request{
+			Pod:          modelPod,
+			Inventory:    effective,
+			CandidateIDs: ids,
+		})
+		if err != nil {
+			return 0, framework.NewStatus(framework.Error, err.Error())
+		}
+		for _, scored := range ranked {
+			if scored.Score > best {
+				best = scored.Score
+			}
+		}
+	} else {
+		for _, scored := range core.Score(modelPod, passing) {
+			if scored.Score > best {
+				best = scored.Score
+			}
 		}
 	}
 	score := int64(math.Round(best))
@@ -561,7 +643,23 @@ func (p *Plugin) Reserve(ctx context.Context, state framework.CycleState, pod *v
 			}
 		}
 	}
-	scored := core.Score(modelPod, passing)
+	var scored []plugin.ScoredCard
+	if p.policyEnabled() {
+		ranked, err := p.scoringPolicy().Score(scheduling.Request{
+			Pod:          modelPod,
+			Inventory:    effective,
+			CandidateIDs: ids,
+		})
+		if err != nil {
+			return framework.NewStatus(framework.Error, err.Error())
+		}
+		scored = make([]plugin.ScoredCard, 0, len(ranked))
+		for _, item := range ranked {
+			scored = append(scored, plugin.ScoredCard{CardID: item.CardID, Score: item.Score})
+		}
+	} else {
+		scored = core.Score(modelPod, passing)
+	}
 	if len(scored) == 0 {
 		return framework.NewStatus(framework.Unschedulable, "no_cards")
 	}

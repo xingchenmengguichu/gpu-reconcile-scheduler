@@ -27,6 +27,8 @@ const (
 	MaxLinks = 100000
 	// MaxLabelBytes is the maximum byte length of an endpoint ID or hierarchy label.
 	MaxLabelBytes = 128
+	// MaxSpecBytes is the maximum byte size of a JSON topology declaration.
+	MaxSpecBytes = 32 << 20
 )
 
 // Errors returned by spec validation and topology queries. Callers can use
@@ -46,6 +48,8 @@ var (
 	ErrDuplicateCandidate    = errors.New("topology: duplicate candidate")
 	ErrDuplicatePeer         = errors.New("topology: duplicate peer")
 	ErrUnknownEndpoint       = errors.New("topology: unknown endpoint")
+	ErrInvalidCard           = errors.New("topology: invalid card capacity")
+	ErrInsufficientCapacity  = errors.New("topology: insufficient capacity")
 )
 
 // Hierarchy distance values. The distance is the number of hierarchy
@@ -92,25 +96,25 @@ func (c LinkClass) String() string {
 // Endpoint is one card's declared position in the topology hierarchy. All
 // four location labels are required and bounded.
 type Endpoint struct {
-	ID     string
-	Node   string
-	Switch string
-	Rack   string
-	Domain string
+	ID     string `json:"id"`
+	Node   string `json:"node"`
+	Switch string `json:"switch"`
+	Rack   string `json:"rack"`
+	Domain string `json:"domain"`
 }
 
 // Link is one explicit undirected link between two endpoints. A pair may have
 // at most one link, and self-links are rejected.
 type Link struct {
-	A     string
-	B     string
-	Class LinkClass
+	A     string    `json:"a"`
+	B     string    `json:"b"`
+	Class LinkClass `json:"class"`
 }
 
 // Spec is the untrusted topology declaration accepted by New.
 type Spec struct {
-	Endpoints []Endpoint
-	Links     []Link
+	Endpoints []Endpoint `json:"endpoints"`
+	Links     []Link     `json:"links,omitempty"`
 }
 
 // Relation is the deterministic relationship between two endpoints. Distance

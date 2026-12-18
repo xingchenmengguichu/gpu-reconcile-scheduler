@@ -83,6 +83,62 @@ func TestValidateRejectsNonFiniteWeights(t *testing.T) {
 	}
 }
 
+func TestLoadTopologyConfigIsOptionalAndStrict(t *testing.T) {
+	dir := t.TempDir()
+	base := `{"config_version":"v1","cluster":{"nodes":1,"cards_per_node":2,"memory_mib":8192,"slice_count":4},"telemetry":{"max_age":"5s","sample_interval":"1s"},"reconcile":{"enabled":true,"margin_mib":256},"scoring":{"interference_weight":2,"gap_weight":1,"packing_weight":0.5}`
+	without := filepath.Join(dir, "without.json")
+	if err := os.WriteFile(without, []byte(base+`}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(without)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Topology != nil {
+		t.Fatalf("default topology config = %+v, want nil", cfg.Topology)
+	}
+	with := filepath.Join(dir, "with.json")
+	body := base + `,"topology":{"file":"topology.json","fragmentation_weight":2.5,"topology_weight":1}}`
+	if err := os.WriteFile(with, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err = Load(with)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.Topology == nil || cfg.Topology.File != "topology.json" || cfg.Topology.FragmentationWeight != 2.5 || cfg.Topology.TopologyWeight != 1 {
+		t.Fatalf("topology config = %+v", cfg.Topology)
+	}
+	unknown := filepath.Join(dir, "unknown.json")
+	if err := os.WriteFile(unknown, []byte(base+`,"topology":{"file":"topology.json","extra":1}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(unknown); err == nil || !strings.Contains(err.Error(), "unknown") {
+		t.Fatalf("unknown topology field error = %v", err)
+	}
+}
+
+func TestValidateTopologyWeights(t *testing.T) {
+	for _, tc := range []TopologyConfig{
+		{FragmentationWeight: -1},
+		{TopologyWeight: math.NaN()},
+		{TopologyWeight: math.Inf(1)},
+		{FragmentationWeight: math.Inf(1), TopologyWeight: 1},
+	} {
+		cfg := Default()
+		topology := tc
+		cfg.Topology = &topology
+		if err := cfg.Validate(); err == nil {
+			t.Fatalf("topology config %+v: expected validation error", tc)
+		}
+	}
+	zero := Default()
+	zero.Topology = &TopologyConfig{File: "topology.json"}
+	if err := zero.Validate(); err != nil {
+		t.Fatalf("zero topology weights rejected: %v", err)
+	}
+}
+
 func TestValidateRejectsBadValues(t *testing.T) {
 	cases := []Config{
 		{Version: "v2", Telemetry: Default().Telemetry, Scoring: Default().Scoring},

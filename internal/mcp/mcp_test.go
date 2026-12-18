@@ -208,3 +208,57 @@ func TestScoreCardsValid(t *testing.T) {
 		t.Fatalf("unexpected response: %s", output.String())
 	}
 }
+
+func TestValidateTopologyTool(t *testing.T) {
+	var input bytes.Buffer
+	input.WriteString(call(1, "tools/call", map[string]any{
+		"name": "validate_topology",
+		"arguments": map[string]any{
+			"topology": map[string]any{
+				"endpoints": []map[string]any{
+					{"id": "card-0", "node": "node-0", "switch": "switch-0", "rack": "rack-0", "domain": "domain-0"},
+					{"id": "card-1", "node": "node-0", "switch": "switch-0", "rack": "rack-0", "domain": "domain-0"},
+				},
+				"links": []map[string]any{{"a": "card-0", "b": "card-1", "class": "pcie"}},
+			},
+		},
+	}))
+	input.WriteString(call(2, "tools/call", map[string]any{
+		"name": "validate_topology",
+		"arguments": map[string]any{
+			"topology": map[string]any{
+				"endpoints": []map[string]any{
+					{"id": "card-0", "node": "node-0", "switch": "switch-0", "rack": "rack-0", "domain": "domain-0", "extra": true},
+				},
+			},
+		},
+	}))
+	var output bytes.Buffer
+	if err := Serve(&input, &output); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(output.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("responses = %d: %s", len(lines), output.String())
+	}
+	for _, want := range []string{`\"endpoints\": 2`, `\"links\": 1`, `\"valid\": true`} {
+		if !strings.Contains(lines[0], want) {
+			t.Fatalf("valid response = %s, want %q", lines[0], want)
+		}
+	}
+	if !strings.Contains(lines[1], `"isError":true`) {
+		t.Fatalf("invalid topology response = %s", lines[1])
+	}
+}
+
+func TestToolsListIncludesTopologyValidation(t *testing.T) {
+	var input bytes.Buffer
+	input.WriteString(call(1, "tools/list", map[string]any{}))
+	var output bytes.Buffer
+	if err := Serve(&input, &output); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(output.String(), "validate_topology") {
+		t.Fatalf("tools/list missing validate_topology: %s", output.String())
+	}
+}
