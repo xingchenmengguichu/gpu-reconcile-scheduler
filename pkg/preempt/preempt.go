@@ -24,6 +24,27 @@ const ReasonWouldFailGate = "would_fail_gate"
 // ReasonInvalidRequest is returned for a negative incoming request.
 const ReasonInvalidRequest = "invalid_request"
 
+// Protection is an optional eviction protection class for a victim. The zero
+// value is the legacy normal class and preserves existing ordering exactly.
+type Protection string
+
+const (
+	// ProtectionNone is the default: a normal eviction candidate.
+	ProtectionNone Protection = ""
+	// ProtectionNever is a hard protection: the victim is never selected.
+	ProtectionNever Protection = "never"
+	// ProtectionBestEffort is a fallback class: best-effort victims are
+	// ordered after every normal victim and used only when normal victims
+	// cannot close the deficit.
+	ProtectionBestEffort Protection = "best_effort"
+)
+
+// Short aliases for the two non-default protection classes.
+const (
+	Never      = ProtectionNever
+	BestEffort = ProtectionBestEffort
+)
+
 // Victim is one lease that can be released to make room for a pod.
 type Victim struct {
 	LeaseID     string
@@ -33,6 +54,12 @@ type Victim struct {
 	RestartCost float64
 	MemoryMiB   int64
 	Slices      int
+	// Protection optionally protects the victim from preemption. Zero is
+	// legacy/normal. Never is never chosen; BestEffort is a fallback class.
+	Protection Protection
+	// StartMillis is the lease start time used with Request.MinRuntimeMillis.
+	// It is ignored when MinRuntimeMillis is zero.
+	StartMillis int64
 }
 
 // Request is a pod, the card it targets, the leases on that card, and the
@@ -47,6 +74,13 @@ type Request struct {
 	// behavior keeps priority out of victim selection. When it is true, a
 	// priority-0 preemptor may only displace a victim with a negative priority.
 	PrioritySet bool
+	// NowMillis and MinRuntimeMillis optionally enforce a minimum victim
+	// runtime. Both zero preserve legacy behavior. When MinRuntimeMillis > 0,
+	// NowMillis must be positive, every victim StartMillis must be in
+	// (0, NowMillis], and victims younger than MinRuntimeMillis are skipped
+	// until the window passes. Negative clocks fail closed.
+	NowMillis        int64
+	MinRuntimeMillis int64
 }
 
 // VictimPlan is an ordered victim list. Order is empty when the pod already
@@ -67,20 +101,73 @@ func validMemorySplit(total, free, used int64) bool {
 	return used <= total-free
 }
 
+func validProtection(protection Protection) bool {
+	switch protection {
+	case ProtectionNone, ProtectionNever, ProtectionBestEffort:
+		return true
+	default:
+		return false
+	}
+}
+
+// validRequestClocks rejects negative clocks and a missing clock when a
+// minimum runtime is requested. Zero/zero preserves the legacy no-check path.
+func validRequestClocks(req Request) bool {
+	if req.NowMillis < 0 || req.MinRuntimeMillis < 0 {
+		return false
+	}
+	if req.MinRuntimeMillis > 0 && req.NowMillis <= 0 {
+		return false
+	}
+	return true
+}
+
+// validVictimClocks rejects negative starts and, when a minimum runtime is
+// requested, missing or future starts. StartMillis is ignored otherwise.
+func validVictimClocks(req Request, victim Victim) bool {
+	if victim.StartMillis < 0 {
+		return false
+	}
+	if req.MinRuntimeMillis > 0 {
+		if victim.StartMillis <= 0 || victim.StartMillis > req.NowMillis {
+			return false
+		}
+	}
+	return true
+}
+
+// recentVictim reports whether a victim is still inside the minimum runtime
+// window. The caller must have validated clocks first.
+func recentVictim(req Request, victim Victim) bool {
+	return req.MinRuntimeMillis > 0 && req.NowMillis-victim.StartMillis < req.MinRuntimeMillis
+}
+
 // Plan selects a victim set that releases enough measured memory and free
 // slices for the pod.
 //
-// Candidates are ordered by lowest priority, then lowest restart cost, then
-// largest memory release, then largest slice release, then lease ID. A victim
-// is selected only while it contributes to a remaining deficit. The returned
-// order contains lease IDs.
+// Candidates are ordered by protection class (normal before BestEffort), then
+// lowest priority, lowest restart cost, largest memory release, largest slice
+// release, then lease ID. Never-protected victims and victims still inside the
+// minimum runtime window are skipped. A victim is selected only while it
+// contributes to a remaining deficit, so BestEffort victims are fallbacks only
+// after normal victims fail to close the deficit. The returned order contains
+// lease IDs.
 //
 // If the pod already fits, the plan is feasible with an empty order. If the
 // candidates cannot close both deficits, the plan is infeasible with
-// ReasonInsufficientAfterPreemption.
+// ReasonInsufficientAfterPreemption. Invalid or negative clocks fail closed
+// with ReasonInvalidRequest.
 func Plan(req Request) VictimPlan {
 	if req.Pod.Slices < 0 || req.Pod.MemoryMiB < 0 || req.Pod.Priority < 0 || req.Gate.MarginMiB < 0 {
 		return VictimPlan{Feasible: false, Reason: ReasonInvalidRequest}
+	}
+	if !validRequestClocks(req) {
+		return VictimPlan{Feasible: false, Reason: ReasonInvalidRequest}
+	}
+	for _, victim := range req.Victims {
+		if !validProtection(victim.Protection) || !validVictimClocks(req, victim) {
+			return VictimPlan{Feasible: false, Reason: ReasonInvalidRequest}
+		}
 	}
 	if req.Card.MemoryMiB < 0 || req.Card.SliceCount < 0 || req.Card.UsedSlices < 0 ||
 		req.Card.MeasuredFreeMiB < 0 || req.Card.DeclaredFreeMiB < 0 || req.Card.MeasuredUsedMiB < 0 {
@@ -147,6 +234,9 @@ func Plan(req Request) VictimPlan {
 		if _, duplicate := seen[victim.LeaseID]; duplicate {
 			continue
 		}
+		if victim.Protection == ProtectionNever || recentVictim(req, victim) {
+			continue
+		}
 		if req.Card.ID != "" {
 			// An unknown card is not evidence that the victim sits on the
 			// target card. Require the explicit placement and bound the
@@ -169,6 +259,9 @@ func Plan(req Request) VictimPlan {
 	}
 	sort.SliceStable(victims, func(i, j int) bool {
 		left, right := victims[i], victims[j]
+		if left.Protection != right.Protection {
+			return left.Protection != ProtectionBestEffort
+		}
 		if left.Priority != right.Priority {
 			return left.Priority < right.Priority
 		}

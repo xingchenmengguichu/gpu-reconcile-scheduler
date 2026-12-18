@@ -145,6 +145,7 @@
 - `experiments/real-gap-anchor/README.md`
 - `experiments/reconcile-gate/README.md`
 - `experiments/scale-10k/README.md`
+- `experiments/shadow-policy/README.md`
 - `experiments/small-pod-anchor/README.md`
 - `experiments/telemetry-noise/README.md`
 - `experiments/upstream-comparison/README.md`
