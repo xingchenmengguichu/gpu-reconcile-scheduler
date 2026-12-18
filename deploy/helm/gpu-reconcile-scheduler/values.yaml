@@ -80,6 +80,31 @@ telemetry:
   # standard preempt request. Mount it with extraVolumes/extraVolumeMounts.
   inventoryPath: ""
 
+# Optional extender gate, scoring, and readiness overrides. Unset values keep
+# the binary defaults (margin 512 MiB, max age 10s, gate enabled, weights
+# 1/1/0.5). Precedence is binary defaults < config.existingConfigMap (loaded
+# with -config) < flags rendered from this block < explicit extraArgs. Each
+# unset field falls back independently, so setting one weight keeps the other
+# weights from the config file or binary defaults. Runtime changes made in the
+# operator console stay process-local and are not persisted across restarts.
+extender:
+  # Tri-state initial gate state: null omits -reconcile-enabled; true/false
+  # render the flag. The gate starts enabled by default.
+  reconcileEnabled: null
+  # Optional margin in MiB; null omits -margin-mib.
+  marginMiB: null
+  # Optional Go duration such as 10s. "0" or "0s" disables the age check;
+  # empty omits -max-age.
+  maxAge: ""
+  # Make /readyz return 503 when no telemetry source is configured.
+  requireTelemetry: false
+  # Optional base scoring weights. Null fields fall back to the config file or
+  # binary defaults (interference 1, gap 1, packing 0.5).
+  weights:
+    interference: null
+    gap: null
+    packing: null
+
 # Extra flags appended after the built-in flags, for example an admin listener.
 extraArgs: []
 

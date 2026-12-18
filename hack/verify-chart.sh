@@ -39,12 +39,48 @@ default="$(render)"
 if grep -qE -- '(-margin-mib=|(^|[[:space:]])-max-age=)' <<<"$default"; then
   fail "default render must not hardcode margin or max-age flags"
 fi
+if grep -qE -- '(-reconcile-enabled=|-require-telemetry=|-interference-weight=|-gap-weight=|-packing-weight=)' <<<"$default"; then
+  fail "default render must not hardcode extender override flags"
+fi
 grep -q 'type: Recreate' <<<"$default" || fail "extender Deployment must use Recreate rollout"
 
 cfg="$(render --set config.existingConfigMap=extender-config)"
 grep -q -- '-config=/etc/gpu-reconcile/config.json' <<<"$cfg" || fail "config flag missing"
 if grep -q -- '-margin-mib=' <<<"$cfg"; then
   fail "config render overrides the config file margin with a flag"
+fi
+
+extender_values="$(render \
+  --set extender.reconcileEnabled=false \
+  --set extender.marginMiB=256 \
+  --set extender.maxAge=5s \
+  --set extender.requireTelemetry=true \
+  --set extender.weights.interference=2 \
+  --set extender.weights.gap=0 \
+  --set extender.weights.packing=0.25)"
+for expected in \
+  '-reconcile-enabled=false' \
+  '-margin-mib=256' \
+  '-max-age=5s' \
+  '-require-telemetry=true' \
+  '-interference-weight=2' \
+  '-gap-weight=0' \
+  '-packing-weight=0.25'; do
+  grep -q -- "$expected" <<<"$extender_values" || fail "extender value flag $expected missing"
+done
+extender_override="$(render --set config.existingConfigMap=extender-config --set extender.marginMiB=256)"
+grep -q -- '-config=/etc/gpu-reconcile/config.json' <<<"$extender_override" || fail "config flag missing with extender override"
+grep -q -- '-margin-mib=256' <<<"$extender_override" || fail "extender.marginMiB flag must render with config file"
+if grep -q -- '-reconcile-enabled=' <<<"$extender_override"; then
+  fail "unset extender.reconcileEnabled must not render a flag"
+fi
+extender_zero_age="$(render --set extender.maxAge=0)"
+grep -q -- '-max-age=0' <<<"$extender_zero_age" || fail "extender.maxAge=0 must render the disable flag"
+if render --set extender.marginMiB=-1 >/dev/null 2>&1; then
+  fail "extender.marginMiB must reject negative values"
+fi
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-token --set extender.marginMiB=256 >/dev/null 2>&1; then
+  fail "admission mode must reject extender.* overrides"
 fi
 
 tmp="$(mktemp -d ./.chart-fixture.XXXXXX)"

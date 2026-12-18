@@ -4,6 +4,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"time"
 
@@ -31,6 +32,10 @@ func runExtender(args []string, stderr io.Writer) int {
 	snapshotDir := fs.String("telemetry-dir", "", "directory of *.json telemetry snapshots, one per node; mutually exclusive with -telemetry-snapshot")
 	requireTelemetry := fs.Bool("require-telemetry", false, "report not-ready when no telemetry source is configured")
 	inventory := fs.String("pod-inventory", "", "UID-to-card inventory for standard preempt meta victims")
+	reconcileEnabled := fs.Bool("reconcile-enabled", true, "initial gate state; explicit flag wins over config reconcile.enabled")
+	interferenceWeight := fs.Float64("interference-weight", 1, "scoring interference weight; explicit flag wins over config scoring.interference_weight")
+	gapWeight := fs.Float64("gap-weight", 1, "scoring gap weight; explicit flag wins over config scoring.gap_weight")
+	packingWeight := fs.Float64("packing-weight", 0.5, "scoring packing weight; explicit flag wins over config scoring.packing_weight")
 	topologyFile := fs.String("topology-file", "", "topology JSON file enabling the opt-in fragmentation/topology scoring policy")
 	fragmentationWeight := fs.Float64("fragmentation-weight", 0, "opt-in fragmentation weight; 0 disables the policy")
 	topologyWeight := fs.Float64("topology-weight", 0, "opt-in topology headroom weight; 0 disables the policy")
@@ -76,22 +81,32 @@ func runExtender(args []string, stderr io.Writer) int {
 	}
 	marginValue := *margin
 	maxAgeValue := *maxAge
+	explicit := make(map[string]bool)
+	fs.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
 	topologyFileValue := *topologyFile
 	fragmentationWeightValue := *fragmentationWeight
 	topologyWeightValue := *topologyWeight
 	var weights scoring.Weights
-	var reconcileEnabled *bool
-	// Precedence for topology settings: explicit flags > -config values >
-	// built-in defaults (topology off, zero weights). Setting both weights to
-	// zero disables the opt-in policy even when a topology file is supplied.
+	weightsSet := false
+	var reconcileEnabledValue *bool
+	if explicit["interference-weight"] || explicit["gap-weight"] || explicit["packing-weight"] {
+		weights = scoring.Weights{
+			Interference: *interferenceWeight,
+			Gap:          *gapWeight,
+			Packing:      *packingWeight,
+		}
+		weightsSet = true
+	}
+	if explicit["reconcile-enabled"] {
+		enabled := *reconcileEnabled
+		reconcileEnabledValue = &enabled
+	}
 	if *configPath != "" {
 		cfg, err := config.Load(*configPath)
 		if err != nil {
 			fmt.Fprintf(stderr, "extender: config: %v\n", err)
 			return 1
 		}
-		explicit := make(map[string]bool)
-		fs.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
 		if !explicit["margin-mib"] {
 			marginValue = cfg.Reconcile.MarginMiB
 		}
@@ -109,13 +124,40 @@ func runExtender(args []string, stderr io.Writer) int {
 				topologyWeightValue = cfg.Topology.TopologyWeight
 			}
 		}
-		weights = scoring.Weights{
+		cfgWeights := scoring.Weights{
 			Interference: cfg.Scoring.InterferenceWeight,
 			Gap:          cfg.Scoring.GapWeight,
 			Packing:      cfg.Scoring.PackingWeight,
 		}
-		enabled := cfg.Reconcile.Enabled
-		reconcileEnabled = &enabled
+		if !weightsSet {
+			weights = cfgWeights
+		} else {
+			if !explicit["interference-weight"] {
+				weights.Interference = cfgWeights.Interference
+			}
+			if !explicit["gap-weight"] {
+				weights.Gap = cfgWeights.Gap
+			}
+			if !explicit["packing-weight"] {
+				weights.Packing = cfgWeights.Packing
+			}
+		}
+		weightsSet = true
+		if !explicit["reconcile-enabled"] {
+			enabled := cfg.Reconcile.Enabled
+			reconcileEnabledValue = &enabled
+		}
+	}
+	if weightsSet {
+		if !finiteNonNegative(weights.Interference) || !finiteNonNegative(weights.Gap) || !finiteNonNegative(weights.Packing) {
+			fmt.Fprintln(stderr, "-interference-weight, -gap-weight, and -packing-weight must be finite and >= 0")
+			return 2
+		}
+		total := weights.Interference + weights.Gap + weights.Packing
+		if total <= 0 || math.IsInf(total, 0) {
+			fmt.Fprintln(stderr, "at least one scoring weight must be > 0 and the sum must be finite")
+			return 2
+		}
 	}
 	policyWeights := scheduling.Weights{
 		Fragmentation: fragmentationWeightValue,
@@ -142,7 +184,7 @@ func runExtender(args []string, stderr io.Writer) int {
 		RequireTelemetry:    *requireTelemetry,
 		PodInventory:        *inventory,
 		Weights:             weights,
-		ReconcileEnabled:    reconcileEnabled,
+		ReconcileEnabled:    reconcileEnabledValue,
 		TopologyFile:        topologyFileValue,
 		FragmentationWeight: fragmentationWeightValue,
 		TopologyWeight:      topologyWeightValue,
@@ -151,4 +193,8 @@ func runExtender(args []string, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+func finiteNonNegative(value float64) bool {
+	return value >= 0 && !math.IsNaN(value) && !math.IsInf(value, 0)
 }

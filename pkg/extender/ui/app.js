@@ -32,7 +32,18 @@
     reload: document.getElementById("reload"),
     dirty: document.getElementById("dirty"),
     revision: document.getElementById("revision"),
-    audit: document.getElementById("audit")
+    audit: document.getElementById("audit"),
+    overviewConfig: document.getElementById("overview-config"),
+    overviewRevision: document.getElementById("overview-revision"),
+    overviewReady: document.getElementById("overview-ready"),
+    overviewReadyReason: document.getElementById("overview-ready-reason"),
+    overviewTelemetry: document.getElementById("overview-telemetry"),
+    overviewInventory: document.getElementById("overview-inventory"),
+    overviewTopologyRow: document.getElementById("overview-topology-row"),
+    overviewTopology: document.getElementById("overview-topology"),
+    overviewTelemetryError: document.getElementById("overview-telemetry-error"),
+    overviewInventoryError: document.getElementById("overview-inventory-error"),
+    overviewError: document.getElementById("overview-error")
   };
 
   const fields = {
@@ -76,6 +87,14 @@
   function setStatus(message, kind) {
     dom.status.textContent = message || "";
     dom.status.className = "status" + (kind ? " " + kind : "");
+    if (message && (kind === "error" || kind === "warn")) {
+      dom.status.tabIndex = -1;
+      try {
+        dom.status.focus({ preventScroll: true });
+      } catch (_error) {
+        dom.status.focus();
+      }
+    }
   }
 
   async function api(path, options) {
@@ -386,12 +405,31 @@
     return String(value);
   }
 
+  function formatValue(value) {
+    if (value && typeof value === "object") {
+      const weights = ["interference", "gap", "packing"]
+        .filter((name) => typeof value[name] === "number")
+        .map((name) => name + "=" + String(value[name]));
+      if (weights.length) return weights.join(", ");
+      return "—";
+    }
+    return display(value);
+  }
+
+  function formatChanges(changes) {
+    if (!Array.isArray(changes) || changes.length === 0) return "—";
+    return changes.map((change) => {
+      if (!change || typeof change !== "object") return display(change);
+      return display(change.field) + ": " + formatValue(change.old) + " → " + formatValue(change.new);
+    }).join("; ");
+  }
+
   function clearAudit(message) {
     dom.audit.replaceChildren();
     const row = document.createElement("tr");
     const cell = document.createElement("td");
     cell.className = "empty-cell";
-    cell.colSpan = 4;
+    cell.colSpan = 5;
     cell.textContent = message;
     row.append(cell);
     dom.audit.append(row);
@@ -399,8 +437,13 @@
 
   function makeAuditCell(label, text) {
     const cell = document.createElement("td");
-    cell.dataset.label = label;
-    cell.textContent = text;
+    const labelSpan = document.createElement("span");
+    labelSpan.className = "cell-label";
+    labelSpan.textContent = label;
+    const valueSpan = document.createElement("span");
+    valueSpan.className = "cell-value";
+    valueSpan.textContent = text;
+    cell.append(labelSpan, valueSpan);
     return cell;
   }
 
@@ -421,7 +464,8 @@
         makeAuditCell("Time (UTC)", formatTime(item.at_ms)),
         makeAuditCell("Actor", display(item.actor)),
         makeAuditCell("Revision", display(item.revision)),
-        makeAuditCell("Fields", fieldsValue)
+        makeAuditCell("Fields", fieldsValue),
+        makeAuditCell("Changes", formatChanges(item.changes))
       );
       dom.audit.append(row);
     });
@@ -432,6 +476,128 @@
     if (signal) options.signal = signal;
     const data = await api("/admin/audit", options);
     renderAudit(data);
+  }
+
+  function formatOverviewConfig(config) {
+    if (!config || typeof config !== "object") return "Unavailable";
+    const weights = config.weights && typeof config.weights === "object" ? config.weights : {};
+    return (config.reconcile_enabled ? "Gate on" : "Gate off") +
+      " · Margin " + display(config.margin_mib) + " MiB" +
+      " · Max age " + display(config.max_age_ms) + " ms" +
+      " · Weights " + display(weights.interference) + " / " + display(weights.gap) + " / " + display(weights.packing);
+  }
+
+  function formatOverviewTelemetry(telemetry) {
+    if (!telemetry || typeof telemetry !== "object" || !telemetry.configured) {
+      return "Not configured";
+    }
+    let text = "Source: " + display(telemetry.source) +
+      " · " + display(telemetry.fresh_cards) + " fresh / " + display(telemetry.stale_cards) + " stale";
+    if (telemetry.age_ms !== null && telemetry.age_ms !== undefined) {
+      text += " · newest sample age " + display(telemetry.age_ms) + " ms";
+    }
+    return text;
+  }
+
+  function formatOverviewInventory(inventory) {
+    if (!inventory || typeof inventory !== "object" || !inventory.configured) {
+      return "Not configured";
+    }
+    if (inventory.state === "error") {
+      return "Configured · unavailable";
+    }
+    return "Configured · " + display(inventory.pods) + " pod(s)";
+  }
+
+  function setOverviewError(element, message) {
+    element.textContent = message || "";
+    element.hidden = !message;
+  }
+
+  function resetOverview(message) {
+    const empty = message || "Not loaded";
+    dom.overviewConfig.textContent = empty;
+    dom.overviewRevision.textContent = empty;
+    dom.overviewReady.textContent = "Unknown";
+    dom.overviewReady.dataset.state = "offline";
+    dom.overviewReadyReason.textContent = "";
+    dom.overviewTelemetry.textContent = empty;
+    dom.overviewInventory.textContent = empty;
+    dom.overviewTopologyRow.hidden = true;
+    dom.overviewTopology.textContent = "";
+    setOverviewError(dom.overviewTelemetryError, "");
+    setOverviewError(dom.overviewInventoryError, "");
+    setOverviewError(dom.overviewError, "");
+  }
+
+  function renderOverview(data) {
+    if (!data || typeof data !== "object") {
+      resetOverview("Unavailable");
+      setOverviewError(dom.overviewError, "Unexpected overview response from the server.");
+      return;
+    }
+    const config = data.config && typeof data.config === "object" ? data.config : null;
+    dom.overviewConfig.textContent = formatOverviewConfig(config);
+    const revision = config && config.revision !== undefined ? config.revision : data.revision;
+    dom.overviewRevision.textContent = revision !== undefined && revision !== null
+      ? "Revision " + display(revision)
+      : "—";
+    const readiness = data.readiness && typeof data.readiness === "object" ? data.readiness : {};
+    const ready = Boolean(readiness.ready);
+    dom.overviewReady.textContent = ready ? "Ready" : "Not ready";
+    dom.overviewReady.dataset.state = ready ? "online" : "offline";
+    dom.overviewReadyReason.textContent = readiness.reason ? String(readiness.reason) : "";
+    dom.overviewTelemetry.textContent = formatOverviewTelemetry(data.telemetry);
+    dom.overviewInventory.textContent = formatOverviewInventory(data.inventory);
+    const telemetryError = data.telemetry && typeof data.telemetry === "object" && data.telemetry.last_error
+      ? String(data.telemetry.last_error)
+      : "";
+    setOverviewError(dom.overviewTelemetryError, telemetryError);
+    const inventoryError = data.inventory && typeof data.inventory === "object" && data.inventory.last_error
+      ? String(data.inventory.last_error)
+      : "";
+    setOverviewError(dom.overviewInventoryError, inventoryError);
+    const topology = data.topology_policy;
+    if (topology !== null && topology !== undefined) {
+      dom.overviewTopologyRow.hidden = false;
+      try {
+        dom.overviewTopology.textContent = typeof topology === "string" ? topology : JSON.stringify(topology);
+      } catch (_error) {
+        dom.overviewTopology.textContent = "Configured";
+      }
+    } else {
+      dom.overviewTopologyRow.hidden = true;
+      dom.overviewTopology.textContent = "";
+    }
+    setOverviewError(dom.overviewError, "");
+  }
+
+  async function refreshOverview(signal) {
+    const options = {};
+    if (signal) options.signal = signal;
+    const data = await api("/admin/overview", options);
+    renderOverview(data);
+    return data;
+  }
+
+  function riskyChangeReasons(result) {
+    if (!serverState) return [];
+    const reasons = [];
+    if (serverState.reconcile_enabled && result.values.reconcile_enabled === false) {
+      reasons.push("disable the gate (declared-only fits will be admitted without measured free-memory checks)");
+    }
+    if (Number(serverState.max_age_ms) !== 0 && result.values.max_age_ms === 0) {
+      reasons.push("set max sample age to 0 (telemetry age checks will be disabled)");
+    }
+    return reasons;
+  }
+
+  function confirmRiskyChanges(result) {
+    const reasons = riskyChangeReasons(result);
+    if (reasons.length === 0) return true;
+    const message = "Confirm risky change: " + reasons.join("; ") + ". Apply anyway?";
+    if (typeof window.confirm !== "function") return false;
+    return window.confirm(message);
   }
 
   function resetSettingsView() {
@@ -457,6 +623,7 @@
 
   function resetSessionView() {
     resetSettingsView();
+    resetOverview();
     clearAudit("Connect to load the audit log.");
   }
 
@@ -519,6 +686,21 @@
       }
       if (seq !== loadSeq) return;
 
+      let overviewError = null;
+      try {
+        await refreshOverview(signal);
+      } catch (error) {
+        if (isAbortError(error)) return;
+        if (error.status === 401) {
+          handleUnauthorized();
+          return;
+        }
+        overviewError = error;
+        resetOverview("Unavailable");
+        setOverviewError(dom.overviewError, "Status refresh failed: " + errorText(error));
+      }
+      if (seq !== loadSeq) return;
+
       let message;
       if (source === "reload") {
         message = "Reloaded. Revision " + state.revision + ".";
@@ -526,8 +708,11 @@
       } else {
         message = "Connected. Revision " + state.revision + ".";
       }
-      if (auditError) {
-        setStatus(message + " Audit refresh failed: " + errorText(auditError), "warn");
+      if (auditError || overviewError) {
+        const failures = [];
+        if (auditError) failures.push("Audit refresh failed: " + errorText(auditError));
+        if (overviewError) failures.push("Status refresh failed: " + errorText(overviewError));
+        setStatus(message + " " + failures.join(" "), "warn");
       } else {
         setStatus(message, "ok");
       }
@@ -613,6 +798,10 @@
       setStatus("No changes to apply.", "info");
       return;
     }
+    if (!confirmRiskyChanges(result)) {
+      setStatus("Apply cancelled. Your edits are kept.", "info");
+      return;
+    }
 
     busy = "saving";
     syncControls();
@@ -620,7 +809,11 @@
     try {
       const raw = await api("/admin/config", {
         method: "PUT",
-        headers: { "Content-Type": "application/json" },
+        headers: {
+          "Content-Type": "application/json",
+          "If-Match": '"' + String(serverState.revision) + '"',
+          "X-Audit-Reason": "operator console"
+        },
         body: JSON.stringify(result.patch)
       });
       const state = normalizeState(raw);
@@ -637,14 +830,37 @@
         }
         auditError = error;
       }
-      if (auditError) {
-        setStatus("Applied. Revision " + state.revision + ". Audit refresh failed: " + errorText(auditError), "warn");
+      let overviewError = null;
+      try {
+        await refreshOverview();
+      } catch (error) {
+        if (error.status === 401) {
+          handleUnauthorized();
+          return;
+        }
+        overviewError = error;
+        resetOverview("Unavailable");
+        setOverviewError(dom.overviewError, "Status refresh failed: " + errorText(error));
+      }
+      if (auditError || overviewError) {
+        const failures = [];
+        if (auditError) failures.push("Audit refresh failed: " + errorText(auditError));
+        if (overviewError) failures.push("Status refresh failed: " + errorText(overviewError));
+        setStatus("Applied. Revision " + state.revision + ". " + failures.join(" "), "warn");
       } else {
         setStatus("Applied. Revision " + state.revision + ".", "ok");
       }
     } catch (error) {
       if (error.status === 401) {
         handleUnauthorized();
+        return;
+      }
+      if (error.status === 409) {
+        setStatus(
+          "Conflict: configuration changed on the server (" + errorText(error) +
+          "). Your edits are kept; select Reload to load the current revision and discard them.",
+          "error"
+        );
         return;
       }
       setStatus("Apply failed: " + errorText(error), "error");
