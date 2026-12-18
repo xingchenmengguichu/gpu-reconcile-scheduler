@@ -376,3 +376,38 @@ func TestClientReportsOversizedResponse(t *testing.T) {
 		t.Fatalf("oversized response error = %v, want ErrResponseTooLarge", err)
 	}
 }
+
+func TestClientReportsRateLimitedAPIError(t *testing.T) {
+	store, err := lease.OpenStore(filepath.Join(t.TempDir(), "leases.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler, err := admission.NewHandler(admission.Config{
+		Store:             store,
+		Gate:              reconcile.Gate{MarginMiB: 0, MaxAgeMillis: 1000},
+		AllowRequestCards: true,
+		Token:             "secret",
+		RateLimit:         admission.RateLimit{PerSecond: 1, Burst: 1},
+		Now:               func() int64 { return 1500 },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(handler.Mux())
+	t.Cleanup(server.Close)
+	c, err := New(server.URL, "secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.Status(context.Background()); err != nil {
+		t.Fatalf("first status: %v", err)
+	}
+	_, err = c.Status(context.Background())
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) {
+		t.Fatalf("second status error = %v, want *APIError", err)
+	}
+	if apiErr.StatusCode != http.StatusTooManyRequests || apiErr.Code != "rate_limited" || apiErr.Message != "rate limit exceeded" {
+		t.Fatalf("rate limited api error = %+v, want 429 rate_limited", apiErr)
+	}
+}

@@ -43,6 +43,9 @@ if grep -qE -- '(-reconcile-enabled=|-require-telemetry=|-interference-weight=|-
   fail "default render must not hardcode extender override flags"
 fi
 grep -q 'type: Recreate' <<<"$default" || fail "extender Deployment must use Recreate rollout"
+if grep -q -- '-rate-limit-' <<<"$default"; then
+  fail "default render must omit -rate-limit flags"
+fi
 
 cfg="$(render --set config.existingConfigMap=extender-config)"
 grep -q -- '-config=/etc/gpu-reconcile/config.json' <<<"$cfg" || fail "config flag missing"
@@ -224,6 +227,27 @@ grep -q 'command:.*serve' <<<"$admission" || fail "admission serve command missi
 if grep -q -- '-form-policy=' <<<"$admission"; then
   fail "default admission render must omit -form-policy"
 fi
+if grep -q -- '-rate-limit-' <<<"$admission"; then
+  fail "default admission render must omit -rate-limit flags"
+fi
+admission_rate_limited="$(render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token --set admission.rateLimit.perSecond=2.5 --set admission.rateLimit.burst=4)"
+grep -q -- '-rate-limit-per-second=2.5' <<<"$admission_rate_limited" || fail "admission rate limit per-second flag missing"
+grep -q -- '-rate-limit-burst=4' <<<"$admission_rate_limited" || fail "admission rate limit burst flag missing"
+admission_rate_burst_only="$(render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token --set admission.rateLimit.burst=3)"
+grep -q -- '-rate-limit-per-second=0' <<<"$admission_rate_burst_only" || fail "admission burst-only rate limit missing zero per-second flag"
+grep -q -- '-rate-limit-burst=3' <<<"$admission_rate_burst_only" || fail "admission burst-only rate limit burst flag missing"
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set admission.allowUnauthenticated=true --set admission.rateLimit.perSecond=1 --set admission.rateLimit.burst=1 >/dev/null 2>&1; then
+  fail "admission.rateLimit must require authenticated callers"
+fi
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token --set admission.rateLimit.perSecond=-1 --set admission.rateLimit.burst=1 >/dev/null 2>&1; then
+  fail "admission.rateLimit must reject negative perSecond"
+fi
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token --set admission.rateLimit.perSecond=1 >/dev/null 2>&1; then
+  fail "admission.rateLimit must require positive burst when enabled"
+fi
+if render --set admission.rateLimit.perSecond=1 --set admission.rateLimit.burst=1 >/dev/null 2>&1; then
+  fail "extender mode must reject admission.rateLimit"
+fi
 admission_strict="$(render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token --set admission.formPolicy=strict)"
 grep -q -- '-form-policy=strict' <<<"$admission_strict" || fail "admission.formPolicy=strict flag missing"
 if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token --set admission.formPolicy=bogus >/dev/null 2>&1; then
@@ -393,6 +417,15 @@ grep -Fq -- '-telemetry-snapshot=/etc/gpu/snapshot.json' <<<"$etcd" || fail "adm
 if grep -Fq -- '-form-policy=' <<<"$etcd"; then
   fail "default admission etcd render must omit -form-policy"
 fi
+if grep -Fq -- '-rate-limit-' <<<"$etcd"; then
+  fail "default admission etcd render must omit -rate-limit flags"
+fi
+etcd_rate_limited="$(render "${etcd_req[@]}" \
+  --set 'admission.etcd.endpoints[0]=https://etcd-0:2379' \
+  --set admission.rateLimit.perSecond=5 \
+  --set admission.rateLimit.burst=10)"
+grep -Fq -- '-rate-limit-per-second=5' <<<"$etcd_rate_limited" || fail "admission etcd rate limit per-second flag missing"
+grep -Fq -- '-rate-limit-burst=10' <<<"$etcd_rate_limited" || fail "admission etcd rate limit burst flag missing"
 etcd_strict="$(render "${etcd_req[@]}" \
   --set 'admission.etcd.endpoints[0]=https://etcd-0:2379' \
   --set admission.formPolicy=strict)"

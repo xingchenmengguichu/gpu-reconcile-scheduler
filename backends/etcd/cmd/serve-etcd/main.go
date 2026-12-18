@@ -58,6 +58,8 @@ func run(args []string, stderr io.Writer) int {
 	tlsKey := fs.String("tls-key", "", "TLS key file; requires -tls-cert")
 	authToken := fs.String("auth-token", os.Getenv("ADMISSION_AUTH_TOKEN"), "shared bearer token; empty disables authentication")
 	authConfig := fs.String("auth-config", "", "JSON file with named callers {name,token,tenants}; replaces -auth-token")
+	rateLimitPerSecond := fs.Float64("rate-limit-per-second", 0, "opt-in per-credential in-memory token refill rate; zero with burst zero disables")
+	rateLimitBurst := fs.Int("rate-limit-burst", 0, "opt-in per-credential token bucket burst capacity; zero with per-second zero disables")
 	if err := fs.Parse(args); err != nil {
 		if err == flag.ErrHelp {
 			return 0
@@ -67,6 +69,11 @@ func run(args []string, stderr io.Writer) int {
 	formPolicyValue := feasibility.FormPolicy(*formPolicy)
 	if err := formPolicyValue.Validate(); err != nil {
 		fmt.Fprintf(stderr, "serve-etcd: -form-policy: %v\n", err)
+		return 2
+	}
+	rateLimit := admission.RateLimit{PerSecond: *rateLimitPerSecond, Burst: *rateLimitBurst}
+	if err := rateLimit.Validate(); err != nil {
+		fmt.Fprintf(stderr, "serve-etcd: -rate-limit-per-second/-rate-limit-burst: %v\n", err)
 		return 2
 	}
 	endpoints := splitEndpoints(*endpointsFlag)
@@ -143,6 +150,10 @@ func run(args []string, stderr io.Writer) int {
 		}
 		callers = loaded
 	}
+	if rateLimit.Enabled() && *authToken == "" && len(callers) == 0 {
+		fmt.Fprintln(stderr, "serve-etcd: -rate-limit-per-second/-rate-limit-burst requires -auth-token or -auth-config")
+		return 2
+	}
 	etcdTLS, err := loadEtcdTLS(*etcdCA, *etcdCert, *etcdKey)
 	if err != nil {
 		fmt.Fprintf(stderr, "serve-etcd: %v\n", err)
@@ -196,6 +207,7 @@ func run(args []string, stderr io.Writer) int {
 		AllowRequestCards: *allowRequestCards,
 		Token:             *authToken,
 		Callers:           callers,
+		RateLimit:         rateLimit,
 		TLSCert:           *tlsCert,
 		TLSKey:            *tlsKey,
 		IdleAfterMillis:   idleAfter.Milliseconds(),

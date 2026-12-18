@@ -131,6 +131,14 @@ admission:
   # Admission mode refuses to render without auth.existingSecret or
   # admission.authConfigSecret unless this explicit unsafe opt-out is set.
   allowUnauthenticated: false
+  # Optional opt-in per-credential in-memory token-bucket rate limit for
+  # authenticated API routes. Both values default to 0 (disabled), which omits
+  # the -rate-limit flags. Requires auth.existingSecret or
+  # admission.authConfigSecret. State is per process, resets on restart, and is
+  # per replica in etcd mode; it does not replace external rate controls.
+  rateLimit:
+    perSecond: 0
+    burst: 0
   # Trusted card snapshots; one is required in admission mode. Mount the path
   # with extraVolumes/extraVolumeMounts. snapshotPath and snapshotDir are
   # mutually exclusive.
