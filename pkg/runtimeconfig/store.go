@@ -23,6 +23,9 @@ var ErrRevisionConflict = errors.New("runtimeconfig: revision conflict")
 // maxAuditReasonBytes bounds the optional operator note stored per audit entry.
 const maxAuditReasonBytes = 200
 
+// maxAuditActorBytes bounds the authenticated actor name stored per audit entry.
+const maxAuditActorBytes = 64
+
 // State is the runtime configuration visible to the service.
 type State struct {
 	ReconcileEnabled bool            `json:"reconcile_enabled"`
@@ -148,17 +151,20 @@ func (s *Store) Update(patch Patch, actor string, nowMillis int64) (State, error
 // UpdateWithOptions validates and applies a patch with optional revision
 // precondition and audit note. A non-nil ExpectedRevision that differs from the
 // current revision returns an error wrapping ErrRevisionConflict before any
-// validation or mutation. UpdateWithOptions is concurrency-safe: the revision
-// check, mutation, and audit append happen under one lock.
+// validation or mutation. The actor must be 1..maxAuditActorBytes printable
+// ASCII bytes without whitespace; invalid actors are rejected before any
+// mutation or audit append so callers cannot pollute audit attribution.
+// UpdateWithOptions is concurrency-safe: the revision check, mutation, and
+// audit append happen under one lock.
 func (s *Store) UpdateWithOptions(patch Patch, actor string, nowMillis int64, opts UpdateOptions) (State, error) {
-	if actor == "" {
-		actor = "unknown"
-	}
 	reason := sanitizeReason(opts.Reason)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if opts.ExpectedRevision != nil && *opts.ExpectedRevision != s.state.Revision {
 		return s.state, fmt.Errorf("%w: expected revision %d, current %d", ErrRevisionConflict, *opts.ExpectedRevision, s.state.Revision)
+	}
+	if err := validateActor(actor); err != nil {
+		return s.state, err
 	}
 
 	previous := s.state
@@ -262,6 +268,21 @@ func sanitizeReason(reason string) string {
 		cut = i + size
 	}
 	return strings.TrimSpace(reason[:cut])
+}
+
+// validateActor validates the audit actor name: non-empty printable ASCII
+// without whitespace or control characters, bounded to maxAuditActorBytes.
+// Invalid values fail closed instead of being stored or defaulted.
+func validateActor(actor string) error {
+	if len(actor) == 0 || len(actor) > maxAuditActorBytes {
+		return fmt.Errorf("runtimeconfig: actor must be 1..%d printable ASCII bytes without whitespace", maxAuditActorBytes)
+	}
+	for i := 0; i < len(actor); i++ {
+		if actor[i] < 0x21 || actor[i] > 0x7e {
+			return fmt.Errorf("runtimeconfig: actor must contain only printable ASCII characters without whitespace")
+		}
+	}
+	return nil
 }
 
 func finiteWeight(v float64) bool {
