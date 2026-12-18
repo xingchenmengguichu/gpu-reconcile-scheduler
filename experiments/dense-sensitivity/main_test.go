@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/sha256"
 	"encoding/csv"
 	"encoding/hex"
@@ -115,6 +116,36 @@ func TestFrozenCriteria(t *testing.T) {
 				t.Errorf("H3b failed at cards=%d hold=%d: %d < %d", cards, hold, low.onStarted, high.onStarted)
 			}
 		}
+	}
+}
+
+// TestRepeatArtifactMatchesFrozen pins the checked-in second-run CSV to the
+// frozen base hash and checks byte equality. It does not rewrite the base file
+// or its existing frozen test.
+func TestRepeatArtifactMatchesFrozen(t *testing.T) {
+	const wantSHA = "4757aef7c35007c7d0aaca39bd4ca3ace296bd6b530c4837f2d74d4e1bfa9941"
+	base, err := os.ReadFile("data/dense-sensitivity.csv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	repeat, err := os.ReadFile("data/dense-sensitivity-repeat.csv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range []struct {
+		path string
+		data []byte
+	}{
+		{"data/dense-sensitivity.csv", base},
+		{"data/dense-sensitivity-repeat.csv", repeat},
+	} {
+		sum := sha256.Sum256(file.data)
+		if got := hex.EncodeToString(sum[:]); got != wantSHA {
+			t.Fatalf("%s SHA-256 = %s; want %s", file.path, got, wantSHA)
+		}
+	}
+	if !bytes.Equal(base, repeat) {
+		t.Fatal("frozen CSV and repeat CSV differ")
 	}
 }
 

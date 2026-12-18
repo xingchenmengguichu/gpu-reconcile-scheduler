@@ -1,0 +1,14 @@
+{
+  "schema": "artifactmeta/v1",
+  "artifact_path": "experiments/dense-sensitivity/data/dense-sensitivity-repeat.csv",
+  "artifact_sha256": "4757aef7c35007c7d0aaca39bd4ca3ace296bd6b530c4837f2d74d4e1bfa9941",
+  "source_commit": "24aefa128c1cd19f823bce6e499d89ffc6b53cfd",
+  "working_tree_state": "dirty",
+  "generated_at": "2026-12-18T07:55:17Z",
+  "command": "go run ./experiments/dense-sensitivity -out experiments/dense-sensitivity/data/dense-sensitivity-repeat.csv",
+  "runner": "experiments/dense-sensitivity",
+  "go_version": "go1.27.5",
+  "goos": "windows",
+  "goarch": "amd64",
+  "cpu": "Intel64 Family 6 Model 186 Stepping 2, GenuineIntel"
+}

@@ -27,7 +27,7 @@ The baseline for the Packing comparison is the gate plus score with Packing weig
 Validity checks passed:
 
 - V0: the center cell reproduces the published dense row (declared failures 8,690; gate and scored failures zero; Packing off peak slice 90.9% and memory 93.3%; Packing on 91.1% and 93.5%).
-- V1: the repeat run is byte-identical. CSV SHA-256: `4757aef7c35007c7d0aaca39bd4ca3ace296bd6b530c4837f2d74d4e1bfa9941`. The raw 27-row CSV is `experiments/dense-sensitivity/data/dense-sensitivity.csv`.
+- V1: the repeat run is byte-identical. Both CSV SHA-256: `4757aef7c35007c7d0aaca39bd4ca3ace296bd6b530c4837f2d74d4e1bfa9941`. The frozen 27-row CSV is `experiments/dense-sensitivity/data/dense-sensitivity.csv`; the checked-in second-run CSV is `experiments/dense-sensitivity/data/dense-sensitivity-repeat.csv`.
 
 All 27 cells (every path starts 5,000; gate failures, Packing-off failures, and Packing-on failures are zero in every cell). The table rounds peaks to one decimal and deltas to three; the CSV keeps three decimals for every float field.
 
@@ -84,8 +84,9 @@ Reading:
 
 ## Provenance notes
 
-- The current frozen CSV was last updated in commit `386b5bb` (2026-12-17) and is pinned by `TestFrozenCriteria` (SHA-256 `4757aef7c35007c7d0aaca39bd4ca3ace296bd6b530c4837f2d74d4e1bfa9941`). This deterministic simulator CSV has no wall-clock or host-measurement fields.
-- Validity check V1 (two consecutive byte-identical runs) was checked during the registered sweep, but a separate repeat CSV is not checked into `data/`; adding one requires a genuine rerun and remains open under G-101 (see [ADR 0005](../docs/adr/0005-local-gap-scope.md), Proposed). Do not copy the current file as a repeat artifact. The CSV has no commit/date/environment columns; changing its bytes would invalidate the pinned hash.
+- The frozen base CSV was last updated in commit `386b5bb` (2026-12-17) and is pinned by `TestFrozenCriteria` (SHA-256 `4757aef7c35007c7d0aaca39bd4ca3ace296bd6b530c4837f2d74d4e1bfa9941`). This deterministic simulator CSV has no wall-clock or host-measurement fields.
+- A separate second-run repeat CSV was generated on 2026-12-18 (07:51:48Z-07:52:09Z) with `go run ./experiments/dense-sensitivity -out experiments/dense-sensitivity/data/dense-sensitivity-repeat.csv` on go1.27.5, windows/amd64, Intel64 Family 6 Model 186 Stepping 2, GenuineIntel. It is byte-identical to the frozen base (SHA-256 `4757aef7c35007c7d0aaca39bd4ca3ace296bd6b530c4837f2d74d4e1bfa9941`) and is checked in at `experiments/dense-sensitivity/data/dense-sensitivity-repeat.csv` with sidecar `experiments/dense-sensitivity/data/dense-sensitivity-repeat.csv.meta.json`. The sidecar (`artifactmeta/v1`, generated 2026-12-18T07:55:17Z) records the artifact hash, command/runner, Go/OS/architecture/CPU, source commit `24aefa128c1cd19f823bce6e499d89ffc6b53cfd`, and `working_tree_state: dirty` because the repeat artifact and accompanying local changes were uncommitted when the sidecar was captured. The frozen base file and its pinned hash were not changed. The CSV has no commit/date/environment columns.
+- Validity check V1 is now covered by the checked-in repeat artifact and `TestRepeatArtifactMatchesFrozen`, in addition to the existing frozen criteria test. The DRA 1.35 raw-log refresh and durable observability raw-log storage remain open under G-101 (see [ADR 0005](../docs/adr/0005-local-gap-scope.md), Proposed).
 
 ## Boundary
 
@@ -101,7 +102,9 @@ Reading:
 
 ```bash
 go run ./experiments/dense-sensitivity -out experiments/dense-sensitivity/data/dense-sensitivity.csv
-go test ./experiments/dense-sensitivity -run TestFrozenCriteria -v
+go run ./experiments/dense-sensitivity -out experiments/dense-sensitivity/data/dense-sensitivity-repeat.csv
+sha256sum experiments/dense-sensitivity/data/dense-sensitivity.csv experiments/dense-sensitivity/data/dense-sensitivity-repeat.csv
+go test ./experiments/dense-sensitivity -run 'TestFrozenCriteria|TestRepeatArtifactMatchesFrozen' -v
 ```
 
-The first command rewrites the 27-row CSV; the second checks the frozen criteria, the center cell, and the verdict counts against the committed file.
+The first two commands produce the frozen and repeat 27-row CSVs; the hashes and bytes must match. `TestFrozenCriteria` checks the frozen criteria, the center cell, and the verdict counts against the committed base file; `TestRepeatArtifactMatchesFrozen` pins the repeat hash and byte equality without rewriting the base file.
