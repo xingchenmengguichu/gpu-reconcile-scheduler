@@ -129,11 +129,7 @@ func (s *Store) encodePersistedLocked(state State, audit []AuditEntry) ([]byte, 
 			Changes:  make([]persistedChangeOut, 0, len(entry.Changes)),
 		}
 		for _, change := range entry.Changes {
-			out.Changes = append(out.Changes, persistedChangeOut{
-				Field: change.Field,
-				Old:   change.Old,
-				New:   change.New,
-			})
+			out.Changes = append(out.Changes, persistedChangeOut(change))
 		}
 		doc.Audit = append(doc.Audit, out)
 	}

@@ -46,7 +46,7 @@ single-node engineering smoke, not a real-cluster, MIG, real-OOM, or HA proof.
   `gpu-reconcile/memory-mib: "1024"` and `gpu-too-big` with `"999999"`, both
   requesting one `nvidia.com/gpu`.
 - The runnable manifests and runner are in
-  [experiments/k3s-gpu-smoke](../experiments/k3s-gpu-smoke/README.md); the
+  `experiments/k3s-gpu-smoke/README.md`; the
   checked-in sample files are sanitized excerpts with strict `artifactmeta/v1`
   sidecars.
 
@@ -103,8 +103,8 @@ go test ./test/provenance
 ```
 
 The runner assumes an existing single-node k3s node with NVIDIA runtime and
-device-plugin time-slicing (preconditions are listed in the
-[experiment README](../experiments/k3s-gpu-smoke/README.md)). It skips cleanly
+device-plugin time-slicing (preconditions are listed in
+`experiments/k3s-gpu-smoke/README.md`). It skips cleanly
 with exit 0 when a prerequisite is absent; `REQUIRE_K3S_GPU=1` makes a skip
 fail. A full pass prints `k3s-gpu-smoke: passed`. `go test ./test/provenance`
 verifies the sanitized sample hashes/sidecars and the evidence pin.
