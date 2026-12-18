@@ -57,7 +57,12 @@ snapshot ingestion. `-admin-ingest-token` (environment
 `EXTENDER_ADMIN_INGEST_TOKEN`) is an optional ingest-only token that requires
 `-admin-addr`; without it the admin token also accepts telemetry. Add
 `-admin-tls-cert`/`-admin-tls-key` together with `-admin-addr` to serve that
-listener over TLS (the default remains HTTP).
+listener over TLS (the default remains HTTP); add `-admin-client-ca <pem>` with
+those TLS flags to require and verify a client certificate (mTLS, opt-in).
+`-runtime-config-file <path>` optionally persists runtime configuration to a
+single-writer strict JSON file loaded at startup (default empty keeps
+process-local state; corrupt/invalid files fail startup; no cross-process lock
+or multi-replica consistency).
 
 `-admin-auth-config <path>` loads a strict static named-identity JSON file at
 startup: `{"identities":[{"name":"ops","role":"operator","token":"..."}]}`. It
@@ -67,7 +72,11 @@ are `viewer` (GET `/admin/config`, `/admin/overview`, `/admin/audit`), `operator
 (viewer plus PUT `/admin/config`), `ingest` (POST `/admin/telemetry` only), and
 `admin` (all admin routes). Unknown roles, empty/duplicate names or tokens,
 reserved names (`admin`, `ingest`, `unknown`, `startup`), oversized values, unknown
-fields, and trailing JSON fail startup without echoing tokens. Audit entries
+fields, and trailing JSON fail startup without echoing tokens. An `ingest`
+identity may also set `"nodes":["node-a","node-b"]` to restrict telemetry
+ingestion to valid node names; duplicates, empty lists, invalid names, and
+`nodes` on other roles fail startup, and an out-of-scope node returns 403 while
+legacy/unscoped tokens keep all-node compatibility. Audit entries
 use the identity name (legacy admin is `admin`); overview includes `form_policy`
 and `access: {"role":"...","can_write":bool}`. Helm values
 `admin.authConfigSecret`/`admin.authConfigKey`/`admin.authConfigMountPath` mount
@@ -117,8 +126,10 @@ max age, gate switch, scoring weights, optional form policy, and optional
 topology policy; explicit flags win per field over the file. Helm `extender.*`
 values render the corresponding flags, with `extraArgs` appended last. Runtime
 base-weight/gate changes after startup go through the operator console's
-`/admin/config` and are process-local, not a file reload; topology policy and
-`form_policy` are startup inputs. `cluster.*` and
+`/admin/config` and are process-local and reset on restart unless
+`-runtime-config-file` is configured; the file is loaded at startup and takes
+precedence over startup weight/gate overrides (single-writer only). Topology
+policy and `form_policy` remain startup inputs. `cluster.*` and
 `telemetry.sample_interval` are documented/offline configuration fields, not
 consumed by the HTTP extender or admission service at runtime. `topology
 validate -file topology.json` validates the strict topology declaration (and
@@ -247,6 +258,10 @@ loop runs on `-interval` (default `30s`). Flags:
   `ErrWriterBusy` reason instead of blocking the request; `0` restores
   indefinite waiting. `/readyz` keeps its separate 2s readiness probe timeout.
 - `-tls-cert` and `-tls-key`: optional TLS, required together.
+- `-client-ca <pem>`: optional client CA bundle; requires `-tls-cert` and
+  `-tls-key` and makes the admission listener require and verify a client
+  certificate (mTLS). Off by default; client certificates do not replace bearer
+  authentication, and kubelet HTTP probes cannot present client certificates.
 - `-auth-token` (default `ADMISSION_AUTH_TOKEN`): optional shared bearer token.
   Empty disables authentication; API and status routes require
   `Authorization: Bearer <token>` when set. `/metrics`, `/healthz`, and `/readyz`

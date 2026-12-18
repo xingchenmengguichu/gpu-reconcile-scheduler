@@ -16,6 +16,20 @@
 {{- $ownershipFile := "" }}
 {{- if $ownership.file }}{{- $ownershipFile = trim (toString $ownership.file) }}{{- end }}
 {{- if $ownershipFile }}{{- $ownershipFile = clean $ownershipFile }}{{- end }}
+{{- $adminRuntimeConfigFile := "" }}
+{{- if .Values.admin.runtimeConfigFile }}{{- $adminRuntimeConfigFile = clean (trim (toString .Values.admin.runtimeConfigFile)) }}{{- end }}
+{{- $adminRuntimeConfig := .Values.admin.runtimeConfig | default dict }}
+{{- $rawAdminRuntimeConfigMount := $adminRuntimeConfig.mountPath | default "/var/lib/gpu-reconcile/runtime-config" }}
+{{- $adminRuntimeConfigMountPath := clean (toString $rawAdminRuntimeConfigMount) }}
+{{- $adminRuntimeConfigEnabled := ne $adminRuntimeConfigFile "" }}
+{{- $adminClientCASecret := .Values.admin.tls.clientCASecret | default "" }}
+{{- $rawAdminClientCAMount := .Values.admin.tls.clientCAMountPath | default "/etc/extender-admin-client-ca" }}
+{{- $adminClientCAMountPath := clean (toString $rawAdminClientCAMount) }}
+{{- $adminClientCAKey := .Values.admin.tls.clientCAKey | default "ca.crt" | toString }}
+{{- $admissionClientCASecret := .Values.tls.clientCASecret | default "" }}
+{{- $rawAdmissionClientCAMount := .Values.tls.clientCAMountPath | default "/etc/gpu-reconcile/tls-client-ca" }}
+{{- $admissionClientCAMountPath := clean (toString $rawAdmissionClientCAMount) }}
+{{- $admissionClientCAKey := .Values.tls.clientCAKey | default "ca.crt" | toString }}
 {{- $rateLimit := .Values.admission.rateLimit | default dict }}
 {{- $rateLimitPerSecond := float64 0 }}
 {{- if not (kindIs "invalid" $rateLimit.perSecond) }}{{- $rateLimitPerSecond = float64 $rateLimit.perSecond }}{{- end }}
@@ -313,6 +327,104 @@
 {{- fail "admin.tls.secretName is required when admin.tls.enabled is true" }}
 {{- end }}
 {{- end }}
+{{- if $adminRuntimeConfigEnabled }}
+{{- if not .Values.admin.enabled }}
+{{- fail "admin.runtimeConfigFile requires admin.enabled=true" }}
+{{- end }}
+{{- if not (hasPrefix "/" $adminRuntimeConfigFile) }}
+{{- fail "admin.runtimeConfigFile must be an absolute path" }}
+{{- end }}
+{{- if or (eq $adminRuntimeConfigMountPath "") (not (hasPrefix "/" $adminRuntimeConfigMountPath)) }}
+{{- fail "admin.runtimeConfig.mountPath must be an absolute path" }}
+{{- end }}
+{{- if or (eq $adminRuntimeConfigFile $adminRuntimeConfigMountPath) (not (hasPrefix (printf "%s/" $adminRuntimeConfigMountPath) $adminRuntimeConfigFile)) }}
+{{- fail "admin.runtimeConfigFile must be under admin.runtimeConfig.mountPath" }}
+{{- end }}
+{{- if .Values.admin.tls.enabled }}
+{{- if or (eq $adminRuntimeConfigMountPath "/etc/extender-admin-tls") (hasPrefix "/etc/extender-admin-tls/" $adminRuntimeConfigMountPath) (hasPrefix (printf "%s/" $adminRuntimeConfigMountPath) "/etc/extender-admin-tls") }}
+{{- fail "admin.runtimeConfig.mountPath must not collide with the /etc/extender-admin-tls mount" }}
+{{- end }}
+{{- end }}
+{{- if .Values.tls.enabled }}
+{{- if or (eq $adminRuntimeConfigMountPath "/etc/extender-tls") (hasPrefix "/etc/extender-tls/" $adminRuntimeConfigMountPath) (hasPrefix (printf "%s/" $adminRuntimeConfigMountPath) "/etc/extender-tls") }}
+{{- fail "admin.runtimeConfig.mountPath must not collide with the /etc/extender-tls mount" }}
+{{- end }}
+{{- end }}
+{{- if .Values.admin.authConfigSecret }}
+{{- if or (eq $adminRuntimeConfigMountPath $adminAuthMountPath) (hasPrefix (printf "%s/" $adminRuntimeConfigMountPath) $adminAuthMountPath) (hasPrefix (printf "%s/" $adminAuthMountPath) $adminRuntimeConfigMountPath) }}
+{{- fail "admin.runtimeConfig.mountPath must not collide with admin.authConfigMountPath" }}
+{{- end }}
+{{- end }}
+{{- if $useAdminTelemetryDir }}
+{{- $adminTelemetryClean := clean $adminTelemetryDir }}
+{{- if or (eq $adminRuntimeConfigMountPath $adminTelemetryClean) (hasPrefix (printf "%s/" $adminTelemetryClean) $adminRuntimeConfigMountPath) (hasPrefix (printf "%s/" $adminRuntimeConfigMountPath) $adminTelemetryClean) }}
+{{- fail "admin.runtimeConfig.mountPath must not collide with admin.telemetryDir" }}
+{{- end }}
+{{- end }}
+{{- if .Values.config.existingConfigMap }}
+{{- $configMountClean := clean .Values.config.mountPath }}
+{{- if or (eq $adminRuntimeConfigMountPath $configMountClean) (hasPrefix (printf "%s/" $configMountClean) $adminRuntimeConfigMountPath) (hasPrefix (printf "%s/" $adminRuntimeConfigMountPath) $configMountClean) }}
+{{- fail "admin.runtimeConfig.mountPath must not collide with config.mountPath" }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if $adminClientCASecret }}
+{{- if not .Values.admin.tls.enabled }}
+{{- fail "admin.tls.clientCASecret requires admin.tls.enabled=true" }}
+{{- end }}
+{{- if or (eq $adminClientCAMountPath "") (not (hasPrefix "/" $adminClientCAMountPath)) }}
+{{- fail "admin.tls.clientCAMountPath must be an absolute path" }}
+{{- end }}
+{{- if or (eq $adminClientCAKey "") (contains "/" $adminClientCAKey) (contains "\\" $adminClientCAKey) (eq $adminClientCAKey ".") (eq $adminClientCAKey "..") }}
+{{- fail "admin.tls.clientCAKey must be a single file name" }}
+{{- end }}
+{{- if or (eq $adminClientCAMountPath "/etc/extender-admin-tls") (hasPrefix "/etc/extender-admin-tls/" $adminClientCAMountPath) (hasPrefix (printf "%s/" $adminClientCAMountPath) "/etc/extender-admin-tls") }}
+{{- fail "admin.tls.clientCAMountPath must not collide with admin TLS mount" }}
+{{- end }}
+{{- if .Values.admin.authConfigSecret }}
+{{- if or (eq $adminClientCAMountPath $adminAuthMountPath) (hasPrefix (printf "%s/" $adminClientCAMountPath) $adminAuthMountPath) (hasPrefix (printf "%s/" $adminAuthMountPath) $adminClientCAMountPath) }}
+{{- fail "admin.tls.clientCAMountPath must not collide with admin.authConfigMountPath" }}
+{{- end }}
+{{- end }}
+{{- if $adminRuntimeConfigEnabled }}
+{{- if or (eq $adminClientCAMountPath $adminRuntimeConfigMountPath) (hasPrefix (printf "%s/" $adminClientCAMountPath) $adminRuntimeConfigMountPath) (hasPrefix (printf "%s/" $adminRuntimeConfigMountPath) $adminClientCAMountPath) }}
+{{- fail "admin.tls.clientCAMountPath must not collide with admin.runtimeConfig.mountPath" }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if $admissionClientCASecret }}
+{{- if not .Values.tls.enabled }}
+{{- fail "tls.clientCASecret requires tls.enabled=true" }}
+{{- end }}
+{{- if not .Values.admission.enabled }}
+{{- fail "tls.clientCASecret is only supported in admission mode" }}
+{{- end }}
+{{- if $etcdEnabled }}
+{{- fail "tls.clientCASecret is not supported in admission.etcd mode" }}
+{{- end }}
+{{- if or (eq $admissionClientCAMountPath "") (not (hasPrefix "/" $admissionClientCAMountPath)) }}
+{{- fail "tls.clientCAMountPath must be an absolute path" }}
+{{- end }}
+{{- if or (eq $admissionClientCAKey "") (contains "/" $admissionClientCAKey) (contains "\\" $admissionClientCAKey) (eq $admissionClientCAKey ".") (eq $admissionClientCAKey "..") }}
+{{- fail "tls.clientCAKey must be a single file name" }}
+{{- end }}
+{{- if or (eq $admissionClientCAMountPath "/etc/extender-tls") (hasPrefix "/etc/extender-tls/" $admissionClientCAMountPath) (hasPrefix (printf "%s/" $admissionClientCAMountPath) "/etc/extender-tls") }}
+{{- fail "tls.clientCAMountPath must not collide with the admission TLS mount" }}
+{{- end }}
+{{- if $mountPath }}
+{{- if or (eq $admissionClientCAMountPath $mountPath) (hasPrefix (printf "%s/" $mountPath) $admissionClientCAMountPath) (hasPrefix (printf "%s/" $admissionClientCAMountPath) $mountPath) }}
+{{- fail "tls.clientCAMountPath must not collide with admission.persistence.mountPath" }}
+{{- end }}
+{{- end }}
+{{- if .Values.admission.authConfigSecret }}
+{{- if or (eq $admissionClientCAMountPath $authConfigMountPath) (hasPrefix (printf "%s/" $authConfigMountPath) $admissionClientCAMountPath) (hasPrefix (printf "%s/" $admissionClientCAMountPath) $authConfigMountPath) }}
+{{- fail "tls.clientCAMountPath must not collide with admission.authConfigMountPath" }}
+{{- end }}
+{{- end }}
+{{- if and $admissionSnapshotPath (eq $admissionClientCAMountPath $admissionSnapshotPath) }}
+{{- fail "tls.clientCAMountPath must not equal admission.telemetry.snapshotPath" }}
+{{- end }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -452,6 +564,9 @@ spec:
             {{- if .Values.tls.enabled }}
             - -tls-cert=/etc/extender-tls/tls.crt
             - -tls-key=/etc/extender-tls/tls.key
+            {{- if $admissionClientCASecret }}
+            - -client-ca={{ $admissionClientCAMountPath }}/{{ $admissionClientCAKey }}
+            {{- end }}
             {{- end }}
           {{- else if .Values.admission.enabled }}
           # Single-writer journal-backed admission API. The journal volume stays
@@ -501,13 +616,17 @@ spec:
             {{- if .Values.tls.enabled }}
             - -tls-cert=/etc/extender-tls/tls.crt
             - -tls-key=/etc/extender-tls/tls.key
+            {{- if $admissionClientCASecret }}
+            - -client-ca={{ $admissionClientCAMountPath }}/{{ $admissionClientCAKey }}
+            {{- end }}
             {{- end }}
           {{- else }}
           # The extender reads flags, the optional -config file mounted from
           # config.existingConfigMap, and the admin listener. Explicit flags
           # win over the file per field. Precedence: binary defaults < config
           # file < flags rendered from extender.* < extraArgs (appended last).
-          # Runtime console edits stay process-local and reset on restart.
+          # Runtime console edits stay process-local and reset on restart unless
+          # admin.runtimeConfigFile persists them to a single-writer file.
           args:
             - -addr=:8080
             {{- if and .Values.telemetry.snapshotPath .Values.telemetry.snapshotDir }}
@@ -565,6 +684,12 @@ spec:
             {{- if .Values.admin.tls.enabled }}
             - -admin-tls-cert=/etc/extender-admin-tls/tls.crt
             - -admin-tls-key=/etc/extender-admin-tls/tls.key
+            {{- if $adminClientCASecret }}
+            - -admin-client-ca={{ $adminClientCAMountPath }}/{{ $adminClientCAKey }}
+            {{- end }}
+            {{- end }}
+            {{- if $adminRuntimeConfigEnabled }}
+            - -runtime-config-file={{ $adminRuntimeConfigFile }}
             {{- end }}
             {{- end }}
             {{- with .Values.extraArgs }}
@@ -606,7 +731,7 @@ spec:
           {{- end }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
-          {{- if or .Values.tls.enabled .Values.extraVolumeMounts .Values.config.existingConfigMap $useAdminTelemetryDir .Values.admin.tls.enabled .Values.admin.authConfigSecret (and .Values.admission.enabled (or (not $etcdEnabled) .Values.admission.authConfigSecret .Values.admission.etcd.tls.enabled)) }}
+          {{- if or .Values.tls.enabled .Values.extraVolumeMounts .Values.config.existingConfigMap $useAdminTelemetryDir .Values.admin.tls.enabled .Values.admin.authConfigSecret $adminRuntimeConfigEnabled $adminClientCASecret (and .Values.tls.enabled $admissionClientCASecret) (and .Values.admission.enabled (or (not $etcdEnabled) .Values.admission.authConfigSecret .Values.admission.etcd.tls.enabled)) }}
           volumeMounts:
             {{- if .Values.tls.enabled }}
             - name: tls
@@ -617,6 +742,20 @@ spec:
             - name: admin-tls
               mountPath: /etc/extender-admin-tls
               readOnly: true
+            {{- end }}
+            {{- if $adminClientCASecret }}
+            - name: admin-client-ca
+              mountPath: {{ $adminClientCAMountPath }}
+              readOnly: true
+            {{- end }}
+            {{- if and .Values.tls.enabled $admissionClientCASecret }}
+            - name: admission-client-ca
+              mountPath: {{ $admissionClientCAMountPath }}
+              readOnly: true
+            {{- end }}
+            {{- if $adminRuntimeConfigEnabled }}
+            - name: runtime-config
+              mountPath: {{ $adminRuntimeConfigMountPath }}
             {{- end }}
             {{- if .Values.admin.authConfigSecret }}
             - name: admin-auth-config
@@ -667,6 +806,27 @@ spec:
         - name: admin-tls
           secret:
             secretName: {{ required "admin.tls.secretName is required when admin.tls.enabled is true" .Values.admin.tls.secretName }}
+        {{- end }}
+        {{- if $adminClientCASecret }}
+        - name: admin-client-ca
+          secret:
+            secretName: {{ $adminClientCASecret }}
+            items:
+              - key: {{ $adminClientCAKey }}
+                path: {{ $adminClientCAKey }}
+        {{- end }}
+        {{- if and .Values.tls.enabled $admissionClientCASecret }}
+        - name: admission-client-ca
+          secret:
+            secretName: {{ $admissionClientCASecret }}
+            items:
+              - key: {{ $admissionClientCAKey }}
+                path: {{ $admissionClientCAKey }}
+        {{- end }}
+        {{- if $adminRuntimeConfigEnabled }}
+        - name: runtime-config
+          persistentVolumeClaim:
+            claimName: {{ $adminRuntimeConfig.existingClaim | default (printf "%s-runtime-config" (include "gpu-reconcile-scheduler.fullname" .)) }}
         {{- end }}
         {{- if .Values.admin.authConfigSecret }}
         - name: admin-auth-config
