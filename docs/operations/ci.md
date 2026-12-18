@@ -269,7 +269,9 @@ the tag (unless `--skip-dev` is explicitly approved for a hotfix). It then runs
 requiring the tag or remote refs and is what `release-dry-run.yml` uses.
 
 `hack/build-images.sh` is the single source of the image list (`extender`,
-`partition`, `dra-driver`); `--list` prints it. For `OUTPUT=oci` it builds the
+`dra-driver`); `--list` prints it. The partition planner (`plugins/partition`)
+is planner-only and excluded from the image list and release archive/SBOM/
+signing path. For `OUTPUT=oci` it builds the
 multi-arch archive and a single-platform `linux/amd64` archive per image that
 syft can scan (`SBOM_ARCHIVES=1`). `REQUIRE_DOCKER=1` makes missing Docker or
 missing image inputs fail instead of skipping. `hack/verify-release-sboms.sh`

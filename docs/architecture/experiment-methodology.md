@@ -147,7 +147,7 @@ hardware, and must use the same metric definitions.
   not present a summary as a raw transcript. The observability workflow uploads
   `observability-smoke.log` as the `observability-live-logs` artifact; the page
   currently summarizes it (G-101).
-- Proposed scope is in [ADR 0005](../adr/0005-local-gap-scope.md) (Proposed);
-  G-101 remains open until the DRA 1.35 excerpt, dense repeat artifacts, metadata
-  fields/sidecars, and durable raw-log capture are refreshed or provided by
-  genuine runs.
+- Accepted scope is in [ADR 0005](../adr/0005-local-gap-scope.md) (Accepted);
+  G-101 remains open until the DRA 1.35 excerpt and durable raw-log capture are
+  refreshed or provided by genuine runs (dense repeats and metadata sidecars
+  landed in ADR 0008).

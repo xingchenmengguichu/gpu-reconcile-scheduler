@@ -3,10 +3,10 @@
 Status: **planner prototype; DRA ResourceSlice and CDI preparation are not implemented**. The command reads a card and pod inventory, plans a first-fit
 placement for the group, and prints the plan. It is not a device plugin.
 Scope is planner-only per [ADR 0005](../../docs/adr/0005-local-gap-scope.md)
-(Proposed, G-99 open): release tooling can currently build a partition image
-from this command, but it is not a deployable runtime component; removing it
-from the release image list or explicitly labeling it prototype-only remains an
-open owner follow-up.
+(Accepted 2026-12-18): the command is not in the release image list
+(`hack/build-images.sh`), is not archived, SBOMed, signed, or published as a
+release image, and is not a deployable runtime component. Run it from source
+with `go run` or run its tests with `go test ./plugins/partition`.
 
 ## Run
 

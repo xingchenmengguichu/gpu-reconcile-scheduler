@@ -11,7 +11,7 @@ new contributor who knows Go but has not seen this repository.
 | `pkg/` | The public library surface. Each subdirectory is one Go package | Yes |
 | `internal/` | Private implementation used by the CLI and MCP server | No, by the Go toolchain |
 | `api/` | Wire types shared by the HTTP API and adapters | Yes |
-| `plugins/` | Adapter artifacts: the partition planner binary, the tagged kube-scheduler adapter, and the nested-module DRA driver | Depends on the plugin; see below |
+| `plugins/` | Adapter artifacts: the planner-only partition command, the tagged kube-scheduler adapter, and the nested-module DRA driver | Depends on the plugin; see below |
 | `backends/` | Nested storage backend modules; `backends/etcd` implements the linearizable lease snapshot backend without adding etcd dependencies to the root module | No; nested module |
 | `deploy/` | Helm, Kustomize, container files, dashboards, local observability stack | No |
 | `test/` | Contract, dashboard, provenance, and end-to-end tests | No |
@@ -38,8 +38,10 @@ which prevents other modules from importing the library packages and breaks
 `go install ./cmd/...`.
 
 `plugins/partition/main.go` is the one intentional executable outside `cmd/`.
-It is a plugin artifact with its own image target, not a CLI subcommand. The
-layout guard allows it and the README in that directory explains its scope.
+It is a planner-only command, not a CLI subcommand or release image target: it
+is excluded from `hack/build-images.sh` and the release artifact path, while
+its source, tests, and planner documentation remain. The layout guard allows it
+and the README in that directory explains its scope.
 
 `plugins/kube-scheduler` and `plugins/dra-driver` are nested Go modules with
 their own commands (`cmd/dra-driver` for the DRA driver). They carry Kubernetes
@@ -105,7 +107,7 @@ contract is `api/protocol`; the domain contract is `pkg/model`.
 | A change to the seven interfaces | `pkg/model/interfaces.go` plus an RFC |
 | A new CLI subcommand or flag | `internal/cli/`, then register it in `internal/cli/cli.go` |
 | A new wire field | `api/protocol/types.go`; keep the JSON backward-compatible pre-1.0 |
-| A new adapter or plugin binary | `plugins/<name>/` with its own README and image target |
+| A new adapter or plugin binary | `plugins/<name>/` with its own README and, if it is a release artifact, an image target in `hack/build-images.sh` |
 | An executable CLI | `cmd/` only if it is the main binary; otherwise a `plugins/` artifact |
 | A public claim | `evidence/<claim>.md` with Claim, Setup, Result, Boundary, Reproduce |
 | A verification rule | `hack/verify-*.sh` and the CI `repository guards` job |
