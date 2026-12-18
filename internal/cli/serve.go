@@ -40,6 +40,7 @@ func runServe(args []string, stderr io.Writer) int {
 	operationTimeout := fs.Duration("operation-timeout", 5*time.Second, "bound ordinary store operations waiting for locks; 0 waits indefinitely")
 	tlsCert := fs.String("tls-cert", "", "TLS certificate file; requires -tls-key")
 	tlsKey := fs.String("tls-key", "", "TLS key file; requires -tls-cert")
+	clientCA := fs.String("client-ca", "", "PEM CA bundle for verifying client certificates; requires -tls-cert and -tls-key")
 	authToken := fs.String("auth-token", os.Getenv("ADMISSION_AUTH_TOKEN"), "shared bearer token; empty disables authentication")
 	authConfig := fs.String("auth-config", "", "JSON file with named callers {name,token,tenants}; replaces -auth-token")
 	rateLimitPerSecond := fs.Float64("rate-limit-per-second", 0, "opt-in per-credential in-memory token refill rate; zero with burst zero disables")
@@ -65,6 +66,7 @@ func runServe(args []string, stderr io.Writer) int {
 	*ownershipFile = cleanCLIPath(*ownershipFile)
 	*tlsCert = cleanCLIPath(*tlsCert)
 	*tlsKey = cleanCLIPath(*tlsKey)
+	*clientCA = cleanCLIPath(*clientCA)
 	if *journal == "" {
 		fmt.Fprintln(stderr, "serve: -journal is required")
 		return 2
@@ -87,6 +89,10 @@ func runServe(args []string, stderr io.Writer) int {
 	}
 	if (*tlsCert == "") != (*tlsKey == "") {
 		fmt.Fprintln(stderr, "serve: both -tls-cert and -tls-key are required for TLS")
+		return 2
+	}
+	if *clientCA != "" && (*tlsCert == "" || *tlsKey == "") {
+		fmt.Fprintln(stderr, "serve: -client-ca requires -tls-cert and -tls-key")
 		return 2
 	}
 	if *margin < 0 {
@@ -217,6 +223,7 @@ func runServe(args []string, stderr io.Writer) int {
 		Audit:             audit,
 		TLSCert:           *tlsCert,
 		TLSKey:            *tlsKey,
+		ClientCA:          *clientCA,
 		IdleAfterMillis:   idleAfter.Milliseconds(),
 		RetentionMillis:   retention.Milliseconds(),
 		Interval:          *interval,

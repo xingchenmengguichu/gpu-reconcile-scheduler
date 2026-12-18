@@ -2,6 +2,7 @@ package admission
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"log"
@@ -36,9 +37,13 @@ type ServerOptions struct {
 	RateLimit RateLimit
 	// Audit optionally persists append-only decision, lifecycle, reclaim, and
 	// compaction events.
-	Audit           *AuditLog
-	TLSCert         string
-	TLSKey          string
+	Audit   *AuditLog
+	TLSCert string
+	TLSKey  string
+	// ClientCA optionally points to a PEM CA bundle used to require and verify
+	// a client certificate. It requires TLSCert and TLSKey. Empty preserves
+	// server-only TLS behavior.
+	ClientCA        string
 	IdleAfterMillis int64
 	// RetentionMillis enables terminal-lease compaction for leases whose
 	// EndMillis is strictly before now - RetentionMillis. Zero disables it.
@@ -76,6 +81,9 @@ func (o ServerOptions) validate() error {
 	}
 	if (o.TLSCert == "") != (o.TLSKey == "") {
 		return fmt.Errorf("admission: TLS certificate and key are required together")
+	}
+	if o.ClientCA != "" && o.TLSCert == "" {
+		return fmt.Errorf("admission: -client-ca requires -tls-cert and -tls-key")
 	}
 	if o.Token != "" && len(o.Callers) > 0 {
 		return fmt.Errorf("admission: token and callers are mutually exclusive")
@@ -247,6 +255,14 @@ func Run(ctx context.Context, opts ServerOptions) error {
 	if err := opts.validate(); err != nil {
 		return err
 	}
+	var tlsConfig *tls.Config
+	if opts.TLSCert != "" {
+		loaded, err := serverTLSConfig(opts.TLSCert, opts.TLSKey, opts.ClientCA)
+		if err != nil {
+			return fmt.Errorf("admission: %w", err)
+		}
+		tlsConfig = loaded
+	}
 	if err := opts.Store.SetOperationTimeout(opts.OperationTimeout); err != nil {
 		return err
 	}
@@ -299,13 +315,14 @@ func Run(ctx context.Context, opts ServerOptions) error {
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      opts.writeTimeout(),
 		IdleTimeout:       60 * time.Second,
+		TLSConfig:         tlsConfig,
 	}
 	serveErr := make(chan error, 1)
 	go func() {
 		var err error
-		if opts.TLSCert != "" {
+		if tlsConfig != nil {
 			log.Printf("admission listening on %s (TLS)", opts.Addr)
-			err = srv.ListenAndServeTLS(opts.TLSCert, opts.TLSKey)
+			err = srv.ListenAndServeTLS("", "")
 		} else {
 			log.Printf("admission listening on %s", opts.Addr)
 			err = srv.ListenAndServe()

@@ -69,7 +69,7 @@ Out of scope:
 - The sensitive scan and naming guard run in CI. A hit fails the job and blocks the merge.
 - Dependencies stay minimal. The core module has no third-party dependency; a new dependency needs an RFC.
 - Workflow actions are pinned to full commit SHAs with trailing version comments, verified by `hack/verify-action-pins.sh` and updated through Dependabot; all scanned external image references are digest-pinned and verified by `hack/verify-image-pins.sh`, and the release environment reviewer is configured. G-97 is closed; this is not a security certification.
-- Images use a minimal base and run as a non-root user. Releases publish source, extender, and partition SBOMs plus signed OCI archives.
+- Images use a minimal base and run as a non-root user. Releases publish source, extender, and DRA-driver SBOMs plus signed OCI archives; the partition planner is planner-only and not a release image.
 - The release workflow signs the checksums file and the image archives with cosign and attaches the SBOM and signature bundles to the release. Verify them before deploying; the bundle is a Sigstore JSON file that `cosign verify-blob` can consume.
 - Dependency and vulnerability scans (`govulncheck`, CodeQL, dependency review, Scorecard) run in `.github/workflows/` on the public repository.
 

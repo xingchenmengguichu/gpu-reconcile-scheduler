@@ -1,6 +1,6 @@
 # Registry and release readiness checklist (owner-gated)
 
-> Status: v0.0.7 published without registry push ｜ last updated: 2026-12-17.
+> Status: v0.0.7 published without registry push ｜ last updated: 2026-12-18.
 >
 > This page prepares G-07. The owner approved and the repository published
 > v0.0.7 as a GitHub Release without a registry push on 2026-12-17. Do not push
@@ -19,18 +19,21 @@ digest, and supporting digest values is a separate owner-approved chart
 change.
 
 The collector image is not in the release path (G-07 owner-gated). The release
-workflow builds the extender, partition, and DRA-driver images via
+workflow builds the extender and DRA-driver images via
 `hack/build-images.sh` (the single image-list source) as multi-arch OCI
 archives plus single-platform `linux/amd64` archives for per-image SBOMs,
 generates source and per-image SPDX SBOMs, writes a complete release manifest
-and checksums, and signs all image archives plus `checksums.txt`. The chart
-fails fast if `collector.enabled=true` without an explicit
+and checksums, and signs all image archives plus `checksums.txt`. The partition
+planner is planner-only and excluded from this image, SBOM, and signing path.
+The chart fails fast if `collector.enabled=true` without an explicit
 `collector.image.repository` and `collector.image.tag`.
 
 Packaging boundaries:
 
-- `partition` is a placement-plan CLI that emits plans to stdout and owns no
-  persistent state; it is not a controller or operator.
+- `partition` is a planner-only placement-plan CLI that emits plans to stdout
+  and owns no persistent state; it is excluded from the release image list,
+  archive, SBOM, and signing path and is not a deployable runtime, controller,
+  or operator. Run it from source (`go run ./plugins/partition`).
 - `dra-driver` uses synthetic devices for kind conformance; it is not a real
   GPU/MIG device plugin or a live-cluster claim (G-05/G-30).
 - The collector image is not published; build `deploy/images/Dockerfile.collector`
@@ -125,7 +128,10 @@ certification:
       merge -> annotated tag on `main` -> release publish -> post-release
       `hack/verify-release-assets.sh`) and each owner-gated step.
 - [ ] Approve image build inputs (commit, Dockerfile, BuildKit flags) and the
-      collector image scope; the DRA-driver archive is already in the release workflow build/SBOM/signature path.
+      collector image scope; the release image list is `extender` and
+      `dra-driver` (the DRA-driver archive is already in the workflow
+      build/SBOM/signature path; the partition planner is excluded as
+      planner-only).
 - [ ] Approve pushing signed images and attaching SBOM/provenance attestations.
 - [ ] Approve a chart change to accept a digest-pinned image value if required.
 - [ ] Approve the deployment verification target; no production writes without

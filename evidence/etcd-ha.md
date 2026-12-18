@@ -49,6 +49,38 @@ an in-memory fake (`TestOpenStoreWithBackendUsesLinearizableContract`,
 `TestBackendUnknownOutcomeDoesNotClaimCommit`,
 `TestBackendCASConflictIsStaleRevision`).
 
+### Fault injection, concurrent takeover, and local auth/ACL (2026-12-18)
+
+The local script `backends/etcd/run-local-etcd-tests.sh` started a temporary
+single-node etcd v3.7.5 on `http://127.0.0.1:23790` and ran
+`go test -race -count=1 -v` for `backends/etcd` and
+`test/integration/etcd-adapter` (with `-tags k8s`). New local real-etcd tests
+passed:
+
+- `TestBackendProxyPartitionFencesStaleLeaderAgainstRealEtcd` used an
+  in-process TCP proxy that cut active connections and blackholed new ones past
+  the 1s election TTL. The stale leader's `Snapshot`/`Admit` failed closed and
+  the etcd state key `ModRevision` stayed unchanged during the partition; the
+  session `Done` closed and the election key expired; after the proxy healed a
+  new leader took over at term 2, saw the committed lease, admitted one more,
+  and the stale writer returned `ErrFenced` across the same eleven-path
+  mutation matrix with no state change (final snapshot: 2 leases).
+- `TestBackendConcurrentWriterTakeoverConflictAgainstRealEtcd` revoked the
+  active session while replica-b was campaigning. Eight concurrent stale
+  admissions all returned `ErrFenced`; replica-b took over at term 2 with the
+  existing lease preserved; four concurrent admissions on the new leader
+  produced exactly one success (the others were conflict/capacity); the final
+  snapshot had 2 leases and no stale-writer pod.
+- `TestBackendAuthACLAgainstRealEtcd` ran against a separate temporary local
+  auth-enabled etcd on `http://127.0.0.1:23791`: a root-authenticated admin
+  created a unique restricted user/role for a unique prefix, the authorized
+  backend admitted a lease, and backends with no credentials, a wrong password,
+  or a prefix outside the ACL were rejected. Credentials were generated for the
+  local run and supplied through environment variables; none are committed.
+- `TestBackendTLSConfigAgainstRealEtcd` (optional TLS endpoint check) was
+  skipped in the recorded run because `ETCD_TLS_ENDPOINT` was not set; it has
+  not been run against a TLS endpoint yet.
+
 ### Two-process HTTP failover
 
 Two `serve-etcd` processes shared prefix `etcd-ha-local-1` with a static card
@@ -113,6 +145,9 @@ are not implemented (ADR 0004 records these boundaries).
 - Helm `admission.etcd` render fixtures, adapter direct-mode fake-backend tests,
   and the separate real-etcd adapter integration test passed locally; the
   adapter and Helm mode still have no owner-cluster deployment validation.
+- The 2026-12-18 local fault run passed the in-process proxy partition test,
+  the concurrent stale-writer/takeover conflict test, and the local auth/ACL
+  endpoint test; the optional TLS endpoint test was skipped as unrun.
 
 ## Reproduce
 
@@ -139,6 +174,16 @@ cd plugins/kube-scheduler && go test -tags k8s ./...
 # Direct adapter integration against local etcd:
 cd test/integration/etcd-adapter
 ETCD_ENDPOINT=http://127.0.0.1:2379 go test -tags k8s -v ./...
+
+# Reproducible local harness (starts temporary etcd; ETCD_BIN is not committed):
+ETCD_BIN=/path/to/etcd bash backends/etcd/run-local-etcd-tests.sh
+
+# Optional local auth/ACL endpoint test (temp credentials generated at runtime):
+cd backends/etcd
+ETCD_ENDPOINT=http://127.0.0.1:23791 \
+ETCD_AUTH_ENDPOINT=http://127.0.0.1:23791 \
+ETCD_AUTH_ROOT_USER=root ETCD_AUTH_ROOT_PASSWORD='<local-root-password>' \
+go test -race -count=1 -run TestBackendAuthACLAgainstRealEtcd -v .
 ```
 
 ## What this does not prove
@@ -147,14 +192,19 @@ ETCD_ENDPOINT=http://127.0.0.1:2379 go test -tags k8s -v ./...
   acceptance item 6; the owner reported on 2026-12-17 that no writable/read-only
   cluster or GPU is available and no validation namespace is approved, so any
   cluster write remains blocked.
-- The stale-leader case used server-side lease revocation, not a live process
-  pause/SIGSTOP or a network partition proxy; ambiguous etcd response
-  reconciliation was not exercised through a proxy.
+- The stale-leader case used server-side lease revocation and an in-process
+  TCP proxy partition (connection cut/blackhole and heal), not a live process
+  pause/SIGSTOP or a multi-node/owner-cluster network partition; ambiguous etcd
+  response reconciliation was not exercised through a proxy.
+- The local auth/ACL test used a single-node auth-enabled etcd and a
+  default/root-certificate-free HTTP endpoint; no managed-etcd auth/ACL cluster
+  or TLS endpoint validation was run (the optional TLS test was skipped).
 - The Helm `admission.etcd` mode is render-tested only and the chart has not been
   deployed to a cluster. The adapter direct mode has local fake-backend and
   local real-etcd integration tests, but no cluster deployment or owner-cluster
   two-replica run; shared audit durability and etcd backup/restore are not
   implemented (ADR 0004).
-- No multi-minute soak, managed-etcd latency, TLS/ACL cluster test, or HA SLA
-  is claimed. G-26 remains in-progress until the RFC 0001 acceptance evidence is
-  complete.
+- No multi-minute soak, managed-etcd latency, TLS endpoint test, auth/ACL
+  cluster test, or HA SLA is claimed. G-26 remains in-progress until the RFC
+  0001 acceptance evidence is complete; shared audit sink and etcd snapshot
+  backup/restore remain proposed/operator-owned (RFC 0003, ADR 0004).

@@ -25,5 +25,12 @@ The test covers:
 - takeover by a second adapter backend with term 2 and lease completion;
 - rejection of `serve` authority on an `adapter`-bound prefix.
 
+For a temporary local etcd plus both the `backends/etcd` fault-injection tests
+(including the in-process proxy partition and concurrent takeover-conflict
+cases) and this module, see
+[backends/etcd/README.md](../../../backends/etcd/README.md) and run
+`ETCD_BIN=/path/to/etcd bash backends/etcd/run-local-etcd-tests.sh` from the
+repository root. Tests skip cleanly when `ETCD_ENDPOINT` is unset.
+
 It is local/real-etcd integration evidence only, not owner-cluster two-replica
 HA validation; G-26 remains in-progress.

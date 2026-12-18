@@ -1,0 +1,14 @@
+{
+  "schema": "artifactmeta/v1",
+  "artifact_path": "experiments/k3s-gpu-smoke/data/gpu.csv",
+  "artifact_sha256": "0f626ecc26ae6b914d0787dbf9ef76fb2e0f18c7d4c303d3bc4d37a69495d1b3",
+  "source_commit": "dfc3e8e8c2a3a88d9d6a1d3a6c21e6e8f5dda638",
+  "working_tree_state": "dirty",
+  "generated_at": "2026-12-18T12:16:41Z",
+  "command": "bash experiments/k3s-gpu-smoke/run.sh",
+  "runner": "experiments/k3s-gpu-smoke/run.sh",
+  "go_version": "go1.26.11",
+  "goos": "windows",
+  "goarch": "amd64",
+  "cpu": "Intel64 Family 6 Model 186 Stepping 2, GenuineIntel"
+}

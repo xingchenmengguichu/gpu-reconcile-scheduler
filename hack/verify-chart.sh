@@ -39,8 +39,11 @@ default="$(render)"
 if grep -qE -- '(-margin-mib=|(^|[[:space:]])-max-age=)' <<<"$default"; then
   fail "default render must not hardcode margin or max-age flags"
 fi
-if grep -qE -- '(-reconcile-enabled=|-require-telemetry=|-interference-weight=|-gap-weight=|-packing-weight=|-form-policy=|-ownership-file=|-admin-auth-config=)' <<<"$default"; then
+if grep -qE -- '(-reconcile-enabled=|-require-telemetry=|-interference-weight=|-gap-weight=|-packing-weight=|-form-policy=|-ownership-file=|-admin-auth-config=|-runtime-config-file=|-admin-client-ca=|-client-ca=)' <<<"$default"; then
   fail "default render must not hardcode extender override flags"
+fi
+if grep -q 'name: runtime-config' <<<"$default"; then
+  fail "default render must not mount runtime-config"
 fi
 if grep -q 'admin-auth-config' <<<"$default"; then
   fail "default render must not mount admin auth config"
@@ -269,6 +272,60 @@ fi
 if render --set admin.enabled=true --set admin.authConfigSecret=ci-admin-auth --set admin.authConfigMountPath=/var/lib/gpu-reconcile/telemetry >/dev/null 2>&1; then
   fail "admin.authConfigMountPath must not collide with admin.telemetryDir"
 fi
+
+runtime_config="$(render \
+  --set admin.enabled=true --set admin.existingSecret=ci-admin \
+  --set admin.runtimeConfigFile=/var/lib/gpu-reconcile/runtime-config/runtime-config.json)"
+grep -q -- '-runtime-config-file=/var/lib/gpu-reconcile/runtime-config/runtime-config.json' <<<"$runtime_config" || fail "runtime config file flag missing"
+grep -q 'name: runtime-config' <<<"$runtime_config" || fail "runtime config volume or mount missing"
+grep -q 'mountPath: /var/lib/gpu-reconcile/runtime-config' <<<"$runtime_config" || fail "runtime config mount path missing"
+grep -q 'claimName: gpu-reconcile-scheduler-runtime-config' <<<"$runtime_config" || fail "runtime config PVC claim missing"
+grep -q 'kind: PersistentVolumeClaim' <<<"$runtime_config" || fail "runtime config PVC not rendered"
+grep -q 'helm.sh/resource-policy: keep' <<<"$runtime_config" || fail "runtime config PVC keep policy missing"
+runtime_config_existing="$(render \
+  --set admin.enabled=true --set admin.existingSecret=ci-admin \
+  --set admin.runtimeConfigFile=/var/lib/gpu-reconcile/runtime-config/runtime-config.json \
+  --set admin.runtimeConfig.existingClaim=ci-runtime-config)"
+grep -q 'claimName: ci-runtime-config' <<<"$runtime_config_existing" || fail "existing runtime config claim not rendered"
+if grep -q 'kind: PersistentVolumeClaim' <<<"$runtime_config_existing"; then
+  fail "existing runtime config claim must not create a PVC"
+fi
+if render --set admin.runtimeConfigFile=/var/lib/gpu-reconcile/runtime-config/runtime-config.json >/dev/null 2>&1; then
+  fail "admin.runtimeConfigFile must require admin.enabled=true"
+fi
+if render --set admin.enabled=true --set admin.existingSecret=ci-admin --set admin.runtimeConfigFile=/tmp/runtime-config.json >/dev/null 2>&1; then
+  fail "admin.runtimeConfigFile must be under admin.runtimeConfig.mountPath"
+fi
+if render --set admin.enabled=true --set admin.existingSecret=ci-admin --set admin.runtimeConfigFile=relative.json >/dev/null 2>&1; then
+  fail "admin.runtimeConfigFile must be absolute"
+fi
+if render --set admin.enabled=true --set admin.existingSecret=ci-admin --set admin.runtimeConfigFile=/var/lib/gpu-reconcile/runtime-config/runtime.json --set admin.runtimeConfig.mountPath=relative >/dev/null 2>&1; then
+  fail "admin.runtimeConfig.mountPath must be absolute"
+fi
+if render --set admin.enabled=true --set admin.existingSecret=ci-admin --set admin.runtimeConfigFile=/var/lib/gpu-reconcile/telemetry/runtime.json --set admin.runtimeConfig.mountPath=/var/lib/gpu-reconcile/telemetry >/dev/null 2>&1; then
+  fail "admin.runtimeConfig.mountPath must not collide with admin.telemetryDir"
+fi
+
+admin_client_ca="$(render \
+  --set admin.enabled=true --set admin.existingSecret=ci-admin \
+  --set admin.tls.enabled=true --set admin.tls.secretName=ci-admin-tls \
+  --set admin.tls.clientCASecret=ci-admin-client-ca)"
+grep -q -- '-admin-client-ca=/etc/extender-admin-client-ca/ca.crt' <<<"$admin_client_ca" || fail "admin client CA flag missing"
+grep -q 'name: admin-client-ca' <<<"$admin_client_ca" || fail "admin client CA volume or mount missing"
+grep -q 'mountPath: /etc/extender-admin-client-ca' <<<"$admin_client_ca" || fail "admin client CA mount path missing"
+grep -q 'secretName: ci-admin-client-ca' <<<"$admin_client_ca" || fail "admin client CA secret missing"
+if render --set admin.enabled=true --set admin.existingSecret=ci-admin --set admin.tls.clientCASecret=ci-admin-client-ca >/dev/null 2>&1; then
+  fail "admin.tls.clientCASecret must require admin.tls.enabled=true"
+fi
+if render --set admin.enabled=true --set admin.existingSecret=ci-admin --set admin.tls.enabled=true --set admin.tls.secretName=ci-admin-tls --set admin.tls.clientCASecret=ci-admin-client-ca --set admin.tls.clientCAMountPath=relative >/dev/null 2>&1; then
+  fail "admin.tls.clientCAMountPath must be absolute"
+fi
+if render --set admin.enabled=true --set admin.existingSecret=ci-admin --set admin.tls.enabled=true --set admin.tls.secretName=ci-admin-tls --set admin.tls.clientCASecret=ci-admin-client-ca --set admin.tls.clientCAKey=../ca.crt >/dev/null 2>&1; then
+  fail "admin.tls.clientCAKey must be a single file name"
+fi
+if render --set admin.enabled=true --set admin.existingSecret=ci-admin --set admin.tls.enabled=true --set admin.tls.secretName=ci-admin-tls --set admin.tls.clientCASecret=ci-admin-client-ca --set admin.tls.clientCAMountPath=/etc/extender-admin-tls >/dev/null 2>&1; then
+  fail "admin.tls.clientCAMountPath must not collide with admin TLS mount"
+fi
 admin_auth_collector="$(render \
   --set admin.enabled=true --set admin.authConfigSecret=ci-admin-auth \
   --set collector.enabled=true \
@@ -466,6 +523,32 @@ if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/e
 fi
 if render --set admission.enabled=true --set admin.enabled=true >/dev/null 2>&1; then
   fail "admission mode must reject admin.enabled"
+fi
+
+admission_client_ca="$(render \
+  --set admission.enabled=true \
+  --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json \
+  --set auth.existingSecret=ci-admission-token \
+  --set tls.enabled=true --set tls.secretName=ci-tls \
+  --set tls.clientCASecret=ci-admission-client-ca)"
+grep -q -- '-client-ca=/etc/gpu-reconcile/tls-client-ca/ca.crt' <<<"$admission_client_ca" || fail "admission client CA flag missing"
+grep -q 'name: admission-client-ca' <<<"$admission_client_ca" || fail "admission client CA volume or mount missing"
+grep -q 'mountPath: /etc/gpu-reconcile/tls-client-ca' <<<"$admission_client_ca" || fail "admission client CA mount path missing"
+grep -q 'secretName: ci-admission-client-ca' <<<"$admission_client_ca" || fail "admission client CA secret missing"
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token --set tls.clientCASecret=ci-admission-client-ca >/dev/null 2>&1; then
+  fail "tls.clientCASecret must require tls.enabled=true"
+fi
+if render --set tls.enabled=true --set tls.secretName=ci-tls --set tls.clientCASecret=ci-admission-client-ca >/dev/null 2>&1; then
+  fail "tls.clientCASecret must be rejected in extender mode"
+fi
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token --set tls.enabled=true --set tls.secretName=ci-tls --set tls.clientCASecret=ci-admission-client-ca --set tls.clientCAMountPath=/etc/extender-tls >/dev/null 2>&1; then
+  fail "tls.clientCAMountPath must not collide with admission TLS mount"
+fi
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token --set tls.enabled=true --set tls.secretName=ci-tls --set tls.clientCASecret=ci-admission-client-ca --set tls.clientCAKey=../ca.crt >/dev/null 2>&1; then
+  fail "tls.clientCAKey must be a single file name"
+fi
+if render --set admission.enabled=true --set admission.etcd.enabled=true --set admission.etcd.prefix=ci --set admission.etcd.endpoints[0]=https://etcd:2379 --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token --set admission.auditLog= --set tls.enabled=true --set tls.secretName=ci-tls --set tls.clientCASecret=ci-admission-client-ca >/dev/null 2>&1; then
+  fail "tls.clientCASecret must be rejected in admission.etcd mode"
 fi
 
 etcd_req=(

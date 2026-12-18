@@ -31,6 +31,8 @@ func runExtender(args []string, stderr io.Writer) int {
 	adminAuthConfig := fs.String("admin-auth-config", "", "strict JSON file with named admin identities {identities:[{name,role,token}]}; requires -admin-addr and is additive with legacy tokens")
 	adminTLSCert := fs.String("admin-tls-cert", "", "TLS certificate for the admin listener; requires -admin-tls-key and -admin-addr")
 	adminTLSKey := fs.String("admin-tls-key", "", "TLS key for the admin listener; requires -admin-tls-cert and -admin-addr")
+	adminClientCA := fs.String("admin-client-ca", "", "PEM CA bundle for verifying admin listener client certificates; requires -admin-tls-cert, -admin-tls-key, and -admin-addr")
+	runtimeConfigFile := fs.String("runtime-config-file", "", "optional single-writer JSON file for durable runtime configuration; loaded at startup; empty keeps process-local state")
 	snapshot := fs.String("telemetry-snapshot", "", "telemetry snapshot enabling the standard kube-scheduler extender at /extender")
 	snapshotDir := fs.String("telemetry-dir", "", "directory of *.json telemetry snapshots, one per node; mutually exclusive with -telemetry-snapshot")
 	requireTelemetry := fs.Bool("require-telemetry", false, "report not-ready when no telemetry source is configured")
@@ -49,6 +51,8 @@ func runExtender(args []string, stderr io.Writer) int {
 		return flagParseExit(err)
 	}
 	*ownershipFile = cleanCLIPath(*ownershipFile)
+	*adminClientCA = cleanCLIPath(*adminClientCA)
+	*runtimeConfigFile = cleanCLIPath(*runtimeConfigFile)
 	if (*tlsCert == "") != (*tlsKey == "") {
 		fmt.Fprintln(stderr, "both -tls-cert and -tls-key are required for TLS")
 		return 2
@@ -75,6 +79,14 @@ func runExtender(args []string, stderr io.Writer) int {
 	}
 	if *adminTLSCert != "" && *adminAddr == "" {
 		fmt.Fprintln(stderr, "-admin-tls-cert and -admin-tls-key require -admin-addr")
+		return 2
+	}
+	if *adminClientCA != "" && *adminAddr == "" {
+		fmt.Fprintln(stderr, "-admin-client-ca requires -admin-addr")
+		return 2
+	}
+	if *adminClientCA != "" && (*adminTLSCert == "" || *adminTLSKey == "") {
+		fmt.Fprintln(stderr, "-admin-client-ca requires -admin-tls-cert and -admin-tls-key")
 		return 2
 	}
 	if *snapshot != "" && *snapshotDir != "" {
@@ -211,6 +223,8 @@ func runExtender(args []string, stderr io.Writer) int {
 		AdminAuthConfig:     *adminAuthConfig,
 		AdminTLSCert:        *adminTLSCert,
 		AdminTLSKey:         *adminTLSKey,
+		AdminClientCA:       *adminClientCA,
+		RuntimeConfigFile:   *runtimeConfigFile,
 		TelemetrySnapshot:   *snapshot,
 		TelemetryDir:        *snapshotDir,
 		RequireTelemetry:    *requireTelemetry,

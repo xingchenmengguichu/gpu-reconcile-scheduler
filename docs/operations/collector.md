@@ -59,7 +59,11 @@ When the admin listener uses TLS (`-admin-addr` with `-admin-tls-cert` and
 `-admin-tls-key`, or Helm `admin.tls.enabled=true`), use an `https://`
 `-push-url`. For a private CA, pass `-push-ca <pem>` (PEM bundle, requires an
 https URL); the collector still verifies certificates unless that bundle or
-the system roots trust them.
+the system roots trust them. If the admin listener also requires client
+certificates (`-admin-client-ca`/Helm `admin.tls.clientCASecret`), the push
+client needs a trusted client certificate; the shipped collector push flags do
+not configure one, so use an mTLS-capable sidecar or keep admin mTLS off for
+collector paths.
 
 `-push-timeout` defaults to 10 seconds. A non-2xx response fails the command
 with the status code.
@@ -179,8 +183,12 @@ supply the value and the parser validates and preserves it.
 - The admin listener is a separate port. Keep it on a ClusterIP Service and
   restrict it with `networkPolicy.enabled` plus `adminFrom`; do not expose it
   through a public ingress.
-- The token is shared, not per-node. Any token holder can overwrite any node's
-  file. This is an operator network, not a multi-tenant control plane.
+- With the default shared token or an unscoped ingest identity, any token holder
+  can overwrite any node's file. An `ingest` identity in `-admin-auth-config`
+  may declare a `nodes` allow-list; posting a snapshot for a node outside that
+  list returns `403` before a file is written. This is static per-node scoping,
+  not full RBAC or token rotation, and it is an operator network, not a
+  multi-tenant control plane.
 - A failed push exits non-zero; the collect script logs the failure and
   retries on the next interval without exiting. A malformed snapshot is
   rejected with HTTP 400 and is not written; the same retry applies. A failed

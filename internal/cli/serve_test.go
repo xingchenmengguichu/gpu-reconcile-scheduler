@@ -227,3 +227,26 @@ func TestServeRejectsCorruptAuditLog(t *testing.T) {
 		t.Fatalf("code = %d, stderr = %s", code, stderr.String())
 	}
 }
+
+func TestServeRejectsClientCAWithoutTLS(t *testing.T) {
+	journal := filepath.Join(t.TempDir(), "leases.json")
+	cases := [][]string{
+		{"serve", "-journal", journal, "-allow-request-cards", "-client-ca", "ca.pem"},
+	}
+	for _, args := range cases {
+		var stdout, stderr bytes.Buffer
+		if code := Run(args, &stdout, &stderr); code != 2 {
+			t.Fatalf("args %v code = %d, stderr = %s", args, code, stderr.String())
+		}
+		if !strings.Contains(stderr.String(), "-client-ca requires -tls-cert and -tls-key") {
+			t.Fatalf("stderr = %q, want client-ca requirement", stderr.String())
+		}
+	}
+	var stdout, stderr bytes.Buffer
+	if code := Run([]string{"serve", "-h"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("serve -h exit code = %d, stderr = %s", code, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "-client-ca") {
+		t.Fatalf("serve -h missing -client-ca: %s", stderr.String())
+	}
+}

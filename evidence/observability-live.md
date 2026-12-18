@@ -66,7 +66,7 @@ the Grafana dashboard is not provisioned, or the test alert is not delivered.
   repository does not store that raw log. The Result block above is the summary
   printed by `hack/observability-smoke.sh`, not a full transcript. Keeping a
   durable raw-log snapshot or explicit artifact-retention policy remains open
-  under G-101 (see [ADR 0005](../docs/adr/0005-local-gap-scope.md), Proposed).
+  under G-101 (see [ADR 0005](../docs/adr/0005-local-gap-scope.md), Accepted).
 
 ## Reproduce
 

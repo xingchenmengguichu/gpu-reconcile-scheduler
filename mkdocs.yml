@@ -107,6 +107,7 @@ nav:
           - "Requests for comments": docs/rfcs/README.md
           - "0001: Leader election and distributed fencing for the lease journal": docs/rfcs/0001-leader-election-fencing.md
           - "0002: Admission service integration, caller identity, and idempotency": docs/rfcs/0002-admission-service-integration.md
+          - "0003: Shared etcd audit sink and etcd snapshot backup/restore boundary": docs/rfcs/0003-etcd-audit-and-snapshot-boundary.md
       - ADRs:
           - "0001: Reconcile measured state before bind": docs/adr/0001-reconcile-before-bind.md
           - "0002: Seven narrow interfaces": docs/adr/0002-seven-narrow-interfaces.md
@@ -116,6 +117,7 @@ nav:
           - "0006: Local identity, opt-in topology/fragmentation policy, console concurrency, and archive boundaries": docs/adr/0006-local-identity-policy-and-archive-boundaries.md
           - "0007: Opt-in card form policy, live lease visibility, and DRA card identity": docs/adr/0007-live-lease-form-and-dra-identity.md
           - "0008: Console hardening, named admin roles, bilateral ownership enforcement, rate limiting, and local evidence upkeep": docs/adr/0008-console-roles-ownership-rate-limit-and-evidence.md
+          - "0009: Local score-uplift evidence, Eviction smoke, durable runtime config, and etcd fault boundaries": docs/adr/0009-local-evidence-eviction-config-etcd.md
           - "Architecture decisions": docs/adr/README.md
           - "NNNN: Short decision title": docs/adr/template.md
   - Evidence:
@@ -133,6 +135,7 @@ nav:
       - "Cumulative fairness ledger": evidence/governance-ledger.md
       - "Idle occupancy and reclaim": evidence/idle-reclaim.md
       - "Interference-aware placement": evidence/interference-placement.md
+      - "k3s single-node real-GPU smoke": evidence/k3s-gpu-smoke.md
       - "Weighted service-ledger admission ordering": evidence/ledger-wiring.md
       - "Live observability stack smoke": evidence/observability-live.md
       - "Real single-card gap anchor": evidence/real-gap-anchor.md

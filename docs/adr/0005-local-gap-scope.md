@@ -1,6 +1,6 @@
 # 0005: Local gap scope: opt-in mechanisms, partition, adapter/eviction, and evidence upkeep
 
-- Status: Proposed
+- Status: Accepted
 - Date: 2026-12-18
 
 ## Context
@@ -14,7 +14,7 @@ is a scope decision rather than a bug fix:
   the default HTTP/adapter path.
 - G-99: `plugins/partition` is a placement-plan prototype without DRA
   ResourceSlice, CDI, device-node, MIG, or kubelet integration, while release
-  tooling can package a partition image and traceability has no row for it.
+  tooling could package a partition image and traceability had no row for it.
 - G-100: the kube-scheduler adapter has no standalone scheduler binary; a local
   HTTP `policy/v1` Eviction client adapter and `ExecutionHooks` bridge exist in
   `pkg/preempt` with `httptest` coverage, but there is no kind
@@ -26,19 +26,20 @@ is a scope decision rather than a bug fix:
   deterministic CSV metadata lacks commit/date/environment fields, and the live
   observability page summarizes a workflow raw log.
 
-This ADR proposes one scope boundary per item for owner confirmation. It is
-**Proposed** on purpose: the owner has not confirmed these choices, and the
-local follow-ups below are not complete. G-98 through G-101 therefore remain
-`open` in the [gap register](../operations/gap-register.md). This record changes
-no code, tests, frozen evidence bytes or hashes, release artifacts, or existing
-accepted ADRs. Owner-gated items (G-04, G-05, G-06, G-07, G-16, G-30, and the
-cluster acceptance portion of G-26) are unchanged.
+The owner accepted these scope boundaries on 2026-12-18. This ADR records one
+accepted boundary per item. G-98 and G-99 are closed by this acceptance (the
+library/opt-in boundary and the release-list removal); G-100 and G-101 remain
+`open` in the [gap register](../operations/gap-register.md) for their remaining
+follow-ups below. The original
+proposal changed no code, tests, frozen evidence bytes or hashes, release
+artifacts, or existing accepted ADRs. Owner-gated items (G-04, G-05, G-06,
+G-07, G-16, G-30, and the cluster acceptance portion of G-26) are unchanged.
 
 ## Decision
 
 ### G-98: keep the opt-in mechanisms as library/opt-in surfaces
 
-**Proposed boundary.** Keep `pkg/gang`, weighted `pkg/ledger.ServiceLedger`,
+**Accepted boundary.** Keep `pkg/gang`, weighted `pkg/ledger.ServiceLedger`,
 `pkg/execute.IdleCUSUM`, and `pkg/trust` as explicit library/opt-in mechanisms
 in the active repository scope; do not wire them into the default `serve`,
 extender, or kube-scheduler adapter paths. "Implemented" for these packages means
@@ -65,26 +66,22 @@ tests, and evidence.
 
 **Consequences and open work.** Default service behavior is unchanged and no
 caller gains gang, CUSUM, trust, or weighted-ledger decisions by deploying
-`serve`, the extender, or the adapter. Local follow-ups that could be done
-without an owner cluster — but are **not** done in this branch — include import
-or contract tests pinning that the default HTTP/adapter paths do not consume
-these opt-in packages, and, only if the owner later approves wiring, explicit
+`serve`, the extender, or the adapter. A default-path import/contract guard has
+since landed (ADR 0008); any owner approval of wiring still requires explicit
 service input/semantics tests plus pre-registered evidence.
 
 ### G-99: keep `plugins/partition` planner-only; align the release artifact
 
-**Proposed boundary.** Keep `plugins/partition` as a JSON-in/JSON-out placement
+**Accepted boundary.** Keep `plugins/partition` as a JSON-in/JSON-out placement
 planner prototype built over the shared `pkg/gang` and `pkg/feasibility` code.
 It does not implement DRA ResourceSlice publication, CDI specs, device nodes,
 MIG layout, kubelet calls, binding, or persistence, and it is not a device plugin
-or deployable runtime component. For the release artifact, the recommended
-choice is to remove `partition` from the container-image release list
-(`hack/build-images.sh` and the release archive/signing path) in a separate
-owner-approved change; until that lands, any partition image or OCI archive must
-be treated as a planner-only prototype artifact and must not be described as a
-runtime or device component. If the owner prefers keeping a distributable
-artifact, it must be explicitly labeled a planner-only prototype everywhere it
-is published and excluded from deployment claims.
+or deployable runtime component. For the release artifact, `partition` is
+removed from the container-image release list (`hack/build-images.sh` and the
+release archive/SBOM/signing path); the planner source, tests, and planner-only
+documentation remain, and any historical partition image or OCI archive is a
+planner-only prototype artifact that must not be described as a runtime or
+device component.
 
 **Alternatives.**
 
@@ -93,19 +90,22 @@ is published and excluded from deployment claims.
   path and needs node/GPU validation (G-05), which is owner-gated.
 - Keep packaging the partition image without a boundary label: rejected because
   operators could deploy a plan-only command as a runtime image.
+- Keep a labeled partition image in the release: rejected by the owner in favor
+  of removing the planner from the release artifact list.
 - Delete the planner source: rejected; it is a small pure-Go consumer of the
   shared gang/feasibility code and its tests remain useful.
 
 **Consequences and open work.** Traceability must state planner-only status and
-no artifact may imply device enforcement. The recommended release-list
-follow-up is not performed here because it changes release tooling; G-99 stays
-open until the owner confirms the scope and the artifact handling is reconciled.
-If the owner keeps the artifact, the label and release notes must be updated
-instead.
+no artifact may imply device enforcement. The release-list removal is applied
+with this acceptance: `partition` is not in `hack/build-images.sh --list`, the
+release archive/manifest/SBOM/signing path, or release documentation; source,
+tests, and planner documentation remain. G-99 stays open in the gap register
+until the follow-up traceability/register update records the reconciled
+artifact boundary.
 
 ### G-100: adapter and Eviction stay library/framework boundaries; admission hardening limits
 
-**Proposed boundary.** The kube-scheduler adapter remains a tagged framework
+**Accepted boundary.** The kube-scheduler adapter remains a tagged framework
 plugin/library, not a standalone scheduler binary: `BindFunc` stays injected.
 `pkg/preempt` remains a planner plus transactional executor that also provides a
 local standard-library HTTP `policy/v1` Eviction client adapter and
@@ -152,17 +152,17 @@ server are not undone by local transaction rollback. The service remains a
 trusted-network/single-maintainer prototype and must not be presented as
 hardened production auth. Local follow-ups still **not** done include a kind
 custom-scheduler/Eviction harness and cluster conformance (fixture evidence only,
-not real-cluster/GPU conformance), an optional per-client rate limiter with
-tests, and optional mTLS identity mapping tests. The local HTTP Eviction client
-with `httptest` coverage is present in `pkg/preempt` as a library hook; it is
-not a kind or real-cluster test. Tamper-evident audit has
-format/rotation/key-management implications and needs its own design rather
-than a narrow local patch. G-100 stays open until the owner confirms the
-boundary and any chosen follow-up.
+not real-cluster/GPU conformance) and optional mTLS identity mapping tests. The
+opt-in per-credential admission rate limiter has since landed (ADR 0008). The
+local HTTP Eviction client with `httptest` coverage is present in `pkg/preempt`
+as a library hook; it is not a kind or real-cluster test. Tamper-evident audit
+has format/rotation/key-management implications and needs its own design rather
+than a narrow local patch. G-100 stays open for the remaining follow-ups under
+this accepted boundary.
 
 ### G-101: evidence upkeep rules and current open items
 
-**Proposed boundary.** Treat frozen historical evidence as immutable:
+**Accepted boundary.** Treat frozen historical evidence as immutable:
 
 1. Do not rewrite committed CSVs, hashes, or log excerpts to add metadata or
    update labels. Record provenance in an explicit note, and perform any refresh
@@ -196,21 +196,21 @@ Local follow-ups already applied in this branch are note-only: provenance notes
 were added to `evidence/README.md`, `evidence/dense-capacity.md`,
 `evidence/dense-sensitivity.md`, `evidence/dra-conformance.md`,
 `evidence/observability-live.md`, and the methodology page; frozen CSV bytes and
-hashes, log-excerpt numbers, tests, and code are unchanged. Still open: refresh
-the DRA 1.35 raw-log excerpt from a reproducible single/two-node kind run; add
-checked-in dense repeat CSV artifacts from a genuine rerun; add commit/date/
-environment fields or sidecars for future CSV output; and retain a durable raw
-observability log snapshot or artifact reference policy.
+hashes, log-excerpt numbers, tests, and code are unchanged. ADR 0008 later
+added checked-in dense repeat CSVs and artifact metadata sidecars. Still open:
+refresh the DRA 1.35 raw-log excerpt from a reproducible single/two-node kind
+run and retain a durable raw observability log snapshot or artifact reference
+policy.
 
 ## Consequences
 
-- G-98 through G-101 remain `open`; this ADR is a proposed scope record, not
-  closure evidence. The owner must confirm the choices before they become
-  accepted decisions, and any selected local follow-ups must land with their own
-  tests/evidence.
-- The default scheduling, admission, and release behavior is unchanged; the
-  design records now say explicitly what is a library, what is planner-only, what
-  is a framework adapter boundary, and what evidence is historical or pending.
+- G-98 and G-99 are closed by this accepted scope decision; G-100 and G-101
+  remain `open` in the gap register for their remaining follow-ups. This ADR is
+  an accepted scope record, not closure evidence for owner-gated items.
+- The default scheduling and admission behavior is unchanged; release tooling
+  no longer builds, archives, or signs the partition planner image. The design
+  records now say explicitly what is a library, what is planner-only, what is a
+  framework adapter boundary, and what evidence is historical or pending.
 - This ADR does not claim HA, real-cluster conformance, GPU/MIG behavior,
   registry deployment, upstream wins, or security certification, and it does not
   change the owner-gated gaps.

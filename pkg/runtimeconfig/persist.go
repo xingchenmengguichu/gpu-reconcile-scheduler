@@ -1,0 +1,597 @@
+package runtimeconfig
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"os"
+	"path/filepath"
+	"runtime"
+	"sync"
+	"unicode"
+	"unicode/utf8"
+
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/scoring"
+)
+
+const (
+	persistenceSchemaVersion = 1
+	maxPersistedFileBytes    = 1 << 20
+	defaultMaxAuditEntries   = 100
+)
+
+var (
+	// ErrPersistence reports a failed read, encode, write, or save of the
+	// file-backed runtime configuration. A failed update leaves the in-memory
+	// state and audit ring unchanged.
+	ErrPersistence = errors.New("runtimeconfig: persistence failed")
+	// ErrInvalidFile reports a persisted configuration file that is corrupt,
+	// truncated, has an unknown field, or fails schema/value validation.
+	ErrInvalidFile = errors.New("runtimeconfig: invalid persisted configuration")
+)
+
+type persistedWeightsOut struct {
+	Interference float64 `json:"interference"`
+	Gap          float64 `json:"gap"`
+	Packing      float64 `json:"packing"`
+}
+
+type persistedStateOut struct {
+	ReconcileEnabled bool                `json:"reconcile_enabled"`
+	MarginMiB        int64               `json:"margin_mib"`
+	MaxAgeMillis     int64               `json:"max_age_ms"`
+	Weights          persistedWeightsOut `json:"weights"`
+	Revision         int64               `json:"revision"`
+}
+
+type persistedChangeOut struct {
+	Field string `json:"field"`
+	Old   any    `json:"old"`
+	New   any    `json:"new"`
+}
+
+type persistedAuditEntryOut struct {
+	AtMillis int64                `json:"at_ms"`
+	Actor    string               `json:"actor"`
+	Reason   string               `json:"reason,omitempty"`
+	Revision int64                `json:"revision"`
+	Fields   []string             `json:"fields"`
+	Changes  []persistedChangeOut `json:"changes,omitempty"`
+}
+
+type persistedDocumentOut struct {
+	SchemaVersion int                      `json:"schema_version"`
+	State         persistedStateOut        `json:"state"`
+	Audit         []persistedAuditEntryOut `json:"audit"`
+}
+
+type persistedWeightsIn struct {
+	Interference *float64 `json:"interference"`
+	Gap          *float64 `json:"gap"`
+	Packing      *float64 `json:"packing"`
+}
+
+type persistedStateIn struct {
+	ReconcileEnabled *bool               `json:"reconcile_enabled"`
+	MarginMiB        *int64              `json:"margin_mib"`
+	MaxAgeMillis     *int64              `json:"max_age_ms"`
+	Weights          *persistedWeightsIn `json:"weights"`
+	Revision         *int64              `json:"revision"`
+}
+
+type persistedChangeIn struct {
+	Field *string         `json:"field"`
+	Old   json.RawMessage `json:"old"`
+	New   json.RawMessage `json:"new"`
+}
+
+type persistedAuditEntryIn struct {
+	AtMillis *int64               `json:"at_ms"`
+	Actor    *string              `json:"actor"`
+	Reason   *string              `json:"reason"`
+	Revision *int64               `json:"revision"`
+	Fields   *[]string            `json:"fields"`
+	Changes  *[]persistedChangeIn `json:"changes"`
+}
+
+type persistedDocumentIn struct {
+	SchemaVersion *int                    `json:"schema_version"`
+	State         *persistedStateIn       `json:"state"`
+	Audit         []persistedAuditEntryIn `json:"audit"`
+}
+
+func (s *Store) encodePersistedLocked(state State, audit []AuditEntry) ([]byte, error) {
+	doc := persistedDocumentOut{
+		SchemaVersion: persistenceSchemaVersion,
+		State: persistedStateOut{
+			ReconcileEnabled: state.ReconcileEnabled,
+			MarginMiB:        state.MarginMiB,
+			MaxAgeMillis:     state.MaxAgeMillis,
+			Weights: persistedWeightsOut{
+				Interference: state.Weights.Interference,
+				Gap:          state.Weights.Gap,
+				Packing:      state.Weights.Packing,
+			},
+			Revision: state.Revision,
+		},
+		Audit: make([]persistedAuditEntryOut, 0, len(audit)),
+	}
+	for _, entry := range audit {
+		out := persistedAuditEntryOut{
+			AtMillis: entry.AtMillis,
+			Actor:    entry.Actor,
+			Reason:   entry.Reason,
+			Revision: entry.Revision,
+			Fields:   append([]string(nil), entry.Fields...),
+			Changes:  make([]persistedChangeOut, 0, len(entry.Changes)),
+		}
+		for _, change := range entry.Changes {
+			out.Changes = append(out.Changes, persistedChangeOut(change))
+		}
+		doc.Audit = append(doc.Audit, out)
+	}
+	data, err := json.MarshalIndent(doc, "", "  ")
+	if err != nil {
+		return nil, err
+	}
+	return append(data, '\n'), nil
+}
+
+func decodePersistedDocument(data []byte) (State, []AuditEntry, error) {
+	var zero State
+	if len(data) > maxPersistedFileBytes {
+		return zero, nil, fmt.Errorf("file is larger than %d bytes", maxPersistedFileBytes)
+	}
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	decoder.DisallowUnknownFields()
+	var doc persistedDocumentIn
+	if err := decoder.Decode(&doc); err != nil {
+		return zero, nil, fmt.Errorf("decode: %w", err)
+	}
+	var extra any
+	if err := decoder.Decode(&extra); err != io.EOF {
+		if err == nil {
+			return zero, nil, fmt.Errorf("file must contain one JSON object")
+		}
+		return zero, nil, fmt.Errorf("decode trailing data: %w", err)
+	}
+	if doc.SchemaVersion == nil {
+		return zero, nil, fmt.Errorf("schema_version is required")
+	}
+	if *doc.SchemaVersion != persistenceSchemaVersion {
+		return zero, nil, fmt.Errorf("unsupported schema_version %d", *doc.SchemaVersion)
+	}
+	if doc.State == nil {
+		return zero, nil, fmt.Errorf("state is required")
+	}
+	state, err := stateFromPersisted(*doc.State)
+	if err != nil {
+		return zero, nil, err
+	}
+	if doc.Audit == nil {
+		return zero, nil, fmt.Errorf("audit array is required")
+	}
+	if len(doc.Audit) > defaultMaxAuditEntries {
+		return zero, nil, fmt.Errorf("audit has %d entries, maximum is %d", len(doc.Audit), defaultMaxAuditEntries)
+	}
+	audit, err := auditFromPersisted(doc.Audit, state.Revision)
+	if err != nil {
+		return zero, nil, err
+	}
+	return state, audit, nil
+}
+
+func stateFromPersisted(in persistedStateIn) (State, error) {
+	var zero State
+	if in.ReconcileEnabled == nil {
+		return zero, fmt.Errorf("state.reconcile_enabled is required")
+	}
+	if in.MarginMiB == nil {
+		return zero, fmt.Errorf("state.margin_mib is required")
+	}
+	if in.MaxAgeMillis == nil {
+		return zero, fmt.Errorf("state.max_age_ms is required")
+	}
+	if in.Weights == nil {
+		return zero, fmt.Errorf("state.weights is required")
+	}
+	if in.Revision == nil {
+		return zero, fmt.Errorf("state.revision is required")
+	}
+	weights, err := weightsFromPersisted(*in.Weights)
+	if err != nil {
+		return zero, err
+	}
+	state := State{
+		ReconcileEnabled: *in.ReconcileEnabled,
+		MarginMiB:        *in.MarginMiB,
+		MaxAgeMillis:     *in.MaxAgeMillis,
+		Weights: scoring.Weights{
+			Interference: weights.Interference,
+			Gap:          weights.Gap,
+			Packing:      weights.Packing,
+		},
+		Revision: *in.Revision,
+	}
+	if err := validateState(state); err != nil {
+		return zero, err
+	}
+	return state, nil
+}
+
+func weightsFromPersisted(in persistedWeightsIn) (WeightsJSON, error) {
+	var zero WeightsJSON
+	if in.Interference == nil {
+		return zero, fmt.Errorf("weights.interference is required")
+	}
+	if in.Gap == nil {
+		return zero, fmt.Errorf("weights.gap is required")
+	}
+	if in.Packing == nil {
+		return zero, fmt.Errorf("weights.packing is required")
+	}
+	weights := WeightsJSON{
+		Interference: *in.Interference,
+		Gap:          *in.Gap,
+		Packing:      *in.Packing,
+	}
+	if err := validateWeights(scoring.Weights{
+		Interference: weights.Interference,
+		Gap:          weights.Gap,
+		Packing:      weights.Packing,
+	}); err != nil {
+		return zero, err
+	}
+	return weights, nil
+}
+
+func auditFromPersisted(entries []persistedAuditEntryIn, stateRevision int64) ([]AuditEntry, error) {
+	out := make([]AuditEntry, 0, len(entries))
+	var previousRevision int64
+	for i, in := range entries {
+		if in.AtMillis == nil {
+			return nil, fmt.Errorf("audit[%d].at_ms is required", i)
+		}
+		if in.Actor == nil {
+			return nil, fmt.Errorf("audit[%d].actor is required", i)
+		}
+		if err := validateActor(*in.Actor); err != nil {
+			return nil, fmt.Errorf("audit[%d].actor: %w", i, err)
+		}
+		if in.Revision == nil {
+			return nil, fmt.Errorf("audit[%d].revision is required", i)
+		}
+		revision := *in.Revision
+		if revision < 2 {
+			return nil, fmt.Errorf("audit[%d].revision must be >= 2", i)
+		}
+		if revision <= previousRevision {
+			return nil, fmt.Errorf("audit revisions must strictly increase")
+		}
+		if i > 0 && revision != previousRevision+1 {
+			return nil, fmt.Errorf("audit revisions must be contiguous")
+		}
+		if revision > stateRevision {
+			return nil, fmt.Errorf("audit[%d].revision %d exceeds state revision %d", i, revision, stateRevision)
+		}
+		if in.Fields == nil || len(*in.Fields) == 0 {
+			return nil, fmt.Errorf("audit[%d].fields must not be empty", i)
+		}
+		fields := append([]string(nil), (*in.Fields)...)
+		fieldSet := make(map[string]struct{}, len(fields))
+		for _, field := range fields {
+			if !validAuditField(field) {
+				return nil, fmt.Errorf("audit[%d] has unknown field %q", i, field)
+			}
+			if _, duplicate := fieldSet[field]; duplicate {
+				return nil, fmt.Errorf("audit[%d] lists field %q twice", i, field)
+			}
+			fieldSet[field] = struct{}{}
+		}
+		entry := AuditEntry{
+			AtMillis: *in.AtMillis,
+			Actor:    *in.Actor,
+			Revision: revision,
+			Fields:   fields,
+		}
+		if in.Reason != nil {
+			reason := *in.Reason
+			if !utf8.ValidString(reason) || len(reason) > maxAuditReasonBytes {
+				return nil, fmt.Errorf("audit[%d].reason is invalid", i)
+			}
+			for _, r := range reason {
+				if unicode.IsControl(r) {
+					return nil, fmt.Errorf("audit[%d].reason contains a control character", i)
+				}
+			}
+			entry.Reason = reason
+		}
+		if in.Changes != nil && len(*in.Changes) > 0 {
+			seenChanges := make(map[string]struct{}, len(*in.Changes))
+			entry.Changes = make([]AuditChange, 0, len(*in.Changes))
+			for j, change := range *in.Changes {
+				if change.Field == nil {
+					return nil, fmt.Errorf("audit[%d].changes[%d].field is required", i, j)
+				}
+				field := *change.Field
+				if !validAuditField(field) {
+					return nil, fmt.Errorf("audit[%d].changes[%d] has unknown field %q", i, j, field)
+				}
+				if _, present := fieldSet[field]; !present {
+					return nil, fmt.Errorf("audit[%d].changes[%d] field %q is not listed in fields", i, j, field)
+				}
+				if _, duplicate := seenChanges[field]; duplicate {
+					return nil, fmt.Errorf("audit[%d] has duplicate change for field %q", i, field)
+				}
+				seenChanges[field] = struct{}{}
+				oldValue, err := decodeChangeValue(field, change.Old)
+				if err != nil {
+					return nil, fmt.Errorf("audit[%d].changes[%d].old: %w", i, j, err)
+				}
+				newValue, err := decodeChangeValue(field, change.New)
+				if err != nil {
+					return nil, fmt.Errorf("audit[%d].changes[%d].new: %w", i, j, err)
+				}
+				entry.Changes = append(entry.Changes, AuditChange{
+					Field: field,
+					Old:   oldValue,
+					New:   newValue,
+				})
+			}
+		}
+		out = append(out, entry)
+		previousRevision = revision
+	}
+	if len(out) == 0 {
+		if stateRevision != 1 {
+			return nil, fmt.Errorf("audit is empty for state revision %d", stateRevision)
+		}
+		return out, nil
+	}
+	if out[len(out)-1].Revision != stateRevision {
+		return nil, fmt.Errorf("last audit revision %d does not match state revision %d", out[len(out)-1].Revision, stateRevision)
+	}
+	return out, nil
+}
+
+func validAuditField(field string) bool {
+	switch field {
+	case "reconcile_enabled", "margin_mib", "max_age_ms", "weights":
+		return true
+	default:
+		return false
+	}
+}
+
+func decodeChangeValue(field string, raw json.RawMessage) (any, error) {
+	trimmed := bytes.TrimSpace(raw)
+	if len(trimmed) == 0 || bytes.Equal(trimmed, []byte("null")) {
+		return nil, fmt.Errorf("value is required")
+	}
+	switch field {
+	case "reconcile_enabled":
+		var value bool
+		if err := json.Unmarshal(trimmed, &value); err != nil {
+			return nil, fmt.Errorf("expected a boolean")
+		}
+		return value, nil
+	case "margin_mib", "max_age_ms":
+		var value int64
+		if err := json.Unmarshal(trimmed, &value); err != nil {
+			return nil, fmt.Errorf("expected an integer")
+		}
+		return value, nil
+	case "weights":
+		return decodePersistedWeights(trimmed)
+	default:
+		return nil, fmt.Errorf("unknown field")
+	}
+}
+
+func decodePersistedWeights(raw []byte) (WeightsJSON, error) {
+	var in persistedWeightsIn
+	decoder := json.NewDecoder(bytes.NewReader(raw))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&in); err != nil {
+		return WeightsJSON{}, fmt.Errorf("expected a weights object: %w", err)
+	}
+	var extra any
+	if err := decoder.Decode(&extra); err != io.EOF {
+		if err == nil {
+			return WeightsJSON{}, fmt.Errorf("weights must be one JSON object")
+		}
+		return WeightsJSON{}, fmt.Errorf("weights has trailing data: %w", err)
+	}
+	return weightsFromPersisted(in)
+}
+
+// Open opens a file-backed store at path. An existing file is strictly decoded
+// and validated; corrupt, truncated, unknown-field, or invalid content fails
+// closed and returns ErrInvalidFile without modifying the file. If path does
+// not exist, initial state is written atomically with revision 1.
+//
+// The file is a single-writer store: this package does not take a cross-process
+// lock or provide multi-replica consistency. Callers must ensure one process
+// owns the file.
+func Open(path string, initial State) (*Store, error) {
+	if path == "" {
+		return nil, fmt.Errorf("runtimeconfig: persistence path is empty")
+	}
+	data, err := readPersistedFile(path)
+	switch {
+	case err == nil:
+		if len(data) > maxPersistedFileBytes {
+			return nil, fmt.Errorf("%w: %s is larger than %d bytes", ErrInvalidFile, path, maxPersistedFileBytes)
+		}
+		state, audit, decodeErr := decodePersistedDocument(data)
+		if decodeErr != nil {
+			return nil, fmt.Errorf("%w: %s: %v", ErrInvalidFile, path, decodeErr)
+		}
+		return &Store{
+			state:    state,
+			audit:    audit,
+			maxAudit: defaultMaxAuditEntries,
+			path:     path,
+			loaded:   true,
+		}, nil
+	case errors.Is(err, os.ErrNotExist):
+		initial.Revision = 1
+		if err := validateState(initial); err != nil {
+			return nil, err
+		}
+		store := &Store{
+			state:    initial,
+			maxAudit: defaultMaxAuditEntries,
+			path:     path,
+		}
+		serialized, err := store.encodePersistedLocked(initial, nil)
+		if err != nil {
+			return nil, fmt.Errorf("%w: encode: %v", ErrPersistence, err)
+		}
+		if err := writeAtomicFile(path, serialized); err != nil {
+			return nil, fmt.Errorf("%w: %v", ErrPersistence, err)
+		}
+		return store, nil
+	default:
+		return nil, fmt.Errorf("%w: read %s: %v", ErrPersistence, path, err)
+	}
+}
+
+// Reload re-reads the configured file and replaces the in-memory state and
+// audit ring under the store lock. It fails closed on a missing, corrupt, or
+// invalid file and leaves the previous in-memory state unchanged.
+func (s *Store) Reload() (State, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.path == "" {
+		return s.state, fmt.Errorf("runtimeconfig: store is not file-backed")
+	}
+	data, err := readPersistedFile(s.path)
+	if err != nil {
+		return s.state, fmt.Errorf("%w: read %s: %v", ErrPersistence, s.path, err)
+	}
+	if len(data) > maxPersistedFileBytes {
+		return s.state, fmt.Errorf("%w: %s is larger than %d bytes", ErrInvalidFile, s.path, maxPersistedFileBytes)
+	}
+	state, audit, err := decodePersistedDocument(data)
+	if err != nil {
+		return s.state, fmt.Errorf("%w: %s: %v", ErrInvalidFile, s.path, err)
+	}
+	s.state = state
+	s.audit = audit
+	s.loaded = true
+	return state, nil
+}
+
+func writeAtomicFile(path string, data []byte) error {
+	lock := persistenceLock(path)
+	lock.Lock()
+	defer lock.Unlock()
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return fmt.Errorf("create directory: %v", err)
+	}
+	file, err := os.CreateTemp(dir, ".runtime-config-*.tmp")
+	if err != nil {
+		return fmt.Errorf("create temp file: %v", err)
+	}
+	name := file.Name()
+	defer func() { _ = os.Remove(name) }()
+	if _, err := file.Write(data); err != nil {
+		_ = file.Close()
+		return fmt.Errorf("write temp file: %v", err)
+	}
+	if err := file.Chmod(0o600); err != nil {
+		_ = file.Close()
+		return fmt.Errorf("chmod temp file: %v", err)
+	}
+	if err := file.Sync(); err != nil {
+		_ = file.Close()
+		return fmt.Errorf("sync temp file: %v", err)
+	}
+	if err := file.Close(); err != nil {
+		return fmt.Errorf("close temp file: %v", err)
+	}
+	if err := os.Rename(name, path); err != nil {
+		return fmt.Errorf("replace configuration file: %v", err)
+	}
+	if err := syncDirectory(dir); err != nil {
+		return fmt.Errorf("sync parent directory: %v", err)
+	}
+	return nil
+}
+
+// persistenceLocks serializes reads and atomic replacements for one path
+// within this process. It does not provide cross-process locking; the store
+// remains a single-writer contract. Serializing matches Windows share-mode
+// behavior and keeps concurrent in-process reloads from observing a rename
+// window while leaving cross-process ownership to the caller.
+var persistenceLocks sync.Map // map[string]*sync.RWMutex
+
+func persistenceLock(path string) *sync.RWMutex {
+	key := filepath.Clean(path)
+	if absolute, err := filepath.Abs(key); err == nil {
+		key = absolute
+	}
+	value, _ := persistenceLocks.LoadOrStore(key, &sync.RWMutex{})
+	return value.(*sync.RWMutex)
+}
+
+func readPersistedFile(path string) ([]byte, error) {
+	lock := persistenceLock(path)
+	lock.RLock()
+	defer lock.RUnlock()
+	return os.ReadFile(path)
+}
+
+// syncDirectory fsyncs the parent directory after an atomic rename. Windows
+// does not support directory fsync; Linux deployments get the durability step.
+func syncDirectory(path string) error {
+	if runtime.GOOS == "windows" {
+		return nil
+	}
+	dir, err := os.Open(path)
+	if err != nil {
+		return err
+	}
+	defer dir.Close()
+	return dir.Sync()
+}
+
+func validateState(state State) error {
+	if state.Revision < 1 {
+		return fmt.Errorf("runtimeconfig: revision must be >= 1")
+	}
+	if state.MarginMiB < 0 {
+		return fmt.Errorf("runtimeconfig: margin_mib must be >= 0")
+	}
+	if state.MaxAgeMillis < 0 {
+		return fmt.Errorf("runtimeconfig: max_age_ms must be >= 0")
+	}
+	return validateWeights(state.Weights)
+}
+
+func validateWeights(weights scoring.Weights) error {
+	if !finiteWeight(weights.Interference) || !finiteWeight(weights.Gap) || !finiteWeight(weights.Packing) {
+		return fmt.Errorf("runtimeconfig: weights must be finite and >= 0")
+	}
+	total := weights.Interference + weights.Gap + weights.Packing
+	if total <= 0 || math.IsInf(total, 0) {
+		return fmt.Errorf("runtimeconfig: at least one weight must be > 0 and the sum must be finite")
+	}
+	return nil
+}
+
+// FileBacked reports whether this store persists updates to a file.
+func (s *Store) FileBacked() bool {
+	return s.path != ""
+}
+
+// LoadedFromFile reports whether Open restored the store from an existing
+// persisted file rather than creating a new one.
+func (s *Store) LoadedFromFile() bool {
+	return s.loaded
+}

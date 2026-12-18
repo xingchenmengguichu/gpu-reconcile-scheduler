@@ -17,7 +17,8 @@ Every public claim in this repository has a page. A page separates what was meas
 | [dra-conformance.md](dra-conformance.md) | DRA driver on kind | Single/two-node: real kubelet registers the driver, the scheduler allocates claims, CDI injects stand-in devices; restart keeps claims bound | `bash test/e2e/dra/run.sh`; `bash test/e2e/dra/run-multi.sh` |
 | [collector-push.md](collector-push.md) | Collector image push | Collector image runs `telemetry collect` against a fixture and drives the standard filter: free admits, full rejects | `bash test/e2e/kind/collector.sh` |
 | [observability-live.md](observability-live.md) | Live compose observability stack | GitHub-hosted run: targets up, 5 recording rules, 13 admission requests, Grafana dashboard, Alertmanager test alert delivered; synthetic single-runner smoke | `REQUIRE_DOCKER=1 bash hack/observability-smoke.sh`; `go test ./test/observability` |
-| [etcd-ha.md](etcd-ha.md) | etcd transactional lease backend | Local real etcd v3.7.5: server-side lease revocation fences the stale writer across every mutation; replica-b takeover term 2 preserves leases and replays `request_id`; replica-c term 3 sees both committed leases | `cd backends/etcd && ETCD_ENDPOINT=http://127.0.0.1:2379 go test -race ./...`; two `serve-etcd` processes with one etcd |
+| [etcd-ha.md](etcd-ha.md) | etcd transactional lease backend | Local real etcd v3.7.5: server-side lease revocation and an in-process TCP proxy partition fence the stale writer across every mutation; replica-b takeover term 2 preserves leases and replays `request_id`; replica-c term 3 sees both committed leases; local auth/ACL endpoint test passed | `ETCD_BIN=/path/to/etcd bash backends/etcd/run-local-etcd-tests.sh`; `cd backends/etcd && ETCD_ENDPOINT=http://127.0.0.1:2379 go test -race ./...`; two `serve-etcd` processes with one etcd |
+| [k3s-gpu-smoke.md](k3s-gpu-smoke.md) | Real-GPU k3s single-node engineering smoke | One RTX 4060 Laptop GPU (8188 MiB), k3s v1.35.0+k3s1, time-slicing 4 replicas: 4 concurrent GPU pods share the physical GPU; real CSV `0, 8188, 2557, 5401` push yields `smoke-node/card-0`; extender 8 filter requests, 1 admit / 7 `measured_shortfall` rejects; `gpu-fit` runs, `gpu-too-big` stays Pending; admission `lease-1` active then released | `bash experiments/k3s-gpu-smoke/run.sh`; `go test ./test/provenance` |
 | [dense-packing.md](dense-packing.md) | Dense light-edge packing | 5,000 small pods / 80 small cards: declared 8,690 failed starts → 0; 91% slice and 93% memory fill; pack 0→0.5 adds 0.2 pp | `go run ./cmd/gpu-reconcile-scheduler sim -scenario dense` |
 | [dense-sensitivity.md](dense-sensitivity.md) | Dense sweep across cards, hold, and margin | 27 cells: gate 0 failures and 5,000 starts everywhere; declared-only fails in 21/27 (none at 120 cards with hold ≤512 MiB); Packing −0.625 to +0.312 pp; margin no start cost | `go run ./experiments/dense-sensitivity -out experiments/dense-sensitivity/data/dense-sensitivity.csv` |
 | [dense-capacity.md](dense-capacity.md) | Dense capacity shortfall | 10-30 cards: gate 0 failures everywhere, starts 94.4-100% of declared; the 95% floor holds in 12/27; margin 64 vs 256 leaves starts identical | `go run ./experiments/dense-capacity -out experiments/dense-capacity/data/dense-capacity.csv` |
@@ -93,7 +94,7 @@ under G-101. Current G-101 notes are on
 [dra-conformance.md](dra-conformance.md), and
 [observability-live.md](observability-live.md); general rules are in
 [experiment methodology](../docs/architecture/experiment-methodology.md) and
-proposed scope is in [ADR 0005](../docs/adr/0005-local-gap-scope.md) (Proposed).
+accepted scope is in [ADR 0005](../docs/adr/0005-local-gap-scope.md) (Accepted).
 
 ## Boundaries
 

@@ -46,6 +46,7 @@ What the project does claim:
 | A cross-channel check rejects forged telemetry | **Not claimed**; the opt-in `pkg/trust` library exists, but it is not in the default gate/extender and collusion or in-tolerance false reports are not detected |
 | A 16-worker loopback admission load completes the mixed lifecycle with zero errors, released journal leases, and a valid rotated audit chain | [admission-load.md](admission-load.md); single-host synthetic probe, not a production soak or latency SLO |
 | An in-process admission restart preserves 8 live leases across restart 1, completes 64 pods with zero errors across two restarts, and reopens released leases plus a valid audit chain | [admission-restart.md](admission-restart.md); synthetic single-host loopback with in-process restarts, not an OS crash, power-loss, soak, or HA test |
+| A local single-node k3s smoke on one real GPU exercises time-slicing (4 replicas), collector push, extender admit/reject, and the optional admission lifecycle | [k3s-gpu-smoke.md](k3s-gpu-smoke.md); WSL2 local engineering smoke, not a real-cluster, MIG, real-OOM, multi-node, or HA result |
 
 ## Boundary
 

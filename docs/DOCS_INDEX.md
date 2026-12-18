@@ -22,6 +22,7 @@
 - [`docs/adr/0006-local-identity-policy-and-archive-boundaries.md`](adr/0006-local-identity-policy-and-archive-boundaries.md)
 - [`docs/adr/0007-live-lease-form-and-dra-identity.md`](adr/0007-live-lease-form-and-dra-identity.md)
 - [`docs/adr/0008-console-roles-ownership-rate-limit-and-evidence.md`](adr/0008-console-roles-ownership-rate-limit-and-evidence.md)
+- [`docs/adr/0009-local-evidence-eviction-config-etcd.md`](adr/0009-local-evidence-eviction-config-etcd.md)
 - [`docs/adr/README.md`](adr/README.md)
 - [`docs/adr/template.md`](adr/template.md)
 
@@ -99,6 +100,7 @@
 
 - [`docs/rfcs/0001-leader-election-fencing.md`](rfcs/0001-leader-election-fencing.md)
 - [`docs/rfcs/0002-admission-service-integration.md`](rfcs/0002-admission-service-integration.md)
+- [`docs/rfcs/0003-etcd-audit-and-snapshot-boundary.md`](rfcs/0003-etcd-audit-and-snapshot-boundary.md)
 - [`docs/rfcs/README.md`](rfcs/README.md)
 
 ### docs/security
@@ -121,6 +123,7 @@
 - [`evidence/governance-ledger.md`](../evidence/governance-ledger.md)
 - [`evidence/idle-reclaim.md`](../evidence/idle-reclaim.md)
 - [`evidence/interference-placement.md`](../evidence/interference-placement.md)
+- [`evidence/k3s-gpu-smoke.md`](../evidence/k3s-gpu-smoke.md)
 - [`evidence/ledger-wiring.md`](../evidence/ledger-wiring.md)
 - [`evidence/observability-live.md`](../evidence/observability-live.md)
 - [`evidence/README.md`](../evidence/README.md)
@@ -140,8 +143,10 @@
 - `experiments/comparison-matrix/README.md`
 - `experiments/dense-capacity/README.md`
 - `experiments/dense-sensitivity/README.md`
+- `experiments/eviction-smoke/README.md`
 - `experiments/governance-ledger/README.md`
 - `experiments/interference-placement/README.md`
+- `experiments/k3s-gpu-smoke/README.md`
 - `experiments/lease-reclaim/README.md`
 - `experiments/ledger-wiring/README.md`
 - `experiments/real-gap-anchor/README.md`

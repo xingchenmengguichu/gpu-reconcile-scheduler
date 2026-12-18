@@ -10,10 +10,11 @@ An Architecture Decision Record (ADR) records a decision that changes an interfa
 | [0002](0002-seven-narrow-interfaces.md) | Seven narrow interfaces | Accepted |
 | [0003](0003-lease-terminal-state.md) | Lease as an occupancy contract | Accepted |
 | [0004](0004-etcd-authority-audit-backup-boundaries.md) | Etcd authority, audit, and backup boundaries | Accepted |
-| [0005](0005-local-gap-scope.md) | Local gap scope: opt-in mechanisms, partition, adapter/eviction, and evidence upkeep | Proposed |
+| [0005](0005-local-gap-scope.md) | Local gap scope: opt-in mechanisms, partition, adapter/eviction, and evidence upkeep | Accepted |
 | [0006](0006-local-identity-policy-and-archive-boundaries.md) | Local identity, opt-in topology/fragmentation policy, console concurrency, and archive boundaries | Accepted |
 | [0007](0007-live-lease-form-and-dra-identity.md) | Opt-in card form policy, live lease visibility, and DRA card identity | Accepted |
 | [0008](0008-console-roles-ownership-rate-limit-and-evidence.md) | Console hardening, named admin roles, bilateral ownership enforcement, rate limiting, and local evidence upkeep | Accepted |
+| [0009](0009-local-evidence-eviction-config-etcd.md) | Local score-uplift evidence, Eviction smoke, durable runtime config, and etcd fault boundaries | Accepted |
 
 ## Format
 

@@ -25,10 +25,13 @@ never imports a Kubernetes client; binding is an injected callback. This module
 is a framework plugin library, not a standalone scheduler binary. A separate
 local HTTP `policy/v1` Eviction client adapter and `NewEvictionHook` bridge live
 in `pkg/preempt` with `httptest` coverage; they load no kubeconfig or
-service-account credentials and have no kind/cluster conformance.
+service-account credentials. A local kind smoke harness
+(`experiments/eviction-smoke` and `test/e2e/kind/eviction.sh`) calls the
+Eviction API with an explicit API URL, token file, and CA file and checks the
+hook's local lease transition. It is fixture evidence only:
 [ADR 0005](../../docs/adr/0005-local-gap-scope.md) (Proposed, G-100 open) keeps
-this framework/library boundary while real kube-scheduler cluster conformance
-remains G-30.
+this framework/library boundary, and real kube-scheduler cluster conformance
+remains open as G-30.
 
 ## Card source
 
@@ -99,6 +102,23 @@ staged framework package is absent in v0.32 and v0.35.12 is the first consistent
 set. The kind fixtures use `kindest/node:v1.35.8` and kube-scheduler v1.35.8,
 matching the adapter's Kubernetes 1.35 line; the compiled adapter is covered in
 CI, while real kube-scheduler cluster conformance remains open.
+
+## Local Eviction smoke harness
+
+```bash
+bash test/e2e/kind/eviction.sh
+```
+
+The optional harness creates its own isolated `KUBECONFIG`, namespace, service
+account token, and CA file in a kind cluster. It runs
+`experiments/eviction-smoke` against the explicit API URL and asserts that a
+PodDisruptionBudget-protected pod receives a 429 PDB rejection and remains
+running, an unprotected pod is evicted and disappears, and an optional
+`NewEvictionHook` probe observes the remote eviction and local lease transition.
+The helper reads no kubeconfig or implicit credentials. When Docker or kind is
+unavailable the script prints SKIP and exits 0. This is local fixture evidence
+only; it does not make the adapter a scheduler binary and does not claim G-30
+real-cluster conformance or GPU/device enforcement.
 
 ## Lease ownership modes
 

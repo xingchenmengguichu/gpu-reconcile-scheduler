@@ -120,3 +120,20 @@ jobs:
           SKIP_CLUSTER_CREATE: "1"
           EXTENDER_IMAGE: gpu-reconcile-scheduler:e2e
         run: bash test/e2e/kind/collector.sh
+
+      - name: Set up Go
+        if: steps.preflight.outputs.ready == 'true'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.5"
+          cache-dependency-path: go.mod
+
+      # Optional local Eviction harness: drives policy/v1 Eviction and
+      # NewEvictionHook through experiments/eviction-smoke against the kind
+      # API server. Like this whole workflow it is not required by the ci gate.
+      - name: Run Eviction API smoke
+        if: steps.preflight.outputs.ready == 'true'
+        env:
+          CLUSTER_NAME: gpu-reconcile
+          SKIP_CLUSTER_CREATE: "1"
+        run: bash test/e2e/kind/eviction.sh
