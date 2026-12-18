@@ -39,7 +39,11 @@ func (s StaticCardSource) NodeCards(nodeName string) ([]model.Card, error) {
 	if !ok {
 		return nil, fmt.Errorf("kubescheduler: no cards for node %q", nodeName)
 	}
-	return append([]model.Card(nil), cards...), nil
+	copied := append([]model.Card(nil), cards...)
+	if err := model.ValidateCardIdentities(copied); err != nil {
+		return nil, fmt.Errorf("kubescheduler: node %q: %w", nodeName, err)
+	}
+	return copied, nil
 }
 
 // hasResourceClaims reports whether the pod requests a device through DRA

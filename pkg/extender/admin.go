@@ -451,6 +451,11 @@ func validateTelemetrySnapshot(snapshot telemetry.Snapshot, node string, nowMill
 			return fmt.Errorf("duplicate card id %q", card.ID)
 		}
 		seen[card.ID] = true
+		if err := model.ValidateCardIdentity(model.Card{
+			ID: card.ID, Node: card.Node, UUID: card.UUID, PCIAddress: card.PCIAddress,
+		}); err != nil {
+			return err
+		}
 		if card.Node != node {
 			return fmt.Errorf("card %q belongs to node %q, not %q", card.ID, card.Node, node)
 		}
@@ -488,6 +493,15 @@ func validateTelemetrySnapshot(snapshot telemetry.Snapshot, node string, nowMill
 		if stamp > nowMillis {
 			return fmt.Errorf("card %q timestamp is in the future", card.ID)
 		}
+	}
+	models := make([]model.Card, len(snapshot.Cards))
+	for i, card := range snapshot.Cards {
+		models[i] = model.Card{
+			ID: card.ID, Node: card.Node, UUID: card.UUID, PCIAddress: card.PCIAddress,
+		}
+	}
+	if err := model.ValidateCardIdentities(models); err != nil {
+		return err
 	}
 	return nil
 }

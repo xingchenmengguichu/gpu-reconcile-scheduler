@@ -15,9 +15,12 @@ import (
 //	nvidia-smi --query-gpu=index,memory.total,memory.used,memory.free \
 //	  --format=csv,noheader,nounits
 //
-// The card ID is "<node>/card-<index>" so the same GPU index on different
-// nodes cannot collide when snapshots are merged. It is not stable across GPU
-// reordering or MIG mode changes.
+// Optional 6-column rows may append uuid,pci.bus_id to carry stable device
+// identity; 4-column legacy rows remain unchanged. The card ID is
+// "<node>/card-<index>" so the same GPU index on different nodes cannot
+// collide when snapshots are merged. It is not stable across GPU reordering or
+// MIG mode changes; the optional identity fields are additive and never rewrite
+// the ID.
 func Parse(output, node, form string, sliceCount int) (Snapshot, error) {
 	return ParseAt(output, node, form, sliceCount, time.Now().UnixMilli())
 }
@@ -53,8 +56,8 @@ func ParseAt(output, node, form string, sliceCount int, nowMillis int64) (Snapsh
 			continue
 		}
 		fields := strings.Split(line, ",")
-		if len(fields) != 4 {
-			return Snapshot{}, fmt.Errorf("telemetry: row %d has %d fields, want 4", i+1, len(fields))
+		if len(fields) != 4 && len(fields) != 6 {
+			return Snapshot{}, fmt.Errorf("telemetry: row %d has %d fields, want 4 or 6", i+1, len(fields))
 		}
 		index, err := strconv.Atoi(strings.TrimSpace(fields[0]))
 		if err != nil {
@@ -67,6 +70,23 @@ func ParseAt(output, node, form string, sliceCount int, nowMillis int64) (Snapsh
 			return Snapshot{}, fmt.Errorf("telemetry: duplicate GPU index %d", index)
 		}
 		seen[index] = struct{}{}
+		var uuid, pciAddress string
+		if len(fields) == 6 {
+			uuid = strings.TrimSpace(fields[4])
+			pciAddress = strings.TrimSpace(fields[5])
+			if uuid == "" {
+				return Snapshot{}, fmt.Errorf("telemetry: row %d has an empty uuid", i+1)
+			}
+			if pciAddress == "" {
+				return Snapshot{}, fmt.Errorf("telemetry: row %d has an empty pci address", i+1)
+			}
+			if err := model.ValidateCardUUID(uuid); err != nil {
+				return Snapshot{}, fmt.Errorf("telemetry: row %d: %w", i+1, err)
+			}
+			if err := model.ValidateCardPCIAddress(pciAddress); err != nil {
+				return Snapshot{}, fmt.Errorf("telemetry: row %d: %w", i+1, err)
+			}
+		}
 		total, err := parseMiB(fields[1])
 		if err != nil {
 			return Snapshot{}, fmt.Errorf("telemetry: row %d total: %w", i+1, err)
@@ -88,6 +108,8 @@ func ParseAt(output, node, form string, sliceCount int, nowMillis int64) (Snapsh
 		snapshot.Cards = append(snapshot.Cards, Card{
 			ID:              fmt.Sprintf("%s/card-%d", node, index),
 			Node:            node,
+			UUID:            uuid,
+			PCIAddress:      pciAddress,
 			Form:            form,
 			SliceCount:      sliceCount,
 			MemoryMiB:       total,
@@ -98,6 +120,9 @@ func ParseAt(output, node, form string, sliceCount int, nowMillis int64) (Snapsh
 	}
 	if len(snapshot.Cards) == 0 {
 		return Snapshot{}, fmt.Errorf("telemetry: nvidia-smi returned no GPUs")
+	}
+	if err := validateSnapshotCardIdentities(snapshot.Cards); err != nil {
+		return Snapshot{}, err
 	}
 	return snapshot, nil
 }

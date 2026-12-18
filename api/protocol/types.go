@@ -5,8 +5,12 @@ package protocol
 
 // Card is the wire representation of a GPU card.
 type Card struct {
-	ID               string `json:"id"`
-	Node             string `json:"node"`
+	ID   string `json:"id"`
+	Node string `json:"node"`
+	// UUID and PCIAddress are optional stable device identities. Omitempty
+	// keeps legacy payloads byte-compatible when they are not set.
+	UUID             string `json:"uuid,omitempty"`
+	PCIAddress       string `json:"pci_address,omitempty"`
 	Form             string `json:"form"`
 	SliceCount       int    `json:"slice_count"`
 	UsedSlices       int    `json:"used_slices"`
