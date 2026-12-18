@@ -133,6 +133,7 @@ nav:
       - "Cumulative fairness ledger": evidence/governance-ledger.md
       - "Idle occupancy and reclaim": evidence/idle-reclaim.md
       - "Interference-aware placement": evidence/interference-placement.md
+      - "k3s single-node real-GPU smoke": evidence/k3s-gpu-smoke.md
       - "Weighted service-ledger admission ordering": evidence/ledger-wiring.md
       - "Live observability stack smoke": evidence/observability-live.md
       - "Real single-card gap anchor": evidence/real-gap-anchor.md
