@@ -22,6 +22,7 @@ import (
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/backends/etcd"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/admission"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/cardownership"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/feasibility"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/lease"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/reconcile"
@@ -47,6 +48,7 @@ func run(args []string, stderr io.Writer) int {
 	snapshot := fs.String("telemetry-snapshot", "", "trusted telemetry snapshot file for admission cards")
 	snapshotDir := fs.String("telemetry-dir", "", "directory of trusted *.json telemetry snapshots")
 	allowRequestCards := fs.Bool("allow-request-cards", false, "UNSAFE: accept cards from request bodies")
+	ownershipFile := fs.String("ownership-file", "", "strict JSON card ownership manifest; new admissions require owner=lease cards with matching node/card_id/UUID/PCI identity (incompatible with -allow-request-cards)")
 	margin := fs.Int64("margin-mib", 512, "reconciliation margin in MiB")
 	maxAge := fs.Duration("max-age", 10*time.Second, "maximum telemetry sample age; zero disables")
 	formPolicy := fs.String("form-policy", "", "card form policy: legacy (default) or strict")
@@ -93,6 +95,7 @@ func run(args []string, stderr io.Writer) int {
 	*snapshot = cleanPath(*snapshot)
 	*snapshotDir = cleanPath(*snapshotDir)
 	*authConfig = cleanPath(*authConfig)
+	*ownershipFile = cleanPath(*ownershipFile)
 	*etcdCA = cleanPath(*etcdCA)
 	*etcdCert = cleanPath(*etcdCert)
 	*etcdKey = cleanPath(*etcdKey)
@@ -108,6 +111,10 @@ func run(args []string, stderr io.Writer) int {
 	}
 	if !*allowRequestCards && *snapshot == "" && *snapshotDir == "" {
 		fmt.Fprintln(stderr, "serve-etcd: -telemetry-snapshot or -telemetry-dir is required (or explicit -allow-request-cards)")
+		return 2
+	}
+	if *allowRequestCards && *ownershipFile != "" {
+		fmt.Fprintln(stderr, "serve-etcd: -allow-request-cards cannot be combined with -ownership-file; request-supplied card identity is untrusted")
 		return 2
 	}
 	if (*tlsCert == "") != (*tlsKey == "") {
@@ -142,6 +149,15 @@ func run(args []string, stderr io.Writer) int {
 			return 1
 		}
 		callers = loaded
+	}
+	var ownership *cardownership.Policy
+	if *ownershipFile != "" {
+		loaded, err := cardownership.LoadPolicy(*ownershipFile)
+		if err != nil {
+			fmt.Fprintf(stderr, "serve-etcd: ownership file: %v\n", err)
+			return 1
+		}
+		ownership = loaded
 	}
 	etcdTLS, err := loadEtcdTLS(*etcdCA, *etcdCert, *etcdKey)
 	if err != nil {
@@ -194,6 +210,7 @@ func run(args []string, stderr io.Writer) int {
 		Checker:           feasibility.Checker{FormPolicy: formPolicyValue},
 		Cards:             cards,
 		AllowRequestCards: *allowRequestCards,
+		Ownership:         ownership,
 		Token:             *authToken,
 		Callers:           callers,
 		TLSCert:           *tlsCert,

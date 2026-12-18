@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/admission"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/cardownership"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/feasibility"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/lease"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/reconcile"
@@ -25,6 +26,7 @@ func runServe(args []string, stderr io.Writer) int {
 	snapshot := fs.String("telemetry-snapshot", "", "trusted telemetry snapshot file for admission cards")
 	snapshotDir := fs.String("telemetry-dir", "", "directory of trusted *.json telemetry snapshots")
 	allowRequestCards := fs.Bool("allow-request-cards", false, "UNSAFE: accept cards from request bodies (trusted controller dev mode)")
+	ownershipFile := fs.String("ownership-file", "", "strict JSON card ownership manifest; new admissions require owner=lease cards with matching node/card_id/UUID/PCI identity (incompatible with -allow-request-cards)")
 	margin := fs.Int64("margin-mib", 512, "reconciliation margin in MiB")
 	maxAge := fs.Duration("max-age", 10*time.Second, "maximum telemetry sample age; zero disables")
 	formPolicy := fs.String("form-policy", "", "card form policy: legacy (default) or strict")
@@ -53,6 +55,7 @@ func runServe(args []string, stderr io.Writer) int {
 	*snapshotDir = cleanCLIPath(*snapshotDir)
 	*auditLog = cleanCLIPath(*auditLog)
 	*authConfig = cleanCLIPath(*authConfig)
+	*ownershipFile = cleanCLIPath(*ownershipFile)
 	*tlsCert = cleanCLIPath(*tlsCert)
 	*tlsKey = cleanCLIPath(*tlsKey)
 	if *journal == "" {
@@ -69,6 +72,10 @@ func runServe(args []string, stderr io.Writer) int {
 	}
 	if !*allowRequestCards && *snapshot == "" && *snapshotDir == "" {
 		fmt.Fprintln(stderr, "serve: -telemetry-snapshot or -telemetry-dir is required (or explicit -allow-request-cards)")
+		return 2
+	}
+	if *allowRequestCards && *ownershipFile != "" {
+		fmt.Fprintln(stderr, "serve: -allow-request-cards cannot be combined with -ownership-file; request-supplied card identity is untrusted")
 		return 2
 	}
 	if (*tlsCert == "") != (*tlsKey == "") {
@@ -152,6 +159,15 @@ func runServe(args []string, stderr io.Writer) int {
 		}
 		callers = loaded
 	}
+	var ownership *cardownership.Policy
+	if *ownershipFile != "" {
+		loaded, err := cardownership.LoadPolicy(*ownershipFile)
+		if err != nil {
+			fmt.Fprintf(stderr, "serve: ownership file: %v\n", err)
+			return 1
+		}
+		ownership = loaded
+	}
 	store, err := lease.OpenStore(*journal)
 	if err != nil {
 		fmt.Fprintf(stderr, "serve: %v\n", err)
@@ -183,6 +199,7 @@ func runServe(args []string, stderr io.Writer) int {
 		Checker:           feasibility.Checker{FormPolicy: formPolicyValue},
 		Cards:             cards,
 		AllowRequestCards: *allowRequestCards,
+		Ownership:         ownership,
 		Token:             *authToken,
 		Callers:           callers,
 		Audit:             audit,

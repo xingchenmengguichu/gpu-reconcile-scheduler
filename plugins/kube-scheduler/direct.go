@@ -11,6 +11,7 @@ import (
 	"k8s.io/kube-scheduler/framework"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/admission"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/cardownership"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/feasibility"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/lease"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
@@ -135,6 +136,11 @@ func (p *Plugin) directReserve(pod model.Pod, placement model.Placement, request
 	if card.ID != placement.CardID {
 		return model.Lease{}, false, fmt.Errorf("%w: card %q does not match placement card %q", lease.ErrCapacity, card.ID, placement.CardID)
 	}
+	if p.ownership != nil {
+		if err := p.ownership.Check(card, cardownership.CardOwnerLease); err != nil {
+			return model.Lease{}, false, fmt.Errorf("%w: node %q card %q: %v", errCardOwnership, placement.Node, placement.CardID, err)
+		}
+	}
 	opts := lease.CreateOptions{
 		RequestID: requestID,
 		Caller:    p.direct.caller,
@@ -174,17 +180,14 @@ func (p *Plugin) directReserve(pod model.Pod, placement model.Placement, request
 }
 
 func directUnschedulable(err error) bool {
-	return errors.Is(err, lease.ErrCapacity) || errors.Is(err, lease.ErrConflict) || errors.Is(err, errDirectInfeasible)
+	return errors.Is(err, lease.ErrCapacity) || errors.Is(err, lease.ErrConflict) ||
+		errors.Is(err, errDirectInfeasible) || errors.Is(err, errCardOwnership)
 }
 
 func (p *Plugin) directReserveForPlacement(pod model.Pod, placement model.Placement, requestID string) (model.Lease, bool, error) {
-	cards, err := p.nodeCards(placement.Node)
+	card, err := p.cardForPlacement(placement)
 	if err != nil {
 		return model.Lease{}, false, err
-	}
-	card, ok := findCard(cards, placement.CardID)
-	if !ok {
-		return model.Lease{}, false, fmt.Errorf("kubescheduler: card %q not found on node %q", placement.CardID, placement.Node)
 	}
 	return p.directReserve(pod, placement, requestID, card, p.nowMillis())
 }

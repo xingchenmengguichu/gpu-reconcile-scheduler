@@ -39,10 +39,15 @@ default="$(render)"
 if grep -qE -- '(-margin-mib=|(^|[[:space:]])-max-age=)' <<<"$default"; then
   fail "default render must not hardcode margin or max-age flags"
 fi
-if grep -qE -- '(-reconcile-enabled=|-require-telemetry=|-interference-weight=|-gap-weight=|-packing-weight=|-form-policy=)' <<<"$default"; then
+if grep -qE -- '(-reconcile-enabled=|-require-telemetry=|-interference-weight=|-gap-weight=|-packing-weight=|-form-policy=|-ownership-file=)' <<<"$default"; then
   fail "default render must not hardcode extender override flags"
 fi
 grep -q 'type: Recreate' <<<"$default" || fail "extender Deployment must use Recreate rollout"
+
+ownership="$(render --set ownership.file=/etc/gpu/ownership.json)"
+grep -q -- '-ownership-file=/etc/gpu/ownership.json' <<<"$ownership" || fail "extender ownership file flag missing"
+ownership_clean="$(render --set ownership.file=/etc/gpu/./ownership.json)"
+grep -q -- '-ownership-file=/etc/gpu/ownership.json' <<<"$ownership_clean" || fail "ownership file path was not cleaned"
 
 cfg="$(render --set config.existingConfigMap=extender-config)"
 grep -q -- '-config=/etc/gpu-reconcile/config.json' <<<"$cfg" || fail "config flag missing"
@@ -224,6 +229,11 @@ grep -q 'command:.*serve' <<<"$admission" || fail "admission serve command missi
 if grep -q -- '-form-policy=' <<<"$admission"; then
   fail "default admission render must omit -form-policy"
 fi
+if grep -q -- '-ownership-file=' <<<"$admission"; then
+  fail "default admission render must omit -ownership-file"
+fi
+admission_ownership="$(render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token --set ownership.file=/etc/gpu/ownership.json)"
+grep -q -- '-ownership-file=/etc/gpu/ownership.json' <<<"$admission_ownership" || fail "admission ownership file flag missing"
 admission_strict="$(render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token --set admission.formPolicy=strict)"
 grep -q -- '-form-policy=strict' <<<"$admission_strict" || fail "admission.formPolicy=strict flag missing"
 if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token --set admission.formPolicy=bogus >/dev/null 2>&1; then
@@ -393,6 +403,13 @@ grep -Fq -- '-telemetry-snapshot=/etc/gpu/snapshot.json' <<<"$etcd" || fail "adm
 if grep -Fq -- '-form-policy=' <<<"$etcd"; then
   fail "default admission etcd render must omit -form-policy"
 fi
+if grep -Fq -- '-ownership-file=' <<<"$etcd"; then
+  fail "default admission etcd render must omit -ownership-file"
+fi
+etcd_ownership="$(render "${etcd_req[@]}" \
+  --set 'admission.etcd.endpoints[0]=https://etcd-0:2379' \
+  --set ownership.file=/etc/gpu/ownership.json)"
+grep -Fq -- '-ownership-file=/etc/gpu/ownership.json' <<<"$etcd_ownership" || fail "admission etcd ownership file flag missing"
 etcd_strict="$(render "${etcd_req[@]}" \
   --set 'admission.etcd.endpoints[0]=https://etcd-0:2379' \
   --set admission.formPolicy=strict)"

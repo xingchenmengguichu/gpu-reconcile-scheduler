@@ -12,6 +12,10 @@
 {{- if and $admissionFormPolicy (not (has $admissionFormPolicy (list "legacy" "strict"))) }}
 {{- fail "admission.formPolicy must be legacy or strict" }}
 {{- end }}
+{{- $ownership := .Values.ownership | default dict }}
+{{- $ownershipFile := "" }}
+{{- if $ownership.file }}{{- $ownershipFile = trim (toString $ownership.file) }}{{- end }}
+{{- if $ownershipFile }}{{- $ownershipFile = clean $ownershipFile }}{{- end }}
 {{- $extenderHasWeights := or (not (kindIs "invalid" $extenderWeights.interference)) (not (kindIs "invalid" $extenderWeights.gap)) (not (kindIs "invalid" $extenderWeights.packing)) }}
 {{- $extenderHasOverrides := or (not (kindIs "invalid" $extender.reconcileEnabled)) (not (kindIs "invalid" $extender.marginMiB)) (ne (toString $extender.maxAge) "") $extender.requireTelemetry $extenderFormPolicy $extenderHasWeights }}
 {{- if and (not .Values.admission.enabled) .Values.admission.authConfigSecret }}
@@ -345,6 +349,9 @@ spec:
             {{- if $admissionFormPolicy }}
             - -form-policy={{ $admissionFormPolicy }}
             {{- end }}
+            {{- if $ownershipFile }}
+            - -ownership-file={{ $ownershipFile }}
+            {{- end }}
             - -idle-after={{ .Values.admission.idleAfter }}
             - -retention={{ .Values.admission.retention }}
             {{- if .Values.admission.authConfigSecret }}
@@ -381,6 +388,9 @@ spec:
             - -max-age={{ .Values.admission.maxAge }}
             {{- if $admissionFormPolicy }}
             - -form-policy={{ $admissionFormPolicy }}
+            {{- end }}
+            {{- if $ownershipFile }}
+            - -ownership-file={{ $ownershipFile }}
             {{- end }}
             - -idle-after={{ .Values.admission.idleAfter }}
             - -retention={{ .Values.admission.retention }}
@@ -427,6 +437,9 @@ spec:
             {{- end }}
             {{- if .Values.config.existingConfigMap }}
             - -config={{ .Values.config.mountPath }}
+            {{- end }}
+            {{- if $ownershipFile }}
+            - -ownership-file={{ $ownershipFile }}
             {{- end }}
             {{- if not (kindIs "invalid" $extender.reconcileEnabled) }}
             - -reconcile-enabled={{ $extender.reconcileEnabled }}
