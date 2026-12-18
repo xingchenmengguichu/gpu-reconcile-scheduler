@@ -26,7 +26,7 @@ If the extender serves TLS (`-tls-cert` and `-tls-key`), set the scrape scheme t
 | `telemetry_ingest_total` | counter | `result` | Admin telemetry push attempts (`ok` or `rejected`) |
 | `inventory_load_errors_total` | counter | none | Pod inventory read, parse, or age failures during standard preempt (meta victims still pass through) |
 
-Reason codes are stable strings: `ok`, `stale_telemetry`, `measured_shortfall`, `slices`, and `declared_memory`.
+Reason codes are stable strings: `ok`, `stale_telemetry`, `measured_shortfall`, `slices`, `declared_memory`, and `form_policy` (strict card form enforcement).
 
 The per-card gauges (`reconcile_gap_mib`, `directory_stale_cards`) are reset at the start of each filter request, so they describe the cards in the most recent request. A card that leaves the request disappears. With concurrent requests, the last request wins; there is no cross-process TTL.
 
@@ -36,7 +36,7 @@ The per-card gauges (`reconcile_gap_mib`, `directory_stale_cards`) are reset at 
 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
-| `admission_requests_total` | counter | `method` | Requests to `admit`, `reserve`, `complete`, `abort`, `activate`, `unreserve`, `heartbeat`, and `status`, including rejected requests |
+| `admission_requests_total` | counter | `method` | Requests to `admit`, `reserve`, `complete`, `abort`, `activate`, `unreserve`, `heartbeat`, `status`, and the read-only `live-leases` view, including rejected requests |
 | `admission_errors_total` | counter | `method`, `code` | Requests with status 400 or above; `code` is `bad_request`, `unauthorized`, `forbidden`, `not_found`, `method_not_allowed`, `conflict`, `unavailable`, `internal`, or `other` |
 | `admission_request_duration_seconds` | histogram | `method` | Admission handler request latency |
 | `admission_audit_write_errors_total` | counter | none | Failed audit appends from request handling or reclaim/compaction maintenance; the lease journal remains authoritative and the error is also logged |
@@ -50,7 +50,7 @@ The per-card gauges (`reconcile_gap_mib`, `directory_stale_cards`) are reset at 
 | `admission_outcome_unknown_total` | counter | `method` | Backend commits whose outcome could not be determined (`ErrOutcomeUnknown`); callers must reconcile before retrying, and state is not assumed committed |
 | `admission_ready` | gauge | none | 1 when the handler readiness callback is satisfied, 0 otherwise |
 
-These metrics describe one process. The file backend remains single-writer; the optional etcd backend adds election-based ownership and fencing but the metrics do not themselves imply high availability or an SLA. The Helm chart's PrometheusRule is mode-aware: admission mode renders `AdmissionDown`, `AdmissionNotReady`, and `AdmissionErrorRateHigh` against the `admission` job, while extender mode keeps the reconcile/extender rules; both modes render the five `scheduler:*` recording rules used by the shipped dashboards. The Operations dashboard includes an admission service row (up/ready, request rate, error ratio, latency, leases by state, errors by code); the panels show no data when only the extender is deployed.
+These metrics describe one process. The file backend remains single-writer; the optional etcd backend adds election-based ownership and fencing but the metrics do not themselves imply high availability or an SLA. `GET /live-leases` is read-only, returns only pending/active summaries to full-visibility credentials, and does not add a separate gauge; adapter hydration is advisory and commit-time store checks remain authoritative. The Helm chart's PrometheusRule is mode-aware: admission mode renders `AdmissionDown`, `AdmissionNotReady`, and `AdmissionErrorRateHigh` against the `admission` job, while extender mode keeps the reconcile/extender rules; both modes render the five `scheduler:*` recording rules used by the shipped dashboards. The Operations dashboard includes an admission service row (up/ready, request rate, error ratio, latency, leases by state, errors by code); the panels show no data when only the extender is deployed.
 
 ## Core metrics
 

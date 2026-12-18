@@ -62,10 +62,16 @@ onto the fresh card view, and active leases started at or after the telemetry
 sample timestamp are overlaid until a newer sample reflects them; this applies
 to local, remote HTTP, and direct store-backed leases. In remote and direct
 modes the adapter overlays only pending/active leases it reserved in this
-process; that overlay is per-process and resets on adapter restart. Pending
-leases created by another scheduler replica are not visible in Filter/Score;
-remote mode relies on the admission service's atomic conflict check, while
-direct mode adds a store-backed commit-time capacity check inside Reserve.
+process by default; that overlay is per-process and resets on adapter restart.
+`Config.HydrateLeases` (with `Config.LeaseRefresh`) opts into cross-replica and
+restart visibility: remote mode requires an `AdmissionClient` that implements
+`LiveLeaseSource` (served by `GET /live-leases`), and direct mode reads the
+authoritative store snapshot; the merge is TTL-cached, deduplicated by lease ID,
+and invalidated on local lifecycle transitions. Filter/Score visibility remains
+advisory—remote mode still relies on the admission service's atomic conflict
+check and direct mode retains the store-backed commit-time capacity check inside
+Reserve. `Config.FormPolicy` optionally enforces strict card forms; legacy is
+the default.
 
 ## Pod conversion
 

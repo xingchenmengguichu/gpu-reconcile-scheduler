@@ -65,7 +65,9 @@ the corresponding `-config` field. Opt-in topology policy flags are
 `-topology-file`, `-fragmentation-weight`, and `-topology-weight` (defaults 0
 disable the policy and preserve legacy scoring exactly). The topology file is
 validated strictly at startup; missing/partial mappings fail closed when a
-policy weight is positive. `telemetry collect -push-ca <pem>` adds a private
+policy weight is positive. Optional `-form-policy=legacy|strict` (default
+legacy) enforces exclusive full-card `whole`/`vgpu` placement under strict;
+`serve` and the separate `serve-etcd` entrypoint accept the same flag. `telemetry collect -push-ca <pem>` adds a private
 CA bundle for an `https://` `-push-url`. `serve-etcd` remains a separate image
 entrypoint for etcd-mode admission, invoked by the Helm chart rather than a
 subcommand of this binary. See [kube-scheduler extender](kube-scheduler-extender.md).
@@ -82,18 +84,20 @@ Go duration string or an integer nanosecond count.
   "telemetry": {"max_age": "10s", "sample_interval": "1s"},
   "reconcile": {"enabled": true, "margin_mib": 512},
   "scoring": {"interference_weight": 1.0, "gap_weight": 1.0, "packing_weight": 0.5},
-  "topology": {"file": "/etc/gpu-reconcile/topology.json", "fragmentation_weight": 0, "topology_weight": 0}
+  "topology": {"file": "/etc/gpu-reconcile/topology.json", "fragmentation_weight": 0, "topology_weight": 0},
+  "form_policy": "legacy"
 }
 ```
 
 `config validate` prints the normalized configuration on success. The extender
 loads the same file with `-config` at startup: the file supplies the margin,
-max age, gate switch, scoring weights, and optional topology policy; explicit
-flags win per field over the file. Helm `extender.*` values render the
-corresponding flags, with `extraArgs` appended last. Runtime base-weight/gate
-changes after startup go through the operator console's `/admin/config` and are
-process-local, not a file reload; topology policy is startup-only. `cluster.*`
-and `telemetry.sample_interval` are documented/offline configuration fields, not
+max age, gate switch, scoring weights, optional form policy, and optional
+topology policy; explicit flags win per field over the file. Helm `extender.*`
+values render the corresponding flags, with `extraArgs` appended last. Runtime
+base-weight/gate changes after startup go through the operator console's
+`/admin/config` and are process-local, not a file reload; topology policy and
+`form_policy` are startup inputs. `cluster.*` and
+`telemetry.sample_interval` are documented/offline configuration fields, not
 consumed by the HTTP extender or admission service at runtime. `topology
 validate -file topology.json` validates the strict topology declaration (and
 MCP exposes the same check as `validate_topology`).

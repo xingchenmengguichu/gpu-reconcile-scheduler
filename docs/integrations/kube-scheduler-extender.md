@@ -134,6 +134,33 @@ the `gpu-reconcile/slices` annotation for whole-device requests.
   and it never binds.
 - **No bind.** The scheduler owns binding. The extender has no `/bind` route.
 
+### Card form policy
+
+The extender and its standard path accept `-form-policy` (or config
+`form_policy`) with `legacy` (default, omitted) or `strict`. Strict mode keeps
+`timeslice` cards on aggregate slice/memory sharing and treats `whole`/`vgpu`
+cards as exclusive full-card leases: the card must be empty and the pod must
+request the entire card (`slices` and `memory_mib` equal the card capacity).
+Empty or unknown forms fail with `form_policy`; legacy behavior is unchanged.
+The same policy is available in the admission service, plugin core, MCP
+scoring, and kube-scheduler adapter. Telemetry snapshots that omit `form` keep
+their historical `timeslice` default; callers that pass an empty `model.Card.Form`
+directly are rejected in strict mode.
+
+### Live lease visibility for the tagged adapter
+
+The admission service exposes read-only `GET /live-leases` (optional exact
+`node=` filter) returning only pending/active summaries to full-visibility
+credentials; tenant-scoped named callers receive 403, and the existing
+`/status` response is unchanged. The tagged adapter can opt into hydration with
+`Config.HydrateLeases` and `Config.LeaseRefresh` (disabled by default): remote
+mode reads `/live-leases` through an `AdmissionClient` that implements the
+optional `LiveLeaseSource`, while direct mode reads its authoritative store
+snapshot. Hydrated leases are merged through `effectiveCards` with per-node TTL
+caching, lease-ID dedupe, and local-transition cache invalidation; commit-time
+store checks remain authoritative. Hydration does not provide a distributed
+lease lock or HA guarantee.
+
 ### Meta victims and the optional inventory
 
 `-pod-inventory` points at a JSON file:

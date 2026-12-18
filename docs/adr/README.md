@@ -12,6 +12,7 @@ An Architecture Decision Record (ADR) records a decision that changes an interfa
 | [0004](0004-etcd-authority-audit-backup-boundaries.md) | Etcd authority, audit, and backup boundaries | Accepted |
 | [0005](0005-local-gap-scope.md) | Local gap scope: opt-in mechanisms, partition, adapter/eviction, and evidence upkeep | Proposed |
 | [0006](0006-local-identity-policy-and-archive-boundaries.md) | Local identity, opt-in topology/fragmentation policy, console concurrency, and archive boundaries | Accepted |
+| [0007](0007-live-lease-form-and-dra-identity.md) | Opt-in card form policy, live lease visibility, and DRA card identity | Accepted |
 
 ## Format
 
