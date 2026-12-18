@@ -59,6 +59,16 @@ type Options struct {
 	// They are required together and valid only when AdminAddr is set.
 	AdminTLSCert string
 	AdminTLSKey  string
+	// AdminClientCA optionally points to a PEM CA bundle used to require and
+	// verify a client certificate on the admin TLS listener. It requires
+	// AdminAddr, AdminTLSCert, and AdminTLSKey. Empty preserves server-only TLS.
+	AdminClientCA string
+	// RuntimeConfigFile optionally persists runtime configuration to a
+	// single-writer JSON file. Empty keeps process-local behavior. An existing
+	// file is loaded at startup and takes precedence over startup weight/gate
+	// overrides; corrupt or invalid files fail startup. The file is not locked
+	// across processes and provides no multi-replica consistency.
+	RuntimeConfigFile string
 	// TelemetrySnapshot enables the standard kube-scheduler extender protocol
 	// under /extender. The file is the snapshot written by the telemetry
 	// collector; it is re-read on every standard request.
@@ -124,10 +134,29 @@ func Run(opts Options) error {
 	if opts.Registry == nil {
 		opts.Registry = metrics.New()
 	}
-	handler := NewHandler(reconcile.Gate{
+	gate := reconcile.Gate{
 		MarginMiB:    opts.MarginMiB,
 		MaxAgeMillis: opts.MaxAge.Milliseconds(),
-	}, opts.Registry)
+	}
+	initialState := runtimeconfig.State{
+		ReconcileEnabled: !gate.Disabled,
+		MarginMiB:        gate.MarginMiB,
+		MaxAgeMillis:     gate.MaxAgeMillis,
+		Weights:          scoring.Weights{Interference: 1, Gap: 1, Packing: 0.5},
+	}
+	var store *runtimeconfig.Store
+	runtimeConfigLoaded := false
+	if opts.RuntimeConfigFile != "" {
+		opened, err := runtimeconfig.Open(opts.RuntimeConfigFile, initialState)
+		if err != nil {
+			return fmt.Errorf("extender: runtime config file: %w", err)
+		}
+		store = opened
+		runtimeConfigLoaded = opened.LoadedFromFile()
+	} else {
+		store = runtimeconfig.New(initialState)
+	}
+	handler := NewHandlerWithStore(gate, opts.Registry, store)
 	handler.token = opts.AuthToken
 	handler.snapshotPath = opts.TelemetrySnapshot
 	handler.snapshotDir = opts.TelemetryDir
@@ -170,19 +199,21 @@ func Run(opts Options) error {
 			"topology_weight":      opts.TopologyWeight,
 		}
 	}
-	if opts.Weights != (scoring.Weights{}) {
-		weights := runtimeconfig.WeightsJSON{
-			Interference: opts.Weights.Interference,
-			Gap:          opts.Weights.Gap,
-			Packing:      opts.Weights.Packing,
+	if !runtimeConfigLoaded {
+		if opts.Weights != (scoring.Weights{}) {
+			weights := runtimeconfig.WeightsJSON{
+				Interference: opts.Weights.Interference,
+				Gap:          opts.Weights.Gap,
+				Packing:      opts.Weights.Packing,
+			}
+			if _, err := handler.store.Update(runtimeconfig.Patch{Weights: &weights}, "startup", time.Now().UnixMilli()); err != nil {
+				return fmt.Errorf("extender: scoring weights: %w", err)
+			}
 		}
-		if _, err := handler.store.Update(runtimeconfig.Patch{Weights: &weights}, "startup", time.Now().UnixMilli()); err != nil {
-			return fmt.Errorf("extender: scoring weights: %w", err)
-		}
-	}
-	if opts.ReconcileEnabled != nil {
-		if _, err := handler.store.Update(runtimeconfig.Patch{ReconcileEnabled: opts.ReconcileEnabled}, "startup", time.Now().UnixMilli()); err != nil {
-			return fmt.Errorf("extender: reconcile switch: %w", err)
+		if opts.ReconcileEnabled != nil {
+			if _, err := handler.store.Update(runtimeconfig.Patch{ReconcileEnabled: opts.ReconcileEnabled}, "startup", time.Now().UnixMilli()); err != nil {
+				return fmt.Errorf("extender: reconcile switch: %w", err)
+			}
 		}
 	}
 	handler.publishConfigMetrics(handler.store.Snapshot())
@@ -207,6 +238,12 @@ func Run(opts Options) error {
 	}
 	if opts.AdminTLSCert != "" && opts.AdminAddr == "" {
 		return fmt.Errorf("extender: -admin-tls-cert and -admin-tls-key require -admin-addr")
+	}
+	if opts.AdminClientCA != "" && opts.AdminAddr == "" {
+		return fmt.Errorf("extender: -admin-client-ca requires -admin-addr")
+	}
+	if opts.AdminClientCA != "" && (opts.AdminTLSCert == "" || opts.AdminTLSKey == "") {
+		return fmt.Errorf("extender: -admin-client-ca requires -admin-tls-cert and -admin-tls-key")
 	}
 	var adminHandler http.Handler
 	if opts.AdminAddr != "" {
@@ -240,15 +277,12 @@ func Run(opts Options) error {
 			return fmt.Errorf("extender: listen admin %s: %w", opts.AdminAddr, err)
 		}
 		if opts.AdminTLSCert != "" {
-			cert, err := tls.LoadX509KeyPair(opts.AdminTLSCert, opts.AdminTLSKey)
+			tlsConfig, err := adminTLSConfig(opts.AdminTLSCert, opts.AdminTLSKey, opts.AdminClientCA)
 			if err != nil {
 				_ = listener.Close()
-				return fmt.Errorf("extender: load admin TLS certificate: %w", err)
+				return fmt.Errorf("extender: %w", err)
 			}
-			listener = tls.NewListener(listener, &tls.Config{
-				Certificates: []tls.Certificate{cert},
-				MinVersion:   tls.VersionTLS12,
-			})
+			listener = tls.NewListener(listener, tlsConfig)
 		}
 		adminListener = listener
 	}

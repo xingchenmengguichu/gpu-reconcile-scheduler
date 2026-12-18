@@ -23,6 +23,15 @@ resources:
 tls:
   enabled: false
   secretName: ""
+  # Optional client CA Secret for admission mTLS (`serve -client-ca`). Requires
+  # tls.enabled=true and admission.enabled=true (not admission.etcd mode). The
+  # chart mounts clientCAKey read-only at clientCAMountPath and passes
+  # -client-ca; empty keeps server-only TLS. Kubelet HTTP probes and Prometheus
+  # scrapes cannot present client certificates, so mTLS deployments must
+  # account for probe and scrape access separately.
+  clientCASecret: ""
+  clientCAKey: ca.crt
+  clientCAMountPath: /etc/gpu-reconcile/tls-client-ca
 
 # When existingSecret is set, the extender requires
 # "Authorization: Bearer <token>" on filter, prioritize, and preempt; in
@@ -57,7 +66,10 @@ admin:
   # Optional Secret with a strict JSON admin identity file for
   # `-admin-auth-config`: {"identities":[{"name":"ops","role":"operator","token":"..."}]}.
   # Fixed roles: viewer (GET config/overview/audit), operator (viewer + PUT
-  # config), ingest (POST telemetry only), admin (all admin routes). Mutually
+  # config), ingest (POST telemetry only), admin (all admin routes). An ingest
+  # identity may optionally declare "nodes":["node-a","node-b"] to scope
+  # telemetry ingestion to valid node names; duplicates, empty lists, invalid
+  # names, and nodes on non-ingest roles are rejected at startup. Mutually
   # exclusive with admin.existingSecret, admin.tokenKey changes, and
   # admin.ingestTokenKey; requires admin.enabled=true. The Secret is mounted
   # read-only and never logged. When the collector is enabled with this mode,
@@ -70,6 +82,25 @@ admin:
   tls:
     enabled: false
     secretName: ""
+    # Optional client CA Secret for admin listener mTLS (-admin-client-ca).
+    # Requires admin.tls.enabled=true; the chart mounts clientCAKey read-only at
+    # clientCAMountPath. Empty keeps server-only admin TLS.
+    clientCASecret: ""
+    clientCAKey: ca.crt
+    clientCAMountPath: /etc/extender-admin-client-ca
+  # Optional single-writer JSON file for durable runtime configuration
+  # (`-runtime-config-file`). Empty keeps process-local behavior that resets on
+  # restart. Requires admin.enabled=true. The file must be under
+  # admin.runtimeConfig.mountPath; the chart mounts a ReadWriteOnce PVC (or
+  # existingClaim) there. The deployment stays one replica with Recreate; there
+  # is no cross-process locking or multi-replica consistency claim.
+  runtimeConfigFile: ""
+  runtimeConfig:
+    existingClaim: ""
+    mountPath: /var/lib/gpu-reconcile/runtime-config
+    size: 64Mi
+    storageClassName: ""
+    keepOnUninstall: true
   # Writable directory for admin telemetry ingestion. When enabled and neither
   # telemetry.snapshotPath nor telemetry.snapshotDir is set, the chart mounts
   # an emptyDir here and passes -telemetry-dir. Provide your own volume via
@@ -108,7 +139,8 @@ telemetry:
 # with -config) < flags rendered from this block < explicit extraArgs. Each
 # unset field falls back independently, so setting one weight keeps the other
 # weights from the config file or binary defaults. Runtime changes made in the
-# operator console stay process-local and are not persisted across restarts.
+# operator console stay process-local and reset on restart unless
+# admin.runtimeConfigFile mounts a durable single-writer file.
 extender:
   # Tri-state initial gate state: null omits -reconcile-enabled; true/false
   # render the flag. The gate starts enabled by default.

@@ -128,6 +128,8 @@ type Store struct {
 	state    State
 	audit    []AuditEntry
 	maxAudit int
+	path     string
+	loaded   bool
 }
 
 // New creates a store at revision 1.
@@ -227,18 +229,32 @@ func (s *Store) UpdateWithOptions(patch Patch, actor string, nowMillis int64, op
 	}
 
 	next.Revision = previous.Revision + 1
-	s.state = next
-	s.audit = append(s.audit, AuditEntry{
+	entry := AuditEntry{
 		AtMillis: nowMillis,
 		Actor:    actor,
 		Reason:   reason,
 		Revision: next.Revision,
 		Fields:   fields,
 		Changes:  changes,
-	})
-	if len(s.audit) > s.maxAudit {
-		s.audit = s.audit[len(s.audit)-s.maxAudit:]
 	}
+	start := 0
+	if len(s.audit)+1 > s.maxAudit {
+		start = len(s.audit) + 1 - s.maxAudit
+	}
+	nextAudit := make([]AuditEntry, 0, s.maxAudit)
+	nextAudit = append(nextAudit, s.audit[start:]...)
+	nextAudit = append(nextAudit, entry)
+	if s.path != "" {
+		data, err := s.encodePersistedLocked(next, nextAudit)
+		if err != nil {
+			return s.state, fmt.Errorf("%w: encode: %v", ErrPersistence, err)
+		}
+		if err := writeAtomicFile(s.path, data); err != nil {
+			return s.state, fmt.Errorf("%w: %v", ErrPersistence, err)
+		}
+	}
+	s.state = next
+	s.audit = nextAudit
 	return next, nil
 }
 

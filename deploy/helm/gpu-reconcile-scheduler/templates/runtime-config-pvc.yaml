@@ -1,0 +1,22 @@
+{{- if and .Values.admin.enabled .Values.admin.runtimeConfigFile (not .Values.admin.runtimeConfig.existingClaim) }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ include "gpu-reconcile-scheduler.fullname" . }}-runtime-config
+  {{- if .Values.admin.runtimeConfig.keepOnUninstall }}
+  annotations:
+    helm.sh/resource-policy: keep
+  {{- end }}
+  labels:
+    {{- include "gpu-reconcile-scheduler.labels" . | nindent 4 }}
+    app.kubernetes.io/component: extender
+spec:
+  accessModes:
+    - ReadWriteOnce
+  {{- with .Values.admin.runtimeConfig.storageClassName }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ .Values.admin.runtimeConfig.size }}
+{{- end }}

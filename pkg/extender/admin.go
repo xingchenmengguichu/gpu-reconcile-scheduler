@@ -117,6 +117,10 @@ func (h *Handler) adminConfig(w http.ResponseWriter, r *http.Request) {
 				http.Error(w, err.Error(), http.StatusConflict)
 				return
 			}
+			if errors.Is(err, runtimeconfig.ErrPersistence) {
+				http.Error(w, "runtime configuration persistence failed", http.StatusInternalServerError)
+				return
+			}
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
@@ -209,11 +213,17 @@ func (h *Handler) adminOverview(w http.ResponseWriter, r *http.Request) {
 	if principal, ok := AdminPrincipalFromContext(r.Context()); ok {
 		role = principal.Role
 	}
+	processLocal := true
+	persistence := "process-local; resets on restart"
+	if h.store.FileBacked() {
+		processLocal = false
+		persistence = "file-backed; loaded at startup; single-writer; not replicated across replicas"
+	}
 	overview := overviewResponse{
 		Config:         state,
 		Revision:       state.Revision,
-		ProcessLocal:   true,
-		Persistence:    "process-local; resets on restart",
+		ProcessLocal:   processLocal,
+		Persistence:    persistence,
 		Health:         overviewHealth{Status: "ok"},
 		Telemetry:      overviewTelemetry{State: "disabled", Source: "none"},
 		Inventory:      overviewInventory{Configured: h.inventoryPath != "", State: "disabled"},
@@ -392,6 +402,11 @@ func (h *Handler) adminTelemetry(w http.ResponseWriter, r *http.Request) {
 	if !validNodeName(node) {
 		h.registry.Add("telemetry_ingest_total", metrics.Labels{"result": "rejected"}, 1)
 		http.Error(w, "invalid or missing node name", http.StatusBadRequest)
+		return
+	}
+	if principal, ok := AdminPrincipalFromContext(r.Context()); ok && !adminPrincipalAllowsNode(principal, node) {
+		h.registry.Add("telemetry_ingest_total", metrics.Labels{"result": "rejected"}, 1)
+		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
 	var snapshot telemetry.Snapshot

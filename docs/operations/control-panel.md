@@ -33,7 +33,13 @@ ingestion also accepts the admin token. With both tokens set, the collector can
 use the ingest token for `POST /admin/telemetry` without gaining access to
 `/admin/config` or `/admin/audit`. Omitting `-admin-tls-cert`/`-admin-tls-key`
 keeps the admin listener on plain HTTP for backward compatibility; TLS requires
-both flags and `-admin-addr`.
+both flags and `-admin-addr`. Add `-admin-client-ca <pem>` together with the
+admin TLS flags to require and verify a client certificate (mTLS); it requires
+`-admin-addr` and incomplete combinations fail startup. Client certificates do
+not replace bearer authentication. The default remains server-only TLS, Helm
+exposes `admin.tls.clientCASecret`/`admin.tls.clientCAKey`/
+`admin.tls.clientCAMountPath`, certificates are not hot-reloaded, and this is
+not a security certification.
 
 An optional `-admin-auth-config` file (strict JSON, mounted read-only from a
 Secret; Helm `admin.authConfigSecret`/`admin.authConfigKey`/`admin.authConfigMountPath`)
@@ -45,6 +51,31 @@ read-only or writable console according to the server-returned
 `-admin-token` and `-admin-ingest-token` remain additive compatibility
 credentials with actor names `admin` and `ingest`; duplicate tokens are
 rejected and tokens are never logged or returned.
+
+An `ingest` identity may optionally declare `"nodes":["node-a","node-b"]` to
+limit telemetry ingestion to those valid node names. Duplicate, empty, or
+invalid node names, an empty `nodes` array, and `nodes` on a non-`ingest` role
+fail startup. A scoped identity receives `403` for a node outside its list
+before any file write; legacy tokens and identities without `nodes` keep
+all-node compatibility. This is static per-node scoping, not full RBAC or token
+rotation.
+
+An optional `-runtime-config-file <path>` persists runtime configuration to a
+single-writer strict JSON file (`schema_version: 1`, state, audit ring). An
+existing file is loaded at startup and takes precedence over startup
+weight/gate overrides; corrupt, truncated, unknown-field, or invalid files fail
+startup without overwriting the file. Each update writes a temp file in the
+same directory, fsyncs it, renames it over the target, and fsyncs the
+directory; revision numbers and audit entries (actor, reason, old/new values)
+continue across restarts. A persistence failure returns `500` and leaves the
+in-memory state, revision, and audit ring unchanged. The file is single-process
+and single-writer with no cross-process lock or multi-replica consistency;
+deploy one writer. Empty keeps the default process-local behavior that resets
+on restart. Helm enables the file with `admin.runtimeConfigFile` and mounts a
+ReadWriteOnce PVC at `admin.runtimeConfig.mountPath` (or
+`admin.runtimeConfig.existingClaim`) while keeping one replica and `Recreate`.
+`/admin/overview` reports `process_local: false` and a file-backed
+`persistence` description when enabled.
 
 Open <http://127.0.0.1:8081/ui> and paste the token. The token is kept in the
 browser tab's session storage, not in a cookie or the page source. Prometheus
@@ -222,7 +253,9 @@ partially available console.
   token read from `admin.existingSecret`; do not put it behind a public ingress.
   Set `admin.tls.enabled=true` and `admin.tls.secretName` to serve the admin
   listener over TLS (the Secret needs `tls.crt`/`tls.key`); the default remains
-  plain HTTP unless that block is enabled.
+  plain HTTP unless that block is enabled. Optionally set
+  `admin.tls.clientCASecret` and `admin.tls.clientCAKey` to require client
+  certificates; this remains opt-in and off by default.
   Restrict the port to the operator and collector networks with a NetworkPolicy
   (`networkPolicy.enabled` plus `adminFrom`/`apiFrom` in the chart).
 - The same listener accepts `POST /admin/telemetry?node=<node>` to ingest one
@@ -240,9 +273,16 @@ partially available console.
   attribution is the authenticated identity name (legacy tokens map to
   `admin`/`ingest`; `X-Operator` is not trusted), and admin bind/TLS
   configuration errors fail startup. Runtime configuration is process-local and
-  resets on restart; there is no durable or cross-replica configuration store
-  (G-105 open), and named identities are static bearer tokens without rotation,
-  SSO, mTLS, or durable RBAC.
+  resets on restart by default; optional `-runtime-config-file`/Helm
+  `admin.runtimeConfigFile` persists it to a single-writer file loaded at
+  startup with atomic temp-write/fsync/rename, strict schema validation, and
+  unchanged in-memory state on failure. There is still no cross-process lock,
+  multi-replica consistency, or shared durable store (G-105 cross-replica
+  boundary open), and named identities are static bearer tokens without
+  rotation, SSO, or durable RBAC. Optional `-admin-client-ca`/Helm
+  `admin.tls.clientCASecret` adds client-certificate verification on the admin
+  TLS listener; it is off by default, does not hot-reload certificates, and is
+  not a security certification.
 - Console assets are served with a self-only Content-Security-Policy (no inline
   script or style, no external origins), `X-Content-Type-Options: nosniff`,
   `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and
