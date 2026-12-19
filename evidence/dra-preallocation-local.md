@@ -9,8 +9,9 @@ Kubernetes DRA CEL compiler evaluates to true only for the target device, the
 placement preallocator reserves a pending placement lease before creating the
 claim/Pod and fails before claim creation on admission conflict, and the DRA
 driver adopts/activates the preallocated lease during prepare and releases it
-on unprepare. A combined kind script is included for manual execution and has
-**not** been run in this environment.
+on unprepare. The combined kind scenario ran in GitHub-hosted Actions run
+50467158988 (job `kind DRA combined admission/controller` 155719872032) and
+passed with synthetic devices.
 
 ## Setup
 
@@ -47,28 +48,37 @@ on unprepare. A combined kind script is included for manual execution and has
   [full-flow-local.md](full-flow-local.md) (four cards/two nodes, NVLink rank
   effect, loopback SMTP, backfill baseline, stale replan, hold failure, panel
   consistency).
-- Combined kind script: `test/e2e/dra/combined.sh` (manual-only workflow job
+- Combined kind script: `test/e2e/dra/combined.sh` (workflow job
   `kind-dra-combined`); it builds admission, driver, workload, and
-  placement-controller local images and asserts exact selector/CDI/lease
-  identity plus competing-claim failure and unprepare release.
+  placement-controller local images in a single-node kind 1.35.8 cluster and
+  asserts exact selector/CDI/lease identity plus competing-claim failure and
+  unprepare release. GitHub Actions run 50467158988 passed:
+  `lease-1` was pending after placement-controller, the Pod ran with
+  `DEVICE=gpu-0`/`MOUNT_OK`, admission showed `lease-1` active with
+  `claim=dra-driver/prealloc-claim-1`, the competing claim stayed unallocated,
+  and deleting the Pod released the lease after unprepare
+  (`e2e combined: passed`; artifact `kind-dra-combined-transcript`).
 
 ## Result
 
 All local unit/loopback tests above pass (`go test ./pkg/admission
 ./pkg/flow`, `cd plugins/kube-scheduler && go test ./...`, `cd
 plugins/dra-driver && go test ./...`). The CEL compiler confirms the selector
-does not match any of the mutated non-target devices. The combined kind script
-passes `bash -n` syntax validation only; no kind transcript is claimed here.
+does not match any of the mutated non-target devices. In the synthetic kind
+run, the selector was:
+`device.driver == "dra.gpu-reconcile.io" && device.attributes["gpu-reconcile.io"]["type"] == "fake-gpu" && device.attributes["gpu-reconcile.io"]["node"] == "<node>" && device.attributes["gpu-reconcile.io"]["device_id"] == "gpu-0" && device.attributes["gpu-reconcile.io"]["card_id"] == "<node>/card-0"`.
+Synthetic-kind evidence only; no real GPU/MIG or HA claim.
 
 ## Boundary
 
-- Synthetic devices, loopback admission HTTP, fake Kubernetes claim/pod clients,
-  and a local fake-clock/SMTP-loopback flow. No real GPU/MIG, NVLink discovery,
-  cluster, HA, or registry.
-- The combined kind script requires Docker/kind/kubectl/python3 and has not
-  been executed on a cluster in this environment; its workflow job is gated to
-  `workflow_dispatch`. Do not cite it as passing kind evidence until a
-  transcript/artifact is recorded.
+- Synthetic devices, loopback admission HTTP, fake Kubernetes claim/pod clients
+  in unit tests, and a fake-clock/SMTP-loopback flow. The kind combined run uses
+  synthetic stand-in device nodes inside a GitHub-hosted single-node kind
+  cluster; no real GPU/MIG, NVLink/PCIe discovery, multi-host admission/etcd HA,
+  or registry push.
+- The combined kind workflow transcript artifact has GitHub's 14-day retention;
+  the run/job IDs and assertions are recorded above, not a durable raw-log
+  archive.
 - The placement-controller is a one-shot local/Job binary; the Helm chart does
   not deploy it or a controller ServiceMonitor.
 - G-106 remains `in-progress`; no assessment-score change.
@@ -80,6 +90,6 @@ go test ./pkg/admission ./pkg/flow
 cd plugins/kube-scheduler && go test ./...
 cd ../dra-driver && go test ./...
 bash -n test/e2e/dra/combined.sh
-# Manual kind run (requires docker/kind/kubectl/python3):
+# Synthetic kind run (requires docker/kind/kubectl/python3):
 # bash test/e2e/dra/combined.sh
 ```

@@ -54,12 +54,13 @@ controller binaries, so the local/kind boundary must stay explicit.
    no-link baseline, uses loopback SMTP (not a capture sender), asserts panel
    totals/truncation/live-wait/device consistency, and reports deterministic
    no-backfill vs backfill wait/idle-gap numbers plus stale-card rejection and
-   hold-failure replanning. `test/e2e/dra/combined.sh` (manual workflow job)
-   deploys admission + DRA driver + placement-controller in kind, verifies
-   exact selector/CDI/lease identity, a competing unallocated claim, and lease
-   release on unprepare. It is synthetically verified locally via unit tests;
-   it has not been executed on a cluster in this environment and is not cited
-   as a passing kind run until a transcript exists.
+   hold-failure replanning. `test/e2e/dra/combined.sh` deploys admission + DRA
+   driver + placement-controller in kind, verifies exact selector/CDI/lease
+   identity, a competing unallocated claim, and lease release on unprepare.
+   GitHub-hosted Actions run 50467158988 (job 155719872032) passed on synthetic
+   kind devices (`lease-1` adopted active on `gpu-0`, CDI mount OK, competitor
+   unallocated, unprepare released the lease); see
+   [dra-preallocation-local.md](../../evidence/dra-preallocation-local.md).
 
 ## Alternatives
 
@@ -71,18 +72,19 @@ controller binaries, so the local/kind boundary must stay explicit.
 - Abort an existing preallocated lease when a retry sees an existing claim:
   rejected because idempotent retries must preserve the lease/claim pair;
   only a verified selector mismatch fails closed.
-- Replace the kind scripts with local mocks: rejected; the combined script is
-  kept explicit and manual-only until it is executed and its transcript is
-  recorded.
+- Replace the kind scripts with local mocks: rejected; the combined script
+  runs in the path-filtered DRA workflow on a real kind cluster.
 
 ## Consequences
 
 - Preallocation conflicts are visible before claim creation; the driver
   verifies and activates the exact preallocated lease rather than creating a
   duplicate.
-- The publisher's ResourceSlice attribute contract expanded (type, device-id,
-  node, card-id, optional partition/card identity); docs and tests are updated.
-- Combined kind conformance is ready as a manual workflow job and local script
-  but remains unrun evidence until a workflow transcript is captured; G-106
-  stays in progress. No assessment score, real-cluster, GPU/MIG, HA, or
-  external-email/Alertmanager claim changes.
+- The publisher's ResourceSlice attribute contract expanded (type, device_id,
+  node, card_id, optional partition/card identity); docs and tests are updated.
+- Combined kind conformance passed in GitHub-hosted Actions run 50467158988
+  with synthetic devices; this is synthetic-kind evidence, not real GPU/MIG,
+  multi-host HA, or real-cluster evidence. G-106 stays in progress pending
+  framework-runtime/custom-scheduler conformance, real-environment evidence,
+  and controller chart deployment. No assessment score or external
+  email/Alertmanager claim changes.

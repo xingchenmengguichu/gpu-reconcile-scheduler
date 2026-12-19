@@ -93,8 +93,8 @@ the loopback SMTP listener.
 - The DRA part exercises the allocation core with pinned devices; the claim
   preallocation controller/selector tests and driver preallocated-lease/CDI
   tests are in `plugins/kube-scheduler/claim` and
-  `plugins/dra-driver/internal/driver`, with the combined kind script
-  (`test/e2e/dra/combined.sh`) included but not executed in this environment.
+  `plugins/dra-driver/internal/driver`; the combined synthetic-device kind
+  script (`test/e2e/dra/combined.sh`) passed GitHub-hosted run 50467158988.
 - Notifications use a loopback SMTP listener; the STARTTLS/auth sender test is
   in `pkg/notify`. No external email was sent.
 - The console reads the same state; it does not prove browser rendering beyond
