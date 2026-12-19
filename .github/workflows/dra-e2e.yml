@@ -209,10 +209,6 @@ jobs:
 
   kind-dra-combined:
     name: kind DRA combined admission/controller
-    # The combined fixture builds four local images and is kept manual-only so
-    # path-filtered PR runs do not add a fourth kind cluster; workflow_dispatch
-    # runs it with the existing two conformance jobs.
-    if: github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:

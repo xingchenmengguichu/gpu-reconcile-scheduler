@@ -148,6 +148,7 @@ spec:
         runAsNonRoot: true
         runAsUser: 65532
         runAsGroup: 65532
+        fsGroup: 65532
         seccompProfile: {type: RuntimeDefault}
       tolerations:
         - key: node-role.kubernetes.io/control-plane
@@ -332,7 +333,7 @@ spec:
           imagePullPolicy: IfNotPresent
           args:
             - -admission-url=http://admission:8081
-            - -request-file=/etc/placement/request.json
+            - -request-file=/etc/placement-request/request.json
             - -telemetry-snapshot=/etc/placement/snapshot.json
             - -device-map=/etc/placement/device-map.json
             - -namespace=$NAMESPACE
@@ -347,6 +348,7 @@ spec:
             capabilities: {drop: ["ALL"]}
           volumeMounts:
             - {name: files, mountPath: /etc/placement, readOnly: true}
+            - {name: request, mountPath: /etc/placement-request, readOnly: true}
       volumes:
         - name: files
           configMap:
@@ -360,31 +362,6 @@ spec:
             items:
               - {key: request.json, path: request.json}
 EOF
-# Mount both the shared files and the per-request file without relying on
-# subPath projection collisions.
-python3 - "$WORK_DIR/placement-job.yaml" <<'PY'
-import sys
-p=sys.argv[1]
-s=open(p).read()
-s=s.replace('''            - {name: files, mountPath: /etc/placement, readOnly: true}
-      volumes:
-        - name: files
-          configMap:
-            name: combined-files
-            items:
-              - {key: snapshot.json, path: snapshot.json}
-              - {key: device-map.json, path: device-map.json}''','''            - {name: files, mountPath: /etc/placement, readOnly: true}
-            - {name: request, mountPath: /etc/placement-request, readOnly: true}
-      volumes:
-        - name: files
-          configMap:
-            name: combined-files
-            items:
-              - {key: snapshot.json, path: snapshot.json}
-              - {key: device-map.json, path: device-map.json}''')
-s=s.replace('-request-file=/etc/placement/request.json','-request-file=/etc/placement-request/request.json')
-open(p,'w').write(s)
-PY
 kubectl apply -f "$WORK_DIR/placement-job.yaml"
 kubectl -n "$NAMESPACE" wait --for=condition=complete job/placement-1 --timeout=120s
 kubectl -n "$NAMESPACE" logs job/placement-1
