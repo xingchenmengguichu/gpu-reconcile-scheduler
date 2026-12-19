@@ -42,9 +42,11 @@ exits 0.
 
 The `e2e` workflow wraps this step with a full transcript and metadata
 (`commit`, `run_id`, `cluster`, `started_at`) and uploads the
-`kind-eviction-transcript` artifact on success or failure. The capture is
-evidence plumbing only; on 2026-12-19 this local environment had no running
-Docker daemon and no `kind`, so no kind run or evidence page was produced.
+`kind-eviction-transcript` artifact on success or failure. On 2026-12-19 the
+GitHub-hosted kind CI run 50430233947 passed this step and uploaded the
+artifact; see [evidence/eviction-kind.md](../../evidence/eviction-kind.md).
+The local host had no running Docker daemon and no `kind`, so local repeats
+were skipped; that CI result is a synthetic kind smoke only.
 
 ```bash
 bash test/e2e/kind/eviction.sh

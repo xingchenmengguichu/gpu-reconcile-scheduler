@@ -124,6 +124,7 @@
 - [`evidence/dense-sensitivity.md`](../evidence/dense-sensitivity.md)
 - [`evidence/dra-conformance.md`](../evidence/dra-conformance.md)
 - [`evidence/etcd-ha.md`](../evidence/etcd-ha.md)
+- [`evidence/eviction-kind.md`](../evidence/eviction-kind.md)
 - [`evidence/governance-ledger.md`](../evidence/governance-ledger.md)
 - [`evidence/idle-reclaim.md`](../evidence/idle-reclaim.md)
 - [`evidence/interference-placement.md`](../evidence/interference-placement.md)

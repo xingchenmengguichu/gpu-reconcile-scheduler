@@ -136,6 +136,7 @@ nav:
       - "Dense sensitivity": evidence/dense-sensitivity.md
       - "DRA driver kind conformance": evidence/dra-conformance.md
       - "etcd transactional lease backend — local evidence": evidence/etcd-ha.md
+      - "Eviction API kind smoke": evidence/eviction-kind.md
       - "Cumulative fairness ledger": evidence/governance-ledger.md
       - "Idle occupancy and reclaim": evidence/idle-reclaim.md
       - "Interference-aware placement": evidence/interference-placement.md
