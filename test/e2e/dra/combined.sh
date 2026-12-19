@@ -119,7 +119,8 @@ EOF
 cat > "$WORK_DIR/request-1.json" <<EOF
 {"id":"prealloc-1","namespace":"$NAMESPACE","claim_name":"prealloc-claim-1","pod_name":"prealloc-pod-1",
  "pod":{"id":"$NAMESPACE/prealloc-pod-1","pod_uid":"uid-prealloc-1","slices":1,"memory_mib":8192,"duration_millis":600000,"tenant":"e2e"},
- "earliest_start_millis":0,"duration_millis":600000,"pod_image":"$WORKLOAD_IMAGE","pod_command":["sleep","300"]}
+ "earliest_start_millis":0,"duration_millis":600000,"pod_image":"$WORKLOAD_IMAGE","pod_command":["sleep","300"],
+ "tolerations":[{"key":"node-role.kubernetes.io/control-plane","operator":"Exists","effect":"NoSchedule"}]}
 EOF
 
 kubectl create namespace "$NAMESPACE" --dry-run=client -o yaml | kubectl apply -f -

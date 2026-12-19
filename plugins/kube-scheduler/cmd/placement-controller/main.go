@@ -30,6 +30,7 @@ import (
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/telemetry"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/topology"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/plugins/kube-scheduler/claim"
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/client-go/kubernetes"
 	typedcore "k8s.io/client-go/kubernetes/typed/core/v1"
 	typedresource "k8s.io/client-go/kubernetes/typed/resource/v1"
@@ -62,6 +63,7 @@ type fileRequest struct {
 	TopologyConstraint  topology.Constraint `json:"topology_constraint,omitempty"`
 	PodImage            string              `json:"pod_image,omitempty"`
 	PodCommand          []string            `json:"pod_command,omitempty"`
+	Tolerations         []corev1.Toleration `json:"tolerations,omitempty"`
 }
 
 func main() {
@@ -210,6 +212,7 @@ func (r fileRequest) claimRequest() claim.Request {
 		},
 		EarliestStartMillis: r.EarliestStartMillis, DurationMillis: r.DurationMillis,
 		TopologyConstraint: r.TopologyConstraint, PodImage: r.PodImage, PodCommand: r.PodCommand,
+		Tolerations: append([]corev1.Toleration(nil), r.Tolerations...),
 	}
 }
 
