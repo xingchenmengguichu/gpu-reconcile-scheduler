@@ -611,8 +611,22 @@ spec:
 EOF
 kubectl apply -f "$WORK_DIR/reservation-controller.yaml"
 kubectl -n "$NAMESPACE" rollout status deployment/reservation-controller --timeout=120s
+res_found=false
+for _ in $(seq 1 75); do
+  if kubectl -n "$NAMESPACE" get pod "$res_pod" >/dev/null 2>&1; then
+    res_found=true
+    break
+  fi
+  sleep 2
+done
+if [[ "$res_found" != "true" ]]; then
+  kubectl -n "$NAMESPACE" logs deployment/reservation-controller -c controller || true
+  kubectl -n "$NAMESPACE" get resourceclaims,resourceclaimtemplates -o name || true
+  echo "e2e: reservation pod $res_pod was not created" >&2
+  exit 1
+fi
 if ! kubectl -n "$NAMESPACE" wait --for=condition=Ready "pod/$res_pod" --timeout=120s; then
-  kubectl -n "$NAMESPACE" logs deployment/reservation-controller || true
+  kubectl -n "$NAMESPACE" logs deployment/reservation-controller -c controller || true
   kubectl -n "$NAMESPACE" describe "pod/$res_pod" || true
   exit 1
 fi
@@ -660,7 +674,7 @@ PY
   sleep 2
 done
 if [[ "$res_released" != "true" ]]; then
-  kubectl -n "$NAMESPACE" logs deployment/reservation-controller || true
+  kubectl -n "$NAMESPACE" logs deployment/reservation-controller -c controller || true
   echo "e2e: reservation lease was not released after pod deletion" >&2
   exit 1
 fi

@@ -275,7 +275,8 @@ jobs:
             kubectl -n dra-driver logs deployment/admission || true
             kubectl -n dra-driver logs daemonset/dra-driver || true
             kubectl -n dra-driver logs job/placement-1 || true
-            kubectl -n dra-driver describe pod || true
+            kubectl -n dra-driver logs deployment/reservation-controller -c controller || true
+            kubectl -n dra-driver describe pods || true
             kubectl get resourceclaims -A -o yaml || true
           } 2>&1 | tee artifacts/e2e/dra-combined/failure-logs.txt
 
