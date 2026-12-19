@@ -364,7 +364,11 @@ spec:
               - {key: request.json, path: request.json}
 EOF
 kubectl apply -f "$WORK_DIR/placement-job.yaml"
-kubectl -n "$NAMESPACE" wait --for=condition=complete job/placement-1 --timeout=120s
+if ! kubectl -n "$NAMESPACE" wait --for=condition=complete job/placement-1 --timeout=120s; then
+  kubectl -n "$NAMESPACE" logs job/placement-1 || true
+  kubectl -n "$NAMESPACE" describe job/placement-1 || true
+  exit 1
+fi
 kubectl -n "$NAMESPACE" logs job/placement-1
 
 echo "== waiting for the preallocated pod and verifying CDI =="
