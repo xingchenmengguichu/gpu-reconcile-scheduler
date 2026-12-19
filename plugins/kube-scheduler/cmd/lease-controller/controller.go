@@ -1,0 +1,168 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"time"
+
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/leaseagent"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/metrics"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/listers/core/v1"
+)
+
+type leaseClient interface {
+	StatusLeases(ctx context.Context) ([]model.Lease, error)
+	HeartbeatLeaseWithRequestID(ctx context.Context, leaseID, requestID string) (model.Lease, error)
+	CompleteLeaseWithRequestID(ctx context.Context, leaseID, requestID string) (model.Lease, error)
+	AbortLeaseWithRequestID(ctx context.Context, leaseID, requestID string) (model.Lease, error)
+}
+
+type podSource interface {
+	ListPods(ctx context.Context) ([]leaseagent.PodObservation, error)
+}
+
+type kubePodSource struct {
+	lister    v1.PodLister
+	namespace string
+}
+
+func (s kubePodSource) ListPods(_ context.Context) ([]leaseagent.PodObservation, error) {
+	var (
+		pods []*corev1.Pod
+		err  error
+	)
+	if s.namespace != "" {
+		pods, err = s.lister.Pods(s.namespace).List(labels.Everything())
+	} else {
+		pods, err = s.lister.List(labels.Everything())
+	}
+	if err != nil {
+		return nil, fmt.Errorf("list pods: %w", err)
+	}
+	out := make([]leaseagent.PodObservation, 0, len(pods))
+	for _, pod := range pods {
+		out = append(out, observePod(pod))
+	}
+	return out, nil
+}
+
+type directPodSource struct {
+	client    kubernetes.Interface
+	namespace string
+}
+
+func (s directPodSource) ListPods(ctx context.Context) ([]leaseagent.PodObservation, error) {
+	list, err := s.client.CoreV1().Pods(s.namespace).List(ctx, metav1.ListOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("list pods: %w", err)
+	}
+	out := make([]leaseagent.PodObservation, 0, len(list.Items))
+	for i := range list.Items {
+		out = append(out, observePod(&list.Items[i]))
+	}
+	return out, nil
+}
+
+func observePod(pod *corev1.Pod) leaseagent.PodObservation {
+	if pod == nil {
+		return leaseagent.PodObservation{}
+	}
+	obs := leaseagent.PodObservation{
+		Namespace: pod.Namespace,
+		Name:      pod.Name,
+		UID:       string(pod.UID),
+		NodeName:  pod.Spec.NodeName,
+		Phase:     leaseagent.PodPhase(pod.Status.Phase),
+		Deleting:  pod.DeletionTimestamp != nil,
+	}
+	if obs.Phase == "" {
+		obs.Phase = leaseagent.PodUnknown
+	}
+	return obs
+}
+
+func reconcileOnce(ctx context.Context, pods podSource, client leaseClient, agent *leaseagent.Agent, nowMillis int64, registry *metrics.Registry) error {
+	if pods == nil || client == nil || agent == nil {
+		return errors.New("lease-controller: pod source, lease client, and agent are required")
+	}
+	observations, err := pods.ListPods(ctx)
+	if err != nil {
+		count(registry, "lease_controller_errors_total", metrics.Labels{"operation": "list_pods"})
+		return err
+	}
+	leases, err := client.StatusLeases(ctx)
+	if err != nil {
+		count(registry, "lease_controller_errors_total", metrics.Labels{"operation": "status_leases"})
+		return err
+	}
+	actions := agent.Plan(nowMillis, leases, observations)
+	count(registry, "lease_controller_reconcile_total", metrics.Labels{"outcome": "ok"})
+	for _, action := range actions {
+		actionCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		err := executeAction(actionCtx, client, action)
+		cancel()
+		outcome := "ok"
+		if err != nil {
+			outcome = "error"
+			slog.Warn("lease action failed", "action", action.Kind, "lease", action.LeaseID, "reason", action.Reason, "error", err)
+		}
+		count(registry, "lease_controller_actions_total", metrics.Labels{"action": string(action.Kind), "outcome": outcome})
+		agent.Resolve(nowMillis, action, err)
+	}
+	return nil
+}
+
+func executeAction(ctx context.Context, client leaseClient, action leaseagent.Action) error {
+	switch action.Kind {
+	case leaseagent.ActionHeartbeat:
+		_, err := client.HeartbeatLeaseWithRequestID(ctx, action.LeaseID, action.RequestID)
+		return err
+	case leaseagent.ActionComplete:
+		_, err := client.CompleteLeaseWithRequestID(ctx, action.LeaseID, action.RequestID)
+		return err
+	case leaseagent.ActionAbort:
+		_, err := client.AbortLeaseWithRequestID(ctx, action.LeaseID, action.RequestID)
+		return err
+	default:
+		return fmt.Errorf("lease-controller: unknown action %q", action.Kind)
+	}
+}
+
+func count(registry *metrics.Registry, name string, labels metrics.Labels) {
+	if registry != nil {
+		registry.Add(name, labels, 1)
+	}
+}
+
+func serveMetrics(addr string, registry *metrics.Registry) (func(), error) {
+	mux := http.NewServeMux()
+	mux.HandleFunc("/metrics", func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
+		_ = registry.WritePrometheus(w)
+	})
+	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	server := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second}
+	listener, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, fmt.Errorf("lease-controller: listen %s: %w", addr, err)
+	}
+	go func() {
+		if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			slog.Warn("metrics server stopped", "error", err)
+		}
+	}()
+	return func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = server.Shutdown(ctx)
+	}, nil
+}

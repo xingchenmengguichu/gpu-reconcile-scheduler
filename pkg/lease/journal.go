@@ -825,6 +825,11 @@ type CreateOptions struct {
 	RequestID string
 	Caller    string
 	Admin     bool
+	// DeviceID and PartitionID optionally bind the created lease to an exact
+	// DRA device or partition identity. They are metadata checked on replay and
+	// remain empty for legacy card-level leases.
+	DeviceID    string
+	PartitionID string
 	// Check runs under the writer lock before capacity checks. It receives no
 	// clock; CheckAt is preferred when a caller needs commit-time validation.
 	Check func([]model.Lease) error
@@ -935,7 +940,9 @@ func (s *Store) matchCreateReplay(leases []model.Lease, pod model.Pod, placement
 		if opts.Caller != "" && !opts.Admin && existing.Caller != opts.Caller {
 			return model.Lease{}, false, fmt.Errorf("%w: request_id %q belongs to another caller", ErrForbidden, opts.RequestID)
 		}
-		if existing.PodID != pod.ID || existing.Placement != placement ||
+		if existing.PodID != pod.ID || existing.PodUID != pod.PodUID ||
+			existing.Placement != placement || existing.DurationMillis != pod.DurationMillis ||
+			existing.DeviceID != opts.DeviceID || existing.PartitionID != opts.PartitionID ||
 			existing.Slices != pod.Slices || existing.MemoryMiB != pod.MemoryMiB ||
 			existing.Tenant != pod.Tenant || existing.Sensitive != pod.Sensitive {
 			return model.Lease{}, false, fmt.Errorf("%w: request_id %q was already used for a different request", ErrConflict, opts.RequestID)
@@ -1002,7 +1009,7 @@ func (s *Store) createLease(pod model.Pod, placement model.Placement, card model
 		if err := checkAdmission(pod, placement, card, leases); err != nil {
 			return err
 		}
-		created = s.manager.create(pod, placement, state, commitNow, opts.RequestID, opts.Caller)
+		created = s.manager.createWithDevice(pod, placement, state, commitNow, opts.RequestID, opts.Caller, opts.DeviceID, opts.PartitionID)
 		if err := s.checkRevisionLocked(); err != nil {
 			s.manager.Claim(created.ID, []model.LeaseState{state}, model.LeaseFailed, commitNow)
 			return err
@@ -1434,12 +1441,22 @@ func (s *Store) Reclaim(nowMillis, idleAfterMillis int64) ([]model.Lease, error)
 	return expired, nil
 }
 
+// samePodIdentity reports whether two recorded PodUID values describe the same
+// pod. A missing UID keeps the legacy name-based behavior; two distinct
+// non-empty UIDs may reuse a pod name after the predecessor terminates.
+func samePodIdentity(a, b string) bool {
+	if a == "" || b == "" {
+		return true
+	}
+	return a == b
+}
+
 func checkAdmission(pod model.Pod, placement model.Placement, card model.Card, leases []model.Lease) error {
 	if pod.ID == "" {
 		return fmt.Errorf("%w: pod has no id", ErrCapacity)
 	}
-	if pod.Priority < 0 || pod.DeadlineMillis < 0 {
-		return fmt.Errorf("%w: pod %q has negative priority or deadline", ErrCapacity, pod.ID)
+	if pod.Priority < 0 || pod.DeadlineMillis < 0 || pod.DurationMillis < 0 {
+		return fmt.Errorf("%w: pod %q has negative priority, deadline, or duration", ErrCapacity, pod.ID)
 	}
 	if placement.CardID == "" || card.ID != placement.CardID {
 		return fmt.Errorf("%w: placement card %q does not match card %q", ErrCapacity, placement.CardID, card.ID)
@@ -1463,7 +1480,7 @@ func checkAdmission(pod model.Pod, placement model.Placement, card model.Card, l
 		if live.State != model.LeaseActive && live.State != model.LeasePending {
 			continue
 		}
-		if live.PodID == pod.ID {
+		if live.PodID == pod.ID && samePodIdentity(live.PodUID, pod.PodUID) {
 			return fmt.Errorf("%w: pod %q already has a live lease", ErrConflict, pod.ID)
 		}
 		if live.Placement.CardID != placement.CardID {

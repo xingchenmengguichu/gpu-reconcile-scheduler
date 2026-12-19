@@ -138,6 +138,21 @@ records the local activation-overlay, strict whole/vGPU memory-fit, DRA-claim
 pass-through, collector timestamp, readiness, and persistence/validation
 hardening changes; it adds no owner-gated evidence or closure.
 
+Local closure wave (2026-12-19): `pkg/leaseagent` and
+`plugins/kube-scheduler/cmd/lease-controller` add pod-driven lease
+heartbeat/completion; `pkg/telemetry.HTTPSource` adds bounded Prometheus/DCGM
+fetching; `pkg/placement` composes gate, feasibility, scoring, topology
+constraints/link rank, and exact devices; the optional DRA driver admission
+client creates/activates exact-device leases on prepare and completes them on
+unprepare; `pkg/reservation` and `pkg/notify` provide estimate/hold/backfill
+plans and an outbox/SMTP sender; the console adds a read-only Scheduling flow
+card; and `gpu-reconcile-scheduler flow` runs one deterministic local closure
+scenario ([evidence/full-flow-local.md](../../evidence/full-flow-local.md)).
+These are synthetic/loopback/local-sender results. The framework adapter is
+still a library without real kube-scheduler runtime conformance, DRA does not
+yet have a kind run with an admission sidecar, and real GPU/MIG, owner-cluster
+etcd/HA, and external email remain owner-gated.
+
 ## Design boundaries
 
 The active scheduling path is deliberately small. By default it does not model

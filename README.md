@@ -45,6 +45,17 @@ trusted snapshot source; the reference simulator/exporter still own the
 lease/reclaim/ledger demonstrations, and the extender does not create leases or
 consume the ledger.
 
+The local `flow` command demonstrates one closure scenario over real packages:
+topology-constrained placement, the admission HTTP service, exact-device leases
+and DRA allocation, reservation estimates/holds/reminders, lifecycle
+heartbeat/completion, local notifications, and the console overview. It uses
+synthetic devices, loopback HTTP, a fake clock, and a capture sender; the
+deployable runtime still lacks real-cluster/GPU/MIG/HA and external-email
+validation. The [end-to-end flow audit](docs/architecture/end-to-end-flow.md)
+and [ADR 0012](docs/adr/0012-end-to-end-closure.md) record each link and
+remaining boundary; the transcript is in
+[evidence/full-flow-local.md](evidence/full-flow-local.md).
+
 ## Proof in 60 seconds
 
 ```bash
@@ -140,7 +151,7 @@ occupancy contract, not a new scheduling algorithm.
 | CLI and MCP server | beta | one binary, read-only MCP tools, capacity audit, plus `recover` and the single-writer `serve` admission API |
 | Observability stack | beta | Prometheus, Alertmanager, Grafana, file telemetry, runbook |
 | Operator console | beta | separate admin listener, disabled by default; optional ingest-only telemetry token and optional static named `viewer`/`operator`/`ingest`/`admin` identities; browser-tested responsive light/dark/mobile/read-only console with session-only token, partial non-optimistic PUTs, optional `If-Match`/409, explicit audit reasons and old/new values, non-destructive status refresh, read-only `/admin/overview` status/access/form-policy metadata, risky-change confirmation, and hardened asset headers; process-local config, legacy shared admin token compatibility, no durable/multi-replica store or full RBAC |
-| Telemetry collector | beta | `telemetry collect` and Helm DaemonSet; optional ingest-only admin credential; local/CI kind e2e checks the admin push and filter path; image not published |
+| Telemetry collector | beta | `telemetry collect` from nvidia-smi CSV or bounded Prometheus/DCGM HTTP pull and Helm DaemonSet; optional ingest-only admin credential; local/CI kind e2e checks the admin push and filter path; image not published |
 | kube-scheduler adapter | alpha | tagged adapter implements PreFilter validation/caching, Kubernetes sidecar/overhead conversion with annotation lower bounds, and hooks over a CardSource with CI tests; local Reserve is serialized and gang reservation transactional; optional UUID/PCI identity and node aliases, opt-in topology policy, opt-in strict card form policy, opt-in static ownership enforcement, and opt-in live-lease hydration; lease ownership supports local memory, remote HTTP admission, and direct store-backed mode with local tests; no real cluster run or device enforcement |
 | Real GPU cluster | not yet | single-card anchor only; no production claim |
 

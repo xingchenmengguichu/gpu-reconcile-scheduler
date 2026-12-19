@@ -182,6 +182,7 @@ func fromKubePod(pod *v1.Pod) (model.Pod, error) {
 	}
 	return model.Pod{
 		ID:        id,
+		PodUID:    strings.TrimSpace(string(pod.UID)),
 		Slices:    int(slices),
 		MemoryMiB: memory,
 		Priority:  priority,

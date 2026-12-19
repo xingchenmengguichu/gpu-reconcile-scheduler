@@ -30,6 +30,11 @@ type DCGMAdapter struct {
 	SliceCount   int
 	NowMillis    int64
 	MaxAgeMillis int64
+	// FallbackSampleMillis is used only when neither an explicit sample
+	// timestamp nor a Prometheus line timestamp is present. It lets a live HTTP
+	// source stamp the pre-request capture time without changing the contract
+	// that an offline Parse with no timestamp fails closed.
+	FallbackSampleMillis int64
 }
 
 // Parse parses input, optionally taking an explicit sample timestamp in Unix
@@ -152,6 +157,8 @@ func (a DCGMAdapter) Parse(input string, sampledAtMillis int64) ([]model.Card, S
 			return nil, Snapshot{}, fmt.Errorf("telemetry: DCGM sample timestamp %d conflicts with requested %d", lineTimestamp, timestamp)
 		}
 		timestamp = lineTimestamp
+	} else if timestamp == 0 && a.FallbackSampleMillis > 0 {
+		timestamp = a.FallbackSampleMillis
 	}
 	if timestamp <= 0 {
 		return nil, Snapshot{}, fmt.Errorf("telemetry: DCGM sample timestamp must be > 0")

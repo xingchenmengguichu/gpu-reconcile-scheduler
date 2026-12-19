@@ -1,6 +1,6 @@
 # Documentation index
 
-> Status: maintained index; last updated 2026-12-18.
+> Status: maintained index; last updated 2026-12-19.
 >
 > This index lists every Markdown document under `docs/`, `evidence/`, and `experiments/` with a relative link for published docs and evidence pages. Experiment READMEs are listed by repository path (experiments are excluded from the MkDocs site). Use [README.md](../README.md) for the project overview and [getting started](getting-started/quickstart.md) for the first run.
 
@@ -25,6 +25,7 @@
 - [`docs/adr/0009-local-evidence-eviction-config-etcd.md`](adr/0009-local-evidence-eviction-config-etcd.md)
 - [`docs/adr/0010-local-correctness-and-integration-hardening.md`](adr/0010-local-correctness-and-integration-hardening.md)
 - [`docs/adr/0011-pre-live-correctness-and-single-node-validation.md`](adr/0011-pre-live-correctness-and-single-node-validation.md)
+- [`docs/adr/0012-end-to-end-closure.md`](adr/0012-end-to-end-closure.md)
 - [`docs/adr/README.md`](adr/README.md)
 - [`docs/adr/template.md`](adr/template.md)
 
@@ -35,6 +36,7 @@
 - [`docs/architecture/design-review.md`](architecture/design-review.md)
 - [`docs/architecture/device-enforcement.md`](architecture/device-enforcement.md)
 - [`docs/architecture/dra-core.md`](architecture/dra-core.md)
+- [`docs/architecture/end-to-end-flow.md`](architecture/end-to-end-flow.md)
 - [`docs/architecture/experiment-methodology.md`](architecture/experiment-methodology.md)
 - [`docs/architecture/first-principles.md`](architecture/first-principles.md)
 - [`docs/architecture/math-model.md`](architecture/math-model.md)
@@ -125,6 +127,7 @@
 - [`evidence/dra-conformance.md`](../evidence/dra-conformance.md)
 - [`evidence/etcd-ha.md`](../evidence/etcd-ha.md)
 - [`evidence/eviction-kind.md`](../evidence/eviction-kind.md)
+- [`evidence/full-flow-local.md`](../evidence/full-flow-local.md)
 - [`evidence/governance-ledger.md`](../evidence/governance-ledger.md)
 - [`evidence/idle-reclaim.md`](../evidence/idle-reclaim.md)
 - [`evidence/interference-placement.md`](../evidence/interference-placement.md)

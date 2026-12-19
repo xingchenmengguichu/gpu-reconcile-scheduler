@@ -43,13 +43,16 @@ type Server struct {
 	// orders.
 	mu sync.Mutex
 
-	driverName string
-	nodeName   string
-	allocator  *dra.Allocator
-	cdi        *CDIWriter
-	state      *StateStore
-	getClaim   ClaimGetter
-	log        *slog.Logger
+	driverName  string
+	nodeName    string
+	allocator   *dra.Allocator
+	cdi         *CDIWriter
+	state       *StateStore
+	getClaim    ClaimGetter
+	leaseClient DeviceLeaseClient
+	leaseTenant string
+	claimLeases map[string][]leaseRef
+	log         *slog.Logger
 	// testAfterAllocate, when non-nil, runs after the per-claim allocations
 	// succeed and before CDI/state persistence while the lifecycle lock is
 	// held. Tests use it to coordinate deterministic Refresh interleavings.
@@ -69,13 +72,14 @@ func NewServer(driverName, nodeName string, allocator *dra.Allocator, cdi *CDIWr
 		log = slog.Default()
 	}
 	return &Server{
-		driverName: driverName,
-		nodeName:   nodeName,
-		allocator:  allocator,
-		cdi:        cdi,
-		state:      state,
-		getClaim:   getClaim,
-		log:        log,
+		driverName:  driverName,
+		nodeName:    nodeName,
+		allocator:   allocator,
+		cdi:         cdi,
+		state:       state,
+		getClaim:    getClaim,
+		claimLeases: make(map[string][]leaseRef),
+		log:         log,
 	}, nil
 }
 
@@ -115,11 +119,31 @@ func (s *Server) NodeUnprepareResources(ctx context.Context, req *drapb.NodeUnpr
 		if claim == nil {
 			continue
 		}
+		var entries []StateEntry
+		if s.state != nil {
+			loaded, err := s.state.Load()
+			if err != nil {
+				resp.Claims[claim.Uid] = &drapb.NodeUnprepareResourceResponse{Error: fmt.Sprintf("load prepared-claim state: %v", err)}
+				continue
+			}
+			for _, entry := range loaded {
+				if entry.ClaimUID == claim.Uid {
+					entries = append(entries, entry)
+				}
+			}
+		}
 		// Remove the spec before releasing the device. If the removal fails,
 		// the claim stays allocated and a retry can still remove the spec; the
 		// opposite order would free the device while a stale spec remains.
 		if err := s.cdi.Remove(claim.Uid); err != nil {
 			resp.Claims[claim.Uid] = &drapb.NodeUnprepareResourceResponse{Error: fmt.Sprintf("remove CDI spec: %v", err)}
+			continue
+		}
+		// Complete/abort the exact-device lease before dropping the state that
+		// maps this claim to it. A failed lease call leaves the claim mapped so a
+		// kubelet retry can finish the transition.
+		if err := s.releaseClaimLeases(ctx, claim.Uid, entries); err != nil {
+			resp.Claims[claim.Uid] = &drapb.NodeUnprepareResourceResponse{Error: fmt.Sprintf("release device lease: %v", err)}
 			continue
 		}
 		if s.state != nil {
@@ -133,6 +157,7 @@ func (s *Server) NodeUnprepareResources(ctx context.Context, req *drapb.NodeUnpr
 				s.allocator.Release(held.UID)
 			}
 		}
+		delete(s.claimLeases, claim.Uid)
 		resp.Claims[claim.Uid] = &drapb.NodeUnprepareResourceResponse{}
 	}
 	return resp, nil
@@ -243,6 +268,13 @@ func (s *Server) Recover() error {
 		}
 		recovered += len(group.prepared)
 	}
+	for _, entry := range entries {
+		if entry.LeaseID != "" {
+			s.claimLeases[entry.ClaimUID] = append(s.claimLeases[entry.ClaimUID], leaseRef{
+				LeaseID: entry.LeaseID, Pool: entry.Pool, Device: entry.Device,
+			})
+		}
+	}
 	s.log.Info("recovered prepared claims", "recovered", recovered)
 	return nil
 }
@@ -344,7 +376,18 @@ func (s *Server) prepareClaim(ctx context.Context, kubeClaim *drapb.Claim) *drap
 	if s.testAfterAllocate != nil {
 		s.testAfterAllocate()
 	}
+	leaseRefs, err := s.bindClaimLeases(ctx, kubeClaim.Uid, podUID, prepared, fresh)
+	if err != nil {
+		s.rollbackPrepare(kubeClaim.Uid, allocated, fresh)
+		return &drapb.NodePrepareResourceResponse{Error: err.Error()}
+	}
+	rollbackLeases := func() {
+		if fresh {
+			s.abortBoundLeases(ctx, kubeClaim.Uid, leaseRefs)
+		}
+	}
 	if err := s.cdi.Write(kubeClaim.Uid, prepared); err != nil {
+		rollbackLeases()
 		s.rollbackPrepare(kubeClaim.Uid, allocated, fresh)
 		return &drapb.NodePrepareResourceResponse{Error: fmt.Sprintf("write CDI spec: %v", err)}
 	}
@@ -357,14 +400,30 @@ func (s *Server) prepareClaim(ctx context.Context, kubeClaim *drapb.Claim) *drap
 				Device:     device.DeviceName,
 				Generation: device.Generation,
 			}
+			if ref, ok := leaseRefs[deviceKey(device.PoolName, device.DeviceName)]; ok {
+				entry.LeaseID = ref.LeaseID
+			}
 			if err := s.state.Add(entry); err != nil {
 				// A prepare must not report success when its recovery record is
 				// incomplete: roll the devices and the spec back so a retry
 				// starts from a clean state.
+				rollbackLeases()
 				s.rollbackPrepare(kubeClaim.Uid, allocated, fresh)
 				return &drapb.NodePrepareResourceResponse{Error: fmt.Sprintf("persist prepared claim for device %s: %v", device.DeviceName, err)}
 			}
 		}
+	}
+	if len(leaseRefs) > 0 {
+		keys := make([]string, 0, len(leaseRefs))
+		for key := range leaseRefs {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		refs := make([]leaseRef, 0, len(keys))
+		for _, key := range keys {
+			refs = append(refs, leaseRefs[key])
+		}
+		s.claimLeases[kubeClaim.Uid] = refs
 	}
 	devices := make([]*drapb.Device, 0, len(prepared))
 	for _, device := range prepared {

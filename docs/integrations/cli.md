@@ -13,6 +13,7 @@ go run ./cmd/gpu-reconcile-scheduler <command> [flags]
 | Command | Purpose |
 |---|---|
 | `sim` | Run the deterministic scenarios. `-scenario all` is the default. |
+| `flow` | Run one deterministic local closure scenario over topology placement, admission leases, exact DRA device allocation, reservations/holds/reminders, lifecycle actions, notifications, and the console overview (synthetic devices and loopback HTTP). |
 | `exporter` | Serve the reference core metrics on `:9090`. |
 | `extender` | Serve the HTTP decision service on `:8080`. |
 | `mcp` | Serve the read-only MCP tools over stdio. |
@@ -30,6 +31,7 @@ go run ./cmd/gpu-reconcile-scheduler <command> [flags]
 
 ```bash
 go run ./cmd/gpu-reconcile-scheduler sim -scenario reconcile
+go run ./cmd/gpu-reconcile-scheduler flow
 go run ./cmd/gpu-reconcile-scheduler exporter -addr=:9090 -interval 5s
 go run ./cmd/gpu-reconcile-scheduler extender -addr=:8080 -margin-mib=512 -max-age=10s
 go run ./cmd/gpu-reconcile-scheduler extender -addr=:8080 -telemetry-snapshot=/var/lib/gpu/snapshot.json
@@ -117,7 +119,18 @@ limit). `telemetry collect -push-ca <pem>` adds a private
 CA bundle for an `https://` `-push-url`, and `-sampled-at <unix-ms>` sets the
 snapshot sample time explicitly (when omitted, a conservative collection
 timestamp is used rather than a later post-parse clock; see
-[telemetry collector](../operations/collector.md)). `serve-etcd` remains a separate image
+[telemetry collector](../operations/collector.md)). `telemetry collect -dcgm-url
+<url>` pulls a Prometheus/DCGM exposition instead of CSV; it uses
+`-dcgm-token-env` (default `DCGM_HTTP_TOKEN`), optional `-dcgm-ca`,
+`-dcgm-timeout`, and `-dcgm-max-bytes` (default 4 MiB), disables redirects, and
+never includes the token or URL query in errors. It cannot be combined with
+`-input` or `-sampled-at`; per-line Prometheus timestamps are honored, otherwise
+the pre-request capture time is used. The extender's console flow view accepts
+optional `-flow-admission-url` (read-only), `-flow-admission-token-env`,
+`-flow-admission-ca`, `-flow-admission-timeout`, `-flow-reservations-file`, and
+`-flow-notifications-file`; `-topology-file` also supplies the topology
+section. These sources are read with a short timeout and errors degrade the
+flow section without blocking configuration. `serve-etcd` remains a separate image
 entrypoint for etcd-mode admission, invoked by the Helm chart rather than a
 subcommand of this binary. See [kube-scheduler extender](kube-scheduler-extender.md).
 

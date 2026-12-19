@@ -176,6 +176,21 @@ does not link to it.
   `-runtime-config-file` persists them through a same-host advisory lock and
   revision check, and they are never replicated across hosts or replicas by
   this console.
+- **Scheduling flow view.** With any `-flow-*` source or `-topology-file`
+  configured, `/admin/overview` also returns a read-only `flow` section and the
+  console shows a Scheduling flow card: topology endpoints/links, card
+  declared-versus-measured gap and slice usage, admission leases with
+  node/card/device/partition and state, reservation estimates with start/end/
+  wait/hold state, and notification outbox kinds/states. The lease source is an
+  optional read-only admission client (`-flow-admission-url`, token from
+  `-flow-admission-token-env`, optional CA); reservation and notification
+  sections read optional local JSON journals (`-flow-reservations-file`,
+  `-flow-notifications-file`). The card never shows recipient addresses or
+  message bodies and never writes to admission or the journals. Source reads
+  are bounded by `-flow-admission-timeout` (default 10s, UI flow read timeout
+  2s); corrupt or unavailable sources show a degraded flow state and error
+  message without blocking the configuration/audit endpoints. This is an
+  operator feedback view, not a multi-tenant user portal.
 - **Optional access and form policy fields.** `/admin/overview` may include
   `"access": {"role": "viewer|operator|admin|ingest", "can_write": bool}` and
   `"form_policy": "legacy|strict"`. When `access.can_write` is `false`, the

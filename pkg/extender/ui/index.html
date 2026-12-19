@@ -100,6 +100,59 @@
         <p id="overview-error" class="field-error overview-card-error" aria-live="polite" hidden></p>
       </section>
 
+      <section id="flow-card" class="card" aria-labelledby="flow-title" hidden>
+        <div class="card-head">
+          <h2 id="flow-title">Scheduling flow</h2>
+          <span id="flow-updated" class="card-meta">Read-only</span>
+        </div>
+        <p id="flow-state" class="note"></p>
+        <p id="flow-error" class="field-error overview-card-error" aria-live="polite" hidden></p>
+        <div id="flow-topology-block" hidden>
+          <div class="section-head"><h3>Topology</h3></div>
+          <p id="flow-topology" class="hint"></p>
+        </div>
+        <div id="flow-cards-block" hidden>
+          <div class="section-head"><h3>Cards: declared vs measured</h3><span id="flow-cards-meta" class="card-meta"></span></div>
+          <div class="table-wrap">
+            <table>
+              <caption class="visually-hidden">GPU card capacity and reconciliation gap</caption>
+              <thead><tr><th scope="col">Card</th><th scope="col">Node</th><th scope="col">Slices</th><th scope="col">Declared free</th><th scope="col">Measured free</th><th scope="col">Gap</th><th scope="col">State</th></tr></thead>
+              <tbody id="flow-cards"></tbody>
+            </table>
+          </div>
+        </div>
+        <div id="flow-leases-block" hidden>
+          <div class="section-head"><h3>Leases</h3><span id="flow-leases-meta" class="card-meta"></span></div>
+          <div class="table-wrap">
+            <table>
+              <caption class="visually-hidden">Admission leases and exact device bindings</caption>
+              <thead><tr><th scope="col">Lease</th><th scope="col">Pod</th><th scope="col">Node / card</th><th scope="col">Device</th><th scope="col">State</th><th scope="col">Slices</th><th scope="col">Memory</th></tr></thead>
+              <tbody id="flow-leases"></tbody>
+            </table>
+          </div>
+        </div>
+        <div id="flow-reservations-block" hidden>
+          <div class="section-head"><h3>Reservations</h3><span id="flow-reservations-meta" class="card-meta"></span></div>
+          <div class="table-wrap">
+            <table>
+              <caption class="visually-hidden">Reservation queue estimates and hold states</caption>
+              <thead><tr><th scope="col">Request</th><th scope="col">Pod</th><th scope="col">Placement</th><th scope="col">Start</th><th scope="col">End</th><th scope="col">Wait</th><th scope="col">State</th></tr></thead>
+              <tbody id="flow-reservations"></tbody>
+            </table>
+          </div>
+        </div>
+        <div id="flow-notifications-block" hidden>
+          <div class="section-head"><h3>Notifications</h3><span id="flow-notifications-meta" class="card-meta"></span></div>
+          <div class="table-wrap">
+            <table>
+              <caption class="visually-hidden">Notification outbox states without recipient details</caption>
+              <thead><tr><th scope="col">Event</th><th scope="col">Kind</th><th scope="col">State</th><th scope="col">Attempts</th><th scope="col">Created</th></tr></thead>
+              <tbody id="flow-notifications"></tbody>
+            </table>
+          </div>
+        </div>
+      </section>
+
       <section class="card" aria-labelledby="settings-title">
         <div class="card-head">
           <h2 id="settings-title">Runtime settings</h2>

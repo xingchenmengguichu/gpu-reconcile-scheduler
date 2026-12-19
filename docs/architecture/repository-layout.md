@@ -75,18 +75,24 @@ adapters; the layout would be no clearer.
 | `pkg/nodemap` | Strict JSON node alias/canonical-name resolver; never rewrites Card IDs | Beta |
 | `pkg/scheduling` | Opt-in policy composing base score with fragmentation/topology weights; zero weights preserve legacy path | Prototype (opt-in) |
 | `pkg/execute` | Bind, reserve, activate, unreserve, evict, complete, reclaim | Stable |
-| `pkg/lease` | Lease lifecycle, single-owner terminal transitions, snapshot/restore | Stable |
+| `pkg/lease` | Lease lifecycle, single-owner terminal transitions, snapshot/restore, effective-card overlay | Stable |
+| `pkg/leaseagent` | Pure pod-observation to lease-action planner with missing-pod grace, heartbeat cadence, idempotent request IDs, and retry backoff | Beta |
 | `pkg/evaluate` | Bounded audit events and aggregate metrics | Beta |
 | `pkg/replay` | Deterministic trace replay, shared full-scan decision, and config validation | Beta |
 | `pkg/gang` | All-or-none placement planning | Beta |
 | `pkg/preempt` | Victim selection and post-preemption gate check | Beta |
-| `pkg/dra` | DRA allocation core: pools, devices, claims, generations, fake node lifecycle | Prototype |
+| `pkg/dra` | DRA allocation core: pools, devices, claims, generations, partition metadata, lease protector, fake node lifecycle | Prototype |
+| `pkg/placement` | Deterministic gate/feasibility/score/topology/exact-device placement planner | Beta |
+| `pkg/reservation` | Reservation ETA/hold/backfill planner and single-host queue | Beta |
+| `pkg/notify` | Notification outbox, reservation templates, and SMTP sender | Beta |
+| `pkg/flow` | Local deterministic closure scenario using the real packages | Reference only |
 | `pkg/cardownership` | Shared strict card ownership manifest and compiled static `dra`/`lease` enforcement policy; static agreement, not a shared occupancy authority | Beta |
 | `pkg/partitionlayout` | Planner-only slice layout and minimal-destruction repartition model with explicit in-use protection | Prototype (planner-only) |
 | `pkg/plugin` | Scheduler-agnostic Filter/Score/Reserve/PreBind/Unreserve/Bind lifecycle | Beta |
+| `pkg/leaseagent` | Pure pod-observation to lease-action planner with grace/backoff | Beta |
 | `pkg/ledger` | Cumulative fairness allocator and weighted service ledger | Beta |
 | `pkg/audit` | Read-only capacity invariant checker over directory and leases | Beta |
-| `pkg/telemetry` | Telemetry snapshot parsing, loading, and publishing | Beta |
+| `pkg/telemetry` | Telemetry snapshot parsing, bounded HTTP/DCGM fetch, declared-view projection, and publishing | Beta |
 | `pkg/trust` | Opt-in cross-channel telemetry consistency checks | Beta |
 | `pkg/runtimeconfig` | Revisioned operator configuration with an audit trail | Beta |
 | `pkg/filelock` | Same-host advisory exclusive lock for cooperating local writers | Beta |

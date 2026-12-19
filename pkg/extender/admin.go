@@ -165,6 +165,7 @@ type overviewResponse struct {
 	TopologyPolicy any                 `json:"topology_policy,omitempty"`
 	FormPolicy     string              `json:"form_policy"`
 	Access         overviewAccess      `json:"access"`
+	Flow           *flowOverview       `json:"flow,omitempty"`
 }
 
 // overviewAccess reports the authenticated caller's static role. It contains
@@ -237,6 +238,7 @@ func (h *Handler) adminOverview(w http.ResponseWriter, r *http.Request) {
 
 	ready := true
 	reason := ""
+	var overviewCards []model.Card
 	switch {
 	case h.snapshotPath != "" && h.snapshotDir != "":
 		ready = false
@@ -266,6 +268,7 @@ func (h *Handler) adminOverview(w http.ResponseWriter, r *http.Request) {
 			overview.Telemetry.LastError = boundedOverviewError(err.Error())
 		} else {
 			overview.Telemetry.State = "ok"
+			overviewCards = cards
 			gate := h.standardGate()
 			var newest int64
 			for _, card := range cards {
@@ -301,6 +304,7 @@ func (h *Handler) adminOverview(w http.ResponseWriter, r *http.Request) {
 		overview.Readiness.State = "not_ready"
 		overview.Readiness.Reason = boundedOverviewError(reason)
 	}
+	overview.Flow = h.flowOverview(r.Context(), overviewCards, now)
 	writeJSON(w, overview)
 }
 

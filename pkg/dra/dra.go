@@ -31,7 +31,12 @@ const (
 // Device is one allocatable DRA device (a card or a partition). Card carries
 // the node and capacity; ID is the device identity and must be globally unique.
 type Device struct {
-	ID            string
+	ID string
+	// PartitionID optionally names a partition or MIG-style instance within the
+	// card identified by Card.ID. It is metadata for exact leasing and CDI
+	// attributes; the synthetic allocator still enforces device exclusivity by
+	// device ID.
+	PartitionID   string
 	Card          model.Card
 	Healthy       bool
 	ReadyAtMillis int64

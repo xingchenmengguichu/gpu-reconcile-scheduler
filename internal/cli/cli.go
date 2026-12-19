@@ -13,6 +13,7 @@ const usageText = `gpu-reconcile-scheduler <command> [flags]
 
 Commands:
   sim       run the deterministic reference scenarios
+  flow      run one local closed-loop placement/lease/reservation simulation
   exporter  serve the reference core metrics
   extender  serve the HTTP decision service
   mcp       serve the MCP tools over stdio
@@ -47,6 +48,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	switch args[0] {
 	case "sim":
 		return runSim(args[1:], stdout, stderr)
+	case "flow":
+		return runFlow(args[1:], stdout, stderr)
 	case "exporter":
 		return runExporter(args[1:], stdout, stderr)
 	case "extender":

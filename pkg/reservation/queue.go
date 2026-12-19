@@ -1,0 +1,389 @@
+package reservation
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/api/protocol"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/admission"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/filelock"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
+)
+
+// EventKind describes a reservation lifecycle change for notification and
+// operator feedback. Reason is a bounded machine-readable string and must not
+// contain contact data or credentials.
+type EventKind string
+
+const (
+	EventPlanned   EventKind = "reservation_planned"
+	EventChanged   EventKind = "reservation_changed"
+	EventHoldOK    EventKind = "reservation_hold_succeeded"
+	EventHoldFail  EventKind = "reservation_hold_failed"
+	EventCancelled EventKind = "reservation_cancelled"
+)
+
+// Event is emitted by Queue.Replan/HoldDue/Cancel.
+type Event struct {
+	Kind      EventKind
+	RequestID string
+	Booking   Booking
+	AtMillis  int64
+	Reason    string
+}
+
+// LeaseClient is the admission reserve surface used to turn a due plan into a
+// pending lease.
+type LeaseClient interface {
+	Reserve(ctx context.Context, req admission.AdmitRequest) (admission.LeaseResponse, error)
+}
+
+// Queue stores reservation requests and current bookings in an optional local
+// JSON file. It is single-host state, not a multi-replica queue.
+type Queue struct {
+	mu       sync.Mutex
+	path     string
+	requests []Request
+	bookings map[string]Booking
+	order    []string
+}
+
+type queueFile struct {
+	Requests []Request `json:"requests"`
+	Bookings []Booking `json:"bookings"`
+}
+
+// NewQueue loads path when it exists. Unknown JSON fields are rejected so a
+// typo cannot silently drop reservations.
+func NewQueue(path string) (*Queue, error) {
+	q := &Queue{path: path, bookings: make(map[string]Booking)}
+	if path == "" {
+		return q, nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return q, nil
+		}
+		return nil, fmt.Errorf("reservation: read queue: %w", err)
+	}
+	var file queueFile
+	decoder := json.NewDecoder(strings.NewReader(string(data)))
+	decoder.DisallowUnknownFields()
+	if err := decoder.Decode(&file); err != nil {
+		return nil, fmt.Errorf("reservation: decode queue: %w", err)
+	}
+	seen := make(map[string]struct{}, len(file.Requests))
+	for _, req := range file.Requests {
+		if req.ID == "" {
+			return nil, errors.New("reservation: queue has a request without id")
+		}
+		if _, duplicate := seen[req.ID]; duplicate {
+			return nil, fmt.Errorf("reservation: duplicate request %q", req.ID)
+		}
+		seen[req.ID] = struct{}{}
+		q.requests = append(q.requests, req)
+	}
+	for _, booking := range file.Bookings {
+		if booking.RequestID == "" {
+			return nil, errors.New("reservation: queue has a booking without request id")
+		}
+		q.bookings[booking.RequestID] = booking
+		q.order = append(q.order, booking.RequestID)
+	}
+	return q, nil
+}
+
+// AddRequest appends a new request and persists the queue.
+func (q *Queue) AddRequest(req Request) error {
+	if req.ID == "" || req.Pod.ID == "" {
+		return fmt.Errorf("%w: request and pod ids are required", ErrInvalidRequest)
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	for _, existing := range q.requests {
+		if existing.ID == req.ID {
+			return fmt.Errorf("%w: duplicate request %q", ErrInvalidRequest, req.ID)
+		}
+	}
+	q.requests = append(q.requests, req)
+	if err := q.saveLocked(); err != nil {
+		q.requests = q.requests[:len(q.requests)-1]
+		return err
+	}
+	return nil
+}
+
+// Requests returns a copy of queued requests.
+func (q *Queue) Requests() []Request {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	return append([]Request(nil), q.requests...)
+}
+
+// Bookings returns bookings sorted by planned start then request id.
+func (q *Queue) Bookings() []Booking {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	out := make([]Booking, 0, len(q.bookings))
+	for _, booking := range q.bookings {
+		out = append(out, booking)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].StartMillis != out[j].StartMillis {
+			return out[i].StartMillis < out[j].StartMillis
+		}
+		return out[i].RequestID < out[j].RequestID
+	})
+	return out
+}
+
+// Replan recomputes estimates for all requests that are not currently held.
+// Held bookings are passed as locked commitments and keep their state/lease.
+func (q *Queue) Replan(opts Options) ([]Booking, []Event) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	heldCommitments := make([]Commitment, 0, len(q.bookings))
+	for _, booking := range q.bookings {
+		if booking.State == "held" || booking.State == "active" {
+			heldCommitments = append(heldCommitments, Commitment{
+				ID: "held:" + booking.RequestID, CardID: booking.Placement.CardID,
+				DeviceID: booking.DeviceID, PartitionID: booking.PartitionID,
+				StartMillis: booking.StartMillis, EndMillis: booking.EndMillis,
+				Slices: booking.Pod.Slices, MemoryMiB: booking.Pod.MemoryMiB,
+			})
+		}
+	}
+	planOpts := opts
+	planOpts.Commitments = append(planOpts.Commitments, heldCommitments...)
+	pendingRequests := make([]Request, 0, len(q.requests))
+	for _, req := range q.requests {
+		booking, exists := q.bookings[req.ID]
+		if exists && booking.State != "planned" {
+			continue
+		}
+		pendingRequests = append(pendingRequests, req)
+	}
+	bookings, _ := Plan(pendingRequests, planOpts)
+	next := make(map[string]Booking, len(bookings))
+	for id, booking := range q.bookings {
+		if booking.State == "held" || booking.State == "active" {
+			next[id] = booking
+		}
+	}
+	events := make([]Event, 0)
+	for _, booking := range bookings {
+		if _, held := next[booking.RequestID]; held {
+			continue
+		}
+		old, existed := q.bookings[booking.RequestID]
+		if !existed {
+			events = append(events, Event{Kind: EventPlanned, RequestID: booking.RequestID, Booking: booking, AtMillis: opts.NowMillis})
+		} else if old.StartMillis != booking.StartMillis || old.EndMillis != booking.EndMillis ||
+			old.Placement != booking.Placement || old.DeviceID != booking.DeviceID || old.PartitionID != booking.PartitionID {
+			events = append(events, Event{Kind: EventChanged, RequestID: booking.RequestID, Booking: booking, AtMillis: opts.NowMillis, Reason: "replanned"})
+		}
+		next[booking.RequestID] = booking
+	}
+	q.bookings = next
+	q.order = make([]string, 0, len(next))
+	for id := range next {
+		q.order = append(q.order, id)
+	}
+	sort.Strings(q.order)
+	_ = q.saveLocked()
+	return q.bookingsListLocked(), events
+}
+
+// HoldDue creates a pending admission lease for every planned booking whose
+// hold window has started. Admission is authoritative: a failed hold leaves
+// the booking planned and emits EventHoldFail so the caller can replan and
+// notify. Held/active/terminal bookings are skipped.
+func (q *Queue) HoldDue(ctx context.Context, nowMillis int64, client LeaseClient) []Event {
+	if client == nil {
+		return nil
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	ids := append([]string(nil), q.order...)
+	sort.Strings(ids)
+	events := make([]Event, 0)
+	for _, id := range ids {
+		booking, ok := q.bookings[id]
+		if !ok || booking.State != "planned" || booking.HoldStartMillis > nowMillis {
+			continue
+		}
+		deviceID := booking.DeviceID
+		if booking.PoolID != "" && booking.DeviceID != "" {
+			deviceID = booking.PoolID + "/" + booking.DeviceID
+		}
+		req := admission.AdmitRequest{
+			Pod: protocol.Pod{
+				ID: booking.Pod.ID, PodUID: booking.Pod.PodUID, Slices: booking.Pod.Slices,
+				MemoryMiB: booking.Pod.MemoryMiB, DurationMillis: booking.EndMillis - booking.StartMillis,
+				DeadlineMillis: booking.Pod.DeadlineMillis, Priority: booking.Pod.Priority,
+				Tenant: booking.Pod.Tenant, Sensitive: booking.Pod.Sensitive,
+			},
+			Node: booking.Placement.Node, CardID: booking.Placement.CardID,
+			DeviceID: deviceID, PartitionID: booking.PartitionID,
+			RequestID: holdRequestID(booking.RequestID, booking.StartMillis),
+		}
+		resp, err := client.Reserve(ctx, req)
+		if err != nil {
+			events = append(events, Event{Kind: EventHoldFail, RequestID: booking.RequestID, Booking: booking, AtMillis: nowMillis, Reason: boundedReason(err)})
+			continue
+		}
+		if resp.Lease.ID == "" ||
+			(resp.Lease.State != string(model.LeasePending) && resp.Lease.State != string(model.LeaseActive)) {
+			events = append(events, Event{Kind: EventHoldFail, RequestID: booking.RequestID, Booking: booking, AtMillis: nowMillis, Reason: "invalid_lease_response"})
+			continue
+		}
+		booking.State = "held"
+		if resp.Lease.State == string(model.LeaseActive) {
+			booking.State = "active"
+		}
+		booking.LeaseID = resp.Lease.ID
+		booking.WaitMillis = 0
+		if booking.StartMillis > nowMillis {
+			booking.WaitMillis = booking.StartMillis - nowMillis
+		}
+		q.bookings[id] = booking
+		events = append(events, Event{Kind: EventHoldOK, RequestID: booking.RequestID, Booking: booking, AtMillis: nowMillis})
+	}
+	if len(events) > 0 {
+		_ = q.saveLocked()
+	}
+	return events
+}
+
+// SetState updates the lifecycle label of an existing booking (for example
+// "active" or "completed" after the admission lease transition is confirmed).
+func (q *Queue) SetState(requestID, state string) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	booking, ok := q.bookings[requestID]
+	if !ok || state == "" {
+		return false
+	}
+	booking.State = state
+	q.bookings[requestID] = booking
+	if state == "completed" || state == "cancelled" {
+		for i, req := range q.requests {
+			if req.ID == requestID {
+				q.requests = append(q.requests[:i], q.requests[i+1:]...)
+				break
+			}
+		}
+	}
+	_ = q.saveLocked()
+	return true
+}
+
+// Cancel marks a booking canceled and removes pending requests from the queue.
+func (q *Queue) Cancel(requestID string, nowMillis int64) bool {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	booking, ok := q.bookings[requestID]
+	if !ok || booking.State == "active" {
+		return false
+	}
+	booking.State = "cancelled"
+	q.bookings[requestID] = booking
+	for i, req := range q.requests {
+		if req.ID == requestID {
+			q.requests = append(q.requests[:i], q.requests[i+1:]...)
+			break
+		}
+	}
+	_ = q.saveLocked()
+	return true
+}
+
+func (q *Queue) bookingsListLocked() []Booking {
+	out := make([]Booking, 0, len(q.bookings))
+	for _, booking := range q.bookings {
+		out = append(out, booking)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		if out[i].StartMillis != out[j].StartMillis {
+			return out[i].StartMillis < out[j].StartMillis
+		}
+		return out[i].RequestID < out[j].RequestID
+	})
+	return out
+}
+
+func (q *Queue) saveLocked() error {
+	if q.path == "" {
+		return nil
+	}
+	file := queueFile{Requests: append([]Request(nil), q.requests...), Bookings: q.bookingsListLocked()}
+	data, err := json.Marshal(file)
+	if err != nil {
+		return fmt.Errorf("reservation: encode queue: %w", err)
+	}
+	dir := filepath.Dir(q.path)
+	if err := os.MkdirAll(dir, 0o750); err != nil {
+		return fmt.Errorf("reservation: create queue dir: %w", err)
+	}
+	lock, err := filelock.Acquire(q.path + ".lock")
+	if err != nil {
+		return fmt.Errorf("reservation: lock queue: %w", err)
+	}
+	defer func() { _ = lock.Release() }()
+	temp, err := os.CreateTemp(dir, "reservation-*.json.tmp")
+	if err != nil {
+		return fmt.Errorf("reservation: create queue temp: %w", err)
+	}
+	name := temp.Name()
+	cleanup := func() {
+		_ = temp.Close()
+		_ = os.Remove(name)
+	}
+	if err := temp.Chmod(0o600); err != nil {
+		cleanup()
+		return fmt.Errorf("reservation: chmod queue temp: %w", err)
+	}
+	if _, err := temp.Write(data); err != nil {
+		cleanup()
+		return fmt.Errorf("reservation: write queue temp: %w", err)
+	}
+	if err := temp.Sync(); err != nil {
+		cleanup()
+		return fmt.Errorf("reservation: sync queue temp: %w", err)
+	}
+	if err := temp.Close(); err != nil {
+		cleanup()
+		return fmt.Errorf("reservation: close queue temp: %w", err)
+	}
+	if err := os.Rename(name, q.path); err != nil {
+		cleanup()
+		return fmt.Errorf("reservation: replace queue: %w", err)
+	}
+	return nil
+}
+
+func holdRequestID(requestID string, startMillis int64) string {
+	sum := sha256.Sum256([]byte(requestID + "\x00" + fmt.Sprintf("%d", startMillis)))
+	return "reservation-hold-" + hex.EncodeToString(sum[:16])
+}
+
+func boundedReason(err error) string {
+	if err == nil {
+		return ""
+	}
+	text := err.Error()
+	if len(text) > 200 {
+		text = text[:200]
+	}
+	return text
+}

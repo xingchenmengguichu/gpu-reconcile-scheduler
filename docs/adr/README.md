@@ -17,6 +17,7 @@ An Architecture Decision Record (ADR) records a decision that changes an interfa
 | [0009](0009-local-evidence-eviction-config-etcd.md) | Local score-uplift evidence, Eviction smoke, durable runtime config, and etcd fault boundaries | Accepted |
 | [0010](0010-local-correctness-and-integration-hardening.md) | Local correctness and integration hardening | Accepted |
 | [0011](0011-pre-live-correctness-and-single-node-validation.md) | Pre-live correctness closure and Tier A single-node validation preparation | Accepted |
+| [0012](0012-end-to-end-closure.md) | End-to-end closure: DRA-first binding, lease authority, and reservation holds | Accepted |
 
 ## Format
 

@@ -51,6 +51,7 @@ nav:
       - "Design review": docs/architecture/design-review.md
       - "Device enforcement": docs/architecture/device-enforcement.md
       - "DRA allocation core": docs/architecture/dra-core.md
+      - "End-to-end flow audit": docs/architecture/end-to-end-flow.md
       - "Experiment methodology": docs/architecture/experiment-methodology.md
       - "First principles": docs/architecture/first-principles.md
       - "Mathematical model of the active core": docs/architecture/math-model.md
@@ -122,6 +123,7 @@ nav:
           - "0009: Local score-uplift evidence, Eviction smoke, durable runtime config, and etcd fault boundaries": docs/adr/0009-local-evidence-eviction-config-etcd.md
           - "0010: Local correctness and integration hardening": docs/adr/0010-local-correctness-and-integration-hardening.md
           - "0011: Pre-live correctness closure and Tier A single-node validation preparation": docs/adr/0011-pre-live-correctness-and-single-node-validation.md
+          - "0012: End-to-end closure: DRA-first binding, lease authority, and reservation holds": docs/adr/0012-end-to-end-closure.md
           - "Architecture decisions": docs/adr/README.md
           - "NNNN: Short decision title": docs/adr/template.md
   - Evidence:
@@ -137,6 +139,7 @@ nav:
       - "DRA driver kind conformance": evidence/dra-conformance.md
       - "etcd transactional lease backend — local evidence": evidence/etcd-ha.md
       - "Eviction API kind smoke": evidence/eviction-kind.md
+      - "Local full-flow closure": evidence/full-flow-local.md
       - "Cumulative fairness ledger": evidence/governance-ledger.md
       - "Idle occupancy and reclaim": evidence/idle-reclaim.md
       - "Interference-aware placement": evidence/interference-placement.md

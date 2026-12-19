@@ -20,15 +20,16 @@ const (
 // data are rejected. Node must match Pool because this fixture names each pool
 // after its node; mapping a pool to another node is rejected as cross-node.
 type CardMapping struct {
-	Pool       string     `json:"pool"`
-	Device     string     `json:"device"`
-	Node       string     `json:"node"`
-	CardID     string     `json:"card_id"`
-	UUID       string     `json:"uuid,omitempty"`
-	PCIAddress string     `json:"pci_address,omitempty"`
-	Form       model.Form `json:"form,omitempty"`
-	MemoryMiB  int64      `json:"memory_mib"`
-	SliceCount int        `json:"slice_count"`
+	Pool        string     `json:"pool"`
+	Device      string     `json:"device"`
+	PartitionID string     `json:"partition_id,omitempty"`
+	Node        string     `json:"node"`
+	CardID      string     `json:"card_id"`
+	UUID        string     `json:"uuid,omitempty"`
+	PCIAddress  string     `json:"pci_address,omitempty"`
+	Form        model.Form `json:"form,omitempty"`
+	MemoryMiB   int64      `json:"memory_mib"`
+	SliceCount  int        `json:"slice_count"`
 }
 
 // CardMappingConfig is the strict JSON shape of a device mapping file:
@@ -137,6 +138,11 @@ func ValidateCardMappings(mappings []CardMapping) error {
 		if err := validateDRAIdentifier("mapping device", mapping.Device, false, maxNameBytes); err != nil {
 			return err
 		}
+		if mapping.PartitionID != "" {
+			if err := validateDRAIdentifier("mapping partition_id", mapping.PartitionID, true, maxNameBytes); err != nil {
+				return err
+			}
+		}
 		if err := validateDRAIdentifier("mapping node", mapping.Node, false, maxNameBytes); err != nil {
 			return err
 		}
@@ -194,8 +200,9 @@ func (s *CardMappingSet) Devices(poolID, node string) ([]Device, error) {
 			return nil, fmt.Errorf("dra: mapping for pool %q device %q is on node %q, not %q", mapping.Pool, mapping.Device, mapping.Node, node)
 		}
 		devices = append(devices, Device{
-			ID:      mapping.Device,
-			Healthy: true,
+			ID:          mapping.Device,
+			PartitionID: mapping.PartitionID,
+			Healthy:     true,
 			Card: model.Card{
 				ID:         mapping.CardID,
 				Node:       mapping.Node,

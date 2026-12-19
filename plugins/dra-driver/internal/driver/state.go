@@ -23,6 +23,9 @@ type StateEntry struct {
 	Pool       string `json:"pool"`
 	Device     string `json:"device"`
 	Generation int64  `json:"generation"`
+	// LeaseID optionally records the admission lease created for this exact
+	// device so unprepare can complete it without guessing from pod names.
+	LeaseID string `json:"leaseId,omitempty"`
 }
 
 // stateFile is the on-disk shape; Entries is always the full set.
@@ -107,6 +110,14 @@ func validateEntry(entry StateEntry) error {
 	}
 	if entry.Generation < 0 {
 		return fmt.Errorf("state: entry for claim %q device %q has negative generation %d", entry.ClaimUID, entry.Device, entry.Generation)
+	}
+	if len(entry.LeaseID) > 128 {
+		return fmt.Errorf("state: entry for claim %q device %q lease id exceeds 128 bytes", entry.ClaimUID, entry.Device)
+	}
+	for i := 0; i < len(entry.LeaseID); i++ {
+		if entry.LeaseID[i] <= 0x20 || entry.LeaseID[i] >= 0x7f {
+			return fmt.Errorf("state: entry for claim %q device %q lease id contains non-printable characters", entry.ClaimUID, entry.Device)
+		}
 	}
 	return nil
 }
