@@ -333,6 +333,25 @@ func (c *Client) Status(ctx context.Context) (admission.StatusResponse, error) {
 	return resp, err
 }
 
+// StatusLeases returns the validated full lease model from GET /status. It is
+// used by lifecycle and reservation controllers that need pod/device metadata;
+// /live-leases intentionally omits ownership and pod UID fields.
+func (c *Client) StatusLeases(ctx context.Context) ([]model.Lease, error) {
+	resp, err := c.Status(ctx)
+	if err != nil {
+		return nil, err
+	}
+	leases := make([]model.Lease, 0, len(resp.Leases))
+	for _, view := range resp.Leases {
+		lease, err := leaseFromView(view)
+		if err != nil {
+			return nil, fmt.Errorf("admission client: GET /status: %w", err)
+		}
+		leases = append(leases, lease)
+	}
+	return leases, nil
+}
+
 // LiveLeases returns the minimized pending/active lease summaries from
 // GET /live-leases, optionally filtered to an exact node. The returned leases
 // carry only the fields needed for capacity hydration (identity, placement,
@@ -376,6 +395,8 @@ func (c *Client) LiveLeases(ctx context.Context, node string) ([]model.Lease, er
 			ID:               view.ID,
 			Placement:        model.Placement{Node: view.Node, CardID: view.CardID},
 			State:            model.LeaseState(view.State),
+			DeviceID:         view.DeviceID,
+			PartitionID:      view.PartitionID,
 			StartMillis:      view.StartMillis,
 			ActivationMillis: view.ActivationMillis,
 			Slices:           view.Slices,
@@ -393,8 +414,10 @@ func (c *Client) Ready(ctx context.Context) error {
 func protocolPod(pod model.Pod) protocol.Pod {
 	return protocol.Pod{
 		ID:             pod.ID,
+		PodUID:         pod.PodUID,
 		Slices:         pod.Slices,
 		MemoryMiB:      pod.MemoryMiB,
+		DurationMillis: pod.DurationMillis,
 		DeadlineMillis: pod.DeadlineMillis,
 		Priority:       pod.Priority,
 		PrioritySet:    pod.Priority != 0,
@@ -445,10 +468,25 @@ func validateLeaseView(op string, view admission.LeaseView) error {
 	if view.ActivationMillis > 0 && view.EndMillis > 0 && view.ActivationMillis > view.EndMillis {
 		return fmt.Errorf("%w: %s: lease %q activates after it ends", ErrInvalidResponse, op, view.ID)
 	}
-	if view.MemoryMiB < 0 || view.Slices < 0 {
+	if view.MemoryMiB < 0 || view.Slices < 0 || view.DurationMillis < 0 {
 		return fmt.Errorf("%w: %s: lease %q has a negative resource value", ErrInvalidResponse, op, view.ID)
 	}
+	if !validOptionalToken(view.PodUID) || !validOptionalToken(view.DeviceID) || !validOptionalToken(view.PartitionID) {
+		return fmt.Errorf("%w: %s: lease %q has invalid pod/device metadata", ErrInvalidResponse, op, view.ID)
+	}
 	return nil
+}
+
+func validOptionalToken(value string) bool {
+	if len(value) > 1024 {
+		return false
+	}
+	for _, r := range value {
+		if r < 0x21 || r > 0x7e {
+			return false
+		}
+	}
+	return true
 }
 
 func expectedLeaseState(state model.LeaseState, expected []model.LeaseState) bool {
@@ -476,6 +514,18 @@ func validateLeaseResponse(op string, resp admission.LeaseResponse, req admissio
 	}
 	if req.Pod.ID != "" && view.PodID != req.Pod.ID {
 		return fmt.Errorf("%w: %s: lease %q belongs to pod %q, not requested %q", ErrInvalidResponse, op, view.ID, view.PodID, req.Pod.ID)
+	}
+	if req.Pod.PodUID != "" && view.PodUID != req.Pod.PodUID {
+		return fmt.Errorf("%w: %s: lease %q belongs to pod UID %q, not requested %q", ErrInvalidResponse, op, view.ID, view.PodUID, req.Pod.PodUID)
+	}
+	if req.Pod.DurationMillis != 0 && view.DurationMillis != req.Pod.DurationMillis {
+		return fmt.Errorf("%w: %s: lease %q duration %d does not match requested %d", ErrInvalidResponse, op, view.ID, view.DurationMillis, req.Pod.DurationMillis)
+	}
+	if req.DeviceID != "" && view.DeviceID != req.DeviceID {
+		return fmt.Errorf("%w: %s: lease %q device %q does not match requested %q", ErrInvalidResponse, op, view.ID, view.DeviceID, req.DeviceID)
+	}
+	if req.PartitionID != "" && view.PartitionID != req.PartitionID {
+		return fmt.Errorf("%w: %s: lease %q partition %q does not match requested %q", ErrInvalidResponse, op, view.ID, view.PartitionID, req.PartitionID)
 	}
 	node, cardID := req.Node, req.CardID
 	if node == "" {
@@ -517,8 +567,12 @@ func leaseFromView(view admission.LeaseView) (model.Lease, error) {
 	return model.Lease{
 		ID:               view.ID,
 		PodID:            view.PodID,
+		PodUID:           view.PodUID,
 		Placement:        model.Placement{Node: view.Node, CardID: view.CardID},
 		State:            model.LeaseState(view.State),
+		DeviceID:         view.DeviceID,
+		PartitionID:      view.PartitionID,
+		DurationMillis:   view.DurationMillis,
 		StartMillis:      view.StartMillis,
 		ActivationMillis: view.ActivationMillis,
 		EndMillis:        view.EndMillis,

@@ -239,3 +239,23 @@ automatically reclaims idle leases; use `CompleteDirectLease` and
 helpers also return `ErrRemoteAdmissionLeases`. The adapter does not choose or
 attach a device; device identity remains the DRA driver's path, as described in
 `docs/architecture/device-enforcement.md`.
+
+## Lease lifecycle controller
+
+`plugins/kube-scheduler/cmd/lease-controller` reconciles observed Pod state with
+admission leases for the remote-adapter and DRA-driver paths. It uses a
+client-go Pod informer (or `-once` direct list), a pure `pkg/leaseagent` state
+machine, and the admission client. A Running pod heartbeats its lease cadence;
+Succeeded completes an active lease (or aborts a pending one), Failed/deleting
+aborts, and a missing pod UID is aborted only after `-missing-grace`. Legacy
+leases without `pod_uid` are left alone rather than guessed from pod names.
+Actions use deterministic request IDs and exponential retry backoff; the
+controller holds `-admission-token-env` (default `ADMISSION_TOKEN`) and optional
+`-admission-ca` without logging credentials. `-kubeconfig` must be explicit;
+when empty it uses in-cluster config and never reads an implicit home
+kubeconfig. `-metrics-addr` exposes action/error counters. This is a local
+controller/test path, not a real-cluster conformance claim.
+
+The adapter conversion now copies the Kubernetes Pod UID into `model.Pod` and
+remote lease requests include optional `pod_uid`, `duration_millis`, `device_id`,
+and `partition_id` fields. Legacy callers that omit them remain compatible.

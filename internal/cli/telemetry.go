@@ -2,6 +2,7 @@ package cli
 
 import (
 	"bytes"
+	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
@@ -35,6 +36,11 @@ func runTelemetry(args []string, stdout, stderr io.Writer) int {
 	slices := fs.Int("slice-count", 4, "slice count per card")
 	sampledAt := fs.Int64("sampled-at", 0, "sample timestamp in Unix milliseconds; defaults to the current time captured before reading input")
 	declaredFile := fs.String("declared-file", "", "optional allocator view: declared_free_mib and used_slices per card")
+	dcgmURL := fs.String("dcgm-url", "", "optional Prometheus/DCGM exposition URL; replaces -input and requires -node")
+	dcgmTokenEnv := fs.String("dcgm-token-env", "DCGM_HTTP_TOKEN", "environment variable holding the optional DCGM HTTP bearer token")
+	dcgmCA := fs.String("dcgm-ca", "", "optional PEM CA bundle for an https -dcgm-url")
+	dcgmTimeout := fs.Duration("dcgm-timeout", 10*time.Second, "DCGM HTTP request timeout")
+	dcgmMaxBytes := fs.Int64("dcgm-max-bytes", 4<<20, "maximum DCGM HTTP response bytes")
 	pushURL := fs.String("push-url", "", "admin telemetry endpoint; POST the snapshot after writing")
 	pushCA := fs.String("push-ca", "", "optional PEM CA bundle for verifying an https -push-url")
 	tokenEnv := fs.String("push-token-env", "EXTENDER_ADMIN_TOKEN", "environment variable holding the bearer token")
@@ -43,11 +49,23 @@ func runTelemetry(args []string, stdout, stderr io.Writer) int {
 		return flagParseExit(err)
 	}
 	sampledAtSet := false
+	inputSet := false
 	fs.Visit(func(f *flag.Flag) {
-		if f.Name == "sampled-at" {
+		switch f.Name {
+		case "sampled-at":
 			sampledAtSet = true
+		case "input":
+			inputSet = true
 		}
 	})
+	if *dcgmURL != "" && inputSet {
+		fmt.Fprintln(stderr, "telemetry collect: -dcgm-url cannot be combined with -input")
+		return 2
+	}
+	if *dcgmURL != "" && sampledAtSet {
+		fmt.Fprintln(stderr, "telemetry collect: -dcgm-url cannot be combined with -sampled-at")
+		return 2
+	}
 	// Capture the default sample time before opening or reading the input so a
 	// slow read can only overstate sample age, never make old data look fresh.
 	capturedAt := time.Now().UnixMilli()
@@ -88,29 +106,56 @@ func runTelemetry(args []string, stdout, stderr io.Writer) int {
 		}
 		push = prepared
 	}
-	var reader io.Reader = os.Stdin
-	if *input != "-" {
-		file, err := os.Open(*input)
+	var snapshot telemetry.Snapshot
+	if *dcgmURL != "" {
+		if *dcgmTimeout <= 0 {
+			fmt.Fprintln(stderr, "telemetry collect: -dcgm-timeout must be > 0")
+			return 2
+		}
+		client, err := telemetryHTTPClient(*dcgmCA, *dcgmTimeout)
 		if err != nil {
 			fmt.Fprintln(stderr, err)
 			return 1
 		}
-		defer file.Close()
-		reader = file
-	}
-	data, err := io.ReadAll(io.LimitReader(reader, (4<<20)+1))
-	if err != nil {
-		fmt.Fprintln(stderr, err)
-		return 1
-	}
-	if len(data) > 4<<20 {
-		fmt.Fprintln(stderr, "telemetry collect: input exceeds 4 MiB")
-		return 1
-	}
-	snapshot, err := telemetry.ParseAt(string(data), *node, *form, *slices, stamp)
-	if err != nil {
-		fmt.Fprintln(stderr, err)
-		return 1
+		source, err := telemetry.NewHTTPSource(telemetry.HTTPSourceConfig{
+			URL: *dcgmURL, Node: *node, Form: *form, SliceCount: *slices,
+			Token: os.Getenv(*dcgmTokenEnv), Client: client,
+			MaxBytes: *dcgmMaxBytes, NowMillis: capturedAt,
+		})
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		_, snapshot, err = source.Fetch(context.Background())
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+	} else {
+		var reader io.Reader = os.Stdin
+		if *input != "-" {
+			file, err := os.Open(*input)
+			if err != nil {
+				fmt.Fprintln(stderr, err)
+				return 1
+			}
+			defer file.Close()
+			reader = file
+		}
+		data, err := io.ReadAll(io.LimitReader(reader, (4<<20)+1))
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
+		if len(data) > 4<<20 {
+			fmt.Fprintln(stderr, "telemetry collect: input exceeds 4 MiB")
+			return 1
+		}
+		snapshot, err = telemetry.ParseAt(string(data), *node, *form, *slices, stamp)
+		if err != nil {
+			fmt.Fprintln(stderr, err)
+			return 1
+		}
 	}
 	if *declaredFile != "" {
 		view, err := telemetry.LoadDeclared(*declaredFile)
@@ -136,6 +181,28 @@ func runTelemetry(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintf(stdout, "pushed %d card(s) to %s\n", len(snapshot.Cards), *pushURL)
 	}
 	return 0
+}
+
+func telemetryHTTPClient(caFile string, timeout time.Duration) (*http.Client, error) {
+	if timeout <= 0 {
+		return nil, fmt.Errorf("telemetry collect: HTTP timeout must be > 0")
+	}
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	if caFile != "" {
+		pemData, err := os.ReadFile(caFile)
+		if err != nil {
+			return nil, fmt.Errorf("telemetry collect: read CA: %w", err)
+		}
+		roots, err := x509.SystemCertPool()
+		if err != nil || roots == nil {
+			roots = x509.NewCertPool()
+		}
+		if !roots.AppendCertsFromPEM(pemData) {
+			return nil, fmt.Errorf("telemetry collect: CA file contains no certificates")
+		}
+		transport.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
+	}
+	return &http.Client{Timeout: timeout, Transport: transport}, nil
 }
 
 type preparedPush struct {

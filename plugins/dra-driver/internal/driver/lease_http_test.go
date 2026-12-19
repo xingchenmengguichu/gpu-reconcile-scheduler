@@ -1,0 +1,86 @@
+package driver
+
+import (
+	"context"
+	"log/slog"
+	"net/http/httptest"
+	"path/filepath"
+	"testing"
+
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/admission"
+	admissionclient "github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/admission/client"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/lease"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/reconcile"
+	resourceapi "k8s.io/api/resource/v1"
+	drapb "k8s.io/kubelet/pkg/apis/dra/v1"
+)
+
+type driverTestCards []model.Card
+
+func (s driverTestCards) Cards(int64) ([]model.Card, error) {
+	return append([]model.Card(nil), s...), nil
+}
+
+func TestPrepareAndUnprepareAgainstRealAdmissionHTTP(t *testing.T) {
+	store, err := lease.OpenStore(filepath.Join(t.TempDir(), "leases.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler, err := admission.NewHandler(admission.Config{
+		Store: store,
+		Gate:  reconcile.Gate{Disabled: true},
+		Cards: driverTestCards{
+			{ID: "gpu-0", Node: testNode, SliceCount: 1, MemoryMiB: 8192, DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192},
+			{ID: "gpu-1", Node: testNode, SliceCount: 1, MemoryMiB: 8192, DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192},
+		},
+		Now: func() int64 { return 1_000 },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	httpServer := httptest.NewServer(handler.Mux())
+	defer httpServer.Close()
+	client, err := admissionclient.New(httpServer.URL, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	allocator := testAllocator(t)
+	writer := &CDIWriter{Dir: t.TempDir(), DriverName: testDriver, DeviceNodePrefix: "/dev/gpu-reconcile-fake-"}
+	claim := allocatedClaim("claim-uid-http", driverResult("gpu-1"))
+	getClaim := func(context.Context, string, string) (*resourceapi.ResourceClaim, error) { return claim, nil }
+	state := &StateStore{Path: filepath.Join(t.TempDir(), "state.json")}
+	server, err := NewServer(testDriver, testNode, allocator, writer, state, getClaim, slog.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	server.SetLeaseClient(client, "")
+	ctx := context.Background()
+	resp, err := server.NodePrepareResources(ctx, &drapb.NodePrepareResourcesRequest{
+		Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-1", Uid: "claim-uid-http"}},
+	})
+	if err != nil || resp.Claims["claim-uid-http"].Error != "" {
+		t.Fatalf("prepare resp=%+v err=%v", resp, err)
+	}
+	leases, err := client.StatusLeases(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(leases) != 1 || leases[0].State != model.LeaseActive ||
+		leases[0].DeviceID != testNode+"/gpu-1" || leases[0].PodUID != "pod-uid-1" {
+		t.Fatalf("leases after prepare = %+v", leases)
+	}
+	unprepare, err := server.NodeUnprepareResources(ctx, &drapb.NodeUnprepareResourcesRequest{
+		Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-1", Uid: "claim-uid-http"}},
+	})
+	if err != nil || unprepare.Claims["claim-uid-http"].Error != "" {
+		t.Fatalf("unprepare resp=%+v err=%v", unprepare, err)
+	}
+	leases, err = client.StatusLeases(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(leases) != 1 || leases[0].State != model.LeaseReleased {
+		t.Fatalf("leases after unprepare = %+v", leases)
+	}
+}

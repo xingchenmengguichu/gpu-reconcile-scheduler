@@ -117,6 +117,9 @@ type Options struct {
 	// FormPolicy optionally enforces Card.Form. Zero and legacy preserve the
 	// existing aggregate behavior; strict enforces exclusive full-card leases.
 	FormPolicy feasibility.FormPolicy
+	// Flow optionally adds read-only lease, reservation, notification, and
+	// topology sources to /admin/overview. Nil leaves the overview unchanged.
+	Flow *FlowConfig
 	// Ownership optionally enforces a static card ownership manifest. Standard
 	// snapshot paths keep only cards owned by "lease"; legacy card API requests
 	// reject caller-supplied cards owned by another path, unlisted, or with a
@@ -202,6 +205,7 @@ func Run(opts Options) error {
 	if err := handler.ConfigureOwnership(opts.Ownership); err != nil {
 		return fmt.Errorf("extender: ownership policy: %w", err)
 	}
+	handler.ConfigureFlow(opts.Flow)
 	if opts.TopologyPolicy != nil {
 		handler.topologyPolicy = opts.TopologyPolicy
 	} else if policyTopology != nil && policyTopology.Valid() {
@@ -394,6 +398,13 @@ type Handler struct {
 	// Ownership is the optional compiled static card ownership policy. Nil
 	// leaves legacy card-API and standard snapshot behavior unchanged.
 	Ownership *cardownership.Policy
+	flow      *FlowConfig
+}
+
+// ConfigureFlow attaches optional read-only lease/reservation/notification
+// sources to /admin/overview. Nil removes the flow section.
+func (h *Handler) ConfigureFlow(cfg *FlowConfig) {
+	h.flow = cfg
 }
 
 // ConfigurePolicy sets the opt-in fragmentation/topology policy. Zero weights

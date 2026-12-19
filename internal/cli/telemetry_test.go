@@ -380,3 +380,52 @@ func TestTelemetryCollectPushCA(t *testing.T) {
 		t.Fatalf("http push with CA code = %d, stderr = %s", code, stderr.String())
 	}
 }
+
+func TestTelemetryCollectFromDCGMURL(t *testing.T) {
+	var auth string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		auth = r.Header.Get("Authorization")
+		_, _ = w.Write([]byte("DCGM_FI_DEV_FB_TOTAL{gpu=\"0\",node=\"node-0\"} 8589934592\n" +
+			"DCGM_FI_DEV_FB_FREE{gpu=\"0\",node=\"node-0\"} 4294967296\n" +
+			"DCGM_FI_DEV_FB_USED{gpu=\"0\",node=\"node-0\"} 4294967296\n"))
+	}))
+	defer server.Close()
+	t.Setenv("TEST_DCGM_TOKEN", "dcgm-secret")
+	output := filepath.Join(t.TempDir(), "snapshot.json")
+	var stdout, stderr bytes.Buffer
+	code := runTelemetry([]string{
+		"collect", "-dcgm-url", server.URL, "-output", output, "-node", "node-0",
+		"-slice-count", "4", "-dcgm-token-env", "TEST_DCGM_TOKEN",
+	}, &stdout, &stderr)
+	if code != 0 {
+		t.Fatalf("code = %d, stderr = %s", code, stderr.String())
+	}
+	if auth != "Bearer dcgm-secret" {
+		t.Fatalf("authorization = %q", auth)
+	}
+	data, err := os.ReadFile(output)
+	if err != nil {
+		t.Fatalf("read output: %v", err)
+	}
+	var snapshot telemetry.Snapshot
+	if err := json.Unmarshal(data, &snapshot); err != nil {
+		t.Fatalf("decode output: %v", err)
+	}
+	if len(snapshot.Cards) != 1 || snapshot.Cards[0].ID != "node-0/card-0" ||
+		snapshot.Cards[0].MemoryMiB != 8192 || snapshot.Cards[0].FreeMiB != 4096 {
+		t.Fatalf("snapshot = %+v", snapshot)
+	}
+	if !strings.Contains(stdout.String(), "wrote 1 card(s)") {
+		t.Fatalf("stdout = %q", stdout.String())
+	}
+}
+
+func TestTelemetryCollectRejectsDCGMURLWithInput(t *testing.T) {
+	var stdout, stderr bytes.Buffer
+	code := runTelemetry([]string{
+		"collect", "-dcgm-url", "http://127.0.0.1:1/metrics", "-input", "-", "-output", "out.json", "-node", "node-0",
+	}, &stdout, &stderr)
+	if code != 2 || !strings.Contains(stderr.String(), "cannot be combined") {
+		t.Fatalf("code = %d, stderr = %s", code, stderr.String())
+	}
+}

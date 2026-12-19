@@ -46,6 +46,16 @@ until new owner-approved evidence supports a change.
 | H | Research/paper scope depth | `deferred` | Wait for paper scope decision; ADR 0005 keeps opt-in mechanisms default-off (GVD/queue/EDF/fairness/MIG depth) unless new evidence and scope justify wiring | G-98 boundary retained |
 | L | Owner-approved real validation | `owner-blocked` | Execute only after per-step owner approval: G-04 read-only → G-16 live telemetry → Tier A single-node node-level smoke → G-05/G-30 real GPU/MIG/DRA/kube-scheduler → G-26 two-replica etcd/TLS/ACL → G-06 same-workload upstream → G-07 registry/digest | G-04–G-07, G-16, G-30, G-26 (owner portion) |
 
+## End-to-end closure stream (ADR 0012)
+
+| Stage | Status | Acceptance |
+|---|---|---|
+| Contract and audit | `local-done` | [End-to-end flow audit](../architecture/end-to-end-flow.md) and [ADR 0012](../adr/0012-end-to-end-closure.md) record the real code paths, missing links, authority rules, and non-claims; docs/link/provenance guards pass |
+| Runtime truth | `local-done` | Additive pod UID/duration/device/partition lease fields, `pkg/leaseagent`, `plugins/kube-scheduler/cmd/lease-controller`, `pkg/telemetry.HTTPSource` with timeout/redirect/size/TLS bounds, and `ProjectDeclared`; fake-Pod/real-admission HTTP/lease tests. Real DCGM/Prometheus telemetry remains G-16 owner-gated |
+| DRA-first placement and binding | `local-next` | Landed locally: `pkg/placement` (gate/feasibility/score/topology constraint and link rank/exact device), optional DRA driver admission lease coupling with fail-closed prepare and unprepare completion, `partition_id`/ResourceSlice attribute, `pkg/dra.LeaseProtector`, adapter Pod UID propagation and lease-agent integration test. Remaining: real framework-runtime/custom-scheduler conformance, kind DRA+admission sidecar run, and owner-approved real GPU/MIG/cluster evidence |
+| Reservations and feedback | `local-next` | Landed locally: `pkg/reservation` estimate/hold/backfill planner and persisted queue; `pkg/notify` outbox, reservation templates, and STARTTLS SMTP sender tested against a loopback SMTP server; read-only console Scheduling flow card; `flow` panel snapshot. Remaining: real reservation/hold/notification metrics and alert rules, real SMTP deployment (owner-gated), and controller wiring to a live cluster |
+| Integrated simulation | `local-done` | `pkg/flow` and `gpu-reconcile-scheduler flow` run topology placement, loopback admission, exact-device lease, DRA allocation, lifecycle heartbeat/completion, reservation hold/reminder, local notifications, and console overview with invariant assertions; [evidence/full-flow-local.md](../../evidence/full-flow-local.md) records the deterministic transcript and boundaries |
+
 ## Per-wave rules
 
 - One bottleneck per PR set, normally 1–2 PRs from `dev`, at most three open PRs.

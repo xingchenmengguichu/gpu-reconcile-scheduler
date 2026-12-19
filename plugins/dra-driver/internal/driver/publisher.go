@@ -32,6 +32,7 @@ const (
 	attributeCardUUID       = resourceapi.QualifiedName("gpu-reconcile.io/card-uuid")
 	attributeCardPCIAddress = resourceapi.QualifiedName("gpu-reconcile.io/card-pci-address")
 	attributeForm           = resourceapi.QualifiedName("gpu-reconcile.io/form")
+	attributePartitionID    = resourceapi.QualifiedName("gpu-reconcile.io/partition-id")
 )
 
 // SliceSink persists one desired ResourceSlice. Current returns the stored
@@ -183,6 +184,9 @@ func mappedSliceDevice(device dra.Device) resourceapi.Device {
 	}
 	if device.Card.Form != "" {
 		attributes[attributeForm] = resourceapi.DeviceAttribute{StringValue: ptrTo(string(device.Card.Form))}
+	}
+	if device.PartitionID != "" {
+		attributes[attributePartitionID] = resourceapi.DeviceAttribute{StringValue: ptrTo(device.PartitionID)}
 	}
 	return resourceapi.Device{
 		Name:       device.ID,

@@ -59,7 +59,25 @@
     overviewFormPolicy: document.getElementById("overview-form-policy"),
     overviewTelemetryError: document.getElementById("overview-telemetry-error"),
     overviewInventoryError: document.getElementById("overview-inventory-error"),
-    overviewError: document.getElementById("overview-error")
+    overviewError: document.getElementById("overview-error"),
+    flowCard: document.getElementById("flow-card"),
+    flowUpdated: document.getElementById("flow-updated"),
+    flowState: document.getElementById("flow-state"),
+    flowError: document.getElementById("flow-error"),
+    flowTopologyBlock: document.getElementById("flow-topology-block"),
+    flowTopology: document.getElementById("flow-topology"),
+    flowCardsBlock: document.getElementById("flow-cards-block"),
+    flowCardsMeta: document.getElementById("flow-cards-meta"),
+    flowCards: document.getElementById("flow-cards"),
+    flowLeasesBlock: document.getElementById("flow-leases-block"),
+    flowLeasesMeta: document.getElementById("flow-leases-meta"),
+    flowLeases: document.getElementById("flow-leases"),
+    flowReservationsBlock: document.getElementById("flow-reservations-block"),
+    flowReservationsMeta: document.getElementById("flow-reservations-meta"),
+    flowReservations: document.getElementById("flow-reservations"),
+    flowNotificationsBlock: document.getElementById("flow-notifications-block"),
+    flowNotificationsMeta: document.getElementById("flow-notifications-meta"),
+    flowNotifications: document.getElementById("flow-notifications")
   };
 
   const fields = {
@@ -759,6 +777,116 @@
     setItemError(dom.overviewTelemetryItem, dom.overviewTelemetryError, "");
     setItemError(dom.overviewInventoryItem, dom.overviewInventoryError, "");
     setOverviewError(dom.overviewError, "");
+    resetFlow();
+  }
+
+  function clearElement(element) {
+    while (element && element.firstChild) element.removeChild(element.firstChild);
+  }
+
+  function resetFlow() {
+    if (!dom.flowCard) return;
+    dom.flowCard.hidden = true;
+    dom.flowUpdated.textContent = "Read-only";
+    dom.flowState.textContent = "";
+    setOverviewError(dom.flowError, "");
+    for (const block of [dom.flowTopologyBlock, dom.flowCardsBlock, dom.flowLeasesBlock, dom.flowReservationsBlock, dom.flowNotificationsBlock]) {
+      if (block) block.hidden = true;
+    }
+    for (const body of [dom.flowCards, dom.flowLeases, dom.flowReservations, dom.flowNotifications]) {
+      clearElement(body);
+    }
+  }
+
+  function flowTime(value) {
+    if (!value || !Number.isFinite(Number(value))) return "—";
+    return formatClockUTC(new Date(Number(value)));
+  }
+
+  function appendFlowRow(body, values) {
+    const row = document.createElement("tr");
+    for (const value of values) {
+      const cell = document.createElement("td");
+      cell.textContent = truncateText(String(value === undefined || value === null || value === "" ? "—" : value), MAX_OVERVIEW_VALUE_LENGTH);
+      row.appendChild(cell);
+    }
+    body.appendChild(row);
+  }
+
+  function renderFlow(flow) {
+    resetFlow();
+    if (!flow || typeof flow !== "object") return;
+    dom.flowCard.hidden = false;
+    const counts = flow.counts && typeof flow.counts === "object" ? flow.counts : {};
+    const state = flow.state ? String(flow.state) : "unknown";
+    dom.flowState.textContent = "State: " + state +
+      " · cards " + display(counts.cards || 0) +
+      " · leases " + display(counts.leases || 0) + " (active " + display(counts.active_leases || 0) + ")" +
+      " · reservations " + display(counts.reservations || 0) +
+      " · notifications " + display(counts.notifications || 0);
+    dom.flowUpdated.textContent = flow.updated_at_millis ? "Updated " + flowTime(flow.updated_at_millis) : "Read-only";
+    setOverviewError(dom.flowError, flow.last_error ? truncateText(String(flow.last_error), MAX_ERROR_LENGTH) : "");
+    const topology = flow.topology && typeof flow.topology === "object" ? flow.topology : null;
+    if (topology && Array.isArray(topology.endpoints) && topology.endpoints.length > 0) {
+      dom.flowTopologyBlock.hidden = false;
+      const endpoints = topology.endpoints.slice(0, 8).map(function (endpoint) {
+        const node = endpoint && endpoint.node ? endpoint.node : "?";
+        const sw = endpoint && endpoint.switch ? endpoint.switch : "?";
+        const id = endpoint && endpoint.id ? endpoint.id : "?";
+        return id + " (" + node + "/" + sw + ")";
+      }).join(", ");
+      const suffix = topology.endpoints.length > 8 ? ", …" : "";
+      dom.flowTopology.textContent = topology.endpoints.length + " endpoint(s), " +
+        (Array.isArray(topology.links) ? topology.links.length : 0) + " link(s): " + endpoints + suffix;
+    }
+    const cards = Array.isArray(flow.cards) ? flow.cards : [];
+    if (cards.length > 0) {
+      dom.flowCardsBlock.hidden = false;
+      dom.flowCardsMeta.textContent = cards.length + " card(s)";
+      for (const card of cards.slice(0, 64)) {
+        appendFlowRow(dom.flowCards, [
+          card.id, card.node, (card.used_slices || 0) + "/" + (card.slice_count || 0),
+          (card.declared_free_mib || 0) + " MiB", (card.measured_free_mib || 0) + " MiB",
+          (card.gap_mib || 0) + " MiB", card.stale ? "stale" : "fresh"
+        ]);
+      }
+    }
+    const leases = Array.isArray(flow.leases) ? flow.leases : [];
+    if (leases.length > 0) {
+      dom.flowLeasesBlock.hidden = false;
+      dom.flowLeasesMeta.textContent = leases.length + " lease(s)";
+      for (const lease of leases.slice(0, 64)) {
+        const placement = (lease.node || "?") + " / " + (lease.card_id || "?");
+        const device = lease.device_id ? lease.device_id + (lease.partition_id ? " [" + lease.partition_id + "]" : "") : (lease.partition_id || "card-level");
+        appendFlowRow(dom.flowLeases, [
+          lease.id, lease.pod_id || lease.pod_uid, placement, device, lease.state,
+          lease.slices, (lease.memory_mib || 0) + " MiB"
+        ]);
+      }
+    }
+    const reservations = Array.isArray(flow.reservations) ? flow.reservations : [];
+    if (reservations.length > 0) {
+      dom.flowReservationsBlock.hidden = false;
+      dom.flowReservationsMeta.textContent = reservations.length + " reservation(s)";
+      for (const item of reservations.slice(0, 64)) {
+        const placement = (item.node || "?") + " / " + (item.card_id || "?") +
+          (item.device_id ? " / " + item.device_id : "");
+        appendFlowRow(dom.flowReservations, [
+          item.request_id, item.pod_id, placement, flowTime(item.start_millis), flowTime(item.end_millis),
+          formatDurationMs(Number(item.wait_millis || 0)), item.state + (item.lease_id ? " (" + item.lease_id + ")" : "")
+        ]);
+      }
+    }
+    const notifications = Array.isArray(flow.notifications) ? flow.notifications : [];
+    if (notifications.length > 0) {
+      dom.flowNotificationsBlock.hidden = false;
+      dom.flowNotificationsMeta.textContent = notifications.length + " notification(s)";
+      for (const item of notifications.slice(0, 50)) {
+        appendFlowRow(dom.flowNotifications, [
+          item.id, item.kind, item.state, item.attempts || 0, flowTime(item.created_at_millis)
+        ]);
+      }
+    }
   }
 
   function renderOverview(data) {
@@ -820,6 +948,7 @@
     }
 
     setOverviewError(dom.overviewError, "");
+    renderFlow(data.flow);
     dom.overviewRefreshed.textContent = "Updated " + formatClockUTC(new Date());
   }
 

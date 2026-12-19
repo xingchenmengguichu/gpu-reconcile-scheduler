@@ -33,6 +33,7 @@ Branch, release, and build state (2026-12-17): `VERSION` is 0.0.7; v0.0.7 was pu
 - Keep [evidence/boundaries.md](evidence/boundaries.md) in sync with every claim.
 - Keep the [assessment](docs/architecture/assessment-2026-12.md) and [gap register](docs/operations/gap-register.md) current; a stale page is a defect.
 - Track local-runtime closure and owner gates on the [completion roadmap and gates](docs/operations/completion-roadmap.md); update a status only with tests/evidence, never fixture counts or unrun environment claims.
+- Close the runtime gap recorded in [the end-to-end flow audit](docs/architecture/end-to-end-flow.md) and [ADR 0012](docs/adr/0012-end-to-end-closure.md): a single lease authority, exact DRA device binding, pod lifecycle completion, reservation estimates/holds with notifications, read-only flow feedback, and one integrated local/kind simulation.
 
 ## Next
 

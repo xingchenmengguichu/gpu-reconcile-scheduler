@@ -58,11 +58,16 @@ func ValidMemorySplit(total, free, used int64) bool {
 
 // Pod is a scheduling request.
 type Pod struct {
-	ID        string
+	ID string
+	// PodUID is an optional stable pod identity from Kubernetes. It separates a
+	// recreated pod from a predecessor with the same namespace/name; empty keeps
+	// legacy callers that only have a pod name.
+	PodUID    string
 	Slices    int
 	MemoryMiB int64
-	// DurationMillis and SubmitMillis are carried for runtime adapters and
-	// queue experiments; the reference core does not use them.
+	// DurationMillis is the requested run time when known. The reference gate
+	// and scorer do not use it; reservation and lifecycle paths may carry it to
+	// estimate release times.
 	DurationMillis int64
 	SubmitMillis   int64
 	// DeadlineMillis is reserved for a deadline-aware queue policy. The
@@ -103,6 +108,16 @@ type Lease struct {
 	Placement   Placement
 	State       LeaseState
 	StartMillis int64
+	// PodUID is the optional stable pod identity supplied at creation. Legacy
+	// leases have an empty value and remain valid.
+	PodUID string `json:"pod_uid,omitempty"`
+	// DurationMillis is the requested or expected run time for reservation and
+	// release-time estimates. It is metadata; lifecycle clocks remain explicit.
+	DurationMillis int64 `json:"duration_millis,omitempty"`
+	// DeviceID and PartitionID optionally bind the lease to an exact DRA device
+	// or partition identity. Empty means a legacy card-level lease.
+	DeviceID    string `json:"device_id,omitempty"`
+	PartitionID string `json:"partition_id,omitempty"`
 	// ActivationMillis records when a pending lease became active. It is zero
 	// for pending leases and for legacy active leases that predate the field;
 	// readers fall back to StartMillis for those legacy records.

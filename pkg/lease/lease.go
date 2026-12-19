@@ -36,8 +36,13 @@ func (m *Manager) Reserve(pod model.Pod, placement model.Placement, nowMillis in
 }
 
 func (m *Manager) create(pod model.Pod, placement model.Placement, state model.LeaseState, nowMillis int64, requestID, caller string) model.Lease {
+	return m.createWithDevice(pod, placement, state, nowMillis, requestID, caller, "", "")
+}
+
+func (m *Manager) createWithDevice(pod model.Pod, placement model.Placement, state model.LeaseState, nowMillis int64, requestID, caller, deviceID, partitionID string) model.Lease {
 	if nowMillis < 0 || pod.ID == "" || pod.Slices < 0 || pod.MemoryMiB < 0 ||
-		pod.Priority < 0 || pod.DeadlineMillis < 0 || placement.CardID == "" {
+		pod.Priority < 0 || pod.DeadlineMillis < 0 || pod.DurationMillis < 0 || placement.CardID == "" ||
+		!validLeaseToken(pod.PodUID) || !validLeaseToken(deviceID) || !validLeaseToken(partitionID) {
 		return model.Lease{}
 	}
 	m.mu.Lock()
@@ -51,9 +56,13 @@ func (m *Manager) create(pod model.Pod, placement model.Placement, state model.L
 	l := model.Lease{
 		ID:               id,
 		PodID:            pod.ID,
+		PodUID:           pod.PodUID,
 		Placement:        placement,
 		State:            state,
 		StartMillis:      nowMillis,
+		DurationMillis:   pod.DurationMillis,
+		DeviceID:         deviceID,
+		PartitionID:      partitionID,
 		LastActiveMillis: nowMillis,
 		MemoryMiB:        pod.MemoryMiB,
 		Slices:           pod.Slices,
@@ -72,6 +81,22 @@ func (m *Manager) create(pod model.Pod, placement model.Placement, state model.L
 	}
 	m.leases[id] = l
 	return l
+}
+
+// validLeaseToken accepts empty optional metadata or a bounded printable-ASCII
+// token. It keeps PodUID, DeviceID, and PartitionID from carrying control
+// characters into journal records or logs while allowing UUIDs, PCI addresses,
+// and DRA pool/device identifiers.
+func validLeaseToken(value string) bool {
+	if len(value) > 1024 {
+		return false
+	}
+	for _, r := range value {
+		if r < 0x21 || r > 0x7e {
+			return false
+		}
+	}
+	return true
 }
 
 // Activate moves a pending lease to active. It returns false for an unknown or
@@ -339,8 +364,11 @@ func (m *Manager) Restore(leases []model.Lease) error {
 				return fmt.Errorf("lease: %q has unknown last transition %q", l.ID, l.LastTransition)
 			}
 		}
-		if l.MemoryMiB < 0 || l.Slices < 0 {
+		if l.MemoryMiB < 0 || l.Slices < 0 || l.DurationMillis < 0 {
 			return fmt.Errorf("lease: %q has a negative resource", l.ID)
+		}
+		if !validLeaseToken(l.PodUID) || !validLeaseToken(l.DeviceID) || !validLeaseToken(l.PartitionID) {
+			return fmt.Errorf("lease: %q has invalid pod/device metadata", l.ID)
 		}
 		if l.Priority < 0 || l.DeadlineMillis < 0 {
 			return fmt.Errorf("lease: %q has a negative priority or deadline", l.ID)

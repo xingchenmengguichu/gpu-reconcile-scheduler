@@ -46,6 +46,12 @@ func runExtender(args []string, stderr io.Writer) int {
 	topologyWeight := fs.Float64("topology-weight", 0, "opt-in topology headroom weight; 0 disables the policy")
 	formPolicy := fs.String("form-policy", "", "card form policy: legacy (default) or strict")
 	ownershipFile := fs.String("ownership-file", "", "strict JSON card ownership manifest; standard paths keep only owner=lease cards and caller-supplied non-lease cards are rejected")
+	flowAdmissionURL := fs.String("flow-admission-url", "", "optional read-only admission base URL for the console scheduling-flow view")
+	flowAdmissionTokenEnv := fs.String("flow-admission-token-env", "ADMISSION_TOKEN", "environment variable holding the flow-view admission bearer token")
+	flowAdmissionCA := fs.String("flow-admission-ca", "", "optional PEM CA bundle for an https -flow-admission-url")
+	flowAdmissionTimeout := fs.Duration("flow-admission-timeout", 10*time.Second, "read-only flow admission request timeout")
+	flowReservationsFile := fs.String("flow-reservations-file", "", "optional reservation queue JSON file for the console scheduling-flow view")
+	flowNotificationsFile := fs.String("flow-notifications-file", "", "optional notification outbox JSON file for the console scheduling-flow view")
 	configPath := fs.String("config", "", "JSON config file for defaults; explicit flags win")
 	if err := fs.Parse(args); err != nil {
 		return flagParseExit(err)
@@ -53,6 +59,9 @@ func runExtender(args []string, stderr io.Writer) int {
 	*ownershipFile = cleanCLIPath(*ownershipFile)
 	*adminClientCA = cleanCLIPath(*adminClientCA)
 	*runtimeConfigFile = cleanCLIPath(*runtimeConfigFile)
+	*flowAdmissionCA = cleanCLIPath(*flowAdmissionCA)
+	*flowReservationsFile = cleanCLIPath(*flowReservationsFile)
+	*flowNotificationsFile = cleanCLIPath(*flowNotificationsFile)
 	if (*tlsCert == "") != (*tlsKey == "") {
 		fmt.Fprintln(stderr, "both -tls-cert and -tls-key are required for TLS")
 		return 2
@@ -210,6 +219,11 @@ func runExtender(args []string, stderr io.Writer) int {
 		}
 		ownership = loaded
 	}
+	flowConfig, err := buildFlowConfig(*flowAdmissionURL, *flowAdmissionTokenEnv, *flowAdmissionCA, *flowAdmissionTimeout, *flowReservationsFile, *flowNotificationsFile, topologyFileValue)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
+	}
 	if err := extender.Run(extender.Options{
 		Addr:                *addr,
 		MarginMiB:           marginValue,
@@ -236,6 +250,7 @@ func runExtender(args []string, stderr io.Writer) int {
 		TopologyWeight:      topologyWeightValue,
 		FormPolicy:          formPolicyValue,
 		Ownership:           ownership,
+		Flow:                flowConfig,
 	}); err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1

@@ -137,6 +137,32 @@ idempotent replays). Shared atomic DRA/lease occupancy remains open.
 See [ADR 0007](../../docs/adr/0007-live-lease-form-and-dra-identity.md) and
 [ADR 0008](../../docs/adr/0008-console-roles-ownership-rate-limit-and-evidence.md).
 
+## Optional exact-device lease coupling
+
+`-admission-url <base>` opts the driver into the shared lease authority. It
+requires `-node-name` and optionally reads a bearer token from
+`-admission-token-env` (default `ADMISSION_TOKEN`), a CA bundle from
+`-admission-ca`, and tenant metadata from `-admission-tenant`. The token is
+never logged. During `NodePrepareResources`, under the allocator lifecycle lock
+and before writing CDI, the driver reserves and activates one pending-to-active
+lease per allocated device using the canonical card ID, qualified device
+identity `<pool>/<device>`, optional `partition_id`, pod UID from
+`ReservedFor`, and a deterministic request ID. A gate/capacity conflict fails
+prepare closed: the allocation and any partial CDI/state are rolled back and the
+pod does not start. `NodeUnprepareResources` completes an active lease or
+aborts a pending one before removing the prepared-claim state, and recovery
+repopulates the claim-to-lease map from persisted `leaseId` entries. Re-prepare
+uses the same request IDs, so an already-active lease is replayed instead of
+creating a duplicate. Without `-admission-url`, the driver remains in its
+original synthetic-fixture mode and makes no lease-coupling claim. This is
+local/loopback evidence; owner-cluster admission + DRA validation remains open.
+
+`-device-map` also accepts an optional `partition_id` field. Mapped devices
+publish it as the `gpu-reconcile.io/partition-id` ResourceSlice attribute, and
+the driver copies it into the lease metadata. Exact device exclusivity still
+comes from the device ID; time-slicing remains counted capacity rather than
+hardware-isolated time slots.
+
 ## Scope and limits
 
 - The devices are synthetic. There is no real GPU: a prepared container gets

@@ -118,11 +118,13 @@ type Handler struct {
 // caller supplies pod, card_id, and node; the legacy card field is rejected.
 // The card field is only accepted when AllowRequestCards is explicitly set.
 type AdmitRequest struct {
-	Pod       protocol.Pod  `json:"pod"`
-	CardID    string        `json:"card_id,omitempty"`
-	Node      string        `json:"node,omitempty"`
-	Card      protocol.Card `json:"card,omitempty"`
-	RequestID string        `json:"request_id,omitempty"`
+	Pod         protocol.Pod  `json:"pod"`
+	CardID      string        `json:"card_id,omitempty"`
+	Node        string        `json:"node,omitempty"`
+	DeviceID    string        `json:"device_id,omitempty"`
+	PartitionID string        `json:"partition_id,omitempty"`
+	Card        protocol.Card `json:"card,omitempty"`
+	RequestID   string        `json:"request_id,omitempty"`
 }
 
 // LeaseIDRequest is the lifecycle transition request body. RequestID is an
@@ -136,9 +138,13 @@ type LeaseIDRequest struct {
 type LeaseView struct {
 	ID               string `json:"id"`
 	PodID            string `json:"pod_id"`
+	PodUID           string `json:"pod_uid,omitempty"`
 	CardID           string `json:"card_id"`
 	Node             string `json:"node"`
+	DeviceID         string `json:"device_id,omitempty"`
+	PartitionID      string `json:"partition_id,omitempty"`
 	State            string `json:"state"`
+	DurationMillis   int64  `json:"duration_millis,omitempty"`
 	StartMillis      int64  `json:"start_millis"`
 	ActivationMillis int64  `json:"activation_millis,omitempty"`
 	EndMillis        int64  `json:"end_millis"`
@@ -178,6 +184,8 @@ type LiveLeaseView struct {
 	ID               string `json:"id"`
 	Node             string `json:"node"`
 	CardID           string `json:"card_id"`
+	DeviceID         string `json:"device_id,omitempty"`
+	PartitionID      string `json:"partition_id,omitempty"`
 	State            string `json:"state"`
 	StartMillis      int64  `json:"start_millis"`
 	ActivationMillis int64  `json:"activation_millis"`
@@ -583,6 +591,16 @@ func (h *Handler) admitRequest(w http.ResponseWriter, r *http.Request, reserve b
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if err := validateOptionalToken("device_id", req.DeviceID); err != nil {
+		h.rejectAdmit(now, method, identity, req, "", "", err.Error())
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := validateOptionalToken("partition_id", req.PartitionID); err != nil {
+		h.rejectAdmit(now, method, identity, req, "", "", err.Error())
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	if identity.Name != "" && !identity.allowsTenant(req.Pod.Tenant) {
 		message := fmt.Sprintf("caller %q is not allowed to admit tenant %q", identity.Name, req.Pod.Tenant)
 		h.rejectAdmit(now, method, identity, req, req.CardID, req.Node, message)
@@ -590,7 +608,10 @@ func (h *Handler) admitRequest(w http.ResponseWriter, r *http.Request, reserve b
 		return
 	}
 	pod := toPod(req.Pod)
-	opts := lease.CreateOptions{RequestID: req.RequestID, Caller: identity.Name, Admin: identity.Admin, Now: h.now}
+	opts := lease.CreateOptions{
+		RequestID: req.RequestID, Caller: identity.Name, Admin: identity.Admin, Now: h.now,
+		DeviceID: req.DeviceID, PartitionID: req.PartitionID,
+	}
 	var card model.Card
 	var created model.Lease
 	replayed := false
@@ -872,6 +893,8 @@ func (h *Handler) liveLeases(w http.ResponseWriter, r *http.Request) {
 			ID:               l.ID,
 			Node:             l.Placement.Node,
 			CardID:           l.Placement.CardID,
+			DeviceID:         l.DeviceID,
+			PartitionID:      l.PartitionID,
 			State:            string(l.State),
 			StartMillis:      l.StartMillis,
 			ActivationMillis: l.ActivationMillis,
@@ -1026,8 +1049,26 @@ func validatePod(p protocol.Pod) error {
 	if p.DeadlineMillis < 0 {
 		return fmt.Errorf("pod %q has a negative deadline", p.ID)
 	}
+	if p.DurationMillis < 0 {
+		return fmt.Errorf("pod %q has a negative duration", p.ID)
+	}
 	if p.Priority < 0 {
 		return fmt.Errorf("pod %q has a negative priority", p.ID)
+	}
+	if err := validateOptionalToken("pod uid", p.PodUID); err != nil {
+		return fmt.Errorf("pod %q: %w", p.ID, err)
+	}
+	return nil
+}
+
+func validateOptionalToken(label, value string) error {
+	if len(value) > maxIdentifierBytes {
+		return fmt.Errorf("%s must be at most %d bytes", label, maxIdentifierBytes)
+	}
+	for _, r := range value {
+		if r < 0x21 || r > 0x7e {
+			return fmt.Errorf("%s must contain printable non-space ASCII characters", label)
+		}
 	}
 	return nil
 }
@@ -1095,8 +1136,8 @@ func validateCard(c protocol.Card) error {
 
 func toPod(p protocol.Pod) model.Pod {
 	return model.Pod{
-		ID: p.ID, Slices: p.Slices, MemoryMiB: p.MemoryMiB,
-		DeadlineMillis: p.DeadlineMillis, Priority: p.Priority,
+		ID: p.ID, PodUID: p.PodUID, Slices: p.Slices, MemoryMiB: p.MemoryMiB,
+		DurationMillis: p.DurationMillis, DeadlineMillis: p.DeadlineMillis, Priority: p.Priority,
 		Tenant: p.Tenant, Sensitive: p.Sensitive,
 	}
 }
@@ -1113,8 +1154,10 @@ func toCard(c protocol.Card) model.Card {
 
 func toLeaseView(l model.Lease) LeaseView {
 	return LeaseView{
-		ID: l.ID, PodID: l.PodID, CardID: l.Placement.CardID, Node: l.Placement.Node,
-		State: string(l.State), StartMillis: l.StartMillis, ActivationMillis: l.ActivationMillis,
+		ID: l.ID, PodID: l.PodID, PodUID: l.PodUID, CardID: l.Placement.CardID, Node: l.Placement.Node,
+		DeviceID: l.DeviceID, PartitionID: l.PartitionID,
+		State: string(l.State), DurationMillis: l.DurationMillis,
+		StartMillis: l.StartMillis, ActivationMillis: l.ActivationMillis,
 		EndMillis: l.EndMillis, LastActiveMillis: l.LastActiveMillis, MemoryMiB: l.MemoryMiB, Slices: l.Slices,
 		Tenant: l.Tenant, Sensitive: l.Sensitive,
 		RequestID: l.RequestID, Caller: l.Caller,

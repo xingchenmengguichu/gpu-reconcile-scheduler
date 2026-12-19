@@ -39,19 +39,24 @@ func main() {
 
 func run() error {
 	var (
-		driverName       string
-		nodeName         string
-		deviceCount      int
-		deviceMemoryMiB  int64
-		deviceMapFile    string
-		ownershipFile    string
-		pluginDir        string
-		cdiDir           string
-		deviceNodePrefix string
-		stateFile        string
-		kubeconfig       string
-		publish          bool
-		prepareDirs      bool
+		driverName        string
+		nodeName          string
+		deviceCount       int
+		deviceMemoryMiB   int64
+		deviceMapFile     string
+		ownershipFile     string
+		pluginDir         string
+		cdiDir            string
+		deviceNodePrefix  string
+		stateFile         string
+		kubeconfig        string
+		publish           bool
+		prepareDirs       bool
+		admissionURL      string
+		admissionTokenEnv string
+		admissionCA       string
+		admissionTenant   string
+		admissionTimeout  time.Duration
 	)
 	flag.StringVar(&driverName, "driver-name", "dra.gpu-reconcile.io", "DRA driver name (also the CDI vendor)")
 	flag.StringVar(&nodeName, "node-name", os.Getenv("NODE_NAME"), "node this driver runs on (default $NODE_NAME)")
@@ -66,6 +71,11 @@ func run() error {
 	flag.StringVar(&kubeconfig, "kubeconfig", "", "kubeconfig path (empty means in-cluster config)")
 	flag.BoolVar(&publish, "publish", true, "publish a ResourceSlice for the node")
 	flag.BoolVar(&prepareDirs, "prepare-host-dirs", false, "create and chown the host plugin/CDI directories, then exit")
+	flag.StringVar(&admissionURL, "admission-url", "", "optional admission service base URL; when set, prepare creates/activates exact-device leases before CDI and unprepare completes them")
+	flag.StringVar(&admissionTokenEnv, "admission-token-env", "ADMISSION_TOKEN", "environment variable holding the admission bearer token; empty means open mode")
+	flag.StringVar(&admissionCA, "admission-ca", "", "optional PEM CA bundle for an https -admission-url")
+	flag.StringVar(&admissionTenant, "admission-tenant", "", "optional tenant metadata for leases created by the driver")
+	flag.DurationVar(&admissionTimeout, "admission-timeout", 10*time.Second, "per-request admission timeout")
 	flag.Parse()
 
 	if prepareDirs {
@@ -115,6 +125,13 @@ func run() error {
 	server, err := driver.NewServer(driverName, nodeName, allocator, cdiWriter, state, getClaim, logger)
 	if err != nil {
 		return err
+	}
+	if admissionURL != "" {
+		leaseClient, err := buildLeaseClient(admissionURL, os.Getenv(admissionTokenEnv), admissionCA, admissionTimeout)
+		if err != nil {
+			return err
+		}
+		server.SetLeaseClient(leaseClient, admissionTenant)
 	}
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

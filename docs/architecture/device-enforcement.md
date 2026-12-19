@@ -80,12 +80,17 @@ kind conformance with synthetic devices (see
 [the conformance evidence](../../evidence/dra-conformance.md)). The devices
 are fixtures; GPU hardware enforcement and real multi-node GPU operation
 remain. Optional `-device-map` maps DRA devices to canonical card IDs/UUID/PCI/
-form and publishes ResourceSlice identity attributes; optional `-ownership-file`
-enforces the static `dra`/`lease` ownership contract, and the same shared
-`pkg/cardownership` manifest is optionally enforced by admission new creates,
-extender decisions, and adapter reserve paths. This bilateral static contract
-does not provide a shared atomic occupancy authority or change node-level
-device attachment. See [DRA allocation core](dra-core.md).
+form/partition and publishes ResourceSlice identity attributes; optional
+`-ownership-file` enforces the static `dra`/`lease` ownership contract, and the
+same shared `pkg/cardownership` manifest is optionally enforced by admission
+new creates, extender decisions, and adapter reserve paths. With optional
+`-admission-url`, the driver creates/activates an exact-device lease under its
+lifecycle lock before CDI and fails prepare closed on a lease conflict; the
+lease is completed or aborted on unprepare. That is local loopback evidence and
+does not change the fact that the standard extender and adapter still cannot
+choose a device or bind a ResourceClaim. This bilateral static contract plus
+optional driver lease coupling is not a shared atomic occupancy authority and
+does not change node-level device attachment. See [DRA allocation core](dra-core.md).
 
 ## What a framework plugin must solve
 

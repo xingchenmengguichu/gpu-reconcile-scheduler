@@ -26,8 +26,10 @@ type Card struct {
 // Pod is the wire representation of a scheduling request.
 type Pod struct {
 	ID             string `json:"id"`
+	PodUID         string `json:"pod_uid,omitempty"`
 	Slices         int    `json:"slices"`
 	MemoryMiB      int64  `json:"memory_mib"`
+	DurationMillis int64  `json:"duration_millis,omitempty"`
 	DeadlineMillis int64  `json:"deadline_ms"`
 	Priority       int    `json:"priority,omitempty"`
 	// PrioritySet distinguishes an explicit priority 0 from an omitted field.
