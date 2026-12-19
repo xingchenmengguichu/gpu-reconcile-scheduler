@@ -469,8 +469,12 @@ func validateLeaseView(op string, view admission.LeaseView) error {
 	if view.ActivationMillis > 0 && view.EndMillis > 0 && view.ActivationMillis > view.EndMillis {
 		return fmt.Errorf("%w: %s: lease %q activates after it ends", ErrInvalidResponse, op, view.ID)
 	}
-	if view.MemoryMiB < 0 || view.Slices < 0 || view.DurationMillis < 0 {
+	if view.MemoryMiB < 0 || view.Slices < 0 || view.DurationMillis < 0 ||
+		view.ScheduledStartMillis < 0 || view.ScheduledEndMillis < 0 {
 		return fmt.Errorf("%w: %s: lease %q has a negative resource value", ErrInvalidResponse, op, view.ID)
+	}
+	if view.ScheduledEndMillis > 0 && (view.ScheduledEndMillis < view.ScheduledStartMillis || view.ScheduledStartMillis < view.StartMillis) {
+		return fmt.Errorf("%w: %s: lease %q has an invalid scheduled window", ErrInvalidResponse, op, view.ID)
 	}
 	if !validOptionalToken(view.PodUID) || !validOptionalToken(view.DeviceID) || !validOptionalToken(view.PartitionID) || !validOptionalToken(view.Source) {
 		return fmt.Errorf("%w: %s: lease %q has invalid pod/device metadata", ErrInvalidResponse, op, view.ID)
@@ -543,6 +547,9 @@ func validateLeaseResponse(op string, resp admission.LeaseResponse, req admissio
 	if req.Source != "" && view.Source != req.Source {
 		return fmt.Errorf("%w: %s: lease %q source %q does not match requested %q", ErrInvalidResponse, op, view.ID, view.Source, req.Source)
 	}
+	if req.ScheduledStartMillis != view.ScheduledStartMillis || req.ScheduledEndMillis != view.ScheduledEndMillis {
+		return fmt.Errorf("%w: %s: lease %q scheduled window does not match requested", ErrInvalidResponse, op, view.ID)
+	}
 	node, cardID := req.Node, req.CardID
 	if node == "" {
 		node = req.Card.Node
@@ -581,25 +588,27 @@ func leaseFromView(view admission.LeaseView) (model.Lease, error) {
 		return model.Lease{}, err
 	}
 	return model.Lease{
-		ID:               view.ID,
-		PodID:            view.PodID,
-		PodUID:           view.PodUID,
-		Placement:        model.Placement{Node: view.Node, CardID: view.CardID},
-		State:            model.LeaseState(view.State),
-		DeviceID:         view.DeviceID,
-		PartitionID:      view.PartitionID,
-		Source:           view.Source,
-		DurationMillis:   view.DurationMillis,
-		StartMillis:      view.StartMillis,
-		ActivationMillis: view.ActivationMillis,
-		EndMillis:        view.EndMillis,
-		LastActiveMillis: view.LastActiveMillis,
-		MemoryMiB:        view.MemoryMiB,
-		Slices:           view.Slices,
-		Tenant:           view.Tenant,
-		Sensitive:        view.Sensitive,
-		RequestID:        view.RequestID,
-		Caller:           view.Caller,
+		ID:                   view.ID,
+		PodID:                view.PodID,
+		PodUID:               view.PodUID,
+		Placement:            model.Placement{Node: view.Node, CardID: view.CardID},
+		State:                model.LeaseState(view.State),
+		DeviceID:             view.DeviceID,
+		PartitionID:          view.PartitionID,
+		Source:               view.Source,
+		ScheduledStartMillis: view.ScheduledStartMillis,
+		ScheduledEndMillis:   view.ScheduledEndMillis,
+		DurationMillis:       view.DurationMillis,
+		StartMillis:          view.StartMillis,
+		ActivationMillis:     view.ActivationMillis,
+		EndMillis:            view.EndMillis,
+		LastActiveMillis:     view.LastActiveMillis,
+		MemoryMiB:            view.MemoryMiB,
+		Slices:               view.Slices,
+		Tenant:               view.Tenant,
+		Sensitive:            view.Sensitive,
+		RequestID:            view.RequestID,
+		Caller:               view.Caller,
 	}, nil
 }
 

@@ -123,6 +123,12 @@ type Lease struct {
 	// the DRA driver owns unprepare completion for "dra" leases. Empty is a
 	// legacy scheduler/controller lease.
 	Source string `json:"source,omitempty"`
+	// ScheduledStartMillis and ScheduledEndMillis carry the planned reservation
+	// window. A pending reservation hold occupies capacity from StartMillis
+	// (hold time) through ScheduledEndMillis, and may activate at
+	// ScheduledStartMillis. Zero keeps legacy immediate-lease timing.
+	ScheduledStartMillis int64 `json:"scheduled_start_millis,omitempty"`
+	ScheduledEndMillis   int64 `json:"scheduled_end_millis,omitempty"`
 	// ActivationMillis records when a pending lease became active. It is zero
 	// for pending leases and for legacy active leases that predate the field;
 	// readers fall back to StartMillis for those legacy records.

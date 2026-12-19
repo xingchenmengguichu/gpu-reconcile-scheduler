@@ -871,9 +871,12 @@
       for (const item of reservations.slice(0, 64)) {
         const placement = (item.node || "?") + " / " + (item.card_id || "?") +
           (item.device_id ? " / " + item.device_id : "");
+        const timing = formatDurationMs(Number(item.requested_lead_millis || 0)) + " / " +
+          formatDurationMs(Number(item.scheduled_wait_millis || 0)) + " / " +
+          formatDurationMs(Number(item.idle_gap_millis || 0));
         appendFlowRow(dom.flowReservations, [
           item.request_id, item.pod_id, placement, flowTime(item.start_millis), flowTime(item.end_millis),
-          formatDurationMs(Number(item.wait_millis || 0)), item.state + (item.lease_id ? " (" + item.lease_id + ")" : "")
+          timing, item.state + (item.lease_id ? " (" + item.lease_id + ")" : "")
         ]);
       }
     }

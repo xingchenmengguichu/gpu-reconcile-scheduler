@@ -57,11 +57,13 @@ func TestPlanImmediateAndHoldWindow(t *testing.T) {
 	if b.Placement.CardID != "card-a" {
 		t.Fatalf("tie-break card = %q, want card-a", b.Placement.CardID)
 	}
-	// A future start holds only in the configured pre-start window.
+	// A future start holds only in the configured pre-start window. The
+	// requested lead time is separate from scheduling wait.
 	future := baseOptions(1_000)
 	req := testRequest("r2", 10_000, 2_000)
 	bookings, errs = Plan([]Request{req}, future)
-	if len(errs) != 0 || bookings[0].StartMillis != 10_000 || bookings[0].HoldStartMillis != 9_500 || bookings[0].WaitMillis != 9_000 {
+	if len(errs) != 0 || bookings[0].StartMillis != 10_000 || bookings[0].HoldStartMillis != 9_500 ||
+		bookings[0].RequestedLeadMillis != 9_000 || bookings[0].ScheduledWaitMillis != 0 || bookings[0].WaitMillis != 0 {
 		t.Fatalf("future booking = %+v errs=%v", bookings, errs)
 	}
 }

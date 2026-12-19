@@ -24,10 +24,11 @@ HA run.
   clock. Requests: `immediate` (earliest 1000, 5 s) and `future` (earliest
   11000, 4 s); both carry contact strings used only for the local capture
   sender.
-- Reservation planner: `SearchHorizonMillis=100000`, `HoldBeforeMillis=500`,
-  scorer weights interference 1 / gap 1 / packing 0.5. Notification outbox uses
-  a local capture sender (not SMTP); the STARTTLS SMTP sender is covered by
-  `go test ./pkg/notify`.
+- Reservation planner: delegates to the shared `pkg/placement.PlanWindows`
+  time-window kernel with `SearchHorizonMillis=100000`,
+  `HoldBeforeMillis=500`, scorer weights interference 1 / gap 1 / packing 0.5.
+  Notification outbox uses a local capture sender (not SMTP); the STARTTLS SMTP
+  sender is covered by `go test ./pkg/notify`.
 - Panel: an `extender` handler configured with the same admission client and
   temporary reservation/outbox/topology files serves `/admin/overview`; the
   flow asserts the returned counts and future lease device identity.
@@ -37,8 +38,8 @@ HA run.
 ```text
 flow step=placement card=card-a device=gpu-0 pool=node-a score=100.00
 flow step=notify kind=reservation_planned delivered=2
-flow step=reservation request=immediate card=card-a device=gpu-0 start=1000 wait=0 hold=1000
-flow step=reservation request=future card=card-a device=gpu-0 start=11000 wait=10000 hold=10500
+flow step=reservation request=immediate card=card-a device=gpu-0 start=1000 end=6000 lead=0 wait=0 gap=0 hold=1000
+flow step=reservation request=future card=card-a device=gpu-0 start=11000 end=15000 lead=10000 wait=0 gap=0 hold=10500
 flow step=notify kind=reservation_hold_succeeded delivered=1
 flow step=lease lease=lease-1 state=active pod_uid=uid-immediate device=node-a/gpu-0
 flow step=device allocator=dra claim=claim-immediate device=gpu-0 generation=1
@@ -55,7 +56,10 @@ flow ok
 ```
 
 The test runs the scenario twice and asserts the transcripts are identical.
-The panel check verifies the future lease appears with
+The flow also asserts the future booking separates the user-requested 10 s lead
+from zero scheduling wait, and that the activated pending lease carries the
+planned window `scheduled_start_millis=11000`, `scheduled_end_millis=15000`, and
+`source=reservation`. The panel check verifies the future lease appears with
 `device_id=node-a/gpu-0`, state `active`, and the reservation/notification
 counts shown above.
 

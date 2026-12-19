@@ -2,6 +2,7 @@ package notify
 
 import (
 	"fmt"
+	"strconv"
 	"strings"
 	"time"
 
@@ -28,47 +29,61 @@ func ReservationEventMessage(event reservation.Event) (Message, bool) {
 	if reqID == "" {
 		reqID = booking.RequestID
 	}
-	var kind, subject, body string
+	timing := fmt.Sprintf("requested lead %s, scheduling wait %s, backfilled gap %s",
+		time.Duration(booking.RequestedLeadMillis)*time.Millisecond,
+		time.Duration(booking.ScheduledWaitMillis)*time.Millisecond,
+		time.Duration(booking.IdleGapMillis)*time.Millisecond)
+	placement := fmt.Sprintf("node %s, card %s", booking.Placement.Node, booking.Placement.CardID)
+	if booking.DeviceID != "" {
+		placement += ", device " + booking.DeviceID
+	}
+	if booking.PartitionID != "" {
+		placement += ", partition " + booking.PartitionID
+	}
+	var kind, subject, body, idSuffix string
 	switch event.Kind {
 	case reservation.EventPlanned:
 		kind = string(event.Kind)
 		subject = "GPU reservation planned: " + reqID
-		body = fmt.Sprintf("Reservation %s is planned from %s to %s (wait %s). Placement: node %s, card %s",
-			reqID, formatMillisUTC(booking.StartMillis), formatMillisUTC(booking.EndMillis),
-			time.Duration(booking.WaitMillis)*time.Millisecond, booking.Placement.Node, booking.Placement.CardID)
-		if booking.DeviceID != "" {
-			body += ", device " + booking.DeviceID
-		}
+		body = fmt.Sprintf("Reservation %s is planned from %s to %s (%s). Placement: %s",
+			reqID, formatMillisUTC(booking.StartMillis), formatMillisUTC(booking.EndMillis), timing, placement)
+		idSuffix = fmt.Sprintf("%d:%d:%s:%s:%s", booking.StartMillis, booking.EndMillis, booking.Placement.CardID, booking.DeviceID, booking.PartitionID)
 	case reservation.EventChanged:
 		kind = string(event.Kind)
 		subject = "GPU reservation updated: " + reqID
-		body = fmt.Sprintf("Reservation %s was replanned: %s to %s (wait %s). Placement: node %s, card %s",
-			reqID, formatMillisUTC(booking.StartMillis), formatMillisUTC(booking.EndMillis),
-			time.Duration(booking.WaitMillis)*time.Millisecond, booking.Placement.Node, booking.Placement.CardID)
+		body = fmt.Sprintf("Reservation %s was replanned: %s to %s (%s). Placement: %s",
+			reqID, formatMillisUTC(booking.StartMillis), formatMillisUTC(booking.EndMillis), timing, placement)
 		if event.Reason != "" {
 			body += " (" + event.Reason + ")"
 		}
+		idSuffix = fmt.Sprintf("%d:%d:%s:%s:%s:%s", booking.StartMillis, booking.EndMillis, booking.Placement.CardID, booking.DeviceID, booking.PartitionID, event.Reason)
 	case reservation.EventHoldOK:
 		kind = string(event.Kind)
 		subject = "GPU reservation held: " + reqID
-		body = fmt.Sprintf("Reservation %s now holds a pending lease (%s) for %s.",
-			reqID, booking.LeaseID, formatMillisUTC(booking.StartMillis))
+		body = fmt.Sprintf("Reservation %s now holds a pending lease (%s) for %s to %s on %s.",
+			reqID, booking.LeaseID, formatMillisUTC(booking.StartMillis), formatMillisUTC(booking.EndMillis), placement)
+		idSuffix = fmt.Sprintf("%s:%d:%d", booking.LeaseID, booking.StartMillis, booking.EndMillis)
 	case reservation.EventHoldFail:
 		kind = string(event.Kind)
 		subject = "GPU reservation hold failed: " + reqID
 		body = fmt.Sprintf("Reservation %s could not hold capacity at %s and will be replanned. Reason: %s",
 			reqID, formatMillisUTC(booking.StartMillis), event.Reason)
+		idSuffix = fmt.Sprintf("%d:%d:%s", booking.StartMillis, booking.EndMillis, event.Reason)
+	case reservation.EventRejected:
+		kind = string(event.Kind)
+		subject = "GPU reservation rejected: " + reqID
+		body = fmt.Sprintf("Reservation %s could not be scheduled and remains queued for replanning. Reason: %s",
+			reqID, event.Reason)
+		idSuffix = event.Reason
 	case reservation.EventCancelled:
 		kind = string(event.Kind)
 		subject = "GPU reservation cancelled: " + reqID
 		body = fmt.Sprintf("Reservation %s was cancelled.", reqID)
+		idSuffix = strconv.FormatInt(booking.StartMillis, 10)
 	default:
 		return Message{}, false
 	}
-	id := kind + ":" + reqID + ":" + fmt.Sprintf("%d", booking.StartMillis)
-	if event.Kind == reservation.EventChanged || event.Kind == reservation.EventHoldFail {
-		id += ":" + fmt.Sprintf("%d", event.AtMillis)
-	}
+	id := kind + ":" + reqID + ":" + idSuffix
 	return Message{ID: id, Kind: kind, Recipient: contact, Subject: subject, Body: body}, true
 }
 

@@ -78,28 +78,36 @@ type flowLease struct {
 	CardID      string `json:"card_id"`
 	DeviceID    string `json:"device_id,omitempty"`
 	PartitionID string `json:"partition_id,omitempty"`
+	Source      string `json:"source,omitempty"`
 	State       string `json:"state"`
 	Start       int64  `json:"start_millis"`
 	Activation  int64  `json:"activation_millis,omitempty"`
 	End         int64  `json:"end_millis,omitempty"`
-	Slices      int    `json:"slices"`
-	MemoryMiB   int64  `json:"memory_mib"`
+	// ScheduledStartMillis and ScheduledEndMillis are the requested reservation
+	// window for leases created by the reservation controller.
+	ScheduledStartMillis int64 `json:"scheduled_start_millis,omitempty"`
+	ScheduledEndMillis   int64 `json:"scheduled_end_millis,omitempty"`
+	Slices               int   `json:"slices"`
+	MemoryMiB            int64 `json:"memory_mib"`
 }
 
 type flowReservation struct {
-	RequestID       string  `json:"request_id"`
-	PodID           string  `json:"pod_id"`
-	Node            string  `json:"node,omitempty"`
-	CardID          string  `json:"card_id,omitempty"`
-	DeviceID        string  `json:"device_id,omitempty"`
-	PartitionID     string  `json:"partition_id,omitempty"`
-	StartMillis     int64   `json:"start_millis"`
-	EndMillis       int64   `json:"end_millis"`
-	WaitMillis      int64   `json:"wait_millis"`
-	HoldStartMillis int64   `json:"hold_start_millis"`
-	State           string  `json:"state"`
-	LeaseID         string  `json:"lease_id,omitempty"`
-	Score           float64 `json:"score"`
+	RequestID           string  `json:"request_id"`
+	PodID               string  `json:"pod_id"`
+	Node                string  `json:"node,omitempty"`
+	CardID              string  `json:"card_id,omitempty"`
+	DeviceID            string  `json:"device_id,omitempty"`
+	PartitionID         string  `json:"partition_id,omitempty"`
+	StartMillis         int64   `json:"start_millis"`
+	EndMillis           int64   `json:"end_millis"`
+	WaitMillis          int64   `json:"wait_millis"`
+	RequestedLeadMillis int64   `json:"requested_lead_millis"`
+	ScheduledWaitMillis int64   `json:"scheduled_wait_millis"`
+	IdleGapMillis       int64   `json:"idle_gap_millis"`
+	HoldStartMillis     int64   `json:"hold_start_millis"`
+	State               string  `json:"state"`
+	LeaseID             string  `json:"lease_id,omitempty"`
+	Score               float64 `json:"score"`
 }
 
 type flowNotification struct {
@@ -169,8 +177,9 @@ func (h *Handler) flowOverview(ctx context.Context, cards []model.Card, now int6
 				out.Leases = append(out.Leases, flowLease{
 					ID: lease.ID, PodID: lease.PodID, PodUID: lease.PodUID,
 					Node: lease.Placement.Node, CardID: lease.Placement.CardID,
-					DeviceID: lease.DeviceID, PartitionID: lease.PartitionID, State: string(lease.State),
+					DeviceID: lease.DeviceID, PartitionID: lease.PartitionID, Source: lease.Source, State: string(lease.State),
 					Start: lease.StartMillis, Activation: lease.ActivationMillis, End: lease.EndMillis,
+					ScheduledStartMillis: lease.ScheduledStartMillis, ScheduledEndMillis: lease.ScheduledEndMillis,
 					Slices: lease.Slices, MemoryMiB: lease.MemoryMiB,
 				})
 				if lease.State == model.LeaseActive {
@@ -193,8 +202,10 @@ func (h *Handler) flowOverview(ctx context.Context, cards []model.Card, now int6
 					Node: booking.Placement.Node, CardID: booking.Placement.CardID,
 					DeviceID: booking.DeviceID, PartitionID: booking.PartitionID,
 					StartMillis: booking.StartMillis, EndMillis: booking.EndMillis,
-					WaitMillis: booking.WaitMillis, HoldStartMillis: booking.HoldStartMillis,
-					State: booking.State, LeaseID: booking.LeaseID, Score: booking.Score,
+					WaitMillis: booking.WaitMillis, RequestedLeadMillis: booking.RequestedLeadMillis,
+					ScheduledWaitMillis: booking.ScheduledWaitMillis, IdleGapMillis: booking.IdleGapMillis,
+					HoldStartMillis: booking.HoldStartMillis,
+					State:           booking.State, LeaseID: booking.LeaseID, Score: booking.Score,
 				})
 			}
 		}

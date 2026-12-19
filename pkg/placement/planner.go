@@ -160,9 +160,11 @@ func (p Planner) Decide(nowMillis int64, pod model.Pod, cards []model.Card, leas
 		if l.State != model.LeasePending && l.State != model.LeaseActive {
 			continue
 		}
-		if l.DeviceID != "" {
-			liveDeviceUse[l.DeviceID] = struct{}{}
+		if l.DeviceID == "" {
+			liveDeviceUse["card:"+l.Placement.CardID] = struct{}{}
+			continue
 		}
+		liveDeviceUse[l.DeviceID] = struct{}{}
 		if l.PartitionID != "" {
 			liveDeviceUse["partition:"+l.Placement.CardID+"\x00"+l.PartitionID] = struct{}{}
 		}
@@ -288,6 +290,9 @@ func selectDevice(devices []Device, live map[string]struct{}, nowMillis int64) (
 			continue
 		}
 		if device.ClaimUID != "" {
+			continue
+		}
+		if _, used := live["card:"+device.CardID]; used {
 			continue
 		}
 		if _, used := live[device.identity()]; used {

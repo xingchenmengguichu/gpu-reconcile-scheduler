@@ -833,6 +833,9 @@ type CreateOptions struct {
 	// Source optionally identifies the lifecycle owner (for example "dra").
 	// Empty keeps the legacy controller-owned semantics.
 	Source string
+	// ScheduledStartMillis and ScheduledEndMillis carry a reservation window.
+	ScheduledStartMillis int64
+	ScheduledEndMillis   int64
 	// Check runs under the writer lock before capacity checks. It receives no
 	// clock; CheckAt is preferred when a caller needs commit-time validation.
 	Check func([]model.Lease) error
@@ -946,7 +949,8 @@ func (s *Store) matchCreateReplay(leases []model.Lease, pod model.Pod, placement
 		if existing.PodID != pod.ID || existing.PodUID != pod.PodUID ||
 			existing.Placement != placement || existing.DurationMillis != pod.DurationMillis ||
 			existing.DeviceID != opts.DeviceID || existing.PartitionID != opts.PartitionID ||
-			existing.Source != opts.Source ||
+			existing.Source != opts.Source || existing.ScheduledStartMillis != opts.ScheduledStartMillis ||
+			existing.ScheduledEndMillis != opts.ScheduledEndMillis ||
 			existing.Slices != pod.Slices || existing.MemoryMiB != pod.MemoryMiB ||
 			existing.Tenant != pod.Tenant || existing.Sensitive != pod.Sensitive {
 			return model.Lease{}, false, fmt.Errorf("%w: request_id %q was already used for a different request", ErrConflict, opts.RequestID)
@@ -1013,7 +1017,7 @@ func (s *Store) createLease(pod model.Pod, placement model.Placement, card model
 		if err := checkAdmission(pod, placement, card, leases, opts.DeviceID, opts.PartitionID); err != nil {
 			return err
 		}
-		created = s.manager.createWithDevice(pod, placement, state, commitNow, opts.RequestID, opts.Caller, opts.DeviceID, opts.PartitionID, opts.Source)
+		created = s.manager.createWithDevice(pod, placement, state, commitNow, opts.RequestID, opts.Caller, opts.DeviceID, opts.PartitionID, opts.Source, opts.ScheduledStartMillis, opts.ScheduledEndMillis)
 		if err := s.checkRevisionLocked(); err != nil {
 			s.manager.Claim(created.ID, []model.LeaseState{state}, model.LeaseFailed, commitNow)
 			return err

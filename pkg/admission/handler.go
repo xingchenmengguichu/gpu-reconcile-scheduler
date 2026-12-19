@@ -124,14 +124,16 @@ type Handler struct {
 // caller supplies pod, card_id, and node; the legacy card field is rejected.
 // The card field is only accepted when AllowRequestCards is explicitly set.
 type AdmitRequest struct {
-	Pod         protocol.Pod  `json:"pod"`
-	CardID      string        `json:"card_id,omitempty"`
-	Node        string        `json:"node,omitempty"`
-	DeviceID    string        `json:"device_id,omitempty"`
-	PartitionID string        `json:"partition_id,omitempty"`
-	Source      string        `json:"source,omitempty"`
-	Card        protocol.Card `json:"card,omitempty"`
-	RequestID   string        `json:"request_id,omitempty"`
+	Pod                  protocol.Pod  `json:"pod"`
+	CardID               string        `json:"card_id,omitempty"`
+	Node                 string        `json:"node,omitempty"`
+	DeviceID             string        `json:"device_id,omitempty"`
+	PartitionID          string        `json:"partition_id,omitempty"`
+	Source               string        `json:"source,omitempty"`
+	ScheduledStartMillis int64         `json:"scheduled_start_millis,omitempty"`
+	ScheduledEndMillis   int64         `json:"scheduled_end_millis,omitempty"`
+	Card                 protocol.Card `json:"card,omitempty"`
+	RequestID            string        `json:"request_id,omitempty"`
 }
 
 // LeaseIDRequest is the lifecycle transition request body. RequestID is an
@@ -143,26 +145,28 @@ type LeaseIDRequest struct {
 
 // LeaseView is the wire representation of a lease.
 type LeaseView struct {
-	ID               string `json:"id"`
-	PodID            string `json:"pod_id"`
-	PodUID           string `json:"pod_uid,omitempty"`
-	CardID           string `json:"card_id"`
-	Node             string `json:"node"`
-	DeviceID         string `json:"device_id,omitempty"`
-	PartitionID      string `json:"partition_id,omitempty"`
-	Source           string `json:"source,omitempty"`
-	State            string `json:"state"`
-	DurationMillis   int64  `json:"duration_millis,omitempty"`
-	StartMillis      int64  `json:"start_millis"`
-	ActivationMillis int64  `json:"activation_millis,omitempty"`
-	EndMillis        int64  `json:"end_millis"`
-	LastActiveMillis int64  `json:"last_active_millis"`
-	MemoryMiB        int64  `json:"memory_mib"`
-	Slices           int    `json:"slices"`
-	Tenant           string `json:"tenant"`
-	Sensitive        bool   `json:"sensitive"`
-	RequestID        string `json:"request_id,omitempty"`
-	Caller           string `json:"caller,omitempty"`
+	ID                   string `json:"id"`
+	PodID                string `json:"pod_id"`
+	PodUID               string `json:"pod_uid,omitempty"`
+	CardID               string `json:"card_id"`
+	Node                 string `json:"node"`
+	DeviceID             string `json:"device_id,omitempty"`
+	PartitionID          string `json:"partition_id,omitempty"`
+	Source               string `json:"source,omitempty"`
+	ScheduledStartMillis int64  `json:"scheduled_start_millis,omitempty"`
+	ScheduledEndMillis   int64  `json:"scheduled_end_millis,omitempty"`
+	State                string `json:"state"`
+	DurationMillis       int64  `json:"duration_millis,omitempty"`
+	StartMillis          int64  `json:"start_millis"`
+	ActivationMillis     int64  `json:"activation_millis,omitempty"`
+	EndMillis            int64  `json:"end_millis"`
+	LastActiveMillis     int64  `json:"last_active_millis"`
+	MemoryMiB            int64  `json:"memory_mib"`
+	Slices               int    `json:"slices"`
+	Tenant               string `json:"tenant"`
+	Sensitive            bool   `json:"sensitive"`
+	RequestID            string `json:"request_id,omitempty"`
+	Caller               string `json:"caller,omitempty"`
 }
 
 // LeaseResponse wraps one lease in a response. Replayed is true when a create
@@ -636,6 +640,13 @@ func (h *Handler) admitRequest(w http.ResponseWriter, r *http.Request, reserve b
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if req.ScheduledStartMillis < 0 || req.ScheduledEndMillis < 0 ||
+		(req.ScheduledEndMillis > 0 && (req.ScheduledEndMillis < req.ScheduledStartMillis || req.ScheduledStartMillis < now)) {
+		message := "invalid scheduled_start_millis/scheduled_end_millis window"
+		h.rejectAdmit(now, method, identity, req, req.CardID, req.Node, message)
+		writeError(w, http.StatusBadRequest, message)
+		return
+	}
 	if identity.Name != "" && !identity.allowsTenant(req.Pod.Tenant) {
 		message := fmt.Sprintf("caller %q is not allowed to admit tenant %q", identity.Name, req.Pod.Tenant)
 		h.rejectAdmit(now, method, identity, req, req.CardID, req.Node, message)
@@ -646,6 +657,7 @@ func (h *Handler) admitRequest(w http.ResponseWriter, r *http.Request, reserve b
 	opts := lease.CreateOptions{
 		RequestID: req.RequestID, Caller: identity.Name, Admin: identity.Admin, Now: h.now,
 		DeviceID: req.DeviceID, PartitionID: req.PartitionID, Source: req.Source,
+		ScheduledStartMillis: req.ScheduledStartMillis, ScheduledEndMillis: req.ScheduledEndMillis,
 	}
 	var card model.Card
 	var created model.Lease
@@ -1201,6 +1213,7 @@ func toLeaseView(l model.Lease) LeaseView {
 	return LeaseView{
 		ID: l.ID, PodID: l.PodID, PodUID: l.PodUID, CardID: l.Placement.CardID, Node: l.Placement.Node,
 		DeviceID: l.DeviceID, PartitionID: l.PartitionID, Source: l.Source,
+		ScheduledStartMillis: l.ScheduledStartMillis, ScheduledEndMillis: l.ScheduledEndMillis,
 		State: string(l.State), DurationMillis: l.DurationMillis,
 		StartMillis: l.StartMillis, ActivationMillis: l.ActivationMillis,
 		EndMillis: l.EndMillis, LastActiveMillis: l.LastActiveMillis, MemoryMiB: l.MemoryMiB, Slices: l.Slices,

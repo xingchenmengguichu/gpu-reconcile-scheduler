@@ -27,6 +27,7 @@
 - [`docs/adr/0011-pre-live-correctness-and-single-node-validation.md`](adr/0011-pre-live-correctness-and-single-node-validation.md)
 - [`docs/adr/0012-end-to-end-closure.md`](adr/0012-end-to-end-closure.md)
 - [`docs/adr/0013-device-authority-ownership-and-dra-lease-contract.md`](adr/0013-device-authority-ownership-and-dra-lease-contract.md)
+- [`docs/adr/0014-shared-placement-window-and-reservation-semantics.md`](adr/0014-shared-placement-window-and-reservation-semantics.md)
 - [`docs/adr/README.md`](adr/README.md)
 - [`docs/adr/template.md`](adr/template.md)
 

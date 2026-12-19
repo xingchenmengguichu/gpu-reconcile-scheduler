@@ -238,8 +238,9 @@ func Run(ctx context.Context) (Result, error) {
 		return Result{}, err
 	}
 	for _, booking := range queue.Bookings() {
-		add("flow step=reservation request=%s card=%s device=%s start=%d wait=%d hold=%d",
-			booking.RequestID, booking.Placement.CardID, booking.DeviceID, booking.StartMillis, booking.WaitMillis, booking.HoldStartMillis)
+		add("flow step=reservation request=%s card=%s device=%s start=%d end=%d lead=%d wait=%d gap=%d hold=%d",
+			booking.RequestID, booking.Placement.CardID, booking.DeviceID, booking.StartMillis, booking.EndMillis,
+			booking.RequestedLeadMillis, booking.ScheduledWaitMillis, booking.IdleGapMillis, booking.HoldStartMillis)
 	}
 
 	// Hold the immediate booking at t=1000, then activate at t=1100.
@@ -361,14 +362,18 @@ func Run(ctx context.Context) (Result, error) {
 	if future.State != "held" || future.LeaseID == "" {
 		return Result{}, fmt.Errorf("flow: future booking not held: %+v", future)
 	}
+	if future.RequestedLeadMillis != 10_000 || future.ScheduledWaitMillis != 0 || future.WaitMillis != 0 || future.IdleGapMillis != 0 {
+		return Result{}, fmt.Errorf("flow: future timing = %+v", future)
+	}
 	add("flow step=hold request=future lease=%s state=held at=%d", future.LeaseID, now)
 	now = 11_000
 	activatedFuture, err := client.ActivateLeaseWithRequestID(ctx, future.LeaseID, "flow-activate-future")
 	if err != nil {
 		return Result{}, fmt.Errorf("flow: activate future: %w", err)
 	}
-	if activatedFuture.State != model.LeaseActive {
-		return Result{}, fmt.Errorf("flow: future lease state = %+v", activatedFuture)
+	if activatedFuture.State != model.LeaseActive || activatedFuture.ScheduledStartMillis != 11_000 ||
+		activatedFuture.ScheduledEndMillis != 15_000 || activatedFuture.Source != "reservation" {
+		return Result{}, fmt.Errorf("flow: future lease window = %+v", activatedFuture)
 	}
 	queue.SetState("future", "active")
 	futureClaim, err := allocator.Allocate(dra.Claim{

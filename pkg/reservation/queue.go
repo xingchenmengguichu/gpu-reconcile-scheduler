@@ -30,6 +30,7 @@ const (
 	EventHoldOK    EventKind = "reservation_hold_succeeded"
 	EventHoldFail  EventKind = "reservation_hold_failed"
 	EventCancelled EventKind = "reservation_cancelled"
+	EventRejected  EventKind = "reservation_rejected"
 )
 
 // Event is emitted by Queue.Replan/HoldDue/Cancel.
@@ -45,6 +46,12 @@ type Event struct {
 // pending lease.
 type LeaseClient interface {
 	Reserve(ctx context.Context, req admission.AdmitRequest) (admission.LeaseResponse, error)
+}
+
+// LeaseReleaser is the admission unreserve surface used to cancel a held
+// reservation without leaking its pending lease.
+type LeaseReleaser interface {
+	UnreserveWithRequestID(ctx context.Context, leaseID, requestID string) (admission.LeaseResponse, error)
 }
 
 // Queue stores reservation requests and current bookings in an optional local
@@ -150,11 +157,20 @@ func (q *Queue) Bookings() []Booking {
 // Replan recomputes estimates for all requests that are not currently held.
 // Held bookings are passed as locked commitments and keep their state/lease.
 func (q *Queue) Replan(opts Options) ([]Booking, []Event) {
+	bookings, events, _ := q.ReplanSafe(opts)
+	return bookings, events
+}
+
+// ReplanSafe is Replan with persistence errors returned to the caller.
+func (q *Queue) ReplanSafe(opts Options) ([]Booking, []Event, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	heldCommitments := make([]Commitment, 0, len(q.bookings))
 	for _, booking := range q.bookings {
 		if booking.State == "held" || booking.State == "active" {
+			if bookingHasLiveLease(booking, opts.Leases) {
+				continue
+			}
 			heldCommitments = append(heldCommitments, Commitment{
 				ID: "held:" + booking.RequestID, CardID: booking.Placement.CardID,
 				DeviceID: booking.DeviceID, PartitionID: booking.PartitionID,
@@ -173,7 +189,7 @@ func (q *Queue) Replan(opts Options) ([]Booking, []Event) {
 		}
 		pendingRequests = append(pendingRequests, req)
 	}
-	bookings, _ := Plan(pendingRequests, planOpts)
+	bookings, planErrs := Plan(pendingRequests, planOpts)
 	next := make(map[string]Booking, len(bookings))
 	for id, booking := range q.bookings {
 		if booking.State == "held" || booking.State == "active" {
@@ -194,14 +210,29 @@ func (q *Queue) Replan(opts Options) ([]Booking, []Event) {
 		}
 		next[booking.RequestID] = booking
 	}
+	for _, err := range planErrs {
+		id := failedRequestID(err)
+		if id == "" {
+			continue
+		}
+		old, existed := q.bookings[id]
+		if existed {
+			delete(next, id)
+		} else {
+			old = Booking{RequestID: id}
+		}
+		events = append(events, Event{Kind: EventRejected, RequestID: id, Booking: old, AtMillis: opts.NowMillis, Reason: boundedReason(err)})
+	}
 	q.bookings = next
 	q.order = make([]string, 0, len(next))
 	for id := range next {
 		q.order = append(q.order, id)
 	}
 	sort.Strings(q.order)
-	_ = q.saveLocked()
-	return q.bookingsListLocked(), events
+	if err := q.saveLocked(); err != nil {
+		return nil, events, err
+	}
+	return q.bookingsListLocked(), events, nil
 }
 
 // HoldDue creates a pending admission lease for every planned booking whose
@@ -209,8 +240,14 @@ func (q *Queue) Replan(opts Options) ([]Booking, []Event) {
 // the booking planned and emits EventHoldFail so the caller can replan and
 // notify. Held/active/terminal bookings are skipped.
 func (q *Queue) HoldDue(ctx context.Context, nowMillis int64, client LeaseClient) []Event {
+	events, _ := q.HoldDueSafe(ctx, nowMillis, client)
+	return events
+}
+
+// HoldDueSafe is HoldDue with persistence errors returned to the caller.
+func (q *Queue) HoldDueSafe(ctx context.Context, nowMillis int64, client LeaseClient) ([]Event, error) {
 	if client == nil {
-		return nil
+		return nil, nil
 	}
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -234,7 +271,8 @@ func (q *Queue) HoldDue(ctx context.Context, nowMillis int64, client LeaseClient
 				Tenant: booking.Pod.Tenant, Sensitive: booking.Pod.Sensitive,
 			},
 			Node: booking.Placement.Node, CardID: booking.Placement.CardID,
-			DeviceID: deviceID, PartitionID: booking.PartitionID,
+			DeviceID: deviceID, PartitionID: booking.PartitionID, Source: "reservation",
+			ScheduledStartMillis: booking.StartMillis, ScheduledEndMillis: booking.EndMillis,
 			RequestID: holdRequestID(booking.RequestID, booking.StartMillis),
 		}
 		resp, err := client.Reserve(ctx, req)
@@ -252,27 +290,57 @@ func (q *Queue) HoldDue(ctx context.Context, nowMillis int64, client LeaseClient
 			booking.State = "active"
 		}
 		booking.LeaseID = resp.Lease.ID
-		booking.WaitMillis = 0
-		if booking.StartMillis > nowMillis {
-			booking.WaitMillis = booking.StartMillis - nowMillis
-		}
 		q.bookings[id] = booking
 		events = append(events, Event{Kind: EventHoldOK, RequestID: booking.RequestID, Booking: booking, AtMillis: nowMillis})
 	}
 	if len(events) > 0 {
-		_ = q.saveLocked()
+		if err := q.saveLocked(); err != nil {
+			return events, err
+		}
 	}
-	return events
+	return events, nil
+}
+
+// HoldDueAndReplan runs HoldDue and, when any hold fails, immediately replans
+// the remaining planned bookings with replanOpts so a conflict or stale
+// capacity snapshot is reflected without waiting for the next controller tick.
+// Hold failures and the resulting replan events are returned together.
+func (q *Queue) HoldDueAndReplan(ctx context.Context, nowMillis int64, client LeaseClient, replanOpts Options) ([]Event, error) {
+	events, err := q.HoldDueSafe(ctx, nowMillis, client)
+	if err != nil {
+		return events, err
+	}
+	failed := false
+	for _, event := range events {
+		if event.Kind == EventHoldFail {
+			failed = true
+			break
+		}
+	}
+	if !failed {
+		return events, nil
+	}
+	if replanOpts.NowMillis < nowMillis {
+		replanOpts.NowMillis = nowMillis
+	}
+	_, replanEvents, err := q.ReplanSafe(replanOpts)
+	return append(events, replanEvents...), err
 }
 
 // SetState updates the lifecycle label of an existing booking (for example
 // "active" or "completed" after the admission lease transition is confirmed).
 func (q *Queue) SetState(requestID, state string) bool {
+	ok, _ := q.SetStateSafe(requestID, state)
+	return ok
+}
+
+// SetStateSafe is SetState with persistence errors returned to the caller.
+func (q *Queue) SetStateSafe(requestID, state string) (bool, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
 	booking, ok := q.bookings[requestID]
 	if !ok || state == "" {
-		return false
+		return false, nil
 	}
 	booking.State = state
 	q.bookings[requestID] = booking
@@ -284,8 +352,10 @@ func (q *Queue) SetState(requestID, state string) bool {
 			}
 		}
 	}
-	_ = q.saveLocked()
-	return true
+	if err := q.saveLocked(); err != nil {
+		return false, err
+	}
+	return true, nil
 }
 
 // Cancel marks a booking canceled and removes pending requests from the queue.
@@ -306,6 +376,50 @@ func (q *Queue) Cancel(requestID string, nowMillis int64) bool {
 	}
 	_ = q.saveLocked()
 	return true
+}
+
+// CancelAndRelease cancels a planned or held booking, unreserving its pending
+// admission lease when one was held. Active bookings must complete through the
+// lifecycle path; cancel returns false for them.
+func (q *Queue) CancelAndRelease(ctx context.Context, requestID string, nowMillis int64, client LeaseReleaser) (bool, []Event, error) {
+	q.mu.Lock()
+	booking, ok := q.bookings[requestID]
+	if !ok || booking.State == "active" || booking.State == "cancelled" || booking.State == "completed" {
+		q.mu.Unlock()
+		return false, nil, nil
+	}
+	leaseID := booking.LeaseID
+	state := booking.State
+	q.mu.Unlock()
+	if state == "held" && leaseID != "" && client != nil {
+		reqID := "reservation-cancel-" + shortHash(requestID+"\x00"+leaseID)
+		if _, err := client.UnreserveWithRequestID(ctx, leaseID, reqID); err != nil {
+			return false, nil, fmt.Errorf("reservation: unreserve %s: %w", leaseID, err)
+		}
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	booking, ok = q.bookings[requestID]
+	if !ok || booking.State == "active" || booking.State == "cancelled" || booking.State == "completed" || booking.LeaseID != leaseID {
+		return false, nil, nil
+	}
+	booking.State = "cancelled"
+	q.bookings[requestID] = booking
+	for i, req := range q.requests {
+		if req.ID == requestID {
+			q.requests = append(q.requests[:i], q.requests[i+1:]...)
+			break
+		}
+	}
+	if err := q.saveLocked(); err != nil {
+		return false, nil, err
+	}
+	return true, []Event{{Kind: EventCancelled, RequestID: requestID, Booking: booking, AtMillis: nowMillis}}, nil
+}
+
+func shortHash(value string) string {
+	sum := sha256.Sum256([]byte(value))
+	return hex.EncodeToString(sum[:8])
 }
 
 func (q *Queue) bookingsListLocked() []Booking {
@@ -370,6 +484,45 @@ func (q *Queue) saveLocked() error {
 		return fmt.Errorf("reservation: replace queue: %w", err)
 	}
 	return nil
+}
+
+func bookingHasLiveLease(booking Booking, leases []model.Lease) bool {
+	deviceID := booking.DeviceID
+	if booking.PoolID != "" && booking.DeviceID != "" {
+		deviceID = booking.PoolID + "/" + booking.DeviceID
+	}
+	for _, l := range leases {
+		if l.State != model.LeasePending && l.State != model.LeaseActive {
+			continue
+		}
+		if booking.LeaseID != "" && l.ID == booking.LeaseID {
+			return true
+		}
+		if booking.Pod.PodUID != "" && l.PodUID == booking.Pod.PodUID &&
+			l.Placement.CardID == booking.Placement.CardID &&
+			(l.DeviceID == deviceID || (booking.DeviceID != "" && l.DeviceID == booking.DeviceID)) {
+			return true
+		}
+	}
+	return false
+}
+
+func failedRequestID(err error) string {
+	if err == nil {
+		return ""
+	}
+	text := err.Error()
+	const prefix = `reservation "`
+	start := strings.Index(text, prefix)
+	if start < 0 {
+		return ""
+	}
+	rest := text[start+len(prefix):]
+	end := strings.IndexByte(rest, '"')
+	if end < 0 {
+		return ""
+	}
+	return rest[:end]
 }
 
 func holdRequestID(requestID string, startMillis int64) string {

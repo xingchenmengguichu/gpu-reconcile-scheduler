@@ -36,13 +36,14 @@ func (m *Manager) Reserve(pod model.Pod, placement model.Placement, nowMillis in
 }
 
 func (m *Manager) create(pod model.Pod, placement model.Placement, state model.LeaseState, nowMillis int64, requestID, caller string) model.Lease {
-	return m.createWithDevice(pod, placement, state, nowMillis, requestID, caller, "", "", "")
+	return m.createWithDevice(pod, placement, state, nowMillis, requestID, caller, "", "", "", 0, 0)
 }
 
-func (m *Manager) createWithDevice(pod model.Pod, placement model.Placement, state model.LeaseState, nowMillis int64, requestID, caller, deviceID, partitionID, source string) model.Lease {
+func (m *Manager) createWithDevice(pod model.Pod, placement model.Placement, state model.LeaseState, nowMillis int64, requestID, caller, deviceID, partitionID, source string, scheduledStart, scheduledEnd int64) model.Lease {
 	if nowMillis < 0 || pod.ID == "" || pod.Slices < 0 || pod.MemoryMiB < 0 ||
 		pod.Priority < 0 || pod.DeadlineMillis < 0 || pod.DurationMillis < 0 || placement.CardID == "" ||
-		!validLeaseToken(pod.PodUID) || !validLeaseToken(deviceID) || !validLeaseToken(partitionID) || !validLeaseToken(source) {
+		!validLeaseToken(pod.PodUID) || !validLeaseToken(deviceID) || !validLeaseToken(partitionID) || !validLeaseToken(source) ||
+		!validLeaseWindow(nowMillis, scheduledStart, scheduledEnd) {
 		return model.Lease{}
 	}
 	m.mu.Lock()
@@ -54,26 +55,28 @@ func (m *Manager) createWithDevice(pod model.Pod, placement model.Placement, sta
 		createKind = "reserve"
 	}
 	l := model.Lease{
-		ID:               id,
-		PodID:            pod.ID,
-		PodUID:           pod.PodUID,
-		Placement:        placement,
-		State:            state,
-		StartMillis:      nowMillis,
-		DurationMillis:   pod.DurationMillis,
-		DeviceID:         deviceID,
-		PartitionID:      partitionID,
-		Source:           source,
-		LastActiveMillis: nowMillis,
-		MemoryMiB:        pod.MemoryMiB,
-		Slices:           pod.Slices,
-		Tenant:           pod.Tenant,
-		Sensitive:        pod.Sensitive,
-		Priority:         pod.Priority,
-		DeadlineMillis:   pod.DeadlineMillis,
-		CreateKind:       createKind,
-		RequestID:        requestID,
-		Caller:           caller,
+		ID:                   id,
+		PodID:                pod.ID,
+		PodUID:               pod.PodUID,
+		Placement:            placement,
+		State:                state,
+		StartMillis:          nowMillis,
+		DurationMillis:       pod.DurationMillis,
+		DeviceID:             deviceID,
+		PartitionID:          partitionID,
+		Source:               source,
+		ScheduledStartMillis: scheduledStart,
+		ScheduledEndMillis:   scheduledEnd,
+		LastActiveMillis:     nowMillis,
+		MemoryMiB:            pod.MemoryMiB,
+		Slices:               pod.Slices,
+		Tenant:               pod.Tenant,
+		Sensitive:            pod.Sensitive,
+		Priority:             pod.Priority,
+		DeadlineMillis:       pod.DeadlineMillis,
+		CreateKind:           createKind,
+		RequestID:            requestID,
+		Caller:               caller,
 	}
 	if state == model.LeaseActive {
 		// Direct admit/acquire creates an already-active lease. Pending
@@ -88,6 +91,22 @@ func (m *Manager) createWithDevice(pod model.Pod, placement model.Placement, sta
 // token. It keeps PodUID, DeviceID, and PartitionID from carrying control
 // characters into journal records or logs while allowing UUIDs, PCI addresses,
 // and DRA pool/device identifiers.
+func validLeaseWindow(startMillis, scheduledStart, scheduledEnd int64) bool {
+	if scheduledStart < 0 || scheduledEnd < 0 {
+		return false
+	}
+	if scheduledEnd == 0 {
+		return scheduledStart == 0
+	}
+	if scheduledEnd < scheduledStart {
+		return false
+	}
+	if scheduledStart > 0 && scheduledStart < startMillis {
+		return false
+	}
+	return scheduledEnd >= startMillis
+}
+
 func validLeaseToken(value string) bool {
 	if len(value) > 1024 {
 		return false
@@ -377,8 +396,12 @@ func (m *Manager) Restore(leases []model.Lease) error {
 		if l.CreateKind != "" && l.CreateKind != "admit" && l.CreateKind != "reserve" {
 			return fmt.Errorf("lease: %q has unknown create kind %q", l.ID, l.CreateKind)
 		}
-		if l.StartMillis < 0 || l.LastActiveMillis < 0 || l.EndMillis < 0 || l.ActivationMillis < 0 {
+		if l.StartMillis < 0 || l.LastActiveMillis < 0 || l.EndMillis < 0 || l.ActivationMillis < 0 ||
+			l.ScheduledStartMillis < 0 || l.ScheduledEndMillis < 0 {
 			return fmt.Errorf("lease: %q has a negative timestamp", l.ID)
+		}
+		if !validLeaseWindow(l.StartMillis, l.ScheduledStartMillis, l.ScheduledEndMillis) {
+			return fmt.Errorf("lease: %q has an invalid scheduled window", l.ID)
 		}
 		if l.LastActiveMillis < l.StartMillis {
 			return fmt.Errorf("lease: %q activity precedes start", l.ID)
