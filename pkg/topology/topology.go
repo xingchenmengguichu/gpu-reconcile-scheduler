@@ -147,6 +147,7 @@ type switchParent struct {
 type Topology struct {
 	endpoints map[string]Endpoint
 	links     map[endpointPair]LinkClass
+	adjacency map[string]map[string]int64
 }
 
 // New validates spec and compiles it into an immutable Topology. Invalid or
@@ -165,6 +166,7 @@ func New(spec Spec) (*Topology, error) {
 	t := &Topology{
 		endpoints: make(map[string]Endpoint, len(spec.Endpoints)),
 		links:     make(map[endpointPair]LinkClass, len(spec.Links)),
+		adjacency: make(map[string]map[string]int64, len(spec.Endpoints)),
 	}
 	nodeParents := make(map[string]nodeParent)
 	switchParents := make(map[string]switchParent)
@@ -217,6 +219,15 @@ func New(spec Spec) (*Topology, error) {
 			return nil, fmt.Errorf("%w: endpoints %q and %q", ErrDuplicateLink, pair.a, pair.b)
 		}
 		t.links[pair] = link.Class
+		score := linkScore(link.Class)
+		if t.adjacency[link.A] == nil {
+			t.adjacency[link.A] = make(map[string]int64)
+		}
+		if t.adjacency[link.B] == nil {
+			t.adjacency[link.B] = make(map[string]int64)
+		}
+		t.adjacency[link.A][link.B] = score
+		t.adjacency[link.B][link.A] = score
 	}
 	return t, nil
 }

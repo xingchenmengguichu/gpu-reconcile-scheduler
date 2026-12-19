@@ -20,15 +20,15 @@ closure work are in [ADR 0012](../adr/0012-end-to-end-closure.md).
 
 | Requirement | Current executable path | What works now | Missing link or failure mode |
 |---|---|---|---|
-| Compute node/GPU topology | `pkg/topology` loaded by `internal/cli/topology.go` or adapter `Config.TopologyFile`; scoring through `pkg/scheduling.Policy` | Caller-declared Node/Switch/Rack/Domain hierarchy and explicit PCIe/NVLink links validate deterministically; `Filter`/`Rank` and aggregate fragmentation/headroom helpers have tests | Topology is not discovered from nodes, GPUs, MIG instances, or fabric. Explicit link ranking has no non-test caller in the placement path; default scoring does not enable the policy; topology never reaches a pod, claim, or device. |
-| Declared versus measured decision | `pkg/telemetry` snapshots; `pkg/reconcile.Gate`; `pkg/feasibility.Checker`; `pkg/scoring.Scorer`; `pkg/extender` | The gate rejects stale/future or measured-shortfall cards; feasibility checks slices/declared memory; scoring uses measured interference, gap, and packing | Reconciliation is a hard filter plus a fixed heuristic score, not a closed-loop optimizer. There is no global candidate search, reschedule, or planner that consumes future reservations. Live DCGM/Prometheus collection is file/CSV based and remains owner-gated. |
-| Bind a lease to the chosen placement | `/reserve`, `/activate`, `/heartbeat`, `/complete`, `/abort` in `pkg/admission`; framework adapter hooks in `plugins/kube-scheduler` | The admission service persists the five-state lease lifecycle with request IDs, reclaim, and capacity checks; the tagged adapter can reserve/activate/abort through local, HTTP, or direct store modes | The standard HTTP extender owns no leases. The adapter is a framework library with no `main`, plugin registration, or production `BindFunc`. Leases identify only pod name, node, card, and integer slice count; there is no pod UID or exact device/partition identity. No controller heartbeats a running pod or completes its lease on termination. |
-| Scheduler/plugin binding | Standard kube-scheduler + `/extender/{filter,prioritize,preempt}` in kind; adapter hooks in tagged tests | Node-level filter/prioritize passes kind e2e; adapter Filter/Score/Reserve/PreBind/Unreserve/Bind pass tagged tests with injected CardSource and bind callback | Standard extender returns only node names/scores and cannot choose a card or hold capacity. Adapter DRA-claim pods pass through unmanaged; there is no real kube-scheduler run for the adapter and no real-cluster device enforcement. |
-| Device and slice/partition binding | `plugins/dra-driver` with `pkg/dra`; kind single/two-node DRA conformance | A real kubelet DRA driver publishes ResourceSlices, prepares claims, writes CDI, and journals prepared state for synthetic whole devices | DRA driver ignores reconciliation and leases and publishes one synthetic whole device per card. `pkg/dra.Protector` has only `NopProtector`. `plugins/partition` and `pkg/partitionlayout` are offline planners; there is no MIG model, partition device publication, or exact slice binding. |
-| Completion and reclaim | Admission reclaim loop; `leaseagent` does not exist yet; local adapter helpers | Idle leases expire after a fixed window; pending leases hold capacity; terminal states return capacity | No pod/claim informer completes leases when a workload ends, so leases leak until idle reclaim and long-running pods expire unless an external caller heartbeats. There is no end-to-end completion test across scheduler, driver, and admission. |
-| Reservation time, wait, and idle reduction | `lease.StartMillis` is creation time; `Pod.DurationMillis`/`DeadlineMillis` are unused by the reference core; pending `/reserve` is a same-cycle hold | Pending lease reservation and idle reclaim return capacity in unit tests | No queue, earliest-start calculation, queue position, estimated wait, pre-start hold, backfill, or user-facing wait/idle feedback exists. |
-| Operator panel and alerts | `/ui` and `/admin/overview` in `pkg/extender`; Prometheus rules and Alertmanager webhook sink in `deploy/` | The console edits runtime config with audit, roles, and tests; rules and a local sink are shipped | The console shows configuration, telemetry freshness counts, inventory count, and topology-policy summary only. It has no topology graph, lease list, card gap, slice occupancy, reservation/ETA, notification, or alert state. Alert delivery is webhook-to-log; no email/SMTP, reminder, or per-reservation alert exists. |
-| Unified local simulation | `sim` scenarios in `pkg/scenarios`; `replay`; `test/e2e/local/run.sh`; separate kind DRA/extender tests | Deterministic micro-scenarios, replay, loopback admission, and kind fixtures test individual mechanisms | No single command runs topology → gate → placement → lease → bind/device → completion/reclaim → panel/notification. The existing demo and smoke scripts are separate state and separate assertions. |
+| Compute node/GPU topology | `pkg/topology` loaded by `internal/cli/topology.go`, `pkg/placement`, or adapter `Config.TopologyFile`; aggregate scoring through `pkg/scheduling.Policy`; reservation via `pkg/placement.PlanWindows` | Caller-declared Node/Switch/Rack/Domain hierarchy and explicit PCIe/NVLink links validate deterministically; immediate placement and reservation share constraint filtering and link ranking; Flow v2 proves NVLink ranking moves placement across two logical nodes versus the no-link baseline | Topology is not discovered from nodes, GPUs, MIG instances, or fabric; the flow topology is declared in-process. |
+| Declared versus measured decision | `pkg/telemetry` snapshots/HTTP source; `pkg/reconcile.Gate`; `pkg/feasibility.Checker`; `pkg/scoring.Scorer`; `pkg/placement`; `pkg/extender` | The gate rejects stale/future or measured-shortfall cards; feasibility checks slices/declared memory; scoring uses measured interference, gap, and packing; bounded HTTP fetch and declared projection exist; immediate placement and time-window planning use one rule set; Flow v2 marks a card stale, asserts gate rejection (`gate:stale_telemetry`), and replans | Reconciliation is still a filter plus a fixed heuristic, with no runtime feedback loop; live DCGM/Prometheus remains owner-gated. |
+| Bind a lease to the chosen placement | `/reserve`, `/activate`, `/heartbeat`, `/complete`, `/abort` in `pkg/admission`; `pkg/leaseagent`; framework adapter hooks; DRA driver optional admission client; `claim.Preallocator` | Admission persists the five-state lease with request IDs/reclaim/capacity checks; exact device/partition conflicts are checked under the writer lock, ownership capability exists for `dra`, and `claim_id` binds a pending `source=placement` lease; the placement-controller reserves the lease before creating an exact-selector ResourceClaim (and optional Pod) | The standard HTTP extender owns no leases; the adapter is a library with no `main`/registration/production `BindFunc`. The placement-controller is a one-shot local/Job binary not deployed by the Helm chart; the driver also retains its fallback lease creation for un-preallocated fixtures. Lifecycle controllers are local binaries, not deployed services. |
+| Scheduler/plugin binding | Standard kube-scheduler + `/extender/{filter,prioritize,preempt}` in kind; adapter hooks in tagged tests; DRA default scheduler in DRA kind tests; exact-selector ResourceClaim preallocation | Node-level filter/prioritize passes kind e2e; tagged adapter tests cover hook lifecycle; DRA single/two-node kind tests use the real DRA path; the claim builder emits a v1 `Exactly` request with a CEL selector verified by the DRA CEL compiler and the placement-controller creates claim/Pod before scheduling; GitHub kind run 50467158988 passed the combined admission+driver+placement-controller scenario on synthetic devices | Standard extender returns only node names/scores. Adapter DRA-claim pods pass through unmanaged and there is no real kube-scheduler runtime/registration. Combined kind evidence is synthetic single-node only. |
+| Device and slice/partition binding | `plugins/dra-driver` with `pkg/dra`; DRA kind tests; driver admission/preallocation tests; multi-partition mapping tests; `claim` builder | A real kubelet DRA driver publishes ResourceSlices with type/node/device_id/card_id (plus mapped identity/partition attributes), prepares claims, writes CDI, journals prepared state, adopts/activates preallocated `claim_id` leases during prepare, releases them on unprepare, and fails closed on terminal/mismatched preallocation; mapping allows multiple partitions per canonical card; combined kind run 50467158988 verified selector/CDI/lease identity and unprepare release | Driver still publishes synthetic whole devices by default; no real MIG discovery or real-GPU CDI test. |
+| Completion and reclaim | Admission reclaim loop; `pkg/leaseagent`; `cmd/lease-controller`; DRA unprepare; local adapter helpers | Idle leases expire after a fixed window; pod observations produce heartbeat/complete/abort with grace/retries; DRA driver completes/aborts leases on unprepare; generic agent skips terminal actions for `dra` and `placement` sources; combined kind run 50467158988 verified unprepare releases the adopted lease | Lifecycle controllers remain separate local binaries not deployed together by the Helm chart; no real-cluster lifecycle/failover test. |
+| Reservation time, wait, and idle reduction | `pkg/reservation` planner/queue; `pkg/placement.PlanWindows`; `pkg/notify`; `reservation-controller`; `flow` simulation | Planner shares the placement kernel; holds carry scheduled start/end; held booking+live lease dedupe, hold-failure auto-replan, rejection events, cancel+unreserve, persistence errors, separated lead/wait/gap fields; `reservation-controller` drives replan/hold/activate/reminders/terminal sync with writer locks, hardened outbox/SMTP secret loading, and loopback admission HTTP + loopback SMTP tests; Flow v2 outputs no-backfill baseline vs backfill wait/idle-gap numbers (`20000ms` wait saved, `900ms` idle gap used) and hold-failure replan | The controller is a single-host local binary not deployed by the Helm chart; external SMTP/Alertmanager email delivery remains owner-gated; the flow's backfill/stale scenarios use local in-process admission HTTP and loopback SMTP. |
+| Operator panel and alerts | `/ui` and `/admin/overview` Scheduling flow card in `pkg/extender`; Prometheus rules/Alertmanager webhook sink; `reservation-controller` metrics | Console config UI and read-only flow card compute gate-policy staleness, prioritize live leases, return total counts/truncation flags, compute live wait, show hold/device/partition/sent/error, cap/redact source reads, and auto-refresh overview only while connected/enabled/visible with cancellation on hide/disconnect/unload/401; reservation/outbox metrics, Prometheus/chart alerts, dashboard panels, runbook, and viewer/degraded/privacy tests exist | The flow card remains an operator read-only view without per-tenant filtering; the chart includes rules but not a controller Deployment/ServiceMonitor; operational alerts are not wired to Alertmanager-to-email configuration in this repo. |
+| Unified local simulation | `sim`, `flow`, replay, local smoke, kind DRA/extender tests, claim/driver module tests, combined kind workflow | Flow v2 runs four cards/two nodes with NVLink rank effect, loopback admission HTTP, exact DRA core allocations, reservation/backfill baseline/stale/hold-failure scenarios, loopback SMTP notifications, lifecycle actions, and cross-source panel invariants; claim preallocation/selector and driver adoption/CDI tests are in nested module tests; the combined kind workflow passed synthetic run 50467158988 | Flow v2 is still synthetic/in-process and does not run the real kubelet driver/CDI; the combined kind run is synthetic single-node, so G-106 remains in-progress pending framework conformance and owner-gated real-environment evidence. |
 
 ## Target flow and single sources of truth
 
@@ -97,11 +97,51 @@ The first closure wave landed these local pieces:
 
 Remaining gaps are explicit: the framework adapter still lacks a real
 kube-scheduler binary/runtime conformance run and has no real-cluster device
-enforcement; the kind DRA script does not yet run with an admission service
-sidecar; reservation/hold metrics and alert rules are still templates; and
-real GPU/MIG, HA etcd, external SMTP delivery, and owner-cluster validation are
-owner-gated. The local flow uses synthetic devices, loopback HTTP, a fake clock,
-and a local capture sender rather than a real cluster or external mail server.
+enforcement; reservation/hold metrics and alert rules exist in the chart but
+the controller is not deployed by it; and real GPU/MIG, HA etcd, external SMTP
+delivery, and owner-cluster validation are owner-gated. Flow v2 uses synthetic
+devices, loopback HTTP/loopback SMTP, and a fake clock; the combined kind
+scenario adds synthetic CDI on a single-node kind cluster, not a real cluster
+or external mail server.
+
+Post-audit waves (2026-12-19):
+
+- [ADR 0013](../adr/0013-device-authority-ownership-and-dra-lease-contract.md)
+  closes the admission exact-device/partition authority, caller owner
+  capability, multi-partition card identity, DRA retry/recovery/protector
+  contracts, and lease source/node scoping.
+- [ADR 0014](../adr/0014-shared-placement-window-and-reservation-semantics.md)
+  unifies immediate placement and reservation on `pkg/placement.PlanWindows`,
+  carries scheduled start/end on reservation leases, separates requested lead
+  from scheduling wait and idle-gap backfill, removes held+lease double counting,
+  adds hold-failure auto-replan/rejection/cancel-release, and records
+  deterministic wait/idle baseline tests. The flow transcript now shows
+  `lead=10000 wait=0` for the future booking and asserts the lease scheduled
+  window through activation.
+- [ADR 0015](../adr/0015-reservation-controller-notification-hardening-and-panel.md)
+  adds the single-host `reservation-controller` (replan/hold/activation/
+  reminders/terminal sync), writer locks, outbox cancel/prune/context-safe
+  retries and secret-file SMTP loading, reservation/outbox metrics, alert rules,
+  Operations dashboard panels, runbook, and the corrected auto-refreshing
+  read-only flow panel with size caps/path redaction/truncation flags. Local
+  evidence is recorded in
+  [reservation-controller-local.md](../../evidence/reservation-controller-local.md).
+- [ADR 0016](../adr/0016-dra-exact-selector-preallocation-and-flow-v2.md)
+  adds `claim_id` lease binding, expanded ResourceSlice node/device/card/
+  partition attributes, exact-selector ResourceClaim/Pod building and
+  preallocation (`plugins/kube-scheduler/claim` plus one-shot
+  `placement-controller`), driver adoption/activation of preallocated leases
+  with fail-closed mismatch handling, Flow v2 (multi-node NVLink rank effect,
+  loopback SMTP, backfill baseline wait/idle numbers, stale rejection and
+  hold-failure replan, cross-source panel assertions), and the combined kind
+  workflow (`test/e2e/dra/combined.sh`), which passed GitHub-hosted synthetic
+  kind run 50467158988. Local/kind evidence is recorded in
+  [dra-preallocation-local.md](../../evidence/dra-preallocation-local.md) and
+  [full-flow-local.md](../../evidence/full-flow-local.md).
+- Still open: chart deployment of the controllers, framework-runtime/custom-
+  scheduler conformance, and owner-gated real SMTP/GPU/MIG/cluster/etcd
+  evidence. G-106 remains in progress pending those real-environment items and
+  framework conformance.
 
 ## Boundaries
 

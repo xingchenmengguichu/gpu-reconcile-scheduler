@@ -304,6 +304,29 @@ func (c *Client) AbortWithRequestID(ctx context.Context, leaseID, requestID stri
 	return c.transition(ctx, "/abort", leaseID, requestID, model.LeaseFailed)
 }
 
+// BindWithRequestID binds immutable claim/Pod identity fields to a live
+// preallocation lease. A successful no-op replay returns the current lease.
+func (c *Client) BindWithRequestID(ctx context.Context, req admission.BindRequest) (admission.LeaseResponse, error) {
+	var resp admission.LeaseResponse
+	if err := c.do(ctx, http.MethodPost, "/bind", req, &resp); err != nil {
+		return admission.LeaseResponse{}, err
+	}
+	if err := validateLeaseResponseForID("bind", resp, req.LeaseID, model.LeasePending, model.LeaseActive); err != nil {
+		return admission.LeaseResponse{}, err
+	}
+	view := resp.Lease
+	if req.ClaimID != "" && view.ClaimID != req.ClaimID {
+		return admission.LeaseResponse{}, fmt.Errorf("%w: bind: lease %q claim %q does not match requested %q", ErrInvalidResponse, view.ID, view.ClaimID, req.ClaimID)
+	}
+	if req.ClaimUID != "" && view.ClaimUID != req.ClaimUID {
+		return admission.LeaseResponse{}, fmt.Errorf("%w: bind: lease %q claim UID %q does not match requested %q", ErrInvalidResponse, view.ID, view.ClaimUID, req.ClaimUID)
+	}
+	if req.PodUID != "" && view.PodUID != req.PodUID {
+		return admission.LeaseResponse{}, fmt.Errorf("%w: bind: lease %q pod UID %q does not match requested %q", ErrInvalidResponse, view.ID, view.PodUID, req.PodUID)
+	}
+	return resp, nil
+}
+
 // Heartbeat records activity on a live lease.
 func (c *Client) Heartbeat(ctx context.Context, leaseID string) (admission.LeaseResponse, error) {
 	return c.transition(ctx, "/heartbeat", leaseID, "", model.LeasePending, model.LeaseActive)
@@ -397,6 +420,7 @@ func (c *Client) LiveLeases(ctx context.Context, node string) ([]model.Lease, er
 			State:            model.LeaseState(view.State),
 			DeviceID:         view.DeviceID,
 			PartitionID:      view.PartitionID,
+			Source:           view.Source,
 			StartMillis:      view.StartMillis,
 			ActivationMillis: view.ActivationMillis,
 			Slices:           view.Slices,
@@ -468,11 +492,25 @@ func validateLeaseView(op string, view admission.LeaseView) error {
 	if view.ActivationMillis > 0 && view.EndMillis > 0 && view.ActivationMillis > view.EndMillis {
 		return fmt.Errorf("%w: %s: lease %q activates after it ends", ErrInvalidResponse, op, view.ID)
 	}
-	if view.MemoryMiB < 0 || view.Slices < 0 || view.DurationMillis < 0 {
+	if view.MemoryMiB < 0 || view.Slices < 0 || view.DurationMillis < 0 ||
+		view.ScheduledStartMillis < 0 || view.ScheduledEndMillis < 0 || view.HardEndMillis < 0 {
 		return fmt.Errorf("%w: %s: lease %q has a negative resource value", ErrInvalidResponse, op, view.ID)
 	}
-	if !validOptionalToken(view.PodUID) || !validOptionalToken(view.DeviceID) || !validOptionalToken(view.PartitionID) {
+	if view.ScheduledEndMillis > 0 && (view.ScheduledEndMillis < view.ScheduledStartMillis || view.ScheduledStartMillis < view.StartMillis) {
+		return fmt.Errorf("%w: %s: lease %q has an invalid scheduled window", ErrInvalidResponse, op, view.ID)
+	}
+	if view.HardEndMillis > 0 && (view.HardEndMillis < view.StartMillis ||
+		(view.ScheduledStartMillis > 0 && view.HardEndMillis < view.ScheduledStartMillis) ||
+		(view.ScheduledEndMillis > 0 && view.HardEndMillis < view.ScheduledEndMillis)) {
+		return fmt.Errorf("%w: %s: lease %q has an invalid hard end", ErrInvalidResponse, op, view.ID)
+	}
+	if !validOptionalToken(view.PodUID) || !validOptionalToken(view.DeviceID) || !validOptionalToken(view.PartitionID) ||
+		!validOptionalToken(view.ClaimID) || !validOptionalToken(view.AllocationID) || !validOptionalToken(view.ClaimUID) ||
+		!validOptionalToken(view.Source) {
 		return fmt.Errorf("%w: %s: lease %q has invalid pod/device metadata", ErrInvalidResponse, op, view.ID)
+	}
+	if view.ClaimUID != "" && view.ClaimID == "" {
+		return fmt.Errorf("%w: %s: lease %q has claim UID without claim id", ErrInvalidResponse, op, view.ID)
 	}
 	return nil
 }
@@ -521,11 +559,39 @@ func validateLeaseResponse(op string, resp admission.LeaseResponse, req admissio
 	if req.Pod.DurationMillis != 0 && view.DurationMillis != req.Pod.DurationMillis {
 		return fmt.Errorf("%w: %s: lease %q duration %d does not match requested %d", ErrInvalidResponse, op, view.ID, view.DurationMillis, req.Pod.DurationMillis)
 	}
-	if req.DeviceID != "" && view.DeviceID != req.DeviceID {
-		return fmt.Errorf("%w: %s: lease %q device %q does not match requested %q", ErrInvalidResponse, op, view.ID, view.DeviceID, req.DeviceID)
+	expectedDevice := req.DeviceID
+	if expectedDevice != "" {
+		if pool, device, ok := model.ParseDeviceIdentity(expectedDevice); ok && pool == "" {
+			node := req.Node
+			if node == "" {
+				node = req.Card.Node
+			}
+			if node != "" {
+				expectedDevice = node + "/" + device
+			}
+		}
+	}
+	if expectedDevice != "" && view.DeviceID != expectedDevice {
+		return fmt.Errorf("%w: %s: lease %q device %q does not match requested %q", ErrInvalidResponse, op, view.ID, view.DeviceID, expectedDevice)
 	}
 	if req.PartitionID != "" && view.PartitionID != req.PartitionID {
 		return fmt.Errorf("%w: %s: lease %q partition %q does not match requested %q", ErrInvalidResponse, op, view.ID, view.PartitionID, req.PartitionID)
+	}
+	if req.ClaimID != "" && view.ClaimID != req.ClaimID {
+		return fmt.Errorf("%w: %s: lease %q claim %q does not match requested %q", ErrInvalidResponse, op, view.ID, view.ClaimID, req.ClaimID)
+	}
+	if req.AllocationID != "" && view.AllocationID != req.AllocationID {
+		return fmt.Errorf("%w: %s: lease %q allocation %q does not match requested %q", ErrInvalidResponse, op, view.ID, view.AllocationID, req.AllocationID)
+	}
+	if req.ClaimUID != "" && view.ClaimUID != req.ClaimUID {
+		return fmt.Errorf("%w: %s: lease %q claim UID %q does not match requested %q", ErrInvalidResponse, op, view.ID, view.ClaimUID, req.ClaimUID)
+	}
+	if req.Source != "" && view.Source != req.Source {
+		return fmt.Errorf("%w: %s: lease %q source %q does not match requested %q", ErrInvalidResponse, op, view.ID, view.Source, req.Source)
+	}
+	if req.ScheduledStartMillis != view.ScheduledStartMillis || req.ScheduledEndMillis != view.ScheduledEndMillis ||
+		req.HardEndMillis != view.HardEndMillis {
+		return fmt.Errorf("%w: %s: lease %q window does not match requested", ErrInvalidResponse, op, view.ID)
 	}
 	node, cardID := req.Node, req.CardID
 	if node == "" {
@@ -565,24 +631,31 @@ func leaseFromView(view admission.LeaseView) (model.Lease, error) {
 		return model.Lease{}, err
 	}
 	return model.Lease{
-		ID:               view.ID,
-		PodID:            view.PodID,
-		PodUID:           view.PodUID,
-		Placement:        model.Placement{Node: view.Node, CardID: view.CardID},
-		State:            model.LeaseState(view.State),
-		DeviceID:         view.DeviceID,
-		PartitionID:      view.PartitionID,
-		DurationMillis:   view.DurationMillis,
-		StartMillis:      view.StartMillis,
-		ActivationMillis: view.ActivationMillis,
-		EndMillis:        view.EndMillis,
-		LastActiveMillis: view.LastActiveMillis,
-		MemoryMiB:        view.MemoryMiB,
-		Slices:           view.Slices,
-		Tenant:           view.Tenant,
-		Sensitive:        view.Sensitive,
-		RequestID:        view.RequestID,
-		Caller:           view.Caller,
+		ID:                   view.ID,
+		PodID:                view.PodID,
+		PodUID:               view.PodUID,
+		Placement:            model.Placement{Node: view.Node, CardID: view.CardID},
+		State:                model.LeaseState(view.State),
+		DeviceID:             view.DeviceID,
+		PartitionID:          view.PartitionID,
+		ClaimID:              view.ClaimID,
+		AllocationID:         view.AllocationID,
+		ClaimUID:             view.ClaimUID,
+		HardEndMillis:        view.HardEndMillis,
+		Source:               view.Source,
+		ScheduledStartMillis: view.ScheduledStartMillis,
+		ScheduledEndMillis:   view.ScheduledEndMillis,
+		DurationMillis:       view.DurationMillis,
+		StartMillis:          view.StartMillis,
+		ActivationMillis:     view.ActivationMillis,
+		EndMillis:            view.EndMillis,
+		LastActiveMillis:     view.LastActiveMillis,
+		MemoryMiB:            view.MemoryMiB,
+		Slices:               view.Slices,
+		Tenant:               view.Tenant,
+		Sensitive:            view.Sensitive,
+		RequestID:            view.RequestID,
+		Caller:               view.Caller,
 	}, nil
 }
 

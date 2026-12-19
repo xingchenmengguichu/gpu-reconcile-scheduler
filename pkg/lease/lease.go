@@ -36,13 +36,19 @@ func (m *Manager) Reserve(pod model.Pod, placement model.Placement, nowMillis in
 }
 
 func (m *Manager) create(pod model.Pod, placement model.Placement, state model.LeaseState, nowMillis int64, requestID, caller string) model.Lease {
-	return m.createWithDevice(pod, placement, state, nowMillis, requestID, caller, "", "")
+	return m.createWithDevice(pod, placement, state, nowMillis, requestID, caller, "", "", "", "", "", "", 0, 0, 0)
 }
 
-func (m *Manager) createWithDevice(pod model.Pod, placement model.Placement, state model.LeaseState, nowMillis int64, requestID, caller, deviceID, partitionID string) model.Lease {
+func (m *Manager) createWithDevice(pod model.Pod, placement model.Placement, state model.LeaseState, nowMillis int64, requestID, caller, deviceID, partitionID, source, claimID, allocationID, claimUID string, scheduledStart, scheduledEnd, hardEnd int64) model.Lease {
 	if nowMillis < 0 || pod.ID == "" || pod.Slices < 0 || pod.MemoryMiB < 0 ||
 		pod.Priority < 0 || pod.DeadlineMillis < 0 || pod.DurationMillis < 0 || placement.CardID == "" ||
-		!validLeaseToken(pod.PodUID) || !validLeaseToken(deviceID) || !validLeaseToken(partitionID) {
+		!validLeaseToken(pod.PodUID) || !validLeaseToken(deviceID) || !validLeaseToken(partitionID) || !validLeaseToken(source) ||
+		!validLeaseToken(claimID) || !validLeaseToken(allocationID) || !validLeaseToken(claimUID) ||
+		!validLeaseWindow(nowMillis, scheduledStart, scheduledEnd) ||
+		!validHardEnd(nowMillis, scheduledStart, scheduledEnd, hardEnd) {
+		return model.Lease{}
+	}
+	if claimUID != "" && claimID == "" {
 		return model.Lease{}
 	}
 	m.mu.Lock()
@@ -54,25 +60,32 @@ func (m *Manager) createWithDevice(pod model.Pod, placement model.Placement, sta
 		createKind = "reserve"
 	}
 	l := model.Lease{
-		ID:               id,
-		PodID:            pod.ID,
-		PodUID:           pod.PodUID,
-		Placement:        placement,
-		State:            state,
-		StartMillis:      nowMillis,
-		DurationMillis:   pod.DurationMillis,
-		DeviceID:         deviceID,
-		PartitionID:      partitionID,
-		LastActiveMillis: nowMillis,
-		MemoryMiB:        pod.MemoryMiB,
-		Slices:           pod.Slices,
-		Tenant:           pod.Tenant,
-		Sensitive:        pod.Sensitive,
-		Priority:         pod.Priority,
-		DeadlineMillis:   pod.DeadlineMillis,
-		CreateKind:       createKind,
-		RequestID:        requestID,
-		Caller:           caller,
+		ID:                   id,
+		PodID:                pod.ID,
+		PodUID:               pod.PodUID,
+		Placement:            placement,
+		State:                state,
+		StartMillis:          nowMillis,
+		DurationMillis:       pod.DurationMillis,
+		DeviceID:             deviceID,
+		PartitionID:          partitionID,
+		ClaimID:              claimID,
+		AllocationID:         allocationID,
+		ClaimUID:             claimUID,
+		HardEndMillis:        hardEnd,
+		Source:               source,
+		ScheduledStartMillis: scheduledStart,
+		ScheduledEndMillis:   scheduledEnd,
+		LastActiveMillis:     nowMillis,
+		MemoryMiB:            pod.MemoryMiB,
+		Slices:               pod.Slices,
+		Tenant:               pod.Tenant,
+		Sensitive:            pod.Sensitive,
+		Priority:             pod.Priority,
+		DeadlineMillis:       pod.DeadlineMillis,
+		CreateKind:           createKind,
+		RequestID:            requestID,
+		Caller:               caller,
 	}
 	if state == model.LeaseActive {
 		// Direct admit/acquire creates an already-active lease. Pending
@@ -87,6 +100,44 @@ func (m *Manager) createWithDevice(pod model.Pod, placement model.Placement, sta
 // token. It keeps PodUID, DeviceID, and PartitionID from carrying control
 // characters into journal records or logs while allowing UUIDs, PCI addresses,
 // and DRA pool/device identifiers.
+func validLeaseWindow(startMillis, scheduledStart, scheduledEnd int64) bool {
+	if scheduledStart < 0 || scheduledEnd < 0 {
+		return false
+	}
+	if scheduledEnd == 0 {
+		return scheduledStart == 0
+	}
+	if scheduledEnd < scheduledStart {
+		return false
+	}
+	if scheduledStart > 0 && scheduledStart < startMillis {
+		return false
+	}
+	return scheduledEnd >= startMillis
+}
+
+// validHardEnd checks the optional enforceable end of an occupancy. A hard end
+// is always at or after the lease start and cannot precede a declared
+// scheduled end; zero means no enforceable end.
+func validHardEnd(startMillis, scheduledStart, scheduledEnd, hardEnd int64) bool {
+	if hardEnd < 0 {
+		return false
+	}
+	if hardEnd == 0 {
+		return true
+	}
+	if hardEnd < startMillis {
+		return false
+	}
+	if scheduledStart > 0 && hardEnd < scheduledStart {
+		return false
+	}
+	if scheduledEnd > 0 && hardEnd < scheduledEnd {
+		return false
+	}
+	return true
+}
+
 func validLeaseToken(value string) bool {
 	if len(value) > 1024 {
 		return false
@@ -106,6 +157,9 @@ func (m *Manager) Activate(id string, nowMillis int64) (model.Lease, bool) {
 	defer m.mu.Unlock()
 	l, ok := m.leases[id]
 	if !ok || l.State != model.LeasePending || !liveClockOK(l, nowMillis) {
+		return l, false
+	}
+	if l.ScheduledStartMillis > 0 && nowMillis < l.ScheduledStartMillis {
 		return l, false
 	}
 	l.State = model.LeaseActive
@@ -134,6 +188,9 @@ func (m *Manager) ActivateAll(ids []string, nowMillis int64) ([]model.Lease, boo
 		seen[id] = struct{}{}
 		l, ok := m.leases[id]
 		if !ok || l.State != model.LeasePending || !liveClockOK(l, nowMillis) {
+			return nil, false
+		}
+		if l.ScheduledStartMillis > 0 && nowMillis < l.ScheduledStartMillis {
 			return nil, false
 		}
 		leases = append(leases, l)
@@ -289,6 +346,18 @@ func (m *Manager) Reclaim(nowMillis, idleAfterMillis int64) []model.Lease {
 		if l.State != model.LeaseActive && l.State != model.LeasePending {
 			continue
 		}
+		// Exact-device DRA/lifecycle leases are released only by an explicit
+		// unprepare/cancel/GC decision. A timer cannot prove the device is no
+		// longer in use, and active leases on a reachable node must never be
+		// handed to another workload by idle timeout.
+		if l.DeviceID != "" {
+			if l.State == model.LeaseActive {
+				continue
+			}
+			if l.Source == "placement" || l.Source == "reservation" || l.Source == "dra" || l.ClaimUID != "" {
+				continue
+			}
+		}
 		if nowMillis-l.LastActiveMillis < idleAfterMillis {
 			continue
 		}
@@ -359,7 +428,7 @@ func (m *Manager) Restore(leases []model.Lease) error {
 		}
 		if l.LastTransition != "" {
 			switch l.LastTransition {
-			case "activate", "unreserve", "complete", "abort", "heartbeat":
+			case "activate", "unreserve", "complete", "abort", "heartbeat", "bind":
 			default:
 				return fmt.Errorf("lease: %q has unknown last transition %q", l.ID, l.LastTransition)
 			}
@@ -367,8 +436,12 @@ func (m *Manager) Restore(leases []model.Lease) error {
 		if l.MemoryMiB < 0 || l.Slices < 0 || l.DurationMillis < 0 {
 			return fmt.Errorf("lease: %q has a negative resource", l.ID)
 		}
-		if !validLeaseToken(l.PodUID) || !validLeaseToken(l.DeviceID) || !validLeaseToken(l.PartitionID) {
+		if !validLeaseToken(l.PodUID) || !validLeaseToken(l.DeviceID) || !validLeaseToken(l.PartitionID) || !validLeaseToken(l.Source) ||
+			!validLeaseToken(l.ClaimID) || !validLeaseToken(l.AllocationID) || !validLeaseToken(l.ClaimUID) {
 			return fmt.Errorf("lease: %q has invalid pod/device metadata", l.ID)
+		}
+		if l.ClaimUID != "" && l.ClaimID == "" {
+			return fmt.Errorf("lease: %q has a claim UID without a claim id", l.ID)
 		}
 		if l.Priority < 0 || l.DeadlineMillis < 0 {
 			return fmt.Errorf("lease: %q has a negative priority or deadline", l.ID)
@@ -376,8 +449,15 @@ func (m *Manager) Restore(leases []model.Lease) error {
 		if l.CreateKind != "" && l.CreateKind != "admit" && l.CreateKind != "reserve" {
 			return fmt.Errorf("lease: %q has unknown create kind %q", l.ID, l.CreateKind)
 		}
-		if l.StartMillis < 0 || l.LastActiveMillis < 0 || l.EndMillis < 0 || l.ActivationMillis < 0 {
+		if l.StartMillis < 0 || l.LastActiveMillis < 0 || l.EndMillis < 0 || l.ActivationMillis < 0 ||
+			l.ScheduledStartMillis < 0 || l.ScheduledEndMillis < 0 || l.HardEndMillis < 0 {
 			return fmt.Errorf("lease: %q has a negative timestamp", l.ID)
+		}
+		if !validLeaseWindow(l.StartMillis, l.ScheduledStartMillis, l.ScheduledEndMillis) {
+			return fmt.Errorf("lease: %q has an invalid scheduled window", l.ID)
+		}
+		if !validHardEnd(l.StartMillis, l.ScheduledStartMillis, l.ScheduledEndMillis, l.HardEndMillis) {
+			return fmt.Errorf("lease: %q has an invalid hard end", l.ID)
 		}
 		if l.LastActiveMillis < l.StartMillis {
 			return fmt.Errorf("lease: %q activity precedes start", l.ID)

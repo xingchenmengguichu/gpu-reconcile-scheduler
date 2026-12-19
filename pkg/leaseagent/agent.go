@@ -207,6 +207,18 @@ func (a *Agent) Plan(nowMillis int64, leases []model.Lease, pods []PodObservatio
 
 func (a *Agent) desiredAction(lease model.Lease, pod PodObservation, nowMillis int64) (Action, bool) {
 	observed := pod.UID != ""
+	if observed && pod.NodeName != "" && lease.Placement.Node != "" && pod.NodeName != lease.Placement.Node {
+		// A pod UID observed on another node does not describe this lease. Do
+		// not heartbeat or terminate the lease from a mismatched observation.
+		return Action{}, false
+	}
+	// The DRA driver owns activation completion at NodeUnprepareResources for
+	// both driver-created and placement-preallocated device leases. A generic
+	// pod controller may heartbeat a running lease, but must not complete/abort
+	// it on terminal pod state before kubelet unprepares the device.
+	if (lease.Source == "dra" || lease.Source == "placement") && (!observed || pod.Deleting || pod.Phase == PodSucceeded || pod.Phase == PodFailed) {
+		return Action{}, false
+	}
 	if !observed {
 		// A missing observation is not a deletion. Wait for the grace window
 		// before failing the lease, and reset the timer if the UID reappears.

@@ -10,11 +10,19 @@ on:
     branches: [main]
     paths:
       - "plugins/dra-driver/**"
+      - "plugins/kube-scheduler/claim/**"
+      - "plugins/kube-scheduler/cmd/placement-controller/**"
+      - "plugins/kube-scheduler/cmd/reservation-controller/**"
+      - "pkg/admission/**"
       - "pkg/dra/**"
       - "pkg/model/**"
+      - "pkg/notify/**"
+      - "pkg/reservation/**"
       - "deploy/dra/**"
       - "deploy/images/Dockerfile.dra-driver"
       - "deploy/images/Dockerfile.dra-workload"
+      - "deploy/images/Dockerfile.placement-controller"
+      - "deploy/images/Dockerfile.reservation-controller"
       - "go.mod"
       - "go.sum"
       - "test/e2e/dra/**"
@@ -23,11 +31,19 @@ on:
     types: [opened, synchronize, reopened]
     paths:
       - "plugins/dra-driver/**"
+      - "plugins/kube-scheduler/claim/**"
+      - "plugins/kube-scheduler/cmd/placement-controller/**"
+      - "plugins/kube-scheduler/cmd/reservation-controller/**"
+      - "pkg/admission/**"
       - "pkg/dra/**"
       - "pkg/model/**"
+      - "pkg/notify/**"
+      - "pkg/reservation/**"
       - "deploy/dra/**"
       - "deploy/images/Dockerfile.dra-driver"
       - "deploy/images/Dockerfile.dra-workload"
+      - "deploy/images/Dockerfile.placement-controller"
+      - "deploy/images/Dockerfile.reservation-controller"
       - "go.mod"
       - "go.sum"
       - "test/e2e/dra/**"
@@ -196,5 +212,79 @@ jobs:
         with:
           name: kind-dra-multi-transcript
           path: artifacts/e2e/dra-multi/
+          if-no-files-found: error
+          retention-days: 14
+
+  kind-dra-combined:
+    name: kind DRA combined admission/controller
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Detect prerequisites
+        id: preflight
+        run: |
+          ready=true
+          reason=""
+          if ! docker info >/dev/null 2>&1; then
+            ready=false
+            reason="Docker is unavailable"
+          fi
+          echo "ready=$ready" >> "$GITHUB_OUTPUT"
+          echo "reason=$reason" >> "$GITHUB_OUTPUT"
+
+      - name: Report preflight result
+        if: steps.preflight.outputs.ready != 'true'
+        run: |
+          echo "::notice::combined DRA conformance skipped: ${{ steps.preflight.outputs.reason }}"
+
+      - name: Create kind cluster
+        if: steps.preflight.outputs.ready == 'true'
+        uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          version: v0.33.0
+          cluster_name: gpu-reconcile-dra-combined
+          node_image: kindest/node:v1.35.8@sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0
+          config: deploy/dra/kind-config.yaml
+
+      - name: Run combined DRA conformance
+        if: steps.preflight.outputs.ready == 'true'
+        env:
+          CLUSTER_NAME: gpu-reconcile-dra-combined
+          SKIP_CLUSTER_CREATE: "1"
+        run: |
+          set -o pipefail
+          mkdir -p artifacts/e2e/dra-combined
+          {
+            echo "workflow=dra-combined"
+            echo "commit=${GITHUB_SHA}"
+            echo "run_id=${GITHUB_RUN_ID}"
+            echo "cluster=${CLUSTER_NAME}"
+            echo "started_at=$(date -u +%FT%TZ)"
+          } > artifacts/e2e/dra-combined/metadata.txt
+          bash test/e2e/dra/combined.sh 2>&1 | tee artifacts/e2e/dra-combined/transcript.log
+
+      - name: Collect logs on failure
+        if: failure() && steps.preflight.outputs.ready == 'true'
+        run: |
+          mkdir -p artifacts/e2e/dra-combined
+          {
+            kubectl get pods -A -o wide || true
+            kubectl -n dra-driver logs deployment/admission || true
+            kubectl -n dra-driver logs daemonset/dra-driver || true
+            kubectl -n dra-driver logs job/placement-1 || true
+            kubectl -n dra-driver logs deployment/reservation-controller -c controller || true
+            kubectl -n dra-driver describe pods || true
+            kubectl get resourceclaims -A -o yaml || true
+          } 2>&1 | tee artifacts/e2e/dra-combined/failure-logs.txt
+
+      - name: Upload combined DRA transcript
+        if: always() && steps.preflight.outputs.ready == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kind-dra-combined-transcript
+          path: artifacts/e2e/dra-combined/
           if-no-files-found: error
           retention-days: 14

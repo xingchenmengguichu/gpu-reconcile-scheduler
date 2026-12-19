@@ -240,6 +240,8 @@ func TestUIAssetsAreOfflineAndInjectionSafe(t *testing.T) {
 		"formatWeightSummary", "formatDurationMs", "formatTopology", "formatFormPolicy",
 		"overviewTelemetryState", "overviewInventoryState", "overviewHealth",
 		"has-error", "overviewFormPolicy", "overviewRefreshed",
+		"auto-refresh", "visibilitychange", "stopAutoRefresh", "scheduleAutoRefresh",
+		"flowSectionMeta", "truncated",
 	} {
 		if !strings.Contains(js, required) {
 			t.Errorf("app.js is missing %q", required)

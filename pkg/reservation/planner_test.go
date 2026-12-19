@@ -57,11 +57,13 @@ func TestPlanImmediateAndHoldWindow(t *testing.T) {
 	if b.Placement.CardID != "card-a" {
 		t.Fatalf("tie-break card = %q, want card-a", b.Placement.CardID)
 	}
-	// A future start holds only in the configured pre-start window.
+	// A future start holds only in the configured pre-start window. The
+	// requested lead time is separate from scheduling wait.
 	future := baseOptions(1_000)
 	req := testRequest("r2", 10_000, 2_000)
 	bookings, errs = Plan([]Request{req}, future)
-	if len(errs) != 0 || bookings[0].StartMillis != 10_000 || bookings[0].HoldStartMillis != 9_500 || bookings[0].WaitMillis != 9_000 {
+	if len(errs) != 0 || bookings[0].StartMillis != 10_000 || bookings[0].HoldStartMillis != 9_500 ||
+		bookings[0].RequestedLeadMillis != 9_000 || bookings[0].ScheduledWaitMillis != 0 || bookings[0].WaitMillis != 0 {
 		t.Fatalf("future booking = %+v errs=%v", bookings, errs)
 	}
 }
@@ -72,7 +74,7 @@ func TestPlanWaitsForLeaseReleaseWithKnownDuration(t *testing.T) {
 	opts.Leases = []model.Lease{{
 		ID: "lease-1", Placement: model.Placement{Node: "node-a", CardID: "card-a"},
 		State: model.LeaseActive, StartMillis: 500, ActivationMillis: 500, DurationMillis: 10_000,
-		Slices: 1, MemoryMiB: 4096,
+		HardEndMillis: 10_500, Slices: 1, MemoryMiB: 4096,
 	}}
 	bookings, errs := Plan([]Request{testRequest("r1", 1_000, 2_000)}, opts)
 	if len(errs) != 0 || len(bookings) != 1 {
@@ -128,7 +130,7 @@ func TestPlanExactDeviceAndPartitionSelection(t *testing.T) {
 	}
 	opts.Leases = []model.Lease{{
 		ID: "lease-a", Placement: model.Placement{Node: "node-a", CardID: "card-a"},
-		State: model.LeaseActive, StartMillis: 1_000, DurationMillis: 20_000,
+		State: model.LeaseActive, StartMillis: 1_000, DurationMillis: 20_000, HardEndMillis: 21_000,
 		DeviceID: "node-a/gpu-0", PartitionID: "part-0", Slices: 1, MemoryMiB: 4096,
 	}}
 	bookings, errs := Plan([]Request{testRequest("r1", 1_000, 2_000)}, opts)

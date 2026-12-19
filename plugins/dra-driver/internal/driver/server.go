@@ -18,11 +18,13 @@ import (
 	"log/slog"
 	"os"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/dra"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 	resourceapi "k8s.io/api/resource/v1"
 	drapb "k8s.io/kubelet/pkg/apis/dra/v1"
 )
@@ -43,16 +45,17 @@ type Server struct {
 	// orders.
 	mu sync.Mutex
 
-	driverName  string
-	nodeName    string
-	allocator   *dra.Allocator
-	cdi         *CDIWriter
-	state       *StateStore
-	getClaim    ClaimGetter
-	leaseClient DeviceLeaseClient
-	leaseTenant string
-	claimLeases map[string][]leaseRef
-	log         *slog.Logger
+	driverName   string
+	nodeName     string
+	allocator    *dra.Allocator
+	cdi          *CDIWriter
+	state        *StateStore
+	getClaim     ClaimGetter
+	leaseClient  DeviceLeaseClient
+	leaseTenant  string
+	leaseAttempt uint64
+	claimLeases  map[string][]leaseRef
+	log          *slog.Logger
 	// testAfterAllocate, when non-nil, runs after the per-claim allocations
 	// succeed and before CDI/state persistence while the lifecycle lock is
 	// held. Tests use it to coordinate deterministic Refresh interleavings.
@@ -94,6 +97,7 @@ func (s *Server) NodePrepareResources(ctx context.Context, req *drapb.NodePrepar
 	if req == nil {
 		return resp, nil
 	}
+	s.refreshProtector(ctx)
 	for _, claim := range req.Claims {
 		if claim == nil {
 			continue
@@ -186,6 +190,45 @@ func (s *Server) Recover() error {
 	}
 	if len(entries) == 0 {
 		return nil
+	}
+	entries, err = s.filterRecoverableEntries(entries)
+	if err != nil {
+		return err
+	}
+	if len(entries) == 0 {
+		return nil
+	}
+	if s.leaseClient != nil {
+		hasLease := false
+		for _, entry := range entries {
+			if entry.LeaseID != "" {
+				hasLease = true
+				break
+			}
+		}
+		if hasLease {
+			statuses, err := s.leaseClient.StatusLeases(context.Background())
+			if err != nil {
+				return fmt.Errorf("driver: verify prepared claim leases: %w", err)
+			}
+			byID := make(map[string]model.Lease, len(statuses))
+			for _, lease := range statuses {
+				byID[lease.ID] = lease
+			}
+			for _, entry := range entries {
+				if entry.LeaseID == "" {
+					continue
+				}
+				lease, ok := byID[entry.LeaseID]
+				if !ok || (lease.State != model.LeasePending && lease.State != model.LeaseActive) {
+					state := "missing"
+					if ok {
+						state = string(lease.State)
+					}
+					return fmt.Errorf("driver: prepared claim %s lease %s is %s; refusing to restore device without a live lease", entry.ClaimUID, entry.LeaseID, state)
+				}
+			}
+		}
 	}
 	now := nowMillis()
 	type recoveryGroup struct {
@@ -304,6 +347,17 @@ func (s *Server) prepareClaim(ctx context.Context, kubeClaim *drapb.Claim) *drap
 	if allocation == nil {
 		return &drapb.NodePrepareResourceResponse{Error: fmt.Sprintf("claim %s/%s is not allocated yet", kubeClaim.Namespace, kubeClaim.Name)}
 	}
+	allocationID := ""
+	if s.leaseClient != nil {
+		allocationID = claim.Annotations[annotationAllocationID]
+		if allocationID == "" {
+			return &drapb.NodePrepareResourceResponse{Error: fmt.Sprintf("claim %s/%s is not preallocated by an allocation controller", kubeClaim.Namespace, kubeClaim.Name)}
+		}
+	}
+	requestedSlices, requestedMemory, err := requestedClaimCapacity(claim)
+	if err != nil {
+		return &drapb.NodePrepareResourceResponse{Error: err.Error()}
+	}
 	var results []resourceapi.DeviceRequestAllocationResult
 	for _, result := range allocation.Devices.Results {
 		if result.Driver == s.driverName {
@@ -322,12 +376,17 @@ func (s *Server) prepareClaim(ctx context.Context, kubeClaim *drapb.Claim) *drap
 		seenResult[key] = struct{}{}
 	}
 	podUID := kubeClaim.Uid
+	reservedPods := 0
 	for _, consumer := range claim.Status.ReservedFor {
 		if consumer.Resource == "pods" && consumer.UID != "" {
+			reservedPods++
 			podUID = string(consumer.UID)
-			break
 		}
 	}
+	if s.leaseClient != nil && reservedPods != 1 {
+		return &drapb.NodePrepareResourceResponse{Error: fmt.Sprintf("claim %s/%s must be reserved for exactly one pod, found %d", kubeClaim.Namespace, kubeClaim.Name, reservedPods)}
+	}
+	s.refreshProtectorExcluding(ctx, claim.Namespace+"/"+claim.Name, kubeClaim.Uid, allocationID)
 	now := nowMillis()
 	prepared := make([]PreparedDevice, 0, len(results))
 	allocated := make([]string, 0, len(results))
@@ -341,6 +400,10 @@ func (s *Server) prepareClaim(ctx context.Context, kubeClaim *drapb.Claim) *drap
 		if !ok {
 			s.rollbackPrepare(kubeClaim.Uid, allocated, fresh)
 			return &drapb.NodePrepareResourceResponse{Error: fmt.Sprintf("device %s/%s is not published by this driver", result.Pool, result.Device)}
+		}
+		if requestedSlices > slices || requestedMemory > memoryMiB {
+			s.rollbackPrepare(kubeClaim.Uid, allocated, fresh)
+			return &drapb.NodePrepareResourceResponse{Error: fmt.Sprintf("claim %s/%s requests %d slices/%d MiB but device %s/%s has %d/%d", kubeClaim.Namespace, kubeClaim.Name, requestedSlices, requestedMemory, result.Pool, result.Device, slices, memoryMiB)}
 		}
 		coreClaim := dra.Claim{
 			UID:       kubeClaim.Uid + "/" + result.Device,
@@ -376,7 +439,8 @@ func (s *Server) prepareClaim(ctx context.Context, kubeClaim *drapb.Claim) *drap
 	if s.testAfterAllocate != nil {
 		s.testAfterAllocate()
 	}
-	leaseRefs, err := s.bindClaimLeases(ctx, kubeClaim.Uid, podUID, prepared, fresh)
+	claimID := claim.Namespace + "/" + claim.Name
+	leaseRefs, err := s.bindClaimLeases(ctx, kubeClaim.Uid, claimID, allocationID, podUID, prepared, fresh)
 	if err != nil {
 		s.rollbackPrepare(kubeClaim.Uid, allocated, fresh)
 		return &drapb.NodePrepareResourceResponse{Error: err.Error()}
@@ -483,6 +547,29 @@ func (s *Server) rollbackPrepare(claimUID string, allocated []string, fresh bool
 // capacityOf looks up the capacity and active generation this driver has
 // published for a device. The allocation request is then the full device, so
 // the core's capacity check reduces to identity and exclusivity.
+func requestedClaimCapacity(claim *resourceapi.ResourceClaim) (int, int64, error) {
+	if claim == nil || claim.Annotations == nil {
+		return 0, 0, nil
+	}
+	slicesRaw := claim.Annotations[annotationRequestedSlices]
+	memRaw := claim.Annotations[annotationRequestedMemoryMiB]
+	if slicesRaw == "" && memRaw == "" {
+		return 0, 0, nil
+	}
+	if slicesRaw == "" || memRaw == "" {
+		return 0, 0, fmt.Errorf("claim %s/%s has incomplete requested capacity annotations", claim.Namespace, claim.Name)
+	}
+	slices, err := strconv.Atoi(slicesRaw)
+	if err != nil || slices < 0 {
+		return 0, 0, fmt.Errorf("claim %s/%s has invalid requested slices %q", claim.Namespace, claim.Name, slicesRaw)
+	}
+	memory, err := strconv.ParseInt(memRaw, 10, 64)
+	if err != nil || memory < 0 {
+		return 0, 0, fmt.Errorf("claim %s/%s has invalid requested memory %q", claim.Namespace, claim.Name, memRaw)
+	}
+	return slices, memory, nil
+}
+
 func (s *Server) capacityOf(poolID, deviceID string) (int, int64, int64, bool) {
 	for _, pool := range s.allocator.Pools() {
 		if pool.ID != poolID {

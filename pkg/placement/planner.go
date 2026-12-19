@@ -21,13 +21,28 @@ import (
 // Device is an optional exact allocatable device candidate (DRA device or
 // partition). Empty Devices keeps the legacy card-only placement path.
 type Device struct {
-	PoolID        string
-	DeviceID      string
-	PartitionID   string
-	CardID        string
-	Healthy       bool
-	ReadyAtMillis int64
-	ClaimUID      string
+	PoolID      string
+	DeviceID    string
+	PartitionID string
+	CardID      string
+	// CapacitySlices and CapacityMemoryMiB describe the assignable capacity of
+	// this exact device/partition. Zero means legacy/unbounded metadata and
+	// leaves capacity enforcement to the card-level checks.
+	CapacitySlices    int
+	CapacityMemoryMiB int64
+	Healthy           bool
+	ReadyAtMillis     int64
+	ClaimUID          string
+}
+
+func (d Device) fits(slices int, memoryMiB int64) bool {
+	if d.CapacitySlices > 0 && slices > d.CapacitySlices {
+		return false
+	}
+	if d.CapacityMemoryMiB > 0 && memoryMiB > d.CapacityMemoryMiB {
+		return false
+	}
+	return true
 }
 
 func (d Device) identity() string {
@@ -74,8 +89,8 @@ func (p Planner) Validate() error {
 		return fmt.Errorf("placement: %w", err)
 	}
 	if p.LinkWeight != 0 {
-		if math.IsNaN(p.LinkWeight) || math.IsInf(p.LinkWeight, 0) || p.LinkWeight < 0 {
-			return errors.New("placement: link weight must be finite and >= 0")
+		if math.IsNaN(p.LinkWeight) || math.IsInf(p.LinkWeight, 0) || p.LinkWeight < 0 || p.LinkWeight > 1 {
+			return errors.New("placement: link weight must be finite and in [0,1]")
 		}
 		if p.LinkWeight > 0 {
 			if p.Topology == nil || !p.Topology.Valid() {
@@ -160,9 +175,11 @@ func (p Planner) Decide(nowMillis int64, pod model.Pod, cards []model.Card, leas
 		if l.State != model.LeasePending && l.State != model.LeaseActive {
 			continue
 		}
-		if l.DeviceID != "" {
-			liveDeviceUse[l.DeviceID] = struct{}{}
+		if l.DeviceID == "" {
+			liveDeviceUse["card:"+l.Placement.CardID] = struct{}{}
+			continue
 		}
+		liveDeviceUse[l.DeviceID] = struct{}{}
 		if l.PartitionID != "" {
 			liveDeviceUse["partition:"+l.Placement.CardID+"\x00"+l.PartitionID] = struct{}{}
 		}
@@ -184,7 +201,7 @@ func (p Planner) Decide(nowMillis int64, pod model.Pod, cards []model.Card, leas
 			continue
 		}
 		if len(devices) > 0 {
-			chosen, reason := selectDevice(devicesByCard[card.ID], liveDeviceUse, nowMillis)
+			chosen, reason := selectDevice(devicesByCard[card.ID], liveDeviceUse, nowMillis, pod.Slices, pod.MemoryMiB)
 			if reason != "" {
 				rejected[card.ID] = reason
 				continue
@@ -253,7 +270,10 @@ func (p Planner) Decide(nowMillis int64, pod model.Pod, cards []model.Card, leas
 			continue
 		}
 		link := linkScores[id]
-		combined := base + p.LinkWeight*float64(link)/float64(topology.ScoreMax)*100
+		linkNormalized := float64(link) * 100 / float64(topology.ScoreMax)
+		// LinkWeight is a bounded blend in [0,1], so the combined score stays
+		// on the same 0..100 scale as the base policy score.
+		combined := (1-p.LinkWeight)*base + p.LinkWeight*linkNormalized
 		if !found || combined > best.Score {
 			found = true
 			best = Plan{
@@ -276,18 +296,21 @@ func (p Planner) Decide(nowMillis int64, pod model.Pod, cards []model.Card, leas
 	return best, nil
 }
 
-func selectDevice(devices []Device, live map[string]struct{}, nowMillis int64) (Device, string) {
+func selectDevice(devices []Device, live map[string]struct{}, nowMillis int64, slices int, memoryMiB int64) (Device, string) {
 	if len(devices) == 0 {
 		return Device{}, "device_unavailable"
 	}
 	for _, device := range devices {
-		if !device.Healthy {
+		if !device.Healthy || !device.fits(slices, memoryMiB) {
 			continue
 		}
 		if device.ReadyAtMillis > nowMillis {
 			continue
 		}
 		if device.ClaimUID != "" {
+			continue
+		}
+		if _, used := live["card:"+device.CardID]; used {
 			continue
 		}
 		if _, used := live[device.identity()]; used {

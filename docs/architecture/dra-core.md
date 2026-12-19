@@ -80,8 +80,10 @@ must agree, and capacity/form values are valid. Without a mapping the legacy
 synthetic `gpu-N` behavior and default `pool/device` card IDs are unchanged.
 
 Mapped publishers preserve the card identity through pool replacement and
-publish optional `gpu-reconcile.io/card-id`, `card-uuid`,
-`card-pci-address`, and `form` attributes on ResourceSlice devices. Attribute,
+publish universal `gpu-reconcile.io/type`, `device_id`, `node`, and `card_id`
+attributes plus optional `card_uuid`, `card_pci_address`, `form`, and
+`partition_id` attributes on ResourceSlice devices (Kubernetes requires
+attribute local names to be C identifiers). Attribute,
 identity, form, or capacity changes use the existing device-set comparison to
 bump the pool generation; enabling or changing a mapping requires
 unprepare/drain. A mapped publisher refuses to rebuild a missing ResourceSlice

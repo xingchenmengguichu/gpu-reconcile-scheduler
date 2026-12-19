@@ -23,16 +23,17 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
 
-// ResourceSlice device attributes. Legacy publishers publish only the type
-// attribute; mapped publishers add canonical card identity attributes when the
-// corresponding identity value is present.
+// ResourceSlice device attributes. Exact DRA claim selectors match the driver,
+// node, device identity, and (when present) canonical card/partition identity.
 const (
 	attributeType           = resourceapi.QualifiedName("gpu-reconcile.io/type")
-	attributeCardID         = resourceapi.QualifiedName("gpu-reconcile.io/card-id")
-	attributeCardUUID       = resourceapi.QualifiedName("gpu-reconcile.io/card-uuid")
-	attributeCardPCIAddress = resourceapi.QualifiedName("gpu-reconcile.io/card-pci-address")
+	attributeDeviceID       = resourceapi.QualifiedName("gpu-reconcile.io/device_id")
+	attributeNode           = resourceapi.QualifiedName("gpu-reconcile.io/node")
+	attributeCardID         = resourceapi.QualifiedName("gpu-reconcile.io/card_id")
+	attributeCardUUID       = resourceapi.QualifiedName("gpu-reconcile.io/card_uuid")
+	attributeCardPCIAddress = resourceapi.QualifiedName("gpu-reconcile.io/card_pci_address")
 	attributeForm           = resourceapi.QualifiedName("gpu-reconcile.io/form")
-	attributePartitionID    = resourceapi.QualifiedName("gpu-reconcile.io/partition-id")
+	attributePartitionID    = resourceapi.QualifiedName("gpu-reconcile.io/partition_id")
 )
 
 // SliceSink persists one desired ResourceSlice. Current returns the stored
@@ -112,20 +113,13 @@ func NewPublisher(driverName, nodeName string, count int, deviceMemoryMiB int64,
 	cardDevices := make([]dra.Device, 0, count)
 	for i := 0; i < count; i++ {
 		name := fmt.Sprintf("gpu-%d", i)
-		cardDevices = append(cardDevices, dra.Device{
+		cardDevice := dra.Device{
 			ID:      name,
 			Healthy: true,
 			Card:    model.Card{ID: name, Node: nodeName, MemoryMiB: deviceMemoryMiB, SliceCount: 1},
-		})
-		devices = append(devices, resourceapi.Device{
-			Name: name,
-			Attributes: map[resourceapi.QualifiedName]resourceapi.DeviceAttribute{
-				attributeType: {StringValue: ptrTo("fake-gpu")},
-			},
-			Capacity: map[resourceapi.QualifiedName]resourceapi.DeviceCapacity{
-				resourceapi.QualifiedName("mem"): {Value: *resource.NewQuantity(deviceMemoryMiB*1024*1024, resource.BinarySI)},
-			},
-		})
+		}
+		cardDevices = append(cardDevices, cardDevice)
+		devices = append(devices, sliceDevice(nodeName, cardDevice))
 	}
 	return &Publisher{
 		driverName:  driverName,
@@ -154,7 +148,7 @@ func NewPublisherWithDevices(driverName, nodeName string, cardDevices []dra.Devi
 	sort.SliceStable(copied, func(i, j int) bool { return copied[i].ID < copied[j].ID })
 	devices := make([]resourceapi.Device, 0, len(copied))
 	for _, cardDevice := range copied {
-		devices = append(devices, mappedSliceDevice(cardDevice))
+		devices = append(devices, sliceDevice(nodeName, cardDevice))
 	}
 	return &Publisher{
 		driverName:  driverName,
@@ -169,9 +163,11 @@ func NewPublisherWithDevices(driverName, nodeName string, cardDevices []dra.Devi
 	}
 }
 
-func mappedSliceDevice(device dra.Device) resourceapi.Device {
+func sliceDevice(nodeName string, device dra.Device) resourceapi.Device {
 	attributes := map[resourceapi.QualifiedName]resourceapi.DeviceAttribute{
-		attributeType: {StringValue: ptrTo("fake-gpu")},
+		attributeType:     {StringValue: ptrTo("fake-gpu")},
+		attributeDeviceID: {StringValue: ptrTo(device.ID)},
+		attributeNode:     {StringValue: ptrTo(nodeName)},
 	}
 	if device.Card.ID != "" {
 		attributes[attributeCardID] = resourceapi.DeviceAttribute{StringValue: ptrTo(device.Card.ID)}

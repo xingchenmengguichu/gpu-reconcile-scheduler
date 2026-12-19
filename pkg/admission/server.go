@@ -20,11 +20,14 @@ import (
 
 // ServerOptions configures Run.
 type ServerOptions struct {
-	Addr              string
-	Store             LeaseStore
-	Gate              reconcile.Gate
-	Checker           feasibility.Checker
-	Cards             CardSource
+	Addr    string
+	Store   LeaseStore
+	Gate    reconcile.Gate
+	Checker feasibility.Checker
+	Cards   CardSource
+	// Devices optionally supplies the exact DRA device/partition inventory
+	// required for requests that carry device_id or partition_id.
+	Devices           DeviceSource
 	AllowRequestCards bool
 	// Ownership optionally enforces the static ownership manifest for new
 	// creates. It is mutually exclusive with AllowRequestCards and validated
@@ -324,6 +327,7 @@ func Run(ctx context.Context, opts ServerOptions) error {
 		Gate:              opts.Gate,
 		Checker:           opts.Checker,
 		Cards:             opts.Cards,
+		Devices:           opts.Devices,
 		AllowRequestCards: opts.AllowRequestCards,
 		Ownership:         opts.Ownership,
 		Token:             opts.Token,

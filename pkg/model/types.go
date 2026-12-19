@@ -118,6 +118,34 @@ type Lease struct {
 	// or partition identity. Empty means a legacy card-level lease.
 	DeviceID    string `json:"device_id,omitempty"`
 	PartitionID string `json:"partition_id,omitempty"`
+	// ClaimID optionally binds a preallocated DRA lease to a ResourceClaim
+	// identity ("namespace/name"). The DRA driver matches it during prepare
+	// instead of creating a new lease.
+	ClaimID string `json:"claim_id,omitempty"`
+	// AllocationID is the stable controller intent identity that owns this
+	// lease across restarts. It is immutable after creation and prevents a
+	// preallocation lease from being confused with another booking that reuses
+	// the same names.
+	AllocationID string `json:"allocation_id,omitempty"`
+	// ClaimUID is the exact Kubernetes ResourceClaim UID bound after the claim
+	// is created. A claim name alone is never sufficient to adopt a lease.
+	ClaimUID string `json:"claim_uid,omitempty"`
+	// HardEndMillis is the enforceable end of the occupancy when the workload
+	// has a real deadline (for example the managed Pod activeDeadlineSeconds).
+	// Zero means the lease has no enforceable hard end and active occupancy
+	// must not be projected away by the planner.
+	HardEndMillis int64 `json:"hard_end_millis,omitempty"`
+	// Source optionally identifies the lifecycle owner that created the lease
+	// (for example "dra" or "reservation"). It scopes terminal transitions:
+	// the DRA driver owns unprepare completion for "dra" leases. Empty is a
+	// legacy scheduler/controller lease.
+	Source string `json:"source,omitempty"`
+	// ScheduledStartMillis and ScheduledEndMillis carry the planned reservation
+	// window. A pending reservation hold occupies capacity from StartMillis
+	// (hold time) through ScheduledEndMillis, and may activate at
+	// ScheduledStartMillis. Zero keeps legacy immediate-lease timing.
+	ScheduledStartMillis int64 `json:"scheduled_start_millis,omitempty"`
+	ScheduledEndMillis   int64 `json:"scheduled_end_millis,omitempty"`
 	// ActivationMillis records when a pending lease became active. It is zero
 	// for pending leases and for legacy active leases that predate the field;
 	// readers fall back to StartMillis for those legacy records.

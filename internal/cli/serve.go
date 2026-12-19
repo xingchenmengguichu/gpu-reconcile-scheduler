@@ -13,6 +13,7 @@ import (
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/admission"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/cardownership"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/dra"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/feasibility"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/lease"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/reconcile"
@@ -27,6 +28,7 @@ func runServe(args []string, stderr io.Writer) int {
 	snapshotDir := fs.String("telemetry-dir", "", "directory of trusted *.json telemetry snapshots")
 	allowRequestCards := fs.Bool("allow-request-cards", false, "UNSAFE: accept cards from request bodies (trusted controller dev mode)")
 	ownershipFile := fs.String("ownership-file", "", "strict JSON card ownership manifest; new admissions require owner=lease cards with matching node/card_id/UUID/PCI identity (incompatible with -allow-request-cards)")
+	deviceMapFile := fs.String("device-map", "", "optional strict DRA device mapping file supplying exact device/partition bindings for device_id requests")
 	margin := fs.Int64("margin-mib", 512, "reconciliation margin in MiB")
 	maxAge := fs.Duration("max-age", 10*time.Second, "maximum telemetry sample age; zero disables")
 	formPolicy := fs.String("form-policy", "", "card form policy: legacy (default) or strict")
@@ -64,6 +66,7 @@ func runServe(args []string, stderr io.Writer) int {
 	*auditLog = cleanCLIPath(*auditLog)
 	*authConfig = cleanCLIPath(*authConfig)
 	*ownershipFile = cleanCLIPath(*ownershipFile)
+	*deviceMapFile = cleanCLIPath(*deviceMapFile)
 	*tlsCert = cleanCLIPath(*tlsCert)
 	*tlsKey = cleanCLIPath(*tlsKey)
 	*clientCA = cleanCLIPath(*clientCA)
@@ -181,6 +184,26 @@ func runServe(args []string, stderr io.Writer) int {
 		}
 		ownership = loaded
 	}
+	var devices admission.DeviceSource
+	if *deviceMapFile != "" {
+		mappings, err := dra.LoadCardMappings(*deviceMapFile)
+		if err != nil {
+			fmt.Fprintf(stderr, "serve: device map: %v\n", err)
+			return 1
+		}
+		bindings := make([]admission.DeviceBinding, 0, len(mappings.Mappings()))
+		for _, mapping := range mappings.Mappings() {
+			bindings = append(bindings, admission.DeviceBinding{
+				PoolID: mapping.Pool, DeviceID: mapping.Device, CardID: mapping.CardID, PartitionID: mapping.PartitionID,
+				Slices: mapping.SliceCount, MemoryMiB: mapping.MemoryMiB,
+			})
+		}
+		if err := admission.ValidateDeviceBindings(bindings); err != nil {
+			fmt.Fprintf(stderr, "serve: device map: %v\n", err)
+			return 1
+		}
+		devices = admission.StaticDeviceSource(bindings)
+	}
 	if rateLimit.Enabled() && *authToken == "" && len(callers) == 0 {
 		fmt.Fprintln(stderr, "serve: -rate-limit-per-second/-rate-limit-burst requires -auth-token or -auth-config")
 		return 2
@@ -215,6 +238,7 @@ func runServe(args []string, stderr io.Writer) int {
 		Gate:              reconcile.Gate{MarginMiB: *margin, MaxAgeMillis: maxAge.Milliseconds()},
 		Checker:           feasibility.Checker{FormPolicy: formPolicyValue},
 		Cards:             cards,
+		Devices:           devices,
 		AllowRequestCards: *allowRequestCards,
 		Ownership:         ownership,
 		Token:             *authToken,

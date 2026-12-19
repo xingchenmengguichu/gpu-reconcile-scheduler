@@ -10,6 +10,7 @@ import (
 
 func TestLeaseMetadataRoundTripInStatusAndLiveLeases(t *testing.T) {
 	handler, _ := newTestHandler(t, "")
+	handler.devices = StaticDeviceSource{{PoolID: "node-a", DeviceID: "gpu-0", CardID: "card-a", PartitionID: "part-0"}}
 	mux := handler.Mux()
 	rec := doJSON(t, mux, http.MethodPost, "/reserve", AdmitRequest{
 		Pod: protocol.Pod{

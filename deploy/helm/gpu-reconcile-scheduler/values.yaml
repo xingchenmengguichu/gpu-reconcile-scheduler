@@ -335,6 +335,53 @@ collector:
       cpu: 200m
       memory: 128Mi
 
+# Optional reservation and DRA preallocation controller. Single writer, one
+# replica with Recreate, state on a ReadWriteOnce volume. It requires mounted
+# telemetry/topology/device-map files and admission; this chart does not create
+# those files. SMTP credentials should be supplied through an existing Secret
+# mounted via reservationController.extraEnvFrom; no secret is rendered here.
+reservationController:
+  enabled: false
+  image:
+    repository: ""
+    tag: ""
+    pullPolicy: IfNotPresent
+  namespace: default
+  createWorkloads: false
+  driverName: dra.gpu-reconcile.io
+  deviceClass: gpu-reconcile
+  admissionURL: ""
+  admissionTokenEnv: ADMISSION_TOKEN
+  admissionExistingSecret: ""
+  admissionTokenKey: token
+  interval: 5s
+  holdBefore: 5m
+  reminderLead: 10m
+  metricsPort: 9092
+  persistence:
+    existingClaim: ""
+    mountPath: /var/lib/gpu-reconcile/reservation
+    size: 1Gi
+    storageClassName: ""
+    keepOnUninstall: true
+  queueFile: /var/lib/gpu-reconcile/reservation/reservations.json
+  notificationsFile: /var/lib/gpu-reconcile/reservation/notifications.json
+  telemetrySnapshot: /var/lib/gpu-reconcile/reservation/telemetry.json
+  topologyFile: /var/lib/gpu-reconcile/reservation/topology.json
+  deviceMapFile: /var/lib/gpu-reconcile/reservation/devices.json
+  extraArgs: []
+  extraEnvFrom: []
+  extraEnv: []
+  extraVolumes: []
+  extraVolumeMounts: []
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 250m
+      memory: 128Mi
+
 # Extra volumes and mounts for the telemetry snapshot or a TLS sidecar.
 extraVolumes: []
 extraVolumeMounts: []

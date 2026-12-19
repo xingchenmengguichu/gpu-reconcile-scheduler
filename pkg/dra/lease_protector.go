@@ -16,19 +16,27 @@ type LeaseProtector struct {
 	// DevicePartitions maps device ID (and optionally pool/device) to partition
 	// ID for partition-level lease matching.
 	DevicePartitions map[string]string
-	Leases           []model.Lease
+	// QualifiedIDs maps allocator device IDs (for example "gpu-0") to their
+	// canonical lease identity ("node-a/gpu-0"). Admission leases store the
+	// qualified form; the allocator queries with the unqualified device ID.
+	QualifiedIDs map[string]string
+	Leases       []model.Lease
 }
 
 // InUse reports whether the device is blocked by a pending or active lease.
 func (p LeaseProtector) InUse(deviceID string) bool {
 	cardID := p.DeviceCards[deviceID]
 	partitionID := p.DevicePartitions[deviceID]
+	qualified := deviceID
+	if p.QualifiedIDs != nil && p.QualifiedIDs[deviceID] != "" {
+		qualified = p.QualifiedIDs[deviceID]
+	}
 	for _, lease := range p.Leases {
 		if lease.State != model.LeasePending && lease.State != model.LeaseActive {
 			continue
 		}
 		if lease.DeviceID != "" {
-			if lease.DeviceID == deviceID {
+			if lease.DeviceID == deviceID || lease.DeviceID == qualified {
 				return true
 			}
 			if lease.PartitionID != "" && partitionID != "" && lease.PartitionID == partitionID &&
