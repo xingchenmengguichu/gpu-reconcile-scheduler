@@ -30,6 +30,7 @@ const (
 	EventHoldOK    EventKind = "reservation_hold_succeeded"
 	EventHoldFail  EventKind = "reservation_hold_failed"
 	EventCancelled EventKind = "reservation_cancelled"
+	EventCompleted EventKind = "reservation_completed"
 	EventRejected  EventKind = "reservation_rejected"
 )
 
@@ -122,6 +123,9 @@ func (q *Queue) AddRequest(req Request) error {
 			return fmt.Errorf("%w: duplicate request %q", ErrInvalidRequest, req.ID)
 		}
 	}
+	if existing, ok := q.bookings[req.ID]; ok && existing.RequestID != "" {
+		return fmt.Errorf("%w: duplicate request %q", ErrInvalidRequest, req.ID)
+	}
 	q.requests = append(q.requests, req)
 	if err := q.saveLocked(); err != nil {
 		q.requests = q.requests[:len(q.requests)-1]
@@ -190,9 +194,11 @@ func (q *Queue) ReplanSafe(opts Options) ([]Booking, []Event, error) {
 		pendingRequests = append(pendingRequests, req)
 	}
 	bookings, planErrs := Plan(pendingRequests, planOpts)
-	next := make(map[string]Booking, len(bookings))
+	next := make(map[string]Booking, len(bookings)+len(q.bookings))
 	for id, booking := range q.bookings {
-		if booking.State == "held" || booking.State == "active" {
+		// Preserve terminal history for operator feedback; Replan only
+		// recomputes planned bookings.
+		if booking.State != "planned" {
 			next[id] = booking
 		}
 	}

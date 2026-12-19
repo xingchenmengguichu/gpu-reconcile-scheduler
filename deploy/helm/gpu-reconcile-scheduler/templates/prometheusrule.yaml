@@ -101,4 +101,47 @@ spec:
             description: Prometheus has failed to scrape the extender for 5 minutes.
             runbook_url: https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#extenderdown
     {{- end }}
+    - name: gpu-reconcile-reservation
+      interval: 30s
+      rules:
+        - alert: ReservationControllerDown
+          expr: up{job="reservation-controller"} == 0
+          for: 5m
+          labels:
+            severity: critical
+            component: reservation
+          annotations:
+            summary: Reservation controller scrape target is down
+            description: Prometheus has failed to scrape reservation-controller for 5 minutes.
+            runbook_url: https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#reservationcontrollerdown
+        - alert: ReservationHoldFailure
+          expr: sum(increase(reservation_hold_total{outcome="failed"}[10m])) > 0
+          for: 5m
+          labels:
+            severity: warning
+            component: reservation
+          annotations:
+            summary: Reservation hold attempts are failing
+            description: Admission rejected at least one reservation hold in the last 10 minutes.
+            runbook_url: https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#reservationholdfailure
+        - alert: ReservationNotificationDeadLetter
+          expr: max(notification_outbox_messages{state="failed"}) > 0
+          for: 10m
+          labels:
+            severity: warning
+            component: reservation
+          annotations:
+            summary: Reservation notification outbox has failed messages
+            description: At least one notification exhausted its retry attempts.
+            runbook_url: https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#reservationnotificationdeadletter
+        - alert: ReservationWaitHigh
+          expr: max(reservation_queue_max_wait_millis) > 300000
+          for: 10m
+          labels:
+            severity: warning
+            component: reservation
+          annotations:
+            summary: Reservation scheduling wait exceeds five minutes
+            description: At least one queued reservation has an estimated scheduling wait above five minutes.
+            runbook_url: https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#reservationwaithigh
 {{- end }}

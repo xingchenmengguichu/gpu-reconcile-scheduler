@@ -26,8 +26,8 @@ closure work are in [ADR 0012](../adr/0012-end-to-end-closure.md).
 | Scheduler/plugin binding | Standard kube-scheduler + `/extender/{filter,prioritize,preempt}` in kind; adapter hooks in tagged tests; DRA default scheduler in DRA kind tests | Node-level filter/prioritize passes kind e2e; tagged adapter tests cover hook lifecycle; DRA single/two-node kind tests use the real DRA path | Standard extender returns only node names/scores. Adapter DRA-claim pods pass through unmanaged and there is no real kube-scheduler runtime/registration. DRA claims have no exact device selectors, so the scheduler can choose any device; no combined admission+DRA+controller kind run exists. |
 | Device and slice/partition binding | `plugins/dra-driver` with `pkg/dra`; DRA kind tests; driver admission tests; multi-partition mapping tests | A real kubelet DRA driver publishes ResourceSlices, prepares claims, writes CDI, journals prepared state, and can verify/activate exact-device leases; mapping now allows multiple partitions per canonical card | Driver still publishes synthetic whole devices by default; there is no synthetic multi-partition workload/kind test, no MIG discovery, and no exact-device `ResourceClaim` selector path. `LeaseProtector` is refreshed locally but not yet used by the preallocation path. |
 | Completion and reclaim | Admission reclaim loop; `pkg/leaseagent`; `cmd/lease-controller`; DRA unprepare; local adapter helpers | Idle leases expire after a fixed window; pod observations produce heartbeat/complete/abort with grace/retries; DRA driver completes/aborts leases on unprepare | `lease-controller` is not built/deployed/wired to DRA or reservation controllers; generic complete/abort on pod terminal state must not terminate DRA leases before unprepare (now guarded by source), and there is no combined lifecycle kind test. |
-| Reservation time, wait, and idle reduction | `pkg/reservation` planner/queue; `pkg/placement.PlanWindows`; `pkg/notify`; `flow` simulation | Planner shares the placement kernel and computes earliest starts, hold windows, and idle-gap backfill; holds carry scheduled start/end so lease occupancy uses the planned window; held booking+live lease dedupe, hold-failure auto-replan, rejection events, cancel+unreserve, persistent errors, separated lead/wait/gap fields, and deterministic backfill-vs-baseline wait/idle tests exist | No runtime reservation/notification controller calls `Replan`/`HoldDue`/activation/reminders; outbox/SMTP hardening and operational alert wiring remain; the flow does not yet include hold failure/backfill baseline/multi-node scenarios (Flow v2). |
-| Operator panel and alerts | `/ui` and `/admin/overview` Scheduling flow card in `pkg/extender`; Prometheus rules/Alertmanager webhook sink | Console config UI and read-only flow card exist; flow data sources/tests exist in the synthetic flow; role/degraded-state/privacy checks exist for the core console | Queue/outbox files have no shipped producer; no reservation/hold/notification metrics or alert rules; card is manual-refresh, reads static/truncated data, has stale wait/stale-card/cap bugs and no flow UI tests; email is not wired to operational alerts. |
+| Reservation time, wait, and idle reduction | `pkg/reservation` planner/queue; `pkg/placement.PlanWindows`; `pkg/notify`; `reservation-controller`; `flow` simulation | Planner shares the placement kernel and computes earliest starts, hold windows, and idle-gap backfill; holds carry scheduled start/end so lease occupancy uses the planned window; held booking+live lease dedupe, hold-failure auto-replan, rejection events, cancel+unreserve, persistent errors, separated lead/wait/gap fields, and deterministic backfill-vs-baseline wait/idle tests exist; `reservation-controller` drives replan/hold/activate/reminders/terminal sync with writer locks, hardened outbox/SMTP secret loading, and loopback admission HTTP + loopback SMTP tests | The controller is a single-host local binary not deployed by the Helm chart; external SMTP/Alertmanager email delivery remains owner-gated; the flow does not yet include hold failure/backfill baseline/multi-node scenarios (Flow v2). |
+| Operator panel and alerts | `/ui` and `/admin/overview` Scheduling flow card in `pkg/extender`; Prometheus rules/Alertmanager webhook sink; `reservation-controller` metrics | Console config UI and read-only flow card compute gate-policy staleness, prioritize live leases, return total counts/truncation flags, compute live wait, show hold/device/partition/sent/error, cap/redact source reads, and auto-refresh overview only while connected/enabled/visible with cancellation on hide/disconnect/unload/401; reservation/outbox metrics, Prometheus/chart alerts, dashboard panels, runbook, and viewer/degraded/privacy tests exist | The flow card remains an operator read-only view without per-tenant filtering; the chart includes rules but not a controller Deployment/ServiceMonitor; operational alerts are not wired to Alertmanager-to-email configuration in this repo. |
 | Unified local simulation | `sim`, `flow`, replay, local smoke, kind DRA/extender tests | `flow` runs a deterministic timeline over placement, loopback admission, DRA allocator, reservations, notifications, lifecycle actions, and panel overview | `flow` is a two-card happy path: no multi-node/link effect, no stale/gap replan, no hold failure/backfill baseline, no real driver/CDI, no SMTP, no real Pod/node binding; it checks counts rather than cross-source invariants. |
 
 ## Target flow and single sources of truth
@@ -117,11 +117,20 @@ Post-audit waves (2026-12-19):
   deterministic wait/idle baseline tests. The flow transcript now shows
   `lead=10000 wait=0` for the future booking and asserts the lease scheduled
   window through activation.
-- Still open for the next wave: runtime reservation/notification controller,
-  SMTP/outbox hardening, reservation metrics/alert rules/panel correctness,
-  placement/claim preallocation with exact `ResourceClaim` selectors, combined
-  kind validation, and Flow v2 (multi-node link effect, stale/gap replan, hold
-  failure/backfill baseline, real driver/CDI, loopback SMTP).
+- [ADR 0015](../adr/0015-reservation-controller-notification-hardening-and-panel.md)
+  adds the single-host `reservation-controller` (replan/hold/activation/
+  reminders/terminal sync), writer locks, outbox cancel/prune/context-safe
+  retries and secret-file SMTP loading, reservation/outbox metrics, alert rules,
+  Operations dashboard panels, runbook, and the corrected auto-refreshing
+  read-only flow panel with size caps/path redaction/truncation flags. Local
+  evidence is recorded in
+  [reservation-controller-local.md](../../evidence/reservation-controller-local.md).
+- Still open for the next wave: placement/claim preallocation with exact
+  `ResourceClaim` selectors and a runtime placement/claim controller, combined
+  kind validation (admission + DRA driver + controller), Flow v2 (multi-node
+  link effect, stale/gap replan, hold failure/backfill baseline, real
+  driver/CDI, loopback SMTP through the controller), chart deployment of the
+  controllers, and owner-gated real SMTP/GPU/cluster evidence.
 
 ## Boundaries
 

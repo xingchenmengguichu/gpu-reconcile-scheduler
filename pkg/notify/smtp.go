@@ -46,6 +46,11 @@ func NewSMTPSender(cfg SMTPConfig) (*SMTPSender, error) {
 		}
 		cfg.Host = host
 	}
+	if cfg.TLS != nil && cfg.TLS.ServerName == "" {
+		clone := cfg.TLS.Clone()
+		clone.ServerName = cfg.Host
+		cfg.TLS = clone
+	}
 	return &SMTPSender{cfg: cfg}, nil
 }
 

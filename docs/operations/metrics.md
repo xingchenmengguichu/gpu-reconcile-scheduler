@@ -53,6 +53,28 @@ The per-card gauges (`reconcile_gap_mib`, `directory_stale_cards`) are reset at 
 
 These metrics describe one process. The file backend remains single-writer; the optional etcd backend adds election-based ownership and fencing but the metrics do not themselves imply high availability or an SLA. `GET /live-leases` is read-only, returns only pending/active summaries to full-visibility credentials, and does not add a separate gauge; adapter hydration is advisory and commit-time store checks remain authoritative. The Helm chart's PrometheusRule is mode-aware: admission mode renders `AdmissionDown`, `AdmissionNotReady`, and `AdmissionErrorRateHigh` against the `admission` job, while extender mode keeps the reconcile/extender rules; both modes render the five `scheduler:*` recording rules used by the shipped dashboards. The Operations dashboard includes an admission service row (up/ready, request rate, error ratio, latency, leases by state, errors by code); the panels show no data when only the extender is deployed.
 
+## Reservation controller and notification metrics
+
+`reservation-controller` (nested module command `plugins/kube-scheduler/cmd/reservation-controller`) is a single-host local controller with `-metrics-addr` exposing `/metrics` and `/healthz`. It takes same-host writer locks for the reservation queue and notification outbox, reloads telemetry each pass, replans, holds/activates leases, sends reminders, and flushes the outbox. The Helm chart does not deploy this binary yet; the chart PrometheusRule includes its alerts so a separately deployed controller is covered, and the binary remains a local boundary rather than an HA service.
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `reservation_queue_requests` | gauge | none | Queued reservation requests in the latest pass |
+| `reservation_bookings` | gauge | `state` | Bookings by state (`planned`, `held`, `active`, `completed`, `cancelled`) |
+| `reservation_queue_max_wait_millis` | gauge | none | Largest scheduled wait among current bookings |
+| `reservation_queue_max_idle_gap_millis` | gauge | none | Largest idle-gap backfill among current bookings |
+| `reservation_hold_total` | counter | `outcome` | Hold attempts (`ok`, `failed`) |
+| `reservation_events_total` | counter | `kind` | Reservation lifecycle events produced by controller passes |
+| `reservation_activation_total` | counter | `outcome` | Pending-to-active activation outcomes (`ok`, `error`, `unexpected_state`) |
+| `reservation_reminders_total` | counter | `outcome` | Pre-start reminders queued (`queued`) |
+| `reservation_lease_terminal_total` | counter | `state` | Held/active bookings synchronized from terminal/missing leases |
+| `notification_outbox_messages` | gauge | `state` | Outbox messages by state (`queued`, `sent`, `dry_run`, `failed`, `cancelled`) |
+| `notification_delivery_total` | counter | `outcome` | Delivery attempts (`sent`, `dry_run`, `failed`) |
+| `reservation_controller_errors_total` | counter | `operation` | Controller pass errors by operation |
+| `reservation_controller_reconcile_total` | counter | `outcome` | Completed controller passes |
+
+The lease lifecycle controller (`cmd/lease-controller`) also publishes `lease_controller_reconcile_total{outcome}`, `lease_controller_actions_total{action,outcome}`, and `lease_controller_errors_total{operation}` on its `-metrics-addr`. These local controllers are single-host processes without leader election; metrics describe one process and do not imply HA.
+
 ## Core metrics
 
 The reference extender does not own leases or the fairness ledger. The reference core exporter (`gpu-reconcile-scheduler exporter`) publishes these metrics from a deterministic scenario; a production adapter replaces it. The governance dashboard uses them.

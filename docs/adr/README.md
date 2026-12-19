@@ -20,6 +20,7 @@ An Architecture Decision Record (ADR) records a decision that changes an interfa
 | [0012](0012-end-to-end-closure.md) | End-to-end closure: DRA-first binding, lease authority, and reservation holds | Accepted |
 | [0013](0013-device-authority-ownership-and-dra-lease-contract.md) | Device authority, ownership capability, partition identity, and DRA lease contracts | Accepted |
 | [0014](0014-shared-placement-window-and-reservation-semantics.md) | Shared placement window kernel and reservation time semantics | Accepted |
+| [0015](0015-reservation-controller-notification-hardening-and-panel.md) | Reservation controller, notification hardening, and read-only flow panel | Accepted |
 
 ## Format
 

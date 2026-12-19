@@ -16,13 +16,14 @@ func buildFlowConfig(admissionURL, tokenEnv, caFile string, timeout time.Duratio
 	if admissionURL == "" && reservations == "" && notifications == "" && topologyFile == "" {
 		return nil, nil
 	}
+	if timeout <= 0 {
+		return nil, fmt.Errorf("extender: -flow-admission-timeout must be > 0")
+	}
 	cfg := &extender.FlowConfig{
 		ReservationFile: reservations, NotificationFile: notifications, TopologyFile: topologyFile,
+		Timeout: timeout,
 	}
 	if admissionURL != "" {
-		if timeout <= 0 {
-			return nil, fmt.Errorf("extender: -flow-admission-timeout must be > 0")
-		}
 		transport := http.DefaultTransport.(*http.Transport).Clone()
 		if caFile != "" {
 			pemData, err := os.ReadFile(caFile)

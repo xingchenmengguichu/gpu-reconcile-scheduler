@@ -187,3 +187,55 @@ fixed trace.
 1. Compare the instantaneous and cumulative shares for the same arrivals.
 2. Check the target shares and the demand trace.
 3. Do not change the target to clear the alert.
+
+## ReservationControllerDown
+
+Prometheus has not scraped `reservation-controller` for five minutes.
+
+1. Confirm the process is running and its `-metrics-addr` is reachable.
+2. Check the controller logs for queue/outbox writer-lock conflicts or invalid
+   telemetry snapshots. A second controller on the same files fails closed.
+3. Check `/healthz` and `/metrics` on the controller listener.
+4. Do not delete the queue or outbox file to recover; inspect its JSON state
+   and restart one controller writer.
+
+## ReservationHoldFailure
+
+Admission rejected a reservation hold in the last ten minutes. The controller
+replans automatically after a failed hold.
+
+1. Check `reservation_hold_total{outcome="failed"}` and controller logs for the
+   admission error class (conflict, stale gate, ownership, or invalid device).
+2. Compare the admission service's card snapshot and device inventory with the
+   controller's `-telemetry-snapshot` and `-device-map`.
+3. Inspect `/status` on admission for live leases competing for the same card,
+   device, or partition.
+4. If the conflict is expected, let the queue replan; otherwise refresh
+   telemetry or fix the stale controller inputs.
+
+## ReservationNotificationDeadLetter
+
+The outbox has messages in `failed` state after exhausting retries.
+
+1. Inspect the outbox JSON states without copying recipient addresses into
+   tickets or logs.
+2. Check SMTP connectivity, STARTTLS certificate/CA (`-smtp-ca`), and credential
+   environment variables or the secret file; never print the password.
+3. With `-smtp-addr` empty, delivery is dry-run; `dry_run` messages are not
+   failures.
+4. Correct the SMTP setup and enqueue/requeue by restarting with a fresh event
+   or use the controller's outbox tooling; failed IDs are not automatically
+   resent.
+
+## ReservationWaitHigh
+
+A queued reservation has an estimated scheduling wait above five minutes for
+ten minutes.
+
+1. Check `reservation_queue_max_wait_millis`, `reservation_bookings` by state,
+   and the admission live leases.
+2. Verify the telemetry snapshot is fresh; stale cards are rejected by the gate.
+3. Look for held leases that should have activated or completed and check
+   `lease_controller_actions_total` / admission lease state.
+4. Confirm held windows are not blocking earlier gaps; the shared placement
+   kernel backfills idle gaps before a future hold window.

@@ -28,6 +28,7 @@
 - [`docs/adr/0012-end-to-end-closure.md`](adr/0012-end-to-end-closure.md)
 - [`docs/adr/0013-device-authority-ownership-and-dra-lease-contract.md`](adr/0013-device-authority-ownership-and-dra-lease-contract.md)
 - [`docs/adr/0014-shared-placement-window-and-reservation-semantics.md`](adr/0014-shared-placement-window-and-reservation-semantics.md)
+- [`docs/adr/0015-reservation-controller-notification-hardening-and-panel.md`](adr/0015-reservation-controller-notification-hardening-and-panel.md)
 - [`docs/adr/README.md`](adr/README.md)
 - [`docs/adr/template.md`](adr/template.md)
 
@@ -130,6 +131,7 @@
 - [`evidence/etcd-ha.md`](../evidence/etcd-ha.md)
 - [`evidence/eviction-kind.md`](../evidence/eviction-kind.md)
 - [`evidence/full-flow-local.md`](../evidence/full-flow-local.md)
+- [`evidence/reservation-controller-local.md`](../evidence/reservation-controller-local.md)
 - [`evidence/governance-ledger.md`](../evidence/governance-ledger.md)
 - [`evidence/idle-reclaim.md`](../evidence/idle-reclaim.md)
 - [`evidence/interference-placement.md`](../evidence/interference-placement.md)

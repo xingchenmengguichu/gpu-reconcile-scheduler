@@ -126,6 +126,7 @@ nav:
           - "0012: End-to-end closure: DRA-first binding, lease authority, and reservation holds": docs/adr/0012-end-to-end-closure.md
           - "0013: Device authority, ownership capability, partition identity, and DRA lease contracts": docs/adr/0013-device-authority-ownership-and-dra-lease-contract.md
           - "0014: Shared placement window kernel and reservation time semantics": docs/adr/0014-shared-placement-window-and-reservation-semantics.md
+          - "0015: Reservation controller, notification hardening, and read-only flow panel": docs/adr/0015-reservation-controller-notification-hardening-and-panel.md
           - "Architecture decisions": docs/adr/README.md
           - "NNNN: Short decision title": docs/adr/template.md
   - Evidence:
@@ -142,6 +143,7 @@ nav:
       - "etcd transactional lease backend — local evidence": evidence/etcd-ha.md
       - "Eviction API kind smoke": evidence/eviction-kind.md
       - "Local full-flow closure": evidence/full-flow-local.md
+      - "Reservation controller and notification local evidence": evidence/reservation-controller-local.md
       - "Cumulative fairness ledger": evidence/governance-ledger.md
       - "Idle occupancy and reclaim": evidence/idle-reclaim.md
       - "Interference-aware placement": evidence/interference-placement.md

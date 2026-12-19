@@ -6,6 +6,7 @@
   const MAX_REASON_LENGTH = 200;
   const MAX_OVERVIEW_VALUE_LENGTH = 200;
   const REQUEST_TIMEOUT_MS = 15000;
+  const AUTO_REFRESH_INTERVAL_MS = 15000;
 
   const dom = {
     status: document.getElementById("status"),
@@ -16,6 +17,7 @@
     disconnect: document.getElementById("disconnect"),
     overviewCard: document.getElementById("overview-card"),
     refreshStatus: document.getElementById("refresh-status"),
+    autoRefresh: document.getElementById("auto-refresh"),
     accessBadge: document.getElementById("access-badge"),
     overviewRefreshed: document.getElementById("overview-refreshed"),
     settingsForm: document.getElementById("settings-form"),
@@ -99,6 +101,9 @@
   let loadController = null;
   let loadSeq = 0;
   let statusController = null;
+  let autoRefreshEnabled = true;
+  let autoRefreshTimer = null;
+  let autoRefreshController = null;
   let canWrite = true;
   let accessKnown = false;
   let accessRole = "";
@@ -364,6 +369,7 @@
     dom.reload.textContent = busy === "loading" && connected ? "Reloading..." : "Reload";
     dom.refreshStatus.disabled = !connected || locked;
     dom.refreshStatus.textContent = refreshing ? "Refreshing..." : "Refresh status";
+    if (dom.autoRefresh) dom.autoRefresh.disabled = !connected;
     dom.token.disabled = Boolean(busy);
     dom.fields.disabled = !connected || !canWrite || Boolean(busy);
     dom.settingsForm.setAttribute("aria-busy", busy ? "true" : "false");
@@ -813,17 +819,25 @@
     body.appendChild(row);
   }
 
+  function flowSectionMeta(shown, total, label) {
+    const count = Number.isFinite(Number(total)) ? Number(total) : shown;
+    if (count > shown) return "showing " + shown + " of " + count + " " + label;
+    return count + " " + label;
+  }
+
   function renderFlow(flow) {
     resetFlow();
     if (!flow || typeof flow !== "object") return;
     dom.flowCard.hidden = false;
     const counts = flow.counts && typeof flow.counts === "object" ? flow.counts : {};
+    const truncated = flow.truncated && typeof flow.truncated === "object" ? flow.truncated : {};
     const state = flow.state ? String(flow.state) : "unknown";
     dom.flowState.textContent = "State: " + state +
       " · cards " + display(counts.cards || 0) +
       " · leases " + display(counts.leases || 0) + " (active " + display(counts.active_leases || 0) + ")" +
       " · reservations " + display(counts.reservations || 0) +
-      " · notifications " + display(counts.notifications || 0);
+      " · notifications " + display(counts.notifications || 0) +
+      (truncated.cards || truncated.leases || truncated.reservations || truncated.notifications ? " · truncated" : "");
     dom.flowUpdated.textContent = flow.updated_at_millis ? "Updated " + flowTime(flow.updated_at_millis) : "Read-only";
     setOverviewError(dom.flowError, flow.last_error ? truncateText(String(flow.last_error), MAX_ERROR_LENGTH) : "");
     const topology = flow.topology && typeof flow.topology === "object" ? flow.topology : null;
@@ -842,19 +856,19 @@
     const cards = Array.isArray(flow.cards) ? flow.cards : [];
     if (cards.length > 0) {
       dom.flowCardsBlock.hidden = false;
-      dom.flowCardsMeta.textContent = cards.length + " card(s)";
+      dom.flowCardsMeta.textContent = flowSectionMeta(Math.min(cards.length, 64), counts.cards || cards.length, "card(s)");
       for (const card of cards.slice(0, 64)) {
         appendFlowRow(dom.flowCards, [
           card.id, card.node, (card.used_slices || 0) + "/" + (card.slice_count || 0),
           (card.declared_free_mib || 0) + " MiB", (card.measured_free_mib || 0) + " MiB",
-          (card.gap_mib || 0) + " MiB", card.stale ? "stale" : "fresh"
+          (card.gap_mib || 0) + " MiB", flowTime(card.measured_at_millis), card.stale ? "stale" : "fresh"
         ]);
       }
     }
     const leases = Array.isArray(flow.leases) ? flow.leases : [];
     if (leases.length > 0) {
       dom.flowLeasesBlock.hidden = false;
-      dom.flowLeasesMeta.textContent = leases.length + " lease(s)";
+      dom.flowLeasesMeta.textContent = flowSectionMeta(Math.min(leases.length, 64), counts.leases || leases.length, "lease(s)");
       for (const lease of leases.slice(0, 64)) {
         const placement = (lease.node || "?") + " / " + (lease.card_id || "?");
         const device = lease.device_id ? lease.device_id + (lease.partition_id ? " [" + lease.partition_id + "]" : "") : (lease.partition_id || "card-level");
@@ -867,26 +881,28 @@
     const reservations = Array.isArray(flow.reservations) ? flow.reservations : [];
     if (reservations.length > 0) {
       dom.flowReservationsBlock.hidden = false;
-      dom.flowReservationsMeta.textContent = reservations.length + " reservation(s)";
+      dom.flowReservationsMeta.textContent = flowSectionMeta(Math.min(reservations.length, 64), counts.reservations || reservations.length, "reservation(s)");
       for (const item of reservations.slice(0, 64)) {
         const placement = (item.node || "?") + " / " + (item.card_id || "?") +
-          (item.device_id ? " / " + item.device_id : "");
+          (item.device_id ? " / " + item.device_id : "") +
+          (item.partition_id ? " [" + item.partition_id + "]" : "");
         const timing = formatDurationMs(Number(item.requested_lead_millis || 0)) + " / " +
-          formatDurationMs(Number(item.scheduled_wait_millis || 0)) + " / " +
+          formatDurationMs(Number(item.wait_millis || 0)) + " / " +
           formatDurationMs(Number(item.idle_gap_millis || 0));
         appendFlowRow(dom.flowReservations, [
           item.request_id, item.pod_id, placement, flowTime(item.start_millis), flowTime(item.end_millis),
-          timing, item.state + (item.lease_id ? " (" + item.lease_id + ")" : "")
+          flowTime(item.hold_start_millis), timing, item.state + (item.lease_id ? " (" + item.lease_id + ")" : "")
         ]);
       }
     }
     const notifications = Array.isArray(flow.notifications) ? flow.notifications : [];
     if (notifications.length > 0) {
       dom.flowNotificationsBlock.hidden = false;
-      dom.flowNotificationsMeta.textContent = notifications.length + " notification(s)";
+      dom.flowNotificationsMeta.textContent = flowSectionMeta(Math.min(notifications.length, 50), counts.notifications || notifications.length, "notification(s)");
       for (const item of notifications.slice(0, 50)) {
         appendFlowRow(dom.flowNotifications, [
-          item.id, item.kind, item.state, item.attempts || 0, flowTime(item.created_at_millis)
+          item.id, item.kind, item.state, item.attempts || 0, flowTime(item.created_at_millis),
+          flowTime(item.sent_at_millis), item.last_error || ""
         ]);
       }
     }
@@ -1029,6 +1045,7 @@
   }
 
   function handleUnauthorized() {
+    stopAutoRefresh();
     dropToken();
     connected = false;
     resetSessionView();
@@ -1140,6 +1157,11 @@
       if (seq === loadSeq) {
         busy = "";
         syncControls();
+        if (connected) {
+          scheduleAutoRefresh();
+        } else {
+          stopAutoRefresh();
+        }
       }
     }
   }
@@ -1218,6 +1240,53 @@
     }
   }
 
+  function stopAutoRefresh() {
+    if (autoRefreshTimer) {
+      clearTimeout(autoRefreshTimer);
+      autoRefreshTimer = null;
+    }
+    if (autoRefreshController) {
+      autoRefreshController.abort();
+      autoRefreshController = null;
+    }
+  }
+
+  function scheduleAutoRefresh() {
+    if (autoRefreshTimer) {
+      clearTimeout(autoRefreshTimer);
+      autoRefreshTimer = null;
+    }
+    if (!autoRefreshEnabled || !connected || !activeToken || document.hidden) return;
+    autoRefreshTimer = setTimeout(runAutoRefresh, AUTO_REFRESH_INTERVAL_MS);
+  }
+
+  async function runAutoRefresh() {
+    autoRefreshTimer = null;
+    if (!autoRefreshEnabled || !connected || !activeToken || document.hidden) return;
+    if (busy || refreshing) {
+      scheduleAutoRefresh();
+      return;
+    }
+    if (autoRefreshController) autoRefreshController.abort();
+    const controller = new AbortController();
+    autoRefreshController = controller;
+    try {
+      const data = await api("/admin/overview", { signal: controller.signal });
+      if (autoRefreshController !== controller || !connected || !activeToken || document.hidden) return;
+      renderOverview(data);
+    } catch (error) {
+      if (isAbortError(error)) return;
+      if (error.status === 401) {
+        handleUnauthorized();
+        return;
+      }
+      setOverviewError(dom.overviewError, "Auto-refresh failed: " + errorText(error));
+    } finally {
+      if (autoRefreshController === controller) autoRefreshController = null;
+      if (autoRefreshEnabled && connected && activeToken && !document.hidden) scheduleAutoRefresh();
+    }
+  }
+
   async function connect() {
     if (busy || refreshing) return;
     const candidate = dom.token.value.trim();
@@ -1242,6 +1311,7 @@
       setStatus("Disconnect cancelled. Your edits are kept.", "info");
       return;
     }
+    stopAutoRefresh();
     dropToken();
     connected = false;
     resetSessionView();
@@ -1373,6 +1443,23 @@
     dom.token.addEventListener("input", syncControls);
     dom.reload.addEventListener("click", reload);
     dom.refreshStatus.addEventListener("click", refreshStatus);
+    if (dom.autoRefresh) {
+      dom.autoRefresh.addEventListener("change", () => {
+        autoRefreshEnabled = dom.autoRefresh.checked;
+        if (autoRefreshEnabled) {
+          scheduleAutoRefresh();
+        } else {
+          stopAutoRefresh();
+        }
+      });
+    }
+    document.addEventListener("visibilitychange", () => {
+      if (document.hidden) {
+        stopAutoRefresh();
+      } else {
+        scheduleAutoRefresh();
+      }
+    });
     dom.settingsForm.addEventListener("submit", (event) => {
       event.preventDefault();
       save(event);
@@ -1392,6 +1479,7 @@
       });
     });
     window.addEventListener("beforeunload", (event) => {
+      stopAutoRefresh();
       if (!hasUnsavedChanges()) return undefined;
       event.preventDefault();
       event.returnValue = "";
@@ -1400,6 +1488,7 @@
   }
 
   function init() {
+    if (dom.autoRefresh) autoRefreshEnabled = dom.autoRefresh.checked;
     bindEvents();
     syncSwitch();
     const stored = readStoredToken();

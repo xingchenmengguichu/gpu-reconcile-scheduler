@@ -79,7 +79,15 @@ func ReservationEventMessage(event reservation.Event) (Message, bool) {
 		kind = string(event.Kind)
 		subject = "GPU reservation cancelled: " + reqID
 		body = fmt.Sprintf("Reservation %s was cancelled.", reqID)
-		idSuffix = strconv.FormatInt(booking.StartMillis, 10)
+		if event.Reason != "" {
+			body += " Reason: " + event.Reason
+		}
+		idSuffix = strconv.FormatInt(booking.StartMillis, 10) + ":" + event.Reason
+	case reservation.EventCompleted:
+		kind = string(event.Kind)
+		subject = "GPU reservation completed: " + reqID
+		body = fmt.Sprintf("Reservation %s completed and released its placement.", reqID)
+		idSuffix = fmt.Sprintf("%d:%s", booking.StartMillis, booking.LeaseID)
 	default:
 		return Message{}, false
 	}
@@ -103,8 +111,9 @@ func ReservationReminderMessage(booking reservation.Booking, leadMillis int64) (
 		body += ", device " + booking.DeviceID
 	}
 	body += fmt.Sprintf(" (hold window opened at %s).", formatMillisUTC(booking.HoldStartMillis))
+	placementKey := booking.Placement.CardID + ":" + booking.DeviceID + ":" + booking.PartitionID
 	return Message{
-		ID:        fmt.Sprintf("reminder:%s:%d:%d", booking.RequestID, booking.StartMillis, leadMillis),
+		ID:        fmt.Sprintf("reminder:%s:%d:%d:%s", booking.RequestID, booking.StartMillis, leadMillis, placementKey),
 		Kind:      "reservation_reminder",
 		Recipient: contact,
 		Subject:   subject,

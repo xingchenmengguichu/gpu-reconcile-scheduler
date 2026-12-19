@@ -3,6 +3,8 @@ package extender
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -33,6 +35,16 @@ type FlowConfig struct {
 	Cards []model.Card
 }
 
+const (
+	maxFlowTopologyBytes     = 1 << 20
+	maxFlowReservationBytes  = 4 << 20
+	maxFlowNotificationBytes = 4 << 20
+	maxFlowCards             = 256
+	maxFlowLeases            = 256
+	maxFlowReservations      = 256
+	maxFlowNotifications     = 100
+)
+
 type flowOverview struct {
 	State          string             `json:"state"`
 	LastError      string             `json:"last_error,omitempty"`
@@ -43,6 +55,7 @@ type flowOverview struct {
 	Reservations   []flowReservation  `json:"reservations,omitempty"`
 	Notifications  []flowNotification `json:"notifications,omitempty"`
 	Counts         flowCounts         `json:"counts"`
+	Truncated      flowTruncated      `json:"truncated"`
 }
 
 type flowCounts struct {
@@ -53,21 +66,29 @@ type flowCounts struct {
 	Notifications int `json:"notifications"`
 }
 
+type flowTruncated struct {
+	Cards         bool `json:"cards,omitempty"`
+	Leases        bool `json:"leases,omitempty"`
+	Reservations  bool `json:"reservations,omitempty"`
+	Notifications bool `json:"notifications,omitempty"`
+}
+
 type flowTopology struct {
 	Endpoints []topology.Endpoint `json:"endpoints"`
 	Links     []topology.Link     `json:"links"`
 }
 
 type flowCard struct {
-	ID              string `json:"id"`
-	Node            string `json:"node"`
-	Form            string `json:"form"`
-	SliceCount      int    `json:"slice_count"`
-	UsedSlices      int    `json:"used_slices"`
-	DeclaredFreeMiB int64  `json:"declared_free_mib"`
-	MeasuredFreeMiB int64  `json:"measured_free_mib"`
-	GapMiB          int64  `json:"gap_mib"`
-	Stale           bool   `json:"stale"`
+	ID               string `json:"id"`
+	Node             string `json:"node"`
+	Form             string `json:"form"`
+	SliceCount       int    `json:"slice_count"`
+	UsedSlices       int    `json:"used_slices"`
+	DeclaredFreeMiB  int64  `json:"declared_free_mib"`
+	MeasuredFreeMiB  int64  `json:"measured_free_mib"`
+	GapMiB           int64  `json:"gap_mib"`
+	MeasuredAtMillis int64  `json:"measured_at_millis,omitempty"`
+	Stale            bool   `json:"stale"`
 }
 
 type flowLease struct {
@@ -117,17 +138,84 @@ type flowNotification struct {
 	Attempts        int    `json:"attempts,omitempty"`
 	CreatedAtMillis int64  `json:"created_at_millis,omitempty"`
 	SentAtMillis    int64  `json:"sent_at_millis,omitempty"`
+	LastError       string `json:"last_error,omitempty"`
+}
+
+func boundedFlowText(text string) string {
+	text = strings.Join(strings.Fields(text), " ")
+	if len(text) > 300 {
+		text = text[:300]
+	}
+	return text
 }
 
 func boundedFlowError(err error) string {
 	if err == nil {
 		return ""
 	}
-	text := strings.Join(strings.Fields(err.Error()), " ")
-	if len(text) > 300 {
-		text = text[:300]
+	return boundedFlowText(err.Error())
+}
+
+func boundedFlowPathError(err error, path string) string {
+	text := boundedFlowError(err)
+	if path != "" {
+		text = strings.ReplaceAll(text, path, filepath.Base(path))
+		text = strings.ReplaceAll(text, filepath.ToSlash(path), filepath.Base(path))
 	}
 	return text
+}
+
+func flowFileFits(path string, maxBytes int64) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if info.Size() > maxBytes {
+		return fmt.Errorf("file exceeds %d bytes", maxBytes)
+	}
+	return nil
+}
+
+func flowLeasePriority(state model.LeaseState) int {
+	switch state {
+	case model.LeaseActive:
+		return 0
+	case model.LeasePending:
+		return 1
+	case model.LeaseReleased:
+		return 2
+	case model.LeaseExpired:
+		return 3
+	case model.LeaseFailed:
+		return 4
+	default:
+		return 5
+	}
+}
+
+func flowLiveWait(booking reservation.Booking, leases map[string]model.Lease, now int64) int64 {
+	earliest := booking.CreatedAtMillis + booking.RequestedLeadMillis
+	switch booking.State {
+	case "active", "completed", "cancelled":
+		if lease, ok := leases[booking.LeaseID]; ok {
+			started := lease.ActivationMillis
+			if started <= 0 {
+				started = lease.StartMillis
+			}
+			if started > 0 && earliest > 0 && started >= earliest {
+				return started - earliest
+			}
+		}
+		return booking.ScheduledWaitMillis
+	default:
+		if earliest <= 0 {
+			return booking.ScheduledWaitMillis
+		}
+		if now <= earliest {
+			return 0
+		}
+		return now - earliest
+	}
 }
 
 func (h *Handler) flowOverview(ctx context.Context, cards []model.Card, now int64) *flowOverview {
@@ -144,9 +232,10 @@ func (h *Handler) flowOverview(ctx context.Context, cards []model.Card, now int6
 	out := &flowOverview{State: "ok", UpdatedAtMilli: now}
 	errs := make([]string, 0)
 	if cfg.TopologyFile != "" {
-		spec, err := topology.LoadSpec(cfg.TopologyFile)
-		if err != nil {
-			errs = append(errs, "topology: "+boundedFlowError(err))
+		if err := flowFileFits(cfg.TopologyFile, maxFlowTopologyBytes); err != nil {
+			errs = append(errs, "topology: "+boundedFlowPathError(err, cfg.TopologyFile))
+		} else if spec, err := topology.LoadSpec(cfg.TopologyFile); err != nil {
+			errs = append(errs, "topology: "+boundedFlowPathError(err, cfg.TopologyFile))
 		} else {
 			out.Topology = &flowTopology{Endpoints: append([]topology.Endpoint(nil), spec.Endpoints...), Links: append([]topology.Link(nil), spec.Links...)}
 		}
@@ -154,24 +243,54 @@ func (h *Handler) flowOverview(ctx context.Context, cards []model.Card, now int6
 	if len(cards) == 0 {
 		cards = cfg.Cards
 	}
-	for _, card := range cards {
-		if len(out.Cards) >= 256 {
+	gate := h.standardGate()
+	gate.NowMillis = now
+	out.Counts.Cards = len(cards)
+	if len(cards) > maxFlowCards {
+		out.Truncated.Cards = true
+	}
+	for i, card := range cards {
+		if i >= maxFlowCards {
 			break
 		}
 		out.Cards = append(out.Cards, flowCard{
 			ID: card.ID, Node: card.Node, Form: string(card.Form), SliceCount: card.SliceCount,
 			UsedSlices: card.UsedSlices, DeclaredFreeMiB: card.DeclaredFreeMiB,
-			MeasuredFreeMiB: card.MeasuredFreeMiB, GapMiB: card.GapMiB(), Stale: card.Stale,
+			MeasuredFreeMiB: card.MeasuredFreeMiB, GapMiB: card.GapMiB(),
+			MeasuredAtMillis: card.MeasuredAtMillis,
+			Stale:            cardStaleForGate(card, gate),
 		})
 	}
+	leaseByID := make(map[string]model.Lease)
 	if cfg.Leases != nil {
 		leases, err := cfg.Leases.StatusLeases(flowCtx)
 		if err != nil {
 			errs = append(errs, "leases: "+boundedFlowError(err))
 		} else {
-			sort.Slice(leases, func(i, j int) bool { return leases[i].ID < leases[j].ID })
 			for _, lease := range leases {
-				if len(out.Leases) >= 256 {
+				leaseByID[lease.ID] = lease
+			}
+			sort.Slice(leases, func(i, j int) bool {
+				pi, pj := flowLeasePriority(leases[i].State), flowLeasePriority(leases[j].State)
+				if pi != pj {
+					return pi < pj
+				}
+				if leases[i].StartMillis != leases[j].StartMillis {
+					return leases[i].StartMillis > leases[j].StartMillis
+				}
+				return leases[i].ID < leases[j].ID
+			})
+			out.Counts.Leases = len(leases)
+			for _, lease := range leases {
+				if lease.State == model.LeaseActive {
+					out.Counts.ActiveLeases++
+				}
+			}
+			if len(leases) > maxFlowLeases {
+				out.Truncated.Leases = true
+			}
+			for i, lease := range leases {
+				if i >= maxFlowLeases {
 					break
 				}
 				out.Leases = append(out.Leases, flowLease{
@@ -182,19 +301,22 @@ func (h *Handler) flowOverview(ctx context.Context, cards []model.Card, now int6
 					ScheduledStartMillis: lease.ScheduledStartMillis, ScheduledEndMillis: lease.ScheduledEndMillis,
 					Slices: lease.Slices, MemoryMiB: lease.MemoryMiB,
 				})
-				if lease.State == model.LeaseActive {
-					out.Counts.ActiveLeases++
-				}
 			}
 		}
 	}
 	if cfg.ReservationFile != "" {
-		queue, err := reservation.NewQueue(cfg.ReservationFile)
-		if err != nil {
-			errs = append(errs, "reservations: "+boundedFlowError(err))
+		if err := flowFileFits(cfg.ReservationFile, maxFlowReservationBytes); err != nil {
+			errs = append(errs, "reservations: "+boundedFlowPathError(err, cfg.ReservationFile))
+		} else if queue, err := reservation.NewQueue(cfg.ReservationFile); err != nil {
+			errs = append(errs, "reservations: "+boundedFlowPathError(err, cfg.ReservationFile))
 		} else {
-			for _, booking := range queue.Bookings() {
-				if len(out.Reservations) >= 256 {
+			bookings := queue.Bookings()
+			out.Counts.Reservations = len(bookings)
+			if len(bookings) > maxFlowReservations {
+				out.Truncated.Reservations = true
+			}
+			for i, booking := range bookings {
+				if i >= maxFlowReservations {
 					break
 				}
 				out.Reservations = append(out.Reservations, flowReservation{
@@ -202,7 +324,8 @@ func (h *Handler) flowOverview(ctx context.Context, cards []model.Card, now int6
 					Node: booking.Placement.Node, CardID: booking.Placement.CardID,
 					DeviceID: booking.DeviceID, PartitionID: booking.PartitionID,
 					StartMillis: booking.StartMillis, EndMillis: booking.EndMillis,
-					WaitMillis: booking.WaitMillis, RequestedLeadMillis: booking.RequestedLeadMillis,
+					WaitMillis:          flowLiveWait(booking, leaseByID, now),
+					RequestedLeadMillis: booking.RequestedLeadMillis,
 					ScheduledWaitMillis: booking.ScheduledWaitMillis, IdleGapMillis: booking.IdleGapMillis,
 					HoldStartMillis: booking.HoldStartMillis,
 					State:           booking.State, LeaseID: booking.LeaseID, Score: booking.Score,
@@ -211,28 +334,31 @@ func (h *Handler) flowOverview(ctx context.Context, cards []model.Card, now int6
 		}
 	}
 	if cfg.NotificationFile != "" {
-		outbox, err := notify.NewOutbox(cfg.NotificationFile, nil)
-		if err != nil {
-			errs = append(errs, "notifications: "+boundedFlowError(err))
+		if err := flowFileFits(cfg.NotificationFile, maxFlowNotificationBytes); err != nil {
+			errs = append(errs, "notifications: "+boundedFlowPathError(err, cfg.NotificationFile))
+		} else if outbox, err := notify.NewOutbox(cfg.NotificationFile, nil); err != nil {
+			errs = append(errs, "notifications: "+boundedFlowPathError(err, cfg.NotificationFile))
 		} else {
-			for _, msg := range outbox.Messages() {
-				if len(out.Notifications) >= 100 {
+			messages := outbox.Messages()
+			out.Counts.Notifications = len(messages)
+			if len(messages) > maxFlowNotifications {
+				out.Truncated.Notifications = true
+			}
+			for i, msg := range messages {
+				if i >= maxFlowNotifications {
 					break
 				}
 				out.Notifications = append(out.Notifications, flowNotification{
 					ID: msg.ID, Kind: msg.Kind, State: msg.State, Attempts: msg.Attempts,
 					CreatedAtMillis: msg.CreatedAtMillis, SentAtMillis: msg.SentAtMillis,
+					LastError: boundedFlowText(msg.LastError),
 				})
 			}
 		}
 	}
-	out.Counts.Cards = len(out.Cards)
-	out.Counts.Leases = len(out.Leases)
-	out.Counts.Reservations = len(out.Reservations)
-	out.Counts.Notifications = len(out.Notifications)
 	if len(errs) > 0 {
 		out.State = "degraded"
-		out.LastError = boundedFlowError(fmt.Errorf("%s", strings.Join(errs, "; ")))
+		out.LastError = boundedFlowText(strings.Join(errs, "; "))
 	}
 	return out
 }

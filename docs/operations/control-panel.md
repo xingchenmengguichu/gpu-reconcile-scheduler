@@ -179,18 +179,30 @@ does not link to it.
 - **Scheduling flow view.** With any `-flow-*` source or `-topology-file`
   configured, `/admin/overview` also returns a read-only `flow` section and the
   console shows a Scheduling flow card: topology endpoints/links, card
-  declared-versus-measured gap and slice usage, admission leases with
-  node/card/device/partition and state, reservation estimates with start/end/
-  wait/hold state, and notification outbox kinds/states. The lease source is an
-  optional read-only admission client (`-flow-admission-url`, token from
-  `-flow-admission-token-env`, optional CA); reservation and notification
-  sections read optional local JSON journals (`-flow-reservations-file`,
-  `-flow-notifications-file`). The card never shows recipient addresses or
-  message bodies and never writes to admission or the journals. Source reads
-  are bounded by `-flow-admission-timeout` (default 10s, UI flow read timeout
-  2s); corrupt or unavailable sources show a degraded flow state and error
-  message without blocking the configuration/audit endpoints. This is an
-  operator feedback view, not a multi-tenant user portal.
+  declared-versus-measured gap and slice usage (stale computed with the gate
+  max age against the sample timestamp), admission leases prioritized with
+  live/active first, node/card/device/partition/source and scheduled window,
+  reservation estimates with start/end/hold/device/partition and separated
+  requested-lead, live wait, and idle-gap fields, and notification outbox
+  kinds/states/sent/error. Counts are totals and `truncated` flags mark capped
+  lists. The lease source is an optional read-only admission client
+  (`-flow-admission-url`, token from `-flow-admission-token-env`, optional CA);
+  reservation and notification sections read optional local JSON journals
+  (`-flow-reservations-file`, `-flow-notifications-file`). The card never shows
+  recipient addresses or message bodies and never writes to admission or the
+  journals. `-flow-admission-timeout` (default 10s) is wired into both the
+  admission HTTP client and `FlowConfig.Timeout`; source files have size caps
+  (topology 1 MiB, reservation/outbox 4 MiB) and errors redact full paths to
+  basenames. Corrupt or unavailable sources show a degraded flow state and
+  error message without blocking the configuration/audit endpoints.
+  The status view auto-refreshes `/admin/overview` every 15 s only while the
+  session is connected, the `Auto-refresh status` box is checked, and the page
+  is visible; hiding the page, disconnecting, closing the tab, or receiving a
+  401 cancels the timer and any in-flight request. Auto-refresh never reloads
+  configuration or the audit log and never changes data. This remains an
+  operator read-only feedback view, not a multi-tenant user portal: a `viewer`
+  identity can read the flow overview for all tenants/cards exposed by the
+  configured sources, with no per-tenant filtering in this release.
 - **Optional access and form policy fields.** `/admin/overview` may include
   `"access": {"role": "viewer|operator|admin|ingest", "can_write": bool}` and
   `"form_policy": "legacy|strict"`. When `access.can_write` is `false`, the
