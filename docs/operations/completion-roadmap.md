@@ -1,0 +1,61 @@
+# Completion roadmap and gates
+
+> Status: maintained completion board ｜ last updated: 2026-12-19.
+>
+> This is the single planning board for closing local gaps without inflating
+> production claims. It links the [roadmap](../../ROADMAP.md), the
+> [gap register](gap-register.md), and
+> [requirements traceability](../architecture/requirements-traceability.md).
+> A status moves only when a test, reproducible evidence, or an owner-approved
+> run exists. PR counts and fixture additions do not move a gate by
+> themselves.
+
+## Status vocabulary
+
+| Status | Meaning |
+|---|---|
+| `local-done` | Implemented and verified locally with tests/evidence; no real-cluster, GPU, HA, registry, or security-certification claim added |
+| `local-next` | Locally actionable next; blocked only on implementation/tests, not an owner environment |
+| `environment-gated` | Harness/code exists, but the recorded run needs an approved environment (Docker/kind/GPU/etc.) that was unavailable; no run is claimed |
+| `owner-blocked` | Requires owner approval of an environment, credentials, or scope before execution |
+| `deferred` | Intentionally waits on a research/paper scope decision or a preceding gate |
+
+Current assessment remains **research prototype B / production readiness D+**
+until new owner-approved evidence supports a change.
+
+## Gates
+
+| Gate | Scope | Exit condition | State |
+|---|---|---|---|
+| Gate 0/1 — local kernel and contracts | Pure core, stage interfaces, persistence/lock contracts, strict JSON, local regression | Existing root/nested suites, guards, and deterministic evidence stay green | Established baseline; regression-only |
+| Gate 2 — local runtime closure | Lifecycle controller, live telemetry truth/declared view, device backend abstraction, local HA/security hardening | Each wave item has local tests/evidence and explicit non-claims | Active (Wave D partial) |
+| Gate 3 — owner-approved validation | G-04 read-only cluster, G-16 real telemetry, Tier A single-node, G-05/G-30 real GPU/DRA/MIG, G-26 two-replica etcd/TLS/ACL, G-06 upstream, G-07 registry/digest | Owner approves exact environment/scope; raw sanitized bundle retained; protocol claims bounded | `owner-blocked` |
+| Gate 4 — production/release | Multi-host HA, security operations, registry/digest release | Gate 2 and Gate 3 evidence plus operational/security review | Not reached |
+
+## Wave board
+
+| Wave | Item | Status | Evidence / acceptance | Related gap |
+|---|---|---|---|---|
+| D1 | Runtime config same-host advisory lock + persisted revision CAS | `local-done` | `pkg/filelock`; `pkg/runtimeconfig` locked read/check/write, stale-store `ErrRevisionConflict`, disk-divergence/corrupt fail-closed, `ErrCommitUncertain` and audit continuity retained; unit/race/process-contention tests | G-105 partial; identity/SSO/RBAC/tamper-evident audit remain open |
+| D2 | Local real-etcd TLS endpoint test | `local-done` | `backends/etcd/run-local-etcd-tests.sh` starts plaintext plus TLS-only listener with ephemeral CA/server/client certs, `--client-cert-auth=true`, asserts TLS test PASS and plaintext rejection; `New` setup bounded by context; local run recorded in [evidence/etcd-ha.md](../../evidence/etcd-ha.md) | G-26 remains in-progress; owner-cluster etcd/TLS/ACL/HA not run |
+| D3 | Admin auth config atomic hot reload | `local-done` | `-admin-auth-config` content polling swaps immutable credential snapshots; valid change takes effect atomically; corrupt/missing/duplicate-union reloads keep previous identities; tests cover swap, rejection, polling, concurrency | G-105 partial; no rotation/SSO/full RBAC/multi-replica claim |
+| D4 | Kind Eviction/DRA transcript + artifact capture | `environment-gated` | `e2e.yml` and `dra-e2e.yml` tee full transcripts plus commit/run/cluster metadata and upload artifacts on success/failure; local 2026-12-19 environment had no Docker daemon and no `kind`, so no run or 1.35 raw-log refresh was recorded | G-100/G-101 remain open; no Eviction/DRA evidence page added until a genuine run |
+| E | Lease lifecycle controller + live telemetry adapter/declared-view projection | `local-next` | Pure controller tests plus `plugins/kube-scheduler/cmd/lease-controller` fake/httptest lifecycle tests; bounded live Prometheus/DCGM HTTP source and declared-view projection from authoritative snapshot+leases; real telemetry G-16 owner-gated | G-105 lifecycle integration partial; G-16 owner-gated |
+| F | Device enforcement decision and local backend abstraction | `local-next` | RFC/ADR choosing DRA-first (recommended) or adapter-first; if DRA-first, injectable device provider, NVIDIA/MIG command parsing, `FormMIG`/profile model, real CDI generation with synthetic fixtures; if adapter-first, deployable custom-scheduler build/chart/conformance path | G-05/G-30 owner-gated for real hardware/cluster |
+| G | HA, operations, and security local hardening | `local-next` | Etcd Helm HA rendering (replicas/PDB/anti-affinity/TLS mounts/readiness), local multi-process failover/backup drills; tamper-evident audit only after external anchor/key/trust model; retain explicit non-claims | G-26/G-100/G-101 partial; production Gate 4 remains open |
+| H | Research/paper scope depth | `deferred` | Wait for paper scope decision; ADR 0005 keeps opt-in mechanisms default-off (GVD/queue/EDF/fairness/MIG depth) unless new evidence and scope justify wiring | G-98 boundary retained |
+| L | Owner-approved real validation | `owner-blocked` | Execute only after per-step owner approval: G-04 read-only → G-16 live telemetry → Tier A single-node node-level smoke → G-05/G-30 real GPU/MIG/DRA/kube-scheduler → G-26 two-replica etcd/TLS/ACL → G-06 same-workload upstream → G-07 registry/digest | G-04–G-07, G-16, G-30, G-26 (owner portion) |
+
+## Per-wave rules
+
+- One bottleneck per PR set, normally 1–2 PRs from `dev`, at most three open PRs.
+- Every change includes tests or evidence, documentation synchronization, and
+  an explicit statement of what it does **not** prove.
+- Stop and report on real-cluster access, credentials, owner hardware,
+  registry pushes, or any unapproved environment; never fabricate logs or
+  backfill dates into frozen evidence.
+- Environment-gated runs must retain sanitized raw transcripts/artifacts with
+  commit, workflow, cluster alias, and command; unavailable environments are
+  recorded as skips, not results.
+- No assessment-score change without new traceable evidence; owner-gated gaps
+  stay open/in-progress until their acceptance conditions are met.

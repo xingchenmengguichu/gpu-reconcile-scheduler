@@ -96,15 +96,37 @@ jobs:
         env:
           CLUSTER_NAME: gpu-reconcile-dra
           SKIP_CLUSTER_CREATE: "1"
-        run: bash test/e2e/dra/run.sh
+        run: |
+          set -o pipefail
+          mkdir -p artifacts/e2e/dra
+          {
+            echo "workflow=dra-single-node"
+            echo "commit=${GITHUB_SHA}"
+            echo "run_id=${GITHUB_RUN_ID}"
+            echo "cluster=${CLUSTER_NAME}"
+            echo "started_at=$(date -u +%FT%TZ)"
+          } > artifacts/e2e/dra/metadata.txt
+          bash test/e2e/dra/run.sh 2>&1 | tee artifacts/e2e/dra/transcript.log
 
       - name: Collect logs on failure
-        if: failure()
+        if: failure() && steps.preflight.outputs.ready == 'true'
         run: |
-          kubectl get pods -A -o wide || true
-          kubectl -n dra-driver logs daemonset/dra-driver || true
-          kubectl -n dra-driver describe pod || true
-          kubectl get resourceslices -o yaml || true
+          mkdir -p artifacts/e2e/dra
+          {
+            kubectl get pods -A -o wide || true
+            kubectl -n dra-driver logs daemonset/dra-driver || true
+            kubectl -n dra-driver describe pod || true
+            kubectl get resourceslices -o yaml || true
+          } 2>&1 | tee artifacts/e2e/dra/failure-logs.txt
+
+      - name: Upload DRA transcript
+        if: always() && steps.preflight.outputs.ready == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kind-dra-transcript
+          path: artifacts/e2e/dra/
+          if-no-files-found: error
+          retention-days: 14
 
   kind-dra-multi:
     name: kind DRA multi-node
@@ -145,12 +167,34 @@ jobs:
         env:
           CLUSTER_NAME: gpu-reconcile-dra-multi
           SKIP_CLUSTER_CREATE: "1"
-        run: bash test/e2e/dra/run-multi.sh
+        run: |
+          set -o pipefail
+          mkdir -p artifacts/e2e/dra-multi
+          {
+            echo "workflow=dra-multi-node"
+            echo "commit=${GITHUB_SHA}"
+            echo "run_id=${GITHUB_RUN_ID}"
+            echo "cluster=${CLUSTER_NAME}"
+            echo "started_at=$(date -u +%FT%TZ)"
+          } > artifacts/e2e/dra-multi/metadata.txt
+          bash test/e2e/dra/run-multi.sh 2>&1 | tee artifacts/e2e/dra-multi/transcript.log
 
       - name: Collect logs on failure
-        if: failure()
+        if: failure() && steps.preflight.outputs.ready == 'true'
         run: |
-          kubectl get nodes -o wide || true
-          kubectl get pods -A -o wide || true
-          kubectl -n dra-driver logs daemonset/dra-driver || true
-          kubectl get resourceslices -o yaml || true
+          mkdir -p artifacts/e2e/dra-multi
+          {
+            kubectl get nodes -o wide || true
+            kubectl get pods -A -o wide || true
+            kubectl -n dra-driver logs daemonset/dra-driver || true
+            kubectl get resourceslices -o yaml || true
+          } 2>&1 | tee artifacts/e2e/dra-multi/failure-logs.txt
+
+      - name: Upload multi-node DRA transcript
+        if: always() && steps.preflight.outputs.ready == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kind-dra-multi-transcript
+          path: artifacts/e2e/dra-multi/
+          if-no-files-found: error
+          retention-days: 14

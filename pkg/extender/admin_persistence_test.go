@@ -54,8 +54,8 @@ func TestAdminRuntimeConfigPersistenceAcrossRestart(t *testing.T) {
 		t.Fatalf("overview process_local = %v, want false", overview["process_local"])
 	}
 	persistence, _ := overview["persistence"].(string)
-	if !strings.Contains(persistence, "file-backed") || !strings.Contains(persistence, "single-writer") {
-		t.Fatalf("overview persistence = %q, want file-backed single-writer", persistence)
+	if !strings.Contains(persistence, "file-backed") || !strings.Contains(persistence, "advisory") || !strings.Contains(persistence, "not replicated") {
+		t.Fatalf("overview persistence = %q, want file-backed advisory lock and no replica claim", persistence)
 	}
 
 	storeTwo, err := runtimeconfig.Open(path, runtimeconfig.State{

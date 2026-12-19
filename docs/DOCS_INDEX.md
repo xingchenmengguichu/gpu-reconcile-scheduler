@@ -80,6 +80,7 @@
 - [`docs/operations/ci-contexts-proposal.md`](operations/ci-contexts-proposal.md)
 - [`docs/operations/ci.md`](operations/ci.md)
 - [`docs/operations/collector.md`](operations/collector.md)
+- [`docs/operations/completion-roadmap.md`](operations/completion-roadmap.md)
 - [`docs/operations/control-panel.md`](operations/control-panel.md)
 - [`docs/operations/gap-register.md`](operations/gap-register.md)
 - [`docs/operations/maintenance.md`](operations/maintenance.md)

@@ -14,6 +14,7 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/filelock"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/scoring"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/strictjson"
 )
@@ -404,23 +405,26 @@ func decodePersistedWeights(raw []byte) (WeightsJSON, error) {
 // closed and returns ErrInvalidFile without modifying the file. If path does
 // not exist, initial state is written atomically with revision 1.
 //
-// The file is a single-writer store: this package does not take a cross-process
-// lock or provide multi-replica consistency. Callers must ensure one process
-// owns the file.
+// All file-backed operations take a same-host advisory exclusive lock on the
+// sibling lock file "<path>.lock" in addition to the in-process path mutex.
+// This serializes cooperating processes or stores that share path on one host
+// (or a filesystem that honors advisory locks); it is not distributed fencing
+// or multi-replica consensus. A writer whose in-memory state is behind the
+// persisted revision fails with ErrRevisionConflict instead of overwriting it.
 func Open(path string, initial State) (*Store, error) {
 	if path == "" {
 		return nil, fmt.Errorf("runtimeconfig: persistence path is empty")
 	}
-	data, err := readPersistedFile(path)
-	switch {
-	case err == nil:
-		if len(data) > maxPersistedFileBytes {
-			return nil, fmt.Errorf("%w: %s is larger than %d bytes", ErrInvalidFile, path, maxPersistedFileBytes)
-		}
-		state, audit, decodeErr := decodePersistedDocument(data)
-		if decodeErr != nil {
-			return nil, fmt.Errorf("%w: %s: %v", ErrInvalidFile, path, decodeErr)
-		}
+	lock, err := acquirePersistencePathLock(path)
+	if err != nil {
+		return nil, fmt.Errorf("%w: acquire lock %s: %v", ErrPersistence, path, err)
+	}
+	defer func() { _ = lock.release() }()
+	state, audit, exists, err := loadPersistedDocumentLocked(path)
+	if err != nil {
+		return nil, err
+	}
+	if exists {
 		return &Store{
 			state:    state,
 			audit:    audit,
@@ -428,48 +432,47 @@ func Open(path string, initial State) (*Store, error) {
 			path:     path,
 			loaded:   true,
 		}, nil
-	case errors.Is(err, os.ErrNotExist):
-		initial.Revision = 1
-		if err := validateState(initial); err != nil {
-			return nil, err
-		}
-		store := &Store{
-			state:    initial,
-			maxAudit: defaultMaxAuditEntries,
-			path:     path,
-		}
-		serialized, err := store.encodePersistedLocked(initial, nil)
-		if err != nil {
-			return nil, fmt.Errorf("%w: encode: %v", ErrPersistence, err)
-		}
-		if err := writeAtomicFile(path, serialized); err != nil {
-			return nil, fmt.Errorf("%w: %w", ErrPersistence, err)
-		}
-		return store, nil
-	default:
-		return nil, fmt.Errorf("%w: read %s: %v", ErrPersistence, path, err)
 	}
+	initial.Revision = 1
+	if err := validateState(initial); err != nil {
+		return nil, err
+	}
+	store := &Store{
+		state:    initial,
+		maxAudit: defaultMaxAuditEntries,
+		path:     path,
+	}
+	serialized, err := store.encodePersistedLocked(initial, nil)
+	if err != nil {
+		return nil, fmt.Errorf("%w: encode: %v", ErrPersistence, err)
+	}
+	if err := writeAtomicFileLocked(path, serialized); err != nil {
+		return nil, fmt.Errorf("%w: %w", ErrPersistence, err)
+	}
+	return store, nil
 }
 
 // Reload re-reads the configured file and replaces the in-memory state and
-// audit ring under the store lock. It fails closed on a missing, corrupt, or
-// invalid file and leaves the previous in-memory state unchanged.
+// audit ring under the store lock and the path's cross-process lock. It fails
+// closed on a missing, corrupt, or invalid file and leaves the previous
+// in-memory state unchanged.
 func (s *Store) Reload() (State, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.path == "" {
 		return s.state, fmt.Errorf("runtimeconfig: store is not file-backed")
 	}
-	data, err := readPersistedFile(s.path)
+	lock, err := acquirePersistencePathLock(s.path)
 	if err != nil {
-		return s.state, fmt.Errorf("%w: read %s: %v", ErrPersistence, s.path, err)
+		return s.state, fmt.Errorf("%w: acquire lock %s: %v", ErrPersistence, s.path, err)
 	}
-	if len(data) > maxPersistedFileBytes {
-		return s.state, fmt.Errorf("%w: %s is larger than %d bytes", ErrInvalidFile, s.path, maxPersistedFileBytes)
-	}
-	state, audit, err := decodePersistedDocument(data)
+	defer func() { _ = lock.release() }()
+	state, audit, exists, err := loadPersistedDocumentLocked(s.path)
 	if err != nil {
-		return s.state, fmt.Errorf("%w: %s: %v", ErrInvalidFile, s.path, err)
+		return s.state, err
+	}
+	if !exists {
+		return s.state, fmt.Errorf("%w: read %s: %v", ErrPersistence, s.path, os.ErrNotExist)
 	}
 	s.state = state
 	s.audit = audit
@@ -477,10 +480,29 @@ func (s *Store) Reload() (State, error) {
 	return state, nil
 }
 
-func writeAtomicFile(path string, data []byte) error {
-	lock := persistenceLock(path)
-	lock.Lock()
-	defer lock.Unlock()
+// loadPersistedDocumentLocked reads and decodes one persisted document while
+// the caller holds the path lock. A missing file returns exists=false rather
+// than an error so callers can distinguish creation/recovery from I/O failure.
+func loadPersistedDocumentLocked(path string) (State, []AuditEntry, bool, error) {
+	data, err := readPersistedFileLocked(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return State{}, nil, false, nil
+	}
+	if err != nil {
+		return State{}, nil, false, fmt.Errorf("%w: read %s: %v", ErrPersistence, path, err)
+	}
+	if len(data) > maxPersistedFileBytes {
+		return State{}, nil, false, fmt.Errorf("%w: %s is larger than %d bytes", ErrInvalidFile, path, maxPersistedFileBytes)
+	}
+	state, audit, err := decodePersistedDocument(data)
+	if err != nil {
+		return State{}, nil, false, fmt.Errorf("%w: %s: %v", ErrInvalidFile, path, err)
+	}
+	return state, audit, true, nil
+}
+
+// writeAtomicFileLocked replaces path while the caller holds the path lock.
+func writeAtomicFileLocked(path string, data []byte) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o750); err != nil {
 		return fmt.Errorf("create directory: %v", err)
@@ -519,26 +541,52 @@ func writeAtomicFile(path string, data []byte) error {
 	return nil
 }
 
-// persistenceLocks serializes reads and atomic replacements for one path
-// within this process. It does not provide cross-process locking; the store
-// remains a single-writer contract. Serializing matches Windows share-mode
-// behavior and keeps concurrent in-process reloads from observing a rename
-// window while leaving cross-process ownership to the caller.
+// persistenceLocks serializes operations on one canonical path within this
+// process before the cross-process advisory lock is acquired. Lock ordering is
+// always store mutex, then this in-process path mutex, then the sibling file
+// lock, so operations sharing a path cannot deadlock each other.
 var persistenceLocks sync.Map // map[string]*sync.RWMutex
 
-func persistenceLock(path string) *sync.RWMutex {
+func canonicalPersistencePath(path string) string {
 	key := filepath.Clean(path)
 	if absolute, err := filepath.Abs(key); err == nil {
 		key = absolute
 	}
-	value, _ := persistenceLocks.LoadOrStore(key, &sync.RWMutex{})
+	return key
+}
+
+func persistenceLock(path string) *sync.RWMutex {
+	value, _ := persistenceLocks.LoadOrStore(canonicalPersistencePath(path), &sync.RWMutex{})
 	return value.(*sync.RWMutex)
 }
 
-func readPersistedFile(path string) ([]byte, error) {
-	lock := persistenceLock(path)
-	lock.RLock()
-	defer lock.RUnlock()
+type persistencePathLock struct {
+	local *sync.RWMutex
+	cross *filelock.Lock
+}
+
+func acquirePersistencePathLock(path string) (*persistencePathLock, error) {
+	key := canonicalPersistencePath(path)
+	local := persistenceLock(key)
+	local.Lock()
+	cross, err := filelock.Acquire(key + ".lock")
+	if err != nil {
+		local.Unlock()
+		return nil, err
+	}
+	return &persistencePathLock{local: local, cross: cross}, nil
+}
+
+func (l *persistencePathLock) release() error {
+	if l == nil {
+		return nil
+	}
+	err := l.cross.Release()
+	l.local.Unlock()
+	return err
+}
+
+func readPersistedFileLocked(path string) ([]byte, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return nil, err
@@ -547,6 +595,16 @@ func readPersistedFile(path string) ([]byte, error) {
 	// Bound the read before decoding. The extra byte distinguishes an
 	// oversized file from one exactly at the limit without reading the rest.
 	return io.ReadAll(io.LimitReader(file, maxPersistedFileBytes+1))
+}
+
+// readPersistedFile is a locked convenience wrapper retained for tests.
+func readPersistedFile(path string) ([]byte, error) {
+	lock, err := acquirePersistencePathLock(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = lock.release() }()
+	return readPersistedFileLocked(path)
 }
 
 // syncDirectoryHook guards the injectable directory-sync function used by

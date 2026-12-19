@@ -64,21 +64,27 @@ snapshot ingestion. `-admin-ingest-token` (environment
 listener over TLS (the default remains HTTP); add `-admin-client-ca <pem>` with
 those TLS flags to require and verify a client certificate (mTLS, opt-in).
 `-runtime-config-file <path>` optionally persists runtime configuration to a
-single-writer strict JSON file loaded at startup (default empty keeps
-process-local state; corrupt/invalid/duplicate-key files fail startup;
-pre-rename failures leave in-memory state unchanged, while a post-rename
-directory-sync failure is commit-uncertain and retains the committed in-memory
-state/revision; no cross-process lock or multi-replica consistency).
+strict JSON file loaded at startup (default empty keeps process-local state;
+corrupt/invalid/duplicate-key files fail startup; pre-rename failures leave
+in-memory state unchanged, while a post-rename directory-sync failure is
+commit-uncertain and retains the committed in-memory state/revision). File
+operations take a same-host advisory lock and reject a stale in-memory revision
+(`ErrRevisionConflict`) rather than overwrite a newer persisted revision; the
+lock and revision check do not provide multi-host fencing or multi-replica
+consistency.
 
 `-admin-auth-config <path>` loads a strict static named-identity JSON file at
 startup: `{"identities":[{"name":"ops","role":"operator","token":"..."}]}`. It
 requires `-admin-addr` and may replace `-admin-token`; legacy tokens, when also
-set, form an additive union with duplicate tokens rejected at startup. Roles
-are `viewer` (GET `/admin/config`, `/admin/overview`, `/admin/audit`), `operator`
-(viewer plus PUT `/admin/config`), `ingest` (POST `/admin/telemetry` only), and
-`admin` (all admin routes). Unknown roles, empty/duplicate names or tokens,
-reserved names (`admin`, `ingest`, `unknown`, `startup`), oversized values, unknown
-fields, and trailing JSON fail startup without echoing tokens. An `ingest`
+set, form an additive union with duplicate tokens rejected at startup. The file
+is checked for content changes and reloaded atomically; an invalid, missing, or
+duplicate-union reload is logged without token values and keeps the previous
+identities serving. Roles are `viewer` (GET `/admin/config`, `/admin/overview`,
+`/admin/audit`), `operator` (viewer plus PUT `/admin/config`), `ingest` (POST
+`/admin/telemetry` only), and `admin` (all admin routes). Unknown roles,
+empty/duplicate names or tokens, reserved names (`admin`, `ingest`, `unknown`,
+`startup`), oversized values, unknown fields, and trailing JSON fail startup
+without echoing tokens. An `ingest`
 identity may also set `"nodes":["node-a","node-b"]` to restrict telemetry
 ingestion to valid node names; duplicates, empty lists, invalid names, and
 `nodes` on other roles fail startup, and an out-of-scope node returns 403 while
@@ -139,8 +145,10 @@ topology policy; explicit flags win per field over the file. Helm `extender.*`
 values render the corresponding flags, with `extraArgs` appended last. Runtime
 base-weight/gate changes after startup go through the operator console's
 `/admin/config` and are process-local and reset on restart unless
-`-runtime-config-file` is configured; the file is loaded at startup and takes
-precedence over startup weight/gate overrides (single-writer only). Topology
+`-runtime-config-file` is configured; the file is loaded at startup, takes
+precedence over startup weight/gate overrides, and uses a same-host advisory
+lock with revision checks for cooperating local processes (not replicated).
+Topology
 policy and `form_policy` remain startup inputs. `cluster.*` and
 `telemetry.sample_interval` are documented/offline configuration fields, not
 consumed by the HTTP extender or admission service at runtime. `topology

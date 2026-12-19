@@ -54,7 +54,9 @@ type Options struct {
 	// admin identities: {"identities":[{"name":"ops","role":"operator","token":"..."}]}.
 	// It requires AdminAddr and allows AdminToken to be empty. When legacy
 	// tokens are also set, the credentials form an additive union; duplicate
-	// tokens across the union fail startup. It is read once at startup.
+	// tokens across the union fail startup. The file is read at startup and
+	// reloaded atomically on content change; corrupt, missing, or duplicate
+	// reloads log a rejection and keep the previous identities.
 	AdminAuthConfig string
 	// AdminTLSCert/AdminTLSKey optionally serve the admin listener over TLS.
 	// They are required together and valid only when AdminAddr is set.
@@ -64,11 +66,14 @@ type Options struct {
 	// verify a client certificate on the admin TLS listener. It requires
 	// AdminAddr, AdminTLSCert, and AdminTLSKey. Empty preserves server-only TLS.
 	AdminClientCA string
-	// RuntimeConfigFile optionally persists runtime configuration to a
-	// single-writer JSON file. Empty keeps process-local behavior. An existing
-	// file is loaded at startup and takes precedence over startup weight/gate
-	// overrides; corrupt or invalid files fail startup. The file is not locked
-	// across processes and provides no multi-replica consistency.
+	// RuntimeConfigFile optionally persists runtime configuration to a JSON
+	// file. Empty keeps process-local behavior. An existing file is loaded at
+	// startup and takes precedence over startup weight/gate overrides; corrupt
+	// or invalid files fail startup. File access takes a same-host advisory
+	// lock and checks the persisted revision before writing, so cooperating
+	// local processes cannot silently overwrite a newer revision; stale
+	// in-memory stores must Reload before writing. It is not replicated across
+	// hosts or replicas.
 	RuntimeConfigFile string
 	// TelemetrySnapshot enables the standard kube-scheduler extender protocol
 	// under /extender. The file is the snapshot written by the telemetry
@@ -254,17 +259,15 @@ func Run(opts Options) error {
 		return fmt.Errorf("extender: -admin-client-ca requires -admin-tls-cert and -admin-tls-key")
 	}
 	var adminHandler http.Handler
+	var adminAuthReload *adminAuthReloader
 	if opts.AdminAddr != "" {
 		if opts.AdminAuthConfig != "" {
-			authConfig, err := LoadAdminAuthConfig(opts.AdminAuthConfig)
+			reloader, err := newAdminAuthReloader(opts.AdminAuthConfig, opts.AdminToken, opts.AdminIngestToken)
 			if err != nil {
 				return fmt.Errorf("extender: admin auth config: %w", err)
 			}
-			authMux, err := handler.AdminMuxWithAuthConfig(authConfig, opts.AdminToken, opts.AdminIngestToken)
-			if err != nil {
-				return fmt.Errorf("extender: admin auth config: %w", err)
-			}
-			adminHandler = authMux
+			adminAuthReload = reloader
+			adminHandler = handler.adminMuxWithReloadableAuthConfig(reloader)
 		} else {
 			adminHandler = handler.AdminMuxWithIngestToken(opts.AdminToken, opts.AdminIngestToken)
 		}
@@ -325,6 +328,19 @@ func Run(opts Options) error {
 		log.Printf("extender listening on %s", opts.Addr)
 		errCh <- server.ListenAndServe()
 	}()
+
+	if adminAuthReload != nil {
+		reloadCtx, reloadCancel := context.WithCancel(context.Background())
+		reloadDone := make(chan struct{})
+		go func() {
+			defer close(reloadDone)
+			watchAdminAuthConfig(reloadCtx, adminAuthReload, defaultAdminAuthReloadInterval)
+		}()
+		defer func() {
+			reloadCancel()
+			<-reloadDone
+		}()
+	}
 
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)

@@ -51,6 +51,7 @@ type Config struct {
 // Backend implements lease.SnapshotBackend using etcd transactions.
 type Backend struct {
 	client           *clientv3.Client
+	cancelClient     context.CancelFunc
 	session          *concurrency.Session
 	election         *concurrency.Election
 	prefix           string
@@ -70,7 +71,9 @@ var _ lease.SnapshotBackend = (*Backend)(nil)
 
 // New connects to etcd, campaigns for leadership under prefix, records the
 // next persistent term, and returns a backend bound to that leadership term.
-// It blocks until this process becomes leader or ctx ends.
+// It blocks until this process becomes leader or ctx ends. The setup ctx
+// bounds session creation as well as campaigning; once New succeeds the
+// session and client keep their own lifetime until Close.
 func New(ctx context.Context, cfg Config) (*Backend, error) {
 	if len(cfg.Endpoints) == 0 {
 		return nil, fmt.Errorf("lease/etcd: at least one endpoint is required")
@@ -107,7 +110,14 @@ func New(ctx context.Context, cfg Config) (*Backend, error) {
 	if operationTimeout <= 0 {
 		operationTimeout = 5 * time.Second
 	}
+	// The client context must outlive the startup ctx (callers may pass a
+	// short-lived setup timeout), while grant/keepalive setup must observe
+	// cancellation of ctx so a TLS mismatch or unreachable endpoint cannot
+	// retry forever inside concurrency.NewSession.
+	clientCtx, cancelClient := context.WithCancel(context.Background())
+	stopStartupWatch := context.AfterFunc(ctx, cancelClient)
 	client, err := clientv3.New(clientv3.Config{
+		Context:     clientCtx,
 		Endpoints:   cfg.Endpoints,
 		DialTimeout: dialTimeout,
 		TLS:         cfg.TLS,
@@ -115,16 +125,30 @@ func New(ctx context.Context, cfg Config) (*Backend, error) {
 		Password:    cfg.Password,
 	})
 	if err != nil {
+		stopStartupWatch()
+		cancelClient()
 		return nil, fmt.Errorf("lease/etcd: connect: %w", err)
 	}
 	session, err := concurrency.NewSession(client, concurrency.WithTTL(int(ttl/time.Second)))
+	stopStartupWatch()
 	if err != nil {
+		cancelClient()
 		_ = client.Close()
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, fmt.Errorf("lease/etcd: create session: %w", ctxErr)
+		}
 		return nil, fmt.Errorf("lease/etcd: create session: %w", err)
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		_ = session.Close()
+		cancelClient()
+		_ = client.Close()
+		return nil, fmt.Errorf("lease/etcd: create session: %w", ctxErr)
 	}
 	election := concurrency.NewElection(session, prefix+"/election")
 	if err := election.Campaign(ctx, holder); err != nil {
 		_ = session.Close()
+		cancelClient()
 		_ = client.Close()
 		return nil, fmt.Errorf("lease/etcd: campaign: %w", err)
 	}
@@ -144,6 +168,7 @@ func New(ctx context.Context, cfg Config) (*Backend, error) {
 	}
 	b := &Backend{
 		client:           client,
+		cancelClient:     cancelClient,
 		session:          session,
 		election:         election,
 		prefix:           prefix,
@@ -158,12 +183,14 @@ func New(ctx context.Context, cfg Config) (*Backend, error) {
 	}
 	if err := b.claimAuthority(opCtx); err != nil {
 		_ = session.Close()
+		cancelClient()
 		_ = client.Close()
 		return nil, err
 	}
 	term, err := b.claimTerm(opCtx)
 	if err != nil {
 		_ = session.Close()
+		cancelClient()
 		_ = client.Close()
 		return nil, err
 	}
@@ -388,6 +415,9 @@ func (b *Backend) Close() error {
 	_ = b.election.Resign(ctx)
 	sessionErr := b.session.Close()
 	clientErr := b.client.Close()
+	if b.cancelClient != nil {
+		b.cancelClient()
+	}
 	if sessionErr != nil {
 		return fmt.Errorf("lease/etcd: close session: %w", sessionErr)
 	}

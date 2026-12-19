@@ -1,6 +1,6 @@
 # Eviction API smoke probe
 
-Status: local harness ｜ last updated: 2026-12-18.
+Status: local harness ｜ last updated: 2026-12-19.
 
 `experiments/eviction-smoke` is a small local probe over `pkg/preempt`'s
 standard-library `policy/v1` Eviction client and `NewEvictionHook` bridge. It
@@ -39,6 +39,12 @@ It creates a PDB-protected pod that must stay running after a 429 PDB rejection,
 an unprotected pod that must be evicted and disappear, and a pod evicted through
 `NewEvictionHook`. When Docker or kind is unavailable the script prints SKIP and
 exits 0.
+
+The `e2e` workflow wraps this step with a full transcript and metadata
+(`commit`, `run_id`, `cluster`, `started_at`) and uploads the
+`kind-eviction-transcript` artifact on success or failure. The capture is
+evidence plumbing only; on 2026-12-19 this local environment had no running
+Docker daemon and no `kind`, so no kind run or evidence page was produced.
 
 ```bash
 bash test/e2e/kind/eviction.sh
