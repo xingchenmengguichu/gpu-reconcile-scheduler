@@ -86,21 +86,6 @@ func canonicalRequestDeviceID(node, raw string) (string, error) {
 	return model.DeviceIdentity(pool, device)
 }
 
-func validateRequestToken(value string) error {
-	if value == "" {
-		return nil
-	}
-	if len(value) > maxIdentifierBytes {
-		return fmt.Errorf("value is too long")
-	}
-	for _, r := range value {
-		if r < 0x21 || r > 0x7e {
-			return fmt.Errorf("value must contain printable non-space ASCII characters")
-		}
-	}
-	return nil
-}
-
 func (h *Handler) validateDeviceBinding(now int64, card model.Card, deviceID, partitionID string) (int, string) {
 	if deviceID == "" {
 		if partitionID != "" {

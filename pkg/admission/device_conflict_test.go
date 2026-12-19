@@ -42,13 +42,6 @@ func deviceTestHandler(t *testing.T, devices DeviceSource, ownership *cardowners
 	return handler, store
 }
 
-func deviceTestCard() protocol.Card {
-	return protocol.Card{
-		ID: "card-a", Node: "node-a", SliceCount: 2, MemoryMiB: 2048,
-		DeclaredFreeMiB: 2048, MeasuredFreeMiB: 2048, MeasuredUsedMiB: 0, MeasuredAtMillis: 1000,
-	}
-}
-
 func reserveDevice(t *testing.T, handler http.Handler, podID, deviceID, partitionID, requestID string, token string) int {
 	t.Helper()
 	rec := doJSON(t, handler, http.MethodPost, "/reserve", AdmitRequest{
