@@ -19,6 +19,7 @@ type LeaseStore interface {
 	ActivateWithOptions(leaseID string, nowMillis int64, opts lease.TransitionOptions) (model.Lease, bool, error)
 	UnreserveWithOptions(leaseID string, nowMillis int64, opts lease.TransitionOptions) (model.Lease, bool, error)
 	MarkActiveWithOptions(leaseID string, nowMillis int64, opts lease.TransitionOptions) (model.Lease, bool, error)
+	BindWithOptions(leaseID string, nowMillis int64, opts lease.BindOptions) (model.Lease, bool, error)
 	Reclaim(nowMillis, idleAfterMillis int64) ([]model.Lease, error)
 	CompactWithOptions(beforeMillis int64, opts lease.CompactOptions) (int, error)
 	SetOperationTimeout(timeout time.Duration) error

@@ -25,8 +25,11 @@ not a real cluster, GPU, external email, or HA run.
   `gpu-3` on `card-d` (pool `node-b`).
 - Placement: baseline planner without link ranking picks `card-a`; the
   link-ranked planner with peer `card-d` and bandwidth weight 1 computes
-  `node-b/card-c` (`gpu-2`) with topology score 1000, proving the ranking
-  changes placement across nodes.
+  `node-b/card-c` (`gpu-2`) with topology score 1000 and a normalized 0..100
+  blend score of 100, proving the ranking changes placement across nodes. The
+  flow is still a library-level deterministic scenario; the runtime hold →
+  claim → Pod → driver path is covered separately in
+  [reservation-runtime-local.md](reservation-runtime-local.md).
 - Admission: the real `pkg/admission` HTTP handler with a journal store behind
   a loopback `httptest` server; gate margin 0, max age 3,600,000 ms; fake
   clock. Requests: `immediate` (earliest 1000, 5 s) and `future` (earliest
@@ -52,7 +55,7 @@ not a real cluster, GPU, external email, or HA run.
 ## Result
 
 ```text
-flow step=placement baseline_card=card-a card=card-c device=gpu-2 pool=node-b link_score=1000 score=200.00
+flow step=placement baseline_card=card-a card=card-c device=gpu-2 pool=node-b link_score=1000 score=100.00
 flow step=notify kind=reservation_planned delivered=2
 flow step=reservation request=immediate card=card-c device=gpu-2 start=1000 end=6000 lead=0 wait=0 gap=0 hold=1000
 flow step=reservation request=future card=card-c device=gpu-2 start=11000 end=15000 lead=10000 wait=0 gap=0 hold=10500

@@ -1,6 +1,7 @@
 package topology
 
 import (
+	"container/heap"
 	"fmt"
 	"sort"
 )
@@ -201,11 +202,17 @@ func (t *Topology) Rank(req Request) ([]Ranked, error) {
 	}
 
 	totalWeight := req.Weights.Locality + req.Weights.FaultDomain + req.Weights.Bandwidth
-	peerCount := int64(len(peerEndpoints))
 	for _, id := range candidates {
 		candidate := t.endpoints[id]
 		var localitySum, faultDomainSum, bandwidthSum int64
+		var peerCount int64
 		for i, peerID := range peerIDs {
+			// A candidate is never its own peer: self-locality would inject a
+			// large constant into every score and obscure real topology.
+			if peerID == id {
+				continue
+			}
+			peerCount++
 			peer := peerEndpoints[i]
 			relation := Relation{Distance: hierarchyDistance(candidate, peer)}
 			if class, ok := t.links[orderedPair(id, peerID)]; ok {
@@ -215,7 +222,13 @@ func (t *Topology) Rank(req Request) ([]Ranked, error) {
 			if candidate.Domain != peer.Domain {
 				faultDomainSum += ScoreMax
 			}
-			bandwidthSum += linkScore(relation.Link)
+			// Use the widest path bottleneck through declared links rather
+			// than only direct links. Unknown paths score zero.
+			bandwidthSum += t.linkBandwidth(id, peerID)
+		}
+		if peerCount == 0 || totalWeight <= 0 {
+			ranked = append(ranked, Ranked{CardID: id, Score: 0})
+			continue
 		}
 		locality := localitySum / peerCount
 		faultDomain := faultDomainSum / peerCount
@@ -232,6 +245,65 @@ func (t *Topology) Rank(req Request) ([]Ranked, error) {
 		return ranked[i].CardID < ranked[j].CardID
 	})
 	return ranked, nil
+}
+
+// linkBandwidth returns the maximum bottleneck score along a path of explicit
+// links between a and b. This models a multi-hop fabric as limited by its
+// weakest link instead of treating one direct link as the whole topology.
+func (t *Topology) linkBandwidth(a, b string) int64 {
+	if a == b {
+		return 0
+	}
+	if t.adjacency[a] == nil || t.adjacency[b] == nil {
+		return 0
+	}
+	best := map[string]int64{a: ScoreMax}
+	queue := &bandwidthHeap{{node: a, score: ScoreMax}}
+	heap.Init(queue)
+	for queue.Len() > 0 {
+		current := heap.Pop(queue).(bandwidthItem)
+		if known, ok := best[current.node]; !ok || current.score < known {
+			continue
+		}
+		if current.node == b {
+			return current.score
+		}
+		for next, width := range t.adjacency[current.node] {
+			candidate := current.score
+			if width < candidate {
+				candidate = width
+			}
+			if known, ok := best[next]; !ok || candidate > known {
+				best[next] = candidate
+				heap.Push(queue, bandwidthItem{node: next, score: candidate})
+			}
+		}
+	}
+	return 0
+}
+
+type bandwidthItem struct {
+	node  string
+	score int64
+}
+
+type bandwidthHeap []bandwidthItem
+
+func (h bandwidthHeap) Len() int { return len(h) }
+func (h bandwidthHeap) Less(i, j int) bool {
+	if h[i].score != h[j].score {
+		return h[i].score > h[j].score
+	}
+	return h[i].node < h[j].node
+}
+func (h bandwidthHeap) Swap(i, j int) { h[i], h[j] = h[j], h[i] }
+func (h *bandwidthHeap) Push(x any)   { *h = append(*h, x.(bandwidthItem)) }
+func (h *bandwidthHeap) Pop() any {
+	old := *h
+	n := len(old)
+	item := old[n-1]
+	*h = old[:n-1]
+	return item
 }
 
 // closenessScore maps hierarchy distance 0..4 to 1000..0 linearly.

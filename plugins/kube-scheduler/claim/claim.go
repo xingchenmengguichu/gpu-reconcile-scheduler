@@ -11,7 +11,6 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/api/protocol"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/admission"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/feasibility"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
@@ -21,7 +20,6 @@ import (
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/topology"
 	corev1 "k8s.io/api/core/v1"
 	resourceapi "k8s.io/api/resource/v1"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 )
@@ -30,6 +28,16 @@ const (
 	// AttributeDomain is the ResourceSlice attribute prefix published by the
 	// DRA driver.
 	AttributeDomain = "gpu-reconcile.io"
+	// AnnotationAllocationID binds a ResourceClaim/Pod to the controller
+	// allocation intent that owns the preallocated lease.
+	AnnotationAllocationID = AttributeDomain + "/allocation-id"
+	// AnnotationLeaseID records the preallocated admission lease ID.
+	AnnotationLeaseID = AttributeDomain + "/lease-id"
+	// AnnotationRequestedSlices and AnnotationRequestedMemoryMiB record the
+	// exact resource request so the driver can validate partition capacity; the
+	// standard DRA request carries only a device count.
+	AnnotationRequestedSlices    = AttributeDomain + "/requested-slices"
+	AnnotationRequestedMemoryMiB = AttributeDomain + "/requested-memory-mib"
 )
 
 // Target identifies one exact device for a ResourceClaim selector.
@@ -44,6 +52,13 @@ type Target struct {
 	CardID          string
 	DeviceID        string
 	PartitionID     string
+	// AllocationID and LeaseID identify the controller intent and pending
+	// admission lease. RequestedSlices/MemoryMiB describe the workload request
+	// for driver-side partition capacity validation.
+	AllocationID       string
+	LeaseID            string
+	RequestedSlices    int
+	RequestedMemoryMiB int64
 }
 
 // ValidateTarget rejects incomplete or unsafe identities before a lease or
@@ -69,11 +84,15 @@ func ValidateTarget(target Target) error {
 			return err
 		}
 	}
+	if target.RequestedSlices < 0 || target.RequestedMemoryMiB < 0 {
+		return errors.New("claim: requested resources must be non-negative")
+	}
 	for name, value := range map[string]string{
 		"node": target.Node, "pool": target.PoolID, "card id": target.CardID,
 		"device id": target.DeviceID, "partition id": target.PartitionID,
+		"allocation id": target.AllocationID, "lease id": target.LeaseID,
 	} {
-		if value == "" && (name == "partition id") {
+		if value == "" && (name == "partition id" || name == "allocation id" || name == "lease id") {
 			continue
 		}
 		if err := validateToken(name, value); err != nil {
@@ -142,11 +161,29 @@ func BuildResourceClaim(target Target) (*resourceapi.ResourceClaim, error) {
 	if err != nil {
 		return nil, err
 	}
+	annotations := map[string]string{}
+	if target.AllocationID != "" {
+		annotations[AnnotationAllocationID] = target.AllocationID
+	}
+	if target.LeaseID != "" {
+		annotations[AnnotationLeaseID] = target.LeaseID
+	}
+	if target.RequestedSlices > 0 {
+		annotations[AnnotationRequestedSlices] = strconv.Itoa(target.RequestedSlices)
+	}
+	if target.RequestedMemoryMiB > 0 {
+		annotations[AnnotationRequestedMemoryMiB] = strconv.FormatInt(target.RequestedMemoryMiB, 10)
+	}
+	var claimAnnotations map[string]string
+	if len(annotations) > 0 {
+		claimAnnotations = annotations
+	}
 	return &resourceapi.ResourceClaim{
 		TypeMeta: metav1.TypeMeta{APIVersion: "resource.k8s.io/v1", Kind: "ResourceClaim"},
 		ObjectMeta: metav1.ObjectMeta{
-			Namespace: target.Namespace,
-			Name:      target.ClaimName,
+			Namespace:   target.Namespace,
+			Name:        target.ClaimName,
+			Annotations: claimAnnotations,
 		},
 		Spec: resourceapi.ResourceClaimSpec{
 			Devices: resourceapi.DeviceClaim{
@@ -185,11 +222,23 @@ func BuildPod(target Target, opts PodOptions) (*corev1.Pod, error) {
 		return nil, errors.New("claim: pod image is required")
 	}
 	claimName := target.ClaimName
+	annotations := map[string]string{}
+	if target.AllocationID != "" {
+		annotations[AnnotationAllocationID] = target.AllocationID
+	}
+	if target.LeaseID != "" {
+		annotations[AnnotationLeaseID] = target.LeaseID
+	}
+	var podAnnotations map[string]string
+	if len(annotations) > 0 {
+		podAnnotations = annotations
+	}
 	pod := &corev1.Pod{
 		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Pod"},
 		ObjectMeta: metav1.ObjectMeta{
-			Namespace: target.Namespace,
-			Name:      target.PodName,
+			Namespace:   target.Namespace,
+			Name:        target.PodName,
+			Annotations: podAnnotations,
 		},
 		Spec: corev1.PodSpec{
 			RestartPolicy: corev1.RestartPolicyNever,
@@ -216,6 +265,7 @@ func BuildPod(target Target, opts PodOptions) (*corev1.Pod, error) {
 type AdmissionClient interface {
 	Reserve(ctx context.Context, req admission.AdmitRequest) (admission.LeaseResponse, error)
 	AbortWithRequestID(ctx context.Context, leaseID, requestID string) (admission.LeaseResponse, error)
+	BindWithRequestID(ctx context.Context, req admission.BindRequest) (admission.LeaseResponse, error)
 	StatusLeases(ctx context.Context) ([]model.Lease, error)
 }
 
@@ -328,109 +378,18 @@ func (p *Preallocator) Preallocate(ctx context.Context, req Request, inputs Plac
 		Namespace: namespace, ClaimName: claimName, PodName: podName,
 		Node: plan.Placement.Node, PoolID: plan.PoolID, CardID: plan.Placement.CardID,
 		DeviceID: plan.DeviceID, PartitionID: plan.PartitionID,
+		AllocationID: req.ID, RequestedSlices: req.Pod.Slices, RequestedMemoryMiB: req.Pod.MemoryMiB,
 	}
-	claim, err := BuildResourceClaim(target)
-	if err != nil {
-		return Result{}, err
-	}
-	var pod *corev1.Pod
-	if p.Pods != nil {
-		pod, err = BuildPod(target, PodOptions{Image: req.PodImage, Command: req.PodCommand, Tolerations: req.Tolerations})
-		if err != nil {
-			return Result{}, err
-		}
-	}
-	claimID := namespace + "/" + claimName
 	duration := req.DurationMillis
 	if duration == 0 {
 		duration = req.Pod.DurationMillis
 	}
-	podForLease := req.Pod
-	podForLease.DurationMillis = duration
-	admitReq := admission.AdmitRequest{
-		Pod: protocol.Pod{
-			ID: podForLease.ID, PodUID: podForLease.PodUID, Slices: podForLease.Slices,
-			MemoryMiB: podForLease.MemoryMiB, DurationMillis: duration,
-			DeadlineMillis: podForLease.DeadlineMillis, Priority: podForLease.Priority,
-			Tenant: podForLease.Tenant, Sensitive: podForLease.Sensitive,
-		},
-		Node: target.Node, CardID: target.CardID,
-		DeviceID: target.PoolID + "/" + target.DeviceID, PartitionID: target.PartitionID,
-		ClaimID: claimID, Source: "placement",
-		RequestID: placementRequestID("placement-reserve", req.ID, claimID, target),
-	}
+	var scheduledStart, scheduledEnd int64
 	if req.EarliestStartMillis > inputs.NowMillis {
-		admitReq.ScheduledStartMillis = req.EarliestStartMillis
-		admitReq.ScheduledEndMillis = req.EarliestStartMillis + duration
+		scheduledStart = req.EarliestStartMillis
+		scheduledEnd = scheduledStart + duration
 	}
-	resp, err := p.Admission.Reserve(ctx, admitReq)
-	if err != nil {
-		return Result{}, fmt.Errorf("claim: reserve preallocated lease: %w", err)
-	}
-	resp.Lease = normalizeLeaseView(resp.Lease)
-	if err := validatePreallocatedLease(resp.Lease, admitReq, claimID); err != nil {
-		return Result{}, err
-	}
-	abortLease := func() error {
-		if resp.Lease.ID == "" {
-			return nil
-		}
-		_, abortErr := p.Admission.AbortWithRequestID(ctx, resp.Lease.ID, placementRequestID("placement-abort", req.ID, claimID, target))
-		return abortErr
-	}
-	createdClaim, err := p.Claims.Create(ctx, claim, metav1.CreateOptions{})
-	if err != nil {
-		if apierrors.IsAlreadyExists(err) {
-			existing, getErr := p.Claims.Get(ctx, claimName, metav1.GetOptions{})
-			if getErr != nil {
-				return Result{}, fmt.Errorf("claim: read existing claim %s: %w", claimID, getErr)
-			}
-			if !claimsMatch(existing, claim) {
-				return Result{}, fmt.Errorf("claim: existing claim %s does not match the preallocated selector", claimID)
-			}
-			createdClaim = existing
-		} else {
-			if cleanupErr := abortLease(); cleanupErr != nil {
-				return Result{}, fmt.Errorf("claim: create ResourceClaim %s: %w (abort lease: %v)", claimID, err, cleanupErr)
-			}
-			return Result{}, fmt.Errorf("claim: create ResourceClaim %s: %w", claimID, err)
-		}
-	}
-	if createdClaim == nil {
-		createdClaim = claim
-	}
-	var createdPod *corev1.Pod
-	if pod != nil {
-		createdPod, err = p.Pods.Create(ctx, pod, metav1.CreateOptions{})
-		if err != nil {
-			if apierrors.IsAlreadyExists(err) {
-				existing, getErr := p.Pods.Get(ctx, podName, metav1.GetOptions{})
-				if getErr != nil || !podsMatch(existing, pod) {
-					return Result{}, fmt.Errorf("claim: existing pod %s/%s does not match preallocation", namespace, podName)
-				}
-				createdPod = existing
-			} else {
-				var cleanupErrs []string
-				if deleteErr := p.Claims.Delete(ctx, claimName, metav1.DeleteOptions{}); deleteErr != nil && !apierrors.IsNotFound(deleteErr) {
-					cleanupErrs = append(cleanupErrs, "delete claim: "+deleteErr.Error())
-				}
-				if abortErr := abortLease(); abortErr != nil {
-					cleanupErrs = append(cleanupErrs, "abort lease: "+abortErr.Error())
-				}
-				if len(cleanupErrs) > 0 {
-					return Result{}, fmt.Errorf("claim: create Pod %s/%s: %w (cleanup: %s)", namespace, podName, err, strings.Join(cleanupErrs, "; "))
-				}
-				return Result{}, fmt.Errorf("claim: create Pod %s/%s: %w", namespace, podName, err)
-			}
-		}
-		if createdPod == nil {
-			createdPod = pod
-		}
-	}
-	return Result{
-		Lease: resp.Lease, Claim: createdClaim, Pod: createdPod, Plan: plan,
-		Target: target, Replayed: resp.Replayed,
-	}, nil
+	return p.preallocateTarget(ctx, req, target, duration, scheduledStart, scheduledEnd, p.Pods != nil, "placement", plan)
 }
 
 func validateRequest(req Request) error {
@@ -453,18 +412,21 @@ func validateRequest(req Request) error {
 	return nil
 }
 
-func validatePreallocatedLease(view admission.LeaseView, req admission.AdmitRequest, claimID string) error {
+func validatePreallocatedLease(view admission.LeaseView, req admission.AdmitRequest, claimID, source string) error {
 	if view.ID == "" {
 		return errors.New("claim: admission returned no lease id")
 	}
 	if view.State != string(model.LeasePending) && view.State != string(model.LeaseActive) {
 		return fmt.Errorf("claim: preallocated lease %s has unexpected state %q", view.ID, view.State)
 	}
-	if view.Source != "placement" {
-		return fmt.Errorf("claim: preallocated lease %s has source %q, want placement", view.ID, view.Source)
+	if view.Source != source {
+		return fmt.Errorf("claim: preallocated lease %s has source %q, want %s", view.ID, view.Source, source)
 	}
 	if view.ClaimID != claimID {
 		return fmt.Errorf("claim: preallocated lease %s claim %q does not match %q", view.ID, view.ClaimID, claimID)
+	}
+	if req.AllocationID != "" && view.AllocationID != req.AllocationID {
+		return fmt.Errorf("claim: preallocated lease %s allocation %q does not match %q", view.ID, view.AllocationID, req.AllocationID)
 	}
 	if view.DeviceID != req.DeviceID {
 		return fmt.Errorf("claim: preallocated lease %s device %q does not match %q", view.ID, view.DeviceID, req.DeviceID)
@@ -511,7 +473,22 @@ func claimsMatch(existing, want *resourceapi.ResourceClaim) bool {
 		a.Exactly.Selectors[0].CEL == nil || b.Exactly.Selectors[0].CEL == nil {
 		return false
 	}
-	return a.Exactly.Selectors[0].CEL.Expression == b.Exactly.Selectors[0].CEL.Expression
+	if a.Exactly.Selectors[0].CEL.Expression != b.Exactly.Selectors[0].CEL.Expression {
+		return false
+	}
+	return wantedAnnotationsMatch(existing.Annotations, want.Annotations)
+}
+
+func wantedAnnotationsMatch(existing, want map[string]string) bool {
+	for _, key := range []string{
+		AnnotationAllocationID, AnnotationLeaseID,
+		AnnotationRequestedSlices, AnnotationRequestedMemoryMiB,
+	} {
+		if existing[key] != want[key] {
+			return false
+		}
+	}
+	return true
 }
 
 func podsMatch(existing, want *corev1.Pod) bool {
@@ -528,7 +505,10 @@ func podsMatch(existing, want *corev1.Pod) bool {
 	if a.Name != b.Name || a.ResourceClaimName == nil || b.ResourceClaimName == nil {
 		return false
 	}
-	return *a.ResourceClaimName == *b.ResourceClaimName
+	if *a.ResourceClaimName != *b.ResourceClaimName {
+		return false
+	}
+	return wantedAnnotationsMatch(existing.Annotations, want.Annotations)
 }
 
 // DefaultClaimName derives a deterministic DNS-subdomain claim name from a
@@ -541,6 +521,16 @@ func DefaultClaimName(requestID string) string {
 func placementRequestID(prefix, requestID, claimID string, target Target) string {
 	sum := sha256.Sum256([]byte(strings.Join([]string{
 		prefix, requestID, claimID, target.Node, target.PoolID, target.CardID,
+		target.DeviceID, target.PartitionID,
+	}, "\x00")))
+	return prefix + "-" + hex.EncodeToString(sum[:12])
+}
+
+// identityRequestID includes the actual Kubernetes object UID so a bind retry
+// cannot replay an operation for a recreated object with the same name.
+func identityRequestID(prefix, requestID, claimID, objectUID string, target Target) string {
+	sum := sha256.Sum256([]byte(strings.Join([]string{
+		prefix, requestID, claimID, objectUID, target.Node, target.PoolID, target.CardID,
 		target.DeviceID, target.PartitionID,
 	}, "\x00")))
 	return prefix + "-" + hex.EncodeToString(sum[:12])

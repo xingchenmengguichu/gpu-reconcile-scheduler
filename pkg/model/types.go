@@ -122,6 +122,19 @@ type Lease struct {
 	// identity ("namespace/name"). The DRA driver matches it during prepare
 	// instead of creating a new lease.
 	ClaimID string `json:"claim_id,omitempty"`
+	// AllocationID is the stable controller intent identity that owns this
+	// lease across restarts. It is immutable after creation and prevents a
+	// preallocation lease from being confused with another booking that reuses
+	// the same names.
+	AllocationID string `json:"allocation_id,omitempty"`
+	// ClaimUID is the exact Kubernetes ResourceClaim UID bound after the claim
+	// is created. A claim name alone is never sufficient to adopt a lease.
+	ClaimUID string `json:"claim_uid,omitempty"`
+	// HardEndMillis is the enforceable end of the occupancy when the workload
+	// has a real deadline (for example the managed Pod activeDeadlineSeconds).
+	// Zero means the lease has no enforceable hard end and active occupancy
+	// must not be projected away by the planner.
+	HardEndMillis int64 `json:"hard_end_millis,omitempty"`
 	// Source optionally identifies the lifecycle owner that created the lease
 	// (for example "dra" or "reservation"). It scopes terminal transitions:
 	// the DRA driver owns unprepare completion for "dra" leases. Empty is a

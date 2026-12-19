@@ -142,7 +142,8 @@ func run(args []string, stdout io.Writer) error {
 	for _, mapping := range set.Mappings() {
 		devices = append(devices, placement.Device{
 			PoolID: mapping.Pool, DeviceID: mapping.Device, PartitionID: mapping.PartitionID,
-			CardID: mapping.CardID, Healthy: true,
+			CardID: mapping.CardID, CapacitySlices: mapping.SliceCount, CapacityMemoryMiB: mapping.MemoryMiB,
+			Healthy: true,
 		})
 	}
 	leaseClient, err := buildAdmissionClient(*admissionURL, os.Getenv(*tokenEnv), *caFile, *admissionTimeout)

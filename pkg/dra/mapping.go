@@ -30,6 +30,12 @@ type CardMapping struct {
 	Form        model.Form `json:"form,omitempty"`
 	MemoryMiB   int64      `json:"memory_mib"`
 	SliceCount  int        `json:"slice_count"`
+	// CardMemoryMiB and CardSliceCount optionally declare the physical card
+	// total when these devices are partitions. When set, the sum of partition
+	// capacities on a card cannot exceed the physical total. They are ignored
+	// for partitionless whole-card mappings.
+	CardMemoryMiB  int64 `json:"card_memory_mib,omitempty"`
+	CardSliceCount int   `json:"card_slice_count,omitempty"`
 }
 
 // CardMappingConfig is the strict JSON shape of a device mapping file:
@@ -170,6 +176,45 @@ func ValidateCardMappings(mappings []CardMapping) error {
 	}
 	if err := validateDeviceCardIdentities(devices); err != nil {
 		return fmt.Errorf("dra: device mapping: %w", err)
+	}
+	byCardMem := make(map[string]int64)
+	byCardSlices := make(map[string]int)
+	declaredMem := make(map[string]int64)
+	declaredSlices := make(map[string]int)
+	for _, mapping := range mappings {
+		if mapping.PartitionID == "" {
+			continue
+		}
+		byCardMem[mapping.CardID] += mapping.MemoryMiB
+		byCardSlices[mapping.CardID] += mapping.SliceCount
+		if mapping.CardMemoryMiB > 0 {
+			if mapping.CardMemoryMiB < mapping.MemoryMiB {
+				return fmt.Errorf("dra: mapping for pool %q device %q: card_memory_mib %d is below partition memory_mib %d", mapping.Pool, mapping.Device, mapping.CardMemoryMiB, mapping.MemoryMiB)
+			}
+			if existing := declaredMem[mapping.CardID]; existing != 0 && existing != mapping.CardMemoryMiB {
+				return fmt.Errorf("dra: card %q has conflicting card_memory_mib values %d and %d", mapping.CardID, existing, mapping.CardMemoryMiB)
+			}
+			declaredMem[mapping.CardID] = mapping.CardMemoryMiB
+		}
+		if mapping.CardSliceCount > 0 {
+			if mapping.CardSliceCount < mapping.SliceCount {
+				return fmt.Errorf("dra: mapping for pool %q device %q: card_slice_count %d is below partition slice_count %d", mapping.Pool, mapping.Device, mapping.CardSliceCount, mapping.SliceCount)
+			}
+			if existing := declaredSlices[mapping.CardID]; existing != 0 && existing != mapping.CardSliceCount {
+				return fmt.Errorf("dra: card %q has conflicting card_slice_count values %d and %d", mapping.CardID, existing, mapping.CardSliceCount)
+			}
+			declaredSlices[mapping.CardID] = mapping.CardSliceCount
+		}
+	}
+	for cardID, total := range declaredMem {
+		if byCardMem[cardID] > total {
+			return fmt.Errorf("dra: card %q partition memory %d exceeds card_memory_mib %d", cardID, byCardMem[cardID], total)
+		}
+	}
+	for cardID, total := range declaredSlices {
+		if byCardSlices[cardID] > total {
+			return fmt.Errorf("dra: card %q partition slices %d exceeds card_slice_count %d", cardID, byCardSlices[cardID], total)
+		}
 	}
 	return nil
 }

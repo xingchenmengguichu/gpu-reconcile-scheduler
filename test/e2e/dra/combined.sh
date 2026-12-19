@@ -31,6 +31,7 @@ KEEP_CLUSTER="${KEEP_CLUSTER:-0}"
 DRIVER_IMAGE="dra-driver:e2e"
 ADMISSION_IMAGE="gpu-reconcile-admission:e2e"
 PLACEMENT_IMAGE="placement-controller:e2e"
+RESERVATION_IMAGE="reservation-controller:e2e"
 WORKLOAD_IMAGE="dra-workload:e2e"
 
 validate_dns_name() {
@@ -83,6 +84,7 @@ docker build -f deploy/images/Dockerfile.dra-driver -t "$DRIVER_IMAGE" .
 docker build -f deploy/images/Dockerfile.extender -t "$ADMISSION_IMAGE" .
 docker build -f deploy/images/Dockerfile.dra-workload -t "$WORKLOAD_IMAGE" .
 docker build -f deploy/images/Dockerfile.placement-controller -t "$PLACEMENT_IMAGE" .
+docker build -f deploy/images/Dockerfile.reservation-controller -t "$RESERVATION_IMAGE" .
 
 if [[ "$SKIP_CLUSTER_CREATE" != "1" ]]; then
   echo "== creating kind cluster $CLUSTER_NAME ($NODE_IMAGE) =="
@@ -95,6 +97,7 @@ echo "== loading images into kind =="
 load_image "$DRIVER_IMAGE"
 load_image "$ADMISSION_IMAGE"
 load_image "$PLACEMENT_IMAGE"
+load_image "$RESERVATION_IMAGE"
 load_image "$WORKLOAD_IMAGE"
 
 node="$(kind get nodes --name "$CLUSTER_NAME" | head -1)"
@@ -476,4 +479,190 @@ if [[ "$released" != "true" ]]; then
   exit 1
 fi
 echo "preallocated lease released after unprepare"
+
+echo "== reservation controller: hold -> exact claim -> start Pod -> driver adopt =="
+res_claim="gpu-res-$(python3 -c 'import hashlib; print(hashlib.sha256(b"reservation-claim:res-1").hexdigest()[:12])')"
+res_pod="${res_claim}-pod"
+res_start="$(( $(date +%s) * 1000 + 15000 ))"
+cat > "$WORK_DIR/reservation-queue.json" <<EOF
+{"requests":[{
+  "ID":"res-1",
+  "Pod":{"ID":"$NAMESPACE/res-pod-1","Slices":1,"MemoryMiB":8192,"DurationMillis":600000},
+  "EarliestStartMillis":$res_start,
+  "DurationMillis":600000,
+  "Contact":"user@example.invalid",
+  "Namespace":"$NAMESPACE",
+  "PodImage":"$WORKLOAD_IMAGE",
+  "PodCommand":["sleep","300"],
+  "Tolerations":[{"Key":"node-role.kubernetes.io/control-plane","Operator":"Exists","Effect":"NoSchedule"}]
+}],"bookings":[]}
+EOF
+kubectl -n "$NAMESPACE" create configmap reservation-seed \
+  --from-file=queue.json="$WORK_DIR/reservation-queue.json" \
+  --dry-run=client -o yaml | kubectl apply -f -
+cat > "$WORK_DIR/reservation-rbac.yaml" <<EOF
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: reservation-controller, namespace: $NAMESPACE}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: reservation-controller, namespace: $NAMESPACE}
+rules:
+  - apiGroups: ["resource.k8s.io"]
+    resources: ["resourceclaims"]
+    verbs: ["get", "list", "watch", "create", "delete"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch", "create", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: reservation-controller, namespace: $NAMESPACE}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: reservation-controller}
+subjects:
+  - {kind: ServiceAccount, name: reservation-controller, namespace: $NAMESPACE}
+EOF
+kubectl apply -f "$WORK_DIR/reservation-rbac.yaml"
+cat > "$WORK_DIR/reservation-controller.yaml" <<EOF
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: reservation-controller
+  namespace: $NAMESPACE
+  labels: {app: reservation-controller}
+spec:
+  replicas: 1
+  strategy: {type: Recreate}
+  selector:
+    matchLabels: {app: reservation-controller}
+  template:
+    metadata:
+      labels: {app: reservation-controller}
+    spec:
+      serviceAccountName: reservation-controller
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile: {type: RuntimeDefault}
+      tolerations:
+        - key: node-role.kubernetes.io/control-plane
+          operator: Exists
+          effect: NoSchedule
+      initContainers:
+        - name: seed-queue
+          image: $WORKLOAD_IMAGE
+          imagePullPolicy: IfNotPresent
+          command:
+            - sh
+            - -c
+            - if [ ! -f /data/reservations.json ]; then cp /etc/seed/queue.json /data/reservations.json; fi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          volumeMounts:
+            - {name: seed, mountPath: /etc/seed, readOnly: true}
+            - {name: data, mountPath: /data}
+      containers:
+        - name: controller
+          image: $RESERVATION_IMAGE
+          imagePullPolicy: IfNotPresent
+          args:
+            - -admission-url=http://admission:8081
+            - -queue-file=/data/reservations.json
+            - -notifications-file=/data/notifications.json
+            - -telemetry-snapshot=/etc/reservation/snapshot.json
+            - -device-map=/etc/reservation/device-map.json
+            - -create-workloads
+            - -driver-name=dra.gpu-reconcile.io
+            - -device-class=gpu-reconcile
+            - -workload-namespace=$NAMESPACE
+            - -interval=1s
+            - -hold-before=3s
+            - -reminder-lead=6s
+            - -margin-mib=0
+            - -max-age=10m
+            - -metrics-addr=0.0.0.0:9092
+          ports:
+            - containerPort: 9092
+              name: metrics
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          volumeMounts:
+            - {name: files, mountPath: /etc/reservation, readOnly: true}
+            - {name: data, mountPath: /data}
+      volumes:
+        - name: files
+          configMap:
+            name: combined-files
+            items:
+              - {key: snapshot.json, path: snapshot.json}
+              - {key: device-map.json, path: device-map.json}
+        - name: seed
+          configMap:
+            name: reservation-seed
+        - name: data
+          emptyDir: {}
+EOF
+kubectl apply -f "$WORK_DIR/reservation-controller.yaml"
+kubectl -n "$NAMESPACE" rollout status deployment/reservation-controller --timeout=120s
+if ! kubectl -n "$NAMESPACE" wait --for=condition=Ready "pod/$res_pod" --timeout=120s; then
+  kubectl -n "$NAMESPACE" logs deployment/reservation-controller || true
+  kubectl -n "$NAMESPACE" describe "pod/$res_pod" || true
+  exit 1
+fi
+res_out="$(kubectl -n "$NAMESPACE" exec "$res_pod" -- sh -c 'echo DEVICE=$GPU_RECONCILE_FAKE_DEVICE; cat /dev/gpu-reconcile-fake-$GPU_RECONCILE_FAKE_DEVICE >/dev/null && echo MOUNT_OK')"
+echo "$res_out"
+if ! grep -q 'DEVICE=gpu-' <<<"$res_out" || ! grep -q 'MOUNT_OK' <<<"$res_out"; then
+  echo "e2e: reservation pod has no injected device: $res_out" >&2
+  exit 1
+fi
+res_dev="$(printf '%s\n' "$res_out" | head -1 | sed 's/^DEVICE=//')"
+res_claim_uid="$(kubectl -n "$NAMESPACE" get resourceclaim "$res_claim" -o jsonpath='{.metadata.uid}')"
+res_pod_uid="$(kubectl -n "$NAMESPACE" get pod "$res_pod" -o jsonpath='{.metadata.uid}')"
+res_selector="$(kubectl -n "$NAMESPACE" get resourceclaim "$res_claim" -o jsonpath='{.spec.devices.requests[0].exactly.selectors[0].cel.expression}')"
+echo "reservation selector: $res_selector"
+status="$(kubectl get --raw "/api/v1/namespaces/$NAMESPACE/services/http:admission:8081/proxy/status")"
+python3 - "$status" "$NAMESPACE/$res_claim" "$res_claim_uid" "$res_pod_uid" "$node/$res_dev" <<'PY'
+import json, sys
+status = json.loads(sys.argv[1])
+claim_id, claim_uid, pod_uid, device_id = sys.argv[2:6]
+live = [l for l in status.get("leases", []) if l.get("claim_id") == claim_id and l.get("state") in ("pending", "active")]
+if len(live) != 1:
+    raise SystemExit(f"expected one live reservation lease for {claim_id}, found {live}")
+lease = live[0]
+if (lease.get("source") != "reservation" or lease.get("state") != "active" or
+        lease.get("claim_uid") != claim_uid or lease.get("pod_uid") != pod_uid or
+        lease.get("device_id") != device_id):
+    raise SystemExit(f"unexpected reservation lease: {lease}")
+print(f"reservation leased {lease['id']} claim={claim_id} pod={pod_uid} device={device_id} state={lease['state']}")
+PY
+kubectl -n "$NAMESPACE" delete pod "$res_pod" --wait=true --timeout=90s
+res_released=false
+for _ in $(seq 1 30); do
+  status="$(kubectl get --raw "/api/v1/namespaces/$NAMESPACE/services/http:admission:8081/proxy/status")"
+  if python3 - "$status" "$NAMESPACE/$res_claim" <<'PY'
+import json, sys
+status = json.loads(sys.argv[1])
+claim_id = sys.argv[2]
+live = [l for l in status.get("leases", []) if l.get("claim_id") == claim_id and l.get("state") in ("pending", "active")]
+raise SystemExit(0 if not live else 1)
+PY
+  then
+    res_released=true
+    break
+  fi
+  sleep 2
+done
+if [[ "$res_released" != "true" ]]; then
+  kubectl -n "$NAMESPACE" logs deployment/reservation-controller || true
+  echo "e2e: reservation lease was not released after pod deletion" >&2
+  exit 1
+fi
+echo "reservation lease released after unprepare"
 echo "e2e combined: passed"

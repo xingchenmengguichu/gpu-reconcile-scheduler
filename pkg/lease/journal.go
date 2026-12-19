@@ -272,6 +272,7 @@ var (
 	ErrStaleRevision     = errors.New("lease: journal revision is stale")
 	ErrLeaseNotFound     = errors.New("lease: lease not found")
 	ErrInvalidTransition = errors.New("lease: invalid lease transition")
+	ErrBeforeWindow      = errors.New("lease: scheduled start has not been reached")
 	ErrClockRegression   = errors.New("lease: timestamp moved backwards")
 	ErrForbidden         = errors.New("lease: caller is not allowed to mutate this lease")
 	ErrRequestCompacted  = errors.New("lease: request_id refers to a compacted lease")
@@ -833,6 +834,12 @@ type CreateOptions struct {
 	// ClaimID optionally binds a preallocated DRA lease to a ResourceClaim
 	// identity ("namespace/name").
 	ClaimID string
+	// AllocationID is the controller intent that owns this lease across
+	// restarts. ClaimUID is normally bound after claim creation with Bind.
+	AllocationID string
+	ClaimUID     string
+	// HardEndMillis is the optional enforceable end of occupancy.
+	HardEndMillis int64
 	// Source optionally identifies the lifecycle owner (for example "dra").
 	// Empty keeps the legacy controller-owned semantics.
 	Source string
@@ -949,10 +956,16 @@ func (s *Store) matchCreateReplay(leases []model.Lease, pod model.Pod, placement
 		if opts.Caller != "" && !opts.Admin && existing.Caller != opts.Caller {
 			return model.Lease{}, false, fmt.Errorf("%w: request_id %q belongs to another caller", ErrForbidden, opts.RequestID)
 		}
-		if existing.PodID != pod.ID || existing.PodUID != pod.PodUID ||
+		// PodUID and ClaimUID may be absent at creation and bound later. A
+		// replay with no value for those fields matches the created payload;
+		// an explicitly supplied value must still match exactly.
+		podIdentityMatches := pod.PodUID == "" || existing.PodUID == pod.PodUID
+		claimIdentityMatches := opts.ClaimUID == "" || existing.ClaimUID == opts.ClaimUID
+		if existing.PodID != pod.ID || !podIdentityMatches ||
 			existing.Placement != placement || existing.DurationMillis != pod.DurationMillis ||
 			existing.DeviceID != opts.DeviceID || existing.PartitionID != opts.PartitionID ||
-			existing.ClaimID != opts.ClaimID ||
+			existing.ClaimID != opts.ClaimID || existing.AllocationID != opts.AllocationID ||
+			!claimIdentityMatches || existing.HardEndMillis != opts.HardEndMillis ||
 			existing.Source != opts.Source || existing.ScheduledStartMillis != opts.ScheduledStartMillis ||
 			existing.ScheduledEndMillis != opts.ScheduledEndMillis ||
 			existing.Slices != pod.Slices || existing.MemoryMiB != pod.MemoryMiB ||
@@ -1021,7 +1034,10 @@ func (s *Store) createLease(pod model.Pod, placement model.Placement, card model
 		if err := checkAdmission(pod, placement, card, leases, opts.DeviceID, opts.PartitionID); err != nil {
 			return err
 		}
-		created = s.manager.createWithDevice(pod, placement, state, commitNow, opts.RequestID, opts.Caller, opts.DeviceID, opts.PartitionID, opts.Source, opts.ClaimID, opts.ScheduledStartMillis, opts.ScheduledEndMillis)
+		if err := checkLiveLeaseIdentity(leases, opts.AllocationID, opts.ClaimID, opts.ClaimUID); err != nil {
+			return err
+		}
+		created = s.manager.createWithDevice(pod, placement, state, commitNow, opts.RequestID, opts.Caller, opts.DeviceID, opts.PartitionID, opts.Source, opts.ClaimID, opts.AllocationID, opts.ClaimUID, opts.ScheduledStartMillis, opts.ScheduledEndMillis, opts.HardEndMillis)
 		if err := s.checkRevisionLocked(); err != nil {
 			s.manager.Claim(created.ID, []model.LeaseState{state}, model.LeaseFailed, commitNow)
 			return err
@@ -1156,6 +1172,9 @@ func (s *Store) ActivateWithOptions(leaseID string, nowMillis int64, opts Transi
 		}
 		if err := checkTransitionClock(current, nowMillis); err != nil {
 			return err
+		}
+		if current.ScheduledStartMillis > 0 && nowMillis < current.ScheduledStartMillis {
+			return fmt.Errorf("%w: lease %q scheduled start %d, now %d", ErrBeforeWindow, leaseID, current.ScheduledStartMillis, nowMillis)
 		}
 		before := s.manager.Snapshot()
 		seq := s.manager.nextSequence()
@@ -1456,6 +1475,30 @@ func (s *Store) Reclaim(nowMillis, idleAfterMillis int64) ([]model.Lease, error)
 // samePodIdentity reports whether two recorded PodUID values describe the same
 // pod. A missing UID keeps the legacy name-based behavior; two distinct
 // non-empty UIDs may reuse a pod name after the predecessor terminates.
+// checkLiveLeaseIdentity prevents two live preallocations from claiming the
+// same controller intent, ResourceClaim name, or ResourceClaim UID. Terminal
+// leases never block a later recreation.
+func checkLiveLeaseIdentity(leases []model.Lease, allocationID, claimID, claimUID string) error {
+	if claimUID != "" && claimID == "" {
+		return fmt.Errorf("%w: claim_uid requires claim_id", ErrConflict)
+	}
+	for _, live := range leases {
+		if live.State != model.LeaseActive && live.State != model.LeasePending {
+			continue
+		}
+		if allocationID != "" && live.AllocationID == allocationID {
+			return fmt.Errorf("%w: allocation %q already has live lease %q", ErrConflict, allocationID, live.ID)
+		}
+		if claimID != "" && live.ClaimID == claimID {
+			return fmt.Errorf("%w: claim %q already has live lease %q", ErrConflict, claimID, live.ID)
+		}
+		if claimUID != "" && live.ClaimUID == claimUID {
+			return fmt.Errorf("%w: claim UID %q already has live lease %q", ErrConflict, claimUID, live.ID)
+		}
+	}
+	return nil
+}
+
 func samePodIdentity(a, b string) bool {
 	if a == "" || b == "" {
 		return true

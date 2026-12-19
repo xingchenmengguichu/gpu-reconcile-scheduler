@@ -105,7 +105,7 @@ spec:
       interval: 30s
       rules:
         - alert: ReservationControllerDown
-          expr: up{job="reservation-controller"} == 0
+          expr: absent(up{job="reservation-controller"}) or up{job="reservation-controller"} == 0
           for: 5m
           labels:
             severity: critical
@@ -144,4 +144,14 @@ spec:
             summary: Reservation scheduling wait exceeds five minutes
             description: At least one queued reservation has an estimated scheduling wait above five minutes.
             runbook_url: https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#reservationwaithigh
+        - alert: ReservationControllerErrors
+          expr: sum(increase(reservation_controller_errors_total[10m])) > 0
+          for: 5m
+          labels:
+            severity: warning
+            component: reservation
+          annotations:
+            summary: Reservation controller reconcile operations are failing
+            description: The reservation controller recorded one or more operation errors in the last 10 minutes.
+            runbook_url: https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#reservationcontrollererrors
 {{- end }}

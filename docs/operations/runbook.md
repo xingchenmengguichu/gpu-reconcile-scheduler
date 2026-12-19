@@ -190,7 +190,9 @@ fixed trace.
 
 ## ReservationControllerDown
 
-Prometheus has not scraped `reservation-controller` for five minutes.
+Prometheus cannot observe the `reservation-controller` target: the alert uses
+`absent(up{job="reservation-controller"}) or up{...} == 0`, so a missing scrape
+target also triggers after five minutes.
 
 1. Confirm the process is running and its `-metrics-addr` is reachable.
 2. Check the controller logs for queue/outbox writer-lock conflicts or invalid
@@ -223,9 +225,11 @@ The outbox has messages in `failed` state after exhausting retries.
    environment variables or the secret file; never print the password.
 3. With `-smtp-addr` empty, delivery is dry-run; `dry_run` messages are not
    failures.
-4. Correct the SMTP setup and enqueue/requeue by restarting with a fresh event
-   or use the controller's outbox tooling; failed IDs are not automatically
-   resent.
+4. Correct the SMTP setup and run `reservation-controller -notifications-file
+   <file> -requeue-failed` (no admission flags are needed for this mode) to
+   move failed messages back to queued with a fresh retry budget. The next
+   controller tick delivers them. Missed reminders that expired before delivery
+   are failed rather than silently cancelled.
 
 ## ReservationWaitHigh
 
@@ -238,4 +242,31 @@ ten minutes.
 3. Look for held leases that should have activated or completed and check
    `lease_controller_actions_total` / admission lease state.
 4. Confirm held windows are not blocking earlier gaps; the shared placement
-   kernel backfills idle gaps before a future hold window.
+   kernel backfills idle gaps before a future hold window. The wait gauge only
+   considers non-terminal bookings.
+
+## ReservationControllerErrors
+
+The controller recorded one or more operation errors in the last ten minutes.
+
+1. Check `reservation_controller_errors_total` by `operation` and controller
+   logs. Common causes are a stale telemetry snapshot, admission/claim API
+   failures, a missing `pod_image` for a managed reservation, or an allocated
+   claim refusing cancellation.
+2. Verify the controller's writer locks belong to one process and that its
+   `-queue-file`, `-notifications-file`, telemetry, and device-map mounts are
+   readable/writable as expected.
+3. If a held claim is allocated, delete the Pod and wait for kubelet unprepare
+   before retrying cancellation; do not release the lease early.
+4. The authenticated `/v1/submit` and `/v1/cancel` endpoints are on the same
+   listener as `/metrics` and are disabled unless `-control-token-env` names a
+   non-empty environment variable. Use the token only over a trusted channel.
+
+## Chart deployment of reservation-controller
+
+`reservationController.enabled=true` renders one replica with `Recreate`, a
+ReadWriteOnce state volume, `/metrics`/`/healthz`, optional ServiceMonitor, and
+(when `createWorkloads=true`) a namespace Role for ResourceClaims and Pods.
+Mount telemetry/topology/device-map files under the state volume or through
+`extraVolumes`; SMTP credentials belong in an existing Secret referenced by
+`extraEnvFrom`. This is a single-writer deployment, not an HA queue.

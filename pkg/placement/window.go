@@ -143,10 +143,17 @@ func PlanWindows(requests []WindowRequest, opts WindowOptions) ([]WindowBooking,
 			continue
 		}
 		bookings = append(bookings, booking)
+		// A later request must not be planned into the hold window that locks
+		// capacity before this booking starts. The commitment therefore begins
+		// at HoldStartMillis, not at StartMillis.
+		commitmentStart := booking.HoldStartMillis
+		if commitmentStart <= 0 || commitmentStart > booking.StartMillis {
+			commitmentStart = booking.StartMillis
+		}
 		commitments = append(commitments, WindowCommitment{
 			ID: "booking:" + booking.RequestID, CardID: booking.Placement.CardID,
 			DeviceID: booking.DeviceID, PartitionID: booking.PartitionID,
-			StartMillis: booking.StartMillis, EndMillis: booking.EndMillis,
+			StartMillis: commitmentStart, EndMillis: booking.EndMillis,
 			Slices: booking.Pod.Slices, MemoryMiB: booking.Pod.MemoryMiB,
 		})
 	}
@@ -238,6 +245,7 @@ func planWindowOne(req WindowRequest, opts WindowOptions, commitments []WindowCo
 		cardID  string
 	}
 	var best *candidate
+	var scoreErr error
 	for _, card := range cards {
 		if len(allowed) > 0 {
 			if _, ok := allowed[card.ID]; !ok {
@@ -304,6 +312,7 @@ func planWindowOne(req WindowRequest, opts WindowOptions, commitments []WindowCo
 		}
 		score, err := scoreWindowCard(planner, req, card, effective, timeline, start, opts)
 		if err != nil {
+			scoreErr = err
 			continue
 		}
 		requestedLead := int64(0)
@@ -338,6 +347,9 @@ func planWindowOne(req WindowRequest, opts WindowOptions, commitments []WindowCo
 		}
 	}
 	if best == nil {
+		if scoreErr != nil {
+			return WindowBooking{}, fmt.Errorf("reservation score: %w", scoreErr)
+		}
 		return WindowBooking{}, ErrNoWindow
 	}
 	return best.booking, nil
@@ -352,7 +364,7 @@ func cardIDs(cards []model.Card) []string {
 }
 
 func scoreWindowCard(planner Planner, req WindowRequest, card model.Card, effective model.Card, timeline *windowTimeline, start int64, opts WindowOptions) (float64, error) {
-	freeSlices, freeMem := timeline.availableAt(start)
+	freeSlices, _ := timeline.availableAt(start)
 	atStart := card
 	atStart.UsedSlices = card.SliceCount - freeSlices
 	if atStart.UsedSlices < 0 {
@@ -361,9 +373,13 @@ func scoreWindowCard(planner Planner, req WindowRequest, card model.Card, effect
 	if atStart.UsedSlices > card.SliceCount {
 		atStart.UsedSlices = card.SliceCount
 	}
-	atStart.DeclaredFreeMiB = freeMem
-	atStart.MeasuredFreeMiB = freeMem
-	atStart.MeasuredUsedMiB = card.MemoryMiB - freeMem
+	// Preserve the declared/measured gap while projecting known release/hold
+	// events to the target start. Overwriting both fields with the minimum
+	// capacity made the gap score term structurally zero in reservations.
+	deltaMem := timeline.memDeltaAt(start)
+	atStart.DeclaredFreeMiB = clampFree(effective.DeclaredFreeMiB+deltaMem, card.MemoryMiB)
+	atStart.MeasuredFreeMiB = clampFree(effective.MeasuredFreeMiB+deltaMem, card.MemoryMiB)
+	atStart.MeasuredUsedMiB = card.MemoryMiB - atStart.MeasuredFreeMiB
 	if atStart.MeasuredUsedMiB < 0 {
 		atStart.MeasuredUsedMiB = 0
 	}
@@ -399,7 +415,8 @@ func scoreWindowCard(planner Planner, req WindowRequest, card model.Card, effect
 			link = ranked[0].Score
 		}
 	}
-	return base + planner.LinkWeight*float64(link)/float64(topology.ScoreMax)*100, nil
+	linkNormalized := float64(link) * 100 / float64(topology.ScoreMax)
+	return (1-planner.LinkWeight)*base + planner.LinkWeight*linkNormalized, nil
 }
 
 func idleGapUsed(start, duration int64, cardID string, commitments []WindowCommitment) int64 {
@@ -432,13 +449,15 @@ func newWindowTimeline(effective model.Card, leases []model.Lease, commitments [
 	if baseSlices < 0 {
 		baseSlices = 0
 	}
+	// Match Planner.Decide exactly: margin protects the measured reading, while
+	// declared free is checked without subtracting the same margin twice.
 	baseMem := effective.DeclaredFreeMiB
-	if effective.MeasuredFreeMiB < baseMem {
-		baseMem = effective.MeasuredFreeMiB
+	measuredAfterMargin := effective.MeasuredFreeMiB - margin
+	if measuredAfterMargin < 0 {
+		measuredAfterMargin = 0
 	}
-	baseMem -= margin
-	if baseMem < 0 {
-		baseMem = 0
+	if measuredAfterMargin < baseMem {
+		baseMem = measuredAfterMargin
 	}
 	t := &windowTimeline{baseSlices: baseSlices, baseMem: baseMem, events: make(map[int64]windowDelta)}
 	addEvent := func(at int64, d windowDelta) {
@@ -486,8 +505,27 @@ func newWindowTimeline(effective model.Card, leases []model.Lease, commitments [
 // leases estimate the end from activation/start plus DurationMillis, and
 // unknown-duration leases have no release event.
 func leaseWindow(l model.Lease, now int64) (start, end int64, known bool) {
-	if l.ScheduledEndMillis > 0 {
+	start = l.ActivationMillis
+	if start <= 0 {
 		start = l.StartMillis
+	}
+	if l.State == model.LeaseActive {
+		// Active occupancy is never released merely because a planned end was
+		// reached. Only an explicitly enforceable hard end may bound the
+		// projection; after that end the live lease still blocks until it is
+		// actually completed or aborted.
+		if l.HardEndMillis > 0 && l.HardEndMillis > now {
+			if start <= 0 {
+				start = now
+			}
+			return start, l.HardEndMillis, l.HardEndMillis >= start
+		}
+		return start, math.MaxInt64, false
+	}
+	if l.ScheduledEndMillis > 0 {
+		if l.StartMillis > 0 {
+			start = l.StartMillis
+		}
 		if start <= 0 {
 			start = now
 		}
@@ -496,9 +534,8 @@ func leaseWindow(l model.Lease, now int64) (start, end int64, known bool) {
 	if l.DurationMillis <= 0 {
 		return 0, math.MaxInt64, false
 	}
-	start = l.ActivationMillis
 	if start <= 0 {
-		start = l.StartMillis
+		start = now
 	}
 	return start, start + l.DurationMillis, true
 }
@@ -510,6 +547,27 @@ func sortedWindowTimes(events map[int64]windowDelta) []int64 {
 	}
 	sort.Slice(times, func(i, j int) bool { return times[i] < times[j] })
 	return times
+}
+
+func (t *windowTimeline) memDeltaAt(at int64) int64 {
+	var delta int64
+	for _, eventAt := range t.times {
+		if eventAt > at {
+			break
+		}
+		delta += t.events[eventAt].mem
+	}
+	return delta
+}
+
+func clampFree(value, total int64) int64 {
+	if value < 0 {
+		return 0
+	}
+	if total > 0 && value > total {
+		return total
+	}
+	return value
 }
 
 func (t *windowTimeline) availableAt(at int64) (int, int64) {
@@ -592,11 +650,13 @@ func newWindowDeviceTimeline(leases []model.Lease, commitments []WindowCommitmen
 			continue
 		}
 		start, end, known := leaseWindow(l, now)
-		if !known {
+		if !known || end <= now {
+			// A live lease whose end is unknown or already passed still owns
+			// the device until an explicit release is observed.
 			end = math.MaxInt64
 		}
-		if end <= now {
-			continue
+		if start <= 0 {
+			start = now
 		}
 		busy := windowDeviceBusy{start: start, end: end}
 		if l.DeviceID == "" && l.PartitionID == "" {
@@ -686,7 +746,7 @@ func earliestWithWindowDevice(timeline *windowTimeline, deviceTimeline *windowDe
 			continue
 		}
 		for _, device := range candidates {
-			if !device.Healthy || device.ReadyAtMillis > at || device.ClaimUID != "" {
+			if !device.Healthy || !device.fits(slices, mem) || device.ReadyAtMillis > at || device.ClaimUID != "" {
 				continue
 			}
 			if deviceTimeline.deviceFree(device, at, duration) {

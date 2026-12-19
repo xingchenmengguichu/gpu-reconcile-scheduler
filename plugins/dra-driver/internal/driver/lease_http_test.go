@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/api/protocol"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/admission"
 	admissionclient "github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/admission/client"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/lease"
@@ -52,6 +53,7 @@ func TestPrepareAndUnprepareAgainstRealAdmissionHTTP(t *testing.T) {
 	allocator := testAllocator(t)
 	writer := &CDIWriter{Dir: t.TempDir(), DriverName: testDriver, DeviceNodePrefix: "/dev/gpu-reconcile-fake-"}
 	claim := allocatedClaim("claim-uid-http", driverResult("gpu-1"))
+	claim.Annotations = map[string]string{annotationAllocationID: "alloc-http"}
 	getClaim := func(context.Context, string, string) (*resourceapi.ResourceClaim, error) { return claim, nil }
 	state := &StateStore{Path: filepath.Join(t.TempDir(), "state.json")}
 	server, err := NewServer(testDriver, testNode, allocator, writer, state, getClaim, slog.Default())
@@ -60,6 +62,25 @@ func TestPrepareAndUnprepareAgainstRealAdmissionHTTP(t *testing.T) {
 	}
 	server.SetLeaseClient(client, "")
 	ctx := context.Background()
+	reserved, err := client.Reserve(ctx, admission.AdmitRequest{
+		Pod:  protocol.Pod{ID: "pod-1", PodUID: "pod-uid-1", Slices: 1, MemoryMiB: 8192},
+		Node: testNode, CardID: "gpu-1", DeviceID: testNode + "/gpu-1",
+		ClaimID: "default/claim-1", AllocationID: "alloc-http", Source: "placement",
+		RequestID: "reserve-http",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.BindWithRequestID(ctx, admission.BindRequest{
+		LeaseID: reserved.Lease.ID, ClaimID: "default/claim-1", ClaimUID: "claim-uid-http", RequestID: "bind-claim-http",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := client.BindWithRequestID(ctx, admission.BindRequest{
+		LeaseID: reserved.Lease.ID, PodUID: "pod-uid-1", RequestID: "bind-pod-http",
+	}); err != nil {
+		t.Fatal(err)
+	}
 	resp, err := server.NodePrepareResources(ctx, &drapb.NodePrepareResourcesRequest{
 		Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-1", Uid: "claim-uid-http"}},
 	})

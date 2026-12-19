@@ -195,6 +195,7 @@ func runServe(args []string, stderr io.Writer) int {
 		for _, mapping := range mappings.Mappings() {
 			bindings = append(bindings, admission.DeviceBinding{
 				PoolID: mapping.Pool, DeviceID: mapping.Device, CardID: mapping.CardID, PartitionID: mapping.PartitionID,
+				Slices: mapping.SliceCount, MemoryMiB: mapping.MemoryMiB,
 			})
 		}
 		if err := admission.ValidateDeviceBindings(bindings); err != nil {

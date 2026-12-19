@@ -26,7 +26,7 @@ func TestBindClaimLeasesRetriesWithNewAttemptAfterRollback(t *testing.T) {
 	server.SetLeaseClient(leases, "")
 	prepared := []PreparedDevice{{PoolName: testNode, DeviceName: "gpu-0", RequestName: "gpu", Generation: 1}}
 	ctx := context.Background()
-	first, err := server.bindClaimLeases(ctx, "claim-uid-1", "default/claim-1", "pod-uid-1", prepared, true)
+	first, err := server.bindClaimLeases(ctx, "claim-uid-1", "default/claim-1", "", "pod-uid-1", prepared, true)
 	if err != nil {
 		t.Fatalf("first bind: %v", err)
 	}
@@ -42,7 +42,7 @@ func TestBindClaimLeasesRetriesWithNewAttemptAfterRollback(t *testing.T) {
 	if got := leases.leases[firstRef.LeaseID].State; got != model.LeaseFailed {
 		t.Fatalf("rollback lease state = %s, want failed", got)
 	}
-	second, err := server.bindClaimLeases(ctx, "claim-uid-1", "default/claim-1", "pod-uid-1", prepared, true)
+	second, err := server.bindClaimLeases(ctx, "claim-uid-1", "default/claim-1", "", "pod-uid-1", prepared, true)
 	if err != nil {
 		t.Fatalf("retry bind after rollback: %v", err)
 	}
@@ -73,12 +73,14 @@ func TestRecoverRejectsTerminalLeaseForPreparedClaim(t *testing.T) {
 	leases := newFakeLeaseClient()
 	leases.leases["lease-dead"] = model.Lease{ID: "lease-dead", State: model.LeaseReleased, Source: "dra"}
 	server.SetLeaseClient(leases, "")
-	err = server.Recover()
-	if err == nil || !strings.Contains(err.Error(), "live lease") {
-		t.Fatalf("Recover error = %v, want terminal lease refusal", err)
+	if err := server.Recover(); err != nil {
+		t.Fatalf("Recover: %v", err)
 	}
-	if entries, loadErr := state.Load(); loadErr != nil || len(entries) != 1 {
-		t.Fatalf("Recover dropped prepared state: entries=%+v err=%v", entries, loadErr)
+	if entries, loadErr := state.Load(); loadErr != nil || len(entries) != 0 {
+		t.Fatalf("Recover kept invalid claim active: entries=%+v err=%v", entries, loadErr)
+	}
+	if quarantined, loadErr := state.LoadQuarantined(); loadErr != nil || len(quarantined) != 1 || quarantined[0].ClaimUID != "claim-uid-1" {
+		t.Fatalf("Recover quarantine = %+v err=%v", quarantined, loadErr)
 	}
 }
 
@@ -96,7 +98,7 @@ func TestBindClaimLeasesReusesRecordedLiveLeaseOnRetry(t *testing.T) {
 	server.SetLeaseClient(leases, "")
 	prepared := []PreparedDevice{{PoolName: testNode, DeviceName: "gpu-0", RequestName: "gpu", Generation: 1}}
 	ctx := context.Background()
-	first, err := server.bindClaimLeases(ctx, "claim-uid-1", "default/claim-1", "pod-uid-1", prepared, true)
+	first, err := server.bindClaimLeases(ctx, "claim-uid-1", "default/claim-1", "", "pod-uid-1", prepared, true)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +115,7 @@ func TestBindClaimLeasesReusesRecordedLiveLeaseOnRetry(t *testing.T) {
 		t.Fatal(err)
 	}
 	restarted.SetLeaseClient(leases, "")
-	second, err := restarted.bindClaimLeases(ctx, "claim-uid-1", "default/claim-1", "pod-uid-1", prepared, false)
+	second, err := restarted.bindClaimLeases(ctx, "claim-uid-1", "default/claim-1", "", "pod-uid-1", prepared, false)
 	if err != nil {
 		t.Fatalf("retry bind: %v", err)
 	}
@@ -156,6 +158,7 @@ func TestPrepareAdoptsPreallocatedPlacementLease(t *testing.T) {
 	state := &StateStore{Path: filepath.Join(t.TempDir(), "state.json")}
 	claim := allocatedClaim("claim-uid-pre", driverResult("gpu-0"))
 	claim.Name = "claim-pre"
+	claim.Annotations = map[string]string{annotationAllocationID: "alloc-pre"}
 	server, err := NewServer(testDriver, testNode, allocator, writer, state, func(context.Context, string, string) (*resourceapi.ResourceClaim, error) {
 		return claim, nil
 	}, slog.Default())
@@ -167,6 +170,7 @@ func TestPrepareAdoptsPreallocatedPlacementLease(t *testing.T) {
 		ID: "lease-pre", PodID: "pod-1", PodUID: "pod-uid-1",
 		Placement: model.Placement{Node: testNode, CardID: "gpu-0"},
 		State:     model.LeasePending, DeviceID: testNode + "/gpu-0", ClaimID: "default/claim-pre",
+		AllocationID: "alloc-pre", ClaimUID: "claim-uid-pre",
 		Source: "placement", Slices: 1, MemoryMiB: 8192, StartMillis: 1000, LastActiveMillis: 1000,
 	}
 	server.SetLeaseClient(leases, "")
@@ -203,11 +207,94 @@ func TestPrepareAdoptsPreallocatedPlacementLease(t *testing.T) {
 	}
 }
 
+func TestPrepareIgnoresTerminalLeaseFromOlderClaimUID(t *testing.T) {
+	allocator := testAllocator(t)
+	writer := &CDIWriter{Dir: t.TempDir(), DriverName: testDriver, DeviceNodePrefix: "/dev/gpu-reconcile-fake-"}
+	state := &StateStore{Path: filepath.Join(t.TempDir(), "state.json")}
+	claim := allocatedClaim("claim-uid-new", driverResult("gpu-0"))
+	claim.Name = "claim-reused"
+	claim.Annotations = map[string]string{annotationAllocationID: "alloc-new"}
+	server, err := NewServer(testDriver, testNode, allocator, writer, state, func(context.Context, string, string) (*resourceapi.ResourceClaim, error) {
+		return claim, nil
+	}, slog.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	leases := newFakeLeaseClient()
+	leases.leases["lease-old"] = model.Lease{
+		ID: "lease-old", PodID: "pod-old", PodUID: "pod-uid-old",
+		Placement: model.Placement{Node: testNode, CardID: "gpu-0"},
+		State:     model.LeaseReleased, DeviceID: testNode + "/gpu-0", ClaimID: "default/claim-reused",
+		AllocationID: "alloc-old", ClaimUID: "claim-uid-old", Source: "placement",
+		StartMillis: 1000, LastActiveMillis: 1000, EndMillis: 1500,
+	}
+	leases.leases["lease-new"] = model.Lease{
+		ID: "lease-new", PodID: "pod-1", PodUID: "pod-uid-1",
+		Placement: model.Placement{Node: testNode, CardID: "gpu-0"},
+		State:     model.LeasePending, DeviceID: testNode + "/gpu-0", ClaimID: "default/claim-reused",
+		AllocationID: "alloc-new", ClaimUID: "claim-uid-new", Source: "placement",
+		Slices: 1, MemoryMiB: 8192, StartMillis: 2000, LastActiveMillis: 2000,
+	}
+	server.SetLeaseClient(leases, "")
+	resp, err := server.NodePrepareResources(context.Background(), &drapb.NodePrepareResourcesRequest{
+		Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-reused", Uid: "claim-uid-new"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prepared := resp.Claims["claim-uid-new"]; prepared == nil || prepared.Error != "" {
+		t.Fatalf("prepare = %+v, want success with new lease", prepared)
+	}
+	if leases.leases["lease-new"].State != model.LeaseActive {
+		t.Fatalf("new lease was not adopted: %+v", leases.leases["lease-new"])
+	}
+	entries, err := state.Load()
+	if err != nil || len(entries) != 1 || entries[0].LeaseID != "lease-new" {
+		t.Fatalf("state = %+v err=%v, want lease-new", entries, err)
+	}
+}
+
+func TestPrepareRejectsUnboundPreallocatedLease(t *testing.T) {
+	allocator := testAllocator(t)
+	writer := &CDIWriter{Dir: t.TempDir(), DriverName: testDriver, DeviceNodePrefix: "/dev/gpu-reconcile-fake-"}
+	claim := allocatedClaim("claim-uid-unbound", driverResult("gpu-0"))
+	claim.Name = "claim-unbound"
+	claim.Annotations = map[string]string{annotationAllocationID: "alloc-unbound"}
+	server, err := NewServer(testDriver, testNode, allocator, writer, nil, func(context.Context, string, string) (*resourceapi.ResourceClaim, error) {
+		return claim, nil
+	}, slog.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	leases := newFakeLeaseClient()
+	leases.leases["lease-unbound"] = model.Lease{
+		ID: "lease-unbound", PodID: "pod-1",
+		Placement: model.Placement{Node: testNode, CardID: "gpu-0"},
+		State:     model.LeasePending, DeviceID: testNode + "/gpu-0", ClaimID: "default/claim-unbound",
+		AllocationID: "alloc-unbound", Source: "placement",
+		Slices: 1, MemoryMiB: 8192, StartMillis: 1000, LastActiveMillis: 1000,
+	}
+	server.SetLeaseClient(leases, "")
+	resp, err := server.NodePrepareResources(context.Background(), &drapb.NodePrepareResourcesRequest{
+		Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-unbound", Uid: "claim-uid-unbound"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prepared := resp.Claims["claim-uid-unbound"]; prepared == nil || !strings.Contains(prepared.Error, "not bound") {
+		t.Fatalf("prepare = %+v, want unbound refusal", prepared)
+	}
+	if leases.leases["lease-unbound"].State != model.LeasePending {
+		t.Fatalf("unbound lease changed state: %+v", leases.leases["lease-unbound"])
+	}
+}
+
 func TestPrepareRejectsMismatchedPreallocatedLease(t *testing.T) {
 	allocator := testAllocator(t)
 	writer := &CDIWriter{Dir: t.TempDir(), DriverName: testDriver, DeviceNodePrefix: "/dev/gpu-reconcile-fake-"}
 	claim := allocatedClaim("claim-uid-pre", driverResult("gpu-0"))
 	claim.Name = "claim-pre"
+	claim.Annotations = map[string]string{annotationAllocationID: "alloc-pre"}
 	server, err := NewServer(testDriver, testNode, allocator, writer, nil, func(context.Context, string, string) (*resourceapi.ResourceClaim, error) {
 		return claim, nil
 	}, slog.Default())
@@ -219,6 +306,7 @@ func TestPrepareRejectsMismatchedPreallocatedLease(t *testing.T) {
 		ID: "lease-pre", PodID: "pod-1", PodUID: "pod-uid-1",
 		Placement: model.Placement{Node: testNode, CardID: "gpu-1"},
 		State:     model.LeasePending, DeviceID: testNode + "/gpu-1", ClaimID: "default/claim-pre",
+		AllocationID: "alloc-pre", ClaimUID: "claim-uid-pre",
 		Source: "placement", Slices: 1, MemoryMiB: 8192, StartMillis: 1000, LastActiveMillis: 1000,
 	}
 	server.SetLeaseClient(leases, "")

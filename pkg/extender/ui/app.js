@@ -838,26 +838,32 @@
       " · reservations " + display(counts.reservations || 0) +
       " · notifications " + display(counts.notifications || 0) +
       (truncated.cards || truncated.leases || truncated.reservations || truncated.notifications ? " · truncated" : "");
-    dom.flowUpdated.textContent = flow.updated_at_millis ? "Updated " + flowTime(flow.updated_at_millis) : "Read-only";
+    dom.flowUpdated.textContent = flow.updated_at_millis ? "Sources updated " + flowTime(flow.updated_at_millis) : "No source timestamp";
     setOverviewError(dom.flowError, flow.last_error ? truncateText(String(flow.last_error), MAX_ERROR_LENGTH) : "");
     const topology = flow.topology && typeof flow.topology === "object" ? flow.topology : null;
     if (topology && Array.isArray(topology.endpoints) && topology.endpoints.length > 0) {
       dom.flowTopologyBlock.hidden = false;
-      const endpoints = topology.endpoints.slice(0, 8).map(function (endpoint) {
+      const endpoints = topology.endpoints.map(function (endpoint) {
         const node = endpoint && endpoint.node ? endpoint.node : "?";
         const sw = endpoint && endpoint.switch ? endpoint.switch : "?";
+        const rack = endpoint && endpoint.rack ? endpoint.rack : "?";
+        const domain = endpoint && endpoint.domain ? endpoint.domain : "?";
         const id = endpoint && endpoint.id ? endpoint.id : "?";
-        return id + " (" + node + "/" + sw + ")";
+        return id + " (" + node + "/" + sw + "/" + rack + "/" + domain + ")";
       }).join(", ");
-      const suffix = topology.endpoints.length > 8 ? ", …" : "";
+      const links = Array.isArray(topology.links) ? topology.links.map(function (link) {
+        return (link && link.a ? link.a : "?") + "–" + (link && link.b ? link.b : "?") +
+          " (" + (link && link.class ? link.class : "?") + ")";
+      }).join(", ") : "";
       dom.flowTopology.textContent = topology.endpoints.length + " endpoint(s), " +
-        (Array.isArray(topology.links) ? topology.links.length : 0) + " link(s): " + endpoints + suffix;
+        (Array.isArray(topology.links) ? topology.links.length : 0) + " link(s): " + endpoints +
+        (links ? " · links: " + links : "");
     }
     const cards = Array.isArray(flow.cards) ? flow.cards : [];
     if (cards.length > 0) {
       dom.flowCardsBlock.hidden = false;
-      dom.flowCardsMeta.textContent = flowSectionMeta(Math.min(cards.length, 64), counts.cards || cards.length, "card(s)");
-      for (const card of cards.slice(0, 64)) {
+      dom.flowCardsMeta.textContent = flowSectionMeta(cards.length, counts.cards || cards.length, "card(s)");
+      for (const card of cards) {
         appendFlowRow(dom.flowCards, [
           card.id, card.node, (card.used_slices || 0) + "/" + (card.slice_count || 0),
           (card.declared_free_mib || 0) + " MiB", (card.measured_free_mib || 0) + " MiB",
@@ -868,38 +874,52 @@
     const leases = Array.isArray(flow.leases) ? flow.leases : [];
     if (leases.length > 0) {
       dom.flowLeasesBlock.hidden = false;
-      dom.flowLeasesMeta.textContent = flowSectionMeta(Math.min(leases.length, 64), counts.leases || leases.length, "lease(s)");
-      for (const lease of leases.slice(0, 64)) {
+      dom.flowLeasesMeta.textContent = flowSectionMeta(leases.length, counts.leases || leases.length, "lease(s)");
+      for (const lease of leases) {
         const placement = (lease.node || "?") + " / " + (lease.card_id || "?");
         const device = lease.device_id ? lease.device_id + (lease.partition_id ? " [" + lease.partition_id + "]" : "") : (lease.partition_id || "card-level");
+        const source = (lease.source || "scheduler") +
+          (lease.claim_id ? " · " + lease.claim_id : "") +
+          (lease.claim_uid ? " · uid " + lease.claim_uid.slice(0, 8) : "");
+        const windowText = lease.scheduled_start_millis
+          ? flowTime(lease.scheduled_start_millis) + " – " + flowTime(lease.scheduled_end_millis) +
+            (lease.hard_end_millis ? " · hard " + flowTime(lease.hard_end_millis) : "")
+          : flowTime(lease.start_millis) + " – " + (lease.end_millis ? flowTime(lease.end_millis) : "active");
         appendFlowRow(dom.flowLeases, [
-          lease.id, lease.pod_id || lease.pod_uid, placement, device, lease.state,
-          lease.slices, (lease.memory_mib || 0) + " MiB"
+          lease.id, lease.pod_id || lease.pod_uid, source, placement, device, lease.state,
+          windowText, lease.slices, (lease.memory_mib || 0) + " MiB"
         ]);
       }
     }
     const reservations = Array.isArray(flow.reservations) ? flow.reservations : [];
     if (reservations.length > 0) {
       dom.flowReservationsBlock.hidden = false;
-      dom.flowReservationsMeta.textContent = flowSectionMeta(Math.min(reservations.length, 64), counts.reservations || reservations.length, "reservation(s)");
-      for (const item of reservations.slice(0, 64)) {
+      dom.flowReservationsMeta.textContent = flowSectionMeta(reservations.length, counts.reservations || reservations.length, "reservation(s)");
+      for (const item of reservations) {
         const placement = (item.node || "?") + " / " + (item.card_id || "?") +
           (item.device_id ? " / " + item.device_id : "") +
           (item.partition_id ? " [" + item.partition_id + "]" : "");
         const timing = formatDurationMs(Number(item.requested_lead_millis || 0)) + " / " +
           formatDurationMs(Number(item.wait_millis || 0)) + " / " +
           formatDurationMs(Number(item.idle_gap_millis || 0));
+        const identity = (item.claim_name || "—") +
+          (item.claim_uid ? " · uid " + item.claim_uid.slice(0, 8) : "") +
+          (item.lease_id ? " · " + item.lease_id : "");
+        const boundPod = item.pod_name
+          ? item.pod_name + (item.pod_uid ? " · uid " + item.pod_uid.slice(0, 8) : "")
+          : "—";
         appendFlowRow(dom.flowReservations, [
-          item.request_id, item.pod_id, placement, flowTime(item.start_millis), flowTime(item.end_millis),
-          flowTime(item.hold_start_millis), timing, item.state + (item.lease_id ? " (" + item.lease_id + ")" : "")
+          item.request_id, item.pod_id, identity, placement,
+          flowTime(item.start_millis) + " – " + flowTime(item.end_millis),
+          flowTime(item.hold_start_millis), timing, item.state, boundPod
         ]);
       }
     }
     const notifications = Array.isArray(flow.notifications) ? flow.notifications : [];
     if (notifications.length > 0) {
       dom.flowNotificationsBlock.hidden = false;
-      dom.flowNotificationsMeta.textContent = flowSectionMeta(Math.min(notifications.length, 50), counts.notifications || notifications.length, "notification(s)");
-      for (const item of notifications.slice(0, 50)) {
+      dom.flowNotificationsMeta.textContent = flowSectionMeta(notifications.length, counts.notifications || notifications.length, "notification(s)");
+      for (const item of notifications) {
         appendFlowRow(dom.flowNotifications, [
           item.id, item.kind, item.state, item.attempts || 0, flowTime(item.created_at_millis),
           flowTime(item.sent_at_millis), item.last_error || ""

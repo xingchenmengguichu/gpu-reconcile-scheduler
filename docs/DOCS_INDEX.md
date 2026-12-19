@@ -30,6 +30,7 @@
 - [`docs/adr/0014-shared-placement-window-and-reservation-semantics.md`](adr/0014-shared-placement-window-and-reservation-semantics.md)
 - [`docs/adr/0015-reservation-controller-notification-hardening-and-panel.md`](adr/0015-reservation-controller-notification-hardening-and-panel.md)
 - [`docs/adr/0016-dra-exact-selector-preallocation-and-flow-v2.md`](adr/0016-dra-exact-selector-preallocation-and-flow-v2.md)
+- [`docs/adr/0017-allocation-identity-runtime-controller-and-occupancy.md`](adr/0017-allocation-identity-runtime-controller-and-occupancy.md)
 - [`docs/adr/README.md`](adr/README.md)
 - [`docs/adr/template.md`](adr/template.md)
 
@@ -134,6 +135,7 @@
 - [`evidence/eviction-kind.md`](../evidence/eviction-kind.md)
 - [`evidence/full-flow-local.md`](../evidence/full-flow-local.md)
 - [`evidence/reservation-controller-local.md`](../evidence/reservation-controller-local.md)
+- [`evidence/reservation-runtime-local.md`](../evidence/reservation-runtime-local.md)
 - [`evidence/governance-ledger.md`](../evidence/governance-ledger.md)
 - [`evidence/idle-reclaim.md`](../evidence/idle-reclaim.md)
 - [`evidence/interference-placement.md`](../evidence/interference-placement.md)

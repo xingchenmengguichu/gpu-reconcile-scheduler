@@ -178,14 +178,18 @@ does not link to it.
   this console.
 - **Scheduling flow view.** With any `-flow-*` source or `-topology-file`
   configured, `/admin/overview` also returns a read-only `flow` section and the
-  console shows a Scheduling flow card: topology endpoints/links, card
-  declared-versus-measured gap and slice usage (stale computed with the gate
-  max age against the sample timestamp), admission leases prioritized with
-  live/active first, node/card/device/partition/source and scheduled window,
-  reservation estimates with start/end/hold/device/partition and separated
-  requested-lead, live wait, and idle-gap fields, and notification outbox
-  kinds/states/sent/error. Counts are totals and `truncated` flags mark capped
-  lists. The lease source is an optional read-only admission client
+  console shows a Scheduling flow card: all topology endpoints (node, switch,
+  rack, domain) and explicit links with class, card declared-versus-measured
+  gap and slice usage (stale computed with the gate max age against the sample
+  timestamp even when the gate is disabled), admission leases prioritized with
+  live/active first and showing source, allocation/claim/Pod identity, exact
+  node/card/device/partition, and scheduled window/hard end, reservation
+  estimates with current/held/planned rows before terminal history, showing
+  claim/Pod bindings and separated requested-lead, live wait, and idle-gap
+  fields, and notification outbox rows newest-first with kinds/states/sent/
+  error. Counts are totals and `truncated` flags mark capped lists.
+  `updated_at_millis` is the newest source file/telemetry timestamp, never the
+  request time, so a stopped controller or stale files remain visibly stale. The lease source is an optional read-only admission client
   (`-flow-admission-url`, token from `-flow-admission-token-env`, optional CA);
   reservation and notification sections read optional local JSON journals
   (`-flow-reservations-file`, `-flow-notifications-file`). The card never shows

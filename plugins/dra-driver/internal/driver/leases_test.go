@@ -31,8 +31,11 @@ func newFakeLeaseClient() *fakeLeaseClient {
 func leaseViewOf(l model.Lease) admission.LeaseView {
 	return admission.LeaseView{
 		ID: l.ID, PodID: l.PodID, PodUID: l.PodUID, CardID: l.Placement.CardID, Node: l.Placement.Node,
-		DeviceID: l.DeviceID, PartitionID: l.PartitionID, ClaimID: l.ClaimID, Source: l.Source, State: string(l.State),
-		DurationMillis: l.DurationMillis, StartMillis: l.StartMillis, ActivationMillis: l.ActivationMillis,
+		DeviceID: l.DeviceID, PartitionID: l.PartitionID, ClaimID: l.ClaimID, AllocationID: l.AllocationID,
+		ClaimUID: l.ClaimUID, Source: l.Source, State: string(l.State),
+		ScheduledStartMillis: l.ScheduledStartMillis, ScheduledEndMillis: l.ScheduledEndMillis,
+		HardEndMillis: l.HardEndMillis, DurationMillis: l.DurationMillis,
+		StartMillis: l.StartMillis, ActivationMillis: l.ActivationMillis,
 		EndMillis: l.EndMillis, LastActiveMillis: l.LastActiveMillis, MemoryMiB: l.MemoryMiB, Slices: l.Slices,
 		Tenant: l.Tenant, Sensitive: l.Sensitive,
 	}
@@ -54,7 +57,9 @@ func (f *fakeLeaseClient) Reserve(_ context.Context, req admission.AdmitRequest)
 		Placement: model.Placement{Node: req.Node, CardID: req.CardID},
 		State:     model.LeasePending, StartMillis: 1000, LastActiveMillis: 1000,
 		MemoryMiB: req.Pod.MemoryMiB, Slices: req.Pod.Slices, Tenant: req.Pod.Tenant,
-		DeviceID: req.DeviceID, PartitionID: req.PartitionID, ClaimID: req.ClaimID, Source: req.Source,
+		DeviceID: req.DeviceID, PartitionID: req.PartitionID, ClaimID: req.ClaimID, AllocationID: req.AllocationID,
+		ClaimUID: req.ClaimUID, Source: req.Source, ScheduledStartMillis: req.ScheduledStartMillis,
+		ScheduledEndMillis: req.ScheduledEndMillis, HardEndMillis: req.HardEndMillis,
 		DurationMillis: req.Pod.DurationMillis, RequestID: req.RequestID,
 	}
 	f.leases[id] = l
@@ -130,12 +135,20 @@ func TestPrepareAndUnprepareBindExactDeviceLease(t *testing.T) {
 	dir := t.TempDir()
 	writer := &CDIWriter{Dir: dir, DriverName: testDriver, DeviceNodePrefix: "/dev/gpu-reconcile-fake-"}
 	claim := allocatedClaim("claim-uid-1", driverResult("gpu-1"))
+	claim.Annotations = map[string]string{annotationAllocationID: "alloc-1"}
 	getClaim := func(context.Context, string, string) (*resourceapi.ResourceClaim, error) { return claim, nil }
 	server, err := NewServer(testDriver, testNode, allocator, writer, state, getClaim, slog.Default())
 	if err != nil {
 		t.Fatal(err)
 	}
 	leases := newFakeLeaseClient()
+	leases.leases["lease-pre"] = model.Lease{
+		ID: "lease-pre", PodID: "pod-1", PodUID: "pod-uid-1",
+		Placement: model.Placement{Node: testNode, CardID: "gpu-1"},
+		State:     model.LeasePending, DeviceID: testNode + "/gpu-1", ClaimID: "default/claim-1",
+		AllocationID: "alloc-1", ClaimUID: "claim-uid-1", Source: "placement",
+		Slices: 1, MemoryMiB: 8192, Tenant: "tenant-a", StartMillis: 1000, LastActiveMillis: 1000,
+	}
 	server.SetLeaseClient(leases, "tenant-a")
 	ctx := context.Background()
 	resp, err := server.NodePrepareResources(ctx, &drapb.NodePrepareResourcesRequest{
@@ -237,12 +250,20 @@ func TestMappedPartitionLeaseCarriesPartitionIdentity(t *testing.T) {
 	}
 	writer := &CDIWriter{Dir: t.TempDir(), DriverName: testDriver, DeviceNodePrefix: "/dev/gpu-reconcile-fake-"}
 	claim := allocatedClaim("claim-uid-1", driverResult("gpu-0"))
+	claim.Annotations = map[string]string{annotationAllocationID: "alloc-part"}
 	getClaim := func(context.Context, string, string) (*resourceapi.ResourceClaim, error) { return claim, nil }
 	server, err := NewServer(testDriver, testNode, allocator, writer, nil, getClaim, slog.Default())
 	if err != nil {
 		t.Fatal(err)
 	}
 	leases := newFakeLeaseClient()
+	leases.leases["lease-part"] = model.Lease{
+		ID: "lease-part", PodID: "pod-1", PodUID: "pod-uid-1",
+		Placement: model.Placement{Node: testNode, CardID: "node-a/card-0"},
+		State:     model.LeasePending, DeviceID: testNode + "/gpu-0", PartitionID: "part-0",
+		ClaimID: "default/claim-1", AllocationID: "alloc-part", ClaimUID: "claim-uid-1",
+		Source: "placement", Slices: 1, MemoryMiB: 4096, StartMillis: 1000, LastActiveMillis: 1000,
+	}
 	server.SetLeaseClient(leases, "")
 	resp, err := server.NodePrepareResources(context.Background(), &drapb.NodePrepareResourcesRequest{
 		Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-1", Uid: "claim-uid-1"}},

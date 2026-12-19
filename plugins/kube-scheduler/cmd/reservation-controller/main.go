@@ -28,6 +28,10 @@ import (
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/reconcile"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/scoring"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/topology"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/plugins/kube-scheduler/claim"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/clientcmd"
 )
 
 func main() {
@@ -59,7 +63,9 @@ func run(args []string) error {
 	searchHorizon := fs.Duration("search-horizon", 24*time.Hour, "how far ahead the planner may search")
 	interval := fs.Duration("interval", 5*time.Second, "reconcile interval")
 	keepTerminal := fs.Int("keep-terminal", 500, "number of terminal outbox messages retained after pruning")
-	metricsAddr := fs.String("metrics-addr", "", "optional listen address for /metrics and /healthz")
+	requeueFailed := fs.Bool("requeue-failed", false, "requeue all failed outbox notifications and exit (requires -notifications-file)")
+	metricsAddr := fs.String("metrics-addr", "", "optional listen address for /metrics, /healthz, and authenticated control endpoints")
+	controlTokenEnv := fs.String("control-token-env", "RESERVATION_CONTROL_TOKEN", "environment variable holding the bearer token for /v1/submit and /v1/cancel; empty disables the control endpoints")
 	once := fs.Bool("once", false, "run one reconcile pass and exit")
 	smtpAddr := fs.String("smtp-addr", "", "SMTP server address; empty keeps notifications in dry-run mode")
 	smtpHost := fs.String("smtp-host", "", "SMTP TLS server name; empty derives from -smtp-addr")
@@ -70,8 +76,28 @@ func run(args []string) error {
 	smtpPassEnv := fs.String("smtp-password-env", "SMTP_PASSWORD", "environment variable holding the SMTP password")
 	smtpPassFile := fs.String("smtp-password-file", "", "optional secret file holding the SMTP password; takes precedence over the password environment variable")
 	smtpTimeout := fs.Duration("smtp-timeout", 10*time.Second, "SMTP dial/IO timeout")
+	createWorkloads := fs.Bool("create-workloads", false, "create exact ResourceClaims at hold and Pods at start through the Kubernetes API")
+	driverName := fs.String("driver-name", "dra.gpu-reconcile.io", "DRA driver name used in exact selectors")
+	deviceClass := fs.String("device-class", "gpu-reconcile", "DeviceClass name used in ResourceClaims")
+	kubeconfig := fs.String("kubeconfig", "", "explicit kubeconfig path when -create-workloads is enabled; empty uses in-cluster config")
+	workloadNamespace := fs.String("workload-namespace", "default", "namespace for controller-managed ResourceClaims and Pods")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if *requeueFailed {
+		if *notificationsFile == "" {
+			return errors.New("reservation-controller: -requeue-failed requires -notifications-file")
+		}
+		outbox, err := notify.NewOutbox(*notificationsFile, nil)
+		if err != nil {
+			return fmt.Errorf("reservation-controller: %w", err)
+		}
+		count, err := outbox.RequeueFailed()
+		if err != nil {
+			return fmt.Errorf("reservation-controller: requeue failed notifications: %w", err)
+		}
+		fmt.Printf("requeued %d failed notification(s)\n", count)
+		return nil
 	}
 	if *admissionURL == "" {
 		return errors.New("reservation-controller: -admission-url is required")
@@ -100,6 +126,17 @@ func run(args []string) error {
 	if *keepTerminal < 0 {
 		return errors.New("reservation-controller: -keep-terminal must be >= 0")
 	}
+	if *createWorkloads {
+		if *deviceMapFile == "" {
+			return errors.New("reservation-controller: -create-workloads requires -device-map for exact device targets")
+		}
+		if *driverName == "" || *deviceClass == "" {
+			return errors.New("reservation-controller: -driver-name and -device-class must be non-empty with -create-workloads")
+		}
+		if *workloadNamespace == "" {
+			return errors.New("reservation-controller: -workload-namespace must be non-empty with -create-workloads")
+		}
+	}
 	weights := scoring.Weights{Interference: *interferenceWeight, Gap: *gapWeight, Packing: *packingWeight}
 	if !validWeights(weights) {
 		return errors.New("reservation-controller: scoring weights must be finite, >= 0, and sum to > 0")
@@ -125,7 +162,8 @@ func run(args []string) error {
 		for _, mapping := range set.Mappings() {
 			devices = append(devices, placement.Device{
 				PoolID: mapping.Pool, DeviceID: mapping.Device, PartitionID: mapping.PartitionID,
-				CardID: mapping.CardID, Healthy: true,
+				CardID: mapping.CardID, CapacitySlices: mapping.SliceCount, CapacityMemoryMiB: mapping.MemoryMiB,
+				Healthy: true,
 			})
 		}
 	}
@@ -157,8 +195,26 @@ func run(args []string) error {
 		SearchHorizon: searchHorizon.Milliseconds(),
 		Sender:        sender, Registry: registry, KeepTerminal: *keepTerminal,
 	}
+	if *createWorkloads {
+		kubeClient, err := buildKubeClient(*kubeconfig)
+		if err != nil {
+			return fmt.Errorf("reservation-controller: %w", err)
+		}
+		prealloc := &claim.Preallocator{
+			Admission:  leaseClient,
+			Claims:     kubeClient.ResourceV1().ResourceClaims(*workloadNamespace),
+			Pods:       kubeClient.CoreV1().Pods(*workloadNamespace),
+			DriverName: *driverName, DeviceClassName: *deviceClass,
+		}
+		controller.Runtime = &ClaimRuntime{Preallocator: prealloc, DefaultNamespace: *workloadNamespace}
+	}
 	if *metricsAddr != "" {
-		stop, err := serveMetrics(*metricsAddr, registry)
+		controlToken := ""
+		if *controlTokenEnv != "" {
+			controlToken = os.Getenv(*controlTokenEnv)
+		}
+		control := newControlHandler(controller, leaseClient, controlToken)
+		stop, err := serveMetricsWithControl(*metricsAddr, registry, control)
 		if err != nil {
 			return err
 		}
@@ -190,6 +246,22 @@ func run(args []string) error {
 			reconcile()
 		}
 	}
+}
+
+func buildKubeClient(kubeconfig string) (kubernetes.Interface, error) {
+	var (
+		cfg *rest.Config
+		err error
+	)
+	if kubeconfig != "" {
+		cfg, err = clientcmd.BuildConfigFromFlags("", kubeconfig)
+	} else {
+		cfg, err = rest.InClusterConfig()
+	}
+	if err != nil {
+		return nil, fmt.Errorf("build Kubernetes config: %w", err)
+	}
+	return kubernetes.NewForConfig(cfg)
 }
 
 func validWeights(weights scoring.Weights) bool {
@@ -225,12 +297,19 @@ func buildAdmissionClient(rawURL, token, caFile string, timeout time.Duration) (
 }
 
 func serveMetrics(addr string, registry *metrics.Registry) (func(), error) {
+	return serveMetricsWithControl(addr, registry, nil)
+}
+
+func serveMetricsWithControl(addr string, registry *metrics.Registry, control http.Handler) (func(), error) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/metrics", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 		_ = registry.WritePrometheus(w)
 	})
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	if control != nil {
+		mux.Handle("/v1/", control)
+	}
 	server := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second}
 	listener, err := net.Listen("tcp", addr)
 	if err != nil {

@@ -1,0 +1,79 @@
+# Reservation runtime identity and claim binding
+
+## Claim
+
+The reservation controller now turns a planned booking into one pending
+admission lease, one exact-selector ResourceClaim bound to that lease, and a
+Pod created at the scheduled start whose real UID is bound before activation.
+The DRA driver adopts the same lease only when the claim allocation annotation,
+claim UID, Pod UID, node, card, device, and partition all match; unrecoverable
+prepared claims are quarantined per claim instead of preventing driver startup.
+
+This is synthetic/loopback evidence, not a real GPU, cluster, external email,
+or HA run.
+
+## Setup
+
+- `TestControllerCreatesClaimAtHoldAndPodAtStart` in
+  `plugins/kube-scheduler/cmd/reservation-controller/runtime_test.go` uses a
+  real admission HTTP handler/journal, fake Kubernetes claim/Pod clients, a
+  fake clock, and one synthetic exact device (`node-a/gpu-0` on
+  `node-a/card-0`).
+- The request has `pod_image`, namespace, slices/memory/duration, and an
+  earliest start 1000 ms after the initial tick. Hold starts 500 ms before
+  start; reminder lead is 1000 ms.
+- At hold, the controller creates the pending lease and claim, binds the claim
+  UID, and does not create the Pod. At start it creates the Pod, binds the real
+  Pod UID, and activates the lease.
+- `TestExactDeviceLeaseIdentityBindWindowAndReclaim` in
+  `pkg/lease/identity_lifecycle_test.go` verifies early activation rejection,
+  immutable bindings, active exact-device lease survival under idle reclaim,
+  and same-name recreation after a terminal lease.
+- `TestPrepareIgnoresTerminalLeaseFromOlderClaimUID` and
+  `TestPrepareRejectsUnboundPreallocatedLease` in
+  `plugins/dra-driver/internal/driver/lease_contract_test.go` verify driver
+  identity checks. `TestRecoverQuarantinesUnrecoverableClaimsAndRecoversHealthyClaims`
+  in `server_test.go` verifies per-claim quarantine while a healthy claim is
+  still recovered.
+- `TestFlowOverviewSortsCurrentReservationsAndNewestNotifications` verifies
+  the panel shows current reservations before terminal history and newest
+  notifications first, and uses a source timestamp instead of request time.
+
+## Result
+
+- Hold: lease state `pending`, source `reservation`, allocation `r1`, claim
+  UID and Pod name stored, lease Pod UID empty, no Pod created.
+- Claim: deterministic claim name, annotations `allocation-id` and `lease-id`,
+  selector matches node/card/device/partition, requested slices/memory
+  annotations present.
+- Start: one Pod created, lease Pod UID equals the Pod UID, claim UID unchanged,
+  lease state `active`; repeating the tick creates no duplicate Pod or claim.
+- A repeat of an identical bind is a no-op; changing a bound UID or binding a
+  different live lease to the same claim UID fails with conflict.
+- Active exact-device lease is not returned by `Reclaim`.
+- Driver recovery with one invalid claim quarantines only that claim and
+  recovers a healthy claim in the same state file.
+
+## Boundary
+
+- Synthetic Kubernetes clients, one synthetic device and one card; no kubelet,
+  kube-scheduler, DRA driver gRPC, CDI, or real GPU.
+- The combined synthetic-device kind script exercises the full controller →
+  claim → Pod → driver path; see [dra-preallocation-local.md](dra-preallocation-local.md).
+- SMTP is not exercised in the runtime controller test (sender is dry-run);
+  loopback STARTTLS/auth delivery is covered in `pkg/notify` and the separate
+  controller loop tests.
+- No multi-replica/HA queue, CRD-backed state, multi-device gang, CPU/NUMA, or
+  real MIG profile support is claimed.
+
+## Reproduce
+
+```bash
+go test ./pkg/lease -run TestExactDeviceLeaseIdentityBindWindowAndReclaim
+go test ./pkg/placement -run TestPlanWindowsDoesNotFreeActiveLeaseAtScheduledEnd
+go test ./pkg/placement -run TestPlanWindowsIncludesHoldWindowInCommitments
+go test ./pkg/placement -run TestImmediateAndWindowMarginDecisionMatches
+go test ./pkg/extender -run TestFlowOverviewSortsCurrentReservationsAndNewestNotifications
+cd plugins/kube-scheduler && go test ./cmd/reservation-controller ./claim
+cd ../dra-driver && go test ./internal/driver
+```

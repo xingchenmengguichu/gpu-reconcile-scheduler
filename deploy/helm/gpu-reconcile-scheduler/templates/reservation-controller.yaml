@@ -1,0 +1,224 @@
+{{- $rc := .Values.reservationController | default dict }}
+{{- if $rc.enabled }}
+{{- if or (not $rc.image.repository) (not $rc.image.tag) }}
+{{- fail "reservationController.image.repository and tag are required when reservationController.enabled is true" }}
+{{- end }}
+{{- $admissionURL := $rc.admissionURL }}
+{{- if not $admissionURL }}
+{{- if not .Values.admission.enabled }}
+{{- fail "reservationController requires admission.enabled=true or an explicit reservationController.admissionURL" }}
+{{- end }}
+{{- $admissionURL = printf "http://%s:8080" (include "gpu-reconcile-scheduler.fullname" .) }}
+{{- end }}
+{{- $ns := $rc.namespace | default .Release.Namespace }}
+{{- $image := printf "%s/%s:%s" .Values.registry $rc.image.repository $rc.image.tag }}
+{{- $rcName := printf "%s-reservation" (include "gpu-reconcile-scheduler.fullname" .) }}
+{{- $mountPath := $rc.persistence.mountPath | default "/var/lib/gpu-reconcile/reservation" }}
+{{- if not $rc.persistence.existingClaim }}
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: {{ $rcName }}
+  {{- if $rc.persistence.keepOnUninstall }}
+  annotations:
+    helm.sh/resource-policy: keep
+  {{- end }}
+  labels:
+    {{- include "gpu-reconcile-scheduler.labels" . | nindent 4 }}
+    app.kubernetes.io/component: reservation-controller
+spec:
+  accessModes:
+    - ReadWriteOnce
+  {{- with $rc.persistence.storageClassName }}
+  storageClassName: {{ . | quote }}
+  {{- end }}
+  resources:
+    requests:
+      storage: {{ $rc.persistence.size | default "1Gi" }}
+---
+{{- end }}
+{{- if $rc.createWorkloads }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $rcName }}
+  labels:
+    {{- include "gpu-reconcile-scheduler.labels" . | nindent 4 }}
+    app.kubernetes.io/component: reservation-controller
+automountServiceAccountToken: true
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $rcName }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "gpu-reconcile-scheduler.labels" . | nindent 4 }}
+    app.kubernetes.io/component: reservation-controller
+rules:
+  - apiGroups: ["resource.k8s.io"]
+    resources: ["resourceclaims"]
+    verbs: ["get", "list", "watch", "create", "delete"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch", "create", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $rcName }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "gpu-reconcile-scheduler.labels" . | nindent 4 }}
+    app.kubernetes.io/component: reservation-controller
+subjects:
+  - kind: ServiceAccount
+    name: {{ $rcName }}
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $rcName }}
+---
+{{- end }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $rcName }}
+  labels:
+    {{- include "gpu-reconcile-scheduler.labels" . | nindent 4 }}
+    app.kubernetes.io/component: reservation-controller
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "gpu-reconcile-scheduler.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: reservation-controller
+  template:
+    metadata:
+      labels:
+        {{- include "gpu-reconcile-scheduler.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: reservation-controller
+    spec:
+      serviceAccountName: {{ if $rc.createWorkloads }}{{ $rcName }}{{ else }}{{ include "gpu-reconcile-scheduler.serviceAccountName" . }}{{ end }}
+      {{- if not $rc.createWorkloads }}
+      automountServiceAccountToken: false
+      {{- end }}
+      containers:
+        - name: reservation-controller
+          image: {{ $image }}
+          imagePullPolicy: {{ $rc.image.pullPolicy }}
+          args:
+            - -admission-url={{ $admissionURL }}
+            - -admission-token-env={{ $rc.admissionTokenEnv | default "ADMISSION_TOKEN" }}
+            - -queue-file={{ $rc.queueFile }}
+            - -notifications-file={{ $rc.notificationsFile }}
+            - -telemetry-snapshot={{ $rc.telemetrySnapshot }}
+            - -topology-file={{ $rc.topologyFile }}
+            - -device-map={{ $rc.deviceMapFile }}
+            - -interval={{ $rc.interval }}
+            - -hold-before={{ $rc.holdBefore }}
+            - -reminder-lead={{ $rc.reminderLead }}
+            - -metrics-addr=0.0.0.0:{{ $rc.metricsPort }}
+            {{- if $rc.createWorkloads }}
+            - -create-workloads
+            - -driver-name={{ $rc.driverName }}
+            - -device-class={{ $rc.deviceClass }}
+            - -workload-namespace={{ $ns }}
+            {{- end }}
+            {{- range ($rc.extraArgs | default list) }}
+            - {{ . | quote }}
+            {{- end }}
+          {{- if or $rc.admissionExistingSecret $rc.extraEnv }}
+          env:
+            {{- if $rc.admissionExistingSecret }}
+            - name: {{ $rc.admissionTokenEnv | default "ADMISSION_TOKEN" }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $rc.admissionExistingSecret }}
+                  key: {{ $rc.admissionTokenKey | default "token" }}
+            {{- end }}
+            {{- with $rc.extraEnv }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+          {{- end }}
+          {{- with $rc.extraEnvFrom }}
+          envFrom:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          ports:
+            - name: metrics
+              containerPort: {{ $rc.metricsPort }}
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: metrics
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: metrics
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+          resources:
+            {{- toYaml $rc.resources | nindent 12 }}
+          volumeMounts:
+            - name: state
+              mountPath: {{ $mountPath }}
+            {{- with $rc.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+      volumes:
+        - name: state
+          persistentVolumeClaim:
+            claimName: {{ $rc.persistence.existingClaim | default $rcName }}
+        {{- with $rc.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $rcName }}
+  labels:
+    {{- include "gpu-reconcile-scheduler.labels" . | nindent 4 }}
+    app.kubernetes.io/component: reservation-controller
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "gpu-reconcile-scheduler.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: reservation-controller
+  ports:
+    - name: metrics
+      port: {{ $rc.metricsPort }}
+      targetPort: metrics
+      protocol: TCP
+{{- if .Values.observability.serviceMonitor.enabled }}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: {{ $rcName }}
+  labels:
+    {{- include "gpu-reconcile-scheduler.labels" . | nindent 4 }}
+    app.kubernetes.io/component: reservation-controller
+spec:
+  jobLabel: app.kubernetes.io/component
+  selector:
+    matchLabels:
+      {{- include "gpu-reconcile-scheduler.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: reservation-controller
+  endpoints:
+    - port: metrics
+      path: /metrics
+      interval: {{ .Values.observability.serviceMonitor.interval }}
+{{- end }}
+{{- end }}

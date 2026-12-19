@@ -30,6 +30,14 @@ passed with synthetic devices.
     claim.
   - `TestPreallocateAbortsLeaseWhenClaimCreationFails` verifies the pending
     lease is aborted to `failed` when ResourceClaim creation fails.
+  - `TestControllerCreatesClaimAtHoldAndPodAtStart` in
+    `cmd/reservation-controller/runtime_test.go` drives the reservation
+    controller with real admission HTTP and fake Kubernetes clients: hold
+    creates the pending lease plus exact claim and binds the claim UID; start
+    creates the Pod and binds the real Pod UID before activation.
+  - `TestExactDeviceLeaseIdentityBindWindowAndReclaim` validates immutable
+    bindings, early activation rejection, active exact-device lease survival
+    under idle reclaim, and same-name recreation after a terminal lease.
 - `plugins/dra-driver/internal/driver` tests:
   - `TestPrepareAdoptsPreallocatedPlacementLease` prepares a claim with a
     preallocated pending `source=placement` lease and verifies the same lease
@@ -38,6 +46,11 @@ passed with synthetic devices.
   - `TestPrepareRejectsMismatchedPreallocatedLease` verifies a preallocated
     lease naming another device fails closed without changing the lease or
     leaving a live allocator allocation.
+  - `TestPrepareIgnoresTerminalLeaseFromOlderClaimUID` and
+    `TestPrepareRejectsUnboundPreallocatedLease` verify claim-UID/Pod-UID
+    binding and same-name recreation behavior.
+  - `TestRecoverQuarantinesUnrecoverableClaimsAndRecoversHealthyClaims` verifies
+    per-claim quarantine while a healthy claim still recovers.
   - `TestLegacyPublisherOutputUnchanged` and
     `TestMappedPublisherPublishesDeterministicIdentityAttributes` assert the
     expanded ResourceSlice attributes (type, device_id, node, card_id, plus
@@ -49,10 +62,13 @@ passed with synthetic devices.
   effect, loopback SMTP, backfill baseline, stale replan, hold failure, panel
   consistency).
 - Combined kind script: `test/e2e/dra/combined.sh` (workflow job
-  `kind-dra-combined`); it builds admission, driver, workload, and
-  placement-controller local images in a single-node kind 1.35.8 cluster and
-  asserts exact selector/CDI/lease identity plus competing-claim failure and
-  unprepare release. GitHub Actions run 50467158988 passed:
+  `kind-dra-combined`); it builds admission, driver, workload,
+  placement-controller, and reservation-controller local images in a
+  single-node kind 1.35.8 cluster. It asserts exact selector/CDI/lease identity
+  plus competing-claim failure and unprepare release for the one-shot path,
+  and the reservation-controller path (hold creates lease/claim, start creates
+  Pod, driver adopts the bound lease, pod deletion/unprepare releases it).
+  GitHub Actions run 50467158988 passed the one-shot assertions:
   `lease-1` was pending after placement-controller, the Pod ran with
   `DEVICE=gpu-0`/`MOUNT_OK`, admission showed `lease-1` active with
   `claim=dra-driver/prealloc-claim-1`, the competing claim stayed unallocated,
@@ -79,8 +95,11 @@ Synthetic-kind evidence only; no real GPU/MIG or HA claim.
 - The combined kind workflow transcript artifact has GitHub's 14-day retention;
   the run/job IDs and assertions are recorded above, not a durable raw-log
   archive.
-- The placement-controller is a one-shot local/Job binary; the Helm chart does
-  not deploy it or a controller ServiceMonitor.
+- The placement-controller remains a one-shot local/Job binary; the Helm chart
+  now optionally deploys the single-writer reservation-controller with a
+  persistent volume, RBAC, metrics Service, and optional ServiceMonitor. The
+  expanded combined kind reservation scenario must be observed in the next
+  workflow run before claiming its result.
 - G-106 remains `in-progress`; no assessment-score change.
 
 ## Reproduce

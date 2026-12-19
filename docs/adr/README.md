@@ -22,6 +22,7 @@ An Architecture Decision Record (ADR) records a decision that changes an interfa
 | [0014](0014-shared-placement-window-and-reservation-semantics.md) | Shared placement window kernel and reservation time semantics | Accepted |
 | [0015](0015-reservation-controller-notification-hardening-and-panel.md) | Reservation controller, notification hardening, and read-only flow panel | Accepted |
 | [0016](0016-dra-exact-selector-preallocation-and-flow-v2.md) | DRA exact-selector preallocation, driver adoption, and Flow v2 | Accepted |
+| [0017](0017-allocation-identity-runtime-controller-and-occupancy.md) | Allocation identity, reconciling runtime controller, and conservative occupancy | Accepted |
 
 ## Format
 

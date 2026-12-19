@@ -267,6 +267,74 @@ func (o *Outbox) CancelMatching(match func(Message) bool) (int, error) {
 	return cancelled, nil
 }
 
+// FailMatching marks queued messages selected by match as failed without
+// deleting history. It is used when a notification can no longer be delivered
+// in time, so operators see a dead-letter instead of a silent cancellation.
+func (o *Outbox) FailMatching(match func(Message) bool, reason string) (int, error) {
+	if match == nil {
+		return 0, nil
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	failed := 0
+	previous := make(map[string]Message, len(o.messages))
+	for id, msg := range o.messages {
+		previous[id] = msg
+	}
+	for _, id := range o.order {
+		msg, ok := o.messages[id]
+		if !ok || msg.State != "queued" || !match(msg) {
+			continue
+		}
+		msg.State = "failed"
+		if reason != "" {
+			msg.LastError = reason
+		}
+		o.messages[id] = msg
+		failed++
+	}
+	if failed == 0 {
+		return 0, nil
+	}
+	if err := o.saveLocked(); err != nil {
+		o.messages = previous
+		return 0, err
+	}
+	return failed, nil
+}
+
+// RequeueFailed moves dead-letter messages back to queued with a fresh retry
+// budget. It is an explicit operator action after fixing SMTP configuration.
+func (o *Outbox) RequeueFailed() (int, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	requeued := 0
+	previous := make(map[string]Message, len(o.messages))
+	for id, msg := range o.messages {
+		previous[id] = msg
+	}
+	for _, id := range o.order {
+		msg, ok := o.messages[id]
+		if !ok || msg.State != "failed" {
+			continue
+		}
+		msg.State = "queued"
+		msg.Attempts = 0
+		msg.NextAttemptMilli = 0
+		msg.LastError = ""
+		o.messages[id] = msg
+		requeued++
+	}
+	if requeued == 0 {
+		return 0, nil
+	}
+	if err := o.saveLocked(); err != nil {
+		o.messages = previous
+		return 0, err
+	}
+	return requeued, nil
+}
+
 // Prune removes the oldest terminal messages while keeping the newest
 // keepTerminal terminal records plus all active (queued) messages.
 func (o *Outbox) Prune(keepTerminal int) (int, error) {

@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/admission"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/feasibility"
@@ -48,6 +49,12 @@ type Controller struct {
 	Sender           notify.Sender
 	Registry         *metrics.Registry
 	KeepTerminal     int
+	// Runtime, when set, turns holds into exact ResourceClaims and creates the
+	// Pod at the scheduled start. Nil keeps the legacy admission-only path.
+	Runtime WorkloadRuntime
+	// mu serializes reconcile passes with control-plane submit/cancel calls
+	// sharing the single-writer queue and outbox files.
+	mu sync.Mutex
 }
 
 // Summary reports one reconcile pass for tests and logs.
@@ -88,6 +95,8 @@ func (c *Controller) validate() error {
 
 // Reconcile runs one deterministic pass at nowMillis.
 func (c *Controller) Reconcile(ctx context.Context, nowMillis int64, client AdmissionClient) (Summary, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -170,8 +179,25 @@ func (c *Controller) Reconcile(ctx context.Context, nowMillis int64, client Admi
 		c.countError("enqueue_reminders")
 		return summary, err
 	}
+	// Deliver due reminders before opening any hold window in this tick. SMTP
+	// failures remain visible in the outbox and metrics; a persistence error
+	// aborts the pass before capacity is committed.
+	preDelivered, preFailed, preFlushErr := outbox.FlushSafe(ctx)
+	summary.Delivered += preDelivered
+	summary.Failed += preFailed
+	if preFlushErr != nil {
+		c.countError("flush_reminders")
+		return summary, fmt.Errorf("reservation-controller: flush reminders before hold: %w", preFlushErr)
+	}
 
-	holdEvents, err := q.HoldDueSafe(ctx, nowMillis, client)
+	var holdEvents []reservation.Event
+	if c.Runtime != nil {
+		holdEvents, err = q.HoldDueWith(ctx, nowMillis, func(ctx context.Context, booking reservation.Booking) (reservation.HoldOutcome, error) {
+			return c.Runtime.AcquireHold(ctx, booking, nowMillis)
+		})
+	} else {
+		holdEvents, err = q.HoldDueSafe(ctx, nowMillis, client)
+	}
 	if err != nil {
 		c.countError("hold")
 		return summary, fmt.Errorf("reservation-controller: hold: %w", err)
@@ -236,14 +262,14 @@ func (c *Controller) Reconcile(ctx context.Context, nowMillis int64, client Admi
 	}
 
 	delivered, failed, flushErr := outbox.FlushSafe(ctx)
-	summary.Delivered = delivered
-	summary.Failed = failed
+	summary.Delivered += delivered
+	summary.Failed += failed
 	deliveryOutcome := "sent"
 	if c.Sender == nil {
 		deliveryOutcome = "dry_run"
 	}
-	metrics.AddNotificationDelivery(c.Registry, deliveryOutcome, delivered)
-	metrics.AddNotificationDelivery(c.Registry, "failed", failed)
+	metrics.AddNotificationDelivery(c.Registry, deliveryOutcome, summary.Delivered)
+	metrics.AddNotificationDelivery(c.Registry, "failed", summary.Failed)
 	if flushErr != nil {
 		c.countError("flush_outbox")
 		return summary, fmt.Errorf("reservation-controller: flush outbox: %w", flushErr)
@@ -337,11 +363,11 @@ func (c *Controller) cancelExpiredReminders(q *reservation.Queue, outbox *notify
 		if nowMillis < booking.StartMillis {
 			continue
 		}
-		if _, err := outbox.CancelMatching(func(msg notify.Message) bool {
+		if _, err := outbox.FailMatching(func(msg notify.Message) bool {
 			return msg.Kind == "reservation_reminder" &&
 				strings.HasPrefix(msg.ID, "reminder:"+booking.RequestID+":")
-		}); err != nil {
-			return fmt.Errorf("reservation-controller: cancel expired reminders: %w", err)
+		}, "reminder expired before delivery"); err != nil {
+			return fmt.Errorf("reservation-controller: fail expired reminders: %w", err)
 		}
 	}
 	return nil
@@ -381,7 +407,31 @@ func (c *Controller) activateDueBookings(ctx context.Context, q *reservation.Que
 		if booking.State != "held" || booking.LeaseID == "" || nowMillis < booking.StartMillis {
 			continue
 		}
+		if c.Runtime != nil && booking.PodUID == "" {
+			podUID, err := c.Runtime.EnsurePod(ctx, booking, nowMillis)
+			if err != nil {
+				metrics.AddReservationActivation(c.Registry, "pod_error", 1)
+				c.countError("ensure_pod")
+				continue
+			}
+			if _, err := q.UpdatePodBinding(booking.RequestID, podUID); err != nil {
+				return activations, fmt.Errorf("reservation-controller: persist pod binding: %w", err)
+			}
+			booking.PodUID = podUID
+		}
 		lease, err := client.ActivateLeaseWithRequestID(ctx, booking.LeaseID, activationRequestID(booking.RequestID, booking.LeaseID))
+		if err != nil {
+			// The DRA driver may have activated the same pending lease during
+			// prepare. Treat an observed active lease as success.
+			if statuses, listErr := client.StatusLeases(ctx); listErr == nil {
+				for _, item := range statuses {
+					if item.ID == booking.LeaseID && item.State == model.LeaseActive {
+						lease, err = item, nil
+						break
+					}
+				}
+			}
+		}
 		if err != nil {
 			metrics.AddReservationActivation(c.Registry, "error", 1)
 			c.countError("activate_lease")
@@ -425,6 +475,10 @@ func (c *Controller) publishMetrics(q *reservation.Queue, outbox *notify.Outbox)
 	maxGap := int64(0)
 	for _, booking := range bookings {
 		stateCounts[booking.State]++
+		// Completed/cancelled history must not keep current wait alerts firing.
+		if booking.State == "completed" || booking.State == "cancelled" {
+			continue
+		}
 		if booking.ScheduledWaitMillis > maxWait {
 			maxWait = booking.ScheduledWaitMillis
 		}

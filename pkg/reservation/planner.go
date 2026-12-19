@@ -25,6 +25,16 @@ var (
 // Request is one queued reservation request. DurationMillis must be positive.
 // Contact is optional user-supplied notification data and is never logged by
 // this package.
+// Toleration is a transport-neutral Pod toleration copied into the workload
+// spec created by the cluster runtime. The controller converts it to the
+// Kubernetes type at the API boundary.
+type Toleration struct {
+	Key      string `json:"key,omitempty"`
+	Operator string `json:"operator,omitempty"`
+	Value    string `json:"value,omitempty"`
+	Effect   string `json:"effect,omitempty"`
+}
+
 type Request struct {
 	ID                  string
 	Pod                 model.Pod
@@ -32,6 +42,12 @@ type Request struct {
 	DurationMillis      int64
 	Contact             string
 	TopologyConstraint  topology.Constraint
+	// Workload execution fields used when the controller creates a managed
+	// ResourceClaim and Pod at hold/start time.
+	Namespace   string
+	PodImage    string
+	PodCommand  []string
+	Tolerations []Toleration
 }
 
 // Commitment is already locked occupancy not represented by a live lease (for
@@ -70,6 +86,15 @@ type Booking struct {
 	LeaseID             string
 	Contact             string
 	CreatedAtMillis     int64
+	// Bound workload identity populated by the runtime controller.
+	Namespace   string
+	PodImage    string
+	PodCommand  []string
+	Tolerations []Toleration
+	ClaimName   string
+	ClaimUID    string
+	PodName     string
+	PodUID      string
 }
 
 // Options configures one planner pass. Policy, when set, is the shared
@@ -105,12 +130,14 @@ func Plan(requests []Request, opts Options) ([]Booking, []error) {
 	}
 	winRequests := make([]placement.WindowRequest, 0, len(requests))
 	contacts := make(map[string]string, len(requests))
+	workloads := make(map[string]Request, len(requests))
 	for _, req := range requests {
 		winRequests = append(winRequests, placement.WindowRequest{
 			ID: req.ID, Pod: req.Pod, EarliestStartMillis: req.EarliestStartMillis,
 			DurationMillis: req.DurationMillis, Constraint: req.TopologyConstraint,
 		})
 		contacts[req.ID] = req.Contact
+		workloads[req.ID] = req
 	}
 	winCommitments := make([]placement.WindowCommitment, 0, len(opts.Commitments))
 	for _, c := range opts.Commitments {
@@ -130,6 +157,7 @@ func Plan(requests []Request, opts Options) ([]Booking, []error) {
 	})
 	bookings := make([]Booking, 0, len(winBookings))
 	for _, b := range winBookings {
+		workload := workloads[b.RequestID]
 		bookings = append(bookings, Booking{
 			RequestID: b.RequestID, Pod: b.Pod, Placement: b.Placement,
 			PoolID: b.PoolID, DeviceID: b.DeviceID, PartitionID: b.PartitionID,
@@ -138,6 +166,9 @@ func Plan(requests []Request, opts Options) ([]Booking, []error) {
 			ScheduledWaitMillis: b.ScheduledWaitMillis, IdleGapMillis: b.IdleGapMillis,
 			HoldStartMillis: b.HoldStartMillis, Score: b.Score,
 			State: "planned", Contact: contacts[b.RequestID], CreatedAtMillis: opts.NowMillis,
+			Namespace: workload.Namespace, PodImage: workload.PodImage,
+			PodCommand:  append([]string(nil), workload.PodCommand...),
+			Tolerations: append([]Toleration(nil), workload.Tolerations...),
 		})
 	}
 	errs := make([]error, 0, len(winErrs))

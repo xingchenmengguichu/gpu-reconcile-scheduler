@@ -348,8 +348,15 @@ func TestPreallocateReservesLeaseThenCreatesExactClaimAndPod(t *testing.T) {
 		t.Fatalf("result=%+v", result)
 	}
 	if result.Lease.State != string(model.LeasePending) || result.Lease.Source != "placement" ||
-		result.Lease.ClaimID != "default/claim-req-1" || result.Lease.DeviceID != "node-a/gpu-0" {
+		result.Lease.ClaimID != "default/claim-req-1" || result.Lease.DeviceID != "node-a/gpu-0" ||
+		result.Lease.AllocationID != "req-1" {
 		t.Fatalf("lease=%+v", result.Lease)
+	}
+	if result.Lease.ClaimUID != string(result.Claim.UID) || result.Lease.PodUID != string(result.Pod.UID) {
+		t.Fatalf("lease identity claim=%q pod=%q, want claim=%q pod=%q", result.Lease.ClaimUID, result.Lease.PodUID, result.Claim.UID, result.Pod.UID)
+	}
+	if result.Claim.Annotations[AnnotationAllocationID] != "req-1" || result.Claim.Annotations[AnnotationLeaseID] != result.Lease.ID {
+		t.Fatalf("claim annotations=%v lease=%s", result.Claim.Annotations, result.Lease.ID)
 	}
 	if result.Claim == nil || result.Claim.Name != "claim-req-1" || len(result.Claim.Spec.Devices.Requests) != 1 ||
 		result.Claim.Spec.Devices.Requests[0].Exactly == nil || len(result.Claim.Spec.Devices.Requests[0].Exactly.Selectors) != 1 {

@@ -14,6 +14,10 @@ type DeviceBinding struct {
 	DeviceID    string
 	CardID      string
 	PartitionID string
+	// Slices and MemoryMiB optionally declare the exact assignable capacity of
+	// this device/partition. Zero leaves capacity to the card-level checks.
+	Slices    int
+	MemoryMiB int64
 }
 
 // DeviceSource supplies the authoritative exact-device inventory at a clock.
@@ -49,6 +53,9 @@ func ValidateDeviceBindings(bindings []DeviceBinding) error {
 		seen[identity] = struct{}{}
 		if binding.PartitionID != "" && len(binding.PartitionID) > maxIdentifierBytes {
 			return fmt.Errorf("admission: device binding %q partition_id is too long", identity)
+		}
+		if binding.Slices < 0 || binding.MemoryMiB < 0 {
+			return fmt.Errorf("admission: device binding %q has negative capacity", identity)
 		}
 	}
 	return nil
@@ -86,7 +93,7 @@ func canonicalRequestDeviceID(node, raw string) (string, error) {
 	return model.DeviceIdentity(pool, device)
 }
 
-func (h *Handler) validateDeviceBinding(now int64, card model.Card, deviceID, partitionID string) (int, string) {
+func (h *Handler) validateDeviceBinding(now int64, card model.Card, pod model.Pod, deviceID, partitionID string) (int, string) {
 	if deviceID == "" {
 		if partitionID != "" {
 			return 400, "partition_id requires device_id"
@@ -116,6 +123,12 @@ func (h *Handler) validateDeviceBinding(now int64, card model.Card, deviceID, pa
 				return 400, fmt.Sprintf("device %q has no partition, but partition_id %q was requested", deviceID, partitionID)
 			}
 			return 400, fmt.Sprintf("device %q requires partition_id %q", deviceID, binding.PartitionID)
+		}
+		if binding.Slices > 0 && pod.Slices > binding.Slices {
+			return 409, fmt.Sprintf("pod needs %d slices, device %q has %d", pod.Slices, deviceID, binding.Slices)
+		}
+		if binding.MemoryMiB > 0 && pod.MemoryMiB > binding.MemoryMiB {
+			return 409, fmt.Sprintf("pod needs %d MiB, device %q has %d MiB", pod.MemoryMiB, deviceID, binding.MemoryMiB)
 		}
 		return 0, ""
 	}

@@ -74,7 +74,7 @@ func TestPlanWaitsForLeaseReleaseWithKnownDuration(t *testing.T) {
 	opts.Leases = []model.Lease{{
 		ID: "lease-1", Placement: model.Placement{Node: "node-a", CardID: "card-a"},
 		State: model.LeaseActive, StartMillis: 500, ActivationMillis: 500, DurationMillis: 10_000,
-		Slices: 1, MemoryMiB: 4096,
+		HardEndMillis: 10_500, Slices: 1, MemoryMiB: 4096,
 	}}
 	bookings, errs := Plan([]Request{testRequest("r1", 1_000, 2_000)}, opts)
 	if len(errs) != 0 || len(bookings) != 1 {
@@ -130,7 +130,7 @@ func TestPlanExactDeviceAndPartitionSelection(t *testing.T) {
 	}
 	opts.Leases = []model.Lease{{
 		ID: "lease-a", Placement: model.Placement{Node: "node-a", CardID: "card-a"},
-		State: model.LeaseActive, StartMillis: 1_000, DurationMillis: 20_000,
+		State: model.LeaseActive, StartMillis: 1_000, DurationMillis: 20_000, HardEndMillis: 21_000,
 		DeviceID: "node-a/gpu-0", PartitionID: "part-0", Slices: 1, MemoryMiB: 4096,
 	}}
 	bookings, errs := Plan([]Request{testRequest("r1", 1_000, 2_000)}, opts)

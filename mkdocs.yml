@@ -128,6 +128,7 @@ nav:
           - "0014: Shared placement window kernel and reservation time semantics": docs/adr/0014-shared-placement-window-and-reservation-semantics.md
           - "0015: Reservation controller, notification hardening, and read-only flow panel": docs/adr/0015-reservation-controller-notification-hardening-and-panel.md
           - "0016: DRA exact-selector preallocation, driver adoption, and Flow v2": docs/adr/0016-dra-exact-selector-preallocation-and-flow-v2.md
+          - "0017: Allocation identity, reconciling runtime controller, and conservative occupancy": docs/adr/0017-allocation-identity-runtime-controller-and-occupancy.md
           - "Architecture decisions": docs/adr/README.md
           - "NNNN: Short decision title": docs/adr/template.md
   - Evidence:
@@ -146,6 +147,7 @@ nav:
       - "Eviction API kind smoke": evidence/eviction-kind.md
       - "Local full-flow closure": evidence/full-flow-local.md
       - "Reservation controller and notification local evidence": evidence/reservation-controller-local.md
+      - "Reservation runtime identity and claim binding": evidence/reservation-runtime-local.md
       - "Cumulative fairness ledger": evidence/governance-ledger.md
       - "Idle occupancy and reclaim": evidence/idle-reclaim.md
       - "Interference-aware placement": evidence/interference-placement.md

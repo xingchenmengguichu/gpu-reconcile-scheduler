@@ -11,6 +11,7 @@ import (
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/notify"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/reconcile"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/reservation"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/topology"
 )
@@ -92,22 +93,26 @@ type flowCard struct {
 }
 
 type flowLease struct {
-	ID          string `json:"id"`
-	PodID       string `json:"pod_id,omitempty"`
-	PodUID      string `json:"pod_uid,omitempty"`
-	Node        string `json:"node"`
-	CardID      string `json:"card_id"`
-	DeviceID    string `json:"device_id,omitempty"`
-	PartitionID string `json:"partition_id,omitempty"`
-	Source      string `json:"source,omitempty"`
-	State       string `json:"state"`
-	Start       int64  `json:"start_millis"`
-	Activation  int64  `json:"activation_millis,omitempty"`
-	End         int64  `json:"end_millis,omitempty"`
-	// ScheduledStartMillis and ScheduledEndMillis are the requested reservation
-	// window for leases created by the reservation controller.
+	ID           string `json:"id"`
+	PodID        string `json:"pod_id,omitempty"`
+	PodUID       string `json:"pod_uid,omitempty"`
+	Node         string `json:"node"`
+	CardID       string `json:"card_id"`
+	DeviceID     string `json:"device_id,omitempty"`
+	PartitionID  string `json:"partition_id,omitempty"`
+	ClaimID      string `json:"claim_id,omitempty"`
+	AllocationID string `json:"allocation_id,omitempty"`
+	ClaimUID     string `json:"claim_uid,omitempty"`
+	Source       string `json:"source,omitempty"`
+	State        string `json:"state"`
+	Start        int64  `json:"start_millis"`
+	Activation   int64  `json:"activation_millis,omitempty"`
+	End          int64  `json:"end_millis,omitempty"`
+	// ScheduledStartMillis/ScheduledEndMillis and HardEndMillis carry the
+	// planned window and enforceable end for operator feedback.
 	ScheduledStartMillis int64 `json:"scheduled_start_millis,omitempty"`
 	ScheduledEndMillis   int64 `json:"scheduled_end_millis,omitempty"`
+	HardEndMillis        int64 `json:"hard_end_millis,omitempty"`
 	Slices               int   `json:"slices"`
 	MemoryMiB            int64 `json:"memory_mib"`
 }
@@ -128,6 +133,10 @@ type flowReservation struct {
 	HoldStartMillis     int64   `json:"hold_start_millis"`
 	State               string  `json:"state"`
 	LeaseID             string  `json:"lease_id,omitempty"`
+	ClaimName           string  `json:"claim_name,omitempty"`
+	ClaimUID            string  `json:"claim_uid,omitempty"`
+	PodName             string  `json:"pod_name,omitempty"`
+	PodUID              string  `json:"pod_uid,omitempty"`
 	Score               float64 `json:"score"`
 }
 
@@ -174,6 +183,24 @@ func flowFileFits(path string, maxBytes int64) error {
 		return fmt.Errorf("file exceeds %d bytes", maxBytes)
 	}
 	return nil
+}
+
+// flowCardStale reports source staleness even when the gate is disabled for
+// admission. A disabled gate must not make old telemetry look fresh in the
+// operator view.
+func flowCardStale(card model.Card, gate reconcile.Gate) bool {
+	if card.Stale {
+		return true
+	}
+	if gate.NowMillis > 0 && card.MeasuredAtMillis > gate.NowMillis {
+		return true
+	}
+	if gate.MaxAgeMillis > 0 {
+		if card.MeasuredAtMillis <= 0 || gate.NowMillis-card.MeasuredAtMillis > gate.MaxAgeMillis {
+			return true
+		}
+	}
+	return false
 }
 
 func flowLeasePriority(state model.LeaseState) int {
@@ -229,9 +256,21 @@ func (h *Handler) flowOverview(ctx context.Context, cards []model.Card, now int6
 	}
 	flowCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	out := &flowOverview{State: "ok", UpdatedAtMilli: now}
+	out := &flowOverview{State: "ok"}
 	errs := make([]string, 0)
+	sourceMillis := int64(0)
+	noteSource := func(at int64) {
+		if at > sourceMillis {
+			sourceMillis = at
+		}
+	}
+	noteFile := func(path string) {
+		if info, statErr := os.Stat(path); statErr == nil {
+			noteSource(info.ModTime().UnixMilli())
+		}
+	}
 	if cfg.TopologyFile != "" {
+		noteFile(cfg.TopologyFile)
 		if err := flowFileFits(cfg.TopologyFile, maxFlowTopologyBytes); err != nil {
 			errs = append(errs, "topology: "+boundedFlowPathError(err, cfg.TopologyFile))
 		} else if spec, err := topology.LoadSpec(cfg.TopologyFile); err != nil {
@@ -253,12 +292,13 @@ func (h *Handler) flowOverview(ctx context.Context, cards []model.Card, now int6
 		if i >= maxFlowCards {
 			break
 		}
+		noteSource(card.MeasuredAtMillis)
 		out.Cards = append(out.Cards, flowCard{
 			ID: card.ID, Node: card.Node, Form: string(card.Form), SliceCount: card.SliceCount,
 			UsedSlices: card.UsedSlices, DeclaredFreeMiB: card.DeclaredFreeMiB,
 			MeasuredFreeMiB: card.MeasuredFreeMiB, GapMiB: card.GapMiB(),
 			MeasuredAtMillis: card.MeasuredAtMillis,
-			Stale:            cardStaleForGate(card, gate),
+			Stale:            flowCardStale(card, gate),
 		})
 	}
 	leaseByID := make(map[string]model.Lease)
@@ -296,21 +336,37 @@ func (h *Handler) flowOverview(ctx context.Context, cards []model.Card, now int6
 				out.Leases = append(out.Leases, flowLease{
 					ID: lease.ID, PodID: lease.PodID, PodUID: lease.PodUID,
 					Node: lease.Placement.Node, CardID: lease.Placement.CardID,
-					DeviceID: lease.DeviceID, PartitionID: lease.PartitionID, Source: lease.Source, State: string(lease.State),
+					DeviceID: lease.DeviceID, PartitionID: lease.PartitionID, ClaimID: lease.ClaimID,
+					AllocationID: lease.AllocationID, ClaimUID: lease.ClaimUID, Source: lease.Source, State: string(lease.State),
 					Start: lease.StartMillis, Activation: lease.ActivationMillis, End: lease.EndMillis,
 					ScheduledStartMillis: lease.ScheduledStartMillis, ScheduledEndMillis: lease.ScheduledEndMillis,
-					Slices: lease.Slices, MemoryMiB: lease.MemoryMiB,
+					HardEndMillis: lease.HardEndMillis, Slices: lease.Slices, MemoryMiB: lease.MemoryMiB,
 				})
 			}
 		}
 	}
 	if cfg.ReservationFile != "" {
+		noteFile(cfg.ReservationFile)
 		if err := flowFileFits(cfg.ReservationFile, maxFlowReservationBytes); err != nil {
 			errs = append(errs, "reservations: "+boundedFlowPathError(err, cfg.ReservationFile))
 		} else if queue, err := reservation.NewQueue(cfg.ReservationFile); err != nil {
 			errs = append(errs, "reservations: "+boundedFlowPathError(err, cfg.ReservationFile))
 		} else {
 			bookings := queue.Bookings()
+			sort.SliceStable(bookings, func(i, j int) bool {
+				gi, ti := flowReservationSortKey(bookings[i], now)
+				gj, tj := flowReservationSortKey(bookings[j], now)
+				if gi != gj {
+					return gi < gj
+				}
+				if ti != tj {
+					if gi == 2 {
+						return ti > tj
+					}
+					return ti < tj
+				}
+				return bookings[i].RequestID < bookings[j].RequestID
+			})
 			out.Counts.Reservations = len(bookings)
 			if len(bookings) > maxFlowReservations {
 				out.Truncated.Reservations = true
@@ -328,18 +384,27 @@ func (h *Handler) flowOverview(ctx context.Context, cards []model.Card, now int6
 					RequestedLeadMillis: booking.RequestedLeadMillis,
 					ScheduledWaitMillis: booking.ScheduledWaitMillis, IdleGapMillis: booking.IdleGapMillis,
 					HoldStartMillis: booking.HoldStartMillis,
-					State:           booking.State, LeaseID: booking.LeaseID, Score: booking.Score,
+					State:           booking.State, LeaseID: booking.LeaseID,
+					ClaimName: booking.ClaimName, ClaimUID: booking.ClaimUID,
+					PodName: booking.PodName, PodUID: booking.PodUID, Score: booking.Score,
 				})
 			}
 		}
 	}
 	if cfg.NotificationFile != "" {
+		noteFile(cfg.NotificationFile)
 		if err := flowFileFits(cfg.NotificationFile, maxFlowNotificationBytes); err != nil {
 			errs = append(errs, "notifications: "+boundedFlowPathError(err, cfg.NotificationFile))
 		} else if outbox, err := notify.NewOutbox(cfg.NotificationFile, nil); err != nil {
 			errs = append(errs, "notifications: "+boundedFlowPathError(err, cfg.NotificationFile))
 		} else {
 			messages := outbox.Messages()
+			sort.SliceStable(messages, func(i, j int) bool {
+				if messages[i].CreatedAtMillis != messages[j].CreatedAtMillis {
+					return messages[i].CreatedAtMillis > messages[j].CreatedAtMillis
+				}
+				return messages[i].ID > messages[j].ID
+			})
 			out.Counts.Notifications = len(messages)
 			if len(messages) > maxFlowNotifications {
 				out.Truncated.Notifications = true
@@ -360,5 +425,20 @@ func (h *Handler) flowOverview(ctx context.Context, cards []model.Card, now int6
 		out.State = "degraded"
 		out.LastError = boundedFlowText(strings.Join(errs, "; "))
 	}
+	// UpdatedAtMilli is the newest source modification/telemetry timestamp,
+	// never the request time. A stale controller therefore appears stale even
+	// while the console keeps polling.
+	out.UpdatedAtMilli = sourceMillis
 	return out
+}
+
+func flowReservationSortKey(booking reservation.Booking, now int64) (group int, time int64) {
+	switch booking.State {
+	case "active", "held":
+		return 0, booking.StartMillis
+	case "planned":
+		return 1, booking.StartMillis
+	default:
+		return 2, booking.StartMillis
+	}
 }

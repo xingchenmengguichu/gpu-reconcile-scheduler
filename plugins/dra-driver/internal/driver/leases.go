@@ -25,6 +25,12 @@ type DeviceLeaseClient interface {
 	StatusLeases(ctx context.Context) ([]model.Lease, error)
 }
 
+const (
+	annotationAllocationID       = "gpu-reconcile.io/allocation-id"
+	annotationRequestedSlices    = "gpu-reconcile.io/requested-slices"
+	annotationRequestedMemoryMiB = "gpu-reconcile.io/requested-memory-mib"
+)
+
 type leaseRef struct {
 	LeaseID string
 	Pool    string
@@ -55,7 +61,7 @@ func (s *Server) SetLeaseClient(client DeviceLeaseClient, tenant string) {
 // remains the commit-time authority; this keeps allocator selection from
 // offering a device that a live lease already holds.
 func (s *Server) refreshProtector(ctx context.Context) {
-	s.refreshProtectorExcluding(ctx, "")
+	s.refreshProtectorExcluding(ctx, "", "", "")
 }
 
 // refreshProtectorExcluding refreshes the live-lease view while ignoring the
@@ -63,7 +69,7 @@ func (s *Server) refreshProtector(ctx context.Context) {
 // controller holds that lease before scheduling; prepare must still be able to
 // pin and allocate the exact device for that claim, while any other live lease
 // remains protected.
-func (s *Server) refreshProtectorExcluding(ctx context.Context, claimID string) {
+func (s *Server) refreshProtectorExcluding(ctx context.Context, claimID, claimUID, allocationID string) {
 	if s.leaseClient == nil {
 		return
 	}
@@ -74,7 +80,8 @@ func (s *Server) refreshProtectorExcluding(ctx context.Context, claimID string) 
 	}
 	filtered := leases[:0]
 	for _, lease := range leases {
-		if claimID != "" && lease.ClaimID == claimID && (lease.Source == "placement" || lease.Source == "reservation") {
+		if claimID != "" && lease.ClaimID == claimID && (lease.Source == "placement" || lease.Source == "reservation") &&
+			((claimUID != "" && lease.ClaimUID == claimUID) || (allocationID != "" && lease.AllocationID == allocationID)) {
 			continue
 		}
 		filtered = append(filtered, lease)
@@ -102,22 +109,52 @@ func (s *Server) refreshProtectorExcluding(ctx context.Context, claimID string) 
 // closed if the claim's lease is terminal, ambiguous, or names a different
 // node/card/device/partition so prepare never silently creates a conflicting
 // lease.
-func matchPreallocatedLease(leases []model.Lease, claimID, node, pool, deviceID, cardID, partitionID string) (model.Lease, bool, error) {
+func matchPreallocatedLease(leases []model.Lease, claimID, claimUID, allocationID, podUID, node, pool, deviceID, cardID, partitionID string) (model.Lease, bool, error) {
 	if claimID == "" {
 		return model.Lease{}, false, nil
 	}
 	var matched []model.Lease
 	for _, lease := range leases {
-		if lease.ClaimID != claimID {
+		if lease.ClaimID != claimID || (lease.Source != "placement" && lease.Source != "reservation") {
 			continue
 		}
-		if lease.Source != "placement" && lease.Source != "reservation" {
-			// Driver-created attempts are retried with fresh request IDs and are
-			// not preallocation leases.
+		identityMatches := (claimUID != "" && lease.ClaimUID == claimUID) ||
+			(claimUID != "" && lease.ClaimUID == "" && allocationID != "" && lease.AllocationID == allocationID)
+		if lease.ClaimUID != "" && claimUID != "" && lease.ClaimUID != claimUID {
+			// A terminal lease from an older ResourceClaim with the same name
+			// must not block the new claim. A live lease with a different UID
+			// is ambiguous and fails closed.
+			if lease.State == model.LeasePending || lease.State == model.LeaseActive {
+				return model.Lease{}, false, fmt.Errorf("live preallocated lease %s belongs to claim UID %s, not %s", lease.ID, lease.ClaimUID, claimUID)
+			}
+			continue
+		}
+		if allocationID != "" && lease.AllocationID != "" && lease.AllocationID != allocationID {
+			if lease.State == model.LeasePending || lease.State == model.LeaseActive {
+				return model.Lease{}, false, fmt.Errorf("live preallocated lease %s belongs to allocation %s, not %s", lease.ID, lease.AllocationID, allocationID)
+			}
 			continue
 		}
 		if lease.State != model.LeasePending && lease.State != model.LeaseActive {
-			return model.Lease{}, false, fmt.Errorf("preallocated lease %s for claim %s is %s, not live", lease.ID, claimID, lease.State)
+			if identityMatches {
+				return model.Lease{}, false, fmt.Errorf("preallocated lease %s for claim %s is %s, not live", lease.ID, claimID, lease.State)
+			}
+			continue
+		}
+		if !identityMatches {
+			continue
+		}
+		if allocationID == "" || lease.AllocationID == "" || lease.AllocationID != allocationID {
+			return model.Lease{}, false, fmt.Errorf("preallocated lease %s allocation %q does not match claim allocation %q", lease.ID, lease.AllocationID, allocationID)
+		}
+		if lease.ClaimUID == "" {
+			return model.Lease{}, false, fmt.Errorf("preallocated lease %s is not bound to a claim UID", lease.ID)
+		}
+		if lease.PodUID == "" {
+			return model.Lease{}, false, fmt.Errorf("preallocated lease %s is not bound to a Pod UID", lease.ID)
+		}
+		if podUID == "" || lease.PodUID != podUID {
+			return model.Lease{}, false, fmt.Errorf("preallocated lease %s belongs to pod UID %s, not %s", lease.ID, lease.PodUID, podUID)
 		}
 		matched = append(matched, lease)
 	}
@@ -128,9 +165,6 @@ func matchPreallocatedLease(leases []model.Lease, claimID, node, pool, deviceID,
 		return model.Lease{}, false, fmt.Errorf("claim %s has %d live preallocated leases", claimID, len(matched))
 	}
 	lease := matched[0]
-	if lease.Source != "placement" && lease.Source != "reservation" {
-		return model.Lease{}, false, fmt.Errorf("preallocated lease %s has unsupported source %q", lease.ID, lease.Source)
-	}
 	qualified := qualifiedDevice(pool, deviceID)
 	if lease.Placement.Node != node || lease.Placement.CardID != cardID ||
 		(lease.DeviceID != qualified && lease.DeviceID != deviceID) ||
@@ -159,7 +193,7 @@ func (s *Server) deviceOf(poolID, deviceID string) (dra.Device, bool) {
 // bindClaimLeases creates and activates one exact-device lease for every
 // prepared device. It must run while the allocator lifecycle lock is held and
 // before the CDI spec is written; a conflict fails the prepare closed.
-func (s *Server) bindClaimLeases(ctx context.Context, claimUID, claimID, podUID string, prepared []PreparedDevice, fresh bool) (map[string]leaseRef, error) {
+func (s *Server) bindClaimLeases(ctx context.Context, claimUID, claimID, allocationID, podUID string, prepared []PreparedDevice, fresh bool) (map[string]leaseRef, error) {
 	if s.leaseClient == nil {
 		return nil, nil
 	}
@@ -232,7 +266,7 @@ func (s *Server) bindClaimLeases(ctx context.Context, claimUID, claimID, podUID 
 			rollback()
 			return nil, fmt.Errorf("device %s/%s has invalid card identity or capacity", item.PoolName, item.DeviceName)
 		}
-		if prealloc, found, matchErr := matchPreallocatedLease(statuses, claimID, s.nodeName, item.PoolName, item.DeviceName, card.ID, device.PartitionID); matchErr != nil {
+		if prealloc, found, matchErr := matchPreallocatedLease(statuses, claimID, claimUID, allocationID, podUID, s.nodeName, item.PoolName, item.DeviceName, card.ID, device.PartitionID); matchErr != nil {
 			rollback()
 			return nil, matchErr
 		} else if found {
@@ -248,6 +282,9 @@ func (s *Server) bindClaimLeases(ctx context.Context, claimUID, claimID, podUID 
 			}
 			out[deviceKey(item.PoolName, item.DeviceName)] = leaseRef{LeaseID: prealloc.ID, Pool: item.PoolName, Device: item.DeviceName}
 			continue
+		} else if allocationID != "" {
+			rollback()
+			return nil, fmt.Errorf("no live preallocated lease for allocation %s claim %s", allocationID, claimID)
 		}
 		var (
 			leaseID   string

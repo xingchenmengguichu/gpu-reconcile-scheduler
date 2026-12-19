@@ -130,11 +130,24 @@ type AdmitRequest struct {
 	DeviceID             string        `json:"device_id,omitempty"`
 	PartitionID          string        `json:"partition_id,omitempty"`
 	ClaimID              string        `json:"claim_id,omitempty"`
+	AllocationID         string        `json:"allocation_id,omitempty"`
+	ClaimUID             string        `json:"claim_uid,omitempty"`
 	Source               string        `json:"source,omitempty"`
 	ScheduledStartMillis int64         `json:"scheduled_start_millis,omitempty"`
 	ScheduledEndMillis   int64         `json:"scheduled_end_millis,omitempty"`
+	HardEndMillis        int64         `json:"hard_end_millis,omitempty"`
 	Card                 protocol.Card `json:"card,omitempty"`
 	RequestID            string        `json:"request_id,omitempty"`
+}
+
+// BindRequest binds immutable claim/Pod identity fields to a live lease after
+// the Kubernetes objects exist. At least one field is required.
+type BindRequest struct {
+	LeaseID   string `json:"lease_id"`
+	ClaimID   string `json:"claim_id,omitempty"`
+	ClaimUID  string `json:"claim_uid,omitempty"`
+	PodUID    string `json:"pod_uid,omitempty"`
+	RequestID string `json:"request_id,omitempty"`
 }
 
 // LeaseIDRequest is the lifecycle transition request body. RequestID is an
@@ -154,9 +167,12 @@ type LeaseView struct {
 	DeviceID             string `json:"device_id,omitempty"`
 	PartitionID          string `json:"partition_id,omitempty"`
 	ClaimID              string `json:"claim_id,omitempty"`
+	AllocationID         string `json:"allocation_id,omitempty"`
+	ClaimUID             string `json:"claim_uid,omitempty"`
 	Source               string `json:"source,omitempty"`
 	ScheduledStartMillis int64  `json:"scheduled_start_millis,omitempty"`
 	ScheduledEndMillis   int64  `json:"scheduled_end_millis,omitempty"`
+	HardEndMillis        int64  `json:"hard_end_millis,omitempty"`
 	State                string `json:"state"`
 	DurationMillis       int64  `json:"duration_millis,omitempty"`
 	StartMillis          int64  `json:"start_millis"`
@@ -318,6 +334,7 @@ func (h *Handler) Mux() *http.ServeMux {
 	mux.HandleFunc("/activate", h.instrument("activate", h.authorize(h.rateLimit("activate", h.activate))))
 	mux.HandleFunc("/unreserve", h.instrument("unreserve", h.authorize(h.rateLimit("unreserve", h.unreserve))))
 	mux.HandleFunc("/heartbeat", h.instrument("heartbeat", h.authorize(h.rateLimit("heartbeat", h.heartbeat))))
+	mux.HandleFunc("/bind", h.instrument("bind", h.authorize(h.rateLimit("bind", h.bind))))
 	mux.HandleFunc("/status", h.instrument("status", h.authorize(h.rateLimit("status", h.status))))
 	mux.HandleFunc("/live-leases", h.instrument("live-leases", h.authorize(h.rateLimit("live-leases", h.liveLeases))))
 	mux.HandleFunc("/metrics", h.metrics)
@@ -642,6 +659,22 @@ func (h *Handler) admitRequest(w http.ResponseWriter, r *http.Request, reserve b
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if err := validateOptionalToken("allocation_id", req.AllocationID); err != nil {
+		h.rejectAdmit(now, method, identity, req, "", "", err.Error())
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := validateOptionalToken("claim_uid", req.ClaimUID); err != nil {
+		h.rejectAdmit(now, method, identity, req, "", "", err.Error())
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if req.ClaimUID != "" && req.ClaimID == "" {
+		message := "claim_uid requires claim_id"
+		h.rejectAdmit(now, method, identity, req, "", "", message)
+		writeError(w, http.StatusBadRequest, message)
+		return
+	}
 	if err := validateOptionalToken("source", req.Source); err != nil {
 		h.rejectAdmit(now, method, identity, req, "", "", err.Error())
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -650,6 +683,15 @@ func (h *Handler) admitRequest(w http.ResponseWriter, r *http.Request, reserve b
 	if req.ScheduledStartMillis < 0 || req.ScheduledEndMillis < 0 ||
 		(req.ScheduledEndMillis > 0 && (req.ScheduledEndMillis < req.ScheduledStartMillis || req.ScheduledStartMillis < now)) {
 		message := "invalid scheduled_start_millis/scheduled_end_millis window"
+		h.rejectAdmit(now, method, identity, req, req.CardID, req.Node, message)
+		writeError(w, http.StatusBadRequest, message)
+		return
+	}
+	if req.HardEndMillis < 0 || (req.HardEndMillis > 0 &&
+		(req.HardEndMillis < now ||
+			(req.ScheduledStartMillis > 0 && req.HardEndMillis < req.ScheduledStartMillis) ||
+			(req.ScheduledEndMillis > 0 && req.HardEndMillis < req.ScheduledEndMillis))) {
+		message := "invalid hard_end_millis"
 		h.rejectAdmit(now, method, identity, req, req.CardID, req.Node, message)
 		writeError(w, http.StatusBadRequest, message)
 		return
@@ -664,7 +706,9 @@ func (h *Handler) admitRequest(w http.ResponseWriter, r *http.Request, reserve b
 	opts := lease.CreateOptions{
 		RequestID: req.RequestID, Caller: identity.Name, Admin: identity.Admin, Now: h.now,
 		DeviceID: req.DeviceID, PartitionID: req.PartitionID, ClaimID: req.ClaimID, Source: req.Source,
+		AllocationID: req.AllocationID, ClaimUID: req.ClaimUID,
 		ScheduledStartMillis: req.ScheduledStartMillis, ScheduledEndMillis: req.ScheduledEndMillis,
+		HardEndMillis: req.HardEndMillis,
 	}
 	var card model.Card
 	var created model.Lease
@@ -731,7 +775,7 @@ func (h *Handler) admitRequest(w http.ResponseWriter, r *http.Request, reserve b
 		}
 	}
 	if !replayedEarly {
-		if status, message := h.validateDeviceBinding(now, card, req.DeviceID, req.PartitionID); status != 0 {
+		if status, message := h.validateDeviceBinding(now, card, toPod(req.Pod), req.DeviceID, req.PartitionID); status != 0 {
 			h.rejectAdmit(now, method, identity, req, card.ID, card.Node, message)
 			writeError(w, status, message)
 			return
@@ -825,6 +869,65 @@ func (h *Handler) heartbeat(w http.ResponseWriter, r *http.Request) {
 	h.transition(w, r, "heartbeat", func(leaseID string, now int64, opts lease.TransitionOptions) (model.Lease, bool, error) {
 		return h.store.MarkActiveWithOptions(leaseID, now, opts)
 	})
+}
+
+func (h *Handler) bind(w http.ResponseWriter, r *http.Request) {
+	if !requireMethod(w, r, http.MethodPost) {
+		return
+	}
+	var req BindRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	identity := identityFrom(r)
+	now := h.now()
+	if now < 0 {
+		writeError(w, http.StatusInternalServerError, "admission: clock returned a negative timestamp")
+		return
+	}
+	if req.LeaseID == "" {
+		writeError(w, http.StatusBadRequest, "lease_id is required")
+		return
+	}
+	if err := validateIdentifier("lease_id", req.LeaseID); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := validateRequestID(req.RequestID); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	for _, field := range []struct{ name, value string }{
+		{"claim_id", req.ClaimID}, {"claim_uid", req.ClaimUID}, {"pod_uid", req.PodUID},
+	} {
+		if err := validateOptionalToken(field.name, field.value); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+	updated, replayed, err := h.store.BindWithOptions(req.LeaseID, now, lease.BindOptions{
+		ClaimID: req.ClaimID, ClaimUID: req.ClaimUID, PodUID: req.PodUID,
+		RequestID: req.RequestID, Caller: identity.Name, Admin: identity.Admin,
+	})
+	if err != nil {
+		h.recordAudit(AuditEvent{AtMillis: now, Kind: "bind", Outcome: "error", Method: "bind", Caller: identity.Name, RequestID: req.RequestID, LeaseID: req.LeaseID, Reason: err.Error()})
+		responseErr := err
+		if identity.Name != "" && !identity.Admin && errors.Is(err, lease.ErrLeaseNotFound) {
+			responseErr = fmt.Errorf("%w: lease %q", lease.ErrForbidden, req.LeaseID)
+		}
+		h.writeLeaseError(w, "bind", responseErr)
+		return
+	}
+	outcome := "ok"
+	if replayed {
+		outcome = "replay"
+	}
+	h.recordAudit(AuditEvent{
+		AtMillis: now, Kind: "bind", Outcome: outcome, Method: "bind", Caller: identity.Name, RequestID: req.RequestID,
+		LeaseID: updated.ID, State: string(updated.State),
+	})
+	writeJSON(w, http.StatusOK, LeaseResponse{Lease: toLeaseView(updated), Replayed: replayed})
 }
 
 func (h *Handler) transition(w http.ResponseWriter, r *http.Request, method string, apply func(string, int64, lease.TransitionOptions) (model.Lease, bool, error)) {
@@ -1062,7 +1165,7 @@ func writeLeaseError(w http.ResponseWriter, err error) {
 	case errors.Is(err, lease.ErrForbidden):
 		writeError(w, http.StatusForbidden, err.Error())
 	case errors.Is(err, lease.ErrInvalidTransition), errors.Is(err, lease.ErrConflict), errors.Is(err, lease.ErrCapacity),
-		errors.Is(err, lease.ErrClockRegression), errors.Is(err, lease.ErrRequestCompacted):
+		errors.Is(err, lease.ErrClockRegression), errors.Is(err, lease.ErrRequestCompacted), errors.Is(err, lease.ErrBeforeWindow):
 		writeError(w, http.StatusConflict, err.Error())
 	case errors.Is(err, lease.ErrFenced), errors.Is(err, lease.ErrStaleRevision), errors.Is(err, lease.ErrWriterBusy):
 		writeError(w, http.StatusServiceUnavailable, err.Error())
@@ -1219,9 +1322,11 @@ func toCard(c protocol.Card) model.Card {
 func toLeaseView(l model.Lease) LeaseView {
 	return LeaseView{
 		ID: l.ID, PodID: l.PodID, PodUID: l.PodUID, CardID: l.Placement.CardID, Node: l.Placement.Node,
-		DeviceID: l.DeviceID, PartitionID: l.PartitionID, ClaimID: l.ClaimID, Source: l.Source,
+		DeviceID: l.DeviceID, PartitionID: l.PartitionID, ClaimID: l.ClaimID, AllocationID: l.AllocationID,
+		ClaimUID: l.ClaimUID, Source: l.Source,
 		ScheduledStartMillis: l.ScheduledStartMillis, ScheduledEndMillis: l.ScheduledEndMillis,
-		State: string(l.State), DurationMillis: l.DurationMillis,
+		HardEndMillis: l.HardEndMillis,
+		State:         string(l.State), DurationMillis: l.DurationMillis,
 		StartMillis: l.StartMillis, ActivationMillis: l.ActivationMillis,
 		EndMillis: l.EndMillis, LastActiveMillis: l.LastActiveMillis, MemoryMiB: l.MemoryMiB, Slices: l.Slices,
 		Tenant: l.Tenant, Sensitive: l.Sensitive,
