@@ -2,7 +2,6 @@ package telemetry
 
 import (
 	"context"
-	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -128,7 +127,7 @@ func TestHTTPSourceBoundsAndErrors(t *testing.T) {
 		}
 	})
 	t.Run("stale line timestamp", func(t *testing.T) {
-		body := fmt.Sprintf("DCGM_FI_DEV_FB_TOTAL{gpu=\"0\",node=\"node-a\"} 8589934592 1000\nDCGM_FI_DEV_FB_FREE{gpu=\"0\",node=\"node-a\"} 4294967296 1000\nDCGM_FI_DEV_FB_USED{gpu=\"0\",node=\"node-a\"} 4294967296 1000\n")
+		body := "DCGM_FI_DEV_FB_TOTAL{gpu=\"0\",node=\"node-a\"} 8589934592 1000\nDCGM_FI_DEV_FB_FREE{gpu=\"0\",node=\"node-a\"} 4294967296 1000\nDCGM_FI_DEV_FB_USED{gpu=\"0\",node=\"node-a\"} 4294967296 1000\n"
 		server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(body)) }))
 		defer server.Close()
 		source, err := NewHTTPSource(HTTPSourceConfig{

@@ -114,7 +114,7 @@ func TestSMTPSenderLoopback(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ln.Close()
+	defer func() { _ = ln.Close() }()
 	received := make(chan string, 1)
 	go serveFakeSMTP(ln, received)
 	sender, err := NewSMTPSender(SMTPConfig{
@@ -146,7 +146,7 @@ func TestSMTPSenderRequiresTLSWhenConfigured(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer ln.Close()
+	defer func() { _ = ln.Close() }()
 	go serveFakeSMTP(ln, make(chan string, 1))
 	sender, err := NewSMTPSender(SMTPConfig{
 		Addr: ln.Addr().String(), Host: "127.0.0.1", From: "gpu@example.invalid",
@@ -166,7 +166,7 @@ func serveFakeSMTP(ln net.Listener, received chan<- string) {
 	if err != nil {
 		return
 	}
-	defer conn.Close()
+	defer func() { _ = conn.Close() }()
 	reader := bufio.NewReader(conn)
 	writer := bufio.NewWriter(conn)
 	write := func(line string) {
