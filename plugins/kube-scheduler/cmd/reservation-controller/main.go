@@ -296,10 +296,6 @@ func buildAdmissionClient(rawURL, token, caFile string, timeout time.Duration) (
 	return admissionclient.NewWithConfig(admissionclient.Config{BaseURL: rawURL, Token: token, HTTPClient: httpClient})
 }
 
-func serveMetrics(addr string, registry *metrics.Registry) (func(), error) {
-	return serveMetricsWithControl(addr, registry, nil)
-}
-
 func serveMetricsWithControl(addr string, registry *metrics.Registry, control http.Handler) (func(), error) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/metrics", func(w http.ResponseWriter, _ *http.Request) {
