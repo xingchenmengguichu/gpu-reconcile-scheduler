@@ -81,8 +81,8 @@ func TestLegacyPublisherOutputUnchanged(t *testing.T) {
 		requireAttribute(t, device, attributeNode, testNode)
 		requireAttribute(t, device, attributeCardID, wantName)
 		for _, key := range []resourceapi.QualifiedName{
-			"gpu-reconcile.io/card-uuid",
-			"gpu-reconcile.io/card-pci-address", "gpu-reconcile.io/form",
+			"gpu-reconcile.io/card_uuid",
+			"gpu-reconcile.io/card_pci_address", "gpu-reconcile.io/form",
 		} {
 			if _, present := device.Attributes[key]; present {
 				t.Fatalf("legacy device %q publishes identity attribute %q", device.Name, key)

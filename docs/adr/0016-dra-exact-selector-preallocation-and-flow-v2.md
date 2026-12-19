@@ -22,11 +22,13 @@ controller binaries, so the local/kind boundary must stay explicit.
    reserves a pending lease with `source=placement` and the exact
    node/card/device/partition plus `claim_id` **before** creating the claim.
 2. **Exact ResourceClaim selectors.** The DRA publisher always publishes
-   `gpu-reconcile.io/type`, `device-id`, `node`, and `card-id`, plus
-   `partition-id` and mapped card identity attributes when present.
+   `gpu-reconcile.io/type`, `device_id`, `node`, and `card_id`, plus
+   `partition_id` and mapped card identity attributes when present (attribute
+   local names use C-identifier underscores because the Kubernetes API rejects
+   hyphens; this supersedes the earlier `card-id` naming in ADR 0007).
    `plugins/kube-scheduler/claim` builds a v1 `ResourceClaim` whose
    `Exactly` request has one CEL selector matching driver, type, node,
-   device-id, card-id, and optional partition-id; tests compile the selector
+   device_id, card_id, and optional partition_id; tests compile the selector
    with the Kubernetes DRA CEL compiler and prove only the target device
    matches. The package also builds an optional Pod referencing the claim and
    provides `Preallocator.Preallocate`: shared `placement.Planner` decision →

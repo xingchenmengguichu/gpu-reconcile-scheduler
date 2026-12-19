@@ -221,9 +221,10 @@ func (c *Controller) Reconcile(ctx context.Context, nowMillis int64, client Admi
 
 	delayOutcomes := map[string]int{}
 	for _, event := range holdEvents {
-		if event.Kind == reservation.EventHoldOK {
+		switch event.Kind {
+		case reservation.EventHoldOK:
 			delayOutcomes["ok"]++
-		} else if event.Kind == reservation.EventHoldFail {
+		case reservation.EventHoldFail:
 			delayOutcomes["failed"]++
 		}
 	}

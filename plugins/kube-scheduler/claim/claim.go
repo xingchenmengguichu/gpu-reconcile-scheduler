@@ -89,13 +89,6 @@ func ValidateTarget(target Target) error {
 	return nil
 }
 
-func validateDNSLabel(kind, value string) error {
-	if errs := validation.IsDNS1123Label(value); len(errs) > 0 {
-		return fmt.Errorf("claim: invalid %s %q: %s", kind, value, strings.Join(errs, "; "))
-	}
-	return nil
-}
-
 func validateDNSSubdomain(kind, value string) error {
 	if errs := validation.IsDNS1123Subdomain(value); len(errs) > 0 {
 		return fmt.Errorf("claim: invalid %s %q: %s", kind, value, strings.Join(errs, "; "))
@@ -129,11 +122,11 @@ func ExactSelector(target Target) (string, error) {
 		"device.driver == " + strconv.Quote(target.DriverName),
 		attributeEquals("type", "fake-gpu"),
 		attributeEquals("node", target.Node),
-		attributeEquals("device-id", target.DeviceID),
-		attributeEquals("card-id", target.CardID),
+		attributeEquals("device_id", target.DeviceID),
+		attributeEquals("card_id", target.CardID),
 	}
 	if target.PartitionID != "" {
-		parts = append(parts, attributeEquals("partition-id", target.PartitionID))
+		parts = append(parts, attributeEquals("partition_id", target.PartitionID))
 	}
 	return strings.Join(parts, " && "), nil
 }

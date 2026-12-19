@@ -17,8 +17,8 @@ on unprepare. A combined kind script is included for manual execution and has
 - `plugins/kube-scheduler/claim` tests:
   - `TestExactSelectorMatchesOnlyTarget` compiles the selector with
     `k8s.io/dynamic-resource-allocation/cel.GetCompiler` and evaluates the
-    target device plus mutations of driver, node, device-id, card-id, and
-    partition-id.
+    target device plus mutations of driver, node, device_id, card_id, and
+    partition_id (C-identifier attribute names required by the API server).
   - `TestBuildResourceClaimAndPodExactTarget` checks the `Exactly` request
     shape (DeviceClass, ExactCount=1, CEL selector) and Pod claim references.
   - `TestPreallocateReservesLeaseThenCreatesExactClaimAndPod` uses a real
@@ -39,7 +39,7 @@ on unprepare. A combined kind script is included for manual execution and has
     leaving a live allocator allocation.
   - `TestLegacyPublisherOutputUnchanged` and
     `TestMappedPublisherPublishesDeterministicIdentityAttributes` assert the
-    expanded ResourceSlice attributes (type, device-id, node, card-id, plus
+    expanded ResourceSlice attributes (type, device_id, node, card_id, plus
     mapped UUID/PCI/form/partition attributes).
 - `pkg/admission`: `TestAdmissionPersistsAndReplaysClaimID` verifies
   claim-id persistence, status view, and replay mismatch rejection.

@@ -52,9 +52,9 @@ func TestExactSelectorMatchesOnlyTarget(t *testing.T) {
 		Attributes: map[resourceapi.QualifiedName]resourceapi.DeviceAttribute{
 			"gpu-reconcile.io/type":         stringAttribute("fake-gpu"),
 			"gpu-reconcile.io/node":         stringAttribute(target.Node),
-			"gpu-reconcile.io/device-id":    stringAttribute(target.DeviceID),
-			"gpu-reconcile.io/card-id":      stringAttribute(target.CardID),
-			"gpu-reconcile.io/partition-id": stringAttribute(target.PartitionID),
+			"gpu-reconcile.io/device_id":    stringAttribute(target.DeviceID),
+			"gpu-reconcile.io/card_id":      stringAttribute(target.CardID),
+			"gpu-reconcile.io/partition_id": stringAttribute(target.PartitionID),
 		},
 	}
 	matches, _, err := compiled.DeviceMatches(context.Background(), device)
@@ -72,19 +72,19 @@ func TestExactSelectorMatchesOnlyTarget(t *testing.T) {
 		func() dracel.Device {
 			d := device
 			d.Attributes = cloneAttributes(device.Attributes)
-			d.Attributes["gpu-reconcile.io/device-id"] = stringAttribute("gpu-1")
+			d.Attributes["gpu-reconcile.io/device_id"] = stringAttribute("gpu-1")
 			return d
 		}(),
 		func() dracel.Device {
 			d := device
 			d.Attributes = cloneAttributes(device.Attributes)
-			d.Attributes["gpu-reconcile.io/card-id"] = stringAttribute("node-a/card-1")
+			d.Attributes["gpu-reconcile.io/card_id"] = stringAttribute("node-a/card-1")
 			return d
 		}(),
 		func() dracel.Device {
 			d := device
 			d.Attributes = cloneAttributes(device.Attributes)
-			d.Attributes["gpu-reconcile.io/partition-id"] = stringAttribute("part-1")
+			d.Attributes["gpu-reconcile.io/partition_id"] = stringAttribute("part-1")
 			return d
 		}(),
 	}
@@ -122,9 +122,9 @@ func TestBuildResourceClaimAndPodExactTarget(t *testing.T) {
 	selector := req.Exactly.Selectors[0].CEL.Expression
 	for _, want := range []string{
 		`device.driver == "dra.gpu-reconcile.io"`,
-		`device.attributes["gpu-reconcile.io"]["device-id"] == "gpu-0"`,
-		`device.attributes["gpu-reconcile.io"]["card-id"] == "node-a/card-0"`,
-		`device.attributes["gpu-reconcile.io"]["partition-id"] == "part-0"`,
+		`device.attributes["gpu-reconcile.io"]["device_id"] == "gpu-0"`,
+		`device.attributes["gpu-reconcile.io"]["card_id"] == "node-a/card-0"`,
+		`device.attributes["gpu-reconcile.io"]["partition_id"] == "part-0"`,
 		`device.attributes["gpu-reconcile.io"]["node"] == "node-a"`,
 	} {
 		if !strings.Contains(selector, want) {
@@ -356,7 +356,7 @@ func TestPreallocateReservesLeaseThenCreatesExactClaimAndPod(t *testing.T) {
 		t.Fatalf("claim=%+v", result.Claim)
 	}
 	selector := result.Claim.Spec.Devices.Requests[0].Exactly.Selectors[0].CEL.Expression
-	if !strings.Contains(selector, `"device-id"] == "gpu-0"`) || !strings.Contains(selector, `"card-id"] == "node-a/card-0"`) {
+	if !strings.Contains(selector, `"device_id"] == "gpu-0"`) || !strings.Contains(selector, `"card_id"] == "node-a/card-0"`) {
 		t.Fatalf("selector=%s", selector)
 	}
 	if result.Pod == nil || result.Pod.Spec.ResourceClaims[0].ResourceClaimName == nil ||

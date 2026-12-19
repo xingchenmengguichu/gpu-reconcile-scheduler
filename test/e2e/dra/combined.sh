@@ -400,7 +400,7 @@ fi
 dev="$(printf '%s\n' "$exec_out" | head -1 | sed 's/^DEVICE=//')"
 selector="$(kubectl -n "$NAMESPACE" get resourceclaim prealloc-claim-1 -o jsonpath='{.spec.devices.requests[0].exactly.selectors[0].cel.expression}')"
 echo "selector: $selector"
-for want in "device.driver == \"dra.gpu-reconcile.io\"" "\"device-id\"] == \"$dev\"" "\"card-id\"] == \"$node/card-" "\"node\"] == \"$node\""; do
+for want in "device.driver == \"dra.gpu-reconcile.io\"" "\"device_id\"] == \"$dev\"" "\"card_id\"] == \"$node/card-" "\"node\"] == \"$node\""; do
   if ! grep -Fq -- "$want" <<<"$selector"; then
     echo "e2e: claim selector misses $want: $selector" >&2
     exit 1

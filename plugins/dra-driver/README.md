@@ -117,10 +117,10 @@ retry, and legacy behavior is unchanged while both flags are absent.
 ```
 
 Every ResourceSlice device publishes `gpu-reconcile.io/type`,
-`gpu-reconcile.io/device-id`, `gpu-reconcile.io/node`, and
-`gpu-reconcile.io/card-id`; mapped devices add
-`gpu-reconcile.io/card-uuid`, `gpu-reconcile.io/card-pci-address`,
-`gpu-reconcile.io/form`, and `gpu-reconcile.io/partition-id` when present.
+`gpu-reconcile.io/device_id`, `gpu-reconcile.io/node`, and
+`gpu-reconcile.io/card_id`; mapped devices add
+`gpu-reconcile.io/card_uuid`, `gpu-reconcile.io/card_pci_address`,
+`gpu-reconcile.io/form`, and `gpu-reconcile.io/partition_id` when present.
 These attributes are the exact-selector contract used by the placement/claim
 controller. When the driver has `-admission-url` and a preallocated
 `source=placement` lease matches the claim's `claim_id` and exact
@@ -165,7 +165,7 @@ original synthetic-fixture mode and makes no lease-coupling claim. This is
 local/loopback evidence; owner-cluster admission + DRA validation remains open.
 
 `-device-map` also accepts an optional `partition_id` field. Mapped devices
-publish it as the `gpu-reconcile.io/partition-id` ResourceSlice attribute, and
+publish it as the `gpu-reconcile.io/partition_id` ResourceSlice attribute, and
 the driver copies it into the lease metadata. Exact device exclusivity still
 comes from the device ID; time-slicing remains counted capacity rather than
 hardware-isolated time slots.
