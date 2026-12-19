@@ -82,6 +82,7 @@ func run(args []string, stdout io.Writer) error {
 	admissionTimeout := fs.Duration("admission-timeout", 10*time.Second, "per-request admission timeout")
 	kubeconfig := fs.String("kubeconfig", "", "explicit kubeconfig path; empty uses in-cluster config")
 	requestFile := fs.String("request-file", "", "strict JSON workload request file (required)")
+	namespaceOverride := fs.String("namespace", "", "optional namespace override for the request file")
 	snapshotPath := fs.String("telemetry-snapshot", "", "card telemetry snapshot JSON (required)")
 	topologyFile := fs.String("topology-file", "", "optional topology JSON file")
 	deviceMapFile := fs.String("device-map", "", "strict DRA device mapping file supplying exact device candidates (required)")
@@ -112,6 +113,9 @@ func run(args []string, stdout io.Writer) error {
 	req, err := loadRequest(*requestFile)
 	if err != nil {
 		return err
+	}
+	if *namespaceOverride != "" {
+		req.Namespace = *namespaceOverride
 	}
 	now := time.Now().UnixMilli()
 	cards, _, err := telemetry.Load(*snapshotPath, now, maxAge.Milliseconds())
