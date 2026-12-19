@@ -830,6 +830,9 @@ type CreateOptions struct {
 	// remain empty for legacy card-level leases.
 	DeviceID    string
 	PartitionID string
+	// ClaimID optionally binds a preallocated DRA lease to a ResourceClaim
+	// identity ("namespace/name").
+	ClaimID string
 	// Source optionally identifies the lifecycle owner (for example "dra").
 	// Empty keeps the legacy controller-owned semantics.
 	Source string
@@ -949,6 +952,7 @@ func (s *Store) matchCreateReplay(leases []model.Lease, pod model.Pod, placement
 		if existing.PodID != pod.ID || existing.PodUID != pod.PodUID ||
 			existing.Placement != placement || existing.DurationMillis != pod.DurationMillis ||
 			existing.DeviceID != opts.DeviceID || existing.PartitionID != opts.PartitionID ||
+			existing.ClaimID != opts.ClaimID ||
 			existing.Source != opts.Source || existing.ScheduledStartMillis != opts.ScheduledStartMillis ||
 			existing.ScheduledEndMillis != opts.ScheduledEndMillis ||
 			existing.Slices != pod.Slices || existing.MemoryMiB != pod.MemoryMiB ||
@@ -1017,7 +1021,7 @@ func (s *Store) createLease(pod model.Pod, placement model.Placement, card model
 		if err := checkAdmission(pod, placement, card, leases, opts.DeviceID, opts.PartitionID); err != nil {
 			return err
 		}
-		created = s.manager.createWithDevice(pod, placement, state, commitNow, opts.RequestID, opts.Caller, opts.DeviceID, opts.PartitionID, opts.Source, opts.ScheduledStartMillis, opts.ScheduledEndMillis)
+		created = s.manager.createWithDevice(pod, placement, state, commitNow, opts.RequestID, opts.Caller, opts.DeviceID, opts.PartitionID, opts.Source, opts.ClaimID, opts.ScheduledStartMillis, opts.ScheduledEndMillis)
 		if err := s.checkRevisionLocked(); err != nil {
 			s.manager.Claim(created.ID, []model.LeaseState{state}, model.LeaseFailed, commitNow)
 			return err

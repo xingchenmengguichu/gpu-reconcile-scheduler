@@ -31,7 +31,7 @@ func newFakeLeaseClient() *fakeLeaseClient {
 func leaseViewOf(l model.Lease) admission.LeaseView {
 	return admission.LeaseView{
 		ID: l.ID, PodID: l.PodID, PodUID: l.PodUID, CardID: l.Placement.CardID, Node: l.Placement.Node,
-		DeviceID: l.DeviceID, PartitionID: l.PartitionID, Source: l.Source, State: string(l.State),
+		DeviceID: l.DeviceID, PartitionID: l.PartitionID, ClaimID: l.ClaimID, Source: l.Source, State: string(l.State),
 		DurationMillis: l.DurationMillis, StartMillis: l.StartMillis, ActivationMillis: l.ActivationMillis,
 		EndMillis: l.EndMillis, LastActiveMillis: l.LastActiveMillis, MemoryMiB: l.MemoryMiB, Slices: l.Slices,
 		Tenant: l.Tenant, Sensitive: l.Sensitive,
@@ -54,7 +54,7 @@ func (f *fakeLeaseClient) Reserve(_ context.Context, req admission.AdmitRequest)
 		Placement: model.Placement{Node: req.Node, CardID: req.CardID},
 		State:     model.LeasePending, StartMillis: 1000, LastActiveMillis: 1000,
 		MemoryMiB: req.Pod.MemoryMiB, Slices: req.Pod.Slices, Tenant: req.Pod.Tenant,
-		DeviceID: req.DeviceID, PartitionID: req.PartitionID, Source: req.Source,
+		DeviceID: req.DeviceID, PartitionID: req.PartitionID, ClaimID: req.ClaimID, Source: req.Source,
 		DurationMillis: req.Pod.DurationMillis, RequestID: req.RequestID,
 	}
 	f.leases[id] = l

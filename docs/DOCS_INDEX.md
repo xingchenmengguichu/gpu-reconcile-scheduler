@@ -29,6 +29,7 @@
 - [`docs/adr/0013-device-authority-ownership-and-dra-lease-contract.md`](adr/0013-device-authority-ownership-and-dra-lease-contract.md)
 - [`docs/adr/0014-shared-placement-window-and-reservation-semantics.md`](adr/0014-shared-placement-window-and-reservation-semantics.md)
 - [`docs/adr/0015-reservation-controller-notification-hardening-and-panel.md`](adr/0015-reservation-controller-notification-hardening-and-panel.md)
+- [`docs/adr/0016-dra-exact-selector-preallocation-and-flow-v2.md`](adr/0016-dra-exact-selector-preallocation-and-flow-v2.md)
 - [`docs/adr/README.md`](adr/README.md)
 - [`docs/adr/template.md`](adr/template.md)
 
@@ -128,6 +129,7 @@
 - [`evidence/dense-packing.md`](../evidence/dense-packing.md)
 - [`evidence/dense-sensitivity.md`](../evidence/dense-sensitivity.md)
 - [`evidence/dra-conformance.md`](../evidence/dra-conformance.md)
+- [`evidence/dra-preallocation-local.md`](../evidence/dra-preallocation-local.md)
 - [`evidence/etcd-ha.md`](../evidence/etcd-ha.md)
 - [`evidence/eviction-kind.md`](../evidence/eviction-kind.md)
 - [`evidence/full-flow-local.md`](../evidence/full-flow-local.md)

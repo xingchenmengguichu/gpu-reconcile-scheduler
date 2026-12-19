@@ -212,11 +212,11 @@ func (a *Agent) desiredAction(lease model.Lease, pod PodObservation, nowMillis i
 		// not heartbeat or terminate the lease from a mismatched observation.
 		return Action{}, false
 	}
-	// The DRA driver owns activation completion at NodeUnprepareResources. A
-	// generic pod controller may heartbeat a running DRA lease, but must not
-	// complete/abort it on terminal pod state before kubelet unprepares the
-	// device.
-	if lease.Source == "dra" && (!observed || pod.Deleting || pod.Phase == PodSucceeded || pod.Phase == PodFailed) {
+	// The DRA driver owns activation completion at NodeUnprepareResources for
+	// both driver-created and placement-preallocated device leases. A generic
+	// pod controller may heartbeat a running lease, but must not complete/abort
+	// it on terminal pod state before kubelet unprepares the device.
+	if (lease.Source == "dra" || lease.Source == "placement") && (!observed || pod.Deleting || pod.Phase == PodSucceeded || pod.Phase == PodFailed) {
 		return Action{}, false
 	}
 	if !observed {

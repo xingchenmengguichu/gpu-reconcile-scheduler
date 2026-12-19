@@ -118,6 +118,10 @@ type Lease struct {
 	// or partition identity. Empty means a legacy card-level lease.
 	DeviceID    string `json:"device_id,omitempty"`
 	PartitionID string `json:"partition_id,omitempty"`
+	// ClaimID optionally binds a preallocated DRA lease to a ResourceClaim
+	// identity ("namespace/name"). The DRA driver matches it during prepare
+	// instead of creating a new lease.
+	ClaimID string `json:"claim_id,omitempty"`
 	// Source optionally identifies the lifecycle owner that created the lease
 	// (for example "dra" or "reservation"). It scopes terminal transitions:
 	// the DRA driver owns unprepare completion for "dra" leases. Empty is a

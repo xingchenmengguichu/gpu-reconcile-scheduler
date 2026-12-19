@@ -36,13 +36,13 @@ func (m *Manager) Reserve(pod model.Pod, placement model.Placement, nowMillis in
 }
 
 func (m *Manager) create(pod model.Pod, placement model.Placement, state model.LeaseState, nowMillis int64, requestID, caller string) model.Lease {
-	return m.createWithDevice(pod, placement, state, nowMillis, requestID, caller, "", "", "", 0, 0)
+	return m.createWithDevice(pod, placement, state, nowMillis, requestID, caller, "", "", "", "", 0, 0)
 }
 
-func (m *Manager) createWithDevice(pod model.Pod, placement model.Placement, state model.LeaseState, nowMillis int64, requestID, caller, deviceID, partitionID, source string, scheduledStart, scheduledEnd int64) model.Lease {
+func (m *Manager) createWithDevice(pod model.Pod, placement model.Placement, state model.LeaseState, nowMillis int64, requestID, caller, deviceID, partitionID, source, claimID string, scheduledStart, scheduledEnd int64) model.Lease {
 	if nowMillis < 0 || pod.ID == "" || pod.Slices < 0 || pod.MemoryMiB < 0 ||
 		pod.Priority < 0 || pod.DeadlineMillis < 0 || pod.DurationMillis < 0 || placement.CardID == "" ||
-		!validLeaseToken(pod.PodUID) || !validLeaseToken(deviceID) || !validLeaseToken(partitionID) || !validLeaseToken(source) ||
+		!validLeaseToken(pod.PodUID) || !validLeaseToken(deviceID) || !validLeaseToken(partitionID) || !validLeaseToken(source) || !validLeaseToken(claimID) ||
 		!validLeaseWindow(nowMillis, scheduledStart, scheduledEnd) {
 		return model.Lease{}
 	}
@@ -64,6 +64,7 @@ func (m *Manager) createWithDevice(pod model.Pod, placement model.Placement, sta
 		DurationMillis:       pod.DurationMillis,
 		DeviceID:             deviceID,
 		PartitionID:          partitionID,
+		ClaimID:              claimID,
 		Source:               source,
 		ScheduledStartMillis: scheduledStart,
 		ScheduledEndMillis:   scheduledEnd,
@@ -387,7 +388,7 @@ func (m *Manager) Restore(leases []model.Lease) error {
 		if l.MemoryMiB < 0 || l.Slices < 0 || l.DurationMillis < 0 {
 			return fmt.Errorf("lease: %q has a negative resource", l.ID)
 		}
-		if !validLeaseToken(l.PodUID) || !validLeaseToken(l.DeviceID) || !validLeaseToken(l.PartitionID) || !validLeaseToken(l.Source) {
+		if !validLeaseToken(l.PodUID) || !validLeaseToken(l.DeviceID) || !validLeaseToken(l.PartitionID) || !validLeaseToken(l.Source) || !validLeaseToken(l.ClaimID) {
 			return fmt.Errorf("lease: %q has invalid pod/device metadata", l.ID)
 		}
 		if l.Priority < 0 || l.DeadlineMillis < 0 {

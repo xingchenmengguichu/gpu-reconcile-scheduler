@@ -476,7 +476,7 @@ func validateLeaseView(op string, view admission.LeaseView) error {
 	if view.ScheduledEndMillis > 0 && (view.ScheduledEndMillis < view.ScheduledStartMillis || view.ScheduledStartMillis < view.StartMillis) {
 		return fmt.Errorf("%w: %s: lease %q has an invalid scheduled window", ErrInvalidResponse, op, view.ID)
 	}
-	if !validOptionalToken(view.PodUID) || !validOptionalToken(view.DeviceID) || !validOptionalToken(view.PartitionID) || !validOptionalToken(view.Source) {
+	if !validOptionalToken(view.PodUID) || !validOptionalToken(view.DeviceID) || !validOptionalToken(view.PartitionID) || !validOptionalToken(view.ClaimID) || !validOptionalToken(view.Source) {
 		return fmt.Errorf("%w: %s: lease %q has invalid pod/device metadata", ErrInvalidResponse, op, view.ID)
 	}
 	return nil
@@ -544,6 +544,9 @@ func validateLeaseResponse(op string, resp admission.LeaseResponse, req admissio
 	if req.PartitionID != "" && view.PartitionID != req.PartitionID {
 		return fmt.Errorf("%w: %s: lease %q partition %q does not match requested %q", ErrInvalidResponse, op, view.ID, view.PartitionID, req.PartitionID)
 	}
+	if req.ClaimID != "" && view.ClaimID != req.ClaimID {
+		return fmt.Errorf("%w: %s: lease %q claim %q does not match requested %q", ErrInvalidResponse, op, view.ID, view.ClaimID, req.ClaimID)
+	}
 	if req.Source != "" && view.Source != req.Source {
 		return fmt.Errorf("%w: %s: lease %q source %q does not match requested %q", ErrInvalidResponse, op, view.ID, view.Source, req.Source)
 	}
@@ -595,6 +598,7 @@ func leaseFromView(view admission.LeaseView) (model.Lease, error) {
 		State:                model.LeaseState(view.State),
 		DeviceID:             view.DeviceID,
 		PartitionID:          view.PartitionID,
+		ClaimID:              view.ClaimID,
 		Source:               view.Source,
 		ScheduledStartMillis: view.ScheduledStartMillis,
 		ScheduledEndMillis:   view.ScheduledEndMillis,

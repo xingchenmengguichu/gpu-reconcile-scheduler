@@ -73,12 +73,15 @@ func TestLegacyPublisherOutputUnchanged(t *testing.T) {
 		if device.Name != wantName {
 			t.Fatalf("device %d name = %q, want %q", i, device.Name, wantName)
 		}
-		if len(device.Attributes) != 1 {
-			t.Fatalf("legacy device attributes = %+v, want only type", device.Attributes)
+		if len(device.Attributes) != 4 {
+			t.Fatalf("legacy device attributes = %+v, want type plus node/device/card identity", device.Attributes)
 		}
 		requireAttribute(t, device, resourceapi.QualifiedName("gpu-reconcile.io/type"), "fake-gpu")
+		requireAttribute(t, device, attributeDeviceID, wantName)
+		requireAttribute(t, device, attributeNode, testNode)
+		requireAttribute(t, device, attributeCardID, wantName)
 		for _, key := range []resourceapi.QualifiedName{
-			"gpu-reconcile.io/card-id", "gpu-reconcile.io/card-uuid",
+			"gpu-reconcile.io/card-uuid",
 			"gpu-reconcile.io/card-pci-address", "gpu-reconcile.io/form",
 		} {
 			if _, present := device.Attributes[key]; present {
@@ -127,10 +130,12 @@ func TestMappedPublisherPublishesDeterministicIdentityAttributes(t *testing.T) {
 		t.Fatalf("device order = %q, %q; want sorted", slice.Spec.Devices[0].Name, slice.Spec.Devices[1].Name)
 	}
 	first := slice.Spec.Devices[0]
-	if len(first.Attributes) != 5 {
-		t.Fatalf("mapped attributes = %+v, want type plus four identity attributes", first.Attributes)
+	if len(first.Attributes) != 7 {
+		t.Fatalf("mapped attributes = %+v, want type, node, device, and four card identity attributes", first.Attributes)
 	}
 	requireAttribute(t, first, attributeType, "fake-gpu")
+	requireAttribute(t, first, attributeDeviceID, "gpu-0")
+	requireAttribute(t, first, attributeNode, testNode)
 	requireAttribute(t, first, attributeCardID, "node-a/card-0")
 	requireAttribute(t, first, attributeCardUUID, "GPU-0000")
 	requireAttribute(t, first, attributeCardPCIAddress, "0000:01:00.0")

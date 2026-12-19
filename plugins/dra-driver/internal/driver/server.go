@@ -363,6 +363,7 @@ func (s *Server) prepareClaim(ctx context.Context, kubeClaim *drapb.Claim) *drap
 			break
 		}
 	}
+	s.refreshProtectorExcluding(ctx, claim.Namespace+"/"+claim.Name)
 	now := nowMillis()
 	prepared := make([]PreparedDevice, 0, len(results))
 	allocated := make([]string, 0, len(results))
@@ -411,7 +412,8 @@ func (s *Server) prepareClaim(ctx context.Context, kubeClaim *drapb.Claim) *drap
 	if s.testAfterAllocate != nil {
 		s.testAfterAllocate()
 	}
-	leaseRefs, err := s.bindClaimLeases(ctx, kubeClaim.Uid, podUID, prepared, fresh)
+	claimID := claim.Namespace + "/" + claim.Name
+	leaseRefs, err := s.bindClaimLeases(ctx, kubeClaim.Uid, claimID, podUID, prepared, fresh)
 	if err != nil {
 		s.rollbackPrepare(kubeClaim.Uid, allocated, fresh)
 		return &drapb.NodePrepareResourceResponse{Error: err.Error()}

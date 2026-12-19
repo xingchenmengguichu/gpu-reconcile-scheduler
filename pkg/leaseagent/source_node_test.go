@@ -35,6 +35,14 @@ func TestAgentIgnoresNodeMismatchAndDRATerminalTransitions(t *testing.T) {
 			t.Fatalf("DRA terminal observation %+v produced %+v", obs, got)
 		}
 	}
+	// Placement-preallocated device leases are also terminalized by driver
+	// unprepare, not the generic pod lifecycle controller.
+	placementLease := activeLease("lease-placement", "uid-placement")
+	placementLease.Source = "placement"
+	placementLease.Placement.Node = "node-a"
+	if got := a.Plan(21_500, []model.Lease{placementLease}, []PodObservation{{UID: "uid-placement", NodeName: "node-a", Phase: PodSucceeded}}); len(got) != 0 {
+		t.Fatalf("placement terminal actions = %+v, want none", got)
+	}
 	// A controller-owned (non-DRA) lease still completes normally.
 	normal := activeLease("lease-normal", "uid-normal")
 	normal.Placement.Node = "node-a"

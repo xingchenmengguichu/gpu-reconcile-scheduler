@@ -129,6 +129,7 @@ type AdmitRequest struct {
 	Node                 string        `json:"node,omitempty"`
 	DeviceID             string        `json:"device_id,omitempty"`
 	PartitionID          string        `json:"partition_id,omitempty"`
+	ClaimID              string        `json:"claim_id,omitempty"`
 	Source               string        `json:"source,omitempty"`
 	ScheduledStartMillis int64         `json:"scheduled_start_millis,omitempty"`
 	ScheduledEndMillis   int64         `json:"scheduled_end_millis,omitempty"`
@@ -152,6 +153,7 @@ type LeaseView struct {
 	Node                 string `json:"node"`
 	DeviceID             string `json:"device_id,omitempty"`
 	PartitionID          string `json:"partition_id,omitempty"`
+	ClaimID              string `json:"claim_id,omitempty"`
 	Source               string `json:"source,omitempty"`
 	ScheduledStartMillis int64  `json:"scheduled_start_millis,omitempty"`
 	ScheduledEndMillis   int64  `json:"scheduled_end_millis,omitempty"`
@@ -635,6 +637,11 @@ func (h *Handler) admitRequest(w http.ResponseWriter, r *http.Request, reserve b
 		writeError(w, http.StatusBadRequest, message)
 		return
 	}
+	if err := validateOptionalToken("claim_id", req.ClaimID); err != nil {
+		h.rejectAdmit(now, method, identity, req, "", "", err.Error())
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	if err := validateOptionalToken("source", req.Source); err != nil {
 		h.rejectAdmit(now, method, identity, req, "", "", err.Error())
 		writeError(w, http.StatusBadRequest, err.Error())
@@ -656,7 +663,7 @@ func (h *Handler) admitRequest(w http.ResponseWriter, r *http.Request, reserve b
 	pod := toPod(req.Pod)
 	opts := lease.CreateOptions{
 		RequestID: req.RequestID, Caller: identity.Name, Admin: identity.Admin, Now: h.now,
-		DeviceID: req.DeviceID, PartitionID: req.PartitionID, Source: req.Source,
+		DeviceID: req.DeviceID, PartitionID: req.PartitionID, ClaimID: req.ClaimID, Source: req.Source,
 		ScheduledStartMillis: req.ScheduledStartMillis, ScheduledEndMillis: req.ScheduledEndMillis,
 	}
 	var card model.Card
@@ -1212,7 +1219,7 @@ func toCard(c protocol.Card) model.Card {
 func toLeaseView(l model.Lease) LeaseView {
 	return LeaseView{
 		ID: l.ID, PodID: l.PodID, PodUID: l.PodUID, CardID: l.Placement.CardID, Node: l.Placement.Node,
-		DeviceID: l.DeviceID, PartitionID: l.PartitionID, Source: l.Source,
+		DeviceID: l.DeviceID, PartitionID: l.PartitionID, ClaimID: l.ClaimID, Source: l.Source,
 		ScheduledStartMillis: l.ScheduledStartMillis, ScheduledEndMillis: l.ScheduledEndMillis,
 		State: string(l.State), DurationMillis: l.DurationMillis,
 		StartMillis: l.StartMillis, ActivationMillis: l.ActivationMillis,

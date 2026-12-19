@@ -127,6 +127,7 @@ nav:
           - "0013: Device authority, ownership capability, partition identity, and DRA lease contracts": docs/adr/0013-device-authority-ownership-and-dra-lease-contract.md
           - "0014: Shared placement window kernel and reservation time semantics": docs/adr/0014-shared-placement-window-and-reservation-semantics.md
           - "0015: Reservation controller, notification hardening, and read-only flow panel": docs/adr/0015-reservation-controller-notification-hardening-and-panel.md
+          - "0016: DRA exact-selector preallocation, driver adoption, and Flow v2": docs/adr/0016-dra-exact-selector-preallocation-and-flow-v2.md
           - "Architecture decisions": docs/adr/README.md
           - "NNNN: Short decision title": docs/adr/template.md
   - Evidence:
@@ -140,6 +141,7 @@ nav:
       - "Dense edge packing": evidence/dense-packing.md
       - "Dense sensitivity": evidence/dense-sensitivity.md
       - "DRA driver kind conformance": evidence/dra-conformance.md
+      - "DRA exact-selector preallocation local evidence": evidence/dra-preallocation-local.md
       - "etcd transactional lease backend — local evidence": evidence/etcd-ha.md
       - "Eviction API kind smoke": evidence/eviction-kind.md
       - "Local full-flow closure": evidence/full-flow-local.md

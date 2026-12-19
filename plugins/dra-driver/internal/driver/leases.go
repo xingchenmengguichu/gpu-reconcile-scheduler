@@ -55,6 +55,15 @@ func (s *Server) SetLeaseClient(client DeviceLeaseClient, tenant string) {
 // remains the commit-time authority; this keeps allocator selection from
 // offering a device that a live lease already holds.
 func (s *Server) refreshProtector(ctx context.Context) {
+	s.refreshProtectorExcluding(ctx, "")
+}
+
+// refreshProtectorExcluding refreshes the live-lease view while ignoring the
+// pending/active preallocated lease that belongs to claimID. The placement
+// controller holds that lease before scheduling; prepare must still be able to
+// pin and allocate the exact device for that claim, while any other live lease
+// remains protected.
+func (s *Server) refreshProtectorExcluding(ctx context.Context, claimID string) {
 	if s.leaseClient == nil {
 		return
 	}
@@ -63,6 +72,14 @@ func (s *Server) refreshProtector(ctx context.Context) {
 		s.log.Warn("could not refresh live-lease protector", "error", err)
 		return
 	}
+	filtered := leases[:0]
+	for _, lease := range leases {
+		if claimID != "" && lease.ClaimID == claimID && (lease.Source == "placement" || lease.Source == "reservation") {
+			continue
+		}
+		filtered = append(filtered, lease)
+	}
+	leases = filtered
 	cards := make(map[string]string)
 	partitions := make(map[string]string)
 	qualified := make(map[string]string)
@@ -78,6 +95,51 @@ func (s *Server) refreshProtector(ctx context.Context) {
 	s.allocator.SetProtector(dra.LeaseProtector{
 		DeviceCards: cards, DevicePartitions: partitions, QualifiedIDs: qualified, Leases: leases,
 	})
+}
+
+// matchPreallocatedLease finds the pending/active lease created by the
+// placement/claim controller for one ResourceClaim before scheduling. It fails
+// closed if the claim's lease is terminal, ambiguous, or names a different
+// node/card/device/partition so prepare never silently creates a conflicting
+// lease.
+func matchPreallocatedLease(leases []model.Lease, claimID, node, pool, deviceID, cardID, partitionID string) (model.Lease, bool, error) {
+	if claimID == "" {
+		return model.Lease{}, false, nil
+	}
+	var matched []model.Lease
+	for _, lease := range leases {
+		if lease.ClaimID != claimID {
+			continue
+		}
+		if lease.Source != "placement" && lease.Source != "reservation" {
+			// Driver-created attempts are retried with fresh request IDs and are
+			// not preallocation leases.
+			continue
+		}
+		if lease.State != model.LeasePending && lease.State != model.LeaseActive {
+			return model.Lease{}, false, fmt.Errorf("preallocated lease %s for claim %s is %s, not live", lease.ID, claimID, lease.State)
+		}
+		matched = append(matched, lease)
+	}
+	if len(matched) == 0 {
+		return model.Lease{}, false, nil
+	}
+	if len(matched) > 1 {
+		return model.Lease{}, false, fmt.Errorf("claim %s has %d live preallocated leases", claimID, len(matched))
+	}
+	lease := matched[0]
+	if lease.Source != "placement" && lease.Source != "reservation" {
+		return model.Lease{}, false, fmt.Errorf("preallocated lease %s has unsupported source %q", lease.ID, lease.Source)
+	}
+	qualified := qualifiedDevice(pool, deviceID)
+	if lease.Placement.Node != node || lease.Placement.CardID != cardID ||
+		(lease.DeviceID != qualified && lease.DeviceID != deviceID) ||
+		lease.PartitionID != partitionID {
+		return model.Lease{}, false, fmt.Errorf("preallocated lease %s (%s/%s/%s/%s) does not match allocated device %s/%s/%s/%s",
+			lease.ID, lease.Placement.Node, lease.Placement.CardID, lease.DeviceID, lease.PartitionID,
+			node, cardID, qualified, partitionID)
+	}
+	return lease, true, nil
 }
 
 func (s *Server) deviceOf(poolID, deviceID string) (dra.Device, bool) {
@@ -97,7 +159,7 @@ func (s *Server) deviceOf(poolID, deviceID string) (dra.Device, bool) {
 // bindClaimLeases creates and activates one exact-device lease for every
 // prepared device. It must run while the allocator lifecycle lock is held and
 // before the CDI spec is written; a conflict fails the prepare closed.
-func (s *Server) bindClaimLeases(ctx context.Context, claimUID, podUID string, prepared []PreparedDevice, fresh bool) (map[string]leaseRef, error) {
+func (s *Server) bindClaimLeases(ctx context.Context, claimUID, claimID, podUID string, prepared []PreparedDevice, fresh bool) (map[string]leaseRef, error) {
 	if s.leaseClient == nil {
 		return nil, nil
 	}
@@ -155,6 +217,10 @@ func (s *Server) bindClaimLeases(ctx context.Context, claimUID, podUID string, p
 			return out, nil
 		}
 	}
+	statuses, statusErr := s.leaseClient.StatusLeases(ctx)
+	if statusErr != nil {
+		return nil, fmt.Errorf("list leases for preallocation: %w", statusErr)
+	}
 	for _, item := range prepared {
 		device, ok := s.deviceOf(item.PoolName, item.DeviceName)
 		if !ok {
@@ -165,6 +231,23 @@ func (s *Server) bindClaimLeases(ctx context.Context, claimUID, podUID string, p
 		if card.ID == "" || card.SliceCount <= 0 || card.MemoryMiB <= 0 {
 			rollback()
 			return nil, fmt.Errorf("device %s/%s has invalid card identity or capacity", item.PoolName, item.DeviceName)
+		}
+		if prealloc, found, matchErr := matchPreallocatedLease(statuses, claimID, s.nodeName, item.PoolName, item.DeviceName, card.ID, device.PartitionID); matchErr != nil {
+			rollback()
+			return nil, matchErr
+		} else if found {
+			if prealloc.State == model.LeasePending {
+				activateID := leaseRequestID("activate-preallocated", claimUID, item.PoolName, item.DeviceName, prealloc.ID)
+				act, err := s.leaseClient.ActivateWithRequestID(ctx, prealloc.ID, activateID)
+				if err != nil {
+					return nil, fmt.Errorf("activate preallocated lease %s: %w", prealloc.ID, err)
+				}
+				if act.Lease.State != string(model.LeaseActive) {
+					return nil, fmt.Errorf("activate preallocated lease %s returned state %q", prealloc.ID, act.Lease.State)
+				}
+			}
+			out[deviceKey(item.PoolName, item.DeviceName)] = leaseRef{LeaseID: prealloc.ID, Pool: item.PoolName, Device: item.DeviceName}
+			continue
 		}
 		var (
 			leaseID   string
@@ -180,7 +263,8 @@ func (s *Server) bindClaimLeases(ctx context.Context, claimUID, podUID string, p
 				},
 				Node: s.nodeName, CardID: card.ID,
 				DeviceID: qualifiedDevice(item.PoolName, item.DeviceName), PartitionID: device.PartitionID,
-				Source: "dra", RequestID: leaseRequestID("reserve", claimUID, item.PoolName, item.DeviceName, attemptID),
+				ClaimID: claimID,
+				Source:  "dra", RequestID: leaseRequestID("reserve", claimUID, item.PoolName, item.DeviceName, attemptID),
 			}
 			resp, err := s.leaseClient.Reserve(ctx, req)
 			if err != nil {
