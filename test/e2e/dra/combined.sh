@@ -455,6 +455,10 @@ for _ in $(seq 1 10); do
   sleep 2
 done
 echo "competing claim stayed unallocated"
+# Remove the rejected competitor so it cannot claim the device after the first
+# Pod is deleted and steal it from the reservation scenario.
+kubectl -n "$NAMESPACE" delete pod competitor-pod --wait=true --timeout=90s || true
+kubectl -n "$NAMESPACE" delete resourceclaim competitor-claim --wait=true --timeout=90s || true
 
 echo "== deleting the pod releases the preallocated lease at unprepare =="
 kubectl -n "$NAMESPACE" delete pod prealloc-pod-1 --wait=true --timeout=90s
