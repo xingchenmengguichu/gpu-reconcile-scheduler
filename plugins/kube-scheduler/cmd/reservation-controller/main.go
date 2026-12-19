@@ -96,7 +96,7 @@ func run(args []string) error {
 		if err != nil {
 			return fmt.Errorf("reservation-controller: requeue failed notifications: %w", err)
 		}
-		fmt.Printf("requeued %d failed notification(s)\n", count)
+		fmt.Fprintf(os.Stdout, "requeued %d failed notification(s)\n", count)
 		return nil
 	}
 	if *admissionURL == "" {

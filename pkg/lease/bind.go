@@ -46,10 +46,6 @@ func (s *Store) BindWithOptions(leaseID string, nowMillis int64, opts BindOption
 			return model.Lease{}, false, fmt.Errorf("lease: invalid %s", field.name)
 		}
 	}
-	if opts.ClaimUID != "" && opts.ClaimID == "" {
-		// ClaimID may already be present on the lease; this is checked against
-		// the current record below.
-	}
 	var result model.Lease
 	replayed := false
 	err = s.withWriterLock(func() error {

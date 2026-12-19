@@ -68,7 +68,13 @@ passed with synthetic devices.
   plus competing-claim failure and unprepare release for the one-shot path,
   and the reservation-controller path (hold creates lease/claim, start creates
   Pod, driver adopts the bound lease, pod deletion/unprepare releases it).
-  GitHub Actions run 50467158988 passed the one-shot assertions:
+  GitHub Actions run 50479995937 (job 155759774855) passed the expanded script
+  including both paths; the reservation section produced Pod
+  `gpu-res-d825f01e4812-pod` with `DEVICE=gpu-0`/`MOUNT_OK`, exact selector
+  for `gpu-0`/`card-0`, active lease `lease-2`
+  (`claim=dra-driver/gpu-res-d825f01e4812`, bound Pod UID
+  `557004b4-0c5c-41d4-8ad1-840720f11c5f`), and released it after Pod deletion.
+  The earlier one-shot run 50467158988 passed its assertions:
   `lease-1` was pending after placement-controller, the Pod ran with
   `DEVICE=gpu-0`/`MOUNT_OK`, admission showed `lease-1` active with
   `claim=dra-driver/prealloc-claim-1`, the competing claim stayed unallocated,
@@ -98,8 +104,8 @@ Synthetic-kind evidence only; no real GPU/MIG or HA claim.
 - The placement-controller remains a one-shot local/Job binary; the Helm chart
   now optionally deploys the single-writer reservation-controller with a
   persistent volume, RBAC, metrics Service, and optional ServiceMonitor. The
-  expanded combined kind reservation scenario must be observed in the next
-  workflow run before claiming its result.
+  combined kind script runs synthetic devices on one node; it does not prove
+  multi-host, real GPU/MIG, HA, or external email behavior.
 - G-106 remains `in-progress`; no assessment-score change.
 
 ## Reproduce

@@ -56,10 +56,16 @@ or HA run.
 
 ## Boundary
 
-- Synthetic Kubernetes clients, one synthetic device and one card; no kubelet,
-  kube-scheduler, DRA driver gRPC, CDI, or real GPU.
+- Unit tests use synthetic Kubernetes clients, one synthetic device and one
+  card; the combined kind run adds real kubelet/kube-scheduler/DRA driver gRPC
+  and CDI against synthetic stand-in devices, not a real GPU.
 - The combined synthetic-device kind script exercises the full controller →
-  claim → Pod → driver path; see [dra-preallocation-local.md](dra-preallocation-local.md).
+  claim → Pod → driver path. GitHub Actions run 50479995937 (job 155759774855)
+  passed: reservation lease `lease-2` became active on `gpu-0` for claim
+  `dra-driver/gpu-res-d825f01e4812` with bound Pod UID
+  `557004b4-0c5c-41d4-8ad1-840720f11c5f`, then released after deleting
+  `gpu-res-d825f01e4812-pod`; see
+  [dra-preallocation-local.md](dra-preallocation-local.md).
 - SMTP is not exercised in the runtime controller test (sender is dry-run);
   loopback STARTTLS/auth delivery is covered in `pkg/notify` and the separate
   controller loop tests.
