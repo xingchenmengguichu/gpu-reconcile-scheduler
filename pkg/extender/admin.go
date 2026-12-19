@@ -217,7 +217,7 @@ func (h *Handler) adminOverview(w http.ResponseWriter, r *http.Request) {
 	persistence := "process-local; resets on restart"
 	if h.store.FileBacked() {
 		processLocal = false
-		persistence = "file-backed; loaded at startup; single-writer; not replicated across replicas"
+		persistence = "file-backed; same-host advisory lock + revision check; not replicated across replicas"
 	}
 	overview := overviewResponse{
 		Config:         state,

@@ -132,8 +132,28 @@ jobs:
       # NewEvictionHook through experiments/eviction-smoke against the kind
       # API server. Like this whole workflow it is not required by the ci gate.
       - name: Run Eviction API smoke
+        id: eviction_smoke
         if: steps.preflight.outputs.ready == 'true'
         env:
           CLUSTER_NAME: gpu-reconcile
           SKIP_CLUSTER_CREATE: "1"
-        run: bash test/e2e/kind/eviction.sh
+        run: |
+          set -o pipefail
+          mkdir -p artifacts/e2e/eviction
+          {
+            echo "workflow=eviction-api-smoke"
+            echo "commit=${GITHUB_SHA}"
+            echo "run_id=${GITHUB_RUN_ID}"
+            echo "cluster=${CLUSTER_NAME}"
+            echo "started_at=$(date -u +%FT%TZ)"
+          } > artifacts/e2e/eviction/metadata.txt
+          bash test/e2e/kind/eviction.sh 2>&1 | tee artifacts/e2e/eviction/transcript.log
+
+      - name: Upload Eviction transcript
+        if: always() && steps.eviction_smoke.outcome != 'skipped' && steps.eviction_smoke.outcome != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kind-eviction-transcript
+          path: artifacts/e2e/eviction/
+          if-no-files-found: error
+          retention-days: 14

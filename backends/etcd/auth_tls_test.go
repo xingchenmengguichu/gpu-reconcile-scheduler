@@ -167,6 +167,13 @@ func TestBackendTLSConfigAgainstRealEtcd(t *testing.T) {
 	if len(endpoints) == 0 {
 		t.Skip("ETCD_TLS_ENDPOINT is not set; skipping TLS real etcd test")
 	}
+	plainEndpoints := make([]string, 0, len(endpoints))
+	for _, endpoint := range endpoints {
+		if !strings.HasPrefix(endpoint, "https://") {
+			t.Fatalf("ETCD_TLS_ENDPOINT endpoint %q must use https://", endpoint)
+		}
+		plainEndpoints = append(plainEndpoints, "http://"+strings.TrimPrefix(endpoint, "https://"))
+	}
 	caFile := os.Getenv("ETCD_TLS_CA")
 	certFile := os.Getenv("ETCD_TLS_CERT")
 	keyFile := os.Getenv("ETCD_TLS_KEY")
@@ -210,7 +217,7 @@ func TestBackendTLSConfigAgainstRealEtcd(t *testing.T) {
 	plainCtx, plainCancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer plainCancel()
 	if plain, err := New(plainCtx, Config{
-		Endpoints: endpoints, Prefix: "lease-tls-plain-" + fmt.Sprintf("%d", time.Now().UnixNano()), Holder: "plain", Authority: AuthorityServe,
+		Endpoints: plainEndpoints, Prefix: "lease-tls-plain-" + fmt.Sprintf("%d", time.Now().UnixNano()), Holder: "plain", Authority: AuthorityServe,
 		TTL: 2 * time.Second, DialTimeout: 2 * time.Second, OperationTimeout: 2 * time.Second,
 	}); err == nil {
 		_ = plain.Close()

@@ -163,27 +163,59 @@ func (s *Store) Update(patch Patch, actor string, nowMillis int64) (State, error
 // ASCII bytes without whitespace; invalid actors are rejected before any
 // mutation or audit append so callers cannot pollute audit attribution.
 // UpdateWithOptions is concurrency-safe: the revision check, mutation, and
-// audit append happen under one lock.
+// audit append happen under one store lock.
 //
-// For a file-backed store, a persistence failure before the atomic rename
-// returns the previous state and leaves memory/audit unchanged. If the rename
-// completed but the parent-directory fsync failed, the new state and audit
-// entry are committed in memory and on disk and the returned error wraps both
-// ErrPersistence and ErrCommitUncertain; the returned State is the committed
-// next state.
+// For a file-backed store, the update holds the same-host advisory path lock
+// while reading the persisted document, checking revision CAS, encoding, and
+// atomically replacing the file. If the persisted revision differs from this
+// store's in-memory revision (another store or process committed first), the
+// update fails with ErrRevisionConflict without writing; call Reload before
+// retrying with a fresh ExpectedRevision. If the persisted file is missing,
+// the update uses the in-memory base so a store can recover after external
+// cleanup, as before. A corrupt or unreadable persisted file fails closed.
+//
+// A persistence failure before the atomic rename returns the previous state
+// and leaves memory/audit unchanged. If the rename completed but the
+// parent-directory fsync failed, the new state and audit entry are committed
+// in memory and on disk and the returned error wraps both ErrPersistence and
+// ErrCommitUncertain; the returned State is the committed next state.
 func (s *Store) UpdateWithOptions(patch Patch, actor string, nowMillis int64, opts UpdateOptions) (State, error) {
 	reason := sanitizeReason(opts.Reason)
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if opts.ExpectedRevision != nil && *opts.ExpectedRevision != s.state.Revision {
-		return s.state, fmt.Errorf("%w: expected revision %d, current %d", ErrRevisionConflict, *opts.ExpectedRevision, s.state.Revision)
+
+	baseState := s.state
+	baseAudit := s.audit
+	if s.path != "" {
+		lock, err := acquirePersistencePathLock(s.path)
+		if err != nil {
+			return s.state, fmt.Errorf("%w: acquire lock %s: %v", ErrPersistence, s.path, err)
+		}
+		defer func() { _ = lock.release() }()
+		diskState, diskAudit, exists, err := loadPersistedDocumentLocked(s.path)
+		if err != nil {
+			return s.state, err
+		}
+		if exists {
+			if diskState.Revision != s.state.Revision {
+				return s.state, fmt.Errorf("%w: persisted revision %d, in-memory revision %d", ErrRevisionConflict, diskState.Revision, s.state.Revision)
+			}
+			if diskState != s.state {
+				return s.state, fmt.Errorf("%w: persisted state at revision %d does not match in-memory state", ErrRevisionConflict, s.state.Revision)
+			}
+			baseState = diskState
+			baseAudit = diskAudit
+		}
+	}
+	if opts.ExpectedRevision != nil && *opts.ExpectedRevision != baseState.Revision {
+		return s.state, fmt.Errorf("%w: expected revision %d, current %d", ErrRevisionConflict, *opts.ExpectedRevision, baseState.Revision)
 	}
 	if err := validateActor(actor); err != nil {
 		return s.state, err
 	}
 
-	previous := s.state
-	next := s.state
+	previous := baseState
+	next := baseState
 	fields := make([]string, 0, 4)
 	changes := make([]AuditChange, 0, 4)
 	if patch.ReconcileEnabled != nil {
@@ -240,6 +272,9 @@ func (s *Store) UpdateWithOptions(patch Patch, actor string, nowMillis int64, op
 	if total <= 0 || math.IsInf(total, 0) {
 		return s.state, fmt.Errorf("runtimeconfig: at least one weight must be > 0 and the sum must be finite")
 	}
+	if previous.Revision == math.MaxInt64 {
+		return s.state, fmt.Errorf("%w: revision overflow", ErrPersistence)
+	}
 
 	next.Revision = previous.Revision + 1
 	entry := AuditEntry{
@@ -251,18 +286,18 @@ func (s *Store) UpdateWithOptions(patch Patch, actor string, nowMillis int64, op
 		Changes:  changes,
 	}
 	start := 0
-	if len(s.audit)+1 > s.maxAudit {
-		start = len(s.audit) + 1 - s.maxAudit
+	if len(baseAudit)+1 > s.maxAudit {
+		start = len(baseAudit) + 1 - s.maxAudit
 	}
 	nextAudit := make([]AuditEntry, 0, s.maxAudit)
-	nextAudit = append(nextAudit, s.audit[start:]...)
+	nextAudit = append(nextAudit, baseAudit[start:]...)
 	nextAudit = append(nextAudit, entry)
 	if s.path != "" {
 		data, err := s.encodePersistedLocked(next, nextAudit)
 		if err != nil {
 			return s.state, fmt.Errorf("%w: encode: %v", ErrPersistence, err)
 		}
-		if err := writeAtomicFile(s.path, data); err != nil {
+		if err := writeAtomicFileLocked(s.path, data); err != nil {
 			wrapped := fmt.Errorf("%w: %w", ErrPersistence, err)
 			if errors.Is(err, ErrCommitUncertain) {
 				// The target was already replaced. Keep memory and audit aligned

@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/subtle"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 
@@ -167,17 +168,32 @@ func ParseAdminAuthConfig(data []byte) (AdminAuthConfig, error) {
 // from path. Treat the file as a secret because it contains bearer tokens.
 func LoadAdminAuthConfig(path string) (AdminAuthConfig, error) {
 	var config AdminAuthConfig
-	if path == "" {
-		return config, fmt.Errorf("extender: admin auth config path is empty")
-	}
-	data, err := os.ReadFile(path)
+	data, err := readAdminAuthConfigFile(path)
 	if err != nil {
-		return config, fmt.Errorf("extender: read admin auth config %s: %w", path, err)
-	}
-	if len(data) > maxAdminAuthConfigBytes {
-		return config, fmt.Errorf("extender: admin auth config %s is larger than %d bytes", path, maxAdminAuthConfigBytes)
+		return config, err
 	}
 	return ParseAdminAuthConfig(data)
+}
+
+// readAdminAuthConfigFile bounds the read before parsing so an oversized file
+// cannot be loaded into memory, and wraps errors without including content.
+func readAdminAuthConfigFile(path string) ([]byte, error) {
+	if path == "" {
+		return nil, fmt.Errorf("extender: admin auth config path is empty")
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, fmt.Errorf("extender: read admin auth config %s: %w", path, err)
+	}
+	defer func() { _ = file.Close() }()
+	data, err := io.ReadAll(io.LimitReader(file, maxAdminAuthConfigBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("extender: read admin auth config %s: %w", path, err)
+	}
+	if len(data) > maxAdminAuthConfigBytes {
+		return nil, fmt.Errorf("extender: admin auth config %s is larger than %d bytes", path, maxAdminAuthConfigBytes)
+	}
+	return data, nil
 }
 
 // AdminPrincipal is the authenticated identity stored in a request context by
@@ -298,6 +314,10 @@ func (h *Handler) AdminMuxWithAuthConfig(config AdminAuthConfig, adminToken, ing
 	if err != nil {
 		return nil, err
 	}
+	return h.adminMux(func() []adminCredential { return credentials }), nil
+}
+
+func (h *Handler) adminMux(credentials func() []adminCredential) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/admin/config", h.adminRoleAuth(credentials, adminConfigPermission, h.adminConfig))
 	mux.HandleFunc("/admin/audit", h.adminRoleAuth(credentials, adminAlwaysPermission(adminPermissionReadAudit), h.adminAudit))
@@ -306,17 +326,18 @@ func (h *Handler) AdminMuxWithAuthConfig(config AdminAuthConfig, adminToken, ing
 	mux.HandleFunc("/ui", h.ui)
 	mux.HandleFunc("/ui/", h.ui)
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
-	return mux, nil
+	return mux
 }
 
-func (h *Handler) adminRoleAuth(credentials []adminCredential, permission func(method string) adminPermission, next http.HandlerFunc) http.HandlerFunc {
+func (h *Handler) adminRoleAuth(credentials func() []adminCredential, permission func(method string) adminPermission, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		setAdminSecurityHeaders(w)
+		current := credentials()
 		got := r.Header.Get("Authorization")
 		matched := 0
 		matchedIndex := 0
-		for i := range credentials {
-			want := "Bearer " + credentials[i].token
+		for i := range current {
+			want := "Bearer " + current[i].token
 			compare := subtle.ConstantTimeCompare([]byte(got), []byte(want))
 			matched |= compare
 			matchedIndex = subtle.ConstantTimeSelect(compare, i, matchedIndex)
@@ -325,7 +346,7 @@ func (h *Handler) adminRoleAuth(credentials []adminCredential, permission func(m
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		credential := credentials[matchedIndex]
+		credential := current[matchedIndex]
 		if !adminRoleAllows(credential.role, permission(r.Method)) {
 			http.Error(w, "forbidden", http.StatusForbidden)
 			return

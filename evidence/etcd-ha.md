@@ -1,6 +1,6 @@
 # etcd transactional lease backend — local evidence
 
-> Status: local evidence only; G-26 remains in-progress ｜ last updated: 2026-12-18.
+> Status: local evidence only; G-26 remains in-progress ｜ last updated: 2026-12-19.
 >
 > This page records local tests against a real etcd v3.7.5 server for the
 > `backends/etcd` storage backend and `serve-etcd` command, plus local Helm
@@ -78,8 +78,43 @@ passed:
   or a prefix outside the ACL were rejected. Credentials were generated for the
   local run and supplied through environment variables; none are committed.
 - `TestBackendTLSConfigAgainstRealEtcd` (optional TLS endpoint check) was
-  skipped in the recorded run because `ETCD_TLS_ENDPOINT` was not set; it has
-  not been run against a TLS endpoint yet.
+  skipped in the 2026-12-18 recorded run because `ETCD_TLS_ENDPOINT` was not
+  set; the 2026-12-19 local TLS listener run below exercises it.
+
+### Local TLS listener validation (2026-12-19)
+
+`backends/etcd/run-local-etcd-tests.sh` was extended and run locally on
+2026-12-19 with the local etcd v3.7.5 binary. When OpenSSL is available the
+script generates a temporary CA, server certificate, and client certificate
+under its temp directory (never committed), starts one temporary single-node
+etcd with both `http://127.0.0.1:23790` and a TLS-only
+`https://127.0.0.1:23792` client listener using `--client-cert-auth=true`,
+and exports `ETCD_TLS_ENDPOINT`, `ETCD_TLS_CA`, `ETCD_TLS_CERT`, and
+`ETCD_TLS_KEY` for the test process. The temp directory and all generated keys
+are removed on exit.
+
+Result for `ETCD_BIN=<local etcd v3.7.5> bash backends/etcd/run-local-etcd-tests.sh`:
+
+- `backends/etcd` passed with `-race -count=1` (including the real-etcd
+  fencing/takeover, fault/proxy, concurrent takeover, auth/ACL skip when unset,
+  and TLS tests) and `backends/etcd/cmd/serve-etcd` passed; the separate
+  `test/integration/etcd-adapter` module passed with `-tags k8s`.
+- `TestBackendTLSConfigAgainstRealEtcd` reported `PASS` in the script's
+  dedicated verbose pass. It connected to the `https://` endpoint with the
+  ephemeral CA and client certificate, opened the lease backend, and admitted a
+  lease. It then derived the matching plaintext `http://` endpoint and
+  confirmed a backend without TLS was rejected; the client logged the failed
+  `LeaseGrant` attempt (connection preface EOF/closed) and returned an error.
+- While validating this path, `backends/etcd.New` was hardened so its setup
+  context bounds `concurrency.NewSession` (grant/keepalive setup), while the
+  client's own lifetime stays independent until `Close`; the new local
+  `TestNewBoundsSessionSetupByContext` confirms an unreachable endpoint cannot
+  block setup beyond the context.
+
+This remains a single-node local TLS listener test with ephemeral generated
+certificates; it does not validate an owner cluster, managed etcd, certificate
+rotation, multi-node TLS, or auth/ACL plus TLS together, and G-26 remains
+in-progress.
 
 ### Two-process HTTP failover
 
@@ -147,7 +182,9 @@ are not implemented (ADR 0004 records these boundaries).
   adapter and Helm mode still have no owner-cluster deployment validation.
 - The 2026-12-18 local fault run passed the in-process proxy partition test,
   the concurrent stale-writer/takeover conflict test, and the local auth/ACL
-  endpoint test; the optional TLS endpoint test was skipped as unrun.
+  endpoint test; the optional TLS endpoint test was skipped in that run and
+  passed in the 2026-12-19 local TLS listener run documented above (with
+  plaintext rejection and setup-context bounding).
 
 ## Reproduce
 
@@ -197,14 +234,16 @@ go test -race -count=1 -run TestBackendAuthACLAgainstRealEtcd -v .
   pause/SIGSTOP or a multi-node/owner-cluster network partition; ambiguous etcd
   response reconciliation was not exercised through a proxy.
 - The local auth/ACL test used a single-node auth-enabled etcd and a
-  default/root-certificate-free HTTP endpoint; no managed-etcd auth/ACL cluster
-  or TLS endpoint validation was run (the optional TLS test was skipped).
+  default/root-certificate-free HTTP endpoint. The 2026-12-19 local TLS check
+  used a single-node TLS listener with ephemeral CA/server/client certificates
+  and `--client-cert-auth=true`; no managed-etcd cluster, certificate rotation,
+  or combined auth/ACL-plus-TLS endpoint validation was run.
 - The Helm `admission.etcd` mode is render-tested only and the chart has not been
   deployed to a cluster. The adapter direct mode has local fake-backend and
   local real-etcd integration tests, but no cluster deployment or owner-cluster
   two-replica run; shared audit durability and etcd backup/restore are not
   implemented (ADR 0004).
-- No multi-minute soak, managed-etcd latency, TLS endpoint test, auth/ACL
-  cluster test, or HA SLA is claimed. G-26 remains in-progress until the RFC
-  0001 acceptance evidence is complete; shared audit sink and etcd snapshot
-  backup/restore remain proposed/operator-owned (RFC 0003, ADR 0004).
+- No multi-minute soak, managed-etcd latency, multi-node TLS endpoint test,
+  auth/ACL cluster test, or HA SLA is claimed. G-26 remains in-progress until
+  the RFC 0001 acceptance evidence is complete; shared audit sink and etcd
+  snapshot backup/restore remain proposed/operator-owned (RFC 0003, ADR 0004).

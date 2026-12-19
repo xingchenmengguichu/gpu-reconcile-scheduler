@@ -50,7 +50,10 @@ read-only or writable console according to the server-returned
 `overview.access`; the admin listener remains authoritative. Legacy
 `-admin-token` and `-admin-ingest-token` remain additive compatibility
 credentials with actor names `admin` and `ingest`; duplicate tokens are
-rejected and tokens are never logged or returned.
+rejected and tokens are never logged or returned. The config file is checked
+for content changes and reloaded atomically; a valid reload swaps identities
+without restarting, while a corrupt, missing, oversized, or duplicate-union
+reload is rejected and keeps the previous identities serving.
 
 An `ingest` identity may optionally declare `"nodes":["node-a","node-b"]` to
 limit telemetry ingestion to those valid node names. Duplicate, empty, or
@@ -61,27 +64,31 @@ all-node compatibility. This is static per-node scoping, not full RBAC or token
 rotation.
 
 An optional `-runtime-config-file <path>` persists runtime configuration to a
-single-writer strict JSON file (`schema_version: 1`, state, audit ring). An
-existing file is loaded at startup and takes precedence over startup
-weight/gate overrides; corrupt, truncated, unknown-field, invalid, trailing, or
-duplicate-key files fail startup without overwriting the file. Each update
-writes a temp file in the same directory, fsyncs it, renames it over the
-target, and fsyncs the directory; revision numbers and audit entries (actor,
-reason, old/new values) continue across restarts. Failures before the atomic
-rename (encode, temp write/chmod/fsync, or rename) return `500` and leave the
-in-memory state, revision, and audit ring unchanged. If the rename succeeds but
-the parent-directory fsync fails, the save is commit-uncertain: the new
-snapshot is on disk and the committed in-memory state, revision, and audit ring
-are retained rather than rolled back; the API reports `500` and the operator
-must use `Reload`/`GET /admin/config` to confirm the current revision before
-retrying. The file is single-process and single-writer with no cross-process
-lock or multi-replica consistency; deploy one writer. Empty keeps the default
-process-local behavior that resets on restart. Helm enables the file with
-`admin.runtimeConfigFile` and mounts a ReadWriteOnce PVC at
-`admin.runtimeConfig.mountPath` (or `admin.runtimeConfig.existingClaim`) while
-keeping one replica and `Recreate`. `/admin/overview` reports
-`process_local: false` and a file-backed `persistence` description when
-enabled.
+strict JSON file (`schema_version: 1`, state, audit ring). An existing file is
+loaded at startup and takes precedence over startup weight/gate overrides;
+corrupt, truncated, unknown-field, invalid, trailing, or duplicate-key files
+fail startup without overwriting the file. Each update takes a same-host
+advisory lock on `<path>.lock`, reads the persisted revision under that lock,
+rejects a stale in-memory store with `ErrRevisionConflict` instead of
+overwriting a newer revision, then writes a temp file in the same directory,
+fsyncs it, renames it over the target, and fsyncs the directory; revision
+numbers and audit entries (actor, reason, old/new values) continue across
+restarts. Failures before the atomic rename (encode, temp write/chmod/fsync, or
+rename) return `500` and leave the in-memory state, revision, and audit ring
+unchanged. If the rename succeeds but the parent-directory fsync fails, the
+save is commit-uncertain: the new snapshot is on disk and the committed
+in-memory state, revision, and audit ring are retained rather than rolled
+back; the API reports `500` and the operator must use `Reload`/`GET
+/admin/config` to confirm the current revision before retrying. The advisory
+lock and revision check serialize cooperating local processes on one host (or
+a filesystem that honors advisory locks); they are not distributed fencing or
+multi-replica consistency, so deploy one host writer group and reload stale
+stores. Empty keeps the default process-local behavior that resets on restart.
+Helm enables the file with `admin.runtimeConfigFile` and mounts a
+ReadWriteOnce PVC at `admin.runtimeConfig.mountPath` (or
+`admin.runtimeConfig.existingClaim`) while keeping one replica and `Recreate`.
+`/admin/overview` reports `process_local: false` and a file-backed `persistence`
+description when enabled.
 
 Open <http://127.0.0.1:8081/ui> and paste the token. The token is kept in the
 browser tab's session storage, not in a cookie or the page source. Prometheus
@@ -166,8 +173,9 @@ does not link to it.
   `If-Match` keep unconditional behavior. Disabling the gate or setting
   `max_age_ms=0` requires explicit confirmation. Runtime changes are
   process-local and reset on restart by default; optional
-  `-runtime-config-file` persists them for one writer, and they are never
-  replicated across processes by this console.
+  `-runtime-config-file` persists them through a same-host advisory lock and
+  revision check, and they are never replicated across hosts or replicas by
+  this console.
 - **Optional access and form policy fields.** `/admin/overview` may include
   `"access": {"role": "viewer|operator|admin|ingest", "can_write": bool}` and
   `"form_policy": "legacy|strict"`. When `access.can_write` is `false`, the
@@ -281,17 +289,19 @@ partially available console.
   `admin`/`ingest`; `X-Operator` is not trusted), and admin bind/TLS
   configuration errors fail startup. Runtime configuration is process-local and
   resets on restart by default; optional `-runtime-config-file`/Helm
-  `admin.runtimeConfigFile` persists it to a single-writer file loaded at
-  startup with atomic temp-write/fsync/rename, strict schema validation,
-  unchanged in-memory state on pre-rename failure, and commit-uncertain
-  semantics retaining the committed state/revision on a post-rename
-  directory-sync failure. There is still no cross-process lock,
-  multi-replica consistency, or shared durable store (G-105 cross-replica
-  boundary open), and named identities are static bearer tokens without
-  rotation, SSO, or durable RBAC. Optional `-admin-client-ca`/Helm
-  `admin.tls.clientCASecret` adds client-certificate verification on the admin
-  TLS listener; it is off by default, does not hot-reload certificates, and is
-  not a security certification.
+  `admin.runtimeConfigFile` persists it to a strict JSON file loaded at startup
+  with a same-host advisory lock and revision check, atomic
+  temp-write/fsync/rename, strict schema validation, unchanged in-memory state
+  on pre-rename failure, and commit-uncertain semantics retaining the committed
+  state/revision on a post-rename directory-sync failure. There is still no
+  multi-host fencing, multi-replica consistency, or shared durable store
+  (G-105 cross-replica boundary open); admin auth configs reload atomically on
+  content change while keeping previous identities on error, but named
+  identities remain static bearer tokens without rotation, SSO, or durable
+  RBAC. Optional `-admin-client-ca`/Helm `admin.tls.clientCASecret` adds
+  client-certificate verification on the admin TLS listener; it is off by
+  default, does not hot-reload certificates, and is not a security
+  certification.
 - Console assets are served with a self-only Content-Security-Policy (no inline
   script or style, no external origins), `X-Content-Type-Options: nosniff`,
   `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and

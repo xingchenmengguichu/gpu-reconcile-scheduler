@@ -13,7 +13,10 @@ Requirements:
 - etcd v3.7.x binary available as `ETCD_BIN` or on `PATH` (not committed);
 - Go 1.26+;
 - an unused pair of local ports (defaults `23790` and `23800`, override with
-  `ETCD_CLIENT_PORT` / `ETCD_PEER_PORT`).
+  `ETCD_CLIENT_PORT` / `ETCD_PEER_PORT`);
+- OpenSSL on `PATH` for the optional local TLS listener check (default TLS
+  client port `23792`, override with `ETCD_TLS_CLIENT_PORT`). If OpenSSL is
+  absent the script prints a skip notice and the TLS test skips cleanly.
 
 Run the backend tests and the separate direct-adapter integration module
 against a temporary single-node etcd started by the script:
@@ -22,8 +25,16 @@ against a temporary single-node etcd started by the script:
 ETCD_BIN=/path/to/etcd bash backends/etcd/run-local-etcd-tests.sh
 ```
 
-The script creates a temporary data directory, waits for `/health`, exports
-`ETCD_ENDPOINT` to both test commands, and removes the data directory on exit.
+The script creates a temporary data directory and, when OpenSSL is available,
+generates an ephemeral CA, server certificate, and client certificate under
+that temp directory. It starts one temporary single-node etcd with a plaintext
+client URL plus a TLS-only client URL using `--client-cert-auth=true`, waits
+for `/health`, exports `ETCD_ENDPOINT` and the `ETCD_TLS_*` certificate paths,
+and removes the temp directory (including all generated keys/certs) on exit.
+When TLS is enabled the script runs `TestBackendTLSConfigAgainstRealEtcd` in a
+dedicated verbose pass and fails unless that test reports PASS; the test
+requires an `https://` endpoint, connects with the ephemeral CA/client pair,
+and verifies that a plaintext connection to the TLS listener is rejected.
 Set `RUN_ADAPTER_TESTS=0` to run only `backends/etcd`. Override race/count flags
 with `GO_TEST_FLAGS` (default `-race -count=1`).
 
@@ -45,8 +56,11 @@ and `TestBackendTLSConfigAgainstRealEtcd` are optional local endpoint checks:
   creates a unique restricted user/role for a unique prefix and deletes it on
   cleanup; generate the root credential locally (for example with `etcdctl`) and
   do not commit it.
-- TLS: `ETCD_TLS_ENDPOINT`, `ETCD_TLS_CA`, `ETCD_TLS_CERT`, `ETCD_TLS_KEY`
-  pointing at a TLS-enabled local etcd and locally generated certificate files.
+- TLS: `ETCD_TLS_ENDPOINT` (must use `https://`), `ETCD_TLS_CA`,
+  `ETCD_TLS_CERT`, `ETCD_TLS_KEY` pointing at a TLS-enabled local etcd and
+  locally generated certificate files. The test also derives the matching
+  plaintext `http://` endpoint and verifies that a backend without TLS is
+  rejected by the TLS-only listener.
 
 ## Fault-injection coverage
 

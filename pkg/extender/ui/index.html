@@ -51,7 +51,7 @@
             <button id="refresh-status" type="button" class="secondary" title="Reload runtime status and audit log without changing form edits" aria-controls="overview-card audit-card" disabled>Refresh status</button>
           </div>
         </div>
-        <p id="overview-persistence" class="note">By default runtime configuration is process-local; resets on restart. With -runtime-config-file it loads from a single-writer file at startup and is still not replicated between replicas.</p>
+        <p id="overview-persistence" class="note">By default runtime configuration is process-local; resets on restart. With -runtime-config-file it loads from a file with a same-host advisory lock and revision check, and is still not replicated between replicas.</p>
         <dl class="overview-grid">
           <div class="overview-item">
             <dt>Effective config</dt>

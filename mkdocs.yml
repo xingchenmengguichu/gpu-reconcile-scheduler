@@ -77,6 +77,7 @@ nav:
       - "CI contexts and ruleset decision record": docs/operations/ci-contexts-proposal.md
       - "Continuous integration": docs/operations/ci.md
       - "Telemetry collector": docs/operations/collector.md
+      - "Completion roadmap and gates": docs/operations/completion-roadmap.md
       - "Operator console": docs/operations/control-panel.md
       - "Gap register": docs/operations/gap-register.md
       - "Maintenance": docs/operations/maintenance.md
@@ -135,6 +136,7 @@ nav:
       - "Dense sensitivity": evidence/dense-sensitivity.md
       - "DRA driver kind conformance": evidence/dra-conformance.md
       - "etcd transactional lease backend — local evidence": evidence/etcd-ha.md
+      - "Eviction API kind smoke": evidence/eviction-kind.md
       - "Cumulative fairness ledger": evidence/governance-ledger.md
       - "Idle occupancy and reclaim": evidence/idle-reclaim.md
       - "Interference-aware placement": evidence/interference-placement.md
