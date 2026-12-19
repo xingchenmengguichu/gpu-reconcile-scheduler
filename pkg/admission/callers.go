@@ -15,6 +15,11 @@ type Caller struct {
 	Name    string   `json:"name"`
 	Token   string   `json:"token"`
 	Tenants []string `json:"tenants,omitempty"`
+	// Owner optionally selects the static card-ownership owner this caller may
+	// create leases for: "lease" (default) or "dra". It lets a DRA driver or
+	// placement controller use the same ownership manifest without weakening
+	// the admission authority for ordinary lease callers.
+	Owner string `json:"owner,omitempty"`
 }
 
 type callerConfig struct {
@@ -42,6 +47,11 @@ func ValidateCallers(callers []Caller) error {
 		}
 		if caller.Token == "" {
 			return fmt.Errorf("admission: caller %q has an empty token", name)
+		}
+		switch caller.Owner {
+		case "", "lease", "dra":
+		default:
+			return fmt.Errorf("admission: caller %q has unknown owner %q (want lease or dra)", name, caller.Owner)
 		}
 		if _, duplicate := names[name]; duplicate {
 			return fmt.Errorf("admission: duplicate caller name %q", name)

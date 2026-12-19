@@ -34,6 +34,10 @@ func TestPrepareAndUnprepareAgainstRealAdmissionHTTP(t *testing.T) {
 			{ID: "gpu-0", Node: testNode, SliceCount: 1, MemoryMiB: 8192, DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192},
 			{ID: "gpu-1", Node: testNode, SliceCount: 1, MemoryMiB: 8192, DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192},
 		},
+		Devices: admission.StaticDeviceSource{
+			{PoolID: testNode, DeviceID: "gpu-0", CardID: "gpu-0"},
+			{PoolID: testNode, DeviceID: "gpu-1", CardID: "gpu-1"},
+		},
 		Now: func() int64 { return 1_000 },
 	})
 	if err != nil {

@@ -23,6 +23,7 @@ import (
 	"time"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/dra"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 	resourceapi "k8s.io/api/resource/v1"
 	drapb "k8s.io/kubelet/pkg/apis/dra/v1"
 )
@@ -43,16 +44,17 @@ type Server struct {
 	// orders.
 	mu sync.Mutex
 
-	driverName  string
-	nodeName    string
-	allocator   *dra.Allocator
-	cdi         *CDIWriter
-	state       *StateStore
-	getClaim    ClaimGetter
-	leaseClient DeviceLeaseClient
-	leaseTenant string
-	claimLeases map[string][]leaseRef
-	log         *slog.Logger
+	driverName   string
+	nodeName     string
+	allocator    *dra.Allocator
+	cdi          *CDIWriter
+	state        *StateStore
+	getClaim     ClaimGetter
+	leaseClient  DeviceLeaseClient
+	leaseTenant  string
+	leaseAttempt uint64
+	claimLeases  map[string][]leaseRef
+	log          *slog.Logger
 	// testAfterAllocate, when non-nil, runs after the per-claim allocations
 	// succeed and before CDI/state persistence while the lifecycle lock is
 	// held. Tests use it to coordinate deterministic Refresh interleavings.
@@ -94,6 +96,7 @@ func (s *Server) NodePrepareResources(ctx context.Context, req *drapb.NodePrepar
 	if req == nil {
 		return resp, nil
 	}
+	s.refreshProtector(ctx)
 	for _, claim := range req.Claims {
 		if claim == nil {
 			continue
@@ -186,6 +189,38 @@ func (s *Server) Recover() error {
 	}
 	if len(entries) == 0 {
 		return nil
+	}
+	if s.leaseClient != nil {
+		hasLease := false
+		for _, entry := range entries {
+			if entry.LeaseID != "" {
+				hasLease = true
+				break
+			}
+		}
+		if hasLease {
+			statuses, err := s.leaseClient.StatusLeases(context.Background())
+			if err != nil {
+				return fmt.Errorf("driver: verify prepared claim leases: %w", err)
+			}
+			byID := make(map[string]model.Lease, len(statuses))
+			for _, lease := range statuses {
+				byID[lease.ID] = lease
+			}
+			for _, entry := range entries {
+				if entry.LeaseID == "" {
+					continue
+				}
+				lease, ok := byID[entry.LeaseID]
+				if !ok || (lease.State != model.LeasePending && lease.State != model.LeaseActive) {
+					state := "missing"
+					if ok {
+						state = string(lease.State)
+					}
+					return fmt.Errorf("driver: prepared claim %s lease %s is %s; refusing to restore device without a live lease", entry.ClaimUID, entry.LeaseID, state)
+				}
+			}
+		}
 	}
 	now := nowMillis()
 	type recoveryGroup struct {

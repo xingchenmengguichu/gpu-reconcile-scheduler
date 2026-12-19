@@ -130,7 +130,7 @@ func ValidateCardMappings(mappings []CardMapping) error {
 		return fmt.Errorf("dra: device mapping has no devices")
 	}
 	seenDevices := make(map[string]struct{}, len(mappings))
-	cards := make([]model.Card, 0, len(mappings))
+	devices := make([]Device, 0, len(mappings))
 	for _, mapping := range mappings {
 		if err := validateDRAIdentifier("mapping pool", mapping.Pool, false, maxNameBytes); err != nil {
 			return err
@@ -163,14 +163,12 @@ func ValidateCardMappings(mappings []CardMapping) error {
 			return fmt.Errorf("dra: duplicate mapping for pool %q device %q", mapping.Pool, mapping.Device)
 		}
 		seenDevices[key] = struct{}{}
-		cards = append(cards, model.Card{
-			ID:         mapping.CardID,
-			Node:       mapping.Node,
-			UUID:       mapping.UUID,
-			PCIAddress: mapping.PCIAddress,
+		devices = append(devices, Device{
+			ID: mapping.Device, PartitionID: mapping.PartitionID,
+			Card: model.Card{ID: mapping.CardID, Node: mapping.Node, UUID: mapping.UUID, PCIAddress: mapping.PCIAddress},
 		})
 	}
-	if err := model.ValidateCardIdentities(cards); err != nil {
+	if err := validateDeviceCardIdentities(devices); err != nil {
 		return fmt.Errorf("dra: device mapping: %w", err)
 	}
 	return nil

@@ -145,6 +145,10 @@ func Run(ctx context.Context) (Result, error) {
 	source := &cardSource{cards: cards}
 	handler, err := admission.NewHandler(admission.Config{
 		Store: store, Gate: gate, Checker: checker, Cards: source,
+		Devices: admission.StaticDeviceSource{
+			{PoolID: "node-a", DeviceID: "gpu-0", CardID: "card-a"},
+			{PoolID: "node-a", DeviceID: "gpu-1", CardID: "card-b"},
+		},
 		Now: func() int64 { return now },
 	})
 	if err != nil {

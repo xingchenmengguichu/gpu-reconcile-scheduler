@@ -51,6 +51,11 @@ type Config struct {
 	// required unless AllowRequestCards is explicitly enabled for trusted
 	// development callers.
 	Cards CardSource
+	// Devices optionally supplies the exact DRA device/partition inventory.
+	// When a request carries device_id or partition_id, admission requires
+	// this source and rejects a device that is unknown or does not belong to
+	// the resolved card/partition.
+	Devices DeviceSource
 	// AllowRequestCards accepts cards from the request body. This is an explicit
 	// insecure development mode: callers can forge capacity and measurements.
 	// It is rejected at startup when Ownership is configured because the
@@ -102,6 +107,7 @@ type Handler struct {
 	gate              reconcile.Gate
 	checker           feasibility.Checker
 	cards             CardSource
+	devices           DeviceSource
 	allowRequestCards bool
 	ownership         *cardownership.Policy
 	token             string
@@ -123,6 +129,7 @@ type AdmitRequest struct {
 	Node        string        `json:"node,omitempty"`
 	DeviceID    string        `json:"device_id,omitempty"`
 	PartitionID string        `json:"partition_id,omitempty"`
+	Source      string        `json:"source,omitempty"`
 	Card        protocol.Card `json:"card,omitempty"`
 	RequestID   string        `json:"request_id,omitempty"`
 }
@@ -143,6 +150,7 @@ type LeaseView struct {
 	Node             string `json:"node"`
 	DeviceID         string `json:"device_id,omitempty"`
 	PartitionID      string `json:"partition_id,omitempty"`
+	Source           string `json:"source,omitempty"`
 	State            string `json:"state"`
 	DurationMillis   int64  `json:"duration_millis,omitempty"`
 	StartMillis      int64  `json:"start_millis"`
@@ -186,6 +194,7 @@ type LiveLeaseView struct {
 	CardID           string `json:"card_id"`
 	DeviceID         string `json:"device_id,omitempty"`
 	PartitionID      string `json:"partition_id,omitempty"`
+	Source           string `json:"source,omitempty"`
 	State            string `json:"state"`
 	StartMillis      int64  `json:"start_millis"`
 	ActivationMillis int64  `json:"activation_millis"`
@@ -276,6 +285,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		gate:              cfg.Gate,
 		checker:           cfg.Checker,
 		cards:             cfg.Cards,
+		devices:           cfg.Devices,
 		allowRequestCards: cfg.AllowRequestCards,
 		ownership:         cfg.Ownership,
 		token:             cfg.Token,
@@ -441,6 +451,9 @@ func (h *Handler) updateGauges() error {
 type callerIdentity struct {
 	Name    string
 	Tenants []string
+	// Owner is the static card-ownership owner this identity may create for.
+	// Empty keeps the legacy lease owner.
+	Owner string
 	// Admin marks the shared-token compatibility mode. Named callers still
 	// own only the leases they created.
 	Admin bool
@@ -482,7 +495,7 @@ func (h *Handler) authorize(next http.HandlerFunc) http.HandlerFunc {
 			matched := false
 			for _, caller := range h.callers {
 				if subtle.ConstantTimeCompare([]byte(token), []byte(caller.Token)) == 1 {
-					identity = callerIdentity{Name: caller.Name, Tenants: append([]string(nil), caller.Tenants...)}
+					identity = callerIdentity{Name: caller.Name, Tenants: append([]string(nil), caller.Tenants...), Owner: caller.Owner}
 					matched = true
 				}
 			}
@@ -596,7 +609,29 @@ func (h *Handler) admitRequest(w http.ResponseWriter, r *http.Request, reserve b
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	nodeForDevice := req.Node
+	if nodeForDevice == "" {
+		nodeForDevice = req.Card.Node
+	}
+	canonicalDevice, err := canonicalRequestDeviceID(nodeForDevice, req.DeviceID)
+	if err != nil {
+		h.rejectAdmit(now, method, identity, req, "", "", err.Error())
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	req.DeviceID = canonicalDevice
 	if err := validateOptionalToken("partition_id", req.PartitionID); err != nil {
+		h.rejectAdmit(now, method, identity, req, "", "", err.Error())
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if req.PartitionID != "" && req.DeviceID == "" {
+		message := "partition_id requires device_id"
+		h.rejectAdmit(now, method, identity, req, req.CardID, req.Node, message)
+		writeError(w, http.StatusBadRequest, message)
+		return
+	}
+	if err := validateOptionalToken("source", req.Source); err != nil {
 		h.rejectAdmit(now, method, identity, req, "", "", err.Error())
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
@@ -610,7 +645,7 @@ func (h *Handler) admitRequest(w http.ResponseWriter, r *http.Request, reserve b
 	pod := toPod(req.Pod)
 	opts := lease.CreateOptions{
 		RequestID: req.RequestID, Caller: identity.Name, Admin: identity.Admin, Now: h.now,
-		DeviceID: req.DeviceID, PartitionID: req.PartitionID,
+		DeviceID: req.DeviceID, PartitionID: req.PartitionID, Source: req.Source,
 	}
 	var card model.Card
 	var created model.Lease
@@ -677,12 +712,21 @@ func (h *Handler) admitRequest(w http.ResponseWriter, r *http.Request, reserve b
 		}
 	}
 	if !replayedEarly {
+		if status, message := h.validateDeviceBinding(now, card, req.DeviceID, req.PartitionID); status != 0 {
+			h.rejectAdmit(now, method, identity, req, card.ID, card.Node, message)
+			writeError(w, status, message)
+			return
+		}
 		// Ownership is enforced only for new creates after authoritative card
 		// resolution and before any store mutation. Early replays have already
 		// returned the committed lease above, so an ownership change or snapshot
 		// outage cannot hide an idempotent replay.
 		if h.ownership != nil {
-			if ownershipErr := h.ownership.Check(card, cardownership.CardOwnerLease); ownershipErr != nil {
+			owner := cardownership.CardOwnerLease
+			if identity.Owner != "" {
+				owner = cardownership.CardOwner(identity.Owner)
+			}
+			if ownershipErr := h.ownership.Check(card, owner); ownershipErr != nil {
 				message := ErrorCodeCardOwnership + ": " + ownershipErr.Error()
 				h.rejectAdmit(now, method, identity, req, card.ID, card.Node, ErrorCodeCardOwnership)
 				writeJSON(w, http.StatusConflict, ErrorResponse{
@@ -895,6 +939,7 @@ func (h *Handler) liveLeases(w http.ResponseWriter, r *http.Request) {
 			CardID:           l.Placement.CardID,
 			DeviceID:         l.DeviceID,
 			PartitionID:      l.PartitionID,
+			Source:           l.Source,
 			State:            string(l.State),
 			StartMillis:      l.StartMillis,
 			ActivationMillis: l.ActivationMillis,
@@ -1155,7 +1200,7 @@ func toCard(c protocol.Card) model.Card {
 func toLeaseView(l model.Lease) LeaseView {
 	return LeaseView{
 		ID: l.ID, PodID: l.PodID, PodUID: l.PodUID, CardID: l.Placement.CardID, Node: l.Placement.Node,
-		DeviceID: l.DeviceID, PartitionID: l.PartitionID,
+		DeviceID: l.DeviceID, PartitionID: l.PartitionID, Source: l.Source,
 		State: string(l.State), DurationMillis: l.DurationMillis,
 		StartMillis: l.StartMillis, ActivationMillis: l.ActivationMillis,
 		EndMillis: l.EndMillis, LastActiveMillis: l.LastActiveMillis, MemoryMiB: l.MemoryMiB, Slices: l.Slices,

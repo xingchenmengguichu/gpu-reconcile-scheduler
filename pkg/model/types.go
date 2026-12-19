@@ -118,6 +118,11 @@ type Lease struct {
 	// or partition identity. Empty means a legacy card-level lease.
 	DeviceID    string `json:"device_id,omitempty"`
 	PartitionID string `json:"partition_id,omitempty"`
+	// Source optionally identifies the lifecycle owner that created the lease
+	// (for example "dra" or "reservation"). It scopes terminal transitions:
+	// the DRA driver owns unprepare completion for "dra" leases. Empty is a
+	// legacy scheduler/controller lease.
+	Source string `json:"source,omitempty"`
 	// ActivationMillis records when a pending lease became active. It is zero
 	// for pending leases and for legacy active leases that predate the field;
 	// readers fall back to StartMillis for those legacy records.

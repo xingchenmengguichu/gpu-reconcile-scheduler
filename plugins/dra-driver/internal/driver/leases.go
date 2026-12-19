@@ -6,6 +6,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"sort"
+	"strconv"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/api/protocol"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/admission"
@@ -34,8 +35,8 @@ func deviceKey(pool, device string) string { return pool + "\x00" + device }
 
 func qualifiedDevice(pool, device string) string { return pool + "/" + device }
 
-func leaseRequestID(prefix, claimUID, pool, device string) string {
-	sum := sha256.Sum256([]byte(prefix + "\x00" + claimUID + "\x00" + pool + "\x00" + device))
+func leaseRequestID(prefix, claimUID, pool, device, attempt string) string {
+	sum := sha256.Sum256([]byte(prefix + "\x00" + claimUID + "\x00" + pool + "\x00" + device + "\x00" + attempt))
 	return "dra-" + prefix + "-" + hex.EncodeToString(sum[:16])
 }
 
@@ -47,6 +48,36 @@ func (s *Server) SetLeaseClient(client DeviceLeaseClient, tenant string) {
 	if s.claimLeases == nil {
 		s.claimLeases = make(map[string][]leaseRef)
 	}
+}
+
+// refreshProtector loads a live lease snapshot and installs a LeaseProtector
+// using the same qualified device identities admission stores. Admission
+// remains the commit-time authority; this keeps allocator selection from
+// offering a device that a live lease already holds.
+func (s *Server) refreshProtector(ctx context.Context) {
+	if s.leaseClient == nil {
+		return
+	}
+	leases, err := s.leaseClient.StatusLeases(ctx)
+	if err != nil {
+		s.log.Warn("could not refresh live-lease protector", "error", err)
+		return
+	}
+	cards := make(map[string]string)
+	partitions := make(map[string]string)
+	qualified := make(map[string]string)
+	for _, pool := range s.allocator.Pools() {
+		for _, device := range pool.Devices {
+			cards[device.ID] = device.Card.ID
+			if device.PartitionID != "" {
+				partitions[device.ID] = device.PartitionID
+			}
+			qualified[device.ID] = qualifiedDevice(pool.ID, device.ID)
+		}
+	}
+	s.allocator.SetProtector(dra.LeaseProtector{
+		DeviceCards: cards, DevicePartitions: partitions, QualifiedIDs: qualified, Leases: leases,
+	})
 }
 
 func (s *Server) deviceOf(poolID, deviceID string) (dra.Device, bool) {
@@ -76,6 +107,54 @@ func (s *Server) bindClaimLeases(ctx context.Context, claimUID, podUID string, p
 			s.abortBoundLeases(ctx, claimUID, out)
 		}
 	}
+	if !fresh {
+		// A retry after CDI/state was already committed must reuse the lease
+		// recorded in prepared state instead of reserving the device again.
+		var entries []StateEntry
+		if s.state != nil {
+			loaded, err := s.state.Load()
+			if err != nil {
+				return nil, fmt.Errorf("load prepared-claim state for lease retry: %w", err)
+			}
+			for _, entry := range loaded {
+				if entry.ClaimUID == claimUID {
+					entries = append(entries, entry)
+				}
+			}
+		}
+		refs := s.refsForClaim(claimUID, entries)
+		if len(refs) > 0 {
+			statuses, err := s.leaseClient.StatusLeases(ctx)
+			if err != nil {
+				return nil, fmt.Errorf("verify prepared-claim leases: %w", err)
+			}
+			byID := make(map[string]model.Lease, len(statuses))
+			for _, l := range statuses {
+				byID[l.ID] = l
+			}
+			for _, ref := range refs {
+				l, ok := byID[ref.LeaseID]
+				if !ok {
+					return nil, fmt.Errorf("prepared claim %s lease %s is missing", claimUID, ref.LeaseID)
+				}
+				if l.State != model.LeaseActive && l.State != model.LeasePending {
+					return nil, fmt.Errorf("prepared claim %s lease %s is %s, not live", claimUID, ref.LeaseID, l.State)
+				}
+				if l.State == model.LeasePending {
+					activateID := leaseRequestID("activate", claimUID, ref.Pool, ref.Device, "recover")
+					act, err := s.leaseClient.ActivateWithRequestID(ctx, ref.LeaseID, activateID)
+					if err != nil || act.Lease.State != string(model.LeaseActive) {
+						if err != nil {
+							return nil, fmt.Errorf("activate prepared lease %s: %w", ref.LeaseID, err)
+						}
+						return nil, fmt.Errorf("activate prepared lease %s returned state %q", ref.LeaseID, act.Lease.State)
+					}
+				}
+				out[deviceKey(ref.Pool, ref.Device)] = ref
+			}
+			return out, nil
+		}
+	}
 	for _, item := range prepared {
 		device, ok := s.deviceOf(item.PoolName, item.DeviceName)
 		if !ok {
@@ -87,52 +166,73 @@ func (s *Server) bindClaimLeases(ctx context.Context, claimUID, podUID string, p
 			rollback()
 			return nil, fmt.Errorf("device %s/%s has invalid card identity or capacity", item.PoolName, item.DeviceName)
 		}
-		req := admission.AdmitRequest{
-			Pod: protocol.Pod{
-				ID: podUID, PodUID: podUID, Slices: card.SliceCount, MemoryMiB: card.MemoryMiB,
-				Tenant: s.leaseTenant,
-			},
-			Node: s.nodeName, CardID: card.ID,
-			DeviceID: qualifiedDevice(item.PoolName, item.DeviceName), PartitionID: device.PartitionID,
-			RequestID: leaseRequestID("reserve", claimUID, item.PoolName, item.DeviceName),
-		}
-		resp, err := s.leaseClient.Reserve(ctx, req)
-		if err != nil {
-			rollback()
-			return nil, fmt.Errorf("reserve lease for device %s/%s: %w", item.PoolName, item.DeviceName, err)
-		}
-		if resp.Lease.ID == "" ||
-			(resp.Lease.State != string(model.LeasePending) && resp.Lease.State != string(model.LeaseActive)) {
-			rollback()
-			return nil, fmt.Errorf("reserve lease for device %s/%s returned invalid state", item.PoolName, item.DeviceName)
-		}
-		if resp.Lease.DeviceID != "" && resp.Lease.DeviceID != req.DeviceID {
-			rollback()
-			return nil, fmt.Errorf("reserve lease for device %s/%s returned device %q", item.PoolName, item.DeviceName, resp.Lease.DeviceID)
-		}
-		leaseID := resp.Lease.ID
-		if resp.Lease.State == string(model.LeasePending) {
-			activateID := leaseRequestID("activate", claimUID, item.PoolName, item.DeviceName)
-			act, err := s.leaseClient.ActivateWithRequestID(ctx, leaseID, activateID)
+		var (
+			leaseID   string
+			attemptID string
+		)
+		for attempt := 0; attempt < 4; attempt++ {
+			s.leaseAttempt++
+			attemptID = strconv.FormatUint(s.leaseAttempt, 10)
+			req := admission.AdmitRequest{
+				Pod: protocol.Pod{
+					ID: podUID, PodUID: podUID, Slices: card.SliceCount, MemoryMiB: card.MemoryMiB,
+					Tenant: s.leaseTenant,
+				},
+				Node: s.nodeName, CardID: card.ID,
+				DeviceID: qualifiedDevice(item.PoolName, item.DeviceName), PartitionID: device.PartitionID,
+				Source: "dra", RequestID: leaseRequestID("reserve", claimUID, item.PoolName, item.DeviceName, attemptID),
+			}
+			resp, err := s.leaseClient.Reserve(ctx, req)
 			if err != nil {
-				active, checkErr := s.leaseIsActive(ctx, leaseID)
-				if checkErr != nil || !active {
+				rollback()
+				return nil, fmt.Errorf("reserve lease for device %s/%s: %w", item.PoolName, item.DeviceName, err)
+			}
+			if resp.Lease.ID == "" {
+				rollback()
+				return nil, fmt.Errorf("reserve lease for device %s/%s returned no lease id", item.PoolName, item.DeviceName)
+			}
+			if resp.Lease.State == string(model.LeaseReleased) || resp.Lease.State == string(model.LeaseExpired) || resp.Lease.State == string(model.LeaseFailed) {
+				// A previous rolled-back attempt left a terminal lease for the
+				// deterministic id; retry with a fresh attempt id.
+				continue
+			}
+			if resp.Lease.State != string(model.LeasePending) && resp.Lease.State != string(model.LeaseActive) {
+				rollback()
+				return nil, fmt.Errorf("reserve lease for device %s/%s returned invalid state %q", item.PoolName, item.DeviceName, resp.Lease.State)
+			}
+			if resp.Lease.DeviceID != "" && resp.Lease.DeviceID != req.DeviceID {
+				rollback()
+				return nil, fmt.Errorf("reserve lease for device %s/%s returned device %q", item.PoolName, item.DeviceName, resp.Lease.DeviceID)
+			}
+			leaseID = resp.Lease.ID
+			if resp.Lease.State == string(model.LeasePending) {
+				activateID := leaseRequestID("activate", claimUID, item.PoolName, item.DeviceName, attemptID)
+				act, err := s.leaseClient.ActivateWithRequestID(ctx, leaseID, activateID)
+				if err != nil {
+					active, checkErr := s.leaseIsActive(ctx, leaseID)
+					if checkErr != nil || !active {
+						if fresh {
+							_ = s.abortOneLease(ctx, claimUID, item.PoolName, item.DeviceName, leaseID)
+						}
+						rollback()
+						if checkErr != nil {
+							return nil, fmt.Errorf("activate lease %s: %v (status check: %v)", leaseID, err, checkErr)
+						}
+						return nil, fmt.Errorf("activate lease %s: %w", leaseID, err)
+					}
+				} else if act.Lease.State != string(model.LeaseActive) {
 					if fresh {
 						_ = s.abortOneLease(ctx, claimUID, item.PoolName, item.DeviceName, leaseID)
 					}
 					rollback()
-					if checkErr != nil {
-						return nil, fmt.Errorf("activate lease %s: %v (status check: %v)", leaseID, err, checkErr)
-					}
-					return nil, fmt.Errorf("activate lease %s: %w", leaseID, err)
+					return nil, fmt.Errorf("activate lease %s returned state %q", leaseID, act.Lease.State)
 				}
-			} else if act.Lease.State != string(model.LeaseActive) {
-				if fresh {
-					_ = s.abortOneLease(ctx, claimUID, item.PoolName, item.DeviceName, leaseID)
-				}
-				rollback()
-				return nil, fmt.Errorf("activate lease %s returned state %q", leaseID, act.Lease.State)
 			}
+			break
+		}
+		if leaseID == "" {
+			rollback()
+			return nil, fmt.Errorf("reserve lease for device %s/%s exhausted attempts", item.PoolName, item.DeviceName)
 		}
 		out[deviceKey(item.PoolName, item.DeviceName)] = leaseRef{LeaseID: leaseID, Pool: item.PoolName, Device: item.DeviceName}
 	}
@@ -156,7 +256,7 @@ func (s *Server) abortOneLease(ctx context.Context, claimUID, pool, device, leas
 	if s.leaseClient == nil || leaseID == "" {
 		return nil
 	}
-	_, err := s.leaseClient.AbortWithRequestID(ctx, leaseID, leaseRequestID("abort", claimUID, pool, device))
+	_, err := s.leaseClient.AbortWithRequestID(ctx, leaseID, leaseRequestID("abort", claimUID, pool, device, "rollback"))
 	return err
 }
 
@@ -258,11 +358,11 @@ func (s *Server) releaseClaimLeases(ctx context.Context, claimUID string, entrie
 		}
 		switch lease.State {
 		case model.LeaseActive:
-			if _, err := s.leaseClient.CompleteWithRequestID(ctx, ref.LeaseID, leaseRequestID("complete", claimUID, ref.Pool, ref.Device)); err != nil {
+			if _, err := s.leaseClient.CompleteWithRequestID(ctx, ref.LeaseID, leaseRequestID("complete", claimUID, ref.Pool, ref.Device, "release")); err != nil {
 				return fmt.Errorf("complete lease %s: %w", ref.LeaseID, err)
 			}
 		case model.LeasePending:
-			if _, err := s.leaseClient.AbortWithRequestID(ctx, ref.LeaseID, leaseRequestID("abort", claimUID, ref.Pool, ref.Device)); err != nil {
+			if _, err := s.leaseClient.AbortWithRequestID(ctx, ref.LeaseID, leaseRequestID("abort", claimUID, ref.Pool, ref.Device, "release")); err != nil {
 				return fmt.Errorf("abort pending lease %s: %w", ref.LeaseID, err)
 			}
 		}

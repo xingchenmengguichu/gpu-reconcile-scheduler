@@ -830,6 +830,9 @@ type CreateOptions struct {
 	// remain empty for legacy card-level leases.
 	DeviceID    string
 	PartitionID string
+	// Source optionally identifies the lifecycle owner (for example "dra").
+	// Empty keeps the legacy controller-owned semantics.
+	Source string
 	// Check runs under the writer lock before capacity checks. It receives no
 	// clock; CheckAt is preferred when a caller needs commit-time validation.
 	Check func([]model.Lease) error
@@ -943,6 +946,7 @@ func (s *Store) matchCreateReplay(leases []model.Lease, pod model.Pod, placement
 		if existing.PodID != pod.ID || existing.PodUID != pod.PodUID ||
 			existing.Placement != placement || existing.DurationMillis != pod.DurationMillis ||
 			existing.DeviceID != opts.DeviceID || existing.PartitionID != opts.PartitionID ||
+			existing.Source != opts.Source ||
 			existing.Slices != pod.Slices || existing.MemoryMiB != pod.MemoryMiB ||
 			existing.Tenant != pod.Tenant || existing.Sensitive != pod.Sensitive {
 			return model.Lease{}, false, fmt.Errorf("%w: request_id %q was already used for a different request", ErrConflict, opts.RequestID)
@@ -1006,10 +1010,10 @@ func (s *Store) createLease(pod model.Pod, placement model.Placement, card model
 				return err
 			}
 		}
-		if err := checkAdmission(pod, placement, card, leases); err != nil {
+		if err := checkAdmission(pod, placement, card, leases, opts.DeviceID, opts.PartitionID); err != nil {
 			return err
 		}
-		created = s.manager.createWithDevice(pod, placement, state, commitNow, opts.RequestID, opts.Caller, opts.DeviceID, opts.PartitionID)
+		created = s.manager.createWithDevice(pod, placement, state, commitNow, opts.RequestID, opts.Caller, opts.DeviceID, opts.PartitionID, opts.Source)
 		if err := s.checkRevisionLocked(); err != nil {
 			s.manager.Claim(created.ID, []model.LeaseState{state}, model.LeaseFailed, commitNow)
 			return err
@@ -1451,9 +1455,18 @@ func samePodIdentity(a, b string) bool {
 	return a == b
 }
 
-func checkAdmission(pod model.Pod, placement model.Placement, card model.Card, leases []model.Lease) error {
+func checkAdmission(pod model.Pod, placement model.Placement, card model.Card, leases []model.Lease, deviceID, partitionID string) error {
 	if pod.ID == "" {
 		return fmt.Errorf("%w: pod has no id", ErrCapacity)
+	}
+	if deviceID != "" {
+		pool, _, ok := model.ParseDeviceIdentity(deviceID)
+		if !ok || pool == "" {
+			return fmt.Errorf("%w: device_id %q must be a canonical pool/device identity", ErrCapacity, deviceID)
+		}
+	}
+	if partitionID != "" && deviceID == "" {
+		return fmt.Errorf("%w: partition_id requires device_id", ErrCapacity)
 	}
 	if pod.Priority < 0 || pod.DeadlineMillis < 0 || pod.DurationMillis < 0 {
 		return fmt.Errorf("%w: pod %q has negative priority, deadline, or duration", ErrCapacity, pod.ID)
@@ -1483,7 +1496,26 @@ func checkAdmission(pod model.Pod, placement model.Placement, card model.Card, l
 		if live.PodID == pod.ID && samePodIdentity(live.PodUID, pod.PodUID) {
 			return fmt.Errorf("%w: pod %q already has a live lease", ErrConflict, pod.ID)
 		}
-		if live.Placement.CardID != placement.CardID {
+		sameCard := live.Placement.CardID == placement.CardID
+		if deviceID == "" && partitionID == "" {
+			if sameCard && (live.DeviceID != "" || live.PartitionID != "") {
+				return fmt.Errorf("%w: card %q has a live exact-device lease %q; legacy card-level leases cannot coexist with it", ErrConflict, card.ID, live.ID)
+			}
+		} else {
+			if sameCard && live.DeviceID == "" && live.PartitionID == "" {
+				return fmt.Errorf("%w: card %q has a live card-level lease %q; exact device %q cannot be admitted concurrently", ErrConflict, card.ID, live.ID, deviceID)
+			}
+			if deviceID != "" && live.DeviceID == deviceID {
+				return fmt.Errorf("%w: device %q already has a live lease %q", ErrConflict, deviceID, live.ID)
+			}
+			if partitionID != "" && sameCard && live.PartitionID == partitionID {
+				return fmt.Errorf("%w: partition %q on card %q already has a live lease %q", ErrConflict, partitionID, card.ID, live.ID)
+			}
+			if sameCard && partitionID == "" && live.PartitionID != "" && live.DeviceID != deviceID {
+				return fmt.Errorf("%w: card %q has a live partition lease %q (%s); exact device %q requires an explicit partition", ErrConflict, card.ID, live.ID, live.PartitionID, deviceID)
+			}
+		}
+		if !sameCard {
 			continue
 		}
 		if live.Slices < 0 || live.MemoryMiB < 0 {

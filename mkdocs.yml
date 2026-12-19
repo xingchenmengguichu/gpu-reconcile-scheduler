@@ -124,6 +124,7 @@ nav:
           - "0010: Local correctness and integration hardening": docs/adr/0010-local-correctness-and-integration-hardening.md
           - "0011: Pre-live correctness closure and Tier A single-node validation preparation": docs/adr/0011-pre-live-correctness-and-single-node-validation.md
           - "0012: End-to-end closure: DRA-first binding, lease authority, and reservation holds": docs/adr/0012-end-to-end-closure.md
+          - "0013: Device authority, ownership capability, partition identity, and DRA lease contracts": docs/adr/0013-device-authority-ownership-and-dra-lease-contract.md
           - "Architecture decisions": docs/adr/README.md
           - "NNNN: Short decision title": docs/adr/template.md
   - Evidence:

@@ -397,6 +397,7 @@ func (c *Client) LiveLeases(ctx context.Context, node string) ([]model.Lease, er
 			State:            model.LeaseState(view.State),
 			DeviceID:         view.DeviceID,
 			PartitionID:      view.PartitionID,
+			Source:           view.Source,
 			StartMillis:      view.StartMillis,
 			ActivationMillis: view.ActivationMillis,
 			Slices:           view.Slices,
@@ -471,7 +472,7 @@ func validateLeaseView(op string, view admission.LeaseView) error {
 	if view.MemoryMiB < 0 || view.Slices < 0 || view.DurationMillis < 0 {
 		return fmt.Errorf("%w: %s: lease %q has a negative resource value", ErrInvalidResponse, op, view.ID)
 	}
-	if !validOptionalToken(view.PodUID) || !validOptionalToken(view.DeviceID) || !validOptionalToken(view.PartitionID) {
+	if !validOptionalToken(view.PodUID) || !validOptionalToken(view.DeviceID) || !validOptionalToken(view.PartitionID) || !validOptionalToken(view.Source) {
 		return fmt.Errorf("%w: %s: lease %q has invalid pod/device metadata", ErrInvalidResponse, op, view.ID)
 	}
 	return nil
@@ -521,11 +522,26 @@ func validateLeaseResponse(op string, resp admission.LeaseResponse, req admissio
 	if req.Pod.DurationMillis != 0 && view.DurationMillis != req.Pod.DurationMillis {
 		return fmt.Errorf("%w: %s: lease %q duration %d does not match requested %d", ErrInvalidResponse, op, view.ID, view.DurationMillis, req.Pod.DurationMillis)
 	}
-	if req.DeviceID != "" && view.DeviceID != req.DeviceID {
-		return fmt.Errorf("%w: %s: lease %q device %q does not match requested %q", ErrInvalidResponse, op, view.ID, view.DeviceID, req.DeviceID)
+	expectedDevice := req.DeviceID
+	if expectedDevice != "" {
+		if pool, device, ok := model.ParseDeviceIdentity(expectedDevice); ok && pool == "" {
+			node := req.Node
+			if node == "" {
+				node = req.Card.Node
+			}
+			if node != "" {
+				expectedDevice = node + "/" + device
+			}
+		}
+	}
+	if expectedDevice != "" && view.DeviceID != expectedDevice {
+		return fmt.Errorf("%w: %s: lease %q device %q does not match requested %q", ErrInvalidResponse, op, view.ID, view.DeviceID, expectedDevice)
 	}
 	if req.PartitionID != "" && view.PartitionID != req.PartitionID {
 		return fmt.Errorf("%w: %s: lease %q partition %q does not match requested %q", ErrInvalidResponse, op, view.ID, view.PartitionID, req.PartitionID)
+	}
+	if req.Source != "" && view.Source != req.Source {
+		return fmt.Errorf("%w: %s: lease %q source %q does not match requested %q", ErrInvalidResponse, op, view.ID, view.Source, req.Source)
 	}
 	node, cardID := req.Node, req.CardID
 	if node == "" {
@@ -572,6 +588,7 @@ func leaseFromView(view admission.LeaseView) (model.Lease, error) {
 		State:            model.LeaseState(view.State),
 		DeviceID:         view.DeviceID,
 		PartitionID:      view.PartitionID,
+		Source:           view.Source,
 		DurationMillis:   view.DurationMillis,
 		StartMillis:      view.StartMillis,
 		ActivationMillis: view.ActivationMillis,

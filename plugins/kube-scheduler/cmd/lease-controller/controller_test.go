@@ -213,7 +213,10 @@ func TestReconcileOnceAgainstRealAdmissionHTTP(t *testing.T) {
 		Store:             store,
 		Gate:              reconcile.Gate{Disabled: true},
 		AllowRequestCards: true,
-		Now:               getNow,
+		Devices: admission.StaticDeviceSource{
+			{PoolID: "node-a", DeviceID: "gpu-0", CardID: "card-a", PartitionID: "part-0"},
+		},
+		Now: getNow,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -239,7 +242,7 @@ func TestReconcileOnceAgainstRealAdmissionHTTP(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Reserve: %v", err)
 	}
-	if resp.Lease.PodUID != "uid-1" || resp.Lease.DeviceID != "gpu-0" || resp.Lease.PartitionID != "part-0" ||
+	if resp.Lease.PodUID != "uid-1" || resp.Lease.DeviceID != "node-a/gpu-0" || resp.Lease.PartitionID != "part-0" ||
 		resp.Lease.DurationMillis != 5_000 {
 		t.Fatalf("created lease fields = %+v", resp.Lease)
 	}

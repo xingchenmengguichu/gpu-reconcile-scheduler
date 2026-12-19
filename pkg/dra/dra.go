@@ -129,6 +129,18 @@ func New(pools []Pool, protector Protector) (*Allocator, error) {
 	return a, nil
 }
 
+// SetProtector replaces the external in-use view used by subsequent
+// allocations. A nil protector restores the no-op protector. It is intended for
+// controllers that refresh a live-lease snapshot before allocation.
+func (a *Allocator) SetProtector(protector Protector) {
+	if protector == nil {
+		protector = NopProtector{}
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.protector = protector
+}
+
 func (a *Allocator) addPool(pool Pool) error {
 	if pool.ID == "" {
 		return fmt.Errorf("dra: pool has no ID")
@@ -199,16 +211,12 @@ func normalizePool(pool Pool, existing map[string]Pool) (Pool, error) {
 		existingIDs = append(existingIDs, id)
 	}
 	sort.Strings(existingIDs)
-	cards := make([]model.Card, 0)
+	devices := make([]Device, 0)
 	for _, id := range existingIDs {
-		for _, device := range existing[id].Devices {
-			cards = append(cards, device.Card)
-		}
+		devices = append(devices, existing[id].Devices...)
 	}
-	for _, device := range normalized.Devices {
-		cards = append(cards, device.Card)
-	}
-	if err := model.ValidateCardIdentities(cards); err != nil {
+	devices = append(devices, normalized.Devices...)
+	if err := validateDeviceCardIdentities(devices); err != nil {
 		return Pool{}, fmt.Errorf("dra: pool %q: %w", pool.ID, err)
 	}
 	return normalized, nil
