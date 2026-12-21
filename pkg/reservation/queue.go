@@ -16,6 +16,7 @@ import (
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/api/protocol"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/admission"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/filelock"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/fsutil"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 )
 
@@ -374,6 +375,216 @@ func DefaultReservationClaimName(requestID string) string {
 	return "gpu-res-" + hex.EncodeToString(sum[:6])
 }
 
+// AdoptLease reconnects a planned booking to a live admission lease created
+// before a controller crash. It is only valid when the lease carries the same
+// allocation/request identity; the caller should then bind or adopt the
+// deterministic claim and Pod through the runtime.
+func (q *Queue) AdoptLease(requestID string, lease model.Lease) (bool, error) {
+	if requestID == "" || lease.ID == "" {
+		return false, fmt.Errorf("reservation: adopt requires request and lease id")
+	}
+	if lease.AllocationID != "" && lease.AllocationID != requestID {
+		return false, fmt.Errorf("reservation: lease %s allocation %q does not match request %q", lease.ID, lease.AllocationID, requestID)
+	}
+	if lease.State != model.LeasePending && lease.State != model.LeaseActive {
+		return false, fmt.Errorf("reservation: lease %s is %s, not live", lease.ID, lease.State)
+	}
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	booking, ok := q.bookings[requestID]
+	if !ok {
+		var request *Request
+		for i := range q.requests {
+			if q.requests[i].ID == requestID {
+				request = &q.requests[i]
+				break
+			}
+		}
+		if request == nil {
+			return false, nil
+		}
+		start, end := lease.ScheduledStartMillis, lease.ScheduledEndMillis
+		if start <= 0 {
+			start = lease.StartMillis
+		}
+		if end <= 0 {
+			end = start + request.Pod.DurationMillis
+		}
+		booking = Booking{
+			RequestID: requestID, Pod: request.Pod,
+			Placement:   model.Placement{Node: lease.Placement.Node, CardID: lease.Placement.CardID},
+			StartMillis: start, EndMillis: end, HoldStartMillis: lease.StartMillis,
+			CreatedAtMillis: lease.StartMillis, Contact: request.Contact,
+			Namespace: request.Namespace, ClaimName: request.ClaimName, PodName: request.PodName,
+			PodImage:    request.PodImage,
+			PodCommand:  append([]string(nil), request.PodCommand...),
+			Tolerations: append([]Toleration(nil), request.Tolerations...),
+		}
+		if start > 0 && request.EarliestStartMillis > 0 {
+			booking.RequestedLeadMillis = max(start-request.EarliestStartMillis, 0)
+			booking.ScheduledWaitMillis = booking.RequestedLeadMillis
+		}
+	}
+	if booking.LeaseID != "" && booking.LeaseID != lease.ID {
+		return false, fmt.Errorf("reservation: booking %q already references lease %s", requestID, booking.LeaseID)
+	}
+	if booking.State == "completed" || booking.State == "cancelled" || booking.State == "failed" {
+		return false, fmt.Errorf("reservation: booking %q is terminal (%s)", requestID, booking.State)
+	}
+	changed := false
+	if booking.LeaseID != lease.ID {
+		booking.LeaseID = lease.ID
+		changed = true
+	}
+	if booking.PoolID == "" || booking.DeviceID == "" {
+		if pool, device, parsed := model.ParseDeviceIdentity(lease.DeviceID); parsed && pool != "" && device != "" {
+			booking.PoolID = pool
+			booking.DeviceID = device
+			changed = true
+		}
+	}
+	if lease.PartitionID != "" && booking.PartitionID == "" {
+		booking.PartitionID = lease.PartitionID
+		changed = true
+	}
+	if lease.ClaimID != "" {
+		namespace, claimName := splitClaimID(lease.ClaimID)
+		if namespace != "" && booking.Namespace == "" {
+			booking.Namespace = namespace
+			changed = true
+		}
+		if claimName != "" && booking.ClaimName != claimName {
+			booking.ClaimName = claimName
+			changed = true
+		}
+	}
+	if booking.ClaimName == "" {
+		booking.ClaimName = DefaultReservationClaimName(requestID)
+		changed = true
+	}
+	if booking.PodName == "" {
+		booking.PodName = booking.ClaimName + "-pod"
+		changed = true
+	}
+	if lease.ClaimUID != "" && booking.ClaimUID != lease.ClaimUID {
+		booking.ClaimUID = lease.ClaimUID
+		changed = true
+	}
+	if lease.PodUID != "" && booking.PodUID != lease.PodUID {
+		booking.PodUID = lease.PodUID
+		changed = true
+	}
+	targetState := "held"
+	if lease.State == model.LeaseActive {
+		targetState = "active"
+	}
+	if booking.State != targetState {
+		booking.State = targetState
+		changed = true
+	}
+	if !changed {
+		return false, nil
+	}
+	q.bookings[requestID] = booking
+	if err := q.saveLocked(); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+func splitClaimID(claimID string) (namespace, name string) {
+	parts := strings.SplitN(claimID, "/", 2)
+	if len(parts) != 2 {
+		return "", claimID
+	}
+	return parts[0], parts[1]
+}
+
+// RecordHoldOutcome persists the lease/claim identities returned by a hold
+// acquirer. It is idempotent and used by crash recovery to finish a binding
+// that was interrupted before the queue save.
+func (q *Queue) RecordHoldOutcome(requestID string, outcome HoldOutcome) (bool, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	booking, ok := q.bookings[requestID]
+	if !ok {
+		return false, nil
+	}
+	if booking.State == "completed" || booking.State == "cancelled" || booking.State == "failed" {
+		return false, nil
+	}
+	changed := false
+	if outcome.LeaseID != "" && booking.LeaseID != outcome.LeaseID {
+		if booking.LeaseID != "" {
+			return false, fmt.Errorf("reservation: booking %q already references lease %s", requestID, booking.LeaseID)
+		}
+		booking.LeaseID = outcome.LeaseID
+		changed = true
+	}
+	if outcome.ClaimName != "" && booking.ClaimName != outcome.ClaimName {
+		if booking.ClaimName != "" {
+			return false, fmt.Errorf("reservation: booking %q already references claim %s", requestID, booking.ClaimName)
+		}
+		booking.ClaimName = outcome.ClaimName
+		changed = true
+	}
+	if outcome.ClaimUID != "" && booking.ClaimUID != outcome.ClaimUID {
+		if booking.ClaimUID != "" {
+			return false, fmt.Errorf("reservation: booking %q already references claim UID %s", requestID, booking.ClaimUID)
+		}
+		booking.ClaimUID = outcome.ClaimUID
+		changed = true
+	}
+	if outcome.PodName != "" && booking.PodName != outcome.PodName {
+		if booking.PodName != "" {
+			return false, fmt.Errorf("reservation: booking %q already references pod %s", requestID, booking.PodName)
+		}
+		booking.PodName = outcome.PodName
+		changed = true
+	}
+	target := booking.State
+	if booking.State == "planned" {
+		target = "held"
+		if outcome.LeaseState == string(model.LeaseActive) {
+			target = "active"
+		}
+	}
+	if target != booking.State {
+		booking.State = target
+		changed = true
+	}
+	if !changed {
+		return false, nil
+	}
+	q.bookings[requestID] = booking
+	if err := q.saveLocked(); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// ResetToPlanned clears runtime bindings after a safe pre-activation cleanup
+// and returns the booking to planning. Terminal bookings are left untouched.
+func (q *Queue) ResetToPlanned(requestID string) (bool, error) {
+	q.mu.Lock()
+	defer q.mu.Unlock()
+	booking, ok := q.bookings[requestID]
+	if !ok || booking.State == "completed" || booking.State == "cancelled" || booking.State == "failed" {
+		return false, nil
+	}
+	booking.State = "planned"
+	booking.LeaseID = ""
+	booking.ClaimName = ""
+	booking.ClaimUID = ""
+	booking.PodName = ""
+	booking.PodUID = ""
+	q.bookings[requestID] = booking
+	if err := q.saveLocked(); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
 // UpdatePodBinding records the UID of a Pod created at the scheduled start.
 func (q *Queue) UpdatePodBinding(requestID, podUID string) (bool, error) {
 	q.mu.Lock()
@@ -574,6 +785,9 @@ func (q *Queue) saveLocked() error {
 	if err := os.Rename(name, q.path); err != nil {
 		cleanup()
 		return fmt.Errorf("reservation: replace queue: %w", err)
+	}
+	if err := fsutil.SyncDir(dir); err != nil {
+		return fmt.Errorf("reservation: sync queue directory: %w", err)
 	}
 	return nil
 }

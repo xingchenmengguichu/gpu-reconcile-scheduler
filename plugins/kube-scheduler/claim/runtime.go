@@ -47,6 +47,12 @@ func (p *Preallocator) PreallocateTarget(ctx context.Context, req Request, targe
 	}
 	target.DriverName = p.DriverName
 	target.DeviceClassName = p.DeviceClassName
+	if target.AttributeDomain == "" {
+		target.AttributeDomain = p.AttributeDomain
+	}
+	if target.DeviceType == "" {
+		target.DeviceType = p.DeviceType
+	}
 	target.AllocationID = req.ID
 	target.RequestedSlices = req.Pod.Slices
 	target.RequestedMemoryMiB = req.Pod.MemoryMiB
@@ -63,11 +69,15 @@ func (p *Preallocator) PreallocateTarget(ctx context.Context, req Request, targe
 	if duration <= 0 {
 		return Result{}, errors.New("claim: duration must be positive")
 	}
-	return p.preallocateTarget(ctx, req, target, duration, scheduledStart, scheduledEnd, false, "reservation", placement.Plan{})
+	hardEnd := int64(0)
+	if scheduledStart > 0 && scheduledEnd > scheduledStart {
+		hardEnd = scheduledEnd
+	}
+	return p.preallocateTarget(ctx, req, target, duration, scheduledStart, scheduledEnd, hardEnd, false, "reservation", placement.Plan{})
 }
 
 // preallocateTarget is the shared lease -> claim -> optional Pod sequence.
-func (p *Preallocator) preallocateTarget(ctx context.Context, req Request, target Target, duration, scheduledStart, scheduledEnd int64, createPod bool, source string, plan placement.Plan) (Result, error) {
+func (p *Preallocator) preallocateTarget(ctx context.Context, req Request, target Target, duration, scheduledStart, scheduledEnd, hardEnd int64, createPod bool, source string, plan placement.Plan) (Result, error) {
 	// Validate target, selector, and Pod template before creating a lease.
 	if _, err := BuildResourceClaim(target); err != nil {
 		return Result{}, err
@@ -76,7 +86,7 @@ func (p *Preallocator) preallocateTarget(ctx context.Context, req Request, targe
 		if p.Pods == nil {
 			return Result{}, errors.New("claim: pod client is required to create a Pod")
 		}
-		if _, err := BuildPod(target, PodOptions{Image: req.PodImage, Command: req.PodCommand, Tolerations: req.Tolerations}); err != nil {
+		if _, err := BuildPod(target, podOptionsFor(req, duration)); err != nil {
 			return Result{}, err
 		}
 	}
@@ -93,7 +103,7 @@ func (p *Preallocator) preallocateTarget(ctx context.Context, req Request, targe
 		Node: target.Node, CardID: target.CardID,
 		DeviceID: target.PoolID + "/" + target.DeviceID, PartitionID: target.PartitionID,
 		ClaimID: claimID, AllocationID: req.ID, Source: source,
-		ScheduledStartMillis: scheduledStart, ScheduledEndMillis: scheduledEnd,
+		ScheduledStartMillis: scheduledStart, ScheduledEndMillis: scheduledEnd, HardEndMillis: hardEnd,
 		RequestID: placementRequestID(source+"-reserve", req.ID, claimID, target),
 	}
 	resp, err := p.Admission.Reserve(ctx, admitReq)
@@ -111,7 +121,7 @@ func (p *Preallocator) preallocateTarget(ctx context.Context, req Request, targe
 	}
 	var pod *corev1.Pod
 	if createPod {
-		pod, err = BuildPod(target, PodOptions{Image: req.PodImage, Command: req.PodCommand, Tolerations: req.Tolerations})
+		pod, err = BuildPod(target, podOptionsFor(req, duration))
 		if err != nil {
 			return Result{}, err
 		}
@@ -224,6 +234,20 @@ func (p *Preallocator) preallocateTarget(ctx context.Context, req Request, targe
 	}, nil
 }
 
+func podOptionsFor(req Request, duration int64) PodOptions {
+	opts := PodOptions{
+		Image: req.PodImage, Command: req.PodCommand, Tolerations: req.Tolerations,
+	}
+	if duration > 0 {
+		seconds := (duration + 999) / 1000
+		if seconds < 1 {
+			seconds = 1
+		}
+		opts.ActiveDeadlineSeconds = &seconds
+	}
+	return opts
+}
+
 // EnsurePod creates (or adopts) the Pod for a held preallocation at its
 // scheduled start and binds the actual Pod UID to the pending/active lease.
 func (p *Preallocator) EnsurePod(ctx context.Context, req Request, target Target, claimUID string) (*corev1.Pod, admission.LeaseView, error) {
@@ -241,6 +265,12 @@ func (p *Preallocator) EnsurePod(ctx context.Context, req Request, target Target
 	}
 	target.DriverName = p.DriverName
 	target.DeviceClassName = p.DeviceClassName
+	if target.AttributeDomain == "" {
+		target.AttributeDomain = p.AttributeDomain
+	}
+	if target.DeviceType == "" {
+		target.DeviceType = p.DeviceType
+	}
 	target.AllocationID = req.ID
 	target.RequestedSlices = req.Pod.Slices
 	target.RequestedMemoryMiB = req.Pod.MemoryMiB
@@ -258,7 +288,11 @@ func (p *Preallocator) EnsurePod(ctx context.Context, req Request, target Target
 	if !claimsMatch(existingClaim, wantClaim) {
 		return nil, admission.LeaseView{}, fmt.Errorf("claim: %s/%s does not match allocation %q", target.Namespace, target.ClaimName, req.ID)
 	}
-	pod, err := BuildPod(target, PodOptions{Image: req.PodImage, Command: req.PodCommand, Tolerations: req.Tolerations})
+	duration := req.DurationMillis
+	if duration == 0 {
+		duration = req.Pod.DurationMillis
+	}
+	pod, err := BuildPod(target, podOptionsFor(req, duration))
 	if err != nil {
 		return nil, admission.LeaseView{}, err
 	}

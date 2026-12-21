@@ -35,9 +35,25 @@ or HA run.
   identity checks. `TestRecoverQuarantinesUnrecoverableClaimsAndRecoversHealthyClaims`
   in `server_test.go` verifies per-claim quarantine while a healthy claim is
   still recovered.
+- `TestControllerActiveCancelWaitsForUnprepareAndCleansClaim` verifies active
+  cancellation deletes the Pod, leaves the active lease/claim until kubelet
+  unprepare completes the lease, then removes the claim and cancels the booking.
+- `TestControllerRecoversCrashBeforeQueueSave` creates the lease/claim before
+  the queue has a booking, then reconciles after the original scheduled start
+  has passed; the controller adopts the lease, replays the committed window,
+  creates the Pod and activates the same lease.
+- `TestControllerAdoptsUserCreatedPodReferencingPreallocatedClaim` verifies a
+  user-created Pod with the allocation annotation and preallocated claim
+  reference is adopted and bound instead of overwritten.
+- `TestControllerDoesNotReleaseClaimWhenLeaseTerminalizesWhilePodLive` verifies
+  an external terminal lease with a live Pod fails closed and keeps the claim.
+- `TestQuarantinedClaimBlocksDeviceAfterRecovery` in the driver tests verifies a
+  quarantined claim/allocation cannot prepare another device until unprepare.
 - `TestFlowOverviewSortsCurrentReservationsAndNewestNotifications` verifies
   the panel shows current reservations before terminal history and newest
   notifications first, and uses a source timestamp instead of request time.
+- `TestOutboxFailMatchingAndRequeueFailed` verifies expired reminders become
+  failed entries and only the explicit requeue command returns them to queued.
 
 ## Result
 
@@ -53,6 +69,11 @@ or HA run.
 - Active exact-device lease is not returned by `Reclaim`.
 - Driver recovery with one invalid claim quarantines only that claim and
   recovers a healthy claim in the same state file.
+- Active cancel waits for unprepare, crash recovery reuses the same lease and
+  claim, user-owned Pods can bind the preallocated claim, and a live Pod with a
+  terminal lease never loses its claim. Managed Pods carry a non-root
+  security context and `activeDeadlineSeconds` matching the reserved duration.
+- Driver prepare refuses a quarantined claim/device after recovery.
 
 ## Boundary
 
@@ -64,7 +85,8 @@ or HA run.
   passed: reservation lease `lease-2` became active on `gpu-0` for claim
   `dra-driver/gpu-res-d825f01e4812` with bound Pod UID
   `557004b4-0c5c-41d4-8ad1-840720f11c5f`, then released after deleting
-  `gpu-res-d825f01e4812-pod`; see
+  `gpu-res-d825f01e4812-pod`. Final rerun 50481319134 (commit `adf672a`)
+  passed with Pod UID `b80319a8-ea07-41c9-b1ca-d410158a747f`; see
   [dra-preallocation-local.md](dra-preallocation-local.md).
 - SMTP is not exercised in the runtime controller test (sender is dry-run);
   loopback STARTTLS/auth delivery is covered in `pkg/notify` and the separate
@@ -80,6 +102,9 @@ go test ./pkg/placement -run TestPlanWindowsDoesNotFreeActiveLeaseAtScheduledEnd
 go test ./pkg/placement -run TestPlanWindowsIncludesHoldWindowInCommitments
 go test ./pkg/placement -run TestImmediateAndWindowMarginDecisionMatches
 go test ./pkg/extender -run TestFlowOverviewSortsCurrentReservationsAndNewestNotifications
+go test ./pkg/notify -run TestOutboxFailMatchingAndRequeueFailed
+go test ./pkg/deviceprovider
+go test ./pkg/admission
 cd plugins/kube-scheduler && go test ./cmd/reservation-controller ./claim
 cd ../dra-driver && go test ./internal/driver
 ```

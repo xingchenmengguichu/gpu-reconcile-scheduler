@@ -76,12 +76,36 @@ func (c *Controller) Cancel(ctx context.Context, requestID string, nowMillis int
 		return fmt.Errorf("reservation-controller: booking %q not found", requestID)
 	}
 	switch booking.State {
-	case "cancelled":
+	case "cancelled", "cancelling":
 		return nil
-	case "active":
-		return errors.New("reservation-controller: active bookings cannot be cancelled while their Pod may still use the device")
 	case "completed", "failed":
 		return fmt.Errorf("reservation-controller: booking %q is already %s", requestID, booking.State)
+	}
+	podExists := false
+	if c.Runtime != nil && booking.PodName != "" {
+		obs, err := c.Runtime.ObservePod(ctx, booking)
+		if err != nil {
+			return err
+		}
+		podExists = obs.Exists
+	}
+	// An active/starting booking, or a held booking whose Pod was already
+	// created, must stop through Pod deletion and kubelet unprepare before its
+	// active lease can be released.
+	if booking.State == "active" || booking.State == "starting" || (booking.State == "held" && podExists) {
+		if c.Runtime == nil {
+			return errors.New("reservation-controller: active cancellation requires the Kubernetes runtime")
+		}
+		if err := c.Runtime.StopPod(ctx, booking); err != nil {
+			return err
+		}
+		if _, err := q.SetStateSafe(requestID, "cancelling"); err != nil {
+			return err
+		}
+		_, _ = outbox.CancelMatching(func(msg notify.Message) bool {
+			return msg.Kind == "reservation_reminder" && strings.HasPrefix(msg.ID, "reminder:"+requestID+":")
+		})
+		return nil
 	}
 	if booking.State == "held" && c.Runtime != nil {
 		if err := c.Runtime.CancelHold(ctx, booking); err != nil {

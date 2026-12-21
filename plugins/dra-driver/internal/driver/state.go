@@ -257,6 +257,31 @@ func (s *StateStore) RemoveClaim(claimUID string) error {
 	return s.writeFileLocked(file)
 }
 
+// RemoveQuarantinedClaim drops quarantined entries for one claim after kubelet
+// unprepare confirms the workload no longer uses the device.
+func (s *StateStore) RemoveQuarantinedClaim(claimUID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	file, err := s.loadFileLocked()
+	if err != nil {
+		return err
+	}
+	kept := make([]StateEntry, 0, len(file.Quarantined))
+	changed := false
+	for _, entry := range file.Quarantined {
+		if entry.ClaimUID == claimUID {
+			changed = true
+			continue
+		}
+		kept = append(kept, entry)
+	}
+	if !changed {
+		return nil
+	}
+	file.Quarantined = kept
+	return s.writeFileLocked(file)
+}
+
 // QuarantineClaim moves every entry of one claim out of the active prepared set
 // into the persisted quarantine list. Other claims remain recoverable.
 func (s *StateStore) QuarantineClaim(claimUID string) error {

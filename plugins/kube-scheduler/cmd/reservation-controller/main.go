@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -62,9 +63,12 @@ func run(args []string) error {
 	reminderLead := fs.Duration("reminder-lead", 10*time.Minute, "send the pre-start reminder this long before start; must exceed -hold-before")
 	searchHorizon := fs.Duration("search-horizon", 24*time.Hour, "how far ahead the planner may search")
 	interval := fs.Duration("interval", 5*time.Second, "reconcile interval")
+	podStartTimeout := fs.Duration("pod-start-timeout", 2*time.Minute, "how long a managed Pod may stay missing or unscheduled before its pending hold is released and replanned")
 	keepTerminal := fs.Int("keep-terminal", 500, "number of terminal outbox messages retained after pruning")
 	requeueFailed := fs.Bool("requeue-failed", false, "requeue all failed outbox notifications and exit (requires -notifications-file)")
 	metricsAddr := fs.String("metrics-addr", "", "optional listen address for /metrics, /healthz, and authenticated control endpoints")
+	metricsTLSCert := fs.String("metrics-tls-cert", "", "optional PEM certificate path enabling HTTPS on the metrics/control listener")
+	metricsTLSKey := fs.String("metrics-tls-key", "", "optional PEM private key path enabling HTTPS on the metrics/control listener")
 	controlTokenEnv := fs.String("control-token-env", "RESERVATION_CONTROL_TOKEN", "environment variable holding the bearer token for /v1/submit and /v1/cancel; empty disables the control endpoints")
 	once := fs.Bool("once", false, "run one reconcile pass and exit")
 	smtpAddr := fs.String("smtp-addr", "", "SMTP server address; empty keeps notifications in dry-run mode")
@@ -79,8 +83,11 @@ func run(args []string) error {
 	createWorkloads := fs.Bool("create-workloads", false, "create exact ResourceClaims at hold and Pods at start through the Kubernetes API")
 	driverName := fs.String("driver-name", "dra.gpu-reconcile.io", "DRA driver name used in exact selectors")
 	deviceClass := fs.String("device-class", "gpu-reconcile", "DeviceClass name used in ResourceClaims")
+	attributeDomain := fs.String("attribute-domain", "gpu-reconcile.io", "ResourceSlice attribute domain used by exact selectors")
+	deviceType := fs.String("device-type", "fake-gpu", "ResourceSlice type attribute value used by exact selectors")
 	kubeconfig := fs.String("kubeconfig", "", "explicit kubeconfig path when -create-workloads is enabled; empty uses in-cluster config")
 	workloadNamespace := fs.String("workload-namespace", "default", "namespace for controller-managed ResourceClaims and Pods")
+	allowedPodImages := fs.String("allowed-pod-images", "", "comma-separated allowlist of workload container images accepted from submit requests; empty allows any image (local/demo only)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -88,6 +95,11 @@ func run(args []string) error {
 		if *notificationsFile == "" {
 			return errors.New("reservation-controller: -requeue-failed requires -notifications-file")
 		}
+		locks, lockErr := acquireWriterLocks(*notificationsFile)
+		if lockErr != nil {
+			return fmt.Errorf("reservation-controller: %w", lockErr)
+		}
+		defer releaseLocks(locks)
 		outbox, err := notify.NewOutbox(*notificationsFile, nil)
 		if err != nil {
 			return fmt.Errorf("reservation-controller: %w", err)
@@ -110,6 +122,12 @@ func run(args []string) error {
 	}
 	if *admissionTimeout <= 0 || *interval <= 0 || *smtpTimeout <= 0 {
 		return errors.New("reservation-controller: timeouts and interval must be > 0")
+	}
+	if *podStartTimeout < 0 {
+		return errors.New("reservation-controller: -pod-start-timeout must be >= 0")
+	}
+	if (*metricsTLSCert == "") != (*metricsTLSKey == "") {
+		return errors.New("reservation-controller: -metrics-tls-cert and -metrics-tls-key must be set together")
 	}
 	if *marginMiB < 0 || *maxAge < 0 {
 		return errors.New("reservation-controller: -margin-mib and -max-age must be >= 0")
@@ -194,6 +212,8 @@ func run(args []string) error {
 		HoldBeforeMillis: holdBefore.Milliseconds(), ReminderLead: reminderLead.Milliseconds(),
 		SearchHorizon: searchHorizon.Milliseconds(),
 		Sender:        sender, Registry: registry, KeepTerminal: *keepTerminal,
+		PodStartTimeoutMillis: podStartTimeout.Milliseconds(),
+		ReadyMaxAgeMillis:     max(3*interval.Milliseconds(), int64(30_000)),
 	}
 	if *createWorkloads {
 		kubeClient, err := buildKubeClient(*kubeconfig)
@@ -205,8 +225,18 @@ func run(args []string) error {
 			Claims:     kubeClient.ResourceV1().ResourceClaims(*workloadNamespace),
 			Pods:       kubeClient.CoreV1().Pods(*workloadNamespace),
 			DriverName: *driverName, DeviceClassName: *deviceClass,
+			AttributeDomain: *attributeDomain, DeviceType: *deviceType,
 		}
-		controller.Runtime = &ClaimRuntime{Preallocator: prealloc, DefaultNamespace: *workloadNamespace}
+		var allowedImages []string
+		for _, image := range strings.Split(*allowedPodImages, ",") {
+			if trimmed := strings.TrimSpace(image); trimmed != "" {
+				allowedImages = append(allowedImages, trimmed)
+			}
+		}
+		controller.Runtime = &ClaimRuntime{
+			Preallocator: prealloc, DefaultNamespace: *workloadNamespace,
+			Nodes: kubeClient.CoreV1().Nodes(), AllowedImages: allowedImages,
+		}
 	}
 	if *metricsAddr != "" {
 		controlToken := ""
@@ -214,7 +244,9 @@ func run(args []string) error {
 			controlToken = os.Getenv(*controlTokenEnv)
 		}
 		control := newControlHandler(controller, leaseClient, controlToken)
-		stop, err := serveMetricsWithControl(*metricsAddr, registry, control)
+		stop, err := serveMetricsWithControl(*metricsAddr, registry, control, func() error {
+			return controller.Ready(time.Now().UnixMilli())
+		}, *metricsTLSCert, *metricsTLSKey)
 		if err != nil {
 			return err
 		}
@@ -296,13 +328,22 @@ func buildAdmissionClient(rawURL, token, caFile string, timeout time.Duration) (
 	return admissionclient.NewWithConfig(admissionclient.Config{BaseURL: rawURL, Token: token, HTTPClient: httpClient})
 }
 
-func serveMetricsWithControl(addr string, registry *metrics.Registry, control http.Handler) (func(), error) {
+func serveMetricsWithControl(addr string, registry *metrics.Registry, control http.Handler, ready func() error, tlsCert, tlsKey string) (func(), error) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/metrics", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 		_ = registry.WritePrometheus(w)
 	})
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	mux.HandleFunc("/readyz", func(w http.ResponseWriter, _ *http.Request) {
+		if ready != nil {
+			if err := ready(); err != nil {
+				http.Error(w, err.Error(), http.StatusServiceUnavailable)
+				return
+			}
+		}
+		w.WriteHeader(http.StatusOK)
+	})
 	if control != nil {
 		mux.Handle("/v1/", control)
 	}
@@ -312,8 +353,14 @@ func serveMetricsWithControl(addr string, registry *metrics.Registry, control ht
 		return nil, fmt.Errorf("reservation-controller: listen %s: %w", addr, err)
 	}
 	go func() {
-		if err := server.Serve(listener); err != nil && !errors.Is(err, http.ErrServerClosed) {
-			slog.Warn("metrics server stopped", "error", err)
+		var serveErr error
+		if tlsCert != "" {
+			serveErr = server.ServeTLS(listener, tlsCert, tlsKey)
+		} else {
+			serveErr = server.Serve(listener)
+		}
+		if serveErr != nil && !errors.Is(serveErr, http.ErrServerClosed) {
+			slog.Warn("metrics server stopped", "error", serveErr)
 		}
 	}()
 	return func() {

@@ -101,6 +101,7 @@ spec:
             description: Prometheus has failed to scrape the extender for 5 minutes.
             runbook_url: https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#extenderdown
     {{- end }}
+    {{- if .Values.reservationController.enabled }}
     - name: gpu-reconcile-reservation
       interval: 30s
       rules:
@@ -154,4 +155,5 @@ spec:
             summary: Reservation controller reconcile operations are failing
             description: The reservation controller recorded one or more operation errors in the last 10 minutes.
             runbook_url: https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#reservationcontrollererrors
+    {{- end }}
 {{- end }}

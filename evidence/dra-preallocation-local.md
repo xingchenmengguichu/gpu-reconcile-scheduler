@@ -74,6 +74,10 @@ passed with synthetic devices.
   for `gpu-0`/`card-0`, active lease `lease-2`
   (`claim=dra-driver/gpu-res-d825f01e4812`, bound Pod UID
   `557004b4-0c5c-41d4-8ad1-840720f11c5f`), and released it after Pod deletion.
+  Final rerun 50481319134 (job 155763884026, commit `adf672a`) also passed;
+  its downloaded transcript has SHA-256
+  `eb21251ef6c84f2f501f98db8cd7129ea1a4db60d1afe85aca503c5616d2df82`,
+  with bound Pod UID `b80319a8-ea07-41c9-b1ca-d410158a747f`.
   The earlier one-shot run 50467158988 passed its assertions:
   `lease-1` was pending after placement-controller, the Pod ran with
   `DEVICE=gpu-0`/`MOUNT_OK`, admission showed `lease-1` active with

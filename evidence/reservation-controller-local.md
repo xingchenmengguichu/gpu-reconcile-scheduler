@@ -63,16 +63,21 @@ The tests assert, rather than print, the following observable outcomes:
 - Synthetic single/two-card snapshots, fake clock, loopback admission HTTP, and
   loopback SMTP only. No real GPU/MIG, Kubernetes/kind, multi-host etcd/HA, or
   external email delivery.
-- The controller is a single-host local binary protected by same-host advisory
-  writer locks; the Helm chart ships reservation alert rules but does not
-  deploy the controller or a ServiceMonitor for it.
+- The controller is a single-host single-writer binary protected by same-host
+  advisory writer locks; the optional Helm `reservationController` component
+  renders the controller, PVC, RBAC, metrics Service and optional ServiceMonitor
+  and PrometheusRule. It is not an HA queue and real-cluster install/upgrade has
+  not been validated.
 - Alertmanager-to-email routing is not configured or tested here; the SMTP
   sender delivers reservation notification outbox messages only.
 - The flow panel is an operator read-only view without per-tenant filtering;
   viewer role tests assert read-only access and visibility, not tenant
   isolation.
-- Exact `ResourceClaim` preallocation/controller, combined kind validation,
-  and Flow v2 remain open (G-106 in-progress; no assessment-score change).
+- Exact `ResourceClaim` preallocation/controller and combined synthetic kind
+  validation have since landed in ADR 0016/0017 and
+  [dra-preallocation-local.md](dra-preallocation-local.md); real GPU/MIG/DRA,
+  HA and external email remain open (G-106 in-progress; no assessment-score
+  change).
 
 ## Reproduce
 

@@ -43,8 +43,11 @@ type Request struct {
 	Contact             string
 	TopologyConstraint  topology.Constraint
 	// Workload execution fields used when the controller creates a managed
-	// ResourceClaim and Pod at hold/start time.
+	// ResourceClaim and Pod at hold/start time. ClaimName/PodName optionally
+	// bind a user-created Pod to the preallocated claim.
 	Namespace   string
+	ClaimName   string
+	PodName     string
 	PodImage    string
 	PodCommand  []string
 	Tolerations []Toleration
@@ -166,7 +169,8 @@ func Plan(requests []Request, opts Options) ([]Booking, []error) {
 			ScheduledWaitMillis: b.ScheduledWaitMillis, IdleGapMillis: b.IdleGapMillis,
 			HoldStartMillis: b.HoldStartMillis, Score: b.Score,
 			State: "planned", Contact: contacts[b.RequestID], CreatedAtMillis: opts.NowMillis,
-			Namespace: workload.Namespace, PodImage: workload.PodImage,
+			Namespace: workload.Namespace, ClaimName: workload.ClaimName, PodName: workload.PodName,
+			PodImage:    workload.PodImage,
 			PodCommand:  append([]string(nil), workload.PodCommand...),
 			Tolerations: append([]Toleration(nil), workload.Tolerations...),
 		})

@@ -88,6 +88,8 @@ func run(args []string, stdout io.Writer) error {
 	deviceMapFile := fs.String("device-map", "", "strict DRA device mapping file supplying exact device candidates (required)")
 	driverName := fs.String("driver-name", "dra.gpu-reconcile.io", "DRA driver name used in the exact selector")
 	deviceClass := fs.String("device-class", "gpu-reconcile", "DeviceClass name used in the ResourceClaim")
+	attributeDomain := fs.String("attribute-domain", "gpu-reconcile.io", "ResourceSlice attribute domain used by the exact selector")
+	deviceType := fs.String("device-type", "fake-gpu", "ResourceSlice type attribute value used by the exact selector")
 	marginMiB := fs.Int64("margin-mib", 512, "reconciliation margin in MiB")
 	maxAge := fs.Duration("max-age", 10*time.Second, "maximum telemetry sample age; zero disables the age check")
 	interferenceWeight := fs.Float64("interference-weight", 1, "scoring interference weight")
@@ -166,6 +168,7 @@ func run(args []string, stdout io.Writer) error {
 		Admission:  leaseClient,
 		Claims:     kubeClient.ResourceV1().ResourceClaims(namespace),
 		DriverName: *driverName, DeviceClassName: *deviceClass,
+		AttributeDomain: *attributeDomain, DeviceType: *deviceType,
 	}
 	if *createPod {
 		prealloc.Pods = kubeClient.CoreV1().Pods(namespace)

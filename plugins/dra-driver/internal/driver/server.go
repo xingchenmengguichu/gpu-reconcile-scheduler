@@ -55,7 +55,12 @@ type Server struct {
 	leaseTenant  string
 	leaseAttempt uint64
 	claimLeases  map[string][]leaseRef
-	log          *slog.Logger
+	// quarantine blocks new prepare work on devices whose old prepared state
+	// could not be verified. A device is only released after kubelet calls
+	// unprepare for the quarantined claim or an operator resolves state.
+	quarantinedClaims  map[string]string
+	quarantinedDevices map[string]string
+	log                *slog.Logger
 	// testAfterAllocate, when non-nil, runs after the per-claim allocations
 	// succeed and before CDI/state persistence while the lifecycle lock is
 	// held. Tests use it to coordinate deterministic Refresh interleavings.
@@ -75,14 +80,16 @@ func NewServer(driverName, nodeName string, allocator *dra.Allocator, cdi *CDIWr
 		log = slog.Default()
 	}
 	return &Server{
-		driverName:  driverName,
-		nodeName:    nodeName,
-		allocator:   allocator,
-		cdi:         cdi,
-		state:       state,
-		getClaim:    getClaim,
-		claimLeases: make(map[string][]leaseRef),
-		log:         log,
+		driverName:         driverName,
+		nodeName:           nodeName,
+		allocator:          allocator,
+		cdi:                cdi,
+		state:              state,
+		getClaim:           getClaim,
+		claimLeases:        make(map[string][]leaseRef),
+		quarantinedClaims:  make(map[string]string),
+		quarantinedDevices: make(map[string]string),
+		log:                log,
 	}, nil
 }
 
@@ -156,6 +163,10 @@ func (s *Server) NodeUnprepareResources(ctx context.Context, req *drapb.NodeUnpr
 				continue
 			}
 		}
+		if err := s.clearQuarantine(claim.Uid); err != nil {
+			resp.Claims[claim.Uid] = &drapb.NodeUnprepareResourceResponse{Error: fmt.Sprintf("clear quarantined claim: %v", err)}
+			continue
+		}
 		for _, held := range s.allocator.Claims() {
 			if strings.HasPrefix(held.UID, claim.Uid+"/") {
 				s.allocator.Release(held.UID)
@@ -184,6 +195,9 @@ func (s *Server) Recover() error {
 	defer unlock()
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if err := s.loadQuarantinedState(); err != nil {
+		return err
+	}
 	entries, err := s.state.Load()
 	if err != nil {
 		return fmt.Errorf("driver: load state: %w", err)
@@ -343,6 +357,9 @@ func (s *Server) prepareClaim(ctx context.Context, kubeClaim *drapb.Claim) *drap
 	if string(claim.UID) != kubeClaim.Uid {
 		return &drapb.NodePrepareResourceResponse{Error: fmt.Sprintf("claim %s/%s has UID %s, not %s", kubeClaim.Namespace, kubeClaim.Name, claim.UID, kubeClaim.Uid)}
 	}
+	if reason, blocked := s.quarantinedDevice(kubeClaim.Uid, "", ""); blocked {
+		return &drapb.NodePrepareResourceResponse{Error: fmt.Sprintf("claim %s/%s is quarantined: %s", kubeClaim.Namespace, kubeClaim.Name, reason)}
+	}
 	allocation := claim.Status.Allocation
 	if allocation == nil {
 		return &drapb.NodePrepareResourceResponse{Error: fmt.Sprintf("claim %s/%s is not allocated yet", kubeClaim.Namespace, kubeClaim.Name)}
@@ -396,6 +413,10 @@ func (s *Server) prepareClaim(ctx context.Context, kubeClaim *drapb.Claim) *drap
 	_, statErr := os.Stat(s.cdi.specPath(kubeClaim.Uid))
 	fresh := os.IsNotExist(statErr)
 	for _, result := range results {
+		if reason, blocked := s.quarantinedDevice(kubeClaim.Uid, result.Pool, result.Device); blocked {
+			s.rollbackPrepare(kubeClaim.Uid, allocated, fresh)
+			return &drapb.NodePrepareResourceResponse{Error: fmt.Sprintf("device %s/%s is unavailable: %s", result.Pool, result.Device, reason)}
+		}
 		slices, memoryMiB, generation, ok := s.capacityOf(result.Pool, result.Device)
 		if !ok {
 			s.rollbackPrepare(kubeClaim.Uid, allocated, fresh)

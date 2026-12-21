@@ -126,6 +126,20 @@ func readSMTP(t *testing.T, ch chan string) string {
 	}
 }
 
+func TestControllerReadinessTracksLastSuccessfulReconcile(t *testing.T) {
+	c := &Controller{ReadyMaxAgeMillis: 1000}
+	if err := c.Ready(1000); err == nil {
+		t.Fatal("ready before any successful reconcile")
+	}
+	c.lastSuccessMillis.Store(5000)
+	if err := c.Ready(5500); err != nil {
+		t.Fatalf("fresh readiness: %v", err)
+	}
+	if err := c.Ready(6001); err == nil {
+		t.Fatal("stale readiness accepted")
+	}
+}
+
 func TestControllerLoopWithRealAdmissionAndLoopbackSMTP(t *testing.T) {
 	dir := t.TempDir()
 	snapshotPath := filepath.Join(dir, "snapshot.json")

@@ -14,6 +14,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/fsutil"
 )
 
 const (
@@ -501,6 +503,9 @@ func (o *Outbox) saveLocked() error {
 	if err := os.Rename(name, o.path); err != nil {
 		cleanup()
 		return fmt.Errorf("notify: replace outbox: %w", err)
+	}
+	if err := fsutil.SyncDir(dir); err != nil {
+		return fmt.Errorf("notify: sync outbox directory: %w", err)
 	}
 	return nil
 }

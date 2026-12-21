@@ -37,6 +37,25 @@ func stringAttribute(value string) resourceapi.DeviceAttribute {
 	return resourceapi.DeviceAttribute{StringValue: &value}
 }
 
+func TestExactSelectorSupportsConfigurableAttributeContract(t *testing.T) {
+	target := targetForTest()
+	target.AttributeDomain = "gpu.example.io"
+	target.DeviceType = "real-gpu"
+	selector, err := ExactSelector(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		`device.attributes["gpu.example.io"]["type"] == "real-gpu"`,
+		`device.attributes["gpu.example.io"]["node"] == "node-a"`,
+		`device.attributes["gpu.example.io"]["device_id"] == "gpu-0"`,
+	} {
+		if !strings.Contains(selector, want) {
+			t.Fatalf("selector %q misses %q", selector, want)
+		}
+	}
+}
+
 func TestExactSelectorMatchesOnlyTarget(t *testing.T) {
 	target := targetForTest()
 	selector, err := ExactSelector(target)

@@ -348,8 +348,22 @@ reservationController:
     pullPolicy: IfNotPresent
   namespace: default
   createWorkloads: false
+  # Optional allowlist for control-API submitted workload container images.
+  # Empty allows any image, which is appropriate only for local/demo use.
+  allowedPodImages: []
+  # Optional TLS for the controller metrics/control listener. The Secret must
+  # contain certKey/keyKey; no CA or client-auth configuration is rendered.
+  tls:
+    enabled: false
+    existingSecret: ""
+    certKey: tls.crt
+    keyKey: tls.key
+    mountPath: /etc/gpu-reconcile/control-tls
+  serviceMonitorTLSConfig: {}
   driverName: dra.gpu-reconcile.io
   deviceClass: gpu-reconcile
+  attributeDomain: gpu-reconcile.io
+  deviceType: fake-gpu
   admissionURL: ""
   admissionTokenEnv: ADMISSION_TOKEN
   admissionExistingSecret: ""
@@ -364,11 +378,17 @@ reservationController:
     size: 1Gi
     storageClassName: ""
     keepOnUninstall: true
+  # Mount an existing ConfigMap containing snapshot.json, device-map.json, and
+  # optionally topology.json at inputsMountPath. Alternatively mount files into
+  # the state volume and set allowStateVolumeInputs=true.
+  inputsConfigMap: ""
+  inputsMountPath: /etc/gpu-reconcile/reservation
+  allowStateVolumeInputs: false
   queueFile: /var/lib/gpu-reconcile/reservation/reservations.json
   notificationsFile: /var/lib/gpu-reconcile/reservation/notifications.json
-  telemetrySnapshot: /var/lib/gpu-reconcile/reservation/telemetry.json
-  topologyFile: /var/lib/gpu-reconcile/reservation/topology.json
-  deviceMapFile: /var/lib/gpu-reconcile/reservation/devices.json
+  telemetrySnapshot: /etc/gpu-reconcile/reservation/snapshot.json
+  topologyFile: ""
+  deviceMapFile: /etc/gpu-reconcile/reservation/device-map.json
   extraArgs: []
   extraEnvFrom: []
   extraEnv: []

@@ -1,5 +1,8 @@
 # 0017: Allocation identity, reconciling runtime controller, and conservative occupancy
 
+- Status: Accepted
+- Date: 2026-12-19
+
 ## Context
 
 The Phase 1–4 components were individually tested, but an audit found that the

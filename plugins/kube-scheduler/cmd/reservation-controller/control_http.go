@@ -32,6 +32,8 @@ type controlSubmit struct {
 	ID                  string                   `json:"id"`
 	Contact             string                   `json:"contact"`
 	Namespace           string                   `json:"namespace,omitempty"`
+	ClaimName           string                   `json:"claim_name,omitempty"`
+	PodName             string                   `json:"pod_name,omitempty"`
 	Pod                 controlPod               `json:"pod"`
 	EarliestStartMillis int64                    `json:"earliest_start_millis,omitempty"`
 	DurationMillis      int64                    `json:"duration_millis"`
@@ -66,6 +68,7 @@ func newControlHandler(ctrl *Controller, client AdmissionClient, token string) h
 		}
 		req := reservation.Request{
 			ID: payload.ID, Contact: payload.Contact, Namespace: payload.Namespace,
+			ClaimName: payload.ClaimName, PodName: payload.PodName,
 			Pod: model.Pod{
 				ID: payload.Pod.ID, PodUID: payload.Pod.PodUID, Slices: payload.Pod.Slices,
 				MemoryMiB: payload.Pod.MemoryMiB, DurationMillis: payload.Pod.DurationMillis,

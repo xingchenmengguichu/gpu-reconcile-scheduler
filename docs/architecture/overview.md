@@ -127,8 +127,9 @@ single-writer journaled admission API, optional durable audit log, and HTTP
 client; real kube-scheduler cluster conformance, device enforcement, and HA
 remain open (G-26, G-30). Per [ADR 0005](../adr/0005-local-gap-scope.md)
 (Accepted), the adapter stays a framework/library boundary without a standalone
-scheduler binary; the local HTTP Eviction client adapter is `httptest`-only and
-has no kind/cluster conformance (G-100 open), and admission keeps the documented
+scheduler binary; the local HTTP Eviction client adapter has `httptest` tests
+and a synthetic kind smoke (`evidence/eviction-kind.md`, run `50430233947`) but
+no real-cluster conformance (G-100 partially closed), and admission keeps the documented
 shared-token compatibility path and prototype hardening limits. [ADR 0007](../adr/0007-live-lease-form-and-dra-identity.md)
 records the opt-in strict form policy, minimized live-lease hydration, and DRA
 canonical identity/static ownership contract; its cross-replica visibility is
@@ -149,9 +150,10 @@ plans and an outbox/SMTP sender; the console adds a read-only Scheduling flow
 card; and `gpu-reconcile-scheduler flow` runs one deterministic local closure
 scenario ([evidence/full-flow-local.md](../../evidence/full-flow-local.md)).
 These are synthetic/loopback/local-sender results. The framework adapter is
-still a library without real kube-scheduler runtime conformance, DRA does not
-yet have a kind run with an admission sidecar, and real GPU/MIG, owner-cluster
-etcd/HA, and external email remain owner-gated.
+still a library without real kube-scheduler runtime conformance; the combined
+kind run (`50479995937`, final `50481319134`) exercises admission + DRA driver +
+placement/reservation controllers with synthetic devices only. Real GPU/MIG,
+owner-cluster etcd/HA, and external email remain owner-gated.
 
 ## Design boundaries
 

@@ -100,6 +100,8 @@ adapters; the layout would be no clearer.
 | `pkg/trust` | Opt-in cross-channel telemetry consistency checks | Beta |
 | `pkg/runtimeconfig` | Revisioned operator configuration with an audit trail | Beta |
 | `pkg/filelock` | Same-host advisory exclusive lock for cooperating local writers | Beta |
+| `pkg/fsutil` | Directory fsync helper for atomic JSON stores | Beta |
+| `pkg/deviceprovider` | Provider-neutral GPU inventory contract and offline nvidia-smi parser (preparation, not real driver) | Alpha |
 | `pkg/strictjson` | Strict duplicate-key/unknown-field JSON decoder shared by configuration parsers | Beta |
 | `pkg/config` | JSON configuration surface and validation | Beta |
 | `pkg/metrics` | Dependency-free Prometheus text registry | Beta |

@@ -521,6 +521,21 @@ rules:
     verbs: ["get", "list", "watch", "create", "delete"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata: {name: reservation-controller-nodes}
+rules:
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata: {name: reservation-controller-nodes}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: reservation-controller-nodes}
+subjects:
+  - {kind: ServiceAccount, name: reservation-controller, namespace: $NAMESPACE}
+---
+apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata: {name: reservation-controller, namespace: $NAMESPACE}
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: reservation-controller}

@@ -8,6 +8,8 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/admission"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/feasibility"
@@ -52,9 +54,42 @@ type Controller struct {
 	// Runtime, when set, turns holds into exact ResourceClaims and creates the
 	// Pod at the scheduled start. Nil keeps the legacy admission-only path.
 	Runtime WorkloadRuntime
+	// PodStartTimeoutMillis bounds how long a managed Pod may stay missing or
+	// unscheduled before the controller safely releases a pending hold and
+	// replans. Zero uses the default (120s).
+	PodStartTimeoutMillis int64
+	// ReadyMaxAgeMillis bounds the age of the last successful reconcile for
+	// /readyz. Zero uses five minutes.
+	ReadyMaxAgeMillis int64
 	// mu serializes reconcile passes with control-plane submit/cancel calls
 	// sharing the single-writer queue and outbox files.
 	mu sync.Mutex
+	// lastSuccessMillis is the wall-clock completion time of the last
+	// successful reconcile pass, exposed to /readyz.
+	lastSuccessMillis atomic.Int64
+}
+
+// Ready reports whether at least one reconcile succeeded recently. A live
+// process with a wedged or failing reconcile loop is not ready.
+func (c *Controller) Ready(nowMillis int64) error {
+	if c == nil {
+		return errors.New("reservation-controller: controller is nil")
+	}
+	last := c.lastSuccessMillis.Load()
+	if last <= 0 {
+		return errors.New("reservation-controller: no successful reconcile yet")
+	}
+	maxAge := c.ReadyMaxAgeMillis
+	if maxAge <= 0 {
+		maxAge = 5 * 60_000
+	}
+	if nowMillis < last {
+		return nil
+	}
+	if nowMillis-last > maxAge {
+		return fmt.Errorf("reservation-controller: last successful reconcile was %d ms ago", nowMillis-last)
+	}
+	return nil
 }
 
 // Summary reports one reconcile pass for tests and logs.
@@ -89,6 +124,12 @@ func (c *Controller) validate() error {
 	}
 	if c.KeepTerminal < 0 {
 		return errors.New("reservation-controller: keep-terminal must be >= 0")
+	}
+	if c.PodStartTimeoutMillis < 0 {
+		return errors.New("reservation-controller: pod-start-timeout must be >= 0")
+	}
+	if c.ReadyMaxAgeMillis < 0 {
+		return errors.New("reservation-controller: ready-max-age must be >= 0")
 	}
 	return nil
 }
@@ -134,9 +175,13 @@ func (c *Controller) Reconcile(ctx context.Context, nowMillis int64, client Admi
 		return summary, fmt.Errorf("reservation-controller: list leases: %w", err)
 	}
 
+	if err := c.adoptLiveLeases(q, leases); err != nil {
+		c.countError("adopt_leases")
+		return summary, fmt.Errorf("reservation-controller: adopt live leases: %w", err)
+	}
 	var allEvents []reservation.Event
 	// Synchronize terminal/missing leases for held/active bookings.
-	terminalEvents, err := c.syncTerminalBookings(q, outbox, leases, nowMillis)
+	terminalEvents, err := c.syncTerminalBookings(ctx, q, outbox, leases, nowMillis)
 	if err != nil {
 		c.countError("sync_terminal")
 		return summary, err
@@ -193,6 +238,13 @@ func (c *Controller) Reconcile(ctx context.Context, nowMillis int64, client Admi
 	var holdEvents []reservation.Event
 	if c.Runtime != nil {
 		holdEvents, err = q.HoldDueWith(ctx, nowMillis, func(ctx context.Context, booking reservation.Booking) (reservation.HoldOutcome, error) {
+			ready, readyErr := c.Runtime.NodeReady(ctx, booking.Placement.Node)
+			if readyErr != nil {
+				return reservation.HoldOutcome{}, readyErr
+			}
+			if !ready {
+				return reservation.HoldOutcome{}, errors.New("node_not_ready")
+			}
 			return c.Runtime.AcquireHold(ctx, booking, nowMillis)
 		})
 	} else {
@@ -234,12 +286,31 @@ func (c *Controller) Reconcile(ctx context.Context, nowMillis int64, client Admi
 	}
 	allEvents = append(allEvents, holdEvents...)
 
-	activations, err := c.activateDueBookings(ctx, q, client, nowMillis)
-	if err != nil {
-		c.countError("activate")
-		return summary, err
+	activations := 0
+	var lifecycleEvents []reservation.Event
+	if c.Runtime != nil {
+		activations, lifecycleEvents, err = c.reconcileRuntimeLifecycle(ctx, q, client, nowMillis)
+		if err != nil {
+			c.countError("lifecycle")
+			return summary, fmt.Errorf("reservation-controller: lifecycle: %w", err)
+		}
+	} else {
+		activations, err = c.activateDueBookings(ctx, q, client, nowMillis)
+		if err != nil {
+			c.countError("activate")
+			return summary, err
+		}
 	}
 	summary.Activations = activations
+	if err := c.cancelChangedReminders(outbox, lifecycleEvents, c.ReminderLead); err != nil {
+		c.countError("cancel_reminders")
+		return summary, err
+	}
+	if err := c.enqueueEvents(outbox, lifecycleEvents); err != nil {
+		c.countError("enqueue_events")
+		return summary, err
+	}
+	allEvents = append(allEvents, lifecycleEvents...)
 	if err := c.cancelExpiredReminders(q, outbox, nowMillis); err != nil {
 		c.countError("cancel_reminders")
 		return summary, err
@@ -285,22 +356,108 @@ func (c *Controller) Reconcile(ctx context.Context, nowMillis int64, client Admi
 	summary.Events = len(allEvents)
 	c.publishMetrics(q, outbox)
 	metrics.AddReservationControllerReconcile(c.Registry, "ok", 1)
+	c.lastSuccessMillis.Store(time.Now().UnixMilli())
 	return summary, nil
 }
 
-func (c *Controller) syncTerminalBookings(q *reservation.Queue, outbox *notify.Outbox, leases []model.Lease, nowMillis int64) ([]reservation.Event, error) {
+// adoptLiveLeases reconnects planned bookings to live reservation leases
+// created before a crash or lost queue save. A live lease's allocation id is
+// the stable request identity; ambiguity fails closed instead of replanning
+// onto a second target.
+func (c *Controller) adoptLiveLeases(q *reservation.Queue, leases []model.Lease) error {
+	byAllocation := make(map[string][]model.Lease)
+	for _, lease := range leases {
+		if lease.State != model.LeasePending && lease.State != model.LeaseActive {
+			continue
+		}
+		if lease.Source != "reservation" || lease.AllocationID == "" {
+			continue
+		}
+		byAllocation[lease.AllocationID] = append(byAllocation[lease.AllocationID], lease)
+	}
+	byRequest := make(map[string]reservation.Booking)
+	for _, booking := range q.Bookings() {
+		byRequest[booking.RequestID] = booking
+	}
+	seen := make(map[string]struct{})
+	adopt := func(requestID string) error {
+		if requestID == "" {
+			return nil
+		}
+		if _, duplicate := seen[requestID]; duplicate {
+			return nil
+		}
+		seen[requestID] = struct{}{}
+		if existing, ok := byRequest[requestID]; ok {
+			// Only a planned booking with no persisted lease is recoverable
+			// here; active/cancelling/held records must not be rewritten by a
+			// live lease observation.
+			if existing.State != "planned" || existing.LeaseID != "" {
+				return nil
+			}
+		}
+		matches := byAllocation[requestID]
+		if len(matches) == 0 {
+			return nil
+		}
+		if len(matches) > 1 {
+			return fmt.Errorf("request %q has %d live reservation leases", requestID, len(matches))
+		}
+		_, err := q.AdoptLease(requestID, matches[0])
+		return err
+	}
+	// A crash may leave a queue request with no persisted booking, or a
+	// planned booking whose external lease was created. Cover both.
+	for _, request := range q.Requests() {
+		if err := adopt(request.ID); err != nil {
+			return err
+		}
+	}
+	for _, booking := range q.Bookings() {
+		if booking.LeaseID != "" || booking.State != "planned" {
+			continue
+		}
+		if err := adopt(booking.RequestID); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (c *Controller) syncTerminalBookings(ctx context.Context, q *reservation.Queue, outbox *notify.Outbox, leases []model.Lease, nowMillis int64) ([]reservation.Event, error) {
 	byID := make(map[string]model.Lease, len(leases))
 	for _, lease := range leases {
 		byID[lease.ID] = lease
 	}
 	var events []reservation.Event
 	for _, booking := range q.Bookings() {
-		if booking.LeaseID == "" || (booking.State != "held" && booking.State != "active") {
+		switch booking.State {
+		case "held", "starting", "active", "cancelling":
+		default:
+			continue
+		}
+		if booking.LeaseID == "" {
 			continue
 		}
 		lease, exists := byID[booking.LeaseID]
 		if exists && (lease.State == model.LeasePending || lease.State == model.LeaseActive) {
 			continue
+		}
+		if c.Runtime != nil {
+			obs, obsErr := c.Runtime.ObservePod(ctx, booking)
+			if obsErr != nil {
+				return nil, fmt.Errorf("reservation-controller: observe booking %s: %w", booking.RequestID, obsErr)
+			}
+			// A running Pod must never lose its claim because a lease was
+			// externally terminalized. Surface the mismatch and wait for
+			// operator/unprepare evidence.
+			if obs.Exists && !obs.Deleting && isPodLivePhase(obs.Phase) {
+				c.countError("lease_terminal_while_pod_live")
+				continue
+			}
+			if err := c.Runtime.DeleteClaim(ctx, booking); err != nil {
+				return nil, fmt.Errorf("reservation-controller: cleanup claim for %s: %w", booking.RequestID, err)
+			}
 		}
 		reason := "lease_missing"
 		stateLabel := "missing"

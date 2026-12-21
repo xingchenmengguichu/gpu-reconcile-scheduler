@@ -265,8 +265,14 @@ The controller recorded one or more operation errors in the last ten minutes.
 ## Chart deployment of reservation-controller
 
 `reservationController.enabled=true` renders one replica with `Recreate`, a
-ReadWriteOnce state volume, `/metrics`/`/healthz`, optional ServiceMonitor, and
-(when `createWorkloads=true`) a namespace Role for ResourceClaims and Pods.
-Mount telemetry/topology/device-map files under the state volume or through
-`extraVolumes`; SMTP credentials belong in an existing Secret referenced by
-`extraEnvFrom`. This is a single-writer deployment, not an HA queue.
+ReadWriteOnce state volume (fsGroup 65532), `/healthz` liveness and `/readyz`
+readiness (requires a recent successful reconcile), optional metrics TLS via
+`reservationController.tls`, optional ServiceMonitor, conditional reservation
+rules, and (when `createWorkloads=true`) namespace RBAC plus node-get
+ClusterRole. The chart requires either `reservationController.inputsConfigMap`
+(keys such as `snapshot.json` and `device-map.json`, optional `topology.json`)
+or `allowStateVolumeInputs=true` with files mounted under the state volume.
+SMTP credentials belong in an existing Secret referenced by `extraEnvFrom`.
+Use `allowedPodImages` and `-pod-start-timeout`; active cancellation sets the
+booking to `cancelling` and waits for Pod deletion/unprepare before releasing
+the active lease. This is a single-writer deployment, not an HA queue.

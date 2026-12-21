@@ -3,6 +3,16 @@
 {{- if or (not $rc.image.repository) (not $rc.image.tag) }}
 {{- fail "reservationController.image.repository and tag are required when reservationController.enabled is true" }}
 {{- end }}
+{{- if and (not $rc.inputsConfigMap) (not $rc.allowStateVolumeInputs) }}
+{{- fail "reservationController requires inputsConfigMap or allowStateVolumeInputs=true with mounted input files" }}
+{{- end }}
+{{- if and $rc.createWorkloads (not $rc.deviceMapFile) }}
+{{- fail "reservationController.deviceMapFile is required when createWorkloads is true" }}
+{{- end }}
+{{- $rcTLS := $rc.tls | default dict }}
+{{- if and $rcTLS.enabled (not $rcTLS.existingSecret) }}
+{{- fail "reservationController.tls.existingSecret is required when reservationController.tls.enabled is true" }}
+{{- end }}
 {{- $admissionURL := $rc.admissionURL }}
 {{- if not $admissionURL }}
 {{- if not .Values.admission.enabled }}
@@ -64,6 +74,34 @@ rules:
     verbs: ["get", "list", "watch", "create", "delete"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $rcName }}-nodes
+  labels:
+    {{- include "gpu-reconcile-scheduler.labels" . | nindent 4 }}
+    app.kubernetes.io/component: reservation-controller
+rules:
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $rcName }}-nodes
+  labels:
+    {{- include "gpu-reconcile-scheduler.labels" . | nindent 4 }}
+    app.kubernetes.io/component: reservation-controller
+subjects:
+  - kind: ServiceAccount
+    name: {{ $rcName }}
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $rcName }}-nodes
+---
+apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
   name: {{ $rcName }}
@@ -106,6 +144,14 @@ spec:
       {{- if not $rc.createWorkloads }}
       automountServiceAccountToken: false
       {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        fsGroupChangePolicy: OnRootMismatch
+        seccompProfile:
+          type: RuntimeDefault
       containers:
         - name: reservation-controller
           image: {{ $image }}
@@ -116,17 +162,30 @@ spec:
             - -queue-file={{ $rc.queueFile }}
             - -notifications-file={{ $rc.notificationsFile }}
             - -telemetry-snapshot={{ $rc.telemetrySnapshot }}
+            {{- if $rc.topologyFile }}
             - -topology-file={{ $rc.topologyFile }}
+            {{- end }}
+            {{- if $rc.deviceMapFile }}
             - -device-map={{ $rc.deviceMapFile }}
+            {{- end }}
             - -interval={{ $rc.interval }}
             - -hold-before={{ $rc.holdBefore }}
             - -reminder-lead={{ $rc.reminderLead }}
             - -metrics-addr=0.0.0.0:{{ $rc.metricsPort }}
+            {{- if $rcTLS.enabled }}
+            - -metrics-tls-cert={{ $rcTLS.mountPath | default "/etc/gpu-reconcile/control-tls" }}/{{ $rcTLS.certKey | default "tls.crt" }}
+            - -metrics-tls-key={{ $rcTLS.mountPath | default "/etc/gpu-reconcile/control-tls" }}/{{ $rcTLS.keyKey | default "tls.key" }}
+            {{- end }}
             {{- if $rc.createWorkloads }}
             - -create-workloads
             - -driver-name={{ $rc.driverName }}
             - -device-class={{ $rc.deviceClass }}
+            - -attribute-domain={{ $rc.attributeDomain | default "gpu-reconcile.io" }}
+            - -device-type={{ $rc.deviceType | default "fake-gpu" }}
             - -workload-namespace={{ $ns }}
+            {{- with $rc.allowedPodImages }}
+            - -allowed-pod-images={{ join "," . }}
+            {{- end }}
             {{- end }}
             {{- range ($rc.extraArgs | default list) }}
             - {{ . | quote }}
@@ -156,10 +215,16 @@ spec:
             httpGet:
               path: /healthz
               port: metrics
+              {{- if $rcTLS.enabled }}
+              scheme: HTTPS
+              {{- end }}
           readinessProbe:
             httpGet:
-              path: /healthz
+              path: /readyz
               port: metrics
+              {{- if $rcTLS.enabled }}
+              scheme: HTTPS
+              {{- end }}
           securityContext:
             runAsNonRoot: true
             allowPrivilegeEscalation: false
@@ -173,6 +238,16 @@ spec:
           volumeMounts:
             - name: state
               mountPath: {{ $mountPath }}
+            {{- if $rc.inputsConfigMap }}
+            - name: inputs
+              mountPath: {{ $rc.inputsMountPath | default "/etc/gpu-reconcile/reservation" }}
+              readOnly: true
+            {{- end }}
+            {{- if $rcTLS.enabled }}
+            - name: control-tls
+              mountPath: {{ $rcTLS.mountPath | default "/etc/gpu-reconcile/control-tls" }}
+              readOnly: true
+            {{- end }}
             {{- with $rc.extraVolumeMounts }}
             {{- toYaml . | nindent 12 }}
             {{- end }}
@@ -180,6 +255,16 @@ spec:
         - name: state
           persistentVolumeClaim:
             claimName: {{ $rc.persistence.existingClaim | default $rcName }}
+        {{- if $rc.inputsConfigMap }}
+        - name: inputs
+          configMap:
+            name: {{ $rc.inputsConfigMap }}
+        {{- end }}
+        {{- if $rcTLS.enabled }}
+        - name: control-tls
+          secret:
+            secretName: {{ $rcTLS.existingSecret }}
+        {{- end }}
         {{- with $rc.extraVolumes }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
@@ -220,5 +305,12 @@ spec:
     - port: metrics
       path: /metrics
       interval: {{ .Values.observability.serviceMonitor.interval }}
+      {{- if $rcTLS.enabled }}
+      scheme: HTTPS
+      {{- with $rc.serviceMonitorTLSConfig }}
+      tlsConfig:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- end }}
 {{- end }}
 {{- end }}

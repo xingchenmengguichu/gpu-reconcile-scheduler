@@ -289,6 +289,39 @@ func TestPrepareRejectsUnboundPreallocatedLease(t *testing.T) {
 	}
 }
 
+func TestQuarantinedClaimBlocksDeviceAfterRecovery(t *testing.T) {
+	allocator := testAllocator(t)
+	writer := &CDIWriter{Dir: t.TempDir(), DriverName: testDriver, DeviceNodePrefix: "/dev/gpu-reconcile-fake-"}
+	state := &StateStore{Path: filepath.Join(t.TempDir(), "state.json")}
+	if err := state.Add(StateEntry{
+		ClaimUID: "claim-quarantine", PodUID: "pod-quarantine", Pool: testNode, Device: "gpu-9", Generation: 1,
+	}); err != nil {
+		t.Fatal(err)
+	}
+	claim := allocatedClaim("claim-quarantine", driverResult("gpu-0"))
+	server, err := NewServer(testDriver, testNode, allocator, writer, state, func(context.Context, string, string) (*resourceapi.ResourceClaim, error) {
+		return claim, nil
+	}, slog.Default())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := server.Recover(); err != nil {
+		t.Fatalf("Recover: %v", err)
+	}
+	resp, err := server.NodePrepareResources(context.Background(), &drapb.NodePrepareResourcesRequest{
+		Claims: []*drapb.Claim{{Namespace: "default", Name: "claim-quarantine", Uid: "claim-quarantine"}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if prepared := resp.Claims["claim-quarantine"]; prepared == nil || !strings.Contains(prepared.Error, "quarantined") {
+		t.Fatalf("prepare = %+v, want quarantine refusal", prepared)
+	}
+	if len(allocator.Claims()) != 0 {
+		t.Fatalf("quarantined claim allocated device: %+v", allocator.Claims())
+	}
+}
+
 func TestPrepareRejectsMismatchedPreallocatedLease(t *testing.T) {
 	allocator := testAllocator(t)
 	writer := &CDIWriter{Dir: t.TempDir(), DriverName: testDriver, DeviceNodePrefix: "/dev/gpu-reconcile-fake-"}

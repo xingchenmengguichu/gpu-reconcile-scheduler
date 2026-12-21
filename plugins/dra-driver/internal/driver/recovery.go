@@ -8,6 +8,52 @@ import (
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 )
 
+func (s *Server) loadQuarantinedState() error {
+	if s.state == nil {
+		return nil
+	}
+	entries, err := s.state.LoadQuarantined()
+	if err != nil {
+		return fmt.Errorf("driver: load quarantined state: %w", err)
+	}
+	if s.quarantinedClaims == nil {
+		s.quarantinedClaims = make(map[string]string)
+	}
+	if s.quarantinedDevices == nil {
+		s.quarantinedDevices = make(map[string]string)
+	}
+	for _, entry := range entries {
+		if _, exists := s.quarantinedClaims[entry.ClaimUID]; !exists {
+			s.quarantinedClaims[entry.ClaimUID] = "previously quarantined prepared claim"
+		}
+		s.quarantinedDevices[entry.Pool+"\x00"+entry.Device] = entry.ClaimUID
+	}
+	return nil
+}
+
+func (s *Server) quarantinedDevice(claimUID, pool, device string) (string, bool) {
+	if reason, ok := s.quarantinedClaims[claimUID]; ok {
+		return reason, true
+	}
+	if owner, ok := s.quarantinedDevices[pool+"\x00"+device]; ok && owner != claimUID {
+		return "device quarantined for claim " + owner, true
+	}
+	return "", false
+}
+
+func (s *Server) clearQuarantine(claimUID string) error {
+	delete(s.quarantinedClaims, claimUID)
+	for key, owner := range s.quarantinedDevices {
+		if owner == claimUID {
+			delete(s.quarantinedDevices, key)
+		}
+	}
+	if s.state != nil {
+		return s.state.RemoveQuarantinedClaim(claimUID)
+	}
+	return nil
+}
+
 // filterRecoverableEntries isolates prepared claims whose lease or device
 // identity cannot be verified. A bad claim is moved to the persisted
 // quarantine list and its CDI spec is removed, while every healthy claim is
@@ -15,6 +61,12 @@ import (
 func (s *Server) filterRecoverableEntries(entries []StateEntry) ([]StateEntry, error) {
 	if len(entries) == 0 {
 		return entries, nil
+	}
+	if s.quarantinedClaims == nil {
+		s.quarantinedClaims = make(map[string]string)
+	}
+	if s.quarantinedDevices == nil {
+		s.quarantinedDevices = make(map[string]string)
 	}
 	bad := make(map[string]string)
 	if s.leaseClient != nil {
@@ -74,6 +126,12 @@ func (s *Server) filterRecoverableEntries(entries []StateEntry) ([]StateEntry, e
 		}
 		if err := s.cdi.Remove(claimUID); err != nil {
 			s.log.Warn("could not remove quarantined CDI spec", "claim_uid", claimUID, "error", err)
+		}
+		s.quarantinedClaims[claimUID] = bad[claimUID]
+		for _, entry := range entries {
+			if entry.ClaimUID == claimUID {
+				s.quarantinedDevices[entry.Pool+"\x00"+entry.Device] = claimUID
+			}
 		}
 	}
 	kept := make([]StateEntry, 0, len(entries))

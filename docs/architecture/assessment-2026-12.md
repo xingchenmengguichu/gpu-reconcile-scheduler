@@ -183,7 +183,7 @@ This is why the `production D+` score is not a documentation issue: the operatio
 
 ## 9. Security and supply chain
 
-The threat model is explicit and honest: the pod spec is untrusted, the telemetry adapter may be stale or wrong, the extender can serve TLS and an optional bearer token but does not identify the caller, the library lease manager defaults to in-memory storage, and the shipped `serve`/`recover` paths use a single-writer file journal that stores no credentials; the audit log is an optional append-only file. Required CI runs the sensitive guard and gitleaks; distroless images are built; CodeQL, dependency review, and aggregate `codeql gate` are required contexts, while path-filtered e2e/DRA e2e remain optional.
+The threat model is explicit and honest: the pod spec is untrusted, the telemetry adapter may be stale or wrong, the extender can serve TLS and an optional bearer token but does not identify the caller, the library lease manager defaults to in-memory storage, and the shipped `serve`/`recover` paths use a single-writer file journal that stores no credentials; the audit log is an optional append-only file. Required CI runs the sensitive guard; there is no gitleaks workflow in this repository (see `docs/security/scan-limitations.md`), and external Mimosa scanning is incomplete (`scanner_enobufs`). Distroless images are built; CodeQL, dependency review, and aggregate `codeql gate` are required contexts, while path-filtered e2e/DRA e2e remain optional.
 
 The gaps are equally clear:
 

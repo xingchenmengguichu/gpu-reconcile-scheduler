@@ -56,7 +56,7 @@ and [ADR 0012](docs/adr/0012-end-to-end-closure.md) record each link and
 remaining boundary; the transcript is in
 [evidence/full-flow-local.md](evidence/full-flow-local.md).
 
-## Proof in 60 seconds
+## Deterministic simulator check in 60 seconds
 
 ```bash
 git clone https://github.com/xingchenmengguichu/gpu-reconcile-scheduler.git
@@ -64,9 +64,10 @@ cd gpu-reconcile-scheduler
 make demo
 ```
 
-The demo runs five deterministic scenarios and a hardware-anchor arithmetic
-replay. It needs no GPU and no cluster. The scorecard translates the output into
-the question each scenario answers:
+The demo runs five deterministic synthetic scenarios and a hardware-anchor
+arithmetic replay. It needs no GPU and no cluster and is not a real-cluster or
+production measurement. The table translates the simulator output into the
+question each scenario checks:
 
 | Question | Baseline | With the loop | What the change means |
 |---|---|---|---|

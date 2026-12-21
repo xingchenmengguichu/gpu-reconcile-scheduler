@@ -25,9 +25,11 @@ import (
 )
 
 const (
-	// AttributeDomain is the ResourceSlice attribute prefix published by the
-	// DRA driver.
+	// AttributeDomain is the default ResourceSlice attribute prefix published
+	// by the synthetic DRA driver.
 	AttributeDomain = "gpu-reconcile.io"
+	// DefaultDeviceType is the default value of the type attribute.
+	DefaultDeviceType = "fake-gpu"
 	// AnnotationAllocationID binds a ResourceClaim/Pod to the controller
 	// allocation intent that owns the preallocated lease.
 	AnnotationAllocationID = AttributeDomain + "/allocation-id"
@@ -59,6 +61,11 @@ type Target struct {
 	LeaseID            string
 	RequestedSlices    int
 	RequestedMemoryMiB int64
+	// AttributeDomain and DeviceType override the selector's attribute prefix
+	// and type value for a non-synthetic DRA provider. Empty uses the
+	// repository defaults.
+	AttributeDomain string
+	DeviceType      string
 }
 
 // ValidateTarget rejects incomplete or unsafe identities before a lease or
@@ -105,6 +112,16 @@ func ValidateTarget(target Target) error {
 	if errs := validation.IsDNS1123Label(target.DeviceID); len(errs) > 0 {
 		return fmt.Errorf("claim: invalid device id %q: %s", target.DeviceID, strings.Join(errs, "; "))
 	}
+	if target.AttributeDomain != "" {
+		if err := validateToken("attribute domain", target.AttributeDomain); err != nil {
+			return err
+		}
+	}
+	if target.DeviceType != "" {
+		if err := validateToken("device type", target.DeviceType); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -137,21 +154,29 @@ func ExactSelector(target Target) (string, error) {
 	if err := ValidateTarget(target); err != nil {
 		return "", err
 	}
+	domain := target.AttributeDomain
+	if domain == "" {
+		domain = AttributeDomain
+	}
+	deviceType := target.DeviceType
+	if deviceType == "" {
+		deviceType = DefaultDeviceType
+	}
 	parts := []string{
 		"device.driver == " + strconv.Quote(target.DriverName),
-		attributeEquals("type", "fake-gpu"),
-		attributeEquals("node", target.Node),
-		attributeEquals("device_id", target.DeviceID),
-		attributeEquals("card_id", target.CardID),
+		attributeEquals(domain, "type", deviceType),
+		attributeEquals(domain, "node", target.Node),
+		attributeEquals(domain, "device_id", target.DeviceID),
+		attributeEquals(domain, "card_id", target.CardID),
 	}
 	if target.PartitionID != "" {
-		parts = append(parts, attributeEquals("partition_id", target.PartitionID))
+		parts = append(parts, attributeEquals(domain, "partition_id", target.PartitionID))
 	}
 	return strings.Join(parts, " && "), nil
 }
 
-func attributeEquals(name, value string) string {
-	return "device.attributes[" + strconv.Quote(AttributeDomain) + "][" + strconv.Quote(name) + "] == " + strconv.Quote(value)
+func attributeEquals(domain, name, value string) string {
+	return "device.attributes[" + strconv.Quote(domain) + "][" + strconv.Quote(name) + "] == " + strconv.Quote(value)
 }
 
 // BuildResourceClaim builds the v1 ResourceClaim with an exact device request
@@ -208,6 +233,9 @@ type PodOptions struct {
 	Image       string
 	Command     []string
 	Tolerations []corev1.Toleration
+	// ActiveDeadlineSeconds enforces the managed workload's hard end so an
+	// active device is released after the reserved interval.
+	ActiveDeadlineSeconds *int64
 }
 
 // BuildPod builds a single-container Pod that consumes the exact ResourceClaim.
@@ -233,6 +261,12 @@ func BuildPod(target Target, opts PodOptions) (*corev1.Pod, error) {
 	if len(annotations) > 0 {
 		podAnnotations = annotations
 	}
+	runAsNonRoot := true
+	runAsUser := int64(65532)
+	runAsGroup := int64(65532)
+	allowPrivilegeEscalation := false
+	readOnlyRootFilesystem := true
+	automount := false
 	pod := &corev1.Pod{
 		TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Pod"},
 		ObjectMeta: metav1.ObjectMeta{
@@ -241,8 +275,19 @@ func BuildPod(target Target, opts PodOptions) (*corev1.Pod, error) {
 			Annotations: podAnnotations,
 		},
 		Spec: corev1.PodSpec{
-			RestartPolicy: corev1.RestartPolicyNever,
-			Tolerations:   append([]corev1.Toleration(nil), opts.Tolerations...),
+			RestartPolicy:                corev1.RestartPolicyNever,
+			AutomountServiceAccountToken: &automount,
+			SecurityContext: &corev1.PodSecurityContext{
+				RunAsNonRoot: &runAsNonRoot,
+				RunAsUser:    &runAsUser,
+				RunAsGroup:   &runAsGroup,
+				FSGroup:      &runAsGroup,
+				SeccompProfile: &corev1.SeccompProfile{
+					Type: corev1.SeccompProfileTypeRuntimeDefault,
+				},
+			},
+			Tolerations:           append([]corev1.Toleration(nil), opts.Tolerations...),
+			ActiveDeadlineSeconds: opts.ActiveDeadlineSeconds,
 			ResourceClaims: []corev1.PodResourceClaim{{
 				Name:              "gpu",
 				ResourceClaimName: &claimName,
@@ -251,6 +296,12 @@ func BuildPod(target Target, opts PodOptions) (*corev1.Pod, error) {
 				Name:    "workload",
 				Image:   opts.Image,
 				Command: append([]string(nil), opts.Command...),
+				SecurityContext: &corev1.SecurityContext{
+					AllowPrivilegeEscalation: &allowPrivilegeEscalation,
+					ReadOnlyRootFilesystem:   &readOnlyRootFilesystem,
+					Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+					SeccompProfile:           &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
+				},
 				Resources: corev1.ResourceRequirements{
 					Claims: []corev1.ResourceClaim{{Name: "gpu"}},
 				},
@@ -323,6 +374,8 @@ type Preallocator struct {
 	Pods            PodClient
 	DriverName      string
 	DeviceClassName string
+	AttributeDomain string
+	DeviceType      string
 }
 
 // Result reports the committed lease, claim, optional pod, and placement plan.
@@ -379,6 +432,7 @@ func (p *Preallocator) Preallocate(ctx context.Context, req Request, inputs Plac
 		Node: plan.Placement.Node, PoolID: plan.PoolID, CardID: plan.Placement.CardID,
 		DeviceID: plan.DeviceID, PartitionID: plan.PartitionID,
 		AllocationID: req.ID, RequestedSlices: req.Pod.Slices, RequestedMemoryMiB: req.Pod.MemoryMiB,
+		AttributeDomain: p.AttributeDomain, DeviceType: p.DeviceType,
 	}
 	duration := req.DurationMillis
 	if duration == 0 {
@@ -389,7 +443,7 @@ func (p *Preallocator) Preallocate(ctx context.Context, req Request, inputs Plac
 		scheduledStart = req.EarliestStartMillis
 		scheduledEnd = scheduledStart + duration
 	}
-	return p.preallocateTarget(ctx, req, target, duration, scheduledStart, scheduledEnd, p.Pods != nil, "placement", plan)
+	return p.preallocateTarget(ctx, req, target, duration, scheduledStart, scheduledEnd, inputs.NowMillis+duration, p.Pods != nil, "placement", plan)
 }
 
 func validateRequest(req Request) error {
@@ -508,7 +562,17 @@ func podsMatch(existing, want *corev1.Pod) bool {
 	if *a.ResourceClaimName != *b.ResourceClaimName {
 		return false
 	}
-	return wantedAnnotationsMatch(existing.Annotations, want.Annotations)
+	// A user-created Pod may reference the preallocated claim. It must carry
+	// the allocation-id annotation, while the lease-id annotation is optional
+	// on the Pod (the claim carries the authoritative binding).
+	if existing.Annotations[AnnotationAllocationID] != want.Annotations[AnnotationAllocationID] {
+		return false
+	}
+	if existingLease := existing.Annotations[AnnotationLeaseID]; existingLease != "" &&
+		want.Annotations[AnnotationLeaseID] != "" && existingLease != want.Annotations[AnnotationLeaseID] {
+		return false
+	}
+	return true
 }
 
 // DefaultClaimName derives a deterministic DNS-subdomain claim name from a

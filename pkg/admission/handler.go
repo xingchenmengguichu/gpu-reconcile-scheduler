@@ -680,17 +680,19 @@ func (h *Handler) admitRequest(w http.ResponseWriter, r *http.Request, reserve b
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	// Replays must be allowed after the original scheduled window has passed;
+	// the strict "not in the past" check runs only for new creates after the
+	// idempotent replay lookup below.
 	if req.ScheduledStartMillis < 0 || req.ScheduledEndMillis < 0 ||
-		(req.ScheduledEndMillis > 0 && (req.ScheduledEndMillis < req.ScheduledStartMillis || req.ScheduledStartMillis < now)) {
+		(req.ScheduledEndMillis > 0 && req.ScheduledEndMillis < req.ScheduledStartMillis) {
 		message := "invalid scheduled_start_millis/scheduled_end_millis window"
 		h.rejectAdmit(now, method, identity, req, req.CardID, req.Node, message)
 		writeError(w, http.StatusBadRequest, message)
 		return
 	}
-	if req.HardEndMillis < 0 || (req.HardEndMillis > 0 &&
-		(req.HardEndMillis < now ||
-			(req.ScheduledStartMillis > 0 && req.HardEndMillis < req.ScheduledStartMillis) ||
-			(req.ScheduledEndMillis > 0 && req.HardEndMillis < req.ScheduledEndMillis))) {
+	if req.HardEndMillis < 0 ||
+		(req.ScheduledStartMillis > 0 && req.HardEndMillis > 0 && req.HardEndMillis < req.ScheduledStartMillis) ||
+		(req.ScheduledEndMillis > 0 && req.HardEndMillis > 0 && req.HardEndMillis < req.ScheduledEndMillis) {
 		message := "invalid hard_end_millis"
 		h.rejectAdmit(now, method, identity, req, req.CardID, req.Node, message)
 		writeError(w, http.StatusBadRequest, message)
@@ -775,6 +777,18 @@ func (h *Handler) admitRequest(w http.ResponseWriter, r *http.Request, reserve b
 		}
 	}
 	if !replayedEarly {
+		if req.ScheduledEndMillis > 0 && req.ScheduledStartMillis < now {
+			message := "invalid scheduled_start_millis/scheduled_end_millis window"
+			h.rejectAdmit(now, method, identity, req, req.CardID, req.Node, message)
+			writeError(w, http.StatusBadRequest, message)
+			return
+		}
+		if req.HardEndMillis > 0 && req.HardEndMillis < now {
+			message := "invalid hard_end_millis"
+			h.rejectAdmit(now, method, identity, req, req.CardID, req.Node, message)
+			writeError(w, http.StatusBadRequest, message)
+			return
+		}
 		if status, message := h.validateDeviceBinding(now, card, toPod(req.Pod), req.DeviceID, req.PartitionID); status != 0 {
 			h.rejectAdmit(now, method, identity, req, card.ID, card.Node, message)
 			writeError(w, status, message)
