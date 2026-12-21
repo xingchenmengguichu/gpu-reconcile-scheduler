@@ -1,8 +1,11 @@
 # Contract model v4: bounded audit-gap refinement models
 
-> Status: pre-registered model specification; last updated: 2026-12-21.
-> This change adds only the runner, models, tests, and this README. No CSV or
-> sidecar is generated or committed in `experiments/contract-model-v4/data/`.
+> Status: recorded; last updated: 2026-12-22.
+>
+> Frozen CSV: `experiments/contract-model-v4/data/contract-model-v4.csv` with
+> repeat and clean `artifactmeta/v1` sidecars. Recorded SHA-256:
+> `1a10f4a12592b3d9e8c090f4530c3e69a3c04678ac0eadca886adae64277f4e0`
+> (62 data rows + header; repeat bytes identical).
 
 This directory contains dependency-free bounded transition models for strict
 reconciliation-contract rules identified as v2/v3 audit gaps. It is a
@@ -197,20 +200,19 @@ maximum shortest-path depth among discovered states.
   etcd failover/stale-writer checks, and fair-progress fairness assumptions and
   terminal path.
 
-## Reproduce (temporary output only)
+## Reproduce
 
 ```bash
-go run ./experiments/contract-model-v4 -out /tmp/contract-model-v4.csv
-go run ./experiments/contract-model-v4 -out /tmp/contract-model-v4-repeat.csv
-cmp /tmp/contract-model-v4.csv /tmp/contract-model-v4-repeat.csv
-sha256sum /tmp/contract-model-v4.csv /tmp/contract-model-v4-repeat.csv
+go run ./experiments/contract-model-v4 -out experiments/contract-model-v4/data/contract-model-v4.csv
+go run ./experiments/contract-model-v4 -out experiments/contract-model-v4/data/contract-model-v4-repeat.csv
+sha256sum experiments/contract-model-v4/data/contract-model-v4.csv experiments/contract-model-v4/data/contract-model-v4-repeat.csv
 go test -race -count=1 ./experiments/contract-model-v4
 go vet ./experiments/contract-model-v4
+bash hack/verify-evidence-repro.sh
 ```
 
-Do not write these runs into `experiments/contract-model-v4/data/` until the
-main session freezes a clean-commit artifact and adds any required pin/hash
-test. This pre-registration intentionally carries no frozen CSV hash.
+The frozen CSV/repeat/sidecars were generated from clean commit
+`ed53248100a5f737f95b2dcd668210b793db8ec7`; `frozen_test.go` pins the SHA-256.
 
 ## Limits and negative-result rules
 
@@ -226,5 +228,5 @@ test. This pre-registration intentionally carries no frozen CSV hash.
 - If a contract arm violates or a mutant is missed, report that hypothesis as
   failed and fix the model or arm; do not edit counters or bounds after seeing
   data to hide the result.
-- No data or sidecar files, no production-code changes, and no modifications
-  to frozen v2/v3 artifacts are part of this change.
+- The frozen v2/v3 artifacts are unchanged; these v4 models add corrected
+  abstractions rather than retroactively rewriting historical results.

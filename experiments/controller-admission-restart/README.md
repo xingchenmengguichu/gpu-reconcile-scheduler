@@ -13,6 +13,10 @@ This experiment joins two previously separate local surfaces:
 while [admission-load](../admission-load/README.md) and
 [admission-restart](../admission-restart/README.md) exercise real HTTP/journal
 without the reservation controller.
+Frozen CSV SHA-256:
+`aae5f240d379ec063f3e05d7e4e24d518dc29c42fec8b24e915623ae6f855d77`
+(15 data rows + header; repeat identical; clean sidecars from source commit
+`ed53248100a5f737f95b2dcd668210b793db8ec7`).
 
 ## Fixed inputs
 

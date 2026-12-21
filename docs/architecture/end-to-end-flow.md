@@ -161,6 +161,16 @@ Post-audit waves (2026-12-19):
   deterministic evidence, the top-level experiment inventory/byte-reproduction
   closure, and local multi-replica etcd Helm rendering plus real-etcd
   failover/backup drills; these remain local/fixture evidence.
+- [ADR 0023](../adr/0023-contract-refinement-and-atomic-enforcement.md)
+  closes audit-found concrete contract gaps in the same local flow: independent
+  declared/measured overlay clocks, restore live-conflict validation, atomic
+  activation/device revalidation under the store writer lock, DRA stale-device
+  blocking until release, immediate strict-policy persistence, replay evidence
+  matching, structural pending reclaim, and strict config validation. Evidence:
+  [proof-obligations.md](../architecture/proof-obligations.md),
+  [contract-model-v4](../../evidence/contract-model-v4.md),
+  [contract-refinement](../../evidence/contract-refinement.md), and
+  [controller-admission-restart](../../evidence/controller-admission-restart.md).
 - Still open: framework-runtime/custom-scheduler conformance, real deployment
   and conformance of the placement/lease controllers, and owner-gated real
   SMTP/GPU/MIG/cluster/etcd evidence. G-106 remains in progress pending those

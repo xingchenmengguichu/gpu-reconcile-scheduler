@@ -14,7 +14,11 @@
 
 These assumptions are environment obligations. A deployment that does not
 provide them is outside the stated contract; a local test that assumes them
-must say so.
+must say so. IDs A1–A7 below are ledger-local refinements of the formal-contract
+assumptions: A1 refines Clock (formal A2), A2 refines Measurement (formal A3),
+A3 refines evidence honesty (formal A6), A4 refines exact-device identity
+(formal A5), A5 refines Authority (formal A1), A6 refines Progress (formal A4),
+and A7 records the bounded-model boundary (formal §5–6).
 
 | ID | Assumption | Where it is used | Failure boundary |
 |---|---|---|---|
@@ -86,6 +90,6 @@ must say so.
 
 ```bash
 go test -race -count=1 ./pkg/lease ./pkg/admission ./pkg/dra ./pkg/extender ./experiments/contract-model-v4 ./experiments/contract-refinement
-go run ./experiments/contract-model-v4 -out /tmp/contract-model-v4.csv
-go run ./experiments/contract-refinement -out /tmp/contract-refinement.csv
+go run ./experiments/contract-model-v4 -out experiments/contract-model-v4/data/contract-model-v4.csv
+go run ./experiments/contract-refinement -out experiments/contract-refinement/data/contract-refinement.csv
 ```

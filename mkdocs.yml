@@ -60,6 +60,7 @@ nav:
       - "Architecture overview": docs/architecture/overview.md
       - "Persistence and HA boundary": docs/architecture/persistence-ha.md
       - "PreFilter and card-source boundary": docs/architecture/prefilter-boundary.md
+      - "Proof obligations and assumptions": docs/architecture/proof-obligations.md
       - "Queue and quota boundary": docs/architecture/quota-boundary.md
       - "Repository layout": docs/architecture/repository-layout.md
       - "Requirements and design traceability": docs/architecture/requirements-traceability.md
@@ -136,6 +137,7 @@ nav:
           - "0020: Opt-in enforcement refinements: terminal evidence, binding-time validity, hold-safe planning, and model v2": docs/adr/0020-contract-enforcement-refinements-and-model-v2.md
           - "0021: Strict-enforcement production integration, durable policy, measured slice accounting, and deployment/provenance closure": docs/adr/0021-strict-enforcement-production-integration.md
           - "0022: Local etcd HA rendering and drills, provider-profile/CDI fixtures, and experiment provenance closure": docs/adr/0022-local-ha-provider-profile-and-experiment-closure.md
+          - "0023: Contract refinement, atomic activation, and concrete-model closure": docs/adr/0023-contract-refinement-and-atomic-enforcement.md
           - "Architecture decisions": docs/adr/README.md
           - "NNNN: Short decision title": docs/adr/template.md
   - Evidence:
@@ -149,6 +151,9 @@ nav:
       - "Contract model: bounded transition system and negative controls": evidence/contract-model.md
       - "Contract model v2: production-refined bounded model": evidence/contract-model-v2.md
       - "Contract model v3: strict-refinement bounded checks": evidence/contract-model-v3.md
+      - "Contract model v4: bounded audit-gap refinement models": evidence/contract-model-v4.md
+      - "Contract refinement: concrete API traces against abstract labels": evidence/contract-refinement.md
+      - "Reservation controller + real admission HTTP/journal restart": evidence/controller-admission-restart.md
       - "Reservation controller-loop: real reconcile loop with fake clients": evidence/controller-loop.md
       - "Reservation controller-progress: bounded queue progress": evidence/controller-progress.md
       - "Deadline and queue ordering policy": evidence/deadline-queue.md

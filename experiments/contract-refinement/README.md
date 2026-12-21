@@ -10,6 +10,10 @@ terminal evidence, and activation-window bounds?
 
 This is a deterministic concrete-to-abstract refinement matrix over real
 exported packages. It is not production model checking and not a machine proof.
+Frozen CSV SHA-256:
+`fbff540fce2b6e4a47b7b70ac7dbcbbaa64ccfbf5fd801f3ab9357dd22185580`
+(10 data rows + header; repeat identical; clean sidecars from source commit
+`ed53248100a5f737f95b2dcd668210b793db8ec7`).
 
 ## Fixed inputs
 
