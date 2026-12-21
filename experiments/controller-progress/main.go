@@ -107,7 +107,7 @@ func runScenario(scenario, arm string, seed int64) (row, error) {
 	if err != nil {
 		return row{}, err
 	}
-	defer os.RemoveAll(dir)
+	defer func() { _ = os.RemoveAll(dir) }()
 	path := filepath.Join(dir, "reservations.json")
 	q, err := reservation.NewQueue(path)
 	if err != nil {

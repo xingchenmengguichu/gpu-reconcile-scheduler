@@ -101,7 +101,7 @@ func runScenario(scenario, arm string, seed int64) (row, error) {
 	if err != nil {
 		return row{}, err
 	}
-	defer os.RemoveAll(dir)
+	defer func() { _ = os.RemoveAll(dir) }()
 	store, err := lease.OpenStore(filepath.Join(dir, "leases.json"))
 	if err != nil {
 		return row{}, err
