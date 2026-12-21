@@ -232,3 +232,47 @@ func TestDenseRepeatArtifactsHaveSidecars(t *testing.T) {
 		}
 	}
 }
+
+// TestRefinementExperimentArtifactsHaveCleanSidecars requires every CSV in the
+// refinement-wave experiment directories to have a clean artifactmeta sidecar.
+// Historical experiment directories outside this list keep their existing
+// allowlists and are not retroactively annotated.
+func TestRefinementExperimentArtifactsHaveCleanSidecars(t *testing.T) {
+	root := repoRoot(t)
+	dirs := []string{
+		"deadline-queue", "duration-fairness", "hold-safe", "integrated-stress",
+		"lifecycle-evidence", "telemetry-queue", "binding-freshness",
+		"contract-model-v2", "slice-accounting", "lease-identity",
+		"controller-progress", "strict-hard-end", "contract-model-v3",
+	}
+	found := 0
+	for _, dir := range dirs {
+		dataDir := filepath.Join(root, "experiments", dir, "data")
+		entries, err := os.ReadDir(dataDir)
+		if err != nil {
+			if os.IsNotExist(err) {
+				continue
+			}
+			t.Fatal(err)
+		}
+		for _, entry := range entries {
+			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".csv") {
+				continue
+			}
+			found++
+			rel := filepath.ToSlash(filepath.Join("experiments", dir, "data", entry.Name()))
+			sidecarPath := filepath.Join(dataDir, entry.Name()+".meta.json")
+			if _, err := os.Stat(sidecarPath); err != nil {
+				t.Errorf("%s is missing clean sidecar %s.meta.json: %v", rel, rel, err)
+				continue
+			}
+			values := readArtifactSidecarStrict(t, sidecarPath)
+			if values["working_tree_state"] != "clean" {
+				t.Errorf("%s: working_tree_state = %q, want clean", rel, values["working_tree_state"])
+			}
+		}
+	}
+	if found == 0 {
+		t.Fatal("no refinement-wave experiment CSVs found to verify")
+	}
+}

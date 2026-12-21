@@ -18,6 +18,10 @@ const ReasonInsufficientAfterPreemption = "insufficient_after_preemption"
 // the future.
 const ReasonStale = reconcile.ReasonStale
 
+// ReasonDeclaredStale is returned when the declared-channel sample is missing,
+// old, or from the future while declared freshness is enabled.
+const ReasonDeclaredStale = reconcile.ReasonDeclaredStale
+
 // ReasonWouldFailGate is returned when the selected victims free enough raw
 // memory but the reconciliation gate would still reject the result.
 const ReasonWouldFailGate = "would_fail_gate"
@@ -123,7 +127,8 @@ func validProtection(protection Protection) bool {
 // minimum runtime is requested. Zero/zero preserves the legacy no-check path.
 func validRequestClocks(req Request) bool {
 	if req.NowMillis < 0 || req.MinRuntimeMillis < 0 ||
-		req.Gate.MarginMiB < 0 || req.Gate.MaxAgeMillis < 0 || req.Gate.NowMillis < 0 {
+		req.Gate.MarginMiB < 0 || req.Gate.MaxAgeMillis < 0 || req.Gate.NowMillis < 0 ||
+		req.Gate.DeclaredMaxAgeMillis < 0 {
 		return false
 	}
 	if req.MinRuntimeMillis > 0 && req.NowMillis <= 0 {
@@ -218,6 +223,14 @@ func Plan(req Request) VictimPlan {
 				req.Card.MeasuredAtMillis <= 0 ||
 				req.Gate.NowMillis-req.Card.MeasuredAtMillis > req.Gate.MaxAgeMillis {
 				return VictimPlan{Feasible: false, Reason: ReasonStale}
+			}
+		}
+		if req.Gate.DeclaredMaxAgeMillis > 0 {
+			if req.Gate.NowMillis <= 0 ||
+				req.Card.DeclaredSampledAtMillis <= 0 ||
+				req.Card.DeclaredSampledAtMillis > req.Gate.NowMillis ||
+				req.Gate.NowMillis-req.Card.DeclaredSampledAtMillis > req.Gate.DeclaredMaxAgeMillis {
+				return VictimPlan{Feasible: false, Reason: ReasonDeclaredStale}
 			}
 		}
 	}

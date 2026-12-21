@@ -1,0 +1,84 @@
+# Experiment inventory
+
+This directory contains the pre-registered, deterministic local studies,
+reference scenarios, and environment-gated harnesses used by the repository.
+It is an inventory, not a second results page: each entry links its own README
+and the matching page under `evidence/`.
+
+## Reproduction classes
+
+| Class | Meaning | Byte reproduction |
+|---|---|---|
+| `byte-repro` | Pure local deterministic runner with frozen checked-in CSV output(s). | Required by `hack/verify-evidence-repro.sh`. |
+| `timing` | Loopback concurrency or latency measurements; timings and host metadata vary. | Shape/criteria tests only; excluded from byte comparison. |
+| `live-cluster` | Runs against a local kind/k3s cluster and optionally a real GPU. | CI transcript/evidence only; excluded. |
+| `host-measurement` | Records host `nvidia-smi` samples on a real card. | Evidence/hash only; excluded. |
+| `input-cli` | Offline what-if tool driven by caller-supplied JSONL/CSV input. | Excluded; no frozen experiment grid. |
+| `reference-scenario` | Small simulator demo tied to `make demo`; not a matrix. | Pinned demo output, not a dataset. |
+| `owner-gated` | Harness/protocol exists but execution needs an approved environment. | Not run in this repository. |
+
+New deterministic experiment directories must contain frozen CSV output(s),
+byte-identical repeat output(s), and clean `artifactmeta/v1` sidecars. Older
+frozen artifacts are not retroactively annotated; their missing or historical
+sidecars are classified explicitly by `test/provenance`.
+
+## Inventory
+
+| Experiment | Runner / command | Frozen outputs | Reproduce script | Evidence | Class |
+|---|---|---|---|---|---|
+| [admission-load](admission-load/README.md) | `go run ./experiments/admission-load` | two timing runs | excluded | [admission-load.md](../evidence/admission-load.md) | timing |
+| [admission-restart](admission-restart/README.md) | `go run ./experiments/admission-restart` | two timing runs | excluded | [admission-restart.md](../evidence/admission-restart.md) | timing |
+| [binding-freshness](binding-freshness/README.md) | `go run ./experiments/binding-freshness` | CSV + repeat | yes | [binding-freshness.md](../evidence/binding-freshness.md) | byte-repro |
+| [comparison-matrix](comparison-matrix/README.md) | `go run ./experiments/comparison-matrix` | raw + summary | yes | [comparison-matrix.md](../evidence/comparison-matrix.md) | byte-repro |
+| [contract-model](contract-model/README.md) | `go run ./experiments/contract-model` | CSV | yes | [contract-model.md](../evidence/contract-model.md) | byte-repro |
+| [contract-model-v2](contract-model-v2/README.md) | `go run ./experiments/contract-model-v2` | CSV + repeat | yes | [contract-model-v2.md](../evidence/contract-model-v2.md) | byte-repro |
+| [contract-model-v3](contract-model-v3/README.md) | `go run ./experiments/contract-model-v3` | CSV + repeat | yes | [contract-model-v3.md](../evidence/contract-model-v3.md) | byte-repro |
+| [controller-loop](controller-loop/README.md) | `cd plugins/kube-scheduler && CONTROLLER_LOOP_OUT=experiments/controller-loop/data/controller-loop.csv go test -run '^TestControllerLoopMatrix$' ./cmd/reservation-controller` | CSV + repeat | yes | [controller-loop.md](../evidence/controller-loop.md) | byte-repro |
+| [controller-progress](controller-progress/README.md) | `go run ./experiments/controller-progress` | CSV + repeat | yes | [controller-progress.md](../evidence/controller-progress.md) | byte-repro |
+| [deadline-queue](deadline-queue/README.md) | `go run ./experiments/deadline-queue` | CSV + repeat | yes | [deadline-queue.md](../evidence/deadline-queue.md) | byte-repro |
+| [dense-capacity](dense-capacity/README.md) | `go run ./experiments/dense-capacity` | CSV + repeat | yes | [dense-capacity.md](../evidence/dense-capacity.md) | byte-repro |
+| [dense-sensitivity](dense-sensitivity/README.md) | `go run ./experiments/dense-sensitivity` | CSV + repeat | yes | [dense-sensitivity.md](../evidence/dense-sensitivity.md) | byte-repro |
+| [duration-fairness](duration-fairness/README.md) | `go run ./experiments/duration-fairness` | raw + summary | yes | [duration-fairness.md](../evidence/duration-fairness.md) | byte-repro |
+| [eviction-smoke](eviction-smoke/README.md) | `bash test/e2e/kind/eviction.sh` | none | CI kind run | [eviction-kind.md](../evidence/eviction-kind.md) | live-cluster |
+| [gap-sweep](gap-sweep/README.md) | `go run ./experiments/gap-sweep` | CSV + repeat | yes | [gap-sweep.md](../evidence/gap-sweep.md) | byte-repro |
+| [gate-sensitivity](gate-sensitivity/README.md) | `go run ./experiments/gate-sensitivity` | staleness + weights | yes | [gate-sensitivity.md](../evidence/gate-sensitivity.md) | byte-repro |
+| [governance-ledger](governance-ledger/README.md) | `go run ./cmd/gpu-reconcile-scheduler sim -scenario ledger` | none | demo pin | [governance-ledger.md](../evidence/governance-ledger.md) | reference-scenario |
+| [hold-safe](hold-safe/README.md) | `go run ./experiments/hold-safe` | CSV + repeat | yes | [hold-safe.md](../evidence/hold-safe.md) | byte-repro |
+| [integrated-stress](integrated-stress/README.md) | `go run ./experiments/integrated-stress` | CSV + repeat | yes | [integrated-stress.md](../evidence/integrated-stress.md) | byte-repro |
+| [interference-placement](interference-placement/README.md) | `go run ./cmd/gpu-reconcile-scheduler sim -scenario interference` | none | demo pin | [interference-placement.md](../evidence/interference-placement.md) | reference-scenario |
+| [k3s-gpu-smoke](k3s-gpu-smoke/README.md) | `bash experiments/k3s-gpu-smoke/run.sh` | host CSV | evidence hash | [k3s-gpu-smoke.md](../evidence/k3s-gpu-smoke.md) | host-measurement |
+| [lease-identity](lease-identity/README.md) | `go run ./experiments/lease-identity` | CSV + repeat | yes | [lease-identity.md](../evidence/lease-identity.md) | byte-repro |
+| [lease-reclaim](lease-reclaim/README.md) | `go run ./cmd/gpu-reconcile-scheduler sim -scenario reclaim` | none | demo pin | [idle-reclaim.md](../evidence/idle-reclaim.md) | reference-scenario |
+| [ledger-wiring](ledger-wiring/README.md) | `go run ./experiments/ledger-wiring` | raw + summary | yes | [ledger-wiring.md](../evidence/ledger-wiring.md) | byte-repro |
+| [lifecycle-evidence](lifecycle-evidence/README.md) | `go run ./experiments/lifecycle-evidence` | CSV + repeat | yes | [lifecycle-evidence.md](../evidence/lifecycle-evidence.md) | byte-repro |
+| [provider-profile-cdi](provider-profile-cdi/README.md) | `go run ./experiments/provider-profile-cdi` | CSV + repeat | yes | [provider-profile-cdi.md](../evidence/provider-profile-cdi.md) | byte-repro |
+| [real-gap-anchor](real-gap-anchor/README.md) | `python experiments/real-gap-anchor/measure.py` | host CSVs | evidence hash | [real-gap-anchor.md](../evidence/real-gap-anchor.md), [remeasurement](../evidence/real-gap-remeasurement.md) | host-measurement |
+| [reconcile-gate](reconcile-gate/README.md) | `go run ./cmd/gpu-reconcile-scheduler sim -scenario reconcile` | none | demo pin | [reconcile-gate.md](../evidence/reconcile-gate.md) | reference-scenario |
+| [recovery-comparison](recovery-comparison/README.md) | `go run ./experiments/recovery-comparison` | CSV + repeat | yes | [recovery-comparison.md](../evidence/recovery-comparison.md) | byte-repro |
+| [reservation-ablation](reservation-ablation/README.md) | `go run ./experiments/reservation-ablation` | summary + runs + reclaim | yes | [reservation-ablation.md](../evidence/reservation-ablation.md) | byte-repro |
+| [scale-10k](scale-10k/README.md) | `go run ./experiments/scale-10k -run 1` | trace + timing latency | trace only | [scale-10k.md](../evidence/scale-10k.md) | byte-repro + timing |
+| [shadow-policy](shadow-policy/README.md) | `go run ./experiments/shadow-policy` | none | excluded | — | input-cli |
+| [slice-accounting](slice-accounting/README.md) | `go run ./experiments/slice-accounting` | CSV + repeat | yes | [slice-accounting.md](../evidence/slice-accounting.md) | byte-repro |
+| [slice-accounting-e2e](slice-accounting-e2e/README.md) | `go run ./experiments/slice-accounting-e2e` | CSV + repeat | yes | [slice-accounting-e2e.md](../evidence/slice-accounting-e2e.md) | byte-repro |
+| [small-pod-anchor](small-pod-anchor/README.md) | `python experiments/small-pod-anchor/measure_many.py` | host CSV | evidence hash | [small-pod-anchor.md](../evidence/small-pod-anchor.md) | host-measurement |
+| [strict-hard-end](strict-hard-end/README.md) | `go run ./experiments/strict-hard-end` | CSV + repeat | yes | [strict-hard-end.md](../evidence/strict-hard-end.md) | byte-repro |
+| [telemetry-noise](telemetry-noise/README.md) | `go run ./experiments/telemetry-noise -run 1` | CSV + repeat | yes | [telemetry-noise.md](../evidence/telemetry-noise.md) | byte-repro |
+| [telemetry-queue](telemetry-queue/README.md) | `go run ./experiments/telemetry-queue` | CSV + repeat | yes | [telemetry-queue.md](../evidence/telemetry-queue.md) | byte-repro |
+| [upstream-comparison](upstream-comparison/README.md) | manifest protocol / runbook | none | not run | — | owner-gated |
+
+`experiments/internal` contains shared provenance/schema helpers, not an
+experiment.
+
+## Provenance rules
+
+- `artifactmeta/v1` sidecars record the source commit, command, environment,
+  artifact SHA-256, and working-tree state. New deterministic artifacts must be
+  generated from a clean commit and carry `working_tree_state: clean`.
+- Historical frozen artifacts keep their original bytes; older missing or
+  dirty/sidecar records are preserved as history and covered by the explicit
+  allowlist test in `test/provenance`, not rewritten.
+- `hack/verify-evidence-repro.sh` writes only to a temporary directory and
+  compares every byte-repro artifact with the checked-in frozen file.
+- Timing, live-cluster, host-measurement, input-driven, and owner-gated rows
+  are excluded from byte comparison and must state their actual run evidence
+  and boundary in the matching evidence page.

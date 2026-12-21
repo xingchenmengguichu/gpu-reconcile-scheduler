@@ -1,0 +1,13 @@
+arm,lease_state,seed,now_millis,hard_end_millis,horizon_millis,booked,start_millis,end_millis,wait_millis,premature_reuse,rejected,reason,oracle_violation,verdict
+legacy_projection,active_no_terminal_evidence,1000,1000,2000,10000,true,2000,2500,1000,1,0,,0,pass
+legacy_projection,active_no_terminal_evidence,1200,1200,2000,10000,true,2000,2500,800,1,0,,0,pass
+legacy_projection,active_no_terminal_evidence,1400,1400,2000,10000,true,2000,2500,600,1,0,,0,pass
+legacy_projection,terminal_released,1000,1000,2000,10000,true,1000,1500,0,0,0,,0,pass
+legacy_projection,terminal_released,1200,1200,2000,10000,true,1200,1700,0,0,0,,0,pass
+legacy_projection,terminal_released,1400,1400,2000,10000,true,1400,1900,0,0,0,,0,pass
+strict_hard_end,active_no_terminal_evidence,1000,1000,2000,10000,false,0,0,0,0,1,"reservation ""incoming"": placement: no capacity within the search horizon",0,pass
+strict_hard_end,active_no_terminal_evidence,1200,1200,2000,10000,false,0,0,0,0,1,"reservation ""incoming"": placement: no capacity within the search horizon",0,pass
+strict_hard_end,active_no_terminal_evidence,1400,1400,2000,10000,false,0,0,0,0,1,"reservation ""incoming"": placement: no capacity within the search horizon",0,pass
+strict_hard_end,terminal_released,1000,1000,2000,10000,true,1000,1500,0,0,0,,0,pass
+strict_hard_end,terminal_released,1200,1200,2000,10000,true,1200,1700,0,0,0,,0,pass
+strict_hard_end,terminal_released,1400,1400,2000,10000,true,1400,1900,0,0,0,,0,pass

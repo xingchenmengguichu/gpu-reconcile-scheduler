@@ -1,0 +1,14 @@
+{
+  "schema": "artifactmeta/v1",
+  "artifact_path": "experiments/telemetry-queue/data/telemetry-queue.csv",
+  "artifact_sha256": "d58990deca35f2b88eeb8c3562d2806ab8caa23de1071c91620ff494f973049e",
+  "source_commit": "6dc9f130fb88c247dcc36a44c82ad9b8c1aa8df5",
+  "working_tree_state": "clean",
+  "generated_at": "2026-12-21T06:23:53Z",
+  "command": "go run ./experiments/telemetry-queue -out experiments/telemetry-queue/data/telemetry-queue.csv",
+  "runner": "experiments/telemetry-queue",
+  "go_version": "go1.27.5",
+  "goos": "windows",
+  "goarch": "amd64",
+  "cpu": "Intel64 Family 6 Model 186 Stepping 2, GenuineIntel"
+}

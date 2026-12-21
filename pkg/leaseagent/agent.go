@@ -14,8 +14,14 @@ import (
 	"strconv"
 	"sync"
 
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/lease"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 )
+
+// ReasonDeviceReleaseUnconfirmed is the blocked-action reason emitted when
+// strict terminal evidence is enabled and a device-bound lease has no
+// device-release observation yet.
+const ReasonDeviceReleaseUnconfirmed = "device_release_unconfirmed"
 
 // PodPhase is the observed pod lifecycle phase relevant to a lease. PodMissing
 // means the controller has no observation for the pod UID, not that the pod was
@@ -58,6 +64,12 @@ type Action struct {
 	PodUID    string
 	RequestID string
 	Reason    string
+	// Evidence carries structured PodGone/DeviceReleased proof for terminal
+	// transitions in strict mode. Nil preserves the legacy request-only path.
+	Evidence *lease.TerminalEvidence
+	// BlockedReason is non-empty when strict evidence is missing; callers must
+	// not execute the action and should keep it pending until evidence arrives.
+	BlockedReason string
 }
 
 // Policy bounds heartbeat cadence, missing-pod grace, and retry backoff.
@@ -66,6 +78,11 @@ type Policy struct {
 	MissingGraceMillis      int64
 	RetryBaseMillis         int64
 	RetryMaxMillis          int64
+	// RequireTerminalEvidence opts into emitting structured release evidence on
+	// terminal actions for active leases and blocking device-bound leases until
+	// an injected device-release observer confirms release. Default false keeps
+	// the legacy request-only behavior exactly.
+	RequireTerminalEvidence bool
 }
 
 const (
@@ -111,11 +128,35 @@ type pendingAction struct {
 // Agent tracks missing-pod grace, heartbeat cadence, and retry backoff for one
 // controller instance. It is safe for concurrent Plan/Resolve calls.
 type Agent struct {
-	mu            sync.Mutex
-	policy        Policy
-	missingSince  map[string]int64
-	lastHeartbeat map[string]int64
-	pending       map[string]*pendingAction
+	mu                    sync.Mutex
+	policy                Policy
+	missingSince          map[string]int64
+	lastHeartbeat         map[string]int64
+	pending               map[string]*pendingAction
+	deviceReleaseObserver func(model.Lease) bool
+}
+
+// SetDeviceReleaseObserver injects the explicit device-release observation
+// used by strict terminal-evidence mode. It is called with the live lease and
+// must only return true after an independent device/claim release succeeded;
+// nil keeps every device-bound lease blocked.
+func (a *Agent) SetDeviceReleaseObserver(observer func(model.Lease) bool) {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.deviceReleaseObserver = observer
+}
+
+// RequireTerminalEvidence reports whether strict evidence mode is enabled.
+func (a *Agent) RequireTerminalEvidence() bool {
+	if a == nil {
+		return false
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	return a.policy.RequireTerminalEvidence
 }
 
 // New creates an agent with the given policy. Zero durations use defaults.
@@ -192,6 +233,17 @@ func (a *Agent) Plan(nowMillis int64, leases []model.Lease, pods []PodObservatio
 			(desired.Kind != ActionHeartbeat && pending.action.RequestID != desired.RequestID) {
 			pending = &pendingAction{action: desired, nextAttempt: nowMillis}
 			a.pending[lease.ID] = pending
+		} else if pending.action.BlockedReason != desired.BlockedReason {
+			// Keep the pending request ID/backoff state while refreshing whether
+			// strict terminal evidence is now available or still missing.
+			pending.action.BlockedReason = desired.BlockedReason
+			if desired.BlockedReason == "" && desired.Evidence != nil {
+				pending.action.Evidence = desired.Evidence
+			} else {
+				pending.action.Evidence = nil
+			}
+		} else if desired.Evidence != nil && pending.action.Evidence == nil {
+			pending.action.Evidence = desired.Evidence
 		}
 		if nowMillis >= pending.nextAttempt {
 			out = append(out, pending.action)
@@ -207,6 +259,20 @@ func (a *Agent) Plan(nowMillis int64, leases []model.Lease, pods []PodObservatio
 
 func (a *Agent) desiredAction(lease model.Lease, pod PodObservation, nowMillis int64) (Action, bool) {
 	observed := pod.UID != ""
+	if observed && pod.NodeName != "" && lease.Placement.Node != "" && pod.NodeName != lease.Placement.Node {
+		// A pod UID observed on another node does not describe this lease. Do
+		// not heartbeat or terminate the lease from a mismatched observation.
+		return Action{}, false
+	}
+	// The DRA driver owns activation completion at NodeUnprepareResources for
+	// both driver-created and placement-preallocated device leases. A generic
+	// pod controller may heartbeat a running lease, but must not complete/abort
+	// it on terminal pod state before kubelet unprepares the device.
+	preallocated := lease.Source == "dra" || lease.Source == "placement" ||
+		(lease.Source == "reservation" && lease.ClaimUID != "")
+	if preallocated && (!observed || pod.Deleting || pod.Phase == PodSucceeded || pod.Phase == PodFailed) {
+		return Action{}, false
+	}
 	if !observed {
 		// A missing observation is not a deletion. Wait for the grace window
 		// before failing the lease, and reset the timer if the UID reappears.
@@ -218,40 +284,40 @@ func (a *Agent) desiredAction(lease model.Lease, pod PodObservation, nowMillis i
 		if nowMillis-since < a.policy.MissingGraceMillis {
 			return Action{}, false
 		}
-		return Action{
+		return a.withTerminalEvidence(Action{
 			Kind: ActionAbort, LeaseID: lease.ID, PodUID: lease.PodUID,
 			RequestID: requestID(ActionAbort, lease.ID, lease.PodUID, "pod_missing", ""),
 			Reason:    "pod_missing",
-		}, true
+		}, lease, nowMillis), true
 	}
 	delete(a.missingSince, lease.ID)
 	if pod.Deleting {
-		return Action{
+		return a.withTerminalEvidence(Action{
 			Kind: ActionAbort, LeaseID: lease.ID, PodUID: lease.PodUID,
 			RequestID: requestID(ActionAbort, lease.ID, lease.PodUID, "pod_deleting", ""),
 			Reason:    "pod_deleting",
-		}, true
+		}, lease, nowMillis), true
 	}
 	switch pod.Phase {
 	case PodSucceeded:
 		if lease.State == model.LeaseActive {
-			return Action{
+			return a.withTerminalEvidence(Action{
 				Kind: ActionComplete, LeaseID: lease.ID, PodUID: lease.PodUID,
 				RequestID: requestID(ActionComplete, lease.ID, lease.PodUID, "pod_succeeded", ""),
 				Reason:    "pod_succeeded",
-			}, true
+			}, lease, nowMillis), true
 		}
-		return Action{
+		return a.withTerminalEvidence(Action{
 			Kind: ActionAbort, LeaseID: lease.ID, PodUID: lease.PodUID,
 			RequestID: requestID(ActionAbort, lease.ID, lease.PodUID, "pod_succeeded_pending", ""),
 			Reason:    "pod_succeeded_pending",
-		}, true
+		}, lease, nowMillis), true
 	case PodFailed:
-		return Action{
+		return a.withTerminalEvidence(Action{
 			Kind: ActionAbort, LeaseID: lease.ID, PodUID: lease.PodUID,
 			RequestID: requestID(ActionAbort, lease.ID, lease.PodUID, "pod_failed", ""),
 			Reason:    "pod_failed",
-		}, true
+		}, lease, nowMillis), true
 	case PodRunning:
 		base := lease.LastActiveMillis
 		if a.lastHeartbeat[lease.ID] > base {
@@ -272,6 +338,32 @@ func (a *Agent) desiredAction(lease model.Lease, pod PodObservation, nowMillis i
 		// never activates.
 		return Action{}, false
 	}
+}
+
+// withTerminalEvidence attaches strict release evidence to a terminal action.
+// Pending leases keep the legacy request-only behavior because they never
+// bound an active workload or device occupancy. Active device-bound leases
+// without an explicit device-release observation stay blocked rather than
+// fabricating DeviceReleased.
+func (a *Agent) withTerminalEvidence(action Action, record model.Lease, nowMillis int64) Action {
+	if !a.policy.RequireTerminalEvidence || record.State != model.LeaseActive {
+		return action
+	}
+	if deviceBindingPresent(record) {
+		if a.deviceReleaseObserver == nil || !a.deviceReleaseObserver(record) {
+			action.BlockedReason = ReasonDeviceReleaseUnconfirmed
+			action.Evidence = nil
+			return action
+		}
+	}
+	action.Evidence = &lease.TerminalEvidence{
+		PodGone: true, DeviceReleased: true, ObservedAtMillis: nowMillis,
+	}
+	return action
+}
+
+func deviceBindingPresent(l model.Lease) bool {
+	return l.DeviceID != "" || l.PartitionID != "" || l.ClaimID != "" || l.ClaimUID != ""
 }
 
 // Resolve records the result of executing an action. A nil error clears the

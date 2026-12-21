@@ -18,7 +18,7 @@ func TestLeaseMetadataRoundTripAndReplay(t *testing.T) {
 	pod := model.Pod{
 		ID: "ns/pod", PodUID: "uid-1", Slices: 1, MemoryMiB: 1024, DurationMillis: 5000,
 	}
-	opts := CreateOptions{RequestID: "create-1", DeviceID: "gpu-0", PartitionID: "part-0"}
+	opts := CreateOptions{RequestID: "create-1", DeviceID: "node-a/gpu-0", PartitionID: "part-0"}
 	lease, replayed, err := store.ReserveWithOptions(
 		pod, model.Placement{Node: "node-a", CardID: "card-a"}, card, 1000, opts,
 	)
@@ -26,7 +26,7 @@ func TestLeaseMetadataRoundTripAndReplay(t *testing.T) {
 		t.Fatalf("ReserveWithOptions: %v", err)
 	}
 	if replayed || lease.PodUID != "uid-1" || lease.DurationMillis != 5000 ||
-		lease.DeviceID != "gpu-0" || lease.PartitionID != "part-0" {
+		lease.DeviceID != "node-a/gpu-0" || lease.PartitionID != "part-0" {
 		t.Fatalf("created lease = %+v, replayed=%v", lease, replayed)
 	}
 	replay, replayed, err := store.ReserveWithOptions(
@@ -36,7 +36,7 @@ func TestLeaseMetadataRoundTripAndReplay(t *testing.T) {
 		t.Fatalf("replay = %+v replayed=%v err=%v", replay, replayed, err)
 	}
 	otherOpts := opts
-	otherOpts.DeviceID = "gpu-1"
+	otherOpts.DeviceID = "node-a/gpu-1"
 	if _, _, err := store.ReserveWithOptions(
 		pod, model.Placement{Node: "node-a", CardID: "card-a"}, card, 3000, otherOpts,
 	); !errors.Is(err, ErrConflict) {
@@ -48,7 +48,7 @@ func TestLeaseMetadataRoundTripAndReplay(t *testing.T) {
 	}
 	got, ok := reopened.Manager().Get(lease.ID)
 	if !ok || got.PodUID != "uid-1" || got.DurationMillis != 5000 ||
-		got.DeviceID != "gpu-0" || got.PartitionID != "part-0" {
+		got.DeviceID != "node-a/gpu-0" || got.PartitionID != "part-0" {
 		t.Fatalf("reopened lease = %+v, ok=%v", got, ok)
 	}
 }

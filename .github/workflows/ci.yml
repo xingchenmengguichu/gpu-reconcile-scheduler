@@ -62,6 +62,9 @@ jobs:
       - name: docs check
         run: bash hack/verify-docs.sh
 
+      - name: evidence reproduction check
+        run: bash hack/verify-evidence-repro.sh
+
       - name: demo check
         run: bash hack/demo.sh
 
@@ -266,10 +269,39 @@ jobs:
         run: go build ./...
 
       # The real-etcd integration test is skipped when ETCD_ENDPOINT is unset;
-      # the local recorded run and the owner-cluster run provide that evidence.
+      # the dedicated real-etcd job below supplies a local test endpoint.
       - name: test with race detector
         working-directory: backends/etcd
         run: go test -race ./...
+
+  etcd-integration:
+    name: real etcd integration
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+          cache-dependency-path: backends/etcd/go.mod
+
+      - name: Install pinned etcd
+        run: |
+          set -euo pipefail
+          version="v3.7.5"
+          archive="etcd-${version}-linux-amd64.tar.gz"
+          expected="c94423a71b2fd7ce4f291968ae7d7bc76194ee16b99d2d8a83001f25f64712b4"
+          curl -fsSL -o "$RUNNER_TEMP/$archive" "https://github.com/etcd-io/etcd/releases/download/${version}/${archive}"
+          printf '%s  %s\n' "$expected" "$RUNNER_TEMP/$archive" | sha256sum -c -
+          tar -xzf "$RUNNER_TEMP/$archive" -C "$RUNNER_TEMP"
+          echo "ETCD_BIN=$RUNNER_TEMP/etcd-${version}-linux-amd64/etcd" >> "$GITHUB_ENV"
+
+      - name: Real etcd backend and adapter integration
+        run: bash backends/etcd/run-local-etcd-tests.sh
 
   lint:
     name: lint
@@ -463,6 +495,7 @@ jobs:
       - plugin
       - dra
       - etcd
+      - etcd-integration
       - lint
       - observability
       - dco
@@ -479,6 +512,7 @@ jobs:
           PLUGIN: ${{ needs.plugin.result }}
           DRA: ${{ needs.dra.result }}
           ETCD: ${{ needs.etcd.result }}
+          ETCD_INTEGRATION: ${{ needs.etcd-integration.result }}
           LINT: ${{ needs.lint.result }}
           OBSERVABILITY: ${{ needs.observability.result }}
           DCO: ${{ needs.dco.result }}
@@ -490,6 +524,7 @@ jobs:
             "plugin module:$PLUGIN" \
             "dra module:$DRA" \
             "etcd backend:$ETCD" \
+            "real etcd integration:$ETCD_INTEGRATION" \
             "lint:$LINT" \
             "observability assets:$OBSERVABILITY" \
             "dco sign-off:$DCO"; do

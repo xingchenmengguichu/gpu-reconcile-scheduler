@@ -1,0 +1,14 @@
+{
+  "schema": "artifactmeta/v1",
+  "artifact_path": "experiments/recovery-comparison/data/recovery-comparison.csv",
+  "artifact_sha256": "7cb42ff67895f422a44d8b6b6b4bbe75ace769cd434fc8ddf14c1f877354b56f",
+  "source_commit": "7f1ef877ef0c1fb41346c68879782a56ac5fd9d5",
+  "working_tree_state": "dirty",
+  "generated_at": "2026-12-21T03:31:10Z",
+  "command": "go run ./experiments/recovery-comparison -out experiments/recovery-comparison/data/recovery-comparison.csv",
+  "runner": "experiments/recovery-comparison",
+  "go_version": "go1.27.5",
+  "goos": "windows",
+  "goarch": "amd64",
+  "cpu": "Intel64 Family 6 Model 186 Stepping 2, GenuineIntel"
+}

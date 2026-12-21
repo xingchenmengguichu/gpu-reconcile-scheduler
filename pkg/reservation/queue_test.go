@@ -11,9 +11,10 @@ import (
 )
 
 type fakeHoldClient struct {
-	fail   error
-	reqs   []admission.AdmitRequest
-	leases []model.Lease
+	fail     error
+	reqs     []admission.AdmitRequest
+	leases   []model.Lease
+	released []string
 }
 
 func (f *fakeHoldClient) Reserve(_ context.Context, req admission.AdmitRequest) (admission.LeaseResponse, error) {
@@ -25,14 +26,21 @@ func (f *fakeHoldClient) Reserve(_ context.Context, req admission.AdmitRequest) 
 		ID: "lease-held-1", PodID: req.Pod.ID, PodUID: req.Pod.PodUID,
 		Placement: model.Placement{Node: req.Node, CardID: req.CardID},
 		State:     model.LeasePending, DeviceID: req.DeviceID, PartitionID: req.PartitionID,
+		Source: req.Source, ScheduledStartMillis: req.ScheduledStartMillis, ScheduledEndMillis: req.ScheduledEndMillis,
 		Slices: req.Pod.Slices, MemoryMiB: req.Pod.MemoryMiB, DurationMillis: req.Pod.DurationMillis,
 	}
 	f.leases = append(f.leases, l)
 	return admission.LeaseResponse{Lease: admission.LeaseView{
 		ID: l.ID, PodID: l.PodID, PodUID: l.PodUID, CardID: l.Placement.CardID, Node: l.Placement.Node,
-		DeviceID: l.DeviceID, PartitionID: l.PartitionID, State: string(l.State),
+		DeviceID: l.DeviceID, PartitionID: l.PartitionID, State: string(l.State), Source: l.Source,
+		ScheduledStartMillis: l.ScheduledStartMillis, ScheduledEndMillis: l.ScheduledEndMillis,
 		Slices: l.Slices, MemoryMiB: l.MemoryMiB, DurationMillis: l.DurationMillis,
 	}}, nil
+}
+
+func (f *fakeHoldClient) UnreserveWithRequestID(_ context.Context, leaseID, requestID string) (admission.LeaseResponse, error) {
+	f.released = append(f.released, leaseID+":"+requestID)
+	return admission.LeaseResponse{Lease: admission.LeaseView{ID: leaseID, State: string(model.LeaseFailed)}}, nil
 }
 
 func TestQueuePlanPersistAndHold(t *testing.T) {

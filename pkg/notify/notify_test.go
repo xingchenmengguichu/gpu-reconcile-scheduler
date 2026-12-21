@@ -96,6 +96,44 @@ func TestOutboxRetryBackoff(t *testing.T) {
 	}
 }
 
+func TestOutboxFailMatchingAndRequeueFailed(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "outbox.json")
+	sender := &fakeSender{failCount: 1}
+	o, err := NewOutbox(path, sender)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := int64(1000)
+	o.SetClock(func() int64 { return now })
+	o.SetRetryPolicy(5, time.Second, time.Second)
+	if _, err := o.Enqueue(testMessage("m1")); err != nil {
+		t.Fatal(err)
+	}
+	if delivered, failed := o.Flush(context.Background()); delivered != 0 || failed != 1 {
+		t.Fatalf("first flush delivered=%d failed=%d", delivered, failed)
+	}
+	failed, err := o.FailMatching(func(msg Message) bool { return msg.ID == "m1" }, "expired before delivery")
+	if err != nil || failed != 1 {
+		t.Fatalf("FailMatching failed=%d err=%v", failed, err)
+	}
+	reopened, err := NewOutbox(path, sender)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if msgs := reopened.Messages(); len(msgs) != 1 || msgs[0].State != "failed" || msgs[0].LastError == "" {
+		t.Fatalf("persisted failed message = %+v", msgs)
+	}
+	requeued, err := reopened.RequeueFailed()
+	if err != nil || requeued != 1 {
+		t.Fatalf("RequeueFailed=%d err=%v", requeued, err)
+	}
+	now += 1000
+	reopened.SetClock(func() int64 { return now })
+	if delivered, failure := reopened.Flush(context.Background()); delivered != 1 || failure != 0 {
+		t.Fatalf("post-requeue flush delivered=%d failed=%d", delivered, failure)
+	}
+}
+
 func TestOutboxValidation(t *testing.T) {
 	o, _ := NewOutbox("", nil)
 	if _, err := o.Enqueue(Message{ID: "", Kind: "k", Recipient: "a@b", Subject: "s"}); err == nil {

@@ -1,0 +1,14 @@
+{
+  "schema": "artifactmeta/v1",
+  "artifact_path": "experiments/reservation-ablation/data/reservation-ablation-repeat.csv",
+  "artifact_sha256": "b2d8301ec63add7ca6ecef5c4b68e5e36b6b85d30c1bbf0184ffaf1d9c115286",
+  "source_commit": "7f1ef877ef0c1fb41346c68879782a56ac5fd9d5",
+  "working_tree_state": "dirty",
+  "generated_at": "2026-12-21T03:29:45Z",
+  "command": "go run ./experiments/reservation-ablation -out experiments/reservation-ablation/data/reservation-ablation-repeat.csv -runs-out experiments/reservation-ablation/data/reservation-ablation-runs-repeat.csv -reclaim-out experiments/reservation-ablation/data/reservation-ablation-reclaim-repeat.csv",
+  "runner": "experiments/reservation-ablation",
+  "go_version": "go1.27.5",
+  "goos": "windows",
+  "goarch": "amd64",
+  "cpu": "Intel64 Family 6 Model 186 Stepping 2, GenuineIntel"
+}

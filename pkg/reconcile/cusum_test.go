@@ -177,6 +177,7 @@ func TestSequentialConfigValidate(t *testing.T) {
 		"negative baseline warm": func(c *SequentialConfig) { c.BaselineWarmup = -1 },
 		"negative gate margin":   func(c *SequentialConfig) { c.Gate.MarginMiB = -1 },
 		"negative gate age":      func(c *SequentialConfig) { c.Gate.MaxAgeMillis = -1 },
+		"negative declared age":  func(c *SequentialConfig) { c.Gate.DeclaredMaxAgeMillis = -1 },
 		"negative gate clock":    func(c *SequentialConfig) { c.Gate.NowMillis = -1 },
 	}
 	for name, mutate := range invalid {

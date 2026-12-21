@@ -3,12 +3,15 @@ package extender
 import (
 	"context"
 	"fmt"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/notify"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/reconcile"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/reservation"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/topology"
 )
@@ -33,6 +36,16 @@ type FlowConfig struct {
 	Cards []model.Card
 }
 
+const (
+	maxFlowTopologyBytes     = 1 << 20
+	maxFlowReservationBytes  = 4 << 20
+	maxFlowNotificationBytes = 4 << 20
+	maxFlowCards             = 256
+	maxFlowLeases            = 256
+	maxFlowReservations      = 256
+	maxFlowNotifications     = 100
+)
+
 type flowOverview struct {
 	State          string             `json:"state"`
 	LastError      string             `json:"last_error,omitempty"`
@@ -43,6 +56,7 @@ type flowOverview struct {
 	Reservations   []flowReservation  `json:"reservations,omitempty"`
 	Notifications  []flowNotification `json:"notifications,omitempty"`
 	Counts         flowCounts         `json:"counts"`
+	Truncated      flowTruncated      `json:"truncated"`
 }
 
 type flowCounts struct {
@@ -53,53 +67,77 @@ type flowCounts struct {
 	Notifications int `json:"notifications"`
 }
 
+type flowTruncated struct {
+	Cards         bool `json:"cards,omitempty"`
+	Leases        bool `json:"leases,omitempty"`
+	Reservations  bool `json:"reservations,omitempty"`
+	Notifications bool `json:"notifications,omitempty"`
+}
+
 type flowTopology struct {
 	Endpoints []topology.Endpoint `json:"endpoints"`
 	Links     []topology.Link     `json:"links"`
 }
 
 type flowCard struct {
-	ID              string `json:"id"`
-	Node            string `json:"node"`
-	Form            string `json:"form"`
-	SliceCount      int    `json:"slice_count"`
-	UsedSlices      int    `json:"used_slices"`
-	DeclaredFreeMiB int64  `json:"declared_free_mib"`
-	MeasuredFreeMiB int64  `json:"measured_free_mib"`
-	GapMiB          int64  `json:"gap_mib"`
-	Stale           bool   `json:"stale"`
+	ID               string `json:"id"`
+	Node             string `json:"node"`
+	Form             string `json:"form"`
+	SliceCount       int    `json:"slice_count"`
+	UsedSlices       int    `json:"used_slices"`
+	DeclaredFreeMiB  int64  `json:"declared_free_mib"`
+	MeasuredFreeMiB  int64  `json:"measured_free_mib"`
+	GapMiB           int64  `json:"gap_mib"`
+	MeasuredAtMillis int64  `json:"measured_at_millis,omitempty"`
+	Stale            bool   `json:"stale"`
 }
 
 type flowLease struct {
-	ID          string `json:"id"`
-	PodID       string `json:"pod_id,omitempty"`
-	PodUID      string `json:"pod_uid,omitempty"`
-	Node        string `json:"node"`
-	CardID      string `json:"card_id"`
-	DeviceID    string `json:"device_id,omitempty"`
-	PartitionID string `json:"partition_id,omitempty"`
-	State       string `json:"state"`
-	Start       int64  `json:"start_millis"`
-	Activation  int64  `json:"activation_millis,omitempty"`
-	End         int64  `json:"end_millis,omitempty"`
-	Slices      int    `json:"slices"`
-	MemoryMiB   int64  `json:"memory_mib"`
+	ID           string `json:"id"`
+	PodID        string `json:"pod_id,omitempty"`
+	PodUID       string `json:"pod_uid,omitempty"`
+	Node         string `json:"node"`
+	CardID       string `json:"card_id"`
+	DeviceID     string `json:"device_id,omitempty"`
+	PartitionID  string `json:"partition_id,omitempty"`
+	ClaimID      string `json:"claim_id,omitempty"`
+	AllocationID string `json:"allocation_id,omitempty"`
+	ClaimUID     string `json:"claim_uid,omitempty"`
+	Source       string `json:"source,omitempty"`
+	State        string `json:"state"`
+	Start        int64  `json:"start_millis"`
+	Activation   int64  `json:"activation_millis,omitempty"`
+	End          int64  `json:"end_millis,omitempty"`
+	// ScheduledStartMillis/ScheduledEndMillis and HardEndMillis carry the
+	// planned window and enforceable end for operator feedback.
+	ScheduledStartMillis int64 `json:"scheduled_start_millis,omitempty"`
+	ScheduledEndMillis   int64 `json:"scheduled_end_millis,omitempty"`
+	HardEndMillis        int64 `json:"hard_end_millis,omitempty"`
+	Slices               int   `json:"slices"`
+	MemoryMiB            int64 `json:"memory_mib"`
 }
 
 type flowReservation struct {
-	RequestID       string  `json:"request_id"`
-	PodID           string  `json:"pod_id"`
-	Node            string  `json:"node,omitempty"`
-	CardID          string  `json:"card_id,omitempty"`
-	DeviceID        string  `json:"device_id,omitempty"`
-	PartitionID     string  `json:"partition_id,omitempty"`
-	StartMillis     int64   `json:"start_millis"`
-	EndMillis       int64   `json:"end_millis"`
-	WaitMillis      int64   `json:"wait_millis"`
-	HoldStartMillis int64   `json:"hold_start_millis"`
-	State           string  `json:"state"`
-	LeaseID         string  `json:"lease_id,omitempty"`
-	Score           float64 `json:"score"`
+	RequestID           string  `json:"request_id"`
+	PodID               string  `json:"pod_id"`
+	Node                string  `json:"node,omitempty"`
+	CardID              string  `json:"card_id,omitempty"`
+	DeviceID            string  `json:"device_id,omitempty"`
+	PartitionID         string  `json:"partition_id,omitempty"`
+	StartMillis         int64   `json:"start_millis"`
+	EndMillis           int64   `json:"end_millis"`
+	WaitMillis          int64   `json:"wait_millis"`
+	RequestedLeadMillis int64   `json:"requested_lead_millis"`
+	ScheduledWaitMillis int64   `json:"scheduled_wait_millis"`
+	IdleGapMillis       int64   `json:"idle_gap_millis"`
+	HoldStartMillis     int64   `json:"hold_start_millis"`
+	State               string  `json:"state"`
+	LeaseID             string  `json:"lease_id,omitempty"`
+	ClaimName           string  `json:"claim_name,omitempty"`
+	ClaimUID            string  `json:"claim_uid,omitempty"`
+	PodName             string  `json:"pod_name,omitempty"`
+	PodUID              string  `json:"pod_uid,omitempty"`
+	Score               float64 `json:"score"`
 }
 
 type flowNotification struct {
@@ -109,17 +147,109 @@ type flowNotification struct {
 	Attempts        int    `json:"attempts,omitempty"`
 	CreatedAtMillis int64  `json:"created_at_millis,omitempty"`
 	SentAtMillis    int64  `json:"sent_at_millis,omitempty"`
+	LastError       string `json:"last_error,omitempty"`
+}
+
+func boundedFlowText(text string) string {
+	text = strings.Join(strings.Fields(text), " ")
+	if len(text) > 300 {
+		text = text[:300]
+	}
+	return text
 }
 
 func boundedFlowError(err error) string {
 	if err == nil {
 		return ""
 	}
-	text := strings.Join(strings.Fields(err.Error()), " ")
-	if len(text) > 300 {
-		text = text[:300]
+	return boundedFlowText(err.Error())
+}
+
+func boundedFlowPathError(err error, path string) string {
+	text := boundedFlowError(err)
+	if path != "" {
+		text = strings.ReplaceAll(text, path, filepath.Base(path))
+		text = strings.ReplaceAll(text, filepath.ToSlash(path), filepath.Base(path))
 	}
 	return text
+}
+
+func flowFileFits(path string, maxBytes int64) error {
+	info, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if info.Size() > maxBytes {
+		return fmt.Errorf("file exceeds %d bytes", maxBytes)
+	}
+	return nil
+}
+
+// flowCardStale reports source staleness even when the gate is disabled for
+// admission. A disabled gate must not make old telemetry look fresh in the
+// operator view.
+func flowCardStale(card model.Card, gate reconcile.Gate) bool {
+	if card.Stale {
+		return true
+	}
+	if gate.NowMillis > 0 && card.MeasuredAtMillis > gate.NowMillis {
+		return true
+	}
+	if gate.MaxAgeMillis > 0 {
+		if card.MeasuredAtMillis <= 0 || gate.NowMillis-card.MeasuredAtMillis > gate.MaxAgeMillis {
+			return true
+		}
+	}
+	if gate.DeclaredMaxAgeMillis > 0 {
+		if card.DeclaredSampledAtMillis <= 0 || gate.NowMillis <= 0 ||
+			card.DeclaredSampledAtMillis > gate.NowMillis ||
+			gate.NowMillis-card.DeclaredSampledAtMillis > gate.DeclaredMaxAgeMillis {
+			return true
+		}
+	}
+	return false
+}
+
+func flowLeasePriority(state model.LeaseState) int {
+	switch state {
+	case model.LeaseActive:
+		return 0
+	case model.LeasePending:
+		return 1
+	case model.LeaseReleased:
+		return 2
+	case model.LeaseExpired:
+		return 3
+	case model.LeaseFailed:
+		return 4
+	default:
+		return 5
+	}
+}
+
+func flowLiveWait(booking reservation.Booking, leases map[string]model.Lease, now int64) int64 {
+	earliest := booking.CreatedAtMillis + booking.RequestedLeadMillis
+	switch booking.State {
+	case "active", "completed", "cancelled":
+		if lease, ok := leases[booking.LeaseID]; ok {
+			started := lease.ActivationMillis
+			if started <= 0 {
+				started = lease.StartMillis
+			}
+			if started > 0 && earliest > 0 && started >= earliest {
+				return started - earliest
+			}
+		}
+		return booking.ScheduledWaitMillis
+	default:
+		if earliest <= 0 {
+			return booking.ScheduledWaitMillis
+		}
+		if now <= earliest {
+			return 0
+		}
+		return now - earliest
+	}
 }
 
 func (h *Handler) flowOverview(ctx context.Context, cards []model.Card, now int64) *flowOverview {
@@ -133,12 +263,25 @@ func (h *Handler) flowOverview(ctx context.Context, cards []model.Card, now int6
 	}
 	flowCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
-	out := &flowOverview{State: "ok", UpdatedAtMilli: now}
+	out := &flowOverview{State: "ok"}
 	errs := make([]string, 0)
+	sourceMillis := int64(0)
+	noteSource := func(at int64) {
+		if at > sourceMillis {
+			sourceMillis = at
+		}
+	}
+	noteFile := func(path string) {
+		if info, statErr := os.Stat(path); statErr == nil {
+			noteSource(info.ModTime().UnixMilli())
+		}
+	}
 	if cfg.TopologyFile != "" {
-		spec, err := topology.LoadSpec(cfg.TopologyFile)
-		if err != nil {
-			errs = append(errs, "topology: "+boundedFlowError(err))
+		noteFile(cfg.TopologyFile)
+		if err := flowFileFits(cfg.TopologyFile, maxFlowTopologyBytes); err != nil {
+			errs = append(errs, "topology: "+boundedFlowPathError(err, cfg.TopologyFile))
+		} else if spec, err := topology.LoadSpec(cfg.TopologyFile); err != nil {
+			errs = append(errs, "topology: "+boundedFlowPathError(err, cfg.TopologyFile))
 		} else {
 			out.Topology = &flowTopology{Endpoints: append([]topology.Endpoint(nil), spec.Endpoints...), Links: append([]topology.Link(nil), spec.Links...)}
 		}
@@ -146,46 +289,97 @@ func (h *Handler) flowOverview(ctx context.Context, cards []model.Card, now int6
 	if len(cards) == 0 {
 		cards = cfg.Cards
 	}
-	for _, card := range cards {
-		if len(out.Cards) >= 256 {
+	gate := h.standardGate()
+	gate.NowMillis = now
+	out.Counts.Cards = len(cards)
+	if len(cards) > maxFlowCards {
+		out.Truncated.Cards = true
+	}
+	for i, card := range cards {
+		if i >= maxFlowCards {
 			break
 		}
+		noteSource(card.MeasuredAtMillis)
 		out.Cards = append(out.Cards, flowCard{
 			ID: card.ID, Node: card.Node, Form: string(card.Form), SliceCount: card.SliceCount,
 			UsedSlices: card.UsedSlices, DeclaredFreeMiB: card.DeclaredFreeMiB,
-			MeasuredFreeMiB: card.MeasuredFreeMiB, GapMiB: card.GapMiB(), Stale: card.Stale,
+			MeasuredFreeMiB: card.MeasuredFreeMiB, GapMiB: card.GapMiB(),
+			MeasuredAtMillis: card.MeasuredAtMillis,
+			Stale:            flowCardStale(card, gate),
 		})
 	}
+	leaseByID := make(map[string]model.Lease)
 	if cfg.Leases != nil {
 		leases, err := cfg.Leases.StatusLeases(flowCtx)
 		if err != nil {
 			errs = append(errs, "leases: "+boundedFlowError(err))
 		} else {
-			sort.Slice(leases, func(i, j int) bool { return leases[i].ID < leases[j].ID })
 			for _, lease := range leases {
-				if len(out.Leases) >= 256 {
+				leaseByID[lease.ID] = lease
+			}
+			sort.Slice(leases, func(i, j int) bool {
+				pi, pj := flowLeasePriority(leases[i].State), flowLeasePriority(leases[j].State)
+				if pi != pj {
+					return pi < pj
+				}
+				if leases[i].StartMillis != leases[j].StartMillis {
+					return leases[i].StartMillis > leases[j].StartMillis
+				}
+				return leases[i].ID < leases[j].ID
+			})
+			out.Counts.Leases = len(leases)
+			for _, lease := range leases {
+				if lease.State == model.LeaseActive {
+					out.Counts.ActiveLeases++
+				}
+			}
+			if len(leases) > maxFlowLeases {
+				out.Truncated.Leases = true
+			}
+			for i, lease := range leases {
+				if i >= maxFlowLeases {
 					break
 				}
 				out.Leases = append(out.Leases, flowLease{
 					ID: lease.ID, PodID: lease.PodID, PodUID: lease.PodUID,
 					Node: lease.Placement.Node, CardID: lease.Placement.CardID,
-					DeviceID: lease.DeviceID, PartitionID: lease.PartitionID, State: string(lease.State),
+					DeviceID: lease.DeviceID, PartitionID: lease.PartitionID, ClaimID: lease.ClaimID,
+					AllocationID: lease.AllocationID, ClaimUID: lease.ClaimUID, Source: lease.Source, State: string(lease.State),
 					Start: lease.StartMillis, Activation: lease.ActivationMillis, End: lease.EndMillis,
-					Slices: lease.Slices, MemoryMiB: lease.MemoryMiB,
+					ScheduledStartMillis: lease.ScheduledStartMillis, ScheduledEndMillis: lease.ScheduledEndMillis,
+					HardEndMillis: lease.HardEndMillis, Slices: lease.Slices, MemoryMiB: lease.MemoryMiB,
 				})
-				if lease.State == model.LeaseActive {
-					out.Counts.ActiveLeases++
-				}
 			}
 		}
 	}
 	if cfg.ReservationFile != "" {
-		queue, err := reservation.NewQueue(cfg.ReservationFile)
-		if err != nil {
-			errs = append(errs, "reservations: "+boundedFlowError(err))
+		noteFile(cfg.ReservationFile)
+		if err := flowFileFits(cfg.ReservationFile, maxFlowReservationBytes); err != nil {
+			errs = append(errs, "reservations: "+boundedFlowPathError(err, cfg.ReservationFile))
+		} else if queue, err := reservation.NewQueue(cfg.ReservationFile); err != nil {
+			errs = append(errs, "reservations: "+boundedFlowPathError(err, cfg.ReservationFile))
 		} else {
-			for _, booking := range queue.Bookings() {
-				if len(out.Reservations) >= 256 {
+			bookings := queue.Bookings()
+			sort.SliceStable(bookings, func(i, j int) bool {
+				gi, ti := flowReservationSortKey(bookings[i], now)
+				gj, tj := flowReservationSortKey(bookings[j], now)
+				if gi != gj {
+					return gi < gj
+				}
+				if ti != tj {
+					if gi == 2 {
+						return ti > tj
+					}
+					return ti < tj
+				}
+				return bookings[i].RequestID < bookings[j].RequestID
+			})
+			out.Counts.Reservations = len(bookings)
+			if len(bookings) > maxFlowReservations {
+				out.Truncated.Reservations = true
+			}
+			for i, booking := range bookings {
+				if i >= maxFlowReservations {
 					break
 				}
 				out.Reservations = append(out.Reservations, flowReservation{
@@ -193,35 +387,65 @@ func (h *Handler) flowOverview(ctx context.Context, cards []model.Card, now int6
 					Node: booking.Placement.Node, CardID: booking.Placement.CardID,
 					DeviceID: booking.DeviceID, PartitionID: booking.PartitionID,
 					StartMillis: booking.StartMillis, EndMillis: booking.EndMillis,
-					WaitMillis: booking.WaitMillis, HoldStartMillis: booking.HoldStartMillis,
-					State: booking.State, LeaseID: booking.LeaseID, Score: booking.Score,
+					WaitMillis:          flowLiveWait(booking, leaseByID, now),
+					RequestedLeadMillis: booking.RequestedLeadMillis,
+					ScheduledWaitMillis: booking.ScheduledWaitMillis, IdleGapMillis: booking.IdleGapMillis,
+					HoldStartMillis: booking.HoldStartMillis,
+					State:           booking.State, LeaseID: booking.LeaseID,
+					ClaimName: booking.ClaimName, ClaimUID: booking.ClaimUID,
+					PodName: booking.PodName, PodUID: booking.PodUID, Score: booking.Score,
 				})
 			}
 		}
 	}
 	if cfg.NotificationFile != "" {
-		outbox, err := notify.NewOutbox(cfg.NotificationFile, nil)
-		if err != nil {
-			errs = append(errs, "notifications: "+boundedFlowError(err))
+		noteFile(cfg.NotificationFile)
+		if err := flowFileFits(cfg.NotificationFile, maxFlowNotificationBytes); err != nil {
+			errs = append(errs, "notifications: "+boundedFlowPathError(err, cfg.NotificationFile))
+		} else if outbox, err := notify.NewOutbox(cfg.NotificationFile, nil); err != nil {
+			errs = append(errs, "notifications: "+boundedFlowPathError(err, cfg.NotificationFile))
 		} else {
-			for _, msg := range outbox.Messages() {
-				if len(out.Notifications) >= 100 {
+			messages := outbox.Messages()
+			sort.SliceStable(messages, func(i, j int) bool {
+				if messages[i].CreatedAtMillis != messages[j].CreatedAtMillis {
+					return messages[i].CreatedAtMillis > messages[j].CreatedAtMillis
+				}
+				return messages[i].ID > messages[j].ID
+			})
+			out.Counts.Notifications = len(messages)
+			if len(messages) > maxFlowNotifications {
+				out.Truncated.Notifications = true
+			}
+			for i, msg := range messages {
+				if i >= maxFlowNotifications {
 					break
 				}
 				out.Notifications = append(out.Notifications, flowNotification{
 					ID: msg.ID, Kind: msg.Kind, State: msg.State, Attempts: msg.Attempts,
 					CreatedAtMillis: msg.CreatedAtMillis, SentAtMillis: msg.SentAtMillis,
+					LastError: boundedFlowText(msg.LastError),
 				})
 			}
 		}
 	}
-	out.Counts.Cards = len(out.Cards)
-	out.Counts.Leases = len(out.Leases)
-	out.Counts.Reservations = len(out.Reservations)
-	out.Counts.Notifications = len(out.Notifications)
 	if len(errs) > 0 {
 		out.State = "degraded"
-		out.LastError = boundedFlowError(fmt.Errorf("%s", strings.Join(errs, "; ")))
+		out.LastError = boundedFlowText(strings.Join(errs, "; "))
 	}
+	// UpdatedAtMilli is the newest source modification/telemetry timestamp,
+	// never the request time. A stale controller therefore appears stale even
+	// while the console keeps polling.
+	out.UpdatedAtMilli = sourceMillis
 	return out
+}
+
+func flowReservationSortKey(booking reservation.Booking, now int64) (group int, time int64) {
+	switch booking.State {
+	case "active", "held":
+		return 0, booking.StartMillis
+	case "planned":
+		return 1, booking.StartMillis
+	default:
+		return 2, booking.StartMillis
+	}
 }

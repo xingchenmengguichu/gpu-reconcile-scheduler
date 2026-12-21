@@ -211,6 +211,111 @@ func TestDuplicateObservationsAreStable(t *testing.T) {
 	}
 }
 
+func TestStrictEvidenceBlocksDeviceBoundUntilObserverReleases(t *testing.T) {
+	a := newAgent(t, Policy{RequireTerminalEvidence: true})
+	bound := activeLease("lease-1", "uid-1")
+	bound.DeviceID = "node-a/gpu-0"
+	bound.ClaimID = "ns/claim"
+	bound.ClaimUID = "claim-uid"
+	pods := []PodObservation{{UID: "uid-1", Phase: PodSucceeded}}
+
+	got := a.Plan(100, []model.Lease{bound}, pods)
+	if len(got) != 1 || got[0].Kind != ActionComplete || got[0].BlockedReason != ReasonDeviceReleaseUnconfirmed || got[0].Evidence != nil {
+		t.Fatalf("strict blocked plan = %+v, want complete blocked without evidence", got)
+	}
+	if again := a.Plan(200, []model.Lease{bound}, pods); len(again) != 1 ||
+		again[0].BlockedReason != ReasonDeviceReleaseUnconfirmed || again[0].Evidence != nil {
+		t.Fatalf("repeated blocked plan = %+v, want pending blocked action", again)
+	}
+	released := false
+	a.SetDeviceReleaseObserver(func(l model.Lease) bool {
+		return released && l.ID == "lease-1"
+	})
+	if still := a.Plan(300, []model.Lease{bound}, pods); len(still) != 1 || still[0].BlockedReason != ReasonDeviceReleaseUnconfirmed {
+		t.Fatalf("observer false plan = %+v, want blocked", still)
+	}
+	released = true
+	ready := a.Plan(400, []model.Lease{bound}, pods)
+	if len(ready) != 1 || ready[0].Kind != ActionComplete || ready[0].BlockedReason != "" || ready[0].Evidence == nil {
+		t.Fatalf("observer true plan = %+v, want executable complete with evidence", ready)
+	}
+	evidence := ready[0].Evidence
+	if !evidence.PodGone || !evidence.DeviceReleased || evidence.ObservedAtMillis != 400 {
+		t.Fatalf("evidence = %+v, want PodGone+DeviceReleased observed at 400", evidence)
+	}
+	a.Resolve(400, ready[0], nil)
+	terminal := bound
+	terminal.State = model.LeaseReleased
+	if after := a.Plan(500, []model.Lease{terminal}, pods); len(after) != 0 {
+		t.Fatalf("terminal lease plan = %+v, want none", after)
+	}
+}
+
+func TestStrictEvidenceUnboundLeaseCompletesWithBothFacts(t *testing.T) {
+	a := newAgent(t, Policy{RequireTerminalEvidence: true})
+	lease := activeLease("lease-1", "uid-1")
+	actions := a.Plan(100, []model.Lease{lease}, []PodObservation{{UID: "uid-1", Phase: PodSucceeded}})
+	if len(actions) != 1 || actions[0].Kind != ActionComplete || actions[0].BlockedReason != "" || actions[0].Evidence == nil {
+		t.Fatalf("unbound plan = %+v, want complete with evidence", actions)
+	}
+	ev := actions[0].Evidence
+	if !ev.PodGone || !ev.DeviceReleased || ev.ObservedAtMillis != 100 {
+		t.Fatalf("unbound evidence = %+v", ev)
+	}
+}
+
+func TestStrictEvidenceMissingPodAndDeviceBound(t *testing.T) {
+	pods := []PodObservation{}
+	release := newAgent(t, Policy{RequireTerminalEvidence: true, MissingGraceMillis: 1_000})
+	unbound := activeLease("lease-gone", "uid-gone")
+	if got := release.Plan(0, []model.Lease{unbound}, pods); len(got) != 0 {
+		t.Fatalf("missing pod before grace = %+v, want none", got)
+	}
+	got := release.Plan(1_000, []model.Lease{unbound}, pods)
+	if len(got) != 1 || got[0].Kind != ActionAbort || got[0].Reason != "pod_missing" || got[0].Evidence == nil ||
+		!got[0].Evidence.PodGone || !got[0].Evidence.DeviceReleased || got[0].Evidence.ObservedAtMillis != 1_000 {
+		t.Fatalf("missing pod after grace = %+v, want abort with both evidence facts", got)
+	}
+
+	blocked := newAgent(t, Policy{RequireTerminalEvidence: true, MissingGraceMillis: 1_000})
+	bound := activeLease("lease-bound", "uid-bound")
+	bound.DeviceID = "node-a/gpu-0"
+	if first := blocked.Plan(0, []model.Lease{bound}, pods); len(first) != 0 {
+		t.Fatalf("bound missing before grace = %+v, want none", first)
+	}
+	blockedPlan := blocked.Plan(1_000, []model.Lease{bound}, pods)
+	if len(blockedPlan) != 1 || blockedPlan[0].Kind != ActionAbort || blockedPlan[0].BlockedReason != ReasonDeviceReleaseUnconfirmed ||
+		blockedPlan[0].Evidence != nil {
+		t.Fatalf("bound missing after grace = %+v, want blocked abort", blockedPlan)
+	}
+}
+
+func TestStrictEvidencePendingAbortKeepsLegacyPath(t *testing.T) {
+	a := newAgent(t, Policy{RequireTerminalEvidence: true})
+	pending := activeLease("lease-pending", "uid-pending")
+	pending.State = model.LeasePending
+	pending.DeviceID = "node-a/gpu-0"
+	pending.ClaimID = "ns/claim"
+	got := a.Plan(100, []model.Lease{pending}, []PodObservation{{UID: "uid-pending", Phase: PodFailed}})
+	if len(got) != 1 || got[0].Kind != ActionAbort || got[0].Reason != "pod_failed" ||
+		got[0].BlockedReason != "" || got[0].Evidence != nil {
+		t.Fatalf("strict pending abort = %+v, want legacy abort without evidence/block", got)
+	}
+}
+
+func TestLegacyEvidenceModePreservesActions(t *testing.T) {
+	a := newAgent(t, Policy{})
+	bound := activeLease("lease-1", "uid-1")
+	bound.DeviceID = "node-a/gpu-0"
+	bound.ClaimID = "ns/claim"
+	a.SetDeviceReleaseObserver(func(model.Lease) bool { return true })
+	actions := a.Plan(100, []model.Lease{bound}, []PodObservation{{UID: "uid-1", Phase: PodSucceeded}})
+	if len(actions) != 1 || actions[0].Kind != ActionComplete || actions[0].Reason != "pod_succeeded" ||
+		actions[0].BlockedReason != "" || actions[0].Evidence != nil {
+		t.Fatalf("legacy plan = %+v, want unchanged request-only complete", actions)
+	}
+}
+
 func TestConcurrentPlanResolve(t *testing.T) {
 	a := newAgent(t, Policy{HeartbeatIntervalMillis: 1_000})
 	leases := []model.Lease{activeLease("lease-1", "uid-1")}

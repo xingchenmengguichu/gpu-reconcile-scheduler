@@ -1,6 +1,6 @@
 # Documentation index
 
-> Status: maintained index; last updated 2026-12-19.
+> Status: maintained index; last updated 2026-12-21.
 >
 > This index lists every Markdown document under `docs/`, `evidence/`, and `experiments/` with a relative link for published docs and evidence pages. Experiment READMEs are listed by repository path (experiments are excluded from the MkDocs site). Use [README.md](../README.md) for the project overview and [getting started](getting-started/quickstart.md) for the first run.
 
@@ -26,6 +26,16 @@
 - [`docs/adr/0010-local-correctness-and-integration-hardening.md`](adr/0010-local-correctness-and-integration-hardening.md)
 - [`docs/adr/0011-pre-live-correctness-and-single-node-validation.md`](adr/0011-pre-live-correctness-and-single-node-validation.md)
 - [`docs/adr/0012-end-to-end-closure.md`](adr/0012-end-to-end-closure.md)
+- [`docs/adr/0013-device-authority-ownership-and-dra-lease-contract.md`](adr/0013-device-authority-ownership-and-dra-lease-contract.md)
+- [`docs/adr/0014-shared-placement-window-and-reservation-semantics.md`](adr/0014-shared-placement-window-and-reservation-semantics.md)
+- [`docs/adr/0015-reservation-controller-notification-hardening-and-panel.md`](adr/0015-reservation-controller-notification-hardening-and-panel.md)
+- [`docs/adr/0016-dra-exact-selector-preallocation-and-flow-v2.md`](adr/0016-dra-exact-selector-preallocation-and-flow-v2.md)
+- [`docs/adr/0017-allocation-identity-runtime-controller-and-occupancy.md`](adr/0017-allocation-identity-runtime-controller-and-occupancy.md)
+- [`docs/adr/0018-lifecycle-recovery-deploy-hardening-and-provider-prep.md`](adr/0018-lifecycle-recovery-deploy-hardening-and-provider-prep.md)
+- [`docs/adr/0019-formal-contract-positioning-and-evidence-scope.md`](adr/0019-formal-contract-positioning-and-evidence-scope.md)
+- [`docs/adr/0020-contract-enforcement-refinements-and-model-v2.md`](adr/0020-contract-enforcement-refinements-and-model-v2.md)
+- [`docs/adr/0021-strict-enforcement-production-integration.md`](adr/0021-strict-enforcement-production-integration.md)
+- [`docs/adr/0022-local-ha-provider-profile-and-experiment-closure.md`](adr/0022-local-ha-provider-profile-and-experiment-closure.md)
 - [`docs/adr/README.md`](adr/README.md)
 - [`docs/adr/template.md`](adr/template.md)
 
@@ -39,6 +49,7 @@
 - [`docs/architecture/end-to-end-flow.md`](architecture/end-to-end-flow.md)
 - [`docs/architecture/experiment-methodology.md`](architecture/experiment-methodology.md)
 - [`docs/architecture/first-principles.md`](architecture/first-principles.md)
+- [`docs/architecture/formal-contract.md`](architecture/formal-contract.md)
 - [`docs/architecture/math-model.md`](architecture/math-model.md)
 - [`docs/architecture/negative-results.md`](architecture/negative-results.md)
 - [`docs/architecture/overview.md`](architecture/overview.md)
@@ -52,6 +63,7 @@
 ### docs/comparisons
 
 - [`docs/comparisons/capability-matrix.md`](comparisons/capability-matrix.md)
+- [`docs/comparisons/related-work.md`](comparisons/related-work.md)
 - [`docs/comparisons/upstream.md`](comparisons/upstream.md)
 
 ### docs/contributing
@@ -119,49 +131,95 @@
 - [`evidence/admission-load.md`](../evidence/admission-load.md)
 - [`evidence/admission-restart.md`](../evidence/admission-restart.md)
 - [`evidence/boundaries.md`](../evidence/boundaries.md)
+- [`evidence/binding-freshness.md`](../evidence/binding-freshness.md)
 - [`evidence/collector-push.md`](../evidence/collector-push.md)
 - [`evidence/comparison-matrix.md`](../evidence/comparison-matrix.md)
+- [`evidence/contract-model.md`](../evidence/contract-model.md)
+- [`evidence/contract-model-v2.md`](../evidence/contract-model-v2.md)
+- [`evidence/contract-model-v3.md`](../evidence/contract-model-v3.md)
+- [`evidence/controller-loop.md`](../evidence/controller-loop.md)
+- [`evidence/controller-progress.md`](../evidence/controller-progress.md)
+- [`evidence/deadline-queue.md`](../evidence/deadline-queue.md)
 - [`evidence/dense-capacity.md`](../evidence/dense-capacity.md)
 - [`evidence/dense-packing.md`](../evidence/dense-packing.md)
 - [`evidence/dense-sensitivity.md`](../evidence/dense-sensitivity.md)
 - [`evidence/dra-conformance.md`](../evidence/dra-conformance.md)
+- [`evidence/dra-preallocation-local.md`](../evidence/dra-preallocation-local.md)
 - [`evidence/etcd-ha.md`](../evidence/etcd-ha.md)
 - [`evidence/eviction-kind.md`](../evidence/eviction-kind.md)
 - [`evidence/full-flow-local.md`](../evidence/full-flow-local.md)
+- [`evidence/gap-sweep.md`](../evidence/gap-sweep.md)
+- [`evidence/gate-sensitivity.md`](../evidence/gate-sensitivity.md)
+- [`evidence/hold-safe.md`](../evidence/hold-safe.md)
+- [`evidence/integrated-stress.md`](../evidence/integrated-stress.md)
+- [`evidence/lifecycle-evidence.md`](../evidence/lifecycle-evidence.md)
+- [`evidence/duration-fairness.md`](../evidence/duration-fairness.md)
+- [`evidence/telemetry-queue.md`](../evidence/telemetry-queue.md)
+- [`evidence/reservation-ablation.md`](../evidence/reservation-ablation.md)
+- [`evidence/reservation-controller-local.md`](../evidence/reservation-controller-local.md)
+- [`evidence/reservation-runtime-local.md`](../evidence/reservation-runtime-local.md)
 - [`evidence/governance-ledger.md`](../evidence/governance-ledger.md)
 - [`evidence/idle-reclaim.md`](../evidence/idle-reclaim.md)
 - [`evidence/interference-placement.md`](../evidence/interference-placement.md)
 - [`evidence/k3s-gpu-smoke.md`](../evidence/k3s-gpu-smoke.md)
+- [`evidence/lease-identity.md`](../evidence/lease-identity.md)
 - [`evidence/ledger-wiring.md`](../evidence/ledger-wiring.md)
 - [`evidence/observability-live.md`](../evidence/observability-live.md)
 - [`evidence/README.md`](../evidence/README.md)
+- [`evidence/provider-profile-cdi.md`](../evidence/provider-profile-cdi.md)
 - [`evidence/real-gap-anchor.md`](../evidence/real-gap-anchor.md)
 - [`evidence/real-gap-remeasurement.md`](../evidence/real-gap-remeasurement.md)
 - [`evidence/reconcile-gate.md`](../evidence/reconcile-gate.md)
+- [`evidence/recovery-comparison.md`](../evidence/recovery-comparison.md)
 - [`evidence/scale-10k.md`](../evidence/scale-10k.md)
+- [`evidence/slice-accounting.md`](../evidence/slice-accounting.md)
+- [`evidence/slice-accounting-e2e.md`](../evidence/slice-accounting-e2e.md)
 - [`evidence/small-pod-anchor.md`](../evidence/small-pod-anchor.md)
+- [`evidence/strict-hard-end.md`](../evidence/strict-hard-end.md)
 - [`evidence/telemetry-noise.md`](../evidence/telemetry-noise.md)
 - [`evidence/trace-replay.md`](../evidence/trace-replay.md)
 - [`evidence/trust-check.md`](../evidence/trust-check.md)
 
 ## Experiments
 
+- `experiments/README.md`
 - `experiments/admission-load/README.md`
 - `experiments/admission-restart/README.md`
+- `experiments/binding-freshness/README.md`
 - `experiments/comparison-matrix/README.md`
+- `experiments/contract-model/README.md`
+- `experiments/contract-model-v2/README.md`
+- `experiments/contract-model-v3/README.md`
+- `experiments/controller-loop/README.md`
+- `experiments/controller-progress/README.md`
+- `experiments/deadline-queue/README.md`
 - `experiments/dense-capacity/README.md`
 - `experiments/dense-sensitivity/README.md`
+- `experiments/duration-fairness/README.md`
 - `experiments/eviction-smoke/README.md`
+- `experiments/gap-sweep/README.md`
+- `experiments/gate-sensitivity/README.md`
 - `experiments/governance-ledger/README.md`
+- `experiments/hold-safe/README.md`
+- `experiments/integrated-stress/README.md`
 - `experiments/interference-placement/README.md`
 - `experiments/k3s-gpu-smoke/README.md`
+- `experiments/lease-identity/README.md`
 - `experiments/lease-reclaim/README.md`
 - `experiments/ledger-wiring/README.md`
+- `experiments/lifecycle-evidence/README.md`
+- `experiments/provider-profile-cdi/README.md`
 - `experiments/real-gap-anchor/README.md`
 - `experiments/reconcile-gate/README.md`
+- `experiments/recovery-comparison/README.md`
+- `experiments/reservation-ablation/README.md`
 - `experiments/scale-10k/README.md`
 - `experiments/shadow-policy/README.md`
+- `experiments/slice-accounting/README.md`
+- `experiments/slice-accounting-e2e/README.md`
 - `experiments/small-pod-anchor/README.md`
+- `experiments/strict-hard-end/README.md`
 - `experiments/telemetry-noise/README.md`
+- `experiments/telemetry-queue/README.md`
 - `experiments/upstream-comparison/README.md`
 - `experiments/upstream-comparison/runbook.md`

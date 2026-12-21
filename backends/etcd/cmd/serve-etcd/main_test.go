@@ -25,6 +25,9 @@ func TestRunRejectsInvalidFlags(t *testing.T) {
 		{"zero rate limit burst", []string{"-etcd-endpoints=http://127.0.0.1:2379", "-etcd-prefix=test", "-allow-request-cards", "-rate-limit-per-second=1"}, "burst"},
 		{"negative rate limit burst", []string{"-etcd-endpoints=http://127.0.0.1:2379", "-etcd-prefix=test", "-allow-request-cards", "-rate-limit-burst=-1"}, "burst"},
 		{"rate limit without auth", []string{"-etcd-endpoints=http://127.0.0.1:2379", "-etcd-prefix=test", "-allow-request-cards", "-rate-limit-per-second=1", "-rate-limit-burst=1"}, "rate-limit"},
+		{"negative declared max age", []string{"-etcd-endpoints=http://127.0.0.1:2379", "-etcd-prefix=test", "-allow-request-cards", "-declared-max-age-millis=-1"}, "declared-max-age-millis"},
+		{"strict freshness without max age", []string{"-etcd-endpoints=http://127.0.0.1:2379", "-etcd-prefix=test", "-allow-request-cards", "-require-freshness=true", "-max-age=0"}, "require-freshness"},
+		{"fresh activation with request cards", []string{"-etcd-endpoints=http://127.0.0.1:2379", "-etcd-prefix=test", "-allow-request-cards", "-require-fresh-activation=true"}, "require-fresh-activation"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -44,7 +47,11 @@ func TestRunHelpExitsZero(t *testing.T) {
 	if code := run([]string{"-h"}, &stderr); code != 0 {
 		t.Fatalf("run -h exit code = %d, want 0", code)
 	}
-	for _, flagName := range []string{"-rate-limit-per-second", "-rate-limit-burst"} {
+	for _, flagName := range []string{
+		"-rate-limit-per-second", "-rate-limit-burst", "-declared-max-age-millis",
+		"-require-freshness", "-allow-no-max-age", "-require-fresh-activation",
+		"-require-activation-window", "-require-terminal-evidence", "-require-slice-accounting",
+	} {
 		if !strings.Contains(stderr.String(), flagName) {
 			t.Fatalf("serve-etcd -h missing %s: %s", flagName, stderr.String())
 		}

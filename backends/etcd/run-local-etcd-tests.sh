@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
 # Start a temporary local single-node etcd (plaintext listener plus an optional
 # TLS-only listener with ephemeral certs) and run the ETCD_ENDPOINT /
-# ETCD_TLS_ENDPOINT-gated backend and adapter integration tests. No binary,
-# data dir, or credentials are committed; everything is created under a
-# temporary directory and removed.
+# ETCD_TLS_ENDPOINT-gated backend and adapter integration tests, followed by the
+# gated two-process serve-etcd HA and etcdctl/etcdutl snapshot-restore drill
+# when those tools are available. No binary, data dir, or credentials are
+# committed; everything is created under a temporary directory and removed.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
@@ -30,6 +31,34 @@ tls_endpoint="https://127.0.0.1:${tls_client_port}"
 tmp="$(mktemp -d)"
 pid=""
 tls_enabled=0
+
+host_path() {
+  local path="$1"
+  if [[ "$path" == /* ]] && command -v cygpath >/dev/null 2>&1; then
+    cygpath -m "$path"
+  else
+    printf '%s\n' "$path"
+  fi
+}
+
+resolve_tool() {
+  local name="$1"
+  local configured="$2"
+  if [[ -n "$configured" ]]; then
+    printf '%s\n' "$configured"
+    return 0
+  fi
+  local dir
+  dir="$(dirname "$etcd_bin")"
+  local candidate
+  for candidate in "$dir/$name" "$dir/$name.exe"; do
+    if [[ -x "$candidate" ]]; then
+      printf '%s\n' "$candidate"
+      return 0
+    fi
+  done
+  command -v "$name" 2>/dev/null || return 1
+}
 
 cleanup() {
   if [[ -n "$pid" ]]; then
@@ -182,4 +211,47 @@ if [[ "${RUN_ADAPTER_TESTS:-1}" == "1" ]]; then
     # shellcheck disable=SC2086
     go test -tags k8s $go_test_flags ./...
   )
+fi
+
+# Automated two-process HA and snapshot restore drill. etcdctl/etcdutl are
+# required for the operator-style snapshot save/restore steps; CI installs the
+# official etcd release archive whose sibling binaries satisfy resolve_tool.
+if [[ "${RUN_HA_DRILL:-1}" != "1" ]]; then
+  echo "SKIP real etcd HA drill: RUN_HA_DRILL=${RUN_HA_DRILL:-} (set RUN_HA_DRILL=1 to enable)" >&2
+else
+  etcdctl_bin="$(resolve_tool etcdctl "${ETCDCTL_BIN:-}" || true)"
+  etcdutl_bin="$(resolve_tool etcdutl "${ETCDUTL_BIN:-}" || true)"
+  if [[ -z "$etcdctl_bin" || -z "$etcdutl_bin" ]]; then
+    echo "etcdctl/etcdutl not found: set ETCDCTL_BIN and ETCDUTL_BIN, install etcd v3.7.x tools on PATH, or place them next to ETCD_BIN" >&2
+    if [[ -n "${CI:-}" || "${REQUIRE_ETCD_HA_DRILL:-0}" == "1" ]]; then
+      echo "real etcd HA drill requires etcdctl and etcdutl in CI" >&2
+      exit 1
+    fi
+    echo "SKIP real etcd HA drill: etcdctl/etcdutl are unavailable outside CI" >&2
+  else
+    exe_suffix=""
+    case "$(uname -s)" in
+      MINGW*|MSYS*|CYGWIN*) exe_suffix=".exe" ;;
+    esac
+    serve_etcd_bin="$tmp/serve-etcd${exe_suffix}"
+    (
+      cd backends/etcd
+      go build -o "$serve_etcd_bin" ./cmd/serve-etcd
+    )
+    export ETCD_HA_DRILL=1
+    export SERVE_ETCD_BIN
+    SERVE_ETCD_BIN="$(host_path "$serve_etcd_bin")"
+    export ETCD_BIN
+    ETCD_BIN="$(host_path "$etcd_bin")"
+    export ETCDCTL_BIN
+    ETCDCTL_BIN="$(host_path "$etcdctl_bin")"
+    export ETCDUTL_BIN
+    ETCDUTL_BIN="$(host_path "$etcdutl_bin")"
+    echo "running real etcd HA drill (temporary etcd, two serve-etcd processes, snapshot save/restore)"
+    (
+      cd backends/etcd
+      # shellcheck disable=SC2086
+      go test $go_test_flags -run '^TestEtcdHADrillAgainstRealEtcd$' -v .
+    )
+  fi
 fi

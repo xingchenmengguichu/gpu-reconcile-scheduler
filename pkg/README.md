@@ -35,6 +35,8 @@ notes, and the rules for adding a package are in
 | `trust` | Opt-in cross-channel telemetry consistency checks |
 | `runtimeconfig` | Operator configuration store |
 | `filelock` | Same-host advisory exclusive lock used by file-backed configuration |
+| `fsutil` | Atomic-store directory fsync helper (no-op on Windows) |
+| `deviceprovider` | Provider-neutral GPU inventory contract and offline nvidia-smi parser |
 | `strictjson` | Strict duplicate-key/unknown-field JSON decoder shared by configuration parsers |
 | `config` | JSON configuration surface |
 | `metrics` | Prometheus text registry |

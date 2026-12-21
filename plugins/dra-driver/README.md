@@ -116,10 +116,17 @@ retry, and legacy behavior is unchanged while both flags are absent.
 }
 ```
 
-Mapped ResourceSlice devices keep the existing type attribute and add
-`gpu-reconcile.io/card-id`, `gpu-reconcile.io/card-uuid`,
-`gpu-reconcile.io/card-pci-address`, and `gpu-reconcile.io/form` when the
-identity value is present. The publisher preserves the mapped card identity
+Every ResourceSlice device publishes `gpu-reconcile.io/type`,
+`gpu-reconcile.io/device_id`, `gpu-reconcile.io/node`, and
+`gpu-reconcile.io/card_id`; mapped devices add
+`gpu-reconcile.io/card_uuid`, `gpu-reconcile.io/card_pci_address`,
+`gpu-reconcile.io/form`, and `gpu-reconcile.io/partition_id` when present.
+These attributes are the exact-selector contract used by the placement/claim
+controller. When the driver has `-admission-url` and a preallocated
+`source=placement` lease matches the claim's `claim_id` and exact
+node/card/device/partition, prepare activates or adopts that same lease instead
+of creating a new one; a terminal or mismatched claim lease fails closed. The
+publisher preserves the mapped card identity
 for allocator pool replacement. Enabling or changing a mapping changes the
 device set and bumps the pool generation, so existing claims must be
 unprepared and the node drained before rollout; persisted prepared claims fail
@@ -158,7 +165,7 @@ original synthetic-fixture mode and makes no lease-coupling claim. This is
 local/loopback evidence; owner-cluster admission + DRA validation remains open.
 
 `-device-map` also accepts an optional `partition_id` field. Mapped devices
-publish it as the `gpu-reconcile.io/partition-id` ResourceSlice attribute, and
+publish it as the `gpu-reconcile.io/partition_id` ResourceSlice attribute, and
 the driver copies it into the lease metadata. Exact device exclusivity still
 comes from the device ID; time-slicing remains counted capacity rather than
 hardware-isolated time slots.

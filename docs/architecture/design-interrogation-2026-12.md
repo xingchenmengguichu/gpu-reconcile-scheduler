@@ -1,6 +1,6 @@
 # Design interrogation — 2026-12-18
 
-> Module: active repository design audit ｜ Maintainer: repo owner ｜ Status: self-interrogation complete for the current boundary; owner-gated items remain open ｜ Last updated: 2026-12-18.
+> Module: active repository design audit ｜ Maintainer: repo owner ｜ Status: self-interrogation complete for the current boundary; owner-gated items remain open ｜ Last updated: 2026-12-21.
 
 This is an adversarial self-interrogation of the active repository, not an
 independent penetration test or external design audit. It re-reads code,
@@ -138,3 +138,28 @@ remain blocked, G-26 remains in-progress, and G-100/G-101/G-105 retain their
 remaining open boundaries; no HA, real-cluster, GPU/MIG, upstream, registry,
 production, or security-certification claim or assessment-score increase is
 added.
+
+Local closure and hardening follow-up (2026-12-19 to 2026-12-21):
+[ADR 0011](../adr/0011-pre-live-correctness-and-single-node-validation.md)
+records the pre-live local closure and Tier A validation preparation, and
+[ADR 0012](../adr/0012-end-to-end-closure.md) records the end-to-end flow audit.
+[ADR 0013](../adr/0013-device-authority-ownership-and-dra-lease-contract.md)–[ADR 0016](../adr/0016-dra-exact-selector-preallocation-and-flow-v2.md)
+add exact device authority, the shared placement/reservation window kernel,
+the reservation controller/outbox/SMTP loopback loop and flow panel,
+exact-selector claim preallocation, driver adoption/activation, and Flow v2.
+[ADR 0017](../adr/0017-allocation-identity-runtime-controller-and-occupancy.md)
+adds allocation/claim/Pod UID binding and the optional single-writer Helm
+reservation-controller component. [ADR 0018](../adr/0018-lifecycle-recovery-deploy-hardening-and-provider-prep.md)
+adds crash adoption/committed-window replay, Pod-aware lifecycle and active
+cancel through Pod deletion plus unprepare wait, live-Pod terminal-lease
+fail-closed handling, managed Pod security context/`activeDeadlineSeconds`,
+user-created Pod claim binding, quarantine device blocking, chart
+inputs/TLS/readyz/node-get-RBAC/`allowedPodImages`/NetworkPolicy/conditional-alert
+hardening, configurable exact-selector attributes, and an offline
+provider-neutral `pkg/deviceprovider` contract/parser (not NVML, MIG creation,
+or NVIDIA DRA integration). Synthetic combined kind runs 50479995937 (final
+50481319134) and 50708508718 passed the reservation path with synthetic
+devices only; the kind scenario does not exercise active cancel or crash
+recovery, and real GPU/MIG, owner-cluster etcd/HA, external SMTP, registry, or
+security-certification evidence remains owner-gated. G-106 remains
+`in-progress`; no assessment-score change is added.

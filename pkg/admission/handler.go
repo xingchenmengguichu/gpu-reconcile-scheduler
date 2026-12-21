@@ -1,10 +1,12 @@
 // Package admission serves the admission API.
 //
 // It validates a pod request against a supplied card snapshot, applies the
-// measured gate and feasibility checks, and persists active leases through a
-// LeaseStore. The default file-backed store is single-writer; an external
-// linearizable backend can implement the same contract with distributed
-// fencing. The service does not enforce devices.
+// measured-memory gate (with optional freshness) and declared slice/memory
+// feasibility checks, and persists active leases through a LeaseStore. There
+// is no measured slice telemetry, so hidden slice occupancy is outside what
+// the default decision path can observe. The default file-backed store is
+// single-writer; an external linearizable backend can implement the same
+// contract with distributed fencing. The service does not enforce devices.
 package admission
 
 import (
@@ -19,6 +21,7 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/api/protocol"
@@ -42,15 +45,48 @@ const (
 type Config struct {
 	Store LeaseStore
 	// Gate applies the pre-bind reconciliation gate to admitted pods. Negative
-	// MarginMiB or MaxAgeMillis values are rejected at construction. A zero
-	// MaxAgeMillis disables only the age check (matching reconcile.Gate);
-	// Gate.Disabled is the explicit override that bypasses the gate entirely.
+	// MarginMiB, MaxAgeMillis, or DeclaredMaxAgeMillis values are rejected at
+	// construction. A zero MaxAgeMillis disables only the age check (matching
+	// reconcile.Gate); Gate.Disabled is the explicit override that bypasses the
+	// gate entirely. The gate checks measured free-memory headroom and sample
+	// freshness; declared slice/memory feasibility is checked by Checker. There
+	// is no measured slice telemetry, so slice occupancy outside the declared
+	// counter is not observable.
 	Gate    reconcile.Gate
 	Checker feasibility.Checker
+	// RequireFreshness opts into strict freshness validation: MaxAgeMillis must
+	// be positive unless AllowNoMaxAge is set, and decision paths require a
+	// positive clock. Default false preserves the legacy behavior where
+	// MaxAgeMillis=0 disables the age check.
+	RequireFreshness bool
+	// AllowNoMaxAge explicitly permits MaxAgeMillis=0 under RequireFreshness.
+	// It is an unsafe opt-out and has no effect when RequireFreshness is false.
+	AllowNoMaxAge bool
+	// RequireFreshActivation opts into rechecking the pending lease's card,
+	// freshness, gate, and feasibility against the trusted card source at
+	// /activate time. Rejections return 409 with code activation_rejected and
+	// leave the pending lease unchanged. Default false preserves legacy
+	// activation behavior.
+	RequireFreshActivation bool
+	// RequireActivationWindow opts into passing EnforceActivationWindow on
+	// /activate so the store rejects activation at/after the lease scheduled or
+	// hard end with 409 activation_window_elapsed. The pending lease is left
+	// unchanged. Default false preserves legacy activation behavior.
+	RequireActivationWindow bool
+	// RequireTerminalEvidence opts into requiring structured PodGone and
+	// DeviceReleased evidence on /complete and /abort for active leases.
+	// Pending leases keep legacy behavior and default false preserves legacy
+	// active completion/abort behavior.
+	RequireTerminalEvidence bool
 	// Cards is the authoritative card source for admission decisions. It is
 	// required unless AllowRequestCards is explicitly enabled for trusted
 	// development callers.
 	Cards CardSource
+	// Devices optionally supplies the exact DRA device/partition inventory.
+	// When a request carries device_id or partition_id, admission requires
+	// this source and rejects a device that is unknown or does not belong to
+	// the resolved card/partition.
+	Devices DeviceSource
 	// AllowRequestCards accepts cards from the request body. This is an explicit
 	// insecure development mode: callers can forge capacity and measurements.
 	// It is rejected at startup when Ownership is configured because the
@@ -98,63 +134,97 @@ type Config struct {
 
 // Handler serves the admission HTTP API.
 type Handler struct {
-	store             LeaseStore
-	gate              reconcile.Gate
-	checker           feasibility.Checker
-	cards             CardSource
-	allowRequestCards bool
-	ownership         *cardownership.Policy
-	token             string
-	callers           []Caller
-	rateLimiter       *rateLimiter
-	audit             *AuditLog
-	registry          *metrics.Registry
-	holder            string
-	ready             func() error
-	now               func() int64
+	store                   LeaseStore
+	gate                    reconcile.Gate
+	checker                 feasibility.Checker
+	cards                   CardSource
+	devices                 DeviceSource
+	allowRequestCards       bool
+	ownership               *cardownership.Policy
+	requireFreshness        bool
+	requireFreshActivation  bool
+	requireActivationWindow bool
+	requireTerminalEvidence bool
+	activationMu            sync.Mutex
+	token                   string
+	callers                 []Caller
+	rateLimiter             *rateLimiter
+	audit                   *AuditLog
+	registry                *metrics.Registry
+	holder                  string
+	ready                   func() error
+	now                     func() int64
 }
 
 // AdmitRequest is the /admit request body. With a configured CardSource the
 // caller supplies pod, card_id, and node; the legacy card field is rejected.
 // The card field is only accepted when AllowRequestCards is explicitly set.
 type AdmitRequest struct {
-	Pod         protocol.Pod  `json:"pod"`
-	CardID      string        `json:"card_id,omitempty"`
-	Node        string        `json:"node,omitempty"`
-	DeviceID    string        `json:"device_id,omitempty"`
-	PartitionID string        `json:"partition_id,omitempty"`
-	Card        protocol.Card `json:"card,omitempty"`
-	RequestID   string        `json:"request_id,omitempty"`
+	Pod                  protocol.Pod  `json:"pod"`
+	CardID               string        `json:"card_id,omitempty"`
+	Node                 string        `json:"node,omitempty"`
+	DeviceID             string        `json:"device_id,omitempty"`
+	PartitionID          string        `json:"partition_id,omitempty"`
+	ClaimID              string        `json:"claim_id,omitempty"`
+	AllocationID         string        `json:"allocation_id,omitempty"`
+	ClaimUID             string        `json:"claim_uid,omitempty"`
+	Source               string        `json:"source,omitempty"`
+	ScheduledStartMillis int64         `json:"scheduled_start_millis,omitempty"`
+	ScheduledEndMillis   int64         `json:"scheduled_end_millis,omitempty"`
+	HardEndMillis        int64         `json:"hard_end_millis,omitempty"`
+	Card                 protocol.Card `json:"card,omitempty"`
+	RequestID            string        `json:"request_id,omitempty"`
+}
+
+// BindRequest binds immutable claim/Pod identity fields to a live lease after
+// the Kubernetes objects exist. At least one field is required.
+type BindRequest struct {
+	LeaseID   string `json:"lease_id"`
+	ClaimID   string `json:"claim_id,omitempty"`
+	ClaimUID  string `json:"claim_uid,omitempty"`
+	PodUID    string `json:"pod_uid,omitempty"`
+	RequestID string `json:"request_id,omitempty"`
 }
 
 // LeaseIDRequest is the lifecycle transition request body. RequestID is an
 // optional idempotency key for the most recent transition on the lease.
+// TerminalEvidence is optional structured release evidence for /complete and
+// /abort; when the handler requires terminal evidence, active leases must
+// include a complete payload with PodGone and DeviceReleased.
 type LeaseIDRequest struct {
-	LeaseID   string `json:"lease_id"`
-	RequestID string `json:"request_id,omitempty"`
+	LeaseID          string                  `json:"lease_id"`
+	RequestID        string                  `json:"request_id,omitempty"`
+	TerminalEvidence *lease.TerminalEvidence `json:"terminal_evidence,omitempty"`
 }
 
 // LeaseView is the wire representation of a lease.
 type LeaseView struct {
-	ID               string `json:"id"`
-	PodID            string `json:"pod_id"`
-	PodUID           string `json:"pod_uid,omitempty"`
-	CardID           string `json:"card_id"`
-	Node             string `json:"node"`
-	DeviceID         string `json:"device_id,omitempty"`
-	PartitionID      string `json:"partition_id,omitempty"`
-	State            string `json:"state"`
-	DurationMillis   int64  `json:"duration_millis,omitempty"`
-	StartMillis      int64  `json:"start_millis"`
-	ActivationMillis int64  `json:"activation_millis,omitempty"`
-	EndMillis        int64  `json:"end_millis"`
-	LastActiveMillis int64  `json:"last_active_millis"`
-	MemoryMiB        int64  `json:"memory_mib"`
-	Slices           int    `json:"slices"`
-	Tenant           string `json:"tenant"`
-	Sensitive        bool   `json:"sensitive"`
-	RequestID        string `json:"request_id,omitempty"`
-	Caller           string `json:"caller,omitempty"`
+	ID                   string `json:"id"`
+	PodID                string `json:"pod_id"`
+	PodUID               string `json:"pod_uid,omitempty"`
+	CardID               string `json:"card_id"`
+	Node                 string `json:"node"`
+	DeviceID             string `json:"device_id,omitempty"`
+	PartitionID          string `json:"partition_id,omitempty"`
+	ClaimID              string `json:"claim_id,omitempty"`
+	AllocationID         string `json:"allocation_id,omitempty"`
+	ClaimUID             string `json:"claim_uid,omitempty"`
+	Source               string `json:"source,omitempty"`
+	ScheduledStartMillis int64  `json:"scheduled_start_millis,omitempty"`
+	ScheduledEndMillis   int64  `json:"scheduled_end_millis,omitempty"`
+	HardEndMillis        int64  `json:"hard_end_millis,omitempty"`
+	State                string `json:"state"`
+	DurationMillis       int64  `json:"duration_millis,omitempty"`
+	StartMillis          int64  `json:"start_millis"`
+	ActivationMillis     int64  `json:"activation_millis,omitempty"`
+	EndMillis            int64  `json:"end_millis"`
+	LastActiveMillis     int64  `json:"last_active_millis"`
+	MemoryMiB            int64  `json:"memory_mib"`
+	Slices               int    `json:"slices"`
+	Tenant               string `json:"tenant"`
+	Sensitive            bool   `json:"sensitive"`
+	RequestID            string `json:"request_id,omitempty"`
+	Caller               string `json:"caller,omitempty"`
 }
 
 // LeaseResponse wraps one lease in a response. Replayed is true when a create
@@ -186,6 +256,7 @@ type LiveLeaseView struct {
 	CardID           string `json:"card_id"`
 	DeviceID         string `json:"device_id,omitempty"`
 	PartitionID      string `json:"partition_id,omitempty"`
+	Source           string `json:"source,omitempty"`
 	State            string `json:"state"`
 	StartMillis      int64  `json:"start_millis"`
 	ActivationMillis int64  `json:"activation_millis"`
@@ -212,6 +283,28 @@ const ErrorCodeCommitUncertain = "commit_uncertain"
 // journal is not mutated for such a rejection.
 const ErrorCodeCardOwnership = "card_ownership"
 
+// ErrorCodeActivationRejected marks an opt-in activation-time revalidation
+// rejection (stale/future sample, declared-channel freshness failure, measured
+// shortfall, or infeasibility). The pending lease is left unchanged.
+const ErrorCodeActivationRejected = "activation_rejected"
+
+// ErrorCodeActivationCardSource marks an activation-time card source failure.
+// The pending lease is left unchanged.
+const ErrorCodeActivationCardSource = "activation_card_source_unavailable"
+
+// ErrorCodeActivationWindowElapsed marks an opt-in activation-window rejection
+// at or after the lease's scheduled or hard end. The pending lease is left
+// unchanged.
+const ErrorCodeActivationWindowElapsed = "activation_window_elapsed"
+
+// ErrorCodeTerminalEvidenceRequired marks an active-lease completion/abort
+// rejected because required PodGone and DeviceReleased evidence was missing.
+const ErrorCodeTerminalEvidenceRequired = "terminal_evidence_required"
+
+// ErrorCodeInvalidTerminalEvidence marks malformed or impossible terminal
+// evidence (negative/future timestamp or incomplete required flags).
+const ErrorCodeInvalidTerminalEvidence = "invalid_terminal_evidence"
+
 // ErrorResponse is a JSON error body. Code is an optional machine-readable
 // error kind; it is omitted for compatibility with callers that only read
 // Error.
@@ -230,6 +323,15 @@ func NewHandler(cfg Config) (*Handler, error) {
 	}
 	if cfg.Gate.MaxAgeMillis < 0 {
 		return nil, fmt.Errorf("admission: max age must be >= 0")
+	}
+	if cfg.Gate.DeclaredMaxAgeMillis < 0 {
+		return nil, fmt.Errorf("admission: declared max age must be >= 0")
+	}
+	if cfg.RequireFreshness && cfg.Gate.MaxAgeMillis <= 0 && !cfg.AllowNoMaxAge {
+		return nil, fmt.Errorf("admission: RequireFreshness requires max age > 0 unless AllowNoMaxAge is true")
+	}
+	if cfg.RequireFreshActivation && cfg.Cards == nil {
+		return nil, fmt.Errorf("admission: RequireFreshActivation requires a trusted card source")
 	}
 	if cfg.AllowRequestCards && cfg.Ownership != nil {
 		return nil, fmt.Errorf("admission: ownership cannot be combined with request-supplied cards")
@@ -272,20 +374,25 @@ func NewHandler(cfg Config) (*Handler, error) {
 		limiter = newRateLimiter(cfg.RateLimit, names)
 	}
 	return &Handler{
-		store:             cfg.Store,
-		gate:              cfg.Gate,
-		checker:           cfg.Checker,
-		cards:             cfg.Cards,
-		allowRequestCards: cfg.AllowRequestCards,
-		ownership:         cfg.Ownership,
-		token:             cfg.Token,
-		callers:           append([]Caller(nil), cfg.Callers...),
-		rateLimiter:       limiter,
-		audit:             cfg.Audit,
-		registry:          registry,
-		holder:            cfg.Holder,
-		ready:             cfg.Ready,
-		now:               cfg.Now,
+		store:                   cfg.Store,
+		gate:                    cfg.Gate,
+		checker:                 cfg.Checker,
+		cards:                   cfg.Cards,
+		devices:                 cfg.Devices,
+		allowRequestCards:       cfg.AllowRequestCards,
+		ownership:               cfg.Ownership,
+		requireFreshness:        cfg.RequireFreshness,
+		requireFreshActivation:  cfg.RequireFreshActivation,
+		requireActivationWindow: cfg.RequireActivationWindow,
+		requireTerminalEvidence: cfg.RequireTerminalEvidence,
+		token:                   cfg.Token,
+		callers:                 append([]Caller(nil), cfg.Callers...),
+		rateLimiter:             limiter,
+		audit:                   cfg.Audit,
+		registry:                registry,
+		holder:                  cfg.Holder,
+		ready:                   cfg.Ready,
+		now:                     cfg.Now,
 	}, nil
 }
 
@@ -302,6 +409,7 @@ func (h *Handler) Mux() *http.ServeMux {
 	mux.HandleFunc("/activate", h.instrument("activate", h.authorize(h.rateLimit("activate", h.activate))))
 	mux.HandleFunc("/unreserve", h.instrument("unreserve", h.authorize(h.rateLimit("unreserve", h.unreserve))))
 	mux.HandleFunc("/heartbeat", h.instrument("heartbeat", h.authorize(h.rateLimit("heartbeat", h.heartbeat))))
+	mux.HandleFunc("/bind", h.instrument("bind", h.authorize(h.rateLimit("bind", h.bind))))
 	mux.HandleFunc("/status", h.instrument("status", h.authorize(h.rateLimit("status", h.status))))
 	mux.HandleFunc("/live-leases", h.instrument("live-leases", h.authorize(h.rateLimit("live-leases", h.liveLeases))))
 	mux.HandleFunc("/metrics", h.metrics)
@@ -441,6 +549,9 @@ func (h *Handler) updateGauges() error {
 type callerIdentity struct {
 	Name    string
 	Tenants []string
+	// Owner is the static card-ownership owner this identity may create for.
+	// Empty keeps the legacy lease owner.
+	Owner string
 	// Admin marks the shared-token compatibility mode. Named callers still
 	// own only the leases they created.
 	Admin bool
@@ -482,7 +593,7 @@ func (h *Handler) authorize(next http.HandlerFunc) http.HandlerFunc {
 			matched := false
 			for _, caller := range h.callers {
 				if subtle.ConstantTimeCompare([]byte(token), []byte(caller.Token)) == 1 {
-					identity = callerIdentity{Name: caller.Name, Tenants: append([]string(nil), caller.Tenants...)}
+					identity = callerIdentity{Name: caller.Name, Tenants: append([]string(nil), caller.Tenants...), Owner: caller.Owner}
 					matched = true
 				}
 			}
@@ -544,6 +655,16 @@ func (h *Handler) rejectAdmit(now int64, method string, identity callerIdentity,
 	})
 }
 
+func (h *Handler) decisionClockError(now int64) (int, string) {
+	if now < 0 {
+		return http.StatusInternalServerError, "admission: clock returned a negative timestamp"
+	}
+	if h.requireFreshness && now <= 0 {
+		return http.StatusServiceUnavailable, "admission: strict freshness requires a positive decision clock"
+	}
+	return 0, ""
+}
+
 func (h *Handler) admit(w http.ResponseWriter, r *http.Request) {
 	h.admitRequest(w, r, false)
 }
@@ -567,8 +688,8 @@ func (h *Handler) admitRequest(w http.ResponseWriter, r *http.Request, reserve b
 	}
 	identity := identityFrom(r)
 	now := h.now()
-	if now < 0 {
-		writeError(w, http.StatusInternalServerError, "admission: clock returned a negative timestamp")
+	if status, message := h.decisionClockError(now); status != 0 {
+		writeError(w, status, message)
 		return
 	}
 	if err := validatePod(req.Pod); err != nil {
@@ -596,9 +717,70 @@ func (h *Handler) admitRequest(w http.ResponseWriter, r *http.Request, reserve b
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	nodeForDevice := req.Node
+	if nodeForDevice == "" {
+		nodeForDevice = req.Card.Node
+	}
+	canonicalDevice, err := canonicalRequestDeviceID(nodeForDevice, req.DeviceID)
+	if err != nil {
+		h.rejectAdmit(now, method, identity, req, "", "", err.Error())
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	req.DeviceID = canonicalDevice
 	if err := validateOptionalToken("partition_id", req.PartitionID); err != nil {
 		h.rejectAdmit(now, method, identity, req, "", "", err.Error())
 		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if req.PartitionID != "" && req.DeviceID == "" {
+		message := "partition_id requires device_id"
+		h.rejectAdmit(now, method, identity, req, req.CardID, req.Node, message)
+		writeError(w, http.StatusBadRequest, message)
+		return
+	}
+	if err := validateOptionalToken("claim_id", req.ClaimID); err != nil {
+		h.rejectAdmit(now, method, identity, req, "", "", err.Error())
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := validateOptionalToken("allocation_id", req.AllocationID); err != nil {
+		h.rejectAdmit(now, method, identity, req, "", "", err.Error())
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := validateOptionalToken("claim_uid", req.ClaimUID); err != nil {
+		h.rejectAdmit(now, method, identity, req, "", "", err.Error())
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if req.ClaimUID != "" && req.ClaimID == "" {
+		message := "claim_uid requires claim_id"
+		h.rejectAdmit(now, method, identity, req, "", "", message)
+		writeError(w, http.StatusBadRequest, message)
+		return
+	}
+	if err := validateOptionalToken("source", req.Source); err != nil {
+		h.rejectAdmit(now, method, identity, req, "", "", err.Error())
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	// Replays must be allowed after the original scheduled window has passed;
+	// the strict "not in the past" check runs only for new creates after the
+	// idempotent replay lookup below.
+	if req.ScheduledStartMillis < 0 || req.ScheduledEndMillis < 0 ||
+		(req.ScheduledEndMillis > 0 && req.ScheduledEndMillis < req.ScheduledStartMillis) {
+		message := "invalid scheduled_start_millis/scheduled_end_millis window"
+		h.rejectAdmit(now, method, identity, req, req.CardID, req.Node, message)
+		writeError(w, http.StatusBadRequest, message)
+		return
+	}
+	if req.HardEndMillis < 0 ||
+		(req.ScheduledStartMillis > 0 && req.HardEndMillis > 0 && req.HardEndMillis < req.ScheduledStartMillis) ||
+		(req.ScheduledEndMillis > 0 && req.HardEndMillis > 0 && req.HardEndMillis < req.ScheduledEndMillis) {
+		message := "invalid hard_end_millis"
+		h.rejectAdmit(now, method, identity, req, req.CardID, req.Node, message)
+		writeError(w, http.StatusBadRequest, message)
 		return
 	}
 	if identity.Name != "" && !identity.allowsTenant(req.Pod.Tenant) {
@@ -610,7 +792,10 @@ func (h *Handler) admitRequest(w http.ResponseWriter, r *http.Request, reserve b
 	pod := toPod(req.Pod)
 	opts := lease.CreateOptions{
 		RequestID: req.RequestID, Caller: identity.Name, Admin: identity.Admin, Now: h.now,
-		DeviceID: req.DeviceID, PartitionID: req.PartitionID,
+		DeviceID: req.DeviceID, PartitionID: req.PartitionID, ClaimID: req.ClaimID, Source: req.Source,
+		AllocationID: req.AllocationID, ClaimUID: req.ClaimUID,
+		ScheduledStartMillis: req.ScheduledStartMillis, ScheduledEndMillis: req.ScheduledEndMillis,
+		HardEndMillis: req.HardEndMillis,
 	}
 	var card model.Card
 	var created model.Lease
@@ -677,12 +862,33 @@ func (h *Handler) admitRequest(w http.ResponseWriter, r *http.Request, reserve b
 		}
 	}
 	if !replayedEarly {
+		if req.ScheduledEndMillis > 0 && req.ScheduledStartMillis < now {
+			message := "invalid scheduled_start_millis/scheduled_end_millis window"
+			h.rejectAdmit(now, method, identity, req, req.CardID, req.Node, message)
+			writeError(w, http.StatusBadRequest, message)
+			return
+		}
+		if req.HardEndMillis > 0 && req.HardEndMillis < now {
+			message := "invalid hard_end_millis"
+			h.rejectAdmit(now, method, identity, req, req.CardID, req.Node, message)
+			writeError(w, http.StatusBadRequest, message)
+			return
+		}
+		if status, message := h.validateDeviceBinding(now, card, toPod(req.Pod), req.DeviceID, req.PartitionID); status != 0 {
+			h.rejectAdmit(now, method, identity, req, card.ID, card.Node, message)
+			writeError(w, status, message)
+			return
+		}
 		// Ownership is enforced only for new creates after authoritative card
 		// resolution and before any store mutation. Early replays have already
 		// returned the committed lease above, so an ownership change or snapshot
 		// outage cannot hide an idempotent replay.
 		if h.ownership != nil {
-			if ownershipErr := h.ownership.Check(card, cardownership.CardOwnerLease); ownershipErr != nil {
+			owner := cardownership.CardOwnerLease
+			if identity.Owner != "" {
+				owner = cardownership.CardOwner(identity.Owner)
+			}
+			if ownershipErr := h.ownership.Check(card, owner); ownershipErr != nil {
 				message := ErrorCodeCardOwnership + ": " + ownershipErr.Error()
 				h.rejectAdmit(now, method, identity, req, card.ID, card.Node, ErrorCodeCardOwnership)
 				writeJSON(w, http.StatusConflict, ErrorResponse{
@@ -764,6 +970,156 @@ func (h *Handler) heartbeat(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+func (h *Handler) bind(w http.ResponseWriter, r *http.Request) {
+	if !requireMethod(w, r, http.MethodPost) {
+		return
+	}
+	var req BindRequest
+	if err := decodeJSON(w, r, &req); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	identity := identityFrom(r)
+	now := h.now()
+	if status, message := h.decisionClockError(now); status != 0 {
+		writeError(w, status, message)
+		return
+	}
+	if req.LeaseID == "" {
+		writeError(w, http.StatusBadRequest, "lease_id is required")
+		return
+	}
+	if err := validateIdentifier("lease_id", req.LeaseID); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if err := validateRequestID(req.RequestID); err != nil {
+		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	for _, field := range []struct{ name, value string }{
+		{"claim_id", req.ClaimID}, {"claim_uid", req.ClaimUID}, {"pod_uid", req.PodUID},
+	} {
+		if err := validateOptionalToken(field.name, field.value); err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+	}
+	updated, replayed, err := h.store.BindWithOptions(req.LeaseID, now, lease.BindOptions{
+		ClaimID: req.ClaimID, ClaimUID: req.ClaimUID, PodUID: req.PodUID,
+		RequestID: req.RequestID, Caller: identity.Name, Admin: identity.Admin,
+	})
+	if err != nil {
+		h.recordAudit(AuditEvent{AtMillis: now, Kind: "bind", Outcome: "error", Method: "bind", Caller: identity.Name, RequestID: req.RequestID, LeaseID: req.LeaseID, Reason: err.Error()})
+		responseErr := err
+		if identity.Name != "" && !identity.Admin && errors.Is(err, lease.ErrLeaseNotFound) {
+			responseErr = fmt.Errorf("%w: lease %q", lease.ErrForbidden, req.LeaseID)
+		}
+		h.writeLeaseError(w, "bind", responseErr)
+		return
+	}
+	outcome := "ok"
+	if replayed {
+		outcome = "replay"
+	}
+	h.recordAudit(AuditEvent{
+		AtMillis: now, Kind: "bind", Outcome: outcome, Method: "bind", Caller: identity.Name, RequestID: req.RequestID,
+		LeaseID: updated.ID, State: string(updated.State),
+	})
+	writeJSON(w, http.StatusOK, LeaseResponse{Lease: toLeaseView(updated), Replayed: replayed})
+}
+
+type activationRejection struct {
+	rejected bool
+	status   int
+	code     string
+	message  string
+	lease    model.Lease
+}
+
+// checkFreshActivation revalidates a pending lease against the trusted card
+// source at activation time. It deliberately skips leases that are not pending
+// and request IDs that already name a committed transition so store replay and
+// request-ID conflict semantics remain unchanged. The activating lease is
+// excluded from the effective-card overlay because its own pending hold is
+// what is being checked.
+func (h *Handler) checkFreshActivation(now int64, leaseID, requestID string, identity callerIdentity) (activationRejection, error) {
+	snap, err := h.store.Snapshot()
+	if err != nil {
+		return activationRejection{}, err
+	}
+	var current model.Lease
+	found := false
+	for _, item := range snap.Leases {
+		if item.ID == leaseID {
+			current = item
+			found = true
+			break
+		}
+	}
+	if !found {
+		return activationRejection{}, nil
+	}
+	if identity.Name != "" && !identity.Admin && current.Caller != identity.Name {
+		return activationRejection{}, nil
+	}
+	if current.State != model.LeasePending {
+		return activationRejection{}, nil
+	}
+	if requestID != "" && current.LastTransitionRequestID == requestID {
+		return activationRejection{}, nil
+	}
+	if h.cards == nil {
+		return activationRejection{
+			rejected: true, status: http.StatusServiceUnavailable,
+			code: ErrorCodeActivationCardSource, message: "activation: card source is unavailable", lease: current,
+		}, nil
+	}
+	cards, err := h.cards.Cards(now)
+	if err != nil {
+		return activationRejection{
+			rejected: true, status: http.StatusServiceUnavailable,
+			code: ErrorCodeActivationCardSource, message: "activation: card source: " + err.Error(), lease: current,
+		}, nil
+	}
+	card, ok := findCard(cards, current.Placement.Node, current.Placement.CardID)
+	if !ok {
+		return activationRejection{
+			rejected: true, status: http.StatusConflict, code: ErrorCodeActivationRejected,
+			message: fmt.Sprintf("activation: card %q was not found on node %q", current.Placement.CardID, current.Placement.Node),
+			lease:   current,
+		}, nil
+	}
+	otherLeases := make([]model.Lease, 0, len(snap.Leases))
+	for _, item := range snap.Leases {
+		if item.ID == current.ID {
+			continue
+		}
+		otherLeases = append(otherLeases, item)
+	}
+	effective := effectiveCard(card, otherLeases)
+	pod := model.Pod{
+		ID: current.PodID, PodUID: current.PodUID, Slices: current.Slices, MemoryMiB: current.MemoryMiB,
+		DurationMillis: current.DurationMillis, DeadlineMillis: current.DeadlineMillis,
+		Priority: current.Priority, Tenant: current.Tenant, Sensitive: current.Sensitive,
+	}
+	gate := h.gate
+	gate.NowMillis = now
+	if decision := gate.Check(pod, effective); !decision.Admit {
+		return activationRejection{
+			rejected: true, status: http.StatusConflict, code: ErrorCodeActivationRejected,
+			message: "activation: gate: " + decision.Reason, lease: current,
+		}, nil
+	}
+	if fit := h.checker.Check(pod, effective); !fit.Admit {
+		return activationRejection{
+			rejected: true, status: http.StatusConflict, code: ErrorCodeActivationRejected,
+			message: "activation: feasibility: " + fit.Reason, lease: current,
+		}, nil
+	}
+	return activationRejection{}, nil
+}
+
 func (h *Handler) transition(w http.ResponseWriter, r *http.Request, method string, apply func(string, int64, lease.TransitionOptions) (model.Lease, bool, error)) {
 	if !requireMethod(w, r, http.MethodPost) {
 		return
@@ -776,8 +1132,8 @@ func (h *Handler) transition(w http.ResponseWriter, r *http.Request, method stri
 	identity := identityFrom(r)
 	caller := identity.Name
 	now := h.now()
-	if now < 0 {
-		writeError(w, http.StatusInternalServerError, "admission: clock returned a negative timestamp")
+	if status, message := h.decisionClockError(now); status != 0 {
+		writeError(w, status, message)
 		return
 	}
 	if req.LeaseID == "" {
@@ -795,7 +1151,44 @@ func (h *Handler) transition(w http.ResponseWriter, r *http.Request, method stri
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	if req.TerminalEvidence != nil && method != "complete" && method != "abort" {
+		h.recordAudit(AuditEvent{AtMillis: now, Kind: method, Outcome: "error", Method: method, Caller: caller, RequestID: req.RequestID, LeaseID: req.LeaseID, Reason: "terminal_evidence is only valid for complete or abort"})
+		writeError(w, http.StatusBadRequest, "terminal_evidence is only valid for complete or abort")
+		return
+	}
 	opts := lease.TransitionOptions{Caller: caller, RequestID: req.RequestID, Kind: method, Admin: identity.Admin}
+	if method == "activate" && h.requireActivationWindow {
+		opts.EnforceActivationWindow = true
+	}
+	if req.TerminalEvidence != nil {
+		opts.Evidence = req.TerminalEvidence
+	}
+	if h.requireTerminalEvidence && (method == "complete" || method == "abort") {
+		opts.RequireEvidence = true
+	}
+	if method == "activate" && h.requireFreshActivation {
+		// Serialize the trusted-snapshot check with the activation mutation so
+		// two concurrent activate requests cannot both validate an old snapshot
+		// and then race the pending lease transition inside this handler.
+		h.activationMu.Lock()
+		defer h.activationMu.Unlock()
+		check, checkErr := h.checkFreshActivation(now, req.LeaseID, req.RequestID, identity)
+		if checkErr != nil {
+			h.recordAudit(AuditEvent{AtMillis: now, Kind: method, Outcome: "error", Method: method, Caller: caller, RequestID: req.RequestID, LeaseID: req.LeaseID, Reason: checkErr.Error()})
+			h.writeLeaseError(w, method, checkErr)
+			return
+		}
+		if check.rejected {
+			h.recordAudit(AuditEvent{
+				AtMillis: now, Kind: method, Outcome: "error", Method: method,
+				Caller: caller, RequestID: req.RequestID, LeaseID: req.LeaseID,
+				PodID: check.lease.PodID, CardID: check.lease.Placement.CardID, Node: check.lease.Placement.Node,
+				Reason: check.message,
+			})
+			writeJSON(w, check.status, ErrorResponse{Error: check.message, Code: check.code})
+			return
+		}
+	}
 	updated, replayed, err := apply(req.LeaseID, now, opts)
 	if err != nil {
 		h.recordAudit(AuditEvent{AtMillis: now, Kind: method, Outcome: "error", Method: method, Caller: caller, RequestID: req.RequestID, LeaseID: req.LeaseID, Reason: err.Error()})
@@ -895,6 +1288,7 @@ func (h *Handler) liveLeases(w http.ResponseWriter, r *http.Request) {
 			CardID:           l.Placement.CardID,
 			DeviceID:         l.DeviceID,
 			PartitionID:      l.PartitionID,
+			Source:           l.Source,
 			State:            string(l.State),
 			StartMillis:      l.StartMillis,
 			ActivationMillis: l.ActivationMillis,
@@ -998,8 +1392,14 @@ func writeLeaseError(w http.ResponseWriter, err error) {
 	case errors.Is(err, lease.ErrForbidden):
 		writeError(w, http.StatusForbidden, err.Error())
 	case errors.Is(err, lease.ErrInvalidTransition), errors.Is(err, lease.ErrConflict), errors.Is(err, lease.ErrCapacity),
-		errors.Is(err, lease.ErrClockRegression), errors.Is(err, lease.ErrRequestCompacted):
+		errors.Is(err, lease.ErrClockRegression), errors.Is(err, lease.ErrRequestCompacted), errors.Is(err, lease.ErrBeforeWindow):
 		writeError(w, http.StatusConflict, err.Error())
+	case errors.Is(err, lease.ErrInvalidTerminalEvidence):
+		writeJSON(w, http.StatusBadRequest, ErrorResponse{Error: err.Error(), Code: ErrorCodeInvalidTerminalEvidence})
+	case errors.Is(err, lease.ErrTerminalEvidenceRequired):
+		writeJSON(w, http.StatusConflict, ErrorResponse{Error: err.Error(), Code: ErrorCodeTerminalEvidenceRequired})
+	case errors.Is(err, lease.ErrAfterWindow):
+		writeJSON(w, http.StatusConflict, ErrorResponse{Error: err.Error(), Code: ErrorCodeActivationWindowElapsed})
 	case errors.Is(err, lease.ErrFenced), errors.Is(err, lease.ErrStaleRevision), errors.Is(err, lease.ErrWriterBusy):
 		writeError(w, http.StatusServiceUnavailable, err.Error())
 	case errors.Is(err, lease.ErrOutcomeUnknown):
@@ -1119,7 +1519,13 @@ func validateCard(c protocol.Card) error {
 	if c.SliceCount < 0 || c.UsedSlices < 0 || c.UsedSlices > c.SliceCount {
 		return fmt.Errorf("card %q has an invalid slice count", c.ID)
 	}
-	if c.MemoryMiB < 0 || c.DeclaredFreeMiB < 0 || c.MeasuredFreeMiB < 0 || c.MeasuredUsedMiB < 0 || c.MeasuredAtMillis < 0 {
+	if c.MeasuredUsedSlices < 0 || c.MeasuredUsedSlices > c.SliceCount {
+		return fmt.Errorf("card %q has an invalid measured slice count", c.ID)
+	}
+	if !c.MeasuredSliceKnown && c.MeasuredUsedSlices != 0 {
+		return fmt.Errorf("card %q measured used slices %d conflicts with measured_slice_known=false", c.ID, c.MeasuredUsedSlices)
+	}
+	if c.MemoryMiB < 0 || c.DeclaredFreeMiB < 0 || c.MeasuredFreeMiB < 0 || c.MeasuredUsedMiB < 0 || c.MeasuredAtMillis < 0 || c.DeclaredSampledAtMillis < 0 {
 		return fmt.Errorf("card %q has a negative memory or timestamp value", c.ID)
 	}
 	if c.DeclaredFreeMiB > c.MemoryMiB || !model.ValidMemorySplit(c.MemoryMiB, c.MeasuredFreeMiB, c.MeasuredUsedMiB) {
@@ -1145,8 +1551,11 @@ func toPod(p protocol.Pod) model.Pod {
 func toCard(c protocol.Card) model.Card {
 	return model.Card{
 		ID: c.ID, Node: c.Node, UUID: c.UUID, PCIAddress: c.PCIAddress, Form: model.Form(c.Form),
-		SliceCount: c.SliceCount, UsedSlices: c.UsedSlices, MemoryMiB: c.MemoryMiB,
-		DeclaredFreeMiB: c.DeclaredFreeMiB, MeasuredFreeMiB: c.MeasuredFreeMiB,
+		SliceCount: c.SliceCount, UsedSlices: c.UsedSlices,
+		MeasuredUsedSlices: c.MeasuredUsedSlices, MeasuredSliceKnown: c.MeasuredSliceKnown,
+		MemoryMiB:       c.MemoryMiB,
+		DeclaredFreeMiB: c.DeclaredFreeMiB, DeclaredSampledAtMillis: c.DeclaredSampledAtMillis,
+		MeasuredFreeMiB: c.MeasuredFreeMiB,
 		MeasuredUsedMiB: c.MeasuredUsedMiB, SensitiveUsedMiB: c.SensitiveUsedMiB,
 		MeasuredAtMillis: c.MeasuredAtMillis, Stale: c.Stale,
 	}
@@ -1155,8 +1564,11 @@ func toCard(c protocol.Card) model.Card {
 func toLeaseView(l model.Lease) LeaseView {
 	return LeaseView{
 		ID: l.ID, PodID: l.PodID, PodUID: l.PodUID, CardID: l.Placement.CardID, Node: l.Placement.Node,
-		DeviceID: l.DeviceID, PartitionID: l.PartitionID,
-		State: string(l.State), DurationMillis: l.DurationMillis,
+		DeviceID: l.DeviceID, PartitionID: l.PartitionID, ClaimID: l.ClaimID, AllocationID: l.AllocationID,
+		ClaimUID: l.ClaimUID, Source: l.Source,
+		ScheduledStartMillis: l.ScheduledStartMillis, ScheduledEndMillis: l.ScheduledEndMillis,
+		HardEndMillis: l.HardEndMillis,
+		State:         string(l.State), DurationMillis: l.DurationMillis,
 		StartMillis: l.StartMillis, ActivationMillis: l.ActivationMillis,
 		EndMillis: l.EndMillis, LastActiveMillis: l.LastActiveMillis, MemoryMiB: l.MemoryMiB, Slices: l.Slices,
 		Tenant: l.Tenant, Sensitive: l.Sensitive,

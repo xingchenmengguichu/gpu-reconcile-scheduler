@@ -1,6 +1,6 @@
 # Single-node real-GPU validation preparation (Tier A)
 
-> Status: preparation only; owner-gated ｜ last updated: 2026-12-19.
+> Status: preparation only; owner-gated ｜ last updated: 2026-12-21.
 >
 > This page prepares a small, owner-approved single-node real-GPU validation
 > of the shipped standard kube-scheduler extender and collector. It does not
@@ -26,9 +26,10 @@ It explicitly does **not** prove:
 - MIG/vGPU isolation, real OOM behavior, multi-node scheduling, HA,
   registry/digest deployment, upstream comparison, or security certification.
 
-For card-level reservation and device enforcement, use the tagged
-kube-scheduler adapter or DRA path only after the corresponding work is
-implemented and approved (see [device enforcement](../architecture/device-enforcement.md)
+For card-level reservation and device enforcement, the local synthetic
+reservation-controller/DRA path exists with kind evidence (ADR 0017/0018,
+run 50708508718); real-GPU/MIG hardware enforcement still needs an approved
+validation (see [device enforcement](../architecture/device-enforcement.md)
 and [real-GPU DRA/MIG protocol](real-gpu-dra-mig.md)). The earlier local
 single-node k3s smoke in `experiments/k3s-gpu-smoke/` remains sanitized sample
 evidence and does not broaden this scope.

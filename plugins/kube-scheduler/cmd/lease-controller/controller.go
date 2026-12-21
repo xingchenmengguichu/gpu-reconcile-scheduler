@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/lease"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/leaseagent"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/metrics"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
@@ -24,6 +25,8 @@ type leaseClient interface {
 	HeartbeatLeaseWithRequestID(ctx context.Context, leaseID, requestID string) (model.Lease, error)
 	CompleteLeaseWithRequestID(ctx context.Context, leaseID, requestID string) (model.Lease, error)
 	AbortLeaseWithRequestID(ctx context.Context, leaseID, requestID string) (model.Lease, error)
+	CompleteLeaseWithEvidence(ctx context.Context, leaseID, requestID string, evidence lease.TerminalEvidence) (model.Lease, error)
+	AbortLeaseWithEvidence(ctx context.Context, leaseID, requestID string, evidence lease.TerminalEvidence) (model.Lease, error)
 }
 
 type podSource interface {
@@ -107,6 +110,18 @@ func reconcileOnce(ctx context.Context, pods podSource, client leaseClient, agen
 	actions := agent.Plan(nowMillis, leases, observations)
 	count(registry, "lease_controller_reconcile_total", metrics.Labels{"outcome": "ok"})
 	for _, action := range actions {
+		if action.BlockedReason != "" {
+			// Strict evidence is missing. Keep the pending action fail-closed
+			// without mutating admission and expose the blocked reason.
+			slog.Warn("lease action blocked awaiting evidence", "action", action.Kind, "lease", action.LeaseID, "reason", action.Reason, "blocked_reason", action.BlockedReason)
+			count(registry, "lease_controller_evidence_blocked_total", metrics.Labels{
+				"action": string(action.Kind), "reason": action.BlockedReason,
+			})
+			count(registry, "lease_controller_actions_total", metrics.Labels{
+				"action": string(action.Kind), "outcome": "blocked",
+			})
+			continue
+		}
 		actionCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		err := executeAction(actionCtx, client, action)
 		cancel()
@@ -127,9 +142,17 @@ func executeAction(ctx context.Context, client leaseClient, action leaseagent.Ac
 		_, err := client.HeartbeatLeaseWithRequestID(ctx, action.LeaseID, action.RequestID)
 		return err
 	case leaseagent.ActionComplete:
+		if action.Evidence != nil {
+			_, err := client.CompleteLeaseWithEvidence(ctx, action.LeaseID, action.RequestID, *action.Evidence)
+			return err
+		}
 		_, err := client.CompleteLeaseWithRequestID(ctx, action.LeaseID, action.RequestID)
 		return err
 	case leaseagent.ActionAbort:
+		if action.Evidence != nil {
+			_, err := client.AbortLeaseWithEvidence(ctx, action.LeaseID, action.RequestID, *action.Evidence)
+			return err
+		}
 		_, err := client.AbortLeaseWithRequestID(ctx, action.LeaseID, action.RequestID)
 		return err
 	default:

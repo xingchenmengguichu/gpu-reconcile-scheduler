@@ -38,9 +38,21 @@ const maxBodyBytes = 1 << 20
 
 // Options configures Run.
 type Options struct {
-	Addr       string
-	MarginMiB  int64
-	MaxAge     time.Duration
+	Addr      string
+	MarginMiB int64
+	MaxAge    time.Duration
+	// DeclaredMaxAgeMillis enables the opt-in declared-channel freshness check
+	// in reconcile.Gate. Zero (default) disables it and preserves legacy results.
+	DeclaredMaxAgeMillis int64
+	// RequireFreshness opts into strict freshness validation: MaxAge must be
+	// positive unless AllowNoMaxAge is set, and decision paths require a
+	// positive clock. Default false preserves legacy behavior.
+	RequireFreshness bool
+	// AllowNoMaxAge explicitly permits MaxAge=0 under RequireFreshness. It is an
+	// unsafe opt-out and has no effect when RequireFreshness is false.
+	AllowNoMaxAge bool
+	// Now overrides the decision clock for tests; nil uses time.Now.
+	Now        func() int64
 	TLSCert    string
 	TLSKey     string
 	AuthToken  string
@@ -114,6 +126,9 @@ type Options struct {
 	// Zero keeps the policy disabled.
 	FragmentationWeight float64
 	TopologyWeight      float64
+	// RequireSliceAccounting opts into the measured-slice fail-closed check in
+	// reconcile.Gate. Default false preserves legacy behavior.
+	RequireSliceAccounting bool
 	// FormPolicy optionally enforces Card.Form. Zero and legacy preserve the
 	// existing aggregate behavior; strict enforces exclusive full-card leases.
 	FormPolicy feasibility.FormPolicy
@@ -129,11 +144,9 @@ type Options struct {
 	Registry  *metrics.Registry
 }
 
-// Run starts the HTTP server and blocks until it fails.
-func Run(opts Options) error {
-	if opts.Addr == "" {
-		opts.Addr = ":8080"
-	}
+// validateFreshnessOptions validates the gate and strict freshness options
+// shared by Run and tests. Default zero values preserve legacy behavior.
+func validateFreshnessOptions(opts Options) error {
 	if opts.MaxAge < 0 {
 		return fmt.Errorf("extender: max age must be >= 0")
 	}
@@ -143,12 +156,44 @@ func Run(opts Options) error {
 	if opts.MarginMiB < 0 {
 		return fmt.Errorf("extender: margin must be >= 0")
 	}
+	if opts.DeclaredMaxAgeMillis < 0 {
+		return fmt.Errorf("extender: declared max age must be >= 0")
+	}
+	if opts.RequireFreshness && opts.MaxAge <= 0 && !opts.AllowNoMaxAge {
+		return fmt.Errorf("extender: RequireFreshness requires max age > 0 unless AllowNoMaxAge is true")
+	}
+	if opts.RequireFreshness && opts.ReconcileEnabled != nil && !*opts.ReconcileEnabled {
+		return fmt.Errorf("extender: RequireFreshness requires reconcile enabled; refusing to disable the gate")
+	}
+	return nil
+}
+
+// validateFreshnessState fails closed when strict freshness is configured
+// with a runtime state that disables reconciliation. RequireFreshness cannot
+// be bypassed by persisted or admin runtime configuration.
+func (h *Handler) validateFreshnessState(state runtimeconfig.State) error {
+	if h.requireFreshness && !state.ReconcileEnabled {
+		return fmt.Errorf("extender: strict freshness requires reconcile enabled; refusing disabled runtime state")
+	}
+	return nil
+}
+
+// Run starts the HTTP server and blocks until it fails.
+func Run(opts Options) error {
+	if opts.Addr == "" {
+		opts.Addr = ":8080"
+	}
+	if err := validateFreshnessOptions(opts); err != nil {
+		return err
+	}
 	if opts.Registry == nil {
 		opts.Registry = metrics.New()
 	}
 	gate := reconcile.Gate{
-		MarginMiB:    opts.MarginMiB,
-		MaxAgeMillis: opts.MaxAge.Milliseconds(),
+		MarginMiB:              opts.MarginMiB,
+		MaxAgeMillis:           opts.MaxAge.Milliseconds(),
+		DeclaredMaxAgeMillis:   opts.DeclaredMaxAgeMillis,
+		RequireSliceAccounting: opts.RequireSliceAccounting,
 	}
 	initialState := runtimeconfig.State{
 		ReconcileEnabled: !gate.Disabled,
@@ -172,7 +217,21 @@ func Run(opts Options) error {
 		}
 		store = created
 	}
+	if opts.RequireFreshness && !opts.AllowNoMaxAge && store.Snapshot().MaxAgeMillis <= 0 {
+		return fmt.Errorf("extender: RequireFreshness requires runtime max age > 0 unless AllowNoMaxAge is true")
+	}
+	if opts.RequireFreshness && !store.Snapshot().ReconcileEnabled {
+		return fmt.Errorf("extender: RequireFreshness requires reconcile_enabled=true in runtime state; refusing persisted disabled state")
+	}
 	handler := NewHandlerWithStore(gate, opts.Registry, store)
+	handler.requireFreshness = opts.RequireFreshness
+	handler.allowNoMaxAge = opts.AllowNoMaxAge
+	if err := handler.validateFreshnessState(store.Snapshot()); err != nil {
+		return err
+	}
+	if opts.Now != nil {
+		handler.now = opts.Now
+	}
 	handler.token = opts.AuthToken
 	handler.snapshotPath = opts.TelemetrySnapshot
 	handler.snapshotDir = opts.TelemetryDir
@@ -389,6 +448,9 @@ type Handler struct {
 	snapshotPath     string
 	snapshotDir      string
 	requireTelemetry bool
+	requireFreshness bool
+	allowNoMaxAge    bool
+	now              func() int64
 	inventoryPath    string
 	topologyPolicy   any
 	catalog          catalogCache
@@ -519,6 +581,15 @@ func defaultRuntimeStore(gate reconcile.Gate) (*runtimeconfig.Store, error) {
 // score weights after validating the supplied gate. Unlike NewHandler it
 // returns an error instead of panicking on an invalid gate.
 func NewHandlerChecked(gate reconcile.Gate, registry *metrics.Registry) (*Handler, error) {
+	if gate.MarginMiB < 0 {
+		return nil, fmt.Errorf("extender: margin must be >= 0")
+	}
+	if gate.MaxAgeMillis < 0 {
+		return nil, fmt.Errorf("extender: max age must be >= 0")
+	}
+	if gate.DeclaredMaxAgeMillis < 0 {
+		return nil, fmt.Errorf("extender: declared max age must be >= 0")
+	}
 	if registry == nil {
 		registry = metrics.New()
 	}
@@ -559,9 +630,46 @@ func NewHandlerWithStore(gate reconcile.Gate, registry *metrics.Registry, store 
 		checker:  feasibility.Checker{},
 		registry: registry,
 		store:    store,
+		now:      func() int64 { return time.Now().UnixMilli() },
 	}
 	handler.publishConfigMetrics(store.Snapshot())
 	return handler
+}
+
+func (h *Handler) nowMillis() int64 {
+	if h.now != nil {
+		return h.now()
+	}
+	return time.Now().UnixMilli()
+}
+
+// gateForState builds the effective decision gate from runtime state and
+// applies opt-in strict freshness checks. It fails closed on a negative or
+// (under RequireFreshness) non-positive clock and on a non-positive runtime
+// max age unless AllowNoMaxAge is explicitly set.
+func (h *Handler) gateForState(state runtimeconfig.State, nowMillis int64) (reconcile.Gate, error) {
+	if nowMillis < 0 {
+		return reconcile.Gate{}, fmt.Errorf("extender: clock returned a negative timestamp")
+	}
+	if h.requireFreshness {
+		if nowMillis <= 0 {
+			return reconcile.Gate{}, fmt.Errorf("extender: strict freshness requires a positive decision clock")
+		}
+		if state.MaxAgeMillis <= 0 && !h.allowNoMaxAge {
+			return reconcile.Gate{}, fmt.Errorf("extender: strict freshness requires max age > 0 unless allow-no-max-age is enabled")
+		}
+		if !state.ReconcileEnabled {
+			return reconcile.Gate{}, fmt.Errorf("extender: strict freshness requires reconcile enabled; refusing disabled runtime state")
+		}
+	}
+	return reconcile.Gate{
+		MarginMiB:              state.MarginMiB,
+		MaxAgeMillis:           state.MaxAgeMillis,
+		DeclaredMaxAgeMillis:   h.gate.DeclaredMaxAgeMillis,
+		NowMillis:              nowMillis,
+		RequireSliceAccounting: h.gate.RequireSliceAccounting,
+		Disabled:               !state.ReconcileEnabled,
+	}, nil
 }
 
 // Mux returns the HTTP routes. The metrics and probe endpoints stay outside
@@ -630,11 +738,11 @@ func (h *Handler) filter(w http.ResponseWriter, r *http.Request) {
 	cards := make([]string, 0, len(req.Cards))
 	firstReason := ""
 	state := h.store.Snapshot()
-	gate := h.gate
-	gate.MarginMiB = state.MarginMiB
-	gate.MaxAgeMillis = state.MaxAgeMillis
-	gate.Disabled = !state.ReconcileEnabled
-	gate.NowMillis = time.Now().UnixMilli()
+	gate, err := h.gateForState(state, h.nowMillis())
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusServiceUnavailable)
+		return
+	}
 	h.registry.Set("config_revision", nil, float64(state.Revision))
 	reconcileEnabled := 0.0
 	if state.ReconcileEnabled {
@@ -707,11 +815,11 @@ func (h *Handler) prioritize(w http.ResponseWriter, r *http.Request) {
 	}
 	pod := toPod(req.Pod)
 	state := h.store.Snapshot()
-	gate := h.gate
-	gate.MarginMiB = state.MarginMiB
-	gate.MaxAgeMillis = state.MaxAgeMillis
-	gate.Disabled = !state.ReconcileEnabled
-	gate.NowMillis = time.Now().UnixMilli()
+	gate, err := h.gateForState(state, h.nowMillis())
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusServiceUnavailable)
+		return
+	}
 	scorer := scoring.Scorer{Weights: state.Weights}
 	feasible := make([]model.Card, 0, len(req.Cards))
 	for _, c := range req.Cards {
@@ -835,11 +943,10 @@ func (h *Handler) preempt(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	state := h.store.Snapshot()
-	gate := reconcile.Gate{
-		MarginMiB:    state.MarginMiB,
-		MaxAgeMillis: state.MaxAgeMillis,
-		NowMillis:    time.Now().UnixMilli(),
-		Disabled:     !state.ReconcileEnabled,
+	gate, err := h.gateForState(state, h.nowMillis())
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusServiceUnavailable)
+		return
 	}
 	plan := preempt.Plan(preempt.Request{
 		Pod: toPod(req.Pod), Card: toCard(req.Card), Victims: candidates,
@@ -921,16 +1028,18 @@ func betterReason(current, candidate string) string {
 
 func reasonRank(reason string) int {
 	switch reason {
-	case reconcile.ReasonStale:
+	case reconcile.ReasonStale, reconcile.ReasonDeclaredStale:
 		return 0
-	case reconcile.ReasonMeasuredShortfall:
+	case reconcile.ReasonMeasuredSliceUnknown, reconcile.ReasonMeasuredSliceInvalid, reconcile.ReasonMeasuredSliceShortfall:
 		return 1
-	case feasibility.ReasonSlices:
+	case reconcile.ReasonMeasuredShortfall:
 		return 2
-	case feasibility.ReasonDeclaredMemory:
+	case feasibility.ReasonSlices:
 		return 3
-	default:
+	case feasibility.ReasonDeclaredMemory:
 		return 4
+	default:
+		return 5
 	}
 }
 
@@ -986,7 +1095,13 @@ func validateCard(c protocol.Card) error {
 	if c.SliceCount < 0 || c.UsedSlices < 0 || c.UsedSlices > c.SliceCount {
 		return fmt.Errorf("card %q has an invalid slice count", c.ID)
 	}
-	if c.MemoryMiB < 0 || c.DeclaredFreeMiB < 0 || c.MeasuredFreeMiB < 0 || c.MeasuredUsedMiB < 0 || c.MeasuredAtMillis < 0 {
+	if c.MeasuredUsedSlices < 0 || c.MeasuredUsedSlices > c.SliceCount {
+		return fmt.Errorf("card %q has an invalid measured slice count", c.ID)
+	}
+	if !c.MeasuredSliceKnown && c.MeasuredUsedSlices != 0 {
+		return fmt.Errorf("card %q measured used slices %d conflicts with measured_slice_known=false", c.ID, c.MeasuredUsedSlices)
+	}
+	if c.MemoryMiB < 0 || c.DeclaredFreeMiB < 0 || c.MeasuredFreeMiB < 0 || c.MeasuredUsedMiB < 0 || c.MeasuredAtMillis < 0 || c.DeclaredSampledAtMillis < 0 {
 		return fmt.Errorf("card %q has a negative memory or timestamp value", c.ID)
 	}
 	if c.DeclaredFreeMiB > c.MemoryMiB || !model.ValidMemorySplit(c.MemoryMiB, c.MeasuredFreeMiB, c.MeasuredUsedMiB) {
@@ -1020,7 +1135,9 @@ func toCard(c protocol.Card) model.Card {
 	return model.Card{
 		ID: c.ID, Node: c.Node, UUID: c.UUID, PCIAddress: c.PCIAddress, Form: model.Form(c.Form),
 		SliceCount: c.SliceCount, UsedSlices: c.UsedSlices, MemoryMiB: c.MemoryMiB,
-		DeclaredFreeMiB: c.DeclaredFreeMiB, MeasuredFreeMiB: c.MeasuredFreeMiB,
+		MeasuredUsedSlices: c.MeasuredUsedSlices, MeasuredSliceKnown: c.MeasuredSliceKnown,
+		DeclaredFreeMiB: c.DeclaredFreeMiB, DeclaredSampledAtMillis: c.DeclaredSampledAtMillis,
+		MeasuredFreeMiB: c.MeasuredFreeMiB,
 		MeasuredUsedMiB: c.MeasuredUsedMiB, SensitiveUsedMiB: c.SensitiveUsedMiB,
 		MeasuredAtMillis: c.MeasuredAtMillis, Stale: c.Stale,
 	}

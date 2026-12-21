@@ -44,7 +44,10 @@ its source, tests, and planner documentation remain. The layout guard allows it
 and the README in that directory explains its scope.
 
 `plugins/kube-scheduler` and `plugins/dra-driver` are nested Go modules with
-their own commands (`cmd/dra-driver` for the DRA driver). They carry Kubernetes
+their own commands (`cmd/dra-driver` for the DRA driver,
+`cmd/lease-controller`, `cmd/reservation-controller`, and the one-shot
+`cmd/placement-controller` under `plugins/kube-scheduler`, with shared claim
+preallocation in `plugins/kube-scheduler/claim`). They carry Kubernetes
 dependencies so the root module stays dependency-free; each `go.mod` replaces
 the root module with the parent directory, and each layout guard exemption is
 explicit. `backends/etcd` follows the same pattern for the optional etcd
@@ -85,6 +88,7 @@ adapters; the layout would be no clearer.
 | `pkg/placement` | Deterministic gate/feasibility/score/topology/exact-device placement planner | Beta |
 | `pkg/reservation` | Reservation ETA/hold/backfill planner and single-host queue | Beta |
 | `pkg/notify` | Notification outbox, reservation templates, and SMTP sender | Beta |
+| `plugins/kube-scheduler/claim` | Exact-selector ResourceClaim/Pod builder and lease-first preallocator | Beta (nested module) |
 | `pkg/flow` | Local deterministic closure scenario using the real packages | Reference only |
 | `pkg/cardownership` | Shared strict card ownership manifest and compiled static `dra`/`lease` enforcement policy; static agreement, not a shared occupancy authority | Beta |
 | `pkg/partitionlayout` | Planner-only slice layout and minimal-destruction repartition model with explicit in-use protection | Prototype (planner-only) |
@@ -96,6 +100,8 @@ adapters; the layout would be no clearer.
 | `pkg/trust` | Opt-in cross-channel telemetry consistency checks | Beta |
 | `pkg/runtimeconfig` | Revisioned operator configuration with an audit trail | Beta |
 | `pkg/filelock` | Same-host advisory exclusive lock for cooperating local writers | Beta |
+| `pkg/fsutil` | Directory fsync helper for atomic JSON stores | Beta |
+| `pkg/deviceprovider` | Provider-neutral GPU inventory contract and offline nvidia-smi parser (preparation, not real driver) | Alpha |
 | `pkg/strictjson` | Strict duplicate-key/unknown-field JSON decoder shared by configuration parsers | Beta |
 | `pkg/config` | JSON configuration surface and validation | Beta |
 | `pkg/metrics` | Dependency-free Prometheus text registry | Beta |

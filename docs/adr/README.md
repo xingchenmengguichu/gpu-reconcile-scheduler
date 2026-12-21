@@ -18,6 +18,16 @@ An Architecture Decision Record (ADR) records a decision that changes an interfa
 | [0010](0010-local-correctness-and-integration-hardening.md) | Local correctness and integration hardening | Accepted |
 | [0011](0011-pre-live-correctness-and-single-node-validation.md) | Pre-live correctness closure and Tier A single-node validation preparation | Accepted |
 | [0012](0012-end-to-end-closure.md) | End-to-end closure: DRA-first binding, lease authority, and reservation holds | Accepted |
+| [0013](0013-device-authority-ownership-and-dra-lease-contract.md) | Device authority, ownership capability, partition identity, and DRA lease contracts | Accepted |
+| [0014](0014-shared-placement-window-and-reservation-semantics.md) | Shared placement window kernel and reservation time semantics | Accepted |
+| [0015](0015-reservation-controller-notification-hardening-and-panel.md) | Reservation controller, notification hardening, and read-only flow panel | Accepted |
+| [0016](0016-dra-exact-selector-preallocation-and-flow-v2.md) | DRA exact-selector preallocation, driver adoption, and Flow v2 | Accepted |
+| [0017](0017-allocation-identity-runtime-controller-and-occupancy.md) | Allocation identity, reconciling runtime controller, and conservative occupancy | Accepted |
+| [0018](0018-lifecycle-recovery-deploy-hardening-and-provider-prep.md) | Lifecycle recovery, deployment hardening, and device-provider preparation | Accepted |
+| [0019](0019-formal-contract-positioning-and-evidence-scope.md) | Formal-contract positioning, verified related work, and offline evidence scope | Accepted |
+| [0020](0020-contract-enforcement-refinements-and-model-v2.md) | Opt-in enforcement refinements: terminal evidence, binding-time validity, hold-safe planning, and contract model v2 | Accepted |
+| [0021](0021-strict-enforcement-production-integration.md) | Strict-enforcement production integration, durable policy, measured slice accounting, and deployment/provenance closure | Accepted |
+| [0022](0022-local-ha-provider-profile-and-experiment-closure.md) | Local etcd HA rendering and drills, provider-profile/CDI fixtures, and experiment provenance closure | Accepted |
 
 ## Format
 

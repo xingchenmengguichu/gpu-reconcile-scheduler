@@ -20,6 +20,7 @@ import (
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/api/protocol"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/admission"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/lease"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 )
 
@@ -78,6 +79,25 @@ func (e *APIError) IsCommitUncertain() bool {
 	return e != nil && e.Code == admission.ErrorCodeCommitUncertain
 }
 
+// IsActivationRejected reports whether the server rejected /activate under
+// opt-in RequireFreshActivation because the trusted card was stale, future,
+// declared-invalid, short, or infeasible. The pending lease is unchanged.
+func (e *APIError) IsActivationRejected() bool {
+	return e != nil && e.Code == admission.ErrorCodeActivationRejected
+}
+
+// IsActivationCardSourceUnavailable reports whether activation revalidation
+// could not read the trusted card source. The pending lease is unchanged.
+func (e *APIError) IsActivationCardSourceUnavailable() bool {
+	return e != nil && e.Code == admission.ErrorCodeActivationCardSource
+}
+
+// IsActivationWindowElapsed reports whether /activate was rejected because
+// the lease reached its scheduled or hard end. The pending lease is unchanged.
+func (e *APIError) IsActivationWindowElapsed() bool {
+	return e != nil && e.Code == admission.ErrorCodeActivationWindowElapsed
+}
+
 // IsRejection reports whether the API error is a definitive admission
 // rejection that scheduling callers may surface as Unschedulable. Only 400
 // (malformed/unsupported request such as an invalid form), 404 (unknown card),
@@ -113,6 +133,27 @@ func IsRejection(err error) bool {
 func IsCommitUncertain(err error) bool {
 	var apiErr *APIError
 	return errors.As(err, &apiErr) && apiErr.IsCommitUncertain()
+}
+
+// IsActivationRejected reports whether err is an *APIError with the
+// activation_rejected code.
+func IsActivationRejected(err error) bool {
+	var apiErr *APIError
+	return errors.As(err, &apiErr) && apiErr.IsActivationRejected()
+}
+
+// IsActivationCardSourceUnavailable reports whether err is an *APIError with
+// the activation_card_source_unavailable code.
+func IsActivationCardSourceUnavailable(err error) bool {
+	var apiErr *APIError
+	return errors.As(err, &apiErr) && apiErr.IsActivationCardSourceUnavailable()
+}
+
+// IsActivationWindowElapsed reports whether err is an *APIError with the
+// activation_window_elapsed code.
+func IsActivationWindowElapsed(err error) bool {
+	var apiErr *APIError
+	return errors.As(err, &apiErr) && apiErr.IsActivationWindowElapsed()
 }
 
 // New creates a client for baseURL.
@@ -268,7 +309,9 @@ func (c *Client) Activate(ctx context.Context, leaseID string) (admission.LeaseR
 
 // ActivateWithRequestID moves a pending lease to active with an idempotency
 // key. Replaying the same key against the latest transition returns the same
-// lease with Replayed=true.
+// lease with Replayed=true. When the server enables RequireFreshActivation, a
+// stale/infeasible card returns a 409 *APIError with code activation_rejected
+// and leaves the pending lease unchanged; IsActivationRejected detects it.
 func (c *Client) ActivateWithRequestID(ctx context.Context, leaseID, requestID string) (admission.LeaseResponse, error) {
 	return c.transition(ctx, "/activate", leaseID, requestID, model.LeaseActive)
 }
@@ -294,6 +337,13 @@ func (c *Client) CompleteWithRequestID(ctx context.Context, leaseID, requestID s
 	return c.transition(ctx, "/complete", leaseID, requestID, model.LeaseReleased)
 }
 
+// CompleteWithEvidence releases an active lease with structured PodGone and
+// DeviceReleased evidence. It is required when the server enables
+// RequireTerminalEvidence.
+func (c *Client) CompleteWithEvidence(ctx context.Context, leaseID, requestID string, evidence lease.TerminalEvidence) (admission.LeaseResponse, error) {
+	return c.transitionWithEvidence(ctx, "/complete", leaseID, requestID, &evidence, model.LeaseReleased)
+}
+
 // Abort moves an active or pending lease to failed.
 func (c *Client) Abort(ctx context.Context, leaseID string) (admission.LeaseResponse, error) {
 	return c.transition(ctx, "/abort", leaseID, "", model.LeaseFailed)
@@ -302,6 +352,36 @@ func (c *Client) Abort(ctx context.Context, leaseID string) (admission.LeaseResp
 // AbortWithRequestID fails an active or pending lease with an idempotency key.
 func (c *Client) AbortWithRequestID(ctx context.Context, leaseID, requestID string) (admission.LeaseResponse, error) {
 	return c.transition(ctx, "/abort", leaseID, requestID, model.LeaseFailed)
+}
+
+// AbortWithEvidence fails an active or pending lease with structured release
+// evidence. Active leases require it when the server enables
+// RequireTerminalEvidence; pending leases keep their legacy behavior.
+func (c *Client) AbortWithEvidence(ctx context.Context, leaseID, requestID string, evidence lease.TerminalEvidence) (admission.LeaseResponse, error) {
+	return c.transitionWithEvidence(ctx, "/abort", leaseID, requestID, &evidence, model.LeaseFailed)
+}
+
+// BindWithRequestID binds immutable claim/Pod identity fields to a live
+// preallocation lease. A successful no-op replay returns the current lease.
+func (c *Client) BindWithRequestID(ctx context.Context, req admission.BindRequest) (admission.LeaseResponse, error) {
+	var resp admission.LeaseResponse
+	if err := c.do(ctx, http.MethodPost, "/bind", req, &resp); err != nil {
+		return admission.LeaseResponse{}, err
+	}
+	if err := validateLeaseResponseForID("bind", resp, req.LeaseID, model.LeasePending, model.LeaseActive); err != nil {
+		return admission.LeaseResponse{}, err
+	}
+	view := resp.Lease
+	if req.ClaimID != "" && view.ClaimID != req.ClaimID {
+		return admission.LeaseResponse{}, fmt.Errorf("%w: bind: lease %q claim %q does not match requested %q", ErrInvalidResponse, view.ID, view.ClaimID, req.ClaimID)
+	}
+	if req.ClaimUID != "" && view.ClaimUID != req.ClaimUID {
+		return admission.LeaseResponse{}, fmt.Errorf("%w: bind: lease %q claim UID %q does not match requested %q", ErrInvalidResponse, view.ID, view.ClaimUID, req.ClaimUID)
+	}
+	if req.PodUID != "" && view.PodUID != req.PodUID {
+		return admission.LeaseResponse{}, fmt.Errorf("%w: bind: lease %q pod UID %q does not match requested %q", ErrInvalidResponse, view.ID, view.PodUID, req.PodUID)
+	}
+	return resp, nil
 }
 
 // Heartbeat records activity on a live lease.
@@ -316,8 +396,13 @@ func (c *Client) HeartbeatWithRequestID(ctx context.Context, leaseID, requestID 
 }
 
 func (c *Client) transition(ctx context.Context, path, leaseID, requestID string, expected ...model.LeaseState) (admission.LeaseResponse, error) {
+	return c.transitionWithEvidence(ctx, path, leaseID, requestID, nil, expected...)
+}
+
+func (c *Client) transitionWithEvidence(ctx context.Context, path, leaseID, requestID string, evidence *lease.TerminalEvidence, expected ...model.LeaseState) (admission.LeaseResponse, error) {
 	var resp admission.LeaseResponse
-	if err := c.do(ctx, http.MethodPost, path, admission.LeaseIDRequest{LeaseID: leaseID, RequestID: requestID}, &resp); err != nil {
+	req := admission.LeaseIDRequest{LeaseID: leaseID, RequestID: requestID, TerminalEvidence: evidence}
+	if err := c.do(ctx, http.MethodPost, path, req, &resp); err != nil {
 		return admission.LeaseResponse{}, err
 	}
 	if err := validateLeaseResponseForID(path, resp, leaseID, expected...); err != nil {
@@ -397,6 +482,7 @@ func (c *Client) LiveLeases(ctx context.Context, node string) ([]model.Lease, er
 			State:            model.LeaseState(view.State),
 			DeviceID:         view.DeviceID,
 			PartitionID:      view.PartitionID,
+			Source:           view.Source,
 			StartMillis:      view.StartMillis,
 			ActivationMillis: view.ActivationMillis,
 			Slices:           view.Slices,
@@ -468,11 +554,25 @@ func validateLeaseView(op string, view admission.LeaseView) error {
 	if view.ActivationMillis > 0 && view.EndMillis > 0 && view.ActivationMillis > view.EndMillis {
 		return fmt.Errorf("%w: %s: lease %q activates after it ends", ErrInvalidResponse, op, view.ID)
 	}
-	if view.MemoryMiB < 0 || view.Slices < 0 || view.DurationMillis < 0 {
+	if view.MemoryMiB < 0 || view.Slices < 0 || view.DurationMillis < 0 ||
+		view.ScheduledStartMillis < 0 || view.ScheduledEndMillis < 0 || view.HardEndMillis < 0 {
 		return fmt.Errorf("%w: %s: lease %q has a negative resource value", ErrInvalidResponse, op, view.ID)
 	}
-	if !validOptionalToken(view.PodUID) || !validOptionalToken(view.DeviceID) || !validOptionalToken(view.PartitionID) {
+	if view.ScheduledEndMillis > 0 && (view.ScheduledEndMillis < view.ScheduledStartMillis || view.ScheduledStartMillis < view.StartMillis) {
+		return fmt.Errorf("%w: %s: lease %q has an invalid scheduled window", ErrInvalidResponse, op, view.ID)
+	}
+	if view.HardEndMillis > 0 && (view.HardEndMillis < view.StartMillis ||
+		(view.ScheduledStartMillis > 0 && view.HardEndMillis < view.ScheduledStartMillis) ||
+		(view.ScheduledEndMillis > 0 && view.HardEndMillis < view.ScheduledEndMillis)) {
+		return fmt.Errorf("%w: %s: lease %q has an invalid hard end", ErrInvalidResponse, op, view.ID)
+	}
+	if !validOptionalToken(view.PodUID) || !validOptionalToken(view.DeviceID) || !validOptionalToken(view.PartitionID) ||
+		!validOptionalToken(view.ClaimID) || !validOptionalToken(view.AllocationID) || !validOptionalToken(view.ClaimUID) ||
+		!validOptionalToken(view.Source) {
 		return fmt.Errorf("%w: %s: lease %q has invalid pod/device metadata", ErrInvalidResponse, op, view.ID)
+	}
+	if view.ClaimUID != "" && view.ClaimID == "" {
+		return fmt.Errorf("%w: %s: lease %q has claim UID without claim id", ErrInvalidResponse, op, view.ID)
 	}
 	return nil
 }
@@ -521,11 +621,39 @@ func validateLeaseResponse(op string, resp admission.LeaseResponse, req admissio
 	if req.Pod.DurationMillis != 0 && view.DurationMillis != req.Pod.DurationMillis {
 		return fmt.Errorf("%w: %s: lease %q duration %d does not match requested %d", ErrInvalidResponse, op, view.ID, view.DurationMillis, req.Pod.DurationMillis)
 	}
-	if req.DeviceID != "" && view.DeviceID != req.DeviceID {
-		return fmt.Errorf("%w: %s: lease %q device %q does not match requested %q", ErrInvalidResponse, op, view.ID, view.DeviceID, req.DeviceID)
+	expectedDevice := req.DeviceID
+	if expectedDevice != "" {
+		if pool, device, ok := model.ParseDeviceIdentity(expectedDevice); ok && pool == "" {
+			node := req.Node
+			if node == "" {
+				node = req.Card.Node
+			}
+			if node != "" {
+				expectedDevice = node + "/" + device
+			}
+		}
+	}
+	if expectedDevice != "" && view.DeviceID != expectedDevice {
+		return fmt.Errorf("%w: %s: lease %q device %q does not match requested %q", ErrInvalidResponse, op, view.ID, view.DeviceID, expectedDevice)
 	}
 	if req.PartitionID != "" && view.PartitionID != req.PartitionID {
 		return fmt.Errorf("%w: %s: lease %q partition %q does not match requested %q", ErrInvalidResponse, op, view.ID, view.PartitionID, req.PartitionID)
+	}
+	if req.ClaimID != "" && view.ClaimID != req.ClaimID {
+		return fmt.Errorf("%w: %s: lease %q claim %q does not match requested %q", ErrInvalidResponse, op, view.ID, view.ClaimID, req.ClaimID)
+	}
+	if req.AllocationID != "" && view.AllocationID != req.AllocationID {
+		return fmt.Errorf("%w: %s: lease %q allocation %q does not match requested %q", ErrInvalidResponse, op, view.ID, view.AllocationID, req.AllocationID)
+	}
+	if req.ClaimUID != "" && view.ClaimUID != req.ClaimUID {
+		return fmt.Errorf("%w: %s: lease %q claim UID %q does not match requested %q", ErrInvalidResponse, op, view.ID, view.ClaimUID, req.ClaimUID)
+	}
+	if req.Source != "" && view.Source != req.Source {
+		return fmt.Errorf("%w: %s: lease %q source %q does not match requested %q", ErrInvalidResponse, op, view.ID, view.Source, req.Source)
+	}
+	if req.ScheduledStartMillis != view.ScheduledStartMillis || req.ScheduledEndMillis != view.ScheduledEndMillis ||
+		req.HardEndMillis != view.HardEndMillis {
+		return fmt.Errorf("%w: %s: lease %q window does not match requested", ErrInvalidResponse, op, view.ID)
 	}
 	node, cardID := req.Node, req.CardID
 	if node == "" {
@@ -565,24 +693,31 @@ func leaseFromView(view admission.LeaseView) (model.Lease, error) {
 		return model.Lease{}, err
 	}
 	return model.Lease{
-		ID:               view.ID,
-		PodID:            view.PodID,
-		PodUID:           view.PodUID,
-		Placement:        model.Placement{Node: view.Node, CardID: view.CardID},
-		State:            model.LeaseState(view.State),
-		DeviceID:         view.DeviceID,
-		PartitionID:      view.PartitionID,
-		DurationMillis:   view.DurationMillis,
-		StartMillis:      view.StartMillis,
-		ActivationMillis: view.ActivationMillis,
-		EndMillis:        view.EndMillis,
-		LastActiveMillis: view.LastActiveMillis,
-		MemoryMiB:        view.MemoryMiB,
-		Slices:           view.Slices,
-		Tenant:           view.Tenant,
-		Sensitive:        view.Sensitive,
-		RequestID:        view.RequestID,
-		Caller:           view.Caller,
+		ID:                   view.ID,
+		PodID:                view.PodID,
+		PodUID:               view.PodUID,
+		Placement:            model.Placement{Node: view.Node, CardID: view.CardID},
+		State:                model.LeaseState(view.State),
+		DeviceID:             view.DeviceID,
+		PartitionID:          view.PartitionID,
+		ClaimID:              view.ClaimID,
+		AllocationID:         view.AllocationID,
+		ClaimUID:             view.ClaimUID,
+		HardEndMillis:        view.HardEndMillis,
+		Source:               view.Source,
+		ScheduledStartMillis: view.ScheduledStartMillis,
+		ScheduledEndMillis:   view.ScheduledEndMillis,
+		DurationMillis:       view.DurationMillis,
+		StartMillis:          view.StartMillis,
+		ActivationMillis:     view.ActivationMillis,
+		EndMillis:            view.EndMillis,
+		LastActiveMillis:     view.LastActiveMillis,
+		MemoryMiB:            view.MemoryMiB,
+		Slices:               view.Slices,
+		Tenant:               view.Tenant,
+		Sensitive:            view.Sensitive,
+		RequestID:            view.RequestID,
+		Caller:               view.Caller,
 	}, nil
 }
 
@@ -640,6 +775,16 @@ func (c *Client) CompleteLeaseWithRequestID(ctx context.Context, leaseID, reques
 	return leaseFromView(resp.Lease)
 }
 
+// CompleteLeaseWithEvidence completes an active lease with structured release
+// evidence and returns the shared model.
+func (c *Client) CompleteLeaseWithEvidence(ctx context.Context, leaseID, requestID string, evidence lease.TerminalEvidence) (model.Lease, error) {
+	resp, err := c.CompleteWithEvidence(ctx, leaseID, requestID, evidence)
+	if err != nil {
+		return model.Lease{}, err
+	}
+	return leaseFromView(resp.Lease)
+}
+
 // AbortLease fails a live lease and returns the shared model.
 func (c *Client) AbortLease(ctx context.Context, leaseID string) (model.Lease, error) {
 	return c.AbortLeaseWithRequestID(ctx, leaseID, "")
@@ -648,6 +793,15 @@ func (c *Client) AbortLease(ctx context.Context, leaseID string) (model.Lease, e
 // AbortLeaseWithRequestID fails a live lease with an idempotency key.
 func (c *Client) AbortLeaseWithRequestID(ctx context.Context, leaseID, requestID string) (model.Lease, error) {
 	resp, err := c.AbortWithRequestID(ctx, leaseID, requestID)
+	if err != nil {
+		return model.Lease{}, err
+	}
+	return leaseFromView(resp.Lease)
+}
+
+// AbortLeaseWithEvidence fails a live lease with structured release evidence.
+func (c *Client) AbortLeaseWithEvidence(ctx context.Context, leaseID, requestID string, evidence lease.TerminalEvidence) (model.Lease, error) {
+	resp, err := c.AbortWithEvidence(ctx, leaseID, requestID, evidence)
 	if err != nil {
 		return model.Lease{}, err
 	}

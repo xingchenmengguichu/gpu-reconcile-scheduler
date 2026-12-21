@@ -96,6 +96,20 @@ func (d Duration) MarshalJSON() ([]byte, error) {
 type ReconcileConfig struct {
 	Enabled   bool  `json:"enabled"`
 	MarginMiB int64 `json:"margin_mib"`
+	// DeclaredMaxAgeMillis enables the opt-in declared-channel freshness check
+	// in reconcile.Gate. Zero (default) disables it and preserves legacy results.
+	DeclaredMaxAgeMillis int64 `json:"declared_max_age_millis,omitempty"`
+	// RequireFreshness opts into strict freshness validation: telemetry.max_age
+	// must be positive unless AllowNoMaxAge is set. Default false preserves
+	// legacy behavior where max_age=0 disables the age check.
+	RequireFreshness bool `json:"require_freshness,omitempty"`
+	// AllowNoMaxAge explicitly permits telemetry.max_age=0 under
+	// RequireFreshness. It is an unsafe opt-out and has no effect otherwise.
+	AllowNoMaxAge bool `json:"allow_no_max_age,omitempty"`
+	// RequireSliceAccounting opts into the measured-slice fail-closed check.
+	// Default false preserves legacy result parity for cards without measured
+	// slice occupancy.
+	RequireSliceAccounting bool `json:"require_slice_accounting,omitempty"`
 }
 
 // ScoringConfig controls the soft score.
@@ -165,6 +179,12 @@ func (c Config) Validate() error {
 	}
 	if c.Reconcile.MarginMiB < 0 {
 		return fmt.Errorf("config: reconcile.margin_mib must be >= 0")
+	}
+	if c.Reconcile.DeclaredMaxAgeMillis < 0 {
+		return fmt.Errorf("config: reconcile.declared_max_age_millis must be >= 0")
+	}
+	if c.Reconcile.RequireFreshness && !c.Reconcile.AllowNoMaxAge && c.Telemetry.MaxAge <= 0 {
+		return fmt.Errorf("config: reconcile.require_freshness requires telemetry.max_age > 0 unless reconcile.allow_no_max_age is true")
 	}
 	if c.Telemetry.MaxAge < 0 {
 		return fmt.Errorf("config: telemetry.max_age must be >= 0")

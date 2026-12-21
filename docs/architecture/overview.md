@@ -1,6 +1,6 @@
 # Architecture overview
 
-`gpu-reconcile-scheduler` is a reconciliation-first GPU scheduling loop and kube-scheduler extender. It is a research prototype, not a production scheduler. The core loop is Observe, Reconcile, Feasibility, Score, Execute, Reclaim, and Evaluate. Goals, claims, tests, evidence, and owner-gated boundaries are mapped in [requirements traceability](requirements-traceability.md).
+`gpu-reconcile-scheduler` is a reconciliation-first GPU scheduling loop and kube-scheduler extender. It is a research prototype, not a production scheduler. The core loop is Observe, Reconcile, Feasibility, Score, Execute, Reclaim, and Evaluate. Goals, claims, tests, evidence, and owner-gated boundaries are mapped in [requirements traceability](requirements-traceability.md). The formal contract for the academic formal/contract positioning and its verified nearest-work boundary are in [formal-contract.md](formal-contract.md), [related work](../comparisons/related-work.md), and [ADR 0019](../adr/0019-formal-contract-positioning-and-evidence-scope.md); opt-in enforcement refinements and bounded model v2 are in [ADR 0020](../adr/0020-contract-enforcement-refinements-and-model-v2.md); strict-enforcement production integration, durable policy, measured-slice accounting, and deployment/provenance closure are in [ADR 0021](../adr/0021-strict-enforcement-production-integration.md). This does not claim machine-checked proofs, first identification of the gap, or real-cluster/GPU results.
 
 The repository separates the scheduling loop into seven stages. Each stage has one package, one interface, and a narrow responsibility.
 
@@ -103,6 +103,7 @@ check against the pod's memory request instead of requiring total card memory
 | Plugin core | Beta | `pkg/plugin`; Filter, Score, Reserve, PreBind, Unreserve, Bind callback; tagged kube-scheduler adapter tested in CI, no real cluster run |
 | HTTP decision service | Beta | Card-based filter, prioritize, and preemption planning; no bind |
 | Admission service | Beta | Single-writer journal-backed HTTP API in `pkg/admission` (`serve`); trusted snapshots, named callers/tenant allow-lists, create/transition `request_id` idempotency, persisted lifecycle, reclaim/retention, bounded rotatable audit log, offline backup/verify/restore, minimized full-visibility `/live-leases`, optional ownership-manifest enforcement for new creates, opt-in per-credential in-memory rate limiting, Go client/adapter lease delegation, metrics, Helm/kustomize PVC and named-caller/TLS overlays; readiness checks card-source freshness and lease-owned card availability; no HA or device enforcement |
+| Reservation controller | Beta (local; optional Helm component) | Single-host single-writer `plugins/kube-scheduler/cmd/reservation-controller`; replans/holds/activates leases, creates exact claims/Pods at hold/start, observes Pod scheduling/phase, times out missing/unscheduled Pods, adopts live leases by allocation ID and replays committed windows after a crash, cancels active work through Pod deletion and unprepare wait, fails closed on a live-Pod terminal lease, blocks quarantined claim/device reuse, binds user-created Pods referencing preallocated claims, runs managed Pods with non-root/read-only security context and `activeDeadlineSeconds`, sends reminders through a writer-locked outbox/SMTP, and exposes metrics/`/readyz` plus optional authenticated submit/cancel endpoints; optional Helm component with inputs ConfigMap or state-volume opt-in, fsGroup/non-root, optional TLS, node-get RBAC, `allowedPodImages`, NetworkPolicy metrics port, and conditional reservation alerts. Synthetic/loopback and synthetic kind evidence only (run `50708508718`); not HA and no real-cluster/GPU/external-SMTP claim |
 | Standard kube-scheduler extender | Beta | `/extender/{filter,prioritize,preempt}`; node-level; needs a telemetry snapshot; optional opt-in strict `Card.Form` policy via `-form-policy` (legacy default), optional `-ownership-file` static lease-ownership filter, and optional admin named identities/roles; readiness aligns with ownership-filtered and disabled-gate decision behavior; no device enforcement |
 | Gang and preemption planning | Beta | `pkg/gang` all-or-none planning; `pkg/preempt` planner plus transactional executor over injected eviction/bind hooks and a local HTTP `policy/v1` Eviction client adapter with `httptest` tests; no kind/cluster Eviction conformance; library/planner boundary per [ADR 0005](../adr/0005-local-gap-scope.md) (Accepted) |
 | Topology model | Prototype (opt-in) | `pkg/topology` validates a caller-declared Node -> Switch -> Rack -> Domain hierarchy and explicit PCIe/NVLink links, filters constraints, ranks with deterministic int64 scores, and provides strict JSON plus aggregate fragmentation/headroom proxies; `pkg/scheduling` composes base scoring only when explicit weights are configured; not wired into default scheduling, no fabric discovery or collective model |
@@ -127,8 +128,9 @@ single-writer journaled admission API, optional durable audit log, and HTTP
 client; real kube-scheduler cluster conformance, device enforcement, and HA
 remain open (G-26, G-30). Per [ADR 0005](../adr/0005-local-gap-scope.md)
 (Accepted), the adapter stays a framework/library boundary without a standalone
-scheduler binary; the local HTTP Eviction client adapter is `httptest`-only and
-has no kind/cluster conformance (G-100 open), and admission keeps the documented
+scheduler binary; the local HTTP Eviction client adapter has `httptest` tests
+and a synthetic kind smoke (`evidence/eviction-kind.md`, run `50430233947`) but
+no real-cluster conformance (G-100 partially closed), and admission keeps the documented
 shared-token compatibility path and prototype hardening limits. [ADR 0007](../adr/0007-live-lease-form-and-dra-identity.md)
 records the opt-in strict form policy, minimized live-lease hydration, and DRA
 canonical identity/static ownership contract; its cross-replica visibility is
@@ -149,9 +151,19 @@ plans and an outbox/SMTP sender; the console adds a read-only Scheduling flow
 card; and `gpu-reconcile-scheduler flow` runs one deterministic local closure
 scenario ([evidence/full-flow-local.md](../../evidence/full-flow-local.md)).
 These are synthetic/loopback/local-sender results. The framework adapter is
-still a library without real kube-scheduler runtime conformance, DRA does not
-yet have a kind run with an admission sidecar, and real GPU/MIG, owner-cluster
-etcd/HA, and external email remain owner-gated.
+still a library without real kube-scheduler runtime conformance; the
+reservation-controller runtime and optional Helm component add claim-at-hold/
+Pod-at-start binding, crash adoption/committed-window replay, Pod-aware
+lifecycle and active cancel, quarantine blocking, user-created Pod claim
+binding, managed Pod security context/`activeDeadlineSeconds`, and chart
+inputs/TLS/readyz/RBAC/allowed-image/NetworkPolicy hardening, with configurable
+exact-selector attributes and an offline provider-neutral `pkg/deviceprovider`
+contract/parser with a strict synthetic profile model and synthetic
+whole-GPU/MIG CDI fixture validation (not NVML, NVIDIA DRA, or a real CDI
+runtime) (ADR 0017/0018/0022), while the combined kind runs (`50479995937`,
+final `50481319134`, and `50708508718`) exercise admission + DRA driver +
+placement/reservation controllers with synthetic devices only. Real GPU/MIG,
+owner-cluster etcd/HA, and external email remain owner-gated.
 
 ## Design boundaries
 

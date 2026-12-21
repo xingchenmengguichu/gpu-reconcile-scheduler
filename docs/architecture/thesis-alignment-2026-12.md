@@ -158,6 +158,23 @@ decision is revisited, it requires a new owner-approved migration with a
 source re-check and, for split/multi-leg, a pre-registered implementation with
 tests and evidence.
 
+## 9.1 Formal-contract positioning update (2026-12-21)
+
+The owner selected the formal/contract route and offline experiments/ablations
+(ADR 0019). The active repository's contribution statement is narrowed to a
+binding-time declared/measured consistency contract (freshness, margin,
+fail-closed, no score override) closed with an immutable allocation and
+terminal-occupancy lease contract in one reference implementation. Nearest
+work with verified sources is recorded in
+[docs/comparisons/related-work.md](../comparisons/related-work.md): No Capacity
+Resurrection (arXiv:2612.26410), Duration-Aware GPU-Time Accounting, AdmiRL, and
+adjacent queue/ineffective-occupancy papers; the "Ghost Occupancy" prompt could
+not be verified and is not cited. The formal model, proof sketches, assumptions,
+and bounds are in [formal-contract.md](formal-contract.md); proof sketches are
+not machine-checked and no real-cluster/GPU/upstream win is claimed. The
+suggestions in §5 to name "声明-实测对账" and "终态租约" remain aligned; no
+external DOCX or thesis title is changed here, and no assessment score changes.
+
 ## 10. Reproduce
 
 ```bash

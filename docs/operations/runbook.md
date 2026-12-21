@@ -187,3 +187,130 @@ fixed trace.
 1. Compare the instantaneous and cumulative shares for the same arrivals.
 2. Check the target shares and the demand trace.
 3. Do not change the target to clear the alert.
+
+## ReservationControllerDown
+
+Prometheus cannot observe the `reservation-controller` target: the alert uses
+`absent(up{job="reservation-controller"}) or up{...} == 0`, so a missing scrape
+target also triggers after five minutes.
+
+1. Confirm the process is running and its `-metrics-addr` is reachable.
+2. Check the controller logs for queue/outbox writer-lock conflicts or invalid
+   telemetry snapshots. A second controller on the same files fails closed.
+3. Check `/healthz`, `/readyz`, and `/metrics` on the controller listener; use
+   HTTPS when `-metrics-tls-cert`/`-metrics-tls-key` or
+   `reservationController.tls` is enabled.
+4. Do not delete the queue or outbox file to recover; inspect its JSON state
+   and restart one controller writer.
+
+## ReservationHoldFailure
+
+Admission rejected a reservation hold in the last ten minutes. The controller
+replans automatically after a failed hold.
+
+1. Check `reservation_hold_total{outcome="failed"}` and controller logs for the
+   admission error class (conflict, stale gate, ownership, or invalid device).
+2. Compare the admission service's card snapshot and device inventory with the
+   controller's `-telemetry-snapshot` and `-device-map`.
+3. Inspect `/status` on admission for live leases competing for the same card,
+   device, or partition.
+4. If the conflict is expected, let the queue replan; otherwise refresh
+   telemetry or fix the stale controller inputs.
+
+## ReservationNotificationDeadLetter
+
+The outbox has messages in `failed` state after exhausting retries.
+
+1. Inspect the outbox JSON states without copying recipient addresses into
+   tickets or logs.
+2. Check SMTP connectivity, STARTTLS certificate/CA (`-smtp-ca`), and credential
+   environment variables or the secret file; never print the password.
+3. With `-smtp-addr` empty, delivery is dry-run; `dry_run` messages are not
+   failures.
+4. Correct the SMTP setup and run `reservation-controller -notifications-file
+   <file> -requeue-failed` (no admission flags are needed for this mode) to
+   move failed messages back to queued with a fresh retry budget. The next
+   controller tick delivers them. Missed reminders that expired before delivery
+   are failed rather than silently cancelled.
+
+## ReservationWaitHigh
+
+A queued reservation has an estimated scheduling wait above five minutes for
+ten minutes.
+
+1. Check `reservation_queue_max_wait_millis`, `reservation_bookings` by state,
+   and the admission live leases.
+2. Verify the telemetry snapshot is fresh; stale cards are rejected by the gate.
+3. Look for held/starting bookings or held/active leases that should have
+   activated or completed. Check `reservation_activation_total`,
+   `reservation_events_total`, `reservation_controller_errors_total`, and the
+   admission lease state; if a separate lease controller is deployed, also check
+   `lease_controller_actions_total`. A managed Pod that stays missing or
+   unscheduled past `-pod-start-timeout` is released and the booking replanned.
+4. Confirm held windows are not blocking earlier gaps; the shared placement
+   kernel backfills idle gaps before a future hold window. The wait gauge only
+   considers non-terminal bookings.
+
+## ReservationControllerErrors
+
+The controller recorded one or more operation errors in the last ten minutes.
+
+1. Check `reservation_controller_errors_total` by `operation` and controller
+   logs. Common causes are a stale telemetry snapshot, admission/claim API
+   failures, a missing `pod_image` for a managed reservation, or an allocated
+   claim refusing cancellation.
+2. Verify the controller's writer locks belong to one process and that its
+   `-queue-file`, `-notifications-file`, telemetry, and device-map mounts are
+   readable/writable as expected.
+3. If a held claim is allocated, delete the Pod and wait for kubelet unprepare
+   before retrying cancellation; do not release the lease early.
+4. The authenticated `/v1/submit` and `/v1/cancel` endpoints are on the same
+   listener as `/metrics` and are disabled unless `-control-token-env` names a
+   non-empty environment variable. Use the token only over a trusted channel.
+
+## Chart deployment of reservation-controller
+
+`reservationController.enabled=true` renders one replica with `Recreate`, a
+ReadWriteOnce state volume (fsGroup 65532), `/healthz` liveness and `/readyz`
+readiness (requires a recent successful reconcile), optional metrics/control TLS
+via `reservationController.tls`, optional ServiceMonitor, conditional reservation
+rules, and (when `createWorkloads=true`) namespace RBAC plus node-get
+ClusterRole. The chart requires either `reservationController.inputsConfigMap`
+(keys such as `snapshot.json` and `device-map.json`, optional `topology.json`)
+or `allowStateVolumeInputs=true` with files mounted under the state volume, and
+requires `admission.enabled=true` or an explicit `reservationController.admissionURL`.
+When `networkPolicy.enabled=true`, the chart adds ingress for the reservation
+metrics port. SMTP credentials belong in an existing Secret referenced by
+`extraEnvFrom`. Opt-in `reservationController.holdSafePlanning=true` and
+`reservationController.strictHardEnd=true` render `-hold-safe-planning` and
+`-strict-hard-end`; both default false and preserve legacy planning. Admission
+mode supports opt-in `admission.requireTerminalEvidence`,
+`admission.requireFreshActivation`, `admission.requireFreshness`,
+`admission.requireActivationWindow`, and `admission.requireSliceAccounting` in
+both file and etcd modes; strict terminal evidence requires clients to send
+`PodGone` and `DeviceReleased` on active `/complete` and `/abort`
+(legacy defaults unchanged). Optional render-only `leaseController` and
+one-shot `placementController` components render their controllers with RBAC,
+read-only/non-root security contexts, and probes; both default disabled and are
+not a real-cluster deployment claim. With `admission.etcd.enabled=true`, multi-replica renders default to a
+`policy/v1` PodDisruptionBudget (`minAvailable: 1`), preferred pod
+anti-affinity, and a `ScheduleAnyway` topology spread on
+`kubernetes.io/hostname`; required separation (`mode: required` /
+`DoNotSchedule`) is an explicit opt-in for clusters with enough nodes, and each
+control can be disabled. Single-replica etcd and file/legacy renders emit none
+of these. The chart is still render-tested only; it is not an owner-cluster HA
+claim. Local validation can run `ETCD_BIN=<etcd-v3.7.5> bash
+backends/etcd/run-local-etcd-tests.sh`; with `etcdctl`/`etcdutl` beside the
+binary it also runs the two-process pause/resume takeover and snapshot
+save/restore drill. This is a test harness, not an operator backup/restore
+procedure; RFC 0003 and ADR 0004 keep the operator workflow and shared audit
+sink outside the repository.
+
+With
+`createWorkloads=true`, set `allowedPodImages` and pass
+`-pod-start-timeout` through `extraArgs` if overriding the default; active
+cancellation sets the booking to `cancelling` and waits for Pod
+deletion/unprepare before releasing the active lease. The controller adopts
+live leases by allocation ID and replays committed windows after a crash; a
+live Pod with a terminal lease fails closed. This is a single-writer deployment,
+not an HA queue.

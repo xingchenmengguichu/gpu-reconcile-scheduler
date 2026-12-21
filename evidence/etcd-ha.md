@@ -1,6 +1,6 @@
 # etcd transactional lease backend — local evidence
 
-> Status: local evidence only; G-26 remains in-progress ｜ last updated: 2026-12-19.
+> Status: local evidence only; G-26 remains in-progress ｜ last updated: 2026-12-21.
 >
 > This page records local tests against a real etcd v3.7.5 server for the
 > `backends/etcd` storage backend and `serve-etcd` command, plus local Helm
@@ -8,7 +8,19 @@
 > for the opt-in etcd modes. It is not an owner-cluster two-replica run, not a
 > production HA claim, and not a security certification.
 
-## What was tested
+## Claim
+
+Local real-etcd tests demonstrate correctness and fencing of the opt-in etcd
+backend for the tested single-node scenarios: a fenced stale writer is rejected
+across mutations, takeover preserves leases and idempotent request replay, and
+local TLS/auth/ACL and direct-adapter integration paths pass. An automated
+two-process drill additionally pauses/resumes a real `serve-etcd` leader,
+verifies takeover/fencing, and exercises an operator-style
+`etcdctl`/`etcdutl` snapshot save, writer stop, restore, and stale-term/state
+checks. This is local integration evidence only; owner-cluster two-replica HA
+remains unvalidated.
+
+## Setup
 
 Environment: Windows host, Go 1.27.5, `go.etcd.io/etcd/client/v3` v3.7.5,
 single-node etcd v3.7.5 listening on `http://127.0.0.1:2379` (the server was
@@ -135,6 +147,74 @@ Both processes and the local etcd data directory were stopped/removed after
 the run; test keys were deleted through the etcd client in the integration
 test cleanup.
 
+### Automated two-process HA and snapshot-restore drill (2026-12-21)
+
+The manual two-process check above is now automated in
+`backends/etcd/ha_drill_test.go` (`TestEtcdHADrillAgainstRealEtcd`, gated by
+`ETCD_HA_DRILL=1`) and wired into `backends/etcd/run-local-etcd-tests.sh`.
+The harness starts a temporary single-node etcd v3.7.5, builds `serve-etcd`
+into its temporary directory, and locates `etcdctl`/`etcdutl` next to
+`ETCD_BIN`, from `PATH`, or from `ETCDCTL_BIN`/`ETCDUTL_BIN`. Outside CI the
+script prints an explicit SKIP notice if those tools are missing; in CI (or
+with `REQUIRE_ETCD_HA_DRILL=1`) a missing tool fails the run. A local Windows
+2026-12-21 run used the official etcd v3.7.5 etcd/etcdctl/etcdutl binaries
+(downloaded locally, not committed) with Go 1.27.5:
+
+```bash
+ETCD_BIN=<local etcd v3.7.5> RUN_ADAPTER_TESTS=0 GO_TEST_FLAGS="-race -count=1" \
+  bash backends/etcd/run-local-etcd-tests.sh
+```
+
+Result: `backends/etcd` (`ok`, 20.7s), `backends/etcd/cmd/serve-etcd` (`ok`,
+3.2s), the dedicated TLS test `PASS`, and
+`TestEtcdHADrillAgainstRealEtcd` `PASS` (8.7s). The adapter module was not
+re-run in this invocation (`RUN_ADAPTER_TESTS=0`; its earlier local real-etcd
+run is recorded above), and the script was run from Git Bash on Windows rather
+than the CI Linux runner.
+
+The drill used two real `serve-etcd` processes (`drill-a`, `drill-b`) against
+one unique shared prefix and a temporary telemetry snapshot:
+
+- `drill-a` admitted `drill-pod-1` (`drill-req-1`) and `drill-pod-2`
+  (`drill-req-2`); `GET /status` returned `epoch=1`, `revision=2`,
+  `holder=drill-a`, `live=2` with both leases.
+- The test paused the `drill-a` process (`NtSuspendProcess` on Windows;
+  `SIGSTOP` on Unix). After the 2s election TTL expired, `drill-b` took over
+  with `epoch=2`, `revision=2`, `holder=drill-b`, `live=2` and both leases
+  preserved.
+- Replaying `drill-req-1` on `drill-b` returned the same lease with
+  `replayed=true` and left `revision=2`; admitting `drill-pod-3` committed
+  `revision=3`, `live=3` with all three leases.
+- The test resumed `drill-a` (`NtResumeProcess` on Windows; `SIGCONT` on Unix).
+  Its stale `POST /admit` returned HTTP 503 with
+  `{"error":"lease: writer epoch is stale: election key is no longer present"}`;
+  the process exited non-zero, the etcd state `ModRevision` did not change,
+  `drill-b` stayed at `epoch=2`, `revision=3`, `live=3`, and no
+  `drill-pod-stale` lease appeared.
+- With `drill-b` still leader, the drill ran `etcdctl snapshot save` to a
+  temporary file, then stopped both writers. It restored the snapshot with
+  `etcdutl snapshot restore --data-dir <temp>` and started a restored etcd on
+  ephemeral local ports.
+- On the restored etcd, the drill verified `<prefix>/authority` = `serve`,
+  `<prefix>/fence` = `2`, and `<prefix>/state` bytes equal to the pre-snapshot
+  state (valid journal version 1, revision 3, three leases). Because the
+  snapshot was taken while the old leader was active, the test waits for any
+  pre-restore election-key lease artifact on the restored etcd to expire before
+  starting a new leader.
+- A wrong-authority `AuthorityAdapter` attempt on the restored prefix returned
+  `ErrFenced` and left authority/fence/state unchanged. One new serve leader
+  then advanced the persistent term to 3, loaded the three restored leases at
+  epoch 3/revision 3, and did not change the restored state key. A stale-term
+  (term 2) handle failed `Load`/`CompareAndSwap` with `ErrFenced`, a handle
+  using the pre-restore active writer's election key failed
+  `CheckWritable`/`CompareAndSwap` with `ErrFenced`, and a second writer could
+  not campaign while the restored leader was active; state and fence stayed
+  unchanged.
+
+All binaries, snapshot files, and data directories were temporary (the
+test's `TempDir` and the script's temp directory) and were removed; only
+generated ephemeral local tokens were used and none are committed.
+
 ### Helm etcd render mode and adapter direct mode (local, no cluster)
 
 Local-only checks without etcd, kubeconfig, or cluster commands:
@@ -145,6 +225,19 @@ Local-only checks without etcd, kubeconfig, or cluster commands:
   Readiness without liveness, no journal PVC/audit mount, and failure fixtures
   for missing endpoints/prefix, non-empty `auditLog`, invalid replicas, static
   holder with multiple replicas, and incomplete TLS/auth settings.
+- Multi-replica `admission.etcd` availability render fixtures (2026-12-21):
+  the default multi-replica render includes a `policy/v1` PodDisruptionBudget
+  (`minAvailable: 1`), preferred pod anti-affinity, and a `ScheduleAnyway`
+  topology spread on `kubernetes.io/hostname`; single-replica etcd and
+  file/legacy modes render none of them. Explicit opt-ins for
+  `required` anti-affinity, `DoNotSchedule` spread, `minAvailable: 2`,
+  `maxSkew: 2`, and custom topology keys render; disabling each control omits
+  it; invalid values (`minAvailable` 0/2/non-integer, bad anti-affinity mode,
+  empty topology keys, bad `whenUnsatisfiable`, `maxSkew: 0`) fail to render.
+  `bash hack/verify-chart.sh` reported
+  `security-context: checked 7 manifest file(s)` and
+  `chart: render fixtures passed`, and the existing etcd strict/TLS/PVC/audit
+  fixtures still passed.
 - `cd plugins/kube-scheduler && go test -tags k8s ./...` passed the direct-mode
   unit tests using an in-memory fake `LeadershipBackend` (no real etcd):
   local/HTTP modes unchanged; `NewWithDirectConfig` validation and
@@ -177,9 +270,17 @@ are not implemented (ADR 0004 records these boundaries).
   `replica-a` (`epoch=1`, `revision=2`), failed over to `replica-b`
   (`epoch=2`, same two leases), replayed `req-a1` with `replayed=true`, and
   admitted `lease-3` at `revision=3` (`live=3`).
-- Helm `admission.etcd` render fixtures, adapter direct-mode fake-backend tests,
-  and the separate real-etcd adapter integration test passed locally; the
-  adapter and Helm mode still have no owner-cluster deployment validation.
+- The automated two-process drill passed locally: `drill-a` admitted two
+  leases (`epoch=1`, `revision=2`), paused and resumed to HTTP 503 fencing
+  after `drill-b` took over at `epoch=2` (same leases, `request_id` replay,
+  new lease at `revision=3`), and the snapshot save -> stop writers -> restore
+  drill verified authority `serve`, fence term `2`, state revision 3, a new
+  leader advancing to term 3, and rejection of wrong-authority, stale-term,
+  and pre-restore active-writer use without state changes.
+- Helm `admission.etcd` render fixtures (including multi-replica PDB and
+  preferred/required separation fixtures), adapter direct-mode fake-backend
+  tests, and the separate real-etcd adapter integration test passed locally;
+  the adapter and Helm mode still have no owner-cluster deployment validation.
 - The 2026-12-18 local fault run passed the in-process proxy partition test,
   the concurrent stale-writer/takeover conflict test, and the local auth/ACL
   endpoint test; the optional TLS endpoint test was skipped in that run and
@@ -212,8 +313,25 @@ cd plugins/kube-scheduler && go test -tags k8s ./...
 cd test/integration/etcd-adapter
 ETCD_ENDPOINT=http://127.0.0.1:2379 go test -tags k8s -v ./...
 
-# Reproducible local harness (starts temporary etcd; ETCD_BIN is not committed):
+# Reproducible local harness (starts temporary etcd; ETCD_BIN is not committed).
+# It auto-runs the two-process HA and snapshot-restore drill when etcdctl and
+# etcdutl are available next to ETCD_BIN, on PATH, or via ETCDCTL_BIN/ETCDUTL_BIN;
+# outside CI a missing tool prints an explicit SKIP notice unless
+# REQUIRE_ETCD_HA_DRILL=1 is set.
 ETCD_BIN=/path/to/etcd bash backends/etcd/run-local-etcd-tests.sh
+
+# Supply etcdctl/etcdutl explicitly when they are not next to ETCD_BIN:
+ETCD_BIN=/path/to/etcd \
+  ETCDCTL_BIN=/path/to/etcdctl ETCDUTL_BIN=/path/to/etcdutl \
+  bash backends/etcd/run-local-etcd-tests.sh
+
+# Or run only the drill test with an existing temporary etcd endpoint and
+# prebuilt serve-etcd binary:
+cd backends/etcd
+ETCD_HA_DRILL=1 ETCD_ENDPOINT=http://127.0.0.1:23790 \
+  SERVE_ETCD_BIN=/tmp/serve-etcd ETCD_BIN=/path/to/etcd \
+  ETCDCTL_BIN=/path/to/etcdctl ETCDUTL_BIN=/path/to/etcdutl \
+  go test -race -count=1 -run '^TestEtcdHADrillAgainstRealEtcd$' -v .
 
 # Optional local auth/ACL endpoint test (temp credentials generated at runtime):
 cd backends/etcd
@@ -223,26 +341,39 @@ ETCD_AUTH_ROOT_USER=root ETCD_AUTH_ROOT_PASSWORD='<local-root-password>' \
 go test -race -count=1 -run TestBackendAuthACLAgainstRealEtcd -v .
 ```
 
-## What this does not prove
+## Boundary
 
 - It is not the owner-approved multi-node cluster run required by RFC 0001
   acceptance item 6; the owner reported on 2026-12-17 that no writable/read-only
   cluster or GPU is available and no validation namespace is approved, so any
   cluster write remains blocked.
-- The stale-leader case used server-side lease revocation and an in-process
-  TCP proxy partition (connection cut/blackhole and heal), not a live process
-  pause/SIGSTOP or a multi-node/owner-cluster network partition; ambiguous etcd
-  response reconciliation was not exercised through a proxy.
+- The earlier stale-leader case used server-side lease revocation and an
+  in-process TCP proxy partition (connection cut/blackhole and heal). The
+  2026-12-21 automated drill adds a live process pause/resume
+  (`NtSuspendProcess`/`NtResumeProcess` on Windows, `SIGSTOP`/`SIGCONT` on
+  Unix), but still uses one local etcd server and does not cover a multi-node
+  network partition; ambiguous etcd response reconciliation was not exercised
+  through a proxy.
+- The 2026-12-21 snapshot drill restored a local single-member etcd snapshot
+  into a temporary data directory on ephemeral ports after stopping the two
+  serve-etcd writers. It does not validate a multi-member etcd cluster restore,
+  member reconfiguration, auth/TLS snapshot restore, managed etcd, or an
+  owner-cluster run, and it ships no production backup/restore CLI or shared
+  audit sink (RFC 0003 / ADR 0004 keep those owner decisions). The drill
+  requires locally available `etcdctl`/`etcdutl`; outside CI the harness skips
+  explicitly when they are absent, while CI's real-etcd job uses the official
+  etcd release archive that includes them.
 - The local auth/ACL test used a single-node auth-enabled etcd and a
   default/root-certificate-free HTTP endpoint. The 2026-12-19 local TLS check
   used a single-node TLS listener with ephemeral CA/server/client certificates
   and `--client-cert-auth=true`; no managed-etcd cluster, certificate rotation,
   or combined auth/ACL-plus-TLS endpoint validation was run.
-- The Helm `admission.etcd` mode is render-tested only and the chart has not been
-  deployed to a cluster. The adapter direct mode has local fake-backend and
-  local real-etcd integration tests, but no cluster deployment or owner-cluster
-  two-replica run; shared audit durability and etcd backup/restore are not
-  implemented (ADR 0004).
+- The Helm `admission.etcd` mode is render-tested only (including the optional
+  multi-replica PDB and preferred/required anti-affinity/topology-spread
+  rendering) and the chart has not been deployed to a cluster. The adapter
+  direct mode has local fake-backend and local real-etcd integration tests,
+  but no cluster deployment or owner-cluster two-replica run; shared audit
+  durability and etcd backup/restore are not implemented (ADR 0004).
 - No multi-minute soak, managed-etcd latency, multi-node TLS endpoint test,
   auth/ACL cluster test, or HA SLA is claimed. G-26 remains in-progress until
   the RFC 0001 acceptance evidence is complete; shared audit sink and etcd

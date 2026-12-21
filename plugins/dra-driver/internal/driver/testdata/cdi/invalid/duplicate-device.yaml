@@ -1,0 +1,17 @@
+cdiVersion: 0.6.0
+kind: dra.gpu-reconcile.io/gpu
+devices:
+    - name: gpu-0
+      containerEdits:
+        env:
+            - GPU_RECONCILE_FAKE_DEVICE=gpu-0
+            - GPU_RECONCILE_CLAIM=claim-whole-uid
+        deviceNodes:
+            - path: /dev/gpu-reconcile-fake-gpu-0
+    - name: gpu-0
+      containerEdits:
+        env:
+            - GPU_RECONCILE_FAKE_DEVICE=gpu-0
+            - GPU_RECONCILE_CLAIM=claim-whole-uid
+        deviceNodes:
+            - path: /dev/gpu-reconcile-fake-gpu-0

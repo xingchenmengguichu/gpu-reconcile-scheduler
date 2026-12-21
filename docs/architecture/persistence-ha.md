@@ -1,6 +1,6 @@
 # Persistence and HA boundary
 
-> Status: design record ｜ last updated: 2026-12-17.
+> Status: design record ｜ last updated: 2026-12-21.
 >
 > This page defines the restart and same-host shared-journal guarantees the
 > repository now implements and the multi-replica guarantee it does not. The
@@ -57,6 +57,14 @@ high availability?
    same journal are unsupported; the same-host advisory lock and revision guard
    are not a substitute. The journal is a restart and shared-filesystem
    handoff aid, not a replication protocol.
+6. **Reservation controller state is single-host.** The optional
+   `reservation-controller` queue and notification outbox are separate JSON
+   files on its ReadWriteOnce state volume, written with atomic replacement,
+   parent-directory fsync, and same-host advisory writer locks (including
+   `-requeue-failed`). They are not part of the admission lease journal, not
+   backed by etcd, and provide no multi-replica coordination or HA; a second
+   controller process is rejected at startup by its non-blocking queue/outbox
+   writer locks.
 
 ## Restart protocol
 
@@ -148,6 +156,12 @@ root module, and `backends/etcd` implements it with `client/v3`:
   rechecks capacity under the store writer lock, PreBind/Unreserve/Bind use
   keyed store transitions and fail closed when `Done` closes or `ErrFenced` is
   observed, and ambiguous commits are reconciled by request ID before latching.
+  The Helm opt-in `admission.etcd` mode additionally renders multi-replica
+  PDB, preferred anti-affinity, and topology spread fixtures (documented in
+  [runbook](../operations/runbook.md)); local `TestEtcdHADrillAgainstRealEtcd`
+  automates two-process pause/resume takeover, stale-writer fencing, and
+  snapshot save/restore. These remain local/fixture evidence; no production
+  backup CLI or shared audit sink is added.
   Direct mode has fake-backend tests plus a separate local real-etcd integration
   module (`test/integration/etcd-adapter`); the two-replica owner-cluster
   evidence remains open. The owner reported on 2026-12-17 that no writable or

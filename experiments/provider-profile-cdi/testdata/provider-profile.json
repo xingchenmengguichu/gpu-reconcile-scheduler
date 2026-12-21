@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "provider": {
+    "id": "synthetic-nvidia-fixture",
+    "vendor": "nvidia",
+    "name": "Synthetic offline NVIDIA fixture provider",
+    "synthetic": true
+  },
+  "attribute_domain": "gpu-reconcile.io",
+  "cdi": {
+    "vendor": "dra.gpu-reconcile.io",
+    "class": "gpu",
+    "version": "0.6.0"
+  },
+  "models": [
+    {
+      "model": "NVIDIA A100-SXM4-40GB",
+      "vendor": "nvidia",
+      "memory_mib": 40960,
+      "mig_slices": 7,
+      "mig_profiles": [
+        {
+          "profile": "1g.5gb",
+          "compute_slices": 1,
+          "memory_mib": 5120,
+          "slice_count": 1
+        },
+        {
+          "profile": "2g.10gb",
+          "compute_slices": 2,
+          "memory_mib": 10240,
+          "slice_count": 1
+        },
+        {
+          "profile": "7g.40gb",
+          "compute_slices": 7,
+          "memory_mib": 40960,
+          "slice_count": 1
+        }
+      ]
+    }
+  ]
+}

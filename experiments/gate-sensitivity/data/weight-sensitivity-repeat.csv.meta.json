@@ -1,0 +1,14 @@
+{
+  "schema": "artifactmeta/v1",
+  "artifact_path": "experiments/gate-sensitivity/data/weight-sensitivity-repeat.csv",
+  "artifact_sha256": "fda7bd2b284c57c900fe0480936433e2792d25dfb8ae521155b32c6dd756126b",
+  "source_commit": "7f1ef877ef0c1fb41346c68879782a56ac5fd9d5",
+  "working_tree_state": "dirty",
+  "generated_at": "2026-12-21T03:29:15Z",
+  "command": "go run ./experiments/gate-sensitivity -out experiments/gate-sensitivity/data/gate-sensitivity-repeat.csv -weight-out experiments/gate-sensitivity/data/weight-sensitivity-repeat.csv",
+  "runner": "experiments/gate-sensitivity",
+  "go_version": "go1.27.5",
+  "goos": "windows",
+  "goarch": "amd64",
+  "cpu": "Intel64 Family 6 Model 186 Stepping 2, GenuineIntel"
+}

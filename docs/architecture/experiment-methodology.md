@@ -34,13 +34,15 @@
 | Level | Meaning | Example |
 |---|---|---|
 | Deterministic demo | A fixed small scenario printed by a command | `make demo` |
+| Contract model check | A bounded exhaustive abstract transition model plus property tests on production predicates; not a machine-checked proof | `experiments/contract-model` |
 | Controlled sweep | A fixed grid with pre-registered criteria | `experiments/dense-capacity` |
 | Statistical matrix | Multiple seeds, paired baselines, uncertainty | `experiments/comparison-matrix` |
 | Real hardware anchor | One physical platform, recorded environment | `experiments/real-gap-anchor` |
 | Cluster/upstream | Real cluster or pinned upstream binary | owner-gated; not run here |
 
-The active repository currently reaches the first four levels; the fifth is
-blocked on hardware and owner approval.
+The active repository reaches the first five levels (with the contract-model
+check bounded and synthetic); the last is blocked on hardware and owner
+approval.
 
 ## 3. Statistical protocol for multi-seed runs
 

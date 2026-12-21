@@ -93,6 +93,13 @@ func EffectiveCard(card model.Card, leases []model.Lease) model.Card {
 	if committedSlices > card.UsedSlices {
 		card.UsedSlices = committedSlices
 	}
+	if card.MeasuredSliceKnown && committedSlices > card.MeasuredUsedSlices {
+		if committedSlices >= card.SliceCount {
+			card.MeasuredUsedSlices = card.SliceCount
+		} else {
+			card.MeasuredUsedSlices = committedSlices
+		}
+	}
 	if committedMemory > 0 {
 		freeLimit := totalMemory - committedMemory
 		if card.DeclaredFreeMiB > freeLimit {

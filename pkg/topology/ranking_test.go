@@ -20,11 +20,11 @@ func TestRankExactScoresSinglePeer(t *testing.T) {
 			name:    "locality",
 			weights: Weights{Locality: 1},
 			want: []Ranked{
-				{CardID: "card-0", Score: 1000},
 				{CardID: "card-1", Score: 1000},
 				{CardID: "card-2", Score: 750},
 				{CardID: "card-3", Score: 500},
 				{CardID: "card-4", Score: 250},
+				{CardID: "card-0", Score: 0},
 				{CardID: "card-5", Score: 0},
 			},
 		},
@@ -58,10 +58,10 @@ func TestRankExactScoresSinglePeer(t *testing.T) {
 			want: []Ranked{
 				{CardID: "card-1", Score: 833},
 				{CardID: "card-2", Score: 500},
-				{CardID: "card-0", Score: 333},
 				{CardID: "card-3", Score: 166},
 				{CardID: "card-5", Score: 166},
 				{CardID: "card-4", Score: 83},
+				{CardID: "card-0", Score: 0},
 			},
 		},
 	}
@@ -159,8 +159,8 @@ func TestRankConstraintAndMissingCandidates(t *testing.T) {
 		t.Fatalf("Rank: %v", err)
 	}
 	want := []Ranked{
-		{CardID: "card-0", Score: 1000},
 		{CardID: "card-1", Score: 1000},
+		{CardID: "card-0", Score: 0},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("Rank = %+v, want %+v", got, want)

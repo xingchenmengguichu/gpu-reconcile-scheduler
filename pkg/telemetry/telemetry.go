@@ -1,5 +1,11 @@
 // Package telemetry reads and writes the JSON snapshot produced by the
 // nvidia-smi collector and converts it into the directory's card model.
+//
+// Snapshot cards may optionally carry declared-channel provenance: an
+// explicit declared_free_mib and a declared_sampled_at_millis timestamp. Zero
+// or omitted declared provenance is the legacy state. ParseSnapshot falls back
+// to measured free for legacy cards, keeps their gap structurally zero, and
+// never synthesizes a declared timestamp from the measured sample time.
 package telemetry
 
 import (
@@ -33,9 +39,14 @@ type Card struct {
 	Form       string `json:"form,omitempty"`
 	SliceCount int    `json:"slice_count"`
 	UsedSlices int    `json:"used_slices"`
-	MemoryMiB  int64  `json:"memory_mib"`
-	FreeMiB    int64  `json:"free_mib"`
-	UsedMiB    int64  `json:"used_mib"`
+	// MeasuredUsedSlices and MeasuredSliceKnown optionally carry measured
+	// channel slice occupancy. Legacy snapshots omit both; MeasuredSliceKnown
+	// false with a zero measured value keeps that unknown legacy state.
+	MeasuredUsedSlices int   `json:"measured_used_slices,omitempty"`
+	MeasuredSliceKnown bool  `json:"measured_slice_known,omitempty"`
+	MemoryMiB          int64 `json:"memory_mib"`
+	FreeMiB            int64 `json:"free_mib"`
+	UsedMiB            int64 `json:"used_mib"`
 	// SensitiveUsedMiB is optional. A collector that knows which processes
 	// belong to sensitive pods can report it; the nvidia-smi collector cannot,
 	// and a missing value keeps the one-way interference policy. Because the
@@ -43,7 +54,12 @@ type Card struct {
 	// indistinguishable after conversion to model.Card.
 	SensitiveUsedMiB int64  `json:"sensitive_used_mib,omitempty"`
 	DeclaredFreeMiB  *int64 `json:"declared_free_mib,omitempty"`
-	SampledAtMillis  int64  `json:"sampled_at_millis,omitempty"`
+	// DeclaredSampledAtMillis is optional provenance for the declared channel
+	// in Unix milliseconds. Zero or absent means unspecified and is never
+	// filled from SampledAtMillis, so legacy snapshots keep no declared
+	// timestamp. A negative value is invalid.
+	DeclaredSampledAtMillis int64 `json:"declared_sampled_at_millis,omitempty"`
+	SampledAtMillis         int64 `json:"sampled_at_millis,omitempty"`
 }
 
 // Snapshot is the collector output.
@@ -116,6 +132,12 @@ func ParseSnapshot(data []byte, nowMillis, maxAgeMillis int64) ([]model.Card, Sn
 		if c.SliceCount < 0 || c.UsedSlices < 0 || c.UsedSlices > c.SliceCount {
 			return nil, snapshot, fmt.Errorf("telemetry: card %q has an invalid slice count", c.ID)
 		}
+		if c.MeasuredUsedSlices < 0 || c.MeasuredUsedSlices > c.SliceCount {
+			return nil, snapshot, fmt.Errorf("telemetry: card %q has an invalid measured slice count", c.ID)
+		}
+		if !c.MeasuredSliceKnown && c.MeasuredUsedSlices != 0 {
+			return nil, snapshot, fmt.Errorf("telemetry: card %q measured used slices %d conflicts with measured_slice_known=false", c.ID, c.MeasuredUsedSlices)
+		}
 		form := c.Form
 		if form == "" {
 			form = string(model.FormTimeSlice)
@@ -125,6 +147,9 @@ func ParseSnapshot(data []byte, nowMillis, maxAgeMillis int64) ([]model.Card, Sn
 		default:
 			return nil, snapshot, fmt.Errorf("telemetry: card %q has unknown form %q", c.ID, c.Form)
 		}
+		if err := validateDeclaredConservation(c); err != nil {
+			return nil, snapshot, fmt.Errorf("telemetry: card %q: %w", c.ID, err)
+		}
 		stale := false
 		if !model.ValidMemorySplit(c.MemoryMiB, c.FreeMiB, c.UsedMiB) {
 			stale = true
@@ -132,13 +157,11 @@ func ParseSnapshot(data []byte, nowMillis, maxAgeMillis int64) ([]model.Card, Sn
 		if c.SensitiveUsedMiB < 0 || c.SensitiveUsedMiB > c.UsedMiB || c.SensitiveUsedMiB > c.MemoryMiB {
 			stale = true
 		}
-		if c.DeclaredFreeMiB != nil && (*c.DeclaredFreeMiB < 0 || *c.DeclaredFreeMiB > c.MemoryMiB) {
-			stale = true
-		}
 		// Legacy 4-column snapshots omit declared_free_mib. model.Card has a
 		// single int64 declared value, so the fallback copies measured free to
 		// keep the card usable; it is not an independent declared observation
-		// and makes GapMiB structurally zero for these snapshots.
+		// and makes GapMiB structurally zero for these snapshots. The declared
+		// timestamp is not synthesized, so legacy cards retain zero.
 		declared := c.FreeMiB
 		if c.DeclaredFreeMiB != nil {
 			declared = *c.DeclaredFreeMiB
@@ -157,20 +180,23 @@ func ParseSnapshot(data []byte, nowMillis, maxAgeMillis int64) ([]model.Card, Sn
 			stale = true
 		}
 		cards = append(cards, model.Card{
-			ID:               c.ID,
-			Node:             c.Node,
-			UUID:             c.UUID,
-			PCIAddress:       c.PCIAddress,
-			Form:             model.Form(form),
-			SliceCount:       c.SliceCount,
-			UsedSlices:       c.UsedSlices,
-			MemoryMiB:        c.MemoryMiB,
-			DeclaredFreeMiB:  declared,
-			MeasuredFreeMiB:  c.FreeMiB,
-			MeasuredUsedMiB:  c.UsedMiB,
-			SensitiveUsedMiB: c.SensitiveUsedMiB,
-			MeasuredAtMillis: stamp,
-			Stale:            stale,
+			ID:                      c.ID,
+			Node:                    c.Node,
+			UUID:                    c.UUID,
+			PCIAddress:              c.PCIAddress,
+			Form:                    model.Form(form),
+			SliceCount:              c.SliceCount,
+			UsedSlices:              c.UsedSlices,
+			MeasuredUsedSlices:      c.MeasuredUsedSlices,
+			MeasuredSliceKnown:      c.MeasuredSliceKnown,
+			MemoryMiB:               c.MemoryMiB,
+			DeclaredFreeMiB:         declared,
+			DeclaredSampledAtMillis: c.DeclaredSampledAtMillis,
+			MeasuredFreeMiB:         c.FreeMiB,
+			MeasuredUsedMiB:         c.UsedMiB,
+			SensitiveUsedMiB:        c.SensitiveUsedMiB,
+			MeasuredAtMillis:        stamp,
+			Stale:                   stale,
 		})
 	}
 	if err := model.ValidateCardIdentities(cards); err != nil {

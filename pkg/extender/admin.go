@@ -102,6 +102,16 @@ func (h *Handler) adminConfig(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+		if h.requireFreshness {
+			enabled := h.store.Snapshot().ReconcileEnabled
+			if patch.ReconcileEnabled != nil {
+				enabled = *patch.ReconcileEnabled
+			}
+			if !enabled {
+				http.Error(w, "strict freshness requires reconcile enabled; refusing to disable the gate", http.StatusBadRequest)
+				return
+			}
+		}
 		actor := "admin"
 		if principal, ok := AdminPrincipalFromContext(r.Context()); ok {
 			actor = principal.Name
@@ -507,6 +517,12 @@ func validateTelemetrySnapshot(snapshot telemetry.Snapshot, node string, nowMill
 		if card.SliceCount < 0 || card.UsedSlices < 0 || card.UsedSlices > card.SliceCount {
 			return fmt.Errorf("card %q has an invalid slice count", card.ID)
 		}
+		if card.MeasuredUsedSlices < 0 || card.MeasuredUsedSlices > card.SliceCount {
+			return fmt.Errorf("card %q has an invalid measured slice count", card.ID)
+		}
+		if !card.MeasuredSliceKnown && card.MeasuredUsedSlices != 0 {
+			return fmt.Errorf("card %q measured used slices %d conflicts with measured_slice_known=false", card.ID, card.MeasuredUsedSlices)
+		}
 		form := card.Form
 		if form == "" {
 			form = string(model.FormTimeSlice)
@@ -521,6 +537,9 @@ func validateTelemetrySnapshot(snapshot telemetry.Snapshot, node string, nowMill
 		}
 		if card.SampledAtMillis < 0 {
 			return fmt.Errorf("card %q timestamp is negative", card.ID)
+		}
+		if card.DeclaredSampledAtMillis < 0 {
+			return fmt.Errorf("card %q declared sample timestamp is negative", card.ID)
 		}
 		stamp := card.SampledAtMillis
 		if stamp == 0 {

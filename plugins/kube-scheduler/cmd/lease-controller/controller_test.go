@@ -39,12 +39,14 @@ func (s *staticPodSource) set(items ...leaseagent.PodObservation) {
 }
 
 type keyedLeaseClient struct {
-	errs      map[string]error
-	calls     []leaseagent.Action
-	heartbeat func(context.Context, string, string) (model.Lease, error)
-	complete  func(context.Context, string, string) (model.Lease, error)
-	abort     func(context.Context, string, string) (model.Lease, error)
-	status    func(context.Context) ([]model.Lease, error)
+	errs             map[string]error
+	calls            []leaseagent.Action
+	heartbeat        func(context.Context, string, string) (model.Lease, error)
+	complete         func(context.Context, string, string) (model.Lease, error)
+	abort            func(context.Context, string, string) (model.Lease, error)
+	completeEvidence func(context.Context, string, string, lease.TerminalEvidence) (model.Lease, error)
+	abortEvidence    func(context.Context, string, string, lease.TerminalEvidence) (model.Lease, error)
+	status           func(context.Context) ([]model.Lease, error)
 }
 
 func (c *keyedLeaseClient) StatusLeases(ctx context.Context) ([]model.Lease, error) {
@@ -72,6 +74,32 @@ func (c *keyedLeaseClient) CompleteLeaseWithRequestID(ctx context.Context, lease
 
 func (c *keyedLeaseClient) AbortLeaseWithRequestID(ctx context.Context, leaseID, requestID string) (model.Lease, error) {
 	c.calls = append(c.calls, leaseagent.Action{Kind: leaseagent.ActionAbort, LeaseID: leaseID, RequestID: requestID})
+	if c.abort != nil {
+		return c.abort(ctx, leaseID, requestID)
+	}
+	return model.Lease{}, c.errs[requestID]
+}
+
+func (c *keyedLeaseClient) CompleteLeaseWithEvidence(ctx context.Context, leaseID, requestID string, evidence lease.TerminalEvidence) (model.Lease, error) {
+	c.calls = append(c.calls, leaseagent.Action{
+		Kind: leaseagent.ActionComplete, LeaseID: leaseID, RequestID: requestID, Evidence: &evidence,
+	})
+	if c.completeEvidence != nil {
+		return c.completeEvidence(ctx, leaseID, requestID, evidence)
+	}
+	if c.complete != nil {
+		return c.complete(ctx, leaseID, requestID)
+	}
+	return model.Lease{}, c.errs[requestID]
+}
+
+func (c *keyedLeaseClient) AbortLeaseWithEvidence(ctx context.Context, leaseID, requestID string, evidence lease.TerminalEvidence) (model.Lease, error) {
+	c.calls = append(c.calls, leaseagent.Action{
+		Kind: leaseagent.ActionAbort, LeaseID: leaseID, RequestID: requestID, Evidence: &evidence,
+	})
+	if c.abortEvidence != nil {
+		return c.abortEvidence(ctx, leaseID, requestID, evidence)
+	}
 	if c.abort != nil {
 		return c.abort(ctx, leaseID, requestID)
 	}
@@ -213,7 +241,10 @@ func TestReconcileOnceAgainstRealAdmissionHTTP(t *testing.T) {
 		Store:             store,
 		Gate:              reconcile.Gate{Disabled: true},
 		AllowRequestCards: true,
-		Now:               getNow,
+		Devices: admission.StaticDeviceSource{
+			{PoolID: "node-a", DeviceID: "gpu-0", CardID: "card-a", PartitionID: "part-0"},
+		},
+		Now: getNow,
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -239,7 +270,7 @@ func TestReconcileOnceAgainstRealAdmissionHTTP(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Reserve: %v", err)
 	}
-	if resp.Lease.PodUID != "uid-1" || resp.Lease.DeviceID != "gpu-0" || resp.Lease.PartitionID != "part-0" ||
+	if resp.Lease.PodUID != "uid-1" || resp.Lease.DeviceID != "node-a/gpu-0" || resp.Lease.PartitionID != "part-0" ||
 		resp.Lease.DurationMillis != 5_000 {
 		t.Fatalf("created lease fields = %+v", resp.Lease)
 	}

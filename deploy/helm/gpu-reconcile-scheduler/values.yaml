@@ -150,6 +150,15 @@ extender:
   # Optional Go duration such as 10s. "0" or "0s" disables the age check;
   # empty omits -max-age.
   maxAge: ""
+  # Optional declared-channel max age in milliseconds; 0 omits
+  # -declared-max-age-millis and preserves legacy declared-freshness behavior.
+  declaredMaxAgeMillis: 0
+  # Opt-in strict freshness: require positive maxAge and a positive decision
+  # clock unless allowNoMaxAge explicitly permits maxAge=0.
+  requireFreshness: false
+  allowNoMaxAge: false
+  # Opt-in measured-slice fail-closed check in the reconciliation gate.
+  requireSliceAccounting: false
   # Make /readyz return 503 when no telemetry source is configured.
   requireTelemetry: false
   # Optional card form policy: "legacy" or "strict". Empty omits -form-policy
@@ -201,6 +210,28 @@ admission:
     snapshotDir: ""
   marginMiB: 512
   maxAge: 10s
+  # The following strict freshness/activation/evidence/slice options are
+  # supported in both file and admission.etcd modes; every option defaults off.
+  # Optional declared-channel max age in milliseconds; 0 omits
+  # -declared-max-age-millis and preserves legacy declared-freshness behavior.
+  declaredMaxAgeMillis: 0
+  # Opt-in strict freshness: require positive maxAge and a positive decision
+  # clock unless allowNoMaxAge explicitly permits maxAge=0.
+  requireFreshness: false
+  allowNoMaxAge: false
+  # Opt-in activation-time revalidation of pending leases against the trusted
+  # snapshot at /activate. Rejections return 409 activation_rejected and leave
+  # the pending lease unchanged.
+  requireFreshActivation: false
+  # Opt-in activation-window enforcement: reject /activate at or after the
+  # lease scheduled/hard end with 409 activation_window_elapsed.
+  requireActivationWindow: false
+  # Opt-in evidence requirement on /complete and /abort for active leases:
+  # callers must send PodGone and DeviceReleased evidence; pending leases keep
+  # legacy behavior.
+  requireTerminalEvidence: false
+  # Opt-in measured-slice fail-closed check in the reconciliation gate.
+  requireSliceAccounting: false
   # Optional card form policy: "legacy" or "strict". Empty omits -form-policy
   # and preserves the legacy aggregate behavior; strict enforces exclusive
   # full-card whole/vgpu leases.
@@ -241,6 +272,37 @@ admission:
     dialTimeout: 5s
     operationTimeout: 5s
     replicas: 2
+    # Multi-replica availability controls, rendered only when
+    # admission.enabled and admission.etcd.enabled are true and replicas > 1.
+    # Single-replica etcd, file admission, and extender modes render unchanged.
+    # Defaults are non-blocking so a single-node cluster can still schedule the
+    # replicas: preferred pod anti-affinity and a ScheduleAnyway topology spread
+    # only steer placement when another node exists. Set podAntiAffinity.mode
+    # to required or topologySpread.whenUnsatisfiable to DoNotSchedule only on
+    # clusters with enough nodes; those are explicit hard-placement opt-ins and
+    # can leave replicas Pending. Disable or tune each control independently.
+    availability:
+      # Policy/v1 PodDisruptionBudget for voluntary disruptions. With multiple
+      # replicas, minAvailable must be >= 1 and less than admission.etcd.replicas.
+      podDisruptionBudget:
+        enabled: true
+        minAvailable: 1
+      # Pod anti-affinity against this Deployment's own selector labels.
+      # mode is preferred (default, non-blocking) or required (explicit opt-in);
+      # topologyKey must be non-empty. Disable to omit the affinity block.
+      podAntiAffinity:
+        enabled: true
+        mode: preferred
+        topologyKey: kubernetes.io/hostname
+      # Topology spread against this Deployment's own selector labels.
+      # whenUnsatisfiable is ScheduleAnyway (default, non-blocking) or
+      # DoNotSchedule (explicit hard opt-in); maxSkew must be >= 1 and
+      # topologyKey must be non-empty. Disable to omit the constraint.
+      topologySpread:
+        enabled: true
+        whenUnsatisfiable: ScheduleAnyway
+        maxSkew: 1
+        topologyKey: kubernetes.io/hostname
     auth:
       # Optional Secret with ETCD_USERNAME/ETCD_PASSWORD keys.
       existingSecret: ""
@@ -333,6 +395,146 @@ collector:
       memory: 64Mi
     limits:
       cpu: 200m
+      memory: 128Mi
+
+# Optional reservation and DRA preallocation controller. Single writer, one
+# replica with Recreate, state on a ReadWriteOnce volume. It requires mounted
+# telemetry/topology/device-map files and admission; this chart does not create
+# those files. SMTP credentials should be supplied through an existing Secret
+# mounted via reservationController.extraEnvFrom; no secret is rendered here.
+reservationController:
+  enabled: false
+  image:
+    repository: ""
+    tag: ""
+    pullPolicy: IfNotPresent
+  namespace: default
+  createWorkloads: false
+  # Optional allowlist for control-API submitted workload container images.
+  # Empty allows any image, which is appropriate only for local/demo use.
+  allowedPodImages: []
+  # Optional TLS for the controller metrics/control listener. The Secret must
+  # contain certKey/keyKey; no CA or client-auth configuration is rendered.
+  tls:
+    enabled: false
+    existingSecret: ""
+    certKey: tls.crt
+    keyKey: tls.key
+    mountPath: /etc/gpu-reconcile/control-tls
+  serviceMonitorTLSConfig: {}
+  driverName: dra.gpu-reconcile.io
+  deviceClass: gpu-reconcile
+  attributeDomain: gpu-reconcile.io
+  deviceType: fake-gpu
+  admissionURL: ""
+  admissionTokenEnv: ADMISSION_TOKEN
+  admissionExistingSecret: ""
+  admissionTokenKey: token
+  interval: 5s
+  holdBefore: 5m
+  reminderLead: 10m
+  # Opt-in planner mode validating the full pre-start hold interval and hard-end
+  # projection. Both default false and preserve legacy behavior.
+  holdSafePlanning: false
+  strictHardEnd: false
+  metricsPort: 9092
+  persistence:
+    existingClaim: ""
+    mountPath: /var/lib/gpu-reconcile/reservation
+    size: 1Gi
+    storageClassName: ""
+    keepOnUninstall: true
+  # Mount an existing ConfigMap containing snapshot.json, device-map.json, and
+  # optionally topology.json at inputsMountPath. Alternatively mount files into
+  # the state volume and set allowStateVolumeInputs=true.
+  inputsConfigMap: ""
+  inputsMountPath: /etc/gpu-reconcile/reservation
+  allowStateVolumeInputs: false
+  queueFile: /var/lib/gpu-reconcile/reservation/reservations.json
+  notificationsFile: /var/lib/gpu-reconcile/reservation/notifications.json
+  telemetrySnapshot: /etc/gpu-reconcile/reservation/snapshot.json
+  topologyFile: ""
+  deviceMapFile: /etc/gpu-reconcile/reservation/device-map.json
+  extraArgs: []
+  extraEnvFrom: []
+  extraEnv: []
+  extraVolumes: []
+  extraVolumeMounts: []
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 250m
+      memory: 128Mi
+
+# Optional lease lifecycle controller (Pod observation -> lease heartbeat/
+# complete/abort). Disabled by default. Requires the admission API (defaults to
+# the in-cluster admission Service when admissionURL is empty) and RBAC for
+# reading Pods. The controller is a single-writer-style local component and is
+# not an HA claim; no real-cluster validation is implied by this render-only
+# component.
+leaseController:
+  enabled: false
+  image:
+    repository: ""
+    tag: ""
+    pullPolicy: IfNotPresent
+  admissionURL: ""
+  admissionTokenEnv: ADMISSION_TOKEN
+  admissionExistingSecret: ""
+  admissionTokenKey: token
+  namespace: ""
+  interval: 5s
+  resync: 30s
+  requireTerminalEvidence: false
+  metricsPort: 9093
+  extraArgs: []
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 250m
+      memory: 128Mi
+
+# Optional one-shot placement controller Job (admission reserving + exact DRA
+# ResourceClaim/Pod creation). Disabled by default; mount the request,
+# snapshot, and device-map files through inputsConfigMap or extraVolumes. No
+# registry image is published by this repository and no real-cluster claim is
+# implied.
+placementController:
+  enabled: false
+  image:
+    repository: ""
+    tag: ""
+    pullPolicy: IfNotPresent
+  admissionURL: ""
+  admissionTokenEnv: ADMISSION_TOKEN
+  admissionExistingSecret: ""
+  admissionTokenKey: token
+  namespace: default
+  inputsConfigMap: ""
+  inputsMountPath: /etc/gpu-reconcile/placement
+  requestFile: ""
+  telemetrySnapshot: ""
+  topologyFile: ""
+  deviceMapFile: ""
+  driverName: dra.gpu-reconcile.io
+  deviceClass: gpu-reconcile
+  attributeDomain: gpu-reconcile.io
+  deviceType: fake-gpu
+  marginMiB: 512
+  maxAge: 10s
+  createPod: false
+  backoffLimit: 1
+  extraArgs: []
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 250m
       memory: 128Mi
 
 # Extra volumes and mounts for the telemetry snapshot or a TLS sidecar.

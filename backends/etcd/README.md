@@ -48,8 +48,16 @@ cd ../../test/integration/etcd-adapter
 ETCD_ENDPOINT=http://127.0.0.1:2379 go test -tags k8s -v ./...
 ```
 
-Tests skip cleanly when `ETCD_ENDPOINT` is unset. `TestBackendAuthACLAgainstRealEtcd`
-and `TestBackendTLSConfigAgainstRealEtcd` are optional local endpoint checks:
+Tests skip cleanly when `ETCD_ENDPOINT` is unset. The harness also runs the
+automated HA and snapshot-restore drill described below when etcdctl and etcdutl
+are available; set `RUN_HA_DRILL=0` to skip it locally. Outside CI the script
+prints an explicit SKIP notice when those tools are missing; in CI (or with
+`REQUIRE_ETCD_HA_DRILL=1`) a missing tool fails the run. Point `ETCDCTL_BIN` /
+`ETCDUTL_BIN` at local tools, install them on `PATH`, or place them next to
+`ETCD_BIN` (the official etcd release archive ships all three binaries).
+
+`TestBackendAuthACLAgainstRealEtcd` and `TestBackendTLSConfigAgainstRealEtcd`
+are optional local endpoint checks:
 
 - auth/ACL: `ETCD_AUTH_ENDPOINT`, `ETCD_AUTH_ROOT_USER`,
   `ETCD_AUTH_ROOT_PASSWORD` pointing at an auth-enabled local etcd. The test
@@ -76,5 +84,45 @@ and `TestBackendTLSConfigAgainstRealEtcd` are optional local endpoint checks:
   writer admissions alongside the new leader's admissions, and verifies only
   the new leader commits and capacity is not overcommitted.
 
-These are local real-etcd tests, not a live process pause/SIGSTOP or an
-owner-cluster two-replica HA run.
+These are local real-etcd tests; the drill below now covers a live process
+pause/resume, but both remain local evidence, not an owner-cluster two-replica
+HA run.
+
+## Automated HA and snapshot-restore drill
+
+`TestEtcdHADrillAgainstRealEtcd` (`ha_drill_test.go`, gated by
+`ETCD_HA_DRILL=1`) runs against the temporary real etcd started by
+`run-local-etcd-tests.sh` and two real `serve-etcd` processes sharing one
+prefix:
+
+- replica-a admits two leases; replica-a is paused (`SIGSTOP` on Unix,
+  `NtSuspendProcess` on Windows), replica-b takes over at epoch/term 2 and
+  preserves both leases, replays the original `request_id`, and commits a new
+  admission at revision 3;
+- replica-a is resumed, its stale admission is fenced (HTTP 503, no state
+  change), and the process exits non-zero without serving further mutations;
+- an operator-style `etcdctl snapshot save` is taken, all writers are stopped,
+  `etcdutl snapshot restore` writes a temporary data directory, and a restored
+  etcd is started on ephemeral local ports;
+- the restored authority marker (`serve`), persistent fence term, and state key
+  (valid journal with three leases) are verified; wrong-authority use is
+  rejected with `ErrFenced`; one new leader advances the term to 3 and loads
+  the restored leases; stale-term and pre-restore active-writer handles are
+  fenced without changing state; a second active writer cannot campaign.
+
+The test creates only temporary files/data directories (under its `TempDir`),
+builds `serve-etcd` into the script's temp directory, uses a generated local
+bearer token, and requires neither committed binaries nor committed
+certificates/data. It does not ship a production backup CLI or audit sink
+(ADR 0004 / RFC 0003 keep those operator-owned).
+
+The harness runs the drill automatically. To run only the drill test against
+an existing temporary etcd endpoint with a prebuilt `serve-etcd` binary:
+
+```bash
+cd backends/etcd
+ETCD_HA_DRILL=1 ETCD_ENDPOINT=http://127.0.0.1:23790 \
+  SERVE_ETCD_BIN=/tmp/serve-etcd ETCD_BIN=/path/to/etcd \
+  ETCDCTL_BIN=/path/to/etcdctl ETCDUTL_BIN=/path/to/etcdutl \
+  go test -race -count=1 -run '^TestEtcdHADrillAgainstRealEtcd$' -v .
+```

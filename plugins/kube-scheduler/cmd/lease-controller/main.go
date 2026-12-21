@@ -49,6 +49,7 @@ func run(args []string) error {
 	missingGrace := fs.Duration("missing-grace", time.Duration(leaseagent.DefaultMissingGraceMillis)*time.Millisecond, "grace before aborting a lease whose pod UID is missing")
 	retryBase := fs.Duration("retry-base", time.Duration(leaseagent.DefaultRetryBaseMillis)*time.Millisecond, "initial retry backoff for failed lease actions")
 	retryMax := fs.Duration("retry-max", time.Duration(leaseagent.DefaultRetryMaxMillis)*time.Millisecond, "maximum retry backoff")
+	requireTerminalEvidence := fs.Bool("require-terminal-evidence", false, "send PodGone/DeviceReleased evidence when completing active leases; device-bound leases wait for an injected device-release observer")
 	metricsAddr := fs.String("metrics-addr", "", "optional listen address for /metrics and /healthz")
 	once := fs.Bool("once", false, "run one reconcile pass and exit (uses a direct pod list; no informer)")
 	if err := fs.Parse(args); err != nil {
@@ -65,6 +66,7 @@ func run(args []string) error {
 		MissingGraceMillis:      missingGrace.Milliseconds(),
 		RetryBaseMillis:         retryBase.Milliseconds(),
 		RetryMaxMillis:          retryMax.Milliseconds(),
+		RequireTerminalEvidence: *requireTerminalEvidence,
 	}
 	agent, err := leaseagent.New(policy)
 	if err != nil {

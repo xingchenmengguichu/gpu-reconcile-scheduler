@@ -39,24 +39,25 @@ func main() {
 
 func run() error {
 	var (
-		driverName        string
-		nodeName          string
-		deviceCount       int
-		deviceMemoryMiB   int64
-		deviceMapFile     string
-		ownershipFile     string
-		pluginDir         string
-		cdiDir            string
-		deviceNodePrefix  string
-		stateFile         string
-		kubeconfig        string
-		publish           bool
-		prepareDirs       bool
-		admissionURL      string
-		admissionTokenEnv string
-		admissionCA       string
-		admissionTenant   string
-		admissionTimeout  time.Duration
+		driverName              string
+		nodeName                string
+		deviceCount             int
+		deviceMemoryMiB         int64
+		deviceMapFile           string
+		ownershipFile           string
+		pluginDir               string
+		cdiDir                  string
+		deviceNodePrefix        string
+		stateFile               string
+		kubeconfig              string
+		publish                 bool
+		prepareDirs             bool
+		admissionURL            string
+		admissionTokenEnv       string
+		admissionCA             string
+		admissionTenant         string
+		admissionTimeout        time.Duration
+		requireTerminalEvidence bool
 	)
 	flag.StringVar(&driverName, "driver-name", "dra.gpu-reconcile.io", "DRA driver name (also the CDI vendor)")
 	flag.StringVar(&nodeName, "node-name", os.Getenv("NODE_NAME"), "node this driver runs on (default $NODE_NAME)")
@@ -76,6 +77,7 @@ func run() error {
 	flag.StringVar(&admissionCA, "admission-ca", "", "optional PEM CA bundle for an https -admission-url")
 	flag.StringVar(&admissionTenant, "admission-tenant", "", "optional tenant metadata for leases created by the driver")
 	flag.DurationVar(&admissionTimeout, "admission-timeout", 10*time.Second, "per-request admission timeout")
+	flag.BoolVar(&requireTerminalEvidence, "require-terminal-evidence", false, "send caller-attested PodGone/DeviceReleased evidence when unprepare releases active/pending leases (requires -admission-url)")
 	flag.Parse()
 
 	if prepareDirs {
@@ -133,6 +135,10 @@ func run() error {
 		}
 		server.SetLeaseClient(leaseClient, admissionTenant)
 	}
+	if requireTerminalEvidence && admissionURL == "" {
+		return fmt.Errorf("dra-driver: -require-terminal-evidence requires -admission-url")
+	}
+	server.SetRequireTerminalEvidence(requireTerminalEvidence)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

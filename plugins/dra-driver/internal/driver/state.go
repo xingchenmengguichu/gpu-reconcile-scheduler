@@ -36,6 +36,7 @@ type StateEntry struct {
 // legacy files until the first publish records a baseline.
 type stateFile struct {
 	Entries       []StateEntry `json:"entries"`
+	Quarantined   []StateEntry `json:"quarantined,omitempty"`
 	MappingDigest string       `json:"mapping_digest,omitempty"`
 }
 
@@ -56,6 +57,19 @@ func (s *StateStore) Load() ([]StateEntry, error) {
 		return nil, err
 	}
 	return file.Entries, nil
+}
+
+// LoadQuarantined returns entries isolated because their lease or device
+// identity could not be verified. They are retained for operator diagnosis and
+// are never silently deleted.
+func (s *StateStore) LoadQuarantined() ([]StateEntry, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	file, err := s.loadFileLocked()
+	if err != nil {
+		return nil, err
+	}
+	return file.Quarantined, nil
 }
 
 // MappingDigest returns the persisted mapping digest, or "" when no baseline
@@ -142,6 +156,9 @@ func (s *StateStore) writeFileLocked(file stateFile) error {
 	if err := validateEntries(file.Entries); err != nil {
 		return err
 	}
+	if err := validateEntries(file.Quarantined); err != nil {
+		return err
+	}
 	if file.MappingDigest != "" {
 		if err := validateMappingDigest(file.MappingDigest); err != nil {
 			return err
@@ -155,7 +172,7 @@ func (s *StateStore) writeFileLocked(file stateFile) error {
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("state: create dir: %w", err)
 	}
-	data, err := json.Marshal(stateFile{Entries: entries, MappingDigest: file.MappingDigest})
+	data, err := json.Marshal(stateFile{Entries: entries, Quarantined: file.Quarantined, MappingDigest: file.MappingDigest})
 	if err != nil {
 		return fmt.Errorf("state: marshal: %w", err)
 	}
@@ -237,6 +254,64 @@ func (s *StateStore) RemoveClaim(claimUID string) error {
 		}
 	}
 	file.Entries = kept
+	return s.writeFileLocked(file)
+}
+
+// RemoveQuarantinedClaim drops quarantined entries for one claim after kubelet
+// unprepare confirms the workload no longer uses the device.
+func (s *StateStore) RemoveQuarantinedClaim(claimUID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	file, err := s.loadFileLocked()
+	if err != nil {
+		return err
+	}
+	kept := make([]StateEntry, 0, len(file.Quarantined))
+	changed := false
+	for _, entry := range file.Quarantined {
+		if entry.ClaimUID == claimUID {
+			changed = true
+			continue
+		}
+		kept = append(kept, entry)
+	}
+	if !changed {
+		return nil
+	}
+	file.Quarantined = kept
+	return s.writeFileLocked(file)
+}
+
+// QuarantineClaim moves every entry of one claim out of the active prepared set
+// into the persisted quarantine list. Other claims remain recoverable.
+func (s *StateStore) QuarantineClaim(claimUID string) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	file, err := s.loadFileLocked()
+	if err != nil {
+		return err
+	}
+	kept := make([]StateEntry, 0, len(file.Entries))
+	var moved []StateEntry
+	for _, entry := range file.Entries {
+		if entry.ClaimUID == claimUID {
+			moved = append(moved, entry)
+			continue
+		}
+		kept = append(kept, entry)
+	}
+	if len(moved) == 0 {
+		return nil
+	}
+	quarantined := make([]StateEntry, 0, len(file.Quarantined)+len(moved))
+	for _, entry := range file.Quarantined {
+		if entry.ClaimUID != claimUID {
+			quarantined = append(quarantined, entry)
+		}
+	}
+	quarantined = append(quarantined, moved...)
+	file.Entries = kept
+	file.Quarantined = quarantined
 	return s.writeFileLocked(file)
 }
 

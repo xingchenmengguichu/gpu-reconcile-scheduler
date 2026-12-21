@@ -13,6 +13,7 @@ import (
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/admission"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/cardownership"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/dra"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/feasibility"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/lease"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/reconcile"
@@ -27,8 +28,16 @@ func runServe(args []string, stderr io.Writer) int {
 	snapshotDir := fs.String("telemetry-dir", "", "directory of trusted *.json telemetry snapshots")
 	allowRequestCards := fs.Bool("allow-request-cards", false, "UNSAFE: accept cards from request bodies (trusted controller dev mode)")
 	ownershipFile := fs.String("ownership-file", "", "strict JSON card ownership manifest; new admissions require owner=lease cards with matching node/card_id/UUID/PCI identity (incompatible with -allow-request-cards)")
+	deviceMapFile := fs.String("device-map", "", "optional strict DRA device mapping file supplying exact device/partition bindings for device_id requests")
 	margin := fs.Int64("margin-mib", 512, "reconciliation margin in MiB")
 	maxAge := fs.Duration("max-age", 10*time.Second, "maximum telemetry sample age; zero disables")
+	declaredMaxAgeMillis := fs.Int64("declared-max-age-millis", 0, "maximum declared-channel sample age in milliseconds; zero disables")
+	requireFreshness := fs.Bool("require-freshness", false, "strict freshness: require max-age > 0 and a positive decision clock unless -allow-no-max-age is set")
+	allowNoMaxAge := fs.Bool("allow-no-max-age", false, "UNSAFE: allow max-age=0 with -require-freshness")
+	requireFreshActivation := fs.Bool("require-fresh-activation", false, "revalidate card freshness, gate, and feasibility against the trusted snapshot at /activate")
+	requireActivationWindow := fs.Bool("require-activation-window", false, "reject /activate at or after the lease scheduled/hard end with 409 activation_window_elapsed")
+	requireSliceAccounting := fs.Bool("require-slice-accounting", false, "require measured slice accounting in the reconciliation gate")
+	requireTerminalEvidence := fs.Bool("require-terminal-evidence", false, "require PodGone and DeviceReleased evidence on active-lease /complete and /abort")
 	formPolicy := fs.String("form-policy", "", "card form policy: legacy (default) or strict")
 	idleAfter := fs.Duration("idle-after", 5*time.Minute, "expire active leases idle for at least this duration; 0 disables fixed-window reclaim")
 	retention := fs.Duration("retention", 0, "remove terminal leases ended older than this duration; 0 disables")
@@ -64,6 +73,7 @@ func runServe(args []string, stderr io.Writer) int {
 	*auditLog = cleanCLIPath(*auditLog)
 	*authConfig = cleanCLIPath(*authConfig)
 	*ownershipFile = cleanCLIPath(*ownershipFile)
+	*deviceMapFile = cleanCLIPath(*deviceMapFile)
 	*tlsCert = cleanCLIPath(*tlsCert)
 	*tlsKey = cleanCLIPath(*tlsKey)
 	*clientCA = cleanCLIPath(*clientCA)
@@ -105,6 +115,18 @@ func runServe(args []string, stderr io.Writer) int {
 	}
 	if *maxAge > 0 && maxAge.Milliseconds() == 0 {
 		fmt.Fprintln(stderr, "serve: -max-age must be 0 or at least 1ms")
+		return 2
+	}
+	if *declaredMaxAgeMillis < 0 {
+		fmt.Fprintln(stderr, "serve: -declared-max-age-millis must be >= 0")
+		return 2
+	}
+	if *requireFreshness && *maxAge <= 0 && !*allowNoMaxAge {
+		fmt.Fprintln(stderr, "serve: -require-freshness requires -max-age > 0 unless -allow-no-max-age is set")
+		return 2
+	}
+	if *requireFreshActivation && *allowRequestCards {
+		fmt.Fprintln(stderr, "serve: -require-fresh-activation requires a trusted telemetry snapshot source")
 		return 2
 	}
 	if *idleAfter < 0 {
@@ -181,6 +203,26 @@ func runServe(args []string, stderr io.Writer) int {
 		}
 		ownership = loaded
 	}
+	var devices admission.DeviceSource
+	if *deviceMapFile != "" {
+		mappings, err := dra.LoadCardMappings(*deviceMapFile)
+		if err != nil {
+			fmt.Fprintf(stderr, "serve: device map: %v\n", err)
+			return 1
+		}
+		bindings := make([]admission.DeviceBinding, 0, len(mappings.Mappings()))
+		for _, mapping := range mappings.Mappings() {
+			bindings = append(bindings, admission.DeviceBinding{
+				PoolID: mapping.Pool, DeviceID: mapping.Device, CardID: mapping.CardID, PartitionID: mapping.PartitionID,
+				Slices: mapping.SliceCount, MemoryMiB: mapping.MemoryMiB,
+			})
+		}
+		if err := admission.ValidateDeviceBindings(bindings); err != nil {
+			fmt.Fprintf(stderr, "serve: device map: %v\n", err)
+			return 1
+		}
+		devices = admission.StaticDeviceSource(bindings)
+	}
 	if rateLimit.Enabled() && *authToken == "" && len(callers) == 0 {
 		fmt.Fprintln(stderr, "serve: -rate-limit-per-second/-rate-limit-burst requires -auth-token or -auth-config")
 		return 2
@@ -210,24 +252,35 @@ func runServe(args []string, stderr io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	runErr := admission.Run(ctx, admission.ServerOptions{
-		Addr:              *addr,
-		Store:             store,
-		Gate:              reconcile.Gate{MarginMiB: *margin, MaxAgeMillis: maxAge.Milliseconds()},
-		Checker:           feasibility.Checker{FormPolicy: formPolicyValue},
-		Cards:             cards,
-		AllowRequestCards: *allowRequestCards,
-		Ownership:         ownership,
-		Token:             *authToken,
-		Callers:           callers,
-		RateLimit:         rateLimit,
-		Audit:             audit,
-		TLSCert:           *tlsCert,
-		TLSKey:            *tlsKey,
-		ClientCA:          *clientCA,
-		IdleAfterMillis:   idleAfter.Milliseconds(),
-		RetentionMillis:   retention.Milliseconds(),
-		Interval:          *interval,
-		OperationTimeout:  *operationTimeout,
+		Addr:  *addr,
+		Store: store,
+		Gate: reconcile.Gate{
+			MarginMiB:              *margin,
+			MaxAgeMillis:           maxAge.Milliseconds(),
+			DeclaredMaxAgeMillis:   *declaredMaxAgeMillis,
+			RequireSliceAccounting: *requireSliceAccounting,
+		},
+		Checker:                 feasibility.Checker{FormPolicy: formPolicyValue},
+		Cards:                   cards,
+		Devices:                 devices,
+		AllowRequestCards:       *allowRequestCards,
+		RequireFreshness:        *requireFreshness,
+		AllowNoMaxAge:           *allowNoMaxAge,
+		RequireFreshActivation:  *requireFreshActivation,
+		RequireActivationWindow: *requireActivationWindow,
+		RequireTerminalEvidence: *requireTerminalEvidence,
+		Ownership:               ownership,
+		Token:                   *authToken,
+		Callers:                 callers,
+		RateLimit:               rateLimit,
+		Audit:                   audit,
+		TLSCert:                 *tlsCert,
+		TLSKey:                  *tlsKey,
+		ClientCA:                *clientCA,
+		IdleAfterMillis:         idleAfter.Milliseconds(),
+		RetentionMillis:         retention.Milliseconds(),
+		Interval:                *interval,
+		OperationTimeout:        *operationTimeout,
 	})
 	if audit != nil {
 		if closeErr := audit.Close(); closeErr != nil && runErr == nil {

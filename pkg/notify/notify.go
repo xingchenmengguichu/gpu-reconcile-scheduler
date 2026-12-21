@@ -14,12 +14,17 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/fsutil"
 )
 
 const (
 	MaxRecipientBytes = 320
 	MaxSubjectBytes   = 200
 	MaxBodyBytes      = 16 << 10
+	// MaxOutboxMessages bounds persisted history. Callers prune terminal
+	// messages to keep active queues moving.
+	MaxOutboxMessages = 2048
 	maxOutboxBytes    = 4 << 20
 )
 
@@ -135,6 +140,9 @@ func (o *Outbox) Enqueue(msg Message) (bool, error) {
 	if _, exists := o.messages[msg.ID]; exists {
 		return false, nil
 	}
+	if len(o.messages) >= MaxOutboxMessages {
+		return false, fmt.Errorf("notify: outbox has reached %d messages; prune terminal messages first", MaxOutboxMessages)
+	}
 	if msg.CreatedAtMillis == 0 {
 		msg.CreatedAtMillis = o.now()
 	}
@@ -153,15 +161,29 @@ func (o *Outbox) Enqueue(msg Message) (bool, error) {
 // returns the number of delivered/dry-run messages and the number of failed
 // attempts; individual failures stay queued for retry until maxAttempts.
 func (o *Outbox) Flush(ctx context.Context) (delivered int, failed int) {
+	delivered, failed, _ = o.FlushSafe(ctx)
+	return delivered, failed
+}
+
+// FlushSafe is Flush with persistence errors returned. A canceled context
+// stops before sending the next message and does not consume a retry attempt
+// for an in-flight send aborted by that cancellation.
+func (o *Outbox) FlushSafe(ctx context.Context) (delivered int, failed int, err error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	now := o.now()
 	for _, id := range append([]string(nil), o.order...) {
+		if ctx.Err() != nil {
+			break
+		}
 		msg, ok := o.messages[id]
 		if !ok {
 			continue
 		}
-		if msg.State == "sent" || msg.State == "dry_run" || msg.State == "failed" {
+		if msg.State != "queued" {
 			continue
 		}
 		if msg.NextAttemptMilli > now {
@@ -175,8 +197,8 @@ func (o *Outbox) Flush(ctx context.Context) (delivered int, failed int) {
 			delivered++
 			continue
 		}
-		err := o.sender.Send(ctx, cloneMessage(msg))
-		if err == nil {
+		sendErr := o.sender.Send(ctx, cloneMessage(msg))
+		if sendErr == nil {
 			msg.State = "sent"
 			msg.SentAtMillis = now
 			msg.LastError = ""
@@ -184,9 +206,12 @@ func (o *Outbox) Flush(ctx context.Context) (delivered int, failed int) {
 			delivered++
 			continue
 		}
+		if ctx.Err() != nil {
+			break
+		}
 		failed++
 		msg.Attempts++
-		msg.LastError = boundedError(err)
+		msg.LastError = boundedError(sendErr)
 		if msg.Attempts >= o.maxAttempts {
 			msg.State = "failed"
 		} else {
@@ -205,8 +230,175 @@ func (o *Outbox) Flush(ctx context.Context) (delivered int, failed int) {
 		}
 		o.messages[id] = msg
 	}
-	_ = o.saveLocked()
-	return delivered, failed
+	if saveErr := o.saveLocked(); saveErr != nil {
+		return delivered, failed, saveErr
+	}
+	return delivered, failed, nil
+}
+
+// CancelMatching marks queued messages selected by match as cancelled without
+// deleting history. It returns the number cancelled. Already terminal
+// messages are left unchanged.
+func (o *Outbox) CancelMatching(match func(Message) bool) (int, error) {
+	if match == nil {
+		return 0, nil
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	cancelled := 0
+	previous := make(map[string]Message, len(o.messages))
+	for id, msg := range o.messages {
+		previous[id] = msg
+	}
+	for _, id := range o.order {
+		msg, ok := o.messages[id]
+		if !ok || msg.State != "queued" || !match(msg) {
+			continue
+		}
+		msg.State = "cancelled"
+		o.messages[id] = msg
+		cancelled++
+	}
+	if cancelled == 0 {
+		return 0, nil
+	}
+	if err := o.saveLocked(); err != nil {
+		o.messages = previous
+		return 0, err
+	}
+	return cancelled, nil
+}
+
+// FailMatching marks queued messages selected by match as failed without
+// deleting history. It is used when a notification can no longer be delivered
+// in time, so operators see a dead-letter instead of a silent cancellation.
+func (o *Outbox) FailMatching(match func(Message) bool, reason string) (int, error) {
+	if match == nil {
+		return 0, nil
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	failed := 0
+	previous := make(map[string]Message, len(o.messages))
+	for id, msg := range o.messages {
+		previous[id] = msg
+	}
+	for _, id := range o.order {
+		msg, ok := o.messages[id]
+		if !ok || msg.State != "queued" || !match(msg) {
+			continue
+		}
+		msg.State = "failed"
+		if reason != "" {
+			msg.LastError = reason
+		}
+		o.messages[id] = msg
+		failed++
+	}
+	if failed == 0 {
+		return 0, nil
+	}
+	if err := o.saveLocked(); err != nil {
+		o.messages = previous
+		return 0, err
+	}
+	return failed, nil
+}
+
+// RequeueFailed moves dead-letter messages back to queued with a fresh retry
+// budget. It is an explicit operator action after fixing SMTP configuration.
+func (o *Outbox) RequeueFailed() (int, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	requeued := 0
+	previous := make(map[string]Message, len(o.messages))
+	for id, msg := range o.messages {
+		previous[id] = msg
+	}
+	for _, id := range o.order {
+		msg, ok := o.messages[id]
+		if !ok || msg.State != "failed" {
+			continue
+		}
+		msg.State = "queued"
+		msg.Attempts = 0
+		msg.NextAttemptMilli = 0
+		msg.LastError = ""
+		o.messages[id] = msg
+		requeued++
+	}
+	if requeued == 0 {
+		return 0, nil
+	}
+	if err := o.saveLocked(); err != nil {
+		o.messages = previous
+		return 0, err
+	}
+	return requeued, nil
+}
+
+// Prune removes the oldest terminal messages while keeping the newest
+// keepTerminal terminal records plus all active (queued) messages.
+func (o *Outbox) Prune(keepTerminal int) (int, error) {
+	if keepTerminal < 0 {
+		return 0, errors.New("notify: keepTerminal must be >= 0")
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	terminal := 0
+	for _, id := range o.order {
+		if msg, ok := o.messages[id]; ok && msg.State != "queued" {
+			terminal++
+		}
+	}
+	if terminal <= keepTerminal {
+		return 0, nil
+	}
+	removeCount := terminal - keepTerminal
+	drop := make(map[string]struct{}, removeCount)
+	keep := make(map[string]struct{}, keepTerminal)
+	// Walk newest-first so the retained records are the most recent terminal
+	// messages in insertion/update order.
+	for i := len(o.order) - 1; i >= 0 && len(keep) < keepTerminal; i-- {
+		id := o.order[i]
+		if msg, ok := o.messages[id]; ok && msg.State != "queued" {
+			keep[id] = struct{}{}
+		}
+	}
+	for _, id := range o.order {
+		msg, ok := o.messages[id]
+		if !ok || msg.State == "queued" {
+			continue
+		}
+		if _, retained := keep[id]; !retained {
+			drop[id] = struct{}{}
+		}
+	}
+	if len(drop) == 0 {
+		return 0, nil
+	}
+	previousMessages := make(map[string]Message, len(o.messages))
+	for id, msg := range o.messages {
+		previousMessages[id] = msg
+	}
+	previousOrder := append([]string(nil), o.order...)
+	nextOrder := make([]string, 0, len(o.order)-len(drop))
+	for _, id := range o.order {
+		if _, removed := drop[id]; removed {
+			continue
+		}
+		nextOrder = append(nextOrder, id)
+	}
+	for id := range drop {
+		delete(o.messages, id)
+	}
+	o.order = nextOrder
+	if err := o.saveLocked(); err != nil {
+		o.messages = previousMessages
+		o.order = previousOrder
+		return 0, err
+	}
+	return len(drop), nil
 }
 
 // Messages returns a copy of queued messages in insertion order.
@@ -311,6 +503,9 @@ func (o *Outbox) saveLocked() error {
 	if err := os.Rename(name, o.path); err != nil {
 		cleanup()
 		return fmt.Errorf("notify: replace outbox: %w", err)
+	}
+	if err := fsutil.SyncDir(dir); err != nil {
+		return fmt.Errorf("notify: sync outbox directory: %w", err)
 	}
 	return nil
 }
