@@ -13,14 +13,62 @@ import (
 
 // Manager is an in-memory lease store.
 type Manager struct {
-	mu     sync.Mutex
-	leases map[string]model.Lease
-	seq    int
+	mu                      sync.Mutex
+	leases                  map[string]model.Lease
+	terminalEvidence        map[string]TerminalEvidence
+	requireTerminalEvidence bool
+	seq                     int
 }
 
 // New creates an empty lease manager.
 func New() *Manager {
-	return &Manager{leases: make(map[string]model.Lease)}
+	return &Manager{
+		leases:           make(map[string]model.Lease),
+		terminalEvidence: make(map[string]TerminalEvidence),
+	}
+}
+
+// SetRequireTerminalEvidence toggles strict evidence enforcement for this
+// manager. The default is false, preserving legacy behavior. When enabled,
+// Release, Claim, and Reclaim reject or skip active leases that lack complete
+// TerminalEvidence. Pending leases are unchanged.
+func (m *Manager) SetRequireTerminalEvidence(require bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.requireTerminalEvidence = require
+}
+
+// RequireTerminalEvidence reports whether strict evidence enforcement is on.
+func (m *Manager) RequireTerminalEvidence() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.requireTerminalEvidence
+}
+
+// TerminalEvidenceFor returns the persisted release evidence for a terminal
+// lease. The boolean is false when no evidence was recorded.
+func (m *Manager) TerminalEvidenceFor(leaseID string) (TerminalEvidence, bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	record, ok := m.terminalEvidence[leaseID]
+	return record, ok
+}
+
+func (m *Manager) terminalEvidenceSnapshot() map[string]TerminalEvidence {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return copyTerminalEvidence(m.terminalEvidence)
+}
+
+func copyTerminalEvidence(evidence map[string]TerminalEvidence) map[string]TerminalEvidence {
+	if len(evidence) == 0 {
+		return nil
+	}
+	copied := make(map[string]TerminalEvidence, len(evidence))
+	for leaseID, record := range evidence {
+		copied[leaseID] = record
+	}
+	return copied
 }
 
 // Acquire creates an active lease for a pod. The caller must already have
@@ -207,28 +255,58 @@ func (m *Manager) ActivateAll(ids []string, nowMillis int64) ([]model.Lease, boo
 
 // Release moves an active or pending lease to a terminal state. It returns
 // false for an unknown lease, a lease that is already terminal, or a target
-// state that is not terminal.
+// state that is not terminal. When SetRequireTerminalEvidence is enabled, an
+// active lease is rejected without complete release evidence; Release has no
+// evidence argument, so strict callers must use ReleaseWithEvidence or Claim.
 //
 // Release changes the lease record only; it does not return directory capacity.
 // Use Executor.Unreserve, Executor.Evict, or Executor.Complete when the
 // capacity must be returned exactly once.
 func (m *Manager) Release(id string, state model.LeaseState, nowMillis int64) (model.Lease, bool) {
-	if !isTerminal(state) {
-		return model.Lease{}, false
-	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	l, ok := m.leases[id]
-	if !ok {
-		return model.Lease{}, false
-	}
-	if (l.State != model.LeaseActive && l.State != model.LeasePending) || !liveClockOK(l, nowMillis) {
+	l, err := m.releaseLocked(id, state, nowMillis, nil, m.requireTerminalEvidence)
+	if err != nil {
 		return l, false
 	}
+	return l, true
+}
+
+// ReleaseWithEvidence is Release with required release evidence. An active
+// lease requires both PodGone and DeviceReleased; a pending lease never bound a
+// pod or device and keeps the legacy no-evidence path, while any supplied
+// payload still needs a valid non-negative, non-future timestamp.
+func (m *Manager) ReleaseWithEvidence(id string, state model.LeaseState, nowMillis int64, evidence TerminalEvidence) (model.Lease, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.releaseLocked(id, state, nowMillis, &evidence, true)
+}
+
+func (m *Manager) releaseLocked(id string, state model.LeaseState, nowMillis int64, evidence *TerminalEvidence, required bool) (model.Lease, error) {
+	if !isTerminal(state) {
+		return model.Lease{}, fmt.Errorf("%w: target state %q is not terminal", ErrInvalidTransition, state)
+	}
+	l, ok := m.leases[id]
+	if !ok {
+		return model.Lease{}, fmt.Errorf("%w: %q", ErrLeaseNotFound, id)
+	}
+	if l.State != model.LeaseActive && l.State != model.LeasePending {
+		return l, fmt.Errorf("%w: lease %q is already terminal", ErrInvalidTransition, id)
+	}
+	if !liveClockOK(l, nowMillis) {
+		return l, fmt.Errorf("%w: lease %q at %d, now is %d", ErrClockRegression, id, l.LastActiveMillis, nowMillis)
+	}
+	if err := validateTransitionEvidence(id, l.State, nowMillis, evidence, required); err != nil {
+		return l, err
+	}
+	wasActive := l.State == model.LeaseActive
 	l.State = state
 	l.EndMillis = nowMillis
 	m.leases[id] = l
-	return l, true
+	if wasActive && evidence != nil {
+		m.terminalEvidence[id] = *evidence
+	}
+	return l, nil
 }
 
 // Claim atomically moves a lease from one of the allowed states to a terminal
@@ -236,14 +314,37 @@ func (m *Manager) Release(id string, state model.LeaseState, nowMillis int64) (m
 // the capacity release, so concurrent completion, eviction, or cancellation
 // cannot return the same capacity twice.
 func (m *Manager) Claim(id string, allowed []model.LeaseState, target model.LeaseState, nowMillis int64) (model.Lease, bool) {
-	if !isTerminal(target) {
-		return model.Lease{}, false
-	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	l, err := m.claimLocked(id, allowed, target, nowMillis, nil, m.requireTerminalEvidence)
+	if err != nil {
+		return l, false
+	}
+	return l, true
+}
+
+// ClaimWithEvidence is Claim with required release evidence. Active leases must
+// supply both PodGone and DeviceReleased with a non-negative, non-future
+// ObservedAtMillis. Pending leases remain unchanged and do not require evidence.
+func (m *Manager) ClaimWithEvidence(id string, allowed []model.LeaseState, target model.LeaseState, nowMillis int64, evidence TerminalEvidence) (model.Lease, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.claimLocked(id, allowed, target, nowMillis, &evidence, true)
+}
+
+func (m *Manager) claimWithEvidenceRules(id string, allowed []model.LeaseState, target model.LeaseState, nowMillis int64, evidence *TerminalEvidence, required bool) (model.Lease, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.claimLocked(id, allowed, target, nowMillis, evidence, required)
+}
+
+func (m *Manager) claimLocked(id string, allowed []model.LeaseState, target model.LeaseState, nowMillis int64, evidence *TerminalEvidence, required bool) (model.Lease, error) {
+	if !isTerminal(target) {
+		return model.Lease{}, fmt.Errorf("%w: target state %q is not terminal", ErrInvalidTransition, target)
+	}
 	l, ok := m.leases[id]
 	if !ok {
-		return model.Lease{}, false
+		return model.Lease{}, fmt.Errorf("%w: %q", ErrLeaseNotFound, id)
 	}
 	allowedState := false
 	for _, state := range allowed {
@@ -252,13 +353,23 @@ func (m *Manager) Claim(id string, allowed []model.LeaseState, target model.Leas
 			break
 		}
 	}
-	if !allowedState || !liveClockOK(l, nowMillis) {
-		return l, false
+	if !allowedState {
+		return l, fmt.Errorf("%w: lease %q cannot move to %s", ErrInvalidTransition, id, target)
 	}
+	if !liveClockOK(l, nowMillis) {
+		return l, fmt.Errorf("%w: lease %q at %d, now is %d", ErrClockRegression, id, l.LastActiveMillis, nowMillis)
+	}
+	if err := validateTransitionEvidence(id, l.State, nowMillis, evidence, required); err != nil {
+		return l, err
+	}
+	wasActive := l.State == model.LeaseActive
 	l.State = target
 	l.EndMillis = nowMillis
 	m.leases[id] = l
-	return l, true
+	if wasActive && evidence != nil {
+		m.terminalEvidence[id] = *evidence
+	}
+	return l, nil
 }
 
 func isTerminal(state model.LeaseState) bool {
@@ -331,19 +442,40 @@ func (m *Manager) setTransitionMetadata(id, kind, requestID string) model.Lease 
 	return l
 }
 
+// ReclaimOptions configures ReclaimWithOptions. The zero value preserves the
+// legacy reclaim behavior.
+type ReclaimOptions struct {
+	// SkipActive prevents idle reclaim from expiring active leases. Strict
+	// terminal-evidence callers use it because elapsed idle time cannot prove
+	// the pod is gone or the device is released.
+	SkipActive bool
+}
+
 // Reclaim returns active or pending leases idle for at least idleAfterMillis
 // and moves them to the expired state. A pending lease uses the same window as
 // a reservation timeout. The caller must return their capacity; the reference
 // executor does this in Executor.Reclaim.
 func (m *Manager) Reclaim(nowMillis, idleAfterMillis int64) []model.Lease {
+	return m.ReclaimWithOptions(nowMillis, idleAfterMillis, ReclaimOptions{})
+}
+
+// ReclaimWithOptions is Reclaim with optional strict terminal-evidence
+// handling. When SkipActive is true or the manager requires terminal evidence,
+// active leases are never expired by the idle timer. Pending leases keep their
+// existing reservation-timeout and exact-device protections.
+func (m *Manager) ReclaimWithOptions(nowMillis, idleAfterMillis int64, opts ReclaimOptions) []model.Lease {
 	if nowMillis < 0 || idleAfterMillis < 0 {
 		return nil
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	skipActive := opts.SkipActive || m.requireTerminalEvidence
 	var out []model.Lease
 	for id, l := range m.leases {
 		if l.State != model.LeaseActive && l.State != model.LeasePending {
+			continue
+		}
+		if l.State == model.LeaseActive && skipActive {
 			continue
 		}
 		// Exact-device DRA/lifecycle leases are released only by an explicit
@@ -405,6 +537,12 @@ func (m *Manager) Snapshot() []model.Lease {
 // leases and validate the result against a fresh measured snapshot; Restore
 // does not mutate the directory.
 func (m *Manager) Restore(leases []model.Lease) error {
+	return m.restore(leases, nil)
+}
+
+// restore replaces the lease set and optional terminal evidence. Evidence
+// records are validated against terminal leases before any state changes.
+func (m *Manager) restore(leases []model.Lease, evidence map[string]TerminalEvidence) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	restored := make(map[string]model.Lease, len(leases))
@@ -501,7 +639,15 @@ func (m *Manager) Restore(leases []model.Lease) error {
 			}
 		}
 	}
+	if err := validateStoredTerminalEvidence(evidence, restored); err != nil {
+		return err
+	}
+	restoredEvidence := make(map[string]TerminalEvidence, len(evidence))
+	for leaseID, record := range evidence {
+		restoredEvidence[leaseID] = record
+	}
 	m.leases = restored
+	m.terminalEvidence = restoredEvidence
 	m.seq = next
 	return nil
 }

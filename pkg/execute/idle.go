@@ -261,11 +261,14 @@ func (r *IdleCUSUM) advance(state *idleState, sample float64) {
 }
 
 func (r *IdleCUSUM) expireLocked(leaseID string, nowMillis int64) bool {
-	l, ok := r.exec.Leases.Claim(leaseID,
-		[]model.LeaseState{model.LeaseActive, model.LeasePending},
-		model.LeaseExpired,
-		nowMillis,
-	)
+	allowed := []model.LeaseState{model.LeaseActive, model.LeasePending}
+	if r.exec.terminalEvidenceRequired() {
+		// Strict mode never returns active capacity from an idle timer: elapsed
+		// time is not pod-gone or device-release evidence. Pending leases never
+		// bound a pod or device and keep their legacy expiry behavior.
+		allowed = []model.LeaseState{model.LeasePending}
+	}
+	l, ok := r.exec.Leases.Claim(leaseID, allowed, model.LeaseExpired, nowMillis)
 	if !ok {
 		return false
 	}

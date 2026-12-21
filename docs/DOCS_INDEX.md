@@ -131,6 +131,8 @@
 - [`evidence/collector-push.md`](../evidence/collector-push.md)
 - [`evidence/comparison-matrix.md`](../evidence/comparison-matrix.md)
 - [`evidence/contract-model.md`](../evidence/contract-model.md)
+- [`evidence/contract-model-v2.md`](../evidence/contract-model-v2.md)
+- [`evidence/deadline-queue.md`](../evidence/deadline-queue.md)
 - [`evidence/dense-capacity.md`](../evidence/dense-capacity.md)
 - [`evidence/dense-packing.md`](../evidence/dense-packing.md)
 - [`evidence/dense-sensitivity.md`](../evidence/dense-sensitivity.md)
@@ -141,6 +143,8 @@
 - [`evidence/full-flow-local.md`](../evidence/full-flow-local.md)
 - [`evidence/gap-sweep.md`](../evidence/gap-sweep.md)
 - [`evidence/gate-sensitivity.md`](../evidence/gate-sensitivity.md)
+- [`evidence/duration-fairness.md`](../evidence/duration-fairness.md)
+- [`evidence/telemetry-queue.md`](../evidence/telemetry-queue.md)
 - [`evidence/reservation-ablation.md`](../evidence/reservation-ablation.md)
 - [`evidence/reservation-controller-local.md`](../evidence/reservation-controller-local.md)
 - [`evidence/reservation-runtime-local.md`](../evidence/reservation-runtime-local.md)
@@ -167,8 +171,11 @@
 - `experiments/admission-restart/README.md`
 - `experiments/comparison-matrix/README.md`
 - `experiments/contract-model/README.md`
+- `experiments/contract-model-v2/README.md`
+- `experiments/deadline-queue/README.md`
 - `experiments/dense-capacity/README.md`
 - `experiments/dense-sensitivity/README.md`
+- `experiments/duration-fairness/README.md`
 - `experiments/eviction-smoke/README.md`
 - `experiments/gap-sweep/README.md`
 - `experiments/gate-sensitivity/README.md`
@@ -185,5 +192,6 @@
 - `experiments/shadow-policy/README.md`
 - `experiments/small-pod-anchor/README.md`
 - `experiments/telemetry-noise/README.md`
+- `experiments/telemetry-queue/README.md`
 - `experiments/upstream-comparison/README.md`
 - `experiments/upstream-comparison/runbook.md`

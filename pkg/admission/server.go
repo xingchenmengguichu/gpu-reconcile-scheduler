@@ -29,6 +29,21 @@ type ServerOptions struct {
 	// required for requests that carry device_id or partition_id.
 	Devices           DeviceSource
 	AllowRequestCards bool
+	// RequireFreshness opts into strict freshness validation: MaxAgeMillis must
+	// be positive unless AllowNoMaxAge is set, and decision paths require a
+	// positive clock. Default false preserves legacy behavior.
+	RequireFreshness bool
+	// AllowNoMaxAge explicitly permits MaxAgeMillis=0 under RequireFreshness.
+	AllowNoMaxAge bool
+	// RequireFreshActivation opts into revalidating pending leases against the
+	// trusted card source at /activate time. It requires Cards and returns
+	// activation_rejected (409) on stale, future, declared-invalid, shortfall,
+	// or infeasible cards while leaving the pending lease unchanged.
+	RequireFreshActivation bool
+	// RequireTerminalEvidence opts into requiring structured PodGone and
+	// DeviceReleased evidence on /complete and /abort for active leases.
+	// Pending leases keep legacy behavior; default false preserves legacy.
+	RequireTerminalEvidence bool
 	// Ownership optionally enforces the static ownership manifest for new
 	// creates. It is mutually exclusive with AllowRequestCards and validated
 	// before serving.
@@ -101,6 +116,15 @@ func (o ServerOptions) validate() error {
 	if o.Gate.MaxAgeMillis < 0 {
 		return fmt.Errorf("admission: max age must be >= 0")
 	}
+	if o.Gate.DeclaredMaxAgeMillis < 0 {
+		return fmt.Errorf("admission: declared max age must be >= 0")
+	}
+	if o.RequireFreshness && o.Gate.MaxAgeMillis <= 0 && !o.AllowNoMaxAge {
+		return fmt.Errorf("admission: RequireFreshness requires max age > 0 unless AllowNoMaxAge is true")
+	}
+	if o.RequireFreshActivation && o.Cards == nil {
+		return fmt.Errorf("admission: RequireFreshActivation requires a trusted card source")
+	}
 	if o.IdleAfterMillis < 0 {
 		return fmt.Errorf("admission: idle-after must be >= 0")
 	}
@@ -141,8 +165,11 @@ func (o ServerOptions) readiness(ready bool) error {
 			return err
 		}
 	}
+	now := o.nowMillis()
+	if o.RequireFreshness && now <= 0 {
+		return fmt.Errorf("admission: strict freshness requires a positive decision clock")
+	}
 	if o.Cards != nil {
-		now := o.nowMillis()
 		cards, err := o.Cards.Cards(now)
 		if err != nil {
 			return fmt.Errorf("admission: card source: %w", err)
@@ -192,6 +219,13 @@ func cardFreshForGate(card model.Card, gate reconcile.Gate) bool {
 	}
 	if gate.MaxAgeMillis > 0 {
 		if gate.NowMillis <= 0 || card.MeasuredAtMillis <= 0 || gate.NowMillis-card.MeasuredAtMillis > gate.MaxAgeMillis {
+			return false
+		}
+	}
+	if gate.DeclaredMaxAgeMillis > 0 {
+		if gate.NowMillis <= 0 || card.DeclaredSampledAtMillis <= 0 ||
+			card.DeclaredSampledAtMillis > gate.NowMillis ||
+			gate.NowMillis-card.DeclaredSampledAtMillis > gate.DeclaredMaxAgeMillis {
 			return false
 		}
 	}
@@ -323,19 +357,23 @@ func Run(ctx context.Context, opts ServerOptions) error {
 	}
 	var ready atomic.Bool
 	handler, err := NewHandler(Config{
-		Store:             opts.Store,
-		Gate:              opts.Gate,
-		Checker:           opts.Checker,
-		Cards:             opts.Cards,
-		Devices:           opts.Devices,
-		AllowRequestCards: opts.AllowRequestCards,
-		Ownership:         opts.Ownership,
-		Token:             opts.Token,
-		Callers:           opts.Callers,
-		RateLimit:         opts.RateLimit,
-		Audit:             opts.Audit,
-		Registry:          opts.Registry,
-		Holder:            opts.Holder,
+		Store:                   opts.Store,
+		Gate:                    opts.Gate,
+		Checker:                 opts.Checker,
+		Cards:                   opts.Cards,
+		Devices:                 opts.Devices,
+		AllowRequestCards:       opts.AllowRequestCards,
+		RequireFreshness:        opts.RequireFreshness,
+		AllowNoMaxAge:           opts.AllowNoMaxAge,
+		RequireFreshActivation:  opts.RequireFreshActivation,
+		RequireTerminalEvidence: opts.RequireTerminalEvidence,
+		Ownership:               opts.Ownership,
+		Token:                   opts.Token,
+		Callers:                 opts.Callers,
+		RateLimit:               opts.RateLimit,
+		Audit:                   opts.Audit,
+		Registry:                opts.Registry,
+		Holder:                  opts.Holder,
 		Ready: func() error {
 			return opts.readiness(ready.Load())
 		},

@@ -58,6 +58,14 @@ type Controller struct {
 	// unscheduled before the controller safely releases a pending hold and
 	// replans. Zero uses the default (120s).
 	PodStartTimeoutMillis int64
+	// RespectHoldIntervals requires planned windows to fit across the full hold
+	// and execution interval. Default false preserves the legacy planner.
+	RespectHoldIntervals bool
+	// StrictHardEnd keeps active leases blocking past HardEndMillis, rejects
+	// activation after the scheduled/hard end, and stops active managed Pods at
+	// hard end while waiting for terminal evidence. Default false preserves the
+	// legacy lifecycle.
+	StrictHardEnd bool
 	// ReadyMaxAgeMillis bounds the age of the last successful reconcile for
 	// /readyz. Zero uses five minutes.
 	ReadyMaxAgeMillis int64
@@ -196,6 +204,7 @@ func (c *Controller) Reconcile(ctx context.Context, nowMillis int64, client Admi
 		},
 		Checker: feasibility.Checker{}, Scorer: c.Scorer,
 		Inventory: cards, Leases: leases, Devices: c.Devices, Topology: c.Topology,
+		RespectHoldIntervals: c.RespectHoldIntervals, StrictHardEnd: c.StrictHardEnd,
 	}
 	_, replanEvents, err := q.ReplanSafe(planOpts)
 	if err != nil {
@@ -295,7 +304,7 @@ func (c *Controller) Reconcile(ctx context.Context, nowMillis int64, client Admi
 			return summary, fmt.Errorf("reservation-controller: lifecycle: %w", err)
 		}
 	} else {
-		activations, err = c.activateDueBookings(ctx, q, client, nowMillis)
+		activations, lifecycleEvents, err = c.activateDueBookings(ctx, q, client, nowMillis)
 		if err != nil {
 			c.countError("activate")
 			return summary, err
@@ -555,14 +564,43 @@ func (c *Controller) enqueueReminders(q *reservation.Queue, outbox *notify.Outbo
 	return queued, nil
 }
 
-func (c *Controller) activateDueBookings(ctx context.Context, q *reservation.Queue, client AdmissionClient, nowMillis int64) (int, error) {
+func (c *Controller) activateDueBookings(ctx context.Context, q *reservation.Queue, client AdmissionClient, nowMillis int64) (int, []reservation.Event, error) {
+	var leaseByID map[string]model.Lease
+	if c.StrictHardEnd {
+		leases, err := client.StatusLeases(ctx)
+		if err != nil {
+			return 0, nil, fmt.Errorf("reservation-controller: list leases: %w", err)
+		}
+		leaseByID = make(map[string]model.Lease, len(leases))
+		for _, lease := range leases {
+			leaseByID[lease.ID] = lease
+		}
+	}
 	activations := 0
+	var events []reservation.Event
 	for _, booking := range q.Bookings() {
 		if ctx.Err() != nil {
 			break
 		}
 		if booking.State != "held" || booking.LeaseID == "" || nowMillis < booking.StartMillis {
 			continue
+		}
+		if c.StrictHardEnd {
+			lease := leaseByID[booking.LeaseID]
+			if activationWindowElapsed(booking, lease, nowMillis) {
+				if lease.ID != "" && lease.State == model.LeaseActive {
+					if _, err := q.SetStateSafe(booking.RequestID, "active"); err != nil {
+						return activations, events, fmt.Errorf("reservation-controller: mark active: %w", err)
+					}
+					continue
+				}
+				resetEvents, err := c.resetPreActivationHold(ctx, q, client, booking, lease, nowMillis, "hard_end_before_activation")
+				events = append(events, resetEvents...)
+				if err != nil {
+					return activations, events, err
+				}
+				continue
+			}
 		}
 		if c.Runtime != nil && booking.PodUID == "" {
 			podUID, err := c.Runtime.EnsurePod(ctx, booking, nowMillis)
@@ -572,7 +610,7 @@ func (c *Controller) activateDueBookings(ctx context.Context, q *reservation.Que
 				continue
 			}
 			if _, err := q.UpdatePodBinding(booking.RequestID, podUID); err != nil {
-				return activations, fmt.Errorf("reservation-controller: persist pod binding: %w", err)
+				return activations, events, fmt.Errorf("reservation-controller: persist pod binding: %w", err)
 			}
 			booking.PodUID = podUID
 		}
@@ -600,12 +638,12 @@ func (c *Controller) activateDueBookings(ctx context.Context, q *reservation.Que
 		}
 		booking.State = "active"
 		if _, err := q.SetStateSafe(booking.RequestID, "active"); err != nil {
-			return activations, fmt.Errorf("reservation-controller: mark active: %w", err)
+			return activations, events, fmt.Errorf("reservation-controller: mark active: %w", err)
 		}
 		metrics.AddReservationActivation(c.Registry, "ok", 1)
 		activations++
 	}
-	return activations, nil
+	return activations, events, nil
 }
 
 func (c *Controller) enqueueEvents(outbox *notify.Outbox, events []reservation.Event) error {

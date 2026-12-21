@@ -71,15 +71,24 @@ var errRemoteProtocol = errors.New("kubescheduler: remote admission protocol vio
 type Config struct {
 	MarginMiB    int64
 	MaxAgeMillis int64
+	// DeclaredMaxAgeMillis enables the opt-in declared-channel freshness check
+	// in reconcile.Gate. Zero (default) disables it and preserves legacy results.
+	DeclaredMaxAgeMillis int64
 	// DisableFreshnessCheck explicitly opts out of the telemetry freshness age
 	// check while preserving the stale flag and future-timestamp checks. It is
 	// the only way to configure MaxAgeMillis == 0; leave it false and set a
 	// positive MaxAgeMillis for normal scheduling.
 	DisableFreshnessCheck bool
-	Cards                 CardSource
-	Now                   func() time.Time
-	BindFunc              plugin.BindFunc
-	Weights               scoring.Weights
+	// AllowNoMaxAge is an explicit unsafe opt-out that also permits
+	// MaxAgeMillis == 0. It has no effect when MaxAgeMillis is positive.
+	AllowNoMaxAge bool
+	// RequireFreshness opts into strict freshness validation: decision hooks
+	// fail closed when the decision clock is missing or non-positive.
+	RequireFreshness bool
+	Cards            CardSource
+	Now              func() time.Time
+	BindFunc         plugin.BindFunc
+	Weights          scoring.Weights
 	// Admission optionally delegates Reserve/PreBind/Unreserve lease ownership
 	// to the single-writer admission service. Nil keeps the in-process manager.
 	Admission AdmissionClient
@@ -169,20 +178,22 @@ func (s *podState) Clone() framework.StateData {
 // pkg/plugin lifecycle. Filter and Score are stateless; Reserve, PreBind,
 // Unreserve, and Bind use the shared lease Manager and the CycleState lease.
 type Plugin struct {
-	marginMiB      int64
-	maxAgeMillis   int64
-	cards          CardSource
-	now            func() time.Time
-	bindFunc       plugin.BindFunc
-	weights        scoring.Weights
-	policyWeights  scheduling.Weights
-	policyTopology *topology.Topology
-	formPolicy     feasibility.FormPolicy
-	ownership      *cardownership.Policy
-	leases         *lease.Manager
-	admission      AdmissionClient
-	direct         *directAuthority
-	initErr        error
+	marginMiB            int64
+	maxAgeMillis         int64
+	declaredMaxAgeMillis int64
+	requireFreshness     bool
+	cards                CardSource
+	now                  func() time.Time
+	bindFunc             plugin.BindFunc
+	weights              scoring.Weights
+	policyWeights        scheduling.Weights
+	policyTopology       *topology.Topology
+	formPolicy           feasibility.FormPolicy
+	ownership            *cardownership.Policy
+	leases               *lease.Manager
+	admission            AdmissionClient
+	direct               *directAuthority
+	initErr              error
 
 	remoteTimeout   time.Duration
 	remotePendingMu sync.Mutex
@@ -232,19 +243,21 @@ func newPluginWithMode(cfg Config, directMode bool) *Plugin {
 		cfg.Weights = defaultWeights
 	}
 	p := &Plugin{
-		marginMiB:           cfg.MarginMiB,
-		maxAgeMillis:        cfg.MaxAgeMillis,
-		cards:               cfg.Cards,
-		now:                 cfg.Now,
-		bindFunc:            cfg.BindFunc,
-		weights:             cfg.Weights,
-		formPolicy:          cfg.FormPolicy,
-		leases:              lease.New(),
-		admission:           cfg.Admission,
-		remoteTimeout:       defaultRemoteLifecycleTimeout,
-		remotePending:       make(map[string]model.Lease),
-		hydrationEntries:    make(map[string]*liveLeaseCacheEntry),
-		hydrationGeneration: make(map[string]uint64),
+		marginMiB:            cfg.MarginMiB,
+		maxAgeMillis:         cfg.MaxAgeMillis,
+		declaredMaxAgeMillis: cfg.DeclaredMaxAgeMillis,
+		requireFreshness:     cfg.RequireFreshness,
+		cards:                cfg.Cards,
+		now:                  cfg.Now,
+		bindFunc:             cfg.BindFunc,
+		weights:              cfg.Weights,
+		formPolicy:           cfg.FormPolicy,
+		leases:               lease.New(),
+		admission:            cfg.Admission,
+		remoteTimeout:        defaultRemoteLifecycleTimeout,
+		remotePending:        make(map[string]model.Lease),
+		hydrationEntries:     make(map[string]*liveLeaseCacheEntry),
+		hydrationGeneration:  make(map[string]uint64),
 	}
 	if err := cfg.FormPolicy.Validate(); err != nil {
 		p.initErr = fmt.Errorf("kubescheduler: form policy: %w", err)
@@ -281,8 +294,11 @@ func (p *Plugin) validateGateConfig(cfg Config) error {
 	if cfg.MaxAgeMillis < 0 {
 		return fmt.Errorf("kubescheduler: MaxAgeMillis must be >= 0")
 	}
-	if cfg.MaxAgeMillis == 0 && !cfg.DisableFreshnessCheck {
-		return fmt.Errorf("kubescheduler: MaxAgeMillis must be > 0 unless DisableFreshnessCheck is true")
+	if cfg.DeclaredMaxAgeMillis < 0 {
+		return fmt.Errorf("kubescheduler: DeclaredMaxAgeMillis must be >= 0")
+	}
+	if cfg.MaxAgeMillis == 0 && !cfg.DisableFreshnessCheck && !cfg.AllowNoMaxAge {
+		return fmt.Errorf("kubescheduler: MaxAgeMillis must be > 0 unless DisableFreshnessCheck or AllowNoMaxAge is true")
 	}
 	return nil
 }
@@ -434,11 +450,22 @@ func (p *Plugin) Name() string { return PluginName }
 
 func (p *Plugin) nowMillis() int64 { return p.now().UnixMilli() }
 
+func (p *Plugin) strictClockError(nowMillis int64) error {
+	if nowMillis < 0 {
+		return fmt.Errorf("kubescheduler: clock returned a negative timestamp")
+	}
+	if p.requireFreshness && nowMillis <= 0 {
+		return fmt.Errorf("kubescheduler: strict freshness requires a positive decision clock")
+	}
+	return nil
+}
+
 func (p *Plugin) gate(nowMillis int64) reconcile.Gate {
 	return reconcile.Gate{
-		MarginMiB:    p.marginMiB,
-		MaxAgeMillis: p.maxAgeMillis,
-		NowMillis:    nowMillis,
+		MarginMiB:            p.marginMiB,
+		MaxAgeMillis:         p.maxAgeMillis,
+		DeclaredMaxAgeMillis: p.declaredMaxAgeMillis,
+		NowMillis:            nowMillis,
 	}
 }
 
@@ -812,6 +839,9 @@ func (p *Plugin) Filter(ctx context.Context, state framework.CycleState, pod *v1
 		return framework.NewStatus(framework.Unschedulable, err.Error())
 	}
 	nowMillis := p.nowMillis()
+	if err := p.strictClockError(nowMillis); err != nil {
+		return framework.NewStatus(framework.Error, err.Error())
+	}
 	ids, reason := p.newCore(effective, nowMillis).Filter(modelPod, effective, nowMillis)
 	if len(ids) == 0 {
 		if reason == "" {
@@ -851,6 +881,9 @@ func (p *Plugin) Score(ctx context.Context, state framework.CycleState, pod *v1.
 		return 0, framework.NewStatus(framework.Unschedulable, err.Error())
 	}
 	nowMillis := p.nowMillis()
+	if err := p.strictClockError(nowMillis); err != nil {
+		return 0, framework.NewStatus(framework.Error, err.Error())
+	}
 	core := p.newCore(effective, nowMillis)
 	ids, reason := core.Filter(modelPod, effective, nowMillis)
 	if len(ids) == 0 {
@@ -985,6 +1018,9 @@ func (p *Plugin) Reserve(ctx context.Context, state framework.CycleState, pod *v
 		return framework.NewStatus(framework.Unschedulable, err.Error())
 	}
 	nowMillis := p.nowMillis()
+	if err := p.strictClockError(nowMillis); err != nil {
+		return framework.NewStatus(framework.Error, err.Error())
+	}
 	core := p.newCore(effective, nowMillis)
 	ids, reason := core.Filter(modelPod, effective, nowMillis)
 	if len(ids) == 0 {
@@ -1252,6 +1288,9 @@ func (p *Plugin) PreBind(ctx context.Context, state framework.CycleState, pod *v
 		return framework.NewStatus(framework.Skip)
 	}
 	nowMillis := p.nowMillis()
+	if err := p.strictClockError(nowMillis); err != nil {
+		return framework.NewStatus(framework.Error, err.Error())
+	}
 	if p.admission != nil || p.direct != nil {
 		updated := *data
 		if updated.ActivateRequestID == "" {

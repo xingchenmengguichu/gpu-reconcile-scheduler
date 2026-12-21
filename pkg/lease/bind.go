@@ -134,7 +134,7 @@ func (s *Store) BindWithOptions(leaseID string, nowMillis int64, opts BindOption
 			_ = restoreWithSequence(s.manager, before, seq)
 			return err
 		}
-		if err := s.journal.saveWithMetadata(s.manager.Snapshot(), s.tombstones, s.epoch, s.manager.nextSequence(), s.revision+1); err != nil {
+		if err := s.journal.saveWithMetadata(s.manager.Snapshot(), s.tombstones, s.manager.terminalEvidenceSnapshot(), s.epoch, s.manager.nextSequence(), s.revision+1); err != nil {
 			if errors.Is(err, ErrCommitUncertain) {
 				s.revision++
 				result = updated

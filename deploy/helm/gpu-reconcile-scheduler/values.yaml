@@ -150,6 +150,13 @@ extender:
   # Optional Go duration such as 10s. "0" or "0s" disables the age check;
   # empty omits -max-age.
   maxAge: ""
+  # Optional declared-channel max age in milliseconds; 0 omits
+  # -declared-max-age-millis and preserves legacy declared-freshness behavior.
+  declaredMaxAgeMillis: 0
+  # Opt-in strict freshness: require positive maxAge and a positive decision
+  # clock unless allowNoMaxAge explicitly permits maxAge=0.
+  requireFreshness: false
+  allowNoMaxAge: false
   # Make /readyz return 503 when no telemetry source is configured.
   requireTelemetry: false
   # Optional card form policy: "legacy" or "strict". Empty omits -form-policy
@@ -201,6 +208,23 @@ admission:
     snapshotDir: ""
   marginMiB: 512
   maxAge: 10s
+  # The following freshness and activation options are not supported in
+  # admission.etcd mode (the etcd binary does not accept these flags).
+  # Optional declared-channel max age in milliseconds; 0 omits
+  # -declared-max-age-millis and preserves legacy declared-freshness behavior.
+  declaredMaxAgeMillis: 0
+  # Opt-in strict freshness: require positive maxAge and a positive decision
+  # clock unless allowNoMaxAge explicitly permits maxAge=0.
+  requireFreshness: false
+  allowNoMaxAge: false
+  # Opt-in activation-time revalidation of pending leases against the trusted
+  # snapshot at /activate. Rejections return 409 activation_rejected and leave
+  # the pending lease unchanged.
+  requireFreshActivation: false
+  # Opt-in evidence requirement on /complete and /abort for active leases:
+  # callers must send PodGone and DeviceReleased evidence; pending leases keep
+  # legacy behavior.
+  requireTerminalEvidence: false
   # Optional card form policy: "legacy" or "strict". Empty omits -form-policy
   # and preserves the legacy aggregate behavior; strict enforces exclusive
   # full-card whole/vgpu leases.
@@ -371,6 +395,10 @@ reservationController:
   interval: 5s
   holdBefore: 5m
   reminderLead: 10m
+  # Opt-in planner mode validating the full pre-start hold interval and hard-end
+  # projection. Both default false and preserve legacy behavior.
+  holdSafePlanning: false
+  strictHardEnd: false
   metricsPort: 9092
   persistence:
     existingClaim: ""

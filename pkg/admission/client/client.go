@@ -20,6 +20,7 @@ import (
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/api/protocol"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/admission"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/lease"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 )
 
@@ -78,6 +79,19 @@ func (e *APIError) IsCommitUncertain() bool {
 	return e != nil && e.Code == admission.ErrorCodeCommitUncertain
 }
 
+// IsActivationRejected reports whether the server rejected /activate under
+// opt-in RequireFreshActivation because the trusted card was stale, future,
+// declared-invalid, short, or infeasible. The pending lease is unchanged.
+func (e *APIError) IsActivationRejected() bool {
+	return e != nil && e.Code == admission.ErrorCodeActivationRejected
+}
+
+// IsActivationCardSourceUnavailable reports whether activation revalidation
+// could not read the trusted card source. The pending lease is unchanged.
+func (e *APIError) IsActivationCardSourceUnavailable() bool {
+	return e != nil && e.Code == admission.ErrorCodeActivationCardSource
+}
+
 // IsRejection reports whether the API error is a definitive admission
 // rejection that scheduling callers may surface as Unschedulable. Only 400
 // (malformed/unsupported request such as an invalid form), 404 (unknown card),
@@ -113,6 +127,20 @@ func IsRejection(err error) bool {
 func IsCommitUncertain(err error) bool {
 	var apiErr *APIError
 	return errors.As(err, &apiErr) && apiErr.IsCommitUncertain()
+}
+
+// IsActivationRejected reports whether err is an *APIError with the
+// activation_rejected code.
+func IsActivationRejected(err error) bool {
+	var apiErr *APIError
+	return errors.As(err, &apiErr) && apiErr.IsActivationRejected()
+}
+
+// IsActivationCardSourceUnavailable reports whether err is an *APIError with
+// the activation_card_source_unavailable code.
+func IsActivationCardSourceUnavailable(err error) bool {
+	var apiErr *APIError
+	return errors.As(err, &apiErr) && apiErr.IsActivationCardSourceUnavailable()
 }
 
 // New creates a client for baseURL.
@@ -268,7 +296,9 @@ func (c *Client) Activate(ctx context.Context, leaseID string) (admission.LeaseR
 
 // ActivateWithRequestID moves a pending lease to active with an idempotency
 // key. Replaying the same key against the latest transition returns the same
-// lease with Replayed=true.
+// lease with Replayed=true. When the server enables RequireFreshActivation, a
+// stale/infeasible card returns a 409 *APIError with code activation_rejected
+// and leaves the pending lease unchanged; IsActivationRejected detects it.
 func (c *Client) ActivateWithRequestID(ctx context.Context, leaseID, requestID string) (admission.LeaseResponse, error) {
 	return c.transition(ctx, "/activate", leaseID, requestID, model.LeaseActive)
 }
@@ -294,6 +324,13 @@ func (c *Client) CompleteWithRequestID(ctx context.Context, leaseID, requestID s
 	return c.transition(ctx, "/complete", leaseID, requestID, model.LeaseReleased)
 }
 
+// CompleteWithEvidence releases an active lease with structured PodGone and
+// DeviceReleased evidence. It is required when the server enables
+// RequireTerminalEvidence.
+func (c *Client) CompleteWithEvidence(ctx context.Context, leaseID, requestID string, evidence lease.TerminalEvidence) (admission.LeaseResponse, error) {
+	return c.transitionWithEvidence(ctx, "/complete", leaseID, requestID, &evidence, model.LeaseReleased)
+}
+
 // Abort moves an active or pending lease to failed.
 func (c *Client) Abort(ctx context.Context, leaseID string) (admission.LeaseResponse, error) {
 	return c.transition(ctx, "/abort", leaseID, "", model.LeaseFailed)
@@ -302,6 +339,13 @@ func (c *Client) Abort(ctx context.Context, leaseID string) (admission.LeaseResp
 // AbortWithRequestID fails an active or pending lease with an idempotency key.
 func (c *Client) AbortWithRequestID(ctx context.Context, leaseID, requestID string) (admission.LeaseResponse, error) {
 	return c.transition(ctx, "/abort", leaseID, requestID, model.LeaseFailed)
+}
+
+// AbortWithEvidence fails an active or pending lease with structured release
+// evidence. Active leases require it when the server enables
+// RequireTerminalEvidence; pending leases keep their legacy behavior.
+func (c *Client) AbortWithEvidence(ctx context.Context, leaseID, requestID string, evidence lease.TerminalEvidence) (admission.LeaseResponse, error) {
+	return c.transitionWithEvidence(ctx, "/abort", leaseID, requestID, &evidence, model.LeaseFailed)
 }
 
 // BindWithRequestID binds immutable claim/Pod identity fields to a live
@@ -339,8 +383,13 @@ func (c *Client) HeartbeatWithRequestID(ctx context.Context, leaseID, requestID 
 }
 
 func (c *Client) transition(ctx context.Context, path, leaseID, requestID string, expected ...model.LeaseState) (admission.LeaseResponse, error) {
+	return c.transitionWithEvidence(ctx, path, leaseID, requestID, nil, expected...)
+}
+
+func (c *Client) transitionWithEvidence(ctx context.Context, path, leaseID, requestID string, evidence *lease.TerminalEvidence, expected ...model.LeaseState) (admission.LeaseResponse, error) {
 	var resp admission.LeaseResponse
-	if err := c.do(ctx, http.MethodPost, path, admission.LeaseIDRequest{LeaseID: leaseID, RequestID: requestID}, &resp); err != nil {
+	req := admission.LeaseIDRequest{LeaseID: leaseID, RequestID: requestID, TerminalEvidence: evidence}
+	if err := c.do(ctx, http.MethodPost, path, req, &resp); err != nil {
 		return admission.LeaseResponse{}, err
 	}
 	if err := validateLeaseResponseForID(path, resp, leaseID, expected...); err != nil {
@@ -713,6 +762,16 @@ func (c *Client) CompleteLeaseWithRequestID(ctx context.Context, leaseID, reques
 	return leaseFromView(resp.Lease)
 }
 
+// CompleteLeaseWithEvidence completes an active lease with structured release
+// evidence and returns the shared model.
+func (c *Client) CompleteLeaseWithEvidence(ctx context.Context, leaseID, requestID string, evidence lease.TerminalEvidence) (model.Lease, error) {
+	resp, err := c.CompleteWithEvidence(ctx, leaseID, requestID, evidence)
+	if err != nil {
+		return model.Lease{}, err
+	}
+	return leaseFromView(resp.Lease)
+}
+
 // AbortLease fails a live lease and returns the shared model.
 func (c *Client) AbortLease(ctx context.Context, leaseID string) (model.Lease, error) {
 	return c.AbortLeaseWithRequestID(ctx, leaseID, "")
@@ -721,6 +780,15 @@ func (c *Client) AbortLease(ctx context.Context, leaseID string) (model.Lease, e
 // AbortLeaseWithRequestID fails a live lease with an idempotency key.
 func (c *Client) AbortLeaseWithRequestID(ctx context.Context, leaseID, requestID string) (model.Lease, error) {
 	resp, err := c.AbortWithRequestID(ctx, leaseID, requestID)
+	if err != nil {
+		return model.Lease{}, err
+	}
+	return leaseFromView(resp.Lease)
+}
+
+// AbortLeaseWithEvidence fails a live lease with structured release evidence.
+func (c *Client) AbortLeaseWithEvidence(ctx context.Context, leaseID, requestID string, evidence lease.TerminalEvidence) (model.Lease, error) {
+	resp, err := c.AbortWithEvidence(ctx, leaseID, requestID, evidence)
 	if err != nil {
 		return model.Lease{}, err
 	}

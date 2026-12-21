@@ -42,11 +42,39 @@ func TestLegacyCardPayloadOmitsIdentity(t *testing.T) {
 	if strings.Contains(string(data), `"uuid"`) || strings.Contains(string(data), `"pci_address"`) {
 		t.Fatalf("legacy payload gained identity fields: %s", data)
 	}
+	if strings.Contains(string(data), `"declared_sampled_at_millis"`) {
+		t.Fatalf("legacy payload gained declared timestamp: %s", data)
+	}
 	var decoded Card
 	if err := json.Unmarshal([]byte(`{"id":"card-0","node":"node-a","form":"timeslice","slice_count":4,"used_slices":0,"memory_mib":8192,"declared_free_mib":8192,"measured_free_mib":8192,"measured_used_mib":0,"measured_at_millis":1000,"stale":false}`), &decoded); err != nil {
 		t.Fatal(err)
 	}
 	if decoded.UUID != "" || decoded.PCIAddress != "" {
 		t.Fatalf("legacy payload decoded with identity: %+v", decoded)
+	}
+	if decoded.DeclaredSampledAtMillis != 0 {
+		t.Fatalf("legacy payload decoded with declared timestamp: %+v", decoded)
+	}
+}
+
+func TestCardDeclaredSampledAtRoundTrip(t *testing.T) {
+	card := Card{
+		ID: "card-0", Node: "node-a", Form: "timeslice", SliceCount: 4,
+		MemoryMiB: 8192, DeclaredFreeMiB: 4096, DeclaredSampledAtMillis: 900,
+		MeasuredFreeMiB: 8192, MeasuredAtMillis: 1000,
+	}
+	data, err := json.Marshal(card)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"declared_sampled_at_millis":900`) {
+		t.Fatalf("marshaled card missing declared timestamp: %s", data)
+	}
+	var decoded Card
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded.DeclaredSampledAtMillis != 900 {
+		t.Fatalf("round-tripped card = %+v, want declared timestamp 900", decoded)
 	}
 }

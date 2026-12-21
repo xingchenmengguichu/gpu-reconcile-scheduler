@@ -143,6 +143,8 @@ nav:
       - "Collector push": evidence/collector-push.md
       - "Comparison matrix: declared, gate, and scored paths": evidence/comparison-matrix.md
       - "Contract model: bounded transition system and negative controls": evidence/contract-model.md
+      - "Contract model v2: production-refined bounded model": evidence/contract-model-v2.md
+      - "Deadline and queue ordering policy": evidence/deadline-queue.md
       - "Dense capacity": evidence/dense-capacity.md
       - "Dense edge packing": evidence/dense-packing.md
       - "Dense sensitivity": evidence/dense-sensitivity.md
@@ -153,6 +155,8 @@ nav:
       - "Local full-flow closure": evidence/full-flow-local.md
       - "Declared-measured gap sweep": evidence/gap-sweep.md
       - "Gate sensitivity: staleness, declared freshness, and scoring weights": evidence/gate-sensitivity.md
+      - "Duration-aware fairness accounting": evidence/duration-fairness.md
+      - "Telemetry freshness and queueing": evidence/telemetry-queue.md
       - "Reservation ablation: backfill, hold window, duration, and load": evidence/reservation-ablation.md
       - "Reservation controller and notification local evidence": evidence/reservation-controller-local.md
       - "Reservation runtime identity and claim binding": evidence/reservation-runtime-local.md

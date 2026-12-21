@@ -173,6 +173,17 @@ func (h *Handler) ready(w http.ResponseWriter, _ *http.Request) {
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
 		return
 	}
+	if h.requireFreshness {
+		state := h.store.Snapshot()
+		if h.nowMillis() <= 0 {
+			http.Error(w, "strict freshness requires a positive decision clock", http.StatusServiceUnavailable)
+			return
+		}
+		if state.MaxAgeMillis <= 0 && !h.allowNoMaxAge {
+			http.Error(w, "strict freshness requires max age > 0 unless allow-no-max-age is enabled", http.StatusServiceUnavailable)
+			return
+		}
+	}
 	gate := h.standardGate()
 	eligible := 0
 	for _, nodeCards := range cards {
@@ -232,7 +243,11 @@ func (h *Handler) standardFilter(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, ExtenderFilterResult{Error: err.Error()})
 		return
 	}
-	gate := h.standardGate()
+	gate, err := h.gateForState(h.store.Snapshot(), h.nowMillis())
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusServiceUnavailable)
+		return
+	}
 	// Publish one complete card view for the dashboards. The card-based path
 	// does the same from the request cards; the standard path only has the
 	// snapshot, so every card in it is reported.
@@ -357,8 +372,12 @@ func (h *Handler) standardPrioritize(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
 		return
 	}
-	gate := h.standardGate()
 	state := h.store.Snapshot()
+	gate, err := h.gateForState(state, h.nowMillis())
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusServiceUnavailable)
+		return
+	}
 	if !h.policyEnabled() {
 		scorer := scoring.Scorer{Weights: state.Weights}
 		for _, name := range names {
@@ -456,11 +475,16 @@ func (h *Handler) standardPreempt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cards, catalogErr := h.standardCatalog()
-	gate := h.standardGate()
+	state := h.store.Snapshot()
+	nowMillis := h.nowMillis()
+	gate, gateErr := h.gateForState(state, nowMillis)
+	if gateErr != nil {
+		http.Error(w, gateErr.Error(), http.StatusServiceUnavailable)
+		return
+	}
 	var inventory map[string]inventoryEntry
 	if h.inventoryPath != "" {
-		state := h.store.Snapshot()
-		loaded, loadErr := loadInventory(h.inventoryPath, time.Now().UnixMilli(), state.MaxAgeMillis)
+		loaded, loadErr := loadInventory(h.inventoryPath, nowMillis, state.MaxAgeMillis)
 		if loadErr != nil {
 			// Meta victims still pass through, but the failure is no longer
 			// silent: an operator can see it and a corrupt inventory cannot be
@@ -745,19 +769,22 @@ func standardNodeSet(args *ExtenderArgs) ([]string, map[string]json.RawMessage, 
 func (h *Handler) standardGate() reconcile.Gate {
 	state := h.store.Snapshot()
 	return reconcile.Gate{
-		MarginMiB:    state.MarginMiB,
-		MaxAgeMillis: state.MaxAgeMillis,
-		NowMillis:    time.Now().UnixMilli(),
-		Disabled:     !state.ReconcileEnabled,
+		MarginMiB:            state.MarginMiB,
+		MaxAgeMillis:         state.MaxAgeMillis,
+		DeclaredMaxAgeMillis: h.gate.DeclaredMaxAgeMillis,
+		NowMillis:            h.nowMillis(),
+		Disabled:             !state.ReconcileEnabled,
 	}
 }
 
 // cardStaleForGate reports the staleness the gate would see, including the
-// configured sample age. telemetry.ParseSnapshot is called with maxAge=0
-// because the gate owns the age policy; the dashboard gauge must use the same
-// policy. When the gate is disabled, reconcile.Gate.Check bypasses the stale
-// flag, future timestamps, and max-age, so this predicate reports not stale to
-// keep readiness and metrics aligned with decisions.
+// configured measured and opt-in declared sample age. telemetry.ParseSnapshot
+// is called with maxAge=0 because the gate owns the age policy; the dashboard
+// gauge must use the same policy. When the gate is disabled,
+// reconcile.Gate.Check bypasses the stale flag, future timestamps, and
+// max-age, so this predicate reports not stale to keep readiness and metrics
+// aligned with decisions. There is no measured slice telemetry; hidden slice
+// occupancy is outside this predicate and the gate.
 func cardStaleForGate(card model.Card, gate reconcile.Gate) bool {
 	if gate.Disabled {
 		return false
@@ -771,6 +798,13 @@ func cardStaleForGate(card model.Card, gate reconcile.Gate) bool {
 	if gate.MaxAgeMillis > 0 {
 		if gate.NowMillis <= 0 || card.MeasuredAtMillis <= 0 ||
 			card.MeasuredAtMillis < gate.NowMillis-gate.MaxAgeMillis {
+			return true
+		}
+	}
+	if gate.DeclaredMaxAgeMillis > 0 {
+		if gate.NowMillis <= 0 || card.DeclaredSampledAtMillis <= 0 ||
+			card.DeclaredSampledAtMillis > gate.NowMillis ||
+			card.DeclaredSampledAtMillis < gate.NowMillis-gate.DeclaredMaxAgeMillis {
 			return true
 		}
 	}

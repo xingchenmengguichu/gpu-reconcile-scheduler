@@ -12,6 +12,30 @@
 {{- if and $admissionFormPolicy (not (has $admissionFormPolicy (list "legacy" "strict"))) }}
 {{- fail "admission.formPolicy must be legacy or strict" }}
 {{- end }}
+{{- $extenderDeclaredMaxAgeMillis := int64 0 }}
+{{- if not (kindIs "invalid" $extender.declaredMaxAgeMillis) }}{{- $extenderDeclaredMaxAgeMillis = int64 $extender.declaredMaxAgeMillis }}{{- end }}
+{{- if lt $extenderDeclaredMaxAgeMillis 0 }}
+{{- fail "extender.declaredMaxAgeMillis must be >= 0" }}
+{{- end }}
+{{- $extenderRequireFreshness := $extender.requireFreshness | default false }}
+{{- $extenderAllowNoMaxAge := $extender.allowNoMaxAge | default false }}
+{{- $extenderMaxAgeText := trim (toString $extender.maxAge) }}
+{{- if and $extenderRequireFreshness (not $extenderAllowNoMaxAge) (or (eq $extenderMaxAgeText "0") (eq $extenderMaxAgeText "0s") (eq $extenderMaxAgeText "0ms")) }}
+{{- fail "extender.requireFreshness requires positive extender.maxAge unless extender.allowNoMaxAge is true" }}
+{{- end }}
+{{- $admissionDeclaredMaxAgeMillis := int64 0 }}
+{{- if not (kindIs "invalid" .Values.admission.declaredMaxAgeMillis) }}{{- $admissionDeclaredMaxAgeMillis = int64 .Values.admission.declaredMaxAgeMillis }}{{- end }}
+{{- if lt $admissionDeclaredMaxAgeMillis 0 }}
+{{- fail "admission.declaredMaxAgeMillis must be >= 0" }}
+{{- end }}
+{{- $admissionRequireFreshness := .Values.admission.requireFreshness | default false }}
+{{- $admissionAllowNoMaxAge := .Values.admission.allowNoMaxAge | default false }}
+{{- $admissionRequireFreshActivation := .Values.admission.requireFreshActivation | default false }}
+{{- $admissionRequireTerminalEvidence := .Values.admission.requireTerminalEvidence | default false }}
+{{- $admissionMaxAgeText := trim (toString .Values.admission.maxAge) }}
+{{- if and $admissionRequireFreshness (not $admissionAllowNoMaxAge) (or (eq $admissionMaxAgeText "0") (eq $admissionMaxAgeText "0s") (eq $admissionMaxAgeText "0ms")) }}
+{{- fail "admission.requireFreshness requires positive admission.maxAge unless admission.allowNoMaxAge is true" }}
+{{- end }}
 {{- $ownership := .Values.ownership | default dict }}
 {{- $ownershipFile := "" }}
 {{- if $ownership.file }}{{- $ownershipFile = trim (toString $ownership.file) }}{{- end }}
@@ -58,7 +82,7 @@
 {{- fail "admission.rateLimit requires auth.existingSecret or admission.authConfigSecret" }}
 {{- end }}
 {{- $extenderHasWeights := or (not (kindIs "invalid" $extenderWeights.interference)) (not (kindIs "invalid" $extenderWeights.gap)) (not (kindIs "invalid" $extenderWeights.packing)) }}
-{{- $extenderHasOverrides := or (not (kindIs "invalid" $extender.reconcileEnabled)) (not (kindIs "invalid" $extender.marginMiB)) (ne (toString $extender.maxAge) "") $extender.requireTelemetry $extenderFormPolicy $extenderHasWeights }}
+{{- $extenderHasOverrides := or (not (kindIs "invalid" $extender.reconcileEnabled)) (not (kindIs "invalid" $extender.marginMiB)) (ne (toString $extender.maxAge) "") $extender.requireTelemetry $extenderFormPolicy $extenderHasWeights (gt $extenderDeclaredMaxAgeMillis 0) $extenderRequireFreshness $extenderAllowNoMaxAge }}
 {{- if and (not .Values.admission.enabled) .Values.admission.authConfigSecret }}
 {{- fail "admission.authConfigSecret is only supported when admission.enabled is true" }}
 {{- end }}
@@ -138,6 +162,9 @@
 {{- if .Values.admission.telemetry.snapshotDir }}{{- $admissionSnapshotDir = clean .Values.admission.telemetry.snapshotDir }}{{- end }}
 {{- $snapshotDirPrefix := printf "%s/" $admissionSnapshotDir }}
 {{- $etcdEnabled := and .Values.admission.enabled .Values.admission.etcd.enabled }}
+{{- if and $etcdEnabled (or (gt $admissionDeclaredMaxAgeMillis 0) $admissionRequireFreshness $admissionAllowNoMaxAge $admissionRequireFreshActivation $admissionRequireTerminalEvidence) }}
+{{- fail "admission.declaredMaxAgeMillis, requireFreshness, allowNoMaxAge, requireFreshActivation, and requireTerminalEvidence are not supported in admission.etcd mode" }}
+{{- end }}
 {{- $etcdHolder := trim (toString .Values.admission.etcd.holder) }}
 {{- if and .Values.admission.etcd.enabled (not .Values.admission.enabled) }}
 {{- fail "admission.etcd.enabled requires admission.enabled=true" }}
@@ -586,6 +613,21 @@ spec:
             {{- end }}
             - -margin-mib={{ .Values.admission.marginMiB }}
             - -max-age={{ .Values.admission.maxAge }}
+            {{- if gt $admissionDeclaredMaxAgeMillis 0 }}
+            - -declared-max-age-millis={{ $admissionDeclaredMaxAgeMillis }}
+            {{- end }}
+            {{- if $admissionRequireFreshness }}
+            - -require-freshness=true
+            {{- end }}
+            {{- if $admissionAllowNoMaxAge }}
+            - -allow-no-max-age=true
+            {{- end }}
+            {{- if $admissionRequireFreshActivation }}
+            - -require-fresh-activation=true
+            {{- end }}
+            {{- if $admissionRequireTerminalEvidence }}
+            - -require-terminal-evidence=true
+            {{- end }}
             {{- if $admissionFormPolicy }}
             - -form-policy={{ $admissionFormPolicy }}
             {{- end }}
@@ -660,6 +702,15 @@ spec:
             {{- end }}
             {{- if and (not (kindIs "invalid" $extender.maxAge)) (ne (toString $extender.maxAge) "") }}
             - -max-age={{ $extender.maxAge }}
+            {{- end }}
+            {{- if gt $extenderDeclaredMaxAgeMillis 0 }}
+            - -declared-max-age-millis={{ $extenderDeclaredMaxAgeMillis }}
+            {{- end }}
+            {{- if $extenderRequireFreshness }}
+            - -require-freshness=true
+            {{- end }}
+            {{- if $extenderAllowNoMaxAge }}
+            - -allow-no-max-age=true
             {{- end }}
             {{- if $extender.requireTelemetry }}
             - -require-telemetry=true

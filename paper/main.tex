@@ -118,7 +118,7 @@ comparable to ours.
 Volcano~\cite{volcano}, Kueue~\cite{kueue}, KAI~\cite{kai}, and HAMi~\cite{hami}
 provide batch/queue/quota, GPU-aware placement, fractional sharing, and
 realization mechanisms; DRF~\cite{drf} provides the cumulative fair-share
-baseline. A prompt-referenced ``Ghost Occupancy'' item could not be located in
+baseline. A quoted ``Ghost Occupancy'' item could not be located in
 verified public indexing (OpenAlex, arXiv, Crossref, DBLP) on 2026-12-21, so no
 claim, number, or citation is attached to it here; the comparison table and
 search record are in the repository's \texttt{docs/comparisons/related-work.md}.
@@ -254,8 +254,8 @@ but declared-only records 4 startup failures versus 0 with the gate; in the
 same demo, 8/8 sensitive pods are isolated on quiet cards versus 0/8, one idle
 2 GiB lease returns capacity on reclaim, and the fixed fairness trace reports
 8.33 pp instantaneous versus 1.67 pp cumulative deviation (the latter is a
-deterministic demo of the opt-in ledger, not evidence of a default-path or
-duration-aware improvement). The single-card hardware anchor measures
+count-only fixed-trace demo of the opt-in ledger, not evidence of a
+default-path, duration-aware, or general fairness improvement). The single-card hardware anchor measures
 $\text{gap}=1088+H$ MiB on an RTX 4060 Laptop GPU; it proves accounting
 arithmetic, not a real OOM or fleet effect. In the pre-registered 20-seed,
 10,000-trial-per-cell synthetic noise sweep, at $\sigma=64$ MiB and margin
@@ -271,8 +271,8 @@ FIFO on the pre-registered tight-load active-occupancy metric (10.714 pp vs
 5.681 pp; H1' not supported), retained as a first-class negative result.
 
 \paragraph{New offline contract evidence.}
-To address the definition/evidence gaps identified for this revision, the
-repository adds pre-registered, deterministic local experiments in
+To test the contract and its limits, the repository adds pre-registered,
+deterministic local experiments in
 \texttt{experiments/contract-model},
 \texttt{experiments/gap-sweep},
 \texttt{experiments/recovery-comparison},
@@ -339,12 +339,15 @@ kube-scheduler/GPU evidence.
   \item \textbf{Formal limits.} Proof sketches are not machine-checked; the
   bounded model explores a small abstract state space; property tests cover
   selected inputs, not all execution interleavings or real kubelet/DRA state.
-  \item \textbf{Empirical limits.} No real-cluster or real-GPU/MIG run is
-  included. The single-GPU anchor is accounting-only; the synthetic combined
-  kind runs (50479995937, final 50481319134, and 50708508718) exercise only
-  synthetic devices and the normal reservation path, not active cancel, crash
-  recovery, real MIG/NVML, HA, or external email. No same-workload upstream
-  comparison is run; the result table remains empty.
+  \item \textbf{Empirical limits.} No real-cluster or production GPU/MIG
+  validation is included. A local single-node k3s RTX 4060 time-slicing
+  accounting smoke exists in the repository's k3s-gpu-smoke evidence page; it
+  does not claim isolation, OOM, MIG, multi-node, or production behavior. The
+  single-GPU anchor is accounting-only; the synthetic combined kind runs
+  (50479995937, final 50481319134, and 50708508718) exercise only synthetic
+  devices and the normal reservation path, not active cancel, crash recovery,
+  real MIG/NVML, HA, or external email. No same-workload upstream comparison is
+  run; the result table remains empty.
   \item \textbf{Model limits.} A privileged node can forge both telemetry
   channels; the opt-in trust library does not detect collusion; the default
   gate does not compare declared and measured channels and falls back to

@@ -63,6 +63,14 @@ type WindowOptions struct {
 	// filling earlier idle gaps. It exists for deterministic baseline
 	// comparisons, not as a recommended scheduling policy.
 	DisableBackfill bool
+	// RespectHoldIntervals validates a candidate across the full hold and
+	// execution interval [max(now, start-holdBefore), start+duration) instead
+	// of only [start, end). Default false preserves the legacy projection.
+	RespectHoldIntervals bool
+	// StrictHardEnd keeps active leases blocking past HardEndMillis until
+	// terminal occupancy evidence is observed. Default false preserves the
+	// legacy hard-end projection.
+	StrictHardEnd bool
 }
 
 // WindowBooking is one deterministic planned reservation window.
@@ -265,8 +273,8 @@ func planWindowOne(req WindowRequest, opts WindowOptions, commitments []WindowCo
 		if decision := opts.Checker.Check(req.Pod, capacityCard); !decision.Admit {
 			continue
 		}
-		timeline := newWindowTimeline(effective, opts.Leases, commitments, card.ID, now, opts.Gate.MarginMiB)
-		deviceTimeline := newWindowDeviceTimeline(opts.Leases, commitments, card.ID, now)
+		timeline := newWindowTimeline(effective, opts.Leases, commitments, card.ID, now, opts.Gate.MarginMiB, opts.StrictHardEnd)
+		deviceTimeline := newWindowDeviceTimeline(opts.Leases, commitments, card.ID, now, opts.StrictHardEnd)
 		searchStart := earliest
 		if opts.DisableBackfill {
 			blocked := false
@@ -282,7 +290,7 @@ func planWindowOne(req WindowRequest, opts WindowOptions, commitments []WindowCo
 				if l.Placement.CardID != card.ID {
 					continue
 				}
-				_, end, known := leaseWindow(l, now)
+				_, end, known := leaseWindow(l, now, opts.StrictHardEnd)
 				if !known {
 					blocked = true
 					break
@@ -295,16 +303,32 @@ func planWindowOne(req WindowRequest, opts WindowOptions, commitments []WindowCo
 				continue
 			}
 		}
-		start, ok := timeline.earliest(searchStart, duration, horizonEnd, req.Pod.Slices, req.Pod.MemoryMiB)
-		if !ok {
-			continue
-		}
+		var start int64
+		var ok bool
 		var chosen Device
-		if len(opts.Devices) > 0 {
-			devices := devicesByCard[card.ID]
-			start, chosen, ok = earliestWithWindowDevice(timeline, deviceTimeline, devices, searchStart, duration, horizonEnd, req.Pod.Slices, req.Pod.MemoryMiB)
+		if opts.RespectHoldIntervals {
+			start, ok = timeline.earliestHoldSafe(searchStart, duration, horizonEnd, req.Pod.Slices, req.Pod.MemoryMiB, now, opts.HoldBeforeMillis)
 			if !ok {
 				continue
+			}
+			if len(opts.Devices) > 0 {
+				devices := devicesByCard[card.ID]
+				start, chosen, ok = earliestWithWindowDeviceHoldSafe(timeline, deviceTimeline, devices, searchStart, duration, horizonEnd, req.Pod.Slices, req.Pod.MemoryMiB, now, opts.HoldBeforeMillis)
+				if !ok {
+					continue
+				}
+			}
+		} else {
+			start, ok = timeline.earliest(searchStart, duration, horizonEnd, req.Pod.Slices, req.Pod.MemoryMiB)
+			if !ok {
+				continue
+			}
+			if len(opts.Devices) > 0 {
+				devices := devicesByCard[card.ID]
+				start, chosen, ok = earliestWithWindowDevice(timeline, deviceTimeline, devices, searchStart, duration, horizonEnd, req.Pod.Slices, req.Pod.MemoryMiB)
+				if !ok {
+					continue
+				}
 			}
 		}
 		if req.Pod.DeadlineMillis > 0 && start+duration > req.Pod.DeadlineMillis {
@@ -444,7 +468,7 @@ type windowTimeline struct {
 	times      []int64
 }
 
-func newWindowTimeline(effective model.Card, leases []model.Lease, commitments []WindowCommitment, cardID string, now int64, margin int64) *windowTimeline {
+func newWindowTimeline(effective model.Card, leases []model.Lease, commitments []WindowCommitment, cardID string, now int64, margin int64, strictHardEnd bool) *windowTimeline {
 	baseSlices := effective.SliceCount - effective.UsedSlices
 	if baseSlices < 0 {
 		baseSlices = 0
@@ -476,8 +500,10 @@ func newWindowTimeline(effective model.Card, leases []model.Lease, commitments [
 		if l.Placement.CardID != cardID {
 			continue
 		}
-		start, end, known := leaseWindow(l, now)
+		start, end, known := leaseWindow(l, now, strictHardEnd)
 		if !known || end <= now {
+			// A live lease whose end is unknown or already passed still owns
+			// the device until an explicit release is observed.
 			continue
 		}
 		_ = start
@@ -503,13 +529,21 @@ func newWindowTimeline(effective model.Card, leases []model.Lease, commitments [
 // reservation hold carries ScheduledStartMillis/ScheduledEndMillis and holds
 // capacity from its creation (StartMillis) through ScheduledEndMillis. Legacy
 // leases estimate the end from activation/start plus DurationMillis, and
-// unknown-duration leases have no release event.
-func leaseWindow(l model.Lease, now int64) (start, end int64, known bool) {
+// unknown-duration leases have no release event. With strictHardEnd an active
+// lease has no projected release at HardEndMillis and blocks conservatively
+// until a terminal state is observed.
+func leaseWindow(l model.Lease, now int64, strictHardEnd bool) (start, end int64, known bool) {
 	start = l.ActivationMillis
 	if start <= 0 {
 		start = l.StartMillis
 	}
 	if l.State == model.LeaseActive {
+		if strictHardEnd {
+			if start <= 0 {
+				start = now
+			}
+			return start, math.MaxInt64, false
+		}
 		// Active occupancy is never released merely because a planned end was
 		// reached. Only an explicitly enforceable hard end may bound the
 		// projection; after that end the live lease still blocks until it is
@@ -607,6 +641,37 @@ func (t *windowTimeline) fits(at, duration int64, slices int, mem int64) bool {
 	return true
 }
 
+// fitsInterval checks capacity across the half-open interval [start, end).
+func (t *windowTimeline) fitsInterval(start, end int64, slices int, mem int64) bool {
+	if availSlices, availMem := t.availableAt(start); availSlices < slices || availMem < mem {
+		return false
+	}
+	for _, eventAt := range t.times {
+		if eventAt <= start {
+			continue
+		}
+		if eventAt >= end {
+			break
+		}
+		if availSlices, availMem := t.availableAt(eventAt); availSlices < slices || availMem < mem {
+			return false
+		}
+	}
+	return true
+}
+
+func holdWindowStart(start, now, holdBefore int64) int64 {
+	holdStart := start - holdBefore
+	if holdStart < now {
+		holdStart = now
+	}
+	return holdStart
+}
+
+func (t *windowTimeline) fitsHoldSafe(start, duration, now, holdBefore int64, slices int, mem int64) bool {
+	return t.fitsInterval(holdWindowStart(start, now, holdBefore), start+duration, slices, mem)
+}
+
 func (t *windowTimeline) earliest(earliest, duration, horizonEnd int64, slices int, mem int64) (int64, bool) {
 	candidates := []int64{earliest}
 	for _, at := range t.times {
@@ -628,6 +693,35 @@ func (t *windowTimeline) earliest(earliest, duration, horizonEnd int64, slices i
 	return 0, false
 }
 
+// earliestHoldSafe finds the earliest start whose hold and execution interval
+// fits. Candidates include capacity release/commitment events and the start
+// that places the hold boundary exactly at each event.
+func (t *windowTimeline) earliestHoldSafe(earliest, duration, horizonEnd int64, slices int, mem int64, now, holdBefore int64) (int64, bool) {
+	candidates := []int64{earliest}
+	latest := horizonEnd - duration
+	addCandidate := func(at int64) {
+		if at > earliest && at <= latest {
+			candidates = append(candidates, at)
+		}
+	}
+	for _, at := range t.times {
+		addCandidate(at)
+		addCandidate(at + holdBefore)
+	}
+	sort.Slice(candidates, func(i, j int) bool { return candidates[i] < candidates[j] })
+	last := int64(-1)
+	for _, at := range candidates {
+		if at == last || at+duration > horizonEnd {
+			continue
+		}
+		last = at
+		if t.fitsHoldSafe(at, duration, now, holdBefore, slices, mem) {
+			return at, true
+		}
+	}
+	return 0, false
+}
+
 type windowDeviceBusy struct {
 	deviceKey    string
 	partitionKey string
@@ -640,7 +734,7 @@ type windowDeviceTimeline struct {
 	busy []windowDeviceBusy
 }
 
-func newWindowDeviceTimeline(leases []model.Lease, commitments []WindowCommitment, cardID string, now int64) *windowDeviceTimeline {
+func newWindowDeviceTimeline(leases []model.Lease, commitments []WindowCommitment, cardID string, now int64, strictHardEnd bool) *windowDeviceTimeline {
 	t := &windowDeviceTimeline{}
 	for _, l := range leases {
 		if l.State != model.LeasePending && l.State != model.LeaseActive {
@@ -649,7 +743,7 @@ func newWindowDeviceTimeline(leases []model.Lease, commitments []WindowCommitmen
 		if l.Placement.CardID != cardID {
 			continue
 		}
-		start, end, known := leaseWindow(l, now)
+		start, end, known := leaseWindow(l, now, strictHardEnd)
 		if !known || end <= now {
 			// A live lease whose end is unknown or already passed still owns
 			// the device until an explicit release is observed.
@@ -688,7 +782,10 @@ func newWindowDeviceTimeline(leases []model.Lease, commitments []WindowCommitmen
 }
 
 func (t *windowDeviceTimeline) deviceFree(device Device, start, duration int64) bool {
-	end := start + duration
+	return t.deviceFreeInterval(device, start, start+duration)
+}
+
+func (t *windowDeviceTimeline) deviceFreeInterval(device Device, start, end int64) bool {
 	identity := device.DeviceID
 	if device.PoolID != "" {
 		identity = device.PoolID + "/" + device.DeviceID
@@ -750,6 +847,52 @@ func earliestWithWindowDevice(timeline *windowTimeline, deviceTimeline *windowDe
 				continue
 			}
 			if deviceTimeline.deviceFree(device, at, duration) {
+				return at, device, true
+			}
+		}
+	}
+	return 0, Device{}, false
+}
+
+func earliestWithWindowDeviceHoldSafe(timeline *windowTimeline, deviceTimeline *windowDeviceTimeline, candidates []Device,
+	earliest, duration, horizonEnd int64, slices int, mem int64, now, holdBefore int64) (int64, Device, bool) {
+	if len(candidates) == 0 {
+		return 0, Device{}, false
+	}
+	latest := horizonEnd - duration
+	times := []int64{earliest}
+	addTime := func(at int64) {
+		if at > earliest && at <= latest {
+			times = append(times, at)
+		}
+	}
+	for _, at := range timeline.times {
+		addTime(at)
+		addTime(at + holdBefore)
+	}
+	for _, busy := range deviceTimeline.busy {
+		addTime(busy.end)
+		addTime(busy.end + holdBefore)
+	}
+	for _, device := range candidates {
+		addTime(device.ReadyAtMillis)
+	}
+	sort.Slice(times, func(i, j int) bool { return times[i] < times[j] })
+	last := int64(-1)
+	for _, at := range times {
+		if at == last || at+duration > horizonEnd {
+			continue
+		}
+		last = at
+		holdStart := holdWindowStart(at, now, holdBefore)
+		if !timeline.fitsInterval(holdStart, at+duration, slices, mem) {
+			continue
+		}
+		for _, device := range candidates {
+			if !device.Healthy || !device.fits(slices, mem) || device.ReadyAtMillis > at || device.ClaimUID != "" {
+				continue
+			}
+			if deviceTimeline.deviceFreeInterval(device, holdStart, at+duration) {
 				return at, device, true
 			}
 		}

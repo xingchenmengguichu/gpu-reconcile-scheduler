@@ -60,6 +60,8 @@ func run(args []string) error {
 	gapWeight := fs.Float64("gap-weight", 1, "scoring gap weight")
 	packingWeight := fs.Float64("packing-weight", 0.5, "scoring packing weight")
 	holdBefore := fs.Duration("hold-before", 5*time.Minute, "create a pending lease this long before the scheduled start")
+	holdSafePlanning := fs.Bool("hold-safe-planning", false, "validate the full hold and execution interval before planning a booking")
+	strictHardEnd := fs.Bool("strict-hard-end", false, "keep active leases blocking past hard end and stop active managed Pods at hard end while waiting for terminal evidence")
 	reminderLead := fs.Duration("reminder-lead", 10*time.Minute, "send the pre-start reminder this long before start; must exceed -hold-before")
 	searchHorizon := fs.Duration("search-horizon", 24*time.Hour, "how far ahead the planner may search")
 	interval := fs.Duration("interval", 5*time.Second, "reconcile interval")
@@ -213,6 +215,8 @@ func run(args []string) error {
 		SearchHorizon: searchHorizon.Milliseconds(),
 		Sender:        sender, Registry: registry, KeepTerminal: *keepTerminal,
 		PodStartTimeoutMillis: podStartTimeout.Milliseconds(),
+		RespectHoldIntervals:  *holdSafePlanning,
+		StrictHardEnd:         *strictHardEnd,
 		ReadyMaxAgeMillis:     max(3*interval.Milliseconds(), int64(30_000)),
 	}
 	if *createWorkloads {

@@ -171,6 +171,12 @@ spec:
             - -interval={{ $rc.interval }}
             - -hold-before={{ $rc.holdBefore }}
             - -reminder-lead={{ $rc.reminderLead }}
+            {{- if $rc.holdSafePlanning }}
+            - -hold-safe-planning
+            {{- end }}
+            {{- if $rc.strictHardEnd }}
+            - -strict-hard-end
+            {{- end }}
             - -metrics-addr=0.0.0.0:{{ $rc.metricsPort }}
             {{- if $rcTLS.enabled }}
             - -metrics-tls-cert={{ $rcTLS.mountPath | default "/etc/gpu-reconcile/control-tls" }}/{{ $rcTLS.certKey | default "tls.crt" }}

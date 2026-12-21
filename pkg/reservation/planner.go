@@ -120,6 +120,12 @@ type Options struct {
 	Commitments         []Commitment
 	Devices             []placement.Device
 	DisableBackfill     bool
+	// RespectHoldIntervals requires each planned window to fit across the full
+	// hold and execution interval. Default false preserves legacy planning.
+	RespectHoldIntervals bool
+	// StrictHardEnd keeps active leases blocking past HardEndMillis until
+	// terminal evidence. Default false preserves the legacy projection.
+	StrictHardEnd bool
 }
 
 // Plan delegates to the shared placement time-window kernel and maps its
@@ -156,7 +162,9 @@ func Plan(requests []Request, opts Options) ([]Booking, []error) {
 		Topology: opts.Topology, Peers: opts.TopologyPeers,
 		LinkWeights: opts.LinkWeights, LinkWeight: opts.LinkWeight,
 		Inventory: opts.Inventory, Leases: opts.Leases, Commitments: winCommitments, Devices: opts.Devices,
-		DisableBackfill: opts.DisableBackfill,
+		DisableBackfill:      opts.DisableBackfill,
+		RespectHoldIntervals: opts.RespectHoldIntervals,
+		StrictHardEnd:        opts.StrictHardEnd,
 	})
 	bookings := make([]Booking, 0, len(winBookings))
 	for _, b := range winBookings {

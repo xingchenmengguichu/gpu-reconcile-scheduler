@@ -200,6 +200,13 @@ func flowCardStale(card model.Card, gate reconcile.Gate) bool {
 			return true
 		}
 	}
+	if gate.DeclaredMaxAgeMillis > 0 {
+		if card.DeclaredSampledAtMillis <= 0 || gate.NowMillis <= 0 ||
+			card.DeclaredSampledAtMillis > gate.NowMillis ||
+			gate.NowMillis-card.DeclaredSampledAtMillis > gate.DeclaredMaxAgeMillis {
+			return true
+		}
+	}
 	return false
 }
 

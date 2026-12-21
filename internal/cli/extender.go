@@ -22,6 +22,9 @@ func runExtender(args []string, stderr io.Writer) int {
 	addr := fs.String("addr", ":8080", "listen address")
 	margin := fs.Int64("margin-mib", 512, "reconciliation margin in MiB")
 	maxAge := fs.Duration("max-age", 10*time.Second, "maximum telemetry sample age; zero disables the check")
+	declaredMaxAgeMillis := fs.Int64("declared-max-age-millis", 0, "maximum declared-channel sample age in milliseconds; zero disables")
+	requireFreshness := fs.Bool("require-freshness", false, "strict freshness: require max-age > 0 and a positive decision clock unless -allow-no-max-age is set")
+	allowNoMaxAge := fs.Bool("allow-no-max-age", false, "UNSAFE: allow max-age=0 with -require-freshness")
 	tlsCert := fs.String("tls-cert", "", "TLS certificate file; requires -tls-key")
 	tlsKey := fs.String("tls-key", "", "TLS key file; requires -tls-cert")
 	authToken := fs.String("auth-token", os.Getenv("EXTENDER_AUTH_TOKEN"), "shared bearer token; empty disables authentication")
@@ -114,8 +117,15 @@ func runExtender(args []string, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "-max-age must be 0 or at least 1ms")
 		return 2
 	}
+	if *declaredMaxAgeMillis < 0 {
+		fmt.Fprintln(stderr, "-declared-max-age-millis must be >= 0")
+		return 2
+	}
 	marginValue := *margin
 	maxAgeValue := *maxAge
+	declaredMaxAgeMillisValue := *declaredMaxAgeMillis
+	requireFreshnessValue := *requireFreshness
+	allowNoMaxAgeValue := *allowNoMaxAge
 	explicit := make(map[string]bool)
 	fs.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
 	topologyFileValue := *topologyFile
@@ -148,6 +158,15 @@ func runExtender(args []string, stderr io.Writer) int {
 		}
 		if !explicit["max-age"] {
 			maxAgeValue = time.Duration(cfg.Telemetry.MaxAge)
+		}
+		if !explicit["declared-max-age-millis"] {
+			declaredMaxAgeMillisValue = cfg.Reconcile.DeclaredMaxAgeMillis
+		}
+		if !explicit["require-freshness"] {
+			requireFreshnessValue = cfg.Reconcile.RequireFreshness
+		}
+		if !explicit["allow-no-max-age"] {
+			allowNoMaxAgeValue = cfg.Reconcile.AllowNoMaxAge
 		}
 		if cfg.Topology != nil {
 			if !explicit["topology-file"] {
@@ -187,6 +206,14 @@ func runExtender(args []string, stderr io.Writer) int {
 			formPolicyValue = cfg.FormPolicy
 		}
 	}
+	if declaredMaxAgeMillisValue < 0 {
+		fmt.Fprintln(stderr, "-declared-max-age-millis must be >= 0")
+		return 2
+	}
+	if requireFreshnessValue && maxAgeValue <= 0 && !allowNoMaxAgeValue {
+		fmt.Fprintln(stderr, "-require-freshness requires -max-age > 0 unless -allow-no-max-age is set")
+		return 2
+	}
 	if weightsSet {
 		if !finiteNonNegative(weights.Interference) || !finiteNonNegative(weights.Gap) || !finiteNonNegative(weights.Packing) {
 			fmt.Fprintln(stderr, "-interference-weight, -gap-weight, and -packing-weight must be finite and >= 0")
@@ -225,32 +252,35 @@ func runExtender(args []string, stderr io.Writer) int {
 		return 1
 	}
 	if err := extender.Run(extender.Options{
-		Addr:                *addr,
-		MarginMiB:           marginValue,
-		MaxAge:              maxAgeValue,
-		TLSCert:             *tlsCert,
-		TLSKey:              *tlsKey,
-		AuthToken:           *authToken,
-		AdminAddr:           *adminAddr,
-		AdminToken:          *adminToken,
-		AdminIngestToken:    *adminIngestToken,
-		AdminAuthConfig:     *adminAuthConfig,
-		AdminTLSCert:        *adminTLSCert,
-		AdminTLSKey:         *adminTLSKey,
-		AdminClientCA:       *adminClientCA,
-		RuntimeConfigFile:   *runtimeConfigFile,
-		TelemetrySnapshot:   *snapshot,
-		TelemetryDir:        *snapshotDir,
-		RequireTelemetry:    *requireTelemetry,
-		PodInventory:        *inventory,
-		Weights:             weights,
-		ReconcileEnabled:    reconcileEnabledValue,
-		TopologyFile:        topologyFileValue,
-		FragmentationWeight: fragmentationWeightValue,
-		TopologyWeight:      topologyWeightValue,
-		FormPolicy:          formPolicyValue,
-		Ownership:           ownership,
-		Flow:                flowConfig,
+		Addr:                 *addr,
+		MarginMiB:            marginValue,
+		MaxAge:               maxAgeValue,
+		DeclaredMaxAgeMillis: declaredMaxAgeMillisValue,
+		RequireFreshness:     requireFreshnessValue,
+		AllowNoMaxAge:        allowNoMaxAgeValue,
+		TLSCert:              *tlsCert,
+		TLSKey:               *tlsKey,
+		AuthToken:            *authToken,
+		AdminAddr:            *adminAddr,
+		AdminToken:           *adminToken,
+		AdminIngestToken:     *adminIngestToken,
+		AdminAuthConfig:      *adminAuthConfig,
+		AdminTLSCert:         *adminTLSCert,
+		AdminTLSKey:          *adminTLSKey,
+		AdminClientCA:        *adminClientCA,
+		RuntimeConfigFile:    *runtimeConfigFile,
+		TelemetrySnapshot:    *snapshot,
+		TelemetryDir:         *snapshotDir,
+		RequireTelemetry:     *requireTelemetry,
+		PodInventory:         *inventory,
+		Weights:              weights,
+		ReconcileEnabled:     reconcileEnabledValue,
+		TopologyFile:         topologyFileValue,
+		FragmentationWeight:  fragmentationWeightValue,
+		TopologyWeight:       topologyWeightValue,
+		FormPolicy:           formPolicyValue,
+		Ownership:            ownership,
+		Flow:                 flowConfig,
 	}); err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1

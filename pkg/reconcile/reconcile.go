@@ -16,7 +16,12 @@ const (
 	ReasonInvalidRequest    = "invalid_request"
 )
 
-// Gate compares declared and measured free memory before a bind.
+// Gate checks measured free-memory headroom and sample freshness before a
+// bind. Declared slice and memory feasibility is checked separately by
+// feasibility.Checker. There is no measured slice telemetry: the gate cannot
+// observe slice occupancy that is absent from the declared UsedSlices counter,
+// so a card with declared slice usage zero and adequate measured memory passes
+// even if slices are occupied outside both channels (the A3 contract limit).
 //
 // MaxAgeMillis enables the measured age check; zero disables it. NowMillis is
 // the scheduling cycle's clock; a sample later than NowMillis is rejected as

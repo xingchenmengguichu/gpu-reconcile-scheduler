@@ -39,7 +39,7 @@ default="$(render)"
 if grep -qE -- '(-margin-mib=|(^|[[:space:]])-max-age=)' <<<"$default"; then
   fail "default render must not hardcode margin or max-age flags"
 fi
-if grep -qE -- '(-reconcile-enabled=|-require-telemetry=|-interference-weight=|-gap-weight=|-packing-weight=|-form-policy=|-ownership-file=|-admin-auth-config=|-runtime-config-file=|-admin-client-ca=|-client-ca=)' <<<"$default"; then
+if grep -qE -- '(-reconcile-enabled=|-require-telemetry=|-interference-weight=|-gap-weight=|-packing-weight=|-form-policy=|-ownership-file=|-admin-auth-config=|-runtime-config-file=|-admin-client-ca=|-client-ca=|-declared-max-age-millis=|-require-freshness=|-allow-no-max-age=|-require-fresh-activation=|-require-terminal-evidence=)' <<<"$default"; then
   fail "default render must not hardcode extender override flags"
 fi
 if grep -q 'name: runtime-config' <<<"$default"; then
@@ -103,6 +103,26 @@ if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/e
 fi
 if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-token --set extender.formPolicy=strict >/dev/null 2>&1; then
   fail "admission mode must reject extender.formPolicy"
+fi
+extender_freshness="$(render \
+  --set extender.maxAge=5s \
+  --set extender.declaredMaxAgeMillis=2000 \
+  --set extender.requireFreshness=true \
+  --set extender.allowNoMaxAge=true)"
+for expected in \
+  '-declared-max-age-millis=2000' \
+  '-require-freshness=true' \
+  '-allow-no-max-age=true'; do
+  grep -q -- "$expected" <<<"$extender_freshness" || fail "extender freshness flag $expected missing"
+done
+if render --set extender.declaredMaxAgeMillis=-1 >/dev/null 2>&1; then
+  fail "extender.declaredMaxAgeMillis must reject negative values"
+fi
+if render --set extender.requireFreshness=true --set extender.maxAge=0 >/dev/null 2>&1; then
+  fail "extender.requireFreshness must reject zero maxAge without allowNoMaxAge"
+fi
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-token --set extender.declaredMaxAgeMillis=2000 >/dev/null 2>&1; then
+  fail "admission mode must reject extender.declaredMaxAgeMillis"
 fi
 
 tmp="$(mktemp -d ./.chart-fixture.XXXXXX)"
@@ -385,6 +405,28 @@ grep -q -- '-form-policy=strict' <<<"$admission_strict" || fail "admission.formP
 if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token --set admission.formPolicy=bogus >/dev/null 2>&1; then
   fail "admission.formPolicy must reject unknown values"
 fi
+admission_freshness="$(render \
+  --set admission.enabled=true \
+  --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json \
+  --set auth.existingSecret=ci-admission-token \
+  --set admission.maxAge=5s \
+  --set admission.declaredMaxAgeMillis=2000 \
+  --set admission.requireFreshness=true \
+  --set admission.allowNoMaxAge=true \
+  --set admission.requireFreshActivation=true)"
+for expected in \
+  '-declared-max-age-millis=2000' \
+  '-require-freshness=true' \
+  '-allow-no-max-age=true' \
+  '-require-fresh-activation=true'; do
+  grep -q -- "$expected" <<<"$admission_freshness" || fail "admission freshness flag $expected missing"
+done
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token --set admission.declaredMaxAgeMillis=-1 >/dev/null 2>&1; then
+  fail "admission.declaredMaxAgeMillis must reject negative values"
+fi
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token --set admission.requireFreshness=true --set admission.maxAge=0 >/dev/null 2>&1; then
+  fail "admission.requireFreshness must reject zero maxAge without allowNoMaxAge"
+fi
 grep -q 'type: Recreate' <<<"$admission" || fail "admission strategy must be Recreate"
 grep -q -- '-journal=/var/lib/gpu-reconcile/leases.json' <<<"$admission" || fail "admission journal flag missing"
 grep -q -- '-telemetry-snapshot=/etc/gpu/snapshot.json' <<<"$admission" || fail "admission snapshot flag missing"
@@ -549,6 +591,9 @@ if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/e
 fi
 if render --set admission.enabled=true --set admission.etcd.enabled=true --set admission.etcd.prefix=ci --set admission.etcd.endpoints[0]=https://etcd:2379 --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token --set admission.auditLog= --set tls.enabled=true --set tls.secretName=ci-tls --set tls.clientCASecret=ci-admission-client-ca >/dev/null 2>&1; then
   fail "tls.clientCASecret must be rejected in admission.etcd mode"
+fi
+if render --set admission.enabled=true --set admission.etcd.enabled=true --set admission.etcd.prefix=ci --set admission.etcd.endpoints[0]=https://etcd:2379 --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token --set admission.auditLog= --set admission.requireFreshActivation=true >/dev/null 2>&1; then
+  fail "admission.requireFreshActivation must be rejected in admission.etcd mode"
 fi
 
 etcd_req=(
@@ -751,6 +796,20 @@ if render "${rc_req[@]}" --set reservationController.tls.enabled=true >/dev/null
 fi
 if render "${rc_req[@]}" --set reservationController.createWorkloads=true --set reservationController.deviceMapFile= >/dev/null 2>&1; then
   fail "reservation-controller createWorkloads must require a device map"
+fi
+rc_optin="$(render "${rc_req[@]}" \
+  --set reservationController.holdSafePlanning=true \
+  --set reservationController.strictHardEnd=true)"
+grep -Fq -- '-hold-safe-planning' <<<"$rc_optin" || fail "reservation-controller hold-safe-planning flag missing"
+grep -Fq -- '-strict-hard-end' <<<"$rc_optin" || fail "reservation-controller strict-hard-end flag missing"
+admission_terminal="$(render \
+  --set admission.enabled=true \
+  --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json \
+  --set auth.existingSecret=ci-admission-token \
+  --set admission.requireTerminalEvidence=true)"
+grep -Fq -- '-require-terminal-evidence=true' <<<"$admission_terminal" || fail "admission require-terminal-evidence flag missing"
+if render "${etcd_req[@]}" --set 'admission.etcd.endpoints[0]=https://etcd:2379' --set admission.requireTerminalEvidence=true >/dev/null 2>&1; then
+  fail "admission.requireTerminalEvidence must be rejected in admission.etcd mode"
 fi
 
 collector_clean="$(render \

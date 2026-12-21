@@ -336,6 +336,7 @@ func (e *runtimeTestEnv) restartController() *Controller {
 		ReminderLead: old.ReminderLead, SearchHorizon: old.SearchHorizon,
 		Sender: old.Sender, Registry: old.Registry, KeepTerminal: old.KeepTerminal,
 		PodStartTimeoutMillis: old.PodStartTimeoutMillis, ReadyMaxAgeMillis: old.ReadyMaxAgeMillis,
+		RespectHoldIntervals: old.RespectHoldIntervals, StrictHardEnd: old.StrictHardEnd,
 		Runtime: restartedRuntime,
 	}
 }

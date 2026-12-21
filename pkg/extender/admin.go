@@ -522,6 +522,9 @@ func validateTelemetrySnapshot(snapshot telemetry.Snapshot, node string, nowMill
 		if card.SampledAtMillis < 0 {
 			return fmt.Errorf("card %q timestamp is negative", card.ID)
 		}
+		if card.DeclaredSampledAtMillis < 0 {
+			return fmt.Errorf("card %q declared sample timestamp is negative", card.ID)
+		}
 		stamp := card.SampledAtMillis
 		if stamp == 0 {
 			stamp = snapshot.SampledAtMillis

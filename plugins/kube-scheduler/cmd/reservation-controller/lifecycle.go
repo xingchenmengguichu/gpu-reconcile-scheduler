@@ -76,6 +76,23 @@ func (c *Controller) reconcileStartingBooking(ctx context.Context, q *reservatio
 	if booking.StartMillis > nowMillis {
 		return 0, nil, nil
 	}
+	if c.StrictHardEnd && activationWindowElapsed(booking, lease, nowMillis) {
+		if lease.ID != "" && lease.State == model.LeaseActive {
+			// The lease is already active; reflect that state, request the Pod
+			// stop, and wait for unprepare evidence without releasing early.
+			if c.Runtime != nil && booking.PodName != "" {
+				if err := c.Runtime.StopPod(ctx, booking); err != nil {
+					return 0, nil, err
+				}
+			}
+			if _, err := q.SetStateSafe(booking.RequestID, "active"); err != nil {
+				return 0, nil, err
+			}
+			return 0, nil, nil
+		}
+		events, err := c.resetPreActivationHold(ctx, q, client, booking, lease, nowMillis, "hard_end_before_activation")
+		return 0, events, err
+	}
 	if booking.ClaimUID == "" {
 		// Crash recovery: the lease/claim may have been created before the
 		// controller persisted their UIDs. AcquireHold uses deterministic
@@ -215,6 +232,11 @@ func (c *Controller) reconcileActiveBooking(ctx context.Context, q *reservation.
 	if booking.PodName == "" || c.Runtime == nil {
 		return nil
 	}
+	if c.StrictHardEnd && activeHardEndReached(booking, lease, nowMillis) {
+		if err := c.Runtime.StopPod(ctx, booking); err != nil {
+			return err
+		}
+	}
 	obs, err := c.Runtime.ObservePod(ctx, booking)
 	if err != nil {
 		return err
@@ -285,13 +307,15 @@ func (c *Controller) resetPreActivationHold(ctx context.Context, q *reservation.
 		// active; kubelet unprepare owns release from active occupancy.
 		return nil, fmt.Errorf("cannot reset booking %s while lease %s is active", booking.RequestID, booking.LeaseID)
 	}
-	if booking.PodUID != "" {
-		if err := c.Runtime.StopPod(ctx, booking); err != nil {
+	if c.Runtime != nil {
+		if booking.PodUID != "" {
+			if err := c.Runtime.StopPod(ctx, booking); err != nil {
+				return nil, err
+			}
+		}
+		if err := c.Runtime.DeleteClaim(ctx, booking); err != nil {
 			return nil, err
 		}
-	}
-	if err := c.Runtime.DeleteClaim(ctx, booking); err != nil {
-		return nil, err
 	}
 	if lease.ID != "" && lease.State == model.LeasePending {
 		if _, err := client.UnreserveWithRequestID(ctx, booking.LeaseID, "reservation-reset-"+shortHash(booking.RequestID+"\x00"+booking.LeaseID)); err != nil {
@@ -305,6 +329,32 @@ func (c *Controller) resetPreActivationHold(ctx context.Context, q *reservation.
 		Kind: reservation.EventRejected, RequestID: booking.RequestID, Booking: booking,
 		AtMillis: nowMillis, Reason: reason,
 	}}, nil
+}
+
+// activationWindowElapsed reports whether a scheduled start is too late to
+// activate safely. StrictHardEnd treats the scheduled end as an activation
+// boundary even when a later hard end is present.
+func activationWindowElapsed(booking reservation.Booking, lease model.Lease, nowMillis int64) bool {
+	if booking.EndMillis > 0 && nowMillis >= booking.EndMillis {
+		return true
+	}
+	if lease.ScheduledEndMillis > 0 && nowMillis >= lease.ScheduledEndMillis {
+		return true
+	}
+	return lease.HardEndMillis > 0 && nowMillis >= lease.HardEndMillis
+}
+
+// activeHardEndReached returns true at or after the enforceable hard end of an
+// active booking, falling back to the scheduled end when no hard end is set.
+func activeHardEndReached(booking reservation.Booking, lease model.Lease, nowMillis int64) bool {
+	hardEnd := lease.HardEndMillis
+	if hardEnd <= 0 {
+		hardEnd = lease.ScheduledEndMillis
+	}
+	if hardEnd <= 0 {
+		hardEnd = booking.EndMillis
+	}
+	return hardEnd > 0 && nowMillis >= hardEnd
 }
 
 func isPodLivePhase(phase string) bool {
