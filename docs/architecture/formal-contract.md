@@ -232,6 +232,7 @@ request); if `DeclaredMaxAgeMillis>0` then \(\mathrm{DeclFresh}_t(c)\) also
 holds. A score never admits a card rejected by \(G\) or \(F\).
 
 **Proof sketch.** By cases over the transition initiating admission:
+
 - Admission `CheckAt` evaluates `Gate.Check` and feasibility against the
   authoritative snapshot before reserving capacity under the store lock; a
   rejection returns a decision with no bind.
@@ -261,6 +262,7 @@ accounting; (iii) a terminal lease cannot be resurrected by restore or replay;
 (card, partition/device) under the authority lock.
 
 **Proof sketch.** By induction over transitions:
+
 - `SnapshotUpdate` modifies only telemetry/declared values. Effective-card
   accounting subtracts commitments and bounds free capacity by committed live
   lease resources, so a newer sample cannot make committed capacity appear
