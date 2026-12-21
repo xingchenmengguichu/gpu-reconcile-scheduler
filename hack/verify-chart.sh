@@ -733,6 +733,77 @@ if render "${etcd_req[@]}" --set 'admission.etcd.endpoints[0]=https://etcd:2379'
   fail "admission etcd mode must reject snapshotPath and snapshotDir together"
 fi
 
+# Multi-replica etcd availability: PDB and non-blocking preferred separation by
+# default; single-replica, file, and legacy modes render none of them.
+for forbidden in 'kind: PodDisruptionBudget' 'podAntiAffinity:' 'topologySpreadConstraints:'; do
+  if grep -Fq "$forbidden" <<<"$default"; then
+    fail "default extender render must not include $forbidden"
+  fi
+  if grep -Fq "$forbidden" <<<"$admission"; then
+    fail "admission file render must not include $forbidden"
+  fi
+done
+grep -Fq 'kind: PodDisruptionBudget' <<<"$etcd" || fail "multi-replica admission etcd PDB missing"
+grep -Fq 'minAvailable: 1' <<<"$etcd" || fail "multi-replica admission etcd PDB minAvailable missing"
+grep -Fq 'preferredDuringSchedulingIgnoredDuringExecution:' <<<"$etcd" || fail "multi-replica admission etcd preferred anti-affinity missing"
+grep -Fq 'topologySpreadConstraints:' <<<"$etcd" || fail "multi-replica admission etcd topology spread missing"
+grep -Fq 'whenUnsatisfiable: ScheduleAnyway' <<<"$etcd" || fail "multi-replica admission etcd topology spread must be non-blocking by default"
+grep -Fq 'topologyKey: kubernetes.io/hostname' <<<"$etcd" || fail "multi-replica admission etcd topology key missing"
+
+etcd_single_availability="$(render "${etcd_req[@]}" \
+  --set 'admission.etcd.endpoints[0]=https://etcd-0:2379' \
+  --set admission.etcd.replicas=1)"
+for forbidden in 'kind: PodDisruptionBudget' 'podAntiAffinity:' 'topologySpreadConstraints:'; do
+  if grep -Fq "$forbidden" <<<"$etcd_single_availability"; then
+    fail "single-replica admission etcd render must not include $forbidden"
+  fi
+done
+
+etcd_hard_separation="$(render "${etcd_req[@]}" \
+  --set 'admission.etcd.endpoints[0]=https://etcd-0:2379' \
+  --set admission.etcd.replicas=3 \
+  --set admission.etcd.availability.podDisruptionBudget.minAvailable=2 \
+  --set admission.etcd.availability.podAntiAffinity.mode=required \
+  --set admission.etcd.availability.podAntiAffinity.topologyKey=topology.kubernetes.io/zone \
+  --set admission.etcd.availability.topologySpread.whenUnsatisfiable=DoNotSchedule \
+  --set admission.etcd.availability.topologySpread.maxSkew=2 \
+  --set admission.etcd.availability.topologySpread.topologyKey=topology.kubernetes.io/zone)"
+grep -Fq 'minAvailable: 2' <<<"$etcd_hard_separation" || fail "admission etcd PDB minAvailable override missing"
+grep -Fq 'requiredDuringSchedulingIgnoredDuringExecution:' <<<"$etcd_hard_separation" || fail "admission etcd required anti-affinity opt-in missing"
+grep -Fq 'whenUnsatisfiable: DoNotSchedule' <<<"$etcd_hard_separation" || fail "admission etcd DoNotSchedule opt-in missing"
+grep -Fq 'maxSkew: 2' <<<"$etcd_hard_separation" || fail "admission etcd topology spread maxSkew override missing"
+grep -Fq 'topologyKey: topology.kubernetes.io/zone' <<<"$etcd_hard_separation" || fail "admission etcd topology key override missing"
+if grep -Fq 'preferredDuringSchedulingIgnoredDuringExecution:' <<<"$etcd_hard_separation"; then
+  fail "admission etcd required anti-affinity must replace preferred"
+fi
+
+etcd_no_availability="$(render "${etcd_req[@]}" \
+  --set 'admission.etcd.endpoints[0]=https://etcd-0:2379' \
+  --set admission.etcd.availability.podDisruptionBudget.enabled=false \
+  --set admission.etcd.availability.podAntiAffinity.enabled=false \
+  --set admission.etcd.availability.topologySpread.enabled=false)"
+for forbidden in 'kind: PodDisruptionBudget' 'podAntiAffinity:' 'topologySpreadConstraints:'; do
+  if grep -Fq "$forbidden" <<<"$etcd_no_availability"; then
+    fail "disabled admission etcd availability must not include $forbidden"
+  fi
+done
+
+for invalid in \
+  'admission.etcd.availability.podDisruptionBudget.minAvailable=0' \
+  'admission.etcd.availability.podDisruptionBudget.minAvailable=2' \
+  'admission.etcd.availability.podDisruptionBudget.minAvailable=one' \
+  'admission.etcd.availability.podAntiAffinity.mode=soft' \
+  'admission.etcd.availability.podAntiAffinity.topologyKey=' \
+  'admission.etcd.availability.topologySpread.whenUnsatisfiable=Maybe' \
+  'admission.etcd.availability.topologySpread.maxSkew=0' \
+  'admission.etcd.availability.topologySpread.topologyKey='; do
+  if render "${etcd_req[@]}" \
+    --set 'admission.etcd.endpoints[0]=https://etcd:2379' \
+    --set "$invalid" >/dev/null 2>&1; then
+    fail "admission etcd availability must reject $invalid"
+  fi
+done
+
 mon="$(render --set observability.serviceMonitor.enabled=true --set observability.prometheusRule.enabled=true)"
 grep -q 'jobLabel: app.kubernetes.io/component' <<<"$mon" || fail "service monitor jobLabel missing"
 grep -q 'app.kubernetes.io/component: extender' <<<"$mon" || fail "service component label missing"

@@ -3,9 +3,8 @@
 > Status: pre-registered ｜ recorded 2026-12-21.
 >
 > This file fixes the question, inputs, grid, arms, metrics, hypotheses,
-> criteria, and reporting rules before the first recorded run. The runner and
-> tests exist in this directory; the recorded CSV and sidecar are added in a
-> later clean-commit freeze step. A later criterion change is a new
+> criteria, and reporting rules. The recorded CSV, repeat, and clean sidecars
+> are checked in under `data/`. A later criterion change is a new
 > pre-registration.
 
 ## Question
@@ -133,7 +132,8 @@ A legacy arm with no safety violation fails the negative-control criterion.
 - The production `RequireSliceAccounting` implementation and reason strings
   are owned by the production package. The runner records the reason string
   verbatim and checks only the admission contract above.
-- No data file or sidecar is checked in by this Phase 1 commit.
+- The frozen CSV, repeat CSV, and their clean sidecars are checked in under
+  `data/`; the columns are described above and pinned by the runner tests.
 
 ## Frozen result
 

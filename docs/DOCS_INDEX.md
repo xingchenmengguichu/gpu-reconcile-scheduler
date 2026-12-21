@@ -35,6 +35,7 @@
 - [`docs/adr/0019-formal-contract-positioning-and-evidence-scope.md`](adr/0019-formal-contract-positioning-and-evidence-scope.md)
 - [`docs/adr/0020-contract-enforcement-refinements-and-model-v2.md`](adr/0020-contract-enforcement-refinements-and-model-v2.md)
 - [`docs/adr/0021-strict-enforcement-production-integration.md`](adr/0021-strict-enforcement-production-integration.md)
+- [`docs/adr/0022-local-ha-provider-profile-and-experiment-closure.md`](adr/0022-local-ha-provider-profile-and-experiment-closure.md)
 - [`docs/adr/README.md`](adr/README.md)
 - [`docs/adr/template.md`](adr/template.md)
 
@@ -178,6 +179,7 @@
 
 ## Experiments
 
+- `experiments/README.md`
 - `experiments/admission-load/README.md`
 - `experiments/admission-restart/README.md`
 - `experiments/binding-freshness/README.md`
@@ -185,6 +187,7 @@
 - `experiments/contract-model/README.md`
 - `experiments/contract-model-v2/README.md`
 - `experiments/contract-model-v3/README.md`
+- `experiments/controller-loop/README.md`
 - `experiments/controller-progress/README.md`
 - `experiments/deadline-queue/README.md`
 - `experiments/dense-capacity/README.md`
@@ -202,6 +205,7 @@
 - `experiments/lease-reclaim/README.md`
 - `experiments/ledger-wiring/README.md`
 - `experiments/lifecycle-evidence/README.md`
+- `experiments/provider-profile-cdi/README.md`
 - `experiments/real-gap-anchor/README.md`
 - `experiments/reconcile-gate/README.md`
 - `experiments/recovery-comparison/README.md`
@@ -209,6 +213,7 @@
 - `experiments/scale-10k/README.md`
 - `experiments/shadow-policy/README.md`
 - `experiments/slice-accounting/README.md`
+- `experiments/slice-accounting-e2e/README.md`
 - `experiments/small-pod-anchor/README.md`
 - `experiments/strict-hard-end/README.md`
 - `experiments/telemetry-noise/README.md`

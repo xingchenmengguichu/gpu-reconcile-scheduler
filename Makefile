@@ -29,6 +29,7 @@ lint:
 
 verify: fmt-check vet test version-check shell-check
 	@$(MAKE) verify-assets
+	bash hack/verify-evidence-repro.sh
 	bash hack/verify-layout.sh
 	bash hack/verify-naming.sh
 	bash hack/verify-action-pins.sh --self-test

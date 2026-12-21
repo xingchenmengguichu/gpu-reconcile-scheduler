@@ -166,6 +166,50 @@
 {{- $snapshotDirPrefix := printf "%s/" $admissionSnapshotDir }}
 {{- $etcdEnabled := and .Values.admission.enabled .Values.admission.etcd.enabled }}
 {{- $etcdHolder := trim (toString .Values.admission.etcd.holder) }}
+{{- $etcdReplicas := 1 }}
+{{- if $etcdEnabled }}{{- $etcdReplicas = int .Values.admission.etcd.replicas }}{{- end }}
+{{- $etcdMultiReplica := and $etcdEnabled (gt $etcdReplicas 1) }}
+{{- $etcdAvailability := .Values.admission.etcd.availability | default dict }}
+{{- $etcdPDB := $etcdAvailability.podDisruptionBudget | default dict }}
+{{- $etcdAntiAffinity := $etcdAvailability.podAntiAffinity | default dict }}
+{{- $etcdTopologySpread := $etcdAvailability.topologySpread | default dict }}
+{{- $etcdPDBEnabled := true }}
+{{- if hasKey $etcdPDB "enabled" }}
+{{- if not (kindIs "bool" $etcdPDB.enabled) }}{{- fail "admission.etcd.availability.podDisruptionBudget.enabled must be a boolean" }}{{- end }}
+{{- $etcdPDBEnabled = $etcdPDB.enabled }}
+{{- end }}
+{{- $etcdPDBMinAvailable := int64 1 }}
+{{- if not (kindIs "invalid" $etcdPDB.minAvailable) }}
+{{- if or (kindIs "string" $etcdPDB.minAvailable) (kindIs "bool" $etcdPDB.minAvailable) }}{{- fail "admission.etcd.availability.podDisruptionBudget.minAvailable must be an integer" }}{{- end }}
+{{- $etcdPDBMinAvailable = int64 $etcdPDB.minAvailable }}
+{{- end }}
+{{- $etcdAntiAffinityEnabled := true }}
+{{- if hasKey $etcdAntiAffinity "enabled" }}
+{{- if not (kindIs "bool" $etcdAntiAffinity.enabled) }}{{- fail "admission.etcd.availability.podAntiAffinity.enabled must be a boolean" }}{{- end }}
+{{- $etcdAntiAffinityEnabled = $etcdAntiAffinity.enabled }}
+{{- end }}
+{{- $etcdAntiAffinityMode := "preferred" }}
+{{- if not (kindIs "invalid" $etcdAntiAffinity.mode) }}{{- $etcdAntiAffinityMode = trim (toString $etcdAntiAffinity.mode) }}{{- end }}
+{{- if not (has $etcdAntiAffinityMode (list "preferred" "required")) }}{{- fail "admission.etcd.availability.podAntiAffinity.mode must be preferred or required" }}{{- end }}
+{{- $etcdAntiAffinityTopologyKey := "kubernetes.io/hostname" }}
+{{- if not (kindIs "invalid" $etcdAntiAffinity.topologyKey) }}{{- $etcdAntiAffinityTopologyKey = trim (toString $etcdAntiAffinity.topologyKey) }}{{- end }}
+{{- if eq $etcdAntiAffinityTopologyKey "" }}{{- fail "admission.etcd.availability.podAntiAffinity.topologyKey must not be empty" }}{{- end }}
+{{- $etcdTopologySpreadEnabled := true }}
+{{- if hasKey $etcdTopologySpread "enabled" }}
+{{- if not (kindIs "bool" $etcdTopologySpread.enabled) }}{{- fail "admission.etcd.availability.topologySpread.enabled must be a boolean" }}{{- end }}
+{{- $etcdTopologySpreadEnabled = $etcdTopologySpread.enabled }}
+{{- end }}
+{{- $etcdTopologySpreadWhen := "ScheduleAnyway" }}
+{{- if not (kindIs "invalid" $etcdTopologySpread.whenUnsatisfiable) }}{{- $etcdTopologySpreadWhen = trim (toString $etcdTopologySpread.whenUnsatisfiable) }}{{- end }}
+{{- if not (has $etcdTopologySpreadWhen (list "ScheduleAnyway" "DoNotSchedule")) }}{{- fail "admission.etcd.availability.topologySpread.whenUnsatisfiable must be ScheduleAnyway or DoNotSchedule" }}{{- end }}
+{{- $etcdTopologySpreadMaxSkew := int64 1 }}
+{{- if not (kindIs "invalid" $etcdTopologySpread.maxSkew) }}
+{{- if or (kindIs "string" $etcdTopologySpread.maxSkew) (kindIs "bool" $etcdTopologySpread.maxSkew) }}{{- fail "admission.etcd.availability.topologySpread.maxSkew must be an integer" }}{{- end }}
+{{- $etcdTopologySpreadMaxSkew = int64 $etcdTopologySpread.maxSkew }}
+{{- end }}
+{{- $etcdTopologySpreadTopologyKey := "kubernetes.io/hostname" }}
+{{- if not (kindIs "invalid" $etcdTopologySpread.topologyKey) }}{{- $etcdTopologySpreadTopologyKey = trim (toString $etcdTopologySpread.topologyKey) }}{{- end }}
+{{- if eq $etcdTopologySpreadTopologyKey "" }}{{- fail "admission.etcd.availability.topologySpread.topologyKey must not be empty" }}{{- end }}
 {{- if and .Values.admission.etcd.enabled (not .Values.admission.enabled) }}
 {{- fail "admission.etcd.enabled requires admission.enabled=true" }}
 {{- end }}
@@ -326,6 +370,15 @@
 {{- if and (ne $etcdHolder "") (gt (int .Values.admission.etcd.replicas) 1) }}
 {{- fail "admission.etcd.holder must be empty when admission.etcd.replicas > 1" }}
 {{- end }}
+{{- if lt $etcdPDBMinAvailable 1 }}
+{{- fail "admission.etcd.availability.podDisruptionBudget.minAvailable must be >= 1" }}
+{{- end }}
+{{- if and $etcdMultiReplica $etcdPDBEnabled (ge $etcdPDBMinAvailable (int64 $etcdReplicas)) }}
+{{- fail "admission.etcd.availability.podDisruptionBudget.minAvailable must be less than admission.etcd.replicas" }}
+{{- end }}
+{{- if lt $etcdTopologySpreadMaxSkew 1 }}
+{{- fail "admission.etcd.availability.topologySpread.maxSkew must be >= 1" }}
+{{- end }}
 {{- if .Values.admission.etcd.tls.enabled }}
 {{- if not .Values.admission.etcd.tls.existingSecret }}
 {{- fail "admission.etcd.tls.existingSecret is required when admission.etcd.tls.enabled is true" }}
@@ -483,6 +536,34 @@ spec:
     spec:
       serviceAccountName: {{ include "gpu-reconcile-scheduler.serviceAccountName" . }}
       automountServiceAccountToken: false
+      {{- if and $etcdMultiReplica $etcdAntiAffinityEnabled }}
+      affinity:
+        podAntiAffinity:
+          {{- if eq $etcdAntiAffinityMode "required" }}
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  {{- include "gpu-reconcile-scheduler.selectorLabels" . | nindent 18 }}
+              topologyKey: {{ $etcdAntiAffinityTopologyKey }}
+          {{- else }}
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    {{- include "gpu-reconcile-scheduler.selectorLabels" . | nindent 20 }}
+                topologyKey: {{ $etcdAntiAffinityTopologyKey }}
+          {{- end }}
+      {{- end }}
+      {{- if and $etcdMultiReplica $etcdTopologySpreadEnabled }}
+      topologySpreadConstraints:
+        - maxSkew: {{ $etcdTopologySpreadMaxSkew }}
+          topologyKey: {{ $etcdTopologySpreadTopologyKey }}
+          whenUnsatisfiable: {{ $etcdTopologySpreadWhen }}
+          labelSelector:
+            matchLabels:
+              {{- include "gpu-reconcile-scheduler.selectorLabels" . | nindent 14 }}
+      {{- end }}
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532

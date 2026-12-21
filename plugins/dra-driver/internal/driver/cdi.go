@@ -38,7 +38,7 @@ type PreparedDevice struct {
 
 // QualifiedName is the CDI qualified device name of a device.
 func (w *CDIWriter) QualifiedName(device string) string {
-	return w.DriverName + "/gpu=" + device
+	return w.DriverName + "/" + cdiClass + "=" + device
 }
 
 // specPath maps a claim UID to one deterministic spec file name. The UID is
@@ -59,7 +59,7 @@ func (w *CDIWriter) Write(claimUID string, devices []PreparedDevice) error {
 	if claimUID == "" {
 		return fmt.Errorf("cdi: claim UID is required")
 	}
-	entries := make([]cdiDevice, 0, len(devices))
+	entries := make([]CDIDevice, 0, len(devices))
 	seen := make(map[string]struct{}, len(devices))
 	for _, device := range devices {
 		if device.DeviceName == "" {
@@ -69,23 +69,26 @@ func (w *CDIWriter) Write(claimUID string, devices []PreparedDevice) error {
 			return fmt.Errorf("cdi: claim %q repeats device %q", claimUID, device.DeviceName)
 		}
 		seen[device.DeviceName] = struct{}{}
-		entries = append(entries, cdiDevice{
+		entries = append(entries, CDIDevice{
 			Name: device.DeviceName,
-			ContainerEdits: cdiEdits{
+			ContainerEdits: CDIContainerEdits{
 				Env: []string{
-					"GPU_RECONCILE_FAKE_DEVICE=" + device.DeviceName,
-					"GPU_RECONCILE_CLAIM=" + claimUID,
+					envFakeDevice + "=" + device.DeviceName,
+					envClaim + "=" + claimUID,
 				},
-				DeviceNodes: []cdiDeviceNode{{
+				DeviceNodes: []CDIDeviceNode{{
 					Path: w.DeviceNodePrefix + device.DeviceName,
 				}},
 			},
 		})
 	}
-	spec := cdiSpec{
-		CDIVersion: "0.6.0",
-		Kind:       w.DriverName + "/gpu",
+	spec := CDISpec{
+		CDIVersion: supportedCDIVersion,
+		Kind:       w.DriverName + "/" + cdiClass,
 		Devices:    entries,
+	}
+	if err := ValidateCDISpec(spec); err != nil {
+		return fmt.Errorf("cdi: claim %q: %w", claimUID, err)
 	}
 	data, err := yaml.Marshal(spec)
 	if err != nil {
@@ -140,28 +143,4 @@ func (w *CDIWriter) Remove(claimUID string) error {
 		}
 	}
 	return nil
-}
-
-// The CDI spec schema subset this driver emits. Field names follow the CDI
-// spec v0.6.0; yaml.v3 keeps the emitted file stable.
-type cdiSpec struct {
-	CDIVersion string      `yaml:"cdiVersion"`
-	Kind       string      `yaml:"kind"`
-	Devices    []cdiDevice `yaml:"devices"`
-}
-
-type cdiDevice struct {
-	Name           string   `yaml:"name"`
-	ContainerEdits cdiEdits `yaml:"containerEdits"`
-}
-
-type cdiEdits struct {
-	Env         []string        `yaml:"env,omitempty"`
-	DeviceNodes []cdiDeviceNode `yaml:"deviceNodes,omitempty"`
-}
-
-// A CDI device node is injected under the same path it has on the node; the
-// spec has no containerPath field, and strict parsers reject it.
-type cdiDeviceNode struct {
-	Path string `yaml:"path"`
 }

@@ -27,6 +27,7 @@ An Architecture Decision Record (ADR) records a decision that changes an interfa
 | [0019](0019-formal-contract-positioning-and-evidence-scope.md) | Formal-contract positioning, verified related work, and offline evidence scope | Accepted |
 | [0020](0020-contract-enforcement-refinements-and-model-v2.md) | Opt-in enforcement refinements: terminal evidence, binding-time validity, hold-safe planning, and contract model v2 | Accepted |
 | [0021](0021-strict-enforcement-production-integration.md) | Strict-enforcement production integration, durable policy, measured slice accounting, and deployment/provenance closure | Accepted |
+| [0022](0022-local-ha-provider-profile-and-experiment-closure.md) | Local etcd HA rendering and drills, provider-profile/CDI fixtures, and experiment provenance closure | Accepted |
 
 ## Format
 

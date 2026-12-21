@@ -272,6 +272,37 @@ admission:
     dialTimeout: 5s
     operationTimeout: 5s
     replicas: 2
+    # Multi-replica availability controls, rendered only when
+    # admission.enabled and admission.etcd.enabled are true and replicas > 1.
+    # Single-replica etcd, file admission, and extender modes render unchanged.
+    # Defaults are non-blocking so a single-node cluster can still schedule the
+    # replicas: preferred pod anti-affinity and a ScheduleAnyway topology spread
+    # only steer placement when another node exists. Set podAntiAffinity.mode
+    # to required or topologySpread.whenUnsatisfiable to DoNotSchedule only on
+    # clusters with enough nodes; those are explicit hard-placement opt-ins and
+    # can leave replicas Pending. Disable or tune each control independently.
+    availability:
+      # Policy/v1 PodDisruptionBudget for voluntary disruptions. With multiple
+      # replicas, minAvailable must be >= 1 and less than admission.etcd.replicas.
+      podDisruptionBudget:
+        enabled: true
+        minAvailable: 1
+      # Pod anti-affinity against this Deployment's own selector labels.
+      # mode is preferred (default, non-blocking) or required (explicit opt-in);
+      # topologyKey must be non-empty. Disable to omit the affinity block.
+      podAntiAffinity:
+        enabled: true
+        mode: preferred
+        topologyKey: kubernetes.io/hostname
+      # Topology spread against this Deployment's own selector labels.
+      # whenUnsatisfiable is ScheduleAnyway (default, non-blocking) or
+      # DoNotSchedule (explicit hard opt-in); maxSkew must be >= 1 and
+      # topologyKey must be non-empty. Disable to omit the constraint.
+      topologySpread:
+        enabled: true
+        whenUnsatisfiable: ScheduleAnyway
+        maxSkew: 1
+        topologyKey: kubernetes.io/hostname
     auth:
       # Optional Secret with ETCD_USERNAME/ETCD_PASSWORD keys.
       existingSecret: ""

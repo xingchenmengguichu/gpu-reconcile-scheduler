@@ -1,0 +1,35 @@
+{{- $etcdEnabled := and .Values.admission.enabled .Values.admission.etcd.enabled }}
+{{- $etcdReplicas := 0 }}
+{{- if $etcdEnabled }}{{- $etcdReplicas = int .Values.admission.etcd.replicas }}{{- end }}
+{{- $availability := .Values.admission.etcd.availability | default dict }}
+{{- $pdb := $availability.podDisruptionBudget | default dict }}
+{{- $pdbEnabled := true }}
+{{- if hasKey $pdb "enabled" }}
+{{- if not (kindIs "bool" $pdb.enabled) }}{{- fail "admission.etcd.availability.podDisruptionBudget.enabled must be a boolean" }}{{- end }}
+{{- $pdbEnabled = $pdb.enabled }}
+{{- end }}
+{{- $minAvailable := int64 1 }}
+{{- if not (kindIs "invalid" $pdb.minAvailable) }}
+{{- if or (kindIs "string" $pdb.minAvailable) (kindIs "bool" $pdb.minAvailable) }}{{- fail "admission.etcd.availability.podDisruptionBudget.minAvailable must be an integer" }}{{- end }}
+{{- $minAvailable = int64 $pdb.minAvailable }}
+{{- end }}
+{{- if and $etcdEnabled (lt $minAvailable 1) }}
+{{- fail "admission.etcd.availability.podDisruptionBudget.minAvailable must be >= 1" }}
+{{- end }}
+{{- if and $etcdEnabled (gt $etcdReplicas 1) $pdbEnabled (ge $minAvailable (int64 $etcdReplicas)) }}
+{{- fail "admission.etcd.availability.podDisruptionBudget.minAvailable must be less than admission.etcd.replicas" }}
+{{- end }}
+{{- if and $etcdEnabled (gt $etcdReplicas 1) $pdbEnabled }}
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: {{ include "gpu-reconcile-scheduler.fullname" . }}-admission
+  labels:
+    {{- include "gpu-reconcile-scheduler.labels" . | nindent 4 }}
+    app.kubernetes.io/component: admission
+spec:
+  minAvailable: {{ $minAvailable }}
+  selector:
+    matchLabels:
+      {{- include "gpu-reconcile-scheduler.selectorLabels" . | nindent 6 }}
+{{- end }}
