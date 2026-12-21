@@ -3,7 +3,7 @@
 ## Claim
 
 On the bounded abstract transition system pre-registered in
-[`experiments/contract-model/README.md`](../experiments/contract-model/README.md),
+`experiments/contract-model/README.md`,
 the contract arm has 0 invariant violations across 18,792 reachable states and
 254,352 explored transitions. Each constructed mutant is detected:
 `mutant_ignore_gate` has 2,208 unsafe admits, `mutant_ignore_commitments` has

@@ -18,8 +18,7 @@ arms is paid for by more waiting, more deadline misses, lower completion, and
 ## Setup
 
 The question, fixed inputs, trace model, metrics, and criteria were
-pre-registered in
-[experiments/recovery-comparison/README.md](../experiments/recovery-comparison/README.md).
+pre-registered in `experiments/recovery-comparison/README.md`.
 The run is a local deterministic fixed-clock trace simulator; it uses the
 production `pkg/reconcile.Gate`, `pkg/feasibility.Checker`, and `pkg/lease`
 lease lifecycle without modifying production code.

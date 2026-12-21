@@ -19,7 +19,7 @@ optimality result, a real cluster/GPU measurement, or an HA claim.
 ## Setup
 
 The pre-registered grid, formulas, criteria, and boundaries are in
-[`experiments/reservation-ablation/README.md`](../experiments/reservation-ablation/README.md).
+`experiments/reservation-ablation/README.md`.
 Fixed inputs: `now=1,000,000 ms`, 1,200,000 ms horizon, gate margin 256 MiB,
 max sample age 10,000 ms, four 4-slice / 8,192 MiB cards across `node-a` and
 `node-b`, one exact 4-slice / 8,192 MiB device per card, and base score weights

@@ -20,8 +20,7 @@ H5 and H6 are not supported and are retained as negative results.
 ## Setup
 
 The grid, metrics, baselines, seeds, hypotheses, and thresholds were frozen
-before the recorded run in
-[experiments/gap-sweep/README.md](../experiments/gap-sweep/README.md). This is
+before the recorded run in `experiments/gap-sweep/README.md`. This is
 a deterministic synthetic trace experiment, not a cluster, GPU, or upstream
 scheduler measurement.
 
@@ -51,7 +50,7 @@ Per-cell counts in the CSV are sums over the 20 seeds. Placement wait
 percentiles are computed per seed with the `pkg/replay` floor-index quantile
 `sorted[floor((n-1)q)]` and averaged over the 20 seeds; `*_wait_seeds` is 20 in
 every cell. The runner and complete 47-column schema are in
-[experiments/gap-sweep/README.md](../experiments/gap-sweep/README.md).
+`experiments/gap-sweep/README.md`.
 
 ## Baseline
 

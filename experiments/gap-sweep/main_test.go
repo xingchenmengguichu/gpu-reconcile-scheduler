@@ -132,7 +132,7 @@ func TestFrozenCriteria(t *testing.T) {
 		for i, raw := range got {
 			values[i] = atoi(t, raw)
 		}
-		if !(values[0] < values[1] && values[1] < values[2] && values[2] < values[3] && values[3] > 0) {
+		if values[0] >= values[1] || values[1] >= values[2] || values[2] >= values[3] || values[3] <= 0 {
 			t.Fatalf("H1 failed for %s: %v", load, values)
 		}
 		if values[3] != values[4] {

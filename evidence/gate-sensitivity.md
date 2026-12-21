@@ -25,7 +25,7 @@ packing and gap-heavy weights on this trace.
 ## Setup
 
 Both parts are pre-registered in
-[`experiments/gate-sensitivity/README.md`](../experiments/gate-sensitivity/README.md).
+`experiments/gate-sensitivity/README.md`.
 They are synthetic or local simulator measurements, not real telemetry, GPU,
 fleet, or upstream results.
 

@@ -235,7 +235,7 @@ func buildRequests(seed int64, durationMillis int64) []reservation.Request {
 		slices := 1 + generator.Intn(2)
 		memoryMiB := memoryChoicesMiB[generator.Intn(len(memoryChoicesMiB))]
 		priority := 0
-		earliestStart := nowMillis
+		var earliestStart int64
 		deadline := int64(0)
 		if index%4 == 0 {
 			priority = 10

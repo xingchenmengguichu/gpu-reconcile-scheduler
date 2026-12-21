@@ -76,9 +76,9 @@ func TestProductionGateFreshnessAndMonotonicity(t *testing.T) {
 												t.Fatalf("gate admitted shortfall: pod=%+v card=%+v gate=%+v", pod, card, gate)
 											}
 											if gate.DeclaredMaxAgeMillis > 0 &&
-												!(gate.NowMillis > 0 && card.DeclaredSampledAtMillis > 0 &&
-													card.DeclaredSampledAtMillis <= gate.NowMillis &&
-													gate.NowMillis-card.DeclaredSampledAtMillis <= gate.DeclaredMaxAgeMillis) {
+												(gate.NowMillis <= 0 || card.DeclaredSampledAtMillis <= 0 ||
+													card.DeclaredSampledAtMillis > gate.NowMillis ||
+													gate.NowMillis-card.DeclaredSampledAtMillis > gate.DeclaredMaxAgeMillis) {
 												t.Fatalf("gate admitted absent/stale/future declared sample: pod=%+v card=%+v gate=%+v",
 													pod, card, gate)
 											}
@@ -699,7 +699,6 @@ func verifyEvictionSequence(t *testing.T, kinds []preempt.EvictionObservationKin
 	submissionAccepted := false
 	podGone := false
 	deviceReleased := false
-	updatedAt := int64(1000)
 	for index, kind := range kinds {
 		observation := preempt.EvictionObservation{
 			Kind: kind, RequestID: fmt.Sprintf("request-%d", index),
@@ -743,7 +742,7 @@ func verifyEvictionSequence(t *testing.T, kinds []preempt.EvictionObservationKin
 		default:
 			t.Fatalf("sequence %v: unexpected kind %s", kinds, kind)
 		}
-		updatedAt = observation.NowMillis
+		updatedAt := observation.NowMillis
 		lifecycle = next
 		if lifecycle.UpdatedAtMillis() != updatedAt {
 			t.Fatalf("sequence %v: updatedAt=%d want %d", kinds, lifecycle.UpdatedAtMillis(), updatedAt)

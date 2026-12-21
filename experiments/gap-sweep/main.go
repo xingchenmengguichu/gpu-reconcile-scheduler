@@ -26,15 +26,16 @@ import (
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/scoring"
 )
 
+const cardMemoryMiB int64 = 4_096
+
 const (
-	cardMemoryMiB  int64 = 4_096
-	cardSlices           = 8
-	cardsPerNode         = 8
-	podSlices            = 1
-	ticks                = 60
-	arrivalTicks         = 20
-	deadlineTicks        = 30
-	sensitiveEvery       = 10
+	cardSlices     = 8
+	cardsPerNode   = 8
+	podSlices      = 1
+	ticks          = 60
+	arrivalTicks   = 20
+	deadlineTicks  = 30
+	sensitiveEvery = 10
 )
 
 const (
@@ -247,9 +248,10 @@ func initialCards(cards int, hiddenMiB int64) []model.Card {
 
 func runArm(profile loadProfile, hiddenMiB, marginMiB int64, seed int64, arm string, pods []tracePod) armStats {
 	kind := "declared"
-	if arm == armGate {
+	switch arm {
+	case armGate:
 		kind = "gate"
-	} else if arm == armGateScored {
+	case armGateScored:
 		kind = "scored"
 	}
 
