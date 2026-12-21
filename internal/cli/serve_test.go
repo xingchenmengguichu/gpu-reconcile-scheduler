@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -33,6 +34,13 @@ func TestServeRejectsInvalidFlags(t *testing.T) {
 		{name: "audit compress without log", args: []string{"serve", "-journal", journal, "-allow-request-cards", "-audit-max-bytes", "1024", "-audit-compress"}},
 		{name: "gzip audit log path", args: []string{"serve", "-journal", journal, "-allow-request-cards", "-audit-log", filepath.Join(t.TempDir(), "events.gz")}},
 		{name: "uppercase gzip audit log path", args: []string{"serve", "-journal", journal, "-allow-request-cards", "-audit-log", filepath.Join(t.TempDir(), "events.GZ")}},
+		{name: "negative rate limit per second", args: []string{"serve", "-journal", journal, "-allow-request-cards", "-rate-limit-per-second", "-1", "-rate-limit-burst", "1"}},
+		{name: "nan rate limit per second", args: []string{"serve", "-journal", journal, "-allow-request-cards", "-rate-limit-per-second", "NaN", "-rate-limit-burst", "1"}},
+		{name: "infinite rate limit per second", args: []string{"serve", "-journal", journal, "-allow-request-cards", "-rate-limit-per-second", "Inf", "-rate-limit-burst", "1"}},
+		{name: "oversized rate limit per second", args: []string{"serve", "-journal", journal, "-allow-request-cards", "-rate-limit-per-second", "1000000001", "-rate-limit-burst", "1"}},
+		{name: "zero rate limit burst", args: []string{"serve", "-journal", journal, "-allow-request-cards", "-rate-limit-per-second", "1"}},
+		{name: "negative rate limit burst", args: []string{"serve", "-journal", journal, "-allow-request-cards", "-rate-limit-burst", "-1"}},
+		{name: "rate limit without auth", args: []string{"serve", "-journal", journal, "-allow-request-cards", "-rate-limit-per-second", "1", "-rate-limit-burst", "1"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -41,6 +49,70 @@ func TestServeRejectsInvalidFlags(t *testing.T) {
 				t.Fatalf("code = %d, stderr = %s", code, stderr.String())
 			}
 		})
+	}
+}
+
+func TestServeRateLimitFlagValidation(t *testing.T) {
+	journal := filepath.Join(t.TempDir(), "leases.json")
+	cases := []struct {
+		name string
+		args []string
+		want string
+	}{
+		{
+			name: "negative per second",
+			args: []string{"serve", "-journal", journal, "-allow-request-cards", "-rate-limit-per-second", "-1", "-rate-limit-burst", "1"},
+			want: "rate-limit",
+		},
+		{
+			name: "zero burst",
+			args: []string{"serve", "-journal", journal, "-allow-request-cards", "-rate-limit-per-second", "1"},
+			want: "burst",
+		},
+		{
+			name: "missing authentication",
+			args: []string{"serve", "-journal", journal, "-allow-request-cards", "-rate-limit-per-second", "1", "-rate-limit-burst", "1"},
+			want: "rate-limit",
+		},
+		{
+			name: "nan per second",
+			args: []string{"serve", "-journal", journal, "-allow-request-cards", "-rate-limit-per-second", "NaN", "-rate-limit-burst", "1"},
+			want: "rate-limit",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			if code := Run(tc.args, &stdout, &stderr); code != 2 {
+				t.Fatalf("code = %d, stderr = %s", code, stderr.String())
+			}
+			if !strings.Contains(stderr.String(), tc.want) {
+				t.Fatalf("stderr = %q, want substring %q", stderr.String(), tc.want)
+			}
+		})
+	}
+
+	var stdout, stderr bytes.Buffer
+	if code := Run([]string{"serve", "-h"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("serve -h exit code = %d, stderr = %s", code, stderr.String())
+	}
+	for _, flagName := range []string{"-rate-limit-per-second", "-rate-limit-burst"} {
+		if !strings.Contains(stderr.String(), flagName) {
+			t.Fatalf("serve -h missing %s: %s", flagName, stderr.String())
+		}
+	}
+
+	corrupt := filepath.Join(t.TempDir(), "leases.json")
+	if err := os.WriteFile(corrupt, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := Run([]string{
+		"serve", "-journal", corrupt, "-allow-request-cards", "-auth-token", "secret",
+		"-rate-limit-per-second", "1", "-rate-limit-burst", "1",
+	}, &stdout, &stderr); code != 1 {
+		t.Fatalf("valid rate limit flags did not reach journal open: code = %d, stderr = %s", code, stderr.String())
 	}
 }
 
@@ -153,5 +225,28 @@ func TestServeRejectsCorruptAuditLog(t *testing.T) {
 	var stdout, stderr bytes.Buffer
 	if code := Run([]string{"serve", "-journal", journal, "-allow-request-cards", "-audit-log", path}, &stdout, &stderr); code != 1 {
 		t.Fatalf("code = %d, stderr = %s", code, stderr.String())
+	}
+}
+
+func TestServeRejectsClientCAWithoutTLS(t *testing.T) {
+	journal := filepath.Join(t.TempDir(), "leases.json")
+	cases := [][]string{
+		{"serve", "-journal", journal, "-allow-request-cards", "-client-ca", "ca.pem"},
+	}
+	for _, args := range cases {
+		var stdout, stderr bytes.Buffer
+		if code := Run(args, &stdout, &stderr); code != 2 {
+			t.Fatalf("args %v code = %d, stderr = %s", args, code, stderr.String())
+		}
+		if !strings.Contains(stderr.String(), "-client-ca requires -tls-cert and -tls-key") {
+			t.Fatalf("stderr = %q, want client-ca requirement", stderr.String())
+		}
+	}
+	var stdout, stderr bytes.Buffer
+	if code := Run([]string{"serve", "-h"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("serve -h exit code = %d, stderr = %s", code, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "-client-ca") {
+		t.Fatalf("serve -h missing -client-ca: %s", stderr.String())
 	}
 }

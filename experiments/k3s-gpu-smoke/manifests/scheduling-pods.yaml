@@ -1,0 +1,44 @@
+# Two GPU pods opt into the second scheduler profile. The extender admits the
+# 1024 MiB pod from the pushed snapshot and rejects the 999999 MiB pod with
+# measured_shortfall before any bind happens.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: gpu-fit
+  labels:
+    app: scheduling-smoke
+  annotations:
+    gpu-reconcile/memory-mib: "1024"
+spec:
+  schedulerName: gpu-reconcile-scheduler
+  restartPolicy: Never
+  containers:
+    - name: app
+      image: CUDA_IMAGE_PLACEHOLDER
+      command: ["sh", "-c", "nvidia-smi -L; sleep 60"]
+      resources:
+        requests:
+          nvidia.com/gpu: "1"
+        limits:
+          nvidia.com/gpu: "1"
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: gpu-too-big
+  labels:
+    app: scheduling-smoke
+  annotations:
+    gpu-reconcile/memory-mib: "999999"
+spec:
+  schedulerName: gpu-reconcile-scheduler
+  restartPolicy: Never
+  containers:
+    - name: app
+      image: CUDA_IMAGE_PLACEHOLDER
+      command: ["sh", "-c", "nvidia-smi -L; sleep 60"]
+      resources:
+        requests:
+          nvidia.com/gpu: "1"
+        limits:
+          nvidia.com/gpu: "1"

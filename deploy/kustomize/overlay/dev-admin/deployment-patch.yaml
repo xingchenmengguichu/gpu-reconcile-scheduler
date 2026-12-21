@@ -1,0 +1,42 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gpu-reconcile-scheduler
+spec:
+  template:
+    spec:
+      containers:
+        - name: extender
+          args:
+            - -config=/etc/gpu-reconcile/config.json
+            - -admin-addr=:9091
+            - -admin-tls-cert=/etc/extender-admin-tls/tls.crt
+            - -admin-tls-key=/etc/extender-admin-tls/tls.key
+          env:
+            - name: EXTENDER_ADMIN_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: gpu-reconcile-scheduler-admin
+                  key: token
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+            - name: admin
+              containerPort: 9091
+              protocol: TCP
+          volumeMounts:
+            - name: admin-tls
+              mountPath: /etc/extender-admin-tls
+              readOnly: true
+            - name: extender-config
+              mountPath: /etc/gpu-reconcile/config.json
+              subPath: config.json
+              readOnly: true
+      volumes:
+        - name: admin-tls
+          secret:
+            secretName: gpu-reconcile-scheduler-admin-tls
+        - name: extender-config
+          configMap:
+            name: gpu-reconcile-scheduler-extender-config

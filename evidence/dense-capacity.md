@@ -27,7 +27,7 @@ The baseline for the gate comparison is the declared-only path: it binds on decl
 Validity and repeatability passed:
 
 - V0: 18 of 27 cells have `gate_started` below 4,750, so the grid reaches a capacity shortfall (the criterion was at least 12).
-- V1: the repeat run is byte-identical. CSV SHA-256: `df9cd530727f7339469e965071ed5847384e670d479a4f4bc913d0c00a2d8ce0`. The raw 27-row CSV is `experiments/dense-capacity/data/dense-capacity.csv`.
+- V1: the repeat run is byte-identical. Both CSV SHA-256: `df9cd530727f7339469e965071ed5847384e670d479a4f4bc913d0c00a2d8ce0`. The frozen 27-row CSV is `experiments/dense-capacity/data/dense-capacity.csv`; the checked-in second-run CSV is `experiments/dense-capacity/data/dense-capacity-repeat.csv`.
 
 All 27 cells. Gate failures are zero in every cell; the ratio is `gate_started / declared_started`.
 
@@ -78,6 +78,12 @@ Reading:
 - **The margin does not change started counts at all in this grid.** For every `(cards, hold)` pair, margin 64 and margin 256 produce identical scored starts (H3a 0/9, H3b 9/9). The gate-started counts are also identical across margins. The 192 MiB per-card difference does not change how many pods fit over the run; it may change placement timing or latency, which this CSV does not record. This is the second grid to find no margin effect on starts, now under a real shortfall.
 - **The shortfall is a 10-30 card transition.** The 10- and 20-card cells start 1,629-3,400 pods; the 30-card cells start 4,863-5,000. The gate and declared paths converge at 30 cards with a 256 or 512 MiB hold.
 
+## Provenance notes
+
+- The frozen base CSV was last updated in commit `386b5bb` (2026-12-17) and is pinned by `TestFrozenCriteria` (SHA-256 `df9cd530727f7339469e965071ed5847384e670d479a4f4bc913d0c00a2d8ce0`). This deterministic simulator CSV has no wall-clock or host-measurement fields.
+- A separate second-run repeat CSV was generated on 2026-12-18 (07:51:04Z-07:51:42Z) with `go run ./experiments/dense-capacity -out experiments/dense-capacity/data/dense-capacity-repeat.csv` on go1.27.5, windows/amd64, Intel64 Family 6 Model 186 Stepping 2, GenuineIntel. It is byte-identical to the frozen base (SHA-256 `df9cd530727f7339469e965071ed5847384e670d479a4f4bc913d0c00a2d8ce0`) and is checked in at `experiments/dense-capacity/data/dense-capacity-repeat.csv` with sidecar `experiments/dense-capacity/data/dense-capacity-repeat.csv.meta.json`. The sidecar (`artifactmeta/v1`, generated 2026-12-18T07:55:16Z) records the artifact hash, command/runner, Go/OS/architecture/CPU, source commit `24aefa128c1cd19f823bce6e499d89ffc6b53cfd`, and `working_tree_state: dirty` because the repeat artifact and accompanying local changes were uncommitted when the sidecar was captured. The frozen base file and its pinned hash were not changed. The CSV has no commit/date/environment columns.
+- Validity check V1 is now covered by the checked-in repeat artifact and `TestRepeatArtifactMatchesFrozen`, in addition to the existing frozen criteria test. The DRA 1.35 raw-log refresh and durable observability raw-log storage remain open under G-101 (see [ADR 0005](../docs/adr/0005-local-gap-scope.md), Accepted).
+
 ## Boundary
 
 - Synthetic and deterministic. No cluster, no GPU, no wall-clock. Declared failures are modeled admission failures, not container crashes.
@@ -91,7 +97,9 @@ Reading:
 
 ```bash
 go run ./experiments/dense-capacity -out experiments/dense-capacity/data/dense-capacity.csv
-go test ./experiments/dense-capacity -run TestFrozenCriteria -v
+go run ./experiments/dense-capacity -out experiments/dense-capacity/data/dense-capacity-repeat.csv
+sha256sum experiments/dense-capacity/data/dense-capacity.csv experiments/dense-capacity/data/dense-capacity-repeat.csv
+go test ./experiments/dense-capacity -run 'TestFrozenCriteria|TestRepeatArtifactMatchesFrozen' -v
 ```
 
-The first command rewrites the 27-row CSV; the second checks the frozen criteria, the shortfall count, and the verdict counts against the committed file.
+The first two commands produce the frozen and repeat 27-row CSVs; the hashes and bytes must match. `TestFrozenCriteria` checks the frozen criteria, the shortfall count, and the verdict counts against the committed base file; `TestRepeatArtifactMatchesFrozen` pins the repeat hash and byte equality without rewriting the base file.

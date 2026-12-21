@@ -1,0 +1,9 @@
+model,arm,reachable_states,transitions,max_depth,violations,verdict
+durable_policy,contract,12,18,4,0,pass
+durable_policy,mutant_drop_policy_on_reopen,15,20,4,3,violation_detected
+evidence_bounds,contract,4,3,2,0,pass
+evidence_bounds,mutant_accept_prestart_evidence,5,4,2,1,violation_detected
+slice_accounting,contract,24,51,6,0,pass
+slice_accounting,mutant_ignore_slice_accounting,36,63,6,12,violation_detected
+activation_window,contract,6,5,3,0,pass
+activation_window,mutant_ignore_activation_window,8,8,3,2,violation_detected

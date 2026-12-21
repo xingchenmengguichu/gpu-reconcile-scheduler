@@ -51,7 +51,7 @@ func TestBackendFencingAndTakeoverAgainstRealEtcd(t *testing.T) {
 
 	ctxA, cancelA := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancelA()
-	a, err := New(ctxA, Config{Endpoints: endpoints, Prefix: prefix, Holder: "replica-a", TTL: 2 * time.Second, OperationTimeout: 5 * time.Second})
+	a, err := New(ctxA, Config{Endpoints: endpoints, Prefix: prefix, Holder: "replica-a", Authority: AuthorityServe, TTL: 2 * time.Second, OperationTimeout: 5 * time.Second})
 	if err != nil {
 		t.Fatalf("New replica-a: %v", err)
 	}
@@ -71,7 +71,7 @@ func TestBackendFencingAndTakeoverAgainstRealEtcd(t *testing.T) {
 
 	// A second replica must not become leader while replica-a owns the election.
 	ctxWait, cancelWait := context.WithTimeout(context.Background(), 1500*time.Millisecond)
-	_, err = New(ctxWait, Config{Endpoints: endpoints, Prefix: prefix, Holder: "replica-b", TTL: 2 * time.Second, OperationTimeout: 5 * time.Second})
+	_, err = New(ctxWait, Config{Endpoints: endpoints, Prefix: prefix, Holder: "replica-b", Authority: AuthorityServe, TTL: 2 * time.Second, OperationTimeout: 5 * time.Second})
 	cancelWait()
 	if err == nil {
 		t.Fatal("replica-b became leader while replica-a was active")
@@ -96,7 +96,7 @@ func TestBackendFencingAndTakeoverAgainstRealEtcd(t *testing.T) {
 
 	ctxB, cancelB := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancelB()
-	b, err := New(ctxB, Config{Endpoints: endpoints, Prefix: prefix, Holder: "replica-b", TTL: 2 * time.Second, OperationTimeout: 5 * time.Second})
+	b, err := New(ctxB, Config{Endpoints: endpoints, Prefix: prefix, Holder: "replica-b", Authority: AuthorityServe, TTL: 2 * time.Second, OperationTimeout: 5 * time.Second})
 	if err != nil {
 		t.Fatalf("New replica-b: %v", err)
 	}
@@ -208,7 +208,7 @@ func TestBackendFencingAndTakeoverAgainstRealEtcd(t *testing.T) {
 	}
 	ctxC, cancelC := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancelC()
-	c, err := New(ctxC, Config{Endpoints: endpoints, Prefix: prefix, Holder: "replica-c", TTL: 2 * time.Second, OperationTimeout: 5 * time.Second})
+	c, err := New(ctxC, Config{Endpoints: endpoints, Prefix: prefix, Holder: "replica-c", Authority: AuthorityServe, TTL: 2 * time.Second, OperationTimeout: 5 * time.Second})
 	if err != nil {
 		t.Fatalf("New replica-c: %v", err)
 	}
@@ -226,5 +226,72 @@ func TestBackendFencingAndTakeoverAgainstRealEtcd(t *testing.T) {
 	}
 	if len(snapC.Leases) != 2 {
 		t.Fatalf("replica-c leases = %d, want 2", len(snapC.Leases))
+	}
+}
+
+func TestBackendConfigRequiresKnownAuthority(t *testing.T) {
+	for _, authority := range []string{"", " ", "other"} {
+		_, err := New(context.Background(), Config{
+			Endpoints: []string{"127.0.0.1:1"}, Prefix: "test-prefix", Holder: "holder", Authority: authority,
+		})
+		if err == nil || !strings.Contains(err.Error(), "authority must be") {
+			t.Fatalf("authority %q accepted: %v", authority, err)
+		}
+	}
+}
+
+func TestBackendRejectsMixedAuthorityAgainstRealEtcd(t *testing.T) {
+	endpoints := testEndpoints(t)
+	prefix := fmt.Sprintf("lease-authority-test-%d", time.Now().UnixNano())
+	adminClient, err := clientv3.New(clientv3.Config{Endpoints: endpoints, DialTimeout: 5 * time.Second})
+	if err != nil {
+		t.Fatalf("admin etcd client: %v", err)
+	}
+	defer func() {
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		_, _ = adminClient.Delete(ctx, prefix+"/", clientv3.WithPrefix())
+		cancel()
+		_ = adminClient.Close()
+	}()
+
+	serveCtx, serveCancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer serveCancel()
+	first, err := New(serveCtx, Config{
+		Endpoints: endpoints, Prefix: prefix, Holder: "serve-a", Authority: AuthorityServe,
+		TTL: 2 * time.Second, OperationTimeout: 5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("New serve authority: %v", err)
+	}
+	if err := first.Close(); err != nil {
+		t.Fatalf("Close first serve backend: %v", err)
+	}
+
+	adapterCtx, adapterCancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer adapterCancel()
+	mixed, err := New(adapterCtx, Config{
+		Endpoints: endpoints, Prefix: prefix, Holder: "adapter-b", Authority: AuthorityAdapter,
+		TTL: 2 * time.Second, OperationTimeout: 5 * time.Second,
+	})
+	if err == nil {
+		_ = mixed.Close()
+		t.Fatal("adapter authority was accepted on a serve-bound prefix")
+	}
+	if !errors.Is(err, lease.ErrFenced) || !strings.Contains(err.Error(), "bound to authority") {
+		t.Fatalf("mixed authority error = %v, want ErrFenced bound-to-authority", err)
+	}
+
+	serveAgainCtx, serveAgainCancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer serveAgainCancel()
+	again, err := New(serveAgainCtx, Config{
+		Endpoints: endpoints, Prefix: prefix, Holder: "serve-c", Authority: AuthorityServe,
+		TTL: 2 * time.Second, OperationTimeout: 5 * time.Second,
+	})
+	if err != nil {
+		t.Fatalf("New serve authority after rejected adapter: %v", err)
+	}
+	defer func() { _ = again.Close() }()
+	if got := again.Term(); got != 2 {
+		t.Fatalf("serve authority term after rejected mixed attempt = %d, want 2", got)
 	}
 }

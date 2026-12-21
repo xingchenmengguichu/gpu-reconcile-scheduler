@@ -11,6 +11,8 @@ import (
 	"math"
 	"os"
 	"time"
+
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/feasibility"
 )
 
 // Config is the root configuration.
@@ -20,11 +22,16 @@ type Config struct {
 	Telemetry TelemetryConfig `json:"telemetry"`
 	Reconcile ReconcileConfig `json:"reconcile"`
 	Scoring   ScoringConfig   `json:"scoring"`
+	Topology  *TopologyConfig `json:"topology,omitempty"`
+	// FormPolicy optionally enforces Card.Form. Empty and "legacy" preserve
+	// the existing aggregate behavior; "strict" opts into exclusive full-card
+	// whole/vgpu leases and fails closed on empty/unknown forms.
+	FormPolicy feasibility.FormPolicy `json:"form_policy,omitempty"`
 }
 
-// ClusterConfig describes the simulated or observed cluster. The reference
-// simulator and exporter use it; the HTTP service receives per-request cards
-// and does not read these fields.
+// ClusterConfig describes the simulated or observed cluster for documentation
+// and offline tooling. The HTTP extender and admission services receive cards
+// per request or from snapshots and do not read these fields at runtime.
 type ClusterConfig struct {
 	Nodes        int   `json:"nodes"`
 	CardsPerNode int   `json:"cards_per_node"`
@@ -83,10 +90,26 @@ func (d Duration) MarshalJSON() ([]byte, error) {
 	return json.Marshal(d.String())
 }
 
-// ReconcileConfig controls the pre-bind gate.
+// ReconcileConfig controls the pre-bind gate. Enabled is read by the extender
+// CLI at startup when -config is passed; runtime changes go through the admin
+// API and are process-local.
 type ReconcileConfig struct {
 	Enabled   bool  `json:"enabled"`
 	MarginMiB int64 `json:"margin_mib"`
+	// DeclaredMaxAgeMillis enables the opt-in declared-channel freshness check
+	// in reconcile.Gate. Zero (default) disables it and preserves legacy results.
+	DeclaredMaxAgeMillis int64 `json:"declared_max_age_millis,omitempty"`
+	// RequireFreshness opts into strict freshness validation: telemetry.max_age
+	// must be positive unless AllowNoMaxAge is set. Default false preserves
+	// legacy behavior where max_age=0 disables the age check.
+	RequireFreshness bool `json:"require_freshness,omitempty"`
+	// AllowNoMaxAge explicitly permits telemetry.max_age=0 under
+	// RequireFreshness. It is an unsafe opt-out and has no effect otherwise.
+	AllowNoMaxAge bool `json:"allow_no_max_age,omitempty"`
+	// RequireSliceAccounting opts into the measured-slice fail-closed check.
+	// Default false preserves legacy result parity for cards without measured
+	// slice occupancy.
+	RequireSliceAccounting bool `json:"require_slice_accounting,omitempty"`
 }
 
 // ScoringConfig controls the soft score.
@@ -94,6 +117,15 @@ type ScoringConfig struct {
 	InterferenceWeight float64 `json:"interference_weight"`
 	GapWeight          float64 `json:"gap_weight"`
 	PackingWeight      float64 `json:"packing_weight"`
+}
+
+// TopologyConfig is the opt-in fragmentation/topology policy surface. It is
+// absent by default; when present with zero weights the legacy scoring path is
+// unchanged. File points at a strict topology JSON declaration.
+type TopologyConfig struct {
+	File                string  `json:"file,omitempty"`
+	FragmentationWeight float64 `json:"fragmentation_weight,omitempty"`
+	TopologyWeight      float64 `json:"topology_weight,omitempty"`
 }
 
 // Default returns the documented defaults.
@@ -148,6 +180,12 @@ func (c Config) Validate() error {
 	if c.Reconcile.MarginMiB < 0 {
 		return fmt.Errorf("config: reconcile.margin_mib must be >= 0")
 	}
+	if c.Reconcile.DeclaredMaxAgeMillis < 0 {
+		return fmt.Errorf("config: reconcile.declared_max_age_millis must be >= 0")
+	}
+	if c.Reconcile.RequireFreshness && !c.Reconcile.AllowNoMaxAge && c.Telemetry.MaxAge <= 0 {
+		return fmt.Errorf("config: reconcile.require_freshness requires telemetry.max_age > 0 unless reconcile.allow_no_max_age is true")
+	}
 	if c.Telemetry.MaxAge < 0 {
 		return fmt.Errorf("config: telemetry.max_age must be >= 0")
 	}
@@ -163,6 +201,17 @@ func (c Config) Validate() error {
 	total := c.Scoring.InterferenceWeight + c.Scoring.GapWeight + c.Scoring.PackingWeight
 	if total <= 0 || math.IsInf(total, 0) {
 		return fmt.Errorf("config: at least one scoring weight must be > 0 and the sum must be finite")
+	}
+	if c.Topology != nil {
+		if !finiteWeight(c.Topology.FragmentationWeight) || !finiteWeight(c.Topology.TopologyWeight) {
+			return fmt.Errorf("config: topology weights must be finite and >= 0")
+		}
+		if math.IsInf(c.Topology.FragmentationWeight+c.Topology.TopologyWeight, 0) {
+			return fmt.Errorf("config: topology weight sum must be finite")
+		}
+	}
+	if err := c.FormPolicy.Validate(); err != nil {
+		return fmt.Errorf("config: form_policy: %w", err)
 	}
 	return nil
 }

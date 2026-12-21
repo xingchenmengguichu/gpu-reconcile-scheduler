@@ -43,6 +43,23 @@ grep -q 'type: Recreate' <<<"$base" || fail "base extender strategy must be Recr
 dev="$(render deploy/kustomize/overlay/dev)"
 grep -q 'namespace: gpu-reconcile-system' <<<"$dev" || fail "dev overlay namespace missing"
 
+admin_overlay="$(render deploy/kustomize/overlay/dev-admin)"
+grep -q -- '-config=/etc/gpu-reconcile/config.json' <<<"$admin_overlay" || fail "admin overlay config flag missing"
+grep -q -- '-admin-addr=:9091' <<<"$admin_overlay" || fail "admin overlay admin listener flag missing"
+grep -q -- '-admin-tls-cert=/etc/extender-admin-tls/tls.crt' <<<"$admin_overlay" || fail "admin overlay TLS cert flag missing"
+grep -q -- '-admin-tls-key=/etc/extender-admin-tls/tls.key' <<<"$admin_overlay" || fail "admin overlay TLS key flag missing"
+grep -q 'name: EXTENDER_ADMIN_TOKEN' <<<"$admin_overlay" || fail "admin overlay admin token env missing"
+grep -q 'name: gpu-reconcile-scheduler-admin' <<<"$admin_overlay" || fail "admin overlay admin token secret missing"
+grep -q 'secretName: gpu-reconcile-scheduler-admin-tls' <<<"$admin_overlay" || fail "admin overlay TLS secret missing"
+grep -q 'name: gpu-reconcile-scheduler-extender-config' <<<"$admin_overlay" || fail "admin overlay config ConfigMap missing"
+grep -q '"config_version": "v1"' <<<"$admin_overlay" || fail "admin overlay config JSON missing"
+grep -q 'containerPort: 9091' <<<"$admin_overlay" || fail "admin overlay admin container port missing"
+grep -q 'port: 9091' <<<"$admin_overlay" || fail "admin overlay admin service port missing"
+grep -q 'app.kubernetes.io/component: extender' <<<"$admin_overlay" || fail "admin overlay extender component label missing"
+if grep -q 'app.kubernetes.io/component: admission' <<<"$admin_overlay"; then
+  fail "admin overlay must not render admission resources"
+fi
+
 admission="$(render deploy/kustomize/overlay/dev-admission)"
 grep -q '/usr/local/bin/gpu-reconcile-scheduler' <<<"$admission" || fail "admission binary command missing"
 grep -q -- '- serve' <<<"$admission" || fail "admission serve subcommand missing"
@@ -89,8 +106,9 @@ tmp="$(mktemp -d ./.kustomize-fixture.XXXXXX)"
 trap 'rm -rf "$tmp"' EXIT
 printf '%s\n' "$base" >"$tmp/base.yaml"
 printf '%s\n' "$dev" >"$tmp/dev.yaml"
+printf '%s\n' "$admin_overlay" >"$tmp/admin.yaml"
 printf '%s\n' "$admission" >"$tmp/admission.yaml"
 printf '%s\n' "$hardened" >"$tmp/hardened.yaml"
-check_security_context "$tmp/base.yaml" "$tmp/dev.yaml" "$tmp/admission.yaml" "$tmp/hardened.yaml"
+check_security_context "$tmp/base.yaml" "$tmp/dev.yaml" "$tmp/admin.yaml" "$tmp/admission.yaml" "$tmp/hardened.yaml"
 
 echo "kustomize: render fixtures passed"

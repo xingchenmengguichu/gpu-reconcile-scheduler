@@ -9,13 +9,16 @@ is the current contract, what is tested, and which work remains owner-gated.
 
 ## Current behavior
 
-`PreFilter` converts the `v1.Pod` once, rejects invalid requests (including DRA
-claims and fractional GPU values), and stores the shared `model.Pod` in
-`CycleState` for `Filter`, `Score`, and `Reserve`. It returns a nil
-`PreFilterResult`, so the framework evaluates all nodes. `Filter` then applies
-the reconciliation gate and hard feasibility checks per node, attaching the
-node-specific failure reason (`stale_telemetry`, `no_cards`,
-`measured_shortfall`, slice or memory failures).
+`PreFilter` converts the `v1.Pod` once, rejects invalid requests (including
+fractional GPU values), and stores the shared `model.Pod` in `CycleState` for
+`Filter`, `Score`, and `Reserve`. Pods that request devices through DRA
+resource claims are treated as unmanaged and pass through so a separate DRA
+path can handle them instead of being globally rejected on the lease path; no
+lease or card capacity is consumed. `PreFilter` returns a nil `PreFilterResult`,
+so the framework evaluates all nodes. `Filter` then applies the reconciliation
+gate and hard feasibility checks per node, attaching the node-specific failure
+reason (`stale_telemetry`, `no_cards`, `measured_shortfall`, slice or memory
+failures).
 
 The adapter accepts static, file, or test card sources through `CardSource`.
 `SnapshotCardSource` reads a single telemetry snapshot file or a directory of
@@ -51,9 +54,9 @@ telemetry outages.
   or Kubernetes informer source is not implemented and is tracked with the
   owner-gated telemetry work (G-16).
 - **Real cluster conformance.** Tagged CI covers conversion, PreFilter
-  validation/cache, snapshot/static sources, DRA/fractional rejection, and the
-  reserve/bind/unreserve lifecycle with fakes. No real kube-scheduler cluster
-  run or device enforcement is claimed (G-30).
+  validation/cache, snapshot/static sources, DRA-claim pass-through/fractional
+  rejection, and the reserve/bind/unreserve lifecycle with fakes. No real
+  kube-scheduler cluster run or device enforcement is claimed (G-30).
 - **No node pruning / `PreFilterExtensions`.** Deferred by this record (G-29);
   revisit only with the design and conformance evidence above.
 

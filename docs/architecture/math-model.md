@@ -1,12 +1,18 @@
 # Mathematical model of the active core
 
-> Status: formal model for the active repository ｜ last updated: 2026-12-17.
+> Status: formal model for the active repository ｜ last updated: 2026-12-21.
 >
 > This page defines the notation and the properties that the active code claims.
 > It describes `pkg/reconcile`, `pkg/feasibility`, `pkg/scoring`, `pkg/lease`,
-> `pkg/execute`, `pkg/ledger`, `pkg/gang`, and the DRA generation rule. It does
-> not import the archived repository's formulas as active behavior; where an
-> archive method is relevant it is marked as a migration target.
+> `pkg/execute`, `pkg/ledger`, `pkg/gang`, the DRA generation rule, and the
+> opt-in `pkg/topology` model. It does not import the archived repository's
+> formulas as active behavior; where an archive method is relevant it is marked
+> as a migration target.
+>
+> The full state transition model, contract properties C1–C5, proof sketches,
+> assumptions, and code/evidence mapping are in [formal-contract.md](formal-contract.md).
+> This page remains the concise predicate/derivation reference; if the two ever
+> disagree, the mapping in formal-contract.md and the code/tests are authoritative.
 
 ## 1. Notation
 
@@ -21,14 +27,17 @@
 | \(U_c\) | Measured used memory (MiB) | `Card.MeasuredUsedMiB` |
 | \(U^s_c\) | Measured used memory by sensitive pods | `Card.SensitiveUsedMiB` |
 | \(t_c\) | Measurement timestamp (ms) | `Card.MeasuredAtMillis` |
+| \(t^D_c\) | Optional declared-view sample timestamp (ms) | `Card.DeclaredSampledAtMillis` |
 | \(z_c\) | Stale flag | `Card.Stale` |
 | \(p\) | A scheduling request | `model.Pod` |
 | \(s_p\) | Requested slices | `Pod.Slices` |
 | \(m_p\) | Requested memory (MiB) | `Pod.MemoryMiB` |
 | \(\mu\) | Reconciliation margin (MiB) | `reconcile.Gate.MarginMiB` |
 | \(A\) | Maximum sample age (ms) | `reconcile.Gate.MaxAgeMillis` |
+| \(A_D\) | Optional maximum declared-view sample age (ms; 0 disables) | `reconcile.Gate.DeclaredMaxAgeMillis` |
 | \(t\) | Decision clock (ms) | `reconcile.Gate.NowMillis` |
 | \(L\) | A lease | `model.Lease` |
+| \(\alpha_L\) | Lease activation timestamp (ms, optional) | lease activation timestamp |
 
 Free slices are \(S_c - u_c\) (`Card.FreeSlices`); the declared-versus-measured
 gap is \(D_c - R_c\) (`Card.GapMiB`).
@@ -43,7 +52,9 @@ With the gate enabled, a card is admitted only when
 G(p,c) \iff
 \neg z_c \;\land\;
 \neg(t > 0 \land t_c > t) \;\land\;
-\bigl(A = 0 \lor (t_c > 0 \land t - t_c \le A)\bigr)
+\bigl(A = 0 \lor (t > 0 \land t_c > 0 \land t - t_c \le A)\bigr)
+\;\land\;
+\bigl(A_D = 0 \lor (t > 0 \land t^D_c > 0 \land t^D_c \le t \land t - t^D_c \le A_D)\bigr)
 \;\land\; R_c - \mu \ge m_p .
 \]
 
@@ -51,9 +62,18 @@ The future-sample rejection is independent of \(A\): a positive clock \(t\)
 with \(t_c > t\) is stale even when the age check is disabled (\(A=0\)). The
 age disjunction only governs how old a non-future sample may be. The
 implementation also rejects negative requests or margin, and treats a sample
-timestamp in the future as stale (`pkg/reconcile/reconcile.go:30-55`).
-`Disabled` bypasses every check; it is an explicit operator override, not the
-default path.
+timestamp in the future as stale (`pkg/reconcile/reconcile.go`). The
+declared-view freshness check is **opt-in** (`A_D=0` by default, preserving all
+legacy results); when enabled, a missing, zero, future, or older declared
+timestamp is rejected as `declared_stale` (`DeclaredSampledAtMillis`,
+`DeclaredMaxAgeMillis`). Declared and measured timestamps are independent and
+neither is synthesized from the other. `Disabled` bypasses every check; it is
+an explicit operator override, not the default path. Collector sample timestamps
+come from an explicit option or a conservative collection timestamp rather than
+a later parse clock, so slow conversion cannot make a sample appear fresher
+than it is; a future timestamp is rejected by ingestion and gate policy. The
+trust check fails closed on negative clock/configuration inputs rather than
+treating them as disabled.
 
 **Input domain and overflow.** The predicates are stated over non-negative
 memory and slice quantities. The gate rejects negative requests and margin
@@ -70,7 +90,25 @@ memory is checked by feasibility; an opt-in cross-channel consistency library
 exists in `pkg/trust` (`evidence/trust-check.md`) but is not called by the
 default gate or extender. The phrase "compare declared and measured before
 bind" therefore means the conjunction of the gate and feasibility, not an
-equality test between the two channels.
+equality test between the two channels. C1 is explicitly a measured-memory
+gate plus declared-slice feasibility by default: hidden slice occupancy is
+outside the default predicate (an explicit A3 fail-open boundary). Cards may
+optionally carry measured-slice fields; the opt-in `RequireSliceAccounting`
+check fails closed on unknown, malformed, hidden/over-capacity slice
+occupancy. The opt-in `RequireFreshActivation` revalidates the gate and
+feasibility again at activation time; strict freshness configuration and the
+C1/C5 refinements are recorded in [formal-contract.md](formal-contract.md),
+[ADR 0020](../adr/0020-contract-enforcement-refinements-and-model-v2.md), and
+[ADR 0021](../adr/0021-strict-enforcement-production-integration.md). ADR 0021
+lands the production integration of durable sticky terminal evidence with a
+lifetime lower bound, activation-window enforcement, the opt-in measured-slice
+channel, and strict two-phase terminal evidence, with local deterministic
+evidence in [lease-identity](../../evidence/lease-identity.md),
+[slice-accounting](../../evidence/slice-accounting.md),
+[strict-hard-end](../../evidence/strict-hard-end.md),
+[controller-progress](../../evidence/controller-progress.md), and
+[contract-model-v3](../../evidence/contract-model-v3.md); real telemetry and
+provider boundaries remain owner-gated.
 
 **Declared-channel fallback.** When no allocator-supplied declared view is
 configured (`-declared-file`), the collector defaults the declared channel to
@@ -90,6 +128,18 @@ F(p,c) \iff
 `pkg/feasibility` returns the first failing reason and does not check sample
 age; the gate owns the age check. A placement is admitted by the core only
 when \(G(p,c) \land F(p,c)\).
+
+With opt-in `FormPolicy=strict`, \(F\) is conjoined with the card-form
+predicate: `timeslice` keeps the inequality above; `whole` and `vgpu` require
+a positive-capacity empty card with \(u_c=0\) and \(D_c=M_c\), and the pod must
+reserve all card slices \(s_p=S_c\) with a positive memory request
+\(0 < m_p \le M_c\), so a whole/vGPU card can host at most one full-card lease
+while the request can still fit real usable capacity under the normal gate
+margin, freshness, and measured-free check. Empty or unknown forms fail with
+reason `form_policy`. The zero/`legacy` policy adds no constraint and preserves
+the original predicate. The earlier strict equality \(m_p=M_c\), which
+conflicted with the default margin, is replaced by this slice-reservation
+rule (ADR 0010).
 
 ### 2.3 Monotonicity
 
@@ -116,15 +166,16 @@ I(p,c) =
 \]
 
 \[
-G(p,c) = 100\left(1 - \dfrac{D_c - R_c}{M_c}\right), \qquad
+\mathrm{Gap}(p,c) = 100\left(1 - \dfrac{D_c - R_c}{M_c}\right), \qquad
 P(p,c) = 100\,\dfrac{u_c + s_p}{S_c},
 \]
 
-and
+(the scoring gap term is written \(\mathrm{Gap}\) to avoid colliding with the
+admission predicate \(G\)) and
 
 \[
 \mathrm{score}(p,c) = \operatorname{clamp}_{[0,100]}
-\left(\frac{w_I I(p,c) + w_G G(p,c) + w_P P(p,c)}{W}\right).
+\left(\frac{w_I I(p,c) + w_G \mathrm{Gap}(p,c) + w_P P(p,c)}{W}\right).
 \]
 
 All three terms are clamped to \([0,100]\). An infeasible card, a negative
@@ -136,22 +187,51 @@ probability and not a calibrated utility; the weights are policy inputs.
 
 States: `pending`, `active`, `released`, `expired`, `failed`.
 
+The contract-level properties (C1 binding safety, C2 allocation
+non-reinterpretation, C3 terminal occupancy/conservation, C4 conditional
+liveness, C5 reservation windows), proof sketches, assumptions, and failure
+modes are collected in [formal-contract.md](formal-contract.md). Reservation
+window semantics are implemented in `pkg/placement/window.go` and summarized in
+C5; this section retains the predicate-level lifecycle invariants below.
+
 Allowed transitions:
 
 - `Reserve`: new `pending` lease; `Acquire`: new `active` lease.
 - `Activate`: `pending → active`; `ActivateAll`: atomic group transition.
-- `Release` / `Claim`: a live lease (`pending` or `active`) to a terminal state.
-- `Reclaim`: a live lease idle for at least \(\Delta\) becomes `expired`.
+- `Release` / `Claim`: a live lease (`pending` or `active`) to a terminal state;
+  the legacy path allows raw active completion/abort/eviction without
+  evidence, while the opt-in strict path requires complete Pod-gone and
+  device-release evidence for an active lease.
+- `Reclaim`: a live lease idle for at least \(\Delta\) becomes `expired`;
+  opt-in strict mode skips active leases in reclaim.
 - No terminal state transitions again.
+
+**Snapshot overlay and activation.** Pending leases always overlay a card
+snapshot. An active lease overlays a sample when its activation timestamp
+\(\alpha_L\) (when present) is at or after the sample timestamp \(t_c\);
+direct-acquire active leases and legacy restored leases without an activation
+timestamp fall back to `StartMillis`, and a same-millisecond timestamp is
+treated conservatively as post-sample. A lease reserved before the sample but
+activated after the sample through PreBind therefore remains in the capacity
+overlay instead of disappearing when it changes from pending to active. This
+shared predicate is used by admission effective-card accounting, restore
+paths, and the adapter's local/remote effective-card view. Old journals
+without the activation field remain readable and use the start fallback.
 
 Invariants:
 
 1. **Single terminal exit.** A lease has at most one transition into a terminal
-   state; `Claim` is the single-owner primitive for capacity release.
+   state; `Claim` is the single-owner primitive for capacity release. In the
+   legacy compatibility path raw `Complete`/`Abort`/`Evict` callers can release
+   active occupancy without evidence; the opt-in strict path
+   (`RequireTerminalEvidence`, `*WithEvidence`, `preempt.TwoPhaseEviction`)
+   requires Pod-gone plus device-release evidence with a valid non-future
+   timestamp, rejects missing/invalid evidence, and leaves capacity committed.
 2. **Capacity conservation.** For a card, the sum of slices and memory of live
    leases must not exceed its capacity when the directory and lease store are
    reconciled. The directory's `TryBind` is the atomic gate; `Executor.Reclaim`
-   returns capacity for the leases it expires exactly once. `Executor.Bind`,
+   returns capacity for the leases it expires exactly once and, in strict
+   mode, skips active leases. `Executor.Bind`,
    `Executor.Reserve`, and `Tx.Bind` validate create preconditions (pod ID,
    non-negative slices, memory, priority, and deadline) before `TryBind` and
    roll the directory reservation back if lease creation returns a zero lease;
@@ -177,6 +257,15 @@ Invariants:
    card and actual leases, and restores the lease snapshot and directory
    capacity if an eviction or bind fails. Transaction counters and events are
    buffered and flushed only when the transaction succeeds.
+   Optional victim `Never` protection is never selected; `BestEffort` victims
+   sort after normal victims and are used only when normal victims cannot close
+   the deficit; a positive `MinRuntimeMillis` requires a valid clock and skips
+   victims with `NowMillis - StartMillis < MinRuntimeMillis`. Zero/unset fields
+   preserve the legacy ordering and selection exactly (ADR 0006). With the
+   opt-in `preempt.TwoPhaseEviction` coordinator, submitted victims remain
+   draining and their capacity stays committed until both Pod-gone and
+   device-release observations are recorded; rollback never resurrects a
+   remotely evicted victim.
 
 Same-host shared-journal writers serialize through the advisory lock and the
 monotonic revision check: `Admit` reloads under the lock and writes only an
@@ -214,8 +303,23 @@ counts \(n_i\), let \(N = \sum_i n_i\). The cumulative deficit is
 
 `Ledger.Allocate` assigns each slot greedily to the tenant with the largest
 deficit among tenants with remaining demand, in index order on ties
-(`pkg/ledger/ledger.go:36-75`). The non-cumulative mode uses the previous
-round's counts instead of cumulative counts.
+(`pkg/ledger/allocate.go`). The non-cumulative mode uses the previous round's
+counts instead of cumulative counts; its deficits are fixed for the round, so
+a deterministic max-heap serves each selected tenant's demand in one batch
+instead of rescanning per slot.
+
+For cumulative mode the implementation uses a deterministic tournament
+priority queue over the current deficits (a max-heap equivalent): each node
+stores the winning tenant at the current total count \(N\) and the next integer
+\(N\) at which that winner could change. Updating the selected tenant repairs
+one path in \(O(\log T)\), and crossing certificates refresh lazily only when
+the total-count clock reaches them. The queue is used within a precision guard
+on target magnitudes and total counts; equal finite targets use an exact
+min-heap on running totals, while non-finite targets, extreme target magnitudes,
+or extreme counts fall back to the original linear-scan allocation so its
+rounding, `NaN`/`-Inf` eligibility, tie-break, and overflow behavior are
+preserved exactly. The fast paths are deterministic and preserve the strict
+`>` scan order and lower-index tie-break.
 
 The reported deviation is
 
@@ -223,12 +327,19 @@ The reported deviation is
 \mathrm{dev} = \max_i \left|\frac{100 n_i}{N} - \pi_i\right|.
 \]
 
-The greedy rule is deterministic and \(O(KT)\) for \(K\) slots and \(T\) tenants.
-It is not an optimal apportionment rule; the active demo pins its behavior.
+The non-cumulative max-heap path is \(O(T + R \log T)\) time for \(R \le \min(T,K)\)
+served tenants and \(O(T)\) memory. The cumulative tournament queue is
+amortized \(O((K+T)\log T)\) for allowed targets/counts, with \(O(T)\) memory
+and an exact \(O(KT)\) fallback on pathological inputs; equal targets use
+\(O(K \log T)\) via the running-total min-heap. The rule is not an optimal
+apportionment rule; the active demo pins its behavior.
 `ledger.ValidateTargets` rejects empty, non-finite, negative, or non-100-summing
 targets within a \(10^{-6}\) tolerance; `ledger.New` preserves its historical
 no-error signature, so callers accepting untrusted targets must call the
-validator first. The ledger library is not wired into the scheduling path.
+validator first. The weighted `ServiceLedger` prunes decayed or negligible
+tenant entries to keep long-lived state bounded while preserving ordering and
+weights for active tenants and its disabled behavior. The ledger library is
+not wired into the scheduling path.
 
 In the replay fairness views (`stale_pp`, `cumulative_pp`, and the
 `ledger-wiring` `active_share_dev_pp`), \(\pi_i\) is derived from the tenant
@@ -291,10 +402,14 @@ S_k = \max(0, S_{k-1} + g_k - \kappa), \qquad \text{alarm when } S_k \ge h,
 \]
 
 where \(g_k\) is the observed gap sample, \(\kappa\) a reference level, and
-\(h\) the alarm threshold. Its archived negative boundaries (no single threshold
-wins every noise profile; long gaps can still false-positive) must be carried
-with any use; the active library is tested in `pkg/reconcile/cusum_test.go`
-but is not wired into the default gate or the comparison matrix.
+\(h\) the alarm threshold. Its configuration is validated: unknown modes,
+negative or non-finite thresholds/reference values, and invalid warmup values
+fail closed. Gaps at or below `SoftMiB` take the fixed-gate pass outcome in
+both hysteresis and baseline modes rather than raising a CUSUM alarm. Its
+archived negative boundaries (no single threshold wins every noise profile;
+long gaps can still false-positive) must be carried with any use; the active
+library is tested in `pkg/reconcile/cusum_test.go` but is not wired into the
+default gate or the comparison matrix.
 
 ## 8. DRA generation rule
 
@@ -303,7 +418,11 @@ against. Replacing the device set raises the pool generation and marks claims
 against the old generation stale. The allocator owns the pool generation; the
 publisher mirrors it and changes it only through `ReplacePool`
 (`plugins/dra-driver/internal/driver/publisher.go`). A claim is valid only when
-its device, pool, and generation all match the current pool.
+its device, pool, and generation all match the current pool. Pool refresh and
+replacement paths revalidate prepared claims and their recorded generations
+and fail closed on stale, mixed, or unknown generations; a stale claim stays
+non-allocatable and requires kubelet unprepare and re-prepare rather than being
+revived by a refresh.
 
 ## 9. Complexity
 
@@ -311,21 +430,93 @@ its device, pool, and generation all match the current pool.
 |---|---|---|
 | `Directory.Snapshot` | \(O(C)\) copy with cached ID order (done) | — |
 | `replay.try` | snapshot per attempt without a redundant candidate sort (done) | avoid snapshot per attempt if profiling requires it |
-| `Ledger.Allocate` | \(O(KT)\) rescan per slot | max-heap \(O((K+T)\log T)\) with fixed tie-break |
+| `Ledger.Allocate` | non-cumulative max-heap batching \(O(T + R\log T)\); cumulative tournament priority queue amortized \(O((K+T)\log T)\) with exact \(O(KT)\) fallback outside the precision guard; equal-target min-heap \(O(K\log T)\) | further batching of consecutive cumulative wins only if profiling requires it |
 | `gang.PlanPlacements` | \(O(n_p n_c + n_p\log n_p)\) for \(n_p\) pods and \(n_c\) cards | indexing only if a workload requires it |
 | `execute.IdleCUSUM` | amortized \(O(1 + (L+S)/256)\) per observe (a full `pruneLocked` scans \(L\) leases and \(S\) tracked states every 256 observations); bounded score | no service wiring or SM source yet |
 | `evaluate.Recorder.Record` | \(O(1)\) ring write after the 1024-event buffer fills; `Events` copies up to 1024 events in chronological order | — |
 | `lease.Journal.Save` | \(O(L)\) full JSON rewrite per admission | append/compaction if the lease count grows |
 | `dra.Allocator.Allocate` | \(O(V \log V)\) candidate build/sort | index only if profiling requires it |
+| `topology.Rank` (opt-in) | \(O(C \log C + CP)\) for \(C\) candidates and \(P\) peers, bounded by \(CP \le 10^7\) | no index unless a caller requires it |
+| `scheduling.Policy.Score` (opt-in) | base parity path when weights are zero; analysis \(O(C + \text{cards})\) plus policy sort \(O(C \log C)\) when enabled | no index unless a caller requires it |
+| `partitionlayout.PlanRepartition` (planner-only) | bounded subset search over eligible candidates, ≤ `MaxRepartitionCandidates=20` and `MaxSearchSteps=1<<20`; fail-closed beyond limits | exact search only for small layouts; no runtime device integration |
 
 The planned column is not a claim about current performance; it is the target
 of the optimization batch, which must preserve deterministic outputs and be
 measured with benchmarks.
 
-## 10. Reproduce
+## 10. Opt-in topology model
+
+`pkg/topology` is a standalone, dependency-free library. The active gate,
+feasibility check, scorer, plugin, extender, and partition planner do not call
+it, so it changes no default placement or score result.
+
+A caller declares endpoints with bounded `Node`, `Switch`, `Rack`, and `Domain`
+labels plus explicit undirected `pcie` or `nvlink` links. `New` validates
+non-empty bounded labels, tree consistency (one node maps to one
+switch/rack/domain; one switch to one rack/domain; one rack to one domain),
+unique endpoint IDs, known link endpoints, no self-links, and at most one link
+per pair. Empty or invalid specs and oversized inputs fail closed; the zero
+value has no topology and every query fails closed.
+
+For endpoints \(a,b\), hierarchy distance \(d(a,b) \in \{0,1,2,3,4\}\) is the
+first differing boundary: same node (0), same switch (1), same rack (2), same
+domain (3), different domain (4). For a non-empty peer set \(Q\), each peer
+\(q\) contributes:
+
+- locality \(L_q = 1000(4-d(a,q))/4\);
+- fault-domain spread \(F_q = 1000\) when `Domain(a) != Domain(q)`, else 0;
+- bandwidth tier \(B_q = 1000\) for an explicit NVLink link, \(500\) for PCIe,
+  and \(0\) when no direct link is declared (no hardware tier is assumed).
+
+With integer weights \(w_L,w_F,w_B \in [0,10^6]\), not all zero, and integer
+floor averages \(\bar L,\bar F,\bar B\), `Rank` returns
+
+\[
+\mathrm{score}(a) = \left\lfloor
+\frac{w_L \bar L + w_F \bar F + w_B \bar B}{w_L+w_F+w_B}
+\right\rfloor \in [0,1000].
+\]
+
+All arithmetic is int64; no floating-point value is used. Candidates must exist
+in the topology and satisfy the exact-match/wildcard `Constraint`; missing
+candidates are excluded, while an unknown peer, invalid constraint, invalid
+weights, duplicate IDs, or limit overflow returns an error. Results are ordered
+by score descending then card ID ascending; with no peers every candidate
+scores 0 and the card-ID tie-break decides. The input bounds are 10,000
+endpoints, candidates, and peers; 100,000 links; 128-byte labels; and at most
+\(10^7\) candidate-peer pairs per rank. This is a local logical model, not
+fabric discovery, bandwidth measurement, collective-communication awareness,
+or real-cluster validation.
+
+`pkg/topology` also exposes deterministic aggregate-capacity proxies over a
+card inventory and the declared hierarchy (`AnalyzePlacement(s)`): post-placement
+residual slice/memory ratios on the card and node/switch/rack/domain, plus a
+stranded-memory proxy for residual blocks too small to fit the same pod shape.
+These are coarse capacity proxies, not allocation-hole maps or hardware
+measurements. `pkg/scheduling.Policy` blends the legacy base score \(B \in
+[0,100]\) with normalized fragmentation \(F\) and topology headroom \(T\) only
+when explicit weights \(w_F,w_T\) are positive:
+
+\[
+\mathrm{score} = \operatorname{clamp}_{0,100}\left(
+\frac{w_b B + w_F F + w_T T}{w_b + w_F + w_T}\right)\quad (w_b>0),
+\qquad
+\frac{w_F F + w_T T}{w_F + w_T}\quad (w_b=0),
+\]
+
+where \(w_b\) is the base scoring weight total. When both opt-in weights are
+zero or absent, the legacy scorer path is used unchanged (exact scores and
+card-ID tie-break) and topology is not consulted; invalid weights or missing
+topology mappings fail closed. Topology JSON loading is strict (unknown,
+duplicate, or trailing input rejected), and no implicit peer/group or hardware
+inference is performed.
+
+## 11. Reproduce
 
 ```bash
-go test ./pkg/reconcile ./pkg/feasibility ./pkg/scoring ./pkg/lease ./pkg/execute ./pkg/ledger ./pkg/gang
+go test ./pkg/reconcile ./pkg/feasibility ./pkg/scoring ./pkg/lease ./pkg/execute ./pkg/ledger ./pkg/gang ./pkg/topology
 go test ./pkg/reconcile -run TestGateMonotoneInMarginAndMeasuredFree -v
 go test ./pkg/ledger -run TestDeviationMatchesDefinition -v
+go test ./pkg/topology -run TestRankExactScoresSinglePeer -v
+go test ./pkg/topology -bench BenchmarkRank -run '^$'
 ```

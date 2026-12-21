@@ -1,0 +1,74 @@
+# Four concurrent GPU pods. The device plugin advertises four time-slicing
+# replicas for the single physical card, so the default k3s scheduler can bind
+# all four; kubelet hands each pod the same physical GPU.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: ts-gpu-0
+  labels:
+    app: timeslicing-smoke
+spec:
+  restartPolicy: Never
+  containers:
+    - name: app
+      image: CUDA_IMAGE_PLACEHOLDER
+      command: ["sh", "-c", "nvidia-smi -L; sleep 60"]
+      resources:
+        requests:
+          nvidia.com/gpu: "1"
+        limits:
+          nvidia.com/gpu: "1"
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: ts-gpu-1
+  labels:
+    app: timeslicing-smoke
+spec:
+  restartPolicy: Never
+  containers:
+    - name: app
+      image: CUDA_IMAGE_PLACEHOLDER
+      command: ["sh", "-c", "nvidia-smi -L; sleep 60"]
+      resources:
+        requests:
+          nvidia.com/gpu: "1"
+        limits:
+          nvidia.com/gpu: "1"
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: ts-gpu-2
+  labels:
+    app: timeslicing-smoke
+spec:
+  restartPolicy: Never
+  containers:
+    - name: app
+      image: CUDA_IMAGE_PLACEHOLDER
+      command: ["sh", "-c", "nvidia-smi -L; sleep 60"]
+      resources:
+        requests:
+          nvidia.com/gpu: "1"
+        limits:
+          nvidia.com/gpu: "1"
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: ts-gpu-3
+  labels:
+    app: timeslicing-smoke
+spec:
+  restartPolicy: Never
+  containers:
+    - name: app
+      image: CUDA_IMAGE_PLACEHOLDER
+      command: ["sh", "-c", "nvidia-smi -L; sleep 60"]
+      resources:
+        requests:
+          nvidia.com/gpu: "1"
+        limits:
+          nvidia.com/gpu: "1"

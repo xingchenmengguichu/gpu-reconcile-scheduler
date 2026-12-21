@@ -5,18 +5,21 @@ import (
 	"crypto/subtle"
 	"embed"
 	"encoding/hex"
-	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/metrics"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/runtimeconfig"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/strictjson"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/telemetry"
 )
 
@@ -26,6 +29,7 @@ var uiFS embed.FS
 const (
 	maxAdminBodyBytes     = 64 * 1024
 	maxTelemetryBodyBytes = 16 << 20
+	maxOverviewErrorBytes = 240
 )
 
 // AdminMux returns the operator endpoints with one admin bearer token. It is
@@ -42,6 +46,7 @@ func (h *Handler) AdminMuxWithIngestToken(adminToken, ingestToken string) http.H
 	mux := http.NewServeMux()
 	mux.HandleFunc("/admin/config", h.adminAuth([]string{adminToken}, h.adminConfig))
 	mux.HandleFunc("/admin/audit", h.adminAuth([]string{adminToken}, h.adminAudit))
+	mux.HandleFunc("/admin/overview", h.adminAuth([]string{adminToken}, h.adminOverview))
 	ingestTokens := []string{adminToken}
 	if ingestToken != "" {
 		ingestTokens = append(ingestTokens, ingestToken)
@@ -53,8 +58,16 @@ func (h *Handler) AdminMuxWithIngestToken(adminToken, ingestToken string) http.H
 	return mux
 }
 
+func setAdminSecurityHeaders(w http.ResponseWriter) {
+	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+}
+
 func (h *Handler) adminAuth(tokens []string, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
+		setAdminSecurityHeaders(w)
 		got := r.Header.Get("Authorization")
 		matched := 0
 		for _, token := range tokens {
@@ -68,7 +81,6 @@ func (h *Handler) adminAuth(tokens []string, next http.HandlerFunc) http.Handler
 			http.Error(w, "unauthorized", http.StatusUnauthorized)
 			return
 		}
-		w.Header().Set("Cache-Control", "no-store")
 		next(w, r)
 	}
 }
@@ -76,25 +88,253 @@ func (h *Handler) adminAuth(tokens []string, next http.HandlerFunc) http.Handler
 func (h *Handler) adminConfig(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet:
-		writeJSON(w, h.store.Snapshot())
+		state := h.store.Snapshot()
+		w.Header().Set("ETag", `"`+strconv.FormatInt(state.Revision, 10)+`"`)
+		writeJSON(w, state)
 	case http.MethodPut:
+		expected, err := parseIfMatch(r.Header.Get("If-Match"))
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
 		var patch runtimeconfig.Patch
 		if err := decodeAdminJSON(w, r, maxAdminBodyBytes, &patch); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
+		if h.requireFreshness {
+			enabled := h.store.Snapshot().ReconcileEnabled
+			if patch.ReconcileEnabled != nil {
+				enabled = *patch.ReconcileEnabled
+			}
+			if !enabled {
+				http.Error(w, "strict freshness requires reconcile enabled; refusing to disable the gate", http.StatusBadRequest)
+				return
+			}
+		}
 		actor := "admin"
-		state, err := h.store.Update(patch, actor, time.Now().UnixMilli())
+		if principal, ok := AdminPrincipalFromContext(r.Context()); ok {
+			actor = principal.Name
+		}
+		state, err := h.store.UpdateWithOptions(patch, actor, time.Now().UnixMilli(), runtimeconfig.UpdateOptions{
+			ExpectedRevision: expected,
+			Reason:           r.Header.Get("X-Audit-Reason"),
+		})
 		if err != nil {
+			if errors.Is(err, runtimeconfig.ErrRevisionConflict) {
+				current := h.store.Snapshot()
+				w.Header().Set("ETag", `"`+strconv.FormatInt(current.Revision, 10)+`"`)
+				http.Error(w, err.Error(), http.StatusConflict)
+				return
+			}
+			if errors.Is(err, runtimeconfig.ErrPersistence) {
+				http.Error(w, "runtime configuration persistence failed", http.StatusInternalServerError)
+				return
+			}
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
 		h.publishConfigMetrics(state)
+		w.Header().Set("ETag", `"`+strconv.FormatInt(state.Revision, 10)+`"`)
 		writeJSON(w, state)
 	default:
 		w.Header().Set("Allow", "GET, PUT")
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 	}
+}
+
+// parseIfMatch accepts an optional revision precondition in ETag form
+// ("3", W/"3", or 3). An empty header or "*" means no revision check.
+func parseIfMatch(header string) (*int64, error) {
+	header = strings.TrimSpace(header)
+	if header == "" || header == "*" {
+		return nil, nil
+	}
+	value := strings.TrimPrefix(header, "W/")
+	if len(value) >= 2 && value[0] == '"' && value[len(value)-1] == '"' {
+		value = value[1 : len(value)-1]
+	}
+	revision, err := strconv.ParseInt(strings.TrimSpace(value), 10, 64)
+	if err != nil || revision < 0 {
+		return nil, fmt.Errorf("invalid If-Match revision %q", header)
+	}
+	return &revision, nil
+}
+
+// overviewResponse is the read-only operator status payload. It contains only
+// effective runtime settings and load state; it never includes tokens.
+type overviewResponse struct {
+	Config         runtimeconfig.State `json:"config"`
+	Revision       int64               `json:"revision"`
+	ProcessLocal   bool                `json:"process_local"`
+	Persistence    string              `json:"persistence"`
+	Health         overviewHealth      `json:"health"`
+	Readiness      overviewReadiness   `json:"readiness"`
+	Telemetry      overviewTelemetry   `json:"telemetry"`
+	Inventory      overviewInventory   `json:"inventory"`
+	TopologyPolicy any                 `json:"topology_policy,omitempty"`
+	FormPolicy     string              `json:"form_policy"`
+	Access         overviewAccess      `json:"access"`
+	Flow           *flowOverview       `json:"flow,omitempty"`
+}
+
+// overviewAccess reports the authenticated caller's static role. It contains
+// no identity token or credential material.
+type overviewAccess struct {
+	Role     string `json:"role"`
+	CanWrite bool   `json:"can_write"`
+}
+
+type overviewHealth struct {
+	Status string `json:"status"`
+}
+
+type overviewReadiness struct {
+	Ready  bool   `json:"ready"`
+	State  string `json:"state"`
+	Reason string `json:"reason,omitempty"`
+}
+
+type overviewTelemetry struct {
+	Configured bool   `json:"configured"`
+	State      string `json:"state"`
+	Source     string `json:"source"`
+	AgeMillis  *int64 `json:"age_ms,omitempty"`
+	FreshCards int    `json:"fresh_cards"`
+	StaleCards int    `json:"stale_cards"`
+	LastError  string `json:"last_error,omitempty"`
+}
+
+type overviewInventory struct {
+	Configured bool   `json:"configured"`
+	State      string `json:"state"`
+	Pods       int    `json:"pods"`
+	LastError  string `json:"last_error,omitempty"`
+}
+
+func (h *Handler) adminOverview(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet {
+		w.Header().Set("Allow", http.MethodGet)
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	state := h.store.Snapshot()
+	now := time.Now().UnixMilli()
+	role := AdminRoleAdmin
+	if principal, ok := AdminPrincipalFromContext(r.Context()); ok {
+		role = principal.Role
+	}
+	processLocal := true
+	persistence := "process-local; resets on restart"
+	if h.store.FileBacked() {
+		processLocal = false
+		persistence = "file-backed; same-host advisory lock + revision check; not replicated across replicas"
+	}
+	overview := overviewResponse{
+		Config:         state,
+		Revision:       state.Revision,
+		ProcessLocal:   processLocal,
+		Persistence:    persistence,
+		Health:         overviewHealth{Status: "ok"},
+		Telemetry:      overviewTelemetry{State: "disabled", Source: "none"},
+		Inventory:      overviewInventory{Configured: h.inventoryPath != "", State: "disabled"},
+		TopologyPolicy: h.topologyPolicy,
+		FormPolicy:     h.formPolicyName(),
+		Access: overviewAccess{
+			Role:     string(role),
+			CanWrite: adminRoleAllows(role, adminPermissionWriteConfig),
+		},
+	}
+
+	ready := true
+	reason := ""
+	var overviewCards []model.Card
+	switch {
+	case h.snapshotPath != "" && h.snapshotDir != "":
+		ready = false
+		reason = "telemetry snapshot and directory are both configured"
+		overview.Telemetry.Configured = true
+		overview.Telemetry.State = "error"
+		overview.Telemetry.Source = "ambiguous"
+		overview.Telemetry.LastError = reason
+	case h.snapshotPath != "":
+		overview.Telemetry.Configured = true
+		overview.Telemetry.Source = "snapshot"
+	case h.snapshotDir != "":
+		overview.Telemetry.Configured = true
+		overview.Telemetry.Source = "directory"
+	}
+	if !overview.Telemetry.Configured {
+		if h.requireTelemetry {
+			ready = false
+			reason = "no telemetry source configured"
+		}
+	} else if ready {
+		cards, err := h.standardCards()
+		if err != nil {
+			ready = false
+			reason = err.Error()
+			overview.Telemetry.State = "error"
+			overview.Telemetry.LastError = boundedOverviewError(err.Error())
+		} else {
+			overview.Telemetry.State = "ok"
+			overviewCards = cards
+			gate := h.standardGate()
+			var newest int64
+			for _, card := range cards {
+				if cardStaleForGate(card, gate) {
+					overview.Telemetry.StaleCards++
+				} else {
+					overview.Telemetry.FreshCards++
+				}
+				if card.MeasuredAtMillis > newest {
+					newest = card.MeasuredAtMillis
+				}
+			}
+			if newest > 0 && now >= newest {
+				age := now - newest
+				overview.Telemetry.AgeMillis = &age
+			}
+		}
+	}
+
+	if h.inventoryPath != "" {
+		entries, err := loadInventory(h.inventoryPath, now, state.MaxAgeMillis)
+		if err != nil {
+			overview.Inventory.State = "error"
+			overview.Inventory.LastError = boundedOverviewError(err.Error())
+		} else {
+			overview.Inventory.State = "ok"
+			overview.Inventory.Pods = len(entries)
+		}
+	}
+
+	overview.Readiness = overviewReadiness{Ready: ready, State: "ready"}
+	if !ready {
+		overview.Readiness.State = "not_ready"
+		overview.Readiness.Reason = boundedOverviewError(reason)
+	}
+	overview.Flow = h.flowOverview(r.Context(), overviewCards, now)
+	writeJSON(w, overview)
+}
+
+func boundedOverviewError(message string) string {
+	message = strings.Join(strings.Fields(message), " ")
+	if len(message) <= maxOverviewErrorBytes {
+		return message
+	}
+	cut := 0
+	for i, r := range message {
+		size := utf8.RuneLen(r)
+		if size < 0 {
+			size = 1
+		}
+		if i+size > maxOverviewErrorBytes {
+			break
+		}
+		cut = i + size
+	}
+	return strings.TrimSpace(message[:cut])
 }
 
 func (h *Handler) adminAudit(w http.ResponseWriter, r *http.Request) {
@@ -121,15 +361,10 @@ func (h *Handler) ui(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	name := "ui/index.html"
-	contentType := "text/html; charset=utf-8"
-	switch r.URL.Path {
-	case "/ui/app.js":
-		name = "ui/app.js"
-		contentType = "text/javascript; charset=utf-8"
-	case "/ui/style.css":
-		name = "ui/style.css"
-		contentType = "text/css; charset=utf-8"
+	name, contentType, ok := uiAsset(r.URL.Path)
+	if !ok {
+		http.NotFound(w, r)
+		return
 	}
 	data, err := uiFS.ReadFile(name)
 	if err != nil {
@@ -137,9 +372,31 @@ func (h *Handler) ui(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", contentType)
-	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'")
+	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	w.Header().Set("X-Frame-Options", "DENY")
+	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Cache-Control", "no-store")
+	if r.Method == http.MethodHead {
+		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
+		return
+	}
 	_, _ = w.Write(data)
+}
+
+// uiAsset maps the public console paths to embedded assets. Unknown paths get
+// a 404 instead of silently falling back to index.html.
+func uiAsset(path string) (name, contentType string, ok bool) {
+	switch path {
+	case "/ui", "/ui/", "/ui/index.html":
+		return "ui/index.html", "text/html; charset=utf-8", true
+	case "/ui/app.js":
+		return "ui/app.js", "text/javascript; charset=utf-8", true
+	case "/ui/style.css":
+		return "ui/style.css", "text/css; charset=utf-8", true
+	default:
+		return "", "", false
+	}
 }
 
 // adminTelemetry accepts one node's snapshot and writes it atomically to the
@@ -159,6 +416,11 @@ func (h *Handler) adminTelemetry(w http.ResponseWriter, r *http.Request) {
 	if !validNodeName(node) {
 		h.registry.Add("telemetry_ingest_total", metrics.Labels{"result": "rejected"}, 1)
 		http.Error(w, "invalid or missing node name", http.StatusBadRequest)
+		return
+	}
+	if principal, ok := AdminPrincipalFromContext(r.Context()); ok && !adminPrincipalAllowsNode(principal, node) {
+		h.registry.Add("telemetry_ingest_total", metrics.Labels{"result": "rejected"}, 1)
+		http.Error(w, "forbidden", http.StatusForbidden)
 		return
 	}
 	var snapshot telemetry.Snapshot
@@ -206,19 +468,11 @@ func decodeAdminJSON(w http.ResponseWriter, r *http.Request, maxBytes int64, out
 		return fmt.Errorf("request body is required")
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
-	decoder := json.NewDecoder(r.Body)
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(out); err != nil {
+	data, err := io.ReadAll(r.Body)
+	if err != nil {
 		return err
 	}
-	var extra any
-	if err := decoder.Decode(&extra); err != io.EOF {
-		if err == nil {
-			return fmt.Errorf("request body must contain one JSON object")
-		}
-		return err
-	}
-	return nil
+	return strictjson.Decode(data, out)
 }
 
 func validateTelemetrySnapshot(snapshot telemetry.Snapshot, node string, nowMillis int64) error {
@@ -243,6 +497,11 @@ func validateTelemetrySnapshot(snapshot telemetry.Snapshot, node string, nowMill
 			return fmt.Errorf("duplicate card id %q", card.ID)
 		}
 		seen[card.ID] = true
+		if err := model.ValidateCardIdentity(model.Card{
+			ID: card.ID, Node: card.Node, UUID: card.UUID, PCIAddress: card.PCIAddress,
+		}); err != nil {
+			return err
+		}
 		if card.Node != node {
 			return fmt.Errorf("card %q belongs to node %q, not %q", card.ID, card.Node, node)
 		}
@@ -257,6 +516,12 @@ func validateTelemetrySnapshot(snapshot telemetry.Snapshot, node string, nowMill
 		}
 		if card.SliceCount < 0 || card.UsedSlices < 0 || card.UsedSlices > card.SliceCount {
 			return fmt.Errorf("card %q has an invalid slice count", card.ID)
+		}
+		if card.MeasuredUsedSlices < 0 || card.MeasuredUsedSlices > card.SliceCount {
+			return fmt.Errorf("card %q has an invalid measured slice count", card.ID)
+		}
+		if !card.MeasuredSliceKnown && card.MeasuredUsedSlices != 0 {
+			return fmt.Errorf("card %q measured used slices %d conflicts with measured_slice_known=false", card.ID, card.MeasuredUsedSlices)
 		}
 		form := card.Form
 		if form == "" {
@@ -273,6 +538,9 @@ func validateTelemetrySnapshot(snapshot telemetry.Snapshot, node string, nowMill
 		if card.SampledAtMillis < 0 {
 			return fmt.Errorf("card %q timestamp is negative", card.ID)
 		}
+		if card.DeclaredSampledAtMillis < 0 {
+			return fmt.Errorf("card %q declared sample timestamp is negative", card.ID)
+		}
 		stamp := card.SampledAtMillis
 		if stamp == 0 {
 			stamp = snapshot.SampledAtMillis
@@ -280,6 +548,15 @@ func validateTelemetrySnapshot(snapshot telemetry.Snapshot, node string, nowMill
 		if stamp > nowMillis {
 			return fmt.Errorf("card %q timestamp is in the future", card.ID)
 		}
+	}
+	models := make([]model.Card, len(snapshot.Cards))
+	for i, card := range snapshot.Cards {
+		models[i] = model.Card{
+			ID: card.ID, Node: card.Node, UUID: card.UUID, PCIAddress: card.PCIAddress,
+		}
+	}
+	if err := model.ValidateCardIdentities(models); err != nil {
+		return err
 	}
 	return nil
 }

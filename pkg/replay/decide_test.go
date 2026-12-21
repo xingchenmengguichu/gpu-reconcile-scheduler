@@ -54,3 +54,35 @@ func TestDecideScansAllCardsAndMatchesPolicy(t *testing.T) {
 		t.Fatalf("declared shortfall decision = %+v", noFit)
 	}
 }
+
+func TestDecideRejectsUnknownPolicyKind(t *testing.T) {
+	cards := []model.Card{{
+		ID: "card-a", Node: "node-a", SliceCount: 2, MemoryMiB: 4096,
+		DeclaredFreeMiB: 4096, MeasuredFreeMiB: 4096,
+	}}
+	pod := model.Pod{ID: "pod-0", Slices: 1, MemoryMiB: 1024}
+	gate := reconcile.Gate{MarginMiB: 128}
+	for _, kind := range []string{"", "bogus", "DECLARED", "scored "} {
+		decision := Decide(kind, cards, pod, gate, feasibility.Checker{}, scoring.Weights{Interference: 1})
+		if decision.Admitted || decision.DeclaredFit || decision.Scanned != 0 || decision.Reason != ReasonInvalidPolicy {
+			t.Fatalf("Decide(%q) = %+v, want fail-closed invalid policy", kind, decision)
+		}
+		if decision.Card.ID != "" {
+			t.Fatalf("Decide(%q) chose card %q", kind, decision.Card.ID)
+		}
+	}
+}
+
+func TestDecideScansFullLatencyInput(t *testing.T) {
+	cards, pods := latencyInputs()
+	if len(cards) != LatencyCards || len(pods) != LatencyTenants {
+		t.Fatalf("latency input sizes = %d/%d, want %d/%d", len(cards), len(pods), LatencyCards, LatencyTenants)
+	}
+	decision := Decide("scored", cards, pods[0], reconcile.Gate{MarginMiB: 512}, feasibility.Checker{}, scoring.Weights{Interference: 1, Gap: 1, Packing: 0.5})
+	if decision.Scanned != LatencyCards {
+		t.Fatalf("decided scanned = %d, want %d", decision.Scanned, LatencyCards)
+	}
+	if decision.Reason != "" {
+		t.Fatalf("valid policy returned reason %q", decision.Reason)
+	}
+}

@@ -14,10 +14,12 @@ import (
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/internal/version"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/config"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/feasibility"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/reconcile"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/scenarios"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/scoring"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/topology"
 )
 
 const protocolVersion = "2024-11-05"
@@ -168,6 +170,10 @@ func tools() []map[string]any {
 				"properties": map[string]any{
 					"pod":   map[string]any{"type": "object"},
 					"cards": map[string]any{"type": "array"},
+					"form_policy": map[string]any{
+						"type":        "string",
+						"description": "card form policy: empty/legacy (default) or strict.",
+					},
 				},
 				"required": []string{"pod", "cards"},
 			},
@@ -176,6 +182,17 @@ func tools() []map[string]any {
 			"name":        "describe_config",
 			"description": "Return the default public configuration.",
 			"inputSchema": map[string]any{"type": "object", "properties": map[string]any{}},
+		},
+		{
+			"name":        "validate_topology",
+			"description": "Validate a topology JSON declaration and report endpoint/link counts without changing state.",
+			"inputSchema": map[string]any{
+				"type": "object",
+				"properties": map[string]any{
+					"topology": map[string]any{"type": "object", "description": "Topology JSON with endpoints and optional links."},
+				},
+				"required": []string{"topology"},
+			},
 		},
 	}
 }
@@ -229,7 +246,8 @@ func callTool(call toolCall) (string, error) {
 		return marshal(map[string]any{"admit": decision.Admit, "reason": decision.Reason})
 	case "score_cards":
 		var args struct {
-			Pod struct {
+			FormPolicy string `json:"form_policy"`
+			Pod        struct {
 				ID        string `json:"id"`
 				Slices    int    `json:"slices"`
 				MemoryMiB int64  `json:"memory_mib"`
@@ -258,6 +276,10 @@ func callTool(call toolCall) (string, error) {
 		if args.Pod.Slices < 0 || args.Pod.MemoryMiB < 0 {
 			return "", fmt.Errorf("pod slices and memory must be >= 0")
 		}
+		formPolicy := feasibility.FormPolicy(args.FormPolicy)
+		if err := formPolicy.Validate(); err != nil {
+			return "", fmt.Errorf("form_policy: %w", err)
+		}
 		for _, c := range args.Cards {
 			if c.SliceCount < 0 || c.UsedSlices < 0 || c.UsedSlices > c.SliceCount || c.MemoryMiB < 0 || c.DeclaredFreeMiB < 0 ||
 				c.MeasuredFreeMiB < 0 || c.MeasuredUsedMiB < 0 || c.DeclaredFreeMiB > c.MemoryMiB ||
@@ -276,7 +298,7 @@ func callTool(call toolCall) (string, error) {
 			ID: args.Pod.ID, Slices: args.Pod.Slices, MemoryMiB: args.Pod.MemoryMiB,
 			Priority: args.Pod.Priority, Tenant: args.Pod.Tenant, Sensitive: args.Pod.Sensitive,
 		}
-		scorer := scoring.Scorer{Weights: scoring.Weights{Interference: 1, Gap: 1, Packing: 0.5}}
+		scorer := scoring.Scorer{Weights: scoring.Weights{Interference: 1, Gap: 1, Packing: 0.5}, FormPolicy: formPolicy}
 		type scored struct {
 			CardID string  `json:"card_id"`
 			Score  float64 `json:"score"`
@@ -300,6 +322,25 @@ func callTool(call toolCall) (string, error) {
 		return marshal(map[string]any{"scores": out})
 	case "describe_config":
 		return marshal(config.Default())
+	case "validate_topology":
+		var args struct {
+			Topology json.RawMessage `json:"topology"`
+		}
+		if err := json.Unmarshal(call.Arguments, &args); err != nil {
+			return "", fmt.Errorf("invalid arguments: %w", err)
+		}
+		if len(bytes.TrimSpace(args.Topology)) == 0 || string(bytes.TrimSpace(args.Topology)) == "null" {
+			return "", fmt.Errorf("topology is required")
+		}
+		spec, err := topology.DecodeSpec(args.Topology)
+		if err != nil {
+			return "", err
+		}
+		return marshal(map[string]any{
+			"valid":     true,
+			"endpoints": len(spec.Endpoints),
+			"links":     len(spec.Links),
+		})
 	default:
 		return "", fmt.Errorf("unknown tool %q", call.Name)
 	}

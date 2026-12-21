@@ -2,6 +2,7 @@ package telemetry
 
 import (
 	"bytes"
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -11,6 +12,15 @@ import (
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/metrics"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 )
+
+func mustJSONString(t *testing.T, value string) string {
+	t.Helper()
+	data, err := json.Marshal(value)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}
 
 func TestLoad(t *testing.T) {
 	dir := t.TempDir()
@@ -185,12 +195,80 @@ func TestLoadKeepsExplicitDeclaredZero(t *testing.T) {
 func TestLoadRejectsDuplicate(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "telemetry.json")
-	data := []byte(`{"sampled_at_millis":1000,"cards":[{"id":"a","slice_count":1},{"id":"a","slice_count":1}]}`)
+	data := []byte(`{"sampled_at_millis":1000,"cards":[{"id":"a","node":"node-a","slice_count":1,"memory_mib":1024,"free_mib":1024,"used_mib":0},{"id":"a","node":"node-b","slice_count":1,"memory_mib":1024,"free_mib":1024,"used_mib":0}]}`)
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if _, _, err := Load(path, 1000, 0); err == nil {
 		t.Fatal("expected duplicate-id error")
+	}
+}
+
+func TestParseSnapshotValidatesNode(t *testing.T) {
+	valid := `{"sampled_at_millis":1000,"cards":[{"id":"card-0","node":"node-a","slice_count":1,"memory_mib":1024,"free_mib":1024,"used_mib":0}]}`
+	if _, _, err := ParseSnapshot([]byte(valid), 1000, 0); err != nil {
+		t.Fatalf("valid node rejected: %v", err)
+	}
+	cases := []struct {
+		name string
+		node string
+		want string
+	}{
+		{"empty", "", "node is required"},
+		{"whitespace only", "   ", "node is required"},
+		{"padded", " node-a", "whitespace"},
+		{"slash", "node/a", "must not contain '/'"},
+		{"control", "node\u0001a", "control"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			data := `{"sampled_at_millis":1000,"cards":[{"id":"card-0","node":` + mustJSONString(t, tc.node) + `,"slice_count":1,"memory_mib":1024,"free_mib":1024,"used_mib":0}]}`
+			if _, _, err := ParseSnapshot([]byte(data), 1000, 0); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("ParseSnapshot error = %v, want substring %q", err, tc.want)
+			}
+		})
+	}
+}
+
+func TestParseSnapshotAgeAndFutureUseMaxAge(t *testing.T) {
+	snapshot, err := ParseAt("0, 8192, 4096, 4096\n", "node-a", "timeslice", 4, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := json.Marshal(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	old, _, err := ParseSnapshot(data, 10_000, 1_000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(old) != 1 || !old[0].Stale {
+		t.Fatalf("old sample was not marked stale by max-age: %+v", old)
+	}
+	fresh, _, err := ParseSnapshot(data, 1_500, 1_000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(fresh) != 1 || fresh[0].Stale {
+		t.Fatalf("fresh sample marked stale: %+v", fresh)
+	}
+	future, _, err := ParseSnapshot(data, 500, 1_000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(future) != 1 || !future[0].Stale {
+		t.Fatalf("future sample was not marked stale: %+v", future)
+	}
+
+	// An omitted per-card timestamp falls back to the snapshot timestamp.
+	fallback := []byte(`{"sampled_at_millis":1000,"cards":[{"id":"card-0","node":"node-0","slice_count":4,"memory_mib":8192,"free_mib":8192,"used_mib":0}]}`)
+	cards, _, err := ParseSnapshot(fallback, 10_000, 1_000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(cards) != 1 || !cards[0].Stale || cards[0].MeasuredAtMillis != 1000 {
+		t.Fatalf("snapshot-level timestamp fallback = %+v, want stale at 1000", cards)
 	}
 }
 

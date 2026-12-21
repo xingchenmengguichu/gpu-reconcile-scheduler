@@ -16,9 +16,29 @@ tmp="$(mktemp -d)"
 trap 'rm -rf "$tmp"' EXIT
 
 mapfile -t images < <(bash hack/build-images.sh --list)
-if [[ "${images[*]}" != "extender partition dra-driver" ]]; then
+if [[ "${images[*]}" != "extender dra-driver" ]]; then
   fail "unexpected image list: ${images[*]}"
 fi
+if [[ " ${images[*]} " == *" partition "* ]]; then
+  fail "partition must not be in the release image list"
+fi
+if grep -Fq 'Dockerfile.partition' hack/build-images.sh hack/verify-release-assets.sh hack/verify-release-sboms.sh; then
+  fail "release tooling still references the partition image"
+fi
+for required in plugins/partition/main.go plugins/partition/main_test.go plugins/partition/README.md; do
+  [[ -f "$required" ]] || fail "planner source, test, or documentation is missing: $required"
+done
+grep -Eq '^[-] Status: Accepted$' docs/adr/0005-local-gap-scope.md ||
+  fail "ADR 0005 is not accepted"
+grep -Fq '0005-local-gap-scope.md) | Local gap scope: opt-in mechanisms, partition, adapter/eviction, and evidence upkeep | Accepted |' docs/adr/README.md ||
+  fail "ADR index does not mark 0005 accepted"
+if grep -R -F -q 'extender, partition, and DRA-driver' RELEASE.md SECURITY.md docs/operations/ci.md docs/operations/registry-readiness.md; then
+  fail "release documentation still lists the partition image"
+fi
+grep -Fq 'planner-only' plugins/partition/README.md ||
+  fail "partition README does not state the planner-only boundary"
+grep -Fq 'not in the release image list' plugins/partition/README.md ||
+  fail "partition README does not state the release-image exclusion"
 
 version="$(tr -d '[:space:]' < VERSION)"
 
@@ -56,6 +76,9 @@ fi
 bash hack/verify-release-assets.sh --dist "$dist" --write-manifest >/dev/null
 [[ -s "$dist/release-manifest.txt" && -s "$dist/checksums.txt" ]] ||
   fail "archive/manifest generation did not write release-manifest.txt and checksums.txt"
+if grep -Fq 'partition' "$dist/release-manifest.txt" "$dist/checksums.txt"; then
+  fail "release manifest or checksums still list a partition artifact"
+fi
 (cd "$dist" && sha256sum -c checksums.txt >/dev/null) ||
   fail "generated checksums.txt does not verify"
 bash hack/verify-release-assets.sh --dist "$dist" >/dev/null

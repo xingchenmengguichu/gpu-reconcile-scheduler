@@ -56,7 +56,7 @@ Status values: `implemented` (active code and evidence exist), `partial`
 | Fairness ledger over served work | `simulator/usage_ledger.go`; archive tenant-ledger results | `pkg/ledger` cumulative and weighted service ledgers; `experiments/ledger-wiring` reports a negative endpoint-fairness result; no production scheduling path consumes it | `partial` | Describe as a library with a demo and a negative wiring experiment; do not claim end-to-end fair scheduling |
 | Multi-leg split across cards | `simulator/splitplan.go`; archive split results | none (`Placement` is one card) | `archive-only` in the current active scope | Do not claim multi-leg support; a future migration needs its own tests, pre-registration, and evidence |
 | Gang atomic placement | `simulator/gang.go`; archive gang results | `pkg/gang` planner and reservation library; no scheduler wiring | `partial` | Say planner/library, not cluster gang scheduling |
-| Preemption and deadline control | `simulator/preemption.go`; archive preemption results | `pkg/preempt` planner plus `ExecuteWithHooks` transactional executor with rollback over injected eviction/bind hooks | `partial` | Say victim planning and transactional execution with injected hooks; no Kubernetes Eviction API client or cluster eviction test |
+| Preemption and deadline control | `simulator/preemption.go`; archive preemption results | `pkg/preempt` planner plus `ExecuteWithHooks` transactional executor with rollback over injected eviction/bind hooks; local HTTP `policy/v1` Eviction client and `NewEvictionHook` bridge with `httptest` tests | `partial` | Say victim planning, transactional execution, and a local HTTP Eviction adapter; no kubeconfig loading, kind harness, or cluster eviction test |
 | Governance: quota, queue, admission, lifecycle | `docs/design/governance.md`; archive governance results | none | `absent` | Archive-only unless a later batch migrates it |
 | 146 scenario classes × 3 load levels × 20 repeats | `benchmarks/results/archive capacity-audit result` | dense 27-cell sweeps, 20-seed comparison matrix, 1k/10k scale probe, 1k trace, small demos | `archive-only` for 146 classes; active has smaller controlled sweeps | Cite the archive for the 146-class result; cite the active local matrices separately and do not merge the numbers |
 | Deployable pure-Go contract library and kube-scheduler extender demo | archive `scheduler/`, `k8splugin/` | `pkg/plugin`, `pkg/extender`, kind e2e; tagged adapter implements PreFilter validation/caching and hooks with an injected CardSource | `partial`: framework hooks have tagged tests, but no real kube-scheduler cluster run or device enforcement | Say tagged adapter with CardSource; do not claim cluster-level device placement |
@@ -147,7 +147,35 @@ Active negative results are deliberately kept next to positive results; moving
 an archive number into an active evidence page would violate the provenance
 policy in §2.
 
-## 9. Reproduce
+## 9. Owner scope decision (2026-12-17)
+
+The owner confirmed that the archive `gpu` remains frozen as a research
+archive. No split/multi-leg migration and no archive research-note or figure
+migration will be performed in the active repository. G-31 and G-32 are closed
+as scope decisions: the active repository continues to claim no multi-leg
+support and promotes no archive numbers into active evidence. If either
+decision is revisited, it requires a new owner-approved migration with a
+source re-check and, for split/multi-leg, a pre-registered implementation with
+tests and evidence.
+
+## 9.1 Formal-contract positioning update (2026-12-21)
+
+The owner selected the formal/contract route and offline experiments/ablations
+(ADR 0019). The active repository's contribution statement is narrowed to a
+binding-time declared/measured consistency contract (freshness, margin,
+fail-closed, no score override) closed with an immutable allocation and
+terminal-occupancy lease contract in one reference implementation. Nearest
+work with verified sources is recorded in
+[docs/comparisons/related-work.md](../comparisons/related-work.md): No Capacity
+Resurrection (arXiv:2612.26410), Duration-Aware GPU-Time Accounting, AdmiRL, and
+adjacent queue/ineffective-occupancy papers; the "Ghost Occupancy" prompt could
+not be verified and is not cited. The formal model, proof sketches, assumptions,
+and bounds are in [formal-contract.md](formal-contract.md); proof sketches are
+not machine-checked and no real-cluster/GPU/upstream win is claimed. The
+suggestions in §5 to name "声明-实测对账" and "终态租约" remain aligned; no
+external DOCX or thesis title is changed here, and no assessment score changes.
+
+## 10. Reproduce
 
 ```bash
 go test ./test/provenance -run TestStatusClaimsAreConsistent -v

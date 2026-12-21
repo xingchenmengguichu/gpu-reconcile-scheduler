@@ -4,11 +4,15 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"time"
 
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/cardownership"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/config"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/extender"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/feasibility"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/scheduling"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/scoring"
 )
 
@@ -18,28 +22,64 @@ func runExtender(args []string, stderr io.Writer) int {
 	addr := fs.String("addr", ":8080", "listen address")
 	margin := fs.Int64("margin-mib", 512, "reconciliation margin in MiB")
 	maxAge := fs.Duration("max-age", 10*time.Second, "maximum telemetry sample age; zero disables the check")
+	declaredMaxAgeMillis := fs.Int64("declared-max-age-millis", 0, "maximum declared-channel sample age in milliseconds; zero disables")
+	requireFreshness := fs.Bool("require-freshness", false, "strict freshness: require max-age > 0 and a positive decision clock unless -allow-no-max-age is set")
+	allowNoMaxAge := fs.Bool("allow-no-max-age", false, "UNSAFE: allow max-age=0 with -require-freshness")
+	requireSliceAccounting := fs.Bool("require-slice-accounting", false, "require measured slice accounting in the reconciliation gate")
 	tlsCert := fs.String("tls-cert", "", "TLS certificate file; requires -tls-key")
 	tlsKey := fs.String("tls-key", "", "TLS key file; requires -tls-cert")
 	authToken := fs.String("auth-token", os.Getenv("EXTENDER_AUTH_TOKEN"), "shared bearer token; empty disables authentication")
 	adminAddr := fs.String("admin-addr", "", "admin listener address; empty disables the operator console")
-	adminToken := fs.String("admin-token", os.Getenv("EXTENDER_ADMIN_TOKEN"), "admin bearer token; required with -admin-addr")
+	adminToken := fs.String("admin-token", os.Getenv("EXTENDER_ADMIN_TOKEN"), "admin bearer token; required with -admin-addr unless -admin-auth-config is set")
 	adminIngestToken := fs.String("admin-ingest-token", os.Getenv("EXTENDER_ADMIN_INGEST_TOKEN"), "optional ingest-only bearer token; requires -admin-addr and falls back to -admin-token")
+	adminAuthConfig := fs.String("admin-auth-config", "", "strict JSON file with named admin identities {identities:[{name,role,token}]}; requires -admin-addr and is additive with legacy tokens; reloaded atomically on change, keeping previous identities on error")
 	adminTLSCert := fs.String("admin-tls-cert", "", "TLS certificate for the admin listener; requires -admin-tls-key and -admin-addr")
 	adminTLSKey := fs.String("admin-tls-key", "", "TLS key for the admin listener; requires -admin-tls-cert and -admin-addr")
+	adminClientCA := fs.String("admin-client-ca", "", "PEM CA bundle for verifying admin listener client certificates; requires -admin-tls-cert, -admin-tls-key, and -admin-addr")
+	runtimeConfigFile := fs.String("runtime-config-file", "", "optional JSON file for durable runtime configuration; same-host advisory-locked with revision checks; loaded at startup; empty keeps process-local state")
 	snapshot := fs.String("telemetry-snapshot", "", "telemetry snapshot enabling the standard kube-scheduler extender at /extender")
 	snapshotDir := fs.String("telemetry-dir", "", "directory of *.json telemetry snapshots, one per node; mutually exclusive with -telemetry-snapshot")
 	requireTelemetry := fs.Bool("require-telemetry", false, "report not-ready when no telemetry source is configured")
 	inventory := fs.String("pod-inventory", "", "UID-to-card inventory for standard preempt meta victims")
+	reconcileEnabled := fs.Bool("reconcile-enabled", true, "initial gate state; explicit flag wins over config reconcile.enabled")
+	interferenceWeight := fs.Float64("interference-weight", 1, "scoring interference weight; explicit flag wins over config scoring.interference_weight")
+	gapWeight := fs.Float64("gap-weight", 1, "scoring gap weight; explicit flag wins over config scoring.gap_weight")
+	packingWeight := fs.Float64("packing-weight", 0.5, "scoring packing weight; explicit flag wins over config scoring.packing_weight")
+	topologyFile := fs.String("topology-file", "", "topology JSON file enabling the opt-in fragmentation/topology scoring policy")
+	fragmentationWeight := fs.Float64("fragmentation-weight", 0, "opt-in fragmentation weight; 0 disables the policy")
+	topologyWeight := fs.Float64("topology-weight", 0, "opt-in topology headroom weight; 0 disables the policy")
+	formPolicy := fs.String("form-policy", "", "card form policy: legacy (default) or strict")
+	ownershipFile := fs.String("ownership-file", "", "strict JSON card ownership manifest; standard paths keep only owner=lease cards and caller-supplied non-lease cards are rejected")
+	flowAdmissionURL := fs.String("flow-admission-url", "", "optional read-only admission base URL for the console scheduling-flow view")
+	flowAdmissionTokenEnv := fs.String("flow-admission-token-env", "ADMISSION_TOKEN", "environment variable holding the flow-view admission bearer token")
+	flowAdmissionCA := fs.String("flow-admission-ca", "", "optional PEM CA bundle for an https -flow-admission-url")
+	flowAdmissionTimeout := fs.Duration("flow-admission-timeout", 10*time.Second, "read-only flow admission request timeout")
+	flowReservationsFile := fs.String("flow-reservations-file", "", "optional reservation queue JSON file for the console scheduling-flow view")
+	flowNotificationsFile := fs.String("flow-notifications-file", "", "optional notification outbox JSON file for the console scheduling-flow view")
 	configPath := fs.String("config", "", "JSON config file for defaults; explicit flags win")
 	if err := fs.Parse(args); err != nil {
 		return flagParseExit(err)
 	}
+	*ownershipFile = cleanCLIPath(*ownershipFile)
+	*adminClientCA = cleanCLIPath(*adminClientCA)
+	*runtimeConfigFile = cleanCLIPath(*runtimeConfigFile)
+	*flowAdmissionCA = cleanCLIPath(*flowAdmissionCA)
+	*flowReservationsFile = cleanCLIPath(*flowReservationsFile)
+	*flowNotificationsFile = cleanCLIPath(*flowNotificationsFile)
 	if (*tlsCert == "") != (*tlsKey == "") {
 		fmt.Fprintln(stderr, "both -tls-cert and -tls-key are required for TLS")
 		return 2
 	}
-	if (*adminAddr == "") != (*adminToken == "") {
+	if *adminAddr == "" && *adminToken != "" {
 		fmt.Fprintln(stderr, "both -admin-addr and -admin-token are required together")
+		return 2
+	}
+	if *adminAuthConfig != "" && *adminAddr == "" {
+		fmt.Fprintln(stderr, "-admin-auth-config requires -admin-addr")
+		return 2
+	}
+	if *adminAddr != "" && *adminToken == "" && *adminAuthConfig == "" {
+		fmt.Fprintln(stderr, "both -admin-addr and -admin-token are required together; -admin-auth-config may replace -admin-token")
 		return 2
 	}
 	if *adminIngestToken != "" && *adminAddr == "" {
@@ -52,6 +92,14 @@ func runExtender(args []string, stderr io.Writer) int {
 	}
 	if *adminTLSCert != "" && *adminAddr == "" {
 		fmt.Fprintln(stderr, "-admin-tls-cert and -admin-tls-key require -admin-addr")
+		return 2
+	}
+	if *adminClientCA != "" && *adminAddr == "" {
+		fmt.Fprintln(stderr, "-admin-client-ca requires -admin-addr")
+		return 2
+	}
+	if *adminClientCA != "" && (*adminTLSCert == "" || *adminTLSKey == "") {
+		fmt.Fprintln(stderr, "-admin-client-ca requires -admin-tls-cert and -admin-tls-key")
 		return 2
 	}
 	if *snapshot != "" && *snapshotDir != "" {
@@ -70,53 +118,182 @@ func runExtender(args []string, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "-max-age must be 0 or at least 1ms")
 		return 2
 	}
+	if *declaredMaxAgeMillis < 0 {
+		fmt.Fprintln(stderr, "-declared-max-age-millis must be >= 0")
+		return 2
+	}
 	marginValue := *margin
 	maxAgeValue := *maxAge
+	declaredMaxAgeMillisValue := *declaredMaxAgeMillis
+	requireFreshnessValue := *requireFreshness
+	allowNoMaxAgeValue := *allowNoMaxAge
+	requireSliceAccountingValue := *requireSliceAccounting
+	explicit := make(map[string]bool)
+	fs.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
+	topologyFileValue := *topologyFile
+	fragmentationWeightValue := *fragmentationWeight
+	topologyWeightValue := *topologyWeight
+	formPolicyValue := feasibility.FormPolicy(*formPolicy)
 	var weights scoring.Weights
-	var reconcileEnabled *bool
+	weightsSet := false
+	var reconcileEnabledValue *bool
+	if explicit["interference-weight"] || explicit["gap-weight"] || explicit["packing-weight"] {
+		weights = scoring.Weights{
+			Interference: *interferenceWeight,
+			Gap:          *gapWeight,
+			Packing:      *packingWeight,
+		}
+		weightsSet = true
+	}
+	if explicit["reconcile-enabled"] {
+		enabled := *reconcileEnabled
+		reconcileEnabledValue = &enabled
+	}
 	if *configPath != "" {
 		cfg, err := config.Load(*configPath)
 		if err != nil {
 			fmt.Fprintf(stderr, "extender: config: %v\n", err)
 			return 1
 		}
-		explicit := make(map[string]bool)
-		fs.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
 		if !explicit["margin-mib"] {
 			marginValue = cfg.Reconcile.MarginMiB
 		}
 		if !explicit["max-age"] {
 			maxAgeValue = time.Duration(cfg.Telemetry.MaxAge)
 		}
-		weights = scoring.Weights{
+		if !explicit["declared-max-age-millis"] {
+			declaredMaxAgeMillisValue = cfg.Reconcile.DeclaredMaxAgeMillis
+		}
+		if !explicit["require-freshness"] {
+			requireFreshnessValue = cfg.Reconcile.RequireFreshness
+		}
+		if !explicit["allow-no-max-age"] {
+			allowNoMaxAgeValue = cfg.Reconcile.AllowNoMaxAge
+		}
+		if !explicit["require-slice-accounting"] {
+			requireSliceAccountingValue = cfg.Reconcile.RequireSliceAccounting
+		}
+		if cfg.Topology != nil {
+			if !explicit["topology-file"] {
+				topologyFileValue = cfg.Topology.File
+			}
+			if !explicit["fragmentation-weight"] {
+				fragmentationWeightValue = cfg.Topology.FragmentationWeight
+			}
+			if !explicit["topology-weight"] {
+				topologyWeightValue = cfg.Topology.TopologyWeight
+			}
+		}
+		cfgWeights := scoring.Weights{
 			Interference: cfg.Scoring.InterferenceWeight,
 			Gap:          cfg.Scoring.GapWeight,
 			Packing:      cfg.Scoring.PackingWeight,
 		}
-		enabled := cfg.Reconcile.Enabled
-		reconcileEnabled = &enabled
+		if !weightsSet {
+			weights = cfgWeights
+		} else {
+			if !explicit["interference-weight"] {
+				weights.Interference = cfgWeights.Interference
+			}
+			if !explicit["gap-weight"] {
+				weights.Gap = cfgWeights.Gap
+			}
+			if !explicit["packing-weight"] {
+				weights.Packing = cfgWeights.Packing
+			}
+		}
+		weightsSet = true
+		if !explicit["reconcile-enabled"] {
+			enabled := cfg.Reconcile.Enabled
+			reconcileEnabledValue = &enabled
+		}
+		if !explicit["form-policy"] {
+			formPolicyValue = cfg.FormPolicy
+		}
+	}
+	if declaredMaxAgeMillisValue < 0 {
+		fmt.Fprintln(stderr, "-declared-max-age-millis must be >= 0")
+		return 2
+	}
+	if requireFreshnessValue && maxAgeValue <= 0 && !allowNoMaxAgeValue {
+		fmt.Fprintln(stderr, "-require-freshness requires -max-age > 0 unless -allow-no-max-age is set")
+		return 2
+	}
+	if weightsSet {
+		if !finiteNonNegative(weights.Interference) || !finiteNonNegative(weights.Gap) || !finiteNonNegative(weights.Packing) {
+			fmt.Fprintln(stderr, "-interference-weight, -gap-weight, and -packing-weight must be finite and >= 0")
+			return 2
+		}
+		total := weights.Interference + weights.Gap + weights.Packing
+		if total <= 0 || math.IsInf(total, 0) {
+			fmt.Fprintln(stderr, "at least one scoring weight must be > 0 and the sum must be finite")
+			return 2
+		}
+	}
+	policyWeights := scheduling.Weights{
+		Fragmentation: fragmentationWeightValue,
+		Topology:      topologyWeightValue,
+	}
+	if err := policyWeights.Validate(); err != nil {
+		fmt.Fprintf(stderr, "extender: %v\n", err)
+		return 2
+	}
+	if err := formPolicyValue.Validate(); err != nil {
+		fmt.Fprintf(stderr, "extender: form-policy: %v\n", err)
+		return 2
+	}
+	var ownership *cardownership.Policy
+	if *ownershipFile != "" {
+		loaded, err := cardownership.LoadPolicy(*ownershipFile)
+		if err != nil {
+			fmt.Fprintf(stderr, "extender: ownership file: %v\n", err)
+			return 1
+		}
+		ownership = loaded
+	}
+	flowConfig, err := buildFlowConfig(*flowAdmissionURL, *flowAdmissionTokenEnv, *flowAdmissionCA, *flowAdmissionTimeout, *flowReservationsFile, *flowNotificationsFile, topologyFileValue)
+	if err != nil {
+		fmt.Fprintln(stderr, err)
+		return 1
 	}
 	if err := extender.Run(extender.Options{
-		Addr:              *addr,
-		MarginMiB:         marginValue,
-		MaxAge:            maxAgeValue,
-		TLSCert:           *tlsCert,
-		TLSKey:            *tlsKey,
-		AuthToken:         *authToken,
-		AdminAddr:         *adminAddr,
-		AdminToken:        *adminToken,
-		AdminIngestToken:  *adminIngestToken,
-		AdminTLSCert:      *adminTLSCert,
-		AdminTLSKey:       *adminTLSKey,
-		TelemetrySnapshot: *snapshot,
-		TelemetryDir:      *snapshotDir,
-		RequireTelemetry:  *requireTelemetry,
-		PodInventory:      *inventory,
-		Weights:           weights,
-		ReconcileEnabled:  reconcileEnabled,
+		Addr:                   *addr,
+		MarginMiB:              marginValue,
+		MaxAge:                 maxAgeValue,
+		DeclaredMaxAgeMillis:   declaredMaxAgeMillisValue,
+		RequireFreshness:       requireFreshnessValue,
+		AllowNoMaxAge:          allowNoMaxAgeValue,
+		RequireSliceAccounting: requireSliceAccountingValue,
+		TLSCert:                *tlsCert,
+		TLSKey:                 *tlsKey,
+		AuthToken:              *authToken,
+		AdminAddr:              *adminAddr,
+		AdminToken:             *adminToken,
+		AdminIngestToken:       *adminIngestToken,
+		AdminAuthConfig:        *adminAuthConfig,
+		AdminTLSCert:           *adminTLSCert,
+		AdminTLSKey:            *adminTLSKey,
+		AdminClientCA:          *adminClientCA,
+		RuntimeConfigFile:      *runtimeConfigFile,
+		TelemetrySnapshot:      *snapshot,
+		TelemetryDir:           *snapshotDir,
+		RequireTelemetry:       *requireTelemetry,
+		PodInventory:           *inventory,
+		Weights:                weights,
+		ReconcileEnabled:       reconcileEnabledValue,
+		TopologyFile:           topologyFileValue,
+		FragmentationWeight:    fragmentationWeightValue,
+		TopologyWeight:         topologyWeightValue,
+		FormPolicy:             formPolicyValue,
+		Ownership:              ownership,
+		Flow:                   flowConfig,
 	}); err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
 	return 0
+}
+
+func finiteNonNegative(value float64) bool {
+	return value >= 0 && !math.IsNaN(value) && !math.IsInf(value, 0)
 }

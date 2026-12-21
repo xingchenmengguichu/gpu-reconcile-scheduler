@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"io"
 	"os"
+
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 )
 
 const maxDeclaredBytes = 4 << 20
@@ -20,9 +22,19 @@ type DeclaredView struct {
 
 // DeclaredCard overrides one card's declared view. A nil field is unchanged.
 type DeclaredCard struct {
-	DeclaredFreeMiB  *int64 `json:"declared_free_mib,omitempty"`
-	UsedSlices       *int   `json:"used_slices,omitempty"`
-	SensitiveUsedMiB *int64 `json:"sensitive_used_mib,omitempty"`
+	DeclaredFreeMiB *int64 `json:"declared_free_mib,omitempty"`
+	UsedSlices      *int   `json:"used_slices,omitempty"`
+	// MeasuredUsedSlices and MeasuredSliceKnown optionally override measured
+	// slice occupancy. Nil leaves the existing measured slice fields unchanged.
+	MeasuredUsedSlices *int    `json:"measured_used_slices,omitempty"`
+	MeasuredSliceKnown *bool   `json:"measured_slice_known,omitempty"`
+	SensitiveUsedMiB   *int64  `json:"sensitive_used_mib,omitempty"`
+	UUID               *string `json:"uuid,omitempty"`
+	PCIAddress         *string `json:"pci_address,omitempty"`
+	// DeclaredSampledAtMillis optionally timestamps the declared view in Unix
+	// milliseconds. Nil leaves the existing timestamp unchanged; zero clears
+	// it to unspecified; a negative value is rejected.
+	DeclaredSampledAtMillis *int64 `json:"declared_sampled_at_millis,omitempty"`
 }
 
 // LoadDeclared reads the optional declared view. Unknown fields and an empty
@@ -56,7 +68,66 @@ func LoadDeclared(path string) (DeclaredView, error) {
 	if len(view.Cards) == 0 {
 		return view, fmt.Errorf("telemetry: declared view has no cards")
 	}
+	for id, entry := range view.Cards {
+		if err := validateDeclaredEntry(id, entry); err != nil {
+			return view, err
+		}
+	}
 	return view, nil
+}
+
+func validateDeclaredEntry(id string, entry DeclaredCard) error {
+	if entry.DeclaredFreeMiB != nil && *entry.DeclaredFreeMiB < 0 {
+		return fmt.Errorf("telemetry: declared view card %q declared free %d must be >= 0", id, *entry.DeclaredFreeMiB)
+	}
+	if entry.UsedSlices != nil && *entry.UsedSlices < 0 {
+		return fmt.Errorf("telemetry: declared view card %q used slices %d must be >= 0", id, *entry.UsedSlices)
+	}
+	if entry.MeasuredUsedSlices != nil && *entry.MeasuredUsedSlices < 0 {
+		return fmt.Errorf("telemetry: declared view card %q measured used slices %d must be >= 0", id, *entry.MeasuredUsedSlices)
+	}
+	if entry.MeasuredSliceKnown != nil && !*entry.MeasuredSliceKnown &&
+		entry.MeasuredUsedSlices != nil && *entry.MeasuredUsedSlices != 0 {
+		return fmt.Errorf("telemetry: declared view card %q measured used slices %d conflict with measured_slice_known=false", id, *entry.MeasuredUsedSlices)
+	}
+	if entry.SensitiveUsedMiB != nil && *entry.SensitiveUsedMiB < 0 {
+		return fmt.Errorf("telemetry: declared view card %q sensitive used %d must be >= 0", id, *entry.SensitiveUsedMiB)
+	}
+	if entry.DeclaredSampledAtMillis != nil && *entry.DeclaredSampledAtMillis < 0 {
+		return fmt.Errorf("telemetry: declared view card %q declared sample timestamp %d must be >= 0", id, *entry.DeclaredSampledAtMillis)
+	}
+	return nil
+}
+
+// validateDeclaredConservation enforces declared-channel conservation on a
+// snapshot card when declared data is explicitly present. A legacy card has
+// neither declared free nor a declared timestamp and returns nil, keeping its
+// measured fallback behavior unchanged. When declared data is present:
+//
+//   - the declared timestamp must be non-negative;
+//   - declared free must lie within 0..MemoryMiB;
+//   - measured free and used must form a valid split of MemoryMiB;
+//   - sensitive used must be a non-negative subset of measured used.
+//
+// Declared free and measured free are intentionally not required to agree;
+// the signed gap between them is the evidence reconciliation observes.
+func validateDeclaredConservation(card Card) error {
+	if card.DeclaredFreeMiB == nil && card.DeclaredSampledAtMillis == 0 {
+		return nil
+	}
+	if card.DeclaredSampledAtMillis < 0 {
+		return fmt.Errorf("declared sample timestamp %d must be >= 0", card.DeclaredSampledAtMillis)
+	}
+	if card.DeclaredFreeMiB != nil && (*card.DeclaredFreeMiB < 0 || *card.DeclaredFreeMiB > card.MemoryMiB) {
+		return fmt.Errorf("declared free %d outside 0..%d", *card.DeclaredFreeMiB, card.MemoryMiB)
+	}
+	if !model.ValidMemorySplit(card.MemoryMiB, card.FreeMiB, card.UsedMiB) {
+		return fmt.Errorf("measured free %d and used %d are inconsistent with memory %d", card.FreeMiB, card.UsedMiB, card.MemoryMiB)
+	}
+	if card.SensitiveUsedMiB < 0 || card.SensitiveUsedMiB > card.UsedMiB || card.SensitiveUsedMiB > card.MemoryMiB {
+		return fmt.Errorf("sensitive used %d outside measured used %d", card.SensitiveUsedMiB, card.UsedMiB)
+	}
+	return nil
 }
 
 // ApplyDeclared merges the allocator view into a parsed snapshot. Every ID must
@@ -88,6 +159,19 @@ func ApplyDeclared(snapshot *Snapshot, view DeclaredView) error {
 			}
 			card.UsedSlices = value
 		}
+		if entry.MeasuredUsedSlices != nil {
+			value := *entry.MeasuredUsedSlices
+			if value < 0 || value > card.SliceCount {
+				return fmt.Errorf("telemetry: card %q measured used slices %d outside 0..%d", id, value, card.SliceCount)
+			}
+			card.MeasuredUsedSlices = value
+		}
+		if entry.MeasuredSliceKnown != nil {
+			card.MeasuredSliceKnown = *entry.MeasuredSliceKnown
+		}
+		if !card.MeasuredSliceKnown && card.MeasuredUsedSlices != 0 {
+			return fmt.Errorf("telemetry: card %q measured used slices %d conflicts with measured_slice_known=false", id, card.MeasuredUsedSlices)
+		}
 		if entry.SensitiveUsedMiB != nil {
 			value := *entry.SensitiveUsedMiB
 			if value < 0 || value > card.UsedMiB || value > card.MemoryMiB {
@@ -95,6 +179,45 @@ func ApplyDeclared(snapshot *Snapshot, view DeclaredView) error {
 			}
 			card.SensitiveUsedMiB = value
 		}
+		if entry.UUID != nil {
+			value := *entry.UUID
+			if value == "" {
+				return fmt.Errorf("telemetry: card %q declared uuid is empty", id)
+			}
+			if err := model.ValidateCardUUID(value); err != nil {
+				return fmt.Errorf("telemetry: card %q: %w", id, err)
+			}
+			if card.UUID != "" && card.UUID != value {
+				return fmt.Errorf("telemetry: card %q declared uuid %q conflicts with snapshot uuid %q", id, value, card.UUID)
+			}
+			card.UUID = value
+		}
+		if entry.PCIAddress != nil {
+			value := *entry.PCIAddress
+			if value == "" {
+				return fmt.Errorf("telemetry: card %q declared pci address is empty", id)
+			}
+			if err := model.ValidateCardPCIAddress(value); err != nil {
+				return fmt.Errorf("telemetry: card %q: %w", id, err)
+			}
+			if card.PCIAddress != "" && card.PCIAddress != value {
+				return fmt.Errorf("telemetry: card %q declared pci address %q conflicts with snapshot pci address %q", id, value, card.PCIAddress)
+			}
+			card.PCIAddress = value
+		}
+		if entry.DeclaredSampledAtMillis != nil {
+			value := *entry.DeclaredSampledAtMillis
+			if value < 0 {
+				return fmt.Errorf("telemetry: card %q declared sample timestamp %d must be >= 0", id, value)
+			}
+			card.DeclaredSampledAtMillis = value
+		}
+		if err := validateDeclaredConservation(*card); err != nil {
+			return fmt.Errorf("telemetry: card %q: %w", id, err)
+		}
+	}
+	if err := validateSnapshotCardIdentities(snapshot.Cards); err != nil {
+		return err
 	}
 	return nil
 }

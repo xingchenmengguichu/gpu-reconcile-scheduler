@@ -40,6 +40,9 @@ while IFS= read -r main; do
   case "$main" in
     plugins/partition/main.go) ;;
     plugins/dra-driver/cmd/dra-driver/main.go) ;;
+    plugins/kube-scheduler/cmd/lease-controller/main.go) ;;
+    plugins/kube-scheduler/cmd/reservation-controller/main.go) ;;
+    plugins/kube-scheduler/cmd/placement-controller/main.go) ;;
     *) fail "$main is a package main outside cmd/; document it or move it" ;;
   esac
 done < <(find plugins -mindepth 2 -maxdepth 4 -type f -name 'main.go' | sort)

@@ -5,6 +5,7 @@ import (
 	"math"
 	"sort"
 
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/feasibility"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/reconcile"
 )
@@ -17,12 +18,41 @@ const ReasonInsufficientAfterPreemption = "insufficient_after_preemption"
 // the future.
 const ReasonStale = reconcile.ReasonStale
 
+// ReasonDeclaredStale is returned when the declared-channel sample is missing,
+// old, or from the future while declared freshness is enabled.
+const ReasonDeclaredStale = reconcile.ReasonDeclaredStale
+
 // ReasonWouldFailGate is returned when the selected victims free enough raw
 // memory but the reconciliation gate would still reject the result.
 const ReasonWouldFailGate = "would_fail_gate"
 
 // ReasonInvalidRequest is returned for a negative incoming request.
 const ReasonInvalidRequest = "invalid_request"
+
+// ReasonFormPolicy is returned when strict form policy rejects the incoming
+// request or the card state after victim release.
+const ReasonFormPolicy = feasibility.ReasonFormPolicy
+
+// Protection is an optional eviction protection class for a victim. The zero
+// value is the legacy normal class and preserves existing ordering exactly.
+type Protection string
+
+const (
+	// ProtectionNone is the default: a normal eviction candidate.
+	ProtectionNone Protection = ""
+	// ProtectionNever is a hard protection: the victim is never selected.
+	ProtectionNever Protection = "never"
+	// ProtectionBestEffort is a fallback class: best-effort victims are
+	// ordered after every normal victim and used only when normal victims
+	// cannot close the deficit.
+	ProtectionBestEffort Protection = "best_effort"
+)
+
+// Short aliases for the two non-default protection classes.
+const (
+	Never      = ProtectionNever
+	BestEffort = ProtectionBestEffort
+)
 
 // Victim is one lease that can be released to make room for a pod.
 type Victim struct {
@@ -33,6 +63,12 @@ type Victim struct {
 	RestartCost float64
 	MemoryMiB   int64
 	Slices      int
+	// Protection optionally protects the victim from preemption. Zero is
+	// legacy/normal. Never is never chosen; BestEffort is a fallback class.
+	Protection Protection
+	// StartMillis is the lease start time used with Request.MinRuntimeMillis.
+	// It is ignored when MinRuntimeMillis is zero.
+	StartMillis int64
 }
 
 // Request is a pod, the card it targets, the leases on that card, and the
@@ -47,6 +83,17 @@ type Request struct {
 	// behavior keeps priority out of victim selection. When it is true, a
 	// priority-0 preemptor may only displace a victim with a negative priority.
 	PrioritySet bool
+	// NowMillis and MinRuntimeMillis optionally enforce a minimum victim
+	// runtime. Both zero preserve legacy behavior. When MinRuntimeMillis > 0,
+	// NowMillis must be positive, every victim StartMillis must be in
+	// (0, NowMillis], and victims younger than MinRuntimeMillis are skipped
+	// until the window passes. Negative clocks fail closed.
+	NowMillis        int64
+	MinRuntimeMillis int64
+	// FormPolicy optionally enforces Card.Form. Zero and legacy preserve the
+	// existing behavior; strict requires an exclusive full-card whole/vgpu
+	// lease after victim release and rejects empty/unknown forms.
+	FormPolicy feasibility.FormPolicy
 }
 
 // VictimPlan is an ordered victim list. Order is empty when the pod already
@@ -67,20 +114,85 @@ func validMemorySplit(total, free, used int64) bool {
 	return used <= total-free
 }
 
+func validProtection(protection Protection) bool {
+	switch protection {
+	case ProtectionNone, ProtectionNever, ProtectionBestEffort:
+		return true
+	default:
+		return false
+	}
+}
+
+// validRequestClocks rejects negative clocks and a missing clock when a
+// minimum runtime is requested. Zero/zero preserves the legacy no-check path.
+func validRequestClocks(req Request) bool {
+	if req.NowMillis < 0 || req.MinRuntimeMillis < 0 ||
+		req.Gate.MarginMiB < 0 || req.Gate.MaxAgeMillis < 0 || req.Gate.NowMillis < 0 ||
+		req.Gate.DeclaredMaxAgeMillis < 0 {
+		return false
+	}
+	if req.MinRuntimeMillis > 0 && req.NowMillis <= 0 {
+		return false
+	}
+	return true
+}
+
+// validVictimClocks rejects negative starts and, when a minimum runtime is
+// requested, missing or future starts. StartMillis is ignored otherwise.
+func validVictimClocks(req Request, victim Victim) bool {
+	if victim.StartMillis < 0 {
+		return false
+	}
+	if req.MinRuntimeMillis > 0 {
+		if victim.StartMillis <= 0 || victim.StartMillis > req.NowMillis {
+			return false
+		}
+	}
+	return true
+}
+
+// recentVictim reports whether a victim is still inside the minimum runtime
+// window. The caller must have validated clocks first.
+func recentVictim(req Request, victim Victim) bool {
+	return req.MinRuntimeMillis > 0 && req.NowMillis-victim.StartMillis < req.MinRuntimeMillis
+}
+
 // Plan selects a victim set that releases enough measured memory and free
 // slices for the pod.
 //
-// Candidates are ordered by lowest priority, then lowest restart cost, then
-// largest memory release, then largest slice release, then lease ID. A victim
-// is selected only while it contributes to a remaining deficit. The returned
-// order contains lease IDs.
+// Candidates are ordered by protection class (normal before BestEffort), then
+// lowest priority, lowest restart cost, largest memory release, largest slice
+// release, then lease ID. Never-protected victims and victims still inside the
+// minimum runtime window are skipped. A victim is selected only while it
+// contributes to a remaining deficit, so BestEffort victims are fallbacks only
+// after normal victims fail to close the deficit. The returned order contains
+// lease IDs.
 //
 // If the pod already fits, the plan is feasible with an empty order. If the
 // candidates cannot close both deficits, the plan is infeasible with
-// ReasonInsufficientAfterPreemption.
+// ReasonInsufficientAfterPreemption. Invalid or negative clocks, unknown
+// protections, and duplicate victim lease IDs (even when one duplicate would
+// have been filtered out) fail closed with ReasonInvalidRequest, matching
+// Execute's duplicate-victim rejection.
 func Plan(req Request) VictimPlan {
 	if req.Pod.Slices < 0 || req.Pod.MemoryMiB < 0 || req.Pod.Priority < 0 || req.Gate.MarginMiB < 0 {
 		return VictimPlan{Feasible: false, Reason: ReasonInvalidRequest}
+	}
+	if err := req.FormPolicy.Validate(); err != nil {
+		return VictimPlan{Feasible: false, Reason: ReasonInvalidRequest}
+	}
+	if !validRequestClocks(req) {
+		return VictimPlan{Feasible: false, Reason: ReasonInvalidRequest}
+	}
+	seenLeaseIDs := make(map[string]struct{}, len(req.Victims))
+	for _, victim := range req.Victims {
+		if !validProtection(victim.Protection) || !validVictimClocks(req, victim) {
+			return VictimPlan{Feasible: false, Reason: ReasonInvalidRequest}
+		}
+		if _, duplicate := seenLeaseIDs[victim.LeaseID]; duplicate {
+			return VictimPlan{Feasible: false, Reason: ReasonInvalidRequest}
+		}
+		seenLeaseIDs[victim.LeaseID] = struct{}{}
 	}
 	if req.Card.MemoryMiB < 0 || req.Card.SliceCount < 0 || req.Card.UsedSlices < 0 ||
 		req.Card.MeasuredFreeMiB < 0 || req.Card.DeclaredFreeMiB < 0 || req.Card.MeasuredUsedMiB < 0 {
@@ -113,6 +225,14 @@ func Plan(req Request) VictimPlan {
 				return VictimPlan{Feasible: false, Reason: ReasonStale}
 			}
 		}
+		if req.Gate.DeclaredMaxAgeMillis > 0 {
+			if req.Gate.NowMillis <= 0 ||
+				req.Card.DeclaredSampledAtMillis <= 0 ||
+				req.Card.DeclaredSampledAtMillis > req.Gate.NowMillis ||
+				req.Gate.NowMillis-req.Card.DeclaredSampledAtMillis > req.Gate.DeclaredMaxAgeMillis {
+				return VictimPlan{Feasible: false, Reason: ReasonDeclaredStale}
+			}
+		}
 	}
 	margin := req.Gate.MarginMiB
 	if margin < 0 || req.Gate.Disabled {
@@ -135,16 +255,18 @@ func Plan(req Request) VictimPlan {
 		if req.Card.DeclaredFreeMiB < req.Pod.MemoryMiB {
 			return VictimPlan{Order: []string{}, Feasible: false, Reason: ReasonWouldFailGate}
 		}
+		if decision := feasibility.CheckFormPolicy(req.FormPolicy, req.Pod, req.Card); !decision.Admit {
+			return VictimPlan{Order: []string{}, Feasible: false, Reason: ReasonFormPolicy}
+		}
 		return VictimPlan{Order: order, Feasible: true}
 	}
 
 	victims := make([]Victim, 0, len(req.Victims))
-	seen := make(map[string]struct{}, len(req.Victims))
 	for _, victim := range req.Victims {
 		if victim.LeaseID == "" || victim.MemoryMiB < 0 || victim.Slices < 0 {
 			continue
 		}
-		if _, duplicate := seen[victim.LeaseID]; duplicate {
+		if victim.Protection == ProtectionNever || recentVictim(req, victim) {
 			continue
 		}
 		if req.Card.ID != "" {
@@ -164,11 +286,13 @@ func Plan(req Request) VictimPlan {
 		if (req.PrioritySet || req.Pod.Priority > 0) && victim.Priority >= req.Pod.Priority {
 			continue
 		}
-		seen[victim.LeaseID] = struct{}{}
 		victims = append(victims, victim)
 	}
 	sort.SliceStable(victims, func(i, j int) bool {
 		left, right := victims[i], victims[j]
+		if left.Protection != right.Protection {
+			return left.Protection != ProtectionBestEffort
+		}
 		if left.Priority != right.Priority {
 			return left.Priority < right.Priority
 		}
@@ -243,6 +367,9 @@ func Plan(req Request) VictimPlan {
 	}
 	if after.DeclaredFreeMiB < req.Pod.MemoryMiB || after.FreeSlices() < req.Pod.Slices {
 		return VictimPlan{Order: []string{}, Feasible: false, Reason: ReasonWouldFailGate}
+	}
+	if decision := feasibility.CheckFormPolicy(req.FormPolicy, req.Pod, after); !decision.Admit {
+		return VictimPlan{Order: []string{}, Feasible: false, Reason: ReasonFormPolicy}
 	}
 	return VictimPlan{Order: order, Feasible: true}
 }

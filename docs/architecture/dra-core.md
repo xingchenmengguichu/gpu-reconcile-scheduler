@@ -10,7 +10,10 @@ container runtime in the single- and two-node kind conformance
 ([evidence/dra-conformance.md](../../evidence/dra-conformance.md), pinned to
 Kubernetes 1.35.8 and the GA `resource.k8s.io/v1` API).
 The devices it publishes are synthetic, so this is not GPU enforcement on
-hardware.
+hardware. An offline provider-neutral inventory contract and nvidia-smi
+listing/CSV parser live in `pkg/deviceprovider` for future provider
+integration; they are not wired into the DRA driver, NVML, MIG creation, or
+NVIDIA DRA integration.
 
 The standard extender decides a node. DRA is the credible path to a card-level
 guarantee because the device identity becomes part of the pod spec: the
@@ -69,6 +72,40 @@ standard library.
 - Selection is deterministic for the same published state.
 - `Validate` reports broken state after a restore or pool replacement.
 
+## Canonical card identity and ownership
+
+The DRA core can optionally carry a canonical card identity separate from the
+DRA device name: `Device.Card` holds `ID`, node, optional UUID/PCI address,
+form, and capacity. Strict helpers in `pkg/dra` can parse a `-device-map` file
+and validate mappings with the shared `pkg/model` identity rules: card IDs and
+UUIDs are globally unique, PCI addresses are node-local, pool and card node
+must agree, and capacity/form values are valid. Without a mapping the legacy
+synthetic `gpu-N` behavior and default `pool/device` card IDs are unchanged.
+
+Mapped publishers preserve the card identity through pool replacement and
+publish universal `gpu-reconcile.io/type`, `device_id`, `node`, and `card_id`
+attributes plus optional `card_uuid`, `card_pci_address`, `form`, and
+`partition_id` attributes on ResourceSlice devices (Kubernetes requires
+attribute local names to be C identifiers). Attribute,
+identity, form, or capacity changes use the existing device-set comparison to
+bump the pool generation; enabling or changing a mapping requires
+unprepare/drain. A mapped publisher refuses to rebuild a missing ResourceSlice
+while prepared claims remain recorded because persisted state does not record
+mapped card identity.
+
+A strict ownership manifest (`-ownership-file`) assigns canonical cards to
+`dra` or `lease` and rejects duplicate, conflicting, or overlapping entries.
+The DRA driver requires every published card to be assigned to `dra` with
+matching identity at startup. The manifest is enforced bilaterally through the
+shared `pkg/cardownership` package: admission rejects new creates on non-lease
+cards while preserving replays, the extender filters standard snapshot cards to
+`lease` ownership and rejects caller-supplied non-lease cards, and the tagged
+kube-scheduler adapter enforces `lease` ownership on local, remote, and direct
+paths (ADR 0008). All processes must share one manifest. This static
+deployment mutual-exclusion contract is not a shared atomic occupancy
+authority; shared atomic occupancy is not implemented, and operators must keep
+the two paths on disjoint card sets.
+
 ## Conformance tests
 
 `pkg/dra/dra_test.go` covers:
@@ -92,9 +129,11 @@ real gRPC server over a unix socket answers `GetInfo` (service name
 
 - Cluster-scale hardening: a changed device set replaces the allocator pool at
   a newer generation, stale claims fail until kubelet re-prepares, and a
-  failed prepare rolls back its allocations, CDI spec, and state entries. Device
-  health changes and node restarts are not exercised; the driver keeps a
-  file-backed journal of prepared claims and replays it on restart.
+  failed prepare rolls back its allocations, CDI spec, and state entries. The
+  kind DRA e2e exercises a synthetic-device node restart with CDI reconstruction
+  and fail-closed checks; real device-health changes, MIG/partition changes,
+  and real-GPU node restarts are not exercised. The driver keeps a file-backed
+  journal of prepared claims and replays it on restart.
 - MIG/partition layout and per-partition capacity.
 - A real multi-node GPU test. Until then, no card-level enforcement claim on
   hardware.

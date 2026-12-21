@@ -1,12 +1,11 @@
 package admission
 
 import (
-	"bytes"
-	"encoding/json"
 	"fmt"
-	"io"
 	"os"
 	"strings"
+
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/strictjson"
 )
 
 // Caller is one named bearer identity accepted by the admission service.
@@ -16,6 +15,11 @@ type Caller struct {
 	Name    string   `json:"name"`
 	Token   string   `json:"token"`
 	Tenants []string `json:"tenants,omitempty"`
+	// Owner optionally selects the static card-ownership owner this caller may
+	// create leases for: "lease" (default) or "dra". It lets a DRA driver or
+	// placement controller use the same ownership manifest without weakening
+	// the admission authority for ordinary lease callers.
+	Owner string `json:"owner,omitempty"`
 }
 
 type callerConfig struct {
@@ -43,6 +47,11 @@ func ValidateCallers(callers []Caller) error {
 		}
 		if caller.Token == "" {
 			return fmt.Errorf("admission: caller %q has an empty token", name)
+		}
+		switch caller.Owner {
+		case "", "lease", "dra":
+		default:
+			return fmt.Errorf("admission: caller %q has unknown owner %q (want lease or dra)", name, caller.Owner)
 		}
 		if _, duplicate := names[name]; duplicate {
 			return fmt.Errorf("admission: duplicate caller name %q", name)
@@ -81,17 +90,8 @@ func LoadCallersFile(path string) ([]Caller, error) {
 		return nil, fmt.Errorf("admission: caller config %s is larger than %d bytes", path, maxBodyBytes)
 	}
 	var cfg callerConfig
-	dec := json.NewDecoder(bytes.NewReader(data))
-	dec.DisallowUnknownFields()
-	if err := dec.Decode(&cfg); err != nil {
+	if err := strictjson.Decode(data, &cfg); err != nil {
 		return nil, fmt.Errorf("admission: decode caller config %s: %w", path, err)
-	}
-	var extra any
-	if err := dec.Decode(&extra); err != io.EOF {
-		if err == nil {
-			return nil, fmt.Errorf("admission: caller config %s must contain one JSON object", path)
-		}
-		return nil, fmt.Errorf("admission: decode caller config %s trailing data: %w", path, err)
 	}
 	if err := ValidateCallers(cfg.Callers); err != nil {
 		return nil, err

@@ -97,3 +97,34 @@ func TestTxBindRejectsInvalidPodWithoutLeakingCapacity(t *testing.T) {
 		})
 	}
 }
+
+func TestTxReserveRejectsInvalidPodWithoutLeakingCapacity(t *testing.T) {
+	placement := model.Placement{Node: "node-0", CardID: "card-0"}
+	for name, pod := range invalidPods() {
+		t.Run(name, func(t *testing.T) {
+			exec, _ := newExecutor()
+			err := exec.WithTransaction(func(tx *Tx) error {
+				if l := tx.Reserve(pod, placement, 1000); l.ID != "" {
+					t.Fatalf("Tx.Reserve accepted invalid pod: %+v", l)
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertNoCapacityChange(t, exec, exec.Directory)
+			err = exec.WithTransaction(func(tx *Tx) error {
+				if l := tx.Reserve(model.Pod{ID: "pod-valid", Slices: 1, MemoryMiB: 1024}, placement, 1000); l.ID == "" {
+					t.Fatal("valid Tx.Reserve failed after rejected reserve")
+				}
+				return nil
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if events := exec.Recorder.Events(); len(events) != 1 || events[0].Kind != "reserve" {
+				t.Fatalf("committed Tx.Reserve events = %+v, want one reserve event", events)
+			}
+		})
+	}
+}

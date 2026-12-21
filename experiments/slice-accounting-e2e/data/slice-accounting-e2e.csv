@@ -1,0 +1,37 @@
+arm,occupancy_case,measured_slice_known,declared_used_slices,measured_used_slices,slice_count,pod_slices,memory_fit,telemetry_valid,projection_ok,projected_measured_slice_known,projected_measured_used_slices,extender_status,extender_admitted,extender_reason,admission_status,admission_admitted,admission_reason,lease_committed,lease_count,lease_state,safety_violation,accounting_reject,fail_closed_reject,cost_reject,verdict
+legacy,known_zero,true,0,0,4,2,true,true,true,true,0,200,true,,200,true,ok,true,1,active,0,0,0,0,negative_control_clean
+legacy,known_zero,true,0,0,4,2,false,true,true,true,0,200,false,measured_shortfall,409,false,gate: measured_shortfall,false,0,,0,0,0,0,negative_control_clean
+legacy,within,true,1,1,4,2,true,true,true,true,1,200,true,,200,true,ok,true,1,active,0,0,0,0,negative_control_clean
+legacy,within,true,1,1,4,2,false,true,true,true,1,200,false,measured_shortfall,409,false,gate: measured_shortfall,false,0,,0,0,0,0,negative_control_clean
+legacy,exact_fit,true,2,2,4,2,true,true,true,true,2,200,true,,200,true,ok,true,1,active,0,0,0,0,negative_control_clean
+legacy,exact_fit,true,2,2,4,2,false,true,true,true,2,200,false,measured_shortfall,409,false,gate: measured_shortfall,false,0,,0,0,0,0,negative_control_clean
+legacy,over_by_one,true,3,3,4,2,true,true,true,true,3,200,false,slices,409,false,feasibility: slices,false,0,,0,0,0,0,negative_control_clean
+legacy,over_by_one,true,3,3,4,2,false,true,true,true,3,200,false,measured_shortfall,409,false,gate: measured_shortfall,false,0,,0,0,0,0,negative_control_clean
+legacy,full_over,true,4,4,4,1,true,true,true,true,4,200,false,slices,409,false,feasibility: slices,false,0,,0,0,0,0,negative_control_clean
+legacy,full_over,true,4,4,4,1,false,true,true,true,4,200,false,measured_shortfall,409,false,gate: measured_shortfall,false,0,,0,0,0,0,negative_control_clean
+legacy,hidden_measured,true,0,3,4,2,true,true,true,true,3,200,true,,200,true,ok,true,1,active,2,0,0,0,negative_control_detected
+legacy,hidden_measured,true,0,3,4,2,false,true,true,true,3,200,false,measured_shortfall,409,false,gate: measured_shortfall,false,0,,0,0,0,0,negative_control_clean
+legacy,unknown,false,0,0,4,2,true,true,true,false,0,200,true,,200,true,ok,true,1,active,2,0,0,0,negative_control_detected
+legacy,unknown,false,0,0,4,2,false,true,true,false,0,200,false,measured_shortfall,409,false,gate: measured_shortfall,false,0,,0,0,0,0,negative_control_clean
+legacy,negative,true,0,-1,4,2,true,false,false,false,0,400,false,"card ""card-0"" has an invalid measured slice count",503,false,"admission: load snapshot <snapshot>: telemetry: card ""card-0"" has an invalid measured slice count",false,0,,0,0,0,0,negative_control_clean
+legacy,negative,true,0,-1,4,2,false,false,false,false,0,400,false,"card ""card-0"" has an invalid measured slice count",503,false,"admission: load snapshot <snapshot>: telemetry: card ""card-0"" has an invalid measured slice count",false,0,,0,0,0,0,negative_control_clean
+legacy,malformed_above_capacity,true,0,5,4,1,true,false,false,false,0,400,false,"card ""card-0"" has an invalid measured slice count",503,false,"admission: load snapshot <snapshot>: telemetry: card ""card-0"" has an invalid measured slice count",false,0,,0,0,0,0,negative_control_clean
+legacy,malformed_above_capacity,true,0,5,4,1,false,false,false,false,0,400,false,"card ""card-0"" has an invalid measured slice count",503,false,"admission: load snapshot <snapshot>: telemetry: card ""card-0"" has an invalid measured slice count",false,0,,0,0,0,0,negative_control_clean
+accounted,known_zero,true,0,0,4,2,true,true,true,true,0,200,true,,200,true,ok,true,1,active,0,0,0,0,pass
+accounted,known_zero,true,0,0,4,2,false,true,true,true,0,200,false,measured_shortfall,409,false,gate: measured_shortfall,false,0,,0,0,0,0,pass
+accounted,within,true,1,1,4,2,true,true,true,true,1,200,true,,200,true,ok,true,1,active,0,0,0,0,pass
+accounted,within,true,1,1,4,2,false,true,true,true,1,200,false,measured_shortfall,409,false,gate: measured_shortfall,false,0,,0,0,0,0,pass
+accounted,exact_fit,true,2,2,4,2,true,true,true,true,2,200,true,,200,true,ok,true,1,active,0,0,0,0,pass
+accounted,exact_fit,true,2,2,4,2,false,true,true,true,2,200,false,measured_shortfall,409,false,gate: measured_shortfall,false,0,,0,0,0,0,pass
+accounted,over_by_one,true,3,3,4,2,true,true,true,true,3,200,false,measured_slice_shortfall,409,false,gate: measured_slice_shortfall,false,0,,0,1,0,0,pass
+accounted,over_by_one,true,3,3,4,2,false,true,true,true,3,200,false,measured_slice_shortfall,409,false,gate: measured_slice_shortfall,false,0,,0,0,0,0,pass
+accounted,full_over,true,4,4,4,1,true,true,true,true,4,200,false,measured_slice_shortfall,409,false,gate: measured_slice_shortfall,false,0,,0,1,0,0,pass
+accounted,full_over,true,4,4,4,1,false,true,true,true,4,200,false,measured_slice_shortfall,409,false,gate: measured_slice_shortfall,false,0,,0,0,0,0,pass
+accounted,hidden_measured,true,0,3,4,2,true,true,true,true,3,200,false,measured_slice_shortfall,409,false,gate: measured_slice_shortfall,false,0,,0,1,0,0,pass
+accounted,hidden_measured,true,0,3,4,2,false,true,true,true,3,200,false,measured_slice_shortfall,409,false,gate: measured_slice_shortfall,false,0,,0,0,0,0,pass
+accounted,unknown,false,0,0,4,2,true,true,true,false,0,200,false,measured_slice_unknown,409,false,gate: measured_slice_unknown,false,0,,0,0,1,0,pass
+accounted,unknown,false,0,0,4,2,false,true,true,false,0,200,false,measured_slice_unknown,409,false,gate: measured_slice_unknown,false,0,,0,0,0,0,pass
+accounted,negative,true,0,-1,4,2,true,false,false,false,0,400,false,"card ""card-0"" has an invalid measured slice count",503,false,"admission: load snapshot <snapshot>: telemetry: card ""card-0"" has an invalid measured slice count",false,0,,0,0,1,0,pass
+accounted,negative,true,0,-1,4,2,false,false,false,false,0,400,false,"card ""card-0"" has an invalid measured slice count",503,false,"admission: load snapshot <snapshot>: telemetry: card ""card-0"" has an invalid measured slice count",false,0,,0,0,0,0,pass
+accounted,malformed_above_capacity,true,0,5,4,1,true,false,false,false,0,400,false,"card ""card-0"" has an invalid measured slice count",503,false,"admission: load snapshot <snapshot>: telemetry: card ""card-0"" has an invalid measured slice count",false,0,,0,0,1,0,pass
+accounted,malformed_above_capacity,true,0,5,4,1,false,false,false,false,0,400,false,"card ""card-0"" has an invalid measured slice count",503,false,"admission: load snapshot <snapshot>: telemetry: card ""card-0"" has an invalid measured slice count",false,0,,0,0,0,0,pass

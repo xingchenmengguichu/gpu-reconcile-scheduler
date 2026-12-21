@@ -21,22 +21,38 @@ import (
 	"time"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/api/protocol"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/cardownership"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/feasibility"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/metrics"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/preempt"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/reconcile"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/runtimeconfig"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/scheduling"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/scoring"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/strictjson"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/topology"
 )
 
 const maxBodyBytes = 1 << 20
 
 // Options configures Run.
 type Options struct {
-	Addr       string
-	MarginMiB  int64
-	MaxAge     time.Duration
+	Addr      string
+	MarginMiB int64
+	MaxAge    time.Duration
+	// DeclaredMaxAgeMillis enables the opt-in declared-channel freshness check
+	// in reconcile.Gate. Zero (default) disables it and preserves legacy results.
+	DeclaredMaxAgeMillis int64
+	// RequireFreshness opts into strict freshness validation: MaxAge must be
+	// positive unless AllowNoMaxAge is set, and decision paths require a
+	// positive clock. Default false preserves legacy behavior.
+	RequireFreshness bool
+	// AllowNoMaxAge explicitly permits MaxAge=0 under RequireFreshness. It is an
+	// unsafe opt-out and has no effect when RequireFreshness is false.
+	AllowNoMaxAge bool
+	// Now overrides the decision clock for tests; nil uses time.Now.
+	Now        func() int64
 	TLSCert    string
 	TLSKey     string
 	AuthToken  string
@@ -46,10 +62,31 @@ type Options struct {
 	// cannot read audit or change configuration. Empty keeps AdminToken for
 	// ingestion as well. It requires AdminAddr.
 	AdminIngestToken string
+	// AdminAuthConfig optionally points to a strict JSON file with static named
+	// admin identities: {"identities":[{"name":"ops","role":"operator","token":"..."}]}.
+	// It requires AdminAddr and allows AdminToken to be empty. When legacy
+	// tokens are also set, the credentials form an additive union; duplicate
+	// tokens across the union fail startup. The file is read at startup and
+	// reloaded atomically on content change; corrupt, missing, or duplicate
+	// reloads log a rejection and keep the previous identities.
+	AdminAuthConfig string
 	// AdminTLSCert/AdminTLSKey optionally serve the admin listener over TLS.
 	// They are required together and valid only when AdminAddr is set.
 	AdminTLSCert string
 	AdminTLSKey  string
+	// AdminClientCA optionally points to a PEM CA bundle used to require and
+	// verify a client certificate on the admin TLS listener. It requires
+	// AdminAddr, AdminTLSCert, and AdminTLSKey. Empty preserves server-only TLS.
+	AdminClientCA string
+	// RuntimeConfigFile optionally persists runtime configuration to a JSON
+	// file. Empty keeps process-local behavior. An existing file is loaded at
+	// startup and takes precedence over startup weight/gate overrides; corrupt
+	// or invalid files fail startup. File access takes a same-host advisory
+	// lock and checks the persisted revision before writing, so cooperating
+	// local processes cannot silently overwrite a newer revision; stale
+	// in-memory stores must Reload before writing. It is not replicated across
+	// hosts or replicas.
+	RuntimeConfigFile string
 	// TelemetrySnapshot enables the standard kube-scheduler extender protocol
 	// under /extender. The file is the snapshot written by the telemetry
 	// collector; it is re-read on every standard request.
@@ -73,7 +110,72 @@ type Options struct {
 	// ReconcileEnabled overrides the gate's enabled state at startup. Nil keeps
 	// the value derived from the gate (enabled by default).
 	ReconcileEnabled *bool
-	Registry         *metrics.Registry
+	// TopologyPolicy is an optional read-only summary reported by
+	// /admin/overview. Nil omits the field; when a topology policy is loaded
+	// and this is nil, a default endpoint summary is published automatically.
+	TopologyPolicy any
+	// Topology enables the opt-in fragmentation/topology scoring policy when
+	// FragmentationWeight or TopologyWeight is positive. Set at most one of
+	// Topology and TopologyFile. When both weights are zero the existing
+	// scoring.Scorer path is used exactly.
+	Topology *topology.Topology
+	// TopologyFile loads a strict topology JSON declaration at startup. The
+	// file is validated even when both opt-in weights are zero.
+	TopologyFile string
+	// FragmentationWeight and TopologyWeight are the opt-in policy weights.
+	// Zero keeps the policy disabled.
+	FragmentationWeight float64
+	TopologyWeight      float64
+	// RequireSliceAccounting opts into the measured-slice fail-closed check in
+	// reconcile.Gate. Default false preserves legacy behavior.
+	RequireSliceAccounting bool
+	// FormPolicy optionally enforces Card.Form. Zero and legacy preserve the
+	// existing aggregate behavior; strict enforces exclusive full-card leases.
+	FormPolicy feasibility.FormPolicy
+	// Flow optionally adds read-only lease, reservation, notification, and
+	// topology sources to /admin/overview. Nil leaves the overview unchanged.
+	Flow *FlowConfig
+	// Ownership optionally enforces a static card ownership manifest. Standard
+	// snapshot paths keep only cards owned by "lease"; legacy card API requests
+	// reject caller-supplied cards owned by another path, unlisted, or with a
+	// conflicting identity. Nil preserves legacy behavior. It is a static
+	// configuration agreement, not a shared atomic occupancy authority.
+	Ownership *cardownership.Policy
+	Registry  *metrics.Registry
+}
+
+// validateFreshnessOptions validates the gate and strict freshness options
+// shared by Run and tests. Default zero values preserve legacy behavior.
+func validateFreshnessOptions(opts Options) error {
+	if opts.MaxAge < 0 {
+		return fmt.Errorf("extender: max age must be >= 0")
+	}
+	if opts.MaxAge > 0 && opts.MaxAge.Milliseconds() == 0 {
+		return fmt.Errorf("extender: max age must be 0 or at least 1ms")
+	}
+	if opts.MarginMiB < 0 {
+		return fmt.Errorf("extender: margin must be >= 0")
+	}
+	if opts.DeclaredMaxAgeMillis < 0 {
+		return fmt.Errorf("extender: declared max age must be >= 0")
+	}
+	if opts.RequireFreshness && opts.MaxAge <= 0 && !opts.AllowNoMaxAge {
+		return fmt.Errorf("extender: RequireFreshness requires max age > 0 unless AllowNoMaxAge is true")
+	}
+	if opts.RequireFreshness && opts.ReconcileEnabled != nil && !*opts.ReconcileEnabled {
+		return fmt.Errorf("extender: RequireFreshness requires reconcile enabled; refusing to disable the gate")
+	}
+	return nil
+}
+
+// validateFreshnessState fails closed when strict freshness is configured
+// with a runtime state that disables reconciliation. RequireFreshness cannot
+// be bypassed by persisted or admin runtime configuration.
+func (h *Handler) validateFreshnessState(state runtimeconfig.State) error {
+	if h.requireFreshness && !state.ReconcileEnabled {
+		return fmt.Errorf("extender: strict freshness requires reconcile enabled; refusing disabled runtime state")
+	}
+	return nil
 }
 
 // Run starts the HTTP server and blocks until it fails.
@@ -81,37 +183,113 @@ func Run(opts Options) error {
 	if opts.Addr == "" {
 		opts.Addr = ":8080"
 	}
-	if opts.MaxAge < 0 {
-		return fmt.Errorf("extender: max age must be >= 0")
-	}
-	if opts.MaxAge > 0 && opts.MaxAge.Milliseconds() == 0 {
-		return fmt.Errorf("extender: max age must be 0 or at least 1ms")
+	if err := validateFreshnessOptions(opts); err != nil {
+		return err
 	}
 	if opts.Registry == nil {
 		opts.Registry = metrics.New()
 	}
-	handler := NewHandler(reconcile.Gate{
-		MarginMiB:    opts.MarginMiB,
-		MaxAgeMillis: opts.MaxAge.Milliseconds(),
-	}, opts.Registry)
+	gate := reconcile.Gate{
+		MarginMiB:              opts.MarginMiB,
+		MaxAgeMillis:           opts.MaxAge.Milliseconds(),
+		DeclaredMaxAgeMillis:   opts.DeclaredMaxAgeMillis,
+		RequireSliceAccounting: opts.RequireSliceAccounting,
+	}
+	initialState := runtimeconfig.State{
+		ReconcileEnabled: !gate.Disabled,
+		MarginMiB:        gate.MarginMiB,
+		MaxAgeMillis:     gate.MaxAgeMillis,
+		Weights:          scoring.Weights{Interference: 1, Gap: 1, Packing: 0.5},
+	}
+	var store *runtimeconfig.Store
+	runtimeConfigLoaded := false
+	if opts.RuntimeConfigFile != "" {
+		opened, err := runtimeconfig.Open(opts.RuntimeConfigFile, initialState)
+		if err != nil {
+			return fmt.Errorf("extender: runtime config file: %w", err)
+		}
+		store = opened
+		runtimeConfigLoaded = opened.LoadedFromFile()
+	} else {
+		created, err := runtimeconfig.New(initialState)
+		if err != nil {
+			return fmt.Errorf("extender: runtime config: %w", err)
+		}
+		store = created
+	}
+	if opts.RequireFreshness && !opts.AllowNoMaxAge && store.Snapshot().MaxAgeMillis <= 0 {
+		return fmt.Errorf("extender: RequireFreshness requires runtime max age > 0 unless AllowNoMaxAge is true")
+	}
+	if opts.RequireFreshness && !store.Snapshot().ReconcileEnabled {
+		return fmt.Errorf("extender: RequireFreshness requires reconcile_enabled=true in runtime state; refusing persisted disabled state")
+	}
+	handler := NewHandlerWithStore(gate, opts.Registry, store)
+	handler.requireFreshness = opts.RequireFreshness
+	handler.allowNoMaxAge = opts.AllowNoMaxAge
+	if err := handler.validateFreshnessState(store.Snapshot()); err != nil {
+		return err
+	}
+	if opts.Now != nil {
+		handler.now = opts.Now
+	}
 	handler.token = opts.AuthToken
 	handler.snapshotPath = opts.TelemetrySnapshot
 	handler.snapshotDir = opts.TelemetryDir
 	handler.requireTelemetry = opts.RequireTelemetry
 	handler.inventoryPath = opts.PodInventory
-	if opts.Weights != (scoring.Weights{}) {
-		weights := runtimeconfig.WeightsJSON{
-			Interference: opts.Weights.Interference,
-			Gap:          opts.Weights.Gap,
-			Packing:      opts.Weights.Packing,
+	if opts.Topology != nil && opts.TopologyFile != "" {
+		return fmt.Errorf("extender: set only one of Topology and TopologyFile")
+	}
+	policyTopology := opts.Topology
+	if opts.TopologyFile != "" {
+		spec, err := topology.LoadSpec(opts.TopologyFile)
+		if err != nil {
+			return fmt.Errorf("extender: topology file: %w", err)
 		}
-		if _, err := handler.store.Update(runtimeconfig.Patch{Weights: &weights}, "startup", time.Now().UnixMilli()); err != nil {
-			return fmt.Errorf("extender: scoring weights: %w", err)
+		loaded, err := topology.New(spec)
+		if err != nil {
+			return fmt.Errorf("extender: topology file: %w", err)
+		}
+		policyTopology = loaded
+	}
+	if err := handler.ConfigurePolicy(policyTopology, scheduling.Weights{
+		Fragmentation: opts.FragmentationWeight,
+		Topology:      opts.TopologyWeight,
+	}); err != nil {
+		return fmt.Errorf("extender: topology policy: %w", err)
+	}
+	if err := handler.ConfigureFormPolicy(opts.FormPolicy); err != nil {
+		return fmt.Errorf("extender: form policy: %w", err)
+	}
+	if err := handler.ConfigureOwnership(opts.Ownership); err != nil {
+		return fmt.Errorf("extender: ownership policy: %w", err)
+	}
+	handler.ConfigureFlow(opts.Flow)
+	if opts.TopologyPolicy != nil {
+		handler.topologyPolicy = opts.TopologyPolicy
+	} else if policyTopology != nil && policyTopology.Valid() {
+		handler.topologyPolicy = map[string]any{
+			"configured":           true,
+			"endpoints":            policyTopology.Len(),
+			"fragmentation_weight": opts.FragmentationWeight,
+			"topology_weight":      opts.TopologyWeight,
 		}
 	}
-	if opts.ReconcileEnabled != nil {
-		if _, err := handler.store.Update(runtimeconfig.Patch{ReconcileEnabled: opts.ReconcileEnabled}, "startup", time.Now().UnixMilli()); err != nil {
-			return fmt.Errorf("extender: reconcile switch: %w", err)
+	if !runtimeConfigLoaded {
+		if opts.Weights != (scoring.Weights{}) {
+			weights := runtimeconfig.WeightsJSON{
+				Interference: opts.Weights.Interference,
+				Gap:          opts.Weights.Gap,
+				Packing:      opts.Weights.Packing,
+			}
+			if _, err := handler.store.Update(runtimeconfig.Patch{Weights: &weights}, "startup", time.Now().UnixMilli()); err != nil {
+				return fmt.Errorf("extender: scoring weights: %w", err)
+			}
+		}
+		if opts.ReconcileEnabled != nil {
+			if _, err := handler.store.Update(runtimeconfig.Patch{ReconcileEnabled: opts.ReconcileEnabled}, "startup", time.Now().UnixMilli()); err != nil {
+				return fmt.Errorf("extender: reconcile switch: %w", err)
+			}
 		}
 	}
 	handler.publishConfigMetrics(handler.store.Snapshot())
@@ -119,8 +297,14 @@ func Run(opts Options) error {
 		return fmt.Errorf("extender: -telemetry-snapshot and -telemetry-dir are mutually exclusive")
 	}
 
-	if (opts.AdminAddr == "") != (opts.AdminToken == "") {
+	if opts.AdminAddr == "" && opts.AdminToken != "" {
 		return fmt.Errorf("extender: -admin-addr and -admin-token are required together")
+	}
+	if opts.AdminAddr == "" && opts.AdminAuthConfig != "" {
+		return fmt.Errorf("extender: -admin-auth-config requires -admin-addr")
+	}
+	if opts.AdminAddr != "" && opts.AdminToken == "" && opts.AdminAuthConfig == "" {
+		return fmt.Errorf("extender: -admin-addr requires -admin-token or -admin-auth-config")
 	}
 	if opts.AdminIngestToken != "" && opts.AdminAddr == "" {
 		return fmt.Errorf("extender: -admin-ingest-token requires -admin-addr")
@@ -131,12 +315,32 @@ func Run(opts Options) error {
 	if opts.AdminTLSCert != "" && opts.AdminAddr == "" {
 		return fmt.Errorf("extender: -admin-tls-cert and -admin-tls-key require -admin-addr")
 	}
+	if opts.AdminClientCA != "" && opts.AdminAddr == "" {
+		return fmt.Errorf("extender: -admin-client-ca requires -admin-addr")
+	}
+	if opts.AdminClientCA != "" && (opts.AdminTLSCert == "" || opts.AdminTLSKey == "") {
+		return fmt.Errorf("extender: -admin-client-ca requires -admin-tls-cert and -admin-tls-key")
+	}
+	var adminHandler http.Handler
+	var adminAuthReload *adminAuthReloader
+	if opts.AdminAddr != "" {
+		if opts.AdminAuthConfig != "" {
+			reloader, err := newAdminAuthReloader(opts.AdminAuthConfig, opts.AdminToken, opts.AdminIngestToken)
+			if err != nil {
+				return fmt.Errorf("extender: admin auth config: %w", err)
+			}
+			adminAuthReload = reloader
+			adminHandler = handler.adminMuxWithReloadableAuthConfig(reloader)
+		} else {
+			adminHandler = handler.AdminMuxWithIngestToken(opts.AdminToken, opts.AdminIngestToken)
+		}
+	}
 	var admin *http.Server
 	var adminListener net.Listener
 	if opts.AdminAddr != "" {
 		admin = &http.Server{
 			Addr:              opts.AdminAddr,
-			Handler:           handler.AdminMuxWithIngestToken(opts.AdminToken, opts.AdminIngestToken),
+			Handler:           adminHandler,
 			ReadHeaderTimeout: 5 * time.Second,
 			ReadTimeout:       10 * time.Second,
 			WriteTimeout:      10 * time.Second,
@@ -147,15 +351,12 @@ func Run(opts Options) error {
 			return fmt.Errorf("extender: listen admin %s: %w", opts.AdminAddr, err)
 		}
 		if opts.AdminTLSCert != "" {
-			cert, err := tls.LoadX509KeyPair(opts.AdminTLSCert, opts.AdminTLSKey)
+			tlsConfig, err := adminTLSConfig(opts.AdminTLSCert, opts.AdminTLSKey, opts.AdminClientCA)
 			if err != nil {
 				_ = listener.Close()
-				return fmt.Errorf("extender: load admin TLS certificate: %w", err)
+				return fmt.Errorf("extender: %w", err)
 			}
-			listener = tls.NewListener(listener, &tls.Config{
-				Certificates: []tls.Certificate{cert},
-				MinVersion:   tls.VersionTLS12,
-			})
+			listener = tls.NewListener(listener, tlsConfig)
 		}
 		adminListener = listener
 	}
@@ -190,6 +391,19 @@ func Run(opts Options) error {
 		log.Printf("extender listening on %s", opts.Addr)
 		errCh <- server.ListenAndServe()
 	}()
+
+	if adminAuthReload != nil {
+		reloadCtx, reloadCancel := context.WithCancel(context.Background())
+		reloadDone := make(chan struct{})
+		go func() {
+			defer close(reloadDone)
+			watchAdminAuthConfig(reloadCtx, adminAuthReload, defaultAdminAuthReloadInterval)
+		}()
+		defer func() {
+			reloadCancel()
+			<-reloadDone
+		}()
+	}
 
 	signals := make(chan os.Signal, 1)
 	signal.Notify(signals, os.Interrupt, syscall.SIGTERM)
@@ -234,24 +448,169 @@ type Handler struct {
 	snapshotPath     string
 	snapshotDir      string
 	requireTelemetry bool
+	requireFreshness bool
+	allowNoMaxAge    bool
+	now              func() int64
 	inventoryPath    string
+	topologyPolicy   any
 	catalog          catalogCache
 	telemetryMu      sync.Mutex
+	policyTopology   *topology.Topology
+	policyWeights    scheduling.Weights
+	// Ownership is the optional compiled static card ownership policy. Nil
+	// leaves legacy card-API and standard snapshot behavior unchanged.
+	Ownership *cardownership.Policy
+	flow      *FlowConfig
 }
 
-// NewHandler creates a handler with the default feasibility checker and score
-// weights. The runtime store starts from the supplied gate.
-func NewHandler(gate reconcile.Gate, registry *metrics.Registry) *Handler {
-	if registry == nil {
-		registry = metrics.New()
+// ConfigureFlow attaches optional read-only lease/reservation/notification
+// sources to /admin/overview. Nil removes the flow section.
+func (h *Handler) ConfigureFlow(cfg *FlowConfig) {
+	h.flow = cfg
+}
+
+// ConfigurePolicy sets the opt-in fragmentation/topology policy. Zero weights
+// disable the policy and leave the existing scoring path untouched. Invalid
+// weights, an invalid topology pointer, or positive weights without a topology
+// fail closed.
+func (h *Handler) ConfigurePolicy(topo *topology.Topology, weights scheduling.Weights) error {
+	if err := weights.Validate(); err != nil {
+		return err
 	}
-	store := runtimeconfig.New(runtimeconfig.State{
+	if topo != nil && !topo.Valid() {
+		return fmt.Errorf("extender: topology is invalid")
+	}
+	if weights.Enabled() && (topo == nil || !topo.Valid()) {
+		return fmt.Errorf("extender: topology is required when fragmentation or topology weight is positive")
+	}
+	h.policyTopology = topo
+	h.policyWeights = weights
+	return nil
+}
+
+// ConfigureFormPolicy validates and sets the card form policy for all card
+// API and standard protocol decisions. Zero and legacy preserve existing
+// behavior; invalid values fail closed.
+func (h *Handler) ConfigureFormPolicy(policy feasibility.FormPolicy) error {
+	if err := policy.Validate(); err != nil {
+		return err
+	}
+	h.checker.FormPolicy = policy
+	return nil
+}
+
+// ConfigureOwnership validates and sets the optional static card ownership
+// policy for all card API and standard protocol decisions. Nil disables the
+// policy and preserves legacy behavior. Changing the policy invalidates the
+// cached standard catalog.
+func (h *Handler) ConfigureOwnership(policy *cardownership.Policy) error {
+	if policy != nil {
+		if err := policy.Validate(); err != nil {
+			return err
+		}
+	}
+	h.Ownership = policy
+	h.catalog.mu.Lock()
+	h.catalog.cards = nil
+	h.catalog.key = ""
+	h.catalog.ownership = policy
+	h.catalog.mu.Unlock()
+	return nil
+}
+
+// checkCardOwnership rejects caller-supplied protocol cards that are not
+// owned by the lease path when ownership enforcement is active. Snapshot
+// cards are filtered instead of rejected because a snapshot legitimately
+// contains both DRA- and lease-owned cards.
+func (h *Handler) checkCardOwnership(cards []protocol.Card) error {
+	if h.Ownership == nil {
+		return nil
+	}
+	for _, card := range cards {
+		if err := h.Ownership.Check(toCard(card), cardownership.CardOwnerLease); err != nil {
+			return fmt.Errorf("card_ownership: %w", err)
+		}
+	}
+	return nil
+}
+
+// validateOwnedCards validates protocol cards and, when ownership enforcement
+// is active, rejects caller-supplied cards that are not lease-owned.
+func (h *Handler) validateOwnedCards(cards []protocol.Card) error {
+	if err := validateCards(cards); err != nil {
+		return err
+	}
+	return h.checkCardOwnership(cards)
+}
+
+// formPolicyName reports the effective startup card form policy for read-only
+// overview output. Zero and legacy both use the legacy behavior.
+func (h *Handler) formPolicyName() string {
+	if h.checker.FormPolicy == feasibility.FormPolicyStrict {
+		return string(feasibility.FormPolicyStrict)
+	}
+	return string(feasibility.FormPolicyLegacy)
+}
+
+func (h *Handler) policyEnabled() bool { return h.policyWeights.Enabled() }
+
+func (h *Handler) scoringPolicy(base scoring.Weights) scheduling.Policy {
+	return scheduling.Policy{
+		Base:       scoring.Scorer{Weights: base, FormPolicy: h.checker.FormPolicy},
+		Weights:    h.policyWeights,
+		Topology:   h.policyTopology,
+		FormPolicy: h.checker.FormPolicy,
+	}
+}
+
+// defaultRuntimeStore builds the process-local store for a handler gate.
+// NewHandler and NewHandlerWithStore predate runtimeconfig.New's error return
+// and cannot return an error without changing their public signatures; an
+// invalid gate is a programming error, so fail loudly rather than keeping an
+// invalid state that the admin API would later reject.
+func defaultRuntimeStore(gate reconcile.Gate) (*runtimeconfig.Store, error) {
+	return runtimeconfig.New(runtimeconfig.State{
 		ReconcileEnabled: !gate.Disabled,
 		MarginMiB:        gate.MarginMiB,
 		MaxAgeMillis:     gate.MaxAgeMillis,
 		Weights:          scoring.Weights{Interference: 1, Gap: 1, Packing: 0.5},
 	})
-	return NewHandlerWithStore(gate, registry, store)
+}
+
+// NewHandlerChecked creates a handler with the default feasibility checker and
+// score weights after validating the supplied gate. Unlike NewHandler it
+// returns an error instead of panicking on an invalid gate.
+func NewHandlerChecked(gate reconcile.Gate, registry *metrics.Registry) (*Handler, error) {
+	if gate.MarginMiB < 0 {
+		return nil, fmt.Errorf("extender: margin must be >= 0")
+	}
+	if gate.MaxAgeMillis < 0 {
+		return nil, fmt.Errorf("extender: max age must be >= 0")
+	}
+	if gate.DeclaredMaxAgeMillis < 0 {
+		return nil, fmt.Errorf("extender: declared max age must be >= 0")
+	}
+	if registry == nil {
+		registry = metrics.New()
+	}
+	store, err := defaultRuntimeStore(gate)
+	if err != nil {
+		return nil, fmt.Errorf("extender: invalid handler runtime config: %w", err)
+	}
+	return NewHandlerWithStore(gate, registry, store), nil
+}
+
+// NewHandler creates a handler with the default feasibility checker and score
+// weights. The runtime store starts from the supplied gate. It preserves the
+// historical no-error constructor signature and panics on an invalid gate;
+// new callers that may receive untrusted configuration should use
+// NewHandlerChecked.
+func NewHandler(gate reconcile.Gate, registry *metrics.Registry) *Handler {
+	handler, err := NewHandlerChecked(gate, registry)
+	if err != nil {
+		panic(err.Error())
+	}
+	return handler
 }
 
 // NewHandlerWithStore creates a handler over an existing runtime store.
@@ -260,21 +619,57 @@ func NewHandlerWithStore(gate reconcile.Gate, registry *metrics.Registry, store 
 		registry = metrics.New()
 	}
 	if store == nil {
-		store = runtimeconfig.New(runtimeconfig.State{
-			ReconcileEnabled: !gate.Disabled,
-			MarginMiB:        gate.MarginMiB,
-			MaxAgeMillis:     gate.MaxAgeMillis,
-			Weights:          scoring.Weights{Interference: 1, Gap: 1, Packing: 0.5},
-		})
+		created, err := defaultRuntimeStore(gate)
+		if err != nil {
+			panic(fmt.Sprintf("extender: invalid handler runtime config: %v", err))
+		}
+		store = created
 	}
 	handler := &Handler{
 		gate:     gate,
 		checker:  feasibility.Checker{},
 		registry: registry,
 		store:    store,
+		now:      func() int64 { return time.Now().UnixMilli() },
 	}
 	handler.publishConfigMetrics(store.Snapshot())
 	return handler
+}
+
+func (h *Handler) nowMillis() int64 {
+	if h.now != nil {
+		return h.now()
+	}
+	return time.Now().UnixMilli()
+}
+
+// gateForState builds the effective decision gate from runtime state and
+// applies opt-in strict freshness checks. It fails closed on a negative or
+// (under RequireFreshness) non-positive clock and on a non-positive runtime
+// max age unless AllowNoMaxAge is explicitly set.
+func (h *Handler) gateForState(state runtimeconfig.State, nowMillis int64) (reconcile.Gate, error) {
+	if nowMillis < 0 {
+		return reconcile.Gate{}, fmt.Errorf("extender: clock returned a negative timestamp")
+	}
+	if h.requireFreshness {
+		if nowMillis <= 0 {
+			return reconcile.Gate{}, fmt.Errorf("extender: strict freshness requires a positive decision clock")
+		}
+		if state.MaxAgeMillis <= 0 && !h.allowNoMaxAge {
+			return reconcile.Gate{}, fmt.Errorf("extender: strict freshness requires max age > 0 unless allow-no-max-age is enabled")
+		}
+		if !state.ReconcileEnabled {
+			return reconcile.Gate{}, fmt.Errorf("extender: strict freshness requires reconcile enabled; refusing disabled runtime state")
+		}
+	}
+	return reconcile.Gate{
+		MarginMiB:              state.MarginMiB,
+		MaxAgeMillis:           state.MaxAgeMillis,
+		DeclaredMaxAgeMillis:   h.gate.DeclaredMaxAgeMillis,
+		NowMillis:              nowMillis,
+		RequireSliceAccounting: h.gate.RequireSliceAccounting,
+		Disabled:               !state.ReconcileEnabled,
+	}, nil
 }
 
 // Mux returns the HTTP routes. The metrics and probe endpoints stay outside
@@ -296,15 +691,26 @@ func (h *Handler) Mux() *http.ServeMux {
 }
 
 func decodeExtenderBody(reader io.Reader, out any) error {
-	decoder := json.NewDecoder(reader)
-	if err := decoder.Decode(out); err != nil {
+	data, err := io.ReadAll(reader)
+	if err != nil {
 		return err
 	}
-	var extra any
-	if err := decoder.Decode(&extra); err != io.EOF {
-		if err == nil {
-			return fmt.Errorf("request body must contain one JSON object")
-		}
+	return strictjson.Decode(data, out)
+}
+
+// decodeStandardExtenderBody validates duplicate keys and trailing data while
+// tolerating unknown Kubernetes fields in the upstream wire request. The
+// standard extender intentionally decodes only the fields it needs, so unknown
+// fields must not turn a valid scheduler request into HTTP 400.
+func decodeStandardExtenderBody(reader io.Reader, out any) error {
+	data, err := io.ReadAll(reader)
+	if err != nil {
+		return err
+	}
+	if err := strictjson.Validate(data); err != nil {
+		return err
+	}
+	if err := json.Unmarshal(data, out); err != nil {
 		return err
 	}
 	return nil
@@ -324,7 +730,7 @@ func (h *Handler) filter(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	if err := validateCards(req.Cards); err != nil {
+	if err := h.validateOwnedCards(req.Cards); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -332,11 +738,11 @@ func (h *Handler) filter(w http.ResponseWriter, r *http.Request) {
 	cards := make([]string, 0, len(req.Cards))
 	firstReason := ""
 	state := h.store.Snapshot()
-	gate := h.gate
-	gate.MarginMiB = state.MarginMiB
-	gate.MaxAgeMillis = state.MaxAgeMillis
-	gate.Disabled = !state.ReconcileEnabled
-	gate.NowMillis = time.Now().UnixMilli()
+	gate, err := h.gateForState(state, h.nowMillis())
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusServiceUnavailable)
+		return
+	}
 	h.registry.Set("config_revision", nil, float64(state.Revision))
 	reconcileEnabled := 0.0
 	if state.ReconcileEnabled {
@@ -403,19 +809,19 @@ func (h *Handler) prioritize(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	if err := validateCards(req.Cards); err != nil {
+	if err := h.validateOwnedCards(req.Cards); err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
 	pod := toPod(req.Pod)
 	state := h.store.Snapshot()
-	gate := h.gate
-	gate.MarginMiB = state.MarginMiB
-	gate.MaxAgeMillis = state.MaxAgeMillis
-	gate.Disabled = !state.ReconcileEnabled
-	gate.NowMillis = time.Now().UnixMilli()
+	gate, err := h.gateForState(state, h.nowMillis())
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusServiceUnavailable)
+		return
+	}
 	scorer := scoring.Scorer{Weights: state.Weights}
-	scores := make([]protocol.CardScore, 0, len(req.Cards))
+	feasible := make([]model.Card, 0, len(req.Cards))
 	for _, c := range req.Cards {
 		card := toCard(c)
 		if decision := gate.Check(pod, card); !decision.Admit {
@@ -424,6 +830,39 @@ func (h *Handler) prioritize(w http.ResponseWriter, r *http.Request) {
 		if decision := h.checker.Check(pod, card); !decision.Admit {
 			continue
 		}
+		feasible = append(feasible, card)
+	}
+	if len(feasible) == 0 {
+		writeJSON(w, protocol.PrioritizeResponse{Scores: []protocol.CardScore{}})
+		return
+	}
+	if h.policyEnabled() {
+		inventory := make([]model.Card, 0, len(req.Cards))
+		for _, c := range req.Cards {
+			inventory = append(inventory, toCard(c))
+		}
+		candidateIDs := make([]string, 0, len(feasible))
+		for _, card := range feasible {
+			candidateIDs = append(candidateIDs, card.ID)
+		}
+		ranked, err := h.scoringPolicy(state.Weights).Score(scheduling.Request{
+			Pod:          pod,
+			Inventory:    inventory,
+			CandidateIDs: candidateIDs,
+		})
+		if err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+		scores := make([]protocol.CardScore, 0, len(ranked))
+		for _, scored := range ranked {
+			scores = append(scores, protocol.CardScore{CardID: scored.CardID, Score: scored.Score})
+		}
+		writeJSON(w, protocol.PrioritizeResponse{Scores: scores})
+		return
+	}
+	scores := make([]protocol.CardScore, 0, len(feasible))
+	for _, card := range feasible {
 		scores = append(scores, protocol.CardScore{CardID: card.ID, Score: scorer.Score(pod, card)})
 	}
 	sort.SliceStable(scores, func(i, j int) bool {
@@ -455,6 +894,10 @@ func (h *Handler) preempt(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if err := validateCard(req.Card); err != nil {
+			http.Error(w, err.Error(), http.StatusBadRequest)
+			return
+		}
+		if err := h.checkCardOwnership([]protocol.Card{req.Card}); err != nil {
 			http.Error(w, err.Error(), http.StatusBadRequest)
 			return
 		}
@@ -500,15 +943,15 @@ func (h *Handler) preempt(w http.ResponseWriter, r *http.Request) {
 		})
 	}
 	state := h.store.Snapshot()
-	gate := reconcile.Gate{
-		MarginMiB:    state.MarginMiB,
-		MaxAgeMillis: state.MaxAgeMillis,
-		NowMillis:    time.Now().UnixMilli(),
-		Disabled:     !state.ReconcileEnabled,
+	gate, err := h.gateForState(state, h.nowMillis())
+	if err != nil {
+		http.Error(w, err.Error(), http.StatusServiceUnavailable)
+		return
 	}
 	plan := preempt.Plan(preempt.Request{
 		Pod: toPod(req.Pod), Card: toCard(req.Card), Victims: candidates,
 		Gate: gate, PrioritySet: req.Pod.PrioritySet,
+		FormPolicy: h.checker.FormPolicy,
 	})
 	writeJSON(w, protocol.PreemptResponse{Order: plan.Order, Feasible: plan.Feasible, Reason: plan.Reason})
 }
@@ -585,16 +1028,18 @@ func betterReason(current, candidate string) string {
 
 func reasonRank(reason string) int {
 	switch reason {
-	case reconcile.ReasonStale:
+	case reconcile.ReasonStale, reconcile.ReasonDeclaredStale:
 		return 0
-	case reconcile.ReasonMeasuredShortfall:
+	case reconcile.ReasonMeasuredSliceUnknown, reconcile.ReasonMeasuredSliceInvalid, reconcile.ReasonMeasuredSliceShortfall:
 		return 1
-	case feasibility.ReasonSlices:
+	case reconcile.ReasonMeasuredShortfall:
 		return 2
-	case feasibility.ReasonDeclaredMemory:
+	case feasibility.ReasonSlices:
 		return 3
-	default:
+	case feasibility.ReasonDeclaredMemory:
 		return 4
+	default:
+		return 5
 	}
 }
 
@@ -621,6 +1066,7 @@ func validatePod(p protocol.Pod) error {
 
 func validateCards(cards []protocol.Card) error {
 	seen := make(map[string]struct{}, len(cards))
+	models := make([]model.Card, 0, len(cards))
 	for _, card := range cards {
 		if _, duplicate := seen[card.ID]; duplicate {
 			return fmt.Errorf("duplicate card id %q", card.ID)
@@ -629,6 +1075,10 @@ func validateCards(cards []protocol.Card) error {
 		if err := validateCard(card); err != nil {
 			return err
 		}
+		models = append(models, toCard(card))
+	}
+	if err := model.ValidateCardIdentities(models); err != nil {
+		return err
 	}
 	return nil
 }
@@ -645,7 +1095,13 @@ func validateCard(c protocol.Card) error {
 	if c.SliceCount < 0 || c.UsedSlices < 0 || c.UsedSlices > c.SliceCount {
 		return fmt.Errorf("card %q has an invalid slice count", c.ID)
 	}
-	if c.MemoryMiB < 0 || c.DeclaredFreeMiB < 0 || c.MeasuredFreeMiB < 0 || c.MeasuredUsedMiB < 0 || c.MeasuredAtMillis < 0 {
+	if c.MeasuredUsedSlices < 0 || c.MeasuredUsedSlices > c.SliceCount {
+		return fmt.Errorf("card %q has an invalid measured slice count", c.ID)
+	}
+	if !c.MeasuredSliceKnown && c.MeasuredUsedSlices != 0 {
+		return fmt.Errorf("card %q measured used slices %d conflicts with measured_slice_known=false", c.ID, c.MeasuredUsedSlices)
+	}
+	if c.MemoryMiB < 0 || c.DeclaredFreeMiB < 0 || c.MeasuredFreeMiB < 0 || c.MeasuredUsedMiB < 0 || c.MeasuredAtMillis < 0 || c.DeclaredSampledAtMillis < 0 {
 		return fmt.Errorf("card %q has a negative memory or timestamp value", c.ID)
 	}
 	if c.DeclaredFreeMiB > c.MemoryMiB || !model.ValidMemorySplit(c.MemoryMiB, c.MeasuredFreeMiB, c.MeasuredUsedMiB) {
@@ -653,6 +1109,9 @@ func validateCard(c protocol.Card) error {
 	}
 	if c.SensitiveUsedMiB < 0 || c.SensitiveUsedMiB > c.MeasuredUsedMiB || c.SensitiveUsedMiB > c.MemoryMiB {
 		return fmt.Errorf("card %q has an invalid sensitive used value", c.ID)
+	}
+	if err := model.ValidateCardIdentity(model.Card{ID: c.ID, UUID: c.UUID, PCIAddress: c.PCIAddress}); err != nil {
+		return err
 	}
 	return nil
 }
@@ -674,9 +1133,11 @@ func toPod(p protocol.Pod) model.Pod {
 
 func toCard(c protocol.Card) model.Card {
 	return model.Card{
-		ID: c.ID, Node: c.Node, Form: model.Form(c.Form),
+		ID: c.ID, Node: c.Node, UUID: c.UUID, PCIAddress: c.PCIAddress, Form: model.Form(c.Form),
 		SliceCount: c.SliceCount, UsedSlices: c.UsedSlices, MemoryMiB: c.MemoryMiB,
-		DeclaredFreeMiB: c.DeclaredFreeMiB, MeasuredFreeMiB: c.MeasuredFreeMiB,
+		MeasuredUsedSlices: c.MeasuredUsedSlices, MeasuredSliceKnown: c.MeasuredSliceKnown,
+		DeclaredFreeMiB: c.DeclaredFreeMiB, DeclaredSampledAtMillis: c.DeclaredSampledAtMillis,
+		MeasuredFreeMiB: c.MeasuredFreeMiB,
 		MeasuredUsedMiB: c.MeasuredUsedMiB, SensitiveUsedMiB: c.SensitiveUsedMiB,
 		MeasuredAtMillis: c.MeasuredAtMillis, Stale: c.Stale,
 	}

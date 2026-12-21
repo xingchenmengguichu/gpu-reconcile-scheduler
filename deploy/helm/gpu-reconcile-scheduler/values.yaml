@@ -23,6 +23,15 @@ resources:
 tls:
   enabled: false
   secretName: ""
+  # Optional client CA Secret for admission mTLS (`serve -client-ca`). Requires
+  # tls.enabled=true and admission.enabled=true (not admission.etcd mode). The
+  # chart mounts clientCAKey read-only at clientCAMountPath and passes
+  # -client-ca; empty keeps server-only TLS. Kubelet HTTP probes and Prometheus
+  # scrapes cannot present client certificates, so mTLS deployments must
+  # account for probe and scrape access separately.
+  clientCASecret: ""
+  clientCAKey: ca.crt
+  clientCAMountPath: /etc/gpu-reconcile/tls-client-ca
 
 # When existingSecret is set, the extender requires
 # "Authorization: Bearer <token>" on filter, prioritize, and preempt; in
@@ -31,9 +40,20 @@ auth:
   existingSecret: ""
   key: token
 
+# Optional static card ownership manifest path inside the container, passed as
+# -ownership-file in extender, admission file, and admission etcd modes. Leave
+# empty to render no flag and preserve legacy behavior. Mount the manifest with
+# extraVolumes/extraVolumeMounts; the chart does not create it. The manifest
+# binds node/card_id/UUID/PCI identity only and is a static configuration
+# agreement, not a shared atomic occupancy authority.
+ownership:
+  file: ""
+
 # Optional admin listener. It serves the operator console, the config/audit
-# API, and the telemetry ingestion endpoint. The token must come from an
-# existing Secret; the Service exposes the port inside the cluster only.
+# API, and the telemetry ingestion endpoint. Credentials come from either an
+# existing Secret with shared token keys (admin.existingSecret) or a read-only
+# mounted named-identity Secret (admin.authConfigSecret); the two are mutually
+# exclusive. The Service exposes the port inside the cluster only.
 admin:
   enabled: false
   port: 9091
@@ -43,11 +63,44 @@ admin:
   # bearer token. When set, the extender exports EXTENDER_ADMIN_INGEST_TOKEN and
   # the collector uses this key by default; config/audit still require tokenKey.
   ingestTokenKey: ""
+  # Optional Secret with a strict JSON admin identity file for
+  # `-admin-auth-config`: {"identities":[{"name":"ops","role":"operator","token":"..."}]}.
+  # Fixed roles: viewer (GET config/overview/audit), operator (viewer + PUT
+  # config), ingest (POST telemetry only), admin (all admin routes). An ingest
+  # identity may optionally declare "nodes":["node-a","node-b"] to scope
+  # telemetry ingestion to valid node names; duplicates, empty lists, invalid
+  # names, and nodes on non-ingest roles are rejected at startup. Mutually
+  # exclusive with admin.existingSecret, admin.tokenKey changes, and
+  # admin.ingestTokenKey; requires admin.enabled=true. The Secret is mounted
+  # read-only and never logged. When the collector is enabled with this mode,
+  # set collector.existingSecret/tokenKey to a token matching an ingest identity.
+  authConfigSecret: ""
+  authConfigKey: identities.json
+  authConfigMountPath: /etc/gpu-reconcile/admin-auth
   # Optional TLS for the admin listener. Requires admin.enabled=true and a
   # Secret with tls.crt/tls.key. The extender API listener TLS stays top-level.
   tls:
     enabled: false
     secretName: ""
+    # Optional client CA Secret for admin listener mTLS (-admin-client-ca).
+    # Requires admin.tls.enabled=true; the chart mounts clientCAKey read-only at
+    # clientCAMountPath. Empty keeps server-only admin TLS.
+    clientCASecret: ""
+    clientCAKey: ca.crt
+    clientCAMountPath: /etc/extender-admin-client-ca
+  # Optional single-writer JSON file for durable runtime configuration
+  # (`-runtime-config-file`). Empty keeps process-local behavior that resets on
+  # restart. Requires admin.enabled=true. The file must be under
+  # admin.runtimeConfig.mountPath; the chart mounts a ReadWriteOnce PVC (or
+  # existingClaim) there. The deployment stays one replica with Recreate; there
+  # is no cross-process locking or multi-replica consistency claim.
+  runtimeConfigFile: ""
+  runtimeConfig:
+    existingClaim: ""
+    mountPath: /var/lib/gpu-reconcile/runtime-config
+    size: 64Mi
+    storageClassName: ""
+    keepOnUninstall: true
   # Writable directory for admin telemetry ingestion. When enabled and neither
   # telemetry.snapshotPath nor telemetry.snapshotDir is set, the chart mounts
   # an emptyDir here and passes -telemetry-dir. Provide your own volume via
@@ -80,13 +133,54 @@ telemetry:
   # standard preempt request. Mount it with extraVolumes/extraVolumeMounts.
   inventoryPath: ""
 
+# Optional extender gate, scoring, and readiness overrides. Unset values keep
+# the binary defaults (margin 512 MiB, max age 10s, gate enabled, weights
+# 1/1/0.5). Precedence is binary defaults < config.existingConfigMap (loaded
+# with -config) < flags rendered from this block < explicit extraArgs. Each
+# unset field falls back independently, so setting one weight keeps the other
+# weights from the config file or binary defaults. Runtime changes made in the
+# operator console stay process-local and reset on restart unless
+# admin.runtimeConfigFile mounts a durable single-writer file.
+extender:
+  # Tri-state initial gate state: null omits -reconcile-enabled; true/false
+  # render the flag. The gate starts enabled by default.
+  reconcileEnabled: null
+  # Optional margin in MiB; null omits -margin-mib.
+  marginMiB: null
+  # Optional Go duration such as 10s. "0" or "0s" disables the age check;
+  # empty omits -max-age.
+  maxAge: ""
+  # Optional declared-channel max age in milliseconds; 0 omits
+  # -declared-max-age-millis and preserves legacy declared-freshness behavior.
+  declaredMaxAgeMillis: 0
+  # Opt-in strict freshness: require positive maxAge and a positive decision
+  # clock unless allowNoMaxAge explicitly permits maxAge=0.
+  requireFreshness: false
+  allowNoMaxAge: false
+  # Opt-in measured-slice fail-closed check in the reconciliation gate.
+  requireSliceAccounting: false
+  # Make /readyz return 503 when no telemetry source is configured.
+  requireTelemetry: false
+  # Optional card form policy: "legacy" or "strict". Empty omits -form-policy
+  # and preserves the legacy aggregate behavior; strict enforces exclusive
+  # full-card whole/vgpu leases.
+  formPolicy: ""
+  # Optional base scoring weights. Null fields fall back to the config file or
+  # binary defaults (interference 1, gap 1, packing 0.5).
+  weights:
+    interference: null
+    gap: null
+    packing: null
+
 # Extra flags appended after the built-in flags, for example an admin listener.
 extraArgs: []
 
-# Optional single-writer admission service mode. When enabled the Deployment
-# runs `serve` instead of the extender, mounts a persistent journal volume, and
-# rejects extender-only admin/collector/telemetry/config/extraArgs options.
-# Replicas stay at one; this is not multi-replica HA or leader election.
+# Optional admission service mode. The default file mode runs `serve`, mounts
+# a persistent journal volume, and stays single-replica/single-writer. The
+# opt-in `admission.etcd` mode below runs `serve-etcd` with multiple replicas,
+# no journal PVC, and etcd election/fencing; it is render-tested only and is
+# not a cluster-validated HA/SLA claim. Both modes reject extender-only
+# admin/collector/telemetry/config/extraArgs options.
 admission:
   enabled: false
   journalPath: /var/lib/gpu-reconcile/leases.json
@@ -100,6 +194,14 @@ admission:
   # Admission mode refuses to render without auth.existingSecret or
   # admission.authConfigSecret unless this explicit unsafe opt-out is set.
   allowUnauthenticated: false
+  # Optional opt-in per-credential in-memory token-bucket rate limit for
+  # authenticated API routes. Both values default to 0 (disabled), which omits
+  # the -rate-limit flags. Requires auth.existingSecret or
+  # admission.authConfigSecret. State is per process, resets on restart, and is
+  # per replica in etcd mode; it does not replace external rate controls.
+  rateLimit:
+    perSecond: 0
+    burst: 0
   # Trusted card snapshots; one is required in admission mode. Mount the path
   # with extraVolumes/extraVolumeMounts. snapshotPath and snapshotDir are
   # mutually exclusive.
@@ -108,6 +210,32 @@ admission:
     snapshotDir: ""
   marginMiB: 512
   maxAge: 10s
+  # The following strict freshness/activation/evidence/slice options are
+  # supported in both file and admission.etcd modes; every option defaults off.
+  # Optional declared-channel max age in milliseconds; 0 omits
+  # -declared-max-age-millis and preserves legacy declared-freshness behavior.
+  declaredMaxAgeMillis: 0
+  # Opt-in strict freshness: require positive maxAge and a positive decision
+  # clock unless allowNoMaxAge explicitly permits maxAge=0.
+  requireFreshness: false
+  allowNoMaxAge: false
+  # Opt-in activation-time revalidation of pending leases against the trusted
+  # snapshot at /activate. Rejections return 409 activation_rejected and leave
+  # the pending lease unchanged.
+  requireFreshActivation: false
+  # Opt-in activation-window enforcement: reject /activate at or after the
+  # lease scheduled/hard end with 409 activation_window_elapsed.
+  requireActivationWindow: false
+  # Opt-in evidence requirement on /complete and /abort for active leases:
+  # callers must send PodGone and DeviceReleased evidence; pending leases keep
+  # legacy behavior.
+  requireTerminalEvidence: false
+  # Opt-in measured-slice fail-closed check in the reconciliation gate.
+  requireSliceAccounting: false
+  # Optional card form policy: "legacy" or "strict". Empty omits -form-policy
+  # and preserves the legacy aggregate behavior; strict enforces exclusive
+  # full-card whole/vgpu leases.
+  formPolicy: ""
   idleAfter: 5m
   # Append-only audit log on the journal PVC (`serve -audit-log`). Empty
   # disables it. It records decisions, transitions, reclaim, and compaction.
@@ -127,6 +255,65 @@ admission:
   # Bound ordinary store operations waiting for journal locks (`serve
   # -operation-timeout`); 0 waits indefinitely. A held lock returns HTTP 503.
   operationTimeout: 5s
+  # Optional etcd transactional backend mode. Disabled by default and requires
+  # admission.enabled=true. It replaces the journal PVC with an external etcd
+  # cluster and allows multiple replicas using etcd leader election and
+  # transaction fencing. This is local render support only; it has not been
+  # validated on a real cluster and makes no HA/SLA claim. admission.auditLog
+  # must be empty because there is no shared durable audit sink in this mode.
+  etcd:
+    enabled: false
+    endpoints: []
+    prefix: ""
+    # Optional static holder. Leave empty so serve-etcd generates a unique
+    # identity per process; a static holder is rejected with replicas > 1.
+    holder: ""
+    ttl: 10s
+    dialTimeout: 5s
+    operationTimeout: 5s
+    replicas: 2
+    # Multi-replica availability controls, rendered only when
+    # admission.enabled and admission.etcd.enabled are true and replicas > 1.
+    # Single-replica etcd, file admission, and extender modes render unchanged.
+    # Defaults are non-blocking so a single-node cluster can still schedule the
+    # replicas: preferred pod anti-affinity and a ScheduleAnyway topology spread
+    # only steer placement when another node exists. Set podAntiAffinity.mode
+    # to required or topologySpread.whenUnsatisfiable to DoNotSchedule only on
+    # clusters with enough nodes; those are explicit hard-placement opt-ins and
+    # can leave replicas Pending. Disable or tune each control independently.
+    availability:
+      # Policy/v1 PodDisruptionBudget for voluntary disruptions. With multiple
+      # replicas, minAvailable must be >= 1 and less than admission.etcd.replicas.
+      podDisruptionBudget:
+        enabled: true
+        minAvailable: 1
+      # Pod anti-affinity against this Deployment's own selector labels.
+      # mode is preferred (default, non-blocking) or required (explicit opt-in);
+      # topologyKey must be non-empty. Disable to omit the affinity block.
+      podAntiAffinity:
+        enabled: true
+        mode: preferred
+        topologyKey: kubernetes.io/hostname
+      # Topology spread against this Deployment's own selector labels.
+      # whenUnsatisfiable is ScheduleAnyway (default, non-blocking) or
+      # DoNotSchedule (explicit hard opt-in); maxSkew must be >= 1 and
+      # topologyKey must be non-empty. Disable to omit the constraint.
+      topologySpread:
+        enabled: true
+        whenUnsatisfiable: ScheduleAnyway
+        maxSkew: 1
+        topologyKey: kubernetes.io/hostname
+    auth:
+      # Optional Secret with ETCD_USERNAME/ETCD_PASSWORD keys.
+      existingSecret: ""
+      usernameKey: username
+      passwordKey: password
+    tls:
+      enabled: false
+      existingSecret: ""
+      caKey: ca.crt
+      certKey: tls.crt
+      keyKey: tls.key
   persistence:
     # Existing ReadWriteOnce PVC. Empty creates <fullname>-admission.
     existingClaim: ""
@@ -186,6 +373,8 @@ collector:
   # The admin bearer token secret. Empty falls back to admin.existingSecret.
   # Empty tokenKey falls back to admin.ingestTokenKey when the admin secret is
   # shared, otherwise admin.tokenKey; set it explicitly for a separate secret.
+  # When admin.authConfigSecret is used, set collector.existingSecret and a
+  # tokenKey whose token matches an ingest identity in that config file.
   existingSecret: ""
   tokenKey: ""
   nodeSelector: {}
@@ -206,6 +395,146 @@ collector:
       memory: 64Mi
     limits:
       cpu: 200m
+      memory: 128Mi
+
+# Optional reservation and DRA preallocation controller. Single writer, one
+# replica with Recreate, state on a ReadWriteOnce volume. It requires mounted
+# telemetry/topology/device-map files and admission; this chart does not create
+# those files. SMTP credentials should be supplied through an existing Secret
+# mounted via reservationController.extraEnvFrom; no secret is rendered here.
+reservationController:
+  enabled: false
+  image:
+    repository: ""
+    tag: ""
+    pullPolicy: IfNotPresent
+  namespace: default
+  createWorkloads: false
+  # Optional allowlist for control-API submitted workload container images.
+  # Empty allows any image, which is appropriate only for local/demo use.
+  allowedPodImages: []
+  # Optional TLS for the controller metrics/control listener. The Secret must
+  # contain certKey/keyKey; no CA or client-auth configuration is rendered.
+  tls:
+    enabled: false
+    existingSecret: ""
+    certKey: tls.crt
+    keyKey: tls.key
+    mountPath: /etc/gpu-reconcile/control-tls
+  serviceMonitorTLSConfig: {}
+  driverName: dra.gpu-reconcile.io
+  deviceClass: gpu-reconcile
+  attributeDomain: gpu-reconcile.io
+  deviceType: fake-gpu
+  admissionURL: ""
+  admissionTokenEnv: ADMISSION_TOKEN
+  admissionExistingSecret: ""
+  admissionTokenKey: token
+  interval: 5s
+  holdBefore: 5m
+  reminderLead: 10m
+  # Opt-in planner mode validating the full pre-start hold interval and hard-end
+  # projection. Both default false and preserve legacy behavior.
+  holdSafePlanning: false
+  strictHardEnd: false
+  metricsPort: 9092
+  persistence:
+    existingClaim: ""
+    mountPath: /var/lib/gpu-reconcile/reservation
+    size: 1Gi
+    storageClassName: ""
+    keepOnUninstall: true
+  # Mount an existing ConfigMap containing snapshot.json, device-map.json, and
+  # optionally topology.json at inputsMountPath. Alternatively mount files into
+  # the state volume and set allowStateVolumeInputs=true.
+  inputsConfigMap: ""
+  inputsMountPath: /etc/gpu-reconcile/reservation
+  allowStateVolumeInputs: false
+  queueFile: /var/lib/gpu-reconcile/reservation/reservations.json
+  notificationsFile: /var/lib/gpu-reconcile/reservation/notifications.json
+  telemetrySnapshot: /etc/gpu-reconcile/reservation/snapshot.json
+  topologyFile: ""
+  deviceMapFile: /etc/gpu-reconcile/reservation/device-map.json
+  extraArgs: []
+  extraEnvFrom: []
+  extraEnv: []
+  extraVolumes: []
+  extraVolumeMounts: []
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 250m
+      memory: 128Mi
+
+# Optional lease lifecycle controller (Pod observation -> lease heartbeat/
+# complete/abort). Disabled by default. Requires the admission API (defaults to
+# the in-cluster admission Service when admissionURL is empty) and RBAC for
+# reading Pods. The controller is a single-writer-style local component and is
+# not an HA claim; no real-cluster validation is implied by this render-only
+# component.
+leaseController:
+  enabled: false
+  image:
+    repository: ""
+    tag: ""
+    pullPolicy: IfNotPresent
+  admissionURL: ""
+  admissionTokenEnv: ADMISSION_TOKEN
+  admissionExistingSecret: ""
+  admissionTokenKey: token
+  namespace: ""
+  interval: 5s
+  resync: 30s
+  requireTerminalEvidence: false
+  metricsPort: 9093
+  extraArgs: []
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 250m
+      memory: 128Mi
+
+# Optional one-shot placement controller Job (admission reserving + exact DRA
+# ResourceClaim/Pod creation). Disabled by default; mount the request,
+# snapshot, and device-map files through inputsConfigMap or extraVolumes. No
+# registry image is published by this repository and no real-cluster claim is
+# implied.
+placementController:
+  enabled: false
+  image:
+    repository: ""
+    tag: ""
+    pullPolicy: IfNotPresent
+  admissionURL: ""
+  admissionTokenEnv: ADMISSION_TOKEN
+  admissionExistingSecret: ""
+  admissionTokenKey: token
+  namespace: default
+  inputsConfigMap: ""
+  inputsMountPath: /etc/gpu-reconcile/placement
+  requestFile: ""
+  telemetrySnapshot: ""
+  topologyFile: ""
+  deviceMapFile: ""
+  driverName: dra.gpu-reconcile.io
+  deviceClass: gpu-reconcile
+  attributeDomain: gpu-reconcile.io
+  deviceType: fake-gpu
+  marginMiB: 512
+  maxAge: 10s
+  createPod: false
+  backoffLimit: 1
+  extraArgs: []
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 250m
       memory: 128Mi
 
 # Extra volumes and mounts for the telemetry snapshot or a TLS sidecar.

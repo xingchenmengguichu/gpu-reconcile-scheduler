@@ -2,7 +2,7 @@
 
 ## Is this a production scheduler?
 
-No. It is a research prototype. The reference core is in-memory and single-process by default; an opt-in lease journal with a same-host advisory writer lock and revision guard exists, but there is no multi-host leader election, high availability, or upgrade story. See [persistence and HA](architecture/persistence-ha.md) and [evidence/boundaries.md](../evidence/boundaries.md).
+No. It is a research prototype. The reference core is in-memory and single-process by default; an opt-in lease journal with a same-host advisory writer lock and revision guard exists, and the opt-in etcd backend/`serve-etcd`/adapter direct mode have local tests for election and fencing. Owner-cluster two-replica validation is blocked by the owner environment, so there is no validated high availability, production deployment, or upgrade story. See [persistence and HA](architecture/persistence-ha.md) and [evidence/boundaries.md](../evidence/boundaries.md).
 
 ## Does it replace kube-scheduler?
 

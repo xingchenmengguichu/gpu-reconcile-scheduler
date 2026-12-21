@@ -5,25 +5,40 @@ package protocol
 
 // Card is the wire representation of a GPU card.
 type Card struct {
-	ID               string `json:"id"`
-	Node             string `json:"node"`
-	Form             string `json:"form"`
-	SliceCount       int    `json:"slice_count"`
-	UsedSlices       int    `json:"used_slices"`
-	MemoryMiB        int64  `json:"memory_mib"`
-	DeclaredFreeMiB  int64  `json:"declared_free_mib"`
-	MeasuredFreeMiB  int64  `json:"measured_free_mib"`
-	MeasuredUsedMiB  int64  `json:"measured_used_mib"`
-	SensitiveUsedMiB int64  `json:"sensitive_used_mib,omitempty"`
-	MeasuredAtMillis int64  `json:"measured_at_millis"`
-	Stale            bool   `json:"stale"`
+	ID   string `json:"id"`
+	Node string `json:"node"`
+	// UUID and PCIAddress are optional stable device identities. Omitempty
+	// keeps legacy payloads byte-compatible when they are not set.
+	UUID       string `json:"uuid,omitempty"`
+	PCIAddress string `json:"pci_address,omitempty"`
+	Form       string `json:"form"`
+	SliceCount int    `json:"slice_count"`
+	UsedSlices int    `json:"used_slices"`
+	// MeasuredUsedSlices and MeasuredSliceKnown optionally carry measured
+	// channel slice occupancy. Omitempty keeps legacy payloads byte-compatible
+	// when the fields were not reported.
+	MeasuredUsedSlices int   `json:"measured_used_slices,omitempty"`
+	MeasuredSliceKnown bool  `json:"measured_slice_known,omitempty"`
+	MemoryMiB          int64 `json:"memory_mib"`
+	DeclaredFreeMiB    int64 `json:"declared_free_mib"`
+	// DeclaredSampledAtMillis optionally timestamps the declared view in Unix
+	// milliseconds. Zero or absent is the legacy state and is never synthesized
+	// from MeasuredAtMillis.
+	DeclaredSampledAtMillis int64 `json:"declared_sampled_at_millis,omitempty"`
+	MeasuredFreeMiB         int64 `json:"measured_free_mib"`
+	MeasuredUsedMiB         int64 `json:"measured_used_mib"`
+	SensitiveUsedMiB        int64 `json:"sensitive_used_mib,omitempty"`
+	MeasuredAtMillis        int64 `json:"measured_at_millis"`
+	Stale                   bool  `json:"stale"`
 }
 
 // Pod is the wire representation of a scheduling request.
 type Pod struct {
 	ID             string `json:"id"`
+	PodUID         string `json:"pod_uid,omitempty"`
 	Slices         int    `json:"slices"`
 	MemoryMiB      int64  `json:"memory_mib"`
+	DurationMillis int64  `json:"duration_millis,omitempty"`
 	DeadlineMillis int64  `json:"deadline_ms"`
 	Priority       int    `json:"priority,omitempty"`
 	// PrioritySet distinguishes an explicit priority 0 from an omitted field.

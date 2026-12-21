@@ -1,6 +1,6 @@
 # kube-scheduler plugin
 
-Status: **core lifecycle stable, framework adapter beta (tagged CI)**. The
+Status: **core lifecycle stable, framework adapter alpha (tagged CI)**. The
 scheduler-agnostic core is in `pkg/plugin` and has tests. The kube-scheduler
 adapter pins `k8s.io/kube-scheduler` and `k8s.io/api` v0.35.12, compiles behind
 the `k8s` build tag, and delegates PreFilter, Filter, Score, Reserve, PreBind,
@@ -11,7 +11,7 @@ and tests both the untagged and `k8s`-tagged forms.
 
 | Hook | Adapter behavior |
 |---|---|
-| PreFilter | Convert and cache the pod in `CycleState`; reject DRA claims and invalid requests; deliberately does not prune nodes or implement `PreFilterExtensions` ([boundary](../../docs/architecture/prefilter-boundary.md)) |
+| PreFilter | Convert and cache the pod in `CycleState`; reject invalid requests; mark DRA-claim pods as unmanaged and pass them through so the separate DRA path can handle them; deliberately does not prune nodes or implement `PreFilterExtensions` ([boundary](../../docs/architecture/prefilter-boundary.md)) |
 | Filter | Convert `v1.Pod`; apply `reconcile.Gate` and `feasibility.Checker` against the node's cards; reject a missing card source for GPU pods |
 | Score | Best feasible card score, clamped to 0..100; CPU-only pods are neutral |
 | Reserve | Select the best feasible card, hold capacity with a pending lease, and store the lease/placement in `CycleState` |
@@ -21,7 +21,17 @@ and tests both the untagged and `k8s`-tagged forms.
 
 `pkg/plugin` remains the scheduler-agnostic lifecycle and the source of
 `Filter`/`Score`/`Reserve`/`PreBind`/`Unreserve`/`Abort`/`Bind`. The adapter
-never imports a Kubernetes client; binding is an injected callback.
+never imports a Kubernetes client; binding is an injected callback. This module
+is a framework plugin library, not a standalone scheduler binary. A separate
+local HTTP `policy/v1` Eviction client adapter and `NewEvictionHook` bridge live
+in `pkg/preempt` with `httptest` coverage; they load no kubeconfig or
+service-account credentials. A local kind smoke harness
+(`experiments/eviction-smoke` and `test/e2e/kind/eviction.sh`) calls the
+Eviction API with an explicit API URL, token file, and CA file and checks the
+hook's local lease transition. It is fixture evidence only:
+[ADR 0005](../../docs/adr/0005-local-gap-scope.md) (Accepted, G-100 open) keeps
+this framework/library boundary, and real kube-scheduler cluster conformance
+remains open as G-30.
 
 ## Card source
 
@@ -31,6 +41,12 @@ memory. The adapter therefore takes an explicit `CardSource`:
 ```go
 type CardSource interface {
     NodeCards(nodeName string) ([]model.Card, error)
+}
+
+// Optional capability used by the opt-in topology/fragmentation policy:
+type ClusterCardSource interface {
+    CardSource
+    AllCards() ([]model.Card, error)
 }
 ```
 
@@ -47,18 +63,28 @@ cards := kubescheduler.SnapshotCardSource{
 
 It rejects duplicate card IDs across files and returns an error for a node with
 no cards; stale flags are left on the cards so `Filter` reports the rejection
-reason. This is file-backed telemetry, not a DCGM/Prometheus client or a
-Kubernetes informer: live metric collection and informer wiring remain outside
-this module. With no `CardSource`, a GPU pod is rejected (fail-closed) rather
-than treated as CPU-only. Pending leases created by Reserve are always overlaid
-onto the fresh card view, and active leases started at or after the telemetry
-sample timestamp are overlaid until a newer sample reflects them; this applies
-to both local and remote admission leases. In remote admission mode the adapter
-overlays only pending/active leases it reserved in this process; that remote
-pending overlay is per-process and resets on adapter restart. Pending leases
-created by another scheduler replica are not visible until the admission
-service rejects a conflicting reserve, which remains the atomic safety
-boundary.
+reason. Both built-in sources also implement `AllCards`; the opt-in
+topology/fragmentation policy requires a `ClusterCardSource` whose inventory
+covers every declared topology endpoint, and fails closed on missing coverage.
+This is file-backed telemetry, not a DCGM/Prometheus client or a Kubernetes
+informer: live metric collection and informer wiring remain outside this
+module. With no `CardSource`, a GPU pod is rejected (fail-closed) rather than
+treated as CPU-only. Pending leases created by Reserve are always overlaid onto
+the fresh card view, and active leases whose activation timestamp (or legacy
+start timestamp) is at or after the telemetry sample timestamp are overlaid
+until a newer sample reflects them; this applies to local, remote HTTP, and
+direct store-backed leases. In remote and direct
+modes the adapter overlays only pending/active leases it reserved in this
+process by default; that overlay is per-process and resets on adapter restart.
+`Config.HydrateLeases` (with `Config.LeaseRefresh`) opts into cross-replica and
+restart visibility: remote mode requires an `AdmissionClient` that implements
+`LiveLeaseSource` (served by `GET /live-leases`), and direct mode reads the
+authoritative store snapshot; the merge is TTL-cached, deduplicated by lease ID,
+and invalidated on local lifecycle transitions. Filter/Score visibility remains
+advisory—remote mode still relies on the admission service's atomic conflict
+check and direct mode retains the store-backed commit-time capacity check inside
+Reserve. `Config.FormPolicy` optionally enforces strict card forms; legacy is
+the default.
 
 ## Pod conversion
 
@@ -70,8 +96,10 @@ Always`) init sidecars add to the base request, regular init containers use
 the maximum rule, and `spec.overhead` is added after the maximum. Exact
 non-negative integer quantity forms agree with the standard extender, and
 annotations may raise but never lower the declared GPU request. Fractional
-GPU results and pods using DRA `resourceClaims`/`resources.claims` are
-rejected; the adapter does not resolve a claim to a card.
+GPU results are rejected with invalid requests. Pods using DRA
+`resourceClaims`/`resources.claims` are marked unmanaged and passed through
+without leasing or scoring; the adapter does not resolve a claim to a card,
+so the separate DRA path handles them.
 
 ## Enable
 
@@ -87,6 +115,64 @@ set. The kind fixtures use `kindest/node:v1.35.8` and kube-scheduler v1.35.8,
 matching the adapter's Kubernetes 1.35 line; the compiled adapter is covered in
 CI, while real kube-scheduler cluster conformance remains open.
 
+## Local Eviction smoke harness
+
+```bash
+bash test/e2e/kind/eviction.sh
+```
+
+The optional harness creates its own isolated `KUBECONFIG`, namespace, service
+account token, and CA file in a kind cluster. It runs
+`experiments/eviction-smoke` against the explicit API URL and asserts that a
+PodDisruptionBudget-protected pod receives a 429 PDB rejection and remains
+running, an unprotected pod is evicted and disappears, and an optional
+`NewEvictionHook` probe observes the remote eviction and local lease transition.
+The helper reads no kubeconfig or implicit credentials. When Docker or kind is
+unavailable the script prints SKIP and exits 0. This is local fixture evidence
+only; it does not make the adapter a scheduler binary and does not claim G-30
+real-cluster conformance or GPU/device enforcement.
+
+## Lease ownership modes
+
+The adapter supports three mutually exclusive lease ownership modes:
+
+| Mode | Configuration | Ownership and persistence |
+|---|---|---|
+| Local in-memory | default (`Config.Admission == nil`, `Config.Direct == nil`) | `pkg/lease.Manager` in this process; no persistence; local helpers below |
+| Remote HTTP admission | `Config.Admission` | single-writer `serve`/`serve-etcd` service over HTTP; adapter never touches the store |
+| Direct etcd-backed store | `NewWithDirectConfig(Config{Direct: &DirectConfig{Backend, Caller}})` | adapter opens `lease.OpenStoreWithBackend` against a backend that already holds leadership (for example `backends/etcd.Backend` constructed with `Authority: etcd.AuthorityAdapter`) |
+
+Direct mode requires a `CardSource` and a stable logical `Caller`; `Direct` and
+`Admission` are mutually exclusive, and `NewWithConfig` fails closed if
+`Direct` is set. The plugin module defines its own `LeadershipBackend`
+interface (`lease.SnapshotBackend` plus `Done() <-chan struct{}`) so it does not
+import an etcd client. Reserve submits through `Store.ReserveWithOptions` with
+a commit-time `Check` callback that recomputes effective card capacity from the
+latest store leases and applies the gate and feasibility check under the store
+writer lock; same-cycle retries reuse the create request ID. PreBind uses
+`ActivateWithOptions`; Unreserve and failed Bind use `AbortWithOptions` with
+persisted transition keys; Bind verifies ownership and an active lease through
+the store before invoking `BindFunc`. When `Done` closes, `ErrFenced` is
+returned, or an ambiguous commit cannot be reconciled, the adapter latches
+authority lost and refuses further mutations until a new backend/plugin is
+constructed. Ambiguous commits are reconciled by request ID and authoritative
+state before latching; a confirmed-unapplied transition keeps its key so the
+same request key can be retried. `CompleteDirectLease(leaseID, requestID,
+nowMillis)` and leader-only `ReclaimDirectLeases(nowMillis, idleAfterMillis)`
+are explicit embedding-controller responsibilities because kube-scheduler has
+no completion or reclaim hook; the controller must stop reclaim when `Done`
+closes. Local helpers return `ErrRemoteAdmissionLeases` and `LocalLeases`
+returns nil in direct mode.
+
+Direct mode is tested with a fake linearizable backend in
+`plugins/kube-scheduler/direct_test.go` and against a local real etcd endpoint
+in `test/integration/etcd-adapter` (a separate module so the plugin module does
+not import etcd). The etcd prefix is bound to one authority mode (`serve` for
+`serve-etcd`, `adapter` for direct mode); a mismatched mode is rejected with
+`ErrFenced`. It is local evidence only, not owner-cluster HA validation. See
+[RFC 0001](../../docs/rfcs/0001-leader-election-fencing.md) and
+[etcd local evidence](../../evidence/etcd-ha.md).
+
 ## Lifecycle
 
 ```text
@@ -100,32 +186,39 @@ PreFilter (validate/cache) -> Filter -> Score -> Reserve (pending)
 A pending lease that never reaches PreBind expires through `Executor.Reclaim`,
 so a lost reservation cannot hold capacity forever. A repeated `Reserve` within
 the same scheduling cycle reuses the pending lease recorded in `CycleState`
-instead of creating a duplicate reservation, for both local and remote lease
-ownership. Remote reserves write a bounded printable-ASCII attempt key (hash of
-pod, node, card, and scheduling timestamp, at most 128 bytes) into `CycleState`
-before the HTTP call and reuse it on same-cycle retries, including retries after
-a lost response. Remote `PreBind` activations and aborts likewise store an
-activate/abort key in `CycleState` before the call and reuse the same key on
-retry after a lost response or 409, so the admission service replays the
+instead of creating a duplicate reservation, for local, remote, and direct
+lease ownership. Remote reserves write a bounded printable-ASCII attempt key
+(hash of pod, node, card, and scheduling timestamp, at most 128 bytes) into
+`CycleState` before the HTTP call and reuse it on same-cycle retries, including
+retries after a lost response. Remote `PreBind` activations and aborts likewise
+store an activate/abort key in `CycleState` before the call and reuse the same
+key on retry after a lost response or 409, so the admission service replays the
 committed transition instead of the adapter misreporting failure or aborting a
 committed active lease. Ambiguous transition retries require the same key; a
-missing or different key cannot replay. `Unreserve` replays a lost Reserve
-response with an independent bounded background context (5s default), not the
-caller context, so caller cancellation does not leak a pending lease.
-`Unreserve` and failed `Bind` retain the lease ID and abort key in `CycleState`
-when the abort call fails so a later retry can still release it.
-Pending leases (local and remote) and active leases started at or after the
-telemetry sample are overlaid in Filter/Score until activation, abort, or a
-newer telemetry sample reflects them; the remote pending overlay is per-process
-and resets on adapter restart, and cross-replica visibility of pending
-leases still relies on the admission service's atomic conflict check. Kubernetes quantity conversion reuses the extender's
+missing or different key cannot replay. Direct mode uses the same
+create/activate/abort/complete request IDs against the Store, reconciles
+ambiguous commits by request ID and authoritative state, and fails closed once
+ownership is lost. `Unreserve` replays a lost Reserve response with an
+independent bounded background context (5s default), not the caller context, so
+caller cancellation does not leak a pending lease (direct mode recovers a
+committed lease with `LookupCreate` by request ID instead). `Unreserve` and
+failed `Bind` retain the lease ID and abort key in `CycleState` when the abort
+call fails so a later retry can still release it.
+Pending leases (local, remote, and direct) and active leases whose activation
+timestamp (or legacy start timestamp) is at or after the telemetry sample are
+overlaid in Filter/Score until activation, abort, or a newer telemetry sample
+reflects them; the remote/direct pending overlay is
+per-process and resets on adapter restart, and cross-replica visibility of
+pending leases relies on the admission service's atomic conflict check or the
+direct Store commit-time check. Kubernetes quantity conversion reuses the extender's
 exact-integer arbitrary-precision parser, so fractional, negative, and overflow
 values are rejected identically.
 
 ### Local lease completion and reclaim
 
-With `Config.Admission == nil` the adapter owns leases in memory and exposes
-three local-only helpers for an embedding controller or tests:
+With `Config.Admission == nil` and `Config.Direct == nil` the adapter owns
+leases in memory and exposes three local-only helpers for an embedding
+controller or tests:
 
 - `LocalLeases()` returns a copy of the lease records.
 - `CompleteLocalLease(leaseID, nowMillis)` moves an active local lease to
@@ -140,6 +233,29 @@ adapter restart. kube-scheduler has no completion hook; an embedding controller
 must call them explicitly. With `Config.Admission` set, Reserve/PreBind/Unreserve/Bind delegate to the
 admission service, which owns lease persistence and fixed-window reclaim, and
 these local helpers return `ErrRemoteAdmissionLeases` (use the client's `CompleteWithRequestID` etc.
-instead). The adapter does not choose or attach a device; device identity
-remains the DRA driver's path, as described in
+instead). With `Config.Direct` set, the Store owns persistence and the parent
+automatically reclaims idle leases; use `CompleteDirectLease` and
+`ReclaimDirectLeases` from the embedding controller instead, and the local
+helpers also return `ErrRemoteAdmissionLeases`. The adapter does not choose or
+attach a device; device identity remains the DRA driver's path, as described in
 `docs/architecture/device-enforcement.md`.
+
+## Lease lifecycle controller
+
+`plugins/kube-scheduler/cmd/lease-controller` reconciles observed Pod state with
+admission leases for the remote-adapter and DRA-driver paths. It uses a
+client-go Pod informer (or `-once` direct list), a pure `pkg/leaseagent` state
+machine, and the admission client. A Running pod heartbeats its lease cadence;
+Succeeded completes an active lease (or aborts a pending one), Failed/deleting
+aborts, and a missing pod UID is aborted only after `-missing-grace`. Legacy
+leases without `pod_uid` are left alone rather than guessed from pod names.
+Actions use deterministic request IDs and exponential retry backoff; the
+controller holds `-admission-token-env` (default `ADMISSION_TOKEN`) and optional
+`-admission-ca` without logging credentials. `-kubeconfig` must be explicit;
+when empty it uses in-cluster config and never reads an implicit home
+kubeconfig. `-metrics-addr` exposes action/error counters. This is a local
+controller/test path, not a real-cluster conformance claim.
+
+The adapter conversion now copies the Kubernetes Pod UID into `model.Pod` and
+remote lease requests include optional `pod_uid`, `duration_millis`, `device_id`,
+and `partition_id` fields. Legacy callers that omit them remain compatible.

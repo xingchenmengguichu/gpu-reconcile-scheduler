@@ -64,10 +64,11 @@ type IdleCUSUM struct {
 }
 
 // NewIdleCUSUM creates an opt-in idle detector over exec. The caller must
-// pass the executor that owns the leases being observed.
+// pass a complete executor (directory and lease manager) because detection can
+// return capacity when it expires a lease.
 func NewIdleCUSUM(exec *Executor, cfg IdleCUSUMConfig) (*IdleCUSUM, error) {
-	if exec == nil {
-		return nil, fmt.Errorf("execute: idle CUSUM requires an executor")
+	if exec == nil || exec.Directory == nil || exec.Leases == nil {
+		return nil, fmt.Errorf("execute: idle CUSUM requires a complete executor")
 	}
 	if math.IsNaN(cfg.MuHigh) || math.IsInf(cfg.MuHigh, 0) ||
 		math.IsNaN(cfg.MuLow) || math.IsInf(cfg.MuLow, 0) ||
@@ -108,6 +109,9 @@ func NewIdleCUSUM(exec *Executor, cfg IdleCUSUMConfig) (*IdleCUSUM, error) {
 // Score returns the current CUSUM statistic for a lease; a missing or terminal
 // lease has score zero.
 func (r *IdleCUSUM) Score(leaseID string) float64 {
+	if r == nil {
+		return 0
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if !r.liveLease(leaseID) {
@@ -122,6 +126,9 @@ func (r *IdleCUSUM) Score(leaseID string) float64 {
 
 // Buffered reports whether a lease is currently held in the cleanup buffer.
 func (r *IdleCUSUM) Buffered(leaseID string) bool {
+	if r == nil {
+		return false
+	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	if !r.liveLease(leaseID) {
@@ -168,6 +175,9 @@ func (r *IdleCUSUM) pruneLocked() {
 // mutex alongside its own state lock so an expiry cannot race another
 // Executor mutation (for example a concurrent preemption rollback).
 func (r *IdleCUSUM) Observe(leaseID string, sample float64, nowMillis int64) (IdleDecision, error) {
+	if r == nil || r.exec == nil || r.exec.Directory == nil || r.exec.Leases == nil {
+		return IdleNone, fmt.Errorf("execute: idle CUSUM requires a complete executor")
+	}
 	if leaseID == "" {
 		return IdleNone, fmt.Errorf("execute: idle CUSUM requires a lease id")
 	}
@@ -251,11 +261,14 @@ func (r *IdleCUSUM) advance(state *idleState, sample float64) {
 }
 
 func (r *IdleCUSUM) expireLocked(leaseID string, nowMillis int64) bool {
-	l, ok := r.exec.Leases.Claim(leaseID,
-		[]model.LeaseState{model.LeaseActive, model.LeasePending},
-		model.LeaseExpired,
-		nowMillis,
-	)
+	allowed := []model.LeaseState{model.LeaseActive, model.LeasePending}
+	if r.exec.terminalEvidenceRequired() {
+		// Strict mode never returns active capacity from an idle timer: elapsed
+		// time is not pod-gone or device-release evidence. Pending leases never
+		// bound a pod or device and keep their legacy expiry behavior.
+		allowed = []model.LeaseState{model.LeasePending}
+	}
+	l, ok := r.exec.Leases.Claim(leaseID, allowed, model.LeaseExpired, nowMillis)
 	if !ok {
 		return false
 	}

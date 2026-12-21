@@ -3,6 +3,7 @@ package extender
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -349,6 +350,29 @@ func TestStandardCatalogMergesDirectory(t *testing.T) {
 	}
 }
 
+func TestStandardCatalogMergesNodeQualifiedDuplicateIndexes(t *testing.T) {
+	dir := t.TempDir()
+	writeStandardSnapshot(t, filepath.Join(dir, "node-a.json"), []map[string]any{
+		standardCard("node-a/card-0", "node-a", 0, 10240, 10240, 0),
+	})
+	writeStandardSnapshot(t, filepath.Join(dir, "node-b.json"), []map[string]any{
+		standardCard("node-b/card-0", "node-b", 0, 10240, 10240, 0),
+	})
+	h := NewHandler(reconcile.Gate{}, metrics.New())
+	h.snapshotDir = dir
+	rec := postPath(t, h.Mux(), "/extender/filter", map[string]any{
+		"Pod":       gpuPod("train", 1, 1024),
+		"NodeNames": []string{"node-a", "node-b"},
+	})
+	var result ExtenderFilterResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Error != "" || result.NodeNames == nil || len(*result.NodeNames) != 2 {
+		t.Fatalf("node-qualified same-index cards should merge: %+v", result)
+	}
+}
+
 func TestStandardCatalogRejectsDuplicateCardAcrossFiles(t *testing.T) {
 	dir := t.TempDir()
 	writeStandardSnapshot(t, filepath.Join(dir, "a.json"), []map[string]any{
@@ -428,6 +452,174 @@ func TestReadyRejectsEmptyNode(t *testing.T) {
 	h.Mux().ServeHTTP(rec, req)
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("empty-node snapshot ready status = %d, want 503", rec.Code)
+	}
+}
+
+func writeTimedSnapshot(t *testing.T, cards []map[string]any, sampledAt int64) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "snapshot.json")
+	body := map[string]any{"sampled_at_millis": sampledAt, "cards": cards}
+	data, err := json.Marshal(body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func readyStatus(t *testing.T, h *Handler) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(http.MethodGet, "/readyz", nil)
+	rec := httptest.NewRecorder()
+	h.Mux().ServeHTTP(rec, req)
+	return rec
+}
+
+func TestReadyRejectsStaleSnapshotUnderMaxAge(t *testing.T) {
+	path := standardSnapshot(t, []map[string]any{
+		standardCard("card-a", "node-a", 0, 10240, 10240, 0),
+	})
+	h := NewHandler(reconcile.Gate{MarginMiB: 0, MaxAgeMillis: 1000}, metrics.New())
+	h.snapshotPath = path
+	rec := readyStatus(t, h)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("stale snapshot ready status = %d, want 503", rec.Code)
+	}
+	if !strings.Contains(rec.Body.String(), "stale") {
+		t.Fatalf("stale ready body = %q, want stale explanation", rec.Body.String())
+	}
+	// The same snapshot must reject every node as stale in the filter path.
+	filterRec := postPath(t, h.Mux(), "/extender/filter", map[string]any{
+		"Pod":       gpuPod("train", 1, 1024),
+		"NodeNames": []string{"node-a"},
+	})
+	var result ExtenderFilterResult
+	if err := json.Unmarshal(filterRec.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.FailedNodes["node-a"] != reconcile.ReasonStale {
+		t.Fatalf("filter reason = %q, want %q", result.FailedNodes["node-a"], reconcile.ReasonStale)
+	}
+}
+
+func TestReadyAcceptsFreshSnapshotUnderMaxAge(t *testing.T) {
+	now := time.Now().UnixMilli()
+	card := standardCard("card-a", "node-a", 0, 10240, 10240, 0)
+	card["sampled_at_millis"] = now
+	path := writeTimedSnapshot(t, []map[string]any{card}, now)
+	h := NewHandler(reconcile.Gate{MarginMiB: 0, MaxAgeMillis: 10_000}, metrics.New())
+	h.snapshotPath = path
+	if rec := readyStatus(t, h); rec.Code != http.StatusOK {
+		t.Fatalf("fresh snapshot ready status = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestCardStaleForGateDisabledBypassesStaleness(t *testing.T) {
+	const now = int64(10_000)
+	cases := []struct {
+		name string
+		card model.Card
+		gate reconcile.Gate
+		want bool
+	}{
+		{"disabled stale flag", model.Card{Stale: true}, reconcile.Gate{Disabled: true}, false},
+		{"disabled old", model.Card{MeasuredAtMillis: 1}, reconcile.Gate{Disabled: true, MaxAgeMillis: 100, NowMillis: now}, false},
+		{"disabled future", model.Card{MeasuredAtMillis: now + 100}, reconcile.Gate{Disabled: true, MaxAgeMillis: 100, NowMillis: now}, false},
+		{"enabled stale flag", model.Card{Stale: true}, reconcile.Gate{NowMillis: now}, true},
+		{"enabled old", model.Card{MeasuredAtMillis: 1}, reconcile.Gate{MaxAgeMillis: 100, NowMillis: now}, true},
+		{"enabled boundary fresh", model.Card{MeasuredAtMillis: now - 100}, reconcile.Gate{MaxAgeMillis: 100, NowMillis: now}, false},
+		{"enabled future", model.Card{MeasuredAtMillis: now + 1}, reconcile.Gate{MaxAgeMillis: 100, NowMillis: now}, true},
+		{"enabled max age without now", model.Card{MeasuredAtMillis: now}, reconcile.Gate{MaxAgeMillis: 100}, true},
+		{"enabled no max age missing timestamp", model.Card{}, reconcile.Gate{NowMillis: now}, false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := cardStaleForGate(tc.card, tc.gate); got != tc.want {
+				t.Fatalf("cardStaleForGate = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestReadyDisabledGateBypassesAgeAndStaleGauge(t *testing.T) {
+	now := time.Now().UnixMilli()
+	for _, tc := range []struct {
+		name  string
+		stamp int64
+	}{
+		{"old", now - 60_000},
+		{"future", now + 60_000},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			card := standardCard("card-a", "node-a", 0, 10240, 10240, 0)
+			card["sampled_at_millis"] = tc.stamp
+			path := writeTimedSnapshot(t, []map[string]any{card}, tc.stamp)
+			h := NewHandler(reconcile.Gate{MarginMiB: 0, MaxAgeMillis: 1000, Disabled: true}, metrics.New())
+			h.snapshotPath = path
+			if rec := readyStatus(t, h); rec.Code != http.StatusOK {
+				t.Fatalf("ready status = %d, want 200: %s", rec.Code, rec.Body.String())
+			}
+			rec := postPath(t, h.Mux(), "/extender/filter", map[string]any{
+				"Pod":       gpuPod("train", 1, 1024),
+				"NodeNames": []string{"node-a"},
+			})
+			var result ExtenderFilterResult
+			if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
+				t.Fatal(err)
+			}
+			if result.NodeNames == nil || len(*result.NodeNames) != 1 || (*result.NodeNames)[0] != "node-a" {
+				t.Fatalf("disabled gate filter = %+v, want node-a admitted", result)
+			}
+			var metricsText bytes.Buffer
+			if err := h.registry.WritePrometheus(&metricsText); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(metricsText.String(), `directory_stale_cards{card="card-a",node="node-a"} 0`) {
+				t.Fatalf("disabled gate stale gauge was not aligned with decisions:\n%s", metricsText.String())
+			}
+		})
+	}
+}
+
+func TestReadyRequiresAtLeastOneFreshEligibleCard(t *testing.T) {
+	now := time.Now().UnixMilli()
+	old := now - 60_000
+	staleCard := func(id, node string) map[string]any {
+		card := standardCard(id, node, 0, 10240, 10240, 0)
+		card["sampled_at_millis"] = old
+		return card
+	}
+	stalePath := writeTimedSnapshot(t, []map[string]any{
+		staleCard("card-a", "node-a"),
+		staleCard("card-b", "node-b"),
+	}, old)
+	h := NewHandler(reconcile.Gate{MarginMiB: 0, MaxAgeMillis: 1000}, metrics.New())
+	h.snapshotPath = stalePath
+	rec := readyStatus(t, h)
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "stale") {
+		t.Fatalf("stale-only ready = %d %q, want 503 stale", rec.Code, rec.Body.String())
+	}
+
+	fresh := standardCard("card-b", "node-b", 0, 10240, 10240, 0)
+	fresh["sampled_at_millis"] = now
+	mixedPath := writeTimedSnapshot(t, []map[string]any{staleCard("card-a", "node-a"), fresh}, now)
+	h.snapshotPath = mixedPath
+	if rec := readyStatus(t, h); rec.Code != http.StatusOK {
+		t.Fatalf("mixed fresh/stale ready = %d, want 200: %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestReadyRejectsFutureSnapshotUnderMaxAge(t *testing.T) {
+	future := time.Now().Add(time.Minute).UnixMilli()
+	card := standardCard("card-a", "node-a", 0, 10240, 10240, 0)
+	card["sampled_at_millis"] = future
+	path := writeTimedSnapshot(t, []map[string]any{card}, future)
+	h := NewHandler(reconcile.Gate{MarginMiB: 0, MaxAgeMillis: 10_000}, metrics.New())
+	h.snapshotPath = path
+	if rec := readyStatus(t, h); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("future snapshot ready status = %d, want 503", rec.Code)
 	}
 }
 
@@ -655,6 +847,77 @@ func TestEvaluateVictimCardsRejectsOversizedVictim(t *testing.T) {
 	}
 }
 
+func TestEvaluateVictimCardsRejectsMalformedVictimOrCard(t *testing.T) {
+	h := NewHandler(reconcile.Gate{}, metrics.New())
+	goodCard := model.Card{
+		ID: "card-x", MemoryMiB: 8192, SliceCount: 8,
+		DeclaredFreeMiB: 1024, MeasuredFreeMiB: 1024, MeasuredUsedMiB: 7168,
+	}
+	pod := model.Pod{ID: "p", Slices: 1, MemoryMiB: 1024}
+	cases := []struct {
+		name   string
+		victim model.Pod
+		card   model.Card
+		pod    model.Pod
+	}{
+		{"negative victim slices", model.Pod{ID: "v", Slices: -1, MemoryMiB: 1024}, goodCard, pod},
+		{"negative victim memory", model.Pod{ID: "v", Slices: 1, MemoryMiB: -1}, goodCard, pod},
+		{"negative pod", model.Pod{ID: "v", Slices: 1, MemoryMiB: 1024}, goodCard, model.Pod{ID: "p", Slices: -1}},
+		{"malformed card free above total", model.Pod{ID: "v", Slices: 1, MemoryMiB: 1024}, func() model.Card {
+			card := goodCard
+			card.MeasuredFreeMiB = 9000
+			return card
+		}(), pod},
+		{"inconsistent measured split", model.Pod{ID: "v", Slices: 1, MemoryMiB: 1024}, func() model.Card {
+			card := goodCard
+			card.MeasuredUsedMiB = 8000 // free 1024 + used 8000 > 8192
+			return card
+		}(), pod},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			known, feasible := h.evaluateVictimCards(
+				map[string][]model.Pod{"card-x": {tc.victim}},
+				tc.pod,
+				map[string]model.Card{"card-x": tc.card},
+				reconcile.Gate{},
+			)
+			if known || feasible {
+				t.Fatalf("malformed preempt input accepted: known=%v feasible=%v", known, feasible)
+			}
+		})
+	}
+}
+
+func TestStandardPreemptPassesThroughMalformedSnapshotCard(t *testing.T) {
+	// A card with free > total is marked stale by telemetry.ParseSnapshot but
+	// still parsed; with the snapshot catalog the preempt path must not use it
+	// to drop a node.
+	bad := standardCard("card-x", "node-a", 0, 10240, 20000, 0)
+	path := standardSnapshot(t, []map[string]any{bad})
+	h := NewHandler(reconcile.Gate{MarginMiB: 0, MaxAgeMillis: 1000}, metrics.New())
+	h.snapshotPath = path
+	victim := gpuPod("victim", 1, 1024)
+	victim["metadata"].(map[string]any)["uid"] = "v1"
+	victim["metadata"].(map[string]any)["annotations"] = map[string]string{AnnotationCard: "card-x"}
+	rec := postPath(t, h.Mux(), "/extender/preempt", map[string]any{
+		"Pod": gpuPod("train", 1, 4096),
+		"NodeNameToVictims": map[string]any{
+			"node-a": map[string]any{"Pods": []map[string]any{victim}},
+		},
+	})
+	if rec.Code != http.StatusOK {
+		t.Fatalf("preempt status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var result ExtenderPreemptionResult
+	if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := result.NodeNameToMetaVictims["node-a"]; !ok {
+		t.Fatalf("malformed card should pass through preempt: %+v", result.NodeNameToMetaVictims)
+	}
+}
+
 func TestExtenderPodUsesInitContainerMaximum(t *testing.T) {
 	container := func(gpu, memory string) ExtenderContainer {
 		var c ExtenderContainer
@@ -722,35 +985,48 @@ func TestStandardPreemptCountsInventoryErrors(t *testing.T) {
 	}
 }
 
-func TestExtenderPodRejectsResourceClaims(t *testing.T) {
+func TestExtenderPodPassesThroughResourceClaims(t *testing.T) {
 	var pod ExtenderPod
 	if err := json.Unmarshal([]byte(`{"metadata":{"name":"dra-pod"},"spec":{"resourceClaims":[{"name":"gpu"}]}}`), &pod); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := extenderPod(&pod); err == nil || !strings.Contains(err.Error(), "resourceClaims") {
-		t.Fatalf("pod-level ResourceClaims error = %v", err)
+	if _, err := extenderPod(&pod); !errors.Is(err, errUnmanagedPod) || !strings.Contains(err.Error(), "resourceClaims") {
+		t.Fatalf("pod-level ResourceClaims error = %v, want unmanaged", err)
 	}
 
 	path := standardSnapshot(t, []map[string]any{
 		standardCard("card-q", "node-quiet", 2, 10240, 8192, 2048),
 	})
 	h := standardHandler(t, path).Mux()
-	rec := postPath(t, h, "/extender/filter", map[string]any{
-		"Pod": map[string]any{
-			"metadata": map[string]any{"name": "dra-pod", "namespace": "default"},
-			"spec": map[string]any{
-				"containers": []map[string]any{{
-					"resources": map[string]any{"claims": []map[string]any{{"name": "gpu"}}},
-				}},
-			},
+	draPod := map[string]any{
+		"metadata": map[string]any{"name": "dra-pod", "namespace": "default"},
+		"spec": map[string]any{
+			"containers": []map[string]any{{
+				"resources": map[string]any{"claims": []map[string]any{{"name": "gpu"}}},
+			}},
 		},
-		"NodeNames": []string{"node-quiet"},
-	})
-	if rec.Code != http.StatusBadRequest {
-		t.Fatalf("status = %d, want 400; body = %s", rec.Code, rec.Body.String())
 	}
-	if !strings.Contains(rec.Body.String(), "resources.claims") {
-		t.Fatalf("body = %q", rec.Body.String())
+	rec := postPath(t, h, "/extender/filter", map[string]any{
+		"Pod": draPod, "NodeNames": []string{"node-quiet"},
+	})
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"node-quiet"`) {
+		t.Fatalf("filter status = %d, body = %s; want pass-through", rec.Code, rec.Body.String())
+	}
+	rec = postPath(t, h, "/extender/prioritize", map[string]any{
+		"Pod": draPod, "NodeNames": []string{"node-quiet"},
+	})
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"Host":"node-quiet"`) {
+		t.Fatalf("prioritize status = %d, body = %s; want pass-through", rec.Code, rec.Body.String())
+	}
+	rec = postPath(t, h, "/extender/preempt", map[string]any{
+		"Pod": draPod,
+		"NodeNameToMetaVictims": map[string]any{
+			"node-quiet": map[string]any{"Pods": []map[string]any{{"UID": "victim-1"}}},
+		},
+	})
+	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"node-quiet"`) ||
+		!strings.Contains(rec.Body.String(), `"victim-1"`) {
+		t.Fatalf("preempt status = %d, body = %s; want pass-through", rec.Code, rec.Body.String())
 	}
 }
 

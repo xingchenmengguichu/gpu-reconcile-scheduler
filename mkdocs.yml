@@ -35,65 +35,162 @@ not_in_nav: |
   SECURITY.md
   SUPPORT.md
   TRADEMARK.md
-  docs/*.md
-  docs/**/*.md
-  evidence/*.md
-  evidence/**/*.md
   paper/**/*.md
-  experiments/**/*.md
   skills/**/*.md
   skills/*.md
 
 nav:
   - Home: README.md
+  - Documentation index: docs/DOCS_INDEX.md
   - Getting started:
-      - Quickstart: docs/getting-started/quickstart.md
-      - Install on Kubernetes: docs/getting-started/install.md
+      - "Install on Kubernetes": docs/getting-started/install.md
+      - "Quickstart": docs/getting-started/quickstart.md
   - Architecture:
-      - Overview: docs/architecture/overview.md
-      - Repository layout: docs/architecture/repository-layout.md
-      - First principles: docs/architecture/first-principles.md
-      - Design review: docs/architecture/design-review.md
-      - Assessment 2026-12: docs/architecture/assessment-2026-12.md
-      - Thesis alignment 2026-12: docs/architecture/thesis-alignment-2026-12.md
-      - Mathematical model: docs/architecture/math-model.md
-      - Experiment methodology: docs/architecture/experiment-methodology.md
-      - Persistence and HA: docs/architecture/persistence-ha.md
-      - Device enforcement: docs/architecture/device-enforcement.md
-  - Interfaces: docs/interfaces/README.md
-  - Glossary: docs/glossary.md
+      - "Assessment: December 2026": docs/architecture/assessment-2026-12.md
+      - "Design interrogation: December 2026": docs/architecture/design-interrogation-2026-12.md
+      - "Design review": docs/architecture/design-review.md
+      - "Device enforcement": docs/architecture/device-enforcement.md
+      - "DRA allocation core": docs/architecture/dra-core.md
+      - "End-to-end flow audit": docs/architecture/end-to-end-flow.md
+      - "Experiment methodology": docs/architecture/experiment-methodology.md
+      - "First principles": docs/architecture/first-principles.md
+      - "Formal contract": docs/architecture/formal-contract.md
+      - "Mathematical model of the active core": docs/architecture/math-model.md
+      - "Active negative results ledger": docs/architecture/negative-results.md
+      - "Architecture overview": docs/architecture/overview.md
+      - "Persistence and HA boundary": docs/architecture/persistence-ha.md
+      - "PreFilter and card-source boundary": docs/architecture/prefilter-boundary.md
+      - "Queue and quota boundary": docs/architecture/quota-boundary.md
+      - "Repository layout": docs/architecture/repository-layout.md
+      - "Requirements and design traceability": docs/architecture/requirements-traceability.md
+      - "Thesis alignment: task book, proposal, and the active repository": docs/architecture/thesis-alignment-2026-12.md
+  - Interfaces and research:
+      - "Interfaces": docs/interfaces/README.md
+      - "Research corpus map (archive-only)": docs/research/README.md
+      - "Algorithm and mechanism index": docs/research/algorithm-catalog.md
   - Comparisons:
-      - Upstream: docs/comparisons/upstream.md
-      - Capability matrix: docs/comparisons/capability-matrix.md
+      - "Capability matrix": docs/comparisons/capability-matrix.md
+      - "Related work and contract comparison": docs/comparisons/related-work.md
+      - "Upstream comparison": docs/comparisons/upstream.md
   - Operations:
-      - Operations: docs/operations/README.md
-      - Metrics: docs/operations/metrics.md
-      - Admission audit log: docs/operations/audit-log.md
-      - Observability: docs/operations/observability.md
-      - Alerting: docs/operations/alerting.md
-      - Runbook: docs/operations/runbook.md
-      - Operator console: docs/operations/control-panel.md
-      - Telemetry collector: docs/operations/collector.md
-      - Dashboards: deploy/dashboards/README.md
-      - Branch protection: docs/operations/branch-protection.md
-      - CI: docs/operations/ci.md
-      - Publication checklist: docs/operations/publication-checklist.md
-      - Maintenance: docs/operations/maintenance.md
-      - API stability: docs/operations/api-stability.md
-      - Gap register: docs/operations/gap-register.md
+      - "Alerting": docs/operations/alerting.md
+      - "API stability policy": docs/operations/api-stability.md
+      - "Admission audit log": docs/operations/audit-log.md
+      - "Branch protection": docs/operations/branch-protection.md
+      - "CI contexts and ruleset decision record": docs/operations/ci-contexts-proposal.md
+      - "Continuous integration": docs/operations/ci.md
+      - "Telemetry collector": docs/operations/collector.md
+      - "Completion roadmap and gates": docs/operations/completion-roadmap.md
+      - "Operator console": docs/operations/control-panel.md
+      - "Gap register": docs/operations/gap-register.md
+      - "Maintenance": docs/operations/maintenance.md
+      - "Metrics": docs/operations/metrics.md
+      - "Observability stack": docs/operations/observability.md
+      - "Publication checklist": docs/operations/publication-checklist.md
+      - "Read-only cluster validation (owner-gated)": docs/operations/read-only-cluster-validation.md
+      - "Operations": docs/operations/README.md
+      - "Real-GPU DRA and MIG conformance protocol (owner-gated)": docs/operations/real-gpu-dra-mig.md
+      - "Registry and release readiness checklist (owner-gated)": docs/operations/registry-readiness.md
+      - "Runbook": docs/operations/runbook.md
+      - "Single-node live validation (owner-gated)": docs/operations/single-node-live-validation.md
+      - "Real telemetry adapter plan (owner-gated)": docs/operations/telemetry-adapter-plan.md
   - Integrations:
-      - CLI: docs/integrations/cli.md
-      - MCP: docs/integrations/mcp.md
-      - kube-scheduler extender: docs/integrations/kube-scheduler-extender.md
-  - Security: docs/security/threat-model.md
-  - FAQ: docs/faq.md
-  - Style guide: docs/style-guide.md
-  - Evidence: evidence/README.md
+      - "Command line": docs/integrations/cli.md
+      - "kube-scheduler extender": docs/integrations/kube-scheduler-extender.md
+      - "MCP server": docs/integrations/mcp.md
+  - Security:
+      - "Security scan limitations": docs/security/scan-limitations.md
+      - "Threat model": docs/security/threat-model.md
+  - Reference:
+      - "FAQ": docs/faq.md
+      - "Glossary": docs/glossary.md
+      - "Style guide": docs/style-guide.md
   - Contributing:
       - Contributing: CONTRIBUTING.md
       - Review guide: docs/contributing/review.md
-      - RFCs: docs/rfcs/README.md
-      - ADRs: docs/adr/README.md
+      - RFCs:
+          - "Requests for comments": docs/rfcs/README.md
+          - "0001: Leader election and distributed fencing for the lease journal": docs/rfcs/0001-leader-election-fencing.md
+          - "0002: Admission service integration, caller identity, and idempotency": docs/rfcs/0002-admission-service-integration.md
+          - "0003: Shared etcd audit sink and etcd snapshot backup/restore boundary": docs/rfcs/0003-etcd-audit-and-snapshot-boundary.md
+      - ADRs:
+          - "0001: Reconcile measured state before bind": docs/adr/0001-reconcile-before-bind.md
+          - "0002: Seven narrow interfaces": docs/adr/0002-seven-narrow-interfaces.md
+          - "0003: Lease as an occupancy contract": docs/adr/0003-lease-terminal-state.md
+          - "0004: Etcd authority, audit, and backup boundaries": docs/adr/0004-etcd-authority-audit-backup-boundaries.md
+          - "0005: Local gap scope: opt-in mechanisms, partition, adapter/eviction, and evidence upkeep": docs/adr/0005-local-gap-scope.md
+          - "0006: Local identity, opt-in topology/fragmentation policy, console concurrency, and archive boundaries": docs/adr/0006-local-identity-policy-and-archive-boundaries.md
+          - "0007: Opt-in card form policy, live lease visibility, and DRA card identity": docs/adr/0007-live-lease-form-and-dra-identity.md
+          - "0008: Console hardening, named admin roles, bilateral ownership enforcement, rate limiting, and local evidence upkeep": docs/adr/0008-console-roles-ownership-rate-limit-and-evidence.md
+          - "0009: Local score-uplift evidence, Eviction smoke, durable runtime config, and etcd fault boundaries": docs/adr/0009-local-evidence-eviction-config-etcd.md
+          - "0010: Local correctness and integration hardening": docs/adr/0010-local-correctness-and-integration-hardening.md
+          - "0011: Pre-live correctness closure and Tier A single-node validation preparation": docs/adr/0011-pre-live-correctness-and-single-node-validation.md
+          - "0012: End-to-end closure: DRA-first binding, lease authority, and reservation holds": docs/adr/0012-end-to-end-closure.md
+          - "0013: Device authority, ownership capability, partition identity, and DRA lease contracts": docs/adr/0013-device-authority-ownership-and-dra-lease-contract.md
+          - "0014: Shared placement window kernel and reservation time semantics": docs/adr/0014-shared-placement-window-and-reservation-semantics.md
+          - "0015: Reservation controller, notification hardening, and read-only flow panel": docs/adr/0015-reservation-controller-notification-hardening-and-panel.md
+          - "0016: DRA exact-selector preallocation, driver adoption, and Flow v2": docs/adr/0016-dra-exact-selector-preallocation-and-flow-v2.md
+          - "0017: Allocation identity, reconciling runtime controller, and conservative occupancy": docs/adr/0017-allocation-identity-runtime-controller-and-occupancy.md
+          - "0018: Lifecycle recovery, deployment hardening, and device-provider preparation": docs/adr/0018-lifecycle-recovery-deploy-hardening-and-provider-prep.md
+          - "0019: Formal-contract positioning, verified related work, and offline evidence scope": docs/adr/0019-formal-contract-positioning-and-evidence-scope.md
+          - "0020: Opt-in enforcement refinements: terminal evidence, binding-time validity, hold-safe planning, and model v2": docs/adr/0020-contract-enforcement-refinements-and-model-v2.md
+          - "0021: Strict-enforcement production integration, durable policy, measured slice accounting, and deployment/provenance closure": docs/adr/0021-strict-enforcement-production-integration.md
+          - "0022: Local etcd HA rendering and drills, provider-profile/CDI fixtures, and experiment provenance closure": docs/adr/0022-local-ha-provider-profile-and-experiment-closure.md
+          - "Architecture decisions": docs/adr/README.md
+          - "NNNN: Short decision title": docs/adr/template.md
+  - Evidence:
+      - Evidence index: evidence/README.md
+      - "Admission concurrency load: mixed HTTP lifecycle under one writer": evidence/admission-load.md
+      - "Admission restart cutover: live leases and concurrent load across restarts": evidence/admission-restart.md
+      - "Claim boundaries": evidence/boundaries.md
+      - "Binding freshness and hidden-slice boundary": evidence/binding-freshness.md
+      - "Collector push": evidence/collector-push.md
+      - "Comparison matrix: declared, gate, and scored paths": evidence/comparison-matrix.md
+      - "Contract model: bounded transition system and negative controls": evidence/contract-model.md
+      - "Contract model v2: production-refined bounded model": evidence/contract-model-v2.md
+      - "Contract model v3: strict-refinement bounded checks": evidence/contract-model-v3.md
+      - "Reservation controller-loop: real reconcile loop with fake clients": evidence/controller-loop.md
+      - "Reservation controller-progress: bounded queue progress": evidence/controller-progress.md
+      - "Deadline and queue ordering policy": evidence/deadline-queue.md
+      - "Dense capacity": evidence/dense-capacity.md
+      - "Dense edge packing": evidence/dense-packing.md
+      - "Dense sensitivity": evidence/dense-sensitivity.md
+      - "DRA driver kind conformance": evidence/dra-conformance.md
+      - "DRA exact-selector preallocation local evidence": evidence/dra-preallocation-local.md
+      - "etcd transactional lease backend — local evidence": evidence/etcd-ha.md
+      - "Eviction API kind smoke": evidence/eviction-kind.md
+      - "Local full-flow closure": evidence/full-flow-local.md
+      - "Declared-measured gap sweep": evidence/gap-sweep.md
+      - "Gate sensitivity: staleness, declared freshness, and scoring weights": evidence/gate-sensitivity.md
+      - "Hold-safe reservation planning": evidence/hold-safe.md
+      - "Integrated stress: gate, evidence, hold-safe, queue": evidence/integrated-stress.md
+      - "Lifecycle evidence gating": evidence/lifecycle-evidence.md
+      - "Duration-aware fairness accounting": evidence/duration-fairness.md
+      - "Telemetry freshness and queueing": evidence/telemetry-queue.md
+      - "Reservation ablation: backfill, hold window, duration, and load": evidence/reservation-ablation.md
+      - "Reservation controller and notification local evidence": evidence/reservation-controller-local.md
+      - "Reservation runtime identity and claim binding": evidence/reservation-runtime-local.md
+      - "Cumulative fairness ledger": evidence/governance-ledger.md
+      - "Idle occupancy and reclaim": evidence/idle-reclaim.md
+      - "Interference-aware placement": evidence/interference-placement.md
+      - "k3s single-node real-GPU smoke": evidence/k3s-gpu-smoke.md
+      - "Lease identity, restore, and strict evidence": evidence/lease-identity.md
+      - "Weighted service-ledger admission ordering": evidence/ledger-wiring.md
+      - "Live observability stack smoke": evidence/observability-live.md
+      - "Provider profile and CDI fixture chain": evidence/provider-profile-cdi.md
+      - "Real single-card gap anchor": evidence/real-gap-anchor.md
+      - "Real single-card re-measurement": evidence/real-gap-remeasurement.md
+      - "Pre-bind reconciliation gate": evidence/reconcile-gate.md
+      - "Recovery comparison: pre-bind reconciliation and post-hoc reclaim": evidence/recovery-comparison.md
+      - "Scale 10k: decision latency and sustained admission": evidence/scale-10k.md
+      - "Measured slice accounting gate": evidence/slice-accounting.md
+      - "Measured slice accounting end-to-end chain": evidence/slice-accounting-e2e.md
+      - "Small-pod anchor: per-process cost of many small tenants": evidence/small-pod-anchor.md
+      - "Strict hard-end isolation": evidence/strict-hard-end.md
+      - "Telemetry noise: margin trade-off": evidence/telemetry-noise.md
+      - "Deterministic trace replay": evidence/trace-replay.md
+      - "Cross-channel trust (opt-in check)": evidence/trust-check.md
+  - Dashboards: deploy/dashboards/README.md
 
 theme:
   name: material

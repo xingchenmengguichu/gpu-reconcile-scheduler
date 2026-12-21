@@ -13,12 +13,14 @@ go run ./cmd/gpu-reconcile-scheduler <command> [flags]
 | Command | Purpose |
 |---|---|
 | `sim` | Run the deterministic scenarios. `-scenario all` is the default. |
+| `flow` | Run one deterministic local closure scenario over topology placement, admission leases, exact DRA device allocation, reservations/holds/reminders, lifecycle actions, notifications, and the console overview (synthetic devices and loopback HTTP). |
 | `exporter` | Serve the reference core metrics on `:9090`. |
 | `extender` | Serve the HTTP decision service on `:8080`. |
 | `mcp` | Serve the read-only MCP tools over stdio. |
 | `telemetry collect` | Parse an `nvidia-smi` CSV into a snapshot file. |
 | `alert-sink` | Receive Alertmanager webhooks for the local demo. |
 | `config validate` | Parse a JSON configuration file, reject unknown fields, and validate values. |
+| `topology validate` | Strictly decode a topology JSON declaration and report endpoint/link counts without changing state. |
 | `audit` | Read a JSON snapshot and check capacity invariants A1-A4 without mutating any store. |
 | `backup` | Create, verify, or restore an offline journal and optional audit-log backup with a SHA-256 manifest. |
 | `recover` | Restore a lease journal against a telemetry snapshot, reclaim idle leases, and save the post-reclaim journal. |
@@ -29,6 +31,7 @@ go run ./cmd/gpu-reconcile-scheduler <command> [flags]
 
 ```bash
 go run ./cmd/gpu-reconcile-scheduler sim -scenario reconcile
+go run ./cmd/gpu-reconcile-scheduler flow
 go run ./cmd/gpu-reconcile-scheduler exporter -addr=:9090 -interval 5s
 go run ./cmd/gpu-reconcile-scheduler extender -addr=:8080 -margin-mib=512 -max-age=10s
 go run ./cmd/gpu-reconcile-scheduler extender -addr=:8080 -telemetry-snapshot=/var/lib/gpu/snapshot.json
@@ -47,15 +50,89 @@ The extender accepts `-tls-cert`/`-tls-key` together and an optional
 authentication. The metrics and probe endpoints stay open. Setting
 `-telemetry-snapshot` or `-telemetry-dir` enables the standard kube-scheduler
 extender protocol under `/extender`; `-pod-inventory` adds the UID-to-card view
-used for meta victims in preempt. An admin listener (`-admin-addr` plus
-`-admin-token`) serves the operator console, the config/audit API, and
-`POST /admin/telemetry` for per-node snapshot ingestion. `-admin-ingest-token`
-(environment `EXTENDER_ADMIN_INGEST_TOKEN`) is an optional ingest-only token
-that requires `-admin-addr`; without it the admin token also accepts
-telemetry. Add `-admin-tls-cert`/`-admin-tls-key` together with `-admin-addr`
-to serve that listener over TLS (the default remains HTTP). `telemetry collect
--push-ca <pem>` adds a private CA bundle for an `https://` `-push-url`. See
-[kube-scheduler extender](kube-scheduler-extender.md).
+used for meta victims in preempt. `-require-telemetry` makes `/readyz` return
+503 when no telemetry source is configured. When a source is configured,
+`/readyz` aligns with ownership-filtered and disabled-gate decision behavior:
+with the gate enabled it requires at least one fresh lease-owned card (applying
+`-ownership-file` when set) and returns 503 when every card is stale or
+filtered out, while a disabled gate does not fail readiness solely on stale
+cards. An admin listener
+(`-admin-addr` plus `-admin-token` or `-admin-auth-config`) serves the operator
+console, the config/audit/overview API, and `POST /admin/telemetry` for per-node
+snapshot ingestion. `-admin-ingest-token` (environment
+`EXTENDER_ADMIN_INGEST_TOKEN`) is an optional ingest-only token that requires
+`-admin-addr`; without it the admin token also accepts telemetry. Add
+`-admin-tls-cert`/`-admin-tls-key` together with `-admin-addr` to serve that
+listener over TLS (the default remains HTTP); add `-admin-client-ca <pem>` with
+those TLS flags to require and verify a client certificate (mTLS, opt-in).
+`-runtime-config-file <path>` optionally persists runtime configuration to a
+strict JSON file loaded at startup (default empty keeps process-local state;
+corrupt/invalid/duplicate-key files fail startup; pre-rename failures leave
+in-memory state unchanged, while a post-rename directory-sync failure is
+commit-uncertain and retains the committed in-memory state/revision). File
+operations take a same-host advisory lock and reject a stale in-memory revision
+(`ErrRevisionConflict`) rather than overwrite a newer persisted revision; the
+lock and revision check do not provide multi-host fencing or multi-replica
+consistency.
+
+`-admin-auth-config <path>` loads a strict static named-identity JSON file at
+startup: `{"identities":[{"name":"ops","role":"operator","token":"..."}]}`. It
+requires `-admin-addr` and may replace `-admin-token`; legacy tokens, when also
+set, form an additive union with duplicate tokens rejected at startup. The file
+is checked for content changes and reloaded atomically; an invalid, missing, or
+duplicate-union reload is logged without token values and keeps the previous
+identities serving. Roles are `viewer` (GET `/admin/config`, `/admin/overview`,
+`/admin/audit`), `operator` (viewer plus PUT `/admin/config`), `ingest` (POST
+`/admin/telemetry` only), and `admin` (all admin routes). Unknown roles,
+empty/duplicate names or tokens, reserved names (`admin`, `ingest`, `unknown`,
+`startup`), oversized values, unknown fields, and trailing JSON fail startup
+without echoing tokens. An `ingest`
+identity may also set `"nodes":["node-a","node-b"]` to restrict telemetry
+ingestion to valid node names; duplicates, empty lists, invalid names, and
+`nodes` on other roles fail startup, and an out-of-scope node returns 403 while
+legacy/unscoped tokens keep all-node compatibility. Audit entries
+use the identity name (legacy admin is `admin`); overview includes `form_policy`
+and `access: {"role":"...","can_write":bool}`. Helm values
+`admin.authConfigSecret`/`admin.authConfigKey`/`admin.authConfigMountPath` mount
+the Secret read-only and are mutually exclusive with `admin.existingSecret` and
+legacy token keys.
+
+Extender scoring flags are `-reconcile-enabled`, `-interference-weight`,
+`-gap-weight`, and `-packing-weight`; each explicitly supplied flag overrides
+the corresponding `-config` field. Opt-in topology policy flags are
+`-topology-file`, `-fragmentation-weight`, and `-topology-weight` (defaults 0
+disable the policy and preserve legacy scoring exactly). The topology file is
+validated strictly at startup; missing/partial mappings fail closed when a
+policy weight is positive. Optional `-form-policy=legacy|strict` (default
+legacy) enforces exclusive full-card `whole`/`vgpu` placement under strict by
+requiring an empty card, all card slices reserved, and a positive memory
+request no larger than card capacity under the normal gate margin/freshness/
+measured-free check; `serve` and the separate `serve-etcd` entrypoint accept
+the same flag.
+Optional `-ownership-file` (extender, serve, and serve-etcd) loads a strict
+static ownership manifest and limits new creates/decisions to `lease`-owned
+cards with matching node/card_id/UUID/PCI identity; legacy paths without the
+flag are unchanged. `serve` and `serve-etcd` also accept opt-in in-memory
+per-credential limits `-rate-limit-per-second` and `-rate-limit-burst`
+(default 0 disables; requires auth and returns 429/Retry-After above the
+limit). `telemetry collect -push-ca <pem>` adds a private
+CA bundle for an `https://` `-push-url`, and `-sampled-at <unix-ms>` sets the
+snapshot sample time explicitly (when omitted, a conservative collection
+timestamp is used rather than a later post-parse clock; see
+[telemetry collector](../operations/collector.md)). `telemetry collect -dcgm-url
+<url>` pulls a Prometheus/DCGM exposition instead of CSV; it uses
+`-dcgm-token-env` (default `DCGM_HTTP_TOKEN`), optional `-dcgm-ca`,
+`-dcgm-timeout`, and `-dcgm-max-bytes` (default 4 MiB), disables redirects, and
+never includes the token or URL query in errors. It cannot be combined with
+`-input` or `-sampled-at`; per-line Prometheus timestamps are honored, otherwise
+the pre-request capture time is used. The extender's console flow view accepts
+optional `-flow-admission-url` (read-only), `-flow-admission-token-env`,
+`-flow-admission-ca`, `-flow-admission-timeout`, `-flow-reservations-file`, and
+`-flow-notifications-file`; `-topology-file` also supplies the topology
+section. These sources are read with a short timeout and errors degrade the
+flow section without blocking configuration. `serve-etcd` remains a separate image
+entrypoint for etcd-mode admission, invoked by the Helm chart rather than a
+subcommand of this binary. See [kube-scheduler extender](kube-scheduler-extender.md).
 
 ## Configuration file
 
@@ -68,15 +145,28 @@ Go duration string or an integer nanosecond count.
   "cluster": {"nodes": 1, "cards_per_node": 8, "memory_mib": 24576, "slice_count": 4},
   "telemetry": {"max_age": "10s", "sample_interval": "1s"},
   "reconcile": {"enabled": true, "margin_mib": 512},
-  "scoring": {"interference_weight": 1.0, "gap_weight": 1.0, "packing_weight": 0.5}
+  "scoring": {"interference_weight": 1.0, "gap_weight": 1.0, "packing_weight": 0.5},
+  "topology": {"file": "/etc/gpu-reconcile/topology.json", "fragmentation_weight": 0, "topology_weight": 0},
+  "form_policy": "legacy"
 }
 ```
 
 `config validate` prints the normalized configuration on success. The extender
 loads the same file with `-config` at startup: the file supplies the margin,
-max age, gate switch, and scoring weights, and an explicit flag
-(`-margin-mib`, `-max-age`) wins over the file. Runtime changes after startup
-go through the operator console's `/admin/config`, not a file reload.
+max age, gate switch, scoring weights, optional form policy, and optional
+topology policy; explicit flags win per field over the file. Helm `extender.*`
+values render the corresponding flags, with `extraArgs` appended last. Runtime
+base-weight/gate changes after startup go through the operator console's
+`/admin/config` and are process-local and reset on restart unless
+`-runtime-config-file` is configured; the file is loaded at startup, takes
+precedence over startup weight/gate overrides, and uses a same-host advisory
+lock with revision checks for cooperating local processes (not replicated).
+Topology
+policy and `form_policy` remain startup inputs. `cluster.*` and
+`telemetry.sample_interval` are documented/offline configuration fields, not
+consumed by the HTTP extender or admission service at runtime. `topology
+validate -file topology.json` validates the strict topology declaration (and
+MCP exposes the same check as `validate_topology`).
 
 ## Capacity audit
 
@@ -201,6 +291,10 @@ loop runs on `-interval` (default `30s`). Flags:
   `ErrWriterBusy` reason instead of blocking the request; `0` restores
   indefinite waiting. `/readyz` keeps its separate 2s readiness probe timeout.
 - `-tls-cert` and `-tls-key`: optional TLS, required together.
+- `-client-ca <pem>`: optional client CA bundle; requires `-tls-cert` and
+  `-tls-key` and makes the admission listener require and verify a client
+  certificate (mTLS). Off by default; client certificates do not replace bearer
+  authentication, and kubelet HTTP probes cannot present client certificates.
 - `-auth-token` (default `ADMISSION_AUTH_TOKEN`): optional shared bearer token.
   Empty disables authentication; API and status routes require
   `Authorization: Bearer <token>` when set. `/metrics`, `/healthz`, and `/readyz`
@@ -255,7 +349,9 @@ caller, so named callers sharing a tenant see each other's leases. The shared
 token is the admin compatibility mode: it can admit any tenant and mutate or
 replay any lease, including unowned legacy leases; treat it as a superuser
 credential and prefer named callers with tenant allow-lists. `/readyz` rechecks journal
-writability with a bounded writer-lock wait and audit health; `/metrics` serves
+writability with a bounded writer-lock wait and audit health; when a card
+source is configured it also requires at least one fresh lease-owned card under
+the effective gate/ownership policy; `/metrics` serves
 the admission metrics documented in [metrics](../operations/metrics.md).
 
 `/admit` and `/reserve` accept an optional `request_id` (1–128 printable
@@ -275,10 +371,14 @@ kube-scheduler adapter can delegate Reserve/PreBind/Unreserve lease ownership
 through `Config.Admission` ([RFC 0002](../rfcs/0002-admission-service-integration.md)).
 The adapter stores create, activate, and abort request ids in `CycleState` and
 reuses the same key on ambiguous retries; ambiguous transition retries require
-the same key, and the adapter's remote pending overlay is per-process.
-Completion stays a workload/controller client call. The service is
-single-writer; it is not a leader election, multi-host fencing, or high
-availability mechanism.
+the same key. Its remote pending overlay is per-process by default; the adapter
+can opt into TTL-cached hydration from `GET /live-leases` (or the direct store
+snapshot) with `Config.HydrateLeases`/`LeaseRefresh`, while commit-time store
+checks remain authoritative. Optional `-ownership-file` rejects non-lease cards
+for new creates while preserving replays and transitions. Completion stays a
+workload/controller client call. The service is single-writer; it is not a
+leader election, multi-host fencing, or high availability mechanism. Per-credential
+rate limits are per-process and reset on restart.
 
 ## Exit codes
 

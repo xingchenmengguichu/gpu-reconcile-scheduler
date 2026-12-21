@@ -80,9 +80,12 @@ func validMemorySplit(total, free, used int64) bool {
 // result is an UnschedulableError holding the pod ID and the first reason seen
 // while scanning the cards.
 func PlanPlacements(req Request, gate reconcile.Gate, checker feasibility.Checker) ([]model.Placement, error) {
+	if err := checker.FormPolicy.Validate(); err != nil {
+		return nil, fmt.Errorf("gang: form policy: %w", err)
+	}
 	podSeen := make(map[string]struct{}, len(req.Pods))
 	for _, pod := range req.Pods {
-		if pod.Slices < 0 || pod.MemoryMiB < 0 {
+		if pod.Slices < 0 || pod.MemoryMiB < 0 || pod.Priority < 0 || pod.DeadlineMillis < 0 {
 			return nil, &UnschedulableError{PodID: pod.ID, Reason: ReasonInvalidRequest}
 		}
 		if pod.ID == "" {
@@ -173,7 +176,10 @@ func PlanPlacements(req Request, gate reconcile.Gate, checker feasibility.Checke
 //
 // If a card is unknown, no longer has enough free capacity, or a reservation
 // returns no lease, Reserve rolls back the leases it already opened and returns
-// an error. The caller must treat the group as unplaced.
+// an error. The whole reservation runs in one executor transaction, so a
+// concurrent scheduling cycle never observes a partially committed group and
+// failure mid-loop restores capacity before releasing the executor lock. The
+// caller must treat the group as unplaced.
 func Reserve(exec *execute.Executor, placements []model.Placement, pods []model.Pod, nowMillis int64) (Plan, error) {
 	return reserve(exec, placements, pods, nil, feasibility.Checker{}, nowMillis)
 }
@@ -185,7 +191,20 @@ func ReserveWithGate(exec *execute.Executor, placements []model.Placement, pods 
 	return reserve(exec, placements, pods, &gate, checker, nowMillis)
 }
 
+// ReserveWithFormPolicy reserves every placement using the supplied card form
+// policy. Zero and legacy preserve Reserve; strict enforces exclusive
+// full-card whole/vgpu leases during the transactional commit checks.
+func ReserveWithFormPolicy(exec *execute.Executor, placements []model.Placement, pods []model.Pod, policy feasibility.FormPolicy, nowMillis int64) (Plan, error) {
+	if err := policy.Validate(); err != nil {
+		return Plan{}, fmt.Errorf("gang: form policy: %w", err)
+	}
+	return reserve(exec, placements, pods, nil, feasibility.Checker{FormPolicy: policy}, nowMillis)
+}
+
 func reserve(exec *execute.Executor, placements []model.Placement, pods []model.Pod, gate *reconcile.Gate, checker feasibility.Checker, nowMillis int64) (Plan, error) {
+	if err := checker.FormPolicy.Validate(); err != nil {
+		return Plan{}, fmt.Errorf("gang: form policy: %w", err)
+	}
 	if exec == nil || exec.Directory == nil || exec.Leases == nil {
 		return Plan{}, fmt.Errorf("gang: executor is incomplete")
 	}
@@ -197,52 +216,71 @@ func reserve(exec *execute.Executor, placements []model.Placement, pods []model.
 		if pod.ID == "" {
 			return Plan{}, fmt.Errorf("gang: pod at index %d has no id", i)
 		}
+		if pod.Slices < 0 || pod.MemoryMiB < 0 || pod.Priority < 0 || pod.DeadlineMillis < 0 {
+			return Plan{}, fmt.Errorf("gang: pod %q has a negative resource, priority, or deadline", pod.ID)
+		}
 		if _, duplicate := podSeen[pod.ID]; duplicate {
 			return Plan{}, fmt.Errorf("gang: duplicate pod id %q", pod.ID)
 		}
 		podSeen[pod.ID] = struct{}{}
 	}
 
-	plan := Plan{
-		Placements: append([]model.Placement(nil), placements...),
-		LeaseIDs:   make([]string, 0, len(placements)),
-	}
-	for i, placement := range placements {
-		card, ok := exec.Directory.Card(placement.CardID)
-		if !ok {
-			Unreserve(exec, plan.LeaseIDs, nowMillis)
-			return Plan{}, fmt.Errorf("gang: pod %q: card %q not found", pods[i].ID, placement.CardID)
-		}
-		if placement.CardID == "" || placement.Node != card.Node {
-			Unreserve(exec, plan.LeaseIDs, nowMillis)
-			return Plan{}, fmt.Errorf("gang: pod %q: placement node %q does not match card %q node %q", pods[i].ID, placement.Node, placement.CardID, card.Node)
-		}
-		if card.FreeSlices() < pods[i].Slices || card.DeclaredFreeMiB < pods[i].MemoryMiB || card.MeasuredFreeMiB < pods[i].MemoryMiB {
-			Unreserve(exec, plan.LeaseIDs, nowMillis)
-			return Plan{}, fmt.Errorf(
-				"gang: pod %q: card %q has %d free slices, %d declared MiB, and %d measured MiB",
-				pods[i].ID, placement.CardID, card.FreeSlices(), card.DeclaredFreeMiB, card.MeasuredFreeMiB,
-			)
-		}
-		if gate != nil {
-			if decision := gate.Check(pods[i], card); !decision.Admit {
-				Unreserve(exec, plan.LeaseIDs, nowMillis)
-				return Plan{}, fmt.Errorf("gang: pod %q: gate rejected card %q: %s", pods[i].ID, card.ID, decision.Reason)
+	var plan Plan
+	err := exec.WithTransaction(func(tx *execute.Tx) error {
+		e := tx.Executor()
+		opened := make([]string, 0, len(placements))
+		committed := false
+		defer func() {
+			if committed {
+				return
 			}
+			for i := len(opened) - 1; i >= 0; i-- {
+				tx.Unreserve(opened[i], nowMillis)
+			}
+		}()
+		for i, placement := range placements {
+			card, ok := e.Directory.Card(placement.CardID)
+			if !ok {
+				return fmt.Errorf("gang: pod %q: card %q not found", pods[i].ID, placement.CardID)
+			}
+			if placement.CardID == "" || placement.Node != card.Node {
+				return fmt.Errorf("gang: pod %q: placement node %q does not match card %q node %q", pods[i].ID, placement.Node, placement.CardID, card.Node)
+			}
+			if decision := feasibility.CheckFormPolicy(checker.FormPolicy, pods[i], card); !decision.Admit {
+				return fmt.Errorf("gang: pod %q: card %q failed feasibility: %s", pods[i].ID, card.ID, decision.Reason)
+			}
+			if card.FreeSlices() < pods[i].Slices || card.DeclaredFreeMiB < pods[i].MemoryMiB || card.MeasuredFreeMiB < pods[i].MemoryMiB {
+				return fmt.Errorf(
+					"gang: pod %q: card %q has %d free slices, %d declared MiB, and %d measured MiB",
+					pods[i].ID, placement.CardID, card.FreeSlices(), card.DeclaredFreeMiB, card.MeasuredFreeMiB,
+				)
+			}
+			if gate != nil {
+				if decision := gate.Check(pods[i], card); !decision.Admit {
+					return fmt.Errorf("gang: pod %q: gate rejected card %q: %s", pods[i].ID, card.ID, decision.Reason)
+				}
+			}
+			// Feasibility is always checked. Reserve (the ungated path) must not
+			// skip the stale, slice, and declared-memory checks just because the
+			// caller did not pass a gate.
+			if decision := checker.Check(pods[i], card); !decision.Admit {
+				return fmt.Errorf("gang: pod %q: card %q failed feasibility: %s", pods[i].ID, card.ID, decision.Reason)
+			}
+			lease := tx.Reserve(pods[i], placement, nowMillis)
+			if lease.ID == "" {
+				return fmt.Errorf("gang: pod %q: reserve returned no lease", pods[i].ID)
+			}
+			opened = append(opened, lease.ID)
 		}
-		// Feasibility is always checked. Reserve (the ungated path) must not
-		// skip the stale, slice, and declared-memory checks just because the
-		// caller did not pass a gate.
-		if decision := checker.Check(pods[i], card); !decision.Admit {
-			Unreserve(exec, plan.LeaseIDs, nowMillis)
-			return Plan{}, fmt.Errorf("gang: pod %q: card %q failed feasibility: %s", pods[i].ID, card.ID, decision.Reason)
+		plan = Plan{
+			Placements: append([]model.Placement(nil), placements...),
+			LeaseIDs:   opened,
 		}
-		lease := exec.Reserve(pods[i], placement, nowMillis)
-		if lease.ID == "" {
-			Unreserve(exec, plan.LeaseIDs, nowMillis)
-			return Plan{}, fmt.Errorf("gang: pod %q: reserve returned no lease", pods[i].ID)
-		}
-		plan.LeaseIDs = append(plan.LeaseIDs, lease.ID)
+		committed = true
+		return nil
+	})
+	if err != nil {
+		return Plan{}, err
 	}
 	return plan, nil
 }

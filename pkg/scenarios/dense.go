@@ -1,5 +1,5 @@
 // The dense scenario is the light-edge profile: thousands of small pods
-// (one slice, 256-1024 MiB) over many small cards (4 GiB, four slices) with a
+// (one slice, 256-1024 MiB) over many small cards (4 GiB, eight slices) with a
 // short undeclared hold. It compares declared-only admission, the gate, and
 // the gate plus the score with packing off and on, and reports fleet-wide
 // occupancy peaks.

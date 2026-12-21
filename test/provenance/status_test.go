@@ -1,6 +1,7 @@
 package provenance
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -20,6 +21,7 @@ func TestStatusClaimsAreConsistent(t *testing.T) {
 			"framework adapter remains a scaffold",
 			"kube-scheduler scaffold",
 			"framework hooks (G-01)",
+			"etcd-based leader election/fencing for HA (G-26)",
 		},
 		"README.zh-CN.md": {
 			"| kube-scheduler adapter | scaffold |",
@@ -37,6 +39,7 @@ func TestStatusClaimsAreConsistent(t *testing.T) {
 			"framework adapter is a scaffold",
 			"leader election and true concurrent-writer fencing remain open",
 			"production admission-serving daemon remains a later step",
+			"multi-host leader election and distributed fencing remain open (G-26; draft",
 		},
 		"docs/architecture/persistence-ha.md": {
 			"Two concurrent writers are unsupported",
@@ -72,6 +75,7 @@ func TestStatusClaimsAreConsistent(t *testing.T) {
 			"The next milestone is a real kube-scheduler plugin",
 			"The plugin must not bind directly; the kubelet does",
 			"no admission-serving service wiring",
+			"G-97 tracks remaining supply-chain follow-ups",
 		},
 		"deploy/dashboards/README.md": {
 			"Health, error ratio, configuration revision, switches, telemetry age, active alerts |",
@@ -107,6 +111,8 @@ func TestStatusClaimsAreConsistent(t *testing.T) {
 		"docs/getting-started/install.md": {
 			"with no service wiring",
 			"There is no leader election, persistence, CRD, or admission webhook",
+			"placeholder image tag `0.0.6`",
+			"etcd backup/restore replaces journal backup",
 		},
 		"docs/glossary.md": {
 			"A planned check that would require the declared and measured channels",
@@ -117,6 +123,7 @@ func TestStatusClaimsAreConsistent(t *testing.T) {
 		},
 		"SECURITY.md": {
 			"cross-channel agreement is not implemented",
+			"base-image digests and release-environment approvals remain open G-97 follow-ups",
 		},
 		"docs/security/scan-limitations.md": {
 			"Required CI runs `gitleaks`",
@@ -147,6 +154,20 @@ func TestStatusClaimsAreConsistent(t *testing.T) {
 			"other self-gated residuals are G-43 (service integration), G-44 (durable events/audit), and G-45 (kustomize admission parity)",
 			"no automatic audit rotation",
 			"admission audit log records decisions, replay, errors, lifecycle outcomes, reclaim, and compaction with strict sequence validation; it has no automatic rotation",
+			"`VERSION` 0.0.6",
+			"v0.0.6 is published (2026-12-12)",
+			"New releases remain paused by owner decision",
+			"`main` still points at the v0.0.6 integration commit",
+			"v0.0.6 release archives include SBOMs",
+			"Required CI contexts/ruleset and branch hygiene | in-progress",
+			"owner must choose target/storage first",
+			"Multi-replica leader election, distributed fencing, HA | open",
+			"e2e, CodeQL, dependency review, and Scorecard are still optional contexts",
+			"CodeQL and dependency review run as separate optional workflows",
+			"No owner-cluster two-replica validation, Helm/adapter etcd modes",
+			"The owner must select the deployment target and linearizable storage primitive",
+			"default lease store is in memory (the journal is opt-in",
+			"Split/multi-leg migration scope | blocked",
 		},
 		"docs/architecture/overview.md": {
 			"Framework adapter stubs",
@@ -188,12 +209,35 @@ func TestStatusClaimsAreConsistent(t *testing.T) {
 			"dra single-node",
 			"Aligning the adapter version with the supported cluster is G-01",
 		},
+		"docs/contributing/review.md": {
+			"require the single `ci gate` context",
+		},
+		"docs/rfcs/README.md": {
+			"Draft for discussion; G-26 remains open",
+		},
+		"docs/rfcs/0001-leader-election-fencing.md": {
+			"It proposes no code change",
+			"does not choose the storage primitive",
+			"No cross-host test exists because no cross-host storage or elector is implemented",
+			"It does not change code, dependencies",
+			"requires owner selection of the target backend",
+			"Close G-26 only after the owner selects the target deployment",
+		},
+		"docs/architecture/dra-core.md": {
+			"Device health changes and node restarts are not exercised",
+		},
+		"docs/architecture/requirements-traceability.md": {
+			"G-26 open, owner-gated",
+			"helm/adapter etcd modes remain",
+		},
 		"plugins/kube-scheduler/README.md": {
 			"Active leases are assumed to be reflected by the",
 			"active leases still rely on telemetry",
 		},
 		"docs/operations/collector.md": {
 			"re-parses a file when its mtime or size changes",
+			"v0.0.6 is a published release",
+			"`-node` is required with\n`-push-url`",
 		},
 		"docs/integrations/kube-scheduler-extender.md": {
 			"parsed again only when a file's mtime or size changes",
@@ -202,6 +246,7 @@ func TestStatusClaimsAreConsistent(t *testing.T) {
 			"a cross-channel check is not implemented",
 			"reclaim after restore is not scheduled",
 			"Extender spoofing | Wrong admission decisions | TLS, optional bearer token, and in-cluster network policy | A shared token does not identify the scheduler",
+			"Lease store and audit log: in memory by default",
 		},
 		"evidence/idle-reclaim.md": {
 			"restart loses every lease",
@@ -236,13 +281,13 @@ func TestStatusClaimsAreConsistent(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read gap register: %v", err)
 	}
-	for _, id := range []string{"G-01", "G-02", "G-03", "G-08", "G-09", "G-10", "G-11", "G-12", "G-13", "G-14", "G-17", "G-18", "G-19", "G-20", "G-21", "G-22", "G-23", "G-24", "G-25", "G-27", "G-28", "G-29", "G-33", "G-34", "G-35", "G-36", "G-37", "G-38", "G-39", "G-40", "G-41", "G-42", "G-43", "G-44", "G-45", "G-46", "G-47", "G-48", "G-49", "G-50", "G-51", "G-52", "G-53", "G-54", "G-55", "G-56", "G-57", "G-58", "G-59", "G-60", "G-61", "G-62", "G-63", "G-64", "G-65", "G-66", "G-67", "G-68", "G-69", "G-70", "G-71", "G-72", "G-73", "G-74", "G-75", "G-76", "G-77", "G-78", "G-79", "G-80", "G-81", "G-82", "G-83", "G-84", "G-85", "G-86", "G-87", "G-88", "G-89", "G-90", "G-91", "G-92", "G-93", "G-94", "G-95", "G-96", "G-97"} {
+	for _, id := range []string{"G-01", "G-02", "G-03", "G-08", "G-09", "G-10", "G-11", "G-12", "G-13", "G-14", "G-17", "G-18", "G-19", "G-20", "G-21", "G-22", "G-23", "G-24", "G-25", "G-27", "G-28", "G-29", "G-31", "G-32", "G-33", "G-34", "G-35", "G-36", "G-37", "G-38", "G-39", "G-40", "G-41", "G-42", "G-43", "G-44", "G-45", "G-46", "G-47", "G-48", "G-49", "G-50", "G-51", "G-52", "G-53", "G-54", "G-55", "G-56", "G-57", "G-58", "G-59", "G-60", "G-61", "G-62", "G-63", "G-64", "G-65", "G-66", "G-67", "G-68", "G-69", "G-70", "G-71", "G-72", "G-73", "G-74", "G-75", "G-76", "G-77", "G-78", "G-79", "G-80", "G-81", "G-82", "G-83", "G-84", "G-85", "G-86", "G-87", "G-88", "G-89", "G-90", "G-91", "G-92", "G-93", "G-94", "G-95", "G-96", "G-97"} {
 		row := registerRow(t, string(register), id)
 		if !strings.HasSuffix(strings.TrimSpace(row), "| `done` |") {
 			t.Errorf("%s is not marked done in the gap register: %s", id, row)
 		}
 	}
-	for _, id := range []string{"G-04", "G-05", "G-06", "G-07", "G-16", "G-30", "G-31", "G-32"} {
+	for _, id := range []string{"G-04", "G-05", "G-06", "G-07", "G-16", "G-30"} {
 		row := registerRow(t, string(register), id)
 		if !strings.HasSuffix(strings.TrimSpace(row), "| `blocked (owner)` |") {
 			t.Errorf("%s is not marked blocked (owner) in the gap register: %s", id, row)
@@ -260,7 +305,7 @@ func TestStatusClaimsAreConsistent(t *testing.T) {
 		t.Fatalf("read assessment: %v", err)
 	}
 	text := string(assessment)
-	for _, id := range []string{"F-01", "F-02", "F-03", "F-04", "F-05", "F-06", "F-07", "F-09"} {
+	for _, id := range []string{"F-01", "F-02", "F-03", "F-04", "F-05", "F-06", "F-07", "F-08", "F-09"} {
 		row := registerRow(t, text, "| "+id+" |")
 		if !strings.Contains(row, "**Fixed**") {
 			t.Errorf("%s is not marked Fixed in the assessment: %s", id, row)
@@ -276,6 +321,103 @@ func TestStatusClaimsAreConsistent(t *testing.T) {
 	}
 	if !strings.Contains(string(alignment), "6e7bbd63") {
 		t.Error("thesis alignment does not pin the archive commit")
+	}
+}
+
+func TestVersionAndRequiredContextsSurfaces(t *testing.T) {
+	root := repoRoot(t)
+	versionBytes, err := os.ReadFile(filepath.Join(root, "VERSION"))
+	if err != nil {
+		t.Fatalf("read VERSION: %v", err)
+	}
+	version := strings.TrimSpace(string(versionBytes))
+	if version == "" {
+		t.Fatal("VERSION is empty")
+	}
+	chartBytes, err := os.ReadFile(filepath.Join(root, "deploy/helm/gpu-reconcile-scheduler/Chart.yaml"))
+	if err != nil {
+		t.Fatalf("read chart: %v", err)
+	}
+	if !strings.Contains(string(chartBytes), "version: "+version) {
+		t.Errorf("Chart.yaml does not contain version %s", version)
+	}
+	assessment, err := os.ReadFile(filepath.Join(root, "docs/architecture/assessment-2026-12.md"))
+	if err != nil {
+		t.Fatalf("read assessment: %v", err)
+	}
+	if !strings.Contains(string(assessment), "`VERSION` "+version) {
+		t.Errorf("assessment does not record current VERSION %s", version)
+	}
+	review, err := os.ReadFile(filepath.Join(root, "docs/contributing/review.md"))
+	if err != nil {
+		t.Fatalf("read review guide: %v", err)
+	}
+	contexts := []string{"ci gate", "dependency review", "codeql gate"}
+	for _, rulesetPath := range []string{".github/rulesets/main.json", ".github/rulesets/dev.json"} {
+		body, err := os.ReadFile(filepath.Join(root, rulesetPath))
+		if err != nil {
+			t.Fatalf("read %s: %v", rulesetPath, err)
+		}
+		for _, context := range contexts {
+			if !strings.Contains(string(body), `"`+context+`"`) {
+				t.Errorf("%s does not require context %q", rulesetPath, context)
+			}
+		}
+	}
+	for _, context := range contexts {
+		if !strings.Contains(string(review), context) {
+			t.Errorf("review guide does not mention required context %q", context)
+		}
+	}
+}
+
+func TestDocsIndexAndNavCoverDocumentation(t *testing.T) {
+	root := repoRoot(t)
+	indexBytes, err := os.ReadFile(filepath.Join(root, "docs/DOCS_INDEX.md"))
+	if err != nil {
+		t.Fatalf("read docs index: %v", err)
+	}
+	index := string(indexBytes)
+	mkdocsBytes, err := os.ReadFile(filepath.Join(root, "mkdocs.yml"))
+	if err != nil {
+		t.Fatalf("read mkdocs.yml: %v", err)
+	}
+	mkdocs := string(mkdocsBytes)
+	if !strings.Contains(mkdocs, "docs/DOCS_INDEX.md") {
+		t.Error("mkdocs.yml nav does not include docs/DOCS_INDEX.md")
+	}
+	for _, pattern := range []string{"docs/**/*.md", "evidence/**/*.md"} {
+		if strings.Contains(mkdocs, pattern) {
+			t.Errorf("mkdocs.yml still excludes published docs via %q", pattern)
+		}
+	}
+	for _, dir := range []string{"docs", "evidence", "experiments"} {
+		err := filepath.WalkDir(filepath.Join(root, dir), func(path string, entry fs.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
+			}
+			if entry.IsDir() || !strings.HasSuffix(entry.Name(), ".md") {
+				return nil
+			}
+			rel, err := filepath.Rel(root, path)
+			if err != nil {
+				return err
+			}
+			rel = filepath.ToSlash(rel)
+			if rel == "docs/DOCS_INDEX.md" {
+				return nil
+			}
+			if !strings.Contains(index, rel) {
+				t.Errorf("docs/DOCS_INDEX.md is missing %s", rel)
+			}
+			if dir != "experiments" && !strings.Contains(mkdocs, rel) {
+				t.Errorf("mkdocs.yml nav is missing %s", rel)
+			}
+			return nil
+		})
+		if err != nil {
+			t.Fatalf("walk %s: %v", dir, err)
+		}
 	}
 }
 

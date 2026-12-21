@@ -16,6 +16,7 @@ WORKDIR /src/plugins/dra-driver
 RUN go mod download
 
 WORKDIR /src
+COPY api/ api/
 COPY pkg/ pkg/
 COPY plugins/dra-driver/ plugins/dra-driver/
 

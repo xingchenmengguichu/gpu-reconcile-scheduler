@@ -9,6 +9,25 @@ An Architecture Decision Record (ADR) records a decision that changes an interfa
 | [0001](0001-reconcile-before-bind.md) | Reconcile measured state before bind | Accepted |
 | [0002](0002-seven-narrow-interfaces.md) | Seven narrow interfaces | Accepted |
 | [0003](0003-lease-terminal-state.md) | Lease as an occupancy contract | Accepted |
+| [0004](0004-etcd-authority-audit-backup-boundaries.md) | Etcd authority, audit, and backup boundaries | Accepted |
+| [0005](0005-local-gap-scope.md) | Local gap scope: opt-in mechanisms, partition, adapter/eviction, and evidence upkeep | Accepted |
+| [0006](0006-local-identity-policy-and-archive-boundaries.md) | Local identity, opt-in topology/fragmentation policy, console concurrency, and archive boundaries | Accepted |
+| [0007](0007-live-lease-form-and-dra-identity.md) | Opt-in card form policy, live lease visibility, and DRA card identity | Accepted |
+| [0008](0008-console-roles-ownership-rate-limit-and-evidence.md) | Console hardening, named admin roles, bilateral ownership enforcement, rate limiting, and local evidence upkeep | Accepted |
+| [0009](0009-local-evidence-eviction-config-etcd.md) | Local score-uplift evidence, Eviction smoke, durable runtime config, and etcd fault boundaries | Accepted |
+| [0010](0010-local-correctness-and-integration-hardening.md) | Local correctness and integration hardening | Accepted |
+| [0011](0011-pre-live-correctness-and-single-node-validation.md) | Pre-live correctness closure and Tier A single-node validation preparation | Accepted |
+| [0012](0012-end-to-end-closure.md) | End-to-end closure: DRA-first binding, lease authority, and reservation holds | Accepted |
+| [0013](0013-device-authority-ownership-and-dra-lease-contract.md) | Device authority, ownership capability, partition identity, and DRA lease contracts | Accepted |
+| [0014](0014-shared-placement-window-and-reservation-semantics.md) | Shared placement window kernel and reservation time semantics | Accepted |
+| [0015](0015-reservation-controller-notification-hardening-and-panel.md) | Reservation controller, notification hardening, and read-only flow panel | Accepted |
+| [0016](0016-dra-exact-selector-preallocation-and-flow-v2.md) | DRA exact-selector preallocation, driver adoption, and Flow v2 | Accepted |
+| [0017](0017-allocation-identity-runtime-controller-and-occupancy.md) | Allocation identity, reconciling runtime controller, and conservative occupancy | Accepted |
+| [0018](0018-lifecycle-recovery-deploy-hardening-and-provider-prep.md) | Lifecycle recovery, deployment hardening, and device-provider preparation | Accepted |
+| [0019](0019-formal-contract-positioning-and-evidence-scope.md) | Formal-contract positioning, verified related work, and offline evidence scope | Accepted |
+| [0020](0020-contract-enforcement-refinements-and-model-v2.md) | Opt-in enforcement refinements: terminal evidence, binding-time validity, hold-safe planning, and contract model v2 | Accepted |
+| [0021](0021-strict-enforcement-production-integration.md) | Strict-enforcement production integration, durable policy, measured slice accounting, and deployment/provenance closure | Accepted |
+| [0022](0022-local-ha-provider-profile-and-experiment-closure.md) | Local etcd HA rendering and drills, provider-profile/CDI fixtures, and experiment provenance closure | Accepted |
 
 ## Format
 

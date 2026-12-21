@@ -2,6 +2,7 @@ package admission
 
 import (
 	"context"
+	"crypto/tls"
 	"errors"
 	"fmt"
 	"log"
@@ -9,27 +10,63 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/cardownership"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/feasibility"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/lease"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/metrics"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/reconcile"
 )
 
 // ServerOptions configures Run.
 type ServerOptions struct {
-	Addr              string
-	Store             LeaseStore
-	Gate              reconcile.Gate
-	Checker           feasibility.Checker
-	Cards             CardSource
+	Addr    string
+	Store   LeaseStore
+	Gate    reconcile.Gate
+	Checker feasibility.Checker
+	Cards   CardSource
+	// Devices optionally supplies the exact DRA device/partition inventory
+	// required for requests that carry device_id or partition_id.
+	Devices           DeviceSource
 	AllowRequestCards bool
-	Token             string
-	Callers           []Caller
+	// RequireFreshness opts into strict freshness validation: MaxAgeMillis must
+	// be positive unless AllowNoMaxAge is set, and decision paths require a
+	// positive clock. Default false preserves legacy behavior.
+	RequireFreshness bool
+	// AllowNoMaxAge explicitly permits MaxAgeMillis=0 under RequireFreshness.
+	AllowNoMaxAge bool
+	// RequireFreshActivation opts into revalidating pending leases against the
+	// trusted card source at /activate time. It requires Cards and returns
+	// activation_rejected (409) on stale, future, declared-invalid, shortfall,
+	// or infeasible cards while leaving the pending lease unchanged.
+	RequireFreshActivation bool
+	// RequireActivationWindow opts into rejecting /activate at/after the lease
+	// scheduled or hard end with 409 activation_window_elapsed while leaving
+	// the pending lease unchanged. Default false preserves legacy behavior.
+	RequireActivationWindow bool
+	// RequireTerminalEvidence opts into requiring structured PodGone and
+	// DeviceReleased evidence on /complete and /abort for active leases.
+	// Pending leases keep legacy behavior; default false preserves legacy.
+	RequireTerminalEvidence bool
+	// Ownership optionally enforces the static ownership manifest for new
+	// creates. It is mutually exclusive with AllowRequestCards and validated
+	// before serving.
+	Ownership *cardownership.Policy
+	Token     string
+	Callers   []Caller
+	// RateLimit enables opt-in per-credential in-memory token-bucket rate
+	// limiting. Zero values disable it; when enabled, Token or Callers
+	// authentication is required.
+	RateLimit RateLimit
 	// Audit optionally persists append-only decision, lifecycle, reclaim, and
 	// compaction events.
-	Audit           *AuditLog
-	TLSCert         string
-	TLSKey          string
+	Audit   *AuditLog
+	TLSCert string
+	TLSKey  string
+	// ClientCA optionally points to a PEM CA bundle used to require and verify
+	// a client certificate. It requires TLSCert and TLSKey. Empty preserves
+	// server-only TLS behavior.
+	ClientCA        string
 	IdleAfterMillis int64
 	// RetentionMillis enables terminal-lease compaction for leases whose
 	// EndMillis is strictly before now - RetentionMillis. Zero disables it.
@@ -57,17 +94,40 @@ func (o ServerOptions) validate() error {
 	if o.Store == nil {
 		return fmt.Errorf("admission: store is required")
 	}
+	if o.AllowRequestCards && o.Ownership != nil {
+		return fmt.Errorf("admission: ownership cannot be combined with request-supplied cards")
+	}
+	if o.Ownership != nil {
+		if err := o.Ownership.Validate(); err != nil {
+			return fmt.Errorf("admission: ownership: %w", err)
+		}
+	}
 	if (o.TLSCert == "") != (o.TLSKey == "") {
 		return fmt.Errorf("admission: TLS certificate and key are required together")
 	}
+	if o.ClientCA != "" && o.TLSCert == "" {
+		return fmt.Errorf("admission: -client-ca requires -tls-cert and -tls-key")
+	}
 	if o.Token != "" && len(o.Callers) > 0 {
 		return fmt.Errorf("admission: token and callers are mutually exclusive")
+	}
+	if err := validateRateLimitAuth(o.RateLimit, o.Token, o.Callers); err != nil {
+		return err
 	}
 	if o.Gate.MarginMiB < 0 {
 		return fmt.Errorf("admission: margin must be >= 0")
 	}
 	if o.Gate.MaxAgeMillis < 0 {
 		return fmt.Errorf("admission: max age must be >= 0")
+	}
+	if o.Gate.DeclaredMaxAgeMillis < 0 {
+		return fmt.Errorf("admission: declared max age must be >= 0")
+	}
+	if o.RequireFreshness && o.Gate.MaxAgeMillis <= 0 && !o.AllowNoMaxAge {
+		return fmt.Errorf("admission: RequireFreshness requires max age > 0 unless AllowNoMaxAge is true")
+	}
+	if o.RequireFreshActivation && o.Cards == nil {
+		return fmt.Errorf("admission: RequireFreshActivation requires a trusted card source")
 	}
 	if o.IdleAfterMillis < 0 {
 		return fmt.Errorf("admission: idle-after must be >= 0")
@@ -83,6 +143,9 @@ func (o ServerOptions) validate() error {
 	}
 	if o.OperationTimeout < 0 {
 		return fmt.Errorf("admission: operation timeout must be >= 0")
+	}
+	if err := o.Checker.Validate(); err != nil {
+		return fmt.Errorf("admission: %w", err)
 	}
 	return nil
 }
@@ -106,16 +169,71 @@ func (o ServerOptions) readiness(ready bool) error {
 			return err
 		}
 	}
+	now := o.nowMillis()
+	if o.RequireFreshness && now <= 0 {
+		return fmt.Errorf("admission: strict freshness requires a positive decision clock")
+	}
 	if o.Cards != nil {
-		cards, err := o.Cards.Cards(o.nowMillis())
+		cards, err := o.Cards.Cards(now)
 		if err != nil {
 			return fmt.Errorf("admission: card source: %w", err)
 		}
 		if len(cards) == 0 {
 			return fmt.Errorf("admission: card source returned no cards")
 		}
+		gate := o.Gate
+		gate.NowMillis = now
+		fresh := make([]model.Card, 0, len(cards))
+		for _, card := range cards {
+			if cardFreshForGate(card, gate) {
+				fresh = append(fresh, card)
+			}
+		}
+		if len(fresh) == 0 {
+			return fmt.Errorf("admission: card source has no fresh cards for the configured gate")
+		}
+		if o.Ownership != nil {
+			owned := 0
+			for _, card := range fresh {
+				if o.Ownership.Check(card, cardownership.CardOwnerLease) == nil {
+					owned++
+				}
+			}
+			if owned == 0 {
+				return fmt.Errorf("admission: card source has no fresh lease-owned cards matching the ownership manifest")
+			}
+		}
 	}
 	return nil
+}
+
+// cardFreshForGate mirrors the staleness predicates of reconcile.Gate.Check
+// without requiring request capacity. When the gate is Disabled, Gate.Check
+// admits every card regardless of timestamps, so readiness treats all cards as
+// fresh and aligns with admission behavior.
+func cardFreshForGate(card model.Card, gate reconcile.Gate) bool {
+	if gate.Disabled {
+		return true
+	}
+	if card.Stale {
+		return false
+	}
+	if gate.NowMillis > 0 && card.MeasuredAtMillis > gate.NowMillis {
+		return false
+	}
+	if gate.MaxAgeMillis > 0 {
+		if gate.NowMillis <= 0 || card.MeasuredAtMillis <= 0 || gate.NowMillis-card.MeasuredAtMillis > gate.MaxAgeMillis {
+			return false
+		}
+	}
+	if gate.DeclaredMaxAgeMillis > 0 {
+		if gate.NowMillis <= 0 || card.DeclaredSampledAtMillis <= 0 ||
+			card.DeclaredSampledAtMillis > gate.NowMillis ||
+			gate.NowMillis-card.DeclaredSampledAtMillis > gate.DeclaredMaxAgeMillis {
+			return false
+		}
+	}
+	return true
 }
 
 func (o ServerOptions) nowMillis() int64 {
@@ -224,8 +342,23 @@ func Run(ctx context.Context, opts ServerOptions) error {
 	if err := opts.validate(); err != nil {
 		return err
 	}
+	var tlsConfig *tls.Config
+	if opts.TLSCert != "" {
+		loaded, err := serverTLSConfig(opts.TLSCert, opts.TLSKey, opts.ClientCA)
+		if err != nil {
+			return fmt.Errorf("admission: %w", err)
+		}
+		tlsConfig = loaded
+	}
 	if err := opts.Store.SetOperationTimeout(opts.OperationTimeout); err != nil {
 		return err
+	}
+	// Apply strict enforcement before the initial maintenance pass so strict
+	// mode reclaim cannot expire active leases. A true option enables the
+	// sticky policy; false leaves the policy loaded from the journal untouched
+	// so a restart cannot silently downgrade a previously strict journal.
+	if opts.RequireTerminalEvidence {
+		opts.Store.SetRequireTerminalEvidence(true)
 	}
 	if err := opts.Store.CheckWritable(); err != nil {
 		return fmt.Errorf("admission: journal not writable: %w", err)
@@ -235,16 +368,24 @@ func Run(ctx context.Context, opts ServerOptions) error {
 	}
 	var ready atomic.Bool
 	handler, err := NewHandler(Config{
-		Store:             opts.Store,
-		Gate:              opts.Gate,
-		Checker:           opts.Checker,
-		Cards:             opts.Cards,
-		AllowRequestCards: opts.AllowRequestCards,
-		Token:             opts.Token,
-		Callers:           opts.Callers,
-		Audit:             opts.Audit,
-		Registry:          opts.Registry,
-		Holder:            opts.Holder,
+		Store:                   opts.Store,
+		Gate:                    opts.Gate,
+		Checker:                 opts.Checker,
+		Cards:                   opts.Cards,
+		Devices:                 opts.Devices,
+		AllowRequestCards:       opts.AllowRequestCards,
+		RequireFreshness:        opts.RequireFreshness,
+		AllowNoMaxAge:           opts.AllowNoMaxAge,
+		RequireFreshActivation:  opts.RequireFreshActivation,
+		RequireActivationWindow: opts.RequireActivationWindow,
+		RequireTerminalEvidence: opts.RequireTerminalEvidence,
+		Ownership:               opts.Ownership,
+		Token:                   opts.Token,
+		Callers:                 opts.Callers,
+		RateLimit:               opts.RateLimit,
+		Audit:                   opts.Audit,
+		Registry:                opts.Registry,
+		Holder:                  opts.Holder,
 		Ready: func() error {
 			return opts.readiness(ready.Load())
 		},
@@ -274,13 +415,14 @@ func Run(ctx context.Context, opts ServerOptions) error {
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      opts.writeTimeout(),
 		IdleTimeout:       60 * time.Second,
+		TLSConfig:         tlsConfig,
 	}
 	serveErr := make(chan error, 1)
 	go func() {
 		var err error
-		if opts.TLSCert != "" {
+		if tlsConfig != nil {
 			log.Printf("admission listening on %s (TLS)", opts.Addr)
-			err = srv.ListenAndServeTLS(opts.TLSCert, opts.TLSKey)
+			err = srv.ListenAndServeTLS("", "")
 		} else {
 			log.Printf("admission listening on %s", opts.Addr)
 			err = srv.ListenAndServe()

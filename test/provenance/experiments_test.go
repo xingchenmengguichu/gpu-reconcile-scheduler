@@ -53,7 +53,7 @@ func TestExperimentCommandsAndOutputPathsExist(t *testing.T) {
 		t.Fatal(err)
 	}
 	runRe := regexp.MustCompile(`go run\s+\./(experiments/[A-Za-z0-9_./-]+)`)
-	flagRe := regexp.MustCompile(`(?:^|\s)-(?:latency-out|summary|out)\s+([^\s\\` + "`" + `]+)`)
+	flagRe := regexp.MustCompile(`(?:^|\s)-(?:latency-out|summary|out|runs-out|reclaim-out|weight-out)\s+([^\s\\` + "`" + `]+)`)
 	testRunRe := regexp.MustCompile(`go test\b[^\n]*?-run\s+(?:'([^']+)'|"([^"]+)"|(\S+))`)
 	names := testNames(t, root)
 

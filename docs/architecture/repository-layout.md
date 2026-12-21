@@ -11,7 +11,7 @@ new contributor who knows Go but has not seen this repository.
 | `pkg/` | The public library surface. Each subdirectory is one Go package | Yes |
 | `internal/` | Private implementation used by the CLI and MCP server | No, by the Go toolchain |
 | `api/` | Wire types shared by the HTTP API and adapters | Yes |
-| `plugins/` | Adapter artifacts: the partition planner binary, the tagged kube-scheduler adapter, and the nested-module DRA driver | Depends on the plugin; see below |
+| `plugins/` | Adapter artifacts: the planner-only partition command, the tagged kube-scheduler adapter, and the nested-module DRA driver | Depends on the plugin; see below |
 | `backends/` | Nested storage backend modules; `backends/etcd` implements the linearizable lease snapshot backend without adding etcd dependencies to the root module | No; nested module |
 | `deploy/` | Helm, Kustomize, container files, dashboards, local observability stack | No |
 | `test/` | Contract, dashboard, provenance, and end-to-end tests | No |
@@ -38,11 +38,16 @@ which prevents other modules from importing the library packages and breaks
 `go install ./cmd/...`.
 
 `plugins/partition/main.go` is the one intentional executable outside `cmd/`.
-It is a plugin artifact with its own image target, not a CLI subcommand. The
-layout guard allows it and the README in that directory explains its scope.
+It is a planner-only command, not a CLI subcommand or release image target: it
+is excluded from `hack/build-images.sh` and the release artifact path, while
+its source, tests, and planner documentation remain. The layout guard allows it
+and the README in that directory explains its scope.
 
 `plugins/kube-scheduler` and `plugins/dra-driver` are nested Go modules with
-their own commands (`cmd/dra-driver` for the DRA driver). They carry Kubernetes
+their own commands (`cmd/dra-driver` for the DRA driver,
+`cmd/lease-controller`, `cmd/reservation-controller`, and the one-shot
+`cmd/placement-controller` under `plugins/kube-scheduler`, with shared claim
+preallocation in `plugins/kube-scheduler/claim`). They carry Kubernetes
 dependencies so the root module stays dependency-free; each `go.mod` replaces
 the root module with the parent directory, and each layout guard exemption is
 explicit. `backends/etcd` follows the same pattern for the optional etcd
@@ -69,19 +74,35 @@ adapters; the layout would be no clearer.
 | `pkg/reconcile` | Pre-bind gate: measured free memory, margin, sample age, future samples | Stable |
 | `pkg/feasibility` | Hard constraints: free slices, declared memory, freshness | Stable |
 | `pkg/scoring` | Soft score: two-way interference, declared-measured gap, best-fit packing | Stable |
+| `pkg/topology` | Opt-in deterministic hierarchy/link model, constraint filter, and integer ranking | Prototype (opt-in; not wired) |
+| `pkg/nodemap` | Strict JSON node alias/canonical-name resolver; never rewrites Card IDs | Beta |
+| `pkg/scheduling` | Opt-in policy composing base score with fragmentation/topology weights; zero weights preserve legacy path | Prototype (opt-in) |
 | `pkg/execute` | Bind, reserve, activate, unreserve, evict, complete, reclaim | Stable |
-| `pkg/lease` | Lease lifecycle, single-owner terminal transitions, snapshot/restore | Stable |
+| `pkg/lease` | Lease lifecycle, single-owner terminal transitions, snapshot/restore, effective-card overlay | Stable |
+| `pkg/leaseagent` | Pure pod-observation to lease-action planner with missing-pod grace, heartbeat cadence, idempotent request IDs, and retry backoff | Beta |
 | `pkg/evaluate` | Bounded audit events and aggregate metrics | Beta |
-| `pkg/replay` | Deterministic trace replay, shared full-scan decision, and handlers | Beta |
+| `pkg/replay` | Deterministic trace replay, shared full-scan decision, and config validation | Beta |
 | `pkg/gang` | All-or-none placement planning | Beta |
 | `pkg/preempt` | Victim selection and post-preemption gate check | Beta |
-| `pkg/dra` | DRA allocation core: pools, devices, claims, generations, fake node lifecycle | Prototype |
+| `pkg/dra` | DRA allocation core: pools, devices, claims, generations, partition metadata, lease protector, fake node lifecycle | Prototype |
+| `pkg/placement` | Deterministic gate/feasibility/score/topology/exact-device placement planner | Beta |
+| `pkg/reservation` | Reservation ETA/hold/backfill planner and single-host queue | Beta |
+| `pkg/notify` | Notification outbox, reservation templates, and SMTP sender | Beta |
+| `plugins/kube-scheduler/claim` | Exact-selector ResourceClaim/Pod builder and lease-first preallocator | Beta (nested module) |
+| `pkg/flow` | Local deterministic closure scenario using the real packages | Reference only |
+| `pkg/cardownership` | Shared strict card ownership manifest and compiled static `dra`/`lease` enforcement policy; static agreement, not a shared occupancy authority | Beta |
+| `pkg/partitionlayout` | Planner-only slice layout and minimal-destruction repartition model with explicit in-use protection | Prototype (planner-only) |
 | `pkg/plugin` | Scheduler-agnostic Filter/Score/Reserve/PreBind/Unreserve/Bind lifecycle | Beta |
+| `pkg/leaseagent` | Pure pod-observation to lease-action planner with grace/backoff | Beta |
 | `pkg/ledger` | Cumulative fairness allocator and weighted service ledger | Beta |
 | `pkg/audit` | Read-only capacity invariant checker over directory and leases | Beta |
-| `pkg/telemetry` | Telemetry snapshot parsing, loading, and publishing | Beta |
+| `pkg/telemetry` | Telemetry snapshot parsing, bounded HTTP/DCGM fetch, declared-view projection, and publishing | Beta |
 | `pkg/trust` | Opt-in cross-channel telemetry consistency checks | Beta |
 | `pkg/runtimeconfig` | Revisioned operator configuration with an audit trail | Beta |
+| `pkg/filelock` | Same-host advisory exclusive lock for cooperating local writers | Beta |
+| `pkg/fsutil` | Directory fsync helper for atomic JSON stores | Beta |
+| `pkg/deviceprovider` | Provider-neutral GPU inventory contract and offline nvidia-smi parser (preparation, not real driver) | Alpha |
+| `pkg/strictjson` | Strict duplicate-key/unknown-field JSON decoder shared by configuration parsers | Beta |
 | `pkg/config` | JSON configuration surface and validation | Beta |
 | `pkg/metrics` | Dependency-free Prometheus text registry | Beta |
 | `pkg/exporter` | Reference core metrics exporter | Beta |
@@ -100,7 +121,7 @@ contract is `api/protocol`; the domain contract is `pkg/model`.
 | A change to the seven interfaces | `pkg/model/interfaces.go` plus an RFC |
 | A new CLI subcommand or flag | `internal/cli/`, then register it in `internal/cli/cli.go` |
 | A new wire field | `api/protocol/types.go`; keep the JSON backward-compatible pre-1.0 |
-| A new adapter or plugin binary | `plugins/<name>/` with its own README and image target |
+| A new adapter or plugin binary | `plugins/<name>/` with its own README and, if it is a release artifact, an image target in `hack/build-images.sh` |
 | An executable CLI | `cmd/` only if it is the main binary; otherwise a `plugins/` artifact |
 | A public claim | `evidence/<claim>.md` with Claim, Setup, Result, Boundary, Reproduce |
 | A verification rule | `hack/verify-*.sh` and the CI `repository guards` job |

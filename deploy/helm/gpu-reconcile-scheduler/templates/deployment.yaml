@@ -1,10 +1,148 @@
 {{- $adminTelemetryDir := .Values.admin.telemetryDir | default "/var/lib/gpu-reconcile/telemetry" }}
 {{- $useAdminTelemetryDir := and .Values.admin.enabled (not .Values.telemetry.snapshotPath) (not .Values.telemetry.snapshotDir) }}
+{{- $extender := .Values.extender | default dict }}
+{{- $extenderWeights := $extender.weights | default dict }}
+{{- $extenderFormPolicy := "" }}
+{{- if $extender.formPolicy }}{{- $extenderFormPolicy = trim (toString $extender.formPolicy) }}{{- end }}
+{{- if and $extenderFormPolicy (not (has $extenderFormPolicy (list "legacy" "strict"))) }}
+{{- fail "extender.formPolicy must be legacy or strict" }}
+{{- end }}
+{{- $admissionFormPolicy := "" }}
+{{- if .Values.admission.formPolicy }}{{- $admissionFormPolicy = trim (toString .Values.admission.formPolicy) }}{{- end }}
+{{- if and $admissionFormPolicy (not (has $admissionFormPolicy (list "legacy" "strict"))) }}
+{{- fail "admission.formPolicy must be legacy or strict" }}
+{{- end }}
+{{- $extenderDeclaredMaxAgeMillis := int64 0 }}
+{{- if not (kindIs "invalid" $extender.declaredMaxAgeMillis) }}{{- $extenderDeclaredMaxAgeMillis = int64 $extender.declaredMaxAgeMillis }}{{- end }}
+{{- if lt $extenderDeclaredMaxAgeMillis 0 }}
+{{- fail "extender.declaredMaxAgeMillis must be >= 0" }}
+{{- end }}
+{{- $extenderRequireFreshness := $extender.requireFreshness | default false }}
+{{- $extenderAllowNoMaxAge := $extender.allowNoMaxAge | default false }}
+{{- $extenderRequireSliceAccounting := $extender.requireSliceAccounting | default false }}
+{{- $extenderMaxAgeText := trim (toString $extender.maxAge) }}
+{{- if and $extenderRequireFreshness (not $extenderAllowNoMaxAge) (or (eq $extenderMaxAgeText "0") (eq $extenderMaxAgeText "0s") (eq $extenderMaxAgeText "0ms")) }}
+{{- fail "extender.requireFreshness requires positive extender.maxAge unless extender.allowNoMaxAge is true" }}
+{{- end }}
+{{- $admissionDeclaredMaxAgeMillis := int64 0 }}
+{{- if not (kindIs "invalid" .Values.admission.declaredMaxAgeMillis) }}{{- $admissionDeclaredMaxAgeMillis = int64 .Values.admission.declaredMaxAgeMillis }}{{- end }}
+{{- if lt $admissionDeclaredMaxAgeMillis 0 }}
+{{- fail "admission.declaredMaxAgeMillis must be >= 0" }}
+{{- end }}
+{{- $admissionRequireFreshness := .Values.admission.requireFreshness | default false }}
+{{- $admissionAllowNoMaxAge := .Values.admission.allowNoMaxAge | default false }}
+{{- $admissionRequireFreshActivation := .Values.admission.requireFreshActivation | default false }}
+{{- $admissionRequireActivationWindow := .Values.admission.requireActivationWindow | default false }}
+{{- $admissionRequireTerminalEvidence := .Values.admission.requireTerminalEvidence | default false }}
+{{- $admissionRequireSliceAccounting := .Values.admission.requireSliceAccounting | default false }}
+{{- $admissionMaxAgeText := trim (toString .Values.admission.maxAge) }}
+{{- if and $admissionRequireFreshness (not $admissionAllowNoMaxAge) (or (eq $admissionMaxAgeText "0") (eq $admissionMaxAgeText "0s") (eq $admissionMaxAgeText "0ms")) }}
+{{- fail "admission.requireFreshness requires positive admission.maxAge unless admission.allowNoMaxAge is true" }}
+{{- end }}
+{{- $ownership := .Values.ownership | default dict }}
+{{- $ownershipFile := "" }}
+{{- if $ownership.file }}{{- $ownershipFile = trim (toString $ownership.file) }}{{- end }}
+{{- if $ownershipFile }}{{- $ownershipFile = clean $ownershipFile }}{{- end }}
+{{- $adminRuntimeConfigFile := "" }}
+{{- if .Values.admin.runtimeConfigFile }}{{- $adminRuntimeConfigFile = clean (trim (toString .Values.admin.runtimeConfigFile)) }}{{- end }}
+{{- $adminRuntimeConfig := .Values.admin.runtimeConfig | default dict }}
+{{- $rawAdminRuntimeConfigMount := $adminRuntimeConfig.mountPath | default "/var/lib/gpu-reconcile/runtime-config" }}
+{{- $adminRuntimeConfigMountPath := clean (toString $rawAdminRuntimeConfigMount) }}
+{{- $adminRuntimeConfigEnabled := ne $adminRuntimeConfigFile "" }}
+{{- $adminClientCASecret := .Values.admin.tls.clientCASecret | default "" }}
+{{- $rawAdminClientCAMount := .Values.admin.tls.clientCAMountPath | default "/etc/extender-admin-client-ca" }}
+{{- $adminClientCAMountPath := clean (toString $rawAdminClientCAMount) }}
+{{- $adminClientCAKey := .Values.admin.tls.clientCAKey | default "ca.crt" | toString }}
+{{- $admissionClientCASecret := .Values.tls.clientCASecret | default "" }}
+{{- $rawAdmissionClientCAMount := .Values.tls.clientCAMountPath | default "/etc/gpu-reconcile/tls-client-ca" }}
+{{- $admissionClientCAMountPath := clean (toString $rawAdmissionClientCAMount) }}
+{{- $admissionClientCAKey := .Values.tls.clientCAKey | default "ca.crt" | toString }}
+{{- $rateLimit := .Values.admission.rateLimit | default dict }}
+{{- $rateLimitPerSecond := float64 0 }}
+{{- if not (kindIs "invalid" $rateLimit.perSecond) }}{{- $rateLimitPerSecond = float64 $rateLimit.perSecond }}{{- end }}
+{{- $rateLimitBurst := int64 0 }}
+{{- if not (kindIs "invalid" $rateLimit.burst) }}{{- $rateLimitBurst = int64 $rateLimit.burst }}{{- end }}
+{{- if lt $rateLimitPerSecond 0.0 }}
+{{- fail "admission.rateLimit.perSecond must be >= 0" }}
+{{- end }}
+{{- if gt $rateLimitPerSecond 1000000000.0 }}
+{{- fail "admission.rateLimit.perSecond must be <= 1000000000" }}
+{{- end }}
+{{- if lt $rateLimitBurst 0 }}
+{{- fail "admission.rateLimit.burst must be >= 0" }}
+{{- end }}
+{{- if gt $rateLimitBurst 1000000000 }}
+{{- fail "admission.rateLimit.burst must be <= 1000000000" }}
+{{- end }}
+{{- $rateLimitEnabled := or (gt $rateLimitPerSecond 0.0) (gt $rateLimitBurst 0) }}
+{{- if and $rateLimitEnabled (le $rateLimitBurst 0) }}
+{{- fail "admission.rateLimit.burst must be > 0 when rate limiting is enabled" }}
+{{- end }}
+{{- if and $rateLimitEnabled (not .Values.admission.enabled) }}
+{{- fail "admission.rateLimit is only supported when admission.enabled is true" }}
+{{- end }}
+{{- if and $rateLimitEnabled (not .Values.auth.existingSecret) (not .Values.admission.authConfigSecret) }}
+{{- fail "admission.rateLimit requires auth.existingSecret or admission.authConfigSecret" }}
+{{- end }}
+{{- $extenderHasWeights := or (not (kindIs "invalid" $extenderWeights.interference)) (not (kindIs "invalid" $extenderWeights.gap)) (not (kindIs "invalid" $extenderWeights.packing)) }}
+{{- $extenderHasOverrides := or (not (kindIs "invalid" $extender.reconcileEnabled)) (not (kindIs "invalid" $extender.marginMiB)) (ne (toString $extender.maxAge) "") $extender.requireTelemetry $extenderFormPolicy $extenderHasWeights (gt $extenderDeclaredMaxAgeMillis 0) $extenderRequireFreshness $extenderAllowNoMaxAge $extenderRequireSliceAccounting }}
 {{- if and (not .Values.admission.enabled) .Values.admission.authConfigSecret }}
 {{- fail "admission.authConfigSecret is only supported when admission.enabled is true" }}
 {{- end }}
 {{- if and .Values.admin.ingestTokenKey (not .Values.admin.enabled) }}
 {{- fail "admin.ingestTokenKey requires admin.enabled=true" }}
+{{- end }}
+{{- $rawAdminAuthMount := .Values.admin.authConfigMountPath }}
+{{- $adminAuthMountPath := "" }}
+{{- if $rawAdminAuthMount }}{{- $adminAuthMountPath = clean $rawAdminAuthMount }}{{- end }}
+{{- $adminAuthConfigPath := "" }}
+{{- if and .Values.admin.authConfigSecret $adminAuthMountPath .Values.admin.authConfigKey }}
+{{- $adminAuthConfigPath = clean (printf "%s/%s" $adminAuthMountPath .Values.admin.authConfigKey) }}
+{{- end }}
+{{- if and .Values.admin.authConfigSecret (not .Values.admin.enabled) }}
+{{- fail "admin.authConfigSecret requires admin.enabled=true" }}
+{{- end }}
+{{- if and .Values.admin.authConfigSecret .Values.admin.existingSecret }}
+{{- fail "admin.existingSecret and admin.authConfigSecret are mutually exclusive" }}
+{{- end }}
+{{- if and .Values.admin.authConfigSecret .Values.admin.ingestTokenKey }}
+{{- fail "admin.ingestTokenKey requires admin.existingSecret and is mutually exclusive with admin.authConfigSecret" }}
+{{- end }}
+{{- if and .Values.admin.authConfigSecret .Values.admin.tokenKey (ne (toString .Values.admin.tokenKey) "token") }}
+{{- fail "admin.tokenKey requires admin.existingSecret and is mutually exclusive with admin.authConfigSecret" }}
+{{- end }}
+{{- if .Values.admin.authConfigSecret }}
+{{- if or (eq $adminAuthMountPath "") (not (hasPrefix "/" $adminAuthMountPath)) }}
+{{- fail "admin.authConfigMountPath must be an absolute path" }}
+{{- end }}
+{{- if eq (toString .Values.admin.authConfigKey) "" }}
+{{- fail "admin.authConfigKey is required with admin.authConfigSecret" }}
+{{- end }}
+{{- if or (contains "/" (toString .Values.admin.authConfigKey)) (contains "\\" (toString .Values.admin.authConfigKey)) (eq (toString .Values.admin.authConfigKey) ".") (eq (toString .Values.admin.authConfigKey) "..") }}
+{{- fail "admin.authConfigKey must be a single file name" }}
+{{- end }}
+{{- if .Values.tls.enabled }}
+{{- if or (eq $adminAuthMountPath "/etc/extender-tls") (hasPrefix "/etc/extender-tls/" $adminAuthMountPath) (hasPrefix (printf "%s/" $adminAuthMountPath) "/etc/extender-tls") }}
+{{- fail "admin.authConfigMountPath must not collide with the /etc/extender-tls mount" }}
+{{- end }}
+{{- end }}
+{{- if .Values.admin.tls.enabled }}
+{{- if or (eq $adminAuthMountPath "/etc/extender-admin-tls") (hasPrefix "/etc/extender-admin-tls/" $adminAuthMountPath) (hasPrefix (printf "%s/" $adminAuthMountPath) "/etc/extender-admin-tls") }}
+{{- fail "admin.authConfigMountPath must not collide with the /etc/extender-admin-tls mount" }}
+{{- end }}
+{{- end }}
+{{- if $useAdminTelemetryDir }}
+{{- $adminTelemetryClean := clean $adminTelemetryDir }}
+{{- if or (eq $adminAuthMountPath $adminTelemetryClean) (hasPrefix (printf "%s/" $adminTelemetryClean) $adminAuthMountPath) (hasPrefix (printf "%s/" $adminAuthMountPath) $adminTelemetryClean) }}
+{{- fail "admin.authConfigMountPath must not equal, contain, or be nested under admin.telemetryDir" }}
+{{- end }}
+{{- end }}
+{{- if .Values.config.existingConfigMap }}
+{{- $configMountClean := clean .Values.config.mountPath }}
+{{- if or (eq $adminAuthMountPath $configMountClean) (hasPrefix (printf "%s/" $adminAuthMountPath) $configMountClean) (hasPrefix (printf "%s/" $configMountClean) $adminAuthMountPath) }}
+{{- fail "admin.authConfigMountPath must not collide with config.mountPath" }}
+{{- end }}
+{{- end }}
 {{- end }}
 {{- $rawMountPath := .Values.admission.persistence.mountPath }}
 {{- $mountPath := "" }}
@@ -25,9 +163,62 @@
 {{- if .Values.admission.telemetry.snapshotPath }}{{- $admissionSnapshotPath = clean .Values.admission.telemetry.snapshotPath }}{{- end }}
 {{- $admissionSnapshotDir := "" }}
 {{- if .Values.admission.telemetry.snapshotDir }}{{- $admissionSnapshotDir = clean .Values.admission.telemetry.snapshotDir }}{{- end }}
+{{- $snapshotDirPrefix := printf "%s/" $admissionSnapshotDir }}
+{{- $etcdEnabled := and .Values.admission.enabled .Values.admission.etcd.enabled }}
+{{- $etcdHolder := trim (toString .Values.admission.etcd.holder) }}
+{{- $etcdReplicas := 1 }}
+{{- if $etcdEnabled }}{{- $etcdReplicas = int .Values.admission.etcd.replicas }}{{- end }}
+{{- $etcdMultiReplica := and $etcdEnabled (gt $etcdReplicas 1) }}
+{{- $etcdAvailability := .Values.admission.etcd.availability | default dict }}
+{{- $etcdPDB := $etcdAvailability.podDisruptionBudget | default dict }}
+{{- $etcdAntiAffinity := $etcdAvailability.podAntiAffinity | default dict }}
+{{- $etcdTopologySpread := $etcdAvailability.topologySpread | default dict }}
+{{- $etcdPDBEnabled := true }}
+{{- if hasKey $etcdPDB "enabled" }}
+{{- if not (kindIs "bool" $etcdPDB.enabled) }}{{- fail "admission.etcd.availability.podDisruptionBudget.enabled must be a boolean" }}{{- end }}
+{{- $etcdPDBEnabled = $etcdPDB.enabled }}
+{{- end }}
+{{- $etcdPDBMinAvailable := int64 1 }}
+{{- if not (kindIs "invalid" $etcdPDB.minAvailable) }}
+{{- if or (kindIs "string" $etcdPDB.minAvailable) (kindIs "bool" $etcdPDB.minAvailable) }}{{- fail "admission.etcd.availability.podDisruptionBudget.minAvailable must be an integer" }}{{- end }}
+{{- $etcdPDBMinAvailable = int64 $etcdPDB.minAvailable }}
+{{- end }}
+{{- $etcdAntiAffinityEnabled := true }}
+{{- if hasKey $etcdAntiAffinity "enabled" }}
+{{- if not (kindIs "bool" $etcdAntiAffinity.enabled) }}{{- fail "admission.etcd.availability.podAntiAffinity.enabled must be a boolean" }}{{- end }}
+{{- $etcdAntiAffinityEnabled = $etcdAntiAffinity.enabled }}
+{{- end }}
+{{- $etcdAntiAffinityMode := "preferred" }}
+{{- if not (kindIs "invalid" $etcdAntiAffinity.mode) }}{{- $etcdAntiAffinityMode = trim (toString $etcdAntiAffinity.mode) }}{{- end }}
+{{- if not (has $etcdAntiAffinityMode (list "preferred" "required")) }}{{- fail "admission.etcd.availability.podAntiAffinity.mode must be preferred or required" }}{{- end }}
+{{- $etcdAntiAffinityTopologyKey := "kubernetes.io/hostname" }}
+{{- if not (kindIs "invalid" $etcdAntiAffinity.topologyKey) }}{{- $etcdAntiAffinityTopologyKey = trim (toString $etcdAntiAffinity.topologyKey) }}{{- end }}
+{{- if eq $etcdAntiAffinityTopologyKey "" }}{{- fail "admission.etcd.availability.podAntiAffinity.topologyKey must not be empty" }}{{- end }}
+{{- $etcdTopologySpreadEnabled := true }}
+{{- if hasKey $etcdTopologySpread "enabled" }}
+{{- if not (kindIs "bool" $etcdTopologySpread.enabled) }}{{- fail "admission.etcd.availability.topologySpread.enabled must be a boolean" }}{{- end }}
+{{- $etcdTopologySpreadEnabled = $etcdTopologySpread.enabled }}
+{{- end }}
+{{- $etcdTopologySpreadWhen := "ScheduleAnyway" }}
+{{- if not (kindIs "invalid" $etcdTopologySpread.whenUnsatisfiable) }}{{- $etcdTopologySpreadWhen = trim (toString $etcdTopologySpread.whenUnsatisfiable) }}{{- end }}
+{{- if not (has $etcdTopologySpreadWhen (list "ScheduleAnyway" "DoNotSchedule")) }}{{- fail "admission.etcd.availability.topologySpread.whenUnsatisfiable must be ScheduleAnyway or DoNotSchedule" }}{{- end }}
+{{- $etcdTopologySpreadMaxSkew := int64 1 }}
+{{- if not (kindIs "invalid" $etcdTopologySpread.maxSkew) }}
+{{- if or (kindIs "string" $etcdTopologySpread.maxSkew) (kindIs "bool" $etcdTopologySpread.maxSkew) }}{{- fail "admission.etcd.availability.topologySpread.maxSkew must be an integer" }}{{- end }}
+{{- $etcdTopologySpreadMaxSkew = int64 $etcdTopologySpread.maxSkew }}
+{{- end }}
+{{- $etcdTopologySpreadTopologyKey := "kubernetes.io/hostname" }}
+{{- if not (kindIs "invalid" $etcdTopologySpread.topologyKey) }}{{- $etcdTopologySpreadTopologyKey = trim (toString $etcdTopologySpread.topologyKey) }}{{- end }}
+{{- if eq $etcdTopologySpreadTopologyKey "" }}{{- fail "admission.etcd.availability.topologySpread.topologyKey must not be empty" }}{{- end }}
+{{- if and .Values.admission.etcd.enabled (not .Values.admission.enabled) }}
+{{- fail "admission.etcd.enabled requires admission.enabled=true" }}
+{{- end }}
 {{- if .Values.admission.enabled }}
 {{- if .Values.admin.enabled }}
 {{- fail "admin.enabled is only supported in extender mode" }}
+{{- end }}
+{{- if $extenderHasOverrides }}
+{{- fail "extender.* overrides are only supported in extender mode; use admission.* values" }}
 {{- end }}
 {{- if .Values.collector.enabled }}
 {{- fail "collector.enabled is only supported in extender mode" }}
@@ -41,6 +232,7 @@
 {{- if .Values.extraArgs }}
 {{- fail "extraArgs is only supported in extender mode; use the admission values" }}
 {{- end }}
+{{- if not $etcdEnabled }}
 {{- if or (eq $mountPath "") (eq $journalPath "") }}
 {{- fail "admission.journalPath and admission.persistence.mountPath are required" }}
 {{- end }}
@@ -77,6 +269,7 @@
 {{- if and .Values.admission.auditCompress (or (not $auditLog) (le (int64 .Values.admission.auditMaxBytes) 0)) }}
 {{- fail "admission.auditCompress requires admission.auditLog and admission.auditMaxBytes > 0" }}
 {{- end }}
+{{- end }}
 {{- if and .Values.auth.existingSecret .Values.admission.authConfigSecret }}
 {{- fail "auth.existingSecret and admission.authConfigSecret are mutually exclusive" }}
 {{- end }}
@@ -107,6 +300,7 @@
 {{- end }}
 {{- end }}
 {{- end }}
+{{- if not $etcdEnabled }}
 {{- if and $journalPath $admissionSnapshotPath (eq $journalPath $admissionSnapshotPath) }}
 {{- fail "admission.journalPath must not equal admission.telemetry.snapshotPath" }}
 {{- end }}
@@ -119,9 +313,11 @@
 {{- if and $auditLog $authConfigPath (eq $auditLog $authConfigPath) }}
 {{- fail "admission.auditLog must not equal the mounted admission.authConfigKey path" }}
 {{- end }}
+{{- end }}
 {{- if and $admissionSnapshotPath $authConfigPath (eq $admissionSnapshotPath $authConfigPath) }}
 {{- fail "admission.telemetry.snapshotPath must not equal the mounted admission.authConfigKey path" }}
 {{- end }}
+{{- if not $etcdEnabled }}
 {{- if and $admissionSnapshotPath (eq $admissionSnapshotPath (printf "%s.lock" $journalPath)) }}
 {{- fail "admission.telemetry.snapshotPath collides with the journal writer lock" }}
 {{- end }}
@@ -143,15 +339,64 @@
 {{- fail "the mounted admission.authConfigKey path collides with the rotated audit segment namespace of admission.auditLog" }}
 {{- end }}
 {{- end }}
-{{- $snapshotDirPrefix := printf "%s/" $admissionSnapshotDir }}
 {{- if and $admissionSnapshotDir (hasPrefix $snapshotDirPrefix $journalPath) (not (contains "/" (trimPrefix $snapshotDirPrefix $journalPath))) (hasSuffix ".json" $journalPath) }}
 {{- fail "admission.journalPath would be read as a telemetry snapshot inside admission.telemetry.snapshotDir" }}
 {{- end }}
 {{- if and $admissionSnapshotDir $auditLog (hasPrefix $snapshotDirPrefix $auditLog) (not (contains "/" (trimPrefix $snapshotDirPrefix $auditLog))) (hasSuffix ".json" $auditLog) }}
 {{- fail "admission.auditLog would be read as a telemetry snapshot inside admission.telemetry.snapshotDir" }}
 {{- end }}
+{{- end }}
 {{- if and $admissionSnapshotDir $authConfigPath (hasPrefix $snapshotDirPrefix $authConfigPath) (not (contains "/" (trimPrefix $snapshotDirPrefix $authConfigPath))) (hasSuffix ".json" $authConfigPath) }}
 {{- fail "the mounted admission.authConfigKey path would be read as a telemetry snapshot inside admission.telemetry.snapshotDir" }}
+{{- end }}
+{{- if $etcdEnabled }}
+{{- if $auditLog }}
+{{- fail "admission.etcd mode does not support admission.auditLog (no shared audit sink)" }}
+{{- end }}
+{{- if not .Values.admission.etcd.endpoints }}
+{{- fail "admission.etcd.endpoints is required when admission.etcd.enabled is true" }}
+{{- end }}
+{{- range $endpoint := .Values.admission.etcd.endpoints }}
+{{- if eq (trim (toString $endpoint)) "" }}
+{{- fail "admission.etcd.endpoints entries must not be empty" }}
+{{- end }}
+{{- end }}
+{{- if eq (trim (toString .Values.admission.etcd.prefix)) "" }}
+{{- fail "admission.etcd.prefix is required when admission.etcd.enabled is true" }}
+{{- end }}
+{{- if lt (int .Values.admission.etcd.replicas) 1 }}
+{{- fail "admission.etcd.replicas must be >= 1" }}
+{{- end }}
+{{- if and (ne $etcdHolder "") (gt (int .Values.admission.etcd.replicas) 1) }}
+{{- fail "admission.etcd.holder must be empty when admission.etcd.replicas > 1" }}
+{{- end }}
+{{- if lt $etcdPDBMinAvailable 1 }}
+{{- fail "admission.etcd.availability.podDisruptionBudget.minAvailable must be >= 1" }}
+{{- end }}
+{{- if and $etcdMultiReplica $etcdPDBEnabled (ge $etcdPDBMinAvailable (int64 $etcdReplicas)) }}
+{{- fail "admission.etcd.availability.podDisruptionBudget.minAvailable must be less than admission.etcd.replicas" }}
+{{- end }}
+{{- if lt $etcdTopologySpreadMaxSkew 1 }}
+{{- fail "admission.etcd.availability.topologySpread.maxSkew must be >= 1" }}
+{{- end }}
+{{- if .Values.admission.etcd.tls.enabled }}
+{{- if not .Values.admission.etcd.tls.existingSecret }}
+{{- fail "admission.etcd.tls.existingSecret is required when admission.etcd.tls.enabled is true" }}
+{{- end }}
+{{- if or (eq .Values.admission.etcd.tls.caKey "") (eq .Values.admission.etcd.tls.certKey "") (eq .Values.admission.etcd.tls.keyKey "") }}
+{{- fail "admission.etcd.tls caKey, certKey, and keyKey are required" }}
+{{- end }}
+{{- end }}
+{{- if .Values.admission.etcd.auth.existingSecret }}
+{{- if or (eq .Values.admission.etcd.auth.usernameKey "") (eq .Values.admission.etcd.auth.passwordKey "") }}
+{{- fail "admission.etcd.auth usernameKey and passwordKey are required" }}
+{{- end }}
+{{- end }}
+{{- if .Values.admission.etcd.tls.enabled }}
+{{- if or (eq $authConfigMountPath "/etc/gpu-reconcile/etcd-tls") (hasPrefix "/etc/gpu-reconcile/etcd-tls/" $authConfigMountPath) (hasPrefix (printf "%s/" $authConfigMountPath) "/etc/gpu-reconcile/etcd-tls") }}
+{{- fail "admission.authConfigMountPath must not collide with the etcd TLS mount" }}
+{{- end }}
+{{- end }}
 {{- end }}
 {{- end }}
 {{- if .Values.admin.tls.enabled }}
@@ -162,6 +407,104 @@
 {{- fail "admin.tls.secretName is required when admin.tls.enabled is true" }}
 {{- end }}
 {{- end }}
+{{- if $adminRuntimeConfigEnabled }}
+{{- if not .Values.admin.enabled }}
+{{- fail "admin.runtimeConfigFile requires admin.enabled=true" }}
+{{- end }}
+{{- if not (hasPrefix "/" $adminRuntimeConfigFile) }}
+{{- fail "admin.runtimeConfigFile must be an absolute path" }}
+{{- end }}
+{{- if or (eq $adminRuntimeConfigMountPath "") (not (hasPrefix "/" $adminRuntimeConfigMountPath)) }}
+{{- fail "admin.runtimeConfig.mountPath must be an absolute path" }}
+{{- end }}
+{{- if or (eq $adminRuntimeConfigFile $adminRuntimeConfigMountPath) (not (hasPrefix (printf "%s/" $adminRuntimeConfigMountPath) $adminRuntimeConfigFile)) }}
+{{- fail "admin.runtimeConfigFile must be under admin.runtimeConfig.mountPath" }}
+{{- end }}
+{{- if .Values.admin.tls.enabled }}
+{{- if or (eq $adminRuntimeConfigMountPath "/etc/extender-admin-tls") (hasPrefix "/etc/extender-admin-tls/" $adminRuntimeConfigMountPath) (hasPrefix (printf "%s/" $adminRuntimeConfigMountPath) "/etc/extender-admin-tls") }}
+{{- fail "admin.runtimeConfig.mountPath must not collide with the /etc/extender-admin-tls mount" }}
+{{- end }}
+{{- end }}
+{{- if .Values.tls.enabled }}
+{{- if or (eq $adminRuntimeConfigMountPath "/etc/extender-tls") (hasPrefix "/etc/extender-tls/" $adminRuntimeConfigMountPath) (hasPrefix (printf "%s/" $adminRuntimeConfigMountPath) "/etc/extender-tls") }}
+{{- fail "admin.runtimeConfig.mountPath must not collide with the /etc/extender-tls mount" }}
+{{- end }}
+{{- end }}
+{{- if .Values.admin.authConfigSecret }}
+{{- if or (eq $adminRuntimeConfigMountPath $adminAuthMountPath) (hasPrefix (printf "%s/" $adminRuntimeConfigMountPath) $adminAuthMountPath) (hasPrefix (printf "%s/" $adminAuthMountPath) $adminRuntimeConfigMountPath) }}
+{{- fail "admin.runtimeConfig.mountPath must not collide with admin.authConfigMountPath" }}
+{{- end }}
+{{- end }}
+{{- if $useAdminTelemetryDir }}
+{{- $adminTelemetryClean := clean $adminTelemetryDir }}
+{{- if or (eq $adminRuntimeConfigMountPath $adminTelemetryClean) (hasPrefix (printf "%s/" $adminTelemetryClean) $adminRuntimeConfigMountPath) (hasPrefix (printf "%s/" $adminRuntimeConfigMountPath) $adminTelemetryClean) }}
+{{- fail "admin.runtimeConfig.mountPath must not collide with admin.telemetryDir" }}
+{{- end }}
+{{- end }}
+{{- if .Values.config.existingConfigMap }}
+{{- $configMountClean := clean .Values.config.mountPath }}
+{{- if or (eq $adminRuntimeConfigMountPath $configMountClean) (hasPrefix (printf "%s/" $configMountClean) $adminRuntimeConfigMountPath) (hasPrefix (printf "%s/" $adminRuntimeConfigMountPath) $configMountClean) }}
+{{- fail "admin.runtimeConfig.mountPath must not collide with config.mountPath" }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if $adminClientCASecret }}
+{{- if not .Values.admin.tls.enabled }}
+{{- fail "admin.tls.clientCASecret requires admin.tls.enabled=true" }}
+{{- end }}
+{{- if or (eq $adminClientCAMountPath "") (not (hasPrefix "/" $adminClientCAMountPath)) }}
+{{- fail "admin.tls.clientCAMountPath must be an absolute path" }}
+{{- end }}
+{{- if or (eq $adminClientCAKey "") (contains "/" $adminClientCAKey) (contains "\\" $adminClientCAKey) (eq $adminClientCAKey ".") (eq $adminClientCAKey "..") }}
+{{- fail "admin.tls.clientCAKey must be a single file name" }}
+{{- end }}
+{{- if or (eq $adminClientCAMountPath "/etc/extender-admin-tls") (hasPrefix "/etc/extender-admin-tls/" $adminClientCAMountPath) (hasPrefix (printf "%s/" $adminClientCAMountPath) "/etc/extender-admin-tls") }}
+{{- fail "admin.tls.clientCAMountPath must not collide with admin TLS mount" }}
+{{- end }}
+{{- if .Values.admin.authConfigSecret }}
+{{- if or (eq $adminClientCAMountPath $adminAuthMountPath) (hasPrefix (printf "%s/" $adminClientCAMountPath) $adminAuthMountPath) (hasPrefix (printf "%s/" $adminAuthMountPath) $adminClientCAMountPath) }}
+{{- fail "admin.tls.clientCAMountPath must not collide with admin.authConfigMountPath" }}
+{{- end }}
+{{- end }}
+{{- if $adminRuntimeConfigEnabled }}
+{{- if or (eq $adminClientCAMountPath $adminRuntimeConfigMountPath) (hasPrefix (printf "%s/" $adminClientCAMountPath) $adminRuntimeConfigMountPath) (hasPrefix (printf "%s/" $adminRuntimeConfigMountPath) $adminClientCAMountPath) }}
+{{- fail "admin.tls.clientCAMountPath must not collide with admin.runtimeConfig.mountPath" }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- if $admissionClientCASecret }}
+{{- if not .Values.tls.enabled }}
+{{- fail "tls.clientCASecret requires tls.enabled=true" }}
+{{- end }}
+{{- if not .Values.admission.enabled }}
+{{- fail "tls.clientCASecret is only supported in admission mode" }}
+{{- end }}
+{{- if $etcdEnabled }}
+{{- fail "tls.clientCASecret is not supported in admission.etcd mode" }}
+{{- end }}
+{{- if or (eq $admissionClientCAMountPath "") (not (hasPrefix "/" $admissionClientCAMountPath)) }}
+{{- fail "tls.clientCAMountPath must be an absolute path" }}
+{{- end }}
+{{- if or (eq $admissionClientCAKey "") (contains "/" $admissionClientCAKey) (contains "\\" $admissionClientCAKey) (eq $admissionClientCAKey ".") (eq $admissionClientCAKey "..") }}
+{{- fail "tls.clientCAKey must be a single file name" }}
+{{- end }}
+{{- if or (eq $admissionClientCAMountPath "/etc/extender-tls") (hasPrefix "/etc/extender-tls/" $admissionClientCAMountPath) (hasPrefix (printf "%s/" $admissionClientCAMountPath) "/etc/extender-tls") }}
+{{- fail "tls.clientCAMountPath must not collide with the admission TLS mount" }}
+{{- end }}
+{{- if $mountPath }}
+{{- if or (eq $admissionClientCAMountPath $mountPath) (hasPrefix (printf "%s/" $mountPath) $admissionClientCAMountPath) (hasPrefix (printf "%s/" $admissionClientCAMountPath) $mountPath) }}
+{{- fail "tls.clientCAMountPath must not collide with admission.persistence.mountPath" }}
+{{- end }}
+{{- end }}
+{{- if .Values.admission.authConfigSecret }}
+{{- if or (eq $admissionClientCAMountPath $authConfigMountPath) (hasPrefix (printf "%s/" $authConfigMountPath) $admissionClientCAMountPath) (hasPrefix (printf "%s/" $admissionClientCAMountPath) $authConfigMountPath) }}
+{{- fail "tls.clientCAMountPath must not collide with admission.authConfigMountPath" }}
+{{- end }}
+{{- end }}
+{{- if and $admissionSnapshotPath (eq $admissionClientCAMountPath $admissionSnapshotPath) }}
+{{- fail "tls.clientCAMountPath must not equal admission.telemetry.snapshotPath" }}
+{{- end }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -169,9 +512,10 @@ metadata:
   labels:
     {{- include "gpu-reconcile-scheduler.labels" . | nindent 4 }}
 spec:
-  replicas: 1
-  # One replica with in-process metrics/config state and (in admission mode)
-  # single-writer journal ownership: stop-before-start avoids overlapping pods.
+  replicas: {{ if $etcdEnabled }}{{ .Values.admission.etcd.replicas }}{{ else }}1{{ end }}
+  # Recreate avoids overlapping pods. In etcd mode followers are intentionally
+  # unready until they acquire leadership; a rolling update can deadlock while
+  # the old leader remains ready. File mode remains single-writer.
   strategy:
     type: Recreate
   revisionHistoryLimit: 3
@@ -192,6 +536,34 @@ spec:
     spec:
       serviceAccountName: {{ include "gpu-reconcile-scheduler.serviceAccountName" . }}
       automountServiceAccountToken: false
+      {{- if and $etcdMultiReplica $etcdAntiAffinityEnabled }}
+      affinity:
+        podAntiAffinity:
+          {{- if eq $etcdAntiAffinityMode "required" }}
+          requiredDuringSchedulingIgnoredDuringExecution:
+            - labelSelector:
+                matchLabels:
+                  {{- include "gpu-reconcile-scheduler.selectorLabels" . | nindent 18 }}
+              topologyKey: {{ $etcdAntiAffinityTopologyKey }}
+          {{- else }}
+          preferredDuringSchedulingIgnoredDuringExecution:
+            - weight: 100
+              podAffinityTerm:
+                labelSelector:
+                  matchLabels:
+                    {{- include "gpu-reconcile-scheduler.selectorLabels" . | nindent 20 }}
+                topologyKey: {{ $etcdAntiAffinityTopologyKey }}
+          {{- end }}
+      {{- end }}
+      {{- if and $etcdMultiReplica $etcdTopologySpreadEnabled }}
+      topologySpreadConstraints:
+        - maxSkew: {{ $etcdTopologySpreadMaxSkew }}
+          topologyKey: {{ $etcdTopologySpreadTopologyKey }}
+          whenUnsatisfiable: {{ $etcdTopologySpreadWhen }}
+          labelSelector:
+            matchLabels:
+              {{- include "gpu-reconcile-scheduler.selectorLabels" . | nindent 14 }}
+      {{- end }}
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532
@@ -203,11 +575,31 @@ spec:
         - name: {{ if .Values.admission.enabled }}admission{{ else }}extender{{ end }}
           image: {{ include "gpu-reconcile-scheduler.image" . }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
-          {{- if .Values.admission.enabled }}
+          {{- if $etcdEnabled }}
+          command: ["/usr/local/bin/serve-etcd"]
+          {{- else if .Values.admission.enabled }}
           command: ["/usr/local/bin/gpu-reconcile-scheduler", "serve"]
           {{- end }}
-          {{- if or .Values.auth.existingSecret .Values.admin.enabled }}
+          {{- if or .Values.auth.existingSecret (and .Values.admin.enabled (not .Values.admin.authConfigSecret)) $etcdEnabled }}
           env:
+            {{- if $etcdEnabled }}
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            {{- if .Values.admission.etcd.auth.existingSecret }}
+            - name: ETCD_USERNAME
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.admission.etcd.auth.existingSecret }}
+                  key: {{ .Values.admission.etcd.auth.usernameKey }}
+            - name: ETCD_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.admission.etcd.auth.existingSecret }}
+                  key: {{ .Values.admission.etcd.auth.passwordKey }}
+            {{- end }}
+            {{- end }}
             {{- if .Values.auth.existingSecret }}
             - name: {{ if .Values.admission.enabled }}ADMISSION_AUTH_TOKEN{{ else }}EXTENDER_AUTH_TOKEN{{ end }}
               valueFrom:
@@ -216,6 +608,7 @@ spec:
                   key: {{ .Values.auth.key }}
             {{- end }}
             {{- if .Values.admin.enabled }}
+            {{- if not .Values.admin.authConfigSecret }}
             - name: EXTENDER_ADMIN_TOKEN
               valueFrom:
                 secretKeyRef:
@@ -229,8 +622,82 @@ spec:
                   key: {{ .Values.admin.ingestTokenKey }}
             {{- end }}
             {{- end }}
+            {{- end }}
           {{- end }}
-          {{- if .Values.admission.enabled }}
+          {{- if $etcdEnabled }}
+          args:
+            - -addr=:8080
+            - -etcd-endpoints={{ join "," .Values.admission.etcd.endpoints }}
+            - -etcd-prefix={{ .Values.admission.etcd.prefix }}
+            {{- if $etcdHolder }}
+            - -etcd-holder={{ $etcdHolder }}
+            {{- end }}
+            - -etcd-ttl={{ .Values.admission.etcd.ttl }}
+            - -etcd-dial-timeout={{ .Values.admission.etcd.dialTimeout }}
+            - -etcd-operation-timeout={{ .Values.admission.etcd.operationTimeout }}
+            {{- if and .Values.admission.telemetry.snapshotPath .Values.admission.telemetry.snapshotDir }}
+            {{- fail "admission.telemetry.snapshotPath and admission.telemetry.snapshotDir are mutually exclusive" }}
+            {{- end }}
+            {{- if $admissionSnapshotPath }}
+            - -telemetry-snapshot={{ $admissionSnapshotPath }}
+            {{- else if $admissionSnapshotDir }}
+            - -telemetry-dir={{ $admissionSnapshotDir }}
+            {{- else }}
+            {{- fail "admission mode requires admission.telemetry.snapshotPath or admission.telemetry.snapshotDir" }}
+            {{- end }}
+            - -margin-mib={{ .Values.admission.marginMiB }}
+            - -max-age={{ .Values.admission.maxAge }}
+            {{- if gt $admissionDeclaredMaxAgeMillis 0 }}
+            - -declared-max-age-millis={{ $admissionDeclaredMaxAgeMillis }}
+            {{- end }}
+            {{- if $admissionRequireFreshness }}
+            - -require-freshness=true
+            {{- end }}
+            {{- if $admissionAllowNoMaxAge }}
+            - -allow-no-max-age=true
+            {{- end }}
+            {{- if $admissionRequireFreshActivation }}
+            - -require-fresh-activation=true
+            {{- end }}
+            {{- if $admissionRequireActivationWindow }}
+            - -require-activation-window=true
+            {{- end }}
+            {{- if $admissionRequireTerminalEvidence }}
+            - -require-terminal-evidence=true
+            {{- end }}
+            {{- if $admissionRequireSliceAccounting }}
+            - -require-slice-accounting=true
+            {{- end }}
+            {{- if $admissionFormPolicy }}
+            - -form-policy={{ $admissionFormPolicy }}
+            {{- end }}
+            {{- if $ownershipFile }}
+            - -ownership-file={{ $ownershipFile }}
+            {{- end }}
+            - -idle-after={{ .Values.admission.idleAfter }}
+            - -retention={{ .Values.admission.retention }}
+            {{- if .Values.admission.authConfigSecret }}
+            - -auth-config={{ $authConfigMountPath }}/{{ .Values.admission.authConfigKey }}
+            {{- end }}
+            {{- if $rateLimitEnabled }}
+            - -rate-limit-per-second={{ $rateLimitPerSecond }}
+            - -rate-limit-burst={{ $rateLimitBurst }}
+            {{- end }}
+            - -interval={{ .Values.admission.interval }}
+            - -operation-timeout={{ .Values.admission.operationTimeout }}
+            {{- if .Values.admission.etcd.tls.enabled }}
+            - -etcd-ca=/etc/gpu-reconcile/etcd-tls/{{ .Values.admission.etcd.tls.caKey }}
+            - -etcd-cert=/etc/gpu-reconcile/etcd-tls/{{ .Values.admission.etcd.tls.certKey }}
+            - -etcd-key=/etc/gpu-reconcile/etcd-tls/{{ .Values.admission.etcd.tls.keyKey }}
+            {{- end }}
+            {{- if .Values.tls.enabled }}
+            - -tls-cert=/etc/extender-tls/tls.crt
+            - -tls-key=/etc/extender-tls/tls.key
+            {{- if $admissionClientCASecret }}
+            - -client-ca={{ $admissionClientCAMountPath }}/{{ $admissionClientCAKey }}
+            {{- end }}
+            {{- end }}
+          {{- else if .Values.admission.enabled }}
           # Single-writer journal-backed admission API. The journal volume stays
           # ReadWriteOnce and replicas stay at one; multi-host HA is not provided.
           args:
@@ -248,6 +715,33 @@ spec:
             {{- end }}
             - -margin-mib={{ .Values.admission.marginMiB }}
             - -max-age={{ .Values.admission.maxAge }}
+            {{- if gt $admissionDeclaredMaxAgeMillis 0 }}
+            - -declared-max-age-millis={{ $admissionDeclaredMaxAgeMillis }}
+            {{- end }}
+            {{- if $admissionRequireFreshness }}
+            - -require-freshness=true
+            {{- end }}
+            {{- if $admissionAllowNoMaxAge }}
+            - -allow-no-max-age=true
+            {{- end }}
+            {{- if $admissionRequireFreshActivation }}
+            - -require-fresh-activation=true
+            {{- end }}
+            {{- if $admissionRequireActivationWindow }}
+            - -require-activation-window=true
+            {{- end }}
+            {{- if $admissionRequireTerminalEvidence }}
+            - -require-terminal-evidence=true
+            {{- end }}
+            {{- if $admissionRequireSliceAccounting }}
+            - -require-slice-accounting=true
+            {{- end }}
+            {{- if $admissionFormPolicy }}
+            - -form-policy={{ $admissionFormPolicy }}
+            {{- end }}
+            {{- if $ownershipFile }}
+            - -ownership-file={{ $ownershipFile }}
+            {{- end }}
             - -idle-after={{ .Values.admission.idleAfter }}
             - -retention={{ .Values.admission.retention }}
             {{- if $auditLog }}
@@ -263,16 +757,26 @@ spec:
             {{- if .Values.admission.authConfigSecret }}
             - -auth-config={{ $authConfigMountPath }}/{{ .Values.admission.authConfigKey }}
             {{- end }}
+            {{- if $rateLimitEnabled }}
+            - -rate-limit-per-second={{ $rateLimitPerSecond }}
+            - -rate-limit-burst={{ $rateLimitBurst }}
+            {{- end }}
             - -interval={{ .Values.admission.interval }}
             - -operation-timeout={{ .Values.admission.operationTimeout }}
             {{- if .Values.tls.enabled }}
             - -tls-cert=/etc/extender-tls/tls.crt
             - -tls-key=/etc/extender-tls/tls.key
+            {{- if $admissionClientCASecret }}
+            - -client-ca={{ $admissionClientCAMountPath }}/{{ $admissionClientCAKey }}
+            {{- end }}
             {{- end }}
           {{- else }}
           # The extender reads flags, the optional -config file mounted from
           # config.existingConfigMap, and the admin listener. Explicit flags
-          # win over the file.
+          # win over the file per field. Precedence: binary defaults < config
+          # file < flags rendered from extender.* < extraArgs (appended last).
+          # Runtime console edits stay process-local and reset on restart unless
+          # admin.runtimeConfigFile persists them to a single-writer file.
           args:
             - -addr=:8080
             {{- if and .Values.telemetry.snapshotPath .Values.telemetry.snapshotDir }}
@@ -292,11 +796,62 @@ spec:
             {{- if .Values.config.existingConfigMap }}
             - -config={{ .Values.config.mountPath }}
             {{- end }}
+            {{- if $ownershipFile }}
+            - -ownership-file={{ $ownershipFile }}
+            {{- end }}
+            {{- if not (kindIs "invalid" $extender.reconcileEnabled) }}
+            - -reconcile-enabled={{ $extender.reconcileEnabled }}
+            {{- end }}
+            {{- if not (kindIs "invalid" $extender.marginMiB) }}
+            {{- if lt (int64 $extender.marginMiB) 0 }}
+            {{- fail "extender.marginMiB must be >= 0" }}
+            {{- end }}
+            - -margin-mib={{ $extender.marginMiB }}
+            {{- end }}
+            {{- if and (not (kindIs "invalid" $extender.maxAge)) (ne (toString $extender.maxAge) "") }}
+            - -max-age={{ $extender.maxAge }}
+            {{- end }}
+            {{- if gt $extenderDeclaredMaxAgeMillis 0 }}
+            - -declared-max-age-millis={{ $extenderDeclaredMaxAgeMillis }}
+            {{- end }}
+            {{- if $extenderRequireFreshness }}
+            - -require-freshness=true
+            {{- end }}
+            {{- if $extenderAllowNoMaxAge }}
+            - -allow-no-max-age=true
+            {{- end }}
+            {{- if $extenderRequireSliceAccounting }}
+            - -require-slice-accounting=true
+            {{- end }}
+            {{- if $extender.requireTelemetry }}
+            - -require-telemetry=true
+            {{- end }}
+            {{- if $extenderFormPolicy }}
+            - -form-policy={{ $extenderFormPolicy }}
+            {{- end }}
+            {{- if not (kindIs "invalid" $extenderWeights.interference) }}
+            - -interference-weight={{ $extenderWeights.interference }}
+            {{- end }}
+            {{- if not (kindIs "invalid" $extenderWeights.gap) }}
+            - -gap-weight={{ $extenderWeights.gap }}
+            {{- end }}
+            {{- if not (kindIs "invalid" $extenderWeights.packing) }}
+            - -packing-weight={{ $extenderWeights.packing }}
+            {{- end }}
             {{- if .Values.admin.enabled }}
             - -admin-addr=:{{ .Values.admin.port }}
+            {{- if .Values.admin.authConfigSecret }}
+            - -admin-auth-config={{ $adminAuthConfigPath }}
+            {{- end }}
             {{- if .Values.admin.tls.enabled }}
             - -admin-tls-cert=/etc/extender-admin-tls/tls.crt
             - -admin-tls-key=/etc/extender-admin-tls/tls.key
+            {{- if $adminClientCASecret }}
+            - -admin-client-ca={{ $adminClientCAMountPath }}/{{ $adminClientCAKey }}
+            {{- end }}
+            {{- end }}
+            {{- if $adminRuntimeConfigEnabled }}
+            - -runtime-config-file={{ $adminRuntimeConfigFile }}
             {{- end }}
             {{- end }}
             {{- with .Values.extraArgs }}
@@ -325,6 +880,7 @@ spec:
               {{- end }}
             initialDelaySeconds: 2
             periodSeconds: 5
+          {{- if not $etcdEnabled }}
           livenessProbe:
             httpGet:
               path: /healthz
@@ -334,9 +890,10 @@ spec:
               {{- end }}
             initialDelaySeconds: 10
             periodSeconds: 10
+          {{- end }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
-          {{- if or .Values.tls.enabled .Values.extraVolumeMounts .Values.config.existingConfigMap $useAdminTelemetryDir .Values.admission.enabled .Values.admin.tls.enabled }}
+          {{- if or .Values.tls.enabled .Values.extraVolumeMounts .Values.config.existingConfigMap $useAdminTelemetryDir .Values.admin.tls.enabled .Values.admin.authConfigSecret $adminRuntimeConfigEnabled $adminClientCASecret (and .Values.tls.enabled $admissionClientCASecret) (and .Values.admission.enabled (or (not $etcdEnabled) .Values.admission.authConfigSecret .Values.admission.etcd.tls.enabled)) }}
           volumeMounts:
             {{- if .Values.tls.enabled }}
             - name: tls
@@ -348,14 +905,38 @@ spec:
               mountPath: /etc/extender-admin-tls
               readOnly: true
             {{- end }}
-            {{- if .Values.admission.enabled }}
+            {{- if $adminClientCASecret }}
+            - name: admin-client-ca
+              mountPath: {{ $adminClientCAMountPath }}
+              readOnly: true
+            {{- end }}
+            {{- if and .Values.tls.enabled $admissionClientCASecret }}
+            - name: admission-client-ca
+              mountPath: {{ $admissionClientCAMountPath }}
+              readOnly: true
+            {{- end }}
+            {{- if $adminRuntimeConfigEnabled }}
+            - name: runtime-config
+              mountPath: {{ $adminRuntimeConfigMountPath }}
+            {{- end }}
+            {{- if .Values.admin.authConfigSecret }}
+            - name: admin-auth-config
+              mountPath: {{ $adminAuthMountPath }}
+              readOnly: true
+            {{- end }}
+            {{- if and .Values.admission.enabled (not $etcdEnabled) }}
             - name: admission-data
               mountPath: {{ $mountPath }}
+            {{- end }}
             {{- if .Values.admission.authConfigSecret }}
             - name: admission-auth-config
               mountPath: {{ $authConfigMountPath }}
               readOnly: true
             {{- end }}
+            {{- if and $etcdEnabled .Values.admission.etcd.tls.enabled }}
+            - name: admission-etcd-tls
+              mountPath: /etc/gpu-reconcile/etcd-tls
+              readOnly: true
             {{- end }}
             {{- if .Values.config.existingConfigMap }}
             - name: config
@@ -388,10 +969,40 @@ spec:
           secret:
             secretName: {{ required "admin.tls.secretName is required when admin.tls.enabled is true" .Values.admin.tls.secretName }}
         {{- end }}
-        {{- if .Values.admission.enabled }}
+        {{- if $adminClientCASecret }}
+        - name: admin-client-ca
+          secret:
+            secretName: {{ $adminClientCASecret }}
+            items:
+              - key: {{ $adminClientCAKey }}
+                path: {{ $adminClientCAKey }}
+        {{- end }}
+        {{- if and .Values.tls.enabled $admissionClientCASecret }}
+        - name: admission-client-ca
+          secret:
+            secretName: {{ $admissionClientCASecret }}
+            items:
+              - key: {{ $admissionClientCAKey }}
+                path: {{ $admissionClientCAKey }}
+        {{- end }}
+        {{- if $adminRuntimeConfigEnabled }}
+        - name: runtime-config
+          persistentVolumeClaim:
+            claimName: {{ $adminRuntimeConfig.existingClaim | default (printf "%s-runtime-config" (include "gpu-reconcile-scheduler.fullname" .)) }}
+        {{- end }}
+        {{- if .Values.admin.authConfigSecret }}
+        - name: admin-auth-config
+          secret:
+            secretName: {{ .Values.admin.authConfigSecret }}
+            items:
+              - key: {{ .Values.admin.authConfigKey }}
+                path: {{ .Values.admin.authConfigKey }}
+        {{- end }}
+        {{- if and .Values.admission.enabled (not $etcdEnabled) }}
         - name: admission-data
           persistentVolumeClaim:
             claimName: {{ .Values.admission.persistence.existingClaim | default (printf "%s-admission" (include "gpu-reconcile-scheduler.fullname" .)) }}
+        {{- end }}
         {{- if .Values.admission.authConfigSecret }}
         - name: admission-auth-config
           secret:
@@ -400,6 +1011,17 @@ spec:
               - key: {{ .Values.admission.authConfigKey }}
                 path: {{ .Values.admission.authConfigKey }}
         {{- end }}
+        {{- if and $etcdEnabled .Values.admission.etcd.tls.enabled }}
+        - name: admission-etcd-tls
+          secret:
+            secretName: {{ .Values.admission.etcd.tls.existingSecret }}
+            items:
+              - key: {{ .Values.admission.etcd.tls.caKey }}
+                path: {{ .Values.admission.etcd.tls.caKey }}
+              - key: {{ .Values.admission.etcd.tls.certKey }}
+                path: {{ .Values.admission.etcd.tls.certKey }}
+              - key: {{ .Values.admission.etcd.tls.keyKey }}
+                path: {{ .Values.admission.etcd.tls.keyKey }}
         {{- end }}
         {{- if .Values.config.existingConfigMap }}
         - name: config

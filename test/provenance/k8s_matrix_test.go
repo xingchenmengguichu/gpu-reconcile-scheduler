@@ -50,6 +50,7 @@ func TestKubernetesVersionMatrix(t *testing.T) {
 		"test/e2e/kind/run.sh",
 		"test/e2e/kind/capacity.sh",
 		"test/e2e/kind/collector.sh",
+		"test/e2e/kind/eviction.sh",
 		".github/workflows/dra-e2e.yml",
 		".github/workflows/e2e.yml",
 	}

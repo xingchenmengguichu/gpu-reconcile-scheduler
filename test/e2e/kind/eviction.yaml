@@ -1,0 +1,52 @@
+# Workloads for the local policy/v1 Eviction API smoke test. The PDB protects
+# the only matching pod so an eviction must be rejected with 429; the other
+# pods are unprotected and must be accepted and removed. No GPU is required.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: eviction-smoke-pdb
+  namespace: NAMESPACE
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: eviction-smoke-protected
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: eviction-smoke-protected
+  namespace: NAMESPACE
+  labels:
+    app: eviction-smoke-protected
+spec:
+  restartPolicy: Never
+  containers:
+    - name: app
+      image: registry.k8s.io/pause:3.9@sha256:7031c1b283388d2c2e09b57badb803c05ebed362dc88d84b480cc47f72a21097
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: eviction-smoke-allowed
+  namespace: NAMESPACE
+  labels:
+    app: eviction-smoke-allowed
+spec:
+  restartPolicy: Never
+  containers:
+    - name: app
+      image: registry.k8s.io/pause:3.9@sha256:7031c1b283388d2c2e09b57badb803c05ebed362dc88d84b480cc47f72a21097
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: eviction-smoke-hook
+  namespace: NAMESPACE
+  labels:
+    app: eviction-smoke-hook
+spec:
+  restartPolicy: Never
+  containers:
+    - name: app
+      image: registry.k8s.io/pause:3.9@sha256:7031c1b283388d2c2e09b57badb803c05ebed362dc88d84b480cc47f72a21097

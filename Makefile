@@ -2,7 +2,7 @@ SHELL := /bin/bash
 VERSION := $(shell cat VERSION)
 GO ?= go
 
-.PHONY: all build test race lint fmt fmt-check vet verify verify-all verify-assets verify-plugins shell-check demo smoke-local docs docs-check images helm observability clean version version-check
+.PHONY: all build test race lint fmt fmt-check vet verify verify-all verify-assets verify-plugins evidence-repro shell-check demo smoke-local docs docs-check images helm observability clean version version-check
 
 all: verify
 
@@ -29,6 +29,7 @@ lint:
 
 verify: fmt-check vet test version-check shell-check
 	@$(MAKE) verify-assets
+	bash hack/verify-evidence-repro.sh
 	bash hack/verify-layout.sh
 	bash hack/verify-naming.sh
 	bash hack/verify-action-pins.sh --self-test
@@ -41,6 +42,9 @@ verify: fmt-check vet test version-check shell-check
 	bash hack/demo.sh
 
 verify-all: verify verify-plugins
+
+evidence-repro:
+	bash hack/verify-evidence-repro.sh
 
 verify-assets:
 	$(GO) test ./test/dashboards
@@ -65,6 +69,11 @@ verify-plugins:
 	cd plugins/kube-scheduler && $(GO) vet -tags k8s ./... && $(GO) build -tags k8s ./... && $(GO) test -tags k8s ./...
 	cd plugins/dra-driver && $(GO) vet ./... && $(GO) build ./... && $(GO) test ./...
 	cd backends/etcd && $(GO) vet ./... && $(GO) build ./... && $(GO) test ./...
+
+etcd-integration:
+	@test -n "$$ETCD_ENDPOINT" || { echo "etcd-integration: set ETCD_ENDPOINT to a local test etcd endpoint" >&2; exit 2; }
+	cd backends/etcd && ETCD_ENDPOINT="$$ETCD_ENDPOINT" $(GO) test -run 'Authority|Fencing' ./...
+	cd test/integration/etcd-adapter && ETCD_ENDPOINT="$$ETCD_ENDPOINT" $(GO) test -tags k8s ./...
 
 demo:
 	bash hack/demo.sh

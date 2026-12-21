@@ -80,9 +80,12 @@ uses and ignores unknown fields.
 The telemetry source is read on every standard request and parsed again only
 when its content SHA-256 digest changes; a same-size, same-mtime rewrite is
 still detected. An atomic rename by the collector is recommended; the extender
-does not watch it. `/readyz` reads the source directly so
-it reports 503 when a configured source cannot be read, while `/healthz` stays a
-liveness probe. The Helm chart uses `/readyz` for readiness.
+does not watch it. `/readyz` reads the source directly and aligns with
+ownership-filtered and disabled-gate decision behavior: it reports 503 when a
+configured source cannot be read, is empty, or has no fresh lease-owned card
+under the gate when the gate is enabled (applying `-ownership-file`), while a
+disabled gate does not fail readiness solely because cards are stale.
+`/healthz` stays a liveness probe. The Helm chart uses `/readyz` for readiness.
 
 ## Pod contract
 
@@ -133,6 +136,66 @@ the `gpu-reconcile/slices` annotation for whole-device requests.
   attributed victims. The extender never removes a node it cannot evaluate,
   and it never binds.
 - **No bind.** The scheduler owns binding. The extender has no `/bind` route.
+
+### Card form policy
+
+The extender and its standard path accept `-form-policy` (or config
+`form_policy`) with `legacy` (default, omitted) or `strict`. Strict mode keeps
+`timeslice` cards on aggregate slice/memory sharing and treats `whole`/`vgpu`
+cards as exclusive full-card leases: the card must be empty, the pod must
+reserve all card slices (`slices` equal the card slice count), and its memory
+request may be any positive value up to the card capacity (`0 < memory_mib <=
+card memory`). The normal gate margin, freshness, and measured-free check
+still applies to that memory request; the pod no longer has to request total
+card memory. Empty or unknown forms fail with `form_policy`; legacy behavior is
+unchanged.
+The same policy is available in the admission service, plugin core, MCP
+scoring, and kube-scheduler adapter. Telemetry snapshots that omit `form` keep
+their historical `timeslice` default; callers that pass an empty `model.Card.Form`
+directly are rejected in strict mode.
+
+### Live lease visibility for the tagged adapter
+
+The admission service exposes read-only `GET /live-leases` (optional exact
+`node=` filter) returning only pending/active summaries to full-visibility
+credentials; tenant-scoped named callers receive 403, and the existing
+`/status` response is unchanged. The tagged adapter can opt into hydration with
+`Config.HydrateLeases` and `Config.LeaseRefresh` (disabled by default): remote
+mode reads `/live-leases` through an `AdmissionClient` that implements the
+optional `LiveLeaseSource`, while direct mode reads its authoritative store
+snapshot. Hydrated leases are merged through `effectiveCards` with per-node TTL
+caching, lease-ID dedupe, and local-transition cache invalidation; commit-time
+store checks remain authoritative. Hydration does not provide a distributed
+lease lock or HA guarantee.
+
+### Adapter topology inventory and DRA claims
+
+When the tagged adapter enables the opt-in fragmentation/topology weights, it
+requires and evaluates the full-cluster card inventory rather than only the
+node-local card set, so node/rack/domain headroom is computed against all known
+cards and missing or inconsistent cluster coverage fails closed. The lease
+scheduler plugin treats pods that request devices through DRA resource claims
+as unmanaged and passes them through so the separate DRA path can handle them
+instead of globally rejecting them; no lease or card capacity is consumed.
+Remote admission requests and responses also use hardened validation and error
+classification.
+
+### Static ownership policy
+
+An optional strict ownership manifest (`-ownership-file` on the extender,
+`serve`, and `serve-etcd`; `Config.Ownership` on the adapter) declares each
+canonical card as owned by `dra` or `lease`, with node/card_id/UUID/PCI identity
+matching. It binds identity only, not form or capacity. With it enabled, the
+extender standard path keeps only `lease`-owned snapshot cards and rejects
+caller-supplied DRA/unlisted/conflicting card-API cards; admission rejects new
+creates for non-lease cards with `card_ownership` without mutating the journal
+while preserving idempotent replays/transitions; adapter node cards and
+Filter/Score/Reserve paths (local, remote, and direct) enforce `lease`
+ownership. The DRA driver checks its published cards are `dra`-owned. All
+processes must share the same manifest; a stale or mismatched manifest remains
+a deployment risk because this is a static configuration agreement, not a
+shared atomic occupancy authority. Helm `ownership.file` optionally renders
+the flag; mount the manifest with `extraVolumes`/`extraVolumeMounts`.
 
 ### Meta victims and the optional inventory
 
@@ -200,8 +263,8 @@ not put a token literal in the scheduler configuration file.
 - The shipped `telemetry collect` command writes one node's cards and can POST
   the snapshot with `-push-url`. The Helm chart ships a collector DaemonSet
   template and `deploy/images/Dockerfile.collector`; the repository does not
-  publish a registry image. v0.0.6 release assets are archived images, not a
-  registry push. See [telemetry collector](../operations/collector.md).
+  publish a registry image. v0.0.7 GitHub Release assets are archived images,
+  not a registry push. See [telemetry collector](../operations/collector.md).
 - `nvidia-smi` does not expose allocator or sharing state, so the shipped
   collector writes `used_slices: 0` and no `declared_free_mib`. A deployment
   that admits by slice must use an allocator-aware snapshot that reports

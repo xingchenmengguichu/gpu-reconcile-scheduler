@@ -16,8 +16,12 @@ admit from the same stale snapshot and overcommit a card.
 
 This RFC defines the failure model, the minimum safety requirements, the storage
 options, and the acceptance tests that must be recorded before the project may
-claim multi-replica consistency or high availability. It proposes no code change
-and makes no HA claim.
+claim multi-replica consistency or high availability. The owner selected etcd
+v3 transactions and dual serve/adapter authority modes on 2026-12-17 (D1–D6);
+the `SnapshotBackend`/`backends/etcd` implementation, `serve-etcd`, Helm render
+mode, and direct adapter mode exist as local implementations with local tests.
+The owner-cluster two-replica validation remains blocked by the owner
+environment, so this RFC makes no HA claim.
 
 ## Failure model
 
@@ -60,13 +64,14 @@ responses must all fail closed.
   journal files are not authoritative in a multi-host mode.
 - **R6 Observability.** Expose current holder identity, epoch/revision, renew or
   commit failures, and fenced rejections; never log credentials or tokens.
-  Partial status: the single-writer implementation exposes epoch/revision and an
-  optional operator-supplied `holder` label on `/status` and
+  Partial status: the single-writer file implementation exposes epoch/revision
+  and an optional operator-supplied `holder` label on `/status` and
   `admission_journal_holder_info`, plus `admission_fenced_total`,
   `admission_stale_writer_total`, and `admission_commit_uncertain_total`
-  counters. Distributed holder ownership, renew failures, and a cross-host
-  fencing token remain unimplemented; the `holder` label is observability
-  metadata, not leader election.
+  counters. The etcd backend adds election-session ownership, persistent fence
+  terms, `ErrFenced`/`ErrOutcomeUnknown`, and local real-etcd tests; direct
+  adapter mode exposes ownership-loss latching. The `holder` label remains
+  observability metadata, not proof of a cluster-validated HA deployment.
 - **R7 Evidence gate.** G-26 closes only with tests against the real chosen
   storage primitive, including process pause/failure injection, and a recorded
   deployment configuration. Synthetic mocks alone do not satisfy the gate.
@@ -74,11 +79,13 @@ responses must all fail closed.
   default and is never silently treated as multi-replica safe. Moving a journal
   to a new backend is an explicit migration.
 
-## Implemented same-host guards and test references
+## Implemented guards, etcd path, and test references
 
-The repository implements and tests only the single-host and ordered-handoff
-guards below. They do not satisfy R1–R5 across hosts, do not provide leader
-election or a distributed fencing token, and do not close G-26:
+The repository implements same-host/ordered-handoff file guards, plus the local
+etcd backend and adapter/server paths. They do not yet satisfy the full R1–R7
+acceptance evidence because the owner-cluster two-replica run and related
+cluster validation are blocked by the owner environment; G-26 remains
+in-progress:
 
 - `TestStoreRejectsDoubleAdmitAfterRestart` — sequential handoff sees saved
   leases and rejects overcommit or duplicate admission.
@@ -99,13 +106,23 @@ election or a distributed fencing token, and do not close G-26:
   `TestTakeoverCommitUncertainAdoptsEpoch` — restore/takeover fail closed.
 - `TestStoreCheckWritableAndSnapshotFencing` — writable and snapshot fencing
   after takeover.
+- `TestBackendFencingAndTakeoverAgainstRealEtcd` (`backends/etcd`, local real
+  etcd v3.7.5) — election-session ownership, persistent fence term, stale
+  writer recall across the mutation matrix, takeover terms 2/3, and idempotent
+  replay; [local evidence](../../evidence/etcd-ha.md) also records a two-process
+  HTTP failover.
+- `plugins/kube-scheduler/direct_test.go` — fake linearizable backend tests for
+  direct adapter commit-time capacity checks, keyed lifecycle transitions,
+  ambiguous-outcome reconciliation, `Done`/`ErrFenced` sticky fail-closed
+  latching, completion/reclaim hooks; `hack/verify-chart.sh` covers Helm
+  `admission.etcd` render fixtures.
 
 The `holder` label on `/status` and `admission_journal_holder_info` is
-operator-supplied observability metadata, not leadership; the
-`admission_fenced_total`, `admission_stale_writer_total`, and
-`admission_commit_uncertain_total` counters are not a distributed ownership
-protocol. No cross-host test exists because no cross-host storage or elector is
-implemented.
+operator-supplied observability metadata, not proof of cluster-validated HA;
+the fenced/outcome counters are observability, not an ownership protocol. There
+is no owner-cluster two-replica test yet: the owner reported no available
+cluster/GPU on 2026-12-17; local real-etcd and fake-backend tests are the
+current evidence only.
 
 ## Options
 
@@ -113,7 +130,7 @@ implemented.
 |---|---|---|---|
 | Kubernetes `Lease` + local journal | Yes | No | Not sufficient: a paused old leader can still write local state after a new holder is elected. Useful only for choosing which replica attempts a write. |
 | Kubernetes `Lease` + transactional Kubernetes object | Yes | Yes, if every mutation is a `resourceVersion`-guarded API update | Viable for a Kubernetes-only deployment. Every admission becomes an API write; latency, object size, and API-server availability become part of the admission path. |
-| External linearizable database or etcd | Yes | Yes, with a transaction or revision-guarded compare-and-swap and a monotonic term | Best fit for a general multi-replica store. Adds a deployment dependency and requires owner selection of the target backend and latency budget. |
+| External linearizable database or etcd | Yes | Yes, with a transaction or revision-guarded compare-and-swap and a monotonic term | **Selected by owner 2026-12-17**; `backends/etcd` implements election-session ownership, persistent fence terms, and transaction-checked `ModRevision` CAS. Adds a deployment dependency; local real-etcd tests pass, cluster validation remains blocked. |
 | Shared filesystem with `flock`/`LockFileEx` | Same host / lock-honoring mount | Same host only | Implemented as G-35 for one shared journal. Locks are advisory, do not provide a durable fencing token across hosts, and are not a multi-replica protocol. |
 | Last-writer-wins JSON journal | No | No | Rejected: concurrent writers can overcommit and overwrite newer state. |
 
@@ -124,24 +141,15 @@ required, move lease state to a linearizable store with an explicit fencing
 contract; use Kubernetes `Lease` election only as an ownership optimization,
 not as the safety boundary.
 
-A future backend should expose a separate interface rather than weakening the
-single-writer `pkg/lease.Store` contract. An illustrative shape is:
-
-- `Acquire(ctx, owner, ttl)` returns a fencing token containing a monotonically
-  increasing term/epoch and expiry;
-- `Renew(ctx, token)` extends ownership but never authorizes writes after a
-  newer term is committed;
-- `Admit(ctx, token, pod, placement, card, now)` validates token and live
-  occupancy and commits the lease in one atomic operation;
-- state transitions (`Activate`, `Unreserve`, `Abort`, `Complete`, `Evict`,
-  `Reclaim`) and `Compact` each take the token and perform a token-checked
-  compare-and-swap;
-- every rejected stale write returns `ErrFenced` before mutating state or
-  invoking an external hook.
-
-The leader loop would acquire a token, reconcile from the authoritative store,
-run reclaim under the token, and serve. A renewal failure or ambiguous response
-would stop admissions immediately. Bind and eviction hooks would need
+The implemented backend boundary is `pkg/lease.SnapshotBackend`
+(`Load`, `CompareAndSwap`, `CheckWritable`, `Term`), consumed by
+`pkg/lease.Store` and owned by `backends/etcd`. The etcd backend verifies the
+election key's create revision and persistent fence term in every mutating
+transaction and returns `ErrFenced` for stale writers or `ErrOutcomeUnknown`
+for ambiguous commits. The `serve-etcd` leader loop acquires ownership,
+reconciles from the authoritative store, runs reclaim under its token, and
+serves; the direct adapter requires an already-elected backend and latches
+authority lost when ownership ends. Bind and eviction hooks still need
 idempotency or their own fencing because a Kubernetes API call may have reached
 the API server before a timeout.
 
@@ -155,21 +163,21 @@ means no owner decision is recorded.
 |---|---|---|---|
 | D1 | Storage primitive | Kubernetes transactional object (`resourceVersion`-guarded API updates) vs etcd or another external linearizable database; record the store, consistency model, fencing-token representation, and whether cards/events/metrics share the backend or remain reconstructed views | **etcd v3 transactions** selected by owner 2026-12-17. Snapshot state is stored under one key with etcd `ModRevision` CAS; a persistent fence term and the election key's create revision are compared in every state-changing transaction. Cards remain telemetry-sourced, metrics remain process-local, and a local per-pod audit file is not made multi-replica durable. |
 | D2 | Latency and availability budget | Per-admission latency budget (for example p50/p99) and behavior when the store is slow or unavailable; R2 puts a synchronous fencing commit on the admission path | Implementation default: 5s etcd operation timeout, fail closed on ownership loss or ambiguous outcome (`ErrOutcomeUnknown` reconciled before retry). No p50/p99 SLO is claimed until the approved-cluster run records it. |
-| D3 | Authoritative admission owner | kube-scheduler framework adapter, HTTP extender, or standalone admission service; record which component owns the admission/reclaim transaction and how timeouts and retries map to `ErrFenced` or ambiguous commit outcomes | **Both standalone `serve` and kube-scheduler adapter supported as deployment modes** selected by owner 2026-12-17; they are mutually exclusive authority modes for one etcd prefix. The first implementation is the standalone `serve-etcd` command; direct adapter etcd mode remains a follow-up until its tests and evidence exist. |
+| D3 | Authoritative admission owner | kube-scheduler framework adapter, HTTP extender, or standalone admission service; record which component owns the admission/reclaim transaction and how timeouts and retries map to `ErrFenced` or ambiguous commit outcomes | **Both standalone `serve` and kube-scheduler adapter supported as deployment modes** selected by owner 2026-12-17; they are mutually exclusive authority modes for one etcd prefix. `serve-etcd` is implemented with local real-etcd evidence; the direct adapter etcd mode (`NewWithDirectConfig` / `DirectConfig`) is implemented with fake-backend unit tests and a separate local real-etcd integration module covering commit-time capacity checks, request-ID replay, ambiguous-outcome reconciliation, `Done`/`ErrFenced` fail-closed latching, failover, and direct completion/reclaim hooks. `backends/etcd` binds each prefix to an authority marker (`serve` or `adapter`) and rejects a mixed authority with `ErrFenced`. Direct mode has not been exercised in an owner cluster; cluster validation remains blocked. |
 | D4 | Migration and drain | How an existing local journal is exported, drained, or cut over; how the old writer is stopped or sealed; rollback to single-writer; interaction with backup and restore | One-way export/import from a stopped local journal into an empty etcd prefix; no dual-write. Rollback stops etcd writers and restores the last local journal backup; backup/restore remains file-oriented until an etcd snapshot procedure is recorded. |
-| D5 | In-flight bind/eviction reconciliation | Idempotency and fencing for bind/eviction hooks that may reach the runtime API before a timeout; how a stale leader's in-flight side effects are detected and reconciled | Request IDs and existing idempotent hooks remain required; etcd fences lease commits, not external bind/eviction side effects. Real-cluster reconciliation evidence remains a G-26/G-30 follow-up; no claim until recorded. |
-| D6 | Validation target and evidence | Approved cluster/namespace/window and deployment configuration for the two-replica run in the acceptance section; record commands, raw logs, and failure injections | Owner-provided writable non-production cluster; exact kubeconfig context/namespace/window must be confirmed before any cluster write. Local real-etcd tests and a two-replica cluster run with raw logs are required before G-26 closes. |
+| D5 | In-flight bind/eviction reconciliation | Idempotency and fencing for bind/eviction hooks that may reach the runtime API before a timeout; how a stale leader's in-flight side effects are detected and reconciled | Request IDs and existing idempotent hooks remain required; etcd fences lease commits, not external bind/eviction side effects. Direct adapter mode verifies store ownership and an active lease immediately before `BindFunc` and aborts the lease on bind failure, but it cannot undo an API bind that succeeded after a timeout. Real-cluster reconciliation evidence remains a G-26/G-30 follow-up; no claim until recorded. |
+| D6 | Validation target and evidence | Approved cluster/namespace/window and deployment configuration for the two-replica run in the acceptance section; record commands, raw logs, and failure injections | No cluster target is available as of 2026-12-17: the owner reported no writable or read-only cluster, no real GPU/MIG environment, and no approval to create a validation namespace. Cluster validation is deferred and no cluster commands will be run. Local real-etcd tests, Helm render fixtures (`admission.etcd`), and adapter fake-backend unit tests remain the evidence; the two-replica cluster run is still required before G-26 closes. |
 
 Decision record format (one note per decision): date, owner, decision,
 alternatives rejected, rationale, required tests/evidence, and follow-up issue.
 
 ## Acceptance for closing G-26
 
-Close G-26 only after the owner selects the target deployment and a real
-linearizable storage primitive, and the repository records the distributed
-tests below. The implemented same-host tests listed above are not a substitute;
-for example, the paused-old-leader and concurrent-replica tests must run
-against the real chosen store, not only a local journal or synthetic mock.
+Close G-26 only after the owner provides an approved cluster target and the
+repository records the distributed tests below. The implemented same-host and
+local tests listed above are not a substitute; for example, the
+paused-old-leader and concurrent-replica tests must run on the approved cluster
+target with the real chosen store, not only a local journal or synthetic mock.
 
 1. A paused old leader test: the old leader is blocked after reading state and
    before committing; a new leader acquires a higher term and admits work; the old
@@ -188,11 +196,12 @@ against the real chosen store, not only a local journal or synthetic mock.
 
 ## What this RFC does not do
 
-- It does not choose the storage primitive or make any decision in the owner
-  checklist; those decisions remain open in G-26.
-- It does not change code, dependencies, configuration defaults, or deployment
-  manifests.
-- It does not close G-26; the gap stays open until the acceptance evidence exists.
-- It does not weaken the same-host guarantee in G-35 or claim that the advisory
-  file lock is a distributed fencing mechanism.
+- It does not close G-26 or claim HA; the gap stays in-progress until the
+  owner-cluster acceptance evidence exists.
+- It does not make etcd the default file-journal path or weaken the same-host
+  guarantee in G-35, and it does not claim the advisory file lock is a
+  distributed fencing mechanism.
+- It does not provide a shared etcd-mode audit sink or etcd backup/restore
+  workflow yet; those remain explicit follow-ups (ADR 0004 records the
+  boundary and the cross-mode authority guard is implemented).
 - It does not authorize real-cluster, GPU, registry, or release operations.

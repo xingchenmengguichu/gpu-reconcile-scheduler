@@ -1,0 +1,14 @@
+{
+  "schema": "artifactmeta/v1",
+  "artifact_path": "experiments/dense-capacity/data/dense-capacity-repeat.csv",
+  "artifact_sha256": "df9cd530727f7339469e965071ed5847384e670d479a4f4bc913d0c00a2d8ce0",
+  "source_commit": "24aefa128c1cd19f823bce6e499d89ffc6b53cfd",
+  "working_tree_state": "dirty",
+  "generated_at": "2026-12-18T07:55:16Z",
+  "command": "go run ./experiments/dense-capacity -out experiments/dense-capacity/data/dense-capacity-repeat.csv",
+  "runner": "experiments/dense-capacity",
+  "go_version": "go1.27.5",
+  "goos": "windows",
+  "goarch": "amd64",
+  "cpu": "Intel64 Family 6 Model 186 Stepping 2, GenuineIntel"
+}

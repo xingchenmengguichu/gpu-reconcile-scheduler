@@ -43,6 +43,42 @@ func TestRestoreFromJournalDoesNotDoubleCountSnapshotActiveLease(t *testing.T) {
 	}
 }
 
+func TestRestoreFromJournalOverlaysLeaseActivatedAfterSample(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "leases.json")
+	card := model.Card{
+		ID: "card-0", Node: "node-0", SliceCount: 4, MemoryMiB: 4096,
+		DeclaredFreeMiB: 4096, MeasuredFreeMiB: 4096,
+	}
+	store, err := lease.OpenStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	placement := model.Placement{Node: "node-0", CardID: "card-0"}
+	reserved, err := store.Reserve(
+		model.Pod{ID: "pod-activated", Slices: 1, MemoryMiB: 1024}, placement, card, 1_000,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// T1 Reserve -> T2 sample -> T3 Activate. The sample predates activation,
+	// so the active lease must still be overlaid after restore.
+	if _, err := store.Activate(reserved.ID, 3_000); err != nil {
+		t.Fatal(err)
+	}
+	snapshotCards := []model.Card{{
+		ID: "card-0", Node: "node-0", SliceCount: 4, MemoryMiB: 4096,
+		DeclaredFreeMiB: 4096, MeasuredFreeMiB: 4096, MeasuredAtMillis: 2_000,
+	}}
+	exec, _, _, err := RestoreFromJournal(path, snapshotCards, 4_000, 10_000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restoredCard, _ := exec.Directory.Card("card-0")
+	if restoredCard.UsedSlices != 1 || restoredCard.DeclaredFreeMiB != 3072 || restoredCard.MeasuredFreeMiB != 3072 {
+		t.Fatalf("post-restore directory = %+v; lease activated after sample was not overlaid", restoredCard)
+	}
+}
+
 func TestRestoreFromJournalAlwaysOverlaysPendingLeases(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "leases.json")
 	card := model.Card{

@@ -578,11 +578,12 @@ func TestUnprepareKeepsClaimWhenCDIRemovalFails(t *testing.T) {
 	}
 }
 
-func TestRecoverRejectsUnrecoverableEntriesAndPreservesState(t *testing.T) {
+func TestRecoverQuarantinesUnrecoverableClaimsAndRecoversHealthyClaims(t *testing.T) {
 	cases := []struct {
-		name    string
-		entries []StateEntry
-		want    string
+		name     string
+		entries  []StateEntry
+		wantGood int
+		wantQuar int
 	}{
 		{
 			name: "unknown device",
@@ -590,14 +591,14 @@ func TestRecoverRejectsUnrecoverableEntriesAndPreservesState(t *testing.T) {
 				{ClaimUID: "uid-good", PodUID: "pod-good", Pool: testNode, Device: "gpu-0", Generation: 1},
 				{ClaimUID: "uid-unknown", PodUID: "pod-unknown", Pool: testNode, Device: "gpu-9", Generation: 1},
 			},
-			want: "unknown device",
+			wantGood: 1, wantQuar: 1,
 		},
 		{
 			name: "stale generation",
 			entries: []StateEntry{
 				{ClaimUID: "uid-stale", PodUID: "pod-stale", Pool: testNode, Device: "gpu-1", Generation: 7},
 			},
-			want: "generation",
+			wantGood: 0, wantQuar: 1,
 		},
 		{
 			name: "duplicate device across claims",
@@ -605,7 +606,7 @@ func TestRecoverRejectsUnrecoverableEntriesAndPreservesState(t *testing.T) {
 				{ClaimUID: "uid-a", PodUID: "pod-a", Pool: testNode, Device: "gpu-0", Generation: 1},
 				{ClaimUID: "uid-b", PodUID: "pod-b", Pool: testNode, Device: "gpu-0", Generation: 1},
 			},
-			want: "both reference device",
+			wantGood: 0, wantQuar: 2,
 		},
 	}
 	for _, testCase := range cases {
@@ -624,25 +625,25 @@ func TestRecoverRejectsUnrecoverableEntriesAndPreservesState(t *testing.T) {
 				if err := store.Add(entry); err != nil {
 					t.Fatal(err)
 				}
+				if err := writer.Write(entry.ClaimUID, []PreparedDevice{{PoolName: testNode, DeviceName: entry.Device, Generation: 1}}); err != nil {
+					t.Fatal(err)
+				}
 			}
-			// A pre-existing CDI spec for one entry must survive the failure.
-			keepUID := testCase.entries[len(testCase.entries)-1].ClaimUID
-			if err := writer.Write(keepUID, []PreparedDevice{{PoolName: testNode, DeviceName: "gpu-1", Generation: 7}}); err != nil {
-				t.Fatal(err)
-			}
-			err = server.Recover()
-			if err == nil || !strings.Contains(err.Error(), testCase.want) {
-				t.Fatalf("Recover error = %v, want substring %q", err, testCase.want)
-			}
-			if len(allocator.Claims()) != 0 {
-				t.Fatalf("failed recovery allocated claims: %+v", allocator.Claims())
+			if err := server.Recover(); err != nil {
+				t.Fatalf("Recover: %v", err)
 			}
 			entries, loadErr := store.Load()
-			if loadErr != nil || len(entries) != len(testCase.entries) {
-				t.Fatalf("state after failed recovery = %+v, err=%v; want %d entries preserved", entries, loadErr, len(testCase.entries))
+			if loadErr != nil || len(entries) != testCase.wantGood {
+				t.Fatalf("active state = %+v, err=%v; want %d recoverable entries", entries, loadErr, testCase.wantGood)
 			}
-			if _, statErr := os.Stat(writer.specPath(keepUID)); statErr != nil {
-				t.Fatalf("CDI spec removed by failed recovery: %v", statErr)
+			quarantined, quarErr := store.LoadQuarantined()
+			if quarErr != nil || len(quarantined) != testCase.wantQuar {
+				t.Fatalf("quarantine = %+v, err=%v; want %d", quarantined, quarErr, testCase.wantQuar)
+			}
+			if testCase.name == "unknown device" {
+				if claim, ok := allocator.Get("uid-good/gpu-0"); !ok || claim.State != dra.ClaimAllocated {
+					t.Fatalf("healthy claim was not recovered: %+v, %v", claim, ok)
+				}
 			}
 			if violations := allocator.Validate(); len(violations) != 0 {
 				t.Fatalf("validate: %v", violations)
@@ -651,7 +652,7 @@ func TestRecoverRejectsUnrecoverableEntriesAndPreservesState(t *testing.T) {
 	}
 }
 
-func TestRecoverRejectsActiveGenerationMismatch(t *testing.T) {
+func TestRecoverQuarantinesActiveGenerationMismatch(t *testing.T) {
 	allocator := testAllocatorAt(t, 2)
 	writer := &CDIWriter{Dir: t.TempDir(), DriverName: testDriver, DeviceNodePrefix: "/dev/gpu-reconcile-fake-"}
 	store := &StateStore{Path: filepath.Join(t.TempDir(), "state.json")}
@@ -668,19 +669,22 @@ func TestRecoverRejectsActiveGenerationMismatch(t *testing.T) {
 	if err := writer.Write("uid-old", []PreparedDevice{{PoolName: testNode, DeviceName: "gpu-0", Generation: 1}}); err != nil {
 		t.Fatal(err)
 	}
-	err = server.Recover()
-	if err == nil || !strings.Contains(err.Error(), "generation") {
-		t.Fatalf("Recover error = %v, want generation refusal", err)
+	if err := server.Recover(); err != nil {
+		t.Fatalf("Recover: %v", err)
 	}
 	if _, ok := allocator.Get("uid-old/gpu-0"); ok {
 		t.Fatal("old-generation claim was replayed into the active pool")
 	}
 	entries, loadErr := store.Load()
-	if loadErr != nil || len(entries) != 1 || entries[0].ClaimUID != "uid-old" {
-		t.Fatalf("old-generation state after failed recovery = %+v, err=%v", entries, loadErr)
+	if loadErr != nil || len(entries) != 0 {
+		t.Fatalf("active state = %+v, err=%v; want empty", entries, loadErr)
 	}
-	if _, statErr := os.Stat(writer.specPath("uid-old")); statErr != nil {
-		t.Fatalf("old-generation CDI spec removed: %v", statErr)
+	quarantined, quarErr := store.LoadQuarantined()
+	if quarErr != nil || len(quarantined) != 1 || quarantined[0].ClaimUID != "uid-old" {
+		t.Fatalf("quarantine = %+v, err=%v; want uid-old", quarantined, quarErr)
+	}
+	if _, statErr := os.Stat(writer.specPath("uid-old")); !os.IsNotExist(statErr) {
+		t.Fatalf("quarantined CDI spec still exists: %v", statErr)
 	}
 }
 

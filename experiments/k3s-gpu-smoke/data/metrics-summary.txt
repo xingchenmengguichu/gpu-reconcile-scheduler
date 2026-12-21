@@ -1,0 +1,9 @@
+# TYPE extender_requests_total counter
+extender_requests_total{method="standard_filter"} 8
+# TYPE feature_enabled gauge
+feature_enabled{feature="reconcile"} 1
+# TYPE reconcile_decisions_total counter
+reconcile_decisions_total{card="smoke-node/card-0",decision="admit",node="smoke-node",reason="ok"} 1
+reconcile_decisions_total{card="smoke-node/card-0",decision="reject",node="smoke-node",reason="measured_shortfall"} 7
+# TYPE telemetry_ingest_total counter
+telemetry_ingest_total{result="ok"} 1

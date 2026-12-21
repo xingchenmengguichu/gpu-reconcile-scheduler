@@ -67,9 +67,10 @@ type ExecutionHooks struct {
 // Execute applies a feasible VictimPlan transactionally against exec:
 // preflight validates every victim, then evicts in plan order and binds the
 // incoming pod. If an eviction or bind fails, already evicted capacity and
-// lease state are restored and ExecutionError is returned. The real
-// Kubernetes Eviction API adapter is a caller-supplied ExecutionHooks.Evict
-// implementation; this function does not call a cluster API.
+// lease state are restored and ExecutionError is returned. Callers can inject
+// the local Kubernetes Eviction API HTTP adapter through NewEvictionHook or
+// supply their own ExecutionHooks.Evict implementation; Execute itself does
+// not call a cluster API and no real-cluster conformance is claimed.
 func Execute(exec *execute.Executor, req Request, plan VictimPlan, placement model.Placement, nowMillis int64) (ExecutionResult, error) {
 	return ExecuteWithHooks(exec, req, plan, placement, nowMillis, ExecutionHooks{})
 }
@@ -123,6 +124,12 @@ func executeLocked(tx *execute.Tx, req Request, plan VictimPlan, placement model
 	if req.Pod.ID == "" || req.Pod.Slices < 0 || req.Pod.MemoryMiB < 0 || req.Pod.Priority < 0 || req.Pod.DeadlineMillis < 0 {
 		return ExecutionResult{}, fmt.Errorf("%w: incoming pod has invalid fields", ErrNotFeasible)
 	}
+	if err := req.FormPolicy.Validate(); err != nil {
+		return ExecutionResult{}, fmt.Errorf("%w: %v", ErrNotFeasible, err)
+	}
+	if !validRequestClocks(req) {
+		return ExecutionResult{}, fmt.Errorf("%w: request has an invalid clock", ErrNotFeasible)
+	}
 
 	byLease := make(map[string]Victim, len(req.Victims))
 	for _, victim := range req.Victims {
@@ -144,6 +151,18 @@ func executeLocked(tx *execute.Tx, req Request, plan VictimPlan, placement model
 		victim, ok := byLease[leaseID]
 		if !ok {
 			return ExecutionResult{}, fmt.Errorf("%w: planned victim %q is not in the request", ErrInvalidVictim, leaseID)
+		}
+		if !validProtection(victim.Protection) {
+			return ExecutionResult{}, fmt.Errorf("%w: victim %q has unknown protection %q", ErrInvalidVictim, leaseID, victim.Protection)
+		}
+		if !validVictimClocks(req, victim) {
+			return ExecutionResult{}, fmt.Errorf("%w: victim %q has an invalid start clock", ErrInvalidVictim, leaseID)
+		}
+		if victim.Protection == ProtectionNever {
+			return ExecutionResult{}, fmt.Errorf("%w: victim %q is protected (never)", ErrInvalidVictim, leaseID)
+		}
+		if recentVictim(req, victim) {
+			return ExecutionResult{}, fmt.Errorf("%w: victim %q is still inside its minimum runtime", ErrInvalidVictim, leaseID)
 		}
 		if victim.CardID != "" && victim.CardID != placement.CardID {
 			return ExecutionResult{}, fmt.Errorf("%w: victim %q is on card %q, not %q", ErrInvalidVictim, leaseID, victim.CardID, placement.CardID)
@@ -216,7 +235,7 @@ func executeLocked(tx *execute.Tx, req Request, plan VictimPlan, placement model
 	if decision := req.Gate.Check(req.Pod, after); !decision.Admit {
 		return ExecutionResult{}, fmt.Errorf("%w: gate rejects after actual victim release: %s", ErrNotFeasible, decision.Reason)
 	}
-	if decision := (feasibility.Checker{}).Check(req.Pod, after); !decision.Admit {
+	if decision := (feasibility.Checker{FormPolicy: req.FormPolicy}).Check(req.Pod, after); !decision.Admit {
 		return ExecutionResult{}, fmt.Errorf("%w: feasibility rejects after actual victim release: %s", ErrNotFeasible, decision.Reason)
 	}
 

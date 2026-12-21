@@ -1,6 +1,7 @@
 package reconcile
 
 import (
+	"fmt"
 	"math"
 	"sync"
 
@@ -28,12 +29,14 @@ const (
 // The statistic is the signed gap declaredFree - measuredFree, in MiB:
 //
 //	hysteresis: S = max(0, S + gap - ReferenceMiB), alarm when S >= ThresholdMiB
-//	            after Warmup samples; gaps <= SoftMiB pass and gaps > HardMiB
-//	            reject immediately.
+//	            after Warmup samples; gaps <= SoftMiB pass and reset S, and gaps
+//	            > HardMiB reject immediately.
 //	baseline:   learn the per-card mean gap for BaselineWarmup samples, then run
 //	            the same statistic on gap - baseline. A static offset is absorbed;
 //	            only a gap that appears after the warmup alarms. A gap present at
-//	            t=0 is absorbed by design, which is a safety boundary.
+//	            t=0 is absorbed by design, which is a safety boundary. After
+//	            warmup the SoftMiB/HardMiB pass/reject rules apply to the raw gap
+//	            and sub-soft samples reset S.
 type SequentialConfig struct {
 	Gate           Gate
 	Mode           string
@@ -63,12 +66,64 @@ type Sequential struct {
 	cards map[string]*sequentialState
 }
 
-// NewSequential creates a sequential gate. An empty Mode selects hysteresis.
-func NewSequential(cfg SequentialConfig) *Sequential {
+// Validate checks the sequential gate configuration and fails closed on an
+// unknown mode, non-finite or negative thresholds/reference, negative soft,
+// hard, or warmup bounds, and negative gate margin/age/clock values. An empty
+// mode is accepted and treated as hysteresis. Zero values are accepted.
+func (cfg SequentialConfig) Validate() error {
+	mode := cfg.Mode
+	if mode == "" {
+		mode = ModeHysteresis
+	}
+	switch mode {
+	case ModeHysteresis, ModeBaseline:
+	default:
+		return fmt.Errorf("reconcile: unknown sequential mode %q", cfg.Mode)
+	}
+	if !finiteNonNegative(cfg.ReferenceMiB) {
+		return fmt.Errorf("reconcile: sequential reference must be finite and >= 0")
+	}
+	if !finiteNonNegative(cfg.ThresholdMiB) {
+		return fmt.Errorf("reconcile: sequential threshold must be finite and >= 0")
+	}
+	if cfg.SoftMiB < 0 {
+		return fmt.Errorf("reconcile: sequential soft threshold must be >= 0")
+	}
+	if cfg.HardMiB < 0 {
+		return fmt.Errorf("reconcile: sequential hard threshold must be >= 0")
+	}
+	if cfg.Warmup < 0 {
+		return fmt.Errorf("reconcile: sequential warmup must be >= 0")
+	}
+	if cfg.BaselineWarmup < 0 {
+		return fmt.Errorf("reconcile: sequential baseline warmup must be >= 0")
+	}
+	if cfg.Gate.MarginMiB < 0 || cfg.Gate.MaxAgeMillis < 0 || cfg.Gate.DeclaredMaxAgeMillis < 0 || cfg.Gate.NowMillis < 0 {
+		return fmt.Errorf("reconcile: sequential gate margin, max age, declared max age, and clock must be >= 0")
+	}
+	return nil
+}
+
+func finiteNonNegative(value float64) bool {
+	return value >= 0 && !math.IsNaN(value) && !math.IsInf(value, 0)
+}
+
+// NewSequential validates cfg and creates a sequential gate. An empty Mode
+// selects hysteresis. Invalid configuration fails closed with an error.
+func NewSequential(cfg SequentialConfig) (*Sequential, error) {
 	if cfg.Mode == "" {
 		cfg.Mode = ModeHysteresis
 	}
-	return &Sequential{cfg: cfg, cards: make(map[string]*sequentialState)}
+	if err := cfg.Validate(); err != nil {
+		return nil, err
+	}
+	return &Sequential{cfg: cfg, cards: make(map[string]*sequentialState)}, nil
+}
+
+// gapMiB converts the signed declared-minus-measured gap without int64
+// overflow. float64 subtraction keeps extreme int64 card fields finite.
+func gapMiB(card model.Card) float64 {
+	return float64(card.DeclaredFreeMiB) - float64(card.MeasuredFreeMiB)
 }
 
 // Observe advances the per-card statistic with one fresh telemetry sample. A
@@ -77,7 +132,6 @@ func (s *Sequential) Observe(card model.Card) {
 	if s.cfg.Gate.Disabled || card.Stale || card.ID == "" {
 		return
 	}
-	gap := float64(card.DeclaredFreeMiB - card.MeasuredFreeMiB)
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	st := s.cards[card.ID]
@@ -85,11 +139,9 @@ func (s *Sequential) Observe(card model.Card) {
 		st = &sequentialState{}
 		s.cards[card.ID] = st
 	}
+	gap := gapMiB(card)
 	if s.cfg.Mode == ModeBaseline {
 		warmup := s.cfg.BaselineWarmup
-		if warmup < 0 {
-			warmup = 0
-		}
 		if st.baselineN < warmup {
 			st.baselineSum += gap
 			st.baselineN++
@@ -99,14 +151,24 @@ func (s *Sequential) Observe(card model.Card) {
 		if warmup == 0 {
 			st.baseline = 0
 		}
+		st.samples++
+		if gap <= float64(s.cfg.SoftMiB) {
+			// Sub-soft gaps pass and reset the statistic so repeated small
+			// gaps cannot accumulate into a later alarm.
+			st.score = 0
+			return
+		}
 		st.score = math.Max(0, st.score+(gap-st.baseline)-s.cfg.ReferenceMiB)
 		st.score = capScore(st.score, s.cfg.ThresholdMiB)
-		st.samples++
+		return
+	}
+	st.samples++
+	if gap <= float64(s.cfg.SoftMiB) {
+		st.score = 0
 		return
 	}
 	st.score = math.Max(0, st.score+gap-s.cfg.ReferenceMiB)
 	st.score = capScore(st.score, s.cfg.ThresholdMiB)
-	st.samples++
 }
 
 // Check applies the fixed gate and the sequential alarm for one request. It
@@ -120,9 +182,12 @@ func (s *Sequential) Check(pod model.Pod, card model.Card) model.Decision {
 	if !fixed.Admit {
 		return fixed
 	}
-	gap := card.DeclaredFreeMiB - card.MeasuredFreeMiB
-	if s.cfg.HardMiB > 0 && gap > s.cfg.HardMiB {
+	gap := gapMiB(card)
+	if s.cfg.HardMiB > 0 && gap > float64(s.cfg.HardMiB) {
 		return model.Decision{Admit: false, Reason: ReasonGapHard}
+	}
+	if gap <= float64(s.cfg.SoftMiB) {
+		return fixed
 	}
 	s.mu.Lock()
 	st := s.cards[card.ID]
@@ -144,9 +209,6 @@ func (s *Sequential) Check(pod model.Pod, card model.Card) model.Decision {
 		if samples >= s.cfg.Warmup && score >= s.cfg.ThresholdMiB {
 			return model.Decision{Admit: false, Reason: ReasonCUSUM}
 		}
-		return fixed
-	}
-	if gap <= s.cfg.SoftMiB {
 		return fixed
 	}
 	if samples >= s.cfg.Warmup && score >= s.cfg.ThresholdMiB {

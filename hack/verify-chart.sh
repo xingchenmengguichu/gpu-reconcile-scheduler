@@ -39,12 +39,92 @@ default="$(render)"
 if grep -qE -- '(-margin-mib=|(^|[[:space:]])-max-age=)' <<<"$default"; then
   fail "default render must not hardcode margin or max-age flags"
 fi
+if grep -qE -- '(-reconcile-enabled=|-require-telemetry=|-interference-weight=|-gap-weight=|-packing-weight=|-form-policy=|-ownership-file=|-admin-auth-config=|-runtime-config-file=|-admin-client-ca=|-client-ca=|-declared-max-age-millis=|-require-freshness=|-allow-no-max-age=|-require-fresh-activation=|-require-activation-window=|-require-terminal-evidence=|-require-slice-accounting=)' <<<"$default"; then
+  fail "default render must not hardcode extender override flags"
+fi
+if grep -q 'name: runtime-config' <<<"$default"; then
+  fail "default render must not mount runtime-config"
+fi
+if grep -q 'admin-auth-config' <<<"$default"; then
+  fail "default render must not mount admin auth config"
+fi
 grep -q 'type: Recreate' <<<"$default" || fail "extender Deployment must use Recreate rollout"
+if grep -q -- '-rate-limit-' <<<"$default"; then
+  fail "default render must omit -rate-limit flags"
+fi
+
+ownership="$(render --set ownership.file=/etc/gpu/ownership.json)"
+grep -q -- '-ownership-file=/etc/gpu/ownership.json' <<<"$ownership" || fail "extender ownership file flag missing"
+ownership_clean="$(render --set ownership.file=/etc/gpu/./ownership.json)"
+grep -q -- '-ownership-file=/etc/gpu/ownership.json' <<<"$ownership_clean" || fail "ownership file path was not cleaned"
 
 cfg="$(render --set config.existingConfigMap=extender-config)"
 grep -q -- '-config=/etc/gpu-reconcile/config.json' <<<"$cfg" || fail "config flag missing"
 if grep -q -- '-margin-mib=' <<<"$cfg"; then
   fail "config render overrides the config file margin with a flag"
+fi
+
+extender_values="$(render \
+  --set extender.reconcileEnabled=false \
+  --set extender.marginMiB=256 \
+  --set extender.maxAge=5s \
+  --set extender.requireTelemetry=true \
+  --set extender.formPolicy=strict \
+  --set extender.weights.interference=2 \
+  --set extender.weights.gap=0 \
+  --set extender.weights.packing=0.25)"
+for expected in \
+  '-reconcile-enabled=false' \
+  '-margin-mib=256' \
+  '-max-age=5s' \
+  '-require-telemetry=true' \
+  '-form-policy=strict' \
+  '-interference-weight=2' \
+  '-gap-weight=0' \
+  '-packing-weight=0.25'; do
+  grep -q -- "$expected" <<<"$extender_values" || fail "extender value flag $expected missing"
+done
+extender_override="$(render --set config.existingConfigMap=extender-config --set extender.marginMiB=256)"
+grep -q -- '-config=/etc/gpu-reconcile/config.json' <<<"$extender_override" || fail "config flag missing with extender override"
+grep -q -- '-margin-mib=256' <<<"$extender_override" || fail "extender.marginMiB flag must render with config file"
+if grep -q -- '-reconcile-enabled=' <<<"$extender_override"; then
+  fail "unset extender.reconcileEnabled must not render a flag"
+fi
+extender_zero_age="$(render --set extender.maxAge=0)"
+grep -q -- '-max-age=0' <<<"$extender_zero_age" || fail "extender.maxAge=0 must render the disable flag"
+if render --set extender.marginMiB=-1 >/dev/null 2>&1; then
+  fail "extender.marginMiB must reject negative values"
+fi
+if render --set extender.formPolicy=bogus >/dev/null 2>&1; then
+  fail "extender.formPolicy must reject unknown values"
+fi
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-token --set extender.marginMiB=256 >/dev/null 2>&1; then
+  fail "admission mode must reject extender.* overrides"
+fi
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-token --set extender.formPolicy=strict >/dev/null 2>&1; then
+  fail "admission mode must reject extender.formPolicy"
+fi
+extender_freshness="$(render \
+  --set extender.maxAge=5s \
+  --set extender.declaredMaxAgeMillis=2000 \
+  --set extender.requireFreshness=true \
+  --set extender.allowNoMaxAge=true \
+  --set extender.requireSliceAccounting=true)"
+for expected in \
+  '-declared-max-age-millis=2000' \
+  '-require-freshness=true' \
+  '-allow-no-max-age=true' \
+  '-require-slice-accounting=true'; do
+  grep -q -- "$expected" <<<"$extender_freshness" || fail "extender freshness flag $expected missing"
+done
+if render --set extender.declaredMaxAgeMillis=-1 >/dev/null 2>&1; then
+  fail "extender.declaredMaxAgeMillis must reject negative values"
+fi
+if render --set extender.requireFreshness=true --set extender.maxAge=0 >/dev/null 2>&1; then
+  fail "extender.requireFreshness must reject zero maxAge without allowNoMaxAge"
+fi
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-token --set extender.declaredMaxAgeMillis=2000 >/dev/null 2>&1; then
+  fail "admission mode must reject extender.declaredMaxAgeMillis"
 fi
 
 tmp="$(mktemp -d ./.chart-fixture.XXXXXX)"
@@ -167,6 +247,122 @@ if render --set admin.ingestTokenKey=ingest-token >/dev/null 2>&1; then
   fail "admin.ingestTokenKey must require admin.enabled=true"
 fi
 
+admin_auth="$(render --set admin.enabled=true --set admin.authConfigSecret=ci-admin-auth)"
+grep -q -- '-admin-auth-config=/etc/gpu-reconcile/admin-auth/identities.json' <<<"$admin_auth" || fail "admin auth config flag missing"
+grep -q 'name: admin-auth-config' <<<"$admin_auth" || fail "admin auth config volume or mount missing"
+grep -q 'secretName: ci-admin-auth' <<<"$admin_auth" || fail "admin auth config secret reference missing"
+grep -q 'readOnly: true' <<<"$admin_auth" || fail "admin auth config mount must be read-only"
+if grep -q 'EXTENDER_ADMIN_TOKEN' <<<"$admin_auth"; then
+  fail "admin auth config mode must not render EXTENDER_ADMIN_TOKEN"
+fi
+if grep -q 'EXTENDER_ADMIN_INGEST_TOKEN' <<<"$admin_auth"; then
+  fail "admin auth config mode must not render the ingest token env"
+fi
+admin_auth_custom="$(render \
+  --set admin.enabled=true --set admin.authConfigSecret=ci-admin-auth \
+  --set admin.authConfigKey=named.json \
+  --set admin.authConfigMountPath=/etc/gpu/admin-auth/)"
+grep -q -- '-admin-auth-config=/etc/gpu/admin-auth/named.json' <<<"$admin_auth_custom" || fail "custom admin auth config key/path not rendered"
+grep -q 'mountPath: /etc/gpu/admin-auth' <<<"$admin_auth_custom" || fail "custom admin auth config mountPath was not cleaned"
+if render --set admin.authConfigSecret=ci-admin-auth >/dev/null 2>&1; then
+  fail "admin.authConfigSecret must require admin.enabled=true"
+fi
+if render --set admin.enabled=true --set admin.existingSecret=ci-admin --set admin.authConfigSecret=ci-admin-auth >/dev/null 2>&1; then
+  fail "admin.authConfigSecret and admin.existingSecret must be mutually exclusive"
+fi
+if render --set admin.enabled=true --set admin.authConfigSecret=ci-admin-auth --set admin.ingestTokenKey=ingest-token >/dev/null 2>&1; then
+  fail "admin.ingestTokenKey must be rejected with admin.authConfigSecret"
+fi
+if render --set admin.enabled=true --set admin.authConfigSecret=ci-admin-auth --set admin.tokenKey=custom >/dev/null 2>&1; then
+  fail "admin.tokenKey override must be rejected with admin.authConfigSecret"
+fi
+if render --set admin.enabled=true --set admin.authConfigSecret=ci-admin-auth --set admin.authConfigKey= >/dev/null 2>&1; then
+  fail "admin.authConfigSecret must require admin.authConfigKey"
+fi
+if render --set admin.enabled=true --set admin.authConfigSecret=ci-admin-auth --set admin.authConfigKey=../identities.json >/dev/null 2>&1; then
+  fail "admin.authConfigSecret must reject a key with a path separator"
+fi
+if render --set admin.enabled=true --set admin.authConfigSecret=ci-admin-auth --set admin.authConfigMountPath=relative/path >/dev/null 2>&1; then
+  fail "admin.authConfigMountPath must be absolute"
+fi
+if render --set admin.enabled=true --set admin.authConfigSecret=ci-admin-auth --set admin.authConfigMountPath=/etc/extender-admin-tls --set admin.tls.enabled=true --set admin.tls.secretName=ci-admin-tls >/dev/null 2>&1; then
+  fail "admin.authConfigMountPath must not collide with the admin TLS mount"
+fi
+if render --set admin.enabled=true --set admin.authConfigSecret=ci-admin-auth --set admin.authConfigMountPath=/etc/extender-tls --set tls.enabled=true --set tls.secretName=ci-tls >/dev/null 2>&1; then
+  fail "admin.authConfigMountPath must not collide with the API TLS mount"
+fi
+if render --set admin.enabled=true --set admin.authConfigSecret=ci-admin-auth --set admin.authConfigMountPath=/var/lib/gpu-reconcile/telemetry >/dev/null 2>&1; then
+  fail "admin.authConfigMountPath must not collide with admin.telemetryDir"
+fi
+
+runtime_config="$(render \
+  --set admin.enabled=true --set admin.existingSecret=ci-admin \
+  --set admin.runtimeConfigFile=/var/lib/gpu-reconcile/runtime-config/runtime-config.json)"
+grep -q -- '-runtime-config-file=/var/lib/gpu-reconcile/runtime-config/runtime-config.json' <<<"$runtime_config" || fail "runtime config file flag missing"
+grep -q 'name: runtime-config' <<<"$runtime_config" || fail "runtime config volume or mount missing"
+grep -q 'mountPath: /var/lib/gpu-reconcile/runtime-config' <<<"$runtime_config" || fail "runtime config mount path missing"
+grep -q 'claimName: gpu-reconcile-scheduler-runtime-config' <<<"$runtime_config" || fail "runtime config PVC claim missing"
+grep -q 'kind: PersistentVolumeClaim' <<<"$runtime_config" || fail "runtime config PVC not rendered"
+grep -q 'helm.sh/resource-policy: keep' <<<"$runtime_config" || fail "runtime config PVC keep policy missing"
+runtime_config_existing="$(render \
+  --set admin.enabled=true --set admin.existingSecret=ci-admin \
+  --set admin.runtimeConfigFile=/var/lib/gpu-reconcile/runtime-config/runtime-config.json \
+  --set admin.runtimeConfig.existingClaim=ci-runtime-config)"
+grep -q 'claimName: ci-runtime-config' <<<"$runtime_config_existing" || fail "existing runtime config claim not rendered"
+if grep -q 'kind: PersistentVolumeClaim' <<<"$runtime_config_existing"; then
+  fail "existing runtime config claim must not create a PVC"
+fi
+if render --set admin.runtimeConfigFile=/var/lib/gpu-reconcile/runtime-config/runtime-config.json >/dev/null 2>&1; then
+  fail "admin.runtimeConfigFile must require admin.enabled=true"
+fi
+if render --set admin.enabled=true --set admin.existingSecret=ci-admin --set admin.runtimeConfigFile=/tmp/runtime-config.json >/dev/null 2>&1; then
+  fail "admin.runtimeConfigFile must be under admin.runtimeConfig.mountPath"
+fi
+if render --set admin.enabled=true --set admin.existingSecret=ci-admin --set admin.runtimeConfigFile=relative.json >/dev/null 2>&1; then
+  fail "admin.runtimeConfigFile must be absolute"
+fi
+if render --set admin.enabled=true --set admin.existingSecret=ci-admin --set admin.runtimeConfigFile=/var/lib/gpu-reconcile/runtime-config/runtime.json --set admin.runtimeConfig.mountPath=relative >/dev/null 2>&1; then
+  fail "admin.runtimeConfig.mountPath must be absolute"
+fi
+if render --set admin.enabled=true --set admin.existingSecret=ci-admin --set admin.runtimeConfigFile=/var/lib/gpu-reconcile/telemetry/runtime.json --set admin.runtimeConfig.mountPath=/var/lib/gpu-reconcile/telemetry >/dev/null 2>&1; then
+  fail "admin.runtimeConfig.mountPath must not collide with admin.telemetryDir"
+fi
+
+admin_client_ca="$(render \
+  --set admin.enabled=true --set admin.existingSecret=ci-admin \
+  --set admin.tls.enabled=true --set admin.tls.secretName=ci-admin-tls \
+  --set admin.tls.clientCASecret=ci-admin-client-ca)"
+grep -q -- '-admin-client-ca=/etc/extender-admin-client-ca/ca.crt' <<<"$admin_client_ca" || fail "admin client CA flag missing"
+grep -q 'name: admin-client-ca' <<<"$admin_client_ca" || fail "admin client CA volume or mount missing"
+grep -q 'mountPath: /etc/extender-admin-client-ca' <<<"$admin_client_ca" || fail "admin client CA mount path missing"
+grep -q 'secretName: ci-admin-client-ca' <<<"$admin_client_ca" || fail "admin client CA secret missing"
+if render --set admin.enabled=true --set admin.existingSecret=ci-admin --set admin.tls.clientCASecret=ci-admin-client-ca >/dev/null 2>&1; then
+  fail "admin.tls.clientCASecret must require admin.tls.enabled=true"
+fi
+if render --set admin.enabled=true --set admin.existingSecret=ci-admin --set admin.tls.enabled=true --set admin.tls.secretName=ci-admin-tls --set admin.tls.clientCASecret=ci-admin-client-ca --set admin.tls.clientCAMountPath=relative >/dev/null 2>&1; then
+  fail "admin.tls.clientCAMountPath must be absolute"
+fi
+if render --set admin.enabled=true --set admin.existingSecret=ci-admin --set admin.tls.enabled=true --set admin.tls.secretName=ci-admin-tls --set admin.tls.clientCASecret=ci-admin-client-ca --set admin.tls.clientCAKey=../ca.crt >/dev/null 2>&1; then
+  fail "admin.tls.clientCAKey must be a single file name"
+fi
+if render --set admin.enabled=true --set admin.existingSecret=ci-admin --set admin.tls.enabled=true --set admin.tls.secretName=ci-admin-tls --set admin.tls.clientCASecret=ci-admin-client-ca --set admin.tls.clientCAMountPath=/etc/extender-admin-tls >/dev/null 2>&1; then
+  fail "admin.tls.clientCAMountPath must not collide with admin TLS mount"
+fi
+admin_auth_collector="$(render \
+  --set admin.enabled=true --set admin.authConfigSecret=ci-admin-auth \
+  --set collector.enabled=true \
+  --set collector.existingSecret=ci-collector-token \
+  --set collector.image.repository=registry.example/collector \
+  --set collector.image.tag=v1)"
+grep -q 'name: ci-collector-token' <<<"$admin_auth_collector" || fail "collector token secret missing in admin auth config mode"
+if render \
+  --set admin.enabled=true --set admin.authConfigSecret=ci-admin-auth \
+  --set collector.enabled=true \
+  --set collector.image.repository=registry.example/collector \
+  --set collector.image.tag=v1 >/dev/null 2>&1; then
+  fail "collector with admin.authConfigSecret must require collector.existingSecret"
+fi
+
 monitor_tls="$(render \
   --set tls.enabled=true --set tls.secretName=ci-tls \
   --set observability.serviceMonitor.enabled=true \
@@ -177,6 +373,68 @@ grep -q 'name: ci-ca' <<<"$monitor_tls" || fail "ServiceMonitor CA secret missin
 
 admission="$(render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token)"
 grep -q 'command:.*serve' <<<"$admission" || fail "admission serve command missing"
+if grep -q -- '-form-policy=' <<<"$admission"; then
+  fail "default admission render must omit -form-policy"
+fi
+if grep -q -- '-ownership-file=' <<<"$admission"; then
+  fail "default admission render must omit -ownership-file"
+fi
+admission_ownership="$(render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token --set ownership.file=/etc/gpu/ownership.json)"
+grep -q -- '-ownership-file=/etc/gpu/ownership.json' <<<"$admission_ownership" || fail "admission ownership file flag missing"
+if grep -q -- '-rate-limit-' <<<"$admission"; then
+  fail "default admission render must omit -rate-limit flags"
+fi
+admission_rate_limited="$(render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token --set admission.rateLimit.perSecond=2.5 --set admission.rateLimit.burst=4)"
+grep -q -- '-rate-limit-per-second=2.5' <<<"$admission_rate_limited" || fail "admission rate limit per-second flag missing"
+grep -q -- '-rate-limit-burst=4' <<<"$admission_rate_limited" || fail "admission rate limit burst flag missing"
+admission_rate_burst_only="$(render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token --set admission.rateLimit.burst=3)"
+grep -q -- '-rate-limit-per-second=0' <<<"$admission_rate_burst_only" || fail "admission burst-only rate limit missing zero per-second flag"
+grep -q -- '-rate-limit-burst=3' <<<"$admission_rate_burst_only" || fail "admission burst-only rate limit burst flag missing"
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set admission.allowUnauthenticated=true --set admission.rateLimit.perSecond=1 --set admission.rateLimit.burst=1 >/dev/null 2>&1; then
+  fail "admission.rateLimit must require authenticated callers"
+fi
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token --set admission.rateLimit.perSecond=-1 --set admission.rateLimit.burst=1 >/dev/null 2>&1; then
+  fail "admission.rateLimit must reject negative perSecond"
+fi
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token --set admission.rateLimit.perSecond=1 >/dev/null 2>&1; then
+  fail "admission.rateLimit must require positive burst when enabled"
+fi
+if render --set admission.rateLimit.perSecond=1 --set admission.rateLimit.burst=1 >/dev/null 2>&1; then
+  fail "extender mode must reject admission.rateLimit"
+fi
+admission_strict="$(render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token --set admission.formPolicy=strict)"
+grep -q -- '-form-policy=strict' <<<"$admission_strict" || fail "admission.formPolicy=strict flag missing"
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token --set admission.formPolicy=bogus >/dev/null 2>&1; then
+  fail "admission.formPolicy must reject unknown values"
+fi
+admission_freshness="$(render \
+  --set admission.enabled=true \
+  --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json \
+  --set auth.existingSecret=ci-admission-token \
+  --set admission.maxAge=5s \
+  --set admission.declaredMaxAgeMillis=2000 \
+  --set admission.requireFreshness=true \
+  --set admission.allowNoMaxAge=true \
+  --set admission.requireFreshActivation=true \
+  --set admission.requireActivationWindow=true \
+  --set admission.requireTerminalEvidence=true \
+  --set admission.requireSliceAccounting=true)"
+for expected in \
+  '-declared-max-age-millis=2000' \
+  '-require-freshness=true' \
+  '-allow-no-max-age=true' \
+  '-require-fresh-activation=true' \
+  '-require-activation-window=true' \
+  '-require-terminal-evidence=true' \
+  '-require-slice-accounting=true'; do
+  grep -q -- "$expected" <<<"$admission_freshness" || fail "admission freshness flag $expected missing"
+done
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token --set admission.declaredMaxAgeMillis=-1 >/dev/null 2>&1; then
+  fail "admission.declaredMaxAgeMillis must reject negative values"
+fi
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token --set admission.requireFreshness=true --set admission.maxAge=0 >/dev/null 2>&1; then
+  fail "admission.requireFreshness must reject zero maxAge without allowNoMaxAge"
+fi
 grep -q 'type: Recreate' <<<"$admission" || fail "admission strategy must be Recreate"
 grep -q -- '-journal=/var/lib/gpu-reconcile/leases.json' <<<"$admission" || fail "admission journal flag missing"
 grep -q -- '-telemetry-snapshot=/etc/gpu/snapshot.json' <<<"$admission" || fail "admission snapshot flag missing"
@@ -317,6 +575,235 @@ if render --set admission.enabled=true --set admin.enabled=true >/dev/null 2>&1;
   fail "admission mode must reject admin.enabled"
 fi
 
+admission_client_ca="$(render \
+  --set admission.enabled=true \
+  --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json \
+  --set auth.existingSecret=ci-admission-token \
+  --set tls.enabled=true --set tls.secretName=ci-tls \
+  --set tls.clientCASecret=ci-admission-client-ca)"
+grep -q -- '-client-ca=/etc/gpu-reconcile/tls-client-ca/ca.crt' <<<"$admission_client_ca" || fail "admission client CA flag missing"
+grep -q 'name: admission-client-ca' <<<"$admission_client_ca" || fail "admission client CA volume or mount missing"
+grep -q 'mountPath: /etc/gpu-reconcile/tls-client-ca' <<<"$admission_client_ca" || fail "admission client CA mount path missing"
+grep -q 'secretName: ci-admission-client-ca' <<<"$admission_client_ca" || fail "admission client CA secret missing"
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token --set tls.clientCASecret=ci-admission-client-ca >/dev/null 2>&1; then
+  fail "tls.clientCASecret must require tls.enabled=true"
+fi
+if render --set tls.enabled=true --set tls.secretName=ci-tls --set tls.clientCASecret=ci-admission-client-ca >/dev/null 2>&1; then
+  fail "tls.clientCASecret must be rejected in extender mode"
+fi
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token --set tls.enabled=true --set tls.secretName=ci-tls --set tls.clientCASecret=ci-admission-client-ca --set tls.clientCAMountPath=/etc/extender-tls >/dev/null 2>&1; then
+  fail "tls.clientCAMountPath must not collide with admission TLS mount"
+fi
+if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token --set tls.enabled=true --set tls.secretName=ci-tls --set tls.clientCASecret=ci-admission-client-ca --set tls.clientCAKey=../ca.crt >/dev/null 2>&1; then
+  fail "tls.clientCAKey must be a single file name"
+fi
+if render --set admission.enabled=true --set admission.etcd.enabled=true --set admission.etcd.prefix=ci --set admission.etcd.endpoints[0]=https://etcd:2379 --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token --set admission.auditLog= --set tls.enabled=true --set tls.secretName=ci-tls --set tls.clientCASecret=ci-admission-client-ca >/dev/null 2>&1; then
+  fail "tls.clientCASecret must be rejected in admission.etcd mode"
+fi
+etcd_req=(
+  --set admission.enabled=true
+  --set admission.etcd.enabled=true
+  --set admission.etcd.prefix=ci-admission
+  --set admission.etcd.replicas=2
+  --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json
+  --set auth.existingSecret=ci-admission-token
+  --set admission.auditLog=
+)
+etcd="$(render "${etcd_req[@]}" \
+  --set 'admission.etcd.endpoints[0]=https://etcd-0:2379' \
+  --set 'admission.etcd.endpoints[1]=https://etcd-1:2379')"
+grep -Fq 'command: ["/usr/local/bin/serve-etcd"]' <<<"$etcd" || fail "admission etcd command missing"
+if grep -Fq 'command: ["/usr/local/bin/gpu-reconcile-scheduler", "serve"]' <<<"$etcd"; then
+  fail "admission etcd mode must not use the file serve command"
+fi
+grep -Fq 'replicas: 2' <<<"$etcd" || fail "admission etcd replica count missing"
+grep -Fq -- '-etcd-endpoints=https://etcd-0:2379,https://etcd-1:2379' <<<"$etcd" || fail "admission etcd endpoints flag missing"
+grep -Fq -- '-etcd-prefix=ci-admission' <<<"$etcd" || fail "admission etcd prefix flag missing"
+grep -Fq -- '-etcd-ttl=10s' <<<"$etcd" || fail "admission etcd TTL flag missing"
+grep -Fq -- '-telemetry-snapshot=/etc/gpu/snapshot.json' <<<"$etcd" || fail "admission etcd snapshot flag missing"
+if grep -Fq -- '-form-policy=' <<<"$etcd"; then
+  fail "default admission etcd render must omit -form-policy"
+fi
+if grep -Fq -- '-ownership-file=' <<<"$etcd"; then
+  fail "default admission etcd render must omit -ownership-file"
+fi
+etcd_ownership="$(render "${etcd_req[@]}" \
+  --set 'admission.etcd.endpoints[0]=https://etcd-0:2379' \
+  --set ownership.file=/etc/gpu/ownership.json)"
+grep -Fq -- '-ownership-file=/etc/gpu/ownership.json' <<<"$etcd_ownership" || fail "admission etcd ownership file flag missing"
+if grep -Fq -- '-rate-limit-' <<<"$etcd"; then
+  fail "default admission etcd render must omit -rate-limit flags"
+fi
+etcd_rate_limited="$(render "${etcd_req[@]}" \
+  --set 'admission.etcd.endpoints[0]=https://etcd-0:2379' \
+  --set admission.rateLimit.perSecond=5 \
+  --set admission.rateLimit.burst=10)"
+grep -Fq -- '-rate-limit-per-second=5' <<<"$etcd_rate_limited" || fail "admission etcd rate limit per-second flag missing"
+grep -Fq -- '-rate-limit-burst=10' <<<"$etcd_rate_limited" || fail "admission etcd rate limit burst flag missing"
+etcd_strict="$(render "${etcd_req[@]}" \
+  --set 'admission.etcd.endpoints[0]=https://etcd-0:2379' \
+  --set admission.formPolicy=strict \
+  --set admission.declaredMaxAgeMillis=2000 \
+  --set admission.requireFreshness=true \
+  --set admission.allowNoMaxAge=true \
+  --set admission.requireFreshActivation=true \
+  --set admission.requireActivationWindow=true \
+  --set admission.requireTerminalEvidence=true \
+  --set admission.requireSliceAccounting=true)"
+for expected in \
+  '-form-policy=strict' \
+  '-declared-max-age-millis=2000' \
+  '-require-freshness=true' \
+  '-allow-no-max-age=true' \
+  '-require-fresh-activation=true' \
+  '-require-activation-window=true' \
+  '-require-terminal-evidence=true' \
+  '-require-slice-accounting=true'; do
+  grep -Fq -- "$expected" <<<"$etcd_strict" || fail "admission etcd strict flag $expected missing"
+done
+if grep -Fq -- '-require-terminal-evidence=' <<<"$etcd"; then
+  fail "default admission etcd render must omit strict flags"
+fi
+grep -Fq 'readinessProbe:' <<<"$etcd" || fail "admission etcd readiness probe missing"
+grep -Fq 'ADMISSION_AUTH_TOKEN' <<<"$etcd" || fail "admission etcd API auth env missing"
+if grep -Fq -- '-etcd-holder=' <<<"$etcd"; then
+  fail "admission etcd mode must omit a static holder by default"
+fi
+for forbidden in '-journal=' '-audit-log=' '-audit-max-bytes=' '-audit-backups=' '-audit-compress='; do
+  if grep -Fq -- "$forbidden" <<<"$etcd"; then
+    fail "admission etcd mode must not render $forbidden"
+  fi
+done
+for forbidden in 'kind: PersistentVolumeClaim' 'name: admission-data' 'claimName:' 'livenessProbe:'; do
+  if grep -Fq "$forbidden" <<<"$etcd"; then
+    fail "admission etcd mode must not render $forbidden"
+  fi
+done
+
+etcd_tls="$(render "${etcd_req[@]}" \
+  --set 'admission.etcd.endpoints[0]=https://etcd-0:2379' \
+  --set admission.etcd.tls.enabled=true \
+  --set admission.etcd.tls.existingSecret=ci-etcd-tls \
+  --set admission.etcd.auth.existingSecret=ci-etcd-auth)"
+grep -Fq -- '-etcd-ca=/etc/gpu-reconcile/etcd-tls/ca.crt' <<<"$etcd_tls" || fail "admission etcd CA flag missing"
+grep -Fq -- '-etcd-cert=/etc/gpu-reconcile/etcd-tls/tls.crt' <<<"$etcd_tls" || fail "admission etcd cert flag missing"
+grep -Fq -- '-etcd-key=/etc/gpu-reconcile/etcd-tls/tls.key' <<<"$etcd_tls" || fail "admission etcd key flag missing"
+grep -Fq 'name: admission-etcd-tls' <<<"$etcd_tls" || fail "admission etcd TLS volume missing"
+grep -Fq 'mountPath: /etc/gpu-reconcile/etcd-tls' <<<"$etcd_tls" || fail "admission etcd TLS mount missing"
+grep -Fq 'secretName: ci-etcd-tls' <<<"$etcd_tls" || fail "admission etcd TLS secret missing"
+grep -Fq 'name: ETCD_USERNAME' <<<"$etcd_tls" || fail "admission etcd username env missing"
+grep -Fq 'name: ETCD_PASSWORD' <<<"$etcd_tls" || fail "admission etcd password env missing"
+grep -Fq 'key: username' <<<"$etcd_tls" || fail "admission etcd username key missing"
+grep -Fq 'key: password' <<<"$etcd_tls" || fail "admission etcd password key missing"
+
+etcd_single="$(render "${etcd_req[@]}" \
+  --set 'admission.etcd.endpoints[0]=https://etcd-0:2379' \
+  --set admission.etcd.replicas=1 \
+  --set admission.etcd.holder=ci-static)"
+grep -Fq -- '-etcd-holder=ci-static' <<<"$etcd_single" || fail "admission etcd single-replica static holder not rendered"
+
+if render --set admission.etcd.enabled=true --set admission.etcd.prefix=ci --set admission.etcd.endpoints[0]=https://etcd:2379 --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci >/dev/null 2>&1; then
+  fail "admission etcd mode must require admission.enabled=true"
+fi
+if render "${etcd_req[@]}" >/dev/null 2>&1; then
+  fail "admission etcd mode must require endpoints"
+fi
+if render "${etcd_req[@]}" --set 'admission.etcd.endpoints[0]=https://etcd:2379' --set admission.etcd.prefix= >/dev/null 2>&1; then
+  fail "admission etcd mode must require a prefix"
+fi
+if render "${etcd_req[@]}" --set 'admission.etcd.endpoints[0]=https://etcd:2379' --set admission.etcd.replicas=0 >/dev/null 2>&1; then
+  fail "admission etcd mode must reject replicas=0"
+fi
+if render "${etcd_req[@]}" --set 'admission.etcd.endpoints[0]=https://etcd:2379' --set admission.etcd.holder=ci-static >/dev/null 2>&1; then
+  fail "admission etcd mode must reject a static holder with replicas > 1"
+fi
+if render "${etcd_req[@]}" --set 'admission.etcd.endpoints[0]=https://etcd:2379' --set admission.auditLog=/var/lib/gpu-reconcile/events.jsonl >/dev/null 2>&1; then
+  fail "admission etcd mode must reject a non-empty auditLog"
+fi
+if render "${etcd_req[@]}" --set 'admission.etcd.endpoints[0]=https://etcd:2379' --set admission.etcd.tls.enabled=true >/dev/null 2>&1; then
+  fail "admission etcd TLS must require a Secret"
+fi
+if render "${etcd_req[@]}" --set 'admission.etcd.endpoints[0]=https://etcd:2379' --set admission.etcd.auth.existingSecret=ci-etcd --set admission.etcd.auth.usernameKey= >/dev/null 2>&1; then
+  fail "admission etcd auth must require credential key names"
+fi
+if render "${etcd_req[@]}" --set 'admission.etcd.endpoints[0]=https://etcd:2379' --set admission.telemetry.snapshotPath= >/dev/null 2>&1; then
+  fail "admission etcd mode must require a snapshot source"
+fi
+if render "${etcd_req[@]}" --set 'admission.etcd.endpoints[0]=https://etcd:2379' --set admission.telemetry.snapshotDir=/etc/gpu/snapshots >/dev/null 2>&1; then
+  fail "admission etcd mode must reject snapshotPath and snapshotDir together"
+fi
+
+# Multi-replica etcd availability: PDB and non-blocking preferred separation by
+# default; single-replica, file, and legacy modes render none of them.
+for forbidden in 'kind: PodDisruptionBudget' 'podAntiAffinity:' 'topologySpreadConstraints:'; do
+  if grep -Fq "$forbidden" <<<"$default"; then
+    fail "default extender render must not include $forbidden"
+  fi
+  if grep -Fq "$forbidden" <<<"$admission"; then
+    fail "admission file render must not include $forbidden"
+  fi
+done
+grep -Fq 'kind: PodDisruptionBudget' <<<"$etcd" || fail "multi-replica admission etcd PDB missing"
+grep -Fq 'minAvailable: 1' <<<"$etcd" || fail "multi-replica admission etcd PDB minAvailable missing"
+grep -Fq 'preferredDuringSchedulingIgnoredDuringExecution:' <<<"$etcd" || fail "multi-replica admission etcd preferred anti-affinity missing"
+grep -Fq 'topologySpreadConstraints:' <<<"$etcd" || fail "multi-replica admission etcd topology spread missing"
+grep -Fq 'whenUnsatisfiable: ScheduleAnyway' <<<"$etcd" || fail "multi-replica admission etcd topology spread must be non-blocking by default"
+grep -Fq 'topologyKey: kubernetes.io/hostname' <<<"$etcd" || fail "multi-replica admission etcd topology key missing"
+
+etcd_single_availability="$(render "${etcd_req[@]}" \
+  --set 'admission.etcd.endpoints[0]=https://etcd-0:2379' \
+  --set admission.etcd.replicas=1)"
+for forbidden in 'kind: PodDisruptionBudget' 'podAntiAffinity:' 'topologySpreadConstraints:'; do
+  if grep -Fq "$forbidden" <<<"$etcd_single_availability"; then
+    fail "single-replica admission etcd render must not include $forbidden"
+  fi
+done
+
+etcd_hard_separation="$(render "${etcd_req[@]}" \
+  --set 'admission.etcd.endpoints[0]=https://etcd-0:2379' \
+  --set admission.etcd.replicas=3 \
+  --set admission.etcd.availability.podDisruptionBudget.minAvailable=2 \
+  --set admission.etcd.availability.podAntiAffinity.mode=required \
+  --set admission.etcd.availability.podAntiAffinity.topologyKey=topology.kubernetes.io/zone \
+  --set admission.etcd.availability.topologySpread.whenUnsatisfiable=DoNotSchedule \
+  --set admission.etcd.availability.topologySpread.maxSkew=2 \
+  --set admission.etcd.availability.topologySpread.topologyKey=topology.kubernetes.io/zone)"
+grep -Fq 'minAvailable: 2' <<<"$etcd_hard_separation" || fail "admission etcd PDB minAvailable override missing"
+grep -Fq 'requiredDuringSchedulingIgnoredDuringExecution:' <<<"$etcd_hard_separation" || fail "admission etcd required anti-affinity opt-in missing"
+grep -Fq 'whenUnsatisfiable: DoNotSchedule' <<<"$etcd_hard_separation" || fail "admission etcd DoNotSchedule opt-in missing"
+grep -Fq 'maxSkew: 2' <<<"$etcd_hard_separation" || fail "admission etcd topology spread maxSkew override missing"
+grep -Fq 'topologyKey: topology.kubernetes.io/zone' <<<"$etcd_hard_separation" || fail "admission etcd topology key override missing"
+if grep -Fq 'preferredDuringSchedulingIgnoredDuringExecution:' <<<"$etcd_hard_separation"; then
+  fail "admission etcd required anti-affinity must replace preferred"
+fi
+
+etcd_no_availability="$(render "${etcd_req[@]}" \
+  --set 'admission.etcd.endpoints[0]=https://etcd-0:2379' \
+  --set admission.etcd.availability.podDisruptionBudget.enabled=false \
+  --set admission.etcd.availability.podAntiAffinity.enabled=false \
+  --set admission.etcd.availability.topologySpread.enabled=false)"
+for forbidden in 'kind: PodDisruptionBudget' 'podAntiAffinity:' 'topologySpreadConstraints:'; do
+  if grep -Fq "$forbidden" <<<"$etcd_no_availability"; then
+    fail "disabled admission etcd availability must not include $forbidden"
+  fi
+done
+
+for invalid in \
+  'admission.etcd.availability.podDisruptionBudget.minAvailable=0' \
+  'admission.etcd.availability.podDisruptionBudget.minAvailable=2' \
+  'admission.etcd.availability.podDisruptionBudget.minAvailable=one' \
+  'admission.etcd.availability.podAntiAffinity.mode=soft' \
+  'admission.etcd.availability.podAntiAffinity.topologyKey=' \
+  'admission.etcd.availability.topologySpread.whenUnsatisfiable=Maybe' \
+  'admission.etcd.availability.topologySpread.maxSkew=0' \
+  'admission.etcd.availability.topologySpread.topologyKey='; do
+  if render "${etcd_req[@]}" \
+    --set 'admission.etcd.endpoints[0]=https://etcd:2379' \
+    --set "$invalid" >/dev/null 2>&1; then
+    fail "admission etcd availability must reject $invalid"
+  fi
+done
+
 mon="$(render --set observability.serviceMonitor.enabled=true --set observability.prometheusRule.enabled=true)"
 grep -q 'jobLabel: app.kubernetes.io/component' <<<"$mon" || fail "service monitor jobLabel missing"
 grep -q 'app.kubernetes.io/component: extender' <<<"$mon" || fail "service component label missing"
@@ -344,14 +831,138 @@ for rule in \
   grep -q "record: $rule" <<<"$mon_admission" || fail "admission-mode PrometheusRule is missing recording rule $rule"
 done
 
+if grep -q 'ReservationControllerDown' <<<"$mon"; then
+  fail "reservation rules must not render when the controller is disabled"
+fi
+
+rc_req=(
+  --set admission.enabled=true
+  --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json
+  --set auth.existingSecret=ci-admission-token
+  --set reservationController.enabled=true
+  --set reservationController.image.repository=registry.example/reservation-controller
+  --set reservationController.image.tag=v1
+  --set reservationController.inputsConfigMap=ci-reservation-inputs
+)
+rc="$(render "${rc_req[@]}" \
+  --set reservationController.createWorkloads=true \
+  --set reservationController.attributeDomain=gpu.example.io \
+  --set reservationController.deviceType=real-gpu \
+  --set 'reservationController.allowedPodImages={registry.example/app@sha256:abc}' \
+  --set reservationController.tls.enabled=true \
+  --set reservationController.tls.existingSecret=ci-rc-tls \
+  --set reservationController.serviceMonitorTLSConfig.ca.secret.name=ci-rc-ca \
+  --set observability.serviceMonitor.enabled=true \
+  --set observability.prometheusRule.enabled=true \
+  --set networkPolicy.enabled=true)"
+grep -Fq 'type: Recreate' <<<"$rc" || fail "reservation-controller rollout must use Recreate"
+grep -Fq 'helm.sh/resource-policy: keep' <<<"$rc" || fail "reservation-controller PVC keep policy missing"
+grep -Fq 'fsGroup: 65532' <<<"$rc" || fail "reservation-controller fsGroup missing"
+grep -Fq -- 'path: /readyz' <<<"$rc" || fail "reservation-controller readiness probe missing"
+grep -Fq -- '-metrics-tls-cert=/etc/gpu-reconcile/control-tls/tls.crt' <<<"$rc" || fail "reservation-controller TLS cert flag missing"
+grep -Fq -- '-metrics-tls-key=/etc/gpu-reconcile/control-tls/tls.key' <<<"$rc" || fail "reservation-controller TLS key flag missing"
+grep -Fq -- '-attribute-domain=gpu.example.io' <<<"$rc" || fail "reservation-controller attribute domain missing"
+grep -Fq -- '-device-type=real-gpu' <<<"$rc" || fail "reservation-controller device type missing"
+grep -Fq -- '-allowed-pod-images=registry.example/app@sha256:abc' <<<"$rc" || fail "reservation-controller allowed image list missing"
+grep -Fq 'name: ci-reservation-inputs' <<<"$rc" || fail "reservation-controller input ConfigMap missing"
+grep -Fq 'resources: ["nodes"]' <<<"$rc" || fail "reservation-controller node RBAC missing"
+grep -Fq 'port: 9092' <<<"$rc" || fail "reservation-controller metrics NetworkPolicy port missing"
+grep -Fq 'ReservationControllerDown' <<<"$rc" || fail "reservation-controller alert rule missing"
+grep -Fq 'name: ci-rc-ca' <<<"$rc" || fail "reservation-controller ServiceMonitor CA secret missing"
+
+rc_state="$(render "${rc_req[@]}" \
+  --set reservationController.inputsConfigMap= \
+  --set reservationController.allowStateVolumeInputs=true)"
+if grep -Fq 'name: inputs' <<<"$rc_state"; then
+  fail "reservation-controller state-volume inputs must not mount a ConfigMap"
+fi
+if render "${rc_req[@]}" --set reservationController.inputsConfigMap= >/dev/null 2>&1; then
+  fail "reservation-controller must require inputsConfigMap or state-volume inputs"
+fi
+if render "${rc_req[@]}" --set admission.enabled=false >/dev/null 2>&1; then
+  fail "reservation-controller must require admission or an explicit admissionURL"
+fi
+rc_url="$(render "${rc_req[@]}" \
+  --set admission.enabled=false \
+  --set reservationController.admissionURL=http://admission.example:8080)"
+grep -Fq -- '-admission-url=http://admission.example:8080' <<<"$rc_url" || fail "reservation-controller explicit admission URL missing"
+if render "${rc_req[@]}" --set reservationController.tls.enabled=true >/dev/null 2>&1; then
+  fail "reservation-controller TLS must require a Secret"
+fi
+if render "${rc_req[@]}" --set reservationController.createWorkloads=true --set reservationController.deviceMapFile= >/dev/null 2>&1; then
+  fail "reservation-controller createWorkloads must require a device map"
+fi
+rc_optin="$(render "${rc_req[@]}" \
+  --set reservationController.holdSafePlanning=true \
+  --set reservationController.strictHardEnd=true)"
+grep -Fq -- '-hold-safe-planning' <<<"$rc_optin" || fail "reservation-controller hold-safe-planning flag missing"
+grep -Fq -- '-strict-hard-end' <<<"$rc_optin" || fail "reservation-controller strict-hard-end flag missing"
+admission_terminal="$(render \
+  --set admission.enabled=true \
+  --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json \
+  --set auth.existingSecret=ci-admission-token \
+  --set admission.requireTerminalEvidence=true)"
+grep -Fq -- '-require-terminal-evidence=true' <<<"$admission_terminal" || fail "admission require-terminal-evidence flag missing"
+etcd_admission_terminal="$(render "${etcd_req[@]}" --set 'admission.etcd.endpoints[0]=https://etcd:2379' --set admission.requireTerminalEvidence=true)"
+grep -Fq -- '-require-terminal-evidence=true' <<<"$etcd_admission_terminal" || fail "admission etcd require-terminal-evidence flag missing"
+
 collector_clean="$(render \
   --set admin.enabled=true --set admin.existingSecret=ci-admin \
   --set collector.enabled=true \
   --set collector.image.repository=registry.example/collector \
   --set collector.image.tag=v1)"
+lease_controller="$(render \
+  --set admission.enabled=true \
+  --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json \
+  --set auth.existingSecret=ci-admission-token \
+  --set leaseController.enabled=true \
+  --set leaseController.image.repository=registry.example/lease-controller \
+  --set leaseController.image.tag=ci \
+  --set leaseController.admissionExistingSecret=ci-admission-token \
+  --set leaseController.requireTerminalEvidence=true)"
+for expected in \
+  'app.kubernetes.io/component: lease-controller' \
+  '-require-terminal-evidence=true' \
+  '-metrics-addr=0.0.0.0:9093' \
+  'kind: ClusterRoleBinding' \
+  'readOnlyRootFilesystem: true' \
+  'name: ADMISSION_TOKEN'; do
+  grep -Fq -- "$expected" <<<"$lease_controller" || fail "lease-controller fixture missing $expected"
+done
+if render --set leaseController.enabled=true --set leaseController.image.repository=registry.example/lease-controller --set leaseController.image.tag=ci >/dev/null 2>&1; then
+  fail "lease-controller must require admission or an explicit admissionURL"
+fi
+placement_controller="$(render \
+  --set admission.enabled=true \
+  --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json \
+  --set auth.existingSecret=ci-admission-token \
+  --set placementController.enabled=true \
+  --set placementController.image.repository=registry.example/placement-controller \
+  --set placementController.image.tag=ci \
+  --set placementController.admissionExistingSecret=ci-admission-token \
+  --set placementController.inputsConfigMap=ci-placement-inputs \
+  --set placementController.requestFile=/etc/gpu-reconcile/placement/request.json \
+  --set placementController.telemetrySnapshot=/etc/gpu-reconcile/placement/snapshot.json \
+  --set placementController.deviceMapFile=/etc/gpu-reconcile/placement/device-map.json \
+  --set placementController.createPod=true)"
+for expected in \
+  'app.kubernetes.io/component: placement-controller' \
+  'kind: Job' \
+  '-create-pod=true' \
+  'name: ci-placement-inputs' \
+  'readOnlyRootFilesystem: true'; do
+  grep -Fq -- "$expected" <<<"$placement_controller" || fail "placement-controller fixture missing $expected"
+done
+if render --set placementController.enabled=true --set placementController.image.repository=registry.example/placement-controller --set placementController.image.tag=ci >/dev/null 2>&1; then
+  fail "placement-controller must require request/snapshot/device-map inputs"
+fi
 printf '%s\n' "$default" >"$tmp/default.yaml"
 printf '%s\n' "$admission" >"$tmp/admission.yaml"
+printf '%s\n' "$etcd" >"$tmp/etcd.yaml"
 printf '%s\n' "$collector_clean" >"$tmp/collector.yaml"
-check_security_context "$tmp/default.yaml" "$tmp/admission.yaml" "$tmp/collector.yaml"
+printf '%s\n' "$rc" >"$tmp/reservation-controller.yaml"
+printf '%s\n' "$lease_controller" >"$tmp/lease-controller.yaml"
+printf '%s\n' "$placement_controller" >"$tmp/placement-controller.yaml"
+check_security_context "$tmp/default.yaml" "$tmp/admission.yaml" "$tmp/etcd.yaml" "$tmp/collector.yaml" "$tmp/reservation-controller.yaml" "$tmp/lease-controller.yaml" "$tmp/placement-controller.yaml"
 
 echo "chart: render fixtures passed"

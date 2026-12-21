@@ -75,11 +75,21 @@ func (p *Plugin) Filter(pod model.Pod, cards []model.Card, nowMillis int64) ([]s
 	return out, firstReason
 }
 
-// Score ranks the supplied cards. Pass the cards that survived Filter.
+// Score ranks the supplied cards. Pass the cards that survived Filter. The
+// checker form policy is applied as hard constraint so a rejected card scores
+// zero even when Score is called directly.
 func (p *Plugin) Score(pod model.Pod, cards []model.Card) []ScoredCard {
+	scorer := p.Scorer
+	if scorer.FormPolicy == "" {
+		scorer.FormPolicy = p.Checker.FormPolicy
+	}
 	scores := make([]ScoredCard, 0, len(cards))
 	for _, card := range cards {
-		scores = append(scores, ScoredCard{CardID: card.ID, Score: p.Scorer.Score(pod, card)})
+		score := 0.0
+		if feasibility.CheckFormPolicy(p.Checker.FormPolicy, pod, card).Admit {
+			score = scorer.Score(pod, card)
+		}
+		scores = append(scores, ScoredCard{CardID: card.ID, Score: score})
 	}
 	sort.SliceStable(scores, func(i, j int) bool {
 		if scores[i].Score == scores[j].Score {

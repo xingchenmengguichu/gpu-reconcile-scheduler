@@ -49,7 +49,7 @@ jobs:
     timeout-minutes: 30
     steps:
       - name: Checkout
-        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       # Skip cleanly when Docker is unavailable or the extender has not landed.
       - name: Detect prerequisites
@@ -85,7 +85,7 @@ jobs:
 
       - name: Create kind cluster
         if: steps.preflight.outputs.ready == 'true'
-        uses: helm/kind-action@ef37e7f390d99f746eb8b610417061a60e82a6cc # v1
+        uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         with:
           version: v0.33.0
           cluster_name: gpu-reconcile
@@ -120,3 +120,40 @@ jobs:
           SKIP_CLUSTER_CREATE: "1"
           EXTENDER_IMAGE: gpu-reconcile-scheduler:e2e
         run: bash test/e2e/kind/collector.sh
+
+      - name: Set up Go
+        if: steps.preflight.outputs.ready == 'true'
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.5"
+          cache-dependency-path: go.mod
+
+      # Optional local Eviction harness: drives policy/v1 Eviction and
+      # NewEvictionHook through experiments/eviction-smoke against the kind
+      # API server. Like this whole workflow it is not required by the ci gate.
+      - name: Run Eviction API smoke
+        id: eviction_smoke
+        if: steps.preflight.outputs.ready == 'true'
+        env:
+          CLUSTER_NAME: gpu-reconcile
+          SKIP_CLUSTER_CREATE: "1"
+        run: |
+          set -o pipefail
+          mkdir -p artifacts/e2e/eviction
+          {
+            echo "workflow=eviction-api-smoke"
+            echo "commit=${GITHUB_SHA}"
+            echo "run_id=${GITHUB_RUN_ID}"
+            echo "cluster=${CLUSTER_NAME}"
+            echo "started_at=$(date -u +%FT%TZ)"
+          } > artifacts/e2e/eviction/metadata.txt
+          bash test/e2e/kind/eviction.sh 2>&1 | tee artifacts/e2e/eviction/transcript.log
+
+      - name: Upload Eviction transcript
+        if: always() && steps.eviction_smoke.outcome != 'skipped' && steps.eviction_smoke.outcome != ''
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kind-eviction-transcript
+          path: artifacts/e2e/eviction/
+          if-no-files-found: error
+          retention-days: 14

@@ -1,10 +1,13 @@
 # Install on Kubernetes
 
-The Helm chart is a deployment skeleton for the extender or the single-writer
-admission service, not a one-command production install. This page lists the
-prerequisites and how to give either mode its telemetry source. The repository
-does not publish registry images; v0.0.6 is a published release with archived
-images, not a registry push.
+The Helm chart is a deployment skeleton for the extender, the single-writer
+admission service, or an optional single-writer reservation-controller
+component, not a one-command production install. This page lists the
+prerequisites and how to give either main mode its telemetry source; the
+reservation-controller values and prerequisites are in the
+[runbook](../operations/runbook.md#chart-deployment-of-reservation-controller).
+The repository does not publish registry images; v0.0.6 is a published release
+with archived images, not a registry push.
 
 ## Prerequisites
 
@@ -158,12 +161,40 @@ The secret is mounted read-only at `/etc/gpu-reconcile/auth` by default and is
 passed as `-auth-config`; no shared-token environment variable is rendered.
 The chart keeps `auth.existingSecret` for the single shared-token mode.
 
-The admission service is single-writer and single-replica; it has no leader
-election, distributed fencing, or HA. TLS is optional but recommended outside
-a trusted development network. Admission mode also enables the append-only
-audit log at `/var/lib/gpu-reconcile/events.jsonl` on the same PVC by default
-(`admission.auditLog`) and compacts terminal leases after 24h
+The file-backed admission service is single-writer and single-replica; it has
+no leader election, distributed fencing, or HA. TLS is optional but recommended
+outside a trusted development network. Admission mode also enables the
+append-only audit log at `/var/lib/gpu-reconcile/events.jsonl` on the same PVC
+by default (`admission.auditLog`) and compacts terminal leases after 24h
 (`admission.retention`); see [the audit log](../operations/audit-log.md).
+
+### Etcd transactional mode (local render support only)
+
+Set both `admission.enabled=true` and `admission.etcd.enabled=true` to run
+`serve-etcd` with an external etcd cluster instead of the file journal. This
+mode is render-tested only; it has not been validated on a real cluster and
+makes no HA/SLA claim.
+
+Requirements and consequences:
+
+- `admission.etcd.endpoints` and `admission.etcd.prefix` are required; the
+  prefix is durable lease/fence state, so changing it starts a separate
+  namespace and sharing it between two authorities makes them election
+  participants in one namespace.
+- `admission.auditLog` must be empty; `serve-etcd` has no local audit log or
+  shared durable audit sink. The journal PVC and `admission.persistence`
+  settings are not used.
+- The chart renders `admission.etcd.replicas` (default 2) with a `Recreate`
+  rollout. The HTTP API still requires `auth.existingSecret`,
+  `admission.authConfigSecret`, or explicit `allowUnauthenticated=true`.
+- Etcd client TLS (`admission.etcd.tls.enabled/existingSecret`) and etcd
+  credentials (`admission.etcd.auth.existingSecret` with `ETCD_USERNAME` and
+  `ETCD_PASSWORD` env vars) are independent of the HTTP API TLS and auth.
+  Leave `admission.etcd.holder` empty for multi-replica deployments.
+- `serve-etcd` starts its HTTP listener only after acquiring leadership, so
+  non-leader replicas are intentionally unready; the chart omits liveness
+  probes for etcd mode and only the leader appears in Service endpoints.
+  Mount an equivalent trusted snapshot source for every replica.
 
 ## Kustomize alternative (admission)
 
@@ -190,8 +221,8 @@ then `kubectl apply -k deploy/kustomize/overlay/dev-admission-hardened`. It
 removes the shared token env, passes `-auth-config`, mounts TLS, and switches
 probes/annotations to HTTPS.
 
-The base uses placeholder image tag `0.0.6`; point your overlay or
-`kubectl set image` at a registry the cluster can pull. Kustomize does not
+The base uses image tag `0.0.7`; no registry image is published, so point your
+overlay or `kubectl set image` at a registry the cluster can pull. Kustomize does not
 annotate the PVC to survive deletion, so back up the journal and audit file
 before removing it. See `deploy/kustomize/admission/README.md` in the
 repository for details and `bash hack/verify-kustomize.sh` for the local render
@@ -237,12 +268,12 @@ admission mode, call `/admit`, `/reserve`, `/complete`, `/abort`, `/activate`,
   `collector.image`; the chart requires an admin Secret.
 - **The extender is node-level.** It does not enforce a card; see
   [device enforcement](../architecture/device-enforcement.md).
-- **Admission mode is single-writer, not HA.** A chart-created journal PVC is
-  annotated `helm.sh/resource-policy: keep` by default; back up and restore the
-  journal before recreating the release, and do not scale replicas above one.
-- **One replica.** There is no leader election, CRD, or admission webhook;
-  lease persistence is opt-in via the single-writer journal, `recover`, and
-  the `serve` admission API (Helm `admission.enabled` uses a ReadWriteOnce
-  PVC and requires `admission.telemetry.snapshotPath` or `snapshotDir` mounted
-  into the pod). There is no multi-host HA or distributed fencing. See the
-  [roadmap](../../ROADMAP.md).
+- **File admission mode is single-writer, not HA.** A chart-created journal
+  PVC is annotated `helm.sh/resource-policy: keep` by default; back up and
+  restore the journal before recreating the release, and do not scale replicas
+  above one. The opt-in etcd mode supports multiple replicas with election and
+  transaction fencing, but it has local render/unit evidence only; it has not
+  been validated on a real cluster and makes no HA claim. No CRD or admission
+  webhook is included. Etcd mode has no shipped backup/restore workflow or
+  shared audit sink yet; stop writers and take an external etcd snapshot you
+  own until those are implemented. See the [roadmap](../../ROADMAP.md).

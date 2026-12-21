@@ -25,11 +25,21 @@ import (
 	"go.etcd.io/etcd/client/v3/concurrency"
 )
 
+// Authority modes bind an etcd prefix to one lease-owning deployment mode.
+// A prefix cannot be shared between serve-etcd and direct adapter authority.
+const (
+	AuthorityServe   = "serve"
+	AuthorityAdapter = "adapter"
+)
+
 // Config configures an etcd-backed lease snapshot store.
 type Config struct {
-	Endpoints        []string
-	Prefix           string
-	Holder           string
+	Endpoints []string
+	Prefix    string
+	Holder    string
+	// Authority selects the exclusive authority mode bound to the prefix:
+	// AuthorityServe for serve-etcd or AuthorityAdapter for direct adapter mode.
+	Authority        string
 	TTL              time.Duration
 	DialTimeout      time.Duration
 	OperationTimeout time.Duration
@@ -41,9 +51,12 @@ type Config struct {
 // Backend implements lease.SnapshotBackend using etcd transactions.
 type Backend struct {
 	client           *clientv3.Client
+	cancelClient     context.CancelFunc
 	session          *concurrency.Session
 	election         *concurrency.Election
 	prefix           string
+	authority        string
+	authorityKey     string
 	stateKey         string
 	fenceKey         string
 	leaderKey        string
@@ -58,7 +71,9 @@ var _ lease.SnapshotBackend = (*Backend)(nil)
 
 // New connects to etcd, campaigns for leadership under prefix, records the
 // next persistent term, and returns a backend bound to that leadership term.
-// It blocks until this process becomes leader or ctx ends.
+// It blocks until this process becomes leader or ctx ends. The setup ctx
+// bounds session creation as well as campaigning; once New succeeds the
+// session and client keep their own lifetime until Close.
 func New(ctx context.Context, cfg Config) (*Backend, error) {
 	if len(cfg.Endpoints) == 0 {
 		return nil, fmt.Errorf("lease/etcd: at least one endpoint is required")
@@ -76,6 +91,10 @@ func New(ctx context.Context, cfg Config) (*Backend, error) {
 	if holder == "" {
 		return nil, fmt.Errorf("lease/etcd: holder is required")
 	}
+	authority := strings.TrimSpace(cfg.Authority)
+	if authority != AuthorityServe && authority != AuthorityAdapter {
+		return nil, fmt.Errorf("lease/etcd: authority must be %q or %q", AuthorityServe, AuthorityAdapter)
+	}
 	ttl := cfg.TTL
 	if ttl <= 0 {
 		ttl = 10 * time.Second
@@ -91,7 +110,14 @@ func New(ctx context.Context, cfg Config) (*Backend, error) {
 	if operationTimeout <= 0 {
 		operationTimeout = 5 * time.Second
 	}
+	// The client context must outlive the startup ctx (callers may pass a
+	// short-lived setup timeout), while grant/keepalive setup must observe
+	// cancellation of ctx so a TLS mismatch or unreachable endpoint cannot
+	// retry forever inside concurrency.NewSession.
+	clientCtx, cancelClient := context.WithCancel(context.Background())
+	stopStartupWatch := context.AfterFunc(ctx, cancelClient)
 	client, err := clientv3.New(clientv3.Config{
+		Context:     clientCtx,
 		Endpoints:   cfg.Endpoints,
 		DialTimeout: dialTimeout,
 		TLS:         cfg.TLS,
@@ -99,16 +125,30 @@ func New(ctx context.Context, cfg Config) (*Backend, error) {
 		Password:    cfg.Password,
 	})
 	if err != nil {
+		stopStartupWatch()
+		cancelClient()
 		return nil, fmt.Errorf("lease/etcd: connect: %w", err)
 	}
 	session, err := concurrency.NewSession(client, concurrency.WithTTL(int(ttl/time.Second)))
+	stopStartupWatch()
 	if err != nil {
+		cancelClient()
 		_ = client.Close()
+		if ctxErr := ctx.Err(); ctxErr != nil {
+			return nil, fmt.Errorf("lease/etcd: create session: %w", ctxErr)
+		}
 		return nil, fmt.Errorf("lease/etcd: create session: %w", err)
+	}
+	if ctxErr := ctx.Err(); ctxErr != nil {
+		_ = session.Close()
+		cancelClient()
+		_ = client.Close()
+		return nil, fmt.Errorf("lease/etcd: create session: %w", ctxErr)
 	}
 	election := concurrency.NewElection(session, prefix+"/election")
 	if err := election.Campaign(ctx, holder); err != nil {
 		_ = session.Close()
+		cancelClient()
 		_ = client.Close()
 		return nil, fmt.Errorf("lease/etcd: campaign: %w", err)
 	}
@@ -128,9 +168,12 @@ func New(ctx context.Context, cfg Config) (*Backend, error) {
 	}
 	b := &Backend{
 		client:           client,
+		cancelClient:     cancelClient,
 		session:          session,
 		election:         election,
 		prefix:           prefix,
+		authority:        authority,
+		authorityKey:     prefix + "/authority",
 		stateKey:         prefix + "/state",
 		fenceKey:         prefix + "/fence",
 		leaderKey:        leaderKey,
@@ -138,14 +181,58 @@ func New(ctx context.Context, cfg Config) (*Backend, error) {
 		holder:           holder,
 		operationTimeout: operationTimeout,
 	}
+	if err := b.claimAuthority(opCtx); err != nil {
+		_ = session.Close()
+		cancelClient()
+		_ = client.Close()
+		return nil, err
+	}
 	term, err := b.claimTerm(opCtx)
 	if err != nil {
 		_ = session.Close()
+		cancelClient()
 		_ = client.Close()
 		return nil, err
 	}
 	b.term.Store(term)
 	return b, nil
+}
+
+// claimAuthority binds a previously unclaimed prefix to this deployment mode.
+// A prefix already bound to the other mode is rejected fail-closed and is never
+// overwritten; operators must migrate/clean a prefix deliberately.
+func (b *Backend) claimAuthority(ctx context.Context) error {
+	for attempt := 0; attempt < 3; attempt++ {
+		resp, err := b.client.Get(ctx, b.authorityKey)
+		if err != nil {
+			return fmt.Errorf("lease/etcd: read authority: %w", err)
+		}
+		if len(resp.Kvs) == 0 {
+			tr, err := b.client.Txn(ctx).If(
+				clientv3.Compare(clientv3.CreateRevision(b.leaderKey), "=", b.leaderCreateRev),
+				clientv3.Compare(clientv3.CreateRevision(b.authorityKey), "=", 0),
+			).Then(clientv3.OpPut(b.authorityKey, b.authority)).Commit()
+			if err != nil {
+				return fmt.Errorf("lease/etcd: bind authority: %w", err)
+			}
+			if tr.Succeeded {
+				return nil
+			}
+			if err := b.verifyLeadership(ctx); err != nil {
+				return err
+			}
+			continue
+		}
+		if len(resp.Kvs) != 1 {
+			return fmt.Errorf("lease/etcd: unexpected authority marker state")
+		}
+		existing := strings.TrimSpace(string(resp.Kvs[0].Value))
+		if existing != b.authority {
+			return fmt.Errorf("%w: etcd prefix %q is bound to authority %q, refusing %q", lease.ErrFenced, b.prefix, existing, b.authority)
+		}
+		return nil
+	}
+	return fmt.Errorf("lease/etcd: could not bind authority marker")
 }
 
 func (b *Backend) claimTerm(ctx context.Context) (uint64, error) {
@@ -328,6 +415,9 @@ func (b *Backend) Close() error {
 	_ = b.election.Resign(ctx)
 	sessionErr := b.session.Close()
 	clientErr := b.client.Close()
+	if b.cancelClient != nil {
+		b.cancelClient()
+	}
 	if sessionErr != nil {
 		return fmt.Errorf("lease/etcd: close session: %w", sessionErr)
 	}

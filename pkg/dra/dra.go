@@ -31,7 +31,12 @@ const (
 // Device is one allocatable DRA device (a card or a partition). Card carries
 // the node and capacity; ID is the device identity and must be globally unique.
 type Device struct {
-	ID            string
+	ID string
+	// PartitionID optionally names a partition or MIG-style instance within the
+	// card identified by Card.ID. It is metadata for exact leasing and CDI
+	// attributes; the synthetic allocator still enforces device exclusivity by
+	// device ID.
+	PartitionID   string
 	Card          model.Card
 	Healthy       bool
 	ReadyAtMillis int64
@@ -77,9 +82,32 @@ func (NopProtector) InUse(string) bool { return false }
 // Allocator is a concurrency-safe in-memory DRA allocation core.
 type Allocator struct {
 	mu        sync.Mutex
+	lifecycle sync.Mutex
 	pools     map[string]Pool
 	claims    map[string]Claim
 	protector Protector
+}
+
+// LockLifecycle acquires the allocator's node-lifecycle mutex and returns the
+// unlock function. Multi-step prepare/release flows hold it across capacity
+// lookup, Allocate, CDI generation, and prepared-state persistence, while
+// Publisher.Publish/Refresh hold it across configuration/state checks and any
+// pool generation bump. This prevents a prepare from allocating at generation
+// N and a concurrent refresh from replacing the pool at N+1 and making the
+// device reusable before the prepared state is recorded. It is independent of
+// the short-lived a.mu that protects individual allocator operations.
+func (a *Allocator) LockLifecycle() func() {
+	a.lifecycle.Lock()
+	return a.lifecycle.Unlock
+}
+
+// TryLockLifecycle attempts to acquire the lifecycle mutex without blocking.
+// On success it returns the unlock function and true.
+func (a *Allocator) TryLockLifecycle() (func(), bool) {
+	if !a.lifecycle.TryLock() {
+		return nil, false
+	}
+	return a.lifecycle.Unlock, true
 }
 
 // New creates an allocator from initial pools. Pools, devices, and claim
@@ -99,6 +127,18 @@ func New(pools []Pool, protector Protector) (*Allocator, error) {
 		}
 	}
 	return a, nil
+}
+
+// SetProtector replaces the external in-use view used by subsequent
+// allocations. A nil protector restores the no-op protector. It is intended for
+// controllers that refresh a live-lease snapshot before allocation.
+func (a *Allocator) SetProtector(protector Protector) {
+	if protector == nil {
+		protector = NopProtector{}
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.protector = protector
 }
 
 func (a *Allocator) addPool(pool Pool) error {
@@ -146,18 +186,49 @@ func normalizePool(pool Pool, existing map[string]Pool) (Pool, error) {
 		if device.Card.MemoryMiB <= 0 || device.Card.SliceCount < 0 {
 			return Pool{}, fmt.Errorf("dra: device %q has an invalid capacity", device.ID)
 		}
+		if device.Card.Node != "" && device.Card.Node != pool.Node {
+			return Pool{}, fmt.Errorf("dra: device %q card node %q does not match pool %q node %q", device.ID, device.Card.Node, pool.ID, pool.Node)
+		}
+		device.Card.Node = pool.Node
 		if device.Card.ID == "" {
 			device.Card.ID = pool.ID + "/" + device.ID
 		}
-		device.Card.Node = pool.Node
+		if err := validateCardForm(device.Card.Form); err != nil {
+			return Pool{}, fmt.Errorf("dra: device %q: %w", device.ID, err)
+		}
+		if err := model.ValidateCardIdentity(device.Card); err != nil {
+			return Pool{}, fmt.Errorf("dra: device %q: %w", device.ID, err)
+		}
 		normalized.Devices[i] = device
 	}
 	sort.Slice(normalized.Devices, func(i, j int) bool { return normalized.Devices[i].ID < normalized.Devices[j].ID })
+	// Card identity is shared across pools: canonical card IDs and UUIDs are
+	// globally unique, while PCI addresses are unique per node. Validate the
+	// new pool together with existing pools so a replacement cannot introduce
+	// an alias or a conflicting identity.
+	existingIDs := make([]string, 0, len(existing))
+	for id := range existing {
+		existingIDs = append(existingIDs, id)
+	}
+	sort.Strings(existingIDs)
+	devices := make([]Device, 0)
+	for _, id := range existingIDs {
+		devices = append(devices, existing[id].Devices...)
+	}
+	devices = append(devices, normalized.Devices...)
+	if err := validateDeviceCardIdentities(devices); err != nil {
+		return Pool{}, fmt.Errorf("dra: pool %q: %w", pool.ID, err)
+	}
 	return normalized, nil
 }
 
 // Allocate reserves one device for the claim. It is idempotent for an
-// identical allocated claim. A released or stale claim UID is terminal.
+// identical allocated claim. A released claim UID may be allocated again
+// (re-prepare after unprepare), overwriting the released record. A stale
+// claim can be released with Release and then reallocated, or replaced
+// directly by a complete pinned allocation at a newer generation; a stale
+// claim otherwise keeps returning a stale error instead of silently moving
+// devices.
 //
 // A claim that pins DeviceID, PoolID, and Generation — the shape a driver
 // receives from the scheduler's AllocationResult — is validated against that
@@ -177,22 +248,37 @@ func (a *Allocator) Allocate(claim Claim, nowMillis int64) (Claim, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	if existing, ok := a.claims[claim.UID]; ok {
-		if existing.State != ClaimAllocated {
+		switch existing.State {
+		case ClaimAllocated:
+			if existing.Node != claim.Node || existing.Slices != claim.Slices || existing.MemoryMiB != claim.MemoryMiB {
+				return Claim{}, fmt.Errorf("dra: claim %q was allocated with a different request", claim.UID)
+			}
+			if existing.PodUID != claim.PodUID {
+				return Claim{}, fmt.Errorf("dra: claim %q was allocated for pod %q, not %q", claim.UID, existing.PodUID, claim.PodUID)
+			}
+			if (claim.DeviceID != "" || claim.PoolID != "") && (existing.DeviceID != claim.DeviceID || existing.PoolID != claim.PoolID) {
+				return Claim{}, fmt.Errorf("dra: claim %q was allocated on device %q in pool %q", claim.UID, existing.DeviceID, existing.PoolID)
+			}
+			if claim.Generation != 0 && existing.Generation != claim.Generation {
+				return Claim{}, fmt.Errorf("dra: claim %q was allocated at generation %d, not %d", claim.UID, existing.Generation, claim.Generation)
+			}
+			return existing, nil
+		case ClaimStale:
+			// A fresh complete pin at a newer generation may replace a stale
+			// claim after a pool replacement; the pinned path still validates
+			// the active generation, health, readiness, exclusivity, and
+			// external protection before overwriting the record.
+			if claim.DeviceID != "" && claim.PoolID != "" && claim.Generation > existing.Generation {
+				return a.allocatePinned(claim, nowMillis)
+			}
+			return Claim{}, fmt.Errorf("dra: claim %q is already %s", claim.UID, existing.State)
+		case ClaimReleased:
+			// Released claims are terminal records but may be overwritten by a
+			// fresh re-prepare for the same claim UID. Fall through to a new
+			// allocation below; the old device was already returned to its pool.
+		default:
 			return Claim{}, fmt.Errorf("dra: claim %q is already %s", claim.UID, existing.State)
 		}
-		if existing.Node != claim.Node || existing.Slices != claim.Slices || existing.MemoryMiB != claim.MemoryMiB {
-			return Claim{}, fmt.Errorf("dra: claim %q was allocated with a different request", claim.UID)
-		}
-		if existing.PodUID != claim.PodUID {
-			return Claim{}, fmt.Errorf("dra: claim %q was allocated for pod %q, not %q", claim.UID, existing.PodUID, claim.PodUID)
-		}
-		if (claim.DeviceID != "" || claim.PoolID != "") && (existing.DeviceID != claim.DeviceID || existing.PoolID != claim.PoolID) {
-			return Claim{}, fmt.Errorf("dra: claim %q was allocated on device %q in pool %q", claim.UID, existing.DeviceID, existing.PoolID)
-		}
-		if claim.Generation != 0 && existing.Generation != claim.Generation {
-			return Claim{}, fmt.Errorf("dra: claim %q was allocated at generation %d, not %d", claim.UID, existing.Generation, claim.Generation)
-		}
-		return existing, nil
 	}
 	if claim.DeviceID != "" || claim.PoolID != "" || claim.Generation != 0 {
 		return a.allocatePinned(claim, nowMillis)
@@ -296,13 +382,16 @@ func (a *Allocator) allocatePinned(claim Claim, nowMillis int64) (Claim, error) 
 	return claim, nil
 }
 
-// Release frees the claim's device. It returns false for an unknown, released,
-// or stale claim; the state is left unchanged.
+// Release frees the claim's device. Allocated and stale claims are released;
+// a stale claim has no live device in the active pool after its pool was
+// replaced, so releasing it only clears the record's stale terminal state and
+// allows the claim UID to be cleaned up or re-prepared. It returns false for an
+// unknown or already-released claim; the state is left unchanged.
 func (a *Allocator) Release(claimUID string) (Claim, bool) {
 	a.mu.Lock()
 	defer a.mu.Unlock()
 	claim, ok := a.claims[claimUID]
-	if !ok || claim.State != ClaimAllocated {
+	if !ok || (claim.State != ClaimAllocated && claim.State != ClaimStale) {
 		return claim, false
 	}
 	if pool, ok := a.pools[claim.PoolID]; ok {

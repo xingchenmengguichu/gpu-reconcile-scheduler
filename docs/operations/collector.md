@@ -14,7 +14,7 @@ declared view, and the Helm DaemonSet template.
 - The collector image contains both `nvidia-smi` and
   `gpu-reconcile-scheduler`. The repository ships
   `deploy/images/Dockerfile.collector`; it does **not** publish a registry image.
-  v0.0.6 is a published release with archived images, not a registry push.
+  v0.0.7 is a published release with archived images, not a registry push.
   Build and push the image to a registry you control, then set
   `collector.image.repository` and `collector.image.tag`.
 - The admin token is in a Secret. The chart reads `collector.existingSecret`
@@ -40,8 +40,14 @@ If the extender runs without `-admin-ingest-token`, use
 
 The admin endpoint requires the `node` query parameter. The CLI appends
 `node=<node>` when the URL has no node query, accepts an explicit node query
-that matches `-node`, and rejects a mismatch. `-node` is required with
-`-push-url`; an explicit `?node=$NODE_NAME` is still accepted.
+that matches `-node`, and rejects a mismatch. `-node` is required for every
+collection so card IDs are globally unique across nodes; an explicit
+`?node=$NODE_NAME` is still accepted.
+
+The collector generates card IDs as `<node>/card-<index>` (for example
+`node-a/card-0`). This keeps the same GPU index on different nodes distinct
+when snapshot directories are merged; it is not stable across GPU reordering
+or MIG mode changes. A snapshot with no node is rejected.
 
 The command writes the snapshot locally and then POSTs the same JSON to the
 admin endpoint. The endpoint appends its own deterministic file name, validates
@@ -53,10 +59,22 @@ When the admin listener uses TLS (`-admin-addr` with `-admin-tls-cert` and
 `-admin-tls-key`, or Helm `admin.tls.enabled=true`), use an `https://`
 `-push-url`. For a private CA, pass `-push-ca <pem>` (PEM bundle, requires an
 https URL); the collector still verifies certificates unless that bundle or
-the system roots trust them.
+the system roots trust them. If the admin listener also requires client
+certificates (`-admin-client-ca`/Helm `admin.tls.clientCASecret`), the push
+client needs a trusted client certificate; the shipped collector push flags do
+not configure one, so use an mTLS-capable sidecar or keep admin mTLS off for
+collector paths.
 
 `-push-timeout` defaults to 10 seconds. A non-2xx response fails the command
 with the status code.
+
+Each snapshot carries a sample timestamp. `-sampled-at <unix-ms>` sets it
+explicitly; when the flag is omitted, the parser/CLI record a conservative
+collection timestamp rather than a later post-parse clock, so slow conversion
+or push work cannot make an older sample look fresher. Generated and explicit
+timestamps must be positive; the admin endpoint and gate policy reject future
+timestamps. The Helm DaemonSet invokes the same `telemetry collect` command and
+inherits this default behavior.
 
 ## Declared view and slices
 
@@ -67,8 +85,8 @@ that state can write a small JSON file and pass it with `-declared-file`:
 ```json
 {
   "cards": {
-    "card-0": {"declared_free_mib": 6144, "used_slices": 2, "sensitive_used_mib": 512},
-    "card-1": {"declared_free_mib": 7168, "used_slices": 1}
+    "node-a/card-0": {"declared_free_mib": 6144, "used_slices": 2, "sensitive_used_mib": 512},
+    "node-a/card-1": {"declared_free_mib": 7168, "used_slices": 1}
   }
 }
 ```
@@ -93,9 +111,13 @@ zero used slices.
 The extender can be used for the card API without any telemetry source. A
 deployment that points kube-scheduler at `/extender` should add
 `-require-telemetry` (for example through `extraArgs`) so `/readyz` returns 503
-when neither `-telemetry-snapshot` nor `-telemetry-dir` is configured. Without
-the flag, `/readyz` is green and every GPU filter request fails with
-`no_cards`.
+when neither `-telemetry-snapshot` nor `-telemetry-dir` is configured. When a
+source is configured, `/readyz` parses it and aligns with ownership-filtered
+and disabled-gate decision behavior: with the gate enabled it requires at least
+one fresh lease-owned card (applying `-ownership-file` when set), returning 503
+if every card is stale or filtered out; a disabled gate does not fail readiness
+solely because cards are stale. Without the flag or a configured source,
+`/readyz` is green and every GPU filter request fails with `no_cards`.
 
 ## Helm DaemonSet
 
@@ -173,8 +195,12 @@ supply the value and the parser validates and preserves it.
 - The admin listener is a separate port. Keep it on a ClusterIP Service and
   restrict it with `networkPolicy.enabled` plus `adminFrom`; do not expose it
   through a public ingress.
-- The token is shared, not per-node. Any token holder can overwrite any node's
-  file. This is an operator network, not a multi-tenant control plane.
+- With the default shared token or an unscoped ingest identity, any token holder
+  can overwrite any node's file. An `ingest` identity in `-admin-auth-config`
+  may declare a `nodes` allow-list; posting a snapshot for a node outside that
+  list returns `403` before a file is written. This is static per-node scoping,
+  not full RBAC or token rotation, and it is an operator network, not a
+  multi-tenant control plane.
 - A failed push exits non-zero; the collect script logs the failure and
   retries on the next interval without exiting. A malformed snapshot is
   rejected with HTTP 400 and is not written; the same retry applies. A failed

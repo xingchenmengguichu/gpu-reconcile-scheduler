@@ -19,6 +19,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/cardownership"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/dra"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/plugins/dra-driver/internal/driver"
@@ -38,22 +39,32 @@ func main() {
 
 func run() error {
 	var (
-		driverName       string
-		nodeName         string
-		deviceCount      int
-		deviceMemoryMiB  int64
-		pluginDir        string
-		cdiDir           string
-		deviceNodePrefix string
-		stateFile        string
-		kubeconfig       string
-		publish          bool
-		prepareDirs      bool
+		driverName              string
+		nodeName                string
+		deviceCount             int
+		deviceMemoryMiB         int64
+		deviceMapFile           string
+		ownershipFile           string
+		pluginDir               string
+		cdiDir                  string
+		deviceNodePrefix        string
+		stateFile               string
+		kubeconfig              string
+		publish                 bool
+		prepareDirs             bool
+		admissionURL            string
+		admissionTokenEnv       string
+		admissionCA             string
+		admissionTenant         string
+		admissionTimeout        time.Duration
+		requireTerminalEvidence bool
 	)
 	flag.StringVar(&driverName, "driver-name", "dra.gpu-reconcile.io", "DRA driver name (also the CDI vendor)")
 	flag.StringVar(&nodeName, "node-name", os.Getenv("NODE_NAME"), "node this driver runs on (default $NODE_NAME)")
-	flag.IntVar(&deviceCount, "device-count", 2, "number of synthetic GPU devices to publish")
-	flag.Int64Var(&deviceMemoryMiB, "device-memory-mib", 8192, "memory capacity per device, in MiB")
+	flag.IntVar(&deviceCount, "device-count", 2, "number of synthetic GPU devices to publish when no device mapping is set")
+	flag.Int64Var(&deviceMemoryMiB, "device-memory-mib", 8192, "memory capacity per legacy synthetic device, in MiB")
+	flag.StringVar(&deviceMapFile, "device-map", "", "optional strict JSON file mapping DRA (pool, device) pairs to canonical card identity and capacity; enabling or changing it changes the device set and pool generation, so existing claims must be unprepared and the node drained before rollout")
+	flag.StringVar(&ownershipFile, "ownership-file", "", "optional strict JSON ownership manifest; when set, every published card must be assigned to owner dra and match its identity")
 	flag.StringVar(&pluginDir, "plugin-dir", "/var/lib/kubelet/plugins_registry", "kubelet plugin registration directory")
 	flag.StringVar(&cdiDir, "cdi-dir", "/var/run/cdi", "CDI spec directory the container runtime scans")
 	flag.StringVar(&deviceNodePrefix, "device-node-prefix", "/dev/gpu-reconcile-fake-", "path prefix of the node's stand-in character devices; device <d> uses <prefix><d>")
@@ -61,6 +72,12 @@ func run() error {
 	flag.StringVar(&kubeconfig, "kubeconfig", "", "kubeconfig path (empty means in-cluster config)")
 	flag.BoolVar(&publish, "publish", true, "publish a ResourceSlice for the node")
 	flag.BoolVar(&prepareDirs, "prepare-host-dirs", false, "create and chown the host plugin/CDI directories, then exit")
+	flag.StringVar(&admissionURL, "admission-url", "", "optional admission service base URL; when set, prepare creates/activates exact-device leases before CDI and unprepare completes them")
+	flag.StringVar(&admissionTokenEnv, "admission-token-env", "ADMISSION_TOKEN", "environment variable holding the admission bearer token; empty means open mode")
+	flag.StringVar(&admissionCA, "admission-ca", "", "optional PEM CA bundle for an https -admission-url")
+	flag.StringVar(&admissionTenant, "admission-tenant", "", "optional tenant metadata for leases created by the driver")
+	flag.DurationVar(&admissionTimeout, "admission-timeout", 10*time.Second, "per-request admission timeout")
+	flag.BoolVar(&requireTerminalEvidence, "require-terminal-evidence", false, "send caller-attested PodGone/DeviceReleased evidence when unprepare releases active/pending leases (requires -admission-url)")
 	flag.Parse()
 
 	if prepareDirs {
@@ -72,25 +89,20 @@ func run() error {
 	if nodeName == "" {
 		return fmt.Errorf("dra-driver: -node-name is required (or set $NODE_NAME)")
 	}
-	if deviceCount < 1 {
-		return fmt.Errorf("dra-driver: -device-count must be at least 1")
-	}
 	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
 
 	// The allocation core owns one pool named after the node. Its generation
 	// is the single source of truth; the slice publisher mirrors it and bumps
 	// it through ReplacePool when the device set changes.
-	devices := make([]dra.Device, 0, deviceCount)
-	for i := 0; i < deviceCount; i++ {
-		id := fmt.Sprintf("gpu-%d", i)
-		devices = append(devices, dra.Device{
-			ID:      id,
-			Healthy: true,
-			Card:    model.Card{ID: id, Node: nodeName, MemoryMiB: deviceMemoryMiB, SliceCount: 1},
-		})
+	devices, mapped, err := loadDevices(nodeName, deviceCount, deviceMemoryMiB, deviceMapFile)
+	if err != nil {
+		return err
 	}
 	allocator, err := dra.New([]dra.Pool{{ID: nodeName, Node: nodeName, Generation: 1, Devices: devices}}, nil)
 	if err != nil {
+		return err
+	}
+	if err := checkStartupOwnership(allocator, nodeName, ownershipFile); err != nil {
 		return err
 	}
 
@@ -116,13 +128,29 @@ func run() error {
 	if err != nil {
 		return err
 	}
+	if admissionURL != "" {
+		leaseClient, err := buildLeaseClient(admissionURL, os.Getenv(admissionTokenEnv), admissionCA, admissionTimeout)
+		if err != nil {
+			return err
+		}
+		server.SetLeaseClient(leaseClient, admissionTenant)
+	}
+	if requireTerminalEvidence && admissionURL == "" {
+		return fmt.Errorf("dra-driver: -require-terminal-evidence requires -admission-url")
+	}
+	server.SetRequireTerminalEvidence(requireTerminalEvidence)
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	if publish {
 		sink := &driver.ClientSink{Slices: client.ResourceV1().ResourceSlices()}
-		publisher := driver.NewPublisher(driverName, nodeName, deviceCount, deviceMemoryMiB, allocator, sink, logger)
+		var publisher *driver.Publisher
+		if mapped {
+			publisher = driver.NewPublisherWithDevices(driverName, nodeName, devices, allocator, sink, logger)
+		} else {
+			publisher = driver.NewPublisher(driverName, nodeName, deviceCount, deviceMemoryMiB, allocator, sink, logger)
+		}
 		publisher.SetPreparedState(state)
 		// Publish adopts the stored slice's generation when the device set is
 		// unchanged, and refuses a device-set change or generation bump while
@@ -146,6 +174,69 @@ func run() error {
 	}
 	if leaked := len(allocator.Claims()); leaked > 0 {
 		logger.Warn("exiting with prepared claims; kubelet will re-register and retry", "claims", leaked)
+	}
+	return nil
+}
+
+// loadDevices builds the node pool's devices either from the strict mapping
+// file or from the legacy synthetic gpu-N loop. A mapping changes the device
+// set and pool generation; existing claims must be unprepared and the node
+// drained before enabling or changing it.
+func loadDevices(nodeName string, deviceCount int, deviceMemoryMiB int64, deviceMapFile string) ([]dra.Device, bool, error) {
+	if deviceMapFile != "" {
+		mapping, err := dra.LoadCardMappings(deviceMapFile)
+		if err != nil {
+			return nil, false, err
+		}
+		devices, err := mapping.Devices(nodeName, nodeName)
+		if err != nil {
+			return nil, false, err
+		}
+		return devices, true, nil
+	}
+	if deviceCount < 1 {
+		return nil, false, fmt.Errorf("dra-driver: -device-count must be at least 1")
+	}
+	devices := make([]dra.Device, 0, deviceCount)
+	for i := 0; i < deviceCount; i++ {
+		id := fmt.Sprintf("gpu-%d", i)
+		devices = append(devices, dra.Device{
+			ID:      id,
+			Healthy: true,
+			Card:    model.Card{ID: id, Node: nodeName, MemoryMiB: deviceMemoryMiB, SliceCount: 1},
+		})
+	}
+	return devices, false, nil
+}
+
+// checkStartupOwnership enforces the optional mutual-exclusion contract at
+// startup: every card this driver publishes must be assigned to owner dra in
+// the manifest with matching identity. The manifest is a static deployment
+// contract, not a shared atomic occupancy authority; the admission/lease path
+// must be configured with the complementary lease-owned cards.
+func checkStartupOwnership(allocator *dra.Allocator, nodeName, ownershipFile string) error {
+	if ownershipFile == "" {
+		return nil
+	}
+	policy, err := cardownership.LoadPolicy(ownershipFile)
+	if err != nil {
+		return err
+	}
+	pool, ok := allocator.Pool(nodeName)
+	if !ok {
+		return fmt.Errorf("dra-driver: allocator has no pool %q", nodeName)
+	}
+	cards := make([]model.Card, 0, len(pool.Devices))
+	for _, device := range pool.Devices {
+		cards = append(cards, device.Card)
+	}
+	if err := model.ValidateCardIdentities(cards); err != nil {
+		return fmt.Errorf("dra-driver: %w", err)
+	}
+	for _, card := range cards {
+		if err := policy.Check(card, cardownership.CardOwnerDRA); err != nil {
+			return err
+		}
 	}
 	return nil
 }

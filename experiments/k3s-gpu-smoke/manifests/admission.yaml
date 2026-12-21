@@ -1,0 +1,88 @@
+# Optional standalone admission lifecycle smoke. The runner creates the
+# admission-telemetry ConfigMap from the sample snapshot with the local node
+# name substituted; serve reads that snapshot and writes its journal to an
+# emptyDir.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: admission-smoke
+  labels:
+    app: admission-smoke
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: admission-smoke
+  template:
+    metadata:
+      labels:
+        app: admission-smoke
+    spec:
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: admission
+          image: EXTENDER_IMAGE_PLACEHOLDER
+          imagePullPolicy: IfNotPresent
+          command: ["/usr/local/bin/gpu-reconcile-scheduler"]
+          args:
+            - serve
+            - -addr=:8080
+            - -journal=/var/lib/gpu-reconcile/leases.json
+            - -telemetry-dir=/var/lib/gpu-reconcile/telemetry
+            - -margin-mib=0
+            - -max-age=0
+            - -interval=30s
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 2
+            periodSeconds: 2
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+          volumeMounts:
+            - name: state
+              mountPath: /var/lib/gpu-reconcile
+            - name: telemetry
+              mountPath: /var/lib/gpu-reconcile/telemetry
+              readOnly: true
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+      volumes:
+        - name: state
+          emptyDir: {}
+        - name: telemetry
+          configMap:
+            name: admission-telemetry
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: admission-smoke
+  labels:
+    app: admission-smoke
+spec:
+  selector:
+    app: admission-smoke
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http

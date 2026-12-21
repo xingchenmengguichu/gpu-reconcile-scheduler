@@ -1,0 +1,16 @@
+{
+  "sampled_at_millis": 1797591449135,
+  "cards": [
+    {
+      "id": "smoke-node/card-0",
+      "node": "smoke-node",
+      "form": "timeslice",
+      "slice_count": 4,
+      "used_slices": 0,
+      "memory_mib": 8188,
+      "free_mib": 5401,
+      "used_mib": 2557,
+      "sampled_at_millis": 1797591449135
+    }
+  ]
+}

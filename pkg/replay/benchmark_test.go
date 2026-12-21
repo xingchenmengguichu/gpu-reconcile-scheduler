@@ -8,18 +8,20 @@ import (
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/scoring"
 )
 
+var benchmarkDecision Decision
+
 func BenchmarkDecision(b *testing.B) {
 	cards, pods := latencyInputs()
 	gate := reconcile.Gate{MarginMiB: 512}
 	checker := feasibility.Checker{}
-	scorer := scoring.Scorer{Weights: scoring.Weights{Interference: 1, Gap: 1, Packing: 0.5}}
+	weights := scoring.Weights{Interference: 1, Gap: 1, Packing: 0.5}
+	b.ReportAllocs()
 	b.ResetTimer()
 	for i := 0; i < b.N; i++ {
-		pod := pods[i%len(pods)]
-		card := cards[(i*37)%len(cards)]
-		if gate.Check(pod, card).Admit {
-			_ = checker.Check(pod, card)
-			_ = scorer.Score(pod, card)
+		decision := Decide("scored", cards, pods[i%len(pods)], gate, checker, weights)
+		if decision.Scanned != len(cards) {
+			b.Fatalf("decision scanned %d cards, want %d", decision.Scanned, len(cards))
 		}
+		benchmarkDecision = decision
 	}
 }
