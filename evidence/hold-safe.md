@@ -26,7 +26,7 @@ a controller-persistence claim.
 ## Setup
 
 The pre-registered grid, formulas, criteria, and boundaries are in
-[experiments/hold-safe/README.md](../experiments/hold-safe/README.md).
+`experiments/hold-safe/README.md`.
 
 Fixed inputs: clock `now=1,100,000 ms`, 1,800,000 ms search horizon, gate margin
 256 MiB, max sample age 10,000 ms, four 4-slice / 8,192 MiB cards across
@@ -96,7 +96,8 @@ Validity checks:
 - V4: the two 5,400-run passes are byte-identical. Both CSV files have SHA-256
   `bbbbe530c40c4bc95b4347e56fe8c5af80d1b900141b3574f9d0167b9c7b5c7e`;
   package tests pin the hash, 271 lines, key cell rows, verdicts, repeat bytes,
-  and non-vacuity cases. No `.meta.json` sidecar is generated.
+  and non-vacuity cases. Checked-in `.meta.json` sidecars beside the primary
+  and repeat CSVs record the SHA-256 and clean source commit.
 
 Frozen verdicts:
 
@@ -216,9 +217,11 @@ Reading and kept negative/flat results:
   conflicts, zero hold-safe conflicts, no-carry conflicts, H4 cost failure, and
   all ties/flat cells remain in the recorded table under the pre-registered
   criteria.
-- No `.meta.json` sidecar is generated; deterministic CSVs contain no
-  environment or date columns. Recorded on 2026-12-21 from the working tree
-  (HEAD `6dc9f13` with this experiment uncommitted).
+- The checked-in `artifactmeta/v1` sidecars beside the primary and repeat CSVs
+  record source commit `3d155e860e4fc1a501b71b7a314136954368dcda` with a clean
+  working tree, generated 2026-12-21T06:59:02Z and 2026-12-21T06:59:03Z,
+  Go 1.27.5, windows/amd64, and `Intel64 Family 6 Model 186 Stepping 2,
+  GenuineIntel`. Deterministic CSVs contain no environment or date columns.
 
 ## Reproduce
 

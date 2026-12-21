@@ -135,11 +135,12 @@ func TestFrozenArtifactsAndCells(t *testing.T) {
 				record[index["invariant_verdict"]] != "pass" {
 				t.Fatalf("hold-safe cell %s has violations: %v", key, record)
 			}
-			if record[index["cost_verdict"]] == "pass" {
+			switch record[index["cost_verdict"]] {
+			case "pass":
 				holdSafeCostPass[arm.name]++
-			} else if record[index["cost_verdict"]] == "fail" {
+			case "fail":
 				holdSafeCostFail[arm.name]++
-			} else {
+			default:
 				t.Fatalf("hold-safe cell %s cost_verdict = %s", key, record[index["cost_verdict"]])
 			}
 		}

@@ -1477,11 +1477,10 @@ func (s *Store) transition(leaseID string, allowed []model.LeaseState, target mo
 		before := s.manager.Snapshot()
 		beforeEvidence := s.manager.terminalEvidenceSnapshot()
 		seq := s.manager.nextSequence()
-		updated, err := s.manager.claimWithEvidenceRules(leaseID, allowed, target, nowMillis, opts.Evidence, requireEvidence)
-		if err != nil {
+		if _, err := s.manager.claimWithEvidenceRules(leaseID, allowed, target, nowMillis, opts.Evidence, requireEvidence); err != nil {
 			return err
 		}
-		updated = s.manager.setTransitionMetadata(leaseID, opts.Kind, opts.RequestID)
+		updated := s.manager.setTransitionMetadata(leaseID, opts.Kind, opts.RequestID)
 		if err := s.checkRevisionLocked(); err != nil {
 			_ = restoreWithSequenceAndEvidence(s.manager, before, seq, beforeEvidence)
 			return err

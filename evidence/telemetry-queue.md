@@ -2,10 +2,10 @@
 
 > Status: recorded ｜ pre-registered 2026-12-21 ｜ data recorded 2026-12-21.
 >
-> Pre-registration: [README.md](../experiments/telemetry-queue/README.md).
-> Frozen CSV: [telemetry-queue.csv](../experiments/telemetry-queue/data/telemetry-queue.csv)
+> Pre-registration: `experiments/telemetry-queue/README.md`.
+> Frozen CSV: `experiments/telemetry-queue/data/telemetry-queue.csv`
 > (SHA-256 `d58990deca35f2b88eeb8c3562d2806ab8caa23de1071c91620ff494f973049e`).
-> Repeat CSV: [telemetry-queue-repeat.csv](../experiments/telemetry-queue/data/telemetry-queue-repeat.csv)
+> Repeat CSV: `experiments/telemetry-queue/data/telemetry-queue-repeat.csv`
 > (same SHA-256 and bytes).
 
 ## Claim
@@ -29,7 +29,7 @@ non-increasing with margin in every axis.
 
 The grid, trace, formulas, policies, hypotheses, and criteria were frozen
 before the recorded run in
-[experiments/telemetry-queue/README.md](../experiments/telemetry-queue/README.md).
+`experiments/telemetry-queue/README.md`.
 This is a local deterministic simulator, not a fleet, GPU, or upstream
 scheduler measurement.
 
@@ -56,13 +56,12 @@ scheduler measurement.
   The independent oracle computes true free memory, ambient occupancy, sample
   age/timestamps, unsafe/stale/future/margin-band classifications, and queue
   metrics outside the tested policy.
-- Environment: `go1.24.0`, `windows/amd64`, Intel64 Family 6 Model 186 Stepping
+- Environment: `go1.27.5`, `windows/amd64`, Intel64 Family 6 Model 186 Stepping
   2, GenuineIntel; the deterministic CSV has no wall-clock or environment
   columns. The strict `artifactmeta/v1` sidecar
-  [telemetry-queue.csv.meta.json](../experiments/telemetry-queue/data/telemetry-queue.csv.meta.json)
-  records source commit `e6daa6743e1196e9d071bc7a8d7ddc3c2346c0ac`, working
-  tree state `dirty` (uncommitted experiment), generation time
-  `2026-12-21T05:53:14Z`, and command
+  `experiments/telemetry-queue/data/telemetry-queue.csv.meta.json`
+  records source commit `6dc9f130fb88c247dcc36a44c82ad9b8c1aa8df5`, working
+  tree state `clean`, generation time `2026-12-21T06:23:53Z`, and command
   `go run ./experiments/telemetry-queue -out experiments/telemetry-queue/data/telemetry-queue.csv`.
   No quiet-window condition is needed for deterministic counts.
 
@@ -265,9 +264,8 @@ Progress and reject costs:
   upstream scheduler behavior are outside scope. All configurations start all
   pods on this horizon, so no throughput or strict start-loss claim is made.
 - The CSV has no wall-clock, commit, date, or environment columns; provenance is
-  in the sidecar. The sidecar was captured with a dirty working tree because the
-  experiment files were uncommitted; the parent may regenerate it from a clean
-  tree without changing the frozen CSV bytes or hash.
+  in the sidecar for the primary CSV. The frozen repeat CSV is byte-identical
+  to the primary CSV and has no separate sidecar.
 - No production margin, freshness threshold, or adaptive formula is selected
   from these tables.
 

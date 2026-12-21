@@ -457,7 +457,8 @@ func runActivationTrial(load loadDefinition, scenario activationScenario, maxAge
 		return activationTrial{}, err
 	}
 	trial := activationTrial{statusCode: status}
-	if status == http.StatusOK {
+	switch status {
+	case http.StatusOK:
 		var activated admission.LeaseResponse
 		if err := json.Unmarshal(body, &activated); err == nil && activated.Lease.State == string(model.LeaseActive) {
 			trial.activated = true
@@ -468,7 +469,7 @@ func runActivationTrial(load loadDefinition, scenario activationScenario, maxAge
 				trial.stale = true
 			}
 		}
-	} else if status == http.StatusConflict {
+	case http.StatusConflict:
 		var apiErr admission.ErrorResponse
 		if err := json.Unmarshal(body, &apiErr); err == nil &&
 			apiErr.Code == admission.ErrorCodeActivationRejected &&

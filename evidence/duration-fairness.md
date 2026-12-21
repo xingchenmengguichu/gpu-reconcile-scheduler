@@ -33,7 +33,7 @@ replaced by an exploratory metric.
 ## Setup
 
 The experiment is pre-registered in
-[`experiments/duration-fairness/README.md`](../experiments/duration-fairness/README.md).
+`experiments/duration-fairness/README.md`.
 It is a deterministic simulator trace; no queue controller, cluster, or
 production path is run.
 
@@ -192,10 +192,11 @@ Summary CSV SHA-256:
 `6350f52166140f0cbb3dee61e503a497ff7437f10331bd573c958387e5019cc1`.
 Both repeat files are byte-identical to their primary files. The raw CSV has
 480 data rows (481 including header); the summary has 312 data rows (313
-including header). The `artifactmeta/v1` sidecar records the same raw SHA-256,
-source commit `e6daa6743e1196e9d071bc7a8d7ddc3c2346c0ac` with a dirty working
-tree at generation, `go1.27.4`, `windows`, `amd64`, and CPU
-`Intel64 Family 6 Model 186 Stepping 2, GenuineIntel`.
+including header). The `artifactmeta/v1` sidecar for the raw CSV records the
+same SHA-256, source commit `6dc9f130fb88c247dcc36a44c82ad9b8c1aa8df5` with a
+clean working tree at generation, `go1.27.5`, `windows`, `amd64`, and CPU
+`Intel64 Family 6 Model 186 Stepping 2, GenuineIntel`. The summary CSV has no
+separate sidecar.
 
 ## Boundary
 

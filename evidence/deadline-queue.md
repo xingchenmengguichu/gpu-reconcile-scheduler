@@ -25,7 +25,7 @@ synthetic trace result, not a production queue, cluster, or GPU measurement.
 
 The pre-registration, fixed inputs, trace generator, arm formulas, metric
 definitions, hypotheses, and criteria are in
-[experiments/deadline-queue/README.md](../experiments/deadline-queue/README.md).
+`experiments/deadline-queue/README.md`.
 A pre-data addendum (2026-12-21) added the exploratory
 `active_tenant_share_dev_pp` column before the recorded CSVs were generated;
 H1-H5 and the original metrics were unchanged.
@@ -251,13 +251,12 @@ The full 1,200-row raw CSV, byte-identical repeat CSV, and both
 
 ## Provenance note
 
-- Recorded on 2026-12-21 from source commit
-  `e6daa6743e1196e9d071bc7a8d7ddc3c2346c0ac` with the new experiment, data,
-  and evidence files uncommitted (`working_tree_state: dirty` in the sidecars).
-  The deterministic CSVs carry no commit/date/environment columns; the
-  sidecars beside the base and repeat CSVs record the SHA-256, command, runner,
-  Go 1.26.11, windows/amd64, and `Intel64 Family 6 Model 186 Stepping 2,
-  GenuineIntel`, generated 2026-12-21T05:56:27Z and 2026-12-21T05:56:30Z.
+- Recorded on 2026-12-21 from clean source commit
+  `6dc9f130fb88c247dcc36a44c82ad9b8c1aa8df5` (`working_tree_state: clean` in
+  the sidecars). The deterministic CSVs carry no commit/date/environment
+  columns; the sidecars beside the base and repeat CSVs record the SHA-256,
+  command, runner, Go 1.27.5, windows/amd64, and `Intel64 Family 6 Model 186
+  Stepping 2, GenuineIntel`, both generated 2026-12-21T06:23:52Z.
 - Frozen artifacts: `experiments/deadline-queue/data/deadline-queue.csv`,
   `deadline-queue-repeat.csv`, and their `.meta.json` sidecars. The package
   test pins the SHA-256, row count, exact key cells, H1-H4 verdicts, V3

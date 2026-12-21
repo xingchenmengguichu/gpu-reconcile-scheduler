@@ -59,13 +59,14 @@ The baseline is the pre-registered `contract` arm in each model with every
 rule active. Constructed mutants are negative controls that change one rule
 switch and expect the pre-registered counter to be positive. The production
 conformance tests are a separate baseline: they call existing production
-functions from the repository HEAD (`e6daa6743e1196e9d071bc7a8d7ddc3c2346c0ac`
-in this worktree) on small enumerated inputs and are not included in CSV
-counts.
+functions from source commit
+`6dc9f130fb88c247dcc36a44c82ad9b8c1aa8df5` on small enumerated inputs and are
+not included in CSV counts.
 
-The artifact was generated with Go `1.27.4 windows/amd64`. No provenance
-sidecar is committed from this worktree; the parent regenerates sidecars from
-a clean commit.
+The artifact was generated with Go `1.27.5 windows/amd64`. The checked-in
+`artifactmeta/v1` sidecars beside the primary and repeat CSVs record source
+commit `6dc9f130fb88c247dcc36a44c82ad9b8c1aa8df5` with a clean working tree,
+generated 2026-12-21T06:23:55Z and 2026-12-21T06:23:56Z.
 
 ## Result
 

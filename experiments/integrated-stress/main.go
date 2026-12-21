@@ -93,7 +93,6 @@ type stressProfile struct {
 	holdBeforeTicks                int
 	podGoneEvidenceDelayTicks      int
 	unprepareEvidenceDelayTicks    int
-	latestStartSearchExtraTicks    int
 	expectedWorstCaseErrorBoundMiB int64
 }
 

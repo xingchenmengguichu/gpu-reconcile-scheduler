@@ -31,10 +31,6 @@ func (c *fakeClock) setMillis(value int64) int64 {
 	return value
 }
 
-func (c *fakeClock) setTick(tick int) int64 {
-	return c.setMillis(int64(tick+1) * logicalClockStepMillis)
-}
-
 func (c *fakeClock) now() int64 {
 	return c.nowMillis.Load()
 }

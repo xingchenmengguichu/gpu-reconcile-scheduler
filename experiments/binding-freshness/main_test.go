@@ -223,8 +223,8 @@ func validateActivationRow(t *testing.T, row parsedRow, key activationLookup) {
 	if got, want := row.values["deadline_miss_rate"], formatRate(deadlineMiss, trials); got != want {
 		t.Fatalf("activation %+v deadline_miss_rate = %q, want %q", key, got, want)
 	}
-	wantVerdict := "fail"
 	safeScenario := key.scenario == "fresh" || key.scenario == "boundary"
+	var wantVerdict string
 	if safeScenario {
 		wantVerdict = "safe_activated"
 	} else if key.arm == "legacy" {
@@ -450,7 +450,7 @@ func TestHypothesesAndNonVacuity(t *testing.T) {
 			row.values["verdict"] != "rejected_recovered" {
 			t.Fatalf("H1/H2 failed on gated bad cell %+v: %v", key, row.raw)
 		}
-		if !(deadlineMiss >= 0 && deadlineMiss <= trials) {
+		if deadlineMiss < 0 || deadlineMiss > trials {
 			t.Fatalf("H2 failed on deadline miss cell %+v: %v", key, row.raw)
 		}
 		waitPositiveRows++
