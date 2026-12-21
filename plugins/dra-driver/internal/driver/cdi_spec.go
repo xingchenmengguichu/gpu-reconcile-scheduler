@@ -314,12 +314,12 @@ func splitEnvEntry(entry string) (string, string, error) {
 	for i := 0; i < len(key); i++ {
 		ch := key[i]
 		if i == 0 {
-			if !((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || ch == '_') {
+			if (ch < 'A' || ch > 'Z') && (ch < 'a' || ch > 'z') && ch != '_' {
 				return "", "", fmt.Errorf("env key %q has an invalid first character", key)
 			}
 			continue
 		}
-		if !((ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9') || ch == '_') {
+		if (ch < 'A' || ch > 'Z') && (ch < 'a' || ch > 'z') && (ch < '0' || ch > '9') && ch != '_' {
 			return "", "", fmt.Errorf("env key %q contains an invalid character", key)
 		}
 	}
