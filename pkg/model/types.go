@@ -25,8 +25,13 @@ type Card struct {
 	UsedSlices      int
 	MemoryMiB       int64
 	DeclaredFreeMiB int64
-	MeasuredFreeMiB int64
-	MeasuredUsedMiB int64
+	// DeclaredSampledAtMillis is the optional sample time of the declared
+	// view in Unix milliseconds. Zero means the declared channel has no
+	// explicit provenance, as in legacy snapshots where declared free falls
+	// back to measured free. It is never synthesized from MeasuredAtMillis.
+	DeclaredSampledAtMillis int64 `json:"declared_sampled_at_millis,omitempty"`
+	MeasuredFreeMiB         int64
+	MeasuredUsedMiB         int64
 	// SensitiveUsedMiB is the measured used memory attributed to sensitive
 	// pods. It is a subset of MeasuredUsedMiB and is used to keep noisy pods
 	// away from a card that already hosts sensitive work. A snapshot that does

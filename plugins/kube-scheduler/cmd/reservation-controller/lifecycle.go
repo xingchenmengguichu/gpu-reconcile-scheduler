@@ -280,6 +280,11 @@ func (c *Controller) reconcileCancellingBooking(ctx context.Context, q *reservat
 }
 
 func (c *Controller) resetPreActivationHold(ctx context.Context, q *reservation.Queue, client AdmissionClient, booking reservation.Booking, lease model.Lease, nowMillis int64, reason string) ([]reservation.Event, error) {
+	if lease.ID != "" && lease.State == model.LeaseActive {
+		// Never delete the claim or stop the Pod while the admission lease is
+		// active; kubelet unprepare owns release from active occupancy.
+		return nil, fmt.Errorf("cannot reset booking %s while lease %s is active", booking.RequestID, booking.LeaseID)
+	}
 	if booking.PodUID != "" {
 		if err := c.Runtime.StopPod(ctx, booking); err != nil {
 			return nil, err
@@ -292,8 +297,6 @@ func (c *Controller) resetPreActivationHold(ctx context.Context, q *reservation.
 		if _, err := client.UnreserveWithRequestID(ctx, booking.LeaseID, "reservation-reset-"+shortHash(booking.RequestID+"\x00"+booking.LeaseID)); err != nil {
 			return nil, fmt.Errorf("unreserve reset lease %s: %w", booking.LeaseID, err)
 		}
-	} else if lease.ID != "" && lease.State == model.LeaseActive {
-		return nil, fmt.Errorf("cannot reset booking %s while lease %s is active", booking.RequestID, booking.LeaseID)
 	}
 	if _, err := q.ResetToPlanned(booking.RequestID); err != nil {
 		return nil, err

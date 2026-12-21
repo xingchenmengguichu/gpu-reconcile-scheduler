@@ -13,6 +13,10 @@ import (
 // projected declared view cannot claim more free capacity or fewer used slices
 // than admission sees. It does not discover hardware or override a stale
 // snapshot; callers still apply the gate and freshness policy.
+//
+// The optional declared sample timestamp is carried through only when the
+// card has one. Legacy cards keep an unspecified (nil) declared timestamp, and
+// ProjectDeclared never substitutes the measured timestamp.
 func ProjectDeclared(cards []model.Card, leases []model.Lease) (DeclaredView, error) {
 	view := DeclaredView{Cards: make(map[string]DeclaredCard, len(cards))}
 	known := make(map[string]model.Card, len(cards))
@@ -22,6 +26,18 @@ func ProjectDeclared(cards []model.Card, leases []model.Lease) (DeclaredView, er
 		}
 		if _, duplicate := known[card.ID]; duplicate {
 			return DeclaredView{}, fmt.Errorf("telemetry: declared projection duplicate card %q", card.ID)
+		}
+		if card.MemoryMiB < 0 {
+			return DeclaredView{}, fmt.Errorf("telemetry: declared projection card %q has negative memory %d", card.ID, card.MemoryMiB)
+		}
+		if card.DeclaredFreeMiB < 0 || card.DeclaredFreeMiB > card.MemoryMiB {
+			return DeclaredView{}, fmt.Errorf("telemetry: declared projection card %q declared free %d outside 0..%d", card.ID, card.DeclaredFreeMiB, card.MemoryMiB)
+		}
+		if card.SliceCount < 0 || card.UsedSlices < 0 || card.UsedSlices > card.SliceCount {
+			return DeclaredView{}, fmt.Errorf("telemetry: declared projection card %q has invalid slice counts %d/%d", card.ID, card.UsedSlices, card.SliceCount)
+		}
+		if card.DeclaredSampledAtMillis < 0 {
+			return DeclaredView{}, fmt.Errorf("telemetry: declared projection card %q has negative declared sample timestamp %d", card.ID, card.DeclaredSampledAtMillis)
 		}
 		known[card.ID] = card
 	}
@@ -45,6 +61,9 @@ func ProjectDeclared(cards []model.Card, leases []model.Lease) (DeclaredView, er
 		}
 		if effective.SensitiveUsedMiB > 0 {
 			entry.SensitiveUsedMiB = int64Ptr(effective.SensitiveUsedMiB)
+		}
+		if effective.DeclaredSampledAtMillis > 0 {
+			entry.DeclaredSampledAtMillis = int64Ptr(effective.DeclaredSampledAtMillis)
 		}
 		view.Cards[effective.ID] = entry
 	}

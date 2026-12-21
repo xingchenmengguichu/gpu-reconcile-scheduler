@@ -98,8 +98,8 @@ func (cfg SequentialConfig) Validate() error {
 	if cfg.BaselineWarmup < 0 {
 		return fmt.Errorf("reconcile: sequential baseline warmup must be >= 0")
 	}
-	if cfg.Gate.MarginMiB < 0 || cfg.Gate.MaxAgeMillis < 0 || cfg.Gate.NowMillis < 0 {
-		return fmt.Errorf("reconcile: sequential gate margin, max age, and clock must be >= 0")
+	if cfg.Gate.MarginMiB < 0 || cfg.Gate.MaxAgeMillis < 0 || cfg.Gate.DeclaredMaxAgeMillis < 0 || cfg.Gate.NowMillis < 0 {
+		return fmt.Errorf("reconcile: sequential gate margin, max age, declared max age, and clock must be >= 0")
 	}
 	return nil
 }

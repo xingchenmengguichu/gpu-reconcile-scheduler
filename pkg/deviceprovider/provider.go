@@ -1,7 +1,8 @@
 // Package deviceprovider defines the provider-neutral GPU/partition inventory
-// contract and an offline nvidia-smi parser used to prepare real-device
-// integration. It does not talk to NVML, create MIG instances, or replace a DRA
-// driver; synthetic providers remain the CI default.
+// contract, offline nvidia-smi parsers (CSV queries and -L listings with
+// MIG-style partitions), and a provider-neutral attribute mapping helper used
+// to prepare real-device integration. It does not talk to NVML, create MIG
+// instances, or replace a DRA driver; synthetic providers remain the CI default.
 package deviceprovider
 
 import (
