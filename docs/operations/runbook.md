@@ -292,7 +292,21 @@ both file and etcd modes; strict terminal evidence requires clients to send
 (legacy defaults unchanged). Optional render-only `leaseController` and
 one-shot `placementController` components render their controllers with RBAC,
 read-only/non-root security contexts, and probes; both default disabled and are
-not a real-cluster deployment claim. With
+not a real-cluster deployment claim. With `admission.etcd.enabled=true`, multi-replica renders default to a
+`policy/v1` PodDisruptionBudget (`minAvailable: 1`), preferred pod
+anti-affinity, and a `ScheduleAnyway` topology spread on
+`kubernetes.io/hostname`; required separation (`mode: required` /
+`DoNotSchedule`) is an explicit opt-in for clusters with enough nodes, and each
+control can be disabled. Single-replica etcd and file/legacy renders emit none
+of these. The chart is still render-tested only; it is not an owner-cluster HA
+claim. Local validation can run `ETCD_BIN=<etcd-v3.7.5> bash
+backends/etcd/run-local-etcd-tests.sh`; with `etcdctl`/`etcdutl` beside the
+binary it also runs the two-process pause/resume takeover and snapshot
+save/restore drill. This is a test harness, not an operator backup/restore
+procedure; RFC 0003 and ADR 0004 keep the operator workflow and shared audit
+sink outside the repository.
+
+With
 `createWorkloads=true`, set `allowedPodImages` and pass
 `-pod-start-timeout` through `extraArgs` if overriding the default; active
 cancellation sets the booking to `cancelling` and waits for Pod

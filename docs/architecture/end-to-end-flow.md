@@ -155,6 +155,12 @@ Post-audit waves (2026-12-19):
   flags in etcd/Helm, evidence-aware DRA/lease-controller paths, and optional
   render-only Helm `leaseController`/`placementController` components (disabled
   by default).
+- [ADR 0022](../adr/0022-local-ha-provider-profile-and-experiment-closure.md)
+  adds the offline provider profile and synthetic whole-GPU/MIG CDI fixture
+  validation, the `provider-profile-cdi`/`slice-accounting-e2e`/`controller-loop`
+  deterministic evidence, the top-level experiment inventory/byte-reproduction
+  closure, and local multi-replica etcd Helm rendering plus real-etcd
+  failover/backup drills; these remain local/fixture evidence.
 - Still open: framework-runtime/custom-scheduler conformance, real deployment
   and conformance of the placement/lease controllers, and owner-gated real
   SMTP/GPU/MIG/cluster/etcd evidence. G-106 remains in progress pending those

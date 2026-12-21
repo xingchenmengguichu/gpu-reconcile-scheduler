@@ -156,6 +156,12 @@ root module, and `backends/etcd` implements it with `client/v3`:
   rechecks capacity under the store writer lock, PreBind/Unreserve/Bind use
   keyed store transitions and fail closed when `Done` closes or `ErrFenced` is
   observed, and ambiguous commits are reconciled by request ID before latching.
+  The Helm opt-in `admission.etcd` mode additionally renders multi-replica
+  PDB, preferred anti-affinity, and topology spread fixtures (documented in
+  [runbook](../operations/runbook.md)); local `TestEtcdHADrillAgainstRealEtcd`
+  automates two-process pause/resume takeover, stale-writer fencing, and
+  snapshot save/restore. These remain local/fixture evidence; no production
+  backup CLI or shared audit sink is added.
   Direct mode has fake-backend tests plus a separate local real-etcd integration
   module (`test/integration/etcd-adapter`); the two-replica owner-cluster
   evidence remains open. The owner reported on 2026-12-17 that no writable or

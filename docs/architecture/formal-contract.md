@@ -469,6 +469,19 @@ paths; and reservation-controller rejection/replan handling. Evidence pages:
 local checks and opt-in flags; legacy defaults and all owner-gated boundaries
 are unchanged, and machine-checked proof limits in §5 still apply.
 
+### Local closure refinements (ADR 0022)
+
+The [ADR 0022](../adr/0022-local-ha-provider-profile-and-experiment-closure.md)
+local closure extends the evidence surface without changing C1–C5 or legacy
+defaults: [slice-accounting-e2e](../../evidence/slice-accounting-e2e.md)
+carries the measured-slice channel through telemetry/protocol/extender and
+admission commit; [controller-loop](../../evidence/controller-loop.md) drives
+the real reservation-controller reconcile loop with fake clients and covers
+PodStartTimeout, crash adoption, active cancel/unprepare, and strict hard end;
+[provider-profile-cdi](../../evidence/provider-profile-cdi.md) ties offline
+provider/MIG profiles to ResourceSlice-style attributes and synthetic CDI
+identities. All remain synthetic/local evidence and not machine-checked proofs.
+
 ### Fairness boundary (not part of C1–C5)
 
 `pkg/ledger` computes cumulative allocation deficit and deviation over
@@ -512,6 +525,8 @@ accounting remains a separate mechanism (`docs/comparisons/related-work.md`).
 | Abstract bounded model | `experiments/contract-model` | exhaustive bounded state exploration + invariant counters: contract arm 0 violations across 18,792 states / 254,352 transitions; constructed mutants detect 2,208 unsafe admits, 360 duplicate-or-resurrected-capacity, 54,000 premature releases (`evidence/contract-model.md`) |
 | Refined bounded model v2 | `experiments/contract-model-v2` | safety_gate/window/evidence/recovery/device + progress_queue: 6 contract arms 0 violations (1,322 states/24,168 transitions), 13 mutants detected; bounded abstraction, not production model-checking (`evidence/contract-model-v2.md`) |
 | Opt-in strict lifecycle/planning | `pkg/lease/evidence.go`, `pkg/execute/evidence_test.go`, `pkg/preempt/two_phase.go`, `pkg/placement/window_optin_test.go`, `pkg/admission/fresh_activation_test.go` | terminal evidence rejection + two-phase eviction, activation revalidation, hold-safe/hard-end opt-ins, strict freshness config tests; legacy parity tests keep defaults unchanged |
+| End-to-end measured-slice chain | telemetry/protocol/extender/admission, `experiments/slice-accounting-e2e` | 36-row deterministic matrix; accounted 18/18 pass, legacy 2 unsafe negative-control rows; synthetic single card (`evidence/slice-accounting-e2e.md`) |
+| Real controller loop / strict hard end | `plugins/kube-scheduler/cmd/reservation-controller` with fake clients, `experiments/controller-loop` | 27-row deterministic matrix; 15/15 contract terminal, 12/12 negative/legacy nonterminal, zero safety violations (`evidence/controller-loop.md`) |
 
 ## 7. Related-work delta
 

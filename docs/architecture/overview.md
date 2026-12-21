@@ -158,11 +158,12 @@ lifecycle and active cancel, quarantine blocking, user-created Pod claim
 binding, managed Pod security context/`activeDeadlineSeconds`, and chart
 inputs/TLS/readyz/RBAC/allowed-image/NetworkPolicy hardening, with configurable
 exact-selector attributes and an offline provider-neutral `pkg/deviceprovider`
-contract/parser (not NVML or NVIDIA DRA integration) (ADR 0017/0018), while the
-combined kind runs (`50479995937`, final `50481319134`, and `50708508718`)
-exercise admission + DRA driver + placement/reservation controllers with
-synthetic devices only. Real GPU/MIG, owner-cluster etcd/HA, and external email
-remain owner-gated.
+contract/parser with a strict synthetic profile model and synthetic
+whole-GPU/MIG CDI fixture validation (not NVML, NVIDIA DRA, or a real CDI
+runtime) (ADR 0017/0018/0022), while the combined kind runs (`50479995937`,
+final `50481319134`, and `50708508718`) exercise admission + DRA driver +
+placement/reservation controllers with synthetic devices only. Real GPU/MIG,
+owner-cluster etcd/HA, and external email remain owner-gated.
 
 ## Design boundaries
 

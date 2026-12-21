@@ -52,6 +52,9 @@ Every public claim in this repository has a page. A page separates what was meas
 | [slice-accounting.md](slice-accounting.md) | Opt-in measured slice accounting gate | 32 rows: accounted 0 safety/cost violations with 6 memory-fit fail-closed/occupancy rejects; legacy admits the 6 unsafe cells as negative control | `go run ./experiments/slice-accounting -out experiments/slice-accounting/data/slice-accounting.csv`; `go test ./experiments/slice-accounting` |
 | [strict-hard-end.md](strict-hard-end.md) | Isolated strict hard-end projection | 12 rows: strict rejects 3/3 active-lease premature reuse; legacy books at hard end; terminal rows schedule at now in both arms | `go run ./experiments/strict-hard-end -out experiments/strict-hard-end/data/strict-hard-end.csv`; `go test ./experiments/strict-hard-end` |
 | [controller-progress.md](controller-progress.md) | Bounded reservation queue progress and mutants | 36 rows: contract 12/12 terminal progress; no-replan mutant deadlocks 3 hold-failure cells, no-cancel mutant sticks 9 held cells | `go run ./experiments/controller-progress -out experiments/controller-progress/data/controller-progress.csv`; `go test ./experiments/controller-progress` |
+| [controller-loop.md](controller-loop.md) | Real reservation-controller reconcile loop with fake clients | 27 rows: 15/15 contract terminal (12 completed, 3 cancelled), 12/12 negative/legacy nonterminal; 0 safety/premature violations | `cd plugins/kube-scheduler && CONTROLLER_LOOP_OUT=experiments/controller-loop/data/controller-loop.csv go test -run '^TestControllerLoopMatrix$' ./cmd/reservation-controller` |
+| [provider-profile-cdi.md](provider-profile-cdi.md) | Strict offline provider profile and CDI fixture chain | 10 rows: 5 positive whole-GPU/MIG selector+CDI identities; 5 negative controls rejected at resolve/profile/selector stages | `go run ./experiments/provider-profile-cdi -out experiments/provider-profile-cdi/data/provider-profile-cdi.csv`; `go test ./pkg/deviceprovider`; `cd plugins/dra-driver && go test ./internal/driver` |
+| [slice-accounting-e2e.md](slice-accounting-e2e.md) | Measured slice accounting through telemetry/protocol/extender/admission | 36 rows: 18/18 accounted pass; legacy 16 clean + 2 negative-control rows (4 unsafe admissions); telemetry rejects 4 malformed values | `go run ./experiments/slice-accounting-e2e -out experiments/slice-accounting-e2e/data/slice-accounting-e2e.csv`; `go test ./experiments/slice-accounting-e2e` |
 | [boundaries.md](boundaries.md) | Claim limits | None | `make demo` |
 
 Every pinned `scenario=` line is listed in `hack/expected-demo.txt` and checked by `make docs-check` against the simulator, both README files, and the page above. Trace lines use the `trace-` prefix and are pinned by the `pkg/replay` tests; the DRA page is pinned by the e2e scripts and their assertions, not by the demo.
@@ -110,9 +113,12 @@ frozen base bytes, pinned hashes, and log-excerpt numbers are unchanged.
 Future or new experiment artifacts can use the strict JSON schema and
 write/validate helpers under `experiments/internal/artifactmeta`
 (`schema.json` in that package) and the `artifactmeta` command; historical
-CSVs are not retroactively annotated. The
-DRA 1.35 raw-log refresh and durable observability raw-log storage remain open
-under G-101. Current G-101 notes are on
+CSVs are not retroactively annotated. ADR 0022 adds
+[experiments/README.md](../experiments/README.md) with the full
+reproduction-class inventory and expands `hack/verify-evidence-repro.sh` to
+the other deterministic runners; historical missing/dirty sidecars remain
+explicitly allowlisted and unchanged. The DRA 1.35 raw-log refresh and durable
+observability raw-log storage remain open under G-101. Current G-101 notes are on
 [dense-capacity.md](dense-capacity.md), [dense-sensitivity.md](dense-sensitivity.md),
 [dra-conformance.md](dra-conformance.md), and
 [observability-live.md](observability-live.md); general rules are in

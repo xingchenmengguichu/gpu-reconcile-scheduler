@@ -149,6 +149,7 @@ nav:
       - "Contract model: bounded transition system and negative controls": evidence/contract-model.md
       - "Contract model v2: production-refined bounded model": evidence/contract-model-v2.md
       - "Contract model v3: strict-refinement bounded checks": evidence/contract-model-v3.md
+      - "Reservation controller-loop: real reconcile loop with fake clients": evidence/controller-loop.md
       - "Reservation controller-progress: bounded queue progress": evidence/controller-progress.md
       - "Deadline and queue ordering policy": evidence/deadline-queue.md
       - "Dense capacity": evidence/dense-capacity.md
@@ -176,12 +177,14 @@ nav:
       - "Lease identity, restore, and strict evidence": evidence/lease-identity.md
       - "Weighted service-ledger admission ordering": evidence/ledger-wiring.md
       - "Live observability stack smoke": evidence/observability-live.md
+      - "Provider profile and CDI fixture chain": evidence/provider-profile-cdi.md
       - "Real single-card gap anchor": evidence/real-gap-anchor.md
       - "Real single-card re-measurement": evidence/real-gap-remeasurement.md
       - "Pre-bind reconciliation gate": evidence/reconcile-gate.md
       - "Recovery comparison: pre-bind reconciliation and post-hoc reclaim": evidence/recovery-comparison.md
       - "Scale 10k: decision latency and sustained admission": evidence/scale-10k.md
       - "Measured slice accounting gate": evidence/slice-accounting.md
+      - "Measured slice accounting end-to-end chain": evidence/slice-accounting-e2e.md
       - "Small-pod anchor: per-process cost of many small tenants": evidence/small-pod-anchor.md
       - "Strict hard-end isolation": evidence/strict-hard-end.md
       - "Telemetry noise: margin trade-off": evidence/telemetry-noise.md
