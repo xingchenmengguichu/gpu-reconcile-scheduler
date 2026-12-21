@@ -369,7 +369,9 @@ func runCell(p profile, seed int64, arm string) (rawRow, error) {
 		return row, err
 	}
 	if strictArm(arm) {
-		store.SetRequireTerminalEvidence(true)
+		if err := store.SetRequireTerminalEvidence(true); err != nil {
+			return row, err
+		}
 	}
 	handler, err := admission.NewHandler(admission.Config{
 		Store:                   store,

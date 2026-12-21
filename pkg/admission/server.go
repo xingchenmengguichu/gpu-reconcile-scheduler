@@ -358,7 +358,9 @@ func Run(ctx context.Context, opts ServerOptions) error {
 	// sticky policy; false leaves the policy loaded from the journal untouched
 	// so a restart cannot silently downgrade a previously strict journal.
 	if opts.RequireTerminalEvidence {
-		opts.Store.SetRequireTerminalEvidence(true)
+		if err := opts.Store.SetRequireTerminalEvidence(true); err != nil {
+			return fmt.Errorf("admission: persist strict evidence policy: %w", err)
+		}
 	}
 	if err := opts.Store.CheckWritable(); err != nil {
 		return fmt.Errorf("admission: journal not writable: %w", err)

@@ -123,6 +123,12 @@ fi
 if render --set extender.requireFreshness=true --set extender.maxAge=0 >/dev/null 2>&1; then
   fail "extender.requireFreshness must reject zero maxAge without allowNoMaxAge"
 fi
+if render --set extender.requireFreshness=true --set extender.maxAge=5s --set extender.reconcileEnabled=false >/dev/null 2>&1; then
+  fail "extender.requireFreshness must reject disabled reconcile"
+fi
+if render --set extender.requireSliceAccounting=true --set extender.reconcileEnabled=false >/dev/null 2>&1; then
+  fail "extender.requireSliceAccounting must reject disabled reconcile"
+fi
 if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-token --set extender.declaredMaxAgeMillis=2000 >/dev/null 2>&1; then
   fail "admission mode must reject extender.declaredMaxAgeMillis"
 fi

@@ -366,13 +366,39 @@ type Store struct {
 }
 
 // SetRequireTerminalEvidence toggles strict release evidence enforcement for
-// this store and its manager. The default is false, preserving legacy
-// behavior. When enabled, Complete and Abort reject active leases without
-// complete evidence, and Reclaim skips active leases. Pending leases keep their
-// legacy behavior. The setting is process-local and is not written to the
-// journal.
-func (s *Store) SetRequireTerminalEvidence(require bool) {
-	s.setRequireTerminalEvidence(require)
+// this store and its manager and persists the policy immediately. The default
+// is false, preserving legacy behavior. When enabled, Complete and Abort reject
+// active leases without complete evidence, and Reclaim skips active leases.
+// Pending leases keep their legacy behavior. Persistent stores must call this
+// before serving so a strict policy cannot be lost on reopen without a later
+// mutation.
+func (s *Store) SetRequireTerminalEvidence(require bool) error {
+	return s.withWriterLock(func() error {
+		if err := s.reloadLocked(); err != nil {
+			return err
+		}
+		if s.RequireTerminalEvidence() == require && s.journalPolicy == require {
+			return nil
+		}
+		previousPolicy := s.RequireTerminalEvidence()
+		previousJournalPolicy := s.journalPolicy
+		s.setRequireTerminalEvidence(require)
+		err := s.saveJournalLocked(s.manager.Snapshot(), s.tombstones, s.manager.terminalEvidenceSnapshot(), s.epoch, s.manager.nextSequence(), s.revision+1)
+		if err != nil {
+			if errors.Is(err, ErrCommitUncertain) {
+				s.revision++
+				return err
+			}
+			if errors.Is(err, ErrOutcomeUnknown) {
+				return s.wrapUnknownOutcomeLocked(err)
+			}
+			s.setRequireTerminalEvidence(previousPolicy)
+			s.journalPolicy = previousJournalPolicy
+			return err
+		}
+		s.revision++
+		return nil
+	})
 }
 
 func (s *Store) setRequireTerminalEvidence(require bool) {
@@ -1319,9 +1345,25 @@ func (s *Store) ActivateAs(leaseID, caller string, nowMillis int64) (model.Lease
 	return lease, err
 }
 
+// ActivationCheck runs inside the store writer lock immediately before an
+// activation mutation. It receives the current lease and a fresh lease
+// snapshot, so callers can revalidate activation without a check-then-mutate
+// race against another writer.
+type ActivationCheck func(current model.Lease, leases []model.Lease) error
+
 // ActivateWithOptions activates a pending lease with caller ownership and
 // optional idempotent replay.
 func (s *Store) ActivateWithOptions(leaseID string, nowMillis int64, opts TransitionOptions) (model.Lease, bool, error) {
+	return s.activateWithCheck(leaseID, nowMillis, opts, nil)
+}
+
+// ActivateWithCheck is ActivateWithOptions with an activation check executed
+// under the same writer lock and reloaded lease state as the mutation.
+func (s *Store) ActivateWithCheck(leaseID string, nowMillis int64, opts TransitionOptions, check ActivationCheck) (model.Lease, bool, error) {
+	return s.activateWithCheck(leaseID, nowMillis, opts, check)
+}
+
+func (s *Store) activateWithCheck(leaseID string, nowMillis int64, opts TransitionOptions, check ActivationCheck) (model.Lease, bool, error) {
 	opts, err := opts.withKind("activate")
 	if err != nil {
 		return model.Lease{}, false, err
@@ -1356,6 +1398,11 @@ func (s *Store) ActivateWithOptions(leaseID string, nowMillis int64, opts Transi
 		}
 		if err := checkTransitionClock(current, nowMillis); err != nil {
 			return err
+		}
+		if check != nil {
+			if err := check(current, s.manager.Snapshot()); err != nil {
+				return err
+			}
 		}
 		if current.ScheduledStartMillis > 0 && nowMillis < current.ScheduledStartMillis {
 			return fmt.Errorf("%w: lease %q scheduled start %d, now %d", ErrBeforeWindow, leaseID, current.ScheduledStartMillis, nowMillis)
@@ -1608,8 +1655,9 @@ func (s *Store) transition(leaseID string, allowed []model.LeaseState, target mo
 		requireEvidence := opts.RequireEvidence || s.requireTerminalEvidence.Load()
 		if replay {
 			if opts.Evidence != nil {
-				if err := validateTransitionEvidence(current, nowMillis, opts.Evidence, false); err != nil {
-					return err
+				stored, hasStored := s.manager.TerminalEvidenceFor(leaseID)
+				if !hasStored || stored != *opts.Evidence {
+					return fmt.Errorf("%w: replay terminal evidence does not match the persisted record", ErrInvalidTerminalEvidence)
 				}
 			}
 			result = current

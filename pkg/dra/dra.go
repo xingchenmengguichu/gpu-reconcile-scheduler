@@ -228,7 +228,8 @@ func normalizePool(pool Pool, existing map[string]Pool) (Pool, error) {
 // claim can be released with Release and then reallocated, or replaced
 // directly by a complete pinned allocation at a newer generation; a stale
 // claim otherwise keeps returning a stale error instead of silently moving
-// devices.
+// devices, and continues to block its device ID from other claims until it is
+// released or replaced.
 //
 // A claim that pins DeviceID, PoolID, and Generation — the shape a driver
 // receives from the scheduler's AllocationResult — is validated against that
@@ -284,6 +285,7 @@ func (a *Allocator) Allocate(claim Claim, nowMillis int64) (Claim, error) {
 		return a.allocatePinned(claim, nowMillis)
 	}
 
+	staleOwners := a.staleDeviceOwners(claim.UID)
 	type candidate struct {
 		pool   string
 		device Device
@@ -295,6 +297,9 @@ func (a *Allocator) Allocate(claim Claim, nowMillis int64) (Claim, error) {
 		}
 		for _, device := range pool.Devices {
 			if !device.Healthy || device.ClaimUID != "" || device.ReadyAtMillis > nowMillis {
+				continue
+			}
+			if _, blocked := staleOwners[device.ID]; blocked {
 				continue
 			}
 			if a.protector.InUse(device.ID) {
@@ -369,6 +374,9 @@ func (a *Allocator) allocatePinned(claim Claim, nowMillis int64) (Claim, error) 
 	if device.ClaimUID != "" {
 		return Claim{}, fmt.Errorf("dra: device %q is already claimed by %q", device.ID, device.ClaimUID)
 	}
+	if owner, blocked := a.staleDeviceOwners(claim.UID)[claim.DeviceID]; blocked {
+		return Claim{}, fmt.Errorf("dra: device %q is already claimed by stale claim %q", device.ID, owner)
+	}
 	if a.protector.InUse(device.ID) {
 		return Claim{}, fmt.Errorf("dra: device %q is protected by an external holder", device.ID)
 	}
@@ -382,9 +390,30 @@ func (a *Allocator) allocatePinned(claim Claim, nowMillis int64) (Claim, error) 
 	return claim, nil
 }
 
+// staleDeviceOwners maps each device ID still occupied by a stale claim to its
+// lexicographically smallest owner UID, ignoring exceptUID. ReplacePool
+// normalizes the new pool without claim ownership markers, so stale claims
+// keep blocking the device they were allocated on until Release or a same-claim
+// re-prepare replaces the record. Device IDs are globally unique device
+// identities in this core, so occupancy is keyed by DeviceID. The caller must
+// hold a.mu.
+func (a *Allocator) staleDeviceOwners(exceptUID string) map[string]string {
+	owners := make(map[string]string)
+	for uid, claim := range a.claims {
+		if uid == exceptUID || claim.State != ClaimStale || claim.DeviceID == "" {
+			continue
+		}
+		if owner, exists := owners[claim.DeviceID]; !exists || uid < owner {
+			owners[claim.DeviceID] = uid
+		}
+	}
+	return owners
+}
+
 // Release frees the claim's device. Allocated and stale claims are released;
 // a stale claim has no live device in the active pool after its pool was
-// replaced, so releasing it only clears the record's stale terminal state and
+// replaced, but it still blocks reuse of its device ID until released.
+// Release clears that stale reservation, returns the device to allocation, and
 // allows the claim UID to be cleaned up or re-prepared. It returns false for an
 // unknown or already-released claim; the state is left unchanged.
 func (a *Allocator) Release(claimUID string) (Claim, bool) {
@@ -410,7 +439,8 @@ func (a *Allocator) Release(claimUID string) (Claim, bool) {
 
 // ReplacePool publishes a new generation for an existing pool and returns the
 // claims that referenced the old generation. Those claims become stale and must
-// be unprepared by the caller.
+// be unprepared by the caller; they continue to block their device IDs from
+// other allocations until released or replaced by a same-claim re-pin.
 func (a *Allocator) ReplacePool(poolID string, pool Pool) ([]Claim, error) {
 	if pool.ID != "" && pool.ID != poolID {
 		return nil, fmt.Errorf("dra: pool ID %q does not match %q", pool.ID, poolID)
