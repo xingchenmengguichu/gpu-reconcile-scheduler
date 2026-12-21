@@ -1,0 +1,5 @@
+arm,reachable_states,transitions,max_depth,c1_unsafe_admit,c2_duplicate_or_resurrected_capacity,c3_premature_release,c5_window_violation,violations_total,verdict
+contract,18792,254352,11,0,0,0,0,0,pass
+mutant_ignore_gate,18792,256560,11,2208,0,0,0,2208,violation_detected
+mutant_ignore_commitments,27792,387552,11,0,360,0,360,720,violation_detected
+mutant_release_without_unprepare,18792,310368,11,0,0,54000,8064,62064,violation_detected

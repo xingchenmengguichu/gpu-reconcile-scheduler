@@ -2,7 +2,7 @@
 
 This page compares mechanisms, not scores. It describes what each upstream project does in its public materials, what this repository adds as a scheduling stage, and what this repository does not claim.
 
-No same-workload benchmark exists in this repository. A feature list is not a benchmark, and a mechanism difference is not a win.
+No same-workload benchmark exists in this repository. A feature list is not a benchmark, and a mechanism difference is not a win. For verified nearest-work definitions and contract differences (including DRA allocation non-reinterpretation and queue-admission work), see [related-work.md](related-work.md).
 
 ## Same-workload status
 

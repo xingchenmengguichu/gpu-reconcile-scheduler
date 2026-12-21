@@ -11,7 +11,7 @@
 
 Kubernetes schedules a GPU from a declared request. The card may already hold memory and compute that the request never sees. A pod that passes the declared check can still fail at startup; a sensitive job can land beside a noisy neighbor; capacity can sit in an occupancy record with no terminal state.
 
-This repository adds one rule to the scheduling loop: compare declared and measured state before the bind. It then gives every occupancy a lease with a terminal state and accounts for fairness over the run rather than at one instant.
+This repository makes a binding-time contract operational: verify the declared request against measured state before the bind (measured gate plus declared feasibility), and give every occupancy an immutable allocation identity with a terminal-state lease. It also includes an opt-in cumulative fairness ledger whose wiring experiment is a documented negative result; it is not part of the default scheduler path or a claimed fairness improvement.
 
 ![The scheduling loop](docs/assets/loop.svg)
 
@@ -34,8 +34,8 @@ The pod waits. When the holder releases, the same pod is admitted. The rest of t
 | Mechanism | Rule | Code |
 |---|---|---|
 | Reconcile before bind | Reject a card when measured free memory minus the margin is below the request, or when the sample is missing or older than the max age | `pkg/reconcile` |
-| Lease every occupancy | Every bind opens a lease; complete, evict, or reclaim moves it to a terminal state and returns the capacity | `pkg/lease`, `pkg/execute` |
-| Account fairness over the run | Allocate from cumulative usage, not from one instant's share | `pkg/ledger` |
+| Lease every occupancy | Every bind opens a lease with immutable allocation/claim/Pod identity and a terminal state; complete, evict, or reclaim moves it once and returns the capacity only after the contract's evidence | `pkg/lease`, `pkg/execute` |
+| Cumulative fairness ledger (opt-in) | Allocate from cumulative usage rather than one instant's share; library/experiment only, with a negative wiring result | `pkg/ledger` |
 
 A hard constraint is checked before a score is used. A stale card is rejected, not guessed. The scorer's memory hard constraint and the gang reservation feasibility path have regression tests (G-17, G-18).
 
@@ -138,11 +138,42 @@ what the shipped command prints.
 
 Each evidence page states the setup, the result, and the boundary. Read [evidence/README.md](evidence/README.md) before repeating a number.
 
-## What is actually new
+## What the contribution is — and what is not new
 
-1. **Reconciliation is an admission rule, not a metric.** The gate reads measured free memory, subtracts a margin, checks the sample age, and rejects before bind. A declared fit is not a fit. (`pkg/reconcile`)
-2. **Occupancy is a contract with a terminal state.** A lease has an owner, a placement, a start time, and exactly one exit. Reclaim returns capacity in the same operation, so an expired lease cannot keep holding memory. (`pkg/lease`, `pkg/execute`)
-3. **Fairness is accounted over the run.** The cumulative ledger removes the reset that an instantaneous share gives a tenant that waits. (`pkg/ledger`)
+Nearest work already recognizes adjacent problems: No Capacity Resurrection
+(arXiv:2612.26410) defines allocation non-reinterpretation and information-loss
+monotonicity for Kubernetes DRA, while duration-aware GPU-time accounting and
+learning-augmented Kueue admission are active directions. This repository does
+not claim to be first to identify a declared-measured or accounting gap, and it
+does not claim a new scheduling algorithm or upstream win. See
+[related work and contract comparison](docs/comparisons/related-work.md) and the
+[formal contract](docs/architecture/formal-contract.md).
+
+1. **Binding-time reconciliation contract, not a metric.** The gate rejects
+   stale/future/missing measured samples and measured shortfall below the
+   request plus margin before bind, and a score cannot override the hard
+   constraint. An optional declared-freshness check and an opt-in cross-channel
+   trust library exist, but the default gate reads the measured channel and
+   feasibility checks the declared channel; when no allocator declared view is
+   configured the gap is structurally zero. (`pkg/reconcile`, `pkg/feasibility`)
+2. **Occupancy is an immutable contract with a terminal state.** A five-state
+   lease carries stable allocation/claim/Pod identity, is not timer-reclaimed
+   while active on an exact device, and is released once; active cancellation,
+   eviction, quarantine, and recovery require Pod-gone/unprepare evidence
+   before rebind. Reservation windows, hold commitments, and hard ends use the
+   same conservative occupancy model. (`pkg/lease`, `pkg/execute`,
+   `pkg/placement`, `pkg/reservation`, `pkg/preempt`)
+3. **A reproducible contract reference implementation.** The contribution is
+   the conjunction of the gate and the occupancy contract in one reference
+   implementation with proof sketches, a bounded executable model, deterministic
+   local experiments, and explicit proof/real-environment boundaries — not a
+   theorem-proved system, production scheduler, or fleet measurement. New
+   pre-registered offline evidence and negative results are in
+   [contract-model.md](evidence/contract-model.md),
+   [gap-sweep.md](evidence/gap-sweep.md),
+   [recovery-comparison.md](evidence/recovery-comparison.md),
+   [gate-sensitivity.md](evidence/gate-sensitivity.md), and
+   [reservation-ablation.md](evidence/reservation-ablation.md).
 
 The core vocabulary follows Kubernetes scheduling. The HTTP decision service
 exposes two surfaces: a card-based protocol for a controller that already knows
@@ -150,9 +181,10 @@ the cards, and the standard kube-scheduler extender protocol under `/extender`
 for an upstream scheduler. The tagged framework adapter implements PreFilter,
 Filter, Score, Reserve, PreBind, Unreserve, and Bind over an injected
 CardSource; it is tested in CI but has no real kube-scheduler cluster run or
-device enforcement. The extender does not choose or attach a device. The seven-stage split is this
-project's structure; the contribution is the reconciliation gate and the
-occupancy contract, not a new scheduling algorithm.
+device enforcement. The extender does not choose or attach a device. The
+seven-stage split is this project's structure; the contribution is the
+formalized gate and occupancy contract with an honest local evidence boundary,
+not a new scheduling algorithm.
 
 ## Status
 

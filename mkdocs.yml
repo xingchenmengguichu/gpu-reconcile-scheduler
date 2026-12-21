@@ -54,6 +54,7 @@ nav:
       - "End-to-end flow audit": docs/architecture/end-to-end-flow.md
       - "Experiment methodology": docs/architecture/experiment-methodology.md
       - "First principles": docs/architecture/first-principles.md
+      - "Formal contract": docs/architecture/formal-contract.md
       - "Mathematical model of the active core": docs/architecture/math-model.md
       - "Active negative results ledger": docs/architecture/negative-results.md
       - "Architecture overview": docs/architecture/overview.md
@@ -69,6 +70,7 @@ nav:
       - "Algorithm and mechanism index": docs/research/algorithm-catalog.md
   - Comparisons:
       - "Capability matrix": docs/comparisons/capability-matrix.md
+      - "Related work and contract comparison": docs/comparisons/related-work.md
       - "Upstream comparison": docs/comparisons/upstream.md
   - Operations:
       - "Alerting": docs/operations/alerting.md
@@ -130,6 +132,7 @@ nav:
           - "0016: DRA exact-selector preallocation, driver adoption, and Flow v2": docs/adr/0016-dra-exact-selector-preallocation-and-flow-v2.md
           - "0017: Allocation identity, reconciling runtime controller, and conservative occupancy": docs/adr/0017-allocation-identity-runtime-controller-and-occupancy.md
           - "0018: Lifecycle recovery, deployment hardening, and device-provider preparation": docs/adr/0018-lifecycle-recovery-deploy-hardening-and-provider-prep.md
+          - "0019: Formal-contract positioning, verified related work, and offline evidence scope": docs/adr/0019-formal-contract-positioning-and-evidence-scope.md
           - "Architecture decisions": docs/adr/README.md
           - "NNNN: Short decision title": docs/adr/template.md
   - Evidence:
@@ -139,6 +142,7 @@ nav:
       - "Claim boundaries": evidence/boundaries.md
       - "Collector push": evidence/collector-push.md
       - "Comparison matrix: declared, gate, and scored paths": evidence/comparison-matrix.md
+      - "Contract model: bounded transition system and negative controls": evidence/contract-model.md
       - "Dense capacity": evidence/dense-capacity.md
       - "Dense edge packing": evidence/dense-packing.md
       - "Dense sensitivity": evidence/dense-sensitivity.md
@@ -147,6 +151,9 @@ nav:
       - "etcd transactional lease backend — local evidence": evidence/etcd-ha.md
       - "Eviction API kind smoke": evidence/eviction-kind.md
       - "Local full-flow closure": evidence/full-flow-local.md
+      - "Declared-measured gap sweep": evidence/gap-sweep.md
+      - "Gate sensitivity: staleness, declared freshness, and scoring weights": evidence/gate-sensitivity.md
+      - "Reservation ablation: backfill, hold window, duration, and load": evidence/reservation-ablation.md
       - "Reservation controller and notification local evidence": evidence/reservation-controller-local.md
       - "Reservation runtime identity and claim binding": evidence/reservation-runtime-local.md
       - "Cumulative fairness ledger": evidence/governance-ledger.md
@@ -158,6 +165,7 @@ nav:
       - "Real single-card gap anchor": evidence/real-gap-anchor.md
       - "Real single-card re-measurement": evidence/real-gap-remeasurement.md
       - "Pre-bind reconciliation gate": evidence/reconcile-gate.md
+      - "Recovery comparison: pre-bind reconciliation and post-hoc reclaim": evidence/recovery-comparison.md
       - "Scale 10k: decision latency and sustained admission": evidence/scale-10k.md
       - "Small-pod anchor: per-process cost of many small tenants": evidence/small-pod-anchor.md
       - "Telemetry noise: margin trade-off": evidence/telemetry-noise.md

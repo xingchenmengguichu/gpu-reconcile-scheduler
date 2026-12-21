@@ -32,6 +32,7 @@
 - [`docs/adr/0016-dra-exact-selector-preallocation-and-flow-v2.md`](adr/0016-dra-exact-selector-preallocation-and-flow-v2.md)
 - [`docs/adr/0017-allocation-identity-runtime-controller-and-occupancy.md`](adr/0017-allocation-identity-runtime-controller-and-occupancy.md)
 - [`docs/adr/0018-lifecycle-recovery-deploy-hardening-and-provider-prep.md`](adr/0018-lifecycle-recovery-deploy-hardening-and-provider-prep.md)
+- [`docs/adr/0019-formal-contract-positioning-and-evidence-scope.md`](adr/0019-formal-contract-positioning-and-evidence-scope.md)
 - [`docs/adr/README.md`](adr/README.md)
 - [`docs/adr/template.md`](adr/template.md)
 
@@ -45,6 +46,7 @@
 - [`docs/architecture/end-to-end-flow.md`](architecture/end-to-end-flow.md)
 - [`docs/architecture/experiment-methodology.md`](architecture/experiment-methodology.md)
 - [`docs/architecture/first-principles.md`](architecture/first-principles.md)
+- [`docs/architecture/formal-contract.md`](architecture/formal-contract.md)
 - [`docs/architecture/math-model.md`](architecture/math-model.md)
 - [`docs/architecture/negative-results.md`](architecture/negative-results.md)
 - [`docs/architecture/overview.md`](architecture/overview.md)
@@ -58,6 +60,7 @@
 ### docs/comparisons
 
 - [`docs/comparisons/capability-matrix.md`](comparisons/capability-matrix.md)
+- [`docs/comparisons/related-work.md`](comparisons/related-work.md)
 - [`docs/comparisons/upstream.md`](comparisons/upstream.md)
 
 ### docs/contributing
@@ -127,6 +130,7 @@
 - [`evidence/boundaries.md`](../evidence/boundaries.md)
 - [`evidence/collector-push.md`](../evidence/collector-push.md)
 - [`evidence/comparison-matrix.md`](../evidence/comparison-matrix.md)
+- [`evidence/contract-model.md`](../evidence/contract-model.md)
 - [`evidence/dense-capacity.md`](../evidence/dense-capacity.md)
 - [`evidence/dense-packing.md`](../evidence/dense-packing.md)
 - [`evidence/dense-sensitivity.md`](../evidence/dense-sensitivity.md)
@@ -135,6 +139,9 @@
 - [`evidence/etcd-ha.md`](../evidence/etcd-ha.md)
 - [`evidence/eviction-kind.md`](../evidence/eviction-kind.md)
 - [`evidence/full-flow-local.md`](../evidence/full-flow-local.md)
+- [`evidence/gap-sweep.md`](../evidence/gap-sweep.md)
+- [`evidence/gate-sensitivity.md`](../evidence/gate-sensitivity.md)
+- [`evidence/reservation-ablation.md`](../evidence/reservation-ablation.md)
 - [`evidence/reservation-controller-local.md`](../evidence/reservation-controller-local.md)
 - [`evidence/reservation-runtime-local.md`](../evidence/reservation-runtime-local.md)
 - [`evidence/governance-ledger.md`](../evidence/governance-ledger.md)
@@ -147,6 +154,7 @@
 - [`evidence/real-gap-anchor.md`](../evidence/real-gap-anchor.md)
 - [`evidence/real-gap-remeasurement.md`](../evidence/real-gap-remeasurement.md)
 - [`evidence/reconcile-gate.md`](../evidence/reconcile-gate.md)
+- [`evidence/recovery-comparison.md`](../evidence/recovery-comparison.md)
 - [`evidence/scale-10k.md`](../evidence/scale-10k.md)
 - [`evidence/small-pod-anchor.md`](../evidence/small-pod-anchor.md)
 - [`evidence/telemetry-noise.md`](../evidence/telemetry-noise.md)
@@ -158,9 +166,12 @@
 - `experiments/admission-load/README.md`
 - `experiments/admission-restart/README.md`
 - `experiments/comparison-matrix/README.md`
+- `experiments/contract-model/README.md`
 - `experiments/dense-capacity/README.md`
 - `experiments/dense-sensitivity/README.md`
 - `experiments/eviction-smoke/README.md`
+- `experiments/gap-sweep/README.md`
+- `experiments/gate-sensitivity/README.md`
 - `experiments/governance-ledger/README.md`
 - `experiments/interference-placement/README.md`
 - `experiments/k3s-gpu-smoke/README.md`
@@ -168,6 +179,8 @@
 - `experiments/ledger-wiring/README.md`
 - `experiments/real-gap-anchor/README.md`
 - `experiments/reconcile-gate/README.md`
+- `experiments/recovery-comparison/README.md`
+- `experiments/reservation-ablation/README.md`
 - `experiments/scale-10k/README.md`
 - `experiments/shadow-policy/README.md`
 - `experiments/small-pod-anchor/README.md`

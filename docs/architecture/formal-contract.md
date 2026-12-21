@@ -1,0 +1,424 @@
+# Formal contract for reconciliation-first admission and terminal occupancy
+
+> Status: formal model and proof sketches; last updated: 2026-12-21.
+>
+> This document is the authoritative formal specification for the contract this
+> repository exercises. It is a **proof sketch and executable-model** artifact,
+> not a machine-checked proof and not a claim about real clusters, real
+> GPUs/MIG, or production readiness. Code mappings identify where each
+> assumption is enforced or tested.
+
+## 1. Scope, problem statement, and claim
+
+A GPU card \(c\) has fixed capacity \(C_c = (S_c, M_c)\): slice count \(S_c\)
+and memory \(M_c\). Two views exist:
+
+- **Declared view** \(D_c\): allocator-reported free memory (and used slices
+  \(u_c\)); optional `DeclaredSampledAtMillis` records when it was observed.
+- **Measured view** \((R_c, t_c, z_c)\): measured free memory \(R_c\), sample
+  timestamp \(t_c\), and stale indicator \(z_c\).
+
+The **declared-measured gap** is \(D_c - R_c\). It is non-zero because of
+undeclared holders, stale telemetry, quantization, or runtime drift. If no
+declared view is supplied, the collector sets \(D_c = R_c\) and \(u_c = 0\);
+the gap is then structurally zero and is not independent evidence
+(`pkg/telemetry/telemetry.go`, `docs/architecture/math-model.md`). Likewise,
+when the measured sample is older than the scheduling clock \(t\), or the card
+is marked stale, the declared view does not become fresh by fallback.
+
+**Problem.** A binding decision is sound only when the scheduler's authoritative
+occupancy matches the device at bind time and the resulting occupancy has an
+identity that later events cannot silently reinterpret. Two failure classes
+motivate the contract:
+
+1. **Pre-bind gap / stale view:** the scheduler binds a request to a card whose
+   measured free capacity cannot satisfy it (or whose sample is stale/future).
+2. **Occupancy without a terminal contract:** a placed workload is accounted for
+   without an immutable allocation identity or terminal transition, so snapshot
+   updates, restarts, or late cleanup can double-count, resurrect, or leak
+   capacity.
+
+**Contribution claim (narrow).** Related work already identifies accounting-gap
+and allocation-reinterpretation problems (`docs/comparisons/related-work.md`).
+This repository's formal increment is the **conjunction** of:
+
+- a **binding-time declared/measured consistency gate** (with freshness,
+  margin, and fail-closed checks) that no score can override, and
+- an **immutable allocation and terminal-occupancy lease contract** for the
+  same occupancy, including reservation windows, hard ends, cancellation, and
+  recovery,
+- closed in a reference implementation whose assumptions and limits are
+  explicit.
+
+The default gate checks the measured channel; the declared channel is checked
+by feasibility. An opt-in declared freshness check exists; the opt-in
+`pkg/trust` cross-channel consistency library is not part of the default gate.
+
+## 2. System model
+
+A system state is
+\[
+  \Sigma = (t,\; \mathcal{C},\; \text{snap},\; \mathcal{P},\; \mathcal{L},\; \mathcal{Q},\; \mathcal{A})
+\]
+where:
+
+- \(t \in \mathbb{Z}_{\ge 0}\) is the scheduler clock.
+- \(\mathcal{C}\) maps card ID \(c\) to static identity/capacity
+  \((S_c,M_c,\text{node},\text{uuid},\text{pci},\text{form})\); card identity
+  fields are immutable once published.
+- `snap` holds, per card, the last measured sample \((R_c, t_c, z_c)\), the
+  declared view \((D_c, u_c, t^D_c)\), and derived metadata.
+- \(\mathcal{P}\) is the set of requests/pods \(p=(id, s_p, m_p, d_p, \text{priority}, \text{deadline}, \text{tenant})\).
+- \(\mathcal{L}\) is the set of leases (pending or active live; released,
+  expired, or failed terminal). A lease record carries:
+  - immutable identity: `id`, `pod_id`, `pod_uid`, `placement.node`,
+    `placement.card_id`, optional `device_id`, `partition_id`,
+    `allocation_id`, `claim_id`, `claim_uid`, `source`;
+  - capacity commitment: `slices`, `memory_mib`;
+  - time fields: `start_millis`, `scheduled_start_millis`,
+    `scheduled_end_millis`, `hard_end_millis`, `duration_millis`,
+    `activation_millis`, `end_millis`;
+  - state in \(\{pending, active, released, expired, failed\}\).
+- \(\mathcal{Q}\) is reservation/queue state: requests, planned bookings,
+  commitments, outbox messages. A reservation booking has scheduled
+  `[start, end)` and a hold interval beginning at `hold_start`.
+- \(\mathcal{A}\) is DRA binding state: exact devices/partitions, claims,
+  Pods, allocation annotations, and driver prepared/quarantined records.
+
+### 2.1 Assumptions
+
+The contract is conditional on these assumptions; violations are outside the
+guarantee and called out in §5.
+
+- **A1 Authority.** Admission's single-writer store is the lease authority for
+  a card set. Same-host file writers use advisory locks and revision checks;
+  opt-in etcd mode adds term/fencing. Multi-host HA/fencing is outside this
+  model and not claimed.
+- **A2 Clock.** Scheduler-observed timestamps are non-negative and monotonic
+  per writer; future samples are rejected. Clock regression across processes is
+  rejected by the file/etcd guards where implemented.
+- **A3 Measurement semantics.** \(R_c\) is the measured free memory at sample
+  time \(t_c\). The gate bounds safety relative to that measurement; adversarial
+  sensor forgery, collusion, or uncompromised-host assumptions are outside
+  scope. Quantization/noise is analyzed in §4 and the noise experiment.
+- **A4 Progress.** Conditional liveness additionally assumes the controller
+  reconciles, the Pod becomes schedulable when capacity allows, kubelet reports
+  terminal/unprepare events, and no permanent crash/partition. No progress is
+  assumed for safety properties: missing evidence leaves capacity held.
+- **A5 Exact device identity.** Device mapping/selector attributes are honest,
+  validated, and disjoint between DRA-owned and lease-owned cards through the
+  static ownership contract. The DRA allocator and admission lease authority
+  are not claimed to share one atomic occupancy database.
+- **A6 External honesty.** Workloads/containers outside the tracked lease and
+  telemetry path are visible only through measured telemetry; if they are
+  hidden from both channels, the model cannot detect them.
+
+### 2.2 Transition classes
+
+The following events define the transition rules relevant to the contract:
+
+- `SnapshotUpdate(c, sample, declared)`: replaces telemetry/declared values; it
+  never mutates lease identity, terminal states, or committed allocations.
+- `Admit(p, c, now)`: pure gate/feasibility/score decision; may produce no state
+  change, or reserve/create a pending lease in the authority store.
+- `Reserve(p, c, window)`: creates a pending lease with immutable identity and
+  capacity; exact-device/partition conflicts and capacity are checked under the
+  store writer lock.
+- `Bind/Activate(p, c, claim, pod)`: validates identities and committed window,
+  writes immutable claim/Pod UIDs, and moves the lease `pending → active`.
+- `Complete/Abort/Unprepare/Reclaim`: guarded transitions into terminal states;
+  capacity is returned only by the executor/authority once per terminal lease.
+- `Hold/Reservation`: creates a pending lease at `hold_start` and a commitment
+  `[hold_start, end)`, or rejects/replans; `Cancel` completes after Pod-gone
+  and unprepare evidence.
+- `Restart/Restore`: reconstructs stores from durable records after validation;
+  terminal states are absorbing and invalid records fail closed.
+- `Preempt/Evict`: revalidates victims and recomputes capacity before eviction;
+  the eviction lifecycle requires both Pod-gone and device-release evidence
+  before rebind (`pkg/preempt/lifecycle.go`).
+
+## 3. Predicates and code mapping
+
+Let \(\mu\ge 0\) be `Gate.MarginMiB`, \(A\) `Gate.MaxAgeMillis` (0 disables age
+check), \(A_D\) `Gate.DeclaredMaxAgeMillis` (0 disables the opt-in declared
+freshness check), and \(t\) the decision clock.
+
+### 3.1 Freshness and gate
+
+Measured freshness:
+\[
+  \mathrm{Fresh}_t(c) \iff
+  \neg z_c \;\land\; \neg(t>0 \land t_c>t) \;\land\;
+  \bigl(A=0 \lor (t>0 \land t_c>0 \land t-t_c\le A)\bigr).
+\]
+
+Declared freshness (opt-in; true by default when \(A_D=0\)):
+\[
+  \mathrm{DeclFresh}_t(c) \iff
+  A_D=0 \;\lor\;
+  \bigl(t>0 \land t^D_c>0 \land t^D_c\le t \land t-t^D_c\le A_D\bigr).
+\]
+
+Gate:
+\[
+  G_t(p,c) \iff
+  \mathrm{Fresh}_t(c) \;\land\; \mathrm{DeclFresh}_t(c)
+  \;\land\; R_c - \mu \ge m_p.
+\]
+`Gate.Check` rejects negative requests/margin as `invalid_request`, rejects
+stale/future measured samples as `stale_telemetry`, rejects stale/future/missing
+declared samples as `declared_stale` when `DeclaredMaxAgeMillis > 0`, and
+rejects measured shortfall as `measured_shortfall`
+(`pkg/reconcile/reconcile.go`). `Disabled` bypasses the gate as an explicit
+operator override and is not part of the default contract.
+
+### 3.2 Feasibility, score, and admission
+
+\[
+  F(p,c) \iff
+  \neg z_c \;\land\; s_p \le S_c-u_c \;\land\; m_p \le D_c.
+\]
+With opt-in strict form policy, `whole`/`vgpu` additionally require an empty
+positive-capacity card and the pod reserving all slices
+(`pkg/feasibility/feasibility.go`).
+
+`Score(p,c)` is a bounded weighted heuristic over interference, declared-
+measured gap, and packing (`pkg/scoring/scoring.go`). It is a policy ranking,
+not a calibrated utility; infeasible cards score 0 and cannot override
+`G ∧ F` in placement (`pkg/placement/planner.go`, `pkg/admission/handler.go`).
+
+Exact-device binding predicate \(E(p,c,d)\) requires matching driver/type/node/
+device/card and optional partition selector attributes, allocation/claim UID
+identity, and Pod UID binding where managed; driver adoption checks the same
+identity and fails closed on mismatch/quarantine
+(`plugins/kube-scheduler/claim`, `plugins/dra-driver/internal/driver`). This is
+an implementation-validated identity check over a static ownership contract,
+not a proof of hardware isolation.
+
+### 3.3 Lease and window predicates
+
+- A lease is **live** iff state ∈ \(\{pending, active\}\);
+  **terminal** iff state ∈ \(\{released, expired, failed\}\).
+- `IdentityCompatible(l, bind)` requires matching allocation/claim/Pod UIDs and
+  exact placement/device/partition fields when present; rebinding a different
+  live lease to the same claim UID is rejected.
+- For a lease \(l\), its effective occupancy interval is:
+  - active: from activation/start through `hard_end_millis` only if explicitly
+    set; otherwise unbounded until observed terminal (never auto-freed from a
+    planned end);
+  - pending reservation: from lease start/hold through `scheduled_end_millis`;
+  - other pending: start + duration when known; unknown duration has no
+    automatic release event (`pkg/placement/window.go:leaseWindow`).
+- `PlanWindows` evaluates windows over a capacity timeline built from effective
+  card capacity minus margin, live leases, and commitments; a planned booking
+  is committed from `hold_start = max(now, start - holdBefore)` through `end`.
+  `DisableBackfill` shifts the search after existing end times; default
+  earliest-fit can fill earlier gaps. The planner is greedy/earliest-start with
+  deterministic priority/deadline/arrival/ID ordering, not an optimal solver.
+
+## 4. Contract properties and proof sketches
+
+The following properties are the contract. Proof sketches are informal and
+assume A1–A6; they are complemented by the bounded executable model in
+`experiments/contract-model` and property tests on production predicates.
+
+### C1 — Binding-time safety
+
+**Statement.** Every admissibility/bind decision that passes the default path
+satisfies \(G_t(p,c) \land F(p,c)\), plus exact-device/lease checks when those
+paths are used. Therefore, under A3 and \(\mu\ge 0\), if a bind is admitted at
+\(t\) then \(R_c \ge m_p\) (the fresh measured free memory can satisfy the
+request); if `DeclaredMaxAgeMillis>0` then \(\mathrm{DeclFresh}_t(c)\) also
+holds. A score never admits a card rejected by \(G\) or \(F\).
+
+**Proof sketch.** By cases over the transition initiating admission:
+- Admission `CheckAt` evaluates `Gate.Check` and feasibility against the
+  authoritative snapshot before reserving capacity under the store lock; a
+  rejection returns a decision with no bind.
+- Placement `Decide`/`PlanWindows` filters by gate and feasibility before
+  scoring/ranking; infeasible/failed cards are excluded or score 0.
+- From \(G_t(p,c)\), \(R_c-\mu\ge m_p\); with \(\mu\ge0\), \(R_c\ge m_p\).
+  `Fresh` excludes stale/future samples; the opt-in declared condition excludes
+  missing/stale/future declared timestamps.
+- Exact-device bind adds the identity/conflict predicate checked under the
+  writer lock; conflicts return conflict without committing capacity.
+- The `Disabled` override, `pkg/trust` opt-in, and adversarial sensor errors are
+  excluded; if A3 fails, admission safety is relative to the reported \(R_c\),
+  not true hardware free memory.
+
+**Limit.** The gate protects the decision using the sample at decision time
+\(t\). A future reservation is planned against the current snapshot and
+timeline; future telemetry evolution/noise is not predicted (see C5).
+
+### C2 — Allocation non-reinterpretation (no capacity resurrection)
+
+**Statement.** Once a lease/allocation is committed, (i) its identity
+(allocation/claim/Pod UIDs, device/partition, source) cannot be changed to a
+different allocation by a snapshot/inventory update or replay; (ii) a snapshot
+or inventory change cannot free capacity committed to a live lease in effective
+accounting; (iii) a terminal lease cannot be resurrected by restore or replay;
+(iv) for mapped exact devices, at most one live claim/lease holds a
+(card, partition/device) under the authority lock.
+
+**Proof sketch.** By induction over transitions:
+- `SnapshotUpdate` modifies only telemetry/declared values. Effective-card
+  accounting subtracts commitments and bounds free capacity by committed live
+  lease resources, so a newer sample cannot make committed capacity appear
+  free (`pkg/lease/cards.go`). New capacity from a sample may appear only
+  outside commitments.
+- `Reserve`/`Bind` validate immutable fields; binding different UIDs/leases to
+  the same claim/Pod fails conflict; replay by the same request/allocation is
+  idempotent (`pkg/admission`, `pkg/lease/journal.go`). The store reloads under
+  its lock/revision guard before mutation, preventing a stale writer from
+  re-admitting saved capacity.
+- `Restore` rejects invalid/terminal-shape records; terminal states are
+  absorbing; `Executor`/journal guards return capacity at most once
+  (`pkg/lease/lease.go`, `pkg/lease/journal.go`, `pkg/execute/execute.go`).
+- DRA pool generation changes invalidate prepared claims against the old
+  generation; stale/mismatched claims are not revived by refresh and require
+  unprepare (`pkg/dra/dra.go`, driver publisher/recovery).
+- Exact-device conflict checks under the writer lock reject duplicate live
+  exact leases; cross-authority DRA/lease coexistence relies on A5's static
+  ownership contract rather than one shared atomic store.
+
+**Limit.** External kubelet/DRA object state and malicious actors are outside
+the model; opt-in etcd multi-replica behavior is covered only by its own local
+fault tests, not a HA proof.
+
+### C3 — Terminal occupancy and conservation
+
+**Statement.** Each lease is in exactly one of five states. A live lease
+transitions to at most one terminal state; terminal leases never transition
+again. Capacity is returned exactly once per terminal release. Active
+exact-device leases and pending preallocated leases are not removed by idle
+timer reclaim. An active workload is not released or delegated to a new
+workload until Pod termination and unprepare/device-release evidence is
+observed; missing evidence fails closed.
+
+**Proof sketch.** State transitions in `pkg/lease` and `pkg/lease/journal.go`
+check current state and terminal absorption under the store lock; `Claim`/
+`Executor.Reclaim` act on each lease once and roll back directory capacity if
+lease creation fails. `Reclaim` skips active exact-device and preallocated
+pending leases. Reservation controller lifecycle observes Pod phase/UID and
+cancels active work by deleting the Pod and waiting until the lease terminal /
+unprepare evidence before deleting the claim or marking cancelled; terminal
+lease plus live Pod fails closed (`plugins/kube-scheduler/cmd/reservation-controller/lifecycle.go`).
+The eviction lifecycle requires both `pod_gone` and `device_released` before
+`released`/rebind (`pkg/preempt/lifecycle.go`). Quarantined driver claims keep
+their device blocked until unprepare clears quarantine
+(`plugins/dra-driver/internal/driver`).
+
+**Limit.** "Exactly once" assumes single-writer/journal semantics (A1) and
+correct external completion; crash timing between external actions is handled
+by idempotent allocation IDs but not proven for arbitrary storage failures.
+
+### C4 — Conditional liveness / progress
+
+**Statement.** Under A2/A3/A4, finite pending work, and sustained fresh
+telemetry/capacity, a planned reservation is eventually held, activated, or
+explicitly rejected: a held pending lease activates after the scheduled start
+once its managed Pod is scheduled/ready; a missing or unscheduled Pod times out
+within `PodStartTimeout` and returns the booking to planning with its pending
+lease/claim released; active cancellation completes after unprepare; a plan
+that cannot fit within the horizon is rejected. No starvation-freedom,
+fairness-under-contention, HA failover, or bounded-wait guarantee is claimed.
+
+**Proof sketch.** The controller runs an explicit reconcile pass: due holds
+acquire pending leases; the lifecycle activates only after NodeReady and Pod
+observation; timeout paths stop the Pod, delete claims, unreserve pending
+leases, and reset to planned; terminal sync removes claims only after terminal
+evidence. Each condition either advances one bounded transition or emits an
+explicit rejection; repeated ticks with A4 progress terminate the booking under
+the stated fairness assumptions. Liveness is conditional because a stuck
+kubelet, stale telemetry, permanent capacity shortfall, or scheduling
+starvation can legitimately keep a request pending indefinitely.
+
+**Limit.** No scheduler starvation/priority aging guarantee; no multi-replica
+queue HA liveness; no real-cluster progress measurement.
+
+### C5 — Reservation and time-window semantics
+
+**Statement.** Reservation intervals are half-open \([start,end)\). A held
+booking creates a pending lease at hold time and occupies capacity from its
+lease start/hold through its scheduled end; a planned booking commits from
+`hold_start` through end. An active lease is not freed at a planned end unless
+an explicit `hard_end_millis` bounds it; unknown-duration leases contribute no
+release event. Backfill may schedule into earlier gaps before commitments; it
+is a deterministic greedy heuristic with no optimality or makespan guarantee.
+In `PlanWindows`, gate/feasibility are evaluated on the current snapshot at
+`now` (with hypothetical empty-card capacity for the precheck) and the margin
+is applied to the current measured reading; fresh telemetry at future start is
+not predicted.
+
+**Proof sketch.** The timeline base derives from effective card capacity minus
+margin, adds live lease/commitment end events, and subtracts active
+commitments; `leaseWindow` conservatively returns an unbounded end for active
+leases without hard end and unknown-duration live leases. `earliest` searches
+only intervals where slices/memory fit and returns the earliest feasible start;
+commitments are added from `HoldStartMillis` after each accepted booking.
+By construction, planned/committed windows do not overlap live commitments or
+capacity on the same card/device. The greedy order can miss a globally better
+packing; this is documented and not claimed as optimal.
+
+**Known planning limit (recorded in `experiments/reservation-ablation`).** A
+later booking's own pre-start hold interval `[hold_start, start)` is computed
+after its execution window is selected and is not re-checked for disjointness
+against earlier bookings' execution windows. A planned window is therefore an
+estimate until hold acquisition; the controller/runtime rejects or replans a
+hold that conflicts with live occupancy. The deterministic ablation asserts
+execution-window capacity/overlap invariants and records this hold-interval
+case as an explicit boundary rather than a proved property.
+
+### Fairness boundary (not part of C1–C5)
+
+`pkg/ledger` computes cumulative allocation deficit and deviation over
+count-based or active-memory occupancy metrics; it is an opt-in mechanism, not
+wired into the default scheduling path. The `ledger-wiring` experiment did not
+support its fairness hypothesis (tight-load active-occupancy deviation was
+worse than FIFO: 10.714 pp vs 5.681 pp). This contract therefore makes **no**
+duration-aware GPU-time accounting or fairness improvement claim; duration
+accounting remains a separate mechanism (`docs/comparisons/related-work.md`).
+
+## 5. Failure modes and explicit non-claims
+
+- **Bounded noise:** If \(|R_c - R_c^\star| \le \varepsilon\), the gate is safe
+  for cards with \(R_c^\star \ge m_p + \mu + \varepsilon\) only under the
+  assumed bound; margin \(\mu\) trades false rejects for false admits. The
+  measured-noise experiment quantifies this on one synthetic distribution; it
+  is not real-telemetry validation.
+- **Forged/colluding channels:** a privileged node or colluding sources can
+  pass `Gate`; `pkg/trust` is opt-in and not called by default.
+- **Declared fallback:** without an allocator-supplied declared view,
+  \(D_c=R_c\), \(u_c=0\); gap/feasibility and the opt-in declared-freshness
+  check are vacuous/disabled unless declared data is actually present.
+- **Future windows:** current freshness does not predict telemetry at future
+  start; reservation planning is an estimate until hold creation and later
+  activation checks.
+- **External systems:** no claim about real kubelet/DRA device isolation, MIG,
+  NVIDIA CDI, real GPU failure/OOM, multi-node networking, HA leader election,
+  or upstream scheduling performance.
+- **Formal verification:** properties above are proof sketches plus deterministic
+  executable checks/tests; no Coq/Lean/TLA+ machine-checked proof is claimed.
+
+## 6. Executable checks and mapping
+
+| Property | Implementation surface | Existing/new checks |
+|---|---|---|
+| C1 gate/feasibility safety, freshness, monotonicity | `pkg/reconcile`, `pkg/feasibility`, `pkg/placement`, `pkg/admission` | `pkg/reconcile/*_test.go`, `pkg/feasibility/feasibility_test.go`, `pkg/placement/planner_test.go`, admission commit tests |
+| C2 non-reinterpretation / exact binding | `pkg/lease`, `pkg/admission`, `pkg/dra`, `plugins/kube-scheduler/claim`, `plugins/dra-driver/internal/driver` | lease restore/idempotency tests, device conflict tests, driver lease contract tests |
+| C3 terminal/conservation/unprepare | `pkg/lease`, `pkg/execute`, `pkg/preempt/lifecycle.go`, `plugins/kube-scheduler/cmd/reservation-controller/lifecycle.go`, driver recovery/state | `pkg/preempt/lifecycle_test.go`, reservation-controller runtime tests, driver quarantine tests |
+| C4 conditional liveness/timeout | reservation controller, admission reclaim loop, leaseagent | reservation-controller timeout/cancel/recovery tests; local flow |
+| C5 windows/backfill | `pkg/placement/window.go`, `pkg/reservation` | `window_invariants_test.go`, `window_test.go`, `reservation/*_test.go` |
+| Abstract bounded model | `experiments/contract-model` | exhaustive bounded state exploration + invariant counters: contract arm 0 violations across 18,792 states / 254,352 transitions; constructed mutants detect 2,208 unsafe admits, 360 duplicate-or-resurrected-capacity, 54,000 premature releases (`evidence/contract-model.md`) |
+
+## 7. Related-work delta
+
+See [related-work.md](../comparisons/related-work.md). In one line: the problem
+of declared/measured or committed/mutable accounting gaps is already recognized
+(No Capacity Resurrection defines allocation non-reinterpretation and
+information-loss monotonicity; adjacent work addresses duration-aware GPU-time
+accounting and Kueue admission ordering). This work's defensible claim is the
+explicit **binding-time gate + immutable allocation/lease terminal contract +
+reservation-window reference implementation**, with local deterministic
+evidence and explicit proof-sketch limits. It does not claim to be first to
+identify the gap or to outperform upstream schedulers.

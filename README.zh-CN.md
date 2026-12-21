@@ -11,7 +11,7 @@
 
 Kubernetes 按声明请求调度 GPU。卡上可能已有请求看不见的显存和算力占用。声明能过的 Pod，启动时仍可能失败；敏感任务可能落在吵闹邻居旁边；容量可能被一条没有终态的占用记录占着。
 
-这个仓库给调度闭环加了一条规则：绑定前比较声明与实测。它让每次占用都有带终态的租约，并按整个运行周期而不是某一瞬间计算公平。
+这个仓库把一条绑定前契约做成可执行机制：绑定前同时核验声明请求与实测状态（实测门控 + 声明可行性），并给每次占用不可变的 allocation 身份和带终态的租约。仓库还包含一个 opt-in 的累计公平账本，其接入实验是已记录的负面结果；它不在默认调度路径中，也不作为已证实的公平性收益来声明。
 
 ![调度闭环](docs/assets/loop.zh-CN.svg)
 
@@ -34,8 +34,8 @@ Pod 等待。占用释放后，同一个 Pod 被接纳。闭环的其余部分�
 | 机制 | 规则 | 代码 |
 |---|---|---|
 | 绑定前对账 | 实测空闲减余量低于请求，或样本缺失/超过最大年龄，就拒绝这张卡 | `pkg/reconcile` |
-| 每次占用都有租约 | 每次绑定开一条租约；完成、驱逐或回收把它移到终态并归还容量 | `pkg/lease`、`pkg/execute` |
-| 公平按运行周期记账 | 按累计使用分配，而不是按某一瞬间的份额 | `pkg/ledger` |
+| 每次占用都有租约 | 每次绑定开一条带不可变 allocation/claim/Pod 身份和终态的租约；完成、驱逐或回收只迁移一次，并且只在契约要求的证据齐备后归还容量 | `pkg/lease`、`pkg/execute` |
+| 累计公平账本（opt-in） | 按累计使用而不是某一瞬间份额分配；仅为库/实验路径，接入实验是负面结果 | `pkg/ledger` |
 
 评分不能覆盖硬约束。陈旧卡只能拒绝、不能猜。
 
@@ -125,13 +125,15 @@ demo 使用小的确定性输入。它不复现早期研究归档里的更大受
 
 每个证据页都写明设置、结果和边界。重复数字前先读 [evidence/README.md](evidence/README.md)。
 
-## 真正新增的是什么
+## 贡献边界：什么是新的，什么不是
 
-1. **对账是准入规则，不是指标。** 对账门读取实测空闲显存，减去余量，检查样本年龄，绑定前拒绝。声明够，不等于真的够。（`pkg/reconcile`）
-2. **占用是有终态的契约。** 租约带 owner、放置、开始时间和唯一出口。回收在同一个操作里归还容量，过期租约不能继续占着显存。（`pkg/lease`、`pkg/execute`）
-3. **公平按整个运行周期记账。** 累计账本消除了“等下一轮就重新开始”的瞬时份额重置。（`pkg/ledger`）
+最近邻工作已经识别了相邻问题：No Capacity Resurrection（arXiv:2612.26410）为 Kubernetes DRA 定义了 allocation non-reinterpretation 与 information-loss monotonicity；duration-aware GPU-time accounting 和 Kueue 学习增强准入也是活跃方向。本仓库不声称首次识别声明-实测或记账缺口，不声称新调度算法，也不声称对上游系统的同负载胜利。文献核验与契约差异见 [related-work.md](docs/comparisons/related-work.md) 和 [formal-contract.md](docs/architecture/formal-contract.md)。
 
-Kubernetes 的术语沿用常规做法；HTTP 决策服务有两个入口：面向已持有卡片信息的控制器使用卡片协议，面向上游调度器使用 `/extender` 下的标准 kube-scheduler extender 协议。带标签测试的 framework adapter 实现了 PreFilter 校验/缓存、Filter/Score/Reserve/PreBind/Unreserve 以及注入 CardSource 的 Bind 回调；它尚未在真实 kube-scheduler 集群运行，也不挂载设备。extender 不选择也不挂载设备。七环拆分是本项目的结构。贡献是对账门和占用契约，不是新调度算法。
+1. **绑定前对账契约，而非监控指标。** 对账门在绑定前拒绝陈旧/未来/缺失实测样本，以及实测空闲低于请求加余量的情况，评分不能越过硬约束。可选的声明新鲜度检查和 opt-in 跨通道信任库存在，但默认门只读实测通道、feasibility 检查声明通道；未配置 allocator 声明视图时 gap 结构性为零。（`pkg/reconcile`、`pkg/feasibility`）
+2. **占用是带终态的不可变契约。** 五态租约携带稳定的 allocation/claim/Pod 身份；活跃精确设备租约不会被定时回收；容量只归还一次；活跃取消、驱逐、隔离与恢复必须在重绑前看到 Pod 消失/unprepare 证据。预约窗口、hold 承诺与 hard end 使用同一保守占用模型。（`pkg/lease`、`pkg/execute`、`pkg/placement`、`pkg/reservation`、`pkg/preempt`）
+3. **可复现的契约参考实现。** 贡献是把门控与占用契约在同一个参考实现里闭合，并配以证明草图、有界可执行模型、确定性本地实验和明确的证明/真实环境边界；不声称机器证明、生产调度器或集群级测量。新增预注册离线证据与保留的负面结果见 [contract-model.md](evidence/contract-model.md)、[gap-sweep.md](evidence/gap-sweep.md)、[recovery-comparison.md](evidence/recovery-comparison.md)、[gate-sensitivity.md](evidence/gate-sensitivity.md) 与 [reservation-ablation.md](evidence/reservation-ablation.md)。
+
+Kubernetes 的术语沿用常规做法；HTTP 决策服务有两个入口：面向已持有卡片信息的控制器使用卡片协议，面向上游调度器使用 `/extender` 下的标准 kube-scheduler extender 协议。带标签测试的 framework adapter 实现了 PreFilter 校验/缓存、Filter/Score/Reserve/PreBind/Unreserve 以及注入 CardSource 的 Bind 回调；它尚未在真实 kube-scheduler 集群运行，也不挂载设备。extender 不选择也不挂载设备。七环拆分是本项目的结构；贡献是形式化对账门与占用契约及诚实的本地证据边界，不是新调度算法。
 
 ## 状态
 

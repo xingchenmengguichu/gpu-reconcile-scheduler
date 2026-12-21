@@ -1,6 +1,6 @@
 # Active negative results ledger
 
-> Status: index of negative findings ｜ last updated: 2026-12-17.
+> Status: index of negative findings ｜ last updated: 2026-12-21.
 >
 > This page collects results that did not meet their pre-registered criteria or
 > expose a careful boundary. They remain part of the active evidence and get the
@@ -20,6 +20,11 @@
 | Scale 10k | Single-process Windows probe; ample-capacity trace; not a production SLA or fleet result | [scale-10k](../../evidence/scale-10k.md) | `TestFrozenCriteria` in the experiment |
 | Security scan | External scan incomplete (`scanner_enobufs`); no certification claim | [scan-limitations](../security/scan-limitations.md) | status guard / document check |
 | Upstream comparison | No same-workload upstream run; result table remains empty | [upstream](../comparisons/upstream.md) | provenance/CI policy |
+| Contract model | Bounded abstract check only; mutants are constructed negative controls, not candidate designs or incident rates; the planner's pre-start hold-interval disjointness is not asserted by its conformance test | [contract-model](../../evidence/contract-model.md) | `TestFrozenCriteria` in the experiment |
+| Gap sweep | H5 completion non-worse and H6 deadline-miss non-worse not supported (gate 9/60 and gate_scored 11/60 completion violations; tight/gap20/margin256 gate completes 10,778 vs declared 11,519 with 4,314 vs 3,441 misses); margin-band rejects are a real cost | [gap-sweep](../../evidence/gap-sweep.md) | `TestFrozenCriteria` in the experiment |
+| Risk & weight sensitivity | `MaxAgeMillis=0` admits expired samples in all 32 off/expired cells (141,732 total); tight-load base weights have the lowest mean deadline misses (64.55), while packing/gap-heavy sets are 65.05-66.75; gap weight is inert on the uniform-gap profile | [gate-sensitivity](../../evidence/gate-sensitivity.md) | `TestFrozenCriteria` in the experiment |
+| Recovery comparison | Modeled post-hoc reclaim cuts unsafe card-ticks only modestly (heavy 15.25 vs 15.85) at completion/deadline cost; gate and gate_contract wait longer and complete fewer heavy pods; gate_contract utilization falls to 64.703% vs 94.055% declared; posthoc is not the original Ghost-Occupancy implementation | [recovery-comparison](../../evidence/recovery-comparison.md) | `TestFrozenCriteria` in the experiment |
+| Reservation ablation | One worse seed pair, 19/27 tied backfill cells, and flat 10-minute-duration cells remain; planner's own pre-start hold interval may overlap an earlier booking window and is not asserted conflict-free | [reservation-ablation](../../evidence/reservation-ablation.md) | `TestFrozenCriteria` in the experiment |
 
 ## Why this page exists
 

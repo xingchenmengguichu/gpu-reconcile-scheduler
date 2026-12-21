@@ -9,8 +9,11 @@
 \usepackage{xcolor}
 \usepackage{enumitem}
 \usepackage{microtype}
+\usepackage{amsmath,amssymb}
 
-\title{Reconcile Before Scheduling:\\A Reconciliation-First GPU Scheduler for Kubernetes}
+\title{Reconcile Before Scheduling:\\
+A Binding-Time Consistency and Terminal-Occupancy\\
+Lease Contract for Kubernetes GPUs}
 \author{shallowdream}
 \date{2026}
 
@@ -18,129 +21,372 @@
 \maketitle
 
 \begin{abstract}
-Kubernetes treats a GPU as a scalar. The scheduler trusts the declared request, while the card may already hold memory and compute that nobody declared. We make reconciliation a first-class scheduling step: observe declared and measured state, reject before bind when the measured view cannot satisfy the request, check hard feasibility, score the remaining cards, bind through the executor, and give every occupancy a terminal state. A reference implementation reproduces the core mechanisms on deterministic scenarios. The design improves startup safety, interference placement, idle reclamation, and fairness deviation. It does not claim raw throughput superiority, production readiness, or a cross-channel attestation mechanism.
+Kubernetes schedules a GPU from a declared request, while the card's measured
+state can differ because of undeclared holders, stale telemetry, quantization,
+and runtime drift. Adjacent work already defines related accounting and
+allocation-durability problems, so this paper does not claim to identify the
+declared--measured gap first. We make a narrower formal and engineering
+contribution: a binding-time declared/measured consistency contract (freshness,
+margin, fail-closed checks, and no score override) closed with an immutable
+allocation and terminal-occupancy lease contract for the same placement. We
+state system assumptions and properties C1--C5, give proof sketches and failure
+modes (not machine-checked proofs), implement a reference core, HTTP extender,
+admission service, reservation runtime, and fixture DRA driver, and report
+deterministic offline evidence with pre-registered criteria, including a bounded
+executable contract model with negative-control mutants, a declared--measured
+gap sweep, a pre-bind versus post-hoc recovery comparison, parameter
+sensitivity, and reservation-window ablations. The evaluation is local and
+synthetic; no real-cluster, real-GPU/MIG, or same-workload upstream win is
+claimed. Negative results, including the weighted-fairness wiring experiment
+and tight-load deadline costs of the gate, are reported alongside positive
+mechanism checks.
 \end{abstract}
 
 \section{Introduction}
-GPU sharing is now common~\cite{tgs,orion,pollux}, but the scheduler still sees a scalar resource. A pod requests four GiB and one slice; the node reports free capacity; the bind succeeds; the container fails when the driver cannot allocate. The same gap appears as neighbor interference, fragmented capacity, and idle occupancy. These are not four unrelated bugs. They share one cause: the scheduler acts on a fact it has not verified.
 
-We take a different starting point. Before choosing a card, reconcile the books. The scheduler compares declared and measured free memory, rejects when the measured view is below the request plus a safety margin, and only then ranks the feasible cards. Occupancy is a lease with a state and a deadline, not an integer that disappears when a pod is forgotten. Fairness is measured over served work, not over an instantaneous share.
+GPU sharing is common~\cite{tgs,orion,pollux}, but the scheduler still sees a
+declared request. A pod requests $m_p$ MiB and $s_p$ slices; the card advertises
+declared free memory $D_c$; the bind succeeds; the container can fail when the
+driver cannot allocate. The same divergence appears as neighbor interference,
+fragmented residual capacity, and idle occupancy. A second failure class is
+structural: even when placement succeeds, an occupancy without an immutable
+identity and a terminal state can be double-counted, leaked after a crash, or
+reinterpreted when a later snapshot or inventory update changes the accounting
+view.
 
-The paper makes three contributions:
+Recent work already frames adjacent problems. Stateful testing for Kubernetes
+Dynamic Resource Allocation (DRA) defines \emph{allocation non-reinterpretation}
+and \emph{information-loss monotonicity} and shows that mutable inventory can
+make committed capacity appear free~\cite{ncr}. Duration-aware GPU-time
+accounting addresses kernel-level over/under-charging in fractional GPU
+middleware~\cite{duration}. AdmiRL targets head-of-line gang blocking and
+elastic flavor choice in Kueue~\cite{admirl}. Adjacent studies measure
+ineffective occupancy and admission readiness~\cite{ineffective} and formalize
+queueing and admission ordering for multi-tenant GPU clusters~\cite{queueing}.
+The problem space is therefore not empty; our contribution must be judged by
+what it adds on top of this prior art.
+
+\paragraph{Narrow contribution.}
+We formalize and exercise the conjunction of two contracts for one placement:
 \begin{enumerate}[leftmargin=1.2em]
-  \item A seven-stage loop---observe, reconcile, feasibility, score, execute, reclaim, evaluate---with one narrow interface per stage.
-  \item A reference implementation with deterministic demos for reconciliation, interference placement, cumulative fairness, and a real single-GPU accounting anchor.
-  \item An evidence discipline that keeps every reported number tied to a shipped command and states the boundary of each claim.
+  \item a \textbf{binding-time declared/measured consistency gate} that rejects
+  a card when the measured sample is stale or future, or measured free memory
+  minus a safety margin is below the request; the default gate reads the
+  measured channel while feasibility checks the declared channel, with an
+  optional declared-freshness check; a score cannot override the hard check;
+  \item an \textbf{immutable allocation and terminal-occupancy lease contract}
+  with five lease states, stable allocation/claim/Pod identity, single terminal
+  exit, capacity conservation, reservation windows and hard ends, and
+  unprepare-gated release/rebind;
 \end{enumerate}
+closed in one reproducible reference implementation with explicit assumptions,
+proof sketches, a bounded executable model, and pre-registered local evidence.
+We do not claim a new scheduling algorithm, a machine-checked theorem, a
+faster optimizer, or a win over HAMi, Volcano, Kueue, or KAI.
 
-\section{Problem and Principles}
-\paragraph{Problem.} A GPU card has declared capacity and measured capacity. The two diverge because of undeclared holders, stale telemetry, quantization, and runtime drift. A scheduler that reads only the declared view will bind pods that cannot start, place sensitive workloads next to noisy neighbors, and leave occupancy without a terminal state.
+\section{Related Work and Claim Boundary}
 
-\paragraph{Principles.}
+\paragraph{Allocation durability and DRA.}
+No Capacity Resurrection~\cite{ncr} observes that a Kubernetes DRA allocator
+can reconstruct committed allocation effects from mutable inventory; an
+inventory update can then revive capacity already committed. It defines
+allocation non-reinterpretation: an inventory update alone must not change the
+committed effect of an allocation, and information-loss monotonicity. A
+stateful tester with an allocation-time ledger reports counter over-commit in
+999 of 1,000 adversarial traces and repair evidence for 876; the authors
+explicitly bound this as adversarial yield rather than deployment prevalence.
+Our admission lease and DRA path share the theme that committed occupancy must
+be authoritative, but operate at a different layer: we combine a pre-bind
+declared/measured consistency check with an immutable lease/claim/Pod identity
+contract in a reference implementation. We do not replace their formal model or
+tester.
+
+\paragraph{Duration-aware accounting and admission policy.}
+Duration-aware GPU-time accounting~\cite{duration} predicts kernel duration
+before launch, charges a shared per-container GPU-time budget, measures selected
+launches with CUDA events, and reconciles prediction errors. AdmiRL~\cite{admirl}
+adds protected gang admission and a learning-augmented flavor advisor to Kueue.
+Ineffective Occupancy~\cite{ineffective} predicts admission readiness from nine
+attributes to reduce ineffective GPU occupancy, and queue-theoretic admission
+work~\cite{queueing} proves quotable/unfeasible partitions and wait bounds under
+modeling assumptions. These works motivate why our fairness ledger is explicitly
+\emph{not} duration-aware and why we do not claim queue-order optimality. They
+are orthogonal or complementary policy layers; none of their local numbers is
+comparable to ours.
+
+\paragraph{Systems and fairness background.}
+Volcano~\cite{volcano}, Kueue~\cite{kueue}, KAI~\cite{kai}, and HAMi~\cite{hami}
+provide batch/queue/quota, GPU-aware placement, fractional sharing, and
+realization mechanisms; DRF~\cite{drf} provides the cumulative fair-share
+baseline. A prompt-referenced ``Ghost Occupancy'' item could not be located in
+verified public indexing (OpenAlex, arXiv, Crossref, DBLP) on 2026-12-21, so no
+claim, number, or citation is attached to it here; the comparison table and
+search record are in the repository's \texttt{docs/comparisons/related-work.md}.
+
+\section{Formal Model and Contract}\label{sec:formal}
+
+The full state-transition specification, assumptions, proof sketches, and
+failure modes are recorded in \texttt{docs/architecture/formal-contract.md};
+we summarize the model here.
+
+\paragraph{State and predicates.}
+A card $c$ has slice capacity $S_c$, memory $M_c$, declared free memory $D_c$
+(optional declared sample time $t^D_c$), measured free memory $R_c$, measured
+sample time $t_c$, and stale flag $z_c$. A pod $p$ requests $s_p$ slices and
+$m_p$ MiB. Let $\mu$ be the margin, $A$ the measured max age (0 disables the age
+check), $A_D$ the optional declared max age (0 disables declared freshness), and
+$t$ the decision clock. Measured freshness is
+\[
+\mathrm{Fresh}_t(c) \iff \neg z_c \land \neg(t>0\land t_c>t)
+\land \bigl(A=0 \lor (t>0\land t_c>0\land t-t_c\le A)\bigr).
+\]
+Declared freshness (opt-in) is
+$\mathrm{DeclFresh}_t(c) \iff A_D=0 \lor (t>0\land t^D_c>0\land t^D_c\le t
+\land t-t^D_c\le A_D)$, and the gate is
+\[
+G_t(p,c) \iff \mathrm{Fresh}_t(c)\land \mathrm{DeclFresh}_t(c)
+\land R_c-\mu\ge m_p.
+\]
+Feasibility is
+$F(p,c)\iff \neg z_c\land s_p\le S_c-u_c\land m_p\le D_c$; admission on the
+core path requires $G_t(p,c)\land F(p,c)$, plus exact-device/lease predicates
+on preallocation paths. The default gate reads measured memory and feasibility
+reads the declared view; it is not an equality test between channels. When no
+allocator-supplied declared view exists, the collector falls back to
+$D_c=R_c, u_c=0$, so the gap is structurally zero. The opt-in cross-channel
+trust library is not called by the default path.
+
+\paragraph{Lease and window model.}
+A lease carries immutable identity fields (allocation/claim/Pod UIDs, optional
+device/partition, source) and capacity commitment, and has state in
+$\{\mathit{pending},\mathit{active},\mathit{released},\mathit{expired},
+\mathit{failed}\}$. A live lease is pending or active; a terminal state is
+absorbing. A reservation booking has a scheduled interval $[start,end)$ with a
+hold interval beginning at $\mathit{hold\_start}=\max(now,start-\mathit{holdBefore})$.
+An active lease is never assumed free at a scheduled end unless an explicit
+hard end bounds it; unknown-duration leases have no automatic release event.
+
+\paragraph{Contract properties.}
 \begin{itemize}[leftmargin=1.2em]
-  \item \textbf{Verify before bind.} A placement is valid only if the measured view can satisfy it.
-  \item \textbf{Every occupancy has a terminal state.} A lease is acquired, released, expired, or failed; there is no fourth option.
-  \item \textbf{Score what you measured.} Interference and declared-measured gap signals come from the measured view, not from a static label.
-  \item \textbf{Fairness is cumulative.} Instantaneous shares reward arrival order; a ledger rewards served work~\cite{drf}.
+  \item \textbf{C1 (binding-time safety).} Every default-path bind satisfies
+  $G_t\land F$; under honest measurement (assumption A3) and $\mu\ge0$, an
+  admitted bind implies $R_c\ge m_p$, and when declared freshness is enabled it
+  also satisfies $\mathrm{DeclFresh}_t$. A score never overrides $G$ or $F$.
+  \item \textbf{C2 (allocation non-reinterpretation).} Once committed, identity
+  fields cannot be changed to another allocation by snapshot/inventory changes
+  or replay; a snapshot update cannot free capacity committed to a live lease
+  in effective accounting; terminal leases cannot be resurrected by
+  restore/replay; mapped exact devices have at most one live claim/lease under
+  the authority lock (cross-authority DRA/lease coexistence relies on the static
+  ownership contract, not a shared atomic database).
+  \item \textbf{C3 (terminal occupancy and conservation).} Each lease has at
+  most one terminal transition; terminal states never transition again; capacity
+  is returned exactly once; active exact-device and preallocated pending leases
+  are not timer-reclaimed; active cancellation, preemption, and quarantine
+  require Pod-gone and unprepare/device-release evidence before rebind.
+  \item \textbf{C4 (conditional liveness).} Under honest fresh telemetry,
+  controller/kubelet progress, and sustained capacity, a reservation is
+  eventually held, activated, or explicitly rejected; missing/unscheduled Pods
+  time out and reset to planning; active cancellation completes after unprepare.
+  No starvation-freedom, fairness-under-contention, or HA progress guarantee is
+  claimed.
+  \item \textbf{C5 (time-window semantics).} Commitments use half-open intervals
+  from hold start through scheduled end; active leases are not freed at planned
+  ends without a hard end; unknown durations block conservatively; backfill is
+  a deterministic greedy earliest-fit heuristic, not an optimal makespan
+  solver, and freshness is checked at planning time $now$, not predicted at a
+  future start. A known planning limit (recorded in
+  \texttt{experiments/reservation-ablation}) is that a later booking's own
+  pre-start hold interval is not re-checked against earlier execution windows:
+  the planned window is an estimate until hold acquisition, when the runtime
+  rejects/replans conflicts.
 \end{itemize}
+Proof sketches for C1--C5 use small-step/inductive arguments over the transition
+system (for example, from $R_c-\mu\ge m_p$ and $\mu\ge0$ derive $R_c\ge m_p$;
+snapshot transitions do not mutate lease identities; lease transitions check
+state and terminal absorption under the store lock). Assumptions A1--A6 cover
+single-writer authority (or opt-in etcd fencing), monotonic clocks, honest
+measurement, conditional progress, honest static device mapping, and external
+telemetry visibility. Proof sketches are \emph{not} machine-checked; a bounded
+executable model and property tests complement them.
 
-\section{Design}
-\subsection{The loop}
-Figure~\ref{fig:loop} shows the seven stages. Each stage owns one interface and one metric. The interfaces are deliberately narrow: a stage can be replaced without changing its neighbors.
+\section{Reference Implementation}
 
-\begin{figure}[t]
-\centering
-\begin{tikzpicture}[node distance=1.4cm, every node/.style={font=\small}, stage/.style={draw, rounded corners, align=center, minimum width=2.6cm, minimum height=1.0cm, fill=blue!6}]
-  \node[stage] (observe) {Observe\\dual-track directory};
-  \node[stage, right=of observe] (reconcile) {Reconcile\\declared vs measured};
-  \node[stage, right=of reconcile] (feasible) {Feasibility\\slices / memory / freshness};
-  \node[stage, below=of feasible] (score) {Score\\interference / gap / packing};
-  \node[stage, left=of score] (execute) {Execute\\bind / lease};
-  \node[stage, left=of execute] (reclaim) {Reclaim\\lease / idle};
-  \node[stage, below=of reclaim] (evaluate) {Evaluate\\metrics / audit};
-  \draw[-{Latex}] (observe) -- (reconcile);
-  \draw[-{Latex}] (reconcile) -- (feasible);
-  \draw[-{Latex}] (feasible) -- (score);
-  \draw[-{Latex}] (score) -- (execute);
-  \draw[-{Latex}] (execute) -- (reclaim);
-  \draw[-{Latex}] (reclaim) -- (evaluate);
-  \draw[-{Latex}] (evaluate) -- (observe);
-\end{tikzpicture}
-\caption{The seven-stage loop. Each stage has one narrow interface and one metric.}
-\label{fig:loop}
-\end{figure}
+The repository contains a dependency-free Go core (\texttt{pkg/reconcile},
+\texttt{pkg/feasibility}, \texttt{pkg/scoring}, \texttt{pkg/lease},
+\texttt{pkg/execute}, \texttt{pkg/placement}, \texttt{pkg/reservation},
+\texttt{pkg/admission}, \texttt{pkg/dra}, \texttt{pkg/preempt}) plus adapters:
+a card-based HTTP service, a standard kube-scheduler extender protocol, a
+tagged framework adapter, an admission HTTP service with a single-writer
+journal and optional etcd backend, a reservation controller, and a fixture DRA
+driver. The seven-stage split is an implementation structure, not the claimed
+novelty.
 
-\subsection{Interfaces}
-The core defines seven interfaces: \texttt{Directory}, \texttt{Reconciler}, \texttt{Feasibility}, \texttt{Scorer}, \texttt{Executor}, \texttt{LeaseManager}, and \texttt{Evaluator}. Each has at most five methods. The implementation in this repository is dependency-free; the HTTP decision service adapts the same interfaces to a card-based wire format. The tagged kube-scheduler adapter implements PreFilter validation/caching plus Filter, Score, Reserve, PreBind, Unreserve, and an injected Bind callback over a CardSource; it has tagged tests, but it has not been run against a real kube-scheduler cluster and does not enforce device identity.
+\paragraph{Mechanisms.}
+The gate implements rejection of stale/future/negative inputs and measured
+shortfall below request plus margin; the optional declared-freshness gate adds
+a second timestamp check. The lease journal binds allocation/claim/Pod identity,
+persists lifecycle transitions under a writer lock/revision guard, and prevents
+double admission after restart. Execution returns capacity once; preemption
+revalidates victims and post-eviction capacity before eviction; reservation
+windows share the placement kernel and hold commitments; the runtime controller
+observes Pod phase/UID, times out unscheduled Pods, cancels active work through
+Pod deletion and unprepare wait, and blocks reuse of quarantined devices.
+Optional mechanisms (CUSUM gate, trust check, cumulative/weighted ledger,
+topology scoring, idle CUSUM) remain opt-in and are not claimed as production
+defaults; the weighted ledger wiring experiment is a negative result.
 
-\subsection{Configuration}
-The public configuration has four sections---cluster, telemetry, reconcile, and scoring. The surface is deliberately small; a mechanism that is not implemented does not get a switch. The unimplemented governance and fault sections from an earlier draft were removed.
-
-\section{Implementation}
-The reference core is a small Go module. The directory keeps declared and measured values per card. The reconciliation gate subtracts a margin from measured free memory. The feasibility checker validates slices and declared memory. The scorer combines two-way interference, the declared-measured gap, and best-fit packing. The executor binds through the directory and opens a lease; the lease manager reclaims idle contracts. The evaluator records events and aggregate metrics.
-
-Two adapters sit on top of the core. The HTTP decision service exposes a card-based protocol at \texttt{/filter}, \texttt{/prioritize}, and \texttt{/preempt}, and the standard kube-scheduler extender protocol under \texttt{/extender}. The scheduler-agnostic core implements the Filter, Score, Reserve, PreBind, Unreserve, and Bind-callback lifecycle. The tagged kube-scheduler framework adapter implements PreFilter validation/caching plus Filter, Score, Reserve, PreBind, Unreserve, and an injected Bind callback over a CardSource, including a file-snapshot source; tagged tests cover these hooks, but it has not run on a real kube-scheduler cluster or enforced a device.
+\paragraph{Evidence discipline.}
+Every reported number is tied to a shipped command and pre-registered criteria;
+frozen CSVs and hashes pin the evidence; new artifacts carry artifactmeta
+records. The repository's \texttt{docs/architecture/formal-contract.md} maps
+C1--C5 to code and tests and states non-claims.
 
 \section{Evaluation}
-We evaluate the mechanisms on deterministic reference scenarios and four pre-registered local experiments (comparison matrix, telemetry noise, scale-10k probe, and ledger wiring). The historical 146-class matrix from an earlier draft is not reproduced in this repository, and no same-workload comparison against an upstream scheduler is claimed. The table below reports the reference scenarios; the local experiments are summarized after it.
 
-\begin{table}[t]
-\centering
-\small
-\begin{tabular}{lll}
-\toprule
-Mechanism & Baseline & With the loop \\
-\midrule
-Pre-bind reconciliation & 4 startup failures & 0 failures (8/8 placed both) \\
-Interference-aware score & 0/8 sensitive isolated & 8/8 \\
-Cumulative ledger & 8.33 pp & 1.67 pp \\
-Idle reclaim & 1 active lease & 0 active, 2 GiB returned \\
-Real single-GPU anchor & declared free & gap = 1088 + H MiB \\
-\bottomrule
-\end{tabular}
-\caption{Reference scenario results. Each row is printed by the deterministic demo; the scenarios use small fixed inputs and are not a production benchmark.}
-\label{tab:results}
-\end{table}
+All results below are deterministic local traces, loopback HTTP/SMTP, or
+synthetic single-node kind protocol runs; none is a real-cluster, real-GPU/MIG,
+HA, or same-workload upstream measurement.
 
-The direction is consistent across the reference scenarios, but the absolute
-values are small. The local experiments are policy-level and synthetic, not
-production or upstream results. In the pre-registered noise sweep
-(20 seeds, 10,000 trials per cell), at $\sigma=64$ MiB and margin 128 MiB the
-fixed gate has 0.021\% false admits and 1.382\% false rejects; stale samples
-are never accepted, and the margin-band accept rate is 18.59\%. In the
-three-load, 20-seed comparison matrix, the gate arms have zero startup failures
-while declared records 2,570 failures in the medium load and 15,454 in the
-tight load; completion is equal across arms. The tight load also shows a
-negative cost: the gate arms average 64.55--65.85 deadline misses versus 21.35
-for declared. In the 10k-card, 1k-tenant single-process probe, full-scan gate
-and scored decisions have p99 1.51--2.00 ms on the recorded Windows host and
-the gate starts 1,000/1,000 pods with zero failures at both 1k and 10k cards;
-the deterministic trace is byte-identical across two runs. In the ledger-wiring
-experiment, weighted service-ledger ordering did not improve tight-load
-endpoint fairness over FIFO (0.839 pp deviation in both arms) while completion
-was equal. These results do not establish fleet behavior, real-telemetry noise,
-or a win over an upstream scheduler.
+\paragraph{Reference mechanisms and existing controlled evidence.}
+The deterministic demo starts 8/8 pods in both declared-only and gate paths,
+but declared-only records 4 startup failures versus 0 with the gate; in the
+same demo, 8/8 sensitive pods are isolated on quiet cards versus 0/8, one idle
+2 GiB lease returns capacity on reclaim, and the fixed fairness trace reports
+8.33 pp instantaneous versus 1.67 pp cumulative deviation (the latter is a
+deterministic demo of the opt-in ledger, not evidence of a default-path or
+duration-aware improvement). The single-card hardware anchor measures
+$\text{gap}=1088+H$ MiB on an RTX 4060 Laptop GPU; it proves accounting
+arithmetic, not a real OOM or fleet effect. In the pre-registered 20-seed,
+10,000-trial-per-cell synthetic noise sweep, at $\sigma=64$ MiB and margin
+128 MiB the gate has 0.021\% false admits and 1.382\% false rejects; stale
+samples are never accepted, while margin-band accepts (18.59\%) are an explicit
+cost. In the 3-load, 20-seed comparison matrix the gate arms record zero
+startup failures while declared records 2,570 failures at medium load and
+15,454 at tight load; tight-load gate arms also incur more deadline misses
+(64.55--65.85 vs 21.35 for declared). The 10k-card/1k-tenant single-process
+probe reports p99 1.51--2.00 ms on the recorded Windows host, not a production
+SLA. The 120-run ledger-wiring experiment finds the weighted ledger worse than
+FIFO on the pre-registered tight-load active-occupancy metric (10.714 pp vs
+5.681 pp; H1' not supported), retained as a first-class negative result.
 
-\section{Related Work}
-Volcano~\cite{volcano} provides a batch pipeline with gang scheduling and a vGPU memory ratio. Kueue~\cite{kueue} provides quota admission and cohort borrowing. KAI~\cite{kai} provides fractional GPU and consolidation. HAMi~\cite{hami} provides an extender with per-pod device memory and core ratios. These systems are mature in their own scope. This work adds a reconciliation step, measured-load scoring, and terminal occupancy at the device level. We do not claim a same-workload win over any of them; the comparison is a mechanism comparison, not a benchmark victory.
+\paragraph{New offline contract evidence.}
+To address the definition/evidence gaps identified for this revision, the
+repository adds pre-registered, deterministic local experiments in
+\texttt{experiments/contract-model},
+\texttt{experiments/gap-sweep},
+\texttt{experiments/recovery-comparison},
+\texttt{experiments/gate-sensitivity}, and
+\texttt{experiments/reservation-ablation}. Their committed CSVs, pinned tests,
+and evidence pages report the following local results.
 
-\section{Limitations}
-The reference implementation is not a production scheduler. The real-cluster path is not validated. The single-GPU anchor proves the accounting gap, not a real out-of-memory failure; the platform overcommits memory. The reference scenarios are small and fixed, and raw throughput superiority is not claimed. The HTTP decision service serves both a card-based protocol and the standard kube-scheduler extender protocol; the standard path decides a node, not a card. The tagged kube-scheduler framework adapter implements PreFilter validation, Filter/Score/Reserve/PreBind/Unreserve, and an injected Bind callback over a CardSource, but it has not been validated against a real kube-scheduler cluster and does not enforce device identity. Gang placement exists as a planning library, not as a scheduler wiring. Queueing and device enforcement are not implemented. Persistence is an opt-in single-writer lease journal with a single-writer recovery CLI, not wired into a shipped service, and there is no leader election or high availability.
+\emph{Bounded contract model.} On the abstract transition system (2 cards,
+2 requests, 2 ticks, guard 200,000 states), the contract arm explores 18,792
+reachable states and 254,352 transitions with zero C1/C2/C3/C5 violations. The
+constructed negative-control mutants are detected: ignoring the gate yields
+2,208 unsafe admits; ignoring commitments yields 360 duplicate/resurrected
+capacity and 360 window violations; releasing without unprepare evidence
+yields 54,000 premature releases. Production conformance tests separately
+exercise actual gate, lease, window-planner, and eviction-lifecycle functions
+on enumerated small inputs. These are bounded checks and constructed negative
+controls, not a proof of production code or empirical failure rates.
+
+\emph{Gap sweep.} Across 60 cells (3 loads $\times$ 5 gaps $\times$ 4 margins,
+20 seeds each), declared-only admission records 4,472--197,153 startup-failure
+attempts as persistent hidden occupancy rises from 5\% to 20\% of card memory;
+both gate arms record zero startup failures, zero unsafe admits, and 100\%
+avoided failed binds in all 48 positive-denominator cells. The cost is
+explicit: at tight load, 20\% gap, 256 MiB margin, the gate makes 76,646
+margin-band rejects against 148,067 true-shortfall rejects and starts 11,770
+versus 12,000 declared. Pre-registered H5 (completion non-worse) and H6
+(deadline misses non-worse) are \emph{not supported}: that cell completes
+10,778 versus 11,519 declared and records 4,314 versus 3,441 deadline misses.
+We retain these negative results rather than hiding the safety/latency
+trade-off.
+
+\emph{Recovery comparison.} Over 240 runs (3 loads $\times$ 20 seeds $\times$ 4
+arms), \texttt{gate} and \texttt{gate+contract} record zero startup failures
+and zero unsafe card-ticks, while \texttt{declared\_only} records 32,785
+startup failures and 924 unsafe card-ticks and the modeled
+\texttt{posthoc\_reclaim} arm records 33,147 startup failures and 849 unsafe
+card-ticks. The post-hoc arm evicts 56 pods (mean 2.70 ticks per eviction) and
+lowers unsafe occupancy only modestly while raising deadline misses; the gate
+arms pay in waiting and completion, and \texttt{gate+contract} has zero
+lifecycle violations versus 10,917--11,439 in the other arms but lowers heavy
+utilization to 64.703\% versus 94.055\% declared. The post-hoc arm is our
+simplified model, not the original Ghost-Occupancy implementation.
+
+\emph{Sensitivity and reservation ablations.} The gate-sensitivity grid
+(1,440 cells, 14.4 million decisions) yields zero stale accepts with age checks
+enabled, while the explicit \texttt{MaxAgeMillis=0} override admits expired
+samples in all 32 off/expired cells (141,732 accepts); the opt-in declared
+freshness grid rejects all 3.84 million stale-declared trials. On 540 replay
+weight runs all arms start and complete, but tight-load base weights yield the
+lowest mean deadline misses (64.55) while packing/gap-heavy sets are
+65.05--66.75; the gap weight is inert on the uniform-gap profile. The
+reservation ablation (54 cells, 1,080 runs) finds backfill scheduled wait
+non-worse in 27/27 cells (8 strict) with zero overlap/consistency/active-lease
+violations, retains one worse seed pair, 19 tied cells, and flat 10-minute
+cells; its independent reclaim grid records zero premature reclaims of
+protected active-exact/preallocated leases and reclaims the legacy lease in
+9/9 cells. All counts and exact definitions are in the linked evidence pages;
+these remain local synthetic checks, not a substitute for real
+kube-scheduler/GPU evidence.
+
+\section{Limitations and Threats to Validity}
+
+\begin{itemize}[leftmargin=1.2em]
+  \item \textbf{Formal limits.} Proof sketches are not machine-checked; the
+  bounded model explores a small abstract state space; property tests cover
+  selected inputs, not all execution interleavings or real kubelet/DRA state.
+  \item \textbf{Empirical limits.} No real-cluster or real-GPU/MIG run is
+  included. The single-GPU anchor is accounting-only; the synthetic combined
+  kind runs (50479995937, final 50481319134, and 50708508718) exercise only
+  synthetic devices and the normal reservation path, not active cancel, crash
+  recovery, real MIG/NVML, HA, or external email. No same-workload upstream
+  comparison is run; the result table remains empty.
+  \item \textbf{Model limits.} A privileged node can forge both telemetry
+  channels; the opt-in trust library does not detect collusion; the default
+  gate does not compare declared and measured channels and falls back to
+  $D_c=R_c$ when no declared view is supplied. Future window feasibility uses
+  current telemetry and does not predict future noise; the greedy window
+  planner has no optimality guarantee.
+  \item \textbf{Fairness and scope.} The cumulative/weighted ledger is opt-in,
+  count/occupancy-based (not duration-aware GPU-time accounting), and its wiring
+  experiment is negative; the paper makes no fairness-improvement claim.
+  \item \textbf{Publication gate.} Even with the local contract evidence, a
+  systems venue requires real kube-scheduler pipeline validation (at least
+  kind/single-node) and stronger real-hardware evidence; these remain
+  owner-gated.
+\end{itemize}
 
 \section{Conclusion}
-Reconciliation is a better first step than ranking on unverified facts. The seven-stage loop, the seven interfaces, and the lease lifecycle make the design testable and replaceable. The controlled results show where the mechanism helps and where it does not. The next step is a real shared cluster with read-only telemetry, not more synthetic matrices.
 
-\begin{thebibliography}{9}
-\bibitem{k8s} The Kubernetes Authors. Scheduler Framework. \url{https://kubernetes.io/docs/concepts/scheduling-eviction/}, 2024.
+The defensible increment of this repository is a precisely stated binding-time
+declared/measured consistency contract, closed with an immutable allocation and
+terminal-occupancy lease contract in a reproducible reference implementation,
+with explicit assumptions, proof sketches, bounded executable checks, and
+pre-registered local experiments. It does not claim to discover the accounting
+gap, prove its implementation formally, or outperform production schedulers.
+Next steps are owner-approved real kube-scheduler pipeline validation, real
+GPU/MIG provider integration, and a same-workload upstream protocol—not more
+synthetic features.
+
+\begin{thebibliography}{99}
+\bibitem{k8s} The Kubernetes Authors. Scheduler Framework and Dynamic Resource Allocation. \url{https://kubernetes.io/docs/concepts/scheduling-eviction/}, 2024.
+\bibitem{ncr} Hsiu-Chi Tsai. No Capacity Resurrection: Stateful Testing and Durable Allocation Semantics for Kubernetes Dynamic Resource Allocation. arXiv:2612.26410v1, 2026. \url{https://arxiv.org/abs/2612.26410}
+\bibitem{duration} Thanh Loi Hoang, Huan Le, Duong Kham Bui, and Y. Kim. Duration-Aware GPU-Time Accounting for Fractional GPU Middleware in Heterogeneous Cloud-Native Environments. IEEE ICTC 2026. DOI:10.1109/ictc71249.2026.11797425.
+\bibitem{admirl} Abhigyan Mohanta, Saswat Sankalp Parida, Smruti Sikha Dash, Rakesh Kumar Parida, and Barnali Sahu. AdmiRL: Learning-Augmented Admission Control for Gang and Elastic GPU Workloads in Kueue. 2026. DOI:10.1109/ic-sit69723.2026.11735810.
+\bibitem{ineffective} Tao Zhang and Bin Liao. Ineffective Occupancy in Heterogeneous GPU Clusters: Prediction, Contribution Analysis, and Readiness-Aware Scheduling. arXiv:2610.25066v1, 2026. \url{https://arxiv.org/abs/2610.25066}
+\bibitem{queueing} Sohan Kunkerkar. Queue-Theoretic Admission Control for Multi-Tenant GPU Clusters. arXiv:2607.28223v1, 2026. \url{https://arxiv.org/abs/2607.28223}
 \bibitem{volcano} Volcano Authors. Volcano: A Kubernetes-native Batch System. \url{https://github.com/volcano-sh/volcano}, 2024.
 \bibitem{kueue} The Kubernetes Authors. Kueue: Kubernetes-native Job Queueing. \url{https://github.com/kubernetes-sigs/kueue}, 2024.
 \bibitem{kai} Run:ai. KAI Scheduler. Open-source release, 2025.
 \bibitem{hami} HAMi Authors. HAMi: Heterogeneous AI Computing Virtualization Middleware. \url{https://github.com/Project-HAMi/HAMi}, 2024.
-\bibitem{drf} Ghodsi, A., Zaharia, M., Hindman, B., Konwinski, A., Shenker, S., Stoica, I. Dominant Resource Fairness. \emph{NSDI}, 2011.
-\bibitem{cusum} Page, E. S. Continuous Inspection Schemes. \emph{Biometrika}, 41(1--2):100--115, 1954.
-\bibitem{pollux} Qiao, A., Choe, S. K., Subramanya, S. J., Neiswanger, W., Ho, Q., Zhang, H., Ganger, G. R. Pollux: Co-adaptive Cluster Scheduling for Goodput-Optimized Deep Learning. \emph{OSDI}, 2021.
-\bibitem{orion} Strati, F., Ma, X., Klimovic, A. Orion: Interference-aware, Fine-grained GPU Sharing for ML Applications. \emph{EuroSys}, 2024.
-\bibitem{tgs} Wu, B., Zhang, Z., Bai, Z., Liu, X., Jin, X. Transparent GPU Sharing in Container Clouds for Deep Learning Workloads. \emph{NSDI}, 2023.
+\bibitem{drf} Ali Ghodsi, Matei Zaharia, Benjamin Hindman, Andy Konwinski, Scott Shenker, and Ion Stoica. Dominant Resource Fairness. NSDI, 2011.
+\bibitem{pollux} Aurick Qiao, Sang Keun Choe, Suhas Jayaram Subramanya, Willie Neiswanger, Qirong Ho, Hao Zhang, Gregory R. Ganger, and Eric P. Xing. Pollux: Co-adaptive Cluster Scheduling for Goodput-Optimized Deep Learning. OSDI, 2021.
+\bibitem{orion} Francesco Strati, Xianzhe Ma, and Ana Klimovic. Orion: Interference-aware, Fine-grained GPU Sharing for ML Applications. EuroSys, 2024.
+\bibitem{tgs} Bingyang Wu, Zili Zhang, Zhihao Bai, Xuanzhe Liu, and Xin Jin. Transparent GPU Sharing in Container Clouds for Deep Learning Workloads. NSDI, 2023.
 \end{thebibliography}
 
 \end{document}

@@ -1,6 +1,6 @@
 # Mathematical model of the active core
 
-> Status: formal model for the active repository ｜ last updated: 2026-12-18.
+> Status: formal model for the active repository ｜ last updated: 2026-12-21.
 >
 > This page defines the notation and the properties that the active code claims.
 > It describes `pkg/reconcile`, `pkg/feasibility`, `pkg/scoring`, `pkg/lease`,
@@ -8,6 +8,11 @@
 > opt-in `pkg/topology` model. It does not import the archived repository's
 > formulas as active behavior; where an archive method is relevant it is marked
 > as a migration target.
+>
+> The full state transition model, contract properties C1–C5, proof sketches,
+> assumptions, and code/evidence mapping are in [formal-contract.md](formal-contract.md).
+> This page remains the concise predicate/derivation reference; if the two ever
+> disagree, the mapping in formal-contract.md and the code/tests are authoritative.
 
 ## 1. Notation
 
@@ -22,12 +27,14 @@
 | \(U_c\) | Measured used memory (MiB) | `Card.MeasuredUsedMiB` |
 | \(U^s_c\) | Measured used memory by sensitive pods | `Card.SensitiveUsedMiB` |
 | \(t_c\) | Measurement timestamp (ms) | `Card.MeasuredAtMillis` |
+| \(t^D_c\) | Optional declared-view sample timestamp (ms) | `Card.DeclaredSampledAtMillis` |
 | \(z_c\) | Stale flag | `Card.Stale` |
 | \(p\) | A scheduling request | `model.Pod` |
 | \(s_p\) | Requested slices | `Pod.Slices` |
 | \(m_p\) | Requested memory (MiB) | `Pod.MemoryMiB` |
 | \(\mu\) | Reconciliation margin (MiB) | `reconcile.Gate.MarginMiB` |
 | \(A\) | Maximum sample age (ms) | `reconcile.Gate.MaxAgeMillis` |
+| \(A_D\) | Optional maximum declared-view sample age (ms; 0 disables) | `reconcile.Gate.DeclaredMaxAgeMillis` |
 | \(t\) | Decision clock (ms) | `reconcile.Gate.NowMillis` |
 | \(L\) | A lease | `model.Lease` |
 | \(\alpha_L\) | Lease activation timestamp (ms, optional) | lease activation timestamp |
@@ -45,7 +52,9 @@ With the gate enabled, a card is admitted only when
 G(p,c) \iff
 \neg z_c \;\land\;
 \neg(t > 0 \land t_c > t) \;\land\;
-\bigl(A = 0 \lor (t_c > 0 \land t - t_c \le A)\bigr)
+\bigl(A = 0 \lor (t > 0 \land t_c > 0 \land t - t_c \le A)\bigr)
+\;\land\;
+\bigl(A_D = 0 \lor (t > 0 \land t^D_c > 0 \land t^D_c \le t \land t - t^D_c \le A_D)\bigr)
 \;\land\; R_c - \mu \ge m_p .
 \]
 
@@ -53,13 +62,18 @@ The future-sample rejection is independent of \(A\): a positive clock \(t\)
 with \(t_c > t\) is stale even when the age check is disabled (\(A=0\)). The
 age disjunction only governs how old a non-future sample may be. The
 implementation also rejects negative requests or margin, and treats a sample
-timestamp in the future as stale (`pkg/reconcile/reconcile.go:30-55`).
-`Disabled` bypasses every check; it is an explicit operator override, not the
-default path. Collector sample timestamps come from an explicit option or a
-conservative collection timestamp rather than a later parse clock, so slow
-conversion cannot make a sample appear fresher than it is; a future timestamp
-is rejected by ingestion and gate policy. The trust check fails closed on
-negative clock/configuration inputs rather than treating them as disabled.
+timestamp in the future as stale (`pkg/reconcile/reconcile.go`). The
+declared-view freshness check is **opt-in** (`A_D=0` by default, preserving all
+legacy results); when enabled, a missing, zero, future, or older declared
+timestamp is rejected as `declared_stale` (`DeclaredSampledAtMillis`,
+`DeclaredMaxAgeMillis`). Declared and measured timestamps are independent and
+neither is synthesized from the other. `Disabled` bypasses every check; it is
+an explicit operator override, not the default path. Collector sample timestamps
+come from an explicit option or a conservative collection timestamp rather than
+a later parse clock, so slow conversion cannot make a sample appear fresher
+than it is; a future timestamp is rejected by ingestion and gate policy. The
+trust check fails closed on negative clock/configuration inputs rather than
+treating them as disabled.
 
 **Input domain and overflow.** The predicates are stated over non-negative
 memory and slice quantities. The gate rejects negative requests and margin
@@ -134,15 +148,16 @@ I(p,c) =
 \]
 
 \[
-G(p,c) = 100\left(1 - \dfrac{D_c - R_c}{M_c}\right), \qquad
+\mathrm{Gap}(p,c) = 100\left(1 - \dfrac{D_c - R_c}{M_c}\right), \qquad
 P(p,c) = 100\,\dfrac{u_c + s_p}{S_c},
 \]
 
-and
+(the scoring gap term is written \(\mathrm{Gap}\) to avoid colliding with the
+admission predicate \(G\)) and
 
 \[
 \mathrm{score}(p,c) = \operatorname{clamp}_{[0,100]}
-\left(\frac{w_I I(p,c) + w_G G(p,c) + w_P P(p,c)}{W}\right).
+\left(\frac{w_I I(p,c) + w_G \mathrm{Gap}(p,c) + w_P P(p,c)}{W}\right).
 \]
 
 All three terms are clamped to \([0,100]\). An infeasible card, a negative
@@ -153,6 +168,13 @@ probability and not a calibrated utility; the weights are policy inputs.
 ## 4. Lease lifecycle and capacity conservation
 
 States: `pending`, `active`, `released`, `expired`, `failed`.
+
+The contract-level properties (C1 binding safety, C2 allocation
+non-reinterpretation, C3 terminal occupancy/conservation, C4 conditional
+liveness, C5 reservation windows), proof sketches, assumptions, and failure
+modes are collected in [formal-contract.md](formal-contract.md). Reservation
+window semantics are implemented in `pkg/placement/window.go` and summarized in
+C5; this section retains the predicate-level lifecycle invariants below.
 
 Allowed transitions:
 
