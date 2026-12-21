@@ -5,9 +5,16 @@
 The reservation controller now turns a planned booking into one pending
 admission lease, one exact-selector ResourceClaim bound to that lease, and a
 Pod created at the scheduled start whose real UID is bound before activation.
-The DRA driver adopts the same lease only when the claim allocation annotation,
-claim UID, Pod UID, node, card, device, and partition all match; unrecoverable
-prepared claims are quarantined per claim instead of preventing driver startup.
+It adopts live leases by allocation ID and replays committed windows after a
+crash, observes Pod scheduling/phase, times out missing or unscheduled Pods,
+cancels active work through Pod deletion and an unprepare wait, fails closed
+when a live Pod has a terminal lease, creates managed Pods with a non-root/
+read-only security context and `activeDeadlineSeconds`, and binds user-created
+Pods that reference the preallocated claim. The DRA driver adopts the same
+lease only when the claim allocation annotation, claim UID, Pod UID, node, card,
+device, and partition all match; unrecoverable prepared claims are quarantined
+per claim and block device reuse until unprepare instead of preventing driver
+startup.
 
 This is synthetic/loopback evidence, not a real GPU, cluster, external email,
 or HA run.
@@ -49,6 +56,14 @@ or HA run.
   an external terminal lease with a live Pod fails closed and keeps the claim.
 - `TestQuarantinedClaimBlocksDeviceAfterRecovery` in the driver tests verifies a
   quarantined claim/allocation cannot prepare another device until unprepare.
+- `TestControllerUnscheduledPodTimeoutResetsHoldAndReleasesPendingLease`,
+  `TestControllerNodeNotReadyBlocksHoldAndActivationWithoutLeaking`,
+  `TestControllerLiveLeaseWithUnhealthyPodFailsClosed`,
+  `TestControllerActiveCancelSurvivesRestartAndLeavesNoDuplicates`,
+  `TestControllerAmbiguousLiveReservationLeasesFailClosed`, and
+  `TestControllerManagedPodSecurityContextAndOwnerBinding` verify Pod start
+  timeout, node-readiness gating, fail-closed live/unhealthy Pod handling,
+  restart-safe active cancel, and the managed Pod security context/owner binding.
 - `TestFlowOverviewSortsCurrentReservationsAndNewestNotifications` verifies
   the panel shows current reservations before terminal history and newest
   notifications first, and uses a source timestamp instead of request time.
@@ -93,7 +108,9 @@ or HA run.
   `da258eff-dccc-41bc-aed7-c28a63339a44`; the downloaded transcript SHA-256 is
   `3d5d81d75de5c4535d6cdf06fdbe1ea4877198b01cf8fa6c04cbb90e3389f7e8`.
   The kind scenario still exercises the normal reservation path, not active
-  cancel, crash recovery, or real hardware.
+  cancel, crash recovery, or real hardware; the controller chart render
+  fixtures in `hack/verify-chart.sh` cover inputs/TLS/readiness/RBAC/
+  NetworkPolicy/allowed-image/conditional-rule guards.
 - SMTP is not exercised in the runtime controller test (sender is dry-run);
   loopback STARTTLS/auth delivery is covered in `pkg/notify` and the separate
   controller loop tests.

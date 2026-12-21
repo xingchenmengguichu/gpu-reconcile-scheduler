@@ -1,10 +1,13 @@
 # Install on Kubernetes
 
-The Helm chart is a deployment skeleton for the extender or the single-writer
-admission service, not a one-command production install. This page lists the
-prerequisites and how to give either mode its telemetry source. The repository
-does not publish registry images; v0.0.6 is a published release with archived
-images, not a registry push.
+The Helm chart is a deployment skeleton for the extender, the single-writer
+admission service, or an optional single-writer reservation-controller
+component, not a one-command production install. This page lists the
+prerequisites and how to give either main mode its telemetry source; the
+reservation-controller values and prerequisites are in the
+[runbook](../operations/runbook.md#chart-deployment-of-reservation-controller).
+The repository does not publish registry images; v0.0.6 is a published release
+with archived images, not a registry push.
 
 ## Prerequisites
 

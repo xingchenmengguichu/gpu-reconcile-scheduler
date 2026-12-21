@@ -9,13 +9,16 @@ Kubernetes DRA CEL compiler evaluates to true only for the target device, the
 placement preallocator reserves a pending placement lease before creating the
 claim/Pod and fails before claim creation on admission conflict, and the DRA
 driver adopts/activates the preallocated lease during prepare and releases it
-on unprepare. The combined kind scenario ran in GitHub-hosted Actions run
-50467158988 (job `kind DRA combined admission/controller` 155719872032) and
-passed with synthetic devices.
+on unprepare. The combined synthetic-kind scenario passed in GitHub-hosted
+Actions runs 50467158988 (one-shot path), 50479995937 with final rerun
+50481319134, and 50708508718 (reservation path) with synthetic devices.
 
 ## Setup
 
 - `plugins/kube-scheduler/claim` tests:
+  - `TestExactSelectorSupportsConfigurableAttributeContract` verifies the
+    selector attribute domain and device type can be configured for a future
+    non-synthetic provider.
   - `TestExactSelectorMatchesOnlyTarget` compiles the selector with
     `k8s.io/dynamic-resource-allocation/cel.GetCompiler` and evaluates the
     target device plus mutations of driver, node, device_id, card_id, and
@@ -109,12 +112,16 @@ Synthetic-kind evidence only; no real GPU/MIG or HA claim.
   or registry push.
 - The combined kind workflow transcript artifact has GitHub's 14-day retention;
   the run/job IDs and assertions are recorded above, not a durable raw-log
-  archive.
+  archive. Run 50708508718 (job 156473439705, head commit `88c590b`) is the
+  latest recorded reservation-path run; it does not exercise active cancel,
+  crash recovery, or real hardware.
 - The placement-controller remains a one-shot local/Job binary; the Helm chart
   now optionally deploys the single-writer reservation-controller with a
-  persistent volume, RBAC, metrics Service, and optional ServiceMonitor. The
-  combined kind script runs synthetic devices on one node; it does not prove
-  multi-host, real GPU/MIG, HA, or external email behavior.
+  persistent volume, explicit input ConfigMap or state-volume opt-in,
+  fsGroup/non-root security context, optional TLS, `/readyz`, node-get RBAC,
+  `allowedPodImages`, NetworkPolicy metrics ingress, and conditional reservation
+  alerts. The combined kind script runs synthetic devices on one node; it does
+  not prove multi-host, real GPU/MIG, HA, or external email behavior.
 - G-106 remains `in-progress`; no assessment-score change.
 
 ## Reproduce

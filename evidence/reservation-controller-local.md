@@ -13,8 +13,10 @@ loopback/synthetic evidence, not a real cluster, external SMTP, or HA run.
 ## Setup
 
 - Controller command: `plugins/kube-scheduler/cmd/reservation-controller`
-  (`-once` or interval loop, writer locks on queue/outbox, optional
-  `-metrics-addr` exposing `/metrics`/`/healthz`).
+  (`-once` or interval loop, same-host writer locks on queue/outbox, atomic
+  replace with directory fsync, optional `-metrics-addr` exposing
+  `/metrics`/`/healthz`/`/readyz`, optional metrics/control TLS, and optional
+  authenticated `/v1/submit`/`/v1/cancel` control endpoints).
 - Test 1 (`TestControllerLoopWithRealAdmissionAndLoopbackSMTP`): fake clock at
   1000/1500/2000/2100 ms, one synthetic `whole` card snapshot, real
   `pkg/admission` HTTP handler over `httptest` with a file journal, queue file
@@ -66,17 +68,23 @@ The tests assert, rather than print, the following observable outcomes:
 - The controller is a single-host single-writer binary protected by same-host
   advisory writer locks; the optional Helm `reservationController` component
   renders the controller, PVC, RBAC, metrics Service and optional ServiceMonitor
-  and PrometheusRule. It is not an HA queue and real-cluster install/upgrade has
-  not been validated.
+  and conditional PrometheusRule alerts, with explicit input ConfigMap or
+  state-volume input opt-in, fsGroup/non-root security context, optional
+  metrics/control TLS, `/readyz`, node-get RBAC when managing workloads,
+  `allowedPodImages`, and NetworkPolicy metrics ingress. Render fixtures in
+  `hack/verify-chart.sh` cover those guards. It is not an HA queue and
+  real-cluster install/upgrade has not been validated.
 - Alertmanager-to-email routing is not configured or tested here; the SMTP
   sender delivers reservation notification outbox messages only.
 - The flow panel is an operator read-only view without per-tenant filtering;
   viewer role tests assert read-only access and visibility, not tenant
   isolation.
 - Exact `ResourceClaim` preallocation/controller and combined synthetic kind
-  validation have since landed in ADR 0016/0017 and
-  [dra-preallocation-local.md](dra-preallocation-local.md); real GPU/MIG/DRA,
-  HA and external email remain open (G-106 in-progress; no assessment-score
+  validation have since landed in ADR 0016/0017/0018,
+  [dra-preallocation-local.md](dra-preallocation-local.md), and
+  [reservation-runtime-local.md](reservation-runtime-local.md); synthetic kind
+  run 50708508718 (head `88c590b`) passed the reservation path. Real GPU/MIG/DRA,
+  HA, and external email remain open (G-106 in-progress; no assessment-score
   change).
 
 ## Reproduce

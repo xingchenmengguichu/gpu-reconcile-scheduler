@@ -10,7 +10,10 @@ container runtime in the single- and two-node kind conformance
 ([evidence/dra-conformance.md](../../evidence/dra-conformance.md), pinned to
 Kubernetes 1.35.8 and the GA `resource.k8s.io/v1` API).
 The devices it publishes are synthetic, so this is not GPU enforcement on
-hardware.
+hardware. An offline provider-neutral inventory contract and nvidia-smi
+listing/CSV parser live in `pkg/deviceprovider` for future provider
+integration; they are not wired into the DRA driver, NVML, MIG creation, or
+NVIDIA DRA integration.
 
 The standard extender decides a node. DRA is the credible path to a card-level
 guarantee because the device identity becomes part of the pod spec: the

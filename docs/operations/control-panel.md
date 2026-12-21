@@ -184,7 +184,8 @@ does not link to it.
   timestamp even when the gate is disabled), admission leases prioritized with
   live/active first and showing source, allocation/claim/Pod identity, exact
   node/card/device/partition, and scheduled window/hard end, reservation
-  estimates with current/held/planned rows before terminal history, showing
+  estimates with current (`planned`, `held`, `starting`, `active`,
+  `cancelling`) rows before terminal history, showing
   claim/Pod bindings and separated requested-lead, live wait, and idle-gap
   fields, and notification outbox rows newest-first with kinds/states/sent/
   error. Counts are totals and `truncated` flags mark capped lists.

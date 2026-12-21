@@ -103,6 +103,7 @@ check against the pod's memory request instead of requiring total card memory
 | Plugin core | Beta | `pkg/plugin`; Filter, Score, Reserve, PreBind, Unreserve, Bind callback; tagged kube-scheduler adapter tested in CI, no real cluster run |
 | HTTP decision service | Beta | Card-based filter, prioritize, and preemption planning; no bind |
 | Admission service | Beta | Single-writer journal-backed HTTP API in `pkg/admission` (`serve`); trusted snapshots, named callers/tenant allow-lists, create/transition `request_id` idempotency, persisted lifecycle, reclaim/retention, bounded rotatable audit log, offline backup/verify/restore, minimized full-visibility `/live-leases`, optional ownership-manifest enforcement for new creates, opt-in per-credential in-memory rate limiting, Go client/adapter lease delegation, metrics, Helm/kustomize PVC and named-caller/TLS overlays; readiness checks card-source freshness and lease-owned card availability; no HA or device enforcement |
+| Reservation controller | Beta (local; optional Helm component) | Single-host single-writer `plugins/kube-scheduler/cmd/reservation-controller`; replans/holds/activates leases, creates exact claims/Pods at hold/start, observes Pod scheduling/phase, times out missing/unscheduled Pods, adopts live leases by allocation ID and replays committed windows after a crash, cancels active work through Pod deletion and unprepare wait, fails closed on a live-Pod terminal lease, blocks quarantined claim/device reuse, binds user-created Pods referencing preallocated claims, runs managed Pods with non-root/read-only security context and `activeDeadlineSeconds`, sends reminders through a writer-locked outbox/SMTP, and exposes metrics/`/readyz` plus optional authenticated submit/cancel endpoints; optional Helm component with inputs ConfigMap or state-volume opt-in, fsGroup/non-root, optional TLS, node-get RBAC, `allowedPodImages`, NetworkPolicy metrics port, and conditional reservation alerts. Synthetic/loopback and synthetic kind evidence only (run `50708508718`); not HA and no real-cluster/GPU/external-SMTP claim |
 | Standard kube-scheduler extender | Beta | `/extender/{filter,prioritize,preempt}`; node-level; needs a telemetry snapshot; optional opt-in strict `Card.Form` policy via `-form-policy` (legacy default), optional `-ownership-file` static lease-ownership filter, and optional admin named identities/roles; readiness aligns with ownership-filtered and disabled-gate decision behavior; no device enforcement |
 | Gang and preemption planning | Beta | `pkg/gang` all-or-none planning; `pkg/preempt` planner plus transactional executor over injected eviction/bind hooks and a local HTTP `policy/v1` Eviction client adapter with `httptest` tests; no kind/cluster Eviction conformance; library/planner boundary per [ADR 0005](../adr/0005-local-gap-scope.md) (Accepted) |
 | Topology model | Prototype (opt-in) | `pkg/topology` validates a caller-declared Node -> Switch -> Rack -> Domain hierarchy and explicit PCIe/NVLink links, filters constraints, ranks with deterministic int64 scores, and provides strict JSON plus aggregate fragmentation/headroom proxies; `pkg/scheduling` composes base scoring only when explicit weights are configured; not wired into default scheduling, no fabric discovery or collective model |
@@ -152,11 +153,16 @@ scenario ([evidence/full-flow-local.md](../../evidence/full-flow-local.md)).
 These are synthetic/loopback/local-sender results. The framework adapter is
 still a library without real kube-scheduler runtime conformance; the
 reservation-controller runtime and optional Helm component add claim-at-hold/
-Pod-at-start binding, crash recovery, Pod-aware lifecycle, and chart
-inputs/TLS/readyz/RBAC hardening (ADR 0017/0018), while the combined kind runs
-(`50479995937`, final `50481319134`, and `50708508718`) exercise admission + DRA
-driver + placement/reservation controllers with synthetic devices only. Real
-GPU/MIG, owner-cluster etcd/HA, and external email remain owner-gated.
+Pod-at-start binding, crash adoption/committed-window replay, Pod-aware
+lifecycle and active cancel, quarantine blocking, user-created Pod claim
+binding, managed Pod security context/`activeDeadlineSeconds`, and chart
+inputs/TLS/readyz/RBAC/allowed-image/NetworkPolicy hardening, with configurable
+exact-selector attributes and an offline provider-neutral `pkg/deviceprovider`
+contract/parser (not NVML or NVIDIA DRA integration) (ADR 0017/0018), while the
+combined kind runs (`50479995937`, final `50481319134`, and `50708508718`)
+exercise admission + DRA driver + placement/reservation controllers with
+synthetic devices only. Real GPU/MIG, owner-cluster etcd/HA, and external email
+remain owner-gated.
 
 ## Design boundaries
 

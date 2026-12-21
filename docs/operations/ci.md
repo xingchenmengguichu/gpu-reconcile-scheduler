@@ -33,8 +33,8 @@ workflow avoids `continue-on-error` for correctness checks such as staticcheck.
 | `labels` | `apply labels` | pull request opened, synchronize, reopened, ready for review | fork pull requests; job-level same-repo guard | intentional | no |
 | `codeql` | `codeql gate` (aggregate over `analyze go (root)`, `analyze go (kube-scheduler)`, `analyze go (dra-driver)`, `analyze go (etcd-backend)`) | push and pull request to `main`/`dev`, weekly schedule | none | - | no; required context |
 | `dependency review` | `dependency review` | pull request | none | - | no; required context |
-| `e2e` | `kind extender smoke` | push to `main` with paths, pull request with paths and `labeled`, dispatch | no workflow run when the path filter does not match; steps skip with a notice when Docker or kind is absent. Runs `run.sh`, `capacity.sh`, and `collector.sh` | intentional | no |
-| `dra-e2e` | `kind DRA conformance` / `kind DRA multi-node` | push to `main` with paths, pull request with paths, dispatch | no run when the path filter does not match; steps skip when Docker or kind is absent | intentional | no |
+| `e2e` | `kind extender smoke` | push to `main` with paths, pull request with paths and `labeled`, dispatch | no workflow run when the path filter does not match; steps skip with a notice when Docker or kind is absent. Runs `run.sh`, `capacity.sh`, `collector.sh`, and the synthetic `policy/v1` Eviction smoke `eviction.sh` | intentional | no |
+| `dra-e2e` | `kind DRA conformance` / `kind DRA multi-node` / `kind DRA combined admission/controller` | push to `main` with paths, pull request with paths, dispatch | no run when the path filter does not match; steps skip when Docker or kind is absent; the combined job runs `test/e2e/dra/combined.sh` with synthetic devices and uploads its transcript | intentional | no |
 | `main-guard` | `main guard` | push to `main` | no run on any other event | intentional | no |
 | `nightly` | `demo and evidence numbers` | schedule, dispatch | no run on pull requests | intentional | no |
 | `observability-live` | `observability live smoke` | push to `main`/`dev` with paths, pull request with paths, dispatch | no run when the path filter does not match | intentional | no |
@@ -120,7 +120,7 @@ so a version bump is one deliberate change rather than per-file drift:
 | Standard extender e2e and capacity e2e | kind v0.33.0, `kindest/node:v1.35.8@sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0`, `registry.k8s.io/kube-scheduler:v1.35.8`, kubectl v1.35.8 | `e2e` workflow, `test/e2e/kind/*.sh`, `TestKubernetesVersionMatrix` |
 | kube-scheduler adapter module | `k8s.io/api` and `k8s.io/kube-scheduler` v0.35.12, Go 1.26 | `ci/plugin module`, `plugin` workflow |
 | DRA driver module | `k8s.io/api`, `k8s.io/apimachinery`, `k8s.io/client-go`, `k8s.io/kubelet` v0.35.12, Go 1.26, `resource.k8s.io/v1`, `dra.v1.DRAPlugin` | `ci/dra module`, `dra-e2e` workflow |
-| DRA kind fixtures | `kindest/node:v1.35.8` digest above, containerd CDI patch, GA DRA defaults (no feature gate/runtime config) | `test/e2e/dra/*.sh`, `deploy/dra/kind-config*.yaml`, `TestKubernetesVersionMatrix` |
+| DRA kind fixtures | `kindest/node:v1.35.8` digest above, containerd CDI patch, GA DRA defaults (no feature gate/runtime config); single, multi-node, and combined synthetic-device scripts | `test/e2e/dra/*.sh`, `deploy/dra/kind-config*.yaml`, `TestKubernetesVersionMatrix` |
 
 This is the tested build and fixture matrix, not a claim about live clusters:
 kube-scheduler conformance on a real cluster remains G-30, and the DRA devices

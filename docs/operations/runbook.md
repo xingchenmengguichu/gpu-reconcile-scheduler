@@ -197,7 +197,9 @@ target also triggers after five minutes.
 1. Confirm the process is running and its `-metrics-addr` is reachable.
 2. Check the controller logs for queue/outbox writer-lock conflicts or invalid
    telemetry snapshots. A second controller on the same files fails closed.
-3. Check `/healthz` and `/metrics` on the controller listener.
+3. Check `/healthz`, `/readyz`, and `/metrics` on the controller listener; use
+   HTTPS when `-metrics-tls-cert`/`-metrics-tls-key` or
+   `reservationController.tls` is enabled.
 4. Do not delete the queue or outbox file to recover; inspect its JSON state
    and restart one controller writer.
 
@@ -239,8 +241,12 @@ ten minutes.
 1. Check `reservation_queue_max_wait_millis`, `reservation_bookings` by state,
    and the admission live leases.
 2. Verify the telemetry snapshot is fresh; stale cards are rejected by the gate.
-3. Look for held leases that should have activated or completed and check
-   `lease_controller_actions_total` / admission lease state.
+3. Look for held/starting bookings or held/active leases that should have
+   activated or completed. Check `reservation_activation_total`,
+   `reservation_events_total`, `reservation_controller_errors_total`, and the
+   admission lease state; if a separate lease controller is deployed, also check
+   `lease_controller_actions_total`. A managed Pod that stays missing or
+   unscheduled past `-pod-start-timeout` is released and the booking replanned.
 4. Confirm held windows are not blocking earlier gaps; the shared placement
    kernel backfills idle gaps before a future hold window. The wait gauge only
    considers non-terminal bookings.
@@ -266,13 +272,19 @@ The controller recorded one or more operation errors in the last ten minutes.
 
 `reservationController.enabled=true` renders one replica with `Recreate`, a
 ReadWriteOnce state volume (fsGroup 65532), `/healthz` liveness and `/readyz`
-readiness (requires a recent successful reconcile), optional metrics TLS via
-`reservationController.tls`, optional ServiceMonitor, conditional reservation
+readiness (requires a recent successful reconcile), optional metrics/control TLS
+via `reservationController.tls`, optional ServiceMonitor, conditional reservation
 rules, and (when `createWorkloads=true`) namespace RBAC plus node-get
 ClusterRole. The chart requires either `reservationController.inputsConfigMap`
 (keys such as `snapshot.json` and `device-map.json`, optional `topology.json`)
-or `allowStateVolumeInputs=true` with files mounted under the state volume.
-SMTP credentials belong in an existing Secret referenced by `extraEnvFrom`.
-Use `allowedPodImages` and `-pod-start-timeout`; active cancellation sets the
-booking to `cancelling` and waits for Pod deletion/unprepare before releasing
-the active lease. This is a single-writer deployment, not an HA queue.
+or `allowStateVolumeInputs=true` with files mounted under the state volume, and
+requires `admission.enabled=true` or an explicit `reservationController.admissionURL`.
+When `networkPolicy.enabled=true`, the chart adds ingress for the reservation
+metrics port. SMTP credentials belong in an existing Secret referenced by
+`extraEnvFrom`. With `createWorkloads=true`, set `allowedPodImages` and pass
+`-pod-start-timeout` through `extraArgs` if overriding the default; active
+cancellation sets the booking to `cancelling` and waits for Pod
+deletion/unprepare before releasing the active lease. The controller adopts
+live leases by allocation ID and replays committed windows after a crash; a
+live Pod with a terminal lease fails closed. This is a single-writer deployment,
+not an HA queue.

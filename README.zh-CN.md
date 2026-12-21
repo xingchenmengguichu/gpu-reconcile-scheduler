@@ -50,6 +50,23 @@ exporter 运行；extender 本身不创建租约，也不消费账本。
 [ADR 0012](docs/adr/0012-end-to-end-closure.md) 记录了链路和剩余边界，原始输出见
 [evidence/full-flow-local.md](evidence/full-flow-local.md)。
 
+可选的单写者 `reservation-controller`（嵌套模块
+`plugins/kube-scheduler/cmd/reservation-controller`）在此基础上补齐 hold 时创建精确
+claim、开始时间创建 Pod 并绑定真实 UID、崩溃后按 allocation ID 接管活跃租约并重放
+已提交窗口、观察 Pod 调度/阶段并超时释放缺失或未调度 Pod、通过删除 Pod 并等待
+unprepare 取消活跃工作、活跃 Pod 对应终态租约 fail-closed、隔离设备阻断复用，
+并提供单写者 Helm `reservationController` 组件（显式输入 ConfigMap 或 state-volume
+输入 opt-in、fsGroup/非 root、可选 TLS、`/readyz`、node-get RBAC、`allowedPodImages`、
+NetworkPolicy metrics 端口与条件化预约告警）。`pkg/deviceprovider` 只是面向未来
+provider 的离线通用清单契约/解析器，不是 NVML 或 NVIDIA DRA 集成。合成/loopback 与
+合成单节点 kind 运行（`50479995937`、最终 `50481319134`、`50708508718`）通过了
+预约路径；见 [ADR 0017](docs/adr/0017-allocation-identity-runtime-controller-and-occupancy.md)、
+[ADR 0018](docs/adr/0018-lifecycle-recovery-deploy-hardening-and-provider-prep.md)、
+[reservation-controller-local.md](evidence/reservation-controller-local.md) 与
+[reservation-runtime-local.md](evidence/reservation-runtime-local.md)。G-106 仍为
+`in-progress`；真实 GPU/MIG、owner 集群 etcd/HA、外部 SMTP、registry 与安全认证
+证据仍未提供。
+
 ## 60 秒证明
 
 ```bash
@@ -125,6 +142,7 @@ Kubernetes 的术语沿用常规做法；HTTP 决策服务有两个入口：面�
 | 插件核心（与调度器无关） | beta | Filter、Score、Reserve、PreBind、Unreserve、Bind 回调 |
 | HTTP 决策服务 | beta | 卡片协议的 filter、prioritize、抢占规划；不 bind |
 | 准入服务 | beta | 单写者 journal 准入 HTTP API（`serve`）：可信快照校验、命名调用方/租户白名单、逐租约所有权、租户范围 `/status`、提交时新鲜度重查、创建与迁移 `request_id` 幂等及压缩墓碑、生命周期/回收/保留、有界操作超时与忙锁 503、有界轮转及崩溃可恢复的可选 gzip 审计日志、有界 readiness/审计健康、带回滚标记与陈旧段清理的分阶段离线备份/校验/恢复、Prometheus 指标、Go 客户端与 adapter 租约委托及本地完成/回收辅助、Helm/kustomize PVC 与命名调用方/TLS overlay；另有本地测试覆盖的 etcd 后端/`serve-etcd`/Helm render/直接 adapter 模式；未做 owner 集群双副本验证，不提供 HA |
+| 预约控制器 | beta | 嵌套模块单写者 `reservation-controller`：规划/hold/激活、hold 时创建精确 claim、开始时创建 Pod、崩溃接管与已提交窗口重放、Pod 感知生命周期与经 unprepare 等待的活跃取消、活跃 Pod 对应终态租约 fail-closed、隔离设备阻断复用、用户创建 Pod 引用预分配 claim 绑定、托管 Pod 非 root/只读安全上下文与 `activeDeadlineSeconds`、提醒/outbox SMTP、指标/`/readyz` 与可选认证 submit/cancel 端点；可选 Helm `reservationController` 组件（显式输入或 state-volume opt-in、fsGroup/非 root、可选 TLS、node-get RBAC、`allowedPodImages`、NetworkPolicy metrics 端口、条件化预约告警）；仅合成/loopback 与合成 kind 证据（运行 `50708508718`），不声称 HA 或真实集群/GPU |
 | 标准 kube-scheduler extender | beta | `/extender/{filter,prioritize,preempt}`；节点级，需要遥测快照；Kubernetes sidecar/overhead 转换与注解下限；不做设备挂载 |
 | Gang 与抢占规划 | beta | 全有或全无事务放置；抢占规划器支持可选 Never/BestEffort 保护与最小运行时间窗口，注入钩子带回滚的事务执行器；本地 HTTP `policy/v1` Eviction client adapter（`httptest` 覆盖，不读 kubeconfig/service-account，无 kind/真实集群验证）；未接入集群 |
 | 拓扑模型 | prototype（opt-in） | 严格校验调用方声明的 Node/Switch/Rack/Domain 层级与显式 PCIe/NVLink 链路，确定性过滤/整数排序，并提供显式 opt-in 碎片化/余量策略（零权重保持旧评分）；未接入默认评分，不做 fabric 发现或集合通信建模 |
@@ -137,7 +155,7 @@ Kubernetes 的术语沿用常规做法；HTTP 决策服务有两个入口：面�
 | kube-scheduler adapter | alpha | tagged 适配器实现 PreFilter 校验/缓存、Kubernetes sidecar/overhead 转换及注解下限与各 hook（注入 CardSource），CI 测试；本地 Reserve 串行化、gang 预留事务化；可选 UUID/PCI 身份与节点别名、opt-in 拓扑策略、opt-in 严格 Card.Form 策略、opt-in 静态 ownership 强制与 opt-in live lease 水合；支持本地内存、HTTP 准入和直接 store-backed 租约模式（均有本地测试）；无真实集群运行或设备挂载 |
 | 真实 GPU 集群 | 未开始 | 只有单卡锚点；不声称生产可用 |
 
-> 已知缺口与当前状态维护在 [缺口台账](docs/operations/gap-register.md) 与 [评估](docs/architecture/assessment-2026-12.md)；Kubernetes 1.35 依赖/kind/chart 矩阵已对齐并纳入 CI（G-66 已关闭）；G-97 已由 action/基础镜像 pin、无抑制 nested govulncheck 干净结果与 release 环境 reviewer 记录关闭；G-33 为 owner 接受的外部扫描限制（不声称安全认证）；G-26 为 in-progress：etcd 后端/`serve-etcd`/Helm render/直接 adapter 模式（含独立本地 real-etcd 集成模块）有本地测试，共享审计/备份恢复/TLS ACL 与 owner 集群双副本等验证仍开放；G-98、G-99 已由接受的 ADR 0005 关闭（opt-in 保持库/opt-in；partition 保持 planner-only 且移出发布镜像列表）；G-100、G-101、G-105 仍开放；ADR 0009 记录本地 k3s 真 GPU 冒烟证据、本地 Eviction harness、单写者文件化 runtime config、可选 mTLS/节点范围 ingest、以及本地 real-etcd 故障证据与 RFC 0003 边界；ADR 0006 记录 2026-12-18 本地正确性/身份/拓扑策略/控制台/旧仓补充并新增 G-102–G-105；ADR 0007 记录可选严格 Card.Form 策略、最小化全量可见 live lease 水合与 DRA canonical 身份/静态所有权契约，关闭 G-102–G-104；ADR 0008 记录经浏览器验证的控制台修复/截图、静态命名 admin 角色、双边静态 ownership 强制、进程内按凭据限流、dense repeat/metadata sidecar 与默认路径 opt-in 守卫，G-100、G-101、G-105 仍因剩余边界（共享原子占用、持久化/多副本配置、真实集群/GPU 证据）保持开放；其余 owner 门控项目以台账为准；G-67 已由合成的 live-stack 运行证据关闭（[evidence/observability-live.md](evidence/observability-live.md)），G-93–G-96 关闭了第 6 轮核心、适配器、证据与 CI/发布加固。
+> 已知缺口与当前状态维护在 [缺口台账](docs/operations/gap-register.md) 与 [评估](docs/architecture/assessment-2026-12.md)；Kubernetes 1.35 依赖/kind/chart 矩阵已对齐并纳入 CI（G-66 已关闭）；G-97 已由 action/基础镜像 pin、无抑制 nested govulncheck 干净结果与 release 环境 reviewer 记录关闭；G-33 为 owner 接受的外部扫描限制（不声称安全认证）；G-26 为 in-progress：etcd 后端/`serve-etcd`/Helm render/直接 adapter 模式（含独立本地 real-etcd 集成模块）有本地测试，共享审计/备份恢复/TLS ACL 与 owner 集群双副本等验证仍开放；G-98、G-99 已由接受的 ADR 0005 关闭（opt-in 保持库/opt-in；partition 保持 planner-only 且移出发布镜像列表）；G-100、G-101、G-105 仍开放；ADR 0009 记录本地 k3s 真 GPU 冒烟证据、本地 Eviction harness、单写者文件化 runtime config、可选 mTLS/节点范围 ingest、以及本地 real-etcd 故障证据与 RFC 0003 边界；ADR 0006 记录 2026-12-18 本地正确性/身份/拓扑策略/控制台/旧仓补充并新增 G-102–G-105；ADR 0007 记录可选严格 Card.Form 策略、最小化全量可见 live lease 水合与 DRA canonical 身份/静态所有权契约，关闭 G-102–G-104；ADR 0008 记录经浏览器验证的控制台修复/截图、静态命名 admin 角色、双边静态 ownership 强制、进程内按凭据限流、dense repeat/metadata sidecar 与默认路径 opt-in 守卫，G-100、G-101、G-105 仍因剩余边界（共享原子占用、持久化/多副本配置、真实集群/GPU 证据）保持开放；其余 owner 门控项目以台账为准；G-67 已由合成的 live-stack 运行证据关闭（[evidence/observability-live.md](evidence/observability-live.md)），G-93–G-96 关闭了第 6 轮核心、适配器、证据与 CI/发布加固。ADR 0010–0018 记录了其后的本地正确性/集成加固、预 live 收口、端到端流程审计与闭环批次（精确设备权威、共享放置/预约时间窗、可选 reservation-controller 运行时/Helm 组件、精确 selector 预分配/驱动接管、生命周期/崩溃恢复/隔离加固、chart 部署守卫与离线 `pkg/deviceprovider` 准备）；G-106 仍为 `in-progress`，等待框架运行时/自定义调度器一致性、真实 device provider/NVIDIA DRA 集成与 owner 门控真实环境证据，评估分数不变。
 
 分支、发布与构建状态（2026-12-17）：`VERSION` 为 0.0.7，v0.0.7 已从 main 合并提交 `658851c` 以 annotated tag `v0.0.7` 发布为 GitHub Release（不推送 registry）。v0.0.6 仍为此前已发布版本。CI 使用 Go 1.27.5 测试；`go 1.24+` 徽章只覆盖根模块（Go 1.24），`plugins/kube-scheduler`、`plugins/dra-driver` 与 `backends/etcd` 声明 Go 1.26（`golang.org/x/net` v0.64.0；`make verify-plugins` 需要 Go >= 1.26）。目标到代码/测试/证据的映射与 owner 决策见 [需求追溯矩阵](docs/architecture/requirements-traceability.md)。
 

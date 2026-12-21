@@ -84,13 +84,24 @@ form/partition and publishes ResourceSlice identity attributes; optional
 `-ownership-file` enforces the static `dra`/`lease` ownership contract, and the
 same shared `pkg/cardownership` manifest is optionally enforced by admission
 new creates, extender decisions, and adapter reserve paths. With optional
-`-admission-url`, the driver creates/activates an exact-device lease under its
-lifecycle lock before CDI and fails prepare closed on a lease conflict; the
-lease is completed or aborted on unprepare. That is local loopback evidence and
-does not change the fact that the standard extender and adapter still cannot
-choose a device or bind a ResourceClaim. This bilateral static contract plus
-optional driver lease coupling is not a shared atomic occupancy authority and
-does not change node-level device attachment. See [DRA allocation core](dra-core.md).
+`-admission-url`, the driver adopts/activates a preallocated lease when claim/Pod
+UIDs, node, card, device, and partition match, or creates/activates an
+exact-device lease under its lifecycle lock before CDI, and fails prepare
+closed on a lease conflict, identity mismatch, or terminal preallocated lease;
+the lease is completed or aborted on unprepare. Recovery quarantines an invalid
+prepared claim/device and blocks that device until kubelet unprepare confirms
+the old workload is gone. The optional single-host `reservation-controller`
+(ADR 0017/0018) creates the exact claim at hold and the Pod at start for managed
+reservations and has an optional Helm component; synthetic kind run 50708508718
+passed the reservation path with synthetic devices. That is local loopback and
+synthetic-kind evidence and does not change the fact that the standard extender
+and adapter still cannot choose a device or bind a ResourceClaim. This bilateral
+static contract plus optional driver lease coupling is not a shared atomic
+occupancy authority and does not change node-level device attachment.
+`pkg/deviceprovider` is only an offline provider-neutral inventory contract and
+nvidia-smi listing/CSV parser for future provider integration; it performs no
+NVML discovery, MIG creation, or NVIDIA DRA integration. See [DRA allocation
+core](dra-core.md).
 
 ## What a framework plugin must solve
 
