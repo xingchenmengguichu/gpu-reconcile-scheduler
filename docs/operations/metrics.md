@@ -55,17 +55,17 @@ These metrics describe one process. The file backend remains single-writer; the 
 
 ## Reservation controller and notification metrics
 
-`reservation-controller` (nested module command `plugins/kube-scheduler/cmd/reservation-controller`) is a single-host local controller with `-metrics-addr` exposing `/metrics` and `/healthz`. It takes same-host writer locks for the reservation queue and notification outbox, reloads telemetry each pass, replans, holds/activates leases, sends reminders, and flushes the outbox. The Helm chart does not deploy this binary yet; the chart PrometheusRule includes its alerts so a separately deployed controller is covered, and the binary remains a local boundary rather than an HA service.
+`reservation-controller` (nested module command `plugins/kube-scheduler/cmd/reservation-controller`) is a single-host single-writer controller with `-metrics-addr` exposing `/metrics`, `/healthz`, and `/readyz` (503 until a reconcile succeeds within the ready max age), plus optional authenticated `/v1/submit` and `/v1/cancel` control endpoints; `-metrics-tls-cert`/`-metrics-tls-key` enable TLS on that listener. It takes same-host writer locks for the reservation queue and notification outbox (including `-requeue-failed`), reloads telemetry each pass, replans, holds/activates leases, observes Pods, cancels active work through Pod deletion and unprepare, sends reminders, and flushes the outbox. The Helm chart can deploy one Recreate replica with a ReadWriteOnce state volume, an input ConfigMap or explicit state-volume inputs, non-root/fsGroup security context, optional TLS, node-read RBAC when managing workloads, an allowed image list, optional Service/ServiceMonitor, and PrometheusRule alerts rendered only when `reservationController.enabled` is true. It remains a single-writer deployment, not an HA queue.
 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
 | `reservation_queue_requests` | gauge | none | Queued reservation requests in the latest pass |
-| `reservation_bookings` | gauge | `state` | Bookings by state (`planned`, `held`, `active`, `completed`, `cancelled`) |
+| `reservation_bookings` | gauge | `state` | Bookings by state (`planned`, `held`, `starting`, `active`, `cancelling`, `completed`, `cancelled`) |
 | `reservation_queue_max_wait_millis` | gauge | none | Largest scheduled wait among current bookings |
 | `reservation_queue_max_idle_gap_millis` | gauge | none | Largest idle-gap backfill among current bookings |
 | `reservation_hold_total` | counter | `outcome` | Hold attempts (`ok`, `failed`) |
 | `reservation_events_total` | counter | `kind` | Reservation lifecycle events produced by controller passes |
-| `reservation_activation_total` | counter | `outcome` | Pending-to-active activation outcomes (`ok`, `error`, `unexpected_state`) |
+| `reservation_activation_total` | counter | `outcome` | Pending-to-active activation outcomes (`ok`, `error`, `unexpected_state`, `node_not_ready`, `pod_error`) |
 | `reservation_reminders_total` | counter | `outcome` | Pre-start reminders queued (`queued`) |
 | `reservation_lease_terminal_total` | counter | `state` | Held/active bookings synchronized from terminal/missing leases |
 | `notification_outbox_messages` | gauge | `state` | Outbox messages by state (`queued`, `sent`, `dry_run`, `failed`, `cancelled`) |

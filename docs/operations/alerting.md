@@ -15,7 +15,7 @@ the synthetic core exporter cannot exercise the two `rules-core.yaml` alerts
 | Helm chart PrometheusRule recording group | Same five recording rules in both modes so chart-only Operations dashboard queries resolve | Extender and admission service |
 | Helm chart PrometheusRule (`admission.enabled`) | `AdmissionDown`, `AdmissionNotReady`, `AdmissionErrorRateHigh` | Admission service (`job="admission"`) |
 | Helm chart PrometheusRule (extender mode) | `ReconcileGapHigh`, `StaleCardTelemetry`, `ExtenderDown` | Extender (`job="extender"`) |
-| Prometheus rules and Helm chart reservation group | `ReservationControllerDown` (uses `absent()`), `ReservationHoldFailure`, `ReservationNotificationDeadLetter`, `ReservationWaitHigh`, `ReservationControllerErrors` | Reservation controller (`job="reservation-controller"`) |
+| Helm chart reservation group (`reservationController.enabled`) | `ReservationControllerDown` (uses `absent()`), `ReservationHoldFailure`, `ReservationNotificationDeadLetter`, `ReservationWaitHigh`, `ReservationControllerErrors` | Reservation controller (`job="reservation-controller"`) |
 
 Every alert carries a `severity`, a `component`, and a `runbook_url` that points
 at [runbook.md](runbook.md). The chart's ServiceMonitor sets the job label from

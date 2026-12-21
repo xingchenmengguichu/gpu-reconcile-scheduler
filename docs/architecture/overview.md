@@ -150,10 +150,13 @@ plans and an outbox/SMTP sender; the console adds a read-only Scheduling flow
 card; and `gpu-reconcile-scheduler flow` runs one deterministic local closure
 scenario ([evidence/full-flow-local.md](../../evidence/full-flow-local.md)).
 These are synthetic/loopback/local-sender results. The framework adapter is
-still a library without real kube-scheduler runtime conformance; the combined
-kind run (`50479995937`, final `50481319134`) exercises admission + DRA driver +
-placement/reservation controllers with synthetic devices only. Real GPU/MIG,
-owner-cluster etcd/HA, and external email remain owner-gated.
+still a library without real kube-scheduler runtime conformance; the
+reservation-controller runtime and optional Helm component add claim-at-hold/
+Pod-at-start binding, crash recovery, Pod-aware lifecycle, and chart
+inputs/TLS/readyz/RBAC hardening (ADR 0017/0018), while the combined kind runs
+(`50479995937`, final `50481319134`, and `50708508718`) exercise admission + DRA
+driver + placement/reservation controllers with synthetic devices only. Real
+GPU/MIG, owner-cluster etcd/HA, and external email remain owner-gated.
 
 ## Design boundaries
 
