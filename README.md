@@ -170,10 +170,18 @@ does not claim a new scheduling algorithm or upstream win. See
    theorem-proved system, production scheduler, or fleet measurement. New
    pre-registered offline evidence and negative results are in
    [contract-model.md](evidence/contract-model.md),
+   [contract-model-v2.md](evidence/contract-model-v2.md),
    [gap-sweep.md](evidence/gap-sweep.md),
    [recovery-comparison.md](evidence/recovery-comparison.md),
-   [gate-sensitivity.md](evidence/gate-sensitivity.md), and
-   [reservation-ablation.md](evidence/reservation-ablation.md).
+   [gate-sensitivity.md](evidence/gate-sensitivity.md),
+   [reservation-ablation.md](evidence/reservation-ablation.md),
+   [binding-freshness.md](evidence/binding-freshness.md),
+   [lifecycle-evidence.md](evidence/lifecycle-evidence.md),
+   [hold-safe.md](evidence/hold-safe.md),
+   [deadline-queue.md](evidence/deadline-queue.md),
+   [telemetry-queue.md](evidence/telemetry-queue.md),
+   [duration-fairness.md](evidence/duration-fairness.md), and
+   [integrated-stress.md](evidence/integrated-stress.md).
 
 The core vocabulary follows Kubernetes scheduling. The HTTP decision service
 exposes two surfaces: a card-based protocol for a controller that already knows
