@@ -133,6 +133,7 @@ nav:
           - "0017: Allocation identity, reconciling runtime controller, and conservative occupancy": docs/adr/0017-allocation-identity-runtime-controller-and-occupancy.md
           - "0018: Lifecycle recovery, deployment hardening, and device-provider preparation": docs/adr/0018-lifecycle-recovery-deploy-hardening-and-provider-prep.md
           - "0019: Formal-contract positioning, verified related work, and offline evidence scope": docs/adr/0019-formal-contract-positioning-and-evidence-scope.md
+          - "0020: Opt-in enforcement refinements: terminal evidence, binding-time validity, hold-safe planning, and model v2": docs/adr/0020-contract-enforcement-refinements-and-model-v2.md
           - "Architecture decisions": docs/adr/README.md
           - "NNNN: Short decision title": docs/adr/template.md
   - Evidence:
@@ -140,6 +141,7 @@ nav:
       - "Admission concurrency load: mixed HTTP lifecycle under one writer": evidence/admission-load.md
       - "Admission restart cutover: live leases and concurrent load across restarts": evidence/admission-restart.md
       - "Claim boundaries": evidence/boundaries.md
+      - "Binding freshness and hidden-slice boundary": evidence/binding-freshness.md
       - "Collector push": evidence/collector-push.md
       - "Comparison matrix: declared, gate, and scored paths": evidence/comparison-matrix.md
       - "Contract model: bounded transition system and negative controls": evidence/contract-model.md
@@ -155,6 +157,9 @@ nav:
       - "Local full-flow closure": evidence/full-flow-local.md
       - "Declared-measured gap sweep": evidence/gap-sweep.md
       - "Gate sensitivity: staleness, declared freshness, and scoring weights": evidence/gate-sensitivity.md
+      - "Hold-safe reservation planning": evidence/hold-safe.md
+      - "Integrated stress: gate, evidence, hold-safe, queue": evidence/integrated-stress.md
+      - "Lifecycle evidence gating": evidence/lifecycle-evidence.md
       - "Duration-aware fairness accounting": evidence/duration-fairness.md
       - "Telemetry freshness and queueing": evidence/telemetry-queue.md
       - "Reservation ablation: backfill, hold window, duration, and load": evidence/reservation-ablation.md

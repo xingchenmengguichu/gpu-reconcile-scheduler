@@ -329,16 +329,65 @@ non-worse in 27/27 cells (8 strict) with zero overlap/consistency/active-lease
 violations, retains one worse seed pair, 19 tied cells, and flat 10-minute
 cells; its independent reclaim grid records zero premature reclaims of
 protected active-exact/preallocated leases and reclaims the legacy lease in
-9/9 cells. All counts and exact definitions are in the linked evidence pages;
-these remain local synthetic checks, not a substitute for real
-kube-scheduler/GPU evidence.
+9/9 cells. \emph{Refined bounded model and policy experiments.} The production-refined
+bounded model v2 (six small safety/progress models, 1,322 contract states and
+24,168 transitions across arms, guard 200,000 states/4,000,000 transitions)
+has zero contract-arm violations and detects all 13 constructed mutants:
+age/declared-age, hold/planned-end/hard-end, release-without-unprepare,
+restore/replay resurrection and identity reinterpretation, exact-device/
+ownership/stale-generation conflicts, no-timeout and terminal-live-Pod
+fail-closed. This remains a bounded abstract check, not production
+model-checking. Three policy experiments are explicitly negative or
+cost-bearing: deadline-queue (1,200 runs) finds EDF and aging reduce tight
+deadline misses (e.g., EDF 1.200--98.200 vs FIFO 311.100--315.700) at higher
+wait/JCT/fairness cost, while the protected-front hypotheses H1/H4 are not
+supported (only 11/1,200 rows had head-of-line ticks; max 1); telemetry-queue
+(1,440 runs, 14.4M decisions scale) has zero stale/future accepts with age
+checks on, but `MaxAgeMillis=0` accepts expired samples and adaptive/wait-fresh
+policies trade unsafe/margin-band rejects for waiting and deadline cost, with
+H4c not supported (all pods start within 60 ticks); duration-fairness (480
+runs) does not support H1 (tight long-hetero active GPU-time deviation: FIFO
+4.132 vs memory 5.425, estimate 4.889, accrual 6.832 pp), although
+completion-window deviation improves for estimate/accrual at the cost of
+higher worst-tenant wait. A separate lifecycle-evidence, binding-freshness, hold-safe, and
+integrated-stress suite exercises the opt-in enforcement extensions.
+Lifecycle-evidence (180 runs) finds legacy evidence-free paths record 1,320
+premature-release and 457 duplicate-rebind violations, while the strict and
+two-phase arms record zero, reject 1,740/1,680 missing/partial/future/negative
+evidence attempts, keep 240/240 pending probes on the legacy path, and hold
+capacity/wait longer (completed workload pods 516 vs 720; 4,426 capacity-held
+ticks; 2,829 vs 257 wait ticks). Hold-safe (5,400 runs) finds legacy planning
+creates 6,522 pre-start hold conflicts and 3,918 acquisition conflicts; the
+opt-in hold-safe arms have zero conflicts/violations and carry arms avoid
+2,322 duplicate replan conflicts in the no-carry control, but the cost is
+severe: only 1/108 cost cells meets the pre-registered tolerance, placed
+requests fall (239 vs 361 summed means), rejections (193 vs 71) and deadline
+misses (158.85 vs 71) rise. Binding-freshness (3,600 trials, 17 config cases,
+12 hidden-slice rows) shows `RequireFreshActivation` rejects all 1,440
+non-fresh attempts (409, pending unchanged) with all 1,440 recovered on fresh
+retry, but 696/1,440 recovery trials miss deadlines; hidden slice occupancy is
+admitted in 12/12 rows because no measured slice channel exists. Integrated
+stress (720 runs) combines gaps, hidden slices, correlated noise, stale/future
+telemetry, hold windows, evidence delay, heterogeneous cards, and queueing:
+gate arms have zero memory-unsafe/stale/future accepts vs 1,769/2,099/938 for
+declared-only; contract arms have zero premature-release/duplicate-rebind
+violations; hold-safe arms have zero pre-start conflicts vs 27,484; EDF lowers
+tight deadline misses (1,484 vs 1,502 moderate; 1,644 vs 1,661 harsh) with
+higher waiting; hidden slice occupancy remains positive across gate arms; and
+the combined arm preserves safety at 34,782,464 vs 17,190,144 MiB-ticks
+capacity held and 10,021 vs 10,970 completions. All exact definitions and
+negative results are in the linked evidence pages.
 
 \section{Limitations and Threats to Validity}
 
 \begin{itemize}[leftmargin=1.2em]
   \item \textbf{Formal limits.} Proof sketches are not machine-checked; the
-  bounded model explores a small abstract state space; property tests cover
+  bounded models explore small abstract state spaces; property tests cover
   selected inputs, not all execution interleavings or real kubelet/DRA state.
+  Claims distinguish legacy compatibility paths (for example evidence-free raw
+  completion/abort/eviction, legacy hold-window planning) from the opt-in
+  strict paths; C1 covers measured memory and declared slice feasibility only,
+  and hidden slice occupancy remains a tested fail-open boundary.
   \item \textbf{Empirical limits.} No real-cluster or production GPU/MIG
   validation is included. A local single-node k3s RTX 4060 time-slicing
   accounting smoke exists in the repository's k3s-gpu-smoke evidence page; it

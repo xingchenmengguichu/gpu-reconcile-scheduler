@@ -25,6 +25,7 @@ An Architecture Decision Record (ADR) records a decision that changes an interfa
 | [0017](0017-allocation-identity-runtime-controller-and-occupancy.md) | Allocation identity, reconciling runtime controller, and conservative occupancy | Accepted |
 | [0018](0018-lifecycle-recovery-deploy-hardening-and-provider-prep.md) | Lifecycle recovery, deployment hardening, and device-provider preparation | Accepted |
 | [0019](0019-formal-contract-positioning-and-evidence-scope.md) | Formal-contract positioning, verified related work, and offline evidence scope | Accepted |
+| [0020](0020-contract-enforcement-refinements-and-model-v2.md) | Opt-in enforcement refinements: terminal evidence, binding-time validity, hold-safe planning, and contract model v2 | Accepted |
 
 ## Format
 

@@ -33,6 +33,7 @@
 - [`docs/adr/0017-allocation-identity-runtime-controller-and-occupancy.md`](adr/0017-allocation-identity-runtime-controller-and-occupancy.md)
 - [`docs/adr/0018-lifecycle-recovery-deploy-hardening-and-provider-prep.md`](adr/0018-lifecycle-recovery-deploy-hardening-and-provider-prep.md)
 - [`docs/adr/0019-formal-contract-positioning-and-evidence-scope.md`](adr/0019-formal-contract-positioning-and-evidence-scope.md)
+- [`docs/adr/0020-contract-enforcement-refinements-and-model-v2.md`](adr/0020-contract-enforcement-refinements-and-model-v2.md)
 - [`docs/adr/README.md`](adr/README.md)
 - [`docs/adr/template.md`](adr/template.md)
 
@@ -128,6 +129,7 @@
 - [`evidence/admission-load.md`](../evidence/admission-load.md)
 - [`evidence/admission-restart.md`](../evidence/admission-restart.md)
 - [`evidence/boundaries.md`](../evidence/boundaries.md)
+- [`evidence/binding-freshness.md`](../evidence/binding-freshness.md)
 - [`evidence/collector-push.md`](../evidence/collector-push.md)
 - [`evidence/comparison-matrix.md`](../evidence/comparison-matrix.md)
 - [`evidence/contract-model.md`](../evidence/contract-model.md)
@@ -143,6 +145,9 @@
 - [`evidence/full-flow-local.md`](../evidence/full-flow-local.md)
 - [`evidence/gap-sweep.md`](../evidence/gap-sweep.md)
 - [`evidence/gate-sensitivity.md`](../evidence/gate-sensitivity.md)
+- [`evidence/hold-safe.md`](../evidence/hold-safe.md)
+- [`evidence/integrated-stress.md`](../evidence/integrated-stress.md)
+- [`evidence/lifecycle-evidence.md`](../evidence/lifecycle-evidence.md)
 - [`evidence/duration-fairness.md`](../evidence/duration-fairness.md)
 - [`evidence/telemetry-queue.md`](../evidence/telemetry-queue.md)
 - [`evidence/reservation-ablation.md`](../evidence/reservation-ablation.md)
@@ -169,6 +174,7 @@
 
 - `experiments/admission-load/README.md`
 - `experiments/admission-restart/README.md`
+- `experiments/binding-freshness/README.md`
 - `experiments/comparison-matrix/README.md`
 - `experiments/contract-model/README.md`
 - `experiments/contract-model-v2/README.md`
@@ -180,10 +186,13 @@
 - `experiments/gap-sweep/README.md`
 - `experiments/gate-sensitivity/README.md`
 - `experiments/governance-ledger/README.md`
+- `experiments/hold-safe/README.md`
+- `experiments/integrated-stress/README.md`
 - `experiments/interference-placement/README.md`
 - `experiments/k3s-gpu-smoke/README.md`
 - `experiments/lease-reclaim/README.md`
 - `experiments/ledger-wiring/README.md`
+- `experiments/lifecycle-evidence/README.md`
 - `experiments/real-gap-anchor/README.md`
 - `experiments/reconcile-gate/README.md`
 - `experiments/recovery-comparison/README.md`

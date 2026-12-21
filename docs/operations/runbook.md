@@ -281,7 +281,14 @@ or `allowStateVolumeInputs=true` with files mounted under the state volume, and
 requires `admission.enabled=true` or an explicit `reservationController.admissionURL`.
 When `networkPolicy.enabled=true`, the chart adds ingress for the reservation
 metrics port. SMTP credentials belong in an existing Secret referenced by
-`extraEnvFrom`. With `createWorkloads=true`, set `allowedPodImages` and pass
+`extraEnvFrom`. Opt-in `reservationController.holdSafePlanning=true` and
+`reservationController.strictHardEnd=true` render `-hold-safe-planning` and
+`-strict-hard-end`; both default false and preserve legacy planning. Admission
+mode supports opt-in `admission.requireTerminalEvidence`,
+`admission.requireFreshActivation`, and `admission.requireFreshness`; strict
+terminal evidence requires clients to send `PodGone` and `DeviceReleased` on
+active `/complete` and `/abort` (legacy defaults unchanged). With
+`createWorkloads=true`, set `allowedPodImages` and pass
 `-pod-start-timeout` through `extraArgs` if overriding the default; active
 cancellation sets the booking to `cancelling` and waits for Pod
 deletion/unprepare before releasing the active lease. The controller adopts

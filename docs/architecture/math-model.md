@@ -90,7 +90,14 @@ memory is checked by feasibility; an opt-in cross-channel consistency library
 exists in `pkg/trust` (`evidence/trust-check.md`) but is not called by the
 default gate or extender. The phrase "compare declared and measured before
 bind" therefore means the conjunction of the gate and feasibility, not an
-equality test between the two channels.
+equality test between the two channels. C1 is explicitly a measured-memory
+gate plus declared-slice feasibility: there is no measured slice channel, so
+hidden slice occupancy is outside the default predicate (an explicit A3
+fail-open boundary). The opt-in `RequireFreshActivation` revalidates the gate
+and feasibility again at activation time; strict freshness configuration and
+the C1/C5 refinements are recorded in
+[formal-contract.md](formal-contract.md) and
+[ADR 0020](../adr/0020-contract-enforcement-refinements-and-model-v2.md).
 
 **Declared-channel fallback.** When no allocator-supplied declared view is
 configured (`-declared-file`), the collector defaults the declared channel to

@@ -1,12 +1,15 @@
 # Formal contract for reconciliation-first admission and terminal occupancy
 
 > Status: formal model and proof sketches; last updated: 2026-12-21.
+> Refinement: opt-in enforcement boundaries and model v2 are recorded in
+> [ADR 0020](../adr/0020-contract-enforcement-refinements-and-model-v2.md).
 >
 > This document is the authoritative formal specification for the contract this
 > repository exercises. It is a **proof sketch and executable-model** artifact,
 > not a machine-checked proof and not a claim about real clusters, real
 > GPUs/MIG, or production readiness. Code mappings identify where each
-> assumption is enforced or tested.
+> assumption is enforced or tested. Claims distinguish legacy compatibility
+> paths from opt-in strict enforcement; see ADR 0020 for the split.
 
 ## 1. Scope, problem statement, and claim
 
@@ -224,32 +227,50 @@ assume A1–A6; they are complemented by the bounded executable model in
 
 ### C1 — Binding-time safety
 
-**Statement.** Every admissibility/bind decision that passes the default path
-satisfies \(G_t(p,c) \land F(p,c)\), plus exact-device/lease checks when those
-paths are used. Therefore, under A3 and \(\mu\ge 0\), if a bind is admitted at
-\(t\) then \(R_c \ge m_p\) (the fresh measured free memory can satisfy the
-request); if `DeclaredMaxAgeMillis>0` then \(\mathrm{DeclFresh}_t(c)\) also
-holds. A score never admits a card rejected by \(G\) or \(F\).
+**Statement.** A default admission/placement decision that passes satisfies
+\(G_t(p,c) \land F(p,c)\), plus exact-device/lease checks when those paths are
+used. Therefore, under A3 and \(\mu\ge 0\), if admission is decided at \(t\)
+then \(R_c \ge m_p\) (the fresh measured free memory can satisfy the request);
+when declared freshness is enabled and satisfied, the declared timestamp also
+meets `DeclDeclFresh`; a score never admits a card rejected by \(G\) or \(F\).
+This is a **measured-memory gate plus declared-slice feasibility** statement:
+there is no measured slice channel, so hidden slice occupancy is outside the
+gate (an explicit A3 fail-open boundary tested in `pkg/admission`). `C1` does
+not by default revalidate at a later activation time: such revalidation is the
+opt-in `RequireFreshActivation` extension, which rejects stale/future/
+declared-stale/shortfall/infeasible cards with 409 `activation_rejected` and
+leaves the pending lease unchanged.
 
 **Proof sketch.** By cases over the transition initiating admission:
 
 - Admission `CheckAt` evaluates `Gate.Check` and feasibility against the
   authoritative snapshot before reserving capacity under the store lock; a
-  rejection returns a decision with no bind.
+  rejection returns a decision with no bind. When `RequireFreshActivation` is
+  enabled, `/activate` performs the same gate/feasibility check against the
+  trusted card source and other live leases before the pending-to-active
+  transition, under the activation mutex.
 - Placement `Decide`/`PlanWindows` filters by gate and feasibility before
   scoring/ranking; infeasible/failed cards are excluded or score 0.
 - From \(G_t(p,c)\), \(R_c-\mu\ge m_p\); with \(\mu\ge0\), \(R_c\ge m_p\).
-  `Fresh` excludes stale/future samples; the opt-in declared condition excludes
-  missing/stale/future declared timestamps.
+  `Fresh` excludes stale/future samples when the age/clock configuration is
+  active; the opt-in declared condition excludes missing/stale/future declared
+  timestamps when `DeclaredMaxAgeMillis>0`. With `MaxAgeMillis=0`,
+  `NowMillis=0`, or `Disabled`, the legacy gate can accept old/unclocked
+  samples; strict configuration (`RequireFreshness`) requires a positive age
+  and clock unless `AllowNoMaxAge` explicitly opts out.
 - Exact-device bind adds the identity/conflict predicate checked under the
   writer lock; conflicts return conflict without committing capacity.
-- The `Disabled` override, `pkg/trust` opt-in, and adversarial sensor errors are
-  excluded; if A3 fails, admission safety is relative to the reported \(R_c\),
-  not true hardware free memory.
+- The `Disabled` override, `MaxAgeMillis=0` legacy mode, missing measured-slice
+  channel, `pkg/trust` opt-in, and adversarial sensor errors are excluded; if
+  A3 fails, admission safety is relative to the reported \(R_c\), not true
+  hardware free memory.
 
 **Limit.** The gate protects the decision using the sample at decision time
-\(t\). A future reservation is planned against the current snapshot and
-timeline; future telemetry evolution/noise is not predicted (see C5).
+\(t\), or at activation only when `RequireFreshActivation` is enabled. A
+future reservation is planned against the current snapshot and timeline;
+future telemetry evolution/noise is not predicted (see C5). The default does
+not observe hidden slice occupancy; `DeclaredMaxAgeMillis` is opt-in and wires
+its timestamp only through protocol/config paths added in ADR 0020.
 
 ### C2 — Allocation non-reinterpretation (no capacity resurrection)
 
@@ -285,7 +306,11 @@ accounting; (iii) a terminal lease cannot be resurrected by restore or replay;
 
 **Limit.** External kubelet/DRA object state and malicious actors are outside
 the model; opt-in etcd multi-replica behavior is covered only by its own local
-fault tests, not a HA proof.
+fault tests, not a HA proof. C2 is an invariant of one lease authority under a
+named static disjoint-ownership configuration (A5), not a global identity
+invariant across unrelated DRA and lease authorities. `experiments/contract-model-v2`
+separately model-checks bounded restore/replay, exact-device/generation, and
+ownership-overlap mutants; that remains a bounded executable model.
 
 ### C3 — Terminal occupancy and conservation
 
@@ -293,26 +318,42 @@ fault tests, not a HA proof.
 transitions to at most one terminal state; terminal leases never transition
 again. Capacity is returned exactly once per terminal release. Active
 exact-device leases and pending preallocated leases are not removed by idle
-timer reclaim. An active workload is not released or delegated to a new
-workload until Pod termination and unprepare/device-release evidence is
-observed; missing evidence fails closed.
+timer reclaim. In the **legacy compatibility path** (default `Complete`/
+`Abort`/`Evict` and `/complete` `/abort` without the opt-in flag), raw API
+callers can release active occupancy without evidence; that path is an escape
+hatch and is not covered by the evidence-gated wording below. In the
+**opt-in strict path** (`RequireTerminalEvidence` on admission/Executor/Store,
+`*WithEvidence` methods, and `preempt.TwoPhaseEviction`), an active lease
+cannot become terminal unless `TerminalEvidence{PodGone:true,
+DeviceReleased:true}` with a valid non-future timestamp is supplied; missing/
+invalid evidence is rejected and capacity remains committed. Two-phase eviction
+submits the eviction, keeps the victim draining, waits for both independent
+observations in any order, and only then terminalizes/releases/rebinds;
+rollback never resurrects a remotely evicted victim.
 
 **Proof sketch.** State transitions in `pkg/lease` and `pkg/lease/journal.go`
 check current state and terminal absorption under the store lock; `Claim`/
 `Executor.Reclaim` act on each lease once and roll back directory capacity if
-lease creation fails. `Reclaim` skips active exact-device and preallocated
-pending leases. Reservation controller lifecycle observes Pod phase/UID and
-cancels active work by deleting the Pod and waiting until the lease terminal /
-unprepare evidence before deleting the claim or marking cancelled; terminal
-lease plus live Pod fails closed (`plugins/kube-scheduler/cmd/reservation-controller/lifecycle.go`).
-The eviction lifecycle requires both `pod_gone` and `device_released` before
-`released`/rebind (`pkg/preempt/lifecycle.go`). Quarantined driver claims keep
-their device blocked until unprepare clears quarantine
-(`plugins/dra-driver/internal/driver`).
+lease creation fails. Strict evidence enforcement rejects active
+`Complete`/`Abort`/`Evict` without both facts, persists evidence optionally in
+the journal, and restores it fail-closed. `pkg/preempt/two_phase.go` drives
+`EvictionLifecycle` through submission/draining/Pod-gone/device-released and
+refuses rollback/restore of a submitted/terminal victim; `Reclaim` skips active
+leases in strict mode. Reservation controller lifecycle observes Pod phase/UID
+and cancels active work by deleting the Pod and waiting until the lease
+terminal / unprepare evidence before deleting the claim or marking cancelled;
+terminal lease plus live Pod fails closed
+(`plugins/kube-scheduler/cmd/reservation-controller/lifecycle.go`).
+Quarantined driver claims keep their device blocked until unprepare clears
+quarantine (`plugins/dra-driver/internal/driver`).
 
 **Limit.** "Exactly once" assumes single-writer/journal semantics (A1) and
 correct external completion; crash timing between external actions is handled
 by idempotent allocation IDs but not proven for arbitrary storage failures.
+Strict evidence is opt-in and depends on callers (admission clients, driver/
+controller) supplying truthful Pod-gone and device-release observations; the
+DRA driver/legacy preemption path is not automatically migrated to the strict
+API and remains a documented integration boundary.
 
 ### C4 — Conditional liveness / progress
 
@@ -336,7 +377,11 @@ kubelet, stale telemetry, permanent capacity shortfall, or scheduling
 starvation can legitimately keep a request pending indefinitely.
 
 **Limit.** No scheduler starvation/priority aging guarantee; no multi-replica
-queue HA liveness; no real-cluster progress measurement.
+queue HA liveness; no real-cluster progress measurement. A bounded progress
+model (`experiments/contract-model-v2/progress_queue.go`) checks a finite
+queue/timeout/Pod-unprepare/fail-closed abstraction under an explicit honest-
+progress assumption and exposes a no-timeout mutant; it is not a general
+liveness proof.
 
 ### C5 — Reservation and time-window semantics
 
@@ -362,14 +407,29 @@ By construction, planned/committed windows do not overlap live commitments or
 capacity on the same card/device. The greedy order can miss a globally better
 packing; this is documented and not claimed as optimal.
 
-**Known planning limit (recorded in `experiments/reservation-ablation`).** A
-later booking's own pre-start hold interval `[hold_start, start)` is computed
-after its execution window is selected and is not re-checked for disjointness
-against earlier bookings' execution windows. A planned window is therefore an
-estimate until hold acquisition; the controller/runtime rejects or replans a
-hold that conflicts with live occupancy. The deterministic ablation asserts
-execution-window capacity/overlap invariants and records this hold-interval
-case as an explicit boundary rather than a proved property.
+**Known planning limit (legacy default; recorded in
+`experiments/reservation-ablation`).** A later booking's own pre-start hold
+interval `[hold_start, start)` is computed after its execution window is
+selected and is not re-checked for disjointness against earlier bookings'
+execution windows. A planned window is therefore an estimate until hold
+acquisition; the controller/runtime rejects or replans a hold that conflicts
+with live occupancy. The deterministic ablation asserts execution-window
+capacity/overlap invariants and records this hold-interval case as an explicit
+boundary rather than a proved property.
+
+**Opt-in hold-safe and strict-hard-end extension (ADR 0020).** With
+`WindowOptions.RespectHoldIntervals=true` (also `reservation.Options` and
+controller `-hold-safe-planning`), candidate selection validates the full
+`[max(now,start-holdBefore), start+duration)` interval for slices, memory, and
+exact device/partition against live leases, commitments, and earlier bookings;
+`experiments/hold-safe` measures whether this removes the pre-start conflicts
+and at what wait/completion cost. With `StrictHardEnd=true` (also
+`-strict-hard-end`), active leases are not projected free at `HardEndMillis`
+without terminal evidence; controller activation rejects windows already at/
+past scheduledEnd/hardEnd and active hard-end stops the Pod while waiting for
+unprepare/terminal evidence. Legacy defaults keep the old projection. Both
+extensions are opt-in and do not change frozen default results; `hard_end` is
+a requested bound, not an observed release event until terminal evidence.
 
 ### Fairness boundary (not part of C1–C5)
 
@@ -412,6 +472,8 @@ accounting remains a separate mechanism (`docs/comparisons/related-work.md`).
 | C4 conditional liveness/timeout | reservation controller, admission reclaim loop, leaseagent | reservation-controller timeout/cancel/recovery tests; local flow |
 | C5 windows/backfill | `pkg/placement/window.go`, `pkg/reservation` | `window_invariants_test.go`, `window_test.go`, `reservation/*_test.go` |
 | Abstract bounded model | `experiments/contract-model` | exhaustive bounded state exploration + invariant counters: contract arm 0 violations across 18,792 states / 254,352 transitions; constructed mutants detect 2,208 unsafe admits, 360 duplicate-or-resurrected-capacity, 54,000 premature releases (`evidence/contract-model.md`) |
+| Refined bounded model v2 | `experiments/contract-model-v2` | safety_gate/window/evidence/recovery/device + progress_queue: 6 contract arms 0 violations (1,322 states/24,168 transitions), 13 mutants detected; bounded abstraction, not production model-checking (`evidence/contract-model-v2.md`) |
+| Opt-in strict lifecycle/planning | `pkg/lease/evidence.go`, `pkg/execute/evidence_test.go`, `pkg/preempt/two_phase.go`, `pkg/placement/window_optin_test.go`, `pkg/admission/fresh_activation_test.go` | terminal evidence rejection + two-phase eviction, activation revalidation, hold-safe/hard-end opt-ins, strict freshness config tests; legacy parity tests keep defaults unchanged |
 
 ## 7. Related-work delta
 
