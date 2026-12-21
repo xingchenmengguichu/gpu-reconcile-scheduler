@@ -186,93 +186,103 @@ func (e *TwoPhaseEviction) Start(req Request, plan VictimPlan, placement model.P
 		return TwoPhaseSnapshot{}, fmt.Errorf("%w: SubmitEviction must be set", ErrTwoPhaseHookRequired)
 	}
 
-	var victimLeases []model.Lease
+	var result TwoPhaseSnapshot
 	err := e.executor.WithTransaction(func(tx *execute.Tx) error {
-		var preflightErr error
-		victimLeases, preflightErr = validateTwoPhasePreflight(tx.Executor(), req, plan, placement)
-		return preflightErr
+		victimLeases, preflightErr := validateTwoPhasePreflight(tx.Executor(), req, plan, placement)
+		if preflightErr != nil {
+			return preflightErr
+		}
+		victims := make([]twoPhaseVictim, 0, len(victimLeases))
+		submitIDs := make([]string, len(victimLeases))
+		failedIDs := make([]string, len(victimLeases))
+		for index, victimLease := range victimLeases {
+			lifecycleRequestID := fmt.Sprintf("%s-evict-%d", config.RequestPrefix, index)
+			submitIDs[index] = fmt.Sprintf("%s-submit-%d", config.RequestPrefix, index)
+			failedIDs[index] = fmt.Sprintf("%s-failed-%d", config.RequestPrefix, index)
+			for _, generated := range []string{lifecycleRequestID, submitIDs[index], failedIDs[index]} {
+				if !validBoundedIdentifier(generated, MaxEvictionRequestIDBytes) {
+					return fmt.Errorf("%w: generated request_id %q exceeds %d printable ASCII bytes", ErrTwoPhaseInvalidState, generated, MaxEvictionRequestIDBytes)
+				}
+			}
+			lifecycle, lifecycleErr := NewEvictionLifecycle(EvictionLifecycleConfig{
+				LeaseID:   victimLease.ID,
+				PodID:     victimLease.PodID,
+				RequestID: lifecycleRequestID,
+				AttemptID: config.AttemptID,
+				NowMillis: nowMillis,
+			})
+			if lifecycleErr != nil {
+				return lifecycleErr
+			}
+			victims = append(victims, twoPhaseVictim{
+				leaseID:   victimLease.ID,
+				podID:     victimLease.PodID,
+				phase:     TwoPhaseVictimPending,
+				lifecycle: lifecycle,
+			})
+		}
+		attempt := &twoPhaseAttempt{
+			attemptID:     config.AttemptID,
+			requestPrefix: config.RequestPrefix,
+			placement:     placement,
+			incomingPod:   req.Pod,
+			victims:       victims,
+			byLease:       make(map[string]int, len(victims)),
+		}
+		for index := range attempt.victims {
+			attempt.byLease[attempt.victims[index].leaseID] = index
+		}
+		for index := range attempt.victims {
+			victim := &attempt.victims[index]
+			// Revalidate the whole preflight while the executor transaction lock
+			// is held immediately before each submission. A concurrent completion,
+			// abort, reclaim, bind, or capacity change can therefore not slip
+			// between the initial preflight and the hook call.
+			if _, revalidateErr := validateTwoPhasePreflight(tx.Executor(), req, plan, placement); revalidateErr != nil {
+				return revalidateErr
+			}
+			submitErr := e.hooks.SubmitEviction(victimLeases[index], config.AttemptID, submitIDs[index], nowMillis)
+			if submitErr != nil {
+				next, _, observationErr := victim.lifecycle.Observe(EvictionObservation{
+					Kind: EvictionObservationFailed, RequestID: failedIDs[index], AttemptID: config.AttemptID, NowMillis: nowMillis,
+				})
+				if observationErr == nil {
+					victim.lifecycle = next
+				}
+				victim.phase = TwoPhaseVictimFailed
+				attempt.status = TwoPhaseStatusFailed
+				attempt.failure = submitErr.Error()
+				e.attempt = attempt
+				result = snapshotTwoPhaseAttempt(attempt)
+				return fmt.Errorf("preempt: submit eviction for lease %q: %w", victim.leaseID, submitErr)
+			}
+			next, _, observationErr := victim.lifecycle.Observe(EvictionObservation{
+				Kind: EvictionObservationSubmissionAccepted, RequestID: submitIDs[index], AttemptID: config.AttemptID, NowMillis: nowMillis,
+			})
+			if observationErr != nil {
+				victim.phase = TwoPhaseVictimFailed
+				attempt.status = TwoPhaseStatusFailed
+				attempt.failure = observationErr.Error()
+				e.attempt = attempt
+				result = snapshotTwoPhaseAttempt(attempt)
+				return observationErr
+			}
+			victim.lifecycle = next
+			victim.phase = TwoPhaseVictimDraining
+		}
+		if len(attempt.victims) == 0 {
+			attempt.status = TwoPhaseStatusReleased
+		} else {
+			attempt.status = TwoPhaseStatusDraining
+		}
+		e.attempt = attempt
+		result = snapshotTwoPhaseAttempt(attempt)
+		return nil
 	})
 	if err != nil {
-		return TwoPhaseSnapshot{}, err
+		return result, err
 	}
-
-	victims := make([]twoPhaseVictim, 0, len(victimLeases))
-	submitIDs := make([]string, len(victimLeases))
-	failedIDs := make([]string, len(victimLeases))
-	for index, victimLease := range victimLeases {
-		lifecycleRequestID := fmt.Sprintf("%s-evict-%d", config.RequestPrefix, index)
-		submitIDs[index] = fmt.Sprintf("%s-submit-%d", config.RequestPrefix, index)
-		failedIDs[index] = fmt.Sprintf("%s-failed-%d", config.RequestPrefix, index)
-		for _, generated := range []string{lifecycleRequestID, submitIDs[index], failedIDs[index]} {
-			if !validBoundedIdentifier(generated, MaxEvictionRequestIDBytes) {
-				return TwoPhaseSnapshot{}, fmt.Errorf("%w: generated request_id %q exceeds %d printable ASCII bytes", ErrTwoPhaseInvalidState, generated, MaxEvictionRequestIDBytes)
-			}
-		}
-		lifecycle, lifecycleErr := NewEvictionLifecycle(EvictionLifecycleConfig{
-			LeaseID:   victimLease.ID,
-			PodID:     victimLease.PodID,
-			RequestID: lifecycleRequestID,
-			AttemptID: config.AttemptID,
-			NowMillis: nowMillis,
-		})
-		if lifecycleErr != nil {
-			return TwoPhaseSnapshot{}, lifecycleErr
-		}
-		victims = append(victims, twoPhaseVictim{
-			leaseID:   victimLease.ID,
-			podID:     victimLease.PodID,
-			phase:     TwoPhaseVictimPending,
-			lifecycle: lifecycle,
-		})
-	}
-
-	attempt := &twoPhaseAttempt{
-		attemptID:     config.AttemptID,
-		requestPrefix: config.RequestPrefix,
-		placement:     placement,
-		incomingPod:   req.Pod,
-		victims:       victims,
-		byLease:       make(map[string]int, len(victims)),
-	}
-	for index := range attempt.victims {
-		attempt.byLease[attempt.victims[index].leaseID] = index
-	}
-	for index := range attempt.victims {
-		victim := &attempt.victims[index]
-		submitErr := e.hooks.SubmitEviction(victimLeases[index], config.AttemptID, submitIDs[index], nowMillis)
-		if submitErr != nil {
-			next, _, observationErr := victim.lifecycle.Observe(EvictionObservation{
-				Kind: EvictionObservationFailed, RequestID: failedIDs[index], AttemptID: config.AttemptID, NowMillis: nowMillis,
-			})
-			if observationErr == nil {
-				victim.lifecycle = next
-			}
-			victim.phase = TwoPhaseVictimFailed
-			attempt.status = TwoPhaseStatusFailed
-			attempt.failure = submitErr.Error()
-			e.attempt = attempt
-			return snapshotTwoPhaseAttempt(attempt), fmt.Errorf("preempt: submit eviction for lease %q: %w", victim.leaseID, submitErr)
-		}
-		next, _, observationErr := victim.lifecycle.Observe(EvictionObservation{
-			Kind: EvictionObservationSubmissionAccepted, RequestID: submitIDs[index], AttemptID: config.AttemptID, NowMillis: nowMillis,
-		})
-		if observationErr != nil {
-			victim.phase = TwoPhaseVictimFailed
-			attempt.status = TwoPhaseStatusFailed
-			attempt.failure = observationErr.Error()
-			e.attempt = attempt
-			return snapshotTwoPhaseAttempt(attempt), observationErr
-		}
-		victim.lifecycle = next
-		victim.phase = TwoPhaseVictimDraining
-	}
-	if len(attempt.victims) == 0 {
-		attempt.status = TwoPhaseStatusReleased
-	} else {
-		attempt.status = TwoPhaseStatusDraining
-	}
-	e.attempt = attempt
-	return snapshotTwoPhaseAttempt(attempt), nil
+	return result, nil
 }
 
 // Observe applies one eviction lifecycle observation for leaseID. On the
@@ -403,6 +413,9 @@ func (e *TwoPhaseEviction) releaseVictim(leaseID, podID string, evidence lease.T
 			return nil
 		}
 		if isTerminalLeaseState(current.State) {
+			if err := validateTerminalVictimEvidence(e.executor, current, 0); err != nil {
+				return fmt.Errorf("%w: terminal victim %q: %v", ErrTwoPhaseInvalidState, leaseID, err)
+			}
 			return nil
 		}
 		return fmt.Errorf("%w: lease %q is %s", ErrTwoPhaseInvalidState, leaseID, current.State)
@@ -682,14 +695,49 @@ func validateTwoPhaseVictimState(saved TwoPhaseVictimSnapshot, lifecycle Evictio
 		if !isTerminalLeaseState(current.State) {
 			return fmt.Errorf("%w: released victim %q lease is %s", ErrTwoPhaseRestoreRejected, saved.LeaseID, current.State)
 		}
+		if err := validateTerminalVictimEvidence(exec, current, saved.ReleasedAtMillis); err != nil {
+			return fmt.Errorf("%w: released victim %q: %v", ErrTwoPhaseRestoreRejected, saved.LeaseID, err)
+		}
 	case TwoPhaseVictimDraining:
 		if current.State != model.LeaseActive && !isTerminalLeaseState(current.State) {
 			return fmt.Errorf("%w: draining victim %q lease is %s", ErrTwoPhaseRestoreRejected, saved.LeaseID, current.State)
+		}
+		if isTerminalLeaseState(current.State) {
+			if err := validateTerminalVictimEvidence(exec, current, 0); err != nil {
+				return fmt.Errorf("%w: draining terminal victim %q: %v", ErrTwoPhaseRestoreRejected, saved.LeaseID, err)
+			}
 		}
 	default:
 		if current.State != model.LeaseActive {
 			return fmt.Errorf("%w: victim %q lease is %s, want active", ErrTwoPhaseRestoreRejected, saved.LeaseID, current.State)
 		}
+	}
+	return nil
+}
+
+func validateTerminalVictimEvidence(exec *execute.Executor, current model.Lease, releaseBoundMillis int64) error {
+	stored, ok := exec.Leases.TerminalEvidenceFor(current.ID)
+	if !ok {
+		return fmt.Errorf("terminal lease has no persisted release evidence")
+	}
+	if err := stored.Validate(); err != nil {
+		return err
+	}
+	if stored.ObservedAtMillis == 0 {
+		return fmt.Errorf("release evidence has zero observation timestamp")
+	}
+	lower := current.ActivationMillis
+	if lower == 0 {
+		lower = current.StartMillis
+	}
+	if lower > 0 && stored.ObservedAtMillis < lower {
+		return fmt.Errorf("release evidence observed at %d precedes lease start %d", stored.ObservedAtMillis, lower)
+	}
+	if current.EndMillis > 0 && stored.ObservedAtMillis > current.EndMillis {
+		return fmt.Errorf("release evidence observed at %d after terminal end %d", stored.ObservedAtMillis, current.EndMillis)
+	}
+	if releaseBoundMillis > 0 && stored.ObservedAtMillis > releaseBoundMillis {
+		return fmt.Errorf("release evidence observed at %d after snapshot release time %d", stored.ObservedAtMillis, releaseBoundMillis)
 	}
 	return nil
 }

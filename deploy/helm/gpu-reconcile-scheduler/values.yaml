@@ -157,6 +157,8 @@ extender:
   # clock unless allowNoMaxAge explicitly permits maxAge=0.
   requireFreshness: false
   allowNoMaxAge: false
+  # Opt-in measured-slice fail-closed check in the reconciliation gate.
+  requireSliceAccounting: false
   # Make /readyz return 503 when no telemetry source is configured.
   requireTelemetry: false
   # Optional card form policy: "legacy" or "strict". Empty omits -form-policy
@@ -208,8 +210,8 @@ admission:
     snapshotDir: ""
   marginMiB: 512
   maxAge: 10s
-  # The following freshness and activation options are not supported in
-  # admission.etcd mode (the etcd binary does not accept these flags).
+  # The following strict freshness/activation/evidence/slice options are
+  # supported in both file and admission.etcd modes; every option defaults off.
   # Optional declared-channel max age in milliseconds; 0 omits
   # -declared-max-age-millis and preserves legacy declared-freshness behavior.
   declaredMaxAgeMillis: 0
@@ -221,10 +223,15 @@ admission:
   # snapshot at /activate. Rejections return 409 activation_rejected and leave
   # the pending lease unchanged.
   requireFreshActivation: false
+  # Opt-in activation-window enforcement: reject /activate at or after the
+  # lease scheduled/hard end with 409 activation_window_elapsed.
+  requireActivationWindow: false
   # Opt-in evidence requirement on /complete and /abort for active leases:
   # callers must send PodGone and DeviceReleased evidence; pending leases keep
   # legacy behavior.
   requireTerminalEvidence: false
+  # Opt-in measured-slice fail-closed check in the reconciliation gate.
+  requireSliceAccounting: false
   # Optional card form policy: "legacy" or "strict". Empty omits -form-policy
   # and preserves the legacy aggregate behavior; strict enforces exclusive
   # full-card whole/vgpu leases.
@@ -422,6 +429,75 @@ reservationController:
   extraEnv: []
   extraVolumes: []
   extraVolumeMounts: []
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 250m
+      memory: 128Mi
+
+# Optional lease lifecycle controller (Pod observation -> lease heartbeat/
+# complete/abort). Disabled by default. Requires the admission API (defaults to
+# the in-cluster admission Service when admissionURL is empty) and RBAC for
+# reading Pods. The controller is a single-writer-style local component and is
+# not an HA claim; no real-cluster validation is implied by this render-only
+# component.
+leaseController:
+  enabled: false
+  image:
+    repository: ""
+    tag: ""
+    pullPolicy: IfNotPresent
+  admissionURL: ""
+  admissionTokenEnv: ADMISSION_TOKEN
+  admissionExistingSecret: ""
+  admissionTokenKey: token
+  namespace: ""
+  interval: 5s
+  resync: 30s
+  requireTerminalEvidence: false
+  metricsPort: 9093
+  extraArgs: []
+  resources:
+    requests:
+      cpu: 50m
+      memory: 64Mi
+    limits:
+      cpu: 250m
+      memory: 128Mi
+
+# Optional one-shot placement controller Job (admission reserving + exact DRA
+# ResourceClaim/Pod creation). Disabled by default; mount the request,
+# snapshot, and device-map files through inputsConfigMap or extraVolumes. No
+# registry image is published by this repository and no real-cluster claim is
+# implied.
+placementController:
+  enabled: false
+  image:
+    repository: ""
+    tag: ""
+    pullPolicy: IfNotPresent
+  admissionURL: ""
+  admissionTokenEnv: ADMISSION_TOKEN
+  admissionExistingSecret: ""
+  admissionTokenKey: token
+  namespace: default
+  inputsConfigMap: ""
+  inputsMountPath: /etc/gpu-reconcile/placement
+  requestFile: ""
+  telemetrySnapshot: ""
+  topologyFile: ""
+  deviceMapFile: ""
+  driverName: dra.gpu-reconcile.io
+  deviceClass: gpu-reconcile
+  attributeDomain: gpu-reconcile.io
+  deviceType: fake-gpu
+  marginMiB: 512
+  maxAge: 10s
+  createPod: false
+  backoffLimit: 1
+  extraArgs: []
   resources:
     requests:
       cpu: 50m

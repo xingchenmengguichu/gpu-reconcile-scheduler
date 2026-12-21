@@ -65,6 +65,9 @@ type journalFile struct {
 	Leases           []model.Lease               `json:"leases"`
 	Tombstones       []requestTombstone          `json:"request_tombstones,omitempty"`
 	TerminalEvidence map[string]TerminalEvidence `json:"terminal_evidence,omitempty"`
+	// RequireTerminalEvidence persists the store's strict terminal-evidence
+	// policy across restarts. Legacy journals omit it and decode as false.
+	RequireTerminalEvidence bool `json:"require_terminal_evidence,omitempty"`
 }
 
 // RestoreMarkerPath returns the marker written beside a journal target while
@@ -171,11 +174,13 @@ func (j *Journal) Save(leases []model.Lease) error {
 		revision := uint64(0)
 		nextSeq := 0
 		var tombstones []requestTombstone
+		requireTerminalEvidence := false
 		if exists {
 			epoch = file.Epoch
 			revision = file.Revision
 			nextSeq = file.NextSeq
 			tombstones = file.Tombstones
+			requireTerminalEvidence = file.RequireTerminalEvidence
 		}
 		if j.revisionKnown && revision != j.revision {
 			if !exists && j.revision != 0 {
@@ -185,10 +190,18 @@ func (j *Journal) Save(leases []model.Lease) error {
 		}
 		next := revision + 1
 		preservedEvidence := filterTerminalEvidence(file.TerminalEvidence, leases)
-		if err := j.saveWithMetadata(leases, tombstones, preservedEvidence, epoch, nextSeq, next); err != nil {
+		if err := validateStoredTerminalEvidenceForLeases(preservedEvidence, leases); err != nil {
+			return err
+		}
+		if err := j.saveWithMetadata(leases, tombstones, preservedEvidence, epoch, nextSeq, next, requireTerminalEvidence); err != nil {
 			if errors.Is(err, ErrCommitUncertain) {
 				j.revision = next
 				j.revisionKnown = true
+			}
+			if errors.Is(err, ErrOutcomeUnknown) {
+				if reconcileErr := j.reconcileUnknownOutcomeLocked(); reconcileErr != nil {
+					return fmt.Errorf("%w (backend reconcile failed: %v)", err, reconcileErr)
+				}
 			}
 			return err
 		}
@@ -213,10 +226,11 @@ func (j *Journal) withWriterLock(fn func() error) error {
 	return fn()
 }
 
-func (j *Journal) saveWithMetadata(leases []model.Lease, tombstones []requestTombstone, terminalEvidence map[string]TerminalEvidence, epoch uint64, nextSeq int, revision uint64) error {
+func (j *Journal) saveWithMetadata(leases []model.Lease, tombstones []requestTombstone, terminalEvidence map[string]TerminalEvidence, epoch uint64, nextSeq int, revision uint64, requireTerminalEvidence bool) error {
 	data, err := json.Marshal(journalFile{
 		Version: journalVersion, Epoch: epoch, Revision: revision, NextSeq: nextSeq,
 		Leases: leases, Tombstones: tombstones, TerminalEvidence: terminalEvidence,
+		RequireTerminalEvidence: requireTerminalEvidence,
 	})
 	if err != nil {
 		return fmt.Errorf("lease: encode journal: %w", err)
@@ -272,6 +286,26 @@ func (j *Journal) saveWithMetadata(leases []model.Lease, tombstones []requestTom
 	return nil
 }
 
+// reconcileUnknownOutcomeLocked reloads the backend snapshot after an unknown
+// commit outcome so the Journal's revision baseline matches backend truth. A
+// failed reload leaves the previous baseline intact and returns the error.
+func (j *Journal) reconcileUnknownOutcomeLocked() error {
+	if j.Backend == nil {
+		return nil
+	}
+	file, exists, err := j.loadFile()
+	if err != nil {
+		return err
+	}
+	if exists {
+		j.revision = file.Revision
+	} else {
+		j.revision = 0
+	}
+	j.revisionKnown = true
+	return nil
+}
+
 // ErrConflict reports a placement that would overcommit a card or duplicate a
 // live pod. ErrCapacity reports a pod that cannot fit an empty card at all.
 // ErrFenced reports a writer whose journal epoch was superseded by a takeover.
@@ -285,6 +319,7 @@ var (
 	ErrLeaseNotFound     = errors.New("lease: lease not found")
 	ErrInvalidTransition = errors.New("lease: invalid lease transition")
 	ErrBeforeWindow      = errors.New("lease: scheduled start has not been reached")
+	ErrAfterWindow       = errors.New("lease: scheduled window has ended")
 	ErrClockRegression   = errors.New("lease: timestamp moved backwards")
 	ErrForbidden         = errors.New("lease: caller is not allowed to mutate this lease")
 	ErrRequestCompacted  = errors.New("lease: request_id refers to a compacted lease")
@@ -321,6 +356,13 @@ type Store struct {
 	tombstones              []requestTombstone
 	operationTimeoutNanos   atomic.Int64
 	requireTerminalEvidence atomic.Bool
+	// journalPolicy records the strict-evidence policy last observed in or
+	// written to the journal. Ordinary reloads apply a policy change made by
+	// another writer without clobbering a local unsaved toggle.
+	journalPolicy bool
+	// needsReconcile marks a backend outcome that could not be reconciled
+	// immediately; the next operation reloads backend truth before proceeding.
+	needsReconcile bool
 }
 
 // SetRequireTerminalEvidence toggles strict release evidence enforcement for
@@ -330,8 +372,52 @@ type Store struct {
 // legacy behavior. The setting is process-local and is not written to the
 // journal.
 func (s *Store) SetRequireTerminalEvidence(require bool) {
+	s.setRequireTerminalEvidence(require)
+}
+
+func (s *Store) setRequireTerminalEvidence(require bool) {
 	s.requireTerminalEvidence.Store(require)
 	s.manager.SetRequireTerminalEvidence(require)
+}
+
+func (s *Store) applyJournalPolicyLocked(require bool) {
+	s.setRequireTerminalEvidence(require)
+	s.journalPolicy = require
+}
+
+// saveJournalLocked writes the journal with the store's current strict-evidence
+// policy and records that policy as the journal baseline after a definite or
+// uncertain commit. Unknown backend outcomes are reconciled by the caller.
+func (s *Store) saveJournalLocked(leases []model.Lease, tombstones []requestTombstone, terminalEvidence map[string]TerminalEvidence, epoch uint64, nextSeq int, revision uint64) error {
+	policy := s.RequireTerminalEvidence()
+	err := s.journal.saveWithMetadata(leases, tombstones, terminalEvidence, epoch, nextSeq, revision, policy)
+	if err == nil || errors.Is(err, ErrCommitUncertain) {
+		s.journalPolicy = policy
+	}
+	return err
+}
+
+// reconcileUnknownOutcomeLocked reloads backend truth after CompareAndSwap
+// reported ErrOutcomeUnknown. The tentative in-memory mutation is never rolled
+// back blindly; if the backend cannot be read, the store keeps the tentative
+// state and marks needsReconcile so the next operation retries before acting.
+func (s *Store) reconcileUnknownOutcomeLocked() error {
+	if s.journal.Backend == nil {
+		return nil
+	}
+	if err := s.reloadLocked(); err != nil {
+		s.needsReconcile = true
+		return err
+	}
+	s.needsReconcile = false
+	return nil
+}
+
+func (s *Store) wrapUnknownOutcomeLocked(err error) error {
+	if reconcileErr := s.reconcileUnknownOutcomeLocked(); reconcileErr != nil {
+		return fmt.Errorf("%w (backend reconcile failed: %v)", err, reconcileErr)
+	}
+	return err
 }
 
 // RequireTerminalEvidence reports whether strict evidence enforcement is on.
@@ -369,26 +455,26 @@ func (s *Store) OperationTimeout() time.Duration {
 func OpenStore(path string) (*Store, error) {
 	journal := &Journal{Path: path}
 	manager := New()
-	var epoch, revision uint64
-	var tombstones []requestTombstone
+	store := &Store{manager: manager, journal: journal}
 	if path != "" {
 		file, exists, err := journal.loadFile()
 		if err != nil {
 			return nil, err
 		}
 		if exists {
-			epoch = file.Epoch
-			revision = file.Revision
+			store.epoch = file.Epoch
+			store.revision = file.Revision
 			if err := restoreWithSequenceAndEvidence(manager, file.Leases, file.NextSeq, file.TerminalEvidence); err != nil {
 				return nil, err
 			}
 			if err := validateTombstones(file.Tombstones, file.Leases); err != nil {
 				return nil, err
 			}
-			tombstones = append([]requestTombstone(nil), file.Tombstones...)
+			store.tombstones = append([]requestTombstone(nil), file.Tombstones...)
+			store.applyJournalPolicyLocked(file.RequireTerminalEvidence)
 		}
 	}
-	return &Store{manager: manager, journal: journal, epoch: epoch, revision: revision, tombstones: tombstones}, nil
+	return store, nil
 }
 
 // OpenStoreWithBackend opens a store whose snapshot is loaded and committed
@@ -579,7 +665,7 @@ func (s *Store) withWriterLockTimeout(timeout time.Duration, fn func() error) er
 // It is the handoff path when another writer takes over the same journal.
 func (s *Store) Reload() error {
 	return s.withWriterLock(func() error {
-		return s.reloadLocked()
+		return s.reloadLockedWithPolicy(true)
 	})
 }
 
@@ -616,7 +702,17 @@ func (s *Store) checkEpochLocked() (journalFile, bool, error) {
 }
 
 func (s *Store) reloadLocked() error {
+	return s.reloadLockedWithPolicy(false)
+}
+
+// reloadLockedWithPolicy reloads the journal into memory. When restorePolicy
+// is true (open/reopen/explicit Reload), the persisted strict-evidence policy
+// replaces the local setting, with legacy journals decoding as false. Ordinary
+// operation reloads apply a journal policy change made by another writer but
+// do not clobber a local unsaved toggle when the journal is unchanged.
+func (s *Store) reloadLockedWithPolicy(restorePolicy bool) error {
 	if s.journal.Path == "" && s.journal.Backend == nil {
+		s.needsReconcile = false
 		return nil
 	}
 	file, exists, err := s.checkEpochLocked()
@@ -629,6 +725,10 @@ func (s *Store) reloadLocked() error {
 		}
 		s.revision = 0
 		s.tombstones = nil
+		if restorePolicy {
+			s.applyJournalPolicyLocked(false)
+		}
+		s.needsReconcile = false
 		return nil
 	}
 	if file.Revision < s.revision {
@@ -640,12 +740,21 @@ func (s *Store) reloadLocked() error {
 	if err := restoreWithSequenceAndEvidence(s.manager, file.Leases, file.NextSeq, file.TerminalEvidence); err != nil {
 		return err
 	}
+	if restorePolicy || file.RequireTerminalEvidence != s.journalPolicy {
+		s.applyJournalPolicyLocked(file.RequireTerminalEvidence)
+	}
 	s.tombstones = append([]requestTombstone(nil), file.Tombstones...)
 	s.revision = file.Revision
+	s.needsReconcile = false
 	return nil
 }
 
 func (s *Store) checkRevisionLocked() error {
+	if s.needsReconcile {
+		if err := s.reloadLocked(); err != nil {
+			return err
+		}
+	}
 	file, exists, err := s.checkEpochLocked()
 	if err != nil {
 		return err
@@ -673,9 +782,13 @@ func (s *Store) Save() error {
 		if err := s.checkRevisionLocked(); err != nil {
 			return err
 		}
-		if err := s.journal.saveWithMetadata(s.manager.Snapshot(), s.tombstones, s.manager.terminalEvidenceSnapshot(), s.epoch, s.manager.nextSequence(), s.revision+1); err != nil {
+		if err := s.saveJournalLocked(s.manager.Snapshot(), s.tombstones, s.manager.terminalEvidenceSnapshot(), s.epoch, s.manager.nextSequence(), s.revision+1); err != nil {
 			if errors.Is(err, ErrCommitUncertain) {
 				s.revision++
+				return err
+			}
+			if errors.Is(err, ErrOutcomeUnknown) {
+				return s.wrapUnknownOutcomeLocked(err)
 			}
 			return err
 		}
@@ -757,15 +870,20 @@ func (s *Store) CompactWithOptions(beforeMillis int64, opts CompactOptions) (int
 			_ = restoreWithSequenceAndEvidence(s.manager, before, seq, beforeEvidence)
 			return err
 		}
-		if err := s.journal.saveWithMetadata(kept, tombstones, keptEvidence, s.epoch, seq, s.revision+1); err != nil {
+		if err := s.saveJournalLocked(kept, tombstones, keptEvidence, s.epoch, seq, s.revision+1); err != nil {
+			persistErr := fmt.Errorf("lease: persist compaction: %w", err)
 			if errors.Is(err, ErrCommitUncertain) {
 				s.tombstones = tombstones
 				s.revision++
 				result = removed
-				return fmt.Errorf("lease: persist compaction: %w", err)
+				return persistErr
+			}
+			if errors.Is(err, ErrOutcomeUnknown) {
+				result = removed
+				return s.wrapUnknownOutcomeLocked(persistErr)
 			}
 			_ = restoreWithSequenceAndEvidence(s.manager, before, seq, beforeEvidence)
-			return fmt.Errorf("lease: persist compaction: %w", err)
+			return persistErr
 		}
 		s.tombstones = tombstones
 		s.revision++
@@ -773,7 +891,7 @@ func (s *Store) CompactWithOptions(beforeMillis int64, opts CompactOptions) (int
 		return nil
 	})
 	if err != nil {
-		if errors.Is(err, ErrCommitUncertain) {
+		if errors.Is(err, ErrCommitUncertain) || errors.Is(err, ErrOutcomeUnknown) {
 			return result, err
 		}
 		return 0, err
@@ -818,12 +936,14 @@ func (s *Store) Takeover() (uint64, error) {
 			if err := restoreWithSequenceAndEvidence(s.manager, file.Leases, file.NextSeq, file.TerminalEvidence); err != nil {
 				return err
 			}
+			s.applyJournalPolicyLocked(file.RequireTerminalEvidence)
 			revision = file.Revision
 			tombstones = append([]requestTombstone(nil), file.Tombstones...)
 		} else {
 			if err := restoreWithSequenceAndEvidence(s.manager, nil, 0, nil); err != nil {
 				return err
 			}
+			s.applyJournalPolicyLocked(false)
 		}
 		s.revision = revision
 		if err := s.checkRevisionLocked(); err != nil {
@@ -831,13 +951,18 @@ func (s *Store) Takeover() (uint64, error) {
 			return err
 		}
 		next := s.epoch + 1
-		if err := s.journal.saveWithMetadata(s.manager.Snapshot(), tombstones, s.manager.terminalEvidenceSnapshot(), next, s.manager.nextSequence(), revision+1); err != nil {
+		if err := s.saveJournalLocked(s.manager.Snapshot(), tombstones, s.manager.terminalEvidenceSnapshot(), next, s.manager.nextSequence(), revision+1); err != nil {
 			if errors.Is(err, ErrCommitUncertain) {
 				s.epoch = next
 				s.revision = revision + 1
 				s.tombstones = tombstones
 				epoch = next
 				return err
+			}
+			if errors.Is(err, ErrOutcomeUnknown) {
+				s.epoch = next
+				epoch = next
+				return s.wrapUnknownOutcomeLocked(err)
 			}
 			rollback()
 			return err
@@ -849,7 +974,7 @@ func (s *Store) Takeover() (uint64, error) {
 		return nil
 	})
 	if err != nil {
-		if errors.Is(err, ErrCommitUncertain) {
+		if errors.Is(err, ErrCommitUncertain) || errors.Is(err, ErrOutcomeUnknown) {
 			return epoch, err
 		}
 		return 0, err
@@ -1085,10 +1210,13 @@ func (s *Store) createLease(pod model.Pod, placement model.Placement, card model
 			s.manager.Claim(created.ID, []model.LeaseState{state}, model.LeaseFailed, commitNow)
 			return err
 		}
-		if err := s.journal.saveWithMetadata(s.manager.Snapshot(), s.tombstones, s.manager.terminalEvidenceSnapshot(), s.epoch, s.manager.nextSequence(), s.revision+1); err != nil {
+		if err := s.saveJournalLocked(s.manager.Snapshot(), s.tombstones, s.manager.terminalEvidenceSnapshot(), s.epoch, s.manager.nextSequence(), s.revision+1); err != nil {
 			if errors.Is(err, ErrCommitUncertain) {
 				s.revision++
 				return fmt.Errorf("lease: persist admission: %w", err)
+			}
+			if errors.Is(err, ErrOutcomeUnknown) {
+				return fmt.Errorf("lease: persist admission: %w", s.wrapUnknownOutcomeLocked(err))
 			}
 			s.manager.Claim(created.ID, []model.LeaseState{state}, model.LeaseFailed, commitNow)
 			return fmt.Errorf("lease: persist admission: %w", err)
@@ -1097,7 +1225,7 @@ func (s *Store) createLease(pod model.Pod, placement model.Placement, card model
 		return nil
 	})
 	if err != nil {
-		if errors.Is(err, ErrCommitUncertain) {
+		if errors.Is(err, ErrCommitUncertain) || errors.Is(err, ErrOutcomeUnknown) {
 			return created, replayed, err
 		}
 		return model.Lease{}, false, err
@@ -1124,13 +1252,17 @@ func callerAllowed(current model.Lease, caller string, admin bool) bool {
 // Pending leases never require evidence. Supplied Evidence is always validated
 // and persisted with a terminal transition; active leases require complete
 // evidence whenever a payload is supplied, even if RequireEvidence is false.
+// EnforceActivationWindow rejects activation at or after the lease's scheduled
+// end or hard end when either bound is recorded; the zero value preserves the
+// legacy behavior.
 type TransitionOptions struct {
-	Caller          string
-	RequestID       string
-	Kind            string
-	Admin           bool
-	RequireEvidence bool
-	Evidence        *TerminalEvidence
+	Caller                  string
+	RequestID               string
+	Kind                    string
+	Admin                   bool
+	RequireEvidence         bool
+	Evidence                *TerminalEvidence
+	EnforceActivationWindow bool
 }
 
 func (o TransitionOptions) withKind(kind string) (TransitionOptions, error) {
@@ -1228,6 +1360,14 @@ func (s *Store) ActivateWithOptions(leaseID string, nowMillis int64, opts Transi
 		if current.ScheduledStartMillis > 0 && nowMillis < current.ScheduledStartMillis {
 			return fmt.Errorf("%w: lease %q scheduled start %d, now %d", ErrBeforeWindow, leaseID, current.ScheduledStartMillis, nowMillis)
 		}
+		if opts.EnforceActivationWindow {
+			if current.ScheduledEndMillis > 0 && nowMillis >= current.ScheduledEndMillis {
+				return fmt.Errorf("%w: lease %q scheduled end %d, now %d", ErrAfterWindow, leaseID, current.ScheduledEndMillis, nowMillis)
+			}
+			if current.HardEndMillis > 0 && nowMillis >= current.HardEndMillis {
+				return fmt.Errorf("%w: lease %q hard end %d, now %d", ErrAfterWindow, leaseID, current.HardEndMillis, nowMillis)
+			}
+		}
 		before := s.manager.Snapshot()
 		seq := s.manager.nextSequence()
 		if _, ok := s.manager.Activate(leaseID, nowMillis); !ok {
@@ -1238,11 +1378,15 @@ func (s *Store) ActivateWithOptions(leaseID string, nowMillis int64, opts Transi
 			_ = restoreWithSequence(s.manager, before, seq)
 			return err
 		}
-		if err := s.journal.saveWithMetadata(s.manager.Snapshot(), s.tombstones, s.manager.terminalEvidenceSnapshot(), s.epoch, s.manager.nextSequence(), s.revision+1); err != nil {
+		if err := s.saveJournalLocked(s.manager.Snapshot(), s.tombstones, s.manager.terminalEvidenceSnapshot(), s.epoch, s.manager.nextSequence(), s.revision+1); err != nil {
 			if errors.Is(err, ErrCommitUncertain) {
 				s.revision++
 				result = updated
 				return fmt.Errorf("lease: persist activate: %w", err)
+			}
+			if errors.Is(err, ErrOutcomeUnknown) {
+				result = updated
+				return fmt.Errorf("lease: persist activate: %w", s.wrapUnknownOutcomeLocked(err))
 			}
 			_ = restoreWithSequence(s.manager, before, seq)
 			return fmt.Errorf("lease: persist activate: %w", err)
@@ -1252,7 +1396,7 @@ func (s *Store) ActivateWithOptions(leaseID string, nowMillis int64, opts Transi
 		return nil
 	})
 	if err != nil {
-		if errors.Is(err, ErrCommitUncertain) {
+		if errors.Is(err, ErrCommitUncertain) || errors.Is(err, ErrOutcomeUnknown) {
 			return result, replayed, err
 		}
 		return model.Lease{}, false, err
@@ -1343,11 +1487,15 @@ func (s *Store) MarkActiveWithOptions(leaseID string, nowMillis int64, opts Tran
 			_ = restoreWithSequence(s.manager, before, seq)
 			return err
 		}
-		if err := s.journal.saveWithMetadata(s.manager.Snapshot(), s.tombstones, s.manager.terminalEvidenceSnapshot(), s.epoch, s.manager.nextSequence(), s.revision+1); err != nil {
+		if err := s.saveJournalLocked(s.manager.Snapshot(), s.tombstones, s.manager.terminalEvidenceSnapshot(), s.epoch, s.manager.nextSequence(), s.revision+1); err != nil {
 			if errors.Is(err, ErrCommitUncertain) {
 				s.revision++
 				result = updated
 				return fmt.Errorf("lease: persist activity: %w", err)
+			}
+			if errors.Is(err, ErrOutcomeUnknown) {
+				result = updated
+				return fmt.Errorf("lease: persist activity: %w", s.wrapUnknownOutcomeLocked(err))
 			}
 			_ = restoreWithSequence(s.manager, before, seq)
 			return fmt.Errorf("lease: persist activity: %w", err)
@@ -1357,7 +1505,7 @@ func (s *Store) MarkActiveWithOptions(leaseID string, nowMillis int64, opts Tran
 		return nil
 	})
 	if err != nil {
-		if errors.Is(err, ErrCommitUncertain) {
+		if errors.Is(err, ErrCommitUncertain) || errors.Is(err, ErrOutcomeUnknown) {
 			return result, replayed, err
 		}
 		return model.Lease{}, false, err
@@ -1460,7 +1608,7 @@ func (s *Store) transition(leaseID string, allowed []model.LeaseState, target mo
 		requireEvidence := opts.RequireEvidence || s.requireTerminalEvidence.Load()
 		if replay {
 			if opts.Evidence != nil {
-				if err := validateTransitionEvidence(leaseID, current.State, nowMillis, opts.Evidence, false); err != nil {
+				if err := validateTransitionEvidence(current, nowMillis, opts.Evidence, false); err != nil {
 					return err
 				}
 			}
@@ -1471,7 +1619,7 @@ func (s *Store) transition(leaseID string, allowed []model.LeaseState, target mo
 		if err := checkTransitionClock(current, nowMillis); err != nil {
 			return err
 		}
-		if err := validateTransitionEvidence(leaseID, current.State, nowMillis, opts.Evidence, requireEvidence); err != nil {
+		if err := validateTransitionEvidence(current, nowMillis, opts.Evidence, requireEvidence); err != nil {
 			return err
 		}
 		before := s.manager.Snapshot()
@@ -1485,11 +1633,15 @@ func (s *Store) transition(leaseID string, allowed []model.LeaseState, target mo
 			_ = restoreWithSequenceAndEvidence(s.manager, before, seq, beforeEvidence)
 			return err
 		}
-		if err := s.journal.saveWithMetadata(s.manager.Snapshot(), s.tombstones, s.manager.terminalEvidenceSnapshot(), s.epoch, s.manager.nextSequence(), s.revision+1); err != nil {
+		if err := s.saveJournalLocked(s.manager.Snapshot(), s.tombstones, s.manager.terminalEvidenceSnapshot(), s.epoch, s.manager.nextSequence(), s.revision+1); err != nil {
 			if errors.Is(err, ErrCommitUncertain) {
 				s.revision++
 				result = updated
 				return fmt.Errorf("lease: persist %s: %w", target, err)
+			}
+			if errors.Is(err, ErrOutcomeUnknown) {
+				result = updated
+				return fmt.Errorf("lease: persist %s: %w", target, s.wrapUnknownOutcomeLocked(err))
 			}
 			_ = restoreWithSequenceAndEvidence(s.manager, before, seq, beforeEvidence)
 			return fmt.Errorf("lease: persist %s: %w", target, err)
@@ -1499,7 +1651,7 @@ func (s *Store) transition(leaseID string, allowed []model.LeaseState, target mo
 		return nil
 	})
 	if err != nil {
-		if errors.Is(err, ErrCommitUncertain) {
+		if errors.Is(err, ErrCommitUncertain) || errors.Is(err, ErrOutcomeUnknown) {
 			return result, replayed, err
 		}
 		return model.Lease{}, false, err
@@ -1533,10 +1685,13 @@ func (s *Store) Reclaim(nowMillis, idleAfterMillis int64) ([]model.Lease, error)
 			expired = nil
 			return err
 		}
-		if err := s.journal.saveWithMetadata(s.manager.Snapshot(), s.tombstones, s.manager.terminalEvidenceSnapshot(), s.epoch, s.manager.nextSequence(), s.revision+1); err != nil {
+		if err := s.saveJournalLocked(s.manager.Snapshot(), s.tombstones, s.manager.terminalEvidenceSnapshot(), s.epoch, s.manager.nextSequence(), s.revision+1); err != nil {
 			if errors.Is(err, ErrCommitUncertain) {
 				s.revision++
 				return fmt.Errorf("lease: persist reclaim: %w", err)
+			}
+			if errors.Is(err, ErrOutcomeUnknown) {
+				return fmt.Errorf("lease: persist reclaim: %w", s.wrapUnknownOutcomeLocked(err))
 			}
 			_ = restoreWithSequence(s.manager, before, seq)
 			expired = nil
@@ -1546,7 +1701,7 @@ func (s *Store) Reclaim(nowMillis, idleAfterMillis int64) ([]model.Lease, error)
 		return nil
 	})
 	if err != nil {
-		if errors.Is(err, ErrCommitUncertain) {
+		if errors.Is(err, ErrCommitUncertain) || errors.Is(err, ErrOutcomeUnknown) {
 			return expired, err
 		}
 		return nil, err

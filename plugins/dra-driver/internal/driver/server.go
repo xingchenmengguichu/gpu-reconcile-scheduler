@@ -45,16 +45,17 @@ type Server struct {
 	// orders.
 	mu sync.Mutex
 
-	driverName   string
-	nodeName     string
-	allocator    *dra.Allocator
-	cdi          *CDIWriter
-	state        *StateStore
-	getClaim     ClaimGetter
-	leaseClient  DeviceLeaseClient
-	leaseTenant  string
-	leaseAttempt uint64
-	claimLeases  map[string][]leaseRef
+	driverName              string
+	nodeName                string
+	allocator               *dra.Allocator
+	cdi                     *CDIWriter
+	state                   *StateStore
+	getClaim                ClaimGetter
+	leaseClient             DeviceLeaseClient
+	leaseTenant             string
+	requireTerminalEvidence bool
+	leaseAttempt            uint64
+	claimLeases             map[string][]leaseRef
 	// quarantine blocks new prepare work on devices whose old prepared state
 	// could not be verified. A device is only released after kubelet calls
 	// unprepare for the quarantined claim or an operator resolves state.

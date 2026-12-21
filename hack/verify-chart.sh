@@ -39,7 +39,7 @@ default="$(render)"
 if grep -qE -- '(-margin-mib=|(^|[[:space:]])-max-age=)' <<<"$default"; then
   fail "default render must not hardcode margin or max-age flags"
 fi
-if grep -qE -- '(-reconcile-enabled=|-require-telemetry=|-interference-weight=|-gap-weight=|-packing-weight=|-form-policy=|-ownership-file=|-admin-auth-config=|-runtime-config-file=|-admin-client-ca=|-client-ca=|-declared-max-age-millis=|-require-freshness=|-allow-no-max-age=|-require-fresh-activation=|-require-terminal-evidence=)' <<<"$default"; then
+if grep -qE -- '(-reconcile-enabled=|-require-telemetry=|-interference-weight=|-gap-weight=|-packing-weight=|-form-policy=|-ownership-file=|-admin-auth-config=|-runtime-config-file=|-admin-client-ca=|-client-ca=|-declared-max-age-millis=|-require-freshness=|-allow-no-max-age=|-require-fresh-activation=|-require-activation-window=|-require-terminal-evidence=|-require-slice-accounting=)' <<<"$default"; then
   fail "default render must not hardcode extender override flags"
 fi
 if grep -q 'name: runtime-config' <<<"$default"; then
@@ -108,11 +108,13 @@ extender_freshness="$(render \
   --set extender.maxAge=5s \
   --set extender.declaredMaxAgeMillis=2000 \
   --set extender.requireFreshness=true \
-  --set extender.allowNoMaxAge=true)"
+  --set extender.allowNoMaxAge=true \
+  --set extender.requireSliceAccounting=true)"
 for expected in \
   '-declared-max-age-millis=2000' \
   '-require-freshness=true' \
-  '-allow-no-max-age=true'; do
+  '-allow-no-max-age=true' \
+  '-require-slice-accounting=true'; do
   grep -q -- "$expected" <<<"$extender_freshness" || fail "extender freshness flag $expected missing"
 done
 if render --set extender.declaredMaxAgeMillis=-1 >/dev/null 2>&1; then
@@ -413,12 +415,18 @@ admission_freshness="$(render \
   --set admission.declaredMaxAgeMillis=2000 \
   --set admission.requireFreshness=true \
   --set admission.allowNoMaxAge=true \
-  --set admission.requireFreshActivation=true)"
+  --set admission.requireFreshActivation=true \
+  --set admission.requireActivationWindow=true \
+  --set admission.requireTerminalEvidence=true \
+  --set admission.requireSliceAccounting=true)"
 for expected in \
   '-declared-max-age-millis=2000' \
   '-require-freshness=true' \
   '-allow-no-max-age=true' \
-  '-require-fresh-activation=true'; do
+  '-require-fresh-activation=true' \
+  '-require-activation-window=true' \
+  '-require-terminal-evidence=true' \
+  '-require-slice-accounting=true'; do
   grep -q -- "$expected" <<<"$admission_freshness" || fail "admission freshness flag $expected missing"
 done
 if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token --set admission.declaredMaxAgeMillis=-1 >/dev/null 2>&1; then
@@ -592,10 +600,6 @@ fi
 if render --set admission.enabled=true --set admission.etcd.enabled=true --set admission.etcd.prefix=ci --set admission.etcd.endpoints[0]=https://etcd:2379 --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token --set admission.auditLog= --set tls.enabled=true --set tls.secretName=ci-tls --set tls.clientCASecret=ci-admission-client-ca >/dev/null 2>&1; then
   fail "tls.clientCASecret must be rejected in admission.etcd mode"
 fi
-if render --set admission.enabled=true --set admission.etcd.enabled=true --set admission.etcd.prefix=ci --set admission.etcd.endpoints[0]=https://etcd:2379 --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token --set admission.auditLog= --set admission.requireFreshActivation=true >/dev/null 2>&1; then
-  fail "admission.requireFreshActivation must be rejected in admission.etcd mode"
-fi
-
 etcd_req=(
   --set admission.enabled=true
   --set admission.etcd.enabled=true
@@ -638,8 +642,28 @@ grep -Fq -- '-rate-limit-per-second=5' <<<"$etcd_rate_limited" || fail "admissio
 grep -Fq -- '-rate-limit-burst=10' <<<"$etcd_rate_limited" || fail "admission etcd rate limit burst flag missing"
 etcd_strict="$(render "${etcd_req[@]}" \
   --set 'admission.etcd.endpoints[0]=https://etcd-0:2379' \
-  --set admission.formPolicy=strict)"
-grep -Fq -- '-form-policy=strict' <<<"$etcd_strict" || fail "admission etcd form policy flag missing"
+  --set admission.formPolicy=strict \
+  --set admission.declaredMaxAgeMillis=2000 \
+  --set admission.requireFreshness=true \
+  --set admission.allowNoMaxAge=true \
+  --set admission.requireFreshActivation=true \
+  --set admission.requireActivationWindow=true \
+  --set admission.requireTerminalEvidence=true \
+  --set admission.requireSliceAccounting=true)"
+for expected in \
+  '-form-policy=strict' \
+  '-declared-max-age-millis=2000' \
+  '-require-freshness=true' \
+  '-allow-no-max-age=true' \
+  '-require-fresh-activation=true' \
+  '-require-activation-window=true' \
+  '-require-terminal-evidence=true' \
+  '-require-slice-accounting=true'; do
+  grep -Fq -- "$expected" <<<"$etcd_strict" || fail "admission etcd strict flag $expected missing"
+done
+if grep -Fq -- '-require-terminal-evidence=' <<<"$etcd"; then
+  fail "default admission etcd render must omit strict flags"
+fi
 grep -Fq 'readinessProbe:' <<<"$etcd" || fail "admission etcd readiness probe missing"
 grep -Fq 'ADMISSION_AUTH_TOKEN' <<<"$etcd" || fail "admission etcd API auth env missing"
 if grep -Fq -- '-etcd-holder=' <<<"$etcd"; then
@@ -808,20 +832,66 @@ admission_terminal="$(render \
   --set auth.existingSecret=ci-admission-token \
   --set admission.requireTerminalEvidence=true)"
 grep -Fq -- '-require-terminal-evidence=true' <<<"$admission_terminal" || fail "admission require-terminal-evidence flag missing"
-if render "${etcd_req[@]}" --set 'admission.etcd.endpoints[0]=https://etcd:2379' --set admission.requireTerminalEvidence=true >/dev/null 2>&1; then
-  fail "admission.requireTerminalEvidence must be rejected in admission.etcd mode"
-fi
+etcd_admission_terminal="$(render "${etcd_req[@]}" --set 'admission.etcd.endpoints[0]=https://etcd:2379' --set admission.requireTerminalEvidence=true)"
+grep -Fq -- '-require-terminal-evidence=true' <<<"$etcd_admission_terminal" || fail "admission etcd require-terminal-evidence flag missing"
 
 collector_clean="$(render \
   --set admin.enabled=true --set admin.existingSecret=ci-admin \
   --set collector.enabled=true \
   --set collector.image.repository=registry.example/collector \
   --set collector.image.tag=v1)"
+lease_controller="$(render \
+  --set admission.enabled=true \
+  --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json \
+  --set auth.existingSecret=ci-admission-token \
+  --set leaseController.enabled=true \
+  --set leaseController.image.repository=registry.example/lease-controller \
+  --set leaseController.image.tag=ci \
+  --set leaseController.admissionExistingSecret=ci-admission-token \
+  --set leaseController.requireTerminalEvidence=true)"
+for expected in \
+  'app.kubernetes.io/component: lease-controller' \
+  '-require-terminal-evidence=true' \
+  '-metrics-addr=0.0.0.0:9093' \
+  'kind: ClusterRoleBinding' \
+  'readOnlyRootFilesystem: true' \
+  'name: ADMISSION_TOKEN'; do
+  grep -Fq -- "$expected" <<<"$lease_controller" || fail "lease-controller fixture missing $expected"
+done
+if render --set leaseController.enabled=true --set leaseController.image.repository=registry.example/lease-controller --set leaseController.image.tag=ci >/dev/null 2>&1; then
+  fail "lease-controller must require admission or an explicit admissionURL"
+fi
+placement_controller="$(render \
+  --set admission.enabled=true \
+  --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json \
+  --set auth.existingSecret=ci-admission-token \
+  --set placementController.enabled=true \
+  --set placementController.image.repository=registry.example/placement-controller \
+  --set placementController.image.tag=ci \
+  --set placementController.admissionExistingSecret=ci-admission-token \
+  --set placementController.inputsConfigMap=ci-placement-inputs \
+  --set placementController.requestFile=/etc/gpu-reconcile/placement/request.json \
+  --set placementController.telemetrySnapshot=/etc/gpu-reconcile/placement/snapshot.json \
+  --set placementController.deviceMapFile=/etc/gpu-reconcile/placement/device-map.json \
+  --set placementController.createPod=true)"
+for expected in \
+  'app.kubernetes.io/component: placement-controller' \
+  'kind: Job' \
+  '-create-pod=true' \
+  'name: ci-placement-inputs' \
+  'readOnlyRootFilesystem: true'; do
+  grep -Fq -- "$expected" <<<"$placement_controller" || fail "placement-controller fixture missing $expected"
+done
+if render --set placementController.enabled=true --set placementController.image.repository=registry.example/placement-controller --set placementController.image.tag=ci >/dev/null 2>&1; then
+  fail "placement-controller must require request/snapshot/device-map inputs"
+fi
 printf '%s\n' "$default" >"$tmp/default.yaml"
 printf '%s\n' "$admission" >"$tmp/admission.yaml"
 printf '%s\n' "$etcd" >"$tmp/etcd.yaml"
 printf '%s\n' "$collector_clean" >"$tmp/collector.yaml"
 printf '%s\n' "$rc" >"$tmp/reservation-controller.yaml"
-check_security_context "$tmp/default.yaml" "$tmp/admission.yaml" "$tmp/etcd.yaml" "$tmp/collector.yaml" "$tmp/reservation-controller.yaml"
+printf '%s\n' "$lease_controller" >"$tmp/lease-controller.yaml"
+printf '%s\n' "$placement_controller" >"$tmp/placement-controller.yaml"
+check_security_context "$tmp/default.yaml" "$tmp/admission.yaml" "$tmp/etcd.yaml" "$tmp/collector.yaml" "$tmp/reservation-controller.yaml" "$tmp/lease-controller.yaml" "$tmp/placement-controller.yaml"
 
 echo "chart: render fixtures passed"

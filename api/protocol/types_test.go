@@ -78,3 +78,44 @@ func TestCardDeclaredSampledAtRoundTrip(t *testing.T) {
 		t.Fatalf("round-tripped card = %+v, want declared timestamp 900", decoded)
 	}
 }
+
+func TestCardMeasuredSliceAccountingRoundTrip(t *testing.T) {
+	card := Card{
+		ID: "card-0", Node: "node-a", Form: "timeslice", SliceCount: 4,
+		MeasuredUsedSlices: 2, MeasuredSliceKnown: true,
+		MemoryMiB: 8192, DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192, MeasuredAtMillis: 1000,
+	}
+	data, err := json.Marshal(card)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"measured_used_slices":2`) || !strings.Contains(string(data), `"measured_slice_known":true`) {
+		t.Fatalf("marshaled card missing measured slice accounting: %s", data)
+	}
+	var decoded Card
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded.MeasuredUsedSlices != 2 || !decoded.MeasuredSliceKnown {
+		t.Fatalf("round-tripped card = %+v, want measured slice accounting", decoded)
+	}
+	legacy := Card{ID: "card-0", Node: "node-a", Form: "timeslice", SliceCount: 4, MemoryMiB: 8192, DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192}
+	legacyData, err := json.Marshal(legacy)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(legacyData), "measured_used_slices") || strings.Contains(string(legacyData), "measured_slice_known") {
+		t.Fatalf("legacy card gained measured slice fields: %s", legacyData)
+	}
+	knownZero := Card{
+		ID: "card-0", Node: "node-a", Form: "timeslice", SliceCount: 4,
+		MeasuredSliceKnown: true, MemoryMiB: 8192, DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192,
+	}
+	knownData, err := json.Marshal(knownZero)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(knownData), `"measured_slice_known":true`) {
+		t.Fatalf("known-zero card lost known flag: %s", knownData)
+	}
+}

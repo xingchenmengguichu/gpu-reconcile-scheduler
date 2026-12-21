@@ -58,23 +58,31 @@ func RequiresTerminalEvidence(l model.Lease) bool {
 	return l.State == model.LeaseActive
 }
 
+// terminalEvidenceLowerBound returns the earliest instant a release
+// observation may describe: the active lease's activation time when recorded,
+// or its start time for legacy active leases without ActivationMillis.
+func terminalEvidenceLowerBound(l model.Lease) int64 {
+	if l.ActivationMillis > 0 {
+		return l.ActivationMillis
+	}
+	return l.StartMillis
+}
+
 // validateTransitionEvidence validates optional or required evidence for one
-// terminal transition. Evidence supplied for an active lease must be complete
-// even when enforcement is optional. A pending lease never requires evidence;
-// a supplied payload only needs a non-negative, non-future timestamp.
-func validateTransitionEvidence(leaseID string, state model.LeaseState, nowMillis int64, evidence *TerminalEvidence, required bool) error {
-	active := state == model.LeaseActive
+// terminal transition against the current lease lifetime. Evidence supplied for
+// an active lease must be complete even when enforcement is optional, carry a
+// nonzero observation timestamp at or after the lease activation/start time,
+// and not be observed after the transition clock. A pending lease never
+// requires evidence; a supplied payload only needs a non-negative, non-future
+// timestamp to preserve legacy behavior.
+func validateTransitionEvidence(current model.Lease, nowMillis int64, evidence *TerminalEvidence, required bool) error {
+	leaseID := current.ID
+	active := current.State == model.LeaseActive
 	if evidence == nil {
 		if active && required {
 			return fmt.Errorf("%w: lease %q requires pod_gone and device_released", ErrTerminalEvidenceRequired, leaseID)
 		}
 		return nil
-	}
-	if evidence.ObservedAtMillis < 0 {
-		return fmt.Errorf("%w: lease %q observed_at_millis %d must be >= 0", ErrInvalidTerminalEvidence, leaseID, evidence.ObservedAtMillis)
-	}
-	if evidence.ObservedAtMillis > nowMillis {
-		return fmt.Errorf("%w: lease %q observed_at_millis %d is after transition time %d", ErrInvalidTerminalEvidence, leaseID, evidence.ObservedAtMillis, nowMillis)
 	}
 	if active {
 		if !evidence.PodGone {
@@ -84,12 +92,29 @@ func validateTransitionEvidence(leaseID string, state model.LeaseState, nowMilli
 			return fmt.Errorf("%w: lease %q requires device_released", ErrTerminalEvidenceRequired, leaseID)
 		}
 	}
+	if evidence.ObservedAtMillis < 0 {
+		return fmt.Errorf("%w: lease %q observed_at_millis %d must be >= 0", ErrInvalidTerminalEvidence, leaseID, evidence.ObservedAtMillis)
+	}
+	if active {
+		if evidence.ObservedAtMillis == 0 {
+			return fmt.Errorf("%w: lease %q observed_at_millis must be nonzero", ErrInvalidTerminalEvidence, leaseID)
+		}
+		if lower := terminalEvidenceLowerBound(current); evidence.ObservedAtMillis < lower {
+			return fmt.Errorf("%w: lease %q observed_at_millis %d precedes lease start %d", ErrInvalidTerminalEvidence, leaseID, evidence.ObservedAtMillis, lower)
+		}
+	}
+	if evidence.ObservedAtMillis > nowMillis {
+		return fmt.Errorf("%w: lease %q observed_at_millis %d is after transition time %d", ErrInvalidTerminalEvidence, leaseID, evidence.ObservedAtMillis, nowMillis)
+	}
 	return nil
 }
 
 // validateStoredTerminalEvidence checks evidence loaded from a journal or
 // supplied to Restore. Records must reference a terminal lease, carry both
-// release facts, and be observed no later than the terminal timestamp.
+// release facts, and be observed inside the terminal lease lifetime: nonzero,
+// at or after the lease activation/start time, and no later than the terminal
+// timestamp. Legacy completed/expired records without evidence are unchanged;
+// any evidence that is present must satisfy these bounds.
 func validateStoredTerminalEvidence(evidence map[string]TerminalEvidence, leases map[string]model.Lease) error {
 	for leaseID, record := range evidence {
 		target, ok := leases[leaseID]
@@ -102,11 +127,31 @@ func validateStoredTerminalEvidence(evidence map[string]TerminalEvidence, leases
 		if err := record.Validate(); err != nil {
 			return fmt.Errorf("lease: %q stored %w", leaseID, err)
 		}
+		if record.ObservedAtMillis == 0 {
+			return fmt.Errorf("%w: lease %q stored evidence observed_at_millis must be nonzero", ErrInvalidTerminalEvidence, leaseID)
+		}
+		if lower := terminalEvidenceLowerBound(target); record.ObservedAtMillis < lower {
+			return fmt.Errorf("%w: lease %q evidence observed at %d precedes lease start %d", ErrInvalidTerminalEvidence, leaseID, record.ObservedAtMillis, lower)
+		}
 		if record.ObservedAtMillis > target.EndMillis {
 			return fmt.Errorf("%w: lease %q evidence observed at %d after terminal end %d", ErrInvalidTerminalEvidence, leaseID, record.ObservedAtMillis, target.EndMillis)
 		}
 	}
 	return nil
+}
+
+// validateStoredTerminalEvidenceForLeases validates persisted evidence against
+// a lease slice. Journal.Save uses it before rewriting evidence that survives
+// compaction/filtering so a malformed record cannot be carried forward.
+func validateStoredTerminalEvidenceForLeases(evidence map[string]TerminalEvidence, leases []model.Lease) error {
+	if len(evidence) == 0 {
+		return nil
+	}
+	byID := make(map[string]model.Lease, len(leases))
+	for _, l := range leases {
+		byID[l.ID] = l
+	}
+	return validateStoredTerminalEvidence(evidence, byID)
 }
 
 // filterTerminalEvidence keeps evidence records whose lease is still present in

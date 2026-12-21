@@ -1,6 +1,6 @@
 # Documentation index
 
-> Status: maintained index; last updated 2026-12-19.
+> Status: maintained index; last updated 2026-12-21.
 >
 > This index lists every Markdown document under `docs/`, `evidence/`, and `experiments/` with a relative link for published docs and evidence pages. Experiment READMEs are listed by repository path (experiments are excluded from the MkDocs site). Use [README.md](../README.md) for the project overview and [getting started](getting-started/quickstart.md) for the first run.
 
@@ -34,6 +34,7 @@
 - [`docs/adr/0018-lifecycle-recovery-deploy-hardening-and-provider-prep.md`](adr/0018-lifecycle-recovery-deploy-hardening-and-provider-prep.md)
 - [`docs/adr/0019-formal-contract-positioning-and-evidence-scope.md`](adr/0019-formal-contract-positioning-and-evidence-scope.md)
 - [`docs/adr/0020-contract-enforcement-refinements-and-model-v2.md`](adr/0020-contract-enforcement-refinements-and-model-v2.md)
+- [`docs/adr/0021-strict-enforcement-production-integration.md`](adr/0021-strict-enforcement-production-integration.md)
 - [`docs/adr/README.md`](adr/README.md)
 - [`docs/adr/template.md`](adr/template.md)
 
@@ -178,6 +179,8 @@
 - `experiments/comparison-matrix/README.md`
 - `experiments/contract-model/README.md`
 - `experiments/contract-model-v2/README.md`
+- `experiments/contract-model-v3/README.md`
+- `experiments/controller-progress/README.md`
 - `experiments/deadline-queue/README.md`
 - `experiments/dense-capacity/README.md`
 - `experiments/dense-sensitivity/README.md`
@@ -190,6 +193,7 @@
 - `experiments/integrated-stress/README.md`
 - `experiments/interference-placement/README.md`
 - `experiments/k3s-gpu-smoke/README.md`
+- `experiments/lease-identity/README.md`
 - `experiments/lease-reclaim/README.md`
 - `experiments/ledger-wiring/README.md`
 - `experiments/lifecycle-evidence/README.md`
@@ -199,7 +203,9 @@
 - `experiments/reservation-ablation/README.md`
 - `experiments/scale-10k/README.md`
 - `experiments/shadow-policy/README.md`
+- `experiments/slice-accounting/README.md`
 - `experiments/small-pod-anchor/README.md`
+- `experiments/strict-hard-end/README.md`
 - `experiments/telemetry-noise/README.md`
 - `experiments/telemetry-queue/README.md`
 - `experiments/upstream-comparison/README.md`

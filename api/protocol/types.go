@@ -9,13 +9,18 @@ type Card struct {
 	Node string `json:"node"`
 	// UUID and PCIAddress are optional stable device identities. Omitempty
 	// keeps legacy payloads byte-compatible when they are not set.
-	UUID            string `json:"uuid,omitempty"`
-	PCIAddress      string `json:"pci_address,omitempty"`
-	Form            string `json:"form"`
-	SliceCount      int    `json:"slice_count"`
-	UsedSlices      int    `json:"used_slices"`
-	MemoryMiB       int64  `json:"memory_mib"`
-	DeclaredFreeMiB int64  `json:"declared_free_mib"`
+	UUID       string `json:"uuid,omitempty"`
+	PCIAddress string `json:"pci_address,omitempty"`
+	Form       string `json:"form"`
+	SliceCount int    `json:"slice_count"`
+	UsedSlices int    `json:"used_slices"`
+	// MeasuredUsedSlices and MeasuredSliceKnown optionally carry measured
+	// channel slice occupancy. Omitempty keeps legacy payloads byte-compatible
+	// when the fields were not reported.
+	MeasuredUsedSlices int   `json:"measured_used_slices,omitempty"`
+	MeasuredSliceKnown bool  `json:"measured_slice_known,omitempty"`
+	MemoryMiB          int64 `json:"memory_mib"`
+	DeclaredFreeMiB    int64 `json:"declared_free_mib"`
 	// DeclaredSampledAtMillis optionally timestamps the declared view in Unix
 	// milliseconds. Zero or absent is the legacy state and is never synthesized
 	// from MeasuredAtMillis.

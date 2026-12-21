@@ -25,6 +25,7 @@ func runExtender(args []string, stderr io.Writer) int {
 	declaredMaxAgeMillis := fs.Int64("declared-max-age-millis", 0, "maximum declared-channel sample age in milliseconds; zero disables")
 	requireFreshness := fs.Bool("require-freshness", false, "strict freshness: require max-age > 0 and a positive decision clock unless -allow-no-max-age is set")
 	allowNoMaxAge := fs.Bool("allow-no-max-age", false, "UNSAFE: allow max-age=0 with -require-freshness")
+	requireSliceAccounting := fs.Bool("require-slice-accounting", false, "require measured slice accounting in the reconciliation gate")
 	tlsCert := fs.String("tls-cert", "", "TLS certificate file; requires -tls-key")
 	tlsKey := fs.String("tls-key", "", "TLS key file; requires -tls-cert")
 	authToken := fs.String("auth-token", os.Getenv("EXTENDER_AUTH_TOKEN"), "shared bearer token; empty disables authentication")
@@ -126,6 +127,7 @@ func runExtender(args []string, stderr io.Writer) int {
 	declaredMaxAgeMillisValue := *declaredMaxAgeMillis
 	requireFreshnessValue := *requireFreshness
 	allowNoMaxAgeValue := *allowNoMaxAge
+	requireSliceAccountingValue := *requireSliceAccounting
 	explicit := make(map[string]bool)
 	fs.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
 	topologyFileValue := *topologyFile
@@ -167,6 +169,9 @@ func runExtender(args []string, stderr io.Writer) int {
 		}
 		if !explicit["allow-no-max-age"] {
 			allowNoMaxAgeValue = cfg.Reconcile.AllowNoMaxAge
+		}
+		if !explicit["require-slice-accounting"] {
+			requireSliceAccountingValue = cfg.Reconcile.RequireSliceAccounting
 		}
 		if cfg.Topology != nil {
 			if !explicit["topology-file"] {
@@ -252,35 +257,36 @@ func runExtender(args []string, stderr io.Writer) int {
 		return 1
 	}
 	if err := extender.Run(extender.Options{
-		Addr:                 *addr,
-		MarginMiB:            marginValue,
-		MaxAge:               maxAgeValue,
-		DeclaredMaxAgeMillis: declaredMaxAgeMillisValue,
-		RequireFreshness:     requireFreshnessValue,
-		AllowNoMaxAge:        allowNoMaxAgeValue,
-		TLSCert:              *tlsCert,
-		TLSKey:               *tlsKey,
-		AuthToken:            *authToken,
-		AdminAddr:            *adminAddr,
-		AdminToken:           *adminToken,
-		AdminIngestToken:     *adminIngestToken,
-		AdminAuthConfig:      *adminAuthConfig,
-		AdminTLSCert:         *adminTLSCert,
-		AdminTLSKey:          *adminTLSKey,
-		AdminClientCA:        *adminClientCA,
-		RuntimeConfigFile:    *runtimeConfigFile,
-		TelemetrySnapshot:    *snapshot,
-		TelemetryDir:         *snapshotDir,
-		RequireTelemetry:     *requireTelemetry,
-		PodInventory:         *inventory,
-		Weights:              weights,
-		ReconcileEnabled:     reconcileEnabledValue,
-		TopologyFile:         topologyFileValue,
-		FragmentationWeight:  fragmentationWeightValue,
-		TopologyWeight:       topologyWeightValue,
-		FormPolicy:           formPolicyValue,
-		Ownership:            ownership,
-		Flow:                 flowConfig,
+		Addr:                   *addr,
+		MarginMiB:              marginValue,
+		MaxAge:                 maxAgeValue,
+		DeclaredMaxAgeMillis:   declaredMaxAgeMillisValue,
+		RequireFreshness:       requireFreshnessValue,
+		AllowNoMaxAge:          allowNoMaxAgeValue,
+		RequireSliceAccounting: requireSliceAccountingValue,
+		TLSCert:                *tlsCert,
+		TLSKey:                 *tlsKey,
+		AuthToken:              *authToken,
+		AdminAddr:              *adminAddr,
+		AdminToken:             *adminToken,
+		AdminIngestToken:       *adminIngestToken,
+		AdminAuthConfig:        *adminAuthConfig,
+		AdminTLSCert:           *adminTLSCert,
+		AdminTLSKey:            *adminTLSKey,
+		AdminClientCA:          *adminClientCA,
+		RuntimeConfigFile:      *runtimeConfigFile,
+		TelemetrySnapshot:      *snapshot,
+		TelemetryDir:           *snapshotDir,
+		RequireTelemetry:       *requireTelemetry,
+		PodInventory:           *inventory,
+		Weights:                weights,
+		ReconcileEnabled:       reconcileEnabledValue,
+		TopologyFile:           topologyFileValue,
+		FragmentationWeight:    fragmentationWeightValue,
+		TopologyWeight:         topologyWeightValue,
+		FormPolicy:             formPolicyValue,
+		Ownership:              ownership,
+		Flow:                   flowConfig,
 	}); err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1

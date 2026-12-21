@@ -319,9 +319,10 @@ func (s *toggleSender) Send(_ context.Context, msg notify.Message) error {
 }
 
 type fakeAdmissionClient struct {
-	mu     sync.Mutex
-	leases []model.Lease
-	next   int
+	mu          sync.Mutex
+	leases      []model.Lease
+	next        int
+	activateErr error
 }
 
 func (c *fakeAdmissionClient) Reserve(_ context.Context, req admission.AdmitRequest) (admission.LeaseResponse, error) {
@@ -362,6 +363,9 @@ func (c *fakeAdmissionClient) UnreserveWithRequestID(_ context.Context, leaseID,
 func (c *fakeAdmissionClient) ActivateLeaseWithRequestID(_ context.Context, leaseID, _ string) (model.Lease, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if c.activateErr != nil {
+		return model.Lease{}, c.activateErr
+	}
 	for i := range c.leases {
 		if c.leases[i].ID == leaseID {
 			c.leases[i].State = model.LeaseActive

@@ -106,6 +106,10 @@ type ReconcileConfig struct {
 	// AllowNoMaxAge explicitly permits telemetry.max_age=0 under
 	// RequireFreshness. It is an unsafe opt-out and has no effect otherwise.
 	AllowNoMaxAge bool `json:"allow_no_max_age,omitempty"`
+	// RequireSliceAccounting opts into the measured-slice fail-closed check.
+	// Default false preserves legacy result parity for cards without measured
+	// slice occupancy.
+	RequireSliceAccounting bool `json:"require_slice_accounting,omitempty"`
 }
 
 // ScoringConfig controls the soft score.

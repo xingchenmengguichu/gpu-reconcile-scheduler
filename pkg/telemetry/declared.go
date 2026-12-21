@@ -22,11 +22,15 @@ type DeclaredView struct {
 
 // DeclaredCard overrides one card's declared view. A nil field is unchanged.
 type DeclaredCard struct {
-	DeclaredFreeMiB  *int64  `json:"declared_free_mib,omitempty"`
-	UsedSlices       *int    `json:"used_slices,omitempty"`
-	SensitiveUsedMiB *int64  `json:"sensitive_used_mib,omitempty"`
-	UUID             *string `json:"uuid,omitempty"`
-	PCIAddress       *string `json:"pci_address,omitempty"`
+	DeclaredFreeMiB *int64 `json:"declared_free_mib,omitempty"`
+	UsedSlices      *int   `json:"used_slices,omitempty"`
+	// MeasuredUsedSlices and MeasuredSliceKnown optionally override measured
+	// slice occupancy. Nil leaves the existing measured slice fields unchanged.
+	MeasuredUsedSlices *int    `json:"measured_used_slices,omitempty"`
+	MeasuredSliceKnown *bool   `json:"measured_slice_known,omitempty"`
+	SensitiveUsedMiB   *int64  `json:"sensitive_used_mib,omitempty"`
+	UUID               *string `json:"uuid,omitempty"`
+	PCIAddress         *string `json:"pci_address,omitempty"`
 	// DeclaredSampledAtMillis optionally timestamps the declared view in Unix
 	// milliseconds. Nil leaves the existing timestamp unchanged; zero clears
 	// it to unspecified; a negative value is rejected.
@@ -78,6 +82,13 @@ func validateDeclaredEntry(id string, entry DeclaredCard) error {
 	}
 	if entry.UsedSlices != nil && *entry.UsedSlices < 0 {
 		return fmt.Errorf("telemetry: declared view card %q used slices %d must be >= 0", id, *entry.UsedSlices)
+	}
+	if entry.MeasuredUsedSlices != nil && *entry.MeasuredUsedSlices < 0 {
+		return fmt.Errorf("telemetry: declared view card %q measured used slices %d must be >= 0", id, *entry.MeasuredUsedSlices)
+	}
+	if entry.MeasuredSliceKnown != nil && !*entry.MeasuredSliceKnown &&
+		entry.MeasuredUsedSlices != nil && *entry.MeasuredUsedSlices != 0 {
+		return fmt.Errorf("telemetry: declared view card %q measured used slices %d conflict with measured_slice_known=false", id, *entry.MeasuredUsedSlices)
 	}
 	if entry.SensitiveUsedMiB != nil && *entry.SensitiveUsedMiB < 0 {
 		return fmt.Errorf("telemetry: declared view card %q sensitive used %d must be >= 0", id, *entry.SensitiveUsedMiB)
@@ -147,6 +158,19 @@ func ApplyDeclared(snapshot *Snapshot, view DeclaredView) error {
 				return fmt.Errorf("telemetry: card %q used slices %d outside 0..%d", id, value, card.SliceCount)
 			}
 			card.UsedSlices = value
+		}
+		if entry.MeasuredUsedSlices != nil {
+			value := *entry.MeasuredUsedSlices
+			if value < 0 || value > card.SliceCount {
+				return fmt.Errorf("telemetry: card %q measured used slices %d outside 0..%d", id, value, card.SliceCount)
+			}
+			card.MeasuredUsedSlices = value
+		}
+		if entry.MeasuredSliceKnown != nil {
+			card.MeasuredSliceKnown = *entry.MeasuredSliceKnown
+		}
+		if !card.MeasuredSliceKnown && card.MeasuredUsedSlices != 0 {
+			return fmt.Errorf("telemetry: card %q measured used slices %d conflicts with measured_slice_known=false", id, card.MeasuredUsedSlices)
 		}
 		if entry.SensitiveUsedMiB != nil {
 			value := *entry.SensitiveUsedMiB

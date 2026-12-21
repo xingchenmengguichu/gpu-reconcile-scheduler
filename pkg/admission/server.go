@@ -40,6 +40,10 @@ type ServerOptions struct {
 	// activation_rejected (409) on stale, future, declared-invalid, shortfall,
 	// or infeasible cards while leaving the pending lease unchanged.
 	RequireFreshActivation bool
+	// RequireActivationWindow opts into rejecting /activate at/after the lease
+	// scheduled or hard end with 409 activation_window_elapsed while leaving
+	// the pending lease unchanged. Default false preserves legacy behavior.
+	RequireActivationWindow bool
 	// RequireTerminalEvidence opts into requiring structured PodGone and
 	// DeviceReleased evidence on /complete and /abort for active leases.
 	// Pending leases keep legacy behavior; default false preserves legacy.
@@ -349,6 +353,13 @@ func Run(ctx context.Context, opts ServerOptions) error {
 	if err := opts.Store.SetOperationTimeout(opts.OperationTimeout); err != nil {
 		return err
 	}
+	// Apply strict enforcement before the initial maintenance pass so strict
+	// mode reclaim cannot expire active leases. A true option enables the
+	// sticky policy; false leaves the policy loaded from the journal untouched
+	// so a restart cannot silently downgrade a previously strict journal.
+	if opts.RequireTerminalEvidence {
+		opts.Store.SetRequireTerminalEvidence(true)
+	}
 	if err := opts.Store.CheckWritable(); err != nil {
 		return fmt.Errorf("admission: journal not writable: %w", err)
 	}
@@ -366,6 +377,7 @@ func Run(ctx context.Context, opts ServerOptions) error {
 		RequireFreshness:        opts.RequireFreshness,
 		AllowNoMaxAge:           opts.AllowNoMaxAge,
 		RequireFreshActivation:  opts.RequireFreshActivation,
+		RequireActivationWindow: opts.RequireActivationWindow,
 		RequireTerminalEvidence: opts.RequireTerminalEvidence,
 		Ownership:               opts.Ownership,
 		Token:                   opts.Token,

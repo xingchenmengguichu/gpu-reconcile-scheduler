@@ -85,10 +85,25 @@ type Config struct {
 	// RequireFreshness opts into strict freshness validation: decision hooks
 	// fail closed when the decision clock is missing or non-positive.
 	RequireFreshness bool
-	Cards            CardSource
-	Now              func() time.Time
-	BindFunc         plugin.BindFunc
-	Weights          scoring.Weights
+	// RequireFreshActivation opts into revalidating a pending lease against
+	// the CardSource, gate, and feasibility checker at PreBind/activation time
+	// in local and direct modes. It requires Cards. Stale, future, declared-
+	// stale, measured-shortfall, or infeasible cards reject activation and
+	// leave the pending lease unchanged. Default false preserves legacy
+	// behavior. Remote admission mode applies its own RequireFreshActivation.
+	RequireFreshActivation bool
+	// RequireActivationWindow opts into rejecting activation at or after the
+	// lease scheduled or hard end in local and direct modes (direct mode passes
+	// TransitionOptions.EnforceActivationWindow). Default false preserves
+	// legacy activation timing.
+	RequireActivationWindow bool
+	// RequireSliceAccounting opts into the measured-slice fail-closed check in
+	// reconcile.Gate. Default false preserves legacy behavior.
+	RequireSliceAccounting bool
+	Cards                  CardSource
+	Now                    func() time.Time
+	BindFunc               plugin.BindFunc
+	Weights                scoring.Weights
 	// Admission optionally delegates Reserve/PreBind/Unreserve lease ownership
 	// to the single-writer admission service. Nil keeps the in-process manager.
 	Admission AdmissionClient
@@ -178,22 +193,25 @@ func (s *podState) Clone() framework.StateData {
 // pkg/plugin lifecycle. Filter and Score are stateless; Reserve, PreBind,
 // Unreserve, and Bind use the shared lease Manager and the CycleState lease.
 type Plugin struct {
-	marginMiB            int64
-	maxAgeMillis         int64
-	declaredMaxAgeMillis int64
-	requireFreshness     bool
-	cards                CardSource
-	now                  func() time.Time
-	bindFunc             plugin.BindFunc
-	weights              scoring.Weights
-	policyWeights        scheduling.Weights
-	policyTopology       *topology.Topology
-	formPolicy           feasibility.FormPolicy
-	ownership            *cardownership.Policy
-	leases               *lease.Manager
-	admission            AdmissionClient
-	direct               *directAuthority
-	initErr              error
+	marginMiB               int64
+	maxAgeMillis            int64
+	declaredMaxAgeMillis    int64
+	requireFreshness        bool
+	requireFreshActivation  bool
+	requireActivationWindow bool
+	requireSliceAccounting  bool
+	cards                   CardSource
+	now                     func() time.Time
+	bindFunc                plugin.BindFunc
+	weights                 scoring.Weights
+	policyWeights           scheduling.Weights
+	policyTopology          *topology.Topology
+	formPolicy              feasibility.FormPolicy
+	ownership               *cardownership.Policy
+	leases                  *lease.Manager
+	admission               AdmissionClient
+	direct                  *directAuthority
+	initErr                 error
 
 	remoteTimeout   time.Duration
 	remotePendingMu sync.Mutex
@@ -243,21 +261,24 @@ func newPluginWithMode(cfg Config, directMode bool) *Plugin {
 		cfg.Weights = defaultWeights
 	}
 	p := &Plugin{
-		marginMiB:            cfg.MarginMiB,
-		maxAgeMillis:         cfg.MaxAgeMillis,
-		declaredMaxAgeMillis: cfg.DeclaredMaxAgeMillis,
-		requireFreshness:     cfg.RequireFreshness,
-		cards:                cfg.Cards,
-		now:                  cfg.Now,
-		bindFunc:             cfg.BindFunc,
-		weights:              cfg.Weights,
-		formPolicy:           cfg.FormPolicy,
-		leases:               lease.New(),
-		admission:            cfg.Admission,
-		remoteTimeout:        defaultRemoteLifecycleTimeout,
-		remotePending:        make(map[string]model.Lease),
-		hydrationEntries:     make(map[string]*liveLeaseCacheEntry),
-		hydrationGeneration:  make(map[string]uint64),
+		marginMiB:               cfg.MarginMiB,
+		maxAgeMillis:            cfg.MaxAgeMillis,
+		declaredMaxAgeMillis:    cfg.DeclaredMaxAgeMillis,
+		requireFreshness:        cfg.RequireFreshness,
+		requireFreshActivation:  cfg.RequireFreshActivation,
+		requireActivationWindow: cfg.RequireActivationWindow,
+		requireSliceAccounting:  cfg.RequireSliceAccounting,
+		cards:                   cfg.Cards,
+		now:                     cfg.Now,
+		bindFunc:                cfg.BindFunc,
+		weights:                 cfg.Weights,
+		formPolicy:              cfg.FormPolicy,
+		leases:                  lease.New(),
+		admission:               cfg.Admission,
+		remoteTimeout:           defaultRemoteLifecycleTimeout,
+		remotePending:           make(map[string]model.Lease),
+		hydrationEntries:        make(map[string]*liveLeaseCacheEntry),
+		hydrationGeneration:     make(map[string]uint64),
 	}
 	if err := cfg.FormPolicy.Validate(); err != nil {
 		p.initErr = fmt.Errorf("kubescheduler: form policy: %w", err)
@@ -299,6 +320,9 @@ func (p *Plugin) validateGateConfig(cfg Config) error {
 	}
 	if cfg.MaxAgeMillis == 0 && !cfg.DisableFreshnessCheck && !cfg.AllowNoMaxAge {
 		return fmt.Errorf("kubescheduler: MaxAgeMillis must be > 0 unless DisableFreshnessCheck or AllowNoMaxAge is true")
+	}
+	if cfg.RequireFreshActivation && cfg.Cards == nil {
+		return fmt.Errorf("kubescheduler: RequireFreshActivation requires a trusted card source")
 	}
 	return nil
 }
@@ -462,11 +486,127 @@ func (p *Plugin) strictClockError(nowMillis int64) error {
 
 func (p *Plugin) gate(nowMillis int64) reconcile.Gate {
 	return reconcile.Gate{
-		MarginMiB:            p.marginMiB,
-		MaxAgeMillis:         p.maxAgeMillis,
-		DeclaredMaxAgeMillis: p.declaredMaxAgeMillis,
-		NowMillis:            nowMillis,
+		MarginMiB:              p.marginMiB,
+		MaxAgeMillis:           p.maxAgeMillis,
+		DeclaredMaxAgeMillis:   p.declaredMaxAgeMillis,
+		NowMillis:              nowMillis,
+		RequireSliceAccounting: p.requireSliceAccounting,
 	}
+}
+
+// activationLeaseContext returns the pending lease being activated and the
+// other authoritative leases used for effective-card capacity overlay. Direct
+// mode reads the transactional store snapshot; local mode reads the in-memory
+// manager. found is false when the lease is absent; callers let the activation
+// mutation report that contract error themselves.
+func (p *Plugin) activationLeaseContext(leaseID string) (model.Lease, []model.Lease, bool, error) {
+	if p.direct != nil {
+		snap, err := p.direct.store.Snapshot()
+		if err != nil {
+			return model.Lease{}, nil, false, err
+		}
+		for _, current := range snap.Leases {
+			if current.ID != leaseID {
+				continue
+			}
+			others := make([]model.Lease, 0, len(snap.Leases)-1)
+			for _, other := range snap.Leases {
+				if other.ID != leaseID {
+					others = append(others, other)
+				}
+			}
+			return current, others, true, nil
+		}
+		return model.Lease{}, nil, false, nil
+	}
+	current, ok := p.leases.Get(leaseID)
+	if !ok {
+		return model.Lease{}, nil, false, nil
+	}
+	all := p.leases.List()
+	others := make([]model.Lease, 0, len(all))
+	for _, other := range all {
+		if other.ID != leaseID {
+			others = append(others, other)
+		}
+	}
+	return current, others, true, nil
+}
+
+// revalidateActivation re-reads the trusted CardSource and re-runs the gate and
+// feasibility checker against the effective card at activation time. Pending
+// replay or non-pending leases are skipped so request-key replay semantics
+// are unchanged; the activating lease itself is excluded from the overlay.
+func (p *Plugin) revalidateActivation(leaseID, requestID string, pod model.Pod, placement model.Placement, nowMillis int64) error {
+	current, others, found, err := p.activationLeaseContext(leaseID)
+	if err != nil {
+		return fmt.Errorf("kubescheduler: activation revalidation: %w", err)
+	}
+	if !found || current.State != model.LeasePending {
+		return nil
+	}
+	if requestID != "" && current.LastTransition == "activate" && current.LastTransitionRequestID == requestID {
+		return nil
+	}
+	if placement.Node == "" || placement.CardID == "" {
+		return fmt.Errorf("kubescheduler: activation: placement is incomplete")
+	}
+	card, err := p.cardForPlacement(placement)
+	if err != nil {
+		return fmt.Errorf("kubescheduler: activation: %w", err)
+	}
+	effective := lease.EffectiveCard(card, others)
+	if decision := p.gate(nowMillis).Check(pod, effective); !decision.Admit {
+		return fmt.Errorf("kubescheduler: activation: gate: %s", decision.Reason)
+	}
+	if fit := (feasibility.Checker{FormPolicy: p.formPolicy}).Check(pod, effective); !fit.Admit {
+		return fmt.Errorf("kubescheduler: activation: feasibility: %s", fit.Reason)
+	}
+	return nil
+}
+
+// checkLocalActivationWindow mirrors the store's activation-window contract for
+// local in-memory leases when RequireActivationWindow is enabled.
+func (p *Plugin) checkLocalActivationWindow(leaseID string, nowMillis int64) error {
+	current, ok := p.leases.Get(leaseID)
+	if !ok || current.State != model.LeasePending {
+		return nil
+	}
+	if current.ScheduledStartMillis > 0 && nowMillis < current.ScheduledStartMillis {
+		return fmt.Errorf("%w: lease %q scheduled start %d, now %d", lease.ErrBeforeWindow, leaseID, current.ScheduledStartMillis, nowMillis)
+	}
+	if current.ScheduledEndMillis > 0 && nowMillis >= current.ScheduledEndMillis {
+		return fmt.Errorf("%w: lease %q scheduled end %d, now %d", lease.ErrAfterWindow, leaseID, current.ScheduledEndMillis, nowMillis)
+	}
+	if current.HardEndMillis > 0 && nowMillis >= current.HardEndMillis {
+		return fmt.Errorf("%w: lease %q hard end %d, now %d", lease.ErrAfterWindow, leaseID, current.HardEndMillis, nowMillis)
+	}
+	return nil
+}
+
+// activateDirectLease activates a pending direct-mode lease, forwarding the
+// opt-in activation-window flag to the transactional store. The default path
+// calls the existing directActivate without changing its behavior.
+func (p *Plugin) activateDirectLease(leaseID, requestID string, enforceActivationWindow bool) (model.Lease, error) {
+	if !enforceActivationWindow {
+		return p.directActivate(leaseID, requestID)
+	}
+	if err := p.directAuthorityError(); err != nil {
+		return model.Lease{}, err
+	}
+	activated, _, err := p.direct.store.ActivateWithOptions(leaseID, p.nowMillis(), lease.TransitionOptions{
+		RequestID:               requestID,
+		Caller:                  p.direct.caller,
+		EnforceActivationWindow: true,
+	})
+	if err != nil {
+		if errors.Is(err, lease.ErrOutcomeUnknown) {
+			return p.directReconcileTransition(leaseID, requestID, "activate", model.LeaseActive, err)
+		}
+		p.direct.noteError(err)
+		return model.Lease{}, err
+	}
+	return activated, nil
 }
 
 func (p *Plugin) allNodeCards(nodeName string) ([]model.Card, error) {
@@ -1301,8 +1441,17 @@ func (p *Plugin) PreBind(ctx context.Context, state framework.CycleState, pod *v
 		}
 		var activated model.Lease
 		var err error
+		if p.direct != nil && p.requireFreshActivation {
+			modelPod, convErr := modelPodFor(state, pod)
+			if convErr != nil {
+				return framework.NewStatus(framework.Error, convErr.Error())
+			}
+			if err := p.revalidateActivation(updated.LeaseID, updated.ActivateRequestID, modelPod, updated.Placement, nowMillis); err != nil {
+				return framework.NewStatus(framework.Error, err.Error())
+			}
+		}
 		if p.direct != nil {
-			activated, err = p.directActivate(updated.LeaseID, updated.ActivateRequestID)
+			activated, err = p.activateDirectLease(updated.LeaseID, updated.ActivateRequestID, p.requireActivationWindow)
 		} else {
 			activated, err = p.admission.ActivateLeaseWithRequestID(ctx, updated.LeaseID, updated.ActivateRequestID)
 		}
@@ -1322,6 +1471,20 @@ func (p *Plugin) PreBind(ctx context.Context, state framework.CycleState, pod *v
 		return framework.NewStatus(framework.Success)
 	}
 	exec := &execute.Executor{Leases: p.leases, Recorder: &evaluate.Recorder{}}
+	if p.requireFreshActivation {
+		modelPod, convErr := modelPodFor(state, pod)
+		if convErr != nil {
+			return framework.NewStatus(framework.Error, convErr.Error())
+		}
+		if err := p.revalidateActivation(data.LeaseID, "", modelPod, data.Placement, nowMillis); err != nil {
+			return framework.NewStatus(framework.Error, err.Error())
+		}
+	}
+	if p.requireActivationWindow {
+		if err := p.checkLocalActivationWindow(data.LeaseID, nowMillis); err != nil {
+			return framework.NewStatus(framework.Error, err.Error())
+		}
+	}
 	core := &plugin.Plugin{Executor: exec}
 	if err := core.PreBind(data.LeaseID, nowMillis); err != nil {
 		return framework.NewStatus(framework.Error, err.Error())

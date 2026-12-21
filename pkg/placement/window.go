@@ -109,7 +109,8 @@ func PlanWindows(requests []WindowRequest, opts WindowOptions) ([]WindowBooking,
 	if opts.SearchHorizonMillis == 0 {
 		opts.SearchHorizonMillis = defaultWinHorizon
 	}
-	if opts.Gate.MarginMiB < 0 || opts.Gate.MaxAgeMillis < 0 {
+	if opts.Gate.MarginMiB < 0 || opts.Gate.MaxAgeMillis < 0 ||
+		opts.Gate.DeclaredMaxAgeMillis < 0 || opts.Gate.NowMillis < 0 {
 		return nil, []error{fmt.Errorf("%w: gate values must be non-negative", ErrInvalidWindow)}
 	}
 	planner := Planner{

@@ -296,7 +296,7 @@ func (m *Manager) releaseLocked(id string, state model.LeaseState, nowMillis int
 	if !liveClockOK(l, nowMillis) {
 		return l, fmt.Errorf("%w: lease %q at %d, now is %d", ErrClockRegression, id, l.LastActiveMillis, nowMillis)
 	}
-	if err := validateTransitionEvidence(id, l.State, nowMillis, evidence, required); err != nil {
+	if err := validateTransitionEvidence(l, nowMillis, evidence, required); err != nil {
 		return l, err
 	}
 	wasActive := l.State == model.LeaseActive
@@ -359,7 +359,7 @@ func (m *Manager) claimLocked(id string, allowed []model.LeaseState, target mode
 	if !liveClockOK(l, nowMillis) {
 		return l, fmt.Errorf("%w: lease %q at %d, now is %d", ErrClockRegression, id, l.LastActiveMillis, nowMillis)
 	}
-	if err := validateTransitionEvidence(id, l.State, nowMillis, evidence, required); err != nil {
+	if err := validateTransitionEvidence(l, nowMillis, evidence, required); err != nil {
 		return l, err
 	}
 	wasActive := l.State == model.LeaseActive
@@ -538,6 +538,19 @@ func (m *Manager) Snapshot() []model.Lease {
 // does not mutate the directory.
 func (m *Manager) Restore(leases []model.Lease) error {
 	return m.restore(leases, nil)
+}
+
+// RestoreWithEvidence replaces the lease set and terminal evidence together.
+// It validates evidence against terminal lease lifetimes before mutating state
+// and is the restart path for callers that do not use Store.
+func (m *Manager) RestoreWithEvidence(leases []model.Lease, evidence map[string]TerminalEvidence) error {
+	return m.restore(leases, evidence)
+}
+
+// TerminalEvidenceSnapshot returns a defensive copy of all persisted terminal
+// release evidence for journaling or restart reconstruction.
+func (m *Manager) TerminalEvidenceSnapshot() map[string]TerminalEvidence {
+	return m.terminalEvidenceSnapshot()
 }
 
 // restore replaces the lease set and optional terminal evidence. Evidence

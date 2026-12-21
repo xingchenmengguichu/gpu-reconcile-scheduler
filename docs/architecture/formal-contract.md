@@ -132,13 +132,17 @@ The following events define the transition rules relevant to the contract:
 - `Complete/Abort/Unprepare/Reclaim`: guarded transitions into terminal states;
   capacity is returned only by the executor/authority once per terminal lease.
 - `Hold/Reservation`: creates a pending lease at `hold_start` and a commitment
-  `[hold_start, end)`, or rejects/replans; `Cancel` completes after Pod-gone
-  and unprepare evidence.
+  `[hold_start, end)`, or rejects/replans; the reservation controller's active
+  `Cancel` waits for Pod-gone and unprepare evidence, while raw legacy `Abort`
+  without the strict flag remains the compatibility escape hatch.
 - `Restart/Restore`: reconstructs stores from durable records after validation;
   terminal states are absorbing and invalid records fail closed.
 - `Preempt/Evict`: revalidates victims and recomputes capacity before eviction;
-  the eviction lifecycle requires both Pod-gone and device-release evidence
-  before rebind (`pkg/preempt/lifecycle.go`).
+  the legacy `ExecuteWithHooks` path remains the compatibility behavior, while
+  the opt-in strict path (`RequireTerminalEvidence`, `TwoPhaseEviction`)
+  requires both Pod-gone and device-release/unprepare evidence before a victim
+  lease terminalizes and capacity is rebound (`pkg/preempt/lifecycle.go`,
+  `pkg/preempt/two_phase.go`).
 
 ## 3. Predicates and code mapping
 
@@ -206,9 +210,11 @@ not a proof of hardware isolation.
   exact placement/device/partition fields when present; rebinding a different
   live lease to the same claim UID is rejected.
 - For a lease \(l\), its effective occupancy interval is:
-  - active: from activation/start through `hard_end_millis` only if explicitly
-    set; otherwise unbounded until observed terminal (never auto-freed from a
-    planned end);
+  - active (legacy default): from activation/start through `hard_end_millis` only
+    if explicitly set; otherwise unbounded until observed terminal (never
+    auto-freed from a planned end). The opt-in `StrictHardEnd` mode does not
+    project an active lease free at `hard_end_millis` without terminal
+    evidence; it remains unbounded for planning until terminalized;
   - pending reservation: from lease start/hold through `scheduled_end_millis`;
   - other pending: start + duration when known; unknown duration has no
     automatic release event (`pkg/placement/window.go:leaseWindow`).
@@ -388,10 +394,14 @@ liveness proof.
 **Statement.** Reservation intervals are half-open \([start,end)\). A held
 booking creates a pending lease at hold time and occupies capacity from its
 lease start/hold through its scheduled end; a planned booking commits from
-`hold_start` through end. An active lease is not freed at a planned end unless
-an explicit `hard_end_millis` bounds it; unknown-duration leases contribute no
-release event. Backfill may schedule into earlier gaps before commitments; it
-is a deterministic greedy heuristic with no optimality or makespan guarantee.
+`hold_start` through end. An active lease is not freed at a planned end; legacy
+planning projects an explicit `hard_end_millis` bound, while opt-in
+`StrictHardEnd` keeps it blocking past `hard_end_millis` until terminal
+evidence; unknown-duration leases contribute no release event. Legacy default
+planning does not re-check a booking's own pre-start hold interval against
+earlier execution windows; the opt-in `RespectHoldIntervals` extension does
+(below). Backfill may schedule into earlier gaps before commitments; it is a
+deterministic greedy heuristic with no optimality or makespan guarantee.
 In `PlanWindows`, gate/feasibility are evaluated on the current snapshot at
 `now` (with hypothetical empty-card capacity for the precheck) and the margin
 is applied to the current measured reading; fresh telemetry at future start is
@@ -400,12 +410,14 @@ not predicted.
 **Proof sketch.** The timeline base derives from effective card capacity minus
 margin, adds live lease/commitment end events, and subtracts active
 commitments; `leaseWindow` conservatively returns an unbounded end for active
-leases without hard end and unknown-duration live leases. `earliest` searches
-only intervals where slices/memory fit and returns the earliest feasible start;
-commitments are added from `HoldStartMillis` after each accepted booking.
-By construction, planned/committed windows do not overlap live commitments or
-capacity on the same card/device. The greedy order can miss a globally better
-packing; this is documented and not claimed as optimal.
+leases without a hard end or unknown-duration live leases, and in opt-in
+`StrictHardEnd` mode always treats active leases as unbounded for projection
+until terminal evidence. `earliest` searches only intervals where slices/memory
+fit and returns the earliest feasible start; commitments are added from
+`HoldStartMillis` after each accepted booking. By construction, planned/committed
+windows do not overlap live commitments or capacity on the same card/device.
+The greedy order can miss a globally better packing; this is documented and not
+claimed as optimal.
 
 **Known planning limit (legacy default; recorded in
 `experiments/reservation-ablation`).** A later booking's own pre-start hold
@@ -430,6 +442,19 @@ past scheduledEnd/hardEnd and active hard-end stops the Pod while waiting for
 unprepare/terminal evidence. Legacy defaults keep the old projection. Both
 extensions are opt-in and do not change frozen default results; `hard_end` is
 a requested bound, not an observed release event until terminal evidence.
+
+### Planned strict-enforcement integration (ADR 0021; not yet claimed)
+
+The approved current-wave scope in [ADR 0021](../adr/0021-strict-enforcement-production-integration.md)
+covers production integration of strict enforcement with an evidence lower
+bound, a durable/sticky strict policy, activation-window enforcement, opt-in
+measured slice accounting, and strict two-phase terminal evidence. This section
+records the approved scope only: implementation, tests, and evidence for those
+items are not asserted here, no new evidence pages are linked, and current
+claims remain at the ADR 0020 opt-in level. In particular, this document's
+"no measured slice channel" and hidden-slice fail-open boundary remain current
+until that opt-in path lands and is validated; machine-checked proof limits in
+§5 are unchanged.
 
 ### Fairness boundary (not part of C1–C5)
 

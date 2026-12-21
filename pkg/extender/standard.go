@@ -582,6 +582,9 @@ func validPreemptCard(card model.Card) bool {
 		card.UsedSlices < 0 || card.UsedSlices > card.SliceCount {
 		return false
 	}
+	if err := card.Validate(); err != nil {
+		return false
+	}
 	if card.DeclaredFreeMiB < 0 || card.DeclaredFreeMiB > card.MemoryMiB ||
 		card.MeasuredFreeMiB < 0 || card.MeasuredFreeMiB > card.MemoryMiB ||
 		card.MeasuredUsedMiB < 0 || card.MeasuredUsedMiB > card.MemoryMiB {
@@ -769,11 +772,12 @@ func standardNodeSet(args *ExtenderArgs) ([]string, map[string]json.RawMessage, 
 func (h *Handler) standardGate() reconcile.Gate {
 	state := h.store.Snapshot()
 	return reconcile.Gate{
-		MarginMiB:            state.MarginMiB,
-		MaxAgeMillis:         state.MaxAgeMillis,
-		DeclaredMaxAgeMillis: h.gate.DeclaredMaxAgeMillis,
-		NowMillis:            h.nowMillis(),
-		Disabled:             !state.ReconcileEnabled,
+		MarginMiB:              state.MarginMiB,
+		MaxAgeMillis:           state.MaxAgeMillis,
+		DeclaredMaxAgeMillis:   h.gate.DeclaredMaxAgeMillis,
+		NowMillis:              h.nowMillis(),
+		RequireSliceAccounting: h.gate.RequireSliceAccounting,
+		Disabled:               !state.ReconcileEnabled,
 	}
 }
 

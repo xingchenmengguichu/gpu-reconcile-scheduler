@@ -39,9 +39,14 @@ type Card struct {
 	Form       string `json:"form,omitempty"`
 	SliceCount int    `json:"slice_count"`
 	UsedSlices int    `json:"used_slices"`
-	MemoryMiB  int64  `json:"memory_mib"`
-	FreeMiB    int64  `json:"free_mib"`
-	UsedMiB    int64  `json:"used_mib"`
+	// MeasuredUsedSlices and MeasuredSliceKnown optionally carry measured
+	// channel slice occupancy. Legacy snapshots omit both; MeasuredSliceKnown
+	// false with a zero measured value keeps that unknown legacy state.
+	MeasuredUsedSlices int   `json:"measured_used_slices,omitempty"`
+	MeasuredSliceKnown bool  `json:"measured_slice_known,omitempty"`
+	MemoryMiB          int64 `json:"memory_mib"`
+	FreeMiB            int64 `json:"free_mib"`
+	UsedMiB            int64 `json:"used_mib"`
 	// SensitiveUsedMiB is optional. A collector that knows which processes
 	// belong to sensitive pods can report it; the nvidia-smi collector cannot,
 	// and a missing value keeps the one-way interference policy. Because the
@@ -127,6 +132,12 @@ func ParseSnapshot(data []byte, nowMillis, maxAgeMillis int64) ([]model.Card, Sn
 		if c.SliceCount < 0 || c.UsedSlices < 0 || c.UsedSlices > c.SliceCount {
 			return nil, snapshot, fmt.Errorf("telemetry: card %q has an invalid slice count", c.ID)
 		}
+		if c.MeasuredUsedSlices < 0 || c.MeasuredUsedSlices > c.SliceCount {
+			return nil, snapshot, fmt.Errorf("telemetry: card %q has an invalid measured slice count", c.ID)
+		}
+		if !c.MeasuredSliceKnown && c.MeasuredUsedSlices != 0 {
+			return nil, snapshot, fmt.Errorf("telemetry: card %q measured used slices %d conflicts with measured_slice_known=false", c.ID, c.MeasuredUsedSlices)
+		}
 		form := c.Form
 		if form == "" {
 			form = string(model.FormTimeSlice)
@@ -176,6 +187,8 @@ func ParseSnapshot(data []byte, nowMillis, maxAgeMillis int64) ([]model.Card, Sn
 			Form:                    model.Form(form),
 			SliceCount:              c.SliceCount,
 			UsedSlices:              c.UsedSlices,
+			MeasuredUsedSlices:      c.MeasuredUsedSlices,
+			MeasuredSliceKnown:      c.MeasuredSliceKnown,
 			MemoryMiB:               c.MemoryMiB,
 			DeclaredFreeMiB:         declared,
 			DeclaredSampledAtMillis: c.DeclaredSampledAtMillis,

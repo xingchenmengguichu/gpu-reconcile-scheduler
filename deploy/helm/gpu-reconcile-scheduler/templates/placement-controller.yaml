@@ -1,0 +1,144 @@
+{{- $pc := .Values.placementController | default dict }}
+{{- if $pc.enabled }}
+{{- if or (not $pc.image.repository) (not $pc.image.tag) }}
+{{- fail "placementController.image.repository and tag are required when placementController.enabled is true" }}
+{{- end }}
+{{- if or (not $pc.requestFile) (not $pc.telemetrySnapshot) (not $pc.deviceMapFile) }}
+{{- fail "placementController.requestFile, telemetrySnapshot, and deviceMapFile are required" }}
+{{- end }}
+{{- $admissionURL := $pc.admissionURL }}
+{{- if not $admissionURL }}
+{{- if not .Values.admission.enabled }}
+{{- fail "placementController requires admission.enabled=true or an explicit placementController.admissionURL" }}
+{{- end }}
+{{- $admissionURL = printf "http://%s:8080" (include "gpu-reconcile-scheduler.fullname" .) }}
+{{- end }}
+{{- $image := printf "%s/%s:%s" .Values.registry $pc.image.repository $pc.image.tag }}
+{{- $pcName := printf "%s-placement" (include "gpu-reconcile-scheduler.fullname" .) }}
+{{- $ns := $pc.namespace | default "default" }}
+{{- $tokenEnv := $pc.admissionTokenEnv | default "ADMISSION_TOKEN" }}
+{{- $mountPath := $pc.inputsMountPath | default "/etc/gpu-reconcile/placement" }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $pcName }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "gpu-reconcile-scheduler.labels" . | nindent 4 }}
+    app.kubernetes.io/component: placement-controller
+automountServiceAccountToken: true
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $pcName }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "gpu-reconcile-scheduler.labels" . | nindent 4 }}
+    app.kubernetes.io/component: placement-controller
+rules:
+  - apiGroups: ["resource.k8s.io"]
+    resources: ["resourceclaims"]
+    verbs: ["get", "list", "create", "delete"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "create", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $pcName }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "gpu-reconcile-scheduler.labels" . | nindent 4 }}
+    app.kubernetes.io/component: placement-controller
+subjects:
+  - kind: ServiceAccount
+    name: {{ $pcName }}
+    namespace: {{ $ns }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $pcName }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $pcName }}
+  namespace: {{ $ns }}
+  labels:
+    {{- include "gpu-reconcile-scheduler.labels" . | nindent 4 }}
+    app.kubernetes.io/component: placement-controller
+spec:
+  backoffLimit: {{ $pc.backoffLimit | default 1 }}
+  template:
+    metadata:
+      labels:
+        {{- include "gpu-reconcile-scheduler.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: placement-controller
+    spec:
+      restartPolicy: Never
+      serviceAccountName: {{ $pcName }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: placement-controller
+          image: {{ $image }}
+          imagePullPolicy: {{ $pc.image.pullPolicy }}
+          args:
+            - -admission-url={{ $admissionURL }}
+            - -admission-token-env={{ $tokenEnv }}
+            - -request-file={{ $pc.requestFile }}
+            - -telemetry-snapshot={{ $pc.telemetrySnapshot }}
+            - -device-map={{ $pc.deviceMapFile }}
+            {{- if $pc.topologyFile }}
+            - -topology-file={{ $pc.topologyFile }}
+            {{- end }}
+            - -namespace={{ $ns }}
+            - -driver-name={{ $pc.driverName | default "dra.gpu-reconcile.io" }}
+            - -device-class={{ $pc.deviceClass | default "gpu-reconcile" }}
+            - -attribute-domain={{ $pc.attributeDomain | default "gpu-reconcile.io" }}
+            - -device-type={{ $pc.deviceType | default "fake-gpu" }}
+            - -margin-mib={{ $pc.marginMiB }}
+            - -max-age={{ $pc.maxAge }}
+            {{- if $pc.createPod }}
+            - -create-pod=true
+            {{- end }}
+            {{- range ($pc.extraArgs | default list) }}
+            - {{ . | quote }}
+            {{- end }}
+          {{- if $pc.admissionExistingSecret }}
+          env:
+            - name: {{ $tokenEnv }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $pc.admissionExistingSecret }}
+                  key: {{ $pc.admissionTokenKey | default "token" }}
+          {{- end }}
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+          resources:
+            {{- toYaml $pc.resources | nindent 12 }}
+          {{- if $pc.inputsConfigMap }}
+          volumeMounts:
+            - name: inputs
+              mountPath: {{ $mountPath }}
+              readOnly: true
+          {{- end }}
+      {{- if $pc.inputsConfigMap }}
+      volumes:
+        - name: inputs
+          configMap:
+            name: {{ $pc.inputsConfigMap }}
+      {{- end }}
+{{- end }}

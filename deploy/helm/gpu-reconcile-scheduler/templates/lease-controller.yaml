@@ -1,0 +1,148 @@
+{{- $lc := .Values.leaseController | default dict }}
+{{- if $lc.enabled }}
+{{- if or (not $lc.image.repository) (not $lc.image.tag) }}
+{{- fail "leaseController.image.repository and tag are required when leaseController.enabled is true" }}
+{{- end }}
+{{- $admissionURL := $lc.admissionURL }}
+{{- if not $admissionURL }}
+{{- if not .Values.admission.enabled }}
+{{- fail "leaseController requires admission.enabled=true or an explicit leaseController.admissionURL" }}
+{{- end }}
+{{- $admissionURL = printf "http://%s:8080" (include "gpu-reconcile-scheduler.fullname" .) }}
+{{- end }}
+{{- $image := printf "%s/%s:%s" .Values.registry $lc.image.repository $lc.image.tag }}
+{{- $lcName := printf "%s-lease" (include "gpu-reconcile-scheduler.fullname" .) }}
+{{- $tokenEnv := $lc.admissionTokenEnv | default "ADMISSION_TOKEN" }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $lcName }}
+  labels:
+    {{- include "gpu-reconcile-scheduler.labels" . | nindent 4 }}
+    app.kubernetes.io/component: lease-controller
+automountServiceAccountToken: true
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $lcName }}
+  labels:
+    {{- include "gpu-reconcile-scheduler.labels" . | nindent 4 }}
+    app.kubernetes.io/component: lease-controller
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $lcName }}
+  labels:
+    {{- include "gpu-reconcile-scheduler.labels" . | nindent 4 }}
+    app.kubernetes.io/component: lease-controller
+subjects:
+  - kind: ServiceAccount
+    name: {{ $lcName }}
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $lcName }}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $lcName }}
+  labels:
+    {{- include "gpu-reconcile-scheduler.labels" . | nindent 4 }}
+    app.kubernetes.io/component: lease-controller
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "gpu-reconcile-scheduler.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: lease-controller
+  template:
+    metadata:
+      labels:
+        {{- include "gpu-reconcile-scheduler.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: lease-controller
+    spec:
+      serviceAccountName: {{ $lcName }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: lease-controller
+          image: {{ $image }}
+          imagePullPolicy: {{ $lc.image.pullPolicy }}
+          args:
+            - -admission-url={{ $admissionURL }}
+            - -admission-token-env={{ $tokenEnv }}
+            {{- if $lc.namespace }}
+            - -namespace={{ $lc.namespace }}
+            {{- end }}
+            - -interval={{ $lc.interval }}
+            - -resync={{ $lc.resync }}
+            - -metrics-addr=0.0.0.0:{{ $lc.metricsPort }}
+            {{- if $lc.requireTerminalEvidence }}
+            - -require-terminal-evidence=true
+            {{- end }}
+            {{- range ($lc.extraArgs | default list) }}
+            - {{ . | quote }}
+            {{- end }}
+          {{- if $lc.admissionExistingSecret }}
+          env:
+            - name: {{ $tokenEnv }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $lc.admissionExistingSecret }}
+                  key: {{ $lc.admissionTokenKey | default "token" }}
+          {{- end }}
+          ports:
+            - name: metrics
+              containerPort: {{ $lc.metricsPort }}
+              protocol: TCP
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: metrics
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: metrics
+          securityContext:
+            runAsNonRoot: true
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: ["ALL"]
+            seccompProfile:
+              type: RuntimeDefault
+          resources:
+            {{- toYaml $lc.resources | nindent 12 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $lcName }}
+  labels:
+    {{- include "gpu-reconcile-scheduler.labels" . | nindent 4 }}
+    app.kubernetes.io/component: lease-controller
+spec:
+  type: ClusterIP
+  selector:
+    {{- include "gpu-reconcile-scheduler.selectorLabels" . | nindent 4 }}
+    app.kubernetes.io/component: lease-controller
+  ports:
+    - name: metrics
+      port: {{ $lc.metricsPort }}
+      targetPort: metrics
+      protocol: TCP
+{{- end }}

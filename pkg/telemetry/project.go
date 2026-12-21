@@ -36,6 +36,9 @@ func ProjectDeclared(cards []model.Card, leases []model.Lease) (DeclaredView, er
 		if card.SliceCount < 0 || card.UsedSlices < 0 || card.UsedSlices > card.SliceCount {
 			return DeclaredView{}, fmt.Errorf("telemetry: declared projection card %q has invalid slice counts %d/%d", card.ID, card.UsedSlices, card.SliceCount)
 		}
+		if err := card.Validate(); err != nil {
+			return DeclaredView{}, fmt.Errorf("telemetry: declared projection card %q: %w", card.ID, err)
+		}
 		if card.DeclaredSampledAtMillis < 0 {
 			return DeclaredView{}, fmt.Errorf("telemetry: declared projection card %q has negative declared sample timestamp %d", card.ID, card.DeclaredSampledAtMillis)
 		}
@@ -65,6 +68,10 @@ func ProjectDeclared(cards []model.Card, leases []model.Lease) (DeclaredView, er
 		if effective.DeclaredSampledAtMillis > 0 {
 			entry.DeclaredSampledAtMillis = int64Ptr(effective.DeclaredSampledAtMillis)
 		}
+		if effective.MeasuredSliceKnown {
+			entry.MeasuredUsedSlices = intPtr(effective.MeasuredUsedSlices)
+			entry.MeasuredSliceKnown = boolPtr(effective.MeasuredSliceKnown)
+		}
 		view.Cards[effective.ID] = entry
 	}
 	return view, nil
@@ -73,3 +80,5 @@ func ProjectDeclared(cards []model.Card, leases []model.Lease) (DeclaredView, er
 func int64Ptr(value int64) *int64 { return &value }
 
 func intPtr(value int) *int { return &value }
+
+func boolPtr(value bool) *bool { return &value }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 
+	admissionclient "github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/admission/client"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/metrics"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/reservation"
@@ -188,6 +189,10 @@ func (c *Controller) reconcileStartingBooking(ctx context.Context, q *reservatio
 		return 0, nil, nil
 	}
 	if err := c.activateLease(ctx, client, booking); err != nil {
+		if reason := activationRejectionReason(err); reason != "" {
+			events, resetErr := c.handleActivationRejection(ctx, q, client, booking, lease, nowMillis, reason)
+			return 0, events, resetErr
+		}
 		// The driver may have activated the same lease during prepare.
 		active, checkErr := leaseIsActive(ctx, client, booking.LeaseID)
 		if checkErr != nil || !active {
@@ -202,6 +207,40 @@ func (c *Controller) reconcileStartingBooking(ctx context.Context, q *reservatio
 		return 0, nil, err
 	}
 	return 1, nil, nil
+}
+
+// activationRejectionReason classifies strict activation rejections from the
+// admission service. Rejections leave the pending lease unchanged; the
+// controller resets the hold so the request can be replanned instead of
+// remaining stuck or being dropped.
+func activationRejectionReason(err error) string {
+	switch {
+	case admissionclient.IsActivationRejected(err):
+		return "activation_rejected"
+	case admissionclient.IsActivationCardSourceUnavailable(err):
+		return "activation_card_source_unavailable"
+	case admissionclient.IsActivationWindowElapsed(err):
+		return "activation_window_elapsed"
+	default:
+		return ""
+	}
+}
+
+func (c *Controller) handleActivationRejection(ctx context.Context, q *reservation.Queue, client AdmissionClient, booking reservation.Booking, lease model.Lease, nowMillis int64, reason string) ([]reservation.Event, error) {
+	metrics.AddReservationActivation(c.Registry, reason, 1)
+	c.countError(reason)
+	if lease.ID == "" && booking.LeaseID != "" {
+		lease = model.Lease{ID: booking.LeaseID, State: model.LeasePending}
+		if statuses, err := client.StatusLeases(ctx); err == nil {
+			for _, item := range statuses {
+				if item.ID == booking.LeaseID {
+					lease = item
+					break
+				}
+			}
+		}
+	}
+	return c.resetPreActivationHold(ctx, q, client, booking, lease, nowMillis, reason)
 }
 
 func (c *Controller) activateLease(ctx context.Context, client AdmissionClient, booking reservation.Booking) error {

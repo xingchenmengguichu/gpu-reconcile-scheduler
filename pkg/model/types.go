@@ -18,13 +18,19 @@ type Card struct {
 	// UUID and PCIAddress are optional stable device identities. Empty means
 	// the collector did not report them; legacy cards keep empty values and
 	// the existing ID-based behavior is unchanged.
-	UUID            string `json:"uuid,omitempty"`
-	PCIAddress      string `json:"pci_address,omitempty"`
-	Form            Form
-	SliceCount      int
-	UsedSlices      int
-	MemoryMiB       int64
-	DeclaredFreeMiB int64
+	UUID       string `json:"uuid,omitempty"`
+	PCIAddress string `json:"pci_address,omitempty"`
+	Form       Form
+	SliceCount int
+	UsedSlices int
+	// MeasuredUsedSlices and MeasuredSliceKnown optionally carry measured
+	// channel slice occupancy. Legacy cards have MeasuredSliceKnown=false and
+	// MeasuredUsedSlices=0; the gate ignores them unless its opt-in measured
+	// slice accounting check is enabled, at which point unknown fails closed.
+	MeasuredUsedSlices int  `json:"measured_used_slices,omitempty"`
+	MeasuredSliceKnown bool `json:"measured_slice_known,omitempty"`
+	MemoryMiB          int64
+	DeclaredFreeMiB    int64
 	// DeclaredSampledAtMillis is the optional sample time of the declared
 	// view in Unix milliseconds. Zero means the declared channel has no
 	// explicit provenance, as in legacy snapshots where declared free falls

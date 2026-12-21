@@ -242,6 +242,9 @@ func run(args []string) error {
 			Nodes: kubeClient.CoreV1().Nodes(), AllowedImages: allowedImages,
 		}
 	}
+	if *strictHardEnd && controller.Runtime == nil {
+		return errors.New("reservation-controller: -strict-hard-end requires a workload runtime (-create-workloads)")
+	}
 	if *metricsAddr != "" {
 		controlToken := ""
 		if *controlTokenEnv != "" {

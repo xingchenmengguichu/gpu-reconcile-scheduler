@@ -23,6 +23,10 @@ type LeaseStore interface {
 	Reclaim(nowMillis, idleAfterMillis int64) ([]model.Lease, error)
 	CompactWithOptions(beforeMillis int64, opts lease.CompactOptions) (int, error)
 	SetOperationTimeout(timeout time.Duration) error
+	// SetRequireTerminalEvidence toggles strict release-evidence enforcement on
+	// the store before admission serves reclaim/maintenance paths. Legacy
+	// mode passes false so a reused store does not retain a prior strict flag.
+	SetRequireTerminalEvidence(require bool)
 	CheckWritable() error
 	CheckWritableWithin(timeout time.Duration) error
 	Epoch() uint64

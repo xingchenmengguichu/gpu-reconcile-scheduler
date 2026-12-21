@@ -134,11 +134,15 @@ func (s *Store) BindWithOptions(leaseID string, nowMillis int64, opts BindOption
 			_ = restoreWithSequence(s.manager, before, seq)
 			return err
 		}
-		if err := s.journal.saveWithMetadata(s.manager.Snapshot(), s.tombstones, s.manager.terminalEvidenceSnapshot(), s.epoch, s.manager.nextSequence(), s.revision+1); err != nil {
+		if err := s.saveJournalLocked(s.manager.Snapshot(), s.tombstones, s.manager.terminalEvidenceSnapshot(), s.epoch, s.manager.nextSequence(), s.revision+1); err != nil {
 			if errors.Is(err, ErrCommitUncertain) {
 				s.revision++
 				result = updated
 				return fmt.Errorf("lease: persist bind: %w", err)
+			}
+			if errors.Is(err, ErrOutcomeUnknown) {
+				result = updated
+				return fmt.Errorf("lease: persist bind: %w", s.wrapUnknownOutcomeLocked(err))
 			}
 			_ = restoreWithSequence(s.manager, before, seq)
 			return fmt.Errorf("lease: persist bind: %w", err)
@@ -148,7 +152,7 @@ func (s *Store) BindWithOptions(leaseID string, nowMillis int64, opts BindOption
 		return nil
 	})
 	if err != nil {
-		if errors.Is(err, ErrCommitUncertain) {
+		if errors.Is(err, ErrCommitUncertain) || errors.Is(err, ErrOutcomeUnknown) {
 			return result, replayed, err
 		}
 		return model.Lease{}, false, err

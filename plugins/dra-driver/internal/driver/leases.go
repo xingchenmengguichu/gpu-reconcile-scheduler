@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"sort"
 	"strconv"
+	"time"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/api/protocol"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/admission"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/dra"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/lease"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 )
 
@@ -22,6 +24,8 @@ type DeviceLeaseClient interface {
 	ActivateWithRequestID(ctx context.Context, leaseID, requestID string) (admission.LeaseResponse, error)
 	CompleteWithRequestID(ctx context.Context, leaseID, requestID string) (admission.LeaseResponse, error)
 	AbortWithRequestID(ctx context.Context, leaseID, requestID string) (admission.LeaseResponse, error)
+	CompleteWithEvidence(ctx context.Context, leaseID, requestID string, evidence lease.TerminalEvidence) (admission.LeaseResponse, error)
+	AbortWithEvidence(ctx context.Context, leaseID, requestID string, evidence lease.TerminalEvidence) (admission.LeaseResponse, error)
 	StatusLeases(ctx context.Context) ([]model.Lease, error)
 }
 
@@ -54,6 +58,15 @@ func (s *Server) SetLeaseClient(client DeviceLeaseClient, tenant string) {
 	if s.claimLeases == nil {
 		s.claimLeases = make(map[string][]leaseRef)
 	}
+}
+
+// SetRequireTerminalEvidence opts unprepare lease release into sending
+// caller-attested PodGone/DeviceReleased evidence after CDI removal has
+// succeeded. The zero value keeps the legacy request-only release path.
+func (s *Server) SetRequireTerminalEvidence(require bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.requireTerminalEvidence = require
 }
 
 // refreshProtector loads a live lease snapshot and installs a LeaseProtector
@@ -472,6 +485,9 @@ func (s *Server) releaseClaimLeases(ctx context.Context, claimUID string, entrie
 			}
 		}
 	}
+	evidence := lease.TerminalEvidence{
+		PodGone: true, DeviceReleased: true, ObservedAtMillis: time.Now().UnixMilli(),
+	}
 	for _, ref := range refs {
 		lease, ok := byID[ref.LeaseID]
 		if !ok {
@@ -479,11 +495,25 @@ func (s *Server) releaseClaimLeases(ctx context.Context, claimUID string, entrie
 		}
 		switch lease.State {
 		case model.LeaseActive:
-			if _, err := s.leaseClient.CompleteWithRequestID(ctx, ref.LeaseID, leaseRequestID("complete", claimUID, ref.Pool, ref.Device, "release")); err != nil {
+			requestID := leaseRequestID("complete", claimUID, ref.Pool, ref.Device, "release")
+			var err error
+			if s.requireTerminalEvidence {
+				_, err = s.leaseClient.CompleteWithEvidence(ctx, ref.LeaseID, requestID, evidence)
+			} else {
+				_, err = s.leaseClient.CompleteWithRequestID(ctx, ref.LeaseID, requestID)
+			}
+			if err != nil {
 				return fmt.Errorf("complete lease %s: %w", ref.LeaseID, err)
 			}
 		case model.LeasePending:
-			if _, err := s.leaseClient.AbortWithRequestID(ctx, ref.LeaseID, leaseRequestID("abort", claimUID, ref.Pool, ref.Device, "release")); err != nil {
+			requestID := leaseRequestID("abort", claimUID, ref.Pool, ref.Device, "release")
+			var err error
+			if s.requireTerminalEvidence {
+				_, err = s.leaseClient.AbortWithEvidence(ctx, ref.LeaseID, requestID, evidence)
+			} else {
+				_, err = s.leaseClient.AbortWithRequestID(ctx, ref.LeaseID, requestID)
+			}
+			if err != nil {
 				return fmt.Errorf("abort pending lease %s: %w", ref.LeaseID, err)
 			}
 		}

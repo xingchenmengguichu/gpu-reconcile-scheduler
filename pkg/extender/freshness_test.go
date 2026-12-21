@@ -12,6 +12,8 @@ import (
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/api/protocol"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/metrics"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/reconcile"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/runtimeconfig"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/scoring"
 )
 
 func TestValidateFreshnessOptions(t *testing.T) {
@@ -29,6 +31,91 @@ func TestValidateFreshnessOptions(t *testing.T) {
 	}
 	if err := validateFreshnessOptions(Options{RequireFreshness: true, MaxAge: 5 * time.Second}); err != nil {
 		t.Fatalf("strict freshness with max age rejected: %v", err)
+	}
+	disabled := false
+	if err := validateFreshnessOptions(Options{RequireFreshness: true, MaxAge: 5 * time.Second, ReconcileEnabled: &disabled}); err == nil || !strings.Contains(err.Error(), "reconcile enabled") {
+		t.Fatalf("strict freshness with disabled gate override error = %v, want reconcile enabled rejection", err)
+	}
+}
+
+func TestGateForStateRejectsDisabledStateUnderRequireFreshness(t *testing.T) {
+	h := NewHandler(reconcile.Gate{MarginMiB: 0, MaxAgeMillis: 1000}, metrics.New())
+	h.requireFreshness = true
+	if _, err := h.gateForState(runtimeconfig.State{ReconcileEnabled: false, MaxAgeMillis: 1000}, 1000); err == nil || !strings.Contains(err.Error(), "reconcile enabled") {
+		t.Fatalf("gateForState error = %v, want strict reconcile enabled rejection", err)
+	}
+	// Legacy default behavior permits a disabled state.
+	legacy := NewHandler(reconcile.Gate{MarginMiB: 0, MaxAgeMillis: 1000}, metrics.New())
+	gate, err := legacy.gateForState(runtimeconfig.State{ReconcileEnabled: false, MaxAgeMillis: 1000}, 1000)
+	if err != nil || !gate.Disabled {
+		t.Fatalf("legacy gateForState = %+v, %v, want disabled gate", gate, err)
+	}
+}
+
+func TestRunRejectsPersistedDisabledStateUnderRequireFreshness(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "runtime-config.json")
+	state := runtimeconfig.State{
+		ReconcileEnabled: false, MarginMiB: 0, MaxAgeMillis: 10_000,
+		Weights: scoring.Weights{Interference: 1, Gap: 1, Packing: 0.5},
+	}
+	store, err := runtimeconfig.Open(path, state)
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	if store.Snapshot().ReconcileEnabled {
+		t.Fatal("test fixture store unexpectedly enabled")
+	}
+	err = Run(Options{
+		Addr: "127.0.0.1:0", RuntimeConfigFile: path,
+		RequireFreshness: true, MaxAge: 5 * time.Second,
+	})
+	if err == nil || !strings.Contains(err.Error(), "reconcile_enabled") {
+		t.Fatalf("Run error = %v, want strict persisted disabled state rejection", err)
+	}
+	// Same persisted state remains valid without strict freshness.
+	h := NewHandlerWithStore(reconcile.Gate{MarginMiB: 0, MaxAgeMillis: 10_000}, metrics.New(), store)
+	if h.store.Snapshot().ReconcileEnabled {
+		t.Fatal("legacy handler changed persisted state")
+	}
+}
+
+func TestAdminConfigRejectsDisableUnderRequireFreshness(t *testing.T) {
+	h := NewHandler(reconcile.Gate{MarginMiB: 0, MaxAgeMillis: 1000}, metrics.New())
+	h.requireFreshness = true
+	mux := h.AdminMux("secret")
+	req := httptest.NewRequest(http.MethodPut, "/admin/config", strings.NewReader(`{"reconcile_enabled":false}`))
+	req.Header.Set("Authorization", "Bearer secret")
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "strict freshness") {
+		t.Fatalf("strict disable PUT = %d %s, want 400 strict freshness", rec.Code, rec.Body.String())
+	}
+	if state := h.store.Snapshot(); !state.ReconcileEnabled || state.Revision != 1 {
+		t.Fatalf("rejected PUT changed state: %+v", state)
+	}
+	if entries := h.store.Audit(); len(entries) != 0 {
+		t.Fatalf("rejected PUT appended audit: %+v", entries)
+	}
+	// Other strict updates remain accepted while the gate stays enabled.
+	okReq := httptest.NewRequest(http.MethodPut, "/admin/config", strings.NewReader(`{"margin_mib":128}`))
+	okReq.Header.Set("Authorization", "Bearer secret")
+	okRec := httptest.NewRecorder()
+	mux.ServeHTTP(okRec, okReq)
+	if okRec.Code != http.StatusOK {
+		t.Fatalf("strict margin PUT = %d %s, want 200", okRec.Code, okRec.Body.String())
+	}
+	if state := h.store.Snapshot(); !state.ReconcileEnabled || state.MarginMiB != 128 {
+		t.Fatalf("accepted PUT state = %+v", state)
+	}
+	// Legacy default still allows disabling the gate through the admin API.
+	legacy := NewHandler(reconcile.Gate{MarginMiB: 0, MaxAgeMillis: 1000}, metrics.New())
+	legacyMux := legacy.AdminMux("secret")
+	legacyReq := httptest.NewRequest(http.MethodPut, "/admin/config", strings.NewReader(`{"reconcile_enabled":false}`))
+	legacyReq.Header.Set("Authorization", "Bearer secret")
+	legacyRec := httptest.NewRecorder()
+	legacyMux.ServeHTTP(legacyRec, legacyReq)
+	if legacyRec.Code != http.StatusOK || legacy.store.Snapshot().ReconcileEnabled {
+		t.Fatalf("legacy disable PUT = %d state=%+v, want accepted disabled", legacyRec.Code, legacy.store.Snapshot())
 	}
 }
 

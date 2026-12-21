@@ -2,7 +2,7 @@ SHELL := /bin/bash
 VERSION := $(shell cat VERSION)
 GO ?= go
 
-.PHONY: all build test race lint fmt fmt-check vet verify verify-all verify-assets verify-plugins shell-check demo smoke-local docs docs-check images helm observability clean version version-check
+.PHONY: all build test race lint fmt fmt-check vet verify verify-all verify-assets verify-plugins evidence-repro shell-check demo smoke-local docs docs-check images helm observability clean version version-check
 
 all: verify
 
@@ -41,6 +41,9 @@ verify: fmt-check vet test version-check shell-check
 	bash hack/demo.sh
 
 verify-all: verify verify-plugins
+
+evidence-repro:
+	bash hack/verify-evidence-repro.sh
 
 verify-assets:
 	$(GO) test ./test/dashboards

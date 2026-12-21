@@ -68,6 +68,11 @@ type Config struct {
 	// leave the pending lease unchanged. Default false preserves legacy
 	// activation behavior.
 	RequireFreshActivation bool
+	// RequireActivationWindow opts into passing EnforceActivationWindow on
+	// /activate so the store rejects activation at/after the lease scheduled or
+	// hard end with 409 activation_window_elapsed. The pending lease is left
+	// unchanged. Default false preserves legacy activation behavior.
+	RequireActivationWindow bool
 	// RequireTerminalEvidence opts into requiring structured PodGone and
 	// DeviceReleased evidence on /complete and /abort for active leases.
 	// Pending leases keep legacy behavior and default false preserves legacy
@@ -138,6 +143,7 @@ type Handler struct {
 	ownership               *cardownership.Policy
 	requireFreshness        bool
 	requireFreshActivation  bool
+	requireActivationWindow bool
 	requireTerminalEvidence bool
 	activationMu            sync.Mutex
 	token                   string
@@ -286,6 +292,11 @@ const ErrorCodeActivationRejected = "activation_rejected"
 // The pending lease is left unchanged.
 const ErrorCodeActivationCardSource = "activation_card_source_unavailable"
 
+// ErrorCodeActivationWindowElapsed marks an opt-in activation-window rejection
+// at or after the lease's scheduled or hard end. The pending lease is left
+// unchanged.
+const ErrorCodeActivationWindowElapsed = "activation_window_elapsed"
+
 // ErrorCodeTerminalEvidenceRequired marks an active-lease completion/abort
 // rejected because required PodGone and DeviceReleased evidence was missing.
 const ErrorCodeTerminalEvidenceRequired = "terminal_evidence_required"
@@ -372,6 +383,7 @@ func NewHandler(cfg Config) (*Handler, error) {
 		ownership:               cfg.Ownership,
 		requireFreshness:        cfg.RequireFreshness,
 		requireFreshActivation:  cfg.RequireFreshActivation,
+		requireActivationWindow: cfg.RequireActivationWindow,
 		requireTerminalEvidence: cfg.RequireTerminalEvidence,
 		token:                   cfg.Token,
 		callers:                 append([]Caller(nil), cfg.Callers...),
@@ -1145,6 +1157,9 @@ func (h *Handler) transition(w http.ResponseWriter, r *http.Request, method stri
 		return
 	}
 	opts := lease.TransitionOptions{Caller: caller, RequestID: req.RequestID, Kind: method, Admin: identity.Admin}
+	if method == "activate" && h.requireActivationWindow {
+		opts.EnforceActivationWindow = true
+	}
 	if req.TerminalEvidence != nil {
 		opts.Evidence = req.TerminalEvidence
 	}
@@ -1383,6 +1398,8 @@ func writeLeaseError(w http.ResponseWriter, err error) {
 		writeJSON(w, http.StatusBadRequest, ErrorResponse{Error: err.Error(), Code: ErrorCodeInvalidTerminalEvidence})
 	case errors.Is(err, lease.ErrTerminalEvidenceRequired):
 		writeJSON(w, http.StatusConflict, ErrorResponse{Error: err.Error(), Code: ErrorCodeTerminalEvidenceRequired})
+	case errors.Is(err, lease.ErrAfterWindow):
+		writeJSON(w, http.StatusConflict, ErrorResponse{Error: err.Error(), Code: ErrorCodeActivationWindowElapsed})
 	case errors.Is(err, lease.ErrFenced), errors.Is(err, lease.ErrStaleRevision), errors.Is(err, lease.ErrWriterBusy):
 		writeError(w, http.StatusServiceUnavailable, err.Error())
 	case errors.Is(err, lease.ErrOutcomeUnknown):
@@ -1502,6 +1519,12 @@ func validateCard(c protocol.Card) error {
 	if c.SliceCount < 0 || c.UsedSlices < 0 || c.UsedSlices > c.SliceCount {
 		return fmt.Errorf("card %q has an invalid slice count", c.ID)
 	}
+	if c.MeasuredUsedSlices < 0 || c.MeasuredUsedSlices > c.SliceCount {
+		return fmt.Errorf("card %q has an invalid measured slice count", c.ID)
+	}
+	if !c.MeasuredSliceKnown && c.MeasuredUsedSlices != 0 {
+		return fmt.Errorf("card %q measured used slices %d conflicts with measured_slice_known=false", c.ID, c.MeasuredUsedSlices)
+	}
 	if c.MemoryMiB < 0 || c.DeclaredFreeMiB < 0 || c.MeasuredFreeMiB < 0 || c.MeasuredUsedMiB < 0 || c.MeasuredAtMillis < 0 || c.DeclaredSampledAtMillis < 0 {
 		return fmt.Errorf("card %q has a negative memory or timestamp value", c.ID)
 	}
@@ -1528,7 +1551,9 @@ func toPod(p protocol.Pod) model.Pod {
 func toCard(c protocol.Card) model.Card {
 	return model.Card{
 		ID: c.ID, Node: c.Node, UUID: c.UUID, PCIAddress: c.PCIAddress, Form: model.Form(c.Form),
-		SliceCount: c.SliceCount, UsedSlices: c.UsedSlices, MemoryMiB: c.MemoryMiB,
+		SliceCount: c.SliceCount, UsedSlices: c.UsedSlices,
+		MeasuredUsedSlices: c.MeasuredUsedSlices, MeasuredSliceKnown: c.MeasuredSliceKnown,
+		MemoryMiB:       c.MemoryMiB,
 		DeclaredFreeMiB: c.DeclaredFreeMiB, DeclaredSampledAtMillis: c.DeclaredSampledAtMillis,
 		MeasuredFreeMiB: c.MeasuredFreeMiB,
 		MeasuredUsedMiB: c.MeasuredUsedMiB, SensitiveUsedMiB: c.SensitiveUsedMiB,

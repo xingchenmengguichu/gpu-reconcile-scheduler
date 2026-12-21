@@ -92,6 +92,12 @@ func (e *APIError) IsActivationCardSourceUnavailable() bool {
 	return e != nil && e.Code == admission.ErrorCodeActivationCardSource
 }
 
+// IsActivationWindowElapsed reports whether /activate was rejected because
+// the lease reached its scheduled or hard end. The pending lease is unchanged.
+func (e *APIError) IsActivationWindowElapsed() bool {
+	return e != nil && e.Code == admission.ErrorCodeActivationWindowElapsed
+}
+
 // IsRejection reports whether the API error is a definitive admission
 // rejection that scheduling callers may surface as Unschedulable. Only 400
 // (malformed/unsupported request such as an invalid form), 404 (unknown card),
@@ -141,6 +147,13 @@ func IsActivationRejected(err error) bool {
 func IsActivationCardSourceUnavailable(err error) bool {
 	var apiErr *APIError
 	return errors.As(err, &apiErr) && apiErr.IsActivationCardSourceUnavailable()
+}
+
+// IsActivationWindowElapsed reports whether err is an *APIError with the
+// activation_window_elapsed code.
+func IsActivationWindowElapsed(err error) bool {
+	var apiErr *APIError
+	return errors.As(err, &apiErr) && apiErr.IsActivationWindowElapsed()
 }
 
 // New creates a client for baseURL.

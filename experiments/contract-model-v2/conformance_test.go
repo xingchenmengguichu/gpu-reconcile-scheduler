@@ -591,6 +591,148 @@ func TestConformanceExactDeviceGenerationAndOwnership(t *testing.T) {
 	}
 }
 
+func TestConformanceStrictOptInAPIs(t *testing.T) {
+	// C1 measured slice accounting channel.
+	card := conformanceCard()
+	pod := model.Pod{ID: "pod-slice", Slices: 2, MemoryMiB: 1536}
+	gate := reconcile.Gate{MarginMiB: 0, MaxAgeMillis: 10000, NowMillis: 2000, RequireSliceAccounting: true}
+	if decision := gate.Check(pod, card); decision.Admit || decision.Reason != reconcile.ReasonMeasuredSliceUnknown {
+		t.Fatalf("strict slice accounting unknown card = %+v, want unknown rejection", decision)
+	}
+	card.MeasuredSliceKnown = true
+	card.MeasuredUsedSlices = 3
+	if decision := gate.Check(pod, card); decision.Admit || decision.Reason != reconcile.ReasonMeasuredSliceShortfall {
+		t.Fatalf("strict slice accounting hidden occupancy = %+v, want shortfall", decision)
+	}
+	card.MeasuredUsedSlices = 2
+	if decision := gate.Check(pod, card); !decision.Admit {
+		t.Fatalf("strict slice accounting within capacity rejected: %+v", decision)
+	}
+	legacyGate := gate
+	legacyGate.RequireSliceAccounting = false
+	legacyCard := conformanceCard()
+	if decision := legacyGate.Check(pod, legacyCard); !decision.Admit {
+		t.Fatalf("legacy gate rejected card without measured slice channel: %+v", decision)
+	}
+
+	// C5 RespectHoldIntervals makes the new booking's own hold interval fit.
+	inventory := []model.Card{conformanceCard()}
+	pendingLease := model.Lease{
+		ID: "pending-hold-optin", Placement: model.Placement{Node: "node-a", CardID: "card-0"},
+		State: model.LeasePending, StartMillis: 1000, ScheduledStartMillis: 1500,
+		ScheduledEndMillis: 5000, Slices: 4, MemoryMiB: 8192,
+	}
+	holdLegacy := conformanceWindowOptions(1000, inventory)
+	holdLegacy.HoldBeforeMillis = 500
+	holdLegacy.Leases = []model.Lease{pendingLease}
+	legacyBookings, legacyErrs := placement.PlanWindows([]placement.WindowRequest{
+		conformanceWindowRequest("hold-optin", 1000, 1000, 4, 8192),
+	}, holdLegacy)
+	if len(legacyErrs) != 0 || len(legacyBookings) != 1 || legacyBookings[0].StartMillis != 5000 {
+		t.Fatalf("legacy hold projection = bookings=%+v errs=%v, want start 5000", legacyBookings, legacyErrs)
+	}
+	holdStrict := holdLegacy
+	holdStrict.RespectHoldIntervals = true
+	strictBookings, strictErrs := placement.PlanWindows([]placement.WindowRequest{
+		conformanceWindowRequest("hold-optin", 1000, 1000, 4, 8192),
+	}, holdStrict)
+	if len(strictErrs) != 0 || len(strictBookings) != 1 || strictBookings[0].StartMillis < 5500 ||
+		strictBookings[0].HoldStartMillis < 5000 {
+		t.Fatalf("hold-safe planning = bookings=%+v errs=%v, want hold start >= 5000 and start >= 5500", strictBookings, strictErrs)
+	}
+
+	// C5 StrictHardEnd keeps an active lease blocking past HardEndMillis.
+	activeHardEnd := model.Lease{
+		ID: "active-hard-end-optin", Placement: model.Placement{Node: "node-a", CardID: "card-0"},
+		State: model.LeaseActive, StartMillis: 1000, ActivationMillis: 1000,
+		ScheduledStartMillis: 1000, ScheduledEndMillis: 2000, HardEndMillis: 5000,
+		Slices: 4, MemoryMiB: 8192,
+	}
+	hardLegacy := conformanceWindowOptions(3000, inventory)
+	hardLegacy.Leases = []model.Lease{activeHardEnd}
+	legacyHardBookings, legacyHardErrs := placement.PlanWindows([]placement.WindowRequest{
+		conformanceWindowRequest("strict-hard-end", 3000, 1000, 4, 8192),
+	}, hardLegacy)
+	if len(legacyHardErrs) != 0 || len(legacyHardBookings) != 1 || legacyHardBookings[0].StartMillis < 5000 {
+		t.Fatalf("legacy hard-end projection = bookings=%+v errs=%v, want start >= 5000", legacyHardBookings, legacyHardErrs)
+	}
+	hardStrict := hardLegacy
+	hardStrict.StrictHardEnd = true
+	strictHardBookings, strictHardErrs := placement.PlanWindows([]placement.WindowRequest{
+		conformanceWindowRequest("strict-hard-end", 3000, 1000, 4, 8192),
+	}, hardStrict)
+	if len(strictHardBookings) != 0 || len(strictHardErrs) != 1 || !errors.Is(strictHardErrs[0], placement.ErrNoWindow) {
+		t.Fatalf("strict hard end = bookings=%+v errs=%v, want ErrNoWindow", strictHardBookings, strictHardErrs)
+	}
+
+	// C2/C3 durable strict evidence and opt-in activation window.
+	store, err := lease.OpenStore(filepath.Join(t.TempDir(), "leases.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.SetRequireTerminalEvidence(true)
+	place := model.Placement{Node: "node-a", CardID: "card-0"}
+	active, err := store.Admit(model.Pod{ID: "pod-evidence", Slices: 1, MemoryMiB: 1024}, place, conformanceCard(), 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Complete(active.ID, 2000); !errors.Is(err, lease.ErrTerminalEvidenceRequired) {
+		t.Fatalf("strict complete without evidence err = %v, want ErrTerminalEvidenceRequired", err)
+	}
+	if _, err := store.CompleteWithEvidence(active.ID, 2000, lease.TerminalEvidence{}); !errors.Is(err, lease.ErrTerminalEvidenceRequired) {
+		t.Fatalf("strict complete with empty evidence err = %v, want ErrTerminalEvidenceRequired", err)
+	}
+	if _, err := store.CompleteWithEvidence(active.ID, 2000, lease.TerminalEvidence{
+		PodGone: true, DeviceReleased: true, ObservedAtMillis: 999,
+	}); !errors.Is(err, lease.ErrInvalidTerminalEvidence) {
+		t.Fatalf("strict complete with pre-start evidence err = %v, want ErrInvalidTerminalEvidence", err)
+	}
+	if _, err := store.CompleteWithEvidence(active.ID, 2000, lease.TerminalEvidence{
+		PodGone: true, DeviceReleased: true, ObservedAtMillis: 1500,
+	}); err != nil {
+		t.Fatalf("strict complete with valid evidence: %v", err)
+	}
+	reopened, err := lease.OpenStore(filepath.Join(t.TempDir(), "leases.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = reopened
+	// Reopen the same journal path to verify sticky strict evidence policy.
+	path := filepath.Join(t.TempDir(), "sticky.json")
+	sticky, err := lease.OpenStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sticky.SetRequireTerminalEvidence(true)
+	stickyActive, err := sticky.Admit(model.Pod{ID: "pod-sticky", Slices: 1, MemoryMiB: 1024}, place, conformanceCard(), 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reopenedSticky, err := lease.OpenStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reopenedSticky.RequireTerminalEvidence() {
+		t.Fatal("reopened store lost sticky strict evidence policy")
+	}
+	if _, err := reopenedSticky.Complete(stickyActive.ID, 2000); !errors.Is(err, lease.ErrTerminalEvidenceRequired) {
+		t.Fatalf("reopened strict complete err = %v, want ErrTerminalEvidenceRequired", err)
+	}
+
+	pending, _, err := sticky.ReserveWithOptions(
+		model.Pod{ID: "pod-window", Slices: 1, MemoryMiB: 1024}, place, conformanceCard(), 1000,
+		lease.CreateOptions{RequestID: "conformance-window", ScheduledStartMillis: 1000, ScheduledEndMillis: 2000},
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := sticky.ActivateWithOptions(pending.ID, 3000, lease.TransitionOptions{
+		RequestID: "conformance-activate-window", EnforceActivationWindow: true,
+	}); !errors.Is(err, lease.ErrAfterWindow) {
+		t.Fatalf("strict activation window err = %v, want ErrAfterWindow", err)
+	}
+}
+
 func absInt64(value int64) int64 {
 	if value < 0 {
 		return -value

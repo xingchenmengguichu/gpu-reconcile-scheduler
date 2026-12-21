@@ -616,6 +616,14 @@ func (c *Controller) activateDueBookings(ctx context.Context, q *reservation.Que
 		}
 		lease, err := client.ActivateLeaseWithRequestID(ctx, booking.LeaseID, activationRequestID(booking.RequestID, booking.LeaseID))
 		if err != nil {
+			if reason := activationRejectionReason(err); reason != "" {
+				eventsToAppend, resetErr := c.handleActivationRejection(ctx, q, client, booking, lease, nowMillis, reason)
+				events = append(events, eventsToAppend...)
+				if resetErr != nil {
+					return activations, events, resetErr
+				}
+				continue
+			}
 			// The DRA driver may have activated the same pending lease during
 			// prepare. Treat an observed active lease as success.
 			if statuses, listErr := client.StatusLeases(ctx); listErr == nil {

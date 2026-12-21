@@ -91,13 +91,20 @@ exists in `pkg/trust` (`evidence/trust-check.md`) but is not called by the
 default gate or extender. The phrase "compare declared and measured before
 bind" therefore means the conjunction of the gate and feasibility, not an
 equality test between the two channels. C1 is explicitly a measured-memory
-gate plus declared-slice feasibility: there is no measured slice channel, so
-hidden slice occupancy is outside the default predicate (an explicit A3
-fail-open boundary). The opt-in `RequireFreshActivation` revalidates the gate
-and feasibility again at activation time; strict freshness configuration and
-the C1/C5 refinements are recorded in
-[formal-contract.md](formal-contract.md) and
+gate plus declared-slice feasibility: there is no measured slice channel in the
+default/current path, so hidden slice occupancy is outside the default
+predicate (an explicit A3 fail-open boundary). The opt-in
+`RequireFreshActivation` revalidates the gate and feasibility again at
+activation time; strict freshness configuration and the C1/C5 refinements are
+recorded in [formal-contract.md](formal-contract.md) and
 [ADR 0020](../adr/0020-contract-enforcement-refinements-and-model-v2.md).
+The approved current-wave scope in
+[ADR 0021](../adr/0021-strict-enforcement-production-integration.md) (recorded
+as scope only, not yet claimed or validated here) covers production integration
+of strict enforcement with an evidence lower bound, a durable/sticky strict
+policy, activation-window enforcement, opt-in measured slice accounting, and
+strict two-phase terminal evidence; until those land, the hidden-slice
+fail-open boundary and predicates in this page remain current.
 
 **Declared-channel fallback.** When no allocator-supplied declared view is
 configured (`-declared-file`), the collector defaults the declared channel to
@@ -187,8 +194,12 @@ Allowed transitions:
 
 - `Reserve`: new `pending` lease; `Acquire`: new `active` lease.
 - `Activate`: `pending → active`; `ActivateAll`: atomic group transition.
-- `Release` / `Claim`: a live lease (`pending` or `active`) to a terminal state.
-- `Reclaim`: a live lease idle for at least \(\Delta\) becomes `expired`.
+- `Release` / `Claim`: a live lease (`pending` or `active`) to a terminal state;
+  the legacy path allows raw active completion/abort/eviction without
+  evidence, while the opt-in strict path requires complete Pod-gone and
+  device-release evidence for an active lease.
+- `Reclaim`: a live lease idle for at least \(\Delta\) becomes `expired`;
+  opt-in strict mode skips active leases in reclaim.
 - No terminal state transitions again.
 
 **Snapshot overlay and activation.** Pending leases always overlay a card
@@ -206,11 +217,17 @@ without the activation field remain readable and use the start fallback.
 Invariants:
 
 1. **Single terminal exit.** A lease has at most one transition into a terminal
-   state; `Claim` is the single-owner primitive for capacity release.
+   state; `Claim` is the single-owner primitive for capacity release. In the
+   legacy compatibility path raw `Complete`/`Abort`/`Evict` callers can release
+   active occupancy without evidence; the opt-in strict path
+   (`RequireTerminalEvidence`, `*WithEvidence`, `preempt.TwoPhaseEviction`)
+   requires Pod-gone plus device-release evidence with a valid non-future
+   timestamp, rejects missing/invalid evidence, and leaves capacity committed.
 2. **Capacity conservation.** For a card, the sum of slices and memory of live
    leases must not exceed its capacity when the directory and lease store are
    reconciled. The directory's `TryBind` is the atomic gate; `Executor.Reclaim`
-   returns capacity for the leases it expires exactly once. `Executor.Bind`,
+   returns capacity for the leases it expires exactly once and, in strict
+   mode, skips active leases. `Executor.Bind`,
    `Executor.Reserve`, and `Tx.Bind` validate create preconditions (pod ID,
    non-negative slices, memory, priority, and deadline) before `TryBind` and
    roll the directory reservation back if lease creation returns a zero lease;
@@ -240,7 +257,11 @@ Invariants:
    sort after normal victims and are used only when normal victims cannot close
    the deficit; a positive `MinRuntimeMillis` requires a valid clock and skips
    victims with `NowMillis - StartMillis < MinRuntimeMillis`. Zero/unset fields
-   preserve the legacy ordering and selection exactly (ADR 0006).
+   preserve the legacy ordering and selection exactly (ADR 0006). With the
+   opt-in `preempt.TwoPhaseEviction` coordinator, submitted victims remain
+   draining and their capacity stays committed until both Pod-gone and
+   device-release observations are recorded; rollback never resurrects a
+   remotely evicted victim.
 
 Same-host shared-journal writers serialize through the advisory lock and the
 monotonic revision check: `Admit` reloads under the lock and writes only an

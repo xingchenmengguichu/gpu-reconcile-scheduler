@@ -35,6 +35,8 @@ func runServe(args []string, stderr io.Writer) int {
 	requireFreshness := fs.Bool("require-freshness", false, "strict freshness: require max-age > 0 and a positive decision clock unless -allow-no-max-age is set")
 	allowNoMaxAge := fs.Bool("allow-no-max-age", false, "UNSAFE: allow max-age=0 with -require-freshness")
 	requireFreshActivation := fs.Bool("require-fresh-activation", false, "revalidate card freshness, gate, and feasibility against the trusted snapshot at /activate")
+	requireActivationWindow := fs.Bool("require-activation-window", false, "reject /activate at or after the lease scheduled/hard end with 409 activation_window_elapsed")
+	requireSliceAccounting := fs.Bool("require-slice-accounting", false, "require measured slice accounting in the reconciliation gate")
 	requireTerminalEvidence := fs.Bool("require-terminal-evidence", false, "require PodGone and DeviceReleased evidence on active-lease /complete and /abort")
 	formPolicy := fs.String("form-policy", "", "card form policy: legacy (default) or strict")
 	idleAfter := fs.Duration("idle-after", 5*time.Minute, "expire active leases idle for at least this duration; 0 disables fixed-window reclaim")
@@ -253,9 +255,10 @@ func runServe(args []string, stderr io.Writer) int {
 		Addr:  *addr,
 		Store: store,
 		Gate: reconcile.Gate{
-			MarginMiB:            *margin,
-			MaxAgeMillis:         maxAge.Milliseconds(),
-			DeclaredMaxAgeMillis: *declaredMaxAgeMillis,
+			MarginMiB:              *margin,
+			MaxAgeMillis:           maxAge.Milliseconds(),
+			DeclaredMaxAgeMillis:   *declaredMaxAgeMillis,
+			RequireSliceAccounting: *requireSliceAccounting,
 		},
 		Checker:                 feasibility.Checker{FormPolicy: formPolicyValue},
 		Cards:                   cards,
@@ -264,6 +267,7 @@ func runServe(args []string, stderr io.Writer) int {
 		RequireFreshness:        *requireFreshness,
 		AllowNoMaxAge:           *allowNoMaxAge,
 		RequireFreshActivation:  *requireFreshActivation,
+		RequireActivationWindow: *requireActivationWindow,
 		RequireTerminalEvidence: *requireTerminalEvidence,
 		Ownership:               ownership,
 		Token:                   *authToken,

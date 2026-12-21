@@ -134,6 +134,7 @@ nav:
           - "0018: Lifecycle recovery, deployment hardening, and device-provider preparation": docs/adr/0018-lifecycle-recovery-deploy-hardening-and-provider-prep.md
           - "0019: Formal-contract positioning, verified related work, and offline evidence scope": docs/adr/0019-formal-contract-positioning-and-evidence-scope.md
           - "0020: Opt-in enforcement refinements: terminal evidence, binding-time validity, hold-safe planning, and model v2": docs/adr/0020-contract-enforcement-refinements-and-model-v2.md
+          - "0021: Strict-enforcement production integration, durable policy, measured slice accounting, and deployment/provenance closure": docs/adr/0021-strict-enforcement-production-integration.md
           - "Architecture decisions": docs/adr/README.md
           - "NNNN: Short decision title": docs/adr/template.md
   - Evidence:

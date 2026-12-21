@@ -32,4 +32,13 @@ func TestClientActivationRejectionHelpers(t *testing.T) {
 	if IsRejection(err) {
 		t.Fatalf("card source unavailable error classified as scheduling rejection: %v", err)
 	}
+
+	window := responseServer(t, http.StatusConflict, `{"error":"activation after scheduled end","code":"activation_window_elapsed"}`)
+	_, err = window.ActivateWithRequestID(context.Background(), "lease-1", "activate-window")
+	if err == nil || !IsActivationWindowElapsed(err) {
+		t.Fatalf("activation window error = %v, want activation_window_elapsed", err)
+	}
+	if IsActivationRejected(err) || IsActivationCardSourceUnavailable(err) {
+		t.Fatalf("activation window error confused with freshness rejection: %v", err)
+	}
 }

@@ -37,7 +37,7 @@ func startedTwoPhase(t *testing.T, fixture preemptFixture, hooks TwoPhaseHooks, 
 	return coordinator, snapshot
 }
 
-func rebuildExecutorFromLeases(t *testing.T, leases []model.Lease) *execute.Executor {
+func rebuildExecutorFromLeases(t *testing.T, leases []model.Lease, evidence ...map[string]lease.TerminalEvidence) *execute.Executor {
 	t.Helper()
 	card := model.Card{ID: "card-a", Node: "node-a", SliceCount: 4, MemoryMiB: 4096, DeclaredFreeMiB: 4096, MeasuredFreeMiB: 4096}
 	dir := directory.New([]model.Card{card})
@@ -51,7 +51,11 @@ func rebuildExecutorFromLeases(t *testing.T, leases []model.Lease) *execute.Exec
 		}
 	}
 	manager := lease.New()
-	if err := manager.Restore(leases); err != nil {
+	var stored map[string]lease.TerminalEvidence
+	if len(evidence) > 0 {
+		stored = evidence[0]
+	}
+	if err := manager.RestoreWithEvidence(leases, stored); err != nil {
 		t.Fatalf("restore leases: %v", err)
 	}
 	return &execute.Executor{Directory: dir, Leases: manager, Recorder: &evaluate.Recorder{}}
@@ -543,7 +547,7 @@ func TestTwoPhaseAdoptionAfterTerminalLeaseWithoutDoubleRelease(t *testing.T) {
 	}
 	// Simulate a crash after the victim lease was persisted terminal but
 	// before the attempt snapshot recorded its release.
-	restartedExec := rebuildExecutorFromLeases(t, fixture.exec.Leases.Snapshot())
+	restartedExec := rebuildExecutorFromLeases(t, fixture.exec.Leases.Snapshot(), fixture.exec.Leases.TerminalEvidenceSnapshot())
 	cardBefore, _ := restartedExec.Directory.Card("card-a")
 	if cardBefore.UsedSlices != 1 || cardBefore.DeclaredFreeMiB != 2048 {
 		t.Fatalf("restart directory = %+v, want only v2 committed", cardBefore)
