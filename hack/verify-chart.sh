@@ -691,6 +691,68 @@ for rule in \
   grep -q "record: $rule" <<<"$mon_admission" || fail "admission-mode PrometheusRule is missing recording rule $rule"
 done
 
+if grep -q 'ReservationControllerDown' <<<"$mon"; then
+  fail "reservation rules must not render when the controller is disabled"
+fi
+
+rc_req=(
+  --set admission.enabled=true
+  --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json
+  --set auth.existingSecret=ci-admission-token
+  --set reservationController.enabled=true
+  --set reservationController.image.repository=registry.example/reservation-controller
+  --set reservationController.image.tag=v1
+  --set reservationController.inputsConfigMap=ci-reservation-inputs
+)
+rc="$(render "${rc_req[@]}" \
+  --set reservationController.createWorkloads=true \
+  --set reservationController.attributeDomain=gpu.example.io \
+  --set reservationController.deviceType=real-gpu \
+  --set 'reservationController.allowedPodImages={registry.example/app@sha256:abc}' \
+  --set reservationController.tls.enabled=true \
+  --set reservationController.tls.existingSecret=ci-rc-tls \
+  --set reservationController.serviceMonitorTLSConfig.ca.secret.name=ci-rc-ca \
+  --set observability.serviceMonitor.enabled=true \
+  --set observability.prometheusRule.enabled=true \
+  --set networkPolicy.enabled=true)"
+grep -Fq 'type: Recreate' <<<"$rc" || fail "reservation-controller rollout must use Recreate"
+grep -Fq 'helm.sh/resource-policy: keep' <<<"$rc" || fail "reservation-controller PVC keep policy missing"
+grep -Fq 'fsGroup: 65532' <<<"$rc" || fail "reservation-controller fsGroup missing"
+grep -Fq -- 'path: /readyz' <<<"$rc" || fail "reservation-controller readiness probe missing"
+grep -Fq -- '-metrics-tls-cert=/etc/gpu-reconcile/control-tls/tls.crt' <<<"$rc" || fail "reservation-controller TLS cert flag missing"
+grep -Fq -- '-metrics-tls-key=/etc/gpu-reconcile/control-tls/tls.key' <<<"$rc" || fail "reservation-controller TLS key flag missing"
+grep -Fq -- '-attribute-domain=gpu.example.io' <<<"$rc" || fail "reservation-controller attribute domain missing"
+grep -Fq -- '-device-type=real-gpu' <<<"$rc" || fail "reservation-controller device type missing"
+grep -Fq -- '-allowed-pod-images=registry.example/app@sha256:abc' <<<"$rc" || fail "reservation-controller allowed image list missing"
+grep -Fq 'name: ci-reservation-inputs' <<<"$rc" || fail "reservation-controller input ConfigMap missing"
+grep -Fq 'resources: ["nodes"]' <<<"$rc" || fail "reservation-controller node RBAC missing"
+grep -Fq 'port: 9092' <<<"$rc" || fail "reservation-controller metrics NetworkPolicy port missing"
+grep -Fq 'ReservationControllerDown' <<<"$rc" || fail "reservation-controller alert rule missing"
+grep -Fq 'name: ci-rc-ca' <<<"$rc" || fail "reservation-controller ServiceMonitor CA secret missing"
+
+rc_state="$(render "${rc_req[@]}" \
+  --set reservationController.inputsConfigMap= \
+  --set reservationController.allowStateVolumeInputs=true)"
+if grep -Fq 'name: inputs' <<<"$rc_state"; then
+  fail "reservation-controller state-volume inputs must not mount a ConfigMap"
+fi
+if render "${rc_req[@]}" --set reservationController.inputsConfigMap= >/dev/null 2>&1; then
+  fail "reservation-controller must require inputsConfigMap or state-volume inputs"
+fi
+if render "${rc_req[@]}" --set admission.enabled=false >/dev/null 2>&1; then
+  fail "reservation-controller must require admission or an explicit admissionURL"
+fi
+rc_url="$(render "${rc_req[@]}" \
+  --set admission.enabled=false \
+  --set reservationController.admissionURL=http://admission.example:8080)"
+grep -Fq -- '-admission-url=http://admission.example:8080' <<<"$rc_url" || fail "reservation-controller explicit admission URL missing"
+if render "${rc_req[@]}" --set reservationController.tls.enabled=true >/dev/null 2>&1; then
+  fail "reservation-controller TLS must require a Secret"
+fi
+if render "${rc_req[@]}" --set reservationController.createWorkloads=true --set reservationController.deviceMapFile= >/dev/null 2>&1; then
+  fail "reservation-controller createWorkloads must require a device map"
+fi
+
 collector_clean="$(render \
   --set admin.enabled=true --set admin.existingSecret=ci-admin \
   --set collector.enabled=true \
@@ -700,6 +762,7 @@ printf '%s\n' "$default" >"$tmp/default.yaml"
 printf '%s\n' "$admission" >"$tmp/admission.yaml"
 printf '%s\n' "$etcd" >"$tmp/etcd.yaml"
 printf '%s\n' "$collector_clean" >"$tmp/collector.yaml"
-check_security_context "$tmp/default.yaml" "$tmp/admission.yaml" "$tmp/etcd.yaml" "$tmp/collector.yaml"
+printf '%s\n' "$rc" >"$tmp/reservation-controller.yaml"
+check_security_context "$tmp/default.yaml" "$tmp/admission.yaml" "$tmp/etcd.yaml" "$tmp/collector.yaml" "$tmp/reservation-controller.yaml"
 
 echo "chart: render fixtures passed"

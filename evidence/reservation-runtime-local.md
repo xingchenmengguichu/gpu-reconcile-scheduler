@@ -87,7 +87,13 @@ or HA run.
   `557004b4-0c5c-41d4-8ad1-840720f11c5f`, then released after deleting
   `gpu-res-d825f01e4812-pod`. Final rerun 50481319134 (commit `adf672a`)
   passed with Pod UID `b80319a8-ea07-41c9-b1ca-d410158a747f`; see
-  [dra-preallocation-local.md](dra-preallocation-local.md).
+  [dra-preallocation-local.md](dra-preallocation-local.md). Rerun 50708508718
+  (job 156473439705, head commit `88c590b`) passed with the new Pod security
+  context and node-read RBAC: active `lease-2` had Pod UID
+  `da258eff-dccc-41bc-aed7-c28a63339a44`; the downloaded transcript SHA-256 is
+  `3d5d81d75de5c4535d6cdf06fdbe1ea4877198b01cf8fa6c04cbb90e3389f7e8`.
+  The kind scenario still exercises the normal reservation path, not active
+  cancel, crash recovery, or real hardware.
 - SMTP is not exercised in the runtime controller test (sender is dry-run);
   loopback STARTTLS/auth delivery is covered in `pkg/notify` and the separate
   controller loop tests.

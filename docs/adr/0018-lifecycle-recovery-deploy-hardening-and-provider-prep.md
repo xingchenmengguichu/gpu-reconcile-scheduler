@@ -63,8 +63,10 @@ workload defaults.
 
 - Controller crash recovery, active cancellation, live-Pod fail-closed behavior,
   quarantine blocking, and user-created Pods referencing a preallocated claim
-  have unit/loopback coverage. Synthetic kind CI must still be observed for the
-  new Pod security/deadline behavior.
+  have unit/loopback coverage. Synthetic kind run 50708508718 (job 156473439705,
+  head commit `88c590b`) passed the reservation path with the new Pod security
+  context and node-read RBAC; that scenario still covers the normal lifecycle,
+  not active cancel, crash recovery, or real hardware.
 - Real GPU/MIG/CDI/DRA integration, multi-GPU/gang, node fencing/HA, external
   SMTP/Alertmanager, registry release artifacts, and real-cluster install/
   upgrade/rollback remain open. G-106 stays `in-progress`; no assessment-score

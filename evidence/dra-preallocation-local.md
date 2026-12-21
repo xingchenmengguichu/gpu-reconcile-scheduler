@@ -78,6 +78,11 @@ passed with synthetic devices.
   its downloaded transcript has SHA-256
   `eb21251ef6c84f2f501f98db8cd7129ea1a4db60d1afe85aca503c5616d2df82`,
   with bound Pod UID `b80319a8-ea07-41c9-b1ca-d410158a747f`.
+  Rerun 50708508718 (job 156473439705, head commit `88c590b`) passed the
+  reservation path with the new Pod security context and node-read RBAC;
+  its downloaded transcript has SHA-256
+  `3d5d81d75de5c4535d6cdf06fdbe1ea4877198b01cf8fa6c04cbb90e3389f7e8`
+  and bound Pod UID `da258eff-dccc-41bc-aed7-c28a63339a44`.
   The earlier one-shot run 50467158988 passed its assertions:
   `lease-1` was pending after placement-controller, the Pod ran with
   `DEVICE=gpu-0`/`MOUNT_OK`, admission showed `lease-1` active with
