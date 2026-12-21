@@ -114,7 +114,7 @@ Future or new experiment artifacts can use the strict JSON schema and
 write/validate helpers under `experiments/internal/artifactmeta`
 (`schema.json` in that package) and the `artifactmeta` command; historical
 CSVs are not retroactively annotated. ADR 0022 adds
-[experiments/README.md](../experiments/README.md) with the full
+`experiments/README.md` with the full
 reproduction-class inventory and expands `hack/verify-evidence-repro.sh` to
 the other deterministic runners; historical missing/dirty sidecars remain
 explicitly allowlisted and unchanged. The DRA 1.35 raw-log refresh and durable

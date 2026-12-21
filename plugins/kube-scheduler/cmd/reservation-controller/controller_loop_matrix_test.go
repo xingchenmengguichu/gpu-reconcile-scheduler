@@ -41,7 +41,6 @@ type loopMatrixClient struct {
 	leases         []model.Lease
 	activateCalls  int
 	unreserveCalls int
-	activateErr    error
 }
 
 func (c *loopMatrixClient) Reserve(_ context.Context, req admission.AdmitRequest) (admission.LeaseResponse, error) {
@@ -87,9 +86,6 @@ func (c *loopMatrixClient) ActivateLeaseWithRequestID(_ context.Context, leaseID
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	c.activateCalls++
-	if c.activateErr != nil {
-		return model.Lease{}, c.activateErr
-	}
 	for i := range c.leases {
 		if c.leases[i].ID == leaseID {
 			if c.leases[i].State != model.LeasePending {
@@ -160,12 +156,9 @@ func loopLeaseView(lease model.Lease) admission.LeaseView {
 type loopMatrixRuntime struct {
 	mu                  sync.Mutex
 	client              *loopMatrixClient
-	requestID           string
-	startMillis         int64
 	podCreated          bool
 	podExists           bool
 	podUID              string
-	podName             string
 	podNode             string
 	podPhase            string
 	podDeleting         bool
@@ -173,10 +166,8 @@ type loopMatrixRuntime struct {
 	unscheduledServed   bool
 	stopCompletionAfter int
 	acquireCalls        int
-	ensureCalls         int
 	stopCalls           int
 	deleteClaimCalls    int
-	cancelHoldCalls     int
 }
 
 func (r *loopMatrixRuntime) AcquireHold(_ context.Context, booking reservation.Booking, nowMillis int64) (reservation.HoldOutcome, error) {
@@ -217,12 +208,8 @@ func (r *loopMatrixRuntime) AcquireHold(_ context.Context, booking reservation.B
 func (r *loopMatrixRuntime) EnsurePod(_ context.Context, booking reservation.Booking, _ int64) (string, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	r.ensureCalls++
 	if r.podUID == "" {
 		r.podUID = "pod-uid-" + booking.RequestID
-	}
-	if r.podName == "" {
-		r.podName = "pod-" + booking.RequestID
 	}
 	r.podCreated = true
 	r.podExists = true
@@ -267,9 +254,6 @@ func (r *loopMatrixRuntime) StopPod(_ context.Context, _ reservation.Booking) er
 }
 
 func (r *loopMatrixRuntime) CancelHold(_ context.Context, _ reservation.Booking) error {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	r.cancelHoldCalls++
 	return nil
 }
 
@@ -414,7 +398,7 @@ func runLoopMatrixCase(t *testing.T, scenario, arm string, seed int64) loopMatri
 	addLoopRequest(t, queuePath, requestID, start)
 
 	client := &loopMatrixClient{}
-	runtime := &loopMatrixRuntime{client: client, requestID: requestID, startMillis: start}
+	runtime := &loopMatrixRuntime{client: client}
 	strict := scenario == "strict_hard_end" && arm != loopArmLegacy
 	ctrl := newLoopController(runtime, dir, snapshotPath, queuePath, strict)
 	ticks := 0

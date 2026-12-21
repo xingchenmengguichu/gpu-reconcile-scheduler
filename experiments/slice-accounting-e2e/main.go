@@ -758,7 +758,7 @@ func validateCriteria(rows []row) error {
 						expectedRowFlags{result.SafetyViolation, result.AccountingReject, result.FailClosedReject, result.CostReject},
 						flags)
 				}
-				expectedVerdict := "parity_failed"
+				var expectedVerdict string
 				if arm == armAccounted {
 					if flags.SafetyViolation == 0 && flags.CostReject == 0 {
 						expectedVerdict = "pass"

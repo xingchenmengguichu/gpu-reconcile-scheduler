@@ -39,7 +39,7 @@ fake-client study, not a cluster or real admission/DRA run.
 
 ## Baseline
 
-[controller-progress](../experiments/controller-progress/README.md) exercised
+`experiments/controller-progress/README.md` exercised
 `pkg/reservation.Queue` methods directly with synthetic acquirer/releaser
 callbacks. This study runs `Controller.Reconcile` itself, including queue/outbox
 persistence, status-lease sync, runtime starting/active/cancelling branches,
