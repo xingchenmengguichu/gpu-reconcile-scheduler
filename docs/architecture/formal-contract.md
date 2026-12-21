@@ -239,13 +239,17 @@ used. Therefore, under A3 and \(\mu\ge 0\), if admission is decided at \(t\)
 then \(R_c \ge m_p\) (the fresh measured free memory can satisfy the request);
 when declared freshness is enabled and satisfied, the declared timestamp also
 meets `DeclDeclFresh`; a score never admits a card rejected by \(G\) or \(F\).
-This is a **measured-memory gate plus declared-slice feasibility** statement:
-there is no measured slice channel, so hidden slice occupancy is outside the
-gate (an explicit A3 fail-open boundary tested in `pkg/admission`). `C1` does
-not by default revalidate at a later activation time: such revalidation is the
-opt-in `RequireFreshActivation` extension, which rejects stale/future/
-declared-stale/shortfall/infeasible cards with 409 `activation_rejected` and
-leaves the pending lease unchanged.
+This is a **measured-memory gate plus declared-slice feasibility** statement
+by default. Cards may optionally carry measured-slice fields
+(`MeasuredUsedSlices`/`MeasuredSliceKnown`); with opt-in
+`RequireSliceAccounting`, unknown, malformed, over-capacity, or hidden
+measured slice occupancy fails closed with dedicated reasons. Without that
+channel or flag, hidden slice occupancy remains outside the gate (an explicit
+A3 fail-open boundary tested in `pkg/admission` and `evidence/binding-freshness.md`).
+`C1` does not by default revalidate at a later activation time: such
+revalidation is the opt-in `RequireFreshActivation` extension, which rejects
+stale/future/declared-stale/shortfall/infeasible cards with 409
+`activation_rejected` and leaves the pending lease unchanged.
 
 **Proof sketch.** By cases over the transition initiating admission:
 
@@ -266,17 +270,20 @@ leaves the pending lease unchanged.
   and clock unless `AllowNoMaxAge` explicitly opts out.
 - Exact-device bind adds the identity/conflict predicate checked under the
   writer lock; conflicts return conflict without committing capacity.
-- The `Disabled` override, `MaxAgeMillis=0` legacy mode, missing measured-slice
-  channel, `pkg/trust` opt-in, and adversarial sensor errors are excluded; if
-  A3 fails, admission safety is relative to the reported \(R_c\), not true
-  hardware free memory.
+- The `Disabled` override, legacy mode
+  `RequireSliceAccounting=false` with missing measured-slice channel,
+  `pkg/trust` opt-in, and adversarial sensor errors are excluded; if A3 fails,
+  admission safety is relative to the reported \(R_c\), not true hardware free
+  memory.
 
 **Limit.** The gate protects the decision using the sample at decision time
 \(t\), or at activation only when `RequireFreshActivation` is enabled. A
 future reservation is planned against the current snapshot and timeline;
 future telemetry evolution/noise is not predicted (see C5). The default does
-not observe hidden slice occupancy; `DeclaredMaxAgeMillis` is opt-in and wires
-its timestamp only through protocol/config paths added in ADR 0020.
+not observe hidden slice occupancy; the optional measured-slice channel and
+`RequireSliceAccounting` opt-in close that boundary only when a deployment
+supplies the measured fields, and `DeclaredMaxAgeMillis` is opt-in with its
+timestamp wired through protocol/config paths.
 
 ### C2 — Allocation non-reinterpretation (no capacity resurrection)
 
@@ -443,18 +450,24 @@ unprepare/terminal evidence. Legacy defaults keep the old projection. Both
 extensions are opt-in and do not change frozen default results; `hard_end` is
 a requested bound, not an observed release event until terminal evidence.
 
-### Planned strict-enforcement integration (ADR 0021; not yet claimed)
+### Strict-enforcement integration (ADR 0021)
 
-The approved current-wave scope in [ADR 0021](../adr/0021-strict-enforcement-production-integration.md)
-covers production integration of strict enforcement with an evidence lower
-bound, a durable/sticky strict policy, activation-window enforcement, opt-in
-measured slice accounting, and strict two-phase terminal evidence. This section
-records the approved scope only: implementation, tests, and evidence for those
-items are not asserted here, no new evidence pages are linked, and current
-claims remain at the ADR 0020 opt-in level. In particular, this document's
-"no measured slice channel" and hidden-slice fail-open boundary remain current
-until that opt-in path lands and is validated; machine-checked proof limits in
-§5 are unchanged.
+The [ADR 0021](../adr/0021-strict-enforcement-production-integration.md)
+refinements are implemented as opt-in production behavior and covered by
+package tests plus local deterministic evidence: durable sticky
+terminal-evidence policy and evidence lifetime lower bounds; reconciled
+`ErrOutcomeUnknown` backend outcomes; activation-window rejection and
+two-phase terminal-evidence validation with file-backed snapshot persistence;
+declared-freshness checks in preemption fast paths; the measured-slice channel
+above; strict flags in `serve-etcd`; evidence-aware DRA driver/lease-controller
+paths; and reservation-controller rejection/replan handling. Evidence pages:
+[lease-identity](../../evidence/lease-identity.md),
+[slice-accounting](../../evidence/slice-accounting.md),
+[strict-hard-end](../../evidence/strict-hard-end.md),
+[controller-progress](../../evidence/controller-progress.md), and
+[contract-model-v3](../../evidence/contract-model-v3.md). These remain bounded
+local checks and opt-in flags; legacy defaults and all owner-gated boundaries
+are unchanged, and machine-checked proof limits in §5 still apply.
 
 ### Fairness boundary (not part of C1–C5)
 

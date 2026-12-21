@@ -147,6 +147,8 @@ nav:
       - "Comparison matrix: declared, gate, and scored paths": evidence/comparison-matrix.md
       - "Contract model: bounded transition system and negative controls": evidence/contract-model.md
       - "Contract model v2: production-refined bounded model": evidence/contract-model-v2.md
+      - "Contract model v3: strict-refinement bounded checks": evidence/contract-model-v3.md
+      - "Reservation controller-progress: bounded queue progress": evidence/controller-progress.md
       - "Deadline and queue ordering policy": evidence/deadline-queue.md
       - "Dense capacity": evidence/dense-capacity.md
       - "Dense edge packing": evidence/dense-packing.md
@@ -170,6 +172,7 @@ nav:
       - "Idle occupancy and reclaim": evidence/idle-reclaim.md
       - "Interference-aware placement": evidence/interference-placement.md
       - "k3s single-node real-GPU smoke": evidence/k3s-gpu-smoke.md
+      - "Lease identity, restore, and strict evidence": evidence/lease-identity.md
       - "Weighted service-ledger admission ordering": evidence/ledger-wiring.md
       - "Live observability stack smoke": evidence/observability-live.md
       - "Real single-card gap anchor": evidence/real-gap-anchor.md
@@ -177,7 +180,9 @@ nav:
       - "Pre-bind reconciliation gate": evidence/reconcile-gate.md
       - "Recovery comparison: pre-bind reconciliation and post-hoc reclaim": evidence/recovery-comparison.md
       - "Scale 10k: decision latency and sustained admission": evidence/scale-10k.md
+      - "Measured slice accounting gate": evidence/slice-accounting.md
       - "Small-pod anchor: per-process cost of many small tenants": evidence/small-pod-anchor.md
+      - "Strict hard-end isolation": evidence/strict-hard-end.md
       - "Telemetry noise: margin trade-off": evidence/telemetry-noise.md
       - "Deterministic trace replay": evidence/trace-replay.md
       - "Cross-channel trust (opt-in check)": evidence/trust-check.md

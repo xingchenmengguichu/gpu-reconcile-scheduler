@@ -160,9 +160,13 @@ measured view. The card still reports `UsedSlices=0` and `FreeSlices=4`.
 - The legacy arm is a compatibility baseline, not a recommended mode. The
   gated arm's safety covers the gate, feasibility, trusted source, and
   activation path exercised here.
-- Hidden slice occupancy remains outside both declared and measured channels.
-  The 12 admitted rows are an explicit fail-open boundary; no measured slice
-  field or slice telemetry was invented.
+- Hidden slice occupancy remains outside both declared and measured channels in
+  this frozen ADR 0020 grid. The 12 admitted rows are an explicit fail-open
+  boundary; no measured slice field or slice telemetry was invented here.
+  ADR 0021 adds an opt-in measured-slice channel (`MeasuredUsedSlices`/
+  `MeasuredSliceKnown` + `RequireSliceAccounting`) tested separately in
+  [slice-accounting](slice-accounting.md); it still requires supplied measured
+  fields and remains off by default.
 - No production threshold, margin, or default configuration is selected from
   these tables.
 

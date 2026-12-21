@@ -1,6 +1,6 @@
 # Lease identity, restore, and strict terminal evidence identity experiment
 
-> Status: pre-registered ｜ frozen: not yet (Phase 1 source and tests only).
+> Status: pre-registered ｜ recorded 2026-12-21.
 >
 > This file fixes the question, inputs, grid, arms, metrics, hypotheses,
 > criteria, and reporting rules before the first recorded run. The runner and
@@ -104,7 +104,12 @@ idempotent_replay,unsafe_outcome,oracle_violation,verdict
   additional error injection.
 - No frozen old artifacts, defaults, or owner-gated statuses are changed.
 
-## Reproduce (after Phase 2 freeze)
+## Frozen result
+
+Recorded CSV SHA-256: `994c0f58b719d38d780baf087ea4959065df1399b366524882114c6e79459bad` (repeat identical). 42 rows; restore/replay/conflict checks pass all cells; legacy records 3 premature releases and 3 post-window activations as unsafe while strict rejects all 6.
+Sidecars record source commit `693325b0552ba63558f0f9ac7308166837ba9905` with clean tree state.
+
+## Reproduce
 
 ```bash
 go run ./experiments/lease-identity -out experiments/lease-identity/data/lease-identity.csv

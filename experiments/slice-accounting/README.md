@@ -1,6 +1,6 @@
 # Measured slice accounting gate: opt-in slice occupancy and fail-closed cost
 
-> Status: pre-registered ｜ frozen: not yet (Phase 1 source and tests only).
+> Status: pre-registered ｜ recorded 2026-12-21.
 >
 > This file fixes the question, inputs, grid, arms, metrics, hypotheses,
 > criteria, and reporting rules before the first recorded run. The runner and
@@ -134,6 +134,11 @@ A legacy arm with no safety violation fails the negative-control criterion.
   are owned by the production package. The runner records the reason string
   verbatim and checks only the admission contract above.
 - No data file or sidecar is checked in by this Phase 1 commit.
+
+## Frozen result
+
+Recorded CSV SHA-256: `2fa2193640b6d1442f8d8dc7cbf157a43b1d37bfabdbb4fa99a93a4f478e0176` (repeat identical). 32 rows; accounted arm has 0 safety/cost violations, 3 fail-closed rejects and 3 occupancy rejects in memory-fit cells; legacy admits the 6 unsafe cells as negative control.
+Sidecars record source commit `693325b0552ba63558f0f9ac7308166837ba9905` with clean tree state.
 
 ## Reproduce
 

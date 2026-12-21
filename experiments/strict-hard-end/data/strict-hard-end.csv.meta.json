@@ -1,0 +1,14 @@
+{
+  "schema": "artifactmeta/v1",
+  "artifact_path": "experiments/strict-hard-end/data/strict-hard-end.csv",
+  "artifact_sha256": "d05b0cedb7b2a87fbce481366914d929b456c76b7096e20825dadb531781f56a",
+  "source_commit": "693325b0552ba63558f0f9ac7308166837ba9905",
+  "working_tree_state": "clean",
+  "generated_at": "2026-12-21T09:18:03Z",
+  "command": "go run ./experiments/strict-hard-end -out experiments/strict-hard-end/data/strict-hard-end.csv",
+  "runner": "experiments/strict-hard-end",
+  "go_version": "go1.27.5",
+  "goos": "windows",
+  "goarch": "amd64",
+  "cpu": "Intel64 Family 6 Model 186 Stepping 2, GenuineIntel"
+}

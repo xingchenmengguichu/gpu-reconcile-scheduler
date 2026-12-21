@@ -342,7 +342,7 @@ cost-bearing: deadline-queue (1,200 runs) finds EDF and aging reduce tight
 deadline misses (e.g., EDF 1.200--98.200 vs FIFO 311.100--315.700) at higher
 wait/JCT/fairness cost, while the protected-front hypotheses H1/H4 are not
 supported (only 11/1,200 rows had head-of-line ticks; max 1); telemetry-queue
-(1,440 runs, 14.4M decisions scale) has zero stale/future accepts with age
+(1,440 runs) has zero stale/future accepts with age
 checks on, but `MaxAgeMillis=0` accepts expired samples and adaptive/wait-fresh
 policies trade unsafe/margin-band rejects for waiting and deadline cost, with
 H4c not supported (all pods start within 60 ticks); duration-fairness (480
@@ -365,8 +365,9 @@ requests fall (239 vs 361 summed means), rejections (193 vs 71) and deadline
 misses (158.85 vs 71) rise. Binding-freshness (3,600 trials, 17 config cases,
 12 hidden-slice rows) shows `RequireFreshActivation` rejects all 1,440
 non-fresh attempts (409, pending unchanged) with all 1,440 recovered on fresh
-retry, but 696/1,440 recovery trials miss deadlines; hidden slice occupancy is
-admitted in 12/12 rows because no measured slice channel exists. Integrated
+retry, but 696/1,440 recovery trials miss deadlines; at the frozen ADR-0020
+channel boundary hidden slice occupancy was admitted in 12/12 rows because no
+measured slice channel existed. Integrated
 stress (720 runs) combines gaps, hidden slices, correlated noise, stale/future
 telemetry, hold windows, evidence delay, heterogeneous cards, and queueing:
 gate arms have zero memory-unsafe/stale/future accepts vs 1,769/2,099/938 for
@@ -376,7 +377,19 @@ tight deadline misses (1,484 vs 1,502 moderate; 1,644 vs 1,661 harsh) with
 higher waiting; hidden slice occupancy remains positive across gate arms; and
 the combined arm preserves safety at 34,782,464 vs 17,190,144 MiB-ticks
 capacity held and 10,021 vs 10,970 completions. All exact definitions and
-negative results are in the linked evidence pages.
+negative results are in the linked evidence pages. The ADR-0021 integration
+adds four focused production-path/model checks: lease-identity (42 rows;
+restore/replay and 18/18 identity-conflict cells pass; legacy records 3
+evidence-free releases and 3 post-window activations as unsafe while strict
+rejects all 6), slice-accounting (32 rows; opt-in `RequireSliceAccounting`
+has zero safety/cost violations and 6 memory-fit fail-closed/occupancy
+rejects while legacy admits those 6 unsafe cells), strict-hard-end (12 rows;
+strict rejects all 3 active-lease premature reuses while legacy books at hard
+end, with terminal parity at now), controller-progress (36 rows; contract loop
+reaches terminal state 12/12 while no-replan/no-cancel mutants record 12
+stuck/deadlock cells), and contract-model-v3 (4 contract arms zero violations,
+4 mutants detected over 8 rows). These are bounded local checks; they make no
+machine-proof, real-provider, cluster, or HA claim.
 
 \section{Limitations and Threats to Validity}
 
@@ -386,8 +399,10 @@ negative results are in the linked evidence pages.
   selected inputs, not all execution interleavings or real kubelet/DRA state.
   Claims distinguish legacy compatibility paths (for example evidence-free raw
   completion/abort/eviction, legacy hold-window planning) from the opt-in
-  strict paths; C1 covers measured memory and declared slice feasibility only,
-  and hidden slice occupancy remains a tested fail-open boundary.
+  strict paths; C1 covers measured memory and declared slice feasibility by
+  default, and hidden slice occupancy remains a tested fail-open boundary when
+  the optional measured-slice fields or opt-in `RequireSliceAccounting` check
+  are absent.
   \item \textbf{Empirical limits.} No real-cluster or production GPU/MIG
   validation is included. A local single-node k3s RTX 4060 time-slicing
   accounting smoke exists in the repository's k3s-gpu-smoke evidence page; it

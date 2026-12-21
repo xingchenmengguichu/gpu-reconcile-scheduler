@@ -285,9 +285,14 @@ metrics port. SMTP credentials belong in an existing Secret referenced by
 `reservationController.strictHardEnd=true` render `-hold-safe-planning` and
 `-strict-hard-end`; both default false and preserve legacy planning. Admission
 mode supports opt-in `admission.requireTerminalEvidence`,
-`admission.requireFreshActivation`, and `admission.requireFreshness`; strict
-terminal evidence requires clients to send `PodGone` and `DeviceReleased` on
-active `/complete` and `/abort` (legacy defaults unchanged). With
+`admission.requireFreshActivation`, `admission.requireFreshness`,
+`admission.requireActivationWindow`, and `admission.requireSliceAccounting` in
+both file and etcd modes; strict terminal evidence requires clients to send
+`PodGone` and `DeviceReleased` on active `/complete` and `/abort`
+(legacy defaults unchanged). Optional render-only `leaseController` and
+one-shot `placementController` components render their controllers with RBAC,
+read-only/non-root security contexts, and probes; both default disabled and are
+not a real-cluster deployment claim. With
 `createWorkloads=true`, set `allowedPodImages` and pass
 `-pod-start-timeout` through `extraArgs` if overriding the default; active
 cancellation sets the booking to `cancelling` and waits for Pod

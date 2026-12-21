@@ -91,20 +91,24 @@ exists in `pkg/trust` (`evidence/trust-check.md`) but is not called by the
 default gate or extender. The phrase "compare declared and measured before
 bind" therefore means the conjunction of the gate and feasibility, not an
 equality test between the two channels. C1 is explicitly a measured-memory
-gate plus declared-slice feasibility: there is no measured slice channel in the
-default/current path, so hidden slice occupancy is outside the default
-predicate (an explicit A3 fail-open boundary). The opt-in
-`RequireFreshActivation` revalidates the gate and feasibility again at
-activation time; strict freshness configuration and the C1/C5 refinements are
-recorded in [formal-contract.md](formal-contract.md) and
-[ADR 0020](../adr/0020-contract-enforcement-refinements-and-model-v2.md).
-The approved current-wave scope in
-[ADR 0021](../adr/0021-strict-enforcement-production-integration.md) (recorded
-as scope only, not yet claimed or validated here) covers production integration
-of strict enforcement with an evidence lower bound, a durable/sticky strict
-policy, activation-window enforcement, opt-in measured slice accounting, and
-strict two-phase terminal evidence; until those land, the hidden-slice
-fail-open boundary and predicates in this page remain current.
+gate plus declared-slice feasibility by default: hidden slice occupancy is
+outside the default predicate (an explicit A3 fail-open boundary). Cards may
+optionally carry measured-slice fields; the opt-in `RequireSliceAccounting`
+check fails closed on unknown, malformed, hidden/over-capacity slice
+occupancy. The opt-in `RequireFreshActivation` revalidates the gate and
+feasibility again at activation time; strict freshness configuration and the
+C1/C5 refinements are recorded in [formal-contract.md](formal-contract.md),
+[ADR 0020](../adr/0020-contract-enforcement-refinements-and-model-v2.md), and
+[ADR 0021](../adr/0021-strict-enforcement-production-integration.md). ADR 0021
+lands the production integration of durable sticky terminal evidence with a
+lifetime lower bound, activation-window enforcement, the opt-in measured-slice
+channel, and strict two-phase terminal evidence, with local deterministic
+evidence in [lease-identity](../../evidence/lease-identity.md),
+[slice-accounting](../../evidence/slice-accounting.md),
+[strict-hard-end](../../evidence/strict-hard-end.md),
+[controller-progress](../../evidence/controller-progress.md), and
+[contract-model-v3](../../evidence/contract-model-v3.md); real telemetry and
+provider boundaries remain owner-gated.
 
 **Declared-channel fallback.** When no allocator-supplied declared view is
 configured (`-declared-file`), the collector defaults the declared channel to

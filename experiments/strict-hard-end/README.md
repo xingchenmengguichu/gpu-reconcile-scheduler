@@ -1,6 +1,6 @@
 # Strict hard-end isolation experiment
 
-> Status: pre-registered ｜ frozen: not yet (Phase 1 source and tests only).
+> Status: pre-registered ｜ recorded 2026-12-21.
 >
 > This file fixes the question, inputs, grid, arms, metrics, hypotheses,
 > criteria, and reporting rules before the first recorded run. The runner and
@@ -100,7 +100,12 @@ oracle.
 - No production default changes: `StrictHardEnd` remains opt-in and default
   false; old frozen artifacts are untouched.
 
-## Reproduce (after Phase 2 freeze)
+## Frozen result
+
+Recorded CSV SHA-256: `d05b0cedb7b2a87fbce481366914d929b456c76b7096e20825dadb531781f56a` (repeat identical). 12 rows; legacy active rows book at hard end with 3 premature-reuse cells while strict rejects all 3 active rows and both arms book terminal rows at now with zero wait.
+Sidecars record source commit `693325b0552ba63558f0f9ac7308166837ba9905` with clean tree state.
+
+## Reproduce
 
 ```bash
 go run ./experiments/strict-hard-end -out experiments/strict-hard-end/data/strict-hard-end.csv

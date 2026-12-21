@@ -3,7 +3,14 @@
 **Status: opt-in check implemented in `pkg/trust`; not wired into the default
 gate or the extender.** The gate still admits on the measured value alone.
 
-## What the code does today
+## Claim
+
+The optional `pkg/trust` check deterministically detects the modeled
+declared/measured inconsistencies on the tested single-card inputs and fails
+closed on malformed inputs, while remaining explicit about the untested
+collusion/in-tolerance cases and not being wired into the default gate.
+
+## Setup
 
 The default gate in `pkg/reconcile` checks three things:
 
@@ -55,7 +62,7 @@ The unit tests pin both directions and the limits:
 - a colluding sample whose card and self-report agree with each other passes,
   because no independent channel exists to contradict it.
 
-## Boundary and what is not claimed
+## Boundary
 
 - Not wired into the default gate, extender, or collector; it is a library with
   tests. A caller must supply the sample, leases, source metadata, and

@@ -8,7 +8,15 @@
 > for the opt-in etcd modes. It is not an owner-cluster two-replica run, not a
 > production HA claim, and not a security certification.
 
-## What was tested
+## Claim
+
+Local real-etcd tests demonstrate correctness and fencing of the opt-in etcd
+backend for the tested single-node scenarios: a fenced stale writer is rejected
+across mutations, takeover preserves leases and idempotent request replay, and
+local TLS/auth/ACL and direct-adapter integration paths pass. This is local
+integration evidence only; owner-cluster two-replica HA remains unvalidated.
+
+## Setup
 
 Environment: Windows host, Go 1.27.5, `go.etcd.io/etcd/client/v3` v3.7.5,
 single-node etcd v3.7.5 listening on `http://127.0.0.1:2379` (the server was
@@ -223,7 +231,7 @@ ETCD_AUTH_ROOT_USER=root ETCD_AUTH_ROOT_PASSWORD='<local-root-password>' \
 go test -race -count=1 -run TestBackendAuthACLAgainstRealEtcd -v .
 ```
 
-## What this does not prove
+## Boundary
 
 - It is not the owner-approved multi-node cluster run required by RFC 0001
   acceptance item 6; the owner reported on 2026-12-17 that no writable/read-only

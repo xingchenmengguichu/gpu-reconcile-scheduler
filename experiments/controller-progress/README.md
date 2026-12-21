@@ -1,6 +1,6 @@
 # Reservation controller progress and stuck-state experiment
 
-> Status: pre-registered ｜ frozen: not yet (Phase 1 source and tests only).
+> Status: pre-registered ｜ recorded 2026-12-21.
 >
 > This file fixes the question, inputs, grid, arms, metrics, hypotheses,
 > criteria, and reporting rules before the first recorded run. The runner and
@@ -108,7 +108,12 @@ release_calls,event_count,oracle_violation,verdict
 - Results are deterministic bounded-progress checks, not a termination proof
   or fairness guarantee for arbitrary workloads.
 
-## Reproduce (after Phase 2 freeze)
+## Frozen result
+
+Recorded CSV SHA-256: `bba77b138b298219cd084382efadfb71c1a7f509224b24981206c26b979c859c` (repeat identical). 36 rows; 12/12 contract cells reach a terminal state, mutant no-replan deadlocks on 3 hold-failure cells, mutant no-cancel sticks on 9 held cells.
+Sidecars record source commit `693325b0552ba63558f0f9ac7308166837ba9905` with clean tree state.
+
+## Reproduce
 
 ```bash
 go run ./experiments/controller-progress -out experiments/controller-progress/data/controller-progress.csv

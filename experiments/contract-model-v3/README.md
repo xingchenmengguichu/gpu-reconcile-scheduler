@@ -1,6 +1,6 @@
 # Contract model v3: bounded strict-refinement transition checks
 
-> Status: pre-registered ｜ frozen: not yet (Phase 1 source and tests only).
+> Status: pre-registered ｜ recorded 2026-12-21.
 
 This directory contains bounded finite-state models for the strict refinement
 rules added after `contract-model-v2`: durable strict policy across reopen,
@@ -22,7 +22,12 @@ search limits fail closed (`200,000` states, depth `64`).
 | `slice_accounting` | measured slice knowledge, measured used slices 0..2, pod slices 0..2, admitted | Strict measured-slice accounting admits only known, within-capacity requests | `mutant_ignore_slice_accounting` admits unknown or over-capacity occupancy |
 | `activation_window` | clock 0..2, scheduled end 1, activated | Activation at or after the scheduled end is rejected | `mutant_ignore_activation_window` accepts activation at/after the deadline |
 
-## Reproduce (after Phase 2 freeze)
+## Frozen result
+
+Recorded CSV SHA-256: `82903d1a47a93a362bb977591498fcb0fe62612de70127812c853217c2d156e9` (repeat identical). 8 rows; four contract arms with zero violations and four constructed mutants with positive violation counts (3/1/12/2).
+Sidecars record source commit `693325b0552ba63558f0f9ac7308166837ba9905` with clean tree state.
+
+## Reproduce
 
 ```bash
 go run ./experiments/contract-model-v3 -out experiments/contract-model-v3/data/contract-model-v3.csv
