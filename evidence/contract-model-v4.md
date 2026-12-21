@@ -30,7 +30,7 @@ model check, not a machine proof.
   must record a positive primary counter. No random seeds, clocks, or external
   services are used.
 - Full model descriptions, profile grids, fairness assumptions, and CSV
-  schema are in [contract-model-v4/README.md](../experiments/contract-model-v4/README.md).
+  schema are in [contract-model-v4/README.md](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/dev/experiments/contract-model-v4/README.md).
 - Audit-gap models include corrected semantics for v2 `safety_recovery` and
   `safety_window`, real timestamp/evidence checks, activation start/hard-end
   bounds, and a bounded 2-request fair-progress assumption; v2/v3 artifacts are

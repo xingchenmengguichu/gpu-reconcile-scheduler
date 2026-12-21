@@ -144,9 +144,9 @@ func windowTerminalOccupied(arm string, state windowTerminalState) bool {
 	}
 	switch arm {
 	case armFreeAtHardEnd:
-		return !(state.HardEnd && state.Now >= state.End)
+		return !state.HardEnd || state.Now < state.End
 	case armFreeWithEvidenceBeforeTerminal:
-		return !(state.HardEnd && state.Now >= state.End && state.PodGone && state.DeviceReleased)
+		return !state.HardEnd || state.Now < state.End || !state.PodGone || !state.DeviceReleased
 	default:
 		return true
 	}

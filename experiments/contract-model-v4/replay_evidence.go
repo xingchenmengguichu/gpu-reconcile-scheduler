@@ -22,14 +22,6 @@ var replayEvidenceOffers = []replayEvidenceOffer{
 	{PodGone: false, DeviceReleased: false, Tick: 0}, // missing evidence
 }
 
-const (
-	replayOfferMatching uint8 = iota
-	replayOfferPodMismatch
-	replayOfferDeviceMismatch
-	replayOfferTimestampMismatch
-	replayOfferMissing
-)
-
 type replayEvidenceState struct {
 	Replayed     bool
 	ReplayPod    bool
@@ -57,8 +49,7 @@ func enumerateReplayEvidenceActions(state replayEvidenceState) []replayEvidenceA
 }
 
 func replayEvidenceAccepts(arm string, offer replayEvidenceOffer) bool {
-	matches := offer.PodGone == replayEvidenceStoredPodGone &&
-		offer.DeviceReleased == replayEvidenceStoredDeviceReleased &&
+	matches := offer.PodGone && offer.DeviceReleased &&
 		offer.Tick == replayEvidenceStoredTick
 	switch arm {
 	case armContract:
@@ -66,8 +57,7 @@ func replayEvidenceAccepts(arm string, offer replayEvidenceOffer) bool {
 	case armReplayBitMismatch:
 		return offer.Tick == replayEvidenceStoredTick
 	case armReplayTimestampMismatch:
-		return offer.PodGone == replayEvidenceStoredPodGone &&
-			offer.DeviceReleased == replayEvidenceStoredDeviceReleased
+		return offer.PodGone && offer.DeviceReleased
 	case armReplayMissingEvidence:
 		return matches || (!offer.PodGone && !offer.DeviceReleased && offer.Tick == 0)
 	default:
@@ -105,8 +95,7 @@ func replayEvidenceViolates(state replayEvidenceState) bool {
 	if !state.Replayed {
 		return false
 	}
-	return state.ReplayPod != replayEvidenceStoredPodGone ||
-		state.ReplayDevice != replayEvidenceStoredDeviceReleased ||
+	return !state.ReplayPod || !state.ReplayDevice ||
 		state.ReplayTick != replayEvidenceStoredTick
 }
 

@@ -6,9 +6,9 @@
 > [formal-contract.md](formal-contract.md) to explicit assumptions, executable
 > checks, and remaining boundaries. It is an audit aid, not a machine-checked
 > proof or a production assurance report. Bounded model rows are in
-> [contract-model-v4](../../experiments/contract-model-v4/README.md); concrete
+> [contract-model-v4](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/dev/experiments/contract-model-v4/README.md); concrete
 > API traces are in
-> [contract-refinement](../../experiments/contract-refinement/README.md).
+> [contract-refinement](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/dev/experiments/contract-refinement/README.md).
 
 ## 1. Assumptions
 

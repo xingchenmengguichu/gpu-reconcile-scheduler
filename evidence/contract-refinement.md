@@ -25,7 +25,7 @@ not exhaustive refinement checking or a proof.
   (`expected`) and compares it with the observed label; `refinement_match=1`
   only on equality.
 - Full case list and reproduction commands are in
-  [contract-refinement/README.md](../experiments/contract-refinement/README.md).
+  [contract-refinement/README.md](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/dev/experiments/contract-refinement/README.md).
 - Cases exercise merged ADR 0023 code paths: `pkg/lease`, `pkg/dra`,
   `pkg/admission` (real handler over loopback HTTP).
 
