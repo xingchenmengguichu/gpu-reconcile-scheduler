@@ -248,7 +248,7 @@ func runControllerRestartCase(t *testing.T, scenario string, seed int64) control
 
 	source := &restartCardSource{}
 	source.set(restartCard(base))
-	var now int64 = base
+	now := base
 	strictActivation := scenario == "strict_activation_replan"
 	strictEvidence := scenario == "strict_evidence_completion"
 	admissionState := startRestartAdmission(t, journalPath, source, &now, strictActivation, strictEvidence)
