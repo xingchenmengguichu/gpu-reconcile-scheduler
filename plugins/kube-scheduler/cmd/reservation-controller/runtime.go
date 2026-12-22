@@ -192,7 +192,13 @@ func (r *ClaimRuntime) CancelHold(ctx context.Context, booking reservation.Booki
 	if existing.Status.Allocation != nil {
 		return fmt.Errorf("reservation cancel: claim %s/%s is allocated; delete the Pod and wait for unprepare first", target.Namespace, target.ClaimName)
 	}
-	if err := r.Preallocator.Claims.Delete(ctx, target.ClaimName, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+	uid := existing.UID
+	if uid == "" {
+		return fmt.Errorf("reservation cancel: claim %s/%s has no UID; refusing delete without a UID precondition", target.Namespace, target.ClaimName)
+	}
+	if err := r.Preallocator.Claims.Delete(ctx, target.ClaimName, metav1.DeleteOptions{
+		Preconditions: &metav1.Preconditions{UID: &uid},
+	}); err != nil && !apierrors.IsNotFound(err) {
 		return fmt.Errorf("reservation cancel: delete claim %s/%s: %w", target.Namespace, target.ClaimName, err)
 	}
 	return nil
@@ -265,7 +271,13 @@ func (r *ClaimRuntime) StopPod(ctx context.Context, booking reservation.Booking)
 	} else if err := bookingAnnotationsMatch("pod", booking.PodName, existing.Annotations, booking); err != nil {
 		return fmt.Errorf("stop pod %s: %w", booking.PodName, err)
 	}
-	if err := r.Preallocator.Pods.Delete(ctx, booking.PodName, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+	uid := existing.UID
+	if uid == "" {
+		return fmt.Errorf("stop pod %s: pod has no UID; refusing delete without a UID precondition", booking.PodName)
+	}
+	if err := r.Preallocator.Pods.Delete(ctx, booking.PodName, metav1.DeleteOptions{
+		Preconditions: &metav1.Preconditions{UID: &uid},
+	}); err != nil && !apierrors.IsNotFound(err) {
 		return fmt.Errorf("stop pod %s: %w", booking.PodName, err)
 	}
 	return nil
@@ -315,7 +327,13 @@ func (r *ClaimRuntime) DeleteClaim(ctx context.Context, booking reservation.Book
 	if existing.Status.Allocation != nil {
 		return fmt.Errorf("claim %s is allocated; wait for Pod removal and device unprepare before deletion", booking.ClaimName)
 	}
-	if err := r.Preallocator.Claims.Delete(ctx, booking.ClaimName, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+	uid := existing.UID
+	if uid == "" {
+		return fmt.Errorf("claim %s has no UID; refusing delete without a UID precondition", booking.ClaimName)
+	}
+	if err := r.Preallocator.Claims.Delete(ctx, booking.ClaimName, metav1.DeleteOptions{
+		Preconditions: &metav1.Preconditions{UID: &uid},
+	}); err != nil && !apierrors.IsNotFound(err) {
 		return fmt.Errorf("delete claim %s: %w", booking.ClaimName, err)
 	}
 	return nil

@@ -165,7 +165,13 @@ func (p *Preallocator) preallocateTarget(ctx context.Context, req Request, targe
 		if createdClaim.Status.Allocation != nil {
 			return []string{"claim is already allocated; not deleting or aborting its lease"}
 		}
-		if deleteErr := p.Claims.Delete(ctx, target.ClaimName, metav1.DeleteOptions{}); deleteErr != nil && !apierrors.IsNotFound(deleteErr) {
+		claimUID := createdClaim.UID
+		if claimUID == "" {
+			return []string{"claim has no UID; refusing delete without a UID precondition"}
+		}
+		if deleteErr := p.Claims.Delete(ctx, target.ClaimName, metav1.DeleteOptions{
+			Preconditions: &metav1.Preconditions{UID: &claimUID},
+		}); deleteErr != nil && !apierrors.IsNotFound(deleteErr) {
 			return []string{"delete claim: " + deleteErr.Error()}
 		}
 		if abortErr := abortLease(); abortErr != nil {

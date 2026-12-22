@@ -8,7 +8,8 @@
 > proof or a production assurance report. Bounded model rows are in
 > [contract-model-v4](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/dev/experiments/contract-model-v4/README.md),
 > [contract-model-v5](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/dev/experiments/contract-model-v5/README.md),
-> and [contract-model-v6](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/dev/experiments/contract-model-v6/README.md);
+> [contract-model-v6](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/dev/experiments/contract-model-v6/README.md),
+> and [contract-model-v7](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/dev/experiments/contract-model-v7/README.md);
 > concrete API traces are in
 > [contract-refinement](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/dev/experiments/contract-refinement/README.md),
 > [contract-refinement-v2](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/dev/experiments/contract-refinement-v2/README.md),
@@ -34,7 +35,7 @@ and A7 records the bounded-model boundary (formal §5–6).
 |---|---|---|---|
 | A1 | A lease's clock is non-regressing for per-lease transitions; the writer checks `StartMillis`, `LastActiveMillis`, and `ActivationMillis`. | `pkg/lease` transition checks, activation-window checks; deterministic local clocks in `contract-closure-matrix` | A restarted writer with a globally regressed clock is not prevented by a journal-wide watermark; operators must keep a monotonic clock or reconcile explicitly. v5/v6 models use no real clocks or wall time (v6 commit-clock values are discrete abstractions). |
 | A2 | Card/telemetry samples are truthful observations of their own channel and carry a valid sample clock. Declared and measured channels may have separate sample times. | `pkg/reconcile`, `pkg/lease.EffectiveCard`, `pkg/admission` | Forged telemetry is out of scope; `pkg/trust` remains opt-in and is not called by the default path. |
-| A3 | Terminal evidence is truthful: `PodGone` and `DeviceReleased` describe real external facts, with `ObservedAtMillis` in the lease lifetime. Observed Pod UID and allocated-claim state used by reset identity checks are likewise truthful external facts under this same assumption. | `pkg/lease/evidence.go`, `pkg/preempt`, `pkg/admission`, reservation-controller reset identity checks | A caller that lies is not detected by the lease store. Missing/incomplete/invalid evidence is rejected in strict mode; reset identity safety (O3.5) does not add a new trust assumption and assumes observed UIDs/allocations are truthful. |
+| A3 | Terminal evidence is truthful: `PodGone` and `DeviceReleased` describe real external facts, with `ObservedAtMillis` in the lease lifetime. Observed Pod UID and allocated-claim state used by reset identity checks are likewise truthful external facts under this same assumption; Kubernetes deletion UID preconditions (O3.6) also assume the API server or local fake client enforces `DeleteOptions.Preconditions.UID` atomically at delete time. | `pkg/lease/evidence.go`, `pkg/preempt`, `pkg/admission`, reservation-controller reset identity checks | A caller that lies is not detected by the lease store. Missing/incomplete/invalid evidence is rejected in strict mode; reset identity safety (O3.5) does not add a new trust assumption and assumes observed UIDs/allocations are truthful. Deletion UID-precondition safety (O3.6) additionally relies on API server/fake-client atomic UID-precondition enforcement; no real API server/cluster validation is claimed. |
 | A4 | Exact-device and ResourceClaim/Pod identity values are unique under the deployment's ownership rules. | `pkg/admission`, `pkg/dra`, `plugins/dra-driver` | Static ownership checks are only a deployment contract, not a shared atomic occupancy authority across independent systems. |
 | A5 | File mode is single-writer on one host with an advisory lock and revision CAS; etcd mode assumes a linearizable etcd, monotonic election terms, and honest session expiry. | `pkg/lease/journal.go`, `backends/etcd`; v5 `commit_uncertain_retry` (single durable record, not consensus/etcd); `contract-closure-matrix` reopen (temp file only) | Multi-host file mode, network partitions without etcd, and owner-cluster two-replica HA are not claimed. The v5 retry model does not model etcd membership, real consensus, or HA; closure-matrix reopen is not an OS crash or HA failover. |
 | A6 | Controller progress assumes a bounded, fair reconcile loop: each due request is served in bounded turns, timeout/observation events eventually occur, and no unbounded external work blocks a pass. | reservation-controller, `experiments/contract-model-v4/fair_progress.go`, `experiments/controller-loop`, `experiments/controller-admission-restart`; v5 adds no liveness result and the closure matrix excludes C4 long-run progress | No general starvation-freedom, real-time SLA, kubelet latency, or cluster-controller fairness guarantee. Fairness remains an assumption, not a theorem for real controllers. |
@@ -71,6 +72,7 @@ and A7 records the bounded-model boundary (formal §5–6).
 | O3.3 | Two-phase eviction and snapshot persistence never return capacity before the terminal transition is durable and never resurrect a terminal lease from a stale/corrupt snapshot. | `pkg/preempt/two_phase.go`, `snapshot_store.go` | `pkg/preempt/strict_two_phase_test.go`, snapshot tests | `contract-model-v4/eviction_snapshot`, `window_terminal`; `contract-model-v5/preempt_two_phase_crash` (3 crash/order mutants detected); `contract-refinement-v2/eviction_evidence_order`; `contract-refinement-v3/eviction_snapshot_restart`; `contract-closure-matrix` `eviction_evidence_order` | External eviction API remains caller-owned; TOCTOU to a real eviction hook is outside local proof; v5 crash timing is a finite abstraction, not an OS-crash test. |
 | O3.4 | Pre-activation reset waits for Pod disappearance and refuses to delete an allocated claim; strict terminal-evidence CLI/Helm combinations fail fast unless explicitly scoped to `pod-only`. | `reservation-controller` `resetPreActivationHold`/`ClaimRuntime.DeleteClaim`; `lease-controller` explicit `-device-release-observer`; Helm admission/leaseController combination validation | `runtime_test.go` (Pod deleting/allocated claim reject/safe reset), `reset_fault_test.go` (StopPod/DeleteClaim/Unreserve/ResetToPlanned fault injection and `resetting` crash marker), `lease-controller/strict_evidence_test.go`, `hack/verify-chart.sh` | `contract-model-v6/reservation_reset_identity` (bounded identity abstraction, not a Kubernetes API model); `contract-model-v5/preempt_two_phase_crash` (durability/deletion precondition analogue only) | Fake controller/Kubernetes clients, local flow adapter, and Helm render only; no deployed two-phase controller; device-bound leases are owned by DRA unprepare; no real kubelet/claim API or cluster test. |
 | O3.5 | After a crash between Pod creation and UID persistence, or same-name Pod reuse with a new UID, reset fails closed on an absent/mismatched persisted UID; it never deletes the wrong Pod, never deletes an allocated claim, and never drops the request/booking; pending lease/claim/booking stay intact until Pod disappearance and safe claim state. | `reservation-controller` `resetPreActivationHold`/`ClaimRuntime.DeleteClaim`; `pkg/lease` pending/terminal state rules | `runtime_test.go` (Pod deleting wait, UID mismatch/allocated claim rejection, safe reset after claim release), `reset_fault_test.go` (StopPod/DeleteClaim/Unreserve/ResetToPlanned fault injection and `resetting` convergence) | `contract-model-v6/reservation_reset_identity` (delete-pod-by-name, delete-allocated-claim, drop-request mutants detected) | Observed Pod UIDs and claim allocation state are truthful under unchanged A3; fake clients/local flow adapter only; no real kubelet/apiserver cluster or deployed controller claim; the bounded model is a finite abstraction, not production model checking. |
+| O3.6 | Destructive Kubernetes deletes of bound Pods or ResourceClaims (including preallocation cleanup) must carry the non-empty observed/captured UID as `DeleteOptions.Preconditions.UID`; absent or mismatched UID fails closed without issuing a delete, a same-name replacement with a new UID conflicts and survives, and no path falls back to delete-by-name. | `plugins/kube-scheduler/cmd/reservation-controller/runtime.go` (`StopPod`/`DeleteClaim`/`CancelHold`), `plugins/kube-scheduler/claim/runtime.go` (`Preallocator` cleanup) | `plugins/kube-scheduler/cmd/reservation-controller/reset_identity_test.go`, `plugins/kube-scheduler/claim/claim_test.go` (local fake clients with UID-precondition delete simulation) | `contract-model-v7/pod_delete_precondition`, `contract-model-v7/claim_delete_precondition`, `contract-model-v7/claim_cleanup_precondition` (6 mutants each detected); [contract-model-v7 evidence](../../evidence/contract-model-v7.md) | Library/local fake-client contract only; assumes the Kubernetes API server or fake client enforces `DeleteOptions.Preconditions.UID` atomically; no real API server, kubelet, watch cache, admission webhook, or cluster validation claim; bounded finite abstraction, not production model checking or a machine proof. |
 
 ## 5. C4 — Conditional progress
 
@@ -125,6 +127,15 @@ and A7 records the bounded-model boundary (formal §5–6).
   UID, same-name new-UID reuse, allocated claim, dropped request). It is a
   finite abstraction with no wall-clock, GPU, DRA, etcd, or cluster behavior;
   frozen v2–v5 artifacts remain unchanged.
+- `contract-model-v7` adds 3 bounded models / 21 rows (3 contract arms zero
+  violations; 18 negative-control arms detected: six constructed mutants per
+  model) across `pod_delete_precondition`, `claim_delete_precondition`, and
+  `claim_cleanup_precondition`: observed old UID, empty UID fail-closed,
+  same-name new-UID replacement before/after observation, conflict
+  fail-closed, required old-object deletion, and UID-precondition versus
+  delete-by-name. It is a library/local fake-client contract assumption (the
+  API server or fake client enforces `DeleteOptions.Preconditions.UID`), not a
+  real API server/cluster validation; frozen v2–v6 artifacts remain unchanged.
 - `contract-refinement-v4` adds 9 fixed exported-API traces (5 contract rows
   matching their abstract labels; 4 legacy/entry-clock/negative controls
   detected) across commit-time activation freshness, scheduled/hard activation
@@ -142,23 +153,27 @@ and A7 records the bounded-model boundary (formal §5–6).
 - The repository has no TLA+, Alloy, Coq/Lean, or Apalache dependency and does
   not claim machine-checked proofs. Adding such a toolchain and CI runner is a
   separate owner/tooling decision; the current executable evidence is Go BFS
-  bounded models v1–v6, concrete API refinement traces v1–v4, the closure
+  bounded models v1–v7, concrete API refinement traces v1–v4, the closure
   matrix, OS process-kill/restart and reservation fault-injection tests, and
   race/unit tests.
-- Boundary summary after v6: C4 remains conditional liveness (no starvation,
+- Boundary summary after v7: C4 remains conditional liveness (no starvation,
   fairness, HA, or deployed-controller progress guarantee), C5 retains the
   legacy hold-interval planning boundary (only opt-in `RespectHoldIntervals`
   validates it), and A3 evidence honesty is unchanged. The two-phase execution
   path remains a library plus local flow adapter obligation; no deployed
-  two-phase controller or real-cluster claim is added, and none of the new
+  two-phase controller or real-cluster claim is added. O3.6 deletion
+  UID-precondition safety is a library/local fake-client contract that assumes
+  API server or fake-client enforcement of `DeleteOptions.Preconditions.UID`;
+  no real API server/cluster validation is claimed, and none of the new
   models/traces is a machine-checked proof.
 
 ## 8. Reproduce
 
 ```bash
-go test -race -count=1 ./pkg/lease ./pkg/admission ./pkg/dra ./pkg/extender ./experiments/contract-model-v4 ./experiments/contract-model-v5 ./experiments/contract-model-v6 ./experiments/contract-refinement ./experiments/contract-refinement-v2 ./experiments/contract-refinement-v3 ./experiments/contract-refinement-v4 ./experiments/contract-closure-matrix
+go test -race -count=1 ./pkg/lease ./pkg/admission ./pkg/dra ./pkg/extender ./experiments/contract-model-v4 ./experiments/contract-model-v5 ./experiments/contract-model-v6 ./experiments/contract-model-v7 ./experiments/contract-refinement ./experiments/contract-refinement-v2 ./experiments/contract-refinement-v3 ./experiments/contract-refinement-v4 ./experiments/contract-closure-matrix
 go run ./experiments/contract-model-v5 -out experiments/contract-model-v5/data/contract-model-v5.csv
 go run ./experiments/contract-model-v6 -out experiments/contract-model-v6/data/contract-model-v6.csv
+go run ./experiments/contract-model-v7 -out experiments/contract-model-v7/data/contract-model-v7.csv
 go run ./experiments/contract-refinement-v2 -out experiments/contract-refinement-v2/data/contract-refinement-v2.csv
 go run ./experiments/contract-refinement-v3 -out experiments/contract-refinement-v3/data/contract-refinement-v3.csv
 go run ./experiments/contract-refinement-v4 -out experiments/contract-refinement-v4/data/contract-refinement-v4.csv

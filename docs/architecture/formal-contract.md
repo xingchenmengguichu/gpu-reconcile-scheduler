@@ -6,11 +6,12 @@
 > contract closure fixes and model v5/refinement-v2/closure-matrix evidence
 > are recorded in
 > [ADR 0024](../adr/0024-contract-closure-v5-and-full-chain-evidence.md).
-> Commit-clock activation, strict measured-slice activation, and reset-identity
-> refinements are recorded in §4 and backed by
-> [contract-model-v6](../../evidence/contract-model-v6.md) and
+> Commit-clock activation, strict measured-slice activation, reset identity,
+> and Kubernetes deletion UID-precondition refinements are recorded in §4 and
+> backed by [contract-model-v6](../../evidence/contract-model-v6.md),
+> [contract-model-v7](../../evidence/contract-model-v7.md), and
 > [contract-refinement-v4](../../evidence/contract-refinement-v4.md); frozen
-> v1–v5 model and refinement v1–v3 artifacts remain unchanged.
+> v1–v6 model and refinement v1–v3 artifacts remain unchanged.
 >
 > This document is the authoritative formal specification for the contract this
 > repository exercises. It is a **proof sketch and executable-model** artifact,
@@ -376,7 +377,11 @@ rollback never resurrects a remotely evicted victim. Pre-activation reset keeps
 the request, pending lease, and claim intact while a bound Pod is still present,
 refuses to delete an allocated claim, and treats a missing or mismatched
 persisted Pod UID as fail-closed rather than deleting a same-name Pod by name
-on crash/reuse.
+on crash/reuse. Destructive Kubernetes deletes on the Pod and ResourceClaim
+paths (including preallocation cleanup) must carry the non-empty observed UID
+as `DeleteOptions.Preconditions.UID`; an absent or mismatched UID fails closed
+without issuing a delete, a same-name replacement with a new UID must conflict
+and survive, and no path falls back to delete-by-name.
 
 **Proof sketch.** State transitions in `pkg/lease` and `pkg/lease/journal.go`
 check current state and terminal absorption under the store lock; `Claim`/
@@ -399,7 +404,15 @@ request/booking. A terminal lease plus live Pod fails closed
 `runtime.go`). The bounded model `experiments/contract-model-v6`
 (`reservation_reset_identity`) checks the crash-before-UID-persist, same-name
 new-UID reuse, allocated-claim, and dropped-request cases with constructed
-mutants.
+mutants. The bounded model `experiments/contract-model-v7`
+(`pod_delete_precondition`, `claim_delete_precondition`,
+`claim_cleanup_precondition`) checks the deletion UID-precondition TOCTOU cases
+(observed old UID, empty UID, same-name replacement before/after observation,
+conflict fail-closed, and UID-precondition versus by-name delete) with
+constructed mutants. This is a library/local fake-client contract: it assumes
+the API server (in production) or local fake client (in tests) enforces
+`DeleteOptions.Preconditions.UID` atomically at delete time and does not
+validate a real API server or cluster.
 Quarantined driver claims keep their device blocked until unprepare clears
 quarantine (`plugins/dra-driver/internal/driver`).
 
@@ -410,9 +423,12 @@ Strict evidence is opt-in and depends on callers (admission clients, driver/
 controller) supplying truthful Pod-gone and device-release observations; the
 ledger's A3 evidence-honesty assumption is unchanged by the reset-identity
 model, which likewise treats observed Pod UIDs and allocated-claim state as
-truthful external facts. The DRA driver/legacy preemption path is not
-automatically migrated to the strict API and remains a documented integration
-boundary.
+truthful external facts. Deletion UID-precondition safety (O3.6) is a
+library/local fake-client contract and relies on Kubernetes API server or
+fake-client enforcement of `DeleteOptions.Preconditions.UID`; the bounded v7
+model is not real API server, kubelet, or cluster validation. The DRA
+driver/legacy preemption path is not automatically migrated to the strict API
+and remains a documented integration boundary.
 
 ### C4 — Conditional liveness / progress
 
@@ -618,6 +634,32 @@ v1–v3 artifacts remain unchanged historical evidence.
   hold-interval boundary, the proof-obligation ledger's A3 evidence-honesty
   assumption is unchanged, and none of these are machine-checked proofs.
 
+### Kubernetes deletion UID preconditions (O3.6)
+
+These refinements are additive; frozen v1–v6 model artifacts remain unchanged.
+
+- **Pod and ResourceClaim deletion (O3.6).** Destructive deletes on the
+  reservation-controller runtime (`ClaimRuntime.StopPod`,
+  `ClaimRuntime.DeleteClaim`, `ClaimRuntime.CancelHold`) must use the
+  non-empty observed/persisted UID as `DeleteOptions.Preconditions.UID`; an
+  empty or mismatched UID fails closed without a delete call, a same-name
+  replacement with a new UID produces a conflict that fails closed and leaves
+  the replacement alive, and no delete path falls back to delete-by-name.
+- **Preallocation cleanup (O3.6).** `claim.Preallocator` cleanup after a failed
+  bind must delete only the claim it created, using the UID returned by Create
+  as `DeleteOptions.Preconditions.UID`; an empty create UID fails closed and a
+  same-name replacement conflicts and survives.
+- Evidence: bounded model
+  [contract-model-v7](../../evidence/contract-model-v7.md)
+  (`pod_delete_precondition`, `claim_delete_precondition`,
+  `claim_cleanup_precondition`; 3 contract arms zero violations, 18 mutants
+  detected) and local fake-client tests in the reservation-controller and
+  claim packages. This is a **library/local fake-client contract**: it assumes
+  the API server or local fake client enforces `DeleteOptions.Preconditions.UID`
+  atomically at delete time. It does not claim real API server, kubelet, or
+  cluster validation; C3, A3, C4, C5 boundaries and the non-machine-proof
+  statement remain unchanged.
+
 ### Fairness boundary (not part of C1–C5)
 
 `pkg/ledger` computes cumulative allocation deficit and deviation over
@@ -667,6 +709,7 @@ accounting remains a separate mechanism (`docs/comparisons/related-work.md`).
 | Concrete refinement traces | `experiments/contract-refinement` | 10 exported-API traces all match abstract labels; temp journal/loopback HTTP/in-memory DRA (`evidence/contract-refinement.md`) |
 | Interleaving/durability bounded model v5 | `experiments/contract-model-v5` | 4 models/14 rows: 4 contract arms zero violations; 10 negative controls detected (activation interleaving, two-phase crash durability, commit-uncertain retry, hold-interval planning); bounded, not a machine proof (`evidence/contract-model-v5.md`) |
 | Commit-clock/slice/reset bounded model v6 | `experiments/contract-model-v6` | 3 models/14 rows: 3 contract arms zero violations; 11 negative controls detected (10 constructed mutants + 1 legacy slice control) covering activation commit clock/freshness/window, strict measured-slice unknown/negative/shortfall, and reset Pod-UID/allocated-claim/request-drop identity (`evidence/contract-model-v6.md`) |
+| Deletion UID-precondition bounded model v7 | `experiments/contract-model-v7` | 3 models/21 rows: 3 contract arms zero violations; 18 constructed mutants detected (6 per model) covering Pod/ResourceClaim delete and preallocated-claim cleanup UID-precondition TOCTOU (`evidence/contract-model-v7.md`) |
 | Concrete refinement v2 | `experiments/contract-refinement-v2` | 10 rows: 6 contract traces match labels, 4 legacy negative controls detected (strict hard end, hold-safe planning, two-phase eviction, DRA stale release, slice accounting, strict evidence) (`evidence/contract-refinement-v2.md`) |
 | Concrete refinement v4 | `experiments/contract-refinement-v4` | 9 rows: 5 contract rows match labels (`refinement_match=1`, `oracle_violation=0`, `pass`), 4 legacy/entry-clock negative controls detected, covering commit-time freshness/window, strict slice unknown/negative, and activation replay idempotency (`evidence/contract-refinement-v4.md`) |
 | Local full-chain closure matrix | `experiments/contract-closure-matrix` | 4 scenarios × 3 seeds = 66 stage rows all pass: plan → admission HTTP → strict evidence → reopen, stale activation replan, strict hard-end restart, DRA stale generation + eviction ordering (`evidence/contract-closure-matrix.md`) |

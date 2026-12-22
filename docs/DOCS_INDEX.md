@@ -39,6 +39,7 @@
 - [`docs/adr/0023-contract-refinement-and-atomic-enforcement.md`](adr/0023-contract-refinement-and-atomic-enforcement.md)
 - [`docs/adr/0024-contract-closure-v5-and-full-chain-evidence.md`](adr/0024-contract-closure-v5-and-full-chain-evidence.md)
 - [`docs/adr/0025-closure-alignment-activation-clock-reset-identity-and-two-phase-flow.md`](adr/0025-closure-alignment-activation-clock-reset-identity-and-two-phase-flow.md)
+- [`docs/adr/0026-delete-uid-preconditions-and-reset-fault-matrix.md`](adr/0026-delete-uid-preconditions-and-reset-fault-matrix.md)
 - [`docs/adr/README.md`](adr/README.md)
 - [`docs/adr/template.md`](adr/template.md)
 
@@ -146,6 +147,7 @@
 - [`evidence/contract-model-v4.md`](../evidence/contract-model-v4.md)
 - [`evidence/contract-model-v5.md`](../evidence/contract-model-v5.md)
 - [`evidence/contract-model-v6.md`](../evidence/contract-model-v6.md)
+- [`evidence/contract-model-v7.md`](../evidence/contract-model-v7.md)
 - [`evidence/contract-refinement.md`](../evidence/contract-refinement.md)
 - [`evidence/contract-refinement-v2.md`](../evidence/contract-refinement-v2.md)
 - [`evidence/contract-refinement-v3.md`](../evidence/contract-refinement-v3.md)
@@ -154,6 +156,7 @@
 - [`evidence/controller-admission-restart-v2.md`](../evidence/controller-admission-restart-v2.md)
 - [`evidence/controller-loop.md`](../evidence/controller-loop.md)
 - [`evidence/controller-progress.md`](../evidence/controller-progress.md)
+- [`evidence/controller-reset-faults.md`](../evidence/controller-reset-faults.md)
 - [`evidence/deadline-queue.md`](../evidence/deadline-queue.md)
 - [`evidence/dense-capacity.md`](../evidence/dense-capacity.md)
 - [`evidence/dense-packing.md`](../evidence/dense-packing.md)
@@ -210,6 +213,7 @@
 - `experiments/contract-model-v4/README.md`
 - `experiments/contract-model-v5/README.md`
 - `experiments/contract-model-v6/README.md`
+- `experiments/contract-model-v7/README.md`
 - `experiments/contract-refinement/README.md`
 - `experiments/contract-refinement-v2/README.md`
 - `experiments/contract-refinement-v3/README.md`
@@ -218,6 +222,7 @@
 - `experiments/controller-admission-restart-v2/README.md`
 - `experiments/controller-loop/README.md`
 - `experiments/controller-progress/README.md`
+- `experiments/controller-reset-faults/README.md`
 - `experiments/deadline-queue/README.md`
 - `experiments/dense-capacity/README.md`
 - `experiments/dense-sensitivity/README.md`

@@ -53,6 +53,7 @@ run_and_compare contract-model-v3 "$tmp/contract-model-v3.csv" experiments/contr
 run_and_compare contract-model-v4 "$tmp/contract-model-v4.csv" experiments/contract-model-v4/data/contract-model-v4.csv
 run_and_compare contract-model-v5 "$tmp/contract-model-v5.csv" experiments/contract-model-v5/data/contract-model-v5.csv
 run_and_compare contract-model-v6 "$tmp/contract-model-v6.csv" experiments/contract-model-v6/data/contract-model-v6.csv
+run_and_compare contract-model-v7 "$tmp/contract-model-v7.csv" experiments/contract-model-v7/data/contract-model-v7.csv
 run_and_compare contract-refinement "$tmp/contract-refinement.csv" experiments/contract-refinement/data/contract-refinement.csv
 run_and_compare contract-refinement-v2 "$tmp/contract-refinement-v2.csv" experiments/contract-refinement-v2/data/contract-refinement-v2.csv
 run_and_compare contract-refinement-v3 "$tmp/contract-refinement-v3.csv" experiments/contract-refinement-v3/data/contract-refinement-v3.csv
@@ -152,6 +153,14 @@ if ! (cd plugins/kube-scheduler && CONTROLLER_RESTART_V2_OUT=stdout go test -v -
   fail=1
 else
   compare_file "controller-admission-restart-v2" "$tmp/controller-admission-restart-v2.csv" experiments/controller-admission-restart-v2/data/controller-admission-restart-v2.csv
+fi
+
+if ! (cd plugins/kube-scheduler && CONTROLLER_RESET_FAULT_OUT=stdout go test -v -tags k8s -count=1 -run '^TestControllerResetFaultMatrix$' ./cmd/reservation-controller) \
+  | awk '/^BEGIN_CONTROLLER_RESET_FAULT_CSV$/{inside=1;next} /^END_CONTROLLER_RESET_FAULT_CSV$/{inside=0} inside' >"$tmp/controller-reset-faults.csv"; then
+  echo "evidence-repro: controller-reset-faults runner failed" >&2
+  fail=1
+else
+  compare_file "controller-reset-faults" "$tmp/controller-reset-faults.csv" experiments/controller-reset-faults/data/controller-reset-faults.csv
 fi
 
 if [[ ! -f experiments/duration-fairness/data/duration-fairness.csv || ! -f experiments/duration-fairness/data/duration-fairness-summary.csv ]]; then

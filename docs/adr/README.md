@@ -31,6 +31,7 @@ An Architecture Decision Record (ADR) records a decision that changes an interfa
 | [0023](0023-contract-refinement-and-atomic-enforcement.md) | Contract refinement, atomic activation, and concrete-model closure | Accepted |
 | [0024](0024-contract-closure-v5-and-full-chain-evidence.md) | Contract closure v5, full-chain evidence, and strict-evidence guards | Accepted |
 | [0025](0025-closure-alignment-activation-clock-reset-identity-and-two-phase-flow.md) | Closure alignment: approved topic correction, commit-time activation clock, reset identity safety, restart-v2 observation, and two-phase local flow | Accepted |
+| [0026](0026-delete-uid-preconditions-and-reset-fault-matrix.md) | Delete UID preconditions and reset fault matrix | Accepted |
 
 ## Format
 
