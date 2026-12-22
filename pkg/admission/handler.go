@@ -945,35 +945,43 @@ func (h *Handler) admitRequest(w http.ResponseWriter, r *http.Request, reserve b
 	writeJSON(w, http.StatusOK, LeaseResponse{Lease: toLeaseView(created), Replayed: replayed})
 }
 
+type activationCommitStore interface {
+	ActivateWithCheckAt(leaseID string, nowMillis int64, opts lease.TransitionOptions, check lease.ActivationCheckAt) (model.Lease, bool, error)
+}
+
 func (h *Handler) complete(w http.ResponseWriter, r *http.Request) {
-	h.transition(w, r, "complete", func(leaseID string, now int64, opts lease.TransitionOptions, _ lease.ActivationCheck) (model.Lease, bool, error) {
+	h.transition(w, r, "complete", func(leaseID string, now int64, opts lease.TransitionOptions, _ lease.ActivationCheckAt) (model.Lease, bool, error) {
 		return h.store.CompleteWithOptions(leaseID, now, opts)
 	})
 }
 
 func (h *Handler) abort(w http.ResponseWriter, r *http.Request) {
-	h.transition(w, r, "abort", func(leaseID string, now int64, opts lease.TransitionOptions, _ lease.ActivationCheck) (model.Lease, bool, error) {
+	h.transition(w, r, "abort", func(leaseID string, now int64, opts lease.TransitionOptions, _ lease.ActivationCheckAt) (model.Lease, bool, error) {
 		return h.store.AbortWithOptions(leaseID, now, opts)
 	})
 }
 
 func (h *Handler) activate(w http.ResponseWriter, r *http.Request) {
-	h.transition(w, r, "activate", func(leaseID string, now int64, opts lease.TransitionOptions, check lease.ActivationCheck) (model.Lease, bool, error) {
+	h.transition(w, r, "activate", func(leaseID string, now int64, opts lease.TransitionOptions, check lease.ActivationCheckAt) (model.Lease, bool, error) {
 		if check != nil {
-			return h.store.ActivateWithCheck(leaseID, now, opts, check)
+			store, ok := h.store.(activationCommitStore)
+			if !ok {
+				return model.Lease{}, false, fmt.Errorf("admission: store does not support commit-time activation checks")
+			}
+			return store.ActivateWithCheckAt(leaseID, now, opts, check)
 		}
 		return h.store.ActivateWithOptions(leaseID, now, opts)
 	})
 }
 
 func (h *Handler) unreserve(w http.ResponseWriter, r *http.Request) {
-	h.transition(w, r, "unreserve", func(leaseID string, now int64, opts lease.TransitionOptions, _ lease.ActivationCheck) (model.Lease, bool, error) {
+	h.transition(w, r, "unreserve", func(leaseID string, now int64, opts lease.TransitionOptions, _ lease.ActivationCheckAt) (model.Lease, bool, error) {
 		return h.store.UnreserveWithOptions(leaseID, now, opts)
 	})
 }
 
 func (h *Handler) heartbeat(w http.ResponseWriter, r *http.Request) {
-	h.transition(w, r, "heartbeat", func(leaseID string, now int64, opts lease.TransitionOptions, _ lease.ActivationCheck) (model.Lease, bool, error) {
+	h.transition(w, r, "heartbeat", func(leaseID string, now int64, opts lease.TransitionOptions, _ lease.ActivationCheckAt) (model.Lease, bool, error) {
 		return h.store.MarkActiveWithOptions(leaseID, now, opts)
 	})
 }
@@ -1119,7 +1127,7 @@ func (h *Handler) checkFreshActivationAt(now int64, current model.Lease, leases 
 	return activationRejection{}
 }
 
-func (h *Handler) transition(w http.ResponseWriter, r *http.Request, method string, apply func(string, int64, lease.TransitionOptions, lease.ActivationCheck) (model.Lease, bool, error)) {
+func (h *Handler) transition(w http.ResponseWriter, r *http.Request, method string, apply func(string, int64, lease.TransitionOptions, lease.ActivationCheckAt) (model.Lease, bool, error)) {
 	if !requireMethod(w, r, http.MethodPost) {
 		return
 	}
@@ -1156,6 +1164,12 @@ func (h *Handler) transition(w http.ResponseWriter, r *http.Request, method stri
 		return
 	}
 	opts := lease.TransitionOptions{Caller: caller, RequestID: req.RequestID, Kind: method, Admin: identity.Admin}
+	if method == "activate" {
+		// Resample the clock inside the store writer lock so freshness, window,
+		// and the activation timestamp share one commit time even if the request
+		// waited on the lock. Replays return before this clock is sampled.
+		opts.Now = h.now
+	}
 	if method == "activate" && h.requireActivationWindow {
 		opts.EnforceActivationWindow = true
 	}
@@ -1165,10 +1179,10 @@ func (h *Handler) transition(w http.ResponseWriter, r *http.Request, method stri
 	if h.requireTerminalEvidence && (method == "complete" || method == "abort") {
 		opts.RequireEvidence = true
 	}
-	var activationCheck lease.ActivationCheck
+	var activationCheck lease.ActivationCheckAt
 	if method == "activate" && h.requireFreshActivation {
-		activationCheck = func(current model.Lease, leases []model.Lease) error {
-			rejection := h.checkFreshActivationAt(now, current, leases)
+		activationCheck = func(current model.Lease, leases []model.Lease, commitNow int64) error {
+			rejection := h.checkFreshActivationAt(commitNow, current, leases)
 			if rejection.rejected {
 				return &activationRejectionError{rejection: rejection}
 			}

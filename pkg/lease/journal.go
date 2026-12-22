@@ -1281,6 +1281,9 @@ func callerAllowed(current model.Lease, caller string, admin bool) bool {
 // EnforceActivationWindow rejects activation at or after the lease's scheduled
 // end or hard end when either bound is recorded; the zero value preserves the
 // legacy behavior.
+// Now optionally supplies the activation commit clock while the writer lock is
+// held. When nil, nowMillis passed to the activation call is used. A replay
+// returns before sampling Now. Other transition kinds ignore Now.
 type TransitionOptions struct {
 	Caller                  string
 	RequestID               string
@@ -1289,6 +1292,7 @@ type TransitionOptions struct {
 	RequireEvidence         bool
 	Evidence                *TerminalEvidence
 	EnforceActivationWindow bool
+	Now                     func() int64
 }
 
 func (o TransitionOptions) withKind(kind string) (TransitionOptions, error) {
@@ -1351,19 +1355,41 @@ func (s *Store) ActivateAs(leaseID, caller string, nowMillis int64) (model.Lease
 // race against another writer.
 type ActivationCheck func(current model.Lease, leases []model.Lease) error
 
+// ActivationCheckAt is ActivationCheck with the single commit timestamp
+// sampled under the writer lock for the activation. Freshness, activation
+// window, and transition timestamp checks all use that commitNow.
+type ActivationCheckAt func(current model.Lease, leases []model.Lease, commitNow int64) error
+
 // ActivateWithOptions activates a pending lease with caller ownership and
-// optional idempotent replay.
+// optional idempotent replay. It honors opts.Now as the commit clock.
 func (s *Store) ActivateWithOptions(leaseID string, nowMillis int64, opts TransitionOptions) (model.Lease, bool, error) {
 	return s.activateWithCheck(leaseID, nowMillis, opts, nil)
 }
 
 // ActivateWithCheck is ActivateWithOptions with an activation check executed
-// under the same writer lock and reloaded lease state as the mutation.
+// under the same writer lock and reloaded lease state as the mutation. It
+// preserves the original ActivationCheck signature; callers that need the
+// commit clock in their check should use ActivateWithCheckAt.
 func (s *Store) ActivateWithCheck(leaseID string, nowMillis int64, opts TransitionOptions, check ActivationCheck) (model.Lease, bool, error) {
-	return s.activateWithCheck(leaseID, nowMillis, opts, check)
+	var checkAt ActivationCheckAt
+	if check != nil {
+		checkAt = func(current model.Lease, leases []model.Lease, _ int64) error {
+			return check(current, leases)
+		}
+	}
+	return s.activateWithCheck(leaseID, nowMillis, opts, checkAt)
 }
 
-func (s *Store) activateWithCheck(leaseID string, nowMillis int64, opts TransitionOptions, check ActivationCheck) (model.Lease, bool, error) {
+// ActivateWithCheckAt activates a pending lease with an activation check that
+// receives the commit clock. The store samples opts.Now once inside the writer
+// lock after replay handling, then uses that same commitNow for freshness,
+// activation-window enforcement, clock validation, and the lease activation
+// timestamp.
+func (s *Store) ActivateWithCheckAt(leaseID string, nowMillis int64, opts TransitionOptions, checkAt ActivationCheckAt) (model.Lease, bool, error) {
+	return s.activateWithCheck(leaseID, nowMillis, opts, checkAt)
+}
+
+func (s *Store) activateWithCheck(leaseID string, nowMillis int64, opts TransitionOptions, checkAt ActivationCheckAt) (model.Lease, bool, error) {
 	opts, err := opts.withKind("activate")
 	if err != nil {
 		return model.Lease{}, false, err
@@ -1396,28 +1422,35 @@ func (s *Store) activateWithCheck(leaseID string, nowMillis int64, opts Transiti
 		if current.State != model.LeasePending {
 			return fmt.Errorf("%w: lease %q cannot move to %s", ErrInvalidTransition, leaseID, model.LeaseActive)
 		}
-		if err := checkTransitionClock(current, nowMillis); err != nil {
+		commitNow := nowMillis
+		if opts.Now != nil {
+			commitNow = opts.Now()
+			if commitNow < 0 {
+				return fmt.Errorf("lease: commit clock returned a negative timestamp")
+			}
+		}
+		if err := checkTransitionClock(current, commitNow); err != nil {
 			return err
 		}
-		if check != nil {
-			if err := check(current, s.manager.Snapshot()); err != nil {
+		if checkAt != nil {
+			if err := checkAt(current, s.manager.Snapshot(), commitNow); err != nil {
 				return err
 			}
 		}
-		if current.ScheduledStartMillis > 0 && nowMillis < current.ScheduledStartMillis {
-			return fmt.Errorf("%w: lease %q scheduled start %d, now %d", ErrBeforeWindow, leaseID, current.ScheduledStartMillis, nowMillis)
+		if current.ScheduledStartMillis > 0 && commitNow < current.ScheduledStartMillis {
+			return fmt.Errorf("%w: lease %q scheduled start %d, now %d", ErrBeforeWindow, leaseID, current.ScheduledStartMillis, commitNow)
 		}
 		if opts.EnforceActivationWindow {
-			if current.ScheduledEndMillis > 0 && nowMillis >= current.ScheduledEndMillis {
-				return fmt.Errorf("%w: lease %q scheduled end %d, now %d", ErrAfterWindow, leaseID, current.ScheduledEndMillis, nowMillis)
+			if current.ScheduledEndMillis > 0 && commitNow >= current.ScheduledEndMillis {
+				return fmt.Errorf("%w: lease %q scheduled end %d, now %d", ErrAfterWindow, leaseID, current.ScheduledEndMillis, commitNow)
 			}
-			if current.HardEndMillis > 0 && nowMillis >= current.HardEndMillis {
-				return fmt.Errorf("%w: lease %q hard end %d, now %d", ErrAfterWindow, leaseID, current.HardEndMillis, nowMillis)
+			if current.HardEndMillis > 0 && commitNow >= current.HardEndMillis {
+				return fmt.Errorf("%w: lease %q hard end %d, now %d", ErrAfterWindow, leaseID, current.HardEndMillis, commitNow)
 			}
 		}
 		before := s.manager.Snapshot()
 		seq := s.manager.nextSequence()
-		if _, ok := s.manager.Activate(leaseID, nowMillis); !ok {
+		if _, ok := s.manager.Activate(leaseID, commitNow); !ok {
 			return fmt.Errorf("%w: lease %q cannot move to %s", ErrInvalidTransition, leaseID, model.LeaseActive)
 		}
 		updated := s.manager.setTransitionMetadata(leaseID, opts.Kind, opts.RequestID)
