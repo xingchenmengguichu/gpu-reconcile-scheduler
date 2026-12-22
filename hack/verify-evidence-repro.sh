@@ -54,6 +54,7 @@ run_and_compare contract-model-v4 "$tmp/contract-model-v4.csv" experiments/contr
 run_and_compare contract-model-v5 "$tmp/contract-model-v5.csv" experiments/contract-model-v5/data/contract-model-v5.csv
 run_and_compare contract-refinement "$tmp/contract-refinement.csv" experiments/contract-refinement/data/contract-refinement.csv
 run_and_compare contract-refinement-v2 "$tmp/contract-refinement-v2.csv" experiments/contract-refinement-v2/data/contract-refinement-v2.csv
+run_and_compare contract-refinement-v3 "$tmp/contract-refinement-v3.csv" experiments/contract-refinement-v3/data/contract-refinement-v3.csv
 run_and_compare contract-closure-matrix "$tmp/contract-closure-matrix.csv" experiments/contract-closure-matrix/data/contract-closure-matrix.csv
 run_and_compare slice-accounting "$tmp/slice-accounting.csv" experiments/slice-accounting/data/slice-accounting.csv
 run_and_compare slice-accounting-e2e "$tmp/slice-accounting-e2e.csv" experiments/slice-accounting-e2e/data/slice-accounting-e2e.csv
