@@ -20,6 +20,20 @@
 > assumption is enforced or tested. Claims distinguish legacy compatibility
 > paths from opt-in strict enforcement; see ADR 0020 for the split.
 
+## Reading guide
+
+- **§1–§2** define the problem, the narrow contribution claim, and the system
+  model (state, assumptions A1–A6, transition classes).
+- **§3** gives the freshness, feasibility, score, identity, and lease/window
+  predicates used below.
+- **§4** states contract properties C1–C5 with informal proof sketches, limits,
+  and the additive refinement waves (ADR 0020–0026).
+- **§5** lists failure modes and explicit non-claims; **§6** maps properties to
+  executable checks; **§7** states the related-work delta.
+- **Bottom line:** C1 binding-time safety, C2 allocation non-reinterpretation,
+  C3 terminal occupancy and conservation, C4 conditional liveness, and C5
+  reservation/time-window semantics. None is a machine-checked proof.
+
 ## 1. Scope, problem statement, and claim
 
 A GPU card \(c\) has fixed capacity \(C_c = (S_c, M_c)\): slice count \(S_c\)
@@ -251,23 +265,28 @@ assume A1–A6; they are complemented by the bounded executable model in
 
 ### C1 — Binding-time safety
 
-**Statement.** A default admission/placement decision that passes satisfies
-\(G_t(p,c) \land F(p,c)\), plus exact-device/lease checks when those paths are
-used. Therefore, under A3 and \(\mu\ge 0\), if admission is decided at \(t\)
-then \(R_c \ge m_p\) (the fresh measured free memory can satisfy the request);
-when declared freshness is enabled and satisfied, the declared timestamp also
-meets `DeclDeclFresh`; a score never admits a card rejected by \(G\) or \(F\).
-This is a **measured-memory gate plus declared-slice feasibility** statement
-by default. Cards may optionally carry measured-slice fields
-(`MeasuredUsedSlices`/`MeasuredSliceKnown`); with opt-in
-`RequireSliceAccounting`, unknown, malformed, over-capacity, or hidden
-measured slice occupancy fails closed with dedicated reasons. Without that
-channel or flag, hidden slice occupancy remains outside the gate (an explicit
-A3 fail-open boundary tested in `pkg/admission` and `evidence/binding-freshness.md`).
-`C1` does not by default revalidate at a later activation time: such
-revalidation is the opt-in `RequireFreshActivation` extension, which rejects
-stale/future/declared-stale/shortfall/infeasible cards with 409
-`activation_rejected` and leaves the pending lease unchanged.
+**Statement.**
+
+- A default admission/placement decision that passes satisfies
+  \(G_t(p,c) \land F(p,c)\), plus exact-device/lease checks when those paths are
+  used.
+- Therefore, under A3 and \(\mu\ge 0\), if admission is decided at \(t\)
+  then \(R_c \ge m_p\) (the fresh measured free memory can satisfy the request);
+  when declared freshness is enabled and satisfied, the declared timestamp also
+  meets `DeclDeclFresh`; a score never admits a card rejected by \(G\) or \(F\).
+- This is a **measured-memory gate plus declared-slice feasibility** statement
+  by default.
+- Cards may optionally carry measured-slice fields
+  (`MeasuredUsedSlices`/`MeasuredSliceKnown`); with opt-in
+  `RequireSliceAccounting`, unknown, malformed, over-capacity, or hidden
+  measured slice occupancy fails closed with dedicated reasons.
+- Without that channel or flag, hidden slice occupancy remains outside the gate
+  (an explicit A3 fail-open boundary tested in `pkg/admission` and
+  `evidence/binding-freshness.md`).
+- `C1` does not by default revalidate at a later activation time: such
+  revalidation is the opt-in `RequireFreshActivation` extension, which rejects
+  stale/future/declared-stale/shortfall/infeasible cards with 409
+  `activation_rejected` and leaves the pending lease unchanged.
 
 **Proof sketch.** By cases over the transition initiating admission:
 
@@ -304,17 +323,20 @@ stale/future/declared-stale/shortfall/infeasible cards with 409
   admission safety is relative to the reported \(R_c\), not true hardware free
   memory.
 
-**Limit.** The gate protects the decision using the sample at decision time
-\(t\), or at activation only when `RequireFreshActivation` is enabled; at
-activation the freshness/window/timestamp checks share one commit clock sampled
-inside the store writer lock, and replays do not resample it. A future
-reservation is planned against the current snapshot and timeline; future
-telemetry evolution/noise is not predicted (see C5). The default does not
-observe hidden slice occupancy; the optional measured-slice channel and
-`RequireSliceAccounting` opt-in close that boundary only when a deployment
-supplies the measured fields, and unknown or negative measured fields fail
-closed only under that opt-in. `DeclaredMaxAgeMillis` is opt-in with its
-timestamp wired through protocol/config paths.
+**Limit.**
+
+- The gate protects the decision using the sample at decision time \(t\), or at
+  activation only when `RequireFreshActivation` is enabled. At activation the
+  freshness/window/timestamp checks share one commit clock sampled inside the
+  store writer lock, and replays do not resample it.
+- A future reservation is planned against the current snapshot and timeline;
+  future telemetry evolution/noise is not predicted (see C5).
+- The default does not observe hidden slice occupancy; the optional
+  measured-slice channel and `RequireSliceAccounting` opt-in close that boundary
+  only when a deployment supplies the measured fields, and unknown or negative
+  measured fields fail closed only under that opt-in.
+- `DeclaredMaxAgeMillis` is opt-in with its timestamp wired through
+  protocol/config paths.
 
 ### C2 — Allocation non-reinterpretation (no capacity resurrection)
 
@@ -348,101 +370,123 @@ accounting; (iii) a terminal lease cannot be resurrected by restore or replay;
   exact leases; cross-authority DRA/lease coexistence relies on A5's static
   ownership contract rather than one shared atomic store.
 
-**Limit.** External kubelet/DRA object state and malicious actors are outside
-the model; opt-in etcd multi-replica behavior is covered only by its own local
-fault tests, not a HA proof. C2 is an invariant of one lease authority under a
-named static disjoint-ownership configuration (A5), not a global identity
-invariant across unrelated DRA and lease authorities. `experiments/contract-model-v2`
-separately model-checks bounded restore/replay, exact-device/generation, and
-ownership-overlap mutants; that remains a bounded executable model.
+**Limit.**
+
+- External kubelet/DRA object state and malicious actors are outside the model;
+  opt-in etcd multi-replica behavior is covered only by its own local fault
+  tests, not a HA proof.
+- C2 is an invariant of one lease authority under a named static
+  disjoint-ownership configuration (A5), not a global identity invariant across
+  unrelated DRA and lease authorities.
+- `experiments/contract-model-v2` separately model-checks bounded
+  restore/replay, exact-device/generation, and ownership-overlap mutants; that
+  remains a bounded executable model.
 
 ### C3 — Terminal occupancy and conservation
 
-**Statement.** Each lease is in exactly one of five states. A live lease
-transitions to at most one terminal state; terminal leases never transition
-again. Capacity is returned exactly once per terminal release. Active
-exact-device leases and pending preallocated leases are not removed by idle
-timer reclaim. In the **legacy compatibility path** (default `Complete`/
-`Abort`/`Evict` and `/complete` `/abort` without the opt-in flag), raw API
-callers can release active occupancy without evidence; that path is an escape
-hatch and is not covered by the evidence-gated wording below. In the
-**opt-in strict path** (`RequireTerminalEvidence` on admission/Executor/Store,
-`*WithEvidence` methods, and `preempt.TwoPhaseEviction`), an active lease
-cannot become terminal unless `TerminalEvidence{PodGone:true,
-DeviceReleased:true}` with a valid non-future timestamp is supplied; missing/
-invalid evidence is rejected and capacity remains committed. Two-phase eviction
-submits the eviction, keeps the victim draining, waits for both independent
-observations in any order, and only then terminalizes/releases/rebinds;
-rollback never resurrects a remotely evicted victim. Pre-activation reset keeps
-the request, pending lease, and claim intact while a bound Pod is still present,
-refuses to delete an allocated claim, and treats a missing or mismatched
-persisted Pod UID as fail-closed rather than deleting a same-name Pod by name
-on crash/reuse. Destructive Kubernetes deletes on the Pod and ResourceClaim
-paths (including preallocation cleanup) must carry the non-empty observed UID
-as `DeleteOptions.Preconditions.UID`; an absent or mismatched UID fails closed
-without issuing a delete, a same-name replacement with a new UID must conflict
-and survive, and no path falls back to delete-by-name.
+**Statement.**
 
-**Proof sketch.** State transitions in `pkg/lease` and `pkg/lease/journal.go`
-check current state and terminal absorption under the store lock; `Claim`/
-`Executor.Reclaim` act on each lease once and roll back directory capacity if
-lease creation fails. Strict evidence enforcement rejects active
-`Complete`/`Abort`/`Evict` without both facts, persists evidence optionally in
-the journal, and restores it fail-closed. `pkg/preempt/two_phase.go` drives
-`EvictionLifecycle` through submission/draining/Pod-gone/device-released and
-refuses rollback/restore of a submitted/terminal victim; `Reclaim` skips active
-leases in strict mode. Reservation controller lifecycle observes Pod phase/UID
-and cancels active work by deleting the Pod and waiting until the lease
-terminal / unprepare evidence before deleting the claim or marking cancelled;
-pre-activation reset stops a bound Pod and keeps the claim, pending lease, and
-booking intact until the Pod has disappeared, and `DeleteClaim` refuses an
-allocated claim so kubelet unprepare owns device release; a missing or
-mismatched persisted Pod UID fails closed and must not delete a same-name Pod
-reused with a new UID, and a failed or waiting reset must not drop the
-request/booking. A terminal lease plus live Pod fails closed
-(`plugins/kube-scheduler/cmd/reservation-controller/lifecycle.go`,
-`runtime.go`). The bounded model `experiments/contract-model-v6`
-(`reservation_reset_identity`) checks the crash-before-UID-persist, same-name
-new-UID reuse, allocated-claim, and dropped-request cases with constructed
-mutants. The bounded model `experiments/contract-model-v7`
-(`pod_delete_precondition`, `claim_delete_precondition`,
-`claim_cleanup_precondition`) checks the deletion UID-precondition TOCTOU cases
-(observed old UID, empty UID, same-name replacement before/after observation,
-conflict fail-closed, and UID-precondition versus by-name delete) with
-constructed mutants. This is a library/local fake-client contract: it assumes
-the API server (in production) or local fake client (in tests) enforces
-`DeleteOptions.Preconditions.UID` atomically at delete time and does not
-validate a real API server or cluster.
-Quarantined driver claims keep their device blocked until unprepare clears
-quarantine (`plugins/dra-driver/internal/driver`).
+- Each lease is in exactly one of five states. A live lease transitions to at
+  most one terminal state; terminal leases never transition again. Capacity is
+  returned exactly once per terminal release. Active exact-device leases and
+  pending preallocated leases are not removed by idle timer reclaim.
+- **Legacy compatibility path:** default `Complete`/`Abort`/`Evict` and
+  `/complete` `/abort` without the opt-in flag let raw API callers release
+  active occupancy without evidence. That path is an escape hatch and is not
+  covered by the evidence-gated wording below.
+- **Opt-in strict path:** with `RequireTerminalEvidence` on
+  admission/Executor/Store, `*WithEvidence` methods, and
+  `preempt.TwoPhaseEviction`, an active lease cannot become terminal unless
+  `TerminalEvidence{PodGone:true, DeviceReleased:true}` with a valid
+  non-future timestamp is supplied; missing/invalid evidence is rejected and
+  capacity remains committed.
+- **Two-phase eviction:** submits the eviction, keeps the victim draining,
+  waits for both independent observations in any order, and only then
+  terminalizes/releases/rebinds; rollback never resurrects a remotely evicted
+  victim.
+- **Pre-activation reset:** keeps the request, pending lease, and claim intact
+  while a bound Pod is still present, refuses to delete an allocated claim, and
+  treats a missing or mismatched persisted Pod UID as fail-closed rather than
+  deleting a same-name Pod by name on crash/reuse.
+- **Deletion UID preconditions:** destructive Kubernetes deletes on the Pod and
+  ResourceClaim paths (including preallocation cleanup) must carry the non-empty
+  observed UID as `DeleteOptions.Preconditions.UID`; an absent or mismatched UID
+  fails closed without issuing a delete, a same-name replacement with a new UID
+  must conflict and survive, and no path falls back to delete-by-name.
 
-**Limit.** "Exactly once" assumes single-writer/journal semantics (A1) and
-correct external completion; crash timing between external actions is handled
-by idempotent allocation IDs but not proven for arbitrary storage failures.
-Strict evidence is opt-in and depends on callers (admission clients, driver/
-controller) supplying truthful Pod-gone and device-release observations; the
-ledger's A3 evidence-honesty assumption is unchanged by the reset-identity
-model, which likewise treats observed Pod UIDs and allocated-claim state as
-truthful external facts. Deletion UID-precondition safety (O3.6) is a
-library/local fake-client contract and relies on Kubernetes API server or
-fake-client enforcement of `DeleteOptions.Preconditions.UID`; the bounded v7
-model is not real API server, kubelet, or cluster validation. The DRA
-driver/legacy preemption path is not automatically migrated to the strict API
-and remains a documented integration boundary.
+**Proof sketch.**
+
+- State transitions in `pkg/lease` and `pkg/lease/journal.go` check current
+  state and terminal absorption under the store lock; `Claim`/`Executor.Reclaim`
+  act on each lease once and roll back directory capacity if lease creation
+  fails.
+- Strict evidence enforcement rejects active `Complete`/`Abort`/`Evict` without
+  both facts, persists evidence optionally in the journal, and restores it
+  fail-closed. `pkg/preempt/two_phase.go` drives `EvictionLifecycle` through
+  submission/draining/Pod-gone/device-released and refuses rollback/restore of
+  a submitted/terminal victim; `Reclaim` skips active leases in strict mode.
+- Reservation controller lifecycle observes Pod phase/UID and cancels active
+  work by deleting the Pod and waiting until the lease terminal / unprepare
+  evidence before deleting the claim or marking cancelled.
+- Pre-activation reset stops a bound Pod and keeps the claim, pending lease,
+  and booking intact until the Pod has disappeared, and `DeleteClaim` refuses
+  an allocated claim so kubelet unprepare owns device release; a missing or
+  mismatched persisted Pod UID fails closed and must not delete a same-name Pod
+  reused with a new UID, and a failed or waiting reset must not drop the
+  request/booking. A terminal lease plus live Pod fails closed
+  (`plugins/kube-scheduler/cmd/reservation-controller/lifecycle.go`,
+  `runtime.go`).
+- The bounded model `experiments/contract-model-v6`
+  (`reservation_reset_identity`) checks the crash-before-UID-persist, same-name
+  new-UID reuse, allocated-claim, and dropped-request cases with constructed
+  mutants.
+- The bounded model `experiments/contract-model-v7`
+  (`pod_delete_precondition`, `claim_delete_precondition`,
+  `claim_cleanup_precondition`) checks the deletion UID-precondition TOCTOU
+  cases (observed old UID, empty UID, same-name replacement before/after
+  observation, conflict fail-closed, and UID-precondition versus by-name
+  delete) with constructed mutants.
+- This is a library/local fake-client contract: it assumes the API server (in
+  production) or local fake client (in tests) enforces
+  `DeleteOptions.Preconditions.UID` atomically at delete time and does not
+  validate a real API server or cluster.
+- Quarantined driver claims keep their device blocked until unprepare clears
+  quarantine (`plugins/dra-driver/internal/driver`).
+
+**Limit.**
+
+- "Exactly once" assumes single-writer/journal semantics (A1) and correct
+  external completion. Crash timing between external actions is handled by
+  idempotent allocation IDs but not proven for arbitrary storage failures.
+- Strict evidence is opt-in and depends on callers (admission clients,
+  driver/controller) supplying truthful Pod-gone and device-release
+  observations. The ledger's A3 evidence-honesty assumption is unchanged by the
+  reset-identity model, which likewise treats observed Pod UIDs and
+  allocated-claim state as truthful external facts.
+- Deletion UID-precondition safety (O3.6) is a library/local fake-client
+  contract and relies on Kubernetes API server or fake-client enforcement of
+  `DeleteOptions.Preconditions.UID`; the bounded v7 model is not real API
+  server, kubelet, or cluster validation.
+- The DRA driver/legacy preemption path is not automatically migrated to the
+  strict API and remains a documented integration boundary.
 
 ### C4 — Conditional liveness / progress
 
-**Statement.** Under A2/A3/A4, finite pending work, and sustained fresh
-telemetry/capacity, a planned reservation is eventually held, activated, or
-explicitly rejected: a held pending lease activates after the scheduled start
-once its managed Pod is scheduled/ready; a missing or unscheduled Pod times out
-within `PodStartTimeout` and returns the booking to planning with its pending
-lease/claim released; active cancellation completes after unprepare; a plan
-that cannot fit within the horizon is rejected. No starvation-freedom,
-fairness-under-contention, HA failover, or bounded-wait guarantee is claimed.
-C4 remains a **conditional-liveness** property: the two-phase execution-path
-ordering obligation below is a safety/order requirement and adds no
-unconditional progress or deployed-controller liveness guarantee.
+**Statement.**
+
+- Under A2/A3/A4, finite pending work, and sustained fresh telemetry/capacity,
+  a planned reservation is eventually held, activated, or explicitly rejected.
+- A held pending lease activates after the scheduled start once its managed Pod
+  is scheduled/ready.
+- A missing or unscheduled Pod times out within `PodStartTimeout` and returns
+  the booking to planning with its pending lease/claim released.
+- Active cancellation completes after unprepare; a plan that cannot fit within
+  the horizon is rejected.
+- No starvation-freedom, fairness-under-contention, HA failover, or bounded-wait
+  guarantee is claimed.
+- C4 remains a **conditional-liveness** property: the two-phase execution-path
+  ordering obligation below is a safety/order requirement and adds no
+  unconditional progress or deployed-controller liveness guarantee.
 
 **Proof sketch.** The controller runs an explicit reconcile pass: due holds
 acquire pending leases; the lifecycle activates only after NodeReady and Pod
@@ -454,37 +498,45 @@ the stated fairness assumptions. Liveness is conditional because a stuck
 kubelet, stale telemetry, permanent capacity shortfall, or scheduling
 starvation can legitimately keep a request pending indefinitely.
 
-**Limit.** No scheduler starvation/priority aging guarantee; no multi-replica
-queue HA liveness; no real-cluster progress measurement. The frozen v2
-`progress_queue` model and v4 `fair_progress` model check finite queue/timeout/
-Pod-unprepare/fail-closed abstractions under explicit honest-progress and
-bounded-fairness assumptions and expose omitted-follow-through mutants; the v5
-models cover activation interleaving, two-phase crash durability, commit-
-uncertain retry, and hold-interval planning rather than general liveness, and
-the closure matrix explicitly excludes C4 long-run progress. The two-phase
-execution path is a library plus **local flow adapter** boundary only; there is
-no deployed two-phase controller, real eviction hook, or cluster progress
-proof. None is a general liveness proof
-(`experiments/contract-model-v2/progress_queue.go`,
-`experiments/contract-model-v4/fair_progress.go`).
+**Limit.**
+
+- No scheduler starvation/priority aging guarantee; no multi-replica queue HA
+  liveness; no real-cluster progress measurement.
+- The frozen v2 `progress_queue` model and v4 `fair_progress` model check
+  finite queue/timeout/Pod-unprepare/fail-closed abstractions under explicit
+  honest-progress and bounded-fairness assumptions and expose
+  omitted-follow-through mutants.
+- The v5 models cover activation interleaving, two-phase crash durability,
+  commit-uncertain retry, and hold-interval planning rather than general
+  liveness, and the closure matrix explicitly excludes C4 long-run progress.
+- The two-phase execution path is a library plus **local flow adapter** boundary
+  only; there is no deployed two-phase controller, real eviction hook, or
+  cluster progress proof.
+- None is a general liveness proof
+  (`experiments/contract-model-v2/progress_queue.go`,
+  `experiments/contract-model-v4/fair_progress.go`).
 
 ### C5 — Reservation and time-window semantics
 
-**Statement.** Reservation intervals are half-open \([start,end)\). A held
-booking creates a pending lease at hold time and occupies capacity from its
-lease start/hold through its scheduled end; a planned booking commits from
-`hold_start` through end. An active lease is not freed at a planned end; legacy
-planning projects an explicit `hard_end_millis` bound, while opt-in
-`StrictHardEnd` keeps it blocking past `hard_end_millis` until terminal
-evidence; unknown-duration leases contribute no release event. Legacy default
-planning does not re-check a booking's own pre-start hold interval against
-earlier execution windows; the opt-in `RespectHoldIntervals` extension does
-(below). Backfill may schedule into earlier gaps before commitments; it is a
-deterministic greedy heuristic with no optimality or makespan guarantee.
-In `PlanWindows`, gate/feasibility are evaluated on the current snapshot at
-`now` (with hypothetical empty-card capacity for the precheck) and the margin
-is applied to the current measured reading; fresh telemetry at future start is
-not predicted.
+**Statement.**
+
+- Reservation intervals are half-open \([start,end)\).
+- A held booking creates a pending lease at hold time and occupies capacity
+  from its lease start/hold through its scheduled end; a planned booking
+  commits from `hold_start` through end.
+- An active lease is not freed at a planned end. Legacy planning projects an
+  explicit `hard_end_millis` bound, while opt-in `StrictHardEnd` keeps it
+  blocking past `hard_end_millis` until terminal evidence; unknown-duration
+  leases contribute no release event.
+- Legacy default planning does not re-check a booking's own pre-start hold
+  interval against earlier execution windows; the opt-in `RespectHoldIntervals`
+  extension does (below).
+- Backfill may schedule into earlier gaps before commitments; it is a
+  deterministic greedy heuristic with no optimality or makespan guarantee.
+- In `PlanWindows`, gate/feasibility are evaluated on the current snapshot at
+  `now` (with hypothetical empty-card capacity for the precheck) and the margin
+  is applied to the current measured reading; fresh telemetry at future start
+  is not predicted.
 
 **Proof sketch.** The timeline base derives from effective card capacity minus
 margin, adds live lease/commitment end events, and subtracts active

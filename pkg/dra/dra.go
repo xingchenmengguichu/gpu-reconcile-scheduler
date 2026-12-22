@@ -30,6 +30,9 @@ const (
 
 // Device is one allocatable DRA device (a card or a partition). Card carries
 // the node and capacity; ID is the device identity and must be globally unique.
+// A device published without a PartitionID owns its whole card; repeated
+// Card.ID entries are accepted only for distinct partitioned devices with
+// matching card identity.
 type Device struct {
 	ID string
 	// PartitionID optionally names a partition or MIG-style instance within the
@@ -53,7 +56,9 @@ type Pool struct {
 }
 
 // Claim is a request for one device. Node is the scheduler's node choice; this
-// core does not choose a node.
+// core does not choose a node. DeviceID is the allocator-local device ID and
+// PoolID its pool; Generation pins the pool generation for exact allocations.
+// A pinned Allocate requires all three pin fields and the current generation.
 type Claim struct {
 	UID        string
 	PodUID     string
@@ -536,7 +541,9 @@ func (a *Allocator) Claims() []Claim {
 }
 
 // Validate checks the invariants a driver should assert after a restore or a
-// pool replacement. An empty result is clean.
+// pool replacement: capacity bounds, device/claim ownership consistency, and
+// allocated claims matching their pool generation and backing device. It
+// returns sorted violation strings; an empty result is clean.
 func (a *Allocator) Validate() []string {
 	a.mu.Lock()
 	defer a.mu.Unlock()

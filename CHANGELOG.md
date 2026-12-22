@@ -6,6 +6,10 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Docs readability and design-review pass: split long narrative sections and oversized table cells across the formal contract, proof-obligation ledger, design review/interrogation, negative-results ledger, requirements traceability, gap register, and threat model; added current-snapshot/status-grouping summaries while preserving all IDs, statuses, evidence links, formulas, boundaries, and historical notes; indexed `docs/architecture/design-implementation-and-evidence.md` and `docs/architecture/thesis-completeness-and-interrogation-2026-12.md` in the docs index and MkDocs nav. This is a documentation-only pass; no code, experiment, evidence, or assessment-status change.
+
 ### Added
 
 - Closure follow-up: added `contract-refinement-v3` (contract rows and legacy negative controls recorded in its evidence page) covering durable recovery capacity, terminal-evidence timestamp bounds, two-phase eviction snapshot restart, live restore identity conflicts, and terminal placement capacity projection; added OS process kill/restart admission durability tests (`pkg/admission/process_restart_test.go`), reservation pre-activation reset fault-injection tests with a persisted `resetting` crash marker, and updated proof obligations/negative-results/evidence indexes; `hack/verify-evidence-repro.sh` covers the `byte-repro` artifacts classified in the experiment inventory. Bounded/local only; no machine-proof, real-cluster/GPU/HA, or security-certification claim.

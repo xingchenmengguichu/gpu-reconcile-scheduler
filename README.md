@@ -105,7 +105,9 @@ question each scenario checks:
 | How much capacity comes back? | lease stays active | 2 GiB returned | One 2 GiB lease is idle for 10 seconds; reclaim expires it and returns the capacity to the card. |
 | How far from the target share? | 8.33 pp | 1.67 pp | Count-only demo over a fixed 12-round trace (not a duration-aware or default-path fairness claim; the `ledger-wiring` experiment is a documented negative result). Lower is better. |
 
-On the same simulated cards, the loop removes four avoidable startup failures, isolates all eight sensitive pods, returns 2 GiB from one idle lease, and shows the count-only ledger demo difference on a fixed trace. Eventual placement is 8 of 8 in both paths; the gate trades a wait for zero failed starts. The scenarios are small; the direction and the mechanism are the point. The ledger row is a count-based fixed-trace demonstration, not a fairness win; the pre-registered `ledger-wiring` experiment found the weighted ledger worse than FIFO on its active-occupancy metric.
+On the same simulated cards, the loop removes four avoidable startup failures, isolates all eight sensitive pods, returns 2 GiB from one idle lease, and shows the count-only ledger demo difference on a fixed trace. Eventual placement is 8 of 8 in both paths; the gate trades a wait for zero failed starts. The scenarios are small; the direction and the mechanism are the point.
+
+The ledger row is a count-based fixed-trace demonstration, not a fairness win; the pre-registered `ledger-wiring` experiment found the weighted ledger worse than FIFO on its active-occupancy metric.
 
 Every scenario line is printed by the demo. The reclaim baseline is the same lease without reclaim; the demo exercises the reclaim path. Percentages and GiB values are arithmetic on the printed lines. The raw output:
 
@@ -293,6 +295,8 @@ table, stability notes, and the rules for adding code are in
 - [Interfaces](docs/interfaces/README.md)
 - [Evidence](evidence/README.md)
 - [Design review](docs/architecture/design-review.md)
+- [Design & evidence overview](docs/architecture/design-implementation-and-evidence.md)
+- [Thesis completeness & interrogation](docs/architecture/thesis-completeness-and-interrogation-2026-12.md)
 - [Requirements traceability](docs/architecture/requirements-traceability.md)
 - [Contribution and closure](docs/architecture/contribution-and-closure.md)
 - [Assessment](docs/architecture/assessment-2026-12.md) · [Gap register](docs/operations/gap-register.md)

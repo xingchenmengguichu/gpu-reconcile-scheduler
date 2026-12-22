@@ -10,7 +10,7 @@ Four small bounded transition models cover the strict rules added after model
 v2: durable policy across reopen, terminal evidence observation bounds,
 measured slice accounting, and activation-window expiry. Every contract arm has
 zero violation states and every constructed mutant reaches a positive violation
-count (13 total across 8 rows). This is a bounded executable abstraction, not a
+count (18 total across 8 rows). This is a bounded executable abstraction, not a
 machine-checked proof or model checking of production code.
 
 ## Setup
