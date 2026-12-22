@@ -67,7 +67,7 @@ narrower claim; it does not mean the archive scope is present.
   [contract-model.md](../../evidence/contract-model.md), [contract-model-v7.md](../../evidence/contract-model-v7.md),
   [contract-refinement.md](../../evidence/contract-refinement.md),
   [contract-refinement-v4.md](../../evidence/contract-refinement-v4.md)), plus 45 artifacts via
-  [hack/verify-evidence-repro.sh](../../hack/verify-evidence-repro.sh).
+  [hack/verify-evidence-repro.sh](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/hack/verify-evidence-repro.sh).
 - **Data structures and algorithms:** Chapter 4; `pkg/directory`, `pkg/lease`, `pkg/placement/window.go`, `pkg/scoring`, `pkg/gang`,
   `pkg/ledger`, `pkg/reconcile/cusum.go`, `pkg/topology`, and `pkg/scheduling`; active subset only, with guards and probes in
   [scale-10k.md](../../evidence/scale-10k.md).
@@ -167,8 +167,8 @@ Status applies to the active claim, not to the archive plan. The six dimensions 
     assumptions; G-26 stays in-progress and no HA or security-certification claim is made.
 12. **Is the reproduction story credible?** Yes for the deterministic local subset, with stated exclusions. New artifacts are
     pre-registered, repeated byte-identically, SHA-256 pinned, and carry clean `artifactmeta/v1` sidecars;
-    [hack/verify-evidence-repro.sh](../../hack/verify-evidence-repro.sh) reproduces 45 deterministic artifacts, and provenance tests guard
-    status and index claims ([experiments/README.md](../../experiments/README.md), [experiment-methodology.md](experiment-methodology.md)).
+    [hack/verify-evidence-repro.sh](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/hack/verify-evidence-repro.sh) reproduces 45 deterministic artifacts, and provenance tests guard
+    status and index claims ([experiments/README.md](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/experiments/README.md), [experiment-methodology.md](experiment-methodology.md)).
     Timing, live-cluster, and host-measurement runs are excluded from byte comparison; historical missing sidecars are allowlisted, and
     durable DRA/observability raw logs remain open under G-101. Reproducing a local synthetic artifact is not reproducing a fleet result.
 13. **What is still not landed?** Missing or unclosed items include the full archive scope (GVD row-level view, four-dimensional
@@ -258,8 +258,8 @@ available cluster/GPU environment, so planning should not assume these runs will
   [controller-reset-faults.md](../../evidence/controller-reset-faults.md),
   [two-phase-local-flow.md](../../evidence/two-phase-local-flow.md), [lifecycle-evidence.md](../../evidence/lifecycle-evidence.md),
   [comparison-matrix.md](../../evidence/comparison-matrix.md), [scale-10k.md](../../evidence/scale-10k.md).
-- **45-artifact reproduction:** [experiments/README.md](../../experiments/README.md),
-  [hack/verify-evidence-repro.sh](../../hack/verify-evidence-repro.sh), [experiment-methodology.md](experiment-methodology.md).
+- **45-artifact reproduction:** [experiments/README.md](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/experiments/README.md),
+  [hack/verify-evidence-repro.sh](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/hack/verify-evidence-repro.sh), [experiment-methodology.md](experiment-methodology.md).
 - **Archive plan reference:** `gpu-sched-helper` at `r84-partition-readability@6e7bbd63`; see
   [thesis-alignment-2026-12.md](thesis-alignment-2026-12.md) §1–2 and §8–9. No archive result is active evidence.
 

@@ -212,7 +212,7 @@ Selected measured trade-offs and negative results (keep them beside the positive
 | [ledger-wiring](../../evidence/ledger-wiring.md) | Retired endpoint metric equal (0.839 pp tight) | New active-occupancy deviation worse for ledger: 10.714 vs 5.681 pp FIFO; hypothesis not supported | Opt-in library, not default path; no fairness claim |
 | [binding-freshness](../../evidence/binding-freshness.md) / [slice-accounting](../../evidence/slice-accounting.md) | Strict activation rejects 1,440/1,440 stale/shortfall/infeasible attempts; measured-slice accounting rejects unsafe fit cells | Activation freshness costs 696/1,440 deadline misses; hidden slice remains 12/12 fail-open without the opt-in channel/fields | Synthetic single-card profiles; no real telemetry |
 
-The full negative ledger is [negative-results.md](negative-results.md). Experiment classes and reproduction rules are in [experiments/README.md](../../experiments/README.md) and [evidence/README.md](../../evidence/README.md).
+The full negative ledger is [negative-results.md](negative-results.md). Experiment classes and reproduction rules are in [experiments/README.md](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/experiments/README.md) and [evidence/README.md](../../evidence/README.md).
 
 ## 8. Contract and formal boundary
 

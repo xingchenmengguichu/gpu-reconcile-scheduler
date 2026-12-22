@@ -146,6 +146,7 @@ gaps appear first; done-gap details follow in ID order.
 ### Open, in-progress, and owner-blocked gaps
 
 <a id="g-100-details"></a>
+
 #### G-100 details
 
 - **Evidence:** `test/e2e/kind/eviction.sh`; `experiments/eviction-smoke/*`;
@@ -181,6 +182,7 @@ real API server/cluster), which does not close these boundaries, so G-100 stays 
 - **Acceptance:** Tests/ADR for each chosen boundary
 
 <a id="g-101-details"></a>
+
 #### G-101 details
 
 - **Evidence:** `evidence/dra-conformance.md`; `evidence/dense-*`;
@@ -219,6 +221,7 @@ artifacts. Durable raw-log storage and retroactive metadata remain open, so G-10
 - **Acceptance:** Refreshed evidence files with hashes/provenance tests passing
 
 <a id="g-105-details"></a>
+
 #### G-105 details
 
 - **Evidence:** `pkg/runtimeconfig/store.go`; `pkg/runtimeconfig/persist.go`;
@@ -254,6 +257,7 @@ rotation/SSO, full-per-user RBAC, or tamper-evident audit change, so G-105 stays
 retain documented single-writer boundary
 
 <a id="g-26-details"></a>
+
 #### G-26 details
 
 - **Evidence:** `pkg/lease/journal.go`; `backends/etcd/*`;
@@ -306,6 +310,7 @@ overwrite a new leader under a real linearizable storage primitive; no HA claim 
 then
 
 <a id="g-106-details"></a>
+
 #### G-106 details
 
 - **Evidence:** `docs/architecture/end-to-end-flow.md`;
@@ -402,6 +407,7 @@ integration, or owner-gated environment evidence, so G-106 remains `in-progress`
 cluster/GPU/HA/email external send claim
 
 <a id="g-04-details"></a>
+
 #### G-04 details
 
 - **Evidence:** [Design review](../architecture/design-review.md);
@@ -413,6 +419,7 @@ cluster/context/window and perform the run; no cluster writes
 write log
 
 <a id="g-05-details"></a>
+
 #### G-05 details
 
 - **Evidence:** [DRA conformance](../../evidence/dra-conformance.md); `pkg/dra` fake
@@ -423,6 +430,7 @@ real GPU backend identity is a prerequisite; owner must approve and run
 bundle
 
 <a id="g-06-details"></a>
+
 #### G-06 details
 
 - **Evidence:** `experiments/upstream-comparison/`; `manifest.schema.json`;
@@ -433,6 +441,7 @@ empty until a manifest and raw bundle exist; owner must approve and run the comp
 logs, manifest passing schema
 
 <a id="g-07-details"></a>
+
 #### G-07 details
 
 - **Evidence:** `VERSION` 0.0.7; v0.0.7 GitHub Release published without registry push;
@@ -449,6 +458,7 @@ owner
 existing and future release SBOMs/signatures verified
 
 <a id="g-16-details"></a>
+
 #### G-16 details
 
 - **Evidence:** `pkg/telemetry`; collector fixture e2e;
@@ -459,6 +469,7 @@ collection
 - **Acceptance:** Owner-approved real telemetry run; evidence page
 
 <a id="g-30-details"></a>
+
 #### G-30 details
 
 - **Evidence:** `plugins/kube-scheduler/`; `plugins/dra-driver/`; design review
@@ -473,6 +484,7 @@ device assertion
 ### Done gaps
 
 <a id="g-01-details"></a>
+
 #### G-01 details
 
 - **Evidence:** `plugins/kube-scheduler/plugin.go`; `convert.go`; `cardsource.go`;
@@ -488,6 +500,7 @@ conversion, PreFilter validation/cache, snapshot refresh/duplicates,
 stale/no-source/DRA, lifecycle, pending overlay, rollback, bind failure, normalize
 
 <a id="g-02-details"></a>
+
 #### G-02 details
 
 - **Evidence:** `pkg/lease/journal.go`; `pkg/lease/lock.go`;
@@ -507,6 +520,7 @@ cover same-host writers; `pkg/admission` tests and local smoke cover `serve`; se
 hosts remain unsupported
 
 <a id="g-03-details"></a>
+
 #### G-03 details
 
 - **Evidence:** Four microbenchmarks; dense 5,000/80;
@@ -521,6 +535,7 @@ failures at both cells, 500 samples and H2 bounds for gate/scored; latency files
 Go/OS/CPU
 
 <a id="g-08-details"></a>
+
 #### G-08 details
 
 - **Evidence:** [quota boundary](../architecture/quota-boundary.md);
@@ -533,6 +548,7 @@ controller/CRD/webhook is implemented
 `TestQuotaAdmittedReachesDeviceGate`
 
 <a id="g-09-details"></a>
+
 #### G-09 details
 
 - **Evidence:** `internal/cli/audit.go`; `pkg/audit`; `pkg/ledger/service.go`;
@@ -546,6 +562,7 @@ pins 120 rows, hashes, H1 negative result, equal completion, and tight deadline 
 1290
 
 <a id="g-10-details"></a>
+
 #### G-10 details
 
 - **Evidence:** `scanner_enobufs` in this environment;
@@ -558,6 +575,7 @@ External scan completion/certification is tracked in G-33
 certification claim
 
 <a id="g-11-details"></a>
+
 #### G-11 details
 
 - **Evidence:** [CI](../operations/ci.md);
@@ -575,6 +593,7 @@ owner approves required contexts; live rulesets match repository files (verified
 2026-12-17)
 
 <a id="g-12-details"></a>
+
 #### G-12 details
 
 - **Evidence:** README/ROADMAP/design-review/collector rows;
@@ -586,6 +605,7 @@ trust/reclaim rows; monthly scorecard/gap-register review added to maintenance
 stale-surface items corrected or explicitly deferred
 
 <a id="g-13-details"></a>
+
 #### G-13 details
 
 - **Evidence:** `pkg/lease/journal.go`; `pkg/execute/restore.go`;
@@ -602,6 +622,7 @@ distributed fencing; the foreground single-writer reclaim loop is covered by G-2
 the admission-serving API is G-37.
 
 <a id="g-14-details"></a>
+
 #### G-14 details
 
 - **Evidence:** `pkg/preempt/transaction.go`; `pkg/preempt/transaction_test.go`;
@@ -615,6 +636,7 @@ local HTTP `policy/v1` Eviction client adapter was added later under G-100 with
 `...PartialEvictionRollsBack`, `...BindFailureRollsBack`
 
 <a id="g-15-details"></a>
+
 #### G-15 details
 
 - **Evidence:** This page and [assessment](../architecture/assessment-2026-12.md)
@@ -622,6 +644,7 @@ local HTTP `policy/v1` Eviction client adapter was added later under G-100 with
 - **Acceptance:** Both pages exist, are linked, and a refresh is scheduled
 
 <a id="g-17-details"></a>
+
 #### G-17 details
 
 - **Evidence:** `pkg/scoring/scoring.go:32-41`; assessment F-01
@@ -629,6 +652,7 @@ local HTTP `policy/v1` Eviction client adapter was added later under G-100 with
 - **Acceptance:** Insufficient-memory card scores 0; exact-fit boundary scores above 0
 
 <a id="g-18-details"></a>
+
 #### G-18 details
 
 - **Evidence:** `pkg/gang/gang.go:172-203`; assessment F-02
@@ -637,6 +661,7 @@ local HTTP `policy/v1` Eviction client adapter was added later under G-100 with
 - **Acceptance:** `Reserve` rejects a stale card; `ReserveWithGate` behavior unchanged
 
 <a id="g-19-details"></a>
+
 #### G-19 details
 
 - **Evidence:** `plugins/dra-driver/internal/driver/publisher.go`; `server.go`;
@@ -649,6 +674,7 @@ slice agree; `TestPrepareRollsBack*` leave no claim or spec;
 `TestUnprepareKeepsClaimWhenCDIRemovalFails` proves ordering
 
 <a id="g-20-details"></a>
+
 #### G-20 details
 
 - **Evidence:** `pkg/extender/standard.go`; assessment F-06
@@ -662,6 +688,7 @@ through as unmanaged (same behavior in the standard extender and tagged adapter;
 `TestExtenderPodPassesThroughResourceClaims`
 
 <a id="g-21-details"></a>
+
 #### G-21 details
 
 - **Evidence:** `deploy/helm/gpu-reconcile-scheduler/templates/deployment.yaml`;
@@ -674,6 +701,7 @@ default/config/extraArgs/admin/snapshotDir/snapshotPath/collector/ServiceMonitor
 fixtures; `helm lint` passes
 
 <a id="g-22-details"></a>
+
 #### G-22 details
 
 - **Evidence:** `test/e2e/kind/run.sh:57-78`; assessment F-04
@@ -681,6 +709,7 @@ fixtures; `helm lint` passes
 - **Acceptance:** Local run passed with a unique cluster; no default-context access
 
 <a id="g-23-details"></a>
+
 #### G-23 details
 
 - **Evidence:** `pkg/telemetry/declared.go`; `internal/cli/telemetry.go`;
@@ -693,6 +722,7 @@ requires `-node` on push
 `TestTelemetryCollectAcceptsMatchingPushNode`
 
 <a id="g-24-details"></a>
+
 #### G-24 details
 
 - **Evidence:** `deploy/prometheus/rules.yaml`; `deploy/dashboards/operations.json`;
@@ -704,6 +734,7 @@ to match `docs/operations/metrics.md` and the registry publishers; charts emit
 `TestRulesAndDashboardsReferenceShippedMetrics`, `hack/verify-chart.sh`
 
 <a id="g-25-details"></a>
+
 #### G-25 details
 
 - **Evidence:** `pkg/execute/idle.go`; `pkg/execute/idle_test.go`; thesis alignment
@@ -717,6 +748,7 @@ expiry, and expires through the lease claim with capacity return; fixed
 `...RejectsInvalidInput`
 
 <a id="g-27-details"></a>
+
 #### G-27 details
 
 - **Evidence:** `pkg/execute/loop.go`; `pkg/execute/service.go`;
@@ -733,6 +765,7 @@ leader election/fencing
 daemon/HA claim
 
 <a id="g-28-details"></a>
+
 #### G-28 details
 
 - **Evidence:** `pkg/lease/journal.go`; `docs/architecture/persistence-ha.md`;
@@ -745,6 +778,7 @@ journal; automatic retention scheduling is wired through G-36
 removal, boundary, reopen sequence, epoch preservation, and negative cutoff
 
 <a id="g-29-details"></a>
+
 #### G-29 details
 
 - **Evidence:** `docs/architecture/prefilter-boundary.md`;
@@ -760,6 +794,7 @@ under G-16, and real cluster conformance under G-30
 cross-referenced to G-16
 
 <a id="g-31-details"></a>
+
 #### G-31 details
 
 - **Evidence:** `docs/architecture/assessment-2026-12.md`;
@@ -771,6 +806,7 @@ multi-leg implementation/evidence is claimed
 archive-only with no migration approved
 
 <a id="g-32-details"></a>
+
 #### G-32 details
 
 - **Evidence:** `docs/research/README.md`;
@@ -781,6 +817,7 @@ active evidence; revisit only with a new owner-approved migration and source re-
 - **Acceptance:** Owner decision recorded in thesis-alignment §9; no migration approved
 
 <a id="g-33-details"></a>
+
 #### G-33 details
 
 - **Evidence:** `docs/security/scan-limitations.md`; Mimosa `scanner_enobufs`; local
@@ -794,6 +831,7 @@ scan or security certification is claimed
 `docs/security/scan-limitations.md` with local scan results and boundary
 
 <a id="g-34-details"></a>
+
 #### G-34 details
 
 - **Evidence:** `pkg/ledger/ledger.go`; `pkg/ledger/ledger_test.go`;
@@ -805,6 +843,7 @@ math-model documents that untrusted callers validate first
 `TestValidateTargetsRejectsInvalidShares`
 
 <a id="g-35-details"></a>
+
 #### G-35 details
 
 - **Evidence:** `pkg/lease/journal.go`; `pkg/lease/lock.go`; `pkg/lease/lock_unix.go`
@@ -821,6 +860,7 @@ overcommit), `TestStoreSaveRejectsStaleRevision` (no stale overwrite),
 `TestOpenStoreAcceptsLegacyJournalWithoutRevision`
 
 <a id="g-36-details"></a>
+
 #### G-36 details
 
 - **Evidence:** `pkg/execute/service.go`; `internal/cli/recover.go`;
@@ -836,6 +876,7 @@ rejects negative retention; `TestRecoverCommandWatchFlagValidation` rejects inva
 combinations
 
 <a id="g-37-details"></a>
+
 #### G-37 details
 
 - **Evidence:** `pkg/lease/journal.go`; `pkg/admission/handler.go`;
@@ -855,6 +896,7 @@ events (G-44), real cluster validation, or device enforcement
 `hack/verify-chart.sh` admission fixtures
 
 <a id="g-38-details"></a>
+
 #### G-38 details
 
 - **Evidence:** `pkg/admission/cards.go`; `pkg/admission/handler.go`;
@@ -870,6 +912,7 @@ snapshot source
 `TestAdmissionConcurrentCapacityUsesAtomicCheck`; local smoke uses a snapshot
 
 <a id="g-39-details"></a>
+
 #### G-39 details
 
 - **Evidence:** `pkg/lease/journal.go`; `pkg/admission/handler.go`;
@@ -883,6 +926,7 @@ long-running clients must heartbeat
 `TestServerMaintainZeroIdleDisablesReclaim`
 
 <a id="g-40-details"></a>
+
 #### G-40 details
 
 - **Evidence:** `pkg/admission/server.go`; `pkg/lease/journal.go`;
@@ -898,6 +942,7 @@ longer reports failure
 `TestStoreReserveActivateUnreserveAndHeartbeat`
 
 <a id="g-41-details"></a>
+
 #### G-41 details
 
 - **Evidence:** `deploy/helm/gpu-reconcile-scheduler`;
@@ -911,6 +956,7 @@ verification commands
 path/auth failures, snapshot path/dir, existingClaim, monitoring)
 
 <a id="g-42-details"></a>
+
 #### G-42 details
 
 - **Evidence:** `pkg/admission/handler.go`;
@@ -924,6 +970,7 @@ rules; metrics/alerting/runbook updated; ServiceMonitor job labels align by comp
 `hack/verify-chart.sh` admission monitoring fixture
 
 <a id="g-43-details"></a>
+
 #### G-43 details
 
 - **Evidence:** `pkg/admission/callers.go`; `pkg/admission/client`;
@@ -933,8 +980,7 @@ rules; metrics/alerting/runbook updated; ServiceMonitor job labels align by comp
 caller ownership; persisted `request_id` idempotent admit/reserve replay with
 conflict/forbidden checks; Go admission HTTP client; optional kube-scheduler adapter
 remote lease delegation ( `Reserve` → `/reserve`, `PreBind` → `/activate`, `Unreserve`
-/failed bind→ `/abort`, completion by the workload client); `serve -auth-config`; RFC
-0002. Single-writer only; device enforcement remains G-30
+/failed bind→ `/abort`, completion by the workload client); `serve -auth-config`; RFC 0002. Single-writer only; device enforcement remains G-30
 - **Acceptance:** `TestStoreAdmitWithOptionsReplaysRequestID`,
 `TestStoreCallerOwnershipOnTransitions`, `TestStoreConcurrentIdempotentAdmit`,
 `TestAdmissionCallerIdentityTenantAndOwnership`, `TestAdmissionRequestIDIdempotency`,
@@ -944,6 +990,7 @@ remote lease delegation ( `Reserve` → `/reserve`, `PreBind` → `/activate`, `
 `TestAdapterRemoteReserveIsIdempotentWithinCycle`, local `serve` replay smoke
 
 <a id="g-44-details"></a>
+
 #### G-44 details
 
 - **Evidence:** `pkg/admission/audit.go`; `internal/cli/serve.go`;
@@ -963,6 +1010,7 @@ G-46/G-59
 `hack/verify-chart.sh` audit/retention fixtures
 
 <a id="g-45-details"></a>
+
 #### G-45 details
 
 - **Evidence:** `deploy/kustomize/admission`; `deploy/kustomize/overlay/dev-admission`
@@ -976,6 +1024,7 @@ or production image claim
 `Kustomize render fixtures`; link checks
 
 <a id="g-46-details"></a>
+
 #### G-46 details
 
 - **Evidence:** `pkg/admission/audit.go`; `pkg/admission/sync_unix.go`;
@@ -997,6 +1046,7 @@ size-based only
 rotation
 
 <a id="g-47-details"></a>
+
 #### G-47 details
 
 - **Evidence:** `pkg/admission/backup.go`; `internal/cli/backup.go`;
@@ -1016,6 +1066,7 @@ Requires the writer to be stopped (probe detects concurrent transactions, not an
 `TestTryLockWriterDetectsBusyAndReleases`, CLI backup tests, local smoke backup/restore
 
 <a id="g-48-details"></a>
+
 #### G-48 details
 
 - **Evidence:**
@@ -1032,6 +1083,7 @@ fixtures. Defaults remain shared-token/HTTP unless configured; no HA
 link checks
 
 <a id="g-49-details"></a>
+
 #### G-49 details
 
 - **Evidence:** `pkg/model/types.go`; `pkg/lease/journal.go`; `pkg/lease/lease.go`;
@@ -1052,6 +1104,7 @@ transition per lease only
 complete replay
 
 <a id="g-50-details"></a>
+
 #### G-50 details
 
 - **Evidence:** `internal/cli/extender.go`; `pkg/extender/server.go`;
@@ -1069,6 +1122,7 @@ or default-on TLS claim
 admin-TLS/collector-CA fixtures, link checks
 
 <a id="g-51-details"></a>
+
 #### G-51 details
 
 - **Evidence:** `pkg/admission/handler.go`; `pkg/admission/client/client.go`;
@@ -1086,6 +1140,7 @@ automatic reassignment; admin compatibility path remains broad by design
 , `TestStoreCallerOwnershipOnTransitions`
 
 <a id="g-52-details"></a>
+
 #### G-52 details
 
 - **Evidence:** `plugins/kube-scheduler/convert.go`; `pkg/extender/standard.go`;
@@ -1104,6 +1159,7 @@ enforcement is claimed
 `TestExtenderPodQuantityFormsMatchKubernetes`, `TestFilterStaleGaugeUsesGateAge`
 
 <a id="g-53-details"></a>
+
 #### G-53 details
 
 - **Evidence:** `pkg/extender/admin.go`; `pkg/extender/server.go`;
@@ -1122,6 +1178,7 @@ claim
 ingest-token/ServiceMonitor CA fixtures
 
 <a id="g-54-details"></a>
+
 #### G-54 details
 
 - **Evidence:** `pkg/lease/journal.go`; `pkg/lease/tombstone.go`;
@@ -1141,6 +1198,7 @@ After pruning, an old id is no longer protected; tombstones cover create routes 
 `TestBackupRestorePreservesCompactedRequestTombstone`
 
 <a id="g-55-details"></a>
+
 #### G-55 details
 
 - **Evidence:** `pkg/lease/journal.go`; `pkg/lease/lock.go`; `pkg/admission/audit.go`
@@ -1163,6 +1221,7 @@ adds bounded operation timeouts
 `TestAdmissionReadyEndpointReturns503WhenJournalCorrupt`
 
 <a id="g-56-details"></a>
+
 #### G-56 details
 
 - **Evidence:** `pkg/lease/journal.go`; `pkg/admission/{handler,server}.go`;
@@ -1185,6 +1244,7 @@ CLI/chart/kustomize flags. Store default timeout remains 0; readiness has its se
 `TestServeRejectsInvalidFlags`, chart/kustomize fixtures
 
 <a id="g-57-details"></a>
+
 #### G-57 details
 
 - **Evidence:** `plugins/kube-scheduler/plugin.go`;
@@ -1203,6 +1263,7 @@ watcher, or real-cluster/device enforcement
 `TestAdapterUsesRemoteAdmissionLifecycle`
 
 <a id="g-58-details"></a>
+
 #### G-58 details
 
 - **Evidence:** `experiments/upstream-comparison/validate.go`;
@@ -1225,6 +1286,7 @@ claim
 `TestUpstreamResultTableStaysEmpty`
 
 <a id="g-59-details"></a>
+
 #### G-59 details
 
 - **Evidence:** `pkg/admission/audit.go`; `pkg/admission/backup.go`;
@@ -1246,6 +1308,7 @@ tamper; chart fixtures. Compression is not encryption, tamper-evidence, or uploa
 `hack/verify-chart.sh` compression fixtures
 
 <a id="g-60-details"></a>
+
 #### G-60 details
 
 - **Evidence:**
@@ -1266,6 +1329,7 @@ upstream claim
 `TestEvidenceDataPinned`, `evidence/admission-load.md` reproduce commands
 
 <a id="g-61-details"></a>
+
 #### G-61 details
 
 - **Evidence:** `pkg/execute/{restore,service}.go`; `pkg/lease/{lease,journal}.go`;
@@ -1287,6 +1351,7 @@ OpenStore/Journal fail closed on. Single-writer only; no HA
 `TestRestoreBackupRejectsExistingMarker`, `TestRestoreBackupRollsBackOnInstallFailure`
 
 <a id="g-62-details"></a>
+
 #### G-62 details
 
 - **Evidence:** `pkg/admission/audit.go`; `pkg/admission/backup.go`;
@@ -1305,6 +1370,7 @@ not encryption/tamper-evidence
 `TestAdmissionCreateReplayChecksOperationAndMetadata`
 
 <a id="g-63-details"></a>
+
 #### G-63 details
 
 - **Evidence:** `plugins/kube-scheduler/{admission,plugin,convert}.go`;
@@ -1325,6 +1391,7 @@ enforcement claim
 `TestLocalUnreserveRetainsStateWhenLeaseCannotBeAborted`
 
 <a id="g-64-details"></a>
+
 #### G-64 details
 
 - **Evidence:** `plugins/dra-driver/internal/driver/{server,publisher}.go`;
@@ -1346,6 +1413,7 @@ DRA fixture only; no real-cluster/device enforcement claim
 `TestReserveRejectsPlacementNodeMismatch`
 
 <a id="g-65-details"></a>
+
 #### G-65 details
 
 - **Evidence:** `deploy/helm/gpu-reconcile-scheduler/templates/prometheusrule.yaml`;
@@ -1369,6 +1437,7 @@ evidence or security certification claim
 recording-rule fixtures
 
 <a id="g-66-details"></a>
+
 #### G-66 details
 
 - **Evidence:** `plugins/kube-scheduler/go.mod`; `plugins/dra-driver/go.mod`;
@@ -1387,6 +1456,7 @@ G-30; no real-cluster/GPU claim
 `docs/operations/ci.md`
 
 <a id="g-67-details"></a>
+
 #### G-67 details
 
 - **Evidence:** `deploy/observability/docker-compose.yaml`;
@@ -1405,6 +1475,7 @@ production/SLA/HA claim
 [evidence page](../../evidence/observability-live.md); static guards remain
 
 <a id="g-68-details"></a>
+
 #### G-68 details
 
 - **Evidence:** `pkg/model/types.go`; `pkg/telemetry/{telemetry,declared}.go`;
@@ -1425,6 +1496,7 @@ Local boundary tests only; no production claim
 `TestTelemetryCollectValidatesPushBeforeWritingOutput`
 
 <a id="g-69-details"></a>
+
 #### G-69 details
 
 - **Evidence:** `pkg/preempt/{preempt,transaction}.go`; `pkg/gang/gang.go`;
@@ -1442,6 +1514,7 @@ fixtures only
 `TestRestoreCardSaturatesExtremeVictims`
 
 <a id="g-70-details"></a>
+
 #### G-70 details
 
 - **Evidence:**
@@ -1462,6 +1535,7 @@ claim
 `TestPublisherDetectsAttributeAndOrderChanges`, `TestSliceEqualComparesDeviceContents`
 
 <a id="g-71-details"></a>
+
 #### G-71 details
 
 - **Evidence:** `pkg/admission/{server,backup,restore}.go`; admission tests
@@ -1477,6 +1551,7 @@ installation. Single-writer filesystem scope only; no HA claim
 `TestRestoreBackupRejectsCollidingTargets`
 
 <a id="g-72-details"></a>
+
 #### G-72 details
 
 - **Evidence:** `plugins/kube-scheduler/{plugin.go,admission_test.go}`; `.dockerignore`
@@ -1492,6 +1567,7 @@ finding cell refreshed. Tagged adapter tests only; no real-cluster claim
 `hack/verify-chart.sh`; `ci/plugin module`
 
 <a id="g-73-details"></a>
+
 #### G-73 details
 
 - **Evidence:** `pkg/dra/dra.go`; `pkg/dra/replay_invariants_test.go`
@@ -1502,6 +1578,7 @@ fixture only; no real-cluster/device claim
 `TestReplacePoolRejectsNodeChange`
 
 <a id="g-74-details"></a>
+
 #### G-74 details
 
 - **Evidence:** `pkg/config/config.go`; `pkg/admission/callers.go`;
@@ -1515,6 +1592,7 @@ and score_cards validates memory split/form
 `TestScoreCardsValid`
 
 <a id="g-75-details"></a>
+
 #### G-75 details
 
 - **Evidence:** `pkg/telemetry/{parse,telemetry,fsync}.go`; `internal/cli/telemetry.go`
@@ -1531,6 +1609,7 @@ samples. Synthetic telemetry only
 `TestStandardCatalogDoesNotFreezeFutureStaleness`
 
 <a id="g-76-details"></a>
+
 #### G-76 details
 
 - **Evidence:** `pkg/audit/audit.go`; `pkg/directory/directory.go`;
@@ -1552,6 +1631,7 @@ synthetic tests only
 `TestVerifyBackupRejectsOversizedAuditCountBeforeAllocation`
 
 <a id="g-77-details"></a>
+
 #### G-77 details
 
 - **Evidence:** `pkg/admission/client/client.go`;
@@ -1567,6 +1647,7 @@ comparison
 `TestAdmissionRejectsOversizedIdentifiers`, TestStoreAdmitWithOptionsReplaysRequestID
 
 <a id="g-78-details"></a>
+
 #### G-78 details
 
 - **Evidence:** `plugins/kube-scheduler/{plugin,convert}.go`;
@@ -1580,6 +1661,7 @@ Tagged/standard tests only
 `TestExtenderPodSidecarAndOverheadMatchKubernetes`
 
 <a id="g-79-details"></a>
+
 #### G-79 details
 
 - **Evidence:**
@@ -1606,6 +1688,7 @@ live-cluster/stack claim
 `hack/verify-chart-version.sh`
 
 <a id="g-80-details"></a>
+
 #### G-80 details
 
 - **Evidence:** `plugins/dra-driver/cmd/dra-driver/main.go`;
@@ -1627,6 +1710,7 @@ Synthetic kind only
 `TestPublisherPreparedStateFailClosedCases`, `test/e2e/dra/run.sh`
 
 <a id="g-81-details"></a>
+
 #### G-81 details
 
 - **Evidence:** `pkg/preempt/transaction.go`; `pkg/execute/{execute,idle}.go`;
@@ -1645,6 +1729,7 @@ timestamps stay strictly monotonic
 `TestTakeoverCommitUncertainAdoptsEpoch`
 
 <a id="g-82-details"></a>
+
 #### G-82 details
 
 - **Evidence:** `internal/cli/paths.go`;
@@ -1661,6 +1746,7 @@ bind/reserve, restore, and plugin reserve. Local/static validation only
 `TestPluginReserveRejectsPlacementNodeMismatch`, `hack/verify-chart.sh`
 
 <a id="g-83-details"></a>
+
 #### G-83 details
 
 - **Evidence:** `pkg/admission/{audit,backup,restore}.go`; `internal/cli/serve.go`;
@@ -1677,6 +1763,7 @@ duplicates. Local filesystem scope only
 `TestServeRejectsInvalidFlags`
 
 <a id="g-84-details"></a>
+
 #### G-84 details
 
 - **Evidence:** `pkg/admission/{handler,callers}.go`; `pkg/lease/journal.go`; tests
@@ -1688,6 +1775,7 @@ caller-before-payload ordering. Local HTTP/loopback only
 `TestAdmissionRequestIDIdempotency`, `TestNewHandlerRejectsInvalidCallerConfig`
 
 <a id="g-85-details"></a>
+
 #### G-85 details
 
 - **Evidence:** `pkg/lease/lease.go`; `pkg/execute/{execute,idle}.go`;
@@ -1705,6 +1793,7 @@ so rollbacks leave no reclaimed/evict artifacts. Synthetic fixtures only
 `TestExecutePreemptionPartialEvictionRollsBack`
 
 <a id="g-86-details"></a>
+
 #### G-86 details
 
 - **Evidence:** `pkg/trust/trust.go`; `pkg/lease/{journal,lease}.go`; tests
@@ -1718,6 +1807,7 @@ journal scope
 `TestManagerRejectsPodsThatWouldCorruptRestore`
 
 <a id="g-87-details"></a>
+
 #### G-87 details
 
 - **Evidence:** `pkg/replay/replay.go`; `pkg/scenarios`;
@@ -1735,6 +1825,7 @@ claim removed. Synthetic simulation only
 `TestDenseExactValues`, `TestFrozenCriteria`
 
 <a id="g-88-details"></a>
+
 #### G-88 details
 
 - **Evidence:** `experiments/upstream-comparison/validate.go`;
@@ -1751,6 +1842,7 @@ stale-window claim. Offline validation only
 `TestAdmissionRestartInvariants`
 
 <a id="g-89-details"></a>
+
 #### G-89 details
 
 - **Evidence:** `internal/cli/{serve,recover,extender,exporter}.go`;
@@ -1765,6 +1857,7 @@ values while preserving single-object strictness. Local input validation only
 `TestLoadInventoryRejectsUnknownFieldsAndTrailingValues`
 
 <a id="g-90-details"></a>
+
 #### G-90 details
 
 - **Evidence:** `plugins/dra-driver/cmd/dra-driver/{main,prepare}.go`;
@@ -1781,6 +1874,7 @@ fixtures only; real GPU/DRA remains G-05/G-30
 `TestPrepareHostDirs`, kind DRA single/two-node and collector e2e in CI
 
 <a id="g-91-details"></a>
+
 #### G-91 details
 
 - **Evidence:** `.github/workflows/{release,dra-e2e}.yml`;
@@ -1796,6 +1890,7 @@ registry claim
 `hack/verify-chart.sh`, `TestPrepareHostDirs`
 
 <a id="g-92-details"></a>
+
 #### G-92 details
 
 - **Evidence:** `experiments/{dense-capacity,dense-sensitivity}/main_test.go`;
@@ -1808,6 +1903,7 @@ fairness lines pinned as n/a/0.05pp. Static committed-data pins only
 `TestDenseExactValues`
 
 <a id="g-93-details"></a>
+
 #### G-93 details
 
 - **Evidence:** `pkg/execute/execute.go`; `pkg/preempt/transaction.go`;
@@ -1831,6 +1927,7 @@ ring buffer with benchmark; model docs corrected. G-26 and HA remain open
 `TestRecorderRingPreservesChronologicalDropOldest`; `go test -race` on touched packages
 
 <a id="g-94-details"></a>
+
 #### G-94 details
 
 - **Evidence:** `plugins/kube-scheduler/{admission,plugin}.go`;
@@ -1847,6 +1944,7 @@ visibility is per process. No real-cluster conformance claim
 `TestRunRejectsUnknownAndTrailingJSON`, tagged plugin tests
 
 <a id="g-95-details"></a>
+
 #### G-95 details
 
 - **Evidence:**
@@ -1866,6 +1964,7 @@ Negative result retained; no threshold silently changed
 `TestPercentilesUseRoundedIndex`
 
 <a id="g-96-details"></a>
+
 #### G-96 details
 
 - **Evidence:** `.github/workflows/*`; `.github/dependabot.yml`;
@@ -1887,6 +1986,7 @@ remains owner-gated G-07
 [observability-live evidence](../../evidence/observability-live.md)
 
 <a id="g-97-details"></a>
+
 #### G-97 details
 
 - **Evidence:** `.github/workflows/*`; `hack/verify-action-pins.sh`;
@@ -1905,6 +2005,7 @@ single-platform; no secure-supply-chain certification or registry push claim
 digests; release environment approval recorded
 
 <a id="g-98-details"></a>
+
 #### G-98 details
 
 - **Evidence:** `pkg/gang/*`; `pkg/ledger/*`; `pkg/execute/idle.go`; `pkg/trust/*`;
@@ -1920,6 +2021,7 @@ feature and makes no cluster/HA claim
 - **Acceptance:** ADR 0005 accepted plus traceability/test links
 
 <a id="g-99-details"></a>
+
 #### G-99 details
 
 - **Evidence:** `plugins/partition/README.md`; `hack/build-images.sh`;
@@ -1932,6 +2034,7 @@ SBOM/signing path, and archive expectations); no runtime or device-enforcement c
 - **Acceptance:** ADR 0005 accepted plus release-list/check and README boundary tests
 
 <a id="g-102-details"></a>
+
 #### G-102 details
 
 - **Evidence:** `pkg/cardownership/*`; `pkg/dra/{mapping,ownership,strict_json}.go`;
@@ -1954,6 +2057,7 @@ prepared-claim fail-closed, admission/extender/adapter ownership tests and legac
 no-policy parity
 
 <a id="g-103-details"></a>
+
 #### G-103 details
 
 - **Evidence:** `pkg/admission/{handler.go,client/client.go}`;
@@ -1971,6 +2075,7 @@ cross-replica and restart hydration, activation/terminal removal, TTL failure, d
 and cache concurrency tests
 
 <a id="g-104-details"></a>
+
 #### G-104 details
 
 - **Evidence:** `pkg/feasibility/feasibility.go`; `pkg/scoring/scoring.go`;
@@ -2241,7 +2346,7 @@ and evidence page); strict upstream raw-log contract/scorer with fixture tests (
 named-caller disclosure minimization (same 403 for unknown/foreign leases, no lease ID
 in duplicate-pod conflicts), documented shared-token admin semantics, and content-digest
 extender catalog cache (#160); pre-registered admission restart-cutover loopback harness
-+ two recorded runs/evidence page (#161). G-26, G-67, and owner-gated
+plus two recorded runs/evidence page (#161). G-26, G-67, and owner-gated
 G-04–G-07/G-11/G-16/G-30–G-33 remain open/unchanged.
 
 ### Audit hardening round 2: input/telemetry, core integrity, admission bounds, DRA core and adapter capacity
