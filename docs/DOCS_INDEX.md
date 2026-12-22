@@ -1,6 +1,6 @@
 # Documentation index
 
-> Status: maintained index; last updated 2026-12-21.
+> Status: maintained index; last updated 2026-12-22.
 >
 > This index lists every Markdown document under `docs/`, `evidence/`, and `experiments/` with a relative link for published docs and evidence pages. Experiment READMEs are listed by repository path (experiments are excluded from the MkDocs site). Use [README.md](../README.md) for the project overview and [getting started](getting-started/quickstart.md) for the first run.
 
@@ -37,12 +37,14 @@
 - [`docs/adr/0021-strict-enforcement-production-integration.md`](adr/0021-strict-enforcement-production-integration.md)
 - [`docs/adr/0022-local-ha-provider-profile-and-experiment-closure.md`](adr/0022-local-ha-provider-profile-and-experiment-closure.md)
 - [`docs/adr/0023-contract-refinement-and-atomic-enforcement.md`](adr/0023-contract-refinement-and-atomic-enforcement.md)
+- [`docs/adr/0024-contract-closure-v5-and-full-chain-evidence.md`](adr/0024-contract-closure-v5-and-full-chain-evidence.md)
 - [`docs/adr/README.md`](adr/README.md)
 - [`docs/adr/template.md`](adr/template.md)
 
 ### docs/architecture
 
 - [`docs/architecture/assessment-2026-12.md`](architecture/assessment-2026-12.md)
+- [`docs/architecture/contribution-and-closure.md`](architecture/contribution-and-closure.md)
 - [`docs/architecture/design-interrogation-2026-12.md`](architecture/design-interrogation-2026-12.md)
 - [`docs/architecture/design-review.md`](architecture/design-review.md)
 - [`docs/architecture/device-enforcement.md`](architecture/device-enforcement.md)
@@ -136,11 +138,14 @@
 - [`evidence/binding-freshness.md`](../evidence/binding-freshness.md)
 - [`evidence/collector-push.md`](../evidence/collector-push.md)
 - [`evidence/comparison-matrix.md`](../evidence/comparison-matrix.md)
+- [`evidence/contract-closure-matrix.md`](../evidence/contract-closure-matrix.md)
 - [`evidence/contract-model.md`](../evidence/contract-model.md)
 - [`evidence/contract-model-v2.md`](../evidence/contract-model-v2.md)
 - [`evidence/contract-model-v3.md`](../evidence/contract-model-v3.md)
 - [`evidence/contract-model-v4.md`](../evidence/contract-model-v4.md)
+- [`evidence/contract-model-v5.md`](../evidence/contract-model-v5.md)
 - [`evidence/contract-refinement.md`](../evidence/contract-refinement.md)
+- [`evidence/contract-refinement-v2.md`](../evidence/contract-refinement-v2.md)
 - [`evidence/controller-admission-restart.md`](../evidence/controller-admission-restart.md)
 - [`evidence/controller-loop.md`](../evidence/controller-loop.md)
 - [`evidence/controller-progress.md`](../evidence/controller-progress.md)
@@ -192,11 +197,14 @@
 - `experiments/admission-restart/README.md`
 - `experiments/binding-freshness/README.md`
 - `experiments/comparison-matrix/README.md`
+- `experiments/contract-closure-matrix/README.md`
 - `experiments/contract-model/README.md`
 - `experiments/contract-model-v2/README.md`
 - `experiments/contract-model-v3/README.md`
 - `experiments/contract-model-v4/README.md`
+- `experiments/contract-model-v5/README.md`
 - `experiments/contract-refinement/README.md`
+- `experiments/contract-refinement-v2/README.md`
 - `experiments/controller-admission-restart/README.md`
 - `experiments/controller-loop/README.md`
 - `experiments/controller-progress/README.md`

@@ -19,6 +19,17 @@ func leaseMetricsText(t *testing.T, registry *metrics.Registry) string {
 	return out.String()
 }
 
+func TestRunRequiresExplicitStrictEvidenceScope(t *testing.T) {
+	base := []string{"-admission-url=http://127.0.0.1:1", "-require-terminal-evidence=true"}
+	if err := run(base); err == nil || !strings.Contains(err.Error(), "device-release-observer") {
+		t.Fatalf("run without observer error=%v, want explicit scope refusal", err)
+	}
+	invalid := []string{"-admission-url=http://127.0.0.1:1", "-device-release-observer=claim"}
+	if err := run(invalid); err == nil || !strings.Contains(err.Error(), "unsupported") {
+		t.Fatalf("run with unsupported observer error=%v, want unsupported refusal", err)
+	}
+}
+
 func TestReconcileOnceStrictEvidenceBlocksThenSendsObserverEvidence(t *testing.T) {
 	agent, err := leaseagent.New(leaseagent.Policy{RequireTerminalEvidence: true})
 	if err != nil {

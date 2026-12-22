@@ -47,6 +47,7 @@ nav:
       - "Quickstart": docs/getting-started/quickstart.md
   - Architecture:
       - "Assessment: December 2026": docs/architecture/assessment-2026-12.md
+      - "Contribution and closure": docs/architecture/contribution-and-closure.md
       - "Design interrogation: December 2026": docs/architecture/design-interrogation-2026-12.md
       - "Design review": docs/architecture/design-review.md
       - "Device enforcement": docs/architecture/device-enforcement.md
@@ -138,6 +139,7 @@ nav:
           - "0021: Strict-enforcement production integration, durable policy, measured slice accounting, and deployment/provenance closure": docs/adr/0021-strict-enforcement-production-integration.md
           - "0022: Local etcd HA rendering and drills, provider-profile/CDI fixtures, and experiment provenance closure": docs/adr/0022-local-ha-provider-profile-and-experiment-closure.md
           - "0023: Contract refinement, atomic activation, and concrete-model closure": docs/adr/0023-contract-refinement-and-atomic-enforcement.md
+          - "0024: Contract closure v5, full-chain evidence, and strict-evidence guards": docs/adr/0024-contract-closure-v5-and-full-chain-evidence.md
           - "Architecture decisions": docs/adr/README.md
           - "NNNN: Short decision title": docs/adr/template.md
   - Evidence:
@@ -148,11 +150,14 @@ nav:
       - "Binding freshness and hidden-slice boundary": evidence/binding-freshness.md
       - "Collector push": evidence/collector-push.md
       - "Comparison matrix: declared, gate, and scored paths": evidence/comparison-matrix.md
+      - "Contract closure matrix: local full-chain C1–C5 traces": evidence/contract-closure-matrix.md
       - "Contract model: bounded transition system and negative controls": evidence/contract-model.md
       - "Contract model v2: production-refined bounded model": evidence/contract-model-v2.md
       - "Contract model v3: strict-refinement bounded checks": evidence/contract-model-v3.md
       - "Contract model v4: bounded audit-gap refinement models": evidence/contract-model-v4.md
+      - "Contract model v5: interleaving, durability, and hold-window models": evidence/contract-model-v5.md
       - "Contract refinement: concrete API traces against abstract labels": evidence/contract-refinement.md
+      - "Contract refinement v2: placement, eviction, DRA, slice, and evidence traces": evidence/contract-refinement-v2.md
       - "Reservation controller + real admission HTTP/journal restart": evidence/controller-admission-restart.md
       - "Reservation controller-loop: real reconcile loop with fake clients": evidence/controller-loop.md
       - "Reservation controller-progress: bounded queue progress": evidence/controller-progress.md

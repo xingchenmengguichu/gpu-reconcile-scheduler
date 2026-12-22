@@ -488,6 +488,10 @@ leaseController:
   interval: 5s
   resync: 30s
   requireTerminalEvidence: false
+  # Explicit strict-evidence scope when requireTerminalEvidence is true.
+  # Currently only "pod-only" is supported; device-bound leases are owned by
+  # DRA driver unprepare and are never completed by this controller.
+  deviceReleaseObserver: "pod-only"
   metricsPort: 9093
   extraArgs: []
   resources:

@@ -1,6 +1,6 @@
 # Active negative results ledger
 
-> Status: index of negative findings ｜ last updated: 2026-12-21.
+> Status: index of negative findings ｜ last updated: 2026-12-22.
 >
 > This page collects results that did not meet their pre-registered criteria or
 > expose a careful boundary. They remain part of the active evidence and get the
@@ -41,6 +41,9 @@
 | Contract model v4 | Bounded audit-gap models only (16 models, 62 arms); fair progress assumes two requests, bounded round-robin, timeout in the next turn, and ≤8 steps; v2/v3 abstract gaps are not retroactively fixed | [contract-model-v4](../../evidence/contract-model-v4.md) | `TestFrozenContractModelV4Artifact` and model tests in the experiment |
 | Contract refinement | Ten exported-API traces only; not exhaustive state-space refinement proof and no production model checking | [contract-refinement](../../evidence/contract-refinement.md) | `TestFrozenContractRefinementArtifact` and `TestContractRefinementMatrix` |
 | Controller + admission restart | Loopback HTTP/file-journal/fake-runtime matrix only; same-process reopen/restart is not an OS crash or multi-host HA | [controller-admission-restart](../../evidence/controller-admission-restart.md) | `TestFrozenControllerAdmissionRestartArtifacts` and `TestControllerAdmissionRestartMatrix` |
+| Contract model v5 | Bounded synthetic state machines only (4 models/14 rows); 10 negative controls are constructed single-rule arms (nine mutants plus one legacy hold control), not an exhaustive mutation campaign; hold-interval profile is not a multi-request scheduler; commit-uncertain retry abstracts one durable record and is not consensus/etcd; no real clocks/GPU/DRA/etcd; not a machine proof | [contract-model-v5](../../evidence/contract-model-v5.md) | `TestFrozenContractModelV5Artifact` and `TestContractModelV5CriteriaAndMutantsDetected` in the experiment |
+| Contract refinement v2 | Ten fixed exported-API traces only (6 contract, 4 legacy controls); no exhaustive refinement relation, state-space traversal, or production model checking; no real Kubernetes/kubelet/GPU/CDI; does not replace bounded models or unit/race tests | [contract-refinement-v2](../../evidence/contract-refinement-v2.md) | `TestFrozenContractRefinementV2Artifact` and `TestContractRefinementV2MatrixAndNegativeControls` |
+| Contract closure matrix | Loopback HTTP + temporary file journals + synthetic DRA + in-memory preemption only; no real cluster/kubelet/kube-scheduler/GPU/MIG/etcd cluster/HA; seeds are deterministic local parameters, not load tests; controller runtime and C4 long-run progress are outside the matrix | [contract-closure-matrix](../../evidence/contract-closure-matrix.md) | `TestFrozenContractClosureMatrixArtifact` and `TestContractClosureMatrixDeterministicAndPassing` |
 
 ## Why this page exists
 

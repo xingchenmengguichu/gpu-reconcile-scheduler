@@ -1,6 +1,6 @@
 # Mathematical model of the active core
 
-> Status: formal model for the active repository ｜ last updated: 2026-12-21.
+> Status: formal model for the active repository ｜ last updated: 2026-12-22.
 >
 > This page defines the notation and the properties that the active code claims.
 > It describes `pkg/reconcile`, `pkg/feasibility`, `pkg/scoring`, `pkg/lease`,
@@ -168,7 +168,10 @@ lock as the transition: current lease state, replay, clock, activation window,
 trusted card/device inventory, gate, feasibility, and exact-device binding are
 revalidated before `pending → active`. Durable strict evidence policy is
 written on enable rather than deferred to a later mutation. These obligations
-are enumerated in [proof-obligations.md](proof-obligations.md).
+are enumerated in [proof-obligations.md](proof-obligations.md). The bounded
+`activation_interleaving` model v5 checks concurrent snapshot and
+device-generation changes between check and commit over finite generations; it
+is an abstraction, not a production device-inventory proof.
 
 ## 3. Scoring
 
@@ -294,7 +297,49 @@ on-disk revision), returning `ErrStaleRevision` rather than overwriting a newer
 write. Separate hosts, leader election, and distributed fencing are outside
 this model.
 
-### 4.1 Opt-in trust conservation
+### 4.1 Opt-in planning, strict hard-end, and slice-accounting predicates (ADR 0020/0021/0024)
+
+The following are opt-in extensions over the legacy defaults; the full
+contract statements and failure boundaries remain in
+[formal-contract.md](formal-contract.md) §3.3–§5, and these predicates do not
+change any frozen legacy result.
+
+- **Measured-slice accounting.** With `RequireSliceAccounting=true`, the gate
+  rejects an unknown measured-slice channel (`measured_slice_unknown`), a
+  negative or out-of-capacity measured slice value or unknown card with a
+  nonzero measured value (`measured_slice_invalid`), and a request that does
+  not fit in \(S_c - \text{MeasuredUsedSlices}\) (`measured_slice_shortfall`).
+  The check uses subtraction after bounds validation so malformed extreme
+  values cannot overflow (`pkg/reconcile/reconcile.go`). Without the flag or
+  supplied measured fields, hidden slice occupancy remains outside the gate
+  (the documented A3 fail-open boundary). Refinement v2 records both the
+  contract and legacy-control slice traces.
+- **Hold-safe planning.** With `RespectHoldIntervals=true`, a candidate
+  booking must fit slices, memory, and any exact device/partition over the
+  full interval `[max(now, start - holdBefore), start + duration)`, disjoint
+  from live leases, commitments, and earlier bookings; the legacy default
+  retains the documented pre-start hold-interval overlap boundary. The v5
+  `hold_interval_planning` profile and refinement-v2 hold traces cover this
+  rule and its legacy control; they are planning-rule profiles, not a
+  multi-request scheduler or optimality claim.
+- **Strict hard-end.** With `StrictHardEnd=true`, an active lease is not
+  projected free at `hard_end_millis` without terminal evidence; activation
+  at/after scheduled or hard end is rejected, and `hard_end_millis` is a
+  requested bound rather than an observed release event. The v4
+  `window_terminal` model, refinement-v2 strict-hard-end traces, and closure
+  matrix strict-hard-end restart cover the contract and legacy control.
+- **Bounded v5 interleaving/durability models.** `contract-model-v5` explores
+  four finite abstractions: activation check/commit interleaving across
+  snapshot/device generations, two-phase preemption crash and durable terminal
+  capacity return, commit-uncertain retry over one durable request record, and
+  hold-interval planning. Four contract arms report zero violations and ten
+  negative-control arms are detected; search is deterministic BFS with
+  fail-closed state/transition/depth caps. The models have no real clocks,
+  seeds, GPU, DRA, etcd, or external services and are not machine-checked
+  proofs; `commit_uncertain_retry` is not consensus/etcd, and the closure
+  matrix excludes C4 long-run progress.
+
+### 4.2 Opt-in trust conservation
 
 `pkg/trust` is an opt-in consistency check over one card sample, its live
 leases, and an optional self-report; it is not called by the default gate or
@@ -534,6 +579,7 @@ inference is performed.
 
 ```bash
 go test ./pkg/reconcile ./pkg/feasibility ./pkg/scoring ./pkg/lease ./pkg/execute ./pkg/ledger ./pkg/gang ./pkg/topology
+go test -race -count=1 ./experiments/contract-model-v5 ./experiments/contract-refinement-v2 ./experiments/contract-closure-matrix
 go test ./pkg/reconcile -run TestGateMonotoneInMarginAndMeasuredFree -v
 go test ./pkg/ledger -run TestDeviationMatchesDefinition -v
 go test ./pkg/topology -run TestRankExactScoresSinglePeer -v
