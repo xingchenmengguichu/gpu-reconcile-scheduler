@@ -1,0 +1,15 @@
+model,arm,reachable_states,transitions,max_depth,activation_interleaving_violation,preempt_two_phase_crash_violation,commit_uncertain_retry_violation,hold_interval_planning_violation,total_violations,verdict
+activation_interleaving,contract,22,23,4,0,0,0,0,0,pass
+activation_interleaving,mutant_commit_after_change,22,23,4,5,0,0,0,5,violation_detected
+activation_interleaving,mutant_ignore_device_change,22,23,4,2,0,0,0,2,violation_detected
+activation_interleaving,mutant_ignore_snapshot_change,22,23,4,2,0,0,0,2,violation_detected
+preempt_two_phase_crash,contract,32,64,9,0,0,0,0,0,pass
+preempt_two_phase_crash,mutant_free_on_pod_gone_only,67,148,10,0,27,0,0,27,violation_detected
+preempt_two_phase_crash,mutant_free_before_terminal_durable,51,109,11,0,19,0,0,19,violation_detected
+preempt_two_phase_crash,mutant_resurrect_terminal_on_restore,64,132,13,0,24,0,0,24,violation_detected
+commit_uncertain_retry,contract,5,6,2,0,0,0,0,0,pass
+commit_uncertain_retry,mutant_duplicate_on_retry,6,6,3,0,0,1,0,1,violation_detected
+commit_uncertain_retry,mutant_drop_durable_on_uncertain,6,6,3,0,0,1,0,1,violation_detected
+hold_interval_planning,contract,10,9,1,0,0,0,0,0,pass
+hold_interval_planning,mutant_ignore_hold_interval,10,9,1,0,0,0,2,2,violation_detected
+hold_interval_planning,legacy_ignore_hold_interval,10,9,1,0,0,0,2,2,violation_detected

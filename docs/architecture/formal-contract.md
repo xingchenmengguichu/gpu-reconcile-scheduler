@@ -1,8 +1,11 @@
 # Formal contract for reconciliation-first admission and terminal occupancy
 
-> Status: formal model and proof sketches; last updated: 2026-12-21.
+> Status: formal model and proof sketches; last updated: 2026-12-22.
 > Refinement: opt-in enforcement boundaries and model v2 are recorded in
-> [ADR 0020](../adr/0020-contract-enforcement-refinements-and-model-v2.md).
+> [ADR 0020](../adr/0020-contract-enforcement-refinements-and-model-v2.md);
+> contract closure fixes and model v5/refinement-v2/closure-matrix evidence
+> are recorded in
+> [ADR 0024](../adr/0024-contract-closure-v5-and-full-chain-evidence.md).
 >
 > This document is the authoritative formal specification for the contract this
 > repository exercises. It is a **proof sketch and executable-model** artifact,
@@ -261,7 +264,7 @@ stale/future/declared-stale/shortfall/infeasible cards with 409
   rejection returns a decision with no bind. When `RequireFreshActivation` is
   enabled, `/activate` performs the same gate/feasibility check against the
   trusted card source and other live leases before the pending-to-active
-  transition, under the activation mutex.
+  transition, under the store writer lock in `Store.ActivateWithCheck`.
 - Placement `Decide`/`PlanWindows` filters by gate and feasibility before
   scoring/ranking; infeasible/failed cards are excluded or score 0.
 - From \(G_t(p,c)\), \(R_c-\mu\ge m_p\); with \(\mu\ge0\), \(R_c\ge m_p\).
@@ -358,8 +361,12 @@ refuses rollback/restore of a submitted/terminal victim; `Reclaim` skips active
 leases in strict mode. Reservation controller lifecycle observes Pod phase/UID
 and cancels active work by deleting the Pod and waiting until the lease
 terminal / unprepare evidence before deleting the claim or marking cancelled;
-terminal lease plus live Pod fails closed
-(`plugins/kube-scheduler/cmd/reservation-controller/lifecycle.go`).
+pre-activation reset stops a bound Pod and keeps the claim, pending lease, and
+booking intact until the Pod has disappeared, and `DeleteClaim` refuses an
+allocated claim so kubelet unprepare owns device release; terminal lease plus
+live Pod fails closed
+(`plugins/kube-scheduler/cmd/reservation-controller/lifecycle.go`,
+`runtime.go`).
 Quarantined driver claims keep their device blocked until unprepare clears
 quarantine (`plugins/dra-driver/internal/driver`).
 
@@ -393,11 +400,15 @@ kubelet, stale telemetry, permanent capacity shortfall, or scheduling
 starvation can legitimately keep a request pending indefinitely.
 
 **Limit.** No scheduler starvation/priority aging guarantee; no multi-replica
-queue HA liveness; no real-cluster progress measurement. A bounded progress
-model (`experiments/contract-model-v2/progress_queue.go`) checks a finite
-queue/timeout/Pod-unprepare/fail-closed abstraction under an explicit honest-
-progress assumption and exposes a no-timeout mutant; it is not a general
-liveness proof.
+queue HA liveness; no real-cluster progress measurement. The frozen v2
+`progress_queue` model and v4 `fair_progress` model check finite queue/timeout/
+Pod-unprepare/fail-closed abstractions under explicit honest-progress and
+bounded-fairness assumptions and expose omitted-follow-through mutants; the v5
+models cover activation interleaving, two-phase crash durability, commit-
+uncertain retry, and hold-interval planning rather than general liveness, and
+the closure matrix explicitly excludes C4 long-run progress. None is a general
+liveness proof (`experiments/contract-model-v2/progress_queue.go`,
+`experiments/contract-model-v4/fair_progress.go`).
 
 ### C5 — Reservation and time-window semantics
 
@@ -452,6 +463,9 @@ past scheduledEnd/hardEnd and active hard-end stops the Pod while waiting for
 unprepare/terminal evidence. Legacy defaults keep the old projection. Both
 extensions are opt-in and do not change frozen default results; `hard_end` is
 a requested bound, not an observed release event until terminal evidence.
+Bounded v5 `hold_interval_planning` and refinement-v2 strict-hard-end/hold-safe
+contract/control traces record the opt-in and legacy behavior; they are finite
+planning-rule profiles, not a multi-request scheduler or optimality claim.
 
 ### Strict-enforcement integration (ADR 0021)
 
@@ -502,6 +516,27 @@ obligations to code, tests, bounded
 [contract-refinement](../../evidence/contract-refinement.md) traces. Frozen
 v2/v3 models remain historical evidence and are not rewritten.
 
+### Contract closure v5 and full-chain evidence (ADR 0024)
+
+[ADR 0024](../adr/0024-contract-closure-v5-and-full-chain-evidence.md) records
+the closure audit fixes without changing legacy defaults: reservation-controller
+pre-activation reset waits for Pod disappearance and `DeleteClaim` refuses an
+allocated claim; `lease-controller -require-terminal-evidence` requires an
+explicit `-device-release-observer=pod-only`; Helm rejects inconsistent
+admission/leaseController strict-evidence combinations and non-`pod-only`
+observers; admission handler comments match the opt-in measured-slice channel.
+New local evidence: [contract-model-v5](../../evidence/contract-model-v5.md)
+(4 models/14 rows: 4 contract arms zero violations; 10 negative controls
+detected), [contract-refinement-v2](../../evidence/contract-refinement-v2.md)
+(10 rows: 6 contract, 4 legacy controls), and
+[contract-closure-matrix](../../evidence/contract-closure-matrix.md) (4
+scenarios × 3 seeds = 66 stage rows all pass across `PlanWindows`, admission
+HTTP, file journal, synthetic DRA, and two-phase eviction). The stable synthesis
+is [contribution-and-closure.md](contribution-and-closure.md). These remain
+bounded/local checks; frozen v2/v3/v4/refinement-v1 artifacts are unchanged,
+and no machine-proof, real-cluster/GPU/HA, or security-certification claim is
+added.
+
 ### Fairness boundary (not part of C1–C5)
 
 `pkg/ledger` computes cumulative allocation deficit and deviation over
@@ -549,6 +584,9 @@ accounting remains a separate mechanism (`docs/comparisons/related-work.md`).
 | Real controller loop / strict hard end | `plugins/kube-scheduler/cmd/reservation-controller` with fake clients, `experiments/controller-loop` | 27-row deterministic matrix; 15/15 contract terminal, 12/12 negative/legacy nonterminal, zero safety violations (`evidence/controller-loop.md`) |
 | Audit-gap bounded model v4 | `experiments/contract-model-v4` | 16 models/62 rows: 16 contract arms zero violations; 45 mutants + 1 legacy control detected; covers dual-clock, restore, activation, DRA stale blocker, replay, reclaim, config, snapshot, etcd fencing, fair progress (`evidence/contract-model-v4.md`) |
 | Concrete refinement traces | `experiments/contract-refinement` | 10 exported-API traces all match abstract labels; temp journal/loopback HTTP/in-memory DRA (`evidence/contract-refinement.md`) |
+| Interleaving/durability bounded model v5 | `experiments/contract-model-v5` | 4 models/14 rows: 4 contract arms zero violations; 10 negative controls detected (activation interleaving, two-phase crash durability, commit-uncertain retry, hold-interval planning); bounded, not a machine proof (`evidence/contract-model-v5.md`) |
+| Concrete refinement v2 | `experiments/contract-refinement-v2` | 10 rows: 6 contract traces match labels, 4 legacy negative controls detected (strict hard end, hold-safe planning, two-phase eviction, DRA stale release, slice accounting, strict evidence) (`evidence/contract-refinement-v2.md`) |
+| Local full-chain closure matrix | `experiments/contract-closure-matrix` | 4 scenarios × 3 seeds = 66 stage rows all pass: plan → admission HTTP → strict evidence → reopen, stale activation replan, strict hard-end restart, DRA stale generation + eviction ordering (`evidence/contract-closure-matrix.md`) |
 | Controller + real admission HTTP/journal restart | reservation-controller, `experiments/controller-admission-restart` | 15 rows all completed; restart lease preservation, strict activation rejection/replan, strict evidence completion (`evidence/controller-admission-restart.md`) |
 
 ## 7. Related-work delta
