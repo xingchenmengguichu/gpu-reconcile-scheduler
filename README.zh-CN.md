@@ -149,26 +149,33 @@ Kubernetes 的术语沿用常规做法；HTTP 决策服务有两个入口：面�
 | 组件 | 状态 | 说明 |
 |---|---|---|
 | 参考核心与仿真 | stable | 确定性，无需集群 |
-| 核心指标导出器（参考） | beta | 场景与 snapshot 文件两种来源；生产适配器替换它 |
-| 插件核心（与调度器无关） | beta | Filter、Score、Reserve、PreBind、Unreserve、Bind 回调 |
+| 核心指标导出器（参考） | beta | 场景与 snapshot 来源；生产适配器替换它 |
+| 插件核心 | beta | Filter、Score、Reserve、PreBind、Unreserve、Bind 回调 |
 | HTTP 决策服务 | beta | 卡片协议的 filter、prioritize、抢占规划；不 bind |
-| 准入服务 | beta | 单写者 journal 准入 HTTP API（`serve`）：可信快照校验、命名调用方/租户白名单、逐租约所有权、租户范围 `/status`、提交时新鲜度重查、创建与迁移 `request_id` 幂等及压缩墓碑、生命周期/回收/保留、有界操作超时与忙锁 503、有界轮转及崩溃可恢复的可选 gzip 审计日志、有界 readiness/审计健康、带回滚标记与陈旧段清理的分阶段离线备份/校验/恢复、Prometheus 指标、Go 客户端与 adapter 租约委托及本地完成/回收辅助、Helm/kustomize PVC 与命名调用方/TLS overlay；另有本地测试覆盖的 etcd 后端/`serve-etcd`/Helm render/直接 adapter 模式，以及 opt-in 严格新鲜度/声明新鲜度、激活重校验/窗口、持久粘性终态证据与实测 slice 记账 flag（`-require-freshness`、`-declared-max-age-millis`、`-require-fresh-activation`、`-require-activation-window`、`-require-terminal-evidence`、`-require-slice-accounting`），file 与 etcd 模式均支持，并提供 Go client 证据方法；旧默认行为不变；未做 owner 集群双副本验证，不提供 HA |
-| 预约控制器 | beta | 嵌套模块单写者 `reservation-controller`：规划/hold/激活、hold 时创建精确 claim、开始时创建 Pod、崩溃接管与已提交窗口重放、Pod 感知生命周期与经 unprepare 等待的活跃取消、活跃 Pod 对应终态租约 fail-closed、Pod/claim 清理删除使用已观测非空 UID 的 Delete Preconditions（空 UID fail-closed）、reset 故障注入矩阵、隔离设备阻断复用、用户创建 Pod 引用预分配 claim 绑定、托管 Pod 非 root/只读安全上下文与 `activeDeadlineSeconds`、提醒/outbox SMTP、指标/`/readyz` 与可选认证 submit/cancel 端点；可选 Helm `reservationController` 组件（显式输入或 state-volume opt-in、fsGroup/非 root、可选 TLS、node-get RBAC、`allowedPodImages`、NetworkPolicy metrics 端口、条件化预约告警，以及 opt-in `holdSafePlanning`/`strictHardEnd` 控制器 flag）；可选 Helm `leaseController` 与 one-shot `placementController` 组件渲染控制器 Dockerfile、RBAC/只读安全上下文且默认关闭；仅合成/loopback 与合成 kind 证据（运行 `50708508718`），不声称 HA 或真实集群/GPU |
-| 标准 kube-scheduler extender | beta | `/extender/{filter,prioritize,preempt}`；节点级，需要遥测快照；Kubernetes sidecar/overhead 转换与注解下限；不做设备挂载 |
-| Gang 与抢占规划 | beta | 全有或全无事务放置；抢占规划器支持可选 Never/BestEffort 保护与最小运行时间窗口，注入钩子带回滚的事务执行器；本地 HTTP `policy/v1` Eviction client adapter（`httptest` 覆盖，另有一次合成单节点 kind smoke 运行 `50430233947`，见 [evidence/eviction-kind.md](evidence/eviction-kind.md)；不读 kubeconfig/service-account，无真实集群验证）；未接入真实集群 |
-| 拓扑模型 | prototype（opt-in） | 严格校验调用方声明的 Node/Switch/Rack/Domain 层级与显式 PCIe/NVLink 链路，确定性过滤/整数排序，并提供显式 opt-in 碎片化/余量策略（零权重保持旧评分）；未接入默认评分，不做 fabric 发现或集合通信建模 |
-| DRA driver（fixture） | prototype | `plugins/dra-driver`：Kubernetes 1.35 GA `resource.k8s.io/v1`/`dra.v1`、ResourceSlice、CDI、kubelet 注册；单/双节点 kind conformance；合成设备 |
-| Partition planner | prototype | 只输出放置计划与 planner-only 布局/重分区规划（显式 in-use 保护）；DRA/CDI 未实现；不是发布镜像 |
-| CLI 与 MCP | beta | 单一二进制，只读 MCP 工具、capacity audit 与单写者 journal `recover`/`serve` 命令 |
-| 可观测性栈 | beta | Prometheus、Alertmanager、Grafana、文件遥测、runbook；Helm 两种模式都渲染共享 recording rules |
-| 操作台 | beta | 独立 admin 端口，默认关闭；可选 ingest-only 遥测 token 与可选静态命名 `viewer`/`operator`/`ingest`/`admin` 身份；经浏览器测试的明暗/移动端/只读控制台，session-only token、非乐观部分 PUT、可选 `If-Match`/409、显式审计理由与旧/新值、非破坏性状态刷新、只读 `/admin/overview` 状态/access/form-policy、危险变更确认与收紧的静态资源安全头；默认进程内 runtime 配置、可选单写者文件化持久化（同主机 advisory lock 与 revision CAS）、兼容旧共享 admin token，无跨进程/多副本一致性或完整 RBAC |
-| 遥测采集器 | beta | `telemetry collect` 支持 nvidia-smi CSV 与有界 Prometheus/DCGM HTTP 拉取；Helm DaemonSet；可选 ingest-only 管理员凭据；本地/CI kind e2e 检查 admin push 与 filter 路径；镜像未发布 |
-| kube-scheduler adapter | alpha | tagged 适配器实现 PreFilter 校验/缓存、Kubernetes sidecar/overhead 转换及注解下限与各 hook（注入 CardSource），CI 测试；本地 Reserve 串行化、gang 预留事务化；可选 UUID/PCI 身份与节点别名、opt-in 拓扑策略、opt-in 严格 Card.Form 策略、opt-in 静态 ownership 强制与 opt-in live lease 水合；支持本地内存、HTTP 准入和直接 store-backed 租约模式（均有本地测试）；无真实集群运行或设备挂载 |
+| 准入服务 | beta | 单写者 journal/etcd 租约 API，支持审计/备份与可选严格开关；无 HA |
+| 预约控制器 | beta | hold/激活/清理使用 UID 前置条件，含 reset 故障矩阵；仅本地 loopback/kind 证据 |
+| 标准 kube-scheduler extender | beta | `/extender/{filter,prioritize,preempt}`；不做设备挂载 |
+| Gang 与抢占 | beta | 事务规划与本地 `policy/v1` Eviction adapter；未接入真实集群 |
+| 拓扑模型 | prototype（opt-in） | 严格 JSON 层级/链路；不进入默认评分 |
+| DRA driver | prototype | 单/双节点合成 kind conformance；不声称真实 GPU |
+| Partition planner | prototype | 仅规划器；不是发布镜像 |
+| CLI 与 MCP | beta | 单一二进制；只读 MCP、容量审计、`recover`、`serve` |
+| 可观测性栈 | beta | Prometheus、Alertmanager、Grafana、文件遥测、runbook |
+| 操作台 | beta | admin 端口默认关闭；可选命名角色与文件配置；无多副本一致性或完整 RBAC |
+| 遥测采集器 | beta | nvidia-smi CSV 与 Prometheus/DCGM 拉取；仅本地/CI 证据；镜像未发布 |
+| kube-scheduler adapter | alpha | tagged adapter 与本地测试；无真实集群运行 |
 | 真实 GPU 集群 | 未开始 | 只有单卡锚点；不声称生产可用 |
 
-> 已知缺口与当前状态维护在 [缺口台账](docs/operations/gap-register.md) 与 [评估](docs/architecture/assessment-2026-12.md)；Kubernetes 1.35 依赖/kind/chart 矩阵已对齐并纳入 CI（G-66 已关闭）；G-97 已由 action/基础镜像 pin、无抑制 nested govulncheck 干净结果与 release 环境 reviewer 记录关闭；G-33 为 owner 接受的外部扫描限制（不声称安全认证）；G-26 为 in-progress：etcd 后端/`serve-etcd`/Helm render/直接 adapter 模式（含独立本地 real-etcd 集成模块）有本地测试（含本地 TLS listener），共享审计/备份恢复、owner 集群 TLS/ACL 与双副本等验证仍开放；G-98、G-99 已由接受的 ADR 0005 关闭（opt-in 保持库/opt-in；partition 保持 planner-only 且移出发布镜像列表）；G-100、G-101、G-105 仍开放；ADR 0009 记录本地 k3s 真 GPU 冒烟证据、本地 Eviction harness、单写者文件化 runtime config、可选 mTLS/节点范围 ingest、以及本地 real-etcd 故障证据与 RFC 0003 边界；ADR 0006 记录 2026-12-18 本地正确性/身份/拓扑策略/控制台/旧仓补充并新增 G-102–G-105；ADR 0007 记录可选严格 Card.Form 策略、最小化全量可见 live lease 水合与 DRA canonical 身份/静态所有权契约，关闭 G-102–G-104；ADR 0008 记录经浏览器验证的控制台修复/截图、静态命名 admin 角色、双边静态 ownership 强制、进程内按凭据限流、dense repeat/metadata sidecar 与默认路径 opt-in 守卫，G-100、G-101、G-105 仍因剩余边界（共享原子占用、持久化/多副本配置、真实集群/GPU 证据）保持开放；其余 owner 门控项目以台账为准；G-67 已由合成的 live-stack 运行证据关闭（[evidence/observability-live.md](evidence/observability-live.md)），G-93–G-96 关闭了第 6 轮核心、适配器、证据与 CI/发布加固。ADR 0010–0018 记录了其后的本地正确性/集成加固、预 live 收口、端到端流程审计与闭环批次（精确设备权威、共享放置/预约时间窗、可选 reservation-controller 运行时/Helm 组件、精确 selector 预分配/驱动接管、生命周期/崩溃恢复/隔离加固、chart 部署守卫与离线 `pkg/deviceprovider` 准备）；ADR 0019 记录形式化契约定位与离线证据范围；ADR 0020 记录 opt-in 严格执法细化与有界模型 v2（终态证据/两阶段驱逐、激活重校验、严格新鲜度/声明新鲜度、hold-safe 规划、strict hard-end；旧默认不变）。ADR 0022 增加多副本 etcd 的 PDB/反亲和/拓扑分散渲染夹具、真实 etcd 自动 failover 与 snapshot restore drill、离线 provider profile/CDI 夹具、实验清单与字节级复现收口，以及 provider-profile-cdi/slice-accounting-e2e/controller-loop 新实验；均为本地证据。ADR 0023 增加契约精化修复（声明/实测独立采样时钟、restore live 冲突校验、writer lock 内激活/设备重校验、严格策略即时持久化、replay 证据匹配、结构性 pending 回收保护、DRA stale 设备阻断、严格配置冲突拒绝）、证明义务台账、contract-model-v4、contract-refinement 与 controller-admission-restart 证据；仅为有界本地证据，不是机器证明或真实环境验证。ADR 0024 增加 P0 闭环修复（reservation 预激活清理会等待 Pod 删除与已分配 claim 释放后才删除 claim；严格终态证据 CLI 与 Helm 组合在未显式限定范围时拒绝，需 `-device-release-observer=pod-only` 及对应 Helm 守卫）以及 `contract-model-v5`（4 个模型/14 行：4 条 contract 臂零违规，10 条负向控制全部检出）、`contract-refinement-v2`（10 行：6 条 contract、4 条负向控制）与 `contract-closure-matrix`（4 场景 × 3 种子 = 66 行），并补入 `contract-refinement-v3`（contract 行与负向控制数量见证据页）、OS 进程 kill/restart 的 admission 持久化测试，以及 reservation reset 故障注入/`resetting` 崩溃标记修复；ADR 0025 补入提交时激活时钟、reset Pod/claim 身份安全、`contract-model-v6`、`contract-refinement-v4`、快照观测的 `controller-admission-restart-v2`（取代 v1 观测结论）以及 opt-in 两阶段本地 flow adapter；ADR 0026 补入 Pod/claim 清理删除的 UID Preconditions（O3.6）、`contract-model-v7`（3 模型/21 行：3 条 contract 臂零违规，18 条 mutant 全部检出）与 `controller-reset-faults`（6 场景 × 3 种子 = 18 行全部通过），使 `hack/verify-evidence-repro.sh` 复现全部 45 个确定性产物；仅为有界本地证据，不是机器证明、真实环境验证或安全认证。G-106 仍为 `in-progress`，等待框架运行时/自定义调度器一致性、真实 device provider/NVIDIA DRA 集成与 owner 门控真实环境证据，评估分数不变。
+## 已知缺口与非声明
 
-分支、发布与构建状态（2026-12-17）：`VERSION` 为 0.0.7，v0.0.7 已从 main 合并提交 `658851c` 以 annotated tag `v0.0.7` 发布为 GitHub Release（不推送 registry）。v0.0.6 仍为此前已发布版本。CI 使用 Go 1.27.5 测试；`go 1.24+` 徽章只覆盖根模块（Go 1.24），`plugins/kube-scheduler`、`plugins/dra-driver` 与 `backends/etcd` 声明 Go 1.26（`golang.org/x/net` v0.64.0；`make verify-plugins` 需要 Go >= 1.26）。目标到代码/测试/证据的映射与 owner 决策见 [需求追溯矩阵](docs/architecture/requirements-traceability.md)。
+当前状态维护在 [缺口台账](docs/operations/gap-register.md) 与 [评估](docs/architecture/assessment-2026-12.md)。简要如下：
+
+- **本地契约证据已闭合**：C1–C5、有界模型 v1–v7、具体精化 v1–v4、闭环矩阵、restart-v2、reset 故障矩阵，以及 45 个确定性产物均已逐字节复现。
+- **本地/设计仍开放**：G-100（安全/审计/RBAC/限流边界）、G-101（持久化原始日志存储）、G-105（多副本配置与身份）。
+- **需要负责人批准或尚未完成**：G-26 etcd HA/TLS/ACL 验证、G-04/G-16 实时遥测与只读集群验证、G-05 真实 GPU/MIG/DRA、G-06 上游对比、G-07 注册/发布；G-106 仍为 in-progress，等待框架运行时与真实设备 provider 集成。
+- **不做声明**：不声称新调度算法、机器证明、真实集群/GPU/HA 结果或安全认证；严格行为仍为 opt-in，旧默认行为不变。
+
+发布/构建状态：`VERSION` 为 0.0.7（从 main 合并提交 `658851c` 发布 GitHub Release；不推送 registry）。CI 测试可使用 Go 1.27.5；`go 1.24+` 徽章覆盖根模块，嵌套模块声明 Go 1.26。详见 [需求追溯矩阵](docs/architecture/requirements-traceability.md)。
 
 ## 为什么不是 X
 
