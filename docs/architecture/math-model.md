@@ -152,6 +152,24 @@ For fixed \(p,c\) with fresh telemetry:
 These properties are pinned by tests; they are the formal form of "a score
 never overrides a hard constraint".
 
+### 2.4 Overlay and activation refinement (ADR 0023)
+
+Let \(t_d\) be `DeclaredSampledAtMillis` (falling back to `MeasuredAtMillis`
+for legacy cards) and \(t_m\) be `MeasuredAtMillis`. The declared occupancy and
+free-memory overlay subtracts a live lease iff its activation/start is at or
+after \(t_d\); the measured overlay uses \(t_m\) independently. Thus
+\(t_d < a_l \le t_m\) leaves the lease added to the declared channel while the
+newer measured sample may already reflect it. The commitment bound
+\(M_c - \sum m_l\) still applies to both channels, so underused active requests
+remain reserved.
+
+Activation is guarded by a store-level check executed under the same writer
+lock as the transition: current lease state, replay, clock, activation window,
+trusted card/device inventory, gate, feasibility, and exact-device binding are
+revalidated before `pending → active`. Durable strict evidence policy is
+written on enable rather than deferred to a later mutation. These obligations
+are enumerated in [proof-obligations.md](proof-obligations.md).
+
 ## 3. Scoring
 
 Let the weights be non-negative and \(W = w_I + w_G + w_P > 0\). For a feasible
@@ -421,8 +439,9 @@ publisher mirrors it and changes it only through `ReplacePool`
 its device, pool, and generation all match the current pool. Pool refresh and
 replacement paths revalidate prepared claims and their recorded generations
 and fail closed on stale, mixed, or unknown generations; a stale claim stays
-non-allocatable and requires kubelet unprepare and re-prepare rather than being
-revived by a refresh.
+non-allocatable and blocks its exact device ID in free and pinned allocations
+until `Release`/unprepare, rather than being revived by a refresh or letting a
+new claim reuse the device.
 
 ## 9. Complexity
 

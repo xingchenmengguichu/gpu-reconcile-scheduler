@@ -36,6 +36,9 @@ func TestValidateFreshnessOptions(t *testing.T) {
 	if err := validateFreshnessOptions(Options{RequireFreshness: true, MaxAge: 5 * time.Second, ReconcileEnabled: &disabled}); err == nil || !strings.Contains(err.Error(), "reconcile enabled") {
 		t.Fatalf("strict freshness with disabled gate override error = %v, want reconcile enabled rejection", err)
 	}
+	if err := validateFreshnessOptions(Options{RequireSliceAccounting: true, ReconcileEnabled: &disabled}); err == nil || !strings.Contains(err.Error(), "reconcile enabled") {
+		t.Fatalf("strict slice accounting with disabled gate override error = %v, want reconcile enabled rejection", err)
+	}
 }
 
 func TestGateForStateRejectsDisabledStateUnderRequireFreshness(t *testing.T) {
@@ -49,6 +52,10 @@ func TestGateForStateRejectsDisabledStateUnderRequireFreshness(t *testing.T) {
 	gate, err := legacy.gateForState(runtimeconfig.State{ReconcileEnabled: false, MaxAgeMillis: 1000}, 1000)
 	if err != nil || !gate.Disabled {
 		t.Fatalf("legacy gateForState = %+v, %v, want disabled gate", gate, err)
+	}
+	slice := NewHandler(reconcile.Gate{MarginMiB: 0, MaxAgeMillis: 1000, RequireSliceAccounting: true}, metrics.New())
+	if _, err := slice.gateForState(runtimeconfig.State{ReconcileEnabled: false, MaxAgeMillis: 1000}, 1000); err == nil || !strings.Contains(err.Error(), "reconcile enabled") {
+		t.Fatalf("gateForState slice error = %v, want strict reconcile enabled rejection", err)
 	}
 }
 

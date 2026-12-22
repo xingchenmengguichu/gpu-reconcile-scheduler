@@ -36,6 +36,7 @@
 - [`docs/adr/0020-contract-enforcement-refinements-and-model-v2.md`](adr/0020-contract-enforcement-refinements-and-model-v2.md)
 - [`docs/adr/0021-strict-enforcement-production-integration.md`](adr/0021-strict-enforcement-production-integration.md)
 - [`docs/adr/0022-local-ha-provider-profile-and-experiment-closure.md`](adr/0022-local-ha-provider-profile-and-experiment-closure.md)
+- [`docs/adr/0023-contract-refinement-and-atomic-enforcement.md`](adr/0023-contract-refinement-and-atomic-enforcement.md)
 - [`docs/adr/README.md`](adr/README.md)
 - [`docs/adr/template.md`](adr/template.md)
 
@@ -55,6 +56,7 @@
 - [`docs/architecture/overview.md`](architecture/overview.md)
 - [`docs/architecture/persistence-ha.md`](architecture/persistence-ha.md)
 - [`docs/architecture/prefilter-boundary.md`](architecture/prefilter-boundary.md)
+- [`docs/architecture/proof-obligations.md`](architecture/proof-obligations.md)
 - [`docs/architecture/quota-boundary.md`](architecture/quota-boundary.md)
 - [`docs/architecture/repository-layout.md`](architecture/repository-layout.md)
 - [`docs/architecture/requirements-traceability.md`](architecture/requirements-traceability.md)
@@ -137,6 +139,9 @@
 - [`evidence/contract-model.md`](../evidence/contract-model.md)
 - [`evidence/contract-model-v2.md`](../evidence/contract-model-v2.md)
 - [`evidence/contract-model-v3.md`](../evidence/contract-model-v3.md)
+- [`evidence/contract-model-v4.md`](../evidence/contract-model-v4.md)
+- [`evidence/contract-refinement.md`](../evidence/contract-refinement.md)
+- [`evidence/controller-admission-restart.md`](../evidence/controller-admission-restart.md)
 - [`evidence/controller-loop.md`](../evidence/controller-loop.md)
 - [`evidence/controller-progress.md`](../evidence/controller-progress.md)
 - [`evidence/deadline-queue.md`](../evidence/deadline-queue.md)
@@ -190,6 +195,9 @@
 - `experiments/contract-model/README.md`
 - `experiments/contract-model-v2/README.md`
 - `experiments/contract-model-v3/README.md`
+- `experiments/contract-model-v4/README.md`
+- `experiments/contract-refinement/README.md`
+- `experiments/controller-admission-restart/README.md`
 - `experiments/controller-loop/README.md`
 - `experiments/controller-progress/README.md`
 - `experiments/deadline-queue/README.md`

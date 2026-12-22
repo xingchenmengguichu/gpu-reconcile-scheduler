@@ -24,6 +24,9 @@
 {{- if and $extenderRequireFreshness (not $extenderAllowNoMaxAge) (or (eq $extenderMaxAgeText "0") (eq $extenderMaxAgeText "0s") (eq $extenderMaxAgeText "0ms")) }}
 {{- fail "extender.requireFreshness requires positive extender.maxAge unless extender.allowNoMaxAge is true" }}
 {{- end }}
+{{- if and (or $extenderRequireFreshness $extenderRequireSliceAccounting) (not (kindIs "invalid" $extender.reconcileEnabled)) (not $extender.reconcileEnabled) }}
+{{- fail "extender.requireFreshness and extender.requireSliceAccounting require extender.reconcileEnabled=true" }}
+{{- end }}
 {{- $admissionDeclaredMaxAgeMillis := int64 0 }}
 {{- if not (kindIs "invalid" .Values.admission.declaredMaxAgeMillis) }}{{- $admissionDeclaredMaxAgeMillis = int64 .Values.admission.declaredMaxAgeMillis }}{{- end }}
 {{- if lt $admissionDeclaredMaxAgeMillis 0 }}

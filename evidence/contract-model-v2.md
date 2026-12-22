@@ -151,10 +151,13 @@ their results are not part of the CSV numbers.
   than some production defaults. Existing default `PlanWindows` retains live
   pending-hold projection and legacy hard-end projection without a terminal
   evidence parameter, and default lease release does not require terminal
-  evidence. Opt-in window/evidence APIs from concurrent work are intentionally
-  not used by `conformance_test.go`; integrating strict hold/hard-end evidence
-  and evidence-gated default lifecycle behavior remains pending. The
-  conformance test exercises existing HEAD APIs only.
+  evidence; the opt-in strict integration landed later through ADR 0020/0021
+  and conformance tests exercised the APIs available at this model's creation
+  commit. Audit found that this frozen v2 abstraction still allowed an active
+  hard-ended lease to free before terminalization and allowed capacity return
+  to survive restore; those gaps are modeled and corrected in
+  [contract-model-v4](contract-model-v4.md). The frozen v2 CSV/hash is
+  unchanged historical evidence.
 - `safety_device` models static disjoint card ownership through one finite
   binding table; it does not model a shared atomic occupancy database between
   the lease authority and DRA, multi-host fencing, or real DRA/kubelet

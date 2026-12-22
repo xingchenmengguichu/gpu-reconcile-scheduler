@@ -217,7 +217,9 @@ func TestStoreStrictModeReclaimPendingAndExactDeviceLease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store.SetRequireTerminalEvidence(true)
+	if err := store.SetRequireTerminalEvidence(true); err != nil {
+		t.Fatal(err)
+	}
 	if !store.RequireTerminalEvidence() {
 		t.Fatal("store strict evidence flag was not enabled")
 	}
