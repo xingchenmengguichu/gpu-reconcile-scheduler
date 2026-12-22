@@ -127,7 +127,7 @@ the other deterministic runners; historical missing/dirty sidecars remain
 explicitly allowlisted and unchanged. ADR 0024 adds the frozen
 `contract-model-v5` (14 rows), `contract-refinement-v2` (10 rows), and
 `contract-closure-matrix` (66 rows) evidence with clean sidecars, bringing
-`hack/verify-evidence-repro.sh` to 39 deterministic artifacts, and records the
+`hack/verify-evidence-repro.sh` to 40 deterministic artifacts, and records the
 P0 pre-activation cleanup and strict-evidence CLI/Helm guards; these remain
 bounded/local checks, not a machine proof or real-environment claim. The DRA
 1.35 raw-log refresh and durable observability raw-log storage remain open
