@@ -526,7 +526,8 @@ func (p *processRestartProcess) cleanup() {
 			_ = p.cmd.Process.Kill()
 		}
 		select {
-		case <-p.waitCh:
+		case err := <-p.waitCh:
+			_ = err // killed helper exits non-zero; the exit status is not an error here
 		case <-time.After(10 * time.Second):
 		}
 		p.done = true
