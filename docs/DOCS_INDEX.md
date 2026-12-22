@@ -38,6 +38,7 @@
 - [`docs/adr/0022-local-ha-provider-profile-and-experiment-closure.md`](adr/0022-local-ha-provider-profile-and-experiment-closure.md)
 - [`docs/adr/0023-contract-refinement-and-atomic-enforcement.md`](adr/0023-contract-refinement-and-atomic-enforcement.md)
 - [`docs/adr/0024-contract-closure-v5-and-full-chain-evidence.md`](adr/0024-contract-closure-v5-and-full-chain-evidence.md)
+- [`docs/adr/0025-closure-alignment-activation-clock-reset-identity-and-two-phase-flow.md`](adr/0025-closure-alignment-activation-clock-reset-identity-and-two-phase-flow.md)
 - [`docs/adr/README.md`](adr/README.md)
 - [`docs/adr/template.md`](adr/template.md)
 
@@ -144,10 +145,13 @@
 - [`evidence/contract-model-v3.md`](../evidence/contract-model-v3.md)
 - [`evidence/contract-model-v4.md`](../evidence/contract-model-v4.md)
 - [`evidence/contract-model-v5.md`](../evidence/contract-model-v5.md)
+- [`evidence/contract-model-v6.md`](../evidence/contract-model-v6.md)
 - [`evidence/contract-refinement.md`](../evidence/contract-refinement.md)
 - [`evidence/contract-refinement-v2.md`](../evidence/contract-refinement-v2.md)
 - [`evidence/contract-refinement-v3.md`](../evidence/contract-refinement-v3.md)
+- [`evidence/contract-refinement-v4.md`](../evidence/contract-refinement-v4.md)
 - [`evidence/controller-admission-restart.md`](../evidence/controller-admission-restart.md)
+- [`evidence/controller-admission-restart-v2.md`](../evidence/controller-admission-restart-v2.md)
 - [`evidence/controller-loop.md`](../evidence/controller-loop.md)
 - [`evidence/controller-progress.md`](../evidence/controller-progress.md)
 - [`evidence/deadline-queue.md`](../evidence/deadline-queue.md)
@@ -189,6 +193,7 @@
 - [`evidence/strict-hard-end.md`](../evidence/strict-hard-end.md)
 - [`evidence/telemetry-noise.md`](../evidence/telemetry-noise.md)
 - [`evidence/trace-replay.md`](../evidence/trace-replay.md)
+- [`evidence/two-phase-local-flow.md`](../evidence/two-phase-local-flow.md)
 - [`evidence/trust-check.md`](../evidence/trust-check.md)
 
 ## Experiments
@@ -204,10 +209,13 @@
 - `experiments/contract-model-v3/README.md`
 - `experiments/contract-model-v4/README.md`
 - `experiments/contract-model-v5/README.md`
+- `experiments/contract-model-v6/README.md`
 - `experiments/contract-refinement/README.md`
 - `experiments/contract-refinement-v2/README.md`
 - `experiments/contract-refinement-v3/README.md`
+- `experiments/contract-refinement-v4/README.md`
 - `experiments/controller-admission-restart/README.md`
+- `experiments/controller-admission-restart-v2/README.md`
 - `experiments/controller-loop/README.md`
 - `experiments/controller-progress/README.md`
 - `experiments/deadline-queue/README.md`

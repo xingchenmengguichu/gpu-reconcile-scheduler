@@ -10,20 +10,22 @@ import (
 
 var (
 	obligationRowRe = regexp.MustCompile(`^\|\s*(O[1-5]\.\d+)\s*\|`)
-	pathTokenRe     = regexp.MustCompile(`(?:^|[^A-Za-z0-9_./-])((?:pkg|experiments|evidence|docs)/[A-Za-z0-9_./*-]+)`)
+	pathTokenRe     = regexp.MustCompile(`(?:^|[^A-Za-z0-9_./-])((?:pkg|plugins|experiments|evidence|docs|hack)/[A-Za-z0-9_./*-]+)`)
 )
 
 var obligationIDs = []string{
-	"O1.1", "O1.2", "O1.3", "O1.4", "O1.5",
+	"O1.1", "O1.2", "O1.3", "O1.4", "O1.5", "O1.6", "O1.7",
 	"O2.1", "O2.2", "O2.3", "O2.4", "O2.5",
-	"O3.1", "O3.2", "O3.3",
-	"O4.1", "O4.2",
+	"O3.1", "O3.2", "O3.3", "O3.4", "O3.5",
+	"O4.1", "O4.2", "O4.3",
 	"O5.1", "O5.2", "O5.3",
 }
 
 var closureExperiments = []string{
 	"contract-model-v5",
+	"contract-model-v6",
 	"contract-refinement-v2",
+	"contract-refinement-v4",
 	"contract-closure-matrix",
 }
 
@@ -60,7 +62,9 @@ func TestProofObligationsCoverClosureArtifacts(t *testing.T) {
 
 	for _, needle := range []string{
 		"contract-model-v5",
+		"contract-model-v6",
 		"contract-refinement-v2",
+		"contract-refinement-v4",
 		"contract-closure-matrix",
 		"0024-contract-closure-v5-and-full-chain-evidence.md",
 		"contribution-and-closure.md",
@@ -78,10 +82,15 @@ func TestContractClosureEvidenceArtifactsExist(t *testing.T) {
 	root := repoRoot(t)
 	for _, rel := range []string{
 		"docs/adr/0024-contract-closure-v5-and-full-chain-evidence.md",
+		"docs/adr/0025-closure-alignment-activation-clock-reset-identity-and-two-phase-flow.md",
 		"docs/architecture/contribution-and-closure.md",
 		"evidence/contract-model-v5.md",
+		"evidence/contract-model-v6.md",
 		"evidence/contract-refinement-v2.md",
+		"evidence/contract-refinement-v4.md",
 		"evidence/contract-closure-matrix.md",
+		"evidence/controller-admission-restart-v2.md",
+		"evidence/two-phase-local-flow.md",
 	} {
 		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(rel))); err != nil {
 			t.Errorf("required closure document %s is missing: %v", rel, err)
@@ -123,6 +132,31 @@ func TestContractClosureEvidenceArtifactsExist(t *testing.T) {
 		if !strings.Contains(string(reproScript), "experiments/"+name+"/") {
 			t.Errorf("hack/verify-evidence-repro.sh does not reproduce experiments/%s", name)
 		}
+	}
+
+	for _, rel := range []string{
+		"experiments/controller-admission-restart-v2/README.md",
+		"experiments/controller-admission-restart-v2/data/controller-admission-restart-v2.csv",
+		"experiments/controller-admission-restart-v2/data/controller-admission-restart-v2-repeat.csv",
+		"experiments/controller-admission-restart-v2/data/controller-admission-restart-v2.csv.meta.json",
+		"experiments/controller-admission-restart-v2/data/controller-admission-restart-v2-repeat.csv.meta.json",
+		"plugins/kube-scheduler/cmd/reservation-controller/controller_admission_restart_v2_frozen_test.go",
+	} {
+		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(rel))); err != nil {
+			t.Errorf("closure experiment artifact %s is missing: %v", rel, err)
+		}
+	}
+	if !strings.Contains(string(evidenceIndex), "(controller-admission-restart-v2.md)") {
+		t.Error("evidence/README.md does not link evidence/controller-admission-restart-v2.md")
+	}
+	if !strings.Contains(string(evidenceIndex), "(two-phase-local-flow.md)") {
+		t.Error("evidence/README.md does not link evidence/two-phase-local-flow.md")
+	}
+	if !strings.Contains(string(experimentIndex), "(controller-admission-restart-v2/README.md)") {
+		t.Error("experiments/README.md does not link experiments/controller-admission-restart-v2/README.md")
+	}
+	if !strings.Contains(string(reproScript), "experiments/controller-admission-restart-v2/") {
+		t.Error("hack/verify-evidence-repro.sh does not reproduce experiments/controller-admission-restart-v2")
 	}
 }
 

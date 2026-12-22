@@ -1,0 +1,15 @@
+model,arm,reachable_states,transitions,max_depth,activation_commit_clock_violation,activation_slice_accounting_violation,reservation_reset_identity_violation,total_violations,verdict
+activation_commit_clock,contract,71,70,3,0,0,0,0,pass
+activation_commit_clock,mutant_entry_clock_freshness,71,70,3,4,0,0,4,violation_detected
+activation_commit_clock,mutant_entry_clock_window,71,70,3,6,0,0,6,violation_detected
+activation_commit_clock,mutant_skip_freshness,71,70,3,7,0,0,7,violation_detected
+activation_commit_clock,mutant_skip_window,71,70,3,12,0,0,12,violation_detected
+activation_slice_accounting,contract,15,14,2,0,0,0,0,pass
+activation_slice_accounting,mutant_accept_unknown,15,14,2,0,3,0,3,violation_detected
+activation_slice_accounting,mutant_accept_negative,15,14,2,0,1,0,1,violation_detected
+activation_slice_accounting,mutant_ignore_shortfall,15,14,2,0,1,0,1,violation_detected
+activation_slice_accounting,legacy_ignore_slice_accounting,15,14,2,0,5,0,5,violation_detected
+reservation_reset_identity,contract,21,25,6,0,0,0,0,pass
+reservation_reset_identity,mutant_delete_pod_by_name,21,25,6,0,0,6,6,violation_detected
+reservation_reset_identity,mutant_delete_allocated_claim,21,25,6,0,0,4,4,violation_detected
+reservation_reset_identity,mutant_drop_request_on_reset,21,25,6,0,0,8,8,violation_detected
