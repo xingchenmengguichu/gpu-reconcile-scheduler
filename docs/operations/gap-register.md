@@ -725,8 +725,7 @@ slice agree; `TestPrepareRollsBack*` leave no claim or spec;
 - **Next action:** Done: inventory load failures are counted (
 `inventory_load_errors_total` ) and logged while meta victims still pass through;
 catalog load/reload is serialized; DRA `resourceClaims` / `resources.claims` pods pass
-through as unmanaged (same behavior in the standard extender and tagged adapter; ADR
-0010)
+through as unmanaged (same behavior in the standard extender and tagged adapter; ADR 0010)
 
 - **Acceptance:** `TestStandardPreemptCountsInventoryErrors`,
 `TestStandardCatalogConcurrentReloads` (race),
