@@ -157,6 +157,7 @@ chart; `docs/security/threat-model.md`; [ADR 0005](../adr/0005-local-gap-scope.m
 [ADR 0008](../adr/0008-console-roles-ownership-rate-limit-and-evidence.md);
 [ADR 0009](../adr/0009-local-evidence-eviction-config-etcd.md);
 [ADR 0010](../adr/0010-local-correctness-and-integration-hardening.md)
+
 - **Next action:** 2026-12-18: added opt-in per-credential in-memory admission rate
 limiting and optional static named admin roles. Local kind Eviction harness/probe reuses
 `NewEvictionClient` / `NewEvictionHook` against a PDB (skips without Docker/kind; no
@@ -179,6 +180,7 @@ tamper-evident audit, cross-replica/distributed rate limits, or full RBAC bounda
 G-100 stays `open` . 2026-12-22 ADR 0026 adds delete UID-precondition and
 reset-fault-matrix local evidence (fake clients/loopback only; no deployed controller or
 real API server/cluster), which does not close these boundaries, so G-100 stays `open` .
+
 - **Acceptance:** Tests/ADR for each chosen boundary
 
 <a id="g-101-details"></a>
@@ -189,6 +191,7 @@ real API server/cluster), which does not close these boundaries, so G-100 stays 
 `experiments/*/data/*`; `experiments/internal/artifactmeta/*`;
 `evidence/observability-live.md`; `docs/architecture/experiment-methodology.md`;
 [ADR 0005](../adr/0005-local-gap-scope.md)
+
 - **Next action:** 2026-12-18: dense capacity and dense sensitivity runners were rerun
 and genuine byte-identical repeat CSVs with pinned equality tests are checked in beside
 unchanged frozen baselines; new strict `artifactmeta/v1` sidecar schema/helper and
@@ -218,6 +221,7 @@ ADR 0026 adds frozen `contract-model-v7` (3 models/21 rows) and
 clean sidecars; `hack/verify-evidence-repro.sh` reproduces the final 45 deterministic
 artifacts. Durable raw-log storage and retroactive metadata remain open, so G-101 stays
 `open` .
+
 - **Acceptance:** Refreshed evidence files with hashes/provenance tests passing
 
 <a id="g-105-details"></a>
@@ -232,6 +236,7 @@ artifacts. Durable raw-log storage and retroactive metadata remain open, so G-10
 [ADR 0008](../adr/0008-console-roles-ownership-rate-limit-and-evidence.md);
 [ADR 0009](../adr/0009-local-evidence-eviction-config-etcd.md);
 [ADR 0010](../adr/0010-local-correctness-and-integration-hardening.md)
+
 - **Next action:** 2026-12-18: console work added `/admin/overview`, optional
 `If-Match` /409, audit old/new values/reason, browser-level checks/screenshots, and
 read-only UI support; optional static named admin identities and named audit actors were
@@ -253,6 +258,7 @@ multi-host/multi-replica consistency, credential rotation/SSO, full per-user RBA
 tamper-evident audit change; ADR 0026 adds no multi-host/multi-replica config,
 rotation/SSO, full-per-user RBAC, or tamper-evident audit change, so G-105 stays `open`
 .
+
 - **Acceptance:** Durable/coordinated config and identity design if required; otherwise
 retain documented single-writer boundary
 
@@ -265,6 +271,7 @@ retain documented single-writer boundary
 ; `plugins/kube-scheduler/{direct.go,direct_test.go,plugin.go}`;
 `docs/architecture/persistence-ha.md`; `docs/rfcs/0001-leader-election-fencing.md`;
 [etcd local evidence](../../evidence/etcd-ha.md); assessment §8
+
 - **Next action:** In progress 2026-12-17: owner selected etcd v3 transactions and dual
 serve/adapter deployment modes; RFC 0001 D1–D6 recorded. The root `SnapshotBackend`
 contract, `backends/etcd` transactional backend with election-key/persistent-term
@@ -305,6 +312,7 @@ audit persistence remain open, so G-26 remains `in-progress` . 2026-12-22 ADR 00
 no etcd/HA evidence (its delete UID-precondition model and reset fault matrix are local
 fake-client/loopback checks); the owner-cluster two-replica/TLS/ACL, backup/restore, and
 shared audit boundaries remain open, so G-26 remains `in-progress` .
+
 - **Acceptance:** Owner-selected target plus tests proving a paused old leader cannot
 overwrite a new leader under a real linearizable storage primitive; no HA claim until
 then
@@ -317,6 +325,7 @@ then
 [ADR 0012](../adr/0012-end-to-end-closure.md); `pkg/admission`;
 `plugins/kube-scheduler`; `plugins/dra-driver`; `pkg/topology`; `pkg/extender`;
 `pkg/{leaseagent,placement,reservation,notify,flow}`
+
 - **Next action:** 2026-12-19 local wave: added lease metadata + leaseagent/controller,
 bounded telemetry HTTP/declared projection, placement planner, optional DRA driver
 exact-device lease coupling + partition IDs + protector, reservation queue/notify
@@ -403,6 +412,7 @@ preconditions, `contract-model-v7` (3 models/21 rows), and `controller-reset-fau
 scenarios × 3 seeds = 18 rows) as local fake-client/loopback evidence; these add no
 framework-runtime/custom-scheduler conformance, real device-provider/NVIDIA DRA
 integration, or owner-gated environment evidence, so G-106 remains `in-progress` .
+
 - **Acceptance:** Tests/evidence for every stage plus the integrated flow; no real
 cluster/GPU/HA/email external send claim
 
@@ -413,8 +423,10 @@ cluster/GPU/HA/email external send claim
 - **Evidence:** [Design review](../architecture/design-review.md);
 [read-only validation plan](read-only-cluster-validation.md);
 `deploy/rbac/read-only.yaml`
+
 - **Next action:** Read-only procedure and RBAC template prepared; owner must approve
 cluster/context/window and perform the run; no cluster writes
+
 - **Acceptance:** Owner-approved read-only run with recorded configuration and empty
 write log
 
@@ -424,8 +436,10 @@ write log
 
 - **Evidence:** [DRA conformance](../../evidence/dra-conformance.md); `pkg/dra` fake
 lifecycle; [real-GPU DRA/MIG protocol](real-gpu-dra-mig.md)
+
 - **Next action:** Protocol and approval checklist prepared in `real-gpu-dra-mig.md`;
 real GPU backend identity is a prerequisite; owner must approve and run
+
 - **Acceptance:** Real GPU single/multi-node conformance; MIG isolation with recorded
 bundle
 
@@ -435,8 +449,10 @@ bundle
 
 - **Evidence:** `experiments/upstream-comparison/`; `manifest.schema.json`;
 `manifest_test.go`; [comparisons](../comparisons/upstream.md) empty result table
+
 - **Next action:** Protocol pinned; manifest schema and tests keep the result table
 empty until a manifest and raw bundle exist; owner must approve and run the comparison
+
 - **Acceptance:** Result table filled with pinned versions, digests, five runs, raw
 logs, manifest passing schema
 
@@ -447,6 +463,7 @@ logs, manifest passing schema
 - **Evidence:** `VERSION` 0.0.7; v0.0.7 GitHub Release published without registry push;
 v0.0.6 assets include SBOMs/signatures; release workflow has no registry push;
 [registry readiness](registry-readiness.md)
+
 - **Next action:** 2026-12-17: owner approved and the repository published v0.0.7 as a
 GitHub Release from annotated tag `v0.0.7` (main merge `658851c`, release workflow run
 50057284912), without any registry push. The workflow builds
@@ -454,6 +471,7 @@ extender/partition/DRA-driver archives with per-image SBOMs and signs them; the
 collector image remains outside the release path; digest-pinned chart support is a
 future approved change. Registry image/deployment and further releases remain blocked
 owner
+
 - **Acceptance:** Owner-approved registry image and digest-pinned chart deployment;
 existing and future release SBOMs/signatures verified
 
@@ -463,9 +481,11 @@ existing and future release SBOMs/signatures verified
 
 - **Evidence:** `pkg/telemetry`; collector fixture e2e;
 [telemetry adapter plan](telemetry-adapter-plan.md)
+
 - **Next action:** Adapter field mapping, validation requirements, and multi-node plan
 are prepared in `telemetry-adapter-plan.md`; owner must approve and run real telemetry
 collection
+
 - **Acceptance:** Owner-approved real telemetry run; evidence page
 
 <a id="g-30-details"></a>
@@ -478,6 +498,7 @@ k3s real-GPU smoke pass (the smoke is local engineering evidence only); a real s
 cluster run, real-cluster Eviction integration (the local HTTP Eviction adapter and
 synthetic kind Eviction smoke run `50430233947` are recorded under G-100), and device
 identity enforcement need an approved cluster
+
 - **Acceptance:** Owner-approved real-cluster conformance run with recorded bundle and
 device assertion
 
@@ -489,12 +510,14 @@ device assertion
 
 - **Evidence:** `plugins/kube-scheduler/plugin.go`; `convert.go`; `cardsource.go`;
 `plugin_test.go`; `README.md`; `.github/workflows/ci.yml` `plugin module`
+
 - **Next action:** Done: `v1.Pod` / `NodeInfo` conversion through an injected static or
 snapshot `CardSource`, PreFilter validation/caching, Filter/Score/NormalizeScore,
 Reserve/PreBind/Unreserve/Bind over `pkg/plugin`, rollback on failed Bind/Unreserve,
 fail-closed on missing source/DRA claims. No real kube-scheduler cluster run or device
 enforcement (G-30); PreFilter node pruning and live informer/DCGM source remain open
 (G-29)
+
 - **Acceptance:** k8s-tagged CI green; `plugin_test.go` / `cardsource_test.go` cover
 conversion, PreFilter validation/cache, snapshot refresh/duplicates,
 stale/no-source/DRA, lifecycle, pending overlay, rollback, bind failure, normalize
@@ -506,12 +529,14 @@ stale/no-source/DRA, lifecycle, pending overlay, rollback, bind failure, normali
 - **Evidence:** `pkg/lease/journal.go`; `pkg/lease/lock.go`;
 [persistence and HA](../architecture/persistence-ha.md);
 [assessment](../architecture/assessment-2026-12.md) §8
+
 - **Next action:** Done: single-writer JSON journal with atomic replace, sequence
 continuity, reload-before-admit conflict check, corrupt-journal rejection, an
 ordered-handoff epoch guard ( `Store.Takeover` / `ErrFenced` ), same-host shared-journal
 serialization via an advisory lock plus revision guard (G-35), and persisted lifecycle
 transitions; the single-writer `serve` HTTP API and Helm admission mode consume it
 (G-37); multi-host leader election and distributed fencing remain open (G-26)
+
 - **Acceptance:** Restart preserves leases ( `TestJournalRoundTripAndSequence` ); a
 second store cannot re-admit saved capacity ( `TestStoreRejectsDoubleAdmitAfterRestart`
 ); `TestStoreTakeoverFencesOldWriter` rejects a stale writer;
@@ -527,9 +552,11 @@ hosts remain unsupported
 [design review](../architecture/design-review.md) open question 4; pre-registration in
 `experiments/scale-10k/README.md`; [scale-10k evidence](../../evidence/scale-10k.md);
 `experiments/scale-10k/main_test.go`
+
 - **Next action:** Done 2026-12-15: two sequential runs recorded, 1k/10k trace cells,
 500-sample full-scan latency probe, trace CSVs byte-identical, H1-H4 reported (p99
 1.51-2.00 ms on the recorded Windows host; trace grid 2.5 s)
+
 - **Acceptance:** `TestFrozenCriteria` pins both trace CSVs, gate 1,000/1,000 with zero
 failures at both cells, 500 samples and H2 bounds for gate/scored; latency files record
 Go/OS/CPU
@@ -540,10 +567,12 @@ Go/OS/CPU
 
 - **Evidence:** [quota boundary](../architecture/quota-boundary.md);
 `test/contract/quota_boundary_test.go`
+
 - **Next action:** Done: design record defines queue/quota vs device-layer ownership and
 one-way flow; contract test verifies quota-denied workloads never call the device gate
 and admitted workloads preserve device rejection reasons. No queue
 controller/CRD/webhook is implemented
+
 - **Acceptance:** `TestQuotaDeniedDoesNotReachDeviceGate`,
 `TestQuotaAdmittedReachesDeviceGate`
 
@@ -553,10 +582,12 @@ controller/CRD/webhook is implemented
 
 - **Evidence:** `internal/cli/audit.go`; `pkg/audit`; `pkg/ledger/service.go`;
 [ledger-wiring evidence](../../evidence/ledger-wiring.md)
+
 - **Next action:** Done: read-only `audit` CLI runs A1-A4 over a JSON snapshot;
 `ServiceLedger` is wired into the pre-registered `experiments/ledger-wiring`
 admission-order path. No production service consumes ServiceLedger yet; H1 fairness
 improvement was not supported (endpoint deviation was identical to FIFO)
+
 - **Acceptance:** `TestAuditCommandClean` / `ReportsViolations`; `TestFrozenCriteria`
 pins 120 rows, hashes, H1 negative result, equal completion, and tight deadline 1301 vs
 1290
@@ -568,9 +599,11 @@ pins 120 rows, hashes, H1 negative result, equal completion, and tight deadline 
 - **Evidence:** `scanner_enobufs` in this environment;
 [scan limitations](../security/scan-limitations.md);
 [threat model](../security/threat-model.md)
+
 - **Next action:** Limitation page records the incomplete external scan, what is/is not
 known, and re-run conditions; no scan report exists and no certification is claimed.
 External scan completion/certification is tracked in G-33
+
 - **Acceptance:** Explicit limitation page exists; re-run conditions documented; no
 certification claim
 
@@ -581,6 +614,7 @@ certification claim
 - **Evidence:** [CI](../operations/ci.md);
 `.github/workflows/{ci,codeql,dependency-review}.yml`; `.github/rulesets/*.json`;
 `.github/dependabot.yml`; [CI contexts decision](ci-contexts-proposal.md)
+
 - **Next action:** Done 2026-12-17: DRA module and tagged plugin are in `ci gate`;
 Dependabot covers `plugins/dra-driver`; owner approved `ci gate`, `dependency review`
 , and aggregate `codeql gate` as required contexts with 0 approvals solo, optional
@@ -588,6 +622,7 @@ path-filtered e2e/DRA e2e, and Scorecard outside PR contexts; workflow/ruleset f
 `hack/verify-ruleset.sh` updated; live `main` and `dev` rulesets applied via API and
 verified to contain the three contexts, 0 approvals, and no bypass actors. Branch
 hygiene changes remain a separate owner decision
+
 - **Acceptance:** Nested modules green in `ci gate`; Dependabot covers all modules;
 owner approves required contexts; live rulesets match repository files (verified
 2026-12-17)
@@ -598,9 +633,11 @@ owner approves required contexts; live rulesets match repository files (verified
 
 - **Evidence:** README/ROADMAP/design-review/collector rows;
 `test/provenance/status_test.go`; [maintenance](maintenance.md)
+
 - **Next action:** Docs-freshness sweep applied: ROADMAP audit/ledger/quota rows,
 design-review restart/G-13 lines, branch-protection DRA module, threat-model
 trust/reclaim rows; monthly scorecard/gap-register review added to maintenance
+
 - **Acceptance:** `verify-docs`, link check, `TestStatusClaimsAreConsistent` pass;
 stale-surface items corrected or explicitly deferred
 
@@ -610,10 +647,12 @@ stale-surface items corrected or explicitly deferred
 
 - **Evidence:** `pkg/lease/journal.go`; `pkg/execute/restore.go`;
 `internal/cli/recover.go`; [persistence and HA](../architecture/persistence-ha.md)
+
 - **Next action:** Done: `execute.RestoreFromJournal` opens/validates the journal,
 rebuilds directory occupancy, fails closed on missing/over-capacity cards, runs reclaim
 before serving, and saves the post-reclaim state; `gpu-reconcile-scheduler recover`
 exposes the same single-writer sequence as a CLI with text/JSON output
+
 - **Acceptance:** `TestRestoreFromJournalReclaimsIdleAndKeepsLiveCapacity` returns idle
 capacity and preserves live occupancy across two opens;
 `TestRestoreFromJournalFailsClosedOnBadOccupancy` covers missing/short cards;
@@ -627,11 +666,13 @@ the admission-serving API is G-37.
 
 - **Evidence:** `pkg/preempt/transaction.go`; `pkg/preempt/transaction_test.go`;
 [design review](../architecture/design-review.md)
+
 - **Next action:** Done: `Execute` / `ExecuteWithHooks` preflights victims (membership,
 card, active lease), evicts in plan order, binds, and restores leases/directory capacity
 on partial eviction or bind failure. G-14 closed with an injected `Eviction` hook; a
 local HTTP `policy/v1` Eviction client adapter was added later under G-100 with
 `httptest` coverage only
+
 - **Acceptance:** `TestExecutePreemptionSuccess`, `...PreflightRejectsInvalid`,
 `...PartialEvictionRollsBack`, `...BindFailureRollsBack`
 
@@ -658,6 +699,7 @@ local HTTP `policy/v1` Eviction client adapter was added later under G-100 with
 - **Evidence:** `pkg/gang/gang.go:172-203`; assessment F-02
 - **Next action:** Fixed: feasibility runs unconditionally;
 `TestReserveRejectsStaleWithoutGate`
+
 - **Acceptance:** `Reserve` rejects a stale card; `ReserveWithGate` behavior unchanged
 
 <a id="g-19-details"></a>
@@ -666,9 +708,11 @@ local HTTP `policy/v1` Eviction client adapter was added later under G-100 with
 
 - **Evidence:** `plugins/dra-driver/internal/driver/publisher.go`; `server.go`;
 assessment F-03
+
 - **Next action:** Done: allocator owns generation; publisher adopts or bumps through
 `ReplacePool`; prepare rolls back allocations, CDI, and state; unprepare removes CDI
 before releasing
+
 - **Acceptance:** `TestPublisherBumpsGenerationOnDeviceChange` checks the allocator and
 slice agree; `TestPrepareRollsBack*` leave no claim or spec;
 `TestUnprepareKeepsClaimWhenCDIRemovalFails` proves ordering
@@ -683,6 +727,7 @@ slice agree; `TestPrepareRollsBack*` leave no claim or spec;
 catalog load/reload is serialized; DRA `resourceClaims` / `resources.claims` pods pass
 through as unmanaged (same behavior in the standard extender and tagged adapter; ADR
 0010)
+
 - **Acceptance:** `TestStandardPreemptCountsInventoryErrors`,
 `TestStandardCatalogConcurrentReloads` (race),
 `TestExtenderPodPassesThroughResourceClaims`
@@ -693,9 +738,11 @@ through as unmanaged (same behavior in the standard extender and tagged adapter;
 
 - **Evidence:** `deploy/helm/gpu-reconcile-scheduler/templates/deployment.yaml`;
 collector template; `hack/verify-chart.sh`; assessment F-05/F-10
+
 - **Next action:** Done: hardcoded flags removed (config/extraArgs honor margin and
 age); admin telemetryDir mounts an emptyDir and passes `-telemetry-dir`; collector
 securityContext is a value; render fixtures run in CI
+
 - **Acceptance:** `hack/verify-chart.sh` passes
 default/config/extraArgs/admin/snapshotDir/snapshotPath/collector/ServiceMonitor
 fixtures; `helm lint` passes
@@ -714,9 +761,11 @@ fixtures; `helm lint` passes
 
 - **Evidence:** `pkg/telemetry/declared.go`; `internal/cli/telemetry.go`;
 `pkg/extender/admin.go`; assessment F-07
+
 - **Next action:** Done: `sensitive_used_mib` is accepted, validated against `used_mib`
 , and round-trips; CLI appends `node=<node>` when absent, rejects a mismatch, and
 requires `-node` on push
+
 - **Acceptance:** `TestApplyDeclared`, `TestTelemetryCollectDeclaredSensitiveRoundTrip`
 , `TestTelemetryCollectRejectsMismatchedPushNode`,
 `TestTelemetryCollectAcceptsMatchingPushNode`
@@ -727,9 +776,11 @@ requires `-node` on push
 
 - **Evidence:** `deploy/prometheus/rules.yaml`; `deploy/dashboards/operations.json`;
 Helm templates; `test/dashboards/parity_test.go`; assessment F-09
+
 - **Next action:** Done: AST-backed parity test requires every shipped/referenced metric
 to match `docs/operations/metrics.md` and the registry publishers; charts emit
 `job="extender"` via `jobLabel` and render fixtures assert it
+
 - **Acceptance:** `TestShippedMetricsMatchDocs`,
 `TestRulesAndDashboardsReferenceShippedMetrics`, `hack/verify-chart.sh`
 
@@ -742,6 +793,7 @@ to match `docs/operations/metrics.md` and the registry publishers; charts emit
 (κ=(MuHigh+MuLow)/2, h=Samples·κ, sample in 0..1), cleanup-buffer busy cancellation and
 expiry, and expires through the lease claim with capacity return; fixed
 `Executor.Reclaim` remains the default; no real SM source or service wiring
+
 - **Acceptance:** `TestIdleCUSUMConstantIdleAlarmsAtSevenSamples`,
 `...BusySampleDecaysWithoutImmediateReset`,
 `...LowSampleAboveFixedThresholdAccumulates`, `...CleanupBufferCancelsAndExpires`,
@@ -754,11 +806,13 @@ expiry, and expires through the lease claim with capacity return; fixed
 - **Evidence:** `pkg/execute/loop.go`; `pkg/execute/service.go`;
 `internal/cli/recover.go`; `internal/cli/recover_test.go`;
 `pkg/execute/service_test.go`; ROADMAP
+
 - **Next action:** Done: `execute.RecoveryService` restores a journal-backed
 executor/store, reclaims on interval, persists after each reclaiming pass, invokes a
 hook, and stops on context cancel; `recover -watch -interval` exposes a foreground
 single-writer loop with clean interrupt shutdown. It serves no admissions and gives no
 leader election/fencing
+
 - **Acceptance:** `TestRecoveryServiceReclaimOncePersistsAndCallsHook`,
 `TestRecoveryServiceReclaimOnceReportsSaveFailure`,
 `TestRecoveryServiceValidationAndCancel`, `TestRecoverCommandWatchFlagValidation`; no
@@ -770,10 +824,12 @@ daemon/HA claim
 
 - **Evidence:** `pkg/lease/journal.go`; `docs/architecture/persistence-ha.md`;
 `pkg/lease/journal_test.go`
+
 - **Next action:** Done: `Store.Compact(beforeMillis)` removes terminal leases whose
 `EndMillis` is strictly before the cutoff, keeps live/newer leases, preserves the epoch
 and `next_seq` to prevent ID reuse, and advances the revision when it rewrites the
 journal; automatic retention scheduling is wired through G-36
+
 - **Acceptance:** `TestStoreCompactRemovesOldTerminalLeasesAndPreservesSequence` covers
 removal, boundary, reopen sequence, epoch preservation, and negative cutoff
 
@@ -784,11 +840,13 @@ removal, boundary, reopen sequence, epoch preservation, and negative cutoff
 - **Evidence:** `docs/architecture/prefilter-boundary.md`;
 `plugins/kube-scheduler/plugin_test.go`; `plugins/kube-scheduler/cardsource.go`;
 plugin README
+
 - **Next action:** Done: documented deferral explains preserving per-node
 `Unschedulable` reasons, avoiding duplicate incremental lifecycle state, and keeping one
 admission boundary; tagged test pins nil PreFilterResult/extensions and per-node
 behavior without a card source. Live DCGM/Prometheus/informer source remains owner-gated
 under G-16, and real cluster conformance under G-30
+
 - **Acceptance:** `docs/architecture/prefilter-boundary.md` decision recorded;
 `TestPreFilterDoesNotPruneOrRequireCardSource` pins the boundary; live source explicitly
 cross-referenced to G-16
@@ -799,9 +857,11 @@ cross-referenced to G-16
 
 - **Evidence:** `docs/architecture/assessment-2026-12.md`;
 `docs/architecture/thesis-alignment-2026-12.md` §9
+
 - **Next action:** Done 2026-12-17: owner confirmed the archive `gpu` remains frozen and
 no split/multi-leg migration will be performed; active `Placement` stays one card and no
 multi-leg implementation/evidence is claimed
+
 - **Acceptance:** Owner decision recorded in thesis-alignment §9; active repo remains
 archive-only with no migration approved
 
@@ -811,9 +871,11 @@ archive-only with no migration approved
 
 - **Evidence:** `docs/research/README.md`;
 `docs/architecture/thesis-alignment-2026-12.md` §8/§9
+
 - **Next action:** Done 2026-12-17: owner confirmed the archive remains frozen and no
 per-note/figure migration will be performed; archive numbers are not promoted into
 active evidence; revisit only with a new owner-approved migration and source re-check
+
 - **Acceptance:** Owner decision recorded in thesis-alignment §9; no migration approved
 
 <a id="g-33-details"></a>
@@ -822,11 +884,13 @@ active evidence; revisit only with a new owner-approved migration and source re-
 
 - **Evidence:** `docs/security/scan-limitations.md`; Mimosa `scanner_enobufs`; local
 govulncheck/sensitive-guard runs
+
 - **Next action:** Done 2026-12-17: owner accepted the documented Mimosa
 `scanner_enobufs` limitation and authorized local reproducible scans; govulncheck
 v1.11.0 (DB 2026-12-16, Go 1.27.5) reported no vulnerabilities for root, kube-scheduler
 untagged/tagged, and DRA modules, and the sensitive guard is clean. No complete external
 scan or security certification is claimed
+
 - **Acceptance:** Explicit owner-accepted limitation recorded in
 `docs/security/scan-limitations.md` with local scan results and boundary
 
@@ -836,9 +900,11 @@ scan or security certification is claimed
 
 - **Evidence:** `pkg/ledger/ledger.go`; `pkg/ledger/ledger_test.go`;
 `docs/architecture/math-model.md` §5
+
 - **Next action:** Done: `ValidateTargets` rejects empty, non-finite, negative, or
 non-100-summing targets within 1e-6; `New` keeps its historical no-error signature, and
 math-model documents that untrusted callers validate first
+
 - **Acceptance:** `TestValidateTargetsAcceptsWellFormedShares`,
 `TestValidateTargetsRejectsInvalidShares`
 
@@ -849,11 +915,13 @@ math-model documents that untrusted callers validate first
 - **Evidence:** `pkg/lease/journal.go`; `pkg/lease/lock.go`; `pkg/lease/lock_unix.go`
 ; `pkg/lease/lock_windows.go`; `pkg/lease/lock_test.go`;
 `pkg/lease/lock_process_test.go`
+
 - **Next action:** Done: `Store` operations take an advisory sibling lock and every
 journal rewrite advances a `revision`; `Admit` reloads under the lock and saves only
 when disk state is unchanged, while `Save` rejects stale revisions. Same-host
 shared-filesystem writers serialize and cannot overwrite newer state; this is not leader
 election or distributed fencing across hosts (G-26)
+
 - **Acceptance:** `TestStoreConcurrentAdmitSerializesAcrossStores` (one winner, no
 overcommit), `TestStoreSaveRejectsStaleRevision` (no stale overwrite),
 `TestWriterLockBlocksAcrossProcesses` (real cross-process contention),
@@ -865,11 +933,13 @@ overcommit), `TestStoreSaveRejectsStaleRevision` (no stale overwrite),
 
 - **Evidence:** `pkg/execute/service.go`; `internal/cli/recover.go`;
 `pkg/execute/service_test.go`; `internal/cli/recover_test.go`
+
 - **Next action:** Done: `RecoveryService.TerminalRetentionMillis` compacts terminal
 leases whose `EndMillis` is strictly before `now - retention` on each pass;
 `recover -watch -retention` exposes it (default `0` disables, requires `-watch`,
 rejects negative and sub-millisecond values). The loop remains foreground single-writer
 and separate from the `serve` admission API (G-37), with no multi-host coordination
+
 - **Acceptance:** `TestRecoveryServiceReclaimOnceCompactsTerminalLeases` removes an old
 terminal lease and keeps the live lease; `TestRecoveryServiceValidationAndCancel`
 rejects negative retention; `TestRecoverCommandWatchFlagValidation` rejects invalid flag
@@ -882,6 +952,7 @@ combinations
 - **Evidence:** `pkg/lease/journal.go`; `pkg/admission/handler.go`;
 `pkg/admission/server.go`; `internal/cli/serve.go`;
 `deploy/helm/gpu-reconcile-scheduler`; `docs/architecture/persistence-ha.md`
+
 - **Next action:** Done: `Store` adds persisted `Complete`, `Abort`, `Reclaim`, and
 `Revision`; `pkg/admission` serves the admission API with gate/feasibility validation,
 strict JSON, optional bearer auth/TLS; `serve` runs initial reclaim/compaction, a
@@ -889,6 +960,7 @@ background reclaim/retention loop, and graceful shutdown; Helm `admission.enable
 it with a ReadWriteOnce PVC. Single-writer only; no multi-host leader
 election/distributed fencing (G-26), integration with extender/plugin (G-43), durable
 events (G-44), real cluster validation, or device enforcement
+
 - **Acceptance:** `TestStoreCompleteAbortAndRevision`,
 `TestStoreReclaimPersistsExpiredLeases`, `pkg/admission` lifecycle/auth/metrics tests,
 `TestRunCancelsCleanly`, `TestServeRejectsInvalidFlags` /
@@ -901,12 +973,14 @@ events (G-44), real cluster validation, or device enforcement
 
 - **Evidence:** `pkg/admission/cards.go`; `pkg/admission/handler.go`;
 `pkg/lease/journal.go`; `internal/cli/serve.go`; `deploy/helm/gpu-reconcile-scheduler`
+
 - **Next action:** Done: `serve` requires `-telemetry-snapshot` or `-telemetry-dir` by
 default ( `-allow-request-cards` is explicit unsafe dev-only); `/admit` and `/reserve`
 resolve `card_id` / `node` from refreshed snapshots, reject duplicate/missing sources,
 subtract live leases admitted after the card sample, and run gate/feasibility under
 `Store.AdmitWithCheck` / `ReserveWithCheck` inside the writer lock; Helm requires a
 snapshot source
+
 - **Acceptance:** `TestSnapshotCardSourceLoadsFileAndDirectory`,
 `TestAdmissionTrustedSnapshotAndSequentialCapacity`,
 `TestAdmissionConcurrentCapacityUsesAtomicCheck`; local smoke uses a snapshot
@@ -917,10 +991,12 @@ snapshot source
 
 - **Evidence:** `pkg/lease/journal.go`; `pkg/admission/handler.go`;
 `internal/cli/serve.go`
+
 - **Next action:** Done: Store adds persisted `Reserve`, `Activate`, `Unreserve`,
 `MarkActive`; HTTP adds `/reserve`, `/activate`, `/unreserve`, `/heartbeat`;
 heartbeat rejects clock regression; `serve -idle-after=0` disables fixed-window reclaim;
 long-running clients must heartbeat
+
 - **Acceptance:** `TestStoreReserveActivateUnreserveAndHeartbeat`,
 `TestAdmissionReserveLifecycleAndHeartbeat`,
 `TestServerMaintainZeroIdleDisablesReclaim`
@@ -931,11 +1007,13 @@ long-running clients must heartbeat
 
 - **Evidence:** `pkg/admission/server.go`; `pkg/lease/journal.go`;
 `pkg/lease/sync_unix.go`; `pkg/lease/sync_other.go`; `pkg/lease/lease.go`
+
 - **Next action:** Done: `Store.CheckWritable` startup probe; consistent/fenced-aware
 `Store.Snapshot`; `/readyz` returns 503 on readiness/store errors; `Run` waits for
 reclaim loop and closes on shutdown timeout; directory fsync on Unix;
 non-negative/ordering clock checks and restore validation; post-commit lock release no
 longer reports failure
+
 - **Acceptance:** `TestStoreCheckWritableAndSnapshotFencing`,
 `TestAdmissionReadyAndFencedStatus`, `TestRunCancelsCleanly`,
 `TestRunRejectsStoreWithoutJournalPath`,
@@ -947,11 +1025,13 @@ longer reports failure
 
 - **Evidence:** `deploy/helm/gpu-reconcile-scheduler`;
 `deploy/images/Dockerfile.extender`; `docs/getting-started/install.md`
+
 - **Next action:** Done: admission mode sets `strategy.type: Recreate`, validates
 `journalPath` under `mountPath`, requires `auth.existingSecret` or explicit
 `allowUnauthenticated`, keeps chart-created PVC on uninstall, passes the trusted
 snapshot source, adds admission NOTES/install instructions and fixes distroless
 verification commands
+
 - **Acceptance:** `hack/verify-chart.sh` admission fixtures (Recreate, PVC keep,
 path/auth failures, snapshot path/dir, existingClaim, monitoring)
 
@@ -962,10 +1042,12 @@ path/auth failures, snapshot path/dir, existingClaim, monitoring)
 - **Evidence:** `pkg/admission/handler.go`;
 `deploy/helm/gpu-reconcile-scheduler/templates/prometheusrule.yaml`;
 `deploy/prometheus/recording.yaml`; `docs/operations/{metrics,alerting,runbook}.md`
+
 - **Next action:** Done: `admission_request_duration_seconds` histogram and
 `admission_ready` gauge; mode-aware PrometheusRule ( `AdmissionDown`,
 `AdmissionNotReady`, `AdmissionErrorRateHigh` vs extender rules); admission recording
 rules; metrics/alerting/runbook updated; ServiceMonitor job labels align by component
+
 - **Acceptance:** `TestAdmissionMetrics`, `test/dashboards` parity,
 `hack/verify-chart.sh` admission monitoring fixture
 
@@ -976,11 +1058,13 @@ rules; metrics/alerting/runbook updated; ServiceMonitor job labels align by comp
 - **Evidence:** `pkg/admission/callers.go`; `pkg/admission/client`;
 `pkg/lease/journal.go`; `plugins/kube-scheduler/admission.go`;
 `docs/rfcs/0002-admission-service-integration.md`
+
 - **Next action:** Done: named bearer callers with tenant allow-lists and per-lease
 caller ownership; persisted `request_id` idempotent admit/reserve replay with
 conflict/forbidden checks; Go admission HTTP client; optional kube-scheduler adapter
 remote lease delegation ( `Reserve` → `/reserve`, `PreBind` → `/activate`, `Unreserve`
 /failed bind→ `/abort`, completion by the workload client); `serve -auth-config`; RFC 0002. Single-writer only; device enforcement remains G-30
+
 - **Acceptance:** `TestStoreAdmitWithOptionsReplaysRequestID`,
 `TestStoreCallerOwnershipOnTransitions`, `TestStoreConcurrentIdempotentAdmit`,
 `TestAdmissionCallerIdentityTenantAndOwnership`, `TestAdmissionRequestIDIdempotency`,
@@ -995,6 +1079,7 @@ remote lease delegation ( `Reserve` → `/reserve`, `PreBind` → `/activate`, `
 
 - **Evidence:** `pkg/admission/audit.go`; `internal/cli/serve.go`;
 `deploy/helm/gpu-reconcile-scheduler/values.yaml`; `docs/operations/audit-log.md`
+
 - **Next action:** Done: optional append-only fsynced JSONL audit log (
 `serve -audit-log`, Helm default `/var/lib/gpu-reconcile/events.jsonl` on the PVC)
 records admit/reserve/replay/reject/lifecycle/reclaim/compact events with strict
@@ -1003,6 +1088,7 @@ Helm compacts terminal leases after 24h by default. Lease journal remains author
 cards remain telemetry-sourced, metrics remain process-local (journal-derived lease
 gauges), append failures are logged/metricked; automatic rotation was added later by
 G-46/G-59
+
 - **Acceptance:** `TestAuditLogAppendReopenAndContinue`,
 `TestAuditLogRejectsCorruptLogs`, `TestAuditLogConcurrentAppend`,
 `TestHandlerAuditEvents`, `TestServerMaintainRecordsReclaimAndCompactAudit`,
@@ -1015,11 +1101,13 @@ G-46/G-59
 
 - **Evidence:** `deploy/kustomize/admission`; `deploy/kustomize/overlay/dev-admission`
 ; `hack/verify-kustomize.sh`; `docs/getting-started/install.md`
+
 - **Next action:** Done: admission-only kustomize base and dev overlay with one replica,
 `Recreate`, ReadWriteOnce PVC, snapshot ConfigMap mount, bearer Secret, audit log, and
 24h retention; render fixture script wired into CI; install docs describe the path and
 its single-writer/manual-PVC boundary. Helm remains the primary deployment mode; no HA
 or production image claim
+
 - **Acceptance:** `bash hack/verify-kustomize.sh` admission/overlay assertions; CI
 `Kustomize render fixtures`; link checks
 
@@ -1031,6 +1119,7 @@ or production image claim
 `pkg/admission/sync_other.go`; `internal/cli/serve.go`;
 `deploy/helm/gpu-reconcile-scheduler/values.yaml`;
 `deploy/kustomize/admission/deployment.yaml`
+
 - **Next action:** Done: size-based JSONL rotation ( `-audit-max-bytes`,
 `-audit-backups`, Helm/kustomize defaults 100 MiB/5 backups), retained `.1..N` segments
 with contiguous-sequence validation across segments, recovery from newest backup when
@@ -1038,6 +1127,7 @@ current is missing/empty, partial-write repair/latch, stricter per-line JSON/EOF
 and audit-log/runbook docs. Lease journal remains authoritative; G-46 added no
 compression/upload (optional gzip was added later in G-59) and backup rotation is
 size-based only
+
 - **Acceptance:** `TestAuditLogRotatesAndPreservesSequence`,
 `TestAuditLogPrunesOldBackups`, `TestAuditLogRotationRecoversSequenceFromBackup`,
 `TestAuditLogRotationRejectsCorruptBackup`,
@@ -1052,12 +1142,14 @@ rotation
 - **Evidence:** `pkg/admission/backup.go`; `internal/cli/backup.go`;
 `internal/cli/cli.go`; `pkg/lease/lock.go`; `pkg/lease/lock_unix.go`;
 `pkg/lease/lock_windows.go`; `docs/operations/runbook.md`
+
 - **Next action:** Done: `backup create/verify/restore` CLI and library with SHA-256
 manifest, journal epoch/revision and audit last-sequence cross-checks, automatic audit
 `.1..N` segment discovery/continuity, atomic `0600` writes, non-empty
 output/existing-target protection with `-force`, and non-blocking writer-lock probes.
 Requires the writer to be stopped (probe detects concurrent transactions, not an idle
 `serve` ); hashes detect corruption, not adversarial tampering
+
 - **Acceptance:** `TestCreateVerifyRestoreBackupRoundTrip`,
 `TestCreateBackupRefusesBusyWriterAndNonEmptyOutput`,
 `TestVerifyBackupDetectsTampering`,
@@ -1073,11 +1165,13 @@ Requires the writer to be stopped (probe detects concurrent transactions, not an
 `deploy/helm/gpu-reconcile-scheduler/{values.yaml,templates/deployment.yaml,templates/NOTES.txt}`
 ; `deploy/kustomize/overlay/dev-admission-hardened`; `hack/verify-chart.sh`;
 `hack/verify-kustomize.sh`
+
 - **Next action:** Done: Helm `admission.authConfigSecret/key/mountPath` with mutual
 exclusion against `auth.existingSecret`, extender-mode rejection, read-only Secret
 mount and `-auth-config`; hardened kustomize overlay wiring named callers, TLS Secret
 mounts, TLS flags and HTTPS probes/Prometheus scheme; install/kustomize docs and
 fixtures. Defaults remain shared-token/HTTP unless configured; no HA
+
 - **Acceptance:** Helm named-caller/mutual-exclusion/empty-key fixtures in
 `hack/verify-chart.sh`; hardened overlay assertions in `hack/verify-kustomize.sh`;
 link checks
@@ -1089,6 +1183,7 @@ link checks
 - **Evidence:** `pkg/model/types.go`; `pkg/lease/journal.go`; `pkg/lease/lease.go`;
 `pkg/admission/handler.go`; `pkg/admission/client/client.go`;
 `docs/rfcs/0002-admission-service-integration.md`
+
 - **Next action:** Done: persisted latest `last_transition` /
 `last_transition_request_id`; `*WithOptions` / `*As` transitions replay identical
 latest retry without journal write or timestamp change, reject same id for another kind
@@ -1096,6 +1191,7 @@ or caller, clear metadata on unkeyed transitions; activation/terminal checks rej
 clocks behind `LastActiveMillis`; handler/client expose request-id transition APIs and
 `NewRequestID`; audit `replay` and docs updated. Scope is the most recent keyed
 transition per lease only
+
 - **Acceptance:** `TestTransitionRequestIDReplayCompleteAndReopen`,
 `TestTransitionReplayAcrossLifecycleAndClock`, `TestConcurrentDuplicateCompleteReplay`
 , `TestRestoreRejectsMalformedTransitionMetadata`,
@@ -1111,12 +1207,14 @@ complete replay
 `internal/cli/telemetry.go`;
 `deploy/helm/gpu-reconcile-scheduler/{values.yaml,templates/deployment.yaml,templates/collector.yaml}`
 ; `docs/operations/{control-panel,collector}.md`
+
 - **Next action:** Done: optional `-admin-tls-cert/-admin-tls-key` (paired, require
 `-admin-addr` ) and Helm `admin.tls.enabled/secretName` mount; admin TLS serves HTTPS,
 default remains HTTP; collector `-push-ca <pem>` (HTTPS only) loads a private root
 bundle and Helm `collector.pushCA` passes it; chart collector default URL switches to
 HTTPS when admin TLS is enabled; tests/fixtures/docs. No mTLS, certificate hot-reload,
 or default-on TLS claim
+
 - **Acceptance:** `TestServeAdminTLS`, `TestRunRejectsAdminTLSFlagErrors`,
 `TestExtenderRejectsInvalidAdminTLSFlags`, `TestTelemetryCollectPushCA`, chart
 admin-TLS/collector-CA fixtures, link checks
@@ -1127,6 +1225,7 @@ admin-TLS/collector-CA fixtures, link checks
 
 - **Evidence:** `pkg/admission/handler.go`; `pkg/admission/client/client.go`;
 `pkg/lease/journal.go`; `docs/rfcs/0002-admission-service-integration.md`
+
 - **Next action:** Done: `/status` filters lease views and counts by named caller tenant
 allow-list (shared token, empty tenant list, and unauthenticated mode keep the full
 view); named callers cannot transition or replay leases with an empty legacy caller
@@ -1134,6 +1233,7 @@ while the shared-token admin compatibility path can; gate freshness and feasibil
 re-check under the writer lock using a commit-time clock; client returns explicit
 `ErrResponseTooLarge` for responses above 4 MiB. Legacy leases stay on disk without
 automatic reassignment; admin compatibility path remains broad by design
+
 - **Acceptance:** `TestAdmissionStatusScopesLeasesToCallerTenants`,
 `TestAdmissionNamedCallerCannotMutateUnownedLease`,
 `TestAdmissionRechecksSnapshotFreshnessAtCommit`, `TestClientReportsOversizedResponse`
@@ -1146,6 +1246,7 @@ automatic reassignment; admin compatibility path remains broad by design
 - **Evidence:** `plugins/kube-scheduler/convert.go`; `pkg/extender/standard.go`;
 `pkg/extender/server.go`; `pkg/extender/{standard,server}_test.go`;
 `plugins/kube-scheduler/plugin_test.go`
+
 - **Next action:** Done: app containers plus `restartPolicy: Always` init sidecars add
 to the base, regular init containers use the max rule, and `spec.overhead` is added;
 GPU/gpumem annotations may raise but never lower the declared request; integer quantity
@@ -1153,6 +1254,7 @@ parsing agrees on common Kubernetes forms ( `1`, `1000m`, `1.0`, `1k`, binary
 suffixes) in the dependency-free extender; card API `directory_stale_cards` uses the
 age-aware gate predicate. Tagged plugin tests run in CI; no real cluster run or device
 enforcement is claimed
+
 - **Acceptance:** `TestFromKubePodSidecarOverheadAndAnnotationBounds`,
 `TestFromKubePodQuantityForms`, `TestExtenderPodSidecarAndOverheadMatchKubernetes`,
 `TestExtenderPodRejectsAnnotationsBelowRequested`,
@@ -1166,6 +1268,7 @@ enforcement is claimed
 `internal/cli/extender.go`;
 `deploy/helm/gpu-reconcile-scheduler/{values.yaml,templates/deployment.yaml,templates/collector.yaml,templates/servicemonitor.yaml}`
 ; `hack/verify-chart.sh`
+
 - **Next action:** Done: optional `-admin-ingest-token` / `EXTENDER_ADMIN_INGEST_TOKEN`
 (requires `-admin-addr` ) and Helm `admin.ingestTokenKey`; `/admin/config` and
 `/admin/audit` require the admin token, `/admin/telemetry` accepts the ingest token or
@@ -1173,6 +1276,7 @@ admin token; empty ingest token keeps single-token compatibility; collector defa
 the ingest key when configured; ServiceMonitor renders optional `tlsConfig`; kubelet
 probe trust limitation documented. No mTLS, per-node token scope, or default-on TLS
 claim
+
 - **Acceptance:** `TestAdminIngestTokenCannotManageConfigOrAudit`,
 `TestExtenderRejectsInvalidAdminTLSFlags`, `hack/verify-chart.sh`
 ingest-token/ServiceMonitor CA fixtures
@@ -1183,6 +1287,7 @@ ingest-token/ServiceMonitor CA fixtures
 
 - **Evidence:** `pkg/lease/journal.go`; `pkg/lease/tombstone.go`;
 `pkg/admission/server.go`; `pkg/admission/handler.go`; `pkg/admission/backup_test.go`
+
 - **Next action:** Done: removed terminal leases become bounded persisted request
 tombstones (request/caller/lease/state/timestamps), validated on load and preserved
 across save/takeover/backup restore; retries return `ErrRequestCompacted` /HTTP 409 (
@@ -1190,6 +1295,7 @@ across save/takeover/backup restore; retries return `ErrRequestCompacted` /HTTP 
 `CompactWithOptions` prunes tombstones after an additional retention window and the
 serve loop passes its clock/retention; old journals without tombstones open unchanged.
 After pruning, an old id is no longer protected; tombstones cover create routes only
+
 - **Acceptance:** `TestCompactTombstoneReplaysAsRequestCompacted`,
 `TestCompactTombstoneRetentionPrunesAfterWindow`,
 `TestTombstoneSurvivesSaveTakeoverAndBackupRestart`,
@@ -1203,6 +1309,7 @@ After pruning, an old id is no longer protected; tombstones cover create routes 
 
 - **Evidence:** `pkg/lease/journal.go`; `pkg/lease/lock.go`; `pkg/admission/audit.go`
 ; `pkg/admission/server.go`; `pkg/admission/health_test.go`
+
 - **Next action:** Done: `Store.CheckWritableWithin` bounds both the in-process mutex
 and advisory writer lock using the existing non-blocking platform primitives and returns
 `ErrWriterBusy`; `/readyz` uses it with a configurable `ReadyTimeout` (default 2s) and
@@ -1211,6 +1318,7 @@ successful append; maintenance reclaim/compaction audit failures increment
 `admission_audit_write_errors_total` through the shared registry; `/healthz` stays
 liveness only. Ordinary Store operations were still unbounded when G-55 closed; G-56
 adds bounded operation timeouts
+
 - **Acceptance:** `TestCheckWritableWithinTimesOutWhenWriterLockHeld`,
 `TestCheckWritableWithinTimesOutOnStoreMutex`,
 `TestCheckWritableWithinDetectsCorruptJournal`,
@@ -1228,6 +1336,7 @@ adds bounded operation timeouts
 `internal/cli/serve.go`;
 `deploy/helm/gpu-reconcile-scheduler/{values.yaml,templates/deployment.yaml}`;
 `deploy/kustomize/admission/deployment.yaml`
+
 - **Next action:** Done: `Store.SetOperationTimeout` bounds in-process mutex and
 advisory writer-lock waits across Snapshot, mutations, reclaim, and compaction via
 existing non-blocking primitives; `ErrWriterBusy` maps to HTTP 503;
@@ -1236,6 +1345,7 @@ Helm/kustomize render 5s; reclaim/compaction logs and skips transient writer-bus
 passes; tests cover file-lock and store-mutex timeouts, handler 503, reclaim-loop retry,
 CLI/chart/kustomize flags. Store default timeout remains 0; readiness has its separate
 2s probe; no HA or distributed fencing claim
+
 - **Acceptance:** `TestStoreOperationTimeoutBoundsWriterLockWait`,
 `TestStoreOperationTimeoutBoundsStoreMutexWait`,
 `TestStoreOperationTimeoutRejectsNegative`,
@@ -1250,6 +1360,7 @@ CLI/chart/kustomize flags. Store default timeout remains 0; readiness has its se
 - **Evidence:** `plugins/kube-scheduler/plugin.go`;
 `plugins/kube-scheduler/{plugin,admission}_test.go`; `plugins/kube-scheduler/README.md`
 ; `docs/rfcs/0002-admission-service-integration.md`
+
 - **Next action:** Done: a repeated Reserve within the same scheduling cycle reuses the
 pending lease recorded in CycleState for local and remote ownership; `LocalLeases`,
 `CompleteLocalLease` (idempotent released state), and `ReclaimLocalLeases` expose
@@ -1257,6 +1368,7 @@ in-memory local completion/reclaim; remote mode returns `ErrRemoteAdmissionLease
 local-only helpers; tagged tests cover local retry idempotency, completion/reclaim
 validation, and remote rejection. In-memory only: no persistence, pod-completion
 watcher, or real-cluster/device enforcement
+
 - **Acceptance:** `TestLocalReserveIsIdempotentWithinCycle`,
 `TestLocalLeaseCompletionAndReclaim`, `TestLocalLeaseHelpersRejectRemoteAdmission`,
 `TestAdapterRemoteReserveIsIdempotentWithinCycle`,
@@ -1271,6 +1383,7 @@ watcher, or real-cluster/device enforcement
 `experiments/upstream-comparison/validate_test.go`;
 `experiments/upstream-comparison/manifest.schema.json`;
 `experiments/upstream-comparison/{README,runbook}.md`
+
 - **Next action:** Done: dependency-free strict JSON manifest validator and offline CLI
 reject unknown fields/trailing JSON, unsupported schedulers, tag-only/uppercase digests,
 missing chart/hardware/workload/config/metrics/operator/rawLogs fields, negative/invalid
@@ -1279,6 +1392,7 @@ against the supplied workload file; schema aligned for nested strictness and met
 value typing; tests cover valid/invalid manifests and schema drift; runbook uses pinned
 JSON and validation command. Offline only: no cluster run, registry action, or result
 claim
+
 - **Acceptance:** `TestValidateManifestAcceptsValidJSON`,
 `TestValidateManifestRejectsInvalidManifests`,
 `TestValidateManifestRejectsBadEnvelopes`, `TestValidateManifestFile`,
@@ -1293,6 +1407,7 @@ claim
 `internal/cli/serve.go`;
 `deploy/helm/gpu-reconcile-scheduler/{values.yaml,templates/deployment.yaml}`;
 `pkg/admission/audit_compress_test.go`; `docs/operations/audit-log.md`
+
 - **Next action:** Done: `AuditLogOptions.Compress` and `serve -audit-compress` / Helm
 `admission.auditCompress` gzip newly rotated segments as `.N.gz` while reading/shifting
 existing plain segments; open/read validate gzip integrity and sequence continuity,
@@ -1301,6 +1416,7 @@ backup, and latch rotation failures; backup create/verify/restore preserve `.gz`
 and hashes; flag requires audit log and positive rotation threshold; tests cover
 compressed rotation/reopen, corrupt/duplicate rejection, mixed migration, and backup
 tamper; chart fixtures. Compression is not encryption, tamper-evidence, or upload
+
 - **Acceptance:** `TestAuditLogCompressedRotationPreservesSequence`,
 `TestAuditLogCompressedRotationRejectsCorruptGzipAndDuplicateForms`,
 `TestAuditLogMixedPlainAndCompressedBackups`,
@@ -1315,6 +1431,7 @@ tamper; chart fixtures. Compression is not encryption, tamper-evidence, or uploa
 `experiments/admission-load/{main.go,main_test.go,evidence_test.go,README.md}`;
 `experiments/admission-load/data/admission-load-run1.csv`;
 `experiments/admission-load/data/admission-load-run2.csv`; `evidence/admission-load.md`
+
 - **Next action:** Done: pre-registered loopback runner drives 16 concurrent workers /
 128 pods / 8 one-slot cards through admit, same-id admit replay, heartbeat, complete,
 same-id complete replay with status polling and 16 KiB/4-backup audit rotation;
@@ -1325,6 +1442,7 @@ released/0 live leases, 4 audit segments and 828/847 events in 2,145-2,191 ms (p
 242-245 ms) on the recorded Windows host; evidence page has H1-H4, boundaries, and
 pinned-data tests. Synthetic single-host loopback only: no production soak, HA, GPU, or
 upstream claim
+
 - **Acceptance:** `TestAdmissionLoadInvariants`, `TestOptionsValidate`,
 `TestEvidenceDataPinned`, `evidence/admission-load.md` reproduce commands
 
@@ -1334,6 +1452,7 @@ upstream claim
 
 - **Evidence:** `pkg/execute/{restore,service}.go`; `pkg/lease/{lease,journal}.go`;
 `pkg/admission/{cards,backup,restore}.go`; tests/docs
+
 - **Next action:** Done: shared overlay predicate keeps pending leases always overlaid
 and active leases overlaid only when started at/after the sample (same-ms conservatively
 post-sample), avoiding double count while validating card existence/fit; zero idle-after
@@ -1342,6 +1461,7 @@ same-epoch revision while fresh OpenStore accepts restored state; backup restore
 stages/fsyncs targets, refuses/removes stale audit segments only with `-force`, rolls
 back runtime failures, and writes `<journal>.restore-in-progress` which
 OpenStore/Journal fail closed on. Single-writer only; no HA
+
 - **Acceptance:** `TestRestoreFromJournalDoesNotDoubleCountSnapshotActiveLease`,
 `TestRestoreFromJournalAlwaysOverlaysPendingLeases`,
 `TestRestoreFromJournalZeroIdleDisablesReclaim`,
@@ -1356,12 +1476,14 @@ OpenStore/Journal fail closed on. Single-writer only; no HA
 
 - **Evidence:** `pkg/admission/audit.go`; `pkg/admission/backup.go`;
 `pkg/model/types.go`; `pkg/lease/{lease,journal}.go`; tests/docs
+
 - **Next action:** Done: rotation atomically renames current to `.1` before optional
 gzip compression; open/backup discovery heals identical plain+gzip crash pairs after
 byte verification and rejects differing/corrupt pairs; leases persist create kind,
 priority, and deadline and replay compares them for new leases while legacy journals
 keep historical semantics; same-ms boundary fixed with overlay helper. Compression is
 not encryption/tamper-evidence
+
 - **Acceptance:** `TestAuditLogRecoversCrashDuplicatePlainAndGzip`,
 `TestAuditLogRecoversCrashPlainBackupWithoutCompression`,
 `TestAuditLogRejectsDifferingDuplicateAuditForms`,
@@ -1375,6 +1497,7 @@ not encryption/tamper-evidence
 
 - **Evidence:** `plugins/kube-scheduler/{admission,plugin,convert}.go`;
 `pkg/extender/standard.go`; tagged tests/docs
+
 - **Next action:** Done: bounded printable-ASCII hash key written to CycleState before
 ReservePod and reused on same-cycle transport retries; failed abort retains cycle lease
 state for retry; this adapter's remote pending leases overlay Filter/Score until
@@ -1382,6 +1505,7 @@ activation/abort while cross-replica pending visibility remains the service atom
 conflict check; converter reuses extender arbitrary-precision integer parser to reject
 fractional/negative/overflow identically. Tagged tests only; no real cluster or device
 enforcement claim
+
 - **Acceptance:** `TestAdapterRemoteReserveRetriesTransportFailureWithSameKey`,
 `TestAdapterFailedAbortRetainsCycleStateAndRetries`,
 `TestAdapterBindFailureRetainsStateUntilAbortSucceeds`,
@@ -1396,6 +1520,7 @@ enforcement claim
 
 - **Evidence:** `plugins/dra-driver/internal/driver/{server,publisher}.go`;
 `pkg/preempt/transaction.go`; `pkg/gang/gang.go`; tests
+
 - **Next action:** Done: DRA recovery groups entries per claim and writes one complete
 multi-device CDI spec (removing stale specs when none remain); unprepare removes CDI
 then state before releasing devices and returns a per-claim error on state failure so
@@ -1404,6 +1529,7 @@ stored slice; preempt preflight compares victim PodID/Slices/MemoryMiB/CardID wi
 stored leases and recomputes post-eviction gate/feasibility from actual leases; gang
 rejects negative/over-limit card counters and placement/card node mismatch. Synthetic
 DRA fixture only; no real-cluster/device enforcement claim
+
 - **Acceptance:** `TestRecoverPreservesMultiDeviceCDISpec`,
 `TestUnprepareStateFailureKeepsAllocationAndRetries`,
 `TestClientSinkEnsureRetriesCreateRace`,
@@ -1420,6 +1546,7 @@ DRA fixture only; no real-cluster/device enforcement claim
 `hack/verify-chart.sh`; `pkg/extender/{server,admin}.go`;
 `experiments/admission-load/main.go`;
 `experiments/upstream-comparison/{validate.go,manifest.schema.json}`; tests/docs
+
 - **Next action:** Done: both Helm modes render the five scheduler recording rules and
 chart/dashboard tests keep them aligned; admin listens synchronously, fails startup on
 bind/TLS errors, propagates runtime listener failures, and records fixed actor `admin`
@@ -1428,6 +1555,7 @@ and retries only `gate: measured_shortfall` capacity conflicts; upstream validat
 enforces 4 GPUs/1 node/5 runs/six metrics unless an explicit `deviation` is recorded.
 Chart-only install still needs an external Prometheus/Grafana stack; no live-stack
 evidence or security certification claim
+
 - **Acceptance:** `TestHelmPrometheusRuleIncludesRecordingRules`,
 `TestAdminUpdateIgnoresOperatorHeaderForAuditActor`, `TestRunRejectsBusyAdminListener`
 , `TestRunRejectsMissingAdminTLSFiles`,
@@ -1443,6 +1571,7 @@ recording-rule fixtures
 - **Evidence:** `plugins/kube-scheduler/go.mod`; `plugins/dra-driver/go.mod`;
 `test/e2e/{kind,dra}`; `deploy/helm/gpu-reconcile-scheduler/Chart.yaml`;
 `docs/operations/ci.md`
+
 - **Next action:** Done: both nested modules pin `k8s.io/*` v0.35.12 and DRA uses the GA
 `resource.k8s.io/v1` / `dra.v1` APIs; chart `kubeVersion: ">=1.35.0-0"`; kind v0.33.0
 with digest-pinned `kindest/node:v1.35.8`, kube-scheduler v1.35.8, kubectl v1.35.8;
@@ -1451,6 +1580,7 @@ with digest-pinned `kindest/node:v1.35.8`, kube-scheduler v1.35.8, kubectl v1.35
 `TestKubernetesVersionMatrix` guards the pins; kind DRA single/two-node conformance and
 extender/capacity/collector e2e passed in CI on #157. Real-cluster conformance remains
 G-30; no real-cluster/GPU claim
+
 - **Acceptance:** `TestKubernetesVersionMatrix`; `ci/plugin module`, `ci/dra module`,
 `dra-e2e` (single + multi-node) and `e2e` green on #157; documented matrix in
 `docs/operations/ci.md`
@@ -1463,6 +1593,7 @@ G-30; no real-cluster/GPU claim
 `deploy/observability/admission/snapshot.json`; `hack/observability-smoke.sh`;
 `hack/verify-observability.sh`; `test/observability/`; `deploy/dashboards/`;
 `evidence/observability-live.md`; `.github/workflows/observability-live.yml`
+
 - **Next action:** Done 2026-12-17: GitHub-hosted `ubuntu-latest` run
 [50001436649](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/actions/runs/50001436649)
 on `dev` commit `d8cd064` passed the live compose smoke: admission/exporter/extender
@@ -1471,6 +1602,7 @@ Grafana datasources/operations dashboard provisioned, and Alertmanager delivered
 alert to the local alert sink. The run also includes the non-root admission volume init
 and Alertmanager webhook-envelope fixes. Synthetic single-runner smoke only; no
 production/SLA/HA claim
+
 - **Acceptance:** Live-stack workflow green +
 [evidence page](../../evidence/observability-live.md); static guards remain
 
@@ -1481,6 +1613,7 @@ production/SLA/HA claim
 - **Evidence:** `pkg/model/types.go`; `pkg/telemetry/{telemetry,declared}.go`;
 `pkg/extender/admin.go`; `pkg/admission/{handler,cards}.go`; `pkg/lease/journal.go`;
 `internal/cli/telemetry.go`; tests
+
 - **Next action:** Done: shared non-overflowing memory-split predicate rejects
 inconsistent card/lease snapshots; effective-card and lease admission accounting
 saturates overflow-prone sums; extender admin requires one JSON object with unknown
@@ -1488,6 +1621,7 @@ fields rejected and rejects whitespace-padded card IDs or negative card timestam
 declared telemetry rejects trailing JSON; CLI telemetry validates
 URL/node/token/CA/timeout before reading input or writing output and disables redirects.
 Local boundary tests only; no production claim
+
 - **Acceptance:** `TestParseSnapshotRejectsOverflowingMemorySplit`,
 `TestLoadDeclaredRejectsTrailingJSON`, `TestAdminUpdateRejectsMalformedJSON`,
 `TestAdminTelemetryRejectsMalformedOrOverflowingSnapshots`,
@@ -1501,12 +1635,14 @@ Local boundary tests only; no production claim
 
 - **Evidence:** `pkg/preempt/{preempt,transaction}.go`; `pkg/gang/gang.go`;
 `pkg/extender/standard.go`; tests
+
 - **Next action:** Done: preempt resolves the authoritative directory card, rejects
 missing/mismatched/invalid card capacity, duplicate request victims, negative
 victim/lease resources, and recomputes post-release capacity with saturating arithmetic;
 gang validates memory splits and rejects incomplete executors in
 reserve/activate/unreserve; restore accounts victim releases with saturation. Synthetic
 fixtures only
+
 - **Acceptance:** `TestExecuteRejectsForgedCardBeforeEviction`,
 `TestExecuteRejectsDuplicateRequestVictims`, `TestPlanRejectsOverflowingCardInventory`
 , `TestPlanPlacementsRejectsInconsistentMemorySplit`,
@@ -1520,6 +1656,7 @@ fixtures only
 - **Evidence:**
 `plugins/dra-driver/internal/driver/{state,fsync,cdi,server,publisher}.go`; driver
 tests
+
 - **Next action:** Done: StateStore writes are chmod 0600 + file/dir fsynced, decode
 strictly rejects unknown/trailing/duplicate/negative entries, and re-adding a
 claim/device with changed metadata updates it; Server serializes
@@ -1528,6 +1665,7 @@ results; CDI writes/removals are synced and validate device names; publisher com
 canonical sorted device JSON including attributes and capacities, and `sliceEqual`
 compares full contents. Synthetic DRA fixture only; no real-cluster/device enforcement
 claim
+
 - **Acceptance:** `TestStateStoreStrictValidationAndUpdate`,
 `TestCDIRejectsInvalidDevices`, `TestServerConcurrentPrepareAndUnprepare`,
 `TestPrepareWithoutClaimGetterOrNilClaim`,
@@ -1545,6 +1683,7 @@ one card; VerifyBackup rejects unexpected entries and non-regular files; CreateB
 entries; RestoreBackup rejects duplicate targets, journal/audit-segment namespace
 collisions, marker and writer-lock collisions, and stale-segment collisions before
 installation. Single-writer filesystem scope only; no HA claim
+
 - **Acceptance:** `TestReadinessValidatesConfiguredCardSource`,
 `TestVerifyBackupRejectsExtraEntries`,
 `TestCreateBackupForceCleansStaleArtifactsAndRefusesUnrelatedFiles`,
@@ -1557,12 +1696,14 @@ installation. Single-writer filesystem scope only; no HA claim
 - **Evidence:** `plugins/kube-scheduler/{plugin.go,admission_test.go}`; `.dockerignore`
 ; `deploy/helm/gpu-reconcile-scheduler/{values.yaml,templates/collector.yaml}`;
 `hack/verify-chart.sh`; `docs/operations/gap-register.md`
+
 - **Next action:** Done: Unreserve replays the recorded CycleState `request_id` to
 recover the lease and abort it when LeaseID is empty, retaining state when replay fails
 and deleting after abort; `.dockerignore` excludes the local-only thesis directory,
 `.env*`, key/PEM files, `.claude/`, `.zcode/`; collector DaemonSet defaults to
 non-root UID 65532 with RuntimeDefault seccomp and chart render guards assert it; G-67
 finding cell refreshed. Tagged adapter tests only; no real-cluster claim
+
 - **Acceptance:** `TestAdapterUnreserveReplaysLostResponseReserveAndAborts`;
 `hack/verify-chart.sh`; `ci/plugin module`
 
@@ -1574,6 +1715,7 @@ finding cell refreshed. Tagged adapter tests only; no real-cluster claim
 - **Next action:** Done: Allocate compares PodUID and any supplied Generation on replay;
 ReplacePool rejects a node change and leaves the old pool/claims unchanged. Synthetic
 fixture only; no real-cluster/device claim
+
 - **Acceptance:** `TestAllocateReplayRejectsChangedPodAndGeneration`,
 `TestReplacePoolRejectsNodeChange`
 
@@ -1583,10 +1725,12 @@ fixture only; no real-cluster/device claim
 
 - **Evidence:** `pkg/config/config.go`; `pkg/admission/callers.go`;
 `pkg/extender/{server,standard}.go`; `internal/mcp/mcp.go`; tests
+
 - **Next action:** Done: Load and LoadCallersFile require one JSON value and reject
 trailing bytes/errors; card and standard extender endpoints decode exactly one object
 while preserving unknown-field compatibility; MCP explain_reconcile rejects age overflow
 and score_cards validates memory split/form
+
 - **Acceptance:** `TestLoadRejectsTrailingData`, `TestLoadCallersFile`,
 `TestExtenderRejectsTrailingJSON`, `TestMCPRejectsOverflowAndMalformedCards`,
 `TestScoreCardsValid`
@@ -1597,11 +1741,13 @@ and score_cards validates memory split/form
 
 - **Evidence:** `pkg/telemetry/{parse,telemetry,fsync}.go`; `internal/cli/telemetry.go`
 ; `pkg/extender/{server,standard,admin}.go`; tests
+
 - **Next action:** Done: ParseAt validates form, positive slices/timestamp, memory
 bounds and split; CLI rejects non-positive slice-count; WriteFile sets 0600 + directory
 fsync; extender uses ValidMemorySplit; standard catalog parses without freezing
 clock-relative staleness; admin telemetry serializes writes and rejects non-newer
 samples. Synthetic telemetry only
+
 - **Acceptance:** `TestParseAtValidatesMemoryAndOptions`,
 `TestTelemetryCollectValidatesPushBeforeWritingOutput`,
 `TestValidateCardRejectsOverflowingMemorySplit`,
@@ -1616,6 +1762,7 @@ samples. Synthetic telemetry only
 `pkg/execute/{execute,service}.go`; `pkg/gang/gang.go`;
 `pkg/preempt/{preempt,transaction}.go`; `pkg/lease/{journal,lease}.go`;
 `pkg/admission/{backup,restore}.go`; tests
+
 - **Next action:** Done: audit rejects malformed cards/base, overflow and node mismatch;
 directory Release saturates; gang reserve validates unique non-empty pod IDs;
 executor/preempt recorder calls are nil-safe; Preempt Plan rejects stale cards even with
@@ -1623,6 +1770,7 @@ disabled gate; RecoveryService passes clock/tombstone retention; Takeover rolls 
 manager/revision/epoch on save failure; negative Manager.Reclaim is a no-op; manifest
 size/count bounded; restore paths resolve symlinks and fold Windows case. Local
 synthetic tests only
+
 - **Acceptance:** `TestCheckRejectsMalformedCardAndBase`,
 `TestCheckDetectsLeaseOverflowAndNodeMismatch`, `TestReleaseSaturatesCapacityCounters`
 , `TestRecoveryServiceRetentionUsesClockAndPrunesTombstones`,
@@ -1636,11 +1784,13 @@ synthetic tests only
 
 - **Evidence:** `pkg/admission/client/client.go`;
 `pkg/admission/{server,handler,audit}.go`; `pkg/lease/journal.go`; tests
+
 - **Next action:** Done: client rejects userinfo/query/fragment, disables redirects and
 requires one known JSON response; server write timeout covers OperationTimeout+grace;
 identifiers/forms/lengths bounded, audit fields sanitized and events above 1 MiB
 rejected before write; create replay checks foreign caller ownership before payload
 comparison
+
 - **Acceptance:** `TestClientRejectsInvalidConfig`, `TestClientRejectsRedirects`,
 `TestClientRejectsEmptyOrUnknownJSONResponses`,
 `TestWriteTimeoutCoversOperationTimeout`, `TestAuditLogRejectsOversizedEvent`,
@@ -1652,10 +1802,12 @@ comparison
 
 - **Evidence:** `plugins/kube-scheduler/{plugin,convert}.go`;
 `pkg/extender/standard.go`; tests
+
 - **Next action:** Done: effectiveCards overlays live pending/active leases through
 lease.OverlaysCardSnapshot, tracks remote active leases and prunes after newer samples;
 peak mirrors max(app+all sidecars, init_i+sidecars_before_i) in both converters.
 Tagged/standard tests only
+
 - **Acceptance:** `TestAdapterRemotePendingLeaseOverlaysFilter`,
 `TestFromKubePodSidecarOverheadAndAnnotationBounds`,
 `TestExtenderPodSidecarAndOverheadMatchKubernetes`
@@ -1673,6 +1825,7 @@ Tagged/standard tests only
 `deploy/dra/daemonset.yaml`; `deploy/images/Dockerfile.dra-driver`;
 `test/e2e/kind/scheduler.yaml`; `test/e2e/dra/{run,run-multi}.sh`;
 `.github/workflows/ci.yml`
+
 - **Next action:** Done: Helm rejects collector.enabled with telemetry.snapshotPath and
 the default admin pushURL; Helm and kustomize extender Deployments render Recreate;
 admission paths are cleaned and Helm/serve reject
@@ -1682,6 +1835,7 @@ non-root UID 65532 with RuntimeDefault seccomp, read-only root filesystem, and d
 and kind DRA scripts prepare host plugin/CDI directories (later moved to a narrow init
 container in G-90); version guard covers the admission kustomize tag. No
 live-cluster/stack claim
+
 - **Acceptance:** `TestServeRejectsAdmissionPathCollisions`,
 `TestValidateAdmissionPaths`, `hack/verify-chart.sh`, `hack/verify-kustomize.sh`,
 `hack/verify-manifests.sh`, `hack/check_security_context.py`,
@@ -1694,6 +1848,7 @@ live-cluster/stack claim
 - **Evidence:** `plugins/dra-driver/cmd/dra-driver/main.go`;
 `plugins/dra-driver/internal/driver/{publisher,server}.go`; `test/e2e/dra/run.sh`;
 `deploy/dra/daemonset.yaml`
+
 - **Next action:** Done: Publisher refuses device-set changes and generation bumps while
 state entries exist, and rebuilds a missing slice (for example after kubelet wipes
 slices for a deregistered plugin) only at the common recorded generation when every
@@ -1704,6 +1859,7 @@ preserving state and CDI specs; kind e2e removes host CDI specs before restart t
 reconstruction from persisted state and patches device-count to assert fail-closed
 refusal preserving state/CDI/running pods before restoring and rebuilding the slice.
 Synthetic kind only
+
 - **Acceptance:** `TestRecoverRejectsUnrecoverableEntriesAndPreservesState`,
 `TestRecoverRejectsActiveGenerationMismatch`,
 `TestPublisherRefusesChangesWithPreparedClaims`,
@@ -1715,6 +1871,7 @@ Synthetic kind only
 
 - **Evidence:** `pkg/preempt/transaction.go`; `pkg/execute/{execute,idle}.go`;
 `pkg/lease/journal.go`
+
 - **Next action:** Done: Executor mutations serialize on a transaction mutex; preemption
 preflight/evict/bind/rollback runs under `WithTransaction` with Tx hooks and IdleCUSUM
 expiry shares the lock; journal post-rename directory-fsync failure returns
@@ -1722,6 +1879,7 @@ expiry shares the lock; journal post-rename directory-fsync failure returns
 observable error across
 admit/transition/activate/activity/reclaim/save/compact/takeover. Capacity e2e
 timestamps stay strictly monotonic
+
 - **Acceptance:** `TestExecutePreemptionSerializesConcurrentLifecycle`,
 `TestAdmitCommitUncertainKeepsCommittedLease`,
 `TestTransitionAndReclaimCommitUncertainKeepState`,
@@ -1735,10 +1893,12 @@ timestamps stay strictly monotonic
 - **Evidence:** `internal/cli/paths.go`;
 `deploy/helm/gpu-reconcile-scheduler/templates/deployment.yaml`; `pkg/lease/journal.go`
 ; `pkg/execute/{execute,restore}.go`; `pkg/plugin/plugin.go`; tests
+
 - **Next action:** Done: path canonicalization rejects duplicate roles, journal
 lock/restore-marker and audit-segment collisions, and snapshot-directory JSON collisions
 in CLI and Helm; placement node must match the authoritative card node across admission,
 bind/reserve, restore, and plugin reserve. Local/static validation only
+
 - **Acceptance:** `TestValidateAdmissionPaths`,
 `TestServeRejectsAdmissionPathCollisions`, `TestAdmitRejectsPlacementNodeMismatch`,
 `TestExecutorRejectsPlacementNodeMismatch`,
@@ -1751,11 +1911,13 @@ bind/reserve, restore, and plugin reserve. Local/static validation only
 
 - **Evidence:** `pkg/admission/{audit,backup,restore}.go`; `internal/cli/serve.go`;
 tests
+
 - **Next action:** Done: rotation and compression order directory fsyncs around
 install/removal/new-current steps; OpenAuditLogWithOptions loads all discovered
 contiguous segments and removes out-of-window segments; gzip-suffixed current audit
 paths are rejected by CLI and package validation; crash/failure tests keep recoverable
 duplicates. Local filesystem scope only
+
 - **Acceptance:** `TestAuditCompressedRotationSyncsInstalledSegmentBeforeRemovingPlain`
 , `TestAuditCompressedRotationSyncFailureLeavesRecoverableDuplicate`,
 `TestAuditRotationPrunesSegmentsBeyondConfiguredBackups`,
@@ -1771,6 +1933,7 @@ duplicates. Local filesystem scope only
 replay/caller/payload/tombstone before card resolution; handler replays committed
 creates during snapshot outages; ValidateCallers rejects `default`; replay keeps
 caller-before-payload ordering. Local HTTP/loopback only
+
 - **Acceptance:** `TestAdmissionCreateReplaySurvivesSnapshotOutage`,
 `TestAdmissionRequestIDIdempotency`, `TestNewHandlerRejectsInvalidCallerConfig`
 
@@ -1780,10 +1943,12 @@ caller-before-payload ordering. Local HTTP/loopback only
 
 - **Evidence:** `pkg/lease/lease.go`; `pkg/execute/{execute,idle}.go`;
 `pkg/preempt/transaction_test.go`; tests
+
 - **Next action:** Done: live mutations require non-negative non-regressing timestamps;
 Observe takes the executor lock before detector state and validates clocks,
 clears/prunes stale state; Tx counters/events flush only after a successful transaction
 so rollbacks leave no reclaimed/evict artifacts. Synthetic fixtures only
+
 - **Acceptance:** `TestManagerRejectsNegativeAndRegressingClocks`,
 `TestExecutorRejectsNegativeAndRegressingClocks`,
 `TestIdleCUSUMObserveDoesNotDeadlockWithTransactionHook`,
@@ -1801,6 +1966,7 @@ so rollbacks leave no reclaimed/evict artifacts. Synthetic fixtures only
 sum/abs/tolerance arithmetic; Store and Manager reject create inputs that fail restore
 invariants before mutating state or opening a corrupt journal. Opt-in check and local
 journal scope
+
 - **Acceptance:** `TestNegativeAndDuplicateLeasesRejected`,
 `TestCardAndLeaseArithmeticDoNotOverflow`,
 `TestStoreRejectsPodsThatWouldCorruptRestore`,
@@ -1813,11 +1979,13 @@ journal scope
 - **Evidence:** `pkg/replay/replay.go`; `pkg/scenarios`;
 `experiments/{comparison-matrix,dense-capacity,dense-sensitivity,scale-10k}` data/tests;
 evidence docs
+
 - **Next action:** Done: Config.Validate and defensive normalization; releaseHold clamps
 the same hold as initial cards; per-tick active tenant memory drives occupancy fairness,
 empty windows return NaN and render n/a/blank; full affected grids and trace rerun,
 hashes/pins and evidence pages updated without changing hypotheses; stale-window 0.00pp
 claim removed. Synthetic simulation only
+
 - **Acceptance:** `TestConfigValidateRejectsInvalidInputs`,
 `TestRunConfigNormalizesInvalidInputsWithoutPanic`, `TestReleaseHoldClampsToCardMemory`
 , `TestFairnessUsesActiveOccupancyNotBindTicks`,
@@ -1831,11 +1999,13 @@ claim removed. Synthetic simulation only
 - **Evidence:** `experiments/upstream-comparison/validate.go`;
 `experiments/admission-restart/main.go`; `experiments/telemetry-noise/main.go`;
 `experiments/real-gap-anchor/measure.py`; `internal/cli/*.go`; docs/tests
+
 - **Next action:** Done: validator requires canonical workload unless deviation recorded
 and binds supplied file to manifest path; restart error reads are mutex-guarded; `-run`
 must be 1 or 2; measure.py validates args and allocates exact-size chunks; flag.ErrHelp
 maps to exit 0 and telemetry usage says collect; ledger docs drop the unused
 stale-window claim. Offline validation only
+
 - **Acceptance:** `TestValidateManifestFile`,
 `TestValidateManifestProtocolConstraintsAndDeviation`, `TestCommandHelpExitsZero`,
 `TestUsageListsTelemetryCollectNotParse`, `TestValidateRun`,
@@ -1848,9 +2018,11 @@ stale-window claim. Offline validation only
 - **Evidence:** `internal/cli/{serve,recover,extender,exporter}.go`;
 `pkg/config/config.go`; `pkg/extender/{server,standard,inventory}.go`;
 `pkg/telemetry/telemetry.go`; tests
+
 - **Next action:** Done: CLI/config/server reject positive sub-millisecond and invalid
 durations; snapshot and inventory decoders reject unknown fields and multiple JSON
 values while preserving single-object strictness. Local input validation only
+
 - **Acceptance:** `TestCLIRejectsSubMillisecondDurationBoundaries`,
 `TestValidateRejectsSubMillisecondMaxAge`, `TestRunRejectsSubMillisecondMaxAge`,
 `TestParseSnapshotRejectsUnknownFieldsAndTrailingValues`,
@@ -1863,6 +2035,7 @@ values while preserving single-object strictness. Local input validation only
 - **Evidence:** `plugins/dra-driver/cmd/dra-driver/{main,prepare}.go`;
 `deploy/dra/{daemonset,workload}.yaml`; `pkg/dra/dra.go`;
 `test/e2e/{dra/run-multi.sh,kind/collector.sh}`; tests/docs
+
 - **Next action:** Done: prepare-host-dirs initContainer runs as narrow root with
 CAP_CHOWN before non-root driver; multi-node e2e selects only labelled workload pods,
 requires all three Running and per-pod device/mount logs, tolerates the control-plane
@@ -1870,6 +2043,7 @@ taint so allocation spans both nodes; collector requires exact success NodeNames
 rejects measured_shortfall, tolerates transient Service propagation; DRA
 NodePrepareResources replays through the allocator. Synthetic kind DRA/collector
 fixtures only; real GPU/DRA remains G-05/G-30
+
 - **Acceptance:** `TestDriverPrepareReplayValidatesRequestAndGeneration`,
 `TestPrepareHostDirs`, kind DRA single/two-node and collector e2e in CI
 
@@ -1880,12 +2054,14 @@ fixtures only; real GPU/DRA remains G-05/G-30
 - **Evidence:** `.github/workflows/{release,dra-e2e}.yml`;
 `deploy/helm/gpu-reconcile-scheduler/templates/deployment.yaml`; `hack/verify-chart.sh`
 ; docs; `test/provenance`
+
 - **Next action:** Done: release builds and SBOMs the DRA archive with fail-closed
 per-image verification; DRA workflow paths include workload Dockerfile, pkg/model,
 go.mod/sum and label claim removed; Helm validates mount collisions and renders cleaned
 paths with fixtures; adapter overlay, content-digest cache, and release-path docs match
 code with status/provenance guards including experiment commands. No new release or
 registry claim
+
 - **Acceptance:** `TestStatusClaimsAreConsistent`, `TestDocumentCommandsExist`,
 `hack/verify-chart.sh`, `TestPrepareHostDirs`
 
@@ -1896,9 +2072,11 @@ registry claim
 - **Evidence:** `experiments/{dense-capacity,dense-sensitivity}/main_test.go`;
 `experiments/{admission-load,admission-restart}/evidence_test.go`;
 `pkg/scenarios/scenarios_test.go`
+
 - **Next action:** Done: dense CSV hashes are pinned; admission-load/restart exact table
 values (requests, conflicts, replays, audit, latency, throughput) are asserted; dense
 fairness lines pinned as n/a/0.05pp. Static committed-data pins only
+
 - **Acceptance:** `TestFrozenCriteria`, `TestEvidenceDataPinned`,
 `TestDenseExactValues`
 
@@ -1911,6 +2089,7 @@ fairness lines pinned as n/a/0.05pp. Static committed-data pins only
 `pkg/evaluate/evaluate.go`; tests; `docs/architecture/{math-model,persistence-ha}.md`;
 `docs/operations/metrics.md`; `docs/rfcs/0001-leader-election-fencing.md`;
 `evidence/trust-check.md`
+
 - **Next action:** Done: create preconditions validated before `TryBind` with rollback
 on zero lease; failed binds record no admitted/events; preemption revalidates victim
 priority and stored-lease accounting with legacy `PrioritySet` semantics; trust checks
@@ -1918,6 +2097,7 @@ card slice ranges, lease capacity, and live-lease slice sum; `commit_uncertain` 
 code/client/metrics; `Journal.Save` writer lock + revision CAS;
 fenced/stale-writer/commit-uncertain counters and holder status; Recorder drop-oldest
 ring buffer with benchmark; model docs corrected. G-26 and HA remain open
+
 - **Acceptance:** `TestBindRejectsInvalidPodWithoutLeakingCapacity`,
 `TestReserveRejectsInvalidPodWithoutLeakingCapacity`,
 `TestTxBindRejectsInvalidPodWithoutLeakingCapacity`,
@@ -1933,11 +2113,13 @@ ring buffer with benchmark; model docs corrected. G-26 and HA remain open
 - **Evidence:** `plugins/kube-scheduler/{admission,plugin}.go`;
 `pkg/admission/client/client.go`; `plugins/partition/main.go`; tests;
 `docs/rfcs/0002-admission-service-integration.md`; adapter/integration docs
+
 - **Next action:** Done: transition request IDs are stored in `CycleData` before calls
 and reused on retries (lost response/409), with bounded background contexts for
 Unreserve replay/abort; partition uses strict single-object JSON decoding and explicit
 help/flag exits; docs state ambiguous retries must reuse the key and remote pending
 visibility is per process. No real-cluster conformance claim
+
 - **Acceptance:** `TestAdapterPreBindRetriesSameTransitionKeyAfterLostResponseOr409`,
 `TestAdapterUnreserveRetriesSameAbortKeyAfterLostResponseOr409`,
 `TestAdapterRemoteUnreserveReplayUsesBoundedBackgroundTimeout`,
@@ -1951,6 +2133,7 @@ visibility is per process. No real-cluster conformance claim
 `experiments/{ledger-wiring,telemetry-noise,comparison-matrix,scale-10k}`;
 `experiments/*/README.md`; `evidence/*.md`; `test/provenance/experiments_test.go`;
 `docs/architecture/{experiment-methodology,negative-results}.md`
+
 - **Next action:** Done: Decay runs every tick; retired endpoint metric replaced by a
 post-data pre-registered active-occupancy deviation metric (H1' negative), rerun twice
 with repeat files and updated hashes/evidence; stale READMEs fixed; provenance scans
@@ -1958,6 +2141,7 @@ experiment docs/commands; telemetry-noise persists and asserts `h2_violations=0`
 summary-from-raw recomputation tests added; scale-10k bounds the whole card cell;
 percentile definitions documented/tested; fairness target vs occupancy wording aligned.
 Negative result retained; no threshold silently changed
+
 - **Acceptance:** `TestFrozenCriteria`, `TestRepeatArtifactsMatch`,
 `TestSummaryRecomputedFromRaw`, `TestCellTimeoutBoundsWholeCell`,
 `TestExperimentReadmesAreCurrent`, `TestExperimentCommandsAndOutputPathsExist`,
@@ -1972,6 +2156,7 @@ Negative result retained; no threshold silently changed
 `test/release/run.sh`; `deploy/observability/docker-compose.yaml`;
 `deploy/observability/prometheus/prometheus.yml`; `internal/cli/alertsink.go`;
 chart/docs
+
 - **Next action:** Done: only expected DCO non-PR skip passes; main PR source guard;
 nested race/lint coverage; release tag/version/annotated/main/dev verification and full
 local gate; `build-images.sh` single image source with fail-closed expected archives;
@@ -1981,6 +2166,7 @@ targets dev; collector explicit-image fail-fast; observability-live workflow gre
 50001436649); alert-sink webhook envelope and non-root volume fixes. Action
 SHA/base-image digest pinning and nested x/net advisories remain G-97; actual release
 remains owner-gated G-07
+
 - **Acceptance:** `ci gate`, `test/release/run.sh`, `TestDecodeAlertPayloadFormats`,
 `TestStatusClaimsAreConsistent`,
 [observability-live evidence](../../evidence/observability-live.md)
@@ -1992,6 +2178,7 @@ remains owner-gated G-07
 - **Evidence:** `.github/workflows/*`; `hack/verify-action-pins.sh`;
 `hack/verify-image-pins.sh`; `deploy/images/*`; `plugins/*/go.mod`;
 `docs/operations/{ci,registry-readiness}.md`; `docs/security/scan-limitations.md`
+
 - **Next action:** Done 2026-12-17: all 79 workflow actions pinned to verified SHAs
 (#202); both nested modules move to `golang.org/x/net` v0.64.0 and kube-scheduler to
 otel v1.47.0/cel-go v0.30.0, with govulncheck v1.11.0 (DB 2026-12-16, Go 1.27.5) clean
@@ -2001,6 +2188,7 @@ pinned (existing pins from run 50004734143; nine remaining from run 50042273860)
 `KNOWN_UNRESOLVED` is empty, and the guard passes. `release` environment now has owner
 required reviewer, self-review allowed, wait 0, admin bypass disabled. Dry-run remains
 single-platform; no secure-supply-chain certification or registry push claim
+
 - **Acceptance:** Nested govulncheck clean without suppression; verified base-image
 digests; release environment approval recorded
 
@@ -2012,12 +2200,14 @@ digests; release environment approval recorded
 `test/contract/optin_boundary_test.go`;
 `docs/architecture/{overview,requirements-traceability,math-model}.md`;
 [ADR 0005](../adr/0005-local-gap-scope.md)
+
 - **Next action:** Done 2026-12-18: ADR 0005 accepted; all four remain library/opt-in
 surfaces and default service behavior is unchanged. The boundary review and contract
 guard ( `TestDefaultServicePathsExcludeOptInMechanisms` ) pin that default
 admission/extender/plugin/adapter/CLI paths do not import or construct `pkg/gang`,
 `pkg/ledger`, `pkg/trust`, `IdleCUSUM`, or `ServiceLedger`; this is not a wiring
 feature and makes no cluster/HA claim
+
 - **Acceptance:** ADR 0005 accepted plus traceability/test links
 
 <a id="g-99-details"></a>
@@ -2027,10 +2217,12 @@ feature and makes no cluster/HA claim
 - **Evidence:** `plugins/partition/README.md`; `hack/build-images.sh`;
 `test/release/run.sh`; `README.md`; `docs/architecture/overview.md`;
 [ADR 0005](../adr/0005-local-gap-scope.md)
+
 - **Next action:** Done 2026-12-18: ADR 0005 accepted with planner-only scope; source,
 tests, and docs remain, while the partition image was removed from
 `hack/build-images.sh` and release lists/checks (partition excluded from manifests,
 SBOM/signing path, and archive expectations); no runtime or device-enforcement claim
+
 - **Acceptance:** ADR 0005 accepted plus release-list/check and README boundary tests
 
 <a id="g-102-details"></a>
@@ -2043,6 +2235,7 @@ SBOM/signing path, and archive expectations); no runtime or device-enforcement c
 `plugins/dra-driver/{cmd/dra-driver/main.go,internal/driver/publisher.go,README.md}`;
 [ADR 0007](../adr/0007-live-lease-form-and-dra-identity.md);
 [ADR 0008](../adr/0008-console-roles-ownership-rate-limit-and-evidence.md)
+
 - **Next action:** Done 2026-12-18: optional strict `-device-map` maps DRA
 `(pool, device)` to canonical card ID/UUID/PCI/form/capacity with shared identity
 validation and ResourceSlice attributes; mapped changes bump generation and mapped
@@ -2052,6 +2245,7 @@ is now bilateral for the static contract: DRA startup requires its cards assigne
 while preserving replays; extender and adapter local/remote/direct paths restrict to
 `lease` ownership; optional `-ownership-file` CLI/Helm wiring. Shared atomic occupancy
 authority and real GPU/MIG remain out of scope (G-05/G-30 owner-gated)
+
 - **Acceptance:** Mapping/ownership validation, ResourceSlice attribute/generation,
 prepared-claim fail-closed, admission/extender/adapter ownership tests and legacy
 no-policy parity
@@ -2063,6 +2257,7 @@ no-policy parity
 - **Evidence:** `pkg/admission/{handler.go,client/client.go}`;
 `plugins/kube-scheduler/{plugin.go,direct.go,livelease.go}`;
 [ADR 0007](../adr/0007-live-lease-form-and-dra-identity.md)
+
 - **Next action:** Done 2026-12-18: `GET /live-leases` returns only pending/active
 summaries to full-visibility credentials (tenant-scoped callers get 403; `/status`
 unchanged); strict client `LiveLeases(ctx,node)` and opt-in adapter `HydrateLeases` /
@@ -2070,6 +2265,7 @@ unchanged); strict client `LiveLeases(ctx,node)` and opt-in adapter `HydrateLeas
 lease-ID dedupe, unknown-card filtering, local-transition invalidation, direct-mode
 store snapshot, and fail-closed refresh while commit-time store checks remain
 authoritative; no HA or cluster claim
+
 - **Acceptance:** Route/auth/minimization tests, client strict decode, remote/direct
 cross-replica and restart hydration, activation/terminal removal, TTL failure, dedupe
 and cache concurrency tests
@@ -2085,6 +2281,7 @@ and cache concurrency tests
 `internal/cli/{extender,serve,form_policy_test}.go`;
 `plugins/kube-scheduler/{plugin,direct}.go`;
 [ADR 0007](../adr/0007-live-lease-form-and-dra-identity.md)
+
 - **Next action:** Done 2026-12-18: zero-value-compatible `FormPolicy` ( `legacy`
 default, `strict` opt-in) enforces `whole` / `vgpu` as exclusive full-card leases and
 rejects empty/unknown forms with reason `form_policy`; `timeslice` keeps aggregate
@@ -2093,6 +2290,7 @@ preempt, extender, MCP, adapter local/remote/direct Reserve, and CLI/config/Helm
 `-form-policy`, `form_policy`, `extender.formPolicy`, `admission.formPolicy` ).
 Legacy/default behavior and telemetry missing-form default remain unchanged; no real
 hardware claim
+
 - **Acceptance:** `form_policy` parity/exclusivity/rollback/admission/direct/remote
 tests; CLI/config/Helm validation; root/tagged plugin/DRA/etcd verification
 

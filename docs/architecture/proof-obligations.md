@@ -76,7 +76,6 @@ and A7 records the bounded-model boundary (formal §5–6).
 - **A6** — No general starvation-freedom, real-time SLA, kubelet latency, or cluster-controller fairness guarantee. Fairness remains an assumption, not a theorem for real controllers.
 - **A7** — The models are not production code model checking, and TLA+/Alloy/Coq toolchains are not part of this repository.
 
-
 ## 2. C1 — Binding-time safety
 
 | Obligation | Statement | Implementation |
@@ -120,7 +119,6 @@ and A7 records the bounded-model boundary (formal §5–6).
   - Model / refinement: `contract-model-v6/activation_slice_accounting` (4 negative arms detected); `contract-refinement-v4` strict-slice contract and legacy control rows; `contract-refinement-v2/slice_accounting_fail_closed` (+ legacy control)
   - Boundary: Opt-in and dependent on supplied measured fields; no real telemetry source discovery; legacy default retains the hidden-slice fail-open boundary.
 
-
 ## 3. C2 — Allocation non-reinterpretation
 
 | Obligation | Statement | Implementation |
@@ -153,7 +151,6 @@ and A7 records the bounded-model boundary (formal §5–6).
   - Checks: local real-etcd fencing/takeover tests, `TestEtcdHADrillAgainstRealEtcd`
   - Model / refinement: `contract-model-v4/etcd_fencing`; `evidence/etcd-ha.md`
   - Boundary: Single-node local etcd evidence only; v5 `commit_uncertain_retry` abstracts one durable record and closure-matrix has no etcd; owner-cluster two-replica validation remains open (G-26).
-
 
 ## 4. C3 — Terminal occupancy and conservation
 
@@ -193,7 +190,6 @@ and A7 records the bounded-model boundary (formal §5–6).
   - Model / refinement: `contract-model-v7/pod_delete_precondition`, `contract-model-v7/claim_delete_precondition`, `contract-model-v7/claim_cleanup_precondition` (6 mutants each detected); [contract-model-v7 evidence](../../evidence/contract-model-v7.md)
   - Boundary: Library/local fake-client contract only; assumes the Kubernetes API server or fake client enforces `DeleteOptions.Preconditions.UID` atomically; no real API server, kubelet, watch cache, admission webhook, or cluster validation claim; bounded finite abstraction, not production model checking or a machine proof.
 
-
 ## 5. C4 — Conditional progress
 
 | Obligation | Statement | Implementation |
@@ -217,7 +213,6 @@ and A7 records the bounded-model boundary (formal §5–6).
   - Model / refinement: `contract-model-v5/preempt_two_phase_crash` (3 crash/order mutants detected); `contract-refinement-v2/eviction_evidence_order`; `contract-refinement-v3/eviction_snapshot_restart`; `contract-closure-matrix` `eviction_evidence_order`
   - Boundary: Library plus local flow adapter only; no deployed two-phase controller, real eviction hook, kubelet/apiserver, or cluster; external Eviction API/TOCTOU remains caller-owned. This is a safety/order obligation and does not strengthen conditional C4 liveness.
 
-
 ## 6. C5 — Reservation and time-window semantics
 
 | Obligation | Statement | Implementation |
@@ -240,7 +235,6 @@ and A7 records the bounded-model boundary (formal §5–6).
   - Checks: `pkg/placement/window_optin_test.go`, `hold_safe_test.go`
   - Model / refinement: `contract-model-v5/hold_interval_planning` (mutant + legacy control detected); `contract-refinement-v2` hold-interval and strict-hard-end rows; `contract-closure-matrix` `strict_hard_end_restart`; `evidence/hold-safe.md`, `evidence/strict-hard-end.md`
   - Boundary: Cost/negative results are retained (see negative-results); v5 hold model is a planning-rule profile, not a multi-request scheduler; the legacy hold-interval boundary remains unchanged (only opt-in `RespectHoldIntervals` closes it), and activation-commit-clock changes do not alter legacy C5 semantics.
-
 
 ## 7. Model history and tooling boundary
 

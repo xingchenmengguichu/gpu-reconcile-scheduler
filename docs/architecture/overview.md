@@ -129,11 +129,13 @@ After startup, runtime gate/weight changes go through `/admin/config`; the file 
 **HTTP decision service.** Beta. Card-based filter, prioritize, and preemption planning; it does not bind.
 
 **Admission service.** Beta. `pkg/admission` (`serve`) is a single-writer journal-backed HTTP API.
+
 - It supports trusted snapshots, named callers/tenant allow-lists, create/transition `request_id` idempotency, persisted lifecycle, reclaim/retention, a bounded rotatable audit log, offline backup/verify/restore, minimized full-visibility `/live-leases`, optional ownership-manifest enforcement for new creates, opt-in per-credential in-memory rate limiting, a Go client/adapter lease delegation path, metrics, and Helm/kustomize PVC and named-caller/TLS overlays.
 - Readiness checks card-source freshness and lease-owned card availability.
 - It has no HA or device enforcement.
 
 **Reservation controller.** Beta (local; optional Helm component). The single-host single-writer `plugins/kube-scheduler/cmd/reservation-controller` runtime:
+
 - replans/holds/activates leases, creates exact claims/Pods at hold/start, observes Pod scheduling/phase, and times out missing/unscheduled Pods;
 - adopts live leases by allocation ID, replays committed windows after a crash, cancels active work through Pod deletion and unprepare wait, and fails closed on a live-Pod terminal lease;
 - blocks quarantined claim/device reuse and binds user-created Pods referencing preallocated claims;
@@ -153,6 +155,7 @@ Synthetic/loopback and synthetic kind evidence only (run `50708508718`); not HA 
 **CLI and MCP.** Beta. `cmd/gpu-reconcile-scheduler`; read-only MCP tools plus `recover` and the single-writer `serve` admission API.
 
 **Operator console.** Beta. A separate admin listener (disabled by default) serves an embedded static console with browser-tested light/dark/mobile/read-only views and checked-in synthetic screenshots. It provides:
+
 - session-only token, gate/margin/age/weight switches with non-optimistic partial PUTs, optional `If-Match` revision preconditions/409, explicit audit reasons and old/new values, non-destructive status refresh, and read-only `/admin/overview` status with optional access/form-policy fields;
 - risky-change confirmations, responsive accessible UI, optional static named admin roles (`viewer`/`operator`/`ingest`/`admin`), optional single-writer file-backed runtime config, optional admin/admission client-CA mTLS, and per-node ingest scope;
 - a legacy shared token that remains compatible; process-local unless the file path is configured (G-105 open; no cross-replica/full RBAC claim).
@@ -164,6 +167,7 @@ Synthetic/loopback and synthetic kind evidence only (run `50708508718`); not HA 
 It is planner-only, with no DRA ResourceSlice/CDI/device-node/MIG/kubelet/bind/persistence. It is not a deployable runtime component or release image (G-99 done; [ADR 0005](../adr/0005-local-gap-scope.md) Accepted, [ADR 0006](../adr/0006-local-identity-policy-and-archive-boundaries.md)).
 
 **kube-scheduler framework adapter.** Alpha. The tagged adapter implements PreFilter validation/caching, Filter/Score/Reserve/PreBind/Unreserve/Bind with an injected CardSource; local Reserve is serialized and gang reservation transactional.
+
 - Supported options: node alias/identity, opt-in topology policy (requiring full-cluster inventory for fragmentation/topology weights), opt-in strict form policy, opt-in static ownership enforcement, and opt-in live-lease hydration (remote `/live-leases` or direct store snapshot).
 - DRA-claim pods pass through as unmanaged so the separate DRA path can handle them; remote validation/error classification is hardened.
 - No real cluster conformance or device enforcement; framework/library-only boundary with no standalone scheduler binary. The separate local HTTP Eviction client adapter is `httptest`-only; G-100 open.

@@ -246,11 +246,14 @@ a hard constraint.
 - **State:** `implemented`
 - **Code:** `pkg/reconcile/reconcile.go`; `pkg/feasibility/feasibility.go`;
 `pkg/scoring/scoring.go`; `pkg/directory/directory.go`; `pkg/config/config.go`
+
 - **Tests:** `pkg/reconcile/reconcile_test.go`; `pkg/reconcile/monotonic_test.go`;
 `pkg/feasibility/feasibility_test.go`; `pkg/scoring/scoring_test.go`;
 `pkg/scenarios/scenarios_test.go`
+
 - **Evidence:** `evidence/reconcile-gate.md`; `evidence/interference-placement.md`;
 `evidence/comparison-matrix.md`; `make demo`
+
 - **Gap status / owner:** G-17 (scorer memory contract), G-18 (gang feasibility) done, self
 
 ### 02. Gap, noise, margin, and dense evidence on anchors and synthetic traces
@@ -262,12 +265,15 @@ measured on anchors and synthetic traces, not a fleet.
 - **Code:** `experiments/real-gap-anchor/measure.py`;
 `experiments/small-pod-anchor/measure_many.py`; `experiments/telemetry-noise/main.go`
 ; `pkg/telemetry/`
+
 - **Tests:** `experiments/telemetry-noise/main_test.go`; `pkg/telemetry/*_test.go`;
 `test/provenance/provenance_test.go`
+
 - **Evidence:** `evidence/real-gap-anchor.md`; `evidence/real-gap-remeasurement.md`;
 `evidence/small-pod-anchor.md`; `evidence/telemetry-noise.md`;
 `evidence/dense-packing.md`; `evidence/dense-sensitivity.md`;
 `evidence/dense-capacity.md`
+
 - **Gap status / owner:** Synthetic/single-platform boundary; real cluster and telemetry owner-gated G-04, G-16
 (blocked)
 
@@ -280,10 +286,13 @@ ledger-wiring fairness hypothesis was not supported.
 - **State:** `opt-in`
 - **Code:** `pkg/reconcile/cusum.go`; `pkg/trust/trust.go`; `pkg/ledger/ledger.go`;
 `pkg/ledger/service.go`
+
 - **Tests:** `pkg/reconcile/cusum_test.go`; `pkg/trust/trust_test.go`; `pkg/ledger/*_test.go`;
 `experiments/ledger-wiring/main_test.go`
+
 - **Evidence:** `evidence/trust-check.md`; `evidence/governance-ledger.md`;
 `evidence/ledger-wiring.md`
+
 - **Gap status / owner:** G-25, G-34 done; G-98 done (ADR 0005 accepted boundary keeps library/opt-in; default
 service unchanged); no production service consumes the weighted ledger
 
@@ -301,11 +310,14 @@ model collectives.
 - **State:** `opt-in`
 - **Code:** `pkg/topology/topology.go`; `pkg/topology/ranking.go`; `pkg/topology/adapter.go`;
 `pkg/topology/json.go`; `pkg/topology/fragmentation.go`; `pkg/scheduling/policy.go`
+
 - **Tests:** `pkg/topology/*_test.go`; `pkg/scheduling/*_test.go`; `pkg/extender/policy_test.go`
 ; `plugins/kube-scheduler/policy_test.go`; `internal/cli/topology_test.go`;
 `internal/mcp/mcp_test.go`
+
 - **Evidence:** `docs/architecture/math-model.md`; `docs/research/algorithm-catalog.md`;
 [ADR 0006](../adr/0006-local-identity-policy-and-archive-boundaries.md)
+
 - **Gap status / owner:** Caller-declared model and aggregate-capacity proxies only; synthetic/default-parity
 tests; no fabric/bandwidth/collective or default scheduling change
 
@@ -327,6 +339,7 @@ creates/decisions, while shared atomic occupancy remains separate.
 `plugins/dra-driver/{cmd/dra-driver/main.go,internal/driver/publisher.go}`;
 `api/protocol/types.go`; `pkg/telemetry/{parse,telemetry,dcgm,declared}.go`;
 `pkg/admission/cards.go`; `plugins/kube-scheduler/cardsource.go`
+
 - **Tests:** `pkg/model/identity_test.go`; `pkg/nodemap/nodemap_test.go`;
 `pkg/cardownership/*_test.go`; `pkg/dra/{mapping,ownership}_test.go`;
 `pkg/admission/ownership_test.go`; `pkg/extender/ownership_test.go`;
@@ -335,10 +348,12 @@ creates/decisions, while shared atomic occupancy remains separate.
 `plugins/dra-driver/cmd/dra-driver/startup_test.go`; `api/protocol/types_test.go`;
 `pkg/telemetry/identity_test.go`; `pkg/admission/cards_identity_test.go`;
 `pkg/extender/identity_test.go`; `plugins/kube-scheduler/cardsource_test.go`
+
 - **Evidence:** [ADR 0006](../adr/0006-local-identity-policy-and-archive-boundaries.md);
 [ADR 0007](../adr/0007-live-lease-form-and-dra-identity.md);
 [ADR 0008](../adr/0008-console-roles-ownership-rate-limit-and-evidence.md);
 `docs/architecture/overview.md`
+
 - **Gap status / owner:** Legacy 4-column and protocol compatibility tested; no hardware probing or ID rewrite;
 G-102 done for mapping/bilateral static mutual-exclusion contract; shared atomic
 occupancy and real GPU/MIG remain out of scope (G-05/G-30 owner-gated)
@@ -358,13 +373,16 @@ CLI/config/Helm.
 ; `pkg/plugin/plugin.go`; `pkg/preempt/{preempt,transaction}.go`;
 `pkg/extender/server.go`; `pkg/config/config.go`;
 `plugins/kube-scheduler/{plugin,direct}.go`; `internal/cli/{extender,serve}.go`
+
 - **Tests:** `pkg/feasibility/feasibility_test.go`; `pkg/scoring/scoring_test.go`;
 `pkg/*/form_policy_test.go`; `internal/cli/form_policy_test.go`;
 `internal/mcp/form_policy_test.go`; `plugins/kube-scheduler/form_policy_test.go`;
 `hack/verify-chart.sh`
+
 - **Evidence:** [ADR 0007](../adr/0007-live-lease-form-and-dra-identity.md);
 [ADR 0010](../adr/0010-local-correctness-and-integration-hardening.md);
 `docs/integrations/kube-scheduler-extender.md`
+
 - **Gap status / owner:** G-104 done; legacy/default parity and telemetry missing-form default tested; no real
 hardware claim
 
@@ -380,11 +398,14 @@ PreBind activation stays in capacity overlays.
 - **State:** `implemented`
 - **Code:** `pkg/lease/lease.go`; `pkg/lease/journal.go`; `pkg/execute/execute.go`;
 `pkg/execute/restore.go`
+
 - **Tests:** `pkg/lease/lease_test.go`; `pkg/lease/lifecycle_test.go`;
 `pkg/execute/execute_test.go`; `pkg/execute/restore_test.go`;
 `pkg/scenarios/scenarios_test.go`
+
 - **Evidence:** `evidence/idle-reclaim.md`; `make demo`;
 [ADR 0010](../adr/0010-local-correctness-and-integration-hardening.md)
+
 - **Gap status / owner:** G-02, G-13, G-28, G-35, G-36, G-61, G-81, G-85, G-86 done, self
 
 ### 08. Background recover loop and restore-before-serving
@@ -396,8 +417,10 @@ old terminal leases.
 - **State:** `implemented`
 - **Code:** `pkg/execute/restore.go`; `pkg/execute/service.go`; `pkg/execute/loop.go`;
 `internal/cli/recover.go`; `pkg/lease/journal.go`
+
 - **Tests:** `pkg/execute/restore_test.go`; `pkg/execute/service_test.go`;
 `pkg/execute/loop_test.go`; `internal/cli/recover_test.go`
+
 - **Evidence:** `evidence/idle-reclaim.md`; `docs/architecture/persistence-ha.md`
 - **Gap status / owner:** G-13, G-27, G-28, G-36, G-61 done; foreground single-writer only; etcd local modes
 exist but owner-cluster validation is blocked (G-26 in-progress)
@@ -442,6 +465,7 @@ occupancy remains fail-open.
 `plugins/dra-driver/internal/driver/leases.go`; `internal/cli/{extender,serve}.go`;
 `backends/etcd/cmd/serve-etcd/main.go`; `api/protocol/types.go`;
 `deploy/helm/gpu-reconcile-scheduler/{values.yaml,templates/deployment.yaml,templates/lease-controller.yaml,templates/placement-controller.yaml}`
+
 - **Tests:** `pkg/lease/{evidence,strict_refinement,activation_commit_clock}_test.go`;
 `pkg/execute/evidence_test.go`;
 `pkg/preempt/{two_phase,strict_two_phase,declared_freshness}_test.go`;
@@ -459,6 +483,7 @@ occupancy remains fail-open.
 `plugins/dra-driver/internal/driver/{leases_test,lease_http_test}.go`;
 `internal/cli/freshness_test.go`; `backends/etcd/cmd/serve-etcd/main_test.go`;
 `hack/verify-chart.sh`
+
 - **Evidence:** [ADR 0020](../adr/0020-contract-enforcement-refinements-and-model-v2.md);
 [ADR 0021](../adr/0021-strict-enforcement-production-integration.md);
 [contract-model-v2](../../evidence/contract-model-v2.md);
@@ -477,6 +502,7 @@ occupancy remains fail-open.
 [strict-hard-end](../../evidence/strict-hard-end.md);
 [controller-progress](../../evidence/controller-progress.md);
 [admission-restart](../../evidence/admission-restart.md)
+
 - **Gap status / owner:** Opt-in legacy-parity tests; hidden-slice fail-open boundary retained without measured
 channel/flag; no real-GPU/cluster/HA claim
 
@@ -491,14 +517,17 @@ replacement survives, and reset fault paths preserve the request/lease and recov
 - **Code:** `plugins/kube-scheduler/cmd/reservation-controller/runtime.go`;
 `plugins/kube-scheduler/claim/runtime.go`;
 `plugins/kube-scheduler/cmd/reservation-controller/controller_reset_fault_matrix_test.go`
+
 - **Tests:** `plugins/kube-scheduler/cmd/reservation-controller/reset_identity_test.go`;
 `plugins/kube-scheduler/claim/claim_test.go`;
 `plugins/kube-scheduler/cmd/reservation-controller/controller_reset_fault_matrix_test.go`
 ; `experiments/contract-model-v7/main_test.go`
+
 - **Evidence:** [ADR 0026](../adr/0026-delete-uid-preconditions-and-reset-fault-matrix.md);
 [contract-model-v7](../../evidence/contract-model-v7.md);
 [controller-reset-faults](../../evidence/controller-reset-faults.md);
 [proof-obligations.md](proof-obligations.md)
+
 - **Gap status / owner:** Local fake-client/loopback only; assumes API server/fake-client atomic
 UID-precondition enforcement; no real API server/kubelet/cluster/HA claim; G-100/G-30
 remain open/blocked
@@ -518,12 +547,15 @@ conformance.
 - **Code:** `pkg/gang/gang.go`; `pkg/preempt/preempt.go`; `pkg/preempt/transaction.go`;
 `pkg/preempt/eviction.go`; `pkg/flow/flow.go`; `pkg/flow/eviction.go`;
 `internal/cli/flow.go`
+
 - **Tests:** `pkg/gang/*_test.go`; `pkg/preempt/*_test.go`; `pkg/flow/flow_test.go`;
 `test/contract/quota_boundary_test.go`; `test/e2e/kind/eviction.sh`
+
 - **Evidence:** [overview](overview.md); [design review](design-review.md) plugin readiness;
 [assessment](assessment-2026-12.md) §5;
 [eviction kind evidence](../../evidence/eviction-kind.md);
 [two-phase-local-flow](../../evidence/two-phase-local-flow.md)
+
 - **Gap status / owner:** G-14, G-18, G-64, G-69, G-76, G-85, G-86 done; G-98 done, G-100 partially closed with
 synthetic kind evidence; real cluster integration owner-gated G-30 (blocked)
 
@@ -547,16 +579,19 @@ opt-in per-credential rate limiting returns 429/Retry-After with metrics.
 - **Code:** `pkg/lease/journal.go`; `pkg/lease/lock.go`; `pkg/lease/tombstone.go`;
 `pkg/admission/*.go`; `pkg/admission/client/client.go`; `pkg/cardownership/*`;
 `internal/cli/serve.go`
+
 - **Tests:** `pkg/lease/*_test.go`; `pkg/admission/*_test.go`;
 `pkg/admission/process_restart_test.go`; `pkg/admission/client/*_test.go`;
 `pkg/cardownership/*_test.go`; `plugins/kube-scheduler/livelease_test.go`;
 `internal/cli/serve_test.go`; `experiments/admission-load/*_test.go`;
 `experiments/admission-restart/*_test.go`; `test/e2e/local/run.sh`
+
 - **Evidence:** `evidence/admission-load.md`; `evidence/admission-restart.md`;
 `evidence/controller-admission-restart-v2.md`; `docs/architecture/persistence-ha.md`
 ; [ADR 0007](../adr/0007-live-lease-form-and-dra-identity.md);
 [ADR 0008](../adr/0008-console-roles-ownership-rate-limit-and-evidence.md);
 [ADR 0010](../adr/0010-local-correctness-and-integration-hardening.md)
+
 - **Gap status / owner:** G-37–G-65 admission/ops rows and G-76, G-81, G-82–G-86 done; G-103 done for minimized
 live visibility and opt-in hydration; G-100 partially improved with per-process rate
 limiting, optional admin/admission mTLS client verification, per-node ingest scope,
@@ -575,11 +610,14 @@ manifest, journal/audit cross-checks, staged rollback, and a quiesced writer.
 - **Code:** `pkg/admission/audit.go`; `pkg/admission/backup.go`; `pkg/admission/restore.go`;
 `internal/cli/serve.go`; `internal/cli/backup.go`; `internal/cli/paths.go`;
 `deploy/helm/gpu-reconcile-scheduler/values.yaml`
+
 - **Tests:** `pkg/admission/audit*_test.go`; `pkg/admission/backup*_test.go`;
 `pkg/admission/restore*_test.go`; `internal/cli/backup_test.go`;
 `internal/cli/serve_test.go`; `internal/cli/paths_test.go`
+
 - **Evidence:** `docs/operations/audit-log.md`; `docs/operations/runbook.md`;
 `evidence/admission-load.md`; `evidence/admission-restart.md`
+
 - **Gap status / owner:** G-44, G-46, G-47, G-54, G-55, G-59, G-61, G-62, G-83 done; audit is optional;
 single-host filesystem, no encryption, tamper-evidence, upload, or signatures
 
@@ -594,11 +632,14 @@ same-host advisory-lock/revision/epoch guards.
 `ErrFenced`, `ErrStaleRevision` ); `backends/etcd/*`;
 `plugins/kube-scheduler/{direct.go,plugin.go}`;
 `deploy/helm/gpu-reconcile-scheduler/`
+
 - **Tests:** `pkg/lease/lock*_test.go`; `pkg/lease/journal*_test.go`; `backends/etcd/*_test.go`;
 `plugins/kube-scheduler/direct_test.go`; `hack/verify-chart.sh`
+
 - **Evidence:** `docs/architecture/persistence-ha.md`;
 [RFC 0001](../rfcs/0001-leader-election-fencing.md);
 [etcd-ha.md](../../evidence/etcd-ha.md)
+
 - **Gap status / owner:** G-26 in-progress (local real-etcd proxy-partition, concurrent takeover, auth/ACL, and
 TLS-listener tests passed 2026-12-18/19 plus RFC 0003 boundary; owner-cluster
 two-replica/TLS/ACL validation remains blocked/unrun); no HA claim
@@ -617,11 +658,14 @@ behavior
 - **Code:** `pkg/extender/server.go`; `pkg/extender/standard.go`; `pkg/extender/inventory.go`;
 `pkg/extender/admin.go`; `internal/cli/extender.go`; `pkg/plugin/plugin.go`;
 `pkg/extender/ui/*`
+
 - **Tests:** `pkg/extender/*_test.go` (including `fuzz_test.go` ); `pkg/plugin/*_test.go`;
 `test/e2e/kind/{run,capacity,collector}.sh`; `test/e2e/local/run.sh`
+
 - **Evidence:** `evidence/collector-push.md`; `docs/integrations/kube-scheduler-extender.md`;
 [ADR 0010](../adr/0010-local-correctness-and-integration-hardening.md); kind e2e in
 CI
+
 - **Gap status / owner:** G-20, G-52, G-53, G-72, G-75, G-78, G-89, G-90 done; live telemetry owner-gated G-16
 (blocked); read-only/real cluster owner-gated G-04, G-30 (blocked)
 
@@ -643,15 +687,18 @@ restarts but provides no cross-process or multi-replica consistency.
 `pkg/extender/ui/{index.html,style.css,app.js}`; `internal/cli/extender.go`;
 `deploy/helm/gpu-reconcile-scheduler/*`; `deploy/kustomize/overlay/dev-admin/*`;
 `hack/capture-console.py`
+
 - **Tests:** `pkg/runtimeconfig/{store,actor,persist}_test.go`;
 `pkg/extender/{admin,admin_auth_config,admin_ui_behavior,ui}_test.go`;
 `internal/cli/extender*_test.go`; `hack/verify-chart.sh`; `hack/verify-kustomize.sh`
 ; Playwright `hack/capture-console.py`
+
 - **Evidence:** [ADR 0006](../adr/0006-local-identity-policy-and-archive-boundaries.md);
 [ADR 0008](../adr/0008-console-roles-ownership-rate-limit-and-evidence.md);
 [ADR 0009](../adr/0009-local-evidence-eviction-config-etcd.md);
 [ADR 0010](../adr/0010-local-correctness-and-integration-hardening.md);
 `docs/operations/control-panel.md`
+
 - **Gap status / owner:** Optional single-writer file-backed runtime config (strict schema, atomic save,
 revision/audit continuity, fail-closed load, pre-rename failures leave memory
 unchanged, post-rename directory-sync failure reports commit-uncertain and retains
@@ -678,14 +725,17 @@ requires full-cluster card inventory; PreFilter node pruning is deliberately def
 `plugins/kube-scheduler/cardsource.go`; `plugins/kube-scheduler/admission.go`;
 `plugins/kube-scheduler/livelease.go`; `plugins/kube-scheduler/direct.go`;
 `pkg/plugin/plugin.go`
+
 - **Tests:** `plugins/kube-scheduler/{plugin,cardsource,admission,form_policy,livelease,ownership}_test.go`
 ; `pkg/plugin/*_test.go`; `.github/workflows/ci.yml` ( `plugin module` );
 `.github/workflows/plugin.yml`; `test/provenance/k8s_matrix_test.go`
+
 - **Evidence:** `docs/operations/ci.md`; `docs/architecture/prefilter-boundary.md`;
 [ADR 0007](../adr/0007-live-lease-form-and-dra-identity.md);
 [ADR 0008](../adr/0008-console-roles-ownership-rate-limit-and-evidence.md);
 [ADR 0010](../adr/0010-local-correctness-and-integration-hardening.md);
 [assessment](assessment-2026-12.md) §7; no real-cluster evidence page
+
 - **Gap status / owner:** G-01, G-29, G-52, G-57, G-63, G-72, G-78, G-103, G-104 done; tagged CI fixtures only;
 static ownership contract enforced in local/direct/remote paths; G-30 blocked owner
 (real cluster conformance/device enforcement), G-16 blocked owner (live source); G-100
@@ -705,6 +755,7 @@ persistence path and is not a deployable runtime component.
 - **Tests:** `plugins/partition/main_test.go`; `pkg/partitionlayout/*_test.go`
 - **Evidence:** `README.md`; [overview](overview.md); [ADR 0005](../adr/0005-local-gap-scope.md);
 [ADR 0006](../adr/0006-local-identity-policy-and-archive-boundaries.md)
+
 - **Gap status / owner:** G-99 done: [ADR 0005](../adr/0005-local-gap-scope.md) accepted planner-only scope;
 partition source/tests/docs remain and its image is excluded from
 `hack/build-images.sh` and release lists
@@ -735,9 +786,11 @@ restart, and passes single/two-node kind conformance with synthetic devices.
 `plugins/dra-driver/cmd/dra-driver/prepare.go`;
 `plugins/dra-driver/internal/driver/*.go`; `deploy/dra/daemonset.yaml`;
 `deploy/images/Dockerfile.dra-driver`
+
 - **Tests:** `plugins/dra-driver/internal/driver/*_test.go`;
 `plugins/dra-driver/cmd/dra-driver/*_test.go`; `test/e2e/dra/{run,run-multi}.sh`;
 `.github/workflows/dra-e2e.yml`; `test/provenance/k8s_matrix_test.go`
+
 - **Evidence:** `evidence/dra-conformance.md`; kind single/two-node e2e in CI
 - **Gap status / owner:** G-19, G-64, G-70, G-73, G-80, G-90, G-91 done; synthetic kind fixture only; G-05
 blocked owner (real GPU/MIG/pool collision), G-30 blocked owner (real cluster/device
@@ -757,11 +810,14 @@ and archived numbers are not active evidence.
 - **State:** `implemented`
 - **Code:** `pkg/scenarios/scenarios.go`; `pkg/scenarios/dense.go`; `pkg/replay/replay.go`;
 `internal/cli/sim.go`; `cmd/gpu-reconcile-scheduler/main.go`; `hack/demo.sh`
+
 - **Tests:** `pkg/scenarios/scenarios_test.go`; `pkg/replay/*_test.go`;
 `test/provenance/{provenance,status}_test.go`; `hack/verify-docs.sh`
+
 - **Evidence:** `evidence/README.md`; `evidence/reconcile-gate.md`; `evidence/idle-reclaim.md`;
 `evidence/governance-ledger.md`; `evidence/interference-placement.md`;
 `evidence/dense-packing.md`; `evidence/trace-replay.md`; `evidence/boundaries.md`
+
 - **Gap status / owner:** G-03, G-87, G-92 done; archive migration G-31/G-32 closed as owner scope decisions
 (archive frozen)
 
@@ -777,9 +833,11 @@ negative results remain visible.
 - **State:** `implemented (fixture)`
 - **Code:** `experiments/{comparison-matrix,dense-capacity,dense-sensitivity,scale-10k,telemetry-noise,ledger-wiring,admission-load,admission-restart,real-gap-anchor,small-pod-anchor,shadow-policy}/`
 ; `experiments/internal/artifactmeta/*`
+
 - **Tests:** `experiments/*/main_test.go`; `experiments/*/evidence_test.go`;
 `experiments/{comparison-matrix,scale-10k,telemetry-noise,ledger-wiring,shadow-policy}/main_test.go`
 ; `experiments/dense-*/main_test.go`; `test/provenance/artifactmeta_test.go`
+
 - **Evidence:** `evidence/admission-load.md`; `evidence/admission-restart.md`;
 `evidence/scale-10k.md`; `evidence/comparison-matrix.md`;
 `evidence/dense-capacity.md`; `evidence/dense-sensitivity.md`;
@@ -787,6 +845,7 @@ negative results remain visible.
 `evidence/real-gap-remeasurement.md`; `evidence/small-pod-anchor.md`;
 `experiments/shadow-policy/README.md`;
 [ADR 0008](../adr/0008-console-roles-ownership-rate-limit-and-evidence.md)
+
 - **Gap status / owner:** G-03, G-60, G-87, G-88, G-92 done; no production soak, fleet, or real-cluster claim;
 real telemetry owner-gated G-16 (blocked); G-101 partially advanced with dense
 repeats/metadata sidecars and a verified DRA 1.35 transcript excerpt from run
@@ -806,9 +865,11 @@ scorer, and locked empty result table; no comparison run or win claim exists.
 `experiments/upstream-comparison/score.go`;
 `experiments/upstream-comparison/manifest.schema.json`;
 `experiments/upstream-comparison/workload.csv`
+
 - **Tests:** `experiments/upstream-comparison/validate_test.go`;
 `experiments/upstream-comparison/score_test.go`;
 `experiments/upstream-comparison/manifest_test.go`
+
 - **Evidence:** `docs/comparisons/upstream.md`; `experiments/upstream-comparison/README.md`
 - **Gap status / owner:** G-58, G-88 done offline only; same-workload run owner-gated G-06 (blocked); result
 table stays empty
@@ -832,8 +893,10 @@ planning → admission HTTP → file journal → DRA/preemption.
 - **State:** `implemented (fixture)`
 - **Code:** `experiments/contract-model-v1–v7/`; `experiments/contract-refinement*/`;
 `experiments/contract-closure-matrix/`; `pkg/{placement,preempt,dra,reconcile,lease}`
+
 - **Tests:** frozen tests and matrix runners in each experiment;
 `test/provenance/contract_closure_test.go`
+
 - **Evidence:** [contract-model](../../evidence/contract-model.md);
 [contract-model-v2](../../evidence/contract-model-v2.md);
 [contract-model-v3](../../evidence/contract-model-v3.md);
@@ -848,6 +911,7 @@ planning → admission HTTP → file journal → DRA/preemption.
 [contract-closure-matrix](../../evidence/contract-closure-matrix.md);
 [proof-obligations.md](proof-obligations.md);
 [contribution-and-closure.md](contribution-and-closure.md)
+
 - **Gap status / owner:** Local deterministic/bounded evidence only; not machine-proof, real-cluster/GPU/HA, or
 security-certification evidence; earlier frozen artifacts remain unchanged; G-106
 remains `in-progress`
@@ -861,10 +925,13 @@ HTTP, file journal, and fake claim/Pod runtime.
 - **State:** `implemented (fixture)`
 - **Code:** `experiments/controller-reset-faults/`;
 `plugins/kube-scheduler/cmd/reservation-controller/controller_reset_fault_matrix_test.go`
+
 - **Tests:** `plugins/kube-scheduler/cmd/reservation-controller/controller_reset_fault_matrix_test.go`
 ; `controller_reset_fault_matrix_frozen_test.go`
+
 - **Evidence:** [controller-reset-faults](../../evidence/controller-reset-faults.md);
 [ADR 0026](../adr/0026-delete-uid-preconditions-and-reset-fault-matrix.md)
+
 - **Gap status / owner:** Single-process loopback/fake runtime only; no real Kubernetes API
 server/kubelet/cluster/HA claim
 
@@ -877,6 +944,7 @@ aggregation, and selected archive research notes/figures are archive-only; the a
 - **State:** `archive-only`
 - **Code:** No active implementation ( `pkg/model/types.go` is one-card `Placement` ); index in
 `docs/research/README.md`
+
 - **Tests:** `test/provenance/status_test.go` pins the done G-31/G-32 scope decisions
 - **Evidence:** [thesis alignment](thesis-alignment-2026-12.md) §3, §8, §9; `docs/research/README.md`
 - **Gap status / owner:** G-31, G-32 done as owner scope decisions (archive frozen); no multi-leg or
@@ -894,12 +962,15 @@ admission modes and are guarded by parity tests.
 - **Code:** `pkg/metrics/metrics.go`; `pkg/exporter/exporter.go`; `pkg/admission/handler.go`;
 `deploy/prometheus/{rules,rules-core,recording}.yaml`; `deploy/dashboards/*.json`;
 `deploy/helm/gpu-reconcile-scheduler/templates/{prometheusrule,servicemonitor,service}.yaml`
+
 - **Tests:** `test/dashboards/{dashboards,parity}_test.go`; `test/observability/stack_test.go`;
 `hack/verify-observability.sh`; `pkg/metrics/metrics_test.go`;
 `pkg/exporter/exporter_test.go`; `pkg/admission/metrics_test.go`
+
 - **Evidence:** `docs/operations/metrics.md`; `docs/operations/alerting.md`;
 `docs/operations/observability.md`; `docs/operations/runbook.md`;
 [observability-live.md](../../evidence/observability-live.md)
+
 - **Gap status / owner:** G-24, G-42, G-65, G-67, G-79 done; live smoke is a synthetic single-runner run, not
 production/SLA evidence
 
@@ -917,10 +988,13 @@ reservation alerts).
 - **Code:** `deploy/helm/gpu-reconcile-scheduler/`;
 `deploy/kustomize/{base,admission,overlay/*}/`; `deploy/dra/daemonset.yaml`;
 `hack/check_security_context.py`
+
 - **Tests:** `hack/verify-chart.sh`; `hack/verify-kustomize.sh`; `hack/verify-manifests.sh`;
 `hack/verify-chart-version.sh`; `test/provenance/k8s_matrix_test.go`
+
 - **Evidence:** `docs/getting-started/install.md`; `docs/operations/runbook.md`;
 `deploy/kustomize/admission/README.md`; render fixtures in CI
+
 - **Gap status / owner:** G-21, G-41, G-45, G-48, G-50, G-56, G-65, G-71, G-79, G-91 done; file modes
 single-writer single-host, etcd mode render-tested only (G-26 in-progress);
 reservation-controller synthetic/loopback and kind evidence only (run 50708508718),
@@ -939,10 +1013,13 @@ filter path; the image is not published.
 - **Code:** `internal/cli/telemetry.go`; `pkg/telemetry/*.go`;
 `deploy/helm/gpu-reconcile-scheduler/templates/collector.yaml`;
 `deploy/images/Dockerfile.collector`; `hack/collect-gpu-telemetry.sh`
+
 - **Tests:** `pkg/telemetry/*_test.go`; `internal/cli/*telemetry*_test.go`;
 `test/e2e/kind/collector.sh`
+
 - **Evidence:** `evidence/collector-push.md`; `docs/operations/collector.md`;
 [ADR 0010](../adr/0010-local-correctness-and-integration-hardening.md)
+
 - **Gap status / owner:** G-21, G-23, G-50, G-53, G-75, G-90 done; real DCGM/Prometheus and multi-node delivery
 owner-gated G-16 (blocked); release/registry owner-gated G-07 (blocked)
 
@@ -955,9 +1032,11 @@ Docker.
 - **State:** `implemented (fixture)`
 - **Code:** `deploy/observability/`; `hack/observability-smoke.sh`;
 `hack/verify-observability.sh`; `.github/workflows/observability-live.yml`
+
 - **Tests:** `test/observability/stack_test.go`; `hack/verify-observability.sh`; run 50001436649
 - **Evidence:** `docs/operations/observability.md`;
 [observability-live.md](../../evidence/observability-live.md)
+
 - **Gap status / owner:** G-67 done 2026-12-17; synthetic single-runner smoke, no production/SLA claim; G-101
 open for durable raw-log provenance (workflow artifact reference added)
 
@@ -973,10 +1052,13 @@ matrix is pinned; path-filtered e2e/DRA e2e and Scorecard remain optional.
 - **State:** `implemented`
 - **Code:** `.github/workflows/{ci,plugin,e2e,dra-e2e,codeql,dependency-review,scorecard,nightly,release}.yml`
 ; `.github/rulesets/*.json`; `.github/dependabot.yml`; `hack/verify-*.sh`
+
 - **Tests:** `test/provenance/{provenance,status,k8s_matrix}_test.go`; `hack/verify-layout.sh`;
 `hack/verify-naming.sh`; `hack/verify-sensitive.sh`; `hack/verify-ruleset.sh`
+
 - **Evidence:** `docs/operations/ci.md`; `docs/operations/branch-protection.md`;
 `docs/operations/ci-contexts-proposal.md`
+
 - **Gap status / owner:** G-66 done; G-11 done (owner-approved, live rulesets verified 2026-12-17)
 
 ### 33. Release state v0.0.7
@@ -992,10 +1074,13 @@ default.
 - **Code:** `VERSION`; `CITATION.cff`; `RELEASE.md`; `.github/workflows/release.yml`;
 `.github/workflows/release-dry-run.yml`;
 `deploy/helm/gpu-reconcile-scheduler/Chart.yaml`; `deploy/images/Dockerfile.*`
+
 - **Tests:** `hack/verify-chart-version.sh`; `test/provenance/k8s_matrix_test.go`; release
 workflow checks; release run 50057284912
+
 - **Evidence:** `docs/operations/registry-readiness.md`; `RELEASE.md`;
 [assessment](assessment-2026-12.md) §11
+
 - **Gap status / owner:** G-07 blocked owner for registry image/digest-pinned deployment; v0.0.7 GitHub Release
 published without registry push; G-66 done; no registry or digest-pinned deployment
 claim
@@ -1013,11 +1098,14 @@ certification exists.
 `internal/cli/{serve,extender,telemetry}.go`; `.dockerignore`;
 `deploy/images/Dockerfile.*`; `hack/verify-sensitive.sh`;
 `hack/check_security_context.py`
+
 - **Tests:** `pkg/admission/identity_test.go`; `pkg/admission/disclosure_test.go`;
 `pkg/admission/handler_test.go`; `pkg/extender/admin_test.go`;
 `pkg/extender/admin_tls_test.go`; `test/e2e/kind/*.sh` (isolated kubeconfigs)
+
 - **Evidence:** `docs/security/threat-model.md`; `docs/security/scan-limitations.md`; `SECURITY.md`
 ; `docs/operations/publication-checklist.md`
+
 - **Gap status / owner:** G-10 done as a documented limitation; G-33 done as owner-accepted limitation with
 local scans; G-11 done; G-100 open ( [ADR 0005](../adr/0005-local-gap-scope.md)
 Accepted documents admission hardening limits; optional admin/admission client-CA mTLS
@@ -1034,6 +1122,7 @@ This is the short owner-facing index. Detailed procedures, checklists, and accep
 - **Decision or ask:** Approve the cluster, context, namespace, and window for a read-only validation run;
 the operator applies read-only RBAC and records configuration, inputs, decisions, and
 an empty write log. No cluster writes or agent installs.
+
 - **Detail:** [read-only-cluster-validation.md](../operations/read-only-cluster-validation.md);
 `deploy/rbac/read-only.yaml`
 
@@ -1043,6 +1132,7 @@ an empty write log. No cluster writes or agent installs.
 - **Decision or ask:** Approve a real-GPU single/two-node DRA and MIG conformance run; approve
 GPU/driver/runtime versions and window; a real device backend mapping GPU/MIG IDs to
 DRA device IDs is a prerequisite.
+
 - **Detail:** [real-gpu-dra-mig.md](../operations/real-gpu-dra-mig.md);
 [DRA conformance](../../evidence/dra-conformance.md)
 
@@ -1051,6 +1141,7 @@ DRA device IDs is a prerequisite.
 - **Gate:** `blocked (owner)`
 - **Decision or ask:** Approve the same-workload comparison against HAMi/Volcano/Kueue/KAI with pinned
 versions/digests, five runs, and raw logs; the result table stays empty until then.
+
 - **Detail:** [`experiments/upstream-comparison/README.md`](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/dev/experiments/upstream-comparison/README.md)
 ; [upstream comparison](../comparisons/upstream.md)
 
@@ -1063,6 +1154,7 @@ signed push with SBOM/provenance, a digest-pinned chart change if needed, and a
 deployment verification target still need separate owner approval. Do not push images
 or change the chart release without item-by-item approval. G-97 is done; G-33 is an
 owner-accepted limitation.
+
 - **Detail:** [registry-readiness.md](../operations/registry-readiness.md); `RELEASE.md`
 
 ### G-16
@@ -1071,6 +1163,7 @@ owner-accepted limitation.
 - **Decision or ask:** Approve a real DCGM/Prometheus telemetry run and multi-node delivery: cluster, nodes,
 GPU/driver/telemetry source, read-only collection, and any node-side install
 separately; record adapter version/commit, scrape interval, units, and raw snapshots.
+
 - **Detail:** [telemetry-adapter-plan.md](../operations/telemetry-adapter-plan.md)
 
 ### G-26
@@ -1091,6 +1184,7 @@ two-replica validation, TLS/ACL cluster run, etcd backup/restore workflow, and s
 audit sink; local 2026-12-18 additions include real-etcd proxy partition, concurrent
 stale-writer/takeover, and optional auth/ACL tests plus RFC 0003 proposed boundaries;
 no HA claim.
+
 - **Detail:** [RFC 0001](../rfcs/0001-leader-election-fencing.md);
 [RFC 0003](../rfcs/0003-etcd-audit-and-snapshot-boundary.md);
 [persistence-ha.md](persistence-ha.md); [etcd-ha.md](../../evidence/etcd-ha.md)
@@ -1101,6 +1195,7 @@ no HA claim.
 - **Decision or ask:** Approve a real kube-scheduler cluster conformance run with a recorded bundle and
 device assertion; cluster Eviction integration and device identity enforcement remain
 open (the local HTTP Eviction client is fixture-tested only).
+
 - **Detail:** [gap register](../operations/gap-register.md); [design review](design-review.md)
 
 ### G-31
@@ -1109,6 +1204,7 @@ open (the local HTTP Eviction client is fixture-tested only).
 - **Decision or ask:** Owner confirmed on 2026-12-17 that the archive remains frozen and no split/multi-leg
 migration will be performed; active `Placement` remains one card with no multi-leg
 claim.
+
 - **Detail:** [thesis alignment](thesis-alignment-2026-12.md) §9;
 [assessment](assessment-2026-12.md)
 
@@ -1117,6 +1213,7 @@ claim.
 - **Gate:** `done` (owner scope decision)
 - **Decision or ask:** Owner confirmed on 2026-12-17 that no archive research notes or figures will be
 migrated; archive numbers are not promoted into active evidence.
+
 - **Detail:** [thesis alignment](thesis-alignment-2026-12.md) §8/§9;
 [research map](../research/README.md)
 
@@ -1127,6 +1224,7 @@ migrated; archive numbers are not promoted into active evidence.
 local scans; govulncheck is clean for root, plugin untagged/tagged, and DRA, and the
 sensitive guard is clean. No complete external scan or security certification is
 claimed; revisit if a healthy scanner is available.
+
 - **Detail:** [scan-limitations.md](../security/scan-limitations.md)
 
 ### G-11
@@ -1139,6 +1237,7 @@ and `dev` rulesets were updated and verified with required contexts `ci gate`,
 `dependency review`, `codeql gate`, 0 approvals, and no bypass actors. Path-filtered
 e2e/DRA e2e stay optional; `scorecard` stays outside PR contexts; CODEOWNERS remains
 routing-only; branch hygiene remains a separate owner decision.
+
 - **Detail:** [ci-contexts-proposal.md](../operations/ci-contexts-proposal.md);
 [branch-protection.md](../operations/branch-protection.md);
 [ci.md](../operations/ci.md)
@@ -1150,6 +1249,7 @@ routing-only; branch hygiene remains a separate owner decision.
 compose stack ready, targets up, five recording rules loaded, admission traffic
 observed, Grafana dashboard provisioned, Alertmanager test alert delivered. Synthetic
 single-runner smoke only.
+
 - **Detail:** [observability.md](../operations/observability.md);
 [observability-live.md](../../evidence/observability-live.md);
 `hack/observability-smoke.sh`; `test/observability/stack_test.go`
@@ -1167,6 +1267,7 @@ has the owner as required reviewer, self-review allowed, wait 0, admin bypass
 disabled. Dry-run remains single-platform; release-dry-run run 50004734143 is
 packaging evidence only; a digest-pinned registry image in the chart is the separate
 G-07 decision. No secure-supply-chain certification claim.
+
 - **Detail:** [gap register](../operations/gap-register.md) G-97; [ci.md](../operations/ci.md);
 [registry-readiness.md](../operations/registry-readiness.md); `RELEASE.md`
 

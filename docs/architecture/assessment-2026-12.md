@@ -15,6 +15,7 @@ It is not first identification of an accounting gap and not a machine-checked pr
 ### Sharp questions
 
 **Is the core correct?**
+
 - The gate, lease, and ledger paths behave as documented in their tests.
 - Recent correctness fixes closed the scoring and gang contract gaps, the e2e kubeconfig isolation, and the DRA generation split; the DRA generation now has one owner and prepare rollback.
 - The tagged kube-scheduler adapter implements PreFilter validation/caching and Filter/Score/Reserve/PreBind/Bind over a static or snapshot CardSource, with local, HTTP, and direct etcd lease modes.
@@ -22,11 +23,13 @@ It is not first identification of an accounting gap and not a machine-checked pr
 - Limit: The framework adapter is not validated on a real kube-scheduler cluster and does not choose or attach a device. The file path has no multi-host leader election or distributed fencing, and the etcd path has no owner-cluster two-replica validation or HA claim (G-26 in-progress).
 
 **Is it useful?**
+
 - It turns "declared fit" into "measured fit before bind" and gives every occupancy a terminal state.
 - The demos and dense sweeps show the mechanism, including its negative results.
 - Limit: There is no real-cluster effect size, no multi-node GPU run, and no same-workload upstream comparison.
 
 **Is it differentiated?**
+
 - The narrow contribution is the conjunction of a binding-time declared/measured gate with an immutable allocation/lease terminal contract, formalized with assumptions/proof sketches and local evidence.
 - Nearest work already identifies adjacent accounting-gap and allocation-reinterpretation problems (No Capacity Resurrection; duration-aware accounting; learning-augmented Kueue admission).
 - Limit: It is formalized mechanism integration and contract closure, not first problem identification, a new algorithm, a machine-checked theorem, or an upstream win. "Ghost Occupancy" was not locatable as a verified source on 2026-12-21 and is not cited; see [related work](../comparisons/related-work.md).
@@ -212,34 +215,41 @@ Completeness, listed separately: **7.2**. The reference loop is complete and evi
 ### Scorecard detail
 
 **Mechanism correctness — 7.5**
+
 - Strongest evidence: `go test ./...`, contract tests (including commit-clock activation, reset identity, and restart-v2 observer), [reconcile gate](../../evidence/reconcile-gate.md), [DRA conformance](../../evidence/dra-conformance.md), tagged adapter lifecycle tests.
 - Largest gap: F-01/F-02/F-03 fixed with regression tests; adapter hooks covered by tagged CI tests but no real-cluster run.
 
 **Evidence discipline — 9.3**
+
 - Strongest evidence (artifacts and sweeps): Evidence pages, `test/provenance`, 45 deterministic artifacts byte-reproduced, pinned demo lines, and pre-registered sweeps with frozen tests and negative results.
 - Linked sweeps: [dense sensitivity](../../evidence/dense-sensitivity.md), [dense capacity](../../evidence/dense-capacity.md), [comparison matrix](../../evidence/comparison-matrix.md), [scale 10k](../../evidence/scale-10k.md), [ledger-wiring](../../evidence/ledger-wiring.md), and [admission restart cutover](../../evidence/admission-restart.md).
 - Strongest evidence (fairness and smoke): Occupancy-based fairness correction with regenerated CSVs, pinned hashes/values, undefined empty windows, and sanitized `artifactmeta/v1` sidecars on the [k3s GPU smoke](../../evidence/k3s-gpu-smoke.md); [negative-results.md](negative-results.md) indexes them.
 - Largest gap: Some status surfaces can still drift; the register is living; the k3s smoke is local single-node evidence only.
 
 **Simulation fidelity — 6.7**
+
 - Strongest evidence: [Real-gap re-measurement](../../evidence/real-gap-remeasurement.md), [small-pod anchor](../../evidence/small-pod-anchor.md), [telemetry noise](../../evidence/telemetry-noise.md), kind DRA/collector, and the [single-node k3s real-GPU smoke](../../evidence/k3s-gpu-smoke.md) (time-slicing, real CSV push, extender decisions, admission lifecycle).
 - Largest gap: No real cluster or multi-node GPU; traces and noise are synthetic; time-slicing is soft sharing without isolation or OOM measurement.
 
 **Scale and performance — 7.5**
+
 - Strongest evidence (scale and probes): [Scale 10k](../../evidence/scale-10k.md): full 10k-card decision p99 1.51-2.00 ms on the recorded Windows host, trace grid 2.5 s, gate 1,000/1,000 at both cells; four microbenchmarks.
 - Strongest evidence (load and restart): [concurrent admission load](../../evidence/admission-load.md): 16 workers/128 pods, 0 errors, 128 released leases, p99 request latency 242-245 ms over 893-908 requests; [restart cutover](../../evidence/admission-restart.md): 8 workers/64 pods/two restarts, 8 live leases preserved, 0 errors.
 - Largest gap: Single-process synthetic probes; Windows clock resolution and host-dependent loopback latency; no multi-node/fleet, multi-minute soak, or production capacity evidence.
 
 **Kubernetes integration — 7.0**
+
 - Strongest evidence (matrix): Kubernetes 1.35 matrix aligned across both nested modules (`k8s.io/*` v0.35.12 with GA DRA APIs), chart `kubeVersion >=1.35.0-0`, and digest-pinned kind/kube-scheduler fixtures (G-66).
 - Strongest evidence (runs): standard extender kind e2e, DRA single/two-node 1.35 conformance, collector push e2e, tagged kube-scheduler adapter lifecycle tests, the local single-node k3s real-GPU smoke (with recorded Aliyun scheduler-mirror digest deviation), and the synthetic single-node kind Eviction smoke (run `50430233947`, [evidence/eviction-kind.md](../../evidence/eviction-kind.md)).
 - Largest gap: No real-cluster run (G-30); no device enforcement from the extender; DRA pods pass through as unmanaged rather than being resolved; the local k3s/Eviction evidence is single-node/fixture-level.
 
 **Plugin completeness — 7.2**
+
 - Strongest evidence: `pkg/plugin` lifecycle core; tagged adapter implements PreFilter validation/caching, conversion, Filter/Score/Reserve/PreBind/Unreserve/Bind with static/snapshot `CardSource`, and tagged tests in CI; local `experiments/eviction-smoke` probe + kind `policy/v1` Eviction harness reuse `NewEvictionClient`/`NewEvictionHook` against a PDB, and the synthetic single-node kind Eviction smoke passed in GitHub-hosted run `50430233947`.
 - Largest gap: No DCGM/Prometheus/informer source (G-16) or real kube-scheduler cluster conformance/device enforcement (G-30); real-cluster Eviction conformance and kubeconfig/service-account loading remain absent; PreFilter node pruning deliberately deferred in [prefilter-boundary.md](prefilter-boundary.md) (G-29 closed decision).
 
 **Failure, persistence, HA — 6.3**
+
 - Strongest evidence (journal and store): `pkg/lease` JSON journal with restart/double-admit tests, ordered-handoff epoch guard, same-host advisory writer lock, revision guard and rollback rejection (G-35, G-61), persisted lifecycle transitions and create metadata, atomic trusted-snapshot capacity checks, directory fsync.
 - Strongest evidence (journal resilience): bounded ordinary operation timeouts plus bounded readiness writable probes, compaction with bounded create-request tombstones, crash-recoverable gzip rotation, staged restores with markers/rollback, audit health/latch tracking, and local adapter lifecycle helpers.
 - Strongest evidence (admission API): `pkg/admission` + `serve` single-writer HTTP API with trusted snapshots, named callers/tenant allow-lists/per-lease ownership, tenant-scoped `/status`, commit-time freshness, create and transition `request_id` replay, pending lifecycle/heartbeat, reclaim/retention.
@@ -252,32 +262,39 @@ Completeness, listed separately: **7.2**. The reference loop is complete and evi
 - Largest gap (restart evidence): restart evidence includes in-process service restarts, a local OS process kill/restart admission test, and the snapshot-observed controller-admission-restart-v2 matrix on one host's file journal, not power-loss filesystem consistency, multi-host failover, or HA.
 
 **Security and supply chain — 5.8**
+
 - Strongest evidence (auth and isolation): Threat model, TLS/bearer token, admission named callers with tenant allow-lists per-lease ownership, tenant-scoped `/status`, commit-time freshness, named-caller disclosure minimization and documented shared-token admin compatibility mode plus Helm/kustomize auth-config wiring.
 - Strongest evidence (controls and scanning): admission mode requiring auth or explicit unsafe opt-out, optional admin ingest-only token split, optional admin `-admin-client-ca` and admission `-client-ca` mTLS client verification, optional per-node `nodes` scope on ingest identities, extender admin TLS and collector private-CA push with ServiceMonitor TLS config, distroless images.
 - Strongest evidence (CI and supply chain): sensitive guard in required CI, required `codeql gate` and dependency review contexts, isolated e2e kubeconfigs; G-97 supply-chain pins/scans closed and [scan limitations](../security/scan-limitations.md) records the owner-accepted external-scan limitation (G-33).
 - Largest gap: Admin/collector and admission defaults remain plaintext/optional TLS; single-token admin default remains; mTLS is optional and not default-on; no tamper-evident audit, credential rotation, or full RBAC; shared-token mode is a superuser compatibility path; external scan remains incomplete with owner-accepted limitation (G-33); no registry digest/deployed SBOM.
 
 **Multi-tenancy and fairness — 6.5**
+
 - Strongest evidence: [Governance ledger](../../evidence/governance-ledger.md): count-only fixed-trace demo 8.33 → 1.67 pp; [ledger-wiring](../../evidence/ledger-wiring.md) wires `ServiceLedger` into an experiment path and reports the negative active-occupancy result (10.714 vs 5.681 pp tight; H1' not supported).
 - Largest gap: No production service consumes the weighted ledger; quota/cohort composition is untested; not duration-aware GPU-time accounting.
 
 **Observability — 6.5**
+
 - Strongest evidence: Metrics contract, Prometheus registry, Alertmanager/Grafana assets, parity tests, mode-aware `job` labels, admission latency/readiness metrics, admission dashboard panels, admission/extender chart rules with shared recording rules, audit-log and backup runbook; local compose admission service, synthetic traffic, runtime smoke script and static tests; [live observability evidence](../../evidence/observability-live.md) records GitHub-hosted run 50001436649 (G-67 closed).
 - Largest gap: Synthetic single-runner live smoke only; reference exporter is still a scenario source, not a production controller; no SLO/error-budget evidence; G-97 is closed with no broader secure-supply-chain certification.
 
 **Upstream comparison — 2.5**
+
 - Strongest evidence: Protocol and workload are recorded in `experiments/upstream-comparison/`; `manifest.schema.json` and tests pin manifest fields; the dependency-free validator/CLI reject unknown/invalid fields, pins, digest mismatches, and protocol deviations without a recorded deviation; the offline raw-log scorer with fixture/invalid-log tests computes the six protocol metrics while keeping the result table empty.
 - Largest gap: Not run; no same-workload win claim.
 
 **Release and distribution — 3.6**
+
 - Strongest evidence: `VERSION` 0.0.7, chart, values, citation, and kustomize agree; v0.0.7 was published 2026-12-17 as a GitHub Release without a registry push (tag `v0.0.7`, main `658851c`, workflow run 50057284912), with binaries, chart, multi-arch/amd64 OCI archives, source/per-image SBOMs, manifest, checksums, and signatures; the planner-only partition image is excluded from the release image list/manifest checks; [registry readiness](../operations/registry-readiness.md) checklist prepared.
 - Largest gap: No registry image or digest-pinned deployment; collector image not in the release path; registry/release actions beyond v0.0.7 remain owner-gated G-07.
 
 **Documentation and maintenance — 8.1**
+
 - Strongest evidence: Docs site, CI map, maintenance cadence, repository guards, monthly scorecard/register review, stale-surface sweep, ADR 0009 and RFC 0003 boundary records, and k3s smoke evidence linked from the evidence index.
 - Largest gap: CI optional-context/ruleset decisions remain owner-gated; branch hygiene needs a pass.
 
 **Completeness, listed separately — 7.2**
+
 - Strongest evidence: Reference loop plus local k3s smoke, synthetic kind Eviction smoke, single-writer durable runtime config, local etcd fault evidence, and accepted ADR 0005 scope (G-98/G-99 closed); owner-gated real-world path remains incomplete.
 - Largest gap: Real cluster, GPU/MIG/DRA enforcement, upstream comparison, registry release, shared audit sink, and HA remain open or owner-gated.
 
@@ -364,36 +381,43 @@ The ledger-wiring detail: tight-load active-occupancy deviation 10.714 pp for th
 ## 5. Full-loop assessment
 
 **Observe.**
+
 - Code: `pkg/telemetry`, `pkg/exporter`, snapshot files.
 - Evidence: Real-gap and small-pod anchors.
 - Gap: No DCGM/Prometheus production adapter; declared view requires an allocator-supplied sensitive value.
 
 **Reconcile.**
+
 - Code: `pkg/reconcile` gate with margin and age; opt-in `Sequential` CUSUM/baseline gate.
 - Evidence: [Reconcile gate](../../evidence/reconcile-gate.md), [telemetry noise](../../evidence/telemetry-noise.md).
 - Gap: Noise experiment is synthetic decision-level; CUSUM gate is opt-in and not in the default service path.
 
 **Feasibility.**
+
 - Code: `pkg/feasibility` hard constraints.
 - Evidence: Unit tests and exact-value scenario tests.
 - Gap: Split/MIG/whole-card forms are not validated on real hardware.
 
 **Score.**
+
 - Code: `pkg/scoring` two-way interference and gap; opt-in `pkg/topology` + `pkg/scheduling` fragmentation/headroom policy.
 - Evidence: [Interference placement](../../evidence/interference-placement.md).
 - Gap: F-01 fixed; topology/fragmentation remains explicit opt-in with zero-weight legacy parity and is not default scoring.
 
 **Execute.**
+
 - Code: `pkg/execute`, `pkg/lease`, `pkg/gang`, `pkg/admission`.
 - Evidence: Contract and state-machine tests; `pkg/admission` handler and `serve` loopback smoke.
 - Gap: F-02 fixed; the single-writer `serve` API persists leases; local adapter Reserve is serialized and gang reservation is transactional; a local HTTP Eviction client adapter is `httptest`-tested with a synthetic single-node kind smoke (run `50430233947`); no real API Bind or real-cluster-validated Eviction, HA, or device enforcement.
 
 **Reclaim.**
+
 - Code: Lease terminal transitions, fixed-window `Executor.Reclaim`, opt-in `IdleCUSUM` with cleanup buffer (`pkg/execute/idle.go`), restart reclaim (`pkg/execute/restore.go`), the `Reclaimer` loop primitive (`pkg/execute/loop.go`), and the `recover`/`recover -watch` CLI with `execute.RecoveryService` and optional terminal retention.
 - Evidence: [Idle reclaim](../../evidence/idle-reclaim.md), `pkg/execute/idle_test.go`, `pkg/execute/restore_test.go`, `pkg/execute/loop_test.go`, `pkg/execute/service_test.go`, `internal/cli/recover_test.go`.
 - Gap: Fixed window remains the default; opt-in CUSUM has no real SM source or service wiring; `RestoreFromJournal`/`recover` are single-writer library/CLI paths and `recover -watch` is a foreground single-writer reclaim loop that serves no admissions and provides no leader election/fencing (G-13/G-27/G-36 closed).
 
 **Evaluate.**
+
 - Code: `pkg/evaluate`, evidence pages, demo pins.
 - Evidence: `make demo`, `test/provenance`, [scale 10k](../../evidence/scale-10k.md), [comparison matrix](../../evidence/comparison-matrix.md).
 - Gap: No upstream comparison; scale probe is single-process synthetic.
@@ -562,6 +586,7 @@ The gap register is authoritative; this table makes the complete residual bounda
 ### Recent changes closed (grouped)
 
 #### Initial assessment and first closures
+
 - Published the assessment and gap register; fixed F-01 (scoring memory contract) and F-02 (gang ungated reserve) with regression tests; isolated `run.sh` with its own `KUBECONFIG` (F-04).
 - Implemented and tagged-tested the kube-scheduler adapter conversion and Filter/Score/Reserve/PreBind/Unreserve/Bind hooks over an injected CardSource (G-01); made the allocator the single owner of the DRA pool generation, added prepare rollback/unprepare ordering, and added the single-writer lease journal with restart/double-admit tests (G-02, G-19).
 - Added the formal model, experiment methodology, opt-in CUSUM sequential gate and cross-channel trust check, performance optimizations, API policy, and telemetry-noise evidence. Closed F-05/F-06/F-07/F-09 and G-03/G-20/G-21/G-23/G-24 with extender/telemetry/Helm fixes, chart render fixtures, metric-parity test, comparison-matrix evidence, and scale-10k evidence.
@@ -570,6 +595,7 @@ The gap register is authoritative; this table makes the complete residual bounda
 - Added `SnapshotCardSource` and adapter rollback hardening, the journal ordered-handoff epoch guard, explicit residual gap rows G-26–G-34, and the final stale-surface/CI/trust-doc sweep (#103–#105). Task book, opening report, and Chinese thesis received owner-approved minimal local edits with backups outside this repository.
 
 #### Journal, recovery, and admission service
+
 - G-28 (journal compaction preserving `next_seq` and epoch), the `execute.Reclaimer` Step/Run loop primitive, and G-34 (`ledger.ValidateTargets` helper/tests) closed (#106–#109); G-27 closed with `execute.RecoveryService` and `recover -watch` (foreground single-writer reclaim loop with journal persistence and clean interrupt shutdown); G-29 closed with the documented [PreFilter boundary](prefilter-boundary.md) plus tagged test (#111–#112).
 - Compiled thesis PDFs were temporarily aligned locally to the 53-page midterm report and then restored to the prior concise artifact on owner request; no repository artifact changed.
 - G-35 added the same-host advisory writer lock (Unix `flock`, Windows `LockFileEx`), monotonic journal `revision`, stale-save rejection, and concurrent/cross-process tests; draft [RFC 0001](../rfcs/0001-leader-election-fencing.md) records ownership versus fencing, the paused-leader failure model, linearizable-store options, and acceptance tests without an implementation or HA claim.
@@ -580,6 +606,7 @@ The gap register is authoritative; this table makes the complete residual bounda
 - G-42 added admission request-latency/readiness metrics, mode-aware chart PrometheusRule (`AdmissionDown`/`AdmissionNotReady`/`AdmissionErrorRateHigh` vs extender rules), admission recording rules, and updated metrics/alerting/runbook docs.
 
 #### Admission identity, audit, backup, and hardening
+
 - G-43 added named bearer callers, tenant allow-lists, per-lease caller ownership, persisted `request_id` idempotent create/replay, a Go admission client, optional kube-scheduler adapter remote lease delegation, and RFC 0002.
 - G-44 added an optional fsynced append-only audit log with strict sequence/format validation, decision/replay/reject/lifecycle/reclaim/compaction events, CLI/Helm wiring (audit log and 24h lease compaction defaults), and durability boundaries; G-45 added an admission-only kustomize base/dev overlay and render fixtures in CI.
 - Added Operations dashboard admission panels and runbook sections for audit append failures and single-writer journal/audit backup/restore; G-46 added size-based audit rotation/backup retention, cross-segment sequence validation/recovery, partial-write repair/latch, stricter per-line JSON checks, CLI/Helm/kustomize defaults/fixtures, and local smoke rotation.
@@ -599,6 +626,7 @@ The gap register is authoritative; this table makes the complete residual bounda
 - Minimized named-caller lease disclosure (same 403 for unknown/foreign leases, no lease ID in duplicate-pod conflicts), documented shared-token admin semantics, and switched the standard extender catalog cache to a snapshot content digest with a same-size same-mtime rewrite test.
 
 #### Round 4–7 hardening and release
+
 - G-68 non-overflowing memory-split validation and saturating accounting across telemetry/extender/admission/lease, strict extender admin/declared JSON, CLI telemetry push validation before output with redirects disabled; G-69 directory-authoritative preemption card validation, duplicate/negative victim checks, saturating restore accounting, and gang memory-split/incomplete-executor guards.
 - G-70 durable strict DRA StateStore writes and entry updates, serialized prepare/unprepare/recover with nil guards, synced CDI writes, and deterministic full-device publisher/slice comparison.
 - G-71 CardSource-aware readiness, strict backup directory verification, managed-artifact-only force cleanup, restore target/namespace/marker/lock collision checks; G-72 lost-response Unreserve replay/abort, secret/private directory exclusions in `.dockerignore`, Helm collector non-root/seccomp defaults with render guards, and refreshed G-67 finding cell.
