@@ -3,6 +3,7 @@ package claim
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http/httptest"
 	"strings"
 	"testing"
@@ -178,10 +179,11 @@ func (s staticCards) Cards(int64) ([]model.Card, error) {
 }
 
 type recordingClaims struct {
-	claims   map[string]*resourceapi.ResourceClaim
-	creates  int
-	onCreate func(*resourceapi.ResourceClaim) error
-	fail     error
+	claims     map[string]*resourceapi.ResourceClaim
+	creates    int
+	onCreate   func(*resourceapi.ResourceClaim) error
+	fail       error
+	deleteOpts []metav1.DeleteOptions
 }
 
 func (c *recordingClaims) Create(_ context.Context, claim *resourceapi.ResourceClaim, _ metav1.CreateOptions) (*resourceapi.ResourceClaim, error) {
@@ -211,16 +213,28 @@ func (c *recordingClaims) Get(_ context.Context, name string, _ metav1.GetOption
 	return claim.DeepCopy(), nil
 }
 
-func (c *recordingClaims) Delete(_ context.Context, name string, _ metav1.DeleteOptions) error {
+func (c *recordingClaims) Delete(_ context.Context, name string, opts metav1.DeleteOptions) error {
+	c.deleteOpts = append(c.deleteOpts, opts)
+	if opts.Preconditions != nil && opts.Preconditions.UID != nil {
+		claim, ok := c.claims[name]
+		if !ok {
+			return apierrors.NewNotFound(resourceapi.Resource("resourceclaims"), name)
+		}
+		if claim.UID != *opts.Preconditions.UID {
+			return apierrors.NewConflict(resourceapi.Resource("resourceclaims"), name,
+				fmt.Errorf("UID precondition %q does not match %q", *opts.Preconditions.UID, claim.UID))
+		}
+	}
 	delete(c.claims, name)
 	return nil
 }
 
 type recordingPods struct {
-	pods     map[string]*corev1.Pod
-	creates  int
-	onCreate func(*corev1.Pod) error
-	fail     error
+	pods       map[string]*corev1.Pod
+	creates    int
+	onCreate   func(*corev1.Pod) error
+	fail       error
+	deleteOpts []metav1.DeleteOptions
 }
 
 func (p *recordingPods) Create(_ context.Context, pod *corev1.Pod, _ metav1.CreateOptions) (*corev1.Pod, error) {
@@ -250,7 +264,18 @@ func (p *recordingPods) Get(_ context.Context, name string, _ metav1.GetOptions)
 	return pod.DeepCopy(), nil
 }
 
-func (p *recordingPods) Delete(_ context.Context, name string, _ metav1.DeleteOptions) error {
+func (p *recordingPods) Delete(_ context.Context, name string, opts metav1.DeleteOptions) error {
+	p.deleteOpts = append(p.deleteOpts, opts)
+	if opts.Preconditions != nil && opts.Preconditions.UID != nil {
+		pod, ok := p.pods[name]
+		if !ok {
+			return apierrors.NewNotFound(corev1.Resource("pods"), name)
+		}
+		if pod.UID != *opts.Preconditions.UID {
+			return apierrors.NewConflict(corev1.Resource("pods"), name,
+				fmt.Errorf("UID precondition %q does not match %q", *opts.Preconditions.UID, pod.UID))
+		}
+	}
 	delete(p.pods, name)
 	return nil
 }
@@ -449,5 +474,98 @@ func TestPreallocateAbortsLeaseWhenClaimCreationFails(t *testing.T) {
 	}
 	if podClient.creates != 0 {
 		t.Fatalf("pod created after claim failure: %d", podClient.creates)
+	}
+}
+
+type bindFailingAdmission struct {
+	AdmissionClient
+	onBind func(admission.BindRequest)
+}
+
+func (f *bindFailingAdmission) BindWithRequestID(_ context.Context, req admission.BindRequest) (admission.LeaseResponse, error) {
+	if f.onBind != nil {
+		f.onBind(req)
+	}
+	return admission.LeaseResponse{}, errors.New("injected bind failure")
+}
+
+func cleanupTestRequest() Request {
+	return Request{
+		ID: "req-1", Namespace: "default", ClaimName: "claim-req-1", PodName: "pod-req-1",
+		Pod: model.Pod{
+			ID: "default/pod-req-1", PodUID: "uid-req-1", Slices: 1, MemoryMiB: 4096,
+			DurationMillis: 5000, Tenant: "tenant-a",
+		},
+		EarliestStartMillis: 1000, DurationMillis: 5000, PodImage: "dra-workload:e2e",
+	}
+}
+
+func TestPreallocateTargetCleanupDeletesOwnClaimWithUIDPrecondition(t *testing.T) {
+	client, claimClients, podClients := preallocationFixture(t)
+	claimClient := claimClients["default"]
+	podClient := podClients["default"]
+	prealloc := &Preallocator{
+		Admission: &bindFailingAdmission{AdmissionClient: client},
+		Claims:    claimClient, Pods: podClient,
+		DriverName: "dra.gpu-reconcile.io", DeviceClassName: "gpu-reconcile",
+	}
+	if _, err := prealloc.Preallocate(context.Background(), cleanupTestRequest(), preallocationInputs()); err == nil {
+		t.Fatal("Preallocate succeeded despite injected bind failure")
+	}
+	if _, ok := claimClient.claims["claim-req-1"]; ok {
+		t.Fatal("cleanup did not delete its own claim")
+	}
+	if len(claimClient.deleteOpts) != 1 {
+		t.Fatalf("delete calls=%d, want 1", len(claimClient.deleteOpts))
+	}
+	opts := claimClient.deleteOpts[0]
+	if opts.Preconditions == nil || opts.Preconditions.UID == nil ||
+		*opts.Preconditions.UID != types.UID("claim-uid-claim-req-1") {
+		t.Fatalf("cleanup delete options=%+v, want UID precondition claim-uid-claim-req-1", opts)
+	}
+	leases, err := client.StatusLeases(context.Background())
+	if err != nil || len(leases) != 1 || leases[0].State != model.LeaseFailed {
+		t.Fatalf("leases=%+v err=%v, want aborted failed lease", leases, err)
+	}
+}
+
+func TestPreallocateTargetCleanupRefusesToDeleteReplacedClaim(t *testing.T) {
+	client, claimClients, podClients := preallocationFixture(t)
+	claimClient := claimClients["default"]
+	podClient := podClients["default"]
+	var createdUID types.UID
+	binding := &bindFailingAdmission{AdmissionClient: client, onBind: func(req admission.BindRequest) {
+		existing, ok := claimClient.claims["claim-req-1"]
+		if !ok {
+			t.Fatalf("claim missing at bind: %+v", req)
+		}
+		createdUID = existing.UID
+		// Replace the same-name claim after creation and before cleanup Delete.
+		replacement := existing.DeepCopy()
+		replacement.UID = types.UID("claim-uid-replacement")
+		claimClient.claims["claim-req-1"] = replacement
+	}}
+	prealloc := &Preallocator{
+		Admission: binding, Claims: claimClient, Pods: podClient,
+		DriverName: "dra.gpu-reconcile.io", DeviceClassName: "gpu-reconcile",
+	}
+	_, err := prealloc.Preallocate(context.Background(), cleanupTestRequest(), preallocationInputs())
+	if err == nil {
+		t.Fatal("Preallocate succeeded despite injected bind failure")
+	}
+	if !strings.Contains(err.Error(), "delete claim") {
+		t.Fatalf("cleanup conflict not surfaced: %v", err)
+	}
+	replacement, ok := claimClient.claims["claim-req-1"]
+	if !ok || replacement.UID != types.UID("claim-uid-replacement") {
+		t.Fatalf("cleanup deleted or mutated the replacement claim: ok=%v claim=%+v", ok, replacement)
+	}
+	if createdUID == "" || len(claimClient.deleteOpts) != 1 {
+		t.Fatalf("createdUID=%q deleteOpts=%+v", createdUID, claimClient.deleteOpts)
+	}
+	opts := claimClient.deleteOpts[0]
+	if opts.Preconditions == nil || opts.Preconditions.UID == nil ||
+		*opts.Preconditions.UID != createdUID {
+		t.Fatalf("cleanup delete options=%+v, want UID precondition %q", opts, createdUID)
 	}
 }
