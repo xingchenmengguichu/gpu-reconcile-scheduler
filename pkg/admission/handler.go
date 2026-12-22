@@ -2,11 +2,14 @@
 //
 // It validates a pod request against a supplied card snapshot, applies the
 // measured-memory gate (with optional freshness) and declared slice/memory
-// feasibility checks, and persists active leases through a LeaseStore. There
-// is no measured slice telemetry, so hidden slice occupancy is outside what
-// the default decision path can observe. The default file-backed store is
-// single-writer; an external linearizable backend can implement the same
-// contract with distributed fencing. The service does not enforce devices.
+// feasibility checks, and persists active leases through a LeaseStore. The
+// default gate checks measured free memory and declared feasibility; measured
+// slice occupancy is checked only when the opt-in RequireSliceAccounting gate
+// option is enabled and cards carry the measured-slice fields, otherwise hidden
+// slice occupancy is outside what the default path can observe. The default
+// file-backed store is single-writer; an external linearizable backend can
+// implement the same contract with distributed fencing. The service does not
+// enforce devices.
 package admission
 
 import (
@@ -48,9 +51,10 @@ type Config struct {
 	// construction. A zero MaxAgeMillis disables only the age check (matching
 	// reconcile.Gate); Gate.Disabled is the explicit override that bypasses the
 	// gate entirely. The gate checks measured free-memory headroom and sample
-	// freshness; declared slice/memory feasibility is checked by Checker. There
-	// is no measured slice telemetry, so slice occupancy outside the declared
-	// counter is not observable.
+	// freshness; declared slice/memory feasibility is checked by Checker.
+	// Measured slice occupancy is checked only when Gate.RequireSliceAccounting
+	// is enabled and the supplied cards carry measured-slice fields; otherwise it
+	// is outside the default gate's observation.
 	Gate    reconcile.Gate
 	Checker feasibility.Checker
 	// RequireFreshness opts into strict freshness validation: MaxAgeMillis must

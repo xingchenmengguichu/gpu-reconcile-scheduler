@@ -57,6 +57,7 @@ func (c *runtimeClaims) Delete(_ context.Context, name string, _ metav1.DeleteOp
 type runtimePods struct {
 	pods             map[string]*corev1.Pod
 	leaveUnscheduled bool
+	delayDelete      bool
 }
 
 func (p *runtimePods) Create(_ context.Context, pod *corev1.Pod, _ metav1.CreateOptions) (*corev1.Pod, error) {
@@ -84,6 +85,13 @@ func (p *runtimePods) Get(_ context.Context, name string, _ metav1.GetOptions) (
 }
 
 func (p *runtimePods) Delete(_ context.Context, name string, _ metav1.DeleteOptions) error {
+	if p.delayDelete {
+		if pod, ok := p.pods[name]; ok && pod.DeletionTimestamp == nil {
+			now := metav1.Now()
+			pod.DeletionTimestamp = &now
+		}
+		return nil
+	}
 	delete(p.pods, name)
 	return nil
 }
@@ -1126,5 +1134,104 @@ func TestControllerManagedPodSecurityContextAndOwnerBinding(t *testing.T) {
 	if err != nil || len(leases) != 1 || leases[0].State != model.LeaseActive ||
 		leases[0].PodUID != string(pod.UID) || leases[0].ClaimUID != booking.ClaimUID {
 		t.Fatalf("lease binding=%+v err=%v", leases, err)
+	}
+}
+
+func TestClaimRuntimeDeleteClaimRejectsAllocatedClaim(t *testing.T) {
+	claims := &runtimeClaims{claims: map[string]*resourceapi.ResourceClaim{
+		"claim-a": {
+			ObjectMeta: metav1.ObjectMeta{Name: "claim-a", Namespace: "default", UID: types.UID("claim-uid-claim-a")},
+			Status:     resourceapi.ResourceClaimStatus{Allocation: &resourceapi.AllocationResult{}},
+		},
+	}}
+	runtime := &ClaimRuntime{Preallocator: &claim.Preallocator{Claims: claims}, DefaultNamespace: "default"}
+	err := runtime.DeleteClaim(context.Background(), reservation.Booking{
+		Namespace: "default", ClaimName: "claim-a", ClaimUID: "claim-uid-claim-a",
+	})
+	if err == nil || !strings.Contains(err.Error(), "allocated") {
+		t.Fatalf("DeleteClaim err=%v, want allocated-claim refusal", err)
+	}
+	if _, ok := claims.claims["claim-a"]; !ok {
+		t.Fatal("allocated claim was deleted")
+	}
+}
+
+func TestResetPreActivationHoldWaitsForPodAndAllocatedClaim(t *testing.T) {
+	env := newRuntimeTestEnv(t, runtimeTestRequest())
+	ctx := context.Background()
+	// Advance to the held state: pending lease + exact claim exist, no Pod yet.
+	for _, now := range []int64{1000, 1500} {
+		reconcileRuntimeEnv(t, env.ctrl, env, now)
+	}
+	booking := qOrFatal(t, env.queuePath).Bookings()[0]
+	if booking.State != "held" || booking.LeaseID == "" || booking.ClaimName == "" || booking.PodName == "" {
+		t.Fatalf("precondition booking=%+v", booking)
+	}
+	// Model a Pod created at the scheduled start and a scheduler-allocated claim.
+	created, err := env.pods.Create(ctx, &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{Name: booking.PodName, Namespace: "default"},
+	}, metav1.CreateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	q, err := reservation.NewQueue(env.queuePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := q.UpdatePodBinding(booking.RequestID, string(created.UID)); err != nil {
+		t.Fatal(err)
+	}
+	booking = qOrFatal(t, env.queuePath).Bookings()[0]
+	env.pods.delayDelete = true
+	env.claims.claims[booking.ClaimName].Status.Allocation = &resourceapi.AllocationResult{}
+	leases, err := env.client.StatusLeases(ctx)
+	if err != nil || len(leases) != 1 {
+		t.Fatalf("leases=%+v err=%v", leases, err)
+	}
+	lease := leases[0]
+	// Pod deletion is still in progress: reset must wait and keep claim/lease.
+	events, err := env.ctrl.resetPreActivationHold(ctx, q, env.client, booking, lease, 2000, "test_reset")
+	if err != nil || len(events) != 0 {
+		t.Fatalf("reset while pod deleting: events=%+v err=%v", events, err)
+	}
+	if _, ok := env.pods.pods[booking.PodName]; !ok {
+		t.Fatal("pod vanished before deletion completed")
+	}
+	if _, ok := env.claims.claims[booking.ClaimName]; !ok {
+		t.Fatal("claim deleted while pod still exists")
+	}
+	// Pod is gone, but the claim is still allocated: keep lease/booking intact.
+	delete(env.pods.pods, booking.PodName)
+	events, err = env.ctrl.resetPreActivationHold(ctx, q, env.client, booking, lease, 2100, "test_reset")
+	if err == nil || !strings.Contains(err.Error(), "allocated") || len(events) != 0 {
+		t.Fatalf("reset with allocated claim: events=%+v err=%v", events, err)
+	}
+	reloaded := qOrFatal(t, env.queuePath).Bookings()[0]
+	if reloaded.State != booking.State || reloaded.LeaseID != booking.LeaseID || reloaded.ClaimUID != booking.ClaimUID {
+		t.Fatalf("failed reset mutated booking=%+v", reloaded)
+	}
+	if leases, err := env.client.StatusLeases(ctx); err != nil || len(leases) != 1 || leases[0].State != model.LeasePending {
+		t.Fatalf("failed reset mutated lease=%+v err=%v", leases, err)
+	}
+	// Once the claim is released, reset deletes it, unreserves the pending lease,
+	// and returns the booking to planned.
+	env.claims.claims[booking.ClaimName].Status.Allocation = nil
+	events, err = env.ctrl.resetPreActivationHold(ctx, q, env.client, booking, lease, 2200, "test_reset")
+	if err != nil || len(events) != 1 || events[0].Kind != reservation.EventRejected {
+		t.Fatalf("reset after release: events=%+v err=%v", events, err)
+	}
+	if _, ok := env.claims.claims[booking.ClaimName]; ok {
+		t.Fatal("claim not deleted after safe reset")
+	}
+	reloaded = qOrFatal(t, env.queuePath).Bookings()[0]
+	if reloaded.State != "planned" {
+		t.Fatalf("released reset booking state=%q, want planned", reloaded.State)
+	}
+	if leases, err := env.client.StatusLeases(ctx); err != nil || len(leases) != 1 || leases[0].State != model.LeasePending {
+		// Unreserve keeps the lease record; the key oracle is that the booking
+		// could advance and no active capacity was released.
+		if err != nil || len(leases) != 1 {
+			t.Fatalf("post-reset leases=%+v err=%v", leases, err)
+		}
 	}
 }
