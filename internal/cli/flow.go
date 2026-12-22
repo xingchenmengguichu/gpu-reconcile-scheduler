@@ -12,10 +12,11 @@ import (
 func runFlow(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("flow", flag.ContinueOnError)
 	fs.SetOutput(stderr)
+	twoPhaseEviction := fs.Bool("two-phase-eviction", false, "append the opt-in local two-phase eviction adapter scenario (library simulation only, no cluster)")
 	if err := fs.Parse(args); err != nil {
 		return flagParseExit(err)
 	}
-	result, err := flow.Run(context.Background())
+	result, err := flow.RunWithOptions(context.Background(), flow.Options{TwoPhaseEviction: *twoPhaseEviction})
 	if err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1

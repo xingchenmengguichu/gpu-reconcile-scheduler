@@ -353,12 +353,13 @@ func (c *Controller) resetPreActivationHold(ctx context.Context, q *reservation.
 		return nil, fmt.Errorf("cannot reset booking %s while lease %s is active", booking.RequestID, booking.LeaseID)
 	}
 	if c.Runtime != nil {
-		if booking.PodUID != "" {
+		if booking.PodName != "" || booking.PodUID != "" {
+			// Request deletion whenever a Pod name or UID is known, including a
+			// crash recovery booking whose Pod UID was never persisted. StopPod
+			// verifies identity and fails closed before deleting.
 			if err := c.Runtime.StopPod(ctx, booking); err != nil {
 				return nil, err
 			}
-		}
-		if booking.PodName != "" || booking.PodUID != "" {
 			obs, err := c.Runtime.ObservePod(ctx, booking)
 			if err != nil {
 				return nil, err

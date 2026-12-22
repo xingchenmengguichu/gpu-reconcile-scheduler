@@ -15,6 +15,22 @@ evidence completion. All 15 rows reach `completed` with zero stuck/safety/
 oracle violations; admission and controller restart rows preserve the same
 live lease ID. This is local loopback/file-journal evidence, not a cluster run.
 
+> **Superseded observation note (2026-12-22).** In this v1 matrix the
+> `safety_violation` and `restart_preserved` columns were scenario assertion
+> inputs passed as literals into the row constructor, not independently
+> observed from lease-store/queue snapshots (which is why
+> `restart_preserved=1` appeared on non-restart scenarios). The v2 matrix in
+> [controller-admission-restart-v2.md](controller-admission-restart-v2.md)
+> supersedes this page's conclusion with a real-snapshot observer, explicit
+> `restart_kind=none|admission|controller`, non-restart `n/a` semantics, and
+> observer negative controls. V1 CSV bytes and the frozen hash below remain
+> unchanged as history. V2 frozen CSV SHA-256:
+> `08c8ddd7d15a6923ae41267d9768b587784414742fe7fb675eda7f7ed326036e`
+> (15 data rows + header); green tests:
+> `TestControllerAdmissionRestartV2Matrix`,
+> `TestRestartV2SafetyObserverNegativeControls`,
+> `TestFrozenControllerAdmissionRestartV2Artifacts`.
+
 ## Setup
 
 - Card `card-a` / node `node-a`, 4 slices, 4,096 MiB whole-card; one 4,096 MiB
