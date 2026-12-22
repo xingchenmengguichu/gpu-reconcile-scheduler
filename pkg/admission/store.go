@@ -17,6 +17,7 @@ type LeaseStore interface {
 	CompleteWithOptions(leaseID string, nowMillis int64, opts lease.TransitionOptions) (model.Lease, bool, error)
 	AbortWithOptions(leaseID string, nowMillis int64, opts lease.TransitionOptions) (model.Lease, bool, error)
 	ActivateWithOptions(leaseID string, nowMillis int64, opts lease.TransitionOptions) (model.Lease, bool, error)
+	ActivateWithCheck(leaseID string, nowMillis int64, opts lease.TransitionOptions, check lease.ActivationCheck) (model.Lease, bool, error)
 	UnreserveWithOptions(leaseID string, nowMillis int64, opts lease.TransitionOptions) (model.Lease, bool, error)
 	MarkActiveWithOptions(leaseID string, nowMillis int64, opts lease.TransitionOptions) (model.Lease, bool, error)
 	BindWithOptions(leaseID string, nowMillis int64, opts lease.BindOptions) (model.Lease, bool, error)
@@ -24,9 +25,9 @@ type LeaseStore interface {
 	CompactWithOptions(beforeMillis int64, opts lease.CompactOptions) (int, error)
 	SetOperationTimeout(timeout time.Duration) error
 	// SetRequireTerminalEvidence toggles strict release-evidence enforcement on
-	// the store before admission serves reclaim/maintenance paths. Legacy
-	// mode passes false so a reused store does not retain a prior strict flag.
-	SetRequireTerminalEvidence(require bool)
+	// the store before admission serves reclaim/maintenance paths and persists
+	// it when the backend supports durable policy. Errors must abort startup.
+	SetRequireTerminalEvidence(require bool) error
 	CheckWritable() error
 	CheckWritableWithin(timeout time.Duration) error
 	Epoch() uint64

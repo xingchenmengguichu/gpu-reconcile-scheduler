@@ -211,7 +211,9 @@ func runScenario(scenario, arm string, seed int64) (row, error) {
 			return row{}, err
 		}
 		if arm == armStrict {
-			store.SetRequireTerminalEvidence(true)
+			if err := store.SetRequireTerminalEvidence(true); err != nil {
+				return row{}, err
+			}
 		}
 		updated, completeErr := store.Complete(created.ID, base+100)
 		r.Rejected = completeErr != nil

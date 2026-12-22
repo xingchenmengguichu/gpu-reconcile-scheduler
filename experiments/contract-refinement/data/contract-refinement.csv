@@ -1,0 +1,11 @@
+case_id,component,abstract_rule,concrete_probe,expected,observed,refinement_match,oracle_violation,verdict
+dual_channel_declared_older,pkg/lease,declared and measured overlays use separate sample clocks,lease.EffectiveCard,declared=3/1024;measured=2/2048,declared=3/1024;measured=2/2048,1,0,pass
+restore_duplicate_live_device,pkg/lease,restore rejects duplicate live device occupancy,Manager.Restore,reject,reject,1,0,pass
+strict_policy_reopen_without_mutation,pkg/lease,durable strict policy is written before reopen,OpenStore -> SetRequireTerminalEvidence(true) -> OpenStore,strict=true,strict=true,1,0,pass
+replay_evidence_mismatch,pkg/lease,replay evidence must match persisted terminal evidence,CompleteWithOptions replay with altered evidence,reject;persisted,reject;persisted,1,0,pass
+pending_exact_device_reclaim,pkg/lease,pending exact-device leases are protected structurally,Reserve exact device with empty Source -> Reclaim,preserved,preserved,1,0,pass
+dra_replacepool_stale_block,pkg/dra,stale generation claim blocks device until release,Allocate -> ReplacePool -> Allocate -> Release -> Allocate,blocked_then_released,blocked_then_released,1,0,pass
+strict_activation_device_revalidation,pkg/admission,activation revalidates device binding under the store lock,HTTP reserve -> remove device inventory -> HTTP activate,activation_rejected,activation_rejected,1,0,pass
+gate_disabled_with_strict_config,pkg/admission,Gate.Disabled cannot combine with strict checks,NewHandler(Disabled + RequireFreshActivation),config_rejected,config_rejected,1,0,pass
+strict_evidence_completion,pkg/lease,active terminalization requires evidence when strict,Complete without evidence -> CompleteWithEvidence,required_then_released,required_then_released,1,0,pass
+activation_window_bounds,pkg/lease,activation window enforces lower and upper bounds,"Reserve [2000,3000] -> activate 1500 -> activate 3000",early=before;late=after,early=before;late=after,1,0,pass

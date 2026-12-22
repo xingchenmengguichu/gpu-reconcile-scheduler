@@ -50,6 +50,8 @@ run_and_compare() {
 run_and_compare contract-model "$tmp/contract-model.csv" experiments/contract-model/data/contract-model.csv
 run_and_compare contract-model-v2 "$tmp/contract-model-v2.csv" experiments/contract-model-v2/data/contract-model-v2.csv
 run_and_compare contract-model-v3 "$tmp/contract-model-v3.csv" experiments/contract-model-v3/data/contract-model-v3.csv
+run_and_compare contract-model-v4 "$tmp/contract-model-v4.csv" experiments/contract-model-v4/data/contract-model-v4.csv
+run_and_compare contract-refinement "$tmp/contract-refinement.csv" experiments/contract-refinement/data/contract-refinement.csv
 run_and_compare slice-accounting "$tmp/slice-accounting.csv" experiments/slice-accounting/data/slice-accounting.csv
 run_and_compare slice-accounting-e2e "$tmp/slice-accounting-e2e.csv" experiments/slice-accounting-e2e/data/slice-accounting-e2e.csv
 run_and_compare provider-profile-cdi "$tmp/provider-profile-cdi.csv" experiments/provider-profile-cdi/data/provider-profile-cdi.csv
@@ -128,6 +130,14 @@ if ! (cd plugins/kube-scheduler && CONTROLLER_LOOP_OUT=stdout go test -v -count=
   fail=1
 else
   compare_file "controller-loop" "$tmp/controller-loop.csv" experiments/controller-loop/data/controller-loop.csv
+fi
+
+if ! (cd plugins/kube-scheduler && CONTROLLER_RESTART_OUT=stdout go test -v -count=1 -run '^TestControllerAdmissionRestartMatrix$' ./cmd/reservation-controller) \
+  | awk '/^BEGIN_CONTROLLER_RESTART_CSV$/{inside=1;next} /^END_CONTROLLER_RESTART_CSV$/{inside=0} inside' >"$tmp/controller-admission-restart.csv"; then
+  echo "evidence-repro: controller-admission-restart runner failed" >&2
+  fail=1
+else
+  compare_file "controller-admission-restart" "$tmp/controller-admission-restart.csv" experiments/controller-admission-restart/data/controller-admission-restart.csv
 fi
 
 if [[ ! -f experiments/duration-fairness/data/duration-fairness.csv || ! -f experiments/duration-fairness/data/duration-fairness-summary.csv ]]; then

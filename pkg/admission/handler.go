@@ -21,7 +21,6 @@ import (
 	"net/url"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/api/protocol"
@@ -145,7 +144,6 @@ type Handler struct {
 	requireFreshActivation  bool
 	requireActivationWindow bool
 	requireTerminalEvidence bool
-	activationMu            sync.Mutex
 	token                   string
 	callers                 []Caller
 	rateLimiter             *rateLimiter
@@ -326,6 +324,9 @@ func NewHandler(cfg Config) (*Handler, error) {
 	}
 	if cfg.Gate.DeclaredMaxAgeMillis < 0 {
 		return nil, fmt.Errorf("admission: declared max age must be >= 0")
+	}
+	if cfg.Gate.Disabled && (cfg.RequireFreshness || cfg.RequireFreshActivation || cfg.RequireActivationWindow || cfg.Gate.RequireSliceAccounting) {
+		return nil, fmt.Errorf("admission: Gate.Disabled cannot be combined with RequireFreshness, RequireFreshActivation, RequireActivationWindow, or RequireSliceAccounting")
 	}
 	if cfg.RequireFreshness && cfg.Gate.MaxAgeMillis <= 0 && !cfg.AllowNoMaxAge {
 		return nil, fmt.Errorf("admission: RequireFreshness requires max age > 0 unless AllowNoMaxAge is true")
@@ -941,31 +942,34 @@ func (h *Handler) admitRequest(w http.ResponseWriter, r *http.Request, reserve b
 }
 
 func (h *Handler) complete(w http.ResponseWriter, r *http.Request) {
-	h.transition(w, r, "complete", func(leaseID string, now int64, opts lease.TransitionOptions) (model.Lease, bool, error) {
+	h.transition(w, r, "complete", func(leaseID string, now int64, opts lease.TransitionOptions, _ lease.ActivationCheck) (model.Lease, bool, error) {
 		return h.store.CompleteWithOptions(leaseID, now, opts)
 	})
 }
 
 func (h *Handler) abort(w http.ResponseWriter, r *http.Request) {
-	h.transition(w, r, "abort", func(leaseID string, now int64, opts lease.TransitionOptions) (model.Lease, bool, error) {
+	h.transition(w, r, "abort", func(leaseID string, now int64, opts lease.TransitionOptions, _ lease.ActivationCheck) (model.Lease, bool, error) {
 		return h.store.AbortWithOptions(leaseID, now, opts)
 	})
 }
 
 func (h *Handler) activate(w http.ResponseWriter, r *http.Request) {
-	h.transition(w, r, "activate", func(leaseID string, now int64, opts lease.TransitionOptions) (model.Lease, bool, error) {
+	h.transition(w, r, "activate", func(leaseID string, now int64, opts lease.TransitionOptions, check lease.ActivationCheck) (model.Lease, bool, error) {
+		if check != nil {
+			return h.store.ActivateWithCheck(leaseID, now, opts, check)
+		}
 		return h.store.ActivateWithOptions(leaseID, now, opts)
 	})
 }
 
 func (h *Handler) unreserve(w http.ResponseWriter, r *http.Request) {
-	h.transition(w, r, "unreserve", func(leaseID string, now int64, opts lease.TransitionOptions) (model.Lease, bool, error) {
+	h.transition(w, r, "unreserve", func(leaseID string, now int64, opts lease.TransitionOptions, _ lease.ActivationCheck) (model.Lease, bool, error) {
 		return h.store.UnreserveWithOptions(leaseID, now, opts)
 	})
 }
 
 func (h *Handler) heartbeat(w http.ResponseWriter, r *http.Request) {
-	h.transition(w, r, "heartbeat", func(leaseID string, now int64, opts lease.TransitionOptions) (model.Lease, bool, error) {
+	h.transition(w, r, "heartbeat", func(leaseID string, now int64, opts lease.TransitionOptions, _ lease.ActivationCheck) (model.Lease, bool, error) {
 		return h.store.MarkActiveWithOptions(leaseID, now, opts)
 	})
 }
@@ -1037,50 +1041,29 @@ type activationRejection struct {
 	lease    model.Lease
 }
 
-// checkFreshActivation revalidates a pending lease against the trusted card
-// source at activation time. It deliberately skips leases that are not pending
-// and request IDs that already name a committed transition so store replay and
-// request-ID conflict semantics remain unchanged. The activating lease is
-// excluded from the effective-card overlay because its own pending hold is
-// what is being checked.
-func (h *Handler) checkFreshActivation(now int64, leaseID, requestID string, identity callerIdentity) (activationRejection, error) {
-	snap, err := h.store.Snapshot()
-	if err != nil {
-		return activationRejection{}, err
-	}
-	var current model.Lease
-	found := false
-	for _, item := range snap.Leases {
-		if item.ID == leaseID {
-			current = item
-			found = true
-			break
-		}
-	}
-	if !found {
-		return activationRejection{}, nil
-	}
-	if identity.Name != "" && !identity.Admin && current.Caller != identity.Name {
-		return activationRejection{}, nil
-	}
-	if current.State != model.LeasePending {
-		return activationRejection{}, nil
-	}
-	if requestID != "" && current.LastTransitionRequestID == requestID {
-		return activationRejection{}, nil
-	}
+type activationRejectionError struct {
+	rejection activationRejection
+}
+
+func (e *activationRejectionError) Error() string { return e.rejection.message }
+
+// checkFreshActivationAt revalidates the pending lease against the trusted card
+// and device sources using the store snapshot captured under the activation
+// writer lock. The activating lease is excluded from the effective-card overlay
+// because its own pending hold is what is being checked.
+func (h *Handler) checkFreshActivationAt(now int64, current model.Lease, leases []model.Lease) activationRejection {
 	if h.cards == nil {
 		return activationRejection{
 			rejected: true, status: http.StatusServiceUnavailable,
 			code: ErrorCodeActivationCardSource, message: "activation: card source is unavailable", lease: current,
-		}, nil
+		}
 	}
 	cards, err := h.cards.Cards(now)
 	if err != nil {
 		return activationRejection{
 			rejected: true, status: http.StatusServiceUnavailable,
 			code: ErrorCodeActivationCardSource, message: "activation: card source: " + err.Error(), lease: current,
-		}, nil
+		}
 	}
 	card, ok := findCard(cards, current.Placement.Node, current.Placement.CardID)
 	if !ok {
@@ -1088,10 +1071,10 @@ func (h *Handler) checkFreshActivation(now int64, leaseID, requestID string, ide
 			rejected: true, status: http.StatusConflict, code: ErrorCodeActivationRejected,
 			message: fmt.Sprintf("activation: card %q was not found on node %q", current.Placement.CardID, current.Placement.Node),
 			lease:   current,
-		}, nil
+		}
 	}
-	otherLeases := make([]model.Lease, 0, len(snap.Leases))
-	for _, item := range snap.Leases {
+	otherLeases := make([]model.Lease, 0, len(leases))
+	for _, item := range leases {
 		if item.ID == current.ID {
 			continue
 		}
@@ -1109,18 +1092,30 @@ func (h *Handler) checkFreshActivation(now int64, leaseID, requestID string, ide
 		return activationRejection{
 			rejected: true, status: http.StatusConflict, code: ErrorCodeActivationRejected,
 			message: "activation: gate: " + decision.Reason, lease: current,
-		}, nil
+		}
 	}
 	if fit := h.checker.Check(pod, effective); !fit.Admit {
 		return activationRejection{
 			rejected: true, status: http.StatusConflict, code: ErrorCodeActivationRejected,
 			message: "activation: feasibility: " + fit.Reason, lease: current,
-		}, nil
+		}
 	}
-	return activationRejection{}, nil
+	if status, message := h.validateDeviceBinding(now, card, pod, current.DeviceID, current.PartitionID); status != 0 {
+		code := ErrorCodeActivationRejected
+		responseStatus := http.StatusConflict
+		if status == http.StatusServiceUnavailable {
+			code = ErrorCodeActivationCardSource
+			responseStatus = http.StatusServiceUnavailable
+		}
+		return activationRejection{
+			rejected: true, status: responseStatus, code: code,
+			message: "activation: device: " + message, lease: current,
+		}
+	}
+	return activationRejection{}
 }
 
-func (h *Handler) transition(w http.ResponseWriter, r *http.Request, method string, apply func(string, int64, lease.TransitionOptions) (model.Lease, bool, error)) {
+func (h *Handler) transition(w http.ResponseWriter, r *http.Request, method string, apply func(string, int64, lease.TransitionOptions, lease.ActivationCheck) (model.Lease, bool, error)) {
 	if !requireMethod(w, r, http.MethodPost) {
 		return
 	}
@@ -1166,19 +1161,21 @@ func (h *Handler) transition(w http.ResponseWriter, r *http.Request, method stri
 	if h.requireTerminalEvidence && (method == "complete" || method == "abort") {
 		opts.RequireEvidence = true
 	}
+	var activationCheck lease.ActivationCheck
 	if method == "activate" && h.requireFreshActivation {
-		// Serialize the trusted-snapshot check with the activation mutation so
-		// two concurrent activate requests cannot both validate an old snapshot
-		// and then race the pending lease transition inside this handler.
-		h.activationMu.Lock()
-		defer h.activationMu.Unlock()
-		check, checkErr := h.checkFreshActivation(now, req.LeaseID, req.RequestID, identity)
-		if checkErr != nil {
-			h.recordAudit(AuditEvent{AtMillis: now, Kind: method, Outcome: "error", Method: method, Caller: caller, RequestID: req.RequestID, LeaseID: req.LeaseID, Reason: checkErr.Error()})
-			h.writeLeaseError(w, method, checkErr)
-			return
+		activationCheck = func(current model.Lease, leases []model.Lease) error {
+			rejection := h.checkFreshActivationAt(now, current, leases)
+			if rejection.rejected {
+				return &activationRejectionError{rejection: rejection}
+			}
+			return nil
 		}
-		if check.rejected {
+	}
+	updated, replayed, err := apply(req.LeaseID, now, opts, activationCheck)
+	if err != nil {
+		var rejectionErr *activationRejectionError
+		if errors.As(err, &rejectionErr) {
+			check := rejectionErr.rejection
 			h.recordAudit(AuditEvent{
 				AtMillis: now, Kind: method, Outcome: "error", Method: method,
 				Caller: caller, RequestID: req.RequestID, LeaseID: req.LeaseID,
@@ -1188,9 +1185,6 @@ func (h *Handler) transition(w http.ResponseWriter, r *http.Request, method stri
 			writeJSON(w, check.status, ErrorResponse{Error: check.message, Code: check.code})
 			return
 		}
-	}
-	updated, replayed, err := apply(req.LeaseID, now, opts)
-	if err != nil {
 		h.recordAudit(AuditEvent{AtMillis: now, Kind: method, Outcome: "error", Method: method, Caller: caller, RequestID: req.RequestID, LeaseID: req.LeaseID, Reason: err.Error()})
 		responseErr := err
 		if identity.Name != "" && !identity.Admin && errors.Is(err, lease.ErrLeaseNotFound) {

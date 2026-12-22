@@ -97,9 +97,12 @@ guarantee and called out in §5.
   a card set. Same-host file writers use advisory locks and revision checks;
   opt-in etcd mode adds term/fencing. Multi-host HA/fencing is outside this
   model and not claimed.
-- **A2 Clock.** Scheduler-observed timestamps are non-negative and monotonic
-  per writer; future samples are rejected. Clock regression across processes is
-  rejected by the file/etcd guards where implemented.
+- **A2 Clock.** Per-lease transition clocks are non-negative and non-regressing
+  (`StartMillis`, `LastActiveMillis`, `ActivationMillis`); future samples are
+  rejected, and declared/measured sample clocks may differ and are overlaid
+  independently. There is no persisted journal-wide clock watermark, so a
+  globally regressed clock after restart is an operational assumption rather
+  than a rejected condition.
 - **A3 Measurement semantics.** \(R_c\) is the measured free memory at sample
   time \(t_c\). The gate bounds safety relative to that measurement; adversarial
   sensor forgery, collusion, or uncompromised-host assumptions are outside
@@ -482,6 +485,23 @@ PodStartTimeout, crash adoption, active cancel/unprepare, and strict hard end;
 provider/MIG profiles to ResourceSlice-style attributes and synthetic CDI
 identities. All remain synthetic/local evidence and not machine-checked proofs.
 
+### Contract refinement and atomic enforcement (ADR 0023)
+
+[ADR 0023](../adr/0023-contract-refinement-and-atomic-enforcement.md) fixes
+audit counterexamples without changing legacy defaults: declared and measured
+overlay clocks are separate in `EffectiveCard`; restore rejects duplicate live
+allocation/claim/device/partition identities; activation revalidation runs in
+`Store.ActivateWithCheck` under the writer lock and rechecks device binding;
+DRA stale claims keep blocking their device until release; strict policy
+persists on enable; replay evidence must match the persisted record; pending
+exact-device reclaim protection is structural; and `Gate.Disabled` cannot be
+combined with strict freshness/activation/window/slice options. The
+[proof-obligation ledger](proof-obligations.md) maps assumptions and C1–C5
+obligations to code, tests, bounded
+[contract-model-v4](../../evidence/contract-model-v4.md), and concrete
+[contract-refinement](../../evidence/contract-refinement.md) traces. Frozen
+v2/v3 models remain historical evidence and are not rewritten.
+
 ### Fairness boundary (not part of C1–C5)
 
 `pkg/ledger` computes cumulative allocation deficit and deviation over
@@ -527,6 +547,9 @@ accounting remains a separate mechanism (`docs/comparisons/related-work.md`).
 | Opt-in strict lifecycle/planning | `pkg/lease/evidence.go`, `pkg/execute/evidence_test.go`, `pkg/preempt/two_phase.go`, `pkg/placement/window_optin_test.go`, `pkg/admission/fresh_activation_test.go` | terminal evidence rejection + two-phase eviction, activation revalidation, hold-safe/hard-end opt-ins, strict freshness config tests; legacy parity tests keep defaults unchanged |
 | End-to-end measured-slice chain | telemetry/protocol/extender/admission, `experiments/slice-accounting-e2e` | 36-row deterministic matrix; accounted 18/18 pass, legacy 2 unsafe negative-control rows; synthetic single card (`evidence/slice-accounting-e2e.md`) |
 | Real controller loop / strict hard end | `plugins/kube-scheduler/cmd/reservation-controller` with fake clients, `experiments/controller-loop` | 27-row deterministic matrix; 15/15 contract terminal, 12/12 negative/legacy nonterminal, zero safety violations (`evidence/controller-loop.md`) |
+| Audit-gap bounded model v4 | `experiments/contract-model-v4` | 16 models/62 rows: 16 contract arms zero violations; 45 mutants + 1 legacy control detected; covers dual-clock, restore, activation, DRA stale blocker, replay, reclaim, config, snapshot, etcd fencing, fair progress (`evidence/contract-model-v4.md`) |
+| Concrete refinement traces | `experiments/contract-refinement` | 10 exported-API traces all match abstract labels; temp journal/loopback HTTP/in-memory DRA (`evidence/contract-refinement.md`) |
+| Controller + real admission HTTP/journal restart | reservation-controller, `experiments/controller-admission-restart` | 15 rows all completed; restart lease preservation, strict activation rejection/replan, strict evidence completion (`evidence/controller-admission-restart.md`) |
 
 ## 7. Related-work delta
 

@@ -670,7 +670,9 @@ func TestConformanceStrictOptInAPIs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store.SetRequireTerminalEvidence(true)
+	if err := store.SetRequireTerminalEvidence(true); err != nil {
+		t.Fatal(err)
+	}
 	place := model.Placement{Node: "node-a", CardID: "card-0"}
 	active, err := store.Admit(model.Pod{ID: "pod-evidence", Slices: 1, MemoryMiB: 1024}, place, conformanceCard(), 1000)
 	if err != nil {
@@ -703,7 +705,9 @@ func TestConformanceStrictOptInAPIs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	sticky.SetRequireTerminalEvidence(true)
+	if err := sticky.SetRequireTerminalEvidence(true); err != nil {
+		t.Fatal(err)
+	}
 	stickyActive, err := sticky.Admit(model.Pod{ID: "pod-sticky", Slices: 1, MemoryMiB: 1024}, place, conformanceCard(), 1000)
 	if err != nil {
 		t.Fatal(err)

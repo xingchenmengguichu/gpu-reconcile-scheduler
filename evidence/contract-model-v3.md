@@ -48,6 +48,12 @@ machine-checked proof or model checking of production code.
   Go code, do not model arbitrary faults/timeouts, and do not prove all
   concrete executions. The hidden-slice/real-provider boundary remains as
   documented in the formal contract.
+- Audit found this frozen v3 abstraction treated evidence bounds categorically,
+  omitted the activation lower bound and separate scheduled/hard ends, and did
+  not model the durable-policy write before reopen. These are preserved as
+  historical v3 results and superseded for active semantics by
+  [contract-model-v4](contract-model-v4.md); no v3 CSV/hash/sidecar bytes were
+  changed.
 
 ## Reproduce
 

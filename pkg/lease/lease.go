@@ -478,17 +478,13 @@ func (m *Manager) ReclaimWithOptions(nowMillis, idleAfterMillis int64, opts Recl
 		if l.State == model.LeaseActive && skipActive {
 			continue
 		}
-		// Exact-device DRA/lifecycle leases are released only by an explicit
-		// unprepare/cancel/GC decision. A timer cannot prove the device is no
-		// longer in use, and active leases on a reachable node must never be
-		// handed to another workload by idle timeout.
+		// Exact-device leases are released only by an explicit
+		// unprepare/cancel/GC decision. The predicate is structural: a timer
+		// cannot prove the device is no longer in use regardless of the
+		// lifecycle source spelling, and active leases on a reachable node must
+		// never be handed to another workload by idle timeout.
 		if l.DeviceID != "" {
-			if l.State == model.LeaseActive {
-				continue
-			}
-			if l.Source == "placement" || l.Source == "reservation" || l.Source == "dra" || l.ClaimUID != "" {
-				continue
-			}
+			continue
 		}
 		if nowMillis-l.LastActiveMillis < idleAfterMillis {
 			continue
@@ -560,6 +556,11 @@ func (m *Manager) restore(leases []model.Lease, evidence map[string]TerminalEvid
 	defer m.mu.Unlock()
 	restored := make(map[string]model.Lease, len(leases))
 	requestIDs := make(map[string]string, len(leases))
+	liveAllocations := make(map[string]string)
+	liveClaims := make(map[string]string)
+	liveClaimUIDs := make(map[string]string)
+	liveDevices := make(map[string]string)
+	livePartitions := make(map[string]string)
 	next := 0
 	for _, l := range leases {
 		if l.ID == "" {
@@ -593,6 +594,9 @@ func (m *Manager) restore(leases []model.Lease, evidence map[string]TerminalEvid
 		}
 		if l.ClaimUID != "" && l.ClaimID == "" {
 			return fmt.Errorf("lease: %q has a claim UID without a claim id", l.ID)
+		}
+		if l.PartitionID != "" && l.DeviceID == "" {
+			return fmt.Errorf("lease: %q has a partition id without a device id", l.ID)
 		}
 		if l.Priority < 0 || l.DeadlineMillis < 0 {
 			return fmt.Errorf("lease: %q has a negative priority or deadline", l.ID)
@@ -641,6 +645,11 @@ func (m *Manager) restore(leases []model.Lease, evidence map[string]TerminalEvid
 		default:
 			return fmt.Errorf("lease: %q has unknown state %q", l.ID, l.State)
 		}
+		if l.State == model.LeasePending || l.State == model.LeaseActive {
+			if err := rememberRestoredLiveLease(l, liveAllocations, liveClaims, liveClaimUIDs, liveDevices, livePartitions); err != nil {
+				return err
+			}
+		}
 		restored[l.ID] = l
 		if strings.HasPrefix(l.ID, "lease-") {
 			n, err := strconv.Atoi(strings.TrimPrefix(l.ID, "lease-"))
@@ -662,5 +671,44 @@ func (m *Manager) restore(leases []model.Lease, evidence map[string]TerminalEvid
 	m.leases = restored
 	m.terminalEvidence = restoredEvidence
 	m.seq = next
+	return nil
+}
+
+// rememberRestoredLiveLease rejects cross-lease conflicts that the live create
+// paths already enforce. Terminal records are historical and may repeat an old
+// identity; only pending/active leases participate.
+func rememberRestoredLiveLease(
+	lease model.Lease,
+	liveAllocations, liveClaims, liveClaimUIDs, liveDevices, livePartitions map[string]string,
+) error {
+	check := func(scope, value string, seen map[string]string) error {
+		if value == "" {
+			return nil
+		}
+		if previous, exists := seen[value]; exists {
+			return fmt.Errorf("lease: live %s %q is shared by %q and %q", scope, value, previous, lease.ID)
+		}
+		seen[value] = lease.ID
+		return nil
+	}
+	if err := check("allocation", lease.AllocationID, liveAllocations); err != nil {
+		return err
+	}
+	if err := check("claim", lease.ClaimID, liveClaims); err != nil {
+		return err
+	}
+	if err := check("claim UID", lease.ClaimUID, liveClaimUIDs); err != nil {
+		return err
+	}
+	if err := check("device", lease.DeviceID, liveDevices); err != nil {
+		return err
+	}
+	if lease.PartitionID != "" {
+		key := lease.Placement.CardID + "\x00" + lease.PartitionID
+		if previous, exists := livePartitions[key]; exists {
+			return fmt.Errorf("lease: live partition %q on card %q is shared by %q and %q", lease.PartitionID, lease.Placement.CardID, previous, lease.ID)
+		}
+		livePartitions[key] = lease.ID
+	}
 	return nil
 }
