@@ -266,6 +266,9 @@ func (r *ClaimRuntime) DeleteClaim(ctx context.Context, booking reservation.Book
 	if booking.ClaimUID != "" && string(existing.UID) != booking.ClaimUID {
 		return fmt.Errorf("claim %s UID %q does not match booking %q", booking.ClaimName, existing.UID, booking.ClaimUID)
 	}
+	if existing.Status.Allocation != nil {
+		return fmt.Errorf("claim %s is allocated; wait for Pod removal and device unprepare before deletion", booking.ClaimName)
+	}
 	if err := r.Preallocator.Claims.Delete(ctx, booking.ClaimName, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
 		return fmt.Errorf("delete claim %s: %w", booking.ClaimName, err)
 	}

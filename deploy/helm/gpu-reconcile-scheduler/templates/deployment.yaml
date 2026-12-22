@@ -37,6 +37,15 @@
 {{- $admissionRequireFreshActivation := .Values.admission.requireFreshActivation | default false }}
 {{- $admissionRequireActivationWindow := .Values.admission.requireActivationWindow | default false }}
 {{- $admissionRequireTerminalEvidence := .Values.admission.requireTerminalEvidence | default false }}
+{{- $leaseControllerEnabled := false }}
+{{- $leaseControllerRequireTerminalEvidence := false }}
+{{- if .Values.leaseController }}
+{{- $leaseControllerEnabled = .Values.leaseController.enabled | default false }}
+{{- $leaseControllerRequireTerminalEvidence = .Values.leaseController.requireTerminalEvidence | default false }}
+{{- end }}
+{{- if and $admissionRequireTerminalEvidence $leaseControllerEnabled (not $leaseControllerRequireTerminalEvidence) }}
+{{- fail "admission.requireTerminalEvidence requires leaseController.requireTerminalEvidence=true when leaseController.enabled is true" }}
+{{- end }}
 {{- $admissionRequireSliceAccounting := .Values.admission.requireSliceAccounting | default false }}
 {{- $admissionMaxAgeText := trim (toString .Values.admission.maxAge) }}
 {{- if and $admissionRequireFreshness (not $admissionAllowNoMaxAge) (or (eq $admissionMaxAgeText "0") (eq $admissionMaxAgeText "0s") (eq $admissionMaxAgeText "0ms")) }}

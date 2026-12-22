@@ -49,10 +49,13 @@ func TestExperimentCSVProvenanceClassification(t *testing.T) {
 
 	cleanRequired := map[string]bool{
 		"binding-freshness":            true,
+		"contract-closure-matrix":      true,
 		"contract-model-v2":            true,
 		"contract-model-v3":            true,
 		"contract-model-v4":            true,
+		"contract-model-v5":            true,
 		"contract-refinement":          true,
+		"contract-refinement-v2":       true,
 		"controller-admission-restart": true,
 		"controller-loop":              true,
 		"controller-progress":          true,
@@ -139,11 +142,14 @@ func TestByteReproInventoryCoversDeterministicExperiments(t *testing.T) {
 	dirs := []string{
 		"binding-freshness",
 		"comparison-matrix",
+		"contract-closure-matrix",
 		"contract-model",
 		"contract-model-v2",
 		"contract-model-v3",
 		"contract-model-v4",
+		"contract-model-v5",
 		"contract-refinement",
+		"contract-refinement-v2",
 		"controller-admission-restart",
 		"controller-loop",
 		"controller-progress",

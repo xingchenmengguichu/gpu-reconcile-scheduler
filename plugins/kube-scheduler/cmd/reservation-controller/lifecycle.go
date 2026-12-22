@@ -352,6 +352,21 @@ func (c *Controller) resetPreActivationHold(ctx context.Context, q *reservation.
 				return nil, err
 			}
 		}
+		if booking.PodName != "" || booking.PodUID != "" {
+			obs, err := c.Runtime.ObservePod(ctx, booking)
+			if err != nil {
+				return nil, err
+			}
+			if obs.Exists {
+				if booking.PodUID != "" && obs.UID != booking.PodUID {
+					return nil, fmt.Errorf("lifecycle: pod %s UID %s does not match booking UID %s", booking.PodName, obs.UID, booking.PodUID)
+				}
+				// Keep the claim, pending lease, and booking intact until the Pod
+				// has actually disappeared. Kubelet unprepare still owns any
+				// device allocation attached to this Pod.
+				return nil, nil
+			}
+		}
 		if err := c.Runtime.DeleteClaim(ctx, booking); err != nil {
 			return nil, err
 		}

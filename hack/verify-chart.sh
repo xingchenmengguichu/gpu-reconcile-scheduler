@@ -911,6 +911,17 @@ admission_terminal="$(render \
 grep -Fq -- '-require-terminal-evidence=true' <<<"$admission_terminal" || fail "admission require-terminal-evidence flag missing"
 etcd_admission_terminal="$(render "${etcd_req[@]}" --set 'admission.etcd.endpoints[0]=https://etcd:2379' --set admission.requireTerminalEvidence=true)"
 grep -Fq -- '-require-terminal-evidence=true' <<<"$etcd_admission_terminal" || fail "admission etcd require-terminal-evidence flag missing"
+if render \
+  --set admission.enabled=true \
+  --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json \
+  --set auth.existingSecret=ci-admission-token \
+  --set admission.requireTerminalEvidence=true \
+  --set leaseController.enabled=true \
+  --set leaseController.image.repository=registry.example/lease-controller \
+  --set leaseController.image.tag=ci \
+  --set leaseController.requireTerminalEvidence=false >/dev/null 2>&1; then
+  fail "admission.requireTerminalEvidence with leaseController enabled must require leaseController.requireTerminalEvidence=true"
+fi
 
 collector_clean="$(render \
   --set admin.enabled=true --set admin.existingSecret=ci-admin \
@@ -929,6 +940,7 @@ lease_controller="$(render \
 for expected in \
   'app.kubernetes.io/component: lease-controller' \
   '-require-terminal-evidence=true' \
+  '-device-release-observer=pod-only' \
   '-metrics-addr=0.0.0.0:9093' \
   'kind: ClusterRoleBinding' \
   'readOnlyRootFilesystem: true' \
