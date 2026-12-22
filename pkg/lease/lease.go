@@ -1,4 +1,8 @@
-// Package lease owns the lifecycle of occupancy contracts.
+// Package lease owns occupancy contracts: lease state transitions, terminal
+// release evidence rules, card snapshot overlays, and the single-writer
+// journal store. It enforces lease identity and conflict invariants, but not
+// the telemetry gate, card ownership manifest, or directory capacity; callers
+// bind those atomically through the Store create and transition paths.
 package lease
 
 import (

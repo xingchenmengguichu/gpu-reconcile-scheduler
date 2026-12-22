@@ -8,8 +8,10 @@
 // option is enabled and cards carry the measured-slice fields, otherwise hidden
 // slice occupancy is outside what the default path can observe. The default
 // file-backed store is single-writer; an external linearizable backend can
-// implement the same contract with distributed fencing. The service does not
-// enforce devices.
+// implement the same contract with distributed fencing. It enforces exact
+// device/partition inventory rules when a DeviceSource is configured, and
+// opt-in freshness, ownership, activation-window, and terminal-evidence rules
+// when those options are enabled; it never chooses a placement itself.
 package admission
 
 import (
@@ -66,10 +68,10 @@ type Config struct {
 	// It is an unsafe opt-out and has no effect when RequireFreshness is false.
 	AllowNoMaxAge bool
 	// RequireFreshActivation opts into rechecking the pending lease's card,
-	// freshness, gate, and feasibility against the trusted card source at
-	// /activate time. Rejections return 409 with code activation_rejected and
-	// leave the pending lease unchanged. Default false preserves legacy
-	// activation behavior.
+	// freshness, gate, feasibility, and exact device binding (when a DeviceSource
+	// is configured) against the trusted sources at /activate time. Rejections
+	// return 409 with code activation_rejected and leave the pending lease
+	// unchanged. Default false preserves legacy activation behavior.
 	RequireFreshActivation bool
 	// RequireActivationWindow opts into passing EnforceActivationWindow on
 	// /activate so the store rejects activation at/after the lease scheduled or
@@ -96,11 +98,12 @@ type Config struct {
 	// ownership manifest binds trusted node/card_id/UUID/PCI identity.
 	AllowRequestCards bool
 	// Ownership optionally enforces a static card ownership manifest for new
-	// create admissions. A resolved card must be owned by "lease" with matching
-	// node/card_id/UUID/PCI identity; DRA-owned, unlisted, or conflicting cards
-	// are rejected with ErrorCodeCardOwnership before any lease/journal
-	// mutation. Idempotent replays, lifecycle transitions, reclaim, and
-	// completion are intentionally unaffected. This is a static configuration
+	// create admissions. A resolved card must be owned by the caller's expected
+	// owner ("lease" by default, or Caller.Owner such as "dra") with matching
+	// node/card_id/UUID/PCI identity; cards owned by another path, unlisted, or
+	// identity-conflicting are rejected with ErrorCodeCardOwnership before any
+	// lease/journal mutation. Idempotent replays, lifecycle transitions, reclaim,
+	// and completion are intentionally unaffected. This is a static configuration
 	// agreement, not a shared atomic occupancy authority, and cannot be combined
 	// with AllowRequestCards.
 	Ownership *cardownership.Policy
@@ -158,9 +161,11 @@ type Handler struct {
 	now                     func() int64
 }
 
-// AdmitRequest is the /admit request body. With a configured CardSource the
-// caller supplies pod, card_id, and node; the legacy card field is rejected.
-// The card field is only accepted when AllowRequestCards is explicitly set.
+// AdmitRequest is the /admit or /reserve request body. Normal callers provide
+// pod, card_id, and node resolved through the configured CardSource; the
+// legacy card body field is rejected unless AllowRequestCards is explicitly
+// enabled, in which case a supplied card is validated and used instead of the
+// source.
 type AdmitRequest struct {
 	Pod                  protocol.Pod  `json:"pod"`
 	CardID               string        `json:"card_id,omitempty"`
@@ -280,14 +285,16 @@ type LiveLeasesResponse struct {
 const ErrorCodeCommitUncertain = "commit_uncertain"
 
 // ErrorCodeCardOwnership marks a new create rejection because the resolved
-// card is not assigned to owner "lease" in the configured ownership manifest,
-// or its published identity conflicts with the manifest entry. The lease
-// journal is not mutated for such a rejection.
+// card is not assigned to the caller's expected owner ("lease" by default, or
+// Caller.Owner such as "dra") in the configured ownership manifest, or its
+// published identity conflicts with the manifest entry. The lease journal is
+// not mutated for such a rejection.
 const ErrorCodeCardOwnership = "card_ownership"
 
 // ErrorCodeActivationRejected marks an opt-in activation-time revalidation
 // rejection (stale/future sample, declared-channel freshness failure, measured
-// shortfall, or infeasibility). The pending lease is left unchanged.
+// shortfall, infeasibility, or exact device-binding mismatch). The pending
+// lease is left unchanged.
 const ErrorCodeActivationRejected = "activation_rejected"
 
 // ErrorCodeActivationCardSource marks an activation-time card source failure.
@@ -401,7 +408,12 @@ func NewHandler(cfg Config) (*Handler, error) {
 	}, nil
 }
 
-// Mux returns the admission routes.
+// Mux returns the admission routes. Mutation routes are POST /admit, /reserve,
+// /activate, /unreserve, /heartbeat, /bind, /complete, and /abort; GET /status
+// and /live-leases expose lease and journal state. /healthz, /readyz, and
+// /metrics are unauthenticated probes. Other routes authorize before rate
+// limiting; handler errors are mapped to HTTP statuses and machine-readable
+// codes by writeLeaseError and the explicit activation/ownership paths.
 func (h *Handler) Mux() *http.ServeMux {
 	mux := http.NewServeMux()
 	// Authentication runs before rate limiting so unauthenticated requests
@@ -660,6 +672,9 @@ func (h *Handler) rejectAdmit(now int64, method string, identity callerIdentity,
 	})
 }
 
+// decisionClockError validates the handler clock: negative timestamps are an
+// internal 500, while strict freshness also requires a positive decision clock
+// and returns 503.
 func (h *Handler) decisionClockError(now int64) (int, string) {
 	if now < 0 {
 		return http.StatusInternalServerError, "admission: clock returned a negative timestamp"
@@ -678,6 +693,12 @@ func (h *Handler) reserve(w http.ResponseWriter, r *http.Request) {
 	h.admitRequest(w, r, true)
 }
 
+// admitRequest handles /admit (reserve=false) and /reserve (reserve=true). It
+// validates request fields, resolves the authoritative card and optional device
+// binding unless request cards are explicitly allowed, looks up an idempotent
+// create replay before card resolution, enforces ownership only for new creates,
+// and runs gate/feasibility atomically with lease creation under the store's
+// commit clock.
 func (h *Handler) admitRequest(w http.ResponseWriter, r *http.Request, reserve bool) {
 	method := "admit"
 	if reserve {
@@ -904,6 +925,9 @@ func (h *Handler) admitRequest(w http.ResponseWriter, r *http.Request, reserve b
 			}
 		}
 		placement := model.Placement{Node: card.Node, CardID: card.ID}
+		// The store invokes checkAt under the writer lock with the same commit
+		// clock used for the lease, so the gate, feasibility, and effective-card
+		// overlay observe the reloaded lease set rather than a pre-lock snapshot.
 		checkAt := func(leases []model.Lease, commitNow int64) error {
 			if commitNow < 0 {
 				return &requestError{status: http.StatusInternalServerError, message: "admission: clock returned a negative timestamp"}
@@ -986,6 +1010,10 @@ func (h *Handler) heartbeat(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// bind applies POST /bind, forwarding immutable claim and Pod identity fields
+// to the store. Repeated identical bindings are successful no-ops; unknown or
+// foreign leases are reported as forbidden to named non-admin callers so the
+// endpoint cannot enumerate lease IDs.
 func (h *Handler) bind(w http.ResponseWriter, r *http.Request) {
 	if !requireMethod(w, r, http.MethodPost) {
 		return
@@ -1127,6 +1155,15 @@ func (h *Handler) checkFreshActivationAt(now int64, current model.Lease, leases 
 	return activationRejection{}
 }
 
+// transition applies one identity-bound lease transition. Unknown or foreign
+// lease IDs are reported as forbidden for named non-admin callers to avoid
+// enumeration. For /activate it resamples h.now inside the store writer lock
+// via opts.Now, applies the opt-in activation-window and freshness/device
+// checks, and maps revalidation rejection to activation_rejected,
+// activation_card_source_unavailable, or activation_window_elapsed. Terminal
+// evidence is accepted only for /complete and /abort; when required, active
+// leases must supply complete evidence, while pending leases keep legacy
+// behavior.
 func (h *Handler) transition(w http.ResponseWriter, r *http.Request, method string, apply func(string, int64, lease.TransitionOptions, lease.ActivationCheckAt) (model.Lease, bool, error)) {
 	if !requireMethod(w, r, http.MethodPost) {
 		return
@@ -1373,6 +1410,12 @@ func (e *requestError) Error() string { return e.message }
 // writeLeaseError writes a lease error response and updates the G-26
 // observability counters. Fenced and stale-writer rejections, and commit
 // uncertainties, get dedicated counters in addition to the HTTP error code.
+//
+// Status mapping: malformed terminal evidence is 400; conflicts, window
+// bounds, and missing required evidence are 409; forbidden is 403; unknown
+// leases are 404; fenced, stale, busy, or unknown-outcome errors are 503; and
+// commit_uncertain is 500. Activation-specific and ownership errors are written
+// by their call sites with explicit codes.
 func (h *Handler) writeLeaseError(w http.ResponseWriter, method string, err error) {
 	if h != nil && h.registry != nil {
 		labels := metrics.Labels{"method": method}

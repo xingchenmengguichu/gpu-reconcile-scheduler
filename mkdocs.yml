@@ -48,6 +48,7 @@ nav:
   - Architecture:
       - "Assessment: December 2026": docs/architecture/assessment-2026-12.md
       - "Contribution and closure": docs/architecture/contribution-and-closure.md
+      - "Design implementation and evidence": docs/architecture/design-implementation-and-evidence.md
       - "Design interrogation: December 2026": docs/architecture/design-interrogation-2026-12.md
       - "Design review": docs/architecture/design-review.md
       - "Device enforcement": docs/architecture/device-enforcement.md
@@ -66,6 +67,7 @@ nav:
       - "Repository layout": docs/architecture/repository-layout.md
       - "Requirements and design traceability": docs/architecture/requirements-traceability.md
       - "Thesis alignment: task book, proposal, and the active repository": docs/architecture/thesis-alignment-2026-12.md
+      - "Thesis completeness and interrogation: December 2026": docs/architecture/thesis-completeness-and-interrogation-2026-12.md
   - Interfaces and research:
       - "Interfaces": docs/interfaces/README.md
       - "Research corpus map (archive-only)": docs/research/README.md

@@ -155,9 +155,9 @@ func (j *Journal) LoadWithEvidence() ([]model.Lease, map[string]TerminalEvidence
 // Save replaces the journal atomically: write a temp file in the same
 // directory, sync it, then rename over the target. A crash leaves either the
 // old complete file or the new complete file, never a partial one. The
-// existing epoch, revision, and next_seq are preserved. An existing journal
-// that is unreadable, corrupt, or has an unknown version is an error: Save
-// must not silently reset metadata by overwriting it.
+// existing epoch and next_seq are preserved; the journal revision advances by
+// one. An existing journal that is unreadable, corrupt, or has an unknown
+// version is an error: Save must not silently reset metadata by overwriting it.
 //
 // Save holds the same-host advisory writer lock as Store and compares the
 // journal revision with the revision this Journal last loaded or saved (when
@@ -226,6 +226,13 @@ func (j *Journal) withWriterLock(fn func() error) error {
 	return fn()
 }
 
+// saveWithMetadata encodes and persists one complete journal snapshot. The
+// caller must hold the Journal writer lock and have loaded the current
+// revision. The backend path commits by compare-and-swap against the revision
+// observed by the last load and records the returned revision; the file path
+// writes a temp file, fsyncs it, renames, then fsyncs the directory. A failure
+// after the rename returns ErrCommitUncertain because the new snapshot is
+// visible even though directory durability is uncertain.
 func (j *Journal) saveWithMetadata(leases []model.Lease, tombstones []requestTombstone, terminalEvidence map[string]TerminalEvidence, epoch uint64, nextSeq int, revision uint64, requireTerminalEvidence bool) error {
 	data, err := json.Marshal(journalFile{
 		Version: journalVersion, Epoch: epoch, Revision: revision, NextSeq: nextSeq,
@@ -661,6 +668,10 @@ func (s *Store) withWriterLock(fn func() error) error {
 	return fn()
 }
 
+// withWriterLockTimeout acquires the in-process store mutex and advisory file
+// lock while the timeout bounds lock acquisition only, not fn execution. It
+// uses the same lock order as withWriterLock and returns ErrWriterBusy when
+// either lock cannot be acquired by the deadline.
 func (s *Store) withWriterLockTimeout(timeout time.Duration, fn func() error) error {
 	deadline := time.Now().Add(timeout)
 	for !s.mu.TryLock() {
@@ -695,6 +706,12 @@ func (s *Store) Reload() error {
 	})
 }
 
+// checkEpochLocked reads the journal under the writer lock and verifies the
+// store's fencing position. A backend owns the monotonic term and exposes it
+// through Term, so the store adopts that term. The file backend fails closed
+// with ErrFenced when the journal epoch differs from the store epoch, or when
+// a journal known to the store disappears; it returns the loaded file and
+// whether it exists.
 func (s *Store) checkEpochLocked() (journalFile, bool, error) {
 	if s.journal.Path == "" && s.journal.Backend == nil {
 		return journalFile{}, false, nil
@@ -824,8 +841,9 @@ func (s *Store) Save() error {
 }
 
 // CompactOptions configures tombstone retention during compaction. NowMillis
-// timestamps newly removed leases; TombstoneRetentionMillis removes tombstones
-// older than that window. Zero values keep the legacy Compact behavior.
+// timestamps newly removed leases; zero uses beforeMillis. TombstoneRetentionMillis
+// removes tombstones removed strictly before nowMillis-retention; zero keeps
+// all tombstones. Both zero values keep the legacy Compact behavior.
 type CompactOptions struct {
 	NowMillis                int64
 	TombstoneRetentionMillis int64
@@ -1184,6 +1202,14 @@ func (s *Store) matchCreateReplay(leases []model.Lease, pod model.Pod, placement
 	return model.Lease{}, false, nil
 }
 
+// createLease performs the shared create path under the writer lock: reload
+// the journal, resolve an idempotent RequestID replay before capacity checks,
+// sample opts.Now once as the commit clock, run CheckAt/Check and admission
+// checks against the reloaded leases, then persist the new lease. If the
+// revision changes before persistence the lease is terminalized as failed and
+// the conflict returned; a pre-persist save failure terminalizes the lease as
+// failed, while ErrCommitUncertain/ErrOutcomeUnknown return the lease because
+// the commit may already be durable.
 func (s *Store) createLease(pod model.Pod, placement model.Placement, card model.Card, nowMillis int64, state model.LeaseState, opts CreateOptions) (model.Lease, bool, error) {
 	if nowMillis < 0 {
 		return model.Lease{}, false, fmt.Errorf("lease: nowMillis must be >= 0")
@@ -1389,6 +1415,12 @@ func (s *Store) ActivateWithCheckAt(leaseID string, nowMillis int64, opts Transi
 	return s.activateWithCheck(leaseID, nowMillis, opts, checkAt)
 }
 
+// activateWithCheck implements the activation transition under the writer
+// lock. Ownership and transition replay are resolved before sampling
+// opts.Now; commitNow then drives clock validation, the optional CheckAt
+// callback, scheduled-start and optional activation-window checks, activation
+// metadata, and the persisted timestamp. A save failure that is not a commit
+// uncertainty restores the prior lease snapshot and sequence.
 func (s *Store) activateWithCheck(leaseID string, nowMillis int64, opts TransitionOptions, checkAt ActivationCheckAt) (model.Lease, bool, error) {
 	opts, err := opts.withKind("activate")
 	if err != nil {
@@ -1664,6 +1696,14 @@ func (s *Store) AbortWithEvidence(leaseID string, nowMillis int64, evidence Term
 	return aborted, err
 }
 
+// transition implements lifecycle transitions under the writer lock. It reloads
+// the journal, checks caller ownership, resolves idempotent replay (including
+// matching persisted terminal evidence on a replay), validates the clock and
+// evidence rules, then claims the terminal transition and persists metadata.
+// Revision or save errors that occur before a definite commit restore the
+// manager snapshot and terminal evidence; ErrCommitUncertain and
+// ErrOutcomeUnknown return the updated lease because the mutation may be
+// durable.
 func (s *Store) transition(leaseID string, allowed []model.LeaseState, target model.LeaseState, nowMillis int64, opts TransitionOptions) (model.Lease, bool, error) {
 	if nowMillis < 0 {
 		return model.Lease{}, false, fmt.Errorf("lease: nowMillis must be >= 0")
@@ -1790,9 +1830,6 @@ func (s *Store) Reclaim(nowMillis, idleAfterMillis int64) ([]model.Lease, error)
 	return expired, nil
 }
 
-// samePodIdentity reports whether two recorded PodUID values describe the same
-// pod. A missing UID keeps the legacy name-based behavior; two distinct
-// non-empty UIDs may reuse a pod name after the predecessor terminates.
 // checkLiveLeaseIdentity prevents two live preallocations from claiming the
 // same controller intent, ResourceClaim name, or ResourceClaim UID. Terminal
 // leases never block a later recreation.
@@ -1817,6 +1854,9 @@ func checkLiveLeaseIdentity(leases []model.Lease, allocationID, claimID, claimUI
 	return nil
 }
 
+// samePodIdentity reports whether two recorded PodUID values describe the same
+// pod. A missing UID keeps the legacy name-based behavior; two distinct
+// non-empty UIDs may reuse a pod name after the predecessor terminates.
 func samePodIdentity(a, b string) bool {
 	if a == "" || b == "" {
 		return true
@@ -1824,6 +1864,12 @@ func samePodIdentity(a, b string) bool {
 	return a == b
 }
 
+// checkAdmission validates one create against the supplied card snapshot and
+// live leases before a lease is created. Exact-device/partition leases cannot
+// coexist with a legacy card-level lease on the same card, and a device or
+// partition may have at most one live lease. An already overcommitted card
+// yields zero free capacity so the create fails closed with ErrConflict instead
+// of reusing capacity that live leases already hold.
 func checkAdmission(pod model.Pod, placement model.Placement, card model.Card, leases []model.Lease, deviceID, partitionID string) error {
 	if pod.ID == "" {
 		return fmt.Errorf("%w: pod has no id", ErrCapacity)
