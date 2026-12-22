@@ -38,12 +38,6 @@ func (r *faultRuntime) before(operation string) error {
 	return r.errf(operation, call)
 }
 
-func (r *faultRuntime) calls(operation string) int {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	return r.next[operation]
-}
-
 func (r *faultRuntime) AcquireHold(ctx context.Context, booking reservation.Booking, nowMillis int64) (reservation.HoldOutcome, error) {
 	if err := r.before("acquire_hold"); err != nil {
 		return reservation.HoldOutcome{}, err
@@ -122,16 +116,10 @@ func (c *faultAdmissionClient) UnreserveWithRequestID(ctx context.Context, lease
 	return resp, err
 }
 
-func (c *faultAdmissionClient) calls() int {
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.unreserveCalls
-}
-
 func baseRuntime(t *testing.T, env *runtimeTestEnv) WorkloadRuntime {
 	t.Helper()
-	base, ok := env.ctrl.Runtime.(WorkloadRuntime)
-	if !ok || base == nil {
+	base := env.ctrl.Runtime
+	if base == nil {
 		t.Fatal("test env has no runtime")
 	}
 	if _, wrapped := base.(*faultRuntime); wrapped {
