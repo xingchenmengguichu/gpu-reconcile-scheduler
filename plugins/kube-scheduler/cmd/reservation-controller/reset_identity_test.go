@@ -339,6 +339,223 @@ func TestClaimRuntimeCancelHoldValidatesAnnotationsWhenUIDMissing(t *testing.T) 
 	})
 }
 
+func requireDeleteUIDPrecondition(t *testing.T, opts []metav1.DeleteOptions, want types.UID) {
+	t.Helper()
+	if want == "" {
+		t.Fatal("test bug: want UID precondition is empty")
+	}
+	if len(opts) != 1 {
+		t.Fatalf("delete calls=%d, want 1", len(opts))
+	}
+	if opts[0].Preconditions == nil || opts[0].Preconditions.UID == nil {
+		t.Fatalf("delete options=%+v, want UID precondition %q", opts[0], want)
+	}
+	if got := *opts[0].Preconditions.UID; got != want {
+		t.Fatalf("delete UID precondition=%q, want %q", got, want)
+	}
+}
+
+func TestClaimRuntimeStopPodDeleteUsesUIDPrecondition(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		bookingUID string
+	}{
+		{name: "booking_uid_present", bookingUID: "uid-old"},
+		{name: "annotations_match_without_booking_uid"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			pods := map[string]*corev1.Pod{
+				"pod-a": {ObjectMeta: metav1.ObjectMeta{
+					Name: "pod-a", Namespace: "default", UID: types.UID("uid-old"),
+					Annotations: map[string]string{
+						claim.AnnotationAllocationID: "r1",
+						claim.AnnotationLeaseID:      "lease-1",
+					},
+				}},
+			}
+			client := &runtimePods{pods: pods}
+			client.onGet = func(name string) {
+				// Replace the same-name object between Get and Delete.
+				replacement := pods[name].DeepCopy()
+				replacement.UID = types.UID("uid-new")
+				pods[name] = replacement
+			}
+			runtime := &ClaimRuntime{Preallocator: &claim.Preallocator{Pods: client}, DefaultNamespace: "default"}
+			err := runtime.StopPod(context.Background(), reservation.Booking{
+				RequestID: "r1", LeaseID: "lease-1", Namespace: "default",
+				PodName: "pod-a", PodUID: tc.bookingUID,
+			})
+			if err == nil {
+				t.Fatal("StopPod succeeded against a same-name replacement pod")
+			}
+			if got, ok := pods["pod-a"]; !ok || got.UID != types.UID("uid-new") {
+				t.Fatalf("replacement pod was deleted: ok=%v pod=%+v", ok, got)
+			}
+			requireDeleteUIDPrecondition(t, client.deleteOpts, "uid-old")
+		})
+	}
+}
+
+func TestClaimRuntimeStopPodRefusesEmptyExistingUID(t *testing.T) {
+	pods := map[string]*corev1.Pod{
+		"pod-a": {ObjectMeta: metav1.ObjectMeta{
+			Name: "pod-a", Namespace: "default",
+			Annotations: map[string]string{
+				claim.AnnotationAllocationID: "r1",
+				claim.AnnotationLeaseID:      "lease-1",
+			},
+		}},
+	}
+	client := &runtimePods{pods: pods}
+	runtime := &ClaimRuntime{Preallocator: &claim.Preallocator{Pods: client}, DefaultNamespace: "default"}
+	err := runtime.StopPod(context.Background(), reservation.Booking{
+		RequestID: "r1", LeaseID: "lease-1", Namespace: "default", PodName: "pod-a",
+	})
+	if err == nil || !strings.Contains(err.Error(), "UID") {
+		t.Fatalf("StopPod err=%v, want fail-closed missing UID error", err)
+	}
+	if _, ok := pods["pod-a"]; !ok {
+		t.Fatal("pod without UID was deleted")
+	}
+	if len(client.deleteOpts) != 0 {
+		t.Fatalf("delete called without a UID precondition: %+v", client.deleteOpts)
+	}
+}
+
+func TestClaimRuntimeDeleteClaimDeleteUsesUIDPrecondition(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		bookingUID string
+	}{
+		{name: "booking_uid_present", bookingUID: "uid-old"},
+		{name: "annotations_match_without_booking_uid"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			claims := map[string]*resourceapi.ResourceClaim{
+				"claim-a": {ObjectMeta: metav1.ObjectMeta{
+					Name: "claim-a", Namespace: "default", UID: types.UID("uid-old"),
+					Annotations: map[string]string{
+						claim.AnnotationAllocationID: "r1",
+						claim.AnnotationLeaseID:      "lease-1",
+					},
+				}},
+			}
+			client := &runtimeClaims{claims: claims}
+			client.onGet = func(name string) {
+				// Replace the same-name object between Get and Delete.
+				replacement := claims[name].DeepCopy()
+				replacement.UID = types.UID("uid-new")
+				claims[name] = replacement
+			}
+			runtime := &ClaimRuntime{Preallocator: &claim.Preallocator{Claims: client}, DefaultNamespace: "default"}
+			err := runtime.DeleteClaim(context.Background(), reservation.Booking{
+				ClaimName: "claim-a", RequestID: "r1", LeaseID: "lease-1", ClaimUID: tc.bookingUID,
+			})
+			if err == nil {
+				t.Fatal("DeleteClaim succeeded against a same-name replacement claim")
+			}
+			if got, ok := claims["claim-a"]; !ok || got.UID != types.UID("uid-new") {
+				t.Fatalf("replacement claim was deleted: ok=%v claim=%+v", ok, got)
+			}
+			requireDeleteUIDPrecondition(t, client.deleteOpts, "uid-old")
+		})
+	}
+}
+
+func TestClaimRuntimeDeleteClaimRefusesEmptyExistingUID(t *testing.T) {
+	claims := &runtimeClaims{claims: map[string]*resourceapi.ResourceClaim{
+		"claim-a": {ObjectMeta: metav1.ObjectMeta{
+			Name: "claim-a", Namespace: "default",
+			Annotations: map[string]string{
+				claim.AnnotationAllocationID: "r1",
+				claim.AnnotationLeaseID:      "lease-1",
+			},
+		}},
+	}}
+	runtime := &ClaimRuntime{Preallocator: &claim.Preallocator{Claims: claims}, DefaultNamespace: "default"}
+	err := runtime.DeleteClaim(context.Background(), reservation.Booking{
+		ClaimName: "claim-a", RequestID: "r1", LeaseID: "lease-1",
+	})
+	if err == nil || !strings.Contains(err.Error(), "UID") {
+		t.Fatalf("DeleteClaim err=%v, want fail-closed missing UID error", err)
+	}
+	if _, ok := claims.claims["claim-a"]; !ok {
+		t.Fatal("claim without UID was deleted")
+	}
+	if len(claims.deleteOpts) != 0 {
+		t.Fatalf("delete called without a UID precondition: %+v", claims.deleteOpts)
+	}
+}
+
+func TestClaimRuntimeCancelHoldDeleteUsesUIDPrecondition(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		bookingUID string
+	}{
+		{name: "booking_uid_present", bookingUID: "uid-old"},
+		{name: "annotations_match_without_booking_uid"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			claims := map[string]*resourceapi.ResourceClaim{
+				"claim-a": {ObjectMeta: metav1.ObjectMeta{
+					Name: "claim-a", Namespace: "default", UID: types.UID("uid-old"),
+					Annotations: map[string]string{
+						claim.AnnotationAllocationID: "r1",
+						claim.AnnotationLeaseID:      "lease-1",
+					},
+				}},
+			}
+			client := &runtimeClaims{claims: claims}
+			client.onGet = func(name string) {
+				// Replace the same-name object between Get and Delete.
+				replacement := claims[name].DeepCopy()
+				replacement.UID = types.UID("uid-new")
+				claims[name] = replacement
+			}
+			runtime := &ClaimRuntime{
+				Preallocator:     &claim.Preallocator{Claims: client},
+				DefaultNamespace: "default",
+			}
+			booking := cancelHoldIdentityBooking()
+			booking.ClaimUID = tc.bookingUID
+			err := runtime.CancelHold(context.Background(), booking)
+			if err == nil {
+				t.Fatal("CancelHold succeeded against a same-name replacement claim")
+			}
+			if got, ok := claims["claim-a"]; !ok || got.UID != types.UID("uid-new") {
+				t.Fatalf("replacement claim was deleted: ok=%v claim=%+v", ok, got)
+			}
+			requireDeleteUIDPrecondition(t, client.deleteOpts, "uid-old")
+		})
+	}
+}
+
+func TestClaimRuntimeCancelHoldRefusesEmptyExistingUID(t *testing.T) {
+	claims := &runtimeClaims{claims: map[string]*resourceapi.ResourceClaim{
+		"claim-a": {ObjectMeta: metav1.ObjectMeta{
+			Name: "claim-a", Namespace: "default",
+			Annotations: map[string]string{
+				claim.AnnotationAllocationID: "r1",
+				claim.AnnotationLeaseID:      "lease-1",
+			},
+		}},
+	}}
+	runtime := &ClaimRuntime{
+		Preallocator:     &claim.Preallocator{Claims: claims},
+		DefaultNamespace: "default",
+	}
+	err := runtime.CancelHold(context.Background(), cancelHoldIdentityBooking())
+	if err == nil || !strings.Contains(err.Error(), "UID") {
+		t.Fatalf("CancelHold err=%v, want fail-closed missing UID error", err)
+	}
+	if _, ok := claims.claims["claim-a"]; !ok {
+		t.Fatal("claim without UID was deleted")
+	}
+	if len(claims.deleteOpts) != 0 {
+		t.Fatalf("delete called without a UID precondition: %+v", claims.deleteOpts)
+	}
+}
+
 func TestResetPreActivationHoldRecoversCrashBeforePodUIDPersisted(t *testing.T) {
 	env := newRuntimeTestEnv(t, runtimeTestRequest())
 	env.ctrl.StrictHardEnd = true

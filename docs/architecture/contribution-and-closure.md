@@ -11,7 +11,8 @@ bounded proof boundary is in [formal-contract.md](formal-contract.md) §5 and
 [proof-obligations.md](proof-obligations.md); the decisions are in
 [ADR 0019](../adr/0019-formal-contract-positioning-and-evidence-scope.md) and
 [ADR 0024](../adr/0024-contract-closure-v5-and-full-chain-evidence.md) and
-[ADR 0025](../adr/0025-closure-alignment-activation-clock-reset-identity-and-two-phase-flow.md).
+[ADR 0025](../adr/0025-closure-alignment-activation-clock-reset-identity-and-two-phase-flow.md),
+and [ADR 0026](../adr/0026-delete-uid-preconditions-and-reset-fault-matrix.md).
 
 ## 1. Formal and contract contribution
 
@@ -29,7 +30,7 @@ a new scheduling algorithm (`docs/comparisons/related-work.md`).
 |---|---|---|---|---|
 | C1 — Binding-time safety | A default decision satisfies `G(p,c) ∧ F(p,c)`; a score cannot override a hard rejection; opt-in strict activation revalidates gate/feasibility/device binding before `pending → active`. | Case analysis over admission/placement/reserve/activate transitions; freshness, margin, and feasibility are evaluated before capacity commit under the store writer lock. | Models v1–v6 (`activation_interleaving`, `activation_commit_clock`, `activation_slice_accounting`); concrete refinement v1–v4; closure matrix `strict_clean_reopen`/`stale_activation_replan`; commit-clock `ActivateWithCheckAt`/`TransitionOptions.Now` tests; `pkg/reconcile`, `pkg/feasibility`, `pkg/placement`, `pkg/admission` tests. | Default is measured-memory gate plus declared-slice feasibility; hidden slice occupancy is fail-open unless `RequireSliceAccounting` and measured fields are supplied; forged channels, real kubelet/DRA inventory, and real GPU are outside the model. |
 | C2 — Allocation non-reinterpretation | Committed live allocation/claim/device identity cannot be reinterpreted; snapshots/restore cannot resurrect terminal capacity; at most one live exact claim holds a device/partition under the authority lock. | Induction over transitions; identity/conflict checks and restore validation under the store lock; DRA stale claims keep blocking until release. | Model v2/v4 (`restore_conflict`, `replacepool_stale`, `replay_evidence`); refinement v2 `dra_stale_release_reuse`; refinement v3 `restore_conflict_live_identity`; closure matrix `dra_stale_generation`; `pkg/lease`, `pkg/dra`, driver tests. | One lease authority under the static disjoint-ownership contract (A5); DRA and lease authorities do not share one atomic occupancy database; terminal history may repeat old identities. |
-| C3 — Terminal occupancy and conservation | Five lease states; one terminal exit per live lease; capacity returns once; opt-in strict mode requires truthful Pod-gone and device-release evidence and two-phase eviction never resurrects a victim. | State-machine induction and single-owner reclaim; strict evidence boundaries and terminal absorption; two-phase lifecycle observation order. | Models v2/v4/v5/v6 (`recovery_capacity`, `evidence_bounds`, `preempt_two_phase_crash`, `reservation_reset_identity`); refinement v2 `eviction_evidence_order`/`strict_evidence_completion`; refinement v3 `recovery_capacity_terminal_durable`/`evidence_bounds_zero_or_future`/`eviction_snapshot_restart`; closure matrix evidence/reopen rows; `controller-admission-restart-v2` snapshot-observed 15-row matrix; `pkg/lease`, `pkg/execute`, `pkg/preempt`, `pkg/flow` tests; `pkg/admission/process_restart_test.go` OS process kill/restart; reset identity/fault tests. | Legacy raw completion/abort/eviction remains an unmetered escape hatch; strict mode assumes caller evidence honesty (A3) and observed Pod/claim identity truthfulness; reset rejects missing/mismatched Pod/claim UIDs or annotations and allocated claims; device-bound release belongs to kubelet/DRA unprepare, not the lease controller; two-phase is a library/local flow adapter only. |
+| C3 — Terminal occupancy and conservation | Five lease states; one terminal exit per live lease; capacity returns once; opt-in strict mode requires truthful Pod-gone and device-release evidence and two-phase eviction never resurrects a victim; cleanup deletes bind the observed non-empty UID (O3.6). | State-machine induction and single-owner reclaim; strict evidence boundaries and terminal absorption; two-phase lifecycle observation order; UID-precondition check/delete atomicity. | Models v2/v4/v5/v6/v7 (`recovery_capacity`, `evidence_bounds`, `preempt_two_phase_crash`, `reservation_reset_identity`, `pod_delete_precondition`/`claim_delete_precondition`/`claim_cleanup_precondition`); refinement v2 `eviction_evidence_order`/`strict_evidence_completion`; refinement v3 `recovery_capacity_terminal_durable`/`evidence_bounds_zero_or_future`/`eviction_snapshot_restart`; closure matrix evidence/reopen rows; `controller-admission-restart-v2` snapshot-observed 15-row matrix; `controller-reset-faults` 18-row local fault matrix; `pkg/lease`, `pkg/execute`, `pkg/preempt`, `pkg/flow` tests; `pkg/admission/process_restart_test.go` OS process kill/restart; reset identity/fault and UID-precondition tests. | Legacy raw completion/abort/eviction remains an unmetered escape hatch; strict mode assumes caller evidence honesty (A3) and observed Pod/claim identity truthfulness; reset rejects missing/mismatched Pod/claim UIDs or annotations and allocated claims; delete preconditions assume atomic API-server/fake-client enforcement; device-bound release belongs to kubelet/DRA unprepare, not the lease controller; two-phase is a library/local flow adapter only. |
 | C4 — Conditional liveness/progress | Under fairness and honest progress assumptions, finite work is held, activated, or explicitly rejected; timeouts/cancel paths return work to planning. | Bounded reconcile pass with explicit advance or rejection; no terminal stuck step under the fairness assumption. | Model v2 `progress_queue`, v4 `fair_progress`; `controller-loop` (27 rows: 15 contract terminal, 12 negative/legacy nonterminal); `controller-admission-restart-v2` (15 snapshot-observed rows; v1 observation conclusion superseded); `contract-model-v6` reset identity safety rows; reservation-controller tests. | Fairness is an assumption (A6), not a theorem about real cluster controllers; no starvation-freedom, SLA, real-time kubelet latency, or HA failover claim; v5 adds interleaving/durability models, not a new liveness theorem. |
 | C5 — Reservation and time windows | Half-open `[start,end)` intervals; planned commits begin at `hold_start`; `RespectHoldIntervals` validates the full hold/execution interval; `StrictHardEnd` keeps active occupancy blocking until terminal evidence. | Timeline construction with conservative unbounded active ends; earliest-fit search; hold-safe interval validation; strict hard end keeps occupancy until evidence. | Model v4 `window_terminal`, v5 `hold_interval_planning`, v6 `activation_commit_clock` (commit-time window); refinement v2 strict-hard-end and hold-safe contract/control rows; refinement v3 `placement_terminal_capacity_projection`; refinement v4 scheduled/hard-window rows; closure matrix `strict_hard_end_restart`; hold-safe/strict-hard-end evidence. | Planner is a deterministic greedy heuristic with no optimality/makespan guarantee; legacy default retains the documented pre-start hold-interval overlap boundary; future telemetry at a future start is not predicted. |
 
@@ -47,7 +48,7 @@ honesty); the ledger uses A1–A7 as an audit-oriented crosswalk:
 | A3 | Terminal evidence (`PodGone`, `DeviceReleased`) is truthful and in-lifetime; observed Pod UIDs and claim allocation state are truthful. | External honesty (formal A6) | Caller can lie; missing/invalid evidence is rejected fail-closed in strict mode. | v5 `preempt_two_phase_crash`; v6 `reservation_reset_identity`; refinement v2 strict-evidence contract/control; closure matrix strict evidence gate. |
 | A4 | Exact-device and claim/Pod identity values are unique under deployment ownership rules. | Exact device identity (formal A5) | Static ownership is not a shared atomic authority across independent systems. | Refinement v2 DRA stale release; closure matrix DRA generation rows; v4 restore/replacepool models. |
 | A5 | File mode is single-writer on one host with advisory lock and revision CAS; etcd mode assumes linearizable etcd, monotonic terms, honest session expiry. | Authority (formal A1) | Multi-host file mode and owner-cluster two-replica HA are not claimed. | v5 `commit_uncertain_retry` abstracts one durable record, not consensus/etcd; local closure matrix reopens a temp journal only; G-26 owner-cluster validation remains open. |
-| A6 | Controller progress assumes bounded fair reconcile turns, eventual timeout/observation events, and no unbounded external block. | Progress (formal A4) | No general starvation-freedom, real-time SLA, or real-controller timing theorem. | v4 `fair_progress` plus `controller-loop`/`controller-admission-restart`; v5 adds no liveness/fairness result; closure matrix focuses C1/C2/C3/C5 wiring/recovery. |
+| A6 | Controller progress assumes bounded fair reconcile turns, eventual timeout/observation events, and no unbounded external block. | Progress (formal A4) | No general starvation-freedom, real-time SLA, or real-controller timing theorem. | v4 `fair_progress` plus `controller-loop`/`controller-admission-restart-v2`; v5 adds no liveness/fairness result; closure matrix focuses C1/C2/C3/C5 wiring/recovery. |
 | A7 | Evidence/model inputs are bounded and fail closed at limits; Go models enumerate finite abstractions. | Bounded-model boundary (formal §5–6) | Not production model checking; no TLA+/Alloy/Coq toolchain. | v1–v6 BFS caps, refinement v1–v4 fixed traces, closure matrix deterministic scenarios; all remain bounded/local. |
 
 ### 1.3 Mechanism and reference-implementation contribution
@@ -97,12 +98,13 @@ first problem report. The concrete mechanism contribution is:
 | Contract model v4 | 16 models / 62 rows: 16 contract arms zero violations; 45 mutants + 1 legacy control detected; covers dual clocks, restore, activation, DRA stale blocker, replay, reclaim, config, snapshot, etcd fencing, fair bounded progress. | Bounded audit-gap models; fair progress assumes two requests, bounded turns/timeout, ≤8 steps. | [contract-model-v4](../../evidence/contract-model-v4.md) |
 | Contract model v5 | 4 models / 14 rows: 4 contract arms zero violations; 10 negative controls detected (nine constructed mutants plus one legacy hold-interval control); covers activation interleaving, two-phase preemption crash durability, uncertain commit retry, and hold-interval planning. | Bounded synthetic state machines with BFS caps; hold-interval profile is not a multi-request scheduler; commit-uncertain is one record, not consensus/etcd. | [contract-model-v5](../../evidence/contract-model-v5.md) |
 | Contract model v6 | 3 models / 14 rows: 3 contract arms zero violations; 11 negative controls detected (10 constructed mutants plus 1 legacy slice control); covers commit-clock activation freshness/window, strict measured-slice accounting, and reservation reset identity. | Bounded synthetic state machines with BFS caps; no wall clocks, GPU/DRA/etcd, or real controller; not model checking of production code. | [contract-model-v6](../../evidence/contract-model-v6.md) |
+| Contract model v7 | 3 models / 21 rows: 3 contract arms zero violations; 18 constructed negative controls detected (6 per model); covers Pod/ResourceClaim deletion UID-precondition TOCTOU and preallocated-claim cleanup. | Bounded synthetic local fake-client contract; assumes API server/fake-client atomic UID-precondition enforcement; no real API server/cluster; not a machine proof. | [contract-model-v7](../../evidence/contract-model-v7.md) |
 | Concrete refinement v1 | 10 exported-API traces all match abstract labels. | Fixed local traces only; not exhaustive refinement. | [contract-refinement](../../evidence/contract-refinement.md) |
 | Concrete refinement v2 | 10 traces: 6 contract rows match labels, 4 legacy negative controls detected (`strict_hard_end`, `hold_interval`, `slice_accounting`, `strict_evidence`). | Fixed local traces only; no exhaustive state space, real Kubernetes/GPU, or production model checking. | [contract-refinement-v2](../../evidence/contract-refinement-v2.md) |
 | Concrete refinement v3 | Fixed exported-API traces (contract rows match labels; legacy negative controls detected; row counts are recorded in the evidence page): covers durable recovery capacity, terminal evidence timestamp bounds, two-phase eviction snapshot restart, live restore identity conflicts, and terminal placement projection. | Fixed local traces only; temporary files/in-memory preemption; no real Kubernetes/GPU/etcd or production model checking. | [contract-refinement-v3](../../evidence/contract-refinement-v3.md) |
 | Concrete refinement v4 | 9 traces: 5 contract rows match labels; 4 legacy/entry-clock negative controls detected; covers commit-time activation freshness/window, activation replay idempotency, and strict measured-slice unknown/negative accounting. | Fixed local traces only; temporary files/in-process HTTP recording; no exhaustive refinement relation or real Kubernetes/GPU/cluster. | [contract-refinement-v4](../../evidence/contract-refinement-v4.md) |
 | Closure matrix | 4 scenarios × 3 seeds = 66 stage rows, all `pass=1`, covering placement → admission HTTP → strict evidence → file-journal reopen, stale activation replan, strict hard-end restart, and DRA stale generation + two-phase eviction. | Loopback HTTP/temp file journals/synthetic DRA/in-memory preemption; controller runtime and C4 long-run progress are covered separately; no real cluster/GPU/HA. | [contract-closure-matrix](../../evidence/contract-closure-matrix.md) |
-| Local integration layers | `controller-loop` 27 rows (15 contract terminal, 12 negative/legacy nonterminal); `controller-admission-restart-v2` 15 snapshot-observed rows with 84 observations (v1 observation conclusion superseded); `slice-accounting-e2e` 36 rows; `controller-progress` 36 rows. | Synthetic/loopback/fake clients only; v2 restarts are same-process/same-host, not OS kill/power-loss/HA. | [controller-loop](../../evidence/controller-loop.md), [controller-admission-restart-v2](../../evidence/controller-admission-restart-v2.md) (v1 [historical](../../evidence/controller-admission-restart.md)), [slice-accounting-e2e](../../evidence/slice-accounting-e2e.md), [controller-progress](../../evidence/controller-progress.md) |
+| Local integration layers | `controller-loop` 27 rows (15 contract terminal, 12 negative/legacy nonterminal); `controller-admission-restart-v2` 15 snapshot-observed rows with 84 observations (v1 observation conclusion superseded); `controller-reset-faults` 6 scenarios × 3 seeds = 18 rows all pass; `slice-accounting-e2e` 36 rows; `controller-progress` 36 rows. | Synthetic/loopback/fake clients only; v2 restarts are same-process/same-host, not OS kill/power-loss/HA. | [controller-loop](../../evidence/controller-loop.md), [controller-admission-restart-v2](../../evidence/controller-admission-restart-v2.md) (v1 [historical](../../evidence/controller-admission-restart.md)), [controller-reset-faults](../../evidence/controller-reset-faults.md), [slice-accounting-e2e](../../evidence/slice-accounting-e2e.md), [controller-progress](../../evidence/controller-progress.md) |
 | Two-phase local flow adapter | Opt-in `flow -two-phase-eviction` / `flow.RunWithOptions({TwoPhaseEviction:true})` exercises `TwoPhaseEviction` and snapshot save/load/restore through the local flow; default transcript has no eviction lines. | Library plus local flow adapter/CLI opt-in only; in-memory state and a temporary snapshot file; no deployed controller, real Eviction API, kubelet, or cluster. | [two-phase-local-flow](../../evidence/two-phase-local-flow.md) |
 
 ### 2.2 Deterministic evidence method
@@ -117,7 +119,7 @@ Every new artifact follows the same reproducible protocol:
 3. **Freeze and reproduce bytes.** Each artifact records a CSV plus an
    independent repeat CSV, asserts byte equality, pins SHA-256 in a frozen test,
    and carries a clean `artifactmeta/v1` sidecar with source commit/command/
-   environment/working-tree state. `hack/verify-evidence-repro.sh` reproduces all 43
+   environment/working-tree state. `hack/verify-evidence-repro.sh` reproduces all 45
    deterministic artifacts classified as `byte-repro` in the experiment
    inventory.
 4. **Keep history immutable.** Earlier frozen model/refinement artifacts and
@@ -157,15 +159,15 @@ stage), `owner-gated` (completion requires owner-approved external environment).
 
 **Local protocol and synthetic chain closure is strong, but production closure
 is not complete.** The reference core maps C1–C5 to code, unit/race tests,
-bounded models v1–v6, fixed concrete traces v1–v4, a cross-layer closure
-matrix, snapshot-observed controller-admission-restart-v2 evidence, and the
-opt-in two-phase local flow adapter. The closure matrix exercises planning,
-admission HTTP, strict evidence, file-journal reopen, stale activation replan,
-strict hard-end, DRA stale generation, and two-phase eviction in one
-deterministic matrix; all recorded stage rows pass, and the final 43
-deterministic artifacts are reproduced byte-for-byte by
-`hack/verify-evidence-repro.sh`. Negative/cost results and legacy escape
-hatches remain visible.
+bounded models v1–v7, fixed concrete traces v1–v4, a cross-layer closure
+matrix, snapshot-observed controller-admission-restart-v2 evidence, the
+controller-reset-faults matrix, and the opt-in two-phase local flow adapter.
+The closure matrix exercises planning, admission HTTP, strict evidence,
+file-journal reopen, stale activation replan, strict hard-end, DRA stale
+generation, and two-phase eviction in one deterministic matrix; all recorded
+stage rows pass, and the final 45 deterministic artifacts are reproduced
+byte-for-byte by `hack/verify-evidence-repro.sh`. Negative/cost results and
+legacy escape hatches remain visible.
 
 What is **not closed**:
 
@@ -227,9 +229,27 @@ Fixed locally by ADR 0025 (all with regression tests; local/synthetic only):
   unchanged. It remains library/local adapter/CLI only, with no deployed
   controller or real-cluster Eviction claim.
 
-Still open/bounded after this round: terminal evidence truthfulness (A3), legacy
-raw completion/abort/eviction escape hatch, hidden slice occupancy without the
-opt-in channel, opt-in declared freshness, single-writer file journal vs
+Fixed locally by ADR 0026 (all with regression tests; local/synthetic only):
+
+- **Delete UID preconditions (O3.6):** `StopPod`, `DeleteClaim`, and
+  `CancelHold` in the reservation-controller runtime and the
+  `claim.Preallocator` cleanup delete pass the observed non-empty UID as
+  `DeleteOptions.Preconditions.UID`; empty UID fails closed without a delete, a
+  same-name replacement conflicts and survives, and no path falls back to
+  delete-by-name. Evidence: [contract-model-v7](../../evidence/contract-model-v7.md)
+  (3 models / 21 rows: 3 contract arms zero violations, 18 mutants detected)
+  and [proof-obligations.md](proof-obligations.md) O3.6.
+- **Reset fault matrix:** [controller-reset-faults](../../evidence/controller-reset-faults.md)
+  freezes six reset/cleanup fault points × three seeds = 18 rows over the real
+  controller loop, loopback admission HTTP/file journal, and fake claim/Pod
+  runtime; all rows preserve the request, conserve capacity, observe
+  fail-closed states, and recover. The matrix remains single-process local
+  evidence, not kubelet/API-server/multi-host validation.
+
+Still open/bounded after this round: terminal evidence truthfulness (A3),
+legacy raw completion/abort/eviction escape hatch, API-server/fake-client UID
+precondition enforcement assumption for O3.6, hidden slice occupancy without
+the opt-in channel, opt-in declared freshness, single-writer file journal vs
 multi-host HA, owner-cluster etcd/TLS/ACL/shared audit/backup (G-26), real
 kube-scheduler conformance and device enforcement (G-30), real telemetry (G-16),
 real GPU/MIG/DRA (G-05), read-only cluster validation (G-04), upstream
@@ -251,9 +271,9 @@ mechanism-first slogan in repository claims.
 |---|---|---|
 | 2026-11-19—12-05 选题与预研 | Archive research corpus, pain points, scheduler comparisons; archive is frozen at commit `6e7bbd63` (`r84-partition-readability`) and cited only as archive evidence. | No archive number is promoted into active evidence (G-31/G-32 scope decisions). |
 | 12-06—12-14 开题与总体设计 | Task book/opening report submitted outside the repo; active reference core and local deployment assets already exist. | External DOCX edits and submission remain owner work. |
-| 12-15—2027-01-31 事实层与评分层 | Truth audit, formal contract C1–C5, proof-obligation ledger A1–A7, models v1–v6, refinement v1–v4, closure matrix, OS process restart/fault-injection tests, restart-v2 observation, two-phase local flow adapter, 43-artifact deterministic evidence/repro, comparison foundation, opt-in CUSUM/trust libraries, negative-results ledger. | Live telemetry (G-16), read-only cluster validation (G-04), real GPU/MIG (G-05), real-cluster conformance (G-30) remain owner-gated; upstream comparison (G-06) has an offline harness and empty result table only. |
+| 12-15—2027-01-31 事实层与评分层 | Truth audit, formal contract C1–C5, proof-obligation ledger A1–A7/O3.6, models v1–v7, refinement v1–v4, closure matrix, OS process restart/fault-injection tests, restart-v2 observation, reset fault matrix, two-phase local flow adapter, 45-artifact deterministic evidence/repro, comparison foundation, opt-in CUSUM/trust libraries, negative-results ledger. | Live telemetry (G-16), read-only cluster validation (G-04), real GPU/MIG (G-05), real-cluster conformance (G-30) remain owner-gated; upstream comparison (G-06) has an offline harness and empty result table only. |
 | 02-01—03-15 机制增强与实验矩阵 | Strict enforcement closure: terminal evidence/two-phase eviction, atomic activation/device revalidation, durable strict policy, hold-safe planning/strict hard-end, measured-slice opt-in channel, reservation controller/runtime, DRA preallocation/adoption, strict-evidence CLI/Helm guards. Scope decisions keep archive split/multi-leg frozen. | Real provider/NVIDIA DRA/CDI integration, real kube-scheduler/custom-scheduler conformance, and owner-cluster etcd two-replica validation are open/owner-gated. |
-| 03-16—04-30 评估与收尾 | Evidence pages, frozen CSV/repeat/sidecar pinning, 43-artifact deterministic byte reproduction across the experiment inventory, negative/cost ledger, controller-loop/restart/closure matrix, OS process restart/fault-injection tests, assessment and contribution/closure synthesis, midterm-ready local material. | Real-environment evaluation, owner-cluster etcd/TLS/ACL, registry/digest deployment (G-07), durable raw-log storage (G-101), and security certification remain open/owner-gated. |
+| 03-16—04-30 评估与收尾 | Evidence pages, frozen CSV/repeat/sidecar pinning, 45-artifact deterministic byte reproduction across the experiment inventory, negative/cost ledger, controller-loop/restart/reset-fault/closure matrix, OS process restart/fault-injection tests, assessment and contribution/closure synthesis, midterm-ready local material. | Real-environment evaluation, owner-cluster etcd/TLS/ACL, registry/digest deployment (G-07), durable raw-log storage (G-101), and security certification remain open/owner-gated. |
 | 05-01—06-10 论文与答辩 | Provenance/claim matrix in [thesis-alignment-2026-12.md](thesis-alignment-2026-12.md), active-vs-archive policy, and this synthesis page give claim-level sources and boundaries. | Owner edits the Chinese thesis and task-book materials outside the repository, defense, and open-source/registry preparation; no archive/active number mixing, no real-cluster/GPU/HA/registry/security claim. |
 
 ### 4.1 Thesis-section evidence anchors
@@ -262,17 +282,19 @@ mechanism-first slogan in repository claims.
 |---|---|---|
 | Problem and related work | [related-work.md](../comparisons/related-work.md); [thesis-alignment-2026-12.md](thesis-alignment-2026-12.md) §3 | Nearest work is verified; the claim is contract integration and closure, not first identification. |
 | Formal contract | [formal-contract.md](formal-contract.md); [proof-obligations.md](proof-obligations.md) | C1–C5/A1–A7 are proof sketches plus bounded checks; no machine proof; legacy defaults are separated from opt-in strict behavior. |
-| Mechanism design and implementation | This page §1.3; [end-to-end-flow.md](end-to-end-flow.md); ADRs 0013–0025 | Local/reference implementation with explicit opt-in flags; adapter/DRA/controller production deployment is not claimed. |
+| Mechanism design and implementation | This page §1.3; [end-to-end-flow.md](end-to-end-flow.md); ADRs 0013–0026 | Local/reference implementation with explicit opt-in flags; adapter/DRA/controller production deployment is not claimed. |
 | Experiments and evaluation | Evidence ladder in §2; all linked evidence pages; [negative-results.md](negative-results.md) | Results are synthetic/local/fixture-level; negative and cost findings stay alongside positive ones; upstream comparison table is empty. |
 | Boundaries and future work | [gap-register.md](../operations/gap-register.md); [completion-roadmap.md](../operations/completion-roadmap.md) | G-26/G-106 are `in-progress`; G-100/G-101/G-105 are `open`; G-04/G-05/G-06/G-07/G-16/G-30 are `blocked (owner)`; no production-readiness claim. |
 
 ## 5. Reproduce
 
 ```bash
-go test -race -count=1 ./experiments/contract-model-v5 ./experiments/contract-model-v6 ./experiments/contract-refinement-v2 ./experiments/contract-refinement-v4 ./experiments/contract-closure-matrix
+go test -race -count=1 ./experiments/contract-model-v5 ./experiments/contract-model-v6 ./experiments/contract-model-v7 ./experiments/contract-refinement-v2 ./experiments/contract-refinement-v4 ./experiments/contract-closure-matrix
 go run ./experiments/contract-model-v6 -out experiments/contract-model-v6/data/contract-model-v6.csv
+go run ./experiments/contract-model-v7 -out experiments/contract-model-v7/data/contract-model-v7.csv
 go run ./experiments/contract-refinement-v4 -out experiments/contract-refinement-v4/data/contract-refinement-v4.csv
 go run ./experiments/contract-closure-matrix -out experiments/contract-closure-matrix/data/contract-closure-matrix.csv
+(cd plugins/kube-scheduler && go test -tags k8s -count=1 -run '^TestControllerResetFaultMatrix$' ./cmd/reservation-controller)
 bash hack/verify-evidence-repro.sh
 bash hack/verify-links.sh
 go test ./test/provenance
@@ -280,12 +302,15 @@ go test ./test/provenance
 
 Experiment READMEs are outside the MkDocs docs tree and are linked in this page
 as GitHub `blob/dev` URLs: [contract-model-v5][m-v5], [contract-model-v6][m-v6],
-[contract-refinement-v2][r-v2], [contract-refinement-v4][r-v4],
+[contract-model-v7][m-v7], [contract-refinement-v2][r-v2],
+[contract-refinement-v4][r-v4], [controller-reset-faults][c-rf],
 [controller-admission-restart-v2][c-r2], and [contract-closure-matrix][c-matrix].
 
 [m-v5]: https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/dev/experiments/contract-model-v5/README.md
 [m-v6]: https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/dev/experiments/contract-model-v6/README.md
+[m-v7]: https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/dev/experiments/contract-model-v7/README.md
 [r-v2]: https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/dev/experiments/contract-refinement-v2/README.md
 [r-v4]: https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/dev/experiments/contract-refinement-v4/README.md
+[c-rf]: https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/dev/experiments/controller-reset-faults/README.md
 [c-r2]: https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/dev/experiments/controller-admission-restart-v2/README.md
 [c-matrix]: https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/dev/experiments/contract-closure-matrix/README.md

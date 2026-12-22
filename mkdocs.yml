@@ -141,6 +141,7 @@ nav:
           - "0023: Contract refinement, atomic activation, and concrete-model closure": docs/adr/0023-contract-refinement-and-atomic-enforcement.md
           - "0024: Contract closure v5, full-chain evidence, and strict-evidence guards": docs/adr/0024-contract-closure-v5-and-full-chain-evidence.md
           - "0025: Closure alignment: approved topic correction, commit-time activation clock, reset identity safety, restart-v2 observation, and two-phase local flow": docs/adr/0025-closure-alignment-activation-clock-reset-identity-and-two-phase-flow.md
+          - "0026: Delete UID preconditions and reset fault matrix": docs/adr/0026-delete-uid-preconditions-and-reset-fault-matrix.md
           - "Architecture decisions": docs/adr/README.md
           - "NNNN: Short decision title": docs/adr/template.md
   - Evidence:
@@ -158,6 +159,7 @@ nav:
       - "Contract model v4: bounded audit-gap refinement models": evidence/contract-model-v4.md
       - "Contract model v5: interleaving, durability, and hold-window models": evidence/contract-model-v5.md
       - "Contract model v6: commit clock, strict slice accounting, and reset identity": evidence/contract-model-v6.md
+      - "Contract model v7: Kubernetes deletion UID preconditions": evidence/contract-model-v7.md
       - "Contract refinement: concrete API traces against abstract labels": evidence/contract-refinement.md
       - "Contract refinement v2: placement, eviction, DRA, slice, and evidence traces": evidence/contract-refinement-v2.md
       - "Contract refinement v3: recovery capacity, evidence bounds, and eviction snapshots": evidence/contract-refinement-v3.md
@@ -167,6 +169,7 @@ nav:
       - "Two-phase eviction local flow adapter (opt-in)": evidence/two-phase-local-flow.md
       - "Reservation controller-loop: real reconcile loop with fake clients": evidence/controller-loop.md
       - "Reservation controller-progress: bounded queue progress": evidence/controller-progress.md
+      - "Reservation controller reset fault-injection matrix": evidence/controller-reset-faults.md
       - "Deadline and queue ordering policy": evidence/deadline-queue.md
       - "Dense capacity": evidence/dense-capacity.md
       - "Dense edge packing": evidence/dense-packing.md

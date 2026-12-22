@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"net/http/httptest"
 	"path/filepath"
 	"strings"
@@ -28,7 +29,9 @@ import (
 )
 
 type runtimeClaims struct {
-	claims map[string]*resourceapi.ResourceClaim
+	claims     map[string]*resourceapi.ResourceClaim
+	onGet      func(name string)
+	deleteOpts []metav1.DeleteOptions
 }
 
 func (c *runtimeClaims) Create(_ context.Context, claim *resourceapi.ResourceClaim, _ metav1.CreateOptions) (*resourceapi.ResourceClaim, error) {
@@ -46,10 +49,25 @@ func (c *runtimeClaims) Get(_ context.Context, name string, _ metav1.GetOptions)
 	if !ok {
 		return nil, apierrors.NewNotFound(resourceapi.Resource("resourceclaims"), name)
 	}
-	return claim.DeepCopy(), nil
+	copied := claim.DeepCopy()
+	if c.onGet != nil {
+		c.onGet(name)
+	}
+	return copied, nil
 }
 
-func (c *runtimeClaims) Delete(_ context.Context, name string, _ metav1.DeleteOptions) error {
+func (c *runtimeClaims) Delete(_ context.Context, name string, opts metav1.DeleteOptions) error {
+	c.deleteOpts = append(c.deleteOpts, opts)
+	if opts.Preconditions != nil && opts.Preconditions.UID != nil {
+		claim, ok := c.claims[name]
+		if !ok {
+			return apierrors.NewNotFound(resourceapi.Resource("resourceclaims"), name)
+		}
+		if claim.UID != *opts.Preconditions.UID {
+			return apierrors.NewConflict(resourceapi.Resource("resourceclaims"), name,
+				fmt.Errorf("UID precondition %q does not match %q", *opts.Preconditions.UID, claim.UID))
+		}
+	}
 	delete(c.claims, name)
 	return nil
 }
@@ -58,6 +76,8 @@ type runtimePods struct {
 	pods             map[string]*corev1.Pod
 	leaveUnscheduled bool
 	delayDelete      bool
+	onGet            func(name string)
+	deleteOpts       []metav1.DeleteOptions
 }
 
 func (p *runtimePods) Create(_ context.Context, pod *corev1.Pod, _ metav1.CreateOptions) (*corev1.Pod, error) {
@@ -81,10 +101,25 @@ func (p *runtimePods) Get(_ context.Context, name string, _ metav1.GetOptions) (
 	if !ok {
 		return nil, apierrors.NewNotFound(corev1.Resource("pods"), name)
 	}
-	return pod.DeepCopy(), nil
+	copied := pod.DeepCopy()
+	if p.onGet != nil {
+		p.onGet(name)
+	}
+	return copied, nil
 }
 
-func (p *runtimePods) Delete(_ context.Context, name string, _ metav1.DeleteOptions) error {
+func (p *runtimePods) Delete(_ context.Context, name string, opts metav1.DeleteOptions) error {
+	p.deleteOpts = append(p.deleteOpts, opts)
+	if opts.Preconditions != nil && opts.Preconditions.UID != nil {
+		pod, ok := p.pods[name]
+		if !ok {
+			return apierrors.NewNotFound(corev1.Resource("pods"), name)
+		}
+		if pod.UID != *opts.Preconditions.UID {
+			return apierrors.NewConflict(corev1.Resource("pods"), name,
+				fmt.Errorf("UID precondition %q does not match %q", *opts.Preconditions.UID, pod.UID))
+		}
+	}
 	if p.delayDelete {
 		if pod, ok := p.pods[name]; ok && pod.DeletionTimestamp == nil {
 			now := metav1.Now()
