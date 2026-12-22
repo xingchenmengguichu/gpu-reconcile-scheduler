@@ -146,6 +146,7 @@
 - [`evidence/contract-model-v5.md`](../evidence/contract-model-v5.md)
 - [`evidence/contract-refinement.md`](../evidence/contract-refinement.md)
 - [`evidence/contract-refinement-v2.md`](../evidence/contract-refinement-v2.md)
+- [`evidence/contract-refinement-v3.md`](../evidence/contract-refinement-v3.md)
 - [`evidence/controller-admission-restart.md`](../evidence/controller-admission-restart.md)
 - [`evidence/controller-loop.md`](../evidence/controller-loop.md)
 - [`evidence/controller-progress.md`](../evidence/controller-progress.md)
@@ -205,6 +206,7 @@
 - `experiments/contract-model-v5/README.md`
 - `experiments/contract-refinement/README.md`
 - `experiments/contract-refinement-v2/README.md`
+- `experiments/contract-refinement-v3/README.md`
 - `experiments/controller-admission-restart/README.md`
 - `experiments/controller-loop/README.md`
 - `experiments/controller-progress/README.md`

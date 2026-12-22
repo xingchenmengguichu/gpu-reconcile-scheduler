@@ -158,6 +158,7 @@ nav:
       - "Contract model v5: interleaving, durability, and hold-window models": evidence/contract-model-v5.md
       - "Contract refinement: concrete API traces against abstract labels": evidence/contract-refinement.md
       - "Contract refinement v2: placement, eviction, DRA, slice, and evidence traces": evidence/contract-refinement-v2.md
+      - "Contract refinement v3: recovery capacity, evidence bounds, and eviction snapshots": evidence/contract-refinement-v3.md
       - "Reservation controller + real admission HTTP/journal restart": evidence/controller-admission-restart.md
       - "Reservation controller-loop: real reconcile loop with fake clients": evidence/controller-loop.md
       - "Reservation controller-progress: bounded queue progress": evidence/controller-progress.md
