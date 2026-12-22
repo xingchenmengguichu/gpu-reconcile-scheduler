@@ -52,9 +52,11 @@ run_and_compare contract-model-v2 "$tmp/contract-model-v2.csv" experiments/contr
 run_and_compare contract-model-v3 "$tmp/contract-model-v3.csv" experiments/contract-model-v3/data/contract-model-v3.csv
 run_and_compare contract-model-v4 "$tmp/contract-model-v4.csv" experiments/contract-model-v4/data/contract-model-v4.csv
 run_and_compare contract-model-v5 "$tmp/contract-model-v5.csv" experiments/contract-model-v5/data/contract-model-v5.csv
+run_and_compare contract-model-v6 "$tmp/contract-model-v6.csv" experiments/contract-model-v6/data/contract-model-v6.csv
 run_and_compare contract-refinement "$tmp/contract-refinement.csv" experiments/contract-refinement/data/contract-refinement.csv
 run_and_compare contract-refinement-v2 "$tmp/contract-refinement-v2.csv" experiments/contract-refinement-v2/data/contract-refinement-v2.csv
 run_and_compare contract-refinement-v3 "$tmp/contract-refinement-v3.csv" experiments/contract-refinement-v3/data/contract-refinement-v3.csv
+run_and_compare contract-refinement-v4 "$tmp/contract-refinement-v4.csv" experiments/contract-refinement-v4/data/contract-refinement-v4.csv
 run_and_compare contract-closure-matrix "$tmp/contract-closure-matrix.csv" experiments/contract-closure-matrix/data/contract-closure-matrix.csv
 run_and_compare slice-accounting "$tmp/slice-accounting.csv" experiments/slice-accounting/data/slice-accounting.csv
 run_and_compare slice-accounting-e2e "$tmp/slice-accounting-e2e.csv" experiments/slice-accounting-e2e/data/slice-accounting-e2e.csv
@@ -142,6 +144,14 @@ if ! (cd plugins/kube-scheduler && CONTROLLER_RESTART_OUT=stdout go test -v -cou
   fail=1
 else
   compare_file "controller-admission-restart" "$tmp/controller-admission-restart.csv" experiments/controller-admission-restart/data/controller-admission-restart.csv
+fi
+
+if ! (cd plugins/kube-scheduler && CONTROLLER_RESTART_V2_OUT=stdout go test -v -tags k8s -count=1 -run '^TestControllerAdmissionRestartV2Matrix$' ./cmd/reservation-controller) \
+  | awk '/^BEGIN_CONTROLLER_RESTART_V2_CSV$/{inside=1;next} /^END_CONTROLLER_RESTART_V2_CSV$/{inside=0} inside' >"$tmp/controller-admission-restart-v2.csv"; then
+  echo "evidence-repro: controller-admission-restart-v2 runner failed" >&2
+  fail=1
+else
+  compare_file "controller-admission-restart-v2" "$tmp/controller-admission-restart-v2.csv" experiments/controller-admission-restart-v2/data/controller-admission-restart-v2.csv
 fi
 
 if [[ ! -f experiments/duration-fairness/data/duration-fairness.csv || ! -f experiments/duration-fairness/data/duration-fairness-summary.csv ]]; then

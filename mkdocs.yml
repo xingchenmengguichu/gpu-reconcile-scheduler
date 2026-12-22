@@ -140,6 +140,7 @@ nav:
           - "0022: Local etcd HA rendering and drills, provider-profile/CDI fixtures, and experiment provenance closure": docs/adr/0022-local-ha-provider-profile-and-experiment-closure.md
           - "0023: Contract refinement, atomic activation, and concrete-model closure": docs/adr/0023-contract-refinement-and-atomic-enforcement.md
           - "0024: Contract closure v5, full-chain evidence, and strict-evidence guards": docs/adr/0024-contract-closure-v5-and-full-chain-evidence.md
+          - "0025: Closure alignment: approved topic correction, commit-time activation clock, reset identity safety, restart-v2 observation, and two-phase local flow": docs/adr/0025-closure-alignment-activation-clock-reset-identity-and-two-phase-flow.md
           - "Architecture decisions": docs/adr/README.md
           - "NNNN: Short decision title": docs/adr/template.md
   - Evidence:
@@ -156,10 +157,14 @@ nav:
       - "Contract model v3: strict-refinement bounded checks": evidence/contract-model-v3.md
       - "Contract model v4: bounded audit-gap refinement models": evidence/contract-model-v4.md
       - "Contract model v5: interleaving, durability, and hold-window models": evidence/contract-model-v5.md
+      - "Contract model v6: commit clock, strict slice accounting, and reset identity": evidence/contract-model-v6.md
       - "Contract refinement: concrete API traces against abstract labels": evidence/contract-refinement.md
       - "Contract refinement v2: placement, eviction, DRA, slice, and evidence traces": evidence/contract-refinement-v2.md
       - "Contract refinement v3: recovery capacity, evidence bounds, and eviction snapshots": evidence/contract-refinement-v3.md
-      - "Reservation controller + real admission HTTP/journal restart": evidence/controller-admission-restart.md
+      - "Contract refinement v4: commit-clock activation, strict slices, and replay": evidence/contract-refinement-v4.md
+      - "Reservation controller + real admission HTTP/journal restart v1 (superseded observation)": evidence/controller-admission-restart.md
+      - "Reservation controller + real admission HTTP/journal restart v2 (observed)": evidence/controller-admission-restart-v2.md
+      - "Two-phase eviction local flow adapter (opt-in)": evidence/two-phase-local-flow.md
       - "Reservation controller-loop: real reconcile loop with fake clients": evidence/controller-loop.md
       - "Reservation controller-progress: bounded queue progress": evidence/controller-progress.md
       - "Deadline and queue ordering policy": evidence/deadline-queue.md

@@ -6,6 +6,11 @@
 > contract closure fixes and model v5/refinement-v2/closure-matrix evidence
 > are recorded in
 > [ADR 0024](../adr/0024-contract-closure-v5-and-full-chain-evidence.md).
+> Commit-clock activation, strict measured-slice activation, and reset-identity
+> refinements are recorded in §4 and backed by
+> [contract-model-v6](../../evidence/contract-model-v6.md) and
+> [contract-refinement-v4](../../evidence/contract-refinement-v4.md); frozen
+> v1–v5 model and refinement v1–v3 artifacts remain unchanged.
 >
 > This document is the authoritative formal specification for the contract this
 > repository exercises. It is a **proof sketch and executable-model** artifact,
@@ -135,6 +140,12 @@ The following events define the transition rules relevant to the contract:
   store writer lock.
 - `Bind/Activate(p, c, claim, pod)`: validates identities and committed window,
   writes immutable claim/Pod UIDs, and moves the lease `pending → active`.
+  Activation samples one commit clock \(t_{\text{act}}\) under the store writer
+  lock (`TransitionOptions.Now`/`ActivateWithCheckAt`); freshness, window
+  checks against that lease's scheduled/hard end, clock regression checks, and
+  the recorded `activation_millis`/`last_active_millis` all use the same
+  \(t_{\text{act}}\). A matching idempotent replay returns before sampling the
+  commit clock or rerunning the activation check.
 - `Complete/Abort/Unprepare/Reclaim`: guarded transitions into terminal states;
   capacity is returned only by the executor/authority once per terminal lease.
 - `Hold/Reservation`: creates a pending lease at `hold_start` and a commitment
@@ -264,7 +275,13 @@ stale/future/declared-stale/shortfall/infeasible cards with 409
   rejection returns a decision with no bind. When `RequireFreshActivation` is
   enabled, `/activate` performs the same gate/feasibility check against the
   trusted card source and other live leases before the pending-to-active
-  transition, under the store writer lock in `Store.ActivateWithCheck`.
+  transition, under the store writer lock in `Store.ActivateWithCheckAt`. The
+  handler passes its clock through `TransitionOptions.Now`; the store samples
+  it once inside the lock after replay handling and passes the same `commitNow`
+  to `ActivationCheckAt`, so freshness and scheduled/hard-end window checks
+  cannot use a stale request-entry clock after a lock wait. A matching
+  idempotent replay returns the committed lease before sampling `Now` or
+  running the check.
 - Placement `Decide`/`PlanWindows` filters by gate and feasibility before
   scoring/ranking; infeasible/failed cards are excluded or score 0.
 - From \(G_t(p,c)\), \(R_c-\mu\ge m_p\); with \(\mu\ge0\), \(R_c\ge m_p\).
@@ -273,7 +290,11 @@ stale/future/declared-stale/shortfall/infeasible cards with 409
   timestamps when `DeclaredMaxAgeMillis>0`. With `MaxAgeMillis=0`,
   `NowMillis=0`, or `Disabled`, the legacy gate can accept old/unclocked
   samples; strict configuration (`RequireFreshness`) requires a positive age
-  and clock unless `AllowNoMaxAge` explicitly opts out.
+  and clock unless `AllowNoMaxAge` explicitly opts out. Under opt-in
+  `RequireSliceAccounting`, unknown measured slice occupancy is rejected with
+  `measured_slice_unknown` and negative or out-of-range values with
+  `measured_slice_invalid`; the legacy gate ignores those fields and retains
+  the A3/measurement boundary.
 - Exact-device bind adds the identity/conflict predicate checked under the
   writer lock; conflicts return conflict without committing capacity.
 - The `Disabled` override, legacy mode
@@ -283,12 +304,15 @@ stale/future/declared-stale/shortfall/infeasible cards with 409
   memory.
 
 **Limit.** The gate protects the decision using the sample at decision time
-\(t\), or at activation only when `RequireFreshActivation` is enabled. A
-future reservation is planned against the current snapshot and timeline;
-future telemetry evolution/noise is not predicted (see C5). The default does
-not observe hidden slice occupancy; the optional measured-slice channel and
+\(t\), or at activation only when `RequireFreshActivation` is enabled; at
+activation the freshness/window/timestamp checks share one commit clock sampled
+inside the store writer lock, and replays do not resample it. A future
+reservation is planned against the current snapshot and timeline; future
+telemetry evolution/noise is not predicted (see C5). The default does not
+observe hidden slice occupancy; the optional measured-slice channel and
 `RequireSliceAccounting` opt-in close that boundary only when a deployment
-supplies the measured fields, and `DeclaredMaxAgeMillis` is opt-in with its
+supplies the measured fields, and unknown or negative measured fields fail
+closed only under that opt-in. `DeclaredMaxAgeMillis` is opt-in with its
 timestamp wired through protocol/config paths.
 
 ### C2 — Allocation non-reinterpretation (no capacity resurrection)
@@ -348,7 +372,11 @@ DeviceReleased:true}` with a valid non-future timestamp is supplied; missing/
 invalid evidence is rejected and capacity remains committed. Two-phase eviction
 submits the eviction, keeps the victim draining, waits for both independent
 observations in any order, and only then terminalizes/releases/rebinds;
-rollback never resurrects a remotely evicted victim.
+rollback never resurrects a remotely evicted victim. Pre-activation reset keeps
+the request, pending lease, and claim intact while a bound Pod is still present,
+refuses to delete an allocated claim, and treats a missing or mismatched
+persisted Pod UID as fail-closed rather than deleting a same-name Pod by name
+on crash/reuse.
 
 **Proof sketch.** State transitions in `pkg/lease` and `pkg/lease/journal.go`
 check current state and terminal absorption under the store lock; `Claim`/
@@ -363,10 +391,15 @@ and cancels active work by deleting the Pod and waiting until the lease
 terminal / unprepare evidence before deleting the claim or marking cancelled;
 pre-activation reset stops a bound Pod and keeps the claim, pending lease, and
 booking intact until the Pod has disappeared, and `DeleteClaim` refuses an
-allocated claim so kubelet unprepare owns device release; terminal lease plus
-live Pod fails closed
+allocated claim so kubelet unprepare owns device release; a missing or
+mismatched persisted Pod UID fails closed and must not delete a same-name Pod
+reused with a new UID, and a failed or waiting reset must not drop the
+request/booking. A terminal lease plus live Pod fails closed
 (`plugins/kube-scheduler/cmd/reservation-controller/lifecycle.go`,
-`runtime.go`).
+`runtime.go`). The bounded model `experiments/contract-model-v6`
+(`reservation_reset_identity`) checks the crash-before-UID-persist, same-name
+new-UID reuse, allocated-claim, and dropped-request cases with constructed
+mutants.
 Quarantined driver claims keep their device blocked until unprepare clears
 quarantine (`plugins/dra-driver/internal/driver`).
 
@@ -375,8 +408,11 @@ correct external completion; crash timing between external actions is handled
 by idempotent allocation IDs but not proven for arbitrary storage failures.
 Strict evidence is opt-in and depends on callers (admission clients, driver/
 controller) supplying truthful Pod-gone and device-release observations; the
-DRA driver/legacy preemption path is not automatically migrated to the strict
-API and remains a documented integration boundary.
+ledger's A3 evidence-honesty assumption is unchanged by the reset-identity
+model, which likewise treats observed Pod UIDs and allocated-claim state as
+truthful external facts. The DRA driver/legacy preemption path is not
+automatically migrated to the strict API and remains a documented integration
+boundary.
 
 ### C4 — Conditional liveness / progress
 
@@ -388,6 +424,9 @@ within `PodStartTimeout` and returns the booking to planning with its pending
 lease/claim released; active cancellation completes after unprepare; a plan
 that cannot fit within the horizon is rejected. No starvation-freedom,
 fairness-under-contention, HA failover, or bounded-wait guarantee is claimed.
+C4 remains a **conditional-liveness** property: the two-phase execution-path
+ordering obligation below is a safety/order requirement and adds no
+unconditional progress or deployed-controller liveness guarantee.
 
 **Proof sketch.** The controller runs an explicit reconcile pass: due holds
 acquire pending leases; the lifecycle activates only after NodeReady and Pod
@@ -406,8 +445,11 @@ Pod-unprepare/fail-closed abstractions under explicit honest-progress and
 bounded-fairness assumptions and expose omitted-follow-through mutants; the v5
 models cover activation interleaving, two-phase crash durability, commit-
 uncertain retry, and hold-interval planning rather than general liveness, and
-the closure matrix explicitly excludes C4 long-run progress. None is a general
-liveness proof (`experiments/contract-model-v2/progress_queue.go`,
+the closure matrix explicitly excludes C4 long-run progress. The two-phase
+execution path is a library plus **local flow adapter** boundary only; there is
+no deployed two-phase controller, real eviction hook, or cluster progress
+proof. None is a general liveness proof
+(`experiments/contract-model-v2/progress_queue.go`,
 `experiments/contract-model-v4/fair_progress.go`).
 
 ### C5 — Reservation and time-window semantics
@@ -444,7 +486,10 @@ claimed as optimal.
 `experiments/reservation-ablation`).** A later booking's own pre-start hold
 interval `[hold_start, start)` is computed after its execution window is
 selected and is not re-checked for disjointness against earlier bookings'
-execution windows. A planned window is therefore an estimate until hold
+execution windows. This legacy hold-interval boundary is retained: only the
+opt-in `RespectHoldIntervals` path validates the full hold/execution interval,
+and the commit-clock/activation refinements do not change legacy C5 planning
+semantics. A planned window is therefore an estimate until hold
 acquisition; the controller/runtime rejects or replans a hold that conflicts
 with live occupancy. The deterministic ablation asserts execution-window
 capacity/overlap invariants and records this hold-interval case as an explicit
@@ -537,6 +582,42 @@ bounded/local checks; frozen v2/v3/v4/refinement-v1 artifacts are unchanged,
 and no machine-proof, real-cluster/GPU/HA, or security-certification claim is
 added.
 
+### Contract v6 refinements: commit clock, strict slices, reset identity, and two-phase local flow
+
+These refinements are additive; frozen v1–v5 model artifacts and refinement
+v1–v3 artifacts remain unchanged historical evidence.
+
+- **Commit-time activation clock (O1.6).** `pkg/lease.TransitionOptions.Now`
+  and `Store.ActivateWithCheckAt` sample one commit clock inside the writer lock
+  after replay handling; that same value drives `ActivationCheckAt`,
+  freshness/window checks, clock validation, and activation timestamps.
+  Admission `/activate` wires its clock to that API, so waiting on the lock
+  cannot reuse an expired request-entry sample or cross scheduled/hard end;
+  idempotent replay returns before sampling the clock or running the check.
+  Evidence: `pkg/lease/activation_commit_clock_test.go`,
+  `pkg/admission/activation_commit_clock_test.go`, model v6
+  `activation_commit_clock`, and refinement-v4 freshness/window/replay rows.
+- **Strict measured-slice activation (O1.7).** With opt-in
+  `RequireSliceAccounting`, unknown measured slice occupancy and negative or
+  out-of-range values fail closed at gate/activation checks while the legacy
+  gate ignores the optional measured-slice fields. Evidence: model v6
+  `activation_slice_accounting` and refinement-v4 strict-slice rows.
+- **Reset identity safety (O3.4/O3.5).** After a crash between Pod creation and
+  Pod UID persistence, or same-name Pod reuse with a new UID, reset waits for
+  Pod disappearance and fails closed when the persisted UID is absent or
+  mismatched; it never deletes a Pod by name, never deletes an allocated claim,
+  and keeps the request/booking/pending lease intact. Evidence: model v6
+  `reservation_reset_identity`, controller runtime/reset fault tests, and the
+  local controller flow boundary.
+- **Two-phase execution path (O4.3).** The eviction/release execution path must
+  submit intent, keep occupancy held, observe PodGone and DeviceReleased (in
+  either order), persist the terminal transition, and only then return capacity
+  or allow rebinding. Evidence is at the **library plus local flow adapter**
+  boundary; there is no deployed two-phase controller, real eviction hook, or
+  cluster claim. C4 remains conditional liveness, C5 retains its legacy
+  hold-interval boundary, the proof-obligation ledger's A3 evidence-honesty
+  assumption is unchanged, and none of these are machine-checked proofs.
+
 ### Fairness boundary (not part of C1–C5)
 
 `pkg/ledger` computes cumulative allocation deficit and deviation over
@@ -579,13 +660,15 @@ accounting remains a separate mechanism (`docs/comparisons/related-work.md`).
 | C5 windows/backfill | `pkg/placement/window.go`, `pkg/reservation` | `window_invariants_test.go`, `window_test.go`, `reservation/*_test.go` |
 | Abstract bounded model | `experiments/contract-model` | exhaustive bounded state exploration + invariant counters: contract arm 0 violations across 18,792 states / 254,352 transitions; constructed mutants detect 2,208 unsafe admits, 360 duplicate-or-resurrected-capacity, 54,000 premature releases (`evidence/contract-model.md`) |
 | Refined bounded model v2 | `experiments/contract-model-v2` | safety_gate/window/evidence/recovery/device + progress_queue: 6 contract arms 0 violations (1,322 states/24,168 transitions), 13 mutants detected; bounded abstraction, not production model-checking (`evidence/contract-model-v2.md`) |
-| Opt-in strict lifecycle/planning | `pkg/lease/evidence.go`, `pkg/execute/evidence_test.go`, `pkg/preempt/two_phase.go`, `pkg/placement/window_optin_test.go`, `pkg/admission/fresh_activation_test.go` | terminal evidence rejection + two-phase eviction, activation revalidation, hold-safe/hard-end opt-ins, strict freshness config tests; legacy parity tests keep defaults unchanged |
+| Opt-in strict lifecycle/planning | `pkg/lease/evidence.go`, `pkg/execute/evidence_test.go`, `pkg/preempt/two_phase.go`, `pkg/placement/window_optin_test.go`, `pkg/admission/fresh_activation_test.go`, `pkg/lease/activation_commit_clock_test.go`, `pkg/admission/activation_commit_clock_test.go` | terminal evidence rejection + two-phase eviction, activation revalidation/commit-clock freshness/window, replay skipping clock/check, hold-safe/hard-end opt-ins, strict freshness config tests; legacy parity tests keep defaults unchanged |
 | End-to-end measured-slice chain | telemetry/protocol/extender/admission, `experiments/slice-accounting-e2e` | 36-row deterministic matrix; accounted 18/18 pass, legacy 2 unsafe negative-control rows; synthetic single card (`evidence/slice-accounting-e2e.md`) |
 | Real controller loop / strict hard end | `plugins/kube-scheduler/cmd/reservation-controller` with fake clients, `experiments/controller-loop` | 27-row deterministic matrix; 15/15 contract terminal, 12/12 negative/legacy nonterminal, zero safety violations (`evidence/controller-loop.md`) |
 | Audit-gap bounded model v4 | `experiments/contract-model-v4` | 16 models/62 rows: 16 contract arms zero violations; 45 mutants + 1 legacy control detected; covers dual-clock, restore, activation, DRA stale blocker, replay, reclaim, config, snapshot, etcd fencing, fair progress (`evidence/contract-model-v4.md`) |
 | Concrete refinement traces | `experiments/contract-refinement` | 10 exported-API traces all match abstract labels; temp journal/loopback HTTP/in-memory DRA (`evidence/contract-refinement.md`) |
 | Interleaving/durability bounded model v5 | `experiments/contract-model-v5` | 4 models/14 rows: 4 contract arms zero violations; 10 negative controls detected (activation interleaving, two-phase crash durability, commit-uncertain retry, hold-interval planning); bounded, not a machine proof (`evidence/contract-model-v5.md`) |
+| Commit-clock/slice/reset bounded model v6 | `experiments/contract-model-v6` | 3 models/14 rows: 3 contract arms zero violations; 11 negative controls detected (10 constructed mutants + 1 legacy slice control) covering activation commit clock/freshness/window, strict measured-slice unknown/negative/shortfall, and reset Pod-UID/allocated-claim/request-drop identity (`evidence/contract-model-v6.md`) |
 | Concrete refinement v2 | `experiments/contract-refinement-v2` | 10 rows: 6 contract traces match labels, 4 legacy negative controls detected (strict hard end, hold-safe planning, two-phase eviction, DRA stale release, slice accounting, strict evidence) (`evidence/contract-refinement-v2.md`) |
+| Concrete refinement v4 | `experiments/contract-refinement-v4` | 9 rows: 5 contract rows match labels (`refinement_match=1`, `oracle_violation=0`, `pass`), 4 legacy/entry-clock negative controls detected, covering commit-time freshness/window, strict slice unknown/negative, and activation replay idempotency (`evidence/contract-refinement-v4.md`) |
 | Local full-chain closure matrix | `experiments/contract-closure-matrix` | 4 scenarios × 3 seeds = 66 stage rows all pass: plan → admission HTTP → strict evidence → reopen, stale activation replan, strict hard-end restart, DRA stale generation + eviction ordering (`evidence/contract-closure-matrix.md`) |
 | Controller + real admission HTTP/journal restart | reservation-controller, `experiments/controller-admission-restart` | 15 rows all completed; restart lease preservation, strict activation rejection/replan, strict evidence completion (`evidence/controller-admission-restart.md`) |
 
