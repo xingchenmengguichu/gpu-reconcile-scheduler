@@ -24,8 +24,10 @@ var (
 
 // SaveTwoPhaseSnapshot atomically persists one attempt snapshot to path using
 // a same-directory temporary file, file fsync, rename, and directory fsync.
-// Corrupt, unknown, or partially written snapshots are never replaced with an
-// unchecked value: the structural fields are validated before writing.
+// The incoming snapshot is structurally validated before serialization so a
+// rejected value never touches the target. A failure after the rename still
+// returns ErrTwoPhaseSnapshotIO; callers must not assume the old snapshot
+// remains visible on disk.
 func SaveTwoPhaseSnapshot(path string, snapshot TwoPhaseSnapshot) error {
 	if path == "" {
 		return fmt.Errorf("%w: path is required", ErrTwoPhaseSnapshotIO)

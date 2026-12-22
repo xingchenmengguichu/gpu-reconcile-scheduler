@@ -45,7 +45,7 @@ type AuditLogOptions struct {
 	// Compress stores newly rotated backup segments as gzip files named
 	// <path>.N.gz. Already-rotated plain segments remain readable and are
 	// shifted without recompression, so compression can be enabled on an
-	// existing log; a corrupt gzip segment still fails open closed.
+	// existing log; a corrupt gzip segment still fails closed.
 	Compress bool
 }
 

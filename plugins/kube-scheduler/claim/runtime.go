@@ -16,7 +16,9 @@ import (
 
 // PreallocateTarget reserves a pending lease and creates/binds the exact
 // selector ResourceClaim for an already-decided reservation target. It does not
-// create a Pod; EnsurePod does that at the scheduled start.
+// create a Pod; EnsurePod does that at the scheduled start. Deterministic
+// request IDs make a retry adopt a matching lease/claim and reject a same-name
+// object with mismatched identity.
 func (p *Preallocator) PreallocateTarget(ctx context.Context, req Request, target Target, scheduledStart, scheduledEnd int64) (Result, error) {
 	if p == nil || p.Admission == nil || p.Claims == nil {
 		return Result{}, errors.New("claim: admission and claim clients are required")
@@ -76,7 +78,15 @@ func (p *Preallocator) PreallocateTarget(ctx context.Context, req Request, targe
 	return p.preallocateTarget(ctx, req, target, duration, scheduledStart, scheduledEnd, hardEnd, false, "reservation", placement.Plan{})
 }
 
-// preallocateTarget is the shared lease -> claim -> optional Pod sequence.
+// preallocateTarget is the shared lease -> claim -> optional Pod sequence. It
+// builds and validates the claim/Pod templates before reserving the pending
+// lease, then creates or adopts the ResourceClaim, persists its UID on the
+// lease, and optionally creates/adopts the Pod and binds its UID. Existing
+// same-name objects must match the expected template/allocations. On claim
+// creation failure it aborts the pending lease; on claim bind or Pod creation
+// failure it also deletes the unallocated exact claim (with a UID precondition).
+// After a Pod bind failure it returns the error without deleting the created
+// Pod or bound claim so recovery can reconcile them.
 func (p *Preallocator) preallocateTarget(ctx context.Context, req Request, target Target, duration, scheduledStart, scheduledEnd, hardEnd int64, createPod bool, source string, plan placement.Plan) (Result, error) {
 	// Validate target, selector, and Pod template before creating a lease.
 	if _, err := BuildResourceClaim(target); err != nil {
@@ -161,6 +171,13 @@ func (p *Preallocator) preallocateTarget(ctx context.Context, req Request, targe
 	if createdClaim.UID == "" {
 		return Result{}, fmt.Errorf("claim: ResourceClaim %s has no UID to bind", claimID)
 	}
+	// cleanupClaimAndLease removes only objects this call could have created or
+	// adopted: an already-allocated claim is left untouched because a device
+	// may already be prepared, a claim without a UID is never deleted because a
+	// UID-bound delete precondition is impossible, and otherwise the claim is
+	// deleted with its observed UID precondition before the pending lease is
+	// aborted. A failed claim delete is reported without aborting the lease;
+	// every cleanup failure is returned alongside the original error.
 	cleanupClaimAndLease := func() []string {
 		if createdClaim.Status.Allocation != nil {
 			return []string{"claim is already allocated; not deleting or aborting its lease"}
@@ -255,7 +272,9 @@ func podOptionsFor(req Request, duration int64) PodOptions {
 }
 
 // EnsurePod creates (or adopts) the Pod for a held preallocation at its
-// scheduled start and binds the actual Pod UID to the pending/active lease.
+// scheduled start and binds the actual Pod UID to the pending/active lease. It
+// requires the exact existing claim UID, validates the claim template and any
+// existing same-name Pod, and fails closed on identity or template mismatch.
 func (p *Preallocator) EnsurePod(ctx context.Context, req Request, target Target, claimUID string) (*corev1.Pod, admission.LeaseView, error) {
 	if p == nil || p.Admission == nil || p.Pods == nil || p.Claims == nil {
 		return nil, admission.LeaseView{}, errors.New("claim: admission, claim, and pod clients are required")

@@ -36,9 +36,10 @@ type ServerOptions struct {
 	// AllowNoMaxAge explicitly permits MaxAgeMillis=0 under RequireFreshness.
 	AllowNoMaxAge bool
 	// RequireFreshActivation opts into revalidating pending leases against the
-	// trusted card source at /activate time. It requires Cards and returns
-	// activation_rejected (409) on stale, future, declared-invalid, shortfall,
-	// or infeasible cards while leaving the pending lease unchanged.
+	// trusted card source and, when configured, exact device inventory at
+	// /activate time. It requires Cards and returns activation_rejected (409) on
+	// stale, future, declared-invalid, shortfall, infeasible, or device-mismatched
+	// cards while leaving the pending lease unchanged.
 	RequireFreshActivation bool
 	// RequireActivationWindow opts into rejecting /activate at/after the lease
 	// scheduled or hard end with 409 activation_window_elapsed while leaving
@@ -90,6 +91,10 @@ type ServerOptions struct {
 	Now func() int64
 }
 
+// validate rejects inconsistent options before the server starts or the store
+// is mutated; it includes TLS pairs, auth modes, strict flag combinations,
+// ownership manifest validation, checker policy, and non-negative maintenance
+// intervals/timeouts.
 func (o ServerOptions) validate() error {
 	if o.Store == nil {
 		return fmt.Errorf("admission: store is required")
@@ -157,6 +162,11 @@ func (o ServerOptions) readyTimeout() time.Duration {
 	return 2 * time.Second
 }
 
+// readiness reports whether the server can serve admission decisions. After
+// the initial maintenance pass it requires a bounded writable-journal probe,
+// healthy audit log when configured, a positive strict-freshness clock, and at
+// least one fresh card (and one fresh lease-owned card when ownership is
+// enforced) from the trusted card source.
 func (o ServerOptions) readiness(ready bool) error {
 	if !ready {
 		return fmt.Errorf("admission: not ready")
@@ -269,6 +279,10 @@ func (o ServerOptions) recordAudit(event AuditEvent) {
 	}
 }
 
+// maintain runs one maintenance pass at now: optional idle reclaim emits
+// reclaim audit events, and optional retention compacts terminal leases whose
+// end precedes now-RetentionMillis while retaining request tombstones for the
+// same window. A held writer lock is reported as ErrWriterBusy to the caller.
 func (o ServerOptions) maintain(now int64) error {
 	if now < 0 {
 		return fmt.Errorf("admission: clock returned a negative timestamp")
@@ -308,6 +322,9 @@ func (o ServerOptions) maintain(now int64) error {
 	return nil
 }
 
+// runReclaimLoop ticks maintenance at opts.Interval until ctx is cancelled.
+// Transient ErrWriterBusy lock contention skips the tick and keeps serving;
+// any other maintenance error is sent once on errCh and ends the loop.
 func runReclaimLoop(ctx context.Context, opts ServerOptions, errCh chan<- error) {
 	ticker := time.NewTicker(opts.Interval)
 	defer ticker.Stop()
@@ -333,8 +350,12 @@ func runReclaimLoop(ctx context.Context, opts ServerOptions, errCh chan<- error)
 }
 
 // Run serves the admission API until ctx is cancelled or the server or reclaim
-// loop fails. It performs an initial reclaim and optional compaction before
-// listening. It returns nil after a graceful context-driven shutdown.
+// loop fails. It validates options, applies OperationTimeout, persists strict
+// evidence only when RequireTerminalEvidence is true (false never downgrades a
+// journal that already requires it), checks writability, runs an initial
+// reclaim/compaction pass before listening, and then serves HTTP (optionally
+// TLS/mTLS) alongside the reclaim loop. It returns nil after a graceful
+// context-driven shutdown.
 func Run(ctx context.Context, opts ServerOptions) error {
 	if opts.Addr == "" {
 		opts.Addr = ":8080"
