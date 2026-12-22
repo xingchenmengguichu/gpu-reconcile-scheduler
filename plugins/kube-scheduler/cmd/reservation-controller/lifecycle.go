@@ -12,9 +12,9 @@ import (
 
 const defaultPodStartTimeoutMillis = 120_000
 
-// reconcileRuntimeLifecycle advances held/starting/active/cancelling bookings
-// against observed Pod and admission lease state. It never releases an active
-// lease until admission reports a terminal state.
+// reconcileRuntimeLifecycle advances held/starting/resetting/active/cancelling
+// bookings against observed Pod and admission lease state. It never releases
+// an active lease until admission reports a terminal state.
 func (c *Controller) reconcileRuntimeLifecycle(ctx context.Context, q *reservation.Queue, client AdmissionClient, nowMillis int64) (int, []reservation.Event, error) {
 	leases, err := client.StatusLeases(ctx)
 	if err != nil {
@@ -42,6 +42,12 @@ func (c *Controller) reconcileRuntimeLifecycle(ctx context.Context, q *reservati
 		case "held", "starting":
 			n, evs, err := c.reconcileStartingBooking(ctx, q, client, b, byID[b.LeaseID], nowMillis, timeout)
 			activations += n
+			events = append(events, evs...)
+			if err != nil {
+				return activations, events, err
+			}
+		case "resetting":
+			evs, err := c.resetPreActivationHold(ctx, q, client, b, byID[b.LeaseID], nowMillis, "reset_retry")
 			events = append(events, evs...)
 			if err != nil {
 				return activations, events, err
@@ -369,6 +375,15 @@ func (c *Controller) resetPreActivationHold(ctx context.Context, q *reservation.
 		}
 		if err := c.Runtime.DeleteClaim(ctx, booking); err != nil {
 			return nil, err
+		}
+		if booking.State != "resetting" {
+			// Persist the reset marker before unreserving the pending lease so
+			// a crash or queue-save failure after Unreserve cannot leave a
+			// held/starting booking next to a terminal lease, which terminal
+			// sync would otherwise cancel and drop the request for.
+			if _, err := q.SetStateSafe(booking.RequestID, "resetting"); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if lease.ID != "" && lease.State == model.LeasePending {
