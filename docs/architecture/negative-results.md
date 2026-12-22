@@ -7,6 +7,19 @@
 > same space as positive claims. Each entry links the full page and the test
 > that keeps the result from drifting.
 
+## Current snapshot (2026-12-22)
+
+- **Ledger:** 43 active entries. They cover pre-registered experiment negatives
+  (dense, noise, fairness, hold-safe, lifecycle, binding freshness, and related
+  sweeps), contract-model/refinement/closure boundary rows, and
+  controller/admission/restart/fault-matrix limits.
+- **Newest rows:** `contract-refinement-v4`, `contract-model-v7`,
+  `contract-closure-matrix`, `two-phase-local-flow`, and
+  `controller-reset-faults`; all are bounded/local/synthetic checks.
+- **Rule:** a negative result is not a defect to hide and is not upgraded into
+  a positive claim. It stays in this ledger until new evidence changes the
+  result; every row keeps its full page link and drift-pinning test.
+
 | Area | Negative or bounded result | Full page | Pinned by |
 |---|---|---|---|
 | Dense sensitivity | The pre-registered H1a floor (24/27) was not met; packing differences are small and directionally mixed | [dense-sensitivity](../../evidence/dense-sensitivity.md) | `TestFrozenCriteria` in the experiment |
@@ -51,7 +64,18 @@
 | Contract refinement v3 | Fixed exported-API traces only (contract rows and legacy controls; row counts are in the evidence page); no exhaustive refinement relation, state-space traversal, production model checking, real Kubernetes/kubelet/GPU/etcd, or OS power-loss proof | [contract-refinement-v3](../../evidence/contract-refinement-v3.md) | `TestFrozenContractRefinementV3Artifact` and `TestContractRefinementV3Matrix` |
 | Contract refinement v4 | Nine fixed exported-API traces only (5 contract, 4 legacy/entry-clock controls); temporary files and in-process HTTP recording; no exhaustive refinement relation, state-space traversal, production model checking, or real Kubernetes/kubelet/GPU/CDI/cluster | [contract-refinement-v4](../../evidence/contract-refinement-v4.md) | `TestFrozenContractRefinementV4Artifact` and `TestContractRefinementV4MatrixAndNegativeControls` |
 | Two-phase local flow adapter | Library plus opt-in local flow adapter/CLI only; in-memory directory/lease state and a temporary snapshot file; no deployed controller, real Eviction API/TOCTOU, kubelet, or cluster; default flow transcript unchanged | [two-phase-local-flow](../../evidence/two-phase-local-flow.md) | `TestRunDeterministicClosure` and `TestRunWithOptionsTwoPhaseEvictionOptIn` |
-| Process kill/restart and reservation fault tests | OS process kill/restart covers admission HTTP/file journal recovery on one host only (not controller-process restart, HA, multi-host failover, or power-loss filesystem consistency); reservation reset identity/fault tests verify fail-closed UID/annotation checks, allocated-claim refusal, bounded retry, UID-preconditioned deletes, and the persisted `resetting` state machine on fakes/local flows, not real kubelet/claim transactions; the reset fault matrix is local loopback/file/fake-runtime evidence only | [admission-restart](../../evidence/admission-restart.md) | `TestAdmissionProcessRestart`; `reset_identity_test.go`; `reset_fault_test.go`; `TestControllerResetFaultMatrix` tests |
+| Process kill/restart and reservation fault tests | Single-host local evidence only; see the boundary bullets below | [admission-restart](../../evidence/admission-restart.md) | `TestAdmissionProcessRestart`; `reset_identity_test.go`; `reset_fault_test.go`; `TestControllerResetFaultMatrix` tests |
+
+**Process kill/restart and reservation fault-test boundaries.**
+
+- OS process kill/restart covers admission HTTP/file journal recovery on one
+  host only — not controller-process restart, HA, multi-host failover, or
+  power-loss filesystem consistency.
+- Reservation reset identity/fault tests verify fail-closed UID/annotation
+  checks, allocated-claim refusal, bounded retry, UID-preconditioned deletes,
+  and the persisted `resetting` state machine on fakes/local flows, not real
+  kubelet/claim transactions.
+- The reset fault matrix is local loopback/file/fake-runtime evidence only.
 
 ## Why this page exists
 

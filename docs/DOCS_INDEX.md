@@ -47,6 +47,7 @@
 
 - [`docs/architecture/assessment-2026-12.md`](architecture/assessment-2026-12.md)
 - [`docs/architecture/contribution-and-closure.md`](architecture/contribution-and-closure.md)
+- [`docs/architecture/design-implementation-and-evidence.md`](architecture/design-implementation-and-evidence.md)
 - [`docs/architecture/design-interrogation-2026-12.md`](architecture/design-interrogation-2026-12.md)
 - [`docs/architecture/design-review.md`](architecture/design-review.md)
 - [`docs/architecture/device-enforcement.md`](architecture/device-enforcement.md)
@@ -65,6 +66,7 @@
 - [`docs/architecture/repository-layout.md`](architecture/repository-layout.md)
 - [`docs/architecture/requirements-traceability.md`](architecture/requirements-traceability.md)
 - [`docs/architecture/thesis-alignment-2026-12.md`](architecture/thesis-alignment-2026-12.md)
+- [`docs/architecture/thesis-completeness-and-interrogation-2026-12.md`](architecture/thesis-completeness-and-interrogation-2026-12.md)
 
 ### docs/comparisons
 
