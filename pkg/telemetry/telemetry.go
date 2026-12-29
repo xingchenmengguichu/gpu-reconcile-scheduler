@@ -9,7 +9,6 @@
 package telemetry
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -20,6 +19,7 @@ import (
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/metrics"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/strictjson"
 )
 
 const maxSnapshotBytes = 16 << 20
@@ -93,16 +93,7 @@ func ParseSnapshot(data []byte, nowMillis, maxAgeMillis int64) ([]model.Card, Sn
 	if len(data) > maxSnapshotBytes {
 		return nil, snapshot, fmt.Errorf("telemetry: snapshot exceeds %d bytes", maxSnapshotBytes)
 	}
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&snapshot); err != nil {
-		return nil, snapshot, fmt.Errorf("telemetry: %w", err)
-	}
-	var extra any
-	if err := decoder.Decode(&extra); err != io.EOF {
-		if err == nil {
-			return nil, snapshot, fmt.Errorf("telemetry: snapshot must contain one JSON object")
-		}
+	if err := strictjson.Decode(data, &snapshot); err != nil {
 		return nil, snapshot, fmt.Errorf("telemetry: %w", err)
 	}
 	if len(snapshot.Cards) == 0 {
