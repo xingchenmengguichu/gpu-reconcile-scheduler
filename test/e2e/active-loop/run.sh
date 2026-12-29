@@ -707,6 +707,12 @@ refresh_observer_port_forward() {
   wait_http "http://127.0.0.1:$observer_port/healthz" "observer port-forward"
 }
 
+refresh_extender_port_forward() {
+  start_port_forward gpu-reconcile-scheduler 8080 extender-port-forward.log
+  extender_port="$PF_PORT"
+  wait_http "http://127.0.0.1:$extender_port/healthz" "extender port-forward"
+}
+
 write_release_snapshot() {
   local used_slices="$1" measured_used_slices="$2" free_mib="$3" used_mib="$4"
   local snapshot_now_ms
@@ -1496,6 +1502,7 @@ for deployment in lease-aware-extender lease-gate-controller observer; do
   kubectl -n "$NAMESPACE" rollout restart "deployment/${deployment}" >/dev/null
   kubectl -n "$NAMESPACE" rollout status "deployment/${deployment}" --timeout=180s >/dev/null
 done
+refresh_extender_port_forward
 refresh_observer_port_forward
 cat >"$tmp/filter-outage.json" <<EOF
 {
