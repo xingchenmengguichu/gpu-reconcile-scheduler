@@ -2,7 +2,9 @@
 
 > Status: V1 protocol pre-registered 2026-12-28; V2 touch amendment registered
 > 2026-12-28 before the touch probes; cluster startup-failure criteria
-> registered 2026-12-29 before the cluster run. V1 `collect` (finished 15:04Z)
+> registered 2026-12-29 before the cluster run; named-caller and
+> bind-before-activate lease amendment registered 2026-12-29 before the
+> cluster run. V1 `collect` (finished 15:04Z)
 > and the touched-page platform probes (15:45Z and 15:47Z) ran on 2026-12-28;
 > results are in [RESULTS.md](RESULTS.md). Windows/WDDM and WSL2 both still
 > overcommitted memory after page commit, so the claim-grade failure experiment
@@ -15,8 +17,11 @@
 > (`--require-actual-failure`), and the `actual_failure_observed` criterion;
 > it was registered before the two touch probes. The cluster startup-failure
 > criteria and the cluster `--require-actual-failure` exit gate were registered
-> on 2026-12-29 before any cluster run. A change to a phase after that phase
-> has data is a new pre-registration.
+> on 2026-12-29 before any cluster run. The lease amendment registered on
+> 2026-12-29 before the cluster run adds named owner/observer callers and a
+> bind-before-activate Pod scheduling-gate flow to the lease phase; it changes
+> no hypothesis, grid, margin, metric definition, or criterion. A change to a
+> phase after that phase has data is a new pre-registration.
 
 ## Question
 
@@ -41,12 +46,16 @@ On one physical 8 GiB NVIDIA GPU with time-slicing and no memory isolation:
   kube-scheduler, which sees only declared `nvidia.com/gpu` capacity on this
   node and ignores memory annotations. It does not change production defaults.
 - The evidence-gated lease arm exercises the shipped admission HTTP service
-  active path and its release-evidence enforcement with a test caller as
-  observer. The timer-only baseline runs the experiment-only
+  active path with `-auth-config` named callers: a non-observer owner and an
+  `evidence_observer` observer. It checks release-evidence enforcement with
+  the observer as the authenticated evidence caller and the owner forbidden to
+  submit terminal evidence. The timer-only baseline runs the experiment-only
   `timer-baseline` program in this directory, which links the production
-  admission and lease packages with terminal evidence disabled. It does not
-  change production defaults and does not claim production lease-controller or
-  DRA-driver integration.
+  admission and lease packages with terminal evidence disabled. The existing
+  `timer-baseline` image has no `-auth-config` flag, so its arm uses the
+  open compatibility path without Bearer auth. Neither arm changes production
+  defaults, and neither arm claims production lease-controller or DRA-driver
+  integration.
 - Windows WDDM and WSL2 can overcommit GPU memory, even after pages are
   written. The host tests on 2026-12-28 still succeeded from the allocator
   while measured free memory was below the request. The collect phase records
@@ -116,6 +125,51 @@ when no declared-only Pod fails with CUDA error code 2 at a measured-shortfall
 cell, and `--require-actual-failure` turns that case into exit 4 (platform
 invalid) instead of exit 3. Run the cluster phase only after this canary passes
 and pass `--require-actual-failure` for a claim-grade run.
+
+## Amendment 2026-12-29: named callers and bind-before-activate lease flow
+
+Registered 2026-12-29 before any cluster or lease trial. This amendment does
+not change hypotheses, grids, margins, metric definitions, or criteria. It
+states the authenticated active-path setup and the Pod-identity ordering that
+the cluster lease phase uses.
+
+- The evidence-gated admission Deployment gets a Namespace-local Secret
+  `admission-callers` with key `callers.json`, mounted read-only at
+  `/etc/gpu-reconcile/auth/callers.json` and passed as `-auth-config`. The file
+  defines two callers with fresh per-run random tokens: `owner` (non-observer)
+  and `observer` (`evidence_observer: true`). The harness sends
+  `Authorization: Bearer <token>` on admission requests, uses the owner token
+  for create/bind/activate/heartbeat/reuse probes, and uses the observer token
+  for terminal evidence and duplicate/replay checks. Tokens are never logged
+  or written to raw rows, summaries, or metadata.
+- No active lease is created with an empty Pod UID. Each lease trial sends
+  `POST /reserve` to create a pending lease, creates the Pod with scheduling
+  gate `gpu-reconcile/lease-bound` so the API server assigns a real UID without
+  scheduling it, `POST /bind`s that real Pod UID to the pending lease, sends
+  `POST /activate` while measured memory is still free, and then patches the
+  Pod to remove the scheduling gate so it can allocate. The harness rejects a
+  Pod scheduled before activation, a missing gate, or a lease response whose
+  Pod UID differs from the real Pod UID. Heartbeats keep the pending lease
+  alive through Pod creation and binding.
+- For the evidence-gated arm, the owner's attempt to complete with full
+  terminal evidence must return 403 and must not release capacity. Missing and
+  partial observer evidence must return 409; the observer then completes with
+  `pod_gone=true`, `device_released=true`, a matching non-empty `pod_uid`, and
+  a non-future timestamp, and the server records `observed_by=observer`. The
+  harness records `owner_evidence_status`, `owner_evidence_blocked`,
+  `complete_evidence_status`, `evidence_pod_uid_matched`, `observed_by`,
+  `pod_uid_bound`, `activated_before_allocation`, and the reserve/bind/
+  activate/gate timestamps in `lease_trials.csv`. These are supporting
+  validity fields for the existing metrics, not new hypotheses or metrics.
+- The timer-only baseline image supports `-addr`, `-journal`,
+  `-telemetry-snapshot`, `-margin-mib`, `-max-age`, `-idle-after`, `-interval`,
+  and `-operation-timeout`; it has no `-auth-config` flag. The timer arm
+  therefore keeps the open compatibility path with no Bearer headers and no
+  named-caller/evidence-observer check. It uses the same reserve, scheduling
+  gate, real-UID bind, activation, gate release, and heartbeat flow. It also
+  does not revalidate activation freshness (the active `serve` path does).
+  These are the only unavoidable arm differences; the paired timer and
+  evidence behavior under test is unchanged.
 
 ## Fixed protocol
 
@@ -284,8 +338,8 @@ estimate.
 
 | Arm | Admission configuration |
 |---|---|
-| `timer_only` | Experiment-only `timer-baseline` image; it links the production admission and lease packages with `RequireTerminalEvidence=false` and timer reclaim active. Flags: `-margin-mib=512`, `-max-age=10m`, `-idle-after=3s`, `-interval=1s` |
-| `evidence_gated` | Production `serve` active path with `-require-terminal-evidence`, `-margin-mib=512`, `-max-age=10m`, `-idle-after=3s`, `-interval=1s` |
+| `timer_only` | Experiment-only `timer-baseline` image; it links the production admission and lease packages with `RequireTerminalEvidence=false` and timer reclaim active. Flags: `-margin-mib=512`, `-max-age=10m`, `-idle-after=3s`, `-interval=1s`; open compatibility path (the image has no `-auth-config` flag) |
+| `evidence_gated` | Production `serve` active path with `-require-terminal-evidence`, `-auth-config=/etc/gpu-reconcile/auth/callers.json` (named `owner` and `observer` callers from a Secret; observer has `evidence_observer: true`), `-margin-mib=512`, `-max-age=10m`, `-idle-after=3s`, `-interval=1s` |
 
 Both arms receive the same telemetry snapshot: one card with
 `declared_free_mib = memory.total`, idle measured free and used values captured
@@ -313,9 +367,13 @@ Definitions used by the harness:
 Each randomized paired trial runs one arm for one repeat:
 
 - Require the arm's admission service to have zero live leases.
-- Create an active lease through `POST /admit` for 4096 MiB on the single card.
-  Create the Pod, bind its UID with `POST /bind`, and send heartbeats while the
-  Pod is starting.
+- Create a pending lease through `POST /reserve` for 4096 MiB on the single
+  card. Create the Pod with scheduling gate `gpu-reconcile/lease-bound`, read
+  its real Pod UID while it is still unscheduled, bind that UID with
+  `POST /bind`, and send `POST /activate` while measured device memory is still
+  free. Then patch the Pod to remove the scheduling gate and send heartbeats
+  while the Pod is starting. The harness fails if the Pod is scheduled before
+  activation, the gate is missing, or the bound Pod UID does not match.
 - Wait for the probe log line `ALLOCATED` and verify that `nvidia-smi` shows the
   held allocation. Send one final heartbeat, then stop heartbeating and issue
   `kubectl delete pod --grace-period=25 --wait=false`.
@@ -324,25 +382,29 @@ Each randomized paired trial runs one arm for one repeat:
   The timer arm is expected to have expired the lease because `idle-after` is
   3 seconds and the container still holds memory for 10 seconds.
 - For the evidence-gated arm, send `/complete` without evidence and `/complete`
-  with partial evidence (`pod_gone=true`, `device_released=false`). Both must
-  be rejected and must not release capacity.
+  with partial evidence (`pod_gone=true`, `device_released=false`) using the
+  observer token. Both must be rejected and must not release capacity. Also
+  send `/complete` with full evidence as the owner; it must return 403 and must
+  not release capacity.
 - Submit a second `/admit` for 4096 MiB as the reuse probe. In the timer arm it
   must be admitted prematurely; the harness cleans that probe up. In the
   evidence-gated arm it must be rejected because the first lease still holds
   capacity.
 - Wait for both `PodGone` and `DeviceReleased` observations. In the
-  evidence-gated arm, only then send `/complete` with `pod_gone=true`,
-  `device_released=true`, and the observation timestamp. The timer arm never
-  sends release evidence.
-- Replay the evidence-gated completion with the same request ID (must replay
-  without a new revision), then submit `/complete` with a new request ID (must
-  be rejected as a terminal transition). Check the journal revision before and
-  after the duplicate attempt.
+  evidence-gated arm, only then send `/complete` as the observer with
+  `pod_gone=true`, `device_released=true`, matching non-empty `pod_uid`, and
+  the observation timestamp; the server records `observed_by=observer`. The
+  timer arm never sends release evidence.
+- Replay the evidence-gated completion with the same request ID and evidence
+  (must replay without a new revision), then submit `/complete` with a new
+  request ID (must be rejected as a terminal transition). Check the journal
+  revision before and after the duplicate attempt.
 - After release, reserve 4096 MiB twice through `/reserve`: the first must
   succeed and the second must be rejected, proving capacity was returned once.
   Unreserve the pending probe.
 
-The harness is the independent observer and evidence caller; it does not use a
+The harness is the independent observer and evidence caller (authenticated as
+the named `observer` caller for the evidence-gated arm); it does not use a
 lease-controller image. This tests the admission service's evidence gate and
 capacity accounting directly.
 
@@ -426,12 +488,25 @@ The harness never turns a missing prerequisite into a pass:
 | `raw_measurements.csv` | One row per physical trial plus two failure-probe rows; schema `RAW_COLUMNS` in `single_node.py` |
 | `decisions.csv` | Derived declared-only rows and gate rows per margin |
 | `summary.json` | Validity, aggregates, cells, and named criteria |
-| `metadata.json` | Platform, GPU model/driver, grid, timestamps, status |
+| `metadata.json` | Platform, GPU model/driver, grid, expected counts, timestamps, status, and provenance |
+
+Metadata `provenance` in both collect and cluster runs contains exactly
+`git_commit`, `tracked_tree` (`clean` or `dirty`), and `scripts`, which maps
+relative paths of the harness, `single_node.py`, and the preflight/runner/smoke
+scripts to their SHA-256 digests. Grid metadata `margins_mib` and `expected.decision_rows` are generated
+from the same ordered, deduplicated margin list that `derive_decision_rows` and
+`summarize_collect` use, so future runs cannot record margins or expected row
+counts that differ from the written decisions and summary.
 
 `cluster` writes `cluster_gate_trials.csv`, `cluster_gate_summary.json`,
 `lease_trials.csv`, `lease_summary.json`, `summary.json`, and `metadata.json`
-in its output directory. Raw rows contain logical identifiers only; node
-names, Pod UIDs, tokens, and GPU UUIDs are not written.
+in its output directory. `lease_trials.csv` keeps all existing columns and
+appends supporting strict-flow columns (`lease_reserved_ms`, `lease_bound_ms`,
+`lease_activated_ms`, `scheduling_gate_released_ms`, `pod_uid_bound`,
+`activated_before_allocation`, `complete_evidence_status`,
+`owner_evidence_status`, `owner_evidence_blocked`,
+`evidence_pod_uid_matched`, `observed_by`). Raw rows contain logical
+identifiers only; node names, Pod UIDs, tokens, and GPU UUIDs are not written.
 
 `summarize` recomputes `summary.json` from an existing raw CSV without touching
 the GPU:

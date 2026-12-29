@@ -128,7 +128,7 @@ func TestActiveHandlerObservedByIsServerOwned(t *testing.T) {
 	}
 }
 
-func TestActiveHandlerEvidenceObserverRestrictedToComplete(t *testing.T) {
+func TestActiveHandlerEvidenceObserverRestrictedToTerminalRoutes(t *testing.T) {
 	now := int64(1500)
 	handler, store := newActiveObserverHandler(t, &now)
 	rec := doJSON(t, handler.Mux(), http.MethodPost, "/admit", AdmitRequest{
@@ -199,5 +199,31 @@ func TestActiveHandlerEvidenceObserverRestrictedToComplete(t *testing.T) {
 	}, "observer-token")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("observer complete with evidence = %d %s", rec.Code, rec.Body.String())
+	}
+
+	rec = doJSON(t, handler.Mux(), http.MethodPost, "/reserve", AdmitRequest{
+		Pod:    protocol.Pod{ID: "pod-observer-abort", Slices: 1, MemoryMiB: 1024},
+		CardID: "card-a", Node: "node-a", RequestID: "reserve-observer-abort",
+	}, "owner-token")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("owner reserve for abort = %d %s", rec.Code, rec.Body.String())
+	}
+	var reserved LeaseResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &reserved); err != nil {
+		t.Fatal(err)
+	}
+	rec = doJSON(t, handler.Mux(), http.MethodPost, "/bind", BindRequest{
+		LeaseID: reserved.Lease.ID, PodUID: "pod-uid-observer-abort", RequestID: "bind-observer-abort",
+	}, "owner-token")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("owner bind for abort = %d %s", rec.Code, rec.Body.String())
+	}
+	abortEvidence := activeCompleteEvidence(reserved.Lease.ID, "pod-uid-observer-abort", "card-a", "node-a", 1500)
+	rec = doJSON(t, handler.Mux(), http.MethodPost, "/abort", LeaseIDRequest{
+		LeaseID: reserved.Lease.ID, RequestID: "abort-observer-evidence",
+		TerminalEvidence: &abortEvidence,
+	}, "observer-token")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("observer abort with evidence = %d %s", rec.Code, rec.Body.String())
 	}
 }

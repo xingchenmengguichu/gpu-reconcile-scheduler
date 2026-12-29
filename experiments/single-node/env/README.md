@@ -11,7 +11,9 @@ no skip-as-pass path.
 | File | Purpose |
 |---|---|
 | [preflight.sh](preflight.sh) | Read-only prerequisite checks. Prints `PASS`, `FAIL`, `WARN`, and `INFO` lines; exits 0 only when no check failed |
-| [test_preflight.sh](test_preflight.sh) | Pure shell self-test with fake `uname`, `nvidia-smi`, `kubectl`, `k3s`, Docker, and NVIDIA runtime commands. Needs no GPU and no cluster |
+| [test_preflight.sh](test_preflight.sh) | Pure shell self-test with fake `uname`, `nvidia-smi`, `kubectl`, `k3s`, Docker, NVIDIA runtime, and `ldconfig` commands. Needs no GPU and no cluster |
+| [run_native_linux.sh](run_native_linux.sh) | Claim-grade native-Linux stage runner: fails closed on a dirty tracked tree, records provenance, and runs preflight, touch canary, k3s GPU smoke, collect, and cluster in fixed order |
+| [test_run_native_linux.sh](test_run_native_linux.sh) | Pure shell self-test with fake preflight, harness, smoke, and git commands. Needs no GPU and no cluster |
 
 ## Preconditions
 
@@ -29,8 +31,9 @@ against a WSL2 node.
 | Device plugin | At least one Pod whose container image contains `k8s-device-plugin` is Running | `kubectl get pods -A -o wide`; `kubectl get pods -A -o jsonpath='{range .items[*]}{range .spec.containers[*]}{.image}{"\n"}{end}{end}' \| grep k8s-device-plugin` |
 | Time-slicing | Node allocatable `nvidia.com/gpu` is at least 4 | `kubectl get node <node> -o jsonpath='{.status.allocatable["nvidia.com/gpu"]}'` |
 | Idle node | No Pending or Running Pod outside `kube-system` requests or limits `nvidia.com/gpu` | `kubectl get pods -A`; preflight inspects the Pod JSON |
-| NVIDIA driver | `nvidia-smi` query for GPU index 0 returns a name, numeric memory values, and a driver version | `nvidia-smi --query-gpu=index,name,memory.total,memory.used,memory.free,driver_version --format=csv,noheader,nounits` |
+| NVIDIA driver | `nvidia-smi` query for GPU index 0 returns a name, numeric memory values, and a driver version; `libcuda.so.1` is readable (via `ldconfig -p`, a standard driver path, or `CUDA_DRIVER_LIBRARY`) | `nvidia-smi --query-gpu=index,name,memory.total,memory.used,memory.free,driver_version --format=csv,noheader,nounits`; `ldconfig -p \| grep libcuda.so.1` |
 | GPU capacity | Idle free memory at least 5120 MiB | `python3 experiments/single-node/harness.py plan` reports `cluster_gate.minimum_idle_free_mib` |
+| k3s containerd | Image build path needs `k3s ctr -n k8s.io images ls -q` to succeed so experiment images can be imported | `k3s ctr -n k8s.io images ls -q` |
 | Container runtime | `nvidia-container-runtime`, `nvidia-container-cli`, or `nvidia-ctk` exists; k3s or containerd config contains an NVIDIA runtime entry | `command -v nvidia-container-runtime nvidia-container-cli nvidia-ctk`; `grep -E 'nvidia-container-runtime\|runtimes\.nvidia\|nvidia-container-runtime-hook' /var/lib/rancher/k3s/agent/etc/containerd/config.toml /var/lib/rancher/k3s/agent/etc/containerd/config.toml.tmpl 2>/dev/null` |
 | Docker | Required only when building images. With `SKIP_IMAGE_BUILD=1`, `GPU_RECONCILE_BIN` must be executable and images must already be loaded | `docker version --format '{{.Server.Version}}'` |
 | Images | The kube-scheduler, CUDA probe base, distroless baseline, and Go build images are pullable or preloaded | See [the protocol](../README.md) and the Dockerfiles beside it |
@@ -55,6 +58,7 @@ baseline activity before the run.
 | `GPU_RECONCILE_BIN` | unset | Executable telemetry binary required by `SKIP_IMAGE_BUILD=1` |
 | `PYTHON_BIN` | `python3` | Python 3 interpreter used for JSON parsing and version check |
 | `CONTAINERD_CONFIG_PATH` | unset | Explicit k3s or containerd config file to inspect when the defaults are unreadable or live elsewhere |
+| `CUDA_DRIVER_LIBRARY` | unset | Explicit readable path to `libcuda.so.1`; required only when `ldconfig -p` and the standard paths do not find it |
 | `REQUIRE_NATIVE_LINUX` | `0` | Set to `1` to fail on WSL2 instead of only warning; use when an out-of-memory prevention claim is required |
 
 ## Checks and commands
@@ -67,9 +71,26 @@ bash experiments/single-node/env/test_preflight.sh
 `preflight.sh` exits 0 only when every required check passes and exits 1 when
 any check fails. Run the self-test on a workstation without a GPU or cluster.
 The script only executes read-only queries: `uname`, `command -v`, version
-commands, `nvidia-smi --query-*`, `kubectl get`, `grep` on config files, and
-Python JSON parsing. It does not write files, install packages, start or
-restart services, or apply or delete Kubernetes objects.
+commands, `nvidia-smi --query-*`, `kubectl get`, `k3s ctr ... images ls -q`,
+`ldconfig -p`, `grep` on config files, and Python JSON parsing. It does not
+write files, install packages, start or restart services, or apply or delete
+Kubernetes objects.
+
+## Native runner provenance and fail-closed checks
+
+`run_native_linux.sh` requires a tracked, clean repository (`git rev-parse
+HEAD` succeeds and `git status --porcelain --untracked-files=no` is empty)
+before it creates the output root or runs any stage. Untracked output
+directories are ignored. A dirty or unreadable tracked tree exits 1 with no
+output directory and no manifest. The runner records provenance in both
+`environment.json` and `manifest.json` with fields `git_commit`, `tracked_tree`
+(`clean` for a completed claim-grade run), and `scripts`, mapping relative
+paths of `harness.py`, `single_node.py`, `preflight.sh`, `run_native_linux.sh`,
+and `experiments/k3s-gpu-smoke/run.sh` to their SHA-256 digests. The harness
+writes the same provenance fields in `metadata.json` for collect and cluster
+runs. Stage order and exit-code propagation are unchanged: preflight, touch
+canary, k3s GPU smoke, collect, cluster, then manifest and checksum
+verification.
 
 ## WSL2, WDDM, and the canary gate
 

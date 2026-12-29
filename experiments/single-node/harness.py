@@ -20,6 +20,7 @@ import argparse
 import csv
 import ctypes
 import datetime
+import hashlib
 import json
 import os
 import platform
@@ -42,6 +43,224 @@ import single_node as protocol
 
 class HarnessError(RuntimeError):
     """An explicit precondition, measurement, or protocol failure."""
+
+
+OWNER_CALLER_NAME = "owner"
+OBSERVER_CALLER_NAME = "observer"
+ADMISSION_CALLERS_SECRET = "admission-callers"
+ADMISSION_CALLERS_KEY = "callers.json"
+ADMISSION_CALLERS_MOUNT = "/etc/gpu-reconcile/auth"
+PROVENANCE_SCRIPT_FILES: Tuple[str, ...] = (
+    "experiments/single-node/harness.py",
+    "experiments/single-node/single_node.py",
+    "experiments/single-node/env/run_native_linux.sh",
+    "experiments/single-node/env/preflight.sh",
+    "experiments/k3s-gpu-smoke/run.sh",
+)
+
+
+def sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        for chunk in iter(lambda: handle.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _git_output(root: Path, arguments: Sequence[str]) -> Optional[str]:
+    try:
+        completed = subprocess.run(
+            ["git", "-C", str(root)] + list(arguments),
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            capture_output=True,
+            timeout=20,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    if completed.returncode != 0:
+        return None
+    return completed.stdout
+
+
+def build_provenance(
+    root: Optional[Path] = None,
+    script_files: Optional[Sequence[str]] = None,
+) -> Dict[str, Any]:
+    """Return metadata provenance with exact fields git_commit, tracked_tree, scripts."""
+    repository = root if root is not None else Path(__file__).resolve().parents[2]
+    commit = (_git_output(repository, ["rev-parse", "HEAD"]) or "").strip()
+    if not commit:
+        commit = "unavailable"
+    status = _git_output(repository, ["status", "--porcelain", "--untracked-files=no"])
+    if status is None or status.strip():
+        tracked_tree = "dirty"
+    else:
+        tracked_tree = "clean"
+    if commit == "unavailable":
+        tracked_tree = "dirty"
+    relative_paths = list(PROVENANCE_SCRIPT_FILES if script_files is None else script_files)
+    scripts: Dict[str, str] = {}
+    for relative_path in relative_paths:
+        normalized = relative_path.replace("\\", "/")
+        path = repository / normalized
+        scripts[normalized] = sha256_file(path) if path.is_file() else "missing"
+    return {
+        "git_commit": commit,
+        "tracked_tree": tracked_tree,
+        "scripts": scripts,
+    }
+
+
+def build_callers_config(owner_token: str, observer_token: str) -> Dict[str, Any]:
+    """Build the strict -auth-config JSON for the named owner and observer callers."""
+    if not owner_token or not observer_token:
+        raise HarnessError("owner and observer tokens are required")
+    if owner_token == observer_token:
+        raise HarnessError("owner and observer tokens must be distinct")
+    return {
+        "callers": [
+            {"name": OWNER_CALLER_NAME, "token": owner_token},
+            {
+                "name": OBSERVER_CALLER_NAME,
+                "token": observer_token,
+                "evidence_observer": True,
+            },
+        ]
+    }
+
+
+def authorization_headers(token: Optional[str]) -> Dict[str, str]:
+    if not token:
+        return {}
+    return {"Authorization": "Bearer %s" % token}
+
+
+def request_headers(
+    token: Optional[str],
+    payload: Optional[Dict[str, Any]] = None,
+) -> Dict[str, str]:
+    headers = authorization_headers(token)
+    if payload is not None:
+        headers["Content-Type"] = "application/json"
+    return headers
+
+
+def build_reuse_admit_payload(
+    pod_name: str,
+    card_id: str,
+    node: str,
+    memory_mib: int,
+) -> Tuple[Dict[str, Any], str]:
+    """Build the post-release reuse probe with a non-empty active Pod UID."""
+    reuse_pod_uid = "%s-reuse-uid" % pod_name
+    payload = {
+        "pod": {
+            "id": "%s-reuse" % pod_name,
+            "pod_uid": reuse_pod_uid,
+            "slices": 1,
+            "memory_mib": memory_mib,
+            "deadline_ms": 0,
+            "tenant": "experiment",
+            "sensitive": False,
+        },
+        "card_id": card_id,
+        "node": node,
+        "request_id": "reuse-%s" % pod_name,
+    }
+    return payload, reuse_pod_uid
+
+
+def build_terminal_evidence(
+    *,
+    pod_gone: bool,
+    device_released: bool,
+    observed_at_millis: int,
+    pod_uid: str = "",
+    lease_id: str = "",
+    card_id: str = "",
+    node: str = "",
+    observed_by: str = "",
+) -> Dict[str, Any]:
+    """Build a terminal evidence payload; observed_by is left for the server."""
+    if observed_at_millis < 0:
+        raise HarnessError("observed_at_millis must be >= 0")
+    evidence: Dict[str, Any] = {
+        "pod_gone": bool(pod_gone),
+        "device_released": bool(device_released),
+        "observed_at_millis": int(observed_at_millis),
+    }
+    for key, value in (
+        ("pod_uid", pod_uid),
+        ("lease_id", lease_id),
+        ("card_id", card_id),
+        ("node", node),
+        ("observed_by", observed_by),
+    ):
+        if value:
+            evidence[key] = value
+    return evidence
+
+
+def admission_callers_secret_manifest(namespace: str, config: Dict[str, Any]) -> str:
+    """Render the Namespace-local Secret holding callers.json for -auth-config."""
+    callers_json = json.dumps(config, indent=2, sort_keys=True)
+    indented = "\n".join("    " + line for line in callers_json.splitlines())
+    return """apiVersion: v1
+kind: Secret
+metadata:
+  name: %s
+  namespace: %s
+type: Opaque
+stringData:
+  %s: |
+%s
+""" % (ADMISSION_CALLERS_SECRET, namespace, ADMISSION_CALLERS_KEY, indented)
+
+
+def build_probe_pod_manifest(
+    name: str,
+    mib: int,
+    image: str,
+    *,
+    extra_args: Sequence[str] = (),
+    grace: Optional[int] = None,
+    custom_scheduler: bool = True,
+    scheduling_gate: Optional[str] = None,
+) -> str:
+    """Render the CUDA probe Pod manifest, optionally with a Kubernetes scheduling gate."""
+    args = ["--mib", str(mib)] + list(extra_args)
+    args_lines = "\n".join("            - %s" % json.dumps(item) for item in args)
+    grace_line = "      terminationGracePeriodSeconds: %d\n" % grace if grace is not None else ""
+    scheduler_line = "      schedulerName: gpu-reconcile-scheduler\n" if custom_scheduler else ""
+    gate_line = ""
+    if scheduling_gate:
+        gate_line = "      schedulingGates:\n        - name: %s\n" % json.dumps(scheduling_gate)
+    return """apiVersion: v1
+kind: Pod
+metadata:
+  name: %s
+  annotations:
+    gpu-reconcile/memory-mib: "%d"
+spec:
+%s%s%s      restartPolicy: Never
+      containers:
+        - name: probe
+          image: %s
+          imagePullPolicy: IfNotPresent
+          args:
+%s
+          resources:
+            requests:
+              nvidia.com/gpu: "1"
+            limits:
+              nvidia.com/gpu: "1"
+""" % (name, mib, grace_line, scheduler_line, gate_line, image, args_lines)
+
+
+def release_scheduling_gate_patch() -> str:
+    return json.dumps([{"op": "remove", "path": "/spec/schedulingGates"}])
 
 
 def now_ms() -> int:
@@ -703,7 +922,7 @@ def command_collect(args: argparse.Namespace) -> int:
     work_dir = Path(tempfile.mkdtemp(prefix="single-node-collect-"))
     hidden = args.hidden_mib if args.hidden_mib is not None else list(protocol.COLLECT_HIDDEN_MIB)
     requests = args.request_mib if args.request_mib is not None else list(protocol.COLLECT_REQUEST_MIB)
-    margins = args.margins if args.margins is not None else list(protocol.COLLECT_MARGINS_MIB)
+    margins = protocol.resolve_collect_margins(args.margins)
     grid = protocol.build_collect_grid(hidden, requests, args.repeats, args.seed)
     metadata: Dict[str, Any] = {
         "schema": "single-node-collect-metadata/v1",
@@ -729,11 +948,8 @@ def command_collect(args: argparse.Namespace) -> int:
             "require_native_linux": bool(getattr(args, "require_native_linux", False)),
         },
         "protocol": "v2-touch" if getattr(args, "touch", False) else "v1-allocate-only",
-        "expected": {
-            "grid_trials": len(grid),
-            "decision_rows": len(grid) * (1 + len(margins)),
-            "failure_probes": 2,
-        },
+        "expected": protocol.expected_collect_counts(len(grid), margins),
+        "provenance": build_provenance(),
         "status": "running",
     }
     rows: List[Dict[str, Any]] = []
@@ -834,7 +1050,7 @@ def command_summarize(args: argparse.Namespace) -> int:
         raw_rows = read_csv_file(input_path)
     except FileNotFoundError as error:
         raise HarnessError("raw measurement CSV does not exist: %s" % input_path) from error
-    margins = args.margins if args.margins is not None else list(protocol.COLLECT_MARGINS_MIB)
+    margins = protocol.resolve_collect_margins(args.margins)
     summary = protocol.summarize_collect(raw_rows, margins)
     if args.output:
         write_json_file(Path(args.output), summary)
@@ -869,6 +1085,10 @@ class ClusterRunner:
         self.probe_image = args.probe_image
         self.scheduler_image = args.scheduler_image
         self.admin_token = secrets.token_hex(16)
+        self.owner_token = secrets.token_hex(32)
+        self.observer_token = secrets.token_hex(32)
+        if self.owner_token == self.observer_token:
+            self.observer_token = secrets.token_hex(32)
         self.binary = Path(args.binary) if args.binary else None
         self.all_rows: Dict[str, List[Dict[str, Any]]] = {"cluster_gate": [], "lease": []}
         self.metadata: Dict[str, Any] = {
@@ -904,9 +1124,13 @@ class ClusterRunner:
                     "termination_grace_seconds": protocol.LEASE_TERMINATION_GRACE_SECONDS,
                     "margin_mib": protocol.LEASE_MARGIN_MIB,
                     "max_age": protocol.LEASE_MAX_AGE,
+                    "scheduling_gate": protocol.LEASE_SCHEDULING_GATE,
+                    "evidence_callers": [OWNER_CALLER_NAME, OBSERVER_CALLER_NAME],
+                    "timer_auth": "none",
                     "timer_baseline": "experiments/single-node/timer-baseline",
                 },
             },
+            "provenance": build_provenance(),
             "status": "running",
         }
 
@@ -1136,7 +1360,13 @@ stringData:
   token: %s
 """ % (self.namespace, self.admin_token)
         self.kubectl(["apply", "-f", "-"], input_text=secret, timeout=30)
+        self._apply_admission_callers()
         self._setup_scheduler()
+
+    def _apply_admission_callers(self) -> None:
+        config = build_callers_config(self.owner_token, self.observer_token)
+        manifest = admission_callers_secret_manifest(self.namespace, config)
+        self.kubectl(["apply", "-f", "-"], input_text=manifest, timeout=30)
 
     def _setup_scheduler(self) -> None:
         service_account = """apiVersion: v1
@@ -1440,31 +1670,29 @@ spec:
         return ""
 
     def _probe_pod_manifest(self, name: str, mib: int, extra_args: Sequence[str],
-                            grace: Optional[int] = None, custom_scheduler: bool = True) -> str:
-        args = ["--mib", str(mib)] + list(extra_args)
-        args_lines = "\n".join("            - %s" % json.dumps(item) for item in args)
-        grace_line = "      terminationGracePeriodSeconds: %d\n" % grace if grace is not None else ""
-        scheduler_line = "      schedulerName: gpu-reconcile-scheduler\n" if custom_scheduler else ""
-        return """apiVersion: v1
-kind: Pod
-metadata:
-  name: %s
-  annotations:
-    gpu-reconcile/memory-mib: "%d"
-spec:
-%s%s      restartPolicy: Never
-      containers:
-        - name: probe
-          image: %s
-          imagePullPolicy: IfNotPresent
-          args:
-%s
-          resources:
-            requests:
-              nvidia.com/gpu: "1"
-            limits:
-              nvidia.com/gpu: "1"
-""" % (name, mib, grace_line, scheduler_line, self.probe_image, args_lines)
+                            grace: Optional[int] = None, custom_scheduler: bool = True,
+                            scheduling_gate: Optional[str] = None) -> str:
+        return build_probe_pod_manifest(
+            name,
+            mib,
+            self.probe_image,
+            extra_args=extra_args,
+            grace=grace,
+            custom_scheduler=custom_scheduler,
+            scheduling_gate=scheduling_gate,
+        )
+
+    def _release_scheduling_gate(self, pod_name: str) -> None:
+        result = self.kubectl(
+            ["patch", "pod", pod_name, "--type=json", "-p", release_scheduling_gate_patch()],
+            check=False,
+            timeout=30,
+        )
+        if result.returncode != 0:
+            detail = (result.stderr or result.stdout or "").strip()[-300:]
+            raise HarnessError(
+                "failed to release lease scheduling gate for %s: %s" % (pod_name, detail)
+            )
 
     def _run_cluster_gate_trial(
         self, arm: str, trial: Dict[str, Any], admin_port: Optional[int], tag: str
@@ -1662,7 +1890,10 @@ spec:
         if arm == "evidence_gated":
             image = self.extender_image
             command = '["/usr/local/bin/gpu-reconcile-scheduler"]'
-            flags = ["serve"] + common_flags + ["-require-terminal-evidence"]
+            flags = ["serve"] + common_flags + [
+                "-require-terminal-evidence",
+                "-auth-config=%s/%s" % (ADMISSION_CALLERS_MOUNT, ADMISSION_CALLERS_KEY),
+            ]
         elif arm == "timer_only":
             image = self.baseline_image
             command = '["/usr/local/bin/timer-baseline"]'
@@ -1670,6 +1901,11 @@ spec:
         else:
             raise HarnessError("unknown lease arm %s" % arm)
         args_yaml = "\n".join("            - %s" % item for item in flags)
+        auth_mount = ""
+        auth_volume = ""
+        if arm == "evidence_gated":
+            auth_mount = "            - name: auth\n              mountPath: %s\n              readOnly: true\n" % ADMISSION_CALLERS_MOUNT
+            auth_volume = "        - name: auth\n          secret:\n            secretName: %s\n" % ADMISSION_CALLERS_SECRET
         manifest = """apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -1722,7 +1958,7 @@ spec:
             - name: telemetry
               mountPath: /etc/gpu-telemetry
               readOnly: true
-          securityContext:
+%s          securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities:
@@ -1734,7 +1970,7 @@ spec:
         - name: telemetry
           configMap:
             name: lease-telemetry
----
+%s---
 apiVersion: v1
 kind: Service
 metadata:
@@ -1748,16 +1984,16 @@ spec:
     - name: http
       port: 8080
       targetPort: http
-""" % (name, name, name, name, image, command, args_yaml, name, name, name)
+""" % (name, name, name, name, image, command, args_yaml, auth_mount, auth_volume, name, name, name)
         self.kubectl(["apply", "-f", "-"], input_text=manifest, timeout=30)
         self.kubectl(["rollout", "status", "deployment/%s" % name, "--timeout=180s"], timeout=200)
 
-    def _http(self, base_url: str, method: str, path: str, payload: Optional[Dict[str, Any]] = None) -> Tuple[int, str, Optional[Dict[str, Any]]]:
+    def _http(self, base_url: str, method: str, path: str, payload: Optional[Dict[str, Any]] = None,
+              token: Optional[str] = None) -> Tuple[int, str, Optional[Dict[str, Any]]]:
         data = None
-        headers = {}
+        headers = request_headers(token, payload)
         if payload is not None:
             data = json.dumps(payload).encode("utf-8")
-            headers["Content-Type"] = "application/json"
         request = urllib.request.Request(base_url + path, data=data, headers=headers, method=method)
         deadline = time.monotonic() + 8
         while True:
@@ -1782,14 +2018,15 @@ spec:
             parsed = None
         return status, text, parsed
 
-    def _status_leases(self, base_url: str) -> Dict[str, Any]:
-        status, text, parsed = self._http(base_url, "GET", "/status")
+    def _status_leases(self, base_url: str, token: Optional[str] = None) -> Dict[str, Any]:
+        status, text, parsed = self._http(base_url, "GET", "/status", token=token)
         if status != 200 or not isinstance(parsed, dict):
             raise HarnessError("admission status failed (%d): %s" % (status, text[:200]))
         return parsed
 
-    def _lease_point(self, base_url: str, method: str, path: str, payload: Dict[str, Any]) -> Tuple[int, str, Optional[Dict[str, Any]]]:
-        return self._http(base_url, method, path, payload)
+    def _lease_point(self, base_url: str, method: str, path: str, payload: Dict[str, Any],
+                     token: Optional[str] = None) -> Tuple[int, str, Optional[Dict[str, Any]]]:
+        return self._http(base_url, method, path, payload, token=token)
 
     def _run_lease_trial(
         self,
@@ -1803,12 +2040,23 @@ spec:
             protocol.LEASE_REQUEST_MIB + protocol.LEASE_MARGIN_MIB + protocol.COLLECT_RESERVE_MIB
         ):
             raise HarnessError("free memory is too low for lease request %d MiB" % protocol.LEASE_REQUEST_MIB)
-        status_before, _text, parsed_before = self._http(base_url, "GET", "/status")
+        owner_token = self.owner_token if arm == "evidence_gated" else None
+        observer_token = self.observer_token if arm == "evidence_gated" else None
+        status_before, _text, parsed_before = self._http(
+            base_url, "GET", "/status", token=owner_token
+        )
         if status_before != 200 or not isinstance(parsed_before, dict) or parsed_before.get("live", 0) != 0:
             raise HarnessError("admission service is not idle before lease trial")
         card_id = "%s/card-0" % self.node
         pod_name = self._new_pod_name("lease-%s-rep%d" % ("timer" if arm == "timer_only" else "evidence", repeat))
         lease_id = ""
+        pod_uid = ""
+        lease_reserved_ms = 0
+        lease_bound_ms = 0
+        lease_activated_ms = 0
+        scheduling_gate_released_ms = 0
+        pod_uid_bound = False
+        activated_before_allocation = False
         pod_started = False
         delete_requested_ms = 0
         pod_gone_ms = 0
@@ -1830,6 +2078,11 @@ spec:
             "partial_evidence_status": "",
             "missing_evidence_blocked": False,
             "partial_evidence_blocked": False,
+            "complete_evidence_status": "",
+            "owner_evidence_status": "",
+            "owner_evidence_blocked": False,
+            "evidence_pod_uid_matched": False,
+            "observed_by": "",
         }
 
         def heartbeat(force: bool = False) -> None:
@@ -1840,13 +2093,14 @@ spec:
             status, text, _parsed = self._lease_point(
                 base_url, "POST", "/heartbeat",
                 {"lease_id": lease_id, "request_id": "hb-%s-%d" % (pod_name, int(now * 1000))},
+                token=owner_token,
             )
             if status != 200:
                 raise HarnessError("lease heartbeat failed (%d): %s" % (status, text[:200]))
             last_heartbeat = now
 
         try:
-            admit_payload = {
+            reserve_payload = {
                 "pod": {
                     "id": pod_name,
                     "slices": 1,
@@ -1857,14 +2111,23 @@ spec:
                 },
                 "card_id": card_id,
                 "node": self.node,
-                "request_id": "create-%s" % pod_name,
+                "request_id": "reserve-%s" % pod_name,
             }
-            admit_status, admit_text, admit_parsed = self._lease_point(
-                base_url, "POST", "/admit", admit_payload
+            reserve_status, reserve_text, reserve_parsed = self._lease_point(
+                base_url, "POST", "/reserve", reserve_payload, token=owner_token
             )
-            if admit_status != 200 or not isinstance(admit_parsed, dict):
-                raise HarnessError("lease admit failed (%d): %s" % (admit_status, admit_text[:200]))
-            lease_id = admit_parsed["lease"]["id"]
+            if reserve_status != 200 or not isinstance(reserve_parsed, dict):
+                raise HarnessError("lease reserve failed (%d): %s" % (reserve_status, reserve_text[:200]))
+            reserved_lease = reserve_parsed.get("lease")
+            if not isinstance(reserved_lease, dict) or not reserved_lease.get("id"):
+                raise HarnessError("lease reserve response has no lease id")
+            if reserved_lease.get("state") != "pending":
+                raise HarnessError(
+                    "lease reserve did not create a pending lease (state %r)"
+                    % reserved_lease.get("state")
+                )
+            lease_id = reserved_lease["id"]
+            lease_reserved_ms = now_ms()
             heartbeat(force=True)
             manifest = self._probe_pod_manifest(
                 pod_name,
@@ -1876,23 +2139,81 @@ spec:
                 ],
                 grace=protocol.LEASE_TERMINATION_GRACE_SECONDS,
                 custom_scheduler=False,
+                scheduling_gate=protocol.LEASE_SCHEDULING_GATE,
             )
             self._apply_pod(manifest)
+            deadline = time.monotonic() + 30
+            while time.monotonic() < deadline:
+                heartbeat()
+                pod = self._pod_json(pod_name)
+                if pod is None:
+                    raise HarnessError("lease probe pod disappeared before receiving a UID")
+                pod_uid = str(pod.get("metadata", {}).get("uid", "") or "")
+                if pod_uid:
+                    spec = pod.get("spec", {}) or {}
+                    gates = [
+                        str(gate.get("name", ""))
+                        for gate in (spec.get("schedulingGates") or [])
+                        if isinstance(gate, dict)
+                    ]
+                    if protocol.LEASE_SCHEDULING_GATE not in gates:
+                        raise HarnessError(
+                            "lease probe pod is missing scheduling gate %s"
+                            % protocol.LEASE_SCHEDULING_GATE
+                        )
+                    if spec.get("nodeName"):
+                        raise HarnessError("lease probe pod was scheduled before the lease activated")
+                    break
+                time.sleep(0.1)
+            if not pod_uid:
+                raise HarnessError("lease probe pod did not receive a Pod UID")
+            bind_status, bind_text, bind_parsed = self._lease_point(
+                base_url, "POST", "/bind",
+                {"lease_id": lease_id, "pod_uid": pod_uid, "request_id": "bind-%s" % pod_name},
+                token=owner_token,
+            )
+            if bind_status != 200 or not isinstance(bind_parsed, dict):
+                raise HarnessError("lease bind failed (%d): %s" % (bind_status, bind_text[:200]))
+            bound_lease = bind_parsed.get("lease")
+            if not isinstance(bound_lease, dict) or bound_lease.get("pod_uid") != pod_uid:
+                raise HarnessError("lease bind did not store the real Pod UID")
+            pod_uid_bound = True
+            lease_bound_ms = now_ms()
+            heartbeat(force=True)
+            activation_gpu = query_gpu()
+            activated_before_allocation = bool(
+                activation_gpu["used_mib"]
+                <= baseline["used_mib"] + protocol.LEASE_MEMORY_TOLERANCE_MIB
+            )
+            if not activated_before_allocation:
+                raise HarnessError(
+                    "device memory was held before lease activation (baseline %d, used %d)"
+                    % (baseline["used_mib"], activation_gpu["used_mib"])
+                )
+            pod_before_activate = self._pod_json(pod_name)
+            if pod_before_activate is None or (pod_before_activate.get("spec", {}) or {}).get("nodeName"):
+                raise HarnessError("lease probe pod was scheduled before lease activation")
+            activate_status, activate_text, activate_parsed = self._lease_point(
+                base_url, "POST", "/activate",
+                {"lease_id": lease_id, "request_id": "activate-%s" % pod_name},
+                token=owner_token,
+            )
+            if activate_status != 200 or not isinstance(activate_parsed, dict):
+                raise HarnessError("lease activate failed (%d): %s" % (activate_status, activate_text[:200]))
+            activated_lease = activate_parsed.get("lease")
+            if not isinstance(activated_lease, dict) or activated_lease.get("state") != "active":
+                raise HarnessError("lease activate did not return an active lease")
+            if activated_lease.get("pod_uid") != pod_uid:
+                raise HarnessError("lease activation lost the bound Pod UID")
+            lease_activated_ms = now_ms()
+            self._release_scheduling_gate(pod_name)
+            scheduling_gate_released_ms = now_ms()
             deadline = time.monotonic() + 90
-            pod_uid = ""
             while time.monotonic() < deadline:
                 heartbeat()
                 pod = self._pod_json(pod_name)
                 if pod is None:
                     raise HarnessError("lease probe pod disappeared before holding memory")
-                pod_uid = pod.get("metadata", {}).get("uid", pod_uid)
-                if pod_uid and not pod_started:
-                    bind_status, bind_text, _bind = self._lease_point(
-                        base_url, "POST", "/bind",
-                        {"lease_id": lease_id, "pod_uid": pod_uid, "request_id": "bind-%s" % pod_name},
-                    )
-                    if bind_status != 200:
-                        raise HarnessError("lease bind failed (%d): %s" % (bind_status, bind_text[:200]))
                 phase = pod.get("status", {}).get("phase", "")
                 if phase == "Failed":
                     raise HarnessError("lease probe pod failed before allocation")
@@ -1925,7 +2246,9 @@ spec:
                 pod = self._pod_json(pod_name)
                 if pod is None and not pod_gone_ms:
                     pod_gone_ms = now
-                status, _text, parsed_status = self._http(base_url, "GET", "/status")
+                status, _text, parsed_status = self._http(
+                    base_url, "GET", "/status", token=owner_token
+                )
                 if status == 200 and isinstance(parsed_status, dict):
                     for lease in parsed_status.get("leases", []):
                         if lease.get("id") == lease_id:
@@ -1952,42 +2275,66 @@ spec:
                         missing_status, missing_text, _missing = self._lease_point(
                             base_url, "POST", "/complete",
                             {"lease_id": lease_id, "request_id": "probe-missing-%s" % pod_name},
+                            token=observer_token,
                         )
                         probe_fields["missing_evidence_status"] = str(missing_status)
                         probe_fields["missing_evidence_blocked"] = (
                             missing_status == 409 and "terminal_evidence" in missing_text
+                        )
+                        partial_evidence = build_terminal_evidence(
+                            pod_gone=True,
+                            device_released=False,
+                            observed_at_millis=now,
+                            pod_uid=pod_uid,
+                            lease_id=lease_id,
+                            card_id=card_id,
+                            node=self.node,
                         )
                         partial_status, partial_text, _partial = self._lease_point(
                             base_url, "POST", "/complete",
                             {
                                 "lease_id": lease_id,
                                 "request_id": "probe-partial-%s" % pod_name,
-                                "terminal_evidence": {
-                                    "pod_gone": True,
-                                    "device_released": False,
-                                    "observed_at_millis": now,
-                                },
+                                "terminal_evidence": partial_evidence,
                             },
+                            token=observer_token,
                         )
                         probe_fields["partial_evidence_status"] = str(partial_status)
                         probe_fields["partial_evidence_blocked"] = (
                             partial_status == 409 and "terminal_evidence" in partial_text
                         )
-                    reuse_payload = {
-                        "pod": {
-                            "id": "%s-reuse" % pod_name,
-                            "slices": 1,
-                            "memory_mib": protocol.LEASE_REQUEST_MIB,
-                            "deadline_ms": 0,
-                            "tenant": "experiment",
-                            "sensitive": False,
-                        },
-                        "card_id": card_id,
-                        "node": self.node,
-                        "request_id": "reuse-%s" % pod_name,
-                    }
+                        owner_evidence = build_terminal_evidence(
+                            pod_gone=True,
+                            device_released=True,
+                            observed_at_millis=now,
+                            pod_uid=pod_uid,
+                            lease_id=lease_id,
+                            card_id=card_id,
+                            node=self.node,
+                        )
+                        owner_status, owner_text, _owner = self._lease_point(
+                            base_url, "POST", "/complete",
+                            {
+                                "lease_id": lease_id,
+                                "request_id": "probe-owner-%s" % pod_name,
+                                "terminal_evidence": owner_evidence,
+                            },
+                            token=owner_token,
+                        )
+                        probe_fields["owner_evidence_status"] = str(owner_status)
+                        probe_fields["owner_evidence_blocked"] = (
+                            owner_status == 403 and "evidence observer" in owner_text
+                        )
+                        if owner_status != 403:
+                            raise HarnessError(
+                                "owner terminal evidence was not rejected with 403 (%d): %s"
+                                % (owner_status, owner_text[:200])
+                            )
+                    reuse_payload, reuse_pod_uid = build_reuse_admit_payload(
+                        pod_name, card_id, self.node, protocol.LEASE_REQUEST_MIB
+                    )
                     reuse_status, _reuse_text, reuse_parsed = self._lease_point(
-                        base_url, "POST", "/admit", reuse_payload
+                        base_url, "POST", "/admit", reuse_payload, token=owner_token
                     )
                     probe_fields["second_admit_status"] = reuse_status
                     admitted_reuse = reuse_status == 200 and isinstance(reuse_parsed, dict)
@@ -1998,19 +2345,26 @@ spec:
                         abort_status, _abort_text, _abort = self._lease_point(
                             base_url, "POST", "/abort",
                             {"lease_id": probe_lease_id, "request_id": "cleanup-%s" % pod_name},
+                            token=owner_token,
                         )
                         if abort_status != 200 and arm == "evidence_gated":
+                            cleanup_evidence = build_terminal_evidence(
+                                pod_gone=True,
+                                device_released=True,
+                                observed_at_millis=now_ms(),
+                                pod_uid=reuse_pod_uid,
+                                lease_id=probe_lease_id,
+                                card_id=card_id,
+                                node=self.node,
+                            )
                             self._lease_point(
                                 base_url, "POST", "/abort",
                                 {
                                     "lease_id": probe_lease_id,
                                     "request_id": "cleanup-evidence-%s" % pod_name,
-                                    "terminal_evidence": {
-                                        "pod_gone": True,
-                                        "device_released": True,
-                                        "observed_at_millis": now_ms(),
-                                    },
+                                    "terminal_evidence": cleanup_evidence,
                                 },
+                                token=observer_token,
                             )
                 if arm == "evidence_gated":
                     if pod_gone_ms and device_released_ms and not evidence_release_sent:
@@ -2018,24 +2372,39 @@ spec:
                         evidence_sent_ms = now_ms()
                         if evidence_sent_ms < evidence_ready_ms:
                             evidence_sent_ms = evidence_ready_ms
+                        complete_evidence = build_terminal_evidence(
+                            pod_gone=True,
+                            device_released=True,
+                            observed_at_millis=evidence_sent_ms,
+                            pod_uid=pod_uid,
+                            lease_id=lease_id,
+                            card_id=card_id,
+                            node=self.node,
+                        )
                         complete_status, complete_text, complete_parsed = self._lease_point(
                             base_url, "POST", "/complete",
                             {
                                 "lease_id": lease_id,
                                 "request_id": "complete-%s" % pod_name,
-                                "terminal_evidence": {
-                                    "pod_gone": True,
-                                    "device_released": True,
-                                    "observed_at_millis": evidence_sent_ms,
-                                },
+                                "terminal_evidence": complete_evidence,
                             },
+                            token=observer_token,
                         )
+                        probe_fields["complete_evidence_status"] = str(complete_status)
                         if complete_status != 200 or not isinstance(complete_parsed, dict):
                             raise HarnessError(
                                 "evidence completion failed (%d): %s" % (complete_status, complete_text[:200])
                             )
-                        if complete_parsed.get("lease", {}).get("state") != "released":
+                        completed_lease = complete_parsed.get("lease")
+                        if not isinstance(completed_lease, dict) or completed_lease.get("state") != "released":
                             raise HarnessError("completion did not return a released lease")
+                        pod_uid_matched = bool(
+                            pod_uid and completed_lease.get("pod_uid") == pod_uid
+                        )
+                        probe_fields["evidence_pod_uid_matched"] = pod_uid_matched
+                        if not pod_uid_matched:
+                            raise HarnessError("observer completion did not preserve the bound Pod UID")
+                        probe_fields["observed_by"] = OBSERVER_CALLER_NAME
                         lease_release_ms = now_ms()
                         lease_state = "released"
                         evidence_release_sent = True
@@ -2062,17 +2431,23 @@ spec:
                     raise HarnessError("timer-only lease did not expire before timeout")
             # Replay / duplicate completion checks and post-release capacity probes.
             if arm == "evidence_gated":
+                replay_evidence = build_terminal_evidence(
+                    pod_gone=True,
+                    device_released=True,
+                    observed_at_millis=self._lease_trial_evidence_times["evidence_sent_ms"],
+                    pod_uid=pod_uid,
+                    lease_id=lease_id,
+                    card_id=card_id,
+                    node=self.node,
+                )
                 replay_status, _replay_text, replay_parsed = self._lease_point(
                     base_url, "POST", "/complete",
                     {
                         "lease_id": lease_id,
                         "request_id": "complete-%s" % pod_name,
-                        "terminal_evidence": {
-                            "pod_gone": True,
-                            "device_released": True,
-                            "observed_at_millis": self._lease_trial_evidence_times["evidence_sent_ms"],
-                        },
+                        "terminal_evidence": replay_evidence,
                     },
+                    token=observer_token,
                 )
                 complete_replay_replayed = bool(
                     replay_status == 200 and isinstance(replay_parsed, dict)
@@ -2080,21 +2455,27 @@ spec:
                 )
             else:
                 complete_replay_replayed = False
-            status_snapshot = self._status_leases(base_url)
+            status_snapshot = self._status_leases(base_url, token=owner_token)
             revision_before = status_snapshot.get("revision", 0)
+            duplicate_evidence = build_terminal_evidence(
+                pod_gone=True,
+                device_released=True,
+                observed_at_millis=now_ms(),
+                pod_uid=pod_uid,
+                lease_id=lease_id,
+                card_id=card_id,
+                node=self.node,
+            )
             duplicate_status, _duplicate_text, _duplicate = self._lease_point(
                 base_url, "POST", "/complete",
                 {
                     "lease_id": lease_id,
                     "request_id": "duplicate-%s" % pod_name,
-                    "terminal_evidence": {
-                        "pod_gone": True,
-                        "device_released": True,
-                        "observed_at_millis": now_ms(),
-                    },
+                    "terminal_evidence": duplicate_evidence,
                 },
+                token=observer_token,
             )
-            status_after = self._status_leases(base_url)
+            status_after = self._status_leases(base_url, token=owner_token)
             revision_after = status_after.get("revision", 0)
             post_live = int(status_after.get("live", 0))
             reserve_a = self._lease_point(
@@ -2112,6 +2493,7 @@ spec:
                     "node": self.node,
                     "request_id": "post-a-%s" % pod_name,
                 },
+                token=owner_token,
             )
             reserve_b = self._lease_point(
                 base_url, "POST", "/reserve",
@@ -2128,17 +2510,20 @@ spec:
                     "node": self.node,
                     "request_id": "post-b-%s" % pod_name,
                 },
+                token=owner_token,
             )
             if reserve_a[0] == 200 and isinstance(reserve_a[2], dict):
                 post_a_id = reserve_a[2]["lease"]["id"]
                 self._lease_point(
                     base_url, "POST", "/unreserve",
                     {"lease_id": post_a_id, "request_id": "unreserve-a-%s" % pod_name},
+                    token=owner_token,
                 )
             if reserve_b[0] == 200 and isinstance(reserve_b[2], dict):
                 self._lease_point(
                     base_url, "POST", "/unreserve",
                     {"lease_id": reserve_b[2]["lease"]["id"], "request_id": "unreserve-b-%s" % pod_name},
+                    token=owner_token,
                 )
             evidence_ready_ms = getattr(self, "_lease_trial_evidence_times", {}).get("evidence_ready_ms", 0)
             evidence_sent_ms = getattr(self, "_lease_trial_evidence_times", {}).get("evidence_sent_ms", 0)
@@ -2156,6 +2541,12 @@ spec:
                 "baseline_used_mib": baseline["used_mib"],
                 "holding_used_mib": holding_used_mib,
                 "delete_requested_ms": delete_requested_ms,
+                "lease_reserved_ms": lease_reserved_ms,
+                "lease_bound_ms": lease_bound_ms,
+                "lease_activated_ms": lease_activated_ms,
+                "scheduling_gate_released_ms": scheduling_gate_released_ms,
+                "pod_uid_bound": pod_uid_bound,
+                "activated_before_allocation": activated_before_allocation,
                 **probe_fields,
                 "pod_gone_ms": pod_gone_ms,
                 "device_released_ms": device_released_ms,
@@ -2191,6 +2582,7 @@ spec:
     def run_lease(self) -> Dict[str, Any]:
         gpu = query_gpu()
         self._admission_snapshot_configmap(gpu["total_mib"], gpu["used_mib"], gpu["free_mib"])
+        self._apply_admission_callers()
         self._apply_admission("admission-timer", "timer_only")
         self._apply_admission("admission-evidence", "evidence_gated")
         timer_port = self._start_port_forward("admission-timer", 8080)

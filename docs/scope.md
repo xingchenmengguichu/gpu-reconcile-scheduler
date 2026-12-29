@@ -1,6 +1,6 @@
 # Project scope
 
-> Status: active scope ｜ Last updated: 2026-12-28
+> Status: active scope ｜ Last updated: 2026-12-29
 
 This repository is a research prototype for one narrow question: on a shared
 GPU card, can a binding-time decision use fresh measured memory instead of the
@@ -46,9 +46,10 @@ packages.
 
 Required CI validates the active package list in `hack/active-packages.txt`,
 the active loopback smoke, the single-node protocol tests, the result hashes
-and generated paper numbers, and lightweight naming, sensitive, link, and docs
-checks. Historical experiment reproduction and provenance status/navigation
-locks run in a non-required historical job.
+with pinned manifests and raw-row cross-checks, renderer tests, generated paper
+numbers, and lightweight naming, sensitive, link, and docs checks. Historical
+experiment reproduction and provenance status/navigation locks run in a
+non-required historical job.
 
 ## Frozen areas
 
@@ -93,6 +94,14 @@ maps each modeled rule to production functions and to `active_conformance_test.g
 tests in `pkg/reconcile`, `pkg/lease`, and `pkg/admission`. The model is cited
 only together with those refinement tests and the single-node evidence boundary.
 
+Single-node result directories are checked by pinned `SHA256SUMS` digests and
+an exact file-set rule; V1 decisions, cells, and summary are recomputed from
+`raw_measurements.csv`. Frozen V1/V2 results predate commit/tree provenance and
+are explicitly legacy/unrecorded; new native Linux runs must record provenance.
+The renderer fails closed for invalid platforms, missing provenance, or failed
+criteria. See `experiments/single-node/RESULTS.md` for the evidence erratum and
+negative-result metrics.
+
 The first collect run (2026-12-28, RTX 4060 Laptop, Windows/WDDM) found no
 actual allocation failures: declared-only admitted 12 measured-shortfall
 requests and every grid allocation succeeded; the gate at a 512 MiB margin
@@ -103,7 +112,9 @@ Windows/WDDM and WSL2 still overcommitted and produced no actual failure
 (the touch amendment was registered on 2026-12-28 before those probes; the
 cluster startup-failure criteria were registered on 2026-12-29 before any
 cluster run), so the claim-grade failure experiment requires a native Linux
-single-GPU host. The cluster phase remains unrun.
+single-GPU host. The cluster lease harness is prepared with named owner/observer
+callers and a bind-before-activate Pod UID flow, but the cluster phase and
+native Linux run remain unrun.
 
 Synthetic results show that the mechanism behaves as specified under the
 model's assumptions. They do not establish fleet behavior, production

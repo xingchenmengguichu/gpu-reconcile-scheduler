@@ -239,12 +239,17 @@ frozen historical material and are not claimed as part of this contract.
 
 \paragraph{Evidence discipline.}
 Every reported number is tied to a shipped command and pre-registered criteria.
-The single-node result directories carry metadata and SHA256SUMS; the paper
-inputs generated tables and macros whose check fails on drift from the frozen
-raw rows (\texttt{render\_results.py --check} and
-\texttt{hack/verify-active-evidence.sh}). The repository's
-\texttt{docs/architecture/formal-contract.md} maps C1--C3 to code and tests and
-marks the remaining material as frozen historical extensions.
+Each single-node result directory carries metadata and SHA256SUMS; the evidence
+checker pins each manifest digest, rejects extra or unlisted files, and
+recomputes V1 decisions, cells, and summary from
+\texttt{raw\_measurements.csv}, so drift in raw rows, decisions, summaries, or
+generated fragments fails \texttt{render\_results.py --check} and
+\texttt{hack/verify-active-evidence.sh}. Frozen V1 and V2 results predate
+provenance and are accepted only as explicit legacy/unrecorded artifacts; new
+native Linux runs must carry the commit, tracked-tree state, and script hashes.
+The repository's \texttt{docs/architecture/formal-contract.md} maps C1--C3 to
+code and tests and marks the remaining material as frozen historical
+extensions.
 
 \section{Evaluation}
 
@@ -281,6 +286,11 @@ failure.
 \input{\generatedresultsdir/single_node_collect_margin_table.tex}
 \input{\generatedresultsdir/single_node_collect_outcome_table.tex}
 \input{\generatedresultsdir/single_node_collect_margin_plot.tex}
+
+\paragraph{Negative-result quantification.}
+\input{\generatedresultsdir/single_node_negative_metrics_numbers.tex}
+\input{\generatedresultsdir/single_node_negative_metrics_statement.tex}
+\input{\generatedresultsdir/single_node_negative_metrics_plot.tex}
 
 \paragraph{Page-touch platform canary (V2).}
 After the V1 result exposed overcommit, a V2 amendment added page commit and a

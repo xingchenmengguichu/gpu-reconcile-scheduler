@@ -88,6 +88,106 @@ are V2; they do not overwrite V1 and extend the raw schema with `touch_pages`,
 `failure_stage`, and `committed_mib`, and the summary with
 `actual_failure_observed` and allocation/commit failure counts. The archived V1
 `summary.json` is frozen and is not byte-identical to current `summarize`
-output; `render_results.py` validates it against its frozen decisions. A
+output; `render_results.py` validates it against its frozen decisions and
+recomputes decisions, cells, and summary from `raw_measurements.csv`. A
 platform that cannot produce an actual failure must not report a successful
 gate result.
+
+## Evidence erratum: touch-probe metadata counts
+
+Both frozen touch-probe directories record `expected.decision_rows: 2` and
+`grid.margins_mib: [512]` in `metadata.json`. The authoritative raw rows,
+decisions, and summary contain one physical grid trial, six decision rows in
+`decisions.csv`, five summary margins `[0, 256, 512, 1024, 2048]` in
+`summary.json`, and two failure probes in `raw_measurements.csv`. The frozen
+metadata was not rewritten; the result directories remain byte-identical.
+
+`render_results.py` treats the raw rows, decisions, and summary as
+authoritative. It accepts this metadata mismatch only for the exact frozen
+legacy signature (one grid trial, two probes, six decision rows, five summary
+margins, metadata margins `[512]`, metadata expected rows `2`, and legacy
+collect metadata without `platform_class`) and records
+`known_touch_probe_metadata_decision_rows_and_margins`. Any other metadata
+mismatch fails validation, and new runs must keep metadata margins, expected
+decision rows, raw rows, decisions, and summary consistent.
+
+## Provenance metadata for new runs
+
+New collect and cluster runs record `metadata.provenance` with exactly these
+fields:
+
+| Field | Shape |
+|---|---|
+| `git_commit` | 7 to 64 hexadecimal commit characters |
+| `tracked_tree` | `clean` or `dirty` |
+| `scripts` | Non-empty map from a normalized relative POSIX script path to a 64-character lowercase SHA-256 hex digest |
+
+The renderer validates this shape when present and requires it for native Linux
+collect, cluster gate, and lease rendering. The frozen V1 and V2 artifacts have
+no `provenance` field; the renderer accepts them explicitly as
+legacy/unrecorded and never fabricates a commit, tree state, or script hash.
+
+## Evidence integrity pins and registering result directories
+
+`hack/verify-active-evidence.sh` pins the SHA-256 digest of each registered
+result directory's `SHA256SUMS` file, verifies that the directory contains
+exactly the files listed in `SHA256SUMS` (no extras and no missing files), and
+rejects any unregistered directory under `experiments/single-node/results/`.
+Rewriting an artifact and its manifest fails because the manifest digest no
+longer matches its pin.
+
+| Result directory | SHA-256 of `SHA256SUMS` |
+|---|---|
+| `collect-2026-12-28` | `8b99a67bc4da4e2b7e3e3fee2a783fa80b060c541ed6af8af2ab223a75c81d16` |
+| `wddm-touch-probe-2026-12-28` | `61858d6498bf50b95d41a19fb920933418334cf6af6b57ce11f1792a64aaa117` |
+| `wsl-touch-probe-2026-12-28` | `d833d023f6bcda8eb2fe44a948bb722c5f440c227a453455632f36156d75c496` |
+
+To register a new result directory:
+
+1. Write the raw, decisions, summary, and metadata artifacts into
+   `experiments/single-node/results/<name>/`.
+2. Build `SHA256SUMS` in that directory with one `<sha256>  <filename>` line for
+   every file except `SHA256SUMS`, for example:
+   `sha256sum decisions.csv metadata.json raw_measurements.csv summary.json > SHA256SUMS`.
+3. Compute the manifest digest with
+   `sha256sum experiments/single-node/results/<name>/SHA256SUMS` and add the
+   directory name and digest to `manifest_pins` in
+   `hack/verify-active-evidence.sh`.
+4. Run `bash hack/verify-active-evidence.sh`. Unregistered directories, extra
+   files, missing files, and unpinned manifests fail the check.
+
+## Negative-result metrics for V1
+
+These metrics are derived from the frozen V1
+`results/collect-2026-12-28/raw_measurements.csv` and the decisions and summary
+recomputed from it; `python experiments/single-node/render_results.py`
+regenerates all values.
+
+| Metric | Formula | Value |
+|---|---|---|
+| Prevented startup failures at the default margin | `declared_only.startup_failures - gate[512].startup_failures` | 0 |
+| False-reject fraction per margin | `gate.reject_while_alloc_succeeded / gate.rejected`, or 0 when there are no rejections | 1.000 at every margin: 12/12 at 0 MiB, 18/18 at 256 MiB, 21/21 at 512 MiB, 22/22 at 1024 MiB, 31/31 at 2048 MiB |
+| Baseline used-memory drift | `max(baseline_used_mib) - min(baseline_used_mib)` across the 60 grid rows | 1487 - 624 = 863 MiB |
+| `cuMemGetInfo` blind spot vs measured free | `cu_free_mib - measured_free_mib` across the 60 grid rows | Maximum overstatement 4797 MiB (7099 reported vs 2302 measured); minimum difference -213 MiB; maximum absolute difference 4797 MiB; 50 of 60 rows overstate |
+
+Prevented startup failures are zero at every margin because the V1 grid
+recorded no startup failures in either arm. The generated fragments are
+`paper/generated/single_node_negative_metrics_numbers.tex`,
+`single_node_negative_metrics_table.tex`,
+`single_node_negative_metrics_statement.tex`,
+`single_node_negative_metrics_plot.tex`, and
+`single_node_negative_metrics_plot.dat`.
+
+## Renderer validation
+
+`render_results.py` reads raw measurements for V1 and recomputes decisions,
+cells, summary, and grid metadata checks from raw rows. With `--check`, it
+fails when raw rows disagree with the frozen decisions or summary or when any
+generated fragment drifts.
+
+Native Linux collect, cluster gate, and lease rendering is fail-closed.
+Rendering refuses to produce outputs when `platform_class` is not
+`native-linux`, provenance is missing for a new run, raw or summary files are
+missing, any pre-registered criterion fails, or platform validity and actual
+failure evidence are absent. Renderer tests use synthetic temporary fixtures
+and run with the Python standard library.

@@ -62,6 +62,7 @@ LEASE_PROBE_OFFSET_MS = 5000
 LEASE_TERMINATION_GRACE_SECONDS = 25
 LEASE_MEMORY_TOLERANCE_MIB = 256
 LEASE_MARGIN_MIB = 512
+LEASE_SCHEDULING_GATE = "gpu-reconcile/lease-bound"
 
 RAW_COLUMNS: Tuple[str, ...] = (
     "trial_id",
@@ -169,6 +170,17 @@ LEASE_COLUMNS: Tuple[str, ...] = (
     "revision_before_duplicate",
     "revision_after_duplicate",
     "notes",
+    "lease_reserved_ms",
+    "lease_bound_ms",
+    "lease_activated_ms",
+    "scheduling_gate_released_ms",
+    "pod_uid_bound",
+    "activated_before_allocation",
+    "complete_evidence_status",
+    "owner_evidence_status",
+    "owner_evidence_blocked",
+    "evidence_pod_uid_matched",
+    "observed_by",
 )
 
 
@@ -347,11 +359,46 @@ def parse_int(value: Any, default: Optional[int] = None) -> Optional[int]:
     return int(str(value).strip())
 
 
+def resolve_collect_margins(margins: Optional[Sequence[Any]] = None) -> List[int]:
+    """Return the ordered, deduplicated integer margin list used in a grid.
+
+    Metadata, derived decision rows, and summary counts all use this helper so
+    a run cannot report a margin list or decision-row expectation that differs
+    from the decisions actually written.
+    """
+    raw = COLLECT_MARGINS_MIB if margins is None else margins
+    resolved: List[int] = []
+    for value in raw:
+        margin = int(value)
+        if margin not in resolved:
+            resolved.append(margin)
+    if not resolved:
+        raise ValueError("at least one margin is required")
+    return resolved
+
+
+def expected_collect_counts(
+    grid_trials: int,
+    margins: Optional[Sequence[Any]] = None,
+) -> Dict[str, int]:
+    """Return the pre-run grid counts recorded in metadata.json."""
+    resolved = resolve_collect_margins(margins)
+    trials = int(grid_trials)
+    if trials < 0:
+        raise ValueError("grid_trials must be >= 0")
+    return {
+        "grid_trials": trials,
+        "decision_rows": trials * (1 + len(resolved)),
+        "failure_probes": 2,
+    }
+
+
 def derive_decision_rows(
     raw_rows: Iterable[Dict[str, Any]],
-    margins: Sequence[int] = COLLECT_MARGINS_MIB,
+    margins: Optional[Sequence[Any]] = None,
 ) -> List[Dict[str, Any]]:
     """Derive declared-only and gate decisions from raw physical trial rows."""
+    resolved_margins = resolve_collect_margins(margins)
     rows: List[Dict[str, Any]] = []
     for raw in raw_rows:
         if raw.get("trial_kind") != "grid":
@@ -383,7 +430,7 @@ def derive_decision_rows(
             "margin_band_reject": False,
             "reject_while_alloc_succeeded": decision == "reject" and actual_result == "succeeded",
         })
-        for margin in margins:
+        for margin in resolved_margins:
             decision, reason = gate_decision(r_mib, measured_free, margin)
             rows.append({
                 **base,
@@ -418,6 +465,7 @@ def summarize_collect(
     margins: Sequence[int] = COLLECT_MARGINS_MIB,
 ) -> Dict[str, Any]:
     """Summarize collect-phase raw rows into counts, criteria, and validity."""
+    margins = resolve_collect_margins(margins)
     raw_list = list(raw_rows)
     probe_rows = [row for row in raw_list if row.get("trial_kind") == "failure_probe"]
     grid_rows = [row for row in raw_list if row.get("trial_kind") == "grid"]

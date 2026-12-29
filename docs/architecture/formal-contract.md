@@ -387,12 +387,15 @@ runs `hack/demo.sh`, `test/e2e/local/run.sh`,
 | C3 terminal occupancy and conservation | `pkg/lease`, `pkg/execute`, `pkg/admission`, `internal/cli` | `pkg/lease/active_conformance_test.go`, `pkg/admission/active_conformance_test.go`, `pkg/admission/observer_test.go`, `pkg/lease/evidence_test.go`, `pkg/execute/evidence_test.go`, `pkg/admission/terminal_evidence_test.go`, `internal/cli/serve_test.go`; `test/e2e/local/run.sh`; single-node lease harness (prepared, cluster unrun) |
 | Active reference simulation | `pkg/scenarios`, `internal/cli` | `hack/demo.sh`, `hack/verify-docs.sh` |
 | Active C1-C3 bounded model | `experiments/active-contract-model` | `go test -count=1 ./experiments/active-contract-model`; CSV/repeat/SHA pins; rule-to-code/test mapping in its README and production conformance tests (bounded abstract check plus refinement tests, not a proof) |
-| Single-node protocol and harness | `experiments/single-node` | `experiments/single-node/test_single_node.py`, `harness.py plan`, `RESULTS.md` |
+| Single-node protocol and harness | `experiments/single-node` | `experiments/single-node/test_single_node.py`, `test_render_results.py`, `harness.py plan`, `RESULTS.md`; pinned `SHA256SUMS` digests, exact file-set checks, and V1 raw-row recomputation |
 
 The historical experiment byte-reproduction suite, provenance status/navigation
 locks, nested-module checks, DRA/etcd/observability/chart/kustomize/release
 checks run in the non-required historical CI job and are not part of this
-contract's required gate.
+contract's required gate. Frozen V1/V2 single-node results predate provenance
+and are accepted only as legacy/unrecorded artifacts; new native Linux results
+must record commit, tracked-tree state, and script hashes and fail closed on an
+invalid platform or failed criteria.
 
 ## 7. Frozen historical contract extensions
 

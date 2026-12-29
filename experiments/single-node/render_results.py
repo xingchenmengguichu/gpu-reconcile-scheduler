@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
-"""Render LaTeX tables, text, and pgfplots data from a single-node collect run.
+"""Render LaTeX tables, text, and pgfplots data from single-node evidence.
 
-Reads ``summary.json``, ``decisions.csv``, and ``metadata.json`` from one
-collect run directory, cross-checks the summary aggregates against the decision
-rows, and writes deterministic LaTeX fragments and pgfplots data under
-``paper/generated``. With ``--check`` it compares the expected files with the
+Reads ``raw_measurements.csv``, ``decisions.csv``, ``summary.json``, and
+``metadata.json`` from a collect run directory, recomputes decisions, cells,
+and summaries from raw rows, and writes deterministic LaTeX fragments and
+pgfplots data under ``paper/generated``. Native Linux collect runs, cluster
+gate summaries, and lease trial summaries are validated and rendered with
+fail-closed rules. With ``--check`` it compares the expected files with the
 files on disk and exits nonzero when any file is missing or has drifted.
 """
 
@@ -12,11 +14,13 @@ from __future__ import annotations
 
 import argparse
 import csv
+import hashlib
 import json
 import re
 import sys
-from pathlib import Path
-from typing import Any, Dict, Iterable, List, Mapping, Sequence, Tuple
+from collections import Counter
+from pathlib import Path, PurePosixPath
+from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
 
 DEFAULT_RESULTS_DIR = Path(
@@ -41,7 +45,25 @@ PLATFORM_NUMBERS_FILE = "single_node_platform_validity_numbers.tex"
 PLATFORM_STATEMENT_FILE = "single_node_platform_validity_statement.tex"
 PLATFORM_TABLE_FILE = "single_node_platform_validity_table.tex"
 
-GENERATED_FILES = (
+NEGATIVE_NUMBERS_FILE = "single_node_negative_metrics_numbers.tex"
+NEGATIVE_STATEMENT_FILE = "single_node_negative_metrics_statement.tex"
+NEGATIVE_TABLE_FILE = "single_node_negative_metrics_table.tex"
+NEGATIVE_PLOT_FILE = "single_node_negative_metrics_plot.tex"
+NEGATIVE_PLOT_DATA_FILE = "single_node_negative_metrics_plot.dat"
+
+NATIVE_COLLECT_NUMBERS_FILE = "single_node_native_collect_numbers.tex"
+NATIVE_COLLECT_STATEMENT_FILE = "single_node_native_collect_statement.tex"
+NATIVE_COLLECT_TABLE_FILE = "single_node_native_collect_table.tex"
+
+CLUSTER_GATE_NUMBERS_FILE = "single_node_cluster_gate_numbers.tex"
+CLUSTER_GATE_STATEMENT_FILE = "single_node_cluster_gate_statement.tex"
+CLUSTER_GATE_TABLE_FILE = "single_node_cluster_gate_table.tex"
+
+LEASE_NUMBERS_FILE = "single_node_lease_numbers.tex"
+LEASE_STATEMENT_FILE = "single_node_lease_statement.tex"
+LEASE_TABLE_FILE = "single_node_lease_table.tex"
+
+LEGACY_GENERATED_FILES = (
     NUMBERS_FILE,
     STATEMENT_FILE,
     MARGIN_TABLE_FILE,
@@ -53,7 +75,47 @@ GENERATED_FILES = (
     PLATFORM_TABLE_FILE,
 )
 
+NEGATIVE_GENERATED_FILES = (
+    NEGATIVE_NUMBERS_FILE,
+    NEGATIVE_STATEMENT_FILE,
+    NEGATIVE_TABLE_FILE,
+    NEGATIVE_PLOT_FILE,
+    NEGATIVE_PLOT_DATA_FILE,
+)
+
+DEFAULT_GENERATED_FILES = LEGACY_GENERATED_FILES + NEGATIVE_GENERATED_FILES
+GENERATED_FILES = DEFAULT_GENERATED_FILES
+
+PAPER_INTEGRATED_TEX_FILES = tuple(
+    filename for filename in LEGACY_GENERATED_FILES if filename.endswith(".tex")
+)
+
 PLATFORM_LABEL_ORDER = ("Windows/WDDM", "WSL2")
+
+LEGACY_RESULT_DIRECTORY_NAMES = frozenset(
+    {
+        "collect-2026-12-28",
+        "wddm-touch-probe-2026-12-28",
+        "wsl-touch-probe-2026-12-28",
+    }
+)
+
+KNOWN_TOUCH_PROBE_ERRATUM = {
+    "expected_decision_rows": 2,
+    "metadata_margins_mib": [512],
+    "summary_margins_mib": [0, 256, 512, 1024, 2048],
+    "decision_rows": 6,
+    "grid_trials": 1,
+    "failure_probes": 2,
+}
+KNOWN_TOUCH_PROBE_ERRATUM_MARKER = (
+    "known_touch_probe_metadata_decision_rows_and_margins"
+)
+
+PROVENANCE_FIELDS = ("git_commit", "tracked_tree", "scripts")
+TRACKED_TREE_VALUES = frozenset({"clean", "dirty"})
+GIT_COMMIT_PATTERN = re.compile(r"^[0-9a-fA-F]{7,64}$")
+SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 
 RAW_REQUIRED_COLUMNS = (
     "trial_id",
@@ -63,10 +125,15 @@ RAW_REQUIRED_COLUMNS = (
     "h_mib",
     "r_mib",
     "total_mib",
+    "baseline_used_mib",
     "measured_free_mib",
-    "touch_pages",
+    "cu_free_mib",
     "actual_alloc_result",
     "actual_failure_code",
+)
+
+RAW_VERSION_TWO_COLUMNS = (
+    "touch_pages",
     "failure_stage",
     "committed_mib",
 )
@@ -100,6 +167,65 @@ AGGREGATE_KEYS = (
     "reject_while_alloc_succeeded",
 )
 
+CLUSTER_GATE_COLUMNS = (
+    "trial_id",
+    "arm",
+    "repeat",
+    "order",
+    "h_mib",
+    "r_mib",
+    "margin_mib",
+    "declared_free_mib",
+    "measured_free_mib",
+    "decision",
+    "binding",
+    "startup_result",
+    "scheduler_reason",
+    "allocated_mib",
+    "failure_code",
+    "timestamp_ms",
+    "notes",
+)
+
+LEASE_COLUMNS = (
+    "trial_id",
+    "arm",
+    "repeat",
+    "order",
+    "workload_request_mib",
+    "baseline_used_mib",
+    "holding_used_mib",
+    "delete_requested_ms",
+    "probe_offset_ms",
+    "probe_pod_present",
+    "probe_device_released",
+    "probe_measured_used_mib",
+    "lease_state_before_probe",
+    "second_admit_status",
+    "second_admit_decision",
+    "premature_reuse",
+    "missing_evidence_status",
+    "partial_evidence_status",
+    "missing_evidence_blocked",
+    "partial_evidence_blocked",
+    "pod_gone_ms",
+    "device_released_ms",
+    "evidence_ready_ms",
+    "evidence_sent_ms",
+    "lease_release_ms",
+    "device_release_to_capacity_return_ms",
+    "premature_release",
+    "premature_release_ms",
+    "post_release_live_leases",
+    "post_release_reserve_ok",
+    "post_release_second_reserve_rejected",
+    "duplicate_complete_rejected",
+    "complete_replay_replayed",
+    "revision_before_duplicate",
+    "revision_after_duplicate",
+    "notes",
+)
+
 
 class RenderError(RuntimeError):
     """An input, consistency, or integration check failed."""
@@ -124,38 +250,49 @@ def load_json(path: Path) -> Dict[str, Any]:
     return value
 
 
-def load_decisions(path: Path) -> List[Dict[str, str]]:
-    try:
-        with path.open("r", encoding="utf-8", newline="") as handle:
-            reader = csv.DictReader(handle)
-            if reader.fieldnames is None:
-                raise RenderError("missing CSV header in %s" % path)
-            missing = [name for name in DECISION_COLUMNS if name not in reader.fieldnames]
-            if missing:
-                raise RenderError(
-                    "missing CSV columns in %s: %s" % (path, ", ".join(missing))
-                )
-            return list(reader)
-    except FileNotFoundError as error:
-        raise RenderError("missing input file: %s" % path) from error
-
-
-def load_raw_measurements(path: Path) -> List[Dict[str, str]]:
+def load_csv_rows(
+    path: Path,
+    required_columns: Sequence[str],
+    label: str,
+) -> List[Dict[str, str]]:
     try:
         with path.open("r", encoding="utf-8", newline="") as handle:
             reader = csv.DictReader(handle)
             if reader.fieldnames is None:
                 raise RenderError("missing CSV header in %s" % path)
             missing = [
-                name for name in RAW_REQUIRED_COLUMNS if name not in reader.fieldnames
+                name for name in required_columns if name not in reader.fieldnames
             ]
             if missing:
                 raise RenderError(
-                    "missing CSV columns in %s: %s" % (path, ", ".join(missing))
+                    "missing %s columns in %s: %s"
+                    % (label, path, ", ".join(missing))
                 )
             return list(reader)
     except FileNotFoundError as error:
         raise RenderError("missing input file: %s" % path) from error
+
+
+def load_decisions(path: Path) -> List[Dict[str, str]]:
+    return load_csv_rows(path, DECISION_COLUMNS, "decision CSV")
+
+
+def load_raw_measurements(
+    path: Path,
+    require_version_two: bool = False,
+) -> List[Dict[str, str]]:
+    required = list(RAW_REQUIRED_COLUMNS)
+    if require_version_two:
+        required.extend(RAW_VERSION_TWO_COLUMNS)
+    return load_csv_rows(path, required, "raw measurement CSV")
+
+
+def load_cluster_gate_trials(path: Path) -> List[Dict[str, str]]:
+    return load_csv_rows(path, CLUSTER_GATE_COLUMNS, "cluster gate CSV")
+
+
+def load_lease_trials(path: Path) -> List[Dict[str, str]]:
+    return load_csv_rows(path, LEASE_COLUMNS, "lease trial CSV")
 
 
 def aggregate(rows: Sequence[Mapping[str, str]]) -> Dict[str, int]:
@@ -181,11 +318,478 @@ def require(condition: bool, message: str) -> None:
         raise RenderError(message)
 
 
-def validate_inputs(
+def is_legacy_metadata_shape(metadata: Mapping[str, Any]) -> bool:
+    """Frozen V1/V2 collect metadata predates platform_class and provenance."""
+    return (
+        metadata.get("schema") == "single-node-collect-metadata/v1"
+        and metadata.get("kind") == "collect"
+        and "platform_class" not in metadata
+        and "kernel_release" not in metadata
+    )
+
+
+def validate_provenance(
+    metadata: Mapping[str, Any],
+    results_dir: Path,
+) -> Dict[str, Any]:
+    """Validate optional metadata.provenance for new runs.
+
+    Frozen V1/V2 artifacts have no provenance; they are returned explicitly as
+    legacy/unrecorded without inventing any commit, tree, or script hash.
+    """
+    if "provenance" not in metadata:
+        if is_legacy_metadata_shape(metadata):
+            return {"recorded": False, "legacy_unrecorded": True}
+        raise RenderError(
+            "metadata is missing provenance for new run: %s" % results_dir
+        )
+    provenance = metadata.get("provenance")
+    require(
+        isinstance(provenance, dict),
+        "metadata provenance must be an object in %s" % results_dir,
+    )
+    require(
+        set(provenance) == set(PROVENANCE_FIELDS),
+        "metadata provenance fields in %s must be exactly %s"
+        % (results_dir, ", ".join(PROVENANCE_FIELDS)),
+    )
+    git_commit = provenance.get("git_commit")
+    require(
+        isinstance(git_commit, str) and GIT_COMMIT_PATTERN.fullmatch(git_commit),
+        "metadata provenance git_commit is not a commit hash in %s" % results_dir,
+    )
+    tracked_tree = provenance.get("tracked_tree")
+    require(
+        isinstance(tracked_tree, str) and tracked_tree in TRACKED_TREE_VALUES,
+        "metadata provenance tracked_tree must be clean or dirty in %s"
+        % results_dir,
+    )
+    scripts = provenance.get("scripts")
+    require(
+        isinstance(scripts, dict) and bool(scripts),
+        "metadata provenance scripts must be a non-empty object in %s"
+        % results_dir,
+    )
+    normalized_scripts: Dict[str, str] = {}
+    for relative_path, digest in scripts.items():
+        require(
+            isinstance(relative_path, str)
+            and bool(relative_path)
+            and "\\" not in relative_path
+            and not relative_path.startswith("/"),
+            "metadata provenance script path is not relative in %s: %r"
+            % (results_dir, relative_path),
+        )
+        pure_path = PurePosixPath(relative_path)
+        require(
+            not pure_path.is_absolute()
+            and "." not in pure_path.parts
+            and ".." not in pure_path.parts
+            and bool(pure_path.parts),
+            "metadata provenance script path is not normalized in %s: %r"
+            % (results_dir, relative_path),
+        )
+        require(
+            isinstance(digest, str) and SHA256_PATTERN.fullmatch(digest),
+            "metadata provenance script hash is not a SHA-256 hex digest in %s: %s"
+            % (results_dir, relative_path),
+        )
+        normalized_scripts[relative_path] = digest
+    return {
+        "recorded": True,
+        "legacy_unrecorded": False,
+        "git_commit": git_commit,
+        "tracked_tree": tracked_tree,
+        "scripts": normalized_scripts,
+    }
+
+
+def validate_platform_validity_flags(
+    mapping: Mapping[str, Any],
+    label: str,
+) -> None:
+    for key in (
+        "platform_valid",
+        "platform_validity",
+        "canary_passed",
+        "canary_valid",
+        "require_actual_failure_satisfied",
+    ):
+        if key in mapping and not parse_bool(mapping[key]):
+            raise RenderError("%s reports failed platform validity via %s" % (label, key))
+
+
+def verify_result_tree(
+    results_root: Path,
+    manifest_pins: Mapping[str, str],
+) -> List[str]:
+    """Verify registered result directories against pinned manifest digests.
+
+    Every directory under ``results_root`` must be registered. Each registered
+    directory's ``SHA256SUMS`` digest must equal its hard-coded pin, every file
+    listed in the manifest must exist with the listed digest, and no extra
+    files may exist in the directory.
+    """
+    require(
+        isinstance(manifest_pins, Mapping) and bool(manifest_pins),
+        "no result directory manifest pins are registered",
+    )
+    require(
+        results_root.is_dir(),
+        "missing results directory: %s" % results_root,
+    )
+    registered = set(manifest_pins)
+    for entry in sorted(results_root.iterdir(), key=lambda item: item.name):
+        if entry.is_dir():
+            require(
+                entry.name in registered,
+                "unregistered result directory: %s" % entry,
+            )
+        else:
+            raise RenderError("unexpected file in results root: %s" % entry)
+
+    verified: List[str] = []
+    for name in sorted(registered):
+        directory = results_root / name
+        require(
+            directory.is_dir(),
+            "registered result directory is missing: %s" % directory,
+        )
+        manifest = directory / "SHA256SUMS"
+        require(
+            manifest.is_file(),
+            "missing SHA256SUMS in registered result directory: %s" % directory,
+        )
+        pin = manifest_pins[name]
+        require(
+            isinstance(pin, str) and SHA256_PATTERN.fullmatch(pin),
+            "registered manifest pin is not a SHA-256 hex digest: %s" % name,
+        )
+        manifest_digest = hashlib.sha256(manifest.read_bytes()).hexdigest()
+        require(
+            manifest_digest == pin,
+            "SHA256SUMS digest mismatch for %s: pinned %s, found %s"
+            % (name, pin, manifest_digest),
+        )
+        listed: Dict[str, str] = {}
+        for line_number, line in enumerate(
+            manifest.read_text(encoding="utf-8").splitlines(), start=1
+        ):
+            if not line.strip():
+                continue
+            parts = line.split(None, 1)
+            require(
+                len(parts) == 2,
+                "malformed SHA256SUMS line in %s:%d" % (manifest, line_number),
+            )
+            expected_digest = parts[0].strip()
+            require(
+                SHA256_PATTERN.fullmatch(expected_digest) is not None,
+                "invalid SHA-256 digest in %s:%d" % (manifest, line_number),
+            )
+            relative_name = parts[1].strip()
+            if relative_name.startswith("*"):
+                relative_name = relative_name[1:]
+            require(
+                bool(relative_name)
+                and relative_name != "SHA256SUMS"
+                and "\\" not in relative_name,
+                "invalid file name in %s:%d" % (manifest, line_number),
+            )
+            pure_path = PurePosixPath(relative_name)
+            require(
+                not pure_path.is_absolute()
+                and "." not in pure_path.parts
+                and ".." not in pure_path.parts
+                and bool(pure_path.parts),
+                "unsafe file name in %s:%d" % (manifest, line_number),
+            )
+            canonical = pure_path.as_posix()
+            require(
+                canonical not in listed,
+                "duplicate SHA256SUMS entry in %s: %s" % (manifest, canonical),
+            )
+            target = directory.joinpath(*pure_path.parts)
+            require(
+                target.is_file(),
+                "missing file listed in %s: %s" % (manifest, canonical),
+            )
+            actual_digest = hashlib.sha256(target.read_bytes()).hexdigest()
+            require(
+                actual_digest == expected_digest,
+                "hash mismatch for %s" % target,
+            )
+            listed[canonical] = expected_digest
+        actual_files = {
+            path.relative_to(directory).as_posix()
+            for path in directory.rglob("*")
+            if path.is_file()
+        }
+        actual_files.discard("SHA256SUMS")
+        extra = sorted(actual_files - set(listed))
+        require(
+            not extra,
+            "extra files in %s not listed in SHA256SUMS: %s"
+            % (directory, ", ".join(extra)),
+        )
+        missing = sorted(set(listed) - actual_files)
+        require(
+            not missing,
+            "files listed in SHA256SUMS are missing from %s: %s"
+            % (directory, ", ".join(missing)),
+        )
+        verified.append(name)
+    return verified
+
+
+def _normalize_decision_rows(
+    decisions: Sequence[Mapping[str, str]],
+) -> List[Dict[str, Any]]:
+    normalized: List[Dict[str, Any]] = []
+    seen = set()
+    for row in decisions:
+        item = normalize_decision_row(row)
+        key = (item["trial_id"], item["arm"], item["margin_mib"])
+        require(key not in seen, "duplicate decision row key: %r" % (key,))
+        seen.add(key)
+        normalized.append(item)
+    return normalized
+
+
+def _validate_collect_grid_metadata(
+    metadata: Mapping[str, Any],
+    summary: Mapping[str, Any],
+) -> Dict[str, Any]:
+    grid = metadata.get("grid")
+    require(isinstance(grid, dict), "metadata is missing grid")
+    margins = [int(value) for value in summary.get("margins_mib", [])]
+    require(bool(margins), "summary is missing margins_mib")
+    meta_margins = [int(value) for value in grid.get("margins_mib", [])]
+    require(
+        meta_margins == margins,
+        "metadata margins %r do not match summary margins %r"
+        % (meta_margins, margins),
+    )
+    hidden = [int(value) for value in grid.get("hidden_mib", [])]
+    requests = [int(value) for value in grid.get("request_mib", [])]
+    repeats = parse_int_value(grid.get("repeats"), 0)
+    require(
+        bool(hidden) and bool(requests) and repeats > 0,
+        "metadata grid is incomplete",
+    )
+    expected_trials = len(hidden) * len(requests) * repeats
+    expected_decision_rows = expected_trials * (1 + len(margins))
+    expected = metadata.get("expected")
+    require(isinstance(expected, dict), "metadata is missing expected counts")
+    require(
+        parse_int_value(expected.get("grid_trials"), -1) == expected_trials,
+        "metadata expected grid_trials does not match the grid",
+    )
+    require(
+        parse_int_value(expected.get("decision_rows"), -1) == expected_decision_rows,
+        "metadata expected decision_rows does not match the grid",
+    )
+    expected_failure_probes = parse_int_value(expected.get("failure_probes"), -1)
+    require(
+        expected_failure_probes > 0,
+        "metadata expected failure_probes must be positive",
+    )
+    failure_probe_mib = parse_int_value(grid.get("failure_probe_mib"), -1)
+    require(failure_probe_mib > 0, "metadata grid is missing failure_probe_mib")
+    return {
+        "margins": margins,
+        "hidden": hidden,
+        "requests": requests,
+        "repeats": repeats,
+        "expected_trials": expected_trials,
+        "expected_decision_rows": expected_decision_rows,
+        "expected_failure_probes": expected_failure_probes,
+        "failure_probe_mib": failure_probe_mib,
+        "seed": parse_int_value(grid.get("seed"), 0),
+    }
+
+
+def _validate_raw_grid_coverage(
+    raw_rows: Sequence[Mapping[str, str]],
+    margins: Sequence[int],
+    grid_info: Mapping[str, Any],
+    decisions: Sequence[Mapping[str, str]],
+) -> Tuple[List[Mapping[str, str]], List[Mapping[str, str]]]:
+    grid_rows = [row for row in raw_rows if row.get("trial_kind") == "grid"]
+    probe_rows = [
+        row for row in raw_rows if row.get("trial_kind") == "failure_probe"
+    ]
+    unknown_kinds = sorted(
+        {
+            str(row.get("trial_kind", ""))
+            for row in raw_rows
+            if row.get("trial_kind") not in ("grid", "failure_probe")
+        }
+    )
+    require(
+        not unknown_kinds,
+        "raw measurements contain unknown trial_kind values: %s"
+        % ", ".join(unknown_kinds),
+    )
+    expected_trials = int(grid_info["expected_trials"])
+    expected_decision_rows = int(grid_info["expected_decision_rows"])
+    expected_failure_probes = int(grid_info["expected_failure_probes"])
+    require(
+        len(grid_rows) == expected_trials,
+        "raw grid row count %d does not match metadata grid trial count %d"
+        % (len(grid_rows), expected_trials),
+    )
+    require(
+        len(probe_rows) == expected_failure_probes,
+        "raw failure probe row count %d does not match metadata expected %d"
+        % (len(probe_rows), expected_failure_probes),
+    )
+    require(
+        len(decisions) == expected_decision_rows,
+        "decision row count does not match the grid",
+    )
+    hidden = [int(value) for value in grid_info["hidden"]]
+    requests = [int(value) for value in grid_info["requests"]]
+    repeats = int(grid_info["repeats"])
+    cell_counts = Counter(
+        (parse_int_value(row["h_mib"]), parse_int_value(row["r_mib"]))
+        for row in grid_rows
+    )
+    expected_cells = Counter(
+        {(hidden_value, request_value): repeats
+         for hidden_value in hidden
+         for request_value in requests}
+    )
+    require(
+        cell_counts == expected_cells,
+        "raw grid rows do not cover the metadata hidden/request grid with repeats",
+    )
+    combo_counts = Counter(
+        (
+            parse_int_value(row["h_mib"]),
+            parse_int_value(row["r_mib"]),
+            parse_int_value(row["repeat"]),
+        )
+        for row in grid_rows
+    )
+    expected_combos = Counter(
+        {
+            (hidden_value, request_value, repeat_value): 1
+            for hidden_value in hidden
+            for request_value in requests
+            for repeat_value in range(1, repeats + 1)
+        }
+    )
+    require(
+        combo_counts == expected_combos,
+        "raw grid rows do not cover each hidden/request/repeat cell once",
+    )
+    orders = [parse_int_value(row["order"]) for row in grid_rows]
+    require(
+        len(set(orders)) == len(orders),
+        "raw grid trial order values are not unique",
+    )
+    require(
+        all(str(row.get("trial_id", "")).strip() for row in grid_rows),
+        "raw grid row is missing a trial_id",
+    )
+    failure_probe_mib = int(grid_info["failure_probe_mib"])
+    require(
+        all(
+            parse_int_value(row["r_mib"]) == failure_probe_mib
+            for row in probe_rows
+        ),
+        "raw failure probe rows do not match metadata failure_probe_mib",
+    )
+    return grid_rows, probe_rows
+
+
+def _validate_collect_gpu(
+    metadata: Mapping[str, Any],
+    raw_rows: Sequence[Mapping[str, str]],
+) -> None:
+    gpu = metadata.get("gpu")
+    require(isinstance(gpu, dict), "metadata is missing gpu")
+    if "total_mib" in gpu and raw_rows:
+        total_values = {
+            parse_int_value(row.get("total_mib"), -1) for row in raw_rows
+        }
+        require(
+            total_values == {parse_int_value(gpu.get("total_mib"), -2)},
+            "metadata gpu total_mib does not match raw measurements",
+        )
+    first = raw_rows[0] if raw_rows else None
+    if first is not None:
+        for key in ("baseline_free_mib", "baseline_used_mib"):
+            if key in gpu and str(first.get(key, "")).strip() != "":
+                require(
+                    parse_int_value(first[key]) == parse_int_value(gpu[key], -1),
+                    "metadata gpu %s does not match the first raw row" % key,
+                )
+
+
+def _collect_data_from_recomputed(
+    recomputed: Mapping[str, Any],
+    metadata: Mapping[str, Any],
+    raw_rows: Sequence[Mapping[str, str]],
+    decisions: Sequence[Mapping[str, Any]],
+    provenance: Mapping[str, Any],
+    profile: str,
+) -> Dict[str, Any]:
+    margins = [int(value) for value in recomputed["margins_mib"]]
+    declared = recomputed["declared_only"]
+    gate = {int(key): value for key, value in recomputed["gate"].items()}
+    validity = recomputed["validity"]
+    rejected_decision_count = int(declared["rejected"]) + sum(
+        int(gate[margin]["rejected"]) for margin in margins
+    )
+    rejected_with_success = int(declared["reject_while_alloc_succeeded"]) + sum(
+        int(gate[margin]["reject_while_alloc_succeeded"])
+        for margin in margins
+    )
+    admitted_startup_failures = int(declared["startup_failures"]) + sum(
+        int(gate[margin]["startup_failures"]) for margin in margins
+    )
+    grid = metadata["grid"]
+    return {
+        "margins": margins,
+        "hidden": [int(value) for value in grid.get("hidden_mib", [])],
+        "requests": [int(value) for value in grid.get("request_mib", [])],
+        "repeats": parse_int_value(grid.get("repeats"), 0),
+        "seed": parse_int_value(grid.get("seed"), 0),
+        "failure_probe_mib": parse_int_value(grid.get("failure_probe_mib"), 0),
+        "declared": declared,
+        "gate": gate,
+        "validity": validity,
+        "trial_count": int(validity["grid_trials"]),
+        "decision_row_count": int(validity["decision_rows"]),
+        "actual_allocation_failures": int(validity["actual_allocation_failures"]),
+        "actual_overcommit_successes": int(validity["actual_overcommit_successes"]),
+        "failure_probe_count": int(validity["failure_probe_count"]),
+        "failure_probe_oom_count": int(validity["failure_probe_oom_count"]),
+        "actual_startup_failure_observed": bool(
+            recomputed["actual_startup_failure_observed"]
+        ),
+        "rejected_decision_count": rejected_decision_count,
+        "rejected_with_success": rejected_with_success,
+        "admitted_startup_failures": admitted_startup_failures,
+        "raw_rows": list(raw_rows),
+        "decisions": list(decisions),
+        "summary": dict(recomputed),
+        "metadata": dict(metadata),
+        "provenance": dict(provenance),
+        "profile": profile,
+    }
+
+
+def validate_legacy_v1_collect(
     summary: Mapping[str, Any],
     metadata: Mapping[str, Any],
     decisions: Sequence[Mapping[str, str]],
+    raw_rows: Sequence[Mapping[str, str]],
+    results_dir: Path,
 ) -> Dict[str, Any]:
+    provenance = validate_provenance(metadata, results_dir)
     require(
         summary.get("schema") == "single-node-gate-summary/v1",
         "unexpected summary schema: %r" % summary.get("schema"),
@@ -202,168 +806,443 @@ def validate_inputs(
         metadata.get("status") == "complete",
         "collect metadata status is not complete: %r" % metadata.get("status"),
     )
-
-    validity = summary.get("validity")
-    require(isinstance(validity, dict), "summary is missing validity")
-    margins = [int(value) for value in summary.get("margins_mib", [])]
-    require(bool(margins), "summary is missing margins_mib")
-
+    require(
+        metadata.get("protocol") in (None, "", "v1-allocate-only"),
+        "legacy V1 collect metadata has unexpected protocol: %r"
+        % metadata.get("protocol"),
+    )
     grid = metadata.get("grid")
     require(isinstance(grid, dict), "metadata is missing grid")
-    meta_margins = [int(value) for value in grid.get("margins_mib", [])]
     require(
-        meta_margins == margins,
-        "metadata margins %r do not match summary margins %r"
-        % (meta_margins, margins),
+        not parse_bool(grid.get("touch_pages", False)),
+        "legacy V1 collect must not enable page touching",
+    )
+    grid_info = _validate_collect_grid_metadata(metadata, summary)
+    grid_rows, _probe_rows = _validate_raw_grid_coverage(
+        raw_rows, grid_info["margins"], grid_info, decisions
+    )
+    _validate_collect_gpu(metadata, raw_rows)
+    derived = derive_decisions_from_raw(grid_rows, grid_info["margins"])
+    normalized = _normalize_decision_rows(decisions)
+    require(
+        normalized == derived,
+        "decisions.csv differs from decisions derived from raw_measurements.csv",
+    )
+    recomputed = compute_collect_summary(
+        raw_rows, grid_info["margins"], profile="v1_legacy"
+    )
+    require(
+        set(summary.keys()) == set(recomputed.keys()),
+        "summary.json fields differ from recomputed V1 summary",
+    )
+    require(
+        summary == recomputed,
+        "summary.json differs from recomputation from raw_measurements.csv",
+    )
+    return _collect_data_from_recomputed(
+        recomputed, metadata, raw_rows, normalized, provenance, "v1_legacy"
     )
 
+
+def validate_native_collect(
+    summary: Mapping[str, Any],
+    metadata: Mapping[str, Any],
+    decisions: Sequence[Mapping[str, str]],
+    raw_rows: Sequence[Mapping[str, str]],
+    results_dir: Path,
+) -> Dict[str, Any]:
+    provenance = validate_provenance(metadata, results_dir)
+    require(
+        summary.get("schema") == "single-node-gate-summary/v1",
+        "unexpected summary schema: %r" % summary.get("schema"),
+    )
+    require(
+        metadata.get("schema") == "single-node-collect-metadata/v1",
+        "unexpected metadata schema: %r" % metadata.get("schema"),
+    )
+    require(
+        metadata.get("kind") == "collect",
+        "metadata kind is not collect: %r" % metadata.get("kind"),
+    )
+    require(
+        metadata.get("status") == "complete",
+        "collect metadata status is not complete: %r" % metadata.get("status"),
+    )
+    require(
+        metadata.get("platform_class") == "native-linux",
+        "native collect requires platform_class native-linux, found %r"
+        % metadata.get("platform_class"),
+    )
+    require(
+        metadata.get("protocol") in (None, "", "v2-touch"),
+        "native collect requires protocol v2-touch, found %r"
+        % metadata.get("protocol"),
+    )
+    grid = metadata.get("grid")
+    require(isinstance(grid, dict), "metadata is missing grid")
+    require(
+        parse_bool(grid.get("touch_pages")),
+        "native collect requires page touching",
+    )
+    grid_info = _validate_collect_grid_metadata(metadata, summary)
+    grid_rows, probe_rows = _validate_raw_grid_coverage(
+        raw_rows, grid_info["margins"], grid_info, decisions
+    )
+    _validate_collect_gpu(metadata, raw_rows)
+    require(
+        all(parse_bool(row.get("touch_pages")) for row in grid_rows),
+        "native collect raw grid rows do not all record page touching",
+    )
+    derived = derive_decisions_from_raw(grid_rows, grid_info["margins"])
+    normalized = _normalize_decision_rows(decisions)
+    require(
+        normalized == derived,
+        "decisions.csv differs from decisions derived from raw_measurements.csv",
+    )
+
+    probe_recomputed = compute_collect_summary(
+        raw_rows, grid_info["margins"], profile="v2_probe"
+    )
+    native_recomputed = compute_collect_summary(
+        raw_rows, grid_info["margins"], profile="native_v2"
+    )
+    stored_criteria = summary.get("criteria")
+    require(
+        isinstance(stored_criteria, list) and bool(stored_criteria),
+        "native collect summary is missing criteria",
+    )
+    stored_validity = summary.get("validity")
+    require(isinstance(stored_validity, dict), "native collect summary is missing validity")
+    extended_names = {
+        "actual_out_of_memory_failure_observed",
+        "attributable_out_of_memory_failure_observed",
+    }
+    extended_validity_keys = {
+        "actual_out_of_memory_failures",
+        "attributable_out_of_memory_failures",
+        "h0_control_failures",
+        "actual_out_of_memory_failure_observed",
+        "attributable_out_of_memory_failure_observed",
+    }
+    uses_native_schema = any(
+        isinstance(item, dict) and item.get("name") in extended_names
+        for item in stored_criteria
+    ) or bool(extended_validity_keys & set(stored_validity))
+    recomputed = native_recomputed if uses_native_schema else probe_recomputed
+    profile = "native_v2" if uses_native_schema else "v2_probe"
+
+    require(
+        summary.get("schema") == recomputed["schema"],
+        "native collect summary schema does not match",
+    )
+    require(
+        summary.get("margins_mib") == recomputed["margins_mib"],
+        "native collect summary margins do not match raw grid",
+    )
+    for key in ("declared_only", "gate"):
+        require(
+            key in summary and summary[key] == recomputed[key],
+            "native collect summary %s differs from raw recomputation" % key,
+        )
+    if "cells" in summary:
+        require(
+            summary["cells"] == recomputed["cells"],
+            "native collect summary cells differ from raw recomputation",
+        )
+    for key, value in stored_validity.items():
+        if key in recomputed["validity"]:
+            require(
+                value == recomputed["validity"][key],
+                "native collect validity %s differs from raw recomputation" % key,
+            )
+        elif key in (
+            "platform_valid",
+            "platform_validity",
+            "canary_passed",
+            "canary_valid",
+        ):
+            require(parse_bool(value), "native collect summary reports failed %s" % key)
+        else:
+            raise RenderError(
+                "native collect validity has unexpected field: %s" % key
+            )
+    for key in (
+        "failure_probe_count",
+        "failure_probe_oom_count",
+        "failure_probe_oom_observed",
+        "grid_trials",
+        "decision_rows",
+        "actual_allocation_failures",
+        "actual_overcommit_successes",
+    ):
+        require(
+            key in stored_validity,
+            "native collect validity is missing %s" % key,
+        )
+    base_by_name = {
+        str(item.get("name")): item for item in recomputed["criteria"]
+    }
+    for item in stored_criteria:
+        require(
+            isinstance(item, dict) and "name" in item and "holds" in item,
+            "native collect criterion entry is malformed",
+        )
+        name = str(item["name"])
+        require(
+            parse_bool(item["holds"]),
+            "native collect criterion failed: %s" % name,
+        )
+        if name in base_by_name:
+            require(
+                parse_bool(item["holds"])
+                == parse_bool(base_by_name[name]["holds"]),
+                "native collect criterion %s disagrees with raw recomputation"
+                % name,
+            )
+            if "observed" in item and "observed" in base_by_name[name]:
+                require(
+                    item["observed"] == base_by_name[name]["observed"],
+                    "native collect criterion %s observed value differs from raw recomputation"
+                    % name,
+                )
+    failed_criteria = [
+        str(item["name"])
+        for item in recomputed["criteria"]
+        if not parse_bool(item.get("holds"))
+    ]
+    require(
+        not failed_criteria,
+        "native collect raw measurements fail criteria: %s"
+        % ", ".join(failed_criteria),
+    )
+    require(
+        parse_bool(summary.get("actual_startup_failure_observed"))
+        == bool(recomputed["actual_startup_failure_observed"]),
+        "native collect actual_startup_failure_observed differs from raw recomputation",
+    )
+    require(
+        bool(recomputed["validity"].get("actual_failure_observed")),
+        "native collect did not observe an actual failure; refusing success rendering",
+    )
+    require(
+        bool(recomputed["validity"].get("failure_probe_oom_observed")),
+        "native collect failure prober did not return out-of-memory",
+    )
+    if uses_native_schema:
+        require(
+            bool(recomputed["validity"].get("actual_out_of_memory_failure_observed")),
+            "native collect did not observe an out-of-memory failure",
+        )
+        require(
+            bool(
+                recomputed["validity"].get(
+                    "attributable_out_of_memory_failure_observed"
+                )
+            ),
+            "native collect did not observe an attributable out-of-memory failure",
+        )
+    require(
+        any(
+            row.get("actual_alloc_result") == "failed"
+            and parse_int_value(row.get("actual_failure_code"), -1) == 2
+            for row in grid_rows
+        ),
+        "native collect raw grid has no CUDA out-of-memory failure",
+    )
+    validate_platform_validity_flags(metadata, "native collect metadata")
+    validate_platform_validity_flags(summary, "native collect summary")
+    validate_platform_validity_flags(stored_validity, "native collect validity")
+    return _collect_data_from_recomputed(
+        recomputed, metadata, raw_rows, normalized, provenance, profile
+    )
+
+
+def validate_collect_metadata_provenance(
+    metadata: Mapping[str, Any],
+    results_dir: Path,
+) -> Dict[str, Any]:
+    return validate_provenance(metadata, results_dir)
+
+
+def validate_cluster_metadata(
+    metadata: Mapping[str, Any],
+    results_dir: Path,
+) -> Dict[str, Any]:
+    provenance = validate_provenance(metadata, results_dir)
+    require(
+        metadata.get("schema") == "single-node-cluster-metadata/v1",
+        "unexpected cluster metadata schema: %r" % metadata.get("schema"),
+    )
+    require(
+        metadata.get("kind") == "cluster",
+        "cluster metadata kind is not cluster: %r" % metadata.get("kind"),
+    )
+    require(
+        metadata.get("status") == "complete",
+        "cluster metadata status is not complete: %r" % metadata.get("status"),
+    )
+    require(
+        metadata.get("platform_class") == "native-linux",
+        "cluster requires platform_class native-linux, found %r"
+        % metadata.get("platform_class"),
+    )
+    validate_platform_validity_flags(metadata, "cluster metadata")
+    return provenance
+
+
+def _validate_rows_against_cluster_grid(
+    metadata: Mapping[str, Any],
+    raw_rows: Sequence[Mapping[str, str]],
+) -> None:
+    grids = metadata.get("grids")
+    if not isinstance(grids, dict):
+        return
+    grid = grids.get("cluster_gate")
+    if not isinstance(grid, dict):
+        return
     hidden = [int(value) for value in grid.get("hidden_mib", [])]
     requests = [int(value) for value in grid.get("request_mib", [])]
-    repeats = int(grid.get("repeats", 0))
-    require(bool(hidden) and bool(requests) and repeats > 0, "metadata grid is incomplete")
-    expected_trials = len(hidden) * len(requests) * repeats
-    expected_decision_rows = expected_trials * (1 + len(margins))
-    expected = metadata.get("expected")
-    require(isinstance(expected, dict), "metadata is missing expected counts")
-    require(
-        int(expected.get("grid_trials", -1)) == expected_trials,
-        "metadata expected grid_trials does not match the grid",
-    )
-    require(
-        int(expected.get("decision_rows", -1)) == expected_decision_rows,
-        "metadata expected decision_rows does not match the grid",
-    )
-
-    require(len(decisions) == expected_decision_rows, "decision row count does not match the grid")
-
-    declared_rows = [row for row in decisions if row["arm"] == "declared_only"]
-    gate_rows = [row for row in decisions if row["arm"] == "gate"]
-    require(
-        len(declared_rows) + len(gate_rows) == len(decisions),
-        "decisions contain an unknown arm",
-    )
-    require(
-        all(row["margin_mib"] == "" for row in declared_rows),
-        "declared_only rows must not carry a margin",
-    )
-    require(
-        all(row["margin_mib"] != "" for row in gate_rows),
-        "gate rows must carry a margin",
-    )
-
-    declared_summary = summary.get("declared_only")
-    require(isinstance(declared_summary, dict), "summary is missing declared_only aggregates")
-    computed_declared = aggregate(declared_rows)
-    for key in AGGREGATE_KEYS:
+    repeats = parse_int_value(grid.get("repeats"), 0)
+    if not (hidden and requests and repeats > 0):
+        return
+    for row in raw_rows:
+        h_mib = parse_int_value(row.get("h_mib"), -1)
+        r_mib = parse_int_value(row.get("r_mib"), -1)
+        repeat = parse_int_value(row.get("repeat"), -1)
         require(
-            int(declared_summary.get(key, -1)) == computed_declared[key],
-            "declared_only %s differs between summary and decisions" % key,
+            h_mib in hidden,
+            "cluster gate raw row hidden %d is not in metadata grid" % h_mib,
+        )
+        require(
+            r_mib in requests,
+            "cluster gate raw row request %d is not in metadata grid" % r_mib,
+        )
+        require(
+            1 <= repeat <= repeats,
+            "cluster gate raw row repeat %d is outside metadata repeats" % repeat,
         )
 
-    gate_summary = summary.get("gate")
-    require(isinstance(gate_summary, dict), "summary is missing gate aggregates")
-    require(
-        sorted(int(key) for key in gate_summary) == sorted(margins),
-        "summary gate margins do not match margins_mib",
-    )
-    computed_gate: Dict[int, Dict[str, int]] = {}
-    for margin in margins:
-        selected = [row for row in gate_rows if int(row["margin_mib"]) == margin]
-        computed_gate[margin] = aggregate(selected)
-        stored = gate_summary[str(margin)]
-        for key in AGGREGATE_KEYS:
-            require(
-                int(stored.get(key, -1)) == computed_gate[margin][key],
-                "gate margin %d %s differs between summary and decisions" % (margin, key),
-            )
 
-    trial_ids = {row["trial_id"] for row in decisions}
+def validate_cluster_gate(
+    summary: Mapping[str, Any],
+    metadata: Mapping[str, Any],
+    raw_rows: Sequence[Mapping[str, str]],
+    results_dir: Path,
+) -> Dict[str, Any]:
+    provenance = validate_cluster_metadata(metadata, results_dir)
     require(
-        len(trial_ids) == expected_trials,
-        "decision trial count %d does not match grid trial count %d"
-        % (len(trial_ids), expected_trials),
+        summary.get("schema") == "single-node-cluster-gate-summary/v1",
+        "unexpected cluster gate summary schema: %r" % summary.get("schema"),
+    )
+    require(bool(raw_rows), "cluster gate raw rows are empty")
+    arms = {str(row.get("arm", "")) for row in raw_rows}
+    require(
+        arms <= {"declared_only", "gate"} and bool(arms),
+        "cluster gate raw rows contain an unknown arm: %s" % ", ".join(sorted(arms)),
+    )
+    _validate_rows_against_cluster_grid(metadata, raw_rows)
+    gate_margin = summary.get("gate_margin_mib")
+    if gate_margin is None:
+        grids = metadata.get("grids")
+        grid = grids.get("cluster_gate") if isinstance(grids, dict) else None
+        if isinstance(grid, dict) and "gate_margin_mib" in grid:
+            gate_margin = grid["gate_margin_mib"]
+        else:
+            gate_margin = 512
+    gate_margin_int = parse_int_value(gate_margin, -1)
+    require(gate_margin_int >= 0, "cluster gate margin must be non-negative")
+    recomputed = compute_cluster_gate_summary(raw_rows, gate_margin_int)
+    for key in (
+        "schema",
+        "gate_margin_mib",
+        "validity",
+        "declared_only",
+        "gate",
+        "criteria",
+        "actual_startup_failure_observed",
+    ):
+        require(
+            key in summary,
+            "cluster gate summary is missing %s" % key,
+        )
+        require(
+            summary[key] == recomputed[key],
+            "cluster gate summary %s differs from raw recomputation" % key,
+        )
+    require(
+        bool(recomputed["criteria"]),
+        "cluster gate summary has no criteria",
+    )
+    failed = [
+        str(item.get("name"))
+        for item in recomputed["criteria"]
+        if not parse_bool(item.get("holds"))
+    ]
+    require(
+        not failed,
+        "cluster gate criteria failed: %s" % ", ".join(failed),
     )
     require(
-        int(validity.get("grid_trials", -1)) == expected_trials,
-        "validity grid_trials differs from the grid",
+        bool(recomputed["actual_startup_failure_observed"]),
+        "cluster gate actual_startup_failure_observed is false; refusing success rendering",
     )
     require(
-        int(validity.get("decision_rows", -1)) == expected_decision_rows,
-        "validity decision_rows differs from the grid",
+        bool(recomputed["validity"].get("actual_startup_failure_observed")),
+        "cluster gate validity did not observe an actual startup failure",
     )
-
-    rows_by_trial: Dict[str, List[Mapping[str, str]]] = {}
-    for row in decisions:
-        rows_by_trial.setdefault(row["trial_id"], []).append(row)
-    failed_trials = {
-        trial_id
-        for trial_id, rows in rows_by_trial.items()
-        if any(row["actual_alloc_result"] != "succeeded" for row in rows)
-    }
-    overcommit_trials = {
-        trial_id
-        for trial_id, rows in rows_by_trial.items()
-        if rows[0]["actual_alloc_result"] == "succeeded"
-        and int(rows[0]["r_mib"]) > int(rows[0]["measured_free_mib"])
-    }
-    require(
-        len(failed_trials) == int(validity.get("actual_allocation_failures", -1)),
-        "validity actual_allocation_failures differs from decisions",
+    validate_platform_validity_flags(summary, "cluster gate summary")
+    validate_platform_validity_flags(
+        recomputed.get("validity", {}), "cluster gate validity"
     )
-    require(
-        len(overcommit_trials) == int(validity.get("actual_overcommit_successes", -1)),
-        "validity actual_overcommit_successes differs from decisions",
-    )
-    require(
-        int(validity.get("failure_probe_count", -1))
-        == int(expected.get("failure_probes", -1)),
-        "validity failure_probe_count differs from metadata",
-    )
-    require(
-        int(validity.get("failure_probe_oom_count", -1))
-        <= int(validity.get("failure_probe_count", -1)),
-        "validity failure_probe_oom_count exceeds failure_probe_count",
-    )
-
-    observed = bool(summary.get("actual_startup_failure_observed"))
-    require(
-        observed == (int(validity.get("actual_allocation_failures", 0)) > 0),
-        "actual_startup_failure_observed disagrees with actual_allocation_failures",
-    )
-
-    rejected_decision_count = int(summary["declared_only"]["rejected"]) + sum(
-        int(gate_summary[str(margin)]["rejected"]) for margin in margins
-    )
-    rejected_with_success = int(
-        summary["declared_only"]["reject_while_alloc_succeeded"]
-    ) + sum(
-        int(gate_summary[str(margin)]["reject_while_alloc_succeeded"])
-        for margin in margins
-    )
-    admitted_startup_failures = int(summary["declared_only"]["startup_failures"]) + sum(
-        int(gate_summary[str(margin)]["startup_failures"]) for margin in margins
-    )
-
     return {
-        "margins": margins,
-        "hidden": hidden,
-        "requests": requests,
-        "repeats": repeats,
-        "seed": int(grid.get("seed", 0)),
-        "failure_probe_mib": int(grid.get("failure_probe_mib", 0)),
-        "declared": computed_declared,
-        "gate": computed_gate,
-        "validity": validity,
-        "trial_count": expected_trials,
-        "decision_row_count": expected_decision_rows,
-        "actual_allocation_failures": int(validity["actual_allocation_failures"]),
-        "actual_overcommit_successes": int(validity["actual_overcommit_successes"]),
-        "failure_probe_count": int(validity["failure_probe_count"]),
-        "failure_probe_oom_count": int(validity["failure_probe_oom_count"]),
-        "actual_startup_failure_observed": observed,
-        "rejected_decision_count": rejected_decision_count,
-        "rejected_with_success": rejected_with_success,
-        "admitted_startup_failures": admitted_startup_failures,
+        "summary": recomputed,
+        "metadata": dict(metadata),
+        "raw_rows": list(raw_rows),
+        "provenance": provenance,
+        "gate_margin_mib": gate_margin_int,
+    }
+
+
+def validate_lease(
+    summary: Mapping[str, Any],
+    metadata: Mapping[str, Any],
+    raw_rows: Sequence[Mapping[str, str]],
+    results_dir: Path,
+) -> Dict[str, Any]:
+    provenance = validate_cluster_metadata(metadata, results_dir)
+    require(
+        summary.get("schema") == "single-node-lease-summary/v1",
+        "unexpected lease summary schema: %r" % summary.get("schema"),
+    )
+    require(bool(raw_rows), "lease raw rows are empty")
+    arms = {str(row.get("arm", "")) for row in raw_rows}
+    require(
+        arms <= {"timer_only", "evidence_gated"} and bool(arms),
+        "lease raw rows contain an unknown arm: %s" % ", ".join(sorted(arms)),
+    )
+    recomputed = compute_lease_summary(raw_rows)
+    for key in ("schema", "timer_only", "evidence_gated", "criteria"):
+        require(key in summary, "lease summary is missing %s" % key)
+        require(
+            summary[key] == recomputed[key],
+            "lease summary %s differs from raw recomputation" % key,
+        )
+    require(bool(recomputed["criteria"]), "lease summary has no criteria")
+    failed = [
+        str(item.get("name"))
+        for item in recomputed["criteria"]
+        if not parse_bool(item.get("holds"))
+    ]
+    require(
+        not failed,
+        "lease criteria failed: %s" % ", ".join(failed),
+    )
+    validate_platform_validity_flags(summary, "lease summary")
+    return {
+        "summary": recomputed,
+        "metadata": dict(metadata),
+        "raw_rows": list(raw_rows),
+        "provenance": provenance,
     }
 
 
@@ -851,7 +1730,7 @@ def aggregate_typed(rows: Sequence[Mapping[str, Any]]) -> Dict[str, int]:
     }
 
 
-def compute_probe_summary(
+def _compute_collect_components(
     raw_rows: Sequence[Mapping[str, str]],
     margins: Sequence[int],
 ) -> Dict[str, Any]:
@@ -877,6 +1756,30 @@ def compute_probe_summary(
     alloc_failures = [
         row for row in actual_failures if row.get("failure_stage") == "allocate"
     ]
+    out_of_memory_failures = [
+        row
+        for row in actual_failures
+        if parse_int_value(row.get("actual_failure_code"), -1) == 2
+    ]
+    h0_control_failures = [
+        row
+        for row in grid_rows
+        if parse_int_value(row.get("h_mib"), 0) == 0
+        and row.get("actual_alloc_result") == "failed"
+    ]
+    h0_success_by_request = {
+        parse_int_value(row["r_mib"])
+        for row in grid_rows
+        if parse_int_value(row.get("h_mib"), 0) == 0
+        and row.get("actual_alloc_result") == "succeeded"
+    }
+    attributable_out_of_memory_failures = [
+        row
+        for row in out_of_memory_failures
+        if parse_int_value(row["h_mib"]) > 0
+        and parse_int_value(row["measured_free_mib"]) < parse_int_value(row["r_mib"])
+        and parse_int_value(row["r_mib"]) in h0_success_by_request
+    ]
     validity = {
         "failure_probe_count": len(probe_rows),
         "failure_probe_oom_count": len(probe_oom),
@@ -894,9 +1797,25 @@ def compute_probe_summary(
             1
             for row in grid_rows
             if row.get("actual_alloc_result") == "succeeded"
-            and parse_int_value(row["r_mib"]) > parse_int_value(row["measured_free_mib"])
+            and parse_int_value(row["r_mib"])
+            > parse_int_value(row["measured_free_mib"])
         ),
     }
+    native_validity = dict(validity)
+    native_validity.update(
+        {
+            "actual_out_of_memory_failures": len(out_of_memory_failures),
+            "attributable_out_of_memory_failures": len(
+                attributable_out_of_memory_failures
+            ),
+            "h0_control_failures": len(h0_control_failures),
+            "actual_out_of_memory_failure_observed": len(out_of_memory_failures) > 0,
+            "attributable_out_of_memory_failure_observed": len(
+                attributable_out_of_memory_failures
+            )
+            > 0,
+        }
+    )
 
     gate_by_margin: Dict[str, Dict[str, int]] = {}
     for margin in margins:
@@ -911,13 +1830,15 @@ def compute_probe_summary(
         grouped.setdefault(key, []).append(row)
     for key in sorted(grouped):
         arm, margin_key, h_mib, r_mib = key
-        cells.append({
-            "arm": arm,
-            "margin_mib": None if margin_key < 0 else margin_key,
-            "h_mib": h_mib,
-            "r_mib": r_mib,
-            **aggregate_typed(grouped[key]),
-        })
+        cells.append(
+            {
+                "arm": arm,
+                "margin_mib": None if margin_key < 0 else margin_key,
+                "h_mib": h_mib,
+                "r_mib": r_mib,
+                **aggregate_typed(grouped[key]),
+            }
+        )
 
     admitted_by_trial: Dict[str, Dict[int, bool]] = {}
     for row in gate_rows:
@@ -952,7 +1873,9 @@ def compute_probe_summary(
         {
             "name": "gate_never_admits_below_measured_free",
             "holds": all(not row["measured_shortfall_admit"] for row in gate_rows),
-            "observed": sum(1 for row in gate_rows if row["measured_shortfall_admit"]),
+            "observed": sum(
+                1 for row in gate_rows if row["measured_shortfall_admit"]
+            ),
         },
         {
             "name": "declared_only_exposes_measured_shortfall_admits",
@@ -995,16 +1918,459 @@ def compute_probe_summary(
             },
         },
     ]
-
+    native_criteria = list(criteria) + [
+        {
+            "name": "actual_out_of_memory_failure_observed",
+            "holds": native_validity["actual_out_of_memory_failure_observed"],
+            "observed": {
+                "out_of_memory_failures": len(out_of_memory_failures),
+                "actual_failures": len(actual_failures),
+            },
+        },
+        {
+            "name": "attributable_out_of_memory_failure_observed",
+            "holds": native_validity["attributable_out_of_memory_failure_observed"],
+            "observed": {
+                "attributable_out_of_memory_failures": len(
+                    attributable_out_of_memory_failures
+                ),
+                "h0_control_failures": len(h0_control_failures),
+                "out_of_memory_failures": len(out_of_memory_failures),
+            },
+        },
+    ]
     return {
         "schema": "single-node-gate-summary/v1",
         "margins_mib": [int(margin) for margin in margins],
-        "validity": validity,
+        "validity": native_validity,
         "declared_only": declared_aggregate,
         "gate": gate_by_margin,
         "cells": cells,
+        "criteria": native_criteria,
+        "actual_startup_failure_observed": native_validity[
+            "actual_failure_observed"
+        ],
+    }
+
+
+PROBE_VALIDITY_KEYS = (
+    "failure_probe_count",
+    "failure_probe_oom_count",
+    "failure_probe_oom_observed",
+    "grid_trials",
+    "decision_rows",
+    "touch_pages_enabled",
+    "actual_allocation_failures",
+    "actual_alloc_failures",
+    "actual_commit_failures",
+    "actual_failure_observed",
+    "actual_overcommit_successes",
+)
+LEGACY_V1_VALIDITY_KEYS = (
+    "failure_probe_count",
+    "failure_probe_oom_count",
+    "failure_probe_oom_observed",
+    "grid_trials",
+    "decision_rows",
+    "actual_allocation_failures",
+    "actual_overcommit_successes",
+)
+LEGACY_V1_CRITERIA_NAMES = (
+    "gate_never_admits_below_measured_free",
+    "declared_only_exposes_measured_shortfall_admits",
+    "gate_default_margin_startup_failures_not_above_declared_only",
+    "gate_admissions_non_increasing_with_margin",
+    "failure_probe_returns_out_of_memory",
+)
+PROBE_CRITERIA_NAMES = LEGACY_V1_CRITERIA_NAMES + ("actual_failure_observed",)
+
+
+def compute_collect_summary(
+    raw_rows: Sequence[Mapping[str, str]],
+    margins: Sequence[int],
+    profile: str = "v2_probe",
+) -> Dict[str, Any]:
+    components = _compute_collect_components(raw_rows, margins)
+    if profile == "native_v2":
+        return components
+    criteria_by_name = {item["name"]: item for item in components["criteria"]}
+    if profile == "v2_probe":
+        return {
+            **components,
+            "validity": {
+                key: components["validity"][key] for key in PROBE_VALIDITY_KEYS
+            },
+            "criteria": [
+                criteria_by_name[name] for name in PROBE_CRITERIA_NAMES
+            ],
+        }
+    if profile == "v1_legacy":
+        return {
+            **components,
+            "validity": {
+                key: components["validity"][key]
+                for key in LEGACY_V1_VALIDITY_KEYS
+            },
+            "criteria": [
+                criteria_by_name[name] for name in LEGACY_V1_CRITERIA_NAMES
+            ],
+        }
+    raise RenderError("unknown collect summary profile: %s" % profile)
+
+
+def compute_probe_summary(
+    raw_rows: Sequence[Mapping[str, str]],
+    margins: Sequence[int],
+) -> Dict[str, Any]:
+    return compute_collect_summary(raw_rows, margins, profile="v2_probe")
+
+
+def compute_cluster_gate_summary(
+    raw_rows: Sequence[Mapping[str, str]],
+    gate_margin_mib: int = 512,
+) -> Dict[str, Any]:
+    row_list: List[Dict[str, Any]] = []
+    for raw in raw_rows:
+        row = dict(raw)
+        row["margin_mib"] = parse_int_value(row.get("margin_mib"), 0)
+        row["r_mib"] = parse_int_value(row.get("r_mib"), 0)
+        row["h_mib"] = parse_int_value(row.get("h_mib"), 0)
+        row["measured_free_mib"] = parse_int_value(
+            row.get("measured_free_mib"), 0
+        )
+        row["declared_free_mib"] = parse_int_value(
+            row.get("declared_free_mib"), 0
+        )
+        row_list.append(row)
+
+    declared = [row for row in row_list if row["arm"] == "declared_only"]
+    gate = [row for row in row_list if row["arm"] == "gate"]
+
+    unexpected_declared = [
+        row
+        for row in declared
+        if row["decision"] != "admitted" or row["binding"] != "bound"
+    ]
+    declared_shortfall = [
+        row for row in declared if row["measured_free_mib"] < row["r_mib"]
+    ]
+    declared_shortfall_failures = [
+        row for row in declared_shortfall if row["startup_result"] == "failed"
+    ]
+    declared_shortfall_oom_failures = [
+        row
+        for row in declared_shortfall_failures
+        if parse_int_value(row.get("failure_code"), -2) == 2
+    ]
+    failure_codes = sorted(
+        {
+            str(row.get("failure_code", ""))
+            for row in declared_shortfall_failures
+            if str(row.get("failure_code", "")) != ""
+        }
+    )
+    admitted_gate = [row for row in gate if row["decision"] == "admitted"]
+    gate_admitted_failures = [
+        row for row in admitted_gate if row["startup_result"] == "failed"
+    ]
+    validity = {
+        "declared_only_shortfall_trials": len(declared_shortfall),
+        "declared_only_shortfall_failures": len(declared_shortfall_failures),
+        "declared_only_shortfall_out_of_memory_failures": len(
+            declared_shortfall_oom_failures
+        ),
+        "declared_only_shortfall_failure_codes": failure_codes,
+        "actual_startup_failure_observed": len(declared_shortfall_oom_failures)
+        > 0,
+    }
+    gate_mismatch: List[Dict[str, Any]] = []
+    for row in gate:
+        expected_reject = row["measured_free_mib"] - gate_margin_mib < row["r_mib"]
+        if expected_reject:
+            ok = (
+                row["decision"] == "rejected"
+                and row["binding"] == "unbound"
+                and row.get("scheduler_reason") == "measured_shortfall"
+            )
+        else:
+            ok = row["decision"] == "admitted" and row["binding"] == "bound"
+        if not ok:
+            gate_mismatch.append(row)
+
+    def arm_counts(arm_rows: Sequence[Mapping[str, Any]]) -> Dict[str, Any]:
+        return {
+            "trials": len(arm_rows),
+            "admitted": sum(
+                1 for row in arm_rows if row["decision"] == "admitted"
+            ),
+            "rejected": sum(
+                1 for row in arm_rows if row["decision"] == "rejected"
+            ),
+            "startup_succeeded": sum(
+                1 for row in arm_rows if row["startup_result"] == "succeeded"
+            ),
+            "startup_failures": sum(
+                1 for row in arm_rows if row["startup_result"] == "failed"
+            ),
+            "not_started": sum(
+                1 for row in arm_rows if row["startup_result"] == "not_started"
+            ),
+            "measured_shortfall_admits": sum(
+                1
+                for row in arm_rows
+                if row["decision"] == "admitted"
+                and row["measured_free_mib"] < row["r_mib"]
+            ),
+        }
+
+    declared_counts = arm_counts(declared)
+    gate_counts = arm_counts(gate)
+    criteria = [
+        {
+            "name": "declared_only_binds_every_grantable_request",
+            "holds": len(declared) > 0 and len(unexpected_declared) == 0,
+            "observed": {
+                "trials": len(declared),
+                "unexpected": len(unexpected_declared),
+            },
+        },
+        {
+            "name": "gate_matches_measured_margin_decision",
+            "holds": len(gate) > 0 and len(gate_mismatch) == 0,
+            "observed": {
+                "trials": len(gate),
+                "mismatches": len(gate_mismatch),
+            },
+        },
+        {
+            "name": "gate_rejects_below_margin_with_measured_shortfall",
+            "holds": all(
+                row["decision"] == "rejected"
+                and row.get("scheduler_reason") == "measured_shortfall"
+                for row in gate
+                if row["measured_free_mib"] - gate_margin_mib < row["r_mib"]
+            )
+            and any(
+                row["measured_free_mib"] - gate_margin_mib < row["r_mib"]
+                for row in gate
+            ),
+            "observed": sum(
+                1
+                for row in gate
+                if row["measured_free_mib"] - gate_margin_mib < row["r_mib"]
+            ),
+        },
+        {
+            "name": "gate_has_no_measured_shortfall_admits",
+            "holds": all(
+                row["measured_free_mib"] - gate_margin_mib >= row["r_mib"]
+                for row in gate
+                if row["decision"] == "admitted"
+            ),
+            "observed": sum(
+                1
+                for row in gate
+                if row["decision"] == "admitted"
+                and row["measured_free_mib"] - gate_margin_mib < row["r_mib"]
+            ),
+        },
+        {
+            "name": "declared_only_exposes_startup_failure_at_measured_shortfall",
+            "holds": len(declared_shortfall_oom_failures) > 0,
+            "observed": {
+                "declared_only_shortfall_trials": len(declared_shortfall),
+                "declared_only_shortfall_failures": len(
+                    declared_shortfall_failures
+                ),
+                "out_of_memory_failures": len(declared_shortfall_oom_failures),
+                "failure_codes": failure_codes,
+            },
+        },
+        {
+            "name": "gate_admitted_trials_start_successfully",
+            "holds": len(admitted_gate) > 0
+            and len(gate_admitted_failures) == 0,
+            "observed": {
+                "admitted": len(admitted_gate),
+                "startup_succeeded": sum(
+                    1
+                    for row in admitted_gate
+                    if row["startup_result"] == "succeeded"
+                ),
+                "startup_failures": len(gate_admitted_failures),
+            },
+        },
+    ]
+    return {
+        "schema": "single-node-cluster-gate-summary/v1",
+        "gate_margin_mib": int(gate_margin_mib),
+        "validity": validity,
+        "declared_only": declared_counts,
+        "gate": gate_counts,
         "criteria": criteria,
-        "actual_startup_failure_observed": validity["actual_failure_observed"],
+        "actual_startup_failure_observed": validity[
+            "actual_startup_failure_observed"
+        ],
+    }
+
+
+def compute_lease_summary(
+    raw_rows: Sequence[Mapping[str, str]],
+) -> Dict[str, Any]:
+    row_list = [dict(row) for row in raw_rows]
+    timer = [row for row in row_list if row["arm"] == "timer_only"]
+    evidence = [row for row in row_list if row["arm"] == "evidence_gated"]
+
+    def count(rows_in_arm: Sequence[Mapping[str, str]], field: str) -> int:
+        return sum(1 for row in rows_in_arm if parse_bool(row.get(field)))
+
+    def timing_valid(row: Mapping[str, str]) -> bool:
+        keys = (
+            "delete_requested_ms",
+            "probe_offset_ms",
+            "pod_gone_ms",
+            "device_released_ms",
+            "lease_release_ms",
+        )
+        return all(parse_int_value(row.get(key), 0) > 0 for key in keys)
+
+    def capacity_unique(row: Mapping[str, str]) -> bool:
+        before = parse_int_value(row.get("revision_before_duplicate"), 0)
+        after = parse_int_value(row.get("revision_after_duplicate"), 0)
+        replay_ok = row.get("arm") != "evidence_gated" or parse_bool(
+            row.get("complete_replay_replayed")
+        )
+        return (
+            parse_bool(row.get("post_release_reserve_ok"))
+            and parse_bool(row.get("post_release_second_reserve_rejected"))
+            and parse_bool(row.get("duplicate_complete_rejected"))
+            and replay_ok
+            and before == after
+        )
+
+    def evidence_timing_valid(row: Mapping[str, str]) -> bool:
+        return (
+            timing_valid(row)
+            and parse_int_value(row.get("evidence_sent_ms"), 0)
+            >= parse_int_value(row.get("pod_gone_ms"), 0)
+            and parse_int_value(row.get("evidence_sent_ms"), 0)
+            >= parse_int_value(row.get("device_released_ms"), 0)
+            and parse_int_value(row.get("lease_release_ms"), 0)
+            >= parse_int_value(row.get("pod_gone_ms"), 0)
+            and parse_int_value(row.get("lease_release_ms"), 0)
+            >= parse_int_value(row.get("device_released_ms"), 0)
+        )
+
+    criteria = [
+        {
+            "name": "timer_only_reuses_capacity_before_device_release",
+            "holds": len(timer) > 0
+            and count(timer, "premature_reuse") == len(timer)
+            and count(timer, "premature_release") == len(timer),
+            "observed": {
+                "trials": len(timer),
+                "premature_reuse": count(timer, "premature_reuse"),
+                "premature_release": count(timer, "premature_release"),
+            },
+        },
+        {
+            "name": "evidence_gated_has_no_premature_reuse_or_release",
+            "holds": len(evidence) > 0
+            and count(evidence, "premature_reuse") == 0
+            and count(evidence, "premature_release") == 0,
+            "observed": {
+                "trials": len(evidence),
+                "premature_reuse": count(evidence, "premature_reuse"),
+                "premature_release": count(evidence, "premature_release"),
+            },
+        },
+        {
+            "name": "evidence_gated_blocks_missing_and_partial_evidence",
+            "holds": len(evidence) > 0
+            and count(evidence, "missing_evidence_blocked") == len(evidence)
+            and count(evidence, "partial_evidence_blocked") == len(evidence),
+            "observed": {
+                "trials": len(evidence),
+                "missing_blocked": count(evidence, "missing_evidence_blocked"),
+                "partial_blocked": count(evidence, "partial_evidence_blocked"),
+            },
+        },
+        {
+            "name": "capacity_returned_uniquely_after_release",
+            "holds": len(row_list) > 0
+            and all(capacity_unique(row) for row in row_list),
+            "observed": sum(1 for row in row_list if capacity_unique(row)),
+        },
+        {
+            "name": "evidence_release_waits_for_pod_and_device",
+            "holds": len(evidence) > 0
+            and all(evidence_timing_valid(row) for row in evidence),
+            "observed": {
+                "trials": len(evidence),
+                "valid": sum(
+                    1 for row in evidence if evidence_timing_valid(row)
+                ),
+            },
+        },
+        {
+            "name": "timer_release_precedes_device_release",
+            "holds": len(timer) > 0
+            and all(
+                timing_valid(row)
+                and parse_int_value(row.get("lease_release_ms"), 0)
+                < parse_int_value(row.get("device_released_ms"), 0)
+                for row in timer
+            ),
+            "observed": sum(
+                1
+                for row in timer
+                if timing_valid(row)
+                and parse_int_value(row.get("lease_release_ms"), 0)
+                < parse_int_value(row.get("device_released_ms"), 0)
+            ),
+        },
+        {
+            "name": "probe_occurs_while_device_is_held",
+            "holds": len(row_list) > 0
+            and all(
+                parse_bool(row.get("probe_pod_present"))
+                and not parse_bool(row.get("probe_device_released"))
+                and parse_int_value(row.get("probe_measured_used_mib"), 0)
+                >= parse_int_value(row.get("baseline_used_mib"), 0)
+                + parse_int_value(row.get("workload_request_mib"), 0) // 2
+                for row in row_list
+            ),
+            "observed": sum(
+                1
+                for row in row_list
+                if parse_bool(row.get("probe_pod_present"))
+                and not parse_bool(row.get("probe_device_released"))
+            ),
+        },
+    ]
+    return {
+        "schema": "single-node-lease-summary/v1",
+        "timer_only": {
+            "trials": len(timer),
+            "premature_reuse": count(timer, "premature_reuse"),
+            "premature_release": count(timer, "premature_release"),
+            "capacity_unique": sum(1 for row in timer if capacity_unique(row)),
+        },
+        "evidence_gated": {
+            "trials": len(evidence),
+            "premature_reuse": count(evidence, "premature_reuse"),
+            "premature_release": count(evidence, "premature_release"),
+            "missing_evidence_blocked": count(
+                evidence, "missing_evidence_blocked"
+            ),
+            "partial_evidence_blocked": count(
+                evidence, "partial_evidence_blocked"
+            ),
+            "capacity_unique": sum(
+                1 for row in evidence if capacity_unique(row)
+            ),
+        },
+        "criteria": criteria,
     }
 
 
@@ -1020,6 +2386,40 @@ def probe_platform_label(metadata: Mapping[str, Any], results_dir: Path) -> str:
     return platform_raw
 
 
+def matches_known_touch_probe_erratum(
+    metadata: Mapping[str, Any],
+    metadata_margins: Sequence[int],
+    summary_margins: Sequence[int],
+    expected_decision_rows: int,
+    actual_decision_rows: int,
+    grid_trial_count: int,
+    failure_probe_count: int,
+) -> bool:
+    """Match the exact frozen V2 metadata mismatch documented in RESULTS.md.
+
+    The two frozen touch probes recorded expected.decision_rows=2 and
+    grid.margins_mib=[512], while their raw rows, decisions.csv, and summary
+    contain one grid trial, six decision rows, and five summary margins.
+    Raw rows, decisions, and summary are authoritative; only this exact legacy
+    signature is accepted and new runs must keep metadata consistent.
+    """
+    if not is_legacy_metadata_shape(metadata):
+        return False
+    if metadata.get("protocol") != "v2-touch":
+        return False
+    return (
+        list(metadata_margins)
+        == KNOWN_TOUCH_PROBE_ERRATUM["metadata_margins_mib"]
+        and list(summary_margins)
+        == KNOWN_TOUCH_PROBE_ERRATUM["summary_margins_mib"]
+        and expected_decision_rows
+        == KNOWN_TOUCH_PROBE_ERRATUM["expected_decision_rows"]
+        and actual_decision_rows == KNOWN_TOUCH_PROBE_ERRATUM["decision_rows"]
+        and grid_trial_count == KNOWN_TOUCH_PROBE_ERRATUM["grid_trials"]
+        and failure_probe_count == KNOWN_TOUCH_PROBE_ERRATUM["failure_probes"]
+    )
+
+
 def validate_touch_probe(
     summary: Mapping[str, Any],
     metadata: Mapping[str, Any],
@@ -1027,6 +2427,7 @@ def validate_touch_probe(
     raw_rows: Sequence[Mapping[str, str]],
     results_dir: Path,
 ) -> Dict[str, Any]:
+    provenance = validate_provenance(metadata, results_dir)
     require(
         summary.get("schema") == "single-node-gate-summary/v1",
         "unexpected probe summary schema: %r" % summary.get("schema"),
@@ -1096,11 +2497,40 @@ def validate_touch_probe(
         all(margin in summary_margins for margin in meta_margins),
         "probe metadata margin is absent from summary margins",
     )
+    expected_decision_rows = parse_int_value(
+        expected.get("decision_rows"), -1
+    )
     require(
-        parse_int_value(expected.get("decision_rows"), -1)
-        == len(grid_rows) * (1 + len(meta_margins)),
+        expected_decision_rows == len(grid_rows) * (1 + len(meta_margins)),
         "probe metadata expected decision_rows does not match its grid",
     )
+    metadata_erratum: Optional[str] = None
+    metadata_disagrees = (
+        meta_margins != summary_margins
+        or expected_decision_rows != len(decisions)
+    )
+    if metadata_disagrees:
+        require(
+            matches_known_touch_probe_erratum(
+                metadata,
+                meta_margins,
+                summary_margins,
+                expected_decision_rows,
+                len(decisions),
+                len(grid_rows),
+                len(probe_rows),
+            ),
+            "probe metadata disagrees with raw, decisions, and summary: "
+            "metadata margins %r and expected decision_rows %d vs summary "
+            "margins %r and %d decision rows"
+            % (
+                meta_margins,
+                expected_decision_rows,
+                summary_margins,
+                len(decisions),
+            ),
+        )
+        metadata_erratum = KNOWN_TOUCH_PROBE_ERRATUM_MARKER
 
     failure_probe_mib = parse_int_value(grid.get("failure_probe_mib"), -1)
     require(
@@ -1207,6 +2637,8 @@ def validate_touch_probe(
         "failure_probe_mib": failure_probe_mib,
         "gpu_name": str(gpu.get("name")),
         "driver_version": str(gpu.get("driver_version")),
+        "metadata_erratum": metadata_erratum,
+        "provenance": provenance,
     }
 
 
@@ -1215,7 +2647,9 @@ def load_touch_probe(results_dir: Path, root: Path) -> Dict[str, Any]:
     summary = load_json(results_dir / "summary.json")
     metadata = load_json(results_dir / "metadata.json")
     decisions = load_decisions(results_dir / "decisions.csv")
-    raw_rows = load_raw_measurements(results_dir / "raw_measurements.csv")
+    raw_rows = load_raw_measurements(
+        results_dir / "raw_measurements.csv", require_version_two=True
+    )
     probe = validate_touch_probe(summary, metadata, decisions, raw_rows, results_dir)
     probe["source"] = display_path(results_dir, root)
     return probe
@@ -1477,6 +2911,912 @@ def build_platform_validity_files(
     }
 
 
+def compute_negative_metrics(
+    data: Mapping[str, Any],
+    raw_rows: Sequence[Mapping[str, str]],
+) -> Dict[str, Any]:
+    margins = sorted(int(value) for value in data["margins"])
+    gate = data["gate"]
+    declared = data["declared"]
+    declared_startup = int(declared["startup_failures"])
+    per_margin: List[Dict[str, Any]] = []
+    for margin in margins:
+        entry = gate[margin]
+        rejected = int(entry["rejected"])
+        rejected_while_succeeded = int(entry["reject_while_alloc_succeeded"])
+        fraction = (
+            float(rejected_while_succeeded) / float(rejected)
+            if rejected > 0
+            else 0.0
+        )
+        per_margin.append(
+            {
+                "margin_mib": margin,
+                "gate_rejected": rejected,
+                "rejected_while_alloc_succeeded": rejected_while_succeeded,
+                "false_reject_fraction": fraction,
+                "prevented_startup_failures": declared_startup
+                - int(entry["startup_failures"]),
+                "gate_startup_failures": int(entry["startup_failures"]),
+            }
+        )
+    default_margin = (
+        DEFAULT_MARGIN_MIB if DEFAULT_MARGIN_MIB in margins else margins[0]
+    )
+    by_margin = {item["margin_mib"]: item for item in per_margin}
+    default_entry = by_margin[default_margin]
+    first_entry = by_margin[margins[0]]
+    last_entry = by_margin[margins[-1]]
+    grid_rows = [
+        row for row in raw_rows if row.get("trial_kind") == "grid"
+    ]
+    require(bool(grid_rows), "negative metrics require grid rows")
+    baseline_used = [
+        parse_int_value(row["baseline_used_mib"]) for row in grid_rows
+    ]
+    measured_free = [
+        parse_int_value(row["measured_free_mib"]) for row in grid_rows
+    ]
+    cu_free = [parse_int_value(row["cu_free_mib"]) for row in grid_rows]
+    differences = [
+        cu_value - measured_value
+        for cu_value, measured_value in zip(cu_free, measured_free)
+    ]
+    return {
+        "grid_trial_count": len(grid_rows),
+        "declared_startup_failures": declared_startup,
+        "default_margin_mib": default_margin,
+        "gate_default_startup_failures": int(
+            default_entry["gate_startup_failures"]
+        ),
+        "prevented_startup_failures_default_margin": int(
+            default_entry["prevented_startup_failures"]
+        ),
+        "false_reject_fraction_default_margin": float(
+            default_entry["false_reject_fraction"]
+        ),
+        "false_reject_numerator_default_margin": int(
+            default_entry["rejected_while_alloc_succeeded"]
+        ),
+        "false_reject_denominator_default_margin": int(
+            default_entry["gate_rejected"]
+        ),
+        "false_reject_fraction_min_margin": float(
+            first_entry["false_reject_fraction"]
+        ),
+        "false_reject_fraction_max_margin": float(
+            last_entry["false_reject_fraction"]
+        ),
+        "baseline_used_min_mib": min(baseline_used),
+        "baseline_used_max_mib": max(baseline_used),
+        "baseline_used_drift_mib": max(baseline_used) - min(baseline_used),
+        "cu_free_min_mib": min(cu_free),
+        "cu_free_max_mib": max(cu_free),
+        "measured_free_min_mib": min(measured_free),
+        "measured_free_max_mib": max(measured_free),
+        "cu_mem_get_info_max_overstatement_mib": max(differences),
+        "cu_mem_get_info_min_difference_mib": min(differences),
+        "cu_mem_get_info_max_absolute_difference_mib": max(
+            abs(value) for value in differences
+        ),
+        "cu_mem_get_info_overstatement_trial_count": sum(
+            1 for value in differences if value > 0
+        ),
+        "order_min": min(
+            parse_int_value(row["order"]) for row in grid_rows
+        ),
+        "order_max": max(
+            parse_int_value(row["order"]) for row in grid_rows
+        ),
+        "per_margin": per_margin,
+    }
+
+
+def format_fraction(value: float) -> str:
+    return "%.3f" % value
+
+
+def render_negative_numbers(
+    metrics: Mapping[str, Any],
+    source_label: str,
+    raw_measurement_digest: str = "",
+) -> str:
+    values = [
+        ("collectNegativeGridTrialCount", metrics["grid_trial_count"]),
+        (
+            "collectNegativeDeclaredStartupFailures",
+            metrics["declared_startup_failures"],
+        ),
+        (
+            "collectNegativeDefaultMarginMib",
+            metrics["default_margin_mib"],
+        ),
+        (
+            "collectNegativeGateDefaultStartupFailures",
+            metrics["gate_default_startup_failures"],
+        ),
+        (
+            "collectNegativePreventedStartupFailuresDefaultMargin",
+            metrics["prevented_startup_failures_default_margin"],
+        ),
+        (
+            "collectNegativeFalseRejectFractionDefaultMargin",
+            format_fraction(metrics["false_reject_fraction_default_margin"]),
+        ),
+        (
+            "collectNegativeFalseRejectNumeratorDefaultMargin",
+            metrics["false_reject_numerator_default_margin"],
+        ),
+        (
+            "collectNegativeFalseRejectDenominatorDefaultMargin",
+            metrics["false_reject_denominator_default_margin"],
+        ),
+        (
+            "collectNegativeFalseRejectFractionMinMargin",
+            format_fraction(metrics["false_reject_fraction_min_margin"]),
+        ),
+        (
+            "collectNegativeFalseRejectFractionMaxMargin",
+            format_fraction(metrics["false_reject_fraction_max_margin"]),
+        ),
+        (
+            "collectNegativeBaselineUsedMinMib",
+            metrics["baseline_used_min_mib"],
+        ),
+        (
+            "collectNegativeBaselineUsedMaxMib",
+            metrics["baseline_used_max_mib"],
+        ),
+        (
+            "collectNegativeBaselineUsedDriftMib",
+            metrics["baseline_used_drift_mib"],
+        ),
+        (
+            "collectNegativeCuMemGetInfoMaxOverstatementMib",
+            metrics["cu_mem_get_info_max_overstatement_mib"],
+        ),
+        (
+            "collectNegativeCuMemGetInfoMinDifferenceMib",
+            metrics["cu_mem_get_info_min_difference_mib"],
+        ),
+        (
+            "collectNegativeCuMemGetInfoMaxAbsoluteDifferenceMib",
+            metrics["cu_mem_get_info_max_absolute_difference_mib"],
+        ),
+        (
+            "collectNegativeCuMemGetInfoOverstatementTrialCount",
+            metrics["cu_mem_get_info_overstatement_trial_count"],
+        ),
+    ]
+    lines = provenance_lines(source_label)
+    if raw_measurement_digest:
+        lines.append("%% Raw measurements SHA-256: %s" % raw_measurement_digest)
+    for name, value in values:
+        lines.append("\\newcommand{\\%s}{%s}" % (name, value))
+    return "\n".join(lines) + "\n"
+
+
+def render_negative_statement(
+    metrics: Mapping[str, Any],
+    source_label: str,
+) -> str:
+    body = (
+        "Across the V1 allocate-only grid of "
+        "\\collectNegativeGridTrialCount{} physical trials, declared-only "
+        "recorded \\collectNegativeDeclaredStartupFailures{} startup failures "
+        "and the gate recorded "
+        "\\collectNegativeGateDefaultStartupFailures{} at the "
+        "\\collectNegativeDefaultMarginMib~MiB default margin, so the "
+        "prevented-startup-failure count is "
+        "\\collectNegativePreventedStartupFailuresDefaultMargin{}. The "
+        "false-reject fraction among gate rejections at the default margin is "
+        "\\collectNegativeFalseRejectFractionDefaultMargin{} "
+        "(\\collectNegativeFalseRejectNumeratorDefaultMargin{} of "
+        "\\collectNegativeFalseRejectDenominatorDefaultMargin{}); over the "
+        "minimum and maximum margins it is "
+        "\\collectNegativeFalseRejectFractionMinMargin{} and "
+        "\\collectNegativeFalseRejectFractionMaxMargin{}. Baseline used "
+        "memory drifted by \\collectNegativeBaselineUsedDriftMib~MiB across "
+        "the grid (from \\collectNegativeBaselineUsedMinMib{} to "
+        "\\collectNegativeBaselineUsedMaxMib~MiB). "
+        "\\texttt{cuMemGetInfo} exceeded measured free memory by at most "
+        "\\collectNegativeCuMemGetInfoMaxOverstatementMib~MiB (minimum "
+        "difference \\collectNegativeCuMemGetInfoMinDifferenceMib~MiB; "
+        "maximum absolute difference "
+        "\\collectNegativeCuMemGetInfoMaxAbsoluteDifferenceMib~MiB)."
+    )
+    lines = provenance_lines(source_label)
+    lines.append(body)
+    return "\n".join(lines) + "\n"
+
+
+def render_negative_table(
+    metrics: Mapping[str, Any],
+    source_label: str,
+) -> str:
+    lines = provenance_lines(source_label) + [
+        "\\begin{table}[t]",
+        "\\centering",
+        "\\small",
+        "\\setlength{\\tabcolsep}{4pt}",
+        "\\caption{Negative-result metrics for the V1 allocate-only collect "
+        "run. False-reject fraction is the share of gate rejections whose "
+        "counterfactual allocation succeeded. Prevented startup failures is "
+        "declared-only startup failures minus gate startup failures at each "
+        "margin.}",
+        "\\label{tab:single-node-negative-margin}",
+        "\\begin{tabular}{@{}rrrrr@{}}",
+        "\\toprule",
+        "Margin (MiB) & Gate rejections & "
+        "\\shortstack{Rejected, allocation\\\\succeeded} & "
+        "False-reject fraction & "
+        "\\shortstack{Prevented startup\\\\failures} \\\\",
+        "\\midrule",
+    ]
+    for item in metrics["per_margin"]:
+        lines.append(
+            "%d & %d & %d & %s & %d \\\\"
+            % (
+                item["margin_mib"],
+                item["gate_rejected"],
+                item["rejected_while_alloc_succeeded"],
+                format_fraction(item["false_reject_fraction"]),
+                item["prevented_startup_failures"],
+            )
+        )
+    lines.extend(
+        [
+            "\\bottomrule",
+            "\\end{tabular}",
+            "\\end{table}",
+            "",
+            "\\begin{table}[t]",
+            "\\centering",
+            "\\small",
+            "\\caption{Grid-level negative-result metrics for the V1 "
+            "allocate-only collect run. The blind-spot rows compare "
+            "\\texttt{cuMemGetInfo} free memory with measured free memory "
+            "over the %d grid trials.}" % metrics["grid_trial_count"],
+            "\\label{tab:single-node-negative-grid}",
+            "\\begin{tabular}{@{}lr@{}}",
+            "\\toprule",
+            "Metric & Value \\\\",
+            "\\midrule",
+            "Prevented startup failures at %d~MiB margin & %d \\\\"
+            % (
+                metrics["default_margin_mib"],
+                metrics["prevented_startup_failures_default_margin"],
+            ),
+            "Baseline used-memory drift (MiB) & %d \\\\"
+            % metrics["baseline_used_drift_mib"],
+            "\\texttt{cuMemGetInfo} maximum overstatement (MiB) & %d \\\\"
+            % metrics["cu_mem_get_info_max_overstatement_mib"],
+            "\\texttt{cuMemGetInfo} minimum difference (MiB) & %d \\\\"
+            % metrics["cu_mem_get_info_min_difference_mib"],
+            "\\texttt{cuMemGetInfo} maximum absolute difference (MiB) & %d \\\\"
+            % metrics["cu_mem_get_info_max_absolute_difference_mib"],
+            "\\bottomrule",
+            "\\end{tabular}",
+            "\\end{table}",
+        ]
+    )
+    return "\n".join(lines) + "\n"
+
+
+def render_negative_plot_data(
+    data: Mapping[str, Any],
+    metrics: Mapping[str, Any],
+    raw_rows: Sequence[Mapping[str, str]],
+    source_label: str,
+) -> str:
+    lines = provenance_lines(source_label, "#") + [
+        "order h_mib r_mib baseline_used_mib measured_free_mib cu_free_mib "
+        "blind_spot_mib"
+    ]
+    grid_rows = sorted(
+        (row for row in raw_rows if row.get("trial_kind") == "grid"),
+        key=lambda row: (
+            parse_int_value(row["order"]),
+            str(row["trial_id"]),
+        ),
+    )
+    for row in grid_rows:
+        measured_free = parse_int_value(row["measured_free_mib"])
+        cu_free = parse_int_value(row["cu_free_mib"])
+        lines.append(
+            "%d %d %d %d %d %d %d"
+            % (
+                parse_int_value(row["order"]),
+                parse_int_value(row["h_mib"]),
+                parse_int_value(row["r_mib"]),
+                parse_int_value(row["baseline_used_mib"]),
+                measured_free,
+                cu_free,
+                cu_free - measured_free,
+            )
+        )
+    return "\n".join(lines) + "\n"
+
+
+def render_negative_plot(
+    metrics: Mapping[str, Any],
+    source_label: str,
+) -> str:
+    x_min = int(metrics["order_min"])
+    x_max = int(metrics["order_max"])
+    x_pad = max(1, int(round((x_max - x_min) * 0.02)))
+    max_y = max(
+        int(metrics["cu_free_max_mib"]),
+        int(metrics["measured_free_max_mib"]),
+    )
+    ymax = ((max_y + 999) // 1000) * 1000
+    if ymax <= max_y:
+        ymax += 1000
+    yticks = ",".join(str(value) for value in range(0, ymax + 1, 1000))
+    caption = (
+        "V1 allocate-only negative result: \\texttt{cuMemGetInfo} reported "
+        "free memory against measured free memory over the %d grid trials. "
+        "The maximum overstatement is %d~MiB and the minimum difference is "
+        "%d~MiB; baseline used memory varied by %d~MiB."
+        % (
+            metrics["grid_trial_count"],
+            metrics["cu_mem_get_info_max_overstatement_mib"],
+            metrics["cu_mem_get_info_min_difference_mib"],
+            metrics["baseline_used_drift_mib"],
+        )
+    )
+    lines = provenance_lines(source_label) + [
+        "\\begin{figure}[t]",
+        "\\centering",
+        "\\begin{tikzpicture}",
+        "\\begin{axis}[",
+        "    width=0.82\\linewidth,",
+        "    height=0.46\\linewidth,",
+        "    xlabel={Grid trial order},",
+        "    ylabel={Free memory (MiB)},",
+        "    xmin=%d," % (x_min - x_pad),
+        "    xmax=%d," % (x_max + x_pad),
+        "    ymin=0,",
+        "    ymax=%d," % ymax,
+        "    ytick={%s}," % yticks,
+        "    legend pos=south west,",
+        "    legend cell align=left,",
+        "    grid=major,",
+        "]",
+        "\\addplot+[mark=none, line width=1pt] "
+        "table[x=order, y=cu_free_mib] "
+        "{\\generatedresultsdir/%s};" % NEGATIVE_PLOT_DATA_FILE,
+        "\\addlegendentry{\\texttt{cuMemGetInfo} reported free}",
+        "\\addplot+[mark=*, mark size=1.2pt, line width=0.8pt] "
+        "table[x=order, y=measured_free_mib] "
+        "{\\generatedresultsdir/%s};" % NEGATIVE_PLOT_DATA_FILE,
+        "\\addlegendentry{Measured free}",
+        "\\end{axis}",
+        "\\end{tikzpicture}",
+        "\\caption{%s}" % caption,
+        "\\label{fig:single-node-negative-memory}",
+        "\\end{figure}",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+def build_negative_metrics_files(
+    data: Mapping[str, Any],
+    source_label: str,
+    raw_measurement_digest: str = "",
+) -> Dict[str, str]:
+    raw_rows = data["raw_rows"]
+    metrics = compute_negative_metrics(data, raw_rows)
+    return {
+        NEGATIVE_NUMBERS_FILE: render_negative_numbers(
+            metrics, source_label, raw_measurement_digest
+        ),
+        NEGATIVE_STATEMENT_FILE: render_negative_statement(metrics, source_label),
+        NEGATIVE_TABLE_FILE: render_negative_table(metrics, source_label),
+        NEGATIVE_PLOT_FILE: render_negative_plot(metrics, source_label),
+        NEGATIVE_PLOT_DATA_FILE: render_negative_plot_data(
+            data, metrics, raw_rows, source_label
+        ),
+    }
+
+
+def render_native_collect_numbers(
+    data: Mapping[str, Any],
+    metadata: Mapping[str, Any],
+    source_label: str,
+) -> str:
+    provenance = data.get("provenance", {})
+    gpu = metadata.get("gpu", {})
+    margins = sorted(data["margins"])
+    default_margin = (
+        DEFAULT_MARGIN_MIB if DEFAULT_MARGIN_MIB in margins else margins[0]
+    )
+    values = [
+        ("nativeCollectTrialCount", data["trial_count"]),
+        ("nativeCollectDecisionRowCount", data["decision_row_count"]),
+        ("nativeCollectSeed", data["seed"]),
+        ("nativeCollectRepeats", data["repeats"]),
+        ("nativeCollectHiddenMin", min(data["hidden"])),
+        ("nativeCollectHiddenMax", max(data["hidden"])),
+        ("nativeCollectRequestMin", min(data["requests"])),
+        ("nativeCollectRequestMax", max(data["requests"])),
+        ("nativeCollectMarginMin", min(margins)),
+        ("nativeCollectMarginMax", max(margins)),
+        ("nativeCollectDefaultMarginMib", default_margin),
+        (
+            "nativeCollectPlatformClass",
+            latex_escape(metadata.get("platform_class", "")),
+        ),
+        (
+            "nativeCollectGraphicsProcessor",
+            latex_escape(short_gpu_label(gpu.get("name", ""))),
+        ),
+        (
+            "nativeCollectDriverVersion",
+            latex_escape(gpu.get("driver_version", "")),
+        ),
+        ("nativeCollectDeclaredAdmitted", data["declared"]["admitted"]),
+        (
+            "nativeCollectDeclaredStartupFailures",
+            data["declared"]["startup_failures"],
+        ),
+        (
+            "nativeCollectActualAllocationFailures",
+            data["actual_allocation_failures"],
+        ),
+        (
+            "nativeCollectActualOutOfMemoryFailures",
+            data["validity"].get("actual_out_of_memory_failures", 0),
+        ),
+        ("nativeCollectFailureProbeCount", data["failure_probe_count"]),
+        (
+            "nativeCollectFailureProbeOutOfMemoryCount",
+            data["failure_probe_oom_count"],
+        ),
+        (
+            "nativeCollectGateDefaultRejected",
+            data["gate"][default_margin]["rejected"],
+        ),
+        (
+            "nativeCollectGateDefaultStartupFailures",
+            data["gate"][default_margin]["startup_failures"],
+        ),
+        (
+            "nativeCollectProvenanceGitCommit",
+            latex_escape(provenance.get("git_commit", "unrecorded")),
+        ),
+        (
+            "nativeCollectProvenanceTrackedTree",
+            latex_escape(provenance.get("tracked_tree", "unrecorded")),
+        ),
+    ]
+    lines = provenance_lines(source_label)
+    for name, value in values:
+        lines.append("\\newcommand{\\%s}{%s}" % (name, value))
+    return "\n".join(lines) + "\n"
+
+
+def render_native_collect_statement(
+    data: Mapping[str, Any],
+    metadata: Mapping[str, Any],
+    source_label: str,
+) -> str:
+    gpu = metadata.get("gpu", {})
+    body = (
+        "On a \\nativeCollectPlatformClass{} host with "
+        "\\nativeCollectGraphicsProcessor{} (driver "
+        "\\nativeCollectDriverVersion{}), the pre-registered collect grid ran "
+        "\\nativeCollectTrialCount{} physical trials with page touching "
+        "enabled over hidden holds \\nativeCollectHiddenMin--"
+        "\\nativeCollectHiddenMax~MiB, requests \\nativeCollectRequestMin--"
+        "\\nativeCollectRequestMax~MiB, and margins "
+        "\\nativeCollectMarginMin--\\nativeCollectMarginMax~MiB; the seed "
+        "was \\nativeCollectSeed{} and each cell was repeated "
+        "\\nativeCollectRepeats{} times. Declared-only admitted "
+        "\\nativeCollectDeclaredAdmitted{} trials with "
+        "\\nativeCollectDeclaredStartupFailures{} startup failures; the gate "
+        "recorded \\nativeCollectActualAllocationFailures{} actual allocation "
+        "failures and \\nativeCollectActualOutOfMemoryFailures{} "
+        "out-of-memory failures, and its \\nativeCollectDefaultMarginMib~MiB "
+        "default margin rejected \\nativeCollectGateDefaultRejected{} trials "
+        "with \\nativeCollectGateDefaultStartupFailures{} startup failures. "
+        "The failure probes returned out-of-memory on "
+        "\\nativeCollectFailureProbeOutOfMemoryCount{} of "
+        "\\nativeCollectFailureProbeCount{} runs, and all pre-registered "
+        "criteria held. Provenance is commit "
+        "\\texttt{\\nativeCollectProvenanceGitCommit} on a "
+        "\\texttt{\\nativeCollectProvenanceTrackedTree} tree."
+    )
+    lines = provenance_lines(source_label)
+    lines.append(body)
+    return "\n".join(lines) + "\n"
+
+
+def render_native_collect_table(
+    data: Mapping[str, Any],
+    source_label: str,
+) -> str:
+    lines = provenance_lines(source_label) + [
+        "\\begin{table}[t]",
+        "\\centering",
+        "\\small",
+        "\\setlength{\\tabcolsep}{4pt}",
+        "\\caption{Margin decisions for the native Linux collect run. "
+        "Declared-only has no margin.}",
+        "\\label{tab:single-node-native-collect-margin}",
+        "\\begin{tabular}{@{}lrrrrrr@{}}",
+        "\\toprule",
+        "Arm & Margin (MiB) & Trials & Admitted & Rejected & "
+        "\\shortstack{Shortfall\\\\admits} & "
+        "\\shortstack{Startup\\\\failures} \\\\",
+        "\\midrule",
+    ]
+    declared = data["declared"]
+    lines.append(
+        "Declared only & -- & %d & %d & %d & %d & %d \\\\"
+        % (
+            declared["trials"],
+            declared["admitted"],
+            declared["rejected"],
+            declared["measured_shortfall_admits"],
+            declared["startup_failures"],
+        )
+    )
+    for margin in sorted(int(value) for value in data["margins"]):
+        entry = data["gate"][margin]
+        lines.append(
+            "Gate & %d & %d & %d & %d & %d & %d \\\\"
+            % (
+                margin,
+                entry["trials"],
+                entry["admitted"],
+                entry["rejected"],
+                entry["measured_shortfall_admits"],
+                entry["startup_failures"],
+            )
+        )
+    lines.extend(
+        [
+            "\\bottomrule",
+            "\\end{tabular}",
+            "\\end{table}",
+        ]
+    )
+    return "\n".join(lines) + "\n"
+
+
+def build_native_collect_files(
+    results_dir: Path,
+    root: Path,
+) -> Dict[str, str]:
+    require(
+        results_dir.is_dir(),
+        "native collect directory does not exist: %s" % results_dir,
+    )
+    summary = load_json(results_dir / "summary.json")
+    metadata = load_json(results_dir / "metadata.json")
+    decisions = load_decisions(results_dir / "decisions.csv")
+    raw_rows = load_raw_measurements(
+        results_dir / "raw_measurements.csv", require_version_two=True
+    )
+    data = validate_native_collect(
+        summary, metadata, decisions, raw_rows, results_dir
+    )
+    source_label = display_path(results_dir, root)
+    return {
+        NATIVE_COLLECT_NUMBERS_FILE: render_native_collect_numbers(
+            data, metadata, source_label
+        ),
+        NATIVE_COLLECT_STATEMENT_FILE: render_native_collect_statement(
+            data, metadata, source_label
+        ),
+        NATIVE_COLLECT_TABLE_FILE: render_native_collect_table(
+            data, source_label
+        ),
+    }
+
+
+def _load_cluster_summary(directory: Path) -> Dict[str, Any]:
+    standalone_path = directory / "cluster_gate_summary.json"
+    combined_path = directory / "summary.json"
+    combined = load_json(combined_path) if combined_path.is_file() else None
+    combined_gate = None
+    if combined is not None and "cluster_gate" in combined:
+        combined_gate = combined["cluster_gate"]
+        require(
+            isinstance(combined_gate, dict),
+            "summary.json cluster_gate must be an object",
+        )
+    if standalone_path.is_file():
+        summary = load_json(standalone_path)
+        if combined_gate is not None:
+            require(
+                combined_gate == summary,
+                "cluster_gate_summary.json differs from summary.json cluster_gate",
+            )
+        return summary
+    if combined_gate is not None:
+        return combined_gate
+    raise RenderError(
+        "missing cluster gate summary in %s" % directory
+    )
+
+
+def _load_lease_summary(directory: Path) -> Dict[str, Any]:
+    standalone_path = directory / "lease_summary.json"
+    combined_path = directory / "summary.json"
+    combined = load_json(combined_path) if combined_path.is_file() else None
+    combined_lease = None
+    if combined is not None and "lease" in combined:
+        combined_lease = combined["lease"]
+        require(
+            isinstance(combined_lease, dict),
+            "summary.json lease must be an object",
+        )
+    if standalone_path.is_file():
+        summary = load_json(standalone_path)
+        if combined_lease is not None:
+            require(
+                combined_lease == summary,
+                "lease_summary.json differs from summary.json lease",
+            )
+        return summary
+    if combined_lease is not None:
+        return combined_lease
+    raise RenderError("missing lease summary in %s" % directory)
+
+
+def build_cluster_files(directory: Path, root: Path) -> Dict[str, str]:
+    require(
+        directory.is_dir(),
+        "cluster directory does not exist: %s" % directory,
+    )
+    metadata = load_json(directory / "metadata.json")
+    raw_rows = load_cluster_gate_trials(
+        directory / "cluster_gate_trials.csv"
+    )
+    summary = _load_cluster_summary(directory)
+    data = validate_cluster_gate(summary, metadata, raw_rows, directory)
+    summary_data = data["summary"]
+    validation = summary_data["validity"]
+    declared = summary_data["declared_only"]
+    gate = summary_data["gate"]
+    provenance = data["provenance"]
+    source_label = display_path(directory, root)
+    values = [
+        ("clusterGatePlatformClass", latex_escape(metadata.get("platform_class", ""))),
+        ("clusterGateGateMarginMib", data["gate_margin_mib"]),
+        ("clusterGateDeclaredTrials", declared["trials"]),
+        ("clusterGateDeclaredAdmitted", declared["admitted"]),
+        ("clusterGateDeclaredRejected", declared["rejected"]),
+        ("clusterGateDeclaredStartupSucceeded", declared["startup_succeeded"]),
+        ("clusterGateDeclaredStartupFailures", declared["startup_failures"]),
+        (
+            "clusterGateDeclaredMeasuredShortfallAdmits",
+            declared["measured_shortfall_admits"],
+        ),
+        ("clusterGateTrials", gate["trials"]),
+        ("clusterGateAdmitted", gate["admitted"]),
+        ("clusterGateRejected", gate["rejected"]),
+        ("clusterGateStartupSucceeded", gate["startup_succeeded"]),
+        ("clusterGateStartupFailures", gate["startup_failures"]),
+        ("clusterGateNotStarted", gate["not_started"]),
+        (
+            "clusterGateMeasuredShortfallAdmits",
+            gate["measured_shortfall_admits"],
+        ),
+        (
+            "clusterGateDeclaredShortfallTrials",
+            validation["declared_only_shortfall_trials"],
+        ),
+        (
+            "clusterGateDeclaredShortfallFailures",
+            validation["declared_only_shortfall_failures"],
+        ),
+        (
+            "clusterGateDeclaredShortfallOutOfMemoryFailures",
+            validation["declared_only_shortfall_out_of_memory_failures"],
+        ),
+        (
+            "clusterGateActualStartupFailureObserved",
+            "true"
+            if summary_data["actual_startup_failure_observed"]
+            else "false",
+        ),
+        (
+            "clusterGateCriterionCount",
+            len(summary_data["criteria"]),
+        ),
+        (
+            "clusterGateProvenanceGitCommit",
+            latex_escape(provenance.get("git_commit", "unrecorded")),
+        ),
+        (
+            "clusterGateProvenanceTrackedTree",
+            latex_escape(provenance.get("tracked_tree", "unrecorded")),
+        ),
+    ]
+    numbers_lines = provenance_lines(source_label)
+    for name, value in values:
+        numbers_lines.append("\\newcommand{\\%s}{%s}" % (name, value))
+    numbers = "\n".join(numbers_lines) + "\n"
+    statement_body = (
+        "On a \\clusterGatePlatformClass{} host, the cluster gate phase ran "
+        "\\clusterGateDeclaredTrials{} declared-only trials and "
+        "\\clusterGateTrials{} gate trials at margin "
+        "\\clusterGateGateMarginMib~MiB. Declared-only admitted "
+        "\\clusterGateDeclaredAdmitted{} trials with "
+        "\\clusterGateDeclaredStartupFailures{} startup failures; "
+        "\\clusterGateDeclaredShortfallTrials{} trials were measured "
+        "shortfall trials, of which \\clusterGateDeclaredShortfallFailures{} "
+        "failed startup and "
+        "\\clusterGateDeclaredShortfallOutOfMemoryFailures{} failed with "
+        "out-of-memory. The gate admitted \\clusterGateAdmitted{} trials and "
+        "rejected \\clusterGateRejected{} trials, with "
+        "\\clusterGateStartupFailures{} startup failures among admitted "
+        "gate trials. All \\clusterGateCriterionCount{} pre-registered "
+        "cluster gate criteria held, and "
+        "\\texttt{actual\\_startup\\_failure\\_observed} is "
+        "\\texttt{\\clusterGateActualStartupFailureObserved}."
+    )
+    statement_lines = provenance_lines(source_label)
+    statement_lines.append(statement_body)
+    statement = "\n".join(statement_lines) + "\n"
+    table_lines = provenance_lines(source_label) + [
+        "\\begin{table}[t]",
+        "\\centering",
+        "\\small",
+        "\\caption{Cluster gate outcomes on native Linux at gate margin "
+        "\\clusterGateGateMarginMib~MiB. Trials count Pod trial rows; "
+        "startup failures count Pod probe allocation or commit failures.}",
+        "\\label{tab:single-node-cluster-gate}",
+        "\\begin{tabular}{@{}lrrrrrr@{}}",
+        "\\toprule",
+        "Arm & Trials & Admitted & Rejected & "
+        "\\shortstack{Startup\\\\succeeded} & "
+        "\\shortstack{Startup\\\\failures} & "
+        "\\shortstack{Shortfall\\\\admits} \\\\",
+        "\\midrule",
+        "Declared only & %d & %d & %d & %d & %d & %d \\\\"
+        % (
+            declared["trials"],
+            declared["admitted"],
+            declared["rejected"],
+            declared["startup_succeeded"],
+            declared["startup_failures"],
+            declared["measured_shortfall_admits"],
+        ),
+        "Gate & %d & %d & %d & %d & %d & %d \\\\"
+        % (
+            gate["trials"],
+            gate["admitted"],
+            gate["rejected"],
+            gate["startup_succeeded"],
+            gate["startup_failures"],
+            gate["measured_shortfall_admits"],
+        ),
+        "\\bottomrule",
+        "\\end{tabular}",
+        "\\end{table}",
+    ]
+    table = "\n".join(table_lines) + "\n"
+    return {
+        CLUSTER_GATE_NUMBERS_FILE: numbers,
+        CLUSTER_GATE_STATEMENT_FILE: statement,
+        CLUSTER_GATE_TABLE_FILE: table,
+    }
+
+
+def build_lease_files(directory: Path, root: Path) -> Dict[str, str]:
+    require(
+        directory.is_dir(),
+        "lease directory does not exist: %s" % directory,
+    )
+    metadata = load_json(directory / "metadata.json")
+    raw_rows = load_lease_trials(directory / "lease_trials.csv")
+    summary = _load_lease_summary(directory)
+    data = validate_lease(summary, metadata, raw_rows, directory)
+    summary_data = data["summary"]
+    timer = summary_data["timer_only"]
+    evidence = summary_data["evidence_gated"]
+    provenance = data["provenance"]
+    source_label = display_path(directory, root)
+    values = [
+        ("leasePlatformClass", latex_escape(metadata.get("platform_class", ""))),
+        ("leaseTimerTrials", timer["trials"]),
+        ("leaseTimerPrematureReuse", timer["premature_reuse"]),
+        ("leaseTimerPrematureRelease", timer["premature_release"]),
+        ("leaseTimerCapacityUnique", timer["capacity_unique"]),
+        ("leaseEvidenceTrials", evidence["trials"]),
+        ("leaseEvidencePrematureReuse", evidence["premature_reuse"]),
+        ("leaseEvidencePrematureRelease", evidence["premature_release"]),
+        (
+            "leaseEvidenceMissingEvidenceBlocked",
+            evidence["missing_evidence_blocked"],
+        ),
+        (
+            "leaseEvidencePartialEvidenceBlocked",
+            evidence["partial_evidence_blocked"],
+        ),
+        ("leaseEvidenceCapacityUnique", evidence["capacity_unique"]),
+        ("leaseCriterionCount", len(summary_data["criteria"])),
+        (
+            "leaseProvenanceGitCommit",
+            latex_escape(provenance.get("git_commit", "unrecorded")),
+        ),
+        (
+            "leaseProvenanceTrackedTree",
+            latex_escape(provenance.get("tracked_tree", "unrecorded")),
+        ),
+    ]
+    numbers_lines = provenance_lines(source_label)
+    for name, value in values:
+        numbers_lines.append("\\newcommand{\\%s}{%s}" % (name, value))
+    numbers = "\n".join(numbers_lines) + "\n"
+    statement_body = (
+        "On a \\leasePlatformClass{} host, the evidence-gated lease phase ran "
+        "\\leaseTimerTrials{} timer-only trials and "
+        "\\leaseEvidenceTrials{} evidence-gated trials. Timer-only trials "
+        "showed premature capacity reuse in \\leaseTimerPrematureReuse{} "
+        "trials and premature release in \\leaseTimerPrematureRelease{} "
+        "trials; evidence-gated trials showed premature reuse in "
+        "\\leaseEvidencePrematureReuse{} trials and premature release in "
+        "\\leaseEvidencePrematureRelease{} trials, blocked missing evidence "
+        "in \\leaseEvidenceMissingEvidenceBlocked{} trials and partial "
+        "evidence in \\leaseEvidencePartialEvidenceBlocked{} trials, and "
+        "returned capacity uniquely in \\leaseEvidenceCapacityUnique{} "
+        "trials. All \\leaseCriterionCount{} pre-registered lease criteria "
+        "held."
+    )
+    statement_lines = provenance_lines(source_label)
+    statement_lines.append(statement_body)
+    statement = "\n".join(statement_lines) + "\n"
+    table_lines = provenance_lines(source_label) + [
+        "\\begin{table}[t]",
+        "\\centering",
+        "\\small",
+        "\\caption{Lease evidence outcomes on native Linux. Premature reuse "
+        "and premature release count trial rows; blocked evidence counts "
+        "rejected completion requests; capacity unique counts trials where "
+        "capacity was returned exactly once.}",
+        "\\label{tab:single-node-lease}",
+        "\\begin{tabular}{@{}lrrrrrr@{}}",
+        "\\toprule",
+        "Arm & Trials & "
+        "\\shortstack{Premature\\\\reuse} & "
+        "\\shortstack{Premature\\\\release} & "
+        "\\shortstack{Missing\\\\evidence blocked} & "
+        "\\shortstack{Partial\\\\evidence blocked} & "
+        "\\shortstack{Capacity\\\\unique} \\\\",
+        "\\midrule",
+        "Timer only & %d & %d & %d & -- & -- & %d \\\\"
+        % (
+            timer["trials"],
+            timer["premature_reuse"],
+            timer["premature_release"],
+            timer["capacity_unique"],
+        ),
+        "Evidence gated & %d & %d & %d & %d & %d & %d \\\\"
+        % (
+            evidence["trials"],
+            evidence["premature_reuse"],
+            evidence["premature_release"],
+            evidence["missing_evidence_blocked"],
+            evidence["partial_evidence_blocked"],
+            evidence["capacity_unique"],
+        ),
+        "\\bottomrule",
+        "\\end{tabular}",
+        "\\end{table}",
+    ]
+    table = "\n".join(table_lines) + "\n"
+    return {
+        LEASE_NUMBERS_FILE: numbers,
+        LEASE_STATEMENT_FILE: statement,
+        LEASE_TABLE_FILE: table,
+    }
+
+
 def paper_references(paper_text: str, filename: str) -> bool:
     pattern = r"\\input\{[^}]*%s\}" % re.escape(filename)
     return re.search(pattern, paper_text) is not None
@@ -1485,8 +3825,8 @@ def paper_references(paper_text: str, filename: str) -> bool:
 def check_paper_integration(paper_text: str) -> None:
     missing = [
         filename
-        for filename in GENERATED_FILES
-        if filename.endswith(".tex") and not paper_references(paper_text, filename)
+        for filename in PAPER_INTEGRATED_TEX_FILES
+        if not paper_references(paper_text, filename)
     ]
     if missing:
         raise RenderError(
@@ -1494,24 +3834,53 @@ def check_paper_integration(paper_text: str) -> None:
         )
 
 
-def build_files(
+def is_legacy_v1_collect_metadata(metadata: Mapping[str, Any]) -> bool:
+    grid = metadata.get("grid")
+    return (
+        metadata.get("schema") == "single-node-collect-metadata/v1"
+        and metadata.get("kind") == "collect"
+        and metadata.get("protocol") in (None, "", "v1-allocate-only")
+        and isinstance(grid, dict)
+        and not parse_bool(grid.get("touch_pages", False))
+        and "platform_class" not in metadata
+    )
+
+
+def detect_results_kind(directory: Path) -> str:
+    metadata = load_json(directory / "metadata.json")
+    if (
+        metadata.get("kind") == "cluster"
+        or metadata.get("schema") == "single-node-cluster-metadata/v1"
+    ):
+        return "cluster"
+    if metadata.get("kind") == "collect":
+        if is_legacy_v1_collect_metadata(metadata):
+            return "legacy_collect"
+        return "native_collect"
+    raise RenderError(
+        "unsupported results metadata schema/kind in %s: %r/%r"
+        % (directory, metadata.get("schema"), metadata.get("kind"))
+    )
+
+
+def build_legacy_collect_files(
     results_dir: Path,
     touch_probe_dirs: Sequence[Path],
-    paper_path: Path,
     root: Path,
-) -> Dict[Path, str]:
-    require(results_dir.is_dir(), "results directory does not exist: %s" % results_dir)
+) -> Dict[str, str]:
+    require(
+        results_dir.is_dir(),
+        "results directory does not exist: %s" % results_dir,
+    )
     summary = load_json(results_dir / "summary.json")
     metadata = load_json(results_dir / "metadata.json")
     decisions = load_decisions(results_dir / "decisions.csv")
-    data = validate_inputs(summary, metadata, decisions)
-
-    try:
-        paper_text = paper_path.read_text(encoding="utf-8")
-    except FileNotFoundError as error:
-        raise RenderError("missing paper main file: %s" % paper_path) from error
-    check_paper_integration(paper_text)
-
+    raw_path = results_dir / "raw_measurements.csv"
+    raw_measurement_digest = hashlib.sha256(raw_path.read_bytes()).hexdigest()
+    raw_rows = load_raw_measurements(raw_path, require_version_two=False)
+    data = validate_legacy_v1_collect(
+        summary, metadata, decisions, raw_rows, results_dir
+    )
     source_label = display_path(results_dir, root)
     contents = {
         NUMBERS_FILE: render_numbers(data, metadata, source_label),
@@ -1522,11 +3891,84 @@ def build_files(
         PLOT_DATA_FILE: render_plot_data(data, source_label),
     }
     contents.update(build_platform_validity_files(touch_probe_dirs, root))
-    return {Path(name): text for name, text in contents.items()}
+    contents.update(
+        build_negative_metrics_files(data, source_label, raw_measurement_digest)
+    )
+    return contents
+
+
+def build_run_files(
+    results_dir: Path,
+    touch_probe_dirs: Sequence[Path],
+    root: Path,
+) -> Tuple[Dict[str, str], bool]:
+    require(
+        results_dir.is_dir(),
+        "results directory does not exist: %s" % results_dir,
+    )
+    kind = detect_results_kind(results_dir)
+    if kind == "legacy_collect":
+        return (
+            build_legacy_collect_files(results_dir, touch_probe_dirs, root),
+            True,
+        )
+    if kind == "native_collect":
+        return build_native_collect_files(results_dir, root), False
+    contents: Dict[str, str] = {}
+    combined_path = results_dir / "summary.json"
+    combined = load_json(combined_path) if combined_path.is_file() else None
+    gate_present = (
+        (results_dir / "cluster_gate_trials.csv").exists()
+        or (results_dir / "cluster_gate_summary.json").exists()
+        or (combined is not None and "cluster_gate" in combined)
+    )
+    lease_present = (
+        (results_dir / "lease_trials.csv").exists()
+        or (results_dir / "lease_summary.json").exists()
+        or (combined is not None and "lease" in combined)
+    )
+    if gate_present:
+        contents.update(build_cluster_files(results_dir, root))
+    if lease_present:
+        contents.update(build_lease_files(results_dir, root))
+    if not contents:
+        raise RenderError(
+            "cluster results directory has no cluster gate or lease artifacts: %s"
+            % results_dir
+        )
+    return contents, False
+
+
+def build_files(
+    results_dir: Path,
+    touch_probe_dirs: Sequence[Path],
+    paper_path: Path,
+    root: Path,
+) -> Dict[Path, str]:
+    files, legacy_rendered = build_run_files(
+        results_dir, touch_probe_dirs, root
+    )
+    if legacy_rendered:
+        try:
+            paper_text = paper_path.read_text(encoding="utf-8")
+        except FileNotFoundError as error:
+            raise RenderError("missing paper main file: %s" % paper_path) from error
+        check_paper_integration(paper_text)
+    return {Path(name): text for name, text in files.items()}
 
 
 def resolve_path(value: Path, root: Path) -> Path:
     return value if value.is_absolute() else root / value
+
+
+def merge_generated_files(
+    target: Dict[str, str],
+    extra: Mapping[str, str],
+) -> None:
+    for name, text in extra.items():
+        if name in target and target[name] != text:
+            raise RenderError("conflicting generated file content: %s" % name)
+        target[name] = text
 
 
 def main(argv: Sequence[str] | None = None) -> int:
@@ -1535,8 +3977,9 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser.add_argument(
         "--results-dir",
         type=Path,
-        default=DEFAULT_RESULTS_DIR,
-        help="collect run directory containing summary.json, decisions.csv, and metadata.json",
+        default=None,
+        help="results directory for a collect, native collect, or cluster run "
+        "(default: the frozen V1 collect directory)",
     )
     parser.add_argument(
         "--touch-probe-dir",
@@ -1544,7 +3987,25 @@ def main(argv: Sequence[str] | None = None) -> int:
         type=Path,
         default=None,
         help="touch probe run directory; repeat for each probe "
-        "(default: the two recorded touch probes)",
+        "(default: the two recorded touch probes for legacy collect runs)",
+    )
+    parser.add_argument(
+        "--native-collect-dir",
+        type=Path,
+        default=None,
+        help="native Linux collect run directory to validate and render",
+    )
+    parser.add_argument(
+        "--cluster-dir",
+        type=Path,
+        default=None,
+        help="cluster results directory with cluster gate summary and trials",
+    )
+    parser.add_argument(
+        "--lease-dir",
+        type=Path,
+        default=None,
+        help="cluster results directory with lease summary and trials",
     )
     parser.add_argument(
         "--paper",
@@ -1565,20 +4026,69 @@ def main(argv: Sequence[str] | None = None) -> int:
     )
     args = parser.parse_args(argv)
 
-    results_dir = resolve_path(args.results_dir, root)
-    paper_path = resolve_path(args.paper, root)
     output_dir = resolve_path(args.output_dir, root)
-    probe_dirs = [
-        resolve_path(value, root)
-        for value in (args.touch_probe_dir or DEFAULT_TOUCH_PROBE_DIRS)
-    ]
+    paper_path = resolve_path(args.paper, root)
+    files: Dict[str, str] = {}
+    legacy_rendered = False
+    requested = False
     try:
-        files = build_files(results_dir, probe_dirs, paper_path, root)
+        if args.results_dir is not None or args.touch_probe_dir is not None:
+            results_dir = resolve_path(
+                args.results_dir or DEFAULT_RESULTS_DIR, root
+            )
+            probe_dirs = [
+                resolve_path(value, root)
+                for value in (args.touch_probe_dir or DEFAULT_TOUCH_PROBE_DIRS)
+            ]
+            run_files, run_legacy = build_run_files(
+                results_dir, probe_dirs, root
+            )
+            merge_generated_files(files, run_files)
+            legacy_rendered = legacy_rendered or run_legacy
+            requested = True
+        if args.native_collect_dir is not None:
+            merge_generated_files(
+                files,
+                build_native_collect_files(
+                    resolve_path(args.native_collect_dir, root), root
+                ),
+            )
+            requested = True
+        if args.cluster_dir is not None:
+            merge_generated_files(
+                files,
+                build_cluster_files(
+                    resolve_path(args.cluster_dir, root), root
+                ),
+            )
+            requested = True
+        if args.lease_dir is not None:
+            merge_generated_files(
+                files,
+                build_lease_files(resolve_path(args.lease_dir, root), root),
+            )
+            requested = True
+        if not requested:
+            run_files, run_legacy = build_run_files(
+                resolve_path(DEFAULT_RESULTS_DIR, root),
+                [resolve_path(value, root) for value in DEFAULT_TOUCH_PROBE_DIRS],
+                root,
+            )
+            merge_generated_files(files, run_files)
+            legacy_rendered = run_legacy
+        if legacy_rendered:
+            try:
+                paper_text = paper_path.read_text(encoding="utf-8")
+            except FileNotFoundError as error:
+                raise RenderError(
+                    "missing paper main file: %s" % paper_path
+                ) from error
+            check_paper_integration(paper_text)
     except RenderError as error:
         print("render_results: error: %s" % error, file=sys.stderr)
         return 2
 
-    targets = {output_dir / path.name: text for path, text in files.items()}
+    targets = {output_dir / name: text for name, text in files.items()}
     if args.check:
         problems: List[str] = []
         for path in sorted(targets):
