@@ -21,7 +21,8 @@ jobs:
   # Required active scope: lint, build, vet, and race-test the root packages in
   # hack/active-packages.txt, then run the active loopback smoke, the
   # single-node protocol tests and environment runner self-tests, the static
-  # observability and dashboard tests, and the active reference checks.
+  # observability and dashboard tests, the Prometheus rule checks and unit
+  # tests, and the active reference checks.
   build:
     name: build and test
     runs-on: ubuntu-latest
@@ -68,11 +69,82 @@ jobs:
       - name: observability and dashboard static tests
         run: go test ./test/observability ./test/dashboards
 
+      - name: observability assets, rules, and rule unit tests
+        run: bash hack/verify-observability.sh
+
       - name: active evidence check
         run: bash hack/verify-active-evidence.sh
 
+  # Required low-cost correctness checks for the root provenance locks and the
+  # nested plugin, DRA, and etcd backend modules. These run on every event so a
+  # regression blocks ci gate without relying on a path-filtered workflow.
+  modules:
+    name: modules and provenance
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+          cache-dependency-path: |
+            go.mod
+            plugins/kube-scheduler/go.mod
+            plugins/dra-driver/go.mod
+            backends/etcd/go.mod
+
+      - name: provenance status and navigation locks
+        run: go test -race ./test/provenance
+
+      - name: kube-scheduler plugin module
+        working-directory: plugins/kube-scheduler
+        run: |
+          files="$(gofmt -l .)"
+          if [ -n "$files" ]; then
+            echo "::error::gofmt found unformatted files"
+            echo "$files"
+            exit 1
+          fi
+          go vet ./...
+          go build ./...
+          go test -race ./...
+          go vet -tags k8s ./...
+          go build -tags k8s ./...
+          go test -tags k8s -race ./...
+
+      - name: dra module
+        working-directory: plugins/dra-driver
+        run: |
+          files="$(gofmt -l .)"
+          if [ -n "$files" ]; then
+            echo "::error::gofmt found unformatted files"
+            echo "$files"
+            exit 1
+          fi
+          go vet ./...
+          go test -race ./...
+
+      - name: etcd backend unit tests
+        working-directory: backends/etcd
+        run: |
+          files="$(gofmt -l .)"
+          if [ -n "$files" ]; then
+            echo "::error::gofmt found unformatted files"
+            echo "$files"
+            exit 1
+          fi
+          go vet ./...
+          go build ./...
+          go test -race ./...
+
   # Required lightweight repository guards. Historical layout, pin, chart,
-  # ruleset, release, and provenance checks live in the historical job.
+  # ruleset, release, and full-history checks live in the historical job.
   guards:
     name: repository guards
     runs-on: ubuntu-latest
@@ -147,10 +219,9 @@ jobs:
         run: bash hack/verify-dco.sh
 
   # Optional, non-required history suite. This keeps the old byte-reproduction,
-  # provenance status/navigation locks, nested modules, etcd, observability,
-  # chart, kustomize, lint, release-helper, and version checks alive without
-  # blocking the active ci gate. Missing tools fail; no step reports a notice
-  # and exits 0.
+  # provenance-adjacent locks, real etcd integration, observability, chart,
+  # kustomize, lint, release-helper, and version checks alive without blocking
+  # the active ci gate. Missing tools fail; no step reports a notice and exits 0.
   historical:
     name: historical checks
     runs-on: ubuntu-latest
@@ -193,9 +264,6 @@ jobs:
       - name: full root race tests
         run: go test -race ./...
 
-      - name: provenance status and navigation locks
-        run: go test -race ./test/provenance
-
       - name: version check
         run: |
           make version
@@ -226,47 +294,6 @@ jobs:
 
       - name: release helper tests
         run: bash test/release/run.sh
-
-      - name: kube-scheduler plugin module
-        working-directory: plugins/kube-scheduler
-        run: |
-          files="$(gofmt -l .)"
-          if [ -n "$files" ]; then
-            echo "::error::gofmt found unformatted files"
-            echo "$files"
-            exit 1
-          fi
-          go vet ./...
-          go build ./...
-          go test -race ./...
-          go vet -tags k8s ./...
-          go build -tags k8s ./...
-          go test -tags k8s -race ./...
-
-      - name: dra module
-        working-directory: plugins/dra-driver
-        run: |
-          files="$(gofmt -l .)"
-          if [ -n "$files" ]; then
-            echo "::error::gofmt found unformatted files"
-            echo "$files"
-            exit 1
-          fi
-          go vet ./...
-          go test -race ./...
-
-      - name: etcd backend module
-        working-directory: backends/etcd
-        run: |
-          files="$(gofmt -l .)"
-          if [ -n "$files" ]; then
-            echo "::error::gofmt found unformatted files"
-            echo "$files"
-            exit 1
-          fi
-          go vet ./...
-          go build ./...
-          go test -race ./...
 
       - name: Install pinned etcd
         run: |
@@ -404,6 +431,7 @@ jobs:
     if: always()
     needs:
       - build
+      - modules
       - guards
       - dco
     runs-on: ubuntu-latest
@@ -415,12 +443,14 @@ jobs:
         env:
           EVENT_NAME: ${{ github.event_name }}
           BUILD: ${{ needs.build.result }}
+          MODULES: ${{ needs.modules.result }}
           GUARDS: ${{ needs.guards.result }}
           DCO: ${{ needs.dco.result }}
         run: |
           status=0
           for entry in \
             "build and test:$BUILD" \
+            "modules and provenance:$MODULES" \
             "repository guards:$GUARDS" \
             "dco sign-off:$DCO"; do
             name="${entry%%:*}"

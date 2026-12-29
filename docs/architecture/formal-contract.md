@@ -390,15 +390,20 @@ the active single-node deployment claim.
 The active package list is `hack/active-packages.txt` (including the
 single-node experiment baseline tool under
 `experiments/single-node/timer-baseline`); `hack/verify-active.sh` runs
-formatting, vet, build, and race tests for those packages. Required CI also
-runs root `golangci-lint`, `hack/demo.sh`, `test/e2e/local/run.sh`,
+formatting, vet, build, and race tests for those packages. A new package entry
+is validated by the contract tests (it must exist and contain Go files) and is
+automatically included in the required CI check. Required CI also runs root
+`golangci-lint`, `hack/demo.sh`, `test/e2e/local/run.sh`,
 `experiments/single-node/test_single_node.py`, the single-node environment
 runner self-tests (`experiments/single-node/env/test_preflight.sh`,
 `test_run_native_linux.sh`, and `test_run_wsl_platform_limited.sh`),
 `hack/verify-active-evidence.sh` (result hashes and generated paper numbers),
-and the static observability and dashboard tests
-(`go test ./test/observability ./test/dashboards`). The guards job checks shell
-syntax for every tracked `*.sh` file.
+the static observability and dashboard tests
+(`go test ./test/observability ./test/dashboards`), the observability asset and
+Prometheus rule unit tests (`hack/verify-observability.sh`), provenance
+status/navigation locks (`go test -race ./test/provenance`), and the
+kube-scheduler plugin (untagged and `k8s` tag), DRA driver, and etcd backend
+unit checks. The guards job checks shell syntax for every tracked `*.sh` file.
 
 | Property | Active implementation surface | Active checks and evidence |
 |---|---|---|
@@ -409,13 +414,13 @@ syntax for every tracked `*.sh` file.
 | Active C1-C3 bounded model | `experiments/active-contract-model` | `go test -count=1 ./experiments/active-contract-model`; CSV/repeat/SHA pins; rule-to-code/test mapping in its README and production conformance tests (bounded abstract check plus refinement tests, not a proof) |
 | Single-node protocol and harness | `experiments/single-node` | `experiments/single-node/test_single_node.py`, `test_render_results.py`, `experiments/single-node/env/test_*.sh`, `harness.py plan`, `RESULTS.md`; pinned `SHA256SUMS` digests, exact file-set checks, and V1 raw-row recomputation |
 
-The historical experiment byte-reproduction suite, provenance status/navigation
-locks, nested-module checks, DRA/etcd/observability/chart/kustomize/release
-checks run in the non-required historical CI job and are not part of this
-contract's required gate. Frozen V1/V2 single-node results predate provenance
-and are accepted only as legacy/unrecorded artifacts; new native Linux results
-must record commit, tracked-tree state, and script hashes and fail closed on an
-invalid platform or failed criteria.
+The historical experiment byte-reproduction suite, real etcd integration, and
+the broader DRA/observability/chart/kustomize/release checks run in the
+non-required historical CI job; provenance locks and the low-cost nested-module
+unit checks are part of the required gate. Frozen V1/V2 single-node results
+predate provenance and are accepted only as legacy/unrecorded artifacts; new
+native Linux results must record commit, tracked-tree state, and script hashes
+and fail closed on an invalid platform or failed criteria.
 
 ## 7. Frozen historical contract extensions
 

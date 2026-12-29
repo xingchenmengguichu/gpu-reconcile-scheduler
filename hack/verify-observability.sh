@@ -33,7 +33,8 @@ for file in \
   deploy/observability/grafana/provisioning/dashboards/dashboards.yaml \
   deploy/prometheus/rules.yaml \
   deploy/prometheus/rules-core.yaml \
-  deploy/prometheus/recording.yaml; do
+  deploy/prometheus/recording.yaml \
+  deploy/prometheus/tests/rules_test.yaml; do
   [[ -f "$file" ]] || { echo "observability: missing $file" >&2; exit 1; }
 done
 
@@ -55,14 +56,20 @@ fi
 
 if command -v promtool >/dev/null 2>&1; then
   promtool check rules deploy/prometheus/rules.yaml deploy/prometheus/rules-core.yaml deploy/prometheus/recording.yaml
-  echo "observability: promtool rules are valid"
+  (cd deploy/prometheus/tests && promtool test rules rules_test.yaml)
+  echo "observability: promtool rules and rule unit tests are valid"
 elif command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
   docker run --rm \
     -v "$root:/work" -w /work \
     --entrypoint promtool \
     prom/prometheus:v2.55.1@sha256:2659f4c2ebb718e7695cb9b25ffa7d6be64db013daba13e05c875451cf51b0d3 \
     check rules deploy/prometheus/rules.yaml deploy/prometheus/rules-core.yaml deploy/prometheus/recording.yaml
-  echo "observability: promtool rules are valid"
+  docker run --rm \
+    -v "$root:/work" -w /work/deploy/prometheus/tests \
+    --entrypoint promtool \
+    prom/prometheus:v2.55.1@sha256:2659f4c2ebb718e7695cb9b25ffa7d6be64db013daba13e05c875451cf51b0d3 \
+    test rules rules_test.yaml
+  echo "observability: promtool rules and rule unit tests are valid"
 else
   echo "observability: promtool or Docker is required but unavailable" >&2
   exit 1

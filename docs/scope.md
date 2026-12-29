@@ -45,13 +45,17 @@ reference simulator remains a deterministic way to test the same core
 packages.
 
 Required CI runs root `golangci-lint`, validates the active package list in
-`hack/active-packages.txt`, the active loopback smoke, the single-node protocol
-tests, the single-node environment runner self-tests, the result hashes with
-pinned manifests and raw-row cross-checks, renderer tests, generated paper
-numbers, the observability and dashboard static tests, shell syntax for all
-tracked shell scripts, and lightweight naming, sensitive, link, and docs checks.
-Historical experiment reproduction and provenance status/navigation locks run in
-a non-required historical job.
+`hack/active-packages.txt` (every entry must exist and contain Go files, and a
+new entry is picked up by `hack/verify-active.sh`), the active loopback smoke,
+the single-node protocol tests, the single-node environment runner self-tests,
+the result hashes with pinned manifests and raw-row cross-checks, renderer
+tests, generated paper numbers, the observability and dashboard static tests,
+the observability asset checks and Prometheus rule unit tests, provenance
+status/navigation locks, the kube-scheduler plugin module (untagged and `k8s`
+tag), DRA driver module, and etcd backend unit tests, shell syntax for all
+tracked shell scripts, and lightweight naming, sensitive, link, and docs
+checks. Historical experiment reproduction, real etcd integration, and the
+broader historical asset checks run in a non-required historical job.
 
 ## Frozen areas
 
@@ -65,7 +69,7 @@ not deleted until a separate cleanup decision.
 | Batch scheduling | gang placement, preemption planning, reservations and holds, notifications | A second product built above the active contract |
 | Production control plane | operator console, MCP server, runtime configuration UI, HA etcd, audit backup | Not needed to validate the thesis claim on one node |
 | Device integrations | DRA fixture driver, partition planner, provider profile, device ownership maps | Synthetic device paths do not test the active single-node claim |
-| Optional scheduler adapter | `plugins/kube-scheduler` local/direct lease lifecycle, reservation controller | Not used by the single-node active path; strict constructors harden adapter callers, and the module is tested in the historical CI job |
+| Optional scheduler adapter | `plugins/kube-scheduler` local/direct lease lifecycle, reservation controller | Not used by the single-node active path; strict constructors harden adapter callers, and the module's low-cost unit checks run in the required modules job |
 | Release operations | registry images, supply-chain hardening, multi-mode Helm and Kustomize parity | Deployment maturity after the core and evidence are settled |
 
 ## Active documents

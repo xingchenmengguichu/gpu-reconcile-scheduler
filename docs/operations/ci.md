@@ -3,20 +3,29 @@
 `main` and `dev` require three status contexts: `ci gate`, `dependency review`,
 and `codeql gate`. `ci gate` is the aggregate job in
 [the CI workflow](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/.github/workflows/ci.yml)
-that depends on `build and test`, `repository guards`, and `dco sign-off`. It
-fails when a dependency reports `failure`, `cancelled`, or another non-success
-state. The only intentional skip is `dco sign-off` on a non-pull-request event;
-every other `skipped` result fails the gate. Adding a required job to `ci.yml`
-does not require a ruleset edit as long as the gate depends on it.
-`dependency review` and `codeql gate` are always-on separate contexts:
-dependency review runs on every pull request, and `codeql gate` is the
-aggregate gate over the root, kube-scheduler, DRA, and etcd-backend analyses.
+that depends on `build and test`, `modules and provenance`, `repository
+guards`, and `dco sign-off`. It fails when a dependency reports `failure`,
+`cancelled`, or another non-success state. The only intentional skip is `dco
+sign-off` on a non-pull-request event; every other `skipped` result fails the
+gate. Adding a required job to `ci.yml` does not require a ruleset edit as long
+as the gate depends on it. `dependency review` and `codeql gate` are always-on
+separate contexts: dependency review runs on every pull request, and `codeql
+gate` is the aggregate gate over the root, kube-scheduler, DRA, and
+etcd-backend analyses.
 
 The `historical checks` job in `ci.yml` is an optional, non-required suite. It
 is not a dependency of `ci gate`, does not block a merge, and can fail while
-`ci gate` stays green. It retains the frozen experiment, provenance, nested
-module lint, full observability, Helm, kustomize, and release-helper checks;
-root `golangci-lint` also runs in the required build job.
+`ci gate` stays green. It retains the frozen experiment reproduction, full
+root vet/race checks, real etcd integration, nested-module lint, full
+observability, Helm, kustomize, and release-helper checks. The low-cost
+provenance locks and nested-module unit checks now run in the required
+`modules and provenance` job; root `golangci-lint` and the observability asset
+and Prometheus rule checks also run in the required build job.
+
+`hack/verify-active.sh` reads `hack/active-packages.txt` dynamically, and the
+contract tests validate that every listed package exists and contains Go files.
+Adding an entry automatically extends the required active package check; no
+hardcoded package list needs updating in CI or documentation.
 
 The gate does not run a test itself. It reads `needs.<job>.result`; a job that
 prints `continue-on-error` green still counts as success at the gate, so the
@@ -26,37 +35,40 @@ workflow avoids `continue-on-error` for correctness checks.
 
 | Workflow | Job | Trigger | Normal skip condition | Intentional | In `ci gate` |
 |---|---|---|---|---|---|
-| `ci` | `build and test` | push to `main`/`dev`, pull request to `main`/`dev`, dispatch | none; runs root `golangci-lint`, `hack/verify-active.sh`, fuzz smoke, `hack/demo.sh`, the local loopback smoke, the single-node experiment tests and environment runner self-tests, the observability and dashboard static tests, and the active evidence check | - | yes |
+| `ci` | `build and test` | push to `main`/`dev`, pull request to `main`/`dev`, dispatch | none; runs root `golangci-lint`, `hack/verify-active.sh`, fuzz smoke, `hack/demo.sh`, the local loopback smoke, the single-node experiment tests and environment runner self-tests, the observability and dashboard static tests, `hack/verify-observability.sh` (including promtool rule unit tests), and the active evidence check | - | yes |
+| `ci` | `modules and provenance` | same as `ci` | none; runs `test/provenance` and the kube-scheduler plugin module (untagged and `k8s` tag), DRA driver module, and etcd backend unit checks with the race detector | - | yes |
 | `ci` | `repository guards` | same as `ci` | none; includes the main pull request source guard, naming, sensitive, link, active docs, LICENSE, and shell syntax checks for every tracked `*.sh` file | - | yes |
 | `ci` | `main pull request source guard` | inside `repository guards` when base is `main` | non-`main` base or non-PR events; step-level `if` | intentional step skip | via `repository guards` |
 | `ci` | `dco sign-off` | pull request only | push and dispatch; job-level `if` | intentional | yes; skip allowed only on non-PR events |
-| `ci` | `historical checks` | same as `ci` | none; optional full history suite: full gofmt, root vet and race tests, provenance, version, evidence reproduction, historical docs, layout, action pins, rulesets, chart version, image pins, release helper tests, nested modules, real etcd, golangci-lint, govulncheck, goreleaser, actionlint, markdownlint, MkDocs, dashboards, observability, Helm, and kustomize checks | - | no |
-| `ci` | `ci gate` | after `build and test`, `repository guards`, and `dco sign-off`; `if: always()` | none | - | it is the context |
+| `ci` | `historical checks` | same as `ci` | none; optional full history suite: full gofmt, root vet and race tests, version, evidence reproduction, historical docs, layout, action pins, rulesets, chart version, image pins, release helper tests, real etcd integration, golangci-lint (root and nested modules), govulncheck, goreleaser, actionlint, markdownlint, MkDocs, dashboards, observability, Helm, and kustomize checks | - | no |
+| `ci` | `ci gate` | after `build and test`, `modules and provenance`, `repository guards`, and `dco sign-off`; `if: always()` | none | - | it is the context |
 | `labels` | `apply labels` | pull request opened, synchronize, reopened, ready for review | fork pull requests; job-level same-repo guard | intentional | no |
 | `codeql` | `codeql gate` (aggregate over `analyze go (root)`, `analyze go (kube-scheduler)`, `analyze go (dra-driver)`, `analyze go (etcd-backend)`) | push and pull request to `main`/`dev`, weekly schedule | none | - | no; required context |
 | `dependency review` | `dependency review` | pull request | none | - | no; required context |
-| `e2e` | `kind extender smoke` | push to `main` with paths, pull request with paths and `labeled`, dispatch | no workflow run when the path filter does not match; needs Docker and kind; runs `run.sh`, `capacity.sh`, `collector.sh`, and the synthetic `policy/v1` Eviction smoke `eviction.sh` | intentional | no |
-| `dra-e2e` | `kind DRA conformance` / `kind DRA multi-node` / `kind DRA combined admission/controller` | push to `main` with paths, pull request with paths, dispatch | no run when the path filter does not match; needs Docker and kind; the combined job runs `test/e2e/dra/combined.sh` with synthetic devices and uploads its transcript | intentional | no |
+| `e2e` | `kind extender smoke` | push to `main` with paths, pull request with paths and `labeled`, weekly schedule, dispatch | no workflow run when the path filter does not match; needs Docker and kind; runs `run.sh`, `capacity.sh`, `collector.sh`, and the synthetic `policy/v1` Eviction smoke `eviction.sh` | intentional | no |
+| `dra-e2e` | `kind DRA conformance` / `kind DRA multi-node` / `kind DRA combined admission/controller` | push to `main` with paths, pull request with paths, weekly schedule, dispatch | no run when the path filter does not match; needs Docker and kind; the combined job runs `test/e2e/dra/combined.sh` with synthetic devices and uploads its transcript | intentional | no |
 | `main-guard` | `main guard` | push to `main` | no run on any other event | intentional | no |
 | `nightly` | `demo and evidence numbers` | schedule, dispatch | no run on pull requests | intentional | no |
-| `observability-live` | `observability live smoke` | push to `main`/`dev` with paths, pull request with paths, dispatch | no run when the path filter does not match | intentional | no |
-| `plugin` | `kube-scheduler plugin module` | push and pull request with the plugin path filter | no run when `plugins/kube-scheduler/**` is unchanged | intentional path-filtered duplicate; the historical suite repeats the module checks | no |
+| `observability-live` | `observability live smoke` | push to `main`/`dev` with paths, pull request with paths, weekly schedule, dispatch | no run when the path filter does not match | intentional | no |
+| `plugin` | `kube-scheduler plugin module` | push and pull request with the plugin path filter | no run when `plugins/kube-scheduler/**` is unchanged | intentional path-filtered duplicate; the required `modules and provenance` job repeats the module checks | no |
 | `release` | `verify release commit`, `binaries, images, SBOM, manifest`, `sign artifacts`, `upload release assets` | published release, dispatch with the tag input | no run on pull requests; upload job runs only for a published `release` event | intentional | no |
 | `release-dry-run` | `verify release preconditions (dry run)`, `build and verify release assets (dry run)` | pull request touching release inputs, dispatch | no run when the path filter does not match | intentional; no publish, no signing | no |
 | `scorecard` | `OpenSSF scorecard` | branch protection rule, weekly schedule, push to `main` | no run on pull requests | intentional | no |
 
 ## What the gate does not cover
 
-`ci gate` depends on `build and test`, `repository guards`, and `dco sign-off`
-only. `historical checks`, `plugin`, `e2e`, `dra-e2e`, `observability-live`,
-`release-dry-run`, and Scorecard are separate or non-required checks and remain
-optional contexts; kind e2e is path-filtered and needs Docker and kind.
+`ci gate` depends on `build and test`, `modules and provenance`,
+`repository guards`, and `dco sign-off` only. `historical checks`, `plugin`,
+`e2e`, `dra-e2e`, `observability-live`, `release-dry-run`, and Scorecard are
+separate or non-required checks and remain optional contexts; kind e2e is
+path-filtered, has a weekly schedule, and needs Docker and kind.
 `dependency review` and CodeQL run on every pull request with no path filter and
 are required. A green `ci gate` therefore means the active package verification,
 root lint, single-node runner tests, static observability and dashboard tests,
-the lightweight repository guards, and the DCO check passed; it is not a
-cluster test or a security certification. The required contexts together still
-do not run a cluster workload or certify security.
+observability asset and Prometheus rule unit tests, provenance locks, nested
+module unit checks, the lightweight repository guards, and the DCO check
+passed; it is not a cluster test or a security certification. The required
+contexts together still do not run a cluster workload or certify security.
 
 ## Skipped versus absent
 
@@ -69,11 +81,12 @@ skipped step is visible only inside the log.
 
 The gate accepts a successful job, or `dco sign-off` skipped on a
 non-pull-request event. A skipped `build and test` result, a skipped
-`repository guards` result, or a skipped `dco sign-off` on a pull request is a
-gate failure. The gate never treats an absent workflow as either one: if a
-required check is missing, the ruleset blocks the merge because that required
-context is not reported at all. `historical checks` is not a gate dependency,
-so its absence or failure does not change `ci gate`.
+`modules and provenance` result, a skipped `repository guards` result, or a
+skipped `dco sign-off` on a pull request is a gate failure. The gate never
+treats an absent workflow as either one: if a required check is missing, the
+ruleset blocks the merge because that required context is not reported at all.
+`historical checks` is not a gate dependency, so its absence or failure does
+not change `ci gate`.
 
 ## Historical root causes
 
@@ -93,8 +106,8 @@ current contract.
   removed.
 - **Plugin and e2e path filters.** Both workflows were path-filtered, so an
   unrelated pull request had no run rather than a Skipped job. The nested module
-  checks now run in the non-required historical suite; the e2e job stays
-  path-filtered because it needs Docker and kind.
+  checks now run in the required `modules and provenance` job; the e2e job
+  stays path-filtered with a weekly schedule because it needs Docker and kind.
 - **Nightly and release on pull requests.** `nightly` is schedule-only and
   `release` is release-only, so neither appears on a pull request. That is
   intentional and unrelated to the gate.
@@ -128,8 +141,8 @@ so a version bump is one deliberate change rather than per-file drift:
 |---|---|---|
 | Helm chart and kustomize manifests | `kubeVersion: ">=1.35.0-0"` | `historical checks`, `TestKubernetesVersionMatrix` |
 | Standard extender e2e and capacity e2e | kind v0.33.0, `kindest/node:v1.35.8@sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0`, `registry.k8s.io/kube-scheduler:v1.35.8`, kubectl v1.35.8 | `e2e` workflow, `test/e2e/kind/*.sh`, `TestKubernetesVersionMatrix` |
-| kube-scheduler adapter module | `k8s.io/api` and `k8s.io/kube-scheduler` v0.35.12, Go 1.26 | `historical checks`, `plugin` workflow |
-| DRA driver module | `k8s.io/api`, `k8s.io/apimachinery`, `k8s.io/client-go`, `k8s.io/kubelet` v0.35.12, Go 1.26, `resource.k8s.io/v1`, `dra.v1.DRAPlugin` | `historical checks`, `dra-e2e` workflow |
+| kube-scheduler adapter module | `k8s.io/api` and `k8s.io/kube-scheduler` v0.35.12, Go 1.26 | `modules and provenance`, `plugin` workflow |
+| DRA driver module | `k8s.io/api`, `k8s.io/apimachinery`, `k8s.io/client-go`, `k8s.io/kubelet` v0.35.12, Go 1.26, `resource.k8s.io/v1`, `dra.v1.DRAPlugin` | `modules and provenance`, `dra-e2e` workflow |
 | DRA kind fixtures | `kindest/node:v1.35.8` digest above, containerd CDI patch, GA DRA defaults (no feature gate/runtime config); single, multi-node, and combined synthetic-device scripts | `test/e2e/dra/*.sh`, `deploy/dra/kind-config*.yaml`, `TestKubernetesVersionMatrix` |
 
 This is the tested build and fixture matrix, not a claim about live clusters:
@@ -144,8 +157,8 @@ kube-scheduler, DRA, and etcd-backend modules in separate matrix jobs.
 `plugins/kube-scheduler` is a nested module. `plugin.go` is guarded by
 `//go:build k8s`; the module pins `k8s.io/api` and `k8s.io/kube-scheduler`
 v0.35.12, matching the DRA module's Kubernetes 1.35 dependency line. The
-historical checks job runs the untagged checks and `go vet`, `go build`, and
-`go test` with `-tags k8s`, both with the race detector. The tagged tests
+required `modules and provenance` job runs the untagged checks and `go vet`,
+`go build`, and `go test` with `-tags k8s`, both with the race detector. The tagged tests
 exercise conversion, PreFilter validation/caching, missing/stale static and
 snapshot card sources, DRA-claim pass-through/fractional rejection, the
 reserve/bind/unreserve lifecycle, pending overlays, rollback, and bind failure
@@ -174,11 +187,14 @@ BASE=origin/dev HEAD=HEAD bash hack/verify-dco.sh
 
 ## Local parity
 
-The active local gate matches the required `ci gate` jobs:
+The local commands cover the required `ci gate` jobs:
 
 ```bash
 make verify                  # active packages, demo, naming, sensitive, links, active docs, loopback smoke, single-node runner tests, static observability and dashboard tests, active evidence
 make lint                    # root golangci-lint, matching the required CI lint step
+bash hack/verify-observability.sh  # observability assets and promtool rule unit tests (needs Docker or promtool)
+go test -race ./test/provenance    # provenance locks from the required modules job
+make verify-plugins          # nested kube-scheduler (untagged and k8s tag), DRA, and etcd module checks
 make docs-check              # active docs check
 bash hack/verify-dco.sh      # sign-off on BASE..HEAD
 ```
@@ -186,7 +202,7 @@ bash hack/verify-dco.sh      # sign-off on BASE..HEAD
 The historical suite is local and non-required:
 
 ```bash
-make verify-historical       # full historical suite plus nested modules
+make verify-historical       # full historical suite plus the nested module target
 make verify-all              # verify + verify-historical
 bash hack/verify-ruleset.sh        # ruleset JSON, required contexts, dev/tag rules
 bash hack/verify-action-pins.sh    # every workflow action pinned to a full commit SHA
@@ -207,8 +223,11 @@ and the active evidence check (result hashes and generated paper numbers).
 `hack/verify-historical.sh` (full gofmt, root vet/race, provenance, version,
 evidence reproduction, historical docs, layout, action pins, rulesets, chart
 version, image pins, release helper tests, chart/kustomize/manifest/observability
-checks) and the nested module target. Neither target runs GitHub Actions; the
-`ci gate` result remains the authoritative record for a pull request.
+checks) and the nested module target. The required `modules and provenance` job
+runs the cheap provenance and nested-module unit checks on every event; the
+historical target remains available for the broader local suite. Neither target
+runs GitHub Actions; the `ci gate` result remains the authoritative record for a
+pull request.
 
 ## Main pull request source guard
 
@@ -325,11 +344,15 @@ owner-gated release path.
 ## Observability live smoke (historical G-67 record)
 
 `observability-live.yml` runs `REQUIRE_DOCKER=1 bash hack/observability-smoke.sh`
-on `ubuntu-latest` for push/pull-request changes to the observability stack and
-for manual dispatch, and uploads `observability-smoke.log` as the
-`observability-live-logs` artifact. Trigger it from **Actions → observability-live
-→ Run workflow** (or `gh workflow run observability-live.yml --ref dev`). It is
-not part of `ci gate`. The historical G-67 closure records the green `dev` run
+on `ubuntu-latest` for push/pull-request changes to the observability stack, for
+a weekly schedule, and for manual dispatch, and uploads
+`observability-smoke.log` as the `observability-live-logs` artifact. Trigger it
+from **Actions → observability-live → Run workflow** (or `gh workflow run
+observability-live.yml --ref dev`). It is not part of `ci gate`; the static
+observability checks and promtool rule unit tests run in the required `build
+and test` job through `hack/verify-observability.sh`, while the live smoke
+verifies a stopped extender fires `ExtenderDown` through Alertmanager to
+`alert-sink`. The historical G-67 closure records the green `dev` run
 50001436649 and the synthetic evidence page
 [observability-live.md](../../evidence/observability-live.md); see
 [observability.md](observability.md#ci-live-smoke).

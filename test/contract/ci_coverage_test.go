@@ -111,6 +111,7 @@ func TestBuildJobRunsRequiredActiveAndSingleNodeChecks(t *testing.T) {
 		"bash experiments/single-node/env/test_run_wsl_platform_limited.sh",
 		"bash hack/verify-active-evidence.sh",
 		"go test ./test/observability ./test/dashboards",
+		"bash hack/verify-observability.sh",
 	} {
 		if !strings.Contains(build, want) {
 			t.Errorf("build job is missing %q", want)
@@ -149,11 +150,36 @@ func TestGuardsJobShellSyntaxCoversTrackedScripts(t *testing.T) {
 	}
 }
 
-func TestGateJobRequiresBuildGuardsAndDCO(t *testing.T) {
+func TestModulesJobRunsRequiredProvenanceAndModuleChecks(t *testing.T) {
+	workflow := readFixtureFile(t, ciWorkflowFixture)
+	modules := yamlBlockAtHeading(t, workflow, "  modules:")
+	for _, want := range []string{
+		"go test -race ./test/provenance",
+		"working-directory: plugins/kube-scheduler",
+		"go test -race ./...",
+		"go test -tags k8s -race ./...",
+		"working-directory: plugins/dra-driver",
+		"working-directory: backends/etcd",
+	} {
+		if !strings.Contains(modules, want) {
+			t.Errorf("modules job is missing %q", want)
+		}
+	}
+	if strings.Contains(modules, "if:") {
+		t.Error("modules job must run on every event without a job-level condition")
+	}
+	for _, module := range []string{"plugins/kube-scheduler", "plugins/dra-driver", "backends/etcd"} {
+		if !strings.Contains(modules, module) {
+			t.Errorf("modules job does not set up module %s", module)
+		}
+	}
+}
+
+func TestGateJobRequiresBuildModulesGuardsAndDCO(t *testing.T) {
 	workflow := readFixtureFile(t, ciWorkflowFixture)
 	gate := yamlBlockAtHeading(t, workflow, "  gate:")
 	needs := yamlBlockAtHeading(t, gate, "    needs:")
-	for _, want := range []string{"- build", "- guards", "- dco"} {
+	for _, want := range []string{"- build", "- modules", "- guards", "- dco"} {
 		if !strings.Contains(needs, want) {
 			t.Errorf("gate needs list is missing %q", want)
 		}
@@ -161,9 +187,11 @@ func TestGateJobRequiresBuildGuardsAndDCO(t *testing.T) {
 	for _, want := range []string{
 		"if: always()",
 		"BUILD: ${{ needs.build.result }}",
+		"MODULES: ${{ needs.modules.result }}",
 		"GUARDS: ${{ needs.guards.result }}",
 		"DCO: ${{ needs.dco.result }}",
 		`"build and test:$BUILD"`,
+		`"modules and provenance:$MODULES"`,
 		`"repository guards:$GUARDS"`,
 		`"dco sign-off:$DCO"`,
 		"skipped)",
@@ -174,6 +202,29 @@ func TestGateJobRequiresBuildGuardsAndDCO(t *testing.T) {
 	} {
 		if !strings.Contains(gate, want) {
 			t.Errorf("gate job is missing %q", want)
+		}
+	}
+}
+
+func TestOptionalWorkflowsKeepPathFiltersAndAddWeeklySchedule(t *testing.T) {
+	for _, path := range []string{
+		".github/workflows/e2e.yml",
+		".github/workflows/dra-e2e.yml",
+		".github/workflows/observability-live.yml",
+	} {
+		workflow := readFixtureFile(t, path)
+		for _, want := range []string{
+			"schedule:",
+			"cron:",
+			"workflow_dispatch:",
+			"paths:",
+		} {
+			if !strings.Contains(workflow, want) {
+				t.Errorf("%s is missing %q", path, want)
+			}
+		}
+		if !strings.Contains(workflow, "pull_request:") || !strings.Contains(workflow, "push:") {
+			t.Errorf("%s must keep both push and pull_request path filters", path)
 		}
 	}
 }
