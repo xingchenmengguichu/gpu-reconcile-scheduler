@@ -287,3 +287,43 @@ controller/test path, not a real-cluster conformance claim.
 The adapter conversion now copies the Kubernetes Pod UID into `model.Pod` and
 remote lease requests include optional `pod_uid`, `duration_millis`, `device_id`,
 and `partition_id` fields. Legacy callers that omit them remain compatible.
+
+## Lease gate controller
+
+`plugins/kube-scheduler/cmd/lease-gate-controller` enrols single-node GPU Pods
+in the active closed-loop path. It watches Pods through a shared informer (or a
+direct list with `-once`) and only processes non-DRA Pods that both request
+`nvidia.com/gpu` or `nvidia.com/gpumem` (or raise them through the
+`gpu-reconcile/*` annotations) and carry the scheduling gate
+`gpu-reconcile/lease-bound`.
+
+Required controller flags are `-admission-url` and `-card`; `-node` is optional
+and auto-discovers the unique cluster node, failing closed when the node cannot
+be determined. `-admission-token-env` names the environment variable holding
+the owner bearer token (default `ADMISSION_TOKEN`), `-namespace` narrows the
+Pod watch, and `-interval`, `-resync`, `-retry-base`, and `-retry-max` bound
+reconcile timing and retry backoff. `-kubeconfig` must be explicit; an empty
+value uses in-cluster configuration.
+
+For each eligible Pod the controller creates or replays one admission lease
+with a deterministic create request key, binds the real Pod UID, activates the
+lease, writes `gpu-reconcile/lease-id`, `gpu-reconcile/lease-card-id`, and
+`gpu-reconcile/lease-node`, and removes only the `gpu-reconcile/lease-bound`
+gate. Failures at any step keep the gate and the Pod is retried with bounded
+backoff; delete, terminal, and missing-UID Pods never create a new lease. When
+the lease annotations already exist, the controller verifies the lease through
+admission and removes the gate without creating another lease; a pending
+annotated lease is bound and activated with deterministic transition keys.
+The controller owns no lease ledger and submits no terminal evidence.
+
+The same binary can serve an optional mutating admission webhook for Pod
+CREATE when `-webhook-listen`, `-webhook-cert`, and `-webhook-key` are set. It
+returns a JSON patch that adds `gpu-reconcile/lease-bound` only to GPU Pods
+that do not already carry the gate; CPU Pods, DRA Pods, non-create requests,
+and non-Pod resources pass through unchanged. The webhook-only mode omits
+`-admission-url`.
+
+The command is tested with `go test -race ./cmd/lease-gate-controller` in this
+module using a fake Kubernetes client, an `httptest` active admission handler,
+and admission-review fixtures. This is local controller/webhook evidence, not
+real-cluster conformance.

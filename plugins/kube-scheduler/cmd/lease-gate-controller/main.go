@@ -1,0 +1,263 @@
+// Command lease-gate-controller enrolls GPU Pods carrying the scheduling gate
+// gpu-reconcile/lease-bound into the single-node active lease loop. It reserves
+// a pending admission lease, binds the real Pod UID, activates the lease, writes
+// the lease identity annotations to the Pod, and removes the scheduling gate.
+// An optional mutating admission webhook in the same binary injects the gate on
+// Pod CREATE.
+package main
+
+import (
+	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
+	"flag"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	admissionclient "github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/admission/client"
+	"k8s.io/client-go/informers"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/cache"
+	"k8s.io/client-go/tools/clientcmd"
+)
+
+func main() {
+	if err := run(os.Args[1:]); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+}
+
+func run(args []string) error {
+	fs := flag.NewFlagSet("lease-gate-controller", flag.ContinueOnError)
+	fs.SetOutput(os.Stderr)
+	admissionURL := fs.String("admission-url", "", "admission service base URL (required for controller mode)")
+	tokenEnv := fs.String("admission-token-env", "ADMISSION_TOKEN", "environment variable holding the owner admission bearer token; empty means open mode")
+	admissionCA := fs.String("admission-ca", "", "optional PEM CA bundle for an https admission URL")
+	admissionTimeout := fs.Duration("admission-timeout", 10*time.Second, "per-request admission timeout")
+	kubeconfig := fs.String("kubeconfig", "", "explicit kubeconfig path; empty uses in-cluster config (never implicit ~/.kube/config)")
+	namespace := fs.String("namespace", "", "optional single namespace to watch; empty watches all namespaces")
+	node := fs.String("node", "", "single node scope; empty discovers the unique cluster node and fails closed when it cannot be determined")
+	card := fs.String("card", "", "single card ID scope (required for controller mode)")
+	interval := fs.Duration("interval", 5*time.Second, "periodic reconcile interval; informer events also trigger a pass")
+	resync := fs.Duration("resync", 30*time.Second, "pod informer resync period")
+	retryBase := fs.Duration("retry-base", defaultRetryBase, "initial retry backoff for failed pod lease steps")
+	retryMax := fs.Duration("retry-max", defaultRetryMax, "maximum retry backoff")
+	once := fs.Bool("once", false, "run one reconcile pass and exit (uses a direct pod list; no informer)")
+	webhookListen := fs.String("webhook-listen", "", "optional listen address for the mutating Pod admission webhook; empty disables the webhook server")
+	webhookCert := fs.String("webhook-cert", "", "PEM certificate path for the webhook TLS listener")
+	webhookKey := fs.String("webhook-key", "", "PEM private key path for the webhook TLS listener")
+	if err := fs.Parse(args); err != nil {
+		return err
+	}
+	controllerEnabled := strings.TrimSpace(*admissionURL) != ""
+	webhookEnabled := strings.TrimSpace(*webhookListen) != ""
+	if !controllerEnabled && !webhookEnabled {
+		return errors.New("lease-gate-controller: -admission-url or -webhook-listen is required")
+	}
+	if webhookEnabled {
+		if strings.TrimSpace(*webhookCert) == "" || strings.TrimSpace(*webhookKey) == "" {
+			return errors.New("lease-gate-controller: -webhook-listen requires -webhook-cert and -webhook-key")
+		}
+	}
+	if controllerEnabled {
+		if strings.TrimSpace(*card) == "" {
+			return errors.New("lease-gate-controller: -card is required")
+		}
+		if *admissionTimeout <= 0 || *interval <= 0 || *resync <= 0 || *retryBase <= 0 || *retryMax <= 0 {
+			return errors.New("lease-gate-controller: durations must be > 0")
+		}
+		if *retryBase > *retryMax {
+			return errors.New("lease-gate-controller: -retry-base must not exceed -retry-max")
+		}
+		if *once && webhookEnabled {
+			return errors.New("lease-gate-controller: -once cannot be combined with -webhook-listen")
+		}
+	}
+	var (
+		kubeClient  kubernetes.Interface
+		leaseClient admissionClient
+	)
+	if controllerEnabled {
+		var err error
+		leaseClient, err = buildAdmissionClient(*admissionURL, os.Getenv(*tokenEnv), *admissionCA, *admissionTimeout)
+		if err != nil {
+			return fmt.Errorf("lease-gate-controller: %w", err)
+		}
+		kubeClient, err = buildKubeClient(*kubeconfig)
+		if err != nil {
+			return fmt.Errorf("lease-gate-controller: %w", err)
+		}
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	if controllerEnabled && *once {
+		passCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+		defer cancel()
+		controller := newController(kubeClient, directPodSource{client: kubeClient, namespace: *namespace}, leaseClient, *node, *card, *retryBase, *retryMax)
+		controller.namespace = *namespace
+		return controller.ReconcileOnce(passCtx)
+	}
+	runCtx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	errCh := make(chan error, 2)
+	components := 0
+	if webhookEnabled {
+		components++
+		listen, certFile, keyFile := *webhookListen, *webhookCert, *webhookKey
+		go func() {
+			errCh <- serveWebhook(runCtx, listen, certFile, keyFile)
+		}()
+	}
+	if controllerEnabled {
+		components++
+		go func() {
+			errCh <- runControllerLoop(runCtx, kubeClient, leaseClient, *namespace, *node, *card, *interval, *resync, *retryBase, *retryMax)
+		}()
+	}
+	if components == 0 {
+		return nil
+	}
+	select {
+	case <-runCtx.Done():
+		return nil
+	case err := <-errCh:
+		cancel()
+		if err != nil && !errors.Is(err, context.Canceled) {
+			return err
+		}
+		return nil
+	}
+}
+
+func runControllerLoop(ctx context.Context, kubeClient kubernetes.Interface, leaseClient admissionClient, namespace, node, card string, interval, resync, retryBase, retryMax time.Duration) error {
+	factory := informers.NewSharedInformerFactoryWithOptions(kubeClient, resync, informerOptions(namespace)...)
+	podInformer := factory.Core().V1().Pods().Informer()
+	trigger := make(chan struct{}, 1)
+	if _, err := podInformer.AddEventHandler(cache.ResourceEventHandlerFuncs{
+		AddFunc:    func(any) { notify(trigger) },
+		UpdateFunc: func(any, any) { notify(trigger) },
+		DeleteFunc: func(any) { notify(trigger) },
+	}); err != nil {
+		return fmt.Errorf("lease-gate-controller: add pod handler: %w", err)
+	}
+	factory.Start(ctx.Done())
+	if !cache.WaitForCacheSync(ctx.Done(), podInformer.HasSynced) {
+		if ctx.Err() != nil {
+			return nil
+		}
+		return errors.New("lease-gate-controller: pod informer cache did not sync")
+	}
+	controller := newController(kubeClient, kubePodSource{lister: factory.Core().V1().Pods().Lister(), namespace: namespace}, leaseClient, node, card, retryBase, retryMax)
+	controller.namespace = namespace
+	if err := controller.ReconcileOnce(ctx); err != nil {
+		slog.Warn("lease gate reconcile failed", "error", err)
+	}
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+		case <-trigger:
+		}
+		if err := controller.ReconcileOnce(ctx); err != nil {
+			slog.Warn("lease gate reconcile failed", "error", err)
+		}
+	}
+}
+
+func notify(trigger chan<- struct{}) {
+	select {
+	case trigger <- struct{}{}:
+	default:
+	}
+}
+
+func serveWebhook(ctx context.Context, addr, certFile, keyFile string) error {
+	certificate, err := tls.LoadX509KeyPair(certFile, keyFile)
+	if err != nil {
+		return fmt.Errorf("lease-gate-controller: load webhook TLS certificate: %w", err)
+	}
+	listener, err := net.Listen("tcp", addr)
+	if err != nil {
+		return fmt.Errorf("lease-gate-controller: listen %s: %w", addr, err)
+	}
+	tlsConfig := &tls.Config{
+		Certificates: []tls.Certificate{certificate},
+		MinVersion:   tls.VersionTLS12,
+	}
+	server := &http.Server{
+		Handler:           newWebhookMux(),
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       10 * time.Second,
+		WriteTimeout:      10 * time.Second,
+	}
+	go func() {
+		<-ctx.Done()
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+		defer cancel()
+		_ = server.Shutdown(shutdownCtx)
+	}()
+	err = server.Serve(tls.NewListener(listener, tlsConfig))
+	if errors.Is(err, http.ErrServerClosed) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("lease-gate-controller: webhook server: %w", err)
+	}
+	return nil
+}
+
+func buildAdmissionClient(rawURL, token, caFile string, timeout time.Duration) (*admissionclient.Client, error) {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	if caFile != "" {
+		pem, err := os.ReadFile(caFile)
+		if err != nil {
+			return nil, fmt.Errorf("read -admission-ca: %w", err)
+		}
+		roots, err := x509.SystemCertPool()
+		if err != nil || roots == nil {
+			roots = x509.NewCertPool()
+		}
+		if !roots.AppendCertsFromPEM(pem) {
+			return nil, fmt.Errorf("-admission-ca %s contains no certificates", caFile)
+		}
+		transport.TLSClientConfig = &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12}
+	}
+	httpClient := &http.Client{Timeout: timeout, Transport: transport}
+	return admissionclient.NewWithConfig(admissionclient.Config{BaseURL: rawURL, Token: token, HTTPClient: httpClient})
+}
+
+func buildKubeClient(kubeconfig string) (kubernetes.Interface, error) {
+	var (
+		cfg *rest.Config
+		err error
+	)
+	if kubeconfig != "" {
+		cfg, err = clientcmd.BuildConfigFromFlags("", kubeconfig)
+	} else {
+		cfg, err = rest.InClusterConfig()
+	}
+	if err != nil {
+		return nil, fmt.Errorf("build Kubernetes config: %w", err)
+	}
+	return kubernetes.NewForConfig(cfg)
+}
+
+func informerOptions(namespace string) []informers.SharedInformerOption {
+	if namespace == "" {
+		return nil
+	}
+	return []informers.SharedInformerOption{informers.WithNamespace(namespace)}
+}
