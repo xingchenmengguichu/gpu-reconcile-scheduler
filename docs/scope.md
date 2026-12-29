@@ -1,0 +1,101 @@
+# Project scope
+
+> Status: active scope ｜ Last updated: 2026-12-28
+
+This repository is a research prototype for one narrow question: on a shared
+GPU card, can a binding-time decision use fresh measured memory instead of the
+declared request alone, and can every occupancy end with a single, evidence-
+backed terminal transition?
+
+The thesis first target is a defensible single-node prototype. The repository
+is not a production scheduler and does not claim multi-node, MIG isolation,
+high availability, or a win over an upstream scheduler.
+
+## Active contract
+
+Two properties define the active scope.
+
+1. **Measured gate before bind.** A card is rejected when the measured sample
+   is missing, stale, or later than the decision clock, or when measured free
+   memory minus the margin is below the pod request. Feasibility checks the
+   declared hard constraints. A score never changes eligibility.
+2. **Terminal occupancy.** Every bind or reservation has an immutable lease
+   identity. An active lease ends only after the pod is gone and the device is
+   released; capacity is returned exactly once and a terminal lease cannot be
+   reused or resurrected.
+
+On the active CLI path, `extender` rejects a disabled gate and a non-positive
+max age; `serve` requires fresh telemetry, rejects request-supplied cards, and
+requires Pod-gone plus device-release evidence before an active lease
+terminalizes; active leases are not timer-reclaimed. `recover` requires a
+positive max age and a fresh snapshot, an active store open persists the strict
+terminal-evidence policy when an existing journal holds active leases, and
+library compatibility entry points with reduced enforcement are frozen
+historical material.
+
+The supported deployment is a single node with one GPU. The single-node
+integration uses a fresh telemetry snapshot, the standard kube-scheduler
+extender filter path, and one admission authority for lease state. The
+reference simulator remains a deterministic way to test the same core
+packages.
+
+Required CI validates the active package list in `hack/active-packages.txt`,
+the active loopback smoke, the single-node protocol tests, the result hashes
+and generated paper numbers, and lightweight naming, sensitive, link, and docs
+checks. Historical experiment reproduction and provenance status/navigation
+locks run in a non-required historical job.
+
+## Frozen areas
+
+The following areas remain in the repository for history, but are outside the
+active claim, default path, supported deployment, and required CI. They are
+not deleted until a separate cleanup decision.
+
+| Area | Examples | Reason |
+|---|---|---|
+| Policy experiments | fairness ledger, CUSUM and trust gates, topology scoring | Orthogonal policy questions; the ledger has a negative wiring result |
+| Batch scheduling | gang placement, preemption planning, reservations and holds, notifications | A second product built above the active contract |
+| Production control plane | operator console, MCP server, runtime configuration UI, HA etcd, audit backup | Not needed to validate the thesis claim on one node |
+| Device integrations | DRA fixture driver, partition planner, provider profile, device ownership maps | Synthetic device paths do not test the active single-node claim |
+| Optional scheduler adapter | `plugins/kube-scheduler` local/direct lease lifecycle, reservation controller | Not used by the single-node active path; strict constructors harden adapter callers, and the module is tested in the historical CI job |
+| Release operations | registry images, supply-chain hardening, multi-mode Helm and Kustomize parity | Deployment maturity after the core and evidence are settled |
+
+## Active documents
+
+Only these files define current claims and status:
+
+- `README.md` and `README.zh-CN.md`: entry point and shortest path to the claim.
+- `docs/architecture/first-principles.md`: problem and failure model.
+- `docs/architecture/formal-contract.md`: contract, assumptions, and limits.
+- `experiments/single-node/README.md` and `RESULTS.md`: preregistered
+  single-node protocol and the first collect run.
+- `paper/main.tex`: thesis argument and results.
+
+Other architecture reviews, gap registers, roadmaps, ADRs, and evidence pages
+are historical records. They must not be used as current status or as new
+claims. One status page replaces the previous parallel status tables.
+
+## Evidence boundary
+
+The active claim is supported only by:
+
+- the deterministic core tests and the reference simulation;
+- the preregistered single-node experiment and its raw artifacts.
+
+The first collect run (2026-12-28, RTX 4060 Laptop, Windows/WDDM) found no
+actual allocation failures: declared-only admitted 12 measured-shortfall
+requests and every grid allocation succeeded; the gate at a 512 MiB margin
+rejected 21 allocations that succeeded in that test. This is a negative
+platform result and limits the claim; see
+`experiments/single-node/RESULTS.md`. A later touched-page probe on both
+Windows/WDDM and WSL2 still overcommitted and produced no actual failure
+(the touch amendment was registered on 2026-12-28 before those probes; the
+cluster startup-failure criteria were registered on 2026-12-29 before any
+cluster run), so the claim-grade failure experiment requires a native Linux
+single-GPU host. The cluster phase remains unrun.
+
+Synthetic results show that the mechanism behaves as specified under the
+model's assumptions. They do not establish fleet behavior, production
+throughput, or improvement over another scheduler. Results from frozen
+experiments are not active evidence unless they are regenerated by an active
+command and linked from the results page.

@@ -232,16 +232,25 @@ cat >"$tmp/recover-journal.json" <<EOF
       "State": "active", "StartMillis": 1000, "EndMillis": 0,
       "LastActiveMillis": $live_ms, "MemoryMiB": 1024, "Slices": 1,
       "Tenant": "", "Sensitive": false
+    },
+    {
+      "ID": "lease-3", "PodID": "pod-pending",
+      "Placement": {"Node": "node-a", "CardID": "node-a/card-0"},
+      "State": "pending", "StartMillis": 1000, "EndMillis": 0,
+      "LastActiveMillis": $idle_ms, "MemoryMiB": 1024, "Slices": 1,
+      "Tenant": "", "Sensitive": false
     }
   ]
 }
 EOF
 "$bin" recover -journal "$tmp/recover-journal.json" -snapshot "$tmp/snapshot.json" \
-  -now-millis "$now_ms" -idle-after 30s >"$tmp/recover.out"
-grep -Fq 'recover: recovered 1 card(s); reclaimed 1 lease(s); remaining 1 live lease(s)' "$tmp/recover.out" ||
-  fail "recover did not reclaim the idle lease: $(cat "$tmp/recover.out")"
-grep -Fq 'recover: reclaimed lease-1 pod=pod-idle card=node-a/card-0' "$tmp/recover.out" ||
-  fail "recover did not report the idle lease: $(cat "$tmp/recover.out")"
+  -now-millis "$now_ms" -idle-after 30s -max-age 60s >"$tmp/recover.out"
+grep -Fq 'recover: recovered 1 card(s); reclaimed 1 lease(s); remaining 2 live lease(s)' "$tmp/recover.out" ||
+  fail "recover did not reclaim only the pending lease: $(cat "$tmp/recover.out")"
+grep -Fq 'recover: reclaimed lease-3 pod=pod-pending card=node-a/card-0' "$tmp/recover.out" ||
+  fail "recover did not report the pending lease: $(cat "$tmp/recover.out")"
+grep -Fq 'recover: live lease-1 pod=pod-idle card=node-a/card-0 state=active' "$tmp/recover.out" ||
+  fail "recover reclaimed an active idle lease: $(cat "$tmp/recover.out")"
 grep -Fq 'recover: live lease-2 pod=pod-live card=node-a/card-0 state=active' "$tmp/recover.out" ||
   fail "recover did not keep the live lease: $(cat "$tmp/recover.out")"
 
@@ -266,12 +275,13 @@ EOF
   -addr "$serve_addr" \
   -journal "$tmp/serve-journal.json" \
   -audit-log "$tmp/serve-audit.jsonl" \
-  -audit-max-bytes 250 \
+  -audit-max-bytes 1000 \
   -audit-backups 2 \
   -telemetry-snapshot "$tmp/serve-snapshot.json" \
   -auth-token "$token" \
   -max-age 300s \
   -margin-mib 0 \
+  -require-terminal-evidence=false \
   -interval 1s >"$tmp/serve.log" 2>&1 &
 serve_pid=$!
 
@@ -311,12 +321,23 @@ curl -fsS -H "Authorization: Bearer $token" -H 'Content-Type: application/json' 
 grep -Fq '"id":"lease-1"' "$tmp/admit-replay.out" && grep -Fq '"replayed":true' "$tmp/admit-replay.out" ||
   fail "serve idempotent replay did not return the original lease: $(cat "$tmp/admit-replay.out")"
 
+complete_now_ms="$(python -c 'import time; print(int(time.time()*1000))' 2>/dev/null || printf '%s' "$(( $(date +%s) * 1000 ))")"
+no_evidence_status="$(curl -sS -o "$tmp/complete-no-evidence.out" -w '%{http_code}' \
+  -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
+  --data '{"lease_id":"lease-1","request_id":"smoke-no-evidence"}' "http://$serve_addr/complete")"
+[ "$no_evidence_status" = "409" ] &&
+  grep -Fq '"code":"terminal_evidence_required"' "$tmp/complete-no-evidence.out" ||
+  fail "serve accepted an active-lease complete without terminal evidence: HTTP $no_evidence_status $(cat "$tmp/complete-no-evidence.out")"
+complete_evidence="$(cat <<EOF
+{"lease_id":"lease-1","request_id":"smoke-complete-1","terminal_evidence":{"pod_gone":true,"device_released":true,"observed_at_millis":$complete_now_ms}}
+EOF
+)"
 curl -fsS -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
-  --data '{"lease_id":"lease-1","request_id":"smoke-complete-1"}' "http://$serve_addr/complete" >"$tmp/complete.out"
+  --data "$complete_evidence" "http://$serve_addr/complete" >"$tmp/complete.out"
 grep -Fq '"state":"released"' "$tmp/complete.out" ||
   fail "serve complete did not release the lease: $(cat "$tmp/complete.out")"
 curl -fsS -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
-  --data '{"lease_id":"lease-1","request_id":"smoke-complete-1"}' "http://$serve_addr/complete" >"$tmp/complete-replay.out"
+  --data "$complete_evidence" "http://$serve_addr/complete" >"$tmp/complete-replay.out"
 grep -Fq '"state":"released"' "$tmp/complete-replay.out" && grep -Fq '"replayed":true' "$tmp/complete-replay.out" ||
   fail "serve complete replay did not return the released lease: $(cat "$tmp/complete-replay.out")"
 

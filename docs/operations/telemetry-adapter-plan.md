@@ -1,9 +1,13 @@
 # Real telemetry adapter plan (owner-gated)
 
+> **Historical record (2026-12-28):** current scope is defined by
+> [Project scope](../scope.md). This page retains the earlier G-16 adapter
+> preparation as history; it is not a current requirement.
+
 > Status: local fixture adapter implemented; live adapter/deployment still
 > owner-gated ｜ last updated: 2026-12-18.
 >
-> This page prepares G-16: a DCGM/Prometheus telemetry adapter and real
+> This page prepared G-16: a DCGM/Prometheus telemetry adapter and real
 > multi-node delivery. No production adapter is deployed, no real DCGM or
 > Prometheus scrape is claimed, and this page does not create a result.
 

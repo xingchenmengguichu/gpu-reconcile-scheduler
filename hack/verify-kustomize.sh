@@ -2,7 +2,7 @@
 # Render the kustomize base and overlays without a cluster and check the
 # admission deployment contract: single replica, Recreate rollout, journal and
 # audit PVC paths, trusted snapshot mount, auth Secret wiring, and component
-# labels. Requires kubectl; skips with a notice when kubectl is unavailable.
+# labels. Requires kubectl; missing kubectl fails explicitly.
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -11,8 +11,8 @@ export MSYS_NO_PATHCONV=1
 export MSYS2_ARG_CONV_EXCL='*'
 
 if ! command -v kubectl >/dev/null 2>&1; then
-  echo "kustomize: kubectl is unavailable; render checks skipped"
-  exit 0
+  echo "kustomize: kubectl is required but unavailable" >&2
+  exit 1
 fi
 
 fail() {

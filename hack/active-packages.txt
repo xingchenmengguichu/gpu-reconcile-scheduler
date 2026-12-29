@@ -1,0 +1,29 @@
+# Root Go packages in the active scope: the measured gate, the evidence-gated
+# lease path, the admission/extender entry points, the reference simulation,
+# and the contract surface. Historical experiments, provenance locks, nested
+# modules, DRA, etcd, observability, chart, and release checks are excluded.
+./api/protocol
+./cmd/gpu-reconcile-scheduler
+./experiments/active-contract-model
+./internal/cli
+./internal/version
+./pkg/admission
+./pkg/admission/client
+./pkg/audit
+./pkg/config
+./pkg/directory
+./pkg/evaluate
+./pkg/execute
+./pkg/extender
+./pkg/feasibility
+./pkg/filelock
+./pkg/fsutil
+./pkg/lease
+./pkg/metrics
+./pkg/model
+./pkg/reconcile
+./pkg/scenarios
+./pkg/scoring
+./pkg/strictjson
+./pkg/telemetry
+./test/contract

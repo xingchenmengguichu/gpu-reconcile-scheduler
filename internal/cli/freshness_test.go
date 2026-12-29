@@ -21,14 +21,19 @@ func TestServeFreshnessFlagsValidation(t *testing.T) {
 			want: "declared-max-age-millis",
 		},
 		{
-			name: "strict freshness without max age",
+			name: "zero max age on the active path",
 			args: []string{"serve", "-journal", journal, "-allow-request-cards", "-max-age", "0s", "-require-freshness"},
-			want: "require-freshness",
+			want: "max-age must be > 0",
 		},
 		{
 			name: "fresh activation with request cards",
 			args: []string{"serve", "-journal", journal, "-allow-request-cards", "-require-fresh-activation"},
 			want: "require-fresh-activation",
+		},
+		{
+			name: "allow no max age on the active path",
+			args: []string{"serve", "-journal", journal, "-allow-request-cards", "-max-age", "10s", "-allow-no-max-age"},
+			want: "allow-no-max-age",
 		},
 	}
 	for _, tc := range cases {
@@ -43,16 +48,14 @@ func TestServeFreshnessFlagsValidation(t *testing.T) {
 		})
 	}
 
-	// AllowNoMaxAge passes freshness validation and reaches the later interval
-	// validation, proving the unsafe override is accepted by the flag parser.
+	// The retired override must not bypass the positive max-age requirement.
 	var stdout, stderr bytes.Buffer
 	code := Run([]string{
 		"serve", "-journal", journal, "-allow-request-cards",
 		"-max-age", "0s", "-require-freshness", "-allow-no-max-age",
-		"-declared-max-age-millis", "2000", "-interval", "0s",
 	}, &stdout, &stderr)
-	if code != 2 || !strings.Contains(stderr.String(), "-interval") {
-		t.Fatalf("allow-no-max-age code = %d, stderr = %q, want interval validation", code, stderr.String())
+	if code != 2 || !strings.Contains(stderr.String(), "max-age must be > 0") {
+		t.Fatalf("allow-no-max-age code = %d, stderr = %q, want max-age rejection", code, stderr.String())
 	}
 
 	stdout.Reset()
@@ -64,6 +67,17 @@ func TestServeFreshnessFlagsValidation(t *testing.T) {
 		if !strings.Contains(stderr.String(), flagName) {
 			t.Fatalf("serve -h missing %s: %s", flagName, stderr.String())
 		}
+	}
+}
+
+func TestServeRejectsRequestCardsOnActivePath(t *testing.T) {
+	journal := filepath.Join(t.TempDir(), "leases.json")
+	var stdout, stderr bytes.Buffer
+	if code := Run([]string{"serve", "-journal", journal, "-allow-request-cards"}, &stdout, &stderr); code != 2 {
+		t.Fatalf("code = %d, stderr = %s, want 2", code, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "allow-request-cards") || !strings.Contains(stderr.String(), "active") {
+		t.Fatalf("stderr = %q, want active-path rejection", stderr.String())
 	}
 }
 
@@ -81,9 +95,19 @@ func TestExtenderFreshnessFlagsValidation(t *testing.T) {
 			want: "declared-max-age-millis",
 		},
 		{
-			name: "strict freshness without max age",
+			name: "zero max age on the active path",
 			args: []string{"extender", "-max-age", "0s", "-require-freshness"},
-			want: "require-freshness",
+			want: "max-age must be > 0",
+		},
+		{
+			name: "gate disabled on the active path",
+			args: []string{"extender", "-reconcile-enabled=false"},
+			want: "reconcile-enabled=false",
+		},
+		{
+			name: "allow no max age on the active path",
+			args: []string{"extender", "-max-age", "10s", "-allow-no-max-age"},
+			want: "allow-no-max-age",
 		},
 	}
 	for _, tc := range cases {
@@ -98,16 +122,15 @@ func TestExtenderFreshnessFlagsValidation(t *testing.T) {
 		})
 	}
 
-	// AllowNoMaxAge passes freshness validation and reaches the later scoring
-	// validation.
+	// The retired override must not bypass the positive max-age requirement.
 	var stdout, stderr bytes.Buffer
 	code := Run([]string{
 		"extender", "-max-age", "0s", "-require-freshness", "-allow-no-max-age",
 		"-declared-max-age-millis", "2000",
 		"-interference-weight", "0", "-gap-weight", "0", "-packing-weight", "0",
 	}, &stdout, &stderr)
-	if code != 2 || !strings.Contains(stderr.String(), "at least one scoring weight") {
-		t.Fatalf("allow-no-max-age code = %d, stderr = %q, want scoring validation", code, stderr.String())
+	if code != 2 || !strings.Contains(stderr.String(), "max-age must be > 0") {
+		t.Fatalf("allow-no-max-age code = %d, stderr = %q, want max-age rejection", code, stderr.String())
 	}
 
 	// A config file with require_freshness and zero max_age fails config.Load.

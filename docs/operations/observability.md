@@ -1,5 +1,9 @@
 # Observability stack
 
+> **Historical record (2026-12-28):** the observability stack and live smoke
+> are outside the active scope; see [Project scope](../scope.md). This page
+> retains the local stack instructions and the closed G-67 record.
+
 The local stack runs the extender, the reference exporter, an admission
 service with synthetic traffic, Prometheus, Alertmanager, Grafana, and an
 alert sink. It is a demo and a development aid, not a production deployment.
@@ -59,9 +63,10 @@ push/pull-request changes to the observability stack and on manual dispatch,
 then uploads `observability-smoke.log` as the `observability-live-logs`
 artifact. Start it manually from **Actions → observability-live → Run workflow**
 (or `gh workflow run observability-live.yml --ref dev`). The workflow is not
-part of `ci gate`. G-67 is closed by the green `dev` run 50001436649 and the
-synthetic evidence page [observability-live.md](../../evidence/observability-live.md);
-no production/SLA claim is made.
+part of `ci gate`. The historical G-67 closure records the green `dev` run
+50001436649 and the synthetic evidence page
+[observability-live.md](../../evidence/observability-live.md); no production/SLA
+claim is made.
 
 ## Real telemetry
 

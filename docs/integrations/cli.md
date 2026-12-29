@@ -262,14 +262,16 @@ loop runs on `-interval` (default `30s`). Flags:
 - `-telemetry-snapshot <path>` or `-telemetry-dir <dir>` (one required):
   trusted telemetry snapshot source for admission cards. The service refreshes
   it per request, rejects duplicate card IDs and cards without a node, and
-  resolves `/admit` by `card_id` and `node`. `-allow-request-cards` is an
-  explicit **unsafe development-only** mode that accepts cards from request
-  bodies; it cannot be combined with a snapshot source.
+  resolves `/admit` by `card_id` and `node`. `-allow-request-cards` is retired
+  and rejected on the active `serve` path; request-supplied cards are not
+  accepted.
 - `-margin-mib` (default `512`) and `-max-age` (default `10s`): measured gate
   settings applied to every `/admit` request.
-- `-idle-after` (default `5m`): expire active or pending leases whose last
-  activity is at least this old; `0` disables fixed-window reclaim. Long-running
-  clients must call `/heartbeat` to keep a lease active.
+- `-idle-after` (default `5m`): expire pending leases whose last activity is at
+  least this old; `0` disables fixed-window reclaim. Active leases require
+  Pod-gone and device-release evidence and are never timer-reclaimed on the
+  active path. Long-running clients must call `/heartbeat` to keep a lease
+  active.
 - `-retention` (default `0`, disabled): remove terminal leases ended older than
   this duration on each pass; must be `0` or at least `1ms`. Removed create
   `request_id` values become bounded tombstones and are pruned after one
@@ -323,7 +325,7 @@ admitted after the card sample from its free values, applies the gate and
 feasibility checks, and persists an active lease; gate/feasibility/capacity
 conflicts return HTTP 409, unknown cards HTTP 404, tenant/caller violations
 HTTP 403, and an unavailable snapshot source HTTP 503. Request-supplied `card`
-bodies are rejected unless `-allow-request-cards` is explicitly set. `/reserve`
+bodies are rejected. `/reserve`
 uses the same validation and persists a pending lease; `/activate` moves pending
 to active; `/unreserve` moves pending to failed; `/complete` releases a
 completed active lease; `/abort` fails an active or pending lease. These routes

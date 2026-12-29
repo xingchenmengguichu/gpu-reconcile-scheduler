@@ -2,9 +2,10 @@ name: dra-e2e
 
 # DRA conformance on a single-node kind cluster. Optional and not part of the
 # required ci gate: the driver is a fixture with synthetic devices, and the
-# run needs Docker plus a kind node image. Path filters mean GitHub shows no
-# run at all when no matching file changed; adding a label does not bypass
-# path filters, so use workflow_dispatch to force a run.
+# run needs Docker plus a kind node image. Missing Docker or required fixture
+# files fail explicitly instead of reporting a skip as success. Path filters
+# mean GitHub shows no run at all when no matching file changed; adding a label
+# does not bypass path filters, so use workflow_dispatch to force a run.
 on:
   push:
     branches: [main]
@@ -88,37 +89,29 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Detect prerequisites
-        id: preflight
+      - name: Verify prerequisites
         run: |
-          ready=true
-          reason=""
           if ! docker info >/dev/null 2>&1; then
-            ready=false
-            reason="Docker is unavailable"
+            echo "::error::Docker is required for kind DRA conformance; refusing to skip" >&2
+            exit 1
           fi
-          echo "ready=$ready" >> "$GITHUB_OUTPUT"
-          echo "reason=$reason" >> "$GITHUB_OUTPUT"
-
-      - name: Report preflight result
-        if: steps.preflight.outputs.ready != 'true'
-        run: |
-          echo "::notice::DRA conformance skipped: ${{ steps.preflight.outputs.reason }}"
-          {
-            echo "### DRA conformance skipped"
-            echo ""
-            echo "${{ steps.preflight.outputs.reason }}"
-            echo ""
-            echo "The job exits 0 by design. The ci gate does not require this workflow."
-          } >> "$GITHUB_STEP_SUMMARY"
+          for file in \
+            deploy/dra/kind-config.yaml \
+            deploy/dra/kind-config-multi.yaml \
+            test/e2e/dra/run.sh \
+            test/e2e/dra/run-multi.sh \
+            test/e2e/dra/combined.sh; do
+            if [ ! -f "$file" ]; then
+              echo "::error::required DRA conformance file is missing: $file" >&2
+              exit 1
+            fi
+          done
 
       - name: Unit and gRPC conformance tests
-        if: steps.preflight.outputs.ready == 'true'
         working-directory: plugins/dra-driver
         run: go test ./...
 
       - name: Create kind cluster
-        if: steps.preflight.outputs.ready == 'true'
         uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         with:
           version: v0.33.0
@@ -130,7 +123,6 @@ jobs:
           config: deploy/dra/kind-config.yaml
 
       - name: Run DRA conformance
-        if: steps.preflight.outputs.ready == 'true'
         env:
           CLUSTER_NAME: gpu-reconcile-dra
           SKIP_CLUSTER_CREATE: "1"
@@ -147,7 +139,7 @@ jobs:
           bash test/e2e/dra/run.sh 2>&1 | tee artifacts/e2e/dra/transcript.log
 
       - name: Collect logs on failure
-        if: failure() && steps.preflight.outputs.ready == 'true'
+        if: failure()
         run: |
           mkdir -p artifacts/e2e/dra
           {
@@ -158,7 +150,7 @@ jobs:
           } 2>&1 | tee artifacts/e2e/dra/failure-logs.txt
 
       - name: Upload DRA transcript
-        if: always() && steps.preflight.outputs.ready == 'true'
+        if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: kind-dra-transcript
@@ -174,25 +166,25 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Detect prerequisites
-        id: preflight
+      - name: Verify prerequisites
         run: |
-          ready=true
-          reason=""
           if ! docker info >/dev/null 2>&1; then
-            ready=false
-            reason="Docker is unavailable"
+            echo "::error::Docker is required for kind DRA conformance; refusing to skip" >&2
+            exit 1
           fi
-          echo "ready=$ready" >> "$GITHUB_OUTPUT"
-          echo "reason=$reason" >> "$GITHUB_OUTPUT"
-
-      - name: Report preflight result
-        if: steps.preflight.outputs.ready != 'true'
-        run: |
-          echo "::notice::multi-node DRA conformance skipped: ${{ steps.preflight.outputs.reason }}"
+          for file in \
+            deploy/dra/kind-config.yaml \
+            deploy/dra/kind-config-multi.yaml \
+            test/e2e/dra/run.sh \
+            test/e2e/dra/run-multi.sh \
+            test/e2e/dra/combined.sh; do
+            if [ ! -f "$file" ]; then
+              echo "::error::required DRA conformance file is missing: $file" >&2
+              exit 1
+            fi
+          done
 
       - name: Create two-node kind cluster
-        if: steps.preflight.outputs.ready == 'true'
         uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         with:
           version: v0.33.0
@@ -201,7 +193,6 @@ jobs:
           config: deploy/dra/kind-config-multi.yaml
 
       - name: Run multi-node DRA conformance
-        if: steps.preflight.outputs.ready == 'true'
         env:
           CLUSTER_NAME: gpu-reconcile-dra-multi
           SKIP_CLUSTER_CREATE: "1"
@@ -218,7 +209,7 @@ jobs:
           bash test/e2e/dra/run-multi.sh 2>&1 | tee artifacts/e2e/dra-multi/transcript.log
 
       - name: Collect logs on failure
-        if: failure() && steps.preflight.outputs.ready == 'true'
+        if: failure()
         run: |
           mkdir -p artifacts/e2e/dra-multi
           {
@@ -229,7 +220,7 @@ jobs:
           } 2>&1 | tee artifacts/e2e/dra-multi/failure-logs.txt
 
       - name: Upload multi-node DRA transcript
-        if: always() && steps.preflight.outputs.ready == 'true'
+        if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: kind-dra-multi-transcript
@@ -245,25 +236,25 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Detect prerequisites
-        id: preflight
+      - name: Verify prerequisites
         run: |
-          ready=true
-          reason=""
           if ! docker info >/dev/null 2>&1; then
-            ready=false
-            reason="Docker is unavailable"
+            echo "::error::Docker is required for kind DRA conformance; refusing to skip" >&2
+            exit 1
           fi
-          echo "ready=$ready" >> "$GITHUB_OUTPUT"
-          echo "reason=$reason" >> "$GITHUB_OUTPUT"
-
-      - name: Report preflight result
-        if: steps.preflight.outputs.ready != 'true'
-        run: |
-          echo "::notice::combined DRA conformance skipped: ${{ steps.preflight.outputs.reason }}"
+          for file in \
+            deploy/dra/kind-config.yaml \
+            deploy/dra/kind-config-multi.yaml \
+            test/e2e/dra/run.sh \
+            test/e2e/dra/run-multi.sh \
+            test/e2e/dra/combined.sh; do
+            if [ ! -f "$file" ]; then
+              echo "::error::required DRA conformance file is missing: $file" >&2
+              exit 1
+            fi
+          done
 
       - name: Create kind cluster
-        if: steps.preflight.outputs.ready == 'true'
         uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         with:
           version: v0.33.0
@@ -272,7 +263,6 @@ jobs:
           config: deploy/dra/kind-config.yaml
 
       - name: Run combined DRA conformance
-        if: steps.preflight.outputs.ready == 'true'
         env:
           CLUSTER_NAME: gpu-reconcile-dra-combined
           SKIP_CLUSTER_CREATE: "1"
@@ -289,7 +279,7 @@ jobs:
           bash test/e2e/dra/combined.sh 2>&1 | tee artifacts/e2e/dra-combined/transcript.log
 
       - name: Collect logs on failure
-        if: failure() && steps.preflight.outputs.ready == 'true'
+        if: failure()
         run: |
           mkdir -p artifacts/e2e/dra-combined
           {
@@ -303,7 +293,7 @@ jobs:
           } 2>&1 | tee artifacts/e2e/dra-combined/failure-logs.txt
 
       - name: Upload combined DRA transcript
-        if: always() && steps.preflight.outputs.ready == 'true'
+        if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: kind-dra-combined-transcript

@@ -1,0 +1,4 @@
+trial_id,trial_kind,repeat,order,h_mib,r_mib,total_mib,baseline_free_mib,baseline_used_mib,measured_free_mib,measured_used_mib,cu_free_mib,cu_total_mib,touch_pages,actual_alloc_result,actual_allocated_mib,actual_failure_code,actual_failure_name,failure_stage,committed_mib,holder_ready_ms,release_ms,snapshot_ms,allocation_start_ms,allocation_ms,timestamp_ms,notes
+probe-before,failure_probe,,,0,999999,8188,7075,883,7075,883,7099,8188,false,failed,0,2,CUDA_ERROR_OUT_OF_MEMORY,allocate,0,0,0,1798472829614,0,0,1798472829614,single_allocation_failure_probe
+h4096-r6144-rep1,grid,1,1,4096,6144,8188,7056,902,2876,5082,7099,8188,true,succeeded,6144,0,,,6144,1798472830326,1798472833659,1798472830384,1798472830384,2215,1798472830384,
+probe-after,failure_probe,,,0,999999,8188,7128,830,7128,830,7099,8188,false,failed,0,2,CUDA_ERROR_OUT_OF_MEMORY,allocate,0,0,0,1798472834687,0,0,1798472834687,single_allocation_failure_probe

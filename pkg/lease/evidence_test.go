@@ -267,7 +267,11 @@ func TestStoreStrictModeReclaimPendingAndExactDeviceLease(t *testing.T) {
 	if !ok || stillActive.State != model.LeaseActive {
 		t.Fatalf("strict reclaim changed active exact-device lease: %+v", stillActive)
 	}
-	evidence := TerminalEvidence{PodGone: true, DeviceReleased: true, ObservedAtMillis: 2500}
+	evidence := TerminalEvidence{
+		PodGone: true, DeviceReleased: true, ObservedAtMillis: 2500,
+		LeaseID: exact.ID, PodUID: "pod-uid-1", CardID: "card-a", Node: "node-a",
+		DeviceID: "node-a/gpu-0", PartitionID: "part-0", ClaimUID: "claim-uid-1",
+	}
 	released, err := store.CompleteWithEvidence(exact.ID, 2500, evidence)
 	if err != nil || released.State != model.LeaseReleased {
 		t.Fatalf("strict evidence completion = %+v err=%v", released, err)
@@ -280,7 +284,8 @@ func TestStoreStrictModeReclaimPendingAndExactDeviceLease(t *testing.T) {
 		t.Fatalf("reopened exact-device evidence = %+v ok=%v, want %+v", restored, ok, evidence)
 	}
 
-	// Pending reservations never require evidence, even in strict mode.
+	// Pending reservations with a bound device/claim identity require evidence;
+	// bare pending holds keep timeout and unreserve behavior.
 	secondPending, _, err := store.ReserveWithOptions(
 		model.Pod{ID: "pod-pending-2", Slices: 1, MemoryMiB: 1024}, otherPlacement, otherCard, 200_000,
 		CreateOptions{RequestID: "reserve-2", DeviceID: "node-a/gpu-1", Source: "placement"},
@@ -288,11 +293,13 @@ func TestStoreStrictModeReclaimPendingAndExactDeviceLease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	abortedPending, _, err := store.AbortWithOptions(secondPending.ID, 200_100, TransitionOptions{
-		RequestID: "abort-pending", RequireEvidence: true,
-	})
+	pendingEvidence := TerminalEvidence{
+		PodGone: true, DeviceReleased: true, ObservedAtMillis: 200_050,
+		LeaseID: secondPending.ID, DeviceID: "node-a/gpu-1",
+	}
+	abortedPending, err := store.AbortWithEvidence(secondPending.ID, 200_100, pendingEvidence)
 	if err != nil || abortedPending.State != model.LeaseFailed {
-		t.Fatalf("strict pending abort = %+v err=%v", abortedPending, err)
+		t.Fatalf("strict bound pending abort = %+v err=%v", abortedPending, err)
 	}
 	publicPath := filepath.Join(t.TempDir(), "public.json")
 	publicStore, err := OpenStore(publicPath)

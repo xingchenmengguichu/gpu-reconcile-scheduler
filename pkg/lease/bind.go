@@ -127,6 +127,9 @@ func (s *Store) BindWithOptions(leaseID string, nowMillis int64, opts BindOption
 		l.ClaimID = nextClaimID
 		l.ClaimUID = nextClaimUID
 		l.PodUID = nextPodUID
+		if nextPodUID != "" && l.PodBoundMillis == 0 {
+			l.PodBoundMillis = nowMillis
+		}
 		s.manager.leases[leaseID] = l
 		s.manager.mu.Unlock()
 		updated := s.manager.setTransitionMetadata(leaseID, topts.Kind, topts.RequestID)

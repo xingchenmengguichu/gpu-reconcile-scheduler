@@ -363,6 +363,9 @@ type Store struct {
 	tombstones              []requestTombstone
 	operationTimeoutNanos   atomic.Int64
 	requireTerminalEvidence atomic.Bool
+	// requireTerminalEvidencePinned marks a store opened under the active
+	// contract: the strict policy can be enabled but never disabled.
+	requireTerminalEvidencePinned atomic.Bool
 	// journalPolicy records the strict-evidence policy last observed in or
 	// written to the journal. Ordinary reloads apply a policy change made by
 	// another writer without clobbering a local unsaved toggle.
@@ -378,8 +381,20 @@ type Store struct {
 // active leases without complete evidence, and Reclaim skips active leases.
 // Pending leases keep their legacy behavior. Persistent stores must call this
 // before serving so a strict policy cannot be lost on reopen without a later
-// mutation.
+// mutation. Enabling is permanent: once true, a false call is ignored so a
+// runtime caller or journal reload cannot downgrade the active evidence
+// contract.
+// LockRequireTerminalEvidence pins the strict terminal-evidence policy on this
+// store. Active entry points call it so a later SetRequireTerminalEvidence(false)
+// or a downgraded journal snapshot cannot weaken the policy.
+func (s *Store) LockRequireTerminalEvidence() {
+	s.requireTerminalEvidencePinned.Store(true)
+}
+
 func (s *Store) SetRequireTerminalEvidence(require bool) error {
+	if !require && s.requireTerminalEvidencePinned.Load() {
+		return nil
+	}
 	return s.withWriterLock(func() error {
 		if err := s.reloadLocked(); err != nil {
 			return err
@@ -409,13 +424,25 @@ func (s *Store) SetRequireTerminalEvidence(require bool) error {
 }
 
 func (s *Store) setRequireTerminalEvidence(require bool) {
-	s.requireTerminalEvidence.Store(require)
-	s.manager.SetRequireTerminalEvidence(require)
+	if !require && s.requireTerminalEvidencePinned.Load() {
+		require = true
+	}
+	for {
+		current := s.requireTerminalEvidence.Load()
+		if current == require {
+			s.manager.SetRequireTerminalEvidence(current)
+			return
+		}
+		if s.requireTerminalEvidence.CompareAndSwap(current, require) {
+			s.manager.SetRequireTerminalEvidence(require)
+			return
+		}
+	}
 }
 
 func (s *Store) applyJournalPolicyLocked(require bool) {
 	s.setRequireTerminalEvidence(require)
-	s.journalPolicy = require
+	s.journalPolicy = s.RequireTerminalEvidence()
 }
 
 // saveJournalLocked writes the journal with the store's current strict-evidence
@@ -519,6 +546,38 @@ func OpenStoreWithBackend(backend SnapshotBackend) (*Store, error) {
 	}
 	store := &Store{manager: New(), journal: &Journal{Backend: backend}}
 	if err := store.Reload(); err != nil {
+		return nil, err
+	}
+	return store, nil
+}
+
+// OpenActiveStore opens an empty or existing journal under the active lease
+// contract. Unlike OpenStore, the returned store always requires complete
+// terminal evidence for active leases, skips active leases during idle
+// reclaim, and cannot be downgraded to the legacy policy by a runtime call or
+// a journal snapshot that omits or clears the policy. The strict policy is
+// persisted before OpenActiveStore returns, so a later legacy open cannot
+// timer-reclaim an existing active lease after a crash before the first save.
+func OpenActiveStore(path string) (*Store, error) {
+	store, err := OpenStore(path)
+	if err != nil {
+		return nil, err
+	}
+	store.LockRequireTerminalEvidence()
+	if err := store.SetRequireTerminalEvidence(true); err != nil {
+		return nil, err
+	}
+	return store, nil
+}
+
+// OpenActiveStoreWithBackend is OpenActiveStore for a transactional backend.
+func OpenActiveStoreWithBackend(backend SnapshotBackend) (*Store, error) {
+	store, err := OpenStoreWithBackend(backend)
+	if err != nil {
+		return nil, err
+	}
+	store.LockRequireTerminalEvidence()
+	if err := store.SetRequireTerminalEvidence(true); err != nil {
 		return nil, err
 	}
 	return store, nil
@@ -750,9 +809,10 @@ func (s *Store) reloadLocked() error {
 
 // reloadLockedWithPolicy reloads the journal into memory. When restorePolicy
 // is true (open/reopen/explicit Reload), the persisted strict-evidence policy
-// replaces the local setting, with legacy journals decoding as false. Ordinary
-// operation reloads apply a journal policy change made by another writer but
-// do not clobber a local unsaved toggle when the journal is unchanged.
+// applies, with legacy journals decoding as false, but an already-enabled
+// policy is never downgraded. Ordinary operation reloads apply a journal
+// policy change made by another writer but do not clobber a local unsaved
+// toggle when the journal is unchanged.
 func (s *Store) reloadLockedWithPolicy(restorePolicy bool) error {
 	if s.journal.Path == "" && s.journal.Backend == nil {
 		s.needsReconcile = false

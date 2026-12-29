@@ -6,12 +6,12 @@ Review is how the repository keeps the core small and the claims honest. This pa
 
 A pull request merges only when:
 
-- `ci gate` passes. It aggregates `build and test` (gofmt, vet, race tests, fuzz smoke, build, docs, demo, local loopback smoke), `repository guards` (naming, layout, action pins, sensitive, links, rulesets, chart version, license), `plugin module` (untagged and `k8s`-tagged kube-scheduler module), `dra module`, `lint` (golangci-lint, staticcheck, govulncheck, actionlint, markdownlint), `observability assets` (dashboards, Prometheus rules, Helm, Kustomize, MkDocs), and `dco sign-off`.
+- `ci gate` passes. It aggregates `build and test` (active package format/vet/build/race checks through `hack/verify-active.sh`, fuzz smoke, `make demo`, local loopback smoke, single-node experiment tests, and the active evidence check for result hashes and generated paper numbers), `repository guards` (main pull request source guard, naming, sensitive, link, active docs, license, and shell syntax checks), and `dco sign-off` (pull requests only). The non-required `historical checks` job runs the frozen experiment, provenance, nested-module, lint, observability, Helm, and kustomize checks; it does not block merge.
 - While the project has one maintainer, the ruleset requires 0 approvals and the owner records a self-review. When a second maintainer joins, one code-owner approval is required; an interface, dependency, or security change needs two.
 - The hand-written diff stays at or below 400 lines, or the pull request explains why it cannot be split.
 - The author signs off (DCO) and the title follows Conventional Commits.
 
-The rulesets on `main` and `dev` require `ci gate`, `dependency review`, and the aggregate `codeql gate` contexts (G-11). The workflow map and the skip rules are in [docs/operations/ci.md](../operations/ci.md); the rule sets are in [docs/operations/branch-protection.md](../operations/branch-protection.md).
+The rulesets on `main` and `dev` require `ci gate`, `dependency review`, and the aggregate `codeql gate` contexts. The workflow map and the skip rules are in [docs/operations/ci.md](../operations/ci.md); the rule sets are in [docs/operations/branch-protection.md](../operations/branch-protection.md).
 
 ## Author checklist
 

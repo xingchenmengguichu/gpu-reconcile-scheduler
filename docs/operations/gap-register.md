@@ -1,8 +1,12 @@
 # Gap register
 
-> Status: living document ｜ last updated: 2026-12-22.
+> **Historical record (2026-12-28):** current scope and status are defined by
+> [Project scope](../scope.md). This register retains the earlier gap closure
+> record as history; it is not a current status board or a CI requirement.
+
+> Status: historical register (frozen 2026-12-28) ｜ last updated: 2026-12-21.
 >
-> This register is the authoritative list of gaps for the active repository. A gap closes only when its acceptance evidence exists and is linked. A gap without an owner, a gate, and a test stays open.
+> This was the gap register for the earlier planning rounds. A gap closed only when its acceptance evidence existed and was linked. The rows below are historical records, not current requirements.
 
 ## Current snapshot (2026-12-22)
 
@@ -2889,9 +2893,9 @@ local/fake-client only, no real API server/kubelet/cluster/GPU/HA/security-certi
 claim; strict opt-in/defaults unchanged; two-phase boundary unchanged; no score or
 gap-status change.
 
-## How a gap closes
+## How a gap closed (historical rule)
 
-1. The next action produces a test, evidence page, or owner-approved run.
-2. The acceptance column is satisfied and linked from this row.
-3. The status becomes `done`; the batch log records the change.
-4. A closed gap that later goes stale reopens with a note; it is not deleted.
+1. The next action produced a test, evidence page, or owner-approved run.
+2. The acceptance column was satisfied and linked from this row.
+3. The status became `done`; the batch log recorded the change.
+4. A closed gap that later went stale reopened with a note; it was not deleted.

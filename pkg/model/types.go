@@ -161,6 +161,9 @@ type Lease struct {
 	// for pending leases and for legacy active leases that predate the field;
 	// readers fall back to StartMillis for those legacy records.
 	ActivationMillis int64 `json:"activation_millis,omitempty"`
+	// PodBoundMillis records when PodUID was first bound to the lease. It is a
+	// lower bound for release-evidence observation timestamps.
+	PodBoundMillis   int64 `json:"pod_bound_millis,omitempty"`
 	EndMillis        int64
 	LastActiveMillis int64
 	MemoryMiB        int64

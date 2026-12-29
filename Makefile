@@ -1,8 +1,9 @@
 SHELL := /bin/bash
 VERSION := $(shell cat VERSION)
 GO ?= go
+PYTHON ?= $(shell if python3 -c 'import sys' >/dev/null 2>&1; then echo python3; else echo python; fi)
 
-.PHONY: all build test race lint fmt fmt-check vet verify verify-all verify-assets verify-plugins evidence-repro shell-check demo smoke-local docs docs-check images helm observability clean version version-check
+.PHONY: all build test race lint fmt fmt-check vet verify verify-active verify-historical verify-all verify-assets verify-plugins evidence-repro shell-check demo smoke-local test-single-node docs docs-check images helm observability clean version version-check
 
 all: verify
 
@@ -27,21 +28,30 @@ vet:
 lint:
 	golangci-lint run ./...
 
-verify: fmt-check vet test version-check shell-check
-	@$(MAKE) verify-assets
-	bash hack/verify-evidence-repro.sh
-	bash hack/verify-layout.sh
+# Active verification: the measured gate, evidence-gated lease path, active
+# entry points, loopback smoke, single-node protocol tests, and lightweight
+# repository guards. Historical experiments and provenance locks are in
+# verify-historical.
+verify: verify-active
+
+verify-active: shell-check
+	bash hack/verify-active.sh
+	bash hack/demo.sh
 	bash hack/verify-naming.sh
-	bash hack/verify-action-pins.sh --self-test
-	bash hack/verify-action-pins.sh
 	bash hack/verify-sensitive.sh
 	bash hack/verify-links.sh
-	bash hack/verify-docs.sh
-	bash hack/verify-ruleset.sh
-	bash hack/verify-image-pins.sh
-	bash hack/demo.sh
+	bash hack/verify-active-docs.sh
+	bash test/e2e/local/run.sh
+	$(PYTHON) experiments/single-node/test_single_node.py
+	bash hack/verify-active-evidence.sh
 
-verify-all: verify verify-plugins
+# Non-required historical verification: frozen experiment byte reproduction,
+# provenance/status/navigation locks, nested modules, and release/chart checks.
+verify-historical: version-check
+	bash hack/verify-historical.sh
+	$(MAKE) verify-plugins
+
+verify-all: verify verify-historical
 
 evidence-repro:
 	bash hack/verify-evidence-repro.sh
@@ -78,6 +88,9 @@ etcd-integration:
 demo:
 	bash hack/demo.sh
 
+test-single-node:
+	$(PYTHON) experiments/single-node/test_single_node.py
+
 smoke-local:
 	bash test/e2e/local/run.sh
 
@@ -89,7 +102,7 @@ docs:
 	bash hack/build-docs.sh --strict
 
 docs-check:
-	bash hack/verify-docs.sh
+	bash hack/verify-active-docs.sh
 
 images:
 	bash hack/build-images.sh

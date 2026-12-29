@@ -5,6 +5,12 @@
 \usetikzlibrary{arrows.meta,positioning}
 \usepackage{pgfplots}
 \pgfplotsset{compat=1.18}
+\newcommand{\generatedresultsdir}{generated}
+\IfFileExists{paper/generated/single_node_collect_numbers.tex}{%
+  \renewcommand{\generatedresultsdir}{paper/generated}%
+}{}
+\input{\generatedresultsdir/single_node_collect_numbers.tex}
+\input{\generatedresultsdir/single_node_platform_validity_numbers.tex}
 \usepackage{hyperref}
 \usepackage{xcolor}
 \usepackage{enumitem}
@@ -12,7 +18,7 @@
 \usepackage{amsmath,amssymb}
 
 \title{Reconcile Before Scheduling:\\
-A Binding-Time Consistency and Terminal-Occupancy\\
+A Binding-Time Measured Gate and Terminal-Occupancy\\
 Lease Contract for Kubernetes GPUs}
 \author{shallowdream}
 \date{2026}
@@ -23,23 +29,23 @@ Lease Contract for Kubernetes GPUs}
 \begin{abstract}
 Kubernetes schedules a GPU from a declared request, while the card's measured
 state can differ because of undeclared holders, stale telemetry, quantization,
-and runtime drift. Adjacent work already defines related accounting and
-allocation-durability problems, so this paper does not claim to identify the
-declared--measured gap first. We make a narrower formal and engineering
-contribution: a binding-time declared/measured consistency contract (freshness,
-margin, fail-closed checks, and no score override) closed with an immutable
-allocation and terminal-occupancy lease contract for the same placement. We
-state system assumptions and properties C1--C5, give proof sketches and failure
-modes (not machine-checked proofs), implement a reference core, HTTP extender,
-admission service, reservation runtime, and fixture DRA driver, and report
-deterministic offline evidence with pre-registered criteria, including a bounded
-executable contract model with negative-control mutants, a declared--measured
-gap sweep, a pre-bind versus post-hoc recovery comparison, parameter
-sensitivity, and reservation-window ablations. The evaluation is local and
-synthetic; no real-cluster, real-GPU/MIG, or same-workload upstream win is
-claimed. Negative results, including the weighted-fairness wiring experiment
-and tight-load deadline costs of the gate, are reported alongside positive
-mechanism checks.
+and runtime drift. We make a narrow formal and engineering contribution: a
+binding-time measured-memory gate (freshness, margin, fail-closed checks, and
+no score override) closed with an evidence-gated terminal-occupancy lease
+(immutable allocation identity, active release only after Pod-gone and
+device-release evidence, capacity returned once, and no timer reclaim of an
+active lease). We state system assumptions and properties C1--C3, give proof
+sketches and failure modes (not machine-checked proofs), implement a
+dependency-free reference core, an admission authority, and a standard
+kube-scheduler extender gate, and evaluate with deterministic core checks and a
+pre-registered single-node real-GPU protocol. The first single-node collect run
+on Windows/WDDM is a negative platform result: declared-only admission exposed
+measured-shortfall requests and the gate rejected them, but no actual allocation
+failure occurred because the platform overcommits GPU memory. A follow-up
+page-touch canary on Windows/WDDM and WSL2 still overcommitted, so the
+claim-grade out-of-memory experiment requires a native Linux single-GPU host and
+the cluster phase remains unrun. We claim no multi-node, MIG, HA, or
+upstream-scheduler improvement.
 \end{abstract}
 
 \section{Introduction}
@@ -69,20 +75,23 @@ what it adds on top of this prior art.
 \paragraph{Narrow contribution.}
 We formalize and exercise the conjunction of two contracts for one placement:
 \begin{enumerate}[leftmargin=1.2em]
-  \item a \textbf{binding-time declared/measured consistency gate} that rejects
-  a card when the measured sample is stale or future, or measured free memory
-  minus a safety margin is below the request; the default gate reads the
-  measured channel while feasibility checks the declared channel, with an
-  optional declared-freshness check; a score cannot override the hard check;
-  \item an \textbf{immutable allocation and terminal-occupancy lease contract}
-  with five lease states, stable allocation/claim/Pod identity, single terminal
-  exit, capacity conservation, reservation windows and hard ends, and
-  unprepare-gated release/rebind;
+  \item a \textbf{binding-time measured-memory gate} that rejects a card when
+  the measured sample is missing, stale, or future, or measured free memory
+  minus a safety margin is below the request; feasibility checks declared hard
+  constraints, a score cannot override the hard check, and the active entry
+  points cannot disable freshness or the gate;
+  \item an \textbf{evidence-gated terminal-occupancy lease contract} with five
+  lease states, immutable allocation/claim/Pod identity, a single terminal
+  transition, capacity conservation, and Pod-gone plus device-release evidence
+  before an active lease terminalizes.
 \end{enumerate}
-closed in one reproducible reference implementation with explicit assumptions,
-proof sketches, a bounded executable model, and pre-registered local evidence.
-We do not claim a new scheduling algorithm, a machine-checked theorem, a
-faster optimizer, or a win over HAMi, Volcano, Kueue, or KAI.
+We close them in one reproducible reference implementation with explicit
+assumptions, proof sketches, deterministic core checks, and a pre-registered
+single-node protocol. Reservation, fairness, topology, preemption, gang, DRA,
+and production control-plane material in the repository is frozen historical
+record and is not part of this paper's claim. We do not claim a new scheduling
+algorithm, a machine-checked theorem, a faster optimizer, or a win over HAMi,
+Volcano, Kueue, or KAI.
 
 \section{Related Work and Claim Boundary}
 
@@ -95,11 +104,10 @@ committed effect of an allocation, and information-loss monotonicity. A
 stateful tester with an allocation-time ledger reports counter over-commit in
 999 of 1,000 adversarial traces and repair evidence for 876; the authors
 explicitly bound this as adversarial yield rather than deployment prevalence.
-Our admission lease and DRA path share the theme that committed occupancy must
-be authoritative, but operate at a different layer: we combine a pre-bind
-declared/measured consistency check with an immutable lease/claim/Pod identity
-contract in a reference implementation. We do not replace their formal model or
-tester.
+Our admission lease shares the theme that committed occupancy must be
+authoritative, but operates at a different layer: we combine a pre-bind
+measured-memory gate with an immutable lease/claim/Pod identity contract in a
+reference implementation. We do not replace their formal model or tester.
 
 \paragraph{Duration-aware accounting and admission policy.}
 Duration-aware GPU-time accounting~\cite{duration} predicts kernel duration
@@ -109,334 +117,222 @@ adds protected gang admission and a learning-augmented flavor advisor to Kueue.
 Ineffective Occupancy~\cite{ineffective} predicts admission readiness from nine
 attributes to reduce ineffective GPU occupancy, and queue-theoretic admission
 work~\cite{queueing} proves quotable/unfeasible partitions and wait bounds under
-modeling assumptions. These works motivate why our fairness ledger is explicitly
-\emph{not} duration-aware and why we do not claim queue-order optimality. They
-are orthogonal or complementary policy layers; none of their local numbers is
-comparable to ours.
+modeling assumptions. These works are orthogonal or complementary policy
+layers; none of their local numbers is comparable to ours, and we make no
+fairness or queue-order optimality claim.
 
-\paragraph{Systems and fairness background.}
+\paragraph{Systems background.}
 Volcano~\cite{volcano}, Kueue~\cite{kueue}, KAI~\cite{kai}, and HAMi~\cite{hami}
 provide batch/queue/quota, GPU-aware placement, fractional sharing, and
 realization mechanisms; DRF~\cite{drf} provides the cumulative fair-share
-baseline. A quoted ``Ghost Occupancy'' item could not be located in
-verified public indexing (OpenAlex, arXiv, Crossref, DBLP) on 2026-12-21, so no
-claim, number, or citation is attached to it here; the comparison table and
-search record are in the repository's \texttt{docs/comparisons/related-work.md}.
+baseline. A quoted ``Ghost Occupancy'' item could not be located in verified
+public indexing (OpenAlex, arXiv, Crossref, DBLP) on 2026-12-21, so no claim,
+number, or citation is attached to it here; the comparison table and search
+record are in the repository's \texttt{docs/comparisons/related-work.md}.
 
 \section{Formal Model and Contract}\label{sec:formal}
 
 The full state-transition specification, assumptions, proof sketches, and
 failure modes are recorded in \texttt{docs/architecture/formal-contract.md};
-we summarize the model here.
+we summarize the active contract C1--C3 here.
 
 \paragraph{State and predicates.}
 A card $c$ has slice capacity $S_c$, memory $M_c$, declared free memory $D_c$
-(optional declared sample time $t^D_c$), measured free memory $R_c$, measured
-sample time $t_c$, and stale flag $z_c$. A pod $p$ requests $s_p$ slices and
-$m_p$ MiB. Let $\mu$ be the margin, $A$ the measured max age (0 disables the age
-check), $A_D$ the optional declared max age (0 disables declared freshness), and
-$t$ the decision clock. Measured freshness is
+with used slices $u_c$, measured free memory $R_c$, measured sample time $t_c$,
+and stale flag $z_c$. A pod $p$ requests $s_p$ slices and $m_p$ MiB. Let $\mu\ge0$
+be the margin, $A>0$ the maximum measured sample age, and $t>0$ the decision
+clock. Measured freshness is
 \[
-\mathrm{Fresh}_t(c) \iff \neg z_c \land \neg(t>0\land t_c>t)
-\land \bigl(A=0 \lor (t>0\land t_c>0\land t-t_c\le A)\bigr).
+\mathrm{Fresh}_t(c) \iff
+\neg z_c \land t>0 \land t_c>0 \land t_c\le t \land t-t_c\le A.
 \]
-Declared freshness (opt-in) is
-$\mathrm{DeclFresh}_t(c) \iff A_D=0 \lor (t>0\land t^D_c>0\land t^D_c\le t
-\land t-t^D_c\le A_D)$, and the gate is
+The measured gate and declared feasibility are
 \[
-G_t(p,c) \iff \mathrm{Fresh}_t(c)\land \mathrm{DeclFresh}_t(c)
-\land R_c-\mu\ge m_p.
+G_t(p,c) \iff \mathrm{Fresh}_t(c)\land R_c-\mu\ge m_p,
+\qquad
+F(p,c) \iff \neg z_c \land s_p\le S_c-u_c \land m_p\le D_c.
 \]
-Feasibility is
-$F(p,c)\iff \neg z_c\land s_p\le S_c-u_c\land m_p\le D_c$; admission on the
-core path requires $G_t(p,c)\land F(p,c)$, plus exact-device/lease predicates
-on preallocation paths. The default gate reads measured memory and feasibility
-reads the declared view; it is not an equality test between channels. When no
-allocator-supplied declared view exists, the collector falls back to
-$D_c=R_c, u_c=0$, so the gap is structurally zero. The opt-in cross-channel
-trust library is not called by the default path.
+Admission requires $G_t(p,c)\land F(p,c)$; the gate reads measured memory and
+feasibility reads the declared view, with no equality assumption between
+channels. When no allocator-supplied declared view exists, the collector falls
+back to $D_c=R_c$ and $u_c=0$, so the declared-measured gap is structurally
+zero. The active entry points require a positive maximum sample age and a
+positive decision clock; they reject a disabled gate, a non-positive max age,
+and configurations that disable freshness. The atomic gate-and-lease authority
+is the admission \texttt{/admit} path or the plugin
+\texttt{/reserve}+\texttt{/activate} path, where gate, feasibility,
+effective-capacity check, and lease mutation run under one store writer lock;
+the standard kube-scheduler extender filter is advisory and does not create
+leases.
 
-\paragraph{Lease and window model.}
-A lease carries immutable identity fields (allocation/claim/Pod UIDs, optional
-device/partition, source) and capacity commitment, and has state in
+\paragraph{Lease model.}
+A lease carries immutable identity fields (allocation, claim, and Pod UIDs and
+placement) and a capacity commitment, and has state in
 $\{\mathit{pending},\mathit{active},\mathit{released},\mathit{expired},
 \mathit{failed}\}$. A live lease is pending or active; a terminal state is
-absorbing. A reservation booking has a scheduled interval $[start,end)$ with a
-hold interval beginning at $\mathit{hold\_start}=\max(now,start-\mathit{holdBefore})$.
-An active lease is never assumed free at a scheduled end unless an explicit
-hard end bounds it; unknown-duration leases have no automatic release event.
+absorbing. A pending lease may expire at timeout unless it accepted a bound
+Pod/device/claim identity; a bound pending lease is never timer-reclaimed and
+needs release evidence before terminalization. An active lease occupies its
+commitment until a valid evidence-gated terminal transition; a planned end does
+not free it, the idle timer never reclaims it, and it cannot become terminal
+unless $\mathit{TerminalEvidence}\{\mathit{PodGone}:\mathit{true},
+\mathit{DeviceReleased}:\mathit{true}\}$ with a valid non-future timestamp is
+supplied. Supplied identity fields (lease, Pod UID, card, node, device,
+partition, claim) must match the lease, and the observation timestamp must not
+precede activation or the Pod bind clock.
 
 \paragraph{Contract properties.}
 \begin{itemize}[leftmargin=1.2em]
-  \item \textbf{C1 (binding-time safety).} Every default-path bind satisfies
+  \item \textbf{C1 (binding-time safety).} Every active-path bind satisfies
   $G_t\land F$; under honest measurement (assumption A3) and $\mu\ge0$, an
-  admitted bind implies $R_c\ge m_p$, and when declared freshness is enabled it
-  also satisfies $\mathrm{DeclFresh}_t$. A score never overrides $G$ or $F$.
+  admitted bind implies $R_c\ge m_p$. A score never overrides $G$ or $F$, and
+  the active entry points cannot disable freshness or the gate.
   \item \textbf{C2 (allocation non-reinterpretation).} Once committed, identity
-  fields cannot be changed to another allocation by snapshot/inventory changes
-  or replay; a snapshot update cannot free capacity committed to a live lease
-  in effective accounting; terminal leases cannot be resurrected by
-  restore/replay; mapped exact devices have at most one live claim/lease under
-  the authority lock (cross-authority DRA/lease coexistence relies on the static
-  ownership contract, not a shared atomic database).
-  \item \textbf{C3 (terminal occupancy and conservation).} Each lease has at
-  most one terminal transition; terminal states never transition again; capacity
-  is returned exactly once; active exact-device and preallocated pending leases
-  are not timer-reclaimed; active cancellation, preemption, and quarantine
-  require Pod-gone and unprepare/device-release evidence before rebind.
-  \item \textbf{C4 (conditional liveness).} Under honest fresh telemetry,
-  controller/kubelet progress, and sustained capacity, a reservation is
-  eventually held, activated, or explicitly rejected; missing/unscheduled Pods
-  time out and reset to planning; active cancellation completes after unprepare.
-  No starvation-freedom, fairness-under-contention, or HA progress guarantee is
-  claimed.
-  \item \textbf{C5 (time-window semantics).} Commitments use half-open intervals
-  from hold start through scheduled end; active leases are not freed at planned
-  ends without a hard end; unknown durations block conservatively; backfill is
-  a deterministic greedy earliest-fit heuristic, not an optimal makespan
-  solver, and freshness is checked at planning time $now$, not predicted at a
-  future start. A known planning limit (recorded in
-  \texttt{experiments/reservation-ablation}) is that a later booking's own
-  pre-start hold interval is not re-checked against earlier execution windows:
-  the planned window is an estimate until hold acquisition, when the runtime
-  rejects/replans conflicts.
+  fields cannot be changed to another allocation by a snapshot/inventory update
+  or replay; a snapshot update cannot free capacity committed to a live lease;
+  terminal leases cannot be resurrected by restore or replay; under the
+  single-writer authority at most one live lease holds a given occupancy
+  identity.
+  \item \textbf{C3 (terminal occupancy and conservation).} Each lease is in
+  exactly one of five states and transitions to at most one terminal state;
+  terminal states never transition again; capacity is returned exactly once per
+  terminal release; an active lease terminalizes only after Pod-gone and
+  device-release evidence, a bound pending lease also requires evidence and is
+  not timer-reclaimed, and an active lease is never timer-reclaimed. Terminal
+  evidence is persisted and restored fail-closed on the active path.
 \end{itemize}
-Proof sketches for C1--C5 use small-step/inductive arguments over the transition
-system (for example, from $R_c-\mu\ge m_p$ and $\mu\ge0$ derive $R_c\ge m_p$;
-snapshot transitions do not mutate lease identities; lease transitions check
-state and terminal absorption under the store lock). Assumptions A1--A6 cover
-single-writer authority (or opt-in etcd fencing), monotonic clocks, honest
-measurement, conditional progress, honest static device mapping, and external
-telemetry visibility. Proof sketches are \emph{not} machine-checked; a bounded
-executable model and property tests complement them.
+Proof sketches for C1--C3 use small-step/inductive arguments over the
+transition system (for example, from $R_c-\mu\ge m_p$ and $\mu\ge0$ derive
+$R_c\ge m_p$; snapshot transitions do not mutate lease identities; lease
+transitions check state, evidence, and terminal absorption under the store
+lock). Assumptions A1--A6 cover single-writer authority, monotonic clocks and
+positive max age, honest measurement, honest Pod-gone and device-release
+observation, honest immutable identity, and visibility of external workloads
+through measured telemetry. Proof sketches are \emph{not} machine-checked; the
+active package tests and the single-node protocol complement them.
 
 \section{Reference Implementation}
 
-The repository contains a dependency-free Go core (\texttt{pkg/reconcile},
-\texttt{pkg/feasibility}, \texttt{pkg/scoring}, \texttt{pkg/lease},
-\texttt{pkg/execute}, \texttt{pkg/placement}, \texttt{pkg/reservation},
-\texttt{pkg/admission}, \texttt{pkg/dra}, \texttt{pkg/preempt}) plus adapters:
-a card-based HTTP service, a standard kube-scheduler extender protocol, a
-tagged framework adapter, an admission HTTP service with a single-writer
-journal and optional etcd backend, a reservation controller, and a fixture DRA
-driver. The seven-stage split is an implementation structure, not the claimed
-novelty.
+The active implementation uses the dependency-free core (\texttt{pkg/reconcile},
+\texttt{pkg/feasibility}, \texttt{pkg/lease}, \texttt{pkg/execute},
+\texttt{pkg/telemetry}, \texttt{pkg/config}, \texttt{pkg/admission}, and
+\texttt{pkg/extender}), a standard kube-scheduler extender, and one admission
+authority. Reservation, fairness, topology, preemption, gang, DRA, and the
+production control plane are frozen and are not part of the active claim. The
+single-node protocol path is defined in \texttt{experiments/single-node/}.
 
 \paragraph{Mechanisms.}
-The gate implements rejection of stale/future/negative inputs and measured
-shortfall below request plus margin; the optional declared-freshness gate adds
-a second timestamp check. The lease journal binds allocation/claim/Pod identity,
-persists lifecycle transitions under a writer lock/revision guard, and prevents
-double admission after restart. Execution returns capacity once; preemption
-revalidates victims and post-eviction capacity before eviction; reservation
-windows share the placement kernel and hold commitments; the runtime controller
-observes Pod phase/UID, times out unscheduled Pods, cancels active work through
-Pod deletion and unprepare wait, and blocks reuse of quarantined devices.
-Optional mechanisms (CUSUM gate, trust check, cumulative/weighted ledger,
-topology scoring, idle CUSUM) remain opt-in and are not claimed as production
-defaults; the weighted ledger wiring experiment is a negative result.
+The gate rejects missing, stale, future, or negative inputs and measured
+shortfall below request plus margin. The lease journal binds allocation, claim,
+and Pod identity, persists lifecycle transitions, and prevents double admission
+after restart. Capacity is returned once; an active lease ends only with
+Pod-gone and device-release evidence. Other mechanisms in the repository are
+frozen historical material and are not claimed as part of this contract.
 
 \paragraph{Evidence discipline.}
-Every reported number is tied to a shipped command and pre-registered criteria;
-frozen CSVs and hashes pin the evidence; new artifacts carry artifactmeta
-records. The repository's \texttt{docs/architecture/formal-contract.md} maps
-C1--C5 to code and tests and states non-claims.
+Every reported number is tied to a shipped command and pre-registered criteria.
+The single-node result directories carry metadata and SHA256SUMS; the paper
+inputs generated tables and macros whose check fails on drift from the frozen
+raw rows (\texttt{render\_results.py --check} and
+\texttt{hack/verify-active-evidence.sh}). The repository's
+\texttt{docs/architecture/formal-contract.md} maps C1--C3 to code and tests and
+marks the remaining material as frozen historical extensions.
 
 \section{Evaluation}
 
-All results below are deterministic local traces, loopback HTTP/SMTP, or
-synthetic single-node kind protocol runs; none is a real-cluster, real-GPU/MIG,
-HA, or same-workload upstream measurement.
+All results below are deterministic local checks or single-node real-GPU
+protocol runs; none is a real-cluster, MIG, HA, or same-workload upstream
+measurement. Frozen experiments in the repository are not reported as active
+evidence.
 
-\paragraph{Reference mechanisms and existing controlled evidence.}
-The deterministic demo starts 8/8 pods in both declared-only and gate paths,
-but declared-only records 4 startup failures versus 0 with the gate; in the
-same demo, 8/8 sensitive pods are isolated on quiet cards versus 0/8, one idle
-2 GiB lease returns capacity on reclaim, and the fixed fairness trace reports
-8.33 pp instantaneous versus 1.67 pp cumulative deviation (the latter is a
-count-only fixed-trace demo of the opt-in ledger, not evidence of a
-default-path, duration-aware, or general fairness improvement). The single-card hardware anchor measures
-$\text{gap}=1088+H$ MiB on an RTX 4060 Laptop GPU; it proves accounting
-arithmetic, not a real OOM or fleet effect. In the pre-registered 20-seed,
-10,000-trial-per-cell synthetic noise sweep, at $\sigma=64$ MiB and margin
-128 MiB the gate has 0.021\% false admits and 1.382\% false rejects; stale
-samples are never accepted, while margin-band accepts (18.59\%) are an explicit
-cost. In the 3-load, 20-seed comparison matrix the gate arms record zero
-startup failures while declared records 2,570 failures at medium load and
-15,454 at tight load; tight-load gate arms also incur more deadline misses
-(64.55--65.85 vs 21.35 for declared). The 10k-card/1k-tenant single-process
-probe reports p99 1.51--2.00 ms on the recorded Windows host, not a production
-SLA. The 120-run ledger-wiring experiment finds the weighted ledger worse than
-FIFO on the pre-registered tight-load active-occupancy metric (10.714 pp vs
-5.681 pp; H1' not supported), retained as a first-class negative result.
+\paragraph{Deterministic contract checks.}
+\texttt{hack/verify-active.sh} formats, vets, builds, and race-tests the 25
+active packages in \texttt{hack/active-packages.txt}; the loopback smoke
+exercises the extender filter, the admission authority, recovery, and the
+rejection of an active completion without terminal evidence; package and
+real-HTTP tests cover missing, stale, and future telemetry, margin boundaries,
+concurrent /reserve and /admit capacity serialization, active-lease non-reclaim,
+bound-pending protection, identity-checked evidence, restore fail-closed, and
+single-authority constraints. A new bounded active model explores three
+abstract transition systems (gate admission, identity recovery, evidence
+binding) with contract arms at zero violations and constructed mutants that
+trigger their expected counters; it is a finite abstract check, not production
+model checking or a proof. The reference simulation's gate scenario starts 8/8
+pods in both the declared-only and gate paths while declared-only records 4
+startup failures and the gate records 0; this is a deterministic model check,
+not empirical evidence of out-of-memory prevention.
 
-\paragraph{New offline contract evidence.}
-To test the contract and its limits, the repository adds pre-registered,
-deterministic local experiments in
-\texttt{experiments/contract-model},
-\texttt{experiments/gap-sweep},
-\texttt{experiments/recovery-comparison},
-\texttt{experiments/gate-sensitivity}, and
-\texttt{experiments/reservation-ablation}. Their committed CSVs, pinned tests,
-and evidence pages report the following local results.
+\paragraph{First single-node collect run (V1, allocate-only).}
+This is the pre-registered V1 allocate-only negative result: the requester
+allocated memory without touching pages, so the run exposes measured-shortfall
+decisions but cannot show prevention of an actual out-of-memory startup
+failure.
+\input{\generatedresultsdir/single_node_collect_statement.tex}
+\input{\generatedresultsdir/single_node_collect_margin_table.tex}
+\input{\generatedresultsdir/single_node_collect_outcome_table.tex}
+\input{\generatedresultsdir/single_node_collect_margin_plot.tex}
 
-\emph{Bounded contract model.} On the abstract transition system (2 cards,
-2 requests, 2 ticks, guard 200,000 states), the contract arm explores 18,792
-reachable states and 254,352 transitions with zero C1/C2/C3/C5 violations. The
-constructed negative-control mutants are detected: ignoring the gate yields
-2,208 unsafe admits; ignoring commitments yields 360 duplicate/resurrected
-capacity and 360 window violations; releasing without unprepare evidence
-yields 54,000 premature releases. Production conformance tests separately
-exercise actual gate, lease, window-planner, and eviction-lifecycle functions
-on enumerated small inputs. These are bounded checks and constructed negative
-controls, not a proof of production code or empirical failure rates.
-
-\emph{Gap sweep.} Across 60 cells (3 loads $\times$ 5 gaps $\times$ 4 margins,
-20 seeds each), declared-only admission records 4,472--197,153 startup-failure
-attempts as persistent hidden occupancy rises from 5\% to 20\% of card memory;
-both gate arms record zero startup failures, zero unsafe admits, and 100\%
-avoided failed binds in all 48 positive-denominator cells. The cost is
-explicit: at tight load, 20\% gap, 256 MiB margin, the gate makes 76,646
-margin-band rejects against 148,067 true-shortfall rejects and starts 11,770
-versus 12,000 declared. Pre-registered H5 (completion non-worse) and H6
-(deadline misses non-worse) are \emph{not supported}: that cell completes
-10,778 versus 11,519 declared and records 4,314 versus 3,441 deadline misses.
-We retain these negative results rather than hiding the safety/latency
-trade-off.
-
-\emph{Recovery comparison.} Over 240 runs (3 loads $\times$ 20 seeds $\times$ 4
-arms), \texttt{gate} and \texttt{gate+contract} record zero startup failures
-and zero unsafe card-ticks, while \texttt{declared\_only} records 32,785
-startup failures and 924 unsafe card-ticks and the modeled
-\texttt{posthoc\_reclaim} arm records 33,147 startup failures and 849 unsafe
-card-ticks. The post-hoc arm evicts 56 pods (mean 2.70 ticks per eviction) and
-lowers unsafe occupancy only modestly while raising deadline misses; the gate
-arms pay in waiting and completion, and \texttt{gate+contract} has zero
-lifecycle violations versus 10,917--11,439 in the other arms but lowers heavy
-utilization to 64.703\% versus 94.055\% declared. The post-hoc arm is our
-simplified model, not the original Ghost-Occupancy implementation.
-
-\emph{Sensitivity and reservation ablations.} The gate-sensitivity grid
-(1,440 cells, 14.4 million decisions) yields zero stale accepts with age checks
-enabled, while the explicit \texttt{MaxAgeMillis=0} override admits expired
-samples in all 32 off/expired cells (141,732 accepts); the opt-in declared
-freshness grid rejects all 3.84 million stale-declared trials. On 540 replay
-weight runs all arms start and complete, but tight-load base weights yield the
-lowest mean deadline misses (64.55) while packing/gap-heavy sets are
-65.05--66.75; the gap weight is inert on the uniform-gap profile. The
-reservation ablation (54 cells, 1,080 runs) finds backfill scheduled wait
-non-worse in 27/27 cells (8 strict) with zero overlap/consistency/active-lease
-violations, retains one worse seed pair, 19 tied cells, and flat 10-minute
-cells; its independent reclaim grid records zero premature reclaims of
-protected active-exact/preallocated leases and reclaims the legacy lease in
-9/9 cells. \emph{Refined bounded model and policy experiments.} The production-refined
-bounded model v2 (six small safety/progress models, 1,322 contract states and
-24,168 transitions across arms, guard 200,000 states/4,000,000 transitions)
-has zero contract-arm violations and detects all 13 constructed mutants:
-age/declared-age, hold/planned-end/hard-end, release-without-unprepare,
-restore/replay resurrection and identity reinterpretation, exact-device/
-ownership/stale-generation conflicts, no-timeout and terminal-live-Pod
-fail-closed. This remains a bounded abstract check, not production
-model-checking. Three policy experiments are explicitly negative or
-cost-bearing: deadline-queue (1,200 runs) finds EDF and aging reduce tight
-deadline misses (e.g., EDF 1.200--98.200 vs FIFO 311.100--315.700) at higher
-wait/JCT/fairness cost, while the protected-front hypotheses H1/H4 are not
-supported (only 11/1,200 rows had head-of-line ticks; max 1); telemetry-queue
-(1,440 runs) has zero stale/future accepts with age
-checks on, but `MaxAgeMillis=0` accepts expired samples and adaptive/wait-fresh
-policies trade unsafe/margin-band rejects for waiting and deadline cost, with
-H4c not supported (all pods start within 60 ticks); duration-fairness (480
-runs) does not support H1 (tight long-hetero active GPU-time deviation: FIFO
-4.132 vs memory 5.425, estimate 4.889, accrual 6.832 pp), although
-completion-window deviation improves for estimate/accrual at the cost of
-higher worst-tenant wait. A separate lifecycle-evidence, binding-freshness, hold-safe, and
-integrated-stress suite exercises the opt-in enforcement extensions.
-Lifecycle-evidence (180 runs) finds legacy evidence-free paths record 1,320
-premature-release and 457 duplicate-rebind violations, while the strict and
-two-phase arms record zero, reject 1,740/1,680 missing/partial/future/negative
-evidence attempts, keep 240/240 pending probes on the legacy path, and hold
-capacity/wait longer (completed workload pods 516 vs 720; 4,426 capacity-held
-ticks; 2,829 vs 257 wait ticks). Hold-safe (5,400 runs) finds legacy planning
-creates 6,522 pre-start hold conflicts and 3,918 acquisition conflicts; the
-opt-in hold-safe arms have zero conflicts/violations and carry arms avoid
-2,322 duplicate replan conflicts in the no-carry control, but the cost is
-severe: only 1/108 cost cells meets the pre-registered tolerance, placed
-requests fall (239 vs 361 summed means), rejections (193 vs 71) and deadline
-misses (158.85 vs 71) rise. Binding-freshness (3,600 trials, 17 config cases,
-12 hidden-slice rows) shows `RequireFreshActivation` rejects all 1,440
-non-fresh attempts (409, pending unchanged) with all 1,440 recovered on fresh
-retry, but 696/1,440 recovery trials miss deadlines; at the frozen ADR-0020
-channel boundary hidden slice occupancy was admitted in 12/12 rows because no
-measured slice channel existed. Integrated
-stress (720 runs) combines gaps, hidden slices, correlated noise, stale/future
-telemetry, hold windows, evidence delay, heterogeneous cards, and queueing:
-gate arms have zero memory-unsafe/stale/future accepts vs 1,769/2,099/938 for
-declared-only; contract arms have zero premature-release/duplicate-rebind
-violations; hold-safe arms have zero pre-start conflicts vs 27,484; EDF lowers
-tight deadline misses (1,484 vs 1,502 moderate; 1,644 vs 1,661 harsh) with
-higher waiting; hidden slice occupancy remains positive across gate arms; and
-the combined arm preserves safety at 34,782,464 vs 17,190,144 MiB-ticks
-capacity held and 10,021 vs 10,970 completions. All exact definitions and
-negative results are in the linked evidence pages. The ADR-0021 integration
-adds four focused production-path/model checks: lease-identity (42 rows;
-restore/replay and 18/18 identity-conflict cells pass; legacy records 3
-evidence-free releases and 3 post-window activations as unsafe while strict
-rejects all 6), slice-accounting (32 rows; opt-in `RequireSliceAccounting`
-has zero safety/cost violations and 6 memory-fit fail-closed/occupancy
-rejects while legacy admits those 6 unsafe cells), strict-hard-end (12 rows;
-strict rejects all 3 active-lease premature reuses while legacy books at hard
-end, with terminal parity at now), controller-progress (36 rows; contract loop
-reaches terminal state 12/12 while no-replan/no-cancel mutants record 12
-stuck/deadlock cells), and contract-model-v3 (4 contract arms zero violations,
-4 mutants detected over 8 rows). These are bounded local checks; they make no
-machine-proof, real-provider, cluster, or HA claim.
+\paragraph{Page-touch platform canary (V2).}
+After the V1 result exposed overcommit, a V2 amendment added page commit and a
+platform validity gate and was registered before the probes; the recorded
+probes ran the measured-shortfall cell once on each platform, and the
+claim-grade canary grid adds an untouched control cell with three repeats.
+\input{\generatedresultsdir/single_node_platform_validity_statement.tex}
+\input{\generatedresultsdir/single_node_platform_validity_table.tex}
 
 \section{Limitations and Threats to Validity}
 
 \begin{itemize}[leftmargin=1.2em]
-  \item \textbf{Formal limits.} Proof sketches are not machine-checked; the
-  bounded models explore small abstract state spaces; property tests cover
-  selected inputs, not all execution interleavings or real kubelet/DRA state.
-  Claims distinguish legacy compatibility paths (for example evidence-free raw
-  completion/abort/eviction, legacy hold-window planning) from the opt-in
-  strict paths; C1 covers measured memory and declared slice feasibility by
-  default, and hidden slice occupancy remains a tested fail-open boundary when
-  the optional measured-slice fields or opt-in `RequireSliceAccounting` check
-  are absent.
+  \item \textbf{Formal limits.} Proof sketches are not machine-checked; package
+  tests cover selected inputs, not all execution interleavings or real
+  kubelet/DRA state. The contract is C1--C3; reservation, fairness, DRA, and
+  strict-enforcement extensions are frozen historical records outside the claim.
   \item \textbf{Empirical limits.} No real-cluster or production GPU/MIG
-  validation is included. A local single-node k3s RTX 4060 time-slicing
-  accounting smoke exists in the repository's k3s-gpu-smoke evidence page; it
-  does not claim isolation, OOM, MIG, multi-node, or production behavior. The
-  single-GPU anchor is accounting-only; the synthetic combined kind runs
-  (50479995937, final 50481319134, and 50708508718) exercise only synthetic
-  devices and the normal reservation path, not active cancel, crash recovery,
-  real MIG/NVML, HA, or external email. No same-workload upstream comparison is
-  run; the result table remains empty.
-  \item \textbf{Model limits.} A privileged node can forge both telemetry
-  channels; the opt-in trust library does not detect collusion; the default
-  gate does not compare declared and measured channels and falls back to
-  $D_c=R_c$ when no declared view is supplied. Future window feasibility uses
-  current telemetry and does not predict future noise; the greedy window
-  planner has no optimality guarantee.
-  \item \textbf{Fairness and scope.} The cumulative/weighted ledger is opt-in,
-  count/occupancy-based (not duration-aware GPU-time accounting), and its wiring
-  experiment is negative; the paper makes no fairness-improvement claim.
-  \item \textbf{Publication gate.} Even with the local contract evidence, a
-  systems venue requires real kube-scheduler pipeline validation (at least
-  kind/single-node) and stronger real-hardware evidence; these remain
-  owner-gated.
+  validation is included. The first single-node collect run is the V1
+  allocate-only negative result on one \collectGraphicsProcessor{} under
+  \collectPlatformLabel{}: no actual allocation failure was observed
+  (\texttt{actual\_startup\_failure\_observed=\collectStartupFailureObserved}),
+  declared-only admitted \collectDeclaredShortfallAdmits{} measured-shortfall
+  trials, and the gate at the \collectDefaultMargin~MiB margin rejected
+  \collectGateDefaultRejected{} trials that succeeded in the allocation test.
+  It establishes the decision rule and measured-shortfall exposure, not
+  prevention of a committed-memory startup failure. The page-touch platform
+  canary then ran $H=\platformValidityCanaryHiddenMib$~MiB and
+  $R=\platformValidityCanaryRequestMib$~MiB on
+  \platformValidityWindowsLabel{} and \platformValidityWindowsSubsystemLabel{}
+  and recorded \texttt{actual\_failure}
+  \platformValidityWindowsActualFailure{} and
+  \platformValidityWindowsSubsystemActualFailure{} despite committed memory of
+  \platformValidityWindowsCommittedMib{} and
+  \platformValidityWindowsSubsystemCommittedMib~MiB. Platform validity failed on
+  \platformValidityInvalidPlatformCount{} of \platformValidityPlatformCount{}
+  platforms, so the canary is a platform-validity failure, not a mechanism
+  success. The claim-grade experiment requires a
+  \platformValidityClaimGradePlatform{} and has not yet run; the cluster phase
+  remains unrun. There is no multi-node, MIG, HA, or same-workload upstream
+  comparison.
+  \item \textbf{Model limits.} A privileged node can forge the measured
+  channel; the gate bounds safety relative to the reported $R_c$ and does not
+  compare declared and measured channels. If no allocator-supplied declared
+  view exists, $D_c=R_c$ and $u_c=0$, so the gap and declared feasibility are
+  vacuous. Hidden slice occupancy is outside the gate unless reflected in
+  measured free memory.
+  \item \textbf{Publication gate.} A systems venue requires the claim-grade
+  native Linux single-GPU run plus real kube-scheduler pipeline validation on a
+  single-node cluster; these remain owner-gated.
 \end{itemize}
 
 \section{Conclusion}
 
 The defensible increment of this repository is a precisely stated binding-time
-declared/measured consistency contract, closed with an immutable allocation and
-terminal-occupancy lease contract in a reproducible reference implementation,
-with explicit assumptions, proof sketches, bounded executable checks, and
-pre-registered local experiments. It does not claim to discover the accounting
-gap, prove its implementation formally, or outperform production schedulers.
-Next steps are owner-approved real kube-scheduler pipeline validation, real
-GPU/MIG provider integration, and a same-workload upstream protocol—not more
+measured-memory gate closed with an evidence-gated terminal-occupancy lease
+contract in a reproducible reference implementation, with explicit assumptions,
+proof sketches, deterministic core checks, and a pre-registered single-node
+protocol. The current single-node evidence is a negative platform result on
+Windows/WDDM and WSL2, not a demonstrated reduction in real startup failures.
+It does not claim to discover the accounting gap, prove its implementation
+formally, or outperform production schedulers. The next step is the claim-grade
+native Linux single-GPU run and the single-node cluster pipeline, not more
 synthetic features.
 
 \begin{thebibliography}{99}

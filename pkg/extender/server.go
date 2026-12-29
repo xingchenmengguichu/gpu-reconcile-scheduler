@@ -178,14 +178,22 @@ func (h *Handler) validateFreshnessState(state runtimeconfig.State) error {
 	if h.requireFreshness && !state.ReconcileEnabled {
 		return fmt.Errorf("extender: strict freshness requires reconcile enabled; refusing disabled runtime state")
 	}
+	if h.requireFreshness && state.MaxAgeMillis <= 0 && !h.allowNoMaxAge {
+		return fmt.Errorf("extender: strict freshness requires runtime max age > 0 unless allow-no-max-age is enabled")
+	}
 	if h.gate.RequireSliceAccounting && !state.ReconcileEnabled {
 		return fmt.Errorf("extender: strict slice accounting requires reconcile enabled; refusing disabled runtime state")
 	}
 	return nil
 }
 
-// Run starts the HTTP server and blocks until it fails.
+// Run starts the HTTP server on the legacy compatibility path and blocks until
+// it fails. Active-path callers must use RunActive.
 func Run(opts Options) error {
+	return run(opts)
+}
+
+func run(opts Options) error {
 	if opts.Addr == "" {
 		opts.Addr = ":8080"
 	}

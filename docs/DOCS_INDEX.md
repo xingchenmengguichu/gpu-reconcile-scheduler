@@ -1,6 +1,8 @@
 # Documentation index
 
-> Status: maintained index; last updated 2026-12-22.
+> Status: maintained index; last updated 2026-12-28.
+>
+> Active documents are listed in [docs/scope.md](scope.md); other pages are historical records.
 >
 > This index lists every Markdown document under `docs/`, `evidence/`, and `experiments/` with a relative link for published docs and evidence pages. Experiment READMEs are listed by repository path (experiments are excluded from the MkDocs site). Use [README.md](../README.md) for the project overview and [getting started](getting-started/quickstart.md) for the first run.
 
@@ -10,6 +12,7 @@
 
 - [`docs/faq.md`](faq.md)
 - [`docs/glossary.md`](glossary.md)
+- [`docs/scope.md`](scope.md)
 - [`docs/style-guide.md`](style-guide.md)
 
 ### docs/adr
@@ -204,6 +207,7 @@
 ## Experiments
 
 - `experiments/README.md`
+- `experiments/active-contract-model/README.md`
 - `experiments/admission-load/README.md`
 - `experiments/admission-restart/README.md`
 - `experiments/binding-freshness/README.md`
@@ -248,6 +252,9 @@
 - `experiments/reservation-ablation/README.md`
 - `experiments/scale-10k/README.md`
 - `experiments/shadow-policy/README.md`
+- `experiments/single-node/README.md`
+- `experiments/single-node/RESULTS.md`
+- `experiments/single-node/env/README.md`
 - `experiments/slice-accounting/README.md`
 - `experiments/slice-accounting-e2e/README.md`
 - `experiments/small-pod-anchor/README.md`

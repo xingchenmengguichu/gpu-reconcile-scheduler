@@ -17,14 +17,17 @@ import (
 
 // Manager is an in-memory lease store.
 type Manager struct {
-	mu                      sync.Mutex
-	leases                  map[string]model.Lease
-	terminalEvidence        map[string]TerminalEvidence
-	requireTerminalEvidence bool
-	seq                     int
+	mu                            sync.Mutex
+	leases                        map[string]model.Lease
+	terminalEvidence              map[string]TerminalEvidence
+	requireTerminalEvidence       bool
+	requireTerminalEvidencePinned bool
+	seq                           int
 }
 
-// New creates an empty lease manager.
+// New creates an empty legacy lease manager. It keeps the historical evidence
+// policy unless strict enforcement is enabled later. New active-path callers
+// should use NewActive.
 func New() *Manager {
 	return &Manager{
 		leases:           make(map[string]model.Lease),
@@ -32,13 +35,30 @@ func New() *Manager {
 	}
 }
 
+// NewActive creates an empty lease manager for the active contract. Active
+// leases require complete PodGone and DeviceReleased evidence before any
+// terminal transition, and the idle timer never reclaims an active lease. The
+// evidence requirement cannot be disabled afterwards.
+func NewActive() *Manager {
+	m := New()
+	m.requireTerminalEvidence = true
+	m.requireTerminalEvidencePinned = true
+	return m
+}
+
 // SetRequireTerminalEvidence toggles strict evidence enforcement for this
-// manager. The default is false, preserving legacy behavior. When enabled,
-// Release, Claim, and Reclaim reject or skip active leases that lack complete
-// TerminalEvidence. Pending leases are unchanged.
+// manager. A manager created by NewActive pins the policy: once true, a later
+// false call is ignored so a runtime caller cannot downgrade the active
+// evidence contract. Legacy managers may still toggle the policy for explicit
+// compatibility paths. When enabled, Release, Claim, and Reclaim reject or
+// skip active leases that lack complete TerminalEvidence. Pending leases are
+// unchanged.
 func (m *Manager) SetRequireTerminalEvidence(require bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if !require && m.requireTerminalEvidencePinned {
+		return
+	}
 	m.requireTerminalEvidence = require
 }
 
@@ -138,6 +158,9 @@ func (m *Manager) createWithDevice(pod model.Pod, placement model.Placement, sta
 		CreateKind:           createKind,
 		RequestID:            requestID,
 		Caller:               caller,
+	}
+	if pod.PodUID != "" {
+		l.PodBoundMillis = nowMillis
 	}
 	if state == model.LeaseActive {
 		// Direct admit/acquire creates an already-active lease. Pending
@@ -303,11 +326,11 @@ func (m *Manager) releaseLocked(id string, state model.LeaseState, nowMillis int
 	if err := validateTransitionEvidence(l, nowMillis, evidence, required); err != nil {
 		return l, err
 	}
-	wasActive := l.State == model.LeaseActive
+	needsEvidence := RequiresTerminalEvidence(l)
 	l.State = state
 	l.EndMillis = nowMillis
 	m.leases[id] = l
-	if wasActive && evidence != nil {
+	if needsEvidence && evidence != nil {
 		m.terminalEvidence[id] = *evidence
 	}
 	return l, nil
@@ -366,11 +389,11 @@ func (m *Manager) claimLocked(id string, allowed []model.LeaseState, target mode
 	if err := validateTransitionEvidence(l, nowMillis, evidence, required); err != nil {
 		return l, err
 	}
-	wasActive := l.State == model.LeaseActive
+	needsEvidence := RequiresTerminalEvidence(l)
 	l.State = target
 	l.EndMillis = nowMillis
 	m.leases[id] = l
-	if wasActive && evidence != nil {
+	if needsEvidence && evidence != nil {
 		m.terminalEvidence[id] = *evidence
 	}
 	return l, nil
@@ -480,6 +503,12 @@ func (m *Manager) ReclaimWithOptions(nowMillis, idleAfterMillis int64, opts Recl
 			continue
 		}
 		if l.State == model.LeaseActive && skipActive {
+			continue
+		}
+		// A bound pending lease has accepted a workload/device/claim identity
+		// and is no longer a bare reservation; elapsed time alone cannot prove
+		// the bound resource is gone.
+		if l.State == model.LeasePending && leaseHasBoundIdentity(l) {
 			continue
 		}
 		// Exact-device leases are released only by an explicit

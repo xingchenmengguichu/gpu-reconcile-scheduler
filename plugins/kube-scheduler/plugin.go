@@ -239,7 +239,61 @@ func New(marginMiB int64) *Plugin {
 	return NewWithConfig(Config{MarginMiB: marginMiB, DisableFreshnessCheck: true})
 }
 
-// NewWithConfig creates a configured framework adapter.
+// ValidateActiveConfig checks that a configuration satisfies the active
+// contract: MaxAgeMillis is positive, freshness cannot be disabled with
+// DisableFreshnessCheck or AllowNoMaxAge, a trusted CardSource is configured
+// so fresh activation can run, and remote and direct lease ownership are not
+// enabled together.
+func ValidateActiveConfig(cfg Config) error {
+	if cfg.MaxAgeMillis <= 0 {
+		return fmt.Errorf("kubescheduler: MaxAgeMillis must be > 0 on the active contract")
+	}
+	if cfg.DisableFreshnessCheck {
+		return fmt.Errorf("kubescheduler: DisableFreshnessCheck is not allowed on the active contract")
+	}
+	if cfg.AllowNoMaxAge {
+		return fmt.Errorf("kubescheduler: AllowNoMaxAge is not allowed on the active contract")
+	}
+	if cfg.MarginMiB < 0 {
+		return fmt.Errorf("kubescheduler: MarginMiB must be >= 0 on the active contract")
+	}
+	if cfg.DeclaredMaxAgeMillis < 0 {
+		return fmt.Errorf("kubescheduler: DeclaredMaxAgeMillis must be >= 0 on the active contract")
+	}
+	if cfg.Cards == nil {
+		return fmt.Errorf("kubescheduler: active contract requires a trusted card source for RequireFreshActivation")
+	}
+	if cfg.Admission != nil && cfg.Direct != nil {
+		return fmt.Errorf("%w: Admission and Direct lease ownership are mutually exclusive", ErrDirectConfig)
+	}
+	return nil
+}
+
+// NewActiveWithConfig creates an active-contract framework adapter. The
+// returned plugin always requires freshness and fresh activation, rejects any
+// configuration that disables them, and uses the active lease manager so an
+// active local lease cannot be reclaimed by an idle timer or completed without
+// complete release evidence. Local mode (Admission and Direct both nil) is
+// in-process only: its leases are not persisted across adapter restarts. Use
+// Admission for one durable admission authority or NewActiveWithDirectConfig
+// for a transactional backend.
+func NewActiveWithConfig(cfg Config) *Plugin {
+	if cfg.Direct != nil {
+		p := newPluginWithMode(cfg, false, false)
+		p.initErr = fmt.Errorf("%w: use NewActiveWithDirectConfig", ErrDirectConfig)
+		return p
+	}
+	if err := ValidateActiveConfig(cfg); err != nil {
+		return &Plugin{initErr: err}
+	}
+	cfg.RequireFreshness = true
+	cfg.RequireFreshActivation = true
+	return newPluginWithMode(cfg, false, true)
+}
+
+// NewWithConfig creates a configured framework adapter for the legacy
+// compatibility path. Active-path callers must use NewActiveWithConfig or
+// NewActiveWithDirectConfig.
 func NewWithConfig(cfg Config) *Plugin {
 	if cfg.Direct != nil {
 		p := newPlugin(cfg)
@@ -250,15 +304,19 @@ func NewWithConfig(cfg Config) *Plugin {
 }
 
 func newPlugin(cfg Config) *Plugin {
-	return newPluginWithMode(cfg, false)
+	return newPluginWithMode(cfg, false, false)
 }
 
-func newPluginWithMode(cfg Config, directMode bool) *Plugin {
+func newPluginWithMode(cfg Config, directMode bool, active bool) *Plugin {
 	if cfg.Now == nil {
 		cfg.Now = time.Now
 	}
 	if cfg.Weights == (scoring.Weights{}) {
 		cfg.Weights = defaultWeights
+	}
+	leases := lease.New()
+	if active {
+		leases = lease.NewActive()
 	}
 	p := &Plugin{
 		marginMiB:               cfg.MarginMiB,
@@ -273,7 +331,7 @@ func newPluginWithMode(cfg Config, directMode bool) *Plugin {
 		bindFunc:                cfg.BindFunc,
 		weights:                 cfg.Weights,
 		formPolicy:              cfg.FormPolicy,
-		leases:                  lease.New(),
+		leases:                  leases,
 		admission:               cfg.Admission,
 		remoteTimeout:           defaultRemoteLifecycleTimeout,
 		remotePending:           make(map[string]model.Lease),
@@ -560,6 +618,27 @@ func (p *Plugin) revalidateActivation(leaseID, requestID string, pod model.Pod, 
 		return fmt.Errorf("kubescheduler: activation: gate: %s", decision.Reason)
 	}
 	if fit := (feasibility.Checker{FormPolicy: p.formPolicy}).Check(pod, effective); !fit.Admit {
+		return fmt.Errorf("kubescheduler: activation: feasibility: %s", fit.Reason)
+	}
+	return nil
+}
+
+// revalidateRemoteActivation applies the local trusted CardSource to the gate
+// and feasibility check before a remote activation call. The admission service
+// remains the lease/capacity authority; this check closes the stale-card
+// window on the adapter side when the peer does not enforce fresh activation.
+func (p *Plugin) revalidateRemoteActivation(pod model.Pod, placement model.Placement, nowMillis int64) error {
+	if placement.Node == "" || placement.CardID == "" {
+		return fmt.Errorf("kubescheduler: activation: placement is incomplete")
+	}
+	card, err := p.cardForPlacement(placement)
+	if err != nil {
+		return fmt.Errorf("kubescheduler: activation: %w", err)
+	}
+	if decision := p.gate(nowMillis).Check(pod, card); !decision.Admit {
+		return fmt.Errorf("kubescheduler: activation: gate: %s", decision.Reason)
+	}
+	if fit := (feasibility.Checker{FormPolicy: p.formPolicy}).Check(pod, card); !fit.Admit {
 		return fmt.Errorf("kubescheduler: activation: feasibility: %s", fit.Reason)
 	}
 	return nil
@@ -1449,6 +1528,14 @@ func (p *Plugin) PreBind(ctx context.Context, state framework.CycleState, pod *v
 			if err := p.revalidateActivation(updated.LeaseID, updated.ActivateRequestID, modelPod, updated.Placement, nowMillis); err != nil {
 				return framework.NewStatus(framework.Error, err.Error())
 			}
+		} else if p.admission != nil && p.requireFreshActivation {
+			modelPod, convErr := modelPodFor(state, pod)
+			if convErr != nil {
+				return framework.NewStatus(framework.Error, convErr.Error())
+			}
+			if err := p.revalidateRemoteActivation(modelPod, updated.Placement, nowMillis); err != nil {
+				return framework.NewStatus(framework.Error, err.Error())
+			}
 		}
 		if p.direct != nil {
 			activated, err = p.activateDirectLease(updated.LeaseID, updated.ActivateRequestID, p.requireActivationWindow)
@@ -1568,6 +1655,14 @@ func (p *Plugin) Bind(ctx context.Context, state framework.CycleState, pod *v1.P
 				return framework.NewStatus(framework.Error, err.Error())
 			}
 		}
+	} else if p.leases.RequireTerminalEvidence() {
+		current, ok := p.leases.Get(data.LeaseID)
+		if !ok {
+			return framework.NewStatus(framework.Error, fmt.Sprintf("kubescheduler: lease %q is missing", data.LeaseID))
+		}
+		if current.State != model.LeaseActive {
+			return framework.NewStatus(framework.Error, fmt.Sprintf("kubescheduler: lease %q is %s, not active", data.LeaseID, current.State))
+		}
 	}
 	if err := p.bindFunc(modelPod, data.Placement); err != nil {
 		if p.failLease(state, data.LeaseID, p.nowMillis()) && state != nil {
@@ -1594,7 +1689,9 @@ func (p *Plugin) LocalLeases() []model.Lease {
 // rebuilt from the CardSource on each scheduling cycle, so local completion
 // only updates the in-memory lease record; kube-scheduler has no completion
 // hook, so a workload controller must call this method or use the remote
-// admission client's CompleteLeaseWithRequestID.
+// admission client's CompleteLeaseWithRequestID. Under the active contract an
+// active lease requires complete terminal evidence; use
+// CompleteLocalLeaseWithEvidence for that path.
 func (p *Plugin) CompleteLocalLease(leaseID string, nowMillis int64) error {
 	if p.initErr != nil {
 		return p.initErr
@@ -1610,7 +1707,33 @@ func (p *Plugin) CompleteLocalLease(leaseID string, nowMillis int64) error {
 		return nil
 	}
 	if _, ok := p.leases.Claim(leaseID, []model.LeaseState{model.LeaseActive}, model.LeaseReleased, nowMillis); !ok {
+		if current.State == model.LeaseActive && p.leases.RequireTerminalEvidence() {
+			return fmt.Errorf("%w: lease %q is active", lease.ErrTerminalEvidenceRequired, leaseID)
+		}
 		return fmt.Errorf("kubescheduler: lease %q in state %q cannot be completed", leaseID, current.State)
+	}
+	return nil
+}
+
+// CompleteLocalLeaseWithEvidence releases an active local lease after checking
+// complete PodGone and DeviceReleased evidence. A rejected completion leaves
+// the lease unchanged.
+func (p *Plugin) CompleteLocalLeaseWithEvidence(leaseID string, nowMillis int64, evidence lease.TerminalEvidence) error {
+	if p.initErr != nil {
+		return p.initErr
+	}
+	if p.admission != nil || p.direct != nil {
+		return ErrRemoteAdmissionLeases
+	}
+	current, ok := p.leases.Get(leaseID)
+	if !ok {
+		return fmt.Errorf("kubescheduler: lease %q not found", leaseID)
+	}
+	if current.State == model.LeaseReleased {
+		return nil
+	}
+	if _, err := p.leases.ClaimWithEvidence(leaseID, []model.LeaseState{model.LeaseActive}, model.LeaseReleased, nowMillis, evidence); err != nil {
+		return err
 	}
 	return nil
 }

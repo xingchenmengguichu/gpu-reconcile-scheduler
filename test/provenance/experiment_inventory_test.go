@@ -48,6 +48,7 @@ func TestExperimentCSVProvenanceClassification(t *testing.T) {
 	root := repoRoot(t)
 
 	cleanRequired := map[string]bool{
+		"active-contract-model":           true,
 		"binding-freshness":               true,
 		"contract-closure-matrix":         true,
 		"contract-model-v2":               true,
