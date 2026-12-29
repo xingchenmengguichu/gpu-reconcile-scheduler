@@ -98,11 +98,12 @@ func startActiveLoopback(t *testing.T, journalPath, snapshotPath string, nowMill
 		t.Fatalf("OpenActiveStore: %v", err)
 	}
 	handler, err := NewActiveHandler(Config{
-		Store:   store,
-		Gate:    reconcile.Gate{MarginMiB: marginMiB, MaxAgeMillis: 1000},
-		Cards:   SnapshotCardSource{Path: snapshotPath},
-		Callers: activeOwnerObserverCallers(),
-		Now:     func() int64 { return nowMillis },
+		Store:                store,
+		Gate:                 reconcile.Gate{MarginMiB: marginMiB, MaxAgeMillis: 1000},
+		Cards:                SnapshotCardSource{Path: snapshotPath},
+		Callers:              activeOwnerObserverCallers(),
+		EvidenceMaxAgeMillis: 1000,
+		Now:                  func() int64 { return nowMillis },
 	})
 	if err != nil {
 		t.Fatalf("NewActiveHandler: %v", err)
@@ -366,16 +367,18 @@ func TestActiveLoopbackConcurrentCapacityAndReplay(t *testing.T) {
 					t.Fatalf("lease %s missing before completion", leaseID)
 				}
 				return lease.TerminalEvidence{
-					PodGone:          true,
-					DeviceReleased:   true,
-					ObservedAtMillis: activeLoopbackNowMillis,
-					LeaseID:          leaseID,
-					PodUID:           current.PodUID,
-					CardID:           current.Placement.CardID,
-					Node:             current.Placement.Node,
-					DeviceID:         current.DeviceID,
-					PartitionID:      current.PartitionID,
-					ClaimUID:         current.ClaimUID,
+					PodGone:                true,
+					DeviceReleased:         true,
+					ObservedAtMillis:       activeLoopbackNowMillis,
+					PodGoneAtMillis:        activeLoopbackNowMillis,
+					DeviceReleasedAtMillis: activeLoopbackNowMillis,
+					LeaseID:                leaseID,
+					PodUID:                 current.PodUID,
+					CardID:                 current.Placement.CardID,
+					Node:                   current.Placement.Node,
+					DeviceID:               current.DeviceID,
+					PartitionID:            current.PartitionID,
+					ClaimUID:               current.ClaimUID,
 				}
 			}
 
@@ -692,13 +695,15 @@ func TestActiveLoopbackRecoveryBackupRestoreAndEvidence(t *testing.T) {
 	}
 
 	evidence := lease.TerminalEvidence{
-		PodGone:          true,
-		DeviceReleased:   true,
-		ObservedAtMillis: recoveredNowMillis,
-		LeaseID:          leaseID,
-		PodUID:           "pod-uid-recover",
-		CardID:           "card-a",
-		Node:             "node-a",
+		PodGone:                true,
+		DeviceReleased:         true,
+		ObservedAtMillis:       recoveredNowMillis,
+		PodGoneAtMillis:        recoveredNowMillis,
+		DeviceReleasedAtMillis: recoveredNowMillis,
+		LeaseID:                leaseID,
+		PodUID:                 "pod-uid-recover",
+		CardID:                 "card-a",
+		Node:                   "node-a",
 	}
 	status, body = loopbackDo(t, recoveredClient, loopbackLeaseRequest(t, http.MethodPost, recoveredServer.URL, "/complete", LeaseIDRequest{
 		LeaseID: leaseID, RequestID: "complete-recover-observer", TerminalEvidence: &evidence,

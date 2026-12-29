@@ -37,7 +37,8 @@ func TestActiveRemoteAdapterClosedLoopLifecycle(t *testing.T) {
 			{Name: "owner", Token: "owner-token"},
 			{Name: "observer", Token: "observer-token", EvidenceObserver: true},
 		},
-		Now: func() int64 { return clockMillis },
+		EvidenceMaxAgeMillis: 1000,
+		Now:                  func() int64 { return clockMillis },
 	})
 	if err != nil {
 		t.Fatalf("NewActiveHandler: %v", err)

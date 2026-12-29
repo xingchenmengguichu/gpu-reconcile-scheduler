@@ -87,6 +87,10 @@ jobs:
             echo "::error::Docker is required for the active-loop kind e2e; refusing to skip" >&2
             exit 1
           fi
+          if ! command -v openssl >/dev/null 2>&1; then
+            echo "::error::openssl is required for the active-loop webhook certificate" >&2
+            exit 1
+          fi
           for file in \
             deploy/images/Dockerfile.extender \
             deploy/images/Dockerfile.lease-controller \
@@ -98,6 +102,7 @@ jobs:
             test/e2e/active-loop/manifests/observer.yaml \
             test/e2e/active-loop/manifests/scheduler.yaml \
             test/e2e/active-loop/manifests/scheduler-rbac.yaml \
+            test/e2e/active-loop/manifests/webhook.yaml \
             test/e2e/kind/scheduler-config.yaml; do
             if [ ! -f "$file" ]; then
               echo "::error::required active-loop file is missing: $file" >&2
@@ -116,6 +121,7 @@ jobs:
         env:
           CLUSTER_NAME: gpu-reconcile-active-loop
           SKIP_CLUSTER_CREATE: "1"
+          SCENARIO_MANIFEST: artifacts/e2e/active-loop/scenario-manifest.json
         run: |
           set -o pipefail
           mkdir -p artifacts/e2e/active-loop
@@ -127,6 +133,16 @@ jobs:
             echo "started_at=$(date -u +%FT%TZ)"
           } > artifacts/e2e/active-loop/metadata.txt
           bash test/e2e/active-loop/run.sh 2>&1 | tee artifacts/e2e/active-loop/transcript.log
+          python3 - <<'PY'
+          import json
+          import pathlib
+          manifest = json.loads(pathlib.Path("artifacts/e2e/active-loop/scenario-manifest.json").read_text())
+          if manifest.get("claim_grade") is not False or manifest.get("evidence_class") != "synthetic_functional":
+              raise SystemExit("scenario manifest boundary is invalid")
+          if manifest.get("status") != "passed":
+              raise SystemExit(f"scenario manifest status is {manifest.get('status')!r}")
+          print(json.dumps(manifest.get("counts", {}), sort_keys=True))
+          PY
 
       - name: Collect logs on failure
         if: failure()

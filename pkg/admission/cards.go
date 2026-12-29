@@ -100,19 +100,9 @@ func EffectiveCard(card model.Card, leases []model.Lease) model.Card {
 	return effectiveCard(card, leases)
 }
 
-// effectiveCard subtracts live reservations admitted after the card sample from
-// the snapshot free values and bounds the result by the committed requests of
-// live leases on the card. A sample cannot include leases that did not exist
-// when it was taken; subtracting those conservatively prevents sequential
-// requests from reusing the same free capacity while the snapshot is unchanged.
-//
-// The snapshot/overlay bound and the lease-commitment bound are combined with
-// the conservative minimum rather than subtracting an already-reflected lease
-// again, so a pre-sample active lease is not double-counted. The commitment
-// bound also closes the underused-active-lease gap: when measured usage is
-// below an active lease request, remaining capacity cannot exceed card capacity
-// minus the sum of live lease requests. Actual per-lease usage is not part of
-// model.Lease, so the full committed request remains reserved here.
+// effectiveCard applies the shared lease overlay used by admission's
+// commit-time capacity check and activation revalidation. The arithmetic and
+// dual-channel sample-time rules live in lease.EffectiveCard.
 func effectiveCard(card model.Card, leases []model.Lease) model.Card {
 	return lease.EffectiveCard(card, leases)
 }

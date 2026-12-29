@@ -478,17 +478,36 @@ func (c *Client) LiveLeases(ctx context.Context, node string) ([]model.Lease, er
 		if !validOptionalToken(view.PodUID) {
 			return nil, fmt.Errorf("admission client: live lease %q has an invalid pod_uid", view.ID)
 		}
+		if !validOptionalToken(view.PodID) || !validOptionalToken(view.DeviceID) ||
+			!validOptionalToken(view.PartitionID) || !validOptionalToken(view.ClaimUID) ||
+			!validOptionalToken(view.Source) {
+			return nil, fmt.Errorf("admission client: live lease %q has invalid pod/device metadata", view.ID)
+		}
 		if view.ActivationMillis > 0 && view.ActivationMillis < view.StartMillis {
 			return nil, fmt.Errorf("admission client: live lease %q activates before it starts", view.ID)
+		}
+		if view.PodBoundMillis < 0 {
+			return nil, fmt.Errorf("admission client: live lease %q has a negative pod_bound_millis", view.ID)
+		}
+		if view.PodBoundMillis > 0 {
+			if view.PodUID == "" {
+				return nil, fmt.Errorf("admission client: live lease %q has pod_bound_millis without pod_uid", view.ID)
+			}
+			if view.PodBoundMillis < view.StartMillis {
+				return nil, fmt.Errorf("admission client: live lease %q pod_bound_millis precedes start", view.ID)
+			}
 		}
 		seen[view.ID] = struct{}{}
 		leases = append(leases, model.Lease{
 			ID:               view.ID,
+			PodID:            view.PodID,
 			PodUID:           view.PodUID,
+			PodBoundMillis:   view.PodBoundMillis,
 			Placement:        model.Placement{Node: view.Node, CardID: view.CardID},
 			State:            model.LeaseState(view.State),
 			DeviceID:         view.DeviceID,
 			PartitionID:      view.PartitionID,
+			ClaimUID:         view.ClaimUID,
 			Source:           view.Source,
 			StartMillis:      view.StartMillis,
 			ActivationMillis: view.ActivationMillis,

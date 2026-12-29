@@ -34,8 +34,12 @@ func TestPolicyValidation(t *testing.T) {
 	}
 	a := newAgent(t, Policy{})
 	if a.policy.HeartbeatIntervalMillis != DefaultHeartbeatIntervalMillis ||
-		a.policy.MissingGraceMillis != DefaultMissingGraceMillis {
+		a.policy.MissingGraceMillis != DefaultMissingGraceMillis ||
+		a.policy.EvidenceMaxAgeMillis != DefaultEvidenceMaxAgeMillis {
 		t.Fatalf("defaults not applied: %+v", a.policy)
+	}
+	if _, err := New(Policy{EvidenceMaxAgeMillis: -1}); err == nil {
+		t.Fatal("negative evidence max age accepted")
 	}
 }
 
@@ -240,8 +244,9 @@ func TestStrictEvidenceBlocksDeviceBoundUntilObserverReleases(t *testing.T) {
 		t.Fatalf("observer true plan = %+v, want executable complete with evidence", ready)
 	}
 	evidence := ready[0].Evidence
-	if !evidence.PodGone || !evidence.DeviceReleased || evidence.ObservedAtMillis != 400 {
-		t.Fatalf("evidence = %+v, want PodGone+DeviceReleased observed at 400", evidence)
+	if !evidence.PodGone || !evidence.DeviceReleased || evidence.ObservedAtMillis != 400 ||
+		evidence.PodGoneAtMillis != 100 || evidence.DeviceReleasedAtMillis != 400 {
+		t.Fatalf("evidence = %+v, want PodGone at 100 and DeviceReleased at 400", evidence)
 	}
 	a.Resolve(400, ready[0], nil)
 	terminal := bound
@@ -274,6 +279,7 @@ func TestStrictEvidenceActiveLeaseRequiresIndependentDeviceRelease(t *testing.T)
 	}
 	evidence := ready[0].Evidence
 	if !evidence.PodGone || !evidence.DeviceReleased || evidence.ObservedAtMillis != 200 ||
+		evidence.PodGoneAtMillis != 100 || evidence.DeviceReleasedAtMillis != 200 ||
 		evidence.LeaseID != "lease-1" || evidence.PodUID != "uid-1" ||
 		evidence.CardID != "card-a" || evidence.Node != "node-a" || evidence.Reason != "pod_succeeded" {
 		t.Fatalf("evidence = %+v, want complete matching identity", evidence)
@@ -307,7 +313,8 @@ func TestStrictEvidenceMissingPodAndDeviceBound(t *testing.T) {
 	source.SetRelease("lease-gone", 0)
 	got := release.Plan(1_500, []model.Lease{unbound}, pods)
 	if len(got) != 1 || got[0].Kind != ActionAbort || got[0].Reason != "pod_missing" || got[0].Evidence == nil ||
-		!got[0].Evidence.PodGone || !got[0].Evidence.DeviceReleased || got[0].Evidence.ObservedAtMillis != 1_500 {
+		!got[0].Evidence.PodGone || !got[0].Evidence.DeviceReleased || got[0].Evidence.ObservedAtMillis != 1_500 ||
+		got[0].Evidence.PodGoneAtMillis != 1_000 || got[0].Evidence.DeviceReleasedAtMillis != 1_500 {
 		t.Fatalf("missing pod after independent release = %+v, want abort with both evidence facts", got)
 	}
 
@@ -348,6 +355,7 @@ func TestStrictEvidenceBoundPendingRequiresIndependentRelease(t *testing.T) {
 	ev := ready[0].Evidence
 	if ev.LeaseID != "lease-pending" || ev.PodUID != "uid-pending" || ev.CardID != "card-a" ||
 		ev.Node != "node-a" || ev.DeviceID != "node-a/gpu-0" || ev.ObservedAtMillis != 150 ||
+		ev.PodGoneAtMillis != 100 || ev.DeviceReleasedAtMillis != 150 ||
 		!ev.PodGone || !ev.DeviceReleased {
 		t.Fatalf("bound pending evidence = %+v", ev)
 	}
@@ -390,15 +398,22 @@ func TestStrictEvidenceRejectsStaleOrInvalidDeviceReleaseObservation(t *testing.
 		name     string
 		now      int64
 		observed int64
+		maxAge   int64
 		wantOK   bool
 	}{
-		{name: "before activation", now: 300, observed: 150, wantOK: false},
-		{name: "future observation", now: 300, observed: 350, wantOK: false},
-		{name: "exact activation", now: 300, observed: 200, wantOK: true},
+		{name: "before pod gone", now: 300, observed: 249, maxAge: 1000, wantOK: false},
+		{name: "future observation", now: 300, observed: 350, maxAge: 1000, wantOK: false},
+		{name: "stale observation", now: 400, observed: 250, maxAge: 100, wantOK: false},
+		{name: "exact pod gone", now: 300, observed: 250, maxAge: 1000, wantOK: true},
 	}
 	for _, testCase := range cases {
 		t.Run(testCase.name, func(t *testing.T) {
-			a := newAgent(t, Policy{RequireTerminalEvidence: true})
+			a := newAgent(t, Policy{RequireTerminalEvidence: true, EvidenceMaxAgeMillis: testCase.maxAge})
+			// First observe Pod-gone at 250 while the release source is silent.
+			if first := a.Plan(250, []model.Lease{lease}, pods); len(first) != 1 ||
+				first[0].BlockedReason != ReasonDeviceReleaseUnconfirmed || first[0].Evidence != nil {
+				t.Fatalf("initial pod-gone plan = %+v, want blocked", first)
+			}
 			source := NewStaticDeviceReleaseSource()
 			source.SetRelease("lease-1", testCase.observed)
 			a.SetDeviceReleaseSource(source)
@@ -407,7 +422,10 @@ func TestStrictEvidenceRejectsStaleOrInvalidDeviceReleaseObservation(t *testing.
 				t.Fatalf("plan = %+v, want one action", got)
 			}
 			if testCase.wantOK {
-				if got[0].BlockedReason != "" || got[0].Evidence == nil || got[0].Evidence.ObservedAtMillis != testCase.observed {
+				if got[0].BlockedReason != "" || got[0].Evidence == nil ||
+					got[0].Evidence.ObservedAtMillis != testCase.observed ||
+					got[0].Evidence.PodGoneAtMillis != 250 ||
+					got[0].Evidence.DeviceReleasedAtMillis != testCase.observed {
 					t.Fatalf("plan = %+v, want released evidence at %d", got, testCase.observed)
 				}
 			} else if got[0].BlockedReason != ReasonDeviceReleaseUnconfirmed || got[0].Evidence != nil {
@@ -416,11 +434,62 @@ func TestStrictEvidenceRejectsStaleOrInvalidDeviceReleaseObservation(t *testing.
 		})
 	}
 
+	a := newAgent(t, Policy{RequireTerminalEvidence: true})
+	if first := a.Plan(250, []model.Lease{lease}, pods); len(first) != 1 ||
+		first[0].BlockedReason != ReasonDeviceReleaseUnconfirmed {
+		t.Fatalf("pod-gone record plan = %+v, want blocked", first)
+	}
+	// A later device-release observation must be at or after the tracked
+	// Pod-gone instant, not merely at or after lease activation.
+	source := NewStaticDeviceReleaseSource()
+	source.SetRelease("lease-1", 260)
+	a.SetDeviceReleaseSource(source)
+	if ready := a.Plan(300, []model.Lease{lease}, pods); len(ready) != 1 ||
+		ready[0].Evidence == nil || ready[0].Evidence.PodGoneAtMillis != 250 ||
+		ready[0].Evidence.DeviceReleasedAtMillis != 260 {
+		t.Fatalf("tracked pod-gone evidence plan = %+v, want pod gone 250 and release 260", ready)
+	}
+
 	errorAgent := newAgent(t, Policy{RequireTerminalEvidence: true})
 	errorAgent.SetDeviceReleaseSource(errorSource{})
 	if got := errorAgent.Plan(300, []model.Lease{lease}, pods); len(got) != 1 ||
 		got[0].BlockedReason != ReasonDeviceReleaseUnconfirmed || got[0].Evidence != nil {
 		t.Fatalf("source error plan = %+v, want blocked", got)
+	}
+}
+
+func TestStrictEvidenceRefreshesStalePendingObservation(t *testing.T) {
+	a := newAgent(t, Policy{
+		RequireTerminalEvidence: true, EvidenceMaxAgeMillis: 100,
+		RetryBaseMillis: 50, RetryMaxMillis: 50,
+	})
+	lease := activeLease("lease-1", "uid-1")
+	pods := []PodObservation{{UID: "uid-1", Phase: PodSucceeded}}
+	source := NewStaticDeviceReleaseSource()
+	a.SetDeviceReleaseSource(source)
+
+	if observed := a.Plan(150, []model.Lease{lease}, pods); len(observed) != 1 ||
+		observed[0].BlockedReason != ReasonDeviceReleaseUnconfirmed {
+		t.Fatalf("initial pod-gone plan = %+v, want blocked", observed)
+	}
+	source.SetRelease("lease-1", 200)
+	first := a.Plan(300, []model.Lease{lease}, pods)
+	if len(first) != 1 || first[0].Evidence == nil ||
+		first[0].Evidence.PodGoneAtMillis != 150 ||
+		first[0].Evidence.DeviceReleasedAtMillis != 200 {
+		t.Fatalf("first plan = %+v, want fresh evidence at 200", first)
+	}
+	a.Resolve(300, first[0], errTest)
+	stale := a.Plan(350, []model.Lease{lease}, pods)
+	if len(stale) != 1 || stale[0].BlockedReason != ReasonDeviceReleaseUnconfirmed || stale[0].Evidence != nil {
+		t.Fatalf("stale retry plan = %+v, want blocked without evidence", stale)
+	}
+	source.SetRelease("lease-1", 380)
+	refreshed := a.Plan(400, []model.Lease{lease}, pods)
+	if len(refreshed) != 1 || refreshed[0].Evidence == nil ||
+		refreshed[0].Evidence.DeviceReleasedAtMillis != 380 ||
+		refreshed[0].Evidence.PodGoneAtMillis != 150 {
+		t.Fatalf("refreshed plan = %+v, want release at 380", refreshed)
 	}
 }
 

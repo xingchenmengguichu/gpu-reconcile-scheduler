@@ -48,7 +48,9 @@ jobs:
           args: --timeout=5m
 
       - name: fuzz smoke
-        run: go test ./pkg/extender -run '^$' -fuzz=FuzzExtenderPod -fuzztime=5s
+        env:
+          FUZZTIME: "3s"
+        run: bash hack/verify-fuzz.sh
 
       - name: demo check
         run: bash hack/demo.sh
@@ -65,6 +67,7 @@ jobs:
           bash experiments/single-node/env/test_preflight.sh
           bash experiments/single-node/env/test_run_native_linux.sh
           bash experiments/single-node/env/test_run_wsl_platform_limited.sh
+          bash experiments/single-node/env/test_run_native_closed_loop.sh
 
       - name: observability and dashboard static tests
         run: go test ./test/observability ./test/dashboards
@@ -143,6 +146,27 @@ jobs:
           go build ./...
           go test -race ./...
 
+      - name: golangci-lint (kube-scheduler plugin)
+        uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
+        with:
+          version: v2.16.0
+          working-directory: plugins/kube-scheduler
+          args: --timeout=5m --build-tags=k8s --config=../../.golangci.yml
+
+      - name: golangci-lint (dra-driver)
+        uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
+        with:
+          version: v2.16.0
+          working-directory: plugins/dra-driver
+          args: --timeout=5m --config=../../.golangci.yml
+
+      - name: golangci-lint (etcd backend)
+        uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
+        with:
+          version: v2.16.0
+          working-directory: backends/etcd
+          args: --timeout=5m --config=../../.golangci.yml
+
   # Required lightweight repository guards. Historical layout, pin, chart,
   # ruleset, release, and full-history checks live in the historical job.
   guards:
@@ -181,6 +205,22 @@ jobs:
 
       - name: active docs check
         run: bash hack/verify-active-docs.sh
+
+      - name: action pin guard
+        run: |
+          bash hack/verify-action-pins.sh --self-test
+          bash hack/verify-action-pins.sh
+
+      - name: Set up Python for docs
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: install MkDocs
+        run: pip install mkdocs-material pyyaml
+
+      - name: strict MkDocs build
+        run: bash hack/build-docs.sh --strict
 
       - name: license check
         run: |

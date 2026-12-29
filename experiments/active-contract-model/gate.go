@@ -19,18 +19,28 @@ type gateProfile struct {
 	MeasuredFreeMiB    int
 	DeclaredFreeMiB    int
 	DeclaredFreeSlices int8
+	DeclaredKnown      bool
 	AllowFresh         bool
 }
 
 var gateProfiles = []gateProfile{
-	{TrueFreeMiB: 1536, MeasuredFreeMiB: 1664, DeclaredFreeMiB: 2048, DeclaredFreeSlices: 2, AllowFresh: true},
-	{TrueFreeMiB: 2048, MeasuredFreeMiB: 2048, DeclaredFreeMiB: 2048, DeclaredFreeSlices: 2, AllowFresh: true},
-	{TrueFreeMiB: 1536, MeasuredFreeMiB: 1536, DeclaredFreeMiB: 2048, DeclaredFreeSlices: 2, AllowFresh: true},
-	{TrueFreeMiB: 1536, MeasuredFreeMiB: 1664, DeclaredFreeMiB: 1024, DeclaredFreeSlices: 2, AllowFresh: true},
-	{TrueFreeMiB: 1536, MeasuredFreeMiB: 1664, DeclaredFreeMiB: 2048, DeclaredFreeSlices: 0, AllowFresh: true},
-	{TrueFreeMiB: 1024, MeasuredFreeMiB: 1152, DeclaredFreeMiB: 2048, DeclaredFreeSlices: 2, AllowFresh: true},
+	// True free memory is above the request while the measured sample
+	// under-reports it within the 128 MiB error bound.
+	{TrueFreeMiB: 1792, MeasuredFreeMiB: 1664, DeclaredFreeMiB: 2048, DeclaredFreeSlices: 2, DeclaredKnown: true, AllowFresh: true},
+	// Measurement-error-bounded boundary: the measured sample over-reports
+	// true free by exactly 128 MiB. The 128 MiB gate margin leaves true free
+	// at the request, so this profile is the tightest fresh admission.
+	{TrueFreeMiB: 1536, MeasuredFreeMiB: 1664, DeclaredFreeMiB: 2048, DeclaredFreeSlices: 2, DeclaredKnown: true, AllowFresh: true},
+	{TrueFreeMiB: 2048, MeasuredFreeMiB: 2048, DeclaredFreeMiB: 2048, DeclaredFreeSlices: 2, DeclaredKnown: true, AllowFresh: true},
+	{TrueFreeMiB: 1536, MeasuredFreeMiB: 1536, DeclaredFreeMiB: 2048, DeclaredFreeSlices: 2, DeclaredKnown: true, AllowFresh: true},
+	{TrueFreeMiB: 1536, MeasuredFreeMiB: 1664, DeclaredFreeMiB: 1024, DeclaredFreeSlices: 2, DeclaredKnown: true, AllowFresh: true},
+	{TrueFreeMiB: 1536, MeasuredFreeMiB: 1664, DeclaredFreeMiB: 2048, DeclaredFreeSlices: 0, DeclaredKnown: true, AllowFresh: true},
+	{TrueFreeMiB: 1024, MeasuredFreeMiB: 1152, DeclaredFreeMiB: 2048, DeclaredFreeSlices: 2, DeclaredKnown: true, AllowFresh: true},
+	// Declared provenance is absent: production cannot observe a declared-free
+	// sample or declared timestamp on this snapshot.
+	{TrueFreeMiB: 1536, MeasuredFreeMiB: 1664, DeclaredFreeMiB: 0, DeclaredFreeSlices: 0, DeclaredKnown: false, AllowFresh: true},
 	// A stale sample may no longer satisfy the fresh measurement-error bound.
-	{TrueFreeMiB: 1024, MeasuredFreeMiB: 1664, DeclaredFreeMiB: 2048, DeclaredFreeSlices: 2, AllowFresh: false},
+	{TrueFreeMiB: 1024, MeasuredFreeMiB: 1664, DeclaredFreeMiB: 2048, DeclaredFreeSlices: 2, DeclaredKnown: true, AllowFresh: false},
 }
 
 type gateMeasuredMode uint8
@@ -51,6 +61,7 @@ type gateSnapshot struct {
 	StaleFlag          bool
 	DeclaredFreeMiB    int
 	DeclaredFreeSlices int8
+	DeclaredKnown      bool
 }
 
 type gateState struct {
@@ -83,6 +94,7 @@ func gateInitialState() gateState {
 			StaleFlag:          false,
 			DeclaredFreeMiB:    2048,
 			DeclaredFreeSlices: 2,
+			DeclaredKnown:      true,
 		},
 	}
 }
@@ -136,6 +148,7 @@ func gateSnapshotsForTick(now int8) []gateSnapshot {
 				StaleFlag:          staleFlag,
 				DeclaredFreeMiB:    profile.DeclaredFreeMiB,
 				DeclaredFreeSlices: profile.DeclaredFreeSlices,
+				DeclaredKnown:      profile.DeclaredKnown,
 			})
 		}
 	}
@@ -195,10 +208,17 @@ func gateMarginEnough(snapshot gateSnapshot) bool {
 }
 
 func gateFeasible(snapshot gateSnapshot) bool {
-	return gateCardSlices >= gateRequestSlices &&
+	return snapshot.DeclaredKnown &&
+		gateCardSlices >= gateRequestSlices &&
 		gateCardMemoryMiB >= gateRequestMemoryMiB &&
 		snapshot.DeclaredFreeSlices >= gateRequestSlices &&
 		snapshot.DeclaredFreeMiB >= gateRequestMemoryMiB
+}
+
+func gateDeclaredFallbackFeasible(snapshot gateSnapshot) bool {
+	return gateCardSlices >= gateRequestSlices &&
+		gateCardMemoryMiB >= gateRequestMemoryMiB &&
+		snapshot.MeasuredFreeMiB >= gateRequestMemoryMiB
 }
 
 func gateAdmitAllowed(arm string, action gateAction, snapshot gateSnapshot, now int8) bool {
@@ -219,6 +239,11 @@ func gateAdmitAllowed(arm string, action gateAction, snapshot gateSnapshot, now 
 		return strict || action.UseScore
 	case armGateDisableGate:
 		return feasible
+	case armGateDeclaredFallback:
+		if !snapshot.DeclaredKnown {
+			return fresh && margin && gateDeclaredFallbackFeasible(snapshot)
+		}
+		return strict
 	default:
 		return false
 	}
@@ -257,7 +282,9 @@ func gateAdmitViolations(arm string, action gateAction, snapshot gateSnapshot, n
 	if !margin {
 		delta[counterGateMarginShortfall]++
 	}
-	if !feasible {
+	if !snapshot.DeclaredKnown {
+		delta[counterGateDeclaredUnavailable]++
+	} else if !feasible {
 		delta[counterGateFeasibilityShortfall]++
 	}
 	if snapshot.TrueFreeMiB < gateRequestMemoryMiB {
@@ -295,7 +322,8 @@ func applyGateAction(arm string, state gateState, action gateAction) (gateState,
 func runGateArm(arm string, limits searchLimits, result *Result) error {
 	switch arm {
 	case armContract, armGateIgnoreFreshness, armGateIgnoreMargin,
-		armGateIgnoreFeasibility, armGateScoreOverride, armGateDisableGate:
+		armGateIgnoreFeasibility, armGateScoreOverride, armGateDisableGate,
+		armGateDeclaredFallback:
 	default:
 		return fmt.Errorf("unknown %s arm %q", modelGateAdmission, arm)
 	}

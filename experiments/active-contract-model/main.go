@@ -18,40 +18,52 @@ const (
 	modelGateAdmission    = "gate_admission"
 	modelIdentityRecovery = "identity_recovery"
 	modelEvidenceBinding  = "evidence_binding"
+	modelClosedLoop       = "closed_loop"
 )
 
 const (
-	counterGateUnsafeAdmit           = "gate_unsafe_admit"
-	counterGateStaleMeasured         = "gate_stale_measured"
-	counterGateFutureMeasured        = "gate_future_measured"
-	counterGateMissingMeasured       = "gate_missing_measured"
-	counterGateMarginShortfall       = "gate_margin_shortfall"
-	counterGateFeasibilityShortfall  = "gate_feasibility_shortfall"
-	counterGateTrueShortfall         = "gate_true_shortfall"
-	counterGateDisabledOverride      = "gate_disabled_override"
-	counterGateScoreOverride         = "gate_score_override"
-	counterIdentityViolation         = "identity_violation"
-	counterIdentityReinterpretation  = "identity_reinterpretation"
-	counterIdentityDuplicateLive     = "identity_duplicate_live_occupancy"
-	counterIdentitySnapshotFreeLive  = "identity_snapshot_free_live_capacity"
-	counterIdentityTerminalResurrect = "identity_terminal_resurrection"
-	counterEvidenceViolation         = "evidence_violation"
-	counterEvidenceUnboundActive     = "evidence_unbound_active"
-	counterEvidenceTimerActive       = "evidence_timer_reclaimed_active"
-	counterEvidenceTimerBoundPending = "evidence_timer_reclaimed_bound_pending"
-	counterEvidenceMissing           = "evidence_missing"
-	counterEvidenceIncomplete        = "evidence_incomplete"
-	counterEvidenceWrongIdentity     = "evidence_wrong_identity"
-	counterEvidenceUnauthorized      = "evidence_unauthorized_observer"
-	counterEvidenceInvalidTimestamp  = "evidence_invalid_timestamp"
-	counterEvidenceDoubleReturn      = "evidence_double_capacity_return"
-	counterEvidenceTerminalResurrect = "evidence_terminal_resurrection"
+	counterGateUnsafeAdmit                  = "gate_unsafe_admit"
+	counterGateStaleMeasured                = "gate_stale_measured"
+	counterGateFutureMeasured               = "gate_future_measured"
+	counterGateMissingMeasured              = "gate_missing_measured"
+	counterGateMarginShortfall              = "gate_margin_shortfall"
+	counterGateFeasibilityShortfall         = "gate_feasibility_shortfall"
+	counterGateTrueShortfall                = "gate_true_shortfall"
+	counterGateDisabledOverride             = "gate_disabled_override"
+	counterGateScoreOverride                = "gate_score_override"
+	counterGateDeclaredUnavailable          = "gate_declared_unavailable"
+	counterIdentityViolation                = "identity_violation"
+	counterIdentityReinterpretation         = "identity_reinterpretation"
+	counterIdentityDuplicateLive            = "identity_duplicate_live_occupancy"
+	counterIdentitySnapshotFreeLive         = "identity_snapshot_free_live_capacity"
+	counterIdentityTerminalResurrect        = "identity_terminal_resurrection"
+	counterEvidenceViolation                = "evidence_violation"
+	counterEvidenceUnboundActive            = "evidence_unbound_active"
+	counterEvidenceTimerActive              = "evidence_timer_reclaimed_active"
+	counterEvidenceTimerBoundPending        = "evidence_timer_reclaimed_bound_pending"
+	counterEvidenceMissing                  = "evidence_missing"
+	counterEvidenceIncomplete               = "evidence_incomplete"
+	counterEvidenceWrongIdentity            = "evidence_wrong_identity"
+	counterEvidenceUnauthorized             = "evidence_unauthorized_observer"
+	counterEvidenceInvalidTimestamp         = "evidence_invalid_timestamp"
+	counterEvidenceDoubleReturn             = "evidence_double_capacity_return"
+	counterEvidenceTerminalResurrect        = "evidence_terminal_resurrection"
+	counterClosedLoopViolation              = "closed_loop_violation"
+	counterClosedLoopObserverAnnotationLoss = "closed_loop_observer_annotation_loss"
+	counterClosedLoopAnnotationConflict     = "closed_loop_annotation_conflict_accepted"
+	counterClosedLoopEvidenceOrdering       = "closed_loop_evidence_ordering"
+	counterClosedLoopEvidenceFreshness      = "closed_loop_evidence_freshness"
+	counterClosedLoopStrictPathBypass       = "closed_loop_strict_path_bypass"
+	counterClosedLoopPreemptBypass          = "closed_loop_preempt_bypass"
+	counterClosedLoopCapacityDoubleReturn   = "closed_loop_capacity_double_return"
+	counterClosedLoopCapacityEarlyReturn    = "closed_loop_capacity_early_return"
 )
 
 var mainCounterNames = []string{
 	counterGateUnsafeAdmit,
 	counterIdentityViolation,
 	counterEvidenceViolation,
+	counterClosedLoopViolation,
 }
 
 var counterNames = []string{
@@ -64,6 +76,7 @@ var counterNames = []string{
 	counterGateTrueShortfall,
 	counterGateDisabledOverride,
 	counterGateScoreOverride,
+	counterGateDeclaredUnavailable,
 	counterIdentityViolation,
 	counterIdentityReinterpretation,
 	counterIdentityDuplicateLive,
@@ -80,6 +93,15 @@ var counterNames = []string{
 	counterEvidenceInvalidTimestamp,
 	counterEvidenceDoubleReturn,
 	counterEvidenceTerminalResurrect,
+	counterClosedLoopViolation,
+	counterClosedLoopObserverAnnotationLoss,
+	counterClosedLoopAnnotationConflict,
+	counterClosedLoopEvidenceOrdering,
+	counterClosedLoopEvidenceFreshness,
+	counterClosedLoopStrictPathBypass,
+	counterClosedLoopPreemptBypass,
+	counterClosedLoopCapacityDoubleReturn,
+	counterClosedLoopCapacityEarlyReturn,
 }
 
 const (
@@ -97,6 +119,7 @@ const (
 	armGateIgnoreFeasibility     = "mutant_ignore_feasibility"
 	armGateScoreOverride         = "mutant_score_override"
 	armGateDisableGate           = "mutant_disable_gate"
+	armGateDeclaredFallback      = "mutant_declared_fallback"
 	armIdentityReinterpretation  = "mutant_identity_reinterpretation"
 	armIdentityTerminalResurrect = "mutant_terminal_resurrection"
 	armIdentitySnapshotFreeLive  = "mutant_snapshot_free_live_capacity"
@@ -110,6 +133,15 @@ const (
 	armEvidenceInvalidTimestamp  = "mutant_invalid_evidence_timestamp"
 	armEvidenceDoubleReturn      = "mutant_double_capacity_return"
 	armEvidenceTerminalResurrect = "mutant_evidence_terminal_resurrection"
+
+	armClosedLoopObserverAnnotationsOnly = "mutant_observer_annotations_only"
+	armClosedLoopAnnotationConflict      = "mutant_annotation_conflict_ignored"
+	armClosedLoopEvidenceOrdering        = "mutant_evidence_ordering"
+	armClosedLoopEvidenceFreshness       = "mutant_evidence_freshness"
+	armClosedLoopStrictPathBypass        = "mutant_strict_path_bypass"
+	armClosedLoopPreemptBypass           = "mutant_preempt_bypass"
+	armClosedLoopCapacityDoubleReturn    = "mutant_double_capacity_return"
+	armClosedLoopCapacityEarlyReturn     = "mutant_capacity_early_return"
 )
 
 // ArmSpec fixes one CSV row's model and arm. ExpectedCounters is empty for the
@@ -131,11 +163,12 @@ func mutantSpec(model, arm string, expected ...string) ArmSpec {
 
 var armSpecs = []ArmSpec{
 	contractSpec(modelGateAdmission),
-	mutantSpec(modelGateAdmission, armGateIgnoreFreshness, counterGateStaleMeasured, counterGateFutureMeasured, counterGateMissingMeasured),
-	mutantSpec(modelGateAdmission, armGateIgnoreMargin, counterGateMarginShortfall),
-	mutantSpec(modelGateAdmission, armGateIgnoreFeasibility, counterGateFeasibilityShortfall),
-	mutantSpec(modelGateAdmission, armGateScoreOverride, counterGateScoreOverride),
-	mutantSpec(modelGateAdmission, armGateDisableGate, counterGateDisabledOverride),
+	mutantSpec(modelGateAdmission, armGateIgnoreFreshness, counterGateStaleMeasured, counterGateFutureMeasured, counterGateMissingMeasured, counterGateTrueShortfall),
+	mutantSpec(modelGateAdmission, armGateIgnoreMargin, counterGateMarginShortfall, counterGateTrueShortfall),
+	mutantSpec(modelGateAdmission, armGateIgnoreFeasibility, counterGateFeasibilityShortfall, counterGateDeclaredUnavailable),
+	mutantSpec(modelGateAdmission, armGateScoreOverride, counterGateScoreOverride, counterGateStaleMeasured, counterGateFutureMeasured, counterGateMissingMeasured, counterGateMarginShortfall, counterGateFeasibilityShortfall, counterGateDeclaredUnavailable, counterGateTrueShortfall),
+	mutantSpec(modelGateAdmission, armGateDisableGate, counterGateDisabledOverride, counterGateStaleMeasured, counterGateFutureMeasured, counterGateMissingMeasured, counterGateMarginShortfall, counterGateTrueShortfall),
+	mutantSpec(modelGateAdmission, armGateDeclaredFallback, counterGateDeclaredUnavailable),
 	contractSpec(modelIdentityRecovery),
 	mutantSpec(modelIdentityRecovery, armIdentityReinterpretation, counterIdentityReinterpretation),
 	mutantSpec(modelIdentityRecovery, armIdentityTerminalResurrect, counterIdentityTerminalResurrect),
@@ -151,6 +184,15 @@ var armSpecs = []ArmSpec{
 	mutantSpec(modelEvidenceBinding, armEvidenceInvalidTimestamp, counterEvidenceInvalidTimestamp),
 	mutantSpec(modelEvidenceBinding, armEvidenceDoubleReturn, counterEvidenceDoubleReturn),
 	mutantSpec(modelEvidenceBinding, armEvidenceTerminalResurrect, counterEvidenceTerminalResurrect),
+	contractSpec(modelClosedLoop),
+	mutantSpec(modelClosedLoop, armClosedLoopObserverAnnotationsOnly, counterClosedLoopObserverAnnotationLoss),
+	mutantSpec(modelClosedLoop, armClosedLoopAnnotationConflict, counterClosedLoopAnnotationConflict),
+	mutantSpec(modelClosedLoop, armClosedLoopEvidenceOrdering, counterClosedLoopEvidenceOrdering),
+	mutantSpec(modelClosedLoop, armClosedLoopEvidenceFreshness, counterClosedLoopEvidenceFreshness),
+	mutantSpec(modelClosedLoop, armClosedLoopStrictPathBypass, counterClosedLoopStrictPathBypass),
+	mutantSpec(modelClosedLoop, armClosedLoopPreemptBypass, counterClosedLoopPreemptBypass),
+	mutantSpec(modelClosedLoop, armClosedLoopCapacityDoubleReturn, counterClosedLoopCapacityDoubleReturn),
+	mutantSpec(modelClosedLoop, armClosedLoopCapacityEarlyReturn, counterClosedLoopCapacityEarlyReturn),
 }
 
 // Result is one explored model/arm row. Detail counters diagnose subsets of
@@ -201,6 +243,8 @@ func modelMainCounter(model string) (string, bool) {
 		return counterIdentityViolation, true
 	case modelEvidenceBinding:
 		return counterEvidenceViolation, true
+	case modelClosedLoop:
+		return counterClosedLoopViolation, true
 	default:
 		return "", false
 	}
@@ -289,8 +333,10 @@ func validateArmSpecs() error {
 			if !knownCounter(counter) {
 				return fmt.Errorf("%s expects unknown counter %q", key, counter)
 			}
-			if counter == counterGateUnsafeAdmit || counter == counterIdentityViolation || counter == counterEvidenceViolation {
-				return fmt.Errorf("%s expects main counter %q; name a detail counter", key, counter)
+			for _, mainName := range mainCounterNames {
+				if counter == mainName {
+					return fmt.Errorf("%s expects main counter %q; name a detail counter", key, counter)
+				}
 			}
 		}
 	}
@@ -328,6 +374,8 @@ func runArm(spec ArmSpec, limits searchLimits) (Result, error) {
 		err = runIdentityArm(spec.Arm, limits, &result)
 	case modelEvidenceBinding:
 		err = runEvidenceArm(spec.Arm, limits, &result)
+	case modelClosedLoop:
+		err = runClosedLoopArm(spec.Arm, limits, &result)
 	default:
 		return Result{}, fmt.Errorf("unknown model %q", spec.Model)
 	}
@@ -414,9 +462,20 @@ func validateCriteria(results []Result, limits searchLimits) error {
 			return fmt.Errorf("%s/%s expected main counter %s > 0, got %d",
 				spec.Model, spec.Arm, mainName, result.Counters[mainName])
 		}
+		allowedDetails := make(map[string]bool, len(spec.ExpectedCounters))
 		for _, counter := range spec.ExpectedCounters {
+			allowedDetails[counter] = true
 			if result.Counters[counter] <= 0 {
 				return fmt.Errorf("%s/%s expected %s > 0, got %d",
+					spec.Model, spec.Arm, counter, result.Counters[counter])
+			}
+		}
+		for _, counter := range counterNames {
+			if counter == mainName || allowedDetails[counter] {
+				continue
+			}
+			if result.Counters[counter] != 0 {
+				return fmt.Errorf("%s/%s has unexpected nonzero counter %s = %d",
 					spec.Model, spec.Arm, counter, result.Counters[counter])
 			}
 		}

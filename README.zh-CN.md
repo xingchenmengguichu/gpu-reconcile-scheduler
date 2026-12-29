@@ -9,15 +9,18 @@
 
 [English](README.md)
 
-> **当前范围（2026-12-29）：** 论文核心只有“绑定前实测门 + 带证据的终态租约”，
+> **当前范围（2026-12-30）：** 论文核心只有“绑定前实测门 + 带证据的终态租约”，
 > 范围限定在单节点单 GPU。active CLI 路径强制使用新鲜实测遥测，且活跃租约只有在
 > Pod 消失与设备释放证据齐备后才进入终态；活跃租约不会被定时回收。后面描述的公平性、
 > 预约、控制面、DRA 和发布能力均为冻结历史记录，不属于当前主张。当前契约见
-> [形式化契约](docs/architecture/formal-contract.md) 的 C1-C3 与 [项目范围](docs/scope.md)。
-> claim-grade 单节点失败实验尚未运行：首次 collect 在 Windows/WDDM 上是平台性负结果，
-> 页写入 canary 在 Windows/WDDM 与 WSL2 上同样失败，真实显存不足导致启动失败尚未被证实。
-> 一次 WSL2 平台受限功能验证跑通了 k3s smoke 与 lease-only 流程，结果归档在
-> `experiments/single-node/platform-limited/`；它只验证管线，不代表防 OOM 实证。
+> [形式化契约](docs/architecture/formal-contract.md) 的 C1-C3、[项目范围](docs/scope.md)
+> 与其中的[证据矩阵](docs/scope.md#evidence-boundary)。确定性合成 active-loop 实验与 kind
+> 闭环冒烟只验证功能接线。claim-grade 单节点失败实验尚未运行：首次 collect 在 Windows/WDDM
+> 上是平台性负结果，页写入 canary 在 Windows/WDDM 与 WSL2 上同样失败，真实显存不足导致
+> 启动失败尚未被证实。一次 WSL2 平台受限功能验证跑通了 k3s smoke 与 lease-only 流程，
+> 结果归档在 `experiments/single-node/platform-limited/`（`claim_grade=false`；其 preflight
+> 与 k3s smoke 原始日志未归档，因此这些阶段无法独立审计）；它只验证管线，不代表防 OOM
+> 实证。原生 Linux 闭环部署阶段已预注册，但由 owner 门控且尚未运行。
 
 Kubernetes 按声明请求调度 GPU。卡上可能已有请求看不见的显存和算力占用。声明能过的 Pod，启动时仍可能失败；敏感任务可能落在吵闹邻居旁边；容量可能被一条没有终态的占用记录占着。
 
@@ -50,10 +53,15 @@ Pod 等待。占用释放后，同一个 Pod 被接纳。闭环的其余部分�
 评分不能覆盖硬约束。缺失、陈旧或在未来的实测样本只能拒绝、不能猜；评分与可行性的硬约束有回归测试。
 
 标准 HTTP extender 只执行实测门和评分；active 路径拒绝 `-reconcile-enabled=false` 和
-`-max-age <= 0`。可选的 ADR 0027 单节点闭环模式增加了只读租约读取、带
-`-require-lease` 的 live-lease 叠加、scheduling-gate controller，以及使用独立
-`evidence_observer` 凭据的 observer。确定性合成功能实验见
-[experiments/active-loop](experiments/active-loop/README.md)，它不是 OOM 证据。
+`-max-age <= 0`。可选的 ADR 0027 与
+[ADR 0028](docs/adr/0028-closed-loop-evidence-and-recovery.md) 单节点闭环模式增加了只读
+租约读取、带 `-require-lease` 的 live-lease 叠加、scheduling-gate controller，以及使用独立
+`evidence_observer` 凭据的 observer；ADR 0028 增加有序终态证据、observer 恢复、统一严格路径
+与 gate-controller 前置条件。确定性合成功能实验见
+[experiments/active-loop](experiments/active-loop/README.md)，kind 功能冒烟见
+`test/e2e/active-loop/README.md`，二者都不是 OOM 或
+claim-grade 证据。原生 Linux 闭环部署阶段预注册在
+[experiments/single-node/README.md](experiments/single-node/README.md)，但由 owner 门控且尚未运行。
 单写者 `serve` 准入服务持久化 journal 租约，并且只在 Pod 消失加设备释放证据齐备后
 释放活跃租约；它不会定时回收活跃租约。默认 extender 本身不创建租约，也不消费账本。
 参考仿真器和 exporter 仍然承载冻结历史的租约/回收/账本演示。
@@ -165,7 +173,7 @@ demo 使用小的确定性输入。它不复现早期研究归档里的更大受
 
 1. **绑定前实测门，而非监控指标。** 样本缺失、陈旧或在未来，或实测空闲低于请求加余量时，绑定前直接拒绝这张卡；评分不能越过硬约束。active `extender` 路径拒绝禁用门和非正 max age；active 门读取实测通道，feasibility 检查声明通道；未配置 allocator 声明视图时 gap 结构性为零。声明新鲜度与跨通道信任检查是冻结历史扩展。（`pkg/reconcile`、`pkg/feasibility`、`pkg/extender`、`pkg/admission`）
 2. **占用是带证据终态的契约。** 每次绑定或预约创建五态租约，携带不可变 allocation/claim/Pod 身份。active 路径下活跃租约只有在 Pod 消失与设备释放证据齐备后才终止，容量只归还一次，终态吸收且活跃租约永不被定时回收。active `serve` 路径强制终态证据；旧兼容入口是冻结历史。预约窗口、hold-safe 规划、严格 hard end、两阶段抢占、精确设备 DRA 与隔离均为冻结历史扩展。（`pkg/lease`、`pkg/execute`、`pkg/admission`）
-3. **可复现的 active 证据边界。** active 贡献是门控与带证据占用契约在同一参考实现里的闭合，并配以证明草图与明确的证明/真实环境边界；不声称机器证明、生产调度器、DRA/MIG 系统、HA 部署或集群级测量。active 证据是确定性核心测试、参考仿真以及预注册单节点实验协议和首次 collect 运行；见 [单节点结果](experiments/single-node/RESULTS.md) 与 [形式化契约](docs/architecture/formal-contract.md)。首次 collect 在 WDDM 上未观察到实际分配失败，因此门的实际效果仍是平台性负结果。此后的页写入探针在 Windows/WDDM 与 WSL2 上仍然超额承诺内存并失败于平台有效性门，因此 claim-grade 失败实验需要原生 Linux 单 GPU 主机；集群阶段尚未运行。
+3. **可复现的 active 证据边界。** active 贡献是门控与带证据占用契约在同一参考实现里的闭合，并配以证明草图与明确的证明/真实环境边界；不声称机器证明、生产调度器、DRA/MIG 系统、HA 部署或集群级测量。[范围矩阵](docs/scope.md#evidence-boundary) 区分确定性核心/模型检查、确定性合成 active-loop、kind 功能接线、WSL2 平台受限检查（`claim_grade=false`）与原生 Linux owner 门控证据。active 实证证据是预注册单节点协议及其已登记的原生 Linux 运行；见 [单节点结果](experiments/single-node/RESULTS.md) 与 [形式化契约](docs/architecture/formal-contract.md)。确定性 active-loop 实验与 kind 冒烟只验证接线。首次 collect 在 WDDM 上未观察到实际分配失败，因此门的实际效果仍是平台性负结果。此后的页写入探针在 Windows/WDDM 与 WSL2 上仍然超额承诺内存并失败于平台有效性门，因此 claim-grade 失败实验需要原生 Linux 单 GPU 主机；集群阶段与原生闭环部署阶段均未运行。
 
 冻结历史证据页与有界模型仅作为记录保留，不是 active 主张或 required CI 范围：
 [contract-model.md](evidence/contract-model.md)、[contract-model-v2.md](evidence/contract-model-v2.md)、[gap-sweep.md](evidence/gap-sweep.md)、[recovery-comparison.md](evidence/recovery-comparison.md)、[gate-sensitivity.md](evidence/gate-sensitivity.md)、[reservation-ablation.md](evidence/reservation-ablation.md)、[binding-freshness.md](evidence/binding-freshness.md)、[lifecycle-evidence.md](evidence/lifecycle-evidence.md)、[hold-safe.md](evidence/hold-safe.md)、[deadline-queue.md](evidence/deadline-queue.md)、[telemetry-queue.md](evidence/telemetry-queue.md)、[duration-fairness.md](evidence/duration-fairness.md)、[integrated-stress.md](evidence/integrated-stress.md)、[contract-model-v3.md](evidence/contract-model-v3.md)、[lease-identity.md](evidence/lease-identity.md)、[slice-accounting.md](evidence/slice-accounting.md)、[strict-hard-end.md](evidence/strict-hard-end.md) 与 [controller-progress.md](evidence/controller-progress.md)。

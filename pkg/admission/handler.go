@@ -83,6 +83,10 @@ type Config struct {
 	// Pending leases keep legacy behavior and default false preserves legacy
 	// active completion/abort behavior.
 	RequireTerminalEvidence bool
+	// EvidenceMaxAgeMillis bounds how old device_released_at_millis may be at a
+	// terminal transition. Active handlers require a positive value; zero
+	// disables the age check only on the legacy handler.
+	EvidenceMaxAgeMillis int64
 	// Cards is the authoritative card source for admission decisions. It is
 	// required unless AllowRequestCards is explicitly enabled for trusted
 	// development callers.
@@ -151,6 +155,7 @@ type Handler struct {
 	requireFreshActivation  bool
 	requireActivationWindow bool
 	requireTerminalEvidence bool
+	evidenceMaxAgeMillis    int64
 	active                  bool
 	token                   string
 	callers                 []Caller
@@ -255,17 +260,20 @@ type StatusResponse struct {
 }
 
 // LiveLeaseView is the minimized lease summary returned by GET /live-leases.
-// It intentionally omits pod name, tenant, caller, request id, and terminal
-// lifecycle fields so another adapter replica can hydrate capacity visibility
-// without disclosing lease ownership or history. PodUID is included when bound
-// so a lease-aware extender can match a live lease to the scheduled Pod.
+// It carries the identity fields needed for capacity hydration and observer
+// recovery (pod_id, bound pod_uid, pod_bound_millis, claim_uid, device and
+// source metadata) while omitting tenant, caller, request id, and terminal
+// lifecycle history.
 type LiveLeaseView struct {
 	ID               string `json:"id"`
+	PodID            string `json:"pod_id,omitempty"`
 	PodUID           string `json:"pod_uid,omitempty"`
+	PodBoundMillis   int64  `json:"pod_bound_millis,omitempty"`
 	Node             string `json:"node"`
 	CardID           string `json:"card_id"`
 	DeviceID         string `json:"device_id,omitempty"`
 	PartitionID      string `json:"partition_id,omitempty"`
+	ClaimUID         string `json:"claim_uid,omitempty"`
 	Source           string `json:"source,omitempty"`
 	State            string `json:"state"`
 	StartMillis      int64  `json:"start_millis"`
@@ -351,6 +359,9 @@ func ValidateActiveConfig(cfg Config) error {
 	if err := ValidateActiveCallers(cfg.Callers); err != nil {
 		return err
 	}
+	if cfg.EvidenceMaxAgeMillis <= 0 {
+		return fmt.Errorf("admission: active contract requires EvidenceMaxAgeMillis > 0")
+	}
 	return nil
 }
 
@@ -411,6 +422,9 @@ func newHandler(cfg Config) (*Handler, error) {
 	if cfg.Gate.DeclaredMaxAgeMillis < 0 {
 		return nil, fmt.Errorf("admission: declared max age must be >= 0")
 	}
+	if cfg.EvidenceMaxAgeMillis < 0 {
+		return nil, fmt.Errorf("admission: evidence max age must be >= 0")
+	}
 	if cfg.Gate.Disabled && (cfg.RequireFreshness || cfg.RequireFreshActivation || cfg.RequireActivationWindow || cfg.Gate.RequireSliceAccounting) {
 		return nil, fmt.Errorf("admission: Gate.Disabled cannot be combined with RequireFreshness, RequireFreshActivation, RequireActivationWindow, or RequireSliceAccounting")
 	}
@@ -448,6 +462,13 @@ func newHandler(cfg Config) (*Handler, error) {
 	if cfg.Now == nil {
 		cfg.Now = func() int64 { return time.Now().UnixMilli() }
 	}
+	if cfg.EvidenceMaxAgeMillis > 0 {
+		if configurer, ok := cfg.Store.(interface{ SetEvidenceMaxAgeMillis(int64) error }); ok {
+			if err := configurer.SetEvidenceMaxAgeMillis(cfg.EvidenceMaxAgeMillis); err != nil {
+				return nil, fmt.Errorf("admission: evidence max age: %w", err)
+			}
+		}
+	}
 	registry := cfg.Registry
 	if registry == nil {
 		registry = metrics.New()
@@ -472,6 +493,7 @@ func newHandler(cfg Config) (*Handler, error) {
 		requireFreshActivation:  cfg.RequireFreshActivation,
 		requireActivationWindow: cfg.RequireActivationWindow,
 		requireTerminalEvidence: cfg.RequireTerminalEvidence,
+		evidenceMaxAgeMillis:    cfg.EvidenceMaxAgeMillis,
 		active:                  false,
 		token:                   cfg.Token,
 		callers:                 append([]Caller(nil), cfg.Callers...),
@@ -1364,6 +1386,9 @@ func (h *Handler) transition(w http.ResponseWriter, r *http.Request, method stri
 	if h.requireTerminalEvidence && (method == "complete" || method == "abort") {
 		opts.RequireEvidence = true
 	}
+	if h.evidenceMaxAgeMillis > 0 && (method == "complete" || method == "abort") {
+		opts.EvidenceMaxAgeMillis = h.evidenceMaxAgeMillis
+	}
 	var activationCheck lease.ActivationCheckAt
 	if method == "activate" && h.requireFreshActivation {
 		activationCheck = func(current model.Lease, leases []model.Lease, commitNow int64) error {
@@ -1466,13 +1491,24 @@ func (h *Handler) liveLeases(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	snap, err := h.store.Snapshot()
-	if err != nil {
-		h.writeLeaseError(w, "live-leases", err)
-		return
+	var leases []model.Lease
+	if liveStore, ok := h.store.(LiveLeaseStore); ok {
+		loaded, err := liveStore.LiveLeases()
+		if err != nil {
+			h.writeLeaseError(w, "live-leases", err)
+			return
+		}
+		leases = loaded
+	} else {
+		snap, err := h.store.Snapshot()
+		if err != nil {
+			h.writeLeaseError(w, "live-leases", err)
+			return
+		}
+		leases = snap.Leases
 	}
-	views := make([]LiveLeaseView, 0, len(snap.Leases))
-	for _, l := range snap.Leases {
+	views := make([]LiveLeaseView, 0, len(leases))
+	for _, l := range leases {
 		if l.State != model.LeasePending && l.State != model.LeaseActive {
 			continue
 		}
@@ -1481,11 +1517,14 @@ func (h *Handler) liveLeases(w http.ResponseWriter, r *http.Request) {
 		}
 		views = append(views, LiveLeaseView{
 			ID:               l.ID,
+			PodID:            l.PodID,
 			PodUID:           l.PodUID,
+			PodBoundMillis:   l.PodBoundMillis,
 			Node:             l.Placement.Node,
 			CardID:           l.Placement.CardID,
 			DeviceID:         l.DeviceID,
 			PartitionID:      l.PartitionID,
+			ClaimUID:         l.ClaimUID,
 			Source:           l.Source,
 			State:            string(l.State),
 			StartMillis:      l.StartMillis,

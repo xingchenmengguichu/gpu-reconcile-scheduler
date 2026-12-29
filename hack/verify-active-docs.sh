@@ -20,10 +20,60 @@ for file in \
   docs/scope.md \
   docs/architecture/first-principles.md \
   docs/architecture/formal-contract.md \
+  docs/adr/0028-closed-loop-evidence-and-recovery.md \
   experiments/single-node/README.md \
-  experiments/single-node/RESULTS.md; do
+  experiments/single-node/RESULTS.md \
+  experiments/active-loop/README.md \
+  experiments/active-loop/active-loop.csv \
+  experiments/active-loop/summary.txt \
+  test/e2e/active-loop/README.md; do
   [[ -f "$file" ]] || fail "missing required active document: $file"
 done
+
+grep -Fq '(0028-closed-loop-evidence-and-recovery.md)' docs/adr/README.md ||
+  fail "docs/adr/README.md does not link ADR 0028"
+grep -Fq 'docs/adr/0028-closed-loop-evidence-and-recovery.md' mkdocs.yml ||
+  fail "mkdocs.yml does not include ADR 0028"
+
+for file in experiments/active-loop/README.md test/e2e/active-loop/README.md; do
+  grep -Fq 'synthetic functional evidence' "$file" ||
+    fail "$file does not state the synthetic functional evidence boundary"
+  grep -Fq 'not claim-grade' "$file" ||
+    fail "$file does not state the not claim-grade evidence boundary"
+done
+
+summary=experiments/active-loop/summary.txt
+for entry in \
+  'runner=experiments/active-loop' \
+  'evidence_class=synthetic_functional' \
+  'claim_grade=false' \
+  'failures=0' \
+  'criteria=pass'; do
+  grep -Fqx -- "$entry" "$summary" ||
+    fail "$summary is missing pinned active-loop line: $entry"
+done
+summary_rows="$(sed -n 's/^rows=//p' "$summary" | head -n 1 | tr -d '\r')"
+csv_rows="$(( $(wc -l < experiments/active-loop/active-loop.csv) - 1 ))"
+[[ "$summary_rows" =~ ^[0-9]+$ && "$csv_rows" == "$summary_rows" ]] ||
+  fail "active-loop.csv row count $csv_rows does not match summary rows '${summary_rows}'"
+expected_csv_hash="$(sed -n 's/^csv_sha256=//p' "$summary" | head -n 1 | tr -d '\r')"
+if command -v sha256sum >/dev/null 2>&1; then
+  actual_csv_hash="$(sha256sum experiments/active-loop/active-loop.csv | awk '{print $1}')"
+elif command -v shasum >/dev/null 2>&1; then
+  actual_csv_hash="$(shasum -a 256 experiments/active-loop/active-loop.csv | awk '{print $1}')"
+else
+  fail "no sha256sum or shasum available to verify active-loop artifacts"
+  actual_csv_hash=""
+fi
+if [[ -n "$actual_csv_hash" && "$actual_csv_hash" != "$expected_csv_hash" ]]; then
+  fail "active-loop.csv sha256 $actual_csv_hash does not match summary csv_sha256 $expected_csv_hash"
+fi
+if [[ -n "$actual_csv_hash" ]]; then
+  grep -Fq -- "$actual_csv_hash" experiments/active-loop/README.md ||
+    fail "experiments/active-loop/README.md does not pin the active-loop.csv hash $actual_csv_hash"
+fi
+grep -Fq 'scenario,arm,trial,evidence_class,metric,observed,expected,pass' experiments/active-loop/active-loop.csv ||
+  fail "active-loop.csv is missing the pinned result header"
 
 for file in README.md README.zh-CN.md; do
   grep -Fq 'docs/scope.md' "$file" || fail "$file does not link to docs/scope.md"

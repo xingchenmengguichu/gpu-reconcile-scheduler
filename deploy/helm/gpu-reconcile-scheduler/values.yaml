@@ -230,6 +230,9 @@ admission:
   # callers must send PodGone and DeviceReleased evidence; pending leases keep
   # legacy behavior.
   requireTerminalEvidence: false
+  # Maximum age of terminal release evidence accepted by /complete and /abort
+  # on the active admission path (-evidence-max-age). Must be positive.
+  evidenceMaxAge: 30s
   # Opt-in measured-slice fail-closed check in the reconciliation gate.
   requireSliceAccounting: false
   # Optional card form policy: "legacy" or "strict". Empty omits -form-policy
@@ -490,6 +493,16 @@ leaseController:
   admissionTokenEnv: ""
   admissionExistingSecret: ""
   admissionTokenKey: token
+  # Observer role reads active and bound-pending leases from GET /live-leases
+  # with a separate read-only credential. leaseReadURL defaults to admissionURL
+  # when empty. leaseReadExistingSecret is required for role=observer and holds
+  # the read-only token under leaseReadTokenKey. leaseReadCA is an optional
+  # PEM bundle path mounted through extraVolumes/extraVolumeMounts.
+  leaseReadURL: ""
+  leaseReadTokenEnv: ADMISSION_READ_TOKEN
+  leaseReadExistingSecret: ""
+  leaseReadTokenKey: read-token
+  leaseReadCA: ""
   namespace: ""
   interval: 5s
   resync: 30s

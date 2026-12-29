@@ -22,6 +22,8 @@ from collections import Counter
 from pathlib import Path, PurePosixPath
 from typing import Any, Dict, Iterable, List, Mapping, Optional, Sequence, Tuple
 
+import single_node as protocol
+
 
 DEFAULT_RESULTS_DIR = Path(
     "experiments/single-node/results/collect-2026-12-28"
@@ -1433,6 +1435,157 @@ def validate_lease(
         "lease criteria failed: %s" % ", ".join(failed),
     )
     validate_platform_validity_flags(summary, "lease summary")
+    return {
+        "summary": recomputed,
+        "metadata": dict(metadata),
+        "raw_rows": list(raw_rows),
+        "provenance": provenance,
+    }
+
+
+def load_closed_loop_trials(path: Path) -> List[Dict[str, str]]:
+    return load_csv_rows(
+        path, protocol.CLOSED_LOOP_COLUMNS, "closed-loop trial CSV"
+    )
+
+
+def validate_closed_loop_handoff(directory: Path) -> Dict[str, Any]:
+    """Validate a native closed-loop deployment run before manual handoff."""
+    require(
+        directory.is_dir(),
+        "closed-loop directory does not exist: %s" % directory,
+    )
+    metadata = load_json(directory / "metadata.json")
+    require(
+        metadata.get("schema") == protocol.CLOSED_LOOP_METADATA_SCHEMA,
+        "unexpected closed-loop metadata schema: %r" % metadata.get("schema"),
+    )
+    require(
+        metadata.get("kind") == "closed-loop",
+        "closed-loop metadata kind is not closed-loop: %r" % metadata.get("kind"),
+    )
+    require(
+        metadata.get("mode") == protocol.CLOSED_LOOP_MODE,
+        "closed-loop metadata mode is not %s" % protocol.CLOSED_LOOP_MODE,
+    )
+    require(
+        metadata.get("platform_class") == "native-linux",
+        "closed-loop handoff requires platform_class native-linux, found %r"
+        % metadata.get("platform_class"),
+    )
+    require(
+        metadata.get("evidence_scope") == "native-linux",
+        "closed-loop handoff requires evidence_scope native-linux, found %r"
+        % metadata.get("evidence_scope"),
+    )
+    require(
+        metadata.get("status") == "complete",
+        "closed-loop metadata status is not complete: %r" % metadata.get("status"),
+    )
+    require(
+        parse_bool(metadata.get("claim_grade")),
+        "closed-loop metadata is not claim_grade=true",
+    )
+    validate_platform_validity_flags(metadata, "closed-loop metadata")
+    provenance = validate_provenance(metadata, directory)
+    require(
+        provenance.get("recorded") is True,
+        "closed-loop metadata has no recorded provenance",
+    )
+    require(
+        provenance.get("tracked_tree") == "clean",
+        "closed-loop handoff requires a clean tracked tree, found %r"
+        % provenance.get("tracked_tree"),
+    )
+    grids = metadata.get("grids")
+    closed_grid = grids.get("closed_loop") if isinstance(grids, dict) else None
+    require(
+        isinstance(closed_grid, dict),
+        "closed-loop metadata is missing grids.closed_loop",
+    )
+    expected_grid = {
+        "request_mib": protocol.LEASE_REQUEST_MIB,
+        "margin_mib": protocol.LEASE_MARGIN_MIB,
+        "repeats": protocol.CLOSED_LOOP_REPEATS,
+        "seed": protocol.CLOSED_LOOP_SEED,
+        "max_age": protocol.CLOSED_LOOP_MAX_AGE,
+        "telemetry_interval_ms": protocol.CLOSED_LOOP_TELEMETRY_INTERVAL_MS,
+        "baseline_samples": protocol.CLOSED_LOOP_BASELINE_SAMPLES,
+        "baseline_drift_tolerance_mib": protocol.CLOSED_LOOP_BASELINE_DRIFT_TOLERANCE_MIB,
+    }
+    for key, expected in expected_grid.items():
+        require(
+            closed_grid.get(key) == expected,
+            "closed-loop grid %s is %r, expected %r"
+            % (key, closed_grid.get(key), expected),
+        )
+    timer_arm = metadata.get("timer_arm")
+    require(
+        isinstance(timer_arm, dict) and timer_arm.get("paired") is False,
+        "closed-loop metadata must record the timer-arm asymmetry as unpaired",
+    )
+    baseline = metadata.get("baseline")
+    require(
+        isinstance(baseline, dict)
+        and parse_bool(baseline.get("stable"))
+        and parse_int_value(baseline.get("drift_mib"), 0)
+        <= protocol.CLOSED_LOOP_BASELINE_DRIFT_TOLERANCE_MIB,
+        "closed-loop baseline is missing or not stable within tolerance",
+    )
+    raw_rows = load_closed_loop_trials(directory / "closed_loop_trials.csv")
+    require(bool(raw_rows), "closed-loop trial rows are empty")
+    require(
+        list(raw_rows[0].keys()) == list(protocol.CLOSED_LOOP_COLUMNS),
+        "closed-loop CSV columns differ from the pre-registered schema",
+    )
+    arms = {str(row.get("arm", "")) for row in raw_rows}
+    require(
+        arms == {protocol.CLOSED_LOOP_ARM},
+        "closed-loop trial rows contain an unknown arm: %s"
+        % ", ".join(sorted(arms)),
+    )
+    expected_order = {
+        (protocol.CLOSED_LOOP_ARM, item["repeat"], item["order"])
+        for item in protocol.build_closed_loop_order()
+    }
+    observed_order = {
+        (
+            str(row.get("arm", "")),
+            parse_int_value(row.get("repeat"), -1),
+            parse_int_value(row.get("order"), -1),
+        )
+        for row in raw_rows
+    }
+    require(
+        len(raw_rows) == len(expected_order) and observed_order == expected_order,
+        "closed-loop trial rows do not match the pre-registered repeats and order",
+    )
+    summary = load_json(directory / "closed_loop_summary.json")
+    recomputed = protocol.summarize_closed_loop(raw_rows)
+    require(
+        summary.get("schema") == protocol.CLOSED_LOOP_SUMMARY_SCHEMA,
+        "unexpected closed-loop summary schema: %r" % summary.get("schema"),
+    )
+    for key in ("schema", "validity", "criteria"):
+        require(key in summary, "closed-loop summary is missing %s" % key)
+        require(
+            summary[key] == recomputed[key],
+            "closed-loop summary %s differs from raw recomputation" % key,
+        )
+    require(bool(recomputed["criteria"]), "closed-loop summary has no criteria")
+    failed = [
+        str(item.get("name"))
+        for item in recomputed["criteria"]
+        if not parse_bool(item.get("holds"))
+    ]
+    require(
+        not failed,
+        "closed-loop criteria failed: %s" % ", ".join(failed),
+    )
+    require(
+        recomputed["validity"].get("harness_lease_mutation_requests") == 0,
+        "closed-loop run recorded harness lease mutation requests",
+    )
     return {
         "summary": recomputed,
         "metadata": dict(metadata),
@@ -4215,6 +4368,14 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="cluster results directory with lease summary and trials",
     )
     parser.add_argument(
+        "--closed-loop-dir",
+        "--closed-loop-handoff",
+        dest="closed_loop_dir",
+        type=Path,
+        default=None,
+        help="validate a native closed-loop deployment run directory and exit",
+    )
+    parser.add_argument(
         "--paper",
         type=Path,
         default=DEFAULT_PAPER,
@@ -4232,6 +4393,23 @@ def main(argv: Sequence[str] | None = None) -> int:
         help="compare generated content with files on disk and exit nonzero on drift",
     )
     args = parser.parse_args(argv)
+
+    if args.closed_loop_dir is not None:
+        try:
+            closed = validate_closed_loop_handoff(
+                resolve_path(args.closed_loop_dir, root)
+            )
+        except RenderError as error:
+            print("render_results: error: %s" % error, file=sys.stderr)
+            return 2
+        print(
+            "render_results: closed-loop handoff verified: %d trials, %d criteria"
+            % (
+                closed["summary"]["validity"]["trials"],
+                len(closed["summary"]["criteria"]),
+            )
+        )
+        return 0
 
     output_dir = resolve_path(args.output_dir, root)
     paper_path = resolve_path(args.paper, root)

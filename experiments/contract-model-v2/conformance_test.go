@@ -685,12 +685,14 @@ func TestConformanceStrictOptInAPIs(t *testing.T) {
 		t.Fatalf("strict complete with empty evidence err = %v, want ErrTerminalEvidenceRequired", err)
 	}
 	if _, err := store.CompleteWithEvidence(active.ID, 2000, lease.TerminalEvidence{
-		PodGone: true, DeviceReleased: true, ObservedAtMillis: 999,
+		PodGone: true, DeviceReleased: true,
+		ObservedAtMillis: 999, PodGoneAtMillis: 999, DeviceReleasedAtMillis: 999,
 	}); !errors.Is(err, lease.ErrInvalidTerminalEvidence) {
 		t.Fatalf("strict complete with pre-start evidence err = %v, want ErrInvalidTerminalEvidence", err)
 	}
 	if _, err := store.CompleteWithEvidence(active.ID, 2000, lease.TerminalEvidence{
-		PodGone: true, DeviceReleased: true, ObservedAtMillis: 1500,
+		PodGone: true, DeviceReleased: true,
+		ObservedAtMillis: 1500, PodGoneAtMillis: 1400, DeviceReleasedAtMillis: 1500,
 	}); err != nil {
 		t.Fatalf("strict complete with valid evidence: %v", err)
 	}

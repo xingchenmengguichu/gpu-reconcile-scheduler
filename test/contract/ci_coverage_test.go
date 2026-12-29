@@ -105,6 +105,7 @@ func TestBuildJobRunsRequiredActiveAndSingleNodeChecks(t *testing.T) {
 	build := yamlBlockAtHeading(t, workflow, "  build:")
 	for _, want := range []string{
 		"bash hack/verify-active.sh",
+		"bash hack/verify-fuzz.sh",
 		"experiments/single-node/test_single_node.py",
 		"bash experiments/single-node/env/test_preflight.sh",
 		"bash experiments/single-node/env/test_run_native_linux.sh",
@@ -160,6 +161,10 @@ func TestModulesJobRunsRequiredProvenanceAndModuleChecks(t *testing.T) {
 		"go test -tags k8s -race ./...",
 		"working-directory: plugins/dra-driver",
 		"working-directory: backends/etcd",
+		"name: golangci-lint (kube-scheduler plugin)",
+		"--build-tags=k8s --config=../../.golangci.yml",
+		"name: golangci-lint (dra-driver)",
+		"name: golangci-lint (etcd backend)",
 	} {
 		if !strings.Contains(modules, want) {
 			t.Errorf("modules job is missing %q", want)
@@ -172,6 +177,34 @@ func TestModulesJobRunsRequiredProvenanceAndModuleChecks(t *testing.T) {
 		if !strings.Contains(modules, module) {
 			t.Errorf("modules job does not set up module %s", module)
 		}
+	}
+	if got := strings.Count(modules, "golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6"); got < 3 {
+		t.Errorf("modules job has %d pinned golangci-lint action steps, want at least 3", got)
+	}
+	if count := strings.Count(modules, "working-directory:"); count < 3 {
+		t.Errorf("modules job has %d golangci-lint working-directory settings, want at least 3", count)
+	}
+}
+
+func TestGuardsJobRunsRequiredActionPinAndDocsChecks(t *testing.T) {
+	workflow := readFixtureFile(t, ciWorkflowFixture)
+	guards := yamlBlockAtHeading(t, workflow, "  guards:")
+	for _, want := range []string{
+		"bash hack/verify-naming.sh",
+		"bash hack/verify-sensitive.sh",
+		"bash hack/verify-active-docs.sh",
+		"bash hack/verify-action-pins.sh --self-test",
+		"bash hack/verify-action-pins.sh",
+		"actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0",
+		"pip install mkdocs-material pyyaml",
+		"bash hack/build-docs.sh --strict",
+	} {
+		if !strings.Contains(guards, want) {
+			t.Errorf("guards job is missing required step snippet %q", want)
+		}
+	}
+	if strings.Contains(guards, "continue-on-error") {
+		t.Error("guards job must not allow required checks to pass on error")
 	}
 }
 

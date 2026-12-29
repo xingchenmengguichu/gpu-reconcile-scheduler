@@ -19,6 +19,10 @@ var ErrInvalidTerminalEvidence = errors.New("lease: invalid terminal evidence")
 // non-empty Pod UID, such as creating or activating an active lease.
 var ErrPodUIDRequired = errors.New("lease: pod_uid is required")
 
+// DefaultEvidenceMaxAgeMillis is the default maximum age of a device-release
+// observation at a terminal transition on the active contract.
+const DefaultEvidenceMaxAgeMillis int64 = 30_000
+
 // TerminalEvidence is the structured proof required before an active occupancy
 // may become terminal when evidence enforcement is enabled. PodGone means the
 // workload pod is terminated or deleted. DeviceReleased means the device or
@@ -26,18 +30,23 @@ var ErrPodUIDRequired = errors.New("lease: pod_uid is required")
 // observation time of the evidence; zero passes structural Validate but is
 // rejected when active release evidence is recorded or persisted.
 type TerminalEvidence struct {
-	PodGone          bool   `json:"pod_gone"`
-	DeviceReleased   bool   `json:"device_released"`
-	ObservedAtMillis int64  `json:"observed_at_millis,omitempty"`
-	LeaseID          string `json:"lease_id,omitempty"`
-	PodUID           string `json:"pod_uid,omitempty"`
-	CardID           string `json:"card_id,omitempty"`
-	Node             string `json:"node,omitempty"`
-	DeviceID         string `json:"device_id,omitempty"`
-	PartitionID      string `json:"partition_id,omitempty"`
-	ClaimUID         string `json:"claim_uid,omitempty"`
-	ObservedBy       string `json:"observed_by,omitempty"`
-	Reason           string `json:"reason,omitempty"`
+	PodGone          bool  `json:"pod_gone"`
+	DeviceReleased   bool  `json:"device_released"`
+	ObservedAtMillis int64 `json:"observed_at_millis,omitempty"`
+	// PodGoneAtMillis and DeviceReleasedAtMillis order the two release facts
+	// for evidence v2. They are optional on legacy records and required on new
+	// active terminal transitions.
+	PodGoneAtMillis        int64  `json:"pod_gone_at_millis,omitempty"`
+	DeviceReleasedAtMillis int64  `json:"device_released_at_millis,omitempty"`
+	LeaseID                string `json:"lease_id,omitempty"`
+	PodUID                 string `json:"pod_uid,omitempty"`
+	CardID                 string `json:"card_id,omitempty"`
+	Node                   string `json:"node,omitempty"`
+	DeviceID               string `json:"device_id,omitempty"`
+	PartitionID            string `json:"partition_id,omitempty"`
+	ClaimUID               string `json:"claim_uid,omitempty"`
+	ObservedBy             string `json:"observed_by,omitempty"`
+	Reason                 string `json:"reason,omitempty"`
 }
 
 // Complete reports whether both release facts are present.
@@ -45,12 +54,20 @@ func (e TerminalEvidence) Complete() bool {
 	return e.PodGone && e.DeviceReleased
 }
 
-// Validate checks that the timestamp is non-negative and both release facts
+// Validate checks that the timestamps are non-negative and both release facts
 // are present. It returns ErrInvalidTerminalEvidence for a negative timestamp
-// and ErrTerminalEvidenceRequired for missing release facts.
+// and ErrTerminalEvidenceRequired for missing release facts. Ordered v2
+// timestamps are optional here for legacy records and are checked by the
+// transition and restore validators.
 func (e TerminalEvidence) Validate() error {
 	if e.ObservedAtMillis < 0 {
 		return fmt.Errorf("%w: observed_at_millis %d must be >= 0", ErrInvalidTerminalEvidence, e.ObservedAtMillis)
+	}
+	if e.PodGoneAtMillis < 0 {
+		return fmt.Errorf("%w: pod_gone_at_millis %d must be >= 0", ErrInvalidTerminalEvidence, e.PodGoneAtMillis)
+	}
+	if e.DeviceReleasedAtMillis < 0 {
+		return fmt.Errorf("%w: device_released_at_millis %d must be >= 0", ErrInvalidTerminalEvidence, e.DeviceReleasedAtMillis)
 	}
 	if !e.PodGone {
 		return fmt.Errorf("%w: pod_gone is required", ErrTerminalEvidenceRequired)
@@ -149,14 +166,28 @@ func terminalEvidenceLowerBound(l model.Lease) int64 {
 	return lower
 }
 
+// normalizeTransitionEvidence sets observed_at_millis to device_released_at_millis
+// for new v2 writers. Legacy unbound pending payloads are left untouched.
+func normalizeTransitionEvidence(current model.Lease, evidence *TerminalEvidence) {
+	if evidence == nil || !RequiresTerminalEvidence(current) {
+		return
+	}
+	if evidence.PodGoneAtMillis > 0 && evidence.DeviceReleasedAtMillis > 0 {
+		evidence.ObservedAtMillis = evidence.DeviceReleasedAtMillis
+	}
+}
+
 // validateTransitionEvidence validates optional or required evidence for one
-// terminal transition against the current lease lifetime. Evidence supplied for
-// an active or bound pending lease must be complete even when enforcement is
-// optional, carry a nonzero observation timestamp at or after the lease
-// activation/start time, and not be observed after the transition clock. An
-// unbound pending lease never requires evidence; a supplied payload only needs
-// a non-negative, non-future timestamp to preserve legacy behavior.
-func validateTransitionEvidence(current model.Lease, nowMillis int64, evidence *TerminalEvidence, required bool, activePolicy bool) error {
+// terminal transition against the current lease lifetime. New terminal
+// transitions for an active or bound pending lease require ordered v2
+// timestamps: pod_gone_at_millis at or after the lease lower bound,
+// device_released_at_millis at or after pod_gone_at_millis, both at or before
+// the transition clock, and device_released_at_millis no older than the
+// configured maximum evidence age. Missing, partial, v1, or stale evidence is
+// rejected with ErrTerminalEvidenceRequired. An unbound pending lease never
+// requires evidence; a supplied legacy payload only needs a non-negative,
+// non-future timestamp.
+func validateTransitionEvidence(current model.Lease, nowMillis int64, evidence *TerminalEvidence, required bool, activePolicy bool, evidenceMaxAgeMillis int64) error {
 	leaseID := current.ID
 	needsEvidence := RequiresTerminalEvidence(current)
 	if evidence == nil {
@@ -172,6 +203,15 @@ func validateTransitionEvidence(current model.Lease, nowMillis int64, evidence *
 		if !evidence.DeviceReleased {
 			return fmt.Errorf("%w: lease %q requires device_released", ErrTerminalEvidenceRequired, leaseID)
 		}
+		if evidence.PodGoneAtMillis < 0 {
+			return fmt.Errorf("%w: lease %q pod_gone_at_millis %d must be >= 0", ErrInvalidTerminalEvidence, leaseID, evidence.PodGoneAtMillis)
+		}
+		if evidence.DeviceReleasedAtMillis < 0 {
+			return fmt.Errorf("%w: lease %q device_released_at_millis %d must be >= 0", ErrInvalidTerminalEvidence, leaseID, evidence.DeviceReleasedAtMillis)
+		}
+		if evidence.PodGoneAtMillis == 0 || evidence.DeviceReleasedAtMillis == 0 {
+			return fmt.Errorf("%w: lease %q requires nonzero pod_gone_at_millis and device_released_at_millis", ErrTerminalEvidenceRequired, leaseID)
+		}
 	}
 	if err := validateEvidenceIdentity(current, *evidence, activePolicy && needsEvidence); err != nil {
 		return err
@@ -179,26 +219,38 @@ func validateTransitionEvidence(current model.Lease, nowMillis int64, evidence *
 	if evidence.ObservedAtMillis < 0 {
 		return fmt.Errorf("%w: lease %q observed_at_millis %d must be >= 0", ErrInvalidTerminalEvidence, leaseID, evidence.ObservedAtMillis)
 	}
-	if needsEvidence {
-		if evidence.ObservedAtMillis == 0 {
-			return fmt.Errorf("%w: lease %q observed_at_millis must be nonzero", ErrInvalidTerminalEvidence, leaseID)
-		}
-		if lower := terminalEvidenceLowerBound(current); evidence.ObservedAtMillis < lower {
-			return fmt.Errorf("%w: lease %q observed_at_millis %d precedes lease start %d", ErrInvalidTerminalEvidence, leaseID, evidence.ObservedAtMillis, lower)
-		}
-	}
 	if evidence.ObservedAtMillis > nowMillis {
 		return fmt.Errorf("%w: lease %q observed_at_millis %d is after transition time %d", ErrInvalidTerminalEvidence, leaseID, evidence.ObservedAtMillis, nowMillis)
+	}
+	if needsEvidence {
+		lower := terminalEvidenceLowerBound(current)
+		if evidence.PodGoneAtMillis < lower {
+			return fmt.Errorf("%w: lease %q pod_gone_at_millis %d precedes lease start %d", ErrInvalidTerminalEvidence, leaseID, evidence.PodGoneAtMillis, lower)
+		}
+		if evidence.DeviceReleasedAtMillis < evidence.PodGoneAtMillis {
+			return fmt.Errorf("%w: lease %q device_released_at_millis %d precedes pod_gone_at_millis %d", ErrInvalidTerminalEvidence, leaseID, evidence.DeviceReleasedAtMillis, evidence.PodGoneAtMillis)
+		}
+		if evidence.PodGoneAtMillis > nowMillis {
+			return fmt.Errorf("%w: lease %q pod_gone_at_millis %d is after transition time %d", ErrInvalidTerminalEvidence, leaseID, evidence.PodGoneAtMillis, nowMillis)
+		}
+		if evidence.DeviceReleasedAtMillis > nowMillis {
+			return fmt.Errorf("%w: lease %q device_released_at_millis %d is after transition time %d", ErrInvalidTerminalEvidence, leaseID, evidence.DeviceReleasedAtMillis, nowMillis)
+		}
+		if evidenceMaxAgeMillis > 0 && nowMillis-evidence.DeviceReleasedAtMillis > evidenceMaxAgeMillis {
+			return fmt.Errorf("%w: lease %q device_released_at_millis %d is older than evidence max age %d", ErrTerminalEvidenceRequired, leaseID, evidence.DeviceReleasedAtMillis, evidenceMaxAgeMillis)
+		}
+		normalizeTransitionEvidence(current, evidence)
 	}
 	return nil
 }
 
 // validateStoredTerminalEvidence checks evidence loaded from a journal or
 // supplied to Restore. Records must reference a terminal lease, carry both
-// release facts, and be observed inside the terminal lease lifetime: nonzero,
-// at or after the lease activation/start time, and no later than the terminal
-// timestamp. Legacy completed/expired records without evidence are unchanged;
-// any evidence that is present must satisfy these bounds.
+// release facts, and describe observations inside the terminal lease lifetime.
+// Already-persisted legacy records that lack both v2 timestamps remain readable
+// and are validated by the v1 observed_at_millis rules. V2 records must carry
+// both ordered timestamps and keep observed_at_millis consistent when present.
+// Legacy completed/expired records without evidence are unchanged.
 func validateStoredTerminalEvidence(evidence map[string]TerminalEvidence, leases map[string]model.Lease, activePolicy bool) error {
 	for leaseID, record := range evidence {
 		target, ok := leases[leaseID]
@@ -214,14 +266,34 @@ func validateStoredTerminalEvidence(evidence map[string]TerminalEvidence, leases
 		if err := validateEvidenceIdentity(target, record, activePolicy); err != nil {
 			return err
 		}
-		if record.ObservedAtMillis == 0 {
-			return fmt.Errorf("%w: lease %q stored evidence observed_at_millis must be nonzero", ErrInvalidTerminalEvidence, leaseID)
+		lower := terminalEvidenceLowerBound(target)
+		legacy := record.PodGoneAtMillis == 0 && record.DeviceReleasedAtMillis == 0
+		if legacy {
+			if record.ObservedAtMillis == 0 {
+				return fmt.Errorf("%w: lease %q stored evidence observed_at_millis must be nonzero", ErrInvalidTerminalEvidence, leaseID)
+			}
+			if record.ObservedAtMillis < lower {
+				return fmt.Errorf("%w: lease %q evidence observed at %d precedes lease start %d", ErrInvalidTerminalEvidence, leaseID, record.ObservedAtMillis, lower)
+			}
+			if record.ObservedAtMillis > target.EndMillis {
+				return fmt.Errorf("%w: lease %q evidence observed at %d after terminal end %d", ErrInvalidTerminalEvidence, leaseID, record.ObservedAtMillis, target.EndMillis)
+			}
+			continue
 		}
-		if lower := terminalEvidenceLowerBound(target); record.ObservedAtMillis < lower {
-			return fmt.Errorf("%w: lease %q evidence observed at %d precedes lease start %d", ErrInvalidTerminalEvidence, leaseID, record.ObservedAtMillis, lower)
+		if record.PodGoneAtMillis <= 0 || record.DeviceReleasedAtMillis <= 0 {
+			return fmt.Errorf("%w: lease %q stored evidence requires both pod_gone_at_millis and device_released_at_millis", ErrInvalidTerminalEvidence, leaseID)
 		}
-		if record.ObservedAtMillis > target.EndMillis {
-			return fmt.Errorf("%w: lease %q evidence observed at %d after terminal end %d", ErrInvalidTerminalEvidence, leaseID, record.ObservedAtMillis, target.EndMillis)
+		if record.PodGoneAtMillis < lower {
+			return fmt.Errorf("%w: lease %q evidence pod gone at %d precedes lease start %d", ErrInvalidTerminalEvidence, leaseID, record.PodGoneAtMillis, lower)
+		}
+		if record.DeviceReleasedAtMillis < record.PodGoneAtMillis {
+			return fmt.Errorf("%w: lease %q evidence device released at %d precedes pod gone %d", ErrInvalidTerminalEvidence, leaseID, record.DeviceReleasedAtMillis, record.PodGoneAtMillis)
+		}
+		if record.DeviceReleasedAtMillis > target.EndMillis {
+			return fmt.Errorf("%w: lease %q evidence device released at %d after terminal end %d", ErrInvalidTerminalEvidence, leaseID, record.DeviceReleasedAtMillis, target.EndMillis)
+		}
+		if record.ObservedAtMillis != 0 && record.ObservedAtMillis != record.DeviceReleasedAtMillis {
+			return fmt.Errorf("%w: lease %q evidence observed at %d does not match device release %d", ErrInvalidTerminalEvidence, leaseID, record.ObservedAtMillis, record.DeviceReleasedAtMillis)
 		}
 	}
 	return nil

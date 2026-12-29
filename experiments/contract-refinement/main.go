@@ -177,13 +177,17 @@ func runCase(dir, caseID string) (row, error) {
 		if err != nil {
 			return row{}, err
 		}
-		evidence := lease.TerminalEvidence{PodGone: true, DeviceReleased: true, ObservedAtMillis: 1500}
+		evidence := lease.TerminalEvidence{
+			PodGone: true, DeviceReleased: true,
+			ObservedAtMillis: 1500, PodGoneAtMillis: 1400, DeviceReleasedAtMillis: 1500,
+		}
 		opts := lease.TransitionOptions{RequestID: "complete-1", RequireEvidence: true, Evidence: &evidence}
 		if _, _, err := store.CompleteWithOptions(created.ID, 2000, opts); err != nil {
 			return row{}, err
 		}
 		altered := evidence
 		altered.ObservedAtMillis = 1600
+		altered.DeviceReleasedAtMillis = 1600
 		badOpts := opts
 		badOpts.Evidence = &altered
 		_, _, replayErr := store.CompleteWithOptions(created.ID, 2001, badOpts)
@@ -332,7 +336,8 @@ func runCase(dir, caseID string) (row, error) {
 		}
 		_, noEvidenceErr := store.Complete(created.ID, 2000)
 		released, withEvidenceErr := store.CompleteWithEvidence(created.ID, 2000, lease.TerminalEvidence{
-			PodGone: true, DeviceReleased: true, ObservedAtMillis: 1500,
+			PodGone: true, DeviceReleased: true,
+			ObservedAtMillis: 1500, PodGoneAtMillis: 1400, DeviceReleasedAtMillis: 1500,
 		})
 		observed := "unexpected"
 		if errors.Is(noEvidenceErr, lease.ErrTerminalEvidenceRequired) && withEvidenceErr == nil && released.State == model.LeaseReleased {

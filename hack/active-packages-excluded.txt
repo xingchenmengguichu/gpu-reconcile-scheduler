@@ -1,0 +1,79 @@
+# Root Go packages intentionally excluded from the active scope. The contract
+# tests require every root module package to appear in exactly one of
+# hack/active-packages.txt or this file, so a new root package cannot silently
+# skip active verification without an explicit scope decision.
+#
+# Historical experiments and frozen artifact tooling.
+./experiments/admission-load
+./experiments/admission-restart
+./experiments/binding-freshness
+./experiments/comparison-matrix
+./experiments/contract-closure-matrix
+./experiments/contract-model
+./experiments/contract-model-v2
+./experiments/contract-model-v3
+./experiments/contract-model-v4
+./experiments/contract-model-v5
+./experiments/contract-model-v6
+./experiments/contract-model-v7
+./experiments/contract-refinement
+./experiments/contract-refinement-v2
+./experiments/contract-refinement-v3
+./experiments/contract-refinement-v4
+./experiments/controller-progress
+./experiments/deadline-queue
+./experiments/dense-capacity
+./experiments/dense-sensitivity
+./experiments/duration-fairness
+./experiments/eviction-smoke
+./experiments/gap-sweep
+./experiments/gate-sensitivity
+./experiments/hold-safe
+./experiments/integrated-stress
+./experiments/internal/artifactmeta
+./experiments/internal/artifactmeta/cmd/artifactmeta
+./experiments/lease-identity
+./experiments/ledger-wiring
+./experiments/lifecycle-evidence
+./experiments/provider-profile-cdi
+./experiments/recovery-comparison
+./experiments/reservation-ablation
+./experiments/scale-10k
+./experiments/shadow-policy
+./experiments/slice-accounting
+./experiments/slice-accounting-e2e
+./experiments/strict-hard-end
+./experiments/telemetry-noise
+./experiments/telemetry-queue
+./experiments/upstream-comparison
+./experiments/upstream-comparison/cmd/score
+./experiments/upstream-comparison/cmd/validate
+# Frozen policy, batch scheduling, production control-plane, ownership, and
+# device-integration packages.
+./internal/mcp
+./pkg/cardownership
+./pkg/deviceprovider
+./pkg/dra
+./pkg/exporter
+./pkg/flow
+./pkg/gang
+./pkg/ledger
+./pkg/nodemap
+./pkg/notify
+./pkg/partitionlayout
+./pkg/placement
+./pkg/plugin
+./pkg/preempt
+./pkg/replay
+./pkg/reservation
+./pkg/runtimeconfig
+./pkg/scheduling
+./pkg/topology
+./pkg/trust
+# Optional scheduler partition planner.
+./plugins/partition
+# Observability, dashboard, and provenance test packages run separately or in
+# the historical suite.
+./test/dashboards
+./test/observability
+./test/provenance

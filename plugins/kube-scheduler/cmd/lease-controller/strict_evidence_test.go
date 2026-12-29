@@ -38,6 +38,12 @@ func TestRunRequiresRoleSpecificObserverConfiguration(t *testing.T) {
 	}); err == nil || !strings.Contains(err.Error(), "baselines") {
 		t.Fatalf("run observer with negative baseline error=%v, want baseline refusal", err)
 	}
+	if err := run([]string{
+		"-admission-url=http://127.0.0.1:1", "-role=observer",
+		"-device-release-snapshot=/tmp/telemetry.json",
+	}); err == nil || !strings.Contains(err.Error(), "lease-read-url") {
+		t.Fatalf("run observer without lease-read-url error=%v, want read URL refusal", err)
+	}
 }
 
 func TestReconcileOnceStrictEvidenceBlocksUntilIndependentRelease(t *testing.T) {
@@ -112,7 +118,7 @@ func TestReconcileOnceStrictEvidenceBoundPendingRequiresRelease(t *testing.T) {
 	}
 
 	releaseSource := leaseagent.NewStaticDeviceReleaseSource()
-	releaseSource.SetRelease("lease-pending", 150)
+	releaseSource.SetRelease("lease-pending", 1_500)
 	agent.SetDeviceReleaseSource(releaseSource)
 	if err := reconcileOnce(context.Background(), source, client, agent, 2_000, registry); err != nil {
 		t.Fatal(err)
@@ -121,7 +127,8 @@ func TestReconcileOnceStrictEvidenceBoundPendingRequiresRelease(t *testing.T) {
 		t.Fatalf("released bound pending calls = %+v, want abort with evidence", client.calls)
 	}
 	ev := client.calls[0].Evidence
-	if !ev.PodGone || !ev.DeviceReleased || ev.ObservedAtMillis != 150 ||
+	if !ev.PodGone || !ev.DeviceReleased || ev.ObservedAtMillis != 1_500 ||
+		ev.PodGoneAtMillis != 1_000 || ev.DeviceReleasedAtMillis != 1_500 ||
 		ev.LeaseID != "lease-pending" || ev.PodUID != "uid-pending" ||
 		ev.CardID != "card-a" || ev.Node != "node-a" || ev.DeviceID != "node-a/gpu-0" {
 		t.Fatalf("bound pending evidence = %+v", ev)

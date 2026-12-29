@@ -33,6 +33,7 @@ An Architecture Decision Record (ADR) records a decision that changes an interfa
 | [0025](0025-closure-alignment-activation-clock-reset-identity-and-two-phase-flow.md) | Closure alignment: approved topic correction, commit-time activation clock, reset identity safety, restart-v2 observation, and two-phase local flow | Accepted |
 | [0026](0026-delete-uid-preconditions-and-reset-fault-matrix.md) | Delete UID preconditions and reset fault matrix | Accepted |
 | [0027](0027-active-single-node-closed-loop.md) | Active single-node closed loop | Accepted |
+| [0028](0028-closed-loop-evidence-and-recovery.md) | Closed-loop evidence ordering, observer recovery, and strict scheduler paths | Accepted |
 
 ## Format
 

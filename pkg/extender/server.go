@@ -789,6 +789,7 @@ func (h *Handler) filter(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pod := toPod(req.Pod)
+	managedGPU := pod.Slices > 0 || pod.MemoryMiB > 0
 	cards := make([]string, 0, len(req.Cards))
 	firstReason := ""
 	state := h.store.Snapshot()
@@ -797,26 +798,52 @@ func (h *Handler) filter(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
 		return
 	}
+	rawCards := make([]model.Card, len(req.Cards))
+	for index, card := range req.Cards {
+		rawCards[index] = toCard(card)
+	}
+	var leases []model.Lease
+	if managedGPU && h.leaseAware() {
+		loaded, loadErr := h.liveLeaseSnapshot(r.Context())
+		if loadErr != nil {
+			writeJSON(w, protocol.FilterResponse{Cards: []string{}, Reason: ReasonLeaseUnavailable})
+			return
+		}
+		leases = loaded
+	}
+	effectiveCards := rawCards
+	if len(leases) > 0 {
+		effectiveCards = applyLiveLeaseOverlay(rawCards, leases, pod.PodUID)
+	}
+	leasesByNode := groupLiveLeasesByNode(leases)
 	h.registry.Set("config_revision", nil, float64(state.Revision))
 	reconcileEnabled := 0.0
 	if state.ReconcileEnabled {
 		reconcileEnabled = 1
 	}
 	h.registry.Set("feature_enabled", metrics.Labels{"feature": "reconcile"}, reconcileEnabled)
-	// Per-card gauges describe the cards in the most recent filter request.
+	// Per-card gauges describe the raw cards in the most recent filter request.
 	// Build the families first and swap them atomically; counters are cumulative.
 	staleSeries := make([]metrics.Series, 0, len(req.Cards))
 	gapSeries := make([]metrics.Series, 0, len(req.Cards))
-	for _, c := range req.Cards {
-		card := toCard(c)
+	for index, raw := range rawCards {
+		card := effectiveCards[index]
 		stale := 0.0
-		if cardStaleForGate(card, gate) {
+		if cardStaleForGate(raw, gate) {
 			stale = 1
 		}
-		labels := metrics.Labels{"node": card.Node, "card": card.ID}
+		labels := metrics.Labels{"node": raw.Node, "card": raw.ID}
 		staleSeries = append(staleSeries, metrics.Series{Labels: labels, Value: stale})
-		gapSeries = append(gapSeries, metrics.Series{Labels: labels, Value: float64(card.GapMiB())})
+		gapSeries = append(gapSeries, metrics.Series{Labels: labels, Value: float64(raw.GapMiB())})
 
+		if managedGPU && h.requireLease && !hasMatchingLiveLease(leasesByNode[raw.Node], pod.PodUID) {
+			firstReason = betterReason(firstReason, ReasonLeaseMissing)
+			continue
+		}
+		if declaredReason := h.strictDeclaredReason(card); declaredReason != "" {
+			firstReason = betterReason(firstReason, declaredReason)
+			continue
+		}
 		decision := gate.Check(pod, card)
 		h.registry.Add("reconcile_decisions_total", metrics.Labels{
 			"decision": decisionName(decision.Admit),
@@ -868,16 +895,42 @@ func (h *Handler) prioritize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pod := toPod(req.Pod)
+	managedGPU := pod.Slices > 0 || pod.MemoryMiB > 0
 	state := h.store.Snapshot()
 	gate, err := h.gateForState(state, h.nowMillis())
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
 		return
 	}
+	rawCards := make([]model.Card, len(req.Cards))
+	for index, card := range req.Cards {
+		rawCards[index] = toCard(card)
+	}
+	var leases []model.Lease
+	if managedGPU && h.leaseAware() {
+		loaded, loadErr := h.liveLeaseSnapshot(r.Context())
+		if loadErr != nil {
+			h.registry.Add("extender_errors_total", metrics.Labels{"method": "prioritize"}, 1)
+			http.Error(w, loadErr.Error(), http.StatusServiceUnavailable)
+			return
+		}
+		leases = loaded
+	}
+	effectiveCards := rawCards
+	if len(leases) > 0 {
+		effectiveCards = applyLiveLeaseOverlay(rawCards, leases, pod.PodUID)
+	}
+	leasesByNode := groupLiveLeasesByNode(leases)
 	scorer := scoring.Scorer{Weights: state.Weights}
-	feasible := make([]model.Card, 0, len(req.Cards))
-	for _, c := range req.Cards {
-		card := toCard(c)
+	feasible := make([]model.Card, 0, len(effectiveCards))
+	for index, card := range effectiveCards {
+		raw := rawCards[index]
+		if managedGPU && h.requireLease && !hasMatchingLiveLease(leasesByNode[raw.Node], pod.PodUID) {
+			continue
+		}
+		if h.strictDeclaredReason(card) != "" {
+			continue
+		}
 		if decision := gate.Check(pod, card); !decision.Admit {
 			continue
 		}
@@ -891,10 +944,7 @@ func (h *Handler) prioritize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if h.policyEnabled() {
-		inventory := make([]model.Card, 0, len(req.Cards))
-		for _, c := range req.Cards {
-			inventory = append(inventory, toCard(c))
-		}
+		inventory := append([]model.Card(nil), effectiveCards...)
 		candidateIDs := make([]string, 0, len(feasible))
 		for _, card := range feasible {
 			candidateIDs = append(candidateIDs, card.ID)
@@ -984,6 +1034,13 @@ func (h *Handler) preempt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	pod := toPod(req.Pod)
+	if h.strictPreemptUnsupported(pod) {
+		writeJSON(w, protocol.PreemptResponse{
+			Order: []string{}, Feasible: false, Reason: ReasonLeasePreemptUnsupported,
+		})
+		return
+	}
 	candidates := make([]preempt.Victim, 0, len(req.Victims))
 	for _, v := range req.Victims {
 		candidates = append(candidates, preempt.Victim{
@@ -1003,7 +1060,7 @@ func (h *Handler) preempt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	plan := preempt.Plan(preempt.Request{
-		Pod: toPod(req.Pod), Card: toCard(req.Card), Victims: candidates,
+		Pod: pod, Card: toCard(req.Card), Victims: candidates,
 		Gate: gate, PrioritySet: req.Pod.PrioritySet,
 		FormPolicy: h.checker.FormPolicy,
 	})
@@ -1082,7 +1139,7 @@ func betterReason(current, candidate string) string {
 
 func reasonRank(reason string) int {
 	switch reason {
-	case reconcile.ReasonStale, reconcile.ReasonDeclaredStale:
+	case reconcile.ReasonStale, reconcile.ReasonDeclaredStale, ReasonDeclaredUnavailable:
 		return 0
 	case reconcile.ReasonMeasuredSliceUnknown, reconcile.ReasonMeasuredSliceInvalid, reconcile.ReasonMeasuredSliceShortfall:
 		return 1
@@ -1179,8 +1236,8 @@ func validateVictim(v protocol.Victim) error {
 
 func toPod(p protocol.Pod) model.Pod {
 	return model.Pod{
-		ID: p.ID, Slices: p.Slices, MemoryMiB: p.MemoryMiB,
-		DeadlineMillis: p.DeadlineMillis, Priority: p.Priority,
+		ID: p.ID, PodUID: p.PodUID, Slices: p.Slices, MemoryMiB: p.MemoryMiB,
+		DurationMillis: p.DurationMillis, DeadlineMillis: p.DeadlineMillis, Priority: p.Priority,
 		Tenant: p.Tenant, Sensitive: p.Sensitive,
 	}
 }
@@ -1190,9 +1247,13 @@ func toCard(c protocol.Card) model.Card {
 		ID: c.ID, Node: c.Node, UUID: c.UUID, PCIAddress: c.PCIAddress, Form: model.Form(c.Form),
 		SliceCount: c.SliceCount, UsedSlices: c.UsedSlices, MemoryMiB: c.MemoryMiB,
 		MeasuredUsedSlices: c.MeasuredUsedSlices, MeasuredSliceKnown: c.MeasuredSliceKnown,
-		DeclaredFreeMiB: c.DeclaredFreeMiB, DeclaredSampledAtMillis: c.DeclaredSampledAtMillis,
-		MeasuredFreeMiB: c.MeasuredFreeMiB,
-		MeasuredUsedMiB: c.MeasuredUsedMiB, SensitiveUsedMiB: c.SensitiveUsedMiB,
+		// Protocol cards carry declared_free_mib as an explicit wire field, so
+		// conversion marks declared provenance known; a missing declared sample
+		// timestamp still fails strict availability.
+		DeclaredFreeMiB: c.DeclaredFreeMiB, DeclaredKnown: true,
+		DeclaredSampledAtMillis: c.DeclaredSampledAtMillis,
+		MeasuredFreeMiB:         c.MeasuredFreeMiB,
+		MeasuredUsedMiB:         c.MeasuredUsedMiB, SensitiveUsedMiB: c.SensitiveUsedMiB,
 		MeasuredAtMillis: c.MeasuredAtMillis, Stale: c.Stale,
 	}
 }

@@ -149,6 +149,7 @@ nav:
           - "0025: Closure alignment: approved topic correction, commit-time activation clock, reset identity safety, restart-v2 observation, and two-phase local flow": docs/adr/0025-closure-alignment-activation-clock-reset-identity-and-two-phase-flow.md
           - "0026: Delete UID preconditions and reset fault matrix": docs/adr/0026-delete-uid-preconditions-and-reset-fault-matrix.md
           - "0027: Active single-node closed loop": docs/adr/0027-active-single-node-closed-loop.md
+          - "0028: Closed-loop evidence ordering, observer recovery, and strict scheduler paths": docs/adr/0028-closed-loop-evidence-and-recovery.md
           - "Architecture decisions": docs/adr/README.md
           - "NNNN: Short decision title": docs/adr/template.md
   - Evidence:

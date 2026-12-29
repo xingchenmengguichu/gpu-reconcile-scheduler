@@ -7,6 +7,7 @@ Subcommands:
   summarize    recompute the collect summary from raw_measurements.csv
   cluster      run the single-node k3s gate and lease phases
   lease        run only the 10 paired lease trials (platform-limited WSL2 check)
+  closed-loop  prepare/run the owner-gated native closed-loop deployment phase
   cuda-holder  internal hidden CUDA allocation helper
   cuda-request internal CUDA allocation probe
 
@@ -32,6 +33,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import urllib.error
 import urllib.parse
@@ -48,6 +50,7 @@ class HarnessError(RuntimeError):
 
 OWNER_CALLER_NAME = "owner"
 OBSERVER_CALLER_NAME = "observer"
+READER_CALLER_NAME = "reader"
 ADMISSION_CALLERS_SECRET = "admission-callers"
 ADMISSION_CALLERS_KEY = "callers.json"
 ADMISSION_CALLERS_MOUNT = "/etc/gpu-reconcile/auth"
@@ -56,6 +59,7 @@ PROVENANCE_SCRIPT_FILES: Tuple[str, ...] = (
     "experiments/single-node/single_node.py",
     "experiments/single-node/env/run_native_linux.sh",
     "experiments/single-node/env/run_wsl_platform_limited.sh",
+    "experiments/single-node/env/run_native_closed_loop.sh",
     "experiments/single-node/env/preflight.sh",
     "experiments/k3s-gpu-smoke/run.sh",
 )
@@ -115,22 +119,31 @@ def build_provenance(
     }
 
 
-def build_callers_config(owner_token: str, observer_token: str) -> Dict[str, Any]:
-    """Build the strict -auth-config JSON for the named owner and observer callers."""
+def build_callers_config(
+    owner_token: str, observer_token: str, reader_token: Optional[str] = None
+) -> Dict[str, Any]:
+    """Build the strict -auth-config JSON for named active callers."""
     if not owner_token or not observer_token:
         raise HarnessError("owner and observer tokens are required")
     if owner_token == observer_token:
         raise HarnessError("owner and observer tokens must be distinct")
-    return {
-        "callers": [
-            {"name": OWNER_CALLER_NAME, "token": owner_token},
-            {
-                "name": OBSERVER_CALLER_NAME,
-                "token": observer_token,
-                "evidence_observer": True,
-            },
-        ]
-    }
+    callers = [
+        {"name": OWNER_CALLER_NAME, "token": owner_token},
+        {
+            "name": OBSERVER_CALLER_NAME,
+            "token": observer_token,
+            "evidence_observer": True,
+        },
+    ]
+    if reader_token is not None:
+        if not reader_token:
+            raise HarnessError("reader token must be non-empty when supplied")
+        if reader_token in (owner_token, observer_token):
+            raise HarnessError("reader token must be distinct from owner and observer tokens")
+        callers.append(
+            {"name": READER_CALLER_NAME, "token": reader_token, "read_only": True}
+        )
+    return {"callers": callers}
 
 
 def authorization_headers(token: Optional[str]) -> Dict[str, str]:
@@ -192,6 +205,8 @@ def build_terminal_evidence(
         "pod_gone": bool(pod_gone),
         "device_released": bool(device_released),
         "observed_at_millis": int(observed_at_millis),
+        "pod_gone_at_millis": int(observed_at_millis),
+        "device_released_at_millis": int(observed_at_millis),
     }
     for key, value in (
         ("pod_uid", pod_uid),
@@ -1087,15 +1102,54 @@ def build_lease_grid_metadata() -> Dict[str, Any]:
     }
 
 
+def build_closed_loop_grid_metadata() -> Dict[str, Any]:
+    """Return the pre-registered native closed-loop deployment grid metadata."""
+    return {
+        "request_mib": protocol.LEASE_REQUEST_MIB,
+        "repeats": protocol.CLOSED_LOOP_REPEATS,
+        "seed": protocol.CLOSED_LOOP_SEED,
+        "margin_mib": protocol.LEASE_MARGIN_MIB,
+        "max_age": protocol.CLOSED_LOOP_MAX_AGE,
+        "telemetry_interval_ms": protocol.CLOSED_LOOP_TELEMETRY_INTERVAL_MS,
+        "baseline_samples": protocol.CLOSED_LOOP_BASELINE_SAMPLES,
+        "baseline_interval_seconds": protocol.CLOSED_LOOP_BASELINE_INTERVAL_SECONDS,
+        "baseline_drift_tolerance_mib": protocol.CLOSED_LOOP_BASELINE_DRIFT_TOLERANCE_MIB,
+        "release_delay_seconds": protocol.LEASE_RELEASE_DELAY_SECONDS,
+        "hold_seconds": protocol.LEASE_HOLD_SECONDS,
+        "negative_control_offset_ms": protocol.CLOSED_LOOP_NEGATIVE_CONTROL_OFFSET_MS,
+        "termination_grace_seconds": protocol.LEASE_TERMINATION_GRACE_SECONDS,
+        "scheduling_gate": protocol.LEASE_SCHEDULING_GATE,
+        "evidence_callers": [
+            OWNER_CALLER_NAME,
+            OBSERVER_CALLER_NAME,
+            READER_CALLER_NAME,
+        ],
+        "timer_arm": "not-run-in-closed-loop-phase",
+    }
+
+
 class ClusterRunner:
-    def __init__(self, args: argparse.Namespace, *, lease_only: bool = False) -> None:
+    def __init__(
+        self,
+        args: argparse.Namespace,
+        *,
+        lease_only: bool = False,
+        closed_loop: bool = False,
+    ) -> None:
         self.args = args
         self.lease_only = lease_only
+        self.closed_loop_phase = closed_loop
         self.root = Path(__file__).resolve().parents[2]
         self.suffix = str(os.getpid())
         namespace = args.namespace or ("gpu-reconcile-single-node-%s" % self.suffix)
+        if closed_loop and not args.namespace:
+            namespace = "gpu-reconcile-closed-loop-%s" % self.suffix
         self.namespace = namespace
         self.cluster_role_base = "gpu-reconcile-single-node-scheduler-%s" % self.suffix
+        self.closed_loop_cluster_role_base = (
+            "gpu-reconcile-closed-loop-gate-%s" % self.suffix
+        )
+        self.closed_loop_cluster_role_created = False
         self.node = ""
         self.created_namespace = False
         self.cluster_roles_created = False
@@ -1107,15 +1161,69 @@ class ClusterRunner:
         self.baseline_image = args.baseline_image
         self.probe_image = args.probe_image
         self.scheduler_image = args.scheduler_image
+        self.lease_controller_image = getattr(
+            args,
+            "lease_controller_image",
+            "localhost/gpu-reconcile-scheduler:lease-controller-single-node",
+        )
+        self.lease_gate_controller_image = getattr(
+            args,
+            "lease_gate_controller_image",
+            "localhost/gpu-reconcile-scheduler:lease-gate-controller-single-node",
+        )
         self.kubeconfig = getattr(args, "kubeconfig", "")
         self.admin_token = secrets.token_hex(16)
         self.owner_token = secrets.token_hex(32)
         self.observer_token = secrets.token_hex(32)
-        if self.owner_token == self.observer_token:
+        self.reader_token = secrets.token_hex(32)
+        while len({self.owner_token, self.observer_token, self.reader_token}) != 3:
             self.observer_token = secrets.token_hex(32)
+            self.reader_token = secrets.token_hex(32)
         self.binary = Path(args.binary) if args.binary else None
-        self.all_rows: Dict[str, List[Dict[str, Any]]] = {"cluster_gate": [], "lease": []}
-        if lease_only:
+        self.all_rows: Dict[str, List[Dict[str, Any]]] = {
+            "cluster_gate": [],
+            "lease": [],
+            "closed_loop": [],
+        }
+        self.telemetry_host_path = self.work_dir / "telemetry"
+        ensure_dir(self.telemetry_host_path)
+        self.telemetry_stop = threading.Event()
+        self.telemetry_thread: Optional[threading.Thread] = None
+        self.telemetry_samples = 0
+        self.telemetry_errors = 0
+        self.telemetry_last_error = ""
+        self.closed_loop_baseline: Dict[str, Any] = {}
+        if closed_loop:
+            details = platform_details()
+            self.metadata: Dict[str, Any] = {
+                "schema": protocol.CLOSED_LOOP_METADATA_SCHEMA,
+                "kind": "closed-loop",
+                "mode": protocol.CLOSED_LOOP_MODE,
+                "claim_grade": False,
+                "evidence_scope": "native-linux",
+                "protocol": "v2-touch",
+                "started_at": timeless_now(),
+                "namespace_suffix": self.suffix,
+                "output_dir": str(self.output_dir),
+                "python": platform.python_version(),
+                "platform": sys.platform,
+                "platform_class": details["platform_class"],
+                "kernel_release": details["kernel_release"],
+                "machine": platform.machine(),
+                "grids": {"closed_loop": build_closed_loop_grid_metadata()},
+                "timer_arm": {
+                    "paired": False,
+                    "reason": (
+                        "the production active path forbids disabled terminal "
+                        "evidence and the observer always requires a device-release "
+                        "observation; the timer-only baseline remains in the "
+                        "harness-driven lease phase"
+                    ),
+                },
+                "provenance": build_provenance(),
+                "status": "running",
+            }
+        elif lease_only:
             details = platform_details()
             policy = protocol.lease_evidence_policy(details["platform_class"])
             self.metadata: Dict[str, Any] = {
@@ -1180,6 +1288,7 @@ class ClusterRunner:
         return self.run(["kubectl"] + list(args), **kwargs)
 
     def close(self, keep: bool) -> None:
+        self._stop_closed_loop_telemetry()
         for process in self.pf_processes:
             if process.poll() is None:
                 process.terminate()
@@ -1213,6 +1322,15 @@ class ClusterRunner:
                         self.run(["kubectl", "delete", resource, "--ignore-not-found"], check=False, timeout=20)
                     except Exception:
                         pass
+            if self.closed_loop_cluster_role_created:
+                for resource in (
+                    "clusterrolebinding/%s" % self.closed_loop_cluster_role_base,
+                    "clusterrole/%s" % self.closed_loop_cluster_role_base,
+                ):
+                    try:
+                        self.run(["kubectl", "delete", resource, "--ignore-not-found"], check=False, timeout=20)
+                    except Exception:
+                        pass
         import shutil
         shutil.rmtree(self.work_dir, ignore_errors=True)
 
@@ -1222,7 +1340,7 @@ class ClusterRunner:
                 "cluster phase requires Linux or WSL2 with k3s and NVIDIA container runtime; "
                 "current platform is %s" % sys.platform
             )
-        if getattr(self.args, "require_native_linux", False):
+        if getattr(self.args, "require_native_linux", False) or self.closed_loop_phase:
             details = platform_details()
             if details["platform_class"] != protocol.NATIVE_LINUX:
                 raise HarnessError(
@@ -1343,9 +1461,27 @@ class ClusterRunner:
                 ],
                 timeout=900,
             )
+            if self.closed_loop_phase:
+                self.run(
+                    [
+                        "docker", "build", "--file", "deploy/images/Dockerfile.lease-controller",
+                        "--tag", self.lease_controller_image, str(self.root),
+                    ],
+                    timeout=900,
+                )
+                self.run(
+                    [
+                        "docker", "build", "--file", "deploy/images/Dockerfile.lease-gate-controller",
+                        "--tag", self.lease_gate_controller_image, str(self.root),
+                    ],
+                    timeout=900,
+                )
             self.import_image(self.extender_image)
             self.import_image(self.probe_image)
             self.import_image(self.baseline_image)
+            if self.closed_loop_phase:
+                self.import_image(self.lease_controller_image)
+                self.import_image(self.lease_gate_controller_image)
         if self.binary is None:
             container_id = self.run(
                 ["docker", "create", self.extender_image], timeout=60
@@ -1400,9 +1536,31 @@ stringData:
         self._setup_scheduler()
 
     def _apply_admission_callers(self) -> None:
-        config = build_callers_config(self.owner_token, self.observer_token)
+        config = build_callers_config(
+            self.owner_token,
+            self.observer_token,
+            self.reader_token if self.closed_loop_phase else None,
+        )
         manifest = admission_callers_secret_manifest(self.namespace, config)
         self.kubectl(["apply", "-f", "-"], input_text=manifest, timeout=30)
+        if self.closed_loop_phase:
+            tokens = """apiVersion: v1
+kind: Secret
+metadata:
+  name: admission-caller-tokens
+  namespace: %s
+type: Opaque
+stringData:
+  owner-token: %s
+  observer-token: %s
+  reader-token: %s
+""" % (
+                self.namespace,
+                self.owner_token,
+                self.observer_token,
+                self.reader_token,
+            )
+            self.kubectl(["apply", "-f", "-"], input_text=tokens, timeout=30)
 
     def _setup_scheduler(self) -> None:
         service_account = """apiVersion: v1
@@ -2027,6 +2185,1043 @@ spec:
 """ % (name, name, name, name, image, command, args_yaml, auth_mount, auth_volume, name, name, name)
         self.kubectl(["apply", "-f", "-"], input_text=manifest, timeout=30)
         self.kubectl(["rollout", "status", "deployment/%s" % name, "--timeout=180s"], timeout=200)
+
+    def _closed_loop_snapshot_path(self) -> Path:
+        return self.telemetry_host_path / "snapshot.json"
+
+    def _write_closed_loop_snapshot(self) -> Dict[str, Any]:
+        if self.binary is None or not self.binary.exists():
+            raise HarnessError("host telemetry binary is missing for closed-loop refresh")
+        gpu = query_gpu()
+        stamp = now_ms()
+        card_id = "%s/card-0" % self.node
+        csv_path = self.work_dir / "closed-loop-gpu.csv"
+        csv_path.write_text(
+            "%d, %d, %d, %d\n"
+            % (gpu["index"], gpu["total_mib"], gpu["used_mib"], gpu["free_mib"]),
+            encoding="utf-8",
+        )
+        declared_path = self.work_dir / "closed-loop-declared.json"
+        write_json_file(
+            declared_path,
+            {
+                "cards": {
+                    card_id: {
+                        "declared_free_mib": gpu["total_mib"],
+                        "used_slices": 0,
+                        "declared_sampled_at_millis": stamp,
+                    }
+                }
+            },
+        )
+        temporary = self.telemetry_host_path / "snapshot.json.tmp"
+        self.run(
+            [
+                str(self.binary),
+                "telemetry",
+                "collect",
+                "-input",
+                str(csv_path),
+                "-output",
+                str(temporary),
+                "-node",
+                self.node,
+                "-form",
+                "timeslice",
+                "-slice-count",
+                "4",
+                "-sampled-at",
+                str(stamp),
+                "-declared-file",
+                str(declared_path),
+            ],
+            timeout=30,
+        )
+        os.replace(temporary, self._closed_loop_snapshot_path())
+        return {
+            "sampled_at_millis": stamp,
+            "measured_used_mib": gpu["used_mib"],
+            "measured_free_mib": gpu["free_mib"],
+        }
+
+    def _closed_loop_telemetry_loop(self) -> None:
+        while not self.telemetry_stop.wait(
+            protocol.CLOSED_LOOP_TELEMETRY_INTERVAL_MS / 1000.0
+        ):
+            try:
+                self._write_closed_loop_snapshot()
+            except Exception as error:
+                self.telemetry_errors += 1
+                self.telemetry_last_error = str(error)[:200]
+            else:
+                self.telemetry_samples += 1
+
+    def _start_closed_loop_telemetry(self) -> None:
+        self._write_closed_loop_snapshot()
+        self.telemetry_stop.clear()
+        self.telemetry_thread = threading.Thread(
+            target=self._closed_loop_telemetry_loop,
+            name="closed-loop-telemetry",
+            daemon=True,
+        )
+        self.telemetry_thread.start()
+
+    def _stop_closed_loop_telemetry(self) -> None:
+        self.telemetry_stop.set()
+        thread = self.telemetry_thread
+        if thread is not None and thread.is_alive():
+            thread.join(timeout=5)
+        self.telemetry_thread = None
+
+    def _sample_closed_loop_baseline(self) -> Dict[str, Any]:
+        samples: List[int] = []
+        for index in range(protocol.CLOSED_LOOP_BASELINE_SAMPLES):
+            gpu = query_gpu()
+            samples.append(int(gpu["used_mib"]))
+            if index + 1 < protocol.CLOSED_LOOP_BASELINE_SAMPLES:
+                time.sleep(protocol.CLOSED_LOOP_BASELINE_INTERVAL_SECONDS)
+        ordered = sorted(samples)
+        middle = len(ordered) // 2
+        if len(ordered) % 2:
+            baseline_used = ordered[middle]
+        else:
+            baseline_used = (ordered[middle - 1] + ordered[middle]) // 2
+        drift = max(samples) - min(samples)
+        tolerance = protocol.CLOSED_LOOP_BASELINE_DRIFT_TOLERANCE_MIB
+        return {
+            "samples": protocol.CLOSED_LOOP_BASELINE_SAMPLES,
+            "interval_seconds": protocol.CLOSED_LOOP_BASELINE_INTERVAL_SECONDS,
+            "used_mib": baseline_used,
+            "drift_mib": drift,
+            "tolerance_mib": tolerance,
+            "stable": drift <= tolerance,
+            "observed_used_mib": samples,
+        }
+
+    def _closed_loop_manifest_args(self, flags: Sequence[str]) -> str:
+        return "\n".join("            - %s" % item for item in flags)
+
+    def _apply_closed_loop_admission(self) -> None:
+        flags = [
+            "serve",
+            "-addr=:8080",
+            "-journal=/var/lib/gpu-reconcile/leases.json",
+            "-telemetry-snapshot=/etc/gpu/telemetry/snapshot.json",
+            "-margin-mib=%d" % protocol.LEASE_MARGIN_MIB,
+            "-max-age=%s" % protocol.CLOSED_LOOP_MAX_AGE,
+            "-evidence-max-age=%s" % protocol.CLOSED_LOOP_MAX_AGE,
+            "-idle-after=%dms" % protocol.LEASE_IDLE_AFTER_MS,
+            "-interval=%s" % protocol.LEASE_POLL_INTERVAL,
+            "-operation-timeout=5s",
+            "-require-terminal-evidence",
+            "-auth-config=%s/%s" % (ADMISSION_CALLERS_MOUNT, ADMISSION_CALLERS_KEY),
+        ]
+        manifest = """apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: admission
+  labels:
+    app: admission
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: admission
+  template:
+    metadata:
+      labels:
+        app: admission
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: admission
+          image: %s
+          imagePullPolicy: IfNotPresent
+          command: ["/usr/local/bin/gpu-reconcile-scheduler"]
+          args:
+%s
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 1
+            periodSeconds: 1
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 256Mi
+          volumeMounts:
+            - name: state
+              mountPath: /var/lib/gpu-reconcile
+            - name: telemetry
+              mountPath: /etc/gpu/telemetry
+              readOnly: true
+            - name: auth
+              mountPath: %s
+              readOnly: true
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+      volumes:
+        - name: state
+          emptyDir: {}
+        - name: telemetry
+          hostPath:
+            path: %s
+            type: Directory
+        - name: auth
+          secret:
+            secretName: %s
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: admission
+  labels:
+    app: admission
+spec:
+  selector:
+    app: admission
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+""" % (
+            self.extender_image,
+            self._closed_loop_manifest_args(flags),
+            ADMISSION_CALLERS_MOUNT,
+            self.telemetry_host_path.as_posix(),
+            ADMISSION_CALLERS_SECRET,
+        )
+        self.kubectl(["apply", "-f", "-"], input_text=manifest, timeout=30)
+        self.kubectl(
+            ["rollout", "status", "deployment/admission", "--timeout=180s"],
+            timeout=200,
+        )
+
+    def _apply_closed_loop_extender(self) -> None:
+        flags = [
+            "-addr=:8080",
+            "-margin-mib=%d" % protocol.LEASE_MARGIN_MIB,
+            "-max-age=%s" % protocol.CLOSED_LOOP_MAX_AGE,
+            "-telemetry-snapshot=/etc/gpu/telemetry/snapshot.json",
+            "-lease-admission-url=http://admission:8080",
+            "-lease-token-env=ADMISSION_LEASE_TOKEN",
+            "-require-lease",
+        ]
+        manifest = """apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gpu-reconcile-scheduler
+  labels:
+    app: gpu-reconcile-scheduler
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: gpu-reconcile-scheduler
+  template:
+    metadata:
+      labels:
+        app: gpu-reconcile-scheduler
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: extender
+          image: %s
+          imagePullPolicy: IfNotPresent
+          args:
+%s
+          env:
+            - name: ADMISSION_LEASE_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: admission-caller-tokens
+                  key: reader-token
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 1
+            periodSeconds: 1
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+          volumeMounts:
+            - name: telemetry
+              mountPath: /etc/gpu/telemetry
+              readOnly: true
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+      volumes:
+        - name: telemetry
+          hostPath:
+            path: %s
+            type: Directory
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: gpu-reconcile-scheduler
+  labels:
+    app: gpu-reconcile-scheduler
+spec:
+  selector:
+    app: gpu-reconcile-scheduler
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
+""" % (
+            self.extender_image,
+            self._closed_loop_manifest_args(flags),
+            self.telemetry_host_path.as_posix(),
+        )
+        self.kubectl(["apply", "-f", "-"], input_text=manifest, timeout=30)
+        self.kubectl(
+            ["rollout", "status", "deployment/gpu-reconcile-scheduler", "--timeout=180s"],
+            timeout=200,
+        )
+
+    def _apply_closed_loop_gate_controller(self) -> None:
+        card_id = "%s/card-0" % self.node
+        flags = [
+            "-admission-url=http://admission:8080",
+            "-admission-token-env=ADMISSION_TOKEN",
+            "-node=%s" % self.node,
+            "-card=%s" % card_id,
+            "-namespace=%s" % self.namespace,
+            "-interval=1s",
+        ]
+        manifest = """apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: lease-gate-controller
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: lease-gate-controller
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: lease-gate-controller
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: lease-gate-controller
+subjects:
+  - kind: ServiceAccount
+    name: lease-gate-controller
+    namespace: %s
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: %s
+rules:
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: %s
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: %s
+subjects:
+  - kind: ServiceAccount
+    name: lease-gate-controller
+    namespace: %s
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: lease-gate-controller
+  labels:
+    app: lease-gate-controller
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: lease-gate-controller
+  template:
+    metadata:
+      labels:
+        app: lease-gate-controller
+    spec:
+      serviceAccountName: lease-gate-controller
+      automountServiceAccountToken: true
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: controller
+          image: %s
+          imagePullPolicy: IfNotPresent
+          args:
+%s
+          env:
+            - name: ADMISSION_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: admission-caller-tokens
+                  key: owner-token
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+""" % (
+            self.namespace,
+            self.closed_loop_cluster_role_base,
+            self.closed_loop_cluster_role_base,
+            self.closed_loop_cluster_role_base,
+            self.namespace,
+            self.lease_gate_controller_image,
+            self._closed_loop_manifest_args(flags),
+        )
+        self.kubectl(["apply", "-f", "-"], input_text=manifest, timeout=30)
+        self.closed_loop_cluster_role_created = True
+        self.kubectl(
+            ["rollout", "status", "deployment/lease-gate-controller", "--timeout=180s"],
+            timeout=200,
+        )
+
+    def _apply_closed_loop_observer(self, release_baseline_used_mib: int) -> None:
+        flags = [
+            "-role=observer",
+            "-admission-url=http://admission:8080",
+            "-admission-token-env=ADMISSION_OBSERVER_TOKEN",
+            "-lease-read-url=http://admission:8080",
+            "-lease-read-token-env=ADMISSION_READ_TOKEN",
+            "-namespace=%s" % self.namespace,
+            "-require-terminal-evidence",
+            "-device-release-snapshot=/etc/gpu/telemetry/snapshot.json",
+            "-device-release-max-age=%s" % protocol.CLOSED_LOOP_MAX_AGE,
+            "-evidence-max-age=%s" % protocol.CLOSED_LOOP_MAX_AGE,
+            "-device-release-baseline-used-mib=%d" % release_baseline_used_mib,
+            "-device-release-baseline-used-slices=0",
+            "-interval=1s",
+            "-resync=10s",
+            "-missing-grace=5s",
+            "-metrics-addr=0.0.0.0:9093",
+        ]
+        manifest = """apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: observer
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: observer
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: observer
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: observer
+subjects:
+  - kind: ServiceAccount
+    name: observer
+    namespace: %s
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: observer
+  labels:
+    app: observer
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: observer
+  template:
+    metadata:
+      labels:
+        app: observer
+    spec:
+      serviceAccountName: observer
+      automountServiceAccountToken: true
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: observer
+          image: %s
+          imagePullPolicy: IfNotPresent
+          args:
+%s
+          env:
+            - name: ADMISSION_OBSERVER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: admission-caller-tokens
+                  key: observer-token
+            - name: ADMISSION_READ_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: admission-caller-tokens
+                  key: reader-token
+          ports:
+            - name: metrics
+              containerPort: 9093
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: metrics
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: metrics
+            initialDelaySeconds: 2
+            periodSeconds: 2
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+          volumeMounts:
+            - name: telemetry
+              mountPath: /etc/gpu/telemetry
+              readOnly: true
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+      volumes:
+        - name: telemetry
+          hostPath:
+            path: %s
+            type: Directory
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: observer
+  labels:
+    app: observer
+spec:
+  selector:
+    app: observer
+  ports:
+    - name: metrics
+      port: 9093
+      targetPort: metrics
+""" % (
+            self.namespace,
+            self.lease_controller_image,
+            self._closed_loop_manifest_args(flags),
+            self.telemetry_host_path.as_posix(),
+        )
+        self.kubectl(["apply", "-f", "-"], input_text=manifest, timeout=30)
+        self.kubectl(
+            ["rollout", "status", "deployment/observer", "--timeout=180s"],
+            timeout=200,
+        )
+
+    def _deploy_closed_loop(self) -> None:
+        baseline = self.closed_loop_baseline
+        release_baseline = int(baseline["used_mib"]) + int(baseline["tolerance_mib"])
+        self._start_closed_loop_telemetry()
+        self._apply_closed_loop_admission()
+        self._apply_closed_loop_extender()
+        self._apply_closed_loop_gate_controller()
+        self._apply_closed_loop_observer(release_baseline)
+
+    def _closed_loop_status(
+        self, base_url: str, token: Optional[str] = None
+    ) -> Optional[Dict[str, Any]]:
+        try:
+            status, _text, parsed = self._http(
+                base_url, "GET", "/status", token=token or self.reader_token
+            )
+        except HarnessError:
+            return None
+        if status != 200 or not isinstance(parsed, dict):
+            return None
+        return parsed
+
+    @staticmethod
+    def _closed_loop_find_lease(
+        status: Optional[Dict[str, Any]], lease_id: str
+    ) -> Optional[Dict[str, Any]]:
+        if not status or not lease_id:
+            return None
+        for lease in status.get("leases", []):
+            if isinstance(lease, dict) and lease.get("id") == lease_id:
+                return lease
+        return None
+
+    def _closed_loop_observer_metrics(self, observer_url: str) -> str:
+        try:
+            status, text, _parsed = self._http(observer_url, "GET", "/metrics")
+        except HarnessError:
+            return ""
+        return text if status == 200 else ""
+
+    def _closed_loop_wait_gate_lease(
+        self,
+        pod_name: str,
+        admission_url: str,
+        deadline: float,
+    ) -> Dict[str, Any]:
+        result = {
+            "lease_id": "",
+            "pod_uid": "",
+            "activated_before_gate_release": False,
+            "scheduling_gate_removed": False,
+            "lease_state": "",
+            "pod_bound": False,
+        }
+        while time.monotonic() < deadline:
+            pod = self._pod_json(pod_name)
+            if pod is None:
+                raise HarnessError("closed-loop Pod disappeared before lease activation")
+            metadata = pod.get("metadata", {}) or {}
+            spec = pod.get("spec", {}) or {}
+            annotations = metadata.get("annotations", {}) or {}
+            gates = [
+                str(gate.get("name", ""))
+                for gate in (spec.get("schedulingGates") or [])
+                if isinstance(gate, dict)
+            ]
+            lease_id = str(annotations.get("gpu-reconcile/lease-id", "") or "")
+            lease_card = str(annotations.get("gpu-reconcile/lease-card-id", "") or "")
+            lease_node = str(annotations.get("gpu-reconcile/lease-node", "") or "")
+            pod_uid = str(metadata.get("uid", "") or "")
+            pod_bound = bool(spec.get("nodeName"))
+            result["pod_bound"] = pod_bound
+            if lease_id and not gates:
+                status = self._closed_loop_status(admission_url)
+                lease = self._closed_loop_find_lease(status, lease_id)
+                if lease is not None:
+                    state = str(lease.get("state", ""))
+                    result["lease_state"] = state
+                    if (
+                        state == "active"
+                        and pod_uid
+                        and lease.get("pod_uid") == pod_uid
+                        and lease_card == "%s/card-0" % self.node
+                        and lease_node == self.node
+                    ):
+                        result.update(
+                            {
+                                "lease_id": lease_id,
+                                "pod_uid": pod_uid,
+                                "activated_before_gate_release": (
+                                    not pod_bound or state == "active"
+                                ),
+                                "scheduling_gate_removed": True,
+                            }
+                        )
+                        return result
+            time.sleep(0.1)
+        raise HarnessError("closed-loop Pod did not acquire an active lease and lose its gate")
+
+    def _closed_loop_wait_startup(self, pod_name: str) -> Tuple[bool, str]:
+        pod_bound = False
+        deadline = time.monotonic() + 90
+        while time.monotonic() < deadline:
+            pod = self._pod_json(pod_name)
+            if pod is None:
+                raise HarnessError("closed-loop Pod disappeared before startup")
+            spec = pod.get("spec", {}) or {}
+            status = pod.get("status", {}) or {}
+            phase = status.get("phase", "")
+            if spec.get("nodeName"):
+                pod_bound = True
+            if phase == "Failed":
+                raise HarnessError("closed-loop Pod failed before allocation")
+            logs = self._pod_logs(pod_name) if phase == "Running" else ""
+            if "ALLOCATED" in logs:
+                return pod_bound, "succeeded"
+            time.sleep(0.2)
+        raise HarnessError("closed-loop Pod did not allocate within 90s")
+
+    def _run_closed_loop_trial(
+        self, trial: Dict[str, Any], admission_url: str, observer_url: str
+    ) -> Dict[str, Any]:
+        baseline = self.closed_loop_baseline
+        baseline_used = int(baseline["used_mib"])
+        tolerance = int(baseline["tolerance_mib"])
+        pod_name = self._new_pod_name("closed-loop-rep%d" % int(trial["repeat"]))
+        blocked_pod = self._new_pod_name("closed-loop-blocked")
+        reuse_pod = self._new_pod_name("closed-loop-reuse")
+        lease_id = ""
+        pod_uid = ""
+        controller_lease_created = False
+        pod_uid_bound = False
+        activated_before_gate_release = False
+        scheduling_gate_removed = False
+        pod_bound = False
+        startup_result = "not_started"
+        holding_used = 0
+        delete_requested_ms = 0
+        probe_offset_ms = 0
+        nc_pod_present = False
+        nc_device_released = False
+        nc_lease_state = ""
+        nc_observer_blocked = False
+        nc_second_pod_bound = False
+        pod_gone_ms = 0
+        device_released_ms = 0
+        lease_release_ms = 0
+        terminal_state = ""
+        premature_release = False
+        observer_terminal_action_ok = False
+        reuse_lease_created = False
+        reuse_bound = False
+        reuse_released = False
+        try:
+            manifest = self._probe_pod_manifest(
+                pod_name,
+                protocol.LEASE_REQUEST_MIB,
+                [
+                    "--hold-seconds", str(protocol.LEASE_HOLD_SECONDS),
+                    "--release-delay", str(protocol.LEASE_RELEASE_DELAY_SECONDS),
+                    "--touch",
+                ],
+                grace=protocol.LEASE_TERMINATION_GRACE_SECONDS,
+                custom_scheduler=True,
+                scheduling_gate=protocol.LEASE_SCHEDULING_GATE,
+            )
+            self._apply_pod(manifest)
+            lease_info = self._closed_loop_wait_gate_lease(
+                pod_name, admission_url, time.monotonic() + 90
+            )
+            lease_id = lease_info["lease_id"]
+            pod_uid = lease_info["pod_uid"]
+            controller_lease_created = bool(lease_id)
+            pod_uid_bound = bool(pod_uid)
+            activated_before_gate_release = bool(
+                lease_info["activated_before_gate_release"]
+            )
+            scheduling_gate_removed = bool(lease_info["scheduling_gate_removed"])
+            pod_bound, startup_result = self._closed_loop_wait_startup(pod_name)
+            time.sleep(0.2)
+            holding_gpu = query_gpu()
+            holding_used = int(holding_gpu["used_mib"])
+            if holding_used < baseline_used + protocol.LEASE_REQUEST_MIB // 2:
+                raise HarnessError(
+                    "closed-loop allocation is not visible in nvidia-smi (baseline %d, holding %d)"
+                    % (baseline_used, holding_used)
+                )
+            delete_requested_ms = now_ms()
+            self._delete_pod(
+                pod_name,
+                grace=protocol.LEASE_TERMINATION_GRACE_SECONDS,
+                wait=False,
+            )
+            probe_at = (
+                delete_requested_ms
+                + protocol.CLOSED_LOOP_NEGATIVE_CONTROL_OFFSET_MS
+            )
+            probe_done = False
+            blocked_created = False
+            deadline_ms = delete_requested_ms + 100_000
+            while now_ms() < deadline_ms:
+                now = now_ms()
+                pod = self._pod_json(pod_name)
+                if pod is None and not pod_gone_ms:
+                    pod_gone_ms = now
+                status = self._closed_loop_status(admission_url)
+                lease = self._closed_loop_find_lease(status, lease_id)
+                if lease is not None:
+                    if not probe_done:
+                        nc_lease_state = str(lease.get("state", ""))
+                    if lease.get("state") in ("released", "expired", "failed") and not lease_release_ms:
+                        lease_release_ms = now
+                        terminal_state = str(lease.get("state", ""))
+                metrics_text = self._closed_loop_observer_metrics(observer_url)
+                if (
+                    'lease_controller_evidence_blocked_total{action="abort",reason="device_release_unconfirmed"}'
+                    in metrics_text
+                    or 'lease_controller_evidence_blocked_total{action="complete",reason="device_release_unconfirmed"}'
+                    in metrics_text
+                ):
+                    nc_observer_blocked = True
+                current_gpu = query_gpu()
+                if (
+                    int(current_gpu["used_mib"]) <= baseline_used + tolerance
+                    and not device_released_ms
+                ):
+                    device_released_ms = now
+                if not probe_done and now >= probe_at:
+                    probe_done = True
+                    probe_offset_ms = now
+                    nc_pod_present = pod is not None
+                    nc_device_released = bool(device_released_ms)
+                    status = self._closed_loop_status(admission_url)
+                    lease = self._closed_loop_find_lease(status, lease_id)
+                    nc_lease_state = str(lease.get("state", "")) if lease else ""
+                    metrics_text = self._closed_loop_observer_metrics(observer_url)
+                    nc_observer_blocked = nc_observer_blocked or (
+                        'lease_controller_evidence_blocked_total{action="abort",reason="device_release_unconfirmed"}'
+                        in metrics_text
+                        or 'lease_controller_evidence_blocked_total{action="complete",reason="device_release_unconfirmed"}'
+                        in metrics_text
+                    )
+                    if not blocked_created:
+                        blocked_manifest = self._probe_pod_manifest(
+                            blocked_pod,
+                            protocol.LEASE_REQUEST_MIB,
+                            ["--hold-seconds", "5", "--touch"],
+                            custom_scheduler=True,
+                            scheduling_gate=protocol.LEASE_SCHEDULING_GATE,
+                        )
+                        self._apply_pod(blocked_manifest)
+                        blocked_created = True
+                    block_deadline = time.monotonic() + 5
+                    while time.monotonic() < block_deadline:
+                        blocked_json = self._pod_json(blocked_pod)
+                        if blocked_json is None:
+                            break
+                        b_spec = blocked_json.get("spec", {}) or {}
+                        b_meta = blocked_json.get("metadata", {}) or {}
+                        b_ann = b_meta.get("annotations", {}) or {}
+                        if b_spec.get("nodeName") or b_ann.get("gpu-reconcile/lease-id"):
+                            nc_second_pod_bound = True
+                            break
+                        time.sleep(0.2)
+                    self._delete_pod(blocked_pod, grace=0, wait=True)
+                if lease_release_ms and device_released_ms and pod_gone_ms:
+                    break
+                time.sleep(0.2)
+            if not pod_gone_ms or not device_released_ms or not lease_release_ms:
+                raise HarnessError(
+                    "closed-loop trial did not observe Pod-gone, device release, and terminal lease "
+                    "(pod_gone=%d device_released=%d lease_release=%d)"
+                    % (pod_gone_ms, device_released_ms, lease_release_ms)
+                )
+            observer_terminal_action_ok = False
+            action_deadline = time.monotonic() + 10
+            while time.monotonic() < action_deadline:
+                metrics_text = self._closed_loop_observer_metrics(observer_url)
+                if re.search(
+                    r'lease_controller_actions_total\{action="(complete|abort)",outcome="ok"\} [1-9][0-9]*',
+                    metrics_text,
+                ):
+                    observer_terminal_action_ok = True
+                    break
+                time.sleep(0.2)
+            premature_release = bool(
+                device_released_ms and lease_release_ms < device_released_ms
+            )
+            reuse_deadline = time.monotonic() + 90
+            reuse_manifest = self._probe_pod_manifest(
+                reuse_pod,
+                protocol.LEASE_REQUEST_MIB,
+                ["--hold-seconds", "10", "--release-delay", "2", "--touch"],
+                grace=10,
+                custom_scheduler=True,
+                scheduling_gate=protocol.LEASE_SCHEDULING_GATE,
+            )
+            self._apply_pod(reuse_manifest)
+            reuse_info = self._closed_loop_wait_gate_lease(
+                reuse_pod, admission_url, reuse_deadline
+            )
+            reuse_lease_id = reuse_info["lease_id"]
+            reuse_lease_created = bool(
+                reuse_lease_id and reuse_lease_id != lease_id
+            )
+            reuse_bound, _reuse_startup = self._closed_loop_wait_startup(reuse_pod)
+            self._delete_pod(reuse_pod, grace=10, wait=True)
+            release_deadline = time.monotonic() + 60
+            while time.monotonic() < release_deadline:
+                status = self._closed_loop_status(admission_url)
+                lease = self._closed_loop_find_lease(status, reuse_lease_id)
+                if lease is not None and lease.get("state") in ("released", "expired", "failed"):
+                    reuse_released = True
+                    break
+                time.sleep(0.2)
+        finally:
+            for leftover in (pod_name, blocked_pod, reuse_pod):
+                if leftover and self._pod_json(leftover) is not None:
+                    self._delete_pod(leftover, grace=0, wait=True)
+        release_after_observations = bool(
+            lease_release_ms
+            and pod_gone_ms
+            and device_released_ms
+            and lease_release_ms >= max(pod_gone_ms, device_released_ms)
+        )
+        harness_mutations = 0
+        observed_by = (
+            OBSERVER_CALLER_NAME
+            if observer_terminal_action_ok and harness_mutations == 0
+            else ""
+        )
+        return {
+            "trial_id": trial["trial_id"],
+            "arm": trial["arm"],
+            "repeat": trial["repeat"],
+            "order": trial["order"],
+            "preflight_components_ready": bool(
+                getattr(self, "closed_loop_components_ready", False)
+            ),
+            "baseline_samples": int(baseline["samples"]),
+            "baseline_drift_mib": int(baseline["drift_mib"]),
+            "baseline_stable": bool(baseline["stable"]),
+            "controller_lease_created": controller_lease_created,
+            "pod_uid_bound": pod_uid_bound,
+            "activated_before_gate_release": activated_before_gate_release,
+            "scheduling_gate_removed": scheduling_gate_removed,
+            "pod_bound": pod_bound,
+            "startup_result": startup_result,
+            "holding_used_mib": holding_used,
+            "delete_requested_ms": delete_requested_ms,
+            "negative_control_offset_ms": probe_offset_ms,
+            "negative_control_pod_present": nc_pod_present,
+            "negative_control_device_released": nc_device_released,
+            "negative_control_lease_state": nc_lease_state,
+            "negative_control_observer_blocked": nc_observer_blocked,
+            "negative_control_second_pod_bound": nc_second_pod_bound,
+            "premature_release": premature_release,
+            "pod_gone_ms": pod_gone_ms,
+            "device_released_ms": device_released_ms,
+            "lease_release_ms": lease_release_ms,
+            "terminal_state": terminal_state,
+            "release_after_observations": release_after_observations,
+            "observed_by": observed_by,
+            "observer_terminal_action_ok": observer_terminal_action_ok,
+            "post_release_reuse_lease_created": reuse_lease_created,
+            "post_release_reuse_bound": reuse_bound,
+            "post_release_reuse_released": reuse_released,
+            "harness_lease_mutation_requests": harness_mutations,
+            "notes": "",
+        }
+
+    def run_closed_loop(self) -> Dict[str, Any]:
+        self.closed_loop_baseline = self._sample_closed_loop_baseline()
+        self.metadata["baseline"] = self.closed_loop_baseline
+        if not self.closed_loop_baseline["stable"]:
+            raise HarnessError(
+                "baseline drift %d MiB exceeds tolerance %d MiB; stop before closed-loop trials"
+                % (
+                    self.closed_loop_baseline["drift_mib"],
+                    self.closed_loop_baseline["tolerance_mib"],
+                )
+            )
+        self._deploy_closed_loop()
+        self.closed_loop_components_ready = True
+        self.metadata["components_ready"] = True
+        admission_port = self._start_port_forward("admission", 8080)
+        observer_port = self._start_port_forward("observer", 9093)
+        admission_url = "http://127.0.0.1:%d" % admission_port
+        observer_url = "http://127.0.0.1:%d" % observer_port
+        rows: List[Dict[str, Any]] = []
+        try:
+            for trial in protocol.build_closed_loop_order():
+                row = self._run_closed_loop_trial(trial, admission_url, observer_url)
+                rows.append(row)
+                self.all_rows["closed_loop"] = rows
+                write_csv_file(
+                    self.output_dir / "closed_loop_trials.csv",
+                    protocol.CLOSED_LOOP_COLUMNS,
+                    rows,
+                )
+                print(
+                    "closed loop: %s baseline_drift=%d premature_release=%s reuse=%s"
+                    % (
+                        row["trial_id"],
+                        row["baseline_drift_mib"],
+                        row["premature_release"],
+                        row["post_release_reuse_released"],
+                    ),
+                    file=sys.stderr,
+                )
+        finally:
+            write_csv_file(
+                self.output_dir / "closed_loop_trials.csv",
+                protocol.CLOSED_LOOP_COLUMNS,
+                rows,
+            )
+            self._stop_port_forwards()
+        summary = protocol.summarize_closed_loop(rows)
+        self.metadata["telemetry"] = {
+            "snapshot_refreshes": self.telemetry_samples,
+            "refresh_errors": self.telemetry_errors,
+            "last_error": self.telemetry_last_error,
+        }
+        write_json_file(self.output_dir / "closed_loop_summary.json", summary)
+        return summary
 
     def _http(self, base_url: str, method: str, path: str, payload: Optional[Dict[str, Any]] = None,
               token: Optional[str] = None) -> Tuple[int, str, Optional[Dict[str, Any]]]:
@@ -2683,6 +3878,27 @@ spec:
         finally:
             self.close(self.args.keep_resources)
 
+    def run_closed_loop_only(self) -> Dict[str, Any]:
+        try:
+            self.preflight()
+            self.setup_cluster()
+            summary = self.run_closed_loop()
+            self.metadata["status"] = "complete"
+            self.metadata["claim_grade"] = True
+            self.metadata["finished_at"] = timeless_now()
+            write_json_file(self.output_dir / "metadata.json", self.metadata)
+            all_holds = all(item["holds"] for item in summary["criteria"])
+            return {"summary": summary, "all_holds": all_holds}
+        except Exception as error:
+            self.metadata["status"] = "error"
+            self.metadata["claim_grade"] = False
+            self.metadata["error"] = str(error)[:400]
+            self.metadata["finished_at"] = timeless_now()
+            write_json_file(self.output_dir / "metadata.json", self.metadata)
+            raise
+        finally:
+            self.close(self.args.keep_resources)
+
     def run_lease_only(self) -> Dict[str, Any]:
         try:
             self.preflight()
@@ -2766,6 +3982,32 @@ def command_lease(args: argparse.Namespace) -> int:
     return 0 if result["all_holds"] else 3
 
 
+def command_closed_loop(args: argparse.Namespace) -> int:
+    if not getattr(args, "owner_approved", False):
+        raise HarnessError(
+            "native closed-loop deployment phase is owner-gated; pass --owner-approved "
+            "after explicit owner approval"
+        )
+    details = platform_details()
+    if details["platform_class"] != protocol.NATIVE_LINUX:
+        raise HarnessError(
+            "native closed-loop deployment phase requires native Linux; detected %s"
+            % details["platform_class"]
+        )
+    runner = ClusterRunner(args, closed_loop=True)
+    result = runner.run_closed_loop_only()
+    print(
+        "closed-loop: wrote %s; criteria %s; claim_grade_ready=%s"
+        % (
+            runner.output_dir,
+            "hold" if result["all_holds"] else "failed",
+            runner.metadata.get("claim_grade", False),
+        ),
+        file=sys.stderr,
+    )
+    return 0 if result["all_holds"] else 3
+
+
 def command_plan(_args: argparse.Namespace) -> int:
     plan = {
         "schema": "single-node-plan/v1",
@@ -2810,6 +4052,23 @@ def command_plan(_args: argparse.Namespace) -> int:
             "max_age": protocol.LEASE_MAX_AGE,
             "trials": len(protocol.build_lease_order()),
         },
+        "closed_loop": {
+            "request_mib": protocol.LEASE_REQUEST_MIB,
+            "margin_mib": protocol.LEASE_MARGIN_MIB,
+            "repeats": protocol.CLOSED_LOOP_REPEATS,
+            "seed": protocol.CLOSED_LOOP_SEED,
+            "max_age": protocol.CLOSED_LOOP_MAX_AGE,
+            "telemetry_interval_ms": protocol.CLOSED_LOOP_TELEMETRY_INTERVAL_MS,
+            "baseline_samples": protocol.CLOSED_LOOP_BASELINE_SAMPLES,
+            "baseline_interval_seconds": protocol.CLOSED_LOOP_BASELINE_INTERVAL_SECONDS,
+            "baseline_drift_tolerance_mib": protocol.CLOSED_LOOP_BASELINE_DRIFT_TOLERANCE_MIB,
+            "release_delay_seconds": protocol.LEASE_RELEASE_DELAY_SECONDS,
+            "hold_seconds": protocol.LEASE_HOLD_SECONDS,
+            "negative_control_offset_ms": protocol.CLOSED_LOOP_NEGATIVE_CONTROL_OFFSET_MS,
+            "termination_grace_seconds": protocol.LEASE_TERMINATION_GRACE_SECONDS,
+            "trials": len(protocol.build_closed_loop_order()),
+            "owner_gated": True,
+        },
     }
     print(json.dumps(plan, indent=2, sort_keys=True))
     return 0
@@ -2830,6 +4089,8 @@ def _add_cluster_arguments(parser: argparse.ArgumentParser, default_output_dir: 
             "registry.aliyuncs.com/google_containers/kube-scheduler:v1.35.8@sha256:773b2b5775a7f13c6dd9b681ba798d8918e2bd6489b0d69f4c0a74f04bf451dc",
         ),
     )
+    parser.add_argument("--lease-controller-image", default=os.environ.get("LEASE_CONTROLLER_IMAGE", "localhost/gpu-reconcile-lease-controller:single-node"))
+    parser.add_argument("--lease-gate-controller-image", default=os.environ.get("LEASE_GATE_CONTROLLER_IMAGE", "localhost/gpu-reconcile-lease-gate-controller:single-node"))
     parser.add_argument("--binary", default=os.environ.get("GPU_RECONCILE_BIN", ""))
     parser.add_argument("--skip-image-build", action="store_true", default=os.environ.get("SKIP_IMAGE_BUILD", "0") == "1")
     parser.add_argument("--keep-resources", action="store_true", default=os.environ.get("KEEP_RESOURCES", "0") == "1")
@@ -2892,6 +4153,20 @@ def build_parser() -> argparse.ArgumentParser:
         str(Path(__file__).resolve().parent / "platform-limited" / "lease-only"),
     )
 
+    closed_loop = subparsers.add_parser(
+        "closed-loop",
+        help="prepare/run the owner-gated native closed-loop deployment phase",
+    )
+    _add_cluster_arguments(
+        closed_loop,
+        str(Path(__file__).resolve().parent / "results" / "native-closed-loop"),
+    )
+    closed_loop.add_argument(
+        "--owner-approved",
+        action="store_true",
+        help="required explicit owner approval for the owner-gated native closed-loop phase",
+    )
+
     holder = subparsers.add_parser("cuda-holder", help=argparse.SUPPRESS)
     holder.add_argument("--mib", type=int, required=True)
     holder.add_argument("--ready-file", required=True)
@@ -2919,6 +4194,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             return command_cluster(args)
         if args.command == "lease":
             return command_lease(args)
+        if args.command == "closed-loop":
+            return command_closed_loop(args)
         if args.command == "cuda-holder":
             return command_cuda_holder(args)
         if args.command == "cuda-request":

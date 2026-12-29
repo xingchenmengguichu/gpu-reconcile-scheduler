@@ -48,12 +48,16 @@ func TestActiveLoopWorkflowPinsActionsAndCapturesEvidence(t *testing.T) {
 		`"test/e2e/active-loop/**"`,
 		`".github/workflows/active-loop-e2e.yml"`,
 		"SKIP_CLUSTER_CREATE: \"1\"",
+		"SCENARIO_MANIFEST: artifacts/e2e/active-loop/scenario-manifest.json",
 		"bash test/e2e/active-loop/run.sh",
 		"2>&1 | tee",
 		"transcript.log",
 		"if: failure()",
 		"failure-logs.txt",
 		"if: always()",
+		"scenario-manifest.json",
+		"test/e2e/active-loop/manifests/webhook.yaml",
+		"openssl",
 		"retention-days: 14",
 		"kindest/node:v1.35.8@sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0",
 		"version: v0.33.0",
@@ -105,9 +109,35 @@ func TestActiveLoopScriptAndManifestsWireContract(t *testing.T) {
 		"gpu-reconcile/lease-bound",
 		"gpu-reconcile/lease-id",
 		"/live-leases",
+		"declared_free_mib",
+		"declared_sampled_at_millis",
 		"dump_debug",
 		"describe pods",
 		"get events",
+		"webhook",
+		"/mutate",
+		"mutating admission webhook",
+		"gpu-reconcile/webhook-inject",
+		"evidence_rejections",
+		"owner evidence rejected with 403",
+		"partial evidence rejected with 409",
+		"terminal_evidence_required",
+		"invalid_terminal_evidence",
+		"idempotent_duplicate_retry",
+		"replay kept admission revision",
+		"restart_while_pods_exist",
+		"rollout restart",
+		"lease_unavailable",
+		"admission_outage_fail_closed",
+		"gpu-outage",
+		"succeeded_pod_complete",
+		"observer recorded one complete action",
+		"observer_hydration_after_pod_gone",
+		"pending_dependency",
+		"SCENARIO_MANIFEST",
+		"scenario-manifest.json",
+		"active-loop-e2e-scenarios/v1",
+		"claim_grade",
 		"synthetic functional evidence only",
 		"not claim-grade",
 	} {
@@ -162,6 +192,14 @@ func TestActiveLoopScriptAndManifestsWireContract(t *testing.T) {
 		"-node=NODE_NAME_PLACEHOLDER",
 		"-card=gpu-0",
 		"-namespace=NAMESPACE_PLACEHOLDER",
+		"-retry-base=250ms",
+		"-retry-max=2s",
+		"-webhook-listen=:9443",
+		"-webhook-cert=/etc/webhook-tls/tls.crt",
+		"-webhook-key=/etc/webhook-tls/tls.key",
+		"secretName: lease-gate-controller-webhook-tls",
+		"name: lease-gate-controller",
+		"port: 9443",
 		"key: owner-token",
 		`verbs: ["get", "list", "watch", "patch"]`,
 		`resources: ["nodes"]`,
@@ -174,6 +212,23 @@ func TestActiveLoopScriptAndManifestsWireContract(t *testing.T) {
 	}
 	if strings.Contains(gate, "readinessProbe") || strings.Contains(gate, "livenessProbe") {
 		t.Error("lease-gate-controller.yaml configures a probe although controller mode has no HTTP health endpoint")
+	}
+
+	webhook := readFixtureFile(t, "test/e2e/active-loop/manifests/webhook.yaml")
+	for _, want := range []string{
+		"kind: MutatingWebhookConfiguration",
+		"caBundle: CA_BUNDLE_PLACEHOLDER",
+		"namespace: NAMESPACE_PLACEHOLDER",
+		"path: /mutate",
+		"port: 9443",
+		"failurePolicy: Fail",
+		"sideEffects: None",
+		"gpu-reconcile/webhook-inject",
+		`admissionReviewVersions: ["v1"]`,
+	} {
+		if !strings.Contains(webhook, want) {
+			t.Errorf("webhook.yaml is missing %q", want)
+		}
 	}
 
 	observer := readFixtureFile(t, "test/e2e/active-loop/manifests/observer.yaml")
@@ -241,9 +296,109 @@ func TestActiveLoopREADMEStatesBoundaryAndEnvironment(t *testing.T) {
 		"KUBECONFIG",
 		"bash test/e2e/active-loop/run.sh",
 		"Cleanup",
+		"SCENARIO_MANIFEST",
+		"scenario-manifest.json",
+		"active-loop-e2e-scenarios/v1",
+		"pending_dependency",
+		"openssl",
+		"webhook",
+		"restart",
+		"Succeeded",
 	} {
 		if !strings.Contains(readme, want) {
 			t.Errorf("test/e2e/active-loop/README.md is missing %q", want)
+		}
+	}
+}
+
+// TestActiveLoopWorkflowScheduleAndPathFilters pins the weekly schedule,
+// manual dispatch, matching push/pull-request path sets, and always-uploaded
+// artifacts of the optional active-loop kind workflow.
+func TestActiveLoopWorkflowScheduleAndPathFilters(t *testing.T) {
+	workflow := readFixtureFile(t, ".github/workflows/active-loop-e2e.yml")
+	schedule := yamlBlockAtHeading(t, workflow, "  schedule:")
+	for _, want := range []string{"cron:", "schedule:"} {
+		if !strings.Contains(workflow, want) {
+			t.Errorf("active-loop-e2e.yml is missing %q", want)
+		}
+	}
+	if !strings.Contains(schedule, "cron:") {
+		t.Error("active-loop-e2e.yml schedule block is missing cron")
+	}
+	if !strings.Contains(workflow, "\n  workflow_dispatch:\n") {
+		t.Error("active-loop-e2e.yml is missing workflow_dispatch")
+	}
+	push := yamlBlockAtHeading(t, workflow, "  push:")
+	pullRequest := yamlBlockAtHeading(t, workflow, "  pull_request:")
+	if !strings.Contains(push, "branches: [main]") {
+		t.Error("active-loop-e2e.yml push trigger does not restrict to main")
+	}
+	pathPattern := regexp.MustCompile(`(?m)^\s*- "([^"]+)"$`)
+	pathSet := func(block string) map[string]bool {
+		paths := make(map[string]bool)
+		for _, match := range pathPattern.FindAllStringSubmatch(block, -1) {
+			paths[match[1]] = true
+		}
+		return paths
+	}
+	pushPaths := pathSet(push)
+	pullRequestPaths := pathSet(pullRequest)
+	requiredPaths := []string{
+		"plugins/kube-scheduler/cmd/lease-gate-controller/**",
+		"plugins/kube-scheduler/cmd/lease-controller/**",
+		"pkg/leaseagent/**",
+		"pkg/extender/**",
+		"pkg/admission/**",
+		"pkg/lease/**",
+		"pkg/model/**",
+		"pkg/reconcile/**",
+		"pkg/feasibility/**",
+		"pkg/telemetry/**",
+		"pkg/cardownership/**",
+		"api/**",
+		"internal/**",
+		"cmd/gpu-reconcile-scheduler/**",
+		"deploy/images/Dockerfile.extender",
+		"deploy/images/Dockerfile.lease-controller",
+		"deploy/images/Dockerfile.lease-gate-controller",
+		"test/e2e/active-loop/**",
+		"test/e2e/kind/scheduler-config.yaml",
+		"plugins/kube-scheduler/go.mod",
+		"plugins/kube-scheduler/go.sum",
+		"go.mod",
+		"go.sum",
+		".github/workflows/active-loop-e2e.yml",
+	}
+	for _, path := range requiredPaths {
+		if !pushPaths[path] {
+			t.Errorf("active-loop-e2e.yml push paths are missing %q", path)
+		}
+		if !pullRequestPaths[path] {
+			t.Errorf("active-loop-e2e.yml pull_request paths are missing %q", path)
+		}
+	}
+	for path := range pushPaths {
+		if !pullRequestPaths[path] {
+			t.Errorf("active-loop-e2e.yml pull_request paths are missing push path %q", path)
+		}
+	}
+	for path := range pullRequestPaths {
+		if !pushPaths[path] {
+			t.Errorf("active-loop-e2e.yml push paths are missing pull_request path %q", path)
+		}
+	}
+	for _, want := range []string{
+		"if: failure()",
+		"if: always()",
+		"name: kind-active-loop-artifacts",
+		"path: artifacts/e2e/active-loop/",
+		"metadata.txt",
+		"transcript.log",
+		"failure-logs.txt",
+		"retention-days: 14",
+	} {
+		if !strings.Contains(workflow, want) {
+			t.Errorf("active-loop-e2e.yml artifact contract is missing %q", want)
 		}
 	}
 }

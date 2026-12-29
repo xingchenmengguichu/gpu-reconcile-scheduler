@@ -45,8 +45,13 @@ failure occurred because the platform overcommits GPU memory. A follow-up
 page-touch canary on Windows/WDDM and WSL2 still overcommitted, so the
 claim-grade out-of-memory experiment requires a native Linux single-GPU host and
 the cluster phase remains unrun. A separate platform-limited WSL2 functional run
-of the k3s smoke and lease-only flow passed, but it is not out-of-memory
-evidence. We claim no multi-node, MIG, HA, or upstream-scheduler improvement.
+of the k3s smoke and lease-only flow passed with claim grade false, but it is
+not out-of-memory evidence and its raw preflight and k3s smoke logs were not
+archived. A deterministic synthetic active-loop experiment and a kind
+functional-wiring smoke validate the closed-loop wiring and accounting only; a
+native Linux closed-loop deployment phase is pre-registered and remains
+owner-gated and unrun. We claim no multi-node, MIG, HA, or upstream-scheduler
+improvement.
 \end{abstract}
 
 \section{Introduction}
@@ -167,13 +172,21 @@ pending lease through \texttt{/reserve} without requiring a Pod UID, records the
 real Pod UID through \texttt{/bind}, and activates through \texttt{/activate},
 which requires a bound non-empty Pod UID and revalidates gate and feasibility
 under one store writer lock. The default standard kube-scheduler extender
-filter is advisory and does not create leases; an opt-in single-node closed
+filter is advisory and does not create leases. An opt-in single-node closed
 loop (ADR 0027) adds read-only live-lease overlay with strict lease matching, a
 scheduling-gate controller for reserve/bind/activate, and an independent
-Pod-gone plus device-release observer. Its deterministic synthetic experiment
-validates wiring and accounting, not native OOM prevention; the optional
-scheduler plugin adapter's handoff is not the deployed active single-node
-path.
+Pod-gone plus device-release observer; ADR 0028 adds ordered and fresh terminal
+evidence v2, observer hydration from the read-only live-lease view, uniform
+strict filter/prioritize/preemption paths, gate-controller Pod UID and
+resourceVersion preconditions with request revalidation, and explicit declared
+provenance in strict mode. Its deterministic synthetic experiment and kind
+functional-wiring smoke validate wiring and accounting only, not native
+out-of-memory prevention. The pre-registered native closed-loop deployment
+phase would use the production gate controller, observer, lease-aware extender,
+admission service, and real node telemetry/device-release observation instead
+of the harness as driver or observer; it remains owner-gated and unrun. The
+optional scheduler plugin adapter's handoff is not the deployed active
+single-node path.
 
 \paragraph{Lease model.}
 A lease carries immutable identity fields (allocation, claim, and Pod UIDs and
@@ -261,9 +274,15 @@ generated fragments fails \texttt{render\_results.py --check} and
 \texttt{hack/verify-active-evidence.sh}. Frozen V1 and V2 results predate
 provenance and are accepted only as explicit legacy/unrecorded artifacts; new
 native Linux runs must carry the commit, tracked-tree state, and script hashes.
-The repository's \texttt{docs/architecture/formal-contract.md} maps C1--C3 to
-code and tests and marks the remaining material as frozen historical
-extensions.
+The repository's document scope separates deterministic core/model checks, the
+deterministic synthetic active-loop experiment, kind functional wiring, WSL2
+platform-limited checks with claim grade false, and native Linux owner-gated
+evidence; synthetic and platform-limited outputs are never paper numbers or
+claim-grade evidence. Future WSL and native runners archive sanitized stage
+transcripts, while the frozen WSL2 archive remains non-auditable because its
+raw preflight and k3s smoke logs were not kept. The repository's
+\texttt{docs/architecture/formal-contract.md} maps C1--C3 to code and tests
+and marks the remaining material as frozen historical extensions.
 
 \section{Evaluation}
 
@@ -290,6 +309,24 @@ abstract check, not production model checking or a proof. The reference simulati
 pods in both the declared-only and gate paths while declared-only records 4
 startup failures and the gate records 0; this is a deterministic model check,
 not empirical evidence of out-of-memory prevention.
+
+\paragraph{Closed-loop functional checks.}
+The deterministic synthetic active-loop experiment drives the production
+admission handler, lease store, and file journal with a fake clock, a synthetic
+scheduler-binding driver, and a synthetic observer with an injected
+device-release source; it checks timer-only premature release against
+evidence-gated release, concurrent capacity serialization, evidence validation,
+telemetry freshness, and journal restart recovery. The kind functional smoke
+deploys the active admission service, lease-aware standard extender, secondary
+kube-scheduler, lease-gate controller, and independent observer on one kind
+node with synthetic telemetry and device-release snapshots, exercising gated
+Pod bind, strict lease rejection, blocked release while the device is held,
+observer completion, and capacity reuse. Both are functional wiring evidence
+only: they use no GPU, measure no out-of-memory behavior, and are not
+claim-grade inputs. The native Linux closed-loop deployment phase is
+pre-registered in \texttt{experiments/single-node/README.md} with a baseline
+stability criterion, a no-premature-release negative control, and explicit
+timer-arm parity/asymmetry notes; it is owner-gated and unrun.
 
 \paragraph{First single-node collect run (V1, allocate-only).}
 This is the pre-registered V1 allocate-only negative result: the requester
@@ -344,12 +381,17 @@ repeats.
   platforms, so the canary is a platform-validity failure, not a mechanism
   success. The claim-grade experiment requires a
   \platformValidityClaimGradePlatform{} and has not yet run; the claim-grade
-  cluster phase remains unrun. A separate platform-limited WSL2 functional run
-  (k3s GPU smoke plus 10 paired lease-only trials, \texttt{claim\_grade=false})
-  passed and is archived outside active results without its raw k3s smoke logs;
-  it validates admission, lease-lifecycle, and capacity-accounting plumbing only
-  and is not out-of-memory evidence or a claim-grade number. There is no multi-node, MIG,
-  HA, or same-workload upstream comparison.
+  cluster phase and the pre-registered native closed-loop deployment phase
+  remain unrun. The deterministic synthetic active-loop experiment and the
+  kind active-loop smoke validate closed-loop wiring and accounting only with
+  synthetic telemetry and device-release snapshots; neither is out-of-memory
+  or claim-grade evidence. A separate platform-limited WSL2 functional run
+  (k3s GPU smoke status plus 10 paired lease-only trials,
+  \texttt{claim\_grade=false}) passed and is archived outside active results;
+  its raw preflight and k3s smoke logs were not archived, so those stages are
+  not independently auditable, and it validates admission, lease-lifecycle, and
+  capacity-accounting plumbing only. There is no multi-node, MIG, HA, or
+  same-workload upstream comparison.
   \item \textbf{Model limits.} A privileged node can forge the measured
   channel; the gate bounds safety relative to the reported $R_c$ and does not
   compare declared and measured channels. If no allocator-supplied declared
@@ -359,8 +401,13 @@ repeats.
   truthful. Hidden slice occupancy is outside the gate unless reflected in
   measured free memory.
   \item \textbf{Publication gate.} A systems venue requires the claim-grade
-  native Linux single-GPU run plus real kube-scheduler pipeline validation on a
-  single-node cluster; these remain owner-gated.
+  native Linux single-GPU measured-gate and evidence-gated lease run plus real
+  single-node closed-loop deployment validation using the production
+  lease-aware extender, scheduling-gate controller, independent observer, and
+  real node telemetry/device-release observation. The kind smoke validates
+  pipeline wiring only with synthetic telemetry and device release, and the
+  pre-registered native closed-loop deployment phase is unrun; these remain
+  owner-gated.
 \end{itemize}
 
 \section{Conclusion}
@@ -372,10 +419,12 @@ proof sketches, deterministic core checks, and a pre-registered single-node
 protocol. The current single-node evidence is a negative platform result on
 Windows/WDDM and WSL2, not a demonstrated reduction in real startup failures.
 A platform-limited WSL2 functional run validates the k3s and lease plumbing
-without changing that boundary.
-It does not claim to discover the accounting gap, prove its implementation
-formally, or outperform production schedulers. The next step is the claim-grade
-native Linux single-GPU run and the single-node cluster pipeline, not more
+without changing that boundary, and deterministic synthetic plus kind
+functional checks validate closed-loop wiring without GPU or out-of-memory
+evidence. It does not claim to discover the accounting gap, prove its
+implementation formally, or outperform production schedulers. The next step is
+the claim-grade native Linux single-GPU run, the single-node cluster pipeline,
+and the pre-registered native closed-loop deployment protocol, not more
 synthetic features.
 
 \begin{thebibliography}{99}

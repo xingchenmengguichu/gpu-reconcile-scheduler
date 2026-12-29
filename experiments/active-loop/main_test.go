@@ -12,9 +12,9 @@ import (
 )
 
 const (
-	frozenCSVSHA256     = "6d7e64ea35d7060ad41fdbc0ebf25b509e731802f27f76923f1cfa40f8964cca"
-	frozenSummarySHA256 = "13b42582608e110f9f34bdc0dc12d49fc856ac63c1e1ebf6bf63a1b4b50b4f2a"
-	expectedRowCount    = 380
+	frozenCSVSHA256     = "b7e63762c6e22879823f8e15ff258f43c6f78895b0d9cb60fc5e94500630a803"
+	frozenSummarySHA256 = "b627ed6db265d5fbba9421f2740fac850993bede667a35cb88d78c9954001347"
+	expectedRowCount    = 500
 )
 
 func TestActiveLoopDeterminismAndPins(t *testing.T) {
@@ -63,6 +63,10 @@ func TestActiveLoopDeterminismAndPins(t *testing.T) {
 	}
 	if !bytes.Equal(summaryData, checkedInSummary) {
 		t.Fatal("rendered summary differs from checked-in summary.txt")
+	}
+	if !strings.Contains(string(summaryData), "evidence_class=synthetic_functional\n") ||
+		!strings.Contains(string(summaryData), "claim_grade=false\n") {
+		t.Fatal("summary does not state the synthetic_functional claim_grade=false boundary")
 	}
 	if failedCheckCount(firstRows) != 0 {
 		t.Fatalf("failed check count = %d, want 0", failedCheckCount(firstRows))
@@ -135,6 +139,34 @@ func TestActiveLoopDeterminismAndPins(t *testing.T) {
 	assertMetricSum(t, firstRows, scenarioJournalRestart, armEvidenceGated, "capacity_returned_after_restart_evidence", trialsPerScenario)
 	assertMetricSum(t, firstRows, scenarioJournalRestart, armEvidenceGated, "restart_capacity_returned_once", trialsPerScenario)
 	assertMetricSum(t, firstRows, scenarioJournalRestart, armEvidenceGated, "released_state_persisted_after_restart", trialsPerScenario)
+
+	assertMetricSum(t, firstRows, scenarioAdmissionOutage, armEvidenceGated, "reserve_during_card_outage_rejected", trialsPerScenario)
+	assertMetricSum(t, firstRows, scenarioAdmissionOutage, armEvidenceGated, "rejected_reserve_created_no_lease", trialsPerScenario)
+	assertMetricSum(t, firstRows, scenarioAdmissionOutage, armEvidenceGated, "activation_during_card_outage_rejected", trialsPerScenario)
+	assertMetricSum(t, firstRows, scenarioAdmissionOutage, armEvidenceGated, "pending_unchanged_during_card_outage", trialsPerScenario)
+	assertMetricSum(t, firstRows, scenarioAdmissionOutage, armEvidenceGated, "revision_unchanged_during_card_outage", trialsPerScenario)
+	assertMetricSum(t, firstRows, scenarioAdmissionOutage, armEvidenceGated, "create_replay_during_card_outage_accepted", trialsPerScenario)
+	assertMetricSum(t, firstRows, scenarioAdmissionOutage, armEvidenceGated, "replay_revision_unchanged_during_card_outage", trialsPerScenario)
+	assertMetricSum(t, firstRows, scenarioAdmissionOutage, armEvidenceGated, "activation_after_card_outage_accepted", trialsPerScenario)
+
+	assertMetricSum(t, firstRows, scenarioLeaseFeedOutage, armEvidenceGated, "filter_outage_fail_closed", trialsPerScenario)
+	assertMetricSum(t, firstRows, scenarioLeaseFeedOutage, armEvidenceGated, "prioritize_outage_fail_closed", trialsPerScenario)
+	assertMetricSum(t, firstRows, scenarioLeaseFeedOutage, armEvidenceGated, "invalid_feed_fail_closed", trialsPerScenario)
+	assertMetricSum(t, firstRows, scenarioLeaseFeedOutage, armEvidenceGated, "cpu_pod_admitted_during_lease_outage", trialsPerScenario)
+
+	assertMetricSum(t, firstRows, scenarioLeaseOverlay, armEvidenceGated, "read_only_live_leases_view_count", 2*trialsPerScenario)
+	assertMetricSum(t, firstRows, scenarioLeaseOverlay, armEvidenceGated, "own_lease_visible_in_live_view", trialsPerScenario)
+	assertMetricSum(t, firstRows, scenarioLeaseOverlay, armEvidenceGated, "self_exclusion_admitted", trialsPerScenario)
+	assertMetricSum(t, firstRows, scenarioLeaseOverlay, armEvidenceGated, "other_lease_overlay_respected", trialsPerScenario)
+	assertMetricSum(t, firstRows, scenarioLeaseOverlay, armEvidenceGated, "concurrent_filter_admitted", int64(trialsPerScenario*concurrencyPodCount))
+
+	assertMetricSum(t, firstRows, scenarioLeaseagentEvidence, armEvidenceGated, "blocked_without_device_release", trialsPerScenario)
+	assertMetricSum(t, firstRows, scenarioLeaseagentEvidence, armEvidenceGated, "owner_deferred_terminal_action_absent", trialsPerScenario)
+	assertMetricSum(t, firstRows, scenarioLeaseagentEvidence, armEvidenceGated, "evidence_ready_after_device_release", trialsPerScenario)
+	assertMetricSum(t, firstRows, scenarioLeaseagentEvidence, armEvidenceGated, "evidence_identity_matches_lease", trialsPerScenario)
+	assertMetricSum(t, firstRows, scenarioLeaseagentEvidence, armEvidenceGated, "complete_accepted_by_admission", trialsPerScenario)
+	assertMetricSum(t, firstRows, scenarioLeaseagentEvidence, armEvidenceGated, "no_duplicate_action_after_resolve", trialsPerScenario)
+	assertMetricSum(t, firstRows, scenarioLeaseagentEvidence, armEvidenceGated, "live_lease_count_after_complete", 0)
 
 	records, err := csv.NewReader(bytes.NewReader(firstCSV)).ReadAll()
 	if err != nil {

@@ -21,7 +21,10 @@ func TestReplayTerminalEvidenceMustMatchPersistedRecord(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	evidence := TerminalEvidence{PodGone: true, DeviceReleased: true, ObservedAtMillis: 1500}
+	evidence := TerminalEvidence{
+		PodGone: true, DeviceReleased: true,
+		ObservedAtMillis: 1500, PodGoneAtMillis: 1400, DeviceReleasedAtMillis: 1500,
+	}
 	opts := TransitionOptions{
 		RequestID: "complete-replay-evidence", RequireEvidence: true, Evidence: &evidence,
 	}
@@ -37,9 +40,12 @@ func TestReplayTerminalEvidenceMustMatchPersistedRecord(t *testing.T) {
 		t.Fatalf("payload-less replay = replayed=%v err=%v", replayed, err)
 	}
 	for name, altered := range map[string]TerminalEvidence{
-		"zero":      {},
-		"timestamp": {PodGone: true, DeviceReleased: true, ObservedAtMillis: 1600},
-		"missing":   {PodGone: true, ObservedAtMillis: 1500},
+		"zero": {},
+		"timestamp": {
+			PodGone: true, DeviceReleased: true,
+			ObservedAtMillis: 1600, PodGoneAtMillis: 1500, DeviceReleasedAtMillis: 1600,
+		},
+		"missing": {PodGone: true, ObservedAtMillis: 1500},
 	} {
 		altered := altered
 		t.Run(name, func(t *testing.T) {

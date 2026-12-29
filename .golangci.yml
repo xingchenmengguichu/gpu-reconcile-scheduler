@@ -5,6 +5,12 @@ run:
 
 linters:
   default: none
+  # bodyclose and errorlint are intentionally left out of the root linter set.
+  # errorlint reports widespread error formatting and sentinel comparison
+  # patterns across frozen historical packages, which would require broad
+  # non-behavioral churn outside the active scope. bodyclose stays disabled
+  # with it so the root lint policy is uniform across active and frozen
+  # packages; active HTTP clients close response bodies explicitly.
   enable:
     - errcheck
     - govet

@@ -90,17 +90,18 @@ type retryState struct {
 // and ungating the Pod. Failures keep the scheduling gate in place and retry
 // with bounded exponential backoff.
 type Controller struct {
-	client    kubernetes.Interface
-	admission admissionClient
-	pods      podSource
-	namespace string
-	node      string
-	card      string
-	retryBase time.Duration
-	retryMax  time.Duration
-	now       func() time.Time
-	mu        sync.Mutex
-	retries   map[string]*retryState
+	client             kubernetes.Interface
+	admission          admissionClient
+	pods               podSource
+	namespace          string
+	node               string
+	card               string
+	retryBase          time.Duration
+	retryMax           time.Duration
+	unscheduledTimeout time.Duration
+	now                func() time.Time
+	mu                 sync.Mutex
+	retries            map[string]*retryState
 }
 
 func newController(client kubernetes.Interface, pods podSource, leaseAPI admissionClient, node, card string, retryBase, retryMax time.Duration) *Controller {
@@ -189,6 +190,9 @@ func (c *Controller) ReconcileOnce(ctx context.Context) error {
 	}
 	c.pruneRetries(present)
 	if len(candidates) == 0 {
+		if c.unscheduledTimeout > 0 {
+			errorsOut = append(errorsOut, c.reconcileUnscheduledTimeouts(ctx, pods, now)...)
+		}
 		return errors.Join(errorsOut...)
 	}
 	node, err := c.resolveNode(ctx)
@@ -214,6 +218,9 @@ func (c *Controller) ReconcileOnce(ctx context.Context) error {
 			continue
 		}
 		c.clearRetry(uid)
+	}
+	if c.unscheduledTimeout > 0 {
+		errorsOut = append(errorsOut, c.reconcileUnscheduledTimeouts(ctx, pods, now)...)
 	}
 	return errors.Join(errorsOut...)
 }
@@ -296,107 +303,146 @@ func (c *Controller) reserveBindActivate(ctx context.Context, pod *corev1.Pod, r
 	if err != nil {
 		return fmt.Errorf("reserve lease: %w", err)
 	}
-	if err := verifyLeaseView(reserved.Lease, "", request.id, "", node, card); err != nil {
+	expectation := expectLeaseForPod(pod, request, node, card)
+	expectation.AllowedStates = []model.LeaseState{model.LeasePending, model.LeaseActive}
+	if err := verifyLeaseSnapshot(leaseSnapshotFromView(reserved.Lease), expectation); err != nil {
 		return fmt.Errorf("reserve lease: %w", err)
 	}
-	if reserved.Lease.PodUID != "" && reserved.Lease.PodUID != uid {
-		return fmt.Errorf("reserve lease: lease %q is bound to pod UID %q, not %q", reserved.Lease.ID, reserved.Lease.PodUID, uid)
-	}
-	activated, err := c.bindAndActivate(ctx, reserved.Lease.ID, uid, request.id, node, card)
+	activated, err := c.bindAndActivate(ctx, reserved.Lease.ID, pod, request, node, card)
 	if err != nil {
 		return err
 	}
-	if err := c.annotatePod(ctx, pod, activated.ID, activated.CardID, activated.Node); err != nil {
+	updated, err := c.annotatePod(ctx, pod, activated.ID, activated.CardID, activated.Node)
+	if err != nil {
 		return err
 	}
-	return c.removeSchedulingGate(ctx, pod.Namespace, pod.Name, uid, activated.ID)
+	return c.removeSchedulingGate(ctx, updated, request, activated.ID, node, card)
 }
 
-func (c *Controller) bindAndActivate(ctx context.Context, leaseID, podUID, podID, node, card string) (admission.LeaseView, error) {
+func (c *Controller) bindAndActivate(ctx context.Context, leaseID string, pod *corev1.Pod, request podRequest, node, card string) (admission.LeaseView, error) {
 	bound, err := c.admission.BindWithRequestID(ctx, admission.BindRequest{
 		LeaseID:   leaseID,
-		PodUID:    podUID,
+		PodUID:    string(pod.UID),
 		RequestID: transitionRequestID("bind", leaseID),
 	})
 	if err != nil {
 		return admission.LeaseView{}, fmt.Errorf("bind lease %q: %w", leaseID, err)
 	}
-	if err := verifyLeaseView(bound.Lease, leaseID, podID, podUID, node, card); err != nil {
+	expectation := expectLeaseForPod(pod, request, node, card)
+	expectation.LeaseID = leaseID
+	expectation.RequirePodUID = true
+	expectation.AllowedStates = []model.LeaseState{model.LeasePending, model.LeaseActive}
+	if err := verifyLeaseSnapshot(leaseSnapshotFromView(bound.Lease), expectation); err != nil {
 		return admission.LeaseView{}, fmt.Errorf("bind lease %q: %w", leaseID, err)
 	}
-	if bound.Lease.State != string(model.LeasePending) && bound.Lease.State != string(model.LeaseActive) {
-		return admission.LeaseView{}, fmt.Errorf("bind lease %q: unexpected state %q", leaseID, bound.Lease.State)
+	if model.LeaseState(bound.Lease.State) == model.LeaseActive {
+		return bound.Lease, nil
 	}
 	activated, err := c.admission.ActivateWithRequestID(ctx, leaseID, transitionRequestID("activate", leaseID))
 	if err != nil {
 		return admission.LeaseView{}, fmt.Errorf("activate lease %q: %w", leaseID, err)
 	}
-	if err := verifyLeaseView(activated.Lease, leaseID, podID, podUID, node, card); err != nil {
+	expectation.AllowedStates = []model.LeaseState{model.LeaseActive}
+	if err := verifyLeaseSnapshot(leaseSnapshotFromView(activated.Lease), expectation); err != nil {
 		return admission.LeaseView{}, fmt.Errorf("activate lease %q: %w", leaseID, err)
-	}
-	if activated.Lease.State != string(model.LeaseActive) {
-		return admission.LeaseView{}, fmt.Errorf("activate lease %q: state %q, want active", leaseID, activated.Lease.State)
 	}
 	return activated.Lease, nil
 }
 
-func (c *Controller) annotatePod(ctx context.Context, pod *corev1.Pod, leaseID, card, node string) error {
-	patch, err := json.Marshal(map[string]any{
-		"metadata": map[string]any{
-			"annotations": map[string]string{
+func (c *Controller) annotatePod(ctx context.Context, pod *corev1.Pod, leaseID, card, node string) (*corev1.Pod, error) {
+	if err := requirePodPreconditions(pod); err != nil {
+		return nil, fmt.Errorf("annotate pod: %w", err)
+	}
+	operations := []jsonPatchOperation{
+		{Operation: "test", Path: "/metadata/uid", Value: string(pod.UID)},
+		{Operation: "test", Path: "/metadata/resourceVersion", Value: pod.ResourceVersion},
+	}
+	if len(pod.Annotations) == 0 {
+		operations = append(operations, jsonPatchOperation{
+			Operation: "add",
+			Path:      "/metadata/annotations",
+			Value: map[string]string{
 				annotationLeaseID:     leaseID,
 				annotationLeaseCardID: card,
 				annotationLeaseNode:   node,
 			},
-		},
-	})
-	if err != nil {
-		return fmt.Errorf("encode pod annotation patch: %w", err)
+		})
+	} else {
+		for _, item := range []struct {
+			key   string
+			value string
+		}{
+			{annotationLeaseID, leaseID},
+			{annotationLeaseCardID, card},
+			{annotationLeaseNode, node},
+		} {
+			operations = append(operations, jsonPatchOperation{
+				Operation: "add",
+				Path:      "/metadata/annotations/" + escapeJSONPointer(item.key),
+				Value:     item.value,
+			})
+		}
 	}
-	updated, err := c.client.CoreV1().Pods(pod.Namespace).Patch(ctx, pod.Name, types.MergePatchType, patch, metav1.PatchOptions{})
+	patch, err := json.Marshal(operations)
 	if err != nil {
-		return fmt.Errorf("annotate pod: %w", err)
+		return nil, fmt.Errorf("encode pod annotation patch: %w", err)
+	}
+	updated, err := c.client.CoreV1().Pods(pod.Namespace).Patch(ctx, pod.Name, types.JSONPatchType, patch, metav1.PatchOptions{})
+	if err != nil {
+		return nil, fmt.Errorf("annotate pod: %w", err)
 	}
 	if updated.Annotations[annotationLeaseID] != leaseID ||
 		updated.Annotations[annotationLeaseCardID] != card ||
 		updated.Annotations[annotationLeaseNode] != node {
-		return fmt.Errorf("annotate pod: patched pod did not retain lease annotations")
+		return nil, fmt.Errorf("annotate pod: patched pod did not retain lease annotations")
 	}
-	return nil
+	if string(updated.UID) != string(pod.UID) {
+		return nil, fmt.Errorf("annotate pod: pod UID changed from %q to %q", string(pod.UID), string(updated.UID))
+	}
+	return updated, nil
 }
 
-func (c *Controller) removeSchedulingGate(ctx context.Context, namespace, name, uid, leaseID string) error {
-	current, err := c.client.CoreV1().Pods(namespace).Get(ctx, name, metav1.GetOptions{})
-	if err != nil {
-		return fmt.Errorf("get pod before removing scheduling gate: %w", err)
+func (c *Controller) removeSchedulingGate(ctx context.Context, pod *corev1.Pod, request podRequest, leaseID, node, card string) error {
+	if pod == nil {
+		return errors.New("remove scheduling gate: pod is nil")
 	}
-	if uid != "" && string(current.UID) != uid {
-		return fmt.Errorf("pod UID changed from %q to %q", uid, string(current.UID))
+	if err := requirePodPreconditions(pod); err != nil {
+		return fmt.Errorf("remove scheduling gate: %w", err)
 	}
-	if leaseID != "" && strings.TrimSpace(current.Annotations[annotationLeaseID]) != leaseID {
+	if leaseID != "" && strings.TrimSpace(pod.Annotations[annotationLeaseID]) != leaseID {
 		return fmt.Errorf("pod lease annotation changed before scheduling gate removal")
 	}
-	if !hasSchedulingGate(current) {
+	if strings.TrimSpace(pod.Annotations[annotationLeaseCardID]) != card ||
+		strings.TrimSpace(pod.Annotations[annotationLeaseNode]) != node {
+		return fmt.Errorf("pod lease annotations do not match before scheduling gate removal")
+	}
+	if err := c.verifyLiveLeaseForPod(ctx, pod, request, leaseID, node, card, model.LeaseActive); err != nil {
+		return fmt.Errorf("remove scheduling gate: %w", err)
+	}
+	if !hasSchedulingGate(pod) {
 		return nil
 	}
-	remaining := make([]corev1.PodSchedulingGate, 0, len(current.Spec.SchedulingGates))
-	for _, gate := range current.Spec.SchedulingGates {
+	remaining := make([]corev1.PodSchedulingGate, 0, len(pod.Spec.SchedulingGates))
+	for _, gate := range pod.Spec.SchedulingGates {
 		if gate.Name != schedulingGateName {
 			remaining = append(remaining, gate)
 		}
 	}
-	var patch map[string]any
-	if len(remaining) == 0 {
-		patch = map[string]any{"spec": map[string]any{"schedulingGates": nil}}
-	} else {
-		patch = map[string]any{"spec": map[string]any{"schedulingGates": remaining}}
+	operations := []jsonPatchOperation{
+		{Operation: "test", Path: "/metadata/uid", Value: string(pod.UID)},
+		{Operation: "test", Path: "/metadata/resourceVersion", Value: pod.ResourceVersion},
+		{Operation: "replace", Path: "/spec/schedulingGates", Value: remaining},
 	}
-	data, err := json.Marshal(patch)
+	patch, err := json.Marshal(operations)
 	if err != nil {
 		return fmt.Errorf("encode scheduling gate patch: %w", err)
 	}
-	if _, err := c.client.CoreV1().Pods(namespace).Patch(ctx, name, types.MergePatchType, data, metav1.PatchOptions{}); err != nil {
+	updated, err := c.client.CoreV1().Pods(pod.Namespace).Patch(ctx, pod.Name, types.JSONPatchType, patch, metav1.PatchOptions{})
+	if err != nil {
 		return fmt.Errorf("remove scheduling gate: %w", err)
+	}
+	if hasSchedulingGate(updated) {
+		return errors.New("remove scheduling gate: patched pod still has the scheduling gate")
 	}
 	return nil
 }
@@ -412,7 +458,10 @@ func (c *Controller) continueAnnotatedPod(ctx context.Context, pod *corev1.Pod, 
 	if annotatedNode != node {
 		return fmt.Errorf("lease annotation node %q does not match configured node %q", annotatedNode, node)
 	}
-	podID := podIdentity(pod)
+	request, err := convertPod(pod)
+	if err != nil {
+		return err
+	}
 	leases, err := c.admission.StatusLeases(ctx)
 	if err != nil {
 		return fmt.Errorf("read admission leases: %w", err)
@@ -430,51 +479,308 @@ func (c *Controller) continueAnnotatedPod(ctx context.Context, pod *corev1.Pod, 
 	if found == nil {
 		return fmt.Errorf("annotated lease %q was not found at admission", leaseID)
 	}
-	if found.PodID != podID {
-		return fmt.Errorf("annotated lease %q belongs to pod %q, not %q", leaseID, found.PodID, podID)
-	}
-	if found.Placement.Node != node || found.Placement.CardID != card {
-		return fmt.Errorf("annotated lease %q is on node %q card %q, not node %q card %q", leaseID, found.Placement.Node, found.Placement.CardID, node, card)
-	}
-	if found.PodUID != "" && found.PodUID != uid {
-		return fmt.Errorf("annotated lease %q is bound to pod UID %q, not %q", leaseID, found.PodUID, uid)
+	expectation := expectLeaseForPod(pod, request, node, card)
+	expectation.LeaseID = leaseID
+	expectation.AllowedStates = []model.LeaseState{model.LeasePending, model.LeaseActive}
+	if err := verifyLeaseSnapshot(leaseSnapshotFromLease(*found), expectation); err != nil {
+		return fmt.Errorf("annotated lease %q: %w", leaseID, err)
 	}
 	switch found.State {
 	case model.LeaseActive:
-		if found.PodUID != uid {
-			return fmt.Errorf("active annotated lease %q has pod UID %q, not %q", leaseID, found.PodUID, uid)
-		}
-		return c.removeSchedulingGate(ctx, pod.Namespace, pod.Name, uid, leaseID)
+		return c.removeSchedulingGate(ctx, pod, request, leaseID, node, card)
 	case model.LeasePending:
-		if _, err := c.bindAndActivate(ctx, leaseID, uid, podID, node, card); err != nil {
+		if _, err := c.bindAndActivate(ctx, leaseID, pod, request, node, card); err != nil {
 			return err
 		}
-		return c.removeSchedulingGate(ctx, pod.Namespace, pod.Name, uid, leaseID)
+		return c.removeSchedulingGate(ctx, pod, request, leaseID, node, card)
 	default:
 		return fmt.Errorf("annotated lease %q is in terminal state %q", leaseID, found.State)
 	}
 }
 
-func verifyLeaseView(view admission.LeaseView, leaseID, podID, podUID, node, card string) error {
-	if strings.TrimSpace(view.ID) == "" {
+type leaseSnapshot struct {
+	ID        string
+	PodID     string
+	PodUID    string
+	Node      string
+	CardID    string
+	State     model.LeaseState
+	Slices    int
+	MemoryMiB int64
+}
+
+func leaseSnapshotFromView(view admission.LeaseView) leaseSnapshot {
+	return leaseSnapshot{
+		ID:        view.ID,
+		PodID:     view.PodID,
+		PodUID:    view.PodUID,
+		Node:      view.Node,
+		CardID:    view.CardID,
+		State:     model.LeaseState(view.State),
+		Slices:    view.Slices,
+		MemoryMiB: view.MemoryMiB,
+	}
+}
+
+func leaseSnapshotFromLease(record model.Lease) leaseSnapshot {
+	return leaseSnapshot{
+		ID:        record.ID,
+		PodID:     record.PodID,
+		PodUID:    record.PodUID,
+		Node:      record.Placement.Node,
+		CardID:    record.Placement.CardID,
+		State:     record.State,
+		Slices:    record.Slices,
+		MemoryMiB: record.MemoryMiB,
+	}
+}
+
+type leaseExpectation struct {
+	LeaseID       string
+	PodID         string
+	PodUID        string
+	Node          string
+	CardID        string
+	Slices        int
+	MemoryMiB     int64
+	AllowedStates []model.LeaseState
+	RequirePodUID bool
+}
+
+func expectLeaseForPod(pod *corev1.Pod, request podRequest, node, card string) leaseExpectation {
+	expectation := leaseExpectation{
+		PodID:     podIdentity(pod),
+		Node:      node,
+		CardID:    card,
+		Slices:    request.slices,
+		MemoryMiB: request.memoryMiB,
+	}
+	if pod != nil {
+		expectation.PodUID = string(pod.UID)
+	}
+	return expectation
+}
+
+func verifyLeaseSnapshot(snapshot leaseSnapshot, expectation leaseExpectation) error {
+	if strings.TrimSpace(snapshot.ID) == "" {
 		return errors.New("lease response has no lease ID")
 	}
-	if leaseID != "" && view.ID != leaseID {
-		return fmt.Errorf("lease response ID %q does not match %q", view.ID, leaseID)
+	if expectation.LeaseID != "" && snapshot.ID != expectation.LeaseID {
+		return fmt.Errorf("lease %q does not match %q", snapshot.ID, expectation.LeaseID)
 	}
-	if podID != "" && view.PodID != podID {
-		return fmt.Errorf("lease %q belongs to pod %q, not %q", view.ID, view.PodID, podID)
+	if expectation.PodID != "" && snapshot.PodID != expectation.PodID {
+		return fmt.Errorf("lease %q belongs to pod %q, not %q", snapshot.ID, snapshot.PodID, expectation.PodID)
 	}
-	if podUID != "" && view.PodUID != podUID {
-		return fmt.Errorf("lease %q is bound to pod UID %q, not %q", view.ID, view.PodUID, podUID)
+	if expectation.PodUID != "" {
+		requiresMatch := expectation.RequirePodUID || snapshot.State == model.LeaseActive
+		if snapshot.PodUID != "" && snapshot.PodUID != expectation.PodUID {
+			return fmt.Errorf("lease %q is bound to pod UID %q, not %q", snapshot.ID, snapshot.PodUID, expectation.PodUID)
+		}
+		if requiresMatch && snapshot.PodUID != expectation.PodUID {
+			return fmt.Errorf("lease %q is not bound to pod UID %q", snapshot.ID, expectation.PodUID)
+		}
 	}
-	if node != "" && view.Node != node {
-		return fmt.Errorf("lease %q is on node %q, not %q", view.ID, view.Node, node)
+	if expectation.Node != "" && snapshot.Node != expectation.Node {
+		return fmt.Errorf("lease %q is on node %q, not %q", snapshot.ID, snapshot.Node, expectation.Node)
 	}
-	if card != "" && view.CardID != card {
-		return fmt.Errorf("lease %q is on card %q, not %q", view.ID, view.CardID, card)
+	if expectation.CardID != "" && snapshot.CardID != expectation.CardID {
+		return fmt.Errorf("lease %q is on card %q, not %q", snapshot.ID, snapshot.CardID, expectation.CardID)
+	}
+	if snapshot.Slices != expectation.Slices {
+		return fmt.Errorf("lease %q has %d slices, pod requests %d", snapshot.ID, snapshot.Slices, expectation.Slices)
+	}
+	if snapshot.MemoryMiB != expectation.MemoryMiB {
+		return fmt.Errorf("lease %q has %d MiB, pod requests %d MiB", snapshot.ID, snapshot.MemoryMiB, expectation.MemoryMiB)
+	}
+	if len(expectation.AllowedStates) > 0 {
+		allowed := false
+		for _, state := range expectation.AllowedStates {
+			if snapshot.State == state {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			return fmt.Errorf("lease %q has state %q, want %v", snapshot.ID, snapshot.State, expectation.AllowedStates)
+		}
 	}
 	return nil
+}
+
+func (c *Controller) verifyLiveLeaseForPod(ctx context.Context, pod *corev1.Pod, request podRequest, leaseID, node, card string, expectedState model.LeaseState) error {
+	leases, err := c.admission.StatusLeases(ctx)
+	if err != nil {
+		return fmt.Errorf("read admission leases: %w", err)
+	}
+	var found *model.Lease
+	for i := range leases {
+		if leaseID != "" && leases[i].ID != leaseID {
+			continue
+		}
+		if leaseID != "" && leases[i].ID == leaseID {
+			if found != nil {
+				return fmt.Errorf("admission returned lease %q more than once", leaseID)
+			}
+			found = &leases[i]
+			continue
+		}
+		if leaseID == "" && leases[i].State == model.LeaseActive &&
+			leases[i].PodUID == string(pod.UID) && leases[i].PodID == podIdentity(pod) {
+			if found != nil {
+				return fmt.Errorf("multiple active leases match pod %q", podIdentity(pod))
+			}
+			found = &leases[i]
+		}
+	}
+	if found == nil {
+		if leaseID != "" {
+			return fmt.Errorf("annotated lease %q was not found at admission", leaseID)
+		}
+		return fmt.Errorf("no active lease found for pod %q", podIdentity(pod))
+	}
+	expectation := expectLeaseForPod(pod, request, node, card)
+	expectation.LeaseID = found.ID
+	expectation.RequirePodUID = true
+	if expectedState != "" {
+		expectation.AllowedStates = []model.LeaseState{expectedState}
+	}
+	return verifyLeaseSnapshot(leaseSnapshotFromLease(*found), expectation)
+}
+
+func requirePodPreconditions(pod *corev1.Pod) error {
+	if pod == nil {
+		return errors.New("pod is nil")
+	}
+	if strings.TrimSpace(string(pod.UID)) == "" {
+		return errors.New("pod has no UID for patch precondition")
+	}
+	if strings.TrimSpace(pod.ResourceVersion) == "" {
+		return errors.New("pod has no resourceVersion for patch precondition")
+	}
+	return nil
+}
+
+func escapeJSONPointer(value string) string {
+	value = strings.ReplaceAll(value, "~", "~0")
+	return strings.ReplaceAll(value, "/", "~1")
+}
+
+func (c *Controller) reconcileUnscheduledTimeouts(ctx context.Context, pods []*corev1.Pod, now time.Time) []error {
+	if c.unscheduledTimeout <= 0 {
+		return nil
+	}
+	var candidates []*corev1.Pod
+	for _, pod := range pods {
+		if pod == nil || pod.DeletionTimestamp != nil {
+			continue
+		}
+		if c.namespace != "" && pod.Namespace != c.namespace {
+			continue
+		}
+		if strings.TrimSpace(pod.Spec.NodeName) != "" {
+			continue
+		}
+		switch pod.Status.Phase {
+		case corev1.PodSucceeded, corev1.PodFailed:
+			continue
+		}
+		uid := string(pod.UID)
+		if uid == "" {
+			continue
+		}
+		candidates = append(candidates, pod)
+	}
+	if len(candidates) == 0 {
+		return nil
+	}
+	node, err := c.resolveNode(ctx)
+	if err != nil {
+		return []error{err}
+	}
+	leases, err := c.admission.StatusLeases(ctx)
+	if err != nil {
+		return []error{fmt.Errorf("read admission leases for unscheduled timeout: %w", err)}
+	}
+	card := strings.TrimSpace(c.card)
+	nowMillis := now.UnixMilli()
+	var errorsOut []error
+	for _, pod := range candidates {
+		uid := string(pod.UID)
+		if !c.retryAllowed(uid, now) {
+			continue
+		}
+		annotatedLeaseID := strings.TrimSpace(pod.Annotations[annotationLeaseID])
+		annotatedCard := strings.TrimSpace(pod.Annotations[annotationLeaseCardID])
+		annotatedNode := strings.TrimSpace(pod.Annotations[annotationLeaseNode])
+		if annotatedLeaseID == "" && (annotatedCard != "" || annotatedNode != "") {
+			errorsOut = append(errorsOut, fmt.Errorf("pod %s/%s: unscheduled timeout refused: partial lease annotations", pod.Namespace, pod.Name))
+			continue
+		}
+		if annotatedLeaseID != "" && (annotatedCard != card || annotatedNode != node) {
+			errorsOut = append(errorsOut, fmt.Errorf("pod %s/%s: unscheduled timeout refused: stale lease annotations", pod.Namespace, pod.Name))
+			continue
+		}
+		request, err := convertPod(pod)
+		if err != nil {
+			errorsOut = append(errorsOut, fmt.Errorf("pod %s/%s: unscheduled timeout: %w", pod.Namespace, pod.Name, err))
+			continue
+		}
+		var found *model.Lease
+		for i := range leases {
+			lease := leases[i]
+			if annotatedLeaseID != "" {
+				if lease.ID != annotatedLeaseID {
+					continue
+				}
+			} else {
+				if lease.State != model.LeaseActive || lease.PodUID != uid || lease.PodID != podIdentity(pod) {
+					continue
+				}
+			}
+			if found != nil {
+				errorsOut = append(errorsOut, fmt.Errorf("pod %s/%s: unscheduled timeout found multiple matching leases", pod.Namespace, pod.Name))
+				found = nil
+				break
+			}
+			found = &leases[i]
+		}
+		if found == nil || found.State != model.LeaseActive {
+			continue
+		}
+		expectation := expectLeaseForPod(pod, request, node, card)
+		expectation.LeaseID = found.ID
+		expectation.RequirePodUID = true
+		expectation.AllowedStates = []model.LeaseState{model.LeaseActive}
+		if err := verifyLeaseSnapshot(leaseSnapshotFromLease(*found), expectation); err != nil {
+			errorsOut = append(errorsOut, fmt.Errorf("pod %s/%s: unscheduled timeout refused: %w", pod.Namespace, pod.Name, err))
+			continue
+		}
+		activatedAt := found.ActivationMillis
+		if activatedAt <= 0 {
+			activatedAt = found.PodBoundMillis
+		}
+		if activatedAt <= 0 {
+			activatedAt = found.StartMillis
+		}
+		if activatedAt <= 0 || nowMillis < activatedAt || nowMillis-activatedAt < c.unscheduledTimeout.Milliseconds() {
+			continue
+		}
+		if strings.TrimSpace(pod.ResourceVersion) == "" {
+			errorsOut = append(errorsOut, fmt.Errorf("pod %s/%s: unscheduled timeout refused: pod has no resourceVersion", pod.Namespace, pod.Name))
+			continue
+		}
+		preconditions := &metav1.Preconditions{
+			UID:             &pod.UID,
+			ResourceVersion: &pod.ResourceVersion,
+		}
+		if err := c.client.CoreV1().Pods(pod.Namespace).Delete(ctx, pod.Name, metav1.DeleteOptions{Preconditions: preconditions}); err != nil {
+			c.recordFailure(uid, now)
+			errorsOut = append(errorsOut, fmt.Errorf("pod %s/%s: unscheduled timeout delete: %w", pod.Namespace, pod.Name, err))
+			continue
+		}
+		c.clearRetry(uid)
+	}
+	return errorsOut
 }
 
 func (c *Controller) nowTime() time.Time {

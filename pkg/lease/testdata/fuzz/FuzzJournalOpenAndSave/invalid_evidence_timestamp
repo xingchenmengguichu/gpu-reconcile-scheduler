@@ -1,0 +1,4 @@
+go test fuzz v1
+[]byte("{\"version\":1,\"leases\":[{\"ID\":\"lease-1\",\"PodID\":\"pod-1\",\"PodUID\":\"pod-uid-1\",\"Placement\":{\"Node\":\"node-a\",\"CardID\":\"card-a\"},\"State\":\"released\",\"StartMillis\":1000,\"ActivationMillis\":1100,\"LastActiveMillis\":1100,\"EndMillis\":2000,\"Slices\":1,\"MemoryMiB\":1024}],\"terminal_evidence\":{\"lease-1\":{\"pod_gone\":true,\"device_released\":true,\"observed_at_millis\":2100,\"lease_id\":\"lease-1\",\"pod_uid\":\"pod-uid-1\",\"card_id\":\"card-a\",\"node\":\"node-a\"}},\"active_policy\":true}")
+[]byte("")
+uint8(0)

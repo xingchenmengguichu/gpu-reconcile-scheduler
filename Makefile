@@ -3,7 +3,7 @@ VERSION := $(shell cat VERSION)
 GO ?= go
 PYTHON ?= $(shell if python3 -c 'import sys' >/dev/null 2>&1; then echo python3; else echo python; fi)
 
-.PHONY: all build test race lint fmt fmt-check vet verify verify-active verify-historical verify-all verify-assets verify-plugins evidence-repro shell-check demo smoke-local test-single-node docs docs-check images helm observability clean version version-check
+.PHONY: all build test race lint fmt fmt-check vet verify verify-active verify-historical verify-all verify-assets verify-plugins evidence-repro shell-check fuzz-smoke demo smoke-local test-single-node docs docs-check images helm observability clean version version-check
 
 all: verify
 
@@ -41,11 +41,15 @@ verify-active: shell-check
 	bash hack/verify-sensitive.sh
 	bash hack/verify-links.sh
 	bash hack/verify-active-docs.sh
+	bash hack/verify-action-pins.sh --self-test
+	bash hack/verify-action-pins.sh
+	bash hack/verify-fuzz.sh
 	bash test/e2e/local/run.sh
 	$(PYTHON) experiments/single-node/test_single_node.py
 	bash experiments/single-node/env/test_preflight.sh
 	bash experiments/single-node/env/test_run_native_linux.sh
 	bash experiments/single-node/env/test_run_wsl_platform_limited.sh
+	bash experiments/single-node/env/test_run_native_closed_loop.sh
 	$(GO) test ./test/observability ./test/dashboards
 	bash hack/verify-active-evidence.sh
 
@@ -76,6 +80,9 @@ shell-check:
 	for file in $$files; do bash -n "$$file" || exit 1; done; \
 	echo "shell: syntax ok"
 
+fuzz-smoke:
+	bash hack/verify-fuzz.sh
+
 # Nested modules declare Go 1.26; run this target with a toolchain that
 # satisfies it. CI runs the same checks in ci.yml.
 verify-plugins:
@@ -98,6 +105,7 @@ test-single-node:
 	bash experiments/single-node/env/test_preflight.sh
 	bash experiments/single-node/env/test_run_native_linux.sh
 	bash experiments/single-node/env/test_run_wsl_platform_limited.sh
+	bash experiments/single-node/env/test_run_native_closed_loop.sh
 
 smoke-local:
 	bash test/e2e/local/run.sh

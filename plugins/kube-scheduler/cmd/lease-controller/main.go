@@ -55,8 +55,12 @@ func run(args []string) error {
 	requireTerminalEvidence := fs.Bool("require-terminal-evidence", false, "owner role: defer evidence-bound terminal actions to the observer; observer role always requires complete terminal evidence")
 	deviceReleaseSnapshot := fs.String("device-release-snapshot", "", "telemetry snapshot path for independent device-release observation (required for observer role)")
 	deviceReleaseMaxAge := fs.Duration("device-release-max-age", 30*time.Second, "maximum telemetry snapshot age for device-release observation")
+	evidenceMaxAge := fs.Duration("evidence-max-age", 30*time.Second, "maximum age of terminal evidence accepted at admission commit")
 	deviceReleaseBaselineUsedMiB := fs.Int64("device-release-baseline-used-mib", 0, "measured used memory at or below which the leased card counts as released")
 	deviceReleaseBaselineUsedSlices := fs.Int("device-release-baseline-used-slices", 0, "measured used slices at or below which the leased card counts as released")
+	leaseReadURL := fs.String("lease-read-url", "", "observer role: read-only admission base URL for GET /live-leases (required for observer role)")
+	leaseReadTokenEnv := fs.String("lease-read-token-env", "ADMISSION_READ_TOKEN", "observer role: environment variable holding the read-only admission bearer token; empty means open mode")
+	leaseReadCA := fs.String("lease-read-ca", "", "observer role: optional PEM CA bundle for an https lease-read URL; empty reuses -admission-ca")
 	metricsAddr := fs.String("metrics-addr", "", "optional listen address for /metrics and /healthz")
 	once := fs.Bool("once", false, "run one reconcile pass and exit (uses a direct pod list; no informer)")
 	if err := fs.Parse(args); err != nil {
@@ -79,11 +83,15 @@ func run(args []string) error {
 			tokenEnvName = "ADMISSION_TOKEN"
 		}
 	}
+	if *evidenceMaxAge <= 0 {
+		return errors.New("lease-controller: -evidence-max-age must be > 0")
+	}
 	policy := leaseagent.Policy{
 		HeartbeatIntervalMillis: heartbeat.Milliseconds(),
 		MissingGraceMillis:      missingGrace.Milliseconds(),
 		RetryBaseMillis:         retryBase.Milliseconds(),
 		RetryMaxMillis:          retryMax.Milliseconds(),
+		EvidenceMaxAgeMillis:    evidenceMaxAge.Milliseconds(),
 		RequireTerminalEvidence: *requireTerminalEvidence,
 		DeferTerminalEvidence:   *role == "owner" && *requireTerminalEvidence,
 	}
@@ -99,11 +107,15 @@ func run(args []string) error {
 		if *deviceReleaseBaselineUsedMiB < 0 || *deviceReleaseBaselineUsedSlices < 0 {
 			return errors.New("lease-controller: device-release baselines must be >= 0")
 		}
+		if strings.TrimSpace(*leaseReadURL) == "" {
+			return errors.New("lease-controller: observer role requires -lease-read-url")
+		}
 	}
 	agent, err := leaseagent.New(policy)
 	if err != nil {
 		return fmt.Errorf("lease-controller: %w", err)
 	}
+	var releaseProbe deviceReleaseProbe
 	if *role == "observer" {
 		source := telemetrySnapshotDeviceReleaseSource{
 			Path:               *deviceReleaseSnapshot,
@@ -114,11 +126,23 @@ func run(args []string) error {
 		if err := source.Validate(); err != nil {
 			return fmt.Errorf("lease-controller: %w", err)
 		}
-		agent.SetDeviceReleaseSource(source)
+		releaseProbe = source
 	}
 	leaseClient, err := buildAdmissionClient(*admissionURL, os.Getenv(tokenEnvName), *caFile, *admissionTimeout)
 	if err != nil {
 		return fmt.Errorf("lease-controller: %w", err)
+	}
+	var liveReader liveLeaseReader
+	if *role == "observer" {
+		readCA := *leaseReadCA
+		if readCA == "" {
+			readCA = *caFile
+		}
+		readClient, err := buildAdmissionClient(*leaseReadURL, os.Getenv(*leaseReadTokenEnv), readCA, *admissionTimeout)
+		if err != nil {
+			return fmt.Errorf("lease-controller: lease read client: %w", err)
+		}
+		liveReader = readClient
 	}
 	kubeClient, err := buildKubeClient(*kubeconfig)
 	if err != nil {
@@ -136,7 +160,8 @@ func run(args []string) error {
 		return reconcileOnce(ctx, source, leaseClient, agent, nowMillis, registry)
 	}
 	if *role == "observer" {
-		observer := newObserverReconciler(leaseClient, agent, registry)
+		observer := newObserverReconciler(leaseClient, liveReader, releaseProbe, agent, registry)
+		observer.namespace = *namespace
 		reconcile = func(ctx context.Context, source podSource, nowMillis int64) error {
 			return reconcileObserverSource(ctx, source, observer, nowMillis, registry)
 		}

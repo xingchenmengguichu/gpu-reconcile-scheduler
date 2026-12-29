@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("{\"metadata\":{\"name\":\"pod-1\",\"namespace\":\"default\"},\"spec\":{\"containers\":[{\"resources\":{\"requests\":{\"nvidia.com/gpu\":\"1\"}}}]}}")

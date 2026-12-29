@@ -344,7 +344,7 @@ no_evidence_status="$(curl -sS -o "$tmp/complete-no-evidence.out" -w '%{http_cod
   grep -Fq '"code":"terminal_evidence_required"' "$tmp/complete-no-evidence.out" ||
   fail "serve accepted an active-lease complete without terminal evidence: HTTP $no_evidence_status $(cat "$tmp/complete-no-evidence.out")"
 owner_evidence="$(cat <<EOF
-{"lease_id":"lease-1","request_id":"smoke-owner-self-attest","terminal_evidence":{"pod_gone":true,"device_released":true,"observed_at_millis":$complete_now_ms,"lease_id":"lease-1","pod_uid":"smoke-pod-uid-1","card_id":"node-a/card-0","node":"node-a"}}
+{"lease_id":"lease-1","request_id":"smoke-owner-self-attest","terminal_evidence":{"pod_gone":true,"device_released":true,"observed_at_millis":$complete_now_ms,"pod_gone_at_millis":$complete_now_ms,"device_released_at_millis":$complete_now_ms,"lease_id":"lease-1","pod_uid":"smoke-pod-uid-1","card_id":"node-a/card-0","node":"node-a"}}
 EOF
 )"
 owner_attest_status="$(curl -sS -o "$tmp/complete-owner.out" -w '%{http_code}' \
@@ -354,7 +354,7 @@ owner_attest_status="$(curl -sS -o "$tmp/complete-owner.out" -w '%{http_code}' \
   grep -Fq 'evidence observer' "$tmp/complete-owner.out" ||
   fail "serve accepted owner self-attested evidence: HTTP $owner_attest_status $(cat "$tmp/complete-owner.out")"
 complete_evidence="$(cat <<EOF
-{"lease_id":"lease-1","request_id":"smoke-complete-1","terminal_evidence":{"pod_gone":true,"device_released":true,"observed_at_millis":$complete_now_ms,"lease_id":"lease-1","pod_uid":"smoke-pod-uid-1","card_id":"node-a/card-0","node":"node-a"}}
+{"lease_id":"lease-1","request_id":"smoke-complete-1","terminal_evidence":{"pod_gone":true,"device_released":true,"observed_at_millis":$complete_now_ms,"pod_gone_at_millis":$complete_now_ms,"device_released_at_millis":$complete_now_ms,"lease_id":"lease-1","pod_uid":"smoke-pod-uid-1","card_id":"node-a/card-0","node":"node-a"}}
 EOF
 )"
 curl -fsS -H "Authorization: Bearer $observer_token" -H 'Content-Type: application/json' \

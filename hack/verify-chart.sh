@@ -39,7 +39,7 @@ default="$(render)"
 if grep -qE -- '(-margin-mib=|(^|[[:space:]])-max-age=)' <<<"$default"; then
   fail "default render must not hardcode margin or max-age flags"
 fi
-if grep -qE -- '(-reconcile-enabled=|-require-telemetry=|-interference-weight=|-gap-weight=|-packing-weight=|-form-policy=|-ownership-file=|-admin-auth-config=|-runtime-config-file=|-admin-client-ca=|-client-ca=|-declared-max-age-millis=|-require-freshness=|-allow-no-max-age=|-require-fresh-activation=|-require-activation-window=|-require-terminal-evidence=|-require-slice-accounting=)' <<<"$default"; then
+if grep -qE -- '(-reconcile-enabled=|-require-telemetry=|-interference-weight=|-gap-weight=|-packing-weight=|-form-policy=|-ownership-file=|-admin-auth-config=|-runtime-config-file=|-admin-client-ca=|-client-ca=|-declared-max-age-millis=|-require-freshness=|-allow-no-max-age=|-require-fresh-activation=|-require-activation-window=|-require-terminal-evidence=|-evidence-max-age=|-require-slice-accounting=)' <<<"$default"; then
   fail "default render must not hardcode extender override flags"
 fi
 if grep -q 'name: runtime-config' <<<"$default"; then
@@ -909,8 +909,23 @@ admission_terminal="$(render \
   --set auth.existingSecret=ci-admission-token \
   --set admission.requireTerminalEvidence=true)"
 grep -Fq -- '-require-terminal-evidence=true' <<<"$admission_terminal" || fail "admission require-terminal-evidence flag missing"
+grep -Fq -- '-evidence-max-age=30s' <<<"$admission_terminal" || fail "admission evidence-max-age default missing"
+admission_evidence="$(render \
+  --set admission.enabled=true \
+  --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json \
+  --set auth.existingSecret=ci-admission-token \
+  --set admission.evidenceMaxAge=45s)"
+grep -Fq -- '-evidence-max-age=45s' <<<"$admission_evidence" || fail "admission evidence-max-age override missing"
+if render \
+  --set admission.enabled=true \
+  --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json \
+  --set auth.existingSecret=ci-admission-token \
+  --set admission.evidenceMaxAge=0s >/dev/null 2>&1; then
+  fail "admission.evidenceMaxAge must reject zero"
+fi
 etcd_admission_terminal="$(render "${etcd_req[@]}" --set 'admission.etcd.endpoints[0]=https://etcd:2379' --set admission.requireTerminalEvidence=true)"
 grep -Fq -- '-require-terminal-evidence=true' <<<"$etcd_admission_terminal" || fail "admission etcd require-terminal-evidence flag missing"
+grep -Fq -- '-evidence-max-age=30s' <<<"$etcd_admission_terminal" || fail "admission etcd evidence-max-age flag missing"
 if render \
   --set admission.enabled=true \
   --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json \
@@ -956,15 +971,56 @@ lease_observer="$(render \
   --set leaseController.image.repository=registry.example/lease-controller \
   --set leaseController.image.tag=ci \
   --set leaseController.admissionExistingSecret=ci-observer-token \
+  --set leaseController.leaseReadExistingSecret=ci-read-token \
   --set leaseController.deviceReleaseSnapshot=/var/lib/gpu-reconcile/telemetry/telemetry.json \
   --set leaseController.requireTerminalEvidence=true)"
 for expected in \
   '-role=observer' \
   '-require-terminal-evidence=true' \
   '-device-release-snapshot=/var/lib/gpu-reconcile/telemetry/telemetry.json' \
-  'name: ADMISSION_OBSERVER_TOKEN'; do
+  '-lease-read-url=http://gpu-reconcile-scheduler:8080' \
+  '-lease-read-token-env=ADMISSION_READ_TOKEN' \
+  'name: ADMISSION_OBSERVER_TOKEN' \
+  'name: ADMISSION_READ_TOKEN' \
+  'key: read-token'; do
   grep -Fq -- "$expected" <<<"$lease_observer" || fail "lease-observer fixture missing $expected"
 done
+lease_observer_custom="$(render \
+  --set admission.enabled=true \
+  --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json \
+  --set auth.existingSecret=ci-admission-token \
+  --set leaseController.enabled=true \
+  --set leaseController.role=observer \
+  --set leaseController.image.repository=registry.example/lease-controller \
+  --set leaseController.image.tag=ci \
+  --set leaseController.admissionExistingSecret=ci-observer-token \
+  --set leaseController.leaseReadExistingSecret=ci-read-token \
+  --set leaseController.leaseReadURL=http://reader.example:8080 \
+  --set leaseController.leaseReadTokenEnv=CUSTOM_READ_TOKEN \
+  --set leaseController.leaseReadTokenKey=reader-key \
+  --set leaseController.leaseReadCA=/etc/gpu-reconcile/read-ca.pem \
+  --set leaseController.deviceReleaseSnapshot=/var/lib/gpu-reconcile/telemetry/telemetry.json \
+  --set leaseController.requireTerminalEvidence=true)"
+for expected in \
+  '-lease-read-url=http://reader.example:8080' \
+  '-lease-read-token-env=CUSTOM_READ_TOKEN' \
+  '-lease-read-ca=/etc/gpu-reconcile/read-ca.pem' \
+  'name: CUSTOM_READ_TOKEN' \
+  'key: reader-key'; do
+  grep -Fq -- "$expected" <<<"$lease_observer_custom" || fail "lease-observer custom fixture missing $expected"
+done
+if render \
+  --set admission.enabled=true \
+  --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json \
+  --set auth.existingSecret=ci-admission-token \
+  --set leaseController.enabled=true \
+  --set leaseController.role=observer \
+  --set leaseController.image.repository=registry.example/lease-controller \
+  --set leaseController.image.tag=ci \
+  --set leaseController.admissionExistingSecret=ci-observer-token \
+  --set leaseController.deviceReleaseSnapshot=/var/lib/gpu-reconcile/telemetry/telemetry.json >/dev/null 2>&1; then
+  fail "lease-controller observer role must require leaseReadExistingSecret"
+fi
 if render \
   --set admission.enabled=true \
   --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json \

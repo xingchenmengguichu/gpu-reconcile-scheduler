@@ -390,6 +390,8 @@ func runEvidenceValidationTrial(trial int) ([]metricRow, error) {
 
 	futureObservation := baseEvidence
 	futureObservation.ObservedAtMillis = clock.Now() + 1
+	futureObservation.PodGoneAtMillis = futureObservation.ObservedAtMillis
+	futureObservation.DeviceReleasedAtMillis = futureObservation.ObservedAtMillis
 	futureObservationResponse, err := requestComplete(environment.mux, created.leaseID, prefix+"-future-observation", &futureObservation, observerCallerToken)
 	if err != nil {
 		return nil, err
@@ -399,7 +401,9 @@ func runEvidenceValidationTrial(trial int) ([]metricRow, error) {
 
 	preActivationObservation := baseEvidence
 	preActivationObservation.ObservedAtMillis = created.activationMillis - 1
-	if preActivationObservation.ObservedAtMillis < 0 {
+	preActivationObservation.PodGoneAtMillis = preActivationObservation.ObservedAtMillis
+	preActivationObservation.DeviceReleasedAtMillis = preActivationObservation.ObservedAtMillis
+	if preActivationObservation.ObservedAtMillis < 0 || preActivationObservation.PodGoneAtMillis < 0 {
 		return nil, fmt.Errorf("activation time %d is too small for pre-activation evidence", created.activationMillis)
 	}
 	preActivationResponse, err := requestComplete(environment.mux, created.leaseID, prefix+"-pre-activation", &preActivationObservation, observerCallerToken)

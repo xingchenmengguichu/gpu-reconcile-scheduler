@@ -77,6 +77,7 @@ type admissionFixture struct {
 	source *mutableCardSource
 	record *authorizationRecorder
 	client *admissionclient.Client
+	clock  *int64
 }
 
 func newAdmissionFixture(t *testing.T) *admissionFixture {
@@ -86,7 +87,8 @@ func newAdmissionFixture(t *testing.T) *admissionFixture {
 		t.Fatal(err)
 	}
 	source := &mutableCardSource{cards: []model.Card{gateTestCard()}}
-	now := int64(1500)
+	clock := new(int64)
+	*clock = 1500
 	handler, err := admission.NewActiveHandler(admission.Config{
 		Store: store,
 		Gate:  reconcile.Gate{MarginMiB: 0, MaxAgeMillis: 1000},
@@ -95,7 +97,8 @@ func newAdmissionFixture(t *testing.T) *admissionFixture {
 			{Name: "owner", Token: "owner-token"},
 			{Name: "observer", Token: "observer-token", EvidenceObserver: true},
 		},
-		Now: func() int64 { return now },
+		EvidenceMaxAgeMillis: 1000,
+		Now:                  func() int64 { return *clock },
 	})
 	if err != nil {
 		t.Fatalf("NewActiveHandler: %v", err)
@@ -116,15 +119,17 @@ func newAdmissionFixture(t *testing.T) *admissionFixture {
 		source: source,
 		record: recorder,
 		client: client,
+		clock:  clock,
 	}
 }
 
 func gatedGPUPod(name, uid string) *corev1.Pod {
 	return &corev1.Pod{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: "default",
-			UID:       types.UID(uid),
+			Name:            name,
+			Namespace:       "default",
+			UID:             types.UID(uid),
+			ResourceVersion: "1",
 			Annotations: map[string]string{
 				extender.AnnotationMemoryMiB: "1024",
 			},

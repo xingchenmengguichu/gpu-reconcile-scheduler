@@ -2,6 +2,7 @@ package contract
 
 import (
 	"bytes"
+	"context"
 	"encoding/csv"
 	"encoding/json"
 	"errors"
@@ -13,9 +14,12 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/api/protocol"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/admission"
+	admissionclient "github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/admission/client"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/extender"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/feasibility"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/lease"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
@@ -40,6 +44,7 @@ const (
 const (
 	refinementOwnerToken    = "owner-token"
 	refinementObserverToken = "observer-token"
+	refinementReaderToken   = "reader-token"
 )
 
 type refinementCardSource struct {
@@ -104,13 +109,15 @@ func refinementScorer() scoring.Scorer {
 
 func refinementEvidence(leaseID, podUID string, observedAtMillis int64) lease.TerminalEvidence {
 	return lease.TerminalEvidence{
-		PodGone:          true,
-		DeviceReleased:   true,
-		ObservedAtMillis: observedAtMillis,
-		LeaseID:          leaseID,
-		PodUID:           podUID,
-		CardID:           "card-a",
-		Node:             "node-a",
+		PodGone:                true,
+		DeviceReleased:         true,
+		ObservedAtMillis:       observedAtMillis,
+		PodGoneAtMillis:        observedAtMillis,
+		DeviceReleasedAtMillis: observedAtMillis,
+		LeaseID:                leaseID,
+		PodUID:                 podUID,
+		CardID:                 "card-a",
+		Node:                   "node-a",
 	}
 }
 
@@ -127,13 +134,43 @@ func newRefinementHandler(t *testing.T, card model.Card) (*admission.Handler, *l
 		Callers: []admission.Caller{
 			{Name: "owner", Token: refinementOwnerToken},
 			{Name: "observer", Token: refinementObserverToken, EvidenceObserver: true},
+			{Name: "reader", Token: refinementReaderToken, ReadOnly: true},
 		},
-		Now: func() int64 { return refinementNowMillis },
+		EvidenceMaxAgeMillis: 1000,
+		Now:                  func() int64 { return refinementNowMillis },
 	})
 	if err != nil {
 		t.Fatalf("NewActiveHandler: %v", err)
 	}
 	return handler, store
+}
+
+func newRefinementHandlerWith(t *testing.T, store *lease.Store, cards admission.CardSource, now func() int64) *admission.Handler {
+	t.Helper()
+	handler, err := admission.NewActiveHandler(admission.Config{
+		Store: store,
+		Gate:  refinementGate(),
+		Cards: cards,
+		Callers: []admission.Caller{
+			{Name: "owner", Token: refinementOwnerToken},
+			{Name: "observer", Token: refinementObserverToken, EvidenceObserver: true},
+			{Name: "reader", Token: refinementReaderToken, ReadOnly: true},
+		},
+		EvidenceMaxAgeMillis: 30_000,
+		Now:                  now,
+	})
+	if err != nil {
+		t.Fatalf("NewActiveHandler: %v", err)
+	}
+	return handler
+}
+
+type refinementLiveLeaseReader struct {
+	leases []model.Lease
+}
+
+func (reader refinementLiveLeaseReader) LiveLeases(context.Context, string) ([]model.Lease, error) {
+	return append([]model.Lease(nil), reader.leases...), nil
 }
 
 func refinementRequest(t *testing.T, handler *admission.Handler, method, path string, body any, token string) *httptest.ResponseRecorder {
@@ -207,11 +244,12 @@ type activeModelWitness struct {
 
 var activeModelWitnesses = []activeModelWitness{
 	{model: "gate_admission", arm: "contract", run: witnessGateContract},
-	{model: "gate_admission", arm: "mutant_ignore_freshness", expectedCounters: []string{"gate_stale_measured", "gate_future_measured", "gate_missing_measured"}, run: witnessGateIgnoreFreshness},
-	{model: "gate_admission", arm: "mutant_ignore_margin", expectedCounters: []string{"gate_margin_shortfall"}, run: witnessGateIgnoreMargin},
-	{model: "gate_admission", arm: "mutant_ignore_feasibility", expectedCounters: []string{"gate_feasibility_shortfall"}, run: witnessGateIgnoreFeasibility},
-	{model: "gate_admission", arm: "mutant_score_override", expectedCounters: []string{"gate_score_override"}, run: witnessGateScoreOverride},
-	{model: "gate_admission", arm: "mutant_disable_gate", expectedCounters: []string{"gate_disabled_override"}, run: witnessGateDisableGate},
+	{model: "gate_admission", arm: "mutant_ignore_freshness", expectedCounters: []string{"gate_stale_measured", "gate_future_measured", "gate_missing_measured", "gate_true_shortfall"}, run: witnessGateIgnoreFreshness},
+	{model: "gate_admission", arm: "mutant_ignore_margin", expectedCounters: []string{"gate_margin_shortfall", "gate_true_shortfall"}, run: witnessGateIgnoreMargin},
+	{model: "gate_admission", arm: "mutant_ignore_feasibility", expectedCounters: []string{"gate_feasibility_shortfall", "gate_declared_unavailable"}, run: witnessGateIgnoreFeasibility},
+	{model: "gate_admission", arm: "mutant_score_override", expectedCounters: []string{"gate_stale_measured", "gate_future_measured", "gate_missing_measured", "gate_margin_shortfall", "gate_feasibility_shortfall", "gate_declared_unavailable", "gate_true_shortfall", "gate_score_override"}, run: witnessGateScoreOverride},
+	{model: "gate_admission", arm: "mutant_disable_gate", expectedCounters: []string{"gate_stale_measured", "gate_future_measured", "gate_missing_measured", "gate_margin_shortfall", "gate_true_shortfall", "gate_disabled_override"}, run: witnessGateDisableGate},
+	{model: "gate_admission", arm: "mutant_declared_fallback", expectedCounters: []string{"gate_declared_unavailable"}, run: witnessGateDeclaredFallback},
 	{model: "identity_recovery", arm: "contract", run: witnessIdentityContract},
 	{model: "identity_recovery", arm: "mutant_identity_reinterpretation", expectedCounters: []string{"identity_reinterpretation"}, run: witnessIdentityReinterpretation},
 	{model: "identity_recovery", arm: "mutant_terminal_resurrection", expectedCounters: []string{"identity_terminal_resurrection"}, run: witnessIdentityTerminalResurrection},
@@ -227,6 +265,15 @@ var activeModelWitnesses = []activeModelWitness{
 	{model: "evidence_binding", arm: "mutant_invalid_evidence_timestamp", expectedCounters: []string{"evidence_invalid_timestamp"}, run: witnessEvidenceInvalidTimestamp},
 	{model: "evidence_binding", arm: "mutant_double_capacity_return", expectedCounters: []string{"evidence_double_capacity_return"}, run: witnessEvidenceDoubleReturn},
 	{model: "evidence_binding", arm: "mutant_evidence_terminal_resurrection", expectedCounters: []string{"evidence_terminal_resurrection"}, run: witnessEvidenceTerminalResurrection},
+	{model: "closed_loop", arm: "contract", run: witnessClosedLoopContract},
+	{model: "closed_loop", arm: "mutant_observer_annotations_only", expectedCounters: []string{"closed_loop_observer_annotation_loss"}, run: witnessClosedLoopObserverAnnotationsOnly},
+	{model: "closed_loop", arm: "mutant_annotation_conflict_ignored", expectedCounters: []string{"closed_loop_annotation_conflict_accepted"}, run: witnessClosedLoopAnnotationConflict},
+	{model: "closed_loop", arm: "mutant_evidence_ordering", expectedCounters: []string{"closed_loop_evidence_ordering"}, run: witnessClosedLoopEvidenceOrdering},
+	{model: "closed_loop", arm: "mutant_evidence_freshness", expectedCounters: []string{"closed_loop_evidence_freshness"}, run: witnessClosedLoopEvidenceFreshness},
+	{model: "closed_loop", arm: "mutant_strict_path_bypass", expectedCounters: []string{"closed_loop_strict_path_bypass"}, run: witnessClosedLoopStrictPathBypass},
+	{model: "closed_loop", arm: "mutant_preempt_bypass", expectedCounters: []string{"closed_loop_preempt_bypass"}, run: witnessClosedLoopPreemptBypass},
+	{model: "closed_loop", arm: "mutant_double_capacity_return", expectedCounters: []string{"closed_loop_capacity_double_return"}, run: witnessClosedLoopDoubleCapacityReturn},
+	{model: "closed_loop", arm: "mutant_capacity_early_return", expectedCounters: []string{"closed_loop_capacity_early_return"}, run: witnessClosedLoopCapacityEarlyReturn},
 }
 
 func TestActiveModelRefinementWitnesses(t *testing.T) {
@@ -258,6 +305,15 @@ func TestActiveModelRefinementWitnesses(t *testing.T) {
 		"gate_admission":    "gate_unsafe_admit",
 		"identity_recovery": "identity_violation",
 		"evidence_binding":  "evidence_violation",
+		"closed_loop":       "closed_loop_violation",
+	}
+	allMainCounters := make(map[string]bool, len(mainCounters))
+	for _, name := range mainCounters {
+		allMainCounters[name] = true
+	}
+	metadataColumns := map[string]bool{
+		"model": true, "arm": true, "verdict": true, "reachable_states": true,
+		"transitions": true, "max_depth": true, "total_violations": true,
 	}
 	seen := make(map[string]bool, len(activeModelWitnesses))
 	for _, witness := range activeModelWitnesses {
@@ -303,17 +359,51 @@ func TestActiveModelRefinementWitnesses(t *testing.T) {
 			if err != nil || mainValue <= 0 {
 				t.Fatalf("%s main counter %s = %q, want positive", key, mainName, record[columns[mainName]])
 			}
+			if total != mainValue {
+				t.Fatalf("%s total_violations = %d, want main counter %s = %d", key, total, mainName, mainValue)
+			}
+			for otherMain := range allMainCounters {
+				if otherMain == mainName {
+					continue
+				}
+				if value, err := strconv.Atoi(record[columns[otherMain]]); err != nil || value != 0 {
+					t.Fatalf("%s extra main counter %s = %q, want 0", key, otherMain, record[columns[otherMain]])
+				}
+			}
 			if len(witness.expectedCounters) == 0 {
 				t.Fatalf("%s mutant witness has no expected counters", key)
 			}
+			expected := make(map[string]bool, len(witness.expectedCounters))
 			for _, counter := range witness.expectedCounters {
 				index, ok := columns[counter]
 				if !ok {
 					t.Fatalf("%s expects unknown counter %s", key, counter)
 				}
+				expected[counter] = true
 				value, err := strconv.Atoi(record[index])
 				if err != nil || value <= 0 {
 					t.Fatalf("%s expected counter %s = %q, want positive", key, counter, record[index])
+				}
+			}
+			observed := make(map[string]bool)
+			for name, index := range columns {
+				if metadataColumns[name] || allMainCounters[name] {
+					continue
+				}
+				value, err := strconv.Atoi(record[index])
+				if err != nil {
+					t.Fatalf("%s counter %s = %q: %v", key, name, record[index], err)
+				}
+				if value != 0 {
+					observed[name] = true
+				}
+			}
+			if len(observed) != len(expected) {
+				t.Fatalf("%s nonzero detail counters = %v, want exactly %v", key, observed, expected)
+			}
+			for counter := range expected {
+				if !observed[counter] {
+					t.Fatalf("%s nonzero detail counters = %v, missing %s", key, observed, counter)
 				}
 			}
 		}
@@ -362,6 +452,12 @@ func witnessGateContract(t *testing.T) {
 	}
 	if score := refinementScorer().Score(pod, card); score <= 0 {
 		t.Fatalf("safe contract score = %f, want > 0", score)
+	}
+	shortfall := refinementCard()
+	shortfall.MeasuredFreeMiB = refinementRequestMemory
+	shortfall.MeasuredUsedMiB = refinementCardMemory - refinementRequestMemory
+	if decision := gate.Check(pod, shortfall); decision.Admit || decision.Reason != reconcile.ReasonMeasuredShortfall {
+		t.Fatalf("measurement-error boundary shortfall = %+v, want measured shortfall", decision)
 	}
 
 	handler, store := newRefinementHandler(t, card)
@@ -518,6 +614,7 @@ func witnessGateDisableGate(t *testing.T) {
 		Callers: []admission.Caller{
 			{Name: "owner", Token: refinementOwnerToken},
 			{Name: "observer", Token: refinementObserverToken, EvidenceObserver: true},
+			{Name: "reader", Token: refinementReaderToken, ReadOnly: true},
 		},
 		Now: func() int64 { return refinementNowMillis },
 	})
@@ -1303,16 +1400,18 @@ func witnessEvidenceInvalidTimestamp(t *testing.T) {
 	valid := refinementEvidence(created.ID, pod.PodUID, refinementNowMillis+300)
 	revision := store.Revision()
 	for _, testCase := range []struct {
-		name     string
-		observed int64
+		name           string
+		podGone        int64
+		deviceReleased int64
 	}{
-		{name: "zero", observed: 0},
-		{name: "negative", observed: -1},
-		{name: "before activation", observed: refinementNowMillis + 199},
-		{name: "future", observed: refinementNowMillis + 401},
+		{name: "negative", podGone: -1, deviceReleased: refinementNowMillis + 300},
+		{name: "before activation", podGone: refinementNowMillis + 199, deviceReleased: refinementNowMillis + 300},
+		{name: "device release before pod gone", podGone: refinementNowMillis + 300, deviceReleased: refinementNowMillis + 299},
+		{name: "future", podGone: refinementNowMillis + 300, deviceReleased: refinementNowMillis + 401},
 	} {
 		evidence := valid
-		evidence.ObservedAtMillis = testCase.observed
+		evidence.PodGoneAtMillis = testCase.podGone
+		evidence.DeviceReleasedAtMillis = testCase.deviceReleased
 		if _, err := store.CompleteWithEvidence(created.ID, refinementNowMillis+400, evidence); !errors.Is(err, lease.ErrInvalidTerminalEvidence) {
 			t.Fatalf("%s timestamp err = %v, want ErrInvalidTerminalEvidence", testCase.name, err)
 		}
@@ -1341,16 +1440,18 @@ func witnessEvidenceInvalidTimestamp(t *testing.T) {
 	httpBase := refinementEvidence(active.Lease.ID, "pod-uid-http-timestamp", refinementNowMillis)
 	httpRevision := handlerStore.Revision()
 	for _, testCase := range []struct {
-		name     string
-		observed int64
+		name           string
+		podGone        int64
+		deviceReleased int64
 	}{
-		{name: "zero", observed: 0},
-		{name: "negative", observed: -1},
-		{name: "before activation", observed: refinementNowMillis - 1},
-		{name: "future", observed: refinementNowMillis + 1},
+		{name: "negative", podGone: -1, deviceReleased: refinementNowMillis},
+		{name: "before activation", podGone: refinementNowMillis - 1, deviceReleased: refinementNowMillis},
+		{name: "device release before pod gone", podGone: refinementNowMillis, deviceReleased: refinementNowMillis - 1},
+		{name: "future", podGone: refinementNowMillis, deviceReleased: refinementNowMillis + 1},
 	} {
 		evidence := httpBase
-		evidence.ObservedAtMillis = testCase.observed
+		evidence.PodGoneAtMillis = testCase.podGone
+		evidence.DeviceReleasedAtMillis = testCase.deviceReleased
 		recorder := refinementRequest(t, handler, http.MethodPost, "/complete", admission.LeaseIDRequest{
 			LeaseID: active.Lease.ID, RequestID: "complete-timestamp-" + strings.ReplaceAll(testCase.name, " ", "-"), TerminalEvidence: &evidence,
 		}, refinementObserverToken)
@@ -1534,5 +1635,581 @@ func witnessEvidenceTerminalResurrection(t *testing.T) {
 	managerEvidence, ok := manager.TerminalEvidenceFor(active.ID)
 	if !ok || managerEvidence != evidence {
 		t.Fatalf("manager restored evidence = %+v ok=%v, want %+v", managerEvidence, ok, evidence)
+	}
+}
+
+func witnessGateDeclaredFallback(t *testing.T) {
+	gate := refinementGate()
+	pod := refinementPod()
+	card := refinementCard()
+	card.DeclaredFreeMiB = 0
+	card.DeclaredKnown = false
+	card.DeclaredSampledAtMillis = 0
+	if decision := gate.Check(pod, card); !decision.Admit || decision.Reason != reconcile.ReasonOK {
+		t.Fatalf("measured-only gate = %+v, want admit before feasibility", decision)
+	}
+	if decision := (feasibility.Checker{}).Check(pod, card); decision.Admit || decision.Reason != feasibility.ReasonDeclaredMemory {
+		t.Fatalf("declared-unknown feasibility = %+v, want declared_memory rejection", decision)
+	}
+	assertRefinementReserveRejected(t, card, feasibility.ReasonDeclaredMemory)
+}
+
+func refinementReserveBindActivate(t *testing.T, handler *admission.Handler, podID, podUID, prefix string) admission.LeaseResponse {
+	t.Helper()
+	reservedRecorder := refinementRequest(t, handler, http.MethodPost, "/reserve", admission.AdmitRequest{
+		Pod:       protocol.Pod{ID: podID, Slices: refinementRequestSlices, MemoryMiB: refinementRequestMemory},
+		CardID:    "card-a",
+		Node:      "node-a",
+		RequestID: prefix + "-reserve",
+	}, refinementOwnerToken)
+	if reservedRecorder.Code != http.StatusOK {
+		t.Fatalf("reserve %s = %d %s, want 200", podID, reservedRecorder.Code, reservedRecorder.Body.String())
+	}
+	reserved := refinementDecodeLease(t, reservedRecorder)
+	if reserved.Lease.PodUID != "" || reserved.Lease.State != string(model.LeasePending) {
+		t.Fatalf("reserved lease = %+v, want unbound pending", reserved.Lease)
+	}
+	bindRecorder := refinementRequest(t, handler, http.MethodPost, "/bind", admission.BindRequest{
+		LeaseID:   reserved.Lease.ID,
+		PodUID:    podUID,
+		RequestID: prefix + "-bind",
+	}, refinementOwnerToken)
+	if bindRecorder.Code != http.StatusOK {
+		t.Fatalf("bind %s = %d %s, want 200", podID, bindRecorder.Code, bindRecorder.Body.String())
+	}
+	bound := refinementDecodeLease(t, bindRecorder)
+	if bound.Lease.PodUID != podUID || bound.Lease.State != string(model.LeasePending) {
+		t.Fatalf("bound lease = %+v, want bound pending", bound.Lease)
+	}
+	activateRecorder := refinementRequest(t, handler, http.MethodPost, "/activate", admission.LeaseIDRequest{
+		LeaseID:   reserved.Lease.ID,
+		RequestID: prefix + "-activate",
+	}, refinementOwnerToken)
+	if activateRecorder.Code != http.StatusOK {
+		t.Fatalf("activate %s = %d %s, want 200", podID, activateRecorder.Code, activateRecorder.Body.String())
+	}
+	activated := refinementDecodeLease(t, activateRecorder)
+	if activated.Lease.State != string(model.LeaseActive) || activated.Lease.PodUID != podUID {
+		t.Fatalf("activated lease = %+v, want active with pod UID %q", activated.Lease, podUID)
+	}
+	return activated
+}
+
+func witnessClosedLoopContract(t *testing.T) {
+	handler, store := newRefinementHandler(t, refinementSnapshotCard())
+	active := refinementReserveBindActivate(t, handler, "pod-closed-loop", "pod-uid-closed-loop", "closed-loop")
+	server := httptest.NewServer(handler.Mux())
+	t.Cleanup(server.Close)
+	reader, err := admissionclient.New(server.URL, refinementReaderToken)
+	if err != nil {
+		t.Fatalf("admission client: %v", err)
+	}
+	hydrated, err := reader.LiveLeases(context.Background(), "node-a")
+	if err != nil || len(hydrated) != 1 || hydrated[0].ID != active.Lease.ID ||
+		hydrated[0].PodUID != "pod-uid-closed-loop" || hydrated[0].Placement != refinementPlacement() ||
+		hydrated[0].State != model.LeaseActive {
+		t.Fatalf("live lease hydration = %+v err=%v", hydrated, err)
+	}
+	observerClient, err := admissionclient.New(server.URL, refinementObserverToken)
+	if err != nil {
+		t.Fatalf("observer client: %v", err)
+	}
+	if _, err := observerClient.LiveLeases(context.Background(), ""); err == nil {
+		t.Fatal("evidence observer read live leases without a separate read_only credential")
+	}
+	evidence := refinementEvidence(active.Lease.ID, "pod-uid-closed-loop", refinementNowMillis)
+	completedRecorder := refinementRequest(t, handler, http.MethodPost, "/complete", admission.LeaseIDRequest{
+		LeaseID: active.Lease.ID, RequestID: "closed-loop-complete", TerminalEvidence: &evidence,
+	}, refinementObserverToken)
+	if completedRecorder.Code != http.StatusOK {
+		t.Fatalf("closed loop complete = %d %s, want 200", completedRecorder.Code, completedRecorder.Body.String())
+	}
+	completed := refinementDecodeLease(t, completedRecorder)
+	if completed.Lease.State != string(model.LeaseReleased) {
+		t.Fatalf("closed loop completed lease = %+v, want released", completed.Lease)
+	}
+	assertRefinementLeaseConsequence(t, store, active.Lease.ID, model.LeaseReleased)
+	effective := lease.EffectiveCard(refinementSnapshotCard(), store.Manager().List())
+	if effective.UsedSlices != 0 || effective.MeasuredUsedSlices != 0 ||
+		effective.DeclaredFreeMiB != refinementCardMemory || effective.MeasuredFreeMiB != refinementCardMemory {
+		t.Fatalf("effective card after terminal = %+v, want full capacity", effective)
+	}
+	next := refinementRequest(t, handler, http.MethodPost, "/reserve", admission.AdmitRequest{
+		Pod:       protocol.Pod{ID: "pod-closed-loop-next", PodUID: "pod-uid-closed-loop-next", Slices: refinementRequestSlices, MemoryMiB: refinementRequestMemory},
+		CardID:    "card-a",
+		Node:      "node-a",
+		RequestID: "closed-loop-next",
+	}, refinementOwnerToken)
+	if next.Code != http.StatusOK {
+		t.Fatalf("reserve after capacity return = %d %s, want 200", next.Code, next.Body.String())
+	}
+	third := refinementRequest(t, handler, http.MethodPost, "/reserve", admission.AdmitRequest{
+		Pod:       protocol.Pod{ID: "pod-closed-loop-third", PodUID: "pod-uid-closed-loop-third", Slices: refinementRequestSlices, MemoryMiB: refinementRequestMemory},
+		CardID:    "card-a",
+		Node:      "node-a",
+		RequestID: "closed-loop-third",
+	}, refinementOwnerToken)
+	if third.Code != http.StatusConflict {
+		t.Fatalf("third reserve after capacity return = %d %s, want 409", third.Code, third.Body.String())
+	}
+}
+
+func witnessClosedLoopObserverAnnotationsOnly(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "leases.json")
+	store, err := lease.OpenActiveStore(path)
+	if err != nil {
+		t.Fatalf("OpenActiveStore: %v", err)
+	}
+	now := refinementNowMillis
+	handler := newRefinementHandlerWith(t, store, refinementCardSource{cards: []model.Card{refinementCard()}}, func() int64 { return now })
+	active := refinementReserveBindActivate(t, handler, "pod-observer-restart", "pod-uid-observer-restart", "observer-restart")
+	reopened, err := lease.OpenActiveStore(path)
+	if err != nil {
+		t.Fatalf("reopen active store after observer restart: %v", err)
+	}
+	restarted := newRefinementHandlerWith(t, reopened, refinementCardSource{cards: []model.Card{refinementCard()}}, func() int64 { return now })
+	server := httptest.NewServer(restarted.Mux())
+	t.Cleanup(server.Close)
+	reader, err := admissionclient.New(server.URL, refinementReaderToken)
+	if err != nil {
+		t.Fatalf("admission client: %v", err)
+	}
+	hydrated, err := reader.LiveLeases(context.Background(), "")
+	if err != nil || len(hydrated) != 1 || hydrated[0].ID != active.Lease.ID ||
+		hydrated[0].PodUID != "pod-uid-observer-restart" || hydrated[0].State != model.LeaseActive {
+		t.Fatalf("observer hydration from admission state = %+v err=%v", hydrated, err)
+	}
+	observerClient, err := admissionclient.New(server.URL, refinementObserverToken)
+	if err != nil {
+		t.Fatalf("observer client: %v", err)
+	}
+	if _, err := observerClient.LiveLeases(context.Background(), ""); err == nil {
+		t.Fatal("evidence observer credential read live leases; a separate read_only credential is required")
+	}
+}
+
+func witnessClosedLoopAnnotationConflict(t *testing.T) {
+	handler, store := newRefinementHandler(t, refinementCard())
+	active := refinementReserveActiveLease(t, handler, "pod-annotation-conflict", "pod-uid-annotation-conflict", "annotation-conflict")
+	revision := store.Revision()
+	conflicting := refinementEvidence(active.Lease.ID, "pod-uid-annotation-conflict", refinementNowMillis)
+	conflicting.CardID = "card-conflicting"
+	rejected := refinementRequest(t, handler, http.MethodPost, "/complete", admission.LeaseIDRequest{
+		LeaseID: active.Lease.ID, RequestID: "complete-conflicting", TerminalEvidence: &conflicting,
+	}, refinementObserverToken)
+	if rejected.Code != http.StatusBadRequest {
+		t.Fatalf("conflicting annotation evidence = %d %s, want 400", rejected.Code, rejected.Body.String())
+	}
+	if body := refinementDecodeError(t, rejected); body.Code != admission.ErrorCodeInvalidTerminalEvidence {
+		t.Fatalf("conflicting annotation error code = %q, want %q", body.Code, admission.ErrorCodeInvalidTerminalEvidence)
+	}
+	if store.Revision() != revision {
+		t.Fatalf("conflicting annotation evidence changed revision to %d, want %d", store.Revision(), revision)
+	}
+	assertRefinementLeaseConsequence(t, store, active.Lease.ID, model.LeaseActive)
+	valid := refinementEvidence(active.Lease.ID, "pod-uid-annotation-conflict", refinementNowMillis)
+	accepted := refinementRequest(t, handler, http.MethodPost, "/complete", admission.LeaseIDRequest{
+		LeaseID: active.Lease.ID, RequestID: "complete-consistent", TerminalEvidence: &valid,
+	}, refinementObserverToken)
+	if accepted.Code != http.StatusOK {
+		t.Fatalf("consistent annotation evidence = %d %s, want 200", accepted.Code, accepted.Body.String())
+	}
+	assertRefinementLeaseConsequence(t, store, active.Lease.ID, model.LeaseReleased)
+}
+
+func witnessClosedLoopEvidenceOrdering(t *testing.T) {
+	store, _ := openRefinementActiveStore(t)
+	pod := model.Pod{ID: "pod-order-evidence", Slices: refinementRequestSlices, MemoryMiB: refinementRequestMemory}
+	created, _, err := store.ReserveWithOptions(pod, refinementPlacement(), refinementCard(), 1000, lease.CreateOptions{RequestID: "sequence-order-reserve"})
+	if err != nil {
+		t.Fatalf("reserve order lease: %v", err)
+	}
+	if _, _, err := store.BindWithOptions(created.ID, 1100, lease.BindOptions{PodUID: "pod-uid-order-evidence", RequestID: "sequence-order-bind"}); err != nil {
+		t.Fatalf("bind order lease: %v", err)
+	}
+	if _, err := store.Activate(created.ID, 1200); err != nil {
+		t.Fatalf("activate order lease: %v", err)
+	}
+	early := refinementEvidence(created.ID, "pod-uid-order-evidence", 1150)
+	revision := store.Revision()
+	if _, err := store.CompleteWithEvidence(created.ID, 1300, early); !errors.Is(err, lease.ErrInvalidTerminalEvidence) {
+		t.Fatalf("evidence observed between bind and activate err = %v, want ErrInvalidTerminalEvidence", err)
+	}
+	if store.Revision() != revision {
+		t.Fatalf("rejected interleaved evidence changed revision to %d, want %d", store.Revision(), revision)
+	}
+	assertRefinementLeaseConsequence(t, store, created.ID, model.LeaseActive)
+	valid := refinementEvidence(created.ID, "pod-uid-order-evidence", 1250)
+	released, err := store.CompleteWithEvidence(created.ID, 1300, valid)
+	if err != nil || released.State != model.LeaseReleased {
+		t.Fatalf("valid post-activation evidence = %+v err=%v", released, err)
+	}
+}
+
+func witnessClosedLoopEvidenceFreshness(t *testing.T) {
+	store, _ := openRefinementActiveStore(t)
+	pod := model.Pod{ID: "pod-fresh-evidence", PodUID: "pod-uid-fresh-evidence", Slices: refinementRequestSlices, MemoryMiB: refinementRequestMemory}
+	active, err := store.Admit(pod, refinementPlacement(), refinementCard(), 1000)
+	if err != nil {
+		t.Fatalf("admit freshness lease: %v", err)
+	}
+	valid := refinementEvidence(active.ID, pod.PodUID, 1500)
+	future := valid
+	future.ObservedAtMillis = 2001
+	future.PodGoneAtMillis = 2001
+	future.DeviceReleasedAtMillis = 2001
+	zero := valid
+	zero.ObservedAtMillis = 0
+	zero.PodGoneAtMillis = 0
+	zero.DeviceReleasedAtMillis = 0
+	revision := store.Revision()
+	for name, testCase := range map[string]struct {
+		evidence lease.TerminalEvidence
+		want     error
+	}{
+		"future": {evidence: future, want: lease.ErrInvalidTerminalEvidence},
+		"zero":   {evidence: zero, want: lease.ErrTerminalEvidenceRequired},
+	} {
+		if _, err := store.CompleteWithEvidence(active.ID, 2000, testCase.evidence); !errors.Is(err, testCase.want) {
+			t.Fatalf("%s evidence err = %v, want %v", name, err, testCase.want)
+		}
+	}
+	if store.Revision() != revision {
+		t.Fatalf("rejected freshness evidence changed revision to %d, want %d", store.Revision(), revision)
+	}
+	assertRefinementLeaseConsequence(t, store, active.ID, model.LeaseActive)
+	if released, err := store.CompleteWithEvidence(active.ID, 2000, valid); err != nil || released.State != model.LeaseReleased {
+		t.Fatalf("valid freshness evidence = %+v err=%v", released, err)
+	}
+}
+
+func witnessClosedLoopStrictPathBypass(t *testing.T) {
+	if err := extender.ValidateActiveOptions(extender.Options{MaxAge: time.Second, RequireLease: true}); err == nil || !strings.Contains(err.Error(), "lease admission URL") {
+		t.Fatalf("strict options without lease URL err = %v, want lease admission URL refusal", err)
+	}
+	options := extender.Options{
+		MaxAge: time.Second, RequireLease: true,
+		LeaseAdmissionURL: "http://127.0.0.1:1", LeaseAdmissionToken: "read-token",
+	}
+	if err := extender.ValidateActiveOptions(options); err != nil {
+		t.Fatalf("valid strict lease-aware options rejected: %v", err)
+	}
+	handler, err := extender.NewHandlerChecked(reconcile.Gate{MarginMiB: refinementMarginMiB, MaxAgeMillis: refinementMaxAgeMillis}, nil)
+	if err != nil {
+		t.Fatalf("NewHandlerChecked: %v", err)
+	}
+	if err := handler.ConfigureLease(nil, true); err == nil || !strings.Contains(err.Error(), "live lease reader") {
+		t.Fatalf("ConfigureLease nil reader err = %v, want live lease reader refusal", err)
+	}
+	if err := handler.ConfigureLease(refinementLiveLeaseReader{}, true); err != nil {
+		t.Fatalf("ConfigureLease strict reader: %v", err)
+	}
+}
+
+func witnessClosedLoopPreemptBypass(t *testing.T) {
+	options := extender.Options{
+		MaxAge: time.Second, RequireLease: true,
+		LeaseAdmissionURL: "http://127.0.0.1:1", LeaseAdmissionToken: "read-token",
+	}
+	if err := extender.ValidateActiveOptions(options); err != nil {
+		t.Fatalf("valid strict lease-aware options rejected: %v", err)
+	}
+	options.LeaseAdmissionToken = ""
+	if err := extender.ValidateActiveOptions(options); err == nil || !strings.Contains(err.Error(), "lease admission token") {
+		t.Fatalf("strict options without token err = %v, want lease admission token refusal", err)
+	}
+	handler, err := extender.NewHandlerChecked(reconcile.Gate{MarginMiB: refinementMarginMiB, MaxAgeMillis: refinementMaxAgeMillis}, nil)
+	if err != nil {
+		t.Fatalf("NewHandlerChecked: %v", err)
+	}
+	leaseRecord := model.Lease{
+		ID: "lease-preempt", PodUID: "pod-uid-preempt",
+		Placement: refinementPlacement(), State: model.LeaseActive,
+		StartMillis: refinementNowMillis, ActivationMillis: refinementNowMillis,
+		Slices: refinementRequestSlices, MemoryMiB: refinementRequestMemory,
+	}
+	if err := handler.ConfigureLease(refinementLiveLeaseReader{leases: []model.Lease{leaseRecord}}, true); err != nil {
+		t.Fatalf("ConfigureLease strict reader: %v", err)
+	}
+}
+
+func witnessClosedLoopDoubleCapacityReturn(t *testing.T) {
+	store, _ := openRefinementActiveStore(t)
+	pod := model.Pod{ID: "pod-double-return", PodUID: "pod-uid-double-return", Slices: refinementRequestSlices, MemoryMiB: refinementRequestMemory}
+	active, err := store.Admit(pod, refinementPlacement(), refinementCard(), 1000)
+	if err != nil {
+		t.Fatalf("admit double return lease: %v", err)
+	}
+	evidence := refinementEvidence(active.ID, pod.PodUID, 1500)
+	options := lease.TransitionOptions{RequestID: "complete-double-once", Evidence: &evidence}
+	completed, replayed, err := store.CompleteWithOptions(active.ID, 2000, options)
+	if err != nil || replayed || completed.State != model.LeaseReleased {
+		t.Fatalf("first terminal transition = %+v replayed=%v err=%v", completed, replayed, err)
+	}
+	revision := store.Revision()
+	again, replayed, err := store.CompleteWithOptions(active.ID, 2100, options)
+	if err != nil || !replayed || again.EndMillis != completed.EndMillis || store.Revision() != revision {
+		t.Fatalf("idempotent terminal replay = %+v replayed=%v revision=%d err=%v", again, replayed, store.Revision(), err)
+	}
+	if _, _, err := store.CompleteWithOptions(active.ID, 2100, lease.TransitionOptions{RequestID: "complete-double-twice", Evidence: &evidence}); !errors.Is(err, lease.ErrInvalidTransition) {
+		t.Fatalf("second terminal transition err = %v, want ErrInvalidTransition", err)
+	}
+	if store.Revision() != revision {
+		t.Fatalf("duplicate terminal transition changed revision to %d, want %d", store.Revision(), revision)
+	}
+	effective := lease.EffectiveCard(refinementSnapshotCard(), store.Manager().List())
+	if effective.UsedSlices != 0 || effective.MeasuredUsedSlices != 0 ||
+		effective.DeclaredFreeMiB != refinementCardMemory || effective.MeasuredFreeMiB != refinementCardMemory {
+		t.Fatalf("effective card after return = %+v, want full capacity", effective)
+	}
+	nextPod := model.Pod{ID: "pod-double-return-next", PodUID: "pod-uid-double-return-next", Slices: refinementRequestSlices, MemoryMiB: refinementRequestMemory}
+	if _, _, err := store.ReserveWithOptions(nextPod, refinementPlacement(), refinementCard(), 2200, lease.CreateOptions{RequestID: "reserve-double-next"}); err != nil {
+		t.Fatalf("reserve after capacity return: %v", err)
+	}
+	thirdPod := model.Pod{ID: "pod-double-return-third", PodUID: "pod-uid-double-return-third", Slices: refinementRequestSlices, MemoryMiB: refinementRequestMemory}
+	if _, _, err := store.ReserveWithOptions(thirdPod, refinementPlacement(), refinementCard(), 2300, lease.CreateOptions{RequestID: "reserve-double-third"}); !errors.Is(err, lease.ErrConflict) {
+		t.Fatalf("third reserve after capacity return err = %v, want ErrConflict", err)
+	}
+}
+
+func witnessClosedLoopCapacityEarlyReturn(t *testing.T) {
+	store, _ := openRefinementActiveStore(t)
+	pod := model.Pod{ID: "pod-early-return", PodUID: "pod-uid-early-return", Slices: refinementRequestSlices, MemoryMiB: refinementRequestMemory}
+	active, err := store.Admit(pod, refinementPlacement(), refinementCard(), 1000)
+	if err != nil {
+		t.Fatalf("admit early return lease: %v", err)
+	}
+	revision := store.Revision()
+	if reclaimed, err := store.Reclaim(100_000, 1); err != nil || len(reclaimed) != 0 {
+		t.Fatalf("active reclaim = %+v err=%v, want none", reclaimed, err)
+	}
+	if _, err := store.Complete(active.ID, 2000); !errors.Is(err, lease.ErrTerminalEvidenceRequired) {
+		t.Fatalf("un-evidenced terminal transition err = %v, want ErrTerminalEvidenceRequired", err)
+	}
+	if store.Revision() != revision {
+		t.Fatalf("rejected terminal transition changed revision to %d, want %d", store.Revision(), revision)
+	}
+	effective := lease.EffectiveCard(refinementSnapshotCard(), store.Manager().List())
+	if effective.UsedSlices != 1 || effective.MeasuredUsedSlices != 1 ||
+		effective.DeclaredFreeMiB != refinementCardMemory-refinementRequestMemory ||
+		effective.MeasuredFreeMiB != refinementCardMemory-refinementRequestMemory {
+		t.Fatalf("effective card before return = %+v, want committed capacity", effective)
+	}
+	secondPod := model.Pod{ID: "pod-early-return-second", PodUID: "pod-uid-early-return-second", Slices: refinementRequestSlices, MemoryMiB: refinementRequestMemory}
+	if _, _, err := store.ReserveWithOptions(secondPod, refinementPlacement(), refinementCard(), 2100, lease.CreateOptions{RequestID: "reserve-early-second"}); !errors.Is(err, lease.ErrConflict) {
+		t.Fatalf("reserve before capacity return err = %v, want ErrConflict", err)
+	}
+	evidence := refinementEvidence(active.ID, pod.PodUID, 1500)
+	if released, err := store.CompleteWithEvidence(active.ID, 2200, evidence); err != nil || released.State != model.LeaseReleased {
+		t.Fatalf("evidence-gated terminal transition = %+v err=%v", released, err)
+	}
+	after := lease.EffectiveCard(refinementSnapshotCard(), store.Manager().List())
+	if after.UsedSlices != 0 || after.MeasuredFreeMiB != refinementCardMemory {
+		t.Fatalf("effective card after capacity return = %+v, want full capacity", after)
+	}
+	if _, _, err := store.ReserveWithOptions(secondPod, refinementPlacement(), refinementCard(), 2300, lease.CreateOptions{RequestID: "reserve-early-after"}); err != nil {
+		t.Fatalf("reserve after capacity return: %v", err)
+	}
+}
+
+func TestActiveModelSequenceReserveClockAdvanceActivationRejection(t *testing.T) {
+	now := int64(10_000)
+	card := refinementCard()
+	card.MeasuredAtMillis = now
+	card.DeclaredSampledAtMillis = now
+	source := &refinementCardSource{cards: []model.Card{card}}
+	store, err := lease.OpenActiveStore(filepath.Join(t.TempDir(), "leases.json"))
+	if err != nil {
+		t.Fatalf("OpenActiveStore: %v", err)
+	}
+	handler := newRefinementHandlerWith(t, store, source, func() int64 { return now })
+	reservedRecorder := refinementRequest(t, handler, http.MethodPost, "/reserve", admission.AdmitRequest{
+		Pod:       protocol.Pod{ID: "pod-sequence-activation", PodUID: "pod-uid-sequence-activation", Slices: refinementRequestSlices, MemoryMiB: refinementRequestMemory},
+		CardID:    "card-a",
+		Node:      "node-a",
+		RequestID: "sequence-reserve",
+	}, refinementOwnerToken)
+	if reservedRecorder.Code != http.StatusOK {
+		t.Fatalf("sequence reserve = %d %s, want 200", reservedRecorder.Code, reservedRecorder.Body.String())
+	}
+	reserved := refinementDecodeLease(t, reservedRecorder)
+	revision := store.Revision()
+	now += 2 * refinementMaxAgeMillis
+	rejectedRecorder := refinementRequest(t, handler, http.MethodPost, "/activate", admission.LeaseIDRequest{
+		LeaseID: reserved.Lease.ID, RequestID: "sequence-activate-stale",
+	}, refinementOwnerToken)
+	if rejectedRecorder.Code != http.StatusConflict {
+		t.Fatalf("stale activation = %d %s, want 409", rejectedRecorder.Code, rejectedRecorder.Body.String())
+	}
+	if body := refinementDecodeError(t, rejectedRecorder); body.Code != admission.ErrorCodeActivationRejected || !strings.Contains(body.Error, reconcile.ReasonStale) {
+		t.Fatalf("stale activation error = %+v, want %s %s", body, admission.ErrorCodeActivationRejected, reconcile.ReasonStale)
+	}
+	if store.Revision() != revision {
+		t.Fatalf("rejected activation changed revision to %d, want %d", store.Revision(), revision)
+	}
+	current, ok := store.Manager().Get(reserved.Lease.ID)
+	if !ok || current.State != model.LeasePending || current.ActivationMillis != 0 {
+		t.Fatalf("lease after rejected activation = %+v ok=%v, want pending", current, ok)
+	}
+	refreshed := card
+	refreshed.MeasuredAtMillis = now
+	refreshed.DeclaredSampledAtMillis = now
+	source.cards = []model.Card{refreshed}
+	activatedRecorder := refinementRequest(t, handler, http.MethodPost, "/activate", admission.LeaseIDRequest{
+		LeaseID: reserved.Lease.ID, RequestID: "sequence-activate-fresh",
+	}, refinementOwnerToken)
+	if activatedRecorder.Code != http.StatusOK {
+		t.Fatalf("refreshed activation = %d %s, want 200", activatedRecorder.Code, activatedRecorder.Body.String())
+	}
+	activated := refinementDecodeLease(t, activatedRecorder)
+	if activated.Lease.State != string(model.LeaseActive) || activated.Lease.ActivationMillis != now {
+		t.Fatalf("refreshed activation lease = %+v", activated.Lease)
+	}
+}
+
+func TestActiveModelSequenceBindActivateIdentityCollisions(t *testing.T) {
+	store, _ := openRefinementActiveStore(t)
+	card := model.Card{
+		ID: "card-a", Node: "node-a", Form: model.FormTimeSlice,
+		SliceCount: 2, MemoryMiB: 4096, DeclaredFreeMiB: 4096,
+		MeasuredFreeMiB: 4096, MeasuredUsedMiB: 0, MeasuredAtMillis: 1000,
+	}
+	first, _, err := store.ReserveWithOptions(
+		model.Pod{ID: "pod-bind-first", Slices: 1, MemoryMiB: 1024},
+		refinementPlacement(), card, 1000,
+		lease.CreateOptions{RequestID: "sequence-bind-first-reserve"},
+	)
+	if err != nil {
+		t.Fatalf("reserve first bind lease: %v", err)
+	}
+	second, _, err := store.ReserveWithOptions(
+		model.Pod{ID: "pod-bind-second", Slices: 1, MemoryMiB: 1024},
+		refinementPlacement(), card, 1000,
+		lease.CreateOptions{RequestID: "sequence-bind-second-reserve"},
+	)
+	if err != nil {
+		t.Fatalf("reserve second bind lease: %v", err)
+	}
+	firstBound, replayed, err := store.BindWithOptions(first.ID, 1100, lease.BindOptions{
+		PodUID: "pod-uid-first", ClaimID: "ns/claim-first", ClaimUID: "claim-uid-first", RequestID: "sequence-bind-first",
+	})
+	if err != nil || replayed || firstBound.PodUID != "pod-uid-first" ||
+		firstBound.ClaimID != "ns/claim-first" || firstBound.ClaimUID != "claim-uid-first" {
+		t.Fatalf("first bind = %+v replayed=%v err=%v", firstBound, replayed, err)
+	}
+	revision := store.Revision()
+	if _, _, err := store.BindWithOptions(first.ID, 1200, lease.BindOptions{PodUID: "pod-uid-other"}); !errors.Is(err, lease.ErrConflict) {
+		t.Fatalf("bind changed pod identity err = %v, want ErrConflict", err)
+	}
+	if _, _, err := store.BindWithOptions(second.ID, 1200, lease.BindOptions{
+		PodUID: "pod-uid-second", ClaimID: "ns/claim-first", RequestID: "sequence-bind-second-claim-id",
+	}); !errors.Is(err, lease.ErrConflict) {
+		t.Fatalf("bind duplicate claim id err = %v, want ErrConflict", err)
+	}
+	if _, _, err := store.BindWithOptions(second.ID, 1200, lease.BindOptions{
+		PodUID: "pod-uid-second", ClaimID: "ns/claim-second", ClaimUID: "claim-uid-first", RequestID: "sequence-bind-second-claim-uid",
+	}); !errors.Is(err, lease.ErrConflict) {
+		t.Fatalf("bind duplicate claim uid err = %v, want ErrConflict", err)
+	}
+	if store.Revision() != revision {
+		t.Fatalf("rejected identity collisions changed revision to %d, want %d", store.Revision(), revision)
+	}
+	if _, err := store.Activate(second.ID, 1200); !errors.Is(err, lease.ErrPodUIDRequired) {
+		t.Fatalf("activate after rejected bind collisions err = %v, want ErrPodUIDRequired", err)
+	}
+	secondCurrent, ok := store.Manager().Get(second.ID)
+	if !ok || secondCurrent.PodUID != "" || secondCurrent.ClaimID != "" || secondCurrent.ClaimUID != "" || secondCurrent.State != model.LeasePending {
+		t.Fatalf("second lease after rejected collisions = %+v ok=%v", secondCurrent, ok)
+	}
+	secondBound, replayed, err := store.BindWithOptions(second.ID, 1200, lease.BindOptions{
+		PodUID: "pod-uid-second", ClaimID: "ns/claim-second", ClaimUID: "claim-uid-second", RequestID: "sequence-bind-second",
+	})
+	if err != nil || replayed || secondBound.PodUID != "pod-uid-second" ||
+		secondBound.ClaimID != "ns/claim-second" || secondBound.ClaimUID != "claim-uid-second" {
+		t.Fatalf("distinct bind = %+v replayed=%v err=%v", secondBound, replayed, err)
+	}
+	active, err := store.Activate(second.ID, 1300)
+	if err != nil || active.State != model.LeaseActive || active.ActivationMillis != 1300 ||
+		active.PodUID != "pod-uid-second" || active.ClaimUID != "claim-uid-second" {
+		t.Fatalf("activated collided lease = %+v err=%v", active, err)
+	}
+	if _, _, err := store.BindWithOptions(second.ID, 1400, lease.BindOptions{ClaimUID: "claim-uid-other"}); !errors.Is(err, lease.ErrConflict) {
+		t.Fatalf("post-activation claim identity change err = %v, want ErrConflict", err)
+	}
+}
+
+func TestActiveModelSequenceEvidenceInterleavedBindActivate(t *testing.T) {
+	store, _ := openRefinementActiveStore(t)
+	pod := model.Pod{ID: "pod-interleaved-evidence", Slices: refinementRequestSlices, MemoryMiB: refinementRequestMemory}
+	created, _, err := store.ReserveWithOptions(pod, refinementPlacement(), refinementCard(), 1000, lease.CreateOptions{RequestID: "sequence-interleaved-reserve"})
+	if err != nil {
+		t.Fatalf("reserve interleaved lease: %v", err)
+	}
+	if _, _, err := store.BindWithOptions(created.ID, 1100, lease.BindOptions{PodUID: "pod-uid-interleaved", RequestID: "sequence-interleaved-bind"}); err != nil {
+		t.Fatalf("bind interleaved lease: %v", err)
+	}
+	if _, err := store.Activate(created.ID, 1200); err != nil {
+		t.Fatalf("activate interleaved lease: %v", err)
+	}
+	interleaved := refinementEvidence(created.ID, "pod-uid-interleaved", 1150)
+	revision := store.Revision()
+	if _, err := store.CompleteWithEvidence(created.ID, 1300, interleaved); !errors.Is(err, lease.ErrInvalidTerminalEvidence) {
+		t.Fatalf("interleaved evidence err = %v, want ErrInvalidTerminalEvidence", err)
+	}
+	if store.Revision() != revision {
+		t.Fatalf("rejected interleaved evidence changed revision to %d, want %d", store.Revision(), revision)
+	}
+	current, ok := store.Manager().Get(created.ID)
+	if !ok || current.State != model.LeaseActive || current.ActivationMillis != 1200 {
+		t.Fatalf("lease after interleaved evidence = %+v ok=%v", current, ok)
+	}
+	valid := refinementEvidence(created.ID, "pod-uid-interleaved", 1250)
+	released, err := store.CompleteWithEvidence(created.ID, 1300, valid)
+	if err != nil || released.State != model.LeaseReleased {
+		t.Fatalf("post-activation evidence = %+v err=%v", released, err)
+	}
+}
+
+func TestActiveModelSequenceRestoreSnapshotRefresh(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "leases.json")
+	store, err := lease.OpenActiveStore(path)
+	if err != nil {
+		t.Fatalf("OpenActiveStore: %v", err)
+	}
+	pod := model.Pod{ID: "pod-restore-refresh", PodUID: "pod-uid-restore-refresh", Slices: refinementRequestSlices, MemoryMiB: refinementRequestMemory}
+	active, err := store.Admit(pod, refinementPlacement(), refinementSnapshotCard(), 1000)
+	if err != nil {
+		t.Fatalf("admit restore refresh lease: %v", err)
+	}
+	restoredStore, err := lease.OpenActiveStore(path)
+	if err != nil {
+		t.Fatalf("reopen restore refresh store: %v", err)
+	}
+	restored, ok := restoredStore.Manager().Get(active.ID)
+	if !ok || restored.State != model.LeaseActive || restored.PodUID != pod.PodUID ||
+		restored.ActivationMillis != active.ActivationMillis || restored.Placement != refinementPlacement() {
+		t.Fatalf("restored active lease = %+v ok=%v", restored, ok)
+	}
+	refreshed := refinementSnapshotCard()
+	refreshed.MeasuredAtMillis = 5000
+	refreshed.DeclaredSampledAtMillis = 5000
+	effective := lease.EffectiveCard(refreshed, restoredStore.Manager().List())
+	wantCommittedFree := refinementCardMemory - refinementRequestMemory
+	if effective.UsedSlices != refinementRequestSlices || effective.MeasuredUsedSlices != refinementRequestSlices ||
+		effective.DeclaredFreeMiB != wantCommittedFree || effective.MeasuredFreeMiB != wantCommittedFree {
+		t.Fatalf("effective card after restore and snapshot refresh = %+v, want committed capacity %d MiB", effective, wantCommittedFree)
+	}
+	evidence := refinementEvidence(restored.ID, pod.PodUID, 4000)
+	released, replayed, err := restoredStore.CompleteWithOptions(restored.ID, 6000, lease.TransitionOptions{RequestID: "sequence-restore-complete", Evidence: &evidence})
+	if err != nil || replayed || released.State != model.LeaseReleased || released.EndMillis != 6000 {
+		t.Fatalf("restored evidence-gated terminal transition = %+v replayed=%v err=%v", released, replayed, err)
+	}
+	refreshedAfter := refinementSnapshotCard()
+	refreshedAfter.MeasuredAtMillis = 6000
+	refreshedAfter.DeclaredSampledAtMillis = 6000
+	after := lease.EffectiveCard(refreshedAfter, restoredStore.Manager().List())
+	if after.UsedSlices != 0 || after.MeasuredUsedSlices != 0 ||
+		after.DeclaredFreeMiB != refinementCardMemory || after.MeasuredFreeMiB != refinementCardMemory {
+		t.Fatalf("effective card after restored terminal = %+v, want full capacity", after)
 	}
 }

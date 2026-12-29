@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("{\"callers\":[{\"name\":\"owner\",\"token\":\"owner-token\"},{\"name\":\"observer\",\"token\":\"observer-token\",\"evidence_observer\":true}]}")

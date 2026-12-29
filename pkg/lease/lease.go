@@ -24,6 +24,7 @@ type Manager struct {
 	requireTerminalEvidencePinned bool
 	activePolicy                  bool
 	activePolicyPinned            bool
+	evidenceMaxAgeMillis          int64
 	seq                           int
 }
 
@@ -47,6 +48,7 @@ func NewActive() *Manager {
 	m.requireTerminalEvidencePinned = true
 	m.activePolicy = true
 	m.activePolicyPinned = true
+	m.evidenceMaxAgeMillis = DefaultEvidenceMaxAgeMillis
 	return m
 }
 
@@ -88,6 +90,9 @@ func (m *Manager) SetActivePolicy(active bool) {
 	if active {
 		m.activePolicyPinned = true
 		m.requireTerminalEvidence = true
+		if m.evidenceMaxAgeMillis <= 0 {
+			m.evidenceMaxAgeMillis = DefaultEvidenceMaxAgeMillis
+		}
 	}
 }
 
@@ -96,6 +101,30 @@ func (m *Manager) ActivePolicy() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.activePolicy
+}
+
+// SetEvidenceMaxAgeMillis configures the maximum age of the device-release
+// observation accepted by a new terminal transition. Zero disables the age
+// check on the legacy path, while the active policy requires a positive bound.
+func (m *Manager) SetEvidenceMaxAgeMillis(maxAgeMillis int64) error {
+	if maxAgeMillis < 0 {
+		return fmt.Errorf("lease: evidence max age must be >= 0")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.activePolicy && maxAgeMillis == 0 {
+		return fmt.Errorf("lease: active evidence max age must be > 0")
+	}
+	m.evidenceMaxAgeMillis = maxAgeMillis
+	return nil
+}
+
+// EvidenceMaxAgeMillis returns the configured maximum age of a device-release
+// observation at a terminal transition.
+func (m *Manager) EvidenceMaxAgeMillis() int64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.evidenceMaxAgeMillis
 }
 
 // TerminalEvidenceFor returns the persisted release evidence for a terminal
@@ -361,7 +390,7 @@ func (m *Manager) releaseLocked(id string, state model.LeaseState, nowMillis int
 	if !liveClockOK(l, nowMillis) {
 		return l, fmt.Errorf("%w: lease %q at %d, now is %d", ErrClockRegression, id, l.LastActiveMillis, nowMillis)
 	}
-	if err := validateTransitionEvidence(l, nowMillis, evidence, required, m.activePolicy); err != nil {
+	if err := validateTransitionEvidence(l, nowMillis, evidence, required, m.activePolicy, m.evidenceMaxAgeMillis); err != nil {
 		return l, err
 	}
 	needsEvidence := RequiresTerminalEvidence(l)
@@ -381,7 +410,7 @@ func (m *Manager) releaseLocked(id string, state model.LeaseState, nowMillis int
 func (m *Manager) Claim(id string, allowed []model.LeaseState, target model.LeaseState, nowMillis int64) (model.Lease, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	l, err := m.claimLocked(id, allowed, target, nowMillis, nil, m.requireTerminalEvidence || m.activePolicy)
+	l, err := m.claimLocked(id, allowed, target, nowMillis, nil, m.requireTerminalEvidence || m.activePolicy, m.evidenceMaxAgeMillis)
 	if err != nil {
 		return l, false
 	}
@@ -395,16 +424,19 @@ func (m *Manager) Claim(id string, allowed []model.LeaseState, target model.Leas
 func (m *Manager) ClaimWithEvidence(id string, allowed []model.LeaseState, target model.LeaseState, nowMillis int64, evidence TerminalEvidence) (model.Lease, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.claimLocked(id, allowed, target, nowMillis, &evidence, true)
+	return m.claimLocked(id, allowed, target, nowMillis, &evidence, true, m.evidenceMaxAgeMillis)
 }
 
-func (m *Manager) claimWithEvidenceRules(id string, allowed []model.LeaseState, target model.LeaseState, nowMillis int64, evidence *TerminalEvidence, required bool) (model.Lease, error) {
+func (m *Manager) claimWithEvidenceRules(id string, allowed []model.LeaseState, target model.LeaseState, nowMillis int64, evidence *TerminalEvidence, required bool, evidenceMaxAgeMillis int64) (model.Lease, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.claimLocked(id, allowed, target, nowMillis, evidence, required)
+	if evidenceMaxAgeMillis < 0 {
+		return model.Lease{}, fmt.Errorf("lease: evidence max age must be >= 0")
+	}
+	return m.claimLocked(id, allowed, target, nowMillis, evidence, required, evidenceMaxAgeMillis)
 }
 
-func (m *Manager) claimLocked(id string, allowed []model.LeaseState, target model.LeaseState, nowMillis int64, evidence *TerminalEvidence, required bool) (model.Lease, error) {
+func (m *Manager) claimLocked(id string, allowed []model.LeaseState, target model.LeaseState, nowMillis int64, evidence *TerminalEvidence, required bool, evidenceMaxAgeMillis int64) (model.Lease, error) {
 	if !isTerminal(target) {
 		return model.Lease{}, fmt.Errorf("%w: target state %q is not terminal", ErrInvalidTransition, target)
 	}
@@ -425,7 +457,7 @@ func (m *Manager) claimLocked(id string, allowed []model.LeaseState, target mode
 	if !liveClockOK(l, nowMillis) {
 		return l, fmt.Errorf("%w: lease %q at %d, now is %d", ErrClockRegression, id, l.LastActiveMillis, nowMillis)
 	}
-	if err := validateTransitionEvidence(l, nowMillis, evidence, required, m.activePolicy); err != nil {
+	if err := validateTransitionEvidence(l, nowMillis, evidence, required, m.activePolicy, evidenceMaxAgeMillis); err != nil {
 		return l, err
 	}
 	needsEvidence := RequiresTerminalEvidence(l)
@@ -587,6 +619,23 @@ func (m *Manager) List() []model.Lease {
 	defer m.mu.Unlock()
 	out := make([]model.Lease, 0, len(m.leases))
 	for _, l := range m.leases {
+		out = append(out, l)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+// LiveLeases returns pending and active leases sorted by ID. Terminal leases
+// are neither copied nor sorted; callers that need the full history use
+// Snapshot or List.
+func (m *Manager) LiveLeases() []model.Lease {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]model.Lease, 0, len(m.leases))
+	for _, l := range m.leases {
+		if l.State != model.LeasePending && l.State != model.LeaseActive {
+			continue
+		}
 		out = append(out, l)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })

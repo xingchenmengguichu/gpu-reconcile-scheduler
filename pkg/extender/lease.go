@@ -24,6 +24,14 @@ const (
 	// ReasonLeaseUnavailable rejects a GPU Pod on every node when the lease feed
 	// is unreachable, times out, or returns an invalid response.
 	ReasonLeaseUnavailable = "lease_unavailable"
+	// ReasonDeclaredUnavailable rejects a card in strict lease mode when the
+	// snapshot carries no explicit declared-free observation or declared sample
+	// timestamp.
+	ReasonDeclaredUnavailable = "declared_unavailable"
+	// ReasonLeasePreemptUnsupported rejects GPU preemption in strict lease mode
+	// because the extender cannot plan against a live lease overlay and raw card
+	// capacity together.
+	ReasonLeasePreemptUnsupported = "lease_preempt_unsupported"
 )
 
 // defaultLeaseAdmissionTimeout bounds one live-lease read so a stalled
@@ -113,23 +121,9 @@ func groupLiveLeasesByNode(leases []model.Lease) map[string][]model.Lease {
 	return grouped
 }
 
-// otherLiveLeases removes the scheduled Pod's own live lease from the overlay.
-// A lease-gate controller reserves and binds the Pod's lease before scheduling,
-// so counting that lease against the same Pod would require capacity twice.
-func otherLiveLeases(leases []model.Lease, podUID string) []model.Lease {
-	if podUID == "" {
-		return leases
-	}
-	others := make([]model.Lease, 0, len(leases))
-	for _, live := range leases {
-		if live.PodUID == podUID {
-			continue
-		}
-		others = append(others, live)
-	}
-	return others
-}
-
+// hasMatchingLiveLease reports whether the node has a live lease bound to the
+// scheduled Pod. A lease-gate controller reserves and binds the Pod's lease
+// before scheduling, so matching by Pod UID is the strict-mode presence check.
 func hasMatchingLiveLease(leases []model.Lease, podUID string) bool {
 	if podUID == "" {
 		return false
@@ -145,26 +139,67 @@ func hasMatchingLiveLease(leases []model.Lease, podUID string) bool {
 	return false
 }
 
+// strictDeclaredReason enforces declared-channel provenance in strict lease
+// mode. Legacy gate-only snapshots remain compatible because the check is off
+// unless RequireLease is enabled.
+func (h *Handler) strictDeclaredReason(card model.Card) string {
+	if !h.requireLease {
+		return ""
+	}
+	if !card.DeclaredKnown || card.DeclaredSampledAtMillis <= 0 {
+		return ReasonDeclaredUnavailable
+	}
+	return ""
+}
+
+// strictPreemptUnsupported reports whether a GPU preemption request must fail
+// closed under strict lease mode. CPU-only and unmanaged DRA Pods keep their
+// existing behavior.
+func (h *Handler) strictPreemptUnsupported(pod model.Pod) bool {
+	if !h.requireLease {
+		return false
+	}
+	return pod.Slices > 0 || pod.MemoryMiB > 0
+}
+
 // effectiveLeaseCatalog overlays other live leases on each card snapshot with
-// lease.EffectiveCard. The returned slices are fresh copies; the cached raw
-// catalog is never mutated.
+// one indexed lease.Overlay. The returned slices are fresh copies; the cached
+// raw catalog is never mutated.
 func effectiveLeaseCatalog(cards map[string][]model.Card, leases []model.Lease, podUID string) map[string][]model.Card {
 	if len(leases) == 0 {
 		return cards
 	}
-	byNode := groupLiveLeasesByNode(leases)
+	totalCards := 0
+	for _, nodeCards := range cards {
+		totalCards += len(nodeCards)
+	}
+	allCards := make([]model.Card, 0, totalCards)
+	for _, nodeCards := range cards {
+		allCards = append(allCards, nodeCards...)
+	}
+	overlay := lease.NewOverlay(leases, allCards...)
 	effective := make(map[string][]model.Card, len(cards))
 	for node, nodeCards := range cards {
-		others := otherLiveLeases(byNode[node], podUID)
-		if len(others) == 0 {
-			effective[node] = nodeCards
-			continue
-		}
 		overlaid := make([]model.Card, len(nodeCards))
 		for index, card := range nodeCards {
-			overlaid[index] = lease.EffectiveCard(card, others)
+			overlaid[index] = overlay.EffectiveCardExcluding(card, podUID)
 		}
 		effective[node] = overlaid
 	}
 	return effective
+}
+
+// applyLiveLeaseOverlay overlays other live leases on one explicit card list
+// with a single indexed lease.Overlay. It returns fresh copies and never
+// mutates the input slice.
+func applyLiveLeaseOverlay(cards []model.Card, leases []model.Lease, podUID string) []model.Card {
+	if len(leases) == 0 {
+		return cards
+	}
+	overlay := lease.NewOverlay(leases, cards...)
+	overlaid := make([]model.Card, len(cards))
+	for index, card := range cards {
+		overlaid[index] = overlay.EffectiveCardExcluding(card, podUID)
+	}
+	return overlaid
 }

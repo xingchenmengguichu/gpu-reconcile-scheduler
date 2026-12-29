@@ -47,6 +47,72 @@ func TestLegacyFourColumnSnapshotKeepsDeclaredTimestampUnspecified(t *testing.T)
 	if loaded.Cards[0].DeclaredFreeMiB != nil || loaded.Cards[0].DeclaredSampledAtMillis != 0 {
 		t.Fatalf("loaded legacy snapshot gained declared provenance: %+v", loaded.Cards[0])
 	}
+	if cards[0].DeclaredKnown {
+		t.Fatalf("legacy measured fallback marked declared known: %+v", cards[0])
+	}
+}
+
+func TestDeclaredKnownSetOnlyForExplicitDeclaredFreeMiB(t *testing.T) {
+	explicit := []byte(`{"sampled_at_millis":1000,"cards":[{"id":"card-0","node":"node-a","slice_count":4,"memory_mib":8192,"free_mib":6144,"used_mib":2048,"declared_free_mib":4096,"declared_sampled_at_millis":900}]}`)
+	cards, _, err := ParseSnapshot(explicit, 1000, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cards[0].DeclaredKnown || cards[0].DeclaredFreeMiB != 4096 {
+		t.Fatalf("explicit declared card = %+v, want DeclaredKnown=true", cards[0])
+	}
+	zero := []byte(`{"sampled_at_millis":1000,"cards":[{"id":"card-0","node":"node-a","slice_count":4,"memory_mib":8192,"free_mib":6144,"used_mib":2048,"declared_free_mib":0}]}`)
+	cards, _, err = ParseSnapshot(zero, 1000, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cards[0].DeclaredKnown || cards[0].DeclaredFreeMiB != 0 {
+		t.Fatalf("explicit declared zero card = %+v, want DeclaredKnown=true", cards[0])
+	}
+	fallback := []byte(`{"sampled_at_millis":1000,"cards":[{"id":"card-0","node":"node-a","slice_count":4,"memory_mib":8192,"free_mib":6144,"used_mib":2048}]}`)
+	cards, _, err = ParseSnapshot(fallback, 1000, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cards[0].DeclaredKnown || cards[0].DeclaredFreeMiB != 6144 {
+		t.Fatalf("legacy fallback card = %+v, want DeclaredKnown=false with measured fallback", cards[0])
+	}
+	timestampOnly := []byte(`{"sampled_at_millis":1000,"cards":[{"id":"card-0","node":"node-a","slice_count":4,"memory_mib":8192,"free_mib":6144,"used_mib":2048,"declared_sampled_at_millis":900}]}`)
+	cards, _, err = ParseSnapshot(timestampOnly, 1000, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cards[0].DeclaredKnown || cards[0].DeclaredFreeMiB != 6144 || cards[0].DeclaredSampledAtMillis != 900 {
+		t.Fatalf("timestamp-only card = %+v, want DeclaredKnown=false", cards[0])
+	}
+
+	path := filepath.Join(t.TempDir(), "declared.json")
+	if err := WriteFile(path, Snapshot{SampledAtMillis: 1000, Cards: []Card{{
+		ID: "card-0", Node: "node-a", SliceCount: 4, MemoryMiB: 8192, FreeMiB: 6144, UsedMiB: 2048,
+	}}}); err != nil {
+		t.Fatal(err)
+	}
+	_, snapshot, err := Load(path, 1000, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	declaredFree := int64(4096)
+	declaredAt := int64(900)
+	if err := ApplyDeclared(&snapshot, DeclaredView{Cards: map[string]DeclaredCard{
+		"card-0": {DeclaredFreeMiB: &declaredFree, DeclaredSampledAtMillis: &declaredAt},
+	}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := WriteFile(path, snapshot); err != nil {
+		t.Fatal(err)
+	}
+	cards, _, err = Load(path, 1000, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !cards[0].DeclaredKnown || cards[0].DeclaredFreeMiB != 4096 || cards[0].DeclaredSampledAtMillis != 900 {
+		t.Fatalf("applied declared card = %+v, want DeclaredKnown=true", cards[0])
+	}
 }
 
 func TestDeclaredTimestampRoundTrip(t *testing.T) {

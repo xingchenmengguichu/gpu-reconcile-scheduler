@@ -73,10 +73,13 @@ spec:
             - -role=observer
             - -admission-url=http://admission:8080
             - -admission-token-env=ADMISSION_OBSERVER_TOKEN
+            - -lease-read-url=http://admission:8080
+            - -lease-read-token-env=ADMISSION_READ_TOKEN
             - -namespace=NAMESPACE_PLACEHOLDER
             - -require-terminal-evidence
             - -device-release-snapshot=/etc/gpu/release-snapshot.json
             - -device-release-max-age=30m
+            - -evidence-max-age=10m
             - -device-release-baseline-used-mib=0
             - -device-release-baseline-used-slices=0
             - -interval=1s
@@ -89,6 +92,11 @@ spec:
                 secretKeyRef:
                   name: admission-credentials
                   key: observer-token
+            - name: ADMISSION_READ_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: admission-credentials
+                  key: reader-token
           ports:
             - name: metrics
               containerPort: 9093

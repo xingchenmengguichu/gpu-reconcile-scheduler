@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("{\"version\":1,\"files\":[{\"name\":\"../journal.json\",\"role\":\"journal\",\"bytes\":0,\"sha256\":\"\"}]}")

@@ -9,7 +9,7 @@
 
 [中文](README.zh-CN.md)
 
-> **Active scope (2026-12-29):** the thesis core is the binding-time measured
+> **Active scope (2026-12-30):** the thesis core is the binding-time measured
 > gate plus the evidence-gated terminal lease, scoped to one node with one
 > GPU. The active CLI paths enforce fresh measured telemetry and release an
 > active lease only after Pod-gone and device-release evidence; active leases
@@ -17,13 +17,18 @@
 > release areas described later in this file are frozen historical records and
 > are not active claims. The contract is C1-C3 in
 > [the formal contract](docs/architecture/formal-contract.md); see
-> [Project scope](docs/scope.md). The claim-grade single-node failure
-> experiment has not run: the first collect on Windows/WDDM and the page-touch
-> canaries on Windows/WDDM and WSL2 were negative platform results, so
-> prevention of a real out-of-memory failure remains unshown. A platform-limited
-> WSL2 functional run of the k3s smoke and lease-only flow passed and is
-> archived under `experiments/single-node/platform-limited/`; it validates
-> plumbing only and is not OOM evidence.
+> [Project scope](docs/scope.md) and its
+> [evidence matrix](docs/scope.md#evidence-boundary). The deterministic
+> synthetic active-loop experiment and the kind closed-loop smoke validate
+> functional wiring only. The claim-grade single-node failure experiment has
+> not run: the first collect on Windows/WDDM and the page-touch canaries on
+> Windows/WDDM and WSL2 were negative platform results, so prevention of a real
+> out-of-memory failure remains unshown. A platform-limited WSL2 functional run
+> of the k3s smoke and lease-only flow passed under
+> `experiments/single-node/platform-limited/` (`claim_grade=false`; its raw
+> preflight and k3s smoke logs were not archived, so those stages are not
+> independently auditable) and is not OOM evidence. The native closed-loop
+> deployment phase is pre-registered but owner-gated and unrun.
 
 Kubernetes schedules a GPU from a declared request. The card may already hold memory and compute that the request never sees. A pod that passes the declared check can still fail at startup; a sensitive job can land beside a noisy neighbor; capacity can sit in an occupancy record with no terminal state.
 
@@ -57,12 +62,20 @@ A hard constraint is checked before a score is used. A missing, stale, or future
 
 The standard HTTP extender applies the gate and the score; its active path
 rejects `-reconcile-enabled=false` and `-max-age <= 0`. The opt-in single-node
-closed loop in [ADR 0027](docs/adr/0027-active-single-node-closed-loop.md) adds
-a read-only lease reader, live-lease overlay with `-require-lease`, a
-scheduling-gate controller, and an independent observer with a separate
-`evidence_observer` credential. A deterministic synthetic functional
-experiment is in [experiments/active-loop](experiments/active-loop/README.md);
-it is not OOM evidence. The single-writer `serve` admission service persists
+closed loop in [ADR 0027](docs/adr/0027-active-single-node-closed-loop.md) and
+[ADR 0028](docs/adr/0028-closed-loop-evidence-and-recovery.md) adds a read-only
+lease reader, live-lease overlay with `-require-lease`, a scheduling-gate
+controller, and an independent observer with a separate `evidence_observer`
+credential; ADR 0028 adds ordered terminal evidence, observer recovery, uniform
+strict paths, and gate-controller preconditions. A deterministic synthetic
+functional experiment is in
+[experiments/active-loop](experiments/active-loop/README.md), and a kind
+functional smoke is in
+`test/e2e/active-loop/README.md`; neither is
+OOM or claim-grade evidence. The native closed-loop deployment phase is
+pre-registered in
+[experiments/single-node/README.md](experiments/single-node/README.md) but is
+owner-gated and unrun. The single-writer `serve` admission service persists
 journaled leases and releases an active lease only with Pod-gone plus
 device-release evidence; it does not timer-reclaim active leases. The default
 extender still does not create leases or consume the ledger. The reference
@@ -221,16 +234,21 @@ does not claim a new scheduling algorithm or upstream win. See
    conjunction of the gate and the evidence-gated occupancy contract in one
    reference implementation, with proof sketches and explicit
    proof/real-environment boundaries — not a theorem-proved system, production
-   scheduler, DRA/MIG system, HA deployment, or fleet measurement. The active
-   evidence is the deterministic core tests and reference simulation plus the
-   preregistered single-node experiment protocol and first collect run; see
+   scheduler, DRA/MIG system, HA deployment, or fleet measurement. The
+   canonical evidence classes are in the
+   [scope matrix](docs/scope.md#evidence-boundary): deterministic core/model
+   checks, the deterministic synthetic active loop, kind functional wiring,
+   WSL2 platform-limited checks (`claim_grade=false`), and native Linux
+   owner-gated evidence. Active empirical evidence is the preregistered
+   single-node protocol and its registered native Linux runs; see
    [single-node results](experiments/single-node/RESULTS.md) and the
-   [formal contract](docs/architecture/formal-contract.md). The first collect
-   run found no actual allocation failures on WDDM, so the gate's effect there
-   remains a negative platform result. Later page-touch probes on Windows/WDDM
-   and WSL2 still overcommitted and failed platform validity, so the
-   claim-grade failure experiment requires a native Linux single-GPU host; the
-   cluster phase remains unrun.
+   [formal contract](docs/architecture/formal-contract.md). The deterministic
+   active-loop experiment and kind smoke validate wiring only. The first
+   collect run found no actual allocation failures on WDDM, so the gate's
+   effect there remains a negative platform result. Later page-touch probes on
+   Windows/WDDM and WSL2 still overcommitted and failed platform validity, so
+   the claim-grade failure experiment requires a native Linux single-GPU host;
+   the cluster phase and the native closed-loop deployment phase remain unrun.
 
 Frozen historical evidence pages and bounded models remain available as
 records, not active claims or required CI scope:

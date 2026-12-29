@@ -1317,6 +1317,219 @@ class ActiveEvidenceScopeTests(unittest.TestCase):
                 renderer.build_run_files(directory, (), REPO_ROOT)
 
 
+def closed_loop_row(**overrides: object) -> dict:
+    row = {
+        "trial_id": "production_closed_loop-rep1",
+        "arm": renderer.protocol.CLOSED_LOOP_ARM,
+        "repeat": 1,
+        "order": 1,
+        "preflight_components_ready": True,
+        "baseline_samples": renderer.protocol.CLOSED_LOOP_BASELINE_SAMPLES,
+        "baseline_drift_mib": 42,
+        "baseline_stable": True,
+        "controller_lease_created": True,
+        "pod_uid_bound": True,
+        "activated_before_gate_release": True,
+        "scheduling_gate_removed": True,
+        "pod_bound": True,
+        "startup_result": "succeeded",
+        "holding_used_mib": 6600,
+        "delete_requested_ms": 10000,
+        "negative_control_offset_ms": 15000,
+        "negative_control_pod_present": True,
+        "negative_control_device_released": False,
+        "negative_control_lease_state": "active",
+        "negative_control_observer_blocked": True,
+        "negative_control_second_pod_bound": False,
+        "premature_release": False,
+        "pod_gone_ms": 20000,
+        "device_released_ms": 21000,
+        "lease_release_ms": 21400,
+        "terminal_state": "released",
+        "release_after_observations": True,
+        "observed_by": "observer",
+        "observer_terminal_action_ok": True,
+        "post_release_reuse_lease_created": True,
+        "post_release_reuse_bound": True,
+        "post_release_reuse_released": True,
+        "harness_lease_mutation_requests": 0,
+        "notes": "",
+    }
+    row.update(overrides)
+    return row
+
+
+def create_closed_loop_fixture(
+    directory: Path,
+    platform_class: str = "native-linux",
+    claim_grade: bool = True,
+    include_provenance: bool = True,
+    timer_paired: bool = False,
+    baseline_drift_mib: int = 42,
+    row_overrides: object = None,
+) -> Path:
+    directory.mkdir(parents=True, exist_ok=True)
+    overrides = dict(row_overrides or {})
+    rows = []
+    for item in renderer.protocol.build_closed_loop_order():
+        row = closed_loop_row(
+            trial_id=item["trial_id"],
+            repeat=item["repeat"],
+            order=item["order"],
+            **overrides,
+        )
+        rows.append(row)
+    write_csv_rows(
+        directory / "closed_loop_trials.csv",
+        renderer.protocol.CLOSED_LOOP_COLUMNS,
+        rows,
+    )
+    written_rows = read_csv_rows(directory / "closed_loop_trials.csv")
+    summary = renderer.protocol.summarize_closed_loop(written_rows)
+    write_json(directory / "closed_loop_summary.json", summary)
+    metadata = {
+        "schema": renderer.protocol.CLOSED_LOOP_METADATA_SCHEMA,
+        "kind": "closed-loop",
+        "mode": renderer.protocol.CLOSED_LOOP_MODE,
+        "claim_grade": claim_grade,
+        "evidence_scope": "native-linux",
+        "protocol": "v2-touch",
+        "status": "complete",
+        "platform_class": platform_class,
+        "kernel_release": "6.8.0-generic",
+        "machine": "x86_64",
+        "python": "3.12.2",
+        "grids": {
+            "closed_loop": {
+                "request_mib": renderer.protocol.LEASE_REQUEST_MIB,
+                "margin_mib": renderer.protocol.LEASE_MARGIN_MIB,
+                "repeats": renderer.protocol.CLOSED_LOOP_REPEATS,
+                "seed": renderer.protocol.CLOSED_LOOP_SEED,
+                "max_age": renderer.protocol.CLOSED_LOOP_MAX_AGE,
+                "telemetry_interval_ms": renderer.protocol.CLOSED_LOOP_TELEMETRY_INTERVAL_MS,
+                "baseline_samples": renderer.protocol.CLOSED_LOOP_BASELINE_SAMPLES,
+                "baseline_drift_tolerance_mib": renderer.protocol.CLOSED_LOOP_BASELINE_DRIFT_TOLERANCE_MIB,
+            }
+        },
+        "timer_arm": {
+            "paired": timer_paired,
+            "reason": "timer-only baseline remains in the harness-driven lease phase",
+        },
+        "baseline": {
+            "samples": renderer.protocol.CLOSED_LOOP_BASELINE_SAMPLES,
+            "used_mib": 1500,
+            "drift_mib": baseline_drift_mib,
+            "tolerance_mib": renderer.protocol.CLOSED_LOOP_BASELINE_DRIFT_TOLERANCE_MIB,
+            "stable": baseline_drift_mib
+            <= renderer.protocol.CLOSED_LOOP_BASELINE_DRIFT_TOLERANCE_MIB,
+        },
+    }
+    if include_provenance:
+        metadata["provenance"] = valid_provenance()
+    write_json(directory / "metadata.json", metadata)
+    return directory
+
+
+class ClosedLoopHandoffTests(unittest.TestCase):
+    def test_valid_closed_loop_handoff_passes(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            fixture = create_closed_loop_fixture(Path(temp_dir) / "closed-loop")
+            data = renderer.validate_closed_loop_handoff(fixture)
+            self.assertEqual(
+                data["summary"]["validity"]["trials"],
+                renderer.protocol.CLOSED_LOOP_REPEATS,
+            )
+            self.assertTrue(all(item["holds"] for item in data["summary"]["criteria"]))
+            with contextlib.redirect_stdout(io.StringIO()):
+                status = renderer.main(
+                    ["--closed-loop-handoff", str(fixture)]
+                )
+            self.assertEqual(status, 0)
+
+    def test_closed_loop_handoff_rejects_non_native_or_scope(self) -> None:
+        cases = (
+            ("platform", {"platform_class": "wsl2"}),
+            ("scope", {"evidence_scope": "platform-limited-wsl2"}),
+        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            base = Path(temp_dir)
+            for name, fields in cases:
+                with self.subTest(field=name):
+                    fixture = create_closed_loop_fixture(base / name)
+                    metadata_path = fixture / "metadata.json"
+                    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+                    metadata.update(fields)
+                    write_json(metadata_path, metadata)
+                    with self.assertRaises(renderer.RenderError):
+                        renderer.validate_closed_loop_handoff(fixture)
+
+    def test_closed_loop_handoff_rejects_claim_grade_or_provenance_gaps(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            base = Path(temp_dir)
+            fixture = create_closed_loop_fixture(base / "claim", claim_grade=False)
+            with self.assertRaisesRegex(renderer.RenderError, "claim_grade"):
+                renderer.validate_closed_loop_handoff(fixture)
+            fixture = create_closed_loop_fixture(
+                base / "missing-provenance", include_provenance=False
+            )
+            with self.assertRaisesRegex(renderer.RenderError, "provenance"):
+                renderer.validate_closed_loop_handoff(fixture)
+            fixture = create_closed_loop_fixture(base / "dirty")
+            metadata_path = fixture / "metadata.json"
+            metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+            metadata["provenance"]["tracked_tree"] = "dirty"
+            write_json(metadata_path, metadata)
+            with self.assertRaisesRegex(renderer.RenderError, "clean tracked tree"):
+                renderer.validate_closed_loop_handoff(fixture)
+
+    def test_closed_loop_handoff_rejects_timer_pairing_or_baseline_drift(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            base = Path(temp_dir)
+            fixture = create_closed_loop_fixture(base / "paired", timer_paired=True)
+            with self.assertRaisesRegex(renderer.RenderError, "timer-arm"):
+                renderer.validate_closed_loop_handoff(fixture)
+            fixture = create_closed_loop_fixture(
+                base / "drift",
+                baseline_drift_mib=renderer.protocol.CLOSED_LOOP_BASELINE_DRIFT_TOLERANCE_MIB
+                + 1,
+            )
+            with self.assertRaisesRegex(renderer.RenderError, "baseline"):
+                renderer.validate_closed_loop_handoff(fixture)
+
+    def test_closed_loop_handoff_rejects_failed_criterion_or_summary_drift(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            base = Path(temp_dir)
+            fixture = create_closed_loop_fixture(
+                base / "premature", row_overrides={"premature_release": True}
+            )
+            with self.assertRaisesRegex(renderer.RenderError, "criteria failed"):
+                renderer.validate_closed_loop_handoff(fixture)
+            fixture = create_closed_loop_fixture(base / "mutation")
+            summary_path = fixture / "closed_loop_summary.json"
+            summary = json.loads(summary_path.read_text(encoding="utf-8"))
+            summary["criteria"][0]["holds"] = False
+            write_json(summary_path, summary)
+            with self.assertRaisesRegex(renderer.RenderError, "differs from raw"):
+                renderer.validate_closed_loop_handoff(fixture)
+
+    def test_closed_loop_handoff_rejects_missing_inputs(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            fixture = create_closed_loop_fixture(Path(temp_dir) / "missing")
+            (fixture / "closed_loop_trials.csv").unlink()
+            with self.assertRaisesRegex(renderer.RenderError, "missing input file"):
+                renderer.validate_closed_loop_handoff(fixture)
+        with tempfile.TemporaryDirectory() as temp_dir:
+            fixture = create_closed_loop_fixture(Path(temp_dir) / "missing-summary")
+            (fixture / "closed_loop_summary.json").unlink()
+            with self.assertRaisesRegex(renderer.RenderError, "missing input file"):
+                renderer.validate_closed_loop_handoff(fixture)
+        with tempfile.TemporaryDirectory() as temp_dir:
+            fixture = create_closed_loop_fixture(Path(temp_dir) / "missing-metadata")
+            (fixture / "metadata.json").unlink()
+            with self.assertRaisesRegex(renderer.RenderError, "missing input file"):
+                renderer.validate_closed_loop_handoff(fixture)
+
+
 class RepositoryCheckTest(unittest.TestCase):
     def test_current_repository_check_passes(self) -> None:
         with contextlib.redirect_stdout(io.StringIO()):

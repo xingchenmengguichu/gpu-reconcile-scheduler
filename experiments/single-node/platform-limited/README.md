@@ -67,9 +67,10 @@ Source commit recorded in `manifest.json`: `faff02c8cd8305f417fda7af3151fe27425d
 The runner records three platform-limited stages:
 
 1. read-only preflight passed (manifest stage status);
-2. k3s GPU smoke stage passed in the manifest. Raw preflight and k3s smoke
-   console logs were not archived by the WSL2 runner, so per-step smoke
-   details are not independently verifiable from this archive;
+2. k3s GPU smoke stage passed in the manifest. The frozen 2026-12-29 run did
+   not archive raw preflight or k3s smoke console logs, so per-step smoke
+   details are not independently verifiable from this archive; future WSL and
+   native runners archive sanitized transcripts;
 3. lease-only passed: 10 paired trials (5 `timer_only`, 5 `evidence_gated`).
 
 Archive boundary and evidence gaps:
@@ -85,9 +86,13 @@ Archive boundary and evidence gaps:
   lists `experiments/single-node/env/run_native_linux.sh` instead of
   `experiments/single-node/env/run_wsl_platform_limited.sh`, while
   `environment.json` and `manifest.json` list
-  `run_wsl_platform_limited.sh`. The archive is frozen and unchanged; future
-  runs use the corrected shared provenance list containing both runner
-  scripts.
+  `run_wsl_platform_limited.sh`. Future runs record the shared provenance list
+  containing all three runner scripts, including
+  `run_native_closed_loop.sh`. The frozen archive is unchanged.
+- Transcript archival boundary: the frozen archive is non-auditable for
+  preflight and k3s smoke because raw logs were not kept. Future WSL and native
+  runs archive sanitized stage transcripts under `transcripts/`; that does not
+  retroactively change this archive.
 
 Lease summary from `lease/lease_summary.json`:
 

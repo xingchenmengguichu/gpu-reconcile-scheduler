@@ -77,7 +77,8 @@ func TestRestoreFromJournalActiveNeverReclaimsActive(t *testing.T) {
 		t.Fatalf("RecoveryService reclaimed active lease: %+v err=%v", got, err)
 	}
 	completed, err := exec.CompleteWithEvidence(active.ID, 20_000, lease.TerminalEvidence{
-		PodGone: true, DeviceReleased: true, ObservedAtMillis: 1500,
+		PodGone: true, DeviceReleased: true,
+		ObservedAtMillis: 1500, PodGoneAtMillis: 1200, DeviceReleasedAtMillis: 1500,
 		LeaseID: active.ID, PodUID: "pod-uid-active", CardID: active.Placement.CardID, Node: active.Placement.Node,
 	})
 	if err != nil || !completed {
@@ -153,7 +154,8 @@ func TestRestoreFromJournalActiveKeepsUnboundActiveAndFailsClosed(t *testing.T) 
 		t.Fatalf("active Reclaim expired unbound active lease: %+v", got)
 	}
 	if completed, err := exec.CompleteWithEvidence(active.ID, 20_000, lease.TerminalEvidence{
-		PodGone: true, DeviceReleased: true, ObservedAtMillis: 1500,
+		PodGone: true, DeviceReleased: true,
+		ObservedAtMillis: 1500, PodGoneAtMillis: 1200, DeviceReleasedAtMillis: 1500,
 		LeaseID: active.ID, PodUID: "pod-uid-late", CardID: "card-0", Node: "node-0",
 	}); completed || !errors.Is(err, lease.ErrInvalidTerminalEvidence) {
 		t.Fatalf("CompleteWithEvidence on unbound active lease = %v err=%v, want false ErrInvalidTerminalEvidence", completed, err)
