@@ -1,0 +1,7 @@
+trial_id,arm,margin_mib,repeat,order,h_mib,r_mib,declared_free_mib,measured_free_mib,decision,reason,actual_alloc_result,startup_failure,measured_shortfall_admit,margin_band_reject,reject_while_alloc_succeeded
+h4096-r6144-rep1,declared_only,,1,1,4096,6144,8188,2876,admit,ok,succeeded,false,true,false,false
+h4096-r6144-rep1,gate,0,1,1,4096,6144,8188,2876,reject,measured_shortfall,succeeded,false,false,false,true
+h4096-r6144-rep1,gate,256,1,1,4096,6144,8188,2876,reject,measured_shortfall,succeeded,false,false,false,true
+h4096-r6144-rep1,gate,512,1,1,4096,6144,8188,2876,reject,measured_shortfall,succeeded,false,false,false,true
+h4096-r6144-rep1,gate,1024,1,1,4096,6144,8188,2876,reject,measured_shortfall,succeeded,false,false,false,true
+h4096-r6144-rep1,gate,2048,1,1,4096,6144,8188,2876,reject,measured_shortfall,succeeded,false,false,false,true

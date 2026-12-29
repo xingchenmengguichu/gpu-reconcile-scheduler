@@ -1,0 +1,50 @@
+{
+  "expected": {
+    "decision_rows": 360,
+    "failure_probes": 2,
+    "grid_trials": 60
+  },
+  "finished_at": "2026-12-28T15:04:29.248688Z",
+  "gpu": {
+    "baseline_free_mib": 6471,
+    "baseline_used_mib": 1487,
+    "driver_version": "566.24",
+    "name": "NVIDIA GeForce RTX 4060 Laptop GPU",
+    "total_mib": 8188
+  },
+  "grid": {
+    "chunk_mib": 256,
+    "failure_probe_mib": 999999,
+    "hidden_mib": [
+      0,
+      1024,
+      2048,
+      3072,
+      4096
+    ],
+    "margins_mib": [
+      0,
+      256,
+      512,
+      1024,
+      2048
+    ],
+    "repeats": 3,
+    "request_mib": [
+      1024,
+      2048,
+      4096,
+      6144
+    ],
+    "reserve_mib": 512,
+    "seed": 20261228
+  },
+  "kind": "collect",
+  "machine": "AMD64",
+  "output_dir": "experiments\\single-node\\results\\collect-2026-12-28",
+  "platform": "win32",
+  "python": "3.12.2",
+  "schema": "single-node-collect-metadata/v1",
+  "started_at": "2026-12-28T15:03:32.539933Z",
+  "status": "complete"
+}

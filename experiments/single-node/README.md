@@ -1,0 +1,506 @@
+# Single-node real-GPU gate and evidence-gated lease protocol
+
+> Status: V1 protocol pre-registered 2026-12-28; V2 touch amendment registered
+> 2026-12-28 before the touch probes; cluster startup-failure criteria
+> registered 2026-12-29 before the cluster run. V1 `collect` (finished 15:04Z)
+> and the touched-page platform probes (15:45Z and 15:47Z) ran on 2026-12-28;
+> results are in [RESULTS.md](RESULTS.md). Windows/WDDM and WSL2 both still
+> overcommitted memory after page commit, so the claim-grade failure experiment
+> requires a native Linux single-GPU host. No native-Linux V2 run has happened
+> and the cluster phase is not run.
+>
+> Registration history: the V1 grids, criteria, harness, and tests were written
+> before the first run. After the V1 result exposed overcommit, the V2
+> amendment added page commit (`--touch`), the platform validity gate
+> (`--require-actual-failure`), and the `actual_failure_observed` criterion;
+> it was registered before the two touch probes. The cluster startup-failure
+> criteria and the cluster `--require-actual-failure` exit gate were registered
+> on 2026-12-29 before any cluster run. A change to a phase after that phase
+> has data is a new pre-registration.
+
+## Question
+
+On one physical 8 GiB NVIDIA GPU with time-slicing and no memory isolation:
+
+1. **Pre-bind gate.** When an undeclared process holds `H` MiB and a workload
+   requests `R` MiB, what do declared-only admission and the measured-memory
+   gate do? Measure real allocation failure, admission rejection, and wait
+   under a pre-registered margin grid.
+2. **Evidence-gated lease.** After a Pod is deleted, does requiring both
+   `pod_gone` and `device_released` evidence before returning lease capacity
+   prevent the premature reuse that a timer-only idle reclaim permits? Check
+   that capacity is returned once, not duplicated on replay or retry.
+
+## Claims not made
+
+- One node, one physical card, one driver state, time-slicing. The result does
+  not generalize to another GPU, driver, node count, MIG, vGPU, or fleet.
+- Time-slicing is soft sharing. The device plugin does not enforce memory
+  isolation, and the gate is an admission decision, not a device barrier.
+- The declared-only arm is an experimental baseline: it uses the stock
+  kube-scheduler, which sees only declared `nvidia.com/gpu` capacity on this
+  node and ignores memory annotations. It does not change production defaults.
+- The evidence-gated lease arm exercises the shipped admission HTTP service
+  active path and its release-evidence enforcement with a test caller as
+  observer. The timer-only baseline runs the experiment-only
+  `timer-baseline` program in this directory, which links the production
+  admission and lease packages with terminal evidence disabled. It does not
+  change production defaults and does not claim production lease-controller or
+  DRA-driver integration.
+- Windows WDDM and WSL2 can overcommit GPU memory, even after pages are
+  written. The host tests on 2026-12-28 still succeeded from the allocator
+  while measured free memory was below the request. The collect phase records
+  measured shortfall, allocation outcome, and commit outcome separately; it
+  never merges them. A native Linux single-GPU host is required for the
+  claim-grade out-of-memory experiment.
+
+## Working assumptions
+
+- The hidden holder is an undeclared process: the declared allocator sees the
+  card as free, while `nvidia-smi` sees the real used memory.
+- A CUDA allocation is visible in `nvidia-smi` once the holder is ready, and
+  the memory returns when the holder process exits or is terminated.
+- The admission reclaim loop runs at its configured interval, so the timer
+  expires within one poll interval after `idle-after`.
+- WDDM/WSL2 can overcommit, so allocation success is not equivalent to fitting
+  within measured free memory. That is a measured outcome, not an assumption
+  that overcommit is absent.
+
+## Platform target
+
+| Item | Target |
+|---|---|
+| Node | Single-node k3s on native Linux, one GPU (WSL2 is only a preflight path; its touch canary failed) |
+| GPU | NVIDIA GeForce RTX 4060 Laptop GPU class, 8 GiB, driver 566.24 |
+| Device plugin | NVIDIA device plugin with time-slicing replicas 4; `nvidia.com/gpu: 4` |
+| Extender | Built from the repository at the run commit; gate arm only |
+| Timer baseline | `experiments/single-node/Dockerfile.baseline`; experiment-only binary linking production packages |
+| Probe image | `experiments/single-node/Dockerfile.probe`; CUDA base image pinned in the k3s smoke |
+| Host tools | `nvidia-smi`, Python 3 standard library; cluster phase also needs `kubectl`, `docker`, `k3s` |
+
+The collect phase runs on a host with the NVIDIA driver and free GPU memory
+for the largest hidden hold plus the reserve. The cluster phase requires the
+hidden holder, k3s, and the Pod to share one GPU memory domain. A native Linux
+GPU host is the claim-grade target; WSL2 is not accepted after its touch
+canary still overcommitted to success.
+
+## Platform validity gate (touch)
+
+Before any claim-grade grid, the touch canary must show that measured
+shortfall can produce an actual allocation or commit failure:
+
+```bash
+python3 experiments/single-node/harness.py collect \
+  --output-dir /tmp/single-node-touch-canary \
+  --hidden-mib 0,4096 --request-mib 6144 --margins 512 \
+  --repeats 3 --touch --require-actual-failure
+```
+
+`H=0, R=6144` must touch successfully and `H=4096, R=6144` must fail with
+CUDA error code 2. The summary records both any allocation/commit failure and
+the subset with error code 2; only a code-2 failure satisfies the
+out-of-memory platform gate. `--require-actual-failure` makes a platform with
+no actual out-of-memory failure exit 4; do not run the full grid after that
+result.
+
+The two recorded probes (`results/wddm-touch-probe-2026-12-28`,
+`results/wsl-touch-probe-2026-12-28`) ran the single failure cell
+`--hidden-mib 4096 --request-mib 6144 --margins 512 --repeats 1`. The cell
+succeeded below measured free memory on both platforms, so the gate stopped
+without running the untouched control cell; both probes exited 4. See
+`RESULTS.md`.
+
+The cluster phase applies the same rule to the real scheduler path. Its
+`declared_only_exposes_startup_failure_at_measured_shortfall` criterion fails
+when no declared-only Pod fails with CUDA error code 2 at a measured-shortfall
+cell, and `--require-actual-failure` turns that case into exit 4 (platform
+invalid) instead of exit 3. Run the cluster phase only after this canary passes
+and pass `--require-actual-failure` for a claim-grade run.
+
+## Fixed protocol
+
+```bash
+python experiments/single-node/harness.py plan
+```
+
+The command prints the exact grids below and is the reproducibility source for
+the counts in this page.
+
+| Block | Values |
+|---|---|
+| Hidden occupancy `H` (collect) | 0, 1024, 2048, 3072, 4096 MiB |
+| Request `R` (collect) | 1024, 2048, 4096, 6144 MiB |
+| Gate margins `M` (collect) | 0, 256, 512, 1024, 2048 MiB |
+| Chunk size / reserve | 256 MiB / 512 MiB |
+| Collect repeats / seed | 3 per `(H, R)` cell / 20261228 |
+| Collect physical trials / decision rows | 60 / 360 |
+| Failure probe | 999999 MiB single allocation before and after the grid; 2 probes |
+| Cluster gate hidden `H` | 0, 2048, 4096 MiB |
+| Cluster gate request `R` | 1024, 4096, 6144 MiB |
+| Cluster gate repeats / seed / primary margin | 3 per cell / 20261229 / 512 MiB |
+| Cluster gate snapshot max age | 30 s; snapshot pushed before each gate trial |
+| Cluster gate trials per arm | 27 |
+| Lease request / margin / snapshot max age | 4096 MiB / 512 MiB / 10 m |
+| Lease timer | `idle-after=3000 ms`, poll interval `1 s` |
+| Lease repeats / seed | 5 paired trials per arm / 20261230 |
+| Lease Pod hold / release delay / termination grace | 120 s / 10 s / 25 s |
+| Lease probe offset after delete | 5000 ms |
+| Device-release tolerance | 256 MiB above the pre-trial baseline used value |
+| Lease heartbeat interval while running | 0.8 s; stopped at delete request |
+
+The failure probe is a validity check. It must return
+`CUDA_ERROR_OUT_OF_MEMORY` (code 2) or the collect phase exits nonzero. Actual
+grid requests may fail with any CUDA error; the error code and name are recorded
+per row, and only code 2 satisfies the out-of-memory platform-validity
+criterion.
+
+## Experiment 1: pre-bind measured gate
+
+### Arms
+
+| Arm | Admission configuration | Decision rule |
+|---|---|---|
+| `declared_only` | Stock kube-scheduler, no extender and no memory admission; the Pod still carries the `gpu-reconcile/memory-mib` annotation, which the stock scheduler ignores | Bind when a declared `nvidia.com/gpu` slot is free |
+| `gate` | Production extender active path, gate enabled, `-margin-mib=M`, `-max-age=30s`, fresh snapshot pushed immediately before the Pod; snapshot has `declared_free_mib = memory.total` and real measured free | Admit when `measured_free_mib - M >= R`, else `measured_shortfall` |
+
+Both arms use the same real `nvidia-smi` capture and the same hidden holder;
+the gate arm pushes that capture through the production collector and extender.
+The stock kube-scheduler is the experimental declared-only baseline; it is not
+a production configuration change.
+
+### Collect phase
+
+`collect` runs on the workstation host with the physical GPU. Each physical
+trial is one randomized `(H, R, repeat)` cell. The order is shuffled with the
+fixed seed and written to the raw CSV.
+
+For each trial:
+
+- Query the idle card. Check that idle free memory fits `H + reserve`; stop
+  nonzero if it does not.
+- Start a separate Python CUDA holder process that allocates `H` MiB in 256
+  MiB chunks and publishes a ready file after `cuMemAlloc` succeeds. The
+  holder is not declared to any allocator.
+- Wait until `nvidia-smi` shows the hidden hold visible, then capture
+  `total`, `used`, and `free`. Compute `declared_only` and every-margin gate
+  decisions from those values.
+- Run a separate requester process that attempts to allocate `R` MiB through
+  the CUDA driver (`cuMemAlloc`) in 256 MiB chunks and records
+  `cuMemGetInfo` before allocation. Attempt the requester even when an arm
+  would reject, so every physical trial has a counterfactual allocation
+  outcome.
+- Release the requester, terminate the holder, and wait until `nvidia-smi`
+  used memory returns to the pre-trial baseline within 256 MiB. Record the
+  release latency.
+- Write one raw row and derive one declared-only decision row plus five gate
+  decision rows for the trial.
+
+The collect phase does not run Kubernetes and does not bind a Pod. It measures
+the accounting channel the collector consumes and the real CUDA allocation
+outcome behind each decision. `cuMemGetInfo` is recorded from the requester
+process for validation; on WDDM it can report a per-process budget that does
+not include another process's hold. Every gate decision therefore uses the
+`nvidia-smi` value, and the requester result is the real allocation test.
+
+### Cluster phase
+
+The cluster gate uses the real scheduling path: secondary kube-scheduler,
+standard extender protocol, real `nvidia-smi` snapshots, and real Pods.
+
+For each arm and each randomized `(H, R, repeat)` cell:
+
+- Start the hidden holder on the node host (skip when `H=0`) and capture
+  `nvidia-smi` while it is held.
+- For the gate arm, push a snapshot through `telemetry collect` and the
+  extender admin endpoint. The snapshot keeps the real measured free value and
+  sets `declared_free_mib` to the card total. The push happens immediately
+  before Pod creation and must remain within the 30-second maximum sample age.
+  The declared-only arm uses the same capture for its raw row but does not
+  call an extender.
+- Create a Pod with annotation `gpu-reconcile/memory-mib: "R"`, one
+  `nvidia.com/gpu` request, and the CUDA probe. Gate Pods set
+  `schedulerName: gpu-reconcile-scheduler`; declared-only Pods leave the
+  default scheduler. The probe allocates, writes (touches), and commits `R` MiB
+  before reporting `ALLOCATED`; an allocation or commit failure is
+  `ALLOCATION_FAILED` or `COMMIT_FAILED`. This records a Pod CUDA
+  allocation/commit failure, not a kubelet container-creation failure.
+- Record whether the Pod bound, the scheduler reason from Pod events, and the
+  real startup result from the probe log (`ALLOCATED` or
+  `ALLOCATION_FAILED`). A gate rejection is expected to stay unbound Pending
+  with `measured_shortfall`.
+- Delete the Pod, stop the holder, and wait for device memory to return to the
+  baseline before the next trial.
+
+The cluster phase tests the primary pre-registered margin 512 MiB on the real
+scheduler path. The full margin sensitivity is pre-registered in the collect
+phase, where every margin gets a real decision and real allocation probe.
+
+### Metrics
+
+| Metric | Definition |
+|---|---|
+| `admitted` / `rejected` | Decision rows by arm and margin |
+| `startup_failures` | Admitted trials whose requester allocation/commit failed (collect) or whose Pod probe reported `ALLOCATION_FAILED`/`COMMIT_FAILED` (cluster) |
+| `measured_shortfall_admits` | Admitted trials where `measured_free_mib < R` |
+| `margin_band_rejects` | Gate rejections where `R <= measured_free_mib < R + M` |
+| `reject_while_alloc_succeeded` | Gate rejections whose counterfactual requester allocation succeeded |
+| `actual_overcommit_successes` | Collect trials where `R > measured_free_mib` and allocation still succeeded |
+| `binding` | Cluster `bound` or `unbound` |
+| `scheduler_reason` | Reason token extracted from the Pod event; expected `measured_shortfall` for a gate rejection |
+
+### Pre-registered predictions and criteria
+
+The summary JSON reports each criterion by name with its observed counts.
+
+| Criterion | Pre-registered expectation |
+|---|---|
+| `gate_never_admits_below_measured_free` | No gate row admits when `measured_free_mib < R + M` |
+| `declared_only_exposes_measured_shortfall_admits` | At least one collect trial is admitted by declared-only while `measured_free_mib < R <= declared_free_mib` |
+| `gate_default_margin_startup_failures_not_above_declared_only` | Gate startup failures at 512 MiB are less than or equal to declared-only startup failures |
+| `gate_admissions_non_increasing_with_margin` | For every physical trial, gate admission is non-increasing as the margin rises |
+| `failure_probe_returns_out_of_memory` | Both failure probes fail with CUDA error code 2 |
+| `declared_only_binds_every_grantable_request` | Every cluster declared-only trial binds |
+| `gate_matches_measured_margin_decision` | Every cluster gate trial matches `measured_free_mib - 512 >= R` |
+| `gate_rejects_below_margin_with_measured_shortfall` | At least one gate trial is below the margin and every such rejection reports `measured_shortfall` |
+| `gate_has_no_measured_shortfall_admits` | No cluster gate trial is admitted below the margin |
+| `declared_only_exposes_startup_failure_at_measured_shortfall` | At least one declared-only Pod fails allocation/commit with CUDA error code 2 at a cell where `measured_free_mib < R` |
+| `gate_admitted_trials_start_successfully` | Every gate Pod admitted by the margin decision starts successfully |
+
+`actual_failure_observed` and `actual_out_of_memory_failure_observed` (collect)
+and `actual_startup_failure_observed` (cluster, declared-only shortfall
+out-of-memory failures) are reported separately and as criteria. A CUDA
+failure with a code other than 2 is recorded raw but does not satisfy the
+platform-validity criterion. If no grid trial fails allocation (for example
+because WDDM overcommits), the result is a negative result on actual OOM:
+report the exact allocation outcomes and the measured-shortfall exposure, and
+do not claim OOM prevention. For `collect` or `cluster`,
+`--require-actual-failure` makes that case exit 4; without it the failed
+criterion exits 3. The startup failure comparison is exact counts, not an
+estimate.
+
+## Experiment 2: evidence-gated lease release
+
+### Arms
+
+| Arm | Admission configuration |
+|---|---|
+| `timer_only` | Experiment-only `timer-baseline` image; it links the production admission and lease packages with `RequireTerminalEvidence=false` and timer reclaim active. Flags: `-margin-mib=512`, `-max-age=10m`, `-idle-after=3s`, `-interval=1s` |
+| `evidence_gated` | Production `serve` active path with `-require-terminal-evidence`, `-margin-mib=512`, `-max-age=10m`, `-idle-after=3s`, `-interval=1s` |
+
+Both arms receive the same telemetry snapshot: one card with
+`declared_free_mib = memory.total`, idle measured free and used values captured
+immediately before the lease phase, and a fresh timestamp. The configured
+maximum sample age is 10 minutes, which covers the bounded lease phase; a run
+that exceeds it fails on stale telemetry instead of continuing. The snapshot
+is identical across arms; only terminal-evidence enforcement differs. Admission
+overlays live leases on that card, so a live lease reduces free capacity
+without changing the snapshot file.
+
+The workload Pod uses the default scheduler and the CUDA probe with
+`--mib 4096 --hold-seconds 120 --release-delay 10`. On `SIGTERM` the probe
+keeps its allocation for 10 seconds before freeing it. Pod termination grace
+is 25 seconds.
+
+Definitions used by the harness:
+
+- **PodGone** is observed when `kubectl get pod` no longer finds the Pod.
+- **DeviceReleased** is observed when two consecutive `nvidia-smi` samples show
+  used memory at or below the pre-trial baseline plus 256 MiB, after the Pod
+  was observed holding the allocation.
+
+### Trial sequence
+
+Each randomized paired trial runs one arm for one repeat:
+
+- Require the arm's admission service to have zero live leases.
+- Create an active lease through `POST /admit` for 4096 MiB on the single card.
+  Create the Pod, bind its UID with `POST /bind`, and send heartbeats while the
+  Pod is starting.
+- Wait for the probe log line `ALLOCATED` and verify that `nvidia-smi` shows the
+  held allocation. Send one final heartbeat, then stop heartbeating and issue
+  `kubectl delete pod --grace-period=25 --wait=false`.
+- At 5 seconds after the delete request, record whether the Pod object is still
+  present, whether device memory is still held, and the current lease state.
+  The timer arm is expected to have expired the lease because `idle-after` is
+  3 seconds and the container still holds memory for 10 seconds.
+- For the evidence-gated arm, send `/complete` without evidence and `/complete`
+  with partial evidence (`pod_gone=true`, `device_released=false`). Both must
+  be rejected and must not release capacity.
+- Submit a second `/admit` for 4096 MiB as the reuse probe. In the timer arm it
+  must be admitted prematurely; the harness cleans that probe up. In the
+  evidence-gated arm it must be rejected because the first lease still holds
+  capacity.
+- Wait for both `PodGone` and `DeviceReleased` observations. In the
+  evidence-gated arm, only then send `/complete` with `pod_gone=true`,
+  `device_released=true`, and the observation timestamp. The timer arm never
+  sends release evidence.
+- Replay the evidence-gated completion with the same request ID (must replay
+  without a new revision), then submit `/complete` with a new request ID (must
+  be rejected as a terminal transition). Check the journal revision before and
+  after the duplicate attempt.
+- After release, reserve 4096 MiB twice through `/reserve`: the first must
+  succeed and the second must be rejected, proving capacity was returned once.
+  Unreserve the pending probe.
+
+The harness is the independent observer and evidence caller; it does not use a
+lease-controller image. This tests the admission service's evidence gate and
+capacity accounting directly.
+
+### Metrics
+
+| Metric | Definition |
+|---|---|
+| `premature_reuse` | Second admission request accepted while the original Pod/device still held memory |
+| `premature_release` | Original lease became terminal before `DeviceReleased` was observed |
+| `premature_release_ms` | `device_released_ms - lease_release_ms` when positive, else 0 |
+| `device_release_to_capacity_return_ms` | Signed `lease_release_ms - device_released_ms` |
+| `missing_evidence_blocked` | `/complete` without evidence returned 409 and mentioned terminal evidence |
+| `partial_evidence_blocked` | `/complete` with partial evidence returned 409 and mentioned terminal evidence |
+| `post_release_reserve_ok` / `post_release_second_reserve_rejected` | First post-release reserve succeeds; the second is rejected |
+| `duplicate_complete_rejected` | Terminal lease rejects a new completion request ID |
+| `revision_before_duplicate` / `revision_after_duplicate` | Journal revision is unchanged by the rejected duplicate |
+| `probe_occurs_while_device_is_held` | At the probe offset, the Pod is present, device memory is not released, and measured used memory is at least baseline plus half the request |
+
+### Pre-registered predictions and criteria
+
+| Criterion | Pre-registered expectation |
+|---|---|
+| `timer_only_reuses_capacity_before_device_release` | Every timer trial shows both `premature_reuse` and `premature_release` |
+| `evidence_gated_has_no_premature_reuse_or_release` | Every evidence trial has both false |
+| `evidence_gated_blocks_missing_and_partial_evidence` | Every evidence trial blocks both probes with 409 |
+| `capacity_returned_uniquely_after_release` | Every trial passes the post-release reserve pair, duplicate completion rejection, unchanged revision, and (evidence arm) a replayed completion |
+| `evidence_release_waits_for_pod_and_device` | In every evidence trial, lease release is at or after both `PodGone` and `DeviceReleased` |
+| `timer_release_precedes_device_release` | In every timer trial, lease release is strictly before `DeviceReleased` |
+| `probe_occurs_while_device_is_held` | Every trial reaches the probe while the Pod/device hold is still real |
+
+All criteria are exact counts over pre-registered trials. A failing criterion
+makes the harness exit nonzero after writing the raw rows and summary; it is
+never converted into a pass.
+
+## Repetition, randomization, and analysis
+
+- Order within the collect grid is shuffled with seed 20261228; order within
+  the cluster gate grid uses seed 20261229 and the same order for both arms;
+  lease arm order is shuffled with seed 20261230.
+- Repeats are fixed before the run. Seeds are inputs, not retries of a failed
+  trial. A failed trial is reported as raw data, not silently repeated.
+- Report all cells, including contradictory and empty cells. Rates use exact
+  counts; no p-values or significance claims are made.
+- No threshold, margin, timing, or grid value is tuned after seeing a result.
+- Run on an idle card in a quiet window. Record any background GPU activity and
+  baseline drift in `metadata.json` and the raw rows.
+
+## Validity and explicit failure
+
+The harness never turns a missing prerequisite into a pass:
+
+- `collect` fails nonzero when `nvidia-smi`, the CUDA driver library, or the
+  pre-registered hidden-hold reserve check is unavailable. It also fails
+  nonzero when a failure probe does not return `CUDA_ERROR_OUT_OF_MEMORY`, or
+  when the holder's memory is not visible, is not released after a trial, or is
+  not released to the baseline within tolerance; the harness aborts the
+  remaining grid instead of continuing with contaminated memory.
+- `cluster` fails nonzero unless it runs on Linux/WSL2 with `kubectl`,
+  `nvidia-smi`, and (unless `SKIP_IMAGE_BUILD=1` with a supplied binary)
+  `docker` and `k3s`. It checks one k3s node, Ready state, `nvidia.com/gpu`
+  allocatable at least 4, a device plugin, no other active GPU pods outside
+  `kube-system`, and enough free memory for the hidden grid, lease request,
+  and reserve.
+- Unexpected Pod image, scheduling, or container errors abort the cluster run
+  as validity failures. An expected gate rejection is accepted only with the
+  `measured_shortfall` scheduler reason.
+- On an error, the harness writes any completed raw rows and metadata with
+  `"status":"error"` before exiting nonzero.
+- A run that completes with valid rows but a failed pre-registered criterion
+  exits 3 after writing CSV, JSON summary, and metadata. With
+  `--require-actual-failure`, `collect` or `cluster` exits 4 when no
+  out-of-memory failure was observed; the platform-validity fields and criteria
+  are still written.
+
+## Output files
+
+`collect` writes into its output directory:
+
+| File | Content |
+|---|---|
+| `raw_measurements.csv` | One row per physical trial plus two failure-probe rows; schema `RAW_COLUMNS` in `single_node.py` |
+| `decisions.csv` | Derived declared-only rows and gate rows per margin |
+| `summary.json` | Validity, aggregates, cells, and named criteria |
+| `metadata.json` | Platform, GPU model/driver, grid, timestamps, status |
+
+`cluster` writes `cluster_gate_trials.csv`, `cluster_gate_summary.json`,
+`lease_trials.csv`, `lease_summary.json`, `summary.json`, and `metadata.json`
+in its output directory. Raw rows contain logical identifiers only; node
+names, Pod UIDs, tokens, and GPU UUIDs are not written.
+
+`summarize` recomputes `summary.json` from an existing raw CSV without touching
+the GPU:
+
+```bash
+python experiments/single-node/harness.py summarize \
+  --input results/collect/raw_measurements.csv \
+  --output results/collect/summary-recomputed.json \
+  --decision-csv results/collect/decisions-recomputed.csv
+```
+
+## Commands and preconditions
+
+```bash
+python experiments/single-node/test_single_node.py
+python experiments/single-node/harness.py plan
+python experiments/single-node/harness.py collect --output-dir results/collect
+python3 experiments/single-node/harness.py cluster --output-dir results/cluster
+```
+
+A claim-grade run adds `--touch --require-actual-failure` to `collect` and
+`--require-actual-failure` to `cluster`; both exit 4 rather than 0 or 3 when
+the platform produced no out-of-memory failure.
+
+The pure tests use Python standard library only. The collect command needs an
+idle card with at least the largest hidden hold (4096 MiB) plus 512 MiB reserve
+free. The cluster command needs an existing disposable single-node k3s Linux
+or WSL2 environment with NVIDIA runtime, time-slicing replicas 4, Docker,
+`kubectl`, `nvidia-smi`, and Python 3.
+
+Cluster preconditions checked before any resource is changed:
+
+- Linux/WSL2 host; `kubectl` points at a disposable single-node k3s cluster.
+- One `Ready` node whose kubelet version contains `+k3s`.
+- `nvidia.com/gpu` allocatable at least 4; an NVIDIA device plugin Pod present;
+  no other active Pod requesting `nvidia.com/gpu`.
+- `nvidia-smi` works on the host; idle free memory covers the hidden grid,
+  lease request, margin, and reserve (at least 5120 MiB for the fixed grid).
+- `docker`, `k3s`, and `nvidia-smi` available unless `SKIP_IMAGE_BUILD=1`
+  with preloaded images and `GPU_RECONCILE_BIN`; the kube-scheduler image is
+  pullable or preloaded.
+
+The script builds the extender, timer-baseline, and probe images, imports them
+into k3s containerd, creates a unique namespace and cluster-scoped scheduler
+RBAC objects, deploys a secondary scheduler, the gate extender, and two
+admission services, and removes them on exit unless `KEEP_RESOURCES=1` is set.
+
+Environment overrides for `cluster`: `NAMESPACE`, `NODE_NAME`,
+`EXTENDER_IMAGE`, `BASELINE_IMAGE`, `PROBE_IMAGE`, `SCHEDULER_IMAGE`,
+`SKIP_IMAGE_BUILD=1`, `GPU_RECONCILE_BIN`, `KEEP_RESOURCES=1`.
+
+## Boundaries
+
+- The result is a single-node, single-card, time-sliced engineering
+  measurement. It is not a fleet result, not a multi-node result, not a real
+  cluster HA result, and not a MIG or vGPU result.
+- Time-slicing provides no memory enforcement; the gate decides admission and
+  does not isolate device memory. The lease service governs capacity records
+  and evidence; it does not itself free device memory.
+- WDDM/WSL2 overcommit can make `cuMemAlloc` succeed past measured free.
+  Actual startup failure and measured-shortfall admission are different
+  outcomes and are reported separately.
+- The collect phase uses an independent holder process on the host. In the
+  cluster phase the holder must run in the same GPU memory domain as k3s; a
+  Windows host process is not guaranteed to be visible from a WSL2 node.
+- The lease phase uses the shipped admission HTTP service active path for the
+  evidence-gated arm and the experiment-only timer baseline for the timer arm,
+  with the harness as evidence observer. It does not run a production
+  lease-controller Pod or a DRA driver.
+- Baseline occupancy, display usage, driver state, and another process on the
+  laptop shift measured free memory. Compare paired cells within one run and
+  record the baseline; do not compare absolute values across runs.
