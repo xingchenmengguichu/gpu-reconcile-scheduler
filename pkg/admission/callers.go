@@ -25,6 +25,10 @@ type Caller struct {
 	// cannot self-attest that their own Pod disappeared and the device was
 	// released.
 	EvidenceObserver bool `json:"evidence_observer,omitempty"`
+	// ReadOnly restricts this caller to GET /status and GET /live-leases. It
+	// cannot create, bind, activate, heartbeat, complete, abort, or unreserve
+	// leases, and it does not satisfy the active creator requirement.
+	ReadOnly bool `json:"read_only,omitempty"`
 }
 
 type callerConfig struct {
@@ -58,6 +62,9 @@ func ValidateCallers(callers []Caller) error {
 		default:
 			return fmt.Errorf("admission: caller %q has unknown owner %q (want lease or dra)", name, caller.Owner)
 		}
+		if caller.ReadOnly && caller.EvidenceObserver {
+			return fmt.Errorf("admission: caller %q cannot combine read_only and evidence_observer", name)
+		}
 		if _, duplicate := names[name]; duplicate {
 			return fmt.Errorf("admission: duplicate caller name %q", name)
 		}
@@ -82,7 +89,8 @@ func ValidateCallers(callers []Caller) error {
 
 // ValidateActiveCallers checks that an active-contract caller list contains
 // named callers with at least one non-observer creator and at least one
-// evidence_observer. It also applies the base caller validation rules.
+// evidence_observer. A read_only caller cannot serve as the creator. It also
+// applies the base caller validation rules.
 func ValidateActiveCallers(callers []Caller) error {
 	if len(callers) == 0 {
 		return fmt.Errorf("admission: active contract requires named callers with at least one creator and one evidence_observer")
@@ -93,9 +101,11 @@ func ValidateActiveCallers(callers []Caller) error {
 	creators := 0
 	observers := 0
 	for _, caller := range callers {
-		if caller.EvidenceObserver {
+		switch {
+		case caller.EvidenceObserver:
 			observers++
-		} else {
+		case caller.ReadOnly:
+		default:
 			creators++
 		}
 	}

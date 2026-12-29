@@ -1,0 +1,170 @@
+package extender
+
+import (
+	"context"
+	"fmt"
+	"strings"
+	"time"
+
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/lease"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
+)
+
+// LiveLeaseReader reads pending and active leases from the admission authority.
+// pkg/admission/client.Client satisfies it through GET /live-leases.
+type LiveLeaseReader interface {
+	LiveLeases(ctx context.Context, node string) ([]model.Lease, error)
+}
+
+// Stable reasons reported by the lease-aware standard extender.
+const (
+	// ReasonLeaseMissing rejects a GPU Pod on a node when strict lease mode is
+	// enabled and no live lease matches the Pod UID on that node.
+	ReasonLeaseMissing = "lease_missing"
+	// ReasonLeaseUnavailable rejects a GPU Pod on every node when the lease feed
+	// is unreachable, times out, or returns an invalid response.
+	ReasonLeaseUnavailable = "lease_unavailable"
+)
+
+// defaultLeaseAdmissionTimeout bounds one live-lease read so a stalled
+// admission service fails the scheduling decision instead of hanging it.
+const defaultLeaseAdmissionTimeout = 5 * time.Second
+
+func validateLeaseOptions(opts Options) error {
+	if opts.RequireLease {
+		if strings.TrimSpace(opts.LeaseAdmissionURL) == "" {
+			return fmt.Errorf("extender: RequireLease requires a lease admission URL")
+		}
+		if strings.TrimSpace(opts.LeaseAdmissionToken) == "" {
+			return fmt.Errorf("extender: RequireLease requires a lease admission token")
+		}
+	}
+	return nil
+}
+
+// ConfigureLease attaches the read-only admission lease reader used by the
+// standard filter and prioritize paths. When requireLease is true, a GPU Pod is
+// rejected with ReasonLeaseMissing unless a live lease matches its Pod UID on
+// the target node. A nil reader leaves the default gate-only behavior.
+func (h *Handler) ConfigureLease(reader LiveLeaseReader, requireLease bool) error {
+	if requireLease && reader == nil {
+		return fmt.Errorf("extender: RequireLease requires a live lease reader")
+	}
+	h.leaseReader = reader
+	h.requireLease = requireLease
+	return nil
+}
+
+func (h *Handler) leaseAware() bool {
+	return h.leaseReader != nil || h.requireLease
+}
+
+// liveLeaseSnapshot reads the live lease feed when lease awareness is
+// configured. Unreachable, invalid, or partial feeds return an error so GPU
+// Pods fail closed; callers skip this path for CPU-only and unmanaged Pods.
+func (h *Handler) liveLeaseSnapshot(ctx context.Context) ([]model.Lease, error) {
+	if !h.leaseAware() {
+		return nil, nil
+	}
+	if h.leaseReader == nil {
+		return nil, fmt.Errorf("extender: lease reader is not configured")
+	}
+	leases, err := h.leaseReader.LiveLeases(ctx, "")
+	if err != nil {
+		return nil, fmt.Errorf("extender: live lease feed: %w", err)
+	}
+	if err := validateLiveLeases(leases); err != nil {
+		return nil, err
+	}
+	return leases, nil
+}
+
+// validateLiveLeases enforces the live-lease response invariants needed for a
+// safe capacity overlay and Pod matching. It mirrors the admission client's
+// validation so any reader implementation fails closed on malformed data.
+func validateLiveLeases(leases []model.Lease) error {
+	seen := make(map[string]struct{}, len(leases))
+	for _, live := range leases {
+		if live.ID == "" || live.Placement.Node == "" || live.Placement.CardID == "" {
+			return fmt.Errorf("extender: live lease is missing id, node, or card")
+		}
+		if _, duplicate := seen[live.ID]; duplicate {
+			return fmt.Errorf("extender: duplicate live lease %q", live.ID)
+		}
+		seen[live.ID] = struct{}{}
+		if live.State != model.LeasePending && live.State != model.LeaseActive {
+			return fmt.Errorf("extender: live lease %q has non-live state %q", live.ID, live.State)
+		}
+		if live.Slices < 0 || live.MemoryMiB < 0 || live.StartMillis < 0 || live.ActivationMillis < 0 {
+			return fmt.Errorf("extender: live lease %q has a negative value", live.ID)
+		}
+		if live.ActivationMillis > 0 && live.ActivationMillis < live.StartMillis {
+			return fmt.Errorf("extender: live lease %q activates before it starts", live.ID)
+		}
+	}
+	return nil
+}
+
+func groupLiveLeasesByNode(leases []model.Lease) map[string][]model.Lease {
+	grouped := make(map[string][]model.Lease)
+	for _, live := range leases {
+		grouped[live.Placement.Node] = append(grouped[live.Placement.Node], live)
+	}
+	return grouped
+}
+
+// otherLiveLeases removes the scheduled Pod's own live lease from the overlay.
+// A lease-gate controller reserves and binds the Pod's lease before scheduling,
+// so counting that lease against the same Pod would require capacity twice.
+func otherLiveLeases(leases []model.Lease, podUID string) []model.Lease {
+	if podUID == "" {
+		return leases
+	}
+	others := make([]model.Lease, 0, len(leases))
+	for _, live := range leases {
+		if live.PodUID == podUID {
+			continue
+		}
+		others = append(others, live)
+	}
+	return others
+}
+
+func hasMatchingLiveLease(leases []model.Lease, podUID string) bool {
+	if podUID == "" {
+		return false
+	}
+	for _, live := range leases {
+		if live.PodUID != podUID {
+			continue
+		}
+		if live.State == model.LeasePending || live.State == model.LeaseActive {
+			return true
+		}
+	}
+	return false
+}
+
+// effectiveLeaseCatalog overlays other live leases on each card snapshot with
+// lease.EffectiveCard. The returned slices are fresh copies; the cached raw
+// catalog is never mutated.
+func effectiveLeaseCatalog(cards map[string][]model.Card, leases []model.Lease, podUID string) map[string][]model.Card {
+	if len(leases) == 0 {
+		return cards
+	}
+	byNode := groupLiveLeasesByNode(leases)
+	effective := make(map[string][]model.Card, len(cards))
+	for node, nodeCards := range cards {
+		others := otherLiveLeases(byNode[node], podUID)
+		if len(others) == 0 {
+			effective[node] = nodeCards
+			continue
+		}
+		overlaid := make([]model.Card, len(nodeCards))
+		for index, card := range nodeCards {
+			overlaid[index] = lease.EffectiveCard(card, others)
+		}
+		effective[node] = overlaid
+	}
+	return effective
+}

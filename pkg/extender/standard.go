@@ -268,10 +268,26 @@ func (h *Handler) standardFilter(w http.ResponseWriter, r *http.Request) {
 	}
 	h.registry.ReplaceGauge("directory_stale_cards", staleSeries)
 	h.registry.ReplaceGauge("reconcile_gap_mib", gapSeries)
+	leases, err := h.liveLeaseSnapshot(r.Context())
+	if err != nil {
+		h.registry.Add("extender_errors_total", metrics.Labels{"method": "standard_filter"}, 1)
+		failed := make(map[string]string, len(names))
+		for _, name := range names {
+			failed[name] = ReasonLeaseUnavailable
+		}
+		writeStandardFilter(w, &args, []string{}, raw, failed)
+		return
+	}
+	leasesByNode := groupLiveLeasesByNode(leases)
+	effectiveCards := effectiveLeaseCatalog(cards, leases, pod.PodUID)
 	for _, name := range names {
-		nodeCards := cards[name]
+		nodeCards := effectiveCards[name]
 		if len(nodeCards) == 0 {
 			failed[name] = "no_cards"
+			continue
+		}
+		if h.requireLease && !hasMatchingLiveLease(leasesByNode[name], pod.PodUID) {
+			failed[name] = ReasonLeaseMissing
 			continue
 		}
 		reason := ""
@@ -378,11 +394,22 @@ func (h *Handler) standardPrioritize(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
 		return
 	}
+	leases, err := h.liveLeaseSnapshot(r.Context())
+	if err != nil {
+		h.registry.Add("extender_errors_total", metrics.Labels{"method": "standard_prioritize"}, 1)
+		http.Error(w, err.Error(), http.StatusServiceUnavailable)
+		return
+	}
+	leasesByNode := groupLiveLeasesByNode(leases)
+	effectiveCards := effectiveLeaseCatalog(cards, leases, pod.PodUID)
 	if !h.policyEnabled() {
 		scorer := scoring.Scorer{Weights: state.Weights}
 		for _, name := range names {
+			if h.requireLease && !hasMatchingLiveLease(leasesByNode[name], pod.PodUID) {
+				continue
+			}
 			best := -1.0
-			for _, card := range cards[name] {
+			for _, card := range effectiveCards[name] {
 				if decision := gate.Check(pod, card); !decision.Admit {
 					continue
 				}
@@ -399,10 +426,13 @@ func (h *Handler) standardPrioritize(w http.ResponseWriter, r *http.Request) {
 			result = append(result, HostPriority{Host: name, Score: standardHostScore(best)})
 		}
 	} else {
-		inventory := standardCatalogCardList(cards)
+		inventory := standardCatalogCardList(effectiveCards)
 		for _, name := range names {
-			candidateIDs := make([]string, 0, len(cards[name]))
-			for _, card := range cards[name] {
+			if h.requireLease && !hasMatchingLiveLease(leasesByNode[name], pod.PodUID) {
+				continue
+			}
+			candidateIDs := make([]string, 0, len(effectiveCards[name]))
+			for _, card := range effectiveCards[name] {
 				if decision := gate.Check(pod, card); !decision.Admit {
 					continue
 				}
@@ -1069,6 +1099,7 @@ func extenderPod(pod *ExtenderPod) (model.Pod, error) {
 	}
 	return model.Pod{
 		ID:        id,
+		PodUID:    strings.TrimSpace(pod.Metadata.UID),
 		Slices:    slices32,
 		MemoryMiB: memory,
 		Priority:  priority,

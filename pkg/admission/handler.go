@@ -255,11 +255,13 @@ type StatusResponse struct {
 }
 
 // LiveLeaseView is the minimized lease summary returned by GET /live-leases.
-// It intentionally omits pod, tenant, caller, request id, and terminal
+// It intentionally omits pod name, tenant, caller, request id, and terminal
 // lifecycle fields so another adapter replica can hydrate capacity visibility
-// without disclosing lease ownership or history.
+// without disclosing lease ownership or history. PodUID is included when bound
+// so a lease-aware extender can match a live lease to the scheduled Pod.
 type LiveLeaseView struct {
 	ID               string `json:"id"`
+	PodUID           string `json:"pod_uid,omitempty"`
 	Node             string `json:"node"`
 	CardID           string `json:"card_id"`
 	DeviceID         string `json:"device_id,omitempty"`
@@ -493,14 +495,14 @@ func (h *Handler) Mux() *http.ServeMux {
 	// Authentication runs before rate limiting so unauthenticated requests
 	// never consume or create caller bucket state. Health, readiness, and
 	// metrics probes stay unauthenticated and exempt.
-	mux.HandleFunc("/admit", h.instrument("admit", h.authorize(h.denyEvidenceObserver(h.rateLimit("admit", h.admit)))))
-	mux.HandleFunc("/reserve", h.instrument("reserve", h.authorize(h.denyEvidenceObserver(h.rateLimit("reserve", h.reserve)))))
-	mux.HandleFunc("/complete", h.instrument("complete", h.authorize(h.rateLimit("complete", h.complete))))
-	mux.HandleFunc("/abort", h.instrument("abort", h.authorize(h.rateLimit("abort", h.abort))))
-	mux.HandleFunc("/activate", h.instrument("activate", h.authorize(h.denyEvidenceObserver(h.rateLimit("activate", h.activate)))))
-	mux.HandleFunc("/unreserve", h.instrument("unreserve", h.authorize(h.denyEvidenceObserver(h.rateLimit("unreserve", h.unreserve)))))
-	mux.HandleFunc("/heartbeat", h.instrument("heartbeat", h.authorize(h.denyEvidenceObserver(h.rateLimit("heartbeat", h.heartbeat)))))
-	mux.HandleFunc("/bind", h.instrument("bind", h.authorize(h.denyEvidenceObserver(h.rateLimit("bind", h.bind)))))
+	mux.HandleFunc("/admit", h.instrument("admit", h.authorize(h.denyEvidenceObserver(h.denyReadOnly(h.rateLimit("admit", h.admit))))))
+	mux.HandleFunc("/reserve", h.instrument("reserve", h.authorize(h.denyEvidenceObserver(h.denyReadOnly(h.rateLimit("reserve", h.reserve))))))
+	mux.HandleFunc("/complete", h.instrument("complete", h.authorize(h.denyReadOnly(h.rateLimit("complete", h.complete)))))
+	mux.HandleFunc("/abort", h.instrument("abort", h.authorize(h.denyReadOnly(h.rateLimit("abort", h.abort)))))
+	mux.HandleFunc("/activate", h.instrument("activate", h.authorize(h.denyEvidenceObserver(h.denyReadOnly(h.rateLimit("activate", h.activate))))))
+	mux.HandleFunc("/unreserve", h.instrument("unreserve", h.authorize(h.denyEvidenceObserver(h.denyReadOnly(h.rateLimit("unreserve", h.unreserve))))))
+	mux.HandleFunc("/heartbeat", h.instrument("heartbeat", h.authorize(h.denyEvidenceObserver(h.denyReadOnly(h.rateLimit("heartbeat", h.heartbeat))))))
+	mux.HandleFunc("/bind", h.instrument("bind", h.authorize(h.denyEvidenceObserver(h.denyReadOnly(h.rateLimit("bind", h.bind))))))
 	mux.HandleFunc("/status", h.instrument("status", h.authorize(h.denyEvidenceObserver(h.rateLimit("status", h.status)))))
 	mux.HandleFunc("/live-leases", h.instrument("live-leases", h.authorize(h.denyEvidenceObserver(h.rateLimit("live-leases", h.liveLeases)))))
 	mux.HandleFunc("/metrics", h.metrics)
@@ -649,6 +651,9 @@ type callerIdentity struct {
 	// EvidenceObserver marks a named caller allowed to submit terminal release
 	// evidence in strict mode.
 	EvidenceObserver bool
+	// ReadOnly marks a named caller restricted to GET /status and
+	// GET /live-leases.
+	ReadOnly bool
 }
 
 type callerContextKey struct{}
@@ -687,7 +692,7 @@ func (h *Handler) authorize(next http.HandlerFunc) http.HandlerFunc {
 			matched := false
 			for _, caller := range h.callers {
 				if subtle.ConstantTimeCompare([]byte(token), []byte(caller.Token)) == 1 {
-					identity = callerIdentity{Name: caller.Name, Tenants: append([]string(nil), caller.Tenants...), Owner: caller.Owner, EvidenceObserver: caller.EvidenceObserver}
+					identity = callerIdentity{Name: caller.Name, Tenants: append([]string(nil), caller.Tenants...), Owner: caller.Owner, EvidenceObserver: caller.EvidenceObserver, ReadOnly: caller.ReadOnly}
 					matched = true
 				}
 			}
@@ -717,6 +722,19 @@ func (h *Handler) denyEvidenceObserver(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if identityFrom(r).EvidenceObserver {
 			writeError(w, http.StatusForbidden, "evidence_observer callers may only call /complete")
+			return
+		}
+		next(w, r)
+	}
+}
+
+// denyReadOnly rejects a read_only credential on every route except the
+// read-only status and live-leases views. Read-only callers cannot create or
+// mutate leases through any lifecycle route.
+func (h *Handler) denyReadOnly(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if identityFrom(r).ReadOnly {
+			writeError(w, http.StatusForbidden, "read_only callers may only call GET /status and GET /live-leases")
 			return
 		}
 		next(w, r)
@@ -1463,6 +1481,7 @@ func (h *Handler) liveLeases(w http.ResponseWriter, r *http.Request) {
 		}
 		views = append(views, LiveLeaseView{
 			ID:               l.ID,
+			PodUID:           l.PodUID,
 			Node:             l.Placement.Node,
 			CardID:           l.Placement.CardID,
 			DeviceID:         l.DeviceID,

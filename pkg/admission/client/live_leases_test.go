@@ -90,6 +90,28 @@ func TestClientLiveLeasesDecodeFilterAndConversion(t *testing.T) {
 	}
 }
 
+func TestClientLiveLeasesDecodesPodUID(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/live-leases" {
+			t.Errorf("path = %q, want /live-leases", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"leases":[{"id":"l-b","node":"node-b","card_id":"card-b","pod_uid":"pod-uid-b","state":"active","start_millis":100,"activation_millis":100,"slices":1,"memory_mib":1024},{"id":"l-a","node":"node-a","card_id":"card-a","state":"pending","start_millis":50,"slices":2,"memory_mib":2048}]}`)
+	}))
+	t.Cleanup(server.Close)
+	c, err := New(server.URL, "token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	leases, err := c.LiveLeases(context.Background(), "")
+	if err != nil {
+		t.Fatalf("LiveLeases: %v", err)
+	}
+	if len(leases) != 2 || leases[0].PodUID != "pod-uid-b" || leases[1].PodUID != "" {
+		t.Fatalf("leases = %+v, want bound pod UID on first", leases)
+	}
+}
+
 func TestClientLiveLeasesQueryEscaping(t *testing.T) {
 	var gotPath, gotNode string
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -134,6 +156,7 @@ func TestClientLiveLeasesRejectsInvalidResponsesAndOversize(t *testing.T) {
 		"duplicate id":              `{"leases":[{"id":"l","node":"n","card_id":"c","state":"pending","start_millis":1,"slices":1,"memory_mib":1},{"id":"l","node":"n","card_id":"c","state":"active","start_millis":2,"slices":1,"memory_mib":1}]}`,
 		"invalid json in leases":    `{"leases":[{"id":1}]}`,
 		"non-object leases value":   `{"leases":{}}`,
+		"invalid pod uid":           `{"leases":[{"id":"l","node":"n","card_id":"c","pod_uid":"bad uid","state":"pending","start_millis":1,"slices":1,"memory_mib":1}]}`,
 		"unknown nested extra data": `{"leases":[{"id":"l","node":"n","card_id":"c","state":"pending","start_millis":1,"slices":1,"memory_mib":1,"extra":true}]}`,
 	} {
 		t.Run(name, func(t *testing.T) {
