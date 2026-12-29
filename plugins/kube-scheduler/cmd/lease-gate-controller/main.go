@@ -52,6 +52,7 @@ func run(args []string) error {
 	resync := fs.Duration("resync", 30*time.Second, "pod informer resync period")
 	retryBase := fs.Duration("retry-base", defaultRetryBase, "initial retry backoff for failed pod lease steps")
 	retryMax := fs.Duration("retry-max", defaultRetryMax, "maximum retry backoff")
+	unscheduledTimeout := fs.Duration("unscheduled-timeout", 0, "opt-in: delete an unscheduled Pod holding an active lease after this duration since lease activation; 0 disables")
 	once := fs.Bool("once", false, "run one reconcile pass and exit (uses a direct pod list; no informer)")
 	webhookListen := fs.String("webhook-listen", "", "optional listen address for the mutating Pod admission webhook; empty disables the webhook server")
 	webhookCert := fs.String("webhook-cert", "", "PEM certificate path for the webhook TLS listener")
@@ -68,6 +69,15 @@ func run(args []string) error {
 		if strings.TrimSpace(*webhookCert) == "" || strings.TrimSpace(*webhookKey) == "" {
 			return errors.New("lease-gate-controller: -webhook-listen requires -webhook-cert and -webhook-key")
 		}
+	}
+	if *unscheduledTimeout < 0 {
+		return errors.New("lease-gate-controller: -unscheduled-timeout must be >= 0")
+	}
+	if *unscheduledTimeout > 0 && (*unscheduledTimeout).Milliseconds() == 0 {
+		return errors.New("lease-gate-controller: -unscheduled-timeout must be 0 or at least 1ms")
+	}
+	if *unscheduledTimeout > 0 && !controllerEnabled {
+		return errors.New("lease-gate-controller: -unscheduled-timeout requires controller mode")
 	}
 	if controllerEnabled {
 		if strings.TrimSpace(*card) == "" {
@@ -105,6 +115,7 @@ func run(args []string) error {
 		defer cancel()
 		controller := newController(kubeClient, directPodSource{client: kubeClient, namespace: *namespace}, leaseClient, *node, *card, *retryBase, *retryMax)
 		controller.namespace = *namespace
+		controller.unscheduledTimeout = *unscheduledTimeout
 		return controller.ReconcileOnce(passCtx)
 	}
 	runCtx, cancel := context.WithCancel(ctx)
@@ -121,7 +132,7 @@ func run(args []string) error {
 	if controllerEnabled {
 		components++
 		go func() {
-			errCh <- runControllerLoop(runCtx, kubeClient, leaseClient, *namespace, *node, *card, *interval, *resync, *retryBase, *retryMax)
+			errCh <- runControllerLoop(runCtx, kubeClient, leaseClient, *namespace, *node, *card, *interval, *resync, *retryBase, *retryMax, *unscheduledTimeout)
 		}()
 	}
 	if components == 0 {
@@ -139,7 +150,7 @@ func run(args []string) error {
 	}
 }
 
-func runControllerLoop(ctx context.Context, kubeClient kubernetes.Interface, leaseClient admissionClient, namespace, node, card string, interval, resync, retryBase, retryMax time.Duration) error {
+func runControllerLoop(ctx context.Context, kubeClient kubernetes.Interface, leaseClient admissionClient, namespace, node, card string, interval, resync, retryBase, retryMax, unscheduledTimeout time.Duration) error {
 	factory := informers.NewSharedInformerFactoryWithOptions(kubeClient, resync, informerOptions(namespace)...)
 	podInformer := factory.Core().V1().Pods().Informer()
 	trigger := make(chan struct{}, 1)
@@ -159,6 +170,7 @@ func runControllerLoop(ctx context.Context, kubeClient kubernetes.Interface, lea
 	}
 	controller := newController(kubeClient, kubePodSource{lister: factory.Core().V1().Pods().Lister(), namespace: namespace}, leaseClient, node, card, retryBase, retryMax)
 	controller.namespace = namespace
+	controller.unscheduledTimeout = unscheduledTimeout
 	if err := controller.ReconcileOnce(ctx); err != nil {
 		slog.Warn("lease gate reconcile failed", "error", err)
 	}
@@ -185,14 +197,30 @@ func notify(trigger chan<- struct{}) {
 }
 
 func serveWebhook(ctx context.Context, addr, certFile, keyFile string) error {
+	_, errCh, err := startWebhook(ctx, addr, certFile, keyFile)
+	if err != nil {
+		return err
+	}
+	return <-errCh
+}
+
+func startWebhook(ctx context.Context, addr, certFile, keyFile string) (net.Addr, <-chan error, error) {
 	certificate, err := tls.LoadX509KeyPair(certFile, keyFile)
 	if err != nil {
-		return fmt.Errorf("lease-gate-controller: load webhook TLS certificate: %w", err)
+		return nil, nil, fmt.Errorf("lease-gate-controller: load webhook TLS certificate: %w", err)
 	}
 	listener, err := net.Listen("tcp", addr)
 	if err != nil {
-		return fmt.Errorf("lease-gate-controller: listen %s: %w", addr, err)
+		return nil, nil, fmt.Errorf("lease-gate-controller: listen %s: %w", addr, err)
 	}
+	errCh := make(chan error, 1)
+	go func() {
+		errCh <- serveWebhookListener(ctx, listener, certificate)
+	}()
+	return listener.Addr(), errCh, nil
+}
+
+func serveWebhookListener(ctx context.Context, listener net.Listener, certificate tls.Certificate) error {
 	tlsConfig := &tls.Config{
 		Certificates: []tls.Certificate{certificate},
 		MinVersion:   tls.VersionTLS12,
@@ -209,7 +237,7 @@ func serveWebhook(ctx context.Context, addr, certFile, keyFile string) error {
 		defer cancel()
 		_ = server.Shutdown(shutdownCtx)
 	}()
-	err = server.Serve(tls.NewListener(listener, tlsConfig))
+	err := server.Serve(tls.NewListener(listener, tlsConfig))
 	if errors.Is(err, http.ErrServerClosed) {
 		return nil
 	}

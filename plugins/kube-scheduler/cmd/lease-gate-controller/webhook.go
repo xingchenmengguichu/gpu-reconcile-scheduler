@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/strictjson"
 	admissionv1 "k8s.io/api/admission/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -44,7 +45,7 @@ func handleMutatePod(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var review admissionv1.AdmissionReview
-	if err := json.Unmarshal(body, &review); err != nil {
+	if err := strictjson.Decode(body, &review); err != nil {
 		http.Error(w, "decode admission review: "+err.Error(), http.StatusBadRequest)
 		return
 	}
@@ -81,7 +82,7 @@ func mutatePodAdmission(request *admissionv1.AdmissionRequest) *admissionv1.Admi
 		return denyAdmission("pod object is missing")
 	}
 	var pod corev1.Pod
-	if err := json.Unmarshal(request.Object.Raw, &pod); err != nil {
+	if err := strictjson.Decode(request.Object.Raw, &pod); err != nil {
 		return denyAdmission("decode pod: " + err.Error())
 	}
 	if hasResourceClaims(&pod) {

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -25,190 +26,344 @@ type evidenceClient interface {
 	AbortLeaseWithEvidence(ctx context.Context, leaseID, requestID string, evidence lease.TerminalEvidence) (model.Lease, error)
 }
 
-type observerPodIdentity struct {
-	LeaseID string
-	CardID  string
-	Node    string
-}
-
-func observerPodIdentityFromObservation(pod leaseagent.PodObservation) (observerPodIdentity, bool) {
-	identity := observerPodIdentity{
-		LeaseID: strings.TrimSpace(pod.LeaseID),
-		CardID:  strings.TrimSpace(pod.LeaseCardID),
-		Node:    strings.TrimSpace(pod.LeaseNode),
-	}
-	if identity.LeaseID == "" || identity.CardID == "" || identity.Node == "" {
-		return observerPodIdentity{}, false
-	}
-	for _, value := range []string{identity.LeaseID, identity.CardID, identity.Node} {
-		if strings.ContainsAny(value, " \t\r\n") {
-			return observerPodIdentity{}, false
-		}
-	}
-	return identity, true
+// liveLeaseReader is the separate read-only admission surface the observer uses
+// to hydrate active and bound-pending work after a restart. It only calls
+// GET /live-leases and never shares the evidence-observer credential.
+type liveLeaseReader interface {
+	LiveLeases(ctx context.Context, node string) ([]model.Lease, error)
 }
 
 func observerPodTerminal(pod leaseagent.PodObservation) bool {
 	return pod.Phase == leaseagent.PodSucceeded || pod.Phase == leaseagent.PodFailed
 }
 
-// observerReconciler tracks Pods carrying gate controller lease annotations,
-// waits for Pod-gone and an independent device-release observation, and
-// submits complete terminal evidence through the observer credential. It
-// never calls status or heartbeat endpoints and never fabricates release.
-type observerReconciler struct {
-	mu       sync.Mutex
-	tracked  map[string]leaseagent.PodObservation
-	closed   map[string]struct{}
-	client   evidenceClient
-	agent    *leaseagent.Agent
-	registry *metrics.Registry
+func observerPodIdentity(pod leaseagent.PodObservation) string {
+	namespace := strings.TrimSpace(pod.Namespace)
+	name := strings.TrimSpace(pod.Name)
+	if namespace != "" && name != "" {
+		return namespace + "/" + name
+	}
+	if name != "" {
+		return name
+	}
+	return ""
 }
 
-func newObserverReconciler(client evidenceClient, agent *leaseagent.Agent, registry *metrics.Registry) *observerReconciler {
+func observerPodNamespace(podID string) string {
+	namespace, _, ok := strings.Cut(strings.TrimSpace(podID), "/")
+	if !ok {
+		return ""
+	}
+	return namespace
+}
+
+// observerAnnotationsConsistent treats Pod lease annotations as consistency
+// assertions. A completely absent annotation set is allowed and reports
+// present=false; a partial or mismatching set reports present=true, ok=false.
+func observerAnnotationsConsistent(pod leaseagent.PodObservation, live model.Lease) (present bool, ok bool) {
+	raw := []string{pod.LeaseID, pod.LeaseCardID, pod.LeaseNode}
+	trimmed := make([]string, len(raw))
+	any := false
+	for index, value := range raw {
+		trimmed[index] = strings.TrimSpace(value)
+		if trimmed[index] != "" {
+			any = true
+		}
+	}
+	if !any {
+		return false, true
+	}
+	for index, value := range raw {
+		if trimmed[index] == "" || strings.ContainsAny(value, " \t\r\n") {
+			return true, false
+		}
+	}
+	if trimmed[0] != live.ID || trimmed[1] != live.Placement.CardID || trimmed[2] != live.Placement.Node {
+		return true, false
+	}
+	return true, true
+}
+
+// observerReconciler hydrates active and bound-pending leases from admission,
+// matches them to observed Pods by lease ID and Pod UID, records Pod-gone time
+// per lease, and submits complete terminal evidence through the observer
+// credential only after a fresh independent device-release sample at or after
+// Pod-gone. Pod annotations are consistency assertions, never the source of
+// lease identity.
+type observerReconciler struct {
+	mu         sync.Mutex
+	closed     map[string]struct{}
+	podGoneAt  map[string]int64
+	knownPodID map[string]string
+	client     evidenceClient
+	liveLeases liveLeaseReader
+	releases   deviceReleaseProbe
+	agent      *leaseagent.Agent
+	registry   *metrics.Registry
+	namespace  string
+}
+
+func newObserverReconciler(client evidenceClient, liveLeases liveLeaseReader, releases deviceReleaseProbe, agent *leaseagent.Agent, registry *metrics.Registry) *observerReconciler {
 	return &observerReconciler{
-		tracked:  make(map[string]leaseagent.PodObservation),
-		closed:   make(map[string]struct{}),
-		client:   client,
-		agent:    agent,
-		registry: registry,
+		closed:     make(map[string]struct{}),
+		podGoneAt:  make(map[string]int64),
+		knownPodID: make(map[string]string),
+		client:     client,
+		liveLeases: liveLeases,
+		releases:   releases,
+		agent:      agent,
+		registry:   registry,
 	}
 }
 
-// Reconcile consumes one Pod list snapshot. A Pod becomes a terminal candidate
-// when its phase is Succeeded or Failed, or when a previously tracked Pod is no
-// longer present (Pod-gone) and the missing grace window elapses.
+// observerPassReleaseSource binds one loaded snapshot and the Pod-gone times
+// recorded in the same pass. It refuses a sample observed before Pod-gone.
+type observerPassReleaseSource struct {
+	snapshot  deviceReleaseSnapshot
+	podGoneAt map[string]int64
+	nowMillis int64
+}
+
+func (s observerPassReleaseSource) ObserveDeviceRelease(record model.Lease) (leaseagent.DeviceReleaseObservation, error) {
+	goneAt, ok := s.podGoneAt[record.ID]
+	if !ok || goneAt <= 0 || goneAt > s.nowMillis {
+		return leaseagent.DeviceReleaseObservation{}, nil
+	}
+	lower := leaseEvidenceLowerBound(record)
+	if goneAt < lower {
+		return leaseagent.DeviceReleaseObservation{}, nil
+	}
+	sample, err := s.snapshot.sampleFor(record.Placement.CardID, record.Placement.Node)
+	if err != nil || !sample.Released {
+		return leaseagent.DeviceReleaseObservation{}, nil
+	}
+	if sample.ObservedAtMillis < goneAt || sample.ObservedAtMillis > s.nowMillis {
+		return leaseagent.DeviceReleaseObservation{}, nil
+	}
+	return leaseagent.DeviceReleaseObservation{
+		Released:         true,
+		ObservedAtMillis: sample.ObservedAtMillis,
+	}, nil
+}
+
+func leaseEvidenceLowerBound(record model.Lease) int64 {
+	lower := record.StartMillis
+	if record.PodBoundMillis > lower {
+		lower = record.PodBoundMillis
+	}
+	if record.ActivationMillis > lower {
+		lower = record.ActivationMillis
+	}
+	return lower
+}
+
+func observerLeaseNeedsRecovery(live model.Lease) bool {
+	if live.State == model.LeaseActive {
+		return true
+	}
+	return live.State == model.LeasePending && lease.RequiresTerminalEvidence(live)
+}
+
+// Reconcile consumes one Pod list snapshot, hydrates live leases from the
+// read-only admission surface, loads the device-release snapshot once, and
+// executes at most the terminal actions proven by independent evidence.
 func (r *observerReconciler) Reconcile(ctx context.Context, pods []leaseagent.PodObservation, nowMillis int64) error {
-	if r == nil || r.client == nil || r.agent == nil {
-		return errors.New("lease-controller: observer client and agent are required")
+	if r == nil || r.client == nil || r.agent == nil || r.liveLeases == nil || r.releases == nil {
+		return errors.New("lease-controller: observer client, live lease reader, device release probe, and agent are required")
 	}
 	if nowMillis < 0 {
 		nowMillis = 0
 	}
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.tracked == nil {
-		r.tracked = make(map[string]leaseagent.PodObservation)
-	}
 	if r.closed == nil {
 		r.closed = make(map[string]struct{})
 	}
+	if r.podGoneAt == nil {
+		r.podGoneAt = make(map[string]int64)
+	}
+	if r.knownPodID == nil {
+		r.knownPodID = make(map[string]string)
+	}
 
-	current := make(map[string]leaseagent.PodObservation, len(pods))
+	live, err := r.liveLeases.LiveLeases(ctx, "")
+	if err != nil {
+		count(r.registry, "lease_controller_errors_total", metrics.Labels{"operation": "live_leases"})
+		return fmt.Errorf("lease-controller: read live leases: %w", err)
+	}
+
+	liveByID := make(map[string]model.Lease, len(live))
+	duplicateLeases := make(map[string]bool)
+	for _, item := range live {
+		if strings.TrimSpace(item.ID) == "" {
+			continue
+		}
+		if _, duplicate := liveByID[item.ID]; duplicate {
+			duplicateLeases[item.ID] = true
+			continue
+		}
+		liveByID[item.ID] = item
+	}
+	for leaseID := range r.closed {
+		if _, present := liveByID[leaseID]; !present {
+			delete(r.closed, leaseID)
+		}
+	}
+	for leaseID := range r.podGoneAt {
+		if _, present := liveByID[leaseID]; !present {
+			delete(r.podGoneAt, leaseID)
+		}
+	}
+	for leaseID := range r.knownPodID {
+		if _, present := liveByID[leaseID]; !present {
+			delete(r.knownPodID, leaseID)
+		}
+	}
+
+	podsByUID := make(map[string]leaseagent.PodObservation, len(pods))
+	duplicatePodUIDs := make(map[string]bool)
 	for _, pod := range pods {
 		if pod.UID == "" {
 			continue
 		}
-		if _, duplicate := current[pod.UID]; duplicate {
+		if _, duplicate := podsByUID[pod.UID]; duplicate {
+			duplicatePodUIDs[pod.UID] = true
 			continue
 		}
-		if _, done := r.closed[pod.UID]; done {
-			continue
-		}
-		current[pod.UID] = pod
+		podsByUID[pod.UID] = pod
 	}
-	leaseOwners := make(map[string]string)
-	duplicateLeases := make(map[string]bool)
-	for uid, pod := range current {
-		identity, ok := observerPodIdentityFromObservation(pod)
-		if !ok {
+	leaseClaimants := make(map[string]map[string]struct{})
+	for uid, pod := range podsByUID {
+		leaseID := strings.TrimSpace(pod.LeaseID)
+		if leaseID == "" {
 			continue
 		}
-		if owner, exists := leaseOwners[identity.LeaseID]; exists && owner != uid {
-			duplicateLeases[identity.LeaseID] = true
-		} else {
-			leaseOwners[identity.LeaseID] = uid
+		if leaseClaimants[leaseID] == nil {
+			leaseClaimants[leaseID] = make(map[string]struct{})
 		}
+		leaseClaimants[leaseID][uid] = struct{}{}
 	}
 
-	for uid, pod := range current {
-		identity, ok := observerPodIdentityFromObservation(pod)
-		if !ok || duplicateLeases[identity.LeaseID] {
-			if _, tracked := r.tracked[uid]; tracked {
-				delete(r.tracked, uid)
-				count(r.registry, "lease_controller_evidence_blocked_total", metrics.Labels{
-					"action": "observe", "reason": "identity_mismatch",
-				})
-			}
-			continue
-		}
-		if previous, tracked := r.tracked[uid]; tracked {
-			previousIdentity, ok := observerPodIdentityFromObservation(previous)
-			if !ok || previousIdentity != identity {
-				delete(r.tracked, uid)
-				count(r.registry, "lease_controller_evidence_blocked_total", metrics.Labels{
-					"action": "observe", "reason": "identity_mismatch",
-				})
-				continue
-			}
-		}
-		r.tracked[uid] = pod
+	leaseIDs := make([]string, 0, len(liveByID))
+	for leaseID := range liveByID {
+		leaseIDs = append(leaseIDs, leaseID)
 	}
-	observedUIDs := make(map[string]struct{}, len(pods))
-	for _, pod := range pods {
-		if pod.UID != "" {
-			observedUIDs[pod.UID] = struct{}{}
-		}
-	}
-	for uid := range r.closed {
-		if _, present := observedUIDs[uid]; !present {
-			delete(r.closed, uid)
-		}
-	}
-	trackedLeaseOwners := make(map[string]string, len(r.tracked))
-	trackedDuplicates := make(map[string]bool)
-	for uid, tracked := range r.tracked {
-		identity, ok := observerPodIdentityFromObservation(tracked)
-		if !ok {
-			continue
-		}
-		if owner, exists := trackedLeaseOwners[identity.LeaseID]; exists && owner != uid {
-			trackedDuplicates[identity.LeaseID] = true
-		} else {
-			trackedLeaseOwners[identity.LeaseID] = uid
-		}
-	}
+	sort.Strings(leaseIDs)
 
-	leases := make([]model.Lease, 0, len(r.tracked))
-	observations := make([]leaseagent.PodObservation, 0, len(r.tracked))
-	for uid, tracked := range r.tracked {
-		identity, ok := observerPodIdentityFromObservation(tracked)
-		if !ok || trackedDuplicates[identity.LeaseID] {
-			if trackedDuplicates[identity.LeaseID] {
-				count(r.registry, "lease_controller_evidence_blocked_total", metrics.Labels{
-					"action": "observe", "reason": "identity_mismatch",
-				})
-			}
+	planLeases := make([]model.Lease, 0, len(leaseIDs))
+	observations := make([]leaseagent.PodObservation, 0, len(podsByUID))
+	for _, leaseID := range leaseIDs {
+		if _, done := r.closed[leaseID]; done {
 			continue
 		}
-		currentPod, present := current[uid]
+		liveLease := liveByID[leaseID]
+		if duplicateLeases[leaseID] || !observerLeaseNeedsRecovery(liveLease) {
+			continue
+		}
+		if strings.TrimSpace(liveLease.PodUID) == "" {
+			r.recordBlocked("observe", "identity_mismatch")
+			continue
+		}
+		if strings.TrimSpace(liveLease.Placement.Node) == "" || strings.TrimSpace(liveLease.Placement.CardID) == "" {
+			r.recordBlocked("observe", "identity_mismatch")
+			continue
+		}
+		if duplicatePodUIDs[liveLease.PodUID] {
+			r.recordBlocked("observe", "identity_mismatch")
+			continue
+		}
+
+		pod, present := podsByUID[liveLease.PodUID]
+		effectivePodID := strings.TrimSpace(liveLease.PodID)
+		if effectivePodID == "" {
+			effectivePodID = r.knownPodID[leaseID]
+		}
 		if present {
-			if currentPod.NodeName != "" && currentPod.NodeName != identity.Node {
-				count(r.registry, "lease_controller_evidence_blocked_total", metrics.Labels{
-					"action": "observe", "reason": "identity_mismatch",
-				})
+			observedPodID := observerPodIdentity(pod)
+			if effectivePodID != "" && observedPodID != "" && observedPodID != effectivePodID {
+				r.recordBlocked("observe", "identity_mismatch")
 				continue
 			}
-			if !observerPodTerminal(currentPod) {
-				continue
+			if effectivePodID == "" {
+				effectivePodID = observedPodID
 			}
-			// A terminal phase is a terminated workload even if a deletion
-			// timestamp is also present; report the phase-derived action.
-			currentPod.Deleting = false
 		}
-		leases = append(leases, model.Lease{
-			ID:        identity.LeaseID,
-			PodID:     tracked.Namespace + "/" + tracked.Name,
-			PodUID:    uid,
-			Placement: model.Placement{Node: identity.Node, CardID: identity.CardID},
-			State:     model.LeaseActive,
-		})
+		if r.namespace != "" {
+			if effectivePodID == "" || observerPodNamespace(effectivePodID) != r.namespace {
+				continue
+			}
+		}
+		if effectivePodID != "" {
+			r.knownPodID[leaseID] = effectivePodID
+		}
+
+		leaseGone := true
 		if present {
-			observations = append(observations, currentPod)
+			if observerPodTerminal(pod) || pod.Deleting {
+				leaseGone = true
+			} else {
+				leaseGone = false
+				delete(r.podGoneAt, leaseID)
+			}
+		}
+		if leaseGone {
+			if _, recorded := r.podGoneAt[leaseID]; !recorded {
+				r.podGoneAt[leaseID] = nowMillis
+			}
+		}
+
+		blockedReason := ""
+		if present && strings.TrimSpace(pod.NodeName) != "" && strings.TrimSpace(pod.NodeName) != liveLease.Placement.Node {
+			blockedReason = "identity_mismatch"
+		}
+		if blockedReason == "" && present {
+			annPresent, annOK := observerAnnotationsConsistent(pod, liveLease)
+			if annPresent && !annOK {
+				blockedReason = "annotation_conflict"
+			}
+		}
+		if blockedReason == "" {
+			for claimantUID := range leaseClaimants[leaseID] {
+				if claimantUID != liveLease.PodUID {
+					blockedReason = "annotation_conflict"
+					break
+				}
+			}
+		}
+		if blockedReason != "" {
+			r.recordBlocked("observe", blockedReason)
+			continue
+		}
+
+		planLease := liveLease
+		if planLease.PodID == "" && effectivePodID != "" {
+			planLease.PodID = effectivePodID
+		}
+		planLeases = append(planLeases, planLease)
+		if present {
+			observed := pod
+			if observerPodTerminal(observed) {
+				// A terminal phase is a terminated workload even if a deletion
+				// timestamp is also present; report the phase-derived action.
+				observed.Deleting = false
+			}
+			observations = append(observations, observed)
 		}
 	}
 
-	actions := r.agent.Plan(nowMillis, leases, observations)
+	snapshot, err := r.releases.Load(nowMillis)
+	if err != nil {
+		count(r.registry, "lease_controller_errors_total", metrics.Labels{"operation": "device_release_snapshot"})
+		return fmt.Errorf("lease-controller: load device release snapshot: %w", err)
+	}
+	podGoneAt := make(map[string]int64, len(r.podGoneAt))
+	for leaseID, goneAt := range r.podGoneAt {
+		podGoneAt[leaseID] = goneAt
+	}
+	passSource := observerPassReleaseSource{snapshot: snapshot, podGoneAt: podGoneAt, nowMillis: nowMillis}
+	r.agent.SetDeviceReleaseSource(passSource)
+
+	actions := r.agent.Plan(nowMillis, planLeases, observations)
 	count(r.registry, "lease_controller_reconcile_total", metrics.Labels{"outcome": "ok"})
 	for _, action := range actions {
 		if action.Kind != leaseagent.ActionComplete && action.Kind != leaseagent.ActionAbort {
@@ -219,23 +374,41 @@ func (r *observerReconciler) Reconcile(ctx context.Context, pods []leaseagent.Po
 		if action.BlockedReason != "" {
 			slog.Warn("observer lease action blocked awaiting evidence",
 				"action", action.Kind, "lease", action.LeaseID, "reason", action.Reason, "blocked_reason", action.BlockedReason)
-			count(r.registry, "lease_controller_evidence_blocked_total", metrics.Labels{
-				"action": string(action.Kind), "reason": action.BlockedReason,
-			})
-			count(r.registry, "lease_controller_actions_total", metrics.Labels{
-				"action": string(action.Kind), "outcome": "blocked",
-			})
+			r.countBlockedAction(action)
 			continue
 		}
 		if action.Evidence == nil {
-			count(r.registry, "lease_controller_evidence_blocked_total", metrics.Labels{
-				"action": string(action.Kind), "reason": "evidence_missing",
-			})
-			count(r.registry, "lease_controller_actions_total", metrics.Labels{
-				"action": string(action.Kind), "outcome": "blocked",
-			})
+			r.countEvidenceMissing(action)
 			continue
 		}
+		liveLease, liveOK := liveByID[action.LeaseID]
+		var observation leaseagent.DeviceReleaseObservation
+		released := false
+		if liveOK {
+			observed, observeErr := passSource.ObserveDeviceRelease(liveLease)
+			if observeErr == nil && observed.Released {
+				observation = observed
+				released = true
+			}
+		}
+		goneAt, goneOK := podGoneAt[action.LeaseID]
+		if !liveOK || !goneOK || !released || goneAt <= 0 ||
+			goneAt > nowMillis || goneAt < leaseEvidenceLowerBound(liveLease) ||
+			observation.ObservedAtMillis < goneAt || observation.ObservedAtMillis > nowMillis {
+			action.BlockedReason = leaseagent.ReasonDeviceReleaseUnconfirmed
+			action.Evidence = nil
+			slog.Warn("observer lease action blocked awaiting ordered fresh evidence",
+				"action", action.Kind, "lease", action.LeaseID, "reason", action.Reason,
+				"blocked_reason", action.BlockedReason)
+			r.countBlockedAction(action)
+			continue
+		}
+		evidence := *action.Evidence
+		evidence.PodGoneAtMillis = goneAt
+		evidence.DeviceReleasedAtMillis = observation.ObservedAtMillis
+		evidence.ObservedAtMillis = observation.ObservedAtMillis
+		action.Evidence = &evidence
+
 		actionCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
 		err := executeTerminalEvidence(actionCtx, r.client, action)
 		cancel()
@@ -254,12 +427,36 @@ func (r *observerReconciler) Reconcile(ctx context.Context, pods []leaseagent.Po
 			"action": string(action.Kind), "outcome": outcome,
 		})
 		if err == nil {
-			delete(r.tracked, action.PodUID)
-			r.closed[action.PodUID] = struct{}{}
+			delete(r.podGoneAt, action.LeaseID)
+			r.closed[action.LeaseID] = struct{}{}
 		}
 		r.agent.Resolve(nowMillis, action, err)
 	}
 	return nil
+}
+
+func (r *observerReconciler) recordBlocked(action, reason string) {
+	count(r.registry, "lease_controller_evidence_blocked_total", metrics.Labels{
+		"action": action, "reason": reason,
+	})
+}
+
+func (r *observerReconciler) countBlockedAction(action leaseagent.Action) {
+	count(r.registry, "lease_controller_evidence_blocked_total", metrics.Labels{
+		"action": string(action.Kind), "reason": action.BlockedReason,
+	})
+	count(r.registry, "lease_controller_actions_total", metrics.Labels{
+		"action": string(action.Kind), "outcome": "blocked",
+	})
+}
+
+func (r *observerReconciler) countEvidenceMissing(action leaseagent.Action) {
+	count(r.registry, "lease_controller_evidence_blocked_total", metrics.Labels{
+		"action": string(action.Kind), "reason": "evidence_missing",
+	})
+	count(r.registry, "lease_controller_actions_total", metrics.Labels{
+		"action": string(action.Kind), "outcome": "blocked",
+	})
 }
 
 func executeTerminalEvidence(ctx context.Context, client evidenceClient, action leaseagent.Action) error {
