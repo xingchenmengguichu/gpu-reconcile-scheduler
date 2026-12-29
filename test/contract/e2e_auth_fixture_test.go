@@ -95,3 +95,12 @@ func TestCombinedDRAFixtureUsesAuthenticatedAdmission(t *testing.T) {
 		}
 	}
 }
+
+// TestProbeDockerfileCreatesOutputDirectory guards the CUDA probe build: gcc
+// cannot write /out/cuda-probe unless the build stage creates /out first.
+func TestProbeDockerfileCreatesOutputDirectory(t *testing.T) {
+	dockerfile := readFixtureFile(t, "experiments/single-node/Dockerfile.probe")
+	if !strings.Contains(dockerfile, "mkdir -p /out") {
+		t.Error("experiments/single-node/Dockerfile.probe must create /out before gcc writes the probe binary")
+	}
+}
