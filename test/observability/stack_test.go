@@ -111,6 +111,13 @@ func TestSmokeScriptChecksStackRoutes(t *testing.T) {
 		"/api/v2/alerts",
 		"ObservabilitySmoke",
 		"observability-smoke: passed",
+		"--status exited --services",
+		`echo "observability-smoke: $service exited before $name was ready" >&2`,
+		`compose logs --no-color --tail=80 "$service" >&2`,
+		`wait_for_url "admission" "http://127.0.0.1:8081/healthz" "admission"`,
+		`wait_for_url "prometheus" "http://127.0.0.1:9091/-/ready" "prometheus"`,
+		`wait_for_url "alertmanager" "http://127.0.0.1:9093/-/ready" "alertmanager"`,
+		`wait_for_url "grafana" "http://127.0.0.1:3000/api/health" "grafana"`,
 	} {
 		if !strings.Contains(script, want) {
 			t.Errorf("observability-smoke.sh is missing %q", want)
