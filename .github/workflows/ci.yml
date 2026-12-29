@@ -65,6 +65,7 @@ jobs:
           bash experiments/single-node/env/test_preflight.sh
           bash experiments/single-node/env/test_run_native_linux.sh
           bash experiments/single-node/env/test_run_wsl_platform_limited.sh
+          bash experiments/single-node/env/test_run_native_closed_loop.sh
 
       - name: observability and dashboard static tests
         run: go test ./test/observability ./test/dashboards

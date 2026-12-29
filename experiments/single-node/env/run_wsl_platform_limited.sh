@@ -120,6 +120,77 @@ trap cleanup EXIT
 
 mkdir -p "$output_root"
 
+redact_hostnames="$(
+  {
+    hostname 2>/dev/null || true
+    uname -n 2>/dev/null || true
+  } | tr -d '\r' | awk 'NF' | sort -u
+)"
+redact_nodes="$(
+  {
+    if [ -n "${NODE_NAME:-}" ]; then
+      printf '%s\n' "$NODE_NAME"
+    fi
+  } | tr -d '\r' | awk 'NF' | sort -u
+)"
+
+archive_transcript() {
+  local stage="$1"
+  local raw_log="$2"
+  local transcript_dir="$output_root/transcripts"
+  local output_path="$transcript_dir/$stage.log"
+  mkdir -p "$transcript_dir"
+  if ! RUN_REDACT_HOSTNAMES="$redact_hostnames" \
+    RUN_REDACT_NODES="$redact_nodes" \
+    "$python_bin" - "$raw_log" "$output_path" <<'PYREDACT'
+import os
+import re
+import sys
+from pathlib import Path
+
+source = Path(sys.argv[1])
+target = Path(sys.argv[2])
+text = source.read_text(encoding="utf-8", errors="replace")
+
+
+def redact_terms(value, variable, marker):
+    terms = sorted(
+        {
+            term.strip()
+            for term in os.environ.get(variable, "").splitlines()
+            if term.strip()
+        },
+        key=len,
+        reverse=True,
+    )
+    for term in terms:
+        value = value.replace(term, marker)
+    return value
+
+
+text = redact_terms(text, "RUN_REDACT_HOSTNAMES", "<host>")
+text = redact_terms(text, "RUN_REDACT_NODES", "<node>")
+text = re.sub(
+    r"\b(?:GPU-)?[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b",
+    "<uuid>",
+    text,
+)
+text = re.sub(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", "<ip>", text)
+text = re.sub(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+", "Bearer <redacted>", text)
+text = re.sub(
+    r"(?i)\b(token|password|secret)\b(\s*[:=]\s*)[A-Za-z0-9._~+/=-]+",
+    r"\1\2<redacted>",
+    text,
+)
+text = re.sub(r"(?<!sha256:)\b[0-9a-f]{32,}\b", "<redacted>", text)
+target.write_text(text, encoding="utf-8")
+PYREDACT
+  then
+    fail "failed to sanitize $stage transcript; stopping without writing a platform-limited result"
+  fi
+  printf 'run-wsl-platform-limited: archived sanitized transcript %s\n' "$output_path"
+}
+
 # Capture the pre-run baseline before any stage changes device memory. The
 # host identity uses `uname -s`, `uname -r`, and `uname -m`; `uname -a` would
 # also include the hostname. Raw preflight and smoke console logs are not
@@ -165,6 +236,7 @@ from pathlib import Path
 script_files = [
     ("run_wsl_platform_limited.sh", "experiments/single-node/env/run_wsl_platform_limited.sh"),
     ("run_native_linux.sh", "experiments/single-node/env/run_native_linux.sh"),
+    ("run_native_closed_loop.sh", "experiments/single-node/env/run_native_closed_loop.sh"),
     ("preflight.sh", "experiments/single-node/env/preflight.sh"),
     ("harness.py", "experiments/single-node/harness.py"),
     ("single_node.py", "experiments/single-node/single_node.py"),
@@ -247,6 +319,7 @@ preflight_status=0
   PYTHON_BIN="$python_bin" bash experiments/single-node/env/preflight.sh
 ) >"$preflight_log" 2>&1 || preflight_status=$?
 cat "$preflight_log"
+archive_transcript preflight "$preflight_log"
 if [ "$preflight_status" -ne 0 ]; then
   printf 'run-wsl-platform-limited: preflight failed with exit %d; stopping before k3s GPU smoke and lease; partial output kept at %s (platform-limited WSL2, not claim-grade)\n' "$preflight_status" "$output_root" >&2
   exit "$preflight_status"
@@ -260,6 +333,7 @@ smoke_namespace_used="1"
 REQUIRE_K3S_GPU=1 NAMESPACE="$smoke_namespace" KEEP_RESOURCES=0 KEEP_TEMP=0 \
   bash experiments/k3s-gpu-smoke/run.sh >"$smoke_log" 2>&1 || smoke_status=$?
 cat "$smoke_log"
+archive_transcript k3s-gpu-smoke "$smoke_log"
 if [ "$smoke_status" -ne 0 ]; then
   printf 'run-wsl-platform-limited: k3s GPU smoke failed with exit %d; stopping before lease; partial output kept at %s (platform-limited WSL2, not claim-grade)\n' "$smoke_status" "$output_root" >&2
   exit "$smoke_status"
@@ -272,11 +346,14 @@ cleanup_smoke_namespace
 printf 'run-wsl-platform-limited: k3s GPU smoke passed\n'
 
 printf 'run-wsl-platform-limited: stage 3/3 lease\n'
+lease_log="$temporary_dir/lease.log"
 lease_status=0
 (
   unset REQUIRE_NATIVE_LINUX
   "$python_bin" experiments/single-node/harness.py lease --output-dir "$output_root/lease"
-) || lease_status=$?
+) >"$lease_log" 2>&1 || lease_status=$?
+cat "$lease_log"
+archive_transcript lease "$lease_log"
 if [ "$lease_status" -ne 0 ]; then
   printf 'run-wsl-platform-limited: lease failed with exit %d; partial output kept at %s/lease (platform-limited WSL2, not claim-grade)\n' "$lease_status" "$output_root" >&2
   exit "$lease_status"
@@ -318,9 +395,25 @@ manifest = {
     "environment": environment,
     "provenance": environment.get("provenance", {}),
     "stages": [
-        {"name": "preflight", "status": "passed", "exit_code": 0},
-        {"name": "k3s_gpu_smoke", "status": "passed", "exit_code": 0},
-        {"name": "lease", "status": "passed", "exit_code": 0, "output": "lease"},
+        {
+            "name": "preflight",
+            "status": "passed",
+            "exit_code": 0,
+            "transcript": "transcripts/preflight.log",
+        },
+        {
+            "name": "k3s_gpu_smoke",
+            "status": "passed",
+            "exit_code": 0,
+            "transcript": "transcripts/k3s-gpu-smoke.log",
+        },
+        {
+            "name": "lease",
+            "status": "passed",
+            "exit_code": 0,
+            "output": "lease",
+            "transcript": "transcripts/lease.log",
+        },
     ],
     "checksums_file": "SHA256SUMS",
     "checksums_exclude": ["manifest.json", "SHA256SUMS"],

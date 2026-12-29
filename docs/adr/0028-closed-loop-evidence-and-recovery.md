@@ -84,9 +84,20 @@ claim-grade evidence.
    are functional safety rules, not proof of truthful hardware observations.
    The observer's device-release source remains an injected probe; the native
    Linux single-GPU claim-grade run and a real allocator/device-release probe
-   stay owner-gated. The root module adds no dependency. Frozen results,
-   platform-limited archives, DRA, MIG, multi-node, and HA remain outside this
-   decision.
+   stay owner-gated. The evidence matrix in `docs/scope.md` keeps the claim
+   levels separate: deterministic core/model checks, the deterministic synthetic
+   active-loop experiment, kind functional wiring (synthetic telemetry and
+   device-release snapshots), WSL2 platform-limited checks with
+   `claim_grade=false`, and native Linux owner-gated evidence. The native
+   closed-loop deployment phase is pre-registered in
+   `experiments/single-node/README.md` using the production lease-gate
+   controller, observer, lease-aware extender, admission service, and real node
+   telemetry/device-release observation; it remains unrun. Future WSL and
+   native runners archive sanitized stage transcripts, while the frozen
+   `wsl2-20261229` archive keeps its non-auditable status because its raw
+   preflight and k3s smoke logs were not kept. The root module adds no
+   dependency. Frozen results, platform-limited archives, DRA, MIG, multi-node,
+   and HA remain outside this decision.
 
 ## Alternatives
 
@@ -115,3 +126,6 @@ claim-grade evidence.
   gate-only path and CPU behavior are unchanged.
 - The active bounded model gains ordered-evidence, observer-recovery, and
   strict-path rules, with refinement witnesses mapped to the new tests.
+- The native closed-loop deployment protocol and its post-run handoff check are
+  prepared and owner-gated; no synthetic or kind result changes the claim-grade
+  boundary or active paper numbers.

@@ -1,6 +1,6 @@
 # Formal contract for reconciliation-first admission and terminal occupancy
 
-> Status: active contract C1-C3; last updated 2026-12-29.
+> Status: active contract C1-C3; last updated 2026-12-30.
 >
 > Scope: `docs/scope.md` defines the active validation surface. C1-C3 on this
 > page are the active measured-gate and evidence-gated-lease contract. C4, C5,
@@ -19,7 +19,7 @@
 - **§3** gives the freshness, feasibility, score, identity, and lease/window
   predicates used below.
 - **§4** states contract properties C1–C5 with informal proof sketches, limits,
-  and the additive refinement waves (ADR 0020–0026).
+  and the additive refinement waves (ADR 0020–0028).
 - **§5** lists failure modes and explicit non-claims; **§6** maps properties to
   executable checks; **§7** states the related-work delta.
 - **Bottom line:** C1 binding-time safety, C2 allocation non-reinterpretation,
@@ -327,8 +327,13 @@ activates a lease before removing the `gpu-reconcile/lease-bound` scheduling
 gate; an optional mutating webhook injects that gate at Pod creation. A separate
 observer identity submits complete terminal evidence only after observing both
 Pod-gone and an independent device-release source; Pod state alone is not
-evidence of device release. The default gate-only extender behavior remains
-unchanged when the closed-loop flags are unset.
+evidence of device release. ADR 0028 adds ordered and fresh terminal evidence
+v2 (`pod_gone_at_millis`, `device_released_at_millis`, and a positive evidence
+maximum age), observer hydration from admission's read-only live-lease view,
+uniform strict filter/prioritize/preemption paths (`lease_preempt_unsupported`),
+gate-controller UID/resourceVersion preconditions with request revalidation,
+and explicit declared provenance in strict mode. The default gate-only extender
+behavior remains unchanged when the closed-loop flags are unset.
 
 **Proof sketch.** State transitions in `pkg/lease` and `pkg/lease/journal.go`
 check current state and terminal absorption under the store lock; `Claim` and
@@ -354,14 +359,22 @@ missing Pod UID, late Pod UID binding, observer overreach, server-owned
 `observed_by`, replay and duplicate terminal transitions, unchanged revision,
 restore fail-closed, and capacity returned once; `test/e2e/local/run.sh`
 exercises the shipped active path with named owner and observer callers. The
-single-node lease harness is prepared to use named callers and a bind-before-
-activate flow, but the cluster phase remains unrun. The harness also provides a
-lease-only path for platform-limited WSL2 functional checks: it runs only the
-paired lease trials, records `mode: "lease-only"`, `claim_grade: false`, and
+single-node harness lease phase is prepared to use named callers and a
+bind-before-activate flow, but the cluster phase remains unrun. The
+deterministic `experiments/active-loop` synthetic experiment and the kind
+active-loop smoke (`test/e2e/active-loop/run.sh`) validate closed-loop wiring
+and accounting only; neither is claim-grade out-of-memory evidence. The native
+closed-loop deployment phase in `experiments/single-node/README.md` is
+pre-registered but owner-gated and unrun; it uses the production gate
+controller, observer, lease-aware extender, admission service, and real node
+telemetry/device-release observation. The harness also provides a lease-only
+path for platform-limited WSL2 functional checks: it runs only the paired lease
+trials, records `mode: "lease-only"`, `claim_grade: false`, and
 `evidence_scope: "platform-limited-wsl2"`, and active renderers reject it. It
 runs no gate grid and is not active evidence. The frozen `wsl2-20261229`
 archive is verified by external pins outside the active result pins; its raw
-k3s smoke logs were not archived, so only stage status is recorded.
+preflight and k3s smoke logs were not archived, so only stage status is
+recorded. Future WSL and native runners archive sanitized stage transcripts.
 
 **Limit.** "Exactly once" assumes single-writer/journal semantics (A1) and
 truthful external observations (A4); evidence identity binding is structural,
@@ -372,10 +385,13 @@ requires named callers and rejects open/shared-token authentication; legacy
 are outside the active claim. A restored active lease with no bound Pod UID
 fails closed and cannot terminalize. Crash timing between external actions is
 handled by idempotent allocation IDs but is not proven for arbitrary storage
-failures. The single-node lease harness uses the admission HTTP service as the
-authority and does not claim a production lease-controller or DRA-driver
-integration. The active single-node evidence boundary is one node, one card,
-one driver state, time-slicing; the cluster phase remains unrun. The default
+failures. The single-node harness lease phase uses the admission HTTP service as the
+authority with the harness as driver and observer; the separate pre-registered
+native closed-loop deployment phase instead uses the production gate
+controller, observer, lease-aware extender, and admission service with real
+node telemetry and device-release observation, and remains unrun. Neither
+claims DRA-driver integration. The active single-node evidence boundary is one
+node, one card, one driver state, time-slicing; the cluster phase remains unrun. The default
 HTTP extender applies the gate only and never creates a lease; the opt-in
 ADR 0027 closed-loop mode adds lease-aware filtering, the `lease-gate-controller`,
 and an independent observer, covered by deterministic synthetic and component
@@ -406,8 +422,11 @@ path is the claim-grade native Linux deployment result.
   platform-limited functional validation (`claim_grade=false`), not OOM
   evidence; a 2026-12-29 WSL2 run of the k3s smoke and lease-only checks is
   archived under `experiments/single-node/platform-limited/` as non-active
-  functional evidence. The claim-grade cluster phase is unrun. This limits the
-  claim to enforcing the measured-memory rule on these hosts; see
+  functional evidence, and its raw preflight/k3s smoke logs were not archived,
+  so only stage status is recorded. The kind active-loop smoke is synthetic
+  functional wiring only. The claim-grade cluster phase and the native
+  closed-loop deployment phase are unrun. This limits the claim to enforcing the
+  measured-memory rule on these hosts; see
   [`experiments/single-node/RESULTS.md`](../../experiments/single-node/RESULTS.md).
 - **Formal verification:** the properties above are proof sketches plus
   deterministic tests and evidence; no Coq, Lean, or TLA+ machine-checked proof
@@ -428,7 +447,8 @@ automatically included in the required CI check. Required CI also runs root
 `golangci-lint`, `hack/demo.sh`, `test/e2e/local/run.sh`,
 `experiments/single-node/test_single_node.py`, the single-node environment
 runner self-tests (`experiments/single-node/env/test_preflight.sh`,
-`test_run_native_linux.sh`, and `test_run_wsl_platform_limited.sh`),
+`test_run_native_linux.sh`, `test_run_wsl_platform_limited.sh`, and
+`test_run_native_closed_loop.sh`),
 `hack/verify-active-evidence.sh` (result hashes and generated paper numbers),
 the static observability and dashboard tests
 (`go test ./test/observability ./test/dashboards`), the observability asset and
@@ -445,10 +465,10 @@ it as active evidence. The guards job checks shell syntax for every tracked
 | C1 gate and feasibility safety | `pkg/reconcile`, `pkg/feasibility`, `pkg/extender`, `pkg/admission`, `internal/cli` | `pkg/reconcile/active_conformance_test.go`, `pkg/reconcile/*_test.go`, `pkg/feasibility/feasibility_test.go`, `pkg/extender/*_test.go`, `pkg/admission/*_test.go`, `internal/cli/freshness_test.go`; single-node gate harness and `RESULTS.md` |
 | C2 non-reinterpretation | `pkg/lease`, `pkg/execute`, `pkg/admission`, `pkg/directory` | `pkg/lease/active_conformance_test.go`; lease restore/idempotency/conflict tests, admission commit/idempotency tests, lease journal revision checks |
 | C3 terminal occupancy and conservation | `pkg/lease`, `pkg/execute`, `pkg/admission`, `internal/cli` | `pkg/lease/active_conformance_test.go`, `pkg/admission/active_conformance_test.go`, `pkg/admission/observer_test.go`, `pkg/lease/evidence_test.go`, `pkg/execute/evidence_test.go`, `pkg/admission/terminal_evidence_test.go`, `internal/cli/serve_test.go`; `test/e2e/local/run.sh`; single-node lease harness (prepared, cluster unrun) |
-| Active single-node closed loop (ADR 0027) | `pkg/extender`, `pkg/admission`, `internal/cli`, `pkg/leaseagent`, `plugins/kube-scheduler/cmd/lease-gate-controller`, `plugins/kube-scheduler/cmd/lease-controller` | read-only caller and live-lease overlay/strict tests, gate-controller and webhook tests, observer and device-release evidence tests, deterministic `experiments/active-loop` synthetic functional experiment (not claim-grade out-of-memory evidence) |
+| Active single-node closed loop (ADR 0027 and ADR 0028) | `pkg/extender`, `pkg/admission`, `internal/cli`, `pkg/leaseagent`, `plugins/kube-scheduler/cmd/lease-gate-controller`, `plugins/kube-scheduler/cmd/lease-controller` | read-only caller and live-lease overlay/strict tests, ordered-evidence and observer-recovery contract tests, gate-controller and webhook tests, observer and device-release evidence tests, deterministic `experiments/active-loop` synthetic functional experiment, kind functional smoke `test/e2e/active-loop/run.sh`, and the pre-registered owner-gated native closed-loop deployment handoff check (not claim-grade out-of-memory evidence) |
 | Active reference simulation | `pkg/scenarios`, `internal/cli` | `hack/demo.sh`, `hack/verify-docs.sh` |
 | Active C1-C3 bounded model | `experiments/active-contract-model` | `go test -count=1 ./experiments/active-contract-model`; CSV/repeat/SHA pins; rule-to-code/test mapping in its README and production conformance tests (bounded abstract check plus refinement tests, not a proof) |
-| Single-node protocol and harness | `experiments/single-node` | `experiments/single-node/test_single_node.py`, `test_render_results.py`, `experiments/single-node/env/test_*.sh`, `harness.py plan`, `RESULTS.md`; pinned `SHA256SUMS` digests, exact file-set checks, V1 raw-row recomputation, and separate external pins for the non-active platform-limited archive |
+| Single-node protocol and harness | `experiments/single-node` | `experiments/single-node/test_single_node.py`, `test_render_results.py`, `experiments/single-node/env/test_*.sh`, `harness.py plan`, `harness.py closed-loop --owner-approved`, `render_results.py --closed-loop-handoff`, `RESULTS.md`; pinned `SHA256SUMS` digests, exact file-set checks, V1 raw-row recomputation, and separate external pins for the non-active platform-limited archive |
 
 The historical experiment byte-reproduction suite, real etcd integration, and
 the broader DRA/observability/chart/kustomize/release checks run in the

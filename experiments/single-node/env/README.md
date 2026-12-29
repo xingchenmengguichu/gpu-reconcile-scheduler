@@ -12,9 +12,11 @@ no skip-as-pass path.
 |---|---|
 | [preflight.sh](preflight.sh) | Read-only prerequisite checks. Prints `PASS`, `FAIL`, `WARN`, and `INFO` lines; exits 0 only when no check failed |
 | [test_preflight.sh](test_preflight.sh) | Pure shell self-test with fake `uname`, `nvidia-smi`, `kubectl`, `k3s`, Docker, NVIDIA runtime, and `ldconfig` commands. Needs no GPU and no cluster |
-| [run_native_linux.sh](run_native_linux.sh) | Claim-grade native-Linux stage runner: fails closed on a dirty tracked tree, records provenance and sanitized preflight/smoke transcripts, and runs preflight, touch canary, k3s GPU smoke, collect, and cluster in fixed order |
+| [run_native_linux.sh](run_native_linux.sh) | Claim-grade native-Linux stage runner: fails closed on a dirty tracked tree, records provenance and sanitized transcripts for preflight, touch canary, k3s GPU smoke, collect, and cluster, and runs them in fixed order |
 | [test_run_native_linux.sh](test_run_native_linux.sh) | Pure shell self-test with fake preflight, harness, smoke, and git commands. Needs no GPU and no cluster |
-| [run_wsl_platform_limited.sh](run_wsl_platform_limited.sh) | Platform-limited WSL2 functional runner: runs preflight, k3s GPU smoke with a unique namespace, and lease-only admission flow; writes `claim_grade=false` output under `platform-limited/` |
+| [run_native_closed_loop.sh](run_native_closed_loop.sh) | Owner-gated native closed-loop deployment runner: requires explicit owner approval, runs preflight, the production closed-loop harness phase, and the handoff check, and writes a claim-grade manifest only after all stages pass. Unrun in the repository |
+| [test_run_native_closed_loop.sh](test_run_native_closed_loop.sh) | Pure shell self-test with fake preflight, closed-loop harness, and handoff commands. Needs no GPU and no cluster |
+| [run_wsl_platform_limited.sh](run_wsl_platform_limited.sh) | Platform-limited WSL2 functional runner: runs preflight, k3s GPU smoke with a unique namespace, and lease-only admission flow; archives sanitized transcripts and writes `claim_grade=false` output under `platform-limited/` |
 | [test_run_wsl_platform_limited.sh](test_run_wsl_platform_limited.sh) | Pure shell self-test with fake preflight, harness, smoke, kubectl, git, and host commands. Needs no GPU and no cluster |
 
 ## Preconditions
@@ -88,23 +90,53 @@ output directory and no manifest. The runner records provenance in both
 `environment.json` and `manifest.json` with fields `git_commit`, `tracked_tree`
 (`clean` for a completed claim-grade run), and `scripts`, mapping relative
 paths of `harness.py`, `single_node.py`, `preflight.sh`,
-`run_native_linux.sh`, `run_wsl_platform_limited.sh`, and
-`experiments/k3s-gpu-smoke/run.sh` to their SHA-256 digests. The harness
-writes the same provenance fields in `metadata.json` for collect, cluster, and
-lease-only runs. Stage order and exit-code propagation are unchanged:
+`run_native_linux.sh`, `run_wsl_platform_limited.sh`,
+`run_native_closed_loop.sh`, and `experiments/k3s-gpu-smoke/run.sh` to their
+SHA-256 digests. The harness writes the same provenance fields in
+`metadata.json` for collect, cluster, lease-only, and closed-loop runs. Stage order and exit-code propagation are unchanged:
 preflight, touch canary, k3s GPU smoke, collect, cluster, then manifest and
 checksum verification.
 
-The runner archives sanitized preflight and k3s GPU smoke transcripts at
-`transcripts/preflight.log` and `transcripts/k3s-gpu-smoke.log`, and records
-those paths on the corresponding manifest stages. Hostnames, node names,
-UUIDs, IPv4 addresses, bearer/token-shaped values, and long hex secrets are
-redacted before writing; raw console logs remain only on the terminal and in
-the temporary directory removed on exit. Successful output includes the
+The runner archives sanitized transcripts at `transcripts/preflight.log`,
+`transcripts/touch-canary.log`, `transcripts/k3s-gpu-smoke.log`,
+`transcripts/collect.log`, and `transcripts/cluster.log`, and records those
+paths on the corresponding manifest stages. Hostnames, node names, UUIDs,
+IPv4 addresses, bearer/token-shaped values, and long hex secrets are redacted
+before writing; raw console logs remain only on the terminal and in the
+temporary directory removed on exit. Successful output includes the
 transcripts in `SHA256SUMS`. Any failed stage keeps partial output and
 sanitized transcripts for inspection but writes no `manifest.json` and no
 `SHA256SUMS`. No native Linux claim-grade run has been executed; the native
 runner remains owner-gated.
+
+## Native closed-loop runner (owner-gated, unrun)
+
+[run_native_closed_loop.sh](run_native_closed_loop.sh) prepares the
+pre-registered native closed-loop deployment phase from
+[the protocol](../README.md#experiment-3-native-closed-loop-deployment-owner-gated-unrun).
+It requires explicit owner approval and a native Linux host:
+
+```bash
+OWNER_APPROVED_NATIVE_CLOSED_LOOP=1   bash experiments/single-node/env/run_native_closed_loop.sh
+bash experiments/single-node/env/run_native_closed_loop.sh --owner-approved
+```
+
+| Stage | Command and behavior |
+|---|---|
+| 1. Preflight | `REQUIRE_NATIVE_LINUX=1 bash experiments/single-node/env/preflight.sh`; archives `transcripts/preflight.log` |
+| 2. Closed-loop deployment | `python3 experiments/single-node/harness.py closed-loop --output-dir <output_root>/closed-loop --owner-approved --require-native-linux`; runs real node telemetry, production admission/extender/scheduler/gate-controller/observer, baseline stability, the held-device negative control, evidence-gated release, and capacity reuse; archives `transcripts/closed-loop.log` |
+| 3. Handoff check | `python3 experiments/single-node/render_results.py --closed-loop-handoff <output_root>/closed-loop`; recomputes criteria from raw rows and validates native scope, provenance, baseline, timer-arm asymmetry, and grid; archives `transcripts/handoff.log` |
+
+The default output root is
+`experiments/single-node/results/native-closed-loop-<UTC>`. The runner refuses
+an existing output directory, a dirty tracked tree, WSL2, or missing owner
+approval before creating output. It writes `environment.json` (schema
+`native-closed-loop-environment/v1`), `manifest.json` (schema
+`native-closed-loop-run/v1`), and `SHA256SUMS` only after all three stages pass;
+any failure retains partial output without a manifest or checksum file. No
+native closed-loop run has been executed. The observer deployment must be
+checked against the ADR 0028 read-only hydration flags at the run commit before
+the first owner-gated run.
 
 ## WSL2 platform-limited runner
 
@@ -136,8 +168,10 @@ The runner requires a WSL2 Linux host (`uname -s` is `Linux` and either
 Windows and native Linux hosts before creating output. It unsets an inherited
 `REQUIRE_NATIVE_LINUX` and never passes `--require-native-linux` to any stage.
 The runner stops at the first failed stage and writes no `manifest.json` or
-`SHA256SUMS` on failure; `environment.json` and partial `lease/` files stay for
-inspection.
+`SHA256SUMS` on failure; `environment.json`, sanitized transcripts, and partial
+`lease/` files stay for inspection. It archives redacted transcripts at
+`transcripts/preflight.log`, `transcripts/k3s-gpu-smoke.log`, and
+`transcripts/lease.log` and records their paths on the manifest stages.
 
 ### Output and manifest
 
@@ -162,13 +196,14 @@ written as active results evidence.
 `environment.json` is sanitized: it records `uname -s/-r/-m`, the WSL2 kernel
 release, Python and Go version strings, the git commit, clean tracked-tree
 state, script SHA-256 digests, and the GPU baseline query
-(`index,name,memory.total,memory.used,memory.free,driver_version`). Raw
-preflight and smoke console logs stay on the terminal and in a temporary
-directory that is removed on exit; they are not archived by the WSL2 runner.
-The runner and manifest do not store tokens, pod UIDs, node names, GPU UUIDs,
-hostnames, or IP addresses. The frozen `wsl2-20261229` archive has external
-pins in `hack/verify-active-evidence.sh` and records only stage status for the
-k3s smoke, not raw logs; see
+(`index,name,memory.total,memory.used,memory.free,driver_version`). The runner
+archives sanitized preflight, k3s smoke, and lease transcripts under
+`transcripts/`; hostnames, `NODE_NAME`, UUIDs, IP addresses, bearer/token
+values, and long hex secrets are redacted before writing. The runner and
+manifest do not store tokens, pod UIDs, node names, GPU UUIDs, hostnames, or IP
+addresses. The frozen `wsl2-20261229` archive predates transcript archival and
+has external pins in `hack/verify-active-evidence.sh`; it records only stage
+status for the k3s smoke, not raw logs, so it remains non-auditable; see
 [platform-limited/README.md](../platform-limited/README.md).
 
 ### Cleanup

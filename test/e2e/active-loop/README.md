@@ -1,10 +1,13 @@
 # Active single-node closed-loop kind e2e
 
 This directory holds the single-node kind smoke for the opt-in closed loop in
-[ADR 0027](../../../docs/adr/0027-active-single-node-closed-loop.md). One
+[ADR 0027](../../../docs/adr/0027-active-single-node-closed-loop.md) and
+[ADR 0028](../../../docs/adr/0028-closed-loop-evidence-and-recovery.md). One
 namespace runs the active admission service, the lease-aware standard extender,
 a second kube-scheduler using `schedulerName: gpu-reconcile-scheduler`, the
-`lease-gate-controller`, and the observer role of `lease-controller`.
+`lease-gate-controller`, and the observer role of `lease-controller`. The
+evidence-class boundary is in
+[docs/scope.md](../../../docs/scope.md#evidence-boundary).
 
 ## Scope and evidence boundary
 

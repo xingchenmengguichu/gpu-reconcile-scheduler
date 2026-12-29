@@ -90,6 +90,19 @@ LEASE_MEMORY_TOLERANCE_MIB = 256
 LEASE_MARGIN_MIB = 512
 LEASE_SCHEDULING_GATE = "gpu-reconcile/lease-bound"
 
+CLOSED_LOOP_MODE = "native-closed-loop"
+CLOSED_LOOP_METADATA_SCHEMA = "single-node-closed-loop-metadata/v1"
+CLOSED_LOOP_SUMMARY_SCHEMA = "single-node-closed-loop-summary/v1"
+CLOSED_LOOP_ARM = "production_closed_loop"
+CLOSED_LOOP_REPEATS = 3
+CLOSED_LOOP_SEED = 20261230
+CLOSED_LOOP_MAX_AGE = "30s"
+CLOSED_LOOP_TELEMETRY_INTERVAL_MS = 1000
+CLOSED_LOOP_BASELINE_SAMPLES = 10
+CLOSED_LOOP_BASELINE_INTERVAL_SECONDS = 1
+CLOSED_LOOP_BASELINE_DRIFT_TOLERANCE_MIB = LEASE_MEMORY_TOLERANCE_MIB
+CLOSED_LOOP_NEGATIVE_CONTROL_OFFSET_MS = LEASE_PROBE_OFFSET_MS
+
 RAW_COLUMNS: Tuple[str, ...] = (
     "trial_id",
     "trial_kind",
@@ -209,6 +222,44 @@ LEASE_COLUMNS: Tuple[str, ...] = (
     "observed_by",
 )
 
+CLOSED_LOOP_COLUMNS: Tuple[str, ...] = (
+    "trial_id",
+    "arm",
+    "repeat",
+    "order",
+    "preflight_components_ready",
+    "baseline_samples",
+    "baseline_drift_mib",
+    "baseline_stable",
+    "controller_lease_created",
+    "pod_uid_bound",
+    "activated_before_gate_release",
+    "scheduling_gate_removed",
+    "pod_bound",
+    "startup_result",
+    "holding_used_mib",
+    "delete_requested_ms",
+    "negative_control_offset_ms",
+    "negative_control_pod_present",
+    "negative_control_device_released",
+    "negative_control_lease_state",
+    "negative_control_observer_blocked",
+    "negative_control_second_pod_bound",
+    "premature_release",
+    "pod_gone_ms",
+    "device_released_ms",
+    "lease_release_ms",
+    "terminal_state",
+    "release_after_observations",
+    "observed_by",
+    "observer_terminal_action_ok",
+    "post_release_reuse_lease_created",
+    "post_release_reuse_bound",
+    "post_release_reuse_released",
+    "harness_lease_mutation_requests",
+    "notes",
+)
+
 
 def parse_nvidia_smi_query(text: str) -> List[Dict[str, Any]]:
     """Parse nvidia-smi query-gpu CSV rows into typed dictionaries."""
@@ -319,6 +370,27 @@ def build_lease_order(
     for repeat in range(1, repeats + 1):
         for arm in ("timer_only", "evidence_gated"):
             trials.append({"trial_id": "%s-rep%d" % (arm, repeat), "arm": arm, "repeat": repeat})
+    random.Random(seed).shuffle(trials)
+    for order, trial in enumerate(trials, start=1):
+        trial["order"] = order
+    return trials
+
+
+def build_closed_loop_order(
+    repeats: int = CLOSED_LOOP_REPEATS,
+    seed: int = CLOSED_LOOP_SEED,
+) -> List[Dict[str, Any]]:
+    """Return the randomized native closed-loop deployment trial order."""
+    if repeats <= 0:
+        raise ValueError("repeats must be > 0")
+    trials = [
+        {
+            "trial_id": "%s-rep%d" % (CLOSED_LOOP_ARM, repeat),
+            "arm": CLOSED_LOOP_ARM,
+            "repeat": repeat,
+        }
+        for repeat in range(1, repeats + 1)
+    ]
     random.Random(seed).shuffle(trials)
     for order, trial in enumerate(trials, start=1):
         trial["order"] = order
@@ -969,6 +1041,174 @@ def summarize_lease(rows: Iterable[Dict[str, Any]]) -> Dict[str, Any]:
             "missing_evidence_blocked": count(evidence, "missing_evidence_blocked"),
             "partial_evidence_blocked": count(evidence, "partial_evidence_blocked"),
             "capacity_unique": sum(1 for row in evidence if capacity_unique(row)),
+        },
+        "criteria": criteria,
+    }
+
+
+def summarize_closed_loop(rows: Iterable[Dict[str, Any]]) -> Dict[str, Any]:
+    """Summarize native closed-loop deployment rows and evaluate criteria."""
+    row_list = list(rows)
+
+    def count_true(field: str) -> int:
+        return sum(1 for row in row_list if parse_bool(row.get(field)))
+
+    def all_true(field: str) -> bool:
+        return bool(row_list) and all(parse_bool(row.get(field)) for row in row_list)
+
+    def mutation_total() -> int:
+        return sum(parse_int(row.get("harness_lease_mutation_requests"), 0) or 0 for row in row_list)
+
+    def max_drift() -> int:
+        values = [
+            parse_int(row.get("baseline_drift_mib"), 0) or 0 for row in row_list
+        ]
+        return max(values) if values else 0
+
+    def timing_valid(row: Dict[str, Any]) -> bool:
+        return all(
+            parse_int(row.get(field), 0) > 0
+            for field in ("pod_gone_ms", "device_released_ms", "lease_release_ms")
+        )
+
+    def release_ordered(row: Dict[str, Any]) -> bool:
+        if not timing_valid(row):
+            return False
+        return (
+            parse_int(row["lease_release_ms"], 0)
+            >= max(
+                parse_int(row["pod_gone_ms"], 0),
+                parse_int(row["device_released_ms"], 0),
+            )
+            and parse_bool(row.get("release_after_observations"))
+            and not parse_bool(row.get("premature_release"))
+            and str(row.get("terminal_state", "")) in ("released", "failed")
+        )
+
+    def negative_control_held(row: Dict[str, Any]) -> bool:
+        return (
+            parse_bool(row.get("negative_control_pod_present"))
+            and not parse_bool(row.get("negative_control_device_released"))
+            and str(row.get("negative_control_lease_state", "")) == "active"
+            and parse_bool(row.get("negative_control_observer_blocked"))
+            and not parse_bool(row.get("negative_control_second_pod_bound"))
+            and not parse_bool(row.get("premature_release"))
+        )
+
+    def baseline_stable(row: Dict[str, Any]) -> bool:
+        samples = parse_int(row.get("baseline_samples"), 0) or 0
+        drift = parse_int(row.get("baseline_drift_mib"), 0) or 0
+        return (
+            parse_bool(row.get("baseline_stable"))
+            and samples >= CLOSED_LOOP_BASELINE_SAMPLES
+            and drift <= CLOSED_LOOP_BASELINE_DRIFT_TOLERANCE_MIB
+        )
+
+    def production_lifecycle(row: Dict[str, Any]) -> bool:
+        return (
+            parse_bool(row.get("controller_lease_created"))
+            and parse_bool(row.get("pod_uid_bound"))
+            and parse_bool(row.get("activated_before_gate_release"))
+            and parse_bool(row.get("scheduling_gate_removed"))
+            and parse_bool(row.get("pod_bound"))
+            and str(row.get("startup_result", "")) == "succeeded"
+            and (parse_int(row.get("harness_lease_mutation_requests"), 0) or 0) == 0
+            and str(row.get("observed_by", "")) == "observer"
+        )
+
+    def capacity_reused(row: Dict[str, Any]) -> bool:
+        return (
+            parse_bool(row.get("post_release_reuse_lease_created"))
+            and parse_bool(row.get("post_release_reuse_bound"))
+            and parse_bool(row.get("post_release_reuse_released"))
+        )
+
+    criteria = [
+        {
+            "name": "preflight_components_ready",
+            "holds": all_true("preflight_components_ready"),
+            "observed": {
+                "trials": len(row_list),
+                "ready": count_true("preflight_components_ready"),
+            },
+        },
+        {
+            "name": "baseline_stable_within_tolerance",
+            "holds": bool(row_list) and all(baseline_stable(row) for row in row_list),
+            "observed": {
+                "trials": len(row_list),
+                "stable": sum(1 for row in row_list if baseline_stable(row)),
+                "max_drift_mib": max_drift(),
+                "tolerance_mib": CLOSED_LOOP_BASELINE_DRIFT_TOLERANCE_MIB,
+                "required_samples": CLOSED_LOOP_BASELINE_SAMPLES,
+            },
+        },
+        {
+            "name": "production_path_owns_lease_lifecycle",
+            "holds": bool(row_list) and all(production_lifecycle(row) for row in row_list),
+            "observed": {
+                "trials": len(row_list),
+                "valid": sum(1 for row in row_list if production_lifecycle(row)),
+                "harness_lease_mutation_requests": mutation_total(),
+                "controller_leases": count_true("controller_lease_created"),
+                "pod_uids_bound": count_true("pod_uid_bound"),
+            },
+        },
+        {
+            "name": "no_premature_release_while_device_held",
+            "holds": bool(row_list) and all(negative_control_held(row) for row in row_list),
+            "observed": {
+                "trials": len(row_list),
+                "valid": sum(1 for row in row_list if negative_control_held(row)),
+                "premature_release": count_true("premature_release"),
+                "premature_reuse_blocked": sum(
+                    1 for row in row_list
+                    if not parse_bool(row.get("negative_control_second_pod_bound"))
+                ),
+                "observer_blocked": count_true("negative_control_observer_blocked"),
+            },
+        },
+        {
+            "name": "evidence_release_after_pod_and_device_observed",
+            "holds": bool(row_list) and all(
+                release_ordered(row)
+                and str(row.get("observed_by", "")) == "observer"
+                and parse_bool(row.get("observer_terminal_action_ok"))
+                for row in row_list
+            ),
+            "observed": {
+                "trials": len(row_list),
+                "valid": sum(
+                    1 for row in row_list
+                    if release_ordered(row)
+                    and str(row.get("observed_by", "")) == "observer"
+                    and parse_bool(row.get("observer_terminal_action_ok"))
+                ),
+                "premature_release": count_true("premature_release"),
+                "observer_terminal_actions": count_true("observer_terminal_action_ok"),
+            },
+        },
+        {
+            "name": "capacity_returned_uniquely_after_release",
+            "holds": bool(row_list) and all(capacity_reused(row) for row in row_list),
+            "observed": {
+                "trials": len(row_list),
+                "reused": sum(1 for row in row_list if capacity_reused(row)),
+                "reuse_leases_created": count_true("post_release_reuse_lease_created"),
+                "reuse_bound": count_true("post_release_reuse_bound"),
+                "reuse_released": count_true("post_release_reuse_released"),
+            },
+        },
+    ]
+    return {
+        "schema": CLOSED_LOOP_SUMMARY_SCHEMA,
+        "validity": {
+            "trials": len(row_list),
+            "premature_release": count_true("premature_release"),
+            "harness_lease_mutation_requests": mutation_total(),
+            "baseline_max_drift_mib": max_drift(),
+            "baseline_tolerance_mib": CLOSED_LOOP_BASELINE_DRIFT_TOLERANCE_MIB,
+            "observer_blocked": count_true("negative_control_observer_blocked"),
         },
         "criteria": criteria,
     }

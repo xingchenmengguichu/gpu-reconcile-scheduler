@@ -46,6 +46,7 @@ verify-active: shell-check
 	bash experiments/single-node/env/test_preflight.sh
 	bash experiments/single-node/env/test_run_native_linux.sh
 	bash experiments/single-node/env/test_run_wsl_platform_limited.sh
+	bash experiments/single-node/env/test_run_native_closed_loop.sh
 	$(GO) test ./test/observability ./test/dashboards
 	bash hack/verify-active-evidence.sh
 
@@ -98,6 +99,7 @@ test-single-node:
 	bash experiments/single-node/env/test_preflight.sh
 	bash experiments/single-node/env/test_run_native_linux.sh
 	bash experiments/single-node/env/test_run_wsl_platform_limited.sh
+	bash experiments/single-node/env/test_run_native_closed_loop.sh
 
 smoke-local:
 	bash test/e2e/local/run.sh

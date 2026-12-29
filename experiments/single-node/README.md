@@ -4,7 +4,8 @@
 > 2026-12-28 before the touch probes; cluster startup-failure criteria
 > registered 2026-12-29 before the cluster run; named-caller and
 > bind-before-activate lease amendment registered 2026-12-29 before the
-> cluster run. V1 `collect` (finished 15:04Z)
+> cluster run; native closed-loop deployment phase registered 2026-12-30
+> before any run and remains owner-gated and unrun. V1 `collect` (finished 15:04Z)
 > and the touched-page platform probes (15:45Z and 15:47Z) ran on 2026-12-28;
 > results are in [RESULTS.md](RESULTS.md). Windows/WDDM and WSL2 both still
 > overcommitted memory after page commit, so the claim-grade failure experiment
@@ -87,7 +88,7 @@ On one physical 8 GiB NVIDIA GPU with time-slicing and no memory isolation:
 | Node | Single-node k3s on native Linux, one GPU (WSL2 is only a preflight path; its touch canary failed) |
 | GPU | NVIDIA GeForce RTX 4060 Laptop GPU class, 8 GiB, driver 566.24 |
 | Device plugin | NVIDIA device plugin with time-slicing replicas 4; `nvidia.com/gpu: 4` |
-| Extender | Built from the repository at the run commit; gate arm only |
+| Extender | Built from the repository at the run commit; gate-only for the cluster gate phase, lease-aware strict mode for the native closed-loop phase |
 | Timer baseline | `experiments/single-node/Dockerfile.baseline`; experiment-only binary linking production packages |
 | Probe image | `experiments/single-node/Dockerfile.probe`; CUDA base image pinned in the k3s smoke |
 | Host tools | `nvidia-smi`, Python 3 standard library; cluster phase also needs `kubectl`, `docker`, `k3s` |
@@ -96,7 +97,9 @@ The collect phase runs on a host with the NVIDIA driver and free GPU memory
 for the largest hidden hold plus the reserve. The cluster phase requires the
 hidden holder, k3s, and the Pod to share one GPU memory domain. A native Linux
 GPU host is the claim-grade target; WSL2 is not accepted after its touch
-canary still overcommitted to success.
+canary still overcommitted to success. The native closed-loop phase uses the
+controller images built from `deploy/images/Dockerfile.lease-controller` and
+`deploy/images/Dockerfile.lease-gate-controller` at the run commit.
 
 ## Platform validity gate (touch)
 
@@ -140,11 +143,14 @@ grid; both probes exited 4 with no actual failure, and the attribution required
 for the canary was not available. See `RESULTS.md`.
 
 The cluster phase applies the same rule to the real scheduler path. Its
-`declared_only_exposes_startup_failure_at_measured_shortfall` criterion fails
+pre-registered criterion is
+`declared_only_exposes_startup_failure_at_measured_shortfall`; the cluster
+summary mirrors its boolean in `validity.actual_startup_failure_observed` and
+the top-level `actual_startup_failure_observed` field. The criterion fails
 when no declared-only Pod fails with CUDA error code 2 at a measured-shortfall
-cell, and `--require-actual-failure` turns that case into exit 4 (platform
-invalid) instead of exit 3. Run the cluster phase only after this canary passes
-and pass `--require-actual-failure` for a claim-grade run.
+cell, and `--require-actual-failure` turns that summary flag being false into
+exit 4 (platform invalid) instead of exit 3. Run the cluster phase only after
+this canary passes and pass `--require-actual-failure` for a claim-grade run.
 
 ## Amendment 2026-12-29: named callers and bind-before-activate lease flow
 
@@ -347,17 +353,21 @@ The collect V2 criteria are `actual_failure_observed`,
 `actual_out_of_memory_failure_observed`, and
 `attributable_out_of_memory_failure_observed`; the summary also reports the
 allocation/commit failure breakdown and `h0_control_failures`. The cluster
-criterion is `actual_startup_failure_observed` (declared-only failures with
-CUDA error code 2 at measured shortfall). A CUDA failure with a code other than
-2 is recorded raw but does not satisfy the out-of-memory criteria. If no grid
-trial fails allocation (for example because WDDM overcommits), the result is a
-negative result on actual OOM: report the exact allocation outcomes, the
-control-cell outcomes, and the measured-shortfall exposure, and do not claim
-OOM prevention. For `collect`, `--require-actual-failure` exits 4 when
+pre-registered criterion is
+`declared_only_exposes_startup_failure_at_measured_shortfall` (declared-only
+failures with CUDA error code 2 at measured shortfall), mirrored by the
+summary's `actual_startup_failure_observed` validity and top-level boolean. A
+CUDA failure with a code other than 2 is recorded raw but does not satisfy the
+out-of-memory criteria. If no grid trial fails allocation (for example because
+WDDM overcommits), the result is a negative result on actual OOM: report the
+exact allocation outcomes, the control-cell outcomes, and the
+measured-shortfall exposure, and do not claim OOM prevention. For `collect`,
+`--require-actual-failure` exits 4 when
 `attributable_out_of_memory_failure_observed` is false; for `cluster`, it exits
-4 when `actual_startup_failure_observed` is false. Without the flag, a failed
-pre-registered criterion exits 3. Exit 1 is a precondition or measurement
-error. The startup failure comparison is exact counts, not an estimate.
+4 when the `actual_startup_failure_observed` summary flag is false. Without
+the flag, a failed pre-registered criterion exits 3. Exit 1 is a precondition
+or measurement error. The startup failure comparison is exact counts, not an
+estimate.
 
 ## Experiment 2: evidence-gated lease release
 
@@ -466,6 +476,148 @@ All criteria are exact counts over pre-registered trials. A failing criterion
 makes the harness exit nonzero after writing the raw rows and summary; it is
 never converted into a pass.
 
+## Experiment 3: native closed-loop deployment (owner-gated, unrun)
+
+Registration: pre-registered 2026-12-30 before any run. This phase is
+owner-gated and has not run. It is separate from the harness-driven lease
+phase above and does not change the collect, cluster, lease, or paper results.
+
+### Question
+
+On a native Linux single-GPU node, does the production closed loop hold
+capacity until the production lease-gate controller reserves, binds, and
+activates the lease, the lease-aware extender admits only the leased Pod, and
+the independent observer confirms both Pod-gone and real device release from
+node telemetry? Does a still-held device block terminal evidence and capacity
+reuse without any harness lease mutation?
+
+### Production deployment
+
+The phase deploys the production components instead of using the harness as
+driver or observer. The harness only applies manifests, runs the production
+telemetry collection loop, reads admission status and observer metrics with
+read-only access, measures `nvidia-smi`, records rows, and cleans up.
+
+| Component | Configuration and role |
+|---|---|
+| Admission | Production `serve` active path with `-require-terminal-evidence`, `-auth-config` named `owner`, `observer` (`evidence_observer`), and `reader` (`read_only`) callers, `-margin-mib=512`, `-max-age=30s`, `-idle-after=3s`, `-interval=1s`, and a file journal in an `emptyDir` |
+| Node telemetry | Production `telemetry collect` loop on the node samples real `nvidia-smi` every second and atomically writes a shared snapshot file mounted read-only into the admission, extender, and observer Pods. Each snapshot carries explicit `declared_free_mib = memory.total` and `declared_sampled_at_millis` equal to the sample timestamp (the allocator declares four time-sliced slots and the full card memory; this is an explicit declared sample, not a measured-to-declared fallback); measured free and used come from the real driver query. Missing, stale, or future samples fail closed |
+| Extender | Production lease-aware `extender` with `-margin-mib=512`, `-max-age=30s`, `-telemetry-snapshot` on the shared real snapshot, `-lease-admission-url=http://admission:8080`, `-lease-token-env=ADMISSION_LEASE_TOKEN`, and `-require-lease`; the token is the `read_only` reader credential. Standard secondary kube-scheduler uses this extender |
+| Lease-gate controller | Production `lease-gate-controller` with the owner credential, `-node`, `-card`, and `-namespace`; it reserves a pending lease, binds the real Pod UID, activates the lease, writes the lease annotations, and removes the `gpu-reconcile/lease-bound` scheduling gate |
+| Observer | Production `lease-controller -role=observer` with the `evidence_observer` credential for `/complete` and `/abort` and a separate `read_only` credential for `GET /live-leases` hydration as defined by ADR 0028; its device-release source is the real node telemetry snapshot with `-device-release-max-age=30s` and `-device-release-baseline-used-mib` set to the preflight baseline used value plus 256 MiB. Pod state alone never synthesizes `device_released` |
+| Harness | Orchestrates deployment and reads `GET /status` with the `read_only` reader caller and observer `/metrics`, plus real `nvidia-smi`; sends zero lease mutation requests (`/reserve`, `/bind`, `/activate`, `/heartbeat`, `/complete`, `/abort`, `/unreserve`) and submits no terminal evidence. `harness_lease_mutation_requests` must be 0 in every row |
+
+The run commit must include the ADR 0028 ordered evidence v2 and observer
+recovery behavior. The prepared deployment manifests must be checked against
+that commit's observer flags before the first owner-gated run.
+
+### Fixed parameters
+
+| Parameter | Value |
+|---|---|
+| Host | Native Linux single node, one GPU, time-slicing replicas 4, non-DRA |
+| Request | 4096 MiB, 1 `nvidia.com/gpu` slice, `-margin-mib=512` |
+| Snapshot freshness | maximum sample age 30 s; refresh interval 1 s |
+| Baseline | 10 `nvidia-smi` samples at 1 s intervals; baseline used is the median; drift tolerance 256 MiB |
+| Repeats / seed / order | 3 trials / 20261230 / shuffled and recorded per trial |
+| Scheduling gate | `gpu-reconcile/lease-bound` |
+| Probe Pod | CUDA probe `--mib 4096 --hold-seconds 120 --release-delay 10 --touch`; termination grace 25 s |
+| Delete probe offset | 5000 ms after the delete request |
+| Device release | A fresh real node telemetry sample with used memory at or below preflight baseline used plus 256 MiB; the observer baseline argument is preflight median used plus 256 MiB |
+| Capacity reuse probe | After release, a new gated Pod requests 4096 MiB, holds 10 s, releases after 2 s, and has termination grace 10 s |
+
+### Trial sequence
+
+- Sample the idle baseline and require the preflight stability criterion before
+  deploying or running any trial.
+- Create the gated probe Pod with `schedulerName: gpu-reconcile-scheduler` and
+  the CUDA probe. Wait for the production gate controller to create the lease,
+  bind the real Pod UID, activate the lease, annotate the Pod, and remove the
+  scheduling gate; verify the lease is active with matching Pod UID, card, and
+  node, and that the Pod starts only through the extender path.
+- Wait for the probe log line `ALLOCATED` and verify measured used memory shows
+  the held allocation.
+- Delete the Pod with the pre-registered grace period and wait for both
+  Pod-gone and real device release. The observer, not the harness, submits the
+  terminal evidence and the lease terminalizes only after both observations.
+- After release, create the reuse probe Pod through the same gated production
+  path, verify a distinct lease is created, bound, and released after deletion,
+  and then clean up all Pods.
+- Record every row in `closed_loop_trials.csv`; no trial is retried to replace
+  a result.
+
+### No-premature-release negative control and timer-arm asymmetry
+
+At the pre-registered 5 s offset after the delete request, while the device is
+still held, the negative control records whether the Pod object is present,
+device memory is still above baseline plus tolerance, the lease is still
+active, and the observer reported
+`lease_controller_evidence_blocked_total{action="abort" or "complete",
+reason="device_release_unconfirmed"}`. It also creates a second gated Pod with
+the same 4096 MiB request; the production gate controller must leave that Pod
+unbound with its scheduling gate and without a lease because capacity is still
+held. The second Pod is deleted after the probe. A device release before the
+probe, a terminal lease, an admitted second Pod, or missing observer blocking
+fails the criterion rather than being accepted as a pass.
+
+The existing Experiment 2 timer-only arm is not run inside this phase. The
+production `serve` active path cannot disable terminal evidence, the
+`lease-controller` observer always requires a device-release observation, and
+the gate controller always uses admission's active HTTP path. The timer
+baseline therefore remains the experiment-only image driven directly by the
+harness in Experiment 2. The paired parameters are the request, margin,
+maximum sample age, idle timer, hold, release delay, termination grace, probe
+offset, and memory tolerance. The asymmetries are the driver and observer
+(production gate controller and observer versus harness), authentication
+(named `owner`, `observer`, and `read_only` callers versus the timer baseline's
+open compatibility path), activation freshness revalidation (active `serve`
+path versus the timer baseline), live telemetry refresh (versus the frozen
+pre-trial snapshot), and terminal state (observer terminal action versus timer
+expiry). Timer and evidence-gated counts from Experiment 2 remain separate and
+are never pooled with this phase.
+
+### Pre-registered criteria
+
+| Criterion | Pre-registered expectation |
+|---|---|
+| `preflight_components_ready` | Every production Deployment is Ready and the real telemetry snapshot is fresh before the trials |
+| `baseline_stable_within_tolerance` | The 10 baseline samples have a used-memory drift at or below 256 MiB; failure stops before trials as a precondition failure |
+| `production_path_owns_lease_lifecycle` | Every trial has a controller-created lease, a real bound Pod UID, activation before gate release, gate removal, successful Pod startup, observer-owned evidence, and zero harness lease mutation requests |
+| `no_premature_release_while_device_held` | Every trial's negative control observes a present Pod, held device, active untransitioned lease, blocked observer evidence, and a second gated Pod that stays unbound |
+| `evidence_release_after_pod_and_device_observed` | Every trial's lease release is at or after both Pod-gone and real device release, the terminal state is `released` or `failed`, and the observer terminal action succeeded |
+| `capacity_returned_uniquely_after_release` | Every trial's post-release reuse probe creates a distinct lease, binds, starts, and terminalizes after deletion |
+
+Criteria are exact counts over the pre-registered trials. A failed criterion
+exits 3 after writing raw rows and summary; a precondition or measurement
+error exits 1. No failed criterion is converted into a pass.
+
+### Commands, handoff, and boundary
+
+```bash
+python3 experiments/single-node/harness.py closed-loop \
+  --output-dir <dir> --owner-approved --require-native-linux
+python3 experiments/single-node/render_results.py --closed-loop-handoff <dir>
+bash experiments/single-node/env/run_native_closed_loop.sh --owner-approved
+```
+
+`harness.py closed-loop` refuses to run without `--owner-approved` and on any
+non-native host. It writes `closed_loop_trials.csv`, `closed_loop_summary.json`,
+and `metadata.json` with schema `single-node-closed-loop-metadata/v1`, kind
+`closed-loop`, mode `native-closed-loop`, `claim_grade: true` only after all
+criteria complete, baseline and telemetry counts, the timer-arm asymmetry, and
+provenance. `render_results.py --closed-loop-handoff` validates the pre-registered
+grid, recomputes the summary from raw rows, requires native Linux, complete
+provenance, claim-grade scope, stable baseline, and all criteria; it does not
+render paper numbers. The owner-gated runner archives sanitized
+`transcripts/preflight.log`, `transcripts/closed-loop.log`, and
+`transcripts/handoff.log`, and writes `manifest.json` and `SHA256SUMS` only
+after preflight, the closed-loop phase, and the handoff check all pass.
+
+This phase is unrun and not active evidence. It supplies no paper numbers and
+no out-of-memory claim; only a completed owner-gated native run registered with
+pinned checksums can enter the native Linux evidence class in
+[`docs/scope.md`](../../docs/scope.md#evidence-boundary).
+
 ## Repetition, randomization, and analysis
 
 - Order within the collect grid is shuffled with seed 20261228; order within
@@ -504,8 +656,9 @@ The harness never turns a missing prerequisite into a pass:
   exits 3 after writing CSV, JSON summary, and metadata. With
   `--require-actual-failure`, `collect` exits 4 when
   `attributable_out_of_memory_failure_observed` is false, and `cluster` exits 4
-  when `actual_startup_failure_observed` is false; the platform-validity fields
-  and criteria are still written.
+  when the `actual_startup_failure_observed` summary flag (mirroring the
+  `declared_only_exposes_startup_failure_at_measured_shortfall` criterion) is
+  false; the platform-validity fields and criteria are still written.
 
 ## Output files
 
@@ -518,11 +671,12 @@ The harness never turns a missing prerequisite into a pass:
 | `summary.json` | Validity, aggregates, cells, and named criteria |
 | `metadata.json` | Platform, GPU model/driver, grid, expected counts, timestamps, status, and provenance |
 
-Metadata `provenance` in collect, cluster, and lease-only runs contains exactly
-`git_commit`, `tracked_tree` (`clean` or `dirty`), and `scripts`, which maps
-relative paths of the harness, `single_node.py`, `preflight.sh`,
-`experiments/k3s-gpu-smoke/run.sh`, `run_native_linux.sh`, and
-`run_wsl_platform_limited.sh` to their SHA-256 digests. Grid metadata
+Metadata `provenance` in collect, cluster, lease-only, and closed-loop runs
+contains exactly `git_commit`, `tracked_tree` (`clean` or `dirty`), and
+`scripts`, which maps relative paths of the harness, `single_node.py`,
+`preflight.sh`, `experiments/k3s-gpu-smoke/run.sh`, `run_native_linux.sh`,
+`run_wsl_platform_limited.sh`, and `run_native_closed_loop.sh` to their SHA-256
+digests. Grid metadata
 `margins_mib` and `expected.decision_rows` are generated
 from the same ordered, deduplicated margin list that `derive_decision_rows` and
 `summarize_collect` use, so future runs cannot record margins or expected row
@@ -538,8 +692,10 @@ appends supporting strict-flow columns (`lease_reserved_ms`, `lease_bound_ms`,
 `evidence_pod_uid_matched`, `observed_by`). Raw rows contain logical
 identifiers only; node names, Pod UIDs, tokens, and GPU UUIDs are not written.
 
-`summarize` recomputes `summary.json` from an existing raw CSV without touching
-the GPU:
+`closed-loop` writes `closed_loop_trials.csv`, `closed_loop_summary.json`, and
+`metadata.json` as described in Experiment 3. The owner-gated runner also
+archives sanitized transcripts under `transcripts/`. `summarize` recomputes
+`summary.json` from an existing raw CSV without touching the GPU:
 
 ```bash
 python experiments/single-node/harness.py summarize \
@@ -560,8 +716,8 @@ python3 experiments/single-node/harness.py cluster --output-dir results/cluster
 A claim-grade run adds `--touch --require-actual-failure` to `collect` and
 `--require-actual-failure` to `cluster`; collect exits 4 rather than 0 or 3
 when no attributable out-of-memory failure was observed, and cluster exits 4
-when no declared-only out-of-memory startup failure at measured shortfall was
-observed. The owner-gated claim-grade entry point is the native Linux runner:
+when its `actual_startup_failure_observed` summary flag is false. The
+owner-gated claim-grade entry point is the native Linux runner:
 
 ```bash
 bash experiments/single-node/env/run_native_linux.sh
@@ -571,10 +727,14 @@ It refuses WSL2 and a dirty tracked tree, requires a fresh output root, runs
 read-only preflight, the touch canary, the k3s GPU smoke, collect, and cluster
 in fixed order, and writes `manifest.json` and `SHA256SUMS` only when every
 stage passes; any failure retains partial output without a manifest or
-checksum file. It archives sanitized preflight and k3s GPU smoke transcripts at
-`transcripts/preflight.log` and `transcripts/k3s-gpu-smoke.log` with node
-names, hostnames, UUIDs, IP addresses, and token-shaped values redacted. No
-native Linux claim-grade run has been executed; see
+checksum file. It archives sanitized preflight, touch-canary, k3s GPU smoke, collect, and
+cluster transcripts at `transcripts/preflight.log`,
+`transcripts/touch-canary.log`, `transcripts/k3s-gpu-smoke.log`,
+`transcripts/collect.log`, and `transcripts/cluster.log` with node names,
+hostnames, UUIDs, IP addresses, and token-shaped values redacted. The separate
+owner-gated closed-loop runner archives `transcripts/preflight.log`,
+`transcripts/closed-loop.log`, and `transcripts/handoff.log`; see Experiment 3.
+No native Linux claim-grade run has been executed; see
 `experiments/single-node/env/README.md` for the runbook and boundaries.
 
 The pure tests use Python standard library only. The collect command needs an
@@ -631,8 +791,9 @@ show out-of-memory prevention and is not claim-grade evidence. Keep its output
 out of `results/`, do not add it to active `manifest_pins`, and do not use it
 for active paper numbers. The frozen `platform-limited/wsl2-20261229` archive
 has separate external pins in `hack/verify-active-evidence.sh` and did not
-archive its raw k3s smoke logs; see
-[platform-limited/README.md](platform-limited/README.md).
+archive its raw preflight or k3s smoke logs, so those stages are not
+independently auditable; future WSL and native runs archive sanitized
+transcripts. See [platform-limited/README.md](platform-limited/README.md).
 
 ## Boundaries
 
@@ -651,7 +812,10 @@ archive its raw k3s smoke logs; see
 - The lease phase uses the shipped admission HTTP service active path for the
   evidence-gated arm and the experiment-only timer baseline for the timer arm,
   with the harness as evidence observer. It does not run a production
-  lease-controller Pod or a DRA driver.
+  lease-controller Pod or a DRA driver. The separate pre-registered native
+  closed-loop deployment phase (Experiment 3) uses the production
+  lease-gate controller, observer, lease-aware extender, and real node
+  telemetry/device-release observation; it remains owner-gated and unrun.
 - Baseline occupancy, display usage, driver state, and another process on the
   laptop shift measured free memory. Compare paired cells within one run and
   record the baseline; do not compare absolute values across runs.

@@ -34,6 +34,7 @@ mkdir -p "$fake_repo/experiments/single-node/env" "$fake_repo/experiments/k3s-gp
 cp "$runner_source" "$fake_repo/experiments/single-node/env/run_wsl_platform_limited.sh"
 chmod +x "$fake_repo/experiments/single-node/env/run_wsl_platform_limited.sh"
 printf '# fake native Linux runner\n' >"$fake_repo/experiments/single-node/env/run_native_linux.sh"
+printf '# fake native closed-loop runner\n' >"$fake_repo/experiments/single-node/env/run_native_closed_loop.sh"
 printf '# fake protocol module\n' >"$fake_repo/experiments/single-node/single_node.py"
 
 cat >"$fake_repo/experiments/single-node/env/preflight.sh" <<'SH'
@@ -43,7 +44,13 @@ if [ -n "${PYTHON_BIN:-}" ]; then
   python_bin_set=1
 fi
 printf 'preflight require_native_linux=%s python_bin_set=%s\n' "${REQUIRE_NATIVE_LINUX:-}" "$python_bin_set" >> "${FAKE_LOG:?}"
-printf 'preflight: node=%s marker=%s\n' "${FAKE_NODE_MARKER:-fake-node-01}" "${FAKE_LEAK_MARKER:-private-marker-12345}"
+printf 'preflight: node=%s host=%s uuid=%s ip=%s auth=Bearer %s token=%s\n' \
+  "${FAKE_NODE_MARKER:-fake-node-01}" \
+  "${FAKE_HOST_MARKER:-fake-host-name}" \
+  "GPU-123e4567-e89b-12d3-a456-426614174000" \
+  "203.0.113.10" \
+  "fake-bearer-secret" \
+  "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 if [ "${FAKE_PREFLIGHT_FAIL:-0}" = "1" ]; then
   printf 'preflight: FAILED (fake)\n' >&2
   exit 1
@@ -63,7 +70,13 @@ case "$namespace" in
     exit 1
     ;;
 esac
-printf 'k3s-gpu-smoke: node=%s marker=%s\n' "${FAKE_NODE_MARKER:-fake-node-01}" "${FAKE_LEAK_MARKER:-private-marker-12345}"
+printf 'k3s-gpu-smoke: node=%s host=%s uuid=%s ip=%s auth=Bearer %s token=%s\n' \
+  "${FAKE_NODE_MARKER:-fake-node-01}" \
+  "${FAKE_HOST_MARKER:-fake-host-name}" \
+  "GPU-123e4567-e89b-12d3-a456-426614174000" \
+  "203.0.113.10" \
+  "fake-bearer-secret" \
+  "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 if [ "${FAKE_SMOKE_FAIL:-0}" = "1" ]; then
   printf 'k3s-gpu-smoke: fake failure\n' >&2
   exit 1
@@ -122,7 +135,17 @@ if fail_spec:
     + "\n",
     encoding="utf-8",
 )
-print("fake harness: lease passed")
+print(
+    "fake harness: lease node=%s host=%s uuid=%s ip=%s auth=Bearer %s token=%s"
+    % (
+        os.environ.get("FAKE_NODE_MARKER", "fake-node-01"),
+        os.environ.get("FAKE_HOST_MARKER", "fake-host-name"),
+        "GPU-123e4567-e89b-12d3-a456-426614174000",
+        "203.0.113.10",
+        "fake-bearer-secret",
+        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    )
+)
 PY
 chmod +x "$fake_repo/experiments/single-node/env/preflight.sh" "$fake_repo/experiments/k3s-gpu-smoke/run.sh"
 
@@ -214,7 +237,6 @@ SH
 
 cat >"$fakebin/hostname" <<'SH'
 #!/usr/bin/env bash
-printf 'hostname %s\n' "$*" >> "${FAKE_LOG:?}"
 printf 'fake-host-name\n'
 SH
 
@@ -254,7 +276,8 @@ run_runner() {
     "FAKE_SMOKE_NO_MARKER=0"
     "FAKE_LEASE_FAIL="
     "FAKE_NODE_MARKER=fake-node-01"
-    "FAKE_LEAK_MARKER=private-marker-12345"
+    "FAKE_HOST_MARKER=fake-host-name"
+    "NODE_NAME=fake-node-01"
   )
   local entry
   for entry in "$@"; do
@@ -389,8 +412,14 @@ expect_no_forbidden_commands() {
 
 expect_no_private_markers() {
   local label="$1" directory="$2"
-  if grep -R -I -F -l -- "private-marker-12345" "$directory" >/dev/null 2>&1 \
-    || grep -R -I -F -l -- "fake-node-01" "$directory" >/dev/null 2>&1; then
+  if grep -R -I -F -l \
+    -e "fake-node-01" \
+    -e "fake-host-name" \
+    -e "123e4567-e89b-12d3-a456-426614174000" \
+    -e "203.0.113.10" \
+    -e "fake-bearer-secret" \
+    -e "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef" \
+    "$directory" >/dev/null 2>&1; then
     bad "$label: private marker leaked into output files"
   else
     ok "$label keeps private markers out of output files"
@@ -709,6 +738,8 @@ if manifest.get("provenance") != provenance:
 provenance_scripts = provenance.get("scripts") or {}
 for relative_path in (
     "experiments/single-node/env/run_wsl_platform_limited.sh",
+    "experiments/single-node/env/run_native_linux.sh",
+    "experiments/single-node/env/run_native_closed_loop.sh",
     "experiments/single-node/env/preflight.sh",
     "experiments/single-node/harness.py",
     "experiments/single-node/single_node.py",
@@ -737,7 +768,15 @@ if str(root) in serialized:
     raise SystemExit("output path leaked into manifest")
 if "uuid" in serialized.lower():
     raise SystemExit("UUID-shaped field leaked into manifest")
-for marker in ("fake-node-01", "private-marker-12345", "gpu-reconcile-system"):
+for marker in (
+    "fake-node-01",
+    "fake-host-name",
+    "123e4567-e89b-12d3-a456-426614174000",
+    "203.0.113.10",
+    "fake-bearer-secret",
+    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    "gpu-reconcile-system",
+):
     if marker in serialized:
         raise SystemExit("private marker leaked into manifest: %s" % marker)
 for absent_stage in ("canary", "collect", "cluster"):
@@ -774,9 +813,30 @@ required = {
     "environment.json",
     "lease/fake_lease.txt",
     "lease/metadata.json",
+    "transcripts/preflight.log",
+    "transcripts/k3s-gpu-smoke.log",
+    "transcripts/lease.log",
 }
 if not required <= set(listed):
     raise SystemExit("expected output files are not covered: %s" % required)
+for transcript in (
+    "transcripts/preflight.log",
+    "transcripts/k3s-gpu-smoke.log",
+    "transcripts/lease.log",
+):
+    text = (root / transcript).read_text(encoding="utf-8")
+    for marker in (
+        "node=<node>",
+        "host=<host>",
+        "uuid=<uuid>",
+        "ip=<ip>",
+        "auth=Bearer <redacted>",
+        "token=<redacted>",
+    ):
+        if marker not in text:
+            raise SystemExit(
+                "%s is missing redaction marker %s" % (transcript, marker)
+            )
 if "manifest.json" in listed or "SHA256SUMS" in listed:
     raise SystemExit("manifest or checksum file is self-listed")
 PY
