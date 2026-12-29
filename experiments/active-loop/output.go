@@ -89,6 +89,20 @@ func renderSummary(rows []metricRow, csvData []byte, repeatMatches bool) []byte 
 	restartTimerReclaim := sumMetric(rows, scenarioJournalRestart, armEvidenceGated, "restart_timer_reclaim_count")
 	restartReleaseAfterEvidence := sumMetric(rows, scenarioJournalRestart, armEvidenceGated, "observer_release_accepted_after_restart")
 
+	admissionOutageRejected := sumMetric(rows, scenarioAdmissionOutage, armEvidenceGated, "reserve_during_card_outage_rejected")
+	activationOutageRejected := sumMetric(rows, scenarioAdmissionOutage, armEvidenceGated, "activation_during_card_outage_rejected")
+	replayDuringOutage := sumMetric(rows, scenarioAdmissionOutage, armEvidenceGated, "create_replay_during_card_outage_accepted")
+
+	leaseFeedOutageFilter := sumMetric(rows, scenarioLeaseFeedOutage, armEvidenceGated, "filter_outage_fail_closed")
+	leaseFeedOutagePrioritize := sumMetric(rows, scenarioLeaseFeedOutage, armEvidenceGated, "prioritize_outage_fail_closed")
+
+	overlaySelfExclusion := sumMetric(rows, scenarioLeaseOverlay, armEvidenceGated, "self_exclusion_admitted")
+	overlayOtherRespected := sumMetric(rows, scenarioLeaseOverlay, armEvidenceGated, "other_lease_overlay_respected")
+	overlayConcurrentAdmitted := sumMetric(rows, scenarioLeaseOverlay, armEvidenceGated, "concurrent_filter_admitted")
+
+	leaseagentBlocked := sumMetric(rows, scenarioLeaseagentEvidence, armEvidenceGated, "blocked_without_device_release")
+	leaseagentComplete := sumMetric(rows, scenarioLeaseagentEvidence, armEvidenceGated, "complete_accepted_by_admission")
+
 	criteria := "pass"
 	if failures != 0 || !repeatMatches {
 		criteria = "fail"
@@ -124,6 +138,16 @@ func renderSummary(rows []metricRow, csvData []byte, repeatMatches bool) []byte 
 	fmt.Fprintf(&builder, "journal_restart_recovered=%d\n", restartRecovered)
 	fmt.Fprintf(&builder, "journal_restart_timer_reclaim_total=%d\n", restartTimerReclaim)
 	fmt.Fprintf(&builder, "journal_restart_release_after_evidence=%d\n", restartReleaseAfterEvidence)
+	fmt.Fprintf(&builder, "admission_outage_reserve_rejected=%d\n", admissionOutageRejected)
+	fmt.Fprintf(&builder, "admission_outage_activation_rejected=%d\n", activationOutageRejected)
+	fmt.Fprintf(&builder, "admission_outage_replay_accepted=%d\n", replayDuringOutage)
+	fmt.Fprintf(&builder, "lease_feed_outage_filter_fail_closed=%d\n", leaseFeedOutageFilter)
+	fmt.Fprintf(&builder, "lease_feed_outage_prioritize_fail_closed=%d\n", leaseFeedOutagePrioritize)
+	fmt.Fprintf(&builder, "overlay_self_exclusion_admitted=%d\n", overlaySelfExclusion)
+	fmt.Fprintf(&builder, "overlay_other_lease_respected=%d\n", overlayOtherRespected)
+	fmt.Fprintf(&builder, "overlay_concurrent_filter_admitted=%d\n", overlayConcurrentAdmitted)
+	fmt.Fprintf(&builder, "leaseagent_blocked_without_release=%d\n", leaseagentBlocked)
+	fmt.Fprintf(&builder, "leaseagent_complete_accepted=%d\n", leaseagentComplete)
 	fmt.Fprintf(&builder, "csv_sha256=%s\n", hex.EncodeToString(digest[:]))
 	fmt.Fprintf(&builder, "repeat_matches=%t\n", repeatMatches)
 	fmt.Fprintf(&builder, "criteria=%s\n", criteria)

@@ -48,12 +48,16 @@ func TestActiveLoopWorkflowPinsActionsAndCapturesEvidence(t *testing.T) {
 		`"test/e2e/active-loop/**"`,
 		`".github/workflows/active-loop-e2e.yml"`,
 		"SKIP_CLUSTER_CREATE: \"1\"",
+		"SCENARIO_MANIFEST: artifacts/e2e/active-loop/scenario-manifest.json",
 		"bash test/e2e/active-loop/run.sh",
 		"2>&1 | tee",
 		"transcript.log",
 		"if: failure()",
 		"failure-logs.txt",
 		"if: always()",
+		"scenario-manifest.json",
+		"test/e2e/active-loop/manifests/webhook.yaml",
+		"openssl",
 		"retention-days: 14",
 		"kindest/node:v1.35.8@sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0",
 		"version: v0.33.0",
@@ -105,9 +109,35 @@ func TestActiveLoopScriptAndManifestsWireContract(t *testing.T) {
 		"gpu-reconcile/lease-bound",
 		"gpu-reconcile/lease-id",
 		"/live-leases",
+		"declared_free_mib",
+		"declared_sampled_at_millis",
 		"dump_debug",
 		"describe pods",
 		"get events",
+		"webhook",
+		"/mutate",
+		"mutating admission webhook",
+		"gpu-reconcile/webhook-inject",
+		"evidence_rejections",
+		"owner evidence rejected with 403",
+		"partial evidence rejected with 409",
+		"terminal_evidence_required",
+		"invalid_terminal_evidence",
+		"idempotent_duplicate_retry",
+		"replay kept admission revision",
+		"restart_while_pods_exist",
+		"rollout restart",
+		"lease_unavailable",
+		"admission_outage_fail_closed",
+		"gpu-outage",
+		"succeeded_pod_complete",
+		"observer recorded one complete action",
+		"observer_hydration_after_pod_gone",
+		"pending_dependency",
+		"SCENARIO_MANIFEST",
+		"scenario-manifest.json",
+		"active-loop-e2e-scenarios/v1",
+		"claim_grade",
 		"synthetic functional evidence only",
 		"not claim-grade",
 	} {
@@ -162,6 +192,14 @@ func TestActiveLoopScriptAndManifestsWireContract(t *testing.T) {
 		"-node=NODE_NAME_PLACEHOLDER",
 		"-card=gpu-0",
 		"-namespace=NAMESPACE_PLACEHOLDER",
+		"-retry-base=250ms",
+		"-retry-max=2s",
+		"-webhook-listen=:9443",
+		"-webhook-cert=/etc/webhook-tls/tls.crt",
+		"-webhook-key=/etc/webhook-tls/tls.key",
+		"secretName: lease-gate-controller-webhook-tls",
+		"name: lease-gate-controller",
+		"port: 9443",
 		"key: owner-token",
 		`verbs: ["get", "list", "watch", "patch"]`,
 		`resources: ["nodes"]`,
@@ -174,6 +212,23 @@ func TestActiveLoopScriptAndManifestsWireContract(t *testing.T) {
 	}
 	if strings.Contains(gate, "readinessProbe") || strings.Contains(gate, "livenessProbe") {
 		t.Error("lease-gate-controller.yaml configures a probe although controller mode has no HTTP health endpoint")
+	}
+
+	webhook := readFixtureFile(t, "test/e2e/active-loop/manifests/webhook.yaml")
+	for _, want := range []string{
+		"kind: MutatingWebhookConfiguration",
+		"caBundle: CA_BUNDLE_PLACEHOLDER",
+		"namespace: NAMESPACE_PLACEHOLDER",
+		"path: /mutate",
+		"port: 9443",
+		"failurePolicy: Fail",
+		"sideEffects: None",
+		"gpu-reconcile/webhook-inject",
+		`admissionReviewVersions: ["v1"]`,
+	} {
+		if !strings.Contains(webhook, want) {
+			t.Errorf("webhook.yaml is missing %q", want)
+		}
 	}
 
 	observer := readFixtureFile(t, "test/e2e/active-loop/manifests/observer.yaml")
@@ -241,6 +296,14 @@ func TestActiveLoopREADMEStatesBoundaryAndEnvironment(t *testing.T) {
 		"KUBECONFIG",
 		"bash test/e2e/active-loop/run.sh",
 		"Cleanup",
+		"SCENARIO_MANIFEST",
+		"scenario-manifest.json",
+		"active-loop-e2e-scenarios/v1",
+		"pending_dependency",
+		"openssl",
+		"webhook",
+		"restart",
+		"Succeeded",
 	} {
 		if !strings.Contains(readme, want) {
 			t.Errorf("test/e2e/active-loop/README.md is missing %q", want)

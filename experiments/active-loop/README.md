@@ -1,12 +1,13 @@
 # Active single-node closed-loop functional experiment
 
-> Status: deterministic synthetic functional experiment; last updated: 2026-12-29.
+> Status: deterministic synthetic functional experiment; last updated: 2026-12-30.
 >
 > This experiment drives the production `pkg/admission` active HTTP handler, the
-> production `pkg/lease` store, and a file-backed lease journal with a fake
-> clock, a synthetic scheduler-binding driver, and a synthetic observer with an
-> injected device-release source. It is synthetic functional evidence for
-> closed-loop wiring and accounting only. It is not a real kube-scheduler,
+> production `pkg/lease` store, the production `pkg/extender` standard
+> filter/prioritize paths, and the production `pkg/leaseagent` planner with a
+> fake clock, a synthetic scheduler-binding driver, and a synthetic observer
+> with an injected device-release source. It is synthetic functional evidence
+> for closed-loop wiring and accounting only. It is not a real kube-scheduler,
 > kubelet, GPU, driver, or out-of-memory measurement, and it is not native Linux
 > claim-grade evidence.
 
@@ -15,7 +16,8 @@
 Under fixed parameters, does the active closed loop hold capacity until the
 observer supplies complete Pod-gone and device-release evidence, while the
 timer-only baseline releases and reuses capacity as soon as the idle timer
-expires?
+expires? The experiment also checks that failure paths fail closed instead of
+guessing capacity.
 
 The experiment checks these behaviors with exact deterministic counts:
 
@@ -29,6 +31,14 @@ The experiment checks these behaviors with exact deterministic counts:
 - Stale and future telemetry rejection at create and activation.
 - Journal restart recovery: an active lease stays occupied, is not timer
   reclaimed, and requires observer evidence before capacity returns.
+- Admission card-source outage and live-lease feed outage fail closed, while
+  create replay survives and recovers after the source returns.
+- Standard extender overlays live leases, excludes the scheduled Pod's own
+  lease from its own overlay, rejects a request that over-commits another live
+  lease, and stays consistent under concurrent filter requests.
+- Production leaseagent planning blocks terminal actions until an independent
+  device-release observation exists, then produces matching evidence that
+  admission accepts exactly once.
 
 ## Fixed parameters
 
@@ -43,8 +53,10 @@ The experiment checks these behaviors with exact deterministic counts:
 | Gate margin | 128 MiB |
 | Telemetry maximum age | 1,000 ms |
 | Idle timer | `idle-after=3000 ms` |
-| Callers | named `owner` and `observer` with distinct synthetic tokens; observer has `evidence_observer` |
+| Callers | named `owner`, `observer` with `evidence_observer`, and `reader` with `read_only` using distinct synthetic tokens |
 | Journal | one file per trial in a temporary directory |
+| Extender snapshot | one synthetic card snapshot with explicit declared and measured fields |
+| Lease overlay sizes | 896 MiB per live lease; 1,536 MiB probe exceeds the remaining capacity |
 
 The seed fixes Pod label suffixes and the concurrent launch permutation. The
 concurrent race result is recorded as counts, not as a winning Pod label,
@@ -58,6 +70,23 @@ timer-only arm uses the production `admission.NewHandler` with
 experiment-only timer baseline in `experiments/single-node/timer-baseline`.
 The active handler cannot disable evidence, so the timer arm cannot use it
 without changing production behavior.
+
+The extender scenarios start the production `extender.RunActive` standard
+handler on loopback with an explicit fake clock and snapshot file. A togglable
+admission proxy either forwards `GET /live-leases` to the production admission
+mux, returns an outage status, or returns an invalid response. The leaseagent
+scenario uses `leaseagent.New`, `Plan`, `Resolve`, and
+`StaticDeviceReleaseSource`, then executes the planned action through the
+production admission handler.
+
+The synthetic evidence writer populates `observed_at_millis`,
+`pod_gone_at_millis`, and `device_released_at_millis`. The synthetic card
+source and extender snapshot also carry explicit declared provenance fields
+(`DeclaredKnown`, `DeclaredSampledAtMillis`, `declared_free_mib`,
+`declared_sampled_at_millis`); the extender snapshot's declared timestamp
+matches its sample time. The experiment does not change validation behavior;
+these fields keep the synthetic inputs compatible with the ADR 0028 writers
+and strict declared provenance.
 
 ## Synthetic closed loop
 
@@ -86,12 +115,16 @@ counts are in `summary.txt`.
 | `evidence_validation` | `evidence_gated` | 5 | Missing evidence rejected 5/5; partial evidence rejected 10/10; wrong identity rejected 20/20; unauthorized evidence or observer create rejected 15/15; replay idempotent 5/5; duplicate rejected 5/5; capacity returned once 5/5 |
 | `telemetry_freshness` | `evidence_gated` | 5 | Stale and future reserve rejected 10/10; stale and future activation rejected 10/10; rejected reserve created no lease 5/5; fresh activation accepted 5/5 |
 | `journal_restart` | `evidence_gated` | 5 | Policy recovered 5/5; active lease recovered 5/5; capacity occupied after restart 5/5; timer reclaim count 0; release requires evidence 5/5; observer release accepted 5/5; released state persisted 5/5 |
+| `admission_outage_fail_closed` | `evidence_gated` | 5 | Reserve rejected during card outage 5/5; rejected reserve created no lease 5/5; activation rejected during outage 5/5; pending unchanged 5/5; revision unchanged 5/5; create replay accepted during outage 5/5; activation after outage accepted 5/5 |
+| `lease_feed_outage_fail_closed` | `evidence_gated` | 5 | Filter fail closed on outage 5/5; prioritize returned 503 5/5; invalid feed fail closed 5/5; CPU Pod still admitted 5/5 |
+| `lease_overlay_self_exclusion` | `evidence_gated` | 5 | Read-only live view reported two leases 5/5; own lease visible 5/5; self-exclusion admitted 5/5; other lease overlay rejected 5/5; concurrent filter admitted 40/40 |
+| `leaseagent_terminal_evidence` | `evidence_gated` | 5 | Blocked without device release 5/5; owner deferred action absent 5/5; evidence ready after release 5/5; identity matched 5/5; complete accepted 5/5; no duplicate action 5/5; live leases after complete 0 |
 
 Selected summary totals from `summary.txt`:
 
 ```text
-rows=380
-checks=380
+rows=500
+checks=500
 failures=0
 premature_release_timer_only=5
 premature_reuse_timer_only=5
@@ -111,6 +144,16 @@ telemetry_rejections=20
 journal_restart_recovered=5
 journal_restart_timer_reclaim_total=0
 journal_restart_release_after_evidence=5
+admission_outage_reserve_rejected=5
+admission_outage_activation_rejected=5
+admission_outage_replay_accepted=5
+lease_feed_outage_filter_fail_closed=5
+lease_feed_outage_prioritize_fail_closed=5
+overlay_self_exclusion_admitted=5
+overlay_other_lease_respected=5
+overlay_concurrent_filter_admitted=40
+leaseagent_blocked_without_release=5
+leaseagent_complete_accepted=5
 criteria=pass
 ```
 
@@ -129,21 +172,26 @@ in this directory by default. The test runs the experiment twice, requires
 byte-identical CSV and summary bytes, checks the expected metric counts, and
 pins the frozen SHA-256 digests:
 
-- `active-loop.csv`: `6d7e64ea35d7060ad41fdbc0ebf25b509e731802f27f76923f1cfa40f8964cca`
-- `summary.txt`: `13b42582608e110f9f34bdc0dc12d49fc856ac63c1e1ebf6bf63a1b4b50b4f2a`
+- `active-loop.csv`: `b7e63762c6e22879823f8e15ff258f43c6f78895b0d9cb60fc5e94500630a803`
+- `summary.txt`: `b627ed6db265d5fbba9421f2740fac850993bede667a35cb88d78c9954001347`
 
 ## Boundary
 
-- This is synthetic functional evidence over production admission, lease, and
-  journal code with a fake clock. It makes no wall-clock timing claim and does
-  not measure scheduler, kubelet, driver, or GPU behavior.
+- This is synthetic functional evidence over production admission, lease,
+  extender, and leaseagent code with a fake clock and loopback HTTP. It makes
+  no wall-clock timing claim and does not measure scheduler, kubelet, driver,
+  or GPU behavior.
 - The scheduler binding and acknowledgement sequence is a synthetic driver.
   The observer and device-release source are injected fakes. No real
-  kube-scheduler extender, lease-gate controller, or independent observer
+  kube-scheduler, lease-gate controller, webhook, or independent observer
   process is exercised.
 - The timer-only arm is an experiment baseline with terminal evidence disabled.
   It is not the production `serve` default and does not describe an active
   deployment path.
+- Observer hydration from admission after a restart with no remaining Pod
+  annotation is not modeled here. The kind test records that scenario as a
+  pending dependency until `GET /live-leases` and the observer expose the
+  hydration contract.
 - Results establish only that the deterministic closed-loop accounting rules
   behave as expected under the fixed parameters. They do not establish
   out-of-memory prevention, native Linux claim-grade behavior, heartbeat or
@@ -159,10 +207,13 @@ The component-level synthetic experiment above is complemented by
 `test/e2e/active-loop/README.md` and run by
 `.github/workflows/active-loop-e2e.yml`. It deploys the active admission
 service, lease-aware standard extender, second kube-scheduler, lease-gate
-controller, and independent observer against synthetic telemetry and
-device-release snapshots. It validates gated Pod bind, strict lease rejection,
-blocked terminal evidence while the device is still occupied, observer
-completion, and capacity reuse on one kind node.
+controller with optional webhook, and independent observer against synthetic
+telemetry and device-release snapshots. It validates gated Pod bind, strict
+lease rejection, blocked terminal evidence while the device is still occupied,
+observer completion, capacity reuse, webhook gate injection, controller and
+observer restart while Pods exist, admission outage fail-closed behavior,
+rejected terminal evidence inputs, idempotent retry, and a Succeeded Pod that
+reaches observer `/complete` on one kind node.
 
 Both the deterministic experiment and the kind run are functional wiring
 evidence. They are not claim-grade native Linux out-of-memory or GPU

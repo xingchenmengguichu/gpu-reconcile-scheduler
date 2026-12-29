@@ -1,7 +1,8 @@
 # The gate controller reserves, binds, and activates a lease for a gated GPU
-# Pod, writes the lease annotations, and removes the scheduling gate. It has
-# no HTTP health endpoint in controller mode, so no probe is configured; the
-# script checks Deployment rollout and logs instead.
+# Pod, writes the lease annotations, and removes the scheduling gate. It also
+# serves the mutating Pod admission webhook on port 9443. Controller mode has
+# no probe, so the script checks Deployment rollout and the webhook TLS health
+# endpoint instead.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -96,12 +97,20 @@ spec:
             - -card=gpu-0
             - -namespace=NAMESPACE_PLACEHOLDER
             - -interval=1s
+            - -retry-base=250ms
+            - -retry-max=2s
+            - -webhook-listen=:9443
+            - -webhook-cert=/etc/webhook-tls/tls.crt
+            - -webhook-key=/etc/webhook-tls/tls.key
           env:
             - name: ADMISSION_TOKEN
               valueFrom:
                 secretKeyRef:
                   name: admission-credentials
                   key: owner-token
+          ports:
+            - name: webhook
+              containerPort: 9443
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -115,3 +124,26 @@ spec:
             limits:
               cpu: 200m
               memory: 128Mi
+          volumeMounts:
+            - name: webhook-tls
+              mountPath: /etc/webhook-tls
+              readOnly: true
+      volumes:
+        - name: webhook-tls
+          secret:
+            secretName: lease-gate-controller-webhook-tls
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: lease-gate-controller
+  namespace: NAMESPACE_PLACEHOLDER
+  labels:
+    app: lease-gate-controller
+spec:
+  selector:
+    app: lease-gate-controller
+  ports:
+    - name: webhook
+      port: 9443
+      targetPort: webhook
