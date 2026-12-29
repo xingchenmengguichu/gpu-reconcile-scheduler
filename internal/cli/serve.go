@@ -129,6 +129,10 @@ func runServe(args []string, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "serve: -allow-no-max-age is not accepted on the active path")
 		return 2
 	}
+	if !*requireFreshness {
+		fmt.Fprintln(stderr, "serve: -require-freshness=false is not supported on the active path")
+		return 2
+	}
 	*requireFreshness = true
 	*allowNoMaxAge = false
 	*requireTerminalEvidence = true
@@ -303,7 +307,7 @@ func runServe(args []string, stderr io.Writer) int {
 		Interval:                *interval,
 		OperationTimeout:        *operationTimeout,
 	}
-	var runErr error = admission.RunActive(ctx, options)
+	runErr := admission.RunActive(ctx, options)
 	if audit != nil {
 		if closeErr := audit.Close(); closeErr != nil && runErr == nil {
 			runErr = closeErr

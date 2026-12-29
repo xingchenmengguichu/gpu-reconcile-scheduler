@@ -45,8 +45,15 @@ cleanup() {
 trap cleanup EXIT
 
 wait_for_url() {
-  local name="$1" url="$2" attempts="${3:-120}"
+  local name="$1" url="$2" service="$3" attempts="${4:-120}"
+  local exited
   for ((i = 0; i < attempts; i++)); do
+    exited="$(compose ps --status exited --services 2>/dev/null || true)"
+    if grep -Fxq -- "$service" <<<"$exited"; then
+      echo "observability-smoke: $service exited before $name was ready" >&2
+      compose logs --no-color --tail=80 "$service" >&2 || true
+      return 1
+    fi
     if curl -fsS --max-time 2 "$url" >/dev/null 2>&1; then
       echo "observability-smoke: $name ready"
       return 0
@@ -60,10 +67,10 @@ wait_for_url() {
 compose up -d --build
 started=1
 
-wait_for_url "admission" "http://127.0.0.1:8081/healthz"
-wait_for_url "prometheus" "http://127.0.0.1:9091/-/ready"
-wait_for_url "alertmanager" "http://127.0.0.1:9093/-/ready"
-wait_for_url "grafana" "http://127.0.0.1:3000/api/health"
+wait_for_url "admission" "http://127.0.0.1:8081/healthz" "admission"
+wait_for_url "prometheus" "http://127.0.0.1:9091/-/ready" "prometheus"
+wait_for_url "alertmanager" "http://127.0.0.1:9093/-/ready" "alertmanager"
+wait_for_url "grafana" "http://127.0.0.1:3000/api/health" "grafana"
 
 "$py" - <<'PY'
 import json

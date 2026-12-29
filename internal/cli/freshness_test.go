@@ -35,6 +35,11 @@ func TestServeFreshnessFlagsValidation(t *testing.T) {
 			args: []string{"serve", "-journal", journal, "-allow-request-cards", "-max-age", "10s", "-allow-no-max-age"},
 			want: "allow-no-max-age",
 		},
+		{
+			name: "freshness disabled on the active path",
+			args: []string{"serve", "-journal", journal, "-allow-request-cards", "-require-freshness=false"},
+			want: "-require-freshness=false is not supported on the active path",
+		},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -108,6 +113,11 @@ func TestExtenderFreshnessFlagsValidation(t *testing.T) {
 			name: "allow no max age on the active path",
 			args: []string{"extender", "-max-age", "10s", "-allow-no-max-age"},
 			want: "allow-no-max-age",
+		},
+		{
+			name: "freshness disabled on the active path",
+			args: []string{"extender", "-require-freshness=false"},
+			want: "-require-freshness=false is not supported on the active path",
 		},
 	}
 	for _, tc := range cases {

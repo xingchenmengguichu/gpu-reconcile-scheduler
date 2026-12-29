@@ -4,7 +4,7 @@
 > preparation is retained for history. Current single-node validation is the
 > preregistered experiment in [single-node README](../../experiments/single-node/README.md)
 > and [Project scope](../scope.md).
-
+>
 > Status: preparation only; owner-gated ｜ last updated: 2026-12-21.
 >
 > This page prepared a small, owner-approved single-node real-GPU validation

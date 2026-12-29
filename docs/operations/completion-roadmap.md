@@ -1,9 +1,8 @@
 # Completion roadmap and gates
 
-
 > **Historical record (2026-12-28):** current scope and status are defined by
 > [Project scope](../scope.md). This page is retained for history and is not an active claim.
-
+>
 > Status: historical status board (frozen 2026-12-28) ｜ last updated: 2026-12-21.
 >
 > This was the historical planning board for closing local gaps. It links the

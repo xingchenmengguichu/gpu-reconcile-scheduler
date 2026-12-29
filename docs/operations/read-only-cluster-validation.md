@@ -3,7 +3,7 @@
 > **Historical record (2026-12-28):** current scope is defined by
 > [Project scope](../scope.md). This page retains the earlier G-04
 > preparation as history; it is not a current requirement.
-
+>
 > Status: preparation only ｜ last updated: 2026-12-15.
 >
 > This page prepared G-04: a read-only validation run against a real cluster.

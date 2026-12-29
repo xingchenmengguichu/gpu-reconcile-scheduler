@@ -1,9 +1,8 @@
 # Requirements and design traceability
 
-
 > **Historical record (2026-12-28):** current scope and status are defined by
 > [Project scope](../scope.md). This page is retained for history and is not an active claim.
-
+>
 > Status: living traceability matrix ｜ last updated: 2026-12-21.
 >
 > Scope: the active repository `gpu-reconcile-scheduler` only. The [gap register](../operations/gap-register.md) is authoritative for gap status and acceptance; this page maps active goals and claims to code, tests, evidence, and the owner decision that gates the remaining work. It introduces no new measurements, changes no [assessment](assessment-2026-12.md) score, and does not promote archive or fixture results.

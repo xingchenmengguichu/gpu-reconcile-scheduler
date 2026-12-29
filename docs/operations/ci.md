@@ -15,7 +15,8 @@ aggregate gate over the root, kube-scheduler, DRA, and etcd-backend analyses.
 The `historical checks` job in `ci.yml` is an optional, non-required suite. It
 is not a dependency of `ci gate`, does not block a merge, and can fail while
 `ci gate` stays green. It retains the frozen experiment, provenance, nested
-module, lint, observability, Helm, kustomize, and release-helper checks.
+module lint, full observability, Helm, kustomize, and release-helper checks;
+root `golangci-lint` also runs in the required build job.
 
 The gate does not run a test itself. It reads `needs.<job>.result`; a job that
 prints `continue-on-error` green still counts as success at the gate, so the
@@ -25,8 +26,8 @@ workflow avoids `continue-on-error` for correctness checks.
 
 | Workflow | Job | Trigger | Normal skip condition | Intentional | In `ci gate` |
 |---|---|---|---|---|---|
-| `ci` | `build and test` | push to `main`/`dev`, pull request to `main`/`dev`, dispatch | none; runs `hack/verify-active.sh`, fuzz smoke, `hack/demo.sh`, the local loopback smoke, the single-node experiment tests, and the active evidence check | - | yes |
-| `ci` | `repository guards` | same as `ci` | none; includes the main pull request source guard, naming, sensitive, link, active docs, LICENSE, and shell syntax checks | - | yes |
+| `ci` | `build and test` | push to `main`/`dev`, pull request to `main`/`dev`, dispatch | none; runs root `golangci-lint`, `hack/verify-active.sh`, fuzz smoke, `hack/demo.sh`, the local loopback smoke, the single-node experiment tests and environment runner self-tests, the observability and dashboard static tests, and the active evidence check | - | yes |
+| `ci` | `repository guards` | same as `ci` | none; includes the main pull request source guard, naming, sensitive, link, active docs, LICENSE, and shell syntax checks for every tracked `*.sh` file | - | yes |
 | `ci` | `main pull request source guard` | inside `repository guards` when base is `main` | non-`main` base or non-PR events; step-level `if` | intentional step skip | via `repository guards` |
 | `ci` | `dco sign-off` | pull request only | push and dispatch; job-level `if` | intentional | yes; skip allowed only on non-PR events |
 | `ci` | `historical checks` | same as `ci` | none; optional full history suite: full gofmt, root vet and race tests, provenance, version, evidence reproduction, historical docs, layout, action pins, rulesets, chart version, image pins, release helper tests, nested modules, real etcd, golangci-lint, govulncheck, goreleaser, actionlint, markdownlint, MkDocs, dashboards, observability, Helm, and kustomize checks | - | no |
@@ -52,6 +53,7 @@ only. `historical checks`, `plugin`, `e2e`, `dra-e2e`, `observability-live`,
 optional contexts; kind e2e is path-filtered and needs Docker and kind.
 `dependency review` and CodeQL run on every pull request with no path filter and
 are required. A green `ci gate` therefore means the active package verification,
+root lint, single-node runner tests, static observability and dashboard tests,
 the lightweight repository guards, and the DCO check passed; it is not a
 cluster test or a security certification. The required contexts together still
 do not run a cluster workload or certify security.
@@ -97,9 +99,9 @@ current contract.
   `release` is release-only, so neither appears on a pull request. That is
   intentional and unrelated to the gate.
 - **Staticcheck soft failure.** `staticcheck` used `continue-on-error: true` in
-  the old build job, so a static analysis failure could not block a merge. It
-  now runs in the historical checks without `continue-on-error`; golangci-lint
-  also enables the staticcheck linter through
+  the old build job, so a static analysis failure could not block a merge. Root
+  `golangci-lint` now runs in the required build job and in the historical
+  checks without `continue-on-error`; it enables the staticcheck linter through
   [`.golangci.yml`](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/dev/.golangci.yml).
 - **Unexpected gate skips.** The old gate accepted every `skipped` result with
   a notice. The gate now fails any unexpected skip; only the pull-request-only
@@ -175,7 +177,8 @@ BASE=origin/dev HEAD=HEAD bash hack/verify-dco.sh
 The active local gate matches the required `ci gate` jobs:
 
 ```bash
-make verify                  # active packages, demo, naming, sensitive, links, active docs, loopback smoke, single-node tests, active evidence
+make verify                  # active packages, demo, naming, sensitive, links, active docs, loopback smoke, single-node runner tests, static observability and dashboard tests, active evidence
+make lint                    # root golangci-lint, matching the required CI lint step
 make docs-check              # active docs check
 bash hack/verify-dco.sh      # sign-off on BASE..HEAD
 ```
@@ -195,10 +198,12 @@ bash hack/verify-release.sh --dry-run  # tag/version preconditions without gates
 make verify-plugins                # nested plugin/DRA/etcd modules; requires Go >= 1.26
 ```
 
-`make verify` runs `shell-check`, `hack/verify-active.sh`, `hack/demo.sh`, the
-naming, sensitive, link, and active docs guards, the local loopback smoke, the
-single-node experiment tests, and the active evidence check (result hashes and
-generated paper numbers). `make verify-historical` runs
+`make verify` runs `shell-check` for every tracked shell script,
+`hack/verify-active.sh`, `hack/demo.sh`, the naming, sensitive, link, and active
+docs guards, the local loopback smoke, the single-node experiment tests and
+environment runner self-tests, the observability and dashboard static tests,
+and the active evidence check (result hashes and generated paper numbers).
+`make verify-historical` runs
 `hack/verify-historical.sh` (full gofmt, root vet/race, provenance, version,
 evidence reproduction, historical docs, layout, action pins, rulesets, chart
 version, image pins, release helper tests, chart/kustomize/manifest/observability

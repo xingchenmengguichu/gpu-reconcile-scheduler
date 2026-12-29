@@ -3,7 +3,7 @@
 > **Historical record (2026-12-28):** release operations are frozen historical
 > records under [Project scope](../scope.md). This checklist retains the earlier
 > owner-gated release preparation as history; it is not a current requirement.
-
+>
 > Status: v0.0.7 published without registry push ｜ last updated: 2026-12-18.
 >
 > This page prepared G-07. The owner approved and the repository published

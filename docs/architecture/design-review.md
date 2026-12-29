@@ -1,6 +1,5 @@
 # Design review
 
-
 > **Historical record (2026-12-28):** current scope and status are defined by
 > [Project scope](../scope.md). This page is retained for history and is not an active claim.
 

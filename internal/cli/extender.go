@@ -125,11 +125,14 @@ func runExtender(args []string, stderr io.Writer) int {
 	marginValue := *margin
 	maxAgeValue := *maxAge
 	declaredMaxAgeMillisValue := *declaredMaxAgeMillis
-	requireFreshnessValue := *requireFreshness
 	allowNoMaxAgeValue := *allowNoMaxAge
 	requireSliceAccountingValue := *requireSliceAccounting
 	explicit := make(map[string]bool)
 	fs.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
+	if explicit["require-freshness"] && !*requireFreshness {
+		fmt.Fprintln(stderr, "-require-freshness=false is not supported on the active path")
+		return 2
+	}
 	topologyFileValue := *topologyFile
 	fragmentationWeightValue := *fragmentationWeight
 	topologyWeightValue := *topologyWeight
@@ -167,9 +170,6 @@ func runExtender(args []string, stderr io.Writer) int {
 		}
 		if !explicit["declared-max-age-millis"] {
 			declaredMaxAgeMillisValue = cfg.Reconcile.DeclaredMaxAgeMillis
-		}
-		if !explicit["require-freshness"] {
-			requireFreshnessValue = cfg.Reconcile.RequireFreshness
 		}
 		if !explicit["allow-no-max-age"] {
 			allowNoMaxAgeValue = cfg.Reconcile.AllowNoMaxAge
@@ -227,7 +227,6 @@ func runExtender(args []string, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "-allow-no-max-age is not accepted on the active path")
 		return 2
 	}
-	requireFreshnessValue = true
 	allowNoMaxAgeValue = false
 	if weightsSet {
 		if !finiteNonNegative(weights.Interference) || !finiteNonNegative(weights.Gap) || !finiteNonNegative(weights.Packing) {
@@ -271,7 +270,7 @@ func runExtender(args []string, stderr io.Writer) int {
 		MarginMiB:              marginValue,
 		MaxAge:                 maxAgeValue,
 		DeclaredMaxAgeMillis:   declaredMaxAgeMillisValue,
-		RequireFreshness:       requireFreshnessValue,
+		RequireFreshness:       true,
 		AllowNoMaxAge:          allowNoMaxAgeValue,
 		RequireSliceAccounting: requireSliceAccountingValue,
 		TLSCert:                *tlsCert,
