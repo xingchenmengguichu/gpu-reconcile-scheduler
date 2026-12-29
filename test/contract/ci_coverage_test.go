@@ -183,6 +183,7 @@ func TestMakefileCoversActiveAndSingleNodeChecks(t *testing.T) {
 		"bash experiments/single-node/env/test_preflight.sh",
 		"bash experiments/single-node/env/test_run_native_linux.sh",
 		"bash experiments/single-node/env/test_run_wsl_platform_limited.sh",
+		"$(GO) test ./test/observability ./test/dashboards",
 		"bash hack/verify-active-evidence.sh",
 	} {
 		if !strings.Contains(verifyActive, want) {
