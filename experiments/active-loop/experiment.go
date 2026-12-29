@@ -13,6 +13,10 @@ const (
 	scenarioEvidenceValidation = "evidence_validation"
 	scenarioTelemetryFreshness = "telemetry_freshness"
 	scenarioJournalRestart     = "journal_restart"
+	scenarioAdmissionOutage    = "admission_outage_fail_closed"
+	scenarioLeaseFeedOutage    = "lease_feed_outage_fail_closed"
+	scenarioLeaseOverlay       = "lease_overlay_self_exclusion"
+	scenarioLeaseagentEvidence = "leaseagent_terminal_evidence"
 
 	armTimerOnly     = "timer_only"
 	armEvidenceGated = "evidence_gated"
@@ -42,6 +46,10 @@ func scenarioRunners() []scenarioRunner {
 		{Name: scenarioEvidenceValidation, Run: runEvidenceValidationScenario},
 		{Name: scenarioTelemetryFreshness, Run: runTelemetryFreshnessScenario},
 		{Name: scenarioJournalRestart, Run: runJournalRestartScenario},
+		{Name: scenarioAdmissionOutage, Run: runAdmissionOutageScenario},
+		{Name: scenarioLeaseFeedOutage, Run: runLeaseFeedOutageScenario},
+		{Name: scenarioLeaseOverlay, Run: runLeaseOverlayScenario},
+		{Name: scenarioLeaseagentEvidence, Run: runLeaseagentEvidenceScenario},
 	}
 }
 

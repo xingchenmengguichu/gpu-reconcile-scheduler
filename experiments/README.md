@@ -24,7 +24,7 @@ and the matching page under `evidence/`.
 | `reference-scenario` | Small simulator demo tied to `make demo`; not a matrix. | Pinned demo output, not a dataset. |
 | `owner-gated` | Harness/protocol exists but execution needs an approved environment. | Not run in this repository. |
 | `active` | The single-node thesis protocol and harness. | Required CI runs the harness unit tests; raw outputs are recorded after a workstation run. |
-| `active-functional` | Deterministic synthetic closed-loop experiment over production admission, lease, and journal code. | Required CI runs the package test; the test replays and verifies the checked-in CSV and summary. |
+| `active-functional` | Deterministic synthetic closed-loop experiment over production admission, lease, journal, extender, and leaseagent code. | Required CI runs the package test; the test replays and verifies the checked-in CSV and summary. |
 
 New deterministic experiment directories must contain frozen CSV output(s),
 byte-identical repeat output(s), and clean `artifactmeta/v1` sidecars. Older

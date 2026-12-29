@@ -40,8 +40,10 @@ const (
 
 	ownerCallerName     = "owner"
 	observerCallerName  = "observer"
+	readerCallerName    = "reader"
 	ownerCallerToken    = "owner-token"
 	observerCallerToken = "observer-token"
+	readerCallerToken   = "reader-token"
 )
 
 type fakeClock struct {
@@ -68,6 +70,7 @@ func (clock *fakeClock) Set(nowMillis int64) {
 type deterministicCardSource struct {
 	mutex                sync.Mutex
 	measuredOffsetMillis int64
+	unavailable          bool
 }
 
 func newDeterministicCardSource() *deterministicCardSource {
@@ -80,23 +83,35 @@ func (source *deterministicCardSource) SetMeasuredOffset(offsetMillis int64) {
 	source.measuredOffsetMillis = offsetMillis
 }
 
+func (source *deterministicCardSource) SetUnavailable(unavailable bool) {
+	source.mutex.Lock()
+	defer source.mutex.Unlock()
+	source.unavailable = unavailable
+}
+
 func (source *deterministicCardSource) Cards(nowMillis int64) ([]model.Card, error) {
 	source.mutex.Lock()
 	offset := source.measuredOffsetMillis
+	unavailable := source.unavailable
 	source.mutex.Unlock()
+	if unavailable {
+		return nil, fmt.Errorf("card source unavailable")
+	}
 	return []model.Card{{
-		ID:                 cardID,
-		Node:               nodeID,
-		Form:               model.FormTimeSlice,
-		SliceCount:         cardSliceCount,
-		UsedSlices:         0,
-		MeasuredUsedSlices: 0,
-		MeasuredSliceKnown: true,
-		MemoryMiB:          cardMemoryMiB,
-		DeclaredFreeMiB:    cardMemoryMiB,
-		MeasuredFreeMiB:    cardMeasuredFreeMiB,
-		MeasuredUsedMiB:    cardMeasuredUsedMiB,
-		MeasuredAtMillis:   nowMillis + offset,
+		ID:                      cardID,
+		Node:                    nodeID,
+		Form:                    model.FormTimeSlice,
+		SliceCount:              cardSliceCount,
+		UsedSlices:              0,
+		MeasuredUsedSlices:      0,
+		MeasuredSliceKnown:      true,
+		MemoryMiB:               cardMemoryMiB,
+		DeclaredFreeMiB:         cardMemoryMiB,
+		DeclaredKnown:           true,
+		DeclaredSampledAtMillis: nowMillis,
+		MeasuredFreeMiB:         cardMeasuredFreeMiB,
+		MeasuredUsedMiB:         cardMeasuredUsedMiB,
+		MeasuredAtMillis:        nowMillis + offset,
 	}}, nil
 }
 
@@ -199,6 +214,7 @@ func deterministicCallers() []admission.Caller {
 	return []admission.Caller{
 		{Name: ownerCallerName, Token: ownerCallerToken},
 		{Name: observerCallerName, Token: observerCallerToken, EvidenceObserver: true},
+		{Name: readerCallerName, Token: readerCallerToken, ReadOnly: true},
 	}
 }
 
@@ -287,11 +303,15 @@ type closedLoopLease struct {
 }
 
 func reservePendingLease(environment *admissionEnvironment, podID, requestPrefix string) (closedLoopLease, error) {
+	return reservePendingLeaseWithRequest(environment, podID, podSliceCount, podMemoryMiB, requestPrefix)
+}
+
+func reservePendingLeaseWithRequest(environment *admissionEnvironment, podID string, slices int, memoryMiB int64, requestPrefix string) (closedLoopLease, error) {
 	response, err := sendAdmissionRequest(environment.mux, http.MethodPost, "/reserve", admission.AdmitRequest{
 		Pod: protocol.Pod{
 			ID:        podID,
-			Slices:    podSliceCount,
-			MemoryMiB: podMemoryMiB,
+			Slices:    slices,
+			MemoryMiB: memoryMiB,
 		},
 		CardID:    cardID,
 		Node:      nodeID,
@@ -363,7 +383,11 @@ func activatePendingLease(environment *admissionEnvironment, leaseID, requestPre
 // deterministic stand-in for the kube-scheduler and lease-gate controller, not
 // a real scheduler or kubelet observation.
 func bindAndActivateLease(environment *admissionEnvironment, podID, podUID, requestPrefix string) (closedLoopLease, error) {
-	reserved, err := reservePendingLease(environment, podID, requestPrefix)
+	return bindAndActivateLeaseWithRequest(environment, podID, podUID, podSliceCount, podMemoryMiB, requestPrefix)
+}
+
+func bindAndActivateLeaseWithRequest(environment *admissionEnvironment, podID, podUID string, slices int, memoryMiB int64, requestPrefix string) (closedLoopLease, error) {
+	reserved, err := reservePendingLeaseWithRequest(environment, podID, slices, memoryMiB, requestPrefix)
 	if err != nil {
 		return closedLoopLease{}, err
 	}
@@ -398,14 +422,20 @@ func requestComplete(mux *http.ServeMux, leaseID, requestID string, evidence *le
 }
 
 func completeEvidence(leaseID, podUID string, observedAtMillis int64) lease.TerminalEvidence {
+	return completeEvidenceAt(leaseID, podUID, observedAtMillis, observedAtMillis)
+}
+
+func completeEvidenceAt(leaseID, podUID string, podGoneAtMillis, deviceReleasedAtMillis int64) lease.TerminalEvidence {
 	return lease.TerminalEvidence{
-		PodGone:          true,
-		DeviceReleased:   true,
-		ObservedAtMillis: observedAtMillis,
-		LeaseID:          leaseID,
-		PodUID:           podUID,
-		CardID:           cardID,
-		Node:             nodeID,
+		PodGone:                true,
+		DeviceReleased:         true,
+		ObservedAtMillis:       deviceReleasedAtMillis,
+		PodGoneAtMillis:        podGoneAtMillis,
+		DeviceReleasedAtMillis: deviceReleasedAtMillis,
+		LeaseID:                leaseID,
+		PodUID:                 podUID,
+		CardID:                 cardID,
+		Node:                   nodeID,
 	}
 }
 
@@ -455,13 +485,15 @@ func (observer *syntheticObserver) Evidence(leaseID, podUID string) (lease.Termi
 		observedAtMillis = observer.deviceSource.observedAtMillis
 	}
 	return lease.TerminalEvidence{
-		PodGone:          true,
-		DeviceReleased:   true,
-		ObservedAtMillis: observedAtMillis,
-		LeaseID:          leaseID,
-		PodUID:           podUID,
-		CardID:           cardID,
-		Node:             nodeID,
+		PodGone:                true,
+		DeviceReleased:         true,
+		ObservedAtMillis:       observedAtMillis,
+		PodGoneAtMillis:        observer.podState.observedAtMillis,
+		DeviceReleasedAtMillis: observer.deviceSource.observedAtMillis,
+		LeaseID:                leaseID,
+		PodUID:                 podUID,
+		CardID:                 cardID,
+		Node:                   nodeID,
 	}, true
 }
 
