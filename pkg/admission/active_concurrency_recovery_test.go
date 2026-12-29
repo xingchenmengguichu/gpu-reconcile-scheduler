@@ -598,7 +598,6 @@ func TestActiveLoopbackRecoveryBackupRestoreAndEvidence(t *testing.T) {
 	// Simulate a crash: stop serving without any graceful lease cleanup, then
 	// back up the journal and restore it to a fresh path before reopening.
 	stopActiveLoopback(server, client)
-	server, client = nil, nil
 
 	backupDirectory := filepath.Join(directory, "backup")
 	manifest, err := CreateBackup(BackupOptions{
@@ -717,7 +716,6 @@ func TestActiveLoopbackRecoveryBackupRestoreAndEvidence(t *testing.T) {
 	}
 
 	stopActiveLoopback(recoveredServer, recoveredClient)
-	recoveredServer, recoveredClient = nil, nil
 
 	// A second restart keeps the terminal evidence and returns capacity once.
 	reopenedStore, err := lease.OpenActiveStore(restoredJournal)

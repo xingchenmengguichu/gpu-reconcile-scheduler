@@ -137,7 +137,7 @@ sleep 60
 
 // runSmokeScript drives the full smoke script with fake docker, curl, and
 // python commands. The fake docker returns alertSinkLog for alert-sink logs.
-func runSmokeScript(t *testing.T, alertSinkLog string) (string, error, string) {
+func runSmokeScript(t *testing.T, alertSinkLog string) (string, string, error) {
 	t.Helper()
 	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" {
 		t.Skip("observability-smoke.sh behavior test uses POSIX shell fakes")
@@ -217,11 +217,11 @@ exit 0
 	if readErr != nil && !errors.Is(readErr, os.ErrNotExist) {
 		t.Fatalf("read docker log: %v", readErr)
 	}
-	return string(output), runErr, string(dockerCalls)
+	return string(output), string(dockerCalls), runErr
 }
 
 func TestSmokeScriptVerifiesExtenderDownAlertReachesSink(t *testing.T) {
-	output, err, dockerCalls := runSmokeScript(t, "alert received: ObservabilitySmoke (firing)\nalert received: ExtenderDown (firing)")
+	output, dockerCalls, err := runSmokeScript(t, "alert received: ObservabilitySmoke (firing)\nalert received: ExtenderDown (firing)")
 	if err != nil {
 		t.Fatalf("observability-smoke.sh failed: %v\n%s", err, output)
 	}
@@ -246,7 +246,7 @@ func TestSmokeScriptVerifiesExtenderDownAlertReachesSink(t *testing.T) {
 }
 
 func TestSmokeScriptFailsWhenExtenderDownNotDeliveredAndStillCleansUp(t *testing.T) {
-	output, err, dockerCalls := runSmokeScript(t, "alert received: ObservabilitySmoke (firing)")
+	output, dockerCalls, err := runSmokeScript(t, "alert received: ObservabilitySmoke (firing)")
 	if err == nil {
 		t.Fatalf("observability-smoke.sh exited 0 without ExtenderDown delivery:\n%s", output)
 	}
