@@ -108,7 +108,9 @@ grid, and records `mode: "lease-only"`, `claim_grade: false`, and
 `evidence_scope: "platform-limited-wsl2"` (or the matching non-native class).
 Such output belongs under `experiments/single-node/platform-limited/`, is not
 active evidence, must not be placed under `results/`, must not be added to
-`manifest_pins`, and must not supply active paper numbers.
+`manifest_pins`, and must not supply active paper numbers. A 2026-12-29 WSL2
+run recorded functional k3s smoke and lease-only checks there with
+`claim_grade: false`; it does not change the claim-grade boundary.
 
 The first collect run (2026-12-28, RTX 4060 Laptop, Windows/WDDM) found no
 actual allocation failures: declared-only admitted 12 measured-shortfall

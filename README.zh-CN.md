@@ -9,13 +9,15 @@
 
 [English](README.md)
 
-> **当前范围（2026-12-28）：** 论文核心只有“绑定前实测门 + 带证据的终态租约”，
+> **当前范围（2026-12-29）：** 论文核心只有“绑定前实测门 + 带证据的终态租约”，
 > 范围限定在单节点单 GPU。active CLI 路径强制使用新鲜实测遥测，且活跃租约只有在
 > Pod 消失与设备释放证据齐备后才进入终态；活跃租约不会被定时回收。后面描述的公平性、
 > 预约、控制面、DRA 和发布能力均为冻结历史记录，不属于当前主张。当前契约见
 > [形式化契约](docs/architecture/formal-contract.md) 的 C1-C3 与 [项目范围](docs/scope.md)。
 > claim-grade 单节点失败实验尚未运行：首次 collect 在 Windows/WDDM 上是平台性负结果，
 > 页写入 canary 在 Windows/WDDM 与 WSL2 上同样失败，真实显存不足导致启动失败尚未被证实。
+> 一次 WSL2 平台受限功能验证跑通了 k3s smoke 与 lease-only 流程，结果归档在
+> `experiments/single-node/platform-limited/`；它只验证管线，不代表防 OOM 实证。
 
 Kubernetes 按声明请求调度 GPU。卡上可能已有请求看不见的显存和算力占用。声明能过的 Pod，启动时仍可能失败；敏感任务可能落在吵闹邻居旁边；容量可能被一条没有终态的占用记录占着。
 

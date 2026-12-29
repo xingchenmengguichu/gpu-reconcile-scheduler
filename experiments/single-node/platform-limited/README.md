@@ -53,3 +53,42 @@ rejects lease-only and platform-limited metadata instead of rendering it.
 
 No gate grid artifacts (`cluster_gate_trials.csv`, `cluster_gate_summary.json`)
 are written by the lease command.
+
+## Recorded WSL2 functional run (2026-12-29)
+
+Run directory: `wsl2-20261229/` (with `manifest.json` and `SHA256SUMS`).
+Environment: WSL2 Ubuntu, kernel `6.6.87.2-microsoft-standard-WSL2`,
+RTX 4060 Laptop GPU, driver 566.24, k3s `v1.37.4+k3s1`, NVIDIA runtime 1.20.3.
+Source commit recorded in `manifest.json`: `faff02c8cd8305f417fda7af3151fe27425d49f1`.
+
+The runner passed all three platform-limited stages:
+
+1. read-only preflight (WDDM warning only);
+2. k3s GPU smoke: four concurrent time-sliced GPU Pods on the same physical
+   GPU, collector push, extender gate outcomes, and the named owner/observer
+   admission lifecycle (owner self-attest 403, observer release 200);
+3. lease-only: 10 paired trials (5 `timer_only`, 5 `evidence_gated`).
+
+Lease summary from `lease/lease_summary.json`:
+
+| Criterion | Observed |
+|---|---|
+| `timer_only_reuses_capacity_before_device_release` | 5/5 premature reuse and premature release |
+| `evidence_gated_has_no_premature_reuse_or_release` | 0/5 premature reuse or release |
+| `evidence_gated_blocks_missing_and_partial_evidence` | 5/5 missing and 5/5 partial blocked |
+| `capacity_returned_uniquely_after_release` | 10/10 trials |
+| `evidence_release_waits_for_pod_and_device` | 5/5 evidence trials |
+| `timer_release_precedes_device_release` | 5/5 timer trials |
+| `probe_occurs_while_device_is_held` | 10/10 trials |
+
+This is a platform-limited functional check only: `claim_grade=false`,
+`evidence_scope=platform-limited-wsl2`, `oom_prevention_claimed=false`,
+`active_results_allowed=false`, and `paper_evidence_allowed=false`. WSL2 uses
+the Windows WDDM driver and still overcommits memory (the 2026-12-28 touch
+probe failed platform validity), so this run does not support an
+out-of-memory prevention claim and is not active evidence or paper input.
+Verify the archived files with:
+
+```bash
+(cd experiments/single-node/platform-limited/wsl2-20261229 && sha256sum -c SHA256SUMS)
+```

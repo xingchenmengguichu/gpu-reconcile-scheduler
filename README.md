@@ -9,7 +9,7 @@
 
 [中文](README.zh-CN.md)
 
-> **Active scope (2026-12-28):** the thesis core is the binding-time measured
+> **Active scope (2026-12-29):** the thesis core is the binding-time measured
 > gate plus the evidence-gated terminal lease, scoped to one node with one
 > GPU. The active CLI paths enforce fresh measured telemetry and release an
 > active lease only after Pod-gone and device-release evidence; active leases
@@ -20,7 +20,10 @@
 > [Project scope](docs/scope.md). The claim-grade single-node failure
 > experiment has not run: the first collect on Windows/WDDM and the page-touch
 > canaries on Windows/WDDM and WSL2 were negative platform results, so
-> prevention of a real out-of-memory failure remains unshown.
+> prevention of a real out-of-memory failure remains unshown. A platform-limited
+> WSL2 functional run of the k3s smoke and lease-only flow passed and is
+> archived under `experiments/single-node/platform-limited/`; it validates
+> plumbing only and is not OOM evidence.
 
 Kubernetes schedules a GPU from a declared request. The card may already hold memory and compute that the request never sees. A pod that passes the declared check can still fail at startup; a sensitive job can land beside a noisy neighbor; capacity can sit in an occupancy record with no terminal state.
 

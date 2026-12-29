@@ -373,8 +373,10 @@ the active single-node deployment claim.
   succeeded in that test. Page-touch probes on Windows WDDM and WSL2 also
   overcommitted without an actual failure. A WSL2 lease-only path is
   platform-limited functional validation (`claim_grade=false`), not OOM
-  evidence; the claim-grade cluster phase is unrun. This limits the claim to
-  enforcing the measured-memory rule on these hosts; see
+  evidence; a 2026-12-29 WSL2 run of the k3s smoke and lease-only checks is
+  archived under `experiments/single-node/platform-limited/` as non-active
+  functional evidence. The claim-grade cluster phase is unrun. This limits the
+  claim to enforcing the measured-memory rule on these hosts; see
   [`experiments/single-node/RESULTS.md`](../../experiments/single-node/RESULTS.md).
 - **Formal verification:** the properties above are proof sketches plus
   deterministic tests and evidence; no Coq, Lean, or TLA+ machine-checked proof
