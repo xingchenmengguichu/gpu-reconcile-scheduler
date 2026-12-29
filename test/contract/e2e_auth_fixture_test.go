@@ -57,8 +57,8 @@ func TestK3sAdmissionFixtureUsesNamedCallers(t *testing.T) {
 	if strings.Contains(script, "date +%s%3N") {
 		t.Error("experiments/k3s-gpu-smoke/run.sh uses the portable date N format incorrectly, which can emit nanoseconds instead of milliseconds")
 	}
-	if !strings.Contains(script, "date +%s) * 1000") {
-		t.Error("experiments/k3s-gpu-smoke/run.sh should derive epoch milliseconds from whole seconds")
+	if !strings.Contains(script, "date +%s%N) / 1000000") {
+		t.Error("experiments/k3s-gpu-smoke/run.sh should derive epoch milliseconds from nanoseconds")
 	}
 }
 
