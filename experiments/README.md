@@ -7,7 +7,8 @@ and the matching page under `evidence/`.
 
 > **Active scope (2026-12-28):** only `single-node/` is active thesis evidence.
 > All other experiments are frozen historical records; see
-> [`docs/scope.md`](../docs/scope.md). Required CI runs only the single-node
+> [`docs/scope.md`](../docs/scope.md). Required CI runs the active package tests
+> (including `active-contract-model` and `active-loop`) and the single-node
 > harness tests; the historical experiment byte-reproduction and provenance
 > status/navigation locks run in the non-required historical job.
 
@@ -23,17 +24,21 @@ and the matching page under `evidence/`.
 | `reference-scenario` | Small simulator demo tied to `make demo`; not a matrix. | Pinned demo output, not a dataset. |
 | `owner-gated` | Harness/protocol exists but execution needs an approved environment. | Not run in this repository. |
 | `active` | The single-node thesis protocol and harness. | Required CI runs the harness unit tests; raw outputs are recorded after a workstation run. |
+| `active-functional` | Deterministic synthetic closed-loop experiment over production admission, lease, and journal code. | Required CI runs the package test; the test replays and verifies the checked-in CSV and summary. |
 
 New deterministic experiment directories must contain frozen CSV output(s),
 byte-identical repeat output(s), and clean `artifactmeta/v1` sidecars. Older
 frozen artifacts are not retroactively annotated; their missing or historical
-sidecars are classified explicitly by `test/provenance`.
+sidecars are classified explicitly by `test/provenance`. `active-loop/` is a
+synthetic functional experiment whose outputs sit beside its runner and are
+verified byte-for-byte by its package test; it is not a claim-grade dataset.
 
 ## Inventory
 
 | Experiment | Runner / command | Frozen outputs | Reproduce script | Evidence | Class |
 |---|---|---|---|---|---|
 | [active-contract-model](active-contract-model/README.md) | `go run ./experiments/active-contract-model --output <dir>` | CSV + repeat | pre-registered active check | [README](active-contract-model/README.md) | active |
+| [active-loop](active-loop/README.md) | `go run ./experiments/active-loop` | CSV + summary | `go test ./experiments/active-loop` | [README](active-loop/README.md) | active-functional |
 | [admission-load](admission-load/README.md) | `go run ./experiments/admission-load` | two timing runs | excluded | [admission-load.md](../evidence/admission-load.md) | timing |
 | [admission-restart](admission-restart/README.md) | `go run ./experiments/admission-restart` | two timing runs | excluded | [admission-restart.md](../evidence/admission-restart.md) | timing |
 | [binding-freshness](binding-freshness/README.md) | `go run ./experiments/binding-freshness` | CSV + repeat | yes | [binding-freshness.md](../evidence/binding-freshness.md) | byte-repro |
