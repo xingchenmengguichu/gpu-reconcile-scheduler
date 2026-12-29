@@ -54,6 +54,12 @@ func TestK3sAdmissionFixtureUsesNamedCallers(t *testing.T) {
 	if strings.Contains(script, `allocatable['nvidia.com/gpu']`) {
 		t.Error("experiments/k3s-gpu-smoke/run.sh uses the bracket JSONPath that returns empty on newer kubelet output")
 	}
+	if strings.Contains(script, "date +%s%3N") {
+		t.Error("experiments/k3s-gpu-smoke/run.sh uses the portable date N format incorrectly, which can emit nanoseconds instead of milliseconds")
+	}
+	if !strings.Contains(script, "date +%s) * 1000") {
+		t.Error("experiments/k3s-gpu-smoke/run.sh should derive epoch milliseconds from whole seconds")
+	}
 }
 
 // TestCombinedDRAFixtureUsesAuthenticatedAdmission pins the active admission

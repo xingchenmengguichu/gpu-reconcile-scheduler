@@ -423,7 +423,7 @@ EOF
   kubectl -n "$NAMESPACE" create secret generic admission-auth \
     --from-file=callers.json="$tmp/admission-callers.json" \
     --dry-run=client -o yaml | kubectl apply -f - >/dev/null
-  admission_now_ms="$(date +%s%3N)"
+  admission_now_ms="$(( $(date +%s) * 1000 ))"
   sed -E -e "s|smoke-node|$NODE_NAME|g" \
     -e "s|(\"sampled_at_millis\": )[0-9]+|\1$admission_now_ms|g" \
     experiments/k3s-gpu-smoke/data/snapshot.json >"$tmp/admission-snapshot.json"
@@ -458,7 +458,7 @@ EOF
   if ! printf '%s' "$admit_response" | grep -Fq '"memory_mib":1024'; then
     fail "POST /admit did not return the 1024 MiB lease"
   fi
-  complete_now_ms="$(date +%s%3N)"
+  complete_now_ms="$(( $(date +%s) * 1000 ))"
   terminal_evidence="{\"pod_gone\":true,\"device_released\":true,\"observed_at_millis\":$complete_now_ms,\"lease_id\":\"lease-1\",\"pod_uid\":\"admission-smoke-pod-uid\",\"card_id\":\"$NODE_NAME/card-0\",\"node\":\"$NODE_NAME\"}"
   owner_self_attest="{\"lease_id\":\"lease-1\",\"request_id\":\"admission-smoke-owner-self-attest\",\"terminal_evidence\":$terminal_evidence}"
   owner_attest_status="$(curl -sS -o "$tmp/admission-owner-self-attest.json" -w '%{http_code}' -H "Authorization: Bearer $admission_owner_token" -H 'Content-Type: application/json' -d "$owner_self_attest" "http://127.0.0.1:$PF_PORT/complete")"
