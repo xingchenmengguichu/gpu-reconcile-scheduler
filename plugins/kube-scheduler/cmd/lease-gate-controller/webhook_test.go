@@ -2,11 +2,24 @@ package main
 
 import (
 	"bytes"
+	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/json"
+	"encoding/pem"
+	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	admissionv1 "k8s.io/api/admission/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -274,4 +287,161 @@ func TestWebhookEmptyObjectIsDenied(t *testing.T) {
 	if response.Response == nil || response.Response.Allowed {
 		t.Fatalf("response = %+v, want denied", response.Response)
 	}
+}
+
+func TestWebhookDecodeRejectsDuplicateKeysAndUnknownFields(t *testing.T) {
+	podObject := `{"metadata":{"name":"pod"},"spec":{"containers":[{"name":"gpu","resources":{"requests":{"nvidia.com/gpu":"1"}}}]}}`
+	validRequest := `"request":{"uid":"review-uid-1","kind":{"version":"v1","kind":"Pod"},"resource":{"version":"v1","resource":"pods"},"operation":"CREATE","object":` + podObject + `}`
+	cases := []struct {
+		name string
+		body string
+	}{
+		{
+			name: "duplicate top-level key",
+			body: `{"apiVersion":"admission.k8s.io/v1","kind":"AdmissionReview","kind":"AdmissionReview",` + validRequest + `}`,
+		},
+		{
+			name: "unknown top-level field",
+			body: `{"apiVersion":"admission.k8s.io/v1","kind":"AdmissionReview","unexpected":true,` + validRequest + `}`,
+		},
+		{
+			name: "duplicate request key",
+			body: `{"apiVersion":"admission.k8s.io/v1","kind":"AdmissionReview","request":{"uid":"review-uid-1","uid":"review-uid-2"}}`,
+		},
+		{
+			name: "unknown request field",
+			body: `{"apiVersion":"admission.k8s.io/v1","kind":"AdmissionReview","request":{"uid":"review-uid-1","unexpected":true}}`,
+		},
+		{
+			name: "duplicate key inside pod object",
+			body: `{"apiVersion":"admission.k8s.io/v1","kind":"AdmissionReview","request":{"uid":"review-uid-1","kind":{"version":"v1","kind":"Pod"},"resource":{"version":"v1","resource":"pods"},"operation":"CREATE","object":{"metadata":{"name":"pod","name":"pod2"}}}}`,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/mutate", strings.NewReader(tc.body))
+			rec := httptest.NewRecorder()
+			newWebhookMux().ServeHTTP(rec, req)
+			if rec.Code != http.StatusBadRequest {
+				t.Fatalf("status = %d, body = %s, want 400", rec.Code, rec.Body.String())
+			}
+		})
+	}
+
+	t.Run("unknown pod field is denied", func(t *testing.T) {
+		body := `{"apiVersion":"admission.k8s.io/v1","kind":"AdmissionReview","request":{"uid":"review-uid-1","kind":{"version":"v1","kind":"Pod"},"resource":{"version":"v1","resource":"pods"},"operation":"CREATE","object":{"metadata":{"name":"pod"},"unexpected":true}}}`
+		req := httptest.NewRequest(http.MethodPost, "/mutate", strings.NewReader(body))
+		rec := httptest.NewRecorder()
+		newWebhookMux().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d, body = %s, want 200 admission denial", rec.Code, rec.Body.String())
+		}
+		var response admissionv1.AdmissionReview
+		if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil {
+			t.Fatal(err)
+		}
+		if response.Response == nil || response.Response.Allowed {
+			t.Fatalf("response = %+v, want denied", response.Response)
+		}
+	})
+}
+
+func TestServeWebhookTLSIntegrationCallsMutate(t *testing.T) {
+	certFile, keyFile, certificatePEM := writeWebhookTLSFiles(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	addr, errCh, err := startWebhook(ctx, "127.0.0.1:0", certFile, keyFile)
+	if err != nil {
+		t.Fatalf("startWebhook: %v", err)
+	}
+	review := podAdmissionReview(t, admissionv1.Create, webhookPod(gpuContainer()))
+	payload, err := json.Marshal(review)
+	if err != nil {
+		t.Fatal(err)
+	}
+	roots := x509.NewCertPool()
+	if !roots.AppendCertsFromPEM(certificatePEM) {
+		t.Fatal("failed to append temporary certificate")
+	}
+	client := &http.Client{
+		Timeout: 5 * time.Second,
+		Transport: &http.Transport{
+			TLSClientConfig: &tls.Config{RootCAs: roots, MinVersion: tls.VersionTLS12},
+		},
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, "https://"+addr.String()+"/mutate", bytes.NewReader(payload))
+	if err != nil {
+		t.Fatal(err)
+	}
+	request.Header.Set("Content-Type", "application/json")
+	response, err := client.Do(request)
+	if err != nil {
+		t.Fatalf("HTTPS /mutate: %v", err)
+	}
+	defer response.Body.Close()
+	if response.StatusCode != http.StatusOK {
+		t.Fatalf("HTTPS /mutate status = %d", response.StatusCode)
+	}
+	var decoded admissionv1.AdmissionReview
+	if err := json.NewDecoder(response.Body).Decode(&decoded); err != nil {
+		t.Fatalf("decode /mutate response: %v", err)
+	}
+	if decoded.Response == nil || !decoded.Response.Allowed ||
+		len(decoded.Response.Patch) == 0 || decoded.Response.PatchType == nil ||
+		*decoded.Response.PatchType != admissionv1.PatchTypeJSONPatch {
+		t.Fatalf("decoded /mutate response = %+v, want allowed JSON patch", decoded.Response)
+	}
+	if string(decoded.Response.UID) != "review-uid-1" {
+		t.Fatalf("response UID = %q, want review-uid-1", decoded.Response.UID)
+	}
+	cancel()
+	select {
+	case err := <-errCh:
+		if err != nil {
+			t.Fatalf("serveWebhook shutdown: %v", err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("serveWebhook did not stop after context cancellation")
+	}
+}
+
+func writeWebhookTLSFiles(t *testing.T) (string, string, []byte) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	template := x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "webhook-test"},
+		NotBefore:             now.Add(-time.Hour),
+		NotAfter:              now.Add(time.Hour),
+		KeyUsage:              x509.KeyUsageDigitalSignature | x509.KeyUsageCertSign,
+		ExtKeyUsage:           []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		BasicConstraintsValid: true,
+		IsCA:                  true,
+		IPAddresses:           []net.IP{net.ParseIP("127.0.0.1")},
+		DNSNames:              []string{"localhost"},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, &template, &template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	keyDER, err := x509.MarshalECPrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	certificatePEM := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+	keyPEM := pem.EncodeToMemory(&pem.Block{Type: "EC PRIVATE KEY", Bytes: keyDER})
+	dir := t.TempDir()
+	certFile := filepath.Join(dir, "tls.crt")
+	keyFile := filepath.Join(dir, "tls.key")
+	if err := os.WriteFile(certFile, certificatePEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyFile, keyPEM, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return certFile, keyFile, certificatePEM
 }

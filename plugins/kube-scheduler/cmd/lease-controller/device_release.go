@@ -11,6 +11,60 @@ import (
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/telemetry"
 )
 
+// deviceReleaseSample is one card's independently observed release state from
+// a single snapshot load.
+type deviceReleaseSample struct {
+	CardID           string
+	Node             string
+	ObservedAtMillis int64
+	Released         bool
+}
+
+// deviceReleaseSnapshot is the loaded view for one reconcile pass. The snapshot
+// file is read once by the probe and every lease is evaluated against this
+// immutable view.
+type deviceReleaseSnapshot struct {
+	samples map[string]deviceReleaseSample
+}
+
+func newDeviceReleaseSnapshot() deviceReleaseSnapshot {
+	return deviceReleaseSnapshot{samples: make(map[string]deviceReleaseSample)}
+}
+
+func (s *deviceReleaseSnapshot) add(sample deviceReleaseSample) {
+	if s == nil || sample.CardID == "" {
+		return
+	}
+	if s.samples == nil {
+		s.samples = make(map[string]deviceReleaseSample)
+	}
+	s.samples[sample.CardID] = sample
+}
+
+func (s deviceReleaseSnapshot) sampleFor(cardID, node string) (deviceReleaseSample, error) {
+	cardID = strings.TrimSpace(cardID)
+	if cardID == "" {
+		return deviceReleaseSample{}, errors.New("device-release: lease has no card identity")
+	}
+	sample, ok := s.samples[cardID]
+	if !ok {
+		return deviceReleaseSample{}, fmt.Errorf("device-release snapshot: card %q not found", cardID)
+	}
+	if node != "" && sample.Node != node {
+		return deviceReleaseSample{}, fmt.Errorf(
+			"device-release snapshot: card %q belongs to node %q, lease expects %q",
+			cardID, sample.Node, node,
+		)
+	}
+	return sample, nil
+}
+
+// deviceReleaseProbe loads one independent device-release snapshot for a
+// reconcile pass. Observers must not infer release from Pod lifecycle state.
+type deviceReleaseProbe interface {
+	Load(nowMillis int64) (deviceReleaseSnapshot, error)
+}
+
 // telemetrySnapshotDeviceReleaseSource is the minimal production-configurable
 // device-release source. It reads fresh telemetry snapshots and confirms
 // release only when the lease card's measured occupancy is at or below the
@@ -36,61 +90,62 @@ func (s telemetrySnapshotDeviceReleaseSource) Validate() error {
 	return nil
 }
 
-// ObserveDeviceRelease checks the fresh snapshot for the lease's card and
-// node. Missing, stale, mismatched, or above-baseline samples are reported as
-// not released rather than synthesized.
-func (s telemetrySnapshotDeviceReleaseSource) ObserveDeviceRelease(record model.Lease) (leaseagent.DeviceReleaseObservation, error) {
+// Load reads the snapshot once and returns the per-card release observations
+// for this pass. Missing, stale, future, mismatched, or above-baseline samples
+// are marked not released rather than synthesized.
+func (s telemetrySnapshotDeviceReleaseSource) Load(nowMillis int64) (deviceReleaseSnapshot, error) {
 	if err := s.Validate(); err != nil {
-		return leaseagent.DeviceReleaseObservation{}, err
+		return deviceReleaseSnapshot{}, err
 	}
+	if nowMillis < 0 {
+		return deviceReleaseSnapshot{}, errors.New("device-release: nowMillis must be >= 0")
+	}
+	cards, snapshot, err := telemetry.Load(s.Path, nowMillis, s.MaxAgeMillis)
+	if err != nil {
+		return deviceReleaseSnapshot{}, fmt.Errorf("device-release snapshot: %w", err)
+	}
+	view := newDeviceReleaseSnapshot()
+	for _, card := range cards {
+		observedAtMillis := card.MeasuredAtMillis
+		if observedAtMillis <= 0 {
+			observedAtMillis = snapshot.SampledAtMillis
+		}
+		fresh := !card.Stale && observedAtMillis > 0 &&
+			observedAtMillis <= nowMillis && nowMillis-observedAtMillis <= s.MaxAgeMillis
+		released := fresh &&
+			card.MeasuredUsedMiB <= s.BaselineUsedMiB &&
+			(!card.MeasuredSliceKnown || card.MeasuredUsedSlices <= s.BaselineUsedSlices)
+		view.add(deviceReleaseSample{
+			CardID:           card.ID,
+			Node:             card.Node,
+			ObservedAtMillis: observedAtMillis,
+			Released:         released,
+		})
+	}
+	return view, nil
+}
+
+// ObserveDeviceRelease checks the fresh snapshot for the lease's card and
+// node. It remains available for the single-lease source contract; the
+// observer itself calls Load once per reconcile pass.
+func (s telemetrySnapshotDeviceReleaseSource) ObserveDeviceRelease(record model.Lease) (leaseagent.DeviceReleaseObservation, error) {
 	nowMillis := time.Now().UnixMilli()
 	if s.Now != nil {
 		nowMillis = s.Now()
 	}
-	cards, snapshot, err := telemetry.Load(s.Path, nowMillis, s.MaxAgeMillis)
+	view, err := s.Load(nowMillis)
 	if err != nil {
-		return leaseagent.DeviceReleaseObservation{}, fmt.Errorf("device-release snapshot: %w", err)
+		return leaseagent.DeviceReleaseObservation{}, err
 	}
-	cardID := strings.TrimSpace(record.Placement.CardID)
-	if cardID == "" {
-		return leaseagent.DeviceReleaseObservation{}, errors.New("device-release: lease has no card identity")
+	sample, err := view.sampleFor(record.Placement.CardID, record.Placement.Node)
+	if err != nil {
+		return leaseagent.DeviceReleaseObservation{}, err
 	}
-	var matched *model.Card
-	for index := range cards {
-		card := &cards[index]
-		if card.ID != cardID {
-			continue
-		}
-		if record.Placement.Node != "" && card.Node != record.Placement.Node {
-			return leaseagent.DeviceReleaseObservation{}, fmt.Errorf(
-				"device-release snapshot: card %q belongs to node %q, lease expects %q",
-				cardID, card.Node, record.Placement.Node,
-			)
-		}
-		matched = card
-		break
-	}
-	if matched == nil {
-		return leaseagent.DeviceReleaseObservation{}, fmt.Errorf("device-release snapshot: card %q not found", cardID)
-	}
-	if matched.Stale {
-		return leaseagent.DeviceReleaseObservation{}, nil
-	}
-	observedAtMillis := matched.MeasuredAtMillis
-	if observedAtMillis <= 0 {
-		observedAtMillis = snapshot.SampledAtMillis
-	}
-	if observedAtMillis <= 0 {
-		return leaseagent.DeviceReleaseObservation{}, nil
-	}
-	if matched.MeasuredUsedMiB > s.BaselineUsedMiB {
-		return leaseagent.DeviceReleaseObservation{}, nil
-	}
-	if matched.MeasuredSliceKnown && matched.MeasuredUsedSlices > s.BaselineUsedSlices {
+	if !sample.Released {
 		return leaseagent.DeviceReleaseObservation{}, nil
 	}
 	return leaseagent.DeviceReleaseObservation{
 		Released:         true,
-		ObservedAtMillis: observedAtMillis,
+		ObservedAtMillis: sample.ObservedAtMillis,
 	}, nil
 }

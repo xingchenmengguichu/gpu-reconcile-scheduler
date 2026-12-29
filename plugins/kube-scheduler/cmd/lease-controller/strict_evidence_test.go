@@ -38,6 +38,12 @@ func TestRunRequiresRoleSpecificObserverConfiguration(t *testing.T) {
 	}); err == nil || !strings.Contains(err.Error(), "baselines") {
 		t.Fatalf("run observer with negative baseline error=%v, want baseline refusal", err)
 	}
+	if err := run([]string{
+		"-admission-url=http://127.0.0.1:1", "-role=observer",
+		"-device-release-snapshot=/tmp/telemetry.json",
+	}); err == nil || !strings.Contains(err.Error(), "lease-read-url") {
+		t.Fatalf("run observer without lease-read-url error=%v, want read URL refusal", err)
+	}
 }
 
 func TestReconcileOnceStrictEvidenceBlocksUntilIndependentRelease(t *testing.T) {

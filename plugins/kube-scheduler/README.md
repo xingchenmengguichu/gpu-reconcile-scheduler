@@ -282,17 +282,24 @@ use different credentials:
   sending evidence with the owner token; legacy `-require-terminal-evidence=false`
   behavior is unchanged.
 - `-role=observer` uses the `evidence_observer` credential (default token env
-  `ADMISSION_OBSERVER_TOKEN`) and never calls status, heartbeat, reserve, bind,
-  or activate. It tracks Pods carrying the gate annotations
-  `gpu-reconcile/lease-id`, `gpu-reconcile/lease-card-id`, and
-  `gpu-reconcile/lease-node`, observes Pod-gone from Pod lifecycle, and obtains
-  an independent device-release observation from
-  `-device-release-snapshot` (fresh telemetry snapshot plus configurable
-  baseline and `-device-release-max-age`). Only then does it submit
-  `/complete` or `/abort` with complete identity-bound terminal evidence.
-  Missing, stale, mismatched, or incomplete observations leave the active lease
-  and its capacity committed; repeated completions replay or are rejected
-  without returning capacity twice. Pod-only evidence is never synthesized.
+  `ADMISSION_OBSERVER_TOKEN`) only for `/complete` and `/abort`, and never calls
+  status, heartbeat, reserve, bind, or activate. It hydrates active and
+  bound-pending leases from `GET /live-leases` with a separate read-only
+  admission client (`-lease-read-url`, default token env
+  `ADMISSION_READ_TOKEN`, optional `-lease-read-ca`), keyed by lease ID, so a
+  restarted observer still sees leases after Pod deletion. Pod lease
+  annotations are consistency assertions: a missing annotation does not hide a
+  lease, and a conflicting annotation blocks evidence. The observer records
+  Pod-gone time per lease, loads the telemetry snapshot from
+  `-device-release-snapshot` once per reconcile pass, and submits `/complete`
+  or `/abort` with complete identity-bound evidence only when a fresh
+  device-release sample is observed at or after Pod-gone. Single-namespace
+  watches ignore leases whose identity cannot be proven to be in that
+  namespace. Missing, stale, mismatched, or incomplete observations leave the
+  active lease and its capacity committed; repeated completions replay or are
+  rejected without returning capacity twice. Pod-only evidence is never
+  synthesized. The admission service enforces the corresponding evidence age
+  bound with `-evidence-max-age`.
 
 A Running pod heartbeats its lease cadence; Succeeded completes an active lease
 (or aborts a pending one), Failed/deleting aborts, and a missing pod UID is
@@ -330,19 +337,25 @@ For each eligible Pod the controller creates or replays one admission lease
 with a deterministic create request key, binds the real Pod UID, activates the
 lease, writes `gpu-reconcile/lease-id`, `gpu-reconcile/lease-card-id`, and
 `gpu-reconcile/lease-node`, and removes only the `gpu-reconcile/lease-bound`
-gate. Failures at any step keep the gate and the Pod is retried with bounded
-backoff; delete, terminal, and missing-UID Pods never create a new lease. When
-the lease annotations already exist, the controller verifies the lease through
-admission and removes the gate without creating another lease; a pending
-annotated lease is bound and activated with deterministic transition keys.
-The controller owns no lease ledger and submits no terminal evidence.
+gate. Annotation and gate-removal patches are JSON Patch documents with atomic
+`test` operations on `metadata.uid` and `metadata.resourceVersion`; a changed
+Pod or stale annotation keeps the gate and retries with bounded backoff. Before
+bind, activation, and gate removal the controller verifies that the live lease
+matches the Pod identity and request: Pod ID and UID, node, card, slices,
+memory, and state. Delete, terminal, and missing-UID Pods never create a new
+lease. The opt-in `-unscheduled-timeout` deletes only an unscheduled Pod that
+still holds a verified active lease, using UID and resourceVersion delete
+preconditions and leaving the lease for the normal observer evidence path;
+zero disables it and remains the default. The controller owns no lease ledger
+and submits no terminal evidence.
 
 The same binary can serve an optional mutating admission webhook for Pod
 CREATE when `-webhook-listen`, `-webhook-cert`, and `-webhook-key` are set. It
-returns a JSON patch that adds `gpu-reconcile/lease-bound` only to GPU Pods
-that do not already carry the gate; CPU Pods, DRA Pods, non-create requests,
-and non-Pod resources pass through unchanged. The webhook-only mode omits
-`-admission-url`.
+decodes AdmissionReview and Pod objects strictly, rejecting duplicate keys and
+unknown fields, and returns a JSON patch that adds
+`gpu-reconcile/lease-bound` only to GPU Pods that do not already carry the
+gate; CPU Pods, DRA Pods, non-create requests, and non-Pod resources pass
+through unchanged. The webhook-only mode omits `-admission-url`.
 
 The command is tested with `go test -race ./cmd/lease-gate-controller` in this
 module using a fake Kubernetes client, an `httptest` active admission handler,

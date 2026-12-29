@@ -15,10 +15,15 @@
 {{- fail "leaseController.role must be owner or observer" }}
 {{- end }}
 {{- $requireEvidence := $lc.requireTerminalEvidence | default false }}
+{{- $leaseReadURL := $lc.leaseReadURL | default $admissionURL }}
+{{- $leaseReadTokenEnv := $lc.leaseReadTokenEnv | default "ADMISSION_READ_TOKEN" }}
 {{- if eq $role "observer" }}
 {{- $requireEvidence = true }}
 {{- if not $lc.deviceReleaseSnapshot }}
 {{- fail "leaseController.role=observer requires leaseController.deviceReleaseSnapshot" }}
+{{- end }}
+{{- if not $lc.leaseReadExistingSecret }}
+{{- fail "leaseController.role=observer requires leaseController.leaseReadExistingSecret" }}
 {{- end }}
 {{- end }}
 {{- $image := printf "%s/%s:%s" .Values.registry $lc.image.repository $lc.image.tag }}
@@ -118,17 +123,31 @@ spec:
             - -device-release-max-age={{ $lc.deviceReleaseMaxAge | default "30s" }}
             - -device-release-baseline-used-mib={{ $lc.deviceReleaseBaselineUsedMiB | default 0 }}
             - -device-release-baseline-used-slices={{ $lc.deviceReleaseBaselineUsedSlices | default 0 }}
+            - -lease-read-url={{ $leaseReadURL }}
+            - -lease-read-token-env={{ $leaseReadTokenEnv }}
+            {{- if $lc.leaseReadCA }}
+            - -lease-read-ca={{ $lc.leaseReadCA }}
+            {{- end }}
             {{- end }}
             {{- range ($lc.extraArgs | default list) }}
             - {{ . | quote }}
             {{- end }}
-          {{- if $lc.admissionExistingSecret }}
+          {{- if or $lc.admissionExistingSecret $lc.leaseReadExistingSecret }}
           env:
+            {{- if $lc.admissionExistingSecret }}
             - name: {{ $tokenEnv }}
               valueFrom:
                 secretKeyRef:
                   name: {{ $lc.admissionExistingSecret }}
                   key: {{ $lc.admissionTokenKey | default "token" }}
+            {{- end }}
+            {{- if and (eq $role "observer") $lc.leaseReadExistingSecret }}
+            - name: {{ $leaseReadTokenEnv }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $lc.leaseReadExistingSecret }}
+                  key: {{ $lc.leaseReadTokenKey | default "read-token" }}
+            {{- end }}
           {{- end }}
           {{- with $lc.extraVolumeMounts }}
           volumeMounts:
