@@ -44,12 +44,14 @@ extender filter path, and one admission authority for lease state. The
 reference simulator remains a deterministic way to test the same core
 packages.
 
-Required CI validates the active package list in `hack/active-packages.txt`,
-the active loopback smoke, the single-node protocol tests, the result hashes
-with pinned manifests and raw-row cross-checks, renderer tests, generated paper
-numbers, and lightweight naming, sensitive, link, and docs checks. Historical
-experiment reproduction and provenance status/navigation locks run in a
-non-required historical job.
+Required CI runs root `golangci-lint`, validates the active package list in
+`hack/active-packages.txt`, the active loopback smoke, the single-node protocol
+tests, the single-node environment runner self-tests, the result hashes with
+pinned manifests and raw-row cross-checks, renderer tests, generated paper
+numbers, the observability and dashboard static tests, shell syntax for all
+tracked shell scripts, and lightweight naming, sensitive, link, and docs checks.
+Historical experiment reproduction and provenance status/navigation locks run in
+a non-required historical job.
 
 ## Frozen areas
 
