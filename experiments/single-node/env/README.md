@@ -14,6 +14,8 @@ no skip-as-pass path.
 | [test_preflight.sh](test_preflight.sh) | Pure shell self-test with fake `uname`, `nvidia-smi`, `kubectl`, `k3s`, Docker, NVIDIA runtime, and `ldconfig` commands. Needs no GPU and no cluster |
 | [run_native_linux.sh](run_native_linux.sh) | Claim-grade native-Linux stage runner: fails closed on a dirty tracked tree, records provenance, and runs preflight, touch canary, k3s GPU smoke, collect, and cluster in fixed order |
 | [test_run_native_linux.sh](test_run_native_linux.sh) | Pure shell self-test with fake preflight, harness, smoke, and git commands. Needs no GPU and no cluster |
+| [run_wsl_platform_limited.sh](run_wsl_platform_limited.sh) | Platform-limited WSL2 functional runner: runs preflight, k3s GPU smoke with a unique namespace, and lease-only admission flow; writes `claim_grade=false` output under `platform-limited/` |
+| [test_run_wsl_platform_limited.sh](test_run_wsl_platform_limited.sh) | Pure shell self-test with fake preflight, harness, smoke, kubectl, git, and host commands. Needs no GPU and no cluster |
 
 ## Preconditions
 
@@ -92,6 +94,102 @@ runs. Stage order and exit-code propagation are unchanged: preflight, touch
 canary, k3s GPU smoke, collect, cluster, then manifest and checksum
 verification.
 
+## WSL2 platform-limited runner
+
+WSL2 GPU passthrough still uses the Windows WDDM driver and can overcommit GPU
+memory past measured free memory, so the touch canary failed on WSL2. Use
+[run_wsl_platform_limited.sh](run_wsl_platform_limited.sh) only for a
+functional check inside the WSL2 Linux distribution: it runs the read-only
+preflight, the k3s GPU smoke, and the lease-only admission flow. It never runs
+the touch canary, the collect grid, or the cluster gate grid, and it never
+claims out-of-memory prevention. Run it from the WSL2 shell, not from Windows
+PowerShell or Git Bash.
+
+```bash
+bash experiments/single-node/env/run_wsl_platform_limited.sh
+
+# optional fresh output directory
+OUTPUT_ROOT=experiments/single-node/platform-limited/wsl2-manual \
+  bash experiments/single-node/env/run_wsl_platform_limited.sh
+```
+
+| Stage | Command and behavior |
+|---|---|
+| 1. Preflight | `bash experiments/single-node/env/preflight.sh` with `REQUIRE_NATIVE_LINUX` unset; WSL2 prints a WDDM warning and must exit 0 |
+| 2. k3s GPU smoke | `REQUIRE_K3S_GPU=1 NAMESPACE=gpu-reconcile-wsl-smoke-<UTC>-<pid> KEEP_RESOURCES=0 KEEP_TEMP=0 bash experiments/k3s-gpu-smoke/run.sh`; requires the `k3s-gpu-smoke: passed` marker; removes the unique namespace after the stage |
+| 3. Lease | `python3 experiments/single-node/harness.py lease --output-dir <output_root>/lease`; validates the admission and lease flow only |
+
+The runner requires a WSL2 Linux host (`uname -s` is `Linux` and either
+`uname -r` contains `microsoft` or `WSL_DISTRO_NAME` is set). It rejects
+Windows and native Linux hosts before creating output. It unsets an inherited
+`REQUIRE_NATIVE_LINUX` and never passes `--require-native-linux` to any stage.
+The runner stops at the first failed stage and writes no `manifest.json` or
+`SHA256SUMS` on failure; `environment.json` and partial `lease/` files stay for
+inspection.
+
+### Output and manifest
+
+The default output root is `experiments/single-node/platform-limited/wsl2-<UTC>`
+with a UTC timestamp in `YYYYMMDDTHHMMSSZ` form. The runner refuses an existing
+output directory and refuses an `OUTPUT_ROOT` inside
+`experiments/single-node/results/`, so platform-limited output cannot be
+written as active results evidence.
+
+`manifest.json` is written only after all three stages pass. It records:
+
+- `schema`: `wsl2-platform-limited-run/v1`, `status`: `passed`
+- `platform_class`: `wsl2`, `claim_grade`: `false`,
+  `evidence_scope`: `platform-limited-wsl2`
+- `oom_prevention_claimed`: `false`, `active_results_allowed`: `false`,
+  `paper_evidence_allowed`: `false`, and a usage note that this output is not
+  active results or paper evidence
+- stage order and exit codes: `preflight`, `k3s_gpu_smoke`, `lease`
+- `environment.json`, provenance, and `SHA256SUMS` covering every output file
+  except `manifest.json` and `SHA256SUMS`
+
+`environment.json` is sanitized: it records `uname -s/-r/-m`, the WSL2 kernel
+release, Python and Go version strings, the git commit, clean tracked-tree
+state, script SHA-256 digests, and the GPU baseline query
+(`index,name,memory.total,memory.used,memory.free,driver_version`). Raw
+preflight and smoke console logs stay on the terminal and in a temporary
+directory that is removed on exit. The runner and manifest do not store
+tokens, pod UIDs, node names, GPU UUIDs, hostnames, or IP addresses.
+
+### Cleanup
+
+The runner removes the unique smoke namespace with
+`kubectl delete namespace <unique-name> --ignore-not-found --timeout=60s` and
+removes its temporary directory. The smoke script removes its own objects and
+port-forward; the runner starts no port-forward. Cleanup is narrow: it does not
+run a broad prune, does not uninstall k3s, Docker, the NVIDIA driver, or the
+container runtime, and does not unregister the WSL distribution.
+
+After copying the platform-limited output out of the distribution, terminate
+WSL from Windows with `wsl --terminate <distro>`. Do not run `wsl --unregister`
+or uninstall components as routine cleanup. Verify the unique namespace is
+gone inside the distribution:
+
+```bash
+kubectl get namespaces -o name | grep 'gpu-reconcile-wsl-smoke-' || true
+```
+
+### Expected precondition failures
+
+| Condition | Result |
+|---|---|
+| Native Linux kernel without `WSL_DISTRO_NAME`, or Windows/non-Linux shell | Exits 1 before creating output |
+| Existing `OUTPUT_ROOT`, or output inside `experiments/single-node/results/` | Exits 1 before creating output |
+| Dirty tracked tree or missing git commit | Exits 1 before creating output |
+| Preflight exits nonzero (missing `kubectl`, `k3s`, `nvidia-smi`, device plugin, time-slicing slots, idle free memory, or containerd access) | Exits with the preflight code; no smoke or lease stage |
+| `k3s-gpu-smoke/run.sh` exits nonzero or omits `k3s-gpu-smoke: passed` | Exits nonzero; unique namespace removed; no lease stage |
+| `harness.py lease` exits nonzero (missing lease command or lease precondition) | Exits with the lease code; no manifest or checksums |
+
+Self-test without a GPU or cluster:
+
+```bash
+bash experiments/single-node/env/test_run_wsl_platform_limited.sh
+```
+
 ## WSL2, WDDM, and the canary gate
 
 WSL2 GPU passthrough still runs through the Windows WDDM driver. On
@@ -100,7 +198,8 @@ WSL2 GPU passthrough still runs through the Windows WDDM driver. On
 measured free memory was under 2.9 GiB. WSL2 is therefore not valid for the
 out-of-memory claim. Use a native Linux single-GPU host and set
 `REQUIRE_NATIVE_LINUX=1`; keep WSL2 only for read-only preflight or lease
-experiments that do not claim OOM prevention.
+experiments that do not claim OOM prevention, using the platform-limited
+runner above.
 
 Two effects matter for this protocol:
 
