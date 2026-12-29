@@ -166,9 +166,14 @@ non-empty Pod UID. The reserve flow checks gate and feasibility when creating a
 pending lease through \texttt{/reserve} without requiring a Pod UID, records the
 real Pod UID through \texttt{/bind}, and activates through \texttt{/activate},
 which requires a bound non-empty Pod UID and revalidates gate and feasibility
-under one store writer lock. The standard kube-scheduler extender filter is
-advisory and does not create leases; the optional scheduler plugin adapter's
-handoff is not the deployed active single-node path.
+under one store writer lock. The default standard kube-scheduler extender
+filter is advisory and does not create leases; an opt-in single-node closed
+loop (ADR 0027) adds read-only live-lease overlay with strict lease matching, a
+scheduling-gate controller for reserve/bind/activate, and an independent
+Pod-gone plus device-release observer. Its deterministic synthetic experiment
+validates wiring and accounting, not native OOM prevention; the optional
+scheduler plugin adapter's handoff is not the deployed active single-node
+path.
 
 \paragraph{Lease model.}
 A lease carries immutable identity fields (allocation, claim, and Pod UIDs and
@@ -268,7 +273,7 @@ measurement. Frozen experiments in the repository are not reported as active
 evidence.
 
 \paragraph{Deterministic contract checks.}
-\texttt{hack/verify-active.sh} formats, vets, builds, and race-tests the 26
+\texttt{hack/verify-active.sh} formats, vets, builds, and race-tests the 27
 active packages in \texttt{hack/active-packages.txt}; the loopback smoke
 exercises the extender filter, the admission authority, recovery, and the
 rejection of an active completion without terminal evidence; package and
