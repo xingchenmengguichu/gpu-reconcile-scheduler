@@ -44,6 +44,20 @@ fi
 
 cd "$root"
 
+if ! command -v git >/dev/null 2>&1; then
+  fail "git not found; a claim-grade run requires a clean tracked repository"
+fi
+if ! git_commit="$(git -C "$root" rev-parse HEAD 2>/dev/null | tr -d '\r')" || [ -z "$git_commit" ]; then
+  fail "cannot determine git commit; a claim-grade run requires a tracked repository"
+fi
+if ! tracked_status="$(git -C "$root" status --porcelain --untracked-files=no 2>/dev/null | tr -d '\r')"; then
+  fail "cannot inspect tracked files with git status"
+fi
+if [ -n "$tracked_status" ]; then
+  fail "tracked files are dirty; commit or revert them before a claim-grade run"
+fi
+tracked_tree="clean"
+
 utc_stamp="$(date -u +%Y%m%dT%H%M%SZ)"
 started_at_utc="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
 if [ -n "${OUTPUT_ROOT:-}" ]; then
@@ -76,10 +90,6 @@ if gpu_rows="$(nvidia-smi --query-gpu=index,name,memory.total,memory.used,memory
   gpu_rows="$(printf '%s' "$gpu_rows" | tr -d '\r')"
 fi
 
-git_commit="$(git -C "$root" rev-parse HEAD 2>/dev/null | tr -d '\r' || true)"
-if [ -z "$git_commit" ]; then
-  git_commit="unavailable"
-fi
 python_version="$("$python_bin" -c 'import platform; print(platform.python_version())' 2>/dev/null || true)"
 if [ -z "$python_version" ]; then
   python_version="unavailable"
@@ -91,6 +101,7 @@ if ! RUN_STARTED_AT="$started_at_utc" \
   RUN_HOST_MACHINE="$host_machine" \
   RUN_PYTHON_VERSION="$python_version" \
   RUN_GIT_COMMIT="$git_commit" \
+  RUN_TRACKED_TREE="$tracked_tree" \
   RUN_GPU_AVAILABLE="$gpu_available" \
   RUN_GPU_ROWS="$gpu_rows" \
   "$python_bin" - "$output_root/environment.json" "$root" <<'PY'
@@ -129,6 +140,10 @@ for name, relative_path in script_files:
 gpu_rows = [
     line for line in os.environ.get("RUN_GPU_ROWS", "").splitlines() if line.strip()
 ]
+provenance_scripts = {
+    relative_path: scripts[name]["sha256"] if scripts[name]["sha256"] != "missing" else "missing"
+    for name, relative_path in script_files
+}
 environment = {
     "schema": "native-linux-environment/v1",
     "captured_at_utc": os.environ["RUN_STARTED_AT"],
@@ -145,6 +160,11 @@ environment = {
     },
     "python_version": os.environ.get("RUN_PYTHON_VERSION", "unavailable"),
     "git_commit": os.environ.get("RUN_GIT_COMMIT", "unavailable"),
+    "provenance": {
+        "git_commit": os.environ.get("RUN_GIT_COMMIT", "unavailable"),
+        "tracked_tree": os.environ.get("RUN_TRACKED_TREE", "dirty"),
+        "scripts": provenance_scripts,
+    },
     "gpu_baseline": {
         "query": "index,name,memory.total,memory.used,memory.free,driver_version",
         "format": "csv,noheader,nounits",
@@ -273,6 +293,7 @@ manifest = {
     "finished_at_utc": os.environ["RUN_FINISHED_AT"],
     "environment_file": "environment.json",
     "environment": environment,
+    "provenance": environment.get("provenance", {}),
     "stages": [
         {"name": "preflight", "status": "passed"},
         {"name": "touch_canary", "status": "passed", "output": "canary"},

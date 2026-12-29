@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import http.server
 import json
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 
@@ -568,6 +570,213 @@ class SummaryAndSchemaTests(unittest.TestCase):
             summary = protocol.summarize_lease(read_rows)
             self.assertTrue(all(item["holds"] for item in summary["criteria"]))
 
+
+
+class StrictLeaseHelperTests(unittest.TestCase):
+    def test_callers_config_names_roles_and_tokens(self) -> None:
+        config = harness.build_callers_config("owner-secret-token", "observer-secret-token")
+        callers = config["callers"]
+        self.assertEqual([caller["name"] for caller in callers], ["owner", "observer"])
+        self.assertEqual(callers[0]["token"], "owner-secret-token")
+        self.assertNotIn("evidence_observer", callers[0])
+        self.assertIs(callers[1]["evidence_observer"], True)
+        self.assertEqual(callers[1]["token"], "observer-secret-token")
+        self.assertNotEqual(callers[0]["token"], callers[1]["token"])
+        with self.assertRaises(harness.HarnessError):
+            harness.build_callers_config("", "token")
+        with self.assertRaises(harness.HarnessError):
+            harness.build_callers_config("same-token", "same-token")
+
+    def test_callers_secret_manifest_contains_callers_json(self) -> None:
+        config = harness.build_callers_config("owner-token", "observer-token")
+        manifest = harness.admission_callers_secret_manifest("test-ns", config)
+        self.assertIn("name: admission-callers", manifest)
+        self.assertIn("namespace: test-ns", manifest)
+        self.assertIn("callers.json: |", manifest)
+        lines = manifest.splitlines()
+        start = lines.index("  callers.json: |") + 1
+        block = []
+        for line in lines[start:]:
+            if line.startswith("    "):
+                block.append(line[4:])
+            else:
+                break
+        self.assertEqual(json.loads("\n".join(block)), config)
+
+    def test_authorization_headers(self) -> None:
+        self.assertEqual(harness.authorization_headers(None), {})
+        self.assertEqual(harness.authorization_headers(""), {})
+        self.assertEqual(
+            harness.authorization_headers("owner-token"),
+            {"Authorization": "Bearer owner-token"},
+        )
+        headers = harness.request_headers("observer-token", {"lease_id": "lease-1"})
+        self.assertEqual(headers["Authorization"], "Bearer observer-token")
+        self.assertEqual(headers["Content-Type"], "application/json")
+        self.assertNotIn("Content-Type", harness.request_headers("observer-token", None))
+
+    def test_terminal_evidence_payload_includes_pod_uid_and_omits_observed_by(self) -> None:
+        evidence = harness.build_terminal_evidence(
+            pod_gone=True,
+            device_released=True,
+            observed_at_millis=123456,
+            pod_uid="real-pod-uid",
+            lease_id="lease-1",
+            card_id="node/card-0",
+            node="node",
+        )
+        self.assertTrue(evidence["pod_gone"])
+        self.assertTrue(evidence["device_released"])
+        self.assertEqual(evidence["observed_at_millis"], 123456)
+        self.assertEqual(evidence["pod_uid"], "real-pod-uid")
+        self.assertEqual(evidence["lease_id"], "lease-1")
+        self.assertEqual(evidence["card_id"], "node/card-0")
+        self.assertEqual(evidence["node"], "node")
+        self.assertNotIn("observed_by", evidence)
+        partial = harness.build_terminal_evidence(
+            pod_gone=True,
+            device_released=False,
+            observed_at_millis=7,
+            pod_uid="real-pod-uid",
+        )
+        self.assertFalse(partial["device_released"])
+        self.assertEqual(partial["pod_uid"], "real-pod-uid")
+        with self.assertRaises(harness.HarnessError):
+            harness.build_terminal_evidence(
+                pod_gone=True, device_released=True, observed_at_millis=-1
+            )
+
+    def test_probe_manifest_carries_scheduling_gate(self) -> None:
+        manifest = harness.build_probe_pod_manifest(
+            "lease-pod",
+            4096,
+            "registry/probe:tag",
+            extra_args=["--hold-seconds", "120", "--touch"],
+            grace=25,
+            custom_scheduler=False,
+            scheduling_gate=protocol.LEASE_SCHEDULING_GATE,
+        )
+        self.assertIn('gpu-reconcile/memory-mib: "4096"', manifest)
+        self.assertIn("terminationGracePeriodSeconds: 25", manifest)
+        self.assertIn("schedulingGates:", manifest)
+        self.assertIn('- name: "%s"' % protocol.LEASE_SCHEDULING_GATE, manifest)
+        self.assertNotIn("schedulerName:", manifest)
+        plain = harness.build_probe_pod_manifest("plain-pod", 1024, "image", custom_scheduler=True)
+        self.assertNotIn("schedulingGates:", plain)
+        self.assertIn("schedulerName: gpu-reconcile-scheduler", plain)
+        patch = json.loads(harness.release_scheduling_gate_patch())
+        self.assertEqual(patch, [{"op": "remove", "path": "/spec/schedulingGates"}])
+
+    def test_provenance_fields_and_script_hashes(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "first.py").write_text("first\n", encoding="utf-8")
+            (root / "nested").mkdir()
+            (root / "nested" / "runner.sh").write_text("runner\n", encoding="utf-8")
+            provenance = harness.build_provenance(root, ["first.py", "nested/runner.sh"])
+            self.assertEqual(
+                set(provenance.keys()), {"git_commit", "tracked_tree", "scripts"}
+            )
+            self.assertEqual(provenance["tracked_tree"], "dirty")
+            self.assertEqual(
+                set(provenance["scripts"].keys()), {"first.py", "nested/runner.sh"}
+            )
+            self.assertEqual(
+                provenance["scripts"]["first.py"],
+                harness.sha256_file(root / "first.py"),
+            )
+            self.assertEqual(len(provenance["scripts"]["first.py"]), 64)
+        repository = harness.build_provenance()
+        self.assertEqual(
+            set(repository.keys()), {"git_commit", "tracked_tree", "scripts"}
+        )
+        self.assertIn(repository["tracked_tree"], ("clean", "dirty"))
+        for relative_path in harness.PROVENANCE_SCRIPT_FILES:
+            self.assertEqual(len(repository["scripts"][relative_path]), 64)
+
+    def test_future_grid_metadata_counts_match_decisions_and_summary(self) -> None:
+        margins = protocol.resolve_collect_margins([512, "512", 0, 512])
+        self.assertEqual(margins, [512, 0])
+        counts = protocol.expected_collect_counts(1, [512, "512", 0, 512])
+        self.assertEqual(counts["grid_trials"], 1)
+        self.assertEqual(counts["decision_rows"], 1 * (1 + 2))
+        self.assertEqual(counts["failure_probes"], 2)
+        raw = [raw_row("a", 0, 1024, 5842, order=1)]
+        decisions = protocol.derive_decision_rows(raw, [512, "512", 0, 512])
+        summary = protocol.summarize_collect(raw, [512, "512", 0, 512])
+        self.assertEqual(len(decisions), counts["decision_rows"])
+        self.assertEqual(summary["validity"]["decision_rows"], counts["decision_rows"])
+        self.assertEqual(summary["margins_mib"], margins)
+        self.assertEqual(sorted(int(key) for key in summary["gate"]), sorted(margins))
+        with self.assertRaises(ValueError):
+            protocol.resolve_collect_margins([])
+
+    def test_lease_columns_extend_without_reordering_existing_fields(self) -> None:
+        self.assertEqual(protocol.LEASE_COLUMNS[0], "trial_id")
+        self.assertEqual(protocol.LEASE_COLUMNS.index("notes"), 35)
+        for field in (
+            "lease_reserved_ms",
+            "lease_bound_ms",
+            "lease_activated_ms",
+            "scheduling_gate_released_ms",
+            "pod_uid_bound",
+            "activated_before_allocation",
+            "complete_evidence_status",
+            "owner_evidence_status",
+            "owner_evidence_blocked",
+            "evidence_pod_uid_matched",
+            "observed_by",
+        ):
+            self.assertIn(field, protocol.LEASE_COLUMNS)
+
+    def test_http_sends_bearer_token_and_parses_json(self) -> None:
+        captured = {}
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self) -> None:  # noqa: N802
+                captured["authorization"] = self.headers.get("Authorization")
+                payload = json.dumps({"live": 0}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def do_POST(self) -> None:  # noqa: N802
+                captured["post_authorization"] = self.headers.get("Authorization")
+                length = int(self.headers.get("Content-Length", "0"))
+                captured["body"] = json.loads(self.rfile.read(length).decode("utf-8"))
+                payload = json.dumps({"ok": True}).encode("utf-8")
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(payload)))
+                self.end_headers()
+                self.wfile.write(payload)
+
+            def log_message(self, _format: str, *args: object) -> None:
+                return
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            base_url = "http://127.0.0.1:%d" % server.server_address[1]
+            status, _text, parsed = harness.ClusterRunner._http(
+                None, base_url, "GET", "/status", token="owner-token"
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(parsed, {"live": 0})
+            self.assertEqual(captured["authorization"], "Bearer owner-token")
+            status, _text, parsed = harness.ClusterRunner._http(
+                None, base_url, "POST", "/reserve", {"lease_id": "lease-1"}, token="observer-token"
+            )
+            self.assertEqual(status, 200)
+            self.assertEqual(parsed, {"ok": True})
+            self.assertEqual(captured["post_authorization"], "Bearer observer-token")
+            self.assertEqual(captured["body"], {"lease_id": "lease-1"})
+        finally:
+            server.shutdown()
+            server.server_close()
+            thread.join(timeout=5)
 
 if __name__ == "__main__":
     unittest.main()

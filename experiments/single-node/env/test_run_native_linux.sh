@@ -156,7 +156,32 @@ for argument in "$@"; do
 done
 printf '%s\n' "${FAKE_GPU_CSV:-0, Fake GPU, 8188, 1000, 7188, 566.24}"
 SH
-chmod +x "$fakebin/uname" "$fakebin/nvidia-smi"
+cat >"$fakebin/git" <<'SH'
+#!/usr/bin/env bash
+case "$*" in
+  *"rev-parse HEAD"*)
+    if [ "${FAKE_GIT_NO_COMMIT:-0}" = "1" ]; then
+      printf 'fatal: fake git repository unavailable\n' >&2
+      exit 128
+    fi
+    printf '%s\n' "${FAKE_GIT_COMMIT:-0123456789abcdef0123456789abcdef01234567}"
+    ;;
+  *"status --porcelain --untracked-files=no"*)
+    if [ "${FAKE_GIT_STATUS_FAIL:-0}" = "1" ]; then
+      printf 'fatal: fake git status failed\n' >&2
+      exit 128
+    fi
+    if [ "${FAKE_GIT_DIRTY:-0}" = "1" ]; then
+      printf ' M experiments/single-node/harness.py\n'
+    fi
+    ;;
+  *)
+    printf 'fake-git: unexpected arguments: %s\n' "$*" >&2
+    exit 2
+    ;;
+esac
+SH
+chmod +x "$fakebin/uname" "$fakebin/nvidia-smi" "$fakebin/git"
 
 fake_log="$tmp/fake.log"
 : >"$fake_log"
@@ -181,6 +206,10 @@ run_runner() {
     "FAKE_UNAME_M=x86_64"
     "FAKE_GPU_CSV=0, Fake GPU, 8188, 1000, 7188, 566.24"
     "FAKE_NVIDIA_FAIL=0"
+    "FAKE_GIT_COMMIT=0123456789abcdef0123456789abcdef01234567"
+    "FAKE_GIT_DIRTY=0"
+    "FAKE_GIT_NO_COMMIT=0"
+    "FAKE_GIT_STATUS_FAIL=0"
     "FAKE_PREFLIGHT_FAIL=0"
     "FAKE_SMOKE_FAIL=0"
     "FAKE_SMOKE_NO_MARKER=0"
@@ -359,6 +388,33 @@ else
 fi
 
 reset_log
+dirty_output="$tmp/out/dirty"
+run_runner "OUTPUT_ROOT=$dirty_output" "FAKE_GIT_DIRTY=1"
+expect_failure "dirty tracked tree fails closed"
+expect_output "dirty tracked tree fails closed" "tracked files are dirty"
+if [ -e "$dirty_output" ]; then
+  bad "dirty tracked tree rejection creates no output directory"
+else
+  ok "dirty tracked tree rejection creates no output directory"
+fi
+if [ -s "$fake_log" ]; then
+  bad "dirty tracked tree rejection stops before preflight"
+else
+  ok "dirty tracked tree rejection stops before preflight"
+fi
+
+reset_log
+missing_commit_output="$tmp/out/missing-commit"
+run_runner "OUTPUT_ROOT=$missing_commit_output" "FAKE_GIT_NO_COMMIT=1"
+expect_failure "missing git commit fails closed"
+expect_output "missing git commit fails closed" "cannot determine git commit"
+if [ -e "$missing_commit_output" ]; then
+  bad "missing git commit rejection creates no output directory"
+else
+  ok "missing git commit rejection creates no output directory"
+fi
+
+reset_log
 default_results="$fake_repo/experiments/single-node/results"
 rm -rf "$default_results"
 run_runner "FAKE_PREFLIGHT_FAIL=1"
@@ -522,6 +578,26 @@ if environment_file["host"]["release"] != "6.8.0-generic":
     raise SystemExit("kernel release was not recorded")
 if environment_file["host"]["machine"] != "x86_64":
     raise SystemExit("host machine was not recorded")
+provenance = environment_file.get("provenance")
+if not isinstance(provenance, dict):
+    raise SystemExit("environment provenance is missing")
+if provenance.get("git_commit") != "0123456789abcdef0123456789abcdef01234567":
+    raise SystemExit("provenance git_commit was not recorded")
+if provenance.get("tracked_tree") != "clean":
+    raise SystemExit("provenance tracked_tree is not clean")
+if manifest.get("provenance") != provenance:
+    raise SystemExit("manifest provenance differs from environment provenance")
+provenance_scripts = provenance.get("scripts") or {}
+for relative_path in (
+    "experiments/single-node/harness.py",
+    "experiments/single-node/single_node.py",
+    "experiments/single-node/env/run_native_linux.sh",
+    "experiments/single-node/env/preflight.sh",
+    "experiments/k3s-gpu-smoke/run.sh",
+):
+    digest = provenance_scripts.get(relative_path, "")
+    if len(digest) != 64 or any(character not in "0123456789abcdef" for character in digest):
+        raise SystemExit("bad provenance script hash for %s" % relative_path)
 if environment_file["gpu_baseline"]["available"] is not True:
     raise SystemExit("GPU baseline was not captured")
 if "Fake GPU" not in "\n".join(environment_file["gpu_baseline"]["rows"]):

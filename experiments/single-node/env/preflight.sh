@@ -115,6 +115,13 @@ check_k3s() {
   else
     fail "k3s --version failed: $(first_line "$version_output")"
   fi
+  if [ "$skip_image_build" != "1" ]; then
+    if k3s ctr -n k8s.io images ls -q >/dev/null 2>&1; then
+      pass "k3s containerd image store is reachable through k3s ctr"
+    else
+      fail "k3s ctr cannot list the k8s.io image store; run with access to the k3s containerd socket to import experiment images"
+    fi
+  fi
 }
 
 check_docker_or_skip() {
@@ -142,6 +149,9 @@ check_repository_files() {
   local files=(
     experiments/single-node/harness.py
     experiments/single-node/single_node.py
+    experiments/single-node/env/preflight.sh
+    experiments/single-node/env/run_native_linux.sh
+    experiments/k3s-gpu-smoke/run.sh
     experiments/k3s-gpu-smoke/manifests/scheduler.yaml
     experiments/k3s-gpu-smoke/manifests/scheduler-config.yaml
   )
@@ -211,6 +221,39 @@ check_nvidia_runtime() {
     fail "no NVIDIA runtime entry found in ${configs[*]}; configure the NVIDIA container runtime for k3s containerd"
   else
     fail "no readable containerd or k3s config (${configs[*]}); run with read access or set CONTAINERD_CONFIG_PATH"
+  fi
+}
+
+check_cuda_driver() {
+  local explicit="${CUDA_DRIVER_LIBRARY:-}" candidate="" found=""
+  if [ -n "$explicit" ]; then
+    if [ -r "$explicit" ]; then
+      pass "CUDA driver library readable at CUDA_DRIVER_LIBRARY=$explicit"
+    else
+      fail "CUDA_DRIVER_LIBRARY=$explicit is not readable; point it at libcuda.so.1"
+    fi
+    return
+  fi
+  if have_tool ldconfig; then
+    found="$(ldconfig -p 2>/dev/null | grep -m 1 -E 'libcuda\.so\.1([[:space:]]|$)' || true)"
+  fi
+  if [ -z "$found" ]; then
+    for candidate in \
+      /usr/lib/x86_64-linux-gnu/libcuda.so.1 \
+      /usr/lib64/libcuda.so.1 \
+      /usr/lib/libcuda.so.1 \
+      /usr/local/cuda/lib64/libcuda.so.1 \
+      /usr/lib/wsl/lib/libcuda.so.1; do
+      if [ -r "$candidate" ]; then
+        found="$candidate"
+        break
+      fi
+    done
+  fi
+  if [ -n "$found" ]; then
+    pass "CUDA driver library available: $(first_line "$found")"
+  else
+    fail "libcuda.so.1 not found; the collect harness loads the CUDA driver API directly (check the NVIDIA driver install or set CUDA_DRIVER_LIBRARY)"
   fi
 }
 
@@ -489,6 +532,7 @@ check_k3s
 check_docker_or_skip
 check_repository_files
 check_nvidia_runtime
+check_cuda_driver
 if [ "$nvidia_smi_ok" -eq 1 ]; then
   check_gpu
 else

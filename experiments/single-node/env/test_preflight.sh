@@ -85,7 +85,22 @@ SH
 
 cat >"$fakebin/k3s" <<'SH'
 #!/usr/bin/env bash
+if [ "${1:-}" = "ctr" ]; then
+  if [ "${FAKE_K3S_CTR_FAIL:-0}" = "1" ]; then
+    echo "fake-k3s: cannot connect to containerd" >&2
+    exit 1
+  fi
+  exit 0
+fi
 printf 'k3s version v1.35.0+k3s1 (fake)\n'
+SH
+
+cat >"$fakebin/ldconfig" <<'SH'
+#!/usr/bin/env bash
+if [ "${FAKE_LDCONFIG_EMPTY:-0}" = "1" ]; then
+  exit 0
+fi
+printf 'libcuda.so.1 (libc6,x86-64) => /usr/lib/x86_64-linux-gnu/libcuda.so.1\n'
 SH
 
 cat >"$runtimebin/nvidia-container-runtime" <<'SH'
@@ -210,6 +225,8 @@ run_preflight() {
     "FAKE_NVIDIA_FAIL=0"
     "FAKE_DOCKER_FAIL=0"
     "FAKE_RUNTIME_FAIL=0"
+    "FAKE_K3S_CTR_FAIL=0"
+    "CUDA_DRIVER_LIBRARY="
     "FAKE_COMPUTE_APPS="
   )
   local entry
@@ -306,6 +323,14 @@ expect_output "insufficient idle free memory rejected" "below the required 5120 
 run_preflight "FAKE_NVIDIA_FAIL=1"
 expect_failure "nvidia-smi failure rejected"
 expect_output "nvidia-smi failure rejected" "nvidia-smi query failed"
+
+run_preflight "CUDA_DRIVER_LIBRARY=$tmp/missing-libcuda.so.1"
+expect_failure "unreadable explicit CUDA driver library rejected"
+expect_output "unreadable explicit CUDA driver library rejected" "CUDA_DRIVER_LIBRARY"
+
+run_preflight "FAKE_K3S_CTR_FAIL=1"
+expect_failure "unreachable k3s containerd image store rejected"
+expect_output "unreachable k3s containerd image store rejected" "k3s ctr cannot list"
 
 run_preflight "FAKE_KUBECTL_FAIL=1"
 expect_failure "unreachable cluster rejected"
