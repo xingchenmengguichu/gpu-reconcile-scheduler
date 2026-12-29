@@ -180,6 +180,20 @@ func (a *Agent) SetDeviceReleaseSource(source DeviceReleaseSource) {
 	a.deviceReleaseSource = source
 }
 
+// SetPodGoneAt records the earliest observed Pod-gone instant for a lease. An
+// observer that tracks Pod-gone across passes uses it to keep the agent's
+// evidence ordering aligned with its own observation history.
+func (a *Agent) SetPodGoneAt(leaseID string, atMillis int64) {
+	if a == nil || leaseID == "" || atMillis <= 0 {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if existing := a.podGoneAt[leaseID]; existing == 0 || atMillis < existing {
+		a.podGoneAt[leaseID] = atMillis
+	}
+}
+
 // RequireTerminalEvidence reports whether strict evidence mode is enabled.
 func (a *Agent) RequireTerminalEvidence() bool {
 	if a == nil {
@@ -334,12 +348,12 @@ func (a *Agent) desiredAction(lease model.Lease, pod PodObservation, nowMillis i
 		since, seen := a.missingSince[lease.ID]
 		if !seen {
 			a.missingSince[lease.ID] = nowMillis
+			a.markPodGone(lease.ID, nowMillis)
 			return Action{}, false
 		}
 		if nowMillis-since < a.policy.MissingGraceMillis {
 			return Action{}, false
 		}
-		a.markPodGone(lease.ID, nowMillis)
 		return a.withTerminalEvidence(Action{
 			Kind: ActionAbort, LeaseID: lease.ID, PodUID: lease.PodUID,
 			RequestID: requestID(ActionAbort, lease.ID, lease.PodUID, "pod_missing", ""),
@@ -427,6 +441,7 @@ func (a *Agent) withTerminalEvidence(action Action, record model.Lease, nowMilli
 	podGoneAt := a.podGoneAt[record.ID]
 	if podGoneAt <= 0 {
 		podGoneAt = nowMillis
+		a.podGoneAt[record.ID] = podGoneAt
 	}
 	lower := evidenceLowerBound(record)
 	if podGoneAt < lower || podGoneAt > nowMillis {

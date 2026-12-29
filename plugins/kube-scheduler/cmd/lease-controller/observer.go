@@ -339,6 +339,9 @@ func (r *observerReconciler) Reconcile(ctx context.Context, pods []leaseagent.Po
 		if planLease.PodID == "" && effectivePodID != "" {
 			planLease.PodID = effectivePodID
 		}
+		if goneAt := r.podGoneAt[leaseID]; goneAt > 0 {
+			r.agent.SetPodGoneAt(leaseID, goneAt)
+		}
 		planLeases = append(planLeases, planLease)
 		if present {
 			observed := pod

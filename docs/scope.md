@@ -1,6 +1,6 @@
 # Project scope
 
-> Status: active scope ｜ Last updated: 2026-12-29
+> Status: active scope ｜ Last updated: 2026-12-30
 
 This repository is a research prototype for one narrow question: on a shared
 GPU card, can a binding-time decision use fresh measured memory instead of the
@@ -93,10 +93,15 @@ Only these files define current claims and status:
 - `README.md` and `README.zh-CN.md`: entry point and shortest path to the claim.
 - `docs/architecture/first-principles.md`: problem and failure model.
 - `docs/architecture/formal-contract.md`: contract, assumptions, and limits.
+- `experiments/README.md`, `experiments/active-loop/README.md`, and
+  `test/e2e/active-loop/README.md`: experiment inventory and functional-wiring
+  boundaries.
 - `experiments/single-node/README.md` and `RESULTS.md`: preregistered
-  single-node protocol and the first collect run.
-- `docs/adr/0027-active-single-node-closed-loop.md`: opt-in closed-loop
-  architecture boundary.
+  single-node protocol, including the native closed-loop deployment phase, and
+  the first collect run.
+- `docs/adr/0027-active-single-node-closed-loop.md` and
+  `docs/adr/0028-closed-loop-evidence-and-recovery.md`: opt-in closed-loop
+  architecture, ordered evidence, recovery, and strict-path boundary.
 - `paper/main.tex`: thesis argument and results.
 
 Other architecture reviews, gap registers, roadmaps, ADRs, and evidence pages
@@ -105,28 +110,37 @@ claims. One status page replaces the previous parallel status tables.
 
 ## Evidence boundary
 
-The active claim is supported only by:
+Each evidence class has a distinct claim level. This matrix is the canonical
+boundary; the experiment READMEs and paper point here.
 
-- the deterministic core tests, the production C1-C3 conformance tests, the
-  bounded active model and its refinement witnesses, fuzz/concurrency checks,
-  and the reference simulation;
-- the deterministic synthetic active-loop experiment and its reproducible
-  CSV/summary, which is functional wiring evidence rather than claim-grade
-  out-of-memory evidence;
-- the preregistered single-node experiment and its raw artifacts.
+| Evidence class | Command and artifacts | What it establishes | Claim grade and limits |
+|---|---|---|---|
+| Deterministic core and bounded model | `bash hack/verify-active.sh`, `go test ./experiments/active-contract-model`, `make demo` | C1-C3 rules, production conformance and refinement witnesses, fuzz/concurrency checks, loopback active path, reference simulation | Contract-level only. The bounded model is a finite abstract check plus refinement tests, not a proof; simulation is not empirical evidence |
+| Deterministic synthetic active loop | `go test ./experiments/active-loop`; CSV and summary pinned beside the runner | Production admission, lease, and journal accounting with a fake clock, synthetic scheduler driver, and synthetic observer/device-release source | Functional wiring and accounting only. Not claim-grade out-of-memory evidence; no wall-clock, scheduler, kubelet, driver, or GPU claim |
+| Kind functional wiring | `bash test/e2e/active-loop/run.sh`; optional `.github/workflows/active-loop-e2e.yml` | Real kube-scheduler, lease-aware extender, lease-gate controller, independent observer, and active admission wiring on one kind node with synthetic telemetry and device-release snapshots | Functional wiring only. No GPU, no real device release, not claim-grade out-of-memory evidence, and not paper input |
+| WSL2 platform-limited | `python3 experiments/single-node/harness.py lease --output-dir <platform-limited path>`; frozen `platform-limited/wsl2-20261229` with external pins | Lease reserve, bind-before-activate, evidence-gated release, and capacity accounting on WSL2; k3s smoke stage status in the frozen archive | `claim_grade=false`, `evidence_scope=platform-limited-wsl2`. Not active evidence, not in `results/` or `manifest_pins`, and no active paper numbers. The 2026-12-29 archive did not keep raw preflight or k3s smoke logs, so those stages are not independently auditable; future WSL/native runs archive sanitized transcripts |
+| Native Linux owner-gated | `bash experiments/single-node/env/run_native_linux.sh` (collect, cluster) and `bash experiments/single-node/env/run_native_closed_loop.sh` (production closed-loop deployment) | Claim-grade measured-gate and evidence-gated lease protocol, and the pre-registered production closed-loop deployment phase, only on a native Linux single-GPU host | Requires fresh `SHA256SUMS` registration and external pin after a completed run. No native Linux run has completed: V1 and touch probes are negative platform results; collect, cluster, and closed-loop phases remain unrun. WSL2 and Windows outputs never qualify |
 
 The bounded active model is a finite abstract check, not a proof; its README
 maps each modeled rule to production functions and to `active_conformance_test.go`
 tests in `pkg/reconcile`, `pkg/lease`, and `pkg/admission`. The model is cited
 only together with those refinement tests and the single-node evidence boundary.
+A systems-venue publication gate requires the claim-grade native Linux
+single-GPU measured-gate and evidence-gated lease run plus real single-node
+closed-loop deployment validation with production components; deterministic
+synthetic, kind functional wiring, and platform-limited results do not satisfy
+that gate and remain owner-gated inputs.
 
 Single-node result directories are checked by pinned `SHA256SUMS` digests and
 an exact file-set rule; V1 decisions, cells, and summary are recomputed from
 `raw_measurements.csv`. Frozen V1/V2 results predate commit/tree provenance and
 are explicitly legacy/unrecorded; new native Linux runs must record provenance.
 The renderer fails closed for invalid platforms, missing provenance, or failed
-criteria. See `experiments/single-node/RESULTS.md` for the evidence erratum and
-negative-result metrics.
+criteria. Future native and WSL runners archive sanitized stage transcripts
+under `transcripts/`; the frozen `wsl2-20261229` archive remains non-auditable
+because its raw preflight and k3s smoke logs were never kept. See
+`experiments/single-node/RESULTS.md` for the evidence erratum and negative-result
+metrics.
 
 The single-node harness also provides a lease-only command for platform-limited
 WSL2 functional checks. It runs only the 10 paired lease trials, writes no gate
@@ -136,7 +150,8 @@ Such output belongs under `experiments/single-node/platform-limited/`, is not
 active evidence, must not be placed under `results/`, must not be added to
 `manifest_pins`, and must not supply active paper numbers. A 2026-12-29 WSL2
 run recorded functional k3s smoke and lease-only checks there with
-`claim_grade: false`; it does not change the claim-grade boundary.
+`claim_grade: false`; its raw preflight and k3s smoke logs were not archived,
+so only stage status is recorded. It does not change the claim-grade boundary.
 
 The first collect run (2026-12-28, RTX 4060 Laptop, Windows/WDDM) found no
 actual allocation failures: declared-only admitted 12 measured-shortfall
@@ -154,10 +169,15 @@ native Linux run remain unrun. The default HTTP extender applies the measured
 gate only and never creates a lease; the opt-in ADR 0027 closed-loop mode adds
 live-lease overlay, strict lease matching, a scheduling-gate controller, and
 an independent observer, tested through deterministic synthetic and component
-flows. The optional `plugins/kube-scheduler` adapter also has a code-level
-Reserve/PreBind/Bind handoff test
-(`TestActiveRemoteAdapterClosedLoopLifecycle`), but neither path is the
-claim-grade native Linux deployment result.
+flows. The kind active-loop smoke (`test/e2e/active-loop/run.sh`) also
+exercises the production scheduler, gate controller, and observer with
+synthetic telemetry and device-release snapshots; it is functional wiring
+evidence only. The native Linux closed-loop deployment phase is pre-registered
+in `experiments/single-node/README.md`, but it is owner-gated and unrun; it
+would use production components and real node telemetry. The optional
+`plugins/kube-scheduler` adapter also has a code-level Reserve/PreBind/Bind
+handoff test (`TestActiveRemoteAdapterClosedLoopLifecycle`), but none of these
+paths is the claim-grade native Linux deployment result.
 
 Synthetic results show that the mechanism behaves as specified under the
 model's assumptions. They do not establish fleet behavior, production

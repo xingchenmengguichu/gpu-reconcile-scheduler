@@ -721,6 +721,7 @@ class StrictLeaseHelperTests(unittest.TestCase):
             "experiments/single-node/single_node.py",
             "experiments/single-node/env/run_native_linux.sh",
             "experiments/single-node/env/run_wsl_platform_limited.sh",
+            "experiments/single-node/env/run_native_closed_loop.sh",
             "experiments/single-node/env/preflight.sh",
             "experiments/k3s-gpu-smoke/run.sh",
         }
@@ -731,6 +732,7 @@ class StrictLeaseHelperTests(unittest.TestCase):
         for runner in (
             "run_native_linux.sh",
             "run_wsl_platform_limited.sh",
+            "run_native_closed_loop.sh",
         ):
             text = (
                 REPOSITORY_ROOT
@@ -825,6 +827,242 @@ class StrictLeaseHelperTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
             thread.join(timeout=5)
+
+
+def closed_loop_row(
+    trial_id: str = "production_closed_loop-rep1",
+    repeat: int = 1,
+    order: int = 1,
+    **overrides: object,
+) -> dict:
+    row = {
+        "trial_id": trial_id,
+        "arm": protocol.CLOSED_LOOP_ARM,
+        "repeat": repeat,
+        "order": order,
+        "preflight_components_ready": True,
+        "baseline_samples": protocol.CLOSED_LOOP_BASELINE_SAMPLES,
+        "baseline_drift_mib": 42,
+        "baseline_stable": True,
+        "controller_lease_created": True,
+        "pod_uid_bound": True,
+        "activated_before_gate_release": True,
+        "scheduling_gate_removed": True,
+        "pod_bound": True,
+        "startup_result": "succeeded",
+        "holding_used_mib": 6600,
+        "delete_requested_ms": 10000,
+        "negative_control_offset_ms": 15000,
+        "negative_control_pod_present": True,
+        "negative_control_device_released": False,
+        "negative_control_lease_state": "active",
+        "negative_control_observer_blocked": True,
+        "negative_control_second_pod_bound": False,
+        "premature_release": False,
+        "pod_gone_ms": 20000,
+        "device_released_ms": 21000,
+        "lease_release_ms": 21400,
+        "terminal_state": "released",
+        "release_after_observations": True,
+        "observed_by": "observer",
+        "observer_terminal_action_ok": True,
+        "post_release_reuse_lease_created": True,
+        "post_release_reuse_bound": True,
+        "post_release_reuse_released": True,
+        "harness_lease_mutation_requests": 0,
+        "notes": "",
+    }
+    row.update(overrides)
+    return row
+
+
+class ClosedLoopProtocolTests(unittest.TestCase):
+    def test_closed_loop_order_and_columns(self) -> None:
+        order = protocol.build_closed_loop_order()
+        self.assertEqual(len(order), protocol.CLOSED_LOOP_REPEATS)
+        self.assertEqual(
+            sorted(item["order"] for item in order),
+            list(range(1, protocol.CLOSED_LOOP_REPEATS + 1)),
+        )
+        self.assertEqual(
+            {item["arm"] for item in order}, {protocol.CLOSED_LOOP_ARM}
+        )
+        self.assertEqual(order, protocol.build_closed_loop_order())
+        self.assertEqual(protocol.CLOSED_LOOP_COLUMNS[0], "trial_id")
+        self.assertEqual(protocol.CLOSED_LOOP_COLUMNS[-1], "notes")
+        for field in (
+            "baseline_drift_mib",
+            "controller_lease_created",
+            "activated_before_gate_release",
+            "negative_control_observer_blocked",
+            "premature_release",
+            "release_after_observations",
+            "observed_by",
+            "post_release_reuse_released",
+            "harness_lease_mutation_requests",
+        ):
+            self.assertIn(field, protocol.CLOSED_LOOP_COLUMNS)
+        with self.assertRaises(ValueError):
+            protocol.build_closed_loop_order(repeats=0)
+
+    def test_closed_loop_summary_accepts_valid_rows(self) -> None:
+        rows = [
+            closed_loop_row(repeat=1, order=1),
+            closed_loop_row(
+                trial_id="production_closed_loop-rep2", repeat=2, order=2
+            ),
+        ]
+        summary = protocol.summarize_closed_loop(rows)
+        self.assertEqual(summary["schema"], protocol.CLOSED_LOOP_SUMMARY_SCHEMA)
+        self.assertTrue(all(item["holds"] for item in summary["criteria"]))
+        self.assertEqual(summary["validity"]["trials"], 2)
+        self.assertEqual(summary["validity"]["premature_release"], 0)
+        self.assertEqual(summary["validity"]["harness_lease_mutation_requests"], 0)
+        criteria = {item["name"]: item for item in summary["criteria"]}
+        self.assertEqual(len(criteria), 6)
+        self.assertTrue(criteria["baseline_stable_within_tolerance"]["holds"])
+        self.assertTrue(criteria["no_premature_release_while_device_held"]["holds"])
+
+    def test_closed_loop_summary_rejects_failures(self) -> None:
+        cases = {
+            "preflight_components_ready": {"preflight_components_ready": False},
+            "baseline_stable_within_tolerance": {
+                "baseline_drift_mib": protocol.CLOSED_LOOP_BASELINE_DRIFT_TOLERANCE_MIB + 1
+            },
+            "production_path_owns_lease_lifecycle": {
+                "harness_lease_mutation_requests": 1
+            },
+            "no_premature_release_while_device_held": {
+                "negative_control_second_pod_bound": True
+            },
+            "evidence_release_after_pod_and_device_observed": {
+                "release_after_observations": False
+            },
+            "capacity_returned_uniquely_after_release": {
+                "post_release_reuse_released": False
+            },
+        }
+        for criterion, overrides in cases.items():
+            with self.subTest(criterion=criterion):
+                summary = protocol.summarize_closed_loop(
+                    [closed_loop_row(**overrides)]
+                )
+                criteria = {item["name"]: item for item in summary["criteria"]}
+                self.assertFalse(criteria[criterion]["holds"])
+
+    def test_closed_loop_parser_and_owner_gate(self) -> None:
+        parsed = harness.build_parser().parse_args(
+            [
+                "closed-loop",
+                "--output-dir",
+                "results/native-closed-loop",
+                "--owner-approved",
+                "--require-native-linux",
+            ]
+        )
+        self.assertEqual(parsed.command, "closed-loop")
+        self.assertTrue(parsed.owner_approved)
+        self.assertTrue(parsed.require_native_linux)
+        with tempfile.TemporaryDirectory() as directory:
+            output_dir = Path(directory) / "owner-gated"
+            with self.assertRaisesRegex(harness.HarnessError, "owner-gated"):
+                harness.command_closed_loop(
+                    SimpleNamespace(
+                        owner_approved=False, output_dir=str(output_dir)
+                    )
+                )
+            self.assertFalse(output_dir.exists())
+
+    def test_callers_config_can_add_read_only_reader(self) -> None:
+        config = harness.build_callers_config(
+            "owner-token", "observer-token", "reader-token"
+        )
+        self.assertEqual(
+            [caller["name"] for caller in config["callers"]],
+            ["owner", "observer", "reader"],
+        )
+        self.assertIs(config["callers"][2]["read_only"], True)
+        self.assertNotIn("evidence_observer", config["callers"][2])
+        with self.assertRaises(harness.HarnessError):
+            harness.build_callers_config(
+                "owner-token", "observer-token", "owner-token"
+            )
+
+    def test_closed_loop_metadata_records_boundary(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            args = SimpleNamespace(
+                namespace="",
+                output_dir=str(Path(directory) / "closed-loop"),
+                extender_image="localhost/extender:test",
+                baseline_image="localhost/baseline:test",
+                probe_image="localhost/probe:test",
+                scheduler_image="localhost/scheduler:test",
+                binary="",
+                kubeconfig="",
+            )
+            runner = harness.ClusterRunner(args, closed_loop=True)
+            try:
+                metadata = runner.metadata
+                self.assertEqual(
+                    metadata["schema"], protocol.CLOSED_LOOP_METADATA_SCHEMA
+                )
+                self.assertEqual(metadata["kind"], "closed-loop")
+                self.assertEqual(metadata["mode"], protocol.CLOSED_LOOP_MODE)
+                self.assertFalse(metadata["claim_grade"])
+                self.assertEqual(metadata["evidence_scope"], "native-linux")
+                self.assertEqual(set(metadata["grids"].keys()), {"closed_loop"})
+                self.assertFalse(metadata["timer_arm"]["paired"])
+                self.assertIn("timer-only", metadata["timer_arm"]["reason"])
+            finally:
+                runner.close(keep=True)
+
+    def test_closed_loop_manifests_use_production_components(self) -> None:
+        runner = object.__new__(harness.ClusterRunner)
+        runner.extender_image = "registry/extender:test"
+        runner.lease_controller_image = "registry/lease-controller:test"
+        runner.lease_gate_controller_image = "registry/gate-controller:test"
+        runner.namespace = "namespace-a"
+        runner.node = "node-a"
+        runner.telemetry_host_path = Path("/tmp/telemetry-a")
+        runner.closed_loop_cluster_role_base = "cluster-role-a"
+        runner.closed_loop_cluster_role_created = False
+        runner.kubectl = mock.Mock(
+            return_value=SimpleNamespace(returncode=0, stdout="", stderr="")
+        )
+        runner._apply_closed_loop_admission()
+        admission_manifest = runner.kubectl.call_args_list[0].kwargs["input_text"]
+        self.assertIn('command: ["/usr/local/bin/gpu-reconcile-scheduler"]', admission_manifest)
+        self.assertIn("-require-terminal-evidence", admission_manifest)
+        self.assertIn("-auth-config=/etc/gpu-reconcile/auth/callers.json", admission_manifest)
+        self.assertIn("-telemetry-snapshot=/etc/gpu/telemetry/snapshot.json", admission_manifest)
+        self.assertIn("path: /tmp/telemetry-a", admission_manifest)
+        runner.kubectl.reset_mock()
+        runner._apply_closed_loop_extender()
+        extender_manifest = runner.kubectl.call_args_list[0].kwargs["input_text"]
+        self.assertIn("-require-lease", extender_manifest)
+        self.assertIn("-lease-admission-url=http://admission:8080", extender_manifest)
+        self.assertIn("-lease-token-env=ADMISSION_LEASE_TOKEN", extender_manifest)
+        self.assertIn("key: reader-token", extender_manifest)
+        self.assertIn("name: gpu-reconcile-scheduler", extender_manifest)
+        runner.kubectl.reset_mock()
+        runner._apply_closed_loop_gate_controller()
+        gate_manifest = runner.kubectl.call_args_list[0].kwargs["input_text"]
+        self.assertIn("image: registry/gate-controller:test", gate_manifest)
+        self.assertIn("-admission-url=http://admission:8080", gate_manifest)
+        self.assertIn("-node=node-a", gate_manifest)
+        self.assertIn("-card=node-a/card-0", gate_manifest)
+        self.assertIn("-namespace=namespace-a", gate_manifest)
+        self.assertIn("key: owner-token", gate_manifest)
+        self.assertTrue(runner.closed_loop_cluster_role_created)
+        runner.kubectl.reset_mock()
+        runner._apply_closed_loop_observer(2048)
+        observer_manifest = runner.kubectl.call_args_list[0].kwargs["input_text"]
+        self.assertIn("image: registry/lease-controller:test", observer_manifest)
+        self.assertIn("-role=observer", observer_manifest)
+        self.assertIn("-device-release-snapshot=/etc/gpu/telemetry/snapshot.json", observer_manifest)
+        self.assertIn("-device-release-baseline-used-mib=2048", observer_manifest)
+        self.assertIn("-require-terminal-evidence", observer_manifest)
+        self.assertIn("key: observer-token", observer_manifest)
 
 
 class LeaseOnlyPathTests(unittest.TestCase):

@@ -35,11 +35,17 @@ The five V1 criteria held at the time of this allocate-only run:
 | Gate, margin 1024 MiB | 38 | 22 | 0 | 22 | 0 |
 | Gate, margin 2048 MiB | 29 | 31 | 0 | 31 | 0 |
 
-`actual_startup_failure_observed` is false. On this WDDM host, every grid
-request returned `cuMemAlloc` success even when measured free memory was below
-the request. The V1 criteria above did not require a positive failure example;
-the later touch-aware `actual_failure_observed` criterion is false for V1. The gate therefore had no actual allocation failure to prevent in
-this grid, and rejected allocations that succeeded in this test.
+The frozen V1 summary's top-level `actual_startup_failure_observed` is false
+(it mirrors `validity.actual_failure_observed`). For the separate cluster
+phase, the criterion name is
+`declared_only_exposes_startup_failure_at_measured_shortfall`, mirrored by the
+summary `actual_startup_failure_observed` flag. No cluster run has evaluated
+that criterion. On this WDDM host, every grid request returned `cuMemAlloc`
+success even when measured free memory was below the request. The V1 criteria
+above did not require a positive failure example; the later touch-aware
+`actual_failure_observed` criterion is false for V1. The gate therefore had no
+actual allocation failure to prevent in this grid, and rejected allocations
+that succeeded in this test.
 
 ## Interpretation and limit
 
@@ -124,14 +130,14 @@ decision rows, raw rows, decisions, and summary consistent.
 
 ## Provenance metadata for new runs
 
-New collect and cluster runs record `metadata.provenance` with exactly these
-fields:
+New collect, cluster, and closed-loop runs record `metadata.provenance` with
+exactly these fields:
 
 | Field | Shape |
 |---|---|
 | `git_commit` | 7 to 64 hexadecimal commit characters |
 | `tracked_tree` | `clean` or `dirty` |
-| `scripts` | Non-empty map from a normalized relative POSIX script path to a 64-character lowercase SHA-256 hex digest; new runs include `harness.py`, `single_node.py`, `preflight.sh`, `experiments/k3s-gpu-smoke/run.sh`, `run_native_linux.sh`, and `run_wsl_platform_limited.sh` |
+| `scripts` | Non-empty map from a normalized relative POSIX script path to a 64-character lowercase SHA-256 hex digest; new runs include `harness.py`, `single_node.py`, `preflight.sh`, `experiments/k3s-gpu-smoke/run.sh`, `run_native_linux.sh`, `run_wsl_platform_limited.sh`, and `run_native_closed_loop.sh` |
 
 The renderer validates this shape when present and requires it for native Linux
 collect, cluster gate, and lease rendering. The frozen V1 and V2 artifacts have
@@ -233,18 +239,20 @@ GPU memory; the 2026-12-28 WSL2 touch probe remains a negative platform-validity
 result (measured free 2876 MiB, committed 6144 MiB, no actual failure). The
 platform-limited run does not demonstrate out-of-memory prevention, does not
 enter active `results/` or `manifest_pins`, and does not supply active paper
-numbers. The claim-grade native Linux collect/cluster run remains unrun.
+numbers. The claim-grade native Linux collect/cluster run and the
+pre-registered native closed-loop deployment phase remain unrun.
 
 Archive boundary and evidence gaps:
 
 - The archive contains `environment.json`, `manifest.json`,
   `lease/lease_summary.json`, `lease/lease_trials.csv`, `lease/metadata.json`,
-  and `SHA256SUMS`. The WSL2 wrapper keeps preflight and k3s smoke console logs
-  in a temporary directory that it removes on exit; raw logs for those stages
-  were not archived. The manifest records only stage names, status, and exit
-  codes for preflight and k3s smoke, so those stages are not independently
-  auditable from raw logs. Do not reconstruct or claim per-step smoke results
-  that are absent from the archive.
+  and `SHA256SUMS`. The frozen WSL2 run kept preflight and k3s smoke console
+  logs only in a temporary directory; raw logs for those stages were not
+  archived. The manifest records only stage names, status, and exit codes for
+  preflight and k3s smoke, so those stages are not independently auditable from
+  this archive. Future WSL and native runners archive sanitized transcripts;
+  this frozen archive remains non-auditable and unchanged. Do not reconstruct
+  or claim per-step smoke results that are absent from the archive.
 - `hack/verify-active-evidence.sh` verifies the archive against external pins
   for `SHA256SUMS` and `manifest.json` plus the complete file-set and digest
   check, so the archive's own checksum file is not trusted alone. The archive

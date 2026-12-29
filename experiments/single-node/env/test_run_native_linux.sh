@@ -33,6 +33,7 @@ mkdir -p "$fake_repo/experiments/single-node/env" "$fake_repo/experiments/k3s-gp
 cp "$runner_source" "$fake_repo/experiments/single-node/env/run_native_linux.sh"
 chmod +x "$fake_repo/experiments/single-node/env/run_native_linux.sh"
 printf '# fake WSL platform-limited runner\n' >"$fake_repo/experiments/single-node/env/run_wsl_platform_limited.sh"
+printf '# fake native closed-loop runner\n' >"$fake_repo/experiments/single-node/env/run_native_closed_loop.sh"
 printf '# fake protocol module\n' >"$fake_repo/experiments/single-node/single_node.py"
 
 cat >"$fake_repo/experiments/single-node/env/preflight.sh" <<'SH'
@@ -138,7 +139,18 @@ if fail_spec:
         )
         sys.stderr.write("fake harness: %s failed with exit %d\n" % (stage, code))
         raise SystemExit(code)
-print("fake harness: %s passed" % stage)
+print(
+    "fake harness: %s node=%s host=%s uuid=%s ip=%s auth=Bearer %s token=%s"
+    % (
+        stage,
+        os.environ.get("FAKE_NODE_NAME", "fake-node-01"),
+        os.environ.get("FAKE_HOSTNAME", "fake-host-02"),
+        "GPU-123e4567-e89b-12d3-a456-426614174000",
+        "203.0.113.10",
+        "fake-bearer-secret",
+        "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+    )
+)
 PY
 chmod +x "$fake_repo/experiments/single-node/env/preflight.sh" "$fake_repo/experiments/k3s-gpu-smoke/run.sh"
 
@@ -681,7 +693,10 @@ stages_by_name = {
 }
 for stage_name, transcript in (
     ("preflight", "transcripts/preflight.log"),
+    ("touch_canary", "transcripts/touch-canary.log"),
     ("k3s_gpu_smoke", "transcripts/k3s-gpu-smoke.log"),
+    ("collect", "transcripts/collect.log"),
+    ("cluster", "transcripts/cluster.log"),
 ):
     if stages_by_name[stage_name].get("transcript") != transcript:
         raise SystemExit("%s transcript was not recorded in manifest" % stage_name)
@@ -711,6 +726,7 @@ for relative_path in (
     "experiments/single-node/single_node.py",
     "experiments/single-node/env/run_native_linux.sh",
     "experiments/single-node/env/run_wsl_platform_limited.sh",
+    "experiments/single-node/env/run_native_closed_loop.sh",
     "experiments/single-node/env/preflight.sh",
     "experiments/k3s-gpu-smoke/run.sh",
 ):
@@ -725,6 +741,7 @@ scripts = environment_file["scripts"]
 for name in (
     "run_native_linux.sh",
     "run_wsl_platform_limited.sh",
+    "run_native_closed_loop.sh",
     "preflight.sh",
     "harness.py",
     "single_node.py",
@@ -740,7 +757,10 @@ if "uuid" in serialized.lower():
     raise SystemExit("UUID-shaped field leaked into manifest")
 for stage_name, transcript in (
     ("preflight", "transcripts/preflight.log"),
+    ("touch_canary", "transcripts/touch-canary.log"),
     ("k3s_gpu_smoke", "transcripts/k3s-gpu-smoke.log"),
+    ("collect", "transcripts/collect.log"),
+    ("cluster", "transcripts/cluster.log"),
 ):
     text = (root / transcript).read_text(encoding="utf-8")
     for marker in (
@@ -796,7 +816,10 @@ if listed != disk:
 required = {
     "environment.json",
     "transcripts/preflight.log",
+    "transcripts/touch-canary.log",
     "transcripts/k3s-gpu-smoke.log",
+    "transcripts/collect.log",
+    "transcripts/cluster.log",
     "canary/fake_canary.txt",
     "collect/fake_collect.txt",
     "cluster/fake_cluster.txt",

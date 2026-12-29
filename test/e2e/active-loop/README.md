@@ -8,6 +8,8 @@ namespace runs the active admission service, the lease-aware standard
 extender, a second kube-scheduler using
 `schedulerName: gpu-reconcile-scheduler`, the `lease-gate-controller` with its
 mutating Pod admission webhook, and the observer role of `lease-controller`.
+The evidence-class boundary is in
+[docs/scope.md](../../../docs/scope.md#evidence-boundary).
 
 ## Scope and evidence boundary
 

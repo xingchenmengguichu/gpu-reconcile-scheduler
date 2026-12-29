@@ -199,6 +199,10 @@ pins the frozen SHA-256 digests:
 - Numbers from this experiment belong only to this experiment table. They must
   not be used as paper claim-grade numbers or as a replacement for the
   single-node protocol and its raw artifacts.
+- The canonical evidence-class matrix is in
+  [`docs/scope.md`](../../docs/scope.md#evidence-boundary); this deterministic
+  synthetic experiment and the kind smoke are functional wiring classes, not
+  native Linux or claim-grade out-of-memory evidence.
 
 ## Integrations
 

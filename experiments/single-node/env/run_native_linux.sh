@@ -194,6 +194,7 @@ from pathlib import Path
 script_files = [
     ("run_native_linux.sh", "experiments/single-node/env/run_native_linux.sh"),
     ("run_wsl_platform_limited.sh", "experiments/single-node/env/run_wsl_platform_limited.sh"),
+    ("run_native_closed_loop.sh", "experiments/single-node/env/run_native_closed_loop.sh"),
     ("preflight.sh", "experiments/single-node/env/preflight.sh"),
     ("harness.py", "experiments/single-node/harness.py"),
     ("single_node.py", "experiments/single-node/single_node.py"),
@@ -278,6 +279,7 @@ fi
 printf 'run-native-linux: preflight passed\n'
 
 printf 'run-native-linux: stage 2/5 touch canary\n'
+canary_log="$temporary_dir/touch-canary.log"
 canary_status=0
 "$python_bin" experiments/single-node/harness.py collect \
   --output-dir "$output_root/canary" \
@@ -287,7 +289,9 @@ canary_status=0
   --repeats 3 \
   --touch \
   --require-actual-failure \
-  --require-native-linux || canary_status=$?
+  --require-native-linux >"$canary_log" 2>&1 || canary_status=$?
+cat "$canary_log"
+archive_transcript touch-canary "$canary_log"
 if [ "$canary_status" -ne 0 ]; then
   case "$canary_status" in
     4) canary_detail="no actual out-of-memory failure observed; the platform is invalid for the OOM claim" ;;
@@ -317,12 +321,15 @@ fi
 printf 'run-native-linux: k3s GPU smoke passed\n'
 
 printf 'run-native-linux: stage 4/5 collect\n'
+collect_log="$temporary_dir/collect.log"
 collect_status=0
 "$python_bin" experiments/single-node/harness.py collect \
   --output-dir "$output_root/collect" \
   --touch \
   --require-actual-failure \
-  --require-native-linux || collect_status=$?
+  --require-native-linux >"$collect_log" 2>&1 || collect_status=$?
+cat "$collect_log"
+archive_transcript collect "$collect_log"
 if [ "$collect_status" -ne 0 ]; then
   case "$collect_status" in
     4) collect_detail="no actual out-of-memory failure observed; the platform is invalid for the OOM claim" ;;
@@ -336,11 +343,14 @@ fi
 printf 'run-native-linux: collect passed\n'
 
 printf 'run-native-linux: stage 5/5 cluster\n'
+cluster_log="$temporary_dir/cluster.log"
 cluster_status=0
 "$python_bin" experiments/single-node/harness.py cluster \
   --output-dir "$output_root/cluster" \
   --require-actual-failure \
-  --require-native-linux || cluster_status=$?
+  --require-native-linux >"$cluster_log" 2>&1 || cluster_status=$?
+cat "$cluster_log"
+archive_transcript cluster "$cluster_log"
 if [ "$cluster_status" -ne 0 ]; then
   case "$cluster_status" in
     4) cluster_detail="no declared-only out-of-memory startup failure at measured shortfall was observed; the platform is invalid for the OOM claim" ;;
@@ -383,14 +393,29 @@ manifest = {
             "status": "passed",
             "transcript": "transcripts/preflight.log",
         },
-        {"name": "touch_canary", "status": "passed", "output": "canary"},
+        {
+            "name": "touch_canary",
+            "status": "passed",
+            "output": "canary",
+            "transcript": "transcripts/touch-canary.log",
+        },
         {
             "name": "k3s_gpu_smoke",
             "status": "passed",
             "transcript": "transcripts/k3s-gpu-smoke.log",
         },
-        {"name": "collect", "status": "passed", "output": "collect"},
-        {"name": "cluster", "status": "passed", "output": "cluster"},
+        {
+            "name": "collect",
+            "status": "passed",
+            "output": "collect",
+            "transcript": "transcripts/collect.log",
+        },
+        {
+            "name": "cluster",
+            "status": "passed",
+            "output": "cluster",
+            "transcript": "transcripts/cluster.log",
+        },
     ],
     "checksums_file": "SHA256SUMS",
     "checksums_exclude": ["manifest.json", "SHA256SUMS"],
