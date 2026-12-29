@@ -150,10 +150,13 @@ lease = live[0]
 for field in ("id", "pod_uid", "card_id", "node"):
     if not lease.get(field):
         raise SystemExit(f"lease for {claim_id} is missing {field}: {lease}")
+observed_at = int(time.time() * 1000)
 evidence = {
     "pod_gone": True,
     "device_released": True,
-    "observed_at_millis": int(time.time() * 1000),
+    "observed_at_millis": observed_at,
+    "pod_gone_at_millis": observed_at,
+    "device_released_at_millis": observed_at,
     "lease_id": lease["id"],
     "pod_uid": lease["pod_uid"],
     "card_id": lease["card_id"],

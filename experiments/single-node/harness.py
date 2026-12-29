@@ -205,6 +205,8 @@ def build_terminal_evidence(
         "pod_gone": bool(pod_gone),
         "device_released": bool(device_released),
         "observed_at_millis": int(observed_at_millis),
+        "pod_gone_at_millis": int(observed_at_millis),
+        "device_released_at_millis": int(observed_at_millis),
     }
     for key, value in (
         ("pod_uid", pod_uid),

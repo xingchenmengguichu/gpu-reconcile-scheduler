@@ -459,7 +459,7 @@ EOF
     fail "POST /admit did not return the 1024 MiB lease"
   fi
   complete_now_ms="$(( $(date +%s%N) / 1000000 ))"
-  terminal_evidence="{\"pod_gone\":true,\"device_released\":true,\"observed_at_millis\":$complete_now_ms,\"lease_id\":\"lease-1\",\"pod_uid\":\"admission-smoke-pod-uid\",\"card_id\":\"$NODE_NAME/card-0\",\"node\":\"$NODE_NAME\"}"
+  terminal_evidence="{\"pod_gone\":true,\"device_released\":true,\"observed_at_millis\":$complete_now_ms,\"pod_gone_at_millis\":$complete_now_ms,\"device_released_at_millis\":$complete_now_ms,\"lease_id\":\"lease-1\",\"pod_uid\":\"admission-smoke-pod-uid\",\"card_id\":\"$NODE_NAME/card-0\",\"node\":\"$NODE_NAME\"}"
   owner_self_attest="{\"lease_id\":\"lease-1\",\"request_id\":\"admission-smoke-owner-self-attest\",\"terminal_evidence\":$terminal_evidence}"
   owner_attest_status="$(curl -sS -o "$tmp/admission-owner-self-attest.json" -w '%{http_code}' -H "Authorization: Bearer $admission_owner_token" -H 'Content-Type: application/json' -d "$owner_self_attest" "http://127.0.0.1:$PF_PORT/complete")"
   if [ "$owner_attest_status" != "403" ]; then
