@@ -9,11 +9,11 @@
 #   2. The driver prepares the exact device, activates the preallocated lease
 #      (same lease ID), and the Pod runs with CDI injection.
 #   3. A competing claim with the same exact selector stays unallocated.
-#   4. Deleting the Pod makes kubelet unprepare and the driver release the
-#      preallocated lease.
+#   4. Deleting the Pod makes kubelet unprepare; the harness observer submits
+#      matching terminal evidence and the preallocated lease is released.
 #
-# Requirements: docker, kind, kubectl, python3. Synthetic devices only; this
-# proves the combined scheduling/lease/CDI plumbing, not GPU hardware.
+# Requirements: docker, kind, kubectl, curl, python3. Synthetic devices only;
+# this proves the combined scheduling/lease/CDI plumbing, not GPU hardware.
 #
 # Environment:
 #   CLUSTER_NAME        kind cluster name (default gpu-reconcile-combined-<pid>)
@@ -49,7 +49,7 @@ validate_dns_name NAMESPACE "$NAMESPACE"
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 cd "$root"
 
-for tool in docker kind kubectl python3; do
+for tool in docker kind kubectl curl python3; do
   if ! command -v "$tool" >/dev/null 2>&1; then
     echo "e2e: missing tool: $tool" >&2
     exit 1
@@ -59,14 +59,30 @@ done
 KUBECONFIG_DIR="$(mktemp -d)"
 WORK_DIR="$(mktemp -d)"
 export KUBECONFIG="${KUBECONFIG_DIR}/kubeconfig"
+ADMISSION_PF_PID=""
+ADMISSION_PF_PORT=""
 
 cleanup() {
+  if [[ -n "${ADMISSION_PF_PID:-}" ]]; then
+    kill "$ADMISSION_PF_PID" >/dev/null 2>&1 || true
+    wait "$ADMISSION_PF_PID" >/dev/null 2>&1 || true
+  fi
   if [[ "$KEEP_CLUSTER" != "1" && "$SKIP_CLUSTER_CREATE" != "1" ]]; then
     kind delete cluster --name "$CLUSTER_NAME" >/dev/null 2>&1 || true
   fi
   rm -rf "$KUBECONFIG_DIR" "$WORK_DIR"
 }
 trap cleanup EXIT
+
+# The active admission contract separates the lease owner from the evidence
+# observer. Components receive the owner token; this harness keeps the observer
+# token only to submit matching terminal release evidence after Pod deletion.
+ADMISSION_OWNER_TOKEN="$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
+ADMISSION_OBSERVER_TOKEN="$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
+if [[ -z "$ADMISSION_OWNER_TOKEN" || -z "$ADMISSION_OBSERVER_TOKEN" || "$ADMISSION_OWNER_TOKEN" == "$ADMISSION_OBSERVER_TOKEN" ]]; then
+  echo "e2e: could not generate distinct admission owner and observer tokens" >&2
+  exit 1
+fi
 
 load_image() {
   local image="$1"
@@ -77,6 +93,100 @@ load_image() {
   while IFS= read -r node; do
     docker save "$image" | docker exec -i "$node" ctr --namespace=k8s.io images import --all-platforms -
   done < <(kind get nodes --name "$CLUSTER_NAME")
+}
+
+start_admission_port_forward() {
+  local ready attempt
+  for attempt in 1 2 3; do
+    ADMISSION_PF_PORT="$(python3 -c 'import socket; s = socket.socket(); s.bind(("127.0.0.1", 0)); print(s.getsockname()[1]); s.close()')"
+    kubectl -n "$NAMESPACE" port-forward svc/admission "$ADMISSION_PF_PORT":8081 >"$WORK_DIR/admission-port-forward.log" 2>&1 &
+    ADMISSION_PF_PID=$!
+    ready=0
+    for _ in $(seq 1 60); do
+      if ! kill -0 "$ADMISSION_PF_PID" 2>/dev/null; then
+        break
+      fi
+      if curl -fsS "http://127.0.0.1:$ADMISSION_PF_PORT/readyz" >/dev/null 2>&1; then
+        ready=1
+        break
+      fi
+      sleep 1
+    done
+    if [[ "$ready" == "1" ]]; then
+      return 0
+    fi
+    kill "$ADMISSION_PF_PID" >/dev/null 2>&1 || true
+    wait "$ADMISSION_PF_PID" >/dev/null 2>&1 || true
+    ADMISSION_PF_PID=""
+  done
+  echo "e2e: admission status port-forward did not become ready" >&2
+  cat "$WORK_DIR/admission-port-forward.log" >&2 || true
+  return 1
+}
+
+admission_status() {
+  curl -fsS -H "Authorization: Bearer $ADMISSION_OWNER_TOKEN" \
+    "http://127.0.0.1:$ADMISSION_PF_PORT/status"
+}
+
+complete_lease_as_observer() {
+  local claim_id="$1" status_file request_payload
+  status_file="$WORK_DIR/admission-status.json"
+  admission_status >"$status_file"
+  request_payload="$(python3 - "$status_file" "$claim_id" <<'PY'
+import json, sys, time
+
+with open(sys.argv[1], encoding="utf-8") as handle:
+    status = json.load(handle)
+claim_id = sys.argv[2]
+live = [
+    lease
+    for lease in status.get("leases", [])
+    if lease.get("claim_id") == claim_id and lease.get("state") in ("pending", "active")
+]
+if len(live) != 1:
+    raise SystemExit(f"expected one live lease for {claim_id}, found {live}")
+lease = live[0]
+for field in ("id", "pod_uid", "card_id", "node"):
+    if not lease.get(field):
+        raise SystemExit(f"lease for {claim_id} is missing {field}: {lease}")
+evidence = {
+    "pod_gone": True,
+    "device_released": True,
+    "observed_at_millis": int(time.time() * 1000),
+    "lease_id": lease["id"],
+    "pod_uid": lease["pod_uid"],
+    "card_id": lease["card_id"],
+    "node": lease["node"],
+}
+for field in ("device_id", "partition_id", "claim_uid"):
+    if lease.get(field):
+        evidence[field] = lease[field]
+print(json.dumps({
+    "lease_id": lease["id"],
+    "request_id": "e2e-observer-complete-" + lease["id"],
+    "terminal_evidence": evidence,
+}))
+PY
+)"
+  curl -fsS -H "Authorization: Bearer $ADMISSION_OBSERVER_TOKEN" \
+    -H 'Content-Type: application/json' \
+    --data-binary "$request_payload" \
+    "http://127.0.0.1:$ADMISSION_PF_PORT/complete" >"$WORK_DIR/observer-complete.json"
+}
+
+wait_pod_deleting_or_gone() {
+  local pod="$1"
+  for _ in $(seq 1 60); do
+    if ! kubectl -n "$NAMESPACE" get pod "$pod" >/dev/null 2>&1; then
+      return 0
+    fi
+    if [[ -n "$(kubectl -n "$NAMESPACE" get pod "$pod" -o jsonpath='{.metadata.deletionTimestamp}' 2>/dev/null || true)" ]]; then
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
 }
 
 echo "== building images =="
@@ -127,6 +237,13 @@ cat > "$WORK_DIR/request-1.json" <<EOF
 EOF
 
 kubectl create namespace "$NAMESPACE" --dry-run=client -o yaml | kubectl apply -f -
+cat > "$WORK_DIR/callers.json" <<EOF
+{"callers":[{"name":"owner","token":"$ADMISSION_OWNER_TOKEN"},{"name":"observer","token":"$ADMISSION_OBSERVER_TOKEN","evidence_observer":true}]}
+EOF
+chmod 0600 "$WORK_DIR/callers.json"
+kubectl -n "$NAMESPACE" create secret generic admission-callers \
+  --from-file=callers.json="$WORK_DIR/callers.json" \
+  --dry-run=client -o yaml | kubectl apply -f -
 kubectl -n "$NAMESPACE" create configmap combined-files \
   --from-file=snapshot.json="$WORK_DIR/snapshot.json" \
   --from-file=device-map.json="$WORK_DIR/device-map.json" \
@@ -169,6 +286,7 @@ spec:
             - -journal=/data/leases.json
             - -telemetry-snapshot=/etc/admission/snapshot.json
             - -device-map=/etc/admission/device-map.json
+            - -auth-config=/etc/admission-auth/callers.json
             - -margin-mib=0
             - -max-age=10m
           ports:
@@ -184,12 +302,18 @@ spec:
             - name: files
               mountPath: /etc/admission
               readOnly: true
+            - name: admission-auth
+              mountPath: /etc/admission-auth
+              readOnly: true
             - name: data
               mountPath: /data
       volumes:
         - name: files
           configMap:
             name: combined-files
+        - name: admission-auth
+          secret:
+            secretName: admission-callers
         - name: data
           emptyDir: {}
 ---
@@ -207,6 +331,7 @@ spec:
 EOF
 kubectl apply -f "$WORK_DIR/admission.yaml"
 kubectl -n "$NAMESPACE" rollout status deployment/admission --timeout=180s
+start_admission_port_forward
 
 echo "== deploying DRA driver with admission + exact device mapping =="
 kubectl apply -f deploy/dra/rbac.yaml
@@ -261,11 +386,14 @@ spec:
             - -driver-name=dra.gpu-reconcile.io
             - -device-map=/etc/dra/device-map.json
             - -admission-url=http://admission:8081
+            - -admission-token-env=ADMISSION_TOKEN
             - -admission-timeout=5s
           env:
             - name: NODE_NAME
               valueFrom:
                 fieldRef: {fieldPath: spec.nodeName}
+            - name: ADMISSION_TOKEN
+              value: "$ADMISSION_OWNER_TOKEN"
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -337,6 +465,7 @@ spec:
           imagePullPolicy: IfNotPresent
           args:
             - -admission-url=http://admission:8081
+            - -admission-token-env=ADMISSION_TOKEN
             - -request-file=/etc/placement-request/request.json
             - -telemetry-snapshot=/etc/placement/snapshot.json
             - -device-map=/etc/placement/device-map.json
@@ -346,6 +475,9 @@ spec:
             - -margin-mib=0
             - -max-age=10m
             - -create-pod=true
+          env:
+            - name: ADMISSION_TOKEN
+              value: "$ADMISSION_OWNER_TOKEN"
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -393,11 +525,16 @@ for want in "device.driver == \"dra.gpu-reconcile.io\"" "\"device_id\"] == \"$de
 done
 
 echo "== verifying the preallocated admission lease is active on the same device =="
-status="$(kubectl get --raw "/api/v1/namespaces/$NAMESPACE/services/http:admission:8081/proxy/status")"
-python3 - "$status" "$NAMESPACE/prealloc-claim-1" "$node/$dev" <<'PY'
+prealloc_pod_uid="$(kubectl -n "$NAMESPACE" get pod prealloc-pod-1 -o jsonpath='{.metadata.uid}')"
+if [[ -z "$prealloc_pod_uid" ]]; then
+  echo "e2e: preallocated pod has no UID" >&2
+  exit 1
+fi
+status="$(admission_status)"
+python3 - "$status" "$NAMESPACE/prealloc-claim-1" "$node/$dev" "$prealloc_pod_uid" <<'PY'
 import json, sys
 status = json.loads(sys.argv[1])
-claim_id, device_id = sys.argv[2], sys.argv[3]
+claim_id, device_id, pod_uid = sys.argv[2:5]
 live = [l for l in status.get("leases", []) if l.get("state") in ("pending", "active")]
 matches = [l for l in live if l.get("claim_id") == claim_id]
 if len(matches) != 1:
@@ -405,7 +542,9 @@ if len(matches) != 1:
 lease = matches[0]
 if lease.get("source") != "placement" or lease.get("state") != "active" or lease.get("device_id") != device_id:
     raise SystemExit(f"unexpected preallocated lease: {lease}")
-print(f"leased {lease['id']} claim={claim_id} device={device_id} state={lease['state']}")
+if lease.get("pod_uid") != pod_uid:
+    raise SystemExit(f"preallocated lease pod UID {lease.get('pod_uid')!r} does not match bound pod {pod_uid!r}")
+print(f"leased {lease['id']} claim={claim_id} pod={pod_uid} device={device_id} state={lease['state']}")
 PY
 
 echo "== competing claim with the same exact selector must stay unallocated =="
@@ -461,10 +600,18 @@ kubectl -n "$NAMESPACE" delete pod competitor-pod --wait=true --timeout=90s || t
 kubectl -n "$NAMESPACE" delete resourceclaim competitor-claim --wait=true --timeout=90s || true
 
 echo "== deleting the pod releases the preallocated lease at unprepare =="
-kubectl -n "$NAMESPACE" delete pod prealloc-pod-1 --wait=true --timeout=90s
+kubectl -n "$NAMESPACE" delete pod prealloc-pod-1 --wait=false
+if ! wait_pod_deleting_or_gone prealloc-pod-1; then
+  echo "e2e: preallocated pod did not start deleting" >&2
+  exit 1
+fi
+complete_lease_as_observer "$NAMESPACE/prealloc-claim-1"
+if kubectl -n "$NAMESPACE" get pod prealloc-pod-1 >/dev/null 2>&1; then
+  kubectl -n "$NAMESPACE" wait --for=delete pod/prealloc-pod-1 --timeout=90s >/dev/null
+fi
 released=false
 for _ in $(seq 1 30); do
-  status="$(kubectl get --raw "/api/v1/namespaces/$NAMESPACE/services/http:admission:8081/proxy/status")"
+  status="$(admission_status)"
   if python3 - "$status" "$NAMESPACE/prealloc-claim-1" <<'PY'
 import json, sys
 status = json.loads(sys.argv[1])
@@ -591,6 +738,7 @@ spec:
           imagePullPolicy: IfNotPresent
           args:
             - -admission-url=http://admission:8081
+            - -admission-token-env=ADMISSION_TOKEN
             - -queue-file=/data/reservations.json
             - -notifications-file=/data/notifications.json
             - -telemetry-snapshot=/etc/reservation/snapshot.json
@@ -605,6 +753,9 @@ spec:
             - -margin-mib=0
             - -max-age=10m
             - -metrics-addr=0.0.0.0:9092
+          env:
+            - name: ADMISSION_TOKEN
+              value: "$ADMISSION_OWNER_TOKEN"
           ports:
             - containerPort: 9092
               name: metrics
@@ -660,7 +811,7 @@ res_claim_uid="$(kubectl -n "$NAMESPACE" get resourceclaim "$res_claim" -o jsonp
 res_pod_uid="$(kubectl -n "$NAMESPACE" get pod "$res_pod" -o jsonpath='{.metadata.uid}')"
 res_selector="$(kubectl -n "$NAMESPACE" get resourceclaim "$res_claim" -o jsonpath='{.spec.devices.requests[0].exactly.selectors[0].cel.expression}')"
 echo "reservation selector: $res_selector"
-status="$(kubectl get --raw "/api/v1/namespaces/$NAMESPACE/services/http:admission:8081/proxy/status")"
+status="$(admission_status)"
 python3 - "$status" "$NAMESPACE/$res_claim" "$res_claim_uid" "$res_pod_uid" "$node/$res_dev" <<'PY'
 import json, sys
 status = json.loads(sys.argv[1])
@@ -675,10 +826,18 @@ if (lease.get("source") != "reservation" or lease.get("state") != "active" or
     raise SystemExit(f"unexpected reservation lease: {lease}")
 print(f"reservation leased {lease['id']} claim={claim_id} pod={pod_uid} device={device_id} state={lease['state']}")
 PY
-kubectl -n "$NAMESPACE" delete pod "$res_pod" --wait=true --timeout=90s
+kubectl -n "$NAMESPACE" delete pod "$res_pod" --wait=false
+if ! wait_pod_deleting_or_gone "$res_pod"; then
+  echo "e2e: reservation pod did not start deleting" >&2
+  exit 1
+fi
+complete_lease_as_observer "$NAMESPACE/$res_claim"
+if kubectl -n "$NAMESPACE" get pod "$res_pod" >/dev/null 2>&1; then
+  kubectl -n "$NAMESPACE" wait --for=delete "pod/$res_pod" --timeout=90s >/dev/null
+fi
 res_released=false
 for _ in $(seq 1 30); do
-  status="$(kubectl get --raw "/api/v1/namespaces/$NAMESPACE/services/http:admission:8081/proxy/status")"
+  status="$(admission_status)"
   if python3 - "$status" "$NAMESPACE/$res_claim" <<'PY'
 import json, sys
 status = json.loads(sys.argv[1])

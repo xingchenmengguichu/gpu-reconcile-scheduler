@@ -156,7 +156,7 @@ cleanup() {
     kubectl -n "$NAMESPACE" delete deployment admission-smoke gpu-reconcile-scheduler-secondary gpu-reconcile-scheduler --ignore-not-found >/dev/null 2>&1
     kubectl -n "$NAMESPACE" delete service admission-smoke gpu-reconcile-scheduler --ignore-not-found >/dev/null 2>&1
     kubectl -n "$NAMESPACE" delete configmap admission-telemetry collector-fixture scheduler-config --ignore-not-found >/dev/null 2>&1
-    kubectl -n "$NAMESPACE" delete secret extender-admin-token scheduler-kubeconfig scheduler-token --ignore-not-found >/dev/null 2>&1
+    kubectl -n "$NAMESPACE" delete secret extender-admin-token scheduler-kubeconfig scheduler-token admission-auth --ignore-not-found >/dev/null 2>&1
     kubectl delete clusterrolebinding gpu-reconcile-k3s-scheduler gpu-reconcile-k3s-scheduler-builtin --ignore-not-found >/dev/null 2>&1
     kubectl delete clusterrole gpu-reconcile-k3s-scheduler --ignore-not-found >/dev/null 2>&1
     kubectl -n "$NAMESPACE" delete serviceaccount scheduler --ignore-not-found >/dev/null 2>&1
@@ -409,7 +409,24 @@ grep -E '^(extender_requests_total|reconcile_decisions_total|telemetry_ingest_to
   | sed "s|$NODE_NAME|smoke-node|g"
 
 if [ "$RUN_ADMISSION_SMOKE" = "1" ]; then
-  sed "s|smoke-node|$NODE_NAME|g" experiments/k3s-gpu-smoke/data/snapshot.json >"$tmp/admission-snapshot.json"
+  admission_owner_token="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+  if [ -z "$admission_owner_token" ]; then
+    fail "could not generate a per-run admission owner token"
+  fi
+  admission_observer_token="$(od -An -N16 -tx1 /dev/urandom | tr -d ' \n')"
+  if [ -z "$admission_observer_token" ] || [ "$admission_observer_token" = "$admission_owner_token" ]; then
+    fail "could not generate a distinct per-run admission observer token"
+  fi
+  cat >"$tmp/admission-callers.json" <<EOF
+{"callers":[{"name":"owner","token":"$admission_owner_token"},{"name":"observer","token":"$admission_observer_token","evidence_observer":true}]}
+EOF
+  kubectl -n "$NAMESPACE" create secret generic admission-auth \
+    --from-file=callers.json="$tmp/admission-callers.json" \
+    --dry-run=client -o yaml | kubectl apply -f - >/dev/null
+  admission_now_ms="$(date +%s%3N)"
+  sed -E -e "s|smoke-node|$NODE_NAME|g" \
+    -e "s|(\"sampled_at_millis\": )[0-9]+|\1$admission_now_ms|g" \
+    experiments/k3s-gpu-smoke/data/snapshot.json >"$tmp/admission-snapshot.json"
   kubectl -n "$NAMESPACE" create configmap admission-telemetry \
     --from-file=snapshot.json="$tmp/admission-snapshot.json" \
     --dry-run=client -o yaml | kubectl apply -f - >/dev/null
@@ -430,8 +447,8 @@ if [ "$RUN_ADMISSION_SMOKE" = "1" ]; then
   if [ "$ready" != "1" ]; then
     fail "admission serve readiness endpoint did not return 200"
   fi
-  admit_body="{\"pod\":{\"id\":\"admission-smoke-pod\",\"slices\":1,\"memory_mib\":1024,\"tenant\":\"smoke\"},\"card_id\":\"$NODE_NAME/card-0\",\"node\":\"$NODE_NAME\",\"request_id\":\"admission-smoke-1\"}"
-  admit_response="$(curl -fsS -H 'Content-Type: application/json' -d "$admit_body" "http://127.0.0.1:$PF_PORT/admit")"
+  admit_body="{\"pod\":{\"id\":\"admission-smoke-pod\",\"pod_uid\":\"admission-smoke-pod-uid\",\"slices\":1,\"memory_mib\":1024,\"tenant\":\"smoke\"},\"card_id\":\"$NODE_NAME/card-0\",\"node\":\"$NODE_NAME\",\"request_id\":\"admission-smoke-1\"}"
+  admit_response="$(curl -fsS -H "Authorization: Bearer $admission_owner_token" -H 'Content-Type: application/json' -d "$admit_body" "http://127.0.0.1:$PF_PORT/admit")"
   if ! printf '%s' "$admit_response" | grep -Fq '"state":"active"'; then
     fail "POST /admit did not return an active lease"
   fi
@@ -442,7 +459,14 @@ if [ "$RUN_ADMISSION_SMOKE" = "1" ]; then
     fail "POST /admit did not return the 1024 MiB lease"
   fi
   complete_now_ms="$(date +%s%3N)"
-  complete_response="$(curl -fsS -H 'Content-Type: application/json' -d "{\"lease_id\":\"lease-1\",\"terminal_evidence\":{\"pod_gone\":true,\"device_released\":true,\"observed_at_millis\":$complete_now_ms}}" "http://127.0.0.1:$PF_PORT/complete")"
+  terminal_evidence="{\"pod_gone\":true,\"device_released\":true,\"observed_at_millis\":$complete_now_ms,\"lease_id\":\"lease-1\",\"pod_uid\":\"admission-smoke-pod-uid\",\"card_id\":\"$NODE_NAME/card-0\",\"node\":\"$NODE_NAME\"}"
+  owner_self_attest="{\"lease_id\":\"lease-1\",\"request_id\":\"admission-smoke-owner-self-attest\",\"terminal_evidence\":$terminal_evidence}"
+  owner_attest_status="$(curl -sS -o "$tmp/admission-owner-self-attest.json" -w '%{http_code}' -H "Authorization: Bearer $admission_owner_token" -H 'Content-Type: application/json' -d "$owner_self_attest" "http://127.0.0.1:$PF_PORT/complete")"
+  if [ "$owner_attest_status" != "403" ]; then
+    fail "owner self-attested POST /complete returned HTTP $owner_attest_status, want 403"
+  fi
+  observer_complete="{\"lease_id\":\"lease-1\",\"request_id\":\"admission-smoke-complete-1\",\"terminal_evidence\":$terminal_evidence}"
+  complete_response="$(curl -fsS -H "Authorization: Bearer $admission_observer_token" -H 'Content-Type: application/json' -d "$observer_complete" "http://127.0.0.1:$PF_PORT/complete")"
   if ! printf '%s' "$complete_response" | grep -Fq '"state":"released"'; then
     fail "POST /complete did not return a released lease"
   fi
