@@ -92,7 +92,8 @@ type ServerOptions struct {
 }
 
 // ValidateActive checks that server options satisfy the active contract.
-// Request-supplied cards, AllowNoMaxAge, and a disabled or zero-age gate are
+// Request-supplied cards, AllowNoMaxAge, shared-token or open authentication,
+// missing creator/observer named callers, and a disabled or zero-age gate are
 // rejected; RequireFreshActivation and RequireTerminalEvidence are enabled
 // unconditionally by RunActive.
 func (o ServerOptions) ValidateActive() error {
@@ -107,6 +108,12 @@ func (o ServerOptions) ValidateActive() error {
 	}
 	if o.Cards == nil {
 		return fmt.Errorf("admission: a trusted card source is required on the active contract")
+	}
+	if o.Token != "" {
+		return fmt.Errorf("admission: shared bearer token authentication is not allowed on the active contract; configure named callers")
+	}
+	if err := ValidateActiveCallers(o.Callers); err != nil {
+		return err
 	}
 	return nil
 }
@@ -382,9 +389,10 @@ func Run(ctx context.Context, opts ServerOptions) error {
 }
 
 // RunActive serves the admission API under the active contract. It rejects
-// request-supplied cards and disabled freshness, forces fresh activation and
-// terminal evidence enforcement, and switches the store to the permanent
-// strict terminal-evidence policy before the initial maintenance pass.
+// request-supplied cards, shared-token or open authentication, missing
+// creator/observer named callers, and disabled freshness, forces fresh
+// activation and terminal evidence enforcement, and switches the store to the
+// permanent active identity policy before the initial maintenance pass.
 func RunActive(ctx context.Context, opts ServerOptions) error {
 	return serve(ctx, opts, true)
 }

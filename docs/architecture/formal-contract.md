@@ -118,8 +118,15 @@ the guarantee and called out in §5.
   scope. Quantization and noise are analyzed in §5.
 - **A4 Evidence observation.** An active-lease terminal transition requires
   honest Pod-gone and device-release observations with a valid non-future
-  timestamp. Missing or invalid evidence leaves capacity held. No progress is
-  assumed for safety properties.
+  timestamp. The active contract requires named callers with at least one
+  non-observer creator and at least one `evidence_observer`; only an observer
+  may submit terminal evidence, only on `/complete` or `/abort` with complete
+  evidence, and the server records the authenticated caller as `observed_by`
+  (a mismatched client-supplied value is rejected). A lease owner cannot
+  self-attest.
+  Open/shared-token compatibility paths are outside the active claim and rely
+  on the honest-observer assumption. Missing or invalid evidence leaves capacity
+  held. No progress is assumed for safety properties.
 - **A5 Identity.** Lease identity fields and any supplied device/partition
   mapping are honest and immutable. Cross-authority DRA and lease occupancy
   sharing is frozen historical work and is not claimed.
@@ -288,36 +295,50 @@ remains committed. Supplied evidence identity fields (`lease_id`, `pod_uid`,
 `card_id`, `node`, `device_id`, `partition_id`, `claim_uid`) must match the
 lease, and the observation timestamp must not precede activation or the Pod
 bind clock. Active leases are never timer-reclaimed. Terminal evidence
-is persisted and restored fail-closed on the active path.
+is persisted and restored fail-closed on the active path. On the active path,
+admission and activation require a bound non-empty `pod_uid`; an active lease's
+Pod UID is immutable, and terminal evidence must repeat a matching non-empty
+`pod_uid` plus every identity field present on the lease. A restored active
+lease without a bound Pod UID remains occupied and terminalization is rejected.
+Active callers are named: only an `evidence_observer` may submit evidence on
+`/complete` or `/abort`, the server writes `observed_by`, and owners cannot
+self-attest.
 
 **Proof sketch.** State transitions in `pkg/lease` and `pkg/lease/journal.go`
 check current state and terminal absorption under the store lock; `Claim` and
 `Executor.Reclaim` act on each lease once and return capacity once. Evidence
 validation rejects incomplete or invalid active transitions and identity
-mismatches, and the journal persists the evidence and active policy;
-`OpenActiveStore` writes the strict
-policy before returning when an existing journal holds an active lease under
-the legacy policy, so a crash before the first save cannot reopen a downgraded
-journal. `RestoreFromJournal` opens the active
-store, keeps active leases occupied, and expires only pending leases;
-`recover` requires a positive `-max-age` and fresh snapshot timestamps, and
-`RestoreFromJournalActive` rejects stale, missing, or future card timestamps
-and a non-positive clock. The
-`pkg/admission` handler on the active path requires terminal evidence for
-active complete/abort and skips active leases during reclaim; the
+mismatches, and the journal persists the evidence, strict terminal-evidence
+policy, and a separate active identity policy; `OpenActiveStore` writes both
+policies before returning when an existing journal holds an active lease under
+a legacy policy, so a crash before the first save cannot reopen a downgraded
+journal. `RestoreFromJournal` opens the active store, keeps active leases
+occupied, and expires only pending leases; `recover` requires a positive
+`-max-age` and fresh snapshot timestamps, and `RestoreFromJournalActive` rejects
+stale, missing, or future card timestamps and a non-positive clock. The
+`pkg/admission` handler on the active path requires named callers with a
+non-observer creator and an `evidence_observer`, requires a bound Pod UID and
+terminal evidence for active complete/abort, restricts an observer to
+`/complete` or `/abort` with complete evidence, and skips active leases during
+reclaim; the
 `plugins/kube-scheduler` reservation lifecycle is frozen historical material
-outside this claim. Tests cover rejected missing/partial evidence, replay and
-duplicate terminal transitions, unchanged revision, restore fail-closed, and
-capacity returned once; `test/e2e/local/run.sh` and the single-node lease arm
-exercise the shipped admission path with a test caller as evidence observer.
+outside this claim. Tests cover rejected missing/partial evidence, wrong or
+missing Pod UID, late Pod UID binding, observer overreach, server-owned
+`observed_by`, replay and duplicate terminal transitions, unchanged revision,
+restore fail-closed, and capacity returned once; `test/e2e/local/run.sh`
+exercises the shipped active path with named owner and observer callers. The
+single-node lease harness is prepared to use named callers and a bind-before-
+activate flow, but the cluster phase remains unrun.
 
 **Limit.** "Exactly once" assumes single-writer/journal semantics (A1) and
 truthful external observations (A4); evidence identity binding is structural,
-while an authenticated observer role is not yet enforced, so the trust boundary
-remains the honest-observer assumption. Legacy contexts that supply no identity
-fields keep their historical payload shape, and a missing Pod UID on a bound
-lease is not yet rejected by every compatibility path. Crash timing between
-external actions is handled by idempotent allocation IDs but is not proven for arbitrary storage
+and authorization does not make observations truthful: a compromised
+`evidence_observer` token can fabricate release evidence. The active path
+requires named callers and rejects open/shared-token authentication; legacy
+`NewHandler` and `OpenStore` compatibility paths retain reduced enforcement and
+are outside the active claim. A restored active lease with no bound Pod UID
+fails closed and cannot terminalize. Crash timing between external actions is
+handled by idempotent allocation IDs but is not proven for arbitrary storage
 failures. The single-node lease harness uses the admission HTTP service as the
 authority and does not claim a production lease-controller or DRA-driver
 integration. The active single-node evidence boundary is one node, one card,
@@ -361,10 +382,11 @@ runs `hack/demo.sh`, `test/e2e/local/run.sh`,
 
 | Property | Active implementation surface | Active checks and evidence |
 |---|---|---|
-| C1 gate and feasibility safety | `pkg/reconcile`, `pkg/feasibility`, `pkg/extender`, `pkg/admission`, `internal/cli` | `pkg/reconcile/*_test.go`, `pkg/feasibility/feasibility_test.go`, `pkg/extender/*_test.go`, `pkg/admission/*_test.go`, `internal/cli/freshness_test.go`; single-node gate harness and `RESULTS.md` |
-| C2 non-reinterpretation | `pkg/lease`, `pkg/execute`, `pkg/admission`, `pkg/directory` | lease restore/idempotency/conflict tests, admission commit/idempotency tests, lease journal revision checks |
-| C3 terminal occupancy and conservation | `pkg/lease`, `pkg/execute`, `pkg/admission`, `internal/cli` | `pkg/lease/evidence_test.go`, `pkg/execute/evidence_test.go`, `pkg/admission/terminal_evidence_test.go`, `internal/cli/serve_test.go`; `test/e2e/local/run.sh`; single-node lease harness |
+| C1 gate and feasibility safety | `pkg/reconcile`, `pkg/feasibility`, `pkg/extender`, `pkg/admission`, `internal/cli` | `pkg/reconcile/active_conformance_test.go`, `pkg/reconcile/*_test.go`, `pkg/feasibility/feasibility_test.go`, `pkg/extender/*_test.go`, `pkg/admission/*_test.go`, `internal/cli/freshness_test.go`; single-node gate harness and `RESULTS.md` |
+| C2 non-reinterpretation | `pkg/lease`, `pkg/execute`, `pkg/admission`, `pkg/directory` | `pkg/lease/active_conformance_test.go`; lease restore/idempotency/conflict tests, admission commit/idempotency tests, lease journal revision checks |
+| C3 terminal occupancy and conservation | `pkg/lease`, `pkg/execute`, `pkg/admission`, `internal/cli` | `pkg/lease/active_conformance_test.go`, `pkg/admission/active_conformance_test.go`, `pkg/admission/observer_test.go`, `pkg/lease/evidence_test.go`, `pkg/execute/evidence_test.go`, `pkg/admission/terminal_evidence_test.go`, `internal/cli/serve_test.go`; `test/e2e/local/run.sh`; single-node lease harness (prepared, cluster unrun) |
 | Active reference simulation | `pkg/scenarios`, `internal/cli` | `hack/demo.sh`, `hack/verify-docs.sh` |
+| Active C1-C3 bounded model | `experiments/active-contract-model` | `go test -count=1 ./experiments/active-contract-model`; CSV/repeat/SHA pins; rule-to-code/test mapping in its README and production conformance tests (bounded abstract check plus refinement tests, not a proof) |
 | Single-node protocol and harness | `experiments/single-node` | `experiments/single-node/test_single_node.py`, `harness.py plan`, `RESULTS.md` |
 
 The historical experiment byte-reproduction suite, provenance status/navigation

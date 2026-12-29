@@ -179,7 +179,13 @@ unless $\mathit{TerminalEvidence}\{\mathit{PodGone}:\mathit{true},
 \mathit{DeviceReleased}:\mathit{true}\}$ with a valid non-future timestamp is
 supplied. Supplied identity fields (lease, Pod UID, card, node, device,
 partition, claim) must match the lease, and the observation timestamp must not
-precede activation or the Pod bind clock.
+precede activation or the Pod bind clock. On the active HTTP path, callers are
+named with at least one non-observer creator and one \texttt{evidence\_observer};
+active creation and activation require a bound non-empty Pod UID, only the
+observer may submit complete terminal evidence on \texttt{/complete} or
+\texttt{/abort}, and the server records the authenticated caller as
+\texttt{observed\_by}. Legacy compatibility paths retain reduced enforcement and
+are outside the active claim.
 
 \paragraph{Contract properties.}
 \begin{itemize}[leftmargin=1.2em]
@@ -198,8 +204,10 @@ precede activation or the Pod bind clock.
   terminal states never transition again; capacity is returned exactly once per
   terminal release; an active lease terminalizes only after Pod-gone and
   device-release evidence, a bound pending lease also requires evidence and is
-  not timer-reclaimed, and an active lease is never timer-reclaimed. Terminal
-  evidence is persisted and restored fail-closed on the active path.
+  not timer-reclaimed, and an active lease is never timer-reclaimed. Active
+  admission and activation require a bound non-empty Pod UID, terminal evidence
+  must repeat a matching Pod UID and the lease's present identity fields, and
+  terminal evidence is persisted and restored fail-closed on the active path.
 \end{itemize}
 Proof sketches for C1--C3 use small-step/inductive arguments over the
 transition system (for example, from $R_c-\mu\ge m_p$ and $\mu\ge0$ derive
@@ -252,12 +260,14 @@ exercises the extender filter, the admission authority, recovery, and the
 rejection of an active completion without terminal evidence; package and
 real-HTTP tests cover missing, stale, and future telemetry, margin boundaries,
 concurrent /reserve and /admit capacity serialization, active-lease non-reclaim,
-bound-pending protection, identity-checked evidence, restore fail-closed, and
-single-authority constraints. A new bounded active model explores three
-abstract transition systems (gate admission, identity recovery, evidence
-binding) with contract arms at zero violations and constructed mutants that
-trigger their expected counters; it is a finite abstract check, not production
-model checking or a proof. The reference simulation's gate scenario starts 8/8
+bound-pending protection, Pod UID strictness, identity-checked evidence,
+server-owned observer attribution, restore fail-closed, and single-authority
+constraints. Production conformance tests replay the C1--C3 model rules through
+\texttt{pkg/reconcile}, \texttt{pkg/lease}, and \texttt{pkg/admission}. A new
+bounded active model explores three abstract transition systems (gate admission,
+identity recovery, evidence binding) with contract arms at zero violations and
+constructed mutants that trigger their expected counters; it is a finite
+abstract check, not production model checking or a proof. The reference simulation's gate scenario starts 8/8
 pods in both the declared-only and gate paths while declared-only records 4
 startup failures and the gate records 0; this is a deterministic model check,
 not empirical evidence of out-of-memory prevention.
@@ -315,7 +325,9 @@ claim-grade canary grid adds an untouched control cell with three repeats.
   channel; the gate bounds safety relative to the reported $R_c$ and does not
   compare declared and measured channels. If no allocator-supplied declared
   view exists, $D_c=R_c$ and $u_c=0$, so the gap and declared feasibility are
-  vacuous. Hidden slice occupancy is outside the gate unless reflected in
+  vacuous. A compromised \texttt{evidence\_observer} token can fabricate
+  release evidence; recording the caller identity does not make the observation
+  truthful. Hidden slice occupancy is outside the gate unless reflected in
   measured free memory.
   \item \textbf{Publication gate.} A systems venue requires the claim-grade
   native Linux single-GPU run plus real kube-scheduler pipeline validation on a

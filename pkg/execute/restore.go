@@ -110,7 +110,7 @@ func restoreFromJournal(journalPath string, cards []model.Card, nowMillis, idleA
 			continue
 		}
 		pod := model.Pod{
-			ID: l.PodID, Slices: l.Slices, MemoryMiB: l.MemoryMiB,
+			ID: l.PodID, PodUID: l.PodUID, Slices: l.Slices, MemoryMiB: l.MemoryMiB,
 			Tenant: l.Tenant, Sensitive: l.Sensitive,
 		}
 		if _, ok := dir.TryBind(l.Placement.CardID, pod); !ok {

@@ -18,12 +18,25 @@ This page names the assets, the actors, the trust boundaries, and the threats th
 | Node root | Trusted for the node; can forge both channels |
 | Device plugin and telemetry adapter | Trusted to report; may be stale or buggy |
 | kube-scheduler and extender caller | Trusted in-cluster; the extender supports TLS and an optional shared bearer token, but does not identify the caller |
-| Admission API caller | Named bearer token with optional tenant allow-list (`-auth-config`) or shared token (`default`); creates are recorded and lease ownership is checked; `GET /live-leases` is full-visibility only |
+| Admission API caller | Named bearer token with optional tenant allow-list (`-auth-config`) and optional `evidence_observer` role, or shared token (`default`); creates are recorded and lease ownership is checked; `GET /live-leases` is full-visibility only |
 | Contributor | Untrusted until review |
 
 **Admission API caller detail.**
 
 - The creating caller is recorded and checked on later lease transitions.
+- A named caller marked `"evidence_observer": true` may submit terminal
+  release evidence on the active path. The server records the authenticated
+  caller name as `observed_by`; a lease owner without the role cannot
+  self-attest its own terminal transition. Evidence authorization does not
+  make the observation truthful: a compromised observer token can fabricate
+  release evidence.
+- An `evidence_observer` is a privileged cross-tenant terminal-completion
+  identity for the active single-node service. Pod UID strictness (bound
+  leases require a matching, non-empty Pod UID in terminal evidence) and
+  server-owned `observed_by` are active-path requirements; legacy compatibility
+  paths retain reduced enforcement.
+- Open mode (no authentication) and shared-token mode remain
+  self-attestation-compatible and must not be used for the active claim.
 - The shared token is the admin compatibility mode: full `/status`, any
   tenant, and any lease or unowned legacy lease.
 - Named callers with an empty tenant list keep the full `/status` view and may
@@ -96,6 +109,16 @@ Measured values can be stale, delayed, or wrong.
   maps every caller to `default` with admin compatibility: full `/status`,
   admission for any tenant, and mutation/replay of any lease including
   unowned legacy leases.
+- On the active path, only a named caller marked `evidence_observer` may
+  submit terminal release evidence; the server records the authenticated
+  caller as `observed_by` and requires Pod UID strictness. A lease owner
+  without the role cannot self-attest. Evidence authorization does not make
+  observations truthful, and the observer is a privileged cross-tenant
+  terminal-completion identity for the active single-node service: a
+  compromised observer token can fabricate release evidence.
+- Open and shared-token compatibility modes remain self-attestation-compatible
+  and must not be used for the active claim; legacy compatibility paths retain
+  reduced enforcement.
 - Treat the shared token as a superuser credential and prefer named callers
   with tenant allow-lists.
 - `/status` is scoped by tenant allow-list, not by caller; callers sharing a
@@ -185,7 +208,8 @@ Measured values can be stale, delayed, or wrong.
 - **Mitigation:** TLS, bearer token, in-cluster network policy; optional admin
   ingest-token split, per-ingest node allow-lists, static named admin roles,
   admission named callers, tenant allow-lists, per-lease caller ownership,
-  scoped `/status`, minimized full-visibility `/live-leases`, optional static
+  `evidence_observer` separation, scoped `/status`, minimized
+  full-visibility `/live-leases`, optional static
   ownership enforcement, per-credential in-memory rate limits, optional
   client-CA mTLS on admin/admission TLS listeners, optional single-writer
   file-backed runtime config, and commit-time snapshot/`request_id` replay.
@@ -208,6 +232,21 @@ Measured values can be stale, delayed, or wrong.
   - `/status` is tenant-scoped so callers in one tenant see each other's
     leases; `/live-leases` exposes lease IDs and card occupancy to
     full-visibility callers.
+
+### Forged terminal evidence
+
+- **Impact:** premature capacity release and overcommit.
+- **Mitigation:** active `serve` requires named callers with a caller marked
+  `evidence_observer`, records the authenticated caller as `observed_by`, and
+  requires Pod UID strictness on terminal evidence; a lease owner without the
+  role cannot self-attest. Legacy compatibility paths retain reduced
+  enforcement.
+- **Residual risk:** evidence authorization does not make observations
+  truthful. A compromised observer token can fabricate release evidence for
+  any tenant because the observer is a privileged cross-tenant
+  terminal-completion identity for the active single-node service. Open and
+  shared-token compatibility modes remain self-attestation-compatible and must
+  not be used for the active claim.
 
 ### Request flood
 

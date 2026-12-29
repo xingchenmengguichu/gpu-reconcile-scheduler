@@ -731,7 +731,7 @@ bash hack/verify-sensitive.sh
 bash hack/verify-links.sh
 bash hack/verify-docs.sh
 bash test/e2e/local/run.sh
-go test ./internal/cli -run TestRecoverCommandReclaimsIdleAndKeepsLive -v
+go test ./internal/cli -run TestRecoverCommandReclaimsIdlePendingAndKeepsActive -v
 go test ./pkg/lease -run 'TestStoreTakeoverFencesOldWriter|TestStoreConcurrentAdmitSerializesAcrossStores|TestStoreSaveRejectsStaleRevision|TestWriterLockBlocksAcrossProcesses|TestStoreCompleteAbortAndRevision|TestStoreReclaimPersistsExpiredLeases' -v
 go test ./pkg/admission ./internal/cli
 go test ./pkg/admission/client

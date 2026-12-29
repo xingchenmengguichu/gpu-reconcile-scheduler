@@ -660,7 +660,7 @@ exposes the same single-writer sequence as a CLI with text/JSON output
 - **Acceptance:** `TestRestoreFromJournalReclaimsIdleAndKeepsLiveCapacity` returns idle
 capacity and preserves live occupancy across two opens;
 `TestRestoreFromJournalFailsClosedOnBadOccupancy` covers missing/short cards;
-`TestRecoverCommandReclaimsIdleAndKeepsLive` covers the CLI path. No leader election or
+`TestRecoverCommandReclaimsIdlePendingAndKeepsActive` covers the CLI path. No leader election or
 distributed fencing; the foreground single-writer reclaim loop is covered by G-27 and
 the admission-serving API is G-37.
 
