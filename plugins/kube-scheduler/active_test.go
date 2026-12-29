@@ -17,8 +17,23 @@ import (
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/reconcile"
 	v1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/kube-scheduler/framework"
 )
+
+func activeGPUPod(name string, slices, memoryMiB int64) *v1.Pod {
+	pod := gpuPod(name, slices, memoryMiB)
+	pod.UID = types.UID("uid-" + name)
+	return pod
+}
+
+func activePluginEvidence(record model.Lease, observedAtMillis int64) lease.TerminalEvidence {
+	return lease.TerminalEvidence{
+		PodGone: true, DeviceReleased: true, ObservedAtMillis: observedAtMillis,
+		LeaseID: record.ID, PodUID: record.PodUID,
+		CardID: record.Placement.CardID, Node: record.Placement.Node,
+	}
+}
 
 func TestActiveAdapterRejectsDisabledFreshness(t *testing.T) {
 	base := Config{
@@ -72,7 +87,7 @@ func TestActiveLocalAdapterEnforcesFreshActivationAndEvidence(t *testing.T) {
 
 	ctx := context.Background()
 	state := newFakeState()
-	pod := gpuPod("active-local", 1, 1024)
+	pod := activeGPUPod("active-local", 1, 1024)
 	if status := p.Reserve(ctx, state, pod, "node-a"); !status.IsSuccess() {
 		t.Fatalf("reserve = %v: %s", status.Code(), status.Message())
 	}
@@ -106,7 +121,11 @@ func TestActiveLocalAdapterEnforcesFreshActivationAndEvidence(t *testing.T) {
 	if reclaimed, err := p.ReclaimLocalLeases(100_000, 1); err != nil || len(reclaimed) != 0 {
 		t.Fatalf("ReclaimLocalLeases reclaimed active lease: %+v err=%v", reclaimed, err)
 	}
-	evidence := lease.TerminalEvidence{PodGone: true, DeviceReleased: true, ObservedAtMillis: 1500}
+	current, ok := p.leases.Get(data.LeaseID)
+	if !ok {
+		t.Fatalf("active local lease %q missing", data.LeaseID)
+	}
+	evidence := activePluginEvidence(current, 1500)
 	if err := p.CompleteLocalLeaseWithEvidence(data.LeaseID, 1600, evidence); err != nil {
 		t.Fatalf("CompleteLocalLeaseWithEvidence: %v", err)
 	}
@@ -136,7 +155,7 @@ func TestActiveDirectAdapterRequiresEvidenceAndRejectsMixedAuthority(t *testing.
 
 	ctx := context.Background()
 	state := newFakeState()
-	pod := gpuPod("active-direct", 1, 1024)
+	pod := activeGPUPod("active-direct", 1, 1024)
 	if status := p.Reserve(ctx, state, pod, "node-a"); !status.IsSuccess() {
 		t.Fatalf("reserve = %v: %s", status.Code(), status.Message())
 	}
@@ -153,7 +172,11 @@ func TestActiveDirectAdapterRequiresEvidenceAndRejectsMixedAuthority(t *testing.
 	if reclaimed, err := p.ReclaimDirectLeases(100_000, 1); err != nil || len(reclaimed) != 0 {
 		t.Fatalf("ReclaimDirectLeases reclaimed active lease: %+v err=%v", reclaimed, err)
 	}
-	evidence := lease.TerminalEvidence{PodGone: true, DeviceReleased: true, ObservedAtMillis: 1500}
+	current, ok := p.direct.store.Manager().Get(data.LeaseID)
+	if !ok {
+		t.Fatalf("active direct lease %q missing", data.LeaseID)
+	}
+	evidence := activePluginEvidence(current, 1500)
 	if _, err := p.CompleteDirectLeaseWithEvidence(data.LeaseID, "", 2000, evidence); err != nil {
 		t.Fatalf("CompleteDirectLeaseWithEvidence: %v", err)
 	}
@@ -207,7 +230,7 @@ func TestActiveLocalAdapterBindRequiresActiveLease(t *testing.T) {
 	}
 	ctx := context.Background()
 	state := newFakeState()
-	pod := gpuPod("active-bind", 1, 1024)
+	pod := activeGPUPod("active-bind", 1, 1024)
 	if status := p.Reserve(ctx, state, pod, "node-a"); !status.IsSuccess() {
 		t.Fatalf("reserve = %v: %s", status.Code(), status.Message())
 	}
@@ -261,7 +284,7 @@ func TestActiveRemoteAdapterRevalidatesFreshnessAtPreBind(t *testing.T) {
 	}
 	ctx := context.Background()
 	state := newFakeState()
-	pod := gpuPod("active-remote", 1, 1024)
+	pod := activeGPUPod("active-remote", 1, 1024)
 	if status := p.Reserve(ctx, state, pod, "node-a"); !status.IsSuccess() {
 		t.Fatalf("reserve = %v: %s", status.Code(), status.Message())
 	}
@@ -299,15 +322,22 @@ func TestActiveRemoteAdapterConcurrentReserveSerializesCapacity(t *testing.T) {
 		Store: store,
 		Gate:  reconcile.Gate{MarginMiB: 0, MaxAgeMillis: 1000},
 		Cards: staticAdmissionCards{card},
-		Token: "secret",
-		Now:   func() int64 { return 1500 },
+		Callers: []admission.Caller{
+			{Name: "owner", Token: "owner-token"},
+			{Name: "observer", Token: "observer-token", EvidenceObserver: true},
+		},
+		Now: func() int64 { return 1500 },
 	})
 	if err != nil {
 		t.Fatalf("NewActiveHandler: %v", err)
 	}
 	server := httptest.NewServer(handler.Mux())
 	t.Cleanup(server.Close)
-	client, err := admissionclient.New(server.URL, "secret")
+	client, err := admissionclient.New(server.URL, "owner-token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	observer, err := admissionclient.New(server.URL, "observer-token")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -332,7 +362,7 @@ func TestActiveRemoteAdapterConcurrentReserveSerializesCapacity(t *testing.T) {
 	pods := make([]*v1.Pod, workers)
 	for index := 0; index < workers; index++ {
 		states[index] = newFakeState()
-		pods[index] = gpuPod("active-remote-race-"+string(rune('a'+index)), 1, 3072)
+		pods[index] = activeGPUPod("active-remote-race-"+string(rune('a'+index)), 1, 3072)
 		if status := p.Filter(ctx, states[index], pods[index], fakeNode("node-a")); !status.IsSuccess() {
 			t.Fatalf("Filter before race = %v: %s", status.Code(), status.Message())
 		}
@@ -396,12 +426,11 @@ func TestActiveRemoteAdapterConcurrentReserveSerializesCapacity(t *testing.T) {
 	if binds != 1 {
 		t.Fatalf("bindFunc called %d times, want 1", binds)
 	}
-	if _, err := client.CompleteWithEvidence(ctx, live[0].ID, "complete-race", lease.TerminalEvidence{
-		PodGone: true, DeviceReleased: true, ObservedAtMillis: 1500,
-	}); err != nil {
+	evidence := activePluginEvidence(live[0], 1500)
+	if _, err := observer.CompleteWithEvidence(ctx, live[0].ID, "complete-race", evidence); err != nil {
 		t.Fatalf("complete winner with evidence: %v", err)
 	}
-	if _, err := client.ReservePod(ctx, model.Pod{ID: "after-release", Slices: 1, MemoryMiB: 3072}, "node-a", "card-a", "after-release"); err != nil {
+	if _, err := client.ReservePod(ctx, model.Pod{ID: "after-release", PodUID: "pod-uid-after-release", Slices: 1, MemoryMiB: 3072}, "node-a", "card-a", "after-release"); err != nil {
 		t.Fatalf("reserve after release: %v", err)
 	}
 }

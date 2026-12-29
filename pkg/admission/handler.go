@@ -151,6 +151,7 @@ type Handler struct {
 	requireFreshActivation  bool
 	requireActivationWindow bool
 	requireTerminalEvidence bool
+	active                  bool
 	token                   string
 	callers                 []Caller
 	rateLimiter             *rateLimiter
@@ -325,8 +326,10 @@ type ErrorResponse struct {
 // ValidateActiveConfig checks that an admission configuration satisfies the
 // active contract. The active entry keeps the measured gate enabled with a
 // positive MaxAgeMillis, never accepts AllowNoMaxAge, requires a trusted card
-// source instead of request-supplied cards, and always enables fresh
-// activation and terminal evidence enforcement.
+// source instead of request-supplied cards, requires named callers with at
+// least one creator and one evidence_observer, rejects shared-token and open
+// authentication, and always enables fresh activation, terminal evidence, and
+// active identity enforcement.
 func ValidateActiveConfig(cfg Config) error {
 	if err := cfg.Gate.ValidateActive(); err != nil {
 		return fmt.Errorf("admission: %w", err)
@@ -339,6 +342,12 @@ func ValidateActiveConfig(cfg Config) error {
 	}
 	if cfg.Cards == nil {
 		return fmt.Errorf("admission: a trusted card source is required on the active contract")
+	}
+	if cfg.Token != "" {
+		return fmt.Errorf("admission: shared bearer token authentication is not allowed on the active contract; configure named callers")
+	}
+	if err := ValidateActiveCallers(cfg.Callers); err != nil {
+		return err
 	}
 	return nil
 }
@@ -360,12 +369,24 @@ func NewActiveHandler(cfg Config) (*Handler, error) {
 	if err != nil {
 		return nil, err
 	}
+	policyStore, ok := handler.store.(interface {
+		LockActivePolicy()
+		SetActivePolicy(active bool) error
+	})
+	if !ok {
+		return nil, fmt.Errorf("admission: active contract requires a lease store with active identity policy support")
+	}
+	policyStore.LockActivePolicy()
+	if err := policyStore.SetActivePolicy(true); err != nil {
+		return nil, err
+	}
 	if locker, ok := handler.store.(interface{ LockRequireTerminalEvidence() }); ok {
 		locker.LockRequireTerminalEvidence()
 	}
 	if err := handler.store.SetRequireTerminalEvidence(true); err != nil {
 		return nil, err
 	}
+	handler.active = true
 	return handler, nil
 }
 
@@ -449,6 +470,7 @@ func newHandler(cfg Config) (*Handler, error) {
 		requireFreshActivation:  cfg.RequireFreshActivation,
 		requireActivationWindow: cfg.RequireActivationWindow,
 		requireTerminalEvidence: cfg.RequireTerminalEvidence,
+		active:                  false,
 		token:                   cfg.Token,
 		callers:                 append([]Caller(nil), cfg.Callers...),
 		rateLimiter:             limiter,
@@ -471,16 +493,16 @@ func (h *Handler) Mux() *http.ServeMux {
 	// Authentication runs before rate limiting so unauthenticated requests
 	// never consume or create caller bucket state. Health, readiness, and
 	// metrics probes stay unauthenticated and exempt.
-	mux.HandleFunc("/admit", h.instrument("admit", h.authorize(h.rateLimit("admit", h.admit))))
-	mux.HandleFunc("/reserve", h.instrument("reserve", h.authorize(h.rateLimit("reserve", h.reserve))))
+	mux.HandleFunc("/admit", h.instrument("admit", h.authorize(h.denyEvidenceObserver(h.rateLimit("admit", h.admit)))))
+	mux.HandleFunc("/reserve", h.instrument("reserve", h.authorize(h.denyEvidenceObserver(h.rateLimit("reserve", h.reserve)))))
 	mux.HandleFunc("/complete", h.instrument("complete", h.authorize(h.rateLimit("complete", h.complete))))
-	mux.HandleFunc("/abort", h.instrument("abort", h.authorize(h.rateLimit("abort", h.abort))))
-	mux.HandleFunc("/activate", h.instrument("activate", h.authorize(h.rateLimit("activate", h.activate))))
-	mux.HandleFunc("/unreserve", h.instrument("unreserve", h.authorize(h.rateLimit("unreserve", h.unreserve))))
-	mux.HandleFunc("/heartbeat", h.instrument("heartbeat", h.authorize(h.rateLimit("heartbeat", h.heartbeat))))
-	mux.HandleFunc("/bind", h.instrument("bind", h.authorize(h.rateLimit("bind", h.bind))))
-	mux.HandleFunc("/status", h.instrument("status", h.authorize(h.rateLimit("status", h.status))))
-	mux.HandleFunc("/live-leases", h.instrument("live-leases", h.authorize(h.rateLimit("live-leases", h.liveLeases))))
+	mux.HandleFunc("/abort", h.instrument("abort", h.authorize(h.denyEvidenceObserver(h.rateLimit("abort", h.abort)))))
+	mux.HandleFunc("/activate", h.instrument("activate", h.authorize(h.denyEvidenceObserver(h.rateLimit("activate", h.activate)))))
+	mux.HandleFunc("/unreserve", h.instrument("unreserve", h.authorize(h.denyEvidenceObserver(h.rateLimit("unreserve", h.unreserve)))))
+	mux.HandleFunc("/heartbeat", h.instrument("heartbeat", h.authorize(h.denyEvidenceObserver(h.rateLimit("heartbeat", h.heartbeat)))))
+	mux.HandleFunc("/bind", h.instrument("bind", h.authorize(h.denyEvidenceObserver(h.rateLimit("bind", h.bind)))))
+	mux.HandleFunc("/status", h.instrument("status", h.authorize(h.denyEvidenceObserver(h.rateLimit("status", h.status)))))
+	mux.HandleFunc("/live-leases", h.instrument("live-leases", h.authorize(h.denyEvidenceObserver(h.rateLimit("live-leases", h.liveLeases)))))
 	mux.HandleFunc("/metrics", h.metrics)
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 	mux.HandleFunc("/readyz", h.readyz)
@@ -688,6 +710,18 @@ func (h *Handler) authorize(next http.HandlerFunc) http.HandlerFunc {
 	}
 }
 
+// denyEvidenceObserver rejects an evidence_observer credential on every route
+// except /complete so it cannot create, activate, bind, reset, or read leases.
+func (h *Handler) denyEvidenceObserver(next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if identityFrom(r).EvidenceObserver {
+			writeError(w, http.StatusForbidden, "evidence_observer callers may only call /complete")
+			return
+		}
+		next(w, r)
+	}
+}
+
 func boundedAuditString(value string, limit int) string {
 	if len(value) > limit {
 		return ""
@@ -776,6 +810,12 @@ func (h *Handler) admitRequest(w http.ResponseWriter, r *http.Request, reserve b
 	if err := validatePod(req.Pod); err != nil {
 		h.rejectAdmit(now, method, identity, req, req.CardID, req.Node, err.Error())
 		writeError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !reserve && h.active && req.Pod.PodUID == "" {
+		message := "pod_uid is required for /admit on the active path"
+		h.rejectAdmit(now, method, identity, req, req.CardID, req.Node, message)
+		writeError(w, http.StatusBadRequest, message)
 		return
 	}
 	if err := validateRequestID(req.RequestID); err != nil {
@@ -1255,10 +1295,22 @@ func (h *Handler) transition(w http.ResponseWriter, r *http.Request, method stri
 		writeError(w, http.StatusBadRequest, "terminal_evidence is only valid for complete or abort")
 		return
 	}
-	terminalMethod := method == "complete" || method == "abort"
+	hasCompleteEvidence := req.TerminalEvidence != nil && req.TerminalEvidence.Complete()
+	if identity.EvidenceObserver {
+		if method != "complete" {
+			h.recordAudit(AuditEvent{AtMillis: now, Kind: method, Outcome: "error", Method: method, Caller: caller, RequestID: req.RequestID, LeaseID: req.LeaseID, Reason: "evidence_observer callers may only call /complete"})
+			writeError(w, http.StatusForbidden, "evidence_observer callers may only call /complete")
+			return
+		}
+		if !hasCompleteEvidence {
+			h.recordAudit(AuditEvent{AtMillis: now, Kind: method, Outcome: "error", Method: method, Caller: caller, RequestID: req.RequestID, LeaseID: req.LeaseID, Reason: "evidence observer requires complete terminal evidence"})
+			writeError(w, http.StatusForbidden, "evidence observer callers must supply complete terminal evidence to /complete")
+			return
+		}
+	}
 	opts := lease.TransitionOptions{
 		Caller: caller, RequestID: req.RequestID, Kind: method,
-		Admin: identity.Admin || (identity.EvidenceObserver && terminalMethod),
+		Admin: identity.Admin || (identity.EvidenceObserver && method == "complete" && hasCompleteEvidence),
 	}
 	if method == "activate" {
 		// Resample the clock inside the store writer lock so freshness, window,
@@ -1275,7 +1327,14 @@ func (h *Handler) transition(w http.ResponseWriter, r *http.Request, method stri
 			return
 		}
 		evidence := *req.TerminalEvidence
-		if evidence.ObservedBy == "" {
+		if len(h.callers) > 0 {
+			if evidence.ObservedBy != "" && evidence.ObservedBy != identity.Name {
+				h.recordAudit(AuditEvent{AtMillis: now, Kind: method, Outcome: "error", Method: method, Caller: caller, RequestID: req.RequestID, LeaseID: req.LeaseID, Reason: "observed_by does not match authenticated caller"})
+				writeError(w, http.StatusForbidden, fmt.Sprintf("observed_by %q must match authenticated caller %q", evidence.ObservedBy, identity.Name))
+				return
+			}
+			evidence.ObservedBy = identity.Name
+		} else if evidence.ObservedBy == "" {
 			evidence.ObservedBy = identity.Name
 		}
 		opts.Evidence = &evidence
@@ -1514,7 +1573,8 @@ func writeLeaseError(w http.ResponseWriter, err error) {
 	case errors.Is(err, lease.ErrForbidden):
 		writeError(w, http.StatusForbidden, err.Error())
 	case errors.Is(err, lease.ErrInvalidTransition), errors.Is(err, lease.ErrConflict), errors.Is(err, lease.ErrCapacity),
-		errors.Is(err, lease.ErrClockRegression), errors.Is(err, lease.ErrRequestCompacted), errors.Is(err, lease.ErrBeforeWindow):
+		errors.Is(err, lease.ErrClockRegression), errors.Is(err, lease.ErrRequestCompacted), errors.Is(err, lease.ErrBeforeWindow),
+		errors.Is(err, lease.ErrPodUIDRequired):
 		writeError(w, http.StatusConflict, err.Error())
 	case errors.Is(err, lease.ErrInvalidTerminalEvidence):
 		writeJSON(w, http.StatusBadRequest, ErrorResponse{Error: err.Error(), Code: ErrorCodeInvalidTerminalEvidence})

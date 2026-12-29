@@ -22,6 +22,8 @@ type Manager struct {
 	terminalEvidence              map[string]TerminalEvidence
 	requireTerminalEvidence       bool
 	requireTerminalEvidencePinned bool
+	activePolicy                  bool
+	activePolicyPinned            bool
 	seq                           int
 }
 
@@ -43,6 +45,8 @@ func NewActive() *Manager {
 	m := New()
 	m.requireTerminalEvidence = true
 	m.requireTerminalEvidencePinned = true
+	m.activePolicy = true
+	m.activePolicyPinned = true
 	return m
 }
 
@@ -56,7 +60,7 @@ func NewActive() *Manager {
 func (m *Manager) SetRequireTerminalEvidence(require bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if !require && m.requireTerminalEvidencePinned {
+	if !require && (m.requireTerminalEvidencePinned || m.activePolicy) {
 		return
 	}
 	m.requireTerminalEvidence = require
@@ -66,7 +70,32 @@ func (m *Manager) SetRequireTerminalEvidence(require bool) {
 func (m *Manager) RequireTerminalEvidence() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.requireTerminalEvidence
+	return m.requireTerminalEvidence || m.activePolicy
+}
+
+// SetActivePolicy enables or disables the active identity policy. Enabling is
+// permanent: active leases require Pod identity, activation requires a bound
+// Pod UID, and terminal evidence must echo the lease identity. Active policy
+// also requires complete terminal evidence. Once enabled, a later false call is
+// ignored so a runtime caller or restored journal cannot weaken it.
+func (m *Manager) SetActivePolicy(active bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !active && m.activePolicyPinned {
+		return
+	}
+	m.activePolicy = active
+	if active {
+		m.activePolicyPinned = true
+		m.requireTerminalEvidence = true
+	}
+}
+
+// ActivePolicy reports whether the active identity policy is enabled.
+func (m *Manager) ActivePolicy() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.activePolicy
 }
 
 // TerminalEvidenceFor returns the persisted release evidence for a terminal
@@ -125,6 +154,9 @@ func (m *Manager) createWithDevice(pod model.Pod, placement model.Placement, sta
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if state == model.LeaseActive && m.activePolicy && pod.PodUID == "" {
+		return model.Lease{}
+	}
 	m.seq++
 	id := fmt.Sprintf("lease-%d", m.seq)
 	createKind := "admit"
@@ -234,6 +266,9 @@ func (m *Manager) Activate(id string, nowMillis int64) (model.Lease, bool) {
 	if !ok || l.State != model.LeasePending || !liveClockOK(l, nowMillis) {
 		return l, false
 	}
+	if m.activePolicy && l.PodUID == "" {
+		return l, false
+	}
 	if l.ScheduledStartMillis > 0 && nowMillis < l.ScheduledStartMillis {
 		return l, false
 	}
@@ -265,6 +300,9 @@ func (m *Manager) ActivateAll(ids []string, nowMillis int64) ([]model.Lease, boo
 		if !ok || l.State != model.LeasePending || !liveClockOK(l, nowMillis) {
 			return nil, false
 		}
+		if m.activePolicy && l.PodUID == "" {
+			return nil, false
+		}
 		if l.ScheduledStartMillis > 0 && nowMillis < l.ScheduledStartMillis {
 			return nil, false
 		}
@@ -292,7 +330,7 @@ func (m *Manager) ActivateAll(ids []string, nowMillis int64) ([]model.Lease, boo
 func (m *Manager) Release(id string, state model.LeaseState, nowMillis int64) (model.Lease, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	l, err := m.releaseLocked(id, state, nowMillis, nil, m.requireTerminalEvidence)
+	l, err := m.releaseLocked(id, state, nowMillis, nil, m.requireTerminalEvidence || m.activePolicy)
 	if err != nil {
 		return l, false
 	}
@@ -323,7 +361,7 @@ func (m *Manager) releaseLocked(id string, state model.LeaseState, nowMillis int
 	if !liveClockOK(l, nowMillis) {
 		return l, fmt.Errorf("%w: lease %q at %d, now is %d", ErrClockRegression, id, l.LastActiveMillis, nowMillis)
 	}
-	if err := validateTransitionEvidence(l, nowMillis, evidence, required); err != nil {
+	if err := validateTransitionEvidence(l, nowMillis, evidence, required, m.activePolicy); err != nil {
 		return l, err
 	}
 	needsEvidence := RequiresTerminalEvidence(l)
@@ -343,7 +381,7 @@ func (m *Manager) releaseLocked(id string, state model.LeaseState, nowMillis int
 func (m *Manager) Claim(id string, allowed []model.LeaseState, target model.LeaseState, nowMillis int64) (model.Lease, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	l, err := m.claimLocked(id, allowed, target, nowMillis, nil, m.requireTerminalEvidence)
+	l, err := m.claimLocked(id, allowed, target, nowMillis, nil, m.requireTerminalEvidence || m.activePolicy)
 	if err != nil {
 		return l, false
 	}
@@ -386,7 +424,7 @@ func (m *Manager) claimLocked(id string, allowed []model.LeaseState, target mode
 	if !liveClockOK(l, nowMillis) {
 		return l, fmt.Errorf("%w: lease %q at %d, now is %d", ErrClockRegression, id, l.LastActiveMillis, nowMillis)
 	}
-	if err := validateTransitionEvidence(l, nowMillis, evidence, required); err != nil {
+	if err := validateTransitionEvidence(l, nowMillis, evidence, required, m.activePolicy); err != nil {
 		return l, err
 	}
 	needsEvidence := RequiresTerminalEvidence(l)
@@ -496,7 +534,7 @@ func (m *Manager) ReclaimWithOptions(nowMillis, idleAfterMillis int64, opts Recl
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	skipActive := opts.SkipActive || m.requireTerminalEvidence
+	skipActive := opts.SkipActive || m.requireTerminalEvidence || m.activePolicy
 	var out []model.Lease
 	for id, l := range m.leases {
 		if l.State != model.LeaseActive && l.State != model.LeasePending {
@@ -638,8 +676,19 @@ func (m *Manager) restore(leases []model.Lease, evidence map[string]TerminalEvid
 			return fmt.Errorf("lease: %q has unknown create kind %q", l.ID, l.CreateKind)
 		}
 		if l.StartMillis < 0 || l.LastActiveMillis < 0 || l.EndMillis < 0 || l.ActivationMillis < 0 ||
-			l.ScheduledStartMillis < 0 || l.ScheduledEndMillis < 0 || l.HardEndMillis < 0 {
+			l.ScheduledStartMillis < 0 || l.ScheduledEndMillis < 0 || l.HardEndMillis < 0 || l.PodBoundMillis < 0 {
 			return fmt.Errorf("lease: %q has a negative timestamp", l.ID)
+		}
+		if l.PodBoundMillis > 0 {
+			if l.PodUID == "" {
+				return fmt.Errorf("lease: %q has a pod bound time without pod_uid", l.ID)
+			}
+			if l.PodBoundMillis < l.StartMillis {
+				return fmt.Errorf("lease: %q pod bound time precedes start", l.ID)
+			}
+			if l.EndMillis > 0 && l.PodBoundMillis > l.EndMillis {
+				return fmt.Errorf("lease: %q pod bound time follows terminal end", l.ID)
+			}
 		}
 		if !validLeaseWindow(l.StartMillis, l.ScheduledStartMillis, l.ScheduledEndMillis) {
 			return fmt.Errorf("lease: %q has an invalid scheduled window", l.ID)
@@ -694,7 +743,7 @@ func (m *Manager) restore(leases []model.Lease, evidence map[string]TerminalEvid
 			}
 		}
 	}
-	if err := validateStoredTerminalEvidence(evidence, restored); err != nil {
+	if err := validateStoredTerminalEvidence(evidence, restored, m.activePolicy); err != nil {
 		return err
 	}
 	restoredEvidence := make(map[string]TerminalEvidence, len(evidence))

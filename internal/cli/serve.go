@@ -50,8 +50,8 @@ func runServe(args []string, stderr io.Writer) int {
 	tlsCert := fs.String("tls-cert", "", "TLS certificate file; requires -tls-key")
 	tlsKey := fs.String("tls-key", "", "TLS key file; requires -tls-cert")
 	clientCA := fs.String("client-ca", "", "PEM CA bundle for verifying client certificates; requires -tls-cert and -tls-key")
-	authToken := fs.String("auth-token", os.Getenv("ADMISSION_AUTH_TOKEN"), "shared bearer token; empty disables authentication")
-	authConfig := fs.String("auth-config", "", "JSON file with named callers {name,token,tenants}; replaces -auth-token")
+	authToken := fs.String("auth-token", os.Getenv("ADMISSION_AUTH_TOKEN"), "retired: shared bearer token is not accepted on the active serve path")
+	authConfig := fs.String("auth-config", "", "JSON file with named callers {name,token,tenants,evidence_observer}; requires at least one creator and one evidence_observer")
 	rateLimitPerSecond := fs.Float64("rate-limit-per-second", 0, "opt-in per-credential in-memory token refill rate; zero with burst zero disables")
 	rateLimitBurst := fs.Int("rate-limit-burst", 0, "opt-in per-credential token bucket burst capacity; zero with per-second zero disables")
 	if err := fs.Parse(args); err != nil {
@@ -192,6 +192,14 @@ func runServe(args []string, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "serve: -auth-config and -auth-token are mutually exclusive")
 		return 2
 	}
+	if *authToken != "" {
+		fmt.Fprintln(stderr, "serve: -auth-token is not accepted on the active serve path; configure named callers with -auth-config")
+		return 2
+	}
+	if *authConfig == "" {
+		fmt.Fprintln(stderr, "serve: -auth-config is required on the active serve path; configure named callers with at least one creator and one evidence_observer")
+		return 2
+	}
 	var callers []admission.Caller
 	if *authConfig != "" {
 		loaded, err := admission.LoadCallersFile(*authConfig)
@@ -200,6 +208,10 @@ func runServe(args []string, stderr io.Writer) int {
 			return 1
 		}
 		callers = loaded
+	}
+	if err := admission.ValidateActiveCallers(callers); err != nil {
+		fmt.Fprintf(stderr, "serve: %v\n", err)
+		return 1
 	}
 	var ownership *cardownership.Policy
 	if *ownershipFile != "" {

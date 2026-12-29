@@ -22,13 +22,27 @@ func activeTestCard() model.Card {
 	return model.Card{ID: "card-a", Node: "node-a", SliceCount: 4, MemoryMiB: 4096}
 }
 
+func activeTestPodWithUID(id string) model.Pod {
+	pod := activeTestPod(id)
+	pod.PodUID = "pod-uid-" + id
+	return pod
+}
+
+func activeTestEvidence(l model.Lease, observedAtMillis int64) TerminalEvidence {
+	return TerminalEvidence{
+		PodGone: true, DeviceReleased: true, ObservedAtMillis: observedAtMillis,
+		LeaseID: l.ID, PodUID: l.PodUID, CardID: l.Placement.CardID, Node: l.Placement.Node,
+		DeviceID: l.DeviceID, PartitionID: l.PartitionID, ClaimUID: l.ClaimUID,
+	}
+}
+
 func TestActiveManagerRequiresEvidenceNeverReclaimsActiveAndCannotDowngrade(t *testing.T) {
 	placement := activeTestPlacement()
 	manager := NewActive()
 	if !manager.RequireTerminalEvidence() {
 		t.Fatal("NewActive manager did not enable terminal evidence enforcement")
 	}
-	active := manager.Acquire(activeTestPod("active"), placement, 1000)
+	active := manager.Acquire(activeTestPodWithUID("active"), placement, 1000)
 	pending := manager.Reserve(activeTestPod("pending"), placement, 1000)
 	if active.ID == "" || pending.ID == "" {
 		t.Fatal("fixture leases were rejected")
@@ -60,7 +74,7 @@ func TestActiveManagerRequiresEvidenceNeverReclaimsActiveAndCannotDowngrade(t *t
 		t.Fatalf("active lease mutated by reclaim or rejected transitions: %+v", stillActive)
 	}
 
-	evidence := TerminalEvidence{PodGone: true, DeviceReleased: true, ObservedAtMillis: 1500}
+	evidence := activeTestEvidence(active, 1500)
 	released, err := manager.ClaimWithEvidence(active.ID,
 		[]model.LeaseState{model.LeaseActive}, model.LeaseReleased, 2000, evidence)
 	if err != nil || released.State != model.LeaseReleased {
@@ -113,7 +127,7 @@ func TestActiveStorePersistsStrictPolicyAndRejectsDowngradeAfterReopen(t *testin
 		t.Fatal("active store downgraded terminal evidence policy")
 	}
 
-	created, err := store.Admit(activeTestPod("pod-store"), activeTestPlacement(), activeTestCard(), 1000)
+	created, err := store.Admit(activeTestPodWithUID("pod-store"), activeTestPlacement(), activeTestCard(), 1000)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -171,9 +185,7 @@ func TestActiveStorePersistsStrictPolicyAndRejectsDowngradeAfterReopen(t *testin
 	if _, err := reopened.Complete(created.ID, 2000); !errors.Is(err, ErrTerminalEvidenceRequired) {
 		t.Fatalf("reopened active Complete without evidence error = %v, want ErrTerminalEvidenceRequired", err)
 	}
-	completed, err := reopened.CompleteWithEvidence(created.ID, 2000, TerminalEvidence{
-		PodGone: true, DeviceReleased: true, ObservedAtMillis: 1500,
-	})
+	completed, err := reopened.CompleteWithEvidence(created.ID, 2000, activeTestEvidence(created, 1500))
 	if err != nil || completed.State != model.LeaseReleased {
 		t.Fatalf("reopened active CompleteWithEvidence = %+v, err=%v", completed, err)
 	}
@@ -193,7 +205,7 @@ func TestActiveStoreTakeoverAndReloadKeepStrictPolicy(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	created, err := store.Admit(activeTestPod("pod-takeover"), activeTestPlacement(), activeTestCard(), 1000)
+	created, err := store.Admit(activeTestPodWithUID("pod-takeover"), activeTestPlacement(), activeTestCard(), 1000)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -395,9 +407,213 @@ func TestBindRecordsPodBoundClockAndRejectsEarlyEvidence(t *testing.T) {
 	if _, err := store.CompleteWithEvidence(bound.ID, 2000, early); !errors.Is(err, ErrInvalidTerminalEvidence) {
 		t.Fatalf("evidence before PodBoundMillis error = %v, want ErrInvalidTerminalEvidence", err)
 	}
-	valid := early
-	valid.ObservedAtMillis = 1200
+	valid := activeTestEvidence(bound, 1200)
 	if completed, err := store.CompleteWithEvidence(bound.ID, 2000, valid); err != nil || completed.State != model.LeaseReleased {
 		t.Fatalf("valid bind-bound evidence = %+v err=%v", completed, err)
+	}
+}
+
+func TestActivePolicyRequiresBoundPodUIDForCreateAndActivate(t *testing.T) {
+	manager := NewActive()
+	if rejected := manager.Acquire(activeTestPod("no-uid"), activeTestPlacement(), 1000); rejected.ID != "" {
+		t.Fatalf("active manager acquired a lease without pod_uid: %+v", rejected)
+	}
+
+	path := filepath.Join(t.TempDir(), "leases.json")
+	store, err := OpenActiveStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Admit(activeTestPod("no-uid"), activeTestPlacement(), activeTestCard(), 1000); !errors.Is(err, ErrPodUIDRequired) {
+		t.Fatalf("active Admit without pod_uid error = %v, want ErrPodUIDRequired", err)
+	}
+	pending, err := store.Reserve(activeTestPod("pending-no-uid"), activeTestPlacement(), activeTestCard(), 1000)
+	if err != nil {
+		t.Fatalf("active Reserve without pod_uid: %v", err)
+	}
+	if pending.PodUID != "" || pending.State != model.LeasePending {
+		t.Fatalf("pending lease = %+v, want unbound pending", pending)
+	}
+	if _, err := store.Activate(pending.ID, 1100); !errors.Is(err, ErrPodUIDRequired) {
+		t.Fatalf("Activate without bound pod_uid error = %v, want ErrPodUIDRequired", err)
+	}
+	stillPending, ok := store.Manager().Get(pending.ID)
+	if !ok || stillPending.State != model.LeasePending || stillPending.ActivationMillis != 0 {
+		t.Fatalf("rejected activation changed lease: %+v ok=%v", stillPending, ok)
+	}
+	bound, _, err := store.BindWithOptions(pending.ID, 1200, BindOptions{PodUID: "pod-uid-bound"})
+	if err != nil || bound.PodUID != "pod-uid-bound" || bound.PodBoundMillis != 1200 {
+		t.Fatalf("bind pending pod UID = %+v err=%v", bound, err)
+	}
+	active, err := store.Activate(bound.ID, 1300)
+	if err != nil || active.State != model.LeaseActive {
+		t.Fatalf("activate bound pending = %+v err=%v", active, err)
+	}
+}
+
+func TestActiveRestoreKeepsUnboundActiveLeaseAndFailsClosed(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "leases.json")
+	legacy, err := OpenStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	created, err := legacy.Admit(activeTestPod("legacy-active"), activeTestPlacement(), activeTestCard(), 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if created.PodUID != "" || created.State != model.LeaseActive {
+		t.Fatalf("legacy active fixture = %+v", created)
+	}
+
+	store, err := OpenActiveStore(path)
+	if err != nil {
+		t.Fatalf("OpenActiveStore with legacy active lease: %v", err)
+	}
+	restored, ok := store.Manager().Get(created.ID)
+	if !ok || restored.State != model.LeaseActive || restored.PodUID != "" {
+		t.Fatalf("restored active lease = %+v ok=%v, want occupied active without pod_uid", restored, ok)
+	}
+	if _, _, err := store.BindWithOptions(created.ID, 1500, BindOptions{PodUID: "late-pod-uid"}); !errors.Is(err, ErrConflict) {
+		t.Fatalf("late pod_uid bind on active lease error = %v, want ErrConflict", err)
+	}
+	if _, err := store.CompleteWithEvidence(created.ID, 2000, TerminalEvidence{
+		PodGone: true, DeviceReleased: true, ObservedAtMillis: 1500,
+		LeaseID: created.ID, PodUID: "late-pod-uid", CardID: "card-a", Node: "node-a",
+	}); !errors.Is(err, ErrInvalidTerminalEvidence) {
+		t.Fatalf("complete unrecoverable active lease error = %v, want ErrInvalidTerminalEvidence", err)
+	}
+	if _, err := store.Abort(created.ID, 2000); !errors.Is(err, ErrTerminalEvidenceRequired) {
+		t.Fatalf("abort unrecoverable active lease error = %v, want ErrTerminalEvidenceRequired", err)
+	}
+	if reclaimed, err := store.Reclaim(100_000, 1); err != nil || len(reclaimed) != 0 {
+		t.Fatalf("reclaim released active lease: %+v err=%v", reclaimed, err)
+	}
+	current, ok := store.Manager().Get(created.ID)
+	if !ok || current.State != model.LeaseActive || current.EndMillis != 0 {
+		t.Fatalf("active lease after rejected terminalization = %+v ok=%v", current, ok)
+	}
+}
+
+func TestActiveEvidenceRequiresEchoedLeaseIdentity(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "leases.json")
+	store, err := OpenActiveStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pod := activeTestPodWithUID("pod-identity")
+	created, _, err := store.AdmitWithOptions(pod, activeTestPlacement(), activeTestCard(), 1000, CreateOptions{
+		DeviceID: "node-a/gpu-0", PartitionID: "part-0", ClaimID: "default/claim-1", ClaimUID: "claim-uid-1",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	valid := activeTestEvidence(created, 1500)
+	cases := []struct {
+		name   string
+		mutate func(*TerminalEvidence)
+	}{
+		{name: "missing pod_uid", mutate: func(e *TerminalEvidence) { e.PodUID = "" }},
+		{name: "wrong pod_uid", mutate: func(e *TerminalEvidence) { e.PodUID = "pod-uid-other" }},
+		{name: "missing lease_id", mutate: func(e *TerminalEvidence) { e.LeaseID = "" }},
+		{name: "missing card_id", mutate: func(e *TerminalEvidence) { e.CardID = "" }},
+		{name: "missing node", mutate: func(e *TerminalEvidence) { e.Node = "" }},
+		{name: "missing device_id", mutate: func(e *TerminalEvidence) { e.DeviceID = "" }},
+		{name: "missing partition_id", mutate: func(e *TerminalEvidence) { e.PartitionID = "" }},
+		{name: "missing claim_uid", mutate: func(e *TerminalEvidence) { e.ClaimUID = "" }},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			evidence := valid
+			tc.mutate(&evidence)
+			if _, err := store.CompleteWithEvidence(created.ID, 2000, evidence); !errors.Is(err, ErrInvalidTerminalEvidence) {
+				t.Fatalf("complete with %s error = %v, want ErrInvalidTerminalEvidence", tc.name, err)
+			}
+			current, ok := store.Manager().Get(created.ID)
+			if !ok || current.State != model.LeaseActive {
+				t.Fatalf("lease after rejected evidence = %+v ok=%v, want active", current, ok)
+			}
+		})
+	}
+	if completed, err := store.CompleteWithEvidence(created.ID, 2000, valid); err != nil || completed.State != model.LeaseReleased {
+		t.Fatalf("complete with full identity evidence = %+v err=%v", completed, err)
+	}
+}
+
+func TestActiveStrictEvidenceSeparateFromLegacyTerminalEvidencePolicy(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "leases.json")
+	legacy, err := OpenStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := legacy.SetRequireTerminalEvidence(true); err != nil {
+		t.Fatal(err)
+	}
+	if legacy.ActivePolicy() {
+		t.Fatal("legacy strict terminal evidence enabled the active identity policy")
+	}
+	created, err := legacy.Admit(activeTestPod("legacy-strict"), activeTestPlacement(), activeTestCard(), 1000)
+	if err != nil {
+		t.Fatalf("legacy strict Admit without pod_uid: %v", err)
+	}
+	if _, err := legacy.CompleteWithEvidence(created.ID, 2000, TerminalEvidence{
+		PodGone: true, DeviceReleased: true, ObservedAtMillis: 1500,
+	}); err != nil {
+		t.Fatalf("legacy strict CompleteWithEvidence without pod_uid: %v", err)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var raw journalFile
+	if err := json.Unmarshal(data, &raw); err != nil {
+		t.Fatal(err)
+	}
+	if raw.ActivePolicy || !raw.RequireTerminalEvidence {
+		t.Fatalf("legacy strict journal policies active=%v terminal=%v, want false/true", raw.ActivePolicy, raw.RequireTerminalEvidence)
+	}
+
+	activePath := filepath.Join(t.TempDir(), "active.json")
+	activeStore, err := OpenActiveStore(activePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !activeStore.ActivePolicy() || !activeStore.RequireTerminalEvidence() {
+		t.Fatal("OpenActiveStore did not enable both active identity and terminal evidence policies")
+	}
+	data, err = os.ReadFile(activePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var activeRaw journalFile
+	if err := json.Unmarshal(data, &activeRaw); err != nil {
+		t.Fatal(err)
+	}
+	if !activeRaw.ActivePolicy || !activeRaw.RequireTerminalEvidence {
+		t.Fatalf("active journal policies active=%v terminal=%v, want both true", activeRaw.ActivePolicy, activeRaw.RequireTerminalEvidence)
+	}
+}
+
+func TestRestoreRejectsInconsistentPodBoundMillis(t *testing.T) {
+	cases := []struct {
+		name   string
+		podUID string
+		bound  int64
+	}{
+		{name: "bound time without pod_uid", podUID: "", bound: 1000},
+		{name: "bound time before start", podUID: "uid-1", bound: 900},
+		{name: "negative bound time", podUID: "uid-1", bound: -1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			leaseRecord := model.Lease{
+				ID: "lease-1", PodID: "pod-1", Placement: activeTestPlacement(),
+				State: model.LeaseActive, StartMillis: 1000, ActivationMillis: 1000,
+				LastActiveMillis: 1000, PodUID: tc.podUID, PodBoundMillis: tc.bound,
+				Slices: 1, MemoryMiB: 1024,
+			}
+			if err := New().Restore([]model.Lease{leaseRecord}); err == nil {
+				t.Fatalf("Restore accepted %s", tc.name)
+			}
+		})
 	}
 }

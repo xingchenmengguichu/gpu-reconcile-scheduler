@@ -73,7 +73,7 @@ func TestServeFreshnessFlagsValidation(t *testing.T) {
 func TestServeRejectsRequestCardsOnActivePath(t *testing.T) {
 	journal := filepath.Join(t.TempDir(), "leases.json")
 	var stdout, stderr bytes.Buffer
-	if code := Run([]string{"serve", "-journal", journal, "-allow-request-cards"}, &stdout, &stderr); code != 2 {
+	if code := Run([]string{"serve", "-journal", journal, "-allow-request-cards", "-auth-config", validActiveCallersFile(t)}, &stdout, &stderr); code != 2 {
 		t.Fatalf("code = %d, stderr = %s, want 2", code, stderr.String())
 	}
 	if !strings.Contains(stderr.String(), "allow-request-cards") || !strings.Contains(stderr.String(), "active") {

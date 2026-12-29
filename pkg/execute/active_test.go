@@ -1,6 +1,7 @@
 package execute
 
 import (
+	"errors"
 	"path/filepath"
 	"testing"
 
@@ -19,7 +20,7 @@ func TestRestoreFromJournalActiveNeverReclaimsActive(t *testing.T) {
 		DeclaredFreeMiB: 4096, MeasuredFreeMiB: 4096,
 	}
 	placement := model.Placement{Node: "node-0", CardID: "card-0"}
-	active, err := store.Admit(model.Pod{ID: "pod-active", Slices: 1, MemoryMiB: 1024}, placement, card, 1000)
+	active, err := store.Admit(model.Pod{ID: "pod-active", PodUID: "pod-uid-active", Slices: 1, MemoryMiB: 1024}, placement, card, 1000)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -77,6 +78,7 @@ func TestRestoreFromJournalActiveNeverReclaimsActive(t *testing.T) {
 	}
 	completed, err := exec.CompleteWithEvidence(active.ID, 20_000, lease.TerminalEvidence{
 		PodGone: true, DeviceReleased: true, ObservedAtMillis: 1500,
+		LeaseID: active.ID, PodUID: "pod-uid-active", CardID: active.Placement.CardID, Node: active.Placement.Node,
 	})
 	if err != nil || !completed {
 		t.Fatalf("active CompleteWithEvidence = %v err=%v, want true nil", completed, err)
@@ -110,5 +112,53 @@ func TestRestoreFromJournalActiveRequiresFreshCards(t *testing.T) {
 				t.Fatalf("RestoreFromJournalActive accepted %s", testCase.name)
 			}
 		})
+	}
+}
+
+func TestRestoreFromJournalActiveKeepsUnboundActiveAndFailsClosed(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "leases.json")
+	store, err := lease.OpenStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	card := model.Card{
+		ID: "card-0", Node: "node-0", SliceCount: 4, MemoryMiB: 4096,
+		DeclaredFreeMiB: 4096, MeasuredFreeMiB: 4096,
+	}
+	placement := model.Placement{Node: "node-0", CardID: "card-0"}
+	active, err := store.Admit(model.Pod{ID: "pod-legacy-active", Slices: 1, MemoryMiB: 1024}, placement, card, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	freshCards := []model.Card{{
+		ID: "card-0", Node: "node-0", SliceCount: 4, MemoryMiB: 4096,
+		DeclaredFreeMiB: 4096, MeasuredFreeMiB: 4096, MeasuredAtMillis: 500,
+	}}
+	exec, restoredStore, reclaimed, err := RestoreFromJournal(path, freshCards, 10_000, 5_000)
+	if err != nil {
+		t.Fatalf("RestoreFromJournal with unbound legacy active lease: %v", err)
+	}
+	if len(reclaimed) != 0 {
+		t.Fatalf("active restore reclaimed %+v, want active lease kept", reclaimed)
+	}
+	current, ok := restoredStore.Manager().Get(active.ID)
+	if !ok || current.State != model.LeaseActive || current.PodUID != "" {
+		t.Fatalf("restored unbound active lease = %+v ok=%v, want active without pod_uid", current, ok)
+	}
+	directoryCard, _ := exec.Directory.Card("card-0")
+	if directoryCard.UsedSlices != 1 || directoryCard.DeclaredFreeMiB != 3072 {
+		t.Fatalf("post-restore directory = %+v, want unbound active lease occupied", directoryCard)
+	}
+	if got := exec.Reclaim(100_000, 1); len(got) != 0 {
+		t.Fatalf("active Reclaim expired unbound active lease: %+v", got)
+	}
+	if completed, err := exec.CompleteWithEvidence(active.ID, 20_000, lease.TerminalEvidence{
+		PodGone: true, DeviceReleased: true, ObservedAtMillis: 1500,
+		LeaseID: active.ID, PodUID: "pod-uid-late", CardID: "card-0", Node: "node-0",
+	}); completed || !errors.Is(err, lease.ErrInvalidTerminalEvidence) {
+		t.Fatalf("CompleteWithEvidence on unbound active lease = %v err=%v, want false ErrInvalidTerminalEvidence", completed, err)
+	}
+	if current, ok := restoredStore.Manager().Get(active.ID); !ok || current.State != model.LeaseActive {
+		t.Fatalf("unbound active lease terminalized: %+v ok=%v", current, ok)
 	}
 }

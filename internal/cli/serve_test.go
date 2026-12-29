@@ -8,6 +8,20 @@ import (
 	"testing"
 )
 
+func writeActiveCallersFile(t *testing.T, body string) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "callers.json")
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func validActiveCallersFile(t *testing.T) string {
+	t.Helper()
+	return writeActiveCallersFile(t, `{"callers":[{"name":"owner","token":"owner-token"},{"name":"observer","token":"observer-token","evidence_observer":true}]}`)
+}
+
 func TestServeRejectsInvalidFlags(t *testing.T) {
 	journal := filepath.Join(t.TempDir(), "leases.json")
 	cases := []struct {
@@ -72,7 +86,7 @@ func TestServeRateLimitFlagValidation(t *testing.T) {
 		{
 			name: "missing authentication",
 			args: []string{"serve", "-journal", journal, "-allow-request-cards", "-rate-limit-per-second", "1", "-rate-limit-burst", "1"},
-			want: "rate-limit",
+			want: "auth-config",
 		},
 		{
 			name: "nan per second",
@@ -110,7 +124,7 @@ func TestServeRateLimitFlagValidation(t *testing.T) {
 	stderr.Reset()
 	if code := Run([]string{
 		"serve", "-journal", corrupt, "-telemetry-snapshot", filepath.Join(t.TempDir(), "snapshot.json"),
-		"-auth-token", "secret", "-rate-limit-per-second", "1", "-rate-limit-burst", "1",
+		"-auth-config", validActiveCallersFile(t), "-rate-limit-per-second", "1", "-rate-limit-burst", "1",
 	}, &stdout, &stderr); code != 1 {
 		t.Fatalf("valid rate limit flags did not reach journal open: code = %d, stderr = %s", code, stderr.String())
 	}
@@ -198,7 +212,7 @@ func TestServeRejectsCorruptJournal(t *testing.T) {
 	}
 	var stdout, stderr bytes.Buffer
 	snapshot := filepath.Join(t.TempDir(), "snapshot.json")
-	if code := Run([]string{"serve", "-journal", path, "-telemetry-snapshot", snapshot}, &stdout, &stderr); code != 1 {
+	if code := Run([]string{"serve", "-journal", path, "-telemetry-snapshot", snapshot, "-auth-config", validActiveCallersFile(t)}, &stdout, &stderr); code != 1 {
 		t.Fatalf("code = %d, stderr = %s", code, stderr.String())
 	}
 }
@@ -225,7 +239,7 @@ func TestServeRejectsCorruptAuditLog(t *testing.T) {
 	journal := filepath.Join(dir, "leases.json")
 	snapshot := filepath.Join(dir, "snapshot.json")
 	var stdout, stderr bytes.Buffer
-	if code := Run([]string{"serve", "-journal", journal, "-telemetry-snapshot", snapshot, "-audit-log", path}, &stdout, &stderr); code != 1 {
+	if code := Run([]string{"serve", "-journal", journal, "-telemetry-snapshot", snapshot, "-auth-config", validActiveCallersFile(t), "-audit-log", path}, &stdout, &stderr); code != 1 {
 		t.Fatalf("code = %d, stderr = %s", code, stderr.String())
 	}
 }
@@ -250,5 +264,51 @@ func TestServeRejectsClientCAWithoutTLS(t *testing.T) {
 	}
 	if !strings.Contains(stderr.String(), "-client-ca") {
 		t.Fatalf("serve -h missing -client-ca: %s", stderr.String())
+	}
+}
+
+func TestServeRequiresNamedActiveCallers(t *testing.T) {
+	dir := t.TempDir()
+	journal := filepath.Join(dir, "leases.json")
+	snapshot := filepath.Join(dir, "snapshot.json")
+	ownerOnly := writeActiveCallersFile(t, `{"callers":[{"name":"owner","token":"owner-token"}]}`)
+	observerOnly := writeActiveCallersFile(t, `{"callers":[{"name":"observer","token":"observer-token","evidence_observer":true}]}`)
+	cases := []struct {
+		name string
+		args []string
+		code int
+		want string
+	}{
+		{
+			name: "open mode",
+			args: []string{"serve", "-journal", journal, "-telemetry-snapshot", snapshot},
+			code: 2, want: "auth-config is required",
+		},
+		{
+			name: "shared bearer token",
+			args: []string{"serve", "-journal", journal, "-telemetry-snapshot", snapshot, "-auth-token", "secret"},
+			code: 2, want: "-auth-token is not accepted",
+		},
+		{
+			name: "missing observer",
+			args: []string{"serve", "-journal", journal, "-telemetry-snapshot", snapshot, "-auth-config", ownerOnly},
+			code: 1, want: "evidence_observer",
+		},
+		{
+			name: "missing creator",
+			args: []string{"serve", "-journal", journal, "-telemetry-snapshot", snapshot, "-auth-config", observerOnly},
+			code: 1, want: "creator",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			if code := Run(tc.args, &stdout, &stderr); code != tc.code {
+				t.Fatalf("code = %d, want %d, stderr = %s", code, tc.code, stderr.String())
+			}
+			if !strings.Contains(stderr.String(), tc.want) {
+				t.Fatalf("stderr = %q, want substring %q", stderr.String(), tc.want)
+			}
+		})
 	}
 }

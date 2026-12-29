@@ -20,9 +20,9 @@ type Caller struct {
 	// placement controller use the same ownership manifest without weakening
 	// the admission authority for ordinary lease callers.
 	Owner string `json:"owner,omitempty"`
-	// EvidenceObserver allows this caller to submit terminal release evidence on
-	// the active path. Ordinary owners cannot self-attest that their own Pod
-	// disappeared and the device was released.
+	// EvidenceObserver restricts this caller to POST /complete with complete
+	// terminal release evidence on the active path. Ordinary owners cannot
+	// self-attest that their own Pod disappeared and the device was released.
 	EvidenceObserver bool `json:"evidence_observer,omitempty"`
 }
 
@@ -75,6 +75,34 @@ func ValidateCallers(callers []Caller) error {
 			}
 			tenants[tenant] = struct{}{}
 		}
+	}
+	return nil
+}
+
+// ValidateActiveCallers checks that an active-contract caller list contains
+// named callers with at least one non-observer creator and at least one
+// evidence_observer. It also applies the base caller validation rules.
+func ValidateActiveCallers(callers []Caller) error {
+	if len(callers) == 0 {
+		return fmt.Errorf("admission: active contract requires named callers with at least one creator and one evidence_observer")
+	}
+	if err := ValidateCallers(callers); err != nil {
+		return err
+	}
+	creators := 0
+	observers := 0
+	for _, caller := range callers {
+		if caller.EvidenceObserver {
+			observers++
+		} else {
+			creators++
+		}
+	}
+	if creators == 0 {
+		return fmt.Errorf("admission: active contract requires at least one non-observer creator caller")
+	}
+	if observers == 0 {
+		return fmt.Errorf("admission: active contract requires at least one evidence_observer caller")
 	}
 	return nil
 }

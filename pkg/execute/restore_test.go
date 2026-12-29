@@ -132,7 +132,7 @@ func TestRestoreFromJournalMissingJournalIsEmpty(t *testing.T) {
 	if len(reclaimed) != 0 || len(exec.Leases.List()) != 0 {
 		t.Fatalf("empty restore reclaimed=%v leases=%v", reclaimed, exec.Leases.List())
 	}
-	if lease := store.Manager().Acquire(model.Pod{ID: "pod-0", Slices: 1, MemoryMiB: 1024},
+	if lease := store.Manager().Acquire(model.Pod{ID: "pod-0", PodUID: "pod-uid-0", Slices: 1, MemoryMiB: 1024},
 		model.Placement{Node: "node-0", CardID: "card-0"}, 1_000); lease.ID == "" {
 		t.Fatal("empty restore should accept a first acquisition")
 	}

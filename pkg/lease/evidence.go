@@ -15,6 +15,10 @@ var ErrTerminalEvidenceRequired = errors.New("lease: terminal evidence is requir
 // negative or future observation timestamp.
 var ErrInvalidTerminalEvidence = errors.New("lease: invalid terminal evidence")
 
+// ErrPodUIDRequired reports an active-contract identity operation that needs a
+// non-empty Pod UID, such as creating or activating an active lease.
+var ErrPodUIDRequired = errors.New("lease: pod_uid is required")
+
 // TerminalEvidence is the structured proof required before an active occupancy
 // may become terminal when evidence enforcement is enabled. PodGone means the
 // workload pod is terminated or deleted. DeviceReleased means the device or
@@ -78,8 +82,11 @@ func RequiresTerminalEvidence(l model.Lease) bool {
 
 // validateEvidenceIdentity rejects evidence copied from another lease, Pod,
 // card, device, partition, or claim when the target lease already carries that
-// identity. Empty legacy identity fields remain compatible.
-func validateEvidenceIdentity(l model.Lease, e TerminalEvidence) error {
+// identity. When activeEvidence is true, the evidence must echo the lease
+// identity: a non-empty Pod UID equal to the lease Pod UID, lease_id, card_id,
+// node, and any device, partition, or claim UID present on the lease. Empty
+// legacy identity fields remain compatible when activeEvidence is false.
+func validateEvidenceIdentity(l model.Lease, e TerminalEvidence, activeEvidence bool) error {
 	if e.LeaseID != "" && e.LeaseID != l.ID {
 		return fmt.Errorf("%w: lease %q evidence references lease %q", ErrInvalidTerminalEvidence, l.ID, e.LeaseID)
 	}
@@ -100,6 +107,30 @@ func validateEvidenceIdentity(l model.Lease, e TerminalEvidence) error {
 	}
 	if e.ClaimUID != "" && e.ClaimUID != l.ClaimUID {
 		return fmt.Errorf("%w: lease %q evidence claim_uid %q does not match %q", ErrInvalidTerminalEvidence, l.ID, e.ClaimUID, l.ClaimUID)
+	}
+	if !activeEvidence {
+		return nil
+	}
+	if e.PodUID == "" {
+		return fmt.Errorf("%w: lease %q evidence requires pod_uid", ErrInvalidTerminalEvidence, l.ID)
+	}
+	if e.LeaseID == "" {
+		return fmt.Errorf("%w: lease %q evidence requires lease_id", ErrInvalidTerminalEvidence, l.ID)
+	}
+	if e.CardID == "" {
+		return fmt.Errorf("%w: lease %q evidence requires card_id", ErrInvalidTerminalEvidence, l.ID)
+	}
+	if l.Placement.Node != "" && e.Node == "" {
+		return fmt.Errorf("%w: lease %q evidence requires node", ErrInvalidTerminalEvidence, l.ID)
+	}
+	if l.DeviceID != "" && e.DeviceID == "" {
+		return fmt.Errorf("%w: lease %q evidence requires device_id", ErrInvalidTerminalEvidence, l.ID)
+	}
+	if l.PartitionID != "" && e.PartitionID == "" {
+		return fmt.Errorf("%w: lease %q evidence requires partition_id", ErrInvalidTerminalEvidence, l.ID)
+	}
+	if l.ClaimUID != "" && e.ClaimUID == "" {
+		return fmt.Errorf("%w: lease %q evidence requires claim_uid", ErrInvalidTerminalEvidence, l.ID)
 	}
 	return nil
 }
@@ -125,11 +156,11 @@ func terminalEvidenceLowerBound(l model.Lease) int64 {
 // and not be observed after the transition clock. A pending lease never
 // requires evidence; a supplied payload only needs a non-negative, non-future
 // timestamp to preserve legacy behavior.
-func validateTransitionEvidence(current model.Lease, nowMillis int64, evidence *TerminalEvidence, required bool) error {
+func validateTransitionEvidence(current model.Lease, nowMillis int64, evidence *TerminalEvidence, required bool, activePolicy bool) error {
 	leaseID := current.ID
 	needsEvidence := RequiresTerminalEvidence(current)
 	if evidence == nil {
-		if needsEvidence && required {
+		if needsEvidence && (required || activePolicy) {
 			return fmt.Errorf("%w: lease %q requires pod_gone and device_released", ErrTerminalEvidenceRequired, leaseID)
 		}
 		return nil
@@ -142,7 +173,7 @@ func validateTransitionEvidence(current model.Lease, nowMillis int64, evidence *
 			return fmt.Errorf("%w: lease %q requires device_released", ErrTerminalEvidenceRequired, leaseID)
 		}
 	}
-	if err := validateEvidenceIdentity(current, *evidence); err != nil {
+	if err := validateEvidenceIdentity(current, *evidence, activePolicy && needsEvidence); err != nil {
 		return err
 	}
 	if evidence.ObservedAtMillis < 0 {
@@ -168,7 +199,7 @@ func validateTransitionEvidence(current model.Lease, nowMillis int64, evidence *
 // at or after the lease activation/start time, and no later than the terminal
 // timestamp. Legacy completed/expired records without evidence are unchanged;
 // any evidence that is present must satisfy these bounds.
-func validateStoredTerminalEvidence(evidence map[string]TerminalEvidence, leases map[string]model.Lease) error {
+func validateStoredTerminalEvidence(evidence map[string]TerminalEvidence, leases map[string]model.Lease, activePolicy bool) error {
 	for leaseID, record := range evidence {
 		target, ok := leases[leaseID]
 		if !ok {
@@ -180,7 +211,7 @@ func validateStoredTerminalEvidence(evidence map[string]TerminalEvidence, leases
 		if err := record.Validate(); err != nil {
 			return fmt.Errorf("lease: %q stored %w", leaseID, err)
 		}
-		if err := validateEvidenceIdentity(target, record); err != nil {
+		if err := validateEvidenceIdentity(target, record, activePolicy); err != nil {
 			return err
 		}
 		if record.ObservedAtMillis == 0 {
@@ -199,7 +230,7 @@ func validateStoredTerminalEvidence(evidence map[string]TerminalEvidence, leases
 // validateStoredTerminalEvidenceForLeases validates persisted evidence against
 // a lease slice. Journal.Save uses it before rewriting evidence that survives
 // compaction/filtering so a malformed record cannot be carried forward.
-func validateStoredTerminalEvidenceForLeases(evidence map[string]TerminalEvidence, leases []model.Lease) error {
+func validateStoredTerminalEvidenceForLeases(evidence map[string]TerminalEvidence, leases []model.Lease, activePolicy bool) error {
 	if len(evidence) == 0 {
 		return nil
 	}
@@ -207,7 +238,7 @@ func validateStoredTerminalEvidenceForLeases(evidence map[string]TerminalEvidenc
 	for _, l := range leases {
 		byID[l.ID] = l
 	}
-	return validateStoredTerminalEvidence(evidence, byID)
+	return validateStoredTerminalEvidence(evidence, byID, activePolicy)
 }
 
 // filterTerminalEvidence keeps evidence records whose lease is still present in

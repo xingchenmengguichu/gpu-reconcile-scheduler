@@ -52,9 +52,9 @@ func TestCLIRejectsMissingOrInvalidOwnershipFile(t *testing.T) {
 		name string
 		args []string
 	}{
-		{name: "serve missing", args: []string{"serve", "-journal", journal, "-telemetry-snapshot", snapshot, "-ownership-file", missing}},
-		{name: "serve invalid", args: []string{"serve", "-journal", journal, "-telemetry-snapshot", snapshot, "-ownership-file", invalid}},
-		{name: "serve overlap", args: []string{"serve", "-journal", journal, "-telemetry-snapshot", snapshot, "-ownership-file", overlap}},
+		{name: "serve missing", args: []string{"serve", "-journal", journal, "-telemetry-snapshot", snapshot, "-auth-config", validActiveCallersFile(t), "-ownership-file", missing}},
+		{name: "serve invalid", args: []string{"serve", "-journal", journal, "-telemetry-snapshot", snapshot, "-auth-config", validActiveCallersFile(t), "-ownership-file", invalid}},
+		{name: "serve overlap", args: []string{"serve", "-journal", journal, "-telemetry-snapshot", snapshot, "-auth-config", validActiveCallersFile(t), "-ownership-file", overlap}},
 		{name: "extender missing", args: []string{"extender", "-ownership-file", missing}},
 		{name: "extender invalid", args: []string{"extender", "-ownership-file", invalid}},
 		{name: "extender overlap", args: []string{"extender", "-ownership-file", overlap}},

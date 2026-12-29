@@ -71,7 +71,14 @@ token="$(od -An -N16 -tx1 /dev/urandom 2>/dev/null | tr -d ' \r\n' || true)"
 if [ -z "$token" ]; then
   token="localsmoke${RANDOM}${RANDOM}"
 fi
-
+owner_token="$(od -An -N16 -tx1 /dev/urandom 2>/dev/null | tr -d ' \r\n' || true)"
+if [ -z "$owner_token" ]; then
+  owner_token="localsmokeowner${RANDOM}${RANDOM}"
+fi
+observer_token="$(od -An -N16 -tx1 /dev/urandom 2>/dev/null | tr -d ' \r\n' || true)"
+if [ -z "$observer_token" ]; then
+  observer_token="localsmokeobserver${RANDOM}${RANDOM}"
+fi
 mkdir -p "$tmp/telemetry"
 printf '0, 4096, 0, 4096\n' >"$tmp/gpu.csv"
 
@@ -220,16 +227,16 @@ cat >"$tmp/recover-journal.json" <<EOF
   "version": 1,
   "leases": [
     {
-      "ID": "lease-1", "PodID": "pod-idle",
+      "ID": "lease-1", "PodID": "pod-idle", "PodUID": "pod-uid-idle",
       "Placement": {"Node": "node-a", "CardID": "node-a/card-0"},
-      "State": "active", "StartMillis": 1000, "EndMillis": 0,
+      "State": "active", "StartMillis": 1000, "EndMillis": 0, "PodBoundMillis": 1000,
       "LastActiveMillis": $idle_ms, "MemoryMiB": 1024, "Slices": 1,
       "Tenant": "", "Sensitive": false
     },
     {
-      "ID": "lease-2", "PodID": "pod-live",
+      "ID": "lease-2", "PodID": "pod-live", "PodUID": "pod-uid-live",
       "Placement": {"Node": "node-a", "CardID": "node-a/card-0"},
-      "State": "active", "StartMillis": 1000, "EndMillis": 0,
+      "State": "active", "StartMillis": 1000, "EndMillis": 0, "PodBoundMillis": 1000,
       "LastActiveMillis": $live_ms, "MemoryMiB": 1024, "Slices": 1,
       "Tenant": "", "Sensitive": false
     },
@@ -271,6 +278,14 @@ cat >"$tmp/serve-snapshot.json" <<EOF
   ]
 }
 EOF
+cat >"$tmp/serve-callers.json" <<EOF
+{
+  "callers": [
+    {"name": "smoke-owner", "token": "$owner_token"},
+    {"name": "smoke-observer", "token": "$observer_token", "evidence_observer": true}
+  ]
+}
+EOF
 "$bin" serve \
   -addr "$serve_addr" \
   -journal "$tmp/serve-journal.json" \
@@ -278,7 +293,7 @@ EOF
   -audit-max-bytes 1000 \
   -audit-backups 2 \
   -telemetry-snapshot "$tmp/serve-snapshot.json" \
-  -auth-token "$token" \
+  -auth-config "$tmp/serve-callers.json" \
   -max-age 300s \
   -margin-mib 0 \
   -require-terminal-evidence=false \
@@ -306,42 +321,52 @@ wait_serve_http "http://$serve_addr/healthz" "admission readiness"
 
 cat >"$tmp/admit.json" <<'EOF'
 {
-  "pod": {"id": "serve-pod-1", "slices": 1, "memory_mib": 1024, "tenant": "smoke"},
+  "pod": {"id": "serve-pod-1", "pod_uid": "smoke-pod-uid-1", "slices": 1, "memory_mib": 1024, "tenant": "smoke"},
   "card_id": "node-a/card-0",
   "node": "node-a",
   "request_id": "smoke-admit-1"
 }
 EOF
-curl -fsS -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
+curl -fsS -H "Authorization: Bearer $owner_token" -H 'Content-Type: application/json' \
   --data-binary @"$tmp/admit.json" "http://$serve_addr/admit" >"$tmp/admit.out"
 grep -Fq '"id":"lease-1"' "$tmp/admit.out" && grep -Fq '"state":"active"' "$tmp/admit.out" ||
   fail "serve admit did not create an active lease: $(cat "$tmp/admit.out")"
-curl -fsS -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
+curl -fsS -H "Authorization: Bearer $owner_token" -H 'Content-Type: application/json' \
   --data-binary @"$tmp/admit.json" "http://$serve_addr/admit" >"$tmp/admit-replay.out"
 grep -Fq '"id":"lease-1"' "$tmp/admit-replay.out" && grep -Fq '"replayed":true' "$tmp/admit-replay.out" ||
   fail "serve idempotent replay did not return the original lease: $(cat "$tmp/admit-replay.out")"
 
 complete_now_ms="$(python -c 'import time; print(int(time.time()*1000))' 2>/dev/null || printf '%s' "$(( $(date +%s) * 1000 ))")"
 no_evidence_status="$(curl -sS -o "$tmp/complete-no-evidence.out" -w '%{http_code}' \
-  -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer $owner_token" -H 'Content-Type: application/json' \
   --data '{"lease_id":"lease-1","request_id":"smoke-no-evidence"}' "http://$serve_addr/complete")"
 [ "$no_evidence_status" = "409" ] &&
   grep -Fq '"code":"terminal_evidence_required"' "$tmp/complete-no-evidence.out" ||
   fail "serve accepted an active-lease complete without terminal evidence: HTTP $no_evidence_status $(cat "$tmp/complete-no-evidence.out")"
-complete_evidence="$(cat <<EOF
-{"lease_id":"lease-1","request_id":"smoke-complete-1","terminal_evidence":{"pod_gone":true,"device_released":true,"observed_at_millis":$complete_now_ms}}
+owner_evidence="$(cat <<EOF
+{"lease_id":"lease-1","request_id":"smoke-owner-self-attest","terminal_evidence":{"pod_gone":true,"device_released":true,"observed_at_millis":$complete_now_ms,"lease_id":"lease-1","pod_uid":"smoke-pod-uid-1","card_id":"node-a/card-0","node":"node-a"}}
 EOF
 )"
-curl -fsS -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
+owner_attest_status="$(curl -sS -o "$tmp/complete-owner.out" -w '%{http_code}' \
+  -H "Authorization: Bearer $owner_token" -H 'Content-Type: application/json' \
+  --data "$owner_evidence" "http://$serve_addr/complete")"
+[ "$owner_attest_status" = "403" ] &&
+  grep -Fq 'evidence observer' "$tmp/complete-owner.out" ||
+  fail "serve accepted owner self-attested evidence: HTTP $owner_attest_status $(cat "$tmp/complete-owner.out")"
+complete_evidence="$(cat <<EOF
+{"lease_id":"lease-1","request_id":"smoke-complete-1","terminal_evidence":{"pod_gone":true,"device_released":true,"observed_at_millis":$complete_now_ms,"lease_id":"lease-1","pod_uid":"smoke-pod-uid-1","card_id":"node-a/card-0","node":"node-a"}}
+EOF
+)"
+curl -fsS -H "Authorization: Bearer $observer_token" -H 'Content-Type: application/json' \
   --data "$complete_evidence" "http://$serve_addr/complete" >"$tmp/complete.out"
 grep -Fq '"state":"released"' "$tmp/complete.out" ||
   fail "serve complete did not release the lease: $(cat "$tmp/complete.out")"
-curl -fsS -H "Authorization: Bearer $token" -H 'Content-Type: application/json' \
+curl -fsS -H "Authorization: Bearer $observer_token" -H 'Content-Type: application/json' \
   --data "$complete_evidence" "http://$serve_addr/complete" >"$tmp/complete-replay.out"
 grep -Fq '"state":"released"' "$tmp/complete-replay.out" && grep -Fq '"replayed":true' "$tmp/complete-replay.out" ||
   fail "serve complete replay did not return the released lease: $(cat "$tmp/complete-replay.out")"
 
-curl -fsS -H "Authorization: Bearer $token" "http://$serve_addr/status" >"$tmp/serve-status.out"
+curl -fsS -H "Authorization: Bearer $owner_token" "http://$serve_addr/status" >"$tmp/serve-status.out"
 grep -Fq '"live":0' "$tmp/serve-status.out" && grep -Fq '"terminal":1' "$tmp/serve-status.out" ||
   fail "serve status did not report the terminal lease: $(cat "$tmp/serve-status.out")"
 unauth_status="$(curl -sS -o "$tmp/serve-unauth.out" -w '%{http_code}' "http://$serve_addr/status")"
