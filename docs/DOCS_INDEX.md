@@ -39,12 +39,18 @@
 - [`docs/adr/0020-contract-enforcement-refinements-and-model-v2.md`](adr/0020-contract-enforcement-refinements-and-model-v2.md)
 - [`docs/adr/0021-strict-enforcement-production-integration.md`](adr/0021-strict-enforcement-production-integration.md)
 - [`docs/adr/0022-local-ha-provider-profile-and-experiment-closure.md`](adr/0022-local-ha-provider-profile-and-experiment-closure.md)
+- [`docs/adr/0023-contract-refinement-and-atomic-enforcement.md`](adr/0023-contract-refinement-and-atomic-enforcement.md)
+- [`docs/adr/0024-contract-closure-v5-and-full-chain-evidence.md`](adr/0024-contract-closure-v5-and-full-chain-evidence.md)
+- [`docs/adr/0025-closure-alignment-activation-clock-reset-identity-and-two-phase-flow.md`](adr/0025-closure-alignment-activation-clock-reset-identity-and-two-phase-flow.md)
+- [`docs/adr/0026-delete-uid-preconditions-and-reset-fault-matrix.md`](adr/0026-delete-uid-preconditions-and-reset-fault-matrix.md)
 - [`docs/adr/README.md`](adr/README.md)
 - [`docs/adr/template.md`](adr/template.md)
 
 ### docs/architecture
 
 - [`docs/architecture/assessment-2026-12.md`](architecture/assessment-2026-12.md)
+- [`docs/architecture/contribution-and-closure.md`](architecture/contribution-and-closure.md)
+- [`docs/architecture/design-implementation-and-evidence.md`](architecture/design-implementation-and-evidence.md)
 - [`docs/architecture/design-interrogation-2026-12.md`](architecture/design-interrogation-2026-12.md)
 - [`docs/architecture/design-review.md`](architecture/design-review.md)
 - [`docs/architecture/device-enforcement.md`](architecture/device-enforcement.md)
@@ -58,10 +64,12 @@
 - [`docs/architecture/overview.md`](architecture/overview.md)
 - [`docs/architecture/persistence-ha.md`](architecture/persistence-ha.md)
 - [`docs/architecture/prefilter-boundary.md`](architecture/prefilter-boundary.md)
+- [`docs/architecture/proof-obligations.md`](architecture/proof-obligations.md)
 - [`docs/architecture/quota-boundary.md`](architecture/quota-boundary.md)
 - [`docs/architecture/repository-layout.md`](architecture/repository-layout.md)
 - [`docs/architecture/requirements-traceability.md`](architecture/requirements-traceability.md)
 - [`docs/architecture/thesis-alignment-2026-12.md`](architecture/thesis-alignment-2026-12.md)
+- [`docs/architecture/thesis-completeness-and-interrogation-2026-12.md`](architecture/thesis-completeness-and-interrogation-2026-12.md)
 
 ### docs/comparisons
 
@@ -137,11 +145,23 @@
 - [`evidence/binding-freshness.md`](../evidence/binding-freshness.md)
 - [`evidence/collector-push.md`](../evidence/collector-push.md)
 - [`evidence/comparison-matrix.md`](../evidence/comparison-matrix.md)
+- [`evidence/contract-closure-matrix.md`](../evidence/contract-closure-matrix.md)
 - [`evidence/contract-model.md`](../evidence/contract-model.md)
 - [`evidence/contract-model-v2.md`](../evidence/contract-model-v2.md)
 - [`evidence/contract-model-v3.md`](../evidence/contract-model-v3.md)
+- [`evidence/contract-model-v4.md`](../evidence/contract-model-v4.md)
+- [`evidence/contract-model-v5.md`](../evidence/contract-model-v5.md)
+- [`evidence/contract-model-v6.md`](../evidence/contract-model-v6.md)
+- [`evidence/contract-model-v7.md`](../evidence/contract-model-v7.md)
+- [`evidence/contract-refinement.md`](../evidence/contract-refinement.md)
+- [`evidence/contract-refinement-v2.md`](../evidence/contract-refinement-v2.md)
+- [`evidence/contract-refinement-v3.md`](../evidence/contract-refinement-v3.md)
+- [`evidence/contract-refinement-v4.md`](../evidence/contract-refinement-v4.md)
+- [`evidence/controller-admission-restart.md`](../evidence/controller-admission-restart.md)
+- [`evidence/controller-admission-restart-v2.md`](../evidence/controller-admission-restart-v2.md)
 - [`evidence/controller-loop.md`](../evidence/controller-loop.md)
 - [`evidence/controller-progress.md`](../evidence/controller-progress.md)
+- [`evidence/controller-reset-faults.md`](../evidence/controller-reset-faults.md)
 - [`evidence/deadline-queue.md`](../evidence/deadline-queue.md)
 - [`evidence/dense-capacity.md`](../evidence/dense-capacity.md)
 - [`evidence/dense-packing.md`](../evidence/dense-packing.md)
@@ -181,6 +201,7 @@
 - [`evidence/strict-hard-end.md`](../evidence/strict-hard-end.md)
 - [`evidence/telemetry-noise.md`](../evidence/telemetry-noise.md)
 - [`evidence/trace-replay.md`](../evidence/trace-replay.md)
+- [`evidence/two-phase-local-flow.md`](../evidence/two-phase-local-flow.md)
 - [`evidence/trust-check.md`](../evidence/trust-check.md)
 
 ## Experiments
@@ -190,11 +211,23 @@
 - `experiments/admission-restart/README.md`
 - `experiments/binding-freshness/README.md`
 - `experiments/comparison-matrix/README.md`
+- `experiments/contract-closure-matrix/README.md`
 - `experiments/contract-model/README.md`
 - `experiments/contract-model-v2/README.md`
 - `experiments/contract-model-v3/README.md`
+- `experiments/contract-model-v4/README.md`
+- `experiments/contract-model-v5/README.md`
+- `experiments/contract-model-v6/README.md`
+- `experiments/contract-model-v7/README.md`
+- `experiments/contract-refinement/README.md`
+- `experiments/contract-refinement-v2/README.md`
+- `experiments/contract-refinement-v3/README.md`
+- `experiments/contract-refinement-v4/README.md`
+- `experiments/controller-admission-restart/README.md`
+- `experiments/controller-admission-restart-v2/README.md`
 - `experiments/controller-loop/README.md`
 - `experiments/controller-progress/README.md`
+- `experiments/controller-reset-faults/README.md`
 - `experiments/deadline-queue/README.md`
 - `experiments/dense-capacity/README.md`
 - `experiments/dense-sensitivity/README.md`

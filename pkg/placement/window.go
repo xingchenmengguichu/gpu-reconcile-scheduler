@@ -28,7 +28,10 @@ type WindowRequest struct {
 	Constraint          topology.Constraint
 }
 
-// WindowCommitment is locked occupancy not represented by a live lease.
+// WindowCommitment is locked occupancy not represented by a live lease. Its
+// interval is half-open [StartMillis, EndMillis): capacity is occupied at
+// StartMillis and released at EndMillis. Empty DeviceID/PartitionID covers the
+// whole card; otherwise the commitment blocks the exact device or partition.
 type WindowCommitment struct {
 	ID          string
 	CardID      string
@@ -73,7 +76,10 @@ type WindowOptions struct {
 	StrictHardEnd bool
 }
 
-// WindowBooking is one deterministic planned reservation window.
+// WindowBooking is one deterministic planned reservation window. StartMillis
+// and EndMillis form the half-open execution interval [StartMillis, EndMillis);
+// HoldStartMillis is the start of the capacity hold that must remain free until
+// EndMillis.
 type WindowBooking struct {
 	RequestID           string
 	Pod                 model.Pod
@@ -469,6 +475,11 @@ type windowTimeline struct {
 	times      []int64
 }
 
+// newWindowTimeline projects card free capacity over time around now. Event
+// times are applied inclusively when querying capacity at that instant, so
+// occupancy intervals are half-open: a lease/commitment ending at t frees its
+// capacity at t. A live lease with an unknown end contributes no release event
+// and keeps its committed capacity reserved conservatively.
 func newWindowTimeline(effective model.Card, leases []model.Lease, commitments []WindowCommitment, cardID string, now int64, margin int64, strictHardEnd bool) *windowTimeline {
 	baseSlices := effective.SliceCount - effective.UsedSlices
 	if baseSlices < 0 {
@@ -605,6 +616,9 @@ func clampFree(value, total int64) int64 {
 	return value
 }
 
+// availableAt returns free slices and memory at instant at, applying every
+// event whose time is <= at; an occupancy ending at at is therefore already
+// released.
 func (t *windowTimeline) availableAt(at int64) (int, int64) {
 	slices, mem := t.baseSlices, t.baseMem
 	for _, eventAt := range t.times {
@@ -624,6 +638,8 @@ func (t *windowTimeline) availableAt(at int64) (int, int64) {
 	return slices, mem
 }
 
+// fits checks that a pod of slices/memory fits across the half-open interval
+// [at, at+duration), sampling every capacity event inside that interval.
 func (t *windowTimeline) fits(at, duration int64, slices int, mem int64) bool {
 	if availSlices, availMem := t.availableAt(at); availSlices < slices || availMem < mem {
 		return false

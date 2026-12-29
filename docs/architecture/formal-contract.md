@@ -12,6 +12,20 @@
 > machine-checked proof and not a claim about real fleets, MIG, or production
 > readiness.
 
+## Reading guide
+
+- **§1–§2** define the problem, the narrow contribution claim, and the system
+  model (state, assumptions A1–A6, transition classes).
+- **§3** gives the freshness, feasibility, score, identity, and lease/window
+  predicates used below.
+- **§4** states contract properties C1–C5 with informal proof sketches, limits,
+  and the additive refinement waves (ADR 0020–0026).
+- **§5** lists failure modes and explicit non-claims; **§6** maps properties to
+  executable checks; **§7** states the related-work delta.
+- **Bottom line:** C1 binding-time safety, C2 allocation non-reinterpretation,
+  C3 terminal occupancy and conservation, C4 conditional liveness, and C5
+  reservation/time-window semantics. None is a machine-checked proof.
+
 ## 1. Scope, problem statement, and claim
 
 A GPU card \(c\) has fixed capacity \(C_c = (S_c, M_c)\): slice count \(S_c\)

@@ -174,14 +174,19 @@ func (q *Queue) Bookings() []Booking {
 	return out
 }
 
-// Replan recomputes estimates for all requests that are not currently held.
-// Held bookings are passed as locked commitments and keep their state/lease.
+// Replan recomputes estimates for requests without a held/active/terminal
+// booking; terminal history is preserved for operator feedback. Held/active
+// bookings without a matching live lease are passed as locked commitments,
+// while those whose lease is already present in opts.Leases are skipped so
+// live occupancy is not counted twice.
 func (q *Queue) Replan(opts Options) ([]Booking, []Event) {
 	bookings, events, _ := q.ReplanSafe(opts)
 	return bookings, events
 }
 
-// ReplanSafe is Replan with persistence errors returned to the caller.
+// ReplanSafe is Replan with persistence errors returned to the caller. The
+// in-memory booking map is updated before saving, so a save failure returns an
+// error while the process keeps the new plan until the queue is reloaded.
 func (q *Queue) ReplanSafe(opts Options) ([]Booking, []Event, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -284,9 +289,13 @@ func (q *Queue) HoldDueSafe(ctx context.Context, nowMillis int64, client LeaseCl
 	})
 }
 
-// HoldDueWith creates pending capacity for every due planned booking using an
-// injected acquirer. A DRA runtime uses it to reserve the lease, create the
-// exact ResourceClaim, and bind the claim UID in one persisted transition.
+// HoldDueWith creates pending capacity for every due planned booking
+// (HoldStartMillis <= nowMillis) using an injected acquirer. Each due booking
+// is attempted even if an earlier hold fails; a failed hold emits EventHoldFail
+// and leaves the booking planned, while an accepted pending/active lease ID
+// records the held/active state and any claim/Pod identities in one save. A
+// DRA runtime uses it to reserve the lease, create the exact ResourceClaim, and
+// bind the claim UID as one persisted transition.
 func (q *Queue) HoldDueWith(ctx context.Context, nowMillis int64, acquire HoldAcquirer) ([]Event, error) {
 	if acquire == nil {
 		return nil, nil
@@ -564,7 +573,10 @@ func (q *Queue) RecordHoldOutcome(requestID string, outcome HoldOutcome) (bool, 
 }
 
 // ResetToPlanned clears runtime bindings after a safe pre-activation cleanup
-// and returns the booking to planning. Terminal bookings are left untouched.
+// and returns the booking to planning. It clears LeaseID, ClaimName, ClaimUID,
+// PodName, and PodUID but not terminal bookings. The caller must already have
+// removed the Pod/claim and unreserved any pending lease; this method cannot
+// verify that no live resource remains.
 func (q *Queue) ResetToPlanned(requestID string) (bool, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -638,6 +650,8 @@ func (q *Queue) SetState(requestID, state string) bool {
 }
 
 // SetStateSafe is SetState with persistence errors returned to the caller.
+// Setting state to "completed" or "cancelled" also removes the request from
+// the pending request list.
 func (q *Queue) SetStateSafe(requestID, state string) (bool, error) {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -662,6 +676,9 @@ func (q *Queue) SetStateSafe(requestID, state string) (bool, error) {
 }
 
 // Cancel marks a booking canceled and removes pending requests from the queue.
+// It refuses an active booking but does not unreserve a held lease and ignores
+// persistence errors; callers that must release capacity or observe save
+// failures should use CancelAndRelease.
 func (q *Queue) Cancel(requestID string, nowMillis int64) bool {
 	q.mu.Lock()
 	defer q.mu.Unlock()
@@ -682,8 +699,11 @@ func (q *Queue) Cancel(requestID string, nowMillis int64) bool {
 }
 
 // CancelAndRelease cancels a planned or held booking, unreserving its pending
-// admission lease when one was held. Active bookings must complete through the
-// lifecycle path; cancel returns false for them.
+// admission lease when one was held. A held lease is unreserved with a
+// deterministic request ID before re-locking and rechecking the booking, so a
+// concurrent active/terminal transition is not clobbered. If unreserve fails,
+// the booking is left unchanged and the error returned. Active bookings must
+// complete through the lifecycle path; nowMillis only timestamps the event.
 func (q *Queue) CancelAndRelease(ctx context.Context, requestID string, nowMillis int64, client LeaseReleaser) (bool, []Event, error) {
 	q.mu.Lock()
 	booking, ok := q.bookings[requestID]
@@ -739,6 +759,9 @@ func (q *Queue) bookingsListLocked() []Booking {
 	return out
 }
 
+// saveLocked persists requests and bookings under q.mu using a temp file,
+// fsync, rename, and directory fsync. Callers mutate q state before saving, so
+// an error does not roll back the in-memory booking map.
 func (q *Queue) saveLocked() error {
 	if q.path == "" {
 		return nil
@@ -792,6 +815,10 @@ func (q *Queue) saveLocked() error {
 	return nil
 }
 
+// bookingHasLiveLease reports whether a booking still has a pending or active
+// admission lease, either by exact lease ID or by PodUID/placement/device. It
+// lets Replan avoid passing a live booking as a second commitment alongside
+// opts.Leases.
 func bookingHasLiveLease(booking Booking, leases []model.Lease) bool {
 	deviceID := booking.DeviceID
 	if booking.PoolID != "" && booking.DeviceID != "" {

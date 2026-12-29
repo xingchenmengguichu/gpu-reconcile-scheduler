@@ -43,7 +43,9 @@ func TestStorePersistsTerminalEvidencePolicyAcrossReopen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store.SetRequireTerminalEvidence(true)
+	if err := store.SetRequireTerminalEvidence(true); err != nil {
+		t.Fatal(err)
+	}
 	created, err := store.Admit(
 		model.Pod{ID: "pod-policy", Slices: 1, MemoryMiB: 1024},
 		model.Placement{Node: "node-a", CardID: "card-a"},
@@ -155,5 +157,36 @@ func TestUnknownOutcomeAfterCommitReconcilesBackendState(t *testing.T) {
 	}
 	if store.Revision() != 1 {
 		t.Fatalf("store revision = %d, want 1", store.Revision())
+	}
+}
+
+func TestStorePersistsTerminalEvidencePolicyWithoutMutation(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "leases.json")
+	store, err := OpenStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetRequireTerminalEvidence(true); err != nil {
+		t.Fatalf("persist strict policy: %v", err)
+	}
+	if !store.RequireTerminalEvidence() {
+		t.Fatal("strict policy not enabled in store")
+	}
+	reopened, err := OpenStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reopened.RequireTerminalEvidence() {
+		t.Fatal("strict policy was lost on reopen without another mutation")
+	}
+	if err := reopened.SetRequireTerminalEvidence(false); err != nil {
+		t.Fatalf("persist legacy policy: %v", err)
+	}
+	reopened, err = OpenStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reopened.RequireTerminalEvidence() {
+		t.Fatal("legacy policy update was lost on reopen")
 	}
 }

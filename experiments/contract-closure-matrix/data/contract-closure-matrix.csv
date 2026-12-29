@@ -1,0 +1,67 @@
+scenario,seed,stage,component,property,expected,observed,pass,verdict
+strict_clean_reopen,1,plan_window,pkg/placement,C1 binding-time gate and placement,booked,booked,1,pass
+strict_clean_reopen,1,admission_reserve,pkg/admission,C1/C2 pending admission lease,status=200;state=pending,status=200;state=pending,1,pass
+strict_clean_reopen,1,admission_activate,pkg/admission,C1 fresh activation,status=200;state=active,status=200;state=active,1,pass
+strict_clean_reopen,1,strict_evidence,pkg/admission+pkg/lease,C3 terminal evidence and conservation,missing=409;with_evidence=200;state=released,missing=409;with_evidence=200;state=released,1,pass
+strict_clean_reopen,1,restart_reopen,pkg/lease,C2/C3 journal terminal recovery,state=released;live=0,state=released;live=0,1,pass
+stale_activation_replan,1,plan_window,pkg/placement,C1/C4 reservation window,booked,booked,1,pass
+stale_activation_replan,1,admission_reserve,pkg/admission,C1 pending hold lease,status=200;state=pending,status=200;state=pending,1,pass
+stale_activation_replan,1,stale_activation_rejected,pkg/admission,C1 activation freshness,status=409;state=pending,status=409;state=pending,1,pass
+stale_activation_replan,1,unreserve_pending,pkg/admission+pkg/lease,C4 rejection returns hold,status=200;state=failed,status=200;state=failed,1,pass
+stale_activation_replan,1,restart_reopen,pkg/lease,C2/C3 no leaked live lease,state=failed;live=0,state=failed;live=0,1,pass
+stale_activation_replan,1,replan_window,pkg/placement,C4 replan after rejection,booked,booked,1,pass
+strict_hard_end_restart,1,reserve_active,pkg/admission,C5 active lease with hard end,status=200;activate=200;state=active,status=200;activate=200;state=active,1,pass
+strict_hard_end_restart,1,strict_hard_end_window,pkg/placement,C5 strict hard end blocks premature reuse,no_booking,no_booking,1,pass
+strict_hard_end_restart,1,strict_evidence_gate,pkg/admission,C3 missing evidence keeps active,status=409;state=active,status=409;state=active,1,pass
+strict_hard_end_restart,1,strict_evidence_complete,pkg/admission+pkg/lease,C3 evidence terminalizes once,status=200;state=released,status=200;state=released,1,pass
+strict_hard_end_restart,1,restart_reopen,pkg/lease,C2/C3 terminal survives reopen,state=released;live=0,state=released;live=0,1,pass
+strict_hard_end_restart,1,terminal_replan_window,pkg/placement,C5 capacity reusable after terminal,booked,booked,1,pass
+dra_stale_generation,1,dra_allocate_gen1,pkg/dra,C2 exact device allocation,allocated,allocated,1,pass
+dra_stale_generation,1,dra_replace_pool,pkg/dra,C2 replacement generation,generation2,generation2,1,pass
+dra_stale_generation,1,dra_stale_blocked,pkg/dra,C2 stale claim blocks device reuse,blocked,blocked,1,pass
+dra_stale_generation,1,dra_release_realloc,pkg/dra,C2 release unblocks device,released_and_reallocated,released_and_reallocated,1,pass
+dra_stale_generation,1,eviction_evidence_order,pkg/preempt,C3 two-phase evidence order,podgone_blocked;released_allowed,podgone_blocked;released_allowed,1,pass
+strict_clean_reopen,2,plan_window,pkg/placement,C1 binding-time gate and placement,booked,booked,1,pass
+strict_clean_reopen,2,admission_reserve,pkg/admission,C1/C2 pending admission lease,status=200;state=pending,status=200;state=pending,1,pass
+strict_clean_reopen,2,admission_activate,pkg/admission,C1 fresh activation,status=200;state=active,status=200;state=active,1,pass
+strict_clean_reopen,2,strict_evidence,pkg/admission+pkg/lease,C3 terminal evidence and conservation,missing=409;with_evidence=200;state=released,missing=409;with_evidence=200;state=released,1,pass
+strict_clean_reopen,2,restart_reopen,pkg/lease,C2/C3 journal terminal recovery,state=released;live=0,state=released;live=0,1,pass
+stale_activation_replan,2,plan_window,pkg/placement,C1/C4 reservation window,booked,booked,1,pass
+stale_activation_replan,2,admission_reserve,pkg/admission,C1 pending hold lease,status=200;state=pending,status=200;state=pending,1,pass
+stale_activation_replan,2,stale_activation_rejected,pkg/admission,C1 activation freshness,status=409;state=pending,status=409;state=pending,1,pass
+stale_activation_replan,2,unreserve_pending,pkg/admission+pkg/lease,C4 rejection returns hold,status=200;state=failed,status=200;state=failed,1,pass
+stale_activation_replan,2,restart_reopen,pkg/lease,C2/C3 no leaked live lease,state=failed;live=0,state=failed;live=0,1,pass
+stale_activation_replan,2,replan_window,pkg/placement,C4 replan after rejection,booked,booked,1,pass
+strict_hard_end_restart,2,reserve_active,pkg/admission,C5 active lease with hard end,status=200;activate=200;state=active,status=200;activate=200;state=active,1,pass
+strict_hard_end_restart,2,strict_hard_end_window,pkg/placement,C5 strict hard end blocks premature reuse,no_booking,no_booking,1,pass
+strict_hard_end_restart,2,strict_evidence_gate,pkg/admission,C3 missing evidence keeps active,status=409;state=active,status=409;state=active,1,pass
+strict_hard_end_restart,2,strict_evidence_complete,pkg/admission+pkg/lease,C3 evidence terminalizes once,status=200;state=released,status=200;state=released,1,pass
+strict_hard_end_restart,2,restart_reopen,pkg/lease,C2/C3 terminal survives reopen,state=released;live=0,state=released;live=0,1,pass
+strict_hard_end_restart,2,terminal_replan_window,pkg/placement,C5 capacity reusable after terminal,booked,booked,1,pass
+dra_stale_generation,2,dra_allocate_gen1,pkg/dra,C2 exact device allocation,allocated,allocated,1,pass
+dra_stale_generation,2,dra_replace_pool,pkg/dra,C2 replacement generation,generation2,generation2,1,pass
+dra_stale_generation,2,dra_stale_blocked,pkg/dra,C2 stale claim blocks device reuse,blocked,blocked,1,pass
+dra_stale_generation,2,dra_release_realloc,pkg/dra,C2 release unblocks device,released_and_reallocated,released_and_reallocated,1,pass
+dra_stale_generation,2,eviction_evidence_order,pkg/preempt,C3 two-phase evidence order,podgone_blocked;released_allowed,podgone_blocked;released_allowed,1,pass
+strict_clean_reopen,3,plan_window,pkg/placement,C1 binding-time gate and placement,booked,booked,1,pass
+strict_clean_reopen,3,admission_reserve,pkg/admission,C1/C2 pending admission lease,status=200;state=pending,status=200;state=pending,1,pass
+strict_clean_reopen,3,admission_activate,pkg/admission,C1 fresh activation,status=200;state=active,status=200;state=active,1,pass
+strict_clean_reopen,3,strict_evidence,pkg/admission+pkg/lease,C3 terminal evidence and conservation,missing=409;with_evidence=200;state=released,missing=409;with_evidence=200;state=released,1,pass
+strict_clean_reopen,3,restart_reopen,pkg/lease,C2/C3 journal terminal recovery,state=released;live=0,state=released;live=0,1,pass
+stale_activation_replan,3,plan_window,pkg/placement,C1/C4 reservation window,booked,booked,1,pass
+stale_activation_replan,3,admission_reserve,pkg/admission,C1 pending hold lease,status=200;state=pending,status=200;state=pending,1,pass
+stale_activation_replan,3,stale_activation_rejected,pkg/admission,C1 activation freshness,status=409;state=pending,status=409;state=pending,1,pass
+stale_activation_replan,3,unreserve_pending,pkg/admission+pkg/lease,C4 rejection returns hold,status=200;state=failed,status=200;state=failed,1,pass
+stale_activation_replan,3,restart_reopen,pkg/lease,C2/C3 no leaked live lease,state=failed;live=0,state=failed;live=0,1,pass
+stale_activation_replan,3,replan_window,pkg/placement,C4 replan after rejection,booked,booked,1,pass
+strict_hard_end_restart,3,reserve_active,pkg/admission,C5 active lease with hard end,status=200;activate=200;state=active,status=200;activate=200;state=active,1,pass
+strict_hard_end_restart,3,strict_hard_end_window,pkg/placement,C5 strict hard end blocks premature reuse,no_booking,no_booking,1,pass
+strict_hard_end_restart,3,strict_evidence_gate,pkg/admission,C3 missing evidence keeps active,status=409;state=active,status=409;state=active,1,pass
+strict_hard_end_restart,3,strict_evidence_complete,pkg/admission+pkg/lease,C3 evidence terminalizes once,status=200;state=released,status=200;state=released,1,pass
+strict_hard_end_restart,3,restart_reopen,pkg/lease,C2/C3 terminal survives reopen,state=released;live=0,state=released;live=0,1,pass
+strict_hard_end_restart,3,terminal_replan_window,pkg/placement,C5 capacity reusable after terminal,booked,booked,1,pass
+dra_stale_generation,3,dra_allocate_gen1,pkg/dra,C2 exact device allocation,allocated,allocated,1,pass
+dra_stale_generation,3,dra_replace_pool,pkg/dra,C2 replacement generation,generation2,generation2,1,pass
+dra_stale_generation,3,dra_stale_blocked,pkg/dra,C2 stale claim blocks device reuse,blocked,blocked,1,pass
+dra_stale_generation,3,dra_release_realloc,pkg/dra,C2 release unblocks device,released_and_reallocated,released_and_reallocated,1,pass
+dra_stale_generation,3,eviction_evidence_order,pkg/preempt,C3 two-phase evidence order,podgone_blocked;released_allowed,podgone_blocked;released_allowed,1,pass

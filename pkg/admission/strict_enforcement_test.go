@@ -202,7 +202,9 @@ func TestRunKeepsStickyStrictPolicyAcrossRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	store.SetRequireTerminalEvidence(true)
+	if err := store.SetRequireTerminalEvidence(true); err != nil {
+		t.Fatal(err)
+	}
 	leaseID := seedActiveLeaseForRun(t, store)
 	reopened, err := lease.OpenStore(path)
 	if err != nil {

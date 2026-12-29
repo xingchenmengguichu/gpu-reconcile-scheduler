@@ -52,6 +52,10 @@ type ClaimRuntime struct {
 	AllowedImages []string
 }
 
+// requestFor validates a booking's managed workload fields and maps it to the
+// claim preallocator request. It requires a non-empty pod image, checks the
+// optional allowed image list and namespace match, and applies deterministic
+// default claim/Pod names when the booking omitted them.
 func (r *ClaimRuntime) requestFor(booking reservation.Booking) (claim.Request, error) {
 	if r == nil || r.Preallocator == nil {
 		return claim.Request{}, errors.New("reservation runtime is not configured")
@@ -108,6 +112,10 @@ func (r *ClaimRuntime) requestFor(booking reservation.Booking) (claim.Request, e
 	}, nil
 }
 
+// targetFor resolves the exact node/card/pool/device target for a booking. A
+// legacy combined pool/device identity is split when PoolID is empty; any
+// missing placement, pool, or device field fails closed because managed holds
+// require an exact target.
 func (r *ClaimRuntime) targetFor(booking reservation.Booking, req claim.Request) (claim.Target, error) {
 	pool := booking.PoolID
 	device := booking.DeviceID
@@ -160,9 +168,11 @@ func (r *ClaimRuntime) AcquireHold(ctx context.Context, booking reservation.Book
 	}, nil
 }
 
-// CancelHold deletes an unallocated claim before its pending lease is
-// unreserved. An allocated claim means a Pod may exist and is refused so the
-// caller cannot release capacity before unprepare.
+// CancelHold deletes an unallocated claim for a cancelled hold; the caller
+// then unreserves its pending lease. An allocated claim means a Pod may exist
+// and is refused so capacity is not released before unprepare. Deletion uses a
+// UID precondition and verifies the booking UID or allocation/lease annotations
+// when the booking UID was never persisted.
 func (r *ClaimRuntime) CancelHold(ctx context.Context, booking reservation.Booking) error {
 	if booking.ClaimName == "" {
 		return nil
@@ -182,13 +192,23 @@ func (r *ClaimRuntime) CancelHold(ctx context.Context, booking reservation.Booki
 		}
 		return fmt.Errorf("reservation cancel: read claim %s/%s: %w", target.Namespace, target.ClaimName, err)
 	}
-	if booking.ClaimUID != "" && string(existing.UID) != booking.ClaimUID {
-		return fmt.Errorf("reservation cancel: claim %s/%s UID %q does not match booking %q", target.Namespace, target.ClaimName, existing.UID, booking.ClaimUID)
+	if booking.ClaimUID != "" {
+		if string(existing.UID) != booking.ClaimUID {
+			return fmt.Errorf("reservation cancel: claim %s/%s UID %q does not match booking %q", target.Namespace, target.ClaimName, existing.UID, booking.ClaimUID)
+		}
+	} else if err := bookingAnnotationsMatch("claim", target.ClaimName, existing.Annotations, booking); err != nil {
+		return fmt.Errorf("reservation cancel: claim %s/%s: %w", target.Namespace, target.ClaimName, err)
 	}
 	if existing.Status.Allocation != nil {
 		return fmt.Errorf("reservation cancel: claim %s/%s is allocated; delete the Pod and wait for unprepare first", target.Namespace, target.ClaimName)
 	}
-	if err := r.Preallocator.Claims.Delete(ctx, target.ClaimName, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+	uid := existing.UID
+	if uid == "" {
+		return fmt.Errorf("reservation cancel: claim %s/%s has no UID; refusing delete without a UID precondition", target.Namespace, target.ClaimName)
+	}
+	if err := r.Preallocator.Claims.Delete(ctx, target.ClaimName, metav1.DeleteOptions{
+		Preconditions: &metav1.Preconditions{UID: &uid},
+	}); err != nil && !apierrors.IsNotFound(err) {
 		return fmt.Errorf("reservation cancel: delete claim %s/%s: %w", target.Namespace, target.ClaimName, err)
 	}
 	return nil
@@ -233,22 +253,68 @@ func (r *ClaimRuntime) ObservePod(ctx context.Context, booking reservation.Booki
 
 // StopPod requests deletion of the managed Pod. Kubelet unprepare still owns
 // the device lease; the controller waits for terminal evidence before release.
+// It verifies Pod identity before deleting: a bound Pod UID must match, and a
+// booking whose UID was not persisted before a crash must match the Pod's
+// allocation/lease annotations. Any mismatch or missing identity fails closed
+// without deleting the Pod so a same-name replacement is never removed.
 func (r *ClaimRuntime) StopPod(ctx context.Context, booking reservation.Booking) error {
 	if r == nil || r.Preallocator == nil || r.Preallocator.Pods == nil {
 		return errors.New("reservation runtime has no pod client")
 	}
 	if booking.PodName == "" {
+		if booking.PodUID != "" {
+			return fmt.Errorf("stop pod: booking has pod UID %q without a pod name", booking.PodUID)
+		}
 		return nil
 	}
-	if err := r.Preallocator.Pods.Delete(ctx, booking.PodName, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+	existing, err := r.Preallocator.Pods.Get(ctx, booking.PodName, metav1.GetOptions{})
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		return fmt.Errorf("stop pod %s: read pod: %w", booking.PodName, err)
+	}
+	if booking.PodUID != "" {
+		if string(existing.UID) != booking.PodUID {
+			return fmt.Errorf("stop pod %s: pod UID %q does not match booking UID %q", booking.PodName, existing.UID, booking.PodUID)
+		}
+	} else if err := bookingAnnotationsMatch("pod", booking.PodName, existing.Annotations, booking); err != nil {
+		return fmt.Errorf("stop pod %s: %w", booking.PodName, err)
+	}
+	uid := existing.UID
+	if uid == "" {
+		return fmt.Errorf("stop pod %s: pod has no UID; refusing delete without a UID precondition", booking.PodName)
+	}
+	if err := r.Preallocator.Pods.Delete(ctx, booking.PodName, metav1.DeleteOptions{
+		Preconditions: &metav1.Preconditions{UID: &uid},
+	}); err != nil && !apierrors.IsNotFound(err) {
 		return fmt.Errorf("stop pod %s: %w", booking.PodName, err)
 	}
 	return nil
 }
 
+// bookingAnnotationsMatch verifies the allocation and lease annotations that
+// BuildResourceClaim/BuildPod write against the booking identity. It is used
+// only when the booking object UID is empty (for example crash recovery before
+// the UID was persisted) and fails closed on any missing or mismatched value.
+func bookingAnnotationsMatch(kind, name string, annotations map[string]string, booking reservation.Booking) error {
+	if booking.RequestID == "" || booking.LeaseID == "" {
+		return fmt.Errorf("%s %s cannot be matched: booking has no allocation/lease identity", kind, name)
+	}
+	if got := annotations[claim.AnnotationAllocationID]; got != booking.RequestID {
+		return fmt.Errorf("%s %s annotation %s=%q does not match booking allocation %q", kind, name, claim.AnnotationAllocationID, got, booking.RequestID)
+	}
+	if got := annotations[claim.AnnotationLeaseID]; got != booking.LeaseID {
+		return fmt.Errorf("%s %s annotation %s=%q does not match booking lease %q", kind, name, claim.AnnotationLeaseID, got, booking.LeaseID)
+	}
+	return nil
+}
+
 // DeleteClaim removes the booking's exact ResourceClaim after the Pod is gone.
-// It does not release an active admission lease; callers must already have
-// terminal lease evidence.
+// It verifies the claim UID or annotation identity, refuses an allocated
+// claim, and deletes with a UID precondition. It never releases an admission
+// lease: an active lease must already be terminal with evidence, while a
+// pending lease is unreserved separately by the caller.
 func (r *ClaimRuntime) DeleteClaim(ctx context.Context, booking reservation.Booking) error {
 	if r == nil || r.Preallocator == nil || r.Preallocator.Claims == nil {
 		return errors.New("reservation runtime has no claim client")
@@ -263,10 +329,23 @@ func (r *ClaimRuntime) DeleteClaim(ctx context.Context, booking reservation.Book
 		}
 		return fmt.Errorf("read claim %s: %w", booking.ClaimName, err)
 	}
-	if booking.ClaimUID != "" && string(existing.UID) != booking.ClaimUID {
-		return fmt.Errorf("claim %s UID %q does not match booking %q", booking.ClaimName, existing.UID, booking.ClaimUID)
+	if booking.ClaimUID != "" {
+		if string(existing.UID) != booking.ClaimUID {
+			return fmt.Errorf("claim %s UID %q does not match booking %q", booking.ClaimName, existing.UID, booking.ClaimUID)
+		}
+	} else if err := bookingAnnotationsMatch("claim", booking.ClaimName, existing.Annotations, booking); err != nil {
+		return fmt.Errorf("claim %s: %w", booking.ClaimName, err)
 	}
-	if err := r.Preallocator.Claims.Delete(ctx, booking.ClaimName, metav1.DeleteOptions{}); err != nil && !apierrors.IsNotFound(err) {
+	if existing.Status.Allocation != nil {
+		return fmt.Errorf("claim %s is allocated; wait for Pod removal and device unprepare before deletion", booking.ClaimName)
+	}
+	uid := existing.UID
+	if uid == "" {
+		return fmt.Errorf("claim %s has no UID; refusing delete without a UID precondition", booking.ClaimName)
+	}
+	if err := r.Preallocator.Claims.Delete(ctx, booking.ClaimName, metav1.DeleteOptions{
+		Preconditions: &metav1.Preconditions{UID: &uid},
+	}); err != nil && !apierrors.IsNotFound(err) {
 		return fmt.Errorf("delete claim %s: %w", booking.ClaimName, err)
 	}
 	return nil
@@ -296,7 +375,9 @@ func (r *ClaimRuntime) NodeReady(ctx context.Context, node string) (bool, error)
 	return false, nil
 }
 
-// EnsurePod creates/adopts the Pod at start and binds its actual UID.
+// EnsurePod creates/adopts the Pod at start and binds its actual UID. It
+// requires the booking's claim UID, lease ID, and claim name and delegates
+// identity/template validation and UID binding to the preallocator.
 func (r *ClaimRuntime) EnsurePod(ctx context.Context, booking reservation.Booking, _ int64) (string, error) {
 	if booking.LeaseID == "" || booking.ClaimUID == "" || booking.ClaimName == "" {
 		return "", errors.New("reservation booking has no bound claim identity")

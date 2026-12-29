@@ -165,6 +165,9 @@ func validateFreshnessOptions(opts Options) error {
 	if opts.RequireFreshness && opts.ReconcileEnabled != nil && !*opts.ReconcileEnabled {
 		return fmt.Errorf("extender: RequireFreshness requires reconcile enabled; refusing to disable the gate")
 	}
+	if opts.RequireSliceAccounting && opts.ReconcileEnabled != nil && !*opts.ReconcileEnabled {
+		return fmt.Errorf("extender: RequireSliceAccounting requires reconcile enabled; refusing to disable the gate")
+	}
 	return nil
 }
 
@@ -177,6 +180,9 @@ func (h *Handler) validateFreshnessState(state runtimeconfig.State) error {
 	}
 	if h.requireFreshness && state.MaxAgeMillis <= 0 && !h.allowNoMaxAge {
 		return fmt.Errorf("extender: strict freshness requires runtime max age > 0 unless allow-no-max-age is enabled")
+	}
+	if h.gate.RequireSliceAccounting && !state.ReconcileEnabled {
+		return fmt.Errorf("extender: strict slice accounting requires reconcile enabled; refusing disabled runtime state")
 	}
 	return nil
 }
@@ -669,6 +675,9 @@ func (h *Handler) gateForState(state runtimeconfig.State, nowMillis int64) (reco
 		if !state.ReconcileEnabled {
 			return reconcile.Gate{}, fmt.Errorf("extender: strict freshness requires reconcile enabled; refusing disabled runtime state")
 		}
+	}
+	if h.gate.RequireSliceAccounting && !state.ReconcileEnabled {
+		return reconcile.Gate{}, fmt.Errorf("extender: strict slice accounting requires reconcile enabled; refusing disabled runtime state")
 	}
 	return reconcile.Gate{
 		MarginMiB:              state.MarginMiB,

@@ -1,0 +1,14 @@
+{
+  "schema": "artifactmeta/v1",
+  "artifact_path": "experiments/controller-admission-restart/data/controller-admission-restart.csv",
+  "artifact_sha256": "aae5f240d379ec063f3e05d7e4e24d518dc29c42fec8b24e915623ae6f855d77",
+  "source_commit": "ed53248100a5f737f95b2dcd668210b793db8ec7",
+  "working_tree_state": "clean",
+  "generated_at": "2026-12-21T16:11:48Z",
+  "command": "cd plugins/kube-scheduler \u0026\u0026 CONTROLLER_RESTART_OUT=experiments/controller-admission-restart/data/controller-admission-restart.csv go test -count=1 -run ^TestControllerAdmissionRestartMatrix$ ./cmd/reservation-controller",
+  "runner": "plugins/kube-scheduler/cmd/reservation-controller",
+  "go_version": "go1.27.5",
+  "goos": "windows",
+  "goarch": "amd64",
+  "cpu": "Intel64 Family 6 Model 186 Stepping 2, GenuineIntel"
+}

@@ -1,4 +1,8 @@
-// Package preempt plans which leases to release for a pending pod.
+// Package preempt plans which leases to release for a pending pod and provides
+// deterministic, evidence-gated eviction lifecycle and two-phase rebind
+// coordination. Planning and state machines consume caller-supplied clocks and
+// hooks; the optional EvictionClient is the only component that performs HTTP
+// calls, and callers configure its endpoint and credentials explicitly.
 package preempt
 
 import (

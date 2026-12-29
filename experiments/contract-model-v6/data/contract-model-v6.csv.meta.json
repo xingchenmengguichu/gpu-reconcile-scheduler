@@ -1,0 +1,14 @@
+{
+  "schema": "artifactmeta/v1",
+  "artifact_path": "experiments/contract-model-v6/data/contract-model-v6.csv",
+  "artifact_sha256": "6d22f268a667b9eb01ec84725217a967b898b0c856d97fa3b100ff1809bf34af",
+  "source_commit": "25cd49818dac3df748d6f21897e20072884c008e",
+  "working_tree_state": "clean",
+  "generated_at": "2026-12-22T05:10:49Z",
+  "command": "go run ./experiments/contract-model-v6 -out experiments/contract-model-v6/data/contract-model-v6.csv",
+  "runner": "experiments/contract-model-v6",
+  "go_version": "go1.27.5",
+  "goos": "windows",
+  "goarch": "amd64",
+  "cpu": "Intel64 Family 6 Model 186 Stepping 2, GenuineIntel"
+}

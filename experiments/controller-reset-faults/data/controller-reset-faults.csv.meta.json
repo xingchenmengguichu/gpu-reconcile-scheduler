@@ -1,0 +1,14 @@
+{
+  "schema": "artifactmeta/v1",
+  "artifact_path": "experiments/controller-reset-faults/data/controller-reset-faults.csv",
+  "artifact_sha256": "2c572d1c3b4405e345c21d72561dbe76a420b36d1c472ca81f72c5d220eb0a50",
+  "source_commit": "1a3b05a622d56018349cc3dc92f993d7aa9a7ed9",
+  "working_tree_state": "clean",
+  "generated_at": "2026-12-22T07:45:41Z",
+  "command": "cd plugins/kube-scheduler && CONTROLLER_RESET_FAULT_OUT=experiments/controller-reset-faults/data/controller-reset-faults.csv go test -tags k8s -count=1 -run ^TestControllerResetFaultMatrix$ ./cmd/reservation-controller",
+  "runner": "plugins/kube-scheduler/cmd/reservation-controller",
+  "go_version": "go1.27.5",
+  "goos": "windows",
+  "goarch": "amd64",
+  "cpu": "Intel64 Family 6 Model 186 Stepping 2, GenuineIntel"
+}

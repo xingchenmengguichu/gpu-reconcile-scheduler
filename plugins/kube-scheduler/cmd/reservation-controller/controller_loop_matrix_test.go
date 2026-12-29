@@ -249,6 +249,12 @@ func (r *loopMatrixRuntime) StopPod(_ context.Context, _ reservation.Booking) er
 		r.podDeleting = false
 		r.podPhase = "Succeeded"
 		r.client.completeAll()
+	} else if r.stopCompletionAfter == 0 {
+		// Default fake behavior: Pod deletion completes within the tick. Tests
+		// that need delayed unprepare set stopCompletionAfter explicitly.
+		r.podExists = false
+		r.podDeleting = false
+		r.podPhase = "Succeeded"
 	}
 	return nil
 }

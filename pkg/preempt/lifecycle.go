@@ -481,6 +481,10 @@ func invalidEvictionLifecycleError(reason, detail string) error {
 	}
 }
 
+// deriveEvictionState maps accepted evidence to the non-terminal or released
+// lifecycle state: both release facts yield released; otherwise evidence
+// precedence yields awaiting_release, awaiting_pod_gone, pod_terminating, or
+// submitted. Failed and aborted are set explicitly by Observe, not derived.
 func deriveEvictionState(evidence EvictionEvidence) EvictionLifecycleState {
 	switch {
 	case evidence.ReleaseConfirmed():

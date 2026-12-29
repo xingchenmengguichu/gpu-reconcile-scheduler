@@ -76,6 +76,9 @@ func SortedDeviceBindings(bindings []DeviceBinding) []DeviceBinding {
 	return out
 }
 
+// canonicalRequestDeviceID normalizes a request device_id to the canonical
+// pool/device form. A bare device ID is qualified with the resolved node as its
+// pool; malformed identities are rejected.
 func canonicalRequestDeviceID(node, raw string) (string, error) {
 	if raw == "" {
 		return "", nil
@@ -93,6 +96,13 @@ func canonicalRequestDeviceID(node, raw string) (string, error) {
 	return model.DeviceIdentity(pool, device)
 }
 
+// validateDeviceBinding checks a request or pending lease against the
+// configured exact-device inventory. A device request requires a DeviceSource
+// and a canonical pool/device identity, must exist on the resolved card, must
+// match the requested partition exactly, and respects optional device
+// capacity. It returns 0 when valid, 400 for a malformed/unknown/mismatched
+// request, 409 for insufficient device capacity, and 503 when the inventory
+// cannot be read.
 func (h *Handler) validateDeviceBinding(now int64, card model.Card, pod model.Pod, deviceID, partitionID string) (int, string) {
 	if deviceID == "" {
 		if partitionID != "" {

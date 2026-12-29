@@ -308,7 +308,9 @@ func runStoreProbes(_ profile, _ int64, arm string, workDir string, row *rawRow)
 		return err
 	}
 	if strict {
-		persistStore.SetRequireTerminalEvidence(true)
+		if err := persistStore.SetRequireTerminalEvidence(true); err != nil {
+			return err
+		}
 	}
 	card := probeCard("persist-card", "persist-node")
 	placement := model.Placement{Node: "persist-node", CardID: "persist-card"}
@@ -423,7 +425,9 @@ func runStoreProbes(_ profile, _ int64, arm string, workDir string, row *rawRow)
 		if err != nil {
 			return err
 		}
-		strictStore.SetRequireTerminalEvidence(true)
+		if err := strictStore.SetRequireTerminalEvidence(true); err != nil {
+			return err
+		}
 		strictCard := probeCard("strict-card", "strict-node")
 		strictPlacement := model.Placement{Node: "strict-node", CardID: "strict-card"}
 		created, err := strictStore.Admit(probePod("strict-store-pod", 1024), strictPlacement, strictCard, 1000)
@@ -464,7 +468,9 @@ func runStoreProbes(_ profile, _ int64, arm string, workDir string, row *rawRow)
 		if err != nil {
 			return err
 		}
-		pendingStore.SetRequireTerminalEvidence(true)
+		if err := pendingStore.SetRequireTerminalEvidence(true); err != nil {
+			return err
+		}
 		pendingCard := probeCard("pending-store-card", "pending-store-node")
 		pendingPlacement := model.Placement{Node: "pending-store-node", CardID: "pending-store-card"}
 		pending, _, err := pendingStore.ReserveWithOptions(probePod("pending-store-pod", 512), pendingPlacement, pendingCard, 1000, lease.CreateOptions{RequestID: "pending-store-reserve"})

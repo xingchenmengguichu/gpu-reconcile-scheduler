@@ -49,7 +49,8 @@ func run(args []string) error {
 	missingGrace := fs.Duration("missing-grace", time.Duration(leaseagent.DefaultMissingGraceMillis)*time.Millisecond, "grace before aborting a lease whose pod UID is missing")
 	retryBase := fs.Duration("retry-base", time.Duration(leaseagent.DefaultRetryBaseMillis)*time.Millisecond, "initial retry backoff for failed lease actions")
 	retryMax := fs.Duration("retry-max", time.Duration(leaseagent.DefaultRetryMaxMillis)*time.Millisecond, "maximum retry backoff")
-	requireTerminalEvidence := fs.Bool("require-terminal-evidence", false, "send PodGone/DeviceReleased evidence when completing active leases; device-bound leases wait for an injected device-release observer")
+	requireTerminalEvidence := fs.Bool("require-terminal-evidence", false, "send PodGone/DeviceReleased evidence when completing active leases")
+	deviceReleaseObserver := fs.String("device-release-observer", "", "explicit strict-evidence scope; currently only pod-only is supported (device-bound leases are left to DRA driver unprepare), required with -require-terminal-evidence")
 	metricsAddr := fs.String("metrics-addr", "", "optional listen address for /metrics and /healthz")
 	once := fs.Bool("once", false, "run one reconcile pass and exit (uses a direct pod list; no informer)")
 	if err := fs.Parse(args); err != nil {
@@ -60,6 +61,12 @@ func run(args []string) error {
 	}
 	if *admissionTimeout <= 0 || *interval <= 0 || *resync <= 0 {
 		return errors.New("lease-controller: durations must be > 0")
+	}
+	if *requireTerminalEvidence && *deviceReleaseObserver != "pod-only" {
+		return errors.New("lease-controller: -require-terminal-evidence requires -device-release-observer=pod-only; device-bound leases are owned by DRA driver unprepare and cannot be completed by this controller without an independent observer")
+	}
+	if *deviceReleaseObserver != "" && *deviceReleaseObserver != "pod-only" {
+		return fmt.Errorf("lease-controller: unsupported -device-release-observer %q (supported: pod-only)", *deviceReleaseObserver)
 	}
 	policy := leaseagent.Policy{
 		HeartbeatIntervalMillis: heartbeat.Milliseconds(),

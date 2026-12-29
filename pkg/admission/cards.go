@@ -93,9 +93,9 @@ func findCard(cards []model.Card, node, cardID string) (model.Card, bool) {
 	return model.Card{}, false
 }
 
-// EffectiveCard is the exported form of effectiveCard for direct
-// store-backed admission clients that must apply the same commit-time capacity
-// accounting outside the HTTP handler.
+// EffectiveCard applies the same lease overlay as admission's commit-time
+// capacity check, letting direct store-backed callers reuse the accounting
+// outside the HTTP handler; it does not mutate card or leases.
 func EffectiveCard(card model.Card, leases []model.Lease) model.Card {
 	return effectiveCard(card, leases)
 }

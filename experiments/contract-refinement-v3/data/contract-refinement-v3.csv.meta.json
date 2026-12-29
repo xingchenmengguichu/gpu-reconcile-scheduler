@@ -1,0 +1,14 @@
+{
+  "schema": "artifactmeta/v1",
+  "artifact_path": "experiments/contract-refinement-v3/data/contract-refinement-v3.csv",
+  "artifact_sha256": "59a97f91158f33668b15cfee8c278f0b23d6b663462848705ee97cf646bf0c98",
+  "source_commit": "c818fa397491d7294105b0e61665d757d25f8ae5",
+  "working_tree_state": "clean",
+  "generated_at": "2026-12-22T03:16:05Z",
+  "command": "go run ./experiments/contract-refinement-v3 -out experiments/contract-refinement-v3/data/contract-refinement-v3.csv",
+  "runner": "experiments/contract-refinement-v3",
+  "go_version": "go1.27.5",
+  "goos": "windows",
+  "goarch": "amd64",
+  "cpu": "Intel64 Family 6 Model 186 Stepping 2, GenuineIntel"
+}

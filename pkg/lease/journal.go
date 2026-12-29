@@ -155,9 +155,9 @@ func (j *Journal) LoadWithEvidence() ([]model.Lease, map[string]TerminalEvidence
 // Save replaces the journal atomically: write a temp file in the same
 // directory, sync it, then rename over the target. A crash leaves either the
 // old complete file or the new complete file, never a partial one. The
-// existing epoch, revision, and next_seq are preserved. An existing journal
-// that is unreadable, corrupt, or has an unknown version is an error: Save
-// must not silently reset metadata by overwriting it.
+// existing epoch and next_seq are preserved; the journal revision advances by
+// one. An existing journal that is unreadable, corrupt, or has an unknown
+// version is an error: Save must not silently reset metadata by overwriting it.
 //
 // Save holds the same-host advisory writer lock as Store and compares the
 // journal revision with the revision this Journal last loaded or saved (when
@@ -226,6 +226,13 @@ func (j *Journal) withWriterLock(fn func() error) error {
 	return fn()
 }
 
+// saveWithMetadata encodes and persists one complete journal snapshot. The
+// caller must hold the Journal writer lock and have loaded the current
+// revision. The backend path commits by compare-and-swap against the revision
+// observed by the last load and records the returned revision; the file path
+// writes a temp file, fsyncs it, renames, then fsyncs the directory. A failure
+// after the rename returns ErrCommitUncertain because the new snapshot is
+// visible even though directory durability is uncertain.
 func (j *Journal) saveWithMetadata(leases []model.Lease, tombstones []requestTombstone, terminalEvidence map[string]TerminalEvidence, epoch uint64, nextSeq int, revision uint64, requireTerminalEvidence bool) error {
 	data, err := json.Marshal(journalFile{
 		Version: journalVersion, Epoch: epoch, Revision: revision, NextSeq: nextSeq,
@@ -356,6 +363,9 @@ type Store struct {
 	tombstones              []requestTombstone
 	operationTimeoutNanos   atomic.Int64
 	requireTerminalEvidence atomic.Bool
+	// requireTerminalEvidencePinned marks a store opened under the active
+	// contract: the strict policy can be enabled but never disabled.
+	requireTerminalEvidencePinned atomic.Bool
 	// journalPolicy records the strict-evidence policy last observed in or
 	// written to the journal. Ordinary reloads apply a policy change made by
 	// another writer without clobbering a local unsaved toggle.
@@ -365,26 +375,62 @@ type Store struct {
 	needsReconcile bool
 }
 
-// SetRequireTerminalEvidence enables strict release evidence enforcement for
-// this store and its manager. Enabling is permanent: once true, a later false
-// call is ignored so a runtime caller or journal reload cannot downgrade the
-// active evidence contract. When enabled, Complete and Abort reject active
-// leases without complete evidence, and Reclaim skips active leases. Pending
-// leases keep their legacy behavior. The enabled policy is persisted in the
-// journal so a restart preserves it.
-func (s *Store) SetRequireTerminalEvidence(require bool) {
-	s.setRequireTerminalEvidence(require)
+// SetRequireTerminalEvidence toggles strict release evidence enforcement for
+// this store and its manager and persists the policy immediately. The default
+// is false, preserving legacy behavior. When enabled, Complete and Abort reject
+// active leases without complete evidence, and Reclaim skips active leases.
+// Pending leases keep their legacy behavior. Persistent stores must call this
+// before serving so a strict policy cannot be lost on reopen without a later
+// mutation. Enabling is permanent: once true, a false call is ignored so a
+// runtime caller or journal reload cannot downgrade the active evidence
+// contract.
+// LockRequireTerminalEvidence pins the strict terminal-evidence policy on this
+// store. Active entry points call it so a later SetRequireTerminalEvidence(false)
+// or a downgraded journal snapshot cannot weaken the policy.
+func (s *Store) LockRequireTerminalEvidence() {
+	s.requireTerminalEvidencePinned.Store(true)
+}
+
+func (s *Store) SetRequireTerminalEvidence(require bool) error {
+	if !require && s.requireTerminalEvidencePinned.Load() {
+		return nil
+	}
+	return s.withWriterLock(func() error {
+		if err := s.reloadLocked(); err != nil {
+			return err
+		}
+		if s.RequireTerminalEvidence() == require && s.journalPolicy == require {
+			return nil
+		}
+		previousPolicy := s.RequireTerminalEvidence()
+		previousJournalPolicy := s.journalPolicy
+		s.setRequireTerminalEvidence(require)
+		err := s.saveJournalLocked(s.manager.Snapshot(), s.tombstones, s.manager.terminalEvidenceSnapshot(), s.epoch, s.manager.nextSequence(), s.revision+1)
+		if err != nil {
+			if errors.Is(err, ErrCommitUncertain) {
+				s.revision++
+				return err
+			}
+			if errors.Is(err, ErrOutcomeUnknown) {
+				return s.wrapUnknownOutcomeLocked(err)
+			}
+			s.setRequireTerminalEvidence(previousPolicy)
+			s.journalPolicy = previousJournalPolicy
+			return err
+		}
+		s.revision++
+		return nil
+	})
 }
 
 func (s *Store) setRequireTerminalEvidence(require bool) {
+	if !require && s.requireTerminalEvidencePinned.Load() {
+		require = true
+	}
 	for {
 		current := s.requireTerminalEvidence.Load()
 		if current == require {
 			s.manager.SetRequireTerminalEvidence(current)
-			return
-		}
-		if !require && current {
-			s.manager.SetRequireTerminalEvidence(true)
 			return
 		}
 		if s.requireTerminalEvidence.CompareAndSwap(current, require) {
@@ -509,17 +555,16 @@ func OpenStoreWithBackend(backend SnapshotBackend) (*Store, error) {
 // contract. Unlike OpenStore, the returned store always requires complete
 // terminal evidence for active leases, skips active leases during idle
 // reclaim, and cannot be downgraded to the legacy policy by a runtime call or
-// a journal snapshot that omits or clears the policy. If an existing journal
-// holds an active lease under the legacy policy, the strict policy is
-// persisted before OpenActiveStore returns so a later legacy open cannot
-// timer-reclaim the lease after a crash before the first save.
+// a journal snapshot that omits or clears the policy. The strict policy is
+// persisted before OpenActiveStore returns, so a later legacy open cannot
+// timer-reclaim an existing active lease after a crash before the first save.
 func OpenActiveStore(path string) (*Store, error) {
 	store, err := OpenStore(path)
 	if err != nil {
 		return nil, err
 	}
-	store.SetRequireTerminalEvidence(true)
-	if err := store.persistActivePolicyIfNeeded(); err != nil {
+	store.LockRequireTerminalEvidence()
+	if err := store.SetRequireTerminalEvidence(true); err != nil {
 		return nil, err
 	}
 	return store, nil
@@ -531,26 +576,11 @@ func OpenActiveStoreWithBackend(backend SnapshotBackend) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	store.SetRequireTerminalEvidence(true)
-	if err := store.persistActivePolicyIfNeeded(); err != nil {
+	store.LockRequireTerminalEvidence()
+	if err := store.SetRequireTerminalEvidence(true); err != nil {
 		return nil, err
 	}
 	return store, nil
-}
-
-// persistActivePolicyIfNeeded writes the strict policy when the loaded journal
-// still has the legacy policy and holds an active lease. Journals with no
-// active lease are left untouched until the first active mutation saves them.
-func (s *Store) persistActivePolicyIfNeeded() error {
-	if s.journalPolicy {
-		return nil
-	}
-	for _, lease := range s.manager.List() {
-		if lease.State == model.LeaseActive {
-			return s.Save()
-		}
-	}
-	return nil
 }
 
 func restoreWithSequence(manager *Manager, leases []model.Lease, nextSeq int) error {
@@ -697,6 +727,10 @@ func (s *Store) withWriterLock(fn func() error) error {
 	return fn()
 }
 
+// withWriterLockTimeout acquires the in-process store mutex and advisory file
+// lock while the timeout bounds lock acquisition only, not fn execution. It
+// uses the same lock order as withWriterLock and returns ErrWriterBusy when
+// either lock cannot be acquired by the deadline.
 func (s *Store) withWriterLockTimeout(timeout time.Duration, fn func() error) error {
 	deadline := time.Now().Add(timeout)
 	for !s.mu.TryLock() {
@@ -731,6 +765,12 @@ func (s *Store) Reload() error {
 	})
 }
 
+// checkEpochLocked reads the journal under the writer lock and verifies the
+// store's fencing position. A backend owns the monotonic term and exposes it
+// through Term, so the store adopts that term. The file backend fails closed
+// with ErrFenced when the journal epoch differs from the store epoch, or when
+// a journal known to the store disappears; it returns the loaded file and
+// whether it exists.
 func (s *Store) checkEpochLocked() (journalFile, bool, error) {
 	if s.journal.Path == "" && s.journal.Backend == nil {
 		return journalFile{}, false, nil
@@ -861,8 +901,9 @@ func (s *Store) Save() error {
 }
 
 // CompactOptions configures tombstone retention during compaction. NowMillis
-// timestamps newly removed leases; TombstoneRetentionMillis removes tombstones
-// older than that window. Zero values keep the legacy Compact behavior.
+// timestamps newly removed leases; zero uses beforeMillis. TombstoneRetentionMillis
+// removes tombstones removed strictly before nowMillis-retention; zero keeps
+// all tombstones. Both zero values keep the legacy Compact behavior.
 type CompactOptions struct {
 	NowMillis                int64
 	TombstoneRetentionMillis int64
@@ -1221,6 +1262,14 @@ func (s *Store) matchCreateReplay(leases []model.Lease, pod model.Pod, placement
 	return model.Lease{}, false, nil
 }
 
+// createLease performs the shared create path under the writer lock: reload
+// the journal, resolve an idempotent RequestID replay before capacity checks,
+// sample opts.Now once as the commit clock, run CheckAt/Check and admission
+// checks against the reloaded leases, then persist the new lease. If the
+// revision changes before persistence the lease is terminalized as failed and
+// the conflict returned; a pre-persist save failure terminalizes the lease as
+// failed, while ErrCommitUncertain/ErrOutcomeUnknown return the lease because
+// the commit may already be durable.
 func (s *Store) createLease(pod model.Pod, placement model.Placement, card model.Card, nowMillis int64, state model.LeaseState, opts CreateOptions) (model.Lease, bool, error) {
 	if nowMillis < 0 {
 		return model.Lease{}, false, fmt.Errorf("lease: nowMillis must be >= 0")
@@ -1318,6 +1367,9 @@ func callerAllowed(current model.Lease, caller string, admin bool) bool {
 // EnforceActivationWindow rejects activation at or after the lease's scheduled
 // end or hard end when either bound is recorded; the zero value preserves the
 // legacy behavior.
+// Now optionally supplies the activation commit clock while the writer lock is
+// held. When nil, nowMillis passed to the activation call is used. A replay
+// returns before sampling Now. Other transition kinds ignore Now.
 type TransitionOptions struct {
 	Caller                  string
 	RequestID               string
@@ -1326,6 +1378,7 @@ type TransitionOptions struct {
 	RequireEvidence         bool
 	Evidence                *TerminalEvidence
 	EnforceActivationWindow bool
+	Now                     func() int64
 }
 
 func (o TransitionOptions) withKind(kind string) (TransitionOptions, error) {
@@ -1382,9 +1435,53 @@ func (s *Store) ActivateAs(leaseID, caller string, nowMillis int64) (model.Lease
 	return lease, err
 }
 
+// ActivationCheck runs inside the store writer lock immediately before an
+// activation mutation. It receives the current lease and a fresh lease
+// snapshot, so callers can revalidate activation without a check-then-mutate
+// race against another writer.
+type ActivationCheck func(current model.Lease, leases []model.Lease) error
+
+// ActivationCheckAt is ActivationCheck with the single commit timestamp
+// sampled under the writer lock for the activation. Freshness, activation
+// window, and transition timestamp checks all use that commitNow.
+type ActivationCheckAt func(current model.Lease, leases []model.Lease, commitNow int64) error
+
 // ActivateWithOptions activates a pending lease with caller ownership and
-// optional idempotent replay.
+// optional idempotent replay. It honors opts.Now as the commit clock.
 func (s *Store) ActivateWithOptions(leaseID string, nowMillis int64, opts TransitionOptions) (model.Lease, bool, error) {
+	return s.activateWithCheck(leaseID, nowMillis, opts, nil)
+}
+
+// ActivateWithCheck is ActivateWithOptions with an activation check executed
+// under the same writer lock and reloaded lease state as the mutation. It
+// preserves the original ActivationCheck signature; callers that need the
+// commit clock in their check should use ActivateWithCheckAt.
+func (s *Store) ActivateWithCheck(leaseID string, nowMillis int64, opts TransitionOptions, check ActivationCheck) (model.Lease, bool, error) {
+	var checkAt ActivationCheckAt
+	if check != nil {
+		checkAt = func(current model.Lease, leases []model.Lease, _ int64) error {
+			return check(current, leases)
+		}
+	}
+	return s.activateWithCheck(leaseID, nowMillis, opts, checkAt)
+}
+
+// ActivateWithCheckAt activates a pending lease with an activation check that
+// receives the commit clock. The store samples opts.Now once inside the writer
+// lock after replay handling, then uses that same commitNow for freshness,
+// activation-window enforcement, clock validation, and the lease activation
+// timestamp.
+func (s *Store) ActivateWithCheckAt(leaseID string, nowMillis int64, opts TransitionOptions, checkAt ActivationCheckAt) (model.Lease, bool, error) {
+	return s.activateWithCheck(leaseID, nowMillis, opts, checkAt)
+}
+
+// activateWithCheck implements the activation transition under the writer
+// lock. Ownership and transition replay are resolved before sampling
+// opts.Now; commitNow then drives clock validation, the optional CheckAt
+// callback, scheduled-start and optional activation-window checks, activation
+// metadata, and the persisted timestamp. A save failure that is not a commit
+// uncertainty restores the prior lease snapshot and sequence.
+func (s *Store) activateWithCheck(leaseID string, nowMillis int64, opts TransitionOptions, checkAt ActivationCheckAt) (model.Lease, bool, error) {
 	opts, err := opts.withKind("activate")
 	if err != nil {
 		return model.Lease{}, false, err
@@ -1417,23 +1514,35 @@ func (s *Store) ActivateWithOptions(leaseID string, nowMillis int64, opts Transi
 		if current.State != model.LeasePending {
 			return fmt.Errorf("%w: lease %q cannot move to %s", ErrInvalidTransition, leaseID, model.LeaseActive)
 		}
-		if err := checkTransitionClock(current, nowMillis); err != nil {
+		commitNow := nowMillis
+		if opts.Now != nil {
+			commitNow = opts.Now()
+			if commitNow < 0 {
+				return fmt.Errorf("lease: commit clock returned a negative timestamp")
+			}
+		}
+		if err := checkTransitionClock(current, commitNow); err != nil {
 			return err
 		}
-		if current.ScheduledStartMillis > 0 && nowMillis < current.ScheduledStartMillis {
-			return fmt.Errorf("%w: lease %q scheduled start %d, now %d", ErrBeforeWindow, leaseID, current.ScheduledStartMillis, nowMillis)
+		if checkAt != nil {
+			if err := checkAt(current, s.manager.Snapshot(), commitNow); err != nil {
+				return err
+			}
+		}
+		if current.ScheduledStartMillis > 0 && commitNow < current.ScheduledStartMillis {
+			return fmt.Errorf("%w: lease %q scheduled start %d, now %d", ErrBeforeWindow, leaseID, current.ScheduledStartMillis, commitNow)
 		}
 		if opts.EnforceActivationWindow {
-			if current.ScheduledEndMillis > 0 && nowMillis >= current.ScheduledEndMillis {
-				return fmt.Errorf("%w: lease %q scheduled end %d, now %d", ErrAfterWindow, leaseID, current.ScheduledEndMillis, nowMillis)
+			if current.ScheduledEndMillis > 0 && commitNow >= current.ScheduledEndMillis {
+				return fmt.Errorf("%w: lease %q scheduled end %d, now %d", ErrAfterWindow, leaseID, current.ScheduledEndMillis, commitNow)
 			}
-			if current.HardEndMillis > 0 && nowMillis >= current.HardEndMillis {
-				return fmt.Errorf("%w: lease %q hard end %d, now %d", ErrAfterWindow, leaseID, current.HardEndMillis, nowMillis)
+			if current.HardEndMillis > 0 && commitNow >= current.HardEndMillis {
+				return fmt.Errorf("%w: lease %q hard end %d, now %d", ErrAfterWindow, leaseID, current.HardEndMillis, commitNow)
 			}
 		}
 		before := s.manager.Snapshot()
 		seq := s.manager.nextSequence()
-		if _, ok := s.manager.Activate(leaseID, nowMillis); !ok {
+		if _, ok := s.manager.Activate(leaseID, commitNow); !ok {
 			return fmt.Errorf("%w: lease %q cannot move to %s", ErrInvalidTransition, leaseID, model.LeaseActive)
 		}
 		updated := s.manager.setTransitionMetadata(leaseID, opts.Kind, opts.RequestID)
@@ -1647,6 +1756,14 @@ func (s *Store) AbortWithEvidence(leaseID string, nowMillis int64, evidence Term
 	return aborted, err
 }
 
+// transition implements lifecycle transitions under the writer lock. It reloads
+// the journal, checks caller ownership, resolves idempotent replay (including
+// matching persisted terminal evidence on a replay), validates the clock and
+// evidence rules, then claims the terminal transition and persists metadata.
+// Revision or save errors that occur before a definite commit restore the
+// manager snapshot and terminal evidence; ErrCommitUncertain and
+// ErrOutcomeUnknown return the updated lease because the mutation may be
+// durable.
 func (s *Store) transition(leaseID string, allowed []model.LeaseState, target model.LeaseState, nowMillis int64, opts TransitionOptions) (model.Lease, bool, error) {
 	if nowMillis < 0 {
 		return model.Lease{}, false, fmt.Errorf("lease: nowMillis must be >= 0")
@@ -1671,8 +1788,9 @@ func (s *Store) transition(leaseID string, allowed []model.LeaseState, target mo
 		requireEvidence := opts.RequireEvidence || s.requireTerminalEvidence.Load()
 		if replay {
 			if opts.Evidence != nil {
-				if err := validateTransitionEvidence(current, nowMillis, opts.Evidence, false); err != nil {
-					return err
+				stored, hasStored := s.manager.TerminalEvidenceFor(leaseID)
+				if !hasStored || stored != *opts.Evidence {
+					return fmt.Errorf("%w: replay terminal evidence does not match the persisted record", ErrInvalidTerminalEvidence)
 				}
 			}
 			result = current
@@ -1772,9 +1890,6 @@ func (s *Store) Reclaim(nowMillis, idleAfterMillis int64) ([]model.Lease, error)
 	return expired, nil
 }
 
-// samePodIdentity reports whether two recorded PodUID values describe the same
-// pod. A missing UID keeps the legacy name-based behavior; two distinct
-// non-empty UIDs may reuse a pod name after the predecessor terminates.
 // checkLiveLeaseIdentity prevents two live preallocations from claiming the
 // same controller intent, ResourceClaim name, or ResourceClaim UID. Terminal
 // leases never block a later recreation.
@@ -1799,6 +1914,9 @@ func checkLiveLeaseIdentity(leases []model.Lease, allocationID, claimID, claimUI
 	return nil
 }
 
+// samePodIdentity reports whether two recorded PodUID values describe the same
+// pod. A missing UID keeps the legacy name-based behavior; two distinct
+// non-empty UIDs may reuse a pod name after the predecessor terminates.
 func samePodIdentity(a, b string) bool {
 	if a == "" || b == "" {
 		return true
@@ -1806,6 +1924,12 @@ func samePodIdentity(a, b string) bool {
 	return a == b
 }
 
+// checkAdmission validates one create against the supplied card snapshot and
+// live leases before a lease is created. Exact-device/partition leases cannot
+// coexist with a legacy card-level lease on the same card, and a device or
+// partition may have at most one live lease. An already overcommitted card
+// yields zero free capacity so the create fails closed with ErrConflict instead
+// of reusing capacity that live leases already hold.
 func checkAdmission(pod model.Pod, placement model.Placement, card model.Card, leases []model.Lease, deviceID, partitionID string) error {
 	if pod.ID == "" {
 		return fmt.Errorf("%w: pod has no id", ErrCapacity)

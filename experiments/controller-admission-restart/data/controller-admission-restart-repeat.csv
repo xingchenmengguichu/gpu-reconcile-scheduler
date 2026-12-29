@@ -1,0 +1,16 @@
+scenario,seed,ticks,terminal_state,stuck,restart_preserved,rejection_handled,safety_violation,oracle_violation,verdict
+normal_http_journal,1,4,completed,0,1,0,0,0,pass
+normal_http_journal,2,4,completed,0,1,0,0,0,pass
+normal_http_journal,3,4,completed,0,1,0,0,0,pass
+admission_restart,1,4,completed,0,1,0,0,0,pass
+admission_restart,2,4,completed,0,1,0,0,0,pass
+admission_restart,3,4,completed,0,1,0,0,0,pass
+controller_restart,1,4,completed,0,1,0,0,0,pass
+controller_restart,2,4,completed,0,1,0,0,0,pass
+controller_restart,3,4,completed,0,1,0,0,0,pass
+strict_activation_replan,1,5,completed,0,1,1,0,0,pass
+strict_activation_replan,2,5,completed,0,1,1,0,0,pass
+strict_activation_replan,3,5,completed,0,1,1,0,0,pass
+strict_evidence_completion,1,4,completed,0,1,0,0,0,pass
+strict_evidence_completion,2,4,completed,0,1,0,0,0,pass
+strict_evidence_completion,3,4,completed,0,1,0,0,0,pass

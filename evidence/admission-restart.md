@@ -1,5 +1,7 @@
 # Admission restart cutover: live leases and concurrent load across restarts
 
+> Module: C3/A1 admission restart evidence ｜ Maintainer: repo owner ｜ Status: recorded ｜ Last updated: 2026-12-22.
+
 ## Claim
 
 On a synthetic single-host loopback service, two recorded runs with 64 pods,
@@ -64,6 +66,42 @@ differ between runs and are not byte-stable.
 - The 8-worker/8-card shape recorded zero capacity conflicts; capacity
   contention is covered separately by
   [admission-load.md](admission-load.md).
+
+## OS process kill/restart integration test
+
+`TestAdmissionProcessRestart` in `pkg/admission/process_restart_test.go`
+covers an operating-system process kill instead of the in-process server
+restart above. Both subtests start the real `admission.NewHandler` over a
+`lease.OpenStore` file journal and a loopback `httptest.NewServer` in a
+separate test-binary subprocess (`TestAdmissionProcessRestartHelper`), create
+lease state over HTTP, force-kill the subprocess with `Process.Kill()`, check
+that the journal file remains, and start a fresh subprocess against the same
+journal path:
+
+- `pending_lease_survives_process_kill`: `/reserve` creates a pending lease and
+  `/bind` records claim/pod identity. After the kill, the reopened journal and
+  the restarted `/status` report the same lease ID, pod, start time, claim ID,
+  and pod UID. The restarted process starts without re-enabling strict mode,
+  yet the journal-persisted strict evidence policy still rejects `/complete`
+  without evidence with 409 `terminal_evidence_required`; strict completion
+  with `PodGone` and `DeviceReleased` evidence then succeeds, capacity is
+  restored for a new lease, and final status has two unique leases with no
+  duplicate or lost record.
+- `active_lease_survives_process_kill`: `/admit` creates an active lease.
+  After the kill and restart, `/status` still reports the same active lease, an
+  idempotent `/admit` replay returns the same lease with `replayed=true`
+  without creating a duplicate, and strict completion with evidence succeeds
+  after the un-evidenced completion is rejected.
+
+The subprocess test still uses synthetic cards, `AllowRequestCards`, loopback
+HTTP, and one local temporary journal file; it is not a real cluster/GPU run,
+HA failover, power-loss test, or arbitrary filesystem crash-consistency proof.
+It verifies that the OS releases the advisory writer lock on forced process
+termination so the restarted process can reopen and write the journal.
+
+```bash
+go test -race -count=1 -run 'TestAdmissionProcessRestart' ./pkg/admission
+```
 
 ## Reproduce
 

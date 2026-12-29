@@ -58,7 +58,11 @@ type Gate struct {
 	Disabled               bool
 }
 
-// Check returns whether the measured view can satisfy the request.
+// Check returns whether the measured view can satisfy the request. Gate.NowMillis
+// is the decision clock used for all freshness checks; MeasuredAtMillis and
+// DeclaredSampledAtMillis are independent sample clocks and are never
+// synthesized from one another or from the decision clock. Declared-channel
+// freshness is enforced only when DeclaredMaxAgeMillis is positive.
 func (g Gate) Check(pod model.Pod, card model.Card) model.Decision {
 	if g.Disabled {
 		return model.Decision{Admit: true, Reason: ReasonOK}

@@ -577,6 +577,11 @@ func snapshotTwoPhaseAttempt(attempt *twoPhaseAttempt) TwoPhaseSnapshot {
 	return snapshot
 }
 
+// restoreTwoPhaseAttempt validates and rebuilds a persisted attempt without
+// mutating leases or directory capacity. It checks envelope and lifecycle
+// identity, victim phases against the current lease state, terminal evidence
+// bounds, and status/victim consistency; any mismatch returns
+// ErrTwoPhaseRestoreRejected rather than adopting a partial attempt.
 func restoreTwoPhaseAttempt(snapshot TwoPhaseSnapshot, exec *execute.Executor) (*twoPhaseAttempt, error) {
 	if !validBoundedIdentifier(snapshot.AttemptID, MaxEvictionAttemptIDBytes) {
 		return nil, fmt.Errorf("%w: attempt_id %q is invalid", ErrTwoPhaseRestoreRejected, snapshot.AttemptID)
@@ -652,6 +657,11 @@ func restoreTwoPhaseAttempt(snapshot TwoPhaseSnapshot, exec *execute.Executor) (
 	return attempt, nil
 }
 
+// validateTwoPhaseVictimState checks the persisted victim phase against its
+// lifecycle state and the executor's current lease. Released victims must have
+// a terminal lease with persisted evidence; draining victims may be active or
+// terminal with evidence (a restart may observe an already-completed release);
+// other phases must still hold an active lease. It mutates nothing.
 func validateTwoPhaseVictimState(saved TwoPhaseVictimSnapshot, lifecycle EvictionLifecycle, exec *execute.Executor) error {
 	switch saved.Phase {
 	case TwoPhaseVictimPending:

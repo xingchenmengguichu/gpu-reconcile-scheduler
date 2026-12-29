@@ -1,11 +1,24 @@
 # Active negative results ledger
 
-> Status: index of negative findings ｜ last updated: 2026-12-21.
+> Status: index of negative findings ｜ last updated: 2026-12-22.
 >
 > This page collects results that did not meet their pre-registered criteria or
 > expose a careful boundary. They remain part of the active evidence and get the
 > same space as positive claims. Each entry links the full page and the test
 > that keeps the result from drifting.
+
+## Current snapshot (2026-12-22)
+
+- **Ledger:** 43 active entries. They cover pre-registered experiment negatives
+  (dense, noise, fairness, hold-safe, lifecycle, binding freshness, and related
+  sweeps), contract-model/refinement/closure boundary rows, and
+  controller/admission/restart/fault-matrix limits.
+- **Newest rows:** `contract-refinement-v4`, `contract-model-v7`,
+  `contract-closure-matrix`, `two-phase-local-flow`, and
+  `controller-reset-faults`; all are bounded/local/synthetic checks.
+- **Rule:** a negative result is not a defect to hide and is not upgraded into
+  a positive claim. It stays in this ledger until new evidence changes the
+  result; every row keeps its full page link and drift-pinning test.
 
 | Area | Negative or bounded result | Full page | Pinned by |
 |---|---|---|---|
@@ -38,6 +51,31 @@
 | Strict hard-end | Strict hard end rejects all 3 active-lease rows and pays that capacity rejection cost; legacy books all 3 at the hard end with premature reuse; terminal parity holds; single-card planner grid only | [strict-hard-end](../../evidence/strict-hard-end.md) | `TestFrozenStrictHardEndArtifact` and `TestStrictHardEndInvariants` in the experiment |
 | Controller progress | Contract loop reaches terminal state 12/12, but mutants record 12 stuck/deadlock cells; local queue/synthetic releaser only, with no real controller timers/Pod/device behavior | [controller-progress](../../evidence/controller-progress.md) | `TestFrozenControllerProgressArtifact` and `TestControllerProgressInvariants` in the experiment |
 | Contract model v3 | Bounded abstract transition checks only (4 models, 8 arms); mutants are constructed negative controls and no production code is model-checked | [contract-model-v3](../../evidence/contract-model-v3.md) | `TestFrozenContractModelV3Artifact` and `TestContractModelV3Criteria` in the experiment |
+| Contract model v4 | Bounded audit-gap models only (16 models, 62 arms); fair progress assumes two requests, bounded round-robin, timeout in the next turn, and ≤8 steps; v2/v3 abstract gaps are not retroactively fixed | [contract-model-v4](../../evidence/contract-model-v4.md) | `TestFrozenContractModelV4Artifact` and model tests in the experiment |
+| Contract refinement | Ten exported-API traces only; not exhaustive state-space refinement proof and no production model checking | [contract-refinement](../../evidence/contract-refinement.md) | `TestFrozenContractRefinementArtifact` and `TestContractRefinementMatrix` |
+| Controller + admission restart v1 | Loopback HTTP/file-journal/fake-runtime matrix only; same-process reopen/restart is not an OS process kill or multi-host HA (a separate local OS process kill/restart admission test exists; see below); its `safety_violation`/`restart_preserved` values were scenario literals and its observation conclusion is superseded by [v2](../../evidence/controller-admission-restart-v2.md) | [controller-admission-restart](../../evidence/controller-admission-restart.md) | `TestFrozenControllerAdmissionRestartArtifacts` and `TestControllerAdmissionRestartMatrix` |
+| Controller + admission restart v2 | Snapshot observer over loopback HTTP/file-journal/fake-runtime only; same-process admission/controller restarts are not OS process kill, power-loss storage proof, or multi-host HA; v1 `safety_violation`/`restart_preserved` were scenario literals and its observation conclusion is superseded | [controller-admission-restart-v2](../../evidence/controller-admission-restart-v2.md) | `TestControllerAdmissionRestartV2Matrix`, `TestRestartV2SafetyObserverNegativeControls`, `TestFrozenControllerAdmissionRestartV2Artifacts` |
+| Contract model v5 | Bounded synthetic state machines only (4 models/14 rows); 10 negative controls are constructed single-rule arms (nine mutants plus one legacy hold control), not an exhaustive mutation campaign; hold-interval profile is not a multi-request scheduler; commit-uncertain retry abstracts one durable record and is not consensus/etcd; no real clocks/GPU/DRA/etcd; not a machine proof | [contract-model-v5](../../evidence/contract-model-v5.md) | `TestFrozenContractModelV5Artifact` and `TestContractModelV5CriteriaAndMutantsDetected` in the experiment |
+| Contract model v6 | Bounded synthetic state machines only (3 models/14 rows); 11 negative controls are constructed single-rule arms (10 mutants plus 1 legacy slice control); commit-clock values are discrete abstractions; reset model abstracts Pod/claim lifecycle; no real clocks/GPU/DRA/etcd/cluster; not a machine proof | [contract-model-v6](../../evidence/contract-model-v6.md) | `TestFrozenContractModelV6Artifact` and `TestContractModelV6CriteriaAndMutantsDetected` in the experiment |
+| Contract model v7 | Bounded synthetic fake-client models only (3 models/21 rows); 18 negative controls are constructed single-rule arms (6 per model); assumes the API server or local fake client enforces `DeleteOptions.Preconditions.UID` atomically; no real API server/cluster/kubelet/GPU; not a machine proof | [contract-model-v7](../../evidence/contract-model-v7.md) | `TestFrozenContractModelV7Artifact` and `TestContractModelV7CriteriaAndMutantsDetected`, `TestContractModelV7DeterminismAndCSV` in the experiment |
+| Controller reset fault matrix | Six reset/cleanup fault points × three deterministic seeds = 18 local rows over loopback HTTP, temporary file journal/queue, and fake claim/Pod runtime; in-process controller restart only, not real kubelet/API server, OS crash, or multi-host HA | [controller-reset-faults](../../evidence/controller-reset-faults.md) | `TestFrozenControllerResetFaultArtifacts`, `TestControllerResetFaultMatrix`, `TestResetFaultDuplicateDetector` |
+| Contract refinement v2 | Ten fixed exported-API traces only (6 contract, 4 legacy controls); no exhaustive refinement relation, state-space traversal, or production model checking; no real Kubernetes/kubelet/GPU/CDI; does not replace bounded models or unit/race tests | [contract-refinement-v2](../../evidence/contract-refinement-v2.md) | `TestFrozenContractRefinementV2Artifact` and `TestContractRefinementV2MatrixAndNegativeControls` |
+| Contract closure matrix | Loopback HTTP + temporary file journals + synthetic DRA + in-memory preemption only; no real cluster/kubelet/kube-scheduler/GPU/MIG/etcd cluster/HA; seeds are deterministic local parameters, not load tests; controller runtime and C4 long-run progress are outside the matrix | [contract-closure-matrix](../../evidence/contract-closure-matrix.md) | `TestFrozenContractClosureMatrixArtifact` and `TestContractClosureMatrixDeterministicAndPassing` |
+| Contract refinement v3 | Fixed exported-API traces only (contract rows and legacy controls; row counts are in the evidence page); no exhaustive refinement relation, state-space traversal, production model checking, real Kubernetes/kubelet/GPU/etcd, or OS power-loss proof | [contract-refinement-v3](../../evidence/contract-refinement-v3.md) | `TestFrozenContractRefinementV3Artifact` and `TestContractRefinementV3Matrix` |
+| Contract refinement v4 | Nine fixed exported-API traces only (5 contract, 4 legacy/entry-clock controls); temporary files and in-process HTTP recording; no exhaustive refinement relation, state-space traversal, production model checking, or real Kubernetes/kubelet/GPU/CDI/cluster | [contract-refinement-v4](../../evidence/contract-refinement-v4.md) | `TestFrozenContractRefinementV4Artifact` and `TestContractRefinementV4MatrixAndNegativeControls` |
+| Two-phase local flow adapter | Library plus opt-in local flow adapter/CLI only; in-memory directory/lease state and a temporary snapshot file; no deployed controller, real Eviction API/TOCTOU, kubelet, or cluster; default flow transcript unchanged | [two-phase-local-flow](../../evidence/two-phase-local-flow.md) | `TestRunDeterministicClosure` and `TestRunWithOptionsTwoPhaseEvictionOptIn` |
+| Process kill/restart and reservation fault tests | Single-host local evidence only; see the boundary bullets below | [admission-restart](../../evidence/admission-restart.md) | `TestAdmissionProcessRestart`; `reset_identity_test.go`; `reset_fault_test.go`; `TestControllerResetFaultMatrix` tests |
+
+**Process kill/restart and reservation fault-test boundaries.**
+
+- OS process kill/restart covers admission HTTP/file journal recovery on one
+  host only — not controller-process restart, HA, multi-host failover, or
+  power-loss filesystem consistency.
+- Reservation reset identity/fault tests verify fail-closed UID/annotation
+  checks, allocated-claim refusal, bounded retry, UID-preconditioned deletes,
+  and the persisted `resetting` state machine on fakes/local flows, not real
+  kubelet/claim transactions.
+- The reset fault matrix is local loopback/file/fake-runtime evidence only.
 
 ## Why this page exists
 

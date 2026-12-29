@@ -10,6 +10,10 @@
 {{- end }}
 {{- $admissionURL = printf "http://%s:8080" (include "gpu-reconcile-scheduler.fullname" .) }}
 {{- end }}
+{{- $deviceReleaseObserver := $lc.deviceReleaseObserver | default "pod-only" }}
+{{- if and $lc.requireTerminalEvidence (ne $deviceReleaseObserver "pod-only") }}
+{{- fail "leaseController.deviceReleaseObserver currently supports only pod-only" }}
+{{- end }}
 {{- $image := printf "%s/%s:%s" .Values.registry $lc.image.repository $lc.image.tag }}
 {{- $lcName := printf "%s-lease" (include "gpu-reconcile-scheduler.fullname" .) }}
 {{- $tokenEnv := $lc.admissionTokenEnv | default "ADMISSION_TOKEN" }}
@@ -93,6 +97,7 @@ spec:
             - -metrics-addr=0.0.0.0:{{ $lc.metricsPort }}
             {{- if $lc.requireTerminalEvidence }}
             - -require-terminal-evidence=true
+            - -device-release-observer={{ $deviceReleaseObserver }}
             {{- end }}
             {{- range ($lc.extraArgs | default list) }}
             - {{ . | quote }}

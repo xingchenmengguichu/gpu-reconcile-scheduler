@@ -2,11 +2,16 @@
 //
 // It validates a pod request against a supplied card snapshot, applies the
 // measured-memory gate (with optional freshness) and declared slice/memory
-// feasibility checks, and persists active leases through a LeaseStore. There
-// is no measured slice telemetry, so hidden slice occupancy is outside what
-// the default decision path can observe. The default file-backed store is
-// single-writer; an external linearizable backend can implement the same
-// contract with distributed fencing. The service does not enforce devices.
+// feasibility checks, and persists active leases through a LeaseStore. The
+// default gate checks measured free memory and declared feasibility; measured
+// slice occupancy is checked only when the opt-in RequireSliceAccounting gate
+// option is enabled and cards carry the measured-slice fields, otherwise hidden
+// slice occupancy is outside what the default path can observe. The default
+// file-backed store is single-writer; an external linearizable backend can
+// implement the same contract with distributed fencing. It enforces exact
+// device/partition inventory rules when a DeviceSource is configured, and
+// opt-in freshness, ownership, activation-window, and terminal-evidence rules
+// when those options are enabled; it never chooses a placement itself.
 package admission
 
 import (
@@ -21,7 +26,6 @@ import (
 	"net/url"
 	"sort"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/api/protocol"
@@ -49,9 +53,10 @@ type Config struct {
 	// construction. A zero MaxAgeMillis disables only the age check (matching
 	// reconcile.Gate); Gate.Disabled is the explicit override that bypasses the
 	// gate entirely. The gate checks measured free-memory headroom and sample
-	// freshness; declared slice/memory feasibility is checked by Checker. There
-	// is no measured slice telemetry, so slice occupancy outside the declared
-	// counter is not observable.
+	// freshness; declared slice/memory feasibility is checked by Checker.
+	// Measured slice occupancy is checked only when Gate.RequireSliceAccounting
+	// is enabled and the supplied cards carry measured-slice fields; otherwise it
+	// is outside the default gate's observation.
 	Gate    reconcile.Gate
 	Checker feasibility.Checker
 	// RequireFreshness opts into strict freshness validation: MaxAgeMillis must
@@ -63,10 +68,10 @@ type Config struct {
 	// It is an unsafe opt-out and has no effect when RequireFreshness is false.
 	AllowNoMaxAge bool
 	// RequireFreshActivation opts into rechecking the pending lease's card,
-	// freshness, gate, and feasibility against the trusted card source at
-	// /activate time. Rejections return 409 with code activation_rejected and
-	// leave the pending lease unchanged. Default false preserves legacy
-	// activation behavior.
+	// freshness, gate, feasibility, and exact device binding (when a DeviceSource
+	// is configured) against the trusted sources at /activate time. Rejections
+	// return 409 with code activation_rejected and leave the pending lease
+	// unchanged. Default false preserves legacy activation behavior.
 	RequireFreshActivation bool
 	// RequireActivationWindow opts into passing EnforceActivationWindow on
 	// /activate so the store rejects activation at/after the lease scheduled or
@@ -93,11 +98,12 @@ type Config struct {
 	// ownership manifest binds trusted node/card_id/UUID/PCI identity.
 	AllowRequestCards bool
 	// Ownership optionally enforces a static card ownership manifest for new
-	// create admissions. A resolved card must be owned by "lease" with matching
-	// node/card_id/UUID/PCI identity; DRA-owned, unlisted, or conflicting cards
-	// are rejected with ErrorCodeCardOwnership before any lease/journal
-	// mutation. Idempotent replays, lifecycle transitions, reclaim, and
-	// completion are intentionally unaffected. This is a static configuration
+	// create admissions. A resolved card must be owned by the caller's expected
+	// owner ("lease" by default, or Caller.Owner such as "dra") with matching
+	// node/card_id/UUID/PCI identity; cards owned by another path, unlisted, or
+	// identity-conflicting are rejected with ErrorCodeCardOwnership before any
+	// lease/journal mutation. Idempotent replays, lifecycle transitions, reclaim,
+	// and completion are intentionally unaffected. This is a static configuration
 	// agreement, not a shared atomic occupancy authority, and cannot be combined
 	// with AllowRequestCards.
 	Ownership *cardownership.Policy
@@ -145,7 +151,6 @@ type Handler struct {
 	requireFreshActivation  bool
 	requireActivationWindow bool
 	requireTerminalEvidence bool
-	activationMu            sync.Mutex
 	token                   string
 	callers                 []Caller
 	rateLimiter             *rateLimiter
@@ -156,9 +161,11 @@ type Handler struct {
 	now                     func() int64
 }
 
-// AdmitRequest is the /admit request body. With a configured CardSource the
-// caller supplies pod, card_id, and node; the legacy card field is rejected.
-// The card field is only accepted when AllowRequestCards is explicitly set.
+// AdmitRequest is the /admit or /reserve request body. Normal callers provide
+// pod, card_id, and node resolved through the configured CardSource; the
+// legacy card body field is rejected unless AllowRequestCards is explicitly
+// enabled, in which case a supplied card is validated and used instead of the
+// source.
 type AdmitRequest struct {
 	Pod                  protocol.Pod  `json:"pod"`
 	CardID               string        `json:"card_id,omitempty"`
@@ -278,14 +285,16 @@ type LiveLeasesResponse struct {
 const ErrorCodeCommitUncertain = "commit_uncertain"
 
 // ErrorCodeCardOwnership marks a new create rejection because the resolved
-// card is not assigned to owner "lease" in the configured ownership manifest,
-// or its published identity conflicts with the manifest entry. The lease
-// journal is not mutated for such a rejection.
+// card is not assigned to the caller's expected owner ("lease" by default, or
+// Caller.Owner such as "dra") in the configured ownership manifest, or its
+// published identity conflicts with the manifest entry. The lease journal is
+// not mutated for such a rejection.
 const ErrorCodeCardOwnership = "card_ownership"
 
 // ErrorCodeActivationRejected marks an opt-in activation-time revalidation
 // rejection (stale/future sample, declared-channel freshness failure, measured
-// shortfall, or infeasibility). The pending lease is left unchanged.
+// shortfall, infeasibility, or exact device-binding mismatch). The pending
+// lease is left unchanged.
 const ErrorCodeActivationRejected = "activation_rejected"
 
 // ErrorCodeActivationCardSource marks an activation-time card source failure.
@@ -351,7 +360,12 @@ func NewActiveHandler(cfg Config) (*Handler, error) {
 	if err != nil {
 		return nil, err
 	}
-	handler.store.SetRequireTerminalEvidence(true)
+	if locker, ok := handler.store.(interface{ LockRequireTerminalEvidence() }); ok {
+		locker.LockRequireTerminalEvidence()
+	}
+	if err := handler.store.SetRequireTerminalEvidence(true); err != nil {
+		return nil, err
+	}
 	return handler, nil
 }
 
@@ -373,6 +387,9 @@ func newHandler(cfg Config) (*Handler, error) {
 	}
 	if cfg.Gate.DeclaredMaxAgeMillis < 0 {
 		return nil, fmt.Errorf("admission: declared max age must be >= 0")
+	}
+	if cfg.Gate.Disabled && (cfg.RequireFreshness || cfg.RequireFreshActivation || cfg.RequireActivationWindow || cfg.Gate.RequireSliceAccounting) {
+		return nil, fmt.Errorf("admission: Gate.Disabled cannot be combined with RequireFreshness, RequireFreshActivation, RequireActivationWindow, or RequireSliceAccounting")
 	}
 	if cfg.RequireFreshness && cfg.Gate.MaxAgeMillis <= 0 && !cfg.AllowNoMaxAge {
 		return nil, fmt.Errorf("admission: RequireFreshness requires max age > 0 unless AllowNoMaxAge is true")
@@ -443,7 +460,12 @@ func newHandler(cfg Config) (*Handler, error) {
 	}, nil
 }
 
-// Mux returns the admission routes.
+// Mux returns the admission routes. Mutation routes are POST /admit, /reserve,
+// /activate, /unreserve, /heartbeat, /bind, /complete, and /abort; GET /status
+// and /live-leases expose lease and journal state. /healthz, /readyz, and
+// /metrics are unauthenticated probes. Other routes authorize before rate
+// limiting; handler errors are mapped to HTTP statuses and machine-readable
+// codes by writeLeaseError and the explicit activation/ownership paths.
 func (h *Handler) Mux() *http.ServeMux {
 	mux := http.NewServeMux()
 	// Authentication runs before rate limiting so unauthenticated requests
@@ -702,6 +724,9 @@ func (h *Handler) rejectAdmit(now int64, method string, identity callerIdentity,
 	})
 }
 
+// decisionClockError validates the handler clock: negative timestamps are an
+// internal 500, while strict freshness also requires a positive decision clock
+// and returns 503.
 func (h *Handler) decisionClockError(now int64) (int, string) {
 	if now < 0 {
 		return http.StatusInternalServerError, "admission: clock returned a negative timestamp"
@@ -720,6 +745,12 @@ func (h *Handler) reserve(w http.ResponseWriter, r *http.Request) {
 	h.admitRequest(w, r, true)
 }
 
+// admitRequest handles /admit (reserve=false) and /reserve (reserve=true). It
+// validates request fields, resolves the authoritative card and optional device
+// binding unless request cards are explicitly allowed, looks up an idempotent
+// create replay before card resolution, enforces ownership only for new creates,
+// and runs gate/feasibility atomically with lease creation under the store's
+// commit clock.
 func (h *Handler) admitRequest(w http.ResponseWriter, r *http.Request, reserve bool) {
 	method := "admit"
 	if reserve {
@@ -946,6 +977,9 @@ func (h *Handler) admitRequest(w http.ResponseWriter, r *http.Request, reserve b
 			}
 		}
 		placement := model.Placement{Node: card.Node, CardID: card.ID}
+		// The store invokes checkAt under the writer lock with the same commit
+		// clock used for the lease, so the gate, feasibility, and effective-card
+		// overlay observe the reloaded lease set rather than a pre-lock snapshot.
 		checkAt := func(leases []model.Lease, commitNow int64) error {
 			if commitNow < 0 {
 				return &requestError{status: http.StatusInternalServerError, message: "admission: clock returned a negative timestamp"}
@@ -987,36 +1021,51 @@ func (h *Handler) admitRequest(w http.ResponseWriter, r *http.Request, reserve b
 	writeJSON(w, http.StatusOK, LeaseResponse{Lease: toLeaseView(created), Replayed: replayed})
 }
 
+type activationCommitStore interface {
+	ActivateWithCheckAt(leaseID string, nowMillis int64, opts lease.TransitionOptions, check lease.ActivationCheckAt) (model.Lease, bool, error)
+}
+
 func (h *Handler) complete(w http.ResponseWriter, r *http.Request) {
-	h.transition(w, r, "complete", func(leaseID string, now int64, opts lease.TransitionOptions) (model.Lease, bool, error) {
+	h.transition(w, r, "complete", func(leaseID string, now int64, opts lease.TransitionOptions, _ lease.ActivationCheckAt) (model.Lease, bool, error) {
 		return h.store.CompleteWithOptions(leaseID, now, opts)
 	})
 }
 
 func (h *Handler) abort(w http.ResponseWriter, r *http.Request) {
-	h.transition(w, r, "abort", func(leaseID string, now int64, opts lease.TransitionOptions) (model.Lease, bool, error) {
+	h.transition(w, r, "abort", func(leaseID string, now int64, opts lease.TransitionOptions, _ lease.ActivationCheckAt) (model.Lease, bool, error) {
 		return h.store.AbortWithOptions(leaseID, now, opts)
 	})
 }
 
 func (h *Handler) activate(w http.ResponseWriter, r *http.Request) {
-	h.transition(w, r, "activate", func(leaseID string, now int64, opts lease.TransitionOptions) (model.Lease, bool, error) {
+	h.transition(w, r, "activate", func(leaseID string, now int64, opts lease.TransitionOptions, check lease.ActivationCheckAt) (model.Lease, bool, error) {
+		if check != nil {
+			store, ok := h.store.(activationCommitStore)
+			if !ok {
+				return model.Lease{}, false, fmt.Errorf("admission: store does not support commit-time activation checks")
+			}
+			return store.ActivateWithCheckAt(leaseID, now, opts, check)
+		}
 		return h.store.ActivateWithOptions(leaseID, now, opts)
 	})
 }
 
 func (h *Handler) unreserve(w http.ResponseWriter, r *http.Request) {
-	h.transition(w, r, "unreserve", func(leaseID string, now int64, opts lease.TransitionOptions) (model.Lease, bool, error) {
+	h.transition(w, r, "unreserve", func(leaseID string, now int64, opts lease.TransitionOptions, _ lease.ActivationCheckAt) (model.Lease, bool, error) {
 		return h.store.UnreserveWithOptions(leaseID, now, opts)
 	})
 }
 
 func (h *Handler) heartbeat(w http.ResponseWriter, r *http.Request) {
-	h.transition(w, r, "heartbeat", func(leaseID string, now int64, opts lease.TransitionOptions) (model.Lease, bool, error) {
+	h.transition(w, r, "heartbeat", func(leaseID string, now int64, opts lease.TransitionOptions, _ lease.ActivationCheckAt) (model.Lease, bool, error) {
 		return h.store.MarkActiveWithOptions(leaseID, now, opts)
 	})
 }
 
+// bind applies POST /bind, forwarding immutable claim and Pod identity fields
+// to the store. Repeated identical bindings are successful no-ops; unknown or
+// foreign leases are reported as forbidden to named non-admin callers so the
+// endpoint cannot enumerate lease IDs.
 func (h *Handler) bind(w http.ResponseWriter, r *http.Request) {
 	if !requireMethod(w, r, http.MethodPost) {
 		return
@@ -1084,50 +1133,29 @@ type activationRejection struct {
 	lease    model.Lease
 }
 
-// checkFreshActivation revalidates a pending lease against the trusted card
-// source at activation time. It deliberately skips leases that are not pending
-// and request IDs that already name a committed transition so store replay and
-// request-ID conflict semantics remain unchanged. The activating lease is
-// excluded from the effective-card overlay because its own pending hold is
-// what is being checked.
-func (h *Handler) checkFreshActivation(now int64, leaseID, requestID string, identity callerIdentity) (activationRejection, error) {
-	snap, err := h.store.Snapshot()
-	if err != nil {
-		return activationRejection{}, err
-	}
-	var current model.Lease
-	found := false
-	for _, item := range snap.Leases {
-		if item.ID == leaseID {
-			current = item
-			found = true
-			break
-		}
-	}
-	if !found {
-		return activationRejection{}, nil
-	}
-	if identity.Name != "" && !identity.Admin && current.Caller != identity.Name {
-		return activationRejection{}, nil
-	}
-	if current.State != model.LeasePending {
-		return activationRejection{}, nil
-	}
-	if requestID != "" && current.LastTransitionRequestID == requestID {
-		return activationRejection{}, nil
-	}
+type activationRejectionError struct {
+	rejection activationRejection
+}
+
+func (e *activationRejectionError) Error() string { return e.rejection.message }
+
+// checkFreshActivationAt revalidates the pending lease against the trusted card
+// and device sources using the store snapshot captured under the activation
+// writer lock. The activating lease is excluded from the effective-card overlay
+// because its own pending hold is what is being checked.
+func (h *Handler) checkFreshActivationAt(now int64, current model.Lease, leases []model.Lease) activationRejection {
 	if h.cards == nil {
 		return activationRejection{
 			rejected: true, status: http.StatusServiceUnavailable,
 			code: ErrorCodeActivationCardSource, message: "activation: card source is unavailable", lease: current,
-		}, nil
+		}
 	}
 	cards, err := h.cards.Cards(now)
 	if err != nil {
 		return activationRejection{
 			rejected: true, status: http.StatusServiceUnavailable,
 			code: ErrorCodeActivationCardSource, message: "activation: card source: " + err.Error(), lease: current,
-		}, nil
+		}
 	}
 	card, ok := findCard(cards, current.Placement.Node, current.Placement.CardID)
 	if !ok {
@@ -1135,10 +1163,10 @@ func (h *Handler) checkFreshActivation(now int64, leaseID, requestID string, ide
 			rejected: true, status: http.StatusConflict, code: ErrorCodeActivationRejected,
 			message: fmt.Sprintf("activation: card %q was not found on node %q", current.Placement.CardID, current.Placement.Node),
 			lease:   current,
-		}, nil
+		}
 	}
-	otherLeases := make([]model.Lease, 0, len(snap.Leases))
-	for _, item := range snap.Leases {
+	otherLeases := make([]model.Lease, 0, len(leases))
+	for _, item := range leases {
 		if item.ID == current.ID {
 			continue
 		}
@@ -1156,18 +1184,39 @@ func (h *Handler) checkFreshActivation(now int64, leaseID, requestID string, ide
 		return activationRejection{
 			rejected: true, status: http.StatusConflict, code: ErrorCodeActivationRejected,
 			message: "activation: gate: " + decision.Reason, lease: current,
-		}, nil
+		}
 	}
 	if fit := h.checker.Check(pod, effective); !fit.Admit {
 		return activationRejection{
 			rejected: true, status: http.StatusConflict, code: ErrorCodeActivationRejected,
 			message: "activation: feasibility: " + fit.Reason, lease: current,
-		}, nil
+		}
 	}
-	return activationRejection{}, nil
+	if status, message := h.validateDeviceBinding(now, card, pod, current.DeviceID, current.PartitionID); status != 0 {
+		code := ErrorCodeActivationRejected
+		responseStatus := http.StatusConflict
+		if status == http.StatusServiceUnavailable {
+			code = ErrorCodeActivationCardSource
+			responseStatus = http.StatusServiceUnavailable
+		}
+		return activationRejection{
+			rejected: true, status: responseStatus, code: code,
+			message: "activation: device: " + message, lease: current,
+		}
+	}
+	return activationRejection{}
 }
 
-func (h *Handler) transition(w http.ResponseWriter, r *http.Request, method string, apply func(string, int64, lease.TransitionOptions) (model.Lease, bool, error)) {
+// transition applies one identity-bound lease transition. Unknown or foreign
+// lease IDs are reported as forbidden for named non-admin callers to avoid
+// enumeration. For /activate it resamples h.now inside the store writer lock
+// via opts.Now, applies the opt-in activation-window and freshness/device
+// checks, and maps revalidation rejection to activation_rejected,
+// activation_card_source_unavailable, or activation_window_elapsed. Terminal
+// evidence is accepted only for /complete and /abort; when required, active
+// leases must supply complete evidence, while pending leases keep legacy
+// behavior.
+func (h *Handler) transition(w http.ResponseWriter, r *http.Request, method string, apply func(string, int64, lease.TransitionOptions, lease.ActivationCheckAt) (model.Lease, bool, error)) {
 	if !requireMethod(w, r, http.MethodPost) {
 		return
 	}
@@ -1204,6 +1253,12 @@ func (h *Handler) transition(w http.ResponseWriter, r *http.Request, method stri
 		return
 	}
 	opts := lease.TransitionOptions{Caller: caller, RequestID: req.RequestID, Kind: method, Admin: identity.Admin}
+	if method == "activate" {
+		// Resample the clock inside the store writer lock so freshness, window,
+		// and the activation timestamp share one commit time even if the request
+		// waited on the lock. Replays return before this clock is sampled.
+		opts.Now = h.now
+	}
 	if method == "activate" && h.requireActivationWindow {
 		opts.EnforceActivationWindow = true
 	}
@@ -1213,19 +1268,21 @@ func (h *Handler) transition(w http.ResponseWriter, r *http.Request, method stri
 	if h.requireTerminalEvidence && (method == "complete" || method == "abort") {
 		opts.RequireEvidence = true
 	}
+	var activationCheck lease.ActivationCheckAt
 	if method == "activate" && h.requireFreshActivation {
-		// Serialize the trusted-snapshot check with the activation mutation so
-		// two concurrent activate requests cannot both validate an old snapshot
-		// and then race the pending lease transition inside this handler.
-		h.activationMu.Lock()
-		defer h.activationMu.Unlock()
-		check, checkErr := h.checkFreshActivation(now, req.LeaseID, req.RequestID, identity)
-		if checkErr != nil {
-			h.recordAudit(AuditEvent{AtMillis: now, Kind: method, Outcome: "error", Method: method, Caller: caller, RequestID: req.RequestID, LeaseID: req.LeaseID, Reason: checkErr.Error()})
-			h.writeLeaseError(w, method, checkErr)
-			return
+		activationCheck = func(current model.Lease, leases []model.Lease, commitNow int64) error {
+			rejection := h.checkFreshActivationAt(commitNow, current, leases)
+			if rejection.rejected {
+				return &activationRejectionError{rejection: rejection}
+			}
+			return nil
 		}
-		if check.rejected {
+	}
+	updated, replayed, err := apply(req.LeaseID, now, opts, activationCheck)
+	if err != nil {
+		var rejectionErr *activationRejectionError
+		if errors.As(err, &rejectionErr) {
+			check := rejectionErr.rejection
 			h.recordAudit(AuditEvent{
 				AtMillis: now, Kind: method, Outcome: "error", Method: method,
 				Caller: caller, RequestID: req.RequestID, LeaseID: req.LeaseID,
@@ -1235,9 +1292,6 @@ func (h *Handler) transition(w http.ResponseWriter, r *http.Request, method stri
 			writeJSON(w, check.status, ErrorResponse{Error: check.message, Code: check.code})
 			return
 		}
-	}
-	updated, replayed, err := apply(req.LeaseID, now, opts)
-	if err != nil {
 		h.recordAudit(AuditEvent{AtMillis: now, Kind: method, Outcome: "error", Method: method, Caller: caller, RequestID: req.RequestID, LeaseID: req.LeaseID, Reason: err.Error()})
 		responseErr := err
 		if identity.Name != "" && !identity.Admin && errors.Is(err, lease.ErrLeaseNotFound) {
@@ -1408,6 +1462,12 @@ func (e *requestError) Error() string { return e.message }
 // writeLeaseError writes a lease error response and updates the G-26
 // observability counters. Fenced and stale-writer rejections, and commit
 // uncertainties, get dedicated counters in addition to the HTTP error code.
+//
+// Status mapping: malformed terminal evidence is 400; conflicts, window
+// bounds, and missing required evidence are 409; forbidden is 403; unknown
+// leases are 404; fenced, stale, busy, or unknown-outcome errors are 503; and
+// commit_uncertain is 500. Activation-specific and ownership errors are written
+// by their call sites with explicit codes.
 func (h *Handler) writeLeaseError(w http.ResponseWriter, method string, err error) {
 	if h != nil && h.registry != nil {
 		labels := metrics.Labels{"method": method}

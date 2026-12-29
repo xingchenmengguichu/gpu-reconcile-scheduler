@@ -81,7 +81,8 @@ func (e *APIError) IsCommitUncertain() bool {
 
 // IsActivationRejected reports whether the server rejected /activate under
 // opt-in RequireFreshActivation because the trusted card was stale, future,
-// declared-invalid, short, or infeasible. The pending lease is unchanged.
+// declared-invalid, short, infeasible, or its exact device binding no longer
+// matched. The pending lease is unchanged.
 func (e *APIError) IsActivationRejected() bool {
 	return e != nil && e.Code == admission.ErrorCodeActivationRejected
 }

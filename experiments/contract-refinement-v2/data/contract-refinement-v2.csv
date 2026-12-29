@@ -1,0 +1,11 @@
+case_id,kind,component,abstract_rule,concrete_probe,expected,observed,refinement_match,oracle_violation,verdict
+strict_hard_end_projection,contract,pkg/placement,strict hard end keeps active occupancy blocking,PlanWindows(StrictHardEnd=true) after hard end,no_booking,no_booking,1,0,pass
+strict_hard_end_legacy_control,negative_control,pkg/placement,strict hard end keeps active occupancy blocking,PlanWindows(StrictHardEnd=false) after hard end,no_booking,booked,0,1,violation_detected
+hold_interval_planning,contract,pkg/placement,hold-safe planning validates pre-start hold interval,PlanWindows(RespectHoldIntervals=true) with overlapping hold,hold_disjoint,hold_disjoint,1,0,pass
+hold_interval_legacy_control,negative_control,pkg/placement,hold-safe planning validates pre-start hold interval,PlanWindows(RespectHoldIntervals=false) with overlapping hold,hold_disjoint,hold_overlap,0,1,violation_detected
+eviction_evidence_order,contract,pkg/preempt,two-phase eviction requires PodGone and DeviceReleased before rebind,EvictionLifecycle.Observe submission -> PodGone -> DeviceReleased,podgone_blocked;released_allowed,podgone_blocked;released_allowed,1,0,pass
+dra_stale_release_reuse,contract,pkg/dra,stale generation claim blocks device until explicit release,Allocate -> ReplacePool -> Allocate -> Release -> Allocate,blocked_then_allocated,blocked_then_allocated,1,0,pass
+slice_accounting_fail_closed,contract,pkg/reconcile,strict slice accounting fails closed on unknown measured slices,Gate.Check(RequireSliceAccounting=true),unknown_rejected;valid_admitted,unknown_rejected;valid_admitted,1,0,pass
+slice_accounting_legacy_control,negative_control,pkg/reconcile,strict slice accounting fails closed on unknown measured slices,Gate.Check(RequireSliceAccounting=false),unknown_rejected;valid_admitted,unknown_admitted;valid_admitted,0,1,violation_detected
+strict_evidence_completion,contract,pkg/lease,strict terminal evidence is required before active lease release,Store.Complete without evidence -> CompleteWithEvidence,rejected_then_released,rejected_then_released,1,0,pass
+strict_evidence_legacy_control,negative_control,pkg/lease,strict terminal evidence is required before active lease release,Store.Complete without strict policy,rejected_then_released,released_without_evidence,0,1,violation_detected

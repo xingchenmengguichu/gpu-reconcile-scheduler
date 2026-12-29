@@ -12,9 +12,9 @@ import (
 
 const defaultPodStartTimeoutMillis = 120_000
 
-// reconcileRuntimeLifecycle advances held/starting/active/cancelling bookings
-// against observed Pod and admission lease state. It never releases an active
-// lease until admission reports a terminal state.
+// reconcileRuntimeLifecycle advances held/starting/resetting/active/cancelling
+// bookings against observed Pod and admission lease state. It never releases
+// an active lease until admission reports a terminal state.
 func (c *Controller) reconcileRuntimeLifecycle(ctx context.Context, q *reservation.Queue, client AdmissionClient, nowMillis int64) (int, []reservation.Event, error) {
 	leases, err := client.StatusLeases(ctx)
 	if err != nil {
@@ -46,6 +46,12 @@ func (c *Controller) reconcileRuntimeLifecycle(ctx context.Context, q *reservati
 			if err != nil {
 				return activations, events, err
 			}
+		case "resetting":
+			evs, err := c.resetPreActivationHold(ctx, q, client, b, byID[b.LeaseID], nowMillis, "reset_retry")
+			events = append(events, evs...)
+			if err != nil {
+				return activations, events, err
+			}
 		case "active":
 			if err := c.reconcileActiveBooking(ctx, q, b, byID[b.LeaseID], nowMillis); err != nil {
 				return activations, events, err
@@ -70,6 +76,12 @@ func refreshBooking(q *reservation.Queue, requestID string) (reservation.Booking
 	return reservation.Booking{}, false
 }
 
+// reconcileStartingBooking advances a held/starting booking whose start time
+// has arrived. It waits for node readiness, adopts or creates the exact claim
+// and Pod with deterministic identities, requires a live scheduled Pod with
+// matching UID, then activates the pending lease with a deterministic request
+// ID. Strict hard-end enforcement and activation rejections reset the
+// pre-activation hold instead of releasing an active lease.
 func (c *Controller) reconcileStartingBooking(ctx context.Context, q *reservation.Queue, client AdmissionClient, booking reservation.Booking, lease model.Lease, nowMillis, timeout int64) (int, []reservation.Event, error) {
 	if booking.LeaseID == "" {
 		return 0, nil, nil
@@ -226,6 +238,8 @@ func activationRejectionReason(err error) string {
 	}
 }
 
+// handleActivationRejection records the rejection reason and resets the
+// pre-activation hold, refreshing the lease snapshot when the caller had none.
 func (c *Controller) handleActivationRejection(ctx context.Context, q *reservation.Queue, client AdmissionClient, booking reservation.Booking, lease model.Lease, nowMillis int64, reason string) ([]reservation.Event, error) {
 	metrics.AddReservationActivation(c.Registry, reason, 1)
 	c.countError(reason)
@@ -243,6 +257,8 @@ func (c *Controller) handleActivationRejection(ctx context.Context, q *reservati
 	return c.resetPreActivationHold(ctx, q, client, booking, lease, nowMillis, reason)
 }
 
+// activateLease activates a booking's lease with a deterministic request ID
+// and requires the admission response to report the active state.
 func (c *Controller) activateLease(ctx context.Context, client AdmissionClient, booking reservation.Booking) error {
 	lease, err := client.ActivateLeaseWithRequestID(ctx, booking.LeaseID, activationRequestID(booking.RequestID, booking.LeaseID))
 	if err != nil {
@@ -254,6 +270,8 @@ func (c *Controller) activateLease(ctx context.Context, client AdmissionClient, 
 	return nil
 }
 
+// leaseIsActive reports whether the current admission status shows the lease
+// in the active state; a missing lease is not active.
 func leaseIsActive(ctx context.Context, client AdmissionClient, leaseID string) (bool, error) {
 	leases, err := client.StatusLeases(ctx)
 	if err != nil {
@@ -267,6 +285,10 @@ func leaseIsActive(ctx context.Context, client AdmissionClient, leaseID string) 
 	return false, nil
 }
 
+// reconcileActiveBooking enforces the strict hard end by requesting Pod stop
+// and otherwise only verifies the live Pod's UID. When the Pod disappears or
+// starts terminating it never clears the lease: kubelet unprepare must
+// terminalize the active lease first.
 func (c *Controller) reconcileActiveBooking(ctx context.Context, q *reservation.Queue, booking reservation.Booking, lease model.Lease, nowMillis int64) error {
 	if booking.PodName == "" || c.Runtime == nil {
 		return nil
@@ -295,6 +317,11 @@ func (c *Controller) reconcileActiveBooking(ctx context.Context, q *reservation.
 	return nil
 }
 
+// reconcileCancellingBooking drives a cancelling booking to a terminal state.
+// It requests Pod deletion and waits while the Pod is deleting or still live;
+// an active lease waits for kubelet unprepare, a pending lease with no running
+// Pod deletes its claim and unreserves, and a missing/terminal lease is treated
+// as already released before the booking becomes cancelled.
 func (c *Controller) reconcileCancellingBooking(ctx context.Context, q *reservation.Queue, client AdmissionClient, booking reservation.Booking, lease model.Lease, nowMillis int64) ([]reservation.Event, error) {
 	if err := c.Runtime.StopPod(ctx, booking); err != nil {
 		return nil, err
@@ -340,6 +367,13 @@ func (c *Controller) reconcileCancellingBooking(ctx context.Context, q *reservat
 	}}, nil
 }
 
+// resetPreActivationHold safely returns a pre-activation booking to planned.
+// It refuses to touch an active lease; when a runtime is configured it requests
+// deletion of any known Pod, waits for it to disappear, and deletes the
+// unallocated exact claim. Before unreserving the pending lease it persists the
+// "resetting" marker so a crash or save failure cannot leave a held booking
+// beside a terminal lease; after unreserve it clears runtime bindings with
+// ResetToPlanned and emits a rejected event with reason.
 func (c *Controller) resetPreActivationHold(ctx context.Context, q *reservation.Queue, client AdmissionClient, booking reservation.Booking, lease model.Lease, nowMillis int64, reason string) ([]reservation.Event, error) {
 	if lease.ID != "" && lease.State == model.LeaseActive {
 		// Never delete the claim or stop the Pod while the admission lease is
@@ -347,13 +381,38 @@ func (c *Controller) resetPreActivationHold(ctx context.Context, q *reservation.
 		return nil, fmt.Errorf("cannot reset booking %s while lease %s is active", booking.RequestID, booking.LeaseID)
 	}
 	if c.Runtime != nil {
-		if booking.PodUID != "" {
+		if booking.PodName != "" || booking.PodUID != "" {
+			// Request deletion whenever a Pod name or UID is known, including a
+			// crash recovery booking whose Pod UID was never persisted. StopPod
+			// verifies identity and fails closed before deleting.
 			if err := c.Runtime.StopPod(ctx, booking); err != nil {
 				return nil, err
+			}
+			obs, err := c.Runtime.ObservePod(ctx, booking)
+			if err != nil {
+				return nil, err
+			}
+			if obs.Exists {
+				if booking.PodUID != "" && obs.UID != booking.PodUID {
+					return nil, fmt.Errorf("lifecycle: pod %s UID %s does not match booking UID %s", booking.PodName, obs.UID, booking.PodUID)
+				}
+				// Keep the claim, pending lease, and booking intact until the Pod
+				// has actually disappeared. Kubelet unprepare still owns any
+				// device allocation attached to this Pod.
+				return nil, nil
 			}
 		}
 		if err := c.Runtime.DeleteClaim(ctx, booking); err != nil {
 			return nil, err
+		}
+		if booking.State != "resetting" {
+			// Persist the reset marker before unreserving the pending lease so
+			// a crash or queue-save failure after Unreserve cannot leave a
+			// held/starting booking next to a terminal lease, which terminal
+			// sync would otherwise cancel and drop the request for.
+			if _, err := q.SetStateSafe(booking.RequestID, "resetting"); err != nil {
+				return nil, err
+			}
 		}
 	}
 	if lease.ID != "" && lease.State == model.LeasePending {
@@ -396,6 +455,8 @@ func activeHardEndReached(booking reservation.Booking, lease model.Lease, nowMil
 	return hardEnd > 0 && nowMillis >= hardEnd
 }
 
+// isPodLivePhase reports whether a Pod phase may still hold capacity. An
+// empty phase is treated as live because status may not be populated yet.
 func isPodLivePhase(phase string) bool {
 	switch phase {
 	case "", "Pending", "Running", "Unknown":

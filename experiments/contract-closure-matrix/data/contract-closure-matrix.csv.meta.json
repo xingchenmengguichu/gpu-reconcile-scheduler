@@ -1,0 +1,14 @@
+{
+  "schema": "artifactmeta/v1",
+  "artifact_path": "experiments/contract-closure-matrix/data/contract-closure-matrix.csv",
+  "artifact_sha256": "f05f3b5e504a05072d524ef70b4b4bdf8d40498549c92abf503f2fede3e11634",
+  "source_commit": "21ae56c56bb2e462a002d302319637c96a601fd7",
+  "working_tree_state": "clean",
+  "generated_at": "2026-12-22T01:33:13Z",
+  "command": "go run ./experiments/contract-closure-matrix -out experiments/contract-closure-matrix/data/contract-closure-matrix.csv",
+  "runner": "experiments/contract-closure-matrix",
+  "go_version": "go1.27.5",
+  "goos": "windows",
+  "goarch": "amd64",
+  "cpu": "Intel64 Family 6 Model 186 Stepping 2, GenuineIntel"
+}

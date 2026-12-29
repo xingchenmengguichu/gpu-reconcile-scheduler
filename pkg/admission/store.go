@@ -7,26 +7,37 @@ import (
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 )
 
-// LeaseStore is the admission-facing store contract. The file-backed
-// *lease.Store and an external linearizable backend can both implement it.
+// LeaseStore is the admission-facing store contract. Implementations must make
+// each mutation linearizable and durable before reporting success, run
+// LookupCreate/create callbacks under the same writer critical section as the
+// mutation they validate, and preserve the lease sentinel errors (such as
+// ErrConflict, ErrFenced, ErrStaleRevision, ErrCommitUncertain, and
+// ErrOutcomeUnknown) so handlers and clients can classify failures.
 type LeaseStore interface {
+	// Snapshot returns a consistent journal epoch/revision and lease view.
 	Snapshot() (lease.Snapshot, error)
+	// LookupCreate resolves an idempotent create replay without mutating state
+	// or requiring a card snapshot.
 	LookupCreate(pod model.Pod, placement model.Placement, reserve bool, opts lease.CreateOptions) (model.Lease, bool, error)
+	// AdmitWithOptions and ReserveWithOptions create an active or pending lease
+	// respectively; the boolean reports an idempotent RequestID replay.
 	AdmitWithOptions(pod model.Pod, placement model.Placement, card model.Card, nowMillis int64, opts lease.CreateOptions) (model.Lease, bool, error)
 	ReserveWithOptions(pod model.Pod, placement model.Placement, card model.Card, nowMillis int64, opts lease.CreateOptions) (model.Lease, bool, error)
 	CompleteWithOptions(leaseID string, nowMillis int64, opts lease.TransitionOptions) (model.Lease, bool, error)
 	AbortWithOptions(leaseID string, nowMillis int64, opts lease.TransitionOptions) (model.Lease, bool, error)
 	ActivateWithOptions(leaseID string, nowMillis int64, opts lease.TransitionOptions) (model.Lease, bool, error)
+	// ActivateWithCheck runs check inside the activation writer critical section.
+	ActivateWithCheck(leaseID string, nowMillis int64, opts lease.TransitionOptions, check lease.ActivationCheck) (model.Lease, bool, error)
 	UnreserveWithOptions(leaseID string, nowMillis int64, opts lease.TransitionOptions) (model.Lease, bool, error)
 	MarkActiveWithOptions(leaseID string, nowMillis int64, opts lease.TransitionOptions) (model.Lease, bool, error)
 	BindWithOptions(leaseID string, nowMillis int64, opts lease.BindOptions) (model.Lease, bool, error)
 	Reclaim(nowMillis, idleAfterMillis int64) ([]model.Lease, error)
 	CompactWithOptions(beforeMillis int64, opts lease.CompactOptions) (int, error)
 	SetOperationTimeout(timeout time.Duration) error
-	// SetRequireTerminalEvidence enables strict release-evidence enforcement on
-	// the store before admission serves reclaim/maintenance paths. Enabling is
-	// permanent; a false call cannot downgrade an already strict store.
-	SetRequireTerminalEvidence(require bool)
+	// SetRequireTerminalEvidence toggles strict release-evidence enforcement on
+	// the store before admission serves reclaim/maintenance paths and persists
+	// it when the backend supports durable policy. Errors must abort startup.
+	SetRequireTerminalEvidence(require bool) error
 	CheckWritable() error
 	CheckWritableWithin(timeout time.Duration) error
 	Epoch() uint64

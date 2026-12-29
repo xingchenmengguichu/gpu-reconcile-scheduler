@@ -175,6 +175,8 @@ not machine-checked and no real-cluster/GPU/upstream win is claimed. The
 suggestions in §5 to name "声明-实测对账" and "终态租约" remain aligned; no
 external DOCX or thesis title is changed here, and no assessment score changes.
 
+Current completeness and interrogation: [thesis-completeness-and-interrogation-2026-12.md](thesis-completeness-and-interrogation-2026-12.md).
+
 ## 10. Reproduce
 
 ```bash

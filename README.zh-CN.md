@@ -69,7 +69,9 @@ Pod 等待。占用释放后，同一个 Pod 被接纳。闭环的其余部分�
 `plugins/kube-scheduler/cmd/reservation-controller`）在此基础上补齐 hold 时创建精确
 claim、开始时间创建 Pod 并绑定真实 UID、崩溃后按 allocation ID 接管活跃租约并重放
 已提交窗口、观察 Pod 调度/阶段并超时释放缺失或未调度 Pod、通过删除 Pod 并等待
-unprepare 取消活跃工作、活跃 Pod 对应终态租约 fail-closed、隔离设备阻断复用，
+unprepare 取消活跃工作、活跃 Pod 对应终态租约 fail-closed、Pod/claim 清理删除携带
+已观测非空 UID 的 `DeleteOptions.Preconditions.UID`（空 UID fail-closed，同名替换对象
+不被误删）、reset 故障注入矩阵、隔离设备阻断复用，
 并提供单写者 Helm `reservationController` 组件（显式输入 ConfigMap 或 state-volume
 输入 opt-in、fsGroup/非 root、可选 TLS、`/readyz`、node-get RBAC、`allowedPodImages`、
 NetworkPolicy metrics 端口与条件化预约告警）。`pkg/deviceprovider` 是面向未来
@@ -80,6 +82,10 @@ whole-GPU/MIG CDI 夹具校验；它不是 NVML、NVIDIA DRA 或真实 CDI runti
 预约路径；见 [ADR 0017](docs/adr/0017-allocation-identity-runtime-controller-and-occupancy.md)、
 [ADR 0018](docs/adr/0018-lifecycle-recovery-deploy-hardening-and-provider-prep.md)、
 [ADR 0022](docs/adr/0022-local-ha-provider-profile-and-experiment-closure.md)、
+[ADR 0023](docs/adr/0023-contract-refinement-and-atomic-enforcement.md)、
+[ADR 0024](docs/adr/0024-contract-closure-v5-and-full-chain-evidence.md)、
+[ADR 0025](docs/adr/0025-closure-alignment-activation-clock-reset-identity-and-two-phase-flow.md)、
+[ADR 0026](docs/adr/0026-delete-uid-preconditions-and-reset-fault-matrix.md)、
 [reservation-controller-local.md](evidence/reservation-controller-local.md) 与
 [reservation-runtime-local.md](evidence/reservation-runtime-local.md)。G-106 仍为
 `in-progress`；真实 GPU/MIG、owner 集群 etcd/HA、外部 SMTP、registry 与安全认证
@@ -167,8 +173,8 @@ Kubernetes 的术语沿用常规做法；HTTP 决策服务有两个入口：面�
 | 组件 | 状态 | 说明 |
 |---|---|---|
 | 参考核心与仿真 | stable | 确定性，无需集群 |
-| 核心指标导出器（参考） | beta | 场景与 snapshot 文件两种来源；生产适配器替换它 |
-| 插件核心（与调度器无关） | beta | Filter、Score、Reserve、PreBind、Unreserve、Bind 回调 |
+| 核心指标导出器（参考） | beta | 场景与 snapshot 来源；生产适配器替换它 |
+| 插件核心 | beta | Filter、Score、Reserve、PreBind、Unreserve、Bind 回调 |
 | HTTP 决策服务 | beta | 卡片协议的 filter、prioritize、抢占规划；不 bind |
 | 准入服务 | beta | 单写者 journal 准入 HTTP API（`serve`）：可信快照校验、命名调用方/租户白名单、逐租约所有权、租户范围 `/status`、提交时新鲜度重查、创建与迁移 `request_id` 幂等及压缩墓碑、生命周期/回收/保留、有界操作超时与忙锁 503、有界轮转审计日志、备份/校验/恢复、Prometheus 指标与 Go 客户端/adapter 租约委托。active 路径要求正 max age/新鲜度以及活跃租约终态前的 Pod 消失加设备释放证据，容量只归还一次且活跃租约永不被定时回收。声明新鲜度、激活重校验/窗口、实测 slice 记账与 etcd 模式为冻结历史扩展；不提供 HA |
 | 预约控制器 | beta | 嵌套模块单写者 `reservation-controller`：规划/hold/激活、hold 时创建精确 claim、开始时创建 Pod、崩溃接管与已提交窗口重放、Pod 感知生命周期与经 unprepare 等待的活跃取消、活跃 Pod 对应终态租约 fail-closed、隔离设备阻断复用、用户创建 Pod 引用预分配 claim 绑定、托管 Pod 非 root/只读安全上下文与 `activeDeadlineSeconds`、提醒/outbox SMTP、指标/`/readyz` 与可选认证 submit/cancel 端点；可选 Helm `reservationController` 组件（显式输入或 state-volume opt-in、fsGroup/非 root、可选 TLS、node-get RBAC、`allowedPodImages`、NetworkPolicy metrics 端口、条件化预约告警，以及 opt-in `holdSafePlanning`/`strictHardEnd` 控制器 flag）；可选 Helm `leaseController` 与 one-shot `placementController` 组件渲染控制器 Dockerfile、RBAC/只读安全上下文且默认关闭；仅合成/loopback 与合成 kind 证据（运行 `50708508718`），不声称 HA 或真实集群/GPU |
@@ -218,9 +224,12 @@ Kubernetes 的术语沿用常规做法；HTTP 决策服务有两个入口：面�
 - [仓库结构](docs/architecture/repository-layout.md)
 - [第一性原理](docs/architecture/first-principles.md)
 - [需求追溯](docs/architecture/requirements-traceability.md)
+- [贡献与闭环](docs/architecture/contribution-and-closure.md)
 - [接口](docs/interfaces/README.md)
 - [证据](evidence/README.md)
 - [设计拷问](docs/architecture/design-review.md)
+- [设计与证据总览](docs/architecture/design-implementation-and-evidence.md)
+- [论文完整性与拷问](docs/architecture/thesis-completeness-and-interrogation-2026-12.md)
 - [上游对比](docs/comparisons/upstream.md)
 - [运维](docs/operations/README.md)
 - [可观测性栈](docs/operations/observability.md)

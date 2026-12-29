@@ -22,9 +22,6 @@ var (
 	ErrNoCapacity     = errors.New("reservation: no capacity within the search horizon")
 )
 
-// Request is one queued reservation request. DurationMillis must be positive.
-// Contact is optional user-supplied notification data and is never logged by
-// this package.
 // Toleration is a transport-neutral Pod toleration copied into the workload
 // spec created by the cluster runtime. The controller converts it to the
 // Kubernetes type at the API boundary.
@@ -35,6 +32,9 @@ type Toleration struct {
 	Effect   string `json:"effect,omitempty"`
 }
 
+// Request is one queued reservation request. DurationMillis must be positive.
+// Contact is optional user-supplied notification data and is never logged by
+// this package.
 type Request struct {
 	ID                  string
 	Pod                 model.Pod
@@ -66,10 +66,12 @@ type Commitment struct {
 	MemoryMiB   int64
 }
 
-// Booking is the earliest feasible planned window for a request. State is
-// "planned"; a controller changes it to "held" or "active" after creating a
-// pending/active lease. WaitMillis is the scheduling wait beyond any requested
-// lead time; RequestedLeadMillis and ScheduledWaitMillis are kept separately.
+// Booking is the earliest feasible planned window for a request. StartMillis and
+// EndMillis form the half-open execution window [StartMillis, EndMillis);
+// HoldStartMillis begins the capacity hold. State is "planned"; a controller
+// changes it to "held" or "active" after creating a pending/active lease.
+// WaitMillis is the scheduling wait beyond any requested lead time;
+// RequestedLeadMillis and ScheduledWaitMillis are kept separately.
 type Booking struct {
 	RequestID           string
 	Pod                 model.Pod

@@ -39,6 +39,15 @@ import (
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/topology"
 )
 
+// Options configures optional local flow scenarios. The zero value keeps the
+// default closure scenario and its transcript unchanged.
+type Options struct {
+	// TwoPhaseEviction appends the opt-in local two-phase eviction adapter
+	// scenario. It drives pkg/preempt against the in-memory executor and a
+	// temporary snapshot file; it is not a cluster controller.
+	TwoPhaseEviction bool
+}
+
 // Result is the deterministic transcript of one flow run.
 type Result struct {
 	Lines []string
@@ -170,8 +179,15 @@ func (s *loopbackSMTP) Close() {
 	s.wg.Wait()
 }
 
-// Run executes the local closure scenario.
+// Run executes the default local closure scenario.
 func Run(ctx context.Context) (Result, error) {
+	return RunWithOptions(ctx, Options{})
+}
+
+// RunWithOptions executes the local closure scenario plus any explicitly
+// enabled opt-in scenarios. Default Options produce byte-identical output to
+// Run.
+func RunWithOptions(ctx context.Context, opts Options) (Result, error) {
 	if ctx == nil {
 		ctx = context.Background()
 	}
@@ -758,6 +774,11 @@ func Run(ctx context.Context) (Result, error) {
 	}
 	if smtpSink.Count() < 3 {
 		return Result{}, fmt.Errorf("flow: only %d loopback SMTP notifications delivered", smtpSink.Count())
+	}
+	if opts.TwoPhaseEviction {
+		if err := runTwoPhaseEvictionScenario(dir, add); err != nil {
+			return Result{}, err
+		}
 	}
 	add("flow step=final leases=%d state=ok notifications=%d transport=smtp-loopback", len(finalLeases), smtpSink.Count())
 	add("flow ok")

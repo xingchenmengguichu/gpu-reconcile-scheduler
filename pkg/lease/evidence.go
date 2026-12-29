@@ -19,7 +19,8 @@ var ErrInvalidTerminalEvidence = errors.New("lease: invalid terminal evidence")
 // may become terminal when evidence enforcement is enabled. PodGone means the
 // workload pod is terminated or deleted. DeviceReleased means the device or
 // claim has been unprepared or released. ObservedAtMillis is the non-negative
-// observation time of the evidence.
+// observation time of the evidence; zero passes structural Validate but is
+// rejected when active release evidence is recorded or persisted.
 type TerminalEvidence struct {
 	PodGone          bool  `json:"pod_gone"`
 	DeviceReleased   bool  `json:"device_released"`
