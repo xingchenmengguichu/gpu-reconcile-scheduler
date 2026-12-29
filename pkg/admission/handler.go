@@ -496,7 +496,7 @@ func (h *Handler) Mux() *http.ServeMux {
 	mux.HandleFunc("/admit", h.instrument("admit", h.authorize(h.denyEvidenceObserver(h.rateLimit("admit", h.admit)))))
 	mux.HandleFunc("/reserve", h.instrument("reserve", h.authorize(h.denyEvidenceObserver(h.rateLimit("reserve", h.reserve)))))
 	mux.HandleFunc("/complete", h.instrument("complete", h.authorize(h.rateLimit("complete", h.complete))))
-	mux.HandleFunc("/abort", h.instrument("abort", h.authorize(h.denyEvidenceObserver(h.rateLimit("abort", h.abort)))))
+	mux.HandleFunc("/abort", h.instrument("abort", h.authorize(h.rateLimit("abort", h.abort))))
 	mux.HandleFunc("/activate", h.instrument("activate", h.authorize(h.denyEvidenceObserver(h.rateLimit("activate", h.activate)))))
 	mux.HandleFunc("/unreserve", h.instrument("unreserve", h.authorize(h.denyEvidenceObserver(h.rateLimit("unreserve", h.unreserve)))))
 	mux.HandleFunc("/heartbeat", h.instrument("heartbeat", h.authorize(h.denyEvidenceObserver(h.rateLimit("heartbeat", h.heartbeat)))))
@@ -711,7 +711,8 @@ func (h *Handler) authorize(next http.HandlerFunc) http.HandlerFunc {
 }
 
 // denyEvidenceObserver rejects an evidence_observer credential on every route
-// except /complete so it cannot create, activate, bind, reset, or read leases.
+// except /complete and /abort so it cannot create, activate, bind, reset, or
+// read leases. The terminal routes still require complete evidence.
 func (h *Handler) denyEvidenceObserver(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if identityFrom(r).EvidenceObserver {
@@ -1297,20 +1298,23 @@ func (h *Handler) transition(w http.ResponseWriter, r *http.Request, method stri
 	}
 	hasCompleteEvidence := req.TerminalEvidence != nil && req.TerminalEvidence.Complete()
 	if identity.EvidenceObserver {
-		if method != "complete" {
-			h.recordAudit(AuditEvent{AtMillis: now, Kind: method, Outcome: "error", Method: method, Caller: caller, RequestID: req.RequestID, LeaseID: req.LeaseID, Reason: "evidence_observer callers may only call /complete"})
-			writeError(w, http.StatusForbidden, "evidence_observer callers may only call /complete")
+		if method != "complete" && method != "abort" {
+			h.recordAudit(AuditEvent{AtMillis: now, Kind: method, Outcome: "error", Method: method, Caller: caller, RequestID: req.RequestID, LeaseID: req.LeaseID, Reason: "evidence_observer callers may only call /complete or /abort"})
+			writeError(w, http.StatusForbidden, "evidence_observer callers may only call /complete or /abort")
 			return
 		}
 		if !hasCompleteEvidence {
 			h.recordAudit(AuditEvent{AtMillis: now, Kind: method, Outcome: "error", Method: method, Caller: caller, RequestID: req.RequestID, LeaseID: req.LeaseID, Reason: "evidence observer requires complete terminal evidence"})
-			writeError(w, http.StatusForbidden, "evidence observer callers must supply complete terminal evidence to /complete")
+			writeJSON(w, http.StatusConflict, ErrorResponse{
+				Error: "terminal_evidence_required: evidence observer callers must supply complete terminal evidence",
+				Code:  ErrorCodeTerminalEvidenceRequired,
+			})
 			return
 		}
 	}
 	opts := lease.TransitionOptions{
 		Caller: caller, RequestID: req.RequestID, Kind: method,
-		Admin: identity.Admin || (identity.EvidenceObserver && method == "complete" && hasCompleteEvidence),
+		Admin: identity.Admin || (identity.EvidenceObserver && (method == "complete" || method == "abort") && hasCompleteEvidence),
 	}
 	if method == "activate" {
 		// Resample the clock inside the store writer lock so freshness, window,

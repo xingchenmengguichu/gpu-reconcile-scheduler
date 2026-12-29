@@ -50,6 +50,8 @@ func conformanceLeaseEvidence(leaseID, podUID string, observedAtMillis int64) Te
 		ObservedAtMillis: observedAtMillis,
 		LeaseID:          leaseID,
 		PodUID:           podUID,
+		CardID:           "card-a",
+		Node:             "node-a",
 	}
 }
 
@@ -748,6 +750,51 @@ func TestActiveConformanceEvidenceBinding(t *testing.T) {
 		snapshot := store.Manager().TerminalEvidenceSnapshot()
 		if len(snapshot) != 1 || snapshot[created.ID] != storeEvidence {
 			t.Fatalf("terminal evidence snapshot = %+v, want exactly one record", snapshot)
+		}
+	})
+
+	t.Run("unbound active rejected", func(t *testing.T) {
+		store, _ := conformanceActiveStore(t)
+		if _, err := store.Admit(
+			conformanceLeasePod("pod-unbound", ""),
+			conformanceLeasePlacement(), conformanceLeaseCard(), 1000,
+		); !errors.Is(err, ErrPodUIDRequired) {
+			t.Fatalf("active admit without pod_uid error = %v, want ErrPodUIDRequired", err)
+		}
+		pending, _, err := store.ReserveWithOptions(
+			conformanceLeasePod("pod-unbound-pending", ""),
+			conformanceLeasePlacement(), conformanceLeaseCard(), 1000,
+			CreateOptions{RequestID: "reserve-unbound"},
+		)
+		if err != nil {
+			t.Fatalf("reserve unbound pending: %v", err)
+		}
+		if _, err := store.Activate(pending.ID, 1100); !errors.Is(err, ErrPodUIDRequired) {
+			t.Fatalf("activate without pod_uid error = %v, want ErrPodUIDRequired", err)
+		}
+		current, ok := store.Manager().Get(pending.ID)
+		if !ok || current.State != model.LeasePending || current.ActivationMillis != 0 {
+			t.Fatalf("unbound lease after rejected activation = %+v ok=%v", current, ok)
+		}
+
+		active, err := store.Admit(
+			conformanceLeasePod("pod-identity-required", "pod-uid-identity-required"),
+			conformanceLeasePlacement(), conformanceLeaseCard(), 1200,
+		)
+		if err != nil {
+			t.Fatalf("admit identity-required lease: %v", err)
+		}
+		evidence := conformanceLeaseEvidence(active.ID, active.PodUID, 1500)
+		evidence.PodUID = ""
+		if _, err := store.CompleteWithEvidence(active.ID, 2000, evidence); !errors.Is(err, ErrInvalidTerminalEvidence) {
+			t.Fatalf("active evidence without pod_uid error = %v, want ErrInvalidTerminalEvidence", err)
+		}
+		if _, _, err := store.BindWithOptions(active.ID, 1900, BindOptions{PodUID: "pod-uid-late"}); !errors.Is(err, ErrConflict) {
+			t.Fatalf("late pod_uid bind on active lease error = %v, want ErrConflict", err)
+		}
+		stillActive, ok := store.Manager().Get(active.ID)
+		if !ok || stillActive.State != model.LeaseActive || stillActive.PodUID != active.PodUID {
+			t.Fatalf("active lease after rejected identity changes = %+v ok=%v", stillActive, ok)
 		}
 	})
 }

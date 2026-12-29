@@ -151,18 +151,17 @@ func TestActiveHandlerEvidenceObserverRestrictedToComplete(t *testing.T) {
 		body   any
 	}{
 		{method: http.MethodPost, path: "/admit", body: AdmitRequest{
-			Pod: protocol.Pod{ID: "pod-observer-admit", PodUID: "pod-uid-observer-admit", Slices: 1, MemoryMiB: 1024},
+			Pod:    protocol.Pod{ID: "pod-observer-admit", PodUID: "pod-uid-observer-admit", Slices: 1, MemoryMiB: 1024},
 			CardID: "card-a", Node: "node-a",
 		}},
 		{method: http.MethodPost, path: "/reserve", body: AdmitRequest{
-			Pod: protocol.Pod{ID: "pod-observer-reserve", Slices: 1, MemoryMiB: 1024},
+			Pod:    protocol.Pod{ID: "pod-observer-reserve", Slices: 1, MemoryMiB: 1024},
 			CardID: "card-a", Node: "node-a",
 		}},
 		{method: http.MethodPost, path: "/bind", body: BindRequest{LeaseID: admitted.Lease.ID, PodUID: "pod-uid-late"}},
 		{method: http.MethodPost, path: "/activate", body: LeaseIDRequest{LeaseID: admitted.Lease.ID}},
 		{method: http.MethodPost, path: "/heartbeat", body: LeaseIDRequest{LeaseID: admitted.Lease.ID}},
 		{method: http.MethodPost, path: "/unreserve", body: LeaseIDRequest{LeaseID: admitted.Lease.ID}},
-		{method: http.MethodPost, path: "/abort", body: LeaseIDRequest{LeaseID: admitted.Lease.ID}},
 		{method: http.MethodGet, path: "/status", body: nil},
 	}
 	for _, request := range requests {
@@ -171,11 +170,15 @@ func TestActiveHandlerEvidenceObserverRestrictedToComplete(t *testing.T) {
 			t.Fatalf("observer %s %s = %d %s, want 403", request.method, request.path, rec.Code, rec.Body.String())
 		}
 	}
+	rec = doJSON(t, handler.Mux(), http.MethodPost, "/abort", LeaseIDRequest{LeaseID: admitted.Lease.ID}, "observer-token")
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), ErrorCodeTerminalEvidenceRequired) {
+		t.Fatalf("observer abort without evidence = %d %s, want 409 terminal evidence required", rec.Code, rec.Body.String())
+	}
 	rec = doJSON(t, handler.Mux(), http.MethodPost, "/complete", LeaseIDRequest{
 		LeaseID: admitted.Lease.ID, RequestID: "complete-missing-evidence",
 	}, "observer-token")
-	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "complete terminal evidence") {
-		t.Fatalf("observer complete without evidence = %d %s, want 403", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), ErrorCodeTerminalEvidenceRequired) {
+		t.Fatalf("observer complete without evidence = %d %s, want 409 terminal evidence required", rec.Code, rec.Body.String())
 	}
 	incomplete := activeCompleteEvidence(admitted.Lease.ID, "pod-uid-observer-route", "card-a", "node-a", 1500)
 	incomplete.DeviceReleased = false
@@ -183,8 +186,8 @@ func TestActiveHandlerEvidenceObserverRestrictedToComplete(t *testing.T) {
 		LeaseID: admitted.Lease.ID, RequestID: "complete-incomplete-evidence",
 		TerminalEvidence: &incomplete,
 	}, "observer-token")
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("observer complete with incomplete evidence = %d %s, want 403", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), ErrorCodeTerminalEvidenceRequired) {
+		t.Fatalf("observer complete with incomplete evidence = %d %s, want 409 terminal evidence required", rec.Code, rec.Body.String())
 	}
 	if current, ok := store.Manager().Get(admitted.Lease.ID); !ok || current.State != model.LeaseActive || store.Revision() != revision {
 		t.Fatalf("observer overreach mutated lease=%+v revision=%d want %d", current, store.Revision(), revision)
