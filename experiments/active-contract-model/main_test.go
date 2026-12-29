@@ -16,8 +16,8 @@ import (
 )
 
 const (
-	frozenCSVSHA256     = "23fd7911f9fc634fad6e0ce1784ec33ef913d80d1db69d0209e270fe93d2ee0a"
-	frozenSummarySHA256 = "dbd215e321be2b2d4156c80cd6636ef75caf06c23a36f5c0d488af1fc0044167"
+	frozenCSVSHA256     = "7524d44bf47a05fe3a4cd381c39f6d6c51fbf21f3198c0004e454222cd4a16f8"
+	frozenSummarySHA256 = "5d192c05d8fe2c64057c866bc6526a6f760ed2a4fc81bfeba7816ba40fbf9de3"
 )
 
 var smallTestLimits = searchLimits{
@@ -275,6 +275,7 @@ func TestRequiredMutantCoverage(t *testing.T) {
 		armGateIgnoreFreshness,
 		armGateIgnoreMargin,
 		armGateScoreOverride,
+		armGateDeclaredFallback,
 		armIdentityReinterpretation,
 		armIdentityTerminalResurrect,
 		armEvidenceTimerActive,
@@ -284,6 +285,14 @@ func TestRequiredMutantCoverage(t *testing.T) {
 		armEvidenceUnauthorized,
 		armEvidenceUnboundActive,
 		armEvidenceDoubleReturn,
+		armClosedLoopObserverAnnotationsOnly,
+		armClosedLoopAnnotationConflict,
+		armClosedLoopEvidenceOrdering,
+		armClosedLoopEvidenceFreshness,
+		armClosedLoopStrictPathBypass,
+		armClosedLoopPreemptBypass,
+		armClosedLoopCapacityDoubleReturn,
+		armClosedLoopCapacityEarlyReturn,
 	}
 	registered := make(map[string]bool, len(armSpecs))
 	contracts := 0
@@ -296,11 +305,11 @@ func TestRequiredMutantCoverage(t *testing.T) {
 			mutants++
 		}
 	}
-	if contracts != 3 {
-		t.Fatalf("contract arms = %d, want 3", contracts)
+	if contracts != 4 {
+		t.Fatalf("contract arms = %d, want 4", contracts)
 	}
-	if mutants < 8 {
-		t.Fatalf("mutant arms = %d, want at least 8", mutants)
+	if mutants != 27 {
+		t.Fatalf("mutant arms = %d, want 27", mutants)
 	}
 	for _, arm := range required {
 		if !registered[arm] {
