@@ -44,6 +44,7 @@
 - [`docs/adr/0025-closure-alignment-activation-clock-reset-identity-and-two-phase-flow.md`](adr/0025-closure-alignment-activation-clock-reset-identity-and-two-phase-flow.md)
 - [`docs/adr/0026-delete-uid-preconditions-and-reset-fault-matrix.md`](adr/0026-delete-uid-preconditions-and-reset-fault-matrix.md)
 - [`docs/adr/0027-active-single-node-closed-loop.md`](adr/0027-active-single-node-closed-loop.md)
+- [`docs/adr/0028-closed-loop-evidence-and-recovery.md`](adr/0028-closed-loop-evidence-and-recovery.md)
 - [`docs/adr/README.md`](adr/README.md)
 - [`docs/adr/template.md`](adr/template.md)
 

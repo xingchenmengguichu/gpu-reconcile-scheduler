@@ -21,11 +21,12 @@ func newActiveObserverHandler(t *testing.T, now *int64) (*Handler, *lease.Store)
 	}
 	source := &mutableCardSource{cards: []model.Card{activationCard()}}
 	handler, err := NewActiveHandler(Config{
-		Store:   store,
-		Gate:    reconcile.Gate{MarginMiB: 0, MaxAgeMillis: 1000},
-		Cards:   source,
-		Callers: activeOwnerObserverCallers(),
-		Now:     func() int64 { return *now },
+		Store:                store,
+		Gate:                 reconcile.Gate{MarginMiB: 0, MaxAgeMillis: 1000},
+		Cards:                source,
+		Callers:              activeOwnerObserverCallers(),
+		EvidenceMaxAgeMillis: 1000,
+		Now:                  func() int64 { return *now },
 	})
 	if err != nil {
 		t.Fatalf("NewActiveHandler: %v", err)

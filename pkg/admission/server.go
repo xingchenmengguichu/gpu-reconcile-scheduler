@@ -49,6 +49,9 @@ type ServerOptions struct {
 	// DeviceReleased evidence on /complete and /abort for active leases.
 	// Pending leases keep legacy behavior; default false preserves legacy.
 	RequireTerminalEvidence bool
+	// EvidenceMaxAgeMillis bounds how old device_released_at_millis may be at a
+	// terminal transition. The active contract requires a positive value.
+	EvidenceMaxAgeMillis int64
 	// Ownership optionally enforces the static ownership manifest for new
 	// creates. It is mutually exclusive with AllowRequestCards and validated
 	// before serving.
@@ -115,6 +118,9 @@ func (o ServerOptions) ValidateActive() error {
 	if err := ValidateActiveCallers(o.Callers); err != nil {
 		return err
 	}
+	if o.EvidenceMaxAgeMillis <= 0 {
+		return fmt.Errorf("admission: active contract requires EvidenceMaxAgeMillis > 0")
+	}
 	return nil
 }
 
@@ -154,6 +160,9 @@ func (o ServerOptions) validate() error {
 	}
 	if o.Gate.DeclaredMaxAgeMillis < 0 {
 		return fmt.Errorf("admission: declared max age must be >= 0")
+	}
+	if o.EvidenceMaxAgeMillis < 0 {
+		return fmt.Errorf("admission: evidence max age must be >= 0")
 	}
 	if o.RequireFreshness && o.Gate.MaxAgeMillis <= 0 && !o.AllowNoMaxAge {
 		return fmt.Errorf("admission: RequireFreshness requires max age > 0 unless AllowNoMaxAge is true")
@@ -457,6 +466,7 @@ func serve(ctx context.Context, opts ServerOptions, active bool) error {
 		RequireFreshActivation:  opts.RequireFreshActivation,
 		RequireActivationWindow: opts.RequireActivationWindow,
 		RequireTerminalEvidence: opts.RequireTerminalEvidence,
+		EvidenceMaxAgeMillis:    opts.EvidenceMaxAgeMillis,
 		Ownership:               opts.Ownership,
 		Token:                   opts.Token,
 		Callers:                 opts.Callers,

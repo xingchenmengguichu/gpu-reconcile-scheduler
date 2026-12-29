@@ -29,7 +29,8 @@ func activeGPUPod(name string, slices, memoryMiB int64) *v1.Pod {
 
 func activePluginEvidence(record model.Lease, observedAtMillis int64) lease.TerminalEvidence {
 	return lease.TerminalEvidence{
-		PodGone: true, DeviceReleased: true, ObservedAtMillis: observedAtMillis,
+		PodGone: true, DeviceReleased: true,
+		ObservedAtMillis: observedAtMillis, PodGoneAtMillis: observedAtMillis, DeviceReleasedAtMillis: observedAtMillis,
 		LeaseID: record.ID, PodUID: record.PodUID,
 		CardID: record.Placement.CardID, Node: record.Placement.Node,
 	}
@@ -326,7 +327,8 @@ func TestActiveRemoteAdapterConcurrentReserveSerializesCapacity(t *testing.T) {
 			{Name: "owner", Token: "owner-token"},
 			{Name: "observer", Token: "observer-token", EvidenceObserver: true},
 		},
-		Now: func() int64 { return 1500 },
+		EvidenceMaxAgeMillis: 1000,
+		Now:                  func() int64 { return 1500 },
 	})
 	if err != nil {
 		t.Fatalf("NewActiveHandler: %v", err)

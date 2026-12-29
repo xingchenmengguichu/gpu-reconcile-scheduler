@@ -765,9 +765,11 @@ func (sim *simulation) processCompletionsAndEvidence(tick int) {
 		}
 		if release.observedPodGone && release.observedDeviceReleased {
 			evidence := lease.TerminalEvidence{
-				PodGone:          true,
-				DeviceReleased:   true,
-				ObservedAtMillis: now,
+				PodGone:                true,
+				DeviceReleased:         true,
+				ObservedAtMillis:       now,
+				PodGoneAtMillis:        now,
+				DeviceReleasedAtMillis: now,
 			}
 			ok, err := sim.exec.CompleteWithEvidence(release.leaseID, now, evidence)
 			if err != nil || !ok {

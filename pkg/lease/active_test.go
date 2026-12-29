@@ -30,7 +30,8 @@ func activeTestPodWithUID(id string) model.Pod {
 
 func activeTestEvidence(l model.Lease, observedAtMillis int64) TerminalEvidence {
 	return TerminalEvidence{
-		PodGone: true, DeviceReleased: true, ObservedAtMillis: observedAtMillis,
+		PodGone: true, DeviceReleased: true,
+		ObservedAtMillis: observedAtMillis, PodGoneAtMillis: observedAtMillis, DeviceReleasedAtMillis: observedAtMillis,
 		LeaseID: l.ID, PodUID: l.PodUID, CardID: l.Placement.CardID, Node: l.Placement.Node,
 		DeviceID: l.DeviceID, PartitionID: l.PartitionID, ClaimUID: l.ClaimUID,
 	}
@@ -349,28 +350,32 @@ func TestBoundPendingLeaseIsProtectedAndEvidenceMustMatchIdentity(t *testing.T) 
 		t.Fatalf("bound pending abort without evidence = %v, want ErrTerminalEvidenceRequired", err)
 	}
 	wrongPod := TerminalEvidence{
-		PodGone: true, DeviceReleased: true, ObservedAtMillis: 1500,
+		PodGone: true, DeviceReleased: true,
+		ObservedAtMillis: 1500, PodGoneAtMillis: 1500, DeviceReleasedAtMillis: 1500,
 		LeaseID: bound.ID, PodUID: "pod-uid-wrong", CardID: "card-a", Node: "node-a",
 	}
 	if _, err := store.AbortWithEvidence(bound.ID, 2000, wrongPod); !errors.Is(err, ErrInvalidTerminalEvidence) {
 		t.Fatalf("wrong PodUID evidence error = %v, want ErrInvalidTerminalEvidence", err)
 	}
 	wrongLease := TerminalEvidence{
-		PodGone: true, DeviceReleased: true, ObservedAtMillis: 1500,
+		PodGone: true, DeviceReleased: true,
+		ObservedAtMillis: 1500, PodGoneAtMillis: 1500, DeviceReleasedAtMillis: 1500,
 		LeaseID: "lease-other", PodUID: "pod-uid-bound", CardID: "card-a", Node: "node-a",
 	}
 	if _, err := store.AbortWithEvidence(bound.ID, 2000, wrongLease); !errors.Is(err, ErrInvalidTerminalEvidence) {
 		t.Fatalf("wrong LeaseID evidence error = %v, want ErrInvalidTerminalEvidence", err)
 	}
 	wrongCard := TerminalEvidence{
-		PodGone: true, DeviceReleased: true, ObservedAtMillis: 1500,
+		PodGone: true, DeviceReleased: true,
+		ObservedAtMillis: 1500, PodGoneAtMillis: 1500, DeviceReleasedAtMillis: 1500,
 		LeaseID: bound.ID, PodUID: "pod-uid-bound", CardID: "card-other", Node: "node-a",
 	}
 	if _, err := store.AbortWithEvidence(bound.ID, 2000, wrongCard); !errors.Is(err, ErrInvalidTerminalEvidence) {
 		t.Fatalf("wrong CardID evidence error = %v, want ErrInvalidTerminalEvidence", err)
 	}
 	evidence := TerminalEvidence{
-		PodGone: true, DeviceReleased: true, ObservedAtMillis: 1500,
+		PodGone: true, DeviceReleased: true,
+		ObservedAtMillis: 1500, PodGoneAtMillis: 1500, DeviceReleasedAtMillis: 1500,
 		LeaseID: bound.ID, PodUID: "pod-uid-bound", CardID: "card-a", Node: "node-a",
 	}
 	aborted, err := store.AbortWithEvidence(bound.ID, 2000, evidence)
@@ -405,7 +410,8 @@ func TestBindRecordsPodBoundClockAndRejectsEarlyEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	early := TerminalEvidence{
-		PodGone: true, DeviceReleased: true, ObservedAtMillis: 1150,
+		PodGone: true, DeviceReleased: true,
+		ObservedAtMillis: 1150, PodGoneAtMillis: 1150, DeviceReleasedAtMillis: 1150,
 		LeaseID: bound.ID, PodUID: "pod-uid-clock",
 	}
 	if _, err := store.CompleteWithEvidence(bound.ID, 2000, early); !errors.Is(err, ErrInvalidTerminalEvidence) {
@@ -481,7 +487,8 @@ func TestActiveRestoreKeepsUnboundActiveLeaseAndFailsClosed(t *testing.T) {
 		t.Fatalf("late pod_uid bind on active lease error = %v, want ErrConflict", err)
 	}
 	if _, err := store.CompleteWithEvidence(created.ID, 2000, TerminalEvidence{
-		PodGone: true, DeviceReleased: true, ObservedAtMillis: 1500,
+		PodGone: true, DeviceReleased: true,
+		ObservedAtMillis: 1500, PodGoneAtMillis: 1500, DeviceReleasedAtMillis: 1500,
 		LeaseID: created.ID, PodUID: "late-pod-uid", CardID: "card-a", Node: "node-a",
 	}); !errors.Is(err, ErrInvalidTerminalEvidence) {
 		t.Fatalf("complete unrecoverable active lease error = %v, want ErrInvalidTerminalEvidence", err)
@@ -560,7 +567,8 @@ func TestActiveStrictEvidenceSeparateFromLegacyTerminalEvidencePolicy(t *testing
 		t.Fatalf("legacy strict Admit without pod_uid: %v", err)
 	}
 	if _, err := legacy.CompleteWithEvidence(created.ID, 2000, TerminalEvidence{
-		PodGone: true, DeviceReleased: true, ObservedAtMillis: 1500,
+		PodGone: true, DeviceReleased: true,
+		ObservedAtMillis: 1500, PodGoneAtMillis: 1500, DeviceReleasedAtMillis: 1500,
 	}); err != nil {
 		t.Fatalf("legacy strict CompleteWithEvidence without pod_uid: %v", err)
 	}

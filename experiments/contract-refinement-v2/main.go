@@ -260,7 +260,8 @@ func strictEvidenceObservation(strict bool) string {
 		}
 		_, noEvidenceErr := store.Complete(created.ID, 2000)
 		released, withEvidenceErr := store.CompleteWithEvidence(created.ID, 2000, lease.TerminalEvidence{
-			PodGone: true, DeviceReleased: true, ObservedAtMillis: 1500,
+			PodGone: true, DeviceReleased: true,
+			ObservedAtMillis: 1500, PodGoneAtMillis: 1400, DeviceReleasedAtMillis: 1500,
 		})
 		if errors.Is(noEvidenceErr, lease.ErrTerminalEvidenceRequired) && withEvidenceErr == nil && released.State == model.LeaseReleased {
 			return "rejected_then_released"

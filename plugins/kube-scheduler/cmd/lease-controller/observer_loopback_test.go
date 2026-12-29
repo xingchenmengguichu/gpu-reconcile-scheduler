@@ -49,7 +49,8 @@ func TestObserverLoopbackAdmissionHTTPCapacityReturnedOnce(t *testing.T) {
 			{Name: "owner", Token: "owner-token"},
 			{Name: "observer", Token: "observer-token", EvidenceObserver: true},
 		},
-		Now: func() int64 { return clock },
+		EvidenceMaxAgeMillis: 1000,
+		Now:                  func() int64 { return clock },
 	})
 	if err != nil {
 		t.Fatalf("NewActiveHandler: %v", err)
@@ -83,7 +84,8 @@ func TestObserverLoopbackAdmissionHTTPCapacityReturnedOnce(t *testing.T) {
 
 	clock = 2000
 	evidence := lease.TerminalEvidence{
-		PodGone: true, DeviceReleased: true, ObservedAtMillis: 1800,
+		PodGone: true, DeviceReleased: true,
+		ObservedAtMillis: 2000, PodGoneAtMillis: 2000, DeviceReleasedAtMillis: 2000,
 		LeaseID: leaseID, PodUID: "uid-a", CardID: "card-a", Node: "node-a",
 	}
 	_, err = owner.CompleteWithEvidence(ctx, leaseID, "complete-owner", evidence)
@@ -147,7 +149,7 @@ func TestObserverLoopbackAdmissionHTTPCapacityReturnedOnce(t *testing.T) {
 		t.Fatalf("reserve while release unconfirmed error = %v, want 409", err)
 	}
 
-	releaseSource.SetRelease(leaseID, 1800)
+	releaseSource.SetRelease(leaseID, 2000)
 	unavailableAgent, err := leaseagent.New(leaseagent.Policy{RequireTerminalEvidence: true})
 	if err != nil {
 		t.Fatal(err)
@@ -178,7 +180,8 @@ func TestObserverLoopbackAdmissionHTTPCapacityReturnedOnce(t *testing.T) {
 	stored, ok := store.TerminalEvidenceFor(leaseID)
 	if !ok || stored.ObservedBy != "observer" || stored.LeaseID != leaseID ||
 		stored.PodUID != "uid-a" || stored.CardID != "card-a" || stored.Node != "node-a" ||
-		!stored.PodGone || !stored.DeviceReleased || stored.ObservedAtMillis != 1800 {
+		!stored.PodGone || !stored.DeviceReleased || stored.ObservedAtMillis != 2000 ||
+		stored.PodGoneAtMillis != 2000 || stored.DeviceReleasedAtMillis != 2000 {
 		t.Fatalf("stored terminal evidence = %+v ok=%v", stored, ok)
 	}
 	if completed.LastTransitionRequestID == "" {
@@ -259,7 +262,8 @@ func TestObserverLoopbackAdmissionBoundPendingFallsBackToAbort(t *testing.T) {
 			{Name: "owner", Token: "owner-token"},
 			{Name: "observer", Token: "observer-token", EvidenceObserver: true},
 		},
-		Now: func() int64 { return clock },
+		EvidenceMaxAgeMillis: 1000,
+		Now:                  func() int64 { return clock },
 	})
 	if err != nil {
 		t.Fatalf("NewActiveHandler: %v", err)

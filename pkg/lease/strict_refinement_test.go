@@ -23,14 +23,23 @@ func TestTerminalEvidenceBoundsAgainstLeaseLifetime(t *testing.T) {
 	if _, err := m.ClaimWithEvidence(active.ID, []model.LeaseState{model.LeaseActive}, model.LeaseReleased, 2000, incomplete); !errors.Is(err, ErrTerminalEvidenceRequired) {
 		t.Fatalf("incomplete evidence error = %v, want ErrTerminalEvidenceRequired", err)
 	}
-	for _, observed := range []int64{0, 999, -1} {
+	if _, err := m.ClaimWithEvidence(active.ID, []model.LeaseState{model.LeaseActive}, model.LeaseReleased, 2000, TerminalEvidence{
+		PodGone: true, DeviceReleased: true, ObservedAtMillis: 1500,
+	}); !errors.Is(err, ErrTerminalEvidenceRequired) {
+		t.Fatalf("v1 evidence error = %v, want ErrTerminalEvidenceRequired", err)
+	}
+	for _, observed := range []int64{999, -1} {
 		if _, err := m.ClaimWithEvidence(active.ID, []model.LeaseState{model.LeaseActive}, model.LeaseReleased, 2000, TerminalEvidence{
-			PodGone: true, DeviceReleased: true, ObservedAtMillis: observed,
+			PodGone: true, DeviceReleased: true,
+			ObservedAtMillis: observed, PodGoneAtMillis: observed, DeviceReleasedAtMillis: observed,
 		}); !errors.Is(err, ErrInvalidTerminalEvidence) {
 			t.Fatalf("observed=%d error = %v, want ErrInvalidTerminalEvidence", observed, err)
 		}
 	}
-	valid := TerminalEvidence{PodGone: true, DeviceReleased: true, ObservedAtMillis: 1000}
+	valid := TerminalEvidence{
+		PodGone: true, DeviceReleased: true,
+		ObservedAtMillis: 1000, PodGoneAtMillis: 1000, DeviceReleasedAtMillis: 1000,
+	}
 	released, err := m.ClaimWithEvidence(active.ID, []model.LeaseState{model.LeaseActive}, model.LeaseReleased, 2000, valid)
 	if err != nil || released.State != model.LeaseReleased {
 		t.Fatalf("valid evidence claim = %+v err=%v", released, err)
@@ -65,7 +74,8 @@ func TestStorePersistsTerminalEvidencePolicyAcrossReopen(t *testing.T) {
 		t.Fatalf("reopened strict Complete error = %v, want ErrTerminalEvidenceRequired", err)
 	}
 	if _, err := reopened.CompleteWithEvidence(created.ID, 2000, TerminalEvidence{
-		PodGone: true, DeviceReleased: true, ObservedAtMillis: 1500,
+		PodGone: true, DeviceReleased: true,
+		ObservedAtMillis: 1500, PodGoneAtMillis: 1400, DeviceReleasedAtMillis: 1500,
 	}); err != nil {
 		t.Fatalf("reopened strict complete with evidence: %v", err)
 	}

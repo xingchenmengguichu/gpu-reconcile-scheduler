@@ -42,13 +42,15 @@ func conformanceAdmissionPod(id string) protocol.Pod {
 
 func conformanceAdmissionEvidence(leaseID, podUID string, observedAtMillis int64) lease.TerminalEvidence {
 	return lease.TerminalEvidence{
-		PodGone:          true,
-		DeviceReleased:   true,
-		ObservedAtMillis: observedAtMillis,
-		LeaseID:          leaseID,
-		PodUID:           podUID,
-		CardID:           "card-a",
-		Node:             "node-a",
+		PodGone:                true,
+		DeviceReleased:         true,
+		ObservedAtMillis:       observedAtMillis,
+		PodGoneAtMillis:        observedAtMillis,
+		DeviceReleasedAtMillis: observedAtMillis,
+		LeaseID:                leaseID,
+		PodUID:                 podUID,
+		CardID:                 "card-a",
+		Node:                   "node-a",
 	}
 }
 
@@ -67,7 +69,8 @@ func newConformanceAdmissionHandler(t *testing.T) (*Handler, *lease.Store, *muta
 			{Name: "owner", Token: "owner-token"},
 			{Name: "observer", Token: "observer-token", EvidenceObserver: true},
 		},
-		Now: func() int64 { return conformanceAdmissionNow },
+		EvidenceMaxAgeMillis: 1000,
+		Now:                  func() int64 { return conformanceAdmissionNow },
 	})
 	if err != nil {
 		t.Fatalf("NewActiveHandler: %v", err)
@@ -166,6 +169,24 @@ func TestActiveConformanceAdmissionCompletionPartialEvidence(t *testing.T) {
 			requestID: "complete-partial-none",
 			evidence:  lease.TerminalEvidence{ObservedAtMillis: conformanceAdmissionNow},
 		},
+		{
+			name:      "v1 evidence without v2 timestamps",
+			requestID: "complete-v1-evidence",
+			evidence: lease.TerminalEvidence{
+				PodGone: true, DeviceReleased: true, ObservedAtMillis: conformanceAdmissionNow,
+				LeaseID: active.Lease.ID, PodUID: conformanceAdmissionPod("pod-partial-evidence").PodUID,
+				CardID: "card-a", Node: "node-a",
+			},
+		},
+		{
+			name:      "partial v2 timestamps",
+			requestID: "complete-partial-v2",
+			evidence: lease.TerminalEvidence{
+				PodGone: true, DeviceReleased: true, ObservedAtMillis: conformanceAdmissionNow,
+				PodGoneAtMillis: conformanceAdmissionNow, LeaseID: active.Lease.ID,
+				PodUID: conformanceAdmissionPod("pod-partial-evidence").PodUID, CardID: "card-a", Node: "node-a",
+			},
+		},
 	}
 	for _, testCase := range cases {
 		evidence := testCase.evidence
@@ -247,17 +268,20 @@ func TestActiveConformanceAdmissionCompletionInvalidTimestamp(t *testing.T) {
 	revision := store.Revision()
 
 	cases := []struct {
-		name      string
-		requestID string
-		observed  int64
+		name           string
+		requestID      string
+		podGone        int64
+		deviceReleased int64
 	}{
-		{name: "zero", requestID: "complete-timestamp-zero", observed: 0},
-		{name: "before activation", requestID: "complete-timestamp-before", observed: conformanceAdmissionNow - 1},
-		{name: "future", requestID: "complete-timestamp-future", observed: conformanceAdmissionNow + 1},
+		{name: "before activation", requestID: "complete-timestamp-before", podGone: conformanceAdmissionNow - 1, deviceReleased: conformanceAdmissionNow},
+		{name: "negative pod gone", requestID: "complete-timestamp-negative", podGone: -1, deviceReleased: conformanceAdmissionNow},
+		{name: "device release before pod gone", requestID: "complete-timestamp-order", podGone: conformanceAdmissionNow, deviceReleased: conformanceAdmissionNow - 1},
+		{name: "future device release", requestID: "complete-timestamp-future", podGone: conformanceAdmissionNow, deviceReleased: conformanceAdmissionNow + 1},
 	}
 	for _, testCase := range cases {
 		evidence := valid
-		evidence.ObservedAtMillis = testCase.observed
+		evidence.PodGoneAtMillis = testCase.podGone
+		evidence.DeviceReleasedAtMillis = testCase.deviceReleased
 		rec := doJSON(t, handler.Mux(), http.MethodPost, "/complete", LeaseIDRequest{
 			LeaseID:          active.Lease.ID,
 			RequestID:        testCase.requestID,
@@ -274,6 +298,75 @@ func TestActiveConformanceAdmissionCompletionInvalidTimestamp(t *testing.T) {
 		t.Fatalf("invalid timestamp evidence changed revision to %d, want %d", store.Revision(), revision)
 	}
 	assertConformanceLeaseActive(t, store, active.Lease.ID)
+}
+
+func TestActiveConformanceAdmissionRejectsStaleEvidence(t *testing.T) {
+	now := conformanceAdmissionNow
+	store, err := lease.OpenStore(filepath.Join(t.TempDir(), "leases.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	source := &mutableCardSource{cards: []model.Card{conformanceAdmissionCard()}}
+	handler, err := NewActiveHandler(Config{
+		Store:                store,
+		Gate:                 reconcile.Gate{MarginMiB: 128, MaxAgeMillis: 1000},
+		Cards:                source,
+		Callers:              activeOwnerObserverCallers(),
+		EvidenceMaxAgeMillis: 100,
+		Now:                  func() int64 { return now },
+	})
+	if err != nil {
+		t.Fatalf("NewActiveHandler: %v", err)
+	}
+	pod := conformanceAdmissionPod("pod-stale-evidence")
+	rec := doJSON(t, handler.Mux(), http.MethodPost, "/reserve", AdmitRequest{
+		Pod: pod, CardID: "card-a", Node: "node-a", RequestID: "reserve-stale-evidence",
+	}, "owner-token")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("reserve = %d %s", rec.Code, rec.Body.String())
+	}
+	var reserved LeaseResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &reserved); err != nil {
+		t.Fatal(err)
+	}
+	rec = doJSON(t, handler.Mux(), http.MethodPost, "/activate", LeaseIDRequest{
+		LeaseID: reserved.Lease.ID, RequestID: "activate-stale-evidence",
+	}, "owner-token")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("activate = %d %s", rec.Code, rec.Body.String())
+	}
+	revision := store.Revision()
+	now = conformanceAdmissionNow + 200
+	evidence := lease.TerminalEvidence{
+		PodGone: true, DeviceReleased: true,
+		ObservedAtMillis: conformanceAdmissionNow + 99, PodGoneAtMillis: conformanceAdmissionNow,
+		DeviceReleasedAtMillis: conformanceAdmissionNow + 99,
+		LeaseID:                reserved.Lease.ID, PodUID: pod.PodUID, CardID: "card-a", Node: "node-a",
+	}
+	rec = doJSON(t, handler.Mux(), http.MethodPost, "/complete", LeaseIDRequest{
+		LeaseID: reserved.Lease.ID, RequestID: "complete-stale-evidence", TerminalEvidence: &evidence,
+	}, "observer-token")
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("stale evidence complete = %d %s, want 409", rec.Code, rec.Body.String())
+	}
+	if body := decodeErrorResponse(t, rec.Body.Bytes()); body.Code != ErrorCodeTerminalEvidenceRequired {
+		t.Fatalf("stale evidence code = %q, want %q", body.Code, ErrorCodeTerminalEvidenceRequired)
+	}
+	if store.Revision() != revision {
+		t.Fatalf("stale evidence changed revision to %d, want %d", store.Revision(), revision)
+	}
+	activeCurrent, ok := store.Manager().Get(reserved.Lease.ID)
+	if !ok || activeCurrent.State != model.LeaseActive || activeCurrent.EndMillis != 0 {
+		t.Fatalf("stale evidence mutated lease: %+v ok=%v", activeCurrent, ok)
+	}
+	evidence.DeviceReleasedAtMillis = conformanceAdmissionNow + 100
+	evidence.ObservedAtMillis = evidence.DeviceReleasedAtMillis
+	rec = doJSON(t, handler.Mux(), http.MethodPost, "/complete", LeaseIDRequest{
+		LeaseID: reserved.Lease.ID, RequestID: "complete-fresh-evidence", TerminalEvidence: &evidence,
+	}, "observer-token")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("fresh boundary evidence complete = %d %s", rec.Code, rec.Body.String())
+	}
 }
 
 func TestActiveConformanceAdmissionObserverAuthorization(t *testing.T) {
@@ -357,7 +450,7 @@ func TestActiveConformanceAdmissionTerminalReplay(t *testing.T) {
 	}
 
 	altered := evidence
-	altered.ObservedAtMillis = conformanceAdmissionNow - 1
+	altered.PodGoneAtMillis = conformanceAdmissionNow - 1
 	rec = doJSON(t, handler.Mux(), http.MethodPost, "/complete", LeaseIDRequest{
 		LeaseID: active.Lease.ID, RequestID: "complete-replay", TerminalEvidence: &altered,
 	}, "observer-token")

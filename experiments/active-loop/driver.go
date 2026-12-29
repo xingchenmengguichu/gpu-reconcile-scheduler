@@ -175,12 +175,13 @@ func newTimerOnlyAdmissionEnvironment(clock *fakeClock, source *deterministicCar
 
 func newActiveAdmissionHandler(store *lease.Store, clock *fakeClock, source *deterministicCardSource) (*admission.Handler, error) {
 	handler, err := admission.NewActiveHandler(admission.Config{
-		Store:   store,
-		Gate:    deterministicGate(),
-		Checker: feasibility.Checker{},
-		Cards:   source,
-		Callers: deterministicCallers(),
-		Now:     clock.Now,
+		Store:                store,
+		Gate:                 deterministicGate(),
+		Checker:              feasibility.Checker{},
+		Cards:                source,
+		Callers:              deterministicCallers(),
+		EvidenceMaxAgeMillis: lease.DefaultEvidenceMaxAgeMillis,
+		Now:                  clock.Now,
 	})
 	if err != nil {
 		return nil, fmt.Errorf("create active admission handler: %w", err)
@@ -399,13 +400,15 @@ func requestComplete(mux *http.ServeMux, leaseID, requestID string, evidence *le
 
 func completeEvidence(leaseID, podUID string, observedAtMillis int64) lease.TerminalEvidence {
 	return lease.TerminalEvidence{
-		PodGone:          true,
-		DeviceReleased:   true,
-		ObservedAtMillis: observedAtMillis,
-		LeaseID:          leaseID,
-		PodUID:           podUID,
-		CardID:           cardID,
-		Node:             nodeID,
+		PodGone:                true,
+		DeviceReleased:         true,
+		ObservedAtMillis:       observedAtMillis,
+		PodGoneAtMillis:        observedAtMillis,
+		DeviceReleasedAtMillis: observedAtMillis,
+		LeaseID:                leaseID,
+		PodUID:                 podUID,
+		CardID:                 cardID,
+		Node:                   nodeID,
 	}
 }
 
@@ -450,18 +453,21 @@ func (observer *syntheticObserver) Evidence(leaseID, podUID string) (lease.Termi
 	if !observer.podState.Gone() || !observer.deviceSource.Released() {
 		return lease.TerminalEvidence{}, false
 	}
-	observedAtMillis := observer.podState.observedAtMillis
-	if observer.deviceSource.observedAtMillis > observedAtMillis {
-		observedAtMillis = observer.deviceSource.observedAtMillis
+	podGoneAtMillis := observer.podState.observedAtMillis
+	deviceReleasedAtMillis := observer.deviceSource.observedAtMillis
+	if deviceReleasedAtMillis < podGoneAtMillis {
+		deviceReleasedAtMillis = podGoneAtMillis
 	}
 	return lease.TerminalEvidence{
-		PodGone:          true,
-		DeviceReleased:   true,
-		ObservedAtMillis: observedAtMillis,
-		LeaseID:          leaseID,
-		PodUID:           podUID,
-		CardID:           cardID,
-		Node:             nodeID,
+		PodGone:                true,
+		DeviceReleased:         true,
+		ObservedAtMillis:       deviceReleasedAtMillis,
+		PodGoneAtMillis:        podGoneAtMillis,
+		DeviceReleasedAtMillis: deviceReleasedAtMillis,
+		LeaseID:                leaseID,
+		PodUID:                 podUID,
+		CardID:                 cardID,
+		Node:                   nodeID,
 	}, true
 }
 

@@ -31,6 +31,7 @@ func runServe(args []string, stderr io.Writer) int {
 	deviceMapFile := fs.String("device-map", "", "optional strict DRA device mapping file supplying exact device/partition bindings for device_id requests")
 	margin := fs.Int64("margin-mib", 512, "reconciliation margin in MiB")
 	maxAge := fs.Duration("max-age", 10*time.Second, "maximum telemetry sample age; must be > 0 on the active path")
+	evidenceMaxAge := fs.Duration("evidence-max-age", 30*time.Second, "maximum age of device-release evidence at a terminal transition; must be > 0 on the active path")
 	declaredMaxAgeMillis := fs.Int64("declared-max-age-millis", 0, "maximum declared-channel sample age in milliseconds; zero disables")
 	requireFreshness := fs.Bool("require-freshness", true, "freshness is required on the active path; retained for compatibility")
 	allowNoMaxAge := fs.Bool("allow-no-max-age", false, "retired: not accepted on the active path")
@@ -123,6 +124,14 @@ func runServe(args []string, stderr io.Writer) int {
 	}
 	if *maxAge <= 0 {
 		fmt.Fprintln(stderr, "serve: -max-age must be > 0 on the active path")
+		return 2
+	}
+	if *evidenceMaxAge <= 0 {
+		fmt.Fprintln(stderr, "serve: -evidence-max-age must be > 0 on the active path")
+		return 2
+	}
+	if evidenceMaxAge.Milliseconds() == 0 {
+		fmt.Fprintln(stderr, "serve: -evidence-max-age must be at least 1ms")
 		return 2
 	}
 	if *allowNoMaxAge {
@@ -294,6 +303,7 @@ func runServe(args []string, stderr io.Writer) int {
 		RequireFreshActivation:  *requireFreshActivation,
 		RequireActivationWindow: *requireActivationWindow,
 		RequireTerminalEvidence: *requireTerminalEvidence,
+		EvidenceMaxAgeMillis:    evidenceMaxAge.Milliseconds(),
 		Ownership:               ownership,
 		Token:                   *authToken,
 		Callers:                 callers,

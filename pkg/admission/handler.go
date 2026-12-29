@@ -83,6 +83,10 @@ type Config struct {
 	// Pending leases keep legacy behavior and default false preserves legacy
 	// active completion/abort behavior.
 	RequireTerminalEvidence bool
+	// EvidenceMaxAgeMillis bounds how old device_released_at_millis may be at a
+	// terminal transition. Active handlers require a positive value; zero
+	// disables the age check only on the legacy handler.
+	EvidenceMaxAgeMillis int64
 	// Cards is the authoritative card source for admission decisions. It is
 	// required unless AllowRequestCards is explicitly enabled for trusted
 	// development callers.
@@ -151,6 +155,7 @@ type Handler struct {
 	requireFreshActivation  bool
 	requireActivationWindow bool
 	requireTerminalEvidence bool
+	evidenceMaxAgeMillis    int64
 	active                  bool
 	token                   string
 	callers                 []Caller
@@ -354,6 +359,9 @@ func ValidateActiveConfig(cfg Config) error {
 	if err := ValidateActiveCallers(cfg.Callers); err != nil {
 		return err
 	}
+	if cfg.EvidenceMaxAgeMillis <= 0 {
+		return fmt.Errorf("admission: active contract requires EvidenceMaxAgeMillis > 0")
+	}
 	return nil
 }
 
@@ -414,6 +422,9 @@ func newHandler(cfg Config) (*Handler, error) {
 	if cfg.Gate.DeclaredMaxAgeMillis < 0 {
 		return nil, fmt.Errorf("admission: declared max age must be >= 0")
 	}
+	if cfg.EvidenceMaxAgeMillis < 0 {
+		return nil, fmt.Errorf("admission: evidence max age must be >= 0")
+	}
 	if cfg.Gate.Disabled && (cfg.RequireFreshness || cfg.RequireFreshActivation || cfg.RequireActivationWindow || cfg.Gate.RequireSliceAccounting) {
 		return nil, fmt.Errorf("admission: Gate.Disabled cannot be combined with RequireFreshness, RequireFreshActivation, RequireActivationWindow, or RequireSliceAccounting")
 	}
@@ -451,6 +462,13 @@ func newHandler(cfg Config) (*Handler, error) {
 	if cfg.Now == nil {
 		cfg.Now = func() int64 { return time.Now().UnixMilli() }
 	}
+	if cfg.EvidenceMaxAgeMillis > 0 {
+		if configurer, ok := cfg.Store.(interface{ SetEvidenceMaxAgeMillis(int64) error }); ok {
+			if err := configurer.SetEvidenceMaxAgeMillis(cfg.EvidenceMaxAgeMillis); err != nil {
+				return nil, fmt.Errorf("admission: evidence max age: %w", err)
+			}
+		}
+	}
 	registry := cfg.Registry
 	if registry == nil {
 		registry = metrics.New()
@@ -475,6 +493,7 @@ func newHandler(cfg Config) (*Handler, error) {
 		requireFreshActivation:  cfg.RequireFreshActivation,
 		requireActivationWindow: cfg.RequireActivationWindow,
 		requireTerminalEvidence: cfg.RequireTerminalEvidence,
+		evidenceMaxAgeMillis:    cfg.EvidenceMaxAgeMillis,
 		active:                  false,
 		token:                   cfg.Token,
 		callers:                 append([]Caller(nil), cfg.Callers...),
@@ -1366,6 +1385,9 @@ func (h *Handler) transition(w http.ResponseWriter, r *http.Request, method stri
 	}
 	if h.requireTerminalEvidence && (method == "complete" || method == "abort") {
 		opts.RequireEvidence = true
+	}
+	if h.evidenceMaxAgeMillis > 0 && (method == "complete" || method == "abort") {
+		opts.EvidenceMaxAgeMillis = h.evidenceMaxAgeMillis
 	}
 	var activationCheck lease.ActivationCheckAt
 	if method == "activate" && h.requireFreshActivation {

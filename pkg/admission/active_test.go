@@ -28,7 +28,8 @@ func activeOwnerObserverCallers() []Caller {
 
 func activeCompleteEvidence(leaseID, podUID, cardID, node string, observedAtMillis int64) lease.TerminalEvidence {
 	return lease.TerminalEvidence{
-		PodGone: true, DeviceReleased: true, ObservedAtMillis: observedAtMillis,
+		PodGone: true, DeviceReleased: true,
+		ObservedAtMillis: observedAtMillis, PodGoneAtMillis: observedAtMillis, DeviceReleasedAtMillis: observedAtMillis,
 		LeaseID: leaseID, PodUID: podUID, CardID: cardID, Node: node,
 	}
 }
@@ -40,11 +41,12 @@ func TestActiveHandlerRejectsUnsafeLegacyOptions(t *testing.T) {
 	}
 	source := &mutableCardSource{cards: []model.Card{activationCard()}}
 	base := Config{
-		Store:   store,
-		Gate:    reconcile.Gate{MarginMiB: 0, MaxAgeMillis: 1000},
-		Cards:   source,
-		Callers: activeOwnerObserverCallers(),
-		Now:     func() int64 { return 1500 },
+		Store:                store,
+		Gate:                 reconcile.Gate{MarginMiB: 0, MaxAgeMillis: 1000},
+		Cards:                source,
+		Callers:              activeOwnerObserverCallers(),
+		EvidenceMaxAgeMillis: 1000,
+		Now:                  func() int64 { return 1500 },
 	}
 	cases := []struct {
 		name   string
@@ -53,6 +55,8 @@ func TestActiveHandlerRejectsUnsafeLegacyOptions(t *testing.T) {
 	}{
 		{name: "zero max age", mutate: func(c *Config) { c.Gate.MaxAgeMillis = 0 }, want: "MaxAgeMillis"},
 		{name: "negative max age", mutate: func(c *Config) { c.Gate.MaxAgeMillis = -1 }, want: "MaxAgeMillis"},
+		{name: "zero evidence max age", mutate: func(c *Config) { c.EvidenceMaxAgeMillis = 0 }, want: "EvidenceMaxAgeMillis"},
+		{name: "negative evidence max age", mutate: func(c *Config) { c.EvidenceMaxAgeMillis = -1 }, want: "EvidenceMaxAgeMillis"},
 		{name: "allow no max age", mutate: func(c *Config) { c.AllowNoMaxAge = true }, want: "AllowNoMaxAge"},
 		{name: "request supplied cards", mutate: func(c *Config) { c.AllowRequestCards = true }, want: "request-supplied cards"},
 		{name: "disabled gate", mutate: func(c *Config) { c.Gate.Disabled = true }, want: "disabled"},
@@ -83,11 +87,12 @@ func TestActiveHandlerEnforcesFreshActivationAndTerminalEvidence(t *testing.T) {
 	}
 	source := &mutableCardSource{cards: []model.Card{activationCard()}}
 	handler, err := NewActiveHandler(Config{
-		Store:   store,
-		Gate:    reconcile.Gate{MarginMiB: 0, MaxAgeMillis: 1000},
-		Cards:   source,
-		Callers: activeOwnerObserverCallers(),
-		Now:     func() int64 { return now },
+		Store:                store,
+		Gate:                 reconcile.Gate{MarginMiB: 0, MaxAgeMillis: 1000},
+		Cards:                source,
+		Callers:              activeOwnerObserverCallers(),
+		EvidenceMaxAgeMillis: 1000,
+		Now:                  func() int64 { return now },
 	})
 	if err != nil {
 		t.Fatalf("NewActiveHandler: %v", err)
@@ -197,12 +202,13 @@ func TestActiveServerRejectsLegacyOptions(t *testing.T) {
 	}
 	source := &mutableCardSource{cards: []model.Card{activationCard()}}
 	base := ServerOptions{
-		Addr:     "127.0.0.1:0",
-		Store:    store,
-		Gate:     reconcile.Gate{MarginMiB: 0, MaxAgeMillis: 1000},
-		Cards:    source,
-		Callers:  activeOwnerObserverCallers(),
-		Interval: time.Hour,
+		Addr:                 "127.0.0.1:0",
+		Store:                store,
+		Gate:                 reconcile.Gate{MarginMiB: 0, MaxAgeMillis: 1000},
+		Cards:                source,
+		Callers:              activeOwnerObserverCallers(),
+		EvidenceMaxAgeMillis: 1000,
+		Interval:             time.Hour,
 	}
 	cases := []struct {
 		name   string
@@ -211,6 +217,8 @@ func TestActiveServerRejectsLegacyOptions(t *testing.T) {
 	}{
 		{name: "zero max age", mutate: func(o *ServerOptions) { o.Gate.MaxAgeMillis = 0 }, want: "MaxAgeMillis"},
 		{name: "negative max age", mutate: func(o *ServerOptions) { o.Gate.MaxAgeMillis = -1 }, want: "MaxAgeMillis"},
+		{name: "zero evidence max age", mutate: func(o *ServerOptions) { o.EvidenceMaxAgeMillis = 0 }, want: "EvidenceMaxAgeMillis"},
+		{name: "negative evidence max age", mutate: func(o *ServerOptions) { o.EvidenceMaxAgeMillis = -1 }, want: "EvidenceMaxAgeMillis"},
 		{name: "allow no max age", mutate: func(o *ServerOptions) { o.AllowNoMaxAge = true }, want: "AllowNoMaxAge"},
 		{name: "request supplied cards", mutate: func(o *ServerOptions) { o.AllowRequestCards = true }, want: "request-supplied cards"},
 		{name: "disabled gate", mutate: func(o *ServerOptions) { o.Gate.Disabled = true }, want: "disabled"},
@@ -254,14 +262,15 @@ func TestRunActiveKeepsActiveLeaseAndReclaimsPending(t *testing.T) {
 	done := make(chan error, 1)
 	go func() {
 		done <- RunActive(ctx, ServerOptions{
-			Addr:            "127.0.0.1:0",
-			Store:           store,
-			Gate:            reconcile.Gate{MarginMiB: 0, MaxAgeMillis: 1000},
-			Cards:           source,
-			Callers:         activeOwnerObserverCallers(),
-			IdleAfterMillis: 1000,
-			Interval:        time.Hour,
-			Now:             func() int64 { return 100_000 },
+			Addr:                 "127.0.0.1:0",
+			Store:                store,
+			Gate:                 reconcile.Gate{MarginMiB: 0, MaxAgeMillis: 1000},
+			Cards:                source,
+			Callers:              activeOwnerObserverCallers(),
+			EvidenceMaxAgeMillis: 1000,
+			IdleAfterMillis:      1000,
+			Interval:             time.Hour,
+			Now:                  func() int64 { return 100_000 },
 		})
 	}()
 	time.Sleep(100 * time.Millisecond)
@@ -302,11 +311,12 @@ func TestActiveHandlerConcurrentReserveAndAdmitSerializeCapacity(t *testing.T) {
 			}
 			source := &mutableCardSource{cards: []model.Card{activationCard()}}
 			handler, err := NewActiveHandler(Config{
-				Store:   store,
-				Gate:    reconcile.Gate{MarginMiB: 0, MaxAgeMillis: 1000},
-				Cards:   source,
-				Callers: activeOwnerObserverCallers(),
-				Now:     func() int64 { return 1500 },
+				Store:                store,
+				Gate:                 reconcile.Gate{MarginMiB: 0, MaxAgeMillis: 1000},
+				Cards:                source,
+				Callers:              activeOwnerObserverCallers(),
+				EvidenceMaxAgeMillis: 1000,
+				Now:                  func() int64 { return 1500 },
 			})
 			if err != nil {
 				t.Fatalf("NewActiveHandler: %v", err)

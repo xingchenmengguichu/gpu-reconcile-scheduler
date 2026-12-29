@@ -90,11 +90,14 @@ func TestManagerEvidenceEnforcementAndDefaultParity(t *testing.T) {
 	}
 	if _, err := manager.ClaimWithEvidence(active.ID,
 		[]model.LeaseState{model.LeaseActive}, model.LeaseReleased, 300,
-		TerminalEvidence{PodGone: true, DeviceReleased: true, ObservedAtMillis: -5},
+		TerminalEvidence{PodGone: true, DeviceReleased: true, ObservedAtMillis: -5, PodGoneAtMillis: 250, DeviceReleasedAtMillis: 300},
 	); !errors.Is(err, ErrInvalidTerminalEvidence) {
 		t.Fatalf("negative evidence timestamp error = %v, want ErrInvalidTerminalEvidence", err)
 	}
-	evidence := TerminalEvidence{PodGone: true, DeviceReleased: true, ObservedAtMillis: 300}
+	evidence := TerminalEvidence{
+		PodGone: true, DeviceReleased: true,
+		ObservedAtMillis: 300, PodGoneAtMillis: 250, DeviceReleasedAtMillis: 300,
+	}
 	completed, err := manager.ClaimWithEvidence(active.ID,
 		[]model.LeaseState{model.LeaseActive}, model.LeaseReleased, 300, evidence,
 	)
@@ -140,10 +143,14 @@ func TestStoreEvidencePersistenceReplayAndReopen(t *testing.T) {
 	if _, err := store.CompleteWithEvidence(created.ID, 2000, TerminalEvidence{}); !errors.Is(err, ErrTerminalEvidenceRequired) {
 		t.Fatalf("missing evidence error = %v, want ErrTerminalEvidenceRequired", err)
 	}
-	if _, err := store.CompleteWithEvidence(created.ID, 2000, TerminalEvidence{PodGone: true, DeviceReleased: true, ObservedAtMillis: -1}); !errors.Is(err, ErrInvalidTerminalEvidence) {
+	if _, err := store.CompleteWithEvidence(created.ID, 2000, TerminalEvidence{
+		PodGone: true, DeviceReleased: true, ObservedAtMillis: -1, PodGoneAtMillis: 1900, DeviceReleasedAtMillis: 1900,
+	}); !errors.Is(err, ErrInvalidTerminalEvidence) {
 		t.Fatalf("negative timestamp error = %v, want ErrInvalidTerminalEvidence", err)
 	}
-	if _, err := store.CompleteWithEvidence(created.ID, 2000, TerminalEvidence{PodGone: true, DeviceReleased: true, ObservedAtMillis: 2001}); !errors.Is(err, ErrInvalidTerminalEvidence) {
+	if _, err := store.CompleteWithEvidence(created.ID, 2000, TerminalEvidence{
+		PodGone: true, DeviceReleased: true, ObservedAtMillis: 1900, PodGoneAtMillis: 1900, DeviceReleasedAtMillis: 2001,
+	}); !errors.Is(err, ErrInvalidTerminalEvidence) {
 		t.Fatalf("future timestamp error = %v, want ErrInvalidTerminalEvidence", err)
 	}
 	if _, _, err := store.CompleteWithOptions(created.ID, 2000, TransitionOptions{
@@ -162,7 +169,10 @@ func TestStoreEvidencePersistenceReplayAndReopen(t *testing.T) {
 		t.Fatal("rejected transition stored evidence")
 	}
 
-	evidence := TerminalEvidence{PodGone: true, DeviceReleased: true, ObservedAtMillis: 1900}
+	evidence := TerminalEvidence{
+		PodGone: true, DeviceReleased: true,
+		ObservedAtMillis: 1900, PodGoneAtMillis: 1800, DeviceReleasedAtMillis: 1900,
+	}
 	completed, replayed, err := store.CompleteWithOptions(created.ID, 2000, TransitionOptions{
 		RequestID: "complete-1", RequireEvidence: true, Evidence: &evidence,
 	})
@@ -180,7 +190,10 @@ func TestStoreEvidencePersistenceReplayAndReopen(t *testing.T) {
 	if err != nil || !replayed || again.EndMillis != 2000 || store.Revision() != revision {
 		t.Fatalf("replay = %+v replayed=%v rev=%d err=%v", again, replayed, store.Revision(), err)
 	}
-	invalid := TerminalEvidence{PodGone: true, DeviceReleased: true, ObservedAtMillis: -1}
+	invalid := TerminalEvidence{
+		PodGone: true, DeviceReleased: true,
+		ObservedAtMillis: -1, PodGoneAtMillis: 1800, DeviceReleasedAtMillis: 1900,
+	}
 	if _, _, err := store.CompleteWithOptions(created.ID, 2200, TransitionOptions{
 		RequestID: "complete-1", RequireEvidence: true, Evidence: &invalid,
 	}); !errors.Is(err, ErrInvalidTerminalEvidence) {
@@ -268,7 +281,8 @@ func TestStoreStrictModeReclaimPendingAndExactDeviceLease(t *testing.T) {
 		t.Fatalf("strict reclaim changed active exact-device lease: %+v", stillActive)
 	}
 	evidence := TerminalEvidence{
-		PodGone: true, DeviceReleased: true, ObservedAtMillis: 2500,
+		PodGone: true, DeviceReleased: true,
+		ObservedAtMillis: 2500, PodGoneAtMillis: 2400, DeviceReleasedAtMillis: 2500,
 		LeaseID: exact.ID, PodUID: "pod-uid-1", CardID: "card-a", Node: "node-a",
 		DeviceID: "node-a/gpu-0", PartitionID: "part-0", ClaimUID: "claim-uid-1",
 	}
@@ -294,7 +308,8 @@ func TestStoreStrictModeReclaimPendingAndExactDeviceLease(t *testing.T) {
 		t.Fatal(err)
 	}
 	pendingEvidence := TerminalEvidence{
-		PodGone: true, DeviceReleased: true, ObservedAtMillis: 200_050,
+		PodGone: true, DeviceReleased: true,
+		ObservedAtMillis: 200_050, PodGoneAtMillis: 200_025, DeviceReleasedAtMillis: 200_050,
 		LeaseID: secondPending.ID, DeviceID: "node-a/gpu-1",
 	}
 	abortedPending, err := store.AbortWithEvidence(secondPending.ID, 200_100, pendingEvidence)
@@ -331,7 +346,8 @@ func TestStoreRejectsInvalidPersistedEvidence(t *testing.T) {
 		t.Fatal(err)
 	}
 	if _, err := store.CompleteWithEvidence(lease1.ID, 2000, TerminalEvidence{
-		PodGone: true, DeviceReleased: true, ObservedAtMillis: 1900,
+		PodGone: true, DeviceReleased: true,
+		ObservedAtMillis: 1900, PodGoneAtMillis: 1800, DeviceReleasedAtMillis: 1900,
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -392,6 +408,191 @@ func TestStoreRejectsInvalidPersistedEvidence(t *testing.T) {
 	}
 }
 
+func TestStoreRejectsMissingPartialV1AndStaleEvidence(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "leases.json")
+	store, err := OpenActiveStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.SetEvidenceMaxAgeMillis(1000); err != nil {
+		t.Fatal(err)
+	}
+	card := model.Card{ID: "card-a", Node: "node-a", SliceCount: 4, MemoryMiB: 4096}
+	placement := model.Placement{Node: "node-a", CardID: "card-a"}
+	pod := model.Pod{ID: "pod-v2", PodUID: "pod-uid-v2", Slices: 1, MemoryMiB: 1024}
+	created, err := store.Admit(pod, placement, card, 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := TerminalEvidence{
+		PodGone: true, DeviceReleased: true,
+		LeaseID: created.ID, PodUID: pod.PodUID, CardID: "card-a", Node: "node-a",
+	}
+	revision := store.Revision()
+	cases := []struct {
+		name     string
+		now      int64
+		evidence TerminalEvidence
+	}{
+		{
+			name:     "missing payload",
+			now:      2000,
+			evidence: TerminalEvidence{},
+		},
+		{
+			name: "partial v2 pod gone",
+			now:  2000,
+			evidence: func() TerminalEvidence {
+				evidence := base
+				evidence.ObservedAtMillis = 1500
+				evidence.PodGoneAtMillis = 1500
+				return evidence
+			}(),
+		},
+		{
+			name: "partial v2 device released",
+			now:  2000,
+			evidence: func() TerminalEvidence {
+				evidence := base
+				evidence.ObservedAtMillis = 1500
+				evidence.DeviceReleasedAtMillis = 1500
+				return evidence
+			}(),
+		},
+		{
+			name: "v1 evidence",
+			now:  2000,
+			evidence: func() TerminalEvidence {
+				evidence := base
+				evidence.ObservedAtMillis = 1500
+				return evidence
+			}(),
+		},
+		{
+			name: "stale device release",
+			now:  2001,
+			evidence: func() TerminalEvidence {
+				evidence := base
+				evidence.ObservedAtMillis = 1000
+				evidence.PodGoneAtMillis = 1000
+				evidence.DeviceReleasedAtMillis = 1000
+				return evidence
+			}(),
+		},
+		{
+			name: "device release before pod gone",
+			now:  2000,
+			evidence: func() TerminalEvidence {
+				evidence := base
+				evidence.ObservedAtMillis = 1500
+				evidence.PodGoneAtMillis = 1600
+				evidence.DeviceReleasedAtMillis = 1500
+				return evidence
+			}(),
+		},
+	}
+	for _, testCase := range cases {
+		t.Run(testCase.name, func(t *testing.T) {
+			evidence := testCase.evidence
+			if _, err := store.CompleteWithEvidence(created.ID, testCase.now, evidence); !errors.Is(err, ErrTerminalEvidenceRequired) && !errors.Is(err, ErrInvalidTerminalEvidence) {
+				t.Fatalf("complete error = %v, want required or invalid evidence", err)
+			}
+		})
+	}
+	if store.Revision() != revision {
+		t.Fatalf("rejected evidence changed revision to %d, want %d", store.Revision(), revision)
+	}
+	current, ok := store.Manager().Get(created.ID)
+	if !ok || current.State != model.LeaseActive || current.EndMillis != 0 {
+		t.Fatalf("rejected evidence mutated lease: %+v ok=%v", current, ok)
+	}
+	if _, ok := store.TerminalEvidenceFor(created.ID); ok {
+		t.Fatal("rejected evidence was stored")
+	}
+
+	normalized := base
+	normalized.PodGoneAtMillis = 1400
+	normalized.DeviceReleasedAtMillis = 1600
+	released, err := store.CompleteWithEvidence(created.ID, 2000, normalized)
+	if err != nil || released.State != model.LeaseReleased {
+		t.Fatalf("valid v2 completion = %+v err=%v", released, err)
+	}
+	stored, ok := store.TerminalEvidenceFor(created.ID)
+	if !ok || stored.ObservedAtMillis != 1600 || stored.PodGoneAtMillis != 1400 || stored.DeviceReleasedAtMillis != 1600 {
+		t.Fatalf("stored evidence = %+v ok=%v, want observed_at set to device release", stored, ok)
+	}
+}
+
+func TestLegacyJournalTerminalEvidenceRemainsReadable(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "legacy.json")
+	legacyLease := model.Lease{
+		ID: "lease-1", PodID: "pod-legacy", PodUID: "pod-uid-legacy",
+		Placement: model.Placement{Node: "node-a", CardID: "card-a"},
+		State:     model.LeaseReleased, StartMillis: 1000, PodBoundMillis: 1000,
+		ActivationMillis: 1000, LastActiveMillis: 1000, EndMillis: 2000,
+		Slices: 1, MemoryMiB: 1024,
+	}
+	legacyEvidence := TerminalEvidence{
+		PodGone: true, DeviceReleased: true, ObservedAtMillis: 1500,
+		LeaseID: legacyLease.ID, PodUID: legacyLease.PodUID, CardID: "card-a", Node: "node-a",
+	}
+	file := journalFile{
+		Version: journalVersion, Revision: 1, NextSeq: 1,
+		Leases: []model.Lease{legacyLease},
+		TerminalEvidence: map[string]TerminalEvidence{
+			legacyLease.ID: legacyEvidence,
+		},
+		RequireTerminalEvidence: true, ActivePolicy: true,
+	}
+	data, err := json.Marshal(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := OpenActiveStore(path)
+	if err != nil {
+		t.Fatalf("OpenActiveStore legacy journal: %v", err)
+	}
+	restored, ok := store.TerminalEvidenceFor(legacyLease.ID)
+	if !ok || restored != legacyEvidence {
+		t.Fatalf("restored legacy evidence = %+v ok=%v, want %+v", restored, ok, legacyEvidence)
+	}
+
+	activePod := model.Pod{ID: "pod-new", PodUID: "pod-uid-new", Slices: 1, MemoryMiB: 1024}
+	created, err := store.Admit(activePod, legacyLease.Placement, model.Card{ID: "card-a", Node: "node-a", SliceCount: 4, MemoryMiB: 4096}, 3000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.CompleteWithEvidence(created.ID, 4000, TerminalEvidence{
+		PodGone: true, DeviceReleased: true, ObservedAtMillis: 3500,
+		LeaseID: created.ID, PodUID: activePod.PodUID, CardID: "card-a", Node: "node-a",
+	}); !errors.Is(err, ErrTerminalEvidenceRequired) {
+		t.Fatalf("v1 evidence for new transition error = %v, want ErrTerminalEvidenceRequired", err)
+	}
+	if _, err := store.CompleteWithEvidence(created.ID, 4000, TerminalEvidence{
+		PodGone: true, DeviceReleased: true,
+		ObservedAtMillis: 3500, PodGoneAtMillis: 3200, DeviceReleasedAtMillis: 3500,
+		LeaseID: created.ID, PodUID: activePod.PodUID, CardID: "card-a", Node: "node-a",
+	}); err != nil {
+		t.Fatalf("v2 evidence for new transition: %v", err)
+	}
+
+	if err := (&Journal{Path: path}).Save(store.Manager().Snapshot()); err != nil {
+		t.Fatalf("journal save with legacy terminal evidence: %v", err)
+	}
+	reopened, err := OpenActiveStore(path)
+	if err != nil {
+		t.Fatalf("reopen legacy journal: %v", err)
+	}
+	restored, ok = reopened.TerminalEvidenceFor(legacyLease.ID)
+	if !ok || restored != legacyEvidence {
+		t.Fatalf("reopened legacy evidence = %+v ok=%v, want %+v", restored, ok, legacyEvidence)
+	}
+}
+
 func TestJournalSavePreservesEvidenceForTerminalLease(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "leases.json")
 	store, err := OpenStore(path)
@@ -404,7 +605,10 @@ func TestJournalSavePreservesEvidenceForTerminalLease(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	evidence := TerminalEvidence{PodGone: true, DeviceReleased: true, ObservedAtMillis: 1500}
+	evidence := TerminalEvidence{
+		PodGone: true, DeviceReleased: true,
+		ObservedAtMillis: 1500, PodGoneAtMillis: 1400, DeviceReleasedAtMillis: 1500,
+	}
 	if _, err := store.CompleteWithEvidence(created.ID, 1600, evidence); err != nil {
 		t.Fatal(err)
 	}

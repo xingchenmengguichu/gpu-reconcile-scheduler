@@ -130,6 +130,47 @@ func TestServeRateLimitFlagValidation(t *testing.T) {
 	}
 }
 
+func TestServeEvidenceMaxAgeFlagValidation(t *testing.T) {
+	journal := filepath.Join(t.TempDir(), "leases.json")
+	snapshot := filepath.Join(t.TempDir(), "snapshot.json")
+	authConfig := validActiveCallersFile(t)
+	for _, value := range []string{"0s", "-1s", "1ns"} {
+		t.Run(value, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			if code := Run([]string{
+				"serve", "-journal", journal, "-telemetry-snapshot", snapshot,
+				"-auth-config", authConfig, "-evidence-max-age", value,
+			}, &stdout, &stderr); code != 2 {
+				t.Fatalf("code = %d, stderr = %s", code, stderr.String())
+			}
+			if !strings.Contains(stderr.String(), "-evidence-max-age") {
+				t.Fatalf("stderr = %q, want -evidence-max-age error", stderr.String())
+			}
+		})
+	}
+
+	var stdout, stderr bytes.Buffer
+	if code := Run([]string{"serve", "-h"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("serve -h exit code = %d, stderr = %s", code, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "-evidence-max-age") {
+		t.Fatalf("serve -h missing -evidence-max-age: %s", stderr.String())
+	}
+
+	corrupt := filepath.Join(t.TempDir(), "leases.json")
+	if err := os.WriteFile(corrupt, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	stdout.Reset()
+	stderr.Reset()
+	if code := Run([]string{
+		"serve", "-journal", corrupt, "-telemetry-snapshot", snapshot,
+		"-auth-config", authConfig, "-evidence-max-age", "30s",
+	}, &stdout, &stderr); code != 1 {
+		t.Fatalf("positive evidence max age did not reach journal open: code = %d, stderr = %s", code, stderr.String())
+	}
+}
+
 func TestServeRejectsAdmissionPathCollisions(t *testing.T) {
 	dir := t.TempDir()
 	journal := filepath.Join(dir, "leases.json")

@@ -21,7 +21,10 @@ import (
 )
 
 func validEvidence(now int64) lease.TerminalEvidence {
-	return lease.TerminalEvidence{PodGone: true, DeviceReleased: true, ObservedAtMillis: now}
+	return lease.TerminalEvidence{
+		PodGone: true, DeviceReleased: true,
+		ObservedAtMillis: now, PodGoneAtMillis: now, DeviceReleasedAtMillis: now,
+	}
 }
 
 func probePod(id string, memoryMiB int64) model.Pod {
@@ -126,7 +129,10 @@ func runHTTPEvidenceProbes(arm string, clock *fakeClock, store *lease.Store, cli
 				label:    "complete future",
 				wantCode: admission.ErrorCodeInvalidTerminalEvidence,
 				call: func() (admission.LeaseResponse, error) {
-					return client.CompleteWithEvidence(ctx, leaseID, "http-complete-future", lease.TerminalEvidence{PodGone: true, DeviceReleased: true, ObservedAtMillis: now + 1})
+					return client.CompleteWithEvidence(ctx, leaseID, "http-complete-future", lease.TerminalEvidence{
+						PodGone: true, DeviceReleased: true,
+						ObservedAtMillis: now + 1, PodGoneAtMillis: now + 1, DeviceReleasedAtMillis: now + 1,
+					})
 				},
 			},
 			{
@@ -147,7 +153,10 @@ func runHTTPEvidenceProbes(arm string, clock *fakeClock, store *lease.Store, cli
 				label:    "abort negative",
 				wantCode: admission.ErrorCodeInvalidTerminalEvidence,
 				call: func() (admission.LeaseResponse, error) {
-					return client.AbortWithEvidence(ctx, leaseID, "http-abort-negative", lease.TerminalEvidence{PodGone: true, DeviceReleased: true, ObservedAtMillis: -1})
+					return client.AbortWithEvidence(ctx, leaseID, "http-abort-negative", lease.TerminalEvidence{
+						PodGone: true, DeviceReleased: true,
+						ObservedAtMillis: -1, PodGoneAtMillis: now, DeviceReleasedAtMillis: now,
+					})
 				},
 			},
 		}
@@ -442,12 +451,20 @@ func runStoreProbes(_ profile, _ int64, arm string, workDir string, row *rawRow)
 		}{
 			{"complete missing", lease.TerminalEvidence{}, false, lease.ErrTerminalEvidenceRequired},
 			{"complete partial pod gone", lease.TerminalEvidence{PodGone: true, ObservedAtMillis: 2000}, false, lease.ErrTerminalEvidenceRequired},
-			{"complete future", lease.TerminalEvidence{PodGone: true, DeviceReleased: true, ObservedAtMillis: 2001}, false, lease.ErrInvalidTerminalEvidence},
-			{"complete negative", lease.TerminalEvidence{PodGone: true, DeviceReleased: true, ObservedAtMillis: -1}, false, lease.ErrInvalidTerminalEvidence},
+			{"complete future", lease.TerminalEvidence{
+				PodGone: true, DeviceReleased: true, ObservedAtMillis: 2001, PodGoneAtMillis: 2001, DeviceReleasedAtMillis: 2001,
+			}, false, lease.ErrInvalidTerminalEvidence},
+			{"complete negative", lease.TerminalEvidence{
+				PodGone: true, DeviceReleased: true, ObservedAtMillis: -1, PodGoneAtMillis: 1999, DeviceReleasedAtMillis: 1999,
+			}, false, lease.ErrInvalidTerminalEvidence},
 			{"abort missing", lease.TerminalEvidence{}, true, lease.ErrTerminalEvidenceRequired},
 			{"abort partial device", lease.TerminalEvidence{DeviceReleased: true, ObservedAtMillis: 2000}, true, lease.ErrTerminalEvidenceRequired},
-			{"abort future", lease.TerminalEvidence{PodGone: true, DeviceReleased: true, ObservedAtMillis: 2001}, true, lease.ErrInvalidTerminalEvidence},
-			{"abort negative", lease.TerminalEvidence{PodGone: true, DeviceReleased: true, ObservedAtMillis: -1}, true, lease.ErrInvalidTerminalEvidence},
+			{"abort future", lease.TerminalEvidence{
+				PodGone: true, DeviceReleased: true, ObservedAtMillis: 2001, PodGoneAtMillis: 2001, DeviceReleasedAtMillis: 2001,
+			}, true, lease.ErrInvalidTerminalEvidence},
+			{"abort negative", lease.TerminalEvidence{
+				PodGone: true, DeviceReleased: true, ObservedAtMillis: -1, PodGoneAtMillis: 1999, DeviceReleasedAtMillis: 1999,
+			}, true, lease.ErrInvalidTerminalEvidence},
 		}
 		for _, probe := range probes {
 			if err := expectStoreEvidenceRejected(strictStore, created.ID, 2000, probe.evidence, probe.abort, probe.want); err != nil {
@@ -738,14 +755,18 @@ func runExecutorProbes(arm string, row *rawRow) error {
 			return err
 		}
 		row.RejectedMissingEvidence++
-		if ok, err := exec.EvictWithEvidence(created.ID, "preempt", 2000, lease.TerminalEvidence{PodGone: true, DeviceReleased: true, ObservedAtMillis: 2001}); ok || !errors.Is(err, lease.ErrInvalidTerminalEvidence) {
+		if ok, err := exec.EvictWithEvidence(created.ID, "preempt", 2000, lease.TerminalEvidence{
+			PodGone: true, DeviceReleased: true, ObservedAtMillis: 2001, PodGoneAtMillis: 2001, DeviceReleasedAtMillis: 2001,
+		}); ok || !errors.Is(err, lease.ErrInvalidTerminalEvidence) {
 			return fmt.Errorf("strict executor future eviction = %v, %v; want ErrInvalidTerminalEvidence", ok, err)
 		}
 		if err := checkUnchanged("executor future eviction"); err != nil {
 			return err
 		}
 		row.RejectedMissingEvidence++
-		if ok, err := exec.EvictWithEvidence(created.ID, "preempt", 2000, lease.TerminalEvidence{PodGone: true, DeviceReleased: true, ObservedAtMillis: -1}); ok || !errors.Is(err, lease.ErrInvalidTerminalEvidence) {
+		if ok, err := exec.EvictWithEvidence(created.ID, "preempt", 2000, lease.TerminalEvidence{
+			PodGone: true, DeviceReleased: true, ObservedAtMillis: -1, PodGoneAtMillis: 1999, DeviceReleasedAtMillis: 1999,
+		}); ok || !errors.Is(err, lease.ErrInvalidTerminalEvidence) {
 			return fmt.Errorf("strict executor negative eviction = %v, %v; want ErrInvalidTerminalEvidence", ok, err)
 		}
 		if err := checkUnchanged("executor negative eviction"); err != nil {

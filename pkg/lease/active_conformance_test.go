@@ -45,13 +45,15 @@ func conformanceLeasePod(id, podUID string) model.Pod {
 
 func conformanceLeaseEvidence(leaseID, podUID string, observedAtMillis int64) TerminalEvidence {
 	return TerminalEvidence{
-		PodGone:          true,
-		DeviceReleased:   true,
-		ObservedAtMillis: observedAtMillis,
-		LeaseID:          leaseID,
-		PodUID:           podUID,
-		CardID:           "card-a",
-		Node:             "node-a",
+		PodGone:                true,
+		DeviceReleased:         true,
+		ObservedAtMillis:       observedAtMillis,
+		PodGoneAtMillis:        observedAtMillis,
+		DeviceReleasedAtMillis: observedAtMillis,
+		LeaseID:                leaseID,
+		PodUID:                 podUID,
+		CardID:                 "card-a",
+		Node:                   "node-a",
 	}
 }
 
@@ -480,7 +482,8 @@ func TestActiveConformanceEvidenceBinding(t *testing.T) {
 			t.Fatalf("activate identity lease: %v", err)
 		}
 		valid := TerminalEvidence{
-			PodGone: true, DeviceReleased: true, ObservedAtMillis: 1500,
+			PodGone: true, DeviceReleased: true,
+			ObservedAtMillis: 1500, PodGoneAtMillis: 1500, DeviceReleasedAtMillis: 1500,
 			LeaseID: created.ID, PodUID: pod.PodUID,
 			CardID: conformanceLeasePlacement().CardID, Node: conformanceLeasePlacement().Node,
 			DeviceID: "node-a/gpu-0", PartitionID: "part-0", ClaimUID: "claim-uid-identity",
@@ -537,19 +540,22 @@ func TestActiveConformanceEvidenceBinding(t *testing.T) {
 		valid := conformanceLeaseEvidence(created.ID, pod.PodUID, 1500)
 		revision := store.Revision()
 		cases := []struct {
-			name     string
-			observed int64
+			name           string
+			podGone        int64
+			deviceReleased int64
+			wantErr        error
 		}{
-			{name: "zero", observed: 0},
-			{name: "negative", observed: -1},
-			{name: "before activation", observed: 1199},
-			{name: "future", observed: 2001},
+			{name: "zero", podGone: 0, deviceReleased: 0, wantErr: ErrTerminalEvidenceRequired},
+			{name: "negative", podGone: -1, deviceReleased: 1500, wantErr: ErrInvalidTerminalEvidence},
+			{name: "before activation", podGone: 1199, deviceReleased: 1500, wantErr: ErrInvalidTerminalEvidence},
+			{name: "future", podGone: 1500, deviceReleased: 2001, wantErr: ErrInvalidTerminalEvidence},
 		}
 		for _, testCase := range cases {
 			evidence := valid
-			evidence.ObservedAtMillis = testCase.observed
-			if _, err := store.CompleteWithEvidence(created.ID, 2000, evidence); !errors.Is(err, ErrInvalidTerminalEvidence) {
-				t.Fatalf("%s timestamp error = %v, want ErrInvalidTerminalEvidence", testCase.name, err)
+			evidence.PodGoneAtMillis = testCase.podGone
+			evidence.DeviceReleasedAtMillis = testCase.deviceReleased
+			if _, err := store.CompleteWithEvidence(created.ID, 2000, evidence); !errors.Is(err, testCase.wantErr) {
+				t.Fatalf("%s timestamp error = %v, want %v", testCase.name, err, testCase.wantErr)
 			}
 		}
 		if store.Revision() != revision {
@@ -604,6 +610,8 @@ func TestActiveConformanceEvidenceBinding(t *testing.T) {
 			t.Fatalf("replay changed revision to %d, want %d", store.Revision(), revision)
 		}
 		altered := evidence
+		altered.PodGoneAtMillis = 1400
+		altered.DeviceReleasedAtMillis = 1600
 		altered.ObservedAtMillis = 1600
 		alteredOptions := TransitionOptions{RequestID: "complete-replay", Evidence: &altered}
 		if _, _, err := store.CompleteWithOptions(created.ID, 2200, alteredOptions); !errors.Is(err, ErrInvalidTerminalEvidence) {
