@@ -165,7 +165,8 @@ func recoveryCapacityObservation(strict bool) string {
 		return "capacity_returned_without_evidence"
 	}
 	released, err := reopened.CompleteWithEvidence(created.ID, 2000, lease.TerminalEvidence{
-		PodGone: true, DeviceReleased: true, ObservedAtMillis: 1500,
+		PodGone: true, DeviceReleased: true,
+		ObservedAtMillis: 1500, PodGoneAtMillis: 1400, DeviceReleasedAtMillis: 1500,
 	})
 	if err != nil || released.State != model.LeaseReleased {
 		return "evidence_release_failed"
@@ -242,20 +243,24 @@ func evidenceBoundsObservation(strict bool) string {
 		return "activate_error"
 	}
 	rejected := []struct {
-		label    string
-		observed int64
+		label          string
+		observed       int64
+		podGone        int64
+		deviceReleased int64
+		wantErr        error
 	}{
-		{label: "zero_rejected", observed: 0},
-		{label: "prestart_rejected", observed: 400},
-		{label: "preactivation_rejected", observed: 1400},
-		{label: "future_rejected", observed: 2600},
+		{label: "zero_rejected", observed: 0, podGone: 0, deviceReleased: 0, wantErr: lease.ErrTerminalEvidenceRequired},
+		{label: "prestart_rejected", observed: 400, podGone: 400, deviceReleased: 400, wantErr: lease.ErrInvalidTerminalEvidence},
+		{label: "preactivation_rejected", observed: 1400, podGone: 1400, deviceReleased: 1500, wantErr: lease.ErrInvalidTerminalEvidence},
+		{label: "future_rejected", observed: 2600, podGone: 1500, deviceReleased: 2600, wantErr: lease.ErrInvalidTerminalEvidence},
 	}
 	labels := make([]string, 0, len(rejected)+1)
 	for _, tc := range rejected {
 		_, err := store.CompleteWithEvidence(created.ID, 2500, lease.TerminalEvidence{
 			PodGone: true, DeviceReleased: true, ObservedAtMillis: tc.observed,
+			PodGoneAtMillis: tc.podGone, DeviceReleasedAtMillis: tc.deviceReleased,
 		})
-		if !errors.Is(err, lease.ErrInvalidTerminalEvidence) {
+		if !errors.Is(err, tc.wantErr) {
 			return tc.label + "_wrong_error"
 		}
 		current, ok := store.Manager().Get(created.ID)
@@ -265,7 +270,8 @@ func evidenceBoundsObservation(strict bool) string {
 		labels = append(labels, tc.label)
 	}
 	released, err := store.CompleteWithEvidence(created.ID, 2500, lease.TerminalEvidence{
-		PodGone: true, DeviceReleased: true, ObservedAtMillis: 1500,
+		PodGone: true, DeviceReleased: true,
+		ObservedAtMillis: 1500, PodGoneAtMillis: 1500, DeviceReleasedAtMillis: 1500,
 	})
 	if err != nil || released.State != model.LeaseReleased {
 		return "valid_rejected"

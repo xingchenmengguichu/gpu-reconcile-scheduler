@@ -485,8 +485,10 @@ func (s *Server) releaseClaimLeases(ctx context.Context, claimUID string, entrie
 			}
 		}
 	}
+	observedAtMillis := time.Now().UnixMilli()
 	evidence := lease.TerminalEvidence{
-		PodGone: true, DeviceReleased: true, ObservedAtMillis: time.Now().UnixMilli(),
+		PodGone: true, DeviceReleased: true,
+		ObservedAtMillis: observedAtMillis, PodGoneAtMillis: observedAtMillis, DeviceReleasedAtMillis: observedAtMillis,
 	}
 	for _, ref := range refs {
 		lease, ok := byID[ref.LeaseID]

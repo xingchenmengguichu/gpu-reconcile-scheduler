@@ -136,7 +136,8 @@ func newRefinementHandler(t *testing.T, card model.Card) (*admission.Handler, *l
 			{Name: "observer", Token: refinementObserverToken, EvidenceObserver: true},
 			{Name: "reader", Token: refinementReaderToken, ReadOnly: true},
 		},
-		Now: func() int64 { return refinementNowMillis },
+		EvidenceMaxAgeMillis: 1000,
+		Now:                  func() int64 { return refinementNowMillis },
 	})
 	if err != nil {
 		t.Fatalf("NewActiveHandler: %v", err)
@@ -1398,16 +1399,18 @@ func witnessEvidenceInvalidTimestamp(t *testing.T) {
 	valid := refinementEvidence(created.ID, pod.PodUID, refinementNowMillis+300)
 	revision := store.Revision()
 	for _, testCase := range []struct {
-		name     string
-		observed int64
+		name           string
+		podGone        int64
+		deviceReleased int64
 	}{
-		{name: "zero", observed: 0},
-		{name: "negative", observed: -1},
-		{name: "before activation", observed: refinementNowMillis + 199},
-		{name: "future", observed: refinementNowMillis + 401},
+		{name: "negative", podGone: -1, deviceReleased: refinementNowMillis + 300},
+		{name: "before activation", podGone: refinementNowMillis + 199, deviceReleased: refinementNowMillis + 300},
+		{name: "device release before pod gone", podGone: refinementNowMillis + 300, deviceReleased: refinementNowMillis + 299},
+		{name: "future", podGone: refinementNowMillis + 300, deviceReleased: refinementNowMillis + 401},
 	} {
 		evidence := valid
-		evidence.ObservedAtMillis = testCase.observed
+		evidence.PodGoneAtMillis = testCase.podGone
+		evidence.DeviceReleasedAtMillis = testCase.deviceReleased
 		if _, err := store.CompleteWithEvidence(created.ID, refinementNowMillis+400, evidence); !errors.Is(err, lease.ErrInvalidTerminalEvidence) {
 			t.Fatalf("%s timestamp err = %v, want ErrInvalidTerminalEvidence", testCase.name, err)
 		}
@@ -1436,16 +1439,18 @@ func witnessEvidenceInvalidTimestamp(t *testing.T) {
 	httpBase := refinementEvidence(active.Lease.ID, "pod-uid-http-timestamp", refinementNowMillis)
 	httpRevision := handlerStore.Revision()
 	for _, testCase := range []struct {
-		name     string
-		observed int64
+		name           string
+		podGone        int64
+		deviceReleased int64
 	}{
-		{name: "zero", observed: 0},
-		{name: "negative", observed: -1},
-		{name: "before activation", observed: refinementNowMillis - 1},
-		{name: "future", observed: refinementNowMillis + 1},
+		{name: "negative", podGone: -1, deviceReleased: refinementNowMillis},
+		{name: "before activation", podGone: refinementNowMillis - 1, deviceReleased: refinementNowMillis},
+		{name: "device release before pod gone", podGone: refinementNowMillis, deviceReleased: refinementNowMillis - 1},
+		{name: "future", podGone: refinementNowMillis, deviceReleased: refinementNowMillis + 1},
 	} {
 		evidence := httpBase
-		evidence.ObservedAtMillis = testCase.observed
+		evidence.PodGoneAtMillis = testCase.podGone
+		evidence.DeviceReleasedAtMillis = testCase.deviceReleased
 		recorder := refinementRequest(t, handler, http.MethodPost, "/complete", admission.LeaseIDRequest{
 			LeaseID: active.Lease.ID, RequestID: "complete-timestamp-" + strings.ReplaceAll(testCase.name, " ", "-"), TerminalEvidence: &evidence,
 		}, refinementObserverToken)

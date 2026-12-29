@@ -10,7 +10,10 @@ import (
 )
 
 func strictTerminalEvidence() lease.TerminalEvidence {
-	return lease.TerminalEvidence{PodGone: true, DeviceReleased: true, ObservedAtMillis: 900}
+	return lease.TerminalEvidence{
+		PodGone: true, DeviceReleased: true,
+		ObservedAtMillis: 900, PodGoneAtMillis: 800, DeviceReleasedAtMillis: 900,
+	}
 }
 
 func TestExecutorStrictTerminalEvidenceRejectsWithoutMutation(t *testing.T) {
@@ -145,7 +148,8 @@ func TestExecutorBoundPendingRequiresTerminalEvidence(t *testing.T) {
 		t.Fatalf("bound pending after rejected abort = %+v ok=%v", current, ok)
 	}
 	evidence := lease.TerminalEvidence{
-		PodGone: true, DeviceReleased: true, ObservedAtMillis: 900,
+		PodGone: true, DeviceReleased: true,
+		ObservedAtMillis: 900, PodGoneAtMillis: 800, DeviceReleasedAtMillis: 900,
 		LeaseID: bound.ID, PodUID: "pod-uid-bound", CardID: "card-0", Node: "node-0",
 	}
 	if ok, err := exec.AbortWithEvidence(bound.ID, "pod failed", 1000, evidence); err != nil || !ok {
@@ -195,10 +199,14 @@ func TestExecutorRejectedEvidenceLeavesStateUnchanged(t *testing.T) {
 	if ok, err := exec.AbortWithEvidence(created.ID, "failed", 1000, lease.TerminalEvidence{DeviceReleased: true}); ok || !errors.Is(err, lease.ErrTerminalEvidenceRequired) {
 		t.Fatalf("incomplete abort = %v, %v; want ErrTerminalEvidenceRequired", ok, err)
 	}
-	if ok, err := exec.EvictWithEvidence(created.ID, "failed", 1000, lease.TerminalEvidence{PodGone: true, DeviceReleased: true, ObservedAtMillis: -1}); ok || !errors.Is(err, lease.ErrInvalidTerminalEvidence) {
+	if ok, err := exec.EvictWithEvidence(created.ID, "failed", 1000, lease.TerminalEvidence{
+		PodGone: true, DeviceReleased: true, ObservedAtMillis: -1, PodGoneAtMillis: 800, DeviceReleasedAtMillis: 900,
+	}); ok || !errors.Is(err, lease.ErrInvalidTerminalEvidence) {
 		t.Fatalf("negative timestamp eviction = %v, %v; want ErrInvalidTerminalEvidence", ok, err)
 	}
-	if ok, err := exec.EvictWithEvidence(created.ID, "failed", 900, lease.TerminalEvidence{PodGone: true, DeviceReleased: true, ObservedAtMillis: 1000}); ok || !errors.Is(err, lease.ErrInvalidTerminalEvidence) {
+	if ok, err := exec.EvictWithEvidence(created.ID, "failed", 900, lease.TerminalEvidence{
+		PodGone: true, DeviceReleased: true, ObservedAtMillis: 1000, PodGoneAtMillis: 800, DeviceReleasedAtMillis: 1000,
+	}); ok || !errors.Is(err, lease.ErrInvalidTerminalEvidence) {
 		t.Fatalf("future timestamp eviction = %v, %v; want ErrInvalidTerminalEvidence", ok, err)
 	}
 	err := exec.WithTransaction(func(tx *Tx) error {

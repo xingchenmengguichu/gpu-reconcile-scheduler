@@ -97,7 +97,8 @@ func newAdmissionFixture(t *testing.T) *admissionFixture {
 			{Name: "owner", Token: "owner-token"},
 			{Name: "observer", Token: "observer-token", EvidenceObserver: true},
 		},
-		Now: func() int64 { return *clock },
+		EvidenceMaxAgeMillis: 1000,
+		Now:                  func() int64 { return *clock },
 	})
 	if err != nil {
 		t.Fatalf("NewActiveHandler: %v", err)

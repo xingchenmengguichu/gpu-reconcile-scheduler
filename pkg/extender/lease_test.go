@@ -371,7 +371,8 @@ func TestStandardFilterLeaseAwareRealAdmissionClosedLoop(t *testing.T) {
 			{Name: "observer", Token: "observer-token", EvidenceObserver: true},
 			{Name: "extender", Token: "readonly-token", ReadOnly: true},
 		},
-		Now: func() int64 { return now },
+		EvidenceMaxAgeMillis: 1000,
+		Now:                  func() int64 { return now },
 	})
 	if err != nil {
 		t.Fatalf("NewActiveHandler: %v", err)

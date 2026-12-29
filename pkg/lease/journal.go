@@ -416,6 +416,18 @@ func (s *Store) ActivePolicy() bool {
 	return s.activePolicy.Load()
 }
 
+// SetEvidenceMaxAgeMillis configures the maximum age of the device-release
+// observation accepted by a new terminal transition. Active stores require a
+// positive bound; legacy stores may use zero to disable the age check.
+func (s *Store) SetEvidenceMaxAgeMillis(maxAgeMillis int64) error {
+	return s.manager.SetEvidenceMaxAgeMillis(maxAgeMillis)
+}
+
+// EvidenceMaxAgeMillis returns the configured maximum evidence age.
+func (s *Store) EvidenceMaxAgeMillis() int64 {
+	return s.manager.EvidenceMaxAgeMillis()
+}
+
 // SetActivePolicy toggles the active identity policy and persists it separately
 // from strict terminal evidence. Enabling requires complete terminal evidence
 // and is permanent: once pinned or enabled, a false call is ignored so a
@@ -1489,6 +1501,9 @@ func callerAllowed(current model.Lease, caller string, admin bool) bool {
 // EnforceActivationWindow rejects activation at or after the lease's scheduled
 // end or hard end when either bound is recorded; the zero value preserves the
 // legacy behavior.
+// EvidenceMaxAgeMillis optionally overrides the store's configured maximum age
+// of the device-release observation at a terminal transition. Zero keeps the
+// store policy; a negative value is rejected.
 // Now optionally supplies the activation commit clock while the writer lock is
 // held. When nil, nowMillis passed to the activation call is used. A replay
 // returns before sampling Now. Other transition kinds ignore Now.
@@ -1499,6 +1514,7 @@ type TransitionOptions struct {
 	Admin                   bool
 	RequireEvidence         bool
 	Evidence                *TerminalEvidence
+	EvidenceMaxAgeMillis    int64
 	EnforceActivationWindow bool
 	Now                     func() int64
 }
@@ -1517,6 +1533,9 @@ func (o TransitionOptions) withKind(kind string) (TransitionOptions, error) {
 		if r < 0x21 || r > 0x7e {
 			return o, fmt.Errorf("lease: request_id must contain printable non-space ASCII characters")
 		}
+	}
+	if o.EvidenceMaxAgeMillis < 0 {
+		return o, fmt.Errorf("lease: evidence max age must be >= 0")
 	}
 	return o, nil
 }
@@ -1912,10 +1931,16 @@ func (s *Store) transition(leaseID string, allowed []model.LeaseState, target mo
 			return err
 		}
 		requireEvidence := opts.RequireEvidence || s.requireTerminalEvidence.Load() || s.ActivePolicy()
+		evidenceMaxAgeMillis := s.EvidenceMaxAgeMillis()
+		if opts.EvidenceMaxAgeMillis > 0 {
+			evidenceMaxAgeMillis = opts.EvidenceMaxAgeMillis
+		}
 		if replay {
 			if opts.Evidence != nil {
+				replayEvidence := *opts.Evidence
+				normalizeTransitionEvidence(current, &replayEvidence)
 				stored, hasStored := s.manager.TerminalEvidenceFor(leaseID)
-				if !hasStored || stored != *opts.Evidence {
+				if !hasStored || stored != replayEvidence {
 					return fmt.Errorf("%w: replay terminal evidence does not match the persisted record", ErrInvalidTerminalEvidence)
 				}
 			}
@@ -1926,13 +1951,13 @@ func (s *Store) transition(leaseID string, allowed []model.LeaseState, target mo
 		if err := checkTransitionClock(current, nowMillis); err != nil {
 			return err
 		}
-		if err := validateTransitionEvidence(current, nowMillis, opts.Evidence, requireEvidence, s.ActivePolicy()); err != nil {
+		if err := validateTransitionEvidence(current, nowMillis, opts.Evidence, requireEvidence, s.ActivePolicy(), evidenceMaxAgeMillis); err != nil {
 			return err
 		}
 		before := s.manager.Snapshot()
 		beforeEvidence := s.manager.terminalEvidenceSnapshot()
 		seq := s.manager.nextSequence()
-		if _, err := s.manager.claimWithEvidenceRules(leaseID, allowed, target, nowMillis, opts.Evidence, requireEvidence); err != nil {
+		if _, err := s.manager.claimWithEvidenceRules(leaseID, allowed, target, nowMillis, opts.Evidence, requireEvidence, evidenceMaxAgeMillis); err != nil {
 			return err
 		}
 		updated := s.manager.setTransitionMetadata(leaseID, opts.Kind, opts.RequestID)

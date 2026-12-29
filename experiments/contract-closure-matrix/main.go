@@ -260,7 +260,10 @@ func scenarioStrictClean(seed int64) ([]row, error) {
 	}
 	status, err = postJSON(env.server.URL+"/complete", admission.LeaseIDRequest{
 		LeaseID: reserved.Lease.ID, RequestID: "complete-with-evidence",
-		TerminalEvidence: &lease.TerminalEvidence{PodGone: true, DeviceReleased: true, ObservedAtMillis: base + 1400},
+		TerminalEvidence: &lease.TerminalEvidence{
+			PodGone: true, DeviceReleased: true,
+			ObservedAtMillis: base + 1400, PodGoneAtMillis: base + 1300, DeviceReleasedAtMillis: base + 1400,
+		},
 	}, nil)
 	if err != nil {
 		return nil, err
@@ -406,7 +409,10 @@ func scenarioHardEndRestart(seed int64) ([]row, error) {
 	now = base + 1300
 	status, err = postJSON(env.server.URL+"/complete", admission.LeaseIDRequest{
 		LeaseID: reserved.Lease.ID, RequestID: "complete-hard-evidence",
-		TerminalEvidence: &lease.TerminalEvidence{PodGone: true, DeviceReleased: true, ObservedAtMillis: base + 1250},
+		TerminalEvidence: &lease.TerminalEvidence{
+			PodGone: true, DeviceReleased: true,
+			ObservedAtMillis: base + 1250, PodGoneAtMillis: base + 1200, DeviceReleasedAtMillis: base + 1250,
+		},
 	}, nil)
 	if err != nil {
 		return nil, err

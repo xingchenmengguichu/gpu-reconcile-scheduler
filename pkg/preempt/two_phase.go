@@ -120,12 +120,14 @@ type TwoPhaseSnapshot struct {
 }
 
 type twoPhaseVictim struct {
-	leaseID          string
-	podID            string
-	phase            TwoPhaseVictimPhase
-	lifecycle        EvictionLifecycle
-	releasedAtMillis int64
-	capacityReturned bool
+	leaseID                string
+	podID                  string
+	phase                  TwoPhaseVictimPhase
+	lifecycle              EvictionLifecycle
+	releasedAtMillis       int64
+	capacityReturned       bool
+	podGoneAtMillis        int64
+	deviceReleasedAtMillis int64
 }
 
 type twoPhaseAttempt struct {
@@ -343,15 +345,33 @@ func (e *TwoPhaseEviction) observeLocked(leaseID string, observation EvictionObs
 	if replayed {
 		return snapshotTwoPhaseAttempt(attempt), nil
 	}
+	switch observation.Kind {
+	case EvictionObservationPodGone:
+		victim.podGoneAtMillis = observation.NowMillis
+	case EvictionObservationDeviceReleased:
+		victim.deviceReleasedAtMillis = observation.NowMillis
+	}
 	switch next.State() {
 	case EvictionStateReleased:
 		if !next.RebindAllowed() || !next.Evidence().ReleaseConfirmed() {
 			return snapshotTwoPhaseAttempt(attempt), fmt.Errorf("%w: lease %q release evidence is incomplete", ErrTwoPhaseInvalidState, leaseID)
 		}
+		podGoneAt := victim.podGoneAtMillis
+		if podGoneAt <= 0 {
+			podGoneAt = next.UpdatedAtMillis()
+		}
+		deviceReleasedAt := victim.deviceReleasedAtMillis
+		if deviceReleasedAt < podGoneAt {
+			// A device-release observation that predates Pod-gone cannot order
+			// the terminal transition; anchor it at the later Pod-gone instant.
+			deviceReleasedAt = podGoneAt
+		}
 		evidence := lease.TerminalEvidence{
-			PodGone:          true,
-			DeviceReleased:   true,
-			ObservedAtMillis: next.UpdatedAtMillis(),
+			PodGone:                true,
+			DeviceReleased:         true,
+			ObservedAtMillis:       deviceReleasedAt,
+			PodGoneAtMillis:        podGoneAt,
+			DeviceReleasedAtMillis: deviceReleasedAt,
 		}
 		capacityReturned, releaseErr := e.releaseVictim(leaseID, victim.podID, evidence, observation.NowMillis)
 		if releaseErr != nil {
@@ -650,6 +670,12 @@ func restoreTwoPhaseAttempt(snapshot TwoPhaseSnapshot, exec *execute.Executor) (
 			releasedAtMillis: saved.ReleasedAtMillis,
 			capacityReturned: saved.CapacityReturned,
 		})
+		if lifecycle.Evidence().PodGone {
+			attempt.victims[index].podGoneAtMillis = lifecycle.UpdatedAtMillis()
+		}
+		if lifecycle.Evidence().DeviceReleased {
+			attempt.victims[index].deviceReleasedAtMillis = lifecycle.UpdatedAtMillis()
+		}
 	}
 	if err := validateTwoPhaseStatusSnapshot(snapshot, attempt, allReleased); err != nil {
 		return nil, err
@@ -739,6 +765,24 @@ func validateTerminalVictimEvidence(exec *execute.Executor, current model.Lease,
 	lower := current.ActivationMillis
 	if lower == 0 {
 		lower = current.StartMillis
+	}
+	if stored.PodGoneAtMillis > 0 || stored.DeviceReleasedAtMillis > 0 {
+		if stored.PodGoneAtMillis <= 0 || stored.DeviceReleasedAtMillis <= 0 {
+			return fmt.Errorf("release evidence v2 timestamps are incomplete")
+		}
+		if lower > 0 && stored.PodGoneAtMillis < lower {
+			return fmt.Errorf("release evidence pod gone at %d precedes lease start %d", stored.PodGoneAtMillis, lower)
+		}
+		if stored.DeviceReleasedAtMillis < stored.PodGoneAtMillis {
+			return fmt.Errorf("release evidence device released at %d precedes pod gone %d", stored.DeviceReleasedAtMillis, stored.PodGoneAtMillis)
+		}
+		if current.EndMillis > 0 && stored.DeviceReleasedAtMillis > current.EndMillis {
+			return fmt.Errorf("release evidence device released at %d after terminal end %d", stored.DeviceReleasedAtMillis, current.EndMillis)
+		}
+		if releaseBoundMillis > 0 && stored.DeviceReleasedAtMillis > releaseBoundMillis {
+			return fmt.Errorf("release evidence device released at %d after snapshot release time %d", stored.DeviceReleasedAtMillis, releaseBoundMillis)
+		}
+		return nil
 	}
 	if lower > 0 && stored.ObservedAtMillis < lower {
 		return fmt.Errorf("release evidence observed at %d precedes lease start %d", stored.ObservedAtMillis, lower)

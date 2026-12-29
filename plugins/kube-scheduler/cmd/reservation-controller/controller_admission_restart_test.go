@@ -273,7 +273,8 @@ func runControllerRestartCase(t *testing.T, scenario string, seed int64) control
 				t.Fatal("strict evidence completion without evidence succeeded")
 			}
 			if _, err := admissionState.client.CompleteLeaseWithEvidence(ctx, leaseID, "complete-with-evidence", lease.TerminalEvidence{
-				PodGone: true, DeviceReleased: true, ObservedAtMillis: base + 1100,
+				PodGone: true, DeviceReleased: true,
+				ObservedAtMillis: base + 1100, PodGoneAtMillis: base + 1050, DeviceReleasedAtMillis: base + 1100,
 			}); err != nil {
 				t.Fatalf("complete with evidence: %v", err)
 			}

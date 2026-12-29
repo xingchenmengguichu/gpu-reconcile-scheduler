@@ -403,7 +403,7 @@ func runEvidenceValidationTrial(trial int) ([]metricRow, error) {
 	preActivationObservation.ObservedAtMillis = created.activationMillis - 1
 	preActivationObservation.PodGoneAtMillis = preActivationObservation.ObservedAtMillis
 	preActivationObservation.DeviceReleasedAtMillis = preActivationObservation.ObservedAtMillis
-	if preActivationObservation.ObservedAtMillis < 0 {
+	if preActivationObservation.ObservedAtMillis < 0 || preActivationObservation.PodGoneAtMillis < 0 {
 		return nil, fmt.Errorf("activation time %d is too small for pre-activation evidence", created.activationMillis)
 	}
 	preActivationResponse, err := requestComplete(environment.mux, created.leaseID, prefix+"-pre-activation", &preActivationObservation, observerCallerToken)

@@ -59,7 +59,8 @@ func newObserverLoopbackFixture(t *testing.T) *observerLoopbackFixture {
 			{Name: "observer", Token: "observer-token", EvidenceObserver: true},
 			{Name: "reader", Token: "reader-token", ReadOnly: true},
 		},
-		Now: func() int64 { return clock },
+		EvidenceMaxAgeMillis: 1000,
+		Now:                  func() int64 { return clock },
 	})
 	if err != nil {
 		t.Fatalf("NewActiveHandler: %v", err)
@@ -110,7 +111,8 @@ func TestObserverLoopbackAdmissionHTTPCapacityReturnedOnce(t *testing.T) {
 
 	*fixture.clock = 2000
 	evidence := lease.TerminalEvidence{
-		PodGone: true, DeviceReleased: true, ObservedAtMillis: 1800,
+		PodGone: true, DeviceReleased: true,
+		ObservedAtMillis: 2000, PodGoneAtMillis: 2000, DeviceReleasedAtMillis: 2000,
 		LeaseID: leaseID, PodUID: "uid-a", CardID: "card-a", Node: "node-a",
 	}
 	_, err = fixture.owner.CompleteWithEvidence(ctx, leaseID, "complete-owner", evidence)

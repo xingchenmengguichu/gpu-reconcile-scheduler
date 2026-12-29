@@ -56,7 +56,8 @@ func newFuzzAdmissionHandler(journalPath string) (*Handler, *lease.Store, *mutab
 			{Name: "owner", Token: "owner-token"},
 			{Name: "observer", Token: "observer-token", EvidenceObserver: true},
 		},
-		Now: func() int64 { return fuzzAdmissionNowMillis },
+		EvidenceMaxAgeMillis: 1000,
+		Now:                  func() int64 { return fuzzAdmissionNowMillis },
 	})
 	if err != nil {
 		return nil, nil, nil, err
@@ -194,7 +195,7 @@ func FuzzAdmissionHTTP(f *testing.F) {
 
 	validReserve := `{"pod":{"id":"pod-seed","pod_uid":"pod-uid-seed","slices":1,"memory_mib":1536},"card_id":"card-a","node":"node-a","request_id":"seed-reserve"}`
 	validActivate := `{"lease_id":"lease-1","request_id":"seed-activate"}`
-	validEvidence := `{"lease_id":"lease-1","request_id":"seed-complete","terminal_evidence":{"pod_gone":true,"device_released":true,"observed_at_millis":1500,"lease_id":"lease-1","pod_uid":"pod-uid-seed","card_id":"card-a","node":"node-a"}}`
+	validEvidence := `{"lease_id":"lease-1","request_id":"seed-complete","terminal_evidence":{"pod_gone":true,"device_released":true,"observed_at_millis":1500,"pod_gone_at_millis":1500,"device_released_at_millis":1500,"lease_id":"lease-1","pod_uid":"pod-uid-seed","card_id":"card-a","node":"node-a"}}`
 	seeds := [][]byte{
 		fuzzSeedBody(0, 0, validReserve),
 		fuzzSeedBody(3, 0, validActivate),
@@ -445,8 +446,8 @@ func FuzzAdmissionTerminalEvidence(f *testing.F) {
 		return activated
 	}
 
-	validComplete := `{"lease_id":"lease-1","request_id":"seed-complete","terminal_evidence":{"pod_gone":true,"device_released":true,"observed_at_millis":1500,"lease_id":"lease-1","pod_uid":"pod-uid-evidence-1","card_id":"card-a","node":"node-a"}}`
-	validAbort := `{"lease_id":"lease-2","request_id":"seed-abort","terminal_evidence":{"pod_gone":true,"device_released":true,"observed_at_millis":1500,"lease_id":"lease-2","pod_uid":"pod-uid-evidence-2","card_id":"card-a","node":"node-a"}}`
+	validComplete := `{"lease_id":"lease-1","request_id":"seed-complete","terminal_evidence":{"pod_gone":true,"device_released":true,"observed_at_millis":1500,"pod_gone_at_millis":1500,"device_released_at_millis":1500,"lease_id":"lease-1","pod_uid":"pod-uid-evidence-1","card_id":"card-a","node":"node-a"}}`
+	validAbort := `{"lease_id":"lease-2","request_id":"seed-abort","terminal_evidence":{"pod_gone":true,"device_released":true,"observed_at_millis":1500,"pod_gone_at_millis":1500,"device_released_at_millis":1500,"lease_id":"lease-2","pod_uid":"pod-uid-evidence-2","card_id":"card-a","node":"node-a"}}`
 	seeds := []struct {
 		selector byte
 		body     string
@@ -558,6 +559,11 @@ func FuzzAdmissionTerminalEvidence(f *testing.F) {
 		}
 		if stored.ObservedAtMillis < lower || stored.ObservedAtMillis > fuzzAdmissionNowMillis {
 			t.Fatalf("stored evidence observed_at = %d outside [%d,%d]", stored.ObservedAtMillis, lower, fuzzAdmissionNowMillis)
+		}
+		if stored.PodGoneAtMillis < lower || stored.PodGoneAtMillis > stored.DeviceReleasedAtMillis ||
+			stored.DeviceReleasedAtMillis > fuzzAdmissionNowMillis ||
+			stored.ObservedAtMillis != stored.DeviceReleasedAtMillis {
+			t.Fatalf("stored v2 evidence = %+v, want ordered timestamps and observed_at=device_released_at", stored)
 		}
 	})
 }
