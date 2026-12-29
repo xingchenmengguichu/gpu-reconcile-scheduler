@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("{\"sampled_at_millis\":1000,\"sampled_at_millis\":2000,\"cards\":[{\"id\":\"card-a\",\"node\":\"node-a\",\"slice_count\":2,\"memory_mib\":2048,\"free_mib\":2048,\"used_mib\":0}]}")

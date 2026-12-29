@@ -156,7 +156,8 @@ func newRefinementHandlerWith(t *testing.T, store *lease.Store, cards admission.
 			{Name: "observer", Token: refinementObserverToken, EvidenceObserver: true},
 			{Name: "reader", Token: refinementReaderToken, ReadOnly: true},
 		},
-		Now: now,
+		EvidenceMaxAgeMillis: 30_000,
+		Now:                  now,
 	})
 	if err != nil {
 		t.Fatalf("NewActiveHandler: %v", err)
@@ -1862,9 +1863,15 @@ func witnessClosedLoopEvidenceFreshness(t *testing.T) {
 	zero.PodGoneAtMillis = 0
 	zero.DeviceReleasedAtMillis = 0
 	revision := store.Revision()
-	for name, evidence := range map[string]lease.TerminalEvidence{"future": future, "zero": zero} {
-		if _, err := store.CompleteWithEvidence(active.ID, 2000, evidence); !errors.Is(err, lease.ErrInvalidTerminalEvidence) {
-			t.Fatalf("%s evidence err = %v, want ErrInvalidTerminalEvidence", name, err)
+	for name, testCase := range map[string]struct {
+		evidence lease.TerminalEvidence
+		want     error
+	}{
+		"future": {evidence: future, want: lease.ErrInvalidTerminalEvidence},
+		"zero":   {evidence: zero, want: lease.ErrTerminalEvidenceRequired},
+	} {
+		if _, err := store.CompleteWithEvidence(active.ID, 2000, testCase.evidence); !errors.Is(err, testCase.want) {
+			t.Fatalf("%s evidence err = %v, want %v", name, err, testCase.want)
 		}
 	}
 	if store.Revision() != revision {

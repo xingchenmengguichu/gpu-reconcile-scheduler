@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("\x00{\"lease_id\":\"lease-1\",\"request_id\":\"seed-complete\",\"terminal_evidence\":{\"pod_gone\":true,\"device_released\":true,\"observed_at_millis\":1500,\"pod_gone_at_millis\":1500,\"device_released_at_millis\":1500,\"lease_id\":\"lease-1\",\"pod_uid\":\"pod-uid-seed\",\"card_id\":\"card-a\",\"node\":\"node-a\"}}")

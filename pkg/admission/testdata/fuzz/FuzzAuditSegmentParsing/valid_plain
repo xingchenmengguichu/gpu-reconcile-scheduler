@@ -1,0 +1,4 @@
+go test fuzz v1
+[]byte("{\"sequence\":1,\"at_millis\":1000,\"kind\":\"admit\",\"pod_id\":\"pod-1\"}\n")
+[]byte("")
+uint8(0)

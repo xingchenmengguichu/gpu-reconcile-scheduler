@@ -16,16 +16,25 @@ etcd-backend analyses.
 The `historical checks` job in `ci.yml` is an optional, non-required suite. It
 is not a dependency of `ci gate`, does not block a merge, and can fail while
 `ci gate` stays green. It retains the frozen experiment reproduction, full
-root vet/race checks, real etcd integration, nested-module lint, full
-observability, Helm, kustomize, and release-helper checks. The low-cost
-provenance locks and nested-module unit checks now run in the required
-`modules and provenance` job; root `golangci-lint` and the observability asset
-and Prometheus rule checks also run in the required build job.
+root vet/race checks, real etcd integration, full observability, Helm,
+kustomize, and release-helper checks. The low-cost provenance locks,
+nested-module unit checks, and nested-module `golangci-lint` runs are in the
+required `modules and provenance` job; root `golangci-lint`, the active fuzz
+smoke, and the observability asset and Prometheus rule checks also run in the
+required build job. The required `repository guards` job runs the action-pin
+guard, the active docs check (including ADR 0028 and active-loop artifacts),
+and the strict MkDocs build.
 
 `hack/verify-active.sh` reads `hack/active-packages.txt` dynamically, and the
 contract tests validate that every listed package exists and contains Go files.
 Adding an entry automatically extends the required active package check; no
-hardcoded package list needs updating in CI or documentation.
+hardcoded package list needs updating in CI or documentation. The contract
+tests also require every root module package to be either active or listed in
+`hack/active-packages-excluded.txt`, so a new root package cannot skip active
+verification silently. `hack/verify-fuzz.sh` reads `hack/fuzz-targets.txt` and
+runs every active fuzz target for a bounded time; the required build job uses a
+three-second smoke per target, while the scheduled `fuzz-nightly` workflow
+overrides `FUZZTIME` for a longer run.
 
 The gate does not run a test itself. It reads `needs.<job>.result`; a job that
 prints `continue-on-error` green still counts as success at the gate, so the
@@ -35,9 +44,9 @@ workflow avoids `continue-on-error` for correctness checks.
 
 | Workflow | Job | Trigger | Normal skip condition | Intentional | In `ci gate` |
 |---|---|---|---|---|---|
-| `ci` | `build and test` | push to `main`/`dev`, pull request to `main`/`dev`, dispatch | none; runs root `golangci-lint`, `hack/verify-active.sh`, fuzz smoke, `hack/demo.sh`, the local loopback smoke, the single-node experiment tests and environment runner self-tests, the observability and dashboard static tests, `hack/verify-observability.sh` (including promtool rule unit tests), and the active evidence check | - | yes |
-| `ci` | `modules and provenance` | same as `ci` | none; runs `test/provenance` and the kube-scheduler plugin module (untagged and `k8s` tag), DRA driver module, and etcd backend unit checks with the race detector | - | yes |
-| `ci` | `repository guards` | same as `ci` | none; includes the main pull request source guard, naming, sensitive, link, active docs, LICENSE, and shell syntax checks for every tracked `*.sh` file | - | yes |
+| `ci` | `build and test` | push to `main`/`dev`, pull request to `main`/`dev`, dispatch | none; runs root `golangci-lint`, `hack/verify-active.sh`, the active fuzz smoke through `hack/verify-fuzz.sh`, `hack/demo.sh`, the local loopback smoke, the single-node experiment tests and environment runner self-tests, the observability and dashboard static tests, `hack/verify-observability.sh` (including promtool rule unit tests), and the active evidence check | - | yes |
+| `ci` | `modules and provenance` | same as `ci` | none; runs `test/provenance`, the kube-scheduler plugin module (untagged and `k8s` tag), DRA driver module, and etcd backend unit checks with the race detector, plus nested-module `golangci-lint` for the kube-scheduler plugin, DRA driver, and etcd backend | - | yes |
+| `ci` | `repository guards` | same as `ci` | none; includes the main pull request source guard, naming, sensitive, link, active docs (ADR 0028 and active-loop artifacts), action-pin guard and self-test, strict MkDocs build, LICENSE, and shell syntax checks for every tracked `*.sh` file | - | yes |
 | `ci` | `main pull request source guard` | inside `repository guards` when base is `main` | non-`main` base or non-PR events; step-level `if` | intentional step skip | via `repository guards` |
 | `ci` | `dco sign-off` | pull request only | push and dispatch; job-level `if` | intentional | yes; skip allowed only on non-PR events |
 | `ci` | `historical checks` | same as `ci` | none; optional full history suite: full gofmt, root vet and race tests, version, evidence reproduction, historical docs, layout, action pins, rulesets, chart version, image pins, release helper tests, real etcd integration, golangci-lint (root and nested modules), govulncheck, goreleaser, actionlint, markdownlint, MkDocs, dashboards, observability, Helm, and kustomize checks | - | no |
@@ -50,6 +59,7 @@ workflow avoids `continue-on-error` for correctness checks.
 | `dra-e2e` | `kind DRA conformance` / `kind DRA multi-node` / `kind DRA combined admission/controller` | push to `main` with paths, pull request with paths, weekly schedule, dispatch | no run when the path filter does not match; needs Docker and kind; the combined job runs `test/e2e/dra/combined.sh` with synthetic devices and uploads its transcript | intentional | no |
 | `main-guard` | `main guard` | push to `main` | no run on any other event | intentional | no |
 | `nightly` | `demo and evidence numbers` | schedule, dispatch | no run on pull requests | intentional | no |
+| `fuzz-nightly` | `active fuzz targets` | schedule, dispatch | no run on pull requests | intentional; longer `hack/verify-fuzz.sh` run with uploaded log/corpora | no |
 | `observability-live` | `observability live smoke` | push to `main`/`dev` with paths, pull request with paths, weekly schedule, dispatch | no run when the path filter does not match | intentional | no |
 | `plugin` | `kube-scheduler plugin module` | push and pull request with the plugin path filter | no run when `plugins/kube-scheduler/**` is unchanged | intentional path-filtered duplicate; the required `modules and provenance` job repeats the module checks | no |
 | `release` | `verify release commit`, `binaries, images, SBOM, manifest`, `sign artifacts`, `upload release assets` | published release, dispatch with the tag input | no run on pull requests; upload job runs only for a published `release` event | intentional | no |
@@ -61,15 +71,17 @@ workflow avoids `continue-on-error` for correctness checks.
 `ci gate` depends on `build and test`, `modules and provenance`,
 `repository guards`, and `dco sign-off` only. `historical checks`, `plugin`,
 `e2e`, `active-loop-e2e`, `dra-e2e`, `observability-live`, `release-dry-run`,
-and Scorecard are separate or non-required checks and remain optional contexts;
-kind e2e is path-filtered, has a weekly schedule, and needs Docker and kind.
-`dependency review` and CodeQL run on every pull request with no path filter and
-are required. A green `ci gate` therefore means the active package verification,
-root lint, single-node runner tests, static observability and dashboard tests,
+`fuzz-nightly`, and Scorecard are separate or non-required checks and remain
+optional contexts; kind e2e is path-filtered, has a weekly schedule, and needs
+Docker and kind. `dependency review` and CodeQL run on every pull request with
+no path filter and are required. A green `ci gate` therefore means the active
+package verification, root and nested-module lint, active fuzz smoke,
+single-node runner tests, static observability and dashboard tests,
 observability asset and Prometheus rule unit tests, provenance locks, nested
-module unit checks, the lightweight repository guards, and the DCO check
-passed; it is not a cluster test or a security certification. The required
-contexts together still do not run a cluster workload or certify security.
+module unit checks, the lightweight repository guards including action pins and
+strict MkDocs, and the DCO check passed; it is not a cluster test or a security
+certification. The required contexts together still do not run a cluster
+workload or certify security.
 
 ## Skipped versus absent
 
@@ -191,11 +203,13 @@ BASE=origin/dev HEAD=HEAD bash hack/verify-dco.sh
 The local commands cover the required `ci gate` jobs:
 
 ```bash
-make verify                  # active packages, demo, naming, sensitive, links, active docs, loopback smoke, single-node runner tests, static observability and dashboard tests, active evidence
+make verify                  # active packages, demo, naming, sensitive, links, active docs, action pins, fuzz smoke, loopback smoke, single-node runner tests, static observability and dashboard tests, active evidence
 make lint                    # root golangci-lint, matching the required CI lint step
+make fuzz-smoke              # every active fuzz target through hack/verify-fuzz.sh
 bash hack/verify-observability.sh  # observability assets and promtool rule unit tests (needs Docker or promtool)
 go test -race ./test/provenance    # provenance locks from the required modules job
 make verify-plugins          # nested kube-scheduler (untagged and k8s tag), DRA, and etcd module checks
+make docs                    # strict MkDocs build
 make docs-check              # active docs check
 bash hack/verify-dco.sh      # sign-off on BASE..HEAD
 ```
@@ -216,10 +230,11 @@ make verify-plugins                # nested plugin/DRA/etcd modules; requires Go
 ```
 
 `make verify` runs `shell-check` for every tracked shell script,
-`hack/verify-active.sh`, `hack/demo.sh`, the naming, sensitive, link, and active
-docs guards, the local loopback smoke, the single-node experiment tests and
-environment runner self-tests, the observability and dashboard static tests,
-and the active evidence check (result hashes and generated paper numbers).
+`hack/verify-active.sh`, `hack/demo.sh`, the naming, sensitive, link, active
+docs, action-pin, and fuzz-smoke checks, the local loopback smoke, the
+single-node experiment tests and environment runner self-tests, the
+observability and dashboard static tests, and the active evidence check (result
+hashes and generated paper numbers).
 `make verify-historical` runs
 `hack/verify-historical.sh` (full gofmt, root vet/race, provenance, version,
 evidence reproduction, historical docs, layout, action pins, rulesets, chart

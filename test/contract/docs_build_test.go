@@ -35,3 +35,34 @@ func TestMkDocsStagesLinkedSingleNodeDocs(t *testing.T) {
 		}
 	}
 }
+
+// TestActiveDocsCheckCoversClosedLoopADRAndArtifacts guards the required
+// documentation check so the closed-loop ADR 0028, the active-loop READMEs,
+// and the checked-in active-loop CSV/summary artifacts cannot drop out of the
+// required guards job.
+func TestActiveDocsCheckCoversClosedLoopADRAndArtifacts(t *testing.T) {
+	script := readFixtureFile(t, "hack/verify-active-docs.sh")
+	for _, snippet := range []string{
+		"docs/adr/0028-closed-loop-evidence-and-recovery.md",
+		"experiments/active-loop/README.md",
+		"test/e2e/active-loop/README.md",
+		"experiments/active-loop/active-loop.csv",
+		"experiments/active-loop/summary.txt",
+		"csv_sha256",
+		"evidence_class=synthetic_functional",
+		"claim_grade=false",
+		"criteria=pass",
+	} {
+		if !strings.Contains(script, snippet) {
+			t.Errorf("hack/verify-active-docs.sh is missing %q", snippet)
+		}
+	}
+	workflow := readFixtureFile(t, ciWorkflowFixture)
+	guards := yamlBlockAtHeading(t, workflow, "  guards:")
+	if !strings.Contains(guards, "bash hack/verify-active-docs.sh") {
+		t.Error("ci guards job does not run hack/verify-active-docs.sh")
+	}
+	if !strings.Contains(guards, "bash hack/build-docs.sh --strict") {
+		t.Error("ci guards job does not run the strict MkDocs build")
+	}
+}
