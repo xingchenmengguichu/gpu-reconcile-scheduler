@@ -122,7 +122,9 @@ func TestActiveStorePersistsStrictPolicyAndRejectsDowngradeAfterReopen(t *testin
 	if !store.RequireTerminalEvidence() {
 		t.Fatal("OpenActiveStore did not enable terminal evidence enforcement")
 	}
-	store.SetRequireTerminalEvidence(false)
+	if err := store.SetRequireTerminalEvidence(false); err != nil {
+		t.Fatalf("active store downgrade call: %v", err)
+	}
 	if !store.RequireTerminalEvidence() {
 		t.Fatal("active store downgraded terminal evidence policy")
 	}
@@ -172,7 +174,9 @@ func TestActiveStorePersistsStrictPolicyAndRejectsDowngradeAfterReopen(t *testin
 	if !reopened.RequireTerminalEvidence() {
 		t.Fatal("reopened active store loaded downgraded policy from journal")
 	}
-	reopened.SetRequireTerminalEvidence(false)
+	if err := reopened.SetRequireTerminalEvidence(false); err != nil {
+		t.Fatalf("reopened active store downgrade call: %v", err)
+	}
 	if !reopened.RequireTerminalEvidence() {
 		t.Fatal("reopened active store downgraded policy at runtime")
 	}

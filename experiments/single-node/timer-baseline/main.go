@@ -54,7 +54,9 @@ func run(args []string) error {
 	}
 	// Explicit experiment baseline: no terminal evidence requirement and idle
 	// active leases expire on the timer. Production serve forces evidence on.
-	store.SetRequireTerminalEvidence(false)
+	if err := store.SetRequireTerminalEvidence(false); err != nil {
+		return err
+	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 	return admission.Run(ctx, admission.ServerOptions{

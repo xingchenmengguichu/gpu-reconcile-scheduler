@@ -303,7 +303,7 @@ func applyEvidenceAction(arm string, state evidenceState, action evidenceAction)
 			return state, false, violationDelta{}
 		}
 		if state.Lease.Phase != evidencePhaseActive &&
-			!(state.Lease.Phase == evidencePhasePending && state.Lease.PodUID != 0) {
+			(state.Lease.Phase != evidencePhasePending || state.Lease.PodUID == 0) {
 			return state, false, violationDelta{}
 		}
 		state.Evidence = action.Evidence
@@ -331,7 +331,7 @@ func applyEvidenceAction(arm string, state evidenceState, action evidenceAction)
 				counterEvidenceViolation: 1,
 			}
 		}
-		incomplete := !(record.PodGone && record.DeviceReleased)
+		incomplete := !record.PodGone || !record.DeviceReleased
 		wrongIdentity := record.TargetPodUID != state.Lease.PodUID || record.TargetDeviceID != state.Lease.DeviceID
 		unauthorized := !record.ObserverAuthorized
 		lowerBound := evidenceLowerBound(state.Lease)
