@@ -2655,6 +2655,7 @@ spec:
             "-require-terminal-evidence",
             "-device-release-snapshot=/etc/gpu/telemetry/snapshot.json",
             "-device-release-max-age=%s" % protocol.CLOSED_LOOP_MAX_AGE,
+            "-evidence-max-age=%s" % protocol.CLOSED_LOOP_MAX_AGE,
             "-device-release-baseline-used-mib=%d" % release_baseline_used_mib,
             "-device-release-baseline-used-slices=0",
             "-interval=1s",

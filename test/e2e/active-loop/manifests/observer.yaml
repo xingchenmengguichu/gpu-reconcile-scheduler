@@ -79,6 +79,7 @@ spec:
             - -require-terminal-evidence
             - -device-release-snapshot=/etc/gpu/release-snapshot.json
             - -device-release-max-age=30m
+            - -evidence-max-age=10m
             - -device-release-baseline-used-mib=0
             - -device-release-baseline-used-slices=0
             - -interval=1s

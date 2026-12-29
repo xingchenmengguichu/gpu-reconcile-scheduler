@@ -121,6 +121,7 @@ spec:
             {{- if eq $role "observer" }}
             - -device-release-snapshot={{ $lc.deviceReleaseSnapshot }}
             - -device-release-max-age={{ $lc.deviceReleaseMaxAge | default "30s" }}
+            - -evidence-max-age={{ $lc.evidenceMaxAge | default .Values.admission.evidenceMaxAge | default "30s" }}
             - -device-release-baseline-used-mib={{ $lc.deviceReleaseBaselineUsedMiB | default 0 }}
             - -device-release-baseline-used-slices={{ $lc.deviceReleaseBaselineUsedSlices | default 0 }}
             - -lease-read-url={{ $leaseReadURL }}

@@ -55,6 +55,7 @@ func run(args []string) error {
 	requireTerminalEvidence := fs.Bool("require-terminal-evidence", false, "owner role: defer evidence-bound terminal actions to the observer; observer role always requires complete terminal evidence")
 	deviceReleaseSnapshot := fs.String("device-release-snapshot", "", "telemetry snapshot path for independent device-release observation (required for observer role)")
 	deviceReleaseMaxAge := fs.Duration("device-release-max-age", 30*time.Second, "maximum telemetry snapshot age for device-release observation")
+	evidenceMaxAge := fs.Duration("evidence-max-age", 30*time.Second, "maximum age of terminal evidence accepted at admission commit")
 	deviceReleaseBaselineUsedMiB := fs.Int64("device-release-baseline-used-mib", 0, "measured used memory at or below which the leased card counts as released")
 	deviceReleaseBaselineUsedSlices := fs.Int("device-release-baseline-used-slices", 0, "measured used slices at or below which the leased card counts as released")
 	leaseReadURL := fs.String("lease-read-url", "", "observer role: read-only admission base URL for GET /live-leases (required for observer role)")
@@ -82,11 +83,15 @@ func run(args []string) error {
 			tokenEnvName = "ADMISSION_TOKEN"
 		}
 	}
+	if *evidenceMaxAge <= 0 {
+		return errors.New("lease-controller: -evidence-max-age must be > 0")
+	}
 	policy := leaseagent.Policy{
 		HeartbeatIntervalMillis: heartbeat.Milliseconds(),
 		MissingGraceMillis:      missingGrace.Milliseconds(),
 		RetryBaseMillis:         retryBase.Milliseconds(),
 		RetryMaxMillis:          retryMax.Milliseconds(),
+		EvidenceMaxAgeMillis:    evidenceMaxAge.Milliseconds(),
 		RequireTerminalEvidence: *requireTerminalEvidence,
 		DeferTerminalEvidence:   *role == "owner" && *requireTerminalEvidence,
 	}
