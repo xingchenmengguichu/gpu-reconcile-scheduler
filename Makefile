@@ -29,9 +29,9 @@ lint:
 	golangci-lint run ./...
 
 # Active verification: the measured gate, evidence-gated lease path, active
-# entry points, loopback smoke, single-node protocol tests, and lightweight
-# repository guards. Historical experiments and provenance locks are in
-# verify-historical.
+# entry points, loopback smoke, single-node protocol tests and environment
+# runner self-tests, and lightweight repository guards. Historical experiments
+# and provenance locks are in verify-historical.
 verify: verify-active
 
 verify-active: shell-check
@@ -43,6 +43,9 @@ verify-active: shell-check
 	bash hack/verify-active-docs.sh
 	bash test/e2e/local/run.sh
 	$(PYTHON) experiments/single-node/test_single_node.py
+	bash experiments/single-node/env/test_preflight.sh
+	bash experiments/single-node/env/test_run_native_linux.sh
+	bash experiments/single-node/env/test_run_wsl_platform_limited.sh
 	bash hack/verify-active-evidence.sh
 
 # Non-required historical verification: frozen experiment byte reproduction,
@@ -68,7 +71,7 @@ verify-assets:
 	bash test/release/run.sh
 
 shell-check:
-	@files="$$(find hack test -type f -name '*.sh' | sort)"; \
+	@files="$$(git ls-files '*.sh' | sort)"; \
 	for file in $$files; do bash -n "$$file" || exit 1; done; \
 	echo "shell: syntax ok"
 
@@ -90,6 +93,10 @@ demo:
 
 test-single-node:
 	$(PYTHON) experiments/single-node/test_single_node.py
+	$(PYTHON) experiments/single-node/test_render_results.py
+	bash experiments/single-node/env/test_preflight.sh
+	bash experiments/single-node/env/test_run_native_linux.sh
+	bash experiments/single-node/env/test_run_wsl_platform_limited.sh
 
 smoke-local:
 	bash test/e2e/local/run.sh

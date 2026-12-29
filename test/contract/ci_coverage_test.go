@@ -1,0 +1,238 @@
+package contract
+
+import (
+	"strings"
+	"testing"
+)
+
+const (
+	ciWorkflowFixture = ".github/workflows/ci.yml"
+	makefileFixture   = "Makefile"
+	activePackageList = "hack/active-packages.txt"
+)
+
+func leadingSpaces(line string) int {
+	return len(line) - len(strings.TrimLeft(line, " "))
+}
+
+// yamlBlockAtHeading returns the YAML block that starts at the exact heading
+// line and stops before the next non-blank line at the same or lower indent.
+func yamlBlockAtHeading(t *testing.T, source, heading string) string {
+	t.Helper()
+	lines := strings.Split(strings.ReplaceAll(source, "\r\n", "\n"), "\n")
+	start := -1
+	for index, line := range lines {
+		if line == heading {
+			start = index
+			break
+		}
+	}
+	if start < 0 {
+		t.Fatalf("heading %q not found", heading)
+	}
+	indent := leadingSpaces(lines[start])
+	end := len(lines)
+	for index := start + 1; index < len(lines); index++ {
+		if strings.TrimSpace(lines[index]) == "" {
+			continue
+		}
+		if leadingSpaces(lines[index]) <= indent {
+			end = index
+			break
+		}
+	}
+	return strings.Join(lines[start:end], "\n")
+}
+
+// yamlSteps splits a job block into step blocks that begin with six-space
+// dash-name lines. Workflow scripts are indented deeper than that prefix.
+func yamlSteps(jobBlock string) []string {
+	var steps []string
+	var current []string
+	flush := func() {
+		if len(current) > 0 {
+			steps = append(steps, strings.Join(current, "\n"))
+			current = nil
+		}
+	}
+	for _, line := range strings.Split(jobBlock, "\n") {
+		if strings.HasPrefix(line, "      - name:") {
+			flush()
+		}
+		if len(current) > 0 || strings.HasPrefix(line, "      - name:") {
+			current = append(current, line)
+		}
+	}
+	flush()
+	return steps
+}
+
+func yamlStepContaining(t *testing.T, jobBlock, needle string) string {
+	t.Helper()
+	for _, step := range yamlSteps(jobBlock) {
+		if strings.Contains(step, needle) {
+			return step
+		}
+	}
+	t.Fatalf("no workflow step contains %q", needle)
+	return ""
+}
+
+func makeTargetBlock(t *testing.T, makefile, target string) string {
+	t.Helper()
+	lines := strings.Split(strings.ReplaceAll(makefile, "\r\n", "\n"), "\n")
+	prefix := target + ":"
+	start := -1
+	for index, line := range lines {
+		if strings.HasPrefix(line, prefix) {
+			start = index
+			break
+		}
+	}
+	if start < 0 {
+		t.Fatalf("make target %q not found", target)
+	}
+	end := start + 1
+	for end < len(lines) && (strings.HasPrefix(lines[end], "\t") || strings.TrimSpace(lines[end]) == "") {
+		end++
+	}
+	return strings.Join(lines[start:end], "\n")
+}
+
+func TestBuildJobRunsRequiredActiveAndSingleNodeChecks(t *testing.T) {
+	workflow := readFixtureFile(t, ciWorkflowFixture)
+	build := yamlBlockAtHeading(t, workflow, "  build:")
+	for _, want := range []string{
+		"bash hack/verify-active.sh",
+		"experiments/single-node/test_single_node.py",
+		"bash experiments/single-node/env/test_preflight.sh",
+		"bash experiments/single-node/env/test_run_native_linux.sh",
+		"bash experiments/single-node/env/test_run_wsl_platform_limited.sh",
+		"bash hack/verify-active-evidence.sh",
+		"go test ./test/observability ./test/dashboards",
+	} {
+		if !strings.Contains(build, want) {
+			t.Errorf("build job is missing %q", want)
+		}
+	}
+
+	lintStep := yamlStepContaining(t, build, "golangci-lint-action@")
+	for _, want := range []string{
+		"uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a",
+		"version: v2.16.0",
+		"args: --timeout=5m",
+	} {
+		if !strings.Contains(lintStep, want) {
+			t.Errorf("root golangci-lint step is missing %q", want)
+		}
+	}
+	if strings.Contains(lintStep, "working-directory:") {
+		t.Error("root golangci-lint step sets working-directory")
+	}
+}
+
+func TestGuardsJobShellSyntaxCoversTrackedScripts(t *testing.T) {
+	workflow := readFixtureFile(t, ciWorkflowFixture)
+	guards := yamlBlockAtHeading(t, workflow, "  guards:")
+	shellStep := yamlStepContaining(t, guards, "bash -n")
+	for _, want := range []string{"git ls-files", "*.sh", "bash -n"} {
+		if !strings.Contains(shellStep, want) {
+			t.Errorf("shell syntax step is missing %q", want)
+		}
+	}
+	if strings.Contains(shellStep, "find hack test") {
+		t.Error("shell syntax step still restricts the scan to hack and test")
+	}
+}
+
+func TestGateJobRequiresBuildGuardsAndDCO(t *testing.T) {
+	workflow := readFixtureFile(t, ciWorkflowFixture)
+	gate := yamlBlockAtHeading(t, workflow, "  gate:")
+	needs := yamlBlockAtHeading(t, gate, "    needs:")
+	for _, want := range []string{"- build", "- guards", "- dco"} {
+		if !strings.Contains(needs, want) {
+			t.Errorf("gate needs list is missing %q", want)
+		}
+	}
+	for _, want := range []string{
+		"if: always()",
+		"BUILD: ${{ needs.build.result }}",
+		"GUARDS: ${{ needs.guards.result }}",
+		"DCO: ${{ needs.dco.result }}",
+		`"build and test:$BUILD"`,
+		`"repository guards:$GUARDS"`,
+		`"dco sign-off:$DCO"`,
+		"skipped)",
+		`"$name" == "dco sign-off" && "$EVENT_NAME" != "pull_request"`,
+		"was skipped unexpectedly on $EVENT_NAME",
+		"status=1",
+		`exit "$status"`,
+	} {
+		if !strings.Contains(gate, want) {
+			t.Errorf("gate job is missing %q", want)
+		}
+	}
+}
+
+func TestMakefileCoversActiveAndSingleNodeChecks(t *testing.T) {
+	makefile := readFixtureFile(t, makefileFixture)
+	verifyActive := makeTargetBlock(t, makefile, "verify-active")
+	for _, want := range []string{
+		"bash hack/verify-active.sh",
+		"experiments/single-node/test_single_node.py",
+		"bash experiments/single-node/env/test_preflight.sh",
+		"bash experiments/single-node/env/test_run_native_linux.sh",
+		"bash experiments/single-node/env/test_run_wsl_platform_limited.sh",
+		"bash hack/verify-active-evidence.sh",
+	} {
+		if !strings.Contains(verifyActive, want) {
+			t.Errorf("verify-active target is missing %q", want)
+		}
+	}
+
+	singleNode := makeTargetBlock(t, makefile, "test-single-node")
+	for _, want := range []string{
+		"experiments/single-node/test_single_node.py",
+		"experiments/single-node/test_render_results.py",
+		"bash experiments/single-node/env/test_preflight.sh",
+		"bash experiments/single-node/env/test_run_native_linux.sh",
+		"bash experiments/single-node/env/test_run_wsl_platform_limited.sh",
+	} {
+		if !strings.Contains(singleNode, want) {
+			t.Errorf("test-single-node target is missing %q", want)
+		}
+	}
+
+	shellCheck := makeTargetBlock(t, makefile, "shell-check")
+	for _, want := range []string{"git ls-files", "*.sh", "bash -n"} {
+		if !strings.Contains(shellCheck, want) {
+			t.Errorf("shell-check target is missing %q", want)
+		}
+	}
+	if strings.Contains(shellCheck, "find hack test") {
+		t.Error("shell-check target still restricts the scan to hack and test")
+	}
+}
+
+func TestActivePackageListIncludesTimerBaseline(t *testing.T) {
+	list := readFixtureFile(t, activePackageList)
+	found := false
+	commentMentionsBaseline := false
+	for _, line := range strings.Split(list, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "./experiments/single-node/timer-baseline" {
+			found = true
+		}
+		if strings.HasPrefix(trimmed, "#") &&
+			strings.Contains(trimmed, "single-node") &&
+			strings.Contains(trimmed, "timer-baseline") {
+			commentMentionsBaseline = true
+		}
+	}
+	if !found {
+		t.Error("hack/active-packages.txt does not list ./experiments/single-node/timer-baseline")
+	}
+	if !commentMentionsBaseline {
+		t.Error("hack/active-packages.txt comment does not identify the single-node timer-baseline tool")
+	}
+}

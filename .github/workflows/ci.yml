@@ -18,9 +18,10 @@ env:
   GO_VERSION: "1.27.5"
 
 jobs:
-  # Required active scope: build, vet, and race-test the root packages in
+  # Required active scope: lint, build, vet, and race-test the root packages in
   # hack/active-packages.txt, then run the active loopback smoke, the
-  # single-node protocol tests, and the active reference checks.
+  # single-node protocol tests and environment runner self-tests, the static
+  # observability and dashboard tests, and the active reference checks.
   build:
     name: build and test
     runs-on: ubuntu-latest
@@ -39,6 +40,12 @@ jobs:
       - name: active package format, vet, build, and race tests
         run: bash hack/verify-active.sh
 
+      - name: golangci-lint (root)
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
+        with:
+          version: v2.16.0
+          args: --timeout=5m
+
       - name: fuzz smoke
         run: go test ./pkg/extender -run '^$' -fuzz=FuzzExtenderPod -fuzztime=5s
 
@@ -50,6 +57,16 @@ jobs:
 
       - name: single-node experiment tests
         run: python3 experiments/single-node/test_single_node.py
+
+      - name: single-node environment self-tests
+        run: |
+          set -euo pipefail
+          bash experiments/single-node/env/test_preflight.sh
+          bash experiments/single-node/env/test_run_native_linux.sh
+          bash experiments/single-node/env/test_run_wsl_platform_limited.sh
+
+      - name: observability and dashboard static tests
+        run: go test ./test/observability ./test/dashboards
 
       - name: active evidence check
         run: bash hack/verify-active-evidence.sh
@@ -108,7 +125,7 @@ jobs:
           while IFS= read -r file; do
             bash -n "$file"
             count=$((count + 1))
-          done < <(find hack test -type f -name '*.sh' | sort)
+          done < <(git ls-files '*.sh' | sort)
           echo "shell syntax: $count script(s) checked"
 
   dco:
