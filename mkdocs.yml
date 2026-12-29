@@ -17,7 +17,6 @@ exclude_docs: |
   internal/
   hack/
   plugins/
-  experiments/
   paper/
   site/
   dist/
@@ -38,6 +37,9 @@ not_in_nav: |
   paper/**/*.md
   skills/**/*.md
   skills/*.md
+  experiments/single-node/README.md
+  experiments/single-node/RESULTS.md
+  experiments/single-node/platform-limited/README.md
 
 nav:
   - Home: README.md
