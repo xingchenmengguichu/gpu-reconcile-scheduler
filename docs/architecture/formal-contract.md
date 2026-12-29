@@ -328,7 +328,11 @@ missing Pod UID, late Pod UID binding, observer overreach, server-owned
 restore fail-closed, and capacity returned once; `test/e2e/local/run.sh`
 exercises the shipped active path with named owner and observer callers. The
 single-node lease harness is prepared to use named callers and a bind-before-
-activate flow, but the cluster phase remains unrun.
+activate flow, but the cluster phase remains unrun. The harness also provides a
+lease-only path for platform-limited WSL2 functional checks: it runs only the
+paired lease trials, records `mode: "lease-only"`, `claim_grade: false`, and
+`evidence_scope: "platform-limited-wsl2"`, and active renderers reject it. It
+runs no gate grid and is not active evidence.
 
 **Limit.** "Exactly once" assumes single-writer/journal semantics (A1) and
 truthful external observations (A4); evidence identity binding is structural,
@@ -342,7 +346,11 @@ handled by idempotent allocation IDs but is not proven for arbitrary storage
 failures. The single-node lease harness uses the admission HTTP service as the
 authority and does not claim a production lease-controller or DRA-driver
 integration. The active single-node evidence boundary is one node, one card,
-one driver state, time-slicing; the cluster phase remains unrun.
+one driver state, time-slicing; the cluster phase remains unrun. The standard
+HTTP extender applies the gate only and never creates a lease; the optional
+`plugins/kube-scheduler` adapter's Reserve/PreBind/Bind handoff has the
+closed-loop test `TestActiveRemoteAdapterClosedLoopLifecycle` but is outside
+the active single-node deployment claim.
 
 ## 5. Failure modes and explicit non-claims
 
@@ -362,8 +370,11 @@ one driver state, time-slicing; the cluster phase remains unrun.
   or upstream scheduling performance.
 - **Platform validity:** the first single-node collect run on Windows WDDM
   observed no actual allocation failures; the gate rejected 21 allocations that
-  succeeded in that test. The cluster phase is unrun. This limits the claim to
-  enforcing the measured-memory rule on this host; see
+  succeeded in that test. Page-touch probes on Windows WDDM and WSL2 also
+  overcommitted without an actual failure. A WSL2 lease-only path is
+  platform-limited functional validation (`claim_grade=false`), not OOM
+  evidence; the claim-grade cluster phase is unrun. This limits the claim to
+  enforcing the measured-memory rule on these hosts; see
   [`experiments/single-node/RESULTS.md`](../../experiments/single-node/RESULTS.md).
 - **Formal verification:** the properties above are proof sketches plus
   deterministic tests and evidence; no Coq, Lean, or TLA+ machine-checked proof
