@@ -255,6 +255,7 @@
 - `experiments/single-node/README.md`
 - `experiments/single-node/RESULTS.md`
 - `experiments/single-node/env/README.md`
+- `experiments/single-node/platform-limited/README.md`
 - `experiments/slice-accounting/README.md`
 - `experiments/slice-accounting-e2e/README.md`
 - `experiments/small-pod-anchor/README.md`
