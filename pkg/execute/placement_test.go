@@ -50,7 +50,7 @@ func TestRestoreFromJournalRejectsPlacementNodeMismatch(t *testing.T) {
 	}
 	fresh := []model.Card{{
 		ID: "card-a", Node: "node-b", SliceCount: 4, MemoryMiB: 4096,
-		DeclaredFreeMiB: 4096, MeasuredFreeMiB: 4096,
+		DeclaredFreeMiB: 4096, MeasuredFreeMiB: 4096, MeasuredAtMillis: 1000,
 	}}
 	if _, _, _, err := RestoreFromJournal(path, fresh, 2000, 0); err == nil || !strings.Contains(err.Error(), "node") {
 		t.Fatalf("RestoreFromJournal error = %v, want node mismatch", err)

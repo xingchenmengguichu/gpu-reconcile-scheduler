@@ -90,6 +90,26 @@ type ServerOptions struct {
 	Now func() int64
 }
 
+// ValidateActive checks that server options satisfy the active contract.
+// Request-supplied cards, AllowNoMaxAge, and a disabled or zero-age gate are
+// rejected; RequireFreshActivation and RequireTerminalEvidence are enabled
+// unconditionally by RunActive.
+func (o ServerOptions) ValidateActive() error {
+	if err := o.Gate.ValidateActive(); err != nil {
+		return fmt.Errorf("admission: %w", err)
+	}
+	if o.AllowNoMaxAge {
+		return fmt.Errorf("admission: AllowNoMaxAge is not allowed on the active contract")
+	}
+	if o.AllowRequestCards {
+		return fmt.Errorf("admission: request-supplied cards are not allowed on the active contract; use Run for explicit legacy development mode")
+	}
+	if o.Cards == nil {
+		return fmt.Errorf("admission: a trusted card source is required on the active contract")
+	}
+	return nil
+}
+
 func (o ServerOptions) validate() error {
 	if o.Store == nil {
 		return fmt.Errorf("admission: store is required")
@@ -332,12 +352,34 @@ func runReclaimLoop(ctx context.Context, opts ServerOptions, errCh chan<- error)
 	}
 }
 
-// Run serves the admission API until ctx is cancelled or the server or reclaim
-// loop fails. It performs an initial reclaim and optional compaction before
-// listening. It returns nil after a graceful context-driven shutdown.
+// Run serves the admission API on the legacy compatibility path until ctx is
+// cancelled or the server or reclaim loop fails. It performs an initial
+// reclaim and optional compaction before listening. It returns nil after a
+// graceful context-driven shutdown. Active deployments must use RunActive.
 func Run(ctx context.Context, opts ServerOptions) error {
+	return serve(ctx, opts, false)
+}
+
+// RunActive serves the admission API under the active contract. It rejects
+// request-supplied cards and disabled freshness, forces fresh activation and
+// terminal evidence enforcement, and switches the store to the permanent
+// strict terminal-evidence policy before the initial maintenance pass.
+func RunActive(ctx context.Context, opts ServerOptions) error {
+	return serve(ctx, opts, true)
+}
+
+func serve(ctx context.Context, opts ServerOptions, active bool) error {
 	if opts.Addr == "" {
 		opts.Addr = ":8080"
+	}
+	if active {
+		if err := opts.ValidateActive(); err != nil {
+			return err
+		}
+		opts.RequireFreshness = true
+		opts.RequireFreshActivation = true
+		opts.RequireTerminalEvidence = true
+		opts.AllowNoMaxAge = false
 	}
 	if err := opts.validate(); err != nil {
 		return err
@@ -367,7 +409,7 @@ func Run(ctx context.Context, opts ServerOptions) error {
 		opts.Registry = metrics.New()
 	}
 	var ready atomic.Bool
-	handler, err := NewHandler(Config{
+	handlerConfig := Config{
 		Store:                   opts.Store,
 		Gate:                    opts.Gate,
 		Checker:                 opts.Checker,
@@ -390,7 +432,16 @@ func Run(ctx context.Context, opts ServerOptions) error {
 			return opts.readiness(ready.Load())
 		},
 		Now: opts.Now,
-	})
+	}
+	var (
+		handler *Handler
+		err     error
+	)
+	if active {
+		handler, err = NewActiveHandler(handlerConfig)
+	} else {
+		handler, err = NewHandler(handlerConfig)
+	}
 	if err != nil {
 		return err
 	}

@@ -109,8 +109,8 @@ func TestServeRateLimitFlagValidation(t *testing.T) {
 	stdout.Reset()
 	stderr.Reset()
 	if code := Run([]string{
-		"serve", "-journal", corrupt, "-allow-request-cards", "-auth-token", "secret",
-		"-rate-limit-per-second", "1", "-rate-limit-burst", "1",
+		"serve", "-journal", corrupt, "-telemetry-snapshot", filepath.Join(t.TempDir(), "snapshot.json"),
+		"-auth-token", "secret", "-rate-limit-per-second", "1", "-rate-limit-burst", "1",
 	}, &stdout, &stderr); code != 1 {
 		t.Fatalf("valid rate limit flags did not reach journal open: code = %d, stderr = %s", code, stderr.String())
 	}
@@ -197,7 +197,8 @@ func TestServeRejectsCorruptJournal(t *testing.T) {
 		t.Fatal(err)
 	}
 	var stdout, stderr bytes.Buffer
-	if code := Run([]string{"serve", "-journal", path, "-allow-request-cards"}, &stdout, &stderr); code != 1 {
+	snapshot := filepath.Join(t.TempDir(), "snapshot.json")
+	if code := Run([]string{"serve", "-journal", path, "-telemetry-snapshot", snapshot}, &stdout, &stderr); code != 1 {
 		t.Fatalf("code = %d, stderr = %s", code, stderr.String())
 	}
 }
@@ -222,8 +223,9 @@ func TestServeRejectsCorruptAuditLog(t *testing.T) {
 		t.Fatal(err)
 	}
 	journal := filepath.Join(dir, "leases.json")
+	snapshot := filepath.Join(dir, "snapshot.json")
 	var stdout, stderr bytes.Buffer
-	if code := Run([]string{"serve", "-journal", journal, "-allow-request-cards", "-audit-log", path}, &stdout, &stderr); code != 1 {
+	if code := Run([]string{"serve", "-journal", journal, "-telemetry-snapshot", snapshot, "-audit-log", path}, &stdout, &stderr); code != 1 {
 		t.Fatalf("code = %d, stderr = %s", code, stderr.String())
 	}
 }

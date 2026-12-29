@@ -20,7 +20,9 @@ type Manager struct {
 	seq                     int
 }
 
-// New creates an empty lease manager.
+// New creates an empty legacy lease manager. It keeps the historical evidence
+// policy unless strict enforcement is enabled later. New active-path callers
+// should use NewActive.
 func New() *Manager {
 	return &Manager{
 		leases:           make(map[string]model.Lease),
@@ -28,14 +30,27 @@ func New() *Manager {
 	}
 }
 
-// SetRequireTerminalEvidence toggles strict evidence enforcement for this
-// manager. The default is false, preserving legacy behavior. When enabled,
-// Release, Claim, and Reclaim reject or skip active leases that lack complete
-// TerminalEvidence. Pending leases are unchanged.
+// NewActive creates an empty lease manager for the active contract. Active
+// leases require complete PodGone and DeviceReleased evidence before any
+// terminal transition, and the idle timer never reclaims an active lease. The
+// evidence requirement cannot be disabled afterwards.
+func NewActive() *Manager {
+	m := New()
+	m.requireTerminalEvidence = true
+	return m
+}
+
+// SetRequireTerminalEvidence enables strict evidence enforcement for this
+// manager. Enabling is permanent: once true, a later false call is ignored so
+// a runtime caller cannot downgrade the active evidence contract. When
+// enabled, Release, Claim, and Reclaim reject or skip active leases that lack
+// complete TerminalEvidence. Pending leases are unchanged.
 func (m *Manager) SetRequireTerminalEvidence(require bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	m.requireTerminalEvidence = require
+	if require {
+		m.requireTerminalEvidence = true
+	}
 }
 
 // RequireTerminalEvidence reports whether strict evidence enforcement is on.

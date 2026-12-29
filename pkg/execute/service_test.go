@@ -24,7 +24,8 @@ func TestRecoveryServiceReclaimOncePersistsAndCallsHook(t *testing.T) {
 		t.Fatal(err)
 	}
 	cards := []model.Card{{ID: "card-a", Node: "node-a", SliceCount: 4, MemoryMiB: 4096, DeclaredFreeMiB: 4096, MeasuredFreeMiB: 4096, MeasuredAtMillis: 1000}}
-	exec, restoredStore, initiallyReclaimed, err := RestoreFromJournal(path, cards, 1000, 5000)
+	// Explicit legacy compatibility path for timer-based active reclaim.
+	exec, restoredStore, initiallyReclaimed, err := RestoreFromJournalLegacy(path, cards, 1000, 5000)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -75,7 +76,8 @@ func TestRecoveryServiceReclaimOnceReportsSaveFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	cards := []model.Card{{ID: "card-a", Node: "node-a", SliceCount: 4, MemoryMiB: 4096, DeclaredFreeMiB: 4096, MeasuredFreeMiB: 4096, MeasuredAtMillis: 1000}}
-	exec, restoredStore, _, err := RestoreFromJournal(path, cards, 1000, 60000)
+	// Explicit legacy compatibility path for timer-based active reclaim.
+	exec, restoredStore, _, err := RestoreFromJournalLegacy(path, cards, 1000, 60000)
 	if err != nil {
 		t.Fatal(err)
 	}

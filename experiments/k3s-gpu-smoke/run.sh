@@ -441,7 +441,8 @@ if [ "$RUN_ADMISSION_SMOKE" = "1" ]; then
   if ! printf '%s' "$admit_response" | grep -Fq '"memory_mib":1024'; then
     fail "POST /admit did not return the 1024 MiB lease"
   fi
-  complete_response="$(curl -fsS -H 'Content-Type: application/json' -d '{"lease_id":"lease-1"}' "http://127.0.0.1:$PF_PORT/complete")"
+  complete_now_ms="$(date +%s%3N)"
+  complete_response="$(curl -fsS -H 'Content-Type: application/json' -d "{\"lease_id\":\"lease-1\",\"terminal_evidence\":{\"pod_gone\":true,\"device_released\":true,\"observed_at_millis\":$complete_now_ms}}" "http://127.0.0.1:$PF_PORT/complete")"
   if ! printf '%s' "$complete_response" | grep -Fq '"state":"released"'; then
     fail "POST /complete did not return a released lease"
   fi

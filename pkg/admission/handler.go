@@ -313,8 +313,55 @@ type ErrorResponse struct {
 	Code  string `json:"code,omitempty"`
 }
 
-// NewHandler creates an admission handler.
+// ValidateActiveConfig checks that an admission configuration satisfies the
+// active contract. The active entry keeps the measured gate enabled with a
+// positive MaxAgeMillis, never accepts AllowNoMaxAge, requires a trusted card
+// source instead of request-supplied cards, and always enables fresh
+// activation and terminal evidence enforcement.
+func ValidateActiveConfig(cfg Config) error {
+	if err := cfg.Gate.ValidateActive(); err != nil {
+		return fmt.Errorf("admission: %w", err)
+	}
+	if cfg.AllowNoMaxAge {
+		return fmt.Errorf("admission: AllowNoMaxAge is not allowed on the active contract")
+	}
+	if cfg.AllowRequestCards {
+		return fmt.Errorf("admission: request-supplied cards are not allowed on the active contract; use the explicit legacy handler for development")
+	}
+	if cfg.Cards == nil {
+		return fmt.Errorf("admission: a trusted card source is required on the active contract")
+	}
+	return nil
+}
+
+// NewActiveHandler creates an admission handler under the active contract.
+// Freshness cannot be disabled, RequireFreshActivation and
+// RequireTerminalEvidence are always enabled, request-supplied cards are
+// rejected, and the backing store is switched to the permanent strict
+// terminal-evidence policy. Use NewHandler only for an explicit legacy path.
+func NewActiveHandler(cfg Config) (*Handler, error) {
+	if err := ValidateActiveConfig(cfg); err != nil {
+		return nil, err
+	}
+	cfg.RequireFreshness = true
+	cfg.RequireFreshActivation = true
+	cfg.RequireTerminalEvidence = true
+	cfg.AllowNoMaxAge = false
+	handler, err := newHandler(cfg)
+	if err != nil {
+		return nil, err
+	}
+	handler.store.SetRequireTerminalEvidence(true)
+	return handler, nil
+}
+
+// NewHandler creates an admission handler for the legacy compatibility path.
+// Active-path callers must use NewActiveHandler.
 func NewHandler(cfg Config) (*Handler, error) {
+	return newHandler(cfg)
+}
+
+func newHandler(cfg Config) (*Handler, error) {
 	if cfg.Store == nil {
 		return nil, fmt.Errorf("admission: store is required")
 	}

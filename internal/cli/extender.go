@@ -21,10 +21,10 @@ func runExtender(args []string, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	addr := fs.String("addr", ":8080", "listen address")
 	margin := fs.Int64("margin-mib", 512, "reconciliation margin in MiB")
-	maxAge := fs.Duration("max-age", 10*time.Second, "maximum telemetry sample age; zero disables the check")
+	maxAge := fs.Duration("max-age", 10*time.Second, "maximum telemetry sample age; must be > 0 on the active path")
 	declaredMaxAgeMillis := fs.Int64("declared-max-age-millis", 0, "maximum declared-channel sample age in milliseconds; zero disables")
-	requireFreshness := fs.Bool("require-freshness", false, "strict freshness: require max-age > 0 and a positive decision clock unless -allow-no-max-age is set")
-	allowNoMaxAge := fs.Bool("allow-no-max-age", false, "UNSAFE: allow max-age=0 with -require-freshness")
+	requireFreshness := fs.Bool("require-freshness", true, "freshness is required on the active path; retained for compatibility")
+	allowNoMaxAge := fs.Bool("allow-no-max-age", false, "retired: not accepted on the active path")
 	requireSliceAccounting := fs.Bool("require-slice-accounting", false, "require measured slice accounting in the reconciliation gate")
 	tlsCert := fs.String("tls-cert", "", "TLS certificate file; requires -tls-key")
 	tlsKey := fs.String("tls-key", "", "TLS key file; requires -tls-cert")
@@ -146,6 +146,10 @@ func runExtender(args []string, stderr io.Writer) int {
 		weightsSet = true
 	}
 	if explicit["reconcile-enabled"] {
+		if !*reconcileEnabled {
+			fmt.Fprintln(stderr, "-reconcile-enabled=false is not supported on the active path")
+			return 2
+		}
 		enabled := *reconcileEnabled
 		reconcileEnabledValue = &enabled
 	}
@@ -203,9 +207,9 @@ func runExtender(args []string, stderr io.Writer) int {
 			}
 		}
 		weightsSet = true
-		if !explicit["reconcile-enabled"] {
-			enabled := cfg.Reconcile.Enabled
-			reconcileEnabledValue = &enabled
+		if !cfg.Reconcile.Enabled && !explicit["reconcile-enabled"] {
+			fmt.Fprintln(stderr, "extender: config reconcile.enabled=false is not supported on the active path")
+			return 1
 		}
 		if !explicit["form-policy"] {
 			formPolicyValue = cfg.FormPolicy
@@ -215,10 +219,16 @@ func runExtender(args []string, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "-declared-max-age-millis must be >= 0")
 		return 2
 	}
-	if requireFreshnessValue && maxAgeValue <= 0 && !allowNoMaxAgeValue {
-		fmt.Fprintln(stderr, "-require-freshness requires -max-age > 0 unless -allow-no-max-age is set")
+	if maxAgeValue <= 0 {
+		fmt.Fprintln(stderr, "-max-age must be > 0 on the active path")
 		return 2
 	}
+	if allowNoMaxAgeValue {
+		fmt.Fprintln(stderr, "-allow-no-max-age is not accepted on the active path")
+		return 2
+	}
+	requireFreshnessValue = true
+	allowNoMaxAgeValue = false
 	if weightsSet {
 		if !finiteNonNegative(weights.Interference) || !finiteNonNegative(weights.Gap) || !finiteNonNegative(weights.Packing) {
 			fmt.Fprintln(stderr, "-interference-weight, -gap-weight, and -packing-weight must be finite and >= 0")
@@ -256,7 +266,7 @@ func runExtender(args []string, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	if err := extender.Run(extender.Options{
+	if err := extender.RunActive(extender.Options{
 		Addr:                   *addr,
 		MarginMiB:              marginValue,
 		MaxAge:                 maxAgeValue,
