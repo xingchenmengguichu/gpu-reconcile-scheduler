@@ -3,7 +3,7 @@
 > **Historical record (2026-12-28):** current scope is defined by
 > [Project scope](../scope.md). This page retains the earlier G-05
 > preparation as history; it is not a current requirement.
-
+>
 > Status: preparation only ｜ last updated: 2026-12-15.
 >
 > This page prepared G-05. It is not a real-GPU run or a MIG validation claim.

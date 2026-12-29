@@ -3,7 +3,7 @@
 > **Historical record (2026-12-28):** current scope and status are defined by
 > [Project scope](../scope.md). This register retains the earlier gap closure
 > record as history; it is not a current status board or a CI requirement.
-
+>
 > Status: historical register (frozen 2026-12-28) ｜ last updated: 2026-12-21.
 >
 > This was the gap register for the earlier planning rounds. A gap closed only when its acceptance evidence existed and was linked. The rows below are historical records, not current requirements.

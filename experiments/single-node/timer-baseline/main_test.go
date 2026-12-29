@@ -82,7 +82,7 @@ func TestRunReturnsPolicyPersistError(t *testing.T) {
 	}
 	dir := t.TempDir()
 	journal := filepath.Join(dir, "leases.json")
-	if err := os.WriteFile(journal, []byte(`{"version":1}`), 0o600); err != nil {
+	if err := os.WriteFile(journal, []byte(`{"version":1,"require_terminal_evidence":true}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
@@ -98,7 +98,7 @@ func TestRunReturnsPolicyPersistError(t *testing.T) {
 	if err == nil {
 		t.Fatal("run succeeded with an unwritable journal directory")
 	}
-	if strings.Contains(err.Error(), "invalid duration or margin flag") {
-		t.Fatalf("run failed validation instead of policy persistence: %v", err)
+	if !strings.Contains(err.Error(), "set terminal evidence policy") {
+		t.Fatalf("run error = %q, want policy persistence failure", err)
 	}
 }

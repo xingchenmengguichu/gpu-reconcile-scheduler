@@ -55,7 +55,7 @@ func run(args []string) error {
 	// Explicit experiment baseline: no terminal evidence requirement and idle
 	// active leases expire on the timer. Production serve forces evidence on.
 	if err := store.SetRequireTerminalEvidence(false); err != nil {
-		return err
+		return fmt.Errorf("set terminal evidence policy: %w", err)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
