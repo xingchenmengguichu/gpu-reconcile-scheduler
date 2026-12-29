@@ -41,17 +41,29 @@ if command -v docker >/dev/null 2>&1 && docker compose version >/dev/null 2>&1; 
   docker compose -f deploy/observability/docker-compose.yaml config >/dev/null
   echo "observability: docker compose config is valid"
 else
-  echo "observability: docker compose is unavailable; compose config skipped"
+  echo "observability: docker compose is required but unavailable" >&2
+  exit 1
 fi
 
 if [[ -f hack/observability-smoke.sh ]]; then
   bash -n hack/observability-smoke.sh
   echo "observability: smoke script syntax is valid"
+else
+  echo "observability: hack/observability-smoke.sh is missing" >&2
+  exit 1
 fi
 
 if command -v promtool >/dev/null 2>&1; then
   promtool check rules deploy/prometheus/rules.yaml deploy/prometheus/rules-core.yaml deploy/prometheus/recording.yaml
   echo "observability: promtool rules are valid"
+elif command -v docker >/dev/null 2>&1 && docker info >/dev/null 2>&1; then
+  docker run --rm \
+    -v "$root:/work" -w /work \
+    --entrypoint promtool \
+    prom/prometheus:v2.55.1@sha256:2659f4c2ebb718e7695cb9b25ffa7d6be64db013daba13e05c875451cf51b0d3 \
+    check rules deploy/prometheus/rules.yaml deploy/prometheus/rules-core.yaml deploy/prometheus/recording.yaml
+  echo "observability: promtool rules are valid"
 else
-  echo "observability: promtool is unavailable; rule check skipped"
+  echo "observability: promtool or Docker is required but unavailable" >&2
+  exit 1
 fi

@@ -51,40 +51,7 @@ jobs:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      # Skip cleanly when Docker is unavailable or the extender has not landed.
-      - name: Detect prerequisites
-        id: preflight
-        run: |
-          ready=true
-          reason=""
-          if ! docker info >/dev/null 2>&1; then
-            ready=false
-            reason="Docker is unavailable"
-          fi
-          if [ ! -f cmd/gpu-reconcile-scheduler/main.go ] || [ ! -f deploy/kustomize/overlay/dev/kustomization.yaml ]; then
-            ready=false
-            if [ -n "$reason" ]; then
-              reason="$reason; "
-            fi
-            reason="${reason}the unified CLI or the dev overlay is absent"
-          fi
-          echo "ready=$ready" >> "$GITHUB_OUTPUT"
-          echo "reason=$reason" >> "$GITHUB_OUTPUT"
-
-      - name: Report preflight result
-        if: steps.preflight.outputs.ready != 'true'
-        run: |
-          echo "::notice::e2e smoke skipped: ${{ steps.preflight.outputs.reason }}"
-          {
-            echo "### e2e smoke skipped"
-            echo ""
-            echo "${{ steps.preflight.outputs.reason }}"
-            echo ""
-            echo "The job exits 0 by design. The ci gate does not require this workflow."
-          } >> "$GITHUB_STEP_SUMMARY"
-
       - name: Create kind cluster
-        if: steps.preflight.outputs.ready == 'true'
         uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         with:
           version: v0.33.0
@@ -92,7 +59,6 @@ jobs:
           node_image: kindest/node:v1.35.8@sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0
 
       - name: Run extender and kube-scheduler e2e
-        if: steps.preflight.outputs.ready == 'true'
         env:
           CLUSTER_NAME: gpu-reconcile
           SKIP_CLUSTER_CREATE: "1"
@@ -103,7 +69,6 @@ jobs:
       # bind and asserts the fifth 1 GiB pod is rejected with
       # measured_shortfall on a 4 GiB card.
       - name: Run capacity ledger e2e
-        if: steps.preflight.outputs.ready == 'true'
         env:
           CLUSTER_NAME: gpu-reconcile
           SKIP_CLUSTER_CREATE: "1"
@@ -114,7 +79,6 @@ jobs:
       # CSV inside kind, and asserts the pushed snapshot drives the standard
       # filter: free admits, full rejects with measured_shortfall.
       - name: Run collector image e2e
-        if: steps.preflight.outputs.ready == 'true'
         env:
           CLUSTER_NAME: gpu-reconcile
           SKIP_CLUSTER_CREATE: "1"
@@ -122,7 +86,6 @@ jobs:
         run: bash test/e2e/kind/collector.sh
 
       - name: Set up Go
-        if: steps.preflight.outputs.ready == 'true'
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.27.5"
@@ -133,7 +96,6 @@ jobs:
       # API server. Like this whole workflow it is not required by the ci gate.
       - name: Run Eviction API smoke
         id: eviction_smoke
-        if: steps.preflight.outputs.ready == 'true'
         env:
           CLUSTER_NAME: gpu-reconcile
           SKIP_CLUSTER_CREATE: "1"

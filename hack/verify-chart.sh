@@ -12,8 +12,8 @@ export MSYS_NO_PATHCONV=1
 export MSYS2_ARG_CONV_EXCL='*'
 
 if ! command -v helm >/dev/null 2>&1; then
-  echo "chart: helm is unavailable; render checks skipped"
-  exit 0
+  echo "chart: helm is required but unavailable" >&2
+  exit 1
 fi
 
 chart="deploy/helm/gpu-reconcile-scheduler"

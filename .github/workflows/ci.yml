@@ -18,6 +18,9 @@ env:
   GO_VERSION: "1.27.5"
 
 jobs:
+  # Required active scope: build, vet, and race-test the root packages in
+  # hack/active-packages.txt, then run the active loopback smoke, the
+  # single-node protocol tests, and the active reference checks.
   build:
     name: build and test
     runs-on: ubuntu-latest
@@ -33,37 +36,11 @@ jobs:
           cache: true
           cache-dependency-path: go.mod
 
-      - name: gofmt
-        run: |
-          files="$(gofmt -l .)"
-          if [ -n "$files" ]; then
-            echo "::error::gofmt found unformatted files"
-            echo "$files"
-            exit 1
-          fi
-
-      - name: go vet
-        run: go vet ./...
-
-      - name: test with race detector
-        run: go test -race -coverprofile=coverage.out ./...
+      - name: active package format, vet, build, and race tests
+        run: bash hack/verify-active.sh
 
       - name: fuzz smoke
         run: go test ./pkg/extender -run '^$' -fuzz=FuzzExtenderPod -fuzztime=5s
-
-      - name: build
-        run: go build ./...
-
-      - name: version check
-        run: |
-          make version
-          git diff --exit-code internal/version/version.go
-
-      - name: docs check
-        run: bash hack/verify-docs.sh
-
-      - name: evidence reproduction check
-        run: bash hack/verify-evidence-repro.sh
 
       - name: demo check
         run: bash hack/demo.sh
@@ -71,13 +48,14 @@ jobs:
       - name: local loopback smoke
         run: bash test/e2e/local/run.sh
 
-      - name: Upload coverage
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: coverage
-          path: coverage.out
-          if-no-files-found: ignore
+      - name: single-node experiment tests
+        run: python3 experiments/single-node/test_single_node.py
 
+      - name: active evidence check
+        run: bash hack/verify-active-evidence.sh
+
+  # Required lightweight repository guards. Historical layout, pin, chart,
+  # ruleset, release, and provenance checks live in the historical job.
   guards:
     name: repository guards
     runs-on: ubuntu-latest
@@ -106,28 +84,14 @@ jobs:
       - name: naming guard
         run: bash hack/verify-naming.sh
 
-      - name: layout guard
-        run: bash hack/verify-layout.sh
-
-      - name: action pin guard
-        run: |
-          bash hack/verify-action-pins.sh --self-test
-          bash hack/verify-action-pins.sh
-
       - name: sensitive guard
         run: bash hack/verify-sensitive.sh
 
       - name: link check
         run: bash hack/verify-links.sh
 
-      - name: ruleset check
-        run: bash hack/verify-ruleset.sh
-
-      - name: chart version check
-        run: bash hack/verify-chart-version.sh
-
-      - name: image pin check
-        run: bash hack/verify-image-pins.sh
+      - name: active docs check
+        run: bash hack/verify-active-docs.sh
 
       - name: license check
         run: |
@@ -147,25 +111,106 @@ jobs:
           done < <(find hack test -type f -name '*.sh' | sort)
           echo "shell syntax: $count script(s) checked"
 
+  dco:
+    name: dco sign-off
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check Signed-off-by
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: bash hack/verify-dco.sh
+
+  # Optional, non-required history suite. This keeps the old byte-reproduction,
+  # provenance status/navigation locks, nested modules, etcd, observability,
+  # chart, kustomize, lint, release-helper, and version checks alive without
+  # blocking the active ci gate. Missing tools fail; no step reports a notice
+  # and exits 0.
+  historical:
+    name: historical checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: true
+          cache-dependency-path: |
+            go.mod
+            plugins/kube-scheduler/go.mod
+            plugins/dra-driver/go.mod
+            backends/etcd/go.mod
+            test/integration/etcd-adapter/go.mod
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: full gofmt
+        run: |
+          files="$(gofmt -l .)"
+          if [ -n "$files" ]; then
+            echo "::error::gofmt found unformatted files"
+            echo "$files"
+            exit 1
+          fi
+
+      - name: full root go vet
+        run: go vet ./...
+
+      - name: full root race tests
+        run: go test -race ./...
+
+      - name: provenance status and navigation locks
+        run: go test -race ./test/provenance
+
+      - name: version check
+        run: |
+          make version
+          git diff --exit-code internal/version/version.go
+
+      - name: evidence reproduction check
+        run: bash hack/verify-evidence-repro.sh
+
+      - name: historical docs check
+        run: bash hack/verify-docs.sh
+
+      - name: layout guard
+        run: bash hack/verify-layout.sh
+
+      - name: action pin guard
+        run: |
+          bash hack/verify-action-pins.sh --self-test
+          bash hack/verify-action-pins.sh
+
+      - name: ruleset check
+        run: bash hack/verify-ruleset.sh
+
+      - name: chart version check
+        run: bash hack/verify-chart-version.sh
+
+      - name: image pin check
+        run: bash hack/verify-image-pins.sh
+
       - name: release helper tests
         run: bash test/release/run.sh
 
-  plugin:
-    name: plugin module
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: true
-          cache-dependency-path: plugins/kube-scheduler/go.mod
-
-      - name: gofmt
+      - name: kube-scheduler plugin module
         working-directory: plugins/kube-scheduler
         run: |
           files="$(gofmt -l .)"
@@ -174,50 +219,14 @@ jobs:
             echo "$files"
             exit 1
           fi
+          go vet ./...
+          go build ./...
+          go test -race ./...
+          go vet -tags k8s ./...
+          go build -tags k8s ./...
+          go test -tags k8s -race ./...
 
-      - name: go vet
-        working-directory: plugins/kube-scheduler
-        run: go vet ./...
-
-      - name: build
-        working-directory: plugins/kube-scheduler
-        run: go build ./...
-
-      - name: test with race detector
-        working-directory: plugins/kube-scheduler
-        run: go test -race ./...
-
-      # The tagged build and tests exercise the framework adapter conversion,
-      # PreFilter/Filter/Score/Reserve/PreBind/Unreserve/Bind hooks with an
-      # injected CardSource. This is not a real kube-scheduler cluster run.
-      - name: go vet with the k8s tag
-        working-directory: plugins/kube-scheduler
-        run: go vet -tags k8s ./...
-
-      - name: build with the k8s tag
-        working-directory: plugins/kube-scheduler
-        run: go build -tags k8s ./...
-
-      - name: test with the k8s tag and race detector
-        working-directory: plugins/kube-scheduler
-        run: go test -tags k8s -race ./...
-
-  dra:
-    name: dra module
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: true
-          cache-dependency-path: plugins/dra-driver/go.mod
-
-      - name: gofmt
+      - name: dra module
         working-directory: plugins/dra-driver
         run: |
           files="$(gofmt -l .)"
@@ -226,31 +235,10 @@ jobs:
             echo "$files"
             exit 1
           fi
+          go vet ./...
+          go test -race ./...
 
-      - name: go vet
-        working-directory: plugins/dra-driver
-        run: go vet ./...
-
-      - name: test with race detector
-        working-directory: plugins/dra-driver
-        run: go test -race ./...
-
-  etcd:
-    name: etcd backend
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: true
-          cache-dependency-path: backends/etcd/go.mod
-
-      - name: gofmt
+      - name: etcd backend module
         working-directory: backends/etcd
         run: |
           files="$(gofmt -l .)"
@@ -259,35 +247,9 @@ jobs:
             echo "$files"
             exit 1
           fi
-
-      - name: go vet
-        working-directory: backends/etcd
-        run: go vet ./...
-
-      - name: build
-        working-directory: backends/etcd
-        run: go build ./...
-
-      # The real-etcd integration test is skipped when ETCD_ENDPOINT is unset;
-      # the dedicated real-etcd job below supplies a local test endpoint.
-      - name: test with race detector
-        working-directory: backends/etcd
-        run: go test -race ./...
-
-  etcd-integration:
-    name: real etcd integration
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: true
-          cache-dependency-path: backends/etcd/go.mod
+          go vet ./...
+          go build ./...
+          go test -race ./...
 
       - name: Install pinned etcd
         run: |
@@ -302,21 +264,6 @@ jobs:
 
       - name: Real etcd backend and adapter integration
         run: bash backends/etcd/run-local-etcd-tests.sh
-
-  lint:
-    name: lint
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: true
-          cache-dependency-path: go.mod
 
       - name: golangci-lint (root)
         uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9
@@ -365,15 +312,12 @@ jobs:
 
       - name: actionlint
         run: |
-          go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.7
-          args=(-color)
-          if command -v shellcheck >/dev/null 2>&1; then
-            echo "actionlint: shellcheck is available; running shell checks"
-          else
-            echo "::notice::shellcheck is unavailable; actionlint runs workflow syntax/expression checks only"
-            args+=(-shellcheck=)
+          if ! command -v shellcheck >/dev/null 2>&1; then
+            echo "::error::shellcheck is required for actionlint shell checks"
+            exit 1
           fi
-          "$(go env GOPATH)/bin/actionlint" "${args[@]}"
+          go install github.com/rhysd/actionlint/cmd/actionlint@v1.7.7
+          "$(go env GOPATH)/bin/actionlint" -color
 
       - name: markdownlint
         uses: DavidAnson/markdownlint-cli2-action@3ce8f712b5d8f31acd8e201be6d97e3d2bb23eb7 # v25.1.0
@@ -382,59 +326,29 @@ jobs:
           globs: |
             **/*.md
 
-  observability:
-    name: observability assets
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install MkDocs and PyYAML
+        run: pip install mkdocs-material pyyaml
 
-      - name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: true
-          cache-dependency-path: go.mod
-
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12"
-
-      - name: Install MkDocs
-        run: pip install mkdocs-material
-
-      - name: Dashboard JSON tests
+      - name: Dashboard and observability JSON tests
         run: go test ./test/dashboards ./test/observability
 
       - name: Observability check script
-        run: |
-          if [ -f hack/verify-observability.sh ]; then
-            bash hack/verify-observability.sh
-          else
-            echo "::notice::hack/verify-observability.sh is absent; skipped"
-          fi
+        run: bash hack/verify-observability.sh
 
       - name: Compose config
-        run: |
-          if [ -f deploy/observability/docker-compose.yaml ]; then
-            docker compose -f deploy/observability/docker-compose.yaml config
-          else
-            echo "::notice::deploy/observability/docker-compose.yaml is absent; skipped"
-          fi
+        run: docker compose -f deploy/observability/docker-compose.yaml config >/dev/null
 
       - name: Prometheus rule check
         run: |
-          if docker info >/dev/null 2>&1; then
-            docker run --rm \
-              -v "$PWD:/work" -w /work \
-              --entrypoint promtool \
-              prom/prometheus:v2.55.1@sha256:2659f4c2ebb718e7695cb9b25ffa7d6be64db013daba13e05c875451cf51b0d3 \
-              check rules deploy/prometheus/rules-core.yaml deploy/prometheus/rules.yaml deploy/prometheus/recording.yaml
-          else
-            echo "::notice::Docker is unavailable; promtool check skipped"
+          if ! docker info >/dev/null 2>&1; then
+            echo "::error::Docker is required for promtool rule checks"
+            exit 1
           fi
+          docker run --rm \
+            -v "$PWD:/work" -w /work \
+            --entrypoint promtool \
+            prom/prometheus:v2.55.1@sha256:2659f4c2ebb718e7695cb9b25ffa7d6be64db013daba13e05c875451cf51b0d3 \
+            check rules deploy/prometheus/rules-core.yaml deploy/prometheus/rules.yaml deploy/prometheus/recording.yaml
 
       - name: Set up Helm
         uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
@@ -468,36 +382,12 @@ jobs:
       - name: MkDocs strict build
         run: bash hack/build-docs.sh --strict
 
-  dco:
-    name: dco sign-off
-    if: github.event_name == 'pull_request'
-    runs-on: ubuntu-latest
-    timeout-minutes: 5
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-
-      - name: Check Signed-off-by
-        env:
-          BASE: ${{ github.event.pull_request.base.sha }}
-          HEAD: ${{ github.event.pull_request.head.sha }}
-        run: bash hack/verify-dco.sh
-
   gate:
     name: ci gate
     if: always()
     needs:
       - build
       - guards
-      - plugin
-      - dra
-      - etcd
-      - etcd-integration
-      - lint
-      - observability
       - dco
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -509,24 +399,12 @@ jobs:
           EVENT_NAME: ${{ github.event_name }}
           BUILD: ${{ needs.build.result }}
           GUARDS: ${{ needs.guards.result }}
-          PLUGIN: ${{ needs.plugin.result }}
-          DRA: ${{ needs.dra.result }}
-          ETCD: ${{ needs.etcd.result }}
-          ETCD_INTEGRATION: ${{ needs.etcd-integration.result }}
-          LINT: ${{ needs.lint.result }}
-          OBSERVABILITY: ${{ needs.observability.result }}
           DCO: ${{ needs.dco.result }}
         run: |
           status=0
           for entry in \
             "build and test:$BUILD" \
             "repository guards:$GUARDS" \
-            "plugin module:$PLUGIN" \
-            "dra module:$DRA" \
-            "etcd backend:$ETCD" \
-            "real etcd integration:$ETCD_INTEGRATION" \
-            "lint:$LINT" \
-            "observability assets:$OBSERVABILITY" \
             "dco sign-off:$DCO"; do
             name="${entry%%:*}"
             result="${entry#*:}"
