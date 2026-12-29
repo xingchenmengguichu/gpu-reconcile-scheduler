@@ -207,6 +207,7 @@
 ## Experiments
 
 - `experiments/README.md`
+- `experiments/active-contract-model/README.md`
 - `experiments/admission-load/README.md`
 - `experiments/admission-restart/README.md`
 - `experiments/binding-freshness/README.md`

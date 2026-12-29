@@ -1,0 +1,10 @@
+runner=experiments/active-contract-model
+rows=21
+contract_arms=3
+mutant_arms=18
+contract_failures=0
+mutant_misses=0
+total_violations=16480
+csv_sha256=23fd7911f9fc634fad6e0ce1784ec33ef913d80d1db69d0209e270fe93d2ee0a
+repeat_matches=true
+criteria=pass

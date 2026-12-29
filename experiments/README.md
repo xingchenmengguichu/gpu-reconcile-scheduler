@@ -33,6 +33,7 @@ sidecars are classified explicitly by `test/provenance`.
 
 | Experiment | Runner / command | Frozen outputs | Reproduce script | Evidence | Class |
 |---|---|---|---|---|---|
+| [active-contract-model](active-contract-model/README.md) | `go run ./experiments/active-contract-model --output <dir>` | CSV + repeat | pre-registered active check | [README](active-contract-model/README.md) | active |
 | [admission-load](admission-load/README.md) | `go run ./experiments/admission-load` | two timing runs | excluded | [admission-load.md](../evidence/admission-load.md) | timing |
 | [admission-restart](admission-restart/README.md) | `go run ./experiments/admission-restart` | two timing runs | excluded | [admission-restart.md](../evidence/admission-restart.md) | timing |
 | [binding-freshness](binding-freshness/README.md) | `go run ./experiments/binding-freshness` | CSV + repeat | yes | [binding-freshness.md](../evidence/binding-freshness.md) | byte-repro |

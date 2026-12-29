@@ -4,6 +4,7 @@
 # modules, DRA, etcd, observability, chart, and release checks are excluded.
 ./api/protocol
 ./cmd/gpu-reconcile-scheduler
+./experiments/active-contract-model
 ./internal/cli
 ./internal/version
 ./pkg/admission
