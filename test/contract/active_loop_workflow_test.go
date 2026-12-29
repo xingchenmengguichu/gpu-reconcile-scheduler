@@ -247,3 +247,95 @@ func TestActiveLoopREADMEStatesBoundaryAndEnvironment(t *testing.T) {
 		}
 	}
 }
+
+// TestActiveLoopWorkflowScheduleAndPathFilters pins the weekly schedule,
+// manual dispatch, matching push/pull-request path sets, and always-uploaded
+// artifacts of the optional active-loop kind workflow.
+func TestActiveLoopWorkflowScheduleAndPathFilters(t *testing.T) {
+	workflow := readFixtureFile(t, ".github/workflows/active-loop-e2e.yml")
+	schedule := yamlBlockAtHeading(t, workflow, "  schedule:")
+	for _, want := range []string{"cron:", "schedule:"} {
+		if !strings.Contains(workflow, want) {
+			t.Errorf("active-loop-e2e.yml is missing %q", want)
+		}
+	}
+	if !strings.Contains(schedule, "cron:") {
+		t.Error("active-loop-e2e.yml schedule block is missing cron")
+	}
+	if !strings.Contains(workflow, "\n  workflow_dispatch:\n") {
+		t.Error("active-loop-e2e.yml is missing workflow_dispatch")
+	}
+	push := yamlBlockAtHeading(t, workflow, "  push:")
+	pullRequest := yamlBlockAtHeading(t, workflow, "  pull_request:")
+	if !strings.Contains(push, "branches: [main]") {
+		t.Error("active-loop-e2e.yml push trigger does not restrict to main")
+	}
+	pathPattern := regexp.MustCompile(`(?m)^\s*- "([^"]+)"$`)
+	pathSet := func(block string) map[string]bool {
+		paths := make(map[string]bool)
+		for _, match := range pathPattern.FindAllStringSubmatch(block, -1) {
+			paths[match[1]] = true
+		}
+		return paths
+	}
+	pushPaths := pathSet(push)
+	pullRequestPaths := pathSet(pullRequest)
+	requiredPaths := []string{
+		"plugins/kube-scheduler/cmd/lease-gate-controller/**",
+		"plugins/kube-scheduler/cmd/lease-controller/**",
+		"pkg/leaseagent/**",
+		"pkg/extender/**",
+		"pkg/admission/**",
+		"pkg/lease/**",
+		"pkg/model/**",
+		"pkg/reconcile/**",
+		"pkg/feasibility/**",
+		"pkg/telemetry/**",
+		"pkg/cardownership/**",
+		"api/**",
+		"internal/**",
+		"cmd/gpu-reconcile-scheduler/**",
+		"deploy/images/Dockerfile.extender",
+		"deploy/images/Dockerfile.lease-controller",
+		"deploy/images/Dockerfile.lease-gate-controller",
+		"test/e2e/active-loop/**",
+		"test/e2e/kind/scheduler-config.yaml",
+		"plugins/kube-scheduler/go.mod",
+		"plugins/kube-scheduler/go.sum",
+		"go.mod",
+		"go.sum",
+		".github/workflows/active-loop-e2e.yml",
+	}
+	for _, path := range requiredPaths {
+		if !pushPaths[path] {
+			t.Errorf("active-loop-e2e.yml push paths are missing %q", path)
+		}
+		if !pullRequestPaths[path] {
+			t.Errorf("active-loop-e2e.yml pull_request paths are missing %q", path)
+		}
+	}
+	for path := range pushPaths {
+		if !pullRequestPaths[path] {
+			t.Errorf("active-loop-e2e.yml pull_request paths are missing push path %q", path)
+		}
+	}
+	for path := range pullRequestPaths {
+		if !pushPaths[path] {
+			t.Errorf("active-loop-e2e.yml push paths are missing pull_request path %q", path)
+		}
+	}
+	for _, want := range []string{
+		"if: failure()",
+		"if: always()",
+		"name: kind-active-loop-artifacts",
+		"path: artifacts/e2e/active-loop/",
+		"metadata.txt",
+		"transcript.log",
+		"failure-logs.txt",
+		"retention-days: 14",
+	} {
+		if !strings.Contains(workflow, want) {
+			t.Errorf("active-loop-e2e.yml artifact contract is missing %q", want)
+		}
+	}
+}

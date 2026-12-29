@@ -1,0 +1,4 @@
+go test fuzz v1
+[]byte("{\"version\":1,\"revision\":1,\"next_seq\":1,\"leases\":[{\"ID\":\"lease-1\",\"PodID\":\"pod-1\",\"PodUID\":\"pod-uid-1\",\"Placement\":{\"Node\":\"node-a\",\"CardID\":\"card-a\"},\"State\":\"active\",\"StartMillis\":1000,\"PodBoundMillis\":1000,\"ActivationMillis\":1000,\"LastActiveMillis\":1000,\"Slices\":1,\"MemoryMiB\":1024}],\"require_terminal_evidence\":true,\"active_policy\":true}")
+[]byte("")
+uint8(0)

@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("\x00\x00\x8e{\"pod\":{\"id\":\"pod-seed\",\"pod_uid\":\"pod-uid-seed\",\"slices\":1,\"memory_mib\":1536},\"card_id\":\"card-a\",\"node\":\"node-a\",\"request_id\":\"seed-reserve\"}\x00\x00\x8e{\"pod\":{\"id\":\"pod-seed\",\"pod_uid\":\"pod-uid-seed\",\"slices\":1,\"memory_mib\":1536},\"card_id\":\"card-a\",\"node\":\"node-a\",\"request_id\":\"seed-reserve\"}\x01\x00\x98{\"pod\":{\"id\":\"pod-seed-other\",\"pod_uid\":\"pod-uid-seed-other\",\"slices\":1,\"memory_mib\":1536},\"card_id\":\"card-a\",\"node\":\"node-a\",\"request_id\":\"seed-admit\"}")

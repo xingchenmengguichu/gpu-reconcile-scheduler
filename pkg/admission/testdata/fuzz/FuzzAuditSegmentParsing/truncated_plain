@@ -1,0 +1,4 @@
+go test fuzz v1
+[]byte("{\"sequence\":1")
+[]byte("")
+uint8(0)
