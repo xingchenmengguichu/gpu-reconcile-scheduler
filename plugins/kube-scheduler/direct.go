@@ -49,7 +49,7 @@ type directAuthority struct {
 	lost    atomic.Bool
 }
 
-func newDirectAuthority(backend LeadershipBackend, caller string) (*directAuthority, error) {
+func newDirectAuthority(backend LeadershipBackend, caller string, active bool) (*directAuthority, error) {
 	if backend == nil {
 		return nil, fmt.Errorf("%w: Backend is required", ErrDirectConfig)
 	}
@@ -57,7 +57,15 @@ func newDirectAuthority(backend LeadershipBackend, caller string) (*directAuthor
 	if caller == "" {
 		return nil, fmt.Errorf("%w: Caller is required", ErrDirectConfig)
 	}
-	store, err := lease.OpenStoreWithBackend(backend)
+	var (
+		store *lease.Store
+		err   error
+	)
+	if active {
+		store, err = lease.OpenActiveStoreWithBackend(backend)
+	} else {
+		store, err = lease.OpenStoreWithBackend(backend)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("kubescheduler: open direct admission store: %w", err)
 	}
@@ -107,11 +115,50 @@ func NewWithDirectConfig(cfg Config) (*Plugin, error) {
 		return nil, fmt.Errorf("%w: Caller is required", ErrDirectConfig)
 	}
 	cfg.Direct = nil
-	p := newPluginWithMode(cfg, true)
+	p := newPluginWithMode(cfg, true, false)
 	if p.initErr != nil {
 		return nil, p.initErr
 	}
-	authority, err := newDirectAuthority(direct.Backend, direct.Caller)
+	authority, err := newDirectAuthority(direct.Backend, direct.Caller, false)
+	if err != nil {
+		return nil, err
+	}
+	p.direct = authority
+	return p, nil
+}
+
+// NewActiveWithDirectConfig creates an active-contract direct-mode adapter.
+// It enforces the same freshness, trusted card source, fresh activation, and
+// single-authority rules as the active local/remote entries, and opens the
+// direct store under the permanent strict terminal-evidence policy.
+func NewActiveWithDirectConfig(cfg Config) (*Plugin, error) {
+	if cfg.Direct == nil {
+		return nil, fmt.Errorf("%w: Direct is required", ErrDirectConfig)
+	}
+	if cfg.Admission != nil {
+		return nil, fmt.Errorf("%w: Direct and Admission are mutually exclusive", ErrDirectConfig)
+	}
+	if cfg.Cards == nil {
+		return nil, fmt.Errorf("%w: Cards is required in direct mode", ErrDirectConfig)
+	}
+	direct := *cfg.Direct
+	if direct.Backend == nil {
+		return nil, fmt.Errorf("%w: Backend is required", ErrDirectConfig)
+	}
+	if strings.TrimSpace(direct.Caller) == "" {
+		return nil, fmt.Errorf("%w: Caller is required", ErrDirectConfig)
+	}
+	if err := ValidateActiveConfig(cfg); err != nil {
+		return nil, err
+	}
+	cfg.Direct = nil
+	cfg.RequireFreshness = true
+	cfg.RequireFreshActivation = true
+	p := newPluginWithMode(cfg, true, true)
+	if p.initErr != nil {
+		return nil, p.initErr
+	}
+	authority, err := newDirectAuthority(direct.Backend, direct.Caller, true)
 	if err != nil {
 		return nil, err
 	}
@@ -340,8 +387,21 @@ func (p *Plugin) directVerifyActive(leaseID string) error {
 // CompleteDirectLease completes a direct-mode lease after the workload ends.
 // kube-scheduler has no completion hook, so an embedding controller must call
 // this explicitly. An empty requestID derives a stable per-lease key; replays
-// with the same key are idempotent through the Store.
+// with the same key are idempotent through the Store. Under the active
+// contract an active lease requires complete release evidence; use
+// CompleteDirectLeaseWithEvidence for that path.
 func (p *Plugin) CompleteDirectLease(leaseID, requestID string, nowMillis int64) (model.Lease, error) {
+	return p.completeDirectLease(leaseID, requestID, nowMillis, nil)
+}
+
+// CompleteDirectLeaseWithEvidence completes an active direct-mode lease after
+// checking complete PodGone and DeviceReleased evidence. A rejected completion
+// leaves the lease unchanged.
+func (p *Plugin) CompleteDirectLeaseWithEvidence(leaseID, requestID string, nowMillis int64, evidence lease.TerminalEvidence) (model.Lease, error) {
+	return p.completeDirectLease(leaseID, requestID, nowMillis, &evidence)
+}
+
+func (p *Plugin) completeDirectLease(leaseID, requestID string, nowMillis int64, evidence *lease.TerminalEvidence) (model.Lease, error) {
 	if p.direct == nil {
 		return model.Lease{}, ErrDirectConfig
 	}
@@ -351,10 +411,15 @@ func (p *Plugin) CompleteDirectLease(leaseID, requestID string, nowMillis int64)
 	if requestID == "" {
 		requestID = transitionRequestIDFor("complete", leaseID)
 	}
-	completed, _, err := p.direct.store.CompleteWithOptions(leaseID, nowMillis, lease.TransitionOptions{
+	opts := lease.TransitionOptions{
 		RequestID: requestID,
 		Caller:    p.direct.caller,
-	})
+	}
+	if evidence != nil {
+		opts.RequireEvidence = true
+		opts.Evidence = evidence
+	}
+	completed, _, err := p.direct.store.CompleteWithOptions(leaseID, nowMillis, opts)
 	if err != nil {
 		if errors.Is(err, lease.ErrOutcomeUnknown) {
 			reconciled, recErr := p.directReconcileTransition(leaseID, requestID, "complete", model.LeaseReleased, err)

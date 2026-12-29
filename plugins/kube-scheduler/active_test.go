@@ -1,0 +1,277 @@
+//go:build k8s
+
+package kubescheduler
+
+import (
+	"context"
+	"errors"
+	"strings"
+	"testing"
+
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/lease"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
+)
+
+func TestActiveAdapterRejectsDisabledFreshness(t *testing.T) {
+	base := Config{
+		MarginMiB:    0,
+		MaxAgeMillis: 1000,
+		Cards:        StaticCardSource{"node-a": {freshCard()}},
+		Now:          fixedNow(1500),
+	}
+	cases := []struct {
+		name   string
+		mutate func(*Config)
+		want   string
+	}{
+		{name: "zero max age", mutate: func(c *Config) { c.MaxAgeMillis = 0 }, want: "MaxAgeMillis"},
+		{name: "negative max age", mutate: func(c *Config) { c.MaxAgeMillis = -1 }, want: "MaxAgeMillis"},
+		{name: "allow no max age", mutate: func(c *Config) { c.AllowNoMaxAge = true }, want: "AllowNoMaxAge"},
+		{name: "disable freshness check", mutate: func(c *Config) { c.DisableFreshnessCheck = true }, want: "DisableFreshnessCheck"},
+		{name: "negative margin", mutate: func(c *Config) { c.MarginMiB = -1 }, want: "MarginMiB"},
+		{name: "missing card source", mutate: func(c *Config) { c.Cards = nil }, want: "card source"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := base
+			tc.mutate(&cfg)
+			p := NewActiveWithConfig(cfg)
+			if p.initErr == nil || !strings.Contains(p.initErr.Error(), tc.want) {
+				t.Fatalf("NewActiveWithConfig initErr = %v, want substring %q", p.initErr, tc.want)
+			}
+		})
+	}
+}
+
+func TestActiveLocalAdapterEnforcesFreshActivationAndEvidence(t *testing.T) {
+	source := &activationCardSource{cards: map[string][]model.Card{"node-a": {activationBaseCard()}}}
+	p := NewActiveWithConfig(Config{
+		MarginMiB:            0,
+		MaxAgeMillis:         1000,
+		DeclaredMaxAgeMillis: 1000,
+		Cards:                source,
+		Now:                  fixedNow(1500),
+	})
+	if p.initErr != nil {
+		t.Fatalf("NewActiveWithConfig: %v", p.initErr)
+	}
+	if !p.requireFreshness || !p.requireFreshActivation {
+		t.Fatalf("active flags freshness=%v freshActivation=%v, want both true", p.requireFreshness, p.requireFreshActivation)
+	}
+	if !p.leases.RequireTerminalEvidence() {
+		t.Fatal("active local adapter did not enable strict terminal evidence")
+	}
+
+	ctx := context.Background()
+	state := newFakeState()
+	pod := gpuPod("active-local", 1, 1024)
+	if status := p.Reserve(ctx, state, pod, "node-a"); !status.IsSuccess() {
+		t.Fatalf("reserve = %v: %s", status.Code(), status.Message())
+	}
+	data := readCycleData(state)
+	if data == nil || data.LeaseID == "" {
+		t.Fatalf("cycle data after reserve = %+v", data)
+	}
+
+	stale := activationBaseCard()
+	stale.MeasuredAtMillis = 100
+	source.set("node-a", stale)
+	status := p.PreBind(ctx, state, pod, "node-a")
+	if status.IsSuccess() || !strings.Contains(status.Message(), "stale_telemetry") {
+		t.Fatalf("stale PreBind = %v: %s, want stale_telemetry", status.Code(), status.Message())
+	}
+	if current, ok := p.leases.Get(data.LeaseID); !ok || current.State != model.LeasePending {
+		t.Fatalf("rejected activation changed lease = %+v ok=%v", current, ok)
+	}
+
+	source.set("node-a", activationBaseCard())
+	if status := p.PreBind(ctx, state, pod, "node-a"); !status.IsSuccess() {
+		t.Fatalf("fresh PreBind = %v: %s", status.Code(), status.Message())
+	}
+	if current, ok := p.leases.Get(data.LeaseID); !ok || current.State != model.LeaseActive {
+		t.Fatalf("active lease after PreBind = %+v ok=%v", current, ok)
+	}
+
+	if err := p.CompleteLocalLease(data.LeaseID, 1600); !errors.Is(err, lease.ErrTerminalEvidenceRequired) {
+		t.Fatalf("CompleteLocalLease without evidence = %v, want ErrTerminalEvidenceRequired", err)
+	}
+	if reclaimed, err := p.ReclaimLocalLeases(100_000, 1); err != nil || len(reclaimed) != 0 {
+		t.Fatalf("ReclaimLocalLeases reclaimed active lease: %+v err=%v", reclaimed, err)
+	}
+	evidence := lease.TerminalEvidence{PodGone: true, DeviceReleased: true, ObservedAtMillis: 1500}
+	if err := p.CompleteLocalLeaseWithEvidence(data.LeaseID, 1600, evidence); err != nil {
+		t.Fatalf("CompleteLocalLeaseWithEvidence: %v", err)
+	}
+}
+
+func TestActiveDirectAdapterRequiresEvidenceAndRejectsMixedAuthority(t *testing.T) {
+	backend := newFakeDirectBackend()
+	source := &activationCardSource{cards: map[string][]model.Card{"node-a": {activationBaseCard()}}}
+	cfg := Config{
+		MarginMiB:            0,
+		MaxAgeMillis:         1000,
+		DeclaredMaxAgeMillis: 1000,
+		Cards:                source,
+		Now:                  fixedNow(1500),
+		Direct:               &DirectConfig{Backend: backend, Caller: "adapter-a"},
+	}
+	p, err := NewActiveWithDirectConfig(cfg)
+	if err != nil {
+		t.Fatalf("NewActiveWithDirectConfig: %v", err)
+	}
+	if !p.requireFreshActivation {
+		t.Fatal("active direct adapter did not enable fresh activation")
+	}
+	if !p.direct.store.RequireTerminalEvidence() {
+		t.Fatal("active direct adapter did not enable strict terminal evidence")
+	}
+
+	ctx := context.Background()
+	state := newFakeState()
+	pod := gpuPod("active-direct", 1, 1024)
+	if status := p.Reserve(ctx, state, pod, "node-a"); !status.IsSuccess() {
+		t.Fatalf("reserve = %v: %s", status.Code(), status.Message())
+	}
+	data := readCycleData(state)
+	if data == nil || data.LeaseID == "" {
+		t.Fatalf("cycle data after reserve = %+v", data)
+	}
+	if status := p.PreBind(ctx, state, pod, "node-a"); !status.IsSuccess() {
+		t.Fatalf("PreBind = %v: %s", status.Code(), status.Message())
+	}
+	if _, err := p.CompleteDirectLease(data.LeaseID, "", 2000); !errors.Is(err, lease.ErrTerminalEvidenceRequired) {
+		t.Fatalf("CompleteDirectLease without evidence = %v, want ErrTerminalEvidenceRequired", err)
+	}
+	if reclaimed, err := p.ReclaimDirectLeases(100_000, 1); err != nil || len(reclaimed) != 0 {
+		t.Fatalf("ReclaimDirectLeases reclaimed active lease: %+v err=%v", reclaimed, err)
+	}
+	evidence := lease.TerminalEvidence{PodGone: true, DeviceReleased: true, ObservedAtMillis: 1500}
+	if _, err := p.CompleteDirectLeaseWithEvidence(data.LeaseID, "", 2000, evidence); err != nil {
+		t.Fatalf("CompleteDirectLeaseWithEvidence: %v", err)
+	}
+
+	mixed := cfg
+	mixed.Admission = &failingReserveClient{}
+	if _, err := NewActiveWithDirectConfig(mixed); !errors.Is(err, ErrDirectConfig) {
+		t.Fatalf("NewActiveWithDirectConfig with Admission = %v, want ErrDirectConfig", err)
+	}
+	if rejected := NewActiveWithConfig(cfg); rejected.initErr == nil || !errors.Is(rejected.initErr, ErrDirectConfig) {
+		t.Fatalf("NewActiveWithConfig with Direct initErr = %v, want ErrDirectConfig", rejected.initErr)
+	}
+
+	remote := NewActiveWithConfig(Config{
+		MarginMiB:    0,
+		MaxAgeMillis: 1000,
+		Cards:        StaticCardSource{"node-a": {freshCard()}},
+		Now:          fixedNow(1500),
+		Admission:    &failingReserveClient{},
+	})
+	if remote.initErr != nil {
+		t.Fatalf("NewActiveWithConfig remote: %v", remote.initErr)
+	}
+	if remote.admission == nil || remote.direct != nil {
+		t.Fatalf("active remote authority = admission:%v direct:%v, want admission only", remote.admission, remote.direct)
+	}
+	if remote.LocalLeases() != nil {
+		t.Fatalf("active remote adapter exposed local leases: %+v", remote.LocalLeases())
+	}
+	if err := remote.CompleteLocalLease("lease-1", 1600); !errors.Is(err, ErrRemoteAdmissionLeases) {
+		t.Fatalf("active remote CompleteLocalLease = %v, want ErrRemoteAdmissionLeases", err)
+	}
+}
+
+func TestActiveLocalAdapterBindRequiresActiveLease(t *testing.T) {
+	calls := 0
+	source := &activationCardSource{cards: map[string][]model.Card{"node-a": {activationBaseCard()}}}
+	p := NewActiveWithConfig(Config{
+		MarginMiB:            0,
+		MaxAgeMillis:         1000,
+		DeclaredMaxAgeMillis: 1000,
+		Cards:                source,
+		Now:                  fixedNow(1500),
+		BindFunc: func(model.Pod, model.Placement) error {
+			calls++
+			return nil
+		},
+	})
+	if p.initErr != nil {
+		t.Fatalf("NewActiveWithConfig: %v", p.initErr)
+	}
+	ctx := context.Background()
+	state := newFakeState()
+	pod := gpuPod("active-bind", 1, 1024)
+	if status := p.Reserve(ctx, state, pod, "node-a"); !status.IsSuccess() {
+		t.Fatalf("reserve = %v: %s", status.Code(), status.Message())
+	}
+	if status := p.Bind(ctx, state, pod, "node-a"); status.IsSuccess() {
+		t.Fatal("Bind accepted a pending lease before PreBind activated it")
+	}
+	if calls != 0 {
+		t.Fatalf("bindFunc called %d times for a pending lease, want 0", calls)
+	}
+	if status := p.PreBind(ctx, state, pod, "node-a"); !status.IsSuccess() {
+		t.Fatalf("PreBind = %v: %s", status.Code(), status.Message())
+	}
+	if status := p.Bind(ctx, state, pod, "node-a"); !status.IsSuccess() {
+		t.Fatalf("Bind after PreBind = %v: %s", status.Code(), status.Message())
+	}
+	if calls != 1 {
+		t.Fatalf("bindFunc called %d times, want 1", calls)
+	}
+}
+
+func TestActiveRemoteAdapterRevalidatesFreshnessAtPreBind(t *testing.T) {
+	source := &activationCardSource{cards: map[string][]model.Card{"node-a": {activationBaseCard()}}}
+	activations := 0
+	client := &stubAdmissionClient{
+		reserve: func(_ context.Context, pod model.Pod, node, cardID, _ string) (model.Lease, error) {
+			return model.Lease{
+				ID: "lease-remote", PodID: pod.ID, State: model.LeasePending,
+				Placement: model.Placement{Node: node, CardID: cardID},
+				Slices:    pod.Slices, MemoryMiB: pod.MemoryMiB,
+				Tenant: pod.Tenant, Sensitive: pod.Sensitive,
+			}, nil
+		},
+		activate: func(_ context.Context, leaseID, _ string) (model.Lease, error) {
+			activations++
+			return model.Lease{
+				ID: leaseID, State: model.LeaseActive,
+				Placement: model.Placement{Node: "node-a", CardID: "card-a"},
+			}, nil
+		},
+	}
+	p := NewActiveWithConfig(Config{
+		MarginMiB:            0,
+		MaxAgeMillis:         1000,
+		DeclaredMaxAgeMillis: 1000,
+		Cards:                source,
+		Now:                  fixedNow(1500),
+		Admission:            client,
+	})
+	if p.initErr != nil {
+		t.Fatalf("NewActiveWithConfig: %v", p.initErr)
+	}
+	ctx := context.Background()
+	state := newFakeState()
+	pod := gpuPod("active-remote", 1, 1024)
+	if status := p.Reserve(ctx, state, pod, "node-a"); !status.IsSuccess() {
+		t.Fatalf("reserve = %v: %s", status.Code(), status.Message())
+	}
+	stale := activationBaseCard()
+	stale.MeasuredAtMillis = 100
+	source.set("node-a", stale)
+	status := p.PreBind(ctx, state, pod, "node-a")
+	if status.IsSuccess() || !strings.Contains(status.Message(), "stale_telemetry") {
+		t.Fatalf("stale PreBind = %v: %s, want stale_telemetry", status.Code(), status.Message())
+	}
+	if activations != 0 {
+		t.Fatalf("remote activate called %d times for a stale card, want 0", activations)
+	}
+	source.set("node-a", activationBaseCard())
+	if status := p.PreBind(ctx, state, pod, "node-a"); !status.IsSuccess() {
+		t.Fatalf("fresh PreBind = %v: %s", status.Code(), status.Message())
+	}
+	if activations != 1 {
+		t.Fatalf("remote activate called %d times, want 1", activations)
+	}
+}

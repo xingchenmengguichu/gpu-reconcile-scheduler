@@ -144,7 +144,21 @@ The adapter supports three mutually exclusive lease ownership modes:
 
 Direct mode requires a `CardSource` and a stable logical `Caller`; `Direct` and
 `Admission` are mutually exclusive, and `NewWithConfig` fails closed if
-`Direct` is set. The plugin module defines its own `LeadershipBackend`
+`Direct` is set.
+
+`NewActiveWithConfig` and `NewActiveWithDirectConfig` are the strict
+constructors for the active contract. They reject a non-positive max age,
+disabled freshness, a missing or untrusted card source, and mixed
+`Admission`+`Direct` authority; they force freshness and fresh activation, use
+the active lease manager or strict-evidence direct store, revalidate the
+trusted card source at PreBind (local, direct, and remote adapter side), and
+require an active lease before local Bind calls `BindFunc`. Local in-memory
+mode remains in-process only and loses its leases on restart; the durable
+single-node deployment uses the HTTP extender and one admission authority
+(`serve`), not this Go adapter. The plugin module is an optional integration
+outside the single-node active evidence boundary and required active CI; the
+historical CI job runs its tests, including the `k8s`-tagged strict-constructor
+tests. The plugin module defines its own `LeadershipBackend`
 interface (`lease.SnapshotBackend` plus `Done() <-chan struct{}`) so it does not
 import an etcd client. Reserve submits through `Store.ReserveWithOptions` with
 a commit-time `Check` callback that recomputes effective card capacity from the
