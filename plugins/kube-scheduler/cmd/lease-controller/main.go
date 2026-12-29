@@ -1,6 +1,7 @@
 // Command lease-controller reconciles Kubernetes Pod state with admission
-// leases. It heartbeats live leases for Running pods and completes or aborts
-// them when pods succeed, fail, are deleting, or disappear past a grace window.
+// leases. The owner role heartbeats live leases and cleans up legacy pending
+// leases; the observer role submits complete terminal release evidence using
+// the dedicated evidence_observer credential.
 package main
 
 import (
@@ -14,6 +15,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -37,8 +39,9 @@ func main() {
 func run(args []string) error {
 	fs := flag.NewFlagSet("lease-controller", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
+	role := fs.String("role", "owner", "controller role: owner (status, heartbeat, legacy pending cleanup) or observer (complete terminal evidence only)")
 	admissionURL := fs.String("admission-url", "", "admission service base URL (required)")
-	tokenEnv := fs.String("admission-token-env", "ADMISSION_TOKEN", "environment variable holding the admission bearer token; empty means open mode")
+	tokenEnv := fs.String("admission-token-env", "", "environment variable holding the admission bearer token; default ADMISSION_TOKEN for owner and ADMISSION_OBSERVER_TOKEN for observer; empty after default means open mode")
 	caFile := fs.String("admission-ca", "", "optional PEM CA bundle for an https admission URL")
 	admissionTimeout := fs.Duration("admission-timeout", 10*time.Second, "per-request admission timeout")
 	kubeconfig := fs.String("kubeconfig", "", "explicit kubeconfig path; empty uses in-cluster config (never implicit ~/.kube/config)")
@@ -49,12 +52,18 @@ func run(args []string) error {
 	missingGrace := fs.Duration("missing-grace", time.Duration(leaseagent.DefaultMissingGraceMillis)*time.Millisecond, "grace before aborting a lease whose pod UID is missing")
 	retryBase := fs.Duration("retry-base", time.Duration(leaseagent.DefaultRetryBaseMillis)*time.Millisecond, "initial retry backoff for failed lease actions")
 	retryMax := fs.Duration("retry-max", time.Duration(leaseagent.DefaultRetryMaxMillis)*time.Millisecond, "maximum retry backoff")
-	requireTerminalEvidence := fs.Bool("require-terminal-evidence", false, "send PodGone/DeviceReleased evidence when completing active leases")
-	deviceReleaseObserver := fs.String("device-release-observer", "", "explicit strict-evidence scope; currently only pod-only is supported (device-bound leases are left to DRA driver unprepare), required with -require-terminal-evidence")
+	requireTerminalEvidence := fs.Bool("require-terminal-evidence", false, "owner role: defer evidence-bound terminal actions to the observer; observer role always requires complete terminal evidence")
+	deviceReleaseSnapshot := fs.String("device-release-snapshot", "", "telemetry snapshot path for independent device-release observation (required for observer role)")
+	deviceReleaseMaxAge := fs.Duration("device-release-max-age", 30*time.Second, "maximum telemetry snapshot age for device-release observation")
+	deviceReleaseBaselineUsedMiB := fs.Int64("device-release-baseline-used-mib", 0, "measured used memory at or below which the leased card counts as released")
+	deviceReleaseBaselineUsedSlices := fs.Int("device-release-baseline-used-slices", 0, "measured used slices at or below which the leased card counts as released")
 	metricsAddr := fs.String("metrics-addr", "", "optional listen address for /metrics and /healthz")
 	once := fs.Bool("once", false, "run one reconcile pass and exit (uses a direct pod list; no informer)")
 	if err := fs.Parse(args); err != nil {
 		return err
+	}
+	if *role != "owner" && *role != "observer" {
+		return fmt.Errorf("lease-controller: unsupported -role %q (supported: owner, observer)", *role)
 	}
 	if *admissionURL == "" {
 		return errors.New("lease-controller: -admission-url is required")
@@ -62,11 +71,13 @@ func run(args []string) error {
 	if *admissionTimeout <= 0 || *interval <= 0 || *resync <= 0 {
 		return errors.New("lease-controller: durations must be > 0")
 	}
-	if *requireTerminalEvidence && *deviceReleaseObserver != "pod-only" {
-		return errors.New("lease-controller: -require-terminal-evidence requires -device-release-observer=pod-only; device-bound leases are owned by DRA driver unprepare and cannot be completed by this controller without an independent observer")
-	}
-	if *deviceReleaseObserver != "" && *deviceReleaseObserver != "pod-only" {
-		return fmt.Errorf("lease-controller: unsupported -device-release-observer %q (supported: pod-only)", *deviceReleaseObserver)
+	tokenEnvName := *tokenEnv
+	if tokenEnvName == "" {
+		if *role == "observer" {
+			tokenEnvName = "ADMISSION_OBSERVER_TOKEN"
+		} else {
+			tokenEnvName = "ADMISSION_TOKEN"
+		}
 	}
 	policy := leaseagent.Policy{
 		HeartbeatIntervalMillis: heartbeat.Milliseconds(),
@@ -74,12 +85,38 @@ func run(args []string) error {
 		RetryBaseMillis:         retryBase.Milliseconds(),
 		RetryMaxMillis:          retryMax.Milliseconds(),
 		RequireTerminalEvidence: *requireTerminalEvidence,
+		DeferTerminalEvidence:   *role == "owner" && *requireTerminalEvidence,
+	}
+	if *role == "observer" {
+		policy.RequireTerminalEvidence = true
+		policy.DeferTerminalEvidence = false
+		if strings.TrimSpace(*deviceReleaseSnapshot) == "" {
+			return errors.New("lease-controller: observer role requires -device-release-snapshot")
+		}
+		if *deviceReleaseMaxAge <= 0 {
+			return errors.New("lease-controller: -device-release-max-age must be > 0")
+		}
+		if *deviceReleaseBaselineUsedMiB < 0 || *deviceReleaseBaselineUsedSlices < 0 {
+			return errors.New("lease-controller: device-release baselines must be >= 0")
+		}
 	}
 	agent, err := leaseagent.New(policy)
 	if err != nil {
 		return fmt.Errorf("lease-controller: %w", err)
 	}
-	leaseClient, err := buildAdmissionClient(*admissionURL, os.Getenv(*tokenEnv), *caFile, *admissionTimeout)
+	if *role == "observer" {
+		source := telemetrySnapshotDeviceReleaseSource{
+			Path:               *deviceReleaseSnapshot,
+			MaxAgeMillis:       deviceReleaseMaxAge.Milliseconds(),
+			BaselineUsedMiB:    *deviceReleaseBaselineUsedMiB,
+			BaselineUsedSlices: *deviceReleaseBaselineUsedSlices,
+		}
+		if err := source.Validate(); err != nil {
+			return fmt.Errorf("lease-controller: %w", err)
+		}
+		agent.SetDeviceReleaseSource(source)
+	}
+	leaseClient, err := buildAdmissionClient(*admissionURL, os.Getenv(tokenEnvName), *caFile, *admissionTimeout)
 	if err != nil {
 		return fmt.Errorf("lease-controller: %w", err)
 	}
@@ -95,10 +132,19 @@ func run(args []string) error {
 		}
 		defer stop()
 	}
+	reconcile := func(ctx context.Context, source podSource, nowMillis int64) error {
+		return reconcileOnce(ctx, source, leaseClient, agent, nowMillis, registry)
+	}
+	if *role == "observer" {
+		observer := newObserverReconciler(leaseClient, agent, registry)
+		reconcile = func(ctx context.Context, source podSource, nowMillis int64) error {
+			return reconcileObserverSource(ctx, source, observer, nowMillis, registry)
+		}
+	}
 	if *once {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		return reconcileOnce(ctx, directPodSource{client: kubeClient, namespace: *namespace}, leaseClient, agent, time.Now().UnixMilli(), registry)
+		return reconcile(ctx, directPodSource{client: kubeClient, namespace: *namespace}, time.Now().UnixMilli())
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
@@ -126,10 +172,22 @@ func run(args []string) error {
 		case <-ticker.C:
 		case <-trigger:
 		}
-		if err := reconcileOnce(ctx, source, leaseClient, agent, time.Now().UnixMilli(), registry); err != nil {
+		if err := reconcile(ctx, source, time.Now().UnixMilli()); err != nil {
 			slog.Warn("lease reconcile failed", "error", err)
 		}
 	}
+}
+
+func reconcileObserverSource(ctx context.Context, source podSource, observer *observerReconciler, nowMillis int64, registry *metrics.Registry) error {
+	if source == nil || observer == nil {
+		return errors.New("lease-controller: observer pod source and reconciler are required")
+	}
+	observations, err := source.ListPods(ctx)
+	if err != nil {
+		count(registry, "lease_controller_errors_total", metrics.Labels{"operation": "list_pods"})
+		return err
+	}
+	return observer.Reconcile(ctx, observations, nowMillis)
 }
 
 func notify(ch chan<- struct{}) {

@@ -1276,8 +1276,8 @@ func (h *Handler) checkFreshActivationAt(now int64, current model.Lease, leases 
 // checks, and maps revalidation rejection to activation_rejected,
 // activation_card_source_unavailable, or activation_window_elapsed. Terminal
 // evidence is accepted only for /complete and /abort; when required, active
-// leases must supply complete evidence, while pending leases keep legacy
-// behavior.
+// and bound pending leases must supply complete evidence, while unbound pending
+// leases keep legacy behavior.
 func (h *Handler) transition(w http.ResponseWriter, r *http.Request, method string, apply func(string, int64, lease.TransitionOptions, lease.ActivationCheckAt) (model.Lease, bool, error)) {
 	if !requireMethod(w, r, http.MethodPost) {
 		return

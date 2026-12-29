@@ -42,6 +42,9 @@
 {{- if .Values.leaseController }}
 {{- $leaseControllerEnabled = .Values.leaseController.enabled | default false }}
 {{- $leaseControllerRequireTerminalEvidence = .Values.leaseController.requireTerminalEvidence | default false }}
+{{- if eq (.Values.leaseController.role | default "owner") "observer" }}
+{{- $leaseControllerRequireTerminalEvidence = true }}
+{{- end }}
 {{- end }}
 {{- if and $admissionRequireTerminalEvidence $leaseControllerEnabled (not $leaseControllerRequireTerminalEvidence) }}
 {{- fail "admission.requireTerminalEvidence requires leaseController.requireTerminalEvidence=true when leaseController.enabled is true" }}

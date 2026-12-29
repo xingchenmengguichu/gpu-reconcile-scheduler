@@ -273,16 +273,37 @@ attach a device; device identity remains the DRA driver's path, as described in
 `plugins/kube-scheduler/cmd/lease-controller` reconciles observed Pod state with
 admission leases for the remote-adapter and DRA-driver paths. It uses a
 client-go Pod informer (or `-once` direct list), a pure `pkg/leaseagent` state
-machine, and the admission client. A Running pod heartbeats its lease cadence;
-Succeeded completes an active lease (or aborts a pending one), Failed/deleting
-aborts, and a missing pod UID is aborted only after `-missing-grace`. Legacy
-leases without `pod_uid` are left alone rather than guessed from pod names.
-Actions use deterministic request IDs and exponential retry backoff; the
-controller holds `-admission-token-env` (default `ADMISSION_TOKEN`) and optional
-`-admission-ca` without logging credentials. `-kubeconfig` must be explicit;
-when empty it uses in-cluster config and never reads an implicit home
-kubeconfig. `-metrics-addr` exposes action/error counters. This is a local
-controller/test path, not a real-cluster conformance claim.
+machine, and the admission client. It has two separately configured roles that
+use different credentials:
+
+- `-role=owner` (default) reads status, heartbeats Running leases, and cleans
+  up legacy pending leases. With `-require-terminal-evidence=true` it defers
+  active and bound-pending terminal transitions to the observer instead of
+  sending evidence with the owner token; legacy `-require-terminal-evidence=false`
+  behavior is unchanged.
+- `-role=observer` uses the `evidence_observer` credential (default token env
+  `ADMISSION_OBSERVER_TOKEN`) and never calls status, heartbeat, reserve, bind,
+  or activate. It tracks Pods carrying the gate annotations
+  `gpu-reconcile/lease-id`, `gpu-reconcile/lease-card-id`, and
+  `gpu-reconcile/lease-node`, observes Pod-gone from Pod lifecycle, and obtains
+  an independent device-release observation from
+  `-device-release-snapshot` (fresh telemetry snapshot plus configurable
+  baseline and `-device-release-max-age`). Only then does it submit
+  `/complete` or `/abort` with complete identity-bound terminal evidence.
+  Missing, stale, mismatched, or incomplete observations leave the active lease
+  and its capacity committed; repeated completions replay or are rejected
+  without returning capacity twice. Pod-only evidence is never synthesized.
+
+A Running pod heartbeats its lease cadence; Succeeded completes an active lease
+(or aborts a pending one), Failed/deleting aborts, and a missing pod UID is
+aborted only after `-missing-grace`. Legacy leases without `pod_uid` are left
+alone rather than guessed from pod names. Actions use deterministic request
+IDs and exponential retry backoff. `-admission-token-env` selects the token
+environment per role and `-admission-ca` is optional; credentials are never
+logged. `-kubeconfig` must be explicit; when empty it uses in-cluster config
+and never reads an implicit home kubeconfig. `-metrics-addr` exposes
+action/error counters. This is a local controller/test path, not a real-cluster
+conformance claim.
 
 The adapter conversion now copies the Kubernetes Pod UID into `model.Pod` and
 remote lease requests include optional `pod_uid`, `duration_millis`, `device_id`,

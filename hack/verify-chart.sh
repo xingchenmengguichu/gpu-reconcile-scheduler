@@ -939,14 +939,42 @@ lease_controller="$(render \
   --set leaseController.requireTerminalEvidence=true)"
 for expected in \
   'app.kubernetes.io/component: lease-controller' \
+  '-role=owner' \
   '-require-terminal-evidence=true' \
-  '-device-release-observer=pod-only' \
   '-metrics-addr=0.0.0.0:9093' \
   'kind: ClusterRoleBinding' \
   'readOnlyRootFilesystem: true' \
   'name: ADMISSION_TOKEN'; do
   grep -Fq -- "$expected" <<<"$lease_controller" || fail "lease-controller fixture missing $expected"
 done
+lease_observer="$(render \
+  --set admission.enabled=true \
+  --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json \
+  --set auth.existingSecret=ci-admission-token \
+  --set leaseController.enabled=true \
+  --set leaseController.role=observer \
+  --set leaseController.image.repository=registry.example/lease-controller \
+  --set leaseController.image.tag=ci \
+  --set leaseController.admissionExistingSecret=ci-observer-token \
+  --set leaseController.deviceReleaseSnapshot=/var/lib/gpu-reconcile/telemetry/telemetry.json \
+  --set leaseController.requireTerminalEvidence=true)"
+for expected in \
+  '-role=observer' \
+  '-require-terminal-evidence=true' \
+  '-device-release-snapshot=/var/lib/gpu-reconcile/telemetry/telemetry.json' \
+  'name: ADMISSION_OBSERVER_TOKEN'; do
+  grep -Fq -- "$expected" <<<"$lease_observer" || fail "lease-observer fixture missing $expected"
+done
+if render \
+  --set admission.enabled=true \
+  --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json \
+  --set auth.existingSecret=ci-admission-token \
+  --set leaseController.enabled=true \
+  --set leaseController.role=observer \
+  --set leaseController.image.repository=registry.example/lease-controller \
+  --set leaseController.image.tag=ci >/dev/null 2>&1; then
+  fail "lease-controller observer role must require deviceReleaseSnapshot"
+fi
 if render --set leaseController.enabled=true --set leaseController.image.repository=registry.example/lease-controller --set leaseController.image.tag=ci >/dev/null 2>&1; then
   fail "lease-controller must require admission or an explicit admissionURL"
 fi

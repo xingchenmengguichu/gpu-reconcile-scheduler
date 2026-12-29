@@ -337,9 +337,9 @@ func (m *Manager) Release(id string, state model.LeaseState, nowMillis int64) (m
 	return l, true
 }
 
-// ReleaseWithEvidence is Release with required release evidence. An active
-// lease requires both PodGone and DeviceReleased; a pending lease never bound a
-// pod or device and keeps the legacy no-evidence path, while any supplied
+// ReleaseWithEvidence is Release with required release evidence. Every active
+// lease and every bound pending lease requires both PodGone and DeviceReleased;
+// unbound pending leases keep the legacy no-evidence path, while any supplied
 // payload still needs a valid non-negative, non-future timestamp.
 func (m *Manager) ReleaseWithEvidence(id string, state model.LeaseState, nowMillis int64, evidence TerminalEvidence) (model.Lease, error) {
 	m.mu.Lock()
@@ -388,9 +388,10 @@ func (m *Manager) Claim(id string, allowed []model.LeaseState, target model.Leas
 	return l, true
 }
 
-// ClaimWithEvidence is Claim with required release evidence. Active leases must
-// supply both PodGone and DeviceReleased with a non-negative, non-future
-// ObservedAtMillis. Pending leases remain unchanged and do not require evidence.
+// ClaimWithEvidence is Claim with required release evidence. Active and bound
+// pending leases must supply both PodGone and DeviceReleased with a
+// non-negative, non-future ObservedAtMillis. Unbound pending leases remain
+// unchanged and do not require evidence.
 func (m *Manager) ClaimWithEvidence(id string, allowed []model.LeaseState, target model.LeaseState, nowMillis int64, evidence TerminalEvidence) (model.Lease, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

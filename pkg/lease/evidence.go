@@ -151,11 +151,11 @@ func terminalEvidenceLowerBound(l model.Lease) int64 {
 
 // validateTransitionEvidence validates optional or required evidence for one
 // terminal transition against the current lease lifetime. Evidence supplied for
-// an active lease must be complete even when enforcement is optional, carry a
-// nonzero observation timestamp at or after the lease activation/start time,
-// and not be observed after the transition clock. A pending lease never
-// requires evidence; a supplied payload only needs a non-negative, non-future
-// timestamp to preserve legacy behavior.
+// an active or bound pending lease must be complete even when enforcement is
+// optional, carry a nonzero observation timestamp at or after the lease
+// activation/start time, and not be observed after the transition clock. An
+// unbound pending lease never requires evidence; a supplied payload only needs
+// a non-negative, non-future timestamp to preserve legacy behavior.
 func validateTransitionEvidence(current model.Lease, nowMillis int64, evidence *TerminalEvidence, required bool, activePolicy bool) error {
 	leaseID := current.ID
 	needsEvidence := RequiresTerminalEvidence(current)
