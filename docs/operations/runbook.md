@@ -48,7 +48,9 @@ Prometheus cannot scrape the extender.
 Prometheus cannot scrape the admission service (`job="admission"`).
 
 1. Check the pod, Service, ServiceMonitor component label (`admission`), and
-   `/healthz`/`/readyz` through a port-forward.
+   `/healthz`/`/readyz` through a port-forward. A pod that exits during
+   startup may be missing named callers or an `evidence_observer`; see
+   [Admission evidence observer startup and token compromise](#admission-evidence-observer-startup-and-token-compromise).
 2. Check that the Recreate rollout is not stuck on the journal PVC and that the
    journal path is inside the mounted volume.
 3. Check the trusted snapshot mount and that `serve` has read access to it.
@@ -76,6 +78,44 @@ The admission service reports `admission_ready == 0` for 5 minutes.
    configured gate/ownership policy), disk full conditions, and reclaim-loop
    failures.
 5. Do not delete lease records directly to clear readiness.
+
+## Admission evidence observer startup and token compromise
+
+Active `serve` requires named callers from `-auth-config` and at least one
+caller marked `"evidence_observer": true`. Startup fails when named callers or
+the observer role are missing.
+
+A minimal active configuration keeps the lease owner separate from the
+observer. The file contains bearer tokens, so mount it as a Secret or keep it
+mode `0600`:
+
+```json
+{
+  "callers": [
+    {"name": "scheduler-a", "token": "...", "tenants": ["team-a"]},
+    {"name": "evidence-observer", "token": "...", "evidence_observer": true}
+  ]
+}
+```
+
+Admission reads `-auth-config` at startup; it has no hot reload or revocation
+endpoint. Change the mounted Secret or file and restart exactly one writer.
+The observer is a privileged cross-tenant terminal-completion identity: it can
+complete or abort any lease and the server records its caller name as
+`observed_by`. Evidence authorization does not make the observation truthful.
+A compromised observer token can fabricate release evidence:
+
+1. Stop the active admission service if evidence trust is lost or fabricated
+   terminal completions are suspected; do not start a second writer.
+2. Rotate or revoke the compromised token in the auth-config Secret or file
+   and restart one replica. Do not fall back to open or shared-token
+   compatibility mode for the active service; those modes remain
+   self-attestation-compatible and are not part of the active claim.
+3. Inspect the lease journal's `terminal_evidence` records and the audit log's
+   `complete`/`abort` entries for the compromised caller name
+   (`caller`/`observed_by`), and verify the expected lease states and capacity.
+   If fabricated releases are suspected, restore a consistent journal/audit
+   pair from backup before re-enabling the service.
 
 ## AdmissionErrorRateHigh
 

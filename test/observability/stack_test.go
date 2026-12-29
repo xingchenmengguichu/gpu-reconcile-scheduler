@@ -33,18 +33,27 @@ func TestComposeIncludesAdmissionTrafficAndSnapshot(t *testing.T) {
 		"admission:",
 		"admission-traffic:",
 		"curlimages/curl:8.11.0",
+		"admission-snapshot-init:",
 		"serve",
 		"-journal=/var/lib/gpu-reconcile/leases.json",
 		"-audit-log=/var/lib/gpu-reconcile/events.jsonl",
 		"-telemetry-snapshot=/etc/gpu-reconcile/snapshot.json",
-		"-max-age=0",
-		"./admission/snapshot.json:/etc/gpu-reconcile/snapshot.json:ro",
+		"-max-age=1h",
+		"./admission/snapshot.json:/template/snapshot.json:ro",
+		"admission-snapshot:/etc/gpu-reconcile:ro",
 		"http://admission:8081/admit",
 		"admission-data:",
+		"admission-snapshot:",
 	} {
 		if !strings.Contains(compose, want) {
 			t.Errorf("docker-compose.yaml is missing %q", want)
 		}
+	}
+	if strings.Contains(compose, "-max-age=0") {
+		t.Error("docker-compose.yaml still passes retired -max-age=0")
+	}
+	if !strings.Contains(compose, `s/("sampled_at_millis": )[0-9]+/`) {
+		t.Error("docker-compose.yaml does not stamp the snapshot template timestamp at startup")
 	}
 
 	var snapshot struct {

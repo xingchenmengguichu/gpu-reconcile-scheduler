@@ -170,7 +170,7 @@ spec:
             - -telemetry-snapshot=/etc/admission/snapshot.json
             - -device-map=/etc/admission/device-map.json
             - -margin-mib=0
-            - -max-age=0
+            - -max-age=10m
           ports:
             - containerPort: 8081
               name: http
@@ -344,7 +344,7 @@ spec:
             - -driver-name=dra.gpu-reconcile.io
             - -device-class=gpu-reconcile
             - -margin-mib=0
-            - -max-age=0
+            - -max-age=10m
             - -create-pod=true
           securityContext:
             allowPrivilegeEscalation: false

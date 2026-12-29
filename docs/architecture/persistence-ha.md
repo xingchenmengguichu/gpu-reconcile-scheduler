@@ -418,7 +418,7 @@ go test ./pkg/lease -run 'TestJournalRoundTripAndSequence|TestStoreRejectsDouble
 go test ./pkg/execute -run 'TestRestoreFromJournalReclaimsIdleAndKeepsLiveCapacity|TestRestoreFromJournalFailsClosedOnBadOccupancy|TestRecoveryServiceReclaimOnceCompactsTerminalLeases' -v
 go test ./pkg/lease ./pkg/execute
 go test ./pkg/admission ./pkg/admission/client ./internal/cli
-go test ./internal/cli -run TestRecoverCommandReclaimsIdleAndKeepsLive -v
+go test ./internal/cli -run TestRecoverCommandReclaimsIdlePendingAndKeepsActive -v
 go test ./pkg/admission -run 'TestAdmissionCallerIdentityTenantAndOwnership|TestAdmissionRequestIDIdempotency|TestAuditLogAppendReopenAndContinue|TestHandlerAuditEvents|TestServerMaintainRecordsReclaimAndCompactAudit' -v
 bash hack/verify-kustomize.sh
 ```
