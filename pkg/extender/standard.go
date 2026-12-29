@@ -97,9 +97,12 @@ type ExtenderPreemptionArgs struct {
 	NodeNameToMetaVictims map[string]*MetaVictims `json:"NodeNameToMetaVictims"`
 }
 
-// ExtenderPreemptionResult matches the upstream preemption response.
+// ExtenderPreemptionResult matches the upstream preemption response. Reason is
+// an optional fail-closed diagnostic that upstream schedulers ignore as an
+// unknown field; an empty victim map already removes every node.
 type ExtenderPreemptionResult struct {
 	NodeNameToMetaVictims map[string]*MetaVictims `json:"NodeNameToMetaVictims"`
+	Reason                string                  `json:"reason,omitempty"`
 }
 
 // Victims carries full victim pods.
@@ -293,6 +296,10 @@ func (h *Handler) standardFilter(w http.ResponseWriter, r *http.Request) {
 		reason := ""
 		ok := false
 		for _, card := range nodeCards {
+			if declaredReason := h.strictDeclaredReason(card); declaredReason != "" {
+				reason = betterReason(reason, declaredReason)
+				continue
+			}
 			decision := gate.Check(pod, card)
 			h.registry.Add("reconcile_decisions_total", metrics.Labels{
 				"decision": decisionName(decision.Admit),
@@ -410,6 +417,9 @@ func (h *Handler) standardPrioritize(w http.ResponseWriter, r *http.Request) {
 			}
 			best := -1.0
 			for _, card := range effectiveCards[name] {
+				if h.strictDeclaredReason(card) != "" {
+					continue
+				}
 				if decision := gate.Check(pod, card); !decision.Admit {
 					continue
 				}
@@ -433,6 +443,9 @@ func (h *Handler) standardPrioritize(w http.ResponseWriter, r *http.Request) {
 			}
 			candidateIDs := make([]string, 0, len(effectiveCards[name]))
 			for _, card := range effectiveCards[name] {
+				if h.strictDeclaredReason(card) != "" {
+					continue
+				}
 				if decision := gate.Check(pod, card); !decision.Admit {
 					continue
 				}
@@ -502,6 +515,13 @@ func (h *Handler) standardPreempt(w http.ResponseWriter, r *http.Request) {
 		copyMetaVictims(result, args.NodeNameToMetaVictims)
 		copyFullVictims(result, args.NodeNameToVictims)
 		writeJSON(w, ExtenderPreemptionResult{NodeNameToMetaVictims: result})
+		return
+	}
+	if h.strictPreemptUnsupported(pod) {
+		writeJSON(w, ExtenderPreemptionResult{
+			NodeNameToMetaVictims: map[string]*MetaVictims{},
+			Reason:                ReasonLeasePreemptUnsupported,
+		})
 		return
 	}
 	cards, catalogErr := h.standardCatalog()

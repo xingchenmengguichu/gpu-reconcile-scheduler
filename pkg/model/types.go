@@ -33,11 +33,17 @@ type Card struct {
 	DeclaredFreeMiB    int64
 	// DeclaredKnown reports whether the declared-free value came from an
 	// explicit declared observation rather than the legacy measured fallback.
+	// Legacy snapshots and request payloads may leave it false; the default
+	// gate-only path ignores it, while strict lease mode requires it together
+	// with a positive DeclaredSampledAtMillis.
 	DeclaredKnown bool
 	// DeclaredSampledAtMillis is the optional sample time of the declared
 	// view in Unix milliseconds. Zero means the declared channel has no
 	// explicit provenance, as in legacy snapshots where declared free falls
 	// back to measured free. It is never synthesized from MeasuredAtMillis.
+	// Strict lease mode rejects a missing declared timestamp as
+	// declared_unavailable; configured declared freshness rejects stale,
+	// future, or missing timestamps through the gate.
 	DeclaredSampledAtMillis int64 `json:"declared_sampled_at_millis,omitempty"`
 	MeasuredFreeMiB         int64
 	MeasuredUsedMiB         int64

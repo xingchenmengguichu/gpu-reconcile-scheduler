@@ -43,3 +43,12 @@ type LeaseStore interface {
 	Epoch() uint64
 	Revision() uint64
 }
+
+// LiveLeaseStore is the optional live-only read capability used by
+// GET /live-leases. Implementations must apply the same journal reload,
+// fencing, and revision consistency as Snapshot while returning only pending
+// and active leases sorted by ID. Stores without this capability fall back to
+// Snapshot.
+type LiveLeaseStore interface {
+	LiveLeases() ([]model.Lease, error)
+}

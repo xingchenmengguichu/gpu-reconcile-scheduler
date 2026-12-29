@@ -255,10 +255,10 @@ type StatusResponse struct {
 }
 
 // LiveLeaseView is the minimized lease summary returned by GET /live-leases.
-// It intentionally omits pod name, tenant, caller, request id, and terminal
-// lifecycle fields so another adapter replica can hydrate capacity visibility
-// without disclosing lease ownership or history. PodUID is included when bound
-// so a lease-aware extender can match a live lease to the scheduled Pod.
+// It carries the identity fields needed for capacity hydration and observer
+// recovery (pod_id, bound pod_uid, pod_bound_millis, claim_uid, device and
+// source metadata) while omitting tenant, caller, request id, and terminal
+// lifecycle history.
 type LiveLeaseView struct {
 	ID               string `json:"id"`
 	PodID            string `json:"pod_id,omitempty"`
@@ -1469,13 +1469,24 @@ func (h *Handler) liveLeases(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	snap, err := h.store.Snapshot()
-	if err != nil {
-		h.writeLeaseError(w, "live-leases", err)
-		return
+	var leases []model.Lease
+	if liveStore, ok := h.store.(LiveLeaseStore); ok {
+		loaded, err := liveStore.LiveLeases()
+		if err != nil {
+			h.writeLeaseError(w, "live-leases", err)
+			return
+		}
+		leases = loaded
+	} else {
+		snap, err := h.store.Snapshot()
+		if err != nil {
+			h.writeLeaseError(w, "live-leases", err)
+			return
+		}
+		leases = snap.Leases
 	}
-	views := make([]LiveLeaseView, 0, len(snap.Leases))
-	for _, l := range snap.Leases {
+	views := make([]LiveLeaseView, 0, len(leases))
+	for _, l := range leases {
 		if l.State != model.LeasePending && l.State != model.LeaseActive {
 			continue
 		}
@@ -1484,11 +1495,14 @@ func (h *Handler) liveLeases(w http.ResponseWriter, r *http.Request) {
 		}
 		views = append(views, LiveLeaseView{
 			ID:               l.ID,
+			PodID:            l.PodID,
 			PodUID:           l.PodUID,
+			PodBoundMillis:   l.PodBoundMillis,
 			Node:             l.Placement.Node,
 			CardID:           l.Placement.CardID,
 			DeviceID:         l.DeviceID,
 			PartitionID:      l.PartitionID,
+			ClaimUID:         l.ClaimUID,
 			Source:           l.Source,
 			State:            string(l.State),
 			StartMillis:      l.StartMillis,
