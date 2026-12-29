@@ -32,6 +32,7 @@ type TerminalEvidence struct {
 	DeviceID         string `json:"device_id,omitempty"`
 	PartitionID      string `json:"partition_id,omitempty"`
 	ClaimUID         string `json:"claim_uid,omitempty"`
+	ObservedBy       string `json:"observed_by,omitempty"`
 	Reason           string `json:"reason,omitempty"`
 }
 

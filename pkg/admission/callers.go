@@ -20,6 +20,10 @@ type Caller struct {
 	// placement controller use the same ownership manifest without weakening
 	// the admission authority for ordinary lease callers.
 	Owner string `json:"owner,omitempty"`
+	// EvidenceObserver allows this caller to submit terminal release evidence on
+	// the active path. Ordinary owners cannot self-attest that their own Pod
+	// disappeared and the device was released.
+	EvidenceObserver bool `json:"evidence_observer,omitempty"`
 }
 
 type callerConfig struct {

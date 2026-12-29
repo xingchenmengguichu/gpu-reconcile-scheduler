@@ -118,8 +118,12 @@ the guarantee and called out in §5.
   scope. Quantization and noise are analyzed in §5.
 - **A4 Evidence observation.** An active-lease terminal transition requires
   honest Pod-gone and device-release observations with a valid non-future
-  timestamp. Missing or invalid evidence leaves capacity held. No progress is
-  assumed for safety properties.
+  timestamp. When named callers are configured, only a caller marked
+  `evidence_observer` may submit terminal evidence and the server records its
+  identity as `observed_by`; a lease owner cannot self-attest. Open/shared-token
+  compatibility mode still relies on the honest-observer assumption. Missing or
+  invalid evidence leaves capacity held. No progress is assumed for safety
+  properties.
 - **A5 Identity.** Lease identity fields and any supplied device/partition
   mapping are honest and immutable. Cross-authority DRA and lease occupancy
   sharing is frozen historical work and is not claimed.
@@ -313,8 +317,9 @@ exercise the shipped admission path with a test caller as evidence observer.
 
 **Limit.** "Exactly once" assumes single-writer/journal semantics (A1) and
 truthful external observations (A4); evidence identity binding is structural,
-while an authenticated observer role is not yet enforced, so the trust boundary
-remains the honest-observer assumption. Legacy contexts that supply no identity
+and named callers must be explicitly marked `evidence_observer` with the server
+recording `observed_by`, while open/shared-token compatibility mode still
+relies on the honest-observer assumption. Legacy contexts that supply no identity
 fields keep their historical payload shape, and a missing Pod UID on a bound
 lease is not yet rejected by every compatibility path. Crash timing between
 external actions is handled by idempotent allocation IDs but is not proven for arbitrary storage
@@ -365,6 +370,7 @@ runs `hack/demo.sh`, `test/e2e/local/run.sh`,
 | C2 non-reinterpretation | `pkg/lease`, `pkg/execute`, `pkg/admission`, `pkg/directory` | lease restore/idempotency/conflict tests, admission commit/idempotency tests, lease journal revision checks |
 | C3 terminal occupancy and conservation | `pkg/lease`, `pkg/execute`, `pkg/admission`, `internal/cli` | `pkg/lease/evidence_test.go`, `pkg/execute/evidence_test.go`, `pkg/admission/terminal_evidence_test.go`, `internal/cli/serve_test.go`; `test/e2e/local/run.sh`; single-node lease harness |
 | Active reference simulation | `pkg/scenarios`, `internal/cli` | `hack/demo.sh`, `hack/verify-docs.sh` |
+| Active C1-C3 bounded model | `experiments/active-contract-model` | `go test -count=1 ./experiments/active-contract-model`; CSV/repeat/SHA pins; rule-to-code mapping in its README (bounded abstract check, not a proof) |
 | Single-node protocol and harness | `experiments/single-node` | `experiments/single-node/test_single_node.py`, `harness.py plan`, `RESULTS.md` |
 
 The historical experiment byte-reproduction suite, provenance status/navigation

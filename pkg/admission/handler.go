@@ -624,6 +624,9 @@ type callerIdentity struct {
 	// Admin marks the shared-token compatibility mode. Named callers still
 	// own only the leases they created.
 	Admin bool
+	// EvidenceObserver marks a named caller allowed to submit terminal release
+	// evidence in strict mode.
+	EvidenceObserver bool
 }
 
 type callerContextKey struct{}
@@ -662,7 +665,7 @@ func (h *Handler) authorize(next http.HandlerFunc) http.HandlerFunc {
 			matched := false
 			for _, caller := range h.callers {
 				if subtle.ConstantTimeCompare([]byte(token), []byte(caller.Token)) == 1 {
-					identity = callerIdentity{Name: caller.Name, Tenants: append([]string(nil), caller.Tenants...), Owner: caller.Owner}
+					identity = callerIdentity{Name: caller.Name, Tenants: append([]string(nil), caller.Tenants...), Owner: caller.Owner, EvidenceObserver: caller.EvidenceObserver}
 					matched = true
 				}
 			}
@@ -1252,7 +1255,11 @@ func (h *Handler) transition(w http.ResponseWriter, r *http.Request, method stri
 		writeError(w, http.StatusBadRequest, "terminal_evidence is only valid for complete or abort")
 		return
 	}
-	opts := lease.TransitionOptions{Caller: caller, RequestID: req.RequestID, Kind: method, Admin: identity.Admin}
+	terminalMethod := method == "complete" || method == "abort"
+	opts := lease.TransitionOptions{
+		Caller: caller, RequestID: req.RequestID, Kind: method,
+		Admin: identity.Admin || (identity.EvidenceObserver && terminalMethod),
+	}
 	if method == "activate" {
 		// Resample the clock inside the store writer lock so freshness, window,
 		// and the activation timestamp share one commit time even if the request
@@ -1263,7 +1270,15 @@ func (h *Handler) transition(w http.ResponseWriter, r *http.Request, method stri
 		opts.EnforceActivationWindow = true
 	}
 	if req.TerminalEvidence != nil {
-		opts.Evidence = req.TerminalEvidence
+		if len(h.callers) > 0 && !identity.EvidenceObserver {
+			writeError(w, http.StatusForbidden, "terminal evidence requires an evidence observer caller")
+			return
+		}
+		evidence := *req.TerminalEvidence
+		if evidence.ObservedBy == "" {
+			evidence.ObservedBy = identity.Name
+		}
+		opts.Evidence = &evidence
 	}
 	if h.requireTerminalEvidence && (method == "complete" || method == "abort") {
 		opts.RequireEvidence = true

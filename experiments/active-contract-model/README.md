@@ -277,3 +277,22 @@ Go version, platform, and CPU description.
 - Cite this experiment only after the active production rules it abstracts
   land and the active results page adopts the artifact. It cannot replace the
   active package tests or the single-node protocol.
+
+## Production refinement mapping
+
+The model is an abstract rule checker, not an execution engine for production
+code. The table below records where each modeled rule lands in production and
+which tests anchor it; entries marked `target-spec` are not yet enforced by all
+active paths and must not be cited as implemented evidence.
+
+| Model arm / counters | Production surface | Active tests | Status |
+|---|---|---|---|
+| `gate_admission`: freshness, future/missing sample, margin, feasibility, score no-override | `pkg/reconcile/reconcile.go` `Gate.Check`, `pkg/reconcile/active.go` `ValidateActive`, `pkg/feasibility`, `pkg/extender/active.go` | `pkg/reconcile/active_test.go`, `pkg/extender/active_test.go`, `pkg/admission/active_test.go`, `internal/cli/freshness_test.go` | implemented |
+| `identity_recovery`: immutable identity, duplicate live occupancy, snapshot does not free live capacity, terminal absorption, restore/replay | `pkg/lease/journal.go` create/restore paths, `pkg/lease/bind.go` `BindWithOptions`, `pkg/lease/cards.go` `EffectiveCard` | `pkg/lease/active_test.go`, `pkg/lease/strict_refinement_test.go`, `pkg/admission/process_restart_test.go` | implemented |
+| `evidence_binding`: active requires complete identity evidence, wrong-identity rejection, bound-pending protection, observer authorization, timestamp bounds, capacity return once | `pkg/lease/evidence.go` `RequiresTerminalEvidence`/`validateTransitionEvidence`/`validateEvidenceIdentity`, `pkg/lease/lease.go` `ReclaimWithOptions`, `pkg/admission/handler.go` | `pkg/lease/active_test.go`, `pkg/lease/evidence_test.go`, `pkg/admission/active_test.go`, `pkg/admission/observer_test.go` | implemented; authenticated observer enforced for named callers, open-mode compatibility remains |
+| `evidence_binding`: active/pending terminalization requires non-empty Pod UID on every active entry | `pkg/lease/journal.go` activation/terminal paths | `pkg/lease/active_test.go` (future strict test) | `target-spec` (compatibility paths still allow empty Pod UID) |
+
+When a rule moves from `target-spec` to `implemented`, add the production test
+and update this table in the same change. The bounded model's CSV, repeat CSV,
+summary, and sidecar remain the frozen artifact; this mapping is documentation
+of the refinement boundary, not a proof.
