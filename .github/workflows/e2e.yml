@@ -62,7 +62,17 @@ jobs:
         env:
           CLUSTER_NAME: gpu-reconcile
           SKIP_CLUSTER_CREATE: "1"
-        run: bash test/e2e/kind/run.sh
+        run: |
+          set -o pipefail
+          mkdir -p artifacts/e2e/kind/smoke
+          {
+            echo "workflow=e2e-kind-extender-smoke"
+            echo "commit=${GITHUB_SHA}"
+            echo "run_id=${GITHUB_RUN_ID}"
+            echo "cluster=${CLUSTER_NAME}"
+            echo "started_at=$(date -u +%FT%TZ)"
+          } > artifacts/e2e/kind/smoke/metadata.txt
+          bash test/e2e/kind/run.sh 2>&1 | tee artifacts/e2e/kind/smoke/transcript.log
 
       # Reuses the cluster and the image built above. The capacity script
       # drives the admin ingestion endpoint (the collector path) after every
@@ -73,7 +83,18 @@ jobs:
           CLUSTER_NAME: gpu-reconcile
           SKIP_CLUSTER_CREATE: "1"
           IMAGE: gpu-reconcile-scheduler:e2e
-        run: bash test/e2e/kind/capacity.sh
+        run: |
+          set -o pipefail
+          mkdir -p artifacts/e2e/kind/capacity
+          {
+            echo "workflow=e2e-kind-capacity-ledger"
+            echo "commit=${GITHUB_SHA}"
+            echo "run_id=${GITHUB_RUN_ID}"
+            echo "cluster=${CLUSTER_NAME}"
+            echo "image=${IMAGE}"
+            echo "started_at=$(date -u +%FT%TZ)"
+          } > artifacts/e2e/kind/capacity/metadata.txt
+          bash test/e2e/kind/capacity.sh 2>&1 | tee artifacts/e2e/kind/capacity/transcript.log
 
       # Builds the collector image, runs telemetry collect against a fixture
       # CSV inside kind, and asserts the pushed snapshot drives the standard
@@ -83,7 +104,18 @@ jobs:
           CLUSTER_NAME: gpu-reconcile
           SKIP_CLUSTER_CREATE: "1"
           EXTENDER_IMAGE: gpu-reconcile-scheduler:e2e
-        run: bash test/e2e/kind/collector.sh
+        run: |
+          set -o pipefail
+          mkdir -p artifacts/e2e/kind/collector
+          {
+            echo "workflow=e2e-kind-collector-image"
+            echo "commit=${GITHUB_SHA}"
+            echo "run_id=${GITHUB_RUN_ID}"
+            echo "cluster=${CLUSTER_NAME}"
+            echo "extender_image=${EXTENDER_IMAGE}"
+            echo "started_at=$(date -u +%FT%TZ)"
+          } > artifacts/e2e/kind/collector/metadata.txt
+          bash test/e2e/kind/collector.sh 2>&1 | tee artifacts/e2e/kind/collector/transcript.log
 
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
@@ -118,4 +150,30 @@ jobs:
           name: kind-eviction-transcript
           path: artifacts/e2e/eviction/
           if-no-files-found: error
+          retention-days: 14
+
+      - name: Collect logs on failure
+        if: failure()
+        run: |
+          mkdir -p artifacts/e2e/kind
+          {
+            echo "=== cluster pods ==="
+            kubectl get pods -A -o wide || true
+            echo "=== cluster events ==="
+            kubectl get events -A --sort-by=.lastTimestamp || true
+            for namespace in gpu-reconcile-system gpu-reconcile-capacity gpu-reconcile-collector; do
+              echo "=== namespace ${namespace} ==="
+              kubectl -n "${namespace}" describe pods || true
+              kubectl -n "${namespace}" describe deployments,jobs,services,endpoints || true
+              kubectl -n "${namespace}" get events --sort-by=.lastTimestamp || true
+            done
+          } 2>&1 | tee artifacts/e2e/kind/failure-logs.txt
+
+      - name: Upload kind e2e artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kind-e2e-artifacts
+          path: artifacts/e2e/kind/
+          if-no-files-found: warn
           retention-days: 14
