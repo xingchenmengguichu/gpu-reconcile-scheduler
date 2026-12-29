@@ -751,6 +751,25 @@ func (s *Store) Snapshot() (Snapshot, error) {
 	return snap, nil
 }
 
+// LiveLeases returns pending and active leases sorted by ID with the same
+// journal reload, epoch fencing, and revision checks as Snapshot. It avoids
+// copying and sorting terminal lease history in memory, but it still reloads
+// and restores the whole journal under the writer lock.
+func (s *Store) LiveLeases() ([]model.Lease, error) {
+	var leases []model.Lease
+	err := s.withWriterLock(func() error {
+		if err := s.reloadLocked(); err != nil {
+			return err
+		}
+		leases = s.manager.LiveLeases()
+		return nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return leases, nil
+}
+
 // CheckWritable verifies that the journal is readable and the journal
 // directory accepts an atomic temporary write, without changing lease state.
 func (s *Store) CheckWritable() error {

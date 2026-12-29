@@ -5,10 +5,13 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/api/protocol"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/lease"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/reconcile"
 )
 
@@ -84,7 +87,7 @@ func TestLiveLeasesRouteMinimizedFilteredAndSorted(t *testing.T) {
 		t.Fatalf("leases = %#v, want 2 live entries", raw["leases"])
 	}
 	expectedKeys := map[string]bool{
-		"id": true, "node": true, "card_id": true, "state": true,
+		"id": true, "pod_id": true, "node": true, "card_id": true, "state": true,
 		"start_millis": true, "activation_millis": true, "slices": true, "memory_mib": true,
 	}
 	for index, entry := range entries {
@@ -101,7 +104,7 @@ func TestLiveLeasesRouteMinimizedFilteredAndSorted(t *testing.T) {
 			}
 		}
 		for _, forbidden := range []string{
-			"pod_id", "tenant", "caller", "request_id", "end_millis",
+			"tenant", "caller", "request_id", "end_millis",
 			"last_active_millis", "sensitive", "released", "failed",
 		} {
 			if strings.Contains(rec.Body.String(), forbidden) {
@@ -117,11 +120,13 @@ func TestLiveLeasesRouteMinimizedFilteredAndSorted(t *testing.T) {
 		t.Fatalf("sorted live leases = %+v, want ids %s, %s", resp.Leases, activeResp.Lease.ID, pendingResp.Lease.ID)
 	}
 	if resp.Leases[0].Node != "node-a" || resp.Leases[0].CardID != "card-a" ||
+		resp.Leases[0].PodID != "pod-active" || resp.Leases[0].PodUID != "" ||
 		resp.Leases[0].State != "active" || resp.Leases[0].StartMillis != 1500 ||
 		resp.Leases[0].ActivationMillis != 1500 || resp.Leases[0].Slices != 1 || resp.Leases[0].MemoryMiB != 1024 {
 		t.Fatalf("active summary = %+v", resp.Leases[0])
 	}
 	if resp.Leases[1].Node != "node-b" || resp.Leases[1].CardID != "card-b" ||
+		resp.Leases[1].PodID != "pod-pending" ||
 		resp.Leases[1].State != "pending" || resp.Leases[1].ActivationMillis != 0 ||
 		resp.Leases[1].Slices != 2 || resp.Leases[1].MemoryMiB != 2048 {
 		t.Fatalf("pending summary = %+v", resp.Leases[1])
@@ -166,10 +171,12 @@ func TestLiveLeasesIncludesBoundPodUID(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(resp.Leases) != 1 || resp.Leases[0].ID != reserved.Lease.ID ||
-		resp.Leases[0].PodUID != "pod-uid-live" {
-		t.Fatalf("live leases = %+v, want bound pod_uid", resp.Leases)
+		resp.Leases[0].PodID != "pod-live-uid" ||
+		resp.Leases[0].PodUID != "pod-uid-live" ||
+		resp.Leases[0].PodBoundMillis != now {
+		t.Fatalf("live leases = %+v, want bound pod identity and bind timestamp", resp.Leases)
 	}
-	for _, forbidden := range []string{"pod_id", "tenant", "caller", "request_id"} {
+	for _, forbidden := range []string{"tenant", "caller", "request_id", "end_millis"} {
 		if strings.Contains(rec.Body.String(), forbidden) {
 			t.Fatalf("response leaked forbidden field %q: %s", forbidden, rec.Body.String())
 		}
@@ -258,6 +265,62 @@ func TestLiveLeasesAuthorizationScopesFullVisibility(t *testing.T) {
 	open, _ := newTestHandler(t, "")
 	if rec := doJSON(t, open.Mux(), http.MethodGet, "/live-leases", nil, ""); rec.Code != http.StatusOK {
 		t.Fatalf("legacy open live-leases code = %d, body = %s", rec.Code, rec.Body.String())
+	}
+}
+
+type countingLiveLeaseStore struct {
+	*lease.Store
+	snapshotCalls int
+	liveCalls     int
+}
+
+func (s *countingLiveLeaseStore) Snapshot() (lease.Snapshot, error) {
+	s.snapshotCalls++
+	return s.Store.Snapshot()
+}
+
+func (s *countingLiveLeaseStore) LiveLeases() ([]model.Lease, error) {
+	s.liveCalls++
+	return s.Store.LiveLeases()
+}
+
+func TestLiveLeasesRouteUsesLiveOnlyStorePath(t *testing.T) {
+	store, err := lease.OpenStore(filepath.Join(t.TempDir(), "leases.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	wrapped := &countingLiveLeaseStore{Store: store}
+	handler, err := NewHandler(Config{
+		Store:             wrapped,
+		Gate:              reconcile.Gate{MarginMiB: 0, MaxAgeMillis: 1000},
+		AllowRequestCards: true,
+		Now:               func() int64 { return 1500 },
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := store.Admit(
+		model.Pod{ID: "pod-live-path", PodUID: "pod-uid-live-path", Slices: 1, MemoryMiB: 1024},
+		model.Placement{Node: "node-a", CardID: "card-a"}, model.Card{
+			ID: "card-a", Node: "node-a", SliceCount: 2, MemoryMiB: 2048,
+		}, 1000,
+	); err != nil {
+		t.Fatal(err)
+	}
+	rec := doJSON(t, handler.Mux(), http.MethodGet, "/live-leases", nil, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("live-leases code = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if wrapped.liveCalls != 1 || wrapped.snapshotCalls != 0 {
+		t.Fatalf("store calls live=%d snapshot=%d, want live=1 snapshot=0", wrapped.liveCalls, wrapped.snapshotCalls)
+	}
+	var resp LiveLeasesResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Leases) != 1 || resp.Leases[0].PodID != "pod-live-path" ||
+		resp.Leases[0].PodUID != "pod-uid-live-path" || resp.Leases[0].PodBoundMillis != 1000 {
+		t.Fatalf("live leases = %+v, want populated pod identity", resp.Leases)
 	}
 }
 

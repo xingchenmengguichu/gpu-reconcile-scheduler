@@ -14,6 +14,7 @@ import (
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/admission"
 	admissionclient "github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/admission/client"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/lease"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/metrics"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/reconcile"
 )
@@ -503,5 +504,298 @@ func TestConfigureLeaseRequiresReaderForStrictMode(t *testing.T) {
 	}))
 	if err := handler.ConfigureLease(nil, true); err == nil {
 		t.Fatal("ConfigureLease(nil, true) succeeded, want error")
+	}
+}
+
+func legacyTestCard(id, node string, free int64) protocol.Card {
+	return protocol.Card{
+		ID: id, Node: node, SliceCount: 4, UsedSlices: 0,
+		MemoryMiB: 10240, DeclaredFreeMiB: free, MeasuredFreeMiB: free,
+		MeasuredUsedMiB: 10240 - free, MeasuredAtMillis: standardStamp,
+		DeclaredSampledAtMillis: standardStamp,
+	}
+}
+
+func TestLegacyFilterRequireLeaseUsesOverlayAndPresence(t *testing.T) {
+	handler := NewHandler(reconcile.Gate{MarginMiB: 0}, metrics.New())
+	reader := &staticLiveLeases{leases: []model.Lease{
+		liveLease("lease-own-a", "pod-uid-train", "node-a", "card-a", model.LeasePending, 1, 1024),
+		liveLease("lease-other-a", "pod-uid-other-a", "node-a", "card-a", model.LeasePending, 1, 4096),
+		liveLease("lease-own-b", "pod-uid-train", "node-b", "card-b", model.LeasePending, 1, 1024),
+	}}
+	if err := handler.ConfigureLease(reader, true); err != nil {
+		t.Fatalf("ConfigureLease: %v", err)
+	}
+	response := post(t, handler.filter, protocol.FilterRequest{
+		Pod: protocol.Pod{ID: "default/train", PodUID: "pod-uid-train", Slices: 1, MemoryMiB: 4096},
+		Cards: []protocol.Card{
+			legacyTestCard("card-a", "node-a", 4096),
+			legacyTestCard("card-b", "node-b", 8192),
+			legacyTestCard("card-c", "node-c", 8192),
+		},
+	})
+	if response.Code != http.StatusOK {
+		t.Fatalf("legacy filter status = %d, body = %s", response.Code, response.Body.String())
+	}
+	var result protocol.FilterResponse
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Cards) != 1 || result.Cards[0] != "card-b" || result.Reason != "" {
+		t.Fatalf("legacy strict filter = %+v, want only card-b", result)
+	}
+
+	missing := post(t, handler.filter, protocol.FilterRequest{
+		Pod: protocol.Pod{ID: "default/other", PodUID: "pod-uid-missing", Slices: 1, MemoryMiB: 1024},
+		Cards: []protocol.Card{
+			legacyTestCard("card-b", "node-b", 8192),
+		},
+	})
+	var missingResult protocol.FilterResponse
+	if err := json.Unmarshal(missing.Body.Bytes(), &missingResult); err != nil {
+		t.Fatal(err)
+	}
+	if len(missingResult.Cards) != 0 || missingResult.Reason != ReasonLeaseMissing {
+		t.Fatalf("legacy filter missing lease = %+v, want %q", missingResult, ReasonLeaseMissing)
+	}
+}
+
+func TestLegacyPrioritizeRequireLeaseUsesOverlayAndPresence(t *testing.T) {
+	handler := NewHandler(reconcile.Gate{MarginMiB: 0}, metrics.New())
+	reader := &staticLiveLeases{leases: []model.Lease{
+		liveLease("lease-own-a", "pod-uid-train", "node-a", "card-a", model.LeasePending, 1, 1024),
+		liveLease("lease-other-a", "pod-uid-other-a", "node-a", "card-a", model.LeasePending, 1, 4096),
+		liveLease("lease-own-b", "pod-uid-train", "node-b", "card-b", model.LeasePending, 1, 1024),
+	}}
+	if err := handler.ConfigureLease(reader, true); err != nil {
+		t.Fatalf("ConfigureLease: %v", err)
+	}
+	response := post(t, handler.prioritize, protocol.PrioritizeRequest{
+		Pod: protocol.Pod{ID: "default/train", PodUID: "pod-uid-train", Slices: 1, MemoryMiB: 4096},
+		Cards: []protocol.Card{
+			legacyTestCard("card-a", "node-a", 4096),
+			legacyTestCard("card-b", "node-b", 8192),
+			legacyTestCard("card-c", "node-c", 8192),
+		},
+	})
+	if response.Code != http.StatusOK {
+		t.Fatalf("legacy prioritize status = %d, body = %s", response.Code, response.Body.String())
+	}
+	var result protocol.PrioritizeResponse
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Scores) != 1 || result.Scores[0].CardID != "card-b" {
+		t.Fatalf("legacy strict prioritize = %+v, want only card-b", result)
+	}
+}
+
+func TestLegacyLeaseFeedFailureFailsClosed(t *testing.T) {
+	handler := NewHandler(reconcile.Gate{MarginMiB: 0}, metrics.New())
+	if err := handler.ConfigureLease(&staticLiveLeases{err: errors.New("connection refused")}, true); err != nil {
+		t.Fatalf("ConfigureLease: %v", err)
+	}
+	request := protocol.FilterRequest{
+		Pod:   protocol.Pod{ID: "default/train", PodUID: "pod-uid-train", Slices: 1, MemoryMiB: 1024},
+		Cards: []protocol.Card{legacyTestCard("card-a", "node-a", 8192)},
+	}
+	filterResponse := post(t, handler.filter, request)
+	if filterResponse.Code != http.StatusOK {
+		t.Fatalf("legacy filter feed failure status = %d, body = %s", filterResponse.Code, filterResponse.Body.String())
+	}
+	var result protocol.FilterResponse
+	if err := json.Unmarshal(filterResponse.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Cards) != 0 || result.Reason != ReasonLeaseUnavailable {
+		t.Fatalf("legacy filter feed failure = %+v, want %q", result, ReasonLeaseUnavailable)
+	}
+	prioritizeResponse := post(t, handler.prioritize, protocol.PrioritizeRequest{
+		Pod:   request.Pod,
+		Cards: request.Cards,
+	})
+	if prioritizeResponse.Code != http.StatusServiceUnavailable {
+		t.Fatalf("legacy prioritize feed failure status = %d, want 503", prioritizeResponse.Code)
+	}
+}
+
+func TestLegacyFilterRejectsMissingDeclaredProvenanceInStrictMode(t *testing.T) {
+	handler := NewHandler(reconcile.Gate{MarginMiB: 0}, metrics.New())
+	reader := &staticLiveLeases{leases: []model.Lease{
+		liveLease("lease-a", "pod-uid-train", "node-a", "card-a", model.LeasePending, 1, 1024),
+	}}
+	if err := handler.ConfigureLease(reader, true); err != nil {
+		t.Fatalf("ConfigureLease: %v", err)
+	}
+	card := legacyTestCard("card-a", "node-a", 8192)
+	card.DeclaredSampledAtMillis = 0
+	response := post(t, handler.filter, protocol.FilterRequest{
+		Pod:   protocol.Pod{ID: "default/train", PodUID: "pod-uid-train", Slices: 1, MemoryMiB: 1024},
+		Cards: []protocol.Card{card},
+	})
+	var result protocol.FilterResponse
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if len(result.Cards) != 0 || result.Reason != ReasonDeclaredUnavailable {
+		t.Fatalf("legacy strict missing declared timestamp = %+v, want %q", result, ReasonDeclaredUnavailable)
+	}
+}
+
+func TestLegacyPreemptFailsClosedForStrictGPUPods(t *testing.T) {
+	handler := NewHandler(reconcile.Gate{MarginMiB: 0}, metrics.New())
+	if err := handler.ConfigureLease(&staticLiveLeases{}, true); err != nil {
+		t.Fatalf("ConfigureLease: %v", err)
+	}
+	request := protocol.PreemptRequest{
+		Pod:  protocol.Pod{ID: "default/train", PodUID: "pod-uid-train", Slices: 1, MemoryMiB: 1024},
+		Card: legacyTestCard("card-a", "node-a", 4096),
+		Victims: []protocol.Victim{
+			{LeaseID: "lease-victim", PodID: "victim", CardID: "card-a", Priority: 1, MemoryMiB: 1024, Slices: 1},
+		},
+	}
+	response := post(t, handler.preempt, request)
+	if response.Code != http.StatusOK {
+		t.Fatalf("legacy preempt status = %d, body = %s", response.Code, response.Body.String())
+	}
+	var result protocol.PreemptResponse
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.Feasible || result.Reason != ReasonLeasePreemptUnsupported || len(result.Order) != 0 {
+		t.Fatalf("legacy strict preempt = %+v, want fail closed with %q", result, ReasonLeasePreemptUnsupported)
+	}
+
+	// A CPU-only request keeps the existing planning path.
+	cpuRequest := request
+	cpuRequest.Pod = protocol.Pod{ID: "default/web", PodUID: "pod-uid-web"}
+	cpuResponse := post(t, handler.preempt, cpuRequest)
+	if cpuResponse.Code != http.StatusOK {
+		t.Fatalf("legacy CPU preempt status = %d, body = %s", cpuResponse.Code, cpuResponse.Body.String())
+	}
+	var cpuResult protocol.PreemptResponse
+	if err := json.Unmarshal(cpuResponse.Body.Bytes(), &cpuResult); err != nil {
+		t.Fatal(err)
+	}
+	if !cpuResult.Feasible || cpuResult.Reason == ReasonLeasePreemptUnsupported {
+		t.Fatalf("legacy CPU preempt = %+v, want existing feasible plan", cpuResult)
+	}
+}
+
+func TestStandardPreemptFailsClosedForStrictGPUPods(t *testing.T) {
+	path := standardSnapshot(t, []map[string]any{
+		standardCard("card-a", "node-a", 2, 10240, 8192, 2048),
+	})
+	handler := standardHandler(t, path)
+	if err := handler.ConfigureLease(&staticLiveLeases{}, true); err != nil {
+		t.Fatalf("ConfigureLease: %v", err)
+	}
+	gpuResponse := postPath(t, handler.Mux(), "/extender/preempt", map[string]any{
+		"Pod": gpuPodWithUID("train", "pod-uid-train", 1, 1024),
+		"NodeNameToMetaVictims": map[string]any{
+			"node-a": map[string]any{"Pods": []map[string]any{{"UID": "victim-1"}}},
+		},
+	})
+	if gpuResponse.Code != http.StatusOK {
+		t.Fatalf("standard strict preempt status = %d, body = %s", gpuResponse.Code, gpuResponse.Body.String())
+	}
+	var result ExtenderPreemptionResult
+	if err := json.Unmarshal(gpuResponse.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if len(result.NodeNameToMetaVictims) != 0 || result.Reason != ReasonLeasePreemptUnsupported {
+		t.Fatalf("standard strict preempt = %+v, want fail closed with %q", result, ReasonLeasePreemptUnsupported)
+	}
+
+	cpuResponse := postPath(t, handler.Mux(), "/extender/preempt", map[string]any{
+		"Pod": map[string]any{
+			"metadata": map[string]any{"name": "web", "namespace": "default", "uid": "pod-uid-web"},
+			"spec":     map[string]any{"containers": []map[string]any{{}}},
+		},
+		"NodeNameToMetaVictims": map[string]any{
+			"node-a": map[string]any{"Pods": []map[string]any{{"UID": "victim-1"}}},
+		},
+	})
+	var cpuResult ExtenderPreemptionResult
+	if err := json.Unmarshal(cpuResponse.Body.Bytes(), &cpuResult); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := cpuResult.NodeNameToMetaVictims["node-a"]; !ok {
+		t.Fatalf("standard CPU preempt = %+v, want existing pass-through", cpuResult)
+	}
+	draResponse := postPath(t, handler.Mux(), "/extender/preempt", map[string]any{
+		"Pod": map[string]any{
+			"metadata": map[string]any{"name": "dra", "namespace": "default", "uid": "pod-uid-dra"},
+			"spec": map[string]any{
+				"resourceClaims": []map[string]any{{"name": "gpu"}},
+				"containers":     []map[string]any{{}},
+			},
+		},
+		"NodeNameToMetaVictims": map[string]any{
+			"node-a": map[string]any{"Pods": []map[string]any{{"UID": "victim-1"}}},
+		},
+	})
+	var draResult ExtenderPreemptionResult
+	if err := json.Unmarshal(draResponse.Body.Bytes(), &draResult); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := draResult.NodeNameToMetaVictims["node-a"]; !ok {
+		t.Fatalf("standard DRA preempt = %+v, want existing pass-through", draResult)
+	}
+}
+
+func TestStandardStrictDeclaredProvenanceAndFreshness(t *testing.T) {
+	path := standardSnapshot(t, []map[string]any{
+		{
+			"id": "legacy-card", "node": "node-a", "slice_count": 8, "used_slices": 0,
+			"memory_mib": 10240, "free_mib": 8192, "used_mib": 2048,
+			"sampled_at_millis": standardStamp,
+		},
+		{
+			"id": "missing-timestamp", "node": "node-b", "slice_count": 8, "used_slices": 0,
+			"memory_mib": 10240, "free_mib": 8192, "used_mib": 2048,
+			"declared_free_mib": 8192, "sampled_at_millis": standardStamp,
+		},
+		{
+			"id": "stale-declared", "node": "node-c", "slice_count": 8, "used_slices": 0,
+			"memory_mib": 10240, "free_mib": 8192, "used_mib": 2048,
+			"declared_free_mib": 8192, "declared_sampled_at_millis": standardStamp - 5000,
+			"sampled_at_millis": standardStamp,
+		},
+	})
+	handler := NewHandler(reconcile.Gate{MarginMiB: 0, MaxAgeMillis: 1000, DeclaredMaxAgeMillis: 1000}, metrics.New())
+	handler.now = func() int64 { return standardStamp }
+	handler.snapshotPath = path
+	reader := &staticLiveLeases{leases: []model.Lease{
+		liveLease("lease-a", "pod-uid-train", "node-a", "legacy-card", model.LeasePending, 1, 1024),
+		liveLease("lease-b", "pod-uid-train", "node-b", "missing-timestamp", model.LeasePending, 1, 1024),
+		liveLease("lease-c", "pod-uid-train", "node-c", "stale-declared", model.LeasePending, 1, 1024),
+	}}
+	if err := handler.ConfigureLease(reader, true); err != nil {
+		t.Fatalf("ConfigureLease: %v", err)
+	}
+	response := postPath(t, handler.Mux(), "/extender/filter", map[string]any{
+		"Pod":       gpuPodWithUID("train", "pod-uid-train", 1, 1024),
+		"NodeNames": []string{"node-a", "node-b", "node-c"},
+	})
+	var result ExtenderFilterResult
+	if err := json.Unmarshal(response.Body.Bytes(), &result); err != nil {
+		t.Fatal(err)
+	}
+	if result.FailedNodes["node-a"] != ReasonDeclaredUnavailable ||
+		result.FailedNodes["node-b"] != ReasonDeclaredUnavailable ||
+		result.FailedNodes["node-c"] != reconcile.ReasonDeclaredStale {
+		t.Fatalf("strict declared failures = %+v", result.FailedNodes)
+	}
+	prioritize := postPath(t, handler.Mux(), "/extender/prioritize", map[string]any{
+		"Pod":       gpuPodWithUID("train", "pod-uid-train", 1, 1024),
+		"NodeNames": []string{"node-a", "node-b", "node-c"},
+	})
+	var scores HostPriorityList
+	if err := json.Unmarshal(prioritize.Body.Bytes(), &scores); err != nil {
+		t.Fatal(err)
+	}
+	if len(scores) != 0 {
+		t.Fatalf("strict declared prioritize = %+v, want no nodes", scores)
 	}
 }

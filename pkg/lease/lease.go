@@ -593,6 +593,23 @@ func (m *Manager) List() []model.Lease {
 	return out
 }
 
+// LiveLeases returns pending and active leases sorted by ID. Terminal leases
+// are neither copied nor sorted; callers that need the full history use
+// Snapshot or List.
+func (m *Manager) LiveLeases() []model.Lease {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]model.Lease, 0, len(m.leases))
+	for _, l := range m.leases {
+		if l.State != model.LeasePending && l.State != model.LeaseActive {
+			continue
+		}
+		out = append(out, l)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
 // Snapshot returns a copy of all leases for a persistence adapter.
 func (m *Manager) Snapshot() []model.Lease {
 	return m.List()

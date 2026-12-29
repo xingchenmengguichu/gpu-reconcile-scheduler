@@ -171,18 +171,22 @@ func ParseSnapshot(data []byte, nowMillis, maxAgeMillis int64) ([]model.Card, Sn
 			stale = true
 		}
 		cards = append(cards, model.Card{
-			ID:                      c.ID,
-			Node:                    c.Node,
-			UUID:                    c.UUID,
-			PCIAddress:              c.PCIAddress,
-			Form:                    model.Form(form),
-			SliceCount:              c.SliceCount,
-			UsedSlices:              c.UsedSlices,
+			ID:              c.ID,
+			Node:            c.Node,
+			UUID:            c.UUID,
+			PCIAddress:      c.PCIAddress,
+			Form:            model.Form(form),
+			SliceCount:      c.SliceCount,
+			UsedSlices:      c.UsedSlices,
+			MemoryMiB:       c.MemoryMiB,
+			DeclaredFreeMiB: declared,
+			// DeclaredKnown is true only for an explicit declared_free_mib
+			// observation. The legacy measured-to-declared fallback keeps it
+			// false so strict closed-loop checks can distinguish provenance.
+			DeclaredKnown:           c.DeclaredFreeMiB != nil,
+			DeclaredSampledAtMillis: c.DeclaredSampledAtMillis,
 			MeasuredUsedSlices:      c.MeasuredUsedSlices,
 			MeasuredSliceKnown:      c.MeasuredSliceKnown,
-			MemoryMiB:               c.MemoryMiB,
-			DeclaredFreeMiB:         declared,
-			DeclaredSampledAtMillis: c.DeclaredSampledAtMillis,
 			MeasuredFreeMiB:         c.FreeMiB,
 			MeasuredUsedMiB:         c.UsedMiB,
 			SensitiveUsedMiB:        c.SensitiveUsedMiB,
