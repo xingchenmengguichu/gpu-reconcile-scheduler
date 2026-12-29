@@ -356,8 +356,8 @@ func (c *Client) AbortWithRequestID(ctx context.Context, leaseID, requestID stri
 }
 
 // AbortWithEvidence fails an active or pending lease with structured release
-// evidence. Active leases require it when the server enables
-// RequireTerminalEvidence; pending leases keep their legacy behavior.
+// evidence. Active and bound pending leases require it when the server enables
+// RequireTerminalEvidence; unbound pending leases keep their legacy behavior.
 func (c *Client) AbortWithEvidence(ctx context.Context, leaseID, requestID string, evidence lease.TerminalEvidence) (admission.LeaseResponse, error) {
 	return c.transitionWithEvidence(ctx, "/abort", leaseID, requestID, &evidence, model.LeaseFailed)
 }

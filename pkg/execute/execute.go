@@ -331,8 +331,9 @@ func (e *Executor) unreserveLocked(leaseID string, nowMillis int64) (model.Lease
 
 // Abort releases an active or pending lease after a bind failure. It is the
 // recovery path for a PreBind that succeeded and a Bind that failed. When
-// RequireTerminalEvidence is enabled, an active lease requires evidence through
-// AbortWithEvidence; pending leases keep their legacy no-evidence path.
+// RequireTerminalEvidence is enabled, an active or bound pending lease requires
+// evidence through AbortWithEvidence; unbound pending leases keep their legacy
+// no-evidence path.
 func (e *Executor) Abort(leaseID, reason string, nowMillis int64) bool {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -341,8 +342,9 @@ func (e *Executor) Abort(leaseID, reason string, nowMillis int64) bool {
 }
 
 // AbortWithEvidence releases an active or pending lease after checking
-// TerminalEvidence for an active lease. Pending leases do not require evidence.
-// A rejected operation leaves the lease and directory unchanged.
+// TerminalEvidence for an active or bound pending lease. Unbound pending leases
+// do not require evidence. A rejected operation leaves the lease and directory
+// unchanged.
 func (e *Executor) AbortWithEvidence(leaseID, reason string, nowMillis int64, evidence lease.TerminalEvidence) (bool, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -468,8 +470,8 @@ func (e *Executor) terminalEvidenceRequired() bool {
 }
 
 // rejectMissingTerminalEvidence rejects a legacy evidence-less terminal
-// operation in strict mode before touching the lease or directory. Pending
-// leases do not require evidence.
+// operation in strict mode before touching the lease or directory. Unbound
+// pending leases do not require evidence.
 func (e *Executor) rejectMissingTerminalEvidence(leaseID string, evidence *lease.TerminalEvidence) error {
 	if evidence != nil || !e.terminalEvidenceRequired() {
 		return nil
@@ -479,7 +481,7 @@ func (e *Executor) rejectMissingTerminalEvidence(leaseID string, evidence *lease
 		return fmt.Errorf("%w: %q", lease.ErrLeaseNotFound, leaseID)
 	}
 	if lease.RequiresTerminalEvidence(current) {
-		return fmt.Errorf("%w: lease %q is active", lease.ErrTerminalEvidenceRequired, leaseID)
+		return fmt.Errorf("%w: lease %q requires terminal evidence", lease.ErrTerminalEvidenceRequired, leaseID)
 	}
 	return nil
 }

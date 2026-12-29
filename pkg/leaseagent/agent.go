@@ -45,6 +45,11 @@ type PodObservation struct {
 	NodeName  string
 	Phase     PodPhase
 	Deleting  bool
+	// LeaseID, LeaseCardID, and LeaseNode carry the gate controller's Pod
+	// annotations that associate the Pod with its admission lease.
+	LeaseID     string
+	LeaseCardID string
+	LeaseNode   string
 }
 
 // ActionKind is one admission lease operation.
@@ -78,11 +83,15 @@ type Policy struct {
 	MissingGraceMillis      int64
 	RetryBaseMillis         int64
 	RetryMaxMillis          int64
-	// RequireTerminalEvidence opts into emitting structured release evidence on
-	// terminal actions for active leases and blocking device-bound leases until
-	// an injected device-release observer confirms release. Default false keeps
-	// the legacy request-only behavior exactly.
+	// RequireTerminalEvidence opts into structured terminal evidence for leases
+	// that require it under the active contract and blocks them until an
+	// injected DeviceReleaseSource confirms independent device release. Default
+	// false keeps the legacy request-only behavior exactly.
 	RequireTerminalEvidence bool
+	// DeferTerminalEvidence suppresses terminal actions that require strict
+	// evidence so an owner controller only heartbeats and cleans up legacy
+	// unbound leases while a separate evidence observer terminalizes them.
+	DeferTerminalEvidence bool
 }
 
 const (
@@ -128,25 +137,39 @@ type pendingAction struct {
 // Agent tracks missing-pod grace, heartbeat cadence, and retry backoff for one
 // controller instance. It is safe for concurrent Plan/Resolve calls.
 type Agent struct {
-	mu                    sync.Mutex
-	policy                Policy
-	missingSince          map[string]int64
-	lastHeartbeat         map[string]int64
-	pending               map[string]*pendingAction
-	deviceReleaseObserver func(model.Lease) bool
+	mu                  sync.Mutex
+	policy              Policy
+	missingSince        map[string]int64
+	lastHeartbeat       map[string]int64
+	pending             map[string]*pendingAction
+	deviceReleaseSource DeviceReleaseSource
 }
 
 // SetDeviceReleaseObserver injects the explicit device-release observation
 // used by strict terminal-evidence mode. It is called with the live lease and
 // must only return true after an independent device/claim release succeeded;
-// nil keeps every device-bound lease blocked.
+// nil keeps every lease that requires evidence blocked.
 func (a *Agent) SetDeviceReleaseObserver(observer func(model.Lease) bool) {
+	if a == nil {
+		return
+	}
+	var source DeviceReleaseSource
+	if observer != nil {
+		source = deviceReleaseObserverFunc(observer)
+	}
+	a.SetDeviceReleaseSource(source)
+}
+
+// SetDeviceReleaseSource injects the independent device-release source used by
+// strict terminal-evidence mode. A nil source keeps every lease that requires
+// evidence blocked.
+func (a *Agent) SetDeviceReleaseSource(source DeviceReleaseSource) {
 	if a == nil {
 		return
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.deviceReleaseObserver = observer
+	a.deviceReleaseSource = source
 }
 
 // RequireTerminalEvidence reports whether strict evidence mode is enabled.
@@ -254,6 +277,16 @@ func (a *Agent) Plan(nowMillis int64, leases []model.Lease, pods []PodObservatio
 			delete(a.pending, id)
 		}
 	}
+	for id := range a.missingSince {
+		if _, ok := live[id]; !ok {
+			delete(a.missingSince, id)
+		}
+	}
+	for id := range a.lastHeartbeat {
+		if _, ok := live[id]; !ok {
+			delete(a.lastHeartbeat, id)
+		}
+	}
 	return out
 }
 
@@ -288,7 +321,7 @@ func (a *Agent) desiredAction(lease model.Lease, pod PodObservation, nowMillis i
 			Kind: ActionAbort, LeaseID: lease.ID, PodUID: lease.PodUID,
 			RequestID: requestID(ActionAbort, lease.ID, lease.PodUID, "pod_missing", ""),
 			Reason:    "pod_missing",
-		}, lease, nowMillis), true
+		}, lease, nowMillis)
 	}
 	delete(a.missingSince, lease.ID)
 	if pod.Deleting {
@@ -296,7 +329,7 @@ func (a *Agent) desiredAction(lease model.Lease, pod PodObservation, nowMillis i
 			Kind: ActionAbort, LeaseID: lease.ID, PodUID: lease.PodUID,
 			RequestID: requestID(ActionAbort, lease.ID, lease.PodUID, "pod_deleting", ""),
 			Reason:    "pod_deleting",
-		}, lease, nowMillis), true
+		}, lease, nowMillis)
 	}
 	switch pod.Phase {
 	case PodSucceeded:
@@ -305,19 +338,19 @@ func (a *Agent) desiredAction(lease model.Lease, pod PodObservation, nowMillis i
 				Kind: ActionComplete, LeaseID: lease.ID, PodUID: lease.PodUID,
 				RequestID: requestID(ActionComplete, lease.ID, lease.PodUID, "pod_succeeded", ""),
 				Reason:    "pod_succeeded",
-			}, lease, nowMillis), true
+			}, lease, nowMillis)
 		}
 		return a.withTerminalEvidence(Action{
 			Kind: ActionAbort, LeaseID: lease.ID, PodUID: lease.PodUID,
 			RequestID: requestID(ActionAbort, lease.ID, lease.PodUID, "pod_succeeded_pending", ""),
 			Reason:    "pod_succeeded_pending",
-		}, lease, nowMillis), true
+		}, lease, nowMillis)
 	case PodFailed:
 		return a.withTerminalEvidence(Action{
 			Kind: ActionAbort, LeaseID: lease.ID, PodUID: lease.PodUID,
 			RequestID: requestID(ActionAbort, lease.ID, lease.PodUID, "pod_failed", ""),
 			Reason:    "pod_failed",
-		}, lease, nowMillis), true
+		}, lease, nowMillis)
 	case PodRunning:
 		base := lease.LastActiveMillis
 		if a.lastHeartbeat[lease.ID] > base {
@@ -341,29 +374,69 @@ func (a *Agent) desiredAction(lease model.Lease, pod PodObservation, nowMillis i
 }
 
 // withTerminalEvidence attaches strict release evidence to a terminal action.
-// Pending leases keep the legacy request-only behavior because they never
-// bound an active workload or device occupancy. Active device-bound leases
-// without an explicit device-release observation stay blocked rather than
-// fabricating DeviceReleased.
-func (a *Agent) withTerminalEvidence(action Action, record model.Lease, nowMillis int64) Action {
-	if !a.policy.RequireTerminalEvidence || record.State != model.LeaseActive {
-		return action
+// Legacy mode keeps the request-only behavior. In strict mode a lease that
+// requires terminal evidence (every active lease and every bound pending
+// lease) stays blocked until an independent DeviceReleaseSource confirms
+// release; Pod state alone never synthesizes DeviceReleased. An owner agent
+// with DeferTerminalEvidence leaves such actions to the separate observer.
+func (a *Agent) withTerminalEvidence(action Action, record model.Lease, nowMillis int64) (Action, bool) {
+	if !a.policy.RequireTerminalEvidence || !lease.RequiresTerminalEvidence(record) {
+		return action, true
 	}
-	if deviceBindingPresent(record) {
-		if a.deviceReleaseObserver == nil || !a.deviceReleaseObserver(record) {
-			action.BlockedReason = ReasonDeviceReleaseUnconfirmed
-			action.Evidence = nil
-			return action
-		}
+	if a.policy.DeferTerminalEvidence {
+		return Action{}, false
+	}
+	observation, ok := a.deviceReleaseObservation(record)
+	if !ok {
+		action.BlockedReason = ReasonDeviceReleaseUnconfirmed
+		action.Evidence = nil
+		return action, true
+	}
+	observedAt := observation.ObservedAtMillis
+	if observedAt <= 0 {
+		observedAt = nowMillis
+	}
+	if observedAt < evidenceLowerBound(record) || observedAt > nowMillis {
+		action.BlockedReason = ReasonDeviceReleaseUnconfirmed
+		action.Evidence = nil
+		return action, true
 	}
 	action.Evidence = &lease.TerminalEvidence{
-		PodGone: true, DeviceReleased: true, ObservedAtMillis: nowMillis,
+		PodGone:          true,
+		DeviceReleased:   true,
+		ObservedAtMillis: observedAt,
+		LeaseID:          record.ID,
+		PodUID:           record.PodUID,
+		CardID:           record.Placement.CardID,
+		Node:             record.Placement.Node,
+		DeviceID:         record.DeviceID,
+		PartitionID:      record.PartitionID,
+		ClaimUID:         record.ClaimUID,
+		Reason:           action.Reason,
 	}
-	return action
+	return action, true
 }
 
-func deviceBindingPresent(l model.Lease) bool {
-	return l.DeviceID != "" || l.PartitionID != "" || l.ClaimID != "" || l.ClaimUID != ""
+func (a *Agent) deviceReleaseObservation(record model.Lease) (DeviceReleaseObservation, bool) {
+	if a.deviceReleaseSource == nil {
+		return DeviceReleaseObservation{}, false
+	}
+	observation, err := a.deviceReleaseSource.ObserveDeviceRelease(record)
+	if err != nil || !observation.Released {
+		return DeviceReleaseObservation{}, false
+	}
+	return observation, true
+}
+
+func evidenceLowerBound(record model.Lease) int64 {
+	lower := record.StartMillis
+	if record.ActivationMillis > lower {
+		lower = record.ActivationMillis
+	}
+	if record.PodBoundMillis > lower {
+		lower = record.PodBoundMillis
+	}
+	return lower
 }
 
 // Resolve records the result of executing an action. A nil error clears the

@@ -476,24 +476,35 @@ reservationController:
 # component.
 leaseController:
   enabled: false
+  # owner reconciles status, heartbeats, and legacy pending cleanup; observer
+  # submits complete terminal evidence with the dedicated evidence_observer
+  # token. Deploy the two roles with separate tokens.
+  role: owner
   image:
     repository: ""
     tag: ""
     pullPolicy: IfNotPresent
   admissionURL: ""
-  admissionTokenEnv: ADMISSION_TOKEN
+  # Empty selects ADMISSION_TOKEN for owner and ADMISSION_OBSERVER_TOKEN for
+  # observer.
+  admissionTokenEnv: ""
   admissionExistingSecret: ""
   admissionTokenKey: token
   namespace: ""
   interval: 5s
   resync: 30s
   requireTerminalEvidence: false
-  # Explicit strict-evidence scope when requireTerminalEvidence is true.
-  # Currently only "pod-only" is supported; device-bound leases are owned by
-  # DRA driver unprepare and are never completed by this controller.
-  deviceReleaseObserver: "pod-only"
+  # Required for role=observer. The observer reads fresh telemetry snapshots
+  # and confirms device release only when measured occupancy is at or below the
+  # configured baselines.
+  deviceReleaseSnapshot: ""
+  deviceReleaseMaxAge: 30s
+  deviceReleaseBaselineUsedMiB: 0
+  deviceReleaseBaselineUsedSlices: 0
   metricsPort: 9093
   extraArgs: []
+  extraVolumes: []
+  extraVolumeMounts: []
   resources:
     requests:
       cpu: 50m
