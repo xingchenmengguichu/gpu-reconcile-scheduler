@@ -155,9 +155,9 @@ pins the frozen SHA-256 digests:
 ## Integrations
 
 The component-level synthetic experiment above is complemented by
-`test/e2e/active-loop/run.sh`, the optional kind smoke defined in
-[`test/e2e/active-loop/README.md`](../../test/e2e/active-loop/README.md) and
-run by `.github/workflows/active-loop-e2e.yml`. It deploys the active admission
+`test/e2e/active-loop/run.sh`, the optional kind smoke documented in
+`test/e2e/active-loop/README.md` and run by
+`.github/workflows/active-loop-e2e.yml`. It deploys the active admission
 service, lease-aware standard extender, second kube-scheduler, lease-gate
 controller, and independent observer against synthetic telemetry and
 device-release snapshots. It validates gated Pod bind, strict lease rejection,

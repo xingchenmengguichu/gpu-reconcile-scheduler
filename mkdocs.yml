@@ -37,6 +37,7 @@ not_in_nav: |
   paper/**/*.md
   skills/**/*.md
   skills/*.md
+  experiments/active-loop/README.md
   experiments/single-node/README.md
   experiments/single-node/RESULTS.md
   experiments/single-node/platform-limited/README.md

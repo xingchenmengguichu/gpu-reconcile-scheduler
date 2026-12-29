@@ -575,7 +575,7 @@ checksum file. It archives sanitized preflight and k3s GPU smoke transcripts at
 `transcripts/preflight.log` and `transcripts/k3s-gpu-smoke.log` with node
 names, hostnames, UUIDs, IP addresses, and token-shaped values redacted. No
 native Linux claim-grade run has been executed; see
-[env/README.md](env/README.md) for the runbook and boundaries.
+`experiments/single-node/env/README.md` for the runbook and boundaries.
 
 The pure tests use Python standard library only. The collect command needs an
 idle card with at least the largest hidden hold (4096 MiB) plus 512 MiB reserve
