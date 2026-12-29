@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import http.server
 import json
 import tempfile
@@ -13,6 +14,16 @@ from unittest import mock
 
 import harness
 import single_node as protocol
+
+
+REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
+PLATFORM_LIMITED_ARCHIVE = (
+    REPOSITORY_ROOT
+    / "experiments"
+    / "single-node"
+    / "platform-limited"
+    / "wsl2-20261229"
+)
 
 
 def raw_row(
@@ -946,6 +957,399 @@ class LeaseOnlyPathTests(unittest.TestCase):
             self.assertFalse(
                 (runner.output_dir / "cluster_gate_summary.json").exists()
             )
+
+
+class ClusterGateTrialTests(unittest.TestCase):
+    def make_runner(self) -> harness.ClusterRunner:
+        runner = object.__new__(harness.ClusterRunner)
+        runner.probe_image = "registry/probe:test"
+        runner.work_dir = Path(tempfile.gettempdir())
+        runner.holders = []
+        return runner
+
+    def gpu_state(self) -> dict:
+        return {
+            "index": 0,
+            "name": "test-gpu",
+            "total_mib": 8188,
+            "used_mib": 2346,
+            "free_mib": 5842,
+            "driver_version": "566.24",
+        }
+
+    def test_gate_trial_rejects_measured_shortfall_and_cleans_pod(self) -> None:
+        runner = self.make_runner()
+        runner._new_pod_name = mock.Mock(return_value="gate-rejected")
+        runner._push_snapshot = mock.Mock(
+            return_value={
+                "total_mib": 8188,
+                "measured_free_mib": 5842,
+                "measured_used_mib": 2346,
+                "declared_free_mib": 8188,
+                "sampled_at_millis": 10,
+            }
+        )
+        applied_manifests = []
+        runner._apply_pod = mock.Mock(side_effect=applied_manifests.append)
+        runner._pod_json = mock.Mock(
+            return_value={"spec": {}, "status": {"phase": "Pending"}}
+        )
+        runner._scheduler_reason = mock.Mock(return_value="measured_shortfall")
+        runner._delete_pod = mock.Mock()
+        baseline = self.gpu_state()
+        with mock.patch.object(
+            harness, "query_gpu", return_value=baseline
+        ), mock.patch.object(harness, "_start_holder") as start_holder, mock.patch.object(
+            harness, "_stop_holder"
+        ) as stop_holder:
+            row = runner._run_cluster_gate_trial(
+                "gate",
+                {"trial_id": "cell", "h_mib": 0, "r_mib": 6144, "repeat": 1, "order": 1},
+                19091,
+                "gate-1",
+            )
+        self.assertEqual(row["trial_id"], "gate-cell")
+        self.assertEqual(row["arm"], "gate")
+        self.assertEqual(row["margin_mib"], 512)
+        self.assertEqual(row["measured_free_mib"], 5842)
+        self.assertEqual(row["declared_free_mib"], 8188)
+        self.assertEqual(row["decision"], "rejected")
+        self.assertEqual(row["binding"], "unbound")
+        self.assertEqual(row["startup_result"], "not_started")
+        self.assertEqual(row["scheduler_reason"], "measured_shortfall")
+        self.assertEqual(row["allocated_mib"], "")
+        self.assertEqual(row["failure_code"], "")
+        self.assertEqual(len(applied_manifests), 1)
+        self.assertIn("schedulerName: gpu-reconcile-scheduler", applied_manifests[0])
+        self.assertIn('gpu-reconcile/memory-mib: "6144"', applied_manifests[0])
+        runner._new_pod_name.assert_called_once_with("gate")
+        runner._push_snapshot.assert_called_once_with(19091)
+        runner._scheduler_reason.assert_called_once_with("gate-rejected")
+        self.assertGreaterEqual(runner._delete_pod.call_count, 1)
+        for call in runner._delete_pod.call_args_list:
+            self.assertEqual(call.args, ("gate-rejected",))
+            self.assertEqual(call.kwargs, {"wait": True})
+        start_holder.assert_not_called()
+        stop_holder.assert_not_called()
+        self.assertEqual(runner.holders, [])
+
+    def test_gate_trial_admits_bound_succeeded_pod(self) -> None:
+        runner = self.make_runner()
+        runner._new_pod_name = mock.Mock(return_value="gate-admitted")
+        runner._push_snapshot = mock.Mock(
+            return_value={
+                "total_mib": 8188,
+                "measured_free_mib": 5842,
+                "measured_used_mib": 2346,
+                "declared_free_mib": 8188,
+                "sampled_at_millis": 10,
+            }
+        )
+        applied_manifests = []
+        runner._apply_pod = mock.Mock(side_effect=applied_manifests.append)
+        runner._pod_json = mock.Mock(
+            return_value={
+                "spec": {"nodeName": "node-a"},
+                "status": {"phase": "Succeeded"},
+            }
+        )
+        runner._pod_logs = mock.Mock(return_value="ALLOCATED mib=4096\n")
+        runner._scheduler_reason = mock.Mock(return_value="")
+        runner._delete_pod = mock.Mock()
+        baseline = self.gpu_state()
+        with mock.patch.object(
+            harness, "query_gpu", return_value=baseline
+        ), mock.patch.object(harness, "_start_holder") as start_holder, mock.patch.object(
+            harness, "_stop_holder"
+        ) as stop_holder:
+            row = runner._run_cluster_gate_trial(
+                "gate",
+                {"trial_id": "cell", "h_mib": 0, "r_mib": 4096, "repeat": 1, "order": 1},
+                19091,
+                "gate-2",
+            )
+        self.assertEqual(row["decision"], "admitted")
+        self.assertEqual(row["binding"], "bound")
+        self.assertEqual(row["startup_result"], "succeeded")
+        self.assertEqual(row["allocated_mib"], "4096")
+        self.assertEqual(row["failure_code"], "")
+        self.assertEqual(row["scheduler_reason"], "")
+        self.assertEqual(row["margin_mib"], 512)
+        self.assertEqual(row["measured_free_mib"], 5842)
+        self.assertEqual(row["declared_free_mib"], 8188)
+        self.assertEqual(len(applied_manifests), 1)
+        self.assertIn("schedulerName: gpu-reconcile-scheduler", applied_manifests[0])
+        self.assertIn('gpu-reconcile/memory-mib: "4096"', applied_manifests[0])
+        runner._pod_logs.assert_called_once_with("gate-admitted")
+        runner._scheduler_reason.assert_not_called()
+        self.assertGreaterEqual(runner._delete_pod.call_count, 1)
+        for call in runner._delete_pod.call_args_list:
+            self.assertEqual(call.args, ("gate-admitted",))
+            self.assertEqual(call.kwargs, {"wait": True})
+        start_holder.assert_not_called()
+        stop_holder.assert_not_called()
+        self.assertEqual(runner.holders, [])
+
+    def test_declared_only_trial_records_bound_failed_pod(self) -> None:
+        runner = self.make_runner()
+        runner._new_pod_name = mock.Mock(return_value="declared-failed")
+        runner._push_snapshot = mock.Mock()
+        applied_manifests = []
+        runner._apply_pod = mock.Mock(side_effect=applied_manifests.append)
+        runner._pod_json = mock.Mock(
+            return_value={
+                "spec": {"nodeName": "node-a"},
+                "status": {"phase": "Failed"},
+            }
+        )
+        runner._pod_logs = mock.Mock(return_value="ALLOCATION_FAILED code=2\n")
+        runner._scheduler_reason = mock.Mock(return_value="")
+        runner._delete_pod = mock.Mock()
+        baseline = self.gpu_state()
+        with mock.patch.object(
+            harness, "query_gpu", return_value=baseline
+        ), mock.patch.object(harness, "_start_holder") as start_holder, mock.patch.object(
+            harness, "_stop_holder"
+        ) as stop_holder:
+            row = runner._run_cluster_gate_trial(
+                "declared_only",
+                {"trial_id": "cell", "h_mib": 0, "r_mib": 6144, "repeat": 1, "order": 1},
+                None,
+                "declared-1",
+            )
+        self.assertEqual(row["decision"], "admitted")
+        self.assertEqual(row["binding"], "bound")
+        self.assertEqual(row["startup_result"], "failed")
+        self.assertEqual(row["failure_code"], "2")
+        self.assertEqual(row["allocated_mib"], "")
+        self.assertEqual(row["scheduler_reason"], "")
+        self.assertEqual(row["margin_mib"], 0)
+        self.assertEqual(row["measured_free_mib"], 5842)
+        self.assertEqual(row["declared_free_mib"], 8188)
+        self.assertEqual(len(applied_manifests), 1)
+        self.assertNotIn("schedulerName:", applied_manifests[0])
+        self.assertIn('gpu-reconcile/memory-mib: "6144"', applied_manifests[0])
+        runner._push_snapshot.assert_not_called()
+        runner._pod_logs.assert_called_once_with("declared-failed")
+        runner._scheduler_reason.assert_not_called()
+        self.assertGreaterEqual(runner._delete_pod.call_count, 1)
+        for call in runner._delete_pod.call_args_list:
+            self.assertEqual(call.args, ("declared-failed",))
+            self.assertEqual(call.kwargs, {"wait": True})
+        start_holder.assert_not_called()
+        stop_holder.assert_not_called()
+        self.assertEqual(runner.holders, [])
+
+    def test_delete_pod_waits_with_ignore_not_found(self) -> None:
+        runner = object.__new__(harness.ClusterRunner)
+        runner.kubectl = mock.Mock(
+            return_value=SimpleNamespace(returncode=0, stdout="", stderr="")
+        )
+        runner._delete_pod("probe-pod", wait=True)
+        runner.kubectl.assert_called_once_with(
+            [
+                "delete",
+                "pod",
+                "probe-pod",
+                "--ignore-not-found",
+                "--wait=true",
+                "--timeout=40s",
+            ],
+            check=False,
+            timeout=50,
+        )
+
+
+class ClusterManifestTests(unittest.TestCase):
+    def make_runner(self) -> harness.ClusterRunner:
+        runner = object.__new__(harness.ClusterRunner)
+        runner.extender_image = "registry/extender:test"
+        runner.baseline_image = "registry/timer-baseline:test"
+        runner.kubectl = mock.Mock(
+            return_value=SimpleNamespace(returncode=0, stdout="", stderr="")
+        )
+        return runner
+
+    def test_extender_manifest_uses_gate_flags_and_admin_token(self) -> None:
+        runner = self.make_runner()
+        runner._apply_extender()
+        self.assertEqual(len(runner.kubectl.call_args_list), 2)
+        apply_call, rollout_call = runner.kubectl.call_args_list
+        self.assertEqual(apply_call.args[0], ["apply", "-f", "-"])
+        self.assertEqual(apply_call.kwargs["timeout"], 30)
+        manifest = apply_call.kwargs["input_text"]
+        self.assertIn("image: registry/extender:test", manifest)
+        self.assertIn("-margin-mib=512", manifest)
+        self.assertIn("-max-age=30s", manifest)
+        self.assertIn("-telemetry-dir=/var/lib/gpu-reconcile/telemetry", manifest)
+        self.assertIn("name: EXTENDER_ADMIN_TOKEN", manifest)
+        self.assertIn("name: extender-admin-token", manifest)
+        self.assertIn("key: token", manifest)
+        self.assertNotIn("-allow-no-max-age", manifest)
+        self.assertNotIn("-reconcile-enabled=false", manifest)
+        self.assertEqual(
+            rollout_call.args[0],
+            [
+                "rollout",
+                "status",
+                "deployment/gpu-reconcile-scheduler",
+                "--timeout=180s",
+            ],
+        )
+        self.assertEqual(rollout_call.kwargs["timeout"], 200)
+
+    def test_evidence_gated_admission_manifest_requires_terminal_evidence(self) -> None:
+        runner = self.make_runner()
+        runner._apply_admission("lease-evidence-gated", "evidence_gated")
+        self.assertEqual(len(runner.kubectl.call_args_list), 2)
+        apply_call, rollout_call = runner.kubectl.call_args_list
+        manifest = apply_call.kwargs["input_text"]
+        self.assertIn("image: registry/extender:test", manifest)
+        self.assertIn('command: ["/usr/local/bin/gpu-reconcile-scheduler"]', manifest)
+        self.assertIn("            - serve\n", manifest)
+        self.assertIn("-require-terminal-evidence", manifest)
+        self.assertIn(
+            "-auth-config=/etc/gpu-reconcile/auth/callers.json", manifest
+        )
+        self.assertIn("secretName: admission-callers", manifest)
+        self.assertIn("mountPath: /etc/gpu-reconcile/auth", manifest)
+        self.assertIn("readOnly: true", manifest)
+        self.assertIn("-margin-mib=512", manifest)
+        self.assertIn("-max-age=10m", manifest)
+        self.assertNotIn("timer-baseline", manifest)
+        self.assertEqual(
+            rollout_call.args[0],
+            [
+                "rollout",
+                "status",
+                "deployment/lease-evidence-gated",
+                "--timeout=180s",
+            ],
+        )
+
+    def test_timer_only_admission_manifest_uses_timer_baseline(self) -> None:
+        runner = self.make_runner()
+        runner._apply_admission("lease-timer-only", "timer_only")
+        self.assertEqual(len(runner.kubectl.call_args_list), 2)
+        apply_call, rollout_call = runner.kubectl.call_args_list
+        manifest = apply_call.kwargs["input_text"]
+        self.assertIn("image: registry/timer-baseline:test", manifest)
+        self.assertIn('command: ["/usr/local/bin/timer-baseline"]', manifest)
+        self.assertIn("-margin-mib=512", manifest)
+        self.assertIn("-max-age=10m", manifest)
+        self.assertNotIn("-require-terminal-evidence", manifest)
+        self.assertNotIn("-auth-config", manifest)
+        self.assertNotIn("            - serve\n", manifest)
+        self.assertNotIn("secretName: admission-callers", manifest)
+        self.assertNotIn("mountPath: /etc/gpu-reconcile/auth", manifest)
+        self.assertEqual(
+            rollout_call.args[0],
+            [
+                "rollout",
+                "status",
+                "deployment/lease-timer-only",
+                "--timeout=180s",
+            ],
+        )
+
+
+class PlatformLimitedArchiveTests(unittest.TestCase):
+    archive = PLATFORM_LIMITED_ARCHIVE
+
+    def read_document(self, relative_path: str) -> dict:
+        return json.loads(
+            (self.archive / relative_path).read_text(encoding="utf-8")
+        )
+
+    def test_archive_checksums_cover_exact_file_set(self) -> None:
+        manifest = self.read_document("manifest.json")
+        self.assertEqual(manifest["checksums_file"], "SHA256SUMS")
+        excluded = set(manifest["checksums_exclude"])
+        self.assertEqual(excluded, {"manifest.json", "SHA256SUMS"})
+        checksum_path = self.archive / manifest["checksums_file"]
+        listed: dict = {}
+        for line_number, line in enumerate(
+            checksum_path.read_text(encoding="utf-8").splitlines(), start=1
+        ):
+            if not line.strip():
+                continue
+            parts = line.split(None, 1)
+            self.assertEqual(len(parts), 2, "malformed checksum line %d" % line_number)
+            digest = parts[0].strip()
+            relative_path = parts[1].strip()
+            if relative_path.startswith("*"):
+                relative_path = relative_path[1:]
+            self.assertRegex(digest, r"^[0-9a-f]{64}$")
+            self.assertNotIn(relative_path, listed)
+            listed[relative_path] = digest
+        actual_files = {
+            path.relative_to(self.archive).as_posix()
+            for path in self.archive.rglob("*")
+            if path.is_file()
+        }
+        self.assertEqual(set(listed), actual_files - excluded)
+        for relative_path, expected_digest in listed.items():
+            actual_digest = hashlib.sha256(
+                (self.archive / relative_path).read_bytes()
+            ).hexdigest()
+            self.assertEqual(actual_digest, expected_digest, relative_path)
+
+    def test_archive_metadata_marks_platform_limited_scope(self) -> None:
+        manifest = self.read_document("manifest.json")
+        self.assertEqual(manifest["schema"], "wsl2-platform-limited-run/v1")
+        self.assertEqual(manifest["platform_class"], "wsl2")
+        self.assertEqual(manifest["evidence_scope"], "platform-limited-wsl2")
+        self.assertFalse(manifest["claim_grade"])
+        self.assertFalse(manifest["active_results_allowed"])
+        self.assertFalse(manifest["paper_evidence_allowed"])
+        self.assertFalse(manifest["oom_prevention_claimed"])
+        self.assertEqual(
+            [stage["name"] for stage in manifest["stages"]],
+            ["preflight", "k3s_gpu_smoke", "lease"],
+        )
+        environment = self.read_document(manifest["environment_file"])
+        self.assertFalse(environment["claim_grade"])
+        self.assertEqual(environment["evidence_scope"], "platform-limited-wsl2")
+        lease_metadata = self.read_document("lease/metadata.json")
+        self.assertEqual(
+            lease_metadata["schema"], "single-node-lease-only-metadata/v1"
+        )
+        self.assertEqual(lease_metadata["kind"], "lease-only")
+        self.assertEqual(lease_metadata["mode"], "lease-only")
+        self.assertEqual(lease_metadata["platform_class"], "wsl2")
+        self.assertEqual(
+            lease_metadata["evidence_scope"], "platform-limited-wsl2"
+        )
+        self.assertFalse(lease_metadata["claim_grade"])
+        self.assertEqual(lease_metadata["status"], "complete")
+
+    def test_active_results_and_pins_exclude_platform_limited_archive(self) -> None:
+        results_directory = (
+            REPOSITORY_ROOT / "experiments" / "single-node" / "results"
+        )
+        platform_limited_directories = [
+            path
+            for path in results_directory.rglob("*")
+            if path.is_dir()
+            and (
+                "platform-limited" in path.name
+                or path.name == PLATFORM_LIMITED_ARCHIVE.name
+            )
+        ]
+        self.assertEqual(platform_limited_directories, [])
+        self.assertFalse((results_directory / "platform-limited").exists())
+        self.assertFalse(
+            (results_directory / PLATFORM_LIMITED_ARCHIVE.name).exists()
+        )
+        script = (
+            REPOSITORY_ROOT / "hack" / "verify-active-evidence.sh"
+        ).read_text(encoding="utf-8")
+        self.assertIn("manifest_pins = {", script)
+        pins_start = script.index("manifest_pins = {")
+        pins_end = script.index("}", pins_start)
+        pins_block = script[pins_start:pins_end]
+        self.assertNotIn(PLATFORM_LIMITED_ARCHIVE.name, pins_block)
+        self.assertNotIn("platform-limited", pins_block)
 
 
 if __name__ == "__main__":
