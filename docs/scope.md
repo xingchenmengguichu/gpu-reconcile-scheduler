@@ -25,13 +25,18 @@ Two properties define the active scope.
    reused or resurrected.
 
 On the active CLI path, `extender` rejects a disabled gate and a non-positive
-max age; `serve` requires fresh telemetry, rejects request-supplied cards, and
-requires Pod-gone plus device-release evidence before an active lease
-terminalizes; active leases are not timer-reclaimed. `recover` requires a
-positive max age and a fresh snapshot, an active store open persists the strict
-terminal-evidence policy when an existing journal holds active leases, and
-library compatibility entry points with reduced enforcement are frozen
-historical material.
+max age; `serve` requires fresh telemetry, rejects request-supplied cards,
+requires named callers with at least one non-observer creator and one
+`evidence_observer`, requires a bound non-empty `pod_uid` for active admission
+and activation, records the authenticated observer as `observed_by`, and
+requires Pod-gone plus device-release evidence with matching identity before an
+active lease terminalizes; active leases are not timer-reclaimed. The active
+path rejects open/shared-token authentication; legacy `NewHandler`/`OpenStore`
+compatibility paths retain reduced enforcement and are outside the active
+claim. `recover` requires a positive max age and a fresh snapshot, an active
+store open persists the strict terminal-evidence and active identity policies
+when an existing journal holds active leases, and library compatibility entry
+points with reduced enforcement are frozen historical material.
 
 The supported deployment is a single node with one GPU. The single-node
 integration uses a fresh telemetry snapshot, the standard kube-scheduler
@@ -79,8 +84,14 @@ claims. One status page replaces the previous parallel status tables.
 
 The active claim is supported only by:
 
-- the deterministic core tests and the reference simulation;
+- the deterministic core tests, the production C1-C3 conformance tests, the
+  bounded active model, and the reference simulation;
 - the preregistered single-node experiment and its raw artifacts.
+
+The bounded active model is a finite abstract check, not a proof; its README
+maps each modeled rule to production functions and to `active_conformance_test.go`
+tests in `pkg/reconcile`, `pkg/lease`, and `pkg/admission`. The model is cited
+only together with those refinement tests and the single-node evidence boundary.
 
 The first collect run (2026-12-28, RTX 4060 Laptop, Windows/WDDM) found no
 actual allocation failures: declared-only admitted 12 measured-shortfall
