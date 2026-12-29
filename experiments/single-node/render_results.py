@@ -114,6 +114,9 @@ KNOWN_TOUCH_PROBE_ERRATUM_MARKER = (
 
 PROVENANCE_FIELDS = ("git_commit", "tracked_tree", "scripts")
 TRACKED_TREE_VALUES = frozenset({"clean", "dirty"})
+PLATFORM_LIMITED_EVIDENCE_PREFIX = "platform-limited-"
+LEASE_ONLY_MODE = "lease-only"
+LEASE_ONLY_METADATA_SCHEMA = "single-node-lease-only-metadata/v1"
 GIT_COMMIT_PATTERN = re.compile(r"^[0-9a-fA-F]{7,64}$")
 SHA256_PATTERN = re.compile(r"^[0-9a-f]{64}$")
 
@@ -417,6 +420,29 @@ def validate_platform_validity_flags(
     ):
         if key in mapping and not parse_bool(mapping[key]):
             raise RenderError("%s reports failed platform validity via %s" % (label, key))
+
+
+def validate_active_evidence_scope(
+    metadata: Mapping[str, Any],
+    label: str,
+) -> None:
+    mode = str(metadata.get("mode", "") or "")
+    require(
+        mode in ("", "active"),
+        "%s is not active evidence: mode %r cannot be rendered"
+        % (label, mode),
+    )
+    if "claim_grade" in metadata:
+        require(
+            parse_bool(metadata.get("claim_grade")),
+            "%s is not active evidence: claim_grade must be true" % label,
+        )
+    evidence_scope = str(metadata.get("evidence_scope", "") or "")
+    require(
+        not evidence_scope.startswith(PLATFORM_LIMITED_EVIDENCE_PREFIX),
+        "%s is not active evidence: platform-limited scope %r cannot be rendered"
+        % (label, evidence_scope),
+    )
 
 
 def verify_result_tree(
@@ -789,6 +815,7 @@ def validate_legacy_v1_collect(
     raw_rows: Sequence[Mapping[str, str]],
     results_dir: Path,
 ) -> Dict[str, Any]:
+    validate_active_evidence_scope(metadata, "legacy collect metadata")
     provenance = validate_provenance(metadata, results_dir)
     require(
         summary.get("schema") == "single-node-gate-summary/v1",
@@ -851,6 +878,7 @@ def validate_native_collect(
     raw_rows: Sequence[Mapping[str, str]],
     results_dir: Path,
 ) -> Dict[str, Any]:
+    validate_active_evidence_scope(metadata, "native collect metadata")
     provenance = validate_provenance(metadata, results_dir)
     require(
         summary.get("schema") == "single-node-gate-summary/v1",
@@ -1068,6 +1096,7 @@ def validate_cluster_metadata(
     metadata: Mapping[str, Any],
     results_dir: Path,
 ) -> Dict[str, Any]:
+    validate_active_evidence_scope(metadata, "cluster metadata")
     provenance = validate_provenance(metadata, results_dir)
     require(
         metadata.get("schema") == "single-node-cluster-metadata/v1",
@@ -3848,6 +3877,18 @@ def is_legacy_v1_collect_metadata(metadata: Mapping[str, Any]) -> bool:
 
 def detect_results_kind(directory: Path) -> str:
     metadata = load_json(directory / "metadata.json")
+    if (
+        metadata.get("mode") == LEASE_ONLY_MODE
+        or metadata.get("kind") == LEASE_ONLY_MODE
+        or metadata.get("schema") == LEASE_ONLY_METADATA_SCHEMA
+        or str(metadata.get("evidence_scope", "") or "").startswith(
+            PLATFORM_LIMITED_EVIDENCE_PREFIX
+        )
+    ):
+        raise RenderError(
+            "lease-only or platform-limited results are not active evidence: %s"
+            % directory
+        )
     if (
         metadata.get("kind") == "cluster"
         or metadata.get("schema") == "single-node-cluster-metadata/v1"

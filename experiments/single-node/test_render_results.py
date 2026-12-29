@@ -1127,6 +1127,97 @@ class LeaseTests(unittest.TestCase):
                 renderer.build_lease_files(fixture, REPO_ROOT)
 
 
+class ActiveEvidenceScopeTests(unittest.TestCase):
+    def test_active_renderer_rejects_wsl2_and_non_native_inputs(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            base = Path(temp_dir)
+            for platform_class in ("wsl2", "windows-wddm", "other"):
+                with self.subTest(kind="collect", platform_class=platform_class):
+                    fixture = create_native_collect_fixture(
+                        base / ("collect-%s" % platform_class),
+                        platform_class=platform_class,
+                    )
+                    with self.assertRaisesRegex(renderer.RenderError, "native-linux"):
+                        renderer.build_native_collect_files(fixture, REPO_ROOT)
+                with self.subTest(kind="cluster", platform_class=platform_class):
+                    fixture = create_cluster_gate_fixture(
+                        base / ("cluster-%s" % platform_class),
+                        platform_class=platform_class,
+                    )
+                    with self.assertRaisesRegex(renderer.RenderError, "native-linux"):
+                        renderer.build_cluster_files(fixture, REPO_ROOT)
+                with self.subTest(kind="lease", platform_class=platform_class):
+                    fixture = create_lease_fixture(
+                        base / ("lease-%s" % platform_class),
+                        platform_class=platform_class,
+                    )
+                    with self.assertRaisesRegex(renderer.RenderError, "native-linux"):
+                        renderer.build_lease_files(fixture, REPO_ROOT)
+
+    def test_platform_limited_scope_is_not_active_evidence(self) -> None:
+        cases = (
+            ("mode", {"mode": "lease-only"}),
+            ("claim_grade", {"claim_grade": False}),
+            ("scope", {"evidence_scope": "platform-limited-wsl2"}),
+        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            base = Path(temp_dir)
+            for name, fields in cases:
+                with self.subTest(field=name, kind="lease"):
+                    fixture = create_lease_fixture(base / ("lease-%s" % name))
+                    metadata_path = fixture / "metadata.json"
+                    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+                    metadata.update(fields)
+                    write_json(metadata_path, metadata)
+                    with self.assertRaisesRegex(
+                        renderer.RenderError, "not active evidence"
+                    ):
+                        renderer.build_lease_files(fixture, REPO_ROOT)
+                with self.subTest(field=name, kind="cluster"):
+                    fixture = create_cluster_gate_fixture(
+                        base / ("cluster-%s" % name)
+                    )
+                    metadata_path = fixture / "metadata.json"
+                    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+                    metadata.update(fields)
+                    write_json(metadata_path, metadata)
+                    with self.assertRaisesRegex(
+                        renderer.RenderError, "not active evidence"
+                    ):
+                        renderer.build_cluster_files(fixture, REPO_ROOT)
+                with self.subTest(field=name, kind="collect"):
+                    fixture = create_native_collect_fixture(
+                        base / ("collect-%s" % name)
+                    )
+                    metadata_path = fixture / "metadata.json"
+                    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+                    metadata.update(fields)
+                    write_json(metadata_path, metadata)
+                    with self.assertRaisesRegex(
+                        renderer.RenderError, "not active evidence"
+                    ):
+                        renderer.build_native_collect_files(fixture, REPO_ROOT)
+
+    def test_lease_only_results_kind_is_not_active(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            directory = Path(temp_dir) / "lease-only"
+            directory.mkdir(parents=True)
+            write_json(
+                directory / "metadata.json",
+                {
+                    "schema": "single-node-lease-only-metadata/v1",
+                    "kind": "lease-only",
+                    "mode": "lease-only",
+                    "claim_grade": False,
+                    "evidence_scope": "platform-limited-wsl2",
+                },
+            )
+            with self.assertRaisesRegex(renderer.RenderError, "not active evidence"):
+                renderer.detect_results_kind(directory)
+            with self.assertRaisesRegex(renderer.RenderError, "not active evidence"):
+                renderer.build_run_files(directory, (), REPO_ROOT)
+
+
 class RepositoryCheckTest(unittest.TestCase):
     def test_current_repository_check_passes(self) -> None:
         with contextlib.redirect_stdout(io.StringIO()):

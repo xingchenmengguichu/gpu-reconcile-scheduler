@@ -558,6 +558,33 @@ Environment overrides for `cluster`: `NAMESPACE`, `NODE_NAME`,
 `EXTENDER_IMAGE`, `BASELINE_IMAGE`, `PROBE_IMAGE`, `SCHEDULER_IMAGE`,
 `SKIP_IMAGE_BUILD=1`, `GPU_RECONCILE_BIN`, `KEEP_RESOURCES=1`.
 
+### Lease-only command (platform-limited WSL2)
+
+```bash
+python3 experiments/single-node/harness.py lease \
+  --output-dir experiments/single-node/platform-limited/lease-only
+```
+
+`lease` reuses cluster preflight and setup and runs only the 10 paired lease
+trials through `run_lease`; it does not run the 54-trial cluster gate grid. It
+accepts the cluster arguments for output, namespace, node, kubeconfig, images,
+binary, resource retention, and `--require-native-linux`; the native Linux
+requirement still rejects WSL2. `cluster` keeps its gate plus lease flow and
+summary schema.
+
+`lease` writes `lease_trials.csv`, `lease_summary.json`, and `metadata.json`
+with no gate grid artifacts. The metadata records `mode: "lease-only"`,
+`platform_class`, `claim_grade`, `evidence_scope`, provenance, and status.
+WSL2 records `claim_grade: false` and `evidence_scope: "platform-limited-wsl2"`;
+Windows/WDDM and other non-native hosts also record `claim_grade: false`, and
+only native Linux records `claim_grade: true`.
+
+A WSL2 lease run is a platform-limited functional check of lease reserve,
+bind-before-activate, evidence-gated release, and capacity return. It does not
+show out-of-memory prevention and is not claim-grade evidence. Keep its output
+out of `results/`, do not add it to `manifest_pins`, and do not use it for
+active paper numbers. See [platform-limited/README.md](platform-limited/README.md).
+
 ## Boundaries
 
 - The result is a single-node, single-card, time-sliced engineering
