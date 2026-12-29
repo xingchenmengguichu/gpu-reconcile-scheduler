@@ -46,6 +46,7 @@ workflow avoids `continue-on-error` for correctness checks.
 | `codeql` | `codeql gate` (aggregate over `analyze go (root)`, `analyze go (kube-scheduler)`, `analyze go (dra-driver)`, `analyze go (etcd-backend)`) | push and pull request to `main`/`dev`, weekly schedule | none | - | no; required context |
 | `dependency review` | `dependency review` | pull request | none | - | no; required context |
 | `e2e` | `kind extender smoke` | push to `main` with paths, pull request with paths and `labeled`, weekly schedule, dispatch | no workflow run when the path filter does not match; needs Docker and kind; runs `run.sh`, `capacity.sh`, `collector.sh`, and the synthetic `policy/v1` Eviction smoke `eviction.sh` | intentional | no |
+| `active-loop-e2e` | `kind active single-node closed loop` | push to `main` with paths, pull request with paths, weekly schedule, dispatch | no workflow run when the path filter does not match; needs Docker and kind; synthetic telemetry/device-release functional wiring only, not claim-grade OOM | intentional | no |
 | `dra-e2e` | `kind DRA conformance` / `kind DRA multi-node` / `kind DRA combined admission/controller` | push to `main` with paths, pull request with paths, weekly schedule, dispatch | no run when the path filter does not match; needs Docker and kind; the combined job runs `test/e2e/dra/combined.sh` with synthetic devices and uploads its transcript | intentional | no |
 | `main-guard` | `main guard` | push to `main` | no run on any other event | intentional | no |
 | `nightly` | `demo and evidence numbers` | schedule, dispatch | no run on pull requests | intentional | no |
@@ -59,9 +60,9 @@ workflow avoids `continue-on-error` for correctness checks.
 
 `ci gate` depends on `build and test`, `modules and provenance`,
 `repository guards`, and `dco sign-off` only. `historical checks`, `plugin`,
-`e2e`, `dra-e2e`, `observability-live`, `release-dry-run`, and Scorecard are
-separate or non-required checks and remain optional contexts; kind e2e is
-path-filtered, has a weekly schedule, and needs Docker and kind.
+`e2e`, `active-loop-e2e`, `dra-e2e`, `observability-live`, `release-dry-run`,
+and Scorecard are separate or non-required checks and remain optional contexts;
+kind e2e is path-filtered, has a weekly schedule, and needs Docker and kind.
 `dependency review` and CodeQL run on every pull request with no path filter and
 are required. A green `ci gate` therefore means the active package verification,
 root lint, single-node runner tests, static observability and dashboard tests,

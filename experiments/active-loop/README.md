@@ -152,27 +152,18 @@ pins the frozen SHA-256 digests:
   not be used as paper claim-grade numbers or as a replacement for the
   single-node protocol and its raw artifacts.
 
-## Integration e2e follow-up
+## Integrations
 
-This branch does not add a kind test that depends on scheduler, controller, or
-observer commands owned by other active-loop work. The integration side can add
-`test/e2e/active-loop/run.sh` after those commands land, with one disposable
-kind node and the real path:
+The component-level synthetic experiment above is complemented by
+`test/e2e/active-loop/run.sh`, the optional kind smoke defined in
+[`test/e2e/active-loop/README.md`](../../test/e2e/active-loop/README.md) and
+run by `.github/workflows/active-loop-e2e.yml`. It deploys the active admission
+service, lease-aware standard extender, second kube-scheduler, lease-gate
+controller, and independent observer against synthetic telemetry and
+device-release snapshots. It validates gated Pod bind, strict lease rejection,
+blocked terminal evidence while the device is still occupied, observer
+completion, and capacity reuse on one kind node.
 
-- Deploy admission with `-require-terminal-evidence`, named owner/observer
-  callers, and separate scheduler creator, observer, and read-only extender
-  tokens.
-- Deploy the lease-aware standard extender and lease-gate controller, then
-  verify a gated GPU Pod receives a pending lease, real Pod UID bind, active
-  lease, and gate removal before binding.
-- Delete the Pod while keeping the device allocated and verify the active lease
-  and capacity remain held through timer ticks.
-- Submit partial and owner-attempted terminal evidence and verify rejection;
-  submit observer evidence only after Pod-gone and device-release observations
-  and verify capacity returns once, replay is idempotent, and duplicate
-  completion is rejected.
-- Restart the admission process and verify the active lease recovers from the
-  journal, stays occupied, and still requires observer evidence.
-
-That kind scenario should be labelled functional wiring evidence. The native
-Linux single-GPU protocol remains the claim-grade out-of-memory experiment.
+Both the deterministic experiment and the kind run are functional wiring
+evidence. They are not claim-grade native Linux out-of-memory or GPU
+measurements, and the native single-GPU protocol remains owner-gated.
