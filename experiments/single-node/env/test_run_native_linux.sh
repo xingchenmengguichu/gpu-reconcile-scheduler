@@ -32,6 +32,7 @@ fake_repo="$tmp/repo"
 mkdir -p "$fake_repo/experiments/single-node/env" "$fake_repo/experiments/k3s-gpu-smoke"
 cp "$runner_source" "$fake_repo/experiments/single-node/env/run_native_linux.sh"
 chmod +x "$fake_repo/experiments/single-node/env/run_native_linux.sh"
+printf '# fake WSL platform-limited runner\n' >"$fake_repo/experiments/single-node/env/run_wsl_platform_limited.sh"
 printf '# fake protocol module\n' >"$fake_repo/experiments/single-node/single_node.py"
 
 cat >"$fake_repo/experiments/single-node/env/preflight.sh" <<'SH'
@@ -41,6 +42,13 @@ if [ -n "${PYTHON_BIN:-}" ]; then
   python_bin_set=1
 fi
 printf 'preflight require_native_linux=%s python_bin_set=%s\n' "${REQUIRE_NATIVE_LINUX:-}" "$python_bin_set" >> "${FAKE_LOG:?}"
+printf 'preflight: node=%s host=%s uuid=%s ip=%s auth=Bearer %s token=%s\n' \
+  "${FAKE_NODE_NAME:-fake-node-01}" \
+  "${FAKE_HOSTNAME:-fake-host-02}" \
+  "GPU-123e4567-e89b-12d3-a456-426614174000" \
+  "203.0.113.10" \
+  "fake-bearer-secret" \
+  "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 if [ "${FAKE_PREFLIGHT_FAIL:-0}" = "1" ]; then
   printf 'preflight: FAILED (fake)\n' >&2
   exit 1
@@ -51,6 +59,13 @@ SH
 cat >"$fake_repo/experiments/k3s-gpu-smoke/run.sh" <<'SH'
 #!/usr/bin/env bash
 printf 'smoke require_k3s_gpu=%s\n' "${REQUIRE_K3S_GPU:-}" >> "${FAKE_LOG:?}"
+printf 'k3s-gpu-smoke: node=%s host=%s uuid=%s ip=%s auth=Bearer %s token=%s\n' \
+  "${FAKE_NODE_NAME:-fake-node-01}" \
+  "${FAKE_HOSTNAME:-fake-host-02}" \
+  "GPU-123e4567-e89b-12d3-a456-426614174000" \
+  "203.0.113.10" \
+  "fake-bearer-secret" \
+  "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
 if [ "${FAKE_SMOKE_FAIL:-0}" = "1" ]; then
   printf 'k3s-gpu-smoke: fake failure\n' >&2
   exit 1
@@ -134,10 +149,26 @@ cat >"$fakebin/uname" <<'SH'
 #!/usr/bin/env bash
 case "${1:-}" in
   -s) printf '%s\n' "${FAKE_UNAME_S:-Linux}" ;;
+  -n) printf '%s\n' "${FAKE_HOSTNAME:-fake-host-02}" ;;
   -r) printf '%s\n' "${FAKE_UNAME_R:-6.8.0-generic}" ;;
   -m) printf '%s\n' "${FAKE_UNAME_M:-x86_64}" ;;
   *) printf '%s\n' "${FAKE_UNAME_S:-Linux} ${FAKE_UNAME_R:-6.8.0-generic} ${FAKE_UNAME_M:-x86_64}" ;;
 esac
+SH
+
+cat >"$fakebin/hostname" <<'SH'
+#!/usr/bin/env bash
+printf '%s\n' "${FAKE_HOSTNAME:-fake-host-02}"
+SH
+
+cat >"$fakebin/kubectl" <<'SH'
+#!/usr/bin/env bash
+if [ "${1:-}" = "get" ] && [ "${2:-}" = "nodes" ]; then
+  printf '%s\n' "${FAKE_NODE_NAME:-fake-node-01}"
+  exit 0
+fi
+printf 'fake-kubectl: unexpected arguments: %s\n' "$*" >&2
+exit 1
 SH
 
 cat >"$fakebin/nvidia-smi" <<'SH'
@@ -181,7 +212,7 @@ case "$*" in
     ;;
 esac
 SH
-chmod +x "$fakebin/uname" "$fakebin/nvidia-smi" "$fakebin/git"
+chmod +x "$fakebin/uname" "$fakebin/hostname" "$fakebin/kubectl" "$fakebin/nvidia-smi" "$fakebin/git"
 
 fake_log="$tmp/fake.log"
 : >"$fake_log"
@@ -214,6 +245,8 @@ run_runner() {
     "FAKE_SMOKE_FAIL=0"
     "FAKE_SMOKE_NO_MARKER=0"
     "FAKE_HARNESS_FAIL="
+    "FAKE_NODE_NAME=fake-node-01"
+    "FAKE_HOSTNAME=fake-host-02"
   )
   local entry
   for entry in "$@"; do
@@ -267,6 +300,45 @@ expect_output() {
       printf '%s\n' "$last_output" >&2
       ;;
   esac
+}
+
+expect_file_contains() {
+  local label="$1" path="$2" needle="$3"
+  if [ -f "$path" ] && grep -Fq -- "$needle" "$path"; then
+    ok "$label"
+  else
+    bad "$label: missing $needle in $path"
+  fi
+}
+
+expect_file_not_contains() {
+  local label="$1" path="$2" needle="$3"
+  if [ -f "$path" ] && ! grep -Fq -- "$needle" "$path"; then
+    ok "$label"
+  else
+    bad "$label: found $needle in $path"
+  fi
+}
+
+expect_no_marker_leaks() {
+  local label="$1" directory="$2" hit
+  if [ ! -d "$directory" ]; then
+    bad "$label: missing directory $directory"
+    return
+  fi
+  hit="$(grep -RIl -F \
+    -e 'fake-node-01' \
+    -e 'fake-host-02' \
+    -e '123e4567-e89b-12d3-a456-426614174000' \
+    -e '203.0.113.10' \
+    -e 'fake-bearer-secret' \
+    -e '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef' \
+    "$directory" 2>/dev/null | head -n 1 || true)"
+  if [ -n "$hit" ]; then
+    bad "$label: raw identifier leaked in $hit"
+  else
+    ok "$label"
+  fi
 }
 
 log_line_number() {
@@ -431,6 +503,19 @@ if [ -n "$default_output" ] && [ -f "$default_output/environment.json" ] && [ ! 
 else
   bad "preflight failure keeps default-named partial output"
 fi
+if [ -n "$default_output" ]; then
+  if [ ! -e "$default_output/manifest.json" ] && [ ! -e "$default_output/SHA256SUMS" ]; then
+    ok "preflight failure writes no manifest or checksums"
+  else
+    bad "preflight failure writes no manifest or checksums"
+  fi
+  expect_file_contains "preflight failure archives sanitized preflight transcript" "$default_output/transcripts/preflight.log" "node=<node>"
+  expect_file_contains "preflight failure transcript redacts host" "$default_output/transcripts/preflight.log" "host=<host>"
+  expect_file_contains "preflight failure transcript redacts UUID" "$default_output/transcripts/preflight.log" "uuid=<uuid>"
+  expect_file_contains "preflight failure transcript redacts IP" "$default_output/transcripts/preflight.log" "ip=<ip>"
+  expect_file_not_contains "preflight failure transcript has no raw node name" "$default_output/transcripts/preflight.log" "fake-node-01"
+  expect_no_marker_leaks "preflight failure output has no raw identifiers" "$default_output"
+fi
 default_name="$(basename "${default_output:-missing}")"
 case "$default_name" in
   native-linux-[0-9][0-9][0-9][0-9][0-9][0-9][0-9][0-9]T[0-9][0-9][0-9][0-9][0-9][0-9]Z)
@@ -480,6 +565,19 @@ if [ -f "$smoke_output/canary/fake_canary.txt" ] && [ ! -e "$smoke_output/manife
 else
   bad "k3s GPU smoke failure preserves earlier output"
 fi
+if [ ! -e "$smoke_output/manifest.json" ] && [ ! -e "$smoke_output/SHA256SUMS" ]; then
+  ok "k3s GPU smoke failure writes no manifest or checksums"
+else
+  bad "k3s GPU smoke failure writes no manifest or checksums"
+fi
+expect_file_contains "k3s GPU smoke failure archives sanitized smoke transcript" "$smoke_output/transcripts/k3s-gpu-smoke.log" "node=<node>"
+expect_file_contains "k3s GPU smoke failure transcript redacts host" "$smoke_output/transcripts/k3s-gpu-smoke.log" "host=<host>"
+expect_file_contains "k3s GPU smoke failure transcript redacts UUID" "$smoke_output/transcripts/k3s-gpu-smoke.log" "uuid=<uuid>"
+expect_file_contains "k3s GPU smoke failure transcript redacts IP" "$smoke_output/transcripts/k3s-gpu-smoke.log" "ip=<ip>"
+expect_file_contains "k3s GPU smoke failure transcript redacts bearer token" "$smoke_output/transcripts/k3s-gpu-smoke.log" "auth=Bearer <redacted>"
+expect_file_contains "k3s GPU smoke failure transcript redacts token assignment" "$smoke_output/transcripts/k3s-gpu-smoke.log" "token=<redacted>"
+expect_file_not_contains "k3s GPU smoke failure transcript has no raw node name" "$smoke_output/transcripts/k3s-gpu-smoke.log" "fake-node-01"
+expect_no_marker_leaks "k3s GPU smoke failure output has no raw identifiers" "$smoke_output"
 
 reset_log
 no_marker_output="$tmp/out/smoke-no-marker"
@@ -489,6 +587,13 @@ expect_exit_status "k3s GPU smoke without passed marker exits 1" 1
 expect_output "k3s GPU smoke without passed marker" "without the passed marker"
 expect_output "k3s GPU smoke without passed marker" "no claim-grade result"
 expect_no_log_pattern "k3s GPU smoke without passed marker stops before collect" '^harness collect '
+if [ ! -e "$no_marker_output/manifest.json" ] && [ ! -e "$no_marker_output/SHA256SUMS" ]; then
+  ok "k3s GPU smoke without passed marker writes no manifest or checksums"
+else
+  bad "k3s GPU smoke without passed marker writes no manifest or checksums"
+fi
+expect_file_contains "k3s GPU smoke without passed marker archives sanitized transcript" "$no_marker_output/transcripts/k3s-gpu-smoke.log" "node=<node>"
+expect_no_marker_leaks "k3s GPU smoke without passed marker has no raw identifiers" "$no_marker_output"
 
 reset_log
 collect_output="$tmp/out/collect-fail"
@@ -508,6 +613,7 @@ if [ -f "$collect_output/collect/partial.json" ] && [ ! -e "$collect_output/mani
 else
   bad "collect failure preserves partial output"
 fi
+expect_no_marker_leaks "collect failure output has no raw identifiers" "$collect_output"
 
 reset_log
 cluster_output="$tmp/out/cluster-fail"
@@ -527,6 +633,7 @@ if [ -f "$cluster_output/cluster/partial.json" ] && [ ! -e "$cluster_output/mani
 else
   bad "cluster failure preserves partial output"
 fi
+expect_no_marker_leaks "cluster failure output has no raw identifiers" "$cluster_output"
 
 reset_log
 success_output="$tmp/out/success"
@@ -567,6 +674,17 @@ stage_names = [
 ]
 if stage_names != ["preflight", "touch_canary", "k3s_gpu_smoke", "collect", "cluster"]:
     raise SystemExit("unexpected stage list: %s" % stage_names)
+stages_by_name = {
+    stage.get("name"): stage
+    for stage in manifest.get("stages", [])
+    if isinstance(stage, dict)
+}
+for stage_name, transcript in (
+    ("preflight", "transcripts/preflight.log"),
+    ("k3s_gpu_smoke", "transcripts/k3s-gpu-smoke.log"),
+):
+    if stages_by_name[stage_name].get("transcript") != transcript:
+        raise SystemExit("%s transcript was not recorded in manifest" % stage_name)
 environment_file = json.loads(
     (root / "environment.json").read_text(encoding="utf-8")
 )
@@ -592,6 +710,7 @@ for relative_path in (
     "experiments/single-node/harness.py",
     "experiments/single-node/single_node.py",
     "experiments/single-node/env/run_native_linux.sh",
+    "experiments/single-node/env/run_wsl_platform_limited.sh",
     "experiments/single-node/env/preflight.sh",
     "experiments/k3s-gpu-smoke/run.sh",
 ):
@@ -605,6 +724,7 @@ if "Fake GPU" not in "\n".join(environment_file["gpu_baseline"]["rows"]):
 scripts = environment_file["scripts"]
 for name in (
     "run_native_linux.sh",
+    "run_wsl_platform_limited.sh",
     "preflight.sh",
     "harness.py",
     "single_node.py",
@@ -618,6 +738,41 @@ if str(root) in serialized:
     raise SystemExit("output path leaked into manifest")
 if "uuid" in serialized.lower():
     raise SystemExit("UUID-shaped field leaked into manifest")
+for stage_name, transcript in (
+    ("preflight", "transcripts/preflight.log"),
+    ("k3s_gpu_smoke", "transcripts/k3s-gpu-smoke.log"),
+):
+    text = (root / transcript).read_text(encoding="utf-8")
+    for marker in (
+        "node=<node>",
+        "host=<host>",
+        "uuid=<uuid>",
+        "ip=<ip>",
+        "auth=Bearer <redacted>",
+        "token=<redacted>",
+    ):
+        if marker not in text:
+            raise SystemExit(
+                "%s transcript is missing redaction marker %s"
+                % (stage_name, marker)
+            )
+private_markers = (
+    "fake-node-01",
+    "fake-host-02",
+    "123e4567-e89b-12d3-a456-426614174000",
+    "203.0.113.10",
+    "fake-bearer-secret",
+    "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+)
+for path in root.rglob("*"):
+    if not path.is_file():
+        continue
+    text = path.read_text(encoding="utf-8", errors="replace")
+    for marker in private_markers:
+        if marker in text:
+            raise SystemExit(
+                "raw identifier leaked into %s" % path.relative_to(root).as_posix()
+            )
 
 listed = {}
 for line in (root / "SHA256SUMS").read_text(encoding="utf-8").splitlines():
@@ -640,6 +795,8 @@ if listed != disk:
     raise SystemExit("SHA256SUMS does not cover the exact output file set")
 required = {
     "environment.json",
+    "transcripts/preflight.log",
+    "transcripts/k3s-gpu-smoke.log",
     "canary/fake_canary.txt",
     "collect/fake_collect.txt",
     "cluster/fake_cluster.txt",

@@ -159,12 +159,16 @@ channels. When no allocator-supplied declared view exists, the collector falls
 back to $D_c=R_c$ and $u_c=0$, so the declared-measured gap is structurally
 zero. The active entry points require a positive maximum sample age and a
 positive decision clock; they reject a disabled gate, a non-positive max age,
-and configurations that disable freshness. The atomic gate-and-lease authority
-is the admission \texttt{/admit} path or the plugin
-\texttt{/reserve}+\texttt{/activate} path, where gate, feasibility,
-effective-capacity check, and lease mutation run under one store writer lock;
-the standard kube-scheduler extender filter is advisory and does not create
-leases.
+and configurations that disable freshness. On the admission service active
+path, \texttt{/admit} atomically applies gate, feasibility, effective-capacity
+check, and lease creation under one store writer lock and requires a bound
+non-empty Pod UID. The reserve flow checks gate and feasibility when creating a
+pending lease through \texttt{/reserve} without requiring a Pod UID, records the
+real Pod UID through \texttt{/bind}, and activates through \texttt{/activate},
+which requires a bound non-empty Pod UID and revalidates gate and feasibility
+under one store writer lock. The standard kube-scheduler extender filter is
+advisory and does not create leases; the optional scheduler plugin adapter's
+handoff is not the deployed active single-node path.
 
 \paragraph{Lease model.}
 A lease carries immutable identity fields (allocation, claim, and Pod UIDs and
@@ -182,9 +186,11 @@ supplied. Supplied identity fields (lease, Pod UID, card, node, device,
 partition, claim) must match the lease, and the observation timestamp must not
 precede activation or the Pod bind clock. On the active HTTP path, callers are
 named with at least one non-observer creator and one \texttt{evidence\_observer};
-active creation and activation require a bound non-empty Pod UID, only the
-observer may submit complete terminal evidence on \texttt{/complete} or
-\texttt{/abort}, and the server records the authenticated caller as
+\texttt{/admit} and activation require a bound non-empty Pod UID, while
+\texttt{/reserve} may create a pending lease without one and \texttt{/bind}
+records the Pod UID before activation; only the observer may submit complete
+terminal evidence on \texttt{/complete} or \texttt{/abort}, and the server
+records the authenticated caller as
 \texttt{observed\_by}. Legacy compatibility paths retain reduced enforcement and
 are outside the active claim.
 
@@ -205,9 +211,11 @@ are outside the active claim.
   terminal states never transition again; capacity is returned exactly once per
   terminal release; an active lease terminalizes only after Pod-gone and
   device-release evidence, a bound pending lease also requires evidence and is
-  not timer-reclaimed, and an active lease is never timer-reclaimed. Active
-  admission and activation require a bound non-empty Pod UID, terminal evidence
-  must repeat a matching Pod UID and the lease's present identity fields, and
+  not timer-reclaimed, and an active lease is never timer-reclaimed.
+  \texttt{/admit} and activation require a bound non-empty Pod UID
+  (\texttt{/reserve} may create a pending lease and \texttt{/bind} binds the Pod
+  UID before activation), terminal evidence must repeat a matching Pod UID and
+  the lease's present identity fields, and
   terminal evidence is persisted and restored fail-closed on the active path.
 \end{itemize}
 Proof sketches for C1--C3 use small-step/inductive arguments over the
@@ -260,7 +268,7 @@ measurement. Frozen experiments in the repository are not reported as active
 evidence.
 
 \paragraph{Deterministic contract checks.}
-\texttt{hack/verify-active.sh} formats, vets, builds, and race-tests the 25
+\texttt{hack/verify-active.sh} formats, vets, builds, and race-tests the 26
 active packages in \texttt{hack/active-packages.txt}; the loopback smoke
 exercises the extender filter, the admission authority, recovery, and the
 rejection of an active completion without terminal evidence; package and
@@ -297,7 +305,8 @@ failure.
 After the V1 result exposed overcommit, a V2 amendment added page commit and a
 platform validity gate and was registered before the probes; the recorded
 probes ran the measured-shortfall cell once on each platform, and the
-claim-grade canary grid adds an untouched control cell with three repeats.
+claim-grade canary grid adds a page-touched $H=0$ control cell with three
+repeats.
 \input{\generatedresultsdir/single_node_platform_validity_statement.tex}
 \input{\generatedresultsdir/single_node_platform_validity_table.tex}
 
@@ -332,9 +341,9 @@ claim-grade canary grid adds an untouched control cell with three repeats.
   \platformValidityClaimGradePlatform{} and has not yet run; the claim-grade
   cluster phase remains unrun. A separate platform-limited WSL2 functional run
   (k3s GPU smoke plus 10 paired lease-only trials, \texttt{claim\_grade=false})
-  passed and is archived outside active results; it validates admission,
-  lease-lifecycle, and capacity-accounting plumbing only and is not
-  out-of-memory evidence or a claim-grade number. There is no multi-node, MIG,
+  passed and is archived outside active results without its raw k3s smoke logs;
+  it validates admission, lease-lifecycle, and capacity-accounting plumbing only
+  and is not out-of-memory evidence or a claim-grade number. There is no multi-node, MIG,
   HA, or same-workload upstream comparison.
   \item \textbf{Model limits.} A privileged node can forge the measured
   channel; the gate bounds safety relative to the reported $R_c$ and does not
