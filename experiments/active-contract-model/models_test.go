@@ -10,6 +10,7 @@ func TestGateModelRules(t *testing.T) {
 		MeasuredAtTick:     now,
 		DeclaredFreeMiB:    2048,
 		DeclaredFreeSlices: 2,
+		DeclaredKnown:      true,
 	}
 	cases := []struct {
 		name        string
@@ -293,5 +294,154 @@ func TestEvidenceModelRules(t *testing.T) {
 	resurrected, applied, delta := applyEvidenceAction(armEvidenceTerminalResurrect, crashed, evidenceAction{Kind: evidenceActionRestore})
 	if !applied || resurrected.Lease.Phase != evidencePhaseActive || delta[counterEvidenceTerminalResurrect] == 0 {
 		t.Fatalf("evidence resurrection mutant applied=%v phase=%v delta=%v", applied, resurrected.Lease.Phase, delta)
+	}
+}
+
+func TestGateDeclaredUnknownAndMeasurementBoundRules(t *testing.T) {
+	now := gateClockMinimum
+	bounded := gateSnapshot{
+		TrueFreeMiB: 1536, MeasuredFreeMiB: 1664, MeasuredAtTick: now,
+		DeclaredFreeMiB: 2048, DeclaredFreeSlices: 2, DeclaredKnown: true,
+	}
+	if _, applied, delta := applyGateAction(armContract, gateState{Now: now, Snapshot: bounded}, gateAction{Kind: gateActionAdmit}); !applied || len(delta) != 0 {
+		t.Fatalf("contract bounded-error admit applied=%v delta=%v, want applied without violations", applied, delta)
+	}
+	unknown := bounded
+	unknown.DeclaredFreeMiB = 0
+	unknown.DeclaredFreeSlices = 0
+	unknown.DeclaredKnown = false
+	if _, applied, _ := applyGateAction(armContract, gateState{Now: now, Snapshot: unknown}, gateAction{Kind: gateActionAdmit}); applied {
+		t.Fatal("contract admitted declared-unknown snapshot")
+	}
+	next, applied, delta := applyGateAction(armGateDeclaredFallback, gateState{Now: now, Snapshot: unknown}, gateAction{Kind: gateActionAdmit})
+	if !applied || !next.Admitted || delta[counterGateDeclaredUnavailable] == 0 {
+		t.Fatalf("declared fallback arm applied=%v delta=%v, want declared_unavailable", applied, delta)
+	}
+	if _, applied, delta := applyGateAction(armGateDeclaredFallback, gateState{Now: now, Snapshot: bounded}, gateAction{Kind: gateActionAdmit}); !applied || len(delta) != 0 {
+		t.Fatalf("declared fallback arm rejected known bounded snapshot: applied=%v delta=%v", applied, delta)
+	}
+}
+
+func closedLoopTestActiveState(t *testing.T, now int8) closedLoopState {
+	t.Helper()
+	state := closedLoopInitialState()
+	steps := []closedLoopAction{
+		{Kind: closedLoopActionReserve},
+		{Kind: closedLoopActionBind},
+		{Kind: closedLoopActionActivate},
+	}
+	for _, action := range steps {
+		var applied bool
+		state, applied, _ = applyClosedLoopAction(armContract, state, action)
+		if !applied {
+			t.Fatalf("setup action %+v not applied", action)
+		}
+	}
+	for state.Now < now {
+		var applied bool
+		state, applied, _ = applyClosedLoopAction(armContract, state, closedLoopAction{Kind: closedLoopActionAdvanceClock})
+		if !applied {
+			t.Fatal("setup advance clock not applied")
+		}
+	}
+	return state
+}
+
+func TestClosedLoopModelRules(t *testing.T) {
+	active := closedLoopTestActiveState(t, closedLoopClockMaximum)
+	active, applied, _ := applyClosedLoopAction(armContract, active, closedLoopAction{Kind: closedLoopActionAnnotate})
+	if !applied {
+		t.Fatal("annotate not applied")
+	}
+	observerState, applied, _ := applyClosedLoopAction(armContract, active, closedLoopAction{Kind: closedLoopActionObserverDiscover})
+	if !applied || !observerState.ObserverTracked {
+		t.Fatalf("observer discover applied=%v tracked=%v", applied, observerState.ObserverTracked)
+	}
+	gone, applied, _ := applyClosedLoopAction(armContract, observerState, closedLoopAction{Kind: closedLoopActionObservePodGone})
+	if !applied {
+		t.Fatal("observe pod gone not applied")
+	}
+	released, applied, _ := applyClosedLoopAction(armContract, gone, closedLoopAction{Kind: closedLoopActionObserveDeviceRelease})
+	if !applied {
+		t.Fatal("observe device release not applied")
+	}
+	if _, applied, _ := applyClosedLoopAction(armContract, released, closedLoopAction{Kind: closedLoopActionAdvanceClock}); applied {
+		t.Fatal("clock advanced after maximum tick")
+	}
+
+	missingOrdered := closedLoopAction{Kind: closedLoopActionSubmitEvidence, EvidenceMode: closedLoopEvidenceMissingOrdered}
+	if _, applied, _ := applyClosedLoopAction(armContract, released, missingOrdered); applied {
+		t.Fatal("contract accepted evidence without ordered timestamps")
+	}
+	ordered := closedLoopAction{Kind: closedLoopActionSubmitEvidence, EvidenceMode: closedLoopEvidenceOrdered}
+	terminal, applied, delta := applyClosedLoopAction(armContract, released, ordered)
+	if !applied || terminal.Phase != closedLoopPhaseReleased || len(delta) != 0 {
+		t.Fatalf("contract ordered evidence applied=%v phase=%v delta=%v", applied, terminal.Phase, delta)
+	}
+
+	stale := closedLoopTestActiveState(t, 1)
+	stale, _, _ = applyClosedLoopAction(armContract, stale, closedLoopAction{Kind: closedLoopActionObserverDiscover})
+	stale, _, _ = applyClosedLoopAction(armContract, stale, closedLoopAction{Kind: closedLoopActionObservePodGone})
+	stale, _, _ = applyClosedLoopAction(armContract, stale, closedLoopAction{Kind: closedLoopActionObserveDeviceRelease})
+	stale, _, _ = applyClosedLoopAction(armContract, stale, closedLoopAction{Kind: closedLoopActionAdvanceClock})
+	stale, _, _ = applyClosedLoopAction(armContract, stale, closedLoopAction{Kind: closedLoopActionAdvanceClock})
+	if _, applied, _ := applyClosedLoopAction(armContract, stale, ordered); applied {
+		t.Fatal("contract accepted stale evidence")
+	}
+	if _, applied, delta := applyClosedLoopAction(armClosedLoopEvidenceFreshness, stale, ordered); !applied || delta[counterClosedLoopEvidenceFreshness] == 0 {
+		t.Fatalf("freshness mutant applied=%v delta=%v", applied, delta)
+	}
+	if _, applied, delta := applyClosedLoopAction(armClosedLoopEvidenceOrdering, released, missingOrdered); !applied || delta[counterClosedLoopEvidenceOrdering] == 0 {
+		t.Fatalf("ordering mutant applied=%v delta=%v", applied, delta)
+	}
+
+	annotationLost := active
+	annotationLost, _, _ = applyClosedLoopAction(armContract, annotationLost, closedLoopAction{Kind: closedLoopActionLoseAnnotation})
+	annotationLost, _, _ = applyClosedLoopAction(armContract, annotationLost, closedLoopAction{Kind: closedLoopActionObserverRestart})
+	annotationLost, _, _ = applyClosedLoopAction(armContract, annotationLost, closedLoopAction{Kind: closedLoopActionObservePodGone})
+	if discovered, applied, delta := applyClosedLoopAction(armContract, annotationLost, closedLoopAction{Kind: closedLoopActionObserverDiscover}); !applied || !discovered.ObserverTracked || len(delta) != 0 {
+		t.Fatalf("contract annotation-loss discovery applied=%v tracked=%v delta=%v", applied, discovered.ObserverTracked, delta)
+	}
+	if _, applied, delta := applyClosedLoopAction(armClosedLoopObserverAnnotationsOnly, annotationLost, closedLoopAction{Kind: closedLoopActionObserverDiscover}); !applied || delta[counterClosedLoopObserverAnnotationLoss] == 0 {
+		t.Fatalf("annotations-only mutant applied=%v delta=%v", applied, delta)
+	}
+
+	conflicting := released
+	conflicting, _, _ = applyClosedLoopAction(armContract, conflicting, closedLoopAction{Kind: closedLoopActionConflictAnnotation})
+	if _, applied, _ := applyClosedLoopAction(armContract, conflicting, ordered); applied {
+		t.Fatal("contract accepted evidence with conflicting annotation")
+	}
+	if _, applied, delta := applyClosedLoopAction(armClosedLoopAnnotationConflict, conflicting, ordered); !applied || delta[counterClosedLoopAnnotationConflict] == 0 {
+		t.Fatalf("annotation conflict mutant applied=%v delta=%v", applied, delta)
+	}
+
+	empty := closedLoopInitialState()
+	strictFilter := closedLoopAction{Kind: closedLoopActionSchedulerFilter, UseLegacyPath: false}
+	legacyFilter := closedLoopAction{Kind: closedLoopActionSchedulerFilter, UseLegacyPath: true}
+	if _, applied, _ := applyClosedLoopAction(armContract, empty, strictFilter); applied {
+		t.Fatal("contract strict filter admitted pod without live lease")
+	}
+	if _, applied, delta := applyClosedLoopAction(armClosedLoopStrictPathBypass, empty, legacyFilter); !applied || delta[counterClosedLoopStrictPathBypass] == 0 {
+		t.Fatalf("strict path bypass mutant applied=%v delta=%v", applied, delta)
+	}
+	if _, applied, _ := applyClosedLoopAction(armContract, empty, closedLoopAction{Kind: closedLoopActionSchedulerPreempt}); applied {
+		t.Fatal("contract allowed strict preemption")
+	}
+	if _, applied, delta := applyClosedLoopAction(armClosedLoopPreemptBypass, empty, closedLoopAction{Kind: closedLoopActionSchedulerPreempt}); !applied || delta[counterClosedLoopPreemptBypass] == 0 {
+		t.Fatalf("preempt bypass mutant applied=%v delta=%v", applied, delta)
+	}
+
+	if _, applied, _ := applyClosedLoopAction(armContract, active, closedLoopAction{Kind: closedLoopActionReturnCapacity}); applied {
+		t.Fatal("contract returned capacity for a live lease")
+	}
+	if _, applied, delta := applyClosedLoopAction(armClosedLoopCapacityEarlyReturn, active, closedLoopAction{Kind: closedLoopActionReturnCapacity}); !applied || delta[counterClosedLoopCapacityEarlyReturn] == 0 {
+		t.Fatalf("early return mutant applied=%v delta=%v", applied, delta)
+	}
+	returned, applied, _ := applyClosedLoopAction(armContract, terminal, closedLoopAction{Kind: closedLoopActionReturnCapacity})
+	if !applied || !returned.CapacityReturned {
+		t.Fatalf("contract return capacity applied=%v returned=%v", applied, returned.CapacityReturned)
+	}
+	if _, applied, delta := applyClosedLoopAction(armClosedLoopCapacityDoubleReturn, returned, closedLoopAction{Kind: closedLoopActionReturnCapacity}); !applied || delta[counterClosedLoopCapacityDoubleReturn] == 0 {
+		t.Fatalf("double return mutant applied=%v delta=%v", applied, delta)
 	}
 }
