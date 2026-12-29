@@ -22,6 +22,25 @@ at [runbook.md](runbook.md). The chart's ServiceMonitor sets the job label from
 `app.kubernetes.io/component`, so extender and admission modes select distinct
 job names and do not share rule expressions.
 
+## Rule unit tests
+
+`deploy/prometheus/tests/rules_test.yaml` uses Prometheus rule unit tests to
+cover firing and non-firing-threshold, `for`-duration boundary, absent target,
+stale telemetry, error-rate, and recording-rule conditions. Run the checks and
+unit tests locally with:
+
+```bash
+cd deploy/prometheus/tests && promtool test rules rules_test.yaml
+bash hack/verify-observability.sh
+```
+
+`hack/verify-observability.sh` runs both `promtool check rules` and
+`promtool test rules`, using a local `promtool` or the pinned Prometheus
+container when Docker is available. Required CI runs the script in the
+`build and test` job, so a rule or unit-test regression blocks `ci gate`.
+The synthetic core alerts cannot be fired by the reference exporter; the unit
+tests exercise their expressions with synthetic series.
+
 ## Local delivery test
 
 ```bash
@@ -34,6 +53,11 @@ docker compose -f deploy/observability/docker-compose.yaml logs alert-sink
 
 The sink logs `alert received: DemoAlert (firing)`. Stop the stack with
 `docker compose -f deploy/observability/docker-compose.yaml down`.
+
+`hack/observability-smoke.sh` also tests the real alert path: it stops the
+extender container, waits for `ExtenderDown` to fire in Prometheus, and checks
+that Alertmanager delivers `alert received: ExtenderDown (firing)` to
+`alert-sink`.
 
 ## Receivers
 
@@ -57,7 +81,8 @@ payload and signs the request. Do not commit the webhook URL or secret.
 
 ## Boundaries
 
-- The reference exporter is synthetic; the core alerts are not a self-test.
+- The reference exporter is synthetic; the core alerts are exercised by
+  promtool unit tests with synthetic series, not a live self-test.
 - The sink is a demo helper, not a durable notification service.
 - Alertmanager clustering, silences, and long-term storage are deployment
   concerns and are not shipped here.

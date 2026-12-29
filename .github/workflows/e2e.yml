@@ -3,8 +3,11 @@ name: e2e
 # The e2e smoke is optional and is not part of the required ci gate. Path
 # filters mean GitHub shows no run at all when no matching file changed; a
 # label event only re-evaluates the same filters. Add the `e2e` label and push
-# a matching path, or dispatch the workflow manually, to force a run.
+# a matching path, dispatch the workflow manually, or wait for the weekly
+# schedule to force a run.
 on:
+  schedule:
+    - cron: "23 4 * * 3"
   push:
     branches: [main]
     paths:
