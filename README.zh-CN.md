@@ -59,7 +59,7 @@ Pod 等待。占用释放后，同一个 Pod 被接纳。闭环的其余部分�
 `evidence_observer` 凭据的 observer；ADR 0028 增加有序终态证据、observer 恢复、统一严格路径
 与 gate-controller 前置条件。确定性合成功能实验见
 [experiments/active-loop](experiments/active-loop/README.md)，kind 功能冒烟见
-[test/e2e/active-loop/README.md](test/e2e/active-loop/README.md)，二者都不是 OOM 或
+`test/e2e/active-loop/README.md`，二者都不是 OOM 或
 claim-grade 证据。原生 Linux 闭环部署阶段预注册在
 [experiments/single-node/README.md](experiments/single-node/README.md)，但由 owner 门控且尚未运行。
 单写者 `serve` 准入服务持久化 journal 租约，并且只在 Pod 消失加设备释放证据齐备后

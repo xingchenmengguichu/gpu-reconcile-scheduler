@@ -71,7 +71,7 @@ strict paths, and gate-controller preconditions. A deterministic synthetic
 functional experiment is in
 [experiments/active-loop](experiments/active-loop/README.md), and a kind
 functional smoke is in
-[test/e2e/active-loop/README.md](test/e2e/active-loop/README.md); neither is
+`test/e2e/active-loop/README.md`; neither is
 OOM or claim-grade evidence. The native closed-loop deployment phase is
 pre-registered in
 [experiments/single-node/README.md](experiments/single-node/README.md) but is
