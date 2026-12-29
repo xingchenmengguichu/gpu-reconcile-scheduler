@@ -115,6 +115,20 @@ set. The kind fixtures use `kindest/node:v1.35.8` and kube-scheduler v1.35.8,
 matching the adapter's Kubernetes 1.35 line; the compiled adapter is covered in
 CI, while real kube-scheduler cluster conformance remains open.
 
+## Closed-loop boundary
+
+The adapter's Reserve, PreBind, and Bind sequence is the optional
+scheduler-integrated handoff: Reserve creates a pending lease through the
+configured lease authority, PreBind activates it, and Bind invokes the injected
+callback after activation. The standard HTTP extender applies the measured gate
+only and never creates a lease; lease ownership belongs to the admission
+service or to the adapter's configured remote or direct authority. This module
+is a framework plugin library, not a shipped custom scheduler binary, and this
+handoff is not part of the default single-node deployment path. The code-level
+composition test covering Filter, Reserve, PreBind, Bind, observer-only
+completion evidence, returned capacity, and stale-telemetry rejection is
+`TestActiveRemoteAdapterClosedLoopLifecycle` in `active_loop_test.go`.
+
 ## Local Eviction smoke harness
 
 ```bash

@@ -191,3 +191,31 @@ Rendering refuses to produce outputs when `platform_class` is not
 missing, any pre-registered criterion fails, or platform validity and actual
 failure evidence are absent. Renderer tests use synthetic temporary fixtures
 and run with the Python standard library.
+
+## Platform-limited WSL2 functional run (2026-12-29)
+
+A separate WSL2 functional run exercised the updated k3s smoke and the
+lease-only path using the shipped active admission service with named owner and
+observer callers, a real Pod UID bound before activation, and observer terminal
+evidence. It is archived under
+`platform-limited/wsl2-20261229/` with `manifest.json` and `SHA256SUMS`; see
+[`platform-limited/README.md`](platform-limited/README.md) for the full record.
+The run records `platform_class: "wsl2"`, `claim_grade: false`,
+`evidence_scope: "platform-limited-wsl2"`, `oom_prevention_claimed: false`,
+`active_results_allowed: false`, and `paper_evidence_allowed: false`.
+
+| Check | Observed |
+|---|---|
+| k3s GPU smoke | passed: four time-sliced GPU Pods, collector push, extender decisions (1 admit, 6 `measured_shortfall` rejects), admission lease active then released via named observer |
+| Lease-only timer arm | 5/5 premature reuse and premature release |
+| Lease-only evidence-gated arm | 0/5 premature reuse, 0/5 premature release, missing/partial evidence blocked 5/5, capacity returned uniquely 5/5 |
+| Evidence release ordering | 5/5 evidence trials release only after PodGone and DeviceReleased |
+| Probe validity | 10/10 trials held the device at probe time |
+
+This run validates functional plumbing, admission authorization, lease
+lifecycle, and capacity accounting only. WSL2 still uses WDDM and overcommits
+GPU memory; the 2026-12-28 WSL2 touch probe remains a negative platform-validity
+result (measured free 2876 MiB, committed 6144 MiB, no actual failure). The
+platform-limited run does not demonstrate out-of-memory prevention, does not
+enter active `results/` or `manifest_pins`, and does not supply active paper
+numbers. The claim-grade native Linux collect/cluster run remains unrun.

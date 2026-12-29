@@ -8,6 +8,8 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
 
 import harness
 import single_node as protocol
@@ -789,6 +791,162 @@ class StrictLeaseHelperTests(unittest.TestCase):
             server.shutdown()
             server.server_close()
             thread.join(timeout=5)
+
+
+class LeaseOnlyPathTests(unittest.TestCase):
+    def test_lease_parser_accepts_options_and_preserves_cluster(self) -> None:
+        parser = harness.build_parser()
+        lease = parser.parse_args(
+            [
+                "lease",
+                "--output-dir",
+                "platform-limited/run",
+                "--node",
+                "node-a",
+                "--namespace",
+                "namespace-a",
+                "--kubeconfig",
+                "kubeconfig-a",
+                "--keep-resources",
+                "--require-native-linux",
+                "--skip-image-build",
+            ]
+        )
+        self.assertEqual(lease.command, "lease")
+        self.assertEqual(lease.output_dir, "platform-limited/run")
+        self.assertEqual(lease.node, "node-a")
+        self.assertEqual(lease.namespace, "namespace-a")
+        self.assertEqual(lease.kubeconfig, "kubeconfig-a")
+        self.assertTrue(lease.keep_resources)
+        self.assertTrue(lease.require_native_linux)
+        self.assertTrue(lease.skip_image_build)
+        cluster = parser.parse_args(
+            [
+                "cluster",
+                "--output-dir",
+                "results/cluster-run",
+                "--require-actual-failure",
+            ]
+        )
+        self.assertEqual(cluster.command, "cluster")
+        self.assertEqual(cluster.output_dir, "results/cluster-run")
+        self.assertTrue(cluster.require_actual_failure)
+        self.assertFalse(cluster.require_native_linux)
+
+    def test_lease_evidence_policy_marks_claim_grade_and_scope(self) -> None:
+        wsl2 = protocol.lease_evidence_policy("wsl2")
+        self.assertEqual(
+            wsl2,
+            {
+                "mode": "lease-only",
+                "claim_grade": False,
+                "evidence_scope": "platform-limited-wsl2",
+            },
+        )
+        windows = protocol.lease_evidence_policy("windows-wddm")
+        self.assertEqual(windows["mode"], "lease-only")
+        self.assertFalse(windows["claim_grade"])
+        self.assertEqual(windows["evidence_scope"], "platform-limited-windows-wddm")
+        other = protocol.lease_evidence_policy("other")
+        self.assertFalse(other["claim_grade"])
+        self.assertEqual(other["evidence_scope"], "platform-limited-other")
+        native = protocol.lease_evidence_policy("native-linux")
+        self.assertEqual(
+            native,
+            {
+                "mode": "lease-only",
+                "claim_grade": True,
+                "evidence_scope": "native-linux",
+            },
+        )
+
+    def test_lease_only_metadata_contains_scope_fields_without_cluster(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            args = SimpleNamespace(
+                namespace="",
+                output_dir=str(Path(directory) / "lease-output"),
+                extender_image="localhost/extender:test",
+                baseline_image="localhost/baseline:test",
+                probe_image="localhost/probe:test",
+                scheduler_image="localhost/scheduler:test",
+                binary="",
+                kubeconfig="",
+            )
+            runner = harness.ClusterRunner(args, lease_only=True)
+            try:
+                metadata = runner.metadata
+                self.assertEqual(
+                    metadata["schema"], "single-node-lease-only-metadata/v1"
+                )
+                self.assertEqual(metadata["kind"], "lease-only")
+                self.assertEqual(metadata["mode"], "lease-only")
+                self.assertEqual(metadata["status"], "running")
+                self.assertEqual(set(metadata["grids"].keys()), {"lease"})
+                self.assertEqual(
+                    set(metadata["provenance"].keys()),
+                    {"git_commit", "tracked_tree", "scripts"},
+                )
+                policy = protocol.lease_evidence_policy(metadata["platform_class"])
+                self.assertEqual(metadata["claim_grade"], policy["claim_grade"])
+                self.assertEqual(metadata["evidence_scope"], policy["evidence_scope"])
+            finally:
+                runner.close(keep=True)
+
+    def test_lease_preflight_require_native_linux_rejects_wsl2(self) -> None:
+        runner = object.__new__(harness.ClusterRunner)
+        runner.args = SimpleNamespace(require_native_linux=True)
+        with mock.patch.object(harness.sys, "platform", "linux"), mock.patch.object(
+            harness,
+            "platform_details",
+            return_value={
+                "platform_class": "wsl2",
+                "kernel_release": "5.15.153.1-microsoft-standard-WSL2",
+            },
+        ):
+            with self.assertRaisesRegex(harness.HarnessError, "--require-native-linux"):
+                runner.preflight()
+
+    def test_lease_only_run_skips_cluster_gate(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            runner = object.__new__(harness.ClusterRunner)
+            runner.args = SimpleNamespace(keep_resources=True)
+            runner.output_dir = Path(directory)
+            runner.metadata = {
+                "schema": "single-node-lease-only-metadata/v1",
+                "kind": "lease-only",
+                "mode": "lease-only",
+                "status": "running",
+            }
+            calls = []
+
+            def run_lease() -> dict:
+                calls.append("run_lease")
+                return {"criteria": [{"name": "criterion", "holds": True}]}
+
+            def fail_gate() -> dict:
+                calls.append("run_cluster_gate")
+                raise AssertionError("cluster gate must not run in lease-only mode")
+
+            runner.preflight = lambda: calls.append("preflight")
+            runner.setup_cluster = lambda: calls.append("setup_cluster")
+            runner.run_lease = run_lease
+            runner.run_cluster_gate = fail_gate
+            runner.close = lambda keep: calls.append("close:%s" % keep)
+            result = runner.run_lease_only()
+            self.assertEqual(
+                calls,
+                ["preflight", "setup_cluster", "run_lease", "close:True"],
+            )
+            self.assertTrue(result["all_holds"])
+            self.assertEqual(runner.metadata["status"], "complete")
+            self.assertTrue((runner.output_dir / "metadata.json").is_file())
+            self.assertFalse(
+                (runner.output_dir / "cluster_gate_trials.csv").exists()
+            )
+            self.assertFalse(
+                (runner.output_dir / "cluster_gate_summary.json").exists()
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

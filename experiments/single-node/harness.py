@@ -6,6 +6,7 @@ Subcommands:
   collect      run the real GPU hidden-occupancy and CUDA allocation phase
   summarize    recompute the collect summary from raw_measurements.csv
   cluster      run the single-node k3s gate and lease phases
+  lease        run only the 10 paired lease trials (platform-limited WSL2 check)
   cuda-holder  internal hidden CUDA allocation helper
   cuda-request internal CUDA allocation probe
 
@@ -1065,9 +1066,30 @@ def command_summarize(args: argparse.Namespace) -> int:
     return 0 if all_holds and summary["validity"]["failure_probe_oom_observed"] else 3
 
 
+def build_lease_grid_metadata() -> Dict[str, Any]:
+    """Return the pre-registered lease grid metadata for cluster and lease runs."""
+    return {
+        "request_mib": protocol.LEASE_REQUEST_MIB,
+        "repeats": protocol.LEASE_REPEATS,
+        "seed": protocol.LEASE_SEED,
+        "idle_after_ms": protocol.LEASE_IDLE_AFTER_MS,
+        "poll_interval": protocol.LEASE_POLL_INTERVAL,
+        "release_delay_seconds": protocol.LEASE_RELEASE_DELAY_SECONDS,
+        "probe_offset_ms": protocol.LEASE_PROBE_OFFSET_MS,
+        "termination_grace_seconds": protocol.LEASE_TERMINATION_GRACE_SECONDS,
+        "margin_mib": protocol.LEASE_MARGIN_MIB,
+        "max_age": protocol.LEASE_MAX_AGE,
+        "scheduling_gate": protocol.LEASE_SCHEDULING_GATE,
+        "evidence_callers": [OWNER_CALLER_NAME, OBSERVER_CALLER_NAME],
+        "timer_auth": "none",
+        "timer_baseline": "experiments/single-node/timer-baseline",
+    }
+
+
 class ClusterRunner:
-    def __init__(self, args: argparse.Namespace) -> None:
+    def __init__(self, args: argparse.Namespace, *, lease_only: bool = False) -> None:
         self.args = args
+        self.lease_only = lease_only
         self.root = Path(__file__).resolve().parents[2]
         self.suffix = str(os.getpid())
         namespace = args.namespace or ("gpu-reconcile-single-node-%s" % self.suffix)
@@ -1084,6 +1106,7 @@ class ClusterRunner:
         self.baseline_image = args.baseline_image
         self.probe_image = args.probe_image
         self.scheduler_image = args.scheduler_image
+        self.kubeconfig = getattr(args, "kubeconfig", "")
         self.admin_token = secrets.token_hex(16)
         self.owner_token = secrets.token_hex(32)
         self.observer_token = secrets.token_hex(32)
@@ -1091,50 +1114,62 @@ class ClusterRunner:
             self.observer_token = secrets.token_hex(32)
         self.binary = Path(args.binary) if args.binary else None
         self.all_rows: Dict[str, List[Dict[str, Any]]] = {"cluster_gate": [], "lease": []}
-        self.metadata: Dict[str, Any] = {
-            "schema": "single-node-cluster-metadata/v1",
-            "kind": "cluster",
-            "protocol": "v2-touch",
-            "started_at": timeless_now(),
-            "namespace_suffix": self.suffix,
-            "output_dir": str(self.output_dir),
-            "python": platform.python_version(),
-            "platform": sys.platform,
-            "platform_class": platform_details()["platform_class"],
-            "kernel_release": platform.release(),
-            "machine": platform.machine(),
-            "grids": {
-                "cluster_gate": {
-                    "hidden_mib": list(protocol.CLUSTER_HIDDEN_MIB),
-                    "request_mib": list(protocol.CLUSTER_REQUEST_MIB),
-                    "repeats": protocol.CLUSTER_REPEATS,
-                    "seed": protocol.CLUSTER_SEED,
-                    "gate_margin_mib": protocol.CLUSTER_GATE_MARGIN_MIB,
-                    "gate_max_age": protocol.CLUSTER_GATE_MAX_AGE,
-                    "require_actual_failure": bool(getattr(args, "require_actual_failure", False)),
+        if lease_only:
+            details = platform_details()
+            policy = protocol.lease_evidence_policy(details["platform_class"])
+            self.metadata: Dict[str, Any] = {
+                "schema": "single-node-lease-only-metadata/v1",
+                "kind": "lease-only",
+                "mode": policy["mode"],
+                "claim_grade": policy["claim_grade"],
+                "evidence_scope": policy["evidence_scope"],
+                "protocol": "v2-touch",
+                "started_at": timeless_now(),
+                "namespace_suffix": self.suffix,
+                "output_dir": str(self.output_dir),
+                "python": platform.python_version(),
+                "platform": sys.platform,
+                "platform_class": details["platform_class"],
+                "kernel_release": details["kernel_release"],
+                "machine": platform.machine(),
+                "grids": {"lease": build_lease_grid_metadata()},
+                "provenance": build_provenance(),
+                "status": "running",
+            }
+        else:
+            self.metadata = {
+                "schema": "single-node-cluster-metadata/v1",
+                "kind": "cluster",
+                "protocol": "v2-touch",
+                "started_at": timeless_now(),
+                "namespace_suffix": self.suffix,
+                "output_dir": str(self.output_dir),
+                "python": platform.python_version(),
+                "platform": sys.platform,
+                "platform_class": platform_details()["platform_class"],
+                "kernel_release": platform.release(),
+                "machine": platform.machine(),
+                "grids": {
+                    "cluster_gate": {
+                        "hidden_mib": list(protocol.CLUSTER_HIDDEN_MIB),
+                        "request_mib": list(protocol.CLUSTER_REQUEST_MIB),
+                        "repeats": protocol.CLUSTER_REPEATS,
+                        "seed": protocol.CLUSTER_SEED,
+                        "gate_margin_mib": protocol.CLUSTER_GATE_MARGIN_MIB,
+                        "gate_max_age": protocol.CLUSTER_GATE_MAX_AGE,
+                        "require_actual_failure": bool(getattr(args, "require_actual_failure", False)),
+                    },
+                    "lease": build_lease_grid_metadata(),
                 },
-                "lease": {
-                    "request_mib": protocol.LEASE_REQUEST_MIB,
-                    "repeats": protocol.LEASE_REPEATS,
-                    "seed": protocol.LEASE_SEED,
-                    "idle_after_ms": protocol.LEASE_IDLE_AFTER_MS,
-                    "poll_interval": protocol.LEASE_POLL_INTERVAL,
-                    "release_delay_seconds": protocol.LEASE_RELEASE_DELAY_SECONDS,
-                    "probe_offset_ms": protocol.LEASE_PROBE_OFFSET_MS,
-                    "termination_grace_seconds": protocol.LEASE_TERMINATION_GRACE_SECONDS,
-                    "margin_mib": protocol.LEASE_MARGIN_MIB,
-                    "max_age": protocol.LEASE_MAX_AGE,
-                    "scheduling_gate": protocol.LEASE_SCHEDULING_GATE,
-                    "evidence_callers": [OWNER_CALLER_NAME, OBSERVER_CALLER_NAME],
-                    "timer_auth": "none",
-                    "timer_baseline": "experiments/single-node/timer-baseline",
-                },
-            },
-            "provenance": build_provenance(),
-            "status": "running",
-        }
+                "provenance": build_provenance(),
+                "status": "running",
+            }
 
     def run(self, command: Sequence[str], **kwargs) -> subprocess.CompletedProcess:
+        if self.kubeconfig and command and command[0] == "kubectl":
+            env = dict(kwargs.get("env") or os.environ)
+            env["KUBECONFIG"] = self.kubeconfig
+            kwargs["env"] = env
         return run_command(command, **kwargs)
 
     def kubectl(self, args: Sequence[str], **kwargs) -> subprocess.CompletedProcess:
@@ -1550,11 +1585,15 @@ spec:
 
     def _start_port_forward(self, service: str, remote_port: int) -> int:
         local_port = _free_port()
+        env = os.environ.copy()
+        if self.kubeconfig:
+            env["KUBECONFIG"] = self.kubeconfig
         process = subprocess.Popen(
             ["kubectl", "-n", self.namespace, "port-forward", "service/%s" % service,
              "%d:%d" % (local_port, remote_port)],
             stdout=subprocess.DEVNULL,
             stderr=subprocess.DEVNULL,
+            env=env,
         )
         self.pf_processes.append(process)
         deadline = time.monotonic() + 30
@@ -2643,6 +2682,25 @@ spec:
         finally:
             self.close(self.args.keep_resources)
 
+    def run_lease_only(self) -> Dict[str, Any]:
+        try:
+            self.preflight()
+            self.setup_cluster()
+            lease_summary = self.run_lease()
+            self.metadata["status"] = "complete"
+            self.metadata["finished_at"] = timeless_now()
+            write_json_file(self.output_dir / "metadata.json", self.metadata)
+            all_holds = all(item["holds"] for item in lease_summary["criteria"])
+            return {"summary": lease_summary, "all_holds": all_holds}
+        except Exception as error:
+            self.metadata["status"] = "error"
+            self.metadata["error"] = str(error)[:400]
+            self.metadata["finished_at"] = timeless_now()
+            write_json_file(self.output_dir / "metadata.json", self.metadata)
+            raise
+        finally:
+            self.close(self.args.keep_resources)
+
 
 def _tool_exists(name: str) -> bool:
     import shutil
@@ -2687,6 +2745,24 @@ def command_cluster(args: argparse.Namespace) -> int:
         result["actual_failure"],
         require_actual_failure,
     )
+
+
+def command_lease(args: argparse.Namespace) -> int:
+    runner = ClusterRunner(args, lease_only=True)
+    result = runner.run_lease_only()
+    metadata = runner.metadata
+    print(
+        "lease: wrote %s; criteria %s; mode=%s claim_grade=%s evidence_scope=%s"
+        % (
+            runner.output_dir,
+            "hold" if result["all_holds"] else "failed",
+            metadata.get("mode", ""),
+            metadata.get("claim_grade", ""),
+            metadata.get("evidence_scope", ""),
+        ),
+        file=sys.stderr,
+    )
+    return 0 if result["all_holds"] else 3
 
 
 def command_plan(_args: argparse.Namespace) -> int:
@@ -2738,6 +2814,31 @@ def command_plan(_args: argparse.Namespace) -> int:
     return 0
 
 
+def _add_cluster_arguments(parser: argparse.ArgumentParser, default_output_dir: str) -> None:
+    parser.add_argument("--output-dir", default=default_output_dir)
+    parser.add_argument("--namespace", default=os.environ.get("NAMESPACE", ""))
+    parser.add_argument("--node", default=os.environ.get("NODE_NAME", ""))
+    parser.add_argument("--kubeconfig", default=os.environ.get("KUBECONFIG", ""))
+    parser.add_argument("--extender-image", default=os.environ.get("EXTENDER_IMAGE", "localhost/gpu-reconcile-scheduler:single-node"))
+    parser.add_argument("--baseline-image", default=os.environ.get("BASELINE_IMAGE", "localhost/gpu-reconcile-timer-baseline:single-node"))
+    parser.add_argument("--probe-image", default=os.environ.get("PROBE_IMAGE", "localhost/gpu-reconcile-probe:single-node"))
+    parser.add_argument(
+        "--scheduler-image",
+        default=os.environ.get(
+            "SCHEDULER_IMAGE",
+            "registry.aliyuncs.com/google_containers/kube-scheduler:v1.35.8@sha256:773b2b5775a7f13c6dd9b681ba798d8918e2bd6489b0d69f4c0a74f04bf451dc",
+        ),
+    )
+    parser.add_argument("--binary", default=os.environ.get("GPU_RECONCILE_BIN", ""))
+    parser.add_argument("--skip-image-build", action="store_true", default=os.environ.get("SKIP_IMAGE_BUILD", "0") == "1")
+    parser.add_argument("--keep-resources", action="store_true", default=os.environ.get("KEEP_RESOURCES", "0") == "1")
+    parser.add_argument(
+        "--require-native-linux",
+        action="store_true",
+        help="reject WSL2 hosts before running",
+    )
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     subparsers = parser.add_subparsers(dest="command", required=True)
@@ -2771,31 +2872,23 @@ def build_parser() -> argparse.ArgumentParser:
     summarize.add_argument("--margins", type=_parse_int_list, default=None)
 
     cluster = subparsers.add_parser("cluster", help="run the single-node k3s gate and lease phases")
-    cluster.add_argument("--output-dir", default=str(Path(__file__).resolve().parent / "results" / "cluster"))
-    cluster.add_argument("--namespace", default=os.environ.get("NAMESPACE", ""))
-    cluster.add_argument("--node", default=os.environ.get("NODE_NAME", ""))
-    cluster.add_argument("--extender-image", default=os.environ.get("EXTENDER_IMAGE", "localhost/gpu-reconcile-scheduler:single-node"))
-    cluster.add_argument("--baseline-image", default=os.environ.get("BASELINE_IMAGE", "localhost/gpu-reconcile-timer-baseline:single-node"))
-    cluster.add_argument("--probe-image", default=os.environ.get("PROBE_IMAGE", "localhost/gpu-reconcile-probe:single-node"))
-    cluster.add_argument(
-        "--scheduler-image",
-        default=os.environ.get(
-            "SCHEDULER_IMAGE",
-            "registry.aliyuncs.com/google_containers/kube-scheduler:v1.35.8@sha256:773b2b5775a7f13c6dd9b681ba798d8918e2bd6489b0d69f4c0a74f04bf451dc",
-        ),
+    _add_cluster_arguments(
+        cluster,
+        str(Path(__file__).resolve().parent / "results" / "cluster"),
     )
-    cluster.add_argument("--binary", default=os.environ.get("GPU_RECONCILE_BIN", ""))
-    cluster.add_argument("--skip-image-build", action="store_true", default=os.environ.get("SKIP_IMAGE_BUILD", "0") == "1")
-    cluster.add_argument("--keep-resources", action="store_true", default=os.environ.get("KEEP_RESOURCES", "0") == "1")
     cluster.add_argument(
         "--require-actual-failure",
         action="store_true",
         help="treat zero declared-only out-of-memory startup failures at measured shortfall as platform invalidity",
     )
-    cluster.add_argument(
-        "--require-native-linux",
-        action="store_true",
-        help="reject WSL2 hosts before running",
+
+    lease = subparsers.add_parser(
+        "lease",
+        help="run only the 10 paired lease trials (platform-limited WSL2 check)",
+    )
+    _add_cluster_arguments(
+        lease,
+        str(Path(__file__).resolve().parent / "platform-limited" / "lease-only"),
     )
 
     holder = subparsers.add_parser("cuda-holder", help=argparse.SUPPRESS)
@@ -2823,6 +2916,8 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             return command_summarize(args)
         if args.command == "cluster":
             return command_cluster(args)
+        if args.command == "lease":
+            return command_lease(args)
         if args.command == "cuda-holder":
             return command_cuda_holder(args)
         if args.command == "cuda-request":

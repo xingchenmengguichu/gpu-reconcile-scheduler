@@ -1,0 +1,57 @@
+{
+  "claim_grade": false,
+  "evidence_scope": "platform-limited-wsl2",
+  "finished_at": "2026-12-29T09:00:31.578898Z",
+  "gpu": {
+    "baseline_free_mib": 6117,
+    "baseline_used_mib": 1841,
+    "driver_version": "566.24",
+    "name": "NVIDIA GeForce RTX 4060 Laptop GPU",
+    "total_mib": 8188
+  },
+  "grids": {
+    "lease": {
+      "evidence_callers": [
+        "owner",
+        "observer"
+      ],
+      "idle_after_ms": 3000,
+      "margin_mib": 512,
+      "max_age": "10m",
+      "poll_interval": "1s",
+      "probe_offset_ms": 5000,
+      "release_delay_seconds": 10,
+      "repeats": 5,
+      "request_mib": 4096,
+      "scheduling_gate": "gpu-reconcile/lease-bound",
+      "seed": 20261230,
+      "termination_grace_seconds": 25,
+      "timer_auth": "none",
+      "timer_baseline": "experiments/single-node/timer-baseline"
+    }
+  },
+  "kernel_release": "6.6.87.2-microsoft-standard-WSL2",
+  "kind": "lease-only",
+  "machine": "x86_64",
+  "mode": "lease-only",
+  "namespace_suffix": "57682",
+  "output_dir": "/mnt/d/claude/projects/gpu-reconcile-scheduler/experiments/single-node/platform-limited/wsl2-20261229/lease",
+  "platform": "linux",
+  "platform_class": "wsl2",
+  "protocol": "v2-touch",
+  "provenance": {
+    "git_commit": "faff02c8cd8305f417fda7af3151fe27425d49f1",
+    "scripts": {
+      "experiments/k3s-gpu-smoke/run.sh": "2fb4280b95b34c57036a471c369aff0cdd6cf199af9093554262aeb7980372c6",
+      "experiments/single-node/env/preflight.sh": "a17ba87e868016b8ae8f99c83faf0b166d01ea3bf7ead6a17ed8058edb7f077c",
+      "experiments/single-node/env/run_native_linux.sh": "405a0e440a69964059f5f724b47e4c3efbabd654948aa299118a3f0bd28e3a9b",
+      "experiments/single-node/harness.py": "f2a68c87a15bc496d227ea40465a55c4cc753cbdbae16369fa9677fe7582ddc9",
+      "experiments/single-node/single_node.py": "3aad79e0c2353d9d180acde265248892552aa9725f66c888501227bf4c1b723e"
+    },
+    "tracked_tree": "clean"
+  },
+  "python": "3.14.4",
+  "schema": "single-node-lease-only-metadata/v1",
+  "started_at": "2026-12-29T08:58:07.805790Z",
+  "status": "complete"
+}

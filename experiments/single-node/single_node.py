@@ -43,6 +43,32 @@ def classify_platform(
         return NATIVE_LINUX
     return OTHER_PLATFORM
 
+
+LEASE_ONLY_MODE = "lease-only"
+PLATFORM_LIMITED_EVIDENCE_PREFIX = "platform-limited-"
+PLATFORM_LIMITED_SCOPES = {
+    WSL2: PLATFORM_LIMITED_EVIDENCE_PREFIX + WSL2,
+    WINDOWS_WDDM: PLATFORM_LIMITED_EVIDENCE_PREFIX + WINDOWS_WDDM,
+    OTHER_PLATFORM: PLATFORM_LIMITED_EVIDENCE_PREFIX + OTHER_PLATFORM,
+}
+
+
+def lease_evidence_policy(platform_class: str) -> Dict[str, Any]:
+    """Return lease-only scope fields; only native Linux is claim-grade."""
+    if platform_class == NATIVE_LINUX:
+        claim_grade = True
+        evidence_scope = NATIVE_LINUX
+    else:
+        claim_grade = False
+        evidence_scope = PLATFORM_LIMITED_SCOPES.get(
+            platform_class, PLATFORM_LIMITED_EVIDENCE_PREFIX + OTHER_PLATFORM
+        )
+    return {
+        "mode": LEASE_ONLY_MODE,
+        "claim_grade": claim_grade,
+        "evidence_scope": evidence_scope,
+    }
+
 CLUSTER_HIDDEN_MIB: Tuple[int, ...] = (0, 2048, 4096)
 CLUSTER_REQUEST_MIB: Tuple[int, ...] = (1024, 4096, 6144)
 CLUSTER_REPEATS = 3

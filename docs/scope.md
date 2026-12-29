@@ -102,6 +102,16 @@ The renderer fails closed for invalid platforms, missing provenance, or failed
 criteria. See `experiments/single-node/RESULTS.md` for the evidence erratum and
 negative-result metrics.
 
+The single-node harness also provides a lease-only command for platform-limited
+WSL2 functional checks. It runs only the 10 paired lease trials, writes no gate
+grid, and records `mode: "lease-only"`, `claim_grade: false`, and
+`evidence_scope: "platform-limited-wsl2"` (or the matching non-native class).
+Such output belongs under `experiments/single-node/platform-limited/`, is not
+active evidence, must not be placed under `results/`, must not be added to
+`manifest_pins`, and must not supply active paper numbers. A 2026-12-29 WSL2
+run recorded functional k3s smoke and lease-only checks there with
+`claim_grade: false`; it does not change the claim-grade boundary.
+
 The first collect run (2026-12-28, RTX 4060 Laptop, Windows/WDDM) found no
 actual allocation failures: declared-only admitted 12 measured-shortfall
 requests and every grid allocation succeeded; the gate at a 512 MiB margin
@@ -114,7 +124,11 @@ cluster startup-failure criteria were registered on 2026-12-29 before any
 cluster run), so the claim-grade failure experiment requires a native Linux
 single-GPU host. The cluster lease harness is prepared with named owner/observer
 callers and a bind-before-activate Pod UID flow, but the cluster phase and
-native Linux run remain unrun.
+native Linux run remain unrun. The standard HTTP extender applies the measured
+gate only and never creates a lease; the optional `plugins/kube-scheduler`
+adapter has a code-level Reserve/PreBind/Bind handoff test
+(`TestActiveRemoteAdapterClosedLoopLifecycle`) but is not the default
+single-node deployment claim.
 
 Synthetic results show that the mechanism behaves as specified under the
 model's assumptions. They do not establish fleet behavior, production

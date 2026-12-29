@@ -1,0 +1,69 @@
+{
+  "criteria": [
+    {
+      "holds": true,
+      "name": "timer_only_reuses_capacity_before_device_release",
+      "observed": {
+        "premature_release": 5,
+        "premature_reuse": 5,
+        "trials": 5
+      }
+    },
+    {
+      "holds": true,
+      "name": "evidence_gated_has_no_premature_reuse_or_release",
+      "observed": {
+        "premature_release": 0,
+        "premature_reuse": 0,
+        "trials": 5
+      }
+    },
+    {
+      "holds": true,
+      "name": "evidence_gated_blocks_missing_and_partial_evidence",
+      "observed": {
+        "missing_blocked": 5,
+        "partial_blocked": 5,
+        "trials": 5
+      }
+    },
+    {
+      "holds": true,
+      "name": "capacity_returned_uniquely_after_release",
+      "observed": 10
+    },
+    {
+      "holds": true,
+      "name": "evidence_release_waits_for_pod_and_device",
+      "observed": {
+        "trials": 5,
+        "valid": 5
+      }
+    },
+    {
+      "holds": true,
+      "name": "timer_release_precedes_device_release",
+      "observed": 5
+    },
+    {
+      "holds": true,
+      "name": "probe_occurs_while_device_is_held",
+      "observed": 10
+    }
+  ],
+  "evidence_gated": {
+    "capacity_unique": 5,
+    "missing_evidence_blocked": 5,
+    "partial_evidence_blocked": 5,
+    "premature_release": 0,
+    "premature_reuse": 0,
+    "trials": 5
+  },
+  "schema": "single-node-lease-summary/v1",
+  "timer_only": {
+    "capacity_unique": 5,
+    "premature_release": 5,
+    "premature_reuse": 5,
+    "trials": 5
+  }
+}

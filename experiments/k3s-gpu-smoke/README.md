@@ -1,11 +1,16 @@
 # k3s single-node real-GPU smoke
 
-> Status: recorded 2026-12-18; local single-node engineering smoke.
+> Status: recorded 2026-12-18; historical local single-node engineering smoke.
 >
 > This experiment records one executed smoke on an existing k3s node with one
 > real NVIDIA GPU. It is not a real-cluster, MIG, real-OOM, multi-node, or HA
 > experiment. Sample data beside the runner is sanitized and pinned with
 > `artifactmeta/v1` sidecars.
+>
+> The checked-in `data/` files and the 2026-12-18 result below predate the
+> active admission migration and remain historical. The current runner uses
+> the active named-caller path described under
+> [Active admission smoke](#active-admission-smoke).
 
 ## Question
 
@@ -60,10 +65,10 @@ The runner checks these before changing the cluster and skips with a notice
   must be pullable or preloaded.
 - Standard tools `kubectl`, `curl`, `base64`, and `od`.
 
-The runner creates a fresh random admin token Secret per run, stores only
-temporary files under `mktemp -d`, and deletes the named resources it created
-unless `KEEP_RESOURCES=1`. It never writes raw GPU UUIDs, pod IPs, node
-addresses, or kubeconfig material into repository files.
+The runner creates fresh random admin, admission owner, and admission observer
+tokens per run, stores only temporary files under `mktemp -d`, and deletes the
+named resources it created unless `KEEP_RESOURCES=1`. It never writes raw GPU
+UUIDs, pod IPs, node addresses, or kubeconfig material into repository files.
 
 ## Manifests
 
@@ -80,6 +85,31 @@ addresses, or kubeconfig material into repository files.
 The runner applies the timeslice pods first, waits for all four to run
 concurrently, records their GPU identity, deletes them, then pushes telemetry
 and applies the scheduling pods so the four replicas are free for `gpu-fit`.
+
+## Active admission smoke
+
+The optional admission segment runs the active `serve` contract:
+
+- `manifests/admission.yaml` sets `-max-age=10m` and
+  `-auth-config=/etc/admission-auth/callers.json` and mounts the
+  `admission-auth` Secret read-only.
+- The runner writes `callers.json` with fresh per-run random tokens for a
+  non-observer `owner` and an `observer` with `"evidence_observer": true`,
+  creates the Secret, and deletes it on cleanup.
+- Before creating the telemetry ConfigMap, the runner rewrites both
+  `sampled_at_millis` fields in the snapshot to the current time so the
+  positive max-age passes.
+- `POST /admit` sends the owner Bearer token and a non-empty `pod_uid`.
+- An owner self-attested `POST /complete` with complete terminal evidence must
+  return HTTP 403. The observer then sends matching complete evidence
+  (`lease_id`, `pod_uid`, `card_id`, `node`, `observed_at_millis`, `pod_gone`,
+  `device_released`) with the observer Bearer token and releases `lease-1`.
+
+The extender manifest also uses `-max-age=10m`; the collector pushes a fresh
+snapshot during the run. The checked-in `data/admission-admit-summary.json` and
+`data/admission-complete-summary.json` files record the earlier
+compatibility-path run; they predate this active caller migration and remain
+historical.
 
 ## Sample data
 
@@ -112,9 +142,9 @@ state, generation time, command, runner, and host Go/OS/architecture/CPU.
 - `gpu-fit` (1024 MiB annotation) was scheduled onto the node and ran;
   `gpu-too-big` (999999) stayed Pending/unbound with
   `0/1 nodes are available: 1 measured_shortfall`.
-- Optional admission smoke: `serve` became ready; `POST /admit` returned
-  `lease-1` active (`card_id` `smoke-node/card-0`, 1024 MiB); `POST /complete`
-  returned `lease-1` released.
+- Historical 2026-12-18 optional admission smoke (pre-migration): `serve`
+  became ready; `POST /admit` returned `lease-1` active (`card_id`
+  `smoke-node/card-0`, 1024 MiB); `POST /complete` returned `lease-1` released.
 
 See [the evidence page](../../evidence/k3s-gpu-smoke.md) for the full result
 and boundary statements.

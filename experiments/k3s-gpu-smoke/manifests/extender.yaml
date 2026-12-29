@@ -32,7 +32,7 @@ spec:
             - -addr=:8080
             - -admin-addr=:9091
             - -margin-mib=0
-            - -max-age=0
+            - -max-age=10m
             - -telemetry-dir=/var/lib/gpu-reconcile/telemetry
           env:
             - name: EXTENDER_ADMIN_TOKEN

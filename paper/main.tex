@@ -44,8 +44,9 @@ measured-shortfall requests and the gate rejected them, but no actual allocation
 failure occurred because the platform overcommits GPU memory. A follow-up
 page-touch canary on Windows/WDDM and WSL2 still overcommitted, so the
 claim-grade out-of-memory experiment requires a native Linux single-GPU host and
-the cluster phase remains unrun. We claim no multi-node, MIG, HA, or
-upstream-scheduler improvement.
+the cluster phase remains unrun. A separate platform-limited WSL2 functional run
+of the k3s smoke and lease-only flow passed, but it is not out-of-memory
+evidence. We claim no multi-node, MIG, HA, or upstream-scheduler improvement.
 \end{abstract}
 
 \section{Introduction}
@@ -307,8 +308,8 @@ claim-grade canary grid adds an untouched control cell with three repeats.
   tests cover selected inputs, not all execution interleavings or real
   kubelet/DRA state. The contract is C1--C3; reservation, fairness, DRA, and
   strict-enforcement extensions are frozen historical records outside the claim.
-  \item \textbf{Empirical limits.} No real-cluster or production GPU/MIG
-  validation is included. The first single-node collect run is the V1
+  \item \textbf{Empirical limits.} No claim-grade real-cluster or production
+  GPU/MIG validation is included. The first single-node collect run is the V1
   allocate-only negative result on one \collectGraphicsProcessor{} under
   \collectPlatformLabel{}: no actual allocation failure was observed
   (\texttt{actual\_startup\_failure\_observed=\collectStartupFailureObserved}),
@@ -328,9 +329,13 @@ claim-grade canary grid adds an untouched control cell with three repeats.
   \platformValidityInvalidPlatformCount{} of \platformValidityPlatformCount{}
   platforms, so the canary is a platform-validity failure, not a mechanism
   success. The claim-grade experiment requires a
-  \platformValidityClaimGradePlatform{} and has not yet run; the cluster phase
-  remains unrun. There is no multi-node, MIG, HA, or same-workload upstream
-  comparison.
+  \platformValidityClaimGradePlatform{} and has not yet run; the claim-grade
+  cluster phase remains unrun. A separate platform-limited WSL2 functional run
+  (k3s GPU smoke plus 10 paired lease-only trials, \texttt{claim\_grade=false})
+  passed and is archived outside active results; it validates admission,
+  lease-lifecycle, and capacity-accounting plumbing only and is not
+  out-of-memory evidence or a claim-grade number. There is no multi-node, MIG,
+  HA, or same-workload upstream comparison.
   \item \textbf{Model limits.} A privileged node can forge the measured
   channel; the gate bounds safety relative to the reported $R_c$ and does not
   compare declared and measured channels. If no allocator-supplied declared
@@ -352,6 +357,8 @@ contract in a reproducible reference implementation, with explicit assumptions,
 proof sketches, deterministic core checks, and a pre-registered single-node
 protocol. The current single-node evidence is a negative platform result on
 Windows/WDDM and WSL2, not a demonstrated reduction in real startup failures.
+A platform-limited WSL2 functional run validates the k3s and lease plumbing
+without changing that boundary.
 It does not claim to discover the accounting gap, prove its implementation
 formally, or outperform production schedulers. The next step is the claim-grade
 native Linux single-GPU run and the single-node cluster pipeline, not more

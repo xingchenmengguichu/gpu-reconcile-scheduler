@@ -1,7 +1,8 @@
-# Optional standalone admission lifecycle smoke. The runner creates the
-# admission-telemetry ConfigMap from the sample snapshot with the local node
-# name substituted; serve reads that snapshot and writes its journal to an
-# emptyDir.
+# Optional standalone admission lifecycle smoke on the active serve contract.
+# The runner creates the admission-auth Secret with named owner and observer
+# callers and the admission-telemetry ConfigMap from the sample snapshot with
+# the local node name substituted and sample timestamps refreshed; serve reads
+# that snapshot and writes its journal to an emptyDir.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -35,8 +36,9 @@ spec:
             - -addr=:8080
             - -journal=/var/lib/gpu-reconcile/leases.json
             - -telemetry-dir=/var/lib/gpu-reconcile/telemetry
+            - -auth-config=/etc/admission-auth/callers.json
             - -margin-mib=0
-            - -max-age=0
+            - -max-age=10m
             - -interval=30s
           ports:
             - name: http
@@ -60,6 +62,9 @@ spec:
             - name: telemetry
               mountPath: /var/lib/gpu-reconcile/telemetry
               readOnly: true
+            - name: admission-auth
+              mountPath: /etc/admission-auth
+              readOnly: true
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -72,6 +77,9 @@ spec:
         - name: telemetry
           configMap:
             name: admission-telemetry
+        - name: admission-auth
+          secret:
+            secretName: admission-auth
 ---
 apiVersion: v1
 kind: Service
