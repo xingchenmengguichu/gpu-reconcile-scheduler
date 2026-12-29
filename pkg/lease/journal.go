@@ -1853,8 +1853,9 @@ func (s *Store) AbortWithOptions(leaseID string, nowMillis int64, opts Transitio
 }
 
 // AbortWithEvidence fails an active or pending lease while requiring release
-// evidence for an active lease. Pending leases do not require evidence and
-// ignore an incomplete payload; an active lease needs both facts.
+// evidence for an active or bound pending lease. Unbound pending leases do not
+// require evidence and ignore an incomplete payload; an active or bound pending
+// lease needs both facts.
 func (s *Store) AbortWithEvidence(leaseID string, nowMillis int64, evidence TerminalEvidence) (model.Lease, error) {
 	aborted, _, err := s.AbortWithOptions(leaseID, nowMillis, TransitionOptions{
 		RequireEvidence: true, Evidence: &evidence,

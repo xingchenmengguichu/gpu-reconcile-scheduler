@@ -6,6 +6,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/cardownership"
@@ -56,6 +57,9 @@ func runExtender(args []string, stderr io.Writer) int {
 	flowAdmissionTimeout := fs.Duration("flow-admission-timeout", 10*time.Second, "read-only flow admission request timeout")
 	flowReservationsFile := fs.String("flow-reservations-file", "", "optional reservation queue JSON file for the console scheduling-flow view")
 	flowNotificationsFile := fs.String("flow-notifications-file", "", "optional notification outbox JSON file for the console scheduling-flow view")
+	leaseAdmissionURL := fs.String("lease-admission-url", "", "optional read-only admission base URL for the lease-aware standard extender")
+	leaseTokenEnv := fs.String("lease-token-env", "ADMISSION_LEASE_TOKEN", "environment variable holding the read-only lease admission bearer token")
+	requireLease := fs.Bool("require-lease", false, "require a matching live lease for GPU Pods in the standard extender; requires -lease-admission-url and a non-empty -lease-token-env")
 	configPath := fs.String("config", "", "JSON config file for defaults; explicit flags win")
 	if err := fs.Parse(args); err != nil {
 		return flagParseExit(err)
@@ -251,6 +255,24 @@ func runExtender(args []string, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "extender: form-policy: %v\n", err)
 		return 2
 	}
+	if *requireLease {
+		if strings.TrimSpace(*leaseAdmissionURL) == "" {
+			fmt.Fprintln(stderr, "-require-lease requires -lease-admission-url")
+			return 2
+		}
+		if strings.TrimSpace(*leaseTokenEnv) == "" {
+			fmt.Fprintln(stderr, "-require-lease requires -lease-token-env")
+			return 2
+		}
+	}
+	leaseAdmissionToken := ""
+	if strings.TrimSpace(*leaseTokenEnv) != "" {
+		leaseAdmissionToken = os.Getenv(*leaseTokenEnv)
+	}
+	if *requireLease && leaseAdmissionToken == "" {
+		fmt.Fprintf(stderr, "-require-lease requires environment variable %s to hold a lease admission token\n", *leaseTokenEnv)
+		return 2
+	}
 	var ownership *cardownership.Policy
 	if *ownershipFile != "" {
 		loaded, err := cardownership.LoadPolicy(*ownershipFile)
@@ -296,6 +318,9 @@ func runExtender(args []string, stderr io.Writer) int {
 		FormPolicy:             formPolicyValue,
 		Ownership:              ownership,
 		Flow:                   flowConfig,
+		LeaseAdmissionURL:      *leaseAdmissionURL,
+		LeaseAdmissionToken:    leaseAdmissionToken,
+		RequireLease:           *requireLease,
 	}); err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1

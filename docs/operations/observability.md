@@ -43,28 +43,35 @@ Prometheus, Alertmanager, and Grafana, then checks at runtime that:
   records live request traffic;
 - Grafana has the Prometheus/Alertmanager datasources and the provisioned
   `gpu-reconcile-operations` dashboard;
-- Alertmanager delivers a test alert to `alert-sink`.
+- Alertmanager delivers a test alert to `alert-sink`;
+- stopping the extender makes the `ExtenderDown` rule fire in Prometheus, and
+  Alertmanager delivers that fired alert to `alert-sink`.
 
 ```bash
 bash hack/observability-smoke.sh
 REQUIRE_DOCKER=1 bash hack/observability-smoke.sh  # fail instead of skipping
 ```
 
-The script uses a dedicated compose project name and removes its containers
-and volumes on exit. It skips with a notice when Docker is unavailable; a local
-skip is not evidence. The recorded synthetic CI run is in
+`bash hack/verify-observability.sh` validates the compose/JSON assets and runs
+`promtool check rules` plus the rule unit tests in
+`deploy/prometheus/tests/rules_test.yaml`; the required CI `build and test` job
+runs this script. The script uses a dedicated compose project name and removes
+its containers and volumes on exit. It skips with a notice when Docker is
+unavailable; a local skip is not evidence. The recorded synthetic CI run is in
 [observability-live.md](../../evidence/observability-live.md).
 
 ## CI live smoke
 
 [`.github/workflows/observability-live.yml`](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/dev/.github/workflows/observability-live.yml)
 runs `REQUIRE_DOCKER=1 bash hack/observability-smoke.sh` on `ubuntu-latest` for
-push/pull-request changes to the observability stack and on manual dispatch,
-then uploads `observability-smoke.log` as the `observability-live-logs`
-artifact. Start it manually from **Actions → observability-live → Run workflow**
-(or `gh workflow run observability-live.yml --ref dev`). The workflow is not
-part of `ci gate`. The historical G-67 closure records the green `dev` run
-50001436649 and the synthetic evidence page
+push/pull-request changes to the observability stack, on a weekly schedule, and
+on manual dispatch, then uploads `observability-smoke.log` as the
+`observability-live-logs` artifact. Start it manually from **Actions →
+observability-live → Run workflow** (or `gh workflow run
+observability-live.yml --ref dev`). The workflow is not part of `ci gate`; the
+required `build and test` job runs the static asset checks and promtool rule
+unit tests through `hack/verify-observability.sh`. The historical G-67 closure
+records the green `dev` run 50001436649 and the synthetic evidence page
 [observability-live.md](../../evidence/observability-live.md); no production/SLA
 claim is made.
 

@@ -5,8 +5,11 @@ name: dra-e2e
 # run needs Docker plus a kind node image. Missing Docker or required fixture
 # files fail explicitly instead of reporting a skip as success. Path filters
 # mean GitHub shows no run at all when no matching file changed; adding a label
-# does not bypass path filters, so use workflow_dispatch to force a run.
+# does not bypass path filters, so use workflow_dispatch or wait for the weekly
+# schedule to force a run.
 on:
+  schedule:
+    - cron: "37 4 * * 4"
   push:
     branches: [main]
     paths:

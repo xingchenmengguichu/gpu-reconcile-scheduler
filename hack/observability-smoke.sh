@@ -176,4 +176,57 @@ if [[ "$delivered" != "1" ]]; then
   exit 1
 fi
 echo "observability-smoke: Alertmanager delivered test alert to alert-sink"
+
+# 6. Stop the extender and verify the ExtenderDown rule actually fires in
+# Prometheus and Alertmanager delivers that fired alert to alert-sink. This
+# exercises the scrape-target-down path instead of only posting a synthetic
+# alert directly to Alertmanager.
+compose stop extender >/dev/null
+echo "observability-smoke: extender stopped; waiting for ExtenderDown to fire"
+"$py" - <<'PY'
+import json
+import time
+import urllib.request
+
+def get(url):
+    with urllib.request.urlopen(url, timeout=5) as response:
+        return json.load(response)
+
+deadline = time.time() + 480
+state = {}
+fired = False
+while time.time() < deadline:
+    try:
+        alerts = get("http://127.0.0.1:9091/api/v1/alerts")["data"]["alerts"]
+        state = {}
+        for alert in alerts:
+            labels = alert.get("labels", {})
+            if labels.get("alertname") == "ExtenderDown":
+                state["state"] = alert.get("state")
+                if alert.get("state") == "firing":
+                    fired = True
+                    break
+        if fired:
+            break
+    except Exception as exc:
+        state["error"] = str(exc)
+    time.sleep(2)
+if not fired:
+    raise SystemExit("ExtenderDown alert did not fire: %r" % (state,))
+print("observability-smoke: ExtenderDown alert is firing")
+PY
+
+delivered=0
+for _ in $(seq 1 120); do
+  if compose logs --no-color alert-sink 2>/dev/null | grep -q "alert received: ExtenderDown (firing)"; then
+    delivered=1
+    break
+  fi
+  sleep 1
+done
+if [[ "$delivered" != "1" ]]; then
+  echo "observability-smoke: Alertmanager did not deliver ExtenderDown to alert-sink" >&2
+  exit 1
+fi
+echo "observability-smoke: ExtenderDown fired and reached alert-sink"
 echo "observability-smoke: passed"

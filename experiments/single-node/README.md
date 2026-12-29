@@ -13,15 +13,20 @@
 >
 > Registration history: the V1 grids, criteria, harness, and tests were written
 > before the first run. After the V1 result exposed overcommit, the V2
-> amendment added page commit (`--touch`), the platform validity gate
-> (`--require-actual-failure`), and the `actual_failure_observed` criterion;
-> it was registered before the two touch probes. The cluster startup-failure
-> criteria and the cluster `--require-actual-failure` exit gate were registered
-> on 2026-12-29 before any cluster run. The lease amendment registered on
-> 2026-12-29 before the cluster run adds named owner/observer callers and a
-> bind-before-activate Pod scheduling-gate flow to the lease phase; it changes
-> no hypothesis, grid, margin, metric definition, or criterion. A change to a
-> phase after that phase has data is a new pre-registration.
+> amendment added page commit (`--touch`), the page-touched `H=0` control cell,
+> and the `--require-actual-failure` platform validity gate; it was registered
+> before the two touch probes. The current harness and renderer evaluate the
+> collect validity criteria `actual_failure_observed`,
+> `actual_out_of_memory_failure_observed`, and
+> `attributable_out_of_memory_failure_observed` (with `h0_control_failures`
+> reported); the frozen touch-probe summaries predate those extended fields and
+> remain unchanged. The cluster startup-failure criteria and the cluster
+> `--require-actual-failure` exit gate were registered on 2026-12-29 before any
+> cluster run. The lease amendment registered on 2026-12-29 before the cluster
+> run adds named owner/observer callers and a bind-before-activate Pod
+> scheduling-gate flow to the lease phase; it changes no hypothesis, grid,
+> margin, metric definition, or criterion. A change to a phase after that phase
+> has data is a new pre-registration.
 
 ## Question
 
@@ -96,7 +101,7 @@ canary still overcommitted to success.
 ## Platform validity gate (touch)
 
 Before any claim-grade grid, the touch canary must show that measured
-shortfall can produce an actual allocation or commit failure:
+shortfall can produce an attributable allocation or commit failure:
 
 ```bash
 python3 experiments/single-node/harness.py collect \
@@ -105,19 +110,34 @@ python3 experiments/single-node/harness.py collect \
   --repeats 3 --touch --require-actual-failure
 ```
 
-`H=0, R=6144` must touch successfully and `H=4096, R=6144` must fail with
-CUDA error code 2. The summary records both any allocation/commit failure and
-the subset with error code 2; only a code-2 failure satisfies the
-out-of-memory platform gate. `--require-actual-failure` makes a platform with
-no actual out-of-memory failure exit 4; do not run the full grid after that
-result.
+Every cell in the V2 grid runs with page touching enabled, including the
+`H=0` control cell. The pre-registered expectation is that the touched
+`H=0, R=6144` control succeeds and `H=4096, R=6144` fails with CUDA error code
+2. The collect summary reports three related validity criteria:
+
+- `actual_failure_observed`: at least one grid trial fails at the allocation
+  or commit stage with any CUDA error code;
+- `actual_out_of_memory_failure_observed`: at least one grid trial fails with
+  CUDA error code 2;
+- `attributable_out_of_memory_failure_observed`: at least one code-2 grid
+  failure has `H > 0`, `measured_free_mib < R`, and a successful `H=0` control
+  trial for the same request `R`. `h0_control_failures` counts failed `H=0`
+  trials and is reported with this criterion.
+
+A failure with a code other than 2 is recorded raw but does not satisfy the
+out-of-memory criteria. `--require-actual-failure` on `collect` exits 4 when
+`attributable_out_of_memory_failure_observed` is false, including when a code-2
+failure has no matching successful `H=0` control trial; do not run the full
+grid after that result. Without `--require-actual-failure`, a failed
+pre-registered criterion exits 3.
 
 The two recorded probes (`results/wddm-touch-probe-2026-12-28`,
 `results/wsl-touch-probe-2026-12-28`) ran the single failure cell
 `--hidden-mib 4096 --request-mib 6144 --margins 512 --repeats 1`. The cell
 succeeded below measured free memory on both platforms, so the gate stopped
-without running the untouched control cell; both probes exited 4. See
-`RESULTS.md`.
+without running the page-touched `H=0` control cell or the three-repeat canary
+grid; both probes exited 4 with no actual failure, and the attribution required
+for the canary was not available. See `RESULTS.md`.
 
 The cluster phase applies the same rule to the real scheduler path. Its
 `declared_only_exposes_startup_failure_at_measured_shortfall` criterion fails
@@ -313,6 +333,9 @@ The summary JSON reports each criterion by name with its observed counts.
 | `gate_default_margin_startup_failures_not_above_declared_only` | Gate startup failures at 512 MiB are less than or equal to declared-only startup failures |
 | `gate_admissions_non_increasing_with_margin` | For every physical trial, gate admission is non-increasing as the margin rises |
 | `failure_probe_returns_out_of_memory` | Both failure probes fail with CUDA error code 2 |
+| `actual_failure_observed` | At least one collect grid trial fails allocation or commit with any CUDA error code |
+| `actual_out_of_memory_failure_observed` | At least one collect grid trial fails with CUDA error code 2 |
+| `attributable_out_of_memory_failure_observed` | At least one collect code-2 failure has `H > 0`, `measured_free_mib < R`, and a successful `H=0` control trial for the same `R`; `h0_control_failures` is reported separately |
 | `declared_only_binds_every_grantable_request` | Every cluster declared-only trial binds |
 | `gate_matches_measured_margin_decision` | Every cluster gate trial matches `measured_free_mib - 512 >= R` |
 | `gate_rejects_below_margin_with_measured_shortfall` | At least one gate trial is below the margin and every such rejection reports `measured_shortfall` |
@@ -320,17 +343,21 @@ The summary JSON reports each criterion by name with its observed counts.
 | `declared_only_exposes_startup_failure_at_measured_shortfall` | At least one declared-only Pod fails allocation/commit with CUDA error code 2 at a cell where `measured_free_mib < R` |
 | `gate_admitted_trials_start_successfully` | Every gate Pod admitted by the margin decision starts successfully |
 
-`actual_failure_observed` and `actual_out_of_memory_failure_observed` (collect)
-and `actual_startup_failure_observed` (cluster, declared-only shortfall
-out-of-memory failures) are reported separately and as criteria. A CUDA
-failure with a code other than 2 is recorded raw but does not satisfy the
-platform-validity criterion. If no grid trial fails allocation (for example
-because WDDM overcommits), the result is a negative result on actual OOM:
-report the exact allocation outcomes and the measured-shortfall exposure, and
-do not claim OOM prevention. For `collect` or `cluster`,
-`--require-actual-failure` makes that case exit 4; without it the failed
-criterion exits 3. The startup failure comparison is exact counts, not an
-estimate.
+The collect V2 criteria are `actual_failure_observed`,
+`actual_out_of_memory_failure_observed`, and
+`attributable_out_of_memory_failure_observed`; the summary also reports the
+allocation/commit failure breakdown and `h0_control_failures`. The cluster
+criterion is `actual_startup_failure_observed` (declared-only failures with
+CUDA error code 2 at measured shortfall). A CUDA failure with a code other than
+2 is recorded raw but does not satisfy the out-of-memory criteria. If no grid
+trial fails allocation (for example because WDDM overcommits), the result is a
+negative result on actual OOM: report the exact allocation outcomes, the
+control-cell outcomes, and the measured-shortfall exposure, and do not claim
+OOM prevention. For `collect`, `--require-actual-failure` exits 4 when
+`attributable_out_of_memory_failure_observed` is false; for `cluster`, it exits
+4 when `actual_startup_failure_observed` is false. Without the flag, a failed
+pre-registered criterion exits 3. Exit 1 is a precondition or measurement
+error. The startup failure comparison is exact counts, not an estimate.
 
 ## Experiment 2: evidence-gated lease release
 
@@ -475,9 +502,10 @@ The harness never turns a missing prerequisite into a pass:
   `"status":"error"` before exiting nonzero.
 - A run that completes with valid rows but a failed pre-registered criterion
   exits 3 after writing CSV, JSON summary, and metadata. With
-  `--require-actual-failure`, `collect` or `cluster` exits 4 when no
-  out-of-memory failure was observed; the platform-validity fields and criteria
-  are still written.
+  `--require-actual-failure`, `collect` exits 4 when
+  `attributable_out_of_memory_failure_observed` is false, and `cluster` exits 4
+  when `actual_startup_failure_observed` is false; the platform-validity fields
+  and criteria are still written.
 
 ## Output files
 
@@ -490,10 +518,12 @@ The harness never turns a missing prerequisite into a pass:
 | `summary.json` | Validity, aggregates, cells, and named criteria |
 | `metadata.json` | Platform, GPU model/driver, grid, expected counts, timestamps, status, and provenance |
 
-Metadata `provenance` in both collect and cluster runs contains exactly
+Metadata `provenance` in collect, cluster, and lease-only runs contains exactly
 `git_commit`, `tracked_tree` (`clean` or `dirty`), and `scripts`, which maps
-relative paths of the harness, `single_node.py`, and the preflight/runner/smoke
-scripts to their SHA-256 digests. Grid metadata `margins_mib` and `expected.decision_rows` are generated
+relative paths of the harness, `single_node.py`, `preflight.sh`,
+`experiments/k3s-gpu-smoke/run.sh`, `run_native_linux.sh`, and
+`run_wsl_platform_limited.sh` to their SHA-256 digests. Grid metadata
+`margins_mib` and `expected.decision_rows` are generated
 from the same ordered, deduplicated margin list that `derive_decision_rows` and
 `summarize_collect` use, so future runs cannot record margins or expected row
 counts that differ from the written decisions and summary.
@@ -528,8 +558,24 @@ python3 experiments/single-node/harness.py cluster --output-dir results/cluster
 ```
 
 A claim-grade run adds `--touch --require-actual-failure` to `collect` and
-`--require-actual-failure` to `cluster`; both exit 4 rather than 0 or 3 when
-the platform produced no out-of-memory failure.
+`--require-actual-failure` to `cluster`; collect exits 4 rather than 0 or 3
+when no attributable out-of-memory failure was observed, and cluster exits 4
+when no declared-only out-of-memory startup failure at measured shortfall was
+observed. The owner-gated claim-grade entry point is the native Linux runner:
+
+```bash
+bash experiments/single-node/env/run_native_linux.sh
+```
+
+It refuses WSL2 and a dirty tracked tree, requires a fresh output root, runs
+read-only preflight, the touch canary, the k3s GPU smoke, collect, and cluster
+in fixed order, and writes `manifest.json` and `SHA256SUMS` only when every
+stage passes; any failure retains partial output without a manifest or
+checksum file. It archives sanitized preflight and k3s GPU smoke transcripts at
+`transcripts/preflight.log` and `transcripts/k3s-gpu-smoke.log` with node
+names, hostnames, UUIDs, IP addresses, and token-shaped values redacted. No
+native Linux claim-grade run has been executed; see
+`experiments/single-node/env/README.md` for the runbook and boundaries.
 
 The pure tests use Python standard library only. The collect command needs an
 idle card with at least the largest hidden hold (4096 MiB) plus 512 MiB reserve
@@ -582,8 +628,11 @@ only native Linux records `claim_grade: true`.
 A WSL2 lease run is a platform-limited functional check of lease reserve,
 bind-before-activate, evidence-gated release, and capacity return. It does not
 show out-of-memory prevention and is not claim-grade evidence. Keep its output
-out of `results/`, do not add it to `manifest_pins`, and do not use it for
-active paper numbers. See [platform-limited/README.md](platform-limited/README.md).
+out of `results/`, do not add it to active `manifest_pins`, and do not use it
+for active paper numbers. The frozen `platform-limited/wsl2-20261229` archive
+has separate external pins in `hack/verify-active-evidence.sh` and did not
+archive its raw k3s smoke logs; see
+[platform-limited/README.md](platform-limited/README.md).
 
 ## Boundaries
 

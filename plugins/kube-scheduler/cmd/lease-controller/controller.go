@@ -80,12 +80,15 @@ func observePod(pod *corev1.Pod) leaseagent.PodObservation {
 		return leaseagent.PodObservation{}
 	}
 	obs := leaseagent.PodObservation{
-		Namespace: pod.Namespace,
-		Name:      pod.Name,
-		UID:       string(pod.UID),
-		NodeName:  pod.Spec.NodeName,
-		Phase:     leaseagent.PodPhase(pod.Status.Phase),
-		Deleting:  pod.DeletionTimestamp != nil,
+		Namespace:   pod.Namespace,
+		Name:        pod.Name,
+		UID:         string(pod.UID),
+		NodeName:    pod.Spec.NodeName,
+		Phase:       leaseagent.PodPhase(pod.Status.Phase),
+		Deleting:    pod.DeletionTimestamp != nil,
+		LeaseID:     pod.Annotations[leaseagent.AnnotationLeaseID],
+		LeaseCardID: pod.Annotations[leaseagent.AnnotationLeaseCardID],
+		LeaseNode:   pod.Annotations[leaseagent.AnnotationLeaseNode],
 	}
 	if obs.Phase == "" {
 		obs.Phase = leaseagent.PodUnknown

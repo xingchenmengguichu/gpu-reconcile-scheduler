@@ -33,6 +33,7 @@ fake_repo="$tmp/repo"
 mkdir -p "$fake_repo/experiments/single-node/env" "$fake_repo/experiments/k3s-gpu-smoke"
 cp "$runner_source" "$fake_repo/experiments/single-node/env/run_wsl_platform_limited.sh"
 chmod +x "$fake_repo/experiments/single-node/env/run_wsl_platform_limited.sh"
+printf '# fake native Linux runner\n' >"$fake_repo/experiments/single-node/env/run_native_linux.sh"
 printf '# fake protocol module\n' >"$fake_repo/experiments/single-node/single_node.py"
 
 cat >"$fake_repo/experiments/single-node/env/preflight.sh" <<'SH'

@@ -164,6 +164,7 @@ from pathlib import Path
 
 script_files = [
     ("run_wsl_platform_limited.sh", "experiments/single-node/env/run_wsl_platform_limited.sh"),
+    ("run_native_linux.sh", "experiments/single-node/env/run_native_linux.sh"),
     ("preflight.sh", "experiments/single-node/env/preflight.sh"),
     ("harness.py", "experiments/single-node/harness.py"),
     ("single_node.py", "experiments/single-node/single_node.py"),

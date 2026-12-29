@@ -716,8 +716,31 @@ class StrictLeaseHelperTests(unittest.TestCase):
             set(repository.keys()), {"git_commit", "tracked_tree", "scripts"}
         )
         self.assertIn(repository["tracked_tree"], ("clean", "dirty"))
+        expected_scripts = {
+            "experiments/single-node/harness.py",
+            "experiments/single-node/single_node.py",
+            "experiments/single-node/env/run_native_linux.sh",
+            "experiments/single-node/env/run_wsl_platform_limited.sh",
+            "experiments/single-node/env/preflight.sh",
+            "experiments/k3s-gpu-smoke/run.sh",
+        }
+        self.assertEqual(set(harness.PROVENANCE_SCRIPT_FILES), expected_scripts)
+        self.assertEqual(set(repository["scripts"]), expected_scripts)
         for relative_path in harness.PROVENANCE_SCRIPT_FILES:
             self.assertEqual(len(repository["scripts"][relative_path]), 64)
+        for runner in (
+            "run_native_linux.sh",
+            "run_wsl_platform_limited.sh",
+        ):
+            text = (
+                REPOSITORY_ROOT
+                / "experiments"
+                / "single-node"
+                / "env"
+                / runner
+            ).read_text(encoding="utf-8")
+            for relative_path in expected_scripts:
+                self.assertIn('"%s"' % relative_path, text)
 
     def test_future_grid_metadata_counts_match_decisions_and_summary(self) -> None:
         margins = protocol.resolve_collect_margins([512, "512", 0, 512])
@@ -1350,6 +1373,13 @@ class PlatformLimitedArchiveTests(unittest.TestCase):
         pins_block = script[pins_start:pins_end]
         self.assertNotIn(PLATFORM_LIMITED_ARCHIVE.name, pins_block)
         self.assertNotIn("platform-limited", pins_block)
+        self.assertIn("platform_limited_archive_pins = {", script)
+        limited_start = script.index("platform_limited_archive_pins = {")
+        limited_end = script.index("}", limited_start)
+        limited_block = script[limited_start:limited_end]
+        self.assertIn(PLATFORM_LIMITED_ARCHIVE.name, limited_block)
+        self.assertIn("SHA256SUMS", limited_block)
+        self.assertIn("manifest.json", limited_block)
 
 
 if __name__ == "__main__":

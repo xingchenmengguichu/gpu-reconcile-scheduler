@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/api/protocol"
+	admissionclient "github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/admission/client"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/cardownership"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/feasibility"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/metrics"
@@ -135,6 +136,19 @@ type Options struct {
 	// Flow optionally adds read-only lease, reservation, notification, and
 	// topology sources to /admin/overview. Nil leaves the overview unchanged.
 	Flow *FlowConfig
+	// LeaseAdmissionURL enables the lease-aware standard extender. Live pending
+	// and active leases are read from this admission base URL and overlaid on
+	// card snapshots before gate and feasibility evaluation. Empty preserves the
+	// default gate-only behavior.
+	LeaseAdmissionURL string
+	// LeaseAdmissionToken is the bearer token for the read-only admission
+	// caller used to read GET /live-leases. It is required when RequireLease is
+	// set and optional otherwise.
+	LeaseAdmissionToken string
+	// RequireLease rejects a GPU Pod unless a live lease matching its Pod UID
+	// exists on the target node. It requires LeaseAdmissionURL and
+	// LeaseAdmissionToken.
+	RequireLease bool
 	// Ownership optionally enforces a static card ownership manifest. Standard
 	// snapshot paths keep only cards owned by "lease"; legacy card API requests
 	// reject caller-supplied cards owned by another path, unlisted, or with a
@@ -167,6 +181,9 @@ func validateFreshnessOptions(opts Options) error {
 	}
 	if opts.RequireSliceAccounting && opts.ReconcileEnabled != nil && !*opts.ReconcileEnabled {
 		return fmt.Errorf("extender: RequireSliceAccounting requires reconcile enabled; refusing to disable the gate")
+	}
+	if err := validateLeaseOptions(opts); err != nil {
+		return err
 	}
 	return nil
 }
@@ -279,6 +296,21 @@ func run(opts Options) error {
 		return fmt.Errorf("extender: ownership policy: %w", err)
 	}
 	handler.ConfigureFlow(opts.Flow)
+	if opts.LeaseAdmissionURL != "" {
+		leaseClient, err := admissionclient.NewWithConfig(admissionclient.Config{
+			BaseURL: opts.LeaseAdmissionURL,
+			Token:   opts.LeaseAdmissionToken,
+			HTTPClient: &http.Client{
+				Timeout: defaultLeaseAdmissionTimeout,
+			},
+		})
+		if err != nil {
+			return fmt.Errorf("extender: lease admission client: %w", err)
+		}
+		if err := handler.ConfigureLease(leaseClient, opts.RequireLease); err != nil {
+			return err
+		}
+	}
 	if opts.TopologyPolicy != nil {
 		handler.topologyPolicy = opts.TopologyPolicy
 	} else if policyTopology != nil && policyTopology.Valid() {
@@ -475,6 +507,11 @@ type Handler struct {
 	// leaves legacy card-API and standard snapshot behavior unchanged.
 	Ownership *cardownership.Policy
 	flow      *FlowConfig
+	// leaseReader is the optional read-only admission live-lease feed.
+	leaseReader LiveLeaseReader
+	// requireLease requires a matching live lease for GPU Pods on the target
+	// node. It is only active when leaseReader is configured.
+	requireLease bool
 }
 
 // ConfigureFlow attaches optional read-only lease/reservation/notification

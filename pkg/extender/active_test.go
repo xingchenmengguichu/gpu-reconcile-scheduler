@@ -32,6 +32,8 @@ func TestValidateActiveOptions(t *testing.T) {
 		{name: "negative margin", opts: Options{MarginMiB: -1, MaxAge: time.Second}, want: "margin"},
 		{name: "negative declared max age", opts: Options{MaxAge: time.Second, DeclaredMaxAgeMillis: -1}, want: "declared max age"},
 		{name: "disabled reconcile", opts: Options{MaxAge: time.Second, ReconcileEnabled: &disabled}, want: "reconcile"},
+		{name: "require lease without url", opts: Options{MaxAge: time.Second, RequireLease: true}, want: "lease admission URL"},
+		{name: "require lease without token", opts: Options{MaxAge: time.Second, RequireLease: true, LeaseAdmissionURL: "http://127.0.0.1:8080"}, want: "lease admission token"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -39,6 +41,14 @@ func TestValidateActiveOptions(t *testing.T) {
 				t.Fatalf("ValidateActiveOptions error = %v, want substring %q", err, tc.want)
 			}
 		})
+	}
+	leaseAware := Options{
+		MarginMiB: 512, MaxAge: 10 * time.Second,
+		LeaseAdmissionURL: "http://127.0.0.1:8080", LeaseAdmissionToken: "lease-token",
+		RequireLease: true,
+	}
+	if err := ValidateActiveOptions(leaseAware); err != nil {
+		t.Fatalf("valid lease-aware active options rejected: %v", err)
 	}
 }
 

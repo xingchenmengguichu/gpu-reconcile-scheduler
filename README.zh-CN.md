@@ -50,9 +50,13 @@ Pod 等待。占用释放后，同一个 Pod 被接纳。闭环的其余部分�
 评分不能覆盖硬约束。缺失、陈旧或在未来的实测样本只能拒绝、不能猜；评分与可行性的硬约束有回归测试。
 
 标准 HTTP extender 只执行实测门和评分；active 路径拒绝 `-reconcile-enabled=false` 和
-`-max-age <= 0`。单写者 `serve` 准入服务持久化 journal 租约，并且只在 Pod 消失加设备
-释放证据齐备后释放活跃租约；它不会定时回收活跃租约。extender 本身不创建租约，也不消费
-账本。参考仿真器和 exporter 仍然承载冻结历史的租约/回收/账本演示。
+`-max-age <= 0`。可选的 ADR 0027 单节点闭环模式增加了只读租约读取、带
+`-require-lease` 的 live-lease 叠加、scheduling-gate controller，以及使用独立
+`evidence_observer` 凭据的 observer。确定性合成功能实验见
+[experiments/active-loop](experiments/active-loop/README.md)，它不是 OOM 证据。
+单写者 `serve` 准入服务持久化 journal 租约，并且只在 Pod 消失加设备释放证据齐备后
+释放活跃租约；它不会定时回收活跃租约。默认 extender 本身不创建租约，也不消费账本。
+参考仿真器和 exporter 仍然承载冻结历史的租约/回收/账本演示。
 
 ### 冻结的历史集成
 

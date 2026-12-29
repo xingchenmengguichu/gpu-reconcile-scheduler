@@ -6,6 +6,8 @@ name: observability-live
 # evidence/observability-live.md. No production or SLA claim is made.
 
 on:
+  schedule:
+    - cron: "53 4 * * 5"
   push:
     branches: [main, dev]
     paths:

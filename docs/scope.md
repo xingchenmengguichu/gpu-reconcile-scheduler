@@ -44,14 +44,32 @@ extender filter path, and one admission authority for lease state. The
 reference simulator remains a deterministic way to test the same core
 packages.
 
+An opt-in single-node closed-loop mode is defined in
+[ADR 0027](adr/0027-active-single-node-closed-loop.md). A read-only named
+caller may read `/status` and `/live-leases`; the active extender can overlay
+live leases with `lease.EffectiveCard` and, with `-require-lease`, reject GPU
+Pods that lack a matching lease or fail closed when the lease feed is
+unavailable. The `plugins/kube-scheduler/cmd/lease-gate-controller` command
+reserves, binds, and activates a lease before removing the
+`gpu-reconcile/lease-bound` scheduling gate, optionally injecting that gate
+through a mutating webhook. A dedicated observer role uses a separate
+`evidence_observer` credential and both Pod-gone and independent
+device-release observations. This mode remains one node, one GPU, non-DRA, and
+does not change the default gate-only behavior or the native Linux claim-grade
+boundary.
+
 Required CI runs root `golangci-lint`, validates the active package list in
-`hack/active-packages.txt`, the active loopback smoke, the single-node protocol
-tests, the single-node environment runner self-tests, the result hashes with
-pinned manifests and raw-row cross-checks, renderer tests, generated paper
-numbers, the observability and dashboard static tests, shell syntax for all
-tracked shell scripts, and lightweight naming, sensitive, link, and docs checks.
-Historical experiment reproduction and provenance status/navigation locks run in
-a non-required historical job.
+`hack/active-packages.txt` (every entry must exist and contain Go files, and a
+new entry is picked up by `hack/verify-active.sh`), the active loopback smoke,
+the single-node protocol tests, the single-node environment runner self-tests,
+the result hashes with pinned manifests and raw-row cross-checks, renderer
+tests, generated paper numbers, the observability and dashboard static tests,
+the observability asset checks and Prometheus rule unit tests, provenance
+status/navigation locks, the kube-scheduler plugin module (untagged and `k8s`
+tag), DRA driver module, and etcd backend unit tests, shell syntax for all
+tracked shell scripts, and lightweight naming, sensitive, link, and docs
+checks. Historical experiment reproduction, real etcd integration, and the
+broader historical asset checks run in a non-required historical job.
 
 ## Frozen areas
 
@@ -65,7 +83,7 @@ not deleted until a separate cleanup decision.
 | Batch scheduling | gang placement, preemption planning, reservations and holds, notifications | A second product built above the active contract |
 | Production control plane | operator console, MCP server, runtime configuration UI, HA etcd, audit backup | Not needed to validate the thesis claim on one node |
 | Device integrations | DRA fixture driver, partition planner, provider profile, device ownership maps | Synthetic device paths do not test the active single-node claim |
-| Optional scheduler adapter | `plugins/kube-scheduler` local/direct lease lifecycle, reservation controller | Not used by the single-node active path; strict constructors harden adapter callers, and the module is tested in the historical CI job |
+| Optional scheduler adapter | `plugins/kube-scheduler` local/direct lease lifecycle, reservation controller | The legacy adapter/reservation paths remain outside the default single-node claim; the `lease-gate-controller` and observer role implement the opt-in ADR 0027 closed loop and are covered by the required module checks |
 | Release operations | registry images, supply-chain hardening, multi-mode Helm and Kustomize parity | Deployment maturity after the core and evidence are settled |
 
 ## Active documents
@@ -77,6 +95,8 @@ Only these files define current claims and status:
 - `docs/architecture/formal-contract.md`: contract, assumptions, and limits.
 - `experiments/single-node/README.md` and `RESULTS.md`: preregistered
   single-node protocol and the first collect run.
+- `docs/adr/0027-active-single-node-closed-loop.md`: opt-in closed-loop
+  architecture boundary.
 - `paper/main.tex`: thesis argument and results.
 
 Other architecture reviews, gap registers, roadmaps, ADRs, and evidence pages
@@ -88,7 +108,11 @@ claims. One status page replaces the previous parallel status tables.
 The active claim is supported only by:
 
 - the deterministic core tests, the production C1-C3 conformance tests, the
-  bounded active model, and the reference simulation;
+  bounded active model and its refinement witnesses, fuzz/concurrency checks,
+  and the reference simulation;
+- the deterministic synthetic active-loop experiment and its reproducible
+  CSV/summary, which is functional wiring evidence rather than claim-grade
+  out-of-memory evidence;
 - the preregistered single-node experiment and its raw artifacts.
 
 The bounded active model is a finite abstract check, not a proof; its README
@@ -126,11 +150,14 @@ cluster startup-failure criteria were registered on 2026-12-29 before any
 cluster run), so the claim-grade failure experiment requires a native Linux
 single-GPU host. The cluster lease harness is prepared with named owner/observer
 callers and a bind-before-activate Pod UID flow, but the cluster phase and
-native Linux run remain unrun. The standard HTTP extender applies the measured
-gate only and never creates a lease; the optional `plugins/kube-scheduler`
-adapter has a code-level Reserve/PreBind/Bind handoff test
-(`TestActiveRemoteAdapterClosedLoopLifecycle`) but is not the default
-single-node deployment claim.
+native Linux run remain unrun. The default HTTP extender applies the measured
+gate only and never creates a lease; the opt-in ADR 0027 closed-loop mode adds
+live-lease overlay, strict lease matching, a scheduling-gate controller, and
+an independent observer, tested through deterministic synthetic and component
+flows. The optional `plugins/kube-scheduler` adapter also has a code-level
+Reserve/PreBind/Bind handoff test
+(`TestActiveRemoteAdapterClosedLoopLifecycle`), but neither path is the
+claim-grade native Linux deployment result.
 
 Synthetic results show that the mechanism behaves as specified under the
 model's assumptions. They do not establish fleet behavior, production

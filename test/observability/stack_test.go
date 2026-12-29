@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -110,6 +111,11 @@ func TestSmokeScriptChecksStackRoutes(t *testing.T) {
 		"gpu-reconcile-operations",
 		"/api/v2/alerts",
 		"ObservabilitySmoke",
+		"compose stop extender",
+		"/api/v1/alerts",
+		"ExtenderDown",
+		"alert received: ExtenderDown (firing)",
+		"observability-smoke: ExtenderDown fired and reached alert-sink",
 		"observability-smoke: passed",
 		"--status exited --services",
 		`echo "observability-smoke: $service exited before $name was ready" >&2`,
@@ -121,6 +127,63 @@ func TestSmokeScriptChecksStackRoutes(t *testing.T) {
 	} {
 		if !strings.Contains(script, want) {
 			t.Errorf("observability-smoke.sh is missing %q", want)
+		}
+	}
+}
+
+func TestRulesUnitTestsCoverShippedRules(t *testing.T) {
+	root := repoRoot(t)
+	testFile := read(t, root, "deploy/prometheus/tests/rules_test.yaml")
+	for _, want := range []string{
+		"rule_files:",
+		"../rules.yaml",
+		"../rules-core.yaml",
+		"../recording.yaml",
+		"evaluation_interval:",
+		"exp_alerts: []",
+		"promql_expr_test:",
+	} {
+		if !strings.Contains(testFile, want) {
+			t.Errorf("rules_test.yaml is missing %q", want)
+		}
+	}
+
+	alertPattern := regexp.MustCompile(`(?m)^\s*-\s+alert:\s+([A-Za-z0-9_]+)\s*$`)
+	for _, file := range []string{"deploy/prometheus/rules.yaml", "deploy/prometheus/rules-core.yaml"} {
+		matches := alertPattern.FindAllStringSubmatch(read(t, root, file), -1)
+		if len(matches) == 0 {
+			t.Fatalf("%s has no alert rules", file)
+		}
+		for _, match := range matches {
+			if !strings.Contains(testFile, "alertname: "+match[1]) {
+				t.Errorf("rules_test.yaml has no alert_rule_test for %s from %s", match[1], file)
+			}
+		}
+	}
+
+	recordPattern := regexp.MustCompile(`(?m)^\s*-\s+record:\s+([A-Za-z0-9_:]+)\s*$`)
+	matches := recordPattern.FindAllStringSubmatch(read(t, root, "deploy/prometheus/recording.yaml"), -1)
+	if len(matches) == 0 {
+		t.Fatal("deploy/prometheus/recording.yaml has no recording rules")
+	}
+	for _, match := range matches {
+		if !strings.Contains(testFile, match[1]) {
+			t.Errorf("rules_test.yaml does not exercise recording rule %s", match[1])
+		}
+	}
+}
+
+func TestVerifyObservabilityRunsRuleUnitTests(t *testing.T) {
+	root := repoRoot(t)
+	script := read(t, root, "hack/verify-observability.sh")
+	for _, want := range []string{
+		"deploy/prometheus/tests/rules_test.yaml",
+		"promtool test rules rules_test.yaml",
+		"test rules rules_test.yaml",
+		"promtool check rules",
+	} {
+		if !strings.Contains(script, want) {
+			t.Errorf("verify-observability.sh is missing %q", want)
 		}
 	}
 }

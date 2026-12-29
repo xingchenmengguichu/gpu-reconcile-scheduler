@@ -37,6 +37,7 @@ not_in_nav: |
   paper/**/*.md
   skills/**/*.md
   skills/*.md
+  experiments/active-loop/README.md
   experiments/single-node/README.md
   experiments/single-node/RESULTS.md
   experiments/single-node/platform-limited/README.md
@@ -147,6 +148,7 @@ nav:
           - "0024: Contract closure v5, full-chain evidence, and strict-evidence guards": docs/adr/0024-contract-closure-v5-and-full-chain-evidence.md
           - "0025: Closure alignment: approved topic correction, commit-time activation clock, reset identity safety, restart-v2 observation, and two-phase local flow": docs/adr/0025-closure-alignment-activation-clock-reset-identity-and-two-phase-flow.md
           - "0026: Delete UID preconditions and reset fault matrix": docs/adr/0026-delete-uid-preconditions-and-reset-fault-matrix.md
+          - "0027: Active single-node closed loop": docs/adr/0027-active-single-node-closed-loop.md
           - "Architecture decisions": docs/adr/README.md
           - "NNNN: Short decision title": docs/adr/template.md
   - Evidence:

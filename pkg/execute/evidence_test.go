@@ -129,6 +129,54 @@ func TestExecutorEvidenceGatedTerminalOperations(t *testing.T) {
 	})
 }
 
+func TestExecutorBoundPendingRequiresTerminalEvidence(t *testing.T) {
+	placement := model.Placement{Node: "node-0", CardID: "card-0"}
+	exec, dir := newExecutor()
+	exec.RequireTerminalEvidence = true
+	bound := exec.Reserve(model.Pod{ID: "pod-bound", PodUID: "pod-uid-bound", Slices: 1, MemoryMiB: 1024}, placement, 0)
+	if bound.ID == "" || bound.PodUID != "pod-uid-bound" {
+		t.Fatalf("bound pending reserve = %+v", bound)
+	}
+	if exec.Abort(bound.ID, "pod failed", 1000) {
+		t.Fatal("strict Abort succeeded for bound pending lease without evidence")
+	}
+	current, ok := exec.Leases.Get(bound.ID)
+	if !ok || current.State != model.LeasePending || current.EndMillis != 0 {
+		t.Fatalf("bound pending after rejected abort = %+v ok=%v", current, ok)
+	}
+	evidence := lease.TerminalEvidence{
+		PodGone: true, DeviceReleased: true, ObservedAtMillis: 900,
+		LeaseID: bound.ID, PodUID: "pod-uid-bound", CardID: "card-0", Node: "node-0",
+	}
+	if ok, err := exec.AbortWithEvidence(bound.ID, "pod failed", 1000, evidence); err != nil || !ok {
+		t.Fatalf("AbortWithEvidence bound pending = %v, %v; want true, nil", ok, err)
+	}
+	aborted, _ := exec.Leases.Get(bound.ID)
+	if aborted.State != model.LeaseFailed {
+		t.Fatalf("bound pending abort = %+v, want failed", aborted)
+	}
+	if stored, ok := exec.Leases.TerminalEvidenceFor(bound.ID); !ok || stored != evidence {
+		t.Fatalf("bound pending evidence = %+v ok=%v, want %+v", stored, ok, evidence)
+	}
+	card, _ := dir.Card("card-0")
+	if card.UsedSlices != 0 || card.DeclaredFreeMiB != 8192 {
+		t.Fatalf("bound pending capacity not returned: %+v", card)
+	}
+
+	legacyExec, _ := newExecutor()
+	legacyExec.RequireTerminalEvidence = true
+	unbound := legacyExec.Reserve(model.Pod{ID: "pod-unbound", Slices: 1, MemoryMiB: 1024}, placement, 0)
+	if unbound.ID == "" || unbound.PodUID != "" {
+		t.Fatalf("unbound pending reserve = %+v", unbound)
+	}
+	if !legacyExec.Abort(unbound.ID, "legacy pending cleanup", 1000) {
+		t.Fatal("strict Abort rejected unbound pending lease without evidence")
+	}
+	if _, ok := legacyExec.Leases.TerminalEvidenceFor(unbound.ID); ok {
+		t.Fatal("unbound pending abort recorded terminal evidence")
+	}
+}
+
 func TestExecutorRejectedEvidenceLeavesStateUnchanged(t *testing.T) {
 	exec, dir := newExecutor()
 	placement := model.Placement{Node: "node-0", CardID: "card-0"}

@@ -25,11 +25,14 @@ native Linux evidence as claim-grade. Platform-limited outputs follow these
 rules:
 
 - Do not place outputs under `experiments/single-node/results/`.
-- Do not add outputs to `manifest_pins` or `hack/verify-active-evidence.sh`.
-- Do not use outputs to compute or update active paper numbers or generated
+- Do not add outputs to active `manifest_pins` in
+  `hack/verify-active-evidence.sh`, to active paper numbers, or to generated
   LaTeX.
 - Do not describe the runs as claim-grade or as out-of-memory prevention
   evidence.
+- A frozen archive may have separate external pins in
+  `hack/verify-active-evidence.sh`; those pins verify its bytes and full file
+  set without registering it as active evidence.
 
 Write command output under this directory, for example
 `experiments/single-node/platform-limited/lease-only/`. The active renderer
@@ -48,7 +51,7 @@ rejects lease-only and platform-limited metadata instead of rendering it.
 | `platform_class` | Detected platform class |
 | `claim_grade` | `false` for `wsl2`, `windows-wddm`, and `other`; `true` only for `native-linux` |
 | `evidence_scope` | `platform-limited-wsl2` for WSL2; `platform-limited-windows-wddm`, `platform-limited-other`, or `native-linux` for the other classes |
-| `provenance` | Commit, tracked-tree state, and script digests |
+| `provenance` | Commit, tracked-tree state, and script digests (new runs record both runner scripts) |
 | `status` | `complete` or `error` |
 
 No gate grid artifacts (`cluster_gate_trials.csv`, `cluster_gate_summary.json`)
@@ -61,13 +64,30 @@ Environment: WSL2 Ubuntu, kernel `6.6.87.2-microsoft-standard-WSL2`,
 RTX 4060 Laptop GPU, driver 566.24, k3s `v1.37.4+k3s1`, NVIDIA runtime 1.20.3.
 Source commit recorded in `manifest.json`: `faff02c8cd8305f417fda7af3151fe27425d49f1`.
 
-The runner passed all three platform-limited stages:
+The runner records three platform-limited stages:
 
-1. read-only preflight (WDDM warning only);
-2. k3s GPU smoke: four concurrent time-sliced GPU Pods on the same physical
-   GPU, collector push, extender gate outcomes, and the named owner/observer
-   admission lifecycle (owner self-attest 403, observer release 200);
-3. lease-only: 10 paired trials (5 `timer_only`, 5 `evidence_gated`).
+1. read-only preflight passed (manifest stage status);
+2. k3s GPU smoke stage passed in the manifest. Raw preflight and k3s smoke
+   console logs were not archived by the WSL2 runner, so per-step smoke
+   details are not independently verifiable from this archive;
+3. lease-only passed: 10 paired trials (5 `timer_only`, 5 `evidence_gated`).
+
+Archive boundary and evidence gaps:
+
+- Archived files: `environment.json`, `manifest.json`,
+  `lease/lease_summary.json`, `lease/lease_trials.csv`,
+  `lease/metadata.json`, and `SHA256SUMS`. Raw k3s smoke and preflight logs are
+  absent; do not fabricate or cite per-step smoke results from this archive.
+- `hack/verify-active-evidence.sh` verifies this archive against external pins
+  for `SHA256SUMS` and `manifest.json` and checks the complete file set and
+  every listed digest. It is not in active `manifest_pins` or `results/`.
+- Provenance erratum: the frozen `lease/metadata.json` `provenance.scripts`
+  lists `experiments/single-node/env/run_native_linux.sh` instead of
+  `experiments/single-node/env/run_wsl_platform_limited.sh`, while
+  `environment.json` and `manifest.json` list
+  `run_wsl_platform_limited.sh`. The archive is frozen and unchanged; future
+  runs use the corrected shared provenance list containing both runner
+  scripts.
 
 Lease summary from `lease/lease_summary.json`:
 
@@ -87,7 +107,14 @@ This is a platform-limited functional check only: `claim_grade=false`,
 the Windows WDDM driver and still overcommits memory (the 2026-12-28 touch
 probe failed platform validity), so this run does not support an
 out-of-memory prevention claim and is not active evidence or paper input.
-Verify the archived files with:
+Verify the archived files with the external pins and complete file-set check:
+
+```bash
+bash hack/verify-active-evidence.sh
+```
+
+The archive's internal checksum file can also be checked directly, but that
+alone is not the external pin:
 
 ```bash
 (cd experiments/single-node/platform-limited/wsl2-20261229 && sha256sum -c SHA256SUMS)

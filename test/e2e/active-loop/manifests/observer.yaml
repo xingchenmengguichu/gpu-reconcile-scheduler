@@ -1,0 +1,142 @@
+# Independent evidence observer. It watches annotated Pods in the test
+# namespace, reads the separate device-release snapshot, and submits complete
+# terminal evidence through the dedicated evidence_observer credential. The
+# ConfigMap is mounted as a directory (no subPath) so kubelet can refresh the
+# file after the script patches it.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: observer
+  namespace: NAMESPACE_PLACEHOLDER
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: observer
+  namespace: NAMESPACE_PLACEHOLDER
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: observer
+  namespace: NAMESPACE_PLACEHOLDER
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: observer
+subjects:
+  - kind: ServiceAccount
+    name: observer
+    namespace: NAMESPACE_PLACEHOLDER
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: observer
+  namespace: NAMESPACE_PLACEHOLDER
+  labels:
+    app: observer
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: observer
+  template:
+    metadata:
+      labels:
+        app: observer
+    spec:
+      serviceAccountName: observer
+      automountServiceAccountToken: true
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      tolerations:
+        - key: node-role.kubernetes.io/control-plane
+          operator: Exists
+          effect: NoSchedule
+      containers:
+        - name: observer
+          image: LEASE_CONTROLLER_IMAGE_PLACEHOLDER
+          imagePullPolicy: IfNotPresent
+          args:
+            - -role=observer
+            - -admission-url=http://admission:8080
+            - -admission-token-env=ADMISSION_OBSERVER_TOKEN
+            - -namespace=NAMESPACE_PLACEHOLDER
+            - -require-terminal-evidence
+            - -device-release-snapshot=/etc/gpu/release-snapshot.json
+            - -device-release-max-age=30m
+            - -device-release-baseline-used-mib=0
+            - -device-release-baseline-used-slices=0
+            - -interval=1s
+            - -resync=10s
+            - -missing-grace=5s
+            - -metrics-addr=0.0.0.0:9093
+          env:
+            - name: ADMISSION_OBSERVER_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: admission-credentials
+                  key: observer-token
+          ports:
+            - name: metrics
+              containerPort: 9093
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: metrics
+            initialDelaySeconds: 2
+            periodSeconds: 5
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: metrics
+            initialDelaySeconds: 2
+            periodSeconds: 2
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+          volumeMounts:
+            - name: release-snapshot
+              mountPath: /etc/gpu
+              readOnly: true
+      volumes:
+        - name: release-snapshot
+          configMap:
+            name: observer-release-snapshot
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: observer
+  namespace: NAMESPACE_PLACEHOLDER
+  labels:
+    app: observer
+spec:
+  selector:
+    app: observer
+  ports:
+    - name: metrics
+      port: 9093
+      targetPort: metrics

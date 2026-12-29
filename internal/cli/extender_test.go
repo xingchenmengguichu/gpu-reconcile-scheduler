@@ -95,6 +95,69 @@ func TestExtenderRejectsInvalidAdminClientCAFlags(t *testing.T) {
 	}
 }
 
+func TestExtenderRejectsInvalidLeaseFlags(t *testing.T) {
+	t.Setenv("EXTENDER_ADMIN_TOKEN", "")
+	t.Setenv("EXTENDER_ADMIN_INGEST_TOKEN", "")
+	t.Setenv("ADMISSION_LEASE_TOKEN", "")
+	cases := []struct {
+		name     string
+		args     []string
+		wantText string
+	}{
+		{
+			name:     "require lease without admission url",
+			args:     []string{"extender", "-require-lease"},
+			wantText: "-require-lease requires -lease-admission-url",
+		},
+		{
+			name:     "require lease without token env value",
+			args:     []string{"extender", "-require-lease", "-lease-admission-url", "http://127.0.0.1:8080"},
+			wantText: "ADMISSION_LEASE_TOKEN",
+		},
+		{
+			name:     "require lease with custom empty token env",
+			args:     []string{"extender", "-require-lease", "-lease-admission-url", "http://127.0.0.1:8080", "-lease-token-env", "CUSTOM_LEASE_TOKEN"},
+			wantText: "CUSTOM_LEASE_TOKEN",
+		},
+		{
+			name:     "require lease with empty token env name",
+			args:     []string{"extender", "-require-lease", "-lease-admission-url", "http://127.0.0.1:8080", "-lease-token-env", ""},
+			wantText: "-require-lease requires -lease-token-env",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var stdout, stderr bytes.Buffer
+			if code := Run(tc.args, &stdout, &stderr); code != 2 {
+				t.Fatalf("code = %d, stderr = %s, want 2", code, stderr.String())
+			}
+			if !strings.Contains(stderr.String(), tc.wantText) {
+				t.Fatalf("stderr = %q, want substring %q", stderr.String(), tc.wantText)
+			}
+		})
+	}
+
+	t.Setenv("ADMISSION_LEASE_TOKEN", "lease-token")
+	var stdout, stderr bytes.Buffer
+	if code := Run([]string{"extender", "-require-lease", "-lease-admission-url", "not-a-url"}, &stdout, &stderr); code != 1 {
+		t.Fatalf("invalid lease admission URL code = %d, stderr = %s, want 1", code, stderr.String())
+	}
+	if !strings.Contains(stderr.String(), "lease admission client") {
+		t.Fatalf("stderr = %q, want lease admission client error", stderr.String())
+	}
+
+	stdout.Reset()
+	stderr.Reset()
+	if code := Run([]string{"extender", "-h"}, &stdout, &stderr); code != 0 {
+		t.Fatalf("extender -h code = %d, stderr = %s", code, stderr.String())
+	}
+	for _, flagName := range []string{"-lease-admission-url", "-lease-token-env", "-require-lease"} {
+		if !strings.Contains(stderr.String(), flagName) {
+			t.Fatalf("extender -h missing %s: %s", flagName, stderr.String())
+		}
+	}
+}
+
 func TestExtenderRuntimeConfigFileStartupFailure(t *testing.T) {
 	t.Setenv("EXTENDER_ADMIN_TOKEN", "")
 	t.Setenv("EXTENDER_ADMIN_INGEST_TOKEN", "")

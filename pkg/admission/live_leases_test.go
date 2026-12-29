@@ -153,6 +153,29 @@ func TestLiveLeasesRouteMinimizedFilteredAndSorted(t *testing.T) {
 	}
 }
 
+func TestLiveLeasesIncludesBoundPodUID(t *testing.T) {
+	now := int64(1500)
+	handler, _ := newActiveObserverHandler(t, &now)
+	reserved := activeReservedLease(t, handler, "pod-live-uid", "pod-uid-live", "create-live-uid")
+	rec := doJSON(t, handler.Mux(), http.MethodGet, "/live-leases", nil, "owner-token")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("live-leases code = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var resp LiveLeasesResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	if len(resp.Leases) != 1 || resp.Leases[0].ID != reserved.Lease.ID ||
+		resp.Leases[0].PodUID != "pod-uid-live" {
+		t.Fatalf("live leases = %+v, want bound pod_uid", resp.Leases)
+	}
+	for _, forbidden := range []string{"pod_id", "tenant", "caller", "request_id"} {
+		if strings.Contains(rec.Body.String(), forbidden) {
+			t.Fatalf("response leaked forbidden field %q: %s", forbidden, rec.Body.String())
+		}
+	}
+}
+
 func TestLiveLeasesAuthorizationScopesFullVisibility(t *testing.T) {
 	handler, _ := newCallerHandler(t, []Caller{
 		{Name: "scheduler-a", Token: "token-a", Tenants: []string{"team-a"}},

@@ -56,12 +56,18 @@ The pod waits. When the holder releases, the same pod is admitted. The rest of t
 A hard constraint is checked before a score is used. A missing, stale, or future measured sample is rejected, not guessed; the scorer and feasibility hard constraints have regression tests.
 
 The standard HTTP extender applies the gate and the score; its active path
-rejects `-reconcile-enabled=false` and `-max-age <= 0`. The single-writer
-`serve` admission service persists journaled leases and releases an active
-lease only with Pod-gone plus device-release evidence; it does not
-timer-reclaim active leases. The extender does not create leases or consume
-the ledger. The reference simulator and exporter still own the frozen
-historical lease/reclaim/ledger demonstrations.
+rejects `-reconcile-enabled=false` and `-max-age <= 0`. The opt-in single-node
+closed loop in [ADR 0027](docs/adr/0027-active-single-node-closed-loop.md) adds
+a read-only lease reader, live-lease overlay with `-require-lease`, a
+scheduling-gate controller, and an independent observer with a separate
+`evidence_observer` credential. A deterministic synthetic functional
+experiment is in [experiments/active-loop](experiments/active-loop/README.md);
+it is not OOM evidence. The single-writer `serve` admission service persists
+journaled leases and releases an active lease only with Pod-gone plus
+device-release evidence; it does not timer-reclaim active leases. The default
+extender still does not create leases or consume the ledger. The reference
+simulator and exporter still own the frozen historical lease/reclaim/ledger
+demonstrations.
 
 ### Frozen historical integrations
 

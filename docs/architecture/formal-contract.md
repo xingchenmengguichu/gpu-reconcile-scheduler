@@ -1,6 +1,6 @@
 # Formal contract for reconciliation-first admission and terminal occupancy
 
-> Status: active contract C1-C3; last updated 2026-12-28.
+> Status: active contract C1-C3; last updated 2026-12-29.
 >
 > Scope: `docs/scope.md` defines the active validation surface. C1-C3 on this
 > page are the active measured-gate and evidence-gated-lease contract. C4, C5,
@@ -233,13 +233,19 @@ entry points cannot disable freshness or the gate.
 
 **Proof sketch.** Admission evaluates `Gate.Check` and feasibility against the
 authoritative snapshot before reserving capacity under the store lock; a
-rejection returns a decision with no bind. The atomic gate+lease authority is
-the admission `/admit` path or the plugin `/reserve`+`/activate` path, where the
-gate, feasibility, effective-capacity check, and lease creation/transition run
-under one store writer lock; concurrent requests on the same snapshot serialize
-there. The standard extender filter evaluates gate and feasibility before
-scoring and excludes or scores 0 for failed cards, but it is advisory and does
-not create leases. From \(G_t(p,c)\), \(R_c-\mu \ge m_p\); with \(\mu \ge 0\),
+rejection returns a decision with no bind. On the admission service active
+path, `/admit` atomically checks the gate, feasibility, effective capacity, and
+lease creation under one store writer lock and requires a bound non-empty
+`pod_uid`. The reserve flow instead checks gate and feasibility when creating a
+pending lease through `/reserve` (a pending lease may be created without a Pod
+UID), records the real Pod UID through `/bind`, and transitions to active
+through `/activate`; active activation requires a bound non-empty `pod_uid` and
+revalidates the gate and feasibility under the same store writer lock. Concurrent requests on the same
+snapshot serialize there. The standard extender filter evaluates gate and
+feasibility before scoring and excludes or scores 0 for failed cards, but it is
+advisory and does not create leases. The optional scheduler plugin adapter has
+a code-level reserve/pre-bind/bind handoff test but is not the deployed active
+single-node path. From \(G_t(p,c)\), \(R_c-\mu \ge m_p\); with \(\mu \ge 0\),
 \(R_c \ge m_p\). \(\mathrm{Fresh}_t\) excludes missing, stale, and future
 samples, and the active CLI rejects configurations that would set \(A \le 0\),
 disable the gate, or accept request-supplied cards. A score cannot override the
@@ -296,13 +302,33 @@ remains committed. Supplied evidence identity fields (`lease_id`, `pod_uid`,
 lease, and the observation timestamp must not precede activation or the Pod
 bind clock. Active leases are never timer-reclaimed. Terminal evidence
 is persisted and restored fail-closed on the active path. On the active path,
-admission and activation require a bound non-empty `pod_uid`; an active lease's
-Pod UID is immutable, and terminal evidence must repeat a matching non-empty
+`/admit` and activation require a bound non-empty `pod_uid`; `/reserve` may
+create a pending lease without one, and `/bind` records the Pod UID before
+`/activate`. An active lease's Pod UID is immutable, and terminal evidence must
+repeat a matching non-empty
 `pod_uid` plus every identity field present on the lease. A restored active
 lease without a bound Pod UID remains occupied and terminalization is rejected.
 Active callers are named: only an `evidence_observer` may submit evidence on
 `/complete` or `/abort`, the server writes `observed_by`, and owners cannot
-self-attest.
+self-attest. A named caller may instead be `read_only`, allowing only
+`GET /status` and `GET /live-leases` and no lease mutation.
+
+### 3.4 Closed-loop wiring (ADR 0027)
+
+The opt-in single-node loop connects the standard extender and the admission
+authority without adding a second occupancy ledger. With
+`-lease-admission-url`, `-lease-token-env`, and `-require-lease`, the active
+extender reads live leases with a read-only caller, overlays them on card
+snapshots through `lease.EffectiveCard`, and rejects a GPU Pod when no matching
+live lease exists (`lease_missing`) or when the lease feed is unavailable
+(`lease_unavailable`). CPU-only and unmanaged DRA Pods keep their existing
+behavior. The `lease-gate-controller` reserves, binds the real Pod UID, and
+activates a lease before removing the `gpu-reconcile/lease-bound` scheduling
+gate; an optional mutating webhook injects that gate at Pod creation. A separate
+observer identity submits complete terminal evidence only after observing both
+Pod-gone and an independent device-release source; Pod state alone is not
+evidence of device release. The default gate-only extender behavior remains
+unchanged when the closed-loop flags are unset.
 
 **Proof sketch.** State transitions in `pkg/lease` and `pkg/lease/journal.go`
 check current state and terminal absorption under the store lock; `Claim` and
@@ -320,9 +346,10 @@ stale, missing, or future card timestamps and a non-positive clock. The
 non-observer creator and an `evidence_observer`, requires a bound Pod UID and
 terminal evidence for active complete/abort, restricts an observer to
 `/complete` or `/abort` with complete evidence, and skips active leases during
-reclaim; the
-`plugins/kube-scheduler` reservation lifecycle is frozen historical material
-outside this claim. Tests cover rejected missing/partial evidence, wrong or
+reclaim. The opt-in ADR 0027 closed-loop path uses the lease-gate controller
+and a separate observer role; the legacy `plugins/kube-scheduler` reservation
+lifecycle remains frozen historical material outside this claim. Tests cover
+rejected missing/partial evidence, wrong or
 missing Pod UID, late Pod UID binding, observer overreach, server-owned
 `observed_by`, replay and duplicate terminal transitions, unchanged revision,
 restore fail-closed, and capacity returned once; `test/e2e/local/run.sh`
@@ -332,7 +359,9 @@ activate flow, but the cluster phase remains unrun. The harness also provides a
 lease-only path for platform-limited WSL2 functional checks: it runs only the
 paired lease trials, records `mode: "lease-only"`, `claim_grade: false`, and
 `evidence_scope: "platform-limited-wsl2"`, and active renderers reject it. It
-runs no gate grid and is not active evidence.
+runs no gate grid and is not active evidence. The frozen `wsl2-20261229`
+archive is verified by external pins outside the active result pins; its raw
+k3s smoke logs were not archived, so only stage status is recorded.
 
 **Limit.** "Exactly once" assumes single-writer/journal semantics (A1) and
 truthful external observations (A4); evidence identity binding is structural,
@@ -346,11 +375,13 @@ handled by idempotent allocation IDs but is not proven for arbitrary storage
 failures. The single-node lease harness uses the admission HTTP service as the
 authority and does not claim a production lease-controller or DRA-driver
 integration. The active single-node evidence boundary is one node, one card,
-one driver state, time-slicing; the cluster phase remains unrun. The standard
-HTTP extender applies the gate only and never creates a lease; the optional
-`plugins/kube-scheduler` adapter's Reserve/PreBind/Bind handoff has the
-closed-loop test `TestActiveRemoteAdapterClosedLoopLifecycle` but is outside
-the active single-node deployment claim.
+one driver state, time-slicing; the cluster phase remains unrun. The default
+HTTP extender applies the gate only and never creates a lease; the opt-in
+ADR 0027 closed-loop mode adds lease-aware filtering, the `lease-gate-controller`,
+and an independent observer, covered by deterministic synthetic and component
+tests. The optional `plugins/kube-scheduler` adapter's Reserve/PreBind/Bind
+handoff also has `TestActiveRemoteAdapterClosedLoopLifecycle`, but neither
+path is the claim-grade native Linux deployment result.
 
 ## 5. Failure modes and explicit non-claims
 
@@ -387,35 +418,45 @@ the active single-node deployment claim.
 
 ## 6. Active executable checks and mapping
 
-The active package list is `hack/active-packages.txt` (including the
+The active package list is `hack/active-packages.txt` (including the bounded
+model, the deterministic `experiments/active-loop` experiment, and the
 single-node experiment baseline tool under
 `experiments/single-node/timer-baseline`); `hack/verify-active.sh` runs
-formatting, vet, build, and race tests for those packages. Required CI also
-runs root `golangci-lint`, `hack/demo.sh`, `test/e2e/local/run.sh`,
+formatting, vet, build, and race tests for those packages. A new package entry
+is validated by the contract tests (it must exist and contain Go files) and is
+automatically included in the required CI check. Required CI also runs root
+`golangci-lint`, `hack/demo.sh`, `test/e2e/local/run.sh`,
 `experiments/single-node/test_single_node.py`, the single-node environment
 runner self-tests (`experiments/single-node/env/test_preflight.sh`,
 `test_run_native_linux.sh`, and `test_run_wsl_platform_limited.sh`),
 `hack/verify-active-evidence.sh` (result hashes and generated paper numbers),
-and the static observability and dashboard tests
-(`go test ./test/observability ./test/dashboards`). The guards job checks shell
-syntax for every tracked `*.sh` file.
+the static observability and dashboard tests
+(`go test ./test/observability ./test/dashboards`), the observability asset and
+Prometheus rule unit tests (`hack/verify-observability.sh`), provenance
+status/navigation locks (`go test -race ./test/provenance`), and the
+kube-scheduler plugin (untagged and `k8s` tag), DRA driver, and etcd backend
+unit checks. `hack/verify-active-evidence.sh` also verifies the frozen
+platform-limited WSL2 archive against separate external pins without treating
+it as active evidence. The guards job checks shell syntax for every tracked
+`*.sh` file.
 
 | Property | Active implementation surface | Active checks and evidence |
 |---|---|---|
 | C1 gate and feasibility safety | `pkg/reconcile`, `pkg/feasibility`, `pkg/extender`, `pkg/admission`, `internal/cli` | `pkg/reconcile/active_conformance_test.go`, `pkg/reconcile/*_test.go`, `pkg/feasibility/feasibility_test.go`, `pkg/extender/*_test.go`, `pkg/admission/*_test.go`, `internal/cli/freshness_test.go`; single-node gate harness and `RESULTS.md` |
 | C2 non-reinterpretation | `pkg/lease`, `pkg/execute`, `pkg/admission`, `pkg/directory` | `pkg/lease/active_conformance_test.go`; lease restore/idempotency/conflict tests, admission commit/idempotency tests, lease journal revision checks |
 | C3 terminal occupancy and conservation | `pkg/lease`, `pkg/execute`, `pkg/admission`, `internal/cli` | `pkg/lease/active_conformance_test.go`, `pkg/admission/active_conformance_test.go`, `pkg/admission/observer_test.go`, `pkg/lease/evidence_test.go`, `pkg/execute/evidence_test.go`, `pkg/admission/terminal_evidence_test.go`, `internal/cli/serve_test.go`; `test/e2e/local/run.sh`; single-node lease harness (prepared, cluster unrun) |
+| Active single-node closed loop (ADR 0027) | `pkg/extender`, `pkg/admission`, `internal/cli`, `pkg/leaseagent`, `plugins/kube-scheduler/cmd/lease-gate-controller`, `plugins/kube-scheduler/cmd/lease-controller` | read-only caller and live-lease overlay/strict tests, gate-controller and webhook tests, observer and device-release evidence tests, deterministic `experiments/active-loop` synthetic functional experiment (not claim-grade out-of-memory evidence) |
 | Active reference simulation | `pkg/scenarios`, `internal/cli` | `hack/demo.sh`, `hack/verify-docs.sh` |
 | Active C1-C3 bounded model | `experiments/active-contract-model` | `go test -count=1 ./experiments/active-contract-model`; CSV/repeat/SHA pins; rule-to-code/test mapping in its README and production conformance tests (bounded abstract check plus refinement tests, not a proof) |
-| Single-node protocol and harness | `experiments/single-node` | `experiments/single-node/test_single_node.py`, `test_render_results.py`, `experiments/single-node/env/test_*.sh`, `harness.py plan`, `RESULTS.md`; pinned `SHA256SUMS` digests, exact file-set checks, and V1 raw-row recomputation |
+| Single-node protocol and harness | `experiments/single-node` | `experiments/single-node/test_single_node.py`, `test_render_results.py`, `experiments/single-node/env/test_*.sh`, `harness.py plan`, `RESULTS.md`; pinned `SHA256SUMS` digests, exact file-set checks, V1 raw-row recomputation, and separate external pins for the non-active platform-limited archive |
 
-The historical experiment byte-reproduction suite, provenance status/navigation
-locks, nested-module checks, DRA/etcd/observability/chart/kustomize/release
-checks run in the non-required historical CI job and are not part of this
-contract's required gate. Frozen V1/V2 single-node results predate provenance
-and are accepted only as legacy/unrecorded artifacts; new native Linux results
-must record commit, tracked-tree state, and script hashes and fail closed on an
-invalid platform or failed criteria.
+The historical experiment byte-reproduction suite, real etcd integration, and
+the broader DRA/observability/chart/kustomize/release checks run in the
+non-required historical CI job; provenance locks and the low-cost nested-module
+unit checks are part of the required gate. Frozen V1/V2 single-node results
+predate provenance and are accepted only as legacy/unrecorded artifacts; new
+native Linux results must record commit, tracked-tree state, and script hashes
+and fail closed on an invalid platform or failed criteria.
 
 ## 7. Frozen historical contract extensions
 

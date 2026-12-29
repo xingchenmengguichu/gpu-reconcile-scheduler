@@ -7,7 +7,10 @@
 # harness and smoke script manage their own disposable cluster objects. Any
 # failed stage exits nonzero without writing a manifest, so a run with a failed
 # gate cannot be mistaken for a claim-grade result. Partial output stays on
-# disk for inspection. WSL2 is rejected; there is no skip-as-pass path.
+# disk for inspection. Sanitized preflight and k3s GPU smoke transcripts are
+# written under OUTPUT_ROOT/transcripts with node names, hostnames, UUIDs, IP
+# addresses, and token-shaped values redacted. WSL2 is rejected; there is no
+# skip-as-pass path.
 #
 # Environment:
 #   OUTPUT_ROOT  fresh output directory (default:
@@ -77,12 +80,89 @@ trap cleanup EXIT
 
 mkdir -p "$output_root"
 
+# Collect redaction terms before any stage runs. Node names and hostnames are
+# never written to the output tree; they are only used to sanitize transcripts.
+redact_hostnames="$(
+  {
+    hostname 2>/dev/null || true
+    uname -n 2>/dev/null || true
+  } | tr -d '\r' | awk 'NF' | sort -u
+)"
+redact_nodes="$(
+  {
+    if [ -n "${NODE_NAME:-}" ]; then
+      printf '%s\n' "$NODE_NAME"
+    fi
+    if command -v kubectl >/dev/null 2>&1; then
+      kubectl get nodes -o jsonpath='{range .items[*]}{.metadata.name}{"\n"}{end}' \
+        --request-timeout=10s 2>/dev/null || true
+    fi
+  } | tr -d '\r' | awk 'NF' | sort -u
+)"
+
+archive_transcript() {
+  local stage="$1"
+  local raw_log="$2"
+  local transcript_dir="$output_root/transcripts"
+  local output_path="$transcript_dir/$stage.log"
+  mkdir -p "$transcript_dir"
+  if ! RUN_REDACT_HOSTNAMES="$redact_hostnames" \
+    RUN_REDACT_NODES="$redact_nodes" \
+    "$python_bin" - "$raw_log" "$output_path" <<'PY'
+import os
+import re
+import sys
+from pathlib import Path
+
+source = Path(sys.argv[1])
+target = Path(sys.argv[2])
+text = source.read_text(encoding="utf-8", errors="replace")
+
+
+def redact_terms(value, variable, marker):
+    terms = sorted(
+        {
+            term.strip()
+            for term in os.environ.get(variable, "").splitlines()
+            if term.strip()
+        },
+        key=len,
+        reverse=True,
+    )
+    for term in terms:
+        value = value.replace(term, marker)
+    return value
+
+
+text = redact_terms(text, "RUN_REDACT_HOSTNAMES", "<host>")
+text = redact_terms(text, "RUN_REDACT_NODES", "<node>")
+text = re.sub(
+    r"\b(?:GPU-)?[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b",
+    "<uuid>",
+    text,
+)
+text = re.sub(r"\b(?:\d{1,3}\.){3}\d{1,3}\b", "<ip>", text)
+text = re.sub(r"(?i)\bBearer\s+[A-Za-z0-9._~+/=-]+", "Bearer <redacted>", text)
+text = re.sub(
+    r"(?i)\b(token|password|secret)\b(\s*[:=]\s*)[A-Za-z0-9._~+/=-]+",
+    r"\1\2<redacted>",
+    text,
+)
+text = re.sub(r"(?<!sha256:)\b[0-9a-f]{32,}\b", "<redacted>", text)
+target.write_text(text, encoding="utf-8")
+PY
+  then
+    fail "failed to sanitize $stage transcript; stopping without writing a claim-grade result"
+  fi
+  printf 'run-native-linux: archived sanitized transcript %s\n' "$output_path"
+}
+
 # Capture the pre-run baseline before any stage changes device memory. The
 # host identity uses `uname -s`, `uname -r`, and `uname -m`; `uname -a` would
-# also include the hostname. Raw preflight and smoke console logs are not
-# written under OUTPUT_ROOT because they can include node names; they stay on
-# the terminal and in temporary files that are removed on exit. The GPU query
-# names only index, model, memory, and driver version, never a UUID.
+# also include the hostname. Preflight and smoke console output stays on the
+# terminal and in temporary files removed on exit; only the sanitized copies
+# under transcripts/ are archived. The GPU query names only index, model,
+# memory, and driver version, never a UUID.
 gpu_rows=""
 gpu_available="0"
 if gpu_rows="$(nvidia-smi --query-gpu=index,name,memory.total,memory.used,memory.free,driver_version --format=csv,noheader,nounits 2>/dev/null)"; then
@@ -113,6 +193,7 @@ from pathlib import Path
 
 script_files = [
     ("run_native_linux.sh", "experiments/single-node/env/run_native_linux.sh"),
+    ("run_wsl_platform_limited.sh", "experiments/single-node/env/run_wsl_platform_limited.sh"),
     ("preflight.sh", "experiments/single-node/env/preflight.sh"),
     ("harness.py", "experiments/single-node/harness.py"),
     ("single_node.py", "experiments/single-node/single_node.py"),
@@ -189,6 +270,7 @@ preflight_status=0
 REQUIRE_NATIVE_LINUX=1 PYTHON_BIN="$python_bin" \
   bash experiments/single-node/env/preflight.sh >"$preflight_log" 2>&1 || preflight_status=$?
 cat "$preflight_log"
+archive_transcript preflight "$preflight_log"
 if [ "$preflight_status" -ne 0 ]; then
   printf 'run-native-linux: preflight failed with exit %d; stopping before every GPU and cluster stage; partial output kept at %s (no claim-grade result)\n' "$preflight_status" "$output_root" >&2
   exit "$preflight_status"
@@ -223,6 +305,7 @@ smoke_log="$temporary_dir/k3s-gpu-smoke.log"
 smoke_status=0
 REQUIRE_K3S_GPU=1 bash experiments/k3s-gpu-smoke/run.sh >"$smoke_log" 2>&1 || smoke_status=$?
 cat "$smoke_log"
+archive_transcript k3s-gpu-smoke "$smoke_log"
 if [ "$smoke_status" -ne 0 ]; then
   printf 'run-native-linux: k3s GPU smoke failed with exit %d; stopping before collect and cluster; partial output kept at %s (no claim-grade result)\n' "$smoke_status" "$output_root" >&2
   exit "$smoke_status"
@@ -295,9 +378,17 @@ manifest = {
     "environment": environment,
     "provenance": environment.get("provenance", {}),
     "stages": [
-        {"name": "preflight", "status": "passed"},
+        {
+            "name": "preflight",
+            "status": "passed",
+            "transcript": "transcripts/preflight.log",
+        },
         {"name": "touch_canary", "status": "passed", "output": "canary"},
-        {"name": "k3s_gpu_smoke", "status": "passed"},
+        {
+            "name": "k3s_gpu_smoke",
+            "status": "passed",
+            "transcript": "transcripts/k3s-gpu-smoke.log",
+        },
         {"name": "collect", "status": "passed", "output": "collect"},
         {"name": "cluster", "status": "passed", "output": "cluster"},
     ],

@@ -13,6 +13,7 @@ func TestMkDocsStagesLinkedSingleNodeDocs(t *testing.T) {
 		t.Error("mkdocs.yml still excludes experiments from the built documentation")
 	}
 	for _, path := range []string{
+		"experiments/active-loop/README.md",
 		"experiments/single-node/README.md",
 		"experiments/single-node/RESULTS.md",
 		"experiments/single-node/platform-limited/README.md",
@@ -24,6 +25,7 @@ func TestMkDocsStagesLinkedSingleNodeDocs(t *testing.T) {
 
 	script := readFixtureFile(t, "hack/build-docs.sh")
 	for _, snippet := range []string{
+		"experiments/active-loop/README.md",
 		"experiments/single-node/README.md",
 		"experiments/single-node/RESULTS.md",
 		"experiments/single-node/platform-limited/README.md",
