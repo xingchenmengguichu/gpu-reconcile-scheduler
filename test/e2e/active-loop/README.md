@@ -137,12 +137,13 @@ cluster and runs this script with `SKIP_CLUSTER_CREATE=1`.
     device-release snapshot is published, the observer submits `/complete`,
     the lease reaches `released`, the complete action count increases by one,
     and the lease disappears from `/live-leases`.
-11. **Observer hydration after Pod-gone.** When `GET /live-leases` exposes
-    `pod_id`, `pod_bound_millis`, and `claim_uid`, the script runs an observer
-    restart after Pod deletion while release is blocked and verifies terminal
-    evidence after release. Until that admission hydration contract exists,
-    the scenario is recorded in the manifest with
-    `status: pending_dependency` and no pass is claimed.
+11. **Observer hydration after Pod-gone.** The script deletes a bound Pod
+    while release is blocked, restarts the observer, and verifies that the
+    restarted observer hydrates the live lease from `GET /live-leases`
+    (`pod_id`, `pod_bound_millis`, and `claim_uid`) and terminalizes it after a
+    fresh release observation. If an older server omits the hydration fields,
+    the scenario is recorded as `status: pending_dependency` and no pass is
+    claimed.
 
 The script prints a final line stating that the run is synthetic functional
 evidence and not claim-grade OOM or GPU evidence.

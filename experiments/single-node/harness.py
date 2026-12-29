@@ -2307,6 +2307,7 @@ spec:
             "-telemetry-snapshot=/etc/gpu/telemetry/snapshot.json",
             "-margin-mib=%d" % protocol.LEASE_MARGIN_MIB,
             "-max-age=%s" % protocol.CLOSED_LOOP_MAX_AGE,
+            "-evidence-max-age=%s" % protocol.CLOSED_LOOP_MAX_AGE,
             "-idle-after=%dms" % protocol.LEASE_IDLE_AFTER_MS,
             "-interval=%s" % protocol.LEASE_POLL_INTERVAL,
             "-operation-timeout=5s",
@@ -2646,6 +2647,8 @@ spec:
             "-role=observer",
             "-admission-url=http://admission:8080",
             "-admission-token-env=ADMISSION_OBSERVER_TOKEN",
+            "-lease-read-url=http://admission:8080",
+            "-lease-read-token-env=ADMISSION_READ_TOKEN",
             "-namespace=%s" % self.namespace,
             "-require-terminal-evidence",
             "-device-release-snapshot=/etc/gpu/telemetry/snapshot.json",
@@ -2723,6 +2726,11 @@ spec:
                 secretKeyRef:
                   name: admission-caller-tokens
                   key: observer-token
+            - name: ADMISSION_READ_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: admission-caller-tokens
+                  key: reader-token
           ports:
             - name: metrics
               containerPort: 9093

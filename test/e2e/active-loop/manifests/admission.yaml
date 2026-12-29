@@ -45,6 +45,7 @@ spec:
             - -telemetry-snapshot=/etc/gpu/snapshot.json
             - -margin-mib=0
             - -max-age=30m
+            - -evidence-max-age=10m
             - -auth-config=/etc/gpu/auth/callers.json
             - -interval=1s
           ports:
