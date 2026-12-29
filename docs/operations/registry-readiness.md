@@ -1,8 +1,12 @@
 # Registry and release readiness checklist (owner-gated)
 
+> **Historical record (2026-12-28):** release operations are frozen historical
+> records under [Project scope](../scope.md). This checklist retains the earlier
+> owner-gated release preparation as history; it is not a current requirement.
+
 > Status: v0.0.7 published without registry push ｜ last updated: 2026-12-18.
 >
-> This page prepares G-07. The owner approved and the repository published
+> This page prepared G-07. The owner approved and the repository published
 > v0.0.7 as a GitHub Release without a registry push on 2026-12-17. Do not push
 > an image or publish to a registry without separate item-by-item approval and
 > a target digest.
@@ -105,13 +109,13 @@ certification:
   remains a separate G-07 chart change.
 - **Action pins (done, #202).** All 79 external `uses:` references across the
   workflows are pinned to verified full commit SHAs with tag comments;
-  `hack/verify-action-pins.sh` self-test and guard run in CI.
+  `hack/verify-action-pins.sh` self-test and guard run in the non-required historical checks job.
 - **Nested advisories (done).** Both nested modules pin `golang.org/x/net`
   v0.64.0; `plugins/kube-scheduler` also pins otel/otel-trace v1.47.0 and
   cel-go v0.30.0. On 2026-12-17, govulncheck v1.11.0 (DB 2026-12-16) under Go
   1.27.5 reported no vulnerabilities for the root, kube-scheduler (untagged and
-  tagged), and DRA modules without suppression; nested scans are enabled in
-  `ci/lint`.
+  tagged), and DRA modules without suppression; nested scans run in the
+  historical checks job.
 - **Release environment approvals (done).** The `release` environment has the
   owner (`xingchenmengguichu`) as required reviewer, `prevent_self_review=false`,
   wait timer 0, and admin bypass disabled. The approval gate applies to the

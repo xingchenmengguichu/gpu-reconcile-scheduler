@@ -1,5 +1,9 @@
 # Assessment: December 2026
 
+
+> **Historical record (2026-12-28):** current scope and status are defined by
+> [Project scope](../scope.md). This page is retained for history and is not an active claim.
+
 > Status: current assessment of the active repository ｜ last updated: 2026-12-21.
 >
 > Scope: `gpu-reconcile-scheduler` only. The archived research repository has its own assessment; its scores and numbers are not reused here. This page is a communication device, not a certification: every score cites the strongest evidence and the largest gap, and no new measurement is introduced.

@@ -41,6 +41,7 @@ not_in_nav: |
 
 nav:
   - Home: README.md
+  - Project scope: docs/scope.md
   - Documentation index: docs/DOCS_INDEX.md
   - Getting started:
       - "Install on Kubernetes": docs/getting-started/install.md

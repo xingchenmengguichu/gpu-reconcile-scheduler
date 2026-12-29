@@ -1,14 +1,18 @@
 # Completion roadmap and gates
 
-> Status: maintained completion board ｜ last updated: 2026-12-21.
+
+> **Historical record (2026-12-28):** current scope and status are defined by
+> [Project scope](../scope.md). This page is retained for history and is not an active claim.
+
+> Status: historical status board (frozen 2026-12-28) ｜ last updated: 2026-12-21.
 >
-> This is the single planning board for closing local gaps without inflating
-> production claims. It links the [roadmap](../../ROADMAP.md), the
-> [gap register](gap-register.md), and
+> This was the historical planning board for closing local gaps. It links the
+> [roadmap](../../ROADMAP.md), the [gap register](gap-register.md), and
 > [requirements traceability](../architecture/requirements-traceability.md).
-> A status moves only when a test, reproducible evidence, or an owner-approved
-> run exists. PR counts and fixture additions do not move a gate by
-> themselves.
+> A status moved only when a test, reproducible evidence, or an owner-approved
+> run existed. PR counts and fixture additions did not move a gate by
+> themselves. The tables below are historical records, not current
+> requirements.
 
 ## Status vocabulary
 
@@ -20,8 +24,8 @@
 | `owner-blocked` | Requires owner approval of an environment, credentials, or scope before execution |
 | `deferred` | Intentionally waits on a research/paper scope decision or a preceding gate |
 
-Current assessment remains **research prototype B / production readiness D+**
-until new owner-approved evidence supports a change.
+At the freeze date the historical assessment recorded **research prototype B /
+production readiness D+**. Current scope is in [Project scope](../scope.md).
 
 ## Gates
 
@@ -57,16 +61,19 @@ until new owner-approved evidence supports a change.
 | Integrated simulation | `local-done` | Flow v2 (`pkg/flow` / `gpu-reconcile-scheduler flow`) runs four cards across two nodes with an NVLink ranking effect versus baseline, loopback admission, exact DRA core allocation, reservation hold/reminder, loopback SMTP delivery, no-backfill vs backfill wait/idle numbers, stale-card rejection and hold-failure replan, lifecycle heartbeat/completion, and cross-source panel invariants; [evidence/full-flow-local.md](../../evidence/full-flow-local.md) and [evidence/dra-preallocation-local.md](../../evidence/dra-preallocation-local.md) record transcripts/boundaries; the combined synthetic-device kind workflow run 50467158988 passed real kubelet driver/CDI/lease checks |
 | Opt-in enforcement and integrated evidence | `local-done` | [ADR 0020](../adr/0020-contract-enforcement-refinements-and-model-v2.md) adds default-off terminal evidence + two-phase eviction, activation freshness/gate revalidation, strict freshness/declared-channel propagation, hold-safe planning + strict hard-end, admission/client/chart flags, contract-model-v2 (6 contract arms/13 detected mutants), and binding-freshness/lifecycle-evidence/hold-safe/deadline-queue/telemetry-queue/duration-fairness/integrated-stress experiments with negative/cost results retained. [ADR 0021](../adr/0021-strict-enforcement-production-integration.md) adds durable sticky terminal-evidence policy/lifetime bounds, reconciled unknown backend outcomes, activation-window enforcement, measured-slice opt-in accounting, strict two-phase snapshot/evidence semantics, strict flags in etcd/Helm (including optional lease/placement controller components), provenance/CI reproduction and real-etcd jobs, plus lease-identity/slice-accounting/strict-hard-end/controller-progress/contract-model-v3 evidence. [ADR 0022](../adr/0022-local-ha-provider-profile-and-experiment-closure.md) adds the top-level experiment inventory, expanded byte-reproduction coverage, explicit historical provenance classification, `provider-profile-cdi`/`slice-accounting-e2e`/`controller-loop` deterministic evidence, etcd HA render/drill, and offline provider-profile/CDI fixtures; default behavior/frozen baselines unchanged; no real-cluster/GPU/HA/upstream claim |
 
-## Per-wave rules
+## Historical per-wave rules
+
+These rules governed the historical planning board and are not current
+requirements:
 
 - One bottleneck per PR set, normally 1–2 PRs from `dev`, at most three open PRs.
-- Every change includes tests or evidence, documentation synchronization, and
-  an explicit statement of what it does **not** prove.
-- Stop and report on real-cluster access, credentials, owner hardware,
-  registry pushes, or any unapproved environment; never fabricate logs or
-  backfill dates into frozen evidence.
-- Environment-gated runs must retain sanitized raw transcripts/artifacts with
-  commit, workflow, cluster alias, and command; unavailable environments are
+- Every change included tests or evidence, documentation synchronization, and
+  an explicit statement of what it did **not** prove.
+- Work stopped and reported on real-cluster access, credentials, owner
+  hardware, registry pushes, or any unapproved environment; logs and dates were
+  never fabricated or backfilled into frozen evidence.
+- Environment-gated runs retained sanitized raw transcripts/artifacts with
+  commit, workflow, cluster alias, and command; unavailable environments were
   recorded as skips, not results.
 - No assessment-score change without new traceable evidence; owner-gated gaps
-  stay open/in-progress until their acceptance conditions are met.
+  stayed open/in-progress until their acceptance conditions were met.

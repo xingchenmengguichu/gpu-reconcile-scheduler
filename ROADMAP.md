@@ -1,5 +1,9 @@
 # Roadmap
 
+
+> **Historical record (2026-12-28):** current scope and status are defined by
+> [Project scope](docs/scope.md). This page is retained for history and is not an active claim.
+
 This roadmap is directional, not a commitment. Items move when tests, evidence, and review exist.
 
 ## Where the project is

@@ -1,5 +1,9 @@
 # Publication checklist
 
+> **Historical record (2026-12-28):** the repository is already public. This
+> checklist retains the earlier publication audit and switch record as history;
+> current scope is in [Project scope](../scope.md).
+
 Use this before changing the repository visibility to public. The audit behind
 this page covered every tracked file, the full git history, and the object
 database.
