@@ -5,11 +5,19 @@ package kubescheduler
 import (
 	"context"
 	"errors"
+	"net/http/httptest"
+	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/admission"
+	admissionclient "github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/admission/client"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/lease"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/reconcile"
+	v1 "k8s.io/api/core/v1"
+	"k8s.io/kube-scheduler/framework"
 )
 
 func TestActiveAdapterRejectsDisabledFreshness(t *testing.T) {
@@ -273,5 +281,127 @@ func TestActiveRemoteAdapterRevalidatesFreshnessAtPreBind(t *testing.T) {
 	}
 	if activations != 1 {
 		t.Fatalf("remote activate called %d times, want 1", activations)
+	}
+}
+
+func TestActiveRemoteAdapterConcurrentReserveSerializesCapacity(t *testing.T) {
+	card := model.Card{
+		ID: "card-a", Node: "node-a", Form: model.FormTimeSlice,
+		SliceCount: 4, MemoryMiB: 4096,
+		DeclaredFreeMiB: 4096, MeasuredFreeMiB: 4096, MeasuredUsedMiB: 0,
+		MeasuredAtMillis: 1000,
+	}
+	store, err := lease.OpenStore(filepath.Join(t.TempDir(), "leases.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler, err := admission.NewActiveHandler(admission.Config{
+		Store: store,
+		Gate:  reconcile.Gate{MarginMiB: 0, MaxAgeMillis: 1000},
+		Cards: staticAdmissionCards{card},
+		Token: "secret",
+		Now:   func() int64 { return 1500 },
+	})
+	if err != nil {
+		t.Fatalf("NewActiveHandler: %v", err)
+	}
+	server := httptest.NewServer(handler.Mux())
+	t.Cleanup(server.Close)
+	client, err := admissionclient.New(server.URL, "secret")
+	if err != nil {
+		t.Fatal(err)
+	}
+	binds := 0
+	p := NewActiveWithConfig(Config{
+		MarginMiB:    0,
+		MaxAgeMillis: 1000,
+		Cards:        StaticCardSource{"node-a": {card}},
+		Now:          fixedNow(1500),
+		BindFunc: func(model.Pod, model.Placement) error {
+			binds++
+			return nil
+		},
+		Admission: client,
+	})
+	if p.initErr != nil {
+		t.Fatalf("NewActiveWithConfig: %v", p.initErr)
+	}
+	ctx := context.Background()
+	const workers = 6
+	states := make([]*fakeCycleState, workers)
+	pods := make([]*v1.Pod, workers)
+	for index := 0; index < workers; index++ {
+		states[index] = newFakeState()
+		pods[index] = gpuPod("active-remote-race-"+string(rune('a'+index)), 1, 3072)
+		if status := p.Filter(ctx, states[index], pods[index], fakeNode("node-a")); !status.IsSuccess() {
+			t.Fatalf("Filter before race = %v: %s", status.Code(), status.Message())
+		}
+	}
+	statuses := make(chan *framework.Status, workers)
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for index := 0; index < workers; index++ {
+		wg.Add(1)
+		go func(index int) {
+			defer wg.Done()
+			<-start
+			statuses <- p.Reserve(ctx, states[index], pods[index], "node-a")
+		}(index)
+	}
+	close(start)
+	wg.Wait()
+	close(statuses)
+	winner := -1
+	succeeded := 0
+	for status := range statuses {
+		if status.IsSuccess() {
+			succeeded++
+		}
+	}
+	if succeeded != 1 {
+		t.Fatalf("reserve succeeded %d times, want 1", succeeded)
+	}
+	// Identify the single winner from CycleState rather than status channel order.
+	for index := 0; index < workers; index++ {
+		data := readCycleData(states[index])
+		if data != nil && data.LeaseID != "" {
+			if winner != -1 {
+				t.Fatalf("multiple concurrent reserves recorded a lease: %d and %d", winner, index)
+			}
+			winner = index
+		}
+	}
+	if winner == -1 {
+		t.Fatal("no concurrent reserve recorded a lease")
+	}
+	snap, err := store.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	live := make([]model.Lease, 0, len(snap.Leases))
+	for _, item := range snap.Leases {
+		if item.State == model.LeasePending || item.State == model.LeaseActive {
+			live = append(live, item)
+		}
+	}
+	if len(live) != 1 || live[0].State != model.LeasePending {
+		t.Fatalf("live leases after concurrent reserve = %+v, want one pending", live)
+	}
+	if status := p.PreBind(ctx, states[winner], pods[winner], "node-a"); !status.IsSuccess() {
+		t.Fatalf("winner PreBind = %v: %s", status.Code(), status.Message())
+	}
+	if status := p.Bind(ctx, states[winner], pods[winner], "node-a"); !status.IsSuccess() {
+		t.Fatalf("winner Bind = %v: %s", status.Code(), status.Message())
+	}
+	if binds != 1 {
+		t.Fatalf("bindFunc called %d times, want 1", binds)
+	}
+	if _, err := client.CompleteWithEvidence(ctx, live[0].ID, "complete-race", lease.TerminalEvidence{
+		PodGone: true, DeviceReleased: true, ObservedAtMillis: 1500,
+	}); err != nil {
+		t.Fatalf("complete winner with evidence: %v", err)
+	}
+	if _, err := client.ReservePod(ctx, model.Pod{ID: "after-release", Slices: 1, MemoryMiB: 3072}, "node-a", "card-a", "after-release"); err != nil {
+		t.Fatalf("reserve after release: %v", err)
 	}
 }

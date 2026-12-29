@@ -1,11 +1,15 @@
 package admission
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -229,5 +233,102 @@ func TestRunActiveKeepsActiveLeaseAndReclaimsPending(t *testing.T) {
 	}
 	if states[pending.ID] != model.LeaseExpired {
 		t.Fatalf("pending lease after RunActive = %q, want expired", states[pending.ID])
+	}
+}
+
+func TestActiveHandlerConcurrentReserveAndAdmitSerializeCapacity(t *testing.T) {
+	for _, route := range []string{"/reserve", "/admit"} {
+		t.Run(route, func(t *testing.T) {
+			store, err := lease.OpenStore(filepath.Join(t.TempDir(), "leases.json"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			source := &mutableCardSource{cards: []model.Card{activationCard()}}
+			handler, err := NewActiveHandler(Config{
+				Store: store,
+				Gate:  reconcile.Gate{MarginMiB: 0, MaxAgeMillis: 1000},
+				Cards: source,
+				Now:   func() int64 { return 1500 },
+			})
+			if err != nil {
+				t.Fatalf("NewActiveHandler: %v", err)
+			}
+			const workers = 6
+			start := make(chan struct{})
+			codes := make(chan int, workers)
+			var wg sync.WaitGroup
+			for index := 0; index < workers; index++ {
+				body, err := json.Marshal(AdmitRequest{
+					Pod:       protocol.Pod{ID: fmt.Sprintf("pod-race-%d", index), Slices: 1, MemoryMiB: 3072},
+					CardID:    "card-a",
+					Node:      "node-a",
+					RequestID: fmt.Sprintf("race-create-%d", index),
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+				wg.Add(1)
+				go func(payload []byte) {
+					defer wg.Done()
+					req := httptest.NewRequest(http.MethodPost, route, bytes.NewReader(payload))
+					rec := httptest.NewRecorder()
+					<-start
+					handler.Mux().ServeHTTP(rec, req)
+					codes <- rec.Code
+				}(body)
+			}
+			close(start)
+			wg.Wait()
+			close(codes)
+			outcomes := map[int]int{}
+			for code := range codes {
+				outcomes[code]++
+			}
+			if outcomes[http.StatusOK] != 1 || outcomes[http.StatusConflict] != workers-1 {
+				t.Fatalf("%s outcomes = %v, want 1 OK and %d conflict", route, outcomes, workers-1)
+			}
+			snap, err := store.Snapshot()
+			if err != nil {
+				t.Fatal(err)
+			}
+			var winner model.Lease
+			live := 0
+			for _, item := range snap.Leases {
+				if item.State == model.LeasePending || item.State == model.LeaseActive {
+					live++
+					winner = item
+				}
+			}
+			if live != 1 {
+				t.Fatalf("live leases after concurrent %s = %d (%+v), want 1", route, live, snap.Leases)
+			}
+			if route == "/reserve" {
+				if winner.State != model.LeasePending {
+					t.Fatalf("reserve winner state = %q, want pending", winner.State)
+				}
+				rec := doJSON(t, handler.Mux(), http.MethodPost, "/activate", LeaseIDRequest{
+					LeaseID: winner.ID, RequestID: "race-activate",
+				}, "")
+				if rec.Code != http.StatusOK {
+					t.Fatalf("activate winner = %d %s", rec.Code, rec.Body.String())
+				}
+			} else if winner.State != model.LeaseActive {
+				t.Fatalf("admit winner state = %q, want active", winner.State)
+			}
+			evidence := lease.TerminalEvidence{PodGone: true, DeviceReleased: true, ObservedAtMillis: 1500}
+			rec := doJSON(t, handler.Mux(), http.MethodPost, "/complete", LeaseIDRequest{
+				LeaseID: winner.ID, RequestID: "race-complete", TerminalEvidence: &evidence,
+			}, "")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("complete winner = %d %s", rec.Code, rec.Body.String())
+			}
+			rec = doJSON(t, handler.Mux(), http.MethodPost, "/reserve", AdmitRequest{
+				Pod:    protocol.Pod{ID: "pod-after-release", Slices: 1, MemoryMiB: 3072},
+				CardID: "card-a", Node: "node-a", RequestID: "after-release",
+			}, "")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("reserve after capacity return = %d %s", rec.Code, rec.Body.String())
+			}
+		})
 	}
 }
