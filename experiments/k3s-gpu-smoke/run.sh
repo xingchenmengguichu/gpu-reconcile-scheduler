@@ -128,7 +128,7 @@ case "$kubelet_version" in
   *+k3s*) ;;
   *) skip "node $NODE_NAME is not k3s (kubelet version $kubelet_version)" ;;
 esac
-gpu_allocatable="$(kubectl get node "$NODE_NAME" -o jsonpath="{.status.allocatable['nvidia.com/gpu']}" 2>/dev/null || true)"
+gpu_allocatable="$(kubectl get node "$NODE_NAME" -o jsonpath="{.status.allocatable.nvidia\.com/gpu}" 2>/dev/null || true)"
 case "$gpu_allocatable" in
   ''|*[!0-9]*) skip "node $NODE_NAME has no nvidia.com/gpu allocatable resource" ;;
 esac

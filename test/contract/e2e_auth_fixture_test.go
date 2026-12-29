@@ -45,10 +45,14 @@ func TestK3sAdmissionFixtureUsesNamedCallers(t *testing.T) {
 		"evidence_observer",
 		"sampled_at_millis",
 		"admission-auth",
+		`status.allocatable.nvidia\.com/gpu`,
 	} {
 		if !strings.Contains(script, want) {
 			t.Errorf("experiments/k3s-gpu-smoke/run.sh is missing %q", want)
 		}
+	}
+	if strings.Contains(script, `allocatable['nvidia.com/gpu']`) {
+		t.Error("experiments/k3s-gpu-smoke/run.sh uses the bracket JSONPath that returns empty on newer kubelet output")
 	}
 }
 
