@@ -1,11 +1,13 @@
 # Root Go packages in the active scope: the measured gate, the evidence-gated
 # lease path, the admission/extender entry points, the reference simulation,
-# the single-node experiment baseline tool (timer-baseline), and the contract
-# surface. Historical experiments, provenance locks, nested modules, DRA,
-# etcd, observability, chart, and release checks are excluded.
+# the single-node experiment baseline tool (timer-baseline), the active-loop
+# synthetic experiment, and the contract surface. Historical experiments,
+# provenance locks, nested modules, DRA, etcd, observability, chart, and
+# release checks are excluded.
 ./api/protocol
 ./cmd/gpu-reconcile-scheduler
 ./experiments/active-contract-model
+./experiments/active-loop
 ./experiments/single-node/timer-baseline
 ./internal/cli
 ./internal/version
