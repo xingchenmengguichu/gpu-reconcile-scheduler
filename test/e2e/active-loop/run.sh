@@ -1489,6 +1489,14 @@ for _ in $(seq 1 30); do
   fi
   sleep 1
 done
+# Existing keep-alive connections can stay pinned to the admission Pod after a
+# Service selector change. Restart the clients so the outage test exercises a
+# real failed connection instead of an old pinned one.
+for deployment in lease-aware-extender lease-gate-controller observer; do
+  kubectl -n "$NAMESPACE" rollout restart "deployment/${deployment}" >/dev/null
+  kubectl -n "$NAMESPACE" rollout status "deployment/${deployment}" --timeout=180s >/dev/null
+done
+refresh_observer_port_forward
 cat >"$tmp/filter-outage.json" <<EOF
 {
   "Pod": {
@@ -1506,9 +1514,29 @@ cat >"$tmp/filter-outage.json" <<EOF
   "NodeNames": ["$node_name"]
 }
 EOF
-filter_outage_result="$(curl -fsS --max-time 20 -H 'Content-Type: application/json' \
-  --data-binary @"$tmp/filter-outage.json" \
-  "http://127.0.0.1:$extender_port/extender/filter")"
+filter_outage_result=""
+outage_effective=0
+for _ in $(seq 1 30); do
+  filter_outage_result="$(curl -fsS --max-time 20 -H 'Content-Type: application/json'     --data-binary @"$tmp/filter-outage.json"     "http://127.0.0.1:$extender_port/extender/filter" || true)"
+  if python3 - "$filter_outage_result" "$node_name" <<'PY'
+import json, sys
+try:
+    result = json.loads(sys.argv[1])
+except Exception:
+    raise SystemExit(1)
+node_name = sys.argv[2]
+failed = result.get("FailedNodes") or {}
+raise SystemExit(0 if failed.get(node_name) == "lease_unavailable" and not result.get("NodeNames") else 1)
+PY
+  then
+    outage_effective=1
+    break
+  fi
+  sleep 1
+done
+if [ "$outage_effective" != "1" ]; then
+  die "extender did not fail closed with lease_unavailable during lease feed outage: $filter_outage_result"
+fi
 python3 - "$filter_outage_result" "$node_name" <<'PY'
 import json, sys
 result = json.loads(sys.argv[1])
@@ -1520,9 +1548,14 @@ if result.get("NodeNames"):
     raise SystemExit(f"expected no admitted nodes during lease feed outage, got {result}")
 PY
 pass_check
-prioritize_code="$(curl -sS --max-time 20 -o "$tmp/prioritize-outage.out" -w '%{http_code}' \
-  -H 'Content-Type: application/json' --data-binary @"$tmp/filter-outage.json" \
-  "http://127.0.0.1:$extender_port/extender/prioritize")"
+prioritize_code=""
+for _ in $(seq 1 30); do
+  prioritize_code="$(curl -sS --max-time 20 -o "$tmp/prioritize-outage.out" -w '%{http_code}'     -H 'Content-Type: application/json' --data-binary @"$tmp/filter-outage.json"     "http://127.0.0.1:$extender_port/extender/prioritize" || true)"
+  if [ "$prioritize_code" = "503" ]; then
+    break
+  fi
+  sleep 1
+done
 assert_eq "prioritize fails closed with 503 during lease feed outage" "$prioritize_code" "503"
 cat >"$tmp/pod-outage.yaml" <<EOF
 apiVersion: v1
