@@ -1,0 +1,117 @@
+# The gate controller reserves, binds, and activates a lease for a gated GPU
+# Pod, writes the lease annotations, and removes the scheduling gate. It has
+# no HTTP health endpoint in controller mode, so no probe is configured; the
+# script checks Deployment rollout and logs instead.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: lease-gate-controller
+  namespace: NAMESPACE_PLACEHOLDER
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: lease-gate-controller
+  namespace: NAMESPACE_PLACEHOLDER
+rules:
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["get", "list", "watch", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: lease-gate-controller
+  namespace: NAMESPACE_PLACEHOLDER
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: lease-gate-controller
+subjects:
+  - kind: ServiceAccount
+    name: lease-gate-controller
+    namespace: NAMESPACE_PLACEHOLDER
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: NAMESPACE_PLACEHOLDER-lease-gate-controller-nodes
+rules:
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "list", "watch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: NAMESPACE_PLACEHOLDER-lease-gate-controller-nodes
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: NAMESPACE_PLACEHOLDER-lease-gate-controller-nodes
+subjects:
+  - kind: ServiceAccount
+    name: lease-gate-controller
+    namespace: NAMESPACE_PLACEHOLDER
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: lease-gate-controller
+  namespace: NAMESPACE_PLACEHOLDER
+  labels:
+    app: lease-gate-controller
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: lease-gate-controller
+  template:
+    metadata:
+      labels:
+        app: lease-gate-controller
+    spec:
+      serviceAccountName: lease-gate-controller
+      automountServiceAccountToken: true
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      tolerations:
+        - key: node-role.kubernetes.io/control-plane
+          operator: Exists
+          effect: NoSchedule
+      containers:
+        - name: controller
+          image: LEASE_GATE_CONTROLLER_IMAGE_PLACEHOLDER
+          imagePullPolicy: IfNotPresent
+          args:
+            - -admission-url=http://admission:8080
+            - -admission-token-env=ADMISSION_TOKEN
+            - -node=NODE_NAME_PLACEHOLDER
+            - -card=gpu-0
+            - -namespace=NAMESPACE_PLACEHOLDER
+            - -interval=1s
+          env:
+            - name: ADMISSION_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: admission-credentials
+                  key: owner-token
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi

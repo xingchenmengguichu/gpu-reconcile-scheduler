@@ -1,0 +1,159 @@
+name: active-loop-e2e
+
+# Optional kind smoke for the ADR 0027 active single-node closed loop. Synthetic
+# telemetry and device-release snapshots validate plumbing only; this workflow
+# produces functional evidence, not claim-grade out-of-memory or GPU evidence.
+# It is not part of the required ci gate. Path filters mean GitHub shows no run
+# when no matching file changed; use workflow_dispatch or the schedule to force
+# a run.
+on:
+  schedule:
+    - cron: "41 4 * * 5"
+  push:
+    branches: [main]
+    paths:
+      - "plugins/kube-scheduler/cmd/lease-gate-controller/**"
+      - "plugins/kube-scheduler/cmd/lease-controller/**"
+      - "pkg/leaseagent/**"
+      - "pkg/extender/**"
+      - "pkg/admission/**"
+      - "pkg/lease/**"
+      - "pkg/model/**"
+      - "pkg/reconcile/**"
+      - "pkg/feasibility/**"
+      - "pkg/telemetry/**"
+      - "pkg/cardownership/**"
+      - "api/**"
+      - "internal/**"
+      - "cmd/gpu-reconcile-scheduler/**"
+      - "deploy/images/Dockerfile.extender"
+      - "deploy/images/Dockerfile.lease-controller"
+      - "deploy/images/Dockerfile.lease-gate-controller"
+      - "test/e2e/active-loop/**"
+      - "test/e2e/kind/scheduler-config.yaml"
+      - "plugins/kube-scheduler/go.mod"
+      - "plugins/kube-scheduler/go.sum"
+      - "go.mod"
+      - "go.sum"
+      - ".github/workflows/active-loop-e2e.yml"
+  pull_request:
+    types: [opened, synchronize, reopened]
+    paths:
+      - "plugins/kube-scheduler/cmd/lease-gate-controller/**"
+      - "plugins/kube-scheduler/cmd/lease-controller/**"
+      - "pkg/leaseagent/**"
+      - "pkg/extender/**"
+      - "pkg/admission/**"
+      - "pkg/lease/**"
+      - "pkg/model/**"
+      - "pkg/reconcile/**"
+      - "pkg/feasibility/**"
+      - "pkg/telemetry/**"
+      - "pkg/cardownership/**"
+      - "api/**"
+      - "internal/**"
+      - "cmd/gpu-reconcile-scheduler/**"
+      - "deploy/images/Dockerfile.extender"
+      - "deploy/images/Dockerfile.lease-controller"
+      - "deploy/images/Dockerfile.lease-gate-controller"
+      - "test/e2e/active-loop/**"
+      - "test/e2e/kind/scheduler-config.yaml"
+      - "plugins/kube-scheduler/go.mod"
+      - "plugins/kube-scheduler/go.sum"
+      - "go.mod"
+      - "go.sum"
+      - ".github/workflows/active-loop-e2e.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: active-loop-e2e-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  kind-active-loop:
+    name: kind active single-node closed loop
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Verify prerequisites
+        run: |
+          if ! docker info >/dev/null 2>&1; then
+            echo "::error::Docker is required for the active-loop kind e2e; refusing to skip" >&2
+            exit 1
+          fi
+          for file in \
+            deploy/images/Dockerfile.extender \
+            deploy/images/Dockerfile.lease-controller \
+            deploy/images/Dockerfile.lease-gate-controller \
+            test/e2e/active-loop/run.sh \
+            test/e2e/active-loop/manifests/admission.yaml \
+            test/e2e/active-loop/manifests/extender.yaml \
+            test/e2e/active-loop/manifests/lease-gate-controller.yaml \
+            test/e2e/active-loop/manifests/observer.yaml \
+            test/e2e/active-loop/manifests/scheduler.yaml \
+            test/e2e/active-loop/manifests/scheduler-rbac.yaml \
+            test/e2e/kind/scheduler-config.yaml; do
+            if [ ! -f "$file" ]; then
+              echo "::error::required active-loop file is missing: $file" >&2
+              exit 1
+            fi
+          done
+
+      - name: Create kind cluster
+        uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          version: v0.33.0
+          cluster_name: gpu-reconcile-active-loop
+          node_image: kindest/node:v1.35.8@sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0
+
+      - name: Run active-loop e2e
+        env:
+          CLUSTER_NAME: gpu-reconcile-active-loop
+          SKIP_CLUSTER_CREATE: "1"
+        run: |
+          set -o pipefail
+          mkdir -p artifacts/e2e/active-loop
+          {
+            echo "workflow=active-loop-kind-e2e"
+            echo "commit=${GITHUB_SHA}"
+            echo "run_id=${GITHUB_RUN_ID}"
+            echo "cluster=${CLUSTER_NAME}"
+            echo "started_at=$(date -u +%FT%TZ)"
+          } > artifacts/e2e/active-loop/metadata.txt
+          bash test/e2e/active-loop/run.sh 2>&1 | tee artifacts/e2e/active-loop/transcript.log
+
+      - name: Collect logs on failure
+        if: failure()
+        run: |
+          mkdir -p artifacts/e2e/active-loop
+          {
+            echo "=== cluster nodes ==="
+            kubectl get nodes -o wide || true
+            echo "=== cluster pods ==="
+            kubectl get pods -A -o wide || true
+            echo "=== cluster events ==="
+            kubectl get events -A --sort-by=.lastTimestamp || true
+            echo "=== active-loop namespace ==="
+            kubectl -n gpu-reconcile-active-loop describe pods || true
+            kubectl -n gpu-reconcile-active-loop describe deployments,services || true
+            kubectl -n gpu-reconcile-active-loop get events --sort-by=.lastTimestamp || true
+            for deployment in admission lease-aware-extender lease-gate-controller observer active-loop-scheduler; do
+              echo "=== deployment ${deployment} ==="
+              kubectl -n gpu-reconcile-active-loop logs "deployment/${deployment}" --all-containers --tail=300 || true
+            done
+          } 2>&1 | tee artifacts/e2e/active-loop/failure-logs.txt
+
+      - name: Upload active-loop artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kind-active-loop-artifacts
+          path: artifacts/e2e/active-loop/
+          if-no-files-found: warn
+          retention-days: 14
