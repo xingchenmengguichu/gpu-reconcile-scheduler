@@ -1,0 +1,94 @@
+# Lease-aware standard extender. The image entrypoint already runs
+# `gpu-reconcile-scheduler extender`; args enable strict lease matching and
+# overlay admission's live leases using the read-only reader credential.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: lease-aware-extender
+  namespace: NAMESPACE_PLACEHOLDER
+  labels:
+    app: lease-aware-extender
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: lease-aware-extender
+  template:
+    metadata:
+      labels:
+        app: lease-aware-extender
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      tolerations:
+        - key: node-role.kubernetes.io/control-plane
+          operator: Exists
+          effect: NoSchedule
+      containers:
+        - name: extender
+          image: EXTENDER_IMAGE_PLACEHOLDER
+          imagePullPolicy: IfNotPresent
+          args:
+            - -addr=:8080
+            - -margin-mib=0
+            - -max-age=30m
+            - -telemetry-snapshot=/etc/gpu/snapshot.json
+            - -lease-admission-url=http://admission:8080
+            - -lease-token-env=ADMISSION_LEASE_TOKEN
+            - -require-lease
+          env:
+            - name: ADMISSION_LEASE_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: admission-credentials
+                  key: reader-token
+          ports:
+            - name: http
+              containerPort: 8080
+          readinessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 2
+            periodSeconds: 2
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+          volumeMounts:
+            - name: config
+              mountPath: /etc/gpu
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: telemetry-snapshot
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: gpu-reconcile-scheduler
+  namespace: NAMESPACE_PLACEHOLDER
+  labels:
+    app: lease-aware-extender
+spec:
+  selector:
+    app: lease-aware-extender
+  ports:
+    - name: http
+      port: 8080
+      targetPort: http
