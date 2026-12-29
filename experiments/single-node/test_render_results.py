@@ -624,6 +624,105 @@ class EvidenceIntegrityTests(unittest.TestCase):
                 )
 
 
+class PlatformLimitedArchiveTests(unittest.TestCase):
+    archive_source = (
+        REPO_ROOT
+        / "experiments"
+        / "single-node"
+        / "platform-limited"
+        / "wsl2-20261229"
+    )
+
+    def copy_archive(self, directory: Path) -> Path:
+        target = directory / "platform-limited" / "wsl2-20261229"
+        shutil.copytree(self.archive_source, target)
+        return target
+
+    def archive_pins(self, archive: Path) -> dict:
+        return {
+            "wsl2-20261229": {
+                name: hashlib.sha256((archive / name).read_bytes()).hexdigest()
+                for name in ("SHA256SUMS", "manifest.json")
+            }
+        }
+
+    def rewrite_checksums(self, archive: Path) -> None:
+        lines = []
+        for path in sorted(archive.rglob("*")):
+            if not path.is_file():
+                continue
+            relative = path.relative_to(archive).as_posix()
+            if relative in ("SHA256SUMS", "manifest.json"):
+                continue
+            lines.append(
+                "%s  %s" % (hashlib.sha256(path.read_bytes()).hexdigest(), relative)
+            )
+        (archive / "SHA256SUMS").write_text(
+            "\n".join(lines) + "\n", encoding="utf-8"
+        )
+
+    def test_platform_limited_archive_accepts_external_pins(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            archive = self.copy_archive(Path(temp_dir))
+            self.assertEqual(
+                renderer.verify_platform_limited_archive(
+                    archive.parent, self.archive_pins(archive)
+                ),
+                ["wsl2-20261229"],
+            )
+
+    def test_platform_limited_archive_rejects_rewritten_checksums(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            archive = self.copy_archive(Path(temp_dir))
+            pins = self.archive_pins(archive)
+            trial_path = archive / "lease" / "lease_trials.csv"
+            trial_path.write_text(
+                trial_path.read_text(encoding="utf-8") + "tampered\n",
+                encoding="utf-8",
+            )
+            self.rewrite_checksums(archive)
+            with self.assertRaisesRegex(renderer.RenderError, "external pin mismatch"):
+                renderer.verify_platform_limited_archive(archive.parent, pins)
+
+    def test_platform_limited_archive_rejects_manifest_tamper(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            archive = self.copy_archive(Path(temp_dir))
+            pins = self.archive_pins(archive)
+            manifest_path = archive / "manifest.json"
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            manifest["status"] = "tampered"
+            write_json(manifest_path, manifest)
+            with self.assertRaisesRegex(renderer.RenderError, "external pin mismatch"):
+                renderer.verify_platform_limited_archive(archive.parent, pins)
+
+    def test_platform_limited_archive_rejects_extra_and_missing_files(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            archive = self.copy_archive(Path(temp_dir))
+            pins = self.archive_pins(archive)
+            (archive / "extra.txt").write_text("unexpected\n", encoding="utf-8")
+            with self.assertRaisesRegex(renderer.RenderError, "extra files"):
+                renderer.verify_platform_limited_archive(archive.parent, pins)
+        with tempfile.TemporaryDirectory() as temp_dir:
+            archive = self.copy_archive(Path(temp_dir))
+            pins = self.archive_pins(archive)
+            (archive / "lease" / "lease_trials.csv").unlink()
+            with self.assertRaisesRegex(renderer.RenderError, "missing file"):
+                renderer.verify_platform_limited_archive(archive.parent, pins)
+
+    def test_platform_limited_archive_rejects_claim_grade_manifest(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            archive = self.copy_archive(Path(temp_dir))
+            manifest_path = archive / "manifest.json"
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+            manifest["claim_grade"] = True
+            write_json(manifest_path, manifest)
+            pins = self.archive_pins(archive)
+            with self.assertRaisesRegex(
+                renderer.RenderError, "must keep claim_grade=false"
+            ):
+                renderer.verify_platform_limited_archive(archive.parent, pins)
+
+
 class FrozenCollectTests(unittest.TestCase):
     def frozen_collect_dir(self) -> Path:
         return REPO_ROOT / "experiments" / "single-node" / "results" / "collect-2026-12-28"

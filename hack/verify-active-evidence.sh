@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Verify active experiment evidence integrity: every registered result directory
-# matches its pinned SHA256SUMS, contains exactly the listed files, and generated
-# paper tables and macros match the frozen raw results.
+# matches its pinned SHA256SUMS, contains exactly the listed files, generated
+# paper tables and macros match the frozen raw results, and the frozen
+# platform-limited archive matches separate external pins (not active evidence).
 set -euo pipefail
 
 root="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -36,10 +37,28 @@ manifest_pins = {
     ),
 }
 
+# Platform-limited archives are not active evidence and are never registered
+# in manifest_pins or experiments/single-node/results/. They carry separate
+# external pins so their frozen bytes can still be checked independently.
+platform_limited_archive_pins = {
+    "wsl2-20261229": {
+        "SHA256SUMS": (
+            "e15577e82323d143552a4ff4ab8550ba3016e2a361f057f5fb9b2580ad0a48c2"
+        ),
+        "manifest.json": (
+            "ff582a27118bc1e859f0686d603b93edc5aa51a216733396e39a21395307eeb5"
+        ),
+    },
+}
+
 try:
     verified = render_results.verify_result_tree(
         root / "experiments" / "single-node" / "results",
         manifest_pins,
+    )
+    verified_platform_limited = render_results.verify_platform_limited_archive(
+        root / "experiments" / "single-node" / "platform-limited",
+        platform_limited_archive_pins,
     )
 except render_results.RenderError as error:
     print("active-evidence: %s" % error, file=sys.stderr)
@@ -47,6 +66,11 @@ except render_results.RenderError as error:
 
 for directory_name in verified:
     print("active-evidence: %s hashes match (manifest pinned)" % directory_name)
+for archive_name in verified_platform_limited:
+    print(
+        "active-evidence: platform-limited/%s hashes match (external pin, not active evidence)"
+        % archive_name
+    )
 PY
 
 "$python_bin" experiments/single-node/render_results.py --check

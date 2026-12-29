@@ -8,8 +8,8 @@ Status: first real collect run, complete. This records the pre-registered
 - Host: Windows 11, Python 3.12.2, NVIDIA driver 566.24.
 - GPU: NVIDIA GeForce RTX 4060 Laptop GPU, 8188 MiB total.
 - Baseline before the grid: 6471 MiB free, 1487 MiB used.
-- Raw artifacts: `results/collect-2026-12-28/` (with `SHA256SUMS`; add them to
-  version control before citing this run externally).
+- Raw artifacts: `results/collect-2026-12-28/` (with `SHA256SUMS`, version
+  controlled and pinned by `hack/verify-active-evidence.sh`).
 - Fixed grid and seed: see `README.md` and `metadata.json`.
 
 ## Pre-registered criteria
@@ -58,20 +58,29 @@ startup failure on this host. The cluster phase is still unrun.
 ## Platform validity gate after touch
 
 After V1, the V2 touch amendment added an optional page-commit stage (`--touch`,
-`cuMemsetD8` plus context synchronization) and a `--require-actual-failure`
-exit gate; it was registered on 2026-12-28 before the probes. The two probes
-each ran the single failure cell (`H=4096`, `R=6144`, `repeats=1`) once on
-Windows/WDDM and once inside WSL2 on the same laptop; that cell already
-overcommitted, so the untouched control cell and the three-repeat canary grid
-were not run:
+`cuMemsetD8` plus context synchronization), a touched `H=0` control cell, and a
+`--require-actual-failure` exit gate; it was registered on 2026-12-28 before
+the probes. The current harness also evaluates the collect criteria
+`actual_failure_observed`, `actual_out_of_memory_failure_observed`, and
+`attributable_out_of_memory_failure_observed` (with `h0_control_failures`);
+attribution requires a code-2 failure at `H > 0` with
+`measured_free_mib < R` and a successful `H=0` control trial for the same
+request `R`. The frozen probe summaries predate those extended fields and
+record only `actual_failure_observed`. The two probes each ran the single
+failure cell (`H=4096`, `R=6144`, `repeats=1`) once on Windows/WDDM and once
+inside WSL2 on the same laptop; that cell already overcommitted, so the
+page-touched `H=0` control cell and the three-repeat canary grid were not run:
 
 | Platform | H MiB | R MiB | Measured free MiB | Result | Committed MiB | Actual failure |
 |---|---:|---:|---:|---|---:|---|
 | Windows/WDDM | 4096 | 6144 | 2850 | succeeded | 6144 | no |
 | WSL2 | 4096 | 6144 | 2876 | succeeded | 6144 | no |
 
-Both runs exited 4 (`actual_failure_observed=false`); the 999999 MiB sanity
-probes still returned CUDA error code 2. Raw outputs are in
+Both runs exited 4 with `actual_failure_observed=false` in the frozen probe
+summaries; those summaries predate the extended out-of-memory and attribution
+criteria and do not record those fields. The raw rows contain no `H=0` control
+trial and no actual failure, so current attribution would also be false. The
+999999 MiB sanity probes still returned CUDA error code 2. Raw outputs are in
 `results/wddm-touch-probe-2026-12-28/` and `results/wsl-touch-probe-2026-12-28/`.
 
 Therefore Windows and WSL2 are not valid platforms for the out-of-memory
@@ -86,7 +95,9 @@ frozen V1 raw schema (no `touch_pages`, `failure_stage`, or `committed_mib`
 columns; five summary criteria). The touch probes and future native-Linux runs
 are V2; they do not overwrite V1 and extend the raw schema with `touch_pages`,
 `failure_stage`, and `committed_mib`, and the summary with
-`actual_failure_observed` and allocation/commit failure counts. The archived V1
+`actual_failure_observed` and allocation/commit failure counts; current
+native runs also record `actual_out_of_memory_failure_observed`,
+`attributable_out_of_memory_failure_observed`, and `h0_control_failures`. The archived V1
 `summary.json` is frozen and is not byte-identical to current `summarize`
 output; `render_results.py` validates it against its frozen decisions and
 recomputes decisions, cells, and summary from `raw_measurements.csv`. A
@@ -120,7 +131,7 @@ fields:
 |---|---|
 | `git_commit` | 7 to 64 hexadecimal commit characters |
 | `tracked_tree` | `clean` or `dirty` |
-| `scripts` | Non-empty map from a normalized relative POSIX script path to a 64-character lowercase SHA-256 hex digest |
+| `scripts` | Non-empty map from a normalized relative POSIX script path to a 64-character lowercase SHA-256 hex digest; new runs include `harness.py`, `single_node.py`, `preflight.sh`, `experiments/k3s-gpu-smoke/run.sh`, `run_native_linux.sh`, and `run_wsl_platform_limited.sh` |
 
 The renderer validates this shape when present and requires it for native Linux
 collect, cluster gate, and lease rendering. The frozen V1 and V2 artifacts have
@@ -134,7 +145,11 @@ result directory's `SHA256SUMS` file, verifies that the directory contains
 exactly the files listed in `SHA256SUMS` (no extras and no missing files), and
 rejects any unregistered directory under `experiments/single-node/results/`.
 Rewriting an artifact and its manifest fails because the manifest digest no
-longer matches its pin.
+longer matches its pin. The frozen platform-limited archive
+`platform-limited/wsl2-20261229` is not in `manifest_pins`; it has separate
+external pins for `SHA256SUMS` and `manifest.json` in
+`hack/verify-active-evidence.sh`, checked with the same full-directory file-set
+rule, and remains non-active evidence.
 
 | Result directory | SHA-256 of `SHA256SUMS` |
 |---|---|
@@ -206,7 +221,7 @@ The run records `platform_class: "wsl2"`, `claim_grade: false`,
 
 | Check | Observed |
 |---|---|
-| k3s GPU smoke | passed: four time-sliced GPU Pods, collector push, extender decisions (1 admit, 6 `measured_shortfall` rejects), admission lease active then released via named observer |
+| k3s GPU smoke | stage passed in `manifest.json`; raw preflight and k3s smoke logs were not archived, so per-step counts are not independently verifiable from this archive |
 | Lease-only timer arm | 5/5 premature reuse and premature release |
 | Lease-only evidence-gated arm | 0/5 premature reuse, 0/5 premature release, missing/partial evidence blocked 5/5, capacity returned uniquely 5/5 |
 | Evidence release ordering | 5/5 evidence trials release only after PodGone and DeviceReleased |
@@ -219,3 +234,26 @@ result (measured free 2876 MiB, committed 6144 MiB, no actual failure). The
 platform-limited run does not demonstrate out-of-memory prevention, does not
 enter active `results/` or `manifest_pins`, and does not supply active paper
 numbers. The claim-grade native Linux collect/cluster run remains unrun.
+
+Archive boundary and evidence gaps:
+
+- The archive contains `environment.json`, `manifest.json`,
+  `lease/lease_summary.json`, `lease/lease_trials.csv`, `lease/metadata.json`,
+  and `SHA256SUMS`. The WSL2 wrapper keeps preflight and k3s smoke console logs
+  in a temporary directory that it removes on exit; raw logs for those stages
+  were not archived. The manifest records only stage names, status, and exit
+  codes for preflight and k3s smoke, so those stages are not independently
+  auditable from raw logs. Do not reconstruct or claim per-step smoke results
+  that are absent from the archive.
+- `hack/verify-active-evidence.sh` verifies the archive against external pins
+  for `SHA256SUMS` and `manifest.json` plus the complete file-set and digest
+  check, so the archive's own checksum file is not trusted alone. The archive
+  stays `claim_grade=false` and is not active evidence or paper input.
+- Provenance erratum: the frozen `lease/metadata.json` records
+  `provenance.scripts` with `experiments/single-node/env/run_native_linux.sh`
+  (the harness default list at the run commit) and omits
+  `experiments/single-node/env/run_wsl_platform_limited.sh`, while
+  `environment.json` and `manifest.json` record
+  `run_wsl_platform_limited.sh` and omit `run_native_linux.sh`. The frozen
+  archive is unchanged and remains pinned as recorded; future runs record both
+  runner scripts in harness metadata, wrapper environments, and manifests.

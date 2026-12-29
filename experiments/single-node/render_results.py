@@ -568,6 +568,172 @@ def verify_result_tree(
     return verified
 
 
+def verify_platform_limited_archive(
+    platform_root: Path,
+    archive_pins: Mapping[str, Mapping[str, str]],
+) -> List[str]:
+    """Verify frozen platform-limited archives against external pins.
+
+    The archive's own SHA256SUMS is not trusted alone: SHA256SUMS and
+    manifest.json are pinned externally by the caller, every listed file must
+    match its digest, the directory file set must equal the expected files,
+    and the manifest must keep its non-claim-grade scope.
+    """
+    require(
+        isinstance(archive_pins, Mapping) and bool(archive_pins),
+        "no platform-limited archive pins are registered",
+    )
+    require(
+        platform_root.is_dir(),
+        "missing platform-limited directory: %s" % platform_root,
+    )
+    verified: List[str] = []
+    for name in sorted(archive_pins):
+        pins = archive_pins[name]
+        require(
+            isinstance(pins, Mapping),
+            "platform-limited pin entry is not an object: %s" % name,
+        )
+        require(
+            {"SHA256SUMS", "manifest.json"} <= set(pins),
+            "platform-limited pin for %s must pin SHA256SUMS and manifest.json"
+            % name,
+        )
+        archive = platform_root / name
+        require(
+            archive.is_dir(),
+            "platform-limited archive is missing: %s" % archive,
+        )
+        for filename in sorted(pins):
+            require(
+                filename in ("SHA256SUMS", "manifest.json"),
+                "unsupported platform-limited pin target %r for %s"
+                % (filename, name),
+            )
+            expected_digest = pins[filename]
+            require(
+                isinstance(expected_digest, str)
+                and SHA256_PATTERN.fullmatch(expected_digest) is not None,
+                "platform-limited pin for %s/%s is not a SHA-256 hex digest"
+                % (name, filename),
+            )
+            target = archive / filename
+            require(
+                target.is_file(),
+                "missing pinned platform-limited file: %s" % target,
+            )
+            actual_digest = hashlib.sha256(target.read_bytes()).hexdigest()
+            require(
+                actual_digest == expected_digest,
+                "external pin mismatch for %s/%s: pinned %s, found %s"
+                % (name, filename, expected_digest, actual_digest),
+            )
+        manifest_path = archive / "manifest.json"
+        manifest = load_json(manifest_path)
+        require(
+            manifest.get("claim_grade") is False,
+            "platform-limited archive %s must keep claim_grade=false" % name,
+        )
+        for field in (
+            "active_results_allowed",
+            "paper_evidence_allowed",
+            "oom_prevention_claimed",
+        ):
+            require(
+                manifest.get(field) is False,
+                "platform-limited archive %s must keep %s=false" % (name, field),
+            )
+        evidence_scope = str(manifest.get("evidence_scope", "") or "")
+        require(
+            evidence_scope.startswith(PLATFORM_LIMITED_EVIDENCE_PREFIX),
+            "platform-limited archive %s has unexpected evidence_scope %r"
+            % (name, evidence_scope),
+        )
+        require(
+            manifest.get("checksums_file") == "SHA256SUMS",
+            "platform-limited archive %s must name SHA256SUMS" % name,
+        )
+        excluded = manifest.get("checksums_exclude")
+        require(
+            isinstance(excluded, list)
+            and set(excluded) == {"manifest.json", "SHA256SUMS"},
+            "platform-limited archive %s has unexpected checksums_exclude" % name,
+        )
+        checksum_path = archive / "SHA256SUMS"
+        listed: Dict[str, str] = {}
+        for line_number, line in enumerate(
+            checksum_path.read_text(encoding="utf-8").splitlines(), start=1
+        ):
+            if not line.strip():
+                continue
+            parts = line.split(None, 1)
+            require(
+                len(parts) == 2,
+                "malformed SHA256SUMS line in %s:%d"
+                % (checksum_path, line_number),
+            )
+            expected_digest = parts[0].strip()
+            require(
+                SHA256_PATTERN.fullmatch(expected_digest) is not None,
+                "invalid SHA-256 digest in %s:%d"
+                % (checksum_path, line_number),
+            )
+            relative_name = parts[1].strip()
+            if relative_name.startswith("*"):
+                relative_name = relative_name[1:]
+            require(
+                bool(relative_name)
+                and relative_name not in ("SHA256SUMS", "manifest.json")
+                and "\\" not in relative_name,
+                "invalid file name in %s:%d" % (checksum_path, line_number),
+            )
+            pure_path = PurePosixPath(relative_name)
+            require(
+                not pure_path.is_absolute()
+                and "." not in pure_path.parts
+                and ".." not in pure_path.parts
+                and bool(pure_path.parts),
+                "unsafe file name in %s:%d" % (checksum_path, line_number),
+            )
+            canonical = pure_path.as_posix()
+            require(
+                canonical not in listed,
+                "duplicate SHA256SUMS entry in %s: %s"
+                % (checksum_path, canonical),
+            )
+            target = archive.joinpath(*pure_path.parts)
+            require(
+                target.is_file(),
+                "missing file listed in %s: %s" % (checksum_path, canonical),
+            )
+            actual_digest = hashlib.sha256(target.read_bytes()).hexdigest()
+            require(
+                actual_digest == expected_digest,
+                "hash mismatch for %s" % target,
+            )
+            listed[canonical] = expected_digest
+        actual_files = {
+            path.relative_to(archive).as_posix()
+            for path in archive.rglob("*")
+            if path.is_file()
+        }
+        expected_files = set(listed) | {"manifest.json", "SHA256SUMS"}
+        extra = sorted(actual_files - expected_files)
+        require(
+            not extra,
+            "extra files in platform-limited archive %s: %s"
+            % (name, ", ".join(extra)),
+        )
+        missing = sorted(expected_files - actual_files)
+        require(
+            not missing,
+            "missing files in platform-limited archive %s: %s"
+            % (name, ", ".join(missing)),
+        )
+        verified.append(name)
+    return verified
+
+
 def _normalize_decision_rows(
     decisions: Sequence[Mapping[str, str]],
 ) -> List[Dict[str, Any]]:

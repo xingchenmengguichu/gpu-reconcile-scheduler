@@ -12,7 +12,7 @@ no skip-as-pass path.
 |---|---|
 | [preflight.sh](preflight.sh) | Read-only prerequisite checks. Prints `PASS`, `FAIL`, `WARN`, and `INFO` lines; exits 0 only when no check failed |
 | [test_preflight.sh](test_preflight.sh) | Pure shell self-test with fake `uname`, `nvidia-smi`, `kubectl`, `k3s`, Docker, NVIDIA runtime, and `ldconfig` commands. Needs no GPU and no cluster |
-| [run_native_linux.sh](run_native_linux.sh) | Claim-grade native-Linux stage runner: fails closed on a dirty tracked tree, records provenance, and runs preflight, touch canary, k3s GPU smoke, collect, and cluster in fixed order |
+| [run_native_linux.sh](run_native_linux.sh) | Claim-grade native-Linux stage runner: fails closed on a dirty tracked tree, records provenance and sanitized preflight/smoke transcripts, and runs preflight, touch canary, k3s GPU smoke, collect, and cluster in fixed order |
 | [test_run_native_linux.sh](test_run_native_linux.sh) | Pure shell self-test with fake preflight, harness, smoke, and git commands. Needs no GPU and no cluster |
 | [run_wsl_platform_limited.sh](run_wsl_platform_limited.sh) | Platform-limited WSL2 functional runner: runs preflight, k3s GPU smoke with a unique namespace, and lease-only admission flow; writes `claim_grade=false` output under `platform-limited/` |
 | [test_run_wsl_platform_limited.sh](test_run_wsl_platform_limited.sh) | Pure shell self-test with fake preflight, harness, smoke, kubectl, git, and host commands. Needs no GPU and no cluster |
@@ -87,12 +87,24 @@ directories are ignored. A dirty or unreadable tracked tree exits 1 with no
 output directory and no manifest. The runner records provenance in both
 `environment.json` and `manifest.json` with fields `git_commit`, `tracked_tree`
 (`clean` for a completed claim-grade run), and `scripts`, mapping relative
-paths of `harness.py`, `single_node.py`, `preflight.sh`, `run_native_linux.sh`,
-and `experiments/k3s-gpu-smoke/run.sh` to their SHA-256 digests. The harness
-writes the same provenance fields in `metadata.json` for collect and cluster
-runs. Stage order and exit-code propagation are unchanged: preflight, touch
-canary, k3s GPU smoke, collect, cluster, then manifest and checksum
-verification.
+paths of `harness.py`, `single_node.py`, `preflight.sh`,
+`run_native_linux.sh`, `run_wsl_platform_limited.sh`, and
+`experiments/k3s-gpu-smoke/run.sh` to their SHA-256 digests. The harness
+writes the same provenance fields in `metadata.json` for collect, cluster, and
+lease-only runs. Stage order and exit-code propagation are unchanged:
+preflight, touch canary, k3s GPU smoke, collect, cluster, then manifest and
+checksum verification.
+
+The runner archives sanitized preflight and k3s GPU smoke transcripts at
+`transcripts/preflight.log` and `transcripts/k3s-gpu-smoke.log`, and records
+those paths on the corresponding manifest stages. Hostnames, node names,
+UUIDs, IPv4 addresses, bearer/token-shaped values, and long hex secrets are
+redacted before writing; raw console logs remain only on the terminal and in
+the temporary directory removed on exit. Successful output includes the
+transcripts in `SHA256SUMS`. Any failed stage keeps partial output and
+sanitized transcripts for inspection but writes no `manifest.json` and no
+`SHA256SUMS`. No native Linux claim-grade run has been executed; the native
+runner remains owner-gated.
 
 ## WSL2 platform-limited runner
 
@@ -152,8 +164,12 @@ release, Python and Go version strings, the git commit, clean tracked-tree
 state, script SHA-256 digests, and the GPU baseline query
 (`index,name,memory.total,memory.used,memory.free,driver_version`). Raw
 preflight and smoke console logs stay on the terminal and in a temporary
-directory that is removed on exit. The runner and manifest do not store
-tokens, pod UIDs, node names, GPU UUIDs, hostnames, or IP addresses.
+directory that is removed on exit; they are not archived by the WSL2 runner.
+The runner and manifest do not store tokens, pod UIDs, node names, GPU UUIDs,
+hostnames, or IP addresses. The frozen `wsl2-20261229` archive has external
+pins in `hack/verify-active-evidence.sh` and records only stage status for the
+k3s smoke, not raw logs; see
+[platform-limited/README.md](../platform-limited/README.md).
 
 ### Cleanup
 
