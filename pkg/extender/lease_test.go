@@ -611,10 +611,7 @@ func TestLegacyLeaseFeedFailureFailsClosed(t *testing.T) {
 	if len(result.Cards) != 0 || result.Reason != ReasonLeaseUnavailable {
 		t.Fatalf("legacy filter feed failure = %+v, want %q", result, ReasonLeaseUnavailable)
 	}
-	prioritizeResponse := post(t, handler.prioritize, protocol.PrioritizeRequest{
-		Pod:   request.Pod,
-		Cards: request.Cards,
-	})
+	prioritizeResponse := post(t, handler.prioritize, protocol.PrioritizeRequest(request))
 	if prioritizeResponse.Code != http.StatusServiceUnavailable {
 		t.Fatalf("legacy prioritize feed failure status = %d, want 503", prioritizeResponse.Code)
 	}
