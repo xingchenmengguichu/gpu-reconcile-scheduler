@@ -21,6 +21,9 @@ func ValidateActiveOptions(opts Options) error {
 	if opts.ReconcileEnabled != nil && !*opts.ReconcileEnabled {
 		return fmt.Errorf("extender: reconcile cannot be disabled on the active contract")
 	}
+	if err := validateLeaseOptions(opts); err != nil {
+		return err
+	}
 	return nil
 }
 

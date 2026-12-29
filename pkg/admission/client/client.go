@@ -421,7 +421,8 @@ func (c *Client) Status(ctx context.Context) (admission.StatusResponse, error) {
 
 // StatusLeases returns the validated full lease model from GET /status. It is
 // used by lifecycle and reservation controllers that need pod/device metadata;
-// /live-leases intentionally omits ownership and pod UID fields.
+// /live-leases intentionally omits ownership fields while still returning the
+// bound pod_uid for lease-aware matching.
 func (c *Client) StatusLeases(ctx context.Context) ([]model.Lease, error) {
 	resp, err := c.Status(ctx)
 	if err != nil {
@@ -440,10 +441,11 @@ func (c *Client) StatusLeases(ctx context.Context) ([]model.Lease, error) {
 
 // LiveLeases returns the minimized pending/active lease summaries from
 // GET /live-leases, optionally filtered to an exact node. The returned leases
-// carry only the fields needed for capacity hydration (identity, placement,
-// state, start time, slices, and memory); ownership and terminal fields remain
-// empty. A nil or malformed leases array and non-live entries are rejected so
-// an incompatible server response cannot silently drop or invent capacity.
+// carry only the fields needed for capacity hydration and Pod matching
+// (identity, placement, state, start time, slices, memory, and bound pod UID);
+// ownership and terminal fields remain empty. A nil or malformed leases array
+// and non-live entries are rejected so an incompatible server response cannot
+// silently drop or invent capacity.
 func (c *Client) LiveLeases(ctx context.Context, node string) ([]model.Lease, error) {
 	path := "/live-leases"
 	if node != "" {
@@ -473,12 +475,16 @@ func (c *Client) LiveLeases(ctx context.Context, node string) ([]model.Lease, er
 		if view.StartMillis < 0 || view.ActivationMillis < 0 || view.Slices < 0 || view.MemoryMiB < 0 {
 			return nil, fmt.Errorf("admission client: live lease %q has a negative value", view.ID)
 		}
+		if !validOptionalToken(view.PodUID) {
+			return nil, fmt.Errorf("admission client: live lease %q has an invalid pod_uid", view.ID)
+		}
 		if view.ActivationMillis > 0 && view.ActivationMillis < view.StartMillis {
 			return nil, fmt.Errorf("admission client: live lease %q activates before it starts", view.ID)
 		}
 		seen[view.ID] = struct{}{}
 		leases = append(leases, model.Lease{
 			ID:               view.ID,
+			PodUID:           view.PodUID,
 			Placement:        model.Placement{Node: view.Node, CardID: view.CardID},
 			State:            model.LeaseState(view.State),
 			DeviceID:         view.DeviceID,
