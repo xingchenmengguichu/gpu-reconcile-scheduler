@@ -310,3 +310,94 @@ func TestActiveStoreWithBackendPersistsStrictPolicyOnOpen(t *testing.T) {
 		t.Fatalf("backend reopen Complete without evidence = %v, want ErrTerminalEvidenceRequired", err)
 	}
 }
+
+func TestBoundPendingLeaseIsProtectedAndEvidenceMustMatchIdentity(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "leases.json")
+	store, err := OpenActiveStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	boundPod := activeTestPod("pod-bound-pending")
+	boundPod.PodUID = "pod-uid-bound"
+	bound, err := store.Reserve(boundPod, activeTestPlacement(), activeTestCard(), 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bound.PodBoundMillis != 1000 || bound.PodUID != "pod-uid-bound" {
+		t.Fatalf("bound pending = %+v, want pod UID and bind clock 1000", bound)
+	}
+	if reclaimed, err := store.Reclaim(100_000, 1); err != nil || len(reclaimed) != 0 {
+		t.Fatalf("bound pending reclaim = %+v err=%v, want none", reclaimed, err)
+	}
+	if _, err := store.Abort(bound.ID, 2000); !errors.Is(err, ErrTerminalEvidenceRequired) {
+		t.Fatalf("bound pending abort without evidence = %v, want ErrTerminalEvidenceRequired", err)
+	}
+	wrongPod := TerminalEvidence{
+		PodGone: true, DeviceReleased: true, ObservedAtMillis: 1500,
+		LeaseID: bound.ID, PodUID: "pod-uid-wrong", CardID: "card-a", Node: "node-a",
+	}
+	if _, err := store.AbortWithEvidence(bound.ID, 2000, wrongPod); !errors.Is(err, ErrInvalidTerminalEvidence) {
+		t.Fatalf("wrong PodUID evidence error = %v, want ErrInvalidTerminalEvidence", err)
+	}
+	wrongLease := TerminalEvidence{
+		PodGone: true, DeviceReleased: true, ObservedAtMillis: 1500,
+		LeaseID: "lease-other", PodUID: "pod-uid-bound", CardID: "card-a", Node: "node-a",
+	}
+	if _, err := store.AbortWithEvidence(bound.ID, 2000, wrongLease); !errors.Is(err, ErrInvalidTerminalEvidence) {
+		t.Fatalf("wrong LeaseID evidence error = %v, want ErrInvalidTerminalEvidence", err)
+	}
+	wrongCard := TerminalEvidence{
+		PodGone: true, DeviceReleased: true, ObservedAtMillis: 1500,
+		LeaseID: bound.ID, PodUID: "pod-uid-bound", CardID: "card-other", Node: "node-a",
+	}
+	if _, err := store.AbortWithEvidence(bound.ID, 2000, wrongCard); !errors.Is(err, ErrInvalidTerminalEvidence) {
+		t.Fatalf("wrong CardID evidence error = %v, want ErrInvalidTerminalEvidence", err)
+	}
+	evidence := TerminalEvidence{
+		PodGone: true, DeviceReleased: true, ObservedAtMillis: 1500,
+		LeaseID: bound.ID, PodUID: "pod-uid-bound", CardID: "card-a", Node: "node-a",
+	}
+	aborted, err := store.AbortWithEvidence(bound.ID, 2000, evidence)
+	if err != nil || aborted.State != model.LeaseFailed {
+		t.Fatalf("bound pending abort with identity evidence = %+v err=%v", aborted, err)
+	}
+
+	unbound, err := store.Reserve(activeTestPod("pod-unbound"), activeTestPlacement(), activeTestCard(), 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reclaimed, err := store.Reclaim(100_000, 1); err != nil || len(reclaimed) != 1 || reclaimed[0].ID != unbound.ID {
+		t.Fatalf("unbound pending reclaim = %+v err=%v, want only unbound pending", reclaimed, err)
+	}
+}
+
+func TestBindRecordsPodBoundClockAndRejectsEarlyEvidence(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "leases.json")
+	store, err := OpenActiveStore(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reserved, err := store.Reserve(activeTestPod("pod-bind-clock"), activeTestPlacement(), activeTestCard(), 1000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bound, _, err := store.BindWithOptions(reserved.ID, 1100, BindOptions{PodUID: "pod-uid-clock"})
+	if err != nil || bound.PodBoundMillis != 1100 {
+		t.Fatalf("bind clock = %+v err=%v, want 1100", bound, err)
+	}
+	if _, err := store.Activate(bound.ID, 1200); err != nil {
+		t.Fatal(err)
+	}
+	early := TerminalEvidence{
+		PodGone: true, DeviceReleased: true, ObservedAtMillis: 1150,
+		LeaseID: bound.ID, PodUID: "pod-uid-clock",
+	}
+	if _, err := store.CompleteWithEvidence(bound.ID, 2000, early); !errors.Is(err, ErrInvalidTerminalEvidence) {
+		t.Fatalf("evidence before PodBoundMillis error = %v, want ErrInvalidTerminalEvidence", err)
+	}
+	valid := early
+	valid.ObservedAtMillis = 1200
+	if completed, err := store.CompleteWithEvidence(bound.ID, 2000, valid); err != nil || completed.State != model.LeaseReleased {
+		t.Fatalf("valid bind-bound evidence = %+v err=%v", completed, err)
+	}
+}

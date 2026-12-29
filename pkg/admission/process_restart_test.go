@@ -218,7 +218,10 @@ func testProcessRestartPendingLease(t *testing.T) {
 		t.Fatalf("status after rejected complete = %+v, want lease still active", stillActive)
 	}
 
-	evidence := lease.TerminalEvidence{PodGone: true, DeviceReleased: true, ObservedAtMillis: time.Now().UnixMilli()}
+	evidence := lease.TerminalEvidence{
+		PodGone: true, DeviceReleased: true, ObservedAtMillis: time.Now().UnixMilli(),
+		LeaseID: leaseID, PodUID: "pod-uid-pending",
+	}
 	status, body = processRestartRequest(t, client, http.MethodPost, second.url+"/complete", LeaseIDRequest{
 		LeaseID: leaseID, RequestID: "complete-with-evidence", TerminalEvidence: &evidence,
 	})

@@ -159,6 +159,9 @@ func (m *Manager) createWithDevice(pod model.Pod, placement model.Placement, sta
 		RequestID:            requestID,
 		Caller:               caller,
 	}
+	if pod.PodUID != "" {
+		l.PodBoundMillis = nowMillis
+	}
 	if state == model.LeaseActive {
 		// Direct admit/acquire creates an already-active lease. Pending
 		// reservations leave ActivationMillis zero until Activate assigns it.
@@ -323,11 +326,11 @@ func (m *Manager) releaseLocked(id string, state model.LeaseState, nowMillis int
 	if err := validateTransitionEvidence(l, nowMillis, evidence, required); err != nil {
 		return l, err
 	}
-	wasActive := l.State == model.LeaseActive
+	needsEvidence := RequiresTerminalEvidence(l)
 	l.State = state
 	l.EndMillis = nowMillis
 	m.leases[id] = l
-	if wasActive && evidence != nil {
+	if needsEvidence && evidence != nil {
 		m.terminalEvidence[id] = *evidence
 	}
 	return l, nil
@@ -386,11 +389,11 @@ func (m *Manager) claimLocked(id string, allowed []model.LeaseState, target mode
 	if err := validateTransitionEvidence(l, nowMillis, evidence, required); err != nil {
 		return l, err
 	}
-	wasActive := l.State == model.LeaseActive
+	needsEvidence := RequiresTerminalEvidence(l)
 	l.State = target
 	l.EndMillis = nowMillis
 	m.leases[id] = l
-	if wasActive && evidence != nil {
+	if needsEvidence && evidence != nil {
 		m.terminalEvidence[id] = *evidence
 	}
 	return l, nil
@@ -500,6 +503,12 @@ func (m *Manager) ReclaimWithOptions(nowMillis, idleAfterMillis int64, opts Recl
 			continue
 		}
 		if l.State == model.LeaseActive && skipActive {
+			continue
+		}
+		// A bound pending lease has accepted a workload/device/claim identity
+		// and is no longer a bare reservation; elapsed time alone cannot prove
+		// the bound resource is gone.
+		if l.State == model.LeasePending && leaseHasBoundIdentity(l) {
 			continue
 		}
 		// Exact-device leases are released only by an explicit

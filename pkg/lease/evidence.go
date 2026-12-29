@@ -22,9 +22,17 @@ var ErrInvalidTerminalEvidence = errors.New("lease: invalid terminal evidence")
 // observation time of the evidence; zero passes structural Validate but is
 // rejected when active release evidence is recorded or persisted.
 type TerminalEvidence struct {
-	PodGone          bool  `json:"pod_gone"`
-	DeviceReleased   bool  `json:"device_released"`
-	ObservedAtMillis int64 `json:"observed_at_millis,omitempty"`
+	PodGone          bool   `json:"pod_gone"`
+	DeviceReleased   bool   `json:"device_released"`
+	ObservedAtMillis int64  `json:"observed_at_millis,omitempty"`
+	LeaseID          string `json:"lease_id,omitempty"`
+	PodUID           string `json:"pod_uid,omitempty"`
+	CardID           string `json:"card_id,omitempty"`
+	Node             string `json:"node,omitempty"`
+	DeviceID         string `json:"device_id,omitempty"`
+	PartitionID      string `json:"partition_id,omitempty"`
+	ClaimUID         string `json:"claim_uid,omitempty"`
+	Reason           string `json:"reason,omitempty"`
 }
 
 // Complete reports whether both release facts are present.
@@ -48,25 +56,65 @@ func (e TerminalEvidence) Validate() error {
 	return nil
 }
 
-// RequiresTerminalEvidence reports whether l is an active occupancy that needs
-// release evidence before terminalization when enforcement is enabled. Pending
-// leases never bound a pod or device, so pending unreserve and abort keep their
-// legacy behavior. Every active lease requires both PodGone and DeviceReleased,
-// including card-level leases and exact-device, partition, preallocated, or
-// claim-owned leases; the predicate is deliberately structural rather than
-// limited to one lifecycle source.
+// leaseHasBoundIdentity reports whether a lease carries a bound workload,
+// device, or claim identity. A bound pending lease is no longer a bare hold: a
+// timer cannot prove that the bound Pod/device stopped using capacity.
+func leaseHasBoundIdentity(l model.Lease) bool {
+	return l.PodUID != "" || l.DeviceID != "" || l.PartitionID != "" || l.ClaimID != "" || l.ClaimUID != ""
+}
+
+// RequiresTerminalEvidence reports whether l needs release evidence before
+// terminalization when enforcement is enabled. Active leases always need both
+// PodGone and DeviceReleased; pending leases with a bound Pod/device/claim
+// identity also need evidence, while unbound pending holds keep timeout and
+// unreserve behavior.
 func RequiresTerminalEvidence(l model.Lease) bool {
-	return l.State == model.LeaseActive
+	if l.State == model.LeaseActive {
+		return true
+	}
+	return l.State == model.LeasePending && leaseHasBoundIdentity(l)
+}
+
+// validateEvidenceIdentity rejects evidence copied from another lease, Pod,
+// card, device, partition, or claim when the target lease already carries that
+// identity. Empty legacy identity fields remain compatible.
+func validateEvidenceIdentity(l model.Lease, e TerminalEvidence) error {
+	if e.LeaseID != "" && e.LeaseID != l.ID {
+		return fmt.Errorf("%w: lease %q evidence references lease %q", ErrInvalidTerminalEvidence, l.ID, e.LeaseID)
+	}
+	if e.PodUID != "" && e.PodUID != l.PodUID {
+		return fmt.Errorf("%w: lease %q evidence pod_uid %q does not match %q", ErrInvalidTerminalEvidence, l.ID, e.PodUID, l.PodUID)
+	}
+	if e.CardID != "" && e.CardID != l.Placement.CardID {
+		return fmt.Errorf("%w: lease %q evidence card_id %q does not match %q", ErrInvalidTerminalEvidence, l.ID, e.CardID, l.Placement.CardID)
+	}
+	if e.Node != "" && e.Node != l.Placement.Node {
+		return fmt.Errorf("%w: lease %q evidence node %q does not match %q", ErrInvalidTerminalEvidence, l.ID, e.Node, l.Placement.Node)
+	}
+	if e.DeviceID != "" && e.DeviceID != l.DeviceID {
+		return fmt.Errorf("%w: lease %q evidence device_id %q does not match %q", ErrInvalidTerminalEvidence, l.ID, e.DeviceID, l.DeviceID)
+	}
+	if e.PartitionID != "" && e.PartitionID != l.PartitionID {
+		return fmt.Errorf("%w: lease %q evidence partition_id %q does not match %q", ErrInvalidTerminalEvidence, l.ID, e.PartitionID, l.PartitionID)
+	}
+	if e.ClaimUID != "" && e.ClaimUID != l.ClaimUID {
+		return fmt.Errorf("%w: lease %q evidence claim_uid %q does not match %q", ErrInvalidTerminalEvidence, l.ID, e.ClaimUID, l.ClaimUID)
+	}
+	return nil
 }
 
 // terminalEvidenceLowerBound returns the earliest instant a release
-// observation may describe: the active lease's activation time when recorded,
-// or its start time for legacy active leases without ActivationMillis.
+// observation may describe: the activation or Pod-bind time when recorded, or
+// the start time for legacy leases without those fields.
 func terminalEvidenceLowerBound(l model.Lease) int64 {
-	if l.ActivationMillis > 0 {
-		return l.ActivationMillis
+	lower := l.StartMillis
+	if l.ActivationMillis > lower {
+		lower = l.ActivationMillis
 	}
-	return l.StartMillis
+	if l.PodBoundMillis > lower {
+		lower = l.PodBoundMillis
+	}
+	return lower
 }
 
 // validateTransitionEvidence validates optional or required evidence for one
@@ -78,14 +126,14 @@ func terminalEvidenceLowerBound(l model.Lease) int64 {
 // timestamp to preserve legacy behavior.
 func validateTransitionEvidence(current model.Lease, nowMillis int64, evidence *TerminalEvidence, required bool) error {
 	leaseID := current.ID
-	active := current.State == model.LeaseActive
+	needsEvidence := RequiresTerminalEvidence(current)
 	if evidence == nil {
-		if active && required {
+		if needsEvidence && required {
 			return fmt.Errorf("%w: lease %q requires pod_gone and device_released", ErrTerminalEvidenceRequired, leaseID)
 		}
 		return nil
 	}
-	if active {
+	if needsEvidence {
 		if !evidence.PodGone {
 			return fmt.Errorf("%w: lease %q requires pod_gone", ErrTerminalEvidenceRequired, leaseID)
 		}
@@ -93,10 +141,13 @@ func validateTransitionEvidence(current model.Lease, nowMillis int64, evidence *
 			return fmt.Errorf("%w: lease %q requires device_released", ErrTerminalEvidenceRequired, leaseID)
 		}
 	}
+	if err := validateEvidenceIdentity(current, *evidence); err != nil {
+		return err
+	}
 	if evidence.ObservedAtMillis < 0 {
 		return fmt.Errorf("%w: lease %q observed_at_millis %d must be >= 0", ErrInvalidTerminalEvidence, leaseID, evidence.ObservedAtMillis)
 	}
-	if active {
+	if needsEvidence {
 		if evidence.ObservedAtMillis == 0 {
 			return fmt.Errorf("%w: lease %q observed_at_millis must be nonzero", ErrInvalidTerminalEvidence, leaseID)
 		}
@@ -127,6 +178,9 @@ func validateStoredTerminalEvidence(evidence map[string]TerminalEvidence, leases
 		}
 		if err := record.Validate(); err != nil {
 			return fmt.Errorf("lease: %q stored %w", leaseID, err)
+		}
+		if err := validateEvidenceIdentity(target, record); err != nil {
+			return err
 		}
 		if record.ObservedAtMillis == 0 {
 			return fmt.Errorf("%w: lease %q stored evidence observed_at_millis must be nonzero", ErrInvalidTerminalEvidence, leaseID)
