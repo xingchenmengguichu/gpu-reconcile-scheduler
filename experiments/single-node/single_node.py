@@ -20,6 +20,29 @@ COLLECT_CHUNK_MIB = 256
 COLLECT_RESERVE_MIB = 512
 FAILURE_PROBE_MIB = 999999
 
+NATIVE_LINUX = "native-linux"
+WINDOWS_WDDM = "windows-wddm"
+WSL2 = "wsl2"
+OTHER_PLATFORM = "other"
+
+
+def classify_platform(
+    system: str,
+    release: str = "",
+    proc_version: str = "",
+    wsl_distro_name: str = "",
+) -> str:
+    """Classify the host independently of directory names or result labels."""
+    lowered_system = system.lower()
+    if lowered_system.startswith("win"):
+        return WINDOWS_WDDM
+    if lowered_system.startswith("linux"):
+        marker = (release + " " + proc_version).lower()
+        if "microsoft" in marker or wsl_distro_name:
+            return WSL2
+        return NATIVE_LINUX
+    return OTHER_PLATFORM
+
 CLUSTER_HIDDEN_MIB: Tuple[int, ...] = (0, 2048, 4096)
 CLUSTER_REQUEST_MIB: Tuple[int, ...] = (1024, 4096, 6144)
 CLUSTER_REPEATS = 3
@@ -420,6 +443,20 @@ def summarize_collect(
         row for row in actual_failures
         if parse_int(row.get("actual_failure_code")) == 2
     ]
+    h0_control_failures = [
+        row for row in grid_rows
+        if int(row.get("h_mib", 0)) == 0 and row.get("actual_alloc_result") == "failed"
+    ]
+    h0_success_by_request = {
+        int(row["r_mib"]) for row in grid_rows
+        if int(row.get("h_mib", 0)) == 0 and row.get("actual_alloc_result") == "succeeded"
+    }
+    attributable_out_of_memory_failures = [
+        row for row in out_of_memory_failures
+        if int(row["h_mib"]) > 0
+        and int(row["measured_free_mib"]) < int(row["r_mib"])
+        and int(row["r_mib"]) in h0_success_by_request
+    ]
     validity = {
         "failure_probe_count": len(probe_rows),
         "failure_probe_oom_count": len(probe_oom),
@@ -433,8 +470,11 @@ def summarize_collect(
         "actual_alloc_failures": len(alloc_failures),
         "actual_commit_failures": len(commit_failures),
         "actual_out_of_memory_failures": len(out_of_memory_failures),
+        "attributable_out_of_memory_failures": len(attributable_out_of_memory_failures),
+        "h0_control_failures": len(h0_control_failures),
         "actual_failure_observed": len(actual_failures) > 0,
         "actual_out_of_memory_failure_observed": len(out_of_memory_failures) > 0,
+        "attributable_out_of_memory_failure_observed": len(attributable_out_of_memory_failures) > 0,
         "actual_overcommit_successes": sum(
             1 for row in grid_rows
             if row.get("actual_alloc_result") == "succeeded"
@@ -535,6 +575,15 @@ def summarize_collect(
             "observed": {
                 "out_of_memory_failures": len(out_of_memory_failures),
                 "actual_failures": len(actual_failures),
+            },
+        },
+        {
+            "name": "attributable_out_of_memory_failure_observed",
+            "holds": validity["attributable_out_of_memory_failure_observed"],
+            "observed": {
+                "attributable_out_of_memory_failures": len(attributable_out_of_memory_failures),
+                "h0_control_failures": len(h0_control_failures),
+                "out_of_memory_failures": len(out_of_memory_failures),
             },
         },
     ]

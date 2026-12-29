@@ -226,12 +226,17 @@ entry points cannot disable freshness or the gate.
 
 **Proof sketch.** Admission evaluates `Gate.Check` and feasibility against the
 authoritative snapshot before reserving capacity under the store lock; a
-rejection returns a decision with no bind. The placement filter evaluates gate
-and feasibility before scoring and excludes or scores 0 for failed cards. From
-\(G_t(p,c)\), \(R_c-\mu \ge m_p\); with \(\mu \ge 0\), \(R_c \ge m_p\).
-\(\mathrm{Fresh}_t\) excludes missing, stale, and future samples, and the active
-CLI rejects configurations that would set \(A \le 0\) or disable the gate. A
-score cannot override the hard constraint.
+rejection returns a decision with no bind. The atomic gate+lease authority is
+the admission `/admit` path or the plugin `/reserve`+`/activate` path, where the
+gate, feasibility, effective-capacity check, and lease creation/transition run
+under one store writer lock; concurrent requests on the same snapshot serialize
+there. The standard extender filter evaluates gate and feasibility before
+scoring and excludes or scores 0 for failed cards, but it is advisory and does
+not create leases. From \(G_t(p,c)\), \(R_c-\mu \ge m_p\); with \(\mu \ge 0\),
+\(R_c \ge m_p\). \(\mathrm{Fresh}_t\) excludes missing, stale, and future
+samples, and the active CLI rejects configurations that would set \(A \le 0\),
+disable the gate, or accept request-supplied cards. A score cannot override the
+hard constraint.
 
 **Limit.** Safety is relative to the reported \(R_c\) under A3; a forged or
 colluding sensor can pass the gate, and if no declared view is present the
@@ -274,17 +279,23 @@ claims.
 **Statement.** Each lease is in exactly one of five states. A live lease
 transitions to at most one terminal state; terminal leases never transition again.
 Capacity is returned exactly once per terminal release. A pending lease may
-expire at timeout. An active lease cannot become terminal unless
+expire at timeout unless it accepted a bound Pod/device/claim identity; a bound
+pending lease is never timer-reclaimed and requires release evidence before
+terminalization. An active lease cannot become terminal unless
 `TerminalEvidence{PodGone: true, DeviceReleased: true}` with a valid non-future
 timestamp is supplied; missing or invalid evidence is rejected and capacity
-remains committed. Active leases are never timer-reclaimed. Terminal evidence
+remains committed. Supplied evidence identity fields (`lease_id`, `pod_uid`,
+`card_id`, `node`, `device_id`, `partition_id`, `claim_uid`) must match the
+lease, and the observation timestamp must not precede activation or the Pod
+bind clock. Active leases are never timer-reclaimed. Terminal evidence
 is persisted and restored fail-closed on the active path.
 
 **Proof sketch.** State transitions in `pkg/lease` and `pkg/lease/journal.go`
 check current state and terminal absorption under the store lock; `Claim` and
 `Executor.Reclaim` act on each lease once and return capacity once. Evidence
-validation rejects incomplete or invalid active transitions, and the journal
-persists the evidence and active policy; `OpenActiveStore` writes the strict
+validation rejects incomplete or invalid active transitions and identity
+mismatches, and the journal persists the evidence and active policy;
+`OpenActiveStore` writes the strict
 policy before returning when an existing journal holds an active lease under
 the legacy policy, so a crash before the first save cannot reopen a downgraded
 journal. `RestoreFromJournal` opens the active
@@ -301,8 +312,12 @@ capacity returned once; `test/e2e/local/run.sh` and the single-node lease arm
 exercise the shipped admission path with a test caller as evidence observer.
 
 **Limit.** "Exactly once" assumes single-writer/journal semantics (A1) and
-truthful external observations (A4); crash timing between external actions is
-handled by idempotent allocation IDs but is not proven for arbitrary storage
+truthful external observations (A4); evidence identity binding is structural,
+while an authenticated observer role is not yet enforced, so the trust boundary
+remains the honest-observer assumption. Legacy contexts that supply no identity
+fields keep their historical payload shape, and a missing Pod UID on a bound
+lease is not yet rejected by every compatibility path. Crash timing between
+external actions is handled by idempotent allocation IDs but is not proven for arbitrary storage
 failures. The single-node lease harness uses the admission HTTP service as the
 authority and does not claim a production lease-controller or DRA-driver
 integration. The active single-node evidence boundary is one node, one card,

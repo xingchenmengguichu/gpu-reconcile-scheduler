@@ -158,19 +158,28 @@ channels. When no allocator-supplied declared view exists, the collector falls
 back to $D_c=R_c$ and $u_c=0$, so the declared-measured gap is structurally
 zero. The active entry points require a positive maximum sample age and a
 positive decision clock; they reject a disabled gate, a non-positive max age,
-and configurations that disable freshness.
+and configurations that disable freshness. The atomic gate-and-lease authority
+is the admission \texttt{/admit} path or the plugin
+\texttt{/reserve}+\texttt{/activate} path, where gate, feasibility,
+effective-capacity check, and lease mutation run under one store writer lock;
+the standard kube-scheduler extender filter is advisory and does not create
+leases.
 
 \paragraph{Lease model.}
 A lease carries immutable identity fields (allocation, claim, and Pod UIDs and
 placement) and a capacity commitment, and has state in
 $\{\mathit{pending},\mathit{active},\mathit{released},\mathit{expired},
 \mathit{failed}\}$. A live lease is pending or active; a terminal state is
-absorbing. A pending lease may expire at timeout. An active lease occupies its
+absorbing. A pending lease may expire at timeout unless it accepted a bound
+Pod/device/claim identity; a bound pending lease is never timer-reclaimed and
+needs release evidence before terminalization. An active lease occupies its
 commitment until a valid evidence-gated terminal transition; a planned end does
 not free it, the idle timer never reclaims it, and it cannot become terminal
 unless $\mathit{TerminalEvidence}\{\mathit{PodGone}:\mathit{true},
 \mathit{DeviceReleased}:\mathit{true}\}$ with a valid non-future timestamp is
-supplied.
+supplied. Supplied identity fields (lease, Pod UID, card, node, device,
+partition, claim) must match the lease, and the observation timestamp must not
+precede activation or the Pod bind clock.
 
 \paragraph{Contract properties.}
 \begin{itemize}[leftmargin=1.2em]
@@ -188,7 +197,8 @@ supplied.
   exactly one of five states and transitions to at most one terminal state;
   terminal states never transition again; capacity is returned exactly once per
   terminal release; an active lease terminalizes only after Pod-gone and
-  device-release evidence, and an active lease is never timer-reclaimed. Terminal
+  device-release evidence, a bound pending lease also requires evidence and is
+  not timer-reclaimed, and an active lease is never timer-reclaimed. Terminal
   evidence is persisted and restored fail-closed on the active path.
 \end{itemize}
 Proof sketches for C1--C3 use small-step/inductive arguments over the
@@ -236,16 +246,21 @@ measurement. Frozen experiments in the repository are not reported as active
 evidence.
 
 \paragraph{Deterministic contract checks.}
-\texttt{hack/verify-active.sh} formats, vets, builds, and race-tests the 24
+\texttt{hack/verify-active.sh} formats, vets, builds, and race-tests the 25
 active packages in \texttt{hack/active-packages.txt}; the loopback smoke
 exercises the extender filter, the admission authority, recovery, and the
-rejection of an active completion without terminal evidence; package tests
-cover missing, stale, and future telemetry, margin boundaries, active-lease
-non-reclaim, restore fail-closed, and single-authority constraints. The
-reference simulation's gate scenario starts 8/8 pods in both the declared-only
-and gate paths while declared-only records 4 startup failures and the gate
-records 0; this is a deterministic model check, not empirical evidence of
-out-of-memory prevention.
+rejection of an active completion without terminal evidence; package and
+real-HTTP tests cover missing, stale, and future telemetry, margin boundaries,
+concurrent /reserve and /admit capacity serialization, active-lease non-reclaim,
+bound-pending protection, identity-checked evidence, restore fail-closed, and
+single-authority constraints. A new bounded active model explores three
+abstract transition systems (gate admission, identity recovery, evidence
+binding) with contract arms at zero violations and constructed mutants that
+trigger their expected counters; it is a finite abstract check, not production
+model checking or a proof. The reference simulation's gate scenario starts 8/8
+pods in both the declared-only and gate paths while declared-only records 4
+startup failures and the gate records 0; this is a deterministic model check,
+not empirical evidence of out-of-memory prevention.
 
 \paragraph{First single-node collect run (V1, allocate-only).}
 This is the pre-registered V1 allocate-only negative result: the requester

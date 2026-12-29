@@ -676,9 +676,30 @@ def _parse_int_list(value: str) -> List[int]:
     return values
 
 
+def platform_details() -> Dict[str, str]:
+    release = platform.release()
+    proc_version = ""
+    try:
+        proc_version = Path("/proc/version").read_text(encoding="utf-8", errors="replace").strip()
+    except OSError:
+        pass
+    return {
+        "platform_class": protocol.classify_platform(
+            sys.platform, release, proc_version, os.environ.get("WSL_DISTRO_NAME", "")
+        ),
+        "kernel_release": release,
+    }
+
+
 def command_collect(args: argparse.Namespace) -> int:
     output_dir = Path(args.output_dir)
     ensure_dir(output_dir)
+    details = platform_details()
+    if getattr(args, "require_native_linux", False) and details["platform_class"] != protocol.NATIVE_LINUX:
+        raise HarnessError(
+            "--require-native-linux requires native Linux; detected %s"
+            % details["platform_class"]
+        )
     work_dir = Path(tempfile.mkdtemp(prefix="single-node-collect-"))
     hidden = args.hidden_mib if args.hidden_mib is not None else list(protocol.COLLECT_HIDDEN_MIB)
     requests = args.request_mib if args.request_mib is not None else list(protocol.COLLECT_REQUEST_MIB)
@@ -691,6 +712,8 @@ def command_collect(args: argparse.Namespace) -> int:
         "output_dir": str(output_dir),
         "python": platform.python_version(),
         "platform": sys.platform,
+        "platform_class": details["platform_class"],
+        "kernel_release": details["kernel_release"],
         "machine": platform.machine(),
         "grid": {
             "hidden_mib": list(hidden),
@@ -703,6 +726,7 @@ def command_collect(args: argparse.Namespace) -> int:
             "failure_probe_mib": protocol.FAILURE_PROBE_MIB,
             "touch_pages": bool(getattr(args, "touch", False)),
             "require_actual_failure": bool(getattr(args, "require_actual_failure", False)),
+            "require_native_linux": bool(getattr(args, "require_native_linux", False)),
         },
         "protocol": "v2-touch" if getattr(args, "touch", False) else "v1-allocate-only",
         "expected": {
@@ -768,22 +792,26 @@ def command_collect(args: argparse.Namespace) -> int:
         out_of_memory_failure = bool(
             summary["validity"]["actual_out_of_memory_failure_observed"]
         )
+        attributable_failure = bool(
+            summary["validity"]["attributable_out_of_memory_failure_observed"]
+        )
         print(
             "collect: wrote %s (%d rows, %d decision rows, actual_failure_observed=%s, "
-            "out_of_memory_failure_observed=%s, touch=%s)"
+            "out_of_memory_failure_observed=%s, attributable_failure_observed=%s, touch=%s)"
             % (
                 output_dir,
                 len(rows),
                 summary["validity"]["decision_rows"],
                 actual_failure,
                 out_of_memory_failure,
+                attributable_failure,
                 summary["validity"]["touch_pages_enabled"],
             ),
             file=sys.stderr,
         )
-        if getattr(args, "require_actual_failure", False) and not out_of_memory_failure:
+        if getattr(args, "require_actual_failure", False) and not attributable_failure:
             print(
-                "collect: no out-of-memory allocation/commit failure was observed; "
+                "collect: no attributable out-of-memory allocation/commit failure was observed; "
                 "platform validity gate failed",
                 file=sys.stderr,
             )
@@ -852,6 +880,8 @@ class ClusterRunner:
             "output_dir": str(self.output_dir),
             "python": platform.python_version(),
             "platform": sys.platform,
+            "platform_class": platform_details()["platform_class"],
+            "kernel_release": platform.release(),
             "machine": platform.machine(),
             "grids": {
                 "cluster_gate": {
@@ -932,6 +962,13 @@ class ClusterRunner:
                 "cluster phase requires Linux or WSL2 with k3s and NVIDIA container runtime; "
                 "current platform is %s" % sys.platform
             )
+        if getattr(self.args, "require_native_linux", False):
+            details = platform_details()
+            if details["platform_class"] != protocol.NATIVE_LINUX:
+                raise HarnessError(
+                    "--require-native-linux requires native Linux; detected %s"
+                    % details["platform_class"]
+                )
         required = ["kubectl", "nvidia-smi"]
         if not self.args.skip_image_build:
             required.extend(["docker", "k3s"])
@@ -2327,7 +2364,12 @@ def build_parser() -> argparse.ArgumentParser:
     collect.add_argument(
         "--require-actual-failure",
         action="store_true",
-        help="treat zero observed out-of-memory allocation/commit failures as platform invalidity",
+        help="treat zero observed attributable out-of-memory allocation/commit failures as platform invalidity",
+    )
+    collect.add_argument(
+        "--require-native-linux",
+        action="store_true",
+        help="reject WSL2 and Windows hosts before running",
     )
 
     summarize = subparsers.add_parser("summarize", help="recompute a collect summary from raw CSV")
@@ -2357,6 +2399,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--require-actual-failure",
         action="store_true",
         help="treat zero declared-only out-of-memory startup failures at measured shortfall as platform invalidity",
+    )
+    cluster.add_argument(
+        "--require-native-linux",
+        action="store_true",
+        help="reject WSL2 hosts before running",
     )
 
     holder = subparsers.add_parser("cuda-holder", help=argparse.SUPPRESS)

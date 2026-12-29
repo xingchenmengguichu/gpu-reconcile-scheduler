@@ -277,7 +277,7 @@ class SummaryAndSchemaTests(unittest.TestCase):
         return [
             probe_row("probe-before"),
             raw_row("a", 0, 1024, 5842, result="succeeded", order=1),
-            raw_row("b", 0, 6144, 5842, result="failed", failure_code=2, order=2),
+            raw_row("b", 0, 6144, 5842, result="succeeded", order=2),
             raw_row("c", 4096, 1024, 1746, result="succeeded", order=3),
             raw_row("d", 4096, 6144, 1746, result="failed", failure_code=2, order=4),
             probe_row("probe-after"),
@@ -292,7 +292,7 @@ class SummaryAndSchemaTests(unittest.TestCase):
         self.assertEqual(summary["validity"]["decision_rows"], 4 * (1 + 5))
         self.assertTrue(summary["actual_startup_failure_observed"])
         self.assertEqual(summary["declared_only"]["trials"], 4)
-        self.assertEqual(summary["declared_only"]["startup_failures"], 2)
+        self.assertEqual(summary["declared_only"]["startup_failures"], 1)
         self.assertEqual(summary["declared_only"]["measured_shortfall_admits"], 2)
         self.assertEqual(summary["gate"]["0"]["admitted"], 2)
         self.assertEqual(summary["gate"]["512"]["startup_failures"], 0)
@@ -323,6 +323,16 @@ class SummaryAndSchemaTests(unittest.TestCase):
             criteria["gate_default_margin_startup_failures_not_above_declared_only"]["holds"]
         )
         self.assertFalse(criteria["actual_failure_observed"]["holds"])
+
+    def test_platform_classification(self) -> None:
+        self.assertEqual(protocol.classify_platform("win32"), "windows-wddm")
+        self.assertEqual(
+            protocol.classify_platform("linux", "5.15.153.1-microsoft-standard-WSL2", "", ""),
+            "wsl2",
+        )
+        self.assertEqual(protocol.classify_platform("linux", "6.8.0", "", "Ubuntu"), "wsl2")
+        self.assertEqual(protocol.classify_platform("linux", "6.8.0-generic", "", ""), "native-linux")
+        self.assertEqual(protocol.classify_platform("darwin"), "other")
 
     def test_collect_summary_failed_failure_probe(self) -> None:
         raw = [probe_row("probe-before", failure_code=1)]
