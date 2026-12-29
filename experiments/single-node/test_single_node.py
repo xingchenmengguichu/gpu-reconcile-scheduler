@@ -587,6 +587,18 @@ class StrictLeaseHelperTests(unittest.TestCase):
         with self.assertRaises(harness.HarnessError):
             harness.build_callers_config("same-token", "same-token")
 
+    def test_reuse_admit_payload_carries_non_empty_pod_uid(self) -> None:
+        payload, pod_uid = harness.build_reuse_admit_payload(
+            "lease-probe", "node-a/card-0", "node-a", 4096
+        )
+        self.assertTrue(pod_uid)
+        self.assertEqual(payload["pod"]["pod_uid"], pod_uid)
+        self.assertEqual(payload["pod"]["id"], "lease-probe-reuse")
+        self.assertEqual(payload["request_id"], "reuse-lease-probe")
+        self.assertEqual(payload["card_id"], "node-a/card-0")
+        self.assertEqual(payload["node"], "node-a")
+        self.assertEqual(payload["pod"]["memory_mib"], 4096)
+
     def test_callers_secret_manifest_contains_callers_json(self) -> None:
         config = harness.build_callers_config("owner-token", "observer-token")
         manifest = harness.admission_callers_secret_manifest("test-ns", config)

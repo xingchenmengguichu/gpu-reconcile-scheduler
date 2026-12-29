@@ -34,16 +34,22 @@ func TestComposeIncludesAdmissionTrafficAndSnapshot(t *testing.T) {
 		"admission-traffic:",
 		"curlimages/curl:8.11.0",
 		"admission-snapshot-init:",
+		"admission-callers-init:",
 		"serve",
+		"-auth-config=/etc/gpu-reconcile-auth/callers.json",
 		"-journal=/var/lib/gpu-reconcile/leases.json",
 		"-audit-log=/var/lib/gpu-reconcile/events.jsonl",
 		"-telemetry-snapshot=/etc/gpu-reconcile/snapshot.json",
 		"-max-age=1h",
 		"./admission/snapshot.json:/template/snapshot.json:ro",
 		"admission-snapshot:/etc/gpu-reconcile:ro",
+		"admission-callers:/etc/gpu-reconcile-auth:ro",
+		"Authorization: Bearer $$ADMISSION_OWNER_TOKEN",
+		`\"pod_uid\":\"smoke-uid-$$i\"`,
 		"http://admission:8081/admit",
 		"admission-data:",
 		"admission-snapshot:",
+		"admission-callers:",
 	} {
 		if !strings.Contains(compose, want) {
 			t.Errorf("docker-compose.yaml is missing %q", want)

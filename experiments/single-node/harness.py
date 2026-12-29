@@ -147,6 +147,31 @@ def request_headers(
     return headers
 
 
+def build_reuse_admit_payload(
+    pod_name: str,
+    card_id: str,
+    node: str,
+    memory_mib: int,
+) -> Tuple[Dict[str, Any], str]:
+    """Build the post-release reuse probe with a non-empty active Pod UID."""
+    reuse_pod_uid = "%s-reuse-uid" % pod_name
+    payload = {
+        "pod": {
+            "id": "%s-reuse" % pod_name,
+            "pod_uid": reuse_pod_uid,
+            "slices": 1,
+            "memory_mib": memory_mib,
+            "deadline_ms": 0,
+            "tenant": "experiment",
+            "sensitive": False,
+        },
+        "card_id": card_id,
+        "node": node,
+        "request_id": "reuse-%s" % pod_name,
+    }
+    return payload, reuse_pod_uid
+
+
 def build_terminal_evidence(
     *,
     pod_gone: bool,
@@ -2305,19 +2330,9 @@ spec:
                                 "owner terminal evidence was not rejected with 403 (%d): %s"
                                 % (owner_status, owner_text[:200])
                             )
-                    reuse_payload = {
-                        "pod": {
-                            "id": "%s-reuse" % pod_name,
-                            "slices": 1,
-                            "memory_mib": protocol.LEASE_REQUEST_MIB,
-                            "deadline_ms": 0,
-                            "tenant": "experiment",
-                            "sensitive": False,
-                        },
-                        "card_id": card_id,
-                        "node": self.node,
-                        "request_id": "reuse-%s" % pod_name,
-                    }
+                    reuse_payload, reuse_pod_uid = build_reuse_admit_payload(
+                        pod_name, card_id, self.node, protocol.LEASE_REQUEST_MIB
+                    )
                     reuse_status, _reuse_text, reuse_parsed = self._lease_point(
                         base_url, "POST", "/admit", reuse_payload, token=owner_token
                     )
@@ -2337,6 +2352,10 @@ spec:
                                 pod_gone=True,
                                 device_released=True,
                                 observed_at_millis=now_ms(),
+                                pod_uid=reuse_pod_uid,
+                                lease_id=probe_lease_id,
+                                card_id=card_id,
+                                node=self.node,
                             )
                             self._lease_point(
                                 base_url, "POST", "/abort",
