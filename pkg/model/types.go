@@ -31,6 +31,9 @@ type Card struct {
 	MeasuredSliceKnown bool `json:"measured_slice_known,omitempty"`
 	MemoryMiB          int64
 	DeclaredFreeMiB    int64
+	// DeclaredKnown reports whether the declared-free value came from an
+	// explicit declared observation rather than the legacy measured fallback.
+	DeclaredKnown bool
 	// DeclaredSampledAtMillis is the optional sample time of the declared
 	// view in Unix milliseconds. Zero means the declared channel has no
 	// explicit provenance, as in legacy snapshots where declared free falls

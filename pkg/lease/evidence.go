@@ -26,18 +26,23 @@ var ErrPodUIDRequired = errors.New("lease: pod_uid is required")
 // observation time of the evidence; zero passes structural Validate but is
 // rejected when active release evidence is recorded or persisted.
 type TerminalEvidence struct {
-	PodGone          bool   `json:"pod_gone"`
-	DeviceReleased   bool   `json:"device_released"`
-	ObservedAtMillis int64  `json:"observed_at_millis,omitempty"`
-	LeaseID          string `json:"lease_id,omitempty"`
-	PodUID           string `json:"pod_uid,omitempty"`
-	CardID           string `json:"card_id,omitempty"`
-	Node             string `json:"node,omitempty"`
-	DeviceID         string `json:"device_id,omitempty"`
-	PartitionID      string `json:"partition_id,omitempty"`
-	ClaimUID         string `json:"claim_uid,omitempty"`
-	ObservedBy       string `json:"observed_by,omitempty"`
-	Reason           string `json:"reason,omitempty"`
+	PodGone          bool  `json:"pod_gone"`
+	DeviceReleased   bool  `json:"device_released"`
+	ObservedAtMillis int64 `json:"observed_at_millis,omitempty"`
+	// PodGoneAtMillis and DeviceReleasedAtMillis order the two release facts
+	// for evidence v2. They are optional on legacy records and required on new
+	// active terminal transitions.
+	PodGoneAtMillis        int64  `json:"pod_gone_at_millis,omitempty"`
+	DeviceReleasedAtMillis int64  `json:"device_released_at_millis,omitempty"`
+	LeaseID                string `json:"lease_id,omitempty"`
+	PodUID                 string `json:"pod_uid,omitempty"`
+	CardID                 string `json:"card_id,omitempty"`
+	Node                   string `json:"node,omitempty"`
+	DeviceID               string `json:"device_id,omitempty"`
+	PartitionID            string `json:"partition_id,omitempty"`
+	ClaimUID               string `json:"claim_uid,omitempty"`
+	ObservedBy             string `json:"observed_by,omitempty"`
+	Reason                 string `json:"reason,omitempty"`
 }
 
 // Complete reports whether both release facts are present.

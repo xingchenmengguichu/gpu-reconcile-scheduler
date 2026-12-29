@@ -481,14 +481,20 @@ func (c *Client) LiveLeases(ctx context.Context, node string) ([]model.Lease, er
 		if view.ActivationMillis > 0 && view.ActivationMillis < view.StartMillis {
 			return nil, fmt.Errorf("admission client: live lease %q activates before it starts", view.ID)
 		}
+		if view.PodBoundMillis < 0 {
+			return nil, fmt.Errorf("admission client: live lease %q has a negative pod_bound_millis", view.ID)
+		}
 		seen[view.ID] = struct{}{}
 		leases = append(leases, model.Lease{
 			ID:               view.ID,
+			PodID:            view.PodID,
 			PodUID:           view.PodUID,
+			PodBoundMillis:   view.PodBoundMillis,
 			Placement:        model.Placement{Node: view.Node, CardID: view.CardID},
 			State:            model.LeaseState(view.State),
 			DeviceID:         view.DeviceID,
 			PartitionID:      view.PartitionID,
+			ClaimUID:         view.ClaimUID,
 			Source:           view.Source,
 			StartMillis:      view.StartMillis,
 			ActivationMillis: view.ActivationMillis,

@@ -261,11 +261,14 @@ type StatusResponse struct {
 // so a lease-aware extender can match a live lease to the scheduled Pod.
 type LiveLeaseView struct {
 	ID               string `json:"id"`
+	PodID            string `json:"pod_id,omitempty"`
 	PodUID           string `json:"pod_uid,omitempty"`
+	PodBoundMillis   int64  `json:"pod_bound_millis,omitempty"`
 	Node             string `json:"node"`
 	CardID           string `json:"card_id"`
 	DeviceID         string `json:"device_id,omitempty"`
 	PartitionID      string `json:"partition_id,omitempty"`
+	ClaimUID         string `json:"claim_uid,omitempty"`
 	Source           string `json:"source,omitempty"`
 	State            string `json:"state"`
 	StartMillis      int64  `json:"start_millis"`
