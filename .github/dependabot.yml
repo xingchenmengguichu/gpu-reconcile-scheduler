@@ -31,6 +31,11 @@ updates:
       go-modules-plugin:
         patterns:
           - "*"
+    ignore:
+      - dependency-name: "k8s.io/*"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
 
   - package-ecosystem: gomod
     directory: /plugins/dra-driver
@@ -45,6 +50,11 @@ updates:
       go-modules-dra:
         patterns:
           - "*"
+    ignore:
+      - dependency-name: "k8s.io/*"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
 
   - package-ecosystem: gomod
     directory: /backends/etcd

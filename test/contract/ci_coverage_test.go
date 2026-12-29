@@ -1,6 +1,7 @@
 package contract
 
 import (
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -117,8 +118,11 @@ func TestBuildJobRunsRequiredActiveAndSingleNodeChecks(t *testing.T) {
 	}
 
 	lintStep := yamlStepContaining(t, build, "golangci-lint-action@")
+	pinnedAction := regexp.MustCompile(`uses: golangci/golangci-lint-action@[0-9a-f]{40}(?:\s|$)`)
+	if !pinnedAction.MatchString(lintStep) {
+		t.Error("root golangci-lint step does not use a pinned golangci-lint-action commit")
+	}
 	for _, want := range []string{
-		"uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a",
 		"version: v2.16.0",
 		"args: --timeout=5m",
 	} {
@@ -235,5 +239,20 @@ func TestActivePackageListIncludesTimerBaseline(t *testing.T) {
 	}
 	if !commentMentionsBaseline {
 		t.Error("hack/active-packages.txt comment does not identify the single-node timer-baseline tool")
+	}
+}
+
+func TestDependabotIgnoresKubernetesMinorUpdates(t *testing.T) {
+	config := readFixtureFile(t, ".github/dependabot.yml")
+	if count := strings.Count(config, `dependency-name: "k8s.io/*"`); count < 2 {
+		t.Errorf("dependabot.yml has %d k8s.io ignore rule(s), want at least 2", count)
+	}
+	for _, updateType := range []string{
+		"version-update:semver-major",
+		"version-update:semver-minor",
+	} {
+		if count := strings.Count(config, updateType); count < 2 {
+			t.Errorf("dependabot.yml has %d %s entries, want at least 2", count, updateType)
+		}
 	}
 }
