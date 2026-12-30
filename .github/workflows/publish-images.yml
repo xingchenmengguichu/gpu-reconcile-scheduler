@@ -1,0 +1,104 @@
+name: publish-images
+
+# Owner-gated registry publication. This workflow is the only path that pushes
+# matrix images to a registry. It runs only on manual dispatch with the
+# confirm_publish choice set to publish and the release environment approval
+# (the owner is the required reviewer). Manual dispatch defaults to dry-run,
+# and the default build/release/dry-run paths never log in or push.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to publish (must equal v<VERSION>)"
+        required: true
+        type: string
+      confirm_publish:
+        description: "Choose publish to push every matrix image after environment approval"
+        required: true
+        default: dry-run
+        type: choice
+        options:
+          - dry-run
+          - publish
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-images-${{ github.event.inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    name: publish image matrix
+    if: github.event.inputs.confirm_publish == 'publish'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    environment: release
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.inputs.tag }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify release tag matches VERSION
+        env:
+          RELEASE_TAG: ${{ github.event.inputs.tag }}
+        run: |
+          set -euo pipefail
+          bash hack/verify-release.sh --dry-run --tag "$RELEASE_TAG" --skip-gates
+          full_commit="$(git rev-parse HEAD)"
+          if git rev-parse --verify --quiet "refs/tags/${RELEASE_TAG}^{commit}" >/dev/null; then
+            tag_commit="$(git rev-list -n 1 "refs/tags/${RELEASE_TAG}")"
+            if [[ "$full_commit" != "$tag_commit" ]]; then
+              echo "::error::checked-out commit $full_commit does not match tag $RELEASE_TAG ($tag_commit)"
+              exit 1
+            fi
+          fi
+
+      - name: Set up QEMU
+        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Log in to the registry
+        env:
+          REGISTRY_USERNAME: ${{ github.actor }}
+          REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$REGISTRY_TOKEN" ]]; then
+            echo "::error::registry token is empty"
+            exit 1
+          fi
+          printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io -u "$REGISTRY_USERNAME" --password-stdin
+
+      - name: Publish all matrix images and emit digests
+        env:
+          REGISTRY: ghcr.io
+          REPOSITORY: ${{ github.repository }}
+          PLATFORMS: linux/amd64,linux/arm64
+          OUTPUT: registry
+          CONFIRM_REGISTRY_PUSH: "1"
+          REQUIRE_DOCKER: "1"
+        run: bash hack/build-images.sh
+
+      - name: Verify published digest references
+        run: bash hack/verify-image-digests.sh
+
+      - name: Upload registry image digests and metadata
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: registry-image-digests
+          path: |
+            dist/image-digests.tsv
+            dist/image-metadata/
+          if-no-files-found: error
+          retention-days: 14

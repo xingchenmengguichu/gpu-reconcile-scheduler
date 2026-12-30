@@ -212,7 +212,7 @@ func TestGateJobRequiresBuildModulesGuardsAndDCO(t *testing.T) {
 	workflow := readFixtureFile(t, ciWorkflowFixture)
 	gate := yamlBlockAtHeading(t, workflow, "  gate:")
 	needs := yamlBlockAtHeading(t, gate, "    needs:")
-	for _, want := range []string{"- build", "- modules", "- guards", "- dco"} {
+	for _, want := range []string{"- build", "- modules", "- guards", "- images", "- dco"} {
 		if !strings.Contains(needs, want) {
 			t.Errorf("gate needs list is missing %q", want)
 		}
@@ -222,10 +222,12 @@ func TestGateJobRequiresBuildModulesGuardsAndDCO(t *testing.T) {
 		"BUILD: ${{ needs.build.result }}",
 		"MODULES: ${{ needs.modules.result }}",
 		"GUARDS: ${{ needs.guards.result }}",
+		"IMAGES: ${{ needs.images.result }}",
 		"DCO: ${{ needs.dco.result }}",
 		`"build and test:$BUILD"`,
 		`"modules and provenance:$MODULES"`,
 		`"repository guards:$GUARDS"`,
+		`"image matrix build and smoke:$IMAGES"`,
 		`"dco sign-off:$DCO"`,
 		"skipped)",
 		`"$name" == "dco sign-off" && "$EVENT_NAME" != "pull_request"`,

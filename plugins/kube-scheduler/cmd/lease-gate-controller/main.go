@@ -20,6 +20,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -30,6 +31,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/internal/version"
 	admissionclient "github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/admission/client"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/metrics"
 	"k8s.io/client-go/informers"
@@ -47,8 +49,13 @@ func main() {
 }
 
 func run(args []string) error {
+	return runWithOutput(args, os.Stdout)
+}
+
+func runWithOutput(args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("lease-gate-controller", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
+	showVersion := fs.Bool("version", false, "print the build version and exit")
 	admissionURL := fs.String("admission-url", "", "admission service base URL (required for controller mode)")
 	tokenEnv := fs.String("admission-token-env", "ADMISSION_TOKEN", "environment variable holding the owner admission bearer token; empty means open mode")
 	admissionCA := fs.String("admission-ca", "", "optional PEM CA bundle for an https admission URL")
@@ -71,7 +78,14 @@ func run(args []string) error {
 	webhookExemptionLabel := fs.String("webhook-exemption-label", "", "optional key=value Pod label that exempts a matching GPU Pod from scheduler enforcement and enrollment; requires -webhook-scheduler-name")
 	metricsAddr := fs.String("metrics-addr", "", "optional listen address for /metrics, /healthz, and /readyz; single-replica process metrics only, with no leader election or high availability")
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
 		return err
+	}
+	if *showVersion {
+		fmt.Fprintf(stdout, "lease-gate-controller %s\n", version.Version)
+		return nil
 	}
 	controllerEnabled := strings.TrimSpace(*admissionURL) != ""
 	webhookEnabled := strings.TrimSpace(*webhookListen) != ""
