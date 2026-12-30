@@ -467,6 +467,14 @@ func (r *observerReconciler) Reconcile(ctx context.Context, pods []leaseagent.Po
 				if observerPodTerminal(candidate) || candidate.Deleting {
 					continue
 				}
+				// A same-name Pod that is not scheduled on the lease's node
+				// cannot occupy the leased card. Treating an unscheduled
+				// replacement as occupancy would block terminalization while
+				// the replacement waits for the card to be released.
+				if strings.TrimSpace(candidate.NodeName) == "" ||
+					strings.TrimSpace(candidate.NodeName) != strings.TrimSpace(liveLease.Placement.Node) {
+					continue
+				}
 				r.recordBlocked("observe", "pod_replaced")
 				blockedLeaseIDs[leaseID] = "pod_replaced"
 				break

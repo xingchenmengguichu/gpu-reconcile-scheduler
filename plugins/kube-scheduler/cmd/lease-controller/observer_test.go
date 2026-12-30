@@ -1035,3 +1035,40 @@ func TestObserverBlocksPodNameReuseUntilReplacementGone(t *testing.T) {
 		t.Fatalf("missing original pod calls = %+v, want one abort", client.calls)
 	}
 }
+
+func TestObserverIgnoresUnscheduledPodNameReuse(t *testing.T) {
+	live := &fakeLiveLeaseReader{}
+	record := observerLiveLease("lease-reuse-pending", "uid-old", model.LeaseActive)
+	live.set(record)
+	releases := newFakeDeviceReleaseProbe()
+	releases.set("card-a", "node-a", 1_200, true)
+	agent := observerAgent(t, leaseagent.Policy{MissingGraceMillis: 100})
+	client := &keyedLeaseClient{}
+	registry := metrics.New()
+	observer := newObserverReconciler(client, live, releases, agent, registry)
+	replacement := observerPod("uid-new", "", "", "", leaseagent.PodPending)
+	replacement.Namespace = "default"
+	replacement.Name = "pod-uid-old"
+
+	if err := observer.Reconcile(context.Background(), []leaseagent.PodObservation{replacement}, 1_200); err != nil {
+		t.Fatal(err)
+	}
+	if len(client.calls) != 0 {
+		t.Fatalf("unscheduled replacement before grace calls = %+v, want none", client.calls)
+	}
+	if text := leaseMetricsText(t, registry); strings.Contains(text, `reason="pod_replaced"`) {
+		t.Fatalf("unscheduled replacement was treated as card occupancy:\n%s", text)
+	}
+
+	releases.set("card-a", "node-a", 1_400, true)
+	if err := observer.Reconcile(context.Background(), []leaseagent.PodObservation{replacement}, 1_400); err != nil {
+		t.Fatal(err)
+	}
+	if len(client.calls) != 1 || client.calls[0].Kind != leaseagent.ActionAbort {
+		t.Fatalf("unscheduled replacement calls = %+v, want one abort", client.calls)
+	}
+	evidence := client.calls[0].Evidence
+	if evidence == nil || evidence.PodGoneAtMillis != 1_200 || evidence.DeviceReleasedAtMillis != 1_400 {
+		t.Fatalf("unscheduled replacement evidence = %+v", evidence)
+	}
+}
