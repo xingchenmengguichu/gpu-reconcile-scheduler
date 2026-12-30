@@ -524,16 +524,29 @@ cleanup() {
   if [ "$manifest_written" != "1" ]; then
     write_scenario_manifest
   fi
-  local pid
+  local pid attempt
   if [ "${#pf_pids[@]}" -gt 0 ]; then
     for pid in "${pf_pids[@]}"; do
-      kill "$pid" >/dev/null 2>&1
-      wait "$pid" >/dev/null 2>&1
+      kill "$pid" >/dev/null 2>&1 || true
+    done
+    for attempt in $(seq 1 50); do
+      local alive=0
+      for pid in "${pf_pids[@]}"; do
+        if kill -0 "$pid" >/dev/null 2>&1; then
+          alive=1
+        fi
+      done
+      [ "$alive" = "0" ] && break
+      sleep 0.2
+    done
+    for pid in "${pf_pids[@]}"; do
+      kill -9 "$pid" >/dev/null 2>&1 || true
+      wait "$pid" >/dev/null 2>&1 || true
     done
   fi
   if [ "$namespace_created" = "1" ] && [ "$KEEP_RESOURCES" != "1" ]; then
     if [ "$helm_installed" = "1" ]; then
-      helm uninstall "$RELEASE_NAME" --namespace "$NAMESPACE" --wait >/dev/null 2>&1
+      timeout 120 helm uninstall "$RELEASE_NAME" --namespace "$NAMESPACE" --wait --timeout 90s >/dev/null 2>&1 || true
     fi
     kubectl delete clusterrole "${NAMESPACE}-scheduler" --ignore-not-found >/dev/null 2>&1
     kubectl delete clusterrolebinding "${NAMESPACE}-scheduler" "${NAMESPACE}-scheduler-builtin" --ignore-not-found >/dev/null 2>&1
@@ -2217,7 +2230,7 @@ metadata:
   annotations:
     gpu-reconcile/memory-mib: "1024"
 spec:
-  schedulerName: default-scheduler
+  schedulerName: custom-scheduler
   restartPolicy: Never
   containers:
     - name: app
@@ -2229,7 +2242,7 @@ spec:
           nvidia.com/gpu: "1"
 EOF
 if kubectl -n "$NAMESPACE" apply --dry-run=server -f "$tmp/pod-webhook-wrong-scheduler.yaml" >"$tmp/webhook-wrong.out" 2>&1; then
-  die "webhook accepted a GPU Pod that explicitly requested default-scheduler"
+  die "webhook accepted a GPU Pod that explicitly requested custom-scheduler"
 fi
 if ! grep -Eqi 'denied|forbidden|scheduler' "$tmp/webhook-wrong.out"; then
   die "wrong-scheduler Pod was rejected without a scheduler denial message: $(cat "$tmp/webhook-wrong.out")"
