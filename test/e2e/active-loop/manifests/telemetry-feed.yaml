@@ -22,10 +22,8 @@ data:
     set -u
     CARD_ID="${NODE_NAME}/card-0"
     while true; do
-      now_s="$(date +%s)"
-      now_ms=$((now_s * 1000))
-      printf '{"cards":{"%s":{"declared_free_mib":24576,"used_slices":0,"measured_used_slices":0,"measured_slice_known":true,"declared_sampled_at_millis":%s,"declared_source":"static-capacity","uuid":"GPU-00000000-0000-0000-0000-000000000000","pci_address":"0000:01:00.0"}}}\n' \
-        "$CARD_ID" "$now_ms" > /tmp/declared.json
+      printf '{"cards":{"%s":{"declared_free_mib":24576,"used_slices":0,"measured_used_slices":0,"measured_slice_known":true,"declared_source":"static-capacity","uuid":"GPU-00000000-0000-0000-0000-000000000000","pci_address":"0000:01:00.0"}}}\n' \
+        "$CARD_ID" > /tmp/declared.json
       if /usr/local/bin/gpu-reconcile-scheduler telemetry collect \
           -input /fixtures/gpu.csv \
           -output /shared/snapshot.json.tmp \

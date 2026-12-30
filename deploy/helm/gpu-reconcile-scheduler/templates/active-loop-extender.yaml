@@ -81,8 +81,6 @@ spec:
             - -require-freshness=true
             - -require-telemetry=true
             - -require-lease
-            - -require-declared-source=true
-            - -expected-declared-source={{ $declaredSource }}
             - -lease-admission-url={{ $leaseAdmissionURL }}
             - -lease-token-env=ADMISSION_LEASE_TOKEN
             {{- if $extenderFormPolicy }}

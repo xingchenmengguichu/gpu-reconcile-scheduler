@@ -1107,8 +1107,6 @@ for expected in \
   '-require-terminal-evidence=true' \
   '-evidence-max-age=30s' \
   '-max-live-leases-per-card=1' \
-  '-require-declared-source=true' \
-  '-expected-declared-source=static-capacity' \
   '-auth-config=/etc/gpu-reconcile/auth/callers.json' \
   '-audit-log=/var/lib/gpu-reconcile/journal/events.jsonl' \
   '-lease-admission-url=http://gpu-reconcile-scheduler-admission:8080' \
@@ -1119,9 +1117,8 @@ for expected in \
   '-node=node-a' \
   '-card=gpu-0' \
   '-namespace=default' \
-  '-enrollment-namespace=default' \
-  '-scheduler-name=gpu-reconcile-scheduler' \
-  '-enforce-scheduler-name=true' \
+  '-webhook-scheduler-name=gpu-reconcile-scheduler' \
+  '-webhook-enforce-scheduler=true' \
   '-unscheduled-timeout=5m' \
   '-webhook-listen=:9443' \
   '-webhook-cert=/etc/webhook-tls/tls.crt' \
@@ -1131,7 +1128,6 @@ for expected in \
   '-lease-read-url=http://gpu-reconcile-scheduler-admission:8080' \
   '-lease-read-token-env=ADMISSION_READ_TOKEN' \
   '-device-release-snapshot=/var/lib/gpu-reconcile/telemetry/snapshot.json' \
-  '-device-release-source=static-capacity' \
   '-device-release-max-age=30s' \
   '-device-release-baseline-used-mib=0' \
   '-device-release-baseline-used-slices=0' \
@@ -1177,11 +1173,11 @@ active_loop_custom="$(render "${active_loop_req[@]}" \
   --set activeLoop.admission.persistence.existingClaim=ci-journal \
   --set activeLoop.telemetry.existingClaim=ci-telemetry \
   --set activeLoop.telemetry.hostPath= \
-  --set 'activeLoop.leaseGateController.webhook.exemptNamespaces[0]=kube-system')"
+  --set 'activeLoop.leaseGateController.webhook.exemptionLabel=gpu-reconcile.io/exempt=true')"
 for expected in \
   'claimName: ci-journal' \
   'claimName: ci-telemetry' \
-  '-scheduler-exempt-namespaces=kube-system' \
+  '-webhook-exemption-label=gpu-reconcile.io/exempt=true' \
   'namespace: active-loop-ns' \
   'kubernetes.io/metadata.name: "active-loop-ns"'; do
   grep -Fq -- "$expected" <<<"$active_loop_custom" || fail "activeLoop custom fixture missing $expected"
@@ -1230,9 +1226,7 @@ active_loop_allocator="$(render "${active_loop_req[@]}" \
   --set activeLoop.collector.declaredFile=/etc/gpu/declared.json)"
 for expected in \
   '-declared-source "allocator"' \
-  '-declared-file "/etc/gpu/declared.json"' \
-  '-expected-declared-source=allocator' \
-  '-device-release-source=allocator'; do
+  '-declared-file "/etc/gpu/declared.json"'; do
   grep -Fq -- "$expected" <<<"$active_loop_allocator" || fail "activeLoop allocator fixture missing $expected"
 done
 

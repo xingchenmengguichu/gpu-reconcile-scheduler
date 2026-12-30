@@ -57,13 +57,13 @@ it does not generate, rotate, or render certificates. The webhook fails closed
 (`failurePolicy: Fail`), selects Pod CREATE in the configured
 `namespaceSelector`, and defaults that selector to the active-loop namespace.
 
-The webhook renders `-scheduler-name`, `-enrollment-namespace`,
-`-enforce-scheduler-name=true`, optional `-scheduler-exempt-namespaces`, and a
-positive `-unscheduled-timeout` on the lease-gate controller. The controller
-image must accept these flags. Because `failurePolicy: Fail` blocks matching
-Pod creates while the webhook is unavailable, configure `objectSelector` with
-an explicit opt-in label when other Pods share the selected namespaces, or set
-`exemptNamespaces` for namespaces that must bypass enrollment.
+The webhook renders `-webhook-scheduler-name`, `-webhook-enforce-scheduler`,
+optional `-webhook-exemption-label`, and a positive `-unscheduled-timeout` on
+the lease-gate controller. The controller image must accept these flags.
+Because `failurePolicy: Fail` blocks matching Pod creates while the webhook is
+unavailable, configure `objectSelector` with an explicit opt-in label when
+other Pods share the selected namespaces, or set an exemption label for Pods
+that must bypass enrollment.
 
 ### Telemetry and declared source
 
@@ -75,12 +75,12 @@ be writable by UID/GID 65532 when using `hostPath`.
 `activeLoop.collector.source` is `nvidia-smi` (six-column query with UUID and
 PCI identity) or `dcgm` (`dcgmURL` required; optional token Secret and CA).
 `activeLoop.telemetry.declaredSource` is `static-capacity` or `allocator`.
-`allocator` requires `activeLoop.collector.declaredFile`. Admission and extender
-render `-require-declared-source=true` and
-`-expected-declared-source=<declaredSource>`; the collector renders
-`-declared-source=<declaredSource>` and the observer renders
-`-device-release-source=<source>`. The component images must accept these
-declared-source flags.
+`allocator` requires `activeLoop.collector.declaredFile`. The collector renders
+`-declared-source=<declaredSource>` (static capacity fills an explicit total
+when no declared file is supplied; allocator state requires the declared file
+with identity, epoch, sequence, and timestamp). Strict admission and extender
+validate the explicit source and allocator freshness directly from the shared
+snapshot.
 
 ## Legacy modes
 

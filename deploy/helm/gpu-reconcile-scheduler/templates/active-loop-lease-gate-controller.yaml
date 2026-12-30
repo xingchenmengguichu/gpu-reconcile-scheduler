@@ -110,11 +110,10 @@ spec:
             - -node={{ $node }}
             - -card={{ $card }}
             - -namespace={{ $watchedNamespace }}
-            - -enrollment-namespace={{ $watchedNamespace }}
-            - -scheduler-name={{ $schedulerName }}
-            - -enforce-scheduler-name=true
-            {{- if $exemptNamespaces }}
-            - -scheduler-exempt-namespaces={{ join "," $exemptNamespaces }}
+            - -webhook-scheduler-name={{ $schedulerName }}
+            - -webhook-enforce-scheduler={{ $webhook.enforceSchedulerName | default true }}
+            {{- if $webhook.exemptionLabel }}
+            - -webhook-exemption-label={{ $webhook.exemptionLabel }}
             {{- end }}
             - -interval={{ $gateInterval }}
             - -resync={{ $gateResync }}

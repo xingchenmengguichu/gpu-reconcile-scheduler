@@ -306,11 +306,6 @@
 {{- $observerSnapshot := trim (toString ($observer.deviceReleaseSnapshot | default "")) }}
 {{- if eq $observerSnapshot "" }}{{- $observerSnapshot = $snapshotPath }}{{- end }}
 {{- include "gpu-reconcile-scheduler.activeLoop.requireAbsolutePath" (dict "name" "activeLoop.observer.deviceReleaseSnapshot" "value" $observerSnapshot) }}
-{{- $deviceReleaseSource := trim (toString ($observer.deviceReleaseSource | default "")) }}
-{{- if eq $deviceReleaseSource "" }}{{- $deviceReleaseSource = $declaredSource }}{{- end }}
-{{- if not (has $deviceReleaseSource (list "static-capacity" "allocator")) }}
-{{- fail "activeLoop.observer.deviceReleaseSource must be static-capacity or allocator" }}
-{{- end }}
 {{- $deviceReleaseMaxAge := trim (toString ($observer.deviceReleaseMaxAge | default "")) }}
 {{- include "gpu-reconcile-scheduler.activeLoop.requirePositiveDuration" (dict "name" "activeLoop.observer.deviceReleaseMaxAge" "value" $deviceReleaseMaxAge) }}
 {{- $observerInterval := trim (toString ($observer.interval | default "")) }}
@@ -503,8 +498,6 @@ spec:
             - -require-terminal-evidence=true
             - -evidence-max-age={{ $evidenceMaxAge }}
             - -max-live-leases-per-card={{ $maxLiveLeasesPerCard }}
-            - -require-declared-source=true
-            - -expected-declared-source={{ $declaredSource }}
             - -auth-config={{ $callersMountPath }}/{{ $callersKey }}
             {{- if $admissionFormPolicy }}
             - -form-policy={{ $admissionFormPolicy }}

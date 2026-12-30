@@ -15,13 +15,13 @@ collector on one kind node. The evidence-class boundary is in
 ## Scope and evidence boundary
 
 The run uses synthetic telemetry snapshots and a synthetic device-release
-snapshot. Both snapshot sources carry explicit `declared_free_mib`,
-`declared_sampled_at_millis`, and `declared_source: static-capacity` matching
-the sample time so strict `-require-lease` evaluation has declared provenance
-without a measured fallback. It validates the packaged Helm wiring, named
-credentials, webhook injection and denial, scheduling gate, lease lifecycle,
-admission restart durability, unscheduled timeout, failure paths, and capacity
-return on one kind node with no GPU hardware.
+snapshot. Both snapshot sources carry explicit `declared_free_mib` and
+`declared_source: static-capacity` with no synthetic allocator timestamp, so
+strict `-require-lease` evaluation has an explicit declared source without a
+measured fallback or fabricated allocator freshness. It validates the packaged
+Helm wiring, named credentials, webhook injection and denial, scheduling gate,
+lease lifecycle, admission restart durability, unscheduled timeout, failure
+paths, and capacity return on one kind node with no GPU hardware.
 
 This is synthetic functional evidence only. It is not claim-grade
 out-of-memory or GPU evidence, does not exercise real device release, and does

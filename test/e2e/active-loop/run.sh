@@ -44,6 +44,7 @@
 #   LEASE_CONTROLLER_IMAGE       lease-controller/observer image tag
 #   LEASE_GATE_CONTROLLER_IMAGE  gate-controller/webhook image tag
 #   COLLECTOR_IMAGE              collector/fixture-feed image tag
+#   IMAGE_DIGESTS_FILE           build-images digest table (default dist/image-digests.tsv)
 #   SCHEDULER_IMAGE              kube-scheduler image (default pinned v1.35.8 digest)
 #   NODE_IMAGE                   kind node image (default pinned v1.35.8 digest)
 #   WORKLOAD_IMAGE               pause workload image (default pinned pause:3.9 digest)
@@ -57,16 +58,26 @@
 #   KEEP_RESOURCES               set to 1 to keep the namespace and chart release
 set -euo pipefail
 
+root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
+VERSION="${VERSION:-$(tr -d '[:space:]' < "$root/VERSION")}"
+REGISTRY="${REGISTRY:-ghcr.io}"
+REPOSITORY="${REPOSITORY:-xingchenmengguichu/gpu-reconcile-scheduler}"
+IMAGE_PREFIX="${REGISTRY}/${REPOSITORY}"
 CLUSTER_NAME="${CLUSTER_NAME:-gpu-reconcile-active-loop-$$}"
 NAMESPACE="${NAMESPACE:-gpu-reconcile-active-loop}"
 RELEASE_NAME="${RELEASE_NAME:-gpu-reconcile-scheduler}"
 CHART_DIR="${CHART_DIR:-deploy/helm/gpu-reconcile-scheduler}"
 VALUES_TEMPLATE="${VALUES_TEMPLATE:-test/e2e/active-loop/values/active-loop.yaml}"
 EXPECTED_SCENARIOS="${EXPECTED_SCENARIOS:-test/e2e/active-loop/expected-scenarios.json}"
-EXTENDER_IMAGE="${EXTENDER_IMAGE:-gpu-reconcile-scheduler:e2e}"
-LEASE_CONTROLLER_IMAGE="${LEASE_CONTROLLER_IMAGE:-gpu-reconcile-scheduler:lease-controller-e2e}"
-LEASE_GATE_CONTROLLER_IMAGE="${LEASE_GATE_CONTROLLER_IMAGE:-gpu-reconcile-scheduler:lease-gate-controller-e2e}"
-COLLECTOR_IMAGE="${COLLECTOR_IMAGE:-gpu-reconcile-collector:e2e}"
+EXTENDER_IMAGE="${EXTENDER_IMAGE:-${IMAGE_PREFIX}:${VERSION}}"
+LEASE_CONTROLLER_IMAGE="${LEASE_CONTROLLER_IMAGE:-${IMAGE_PREFIX}:lease-controller-${VERSION}}"
+LEASE_GATE_CONTROLLER_IMAGE="${LEASE_GATE_CONTROLLER_IMAGE:-${IMAGE_PREFIX}:lease-gate-controller-${VERSION}}"
+COLLECTOR_IMAGE="${COLLECTOR_IMAGE:-${IMAGE_PREFIX}:collector-${VERSION}}"
+IMAGE_DIGESTS_FILE="${IMAGE_DIGESTS_FILE:-dist/image-digests.tsv}"
+EXTENDER_IMAGE_REF=""
+LEASE_CONTROLLER_IMAGE_REF=""
+LEASE_GATE_CONTROLLER_IMAGE_REF=""
+COLLECTOR_IMAGE_REF=""
 SCHEDULER_IMAGE="${SCHEDULER_IMAGE:-registry.k8s.io/kube-scheduler:v1.35.8@sha256:f4334826c53876b700f73cd06a69c405c6f882a4116c5813786e046ee6eca1ac}"
 NODE_IMAGE="${NODE_IMAGE:-kindest/node:v1.35.8@sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0}"
 WORKLOAD_IMAGE="${WORKLOAD_IMAGE:-registry.k8s.io/pause:3.9@sha256:7031c1b283388d2c2e09b57badb803c05ebed362dc88d84b480cc47f72a21097}"
@@ -127,7 +138,6 @@ validate_image WORKLOAD_IMAGE "$WORKLOAD_IMAGE"
 validate_host_path TELEMETRY_HOST_PATH "$TELEMETRY_HOST_PATH"
 validate_host_path JOURNAL_HOST_PATH "$JOURNAL_HOST_PATH"
 
-root="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
 cd "$root"
 
 for tool in docker kind kubectl helm curl python3 base64 openssl; do
@@ -269,10 +279,15 @@ write_scenario_manifest() {
   local commit_sha="${GITHUB_SHA:-$(git rev-parse HEAD 2>/dev/null || echo unknown)}"
   local extender_digest lease_controller_digest gate_digest collector_digest
   local scheduler_digest node_digest workload_digest
-  extender_digest="$(resolve_image_digest "$EXTENDER_IMAGE")"
-  lease_controller_digest="$(resolve_image_digest "$LEASE_CONTROLLER_IMAGE")"
-  gate_digest="$(resolve_image_digest "$LEASE_GATE_CONTROLLER_IMAGE")"
-  collector_digest="$(resolve_image_digest "$COLLECTOR_IMAGE")"
+  local extender_ref lease_ref gate_ref collector_ref
+  extender_ref="${EXTENDER_IMAGE_REF:-$EXTENDER_IMAGE}"
+  lease_ref="${LEASE_CONTROLLER_IMAGE_REF:-$LEASE_CONTROLLER_IMAGE}"
+  gate_ref="${LEASE_GATE_CONTROLLER_IMAGE_REF:-$LEASE_GATE_CONTROLLER_IMAGE}"
+  collector_ref="${COLLECTOR_IMAGE_REF:-$COLLECTOR_IMAGE}"
+  extender_digest="$(resolve_image_digest "$extender_ref")"
+  lease_controller_digest="$(resolve_image_digest "$lease_ref")"
+  gate_digest="$(resolve_image_digest "$gate_ref")"
+  collector_digest="$(resolve_image_digest "$collector_ref")"
   scheduler_digest="$(resolve_image_digest "$SCHEDULER_IMAGE")"
   node_digest="$(resolve_image_digest "$NODE_IMAGE")"
   workload_digest="$(resolve_image_digest "$WORKLOAD_IMAGE")"
@@ -286,8 +301,8 @@ write_scenario_manifest() {
   RELEASE_NAME="$RELEASE_NAME" \
   CHART_DIR="$CHART_DIR" \
   VALUES_TEMPLATE="$VALUES_TEMPLATE" \
-  EXTENDER_REF="$EXTENDER_IMAGE" OPTIONAL_LEASE_REF="$LEASE_CONTROLLER_IMAGE" \
-  GATE_REF="$LEASE_GATE_CONTROLLER_IMAGE" COLLECTOR_REF="$COLLECTOR_IMAGE" \
+  EXTENDER_REF="$extender_ref" OPTIONAL_LEASE_REF="$lease_ref" \
+  GATE_REF="$gate_ref" COLLECTOR_REF="$collector_ref" \
   SCHEDULER_REF="$SCHEDULER_IMAGE" \
   NODE_REF="$NODE_IMAGE" WORKLOAD_REF="$WORKLOAD_IMAGE" \
   EXTENDER_DIGEST="$extender_digest" OPTIONAL_LEASE_DIGEST="$lease_controller_digest" \
@@ -522,6 +537,7 @@ cleanup() {
     fi
     kubectl delete clusterrole "${NAMESPACE}-scheduler" --ignore-not-found >/dev/null 2>&1
     kubectl delete clusterrolebinding "${NAMESPACE}-scheduler" "${NAMESPACE}-scheduler-builtin" --ignore-not-found >/dev/null 2>&1
+    kubectl delete persistentvolume "${NAMESPACE}-journal-pv" --ignore-not-found >/dev/null 2>&1
     kubectl -n "$NAMESPACE" delete namespace "$NAMESPACE" --ignore-not-found --wait=false >/dev/null 2>&1
   fi
   if [ "$created_cluster" = "1" ] && [ "$KEEP_CLUSTER" != "1" ] && [ "$KEEP_RESOURCES" != "1" ]; then
@@ -535,6 +551,20 @@ die() {
   script_status="failed"
   echo "e2e: $*" >&2
   exit 1
+}
+
+read_image_digest_ref() {
+  local component="$1" line
+  if [ ! -s "$IMAGE_DIGESTS_FILE" ]; then
+    die "image digest table $IMAGE_DIGESTS_FILE is missing; run hack/build-images.sh before the e2e"
+  fi
+  line="$(awk -F '\t' -v name="$component" '$1 == name { print $4; exit }' "$IMAGE_DIGESTS_FILE")"
+  case "$line" in
+    *@sha256:*) printf '%s' "$line" ;;
+    *)
+      die "image digest table $IMAGE_DIGESTS_FILE has no digest reference for $component"
+      ;;
+  esac
 }
 
 load_image() {
@@ -624,15 +654,26 @@ if [ "$SKIP_IMAGE_BUILD" = "1" ]; then
   done
 else
   echo "== building images =="
-  docker build --file deploy/images/Dockerfile.extender --tag "$EXTENDER_IMAGE" .
-  docker build --file deploy/images/Dockerfile.lease-controller --tag "$LEASE_CONTROLLER_IMAGE" .
-  docker build --file deploy/images/Dockerfile.lease-gate-controller --tag "$LEASE_GATE_CONTROLLER_IMAGE" .
-  docker build --file deploy/images/Dockerfile.collector --tag "$COLLECTOR_IMAGE" .
+  REQUIRE_DOCKER=1 OUTPUT=load REGISTRY="$REGISTRY" REPOSITORY="$REPOSITORY" \
+    bash hack/build-images.sh
 fi
+
+EXTENDER_IMAGE_REF="$(read_image_digest_ref extender)"
+LEASE_CONTROLLER_IMAGE_REF="$(read_image_digest_ref lease-controller)"
+LEASE_GATE_CONTROLLER_IMAGE_REF="$(read_image_digest_ref lease-gate-controller)"
+COLLECTOR_IMAGE_REF="$(read_image_digest_ref collector)"
 
 echo "== loading images into kind =="
 for image in "$EXTENDER_IMAGE" "$LEASE_CONTROLLER_IMAGE" "$LEASE_GATE_CONTROLLER_IMAGE" "$COLLECTOR_IMAGE"; do
   load_image "$image"
+done
+for spec in \
+  "${EXTENDER_IMAGE}|${EXTENDER_IMAGE_REF}" \
+  "${LEASE_CONTROLLER_IMAGE}|${LEASE_CONTROLLER_IMAGE_REF}" \
+  "${LEASE_GATE_CONTROLLER_IMAGE}|${LEASE_GATE_CONTROLLER_IMAGE_REF}" \
+  "${COLLECTOR_IMAGE}|${COLLECTOR_IMAGE_REF}"; do
+  IFS='|' read -r image ref <<<"$spec"
+  docker exec "$node_name" ctr --namespace=k8s.io images tag --force "$image" "$ref" >/dev/null 2>&1 || true
 done
 
 echo "== preparing namespace, shared host paths, credentials, and webhook TLS =="
@@ -640,6 +681,46 @@ kubectl create namespace "$NAMESPACE" --dry-run=client -o yaml | kubectl apply -
 namespace_created=1
 if ! docker exec "$node_name" sh -c "mkdir -p '$JOURNAL_HOST_PATH' '$TELEMETRY_HOST_PATH' && chmod 0777 '$JOURNAL_HOST_PATH' '$TELEMETRY_HOST_PATH'"; then
   die "could not prepare hostPath directories on kind node $node_name"
+fi
+
+JOURNAL_PV_NAME="${NAMESPACE}-journal-pv"
+python3 - "$tmp/journal-pv.yaml" "$JOURNAL_PV_NAME" "$JOURNAL_HOST_PATH" "$NAMESPACE" <<'PY'
+from pathlib import Path
+import json
+import sys
+
+target, pv_name, host_path, namespace = sys.argv[1:5]
+manifest = {
+    "apiVersion": "v1",
+    "kind": "List",
+    "items": [
+        {
+            "apiVersion": "v1",
+            "kind": "PersistentVolume",
+            "metadata": {"name": pv_name},
+            "spec": {
+                "capacity": {"storage": "1Gi"},
+                "accessModes": ["ReadWriteOnce"],
+                "persistentVolumeReclaimPolicy": "Retain",
+                "hostPath": {"path": host_path, "type": "DirectoryOrCreate"},
+            },
+        },
+        {
+            "apiVersion": "v1",
+            "kind": "PersistentVolumeClaim",
+            "metadata": {"name": "active-loop-journal", "namespace": namespace},
+            "spec": {
+                "accessModes": ["ReadWriteOnce"],
+                "resources": {"requests": {"storage": "1Gi"}},
+                "volumeName": pv_name,
+            },
+        },
+    ],
+}
+Path(target).write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+PY
+if ! kubectl apply -f "$tmp/journal-pv.yaml"; then
+  die "could not create the persistent journal volume and claim"
 fi
 
 owner_token="$(python3 -c 'import secrets; print(secrets.token_hex(16))')"
@@ -657,17 +738,11 @@ cat >"$tmp/callers.json" <<EOF
 ]}
 EOF
 chmod 0600 "$tmp/callers.json"
-kubectl -n "$NAMESPACE" create secret generic active-loop-admission-callers \
+kubectl -n "$NAMESPACE" create secret generic active-loop-credentials \
   --from-file=callers.json="$tmp/callers.json" \
-  --dry-run=client -o yaml | kubectl apply -f - >/dev/null
-kubectl -n "$NAMESPACE" create secret generic active-loop-owner \
-  --from-literal=token="$owner_token" \
-  --dry-run=client -o yaml | kubectl apply -f - >/dev/null
-kubectl -n "$NAMESPACE" create secret generic active-loop-observer \
-  --from-literal=token="$observer_token" \
-  --dry-run=client -o yaml | kubectl apply -f - >/dev/null
-kubectl -n "$NAMESPACE" create secret generic active-loop-reader \
-  --from-literal=token="$reader_token" \
+  --from-literal=owner-token="$owner_token" \
+  --from-literal=observer-token="$observer_token" \
+  --from-literal=reader-token="$reader_token" \
   --dry-run=client -o yaml | kubectl apply -f - >/dev/null
 
 webhook_dns="lease-gate-controller.${NAMESPACE}.svc"
@@ -720,13 +795,12 @@ render_active_loop_values() {
     -e "s|NAMESPACE_PLACEHOLDER|$NAMESPACE|g" \
     -e "s|NODE_NAME_PLACEHOLDER|$node_name|g" \
     -e "s|CARD_ID_PLACEHOLDER|$CARD_ID|g" \
-    -e "s|EXTENDER_IMAGE_PLACEHOLDER|$EXTENDER_IMAGE|g" \
-    -e "s|LEASE_CONTROLLER_IMAGE_PLACEHOLDER|$LEASE_CONTROLLER_IMAGE|g" \
-    -e "s|LEASE_GATE_CONTROLLER_IMAGE_PLACEHOLDER|$LEASE_GATE_CONTROLLER_IMAGE|g" \
-    -e "s|COLLECTOR_IMAGE_PLACEHOLDER|$COLLECTOR_IMAGE|g" \
+    -e "s|EXTENDER_DIGEST_PLACEHOLDER|${EXTENDER_IMAGE_REF##*@}|g" \
+    -e "s|LEASE_CONTROLLER_DIGEST_PLACEHOLDER|${LEASE_CONTROLLER_IMAGE_REF##*@}|g" \
+    -e "s|LEASE_GATE_CONTROLLER_DIGEST_PLACEHOLDER|${LEASE_GATE_CONTROLLER_IMAGE_REF##*@}|g" \
+    -e "s|COLLECTOR_DIGEST_PLACEHOLDER|${COLLECTOR_IMAGE_REF##*@}|g" \
     -e "s|WEBHOOK_CA_BUNDLE_PLACEHOLDER|$webhook_ca_bundle|g" \
     -e "s|TELEMETRY_HOST_PATH_PLACEHOLDER|$TELEMETRY_HOST_PATH|g" \
-    -e "s|JOURNAL_HOST_PATH_PLACEHOLDER|$JOURNAL_HOST_PATH|g" \
     "$VALUES_TEMPLATE" >"$tmp/active-loop-values.yaml"
   if grep -q 'PLACEHOLDER' "$tmp/active-loop-values.yaml"; then
     die "unrendered placeholder in active-loop values"
@@ -756,8 +830,7 @@ print(json.dumps({
         "memory_mib": 24576,
         "free_mib": int(free_mib),
         "used_mib": int(used_mib),
-        "declared_free_mib": int(free_mib),
-        "declared_sampled_at_millis": now_ms,
+        "declared_free_mib":24576,
         "declared_source": "static-capacity",
         "uuid": "GPU-00000000-0000-0000-0000-000000000000",
         "pci_address": "0000:01:00.0",
@@ -1176,13 +1249,13 @@ if [ "$COLLECTOR_KIND" = "daemonset" ] && [ -n "$COLLECTOR_WORKLOAD" ]; then
 elif [ "$COLLECTOR_KIND" = "deployment" ] && [ -n "$COLLECTOR_WORKLOAD" ]; then
   COLLECTOR_JSON="$(kubectl -n "$NAMESPACE" get deployment "$COLLECTOR_WORKLOAD" -o json)"
 fi
-if [ -z "$COLLECTOR_JSON" ] || ! COLLECTOR_JSON="$COLLECTOR_JSON" COLLECTOR_IMAGE="$COLLECTOR_IMAGE" TELEMETRY_HOST_PATH="$TELEMETRY_HOST_PATH" TELEMETRY_MOUNT_PATH="$TELEMETRY_MOUNT_PATH" python3 - <<'PY'
+if [ -z "$COLLECTOR_JSON" ] || ! COLLECTOR_JSON="$COLLECTOR_JSON" COLLECTOR_IMAGE_REF="$COLLECTOR_IMAGE_REF" TELEMETRY_HOST_PATH="$TELEMETRY_HOST_PATH" TELEMETRY_MOUNT_PATH="$TELEMETRY_MOUNT_PATH" python3 - <<'PY'
 import json
 import os
 
 workload = json.loads(os.environ["COLLECTOR_JSON"])
 text = json.dumps(workload)
-assert os.environ["COLLECTOR_IMAGE"] in text, "collector image reference missing"
+assert os.environ["COLLECTOR_IMAGE_REF"] in text, "collector image digest reference missing"
 spec = workload["spec"]["template"]["spec"]
 mount_names = []
 for container in spec.get("containers", []):
@@ -1206,10 +1279,7 @@ else
   pass_check
 fi
 
-if kubectl -n "$NAMESPACE" get secret active-loop-admission-callers >/dev/null 2>&1 &&
-   kubectl -n "$NAMESPACE" get secret active-loop-owner >/dev/null 2>&1 &&
-   kubectl -n "$NAMESPACE" get secret active-loop-observer >/dev/null 2>&1 &&
-   kubectl -n "$NAMESPACE" get secret active-loop-reader >/dev/null 2>&1 &&
+if kubectl -n "$NAMESPACE" get secret active-loop-credentials >/dev/null 2>&1 &&
    kubectl -n "$NAMESPACE" get secret active-loop-webhook-tls >/dev/null 2>&1; then
   pass_check
 else
@@ -1217,10 +1287,10 @@ else
 fi
 
 secret_ok=1
-if ! CALLERS_JSON="$(kubectl -n "$NAMESPACE" get secret active-loop-admission-callers -o jsonpath='{.data.callers\.json}' | base64 -d)" \
-     OWNER_TOKEN="$(kubectl -n "$NAMESPACE" get secret active-loop-owner -o jsonpath='{.data.token}' | base64 -d)" \
-     OBSERVER_TOKEN="$(kubectl -n "$NAMESPACE" get secret active-loop-observer -o jsonpath='{.data.token}' | base64 -d)" \
-     READER_TOKEN="$(kubectl -n "$NAMESPACE" get secret active-loop-reader -o jsonpath='{.data.token}' | base64 -d)" \
+if ! CALLERS_JSON="$(kubectl -n "$NAMESPACE" get secret active-loop-credentials -o jsonpath='{.data.callers\.json}' | base64 -d)" \
+     OWNER_TOKEN="$(kubectl -n "$NAMESPACE" get secret active-loop-credentials -o jsonpath='{.data.owner-token}' | base64 -d)" \
+     OBSERVER_TOKEN="$(kubectl -n "$NAMESPACE" get secret active-loop-credentials -o jsonpath='{.data.observer-token}' | base64 -d)" \
+     READER_TOKEN="$(kubectl -n "$NAMESPACE" get secret active-loop-credentials -o jsonpath='{.data.reader-token}' | base64 -d)" \
      ADMISSION_JSON="$ADMISSION_JSON" EXTENDER_JSON="$EXTENDER_JSON" GATE_JSON="$GATE_JSON" OBSERVER_JSON="$OBSERVER_JSON" \
      python3 - <<'PY'
 import json
@@ -1236,11 +1306,8 @@ assert by_name["reader"].get("token") == os.environ["READER_TOKEN"]
 assert by_name["reader"].get("read_only") is True
 tokens = {os.environ["OWNER_TOKEN"], os.environ["OBSERVER_TOKEN"], os.environ["READER_TOKEN"]}
 assert len(tokens) == 3
-assert "active-loop-admission-callers" in os.environ["ADMISSION_JSON"]
-assert "active-loop-reader" in os.environ["EXTENDER_JSON"]
-assert "active-loop-owner" in os.environ["GATE_JSON"]
-assert "active-loop-observer" in os.environ["OBSERVER_JSON"]
-assert "active-loop-reader" in os.environ["OBSERVER_JSON"]
+for key in ("ADMISSION_JSON", "EXTENDER_JSON", "GATE_JSON", "OBSERVER_JSON"):
+    assert "active-loop-credentials" in os.environ[key], key
 PY
 then
   secret_ok=0
@@ -3004,8 +3071,8 @@ if card.get("declared_source") != "static-capacity":
     raise SystemExit(f"fixture declared_source mismatch: {card}")
 if card.get("declared_free_mib") != 24576 or card.get("free_mib") != 24576:
     raise SystemExit(f"fixture free capacity mismatch: {card}")
-if int(card.get("declared_sampled_at_millis") or 0) <= 0:
-    raise SystemExit(f"fixture declared timestamp missing: {card}")
+if int(card.get("declared_sampled_at_millis") or 0) != 0:
+    raise SystemExit(f"static-capacity fixture must not carry a declared timestamp: {card}")
 sampled = int(card.get("sampled_at_millis") or snapshot.get("sampled_at_millis") or 0)
 now_ms = int(time.time() * 1000)
 if sampled <= 0 or now_ms - sampled > 60000:
