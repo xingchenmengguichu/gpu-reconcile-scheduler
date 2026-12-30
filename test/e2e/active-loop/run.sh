@@ -2380,7 +2380,8 @@ end_scenario
 echo "== scenario: admission_outage_fail_closed =="
 begin_scenario "admission_outage_fail_closed" "lease feed outage fails closed and gated Pod keeps its gate until recovery"
 original_admission_selector="$(kubectl -n "$NAMESPACE" get service "$ADMISSION_SERVICE" -o json | python3 -c 'import json,sys; print(json.dumps(json.load(sys.stdin)["spec"].get("selector") or {}))')"
-kubectl -n "$NAMESPACE" patch service "$ADMISSION_SERVICE" --type=merge -p '{"spec":{"selector":{"gpu-reconcile.io/admission-outage":"true"}}}' >/dev/null
+outage_selector_patch="$(python3 -c 'import json; print(json.dumps([{"op":"replace","path":"/spec/selector","value":{"gpu-reconcile.io/admission-outage":"true"}}]))')"
+kubectl -n "$NAMESPACE" patch service "$ADMISSION_SERVICE" --type=json -p "$outage_selector_patch" >/dev/null
 for _ in $(seq 1 30); do
   endpoints="$(kubectl -n "$NAMESPACE" get endpoints "$ADMISSION_SERVICE" -o jsonpath='{.subsets[*].addresses[*].ip}' 2>/dev/null || true)"
   if [ -z "$endpoints" ]; then
@@ -2494,8 +2495,8 @@ if [ -n "$outage_node" ] || [ -n "$outage_lease" ] || ! grep -Fq 'gpu-reconcile/
   die "gpu-outage was not blocked by the outage: node=$outage_node lease=$outage_lease gates=$outage_gates"
 fi
 pass_check
-restore_selector_patch="$(python3 -c 'import json,sys; print(json.dumps({"spec":{"selector":json.loads(sys.argv[1])}}))' "$original_admission_selector")"
-kubectl -n "$NAMESPACE" patch service "$ADMISSION_SERVICE" --type=merge -p "$restore_selector_patch" >/dev/null
+restore_selector_patch="$(python3 -c 'import json,sys; print(json.dumps([{"op":"replace","path":"/spec/selector","value":json.loads(sys.argv[1])}]))' "$original_admission_selector")"
+kubectl -n "$NAMESPACE" patch service "$ADMISSION_SERVICE" --type=json -p "$restore_selector_patch" >/dev/null
 for _ in $(seq 1 60); do
   endpoints="$(kubectl -n "$NAMESPACE" get endpoints "$ADMISSION_SERVICE" -o jsonpath='{.subsets[*].addresses[*].ip}' 2>/dev/null || true)"
   if [ -n "$endpoints" ]; then

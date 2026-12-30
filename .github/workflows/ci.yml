@@ -690,7 +690,9 @@ jobs:
             "build and test:$BUILD" \
             "modules and provenance:$MODULES" \
             "repository guards:$GUARDS" \
-            "image matrix build and smoke:$IMAGES" \n            "dco sign-off:$DCO" \n            "kind active-loop chart:$ACTIVE_LOOP"; do
+            "image matrix build and smoke:$IMAGES" \
+            "dco sign-off:$DCO" \
+            "kind active-loop chart:$ACTIVE_LOOP"; do
             name="${entry%%:*}"
             result="${entry#*:}"
             case "$result" in
