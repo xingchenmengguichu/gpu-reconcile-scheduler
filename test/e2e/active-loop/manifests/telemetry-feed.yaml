@@ -1,0 +1,133 @@
+# Synthetic telemetry fixture feed for the no-GPU kind node. The packaged
+# active-loop chart mounts one shared telemetry volume into admission, extender,
+# observer, and collector; on kind there is no nvidia-smi, so this test fixture
+# runs the collector image's telemetry collector against a fixture CSV and
+# atomically replaces snapshot.json in that shared volume. It carries a
+# synthetic card UUID/PCI identity, explicit declared provenance, and the
+# static-capacity declared source. The release snapshot is written separately by
+# run.sh so the observer's independent device-release source can be controlled
+# by the terminal evidence scenarios.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: active-loop-telemetry-fixture
+  namespace: NAMESPACE_PLACEHOLDER
+  labels:
+    app: active-loop-telemetry-feed
+data:
+  gpu.csv: |
+    0, 24576, 0, 24576, GPU-00000000-0000-0000-0000-000000000000, 0000:01:00.0
+  feed.sh: |
+    #!/bin/sh
+    set -u
+    CARD_ID="${NODE_NAME}/card-0"
+    while true; do
+      now_s="$(date +%s)"
+      now_ms=$((now_s * 1000))
+      printf '{"cards":{"%s":{"declared_free_mib":24576,"used_slices":0,"measured_used_slices":0,"measured_slice_known":true,"declared_sampled_at_millis":%s,"declared_source":"static-capacity","uuid":"GPU-00000000-0000-0000-0000-000000000000","pci_address":"0000:01:00.0"}}}\n' \
+        "$CARD_ID" "$now_ms" > /tmp/declared.json
+      if /usr/local/bin/gpu-reconcile-scheduler telemetry collect \
+          -input /fixtures/gpu.csv \
+          -output /shared/snapshot.json.tmp \
+          -node "$NODE_NAME" \
+          -form timeslice \
+          -slice-count 8 \
+          -declared-file /tmp/declared.json; then
+        mv /shared/snapshot.json.tmp /shared/snapshot.json
+      else
+        echo "telemetry fixture feed collect failed" >&2
+      fi
+      sleep 1
+    done
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: active-loop-telemetry-feed
+  namespace: NAMESPACE_PLACEHOLDER
+  labels:
+    app: active-loop-telemetry-feed
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: active-loop-telemetry-feed
+  template:
+    metadata:
+      labels:
+        app: active-loop-telemetry-feed
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: fixture-feed
+          image: COLLECTOR_IMAGE_PLACEHOLDER
+          imagePullPolicy: IfNotPresent
+          command:
+            - /bin/sh
+            - /scripts/feed.sh
+          env:
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+          readinessProbe:
+            exec:
+              command:
+                - /bin/sh
+                - -c
+                - test -s /shared/snapshot.json
+            initialDelaySeconds: 1
+            periodSeconds: 1
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 200m
+              memory: 128Mi
+          volumeMounts:
+            - name: fixtures
+              mountPath: /fixtures
+              readOnly: true
+            - name: scripts
+              mountPath: /scripts
+              readOnly: true
+            - name: shared
+              mountPath: TELEMETRY_MOUNT_PATH_PLACEHOLDER
+            - name: tmp
+              mountPath: /tmp
+      volumes:
+        - name: fixtures
+          configMap:
+            name: active-loop-telemetry-fixture
+            items:
+              - key: gpu.csv
+                path: gpu.csv
+        - name: scripts
+          configMap:
+            name: active-loop-telemetry-fixture
+            defaultMode: 0555
+            items:
+              - key: feed.sh
+                path: feed.sh
+        - name: shared
+          hostPath:
+            path: TELEMETRY_HOST_PATH_PLACEHOLDER
+            type: DirectoryOrCreate
+        - name: tmp
+          emptyDir: {}

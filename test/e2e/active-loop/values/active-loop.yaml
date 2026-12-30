@@ -1,0 +1,116 @@
+# Packaged active-loop values for the single-node kind e2e (ADR 0029).
+#
+# run.sh renders this file with the run namespace, single node, and card
+# identity, substitutes the locally built image references and the webhook CA
+# bundle, and applies it with `helm upgrade --install` against the packaged
+# chart in deploy/helm/gpu-reconcile-scheduler. The chart renders admission,
+# the strict lease-aware extender, the lease-gate controller with its webhook
+# Service/TLS Secret/MutatingWebhookConfiguration, the observer, and the
+# collector. External Secrets are referenced by name and never created from
+# plaintext values here. Named owner, observer, and reader credentials are
+# separate Secrets; the admission named-caller file is a third Secret.
+#
+# The `activeLoop` block maps to the chart profile defined by ADR 0029. The
+# persistent journal and the shared telemetry directory use hostPath volumes on
+# the single kind node so the test does not depend on a dynamic storage
+# provisioner. The chart accepts a PersistentVolumeClaim instead in a normal
+# deployment; the e2e checks the mounted volume type rather than requiring one
+# storage implementation.
+
+activeLoop:
+  enabled: true
+  namespace: NAMESPACE_PLACEHOLDER
+  node: NODE_NAME_PLACEHOLDER
+  card: CARD_ID_PLACEHOLDER
+  schedulerName: gpu-reconcile-scheduler
+  maxLiveLeasesPerCard: 1
+
+  credentials:
+    admissionAuthConfigSecret: active-loop-admission-callers
+    admissionAuthConfigKey: callers.json
+    ownerSecret: active-loop-owner
+    ownerKey: token
+    observerSecret: active-loop-observer
+    observerKey: token
+    readerSecret: active-loop-reader
+    readerKey: token
+
+  telemetry:
+    hostPath: TELEMETRY_HOST_PATH_PLACEHOLDER
+    mountPath: /var/lib/gpu-reconcile/telemetry
+    snapshotPath: /var/lib/gpu-reconcile/telemetry/snapshot.json
+    releaseSnapshotPath: /var/lib/gpu-reconcile/telemetry/release-snapshot.json
+    declaredSource: static-capacity
+
+  admission:
+    image: EXTENDER_IMAGE_PLACEHOLDER
+    pullPolicy: IfNotPresent
+    journalPath: /var/lib/gpu-reconcile/leases.json
+    persistence:
+      hostPath: JOURNAL_HOST_PATH_PLACEHOLDER
+      mountPath: /var/lib/gpu-reconcile
+    telemetry:
+      snapshotPath: /var/lib/gpu-reconcile/telemetry/snapshot.json
+    marginMiB: 0
+    maxAge: 30m
+    evidenceMaxAge: 10m
+    interval: 1s
+
+  extender:
+    image: EXTENDER_IMAGE_PLACEHOLDER
+    pullPolicy: IfNotPresent
+    telemetry:
+      snapshotPath: /var/lib/gpu-reconcile/telemetry/snapshot.json
+    marginMiB: 0
+    maxAge: 30m
+    requireLease: true
+    requireTelemetry: true
+
+  leaseGateController:
+    image: LEASE_GATE_CONTROLLER_IMAGE_PLACEHOLDER
+    pullPolicy: IfNotPresent
+    interval: 1s
+    retryBase: 250ms
+    retryMax: 2s
+    unscheduledTimeout: 30s
+
+  webhook:
+    listen: ":9443"
+    path: /mutate
+    port: 9443
+    tlsSecretName: active-loop-webhook-tls
+    certKey: tls.crt
+    keyKey: tls.key
+    mountPath: /etc/webhook-tls
+    caBundle: WEBHOOK_CA_BUNDLE_PLACEHOLDER
+    failurePolicy: Fail
+    sideEffects: None
+    namespaceSelector:
+      matchLabels:
+        gpu-reconcile.io/active-loop: "true"
+    objectSelector:
+      matchLabels:
+        gpu-reconcile/webhook-inject: "true"
+
+  observer:
+    image: LEASE_CONTROLLER_IMAGE_PLACEHOLDER
+    pullPolicy: IfNotPresent
+    interval: 1s
+    resync: 10s
+    missingGrace: 5s
+    requireTerminalEvidence: true
+    deviceRelease:
+      snapshotPath: /var/lib/gpu-reconcile/telemetry/release-snapshot.json
+      maxAge: 30m
+      baselineUsedMiB: 0
+      baselineUsedSlices: 0
+    metricsPort: 9093
+
+  collector:
+    image: COLLECTOR_IMAGE_PLACEHOLDER
+    pullPolicy: IfNotPresent
+    interval: 1s
+    form: timeslice
+    sliceCount: 8
+    declaredSource: static-capacity
+    telemetryMountPath: /var/lib/gpu-reconcile/telemetry

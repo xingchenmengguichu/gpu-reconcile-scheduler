@@ -207,16 +207,20 @@ pins the frozen SHA-256 digests:
 ## Integrations
 
 The component-level synthetic experiment above is complemented by
-`test/e2e/active-loop/run.sh`, the optional kind smoke documented in
-`test/e2e/active-loop/README.md` and run by
-`.github/workflows/active-loop-e2e.yml`. It deploys the active admission
-service, lease-aware standard extender, second kube-scheduler, lease-gate
-controller with optional webhook, and independent observer against synthetic
-telemetry and device-release snapshots. It validates gated Pod bind, strict
-lease rejection, blocked terminal evidence while the device is still occupied,
-observer completion, capacity reuse, webhook gate injection, controller and
-observer restart while Pods exist, admission outage fail-closed behavior,
-rejected terminal evidence inputs, idempotent retry, and a Succeeded Pod that
+`test/e2e/active-loop/run.sh`, the kind check documented in
+`test/e2e/active-loop/README.md`, run by the required `ci` job
+`kind active-loop chart` and by `.github/workflows/active-loop-e2e.yml`. It
+installs the packaged Helm `activeLoop` chart with the active admission
+service, strict lease-aware standard extender, lease-gate controller and
+mutating admission webhook, observer, and collector, plus a kind-only second
+kube-scheduler and synthetic telemetry/device-release fixtures. It validates
+gated Pod bind, strict lease rejection, blocked terminal evidence while the
+device is still occupied, observer completion, capacity reuse, webhook
+schedulerName/gate injection and wrong-scheduler rejection, admission restart
+lease preservation, unscheduled timeout, persistent journal, observer direct
+Pod-gone confirmation, controller and observer restart while Pods exist,
+admission outage fail-closed behavior, rejected terminal evidence inputs,
+idempotent retry, collector fixture telemetry, and a Succeeded Pod that
 reaches observer `/complete` on one kind node.
 
 Both the deterministic experiment and the kind run are functional wiring
