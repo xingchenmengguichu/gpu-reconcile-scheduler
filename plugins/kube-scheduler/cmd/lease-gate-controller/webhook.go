@@ -12,6 +12,7 @@ import (
 	admissionv1 "k8s.io/api/admission/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/util/validation"
 )
 
 const maxAdmissionReviewBytes = 4 << 20
@@ -26,12 +27,14 @@ type jsonPatchOperation struct {
 // keeps the legacy gate-only path. A non-empty SchedulerName enrolls matching
 // GPU Pods with the scheduling gate and the configured closed-loop scheduler,
 // and denies Pods that explicitly request a different scheduler unless an
-// exemption label matches.
+// exemption label matches. Pods in ExemptNamespaces pass through unchanged
+// without scheduler enforcement, enrollment, or scheduling-gate injection.
 type webhookConfig struct {
 	SchedulerName       string
 	EnforceScheduler    bool
 	ExemptionLabelKey   string
 	ExemptionLabelValue string
+	ExemptNamespaces    map[string]struct{}
 	Registry            *metrics.Registry
 }
 
@@ -50,6 +53,15 @@ func (c webhookConfig) exempts(pod *corev1.Pod) bool {
 	return ok && value == c.ExemptionLabelValue
 }
 
+func (c webhookConfig) namespaceExempt(namespace string) bool {
+	namespace = strings.TrimSpace(namespace)
+	if namespace == "" || len(c.ExemptNamespaces) == 0 {
+		return false
+	}
+	_, ok := c.ExemptNamespaces[namespace]
+	return ok
+}
+
 func parseWebhookExemptionLabel(raw string) (key, value string, set bool, err error) {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -62,6 +74,25 @@ func parseWebhookExemptionLabel(raw string) (key, value string, set bool, err er
 		return "", "", false, fmt.Errorf("lease-gate-controller: -webhook-exemption-label must be key=value")
 	}
 	return key, value, true, nil
+}
+
+func parseWebhookExemptNamespaces(raw string) (map[string]struct{}, error) {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return nil, nil
+	}
+	namespaces := make(map[string]struct{})
+	for _, entry := range strings.Split(raw, ",") {
+		namespace := strings.TrimSpace(entry)
+		if namespace == "" {
+			return nil, fmt.Errorf("lease-gate-controller: -webhook-exempt-namespaces must be a comma-separated list of non-empty namespace names")
+		}
+		if problems := validation.IsDNS1123Label(namespace); len(problems) > 0 {
+			return nil, fmt.Errorf("lease-gate-controller: -webhook-exempt-namespaces namespace %q is invalid: %s", namespace, strings.Join(problems, "; "))
+		}
+		namespaces[namespace] = struct{}{}
+	}
+	return namespaces, nil
 }
 
 // newWebhookMux serves the optional mutating admission webhook for Pod CREATE.
@@ -151,6 +182,9 @@ func mutatePodAdmissionWithConfig(request *admissionv1.AdmissionRequest, config 
 	var pod corev1.Pod
 	if err := strictjson.Decode(request.Object.Raw, &pod); err != nil {
 		return denyAdmission("decode pod: " + err.Error())
+	}
+	if config.namespaceExempt(pod.Namespace) {
+		return allowAdmission()
 	}
 	if hasResourceClaims(&pod) {
 		return allowAdmission()

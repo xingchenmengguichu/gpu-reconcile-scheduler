@@ -8,10 +8,12 @@
 // loop: the lease-aware extender rejects it fail-closed. Metrics describe one
 // process only.
 //
-// Observer release evidence is card-baseline scoped. A card with more than one
-// live lease is ambiguous for a card-wide baseline and fails closed: the
-// observer requires the lease's bound Pod UID confirmed gone, no competing live
-// lease on the card, and a fresh release sample ordered after that confirmation.
+// Observer release evidence is card-baseline scoped and requires every
+// snapshot card to carry an explicit declared_source matching
+// -device-release-source. A card with more than one live lease is ambiguous
+// for a card-wide baseline and fails closed: the observer requires the lease's
+// bound Pod UID confirmed gone, no competing live lease on the card, and a
+// fresh release sample ordered after that confirmation.
 // The active loop sets admission max-live-leases-per-card to one; per-allocation
 // device release remains a separate device or allocator probe boundary.
 package main
@@ -36,6 +38,7 @@ import (
 	admissionclient "github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/admission/client"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/leaseagent"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/metrics"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 	"k8s.io/client-go/informers"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -73,6 +76,7 @@ func runWithOutput(args []string, stdout io.Writer) error {
 	retryMax := fs.Duration("retry-max", time.Duration(leaseagent.DefaultRetryMaxMillis)*time.Millisecond, "maximum retry backoff")
 	requireTerminalEvidence := fs.Bool("require-terminal-evidence", false, "owner role: defer evidence-bound terminal actions to the observer; observer role always requires complete terminal evidence")
 	deviceReleaseSnapshot := fs.String("device-release-snapshot", "", "telemetry snapshot path for independent device-release observation (required for observer role)")
+	deviceReleaseSource := fs.String("device-release-source", "", "expected declared_source provenance for device-release snapshots: static-capacity or allocator (required for observer role)")
 	deviceReleaseMaxAge := fs.Duration("device-release-max-age", 30*time.Second, "maximum telemetry snapshot age for device-release observation")
 	evidenceMaxAge := fs.Duration("evidence-max-age", 30*time.Second, "maximum age of terminal evidence accepted at admission commit")
 	deviceReleaseBaselineUsedMiB := fs.Int64("device-release-baseline-used-mib", 0, "measured used memory at or below which the leased card counts as released")
@@ -127,6 +131,10 @@ func runWithOutput(args []string, stdout io.Writer) error {
 		if strings.TrimSpace(*deviceReleaseSnapshot) == "" {
 			return errors.New("lease-controller: observer role requires -device-release-snapshot")
 		}
+		declaredSource := strings.TrimSpace(*deviceReleaseSource)
+		if !model.KnownDeclaredSource(declaredSource) {
+			return fmt.Errorf("lease-controller: observer role requires -device-release-source (static-capacity or allocator), got %q", *deviceReleaseSource)
+		}
 		if *deviceReleaseMaxAge <= 0 {
 			return errors.New("lease-controller: -device-release-max-age must be > 0")
 		}
@@ -145,6 +153,7 @@ func runWithOutput(args []string, stdout io.Writer) error {
 	if *role == "observer" {
 		source := telemetrySnapshotDeviceReleaseSource{
 			Path:               *deviceReleaseSnapshot,
+			DeclaredSource:     strings.TrimSpace(*deviceReleaseSource),
 			MaxAgeMillis:       deviceReleaseMaxAge.Milliseconds(),
 			BaselineUsedMiB:    *deviceReleaseBaselineUsedMiB,
 			BaselineUsedSlices: *deviceReleaseBaselineUsedSlices,

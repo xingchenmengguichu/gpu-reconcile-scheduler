@@ -714,7 +714,9 @@ func TestObserverRejectsStaleSnapshotSamples(t *testing.T) {
 	agent := observerAgent(t, leaseagent.Policy{MissingGraceMillis: 100})
 	client := &keyedLeaseClient{}
 	path := writeObserverSnapshot(t, t.TempDir(), 0, 900)
-	source := telemetrySnapshotDeviceReleaseSource{Path: path, MaxAgeMillis: 100}
+	source := telemetrySnapshotDeviceReleaseSource{
+		Path: path, DeclaredSource: model.DeclaredSourceStaticCapacity, MaxAgeMillis: 100,
+	}
 	observer := newObserverReconciler(client, live, source, agent, nil)
 	pod := observerPod("uid-snapshot", "lease-snapshot", "card-a", "node-a", leaseagent.PodSucceeded)
 
@@ -760,6 +762,7 @@ func writeObserverSnapshot(t *testing.T, dir string, usedMiB int64, sampledAt in
 
 func writeObserverSnapshotInto(t *testing.T, path string, usedMiB int64, sampledAt int64) {
 	t.Helper()
+	declaredFree := int64(4096)
 	snapshot := telemetry.Snapshot{
 		SampledAtMillis: sampledAt,
 		Cards: []telemetry.Card{{
@@ -773,6 +776,8 @@ func writeObserverSnapshotInto(t *testing.T, path string, usedMiB int64, sampled
 			MemoryMiB:          4096,
 			FreeMiB:            4096 - usedMiB,
 			UsedMiB:            usedMiB,
+			DeclaredFreeMiB:    &declaredFree,
+			DeclaredSource:     model.DeclaredSourceStaticCapacity,
 			SampledAtMillis:    sampledAt,
 		}},
 	}
@@ -782,6 +787,53 @@ func writeObserverSnapshotInto(t *testing.T, path string, usedMiB int64, sampled
 	}
 	if err := os.WriteFile(path, data, 0o600); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestObserverRejectsMissingOrMismatchedDeviceReleaseSource(t *testing.T) {
+	cases := []struct {
+		name           string
+		snapshotSource string
+		expectedSource string
+		want           string
+	}{
+		{
+			name:           "missing snapshot declared source",
+			snapshotSource: "",
+			expectedSource: model.DeclaredSourceStaticCapacity,
+			want:           "declared_source",
+		},
+		{
+			name:           "mismatched snapshot declared source",
+			snapshotSource: model.DeclaredSourceStaticCapacity,
+			expectedSource: model.DeclaredSourceAllocator,
+			want:           "does not match expected",
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			live := &fakeLiveLeaseReader{}
+			live.set(observerLiveLease("lease-source", "uid-source", model.LeaseActive))
+			path := writeDeviceReleaseSnapshotWithSource(t, 0, 0, 1500, tc.snapshotSource)
+			source := telemetrySnapshotDeviceReleaseSource{
+				Path: path, DeclaredSource: tc.expectedSource, MaxAgeMillis: 1000,
+			}
+			agent := observerAgent(t, leaseagent.Policy{MissingGraceMillis: 100})
+			client := &keyedLeaseClient{}
+			registry := metrics.New()
+			observer := newObserverReconciler(client, live, source, agent, registry)
+			pod := observerPod("uid-source", "lease-source", "card-a", "node-a", leaseagent.PodSucceeded)
+			err := observer.Reconcile(context.Background(), []leaseagent.PodObservation{pod}, 2_000)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("Reconcile error = %v, want substring %q", err, tc.want)
+			}
+			if len(client.calls) != 0 {
+				t.Fatalf("provenance rejection calls = %+v, want none", client.calls)
+			}
+			if text := leaseMetricsText(t, registry); !strings.Contains(text, `operation="device_release_snapshot"`) {
+				t.Fatalf("metrics missing snapshot load error:\n%s", text)
+			}
+		})
 	}
 }
 

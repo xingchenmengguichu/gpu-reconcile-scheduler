@@ -77,11 +77,15 @@ type deviceReleaseProbe interface {
 // telemetrySnapshotDeviceReleaseSource is the minimal production-configurable
 // device-release source. It reads fresh telemetry snapshots and confirms
 // release only when the lease card's measured occupancy is at or below the
-// configured baseline. It never infers release from Pod lifecycle state. The
-// baseline is card-wide, so callers must also enforce single-card occupancy and
-// ordered Pod-UID absence; this source cannot prove per-lease release.
+// configured baseline. It never infers release from Pod lifecycle state. Every
+// snapshot card must carry an explicit valid declared_source matching the
+// configured DeclaredSource; legacy snapshots without provenance or snapshots
+// from another declared source are rejected. The baseline is card-wide, so
+// callers must also enforce single-card occupancy and ordered Pod-UID absence;
+// this source cannot prove per-lease release.
 type telemetrySnapshotDeviceReleaseSource struct {
 	Path               string
+	DeclaredSource     string
 	MaxAgeMillis       int64
 	BaselineUsedMiB    int64
 	BaselineUsedSlices int
@@ -91,6 +95,12 @@ type telemetrySnapshotDeviceReleaseSource struct {
 func (s telemetrySnapshotDeviceReleaseSource) Validate() error {
 	if strings.TrimSpace(s.Path) == "" {
 		return errors.New("device-release snapshot path is required")
+	}
+	if strings.TrimSpace(s.DeclaredSource) == "" {
+		return errors.New("device-release declared source is required")
+	}
+	if !model.KnownDeclaredSource(s.DeclaredSource) {
+		return fmt.Errorf("device-release declared source %q must be static-capacity or allocator", s.DeclaredSource)
 	}
 	if s.MaxAgeMillis <= 0 {
 		return errors.New("device-release snapshot max age must be > 0")
@@ -103,7 +113,9 @@ func (s telemetrySnapshotDeviceReleaseSource) Validate() error {
 
 // Load reads the snapshot once and returns the per-card release observations
 // for this pass. Missing, stale, future, mismatched, or above-baseline samples
-// are marked not released rather than synthesized.
+// are marked not released rather than synthesized. A card with a missing,
+// unknown, or mismatched declared_source returns an error so legacy provenance
+// snapshots are rejected rather than treated as release evidence.
 func (s telemetrySnapshotDeviceReleaseSource) Load(nowMillis int64) (deviceReleaseSnapshot, error) {
 	if err := s.Validate(); err != nil {
 		return deviceReleaseSnapshot{}, err
@@ -117,6 +129,14 @@ func (s telemetrySnapshotDeviceReleaseSource) Load(nowMillis int64) (deviceRelea
 	}
 	view := newDeviceReleaseSnapshot()
 	for _, card := range cards {
+		switch {
+		case strings.TrimSpace(card.DeclaredSource) == "":
+			return deviceReleaseSnapshot{}, fmt.Errorf("device-release snapshot: card %q has no declared_source (want %q)", card.ID, s.DeclaredSource)
+		case !model.KnownDeclaredSource(card.DeclaredSource):
+			return deviceReleaseSnapshot{}, fmt.Errorf("device-release snapshot: card %q has unknown declared_source %q (want %q)", card.ID, card.DeclaredSource, s.DeclaredSource)
+		case card.DeclaredSource != s.DeclaredSource:
+			return deviceReleaseSnapshot{}, fmt.Errorf("device-release snapshot: card %q declared_source %q does not match expected %q", card.ID, card.DeclaredSource, s.DeclaredSource)
+		}
 		observedAtMillis := card.MeasuredAtMillis
 		if observedAtMillis <= 0 {
 			observedAtMillis = snapshot.SampledAtMillis
