@@ -28,7 +28,12 @@
 > `experiments/single-node/platform-limited/` (`claim_grade=false`; its raw
 > preflight and k3s smoke logs were not archived, so those stages are not
 > independently auditable) and is not OOM evidence. The native closed-loop
-> deployment phase is pre-registered but owner-gated and unrun.
+> deployment phase is pre-registered but owner-gated and unrun. ADR 0029 makes
+> active-loop image build, Helm `activeLoop` packaging/deployment, and packaged
+> build/Helm/kind verification active engineering scope with digest-pinned
+> images; registry publishing and supply-chain certification remain owner-gated,
+> Kustomize remains a legacy admission-only sample, and DRA, MIG, multi-node,
+> and HA remain frozen.
 
 Kubernetes schedules a GPU from a declared request. The card may already hold memory and compute that the request never sees. A pod that passes the declared check can still fail at startup; a sensitive job can land beside a noisy neighbor; capacity can sit in an occupancy record with no terminal state.
 
@@ -67,8 +72,13 @@ closed loop in [ADR 0027](docs/adr/0027-active-single-node-closed-loop.md) and
 lease reader, live-lease overlay with `-require-lease`, a scheduling-gate
 controller, and an independent observer with a separate `evidence_observer`
 credential; ADR 0028 adds ordered terminal evidence, observer recovery, uniform
-strict paths, and gate-controller preconditions. A deterministic synthetic
-functional experiment is in
+strict paths, and gate-controller preconditions. [ADR 0029](docs/adr/0029-deployable-active-loop.md)
+makes the loop deployable: Helm `activeLoop` is the supported installer for
+digest-pinned images, the persistent-journal admission service, the strict
+lease-aware extender, the webhook-enrolled lease-gate controller, the
+independent observer, and the shared-snapshot collector; see
+[install on Kubernetes](docs/getting-started/install.md#active-loop-profile-activeloop).
+A deterministic synthetic functional experiment is in
 [experiments/active-loop](experiments/active-loop/README.md), and a kind
 functional smoke is in
 `test/e2e/active-loop/README.md`; neither is

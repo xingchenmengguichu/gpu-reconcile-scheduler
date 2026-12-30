@@ -179,12 +179,16 @@ Pod-gone plus device-release observer; ADR 0028 adds ordered and fresh terminal
 evidence v2, observer hydration from the read-only live-lease view, uniform
 strict filter/prioritize/preemption paths, gate-controller Pod UID and
 resourceVersion preconditions with request revalidation, and explicit declared
-provenance in strict mode. Its deterministic synthetic experiment and kind
-functional-wiring smoke validate wiring and accounting only, not native
-out-of-memory prevention. The pre-registered native closed-loop deployment
-phase would use the production gate controller, observer, lease-aware extender,
-admission service, and real node telemetry/device-release observation instead
-of the harness as driver or observer; it remains owner-gated and unrun. The
+provenance in strict mode. ADR 0029 makes the active loop deployable: active
+image build, Helm \texttt{activeLoop} packaging, and packaged kind verification
+are active engineering scope with explicit declared source, persistent journal,
+one live lease per card, and webhook scheduler enrollment. Its deterministic
+synthetic experiment, packaged build/Helm checks, and kind functional-wiring
+smoke validate wiring and accounting only, not native out-of-memory prevention.
+The pre-registered native closed-loop deployment phase would use the production
+gate controller, observer, lease-aware extender, admission service, and real
+node telemetry/device-release observation instead of the harness as driver or
+observer; it remains owner-gated and unrun. The
 optional scheduler plugin adapter's handoff is not the deployed active
 single-node path.
 
@@ -302,10 +306,11 @@ bound-pending protection, Pod UID strictness, identity-checked evidence,
 server-owned observer attribution, restore fail-closed, and single-authority
 constraints. Production conformance tests replay the C1--C3 model rules through
 \texttt{pkg/reconcile}, \texttt{pkg/lease}, and \texttt{pkg/admission}. A new
-bounded active model explores three abstract transition systems (gate admission,
-identity recovery, evidence binding) with contract arms at zero violations and
-constructed mutants that trigger their expected counters; it is a finite
-abstract check, not production model checking or a proof. The reference simulation's gate scenario starts 8/8
+bounded active model explores four abstract transition systems (gate admission,
+identity recovery, evidence binding, and closed-loop refinement) with four
+contract arms at zero violations and 27 constructed mutants that trigger their
+expected counters; it is a finite abstract check, not production model checking
+or a proof. The reference simulation's gate scenario starts 8/8
 pods in both the declared-only and gate paths while declared-only records 4
 startup failures and the gate records 0; this is a deterministic model check,
 not empirical evidence of out-of-memory prevention.
@@ -401,13 +406,15 @@ repeats.
   truthful. Hidden slice occupancy is outside the gate unless reflected in
   measured free memory.
   \item \textbf{Publication gate.} A systems venue requires the claim-grade
-  native Linux single-GPU measured-gate and evidence-gated lease run plus real
+  native Linux single-GPU measured-gate and evidence-gated lease run,
+  deployable active-loop validation (packaged image build, Helm
+  \texttt{activeLoop} install, and kind functional verification), and real
   single-node closed-loop deployment validation using the production
   lease-aware extender, scheduling-gate controller, independent observer, and
-  real node telemetry/device-release observation. The kind smoke validates
-  pipeline wiring only with synthetic telemetry and device release, and the
-  pre-registered native closed-loop deployment phase is unrun; these remain
-  owner-gated.
+  real node telemetry/device-release observation. Packaged build, Helm, and
+  kind validation are active engineering scope but use synthetic telemetry and
+  device release, so they validate wiring only; the claim-grade native runs
+  remain owner-gated and unrun.
 \end{itemize}
 
 \section{Conclusion}

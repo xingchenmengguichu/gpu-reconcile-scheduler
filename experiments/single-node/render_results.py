@@ -1497,6 +1497,38 @@ def validate_closed_loop_handoff(directory: Path) -> Dict[str, Any]:
         "closed-loop handoff requires a clean tracked tree, found %r"
         % provenance.get("tracked_tree"),
     )
+    approval = metadata.get("approval")
+    approval_error = protocol.native_approval_error(
+        approval, protocol.CLOSED_LOOP_APPROVAL_SCOPE
+    )
+    require(
+        not approval_error,
+        "closed-loop metadata approval is incomplete: %s" % approval_error,
+    )
+    reviewer_handoff = metadata.get("reviewer_handoff")
+    handoff_error = protocol.reviewer_handoff_error(
+        reviewer_handoff,
+        approval.get("approved_by") if isinstance(approval, dict) else "",
+    )
+    require(
+        not handoff_error,
+        "closed-loop metadata reviewer handoff is incomplete: %s" % handoff_error,
+    )
+    source = metadata.get("source")
+    source_error = protocol.source_record_error(source)
+    require(
+        not source_error,
+        "closed-loop metadata source provenance is incomplete: %s" % source_error,
+    )
+    require(
+        source.get("commit") == provenance.get("git_commit"),
+        "closed-loop metadata source commit differs from provenance git_commit",
+    )
+    require(
+        metadata.get("deployment_contract")
+        == protocol.CLOSED_LOOP_DEPLOYMENT_CONTRACT,
+        "closed-loop metadata deployment_contract does not match ADR 0029",
+    )
     grids = metadata.get("grids")
     closed_grid = grids.get("closed_loop") if isinstance(grids, dict) else None
     require(
