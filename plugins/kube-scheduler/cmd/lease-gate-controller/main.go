@@ -13,6 +13,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"net/http"
@@ -22,6 +23,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/internal/version"
 	admissionclient "github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/admission/client"
 	"k8s.io/client-go/informers"
 	"k8s.io/client-go/kubernetes"
@@ -38,8 +40,13 @@ func main() {
 }
 
 func run(args []string) error {
+	return runWithOutput(args, os.Stdout)
+}
+
+func runWithOutput(args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("lease-gate-controller", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
+	showVersion := fs.Bool("version", false, "print the build version and exit")
 	admissionURL := fs.String("admission-url", "", "admission service base URL (required for controller mode)")
 	tokenEnv := fs.String("admission-token-env", "ADMISSION_TOKEN", "environment variable holding the owner admission bearer token; empty means open mode")
 	admissionCA := fs.String("admission-ca", "", "optional PEM CA bundle for an https admission URL")
@@ -58,7 +65,14 @@ func run(args []string) error {
 	webhookCert := fs.String("webhook-cert", "", "PEM certificate path for the webhook TLS listener")
 	webhookKey := fs.String("webhook-key", "", "PEM private key path for the webhook TLS listener")
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
 		return err
+	}
+	if *showVersion {
+		fmt.Fprintf(stdout, "lease-gate-controller %s\n", version.Version)
+		return nil
 	}
 	controllerEnabled := strings.TrimSpace(*admissionURL) != ""
 	webhookEnabled := strings.TrimSpace(*webhookListen) != ""

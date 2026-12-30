@@ -167,6 +167,55 @@ jobs:
           working-directory: backends/etcd
           args: --timeout=5m --config=../../.golangci.yml
 
+  # Required active-loop image verification: build every matrix image with
+  # BuildKit (load only, no push), check the non-root user and OCI
+  # version/revision labels, smoke each entrypoint/version/help path, validate
+  # the digest-pinned reference metadata, run the release helper script tests
+  # with fake Docker/Go, and retain digests and metadata as artifacts.
+  images:
+    name: image matrix build and smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build all active images with BuildKit (no push)
+        env:
+          OUTPUT: load
+          REQUIRE_DOCKER: "1"
+          REVISION: ${{ github.sha }}
+        run: bash hack/build-images.sh
+
+      - name: Verify image user, OCI labels, and entrypoint smoke checks
+        env:
+          REVISION: ${{ github.sha }}
+        run: bash hack/verify-images.sh
+
+      - name: Verify digest-pinned image references
+        run: bash hack/verify-image-digests.sh
+
+      - name: Release helper script tests
+        run: bash test/release/run.sh
+
+      - name: Upload image digests and metadata
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: image-matrix-digests
+          path: |
+            dist/image-digests.tsv
+            dist/image-metadata/
+          if-no-files-found: warn
+          retention-days: 14
+
   # Required lightweight repository guards. Historical layout, pin, chart,
   # ruleset, release, and full-history checks live in the historical job.
   guards:
@@ -473,6 +522,7 @@ jobs:
       - build
       - modules
       - guards
+      - images
       - dco
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -485,6 +535,7 @@ jobs:
           BUILD: ${{ needs.build.result }}
           MODULES: ${{ needs.modules.result }}
           GUARDS: ${{ needs.guards.result }}
+          IMAGES: ${{ needs.images.result }}
           DCO: ${{ needs.dco.result }}
         run: |
           status=0
@@ -492,6 +543,7 @@ jobs:
             "build and test:$BUILD" \
             "modules and provenance:$MODULES" \
             "repository guards:$GUARDS" \
+            "image matrix build and smoke:$IMAGES" \
             "dco sign-off:$DCO"; do
             name="${entry%%:*}"
             result="${entry#*:}"

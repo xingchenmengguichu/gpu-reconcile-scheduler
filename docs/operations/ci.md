@@ -4,14 +4,14 @@
 and `codeql gate`. `ci gate` is the aggregate job in
 [the CI workflow](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/.github/workflows/ci.yml)
 that depends on `build and test`, `modules and provenance`, `repository
-guards`, and `dco sign-off`. It fails when a dependency reports `failure`,
-`cancelled`, or another non-success state. The only intentional skip is `dco
-sign-off` on a non-pull-request event; every other `skipped` result fails the
-gate. Adding a required job to `ci.yml` does not require a ruleset edit as long
-as the gate depends on it. `dependency review` and `codeql gate` are always-on
-separate contexts: dependency review runs on every pull request, and `codeql
-gate` is the aggregate gate over the root, kube-scheduler, DRA, and
-etcd-backend analyses.
+guards`, `image matrix build and smoke`, and `dco sign-off`. It fails when a
+dependency reports `failure`, `cancelled`, or another non-success state. The
+only intentional skip is `dco sign-off` on a non-pull-request event; every
+other `skipped` result fails the gate. Adding a required job to `ci.yml` does
+not require a ruleset edit as long as the gate depends on it. `dependency
+review` and `codeql gate` are always-on separate contexts: dependency review
+runs on every pull request, and `codeql gate` is the aggregate gate over the
+root, kube-scheduler, DRA, and etcd-backend analyses.
 
 The `historical checks` job in `ci.yml` is an optional, non-required suite. It
 is not a dependency of `ci gate`, does not block a merge, and can fail while
@@ -23,7 +23,12 @@ required `modules and provenance` job; root `golangci-lint`, the active fuzz
 smoke, and the observability asset and Prometheus rule checks also run in the
 required build job. The required `repository guards` job runs the action-pin
 guard, the active docs check (including ADR 0028 and active-loop artifacts),
-and the strict MkDocs build.
+and the strict MkDocs build. The required `image matrix build and smoke` job
+builds every image from `hack/build-images.sh --list` with BuildKit (load only,
+no push), checks non-root users and OCI version/revision labels, runs
+entrypoint/version/help smoke checks, validates `dist/image-digests.tsv`, runs
+the release helper script tests with fake Docker/Go, and uploads digests and
+metadata as artifacts.
 
 `hack/verify-active.sh` reads `hack/active-packages.txt` dynamically, and the
 contract tests validate that every listed package exists and contains Go files.
@@ -49,8 +54,9 @@ workflow avoids `continue-on-error` for correctness checks.
 | `ci` | `repository guards` | same as `ci` | none; includes the main pull request source guard, naming, sensitive, link, active docs (ADR 0028 and active-loop artifacts), action-pin guard and self-test, strict MkDocs build, LICENSE, and shell syntax checks for every tracked `*.sh` file | - | yes |
 | `ci` | `main pull request source guard` | inside `repository guards` when base is `main` | non-`main` base or non-PR events; step-level `if` | intentional step skip | via `repository guards` |
 | `ci` | `dco sign-off` | pull request only | push and dispatch; job-level `if` | intentional | yes; skip allowed only on non-PR events |
+| `ci` | `image matrix build and smoke` | same as `ci` | none; BuildKit builds every active image without push, verifies non-root user and OCI version/revision labels, runs entrypoint/version/help smoke checks, validates digest metadata, runs release helper script tests with fake Docker/Go, and uploads digests/metadata | - | yes |
 | `ci` | `historical checks` | same as `ci` | none; optional full history suite: full gofmt, root vet and race tests, version, evidence reproduction, historical docs, layout, action pins, rulesets, chart version, image pins, release helper tests, real etcd integration, golangci-lint (root and nested modules), govulncheck, goreleaser, actionlint, markdownlint, MkDocs, dashboards, observability, Helm, and kustomize checks | - | no |
-| `ci` | `ci gate` | after `build and test`, `modules and provenance`, `repository guards`, and `dco sign-off`; `if: always()` | none | - | it is the context |
+| `ci` | `ci gate` | after `build and test`, `modules and provenance`, `repository guards`, `image matrix build and smoke`, and `dco sign-off`; `if: always()` | none | - | it is the context |
 | `labels` | `apply labels` | pull request opened, synchronize, reopened, ready for review | fork pull requests; job-level same-repo guard | intentional | no |
 | `codeql` | `codeql gate` (aggregate over `analyze go (root)`, `analyze go (kube-scheduler)`, `analyze go (dra-driver)`, `analyze go (etcd-backend)`) | push and pull request to `main`/`dev`, weekly schedule | none | - | no; required context |
 | `dependency review` | `dependency review` | pull request | none | - | no; required context |
@@ -62,26 +68,29 @@ workflow avoids `continue-on-error` for correctness checks.
 | `fuzz-nightly` | `active fuzz targets` | schedule, dispatch | no run on pull requests | intentional; longer `hack/verify-fuzz.sh` run with uploaded log/corpora | no |
 | `observability-live` | `observability live smoke` | push to `main`/`dev` with paths, pull request with paths, weekly schedule, dispatch | no run when the path filter does not match | intentional | no |
 | `plugin` | `kube-scheduler plugin module` | push and pull request with the plugin path filter | no run when `plugins/kube-scheduler/**` is unchanged | intentional path-filtered duplicate; the required `modules and provenance` job repeats the module checks | no |
-| `release` | `verify release commit`, `binaries, images, SBOM, manifest`, `sign artifacts`, `upload release assets` | published release, dispatch with the tag input | no run on pull requests; upload job runs only for a published `release` event | intentional | no |
-| `release-dry-run` | `verify release preconditions (dry run)`, `build and verify release assets (dry run)` | pull request touching release inputs, dispatch | no run when the path filter does not match | intentional; no publish, no signing | no |
+| `release` | `verify release commit`, `binaries, images, SBOM, manifest`, `sign artifacts`, `upload release assets` | published release, dispatch with the tag input | no run on pull requests; upload job runs only for a published `release` event | intentional; archives/signs all matrix images and binaries, no registry push | no |
+| `release-dry-run` | `verify release preconditions (dry run)`, `build and verify release assets (dry run)` | pull request touching release inputs, dispatch | no run when the path filter does not match | intentional; builds/verifies every matrix image as single-platform archives; no publish, no signing, no push | no |
+| `publish-images` | `publish image matrix` | manual dispatch only | dry-run choice or missing `publish` confirmation; `release` environment approval | intentional; owner-gated registry push of every matrix image with digest output | no |
 | `scorecard` | `OpenSSF scorecard` | branch protection rule, weekly schedule, push to `main` | no run on pull requests | intentional | no |
 
 ## What the gate does not cover
 
 `ci gate` depends on `build and test`, `modules and provenance`,
-`repository guards`, and `dco sign-off` only. `historical checks`, `plugin`,
-`e2e`, `active-loop-e2e`, `dra-e2e`, `observability-live`, `release-dry-run`,
-`fuzz-nightly`, and Scorecard are separate or non-required checks and remain
-optional contexts; kind e2e is path-filtered, has a weekly schedule, and needs
-Docker and kind. `dependency review` and CodeQL run on every pull request with
-no path filter and are required. A green `ci gate` therefore means the active
-package verification, root and nested-module lint, active fuzz smoke,
-single-node runner tests, static observability and dashboard tests,
-observability asset and Prometheus rule unit tests, provenance locks, nested
-module unit checks, the lightweight repository guards including action pins and
-strict MkDocs, and the DCO check passed; it is not a cluster test or a security
-certification. The required contexts together still do not run a cluster
-workload or certify security.
+`repository guards`, `image matrix build and smoke`, and `dco sign-off` only.
+`historical checks`, `plugin`, `e2e`, `active-loop-e2e`, `dra-e2e`,
+`observability-live`, `release-dry-run`, `publish-images`, `fuzz-nightly`, and
+Scorecard are separate or non-required checks and remain optional contexts;
+kind e2e is path-filtered, has a weekly schedule, and needs Docker and kind.
+`dependency review` and CodeQL run on every pull request with no path filter
+and are required. A green `ci gate` therefore means the active package
+verification, root and nested-module lint, active fuzz smoke, single-node
+runner tests, static observability and dashboard tests, observability asset and
+Prometheus rule unit tests, provenance locks, nested module unit checks, the
+lightweight repository guards including action pins and strict MkDocs, the full
+active image matrix build with non-root/OCI-label/entrypoint smoke checks and
+digest metadata, and the DCO check passed; it is not a cluster test or a
+security certification. The required contexts together still do not run a
+cluster workload or certify security.
 
 ## Skipped versus absent
 
@@ -334,16 +343,25 @@ the tag (unless `--skip-dev` is explicitly approved for a hotfix). It then runs
 requiring the tag or remote refs and is what `release-dry-run.yml` uses.
 
 `hack/build-images.sh` is the single source of the image list (`extender`,
-`dra-driver`); `--list` prints it. The partition planner (`plugins/partition`)
-is planner-only and excluded from the image list and release archive/SBOM/
-signing path. For `OUTPUT=oci` it builds the
-multi-arch archive and a single-platform `linux/amd64` archive per image that
-syft can scan (`SBOM_ARCHIVES=1`). `REQUIRE_DOCKER=1` makes missing Docker or
-missing image inputs fail instead of skipping. `hack/verify-release-sboms.sh`
-reads the same image list to generate the source and per-image SPDX SBOMs.
-`hack/verify-release-assets.sh --write-manifest` fails closed on any missing or
-zero-byte expected asset and writes `dist/release-manifest.txt` plus the
-complete `dist/checksums.txt`; its default mode re-verifies both, and
+`lease-controller`, `lease-gate-controller`, `collector`, `dra-driver`);
+`--list` prints the components and `--list-tags` prints the shared-repository
+tag for each component. The partition planner (`plugins/partition`) is
+planner-only and excluded from the image list and release archive/SBOM/signing
+path. For `OUTPUT=oci` it builds the multi-arch archive and a single-platform
+`linux/amd64` archive per image that syft can scan (`SBOM_ARCHIVES=1`).
+Missing Docker CLI or daemon fails closed by default; `ALLOW_MISSING_DOCKER=1`
+is the explicit local skip and `REQUIRE_DOCKER=1` fails always. Every build
+passes `VERSION` and `REVISION` build args and writes `dist/image-digests.tsv`
+with one digest-pinned `repository@sha256:...` reference per component;
+`hack/verify-image-digests.sh` validates that contract.
+`hack/verify-release-sboms.sh` reads the same image list to generate the source
+and per-image SPDX SBOMs. `hack/build-binaries.sh` packages the root CLI and
+the nested lease controllers into the 6 platform archives so every archive
+contains all three binaries; `.github/goreleaser.yaml` mirrors the same build
+set. `hack/verify-release-assets.sh --write-manifest` fails closed on any
+missing or zero-byte expected asset, verifies the binary archive contents and
+image digest file, and writes `dist/release-manifest.txt` plus the complete
+`dist/checksums.txt`; its default mode re-verifies both, and
 `--verify-signatures` requires and verifies a sigstore bundle for every image
 archive and for `checksums.txt`.
 
@@ -351,11 +369,16 @@ The release workflow splits `verify`, `build`, `sign`, and `upload` jobs:
 `build` has `contents: read` only, `sign` has `id-token: write` for keyless
 cosign and `contents: read`, and `upload` has `contents: write` only for a
 published release event with the `release` environment. Every checkout sets
-`persist-credentials: false`; there is no registry login or `docker push`.
+`persist-credentials: false`; there is no registry login or push.
 `release-dry-run.yml` exercises verification, single-platform amd64 image
-archives, SBOMs, manifest/checksums, and no signing/write/publish on pull
-requests/dispatch; the release workflow builds the multi-arch archives on the
-owner-gated release path.
+archives for every matrix image, binaries for the root CLI and nested
+controllers, SBOMs, digest metadata, manifest/checksums, and no
+signing/write/push on pull requests/dispatch; the release workflow builds the
+multi-arch archives on the owner-gated release path. Registry publishing is
+only in the manual `publish-images` workflow, which requires the `publish`
+confirmation input, the `release` environment approval, and
+`CONFIRM_REGISTRY_PUSH=1`; it pushes every matrix image and uploads the digest
+metadata artifact. No build, dry-run, or release path pushes.
 
 ## Observability live smoke (historical G-67 record)
 

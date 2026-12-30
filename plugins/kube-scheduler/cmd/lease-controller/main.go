@@ -11,6 +11,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
@@ -19,6 +20,7 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/internal/version"
 	admissionclient "github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/admission/client"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/leaseagent"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/metrics"
@@ -37,8 +39,13 @@ func main() {
 }
 
 func run(args []string) error {
+	return runWithOutput(args, os.Stdout)
+}
+
+func runWithOutput(args []string, stdout io.Writer) error {
 	fs := flag.NewFlagSet("lease-controller", flag.ContinueOnError)
 	fs.SetOutput(os.Stderr)
+	showVersion := fs.Bool("version", false, "print the build version and exit")
 	role := fs.String("role", "owner", "controller role: owner (status, heartbeat, legacy pending cleanup) or observer (complete terminal evidence only)")
 	admissionURL := fs.String("admission-url", "", "admission service base URL (required)")
 	tokenEnv := fs.String("admission-token-env", "", "environment variable holding the admission bearer token; default ADMISSION_TOKEN for owner and ADMISSION_OBSERVER_TOKEN for observer; empty after default means open mode")
@@ -64,7 +71,14 @@ func run(args []string) error {
 	metricsAddr := fs.String("metrics-addr", "", "optional listen address for /metrics and /healthz")
 	once := fs.Bool("once", false, "run one reconcile pass and exit (uses a direct pod list; no informer)")
 	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return nil
+		}
 		return err
+	}
+	if *showVersion {
+		fmt.Fprintf(stdout, "lease-controller %s\n", version.Version)
+		return nil
 	}
 	if *role != "owner" && *role != "observer" {
 		return fmt.Errorf("lease-controller: unsupported -role %q (supported: owner, observer)", *role)
