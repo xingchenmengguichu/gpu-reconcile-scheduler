@@ -67,10 +67,15 @@ named callers, a persistent admission journal, the strict lease-aware
 extender, the lease-gate controller and webhook with TLS, an independent
 observer with separate reader and evidence-observer credentials, and a
 collector sharing one atomic telemetry snapshot volume. Deployment accepts
-digest references (`repository@sha256:...`). Kustomize remains a legacy
+digest references (`repository@sha256:...`). The release image matrix keeps a
+fifth frozen compatibility image, `dra-driver`, alongside the four active-loop
+images; it is built, packaged, and tested for repository continuity but is not
+part of the active-loop support or claim. Kustomize remains a legacy
 admission-only sample and is not a closed-loop installation claim. Registry
-publishing and supply-chain certification remain owner-gated and are not
-claimed; DRA, MIG, multi-node, and HA remain frozen. The prepared native
+publishing is owner-gated per release; no published digest is claimed until
+the owner-gated workflow pushes and verifies it. Supply-chain certification
+remains outside scope; DRA, MIG, multi-node, and HA remain frozen. The
+prepared native
 closed-loop harness targets the same contracts with a declared
 `static-capacity` source (allocator state requires explicit allocator
 identity), a persistent journal path, one live lease per card, webhook
@@ -105,7 +110,7 @@ not deleted until a separate cleanup decision.
 | Optional scheduler adapter | `plugins/kube-scheduler` local/direct lease lifecycle, reservation controller | The legacy adapter and reservation paths remain outside the default single-node claim; the `lease-gate-controller` and observer role implement the opt-in ADR 0027/0028/0029 closed loop and are covered by the required module checks |
 | Multi-node and high availability | multi-node scheduling, HA etcd, leader election, failover | ADR 0029 keeps the deployable loop single-node, single-writer, and non-HA; no multi-node or HA claim |
 | Kustomize closed-loop deployment | `deploy/kustomize` overlays | Legacy admission-only sample, not a closed-loop installation claim; Helm `activeLoop` is the supported installer |
-| Registry publishing and supply-chain certification | registry pushes, publication claims for signing/attestation, security certification | Owner-gated until separately approved and executed; active-loop image build, Helm `activeLoop` packaging/deployment, and packaged kind functional verification are active engineering scope per ADR 0029 |
+| Supply-chain certification | security certifications, external audit attestations beyond recorded build provenance | No certification is claimed; release provenance, SBOMs, and signatures are engineering evidence, not certification |
 
 ## Active documents
 
@@ -122,10 +127,12 @@ Only these files define current claims and status:
   single-node protocol, including the native closed-loop deployment phase, and
   the first collect run.
 - `docs/adr/0027-active-single-node-closed-loop.md`,
-  `docs/adr/0028-closed-loop-evidence-and-recovery.md`, and
-  `docs/adr/0029-deployable-active-loop.md`: opt-in closed-loop
-  architecture, ordered evidence, recovery, strict-path boundary, and
-  deployable active-loop packaging and verification scope.
+  `docs/adr/0028-closed-loop-evidence-and-recovery.md`,
+  `docs/adr/0029-deployable-active-loop.md`, and
+  `docs/adr/0030-release-assurance-and-active-loop-hardening.md`: opt-in
+  closed-loop architecture, ordered evidence, recovery, strict-path boundary,
+  deployable active-loop packaging and verification scope, and release
+  assurance boundaries.
 - `paper/main.tex`: thesis argument and results.
 
 Other architecture reviews, gap registers, roadmaps, ADRs, and evidence pages

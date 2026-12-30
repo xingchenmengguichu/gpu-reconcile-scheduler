@@ -46,6 +46,7 @@
 - [`docs/adr/0027-active-single-node-closed-loop.md`](adr/0027-active-single-node-closed-loop.md)
 - [`docs/adr/0028-closed-loop-evidence-and-recovery.md`](adr/0028-closed-loop-evidence-and-recovery.md)
 - [`docs/adr/0029-deployable-active-loop.md`](adr/0029-deployable-active-loop.md)
+- [`docs/adr/0030-release-assurance-and-active-loop-hardening.md`](adr/0030-release-assurance-and-active-loop-hardening.md)
 - [`docs/adr/README.md`](adr/README.md)
 - [`docs/adr/template.md`](adr/template.md)
 
