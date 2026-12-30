@@ -134,17 +134,13 @@ spec:
               containerPort: {{ $webhookPort }}
               protocol: TCP
           readinessProbe:
-            httpGet:
-              path: /healthz
+            tcpSocket:
               port: webhook
-              scheme: HTTPS
             initialDelaySeconds: 2
             periodSeconds: 5
           livenessProbe:
-            httpGet:
-              path: /healthz
+            tcpSocket:
               port: webhook
-              scheme: HTTPS
             initialDelaySeconds: 10
             periodSeconds: 10
           resources:

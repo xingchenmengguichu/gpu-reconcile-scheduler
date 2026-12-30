@@ -140,8 +140,8 @@ func TestActiveLoopChartTemplatesWireAllFiveComponents(t *testing.T) {
 		"-webhook-cert=",
 		"-webhook-key=",
 		"maxUnavailable: 0",
+		"tcpSocket:",
 		"type: Recreate",
-		"path: /healthz",
 	} {
 		if !strings.Contains(gate, want) {
 			t.Errorf("active-loop-lease-gate-controller.yaml is missing %q", want)
