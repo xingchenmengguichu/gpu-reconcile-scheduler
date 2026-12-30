@@ -4,8 +4,10 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
+	"time"
 )
 
 // TestStatusClaimsAreConsistent pins the status surfaces that drifted before:
@@ -22,6 +24,8 @@ func TestStatusClaimsAreConsistent(t *testing.T) {
 			"kube-scheduler scaffold",
 			"framework hooks (G-01)",
 			"etcd-based leader election/fencing for HA (G-26)",
+			"release areas described later in this file are frozen historical records",
+			"and release records below are retained for history",
 		},
 		"README.zh-CN.md": {
 			"| kube-scheduler adapter | scaffold |",
@@ -31,6 +35,8 @@ func TestStatusClaimsAreConsistent(t *testing.T) {
 			"| 插件核心（与调度器无关） | stable |",
 			"go-1.27-",
 			"| CLI 与 MCP | beta | 单一二进制，只读 MCP 工具 |",
+			"发布能力均为冻结历史记录",
+			"可观测性和发布记录均为历史保留",
 		},
 		"ROADMAP.md": {
 			"open P0 (F-03)",
@@ -113,6 +119,8 @@ func TestStatusClaimsAreConsistent(t *testing.T) {
 			"There is no leader election, persistence, CRD, or admission webhook",
 			"placeholder image tag `0.0.6`",
 			"etcd backup/restore replaces journal backup",
+			"The repository does not publish registry images",
+			"v0.0.6 is a published release",
 		},
 		"docs/glossary.md": {
 			"A planned check that would require the declared and measured channels",
@@ -124,12 +132,26 @@ func TestStatusClaimsAreConsistent(t *testing.T) {
 		"SECURITY.md": {
 			"cross-channel agreement is not implemented",
 			"base-image digests and release-environment approvals remain open G-97 follow-ups",
+			"Releases publish source, extender, and DRA-driver SBOMs plus signed OCI archives",
+			"The release workflow signs the checksums file and the image archives with cosign and attaches the SBOM and signature bundles",
 		},
 		"docs/security/scan-limitations.md": {
 			"Required CI runs `gitleaks`",
 		},
 		"docs/operations/publication-checklist.md": {
 			"CodeQL, dependency review, and Scorecard run on public pushes and pull requests",
+			"Releases remain paused/owner-gated",
+			"Scorecard runs on branch-protection pushes, weekly schedule, and manual dispatch",
+		},
+		"docs/operations/branch-protection.md": {
+			"releases remain paused/owner-gated",
+			"Release operations are\nfrozen historical records",
+		},
+		"docs/scope.md": {
+			"Registry publishing is owner-gated per release",
+		},
+		"docs/architecture/formal-contract.md": {
+			"release operations are frozen historical material",
 		},
 		"docs/architecture/assessment-2026-12.md": {
 			"no generation-change test",
@@ -326,49 +348,137 @@ func TestStatusClaimsAreConsistent(t *testing.T) {
 
 func TestVersionAndRequiredContextsSurfaces(t *testing.T) {
 	root := repoRoot(t)
-	versionBytes, err := os.ReadFile(filepath.Join(root, "VERSION"))
-	if err != nil {
-		t.Fatalf("read VERSION: %v", err)
-	}
-	version := strings.TrimSpace(string(versionBytes))
+	version := strings.TrimSpace(readStatusFile(t, root, "VERSION"))
 	if version == "" {
 		t.Fatal("VERSION is empty")
 	}
-	chartBytes, err := os.ReadFile(filepath.Join(root, "deploy/helm/gpu-reconcile-scheduler/Chart.yaml"))
-	if err != nil {
-		t.Fatalf("read chart: %v", err)
+
+	goSource := readStatusFile(t, root, "internal/version/version.go")
+	goVersionRe := regexp.MustCompile(`(?m)^const Version = "([^"]+)"$`)
+	goMatches := goVersionRe.FindAllStringSubmatch(goSource, -1)
+	if len(goMatches) != 1 {
+		t.Fatalf("internal/version/version.go has %d const Version declarations, want 1", len(goMatches))
 	}
-	if !strings.Contains(string(chartBytes), "version: "+version) {
-		t.Errorf("Chart.yaml does not contain version %s", version)
+	if goMatches[0][1] != version {
+		t.Errorf("internal/version/version.go Version = %q, want VERSION %q", goMatches[0][1], version)
 	}
-	assessment, err := os.ReadFile(filepath.Join(root, "docs/architecture/assessment-2026-12.md"))
-	if err != nil {
-		t.Fatalf("read assessment: %v", err)
+
+	chart := readStatusFile(t, root, "deploy/helm/gpu-reconcile-scheduler/Chart.yaml")
+	if got := topLevelStatusField(t, "Chart.yaml", chart, "version"); got != version {
+		t.Errorf("Chart.yaml version = %q, want %q", got, version)
 	}
-	if !strings.Contains(string(assessment), "`VERSION` "+version) {
-		t.Errorf("assessment does not record current VERSION %s", version)
+	if got := topLevelStatusField(t, "Chart.yaml", chart, "appVersion"); got != version {
+		t.Errorf("Chart.yaml appVersion = %q, want %q", got, version)
 	}
-	review, err := os.ReadFile(filepath.Join(root, "docs/contributing/review.md"))
-	if err != nil {
-		t.Fatalf("read review guide: %v", err)
+
+	values := readStatusFile(t, root, "deploy/helm/gpu-reconcile-scheduler/values.yaml")
+	if got := rootImageStatusTag(t, values); got != version {
+		t.Errorf("values.yaml root image tag = %q, want %q", got, version)
 	}
+
+	citation := readStatusFile(t, root, "CITATION.cff")
+	if got := topLevelStatusField(t, "CITATION.cff", citation, "version"); got != version {
+		t.Errorf("CITATION.cff version = %q, want %q", got, version)
+	}
+	released := topLevelStatusField(t, "CITATION.cff", citation, "date-released")
+	if _, err := time.Parse("2006-01-02", released); err != nil {
+		t.Errorf("CITATION.cff date-released = %q, want a valid calendar date: %v", released, err)
+	}
+
+	for _, relative := range []string{
+		"deploy/kustomize/base/deployment.yaml",
+		"deploy/kustomize/admission/deployment.yaml",
+	} {
+		body := readStatusFile(t, root, relative)
+		if got := kustomizeStatusImageTag(t, relative, body); got != version {
+			t.Errorf("%s image tag = %q, want %q", relative, got, version)
+		}
+	}
+
+	review := readStatusFile(t, root, "docs/contributing/review.md")
 	contexts := []string{"ci gate", "dependency review", "codeql gate"}
 	for _, rulesetPath := range []string{".github/rulesets/main.json", ".github/rulesets/dev.json"} {
-		body, err := os.ReadFile(filepath.Join(root, rulesetPath))
-		if err != nil {
-			t.Fatalf("read %s: %v", rulesetPath, err)
-		}
+		body := readStatusFile(t, root, rulesetPath)
 		for _, context := range contexts {
-			if !strings.Contains(string(body), `"`+context+`"`) {
+			if !strings.Contains(body, `"`+context+`"`) {
 				t.Errorf("%s does not require context %q", rulesetPath, context)
 			}
 		}
 	}
 	for _, context := range contexts {
-		if !strings.Contains(string(review), context) {
+		if !strings.Contains(review, context) {
 			t.Errorf("review guide does not mention required context %q", context)
 		}
 	}
+}
+
+func readStatusFile(t *testing.T, root, relative string) string {
+	t.Helper()
+	body, err := os.ReadFile(filepath.Join(root, relative))
+	if err != nil {
+		t.Fatalf("read %s: %v", relative, err)
+	}
+	return string(body)
+}
+
+func topLevelStatusField(t *testing.T, label, body, key string) string {
+	t.Helper()
+	pattern := regexp.MustCompile(`(?m)^` + regexp.QuoteMeta(key) + `:[ \t]*(.*)$`)
+	matches := pattern.FindAllStringSubmatch(body, -1)
+	if len(matches) != 1 {
+		t.Fatalf("%s has %d %s fields, want 1", label, len(matches), key)
+	}
+	value := strings.TrimSpace(matches[0][1])
+	value = strings.Trim(value, `"'`)
+	if value == "" {
+		t.Fatalf("%s %s is empty", label, key)
+	}
+	return value
+}
+
+func rootImageStatusTag(t *testing.T, body string) string {
+	t.Helper()
+	inImage := false
+	for _, line := range strings.Split(body, "\n") {
+		line = strings.TrimRight(line, "\r")
+		if !inImage {
+			if line == "image:" {
+				inImage = true
+			}
+			continue
+		}
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
+		}
+		if !strings.HasPrefix(line, " ") && !strings.HasPrefix(line, "\t") {
+			break
+		}
+		if strings.HasPrefix(trimmed, "tag:") {
+			value := strings.TrimSpace(strings.TrimPrefix(trimmed, "tag:"))
+			value = strings.Trim(value, `"'`)
+			if value == "" {
+				t.Fatal("values.yaml root image tag is empty")
+			}
+			return value
+		}
+	}
+	t.Fatal("values.yaml root image block has no tag")
+	return ""
+}
+
+func kustomizeStatusImageTag(t *testing.T, label, body string) string {
+	t.Helper()
+	pattern := regexp.MustCompile(`(?m)^\s*image:\s*(\S+)\s*$`)
+	matches := pattern.FindAllStringSubmatch(body, -1)
+	if len(matches) != 1 {
+		t.Fatalf("%s has %d image fields, want 1", label, len(matches))
+	}
+	reference := strings.Trim(matches[0][1], `"'`)
+	if strings.Contains(reference, "@") || !strings.Contains(reference, ":") {
+		t.Fatalf("%s image reference %q is not a tagged image reference", label, reference)
+	}
+	return reference[strings.LastIndex(reference, ":")+1:]
 }
 
 func TestDocsIndexAndNavCoverDocumentation(t *testing.T) {

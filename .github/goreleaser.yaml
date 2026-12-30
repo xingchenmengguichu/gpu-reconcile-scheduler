@@ -2,6 +2,8 @@ version: 2
 
 project_name: gpu-reconcile-scheduler
 
+# Keep this configuration aligned with hack/build-binaries.sh: every platform
+# archive contains the root CLI and the nested lease controllers.
 builds:
   - id: scheduler
     main: ./cmd/gpu-reconcile-scheduler
@@ -18,10 +20,46 @@ builds:
     ldflags:
       - -s -w
 
+  - id: lease-controller
+    dir: ./plugins/kube-scheduler
+    main: ./cmd/lease-controller
+    binary: lease-controller
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - darwin
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    ldflags:
+      - -s -w
+
+  - id: lease-gate-controller
+    dir: ./plugins/kube-scheduler
+    main: ./cmd/lease-gate-controller
+    binary: lease-gate-controller
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - linux
+      - darwin
+      - windows
+    goarch:
+      - amd64
+      - arm64
+    ldflags:
+      - -s -w
+
 archives:
   - id: default
     formats: [tar.gz]
     name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    ids:
+      - scheduler
+      - lease-controller
+      - lease-gate-controller
     format_overrides:
       - goos: windows
         formats: [zip]

@@ -1,7 +1,11 @@
+{{- if not .Values.activeLoop.enabled }}
 {{- $pc := .Values.placementController | default dict }}
 {{- if $pc.enabled }}
-{{- if or (not $pc.image.repository) (not $pc.image.tag) }}
-{{- fail "placementController.image.repository and tag are required when placementController.enabled is true" }}
+{{- $pcRepository := trim (toString ($pc.image.repository | default "")) }}
+{{- $pcTag := trim (toString ($pc.image.tag | default "")) }}
+{{- $pcDigest := trim (toString ($pc.image.digest | default "")) }}
+{{- if or (eq $pcRepository "") (and (eq $pcTag "") (eq $pcDigest "") (not (contains "@" $pcRepository))) }}
+{{- fail "placementController.image.repository and either tag or digest are required when placementController.enabled is true" }}
 {{- end }}
 {{- if or (not $pc.requestFile) (not $pc.telemetrySnapshot) (not $pc.deviceMapFile) }}
 {{- fail "placementController.requestFile, telemetrySnapshot, and deviceMapFile are required" }}
@@ -13,7 +17,7 @@
 {{- end }}
 {{- $admissionURL = printf "http://%s:8080" (include "gpu-reconcile-scheduler.fullname" .) }}
 {{- end }}
-{{- $image := printf "%s/%s:%s" .Values.registry $pc.image.repository $pc.image.tag }}
+{{- $image := include "gpu-reconcile-scheduler.imageReference" (dict "registry" .Values.registry "repository" $pcRepository "tag" $pcTag "digest" $pcDigest "prefixRegistry" true) }}
 {{- $pcName := printf "%s-placement" (include "gpu-reconcile-scheduler.fullname" .) }}
 {{- $ns := $pc.namespace | default "default" }}
 {{- $tokenEnv := $pc.admissionTokenEnv | default "ADMISSION_TOKEN" }}
@@ -141,4 +145,5 @@ spec:
           configMap:
             name: {{ $pc.inputsConfigMap }}
       {{- end }}
+{{- end }}
 {{- end }}

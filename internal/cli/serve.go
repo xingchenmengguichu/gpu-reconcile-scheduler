@@ -26,20 +26,22 @@ func runServe(args []string, stderr io.Writer) int {
 	journal := fs.String("journal", "", "lease journal file (required)")
 	snapshot := fs.String("telemetry-snapshot", "", "trusted telemetry snapshot file for admission cards")
 	snapshotDir := fs.String("telemetry-dir", "", "directory of trusted *.json telemetry snapshots")
-	allowRequestCards := fs.Bool("allow-request-cards", false, "UNSAFE: accept cards from request bodies (trusted controller dev mode)")
+	allowRequestCards := fs.Bool("allow-request-cards", false, "retired: not accepted on the active serve path; request-supplied cards bypass trusted telemetry")
 	ownershipFile := fs.String("ownership-file", "", "strict JSON card ownership manifest; new admissions require owner=lease cards with matching node/card_id/UUID/PCI identity (incompatible with -allow-request-cards)")
 	deviceMapFile := fs.String("device-map", "", "optional strict DRA device mapping file supplying exact device/partition bindings for device_id requests")
 	margin := fs.Int64("margin-mib", 512, "reconciliation margin in MiB")
-	maxAge := fs.Duration("max-age", 10*time.Second, "maximum telemetry sample age; zero disables")
+	maxAge := fs.Duration("max-age", 10*time.Second, "maximum telemetry sample age; must be > 0 on the active path")
+	evidenceMaxAge := fs.Duration("evidence-max-age", 30*time.Second, "maximum age of device-release evidence at a terminal transition; must be > 0 on the active path")
 	declaredMaxAgeMillis := fs.Int64("declared-max-age-millis", 0, "maximum declared-channel sample age in milliseconds; zero disables")
-	requireFreshness := fs.Bool("require-freshness", false, "strict freshness: require max-age > 0 and a positive decision clock unless -allow-no-max-age is set")
-	allowNoMaxAge := fs.Bool("allow-no-max-age", false, "UNSAFE: allow max-age=0 with -require-freshness")
-	requireFreshActivation := fs.Bool("require-fresh-activation", false, "revalidate card freshness, gate, and feasibility against the trusted snapshot at /activate")
+	maxLiveLeasesPerCard := fs.Int("max-live-leases-per-card", 0, "maximum pending or active leases per card; zero keeps legacy unlimited behavior")
+	requireFreshness := fs.Bool("require-freshness", true, "freshness is required on the active path; retained for compatibility")
+	allowNoMaxAge := fs.Bool("allow-no-max-age", false, "retired: not accepted on the active path")
+	requireFreshActivation := fs.Bool("require-fresh-activation", false, "fresh activation is always enabled on the active path; retained for compatibility")
 	requireActivationWindow := fs.Bool("require-activation-window", false, "reject /activate at or after the lease scheduled/hard end with 409 activation_window_elapsed")
 	requireSliceAccounting := fs.Bool("require-slice-accounting", false, "require measured slice accounting in the reconciliation gate")
-	requireTerminalEvidence := fs.Bool("require-terminal-evidence", false, "require PodGone and DeviceReleased evidence on active-lease /complete and /abort")
+	requireTerminalEvidence := fs.Bool("require-terminal-evidence", true, "evidence is required for active-lease /complete and /abort on the active path")
 	formPolicy := fs.String("form-policy", "", "card form policy: legacy (default) or strict")
-	idleAfter := fs.Duration("idle-after", 5*time.Minute, "expire active leases idle for at least this duration; 0 disables fixed-window reclaim")
+	idleAfter := fs.Duration("idle-after", 5*time.Minute, "expire pending leases idle for at least this duration; active leases require terminal evidence and are not timer-reclaimed; 0 disables")
 	retention := fs.Duration("retention", 0, "remove terminal leases ended older than this duration; 0 disables")
 	auditLog := fs.String("audit-log", "", "append-only admission audit log JSONL file; empty disables")
 	auditMaxBytes := fs.Int64("audit-max-bytes", 0, "rotate the audit log before it exceeds this many bytes; 0 disables rotation")
@@ -50,8 +52,8 @@ func runServe(args []string, stderr io.Writer) int {
 	tlsCert := fs.String("tls-cert", "", "TLS certificate file; requires -tls-key")
 	tlsKey := fs.String("tls-key", "", "TLS key file; requires -tls-cert")
 	clientCA := fs.String("client-ca", "", "PEM CA bundle for verifying client certificates; requires -tls-cert and -tls-key")
-	authToken := fs.String("auth-token", os.Getenv("ADMISSION_AUTH_TOKEN"), "shared bearer token; empty disables authentication")
-	authConfig := fs.String("auth-config", "", "JSON file with named callers {name,token,tenants}; replaces -auth-token")
+	authToken := fs.String("auth-token", os.Getenv("ADMISSION_AUTH_TOKEN"), "retired: shared bearer token is not accepted on the active serve path")
+	authConfig := fs.String("auth-config", "", "JSON file with named callers {name,token,tenants,evidence_observer}; requires at least one creator and one evidence_observer")
 	rateLimitPerSecond := fs.Float64("rate-limit-per-second", 0, "opt-in per-credential in-memory token refill rate; zero with burst zero disables")
 	rateLimitBurst := fs.Int("rate-limit-burst", 0, "opt-in per-credential token bucket burst capacity; zero with per-second zero disables")
 	if err := fs.Parse(args); err != nil {
@@ -121,10 +123,33 @@ func runServe(args []string, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "serve: -declared-max-age-millis must be >= 0")
 		return 2
 	}
-	if *requireFreshness && *maxAge <= 0 && !*allowNoMaxAge {
-		fmt.Fprintln(stderr, "serve: -require-freshness requires -max-age > 0 unless -allow-no-max-age is set")
+	if *maxLiveLeasesPerCard < 0 {
+		fmt.Fprintln(stderr, "serve: -max-live-leases-per-card must be >= 0")
 		return 2
 	}
+	if *maxAge <= 0 {
+		fmt.Fprintln(stderr, "serve: -max-age must be > 0 on the active path")
+		return 2
+	}
+	if *evidenceMaxAge <= 0 {
+		fmt.Fprintln(stderr, "serve: -evidence-max-age must be > 0 on the active path")
+		return 2
+	}
+	if evidenceMaxAge.Milliseconds() == 0 {
+		fmt.Fprintln(stderr, "serve: -evidence-max-age must be at least 1ms")
+		return 2
+	}
+	if *allowNoMaxAge {
+		fmt.Fprintln(stderr, "serve: -allow-no-max-age is not accepted on the active path")
+		return 2
+	}
+	if !*requireFreshness {
+		fmt.Fprintln(stderr, "serve: -require-freshness=false is not supported on the active path")
+		return 2
+	}
+	*requireFreshness = true
+	*allowNoMaxAge = false
+	*requireTerminalEvidence = true
 	if *requireFreshActivation && *allowRequestCards {
 		fmt.Fprintln(stderr, "serve: -require-fresh-activation requires a trusted telemetry snapshot source")
 		return 2
@@ -185,6 +210,14 @@ func runServe(args []string, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "serve: -auth-config and -auth-token are mutually exclusive")
 		return 2
 	}
+	if *authToken != "" {
+		fmt.Fprintln(stderr, "serve: -auth-token is not accepted on the active serve path; configure named callers with -auth-config")
+		return 2
+	}
+	if *authConfig == "" {
+		fmt.Fprintln(stderr, "serve: -auth-config is required on the active serve path; configure named callers with at least one creator and one evidence_observer")
+		return 2
+	}
 	var callers []admission.Caller
 	if *authConfig != "" {
 		loaded, err := admission.LoadCallersFile(*authConfig)
@@ -193,6 +226,10 @@ func runServe(args []string, stderr io.Writer) int {
 			return 1
 		}
 		callers = loaded
+	}
+	if err := admission.ValidateActiveCallers(callers); err != nil {
+		fmt.Fprintf(stderr, "serve: %v\n", err)
+		return 1
 	}
 	var ownership *cardownership.Policy
 	if *ownershipFile != "" {
@@ -227,7 +264,12 @@ func runServe(args []string, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "serve: -rate-limit-per-second/-rate-limit-burst requires -auth-token or -auth-config")
 		return 2
 	}
-	store, err := lease.OpenStore(*journal)
+	if *allowRequestCards {
+		fmt.Fprintln(stderr, "serve: -allow-request-cards is not accepted on the active serve path; request-supplied cards bypass trusted telemetry")
+		return 2
+	}
+	// The active serve path uses the active store and active handler exclusively.
+	store, err := lease.OpenActiveStore(*journal)
 	if err != nil {
 		fmt.Fprintf(stderr, "serve: %v\n", err)
 		return 1
@@ -245,13 +287,10 @@ func runServe(args []string, stderr io.Writer) int {
 		}
 		audit = opened
 	}
-	var cards admission.CardSource
-	if !*allowRequestCards {
-		cards = admission.SnapshotCardSource{Path: *snapshot, Dir: *snapshotDir}
-	}
+	var cards admission.CardSource = admission.SnapshotCardSource{Path: *snapshot, Dir: *snapshotDir}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	runErr := admission.Run(ctx, admission.ServerOptions{
+	options := admission.ServerOptions{
 		Addr:  *addr,
 		Store: store,
 		Gate: reconcile.Gate{
@@ -269,6 +308,8 @@ func runServe(args []string, stderr io.Writer) int {
 		RequireFreshActivation:  *requireFreshActivation,
 		RequireActivationWindow: *requireActivationWindow,
 		RequireTerminalEvidence: *requireTerminalEvidence,
+		EvidenceMaxAgeMillis:    evidenceMaxAge.Milliseconds(),
+		MaxLiveLeasesPerCard:    *maxLiveLeasesPerCard,
 		Ownership:               ownership,
 		Token:                   *authToken,
 		Callers:                 callers,
@@ -281,7 +322,8 @@ func runServe(args []string, stderr io.Writer) int {
 		RetentionMillis:         retention.Milliseconds(),
 		Interval:                *interval,
 		OperationTimeout:        *operationTimeout,
-	})
+	}
+	runErr := admission.RunActive(ctx, options)
 	if audit != nil {
 		if closeErr := audit.Close(); closeErr != nil && runErr == nil {
 			runErr = closeErr

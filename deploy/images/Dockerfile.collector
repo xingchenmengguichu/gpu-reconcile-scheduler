@@ -11,8 +11,16 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags "-s -w" \
     -o /out/gpu-reconcile-scheduler ./cmd/gpu-reconcile-scheduler
 
 FROM nvidia/cuda:12.4.0-base-ubuntu22.04@sha256:80d4d9ac041242f6ae5d05f9be262b3374e0e0b8bb5a49c6c3e94e192cde4a44
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates \
-    && rm -rf /var/lib/apt/lists/*
+ARG VERSION=dev
+ARG REVISION=unknown
+LABEL org.opencontainers.image.title="gpu-reconcile-scheduler collector" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${REVISION}" \
+      org.opencontainers.image.source="https://github.com/xingchenmengguichu/gpu-reconcile-scheduler" \
+      org.opencontainers.image.licenses="Apache-2.0"
+# Reuse the builder toolchain image's CA bundle instead of installing it at
+# build time, so the runtime stage never depends on a mutable package index.
+COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/ca-certificates.crt
 COPY --from=build /out/gpu-reconcile-scheduler /usr/local/bin/gpu-reconcile-scheduler
 USER 65532:65532
+ENTRYPOINT ["/usr/local/bin/gpu-reconcile-scheduler"]

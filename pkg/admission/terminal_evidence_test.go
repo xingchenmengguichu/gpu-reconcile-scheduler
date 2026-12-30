@@ -75,7 +75,14 @@ func TestTerminalEvidenceRequiredRejectsActiveCompletionWithoutEvidence(t *testi
 	}
 	assertRejected("/complete", "complete-missing", nil, http.StatusConflict, ErrorCodeTerminalEvidenceRequired)
 	assertRejected("/complete", "complete-partial", &lease.TerminalEvidence{PodGone: true, ObservedAtMillis: now}, http.StatusConflict, ErrorCodeTerminalEvidenceRequired)
-	assertRejected("/complete", "complete-future", &lease.TerminalEvidence{PodGone: true, DeviceReleased: true, ObservedAtMillis: now + 1}, http.StatusBadRequest, ErrorCodeInvalidTerminalEvidence)
+	assertRejected("/complete", "complete-v1", &lease.TerminalEvidence{PodGone: true, DeviceReleased: true, ObservedAtMillis: now}, http.StatusConflict, ErrorCodeTerminalEvidenceRequired)
+	assertRejected("/complete", "complete-partial-v2", &lease.TerminalEvidence{
+		PodGone: true, DeviceReleased: true, ObservedAtMillis: now, PodGoneAtMillis: now - 100,
+	}, http.StatusConflict, ErrorCodeTerminalEvidenceRequired)
+	assertRejected("/complete", "complete-future", &lease.TerminalEvidence{
+		PodGone: true, DeviceReleased: true, ObservedAtMillis: now + 1,
+		PodGoneAtMillis: now + 1, DeviceReleasedAtMillis: now + 1,
+	}, http.StatusBadRequest, ErrorCodeInvalidTerminalEvidence)
 
 	snap, err := store.Snapshot()
 	if err != nil {
@@ -93,7 +100,10 @@ func TestTerminalEvidenceRequiredRejectsActiveCompletionWithoutEvidence(t *testi
 		t.Fatalf("heartbeat with evidence code = %d, body = %s", rec.Code, rec.Body.String())
 	}
 
-	evidence := lease.TerminalEvidence{PodGone: true, DeviceReleased: true, ObservedAtMillis: now}
+	evidence := lease.TerminalEvidence{
+		PodGone: true, DeviceReleased: true,
+		ObservedAtMillis: now, PodGoneAtMillis: now, DeviceReleasedAtMillis: now,
+	}
 	rec = doJSON(t, handler.Mux(), http.MethodPost, "/complete", LeaseIDRequest{
 		LeaseID: admitted.Lease.ID, RequestID: "complete-ok", TerminalEvidence: &evidence,
 	}, "")
@@ -130,7 +140,10 @@ func TestTerminalEvidenceRequiredAbortRejectsWithoutEvidence(t *testing.T) {
 	if rec.Code != http.StatusConflict {
 		t.Fatalf("abort without evidence code = %d, body = %s", rec.Code, rec.Body.String())
 	}
-	evidence := lease.TerminalEvidence{PodGone: true, DeviceReleased: true, ObservedAtMillis: now}
+	evidence := lease.TerminalEvidence{
+		PodGone: true, DeviceReleased: true,
+		ObservedAtMillis: now, PodGoneAtMillis: now, DeviceReleasedAtMillis: now,
+	}
 	rec = doJSON(t, handler.Mux(), http.MethodPost, "/abort", LeaseIDRequest{
 		LeaseID: admitted.Lease.ID, RequestID: "abort-ok", TerminalEvidence: &evidence,
 	}, "")

@@ -1,0 +1,74 @@
+# Second kube-scheduler instance. Pods opt into schedulerName
+# gpu-reconcile-scheduler; the control-plane scheduler is untouched. The
+# kubeconfig secret is created by run.sh from the service account token.
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: active-loop-scheduler
+  namespace: NAMESPACE_PLACEHOLDER
+  labels:
+    app: active-loop-scheduler
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      app: active-loop-scheduler
+  template:
+    metadata:
+      labels:
+        app: active-loop-scheduler
+    spec:
+      serviceAccountName: active-loop-scheduler
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      tolerations:
+        - key: node-role.kubernetes.io/control-plane
+          operator: Exists
+          effect: NoSchedule
+      containers:
+        - name: scheduler
+          image: SCHEDULER_IMAGE_PLACEHOLDER
+          command:
+            - kube-scheduler
+          args:
+            - --config=/etc/scheduler/config.yaml
+            - --authentication-kubeconfig=/etc/scheduler/kubeconfig
+            - --authorization-kubeconfig=/etc/scheduler/kubeconfig
+            # The control-plane scheduler owns the kube-scheduler lease.
+            - --leader-elect=false
+            - --v=5
+          resources:
+            requests:
+              cpu: 50m
+              memory: 64Mi
+            limits:
+              cpu: 500m
+              memory: 256Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop:
+                - ALL
+          volumeMounts:
+            - name: config
+              mountPath: /etc/scheduler/config.yaml
+              subPath: config.yaml
+              readOnly: true
+            - name: kubeconfig
+              mountPath: /etc/scheduler/kubeconfig
+              subPath: kubeconfig
+              readOnly: true
+      volumes:
+        - name: config
+          configMap:
+            name: active-loop-scheduler-config
+        - name: kubeconfig
+          secret:
+            secretName: active-loop-scheduler-kubeconfig

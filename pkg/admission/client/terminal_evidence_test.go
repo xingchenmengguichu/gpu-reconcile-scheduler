@@ -45,7 +45,10 @@ func TestClientTerminalEvidenceMethodsSendEvidence(t *testing.T) {
 	if _, err := c.CompleteWithRequestID(context.Background(), admitted.Lease.ID, "complete-no-evidence"); err == nil {
 		t.Fatal("CompleteWithRequestID succeeded without evidence under strict admission")
 	}
-	evidence := lease.TerminalEvidence{PodGone: true, DeviceReleased: true, ObservedAtMillis: now}
+	evidence := lease.TerminalEvidence{
+		PodGone: true, DeviceReleased: true,
+		ObservedAtMillis: now, PodGoneAtMillis: now, DeviceReleasedAtMillis: now,
+	}
 	completed, err := c.CompleteLeaseWithEvidence(context.Background(), admitted.Lease.ID, "complete-with-evidence", evidence)
 	if err != nil {
 		t.Fatal(err)

@@ -65,9 +65,9 @@ func TestClientLiveLeasesDecodeFilterAndConversion(t *testing.T) {
 		first.Slices != 1 || first.MemoryMiB != 1024 {
 		t.Fatalf("active converted lease = %+v", first)
 	}
-	if first.PodID != "" || first.Tenant != "" || first.Caller != "" || first.RequestID != "" ||
+	if first.PodID != "pod-live-active" || first.Tenant != "" || first.Caller != "" || first.RequestID != "" ||
 		first.EndMillis != 0 || first.LastActiveMillis != 0 || first.Sensitive {
-		t.Fatalf("active lease carried omitted fields: %+v", first)
+		t.Fatalf("active lease fields = %+v", first)
 	}
 	if leases[1].Placement != (model.Placement{Node: "node-b", CardID: "card-b"}) ||
 		leases[1].State != model.LeasePending || leases[1].Slices != 2 {
@@ -87,6 +87,31 @@ func TestClientLiveLeasesDecodeFilterAndConversion(t *testing.T) {
 	}
 	if empty == nil || len(empty) != 0 {
 		t.Fatalf("LiveLeases missing node = %#v, want non-nil empty", empty)
+	}
+}
+
+func TestClientLiveLeasesDecodesPodUID(t *testing.T) {
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/live-leases" {
+			t.Errorf("path = %q, want /live-leases", r.URL.Path)
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"leases":[{"id":"l-b","pod_id":"pod-b","node":"node-b","card_id":"card-b","pod_uid":"pod-uid-b","pod_bound_millis":100,"claim_uid":"claim-uid-b","state":"active","start_millis":100,"activation_millis":100,"slices":1,"memory_mib":1024},{"id":"l-a","pod_id":"pod-a","node":"node-a","card_id":"card-a","state":"pending","start_millis":50,"slices":2,"memory_mib":2048}]}`)
+	}))
+	t.Cleanup(server.Close)
+	c, err := New(server.URL, "token")
+	if err != nil {
+		t.Fatal(err)
+	}
+	leases, err := c.LiveLeases(context.Background(), "")
+	if err != nil {
+		t.Fatalf("LiveLeases: %v", err)
+	}
+	if len(leases) != 2 ||
+		leases[0].PodID != "pod-b" || leases[0].PodUID != "pod-uid-b" ||
+		leases[0].PodBoundMillis != 100 || leases[0].ClaimUID != "claim-uid-b" ||
+		leases[1].PodID != "pod-a" || leases[1].PodUID != "" {
+		t.Fatalf("leases = %+v, want live identity fields preserved", leases)
 	}
 }
 
@@ -134,6 +159,12 @@ func TestClientLiveLeasesRejectsInvalidResponsesAndOversize(t *testing.T) {
 		"duplicate id":              `{"leases":[{"id":"l","node":"n","card_id":"c","state":"pending","start_millis":1,"slices":1,"memory_mib":1},{"id":"l","node":"n","card_id":"c","state":"active","start_millis":2,"slices":1,"memory_mib":1}]}`,
 		"invalid json in leases":    `{"leases":[{"id":1}]}`,
 		"non-object leases value":   `{"leases":{}}`,
+		"invalid pod uid":           `{"leases":[{"id":"l","node":"n","card_id":"c","pod_uid":"bad uid","state":"pending","start_millis":1,"slices":1,"memory_mib":1}]}`,
+		"invalid pod id":            `{"leases":[{"id":"l","pod_id":"bad id","node":"n","card_id":"c","state":"pending","start_millis":1,"slices":1,"memory_mib":1}]}`,
+		"invalid claim uid":         `{"leases":[{"id":"l","node":"n","card_id":"c","claim_uid":"bad uid","state":"pending","start_millis":1,"slices":1,"memory_mib":1}]}`,
+		"negative pod bound time":   `{"leases":[{"id":"l","node":"n","card_id":"c","pod_uid":"u","pod_bound_millis":-1,"state":"pending","start_millis":1,"slices":1,"memory_mib":1}]}`,
+		"pod bound without pod uid": `{"leases":[{"id":"l","node":"n","card_id":"c","pod_bound_millis":2,"state":"pending","start_millis":1,"slices":1,"memory_mib":1}]}`,
+		"pod bound before start":    `{"leases":[{"id":"l","node":"n","card_id":"c","pod_uid":"u","pod_bound_millis":1,"state":"pending","start_millis":2,"slices":1,"memory_mib":1}]}`,
 		"unknown nested extra data": `{"leases":[{"id":"l","node":"n","card_id":"c","state":"pending","start_millis":1,"slices":1,"memory_mib":1,"extra":true}]}`,
 	} {
 		t.Run(name, func(t *testing.T) {

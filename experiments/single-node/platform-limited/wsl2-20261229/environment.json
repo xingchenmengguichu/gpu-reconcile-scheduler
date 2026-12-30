@@ -1,0 +1,57 @@
+{
+  "captured_at_utc": "2026-12-29T08:56:39Z",
+  "claim_grade": false,
+  "evidence_scope": "platform-limited-wsl2",
+  "git_commit": "faff02c8cd8305f417fda7af3151fe27425d49f1",
+  "go_version": "unavailable",
+  "gpu_baseline": {
+    "available": true,
+    "format": "csv,noheader,nounits",
+    "query": "index,name,memory.total,memory.used,memory.free,driver_version",
+    "rows": [
+      "0, NVIDIA GeForce RTX 4060 Laptop GPU, 8188, 1854, 6104, 566.24"
+    ]
+  },
+  "host": {
+    "machine": "x86_64",
+    "release": "6.6.87.2-microsoft-standard-WSL2",
+    "system": "Linux",
+    "uname": "Linux 6.6.87.2-microsoft-standard-WSL2 x86_64"
+  },
+  "platform_class": "wsl2",
+  "provenance": {
+    "git_commit": "faff02c8cd8305f417fda7af3151fe27425d49f1",
+    "scripts": {
+      "experiments/k3s-gpu-smoke/run.sh": "2fb4280b95b34c57036a471c369aff0cdd6cf199af9093554262aeb7980372c6",
+      "experiments/single-node/env/preflight.sh": "a17ba87e868016b8ae8f99c83faf0b166d01ea3bf7ead6a17ed8058edb7f077c",
+      "experiments/single-node/env/run_wsl_platform_limited.sh": "edec7edaf4bd6784bc593de8d9dc72ab2d8eaa046651396c617150237578ba63",
+      "experiments/single-node/harness.py": "f2a68c87a15bc496d227ea40465a55c4cc753cbdbae16369fa9677fe7582ddc9",
+      "experiments/single-node/single_node.py": "3aad79e0c2353d9d180acde265248892552aa9725f66c888501227bf4c1b723e"
+    },
+    "tracked_tree": "clean"
+  },
+  "python_version": "3.14.4",
+  "schema": "wsl2-platform-limited-environment/v1",
+  "scripts": {
+    "harness.py": {
+      "path": "experiments/single-node/harness.py",
+      "sha256": "f2a68c87a15bc496d227ea40465a55c4cc753cbdbae16369fa9677fe7582ddc9"
+    },
+    "k3s_gpu_smoke.sh": {
+      "path": "experiments/k3s-gpu-smoke/run.sh",
+      "sha256": "2fb4280b95b34c57036a471c369aff0cdd6cf199af9093554262aeb7980372c6"
+    },
+    "preflight.sh": {
+      "path": "experiments/single-node/env/preflight.sh",
+      "sha256": "a17ba87e868016b8ae8f99c83faf0b166d01ea3bf7ead6a17ed8058edb7f077c"
+    },
+    "run_wsl_platform_limited.sh": {
+      "path": "experiments/single-node/env/run_wsl_platform_limited.sh",
+      "sha256": "edec7edaf4bd6784bc593de8d9dc72ab2d8eaa046651396c617150237578ba63"
+    },
+    "single_node.py": {
+      "path": "experiments/single-node/single_node.py",
+      "sha256": "3aad79e0c2353d9d180acde265248892552aa9725f66c888501227bf4c1b723e"
+    }
+  }
+}

@@ -5,7 +5,6 @@ on:
 
 permissions:
   contents: read
-  pull-requests: write
 
 concurrency:
   group: dependency-review-${{ github.ref }}
@@ -16,12 +15,25 @@ jobs:
     name: dependency review
     runs-on: ubuntu-latest
     timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Review dependency changes
-        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v4
+        uses: actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec # v5.0.1
         with:
           fail-on-severity: high
+          fail-on-scopes: runtime, development
+          # Allowlist reflects licenses present in the repository dependency
+          # graph (Go modules and the hash-pinned Python CI requirements).
+          # Strong copyleft licenses such as GPL and AGPL are not allowed.
+          allow-licenses: Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, MIT, MPL-2.0
+          # Warn only. Upstream action Scorecard scores are external and cannot
+          # be changed by this repository.
+          warn-on-openssf-scorecard-level: 5
           comment-summary-in-pr: always

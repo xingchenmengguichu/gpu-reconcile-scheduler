@@ -1,7 +1,11 @@
+{{- if not .Values.activeLoop.enabled }}
 {{- $lc := .Values.leaseController | default dict }}
 {{- if $lc.enabled }}
-{{- if or (not $lc.image.repository) (not $lc.image.tag) }}
-{{- fail "leaseController.image.repository and tag are required when leaseController.enabled is true" }}
+{{- $lcRepository := trim (toString ($lc.image.repository | default "")) }}
+{{- $lcTag := trim (toString ($lc.image.tag | default "")) }}
+{{- $lcDigest := trim (toString ($lc.image.digest | default "")) }}
+{{- if or (eq $lcRepository "") (and (eq $lcTag "") (eq $lcDigest "") (not (contains "@" $lcRepository))) }}
+{{- fail "leaseController.image.repository and either tag or digest are required when leaseController.enabled is true" }}
 {{- end }}
 {{- $admissionURL := $lc.admissionURL }}
 {{- if not $admissionURL }}
@@ -10,13 +14,32 @@
 {{- end }}
 {{- $admissionURL = printf "http://%s:8080" (include "gpu-reconcile-scheduler.fullname" .) }}
 {{- end }}
-{{- $deviceReleaseObserver := $lc.deviceReleaseObserver | default "pod-only" }}
-{{- if and $lc.requireTerminalEvidence (ne $deviceReleaseObserver "pod-only") }}
-{{- fail "leaseController.deviceReleaseObserver currently supports only pod-only" }}
+{{- $role := $lc.role | default "owner" }}
+{{- if and (ne $role "owner") (ne $role "observer") }}
+{{- fail "leaseController.role must be owner or observer" }}
 {{- end }}
-{{- $image := printf "%s/%s:%s" .Values.registry $lc.image.repository $lc.image.tag }}
+{{- $requireEvidence := $lc.requireTerminalEvidence | default false }}
+{{- $leaseReadURL := $lc.leaseReadURL | default $admissionURL }}
+{{- $leaseReadTokenEnv := $lc.leaseReadTokenEnv | default "ADMISSION_READ_TOKEN" }}
+{{- if eq $role "observer" }}
+{{- $requireEvidence = true }}
+{{- if not $lc.deviceReleaseSnapshot }}
+{{- fail "leaseController.role=observer requires leaseController.deviceReleaseSnapshot" }}
+{{- end }}
+{{- if not $lc.leaseReadExistingSecret }}
+{{- fail "leaseController.role=observer requires leaseController.leaseReadExistingSecret" }}
+{{- end }}
+{{- end }}
+{{- $image := include "gpu-reconcile-scheduler.imageReference" (dict "registry" .Values.registry "repository" $lcRepository "tag" $lcTag "digest" $lcDigest "prefixRegistry" true) }}
 {{- $lcName := printf "%s-lease" (include "gpu-reconcile-scheduler.fullname" .) }}
-{{- $tokenEnv := $lc.admissionTokenEnv | default "ADMISSION_TOKEN" }}
+{{- $tokenEnv := $lc.admissionTokenEnv }}
+{{- if not $tokenEnv }}
+{{- if eq $role "observer" }}
+{{- $tokenEnv = "ADMISSION_OBSERVER_TOKEN" }}
+{{- else }}
+{{- $tokenEnv = "ADMISSION_TOKEN" }}
+{{- end }}
+{{- end }}
 apiVersion: v1
 kind: ServiceAccount
 metadata:
@@ -87,6 +110,7 @@ spec:
           image: {{ $image }}
           imagePullPolicy: {{ $lc.image.pullPolicy }}
           args:
+            - -role={{ $role }}
             - -admission-url={{ $admissionURL }}
             - -admission-token-env={{ $tokenEnv }}
             {{- if $lc.namespace }}
@@ -95,20 +119,44 @@ spec:
             - -interval={{ $lc.interval }}
             - -resync={{ $lc.resync }}
             - -metrics-addr=0.0.0.0:{{ $lc.metricsPort }}
-            {{- if $lc.requireTerminalEvidence }}
+            {{- if $requireEvidence }}
             - -require-terminal-evidence=true
-            - -device-release-observer={{ $deviceReleaseObserver }}
+            {{- end }}
+            {{- if eq $role "observer" }}
+            - -device-release-snapshot={{ $lc.deviceReleaseSnapshot }}
+            - -device-release-max-age={{ $lc.deviceReleaseMaxAge | default "30s" }}
+            - -evidence-max-age={{ $lc.evidenceMaxAge | default .Values.admission.evidenceMaxAge | default "30s" }}
+            - -device-release-baseline-used-mib={{ $lc.deviceReleaseBaselineUsedMiB | default 0 }}
+            - -device-release-baseline-used-slices={{ $lc.deviceReleaseBaselineUsedSlices | default 0 }}
+            - -lease-read-url={{ $leaseReadURL }}
+            - -lease-read-token-env={{ $leaseReadTokenEnv }}
+            {{- if $lc.leaseReadCA }}
+            - -lease-read-ca={{ $lc.leaseReadCA }}
+            {{- end }}
             {{- end }}
             {{- range ($lc.extraArgs | default list) }}
             - {{ . | quote }}
             {{- end }}
-          {{- if $lc.admissionExistingSecret }}
+          {{- if or $lc.admissionExistingSecret $lc.leaseReadExistingSecret }}
           env:
+            {{- if $lc.admissionExistingSecret }}
             - name: {{ $tokenEnv }}
               valueFrom:
                 secretKeyRef:
                   name: {{ $lc.admissionExistingSecret }}
                   key: {{ $lc.admissionTokenKey | default "token" }}
+            {{- end }}
+            {{- if and (eq $role "observer") $lc.leaseReadExistingSecret }}
+            - name: {{ $leaseReadTokenEnv }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $lc.leaseReadExistingSecret }}
+                  key: {{ $lc.leaseReadTokenKey | default "read-token" }}
+            {{- end }}
+          {{- end }}
+          {{- with $lc.extraVolumeMounts }}
+          volumeMounts:
+            {{- toYaml . | nindent 12 }}
           {{- end }}
           ports:
             - name: metrics
@@ -132,6 +180,10 @@ spec:
               type: RuntimeDefault
           resources:
             {{- toYaml $lc.resources | nindent 12 }}
+      {{- with $lc.extraVolumes }}
+      volumes:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
 ---
 apiVersion: v1
 kind: Service
@@ -150,4 +202,5 @@ spec:
       port: {{ $lc.metricsPort }}
       targetPort: metrics
       protocol: TCP
+{{- end }}
 {{- end }}

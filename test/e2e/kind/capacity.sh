@@ -205,7 +205,8 @@ push_snapshot() {
   local now free body code
   now="$(now_ms)"
   # The extender rejects a snapshot stamped ahead of its own clock. Keep the
-  # client stamp one second behind; -max-age=0 still accepts the older sample.
+  # client stamp one second behind; the deployment's long positive max-age
+  # still accepts the older sample.
   # Also keep samples strictly increasing: rapid consecutive pushes can land in
   # the same millisecond, and the admin endpoint rejects a non-newer sample.
   now=$((now - 1000))

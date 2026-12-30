@@ -103,12 +103,21 @@ func (h *Handler) adminConfig(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if h.requireFreshness {
-			enabled := h.store.Snapshot().ReconcileEnabled
+			current := h.store.Snapshot()
+			enabled := current.ReconcileEnabled
 			if patch.ReconcileEnabled != nil {
 				enabled = *patch.ReconcileEnabled
 			}
 			if !enabled {
 				http.Error(w, "strict freshness requires reconcile enabled; refusing to disable the gate", http.StatusBadRequest)
+				return
+			}
+			maxAgeMillis := current.MaxAgeMillis
+			if patch.MaxAgeMillis != nil {
+				maxAgeMillis = *patch.MaxAgeMillis
+			}
+			if maxAgeMillis <= 0 && !h.allowNoMaxAge {
+				http.Error(w, "strict freshness requires max age > 0; refusing to disable freshness", http.StatusBadRequest)
 				return
 			}
 		}

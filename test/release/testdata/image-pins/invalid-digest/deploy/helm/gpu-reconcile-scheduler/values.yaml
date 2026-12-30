@@ -1,0 +1,4 @@
+collector:
+  image:
+    repository: ghcr.io/example/collector
+    digest: sha256:short

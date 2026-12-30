@@ -115,6 +115,20 @@ set. The kind fixtures use `kindest/node:v1.35.8` and kube-scheduler v1.35.8,
 matching the adapter's Kubernetes 1.35 line; the compiled adapter is covered in
 CI, while real kube-scheduler cluster conformance remains open.
 
+## Closed-loop boundary
+
+The adapter's Reserve, PreBind, and Bind sequence is the optional
+scheduler-integrated handoff: Reserve creates a pending lease through the
+configured lease authority, PreBind activates it, and Bind invokes the injected
+callback after activation. The standard HTTP extender applies the measured gate
+only and never creates a lease; lease ownership belongs to the admission
+service or to the adapter's configured remote or direct authority. This module
+is a framework plugin library, not a shipped custom scheduler binary, and this
+handoff is not part of the default single-node deployment path. The code-level
+composition test covering Filter, Reserve, PreBind, Bind, observer-only
+completion evidence, returned capacity, and stale-telemetry rejection is
+`TestActiveRemoteAdapterClosedLoopLifecycle` in `active_loop_test.go`.
+
 ## Local Eviction smoke harness
 
 ```bash
@@ -144,7 +158,21 @@ The adapter supports three mutually exclusive lease ownership modes:
 
 Direct mode requires a `CardSource` and a stable logical `Caller`; `Direct` and
 `Admission` are mutually exclusive, and `NewWithConfig` fails closed if
-`Direct` is set. The plugin module defines its own `LeadershipBackend`
+`Direct` is set.
+
+`NewActiveWithConfig` and `NewActiveWithDirectConfig` are the strict
+constructors for the active contract. They reject a non-positive max age,
+disabled freshness, a missing or untrusted card source, and mixed
+`Admission`+`Direct` authority; they force freshness and fresh activation, use
+the active lease manager or strict-evidence direct store, revalidate the
+trusted card source at PreBind (local, direct, and remote adapter side), and
+require an active lease before local Bind calls `BindFunc`. Local in-memory
+mode remains in-process only and loses its leases on restart; the durable
+single-node deployment uses the HTTP extender and one admission authority
+(`serve`), not this Go adapter. The plugin module is an optional integration
+outside the single-node active evidence boundary and required active CI; the
+historical CI job runs its tests, including the `k8s`-tagged strict-constructor
+tests. The plugin module defines its own `LeadershipBackend`
 interface (`lease.SnapshotBackend` plus `Done() <-chan struct{}`) so it does not
 import an etcd client. Reserve submits through `Store.ReserveWithOptions` with
 a commit-time `Check` callback that recomputes effective card capacity from the
@@ -245,17 +273,119 @@ attach a device; device identity remains the DRA driver's path, as described in
 `plugins/kube-scheduler/cmd/lease-controller` reconciles observed Pod state with
 admission leases for the remote-adapter and DRA-driver paths. It uses a
 client-go Pod informer (or `-once` direct list), a pure `pkg/leaseagent` state
-machine, and the admission client. A Running pod heartbeats its lease cadence;
-Succeeded completes an active lease (or aborts a pending one), Failed/deleting
-aborts, and a missing pod UID is aborted only after `-missing-grace`. Legacy
-leases without `pod_uid` are left alone rather than guessed from pod names.
-Actions use deterministic request IDs and exponential retry backoff; the
-controller holds `-admission-token-env` (default `ADMISSION_TOKEN`) and optional
-`-admission-ca` without logging credentials. `-kubeconfig` must be explicit;
-when empty it uses in-cluster config and never reads an implicit home
-kubeconfig. `-metrics-addr` exposes action/error counters. This is a local
-controller/test path, not a real-cluster conformance claim.
+machine, and the admission client. It has two separately configured roles that
+use different credentials:
+
+- `-role=owner` (default) reads status, heartbeats Running leases, and cleans
+  up legacy pending leases. With `-require-terminal-evidence=true` it defers
+  active and bound-pending terminal transitions to the observer instead of
+  sending evidence with the owner token; legacy `-require-terminal-evidence=false`
+  behavior is unchanged.
+- `-role=observer` uses the `evidence_observer` credential (default token env
+  `ADMISSION_OBSERVER_TOKEN`) only for `/complete` and `/abort`, and never calls
+  status, heartbeat, reserve, bind, or activate. It hydrates active and
+  bound-pending leases from `GET /live-leases` with a separate read-only
+  admission client (`-lease-read-url`, default token env
+  `ADMISSION_READ_TOKEN`, optional `-lease-read-ca`), keyed by lease ID, so a
+  restarted observer still sees leases after Pod deletion. Pod lease
+  annotations are consistency assertions: a missing annotation does not hide a
+  lease, and a conflicting annotation blocks evidence. The observer records
+  Pod-gone time per lease, loads the telemetry snapshot from
+  `-device-release-snapshot` once per reconcile pass, and submits `/complete`
+  or `/abort` with complete identity-bound evidence only when a fresh
+  device-release sample is observed at or after Pod-gone. Single-namespace
+  watches ignore leases whose identity cannot be proven to be in that
+  namespace. Missing, stale, mismatched, or incomplete observations leave the
+  active lease and its capacity committed; repeated completions replay or are
+  rejected without returning capacity twice. Pod-only evidence is never
+  synthesized. The admission service enforces the corresponding evidence age
+  bound with `-evidence-max-age`.
+
+A Running pod heartbeats its lease cadence; Succeeded completes an active lease
+(or aborts a pending one), Failed/deleting aborts, and a missing pod UID is
+aborted only after `-missing-grace`. Legacy leases without `pod_uid` are left
+alone rather than guessed from pod names. Actions use deterministic request
+IDs and exponential retry backoff. `-admission-token-env` selects the token
+environment per role and `-admission-ca` is optional; credentials are never
+logged. `-kubeconfig` must be explicit; when empty it uses in-cluster config
+and never reads an implicit home kubeconfig. `-metrics-addr` exposes
+action/error counters. In observer mode, a candidate Pod absence from the
+informer snapshot is confirmed with a direct Kubernetes API GET of the
+`namespace/name` identity from the live lease (or the previously observed pod
+identity). The returned Pod UID is compared with the lease-bound UID: a cache
+miss with the same UID keeps the Pod present, a recreated same-name Pod with a
+different UID confirms the original UID is gone, and an API error, identity
+mismatch, or conflicting lease annotation blocks release evidence. This is a
+local controller/test path, not a real-cluster conformance claim.
 
 The adapter conversion now copies the Kubernetes Pod UID into `model.Pod` and
 remote lease requests include optional `pod_uid`, `duration_millis`, `device_id`,
 and `partition_id` fields. Legacy callers that omit them remain compatible.
+
+## Lease gate controller
+
+`plugins/kube-scheduler/cmd/lease-gate-controller` enrols single-node GPU Pods
+in the active closed-loop path. It watches Pods through a shared informer (or a
+direct list with `-once`) and only processes non-DRA Pods that both request
+`nvidia.com/gpu` or `nvidia.com/gpumem` (or raise them through the
+`gpu-reconcile/*` annotations) and carry the scheduling gate
+`gpu-reconcile/lease-bound`.
+
+Required controller flags are `-admission-url` and `-card`; `-node` is optional
+and auto-discovers the unique cluster node, failing closed when the node cannot
+be determined. `-admission-token-env` names the environment variable holding
+the owner bearer token (default `ADMISSION_TOKEN`), `-namespace` narrows the
+Pod watch, and `-interval`, `-resync`, `-retry-base`, and `-retry-max` bound
+reconcile timing and retry backoff. `-kubeconfig` must be explicit; an empty
+value uses in-cluster configuration.
+
+For each eligible Pod the controller creates or replays one admission lease
+with a deterministic create request key, binds the real Pod UID, activates the
+lease, writes `gpu-reconcile/lease-id`, `gpu-reconcile/lease-card-id`, and
+`gpu-reconcile/lease-node`, and removes only the `gpu-reconcile/lease-bound`
+gate. Annotation and gate-removal patches are JSON Patch documents with atomic
+`test` operations on `metadata.uid` and `metadata.resourceVersion`; a changed
+Pod or stale annotation keeps the gate and retries with bounded backoff. Before
+bind, activation, and gate removal the controller verifies that the live lease
+matches the Pod identity and request: Pod ID and UID, node, card, slices,
+memory, and state. Delete, terminal, and missing-UID Pods never create a new
+lease. The opt-in `-unscheduled-timeout` deletes an unscheduled Pod that still
+holds a verified active or bound-pending lease (pending with the Pod UID and
+identity bound), using UID and resourceVersion delete preconditions and
+leaving the lease for the normal observer evidence path. A scheduled Pod,
+terminal Pod, unbound pending lease, or conflicting lease identity is not
+deleted. Each deletion increments
+`lease_gate_controller_unscheduled_timeout_total{lease_state}` and logs the
+`unscheduled_timeout` reason; zero disables the timeout and remains the
+default. The controller owns no lease ledger and submits no terminal evidence.
+
+The same binary can serve an optional mutating admission webhook for Pod
+CREATE when `-webhook-listen`, `-webhook-cert`, and `-webhook-key` are set. It
+decodes AdmissionReview and Pod objects strictly, rejecting duplicate keys and
+unknown fields. With `-webhook-scheduler-name` unset (the gate-only path) it
+adds `gpu-reconcile/lease-bound` only to GPU Pods that do not already carry
+the gate; CPU Pods, DRA Pods, non-create requests, and non-Pod resources pass
+through unchanged. With `-webhook-scheduler-name` set, matching GPU Pods get
+the gate and `schedulerName` set to the configured closed-loop scheduler;
+empty and `default-scheduler` values are treated as the default and rewritten.
+A GPU Pod that explicitly requests another scheduler is denied unless
+`-webhook-enforce-scheduler=false` or its labels match the explicitly
+configured `-webhook-exemption-label key=value`; exempt Pods pass through
+unchanged without enrollment. CPU and DRA Pods still pass through unchanged.
+The webhook-only mode omits `-admission-url`.
+
+`-metrics-addr` exposes `/metrics`, `/healthz`, and `/readyz` in
+controller-only, webhook-only, and combined modes. The registry reports
+`lease_gate_controller_ready`, `lease_gate_controller_reconcile_total{outcome}`,
+`lease_gate_controller_webhook_requests_total{outcome}` (when webhook metrics
+are enabled), and `lease_gate_controller_unscheduled_timeout_total{lease_state}`.
+The controller is a single replica and single writer without leader election
+or high availability; metrics and probes describe one process. Strict GPU
+preemption is rejected fail-closed by the lease-aware extender with
+`lease_preempt_unsupported` and counted by
+`extender_preemption_rejections_total{method,reason}`.
+
+The command is tested with `go test -race ./cmd/lease-gate-controller` in this
+module using a fake Kubernetes client, an `httptest` active admission handler,
+and admission-review fixtures. This is local controller/webhook evidence, not
+real-cluster conformance.

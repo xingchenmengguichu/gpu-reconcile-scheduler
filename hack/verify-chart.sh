@@ -12,8 +12,8 @@ export MSYS_NO_PATHCONV=1
 export MSYS2_ARG_CONV_EXCL='*'
 
 if ! command -v helm >/dev/null 2>&1; then
-  echo "chart: helm is unavailable; render checks skipped"
-  exit 0
+  echo "chart: helm is required but unavailable" >&2
+  exit 1
 fi
 
 chart="deploy/helm/gpu-reconcile-scheduler"
@@ -22,7 +22,7 @@ fail() {
   exit 1
 }
 render() {
-  helm template gpu-reconcile-scheduler "$chart" "$@"
+  helm template gpu-reconcile-scheduler "$chart" --kube-version 1.35.0 "$@"
 }
 check_security_context() {
   local py=python
@@ -39,7 +39,7 @@ default="$(render)"
 if grep -qE -- '(-margin-mib=|(^|[[:space:]])-max-age=)' <<<"$default"; then
   fail "default render must not hardcode margin or max-age flags"
 fi
-if grep -qE -- '(-reconcile-enabled=|-require-telemetry=|-interference-weight=|-gap-weight=|-packing-weight=|-form-policy=|-ownership-file=|-admin-auth-config=|-runtime-config-file=|-admin-client-ca=|-client-ca=|-declared-max-age-millis=|-require-freshness=|-allow-no-max-age=|-require-fresh-activation=|-require-activation-window=|-require-terminal-evidence=|-require-slice-accounting=)' <<<"$default"; then
+if grep -qE -- '(-reconcile-enabled=|-require-telemetry=|-interference-weight=|-gap-weight=|-packing-weight=|-form-policy=|-ownership-file=|-admin-auth-config=|-runtime-config-file=|-admin-client-ca=|-client-ca=|-declared-max-age-millis=|-require-freshness=|-allow-no-max-age=|-require-fresh-activation=|-require-activation-window=|-require-terminal-evidence=|-evidence-max-age=|-require-slice-accounting=)' <<<"$default"; then
   fail "default render must not hardcode extender override flags"
 fi
 if grep -q 'name: runtime-config' <<<"$default"; then
@@ -52,6 +52,11 @@ grep -q 'type: Recreate' <<<"$default" || fail "extender Deployment must use Rec
 if grep -q -- '-rate-limit-' <<<"$default"; then
   fail "default render must omit -rate-limit flags"
 fi
+for forbidden in 'kind: MutatingWebhookConfiguration' 'lease-gate-controller' 'app.kubernetes.io/component: observer' 'activeLoop'; do
+  if grep -Fq "$forbidden" <<<"$default"; then
+    fail "default render must not include activeLoop resource $forbidden"
+  fi
+done
 
 ownership="$(render --set ownership.file=/etc/gpu/ownership.json)"
 grep -q -- '-ownership-file=/etc/gpu/ownership.json' <<<"$ownership" || fail "extender ownership file flag missing"
@@ -134,7 +139,15 @@ if render --set admission.enabled=true --set admission.telemetry.snapshotPath=/e
 fi
 
 tmp="$(mktemp -d ./.chart-fixture.XXXXXX)"
-trap 'rm -rf "$tmp"' EXIT
+fake_api_pid=""
+cleanup() {
+  if [[ -n "$fake_api_pid" ]]; then
+    kill "$fake_api_pid" 2>/dev/null || true
+    wait "$fake_api_pid" 2>/dev/null || true
+  fi
+  rm -rf "$tmp"
+}
+trap cleanup EXIT
 cat >"$tmp/extra.yaml" <<'EOF'
 extraArgs:
   - -margin-mib=256
@@ -909,8 +922,23 @@ admission_terminal="$(render \
   --set auth.existingSecret=ci-admission-token \
   --set admission.requireTerminalEvidence=true)"
 grep -Fq -- '-require-terminal-evidence=true' <<<"$admission_terminal" || fail "admission require-terminal-evidence flag missing"
+grep -Fq -- '-evidence-max-age=30s' <<<"$admission_terminal" || fail "admission evidence-max-age default missing"
+admission_evidence="$(render \
+  --set admission.enabled=true \
+  --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json \
+  --set auth.existingSecret=ci-admission-token \
+  --set admission.evidenceMaxAge=45s)"
+grep -Fq -- '-evidence-max-age=45s' <<<"$admission_evidence" || fail "admission evidence-max-age override missing"
+if render \
+  --set admission.enabled=true \
+  --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json \
+  --set auth.existingSecret=ci-admission-token \
+  --set admission.evidenceMaxAge=0s >/dev/null 2>&1; then
+  fail "admission.evidenceMaxAge must reject zero"
+fi
 etcd_admission_terminal="$(render "${etcd_req[@]}" --set 'admission.etcd.endpoints[0]=https://etcd:2379' --set admission.requireTerminalEvidence=true)"
 grep -Fq -- '-require-terminal-evidence=true' <<<"$etcd_admission_terminal" || fail "admission etcd require-terminal-evidence flag missing"
+grep -Fq -- '-evidence-max-age=30s' <<<"$etcd_admission_terminal" || fail "admission etcd evidence-max-age flag missing"
 if render \
   --set admission.enabled=true \
   --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json \
@@ -939,14 +967,83 @@ lease_controller="$(render \
   --set leaseController.requireTerminalEvidence=true)"
 for expected in \
   'app.kubernetes.io/component: lease-controller' \
+  '-role=owner' \
   '-require-terminal-evidence=true' \
-  '-device-release-observer=pod-only' \
   '-metrics-addr=0.0.0.0:9093' \
   'kind: ClusterRoleBinding' \
   'readOnlyRootFilesystem: true' \
   'name: ADMISSION_TOKEN'; do
   grep -Fq -- "$expected" <<<"$lease_controller" || fail "lease-controller fixture missing $expected"
 done
+lease_observer="$(render \
+  --set admission.enabled=true \
+  --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json \
+  --set auth.existingSecret=ci-admission-token \
+  --set leaseController.enabled=true \
+  --set leaseController.role=observer \
+  --set leaseController.image.repository=registry.example/lease-controller \
+  --set leaseController.image.tag=ci \
+  --set leaseController.admissionExistingSecret=ci-observer-token \
+  --set leaseController.leaseReadExistingSecret=ci-read-token \
+  --set leaseController.deviceReleaseSnapshot=/var/lib/gpu-reconcile/telemetry/telemetry.json \
+  --set leaseController.requireTerminalEvidence=true)"
+for expected in \
+  '-role=observer' \
+  '-require-terminal-evidence=true' \
+  '-device-release-snapshot=/var/lib/gpu-reconcile/telemetry/telemetry.json' \
+  '-lease-read-url=http://gpu-reconcile-scheduler:8080' \
+  '-lease-read-token-env=ADMISSION_READ_TOKEN' \
+  'name: ADMISSION_OBSERVER_TOKEN' \
+  'name: ADMISSION_READ_TOKEN' \
+  'key: read-token'; do
+  grep -Fq -- "$expected" <<<"$lease_observer" || fail "lease-observer fixture missing $expected"
+done
+lease_observer_custom="$(render \
+  --set admission.enabled=true \
+  --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json \
+  --set auth.existingSecret=ci-admission-token \
+  --set leaseController.enabled=true \
+  --set leaseController.role=observer \
+  --set leaseController.image.repository=registry.example/lease-controller \
+  --set leaseController.image.tag=ci \
+  --set leaseController.admissionExistingSecret=ci-observer-token \
+  --set leaseController.leaseReadExistingSecret=ci-read-token \
+  --set leaseController.leaseReadURL=http://reader.example:8080 \
+  --set leaseController.leaseReadTokenEnv=CUSTOM_READ_TOKEN \
+  --set leaseController.leaseReadTokenKey=reader-key \
+  --set leaseController.leaseReadCA=/etc/gpu-reconcile/read-ca.pem \
+  --set leaseController.deviceReleaseSnapshot=/var/lib/gpu-reconcile/telemetry/telemetry.json \
+  --set leaseController.requireTerminalEvidence=true)"
+for expected in \
+  '-lease-read-url=http://reader.example:8080' \
+  '-lease-read-token-env=CUSTOM_READ_TOKEN' \
+  '-lease-read-ca=/etc/gpu-reconcile/read-ca.pem' \
+  'name: CUSTOM_READ_TOKEN' \
+  'key: reader-key'; do
+  grep -Fq -- "$expected" <<<"$lease_observer_custom" || fail "lease-observer custom fixture missing $expected"
+done
+if render \
+  --set admission.enabled=true \
+  --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json \
+  --set auth.existingSecret=ci-admission-token \
+  --set leaseController.enabled=true \
+  --set leaseController.role=observer \
+  --set leaseController.image.repository=registry.example/lease-controller \
+  --set leaseController.image.tag=ci \
+  --set leaseController.admissionExistingSecret=ci-observer-token \
+  --set leaseController.deviceReleaseSnapshot=/var/lib/gpu-reconcile/telemetry/telemetry.json >/dev/null 2>&1; then
+  fail "lease-controller observer role must require leaseReadExistingSecret"
+fi
+if render \
+  --set admission.enabled=true \
+  --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json \
+  --set auth.existingSecret=ci-admission-token \
+  --set leaseController.enabled=true \
+  --set leaseController.role=observer \
+  --set leaseController.image.repository=registry.example/lease-controller \
+  --set leaseController.image.tag=ci >/dev/null 2>&1; then
+  fail "lease-controller observer role must require deviceReleaseSnapshot"
+fi
 if render --set leaseController.enabled=true --set leaseController.image.repository=registry.example/lease-controller --set leaseController.image.tag=ci >/dev/null 2>&1; then
   fail "lease-controller must require admission or an explicit admissionURL"
 fi
@@ -974,6 +1071,241 @@ done
 if render --set placementController.enabled=true --set placementController.image.repository=registry.example/placement-controller --set placementController.image.tag=ci >/dev/null 2>&1; then
   fail "placement-controller must require request/snapshot/device-map inputs"
 fi
+# Active-loop profile: all five components, digest-pinned images, named
+# callers, persistent journal, webhook TLS/CA/namespace selector, strict
+# lease-aware flags, shared atomic telemetry volume, and fail-closed validation.
+active_digest="sha256:$(printf 'a%.0s' {1..64})"
+active_loop_req=(
+  --set activeLoop.enabled=true
+  --set activeLoop.node=node-a
+  --set activeLoop.card=gpu-0
+  --set activeLoop.credentials.existingSecret=ci-active-credentials
+  --set activeLoop.leaseGateController.webhook.tls.existingSecret=ci-webhook-tls
+  --set activeLoop.leaseGateController.webhook.caBundle=Y2ktY2EtYnVuZGxl
+  --set image.digest="$active_digest"
+  --set leaseController.image.repository=registry.example/lease-controller
+  --set leaseController.image.digest="$active_digest"
+  --set leaseGateController.image.repository=registry.example/lease-gate-controller
+  --set leaseGateController.image.digest="$active_digest"
+  --set collector.image.repository=registry.example/collector
+  --set collector.image.digest="$active_digest"
+)
+active_loop="$(render "${active_loop_req[@]}")"
+active_loop_exempt="$(render "${active_loop_req[@]}" \
+  --set 'activeLoop.leaseGateController.webhook.exemptNamespaces={kube-system, monitoring-system}')"
+active_loop_exempt_duplicate="$(render "${active_loop_req[@]}" \
+  --set 'activeLoop.leaseGateController.webhook.exemptNamespaces={kube-system, kube-system, monitoring-system}')"
+active_loop_observer_override="$(render "${active_loop_req[@]}" \
+  --set activeLoop.observer.deviceReleaseSource=allocator)"
+if grep -q -- '-webhook-exempt-namespaces=' <<<"$active_loop"; then
+  fail "default activeLoop render must omit -webhook-exempt-namespaces"
+fi
+grep -Fq -- '-webhook-exempt-namespaces=kube-system,monitoring-system' <<<"$active_loop_exempt" || fail "activeLoop exemptNamespaces flag missing or not normalized"
+if grep -Fq -- '-webhook-exempt-namespaces=kube-system, monitoring-system' <<<"$active_loop_exempt"; then
+  fail "activeLoop exemptNamespaces flag must be comma-separated without spaces"
+fi
+grep -Fq -- '-webhook-exempt-namespaces=kube-system,monitoring-system' <<<"$active_loop_exempt_duplicate" || fail "activeLoop duplicate exempt namespaces must collapse like runtime validation"
+grep -Fq -- '-device-release-source=static-capacity' <<<"$active_loop" || fail "activeLoop observer default device release source missing"
+grep -Fq -- '-device-release-source=allocator' <<<"$active_loop_observer_override" || fail "activeLoop observer deviceReleaseSource override not rendered"
+grep -Fq -- '-declared-source "static-capacity"' <<<"$active_loop_observer_override" || fail "observer source override must not change collector declared source"
+for expected in \
+  'kind: MutatingWebhookConfiguration' \
+  'kind: PersistentVolumeClaim' \
+  'kind: DaemonSet' \
+  'name: gpu-reconcile-scheduler-admission' \
+  'name: gpu-reconcile-scheduler-lease-gate-controller' \
+  'name: gpu-reconcile-scheduler-observer' \
+  'name: gpu-reconcile-scheduler-collector' \
+  'helm.sh/resource-policy: keep' \
+  'ghcr.io/xingchenmengguichu/gpu-reconcile-scheduler@sha256:' \
+  'registry.example/lease-controller@sha256:' \
+  'registry.example/lease-gate-controller@sha256:' \
+  'registry.example/collector@sha256:' \
+  '-addr=:8080' \
+  '-journal=/var/lib/gpu-reconcile/journal/leases.json' \
+  '-telemetry-snapshot=/var/lib/gpu-reconcile/telemetry/snapshot.json' \
+  '-margin-mib=0' \
+  '-max-age=30s' \
+  '-declared-max-age-millis=30000' \
+  '-require-freshness=true' \
+  '-require-fresh-activation=true' \
+  '-require-terminal-evidence=true' \
+  '-evidence-max-age=30s' \
+  '-max-live-leases-per-card=1' \
+  '-auth-config=/etc/gpu-reconcile/auth/callers.json' \
+  '-audit-log=/var/lib/gpu-reconcile/journal/events.jsonl' \
+  '-lease-admission-url=http://gpu-reconcile-scheduler-admission:8080' \
+  '-lease-token-env=ADMISSION_LEASE_TOKEN' \
+  '-require-lease' \
+  '-require-telemetry=true' \
+  '-admission-token-env=ADMISSION_TOKEN' \
+  '-node=node-a' \
+  '-card=gpu-0' \
+  '-namespace=default' \
+  '-webhook-scheduler-name=gpu-reconcile-scheduler' \
+  '-webhook-enforce-scheduler=true' \
+  '-unscheduled-timeout=5m' \
+  '-webhook-listen=:9443' \
+  '-webhook-cert=/etc/webhook-tls/tls.crt' \
+  '-webhook-key=/etc/webhook-tls/tls.key' \
+  '-role=observer' \
+  '-admission-token-env=ADMISSION_OBSERVER_TOKEN' \
+  '-lease-read-url=http://gpu-reconcile-scheduler-admission:8080' \
+  '-lease-read-token-env=ADMISSION_READ_TOKEN' \
+  '-device-release-snapshot=/var/lib/gpu-reconcile/telemetry/snapshot.json' \
+  '-device-release-source=static-capacity' \
+  '-device-release-max-age=30s' \
+  '-device-release-baseline-used-mib=0' \
+  '-device-release-baseline-used-slices=0' \
+  '-metrics-addr=0.0.0.0:9093' \
+  'nvidia-smi --query-gpu=index,memory.total,memory.used,memory.free,uuid,pci.bus_id' \
+  '-declared-source "static-capacity"' \
+  '-output "/var/lib/gpu-reconcile/telemetry/snapshot.json"' \
+  'caBundle: Y2ktY2EtYnVuZGxl' \
+  'failurePolicy: Fail' \
+  'sideEffects: None' \
+  'reinvocationPolicy: Never' \
+  'admissionReviewVersions: ["v1"]' \
+  'namespaceSelector:' \
+  'kubernetes.io/metadata.name: "default"' \
+  'key: owner-token' \
+  'key: observer-token' \
+  'key: reader-token' \
+  'secretName: ci-webhook-tls' \
+  'readOnly: true' \
+  'verbs: ["get", "list", "watch", "patch", "delete"]' \
+  'maxUnavailable: 0' \
+  'type: Recreate' \
+  'path: /readyz' \
+  'path: /healthz'; do
+  grep -Fq -- "$expected" <<<"$active_loop" || fail "activeLoop fixture missing $expected"
+done
+if grep -Fq 'ADMISSION_AUTH_TOKEN' <<<"$active_loop"; then
+  fail "activeLoop admission must not render the legacy shared token environment"
+fi
+if grep -Fq 'kind: Secret' <<<"$active_loop"; then
+  fail "activeLoop must reference existing Secrets and never render plaintext Secret objects"
+fi
+if grep -Fq -- '-push-url' <<<"$active_loop"; then
+  fail "activeLoop collector must write the shared snapshot volume, not push to admin"
+fi
+telemetry_mounts="$(grep -Fc 'path: /var/lib/gpu-reconcile/telemetry' <<<"$active_loop" || true)"
+if [[ "$telemetry_mounts" -lt 4 ]]; then
+  fail "activeLoop shared telemetry hostPath must be mounted by admission, extender, observer, and collector"
+fi
+
+active_loop_custom="$(render "${active_loop_req[@]}" \
+  --namespace active-loop-ns \
+  --set activeLoop.admission.persistence.existingClaim=ci-journal \
+  --set activeLoop.telemetry.existingClaim=ci-telemetry \
+  --set activeLoop.telemetry.hostPath= \
+  --set 'activeLoop.leaseGateController.webhook.exemptionLabel=gpu-reconcile.io/exempt=true')"
+for expected in \
+  'claimName: ci-journal' \
+  'claimName: ci-telemetry' \
+  '-webhook-exemption-label=gpu-reconcile.io/exempt=true' \
+  'namespace: active-loop-ns' \
+  'kubernetes.io/metadata.name: "active-loop-ns"'; do
+  grep -Fq -- "$expected" <<<"$active_loop_custom" || fail "activeLoop custom fixture missing $expected"
+done
+if grep -Fq 'kind: PersistentVolumeClaim' <<<"$active_loop_custom"; then
+  fail "activeLoop existing claims must not render a PVC"
+fi
+if grep -Fq 'hostPath:' <<<"$active_loop_custom"; then
+  fail "activeLoop existing telemetry claim must not render hostPath"
+fi
+
+cat >"$tmp/active-loop-webhook.yaml" <<'EOF'
+activeLoop:
+  leaseGateController:
+    webhook:
+      namespaceSelector:
+        matchLabels:
+          gpu-reconcile/enroll: enabled
+      objectSelector:
+        matchLabels:
+          gpu-reconcile/webhook-inject: "true"
+EOF
+active_loop_selectors="$(render "${active_loop_req[@]}" -f "$tmp/active-loop-webhook.yaml")"
+for expected in \
+  'gpu-reconcile/enroll: enabled' \
+  'gpu-reconcile/webhook-inject: "true"'; do
+  grep -Fq -- "$expected" <<<"$active_loop_selectors" || fail "activeLoop webhook selector fixture missing $expected"
+done
+
+active_loop_dcgm="$(render "${active_loop_req[@]}" \
+  --set activeLoop.collector.source=dcgm \
+  --set activeLoop.collector.dcgmURL=http://dcgm.example:9400/metrics \
+  --set activeLoop.collector.dcgmTokenExistingSecret=ci-dcgm \
+  --set activeLoop.collector.dcgmCA=/etc/gpu/dcgm-ca.pem)"
+for expected in \
+  '-dcgm-url "http://dcgm.example:9400/metrics"' \
+  '-dcgm-token-env DCGM_HTTP_TOKEN' \
+  '-dcgm-ca "/etc/gpu/dcgm-ca.pem"' \
+  'name: ci-dcgm' \
+  'key: token'; do
+  grep -Fq -- "$expected" <<<"$active_loop_dcgm" || fail "activeLoop dcgm fixture missing $expected"
+done
+
+active_loop_allocator="$(render "${active_loop_req[@]}" \
+  --set activeLoop.telemetry.declaredSource=allocator \
+  --set activeLoop.collector.declaredFile=/etc/gpu/declared.json)"
+for expected in \
+  '-declared-source "allocator"' \
+  '-declared-file "/etc/gpu/declared.json"' \
+  '-device-release-source=allocator'; do
+  grep -Fq -- "$expected" <<<"$active_loop_allocator" || fail "activeLoop allocator fixture missing $expected"
+done
+
+expect_active_loop_failure() {
+  local description="$1" needle="$2"
+  shift 2
+  local output
+  if output="$(render "${active_loop_req[@]}" "$@" 2>&1 >/dev/null)"; then
+    fail "activeLoop must fail: $description"
+  fi
+  grep -Fq -- "$needle" <<<"$output" || fail "activeLoop failure for $description did not mention $needle"
+}
+expect_active_loop_failure "missing credentials secret" "activeLoop.credentials.existingSecret" --set activeLoop.credentials.existingSecret=
+expect_active_loop_failure "legacy shared-token auth" "shared-token" --set auth.existingSecret=ci-token
+expect_active_loop_failure "missing persistent storage" "persistent storage" --set activeLoop.admission.persistence.size= --set activeLoop.admission.persistence.existingClaim=
+expect_active_loop_failure "missing webhook TLS secret" "webhook.tls.existingSecret" --set activeLoop.leaseGateController.webhook.tls.existingSecret=
+expect_active_loop_failure "missing webhook CA bundle" "caBundle" --set activeLoop.leaseGateController.webhook.caBundle=
+expect_active_loop_failure "missing node" "activeLoop.node" --set activeLoop.node=
+expect_active_loop_failure "missing card" "activeLoop.card" --set activeLoop.card=
+expect_active_loop_failure "missing telemetry input" "telemetry input" --set activeLoop.telemetry.hostPath= --set activeLoop.telemetry.existingClaim=
+expect_active_loop_failure "tag-only image" "digest-pinned" --set collector.image.digest= --set collector.image.tag=v1
+expect_active_loop_failure "zero unscheduled timeout" "unscheduledTimeout" --set activeLoop.leaseGateController.unscheduledTimeout=0s
+expect_active_loop_failure "zero max live leases" "maxLiveLeasesPerCard=1" --set activeLoop.admission.maxLiveLeasesPerCard=0
+expect_active_loop_failure "shared observer and reader key" "distinct" --set activeLoop.credentials.observerTokenKey=reader-token
+expect_active_loop_failure "dcgm without URL" "dcgmURL" --set activeLoop.collector.source=dcgm
+expect_active_loop_failure "allocator without declared file" "declaredFile" --set activeLoop.telemetry.declaredSource=allocator
+expect_active_loop_failure "invalid declared source" "declaredSource" --set activeLoop.telemetry.declaredSource=bogus
+expect_active_loop_failure "missing device release source" "deviceReleaseSource" --set activeLoop.telemetry.declaredSource= --set activeLoop.observer.deviceReleaseSource=
+expect_active_loop_failure "invalid device release source" "deviceReleaseSource" --set activeLoop.observer.deviceReleaseSource=bogus
+expect_active_loop_failure "non-list exempt namespaces" "exemptNamespaces" --set activeLoop.leaseGateController.webhook.exemptNamespaces=kube-system
+expect_active_loop_failure "invalid exempt namespace name" "exemptNamespaces" --set 'activeLoop.leaseGateController.webhook.exemptNamespaces[0]=Bad_NS'
+cat >"$tmp/invalid-exempt.yaml" <<'EOF'
+activeLoop:
+  leaseGateController:
+    webhook:
+      exemptNamespaces:
+        - "kube-system,monitoring"
+EOF
+expect_active_loop_failure "comma in exempt namespace" "exemptNamespaces" -f "$tmp/invalid-exempt.yaml"
+cat >"$tmp/empty-exempt.yaml" <<'EOF'
+activeLoop:
+  leaseGateController:
+    webhook:
+      exemptNamespaces:
+        - ""
+EOF
+expect_active_loop_failure "empty exempt namespace" "exemptNamespaces" -f "$tmp/empty-exempt.yaml"
+expect_active_loop_failure "invalid webhook exemption label" "exemptionLabel" --set activeLoop.leaseGateController.webhook.exemptionLabel=missing-value
+expect_active_loop_failure "non-fail webhook failurePolicy" "failurePolicy" --set activeLoop.leaseGateController.webhook.failurePolicy=Ignore
+expect_active_loop_failure "enforceSchedulerName disabled" "enforceSchedulerName" --set activeLoop.leaseGateController.webhook.enforceSchedulerName=false
+expect_active_loop_failure "legacy admission mode enabled" "replaces admission.enabled" --set admission.enabled=true
+expect_active_loop_failure "unauthenticated admission" "allowUnauthenticated" --set admission.allowUnauthenticated=true
 printf '%s\n' "$default" >"$tmp/default.yaml"
 printf '%s\n' "$admission" >"$tmp/admission.yaml"
 printf '%s\n' "$etcd" >"$tmp/etcd.yaml"
@@ -981,6 +1313,428 @@ printf '%s\n' "$collector_clean" >"$tmp/collector.yaml"
 printf '%s\n' "$rc" >"$tmp/reservation-controller.yaml"
 printf '%s\n' "$lease_controller" >"$tmp/lease-controller.yaml"
 printf '%s\n' "$placement_controller" >"$tmp/placement-controller.yaml"
-check_security_context "$tmp/default.yaml" "$tmp/admission.yaml" "$tmp/etcd.yaml" "$tmp/collector.yaml" "$tmp/reservation-controller.yaml" "$tmp/lease-controller.yaml" "$tmp/placement-controller.yaml"
+printf '%s\n' "$active_loop" >"$tmp/active-loop.yaml"
+printf '%s\n' "$active_loop_exempt" >"$tmp/active-loop-exempt.yaml"
+printf '%s\n' "$active_loop_observer_override" >"$tmp/active-loop-observer-override.yaml"
+printf '%s\n' "$active_loop_allocator" >"$tmp/active-loop-allocator.yaml"
+printf '%s\n' "$active_loop_custom" >"$tmp/active-loop-custom.yaml"
+printf '%s\n' "$active_loop_selectors" >"$tmp/active-loop-selectors.yaml"
+printf '%s\n' "$active_loop_dcgm" >"$tmp/active-loop-dcgm.yaml"
+check_security_context "$tmp/default.yaml" "$tmp/admission.yaml" "$tmp/etcd.yaml" "$tmp/collector.yaml" "$tmp/reservation-controller.yaml" "$tmp/lease-controller.yaml" "$tmp/placement-controller.yaml" "$tmp/active-loop.yaml" "$tmp/active-loop-dcgm.yaml"
+
+check_active_loop_render() {
+  python - "$@" <<'PY' || fail "activeLoop rendered YAML assertions failed"
+import re
+import sys
+
+import yaml
+
+
+def load(path):
+    with open(path, encoding="utf-8") as handle:
+        return [doc for doc in yaml.safe_load_all(handle) if doc]
+
+
+def by_component(docs, kind, component):
+    matches = [
+        doc
+        for doc in docs
+        if doc.get("kind") == kind
+        and (doc.get("metadata", {}).get("labels", {}) or {}).get(
+            "app.kubernetes.io/component"
+        )
+        == component
+    ]
+    assert len(matches) == 1, f"expected one {kind} for {component}, got {len(matches)}"
+    return matches[0]
+
+
+def pod_spec(workload):
+    return workload["spec"]["template"]["spec"]
+
+
+def container_of(workload):
+    containers = pod_spec(workload)["containers"]
+    assert len(containers) == 1, f"expected one container, got {len(containers)}"
+    return containers[0]
+
+
+def flag_values(workload):
+    result = {}
+    for arg in container_of(workload).get("args") or []:
+        assert arg.startswith("-"), f"unexpected container arg {arg!r}"
+        if "=" in arg:
+            name, value = arg.split("=", 1)
+        else:
+            name, value = arg, "true"
+        assert name not in result, f"duplicate flag {name}"
+        result[name] = value
+    return result
+
+
+def assert_digest(image):
+    assert re.search(r"@sha256:[0-9a-f]{64}$", image), f"image is not digest-pinned: {image}"
+
+
+def assert_pod_security(workload, component):
+    pod = pod_spec(workload)
+    security = pod["securityContext"]
+    assert security["runAsNonRoot"] is True, component
+    assert security["runAsUser"] == 65532, component
+    assert security["runAsGroup"] == 65532, component
+    assert security["fsGroup"] == 65532, component
+    assert security["seccompProfile"]["type"] == "RuntimeDefault", component
+    container_security = container_of(workload)["securityContext"]
+    assert container_security["readOnlyRootFilesystem"] is True, component
+    assert container_security["allowPrivilegeEscalation"] is False, component
+    assert "ALL" in container_security["capabilities"]["drop"], component
+
+
+def assert_probes(workload, component, readiness_path, liveness_path, port_name):
+    container = container_of(workload)
+    readiness = container.get("readinessProbe", {}).get("httpGet", {})
+    liveness = container.get("livenessProbe", {}).get("httpGet", {})
+    assert readiness.get("path") == readiness_path, f"{component} readiness probe"
+    assert readiness.get("port") == port_name, f"{component} readiness port"
+    assert liveness.get("path") == liveness_path, f"{component} liveness probe"
+    assert liveness.get("port") == port_name, f"{component} liveness port"
+
+
+def assert_pdb(docs, workload, component):
+    pdb = by_component(docs, "PodDisruptionBudget", component)
+    assert pdb["spec"]["maxUnavailable"] == 0, f"{component} PDB maxUnavailable"
+    pod_labels = workload["spec"]["template"]["metadata"]["labels"]
+    selector = pdb["spec"]["selector"]["matchLabels"]
+    assert selector, f"{component} PDB selector is empty"
+    for key, value in selector.items():
+        assert pod_labels.get(key) == value, f"{component} PDB selector mismatch for {key}"
+    assert pod_labels.get("app.kubernetes.io/component") == component
+
+
+def volumes_by_name(workload):
+    return {volume["name"]: volume for volume in pod_spec(workload).get("volumes", [])}
+
+
+def collector_script(docs):
+    for doc in docs:
+        if doc.get("kind") == "ConfigMap" and doc["metadata"]["name"].endswith("-collector"):
+            return doc["data"]["collect.sh"]
+    raise AssertionError("collector ConfigMap script missing")
+
+
+default_path, exempt_path, override_path, allocator_path, custom_path, selectors_path = sys.argv[1:7]
+default_docs = load(default_path)
+components = ["admission", "extender", "lease-gate-controller", "observer"]
+images = []
+for component in components:
+    workload = by_component(default_docs, "Deployment", component)
+    assert workload["spec"]["replicas"] == 1, component
+    assert workload["spec"]["strategy"]["type"] == "Recreate", component
+    assert_pod_security(workload, component)
+    assert_pdb(default_docs, workload, component)
+    assert_digest(container_of(workload)["image"])
+    images.append(container_of(workload)["image"])
+    assert container_of(workload).get("readinessProbe"), f"{component} readiness probe missing"
+    assert container_of(workload).get("livenessProbe"), f"{component} liveness probe missing"
+collector = by_component(default_docs, "DaemonSet", "collector")
+assert_digest(container_of(collector)["image"])
+images.append(container_of(collector)["image"])
+assert len(set(images)) == 4, f"active-loop renders must use four digest-pinned images: {images}"
+assert_pod_security(collector, "collector")
+
+admission = by_component(default_docs, "Deployment", "admission")
+extender = by_component(default_docs, "Deployment", "extender")
+gate = by_component(default_docs, "Deployment", "lease-gate-controller")
+observer = by_component(default_docs, "Deployment", "observer")
+assert_probes(admission, "admission", "/readyz", "/healthz", "http")
+assert_probes(extender, "extender", "/readyz", "/healthz", "http")
+assert_probes(observer, "observer", "/healthz", "/healthz", "metrics")
+gate_container = container_of(gate)
+assert gate_container["readinessProbe"]["tcpSocket"]["port"] == "webhook"
+assert gate_container["livenessProbe"]["tcpSocket"]["port"] == "webhook"
+
+gate_flags = flag_values(gate)
+assert "-webhook-exempt-namespaces" not in gate_flags
+assert gate_flags["-webhook-scheduler-name"] == "gpu-reconcile-scheduler"
+assert gate_flags["-webhook-enforce-scheduler"] == "true"
+assert gate_flags["-webhook-listen"] == ":9443"
+assert gate_flags["-webhook-cert"] == "/etc/webhook-tls/tls.crt"
+assert gate_flags["-webhook-key"] == "/etc/webhook-tls/tls.key"
+observer_flags = flag_values(observer)
+assert observer_flags["-role"] == "observer"
+assert observer_flags["-device-release-snapshot"] == "/var/lib/gpu-reconcile/telemetry/snapshot.json"
+assert observer_flags["-device-release-source"] == "static-capacity"
+assert observer_flags["-admission-token-env"] != observer_flags["-lease-read-token-env"]
+
+webhooks = [doc for doc in default_docs if doc.get("kind") == "MutatingWebhookConfiguration"]
+assert len(webhooks) == 1, "expected one MutatingWebhookConfiguration"
+entry = webhooks[0]["webhooks"][0]
+assert entry["failurePolicy"] == "Fail"
+assert entry["timeoutSeconds"] == 10
+assert entry["sideEffects"] == "None"
+assert entry["reinvocationPolicy"] == "Never"
+assert entry["admissionReviewVersions"] == ["v1"]
+assert entry["clientConfig"]["caBundle"] == "Y2ktY2EtYnVuZGxl"
+assert entry["clientConfig"]["service"] == {
+    "name": "gpu-reconcile-scheduler-lease-gate-controller",
+    "namespace": "default",
+    "path": "/mutate",
+    "port": 9443,
+}
+assert entry["namespaceSelector"] == {
+    "matchLabels": {"kubernetes.io/metadata.name": "default"}
+}
+assert "objectSelector" not in entry
+assert entry["rules"] == [
+    {
+        "apiGroups": [""],
+        "apiVersions": ["v1"],
+        "operations": ["CREATE"],
+        "resources": ["pods"],
+        "scope": "Namespaced",
+    }
+]
+
+pvcs = [doc for doc in default_docs if doc.get("kind") == "PersistentVolumeClaim"]
+assert len(pvcs) == 1, "expected one admission PersistentVolumeClaim"
+pvc = pvcs[0]
+assert pvc["metadata"]["name"] == "gpu-reconcile-scheduler-admission"
+assert pvc["metadata"]["annotations"]["helm.sh/resource-policy"] == "keep"
+assert (
+    volumes_by_name(admission)["admission-data"]["persistentVolumeClaim"]["claimName"]
+    == "gpu-reconcile-scheduler-admission"
+)
+assert volumes_by_name(admission)["telemetry"]["hostPath"]["path"] == "/var/lib/gpu-reconcile/telemetry"
+assert not any(doc.get("kind") == "Secret" for doc in default_docs)
+assert "dra-driver" not in yaml.safe_dump_all(default_docs)
+script = collector_script(default_docs)
+assert '-declared-source "static-capacity"' in script
+assert "nvidia-smi --query-gpu=index,memory.total,memory.used,memory.free,uuid,pci.bus_id" in script
+assert "-push-url" not in script
+
+exempt_docs = load(exempt_path)
+exempt_gate = by_component(exempt_docs, "Deployment", "lease-gate-controller")
+assert flag_values(exempt_gate)["-webhook-exempt-namespaces"] == "kube-system,monitoring-system"
+assert "-webhook-exemption-label" not in flag_values(exempt_gate)
+assert flag_values(by_component(exempt_docs, "Deployment", "observer"))["-device-release-source"] == "static-capacity"
+
+override_docs = load(override_path)
+assert flag_values(by_component(override_docs, "Deployment", "observer"))["-device-release-source"] == "allocator"
+assert '-declared-source "static-capacity"' in collector_script(override_docs)
+
+allocator_docs = load(allocator_path)
+assert flag_values(by_component(allocator_docs, "Deployment", "observer"))["-device-release-source"] == "allocator"
+assert '-declared-source "allocator"' in collector_script(allocator_docs)
+
+custom_docs = load(custom_path)
+assert not any(doc.get("kind") == "PersistentVolumeClaim" for doc in custom_docs)
+assert not any(
+    volume.get("hostPath")
+    for doc in custom_docs
+    if doc.get("kind") in ("Deployment", "DaemonSet")
+    for volume in pod_spec(doc).get("volumes", [])
+)
+custom_admission = by_component(custom_docs, "Deployment", "admission")
+assert volumes_by_name(custom_admission)["admission-data"]["persistentVolumeClaim"]["claimName"] == "ci-journal"
+assert volumes_by_name(custom_admission)["telemetry"]["persistentVolumeClaim"]["claimName"] == "ci-telemetry"
+custom_gate = by_component(custom_docs, "Deployment", "lease-gate-controller")
+assert flag_values(custom_gate)["-webhook-exemption-label"] == "gpu-reconcile.io/exempt=true"
+custom_webhook = next(doc for doc in custom_docs if doc.get("kind") == "MutatingWebhookConfiguration")
+assert custom_webhook["webhooks"][0]["clientConfig"]["service"]["namespace"] == "active-loop-ns"
+assert custom_webhook["webhooks"][0]["namespaceSelector"] == {
+    "matchLabels": {"kubernetes.io/metadata.name": "active-loop-ns"}
+}
+
+selector_docs = load(selectors_path)
+selector_webhook = next(doc for doc in selector_docs if doc.get("kind") == "MutatingWebhookConfiguration")
+selector_entry = selector_webhook["webhooks"][0]
+assert selector_entry["namespaceSelector"] == {
+    "matchLabels": {"gpu-reconcile/enroll": "enabled"}
+}
+assert selector_entry["objectSelector"] == {
+    "matchLabels": {"gpu-reconcile/webhook-inject": "true"}
+}
+
+print("activeLoop: rendered field assertions passed")
+PY
+}
+check_active_loop_render \
+  "$tmp/active-loop.yaml" \
+  "$tmp/active-loop-exempt.yaml" \
+  "$tmp/active-loop-observer-override.yaml" \
+  "$tmp/active-loop-allocator.yaml" \
+  "$tmp/active-loop-custom.yaml" \
+  "$tmp/active-loop-selectors.yaml"
+
+# Retained admission PVC reuse: exercise Helm lookup against a fake Kubernetes API.
+# Server-side dry-run renders lookup results; existingClaim is the supported path,
+# and upgrade keeps managing the claim that the release already owns.
+cat >"$tmp/fake-kube-api.py" <<'PY'
+import http.server
+import json
+import pathlib
+import sys
+
+state_path = pathlib.Path(sys.argv[1])
+port_path = pathlib.Path(sys.argv[2])
+
+
+class Handler(http.server.BaseHTTPRequestHandler):
+    def log_message(self, fmt, *args):
+        pass
+
+    def handle_any(self, method):
+        path = self.path.split("?")[0]
+
+        def send(code, payload):
+            body = json.dumps(payload).encode()
+            self.send_response(code)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        core = [
+            {"name": "configmaps", "singularName": "configmap", "namespaced": True, "kind": "ConfigMap", "verbs": ["get", "list", "create", "patch"]},
+            {"name": "persistentvolumeclaims", "singularName": "persistentvolumeclaim", "namespaced": True, "kind": "PersistentVolumeClaim", "verbs": ["get", "list", "create", "patch"]},
+            {"name": "serviceaccounts", "singularName": "serviceaccount", "namespaced": True, "kind": "ServiceAccount", "verbs": ["get", "list", "create", "patch"]},
+            {"name": "services", "singularName": "service", "namespaced": True, "kind": "Service", "verbs": ["get", "list", "create", "patch"]},
+        ]
+        apps = [
+            {"name": "deployments", "singularName": "deployment", "namespaced": True, "kind": "Deployment", "verbs": ["get", "list", "create", "patch"]},
+            {"name": "daemonsets", "singularName": "daemonset", "namespaced": True, "kind": "DaemonSet", "verbs": ["get", "list", "create", "patch"]},
+        ]
+        policy = [
+            {"name": "poddisruptionbudgets", "singularName": "poddisruptionbudget", "namespaced": True, "kind": "PodDisruptionBudget", "verbs": ["get", "list", "create", "patch"]},
+        ]
+        rbac = [
+            {"name": "roles", "singularName": "role", "namespaced": True, "kind": "Role", "verbs": ["get", "list", "create", "patch"]},
+            {"name": "rolebindings", "singularName": "rolebinding", "namespaced": True, "kind": "RoleBinding", "verbs": ["get", "list", "create", "patch"]},
+        ]
+        admissionregistration = [
+            {"name": "mutatingwebhookconfigurations", "singularName": "mutatingwebhookconfiguration", "namespaced": False, "kind": "MutatingWebhookConfiguration", "verbs": ["get", "list", "create", "patch"]},
+        ]
+        groups = [
+            {"name": "apps", "versions": [{"groupVersion": "apps/v1", "version": "v1"}], "preferredVersion": {"groupVersion": "apps/v1", "version": "v1"}},
+            {"name": "policy", "versions": [{"groupVersion": "policy/v1", "version": "v1"}], "preferredVersion": {"groupVersion": "policy/v1", "version": "v1"}},
+            {"name": "rbac.authorization.k8s.io", "versions": [{"groupVersion": "rbac.authorization.k8s.io/v1", "version": "v1"}], "preferredVersion": {"groupVersion": "rbac.authorization.k8s.io/v1", "version": "v1"}},
+            {"name": "admissionregistration.k8s.io", "versions": [{"groupVersion": "admissionregistration.k8s.io/v1", "version": "v1"}], "preferredVersion": {"groupVersion": "admissionregistration.k8s.io/v1", "version": "v1"}},
+        ]
+        if path == "/version":
+            send(200, {"major": "1", "minor": "35", "gitVersion": "v1.35.0"})
+        elif path == "/api":
+            send(200, {"kind": "APIVersions", "versions": ["v1"], "serverAddressByClientCIDRs": []})
+        elif path == "/apis":
+            send(200, {"kind": "APIGroupList", "apiVersion": "v1", "groups": groups})
+        elif path == "/api/v1":
+            send(200, {"kind": "APIResourceList", "groupVersion": "v1", "resources": core})
+        elif path == "/apis/apps/v1":
+            send(200, {"kind": "APIResourceList", "groupVersion": "apps/v1", "resources": apps})
+        elif path == "/apis/policy/v1":
+            send(200, {"kind": "APIResourceList", "groupVersion": "policy/v1", "resources": policy})
+        elif path == "/apis/rbac.authorization.k8s.io/v1":
+            send(200, {"kind": "APIResourceList", "groupVersion": "rbac.authorization.k8s.io/v1", "resources": rbac})
+        elif path == "/apis/admissionregistration.k8s.io/v1":
+            send(200, {"kind": "APIResourceList", "groupVersion": "admissionregistration.k8s.io/v1", "resources": admissionregistration})
+        elif method == "GET":
+            if "/persistentvolumeclaims/" in path and state_path.read_text().strip() == "exists":
+                name = path.rsplit("/", 1)[-1]
+                namespace = path.split("/namespaces/")[1].split("/")[0]
+                send(200, {"apiVersion": "v1", "kind": "PersistentVolumeClaim", "metadata": {"name": name, "namespace": namespace}})
+            else:
+                send(404, {"kind": "Status", "apiVersion": "v1", "status": "Failure", "reason": "NotFound", "message": "not found", "code": 404})
+        else:
+            length = int(self.headers.get("Content-Length", "0") or 0)
+            body = self.rfile.read(length) if length else b"{}"
+            try:
+                obj = json.loads(body)
+            except Exception:
+                obj = {}
+            obj.setdefault("metadata", {})["resourceVersion"] = "1"
+            send(200 if method in ("PUT", "PATCH") else 201, obj)
+
+    def do_GET(self):
+        self.handle_any("GET")
+
+    def do_POST(self):
+        self.handle_any("POST")
+
+    def do_PUT(self):
+        self.handle_any("PUT")
+
+    def do_PATCH(self):
+        self.handle_any("PATCH")
+
+    def do_DELETE(self):
+        self.handle_any("DELETE")
+
+
+server = http.server.HTTPServer(("127.0.0.1", 0), Handler)
+port_path.write_text(str(server.server_address[1]))
+server.serve_forever()
+PY
+py=python
+if ! "$py" -c 'import sys' >/dev/null 2>&1; then
+  py=python3
+fi
+printf 'exists\n' >"$tmp/pvc-state"
+"$py" "$tmp/fake-kube-api.py" "$tmp/pvc-state" "$tmp/fake-api-port" >"$tmp/fake-api.log" 2>&1 &
+fake_api_pid=$!
+for ((attempt = 0; attempt < 100; attempt += 1)); do
+  [[ -s "$tmp/fake-api-port" ]] && break
+  sleep 0.05
+done
+if [[ ! -s "$tmp/fake-api-port" ]]; then
+  cat "$tmp/fake-api.log" >&2 || true
+  fail "fake Kubernetes API did not start"
+fi
+fake_api_port="$(cat "$tmp/fake-api-port")"
+cat >"$tmp/fake-kubeconfig" <<EOF
+apiVersion: v1
+kind: Config
+clusters:
+- cluster:
+    server: http://127.0.0.1:${fake_api_port}
+  name: fake
+contexts:
+- context:
+    cluster: fake
+    user: fake
+  name: fake
+current-context: fake
+users:
+- name: fake
+  user: {}
+EOF
+render_with_fake_api() {
+  KUBECONFIG="$tmp/fake-kubeconfig" helm template gpu-reconcile-scheduler "$chart" --kube-version 1.35.0 "$@" --dry-run=server --disable-openapi-validation
+}
+if lookup_output="$(render_with_fake_api "${active_loop_req[@]}" 2>&1)"; then
+  fail "activeLoop install must fail when the retained admission PVC exists without existingClaim"
+fi
+grep -Fq 'activeLoop.admission.persistence.existingClaim' <<<"$lookup_output" || fail "retained admission PVC failure must name activeLoop.admission.persistence.existingClaim"
+grep -Fq 'gpu-reconcile-scheduler-admission' <<<"$lookup_output" || fail "retained admission PVC failure must name the retained claim"
+lookup_upgrade="$(render_with_fake_api "${active_loop_req[@]}" --is-upgrade)"
+grep -Fq 'kind: PersistentVolumeClaim' <<<"$lookup_upgrade" || fail "activeLoop upgrade must keep rendering its existing admission PVC"
+grep -Fq 'claimName: gpu-reconcile-scheduler-admission' <<<"$lookup_upgrade" || fail "activeLoop upgrade must keep mounting its existing admission PVC"
+lookup_existing="$(render_with_fake_api "${active_loop_req[@]}" --set activeLoop.admission.persistence.existingClaim=ci-journal)"
+grep -Fq 'claimName: ci-journal' <<<"$lookup_existing" || fail "activeLoop existingClaim render must mount the retained claim"
+if grep -Fq 'kind: PersistentVolumeClaim' <<<"$lookup_existing"; then
+  fail "activeLoop existingClaim render must not recreate the retained PVC"
+fi
+printf 'missing\n' >"$tmp/pvc-state"
+lookup_missing="$(render_with_fake_api "${active_loop_req[@]}")"
+grep -Fq 'kind: PersistentVolumeClaim' <<<"$lookup_missing" || fail "activeLoop fresh install must create the admission PVC when none exists"
+grep -Fq 'claimName: gpu-reconcile-scheduler-admission' <<<"$lookup_missing" || fail "activeLoop fresh install must mount the created admission PVC"
+printf 'exists\n' >"$tmp/pvc-state"
+if legacy_lookup_output="$(render_with_fake_api --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token 2>&1)"; then
+  fail "admission install must fail when the retained admission PVC exists without existingClaim"
+fi
+grep -Fq 'admission.persistence.existingClaim' <<<"$legacy_lookup_output" || fail "legacy retained admission PVC failure must name admission.persistence.existingClaim"
+lookup_legacy_existing="$(render_with_fake_api --set admission.enabled=true --set admission.telemetry.snapshotPath=/etc/gpu/snapshot.json --set auth.existingSecret=ci-admission-token --set admission.persistence.existingClaim=ci-claim)"
+grep -Fq 'claimName: ci-claim' <<<"$lookup_legacy_existing" || fail "legacy admission existingClaim render must mount the retained claim"
+if grep -Fq 'kind: PersistentVolumeClaim' <<<"$lookup_legacy_existing"; then
+  fail "legacy admission existingClaim render must not recreate the retained PVC"
+fi
 
 echo "chart: render fixtures passed"

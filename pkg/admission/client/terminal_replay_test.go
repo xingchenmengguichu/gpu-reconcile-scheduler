@@ -1,0 +1,100 @@
+package client
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"net/http"
+	"testing"
+
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/admission"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
+)
+
+func TestClientCreateTerminalReplayReturnsTypedError(t *testing.T) {
+	ctx := context.Background()
+	pod := model.Pod{ID: "default/pod-1", Slices: 1, MemoryMiB: 1024}
+	createRequest := admission.AdmitRequest{
+		Pod: protocolPod(pod), Node: "node-a", CardID: "card-a", RequestID: "req-1",
+	}
+	for _, state := range []model.LeaseState{model.LeaseReleased, model.LeaseExpired, model.LeaseFailed} {
+		view := validLeaseView(string(state))
+		c := responseServer(t, http.StatusOK, replayedLeaseJSON(t, view, true))
+		_, err := c.Reserve(ctx, createRequest)
+		var terminal *admission.TerminalLeaseError
+		if !errors.As(err, &terminal) {
+			t.Fatalf("Reserve state %s error = %v, want *admission.TerminalLeaseError", state, err)
+		}
+		if errors.Is(err, ErrInvalidResponse) {
+			t.Fatalf("Reserve state %s error also matched ErrInvalidResponse", state)
+		}
+		if terminal.Lease != view {
+			t.Fatalf("Reserve state %s terminal lease = %+v, want %+v", state, terminal.Lease, view)
+		}
+	}
+
+	view := validLeaseView(string(model.LeaseExpired))
+	c := responseServer(t, http.StatusOK, replayedLeaseJSON(t, view, true))
+	_, err := c.Admit(ctx, createRequest)
+	var terminal *admission.TerminalLeaseError
+	if !errors.As(err, &terminal) || terminal.Lease != view {
+		t.Fatalf("Admit terminal replay error = %v, want TerminalLeaseError with lease %+v", err, view)
+	}
+	c = responseServer(t, http.StatusOK, replayedLeaseJSON(t, view, true))
+	_, err = c.ReservePod(ctx, pod, "node-a", "card-a", "req-1")
+	if !errors.As(err, &terminal) || terminal.Lease != view {
+		t.Fatalf("ReservePod terminal replay error = %v, want TerminalLeaseError with lease %+v", err, view)
+	}
+}
+
+func TestClientCreateNonReplayedTerminalLeaseIsInvalidResponse(t *testing.T) {
+	ctx := context.Background()
+	pod := model.Pod{ID: "default/pod-1", Slices: 1, MemoryMiB: 1024}
+	createRequest := admission.AdmitRequest{
+		Pod: protocolPod(pod), Node: "node-a", CardID: "card-a", RequestID: "req-1",
+	}
+	for _, state := range []model.LeaseState{model.LeaseReleased, model.LeaseExpired, model.LeaseFailed} {
+		view := validLeaseView(string(state))
+		c := responseServer(t, http.StatusOK, replayedLeaseJSON(t, view, false))
+		calls := map[string]func() error{
+			"Reserve": func() error {
+				_, err := c.Reserve(ctx, createRequest)
+				return err
+			},
+			"Admit": func() error {
+				_, err := c.Admit(ctx, createRequest)
+				return err
+			},
+			"ReservePod": func() error {
+				_, err := c.ReservePod(ctx, pod, "node-a", "card-a", "req-1")
+				return err
+			},
+		}
+		for name, call := range calls {
+			err := call()
+			var terminal *admission.TerminalLeaseError
+			if !errors.Is(err, ErrInvalidResponse) || errors.As(err, &terminal) {
+				t.Fatalf("%s state %s error = %v, want ErrInvalidResponse only", name, state, err)
+			}
+		}
+	}
+
+	mismatched := validLeaseView(string(model.LeaseExpired))
+	mismatched.PodID = "default/other-pod"
+	c := responseServer(t, http.StatusOK, replayedLeaseJSON(t, mismatched, true))
+	_, err := c.Reserve(ctx, createRequest)
+	var terminal *admission.TerminalLeaseError
+	if !errors.Is(err, ErrInvalidResponse) || errors.As(err, &terminal) {
+		t.Fatalf("mismatched terminal replay error = %v, want ErrInvalidResponse only", err)
+	}
+}
+
+func replayedLeaseJSON(t *testing.T, view admission.LeaseView, replayed bool) string {
+	t.Helper()
+	response := admission.LeaseResponse{Lease: view, Replayed: replayed}
+	data, err := json.Marshal(response)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(data)
+}

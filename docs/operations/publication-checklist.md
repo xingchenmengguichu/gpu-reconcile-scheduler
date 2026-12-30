@@ -1,5 +1,14 @@
 # Publication checklist
 
+> **Historical record (2026-12-28):** the repository is already public. This
+> checklist retains the earlier publication audit and switch record as history;
+> current scope is in [Project scope](../scope.md). Current release policy
+> (ADR 0030): GitHub release packaging, signing, and publication are active
+> owner-gated engineering work; registry publication is a separate owner-gated
+> workflow. No release artifact, tag, or registry digest is claimed before the
+> owner-gated workflow runs and verifies it. Structural OpenSSF Scorecard limits
+> are recorded as limits, not gamed.
+
 Use this before changing the repository visibility to public. The audit behind
 this page covered every tracked file, the full git history, and the object
 database.
@@ -55,7 +64,12 @@ path in the tracked files or git objects.
       workflow is green for release inputs.
 - [ ] `hack/verify-ruleset.sh` reports the required `ci gate`, `dependency review`, and `codeql gate` contexts for `main` and `dev`.
 - [ ] The latest release has the checksums signature, the source SBOM, and the
-      image signature bundle attached. Releases remain paused/owner-gated.
+      image signature bundle attached. GitHub release packaging, signing, and
+      publication are active owner-gated work; registry publication is a
+      separate owner-gated workflow.
+- [ ] The release record under `docs/operations/releases/` records the tag,
+      commit, workflow run IDs, asset verification, and image digests after
+      publication; fields remain `pending actual publication` until then.
 - [ ] The release notes state the research boundary.
 
 ## Documentation
@@ -80,4 +94,4 @@ path in the tracked files or git objects.
 - 2026-12-12: secret scanning and push protection enabled; Dependabot security updates enabled.
 - 2026-12-12: v0.0.4, v0.0.5, and v0.0.6 released; the v0.0.6 assets include the multi-arch and single-platform amd64 image archives, source and per-image SBOMs, cosign bundles, and the Helm chart archive.
 - 2026-12-17: v0.0.7 released from main commit `658851c` with annotated tag `v0.0.7`; release workflow run 50057284912 builds and signs the binaries, Helm chart, multi-arch and single-platform amd64 OCI image archives, source and per-image SBOMs, release manifest, complete checksums, and sigstore bundles. No image is pushed to a registry; G-11/G-33/G-97 are closed and G-26 remains in progress.
-- Public-only workflows: CodeQL and dependency review run on public pushes and pull requests; Scorecard runs on branch-protection pushes, weekly schedule, and manual dispatch, not pull requests; the first public pull requests were green under the rulesets.
+- Public-only workflows: CodeQL and dependency review run on public pushes and pull requests; Scorecard runs on branch-protection rule changes, the weekly schedule, pushes to `main`, and manual dispatch, not pull requests; its structural limits (repository age, missing external reviewers, absent external contributors) are recorded rather than gamed; the first public pull requests were green under the rulesets.

@@ -1,3 +1,4 @@
+{{- if not .Values.activeLoop.enabled }}
 {{- $adminTelemetryDir := .Values.admin.telemetryDir | default "/var/lib/gpu-reconcile/telemetry" }}
 {{- $useAdminTelemetryDir := and .Values.admin.enabled (not .Values.telemetry.snapshotPath) (not .Values.telemetry.snapshotDir) }}
 {{- $extender := .Values.extender | default dict }}
@@ -37,11 +38,15 @@
 {{- $admissionRequireFreshActivation := .Values.admission.requireFreshActivation | default false }}
 {{- $admissionRequireActivationWindow := .Values.admission.requireActivationWindow | default false }}
 {{- $admissionRequireTerminalEvidence := .Values.admission.requireTerminalEvidence | default false }}
+{{- $admissionEvidenceMaxAge := trim (toString .Values.admission.evidenceMaxAge) }}
 {{- $leaseControllerEnabled := false }}
 {{- $leaseControllerRequireTerminalEvidence := false }}
 {{- if .Values.leaseController }}
 {{- $leaseControllerEnabled = .Values.leaseController.enabled | default false }}
 {{- $leaseControllerRequireTerminalEvidence = .Values.leaseController.requireTerminalEvidence | default false }}
+{{- if eq (.Values.leaseController.role | default "owner") "observer" }}
+{{- $leaseControllerRequireTerminalEvidence = true }}
+{{- end }}
 {{- end }}
 {{- if and $admissionRequireTerminalEvidence $leaseControllerEnabled (not $leaseControllerRequireTerminalEvidence) }}
 {{- fail "admission.requireTerminalEvidence requires leaseController.requireTerminalEvidence=true when leaseController.enabled is true" }}
@@ -50,6 +55,14 @@
 {{- $admissionMaxAgeText := trim (toString .Values.admission.maxAge) }}
 {{- if and $admissionRequireFreshness (not $admissionAllowNoMaxAge) (or (eq $admissionMaxAgeText "0") (eq $admissionMaxAgeText "0s") (eq $admissionMaxAgeText "0ms")) }}
 {{- fail "admission.requireFreshness requires positive admission.maxAge unless admission.allowNoMaxAge is true" }}
+{{- end }}
+{{- if .Values.admission.enabled }}
+{{- if eq $admissionEvidenceMaxAge "" }}
+{{- fail "admission.evidenceMaxAge is required" }}
+{{- end }}
+{{- if or (eq $admissionEvidenceMaxAge "0") (eq $admissionEvidenceMaxAge "0s") (eq $admissionEvidenceMaxAge "0ms") (hasPrefix "-" $admissionEvidenceMaxAge) }}
+{{- fail "admission.evidenceMaxAge must be positive" }}
+{{- end }}
 {{- end }}
 {{- $ownership := .Values.ownership | default dict }}
 {{- $ownershipFile := "" }}
@@ -677,6 +690,7 @@ spec:
             {{- if $admissionRequireTerminalEvidence }}
             - -require-terminal-evidence=true
             {{- end }}
+            - -evidence-max-age={{ $admissionEvidenceMaxAge }}
             {{- if $admissionRequireSliceAccounting }}
             - -require-slice-accounting=true
             {{- end }}
@@ -745,6 +759,7 @@ spec:
             {{- if $admissionRequireTerminalEvidence }}
             - -require-terminal-evidence=true
             {{- end }}
+            - -evidence-max-age={{ $admissionEvidenceMaxAge }}
             {{- if $admissionRequireSliceAccounting }}
             - -require-slice-accounting=true
             {{- end }}
@@ -1050,3 +1065,4 @@ spec:
         {{- with .Values.extraVolumes }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
+{{- end }}

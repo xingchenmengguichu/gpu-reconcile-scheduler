@@ -1,6 +1,9 @@
 # Assessment: December 2026
 
-> Status: current assessment of the active repository ｜ last updated: 2026-12-22.
+> **Historical record (2026-12-28):** current scope and status are defined by
+> [Project scope](../scope.md). This page is retained for history and is not an active claim.
+>
+> Status: current assessment of the active repository ｜ last updated: 2026-12-21.
 >
 > Scope: `gpu-reconcile-scheduler` only. The archived research repository has its own assessment; its scores and numbers are not reused here. This page is a communication device, not a certification: every score cites the strongest evidence and the largest gap, and no new measurement is introduced.
 
@@ -727,7 +730,7 @@ bash hack/verify-sensitive.sh
 bash hack/verify-links.sh
 bash hack/verify-docs.sh
 bash test/e2e/local/run.sh
-go test ./internal/cli -run TestRecoverCommandReclaimsIdleAndKeepsLive -v
+go test ./internal/cli -run TestRecoverCommandReclaimsIdlePendingAndKeepsActive -v
 go test ./pkg/lease -run 'TestStoreTakeoverFencesOldWriter|TestStoreConcurrentAdmitSerializesAcrossStores|TestStoreSaveRejectsStaleRevision|TestWriterLockBlocksAcrossProcesses|TestStoreCompleteAbortAndRevision|TestStoreReclaimPersistsExpiredLeases' -v
 go test ./pkg/admission ./internal/cli
 go test ./pkg/admission/client

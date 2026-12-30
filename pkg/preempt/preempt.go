@@ -229,7 +229,7 @@ func Plan(req Request) VictimPlan {
 				return VictimPlan{Feasible: false, Reason: ReasonStale}
 			}
 		}
-		if req.Gate.DeclaredMaxAgeMillis > 0 {
+		if req.Gate.DeclaredMaxAgeMillis > 0 && req.Card.DeclaredSource != model.DeclaredSourceStaticCapacity {
 			if req.Gate.NowMillis <= 0 ||
 				req.Card.DeclaredSampledAtMillis <= 0 ||
 				req.Card.DeclaredSampledAtMillis > req.Gate.NowMillis ||

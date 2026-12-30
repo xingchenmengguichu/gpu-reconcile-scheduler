@@ -516,7 +516,8 @@ func runControllerRestartV2Case(t *testing.T, scenario string, seed int64) contr
 			}
 			observe(admissionState.store)
 			if _, err := admissionState.client.CompleteLeaseWithEvidence(ctx, leaseID, "complete-with-evidence", lease.TerminalEvidence{
-				PodGone: true, DeviceReleased: true, ObservedAtMillis: base + 1100,
+				PodGone: true, DeviceReleased: true,
+				ObservedAtMillis: base + 1100, PodGoneAtMillis: base + 1050, DeviceReleasedAtMillis: base + 1100,
 			}); err != nil {
 				t.Fatalf("complete with evidence: %v", err)
 			}

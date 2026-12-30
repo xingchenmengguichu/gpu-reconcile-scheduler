@@ -1,0 +1,128 @@
+# Packaged active-loop values for the single-node kind e2e (ADR 0029).
+#
+# run.sh substitutes the run namespace, single node, card identity, built
+# image digests, webhook CA bundle, shared telemetry hostPath, and persistent
+# journal claim before `helm upgrade --install` of the packaged chart. Secrets
+# are referenced by name and never rendered from plaintext values here.
+
+registry: ghcr.io
+
+image:
+  repository: xingchenmengguichu/gpu-reconcile-scheduler
+  tag: ""
+  digest: EXTENDER_DIGEST_PLACEHOLDER
+  pullPolicy: IfNotPresent
+
+leaseController:
+  image:
+    repository: xingchenmengguichu/gpu-reconcile-scheduler
+    tag: ""
+    digest: LEASE_CONTROLLER_DIGEST_PLACEHOLDER
+    pullPolicy: IfNotPresent
+
+leaseGateController:
+  image:
+    repository: xingchenmengguichu/gpu-reconcile-scheduler
+    tag: ""
+    digest: LEASE_GATE_CONTROLLER_DIGEST_PLACEHOLDER
+    pullPolicy: IfNotPresent
+
+collector:
+  image:
+    repository: ghcr.io/xingchenmengguichu/gpu-reconcile-scheduler
+    tag: ""
+    digest: COLLECTOR_DIGEST_PLACEHOLDER
+    pullPolicy: IfNotPresent
+
+activeLoop:
+  enabled: true
+  namespace: NAMESPACE_PLACEHOLDER
+  node: NODE_NAME_PLACEHOLDER
+  card: CARD_ID_PLACEHOLDER
+  schedulerName: gpu-reconcile-scheduler
+
+  credentials:
+    existingSecret: active-loop-credentials
+    callersKey: callers.json
+    ownerTokenKey: owner-token
+    observerTokenKey: observer-token
+    readerTokenKey: reader-token
+    callersMountPath: /etc/gpu-reconcile/auth
+
+  telemetry:
+    hostPath: TELEMETRY_HOST_PATH_PLACEHOLDER
+    existingClaim: ""
+    mountPath: /var/lib/gpu-reconcile/telemetry
+    snapshotFile: snapshot.json
+    declaredSource: static-capacity
+    maxAge: 30m
+    declaredMaxAgeMillis: 1800000
+    evidenceMaxAge: 10m
+
+  admission:
+    marginMiB: 0
+    formPolicy: strict
+    requireSliceAccounting: false
+    maxLiveLeasesPerCard: 1
+    idleAfter: 5m
+    retention: 24h
+    interval: 1s
+    operationTimeout: 5s
+    persistence:
+      existingClaim: active-loop-journal
+      mountPath: /var/lib/gpu-reconcile/journal
+      journalPath: /var/lib/gpu-reconcile/journal/leases.json
+      auditLog: /var/lib/gpu-reconcile/journal/events.jsonl
+      auditMaxBytes: 104857600
+      auditBackups: 5
+      auditCompress: false
+      size: 1Gi
+      storageClassName: ""
+      keepOnUninstall: true
+
+  extender:
+    marginMiB: 0
+    maxAge: 30m
+    declaredMaxAgeMillis: 1800000
+    formPolicy: strict
+    requireSliceAccounting: false
+
+  leaseGateController:
+    unscheduledTimeout: 30s
+    interval: 1s
+    resync: 10s
+    retryBase: 250ms
+    retryMax: 2s
+    webhook:
+      port: 9443
+      path: /mutate
+      failurePolicy: Fail
+      timeoutSeconds: 10
+      caBundle: WEBHOOK_CA_BUNDLE_PLACEHOLDER
+      tls:
+        existingSecret: active-loop-webhook-tls
+        certKey: tls.crt
+        keyKey: tls.key
+        mountPath: /etc/webhook-tls
+      namespaceSelector:
+        matchLabels:
+          gpu-reconcile.io/active-loop: "true"
+      objectSelector:
+        matchLabels:
+          gpu-reconcile/webhook-inject: "true"
+      enforceSchedulerName: true
+
+  observer:
+    deviceReleaseSnapshot: /var/lib/gpu-reconcile/telemetry/release-snapshot.json
+    deviceReleaseMaxAge: 30m
+    deviceReleaseBaselineUsedMiB: 0
+    deviceReleaseBaselineUsedSlices: 0
+    interval: 1s
+    resync: 10s
+    missingGrace: 5s
+
+  collector:
+    source: nvidia-smi
+    interval: 1s
+    form: timeslice
+    sliceCount: 8

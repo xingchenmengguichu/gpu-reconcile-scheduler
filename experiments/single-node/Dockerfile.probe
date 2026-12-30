@@ -1,0 +1,15 @@
+# syntax=docker/dockerfile:1.7.1@sha256:a57df69d0ea827fb7266491f2813635de6f17269be881f696fbfdf2d83dda33e
+# Minimal CUDA allocation probe image for the single-node Pod experiments.
+# The build stage uses the same pinned Go toolchain image as Dockerfile.extender
+# because it provides gcc for the C probe; the runtime stage uses the CUDA base
+# image pinned by the k3s GPU smoke.
+FROM golang:1.27-bookworm@sha256:d4287285014a0f2664e06158c254c19ac707abbdc2120e66cf6a5b6b6d29ed8f AS build
+
+COPY experiments/single-node/cuda_probe.c /src/cuda_probe.c
+RUN mkdir -p /out && gcc -O2 -Wall -Wextra -o /out/cuda-probe /src/cuda_probe.c -ldl
+
+FROM nvcr.io/nvidia/cuda@sha256:80d4d9ac041242f6ae5d05f9be262b3374e0e0b8bb5a49c6c3e94e192cde4a44
+
+COPY --from=build /out/cuda-probe /usr/local/bin/cuda-probe
+USER 65532:65532
+ENTRYPOINT ["/usr/local/bin/cuda-probe"]

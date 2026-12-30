@@ -1,8 +1,11 @@
 SHELL := /bin/bash
 VERSION := $(shell cat VERSION)
 GO ?= go
+PYTHON ?= $(shell if python3 -c 'import sys' >/dev/null 2>&1; then echo python3; else echo python; fi)
 
-.PHONY: all build test race lint fmt fmt-check vet verify verify-all verify-assets verify-plugins evidence-repro shell-check demo smoke-local docs docs-check images helm observability clean version version-check
+.PHONY: all build test race lint fmt fmt-check vet verify verify-active verify-historical verify-all verify-assets verify-plugins evidence-repro shell-check fuzz-smoke demo smoke-local test-single-node load-active load-active-soak docs docs-check images helm observability clean version version-check
+
+ACTIVE_LOAD_OUT ?= artifacts/active-load
 
 all: verify
 
@@ -27,21 +30,39 @@ vet:
 lint:
 	golangci-lint run ./...
 
-verify: fmt-check vet test version-check shell-check
-	@$(MAKE) verify-assets
-	bash hack/verify-evidence-repro.sh
-	bash hack/verify-layout.sh
+# Active verification: the measured gate, evidence-gated lease path, active
+# entry points, loopback smoke, single-node protocol tests and environment
+# runner self-tests, and lightweight repository guards. Historical experiments
+# and provenance locks are in verify-historical.
+verify: verify-active
+
+verify-active: shell-check
+	bash hack/verify-active.sh
+	$(MAKE) load-active
+	bash hack/demo.sh
 	bash hack/verify-naming.sh
-	bash hack/verify-action-pins.sh --self-test
-	bash hack/verify-action-pins.sh
 	bash hack/verify-sensitive.sh
 	bash hack/verify-links.sh
-	bash hack/verify-docs.sh
-	bash hack/verify-ruleset.sh
-	bash hack/verify-image-pins.sh
-	bash hack/demo.sh
+	bash hack/verify-active-docs.sh
+	bash hack/verify-action-pins.sh --self-test
+	bash hack/verify-action-pins.sh
+	bash hack/verify-fuzz.sh
+	bash test/e2e/local/run.sh
+	$(PYTHON) experiments/single-node/test_single_node.py
+	bash experiments/single-node/env/test_preflight.sh
+	bash experiments/single-node/env/test_run_native_linux.sh
+	bash experiments/single-node/env/test_run_wsl_platform_limited.sh
+	bash experiments/single-node/env/test_run_native_closed_loop.sh
+	$(GO) test ./test/observability ./test/dashboards
+	bash hack/verify-active-evidence.sh
 
-verify-all: verify verify-plugins
+# Non-required historical verification: frozen experiment byte reproduction,
+# provenance/status/navigation locks, nested modules, and release/chart checks.
+verify-historical: version-check
+	bash hack/verify-historical.sh
+	$(MAKE) verify-plugins
+
+verify-all: verify verify-historical
 
 evidence-repro:
 	bash hack/verify-evidence-repro.sh
@@ -58,9 +79,19 @@ verify-assets:
 	bash test/release/run.sh
 
 shell-check:
-	@files="$$(find hack test -type f -name '*.sh' | sort)"; \
+	@files="$$(git ls-files '*.sh' | sort)"; \
 	for file in $$files; do bash -n "$$file" || exit 1; done; \
 	echo "shell: syntax ok"
+
+fuzz-smoke:
+	bash hack/verify-fuzz.sh
+
+load-active:
+	@staging="$$(mktemp -d)"; trap 'rm -rf "$$staging"' EXIT; \
+	$(GO) run ./experiments/active-load -workers 4 -operations 16 -trials 1 -seed 20261230 -cards 2 -out "$$staging/active-load.csv" -summary "$$staging/summary.txt"
+
+load-active-soak:
+	$(GO) run ./experiments/active-load -workers 16 -operations 512 -trials 3 -seed 20261230 -cards 4 -out $(ACTIVE_LOAD_OUT)/active-load.csv -summary $(ACTIVE_LOAD_OUT)/summary.txt
 
 # Nested modules declare Go 1.26; run this target with a toolchain that
 # satisfies it. CI runs the same checks in ci.yml.
@@ -78,6 +109,14 @@ etcd-integration:
 demo:
 	bash hack/demo.sh
 
+test-single-node:
+	$(PYTHON) experiments/single-node/test_single_node.py
+	$(PYTHON) experiments/single-node/test_render_results.py
+	bash experiments/single-node/env/test_preflight.sh
+	bash experiments/single-node/env/test_run_native_linux.sh
+	bash experiments/single-node/env/test_run_wsl_platform_limited.sh
+	bash experiments/single-node/env/test_run_native_closed_loop.sh
+
 smoke-local:
 	bash test/e2e/local/run.sh
 
@@ -89,13 +128,13 @@ docs:
 	bash hack/build-docs.sh --strict
 
 docs-check:
-	bash hack/verify-docs.sh
+	bash hack/verify-active-docs.sh
 
 images:
 	bash hack/build-images.sh
 
 helm:
-	helm template gpu-reconcile-scheduler deploy/helm/gpu-reconcile-scheduler >/dev/null
+	helm template gpu-reconcile-scheduler deploy/helm/gpu-reconcile-scheduler --kube-version 1.35.0 >/dev/null
 	bash hack/verify-chart.sh
 
 version:

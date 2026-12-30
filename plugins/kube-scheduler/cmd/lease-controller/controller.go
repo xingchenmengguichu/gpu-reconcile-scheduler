@@ -14,6 +14,7 @@ import (
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/metrics"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/client-go/kubernetes"
@@ -58,6 +59,37 @@ func (s kubePodSource) ListPods(_ context.Context) ([]leaseagent.PodObservation,
 	return out, nil
 }
 
+// podGetter reads one Pod directly from the Kubernetes API. The observer uses
+// it to confirm candidate Pod absence instead of trusting an informer cache
+// miss, and compares the returned UID with the lease-bound Pod UID.
+type podGetter interface {
+	GetPod(ctx context.Context, namespace, name string) (*corev1.Pod, error)
+}
+
+type kubePodGetter struct {
+	client kubernetes.Interface
+}
+
+func (g kubePodGetter) GetPod(ctx context.Context, namespace, name string) (*corev1.Pod, error) {
+	return g.client.CoreV1().Pods(namespace).Get(ctx, name, metav1.GetOptions{})
+}
+
+// lookupObserverPod distinguishes a missing Pod from a transient API failure.
+// found is false for an explicit NotFound or a nil Pod response.
+func lookupObserverPod(ctx context.Context, getter podGetter, namespace, name string) (pod *corev1.Pod, found bool, err error) {
+	pod, err = getter.GetPod(ctx, namespace, name)
+	if err != nil {
+		if apierrors.IsNotFound(err) {
+			return nil, false, nil
+		}
+		return nil, false, err
+	}
+	if pod == nil {
+		return nil, false, nil
+	}
+	return pod, true, nil
+}
+
 type directPodSource struct {
 	client    kubernetes.Interface
 	namespace string
@@ -80,12 +112,15 @@ func observePod(pod *corev1.Pod) leaseagent.PodObservation {
 		return leaseagent.PodObservation{}
 	}
 	obs := leaseagent.PodObservation{
-		Namespace: pod.Namespace,
-		Name:      pod.Name,
-		UID:       string(pod.UID),
-		NodeName:  pod.Spec.NodeName,
-		Phase:     leaseagent.PodPhase(pod.Status.Phase),
-		Deleting:  pod.DeletionTimestamp != nil,
+		Namespace:   pod.Namespace,
+		Name:        pod.Name,
+		UID:         string(pod.UID),
+		NodeName:    pod.Spec.NodeName,
+		Phase:       leaseagent.PodPhase(pod.Status.Phase),
+		Deleting:    pod.DeletionTimestamp != nil,
+		LeaseID:     pod.Annotations[leaseagent.AnnotationLeaseID],
+		LeaseCardID: pod.Annotations[leaseagent.AnnotationLeaseCardID],
+		LeaseNode:   pod.Annotations[leaseagent.AnnotationLeaseNode],
 	}
 	if obs.Phase == "" {
 		obs.Phase = leaseagent.PodUnknown

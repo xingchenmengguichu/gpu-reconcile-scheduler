@@ -36,7 +36,9 @@ func TestRestoreFromJournalReclaimsIdleAndKeepsLiveCapacity(t *testing.T) {
 		ID: "card-0", Node: "node-0", SliceCount: 4, MemoryMiB: 4096,
 		DeclaredFreeMiB: 4096, MeasuredFreeMiB: 4096,
 	}}
-	exec, _, reclaimed, err := RestoreFromJournal(path, freshCards, 10_000, 5_000)
+	// Explicit legacy compatibility path: the active RestoreFromJournal never
+	// timer-reclaims active leases.
+	exec, _, reclaimed, err := RestoreFromJournalLegacy(path, freshCards, 10_000, 5_000)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -98,13 +100,16 @@ func TestRestoreFromJournalFailsClosedOnBadOccupancy(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	missing := []model.Card{{ID: "card-other", Node: "node-0", SliceCount: 2, MemoryMiB: 2048}}
+	missing := []model.Card{{
+		ID: "card-other", Node: "node-0", SliceCount: 2, MemoryMiB: 2048,
+		MeasuredAtMillis: 1_000,
+	}}
 	if _, _, _, err := RestoreFromJournal(path, missing, 2_000, 500); err == nil {
 		t.Fatal("a restored lease on a missing card must fail closed")
 	}
 	short := []model.Card{{
 		ID: "card-0", Node: "node-0", SliceCount: 2, MemoryMiB: 2048,
-		DeclaredFreeMiB: 512, MeasuredFreeMiB: 512,
+		DeclaredFreeMiB: 512, MeasuredFreeMiB: 512, MeasuredAtMillis: 1_000,
 	}}
 	if _, _, _, err := RestoreFromJournal(path, short, 2_000, 500); err == nil {
 		t.Fatal("a restored lease that does not fit the fresh card must fail closed")
@@ -118,7 +123,7 @@ func TestRestoreFromJournalMissingJournalIsEmpty(t *testing.T) {
 	path := filepath.Join(t.TempDir(), "missing", "leases.json")
 	cards := []model.Card{{
 		ID: "card-0", Node: "node-0", SliceCount: 2, MemoryMiB: 2048,
-		DeclaredFreeMiB: 2048, MeasuredFreeMiB: 2048,
+		DeclaredFreeMiB: 2048, MeasuredFreeMiB: 2048, MeasuredAtMillis: 500,
 	}}
 	exec, store, reclaimed, err := RestoreFromJournal(path, cards, 1_000, 500)
 	if err != nil {
@@ -127,7 +132,7 @@ func TestRestoreFromJournalMissingJournalIsEmpty(t *testing.T) {
 	if len(reclaimed) != 0 || len(exec.Leases.List()) != 0 {
 		t.Fatalf("empty restore reclaimed=%v leases=%v", reclaimed, exec.Leases.List())
 	}
-	if lease := store.Manager().Acquire(model.Pod{ID: "pod-0", Slices: 1, MemoryMiB: 1024},
+	if lease := store.Manager().Acquire(model.Pod{ID: "pod-0", PodUID: "pod-uid-0", Slices: 1, MemoryMiB: 1024},
 		model.Placement{Node: "node-0", CardID: "card-0"}, 1_000); lease.ID == "" {
 		t.Fatal("empty restore should accept a first acquisition")
 	}

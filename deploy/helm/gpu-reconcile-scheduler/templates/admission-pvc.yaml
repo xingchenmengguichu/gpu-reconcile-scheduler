@@ -1,8 +1,16 @@
+{{- if not .Values.activeLoop.enabled }}
 {{- if and .Values.admission.enabled (not .Values.admission.etcd.enabled) (not .Values.admission.persistence.existingClaim) }}
+{{- $claimName := printf "%s-admission" (include "gpu-reconcile-scheduler.fullname" .) }}
+{{- if .Release.IsInstall }}
+{{- $existingClaim := lookup "v1" "PersistentVolumeClaim" .Release.Namespace $claimName }}
+{{- if $existingClaim }}
+{{- fail (printf "admission PersistentVolumeClaim %q already exists in namespace %q; set admission.persistence.existingClaim=%s to reuse the retained journal volume, or delete the claim only if its journal data is no longer needed" $claimName .Release.Namespace $claimName) }}
+{{- end }}
+{{- end }}
 apiVersion: v1
 kind: PersistentVolumeClaim
 metadata:
-  name: {{ include "gpu-reconcile-scheduler.fullname" . }}-admission
+  name: {{ $claimName }}
   {{- if .Values.admission.persistence.keepOnUninstall }}
   annotations:
     helm.sh/resource-policy: keep
@@ -19,4 +27,5 @@ spec:
   resources:
     requests:
       storage: {{ .Values.admission.persistence.size }}
+{{- end }}
 {{- end }}

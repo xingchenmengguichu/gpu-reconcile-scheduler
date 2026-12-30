@@ -20,11 +20,13 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Set up Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version: "1.27.x"
+          go-version: "1.27.5"
           cache: true
           cache-dependency-path: go.mod
 
@@ -65,3 +67,36 @@ jobs:
             sim.log
             bench.log
           if-no-files-found: warn
+
+  active-load-soak:
+    name: active load soak
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.5"
+          cache: true
+          cache-dependency-path: go.mod
+
+      - name: Run active load soak
+        run: |
+          set -o pipefail
+          make load-active-soak 2>&1 | tee active-load-soak.log
+
+      - name: Upload active load soak artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: active-load-soak
+          path: |
+            artifacts/active-load/
+            active-load-soak.log
+          if-no-files-found: warn
+          retention-days: 14

@@ -28,8 +28,17 @@ RUN CGO_ENABLED=0 go build \
 
 FROM gcr.io/distroless/static-debian12:nonroot@sha256:afa5c872c891853ca7fcf1f12c3edb23f7eeef36189728842dd51042ff57f7ab
 
+ARG VERSION=dev
+ARG REVISION=unknown
+LABEL org.opencontainers.image.title="dra-driver" \
+      org.opencontainers.image.version="${VERSION}" \
+      org.opencontainers.image.revision="${REVISION}" \
+      org.opencontainers.image.source="https://github.com/xingchenmengguichu/gpu-reconcile-scheduler" \
+      org.opencontainers.image.licenses="Apache-2.0"
+
 # The DaemonSet runs as non-root UID 65532 and writes its socket, state, and
 # CDI specs into hostPath mounts that must be writable by that UID. The base
 # image already defaults to the nonroot user, so no root override is needed.
 COPY --from=build /out/dra-driver /usr/local/bin/dra-driver
+USER nonroot:nonroot
 ENTRYPOINT ["/usr/local/bin/dra-driver"]

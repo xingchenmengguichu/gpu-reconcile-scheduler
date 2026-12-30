@@ -10,23 +10,69 @@ import (
 )
 
 // RestoreFromJournal rebuilds an executor from a saved lease journal and a
-// fresh card snapshot, then runs reclaim before the process serves. It is the
-// single-writer restart path documented in docs/architecture/persistence-ha.md:
+// fresh card snapshot under the active contract, then runs reclaim before the
+// process serves. It is the single-writer restart path documented in
+// docs/architecture/persistence-ha.md:
 //
-//  1. open and validate the journal;
+//  1. open and validate the journal with the active lease policy;
 //  2. rebuild directory occupancy from every restored active/pending lease;
 //  3. fail closed if a lease names a missing card or does not fit the fresh view;
-//  4. expire leases idle for at least idleAfterMillis and return their capacity;
+//  4. expire pending leases idle for at least idleAfterMillis and return their
+//     capacity; active leases are never timer-reclaimed and keep their capacity
+//     until complete release evidence arrives;
 //  5. persist the post-reclaim journal so the next admission sees it.
 //
 // It does not provide leader election, distributed fencing, or a background
 // reclaim controller. The caller must still run the measured gate for new
-// admissions.
+// admissions. Use RestoreFromJournalLegacy only for explicit compatibility
+// tests of the old timer-based active reclaim behavior.
 func RestoreFromJournal(journalPath string, cards []model.Card, nowMillis, idleAfterMillis int64) (*Executor, *lease.Store, []model.Lease, error) {
+	return restoreFromJournal(journalPath, cards, nowMillis, idleAfterMillis, true)
+}
+
+// RestoreFromJournalActive is RestoreFromJournal under an explicit active
+// entry name.
+func RestoreFromJournalActive(journalPath string, cards []model.Card, nowMillis, idleAfterMillis int64) (*Executor, *lease.Store, []model.Lease, error) {
+	return restoreFromJournal(journalPath, cards, nowMillis, idleAfterMillis, true)
+}
+
+// RestoreFromJournalLegacy preserves the historical restart behavior for
+// explicit legacy compatibility callers. It reuses OpenStore without strict
+// terminal evidence and may expire active leases by idle timeout. Active paths
+// must not call it.
+func RestoreFromJournalLegacy(journalPath string, cards []model.Card, nowMillis, idleAfterMillis int64) (*Executor, *lease.Store, []model.Lease, error) {
+	return restoreFromJournal(journalPath, cards, nowMillis, idleAfterMillis, false)
+}
+
+func restoreFromJournal(journalPath string, cards []model.Card, nowMillis, idleAfterMillis int64, active bool) (*Executor, *lease.Store, []model.Lease, error) {
 	if idleAfterMillis < 0 {
 		return nil, nil, nil, fmt.Errorf("execute: idleAfterMillis must be >= 0")
 	}
-	store, err := lease.OpenStore(journalPath)
+	if active {
+		if nowMillis <= 0 {
+			return nil, nil, nil, fmt.Errorf("execute: active restore requires a positive nowMillis")
+		}
+		for _, card := range cards {
+			if card.Stale {
+				return nil, nil, nil, fmt.Errorf("execute: card %q is stale", card.ID)
+			}
+			if card.MeasuredAtMillis <= 0 || card.MeasuredAtMillis > nowMillis {
+				return nil, nil, nil, fmt.Errorf(
+					"execute: card %q has an invalid measured timestamp %d for now %d",
+					card.ID, card.MeasuredAtMillis, nowMillis,
+				)
+			}
+		}
+	}
+	var (
+		store *lease.Store
+		err   error
+	)
+	if active {
+		store, err = lease.OpenActiveStore(journalPath)
+	} else {
+		store, err = lease.OpenStore(journalPath)
+	}
 	if err != nil {
 		return nil, nil, nil, err
 	}
@@ -64,7 +110,7 @@ func RestoreFromJournal(journalPath string, cards []model.Card, nowMillis, idleA
 			continue
 		}
 		pod := model.Pod{
-			ID: l.PodID, Slices: l.Slices, MemoryMiB: l.MemoryMiB,
+			ID: l.PodID, PodUID: l.PodUID, Slices: l.Slices, MemoryMiB: l.MemoryMiB,
 			Tenant: l.Tenant, Sensitive: l.Sensitive,
 		}
 		if _, ok := dir.TryBind(l.Placement.CardID, pod); !ok {
@@ -75,9 +121,10 @@ func RestoreFromJournal(journalPath string, cards []model.Card, nowMillis, idleA
 		}
 	}
 	exec := &Executor{
-		Directory: dir,
-		Leases:    store.Manager(),
-		Recorder:  &evaluate.Recorder{},
+		Directory:               dir,
+		Leases:                  store.Manager(),
+		Recorder:                &evaluate.Recorder{},
+		RequireTerminalEvidence: active,
 	}
 	var reclaimed []model.Lease
 	if idleAfterMillis > 0 {

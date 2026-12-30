@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/api/protocol"
+	admissionclient "github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/admission/client"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/cardownership"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/feasibility"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/metrics"
@@ -135,6 +136,19 @@ type Options struct {
 	// Flow optionally adds read-only lease, reservation, notification, and
 	// topology sources to /admin/overview. Nil leaves the overview unchanged.
 	Flow *FlowConfig
+	// LeaseAdmissionURL enables the lease-aware standard extender. Live pending
+	// and active leases are read from this admission base URL and overlaid on
+	// card snapshots before gate and feasibility evaluation. Empty preserves the
+	// default gate-only behavior.
+	LeaseAdmissionURL string
+	// LeaseAdmissionToken is the bearer token for the read-only admission
+	// caller used to read GET /live-leases. It is required when RequireLease is
+	// set and optional otherwise.
+	LeaseAdmissionToken string
+	// RequireLease rejects a GPU Pod unless a live lease matching its Pod UID
+	// exists on the target node. It requires LeaseAdmissionURL and
+	// LeaseAdmissionToken.
+	RequireLease bool
 	// Ownership optionally enforces a static card ownership manifest. Standard
 	// snapshot paths keep only cards owned by "lease"; legacy card API requests
 	// reject caller-supplied cards owned by another path, unlisted, or with a
@@ -168,6 +182,9 @@ func validateFreshnessOptions(opts Options) error {
 	if opts.RequireSliceAccounting && opts.ReconcileEnabled != nil && !*opts.ReconcileEnabled {
 		return fmt.Errorf("extender: RequireSliceAccounting requires reconcile enabled; refusing to disable the gate")
 	}
+	if err := validateLeaseOptions(opts); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -178,14 +195,22 @@ func (h *Handler) validateFreshnessState(state runtimeconfig.State) error {
 	if h.requireFreshness && !state.ReconcileEnabled {
 		return fmt.Errorf("extender: strict freshness requires reconcile enabled; refusing disabled runtime state")
 	}
+	if h.requireFreshness && state.MaxAgeMillis <= 0 && !h.allowNoMaxAge {
+		return fmt.Errorf("extender: strict freshness requires runtime max age > 0 unless allow-no-max-age is enabled")
+	}
 	if h.gate.RequireSliceAccounting && !state.ReconcileEnabled {
 		return fmt.Errorf("extender: strict slice accounting requires reconcile enabled; refusing disabled runtime state")
 	}
 	return nil
 }
 
-// Run starts the HTTP server and blocks until it fails.
+// Run starts the HTTP server on the legacy compatibility path and blocks until
+// it fails. Active-path callers must use RunActive.
 func Run(opts Options) error {
+	return run(opts)
+}
+
+func run(opts Options) error {
 	if opts.Addr == "" {
 		opts.Addr = ":8080"
 	}
@@ -271,6 +296,21 @@ func Run(opts Options) error {
 		return fmt.Errorf("extender: ownership policy: %w", err)
 	}
 	handler.ConfigureFlow(opts.Flow)
+	if opts.LeaseAdmissionURL != "" {
+		leaseClient, err := admissionclient.NewWithConfig(admissionclient.Config{
+			BaseURL: opts.LeaseAdmissionURL,
+			Token:   opts.LeaseAdmissionToken,
+			HTTPClient: &http.Client{
+				Timeout: defaultLeaseAdmissionTimeout,
+			},
+		})
+		if err != nil {
+			return fmt.Errorf("extender: lease admission client: %w", err)
+		}
+		if err := handler.ConfigureLease(leaseClient, opts.RequireLease); err != nil {
+			return err
+		}
+	}
 	if opts.TopologyPolicy != nil {
 		handler.topologyPolicy = opts.TopologyPolicy
 	} else if policyTopology != nil && policyTopology.Valid() {
@@ -467,6 +507,11 @@ type Handler struct {
 	// leaves legacy card-API and standard snapshot behavior unchanged.
 	Ownership *cardownership.Policy
 	flow      *FlowConfig
+	// leaseReader is the optional read-only admission live-lease feed.
+	leaseReader LiveLeaseReader
+	// requireLease requires a matching live lease for GPU Pods on the target
+	// node. It is only active when leaseReader is configured.
+	requireLease bool
 }
 
 // ConfigureFlow attaches optional read-only lease/reservation/notification
@@ -744,6 +789,7 @@ func (h *Handler) filter(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pod := toPod(req.Pod)
+	managedGPU := pod.Slices > 0 || pod.MemoryMiB > 0
 	cards := make([]string, 0, len(req.Cards))
 	firstReason := ""
 	state := h.store.Snapshot()
@@ -752,26 +798,52 @@ func (h *Handler) filter(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
 		return
 	}
+	rawCards := make([]model.Card, len(req.Cards))
+	for index, card := range req.Cards {
+		rawCards[index] = toCard(card)
+	}
+	var leases []model.Lease
+	if managedGPU && h.leaseAware() {
+		loaded, loadErr := h.liveLeaseSnapshot(r.Context())
+		if loadErr != nil {
+			writeJSON(w, protocol.FilterResponse{Cards: []string{}, Reason: ReasonLeaseUnavailable})
+			return
+		}
+		leases = loaded
+	}
+	effectiveCards := rawCards
+	if len(leases) > 0 {
+		effectiveCards = applyLiveLeaseOverlay(rawCards, leases, pod.PodUID)
+	}
+	leasesByNode := groupLiveLeasesByNode(leases)
 	h.registry.Set("config_revision", nil, float64(state.Revision))
 	reconcileEnabled := 0.0
 	if state.ReconcileEnabled {
 		reconcileEnabled = 1
 	}
 	h.registry.Set("feature_enabled", metrics.Labels{"feature": "reconcile"}, reconcileEnabled)
-	// Per-card gauges describe the cards in the most recent filter request.
+	// Per-card gauges describe the raw cards in the most recent filter request.
 	// Build the families first and swap them atomically; counters are cumulative.
 	staleSeries := make([]metrics.Series, 0, len(req.Cards))
 	gapSeries := make([]metrics.Series, 0, len(req.Cards))
-	for _, c := range req.Cards {
-		card := toCard(c)
+	for index, raw := range rawCards {
+		card := effectiveCards[index]
 		stale := 0.0
-		if cardStaleForGate(card, gate) {
+		if cardStaleForGate(raw, gate) {
 			stale = 1
 		}
-		labels := metrics.Labels{"node": card.Node, "card": card.ID}
+		labels := metrics.Labels{"node": raw.Node, "card": raw.ID}
 		staleSeries = append(staleSeries, metrics.Series{Labels: labels, Value: stale})
-		gapSeries = append(gapSeries, metrics.Series{Labels: labels, Value: float64(card.GapMiB())})
+		gapSeries = append(gapSeries, metrics.Series{Labels: labels, Value: float64(raw.GapMiB())})
 
+		if managedGPU && h.requireLease && !hasMatchingLiveLease(leasesByNode[raw.Node], pod.PodUID) {
+			firstReason = betterReason(firstReason, ReasonLeaseMissing)
+			continue
+		}
+		if declaredReason := h.strictDeclaredReason(card); declaredReason != "" {
+			firstReason = betterReason(firstReason, declaredReason)
+			continue
+		}
 		decision := gate.Check(pod, card)
 		h.registry.Add("reconcile_decisions_total", metrics.Labels{
 			"decision": decisionName(decision.Admit),
@@ -823,16 +895,42 @@ func (h *Handler) prioritize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	pod := toPod(req.Pod)
+	managedGPU := pod.Slices > 0 || pod.MemoryMiB > 0
 	state := h.store.Snapshot()
 	gate, err := h.gateForState(state, h.nowMillis())
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
 		return
 	}
+	rawCards := make([]model.Card, len(req.Cards))
+	for index, card := range req.Cards {
+		rawCards[index] = toCard(card)
+	}
+	var leases []model.Lease
+	if managedGPU && h.leaseAware() {
+		loaded, loadErr := h.liveLeaseSnapshot(r.Context())
+		if loadErr != nil {
+			h.registry.Add("extender_errors_total", metrics.Labels{"method": "prioritize"}, 1)
+			http.Error(w, loadErr.Error(), http.StatusServiceUnavailable)
+			return
+		}
+		leases = loaded
+	}
+	effectiveCards := rawCards
+	if len(leases) > 0 {
+		effectiveCards = applyLiveLeaseOverlay(rawCards, leases, pod.PodUID)
+	}
+	leasesByNode := groupLiveLeasesByNode(leases)
 	scorer := scoring.Scorer{Weights: state.Weights}
-	feasible := make([]model.Card, 0, len(req.Cards))
-	for _, c := range req.Cards {
-		card := toCard(c)
+	feasible := make([]model.Card, 0, len(effectiveCards))
+	for index, card := range effectiveCards {
+		raw := rawCards[index]
+		if managedGPU && h.requireLease && !hasMatchingLiveLease(leasesByNode[raw.Node], pod.PodUID) {
+			continue
+		}
+		if h.strictDeclaredReason(card) != "" {
+			continue
+		}
 		if decision := gate.Check(pod, card); !decision.Admit {
 			continue
 		}
@@ -846,10 +944,7 @@ func (h *Handler) prioritize(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if h.policyEnabled() {
-		inventory := make([]model.Card, 0, len(req.Cards))
-		for _, c := range req.Cards {
-			inventory = append(inventory, toCard(c))
-		}
+		inventory := append([]model.Card(nil), effectiveCards...)
 		candidateIDs := make([]string, 0, len(feasible))
 		for _, card := range feasible {
 			candidateIDs = append(candidateIDs, card.ID)
@@ -939,6 +1034,14 @@ func (h *Handler) preempt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	pod := toPod(req.Pod)
+	if h.strictPreemptUnsupported(pod) {
+		h.recordPreemptionRejection("preempt")
+		writeJSON(w, protocol.PreemptResponse{
+			Order: []string{}, Feasible: false, Reason: ReasonLeasePreemptUnsupported,
+		})
+		return
+	}
 	candidates := make([]preempt.Victim, 0, len(req.Victims))
 	for _, v := range req.Victims {
 		candidates = append(candidates, preempt.Victim{
@@ -958,7 +1061,7 @@ func (h *Handler) preempt(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	plan := preempt.Plan(preempt.Request{
-		Pod: toPod(req.Pod), Card: toCard(req.Card), Victims: candidates,
+		Pod: pod, Card: toCard(req.Card), Victims: candidates,
 		Gate: gate, PrioritySet: req.Pod.PrioritySet,
 		FormPolicy: h.checker.FormPolicy,
 	})
@@ -1037,7 +1140,7 @@ func betterReason(current, candidate string) string {
 
 func reasonRank(reason string) int {
 	switch reason {
-	case reconcile.ReasonStale, reconcile.ReasonDeclaredStale:
+	case reconcile.ReasonStale, reconcile.ReasonDeclaredStale, ReasonDeclaredUnavailable:
 		return 0
 	case reconcile.ReasonMeasuredSliceUnknown, reconcile.ReasonMeasuredSliceInvalid, reconcile.ReasonMeasuredSliceShortfall:
 		return 1
@@ -1122,6 +1225,13 @@ func validateCard(c protocol.Card) error {
 	if err := model.ValidateCardIdentity(model.Card{ID: c.ID, UUID: c.UUID, PCIAddress: c.PCIAddress}); err != nil {
 		return err
 	}
+	if err := model.ValidateCardDeclared(model.Card{
+		ID: c.ID, DeclaredSource: c.DeclaredSource,
+		AllocatorID: c.AllocatorID, AllocatorEpoch: c.AllocatorEpoch,
+		AllocatorSequence: c.AllocatorSequence, DeclaredSampledAtMillis: c.DeclaredSampledAtMillis,
+	}); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -1134,8 +1244,8 @@ func validateVictim(v protocol.Victim) error {
 
 func toPod(p protocol.Pod) model.Pod {
 	return model.Pod{
-		ID: p.ID, Slices: p.Slices, MemoryMiB: p.MemoryMiB,
-		DeadlineMillis: p.DeadlineMillis, Priority: p.Priority,
+		ID: p.ID, PodUID: p.PodUID, Slices: p.Slices, MemoryMiB: p.MemoryMiB,
+		DurationMillis: p.DurationMillis, DeadlineMillis: p.DeadlineMillis, Priority: p.Priority,
 		Tenant: p.Tenant, Sensitive: p.Sensitive,
 	}
 }
@@ -1145,9 +1255,17 @@ func toCard(c protocol.Card) model.Card {
 		ID: c.ID, Node: c.Node, UUID: c.UUID, PCIAddress: c.PCIAddress, Form: model.Form(c.Form),
 		SliceCount: c.SliceCount, UsedSlices: c.UsedSlices, MemoryMiB: c.MemoryMiB,
 		MeasuredUsedSlices: c.MeasuredUsedSlices, MeasuredSliceKnown: c.MeasuredSliceKnown,
-		DeclaredFreeMiB: c.DeclaredFreeMiB, DeclaredSampledAtMillis: c.DeclaredSampledAtMillis,
-		MeasuredFreeMiB: c.MeasuredFreeMiB,
-		MeasuredUsedMiB: c.MeasuredUsedMiB, SensitiveUsedMiB: c.SensitiveUsedMiB,
+		// Protocol cards carry declared_free_mib as an explicit wire field, so
+		// conversion marks declared provenance known; a missing declared sample
+		// timestamp still fails strict availability.
+		DeclaredFreeMiB: c.DeclaredFreeMiB, DeclaredKnown: true,
+		DeclaredSampledAtMillis: c.DeclaredSampledAtMillis,
+		DeclaredSource:          c.DeclaredSource,
+		AllocatorID:             c.AllocatorID,
+		AllocatorEpoch:          c.AllocatorEpoch,
+		AllocatorSequence:       c.AllocatorSequence,
+		MeasuredFreeMiB:         c.MeasuredFreeMiB,
+		MeasuredUsedMiB:         c.MeasuredUsedMiB, SensitiveUsedMiB: c.SensitiveUsedMiB,
 		MeasuredAtMillis: c.MeasuredAtMillis, Stale: c.Stale,
 	}
 }

@@ -262,14 +262,16 @@ loop runs on `-interval` (default `30s`). Flags:
 - `-telemetry-snapshot <path>` or `-telemetry-dir <dir>` (one required):
   trusted telemetry snapshot source for admission cards. The service refreshes
   it per request, rejects duplicate card IDs and cards without a node, and
-  resolves `/admit` by `card_id` and `node`. `-allow-request-cards` is an
-  explicit **unsafe development-only** mode that accepts cards from request
-  bodies; it cannot be combined with a snapshot source.
+  resolves `/admit` by `card_id` and `node`. `-allow-request-cards` is retired
+  and rejected on the active `serve` path; request-supplied cards are not
+  accepted.
 - `-margin-mib` (default `512`) and `-max-age` (default `10s`): measured gate
   settings applied to every `/admit` request.
-- `-idle-after` (default `5m`): expire active or pending leases whose last
-  activity is at least this old; `0` disables fixed-window reclaim. Long-running
-  clients must call `/heartbeat` to keep a lease active.
+- `-idle-after` (default `5m`): expire pending leases whose last activity is at
+  least this old; `0` disables fixed-window reclaim. Active leases require
+  Pod-gone and device-release evidence and are never timer-reclaimed on the
+  active path. Long-running clients must call `/heartbeat` to keep a lease
+  active.
 - `-retention` (default `0`, disabled): remove terminal leases ended older than
   this duration on each pass; must be `0` or at least `1ms`. Removed create
   `request_id` values become bounded tombstones and are pruned after one
@@ -295,16 +297,43 @@ loop runs on `-interval` (default `30s`). Flags:
   `-tls-key` and makes the admission listener require and verify a client
   certificate (mTLS). Off by default; client certificates do not replace bearer
   authentication, and kubelet HTTP probes cannot present client certificates.
-- `-auth-token` (default `ADMISSION_AUTH_TOKEN`): optional shared bearer token.
-  Empty disables authentication; API and status routes require
-  `Authorization: Bearer <token>` when set. `/metrics`, `/healthz`, and `/readyz`
-  stay open.
+- `-auth-token` (default `ADMISSION_AUTH_TOKEN`): shared bearer token
+  compatibility mode. Empty disables authentication; API and status routes
+  require `Authorization: Bearer <token>` when set. `/metrics`, `/healthz`, and
+  `/readyz` stay open. The active `serve` contract requires named callers
+  through `-auth-config`; open and shared-token modes are not part of the
+  active claim.
 - `-auth-config <path>`: JSON file with named callers
   `{"callers":[{"name":"scheduler-a","token":"...","tenants":["team-a"]}]}`.
   Replaces `-auth-token` (the flags are mutually exclusive). Names and tokens
-  must be unique; callers without `tenants` may admit any tenant. The file
-  contains secrets and should be mode `0600`; only caller names reach leases
-  and audit events.
+  must be unique; callers without `tenants` may admit any tenant. Setting
+  `"evidence_observer": true` permits terminal release evidence on the active
+  path, and the server records the authenticated caller name as `observed_by`.
+  The active contract requires named callers and at least one
+  `evidence_observer`; `serve` fails startup when either is missing. The file
+  contains secrets and must be mode `0600`; only caller names reach leases and
+  audit events.
+
+An active caller config separates the lease owner from the observer:
+
+```json
+{
+  "callers": [
+    {"name": "scheduler-a", "token": "...", "tenants": ["team-a"]},
+    {"name": "evidence-observer", "token": "...", "evidence_observer": true}
+  ]
+}
+```
+
+The owner entry is not an observer and cannot submit terminal evidence for its
+own leases. The observer is a privileged cross-tenant terminal-completion
+identity for the active single-node service: it can complete or abort leases
+across tenants, and evidence authorization does not make observations
+truthful. A compromised observer token can fabricate release evidence, so keep
+the file secret (`0600` or a mounted Secret), use separate tokens, and rotate
+by updating the file or Secret and restarting the single writer. Open and
+shared-token compatibility modes remain self-attestation-compatible and are
+not part of the active claim.
 
 API shapes are JSON; unknown fields and extra JSON values are rejected:
 
@@ -323,7 +352,7 @@ admitted after the card sample from its free values, applies the gate and
 feasibility checks, and persists an active lease; gate/feasibility/capacity
 conflicts return HTTP 409, unknown cards HTTP 404, tenant/caller violations
 HTTP 403, and an unavailable snapshot source HTTP 503. Request-supplied `card`
-bodies are rejected unless `-allow-request-cards` is explicitly set. `/reserve`
+bodies are rejected. `/reserve`
 uses the same validation and persists a pending lease; `/activate` moves pending
 to active; `/unreserve` moves pending to failed; `/complete` releases a
 completed active lease; `/abort` fails an active or pending lease. These routes

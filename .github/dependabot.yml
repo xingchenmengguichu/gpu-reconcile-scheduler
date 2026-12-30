@@ -31,6 +31,11 @@ updates:
       go-modules-plugin:
         patterns:
           - "*"
+    ignore:
+      - dependency-name: "k8s.io/*"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
 
   - package-ecosystem: gomod
     directory: /plugins/dra-driver
@@ -45,6 +50,11 @@ updates:
       go-modules-dra:
         patterns:
           - "*"
+    ignore:
+      - dependency-name: "k8s.io/*"
+        update-types:
+          - "version-update:semver-major"
+          - "version-update:semver-minor"
 
   - package-ecosystem: gomod
     directory: /backends/etcd
@@ -57,6 +67,20 @@ updates:
     open-pull-requests-limit: 5
     groups:
       go-modules-etcd:
+        patterns:
+          - "*"
+
+  - package-ecosystem: gomod
+    directory: /test/integration/etcd-adapter
+    target-branch: dev
+    schedule:
+      interval: weekly
+      day: monday
+      time: "04:27"
+      timezone: Etc/UTC
+    open-pull-requests-limit: 5
+    groups:
+      go-modules-etcd-adapter:
         patterns:
           - "*"
 

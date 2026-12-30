@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("{\"version\":1,\"revision\":0,\"next_seq\":1,\"leases\":[{\"ID\":\"lease-1\",\"PodID\":\"pod-1\",\"Placement\":{\"Node\":\"node-a\",\"CardID\":\"card-a\"},\"State\":\"active\",\"StartMillis\":1000,\"LastActiveMillis\":1000,\"MemoryMiB\":1024,\"Slices\":1}]}")

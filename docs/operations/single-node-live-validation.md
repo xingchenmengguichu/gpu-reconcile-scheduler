@@ -1,8 +1,13 @@
 # Single-node real-GPU validation preparation (Tier A)
 
+> **Historical record (2026-12-28):** this owner-gated extender/collector
+> preparation is retained for history. Current single-node validation is the
+> preregistered experiment in [single-node README](../../experiments/single-node/README.md)
+> and [Project scope](../scope.md).
+>
 > Status: preparation only; owner-gated ｜ last updated: 2026-12-21.
 >
-> This page prepares a small, owner-approved single-node real-GPU validation
+> This page prepared a small, owner-approved single-node real-GPU validation
 > of the shipped standard kube-scheduler extender and collector. It does not
 > claim that a run happened and does not authorize cluster writes by itself.
 

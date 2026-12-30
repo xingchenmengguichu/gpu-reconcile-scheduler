@@ -6,6 +6,8 @@ name: observability-live
 # evidence/observability-live.md. No production or SLA claim is made.
 
 on:
+  schedule:
+    - cron: "53 4 * * 5"
   push:
     branches: [main, dev]
     paths:
@@ -17,6 +19,7 @@ on:
       - "api/**"
       - "internal/**"
       - "cmd/**"
+      - "backends/etcd/**"
       - "go.mod"
       - "go.sum"
       - "hack/observability-smoke.sh"
@@ -34,6 +37,7 @@ on:
       - "api/**"
       - "internal/**"
       - "cmd/**"
+      - "backends/etcd/**"
       - "go.mod"
       - "go.sum"
       - "hack/observability-smoke.sh"

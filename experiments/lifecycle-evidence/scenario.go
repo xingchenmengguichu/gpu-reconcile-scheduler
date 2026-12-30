@@ -163,7 +163,10 @@ func runWorkload(p profile, seed int64, arm string, trace scenario, clock *fakeC
 					}
 				}
 				if tick == state.evidenceCompleteTick {
-					evidence := lease.TerminalEvidence{PodGone: true, DeviceReleased: true, ObservedAtMillis: now}
+					evidence := lease.TerminalEvidence{
+						PodGone: true, DeviceReleased: true,
+						ObservedAtMillis: now, PodGoneAtMillis: now, DeviceReleasedAtMillis: now,
+					}
 					requestID := fmt.Sprintf("complete-%02d", podIndex)
 					response, err := client.CompleteWithEvidence(ctx, state.leaseID, requestID, evidence)
 					if err != nil {

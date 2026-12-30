@@ -5,6 +5,19 @@ reference scenarios, and environment-gated harnesses used by the repository.
 It is an inventory, not a second results page: each entry links its own README
 and the matching page under `evidence/`.
 
+> **Active scope (2026-12-30):** the evidence classes and claim levels are
+> defined by the matrix in [`docs/scope.md`](../docs/scope.md#evidence-boundary).
+> `single-node/` is the only real-GPU protocol; `active-contract-model` and
+> `active-loop` are deterministic active checks; `active-faults` is a
+> deterministic active failure matrix; `active-load` is loopback timing and
+> soak only; the kind active-loop smoke under `test/e2e/active-loop/` is
+> functional wiring; WSL2 platform-limited output is `claim_grade=false`; and
+> native Linux outputs remain owner-gated. All other experiment directories are
+> frozen historical records. Required CI runs the active package tests (including
+> the short active load run) and single-node harness tests plus the provenance
+> status/navigation locks; frozen experiment byte-reproduction runs in the
+> non-required historical job.
+
 ## Reproduction classes
 
 | Class | Meaning | Byte reproduction |
@@ -16,16 +29,29 @@ and the matching page under `evidence/`.
 | `input-cli` | Offline what-if tool driven by caller-supplied JSONL/CSV input. | Excluded; no frozen experiment grid. |
 | `reference-scenario` | Small simulator demo tied to `make demo`; not a matrix. | Pinned demo output, not a dataset. |
 | `owner-gated` | Harness/protocol exists but execution needs an approved environment. | Not run in this repository. |
+| `active` | The single-node thesis protocol and harness. | Required CI runs the harness unit tests; raw outputs are recorded after a workstation run. |
+| `active-functional` | Deterministic synthetic closed-loop experiment over production admission, lease, journal, extender, and leaseagent code. | Required CI runs the package test; the test replays and verifies the checked-in CSV and summary. |
+| `active-fault` | Deterministic production lease and admission failure matrix with pinned CSV and summary beside the runner. | Required CI runs the package test; the test replays and verifies the checked-in hash pins. |
+| `functional-wiring` | Synthetic kind or gated component smoke of the closed loop, for example `test/e2e/active-loop/run.sh`. | Optional workflow artifact/manifest only; no GPU, not claim-grade, and not paper input. |
 
 New deterministic experiment directories must contain frozen CSV output(s),
 byte-identical repeat output(s), and clean `artifactmeta/v1` sidecars. Older
 frozen artifacts are not retroactively annotated; their missing or historical
-sidecars are classified explicitly by `test/provenance`.
+sidecars are classified explicitly by `test/provenance`. `active-loop/` is a
+synthetic functional experiment and `active-faults/` is a deterministic failure
+matrix whose outputs sit beside their runners and are verified byte-for-byte by
+their package tests; neither is a claim-grade dataset. `active-load/` records
+loopback timing and host metadata per run, verifies structural invariants in its
+package test, and is excluded from byte reproduction.
 
 ## Inventory
 
 | Experiment | Runner / command | Frozen outputs | Reproduce script | Evidence | Class |
 |---|---|---|---|---|---|
+| [active-contract-model](active-contract-model/README.md) | `go run ./experiments/active-contract-model --output <dir>` | CSV + repeat | pre-registered active check | [README](active-contract-model/README.md) | active |
+| [active-faults](active-faults/README.md) | `go run ./experiments/active-faults` | CSV + summary | `go test ./experiments/active-faults` | [README](active-faults/README.md) | active-fault |
+| [active-load](active-load/README.md) | `go run ./experiments/active-load` | CSV + summary per run | `go test ./experiments/active-load` | [README](active-load/README.md) | timing |
+| [active-loop](active-loop/README.md) | `go run ./experiments/active-loop` | CSV + summary | `go test ./experiments/active-loop` | [README](active-loop/README.md) | active-functional |
 | [admission-load](admission-load/README.md) | `go run ./experiments/admission-load` | two timing runs | excluded | [admission-load.md](../evidence/admission-load.md) | timing |
 | [admission-restart](admission-restart/README.md) | `go run ./experiments/admission-restart` | two timing runs | excluded | [admission-restart.md](../evidence/admission-restart.md) | timing |
 | [binding-freshness](binding-freshness/README.md) | `go run ./experiments/binding-freshness` | CSV + repeat | yes | [binding-freshness.md](../evidence/binding-freshness.md) | byte-repro |
@@ -70,6 +96,7 @@ sidecars are classified explicitly by `test/provenance`.
 | [reservation-ablation](reservation-ablation/README.md) | `go run ./experiments/reservation-ablation` | summary + runs + reclaim | yes | [reservation-ablation.md](../evidence/reservation-ablation.md) | byte-repro |
 | [scale-10k](scale-10k/README.md) | `go run ./experiments/scale-10k -run 1` | trace + timing latency | trace only | [scale-10k.md](../evidence/scale-10k.md) | byte-repro + timing |
 | [shadow-policy](shadow-policy/README.md) | `go run ./experiments/shadow-policy` | none | excluded | — | input-cli |
+| [single-node](single-node/README.md) | see README protocol and harness; native closed-loop phase is owner-gated and unrun | raw outputs after a workstation run | harness test | [protocol](single-node/README.md) | active + owner-gated |
 | [slice-accounting](slice-accounting/README.md) | `go run ./experiments/slice-accounting` | CSV + repeat | yes | [slice-accounting.md](../evidence/slice-accounting.md) | byte-repro |
 | [slice-accounting-e2e](slice-accounting-e2e/README.md) | `go run ./experiments/slice-accounting-e2e` | CSV + repeat | yes | [slice-accounting-e2e.md](../evidence/slice-accounting-e2e.md) | byte-repro |
 | [small-pod-anchor](small-pod-anchor/README.md) | `python experiments/small-pod-anchor/measure_many.py` | host CSV | evidence hash | [small-pod-anchor.md](../evidence/small-pod-anchor.md) | host-measurement |
@@ -90,7 +117,12 @@ experiment.
   dirty/sidecar records are preserved as history and covered by the explicit
   allowlist test in `test/provenance`, not rewritten.
 - `hack/verify-evidence-repro.sh` writes only to a temporary directory and
-  compares every byte-repro artifact with the checked-in frozen file.
+  compares every byte-repro artifact with the checked-in frozen file. It is a
+  historical check in the non-required job and `make verify-historical`, not in
+  the required active `ci gate`.
 - Timing, live-cluster, host-measurement, input-driven, and owner-gated rows
   are excluded from byte comparison and must state their actual run evidence
   and boundary in the matching evidence page.
+- Frozen experiment artifacts and historical provenance/navigation locks are
+  not deleted; they remain in the repository as history. The active scope keeps
+  only the single-node harness tests in required CI.

@@ -1,13 +1,19 @@
 # Install on Kubernetes
 
-The Helm chart is a deployment skeleton for the extender, the single-writer
-admission service, or an optional single-writer reservation-controller
-component, not a one-command production install. This page lists the
-prerequisites and how to give either main mode its telemetry source; the
+The Helm chart installs the extender, the single-writer admission service, or
+an optional single-writer reservation-controller component, not a one-command
+production install. `activeLoop.enabled=true` is the supported installer for
+the active single-node closed loop defined in
+[ADR 0029](../adr/0029-deployable-active-loop.md). This page lists the
+prerequisites and how to give each mode its telemetry source; the
 reservation-controller values and prerequisites are in the
 [runbook](../operations/runbook.md#chart-deployment-of-reservation-controller).
-The repository does not publish registry images; v0.0.6 is a published release
-with archived images, not a registry push.
+No registry image is published; the latest published GitHub release has
+archived images, not a registry push. GitHub release packaging, signing,
+and publication are active owner-gated engineering work; registry publishing is
+a separate owner-gated workflow, and supply-chain certification remains outside
+scope. The chart accepts digest-pinned image references; no registry digest or
+release asset is claimed before the owner-gated workflow runs and verifies it.
 
 ## Prerequisites
 
@@ -22,14 +28,23 @@ with archived images, not a registry push.
   refuses to render without one unless `admission.allowUnauthenticated=true` is
   explicitly set.
 - An admin token Secret if you enable the collector or the operator console.
+- For `activeLoop`, digest-pinned component images for the extender,
+  lease-controller, lease-gate-controller, and collector from the
+  `hack/build-images.sh --list` matrix, plus existing Secrets for named callers
+  and webhook TLS. Deployment accepts digest references
+  (`repository@sha256:...`); a build or dry-run never pushes.
 
 ## Build the extender image
 
 ```bash
 docker build -f deploy/images/Dockerfile.extender \
-  -t registry.example/gpu-reconcile-scheduler:0.0.6 .
-docker push registry.example/gpu-reconcile-scheduler:0.0.6
+  -t registry.example/gpu-reconcile-scheduler:0.0.8 .
 ```
+
+Registry push is a separate owner-approved step; this page does not push images.
+The release image matrix is defined by `hack/build-images.sh --list` and builds
+digest references for `extender`, `lease-controller`, `lease-gate-controller`,
+`collector`, and `dra-driver`.
 
 ## Create the admin Secret
 
@@ -61,7 +76,7 @@ A minimal values file with a mounted snapshot and the admin listener:
 registry: registry.example
 image:
   repository: gpu-reconcile-scheduler
-  tag: 0.0.6
+  tag: 0.0.8
 
 auth:
   existingSecret: gpu-reconcile-admin
@@ -104,7 +119,7 @@ admin/collector/telemetry-snapshot/config options.
 registry: registry.example
 image:
   repository: gpu-reconcile-scheduler
-  tag: 0.0.6
+  tag: 0.0.8
 
 auth:
   existingSecret: gpu-reconcile-admission
@@ -196,6 +211,66 @@ Requirements and consequences:
   probes for etcd mode and only the leader appears in Service endpoints.
   Mount an equivalent trusted snapshot source for every replica.
 
+## Active-loop profile (`activeLoop`)
+
+`activeLoop.enabled=true` installs the complete active single-node closed loop:
+admission with named callers, a persistent journal PVC, and one live lease per
+card; the strict lease-aware extender; the lease-gate controller with its
+mutating webhook Service, TLS Secret, and `MutatingWebhookConfiguration`; the
+independent observer with separate reader and `evidence_observer` credentials;
+and the collector sharing one atomic telemetry snapshot volume. It is the
+supported installer from ADR 0029. It is single-node and single-writer, with no
+leader election or high availability claim; Kustomize remains a legacy
+admission-only sample.
+
+Every active-loop image must be digest-pinned, either with a component
+`image.digest` value or a `repository@sha256:<64-hex>` reference:
+
+```yaml
+activeLoop:
+  enabled: true
+  node: node-a
+  card: node-a/card-0
+  schedulerName: gpu-reconcile-scheduler
+  credentials:
+    existingSecret: gpu-reconcile-active-loop
+  telemetry:
+    hostPath: /var/lib/gpu-reconcile/telemetry
+    declaredSource: static-capacity
+  leaseGateController:
+    webhook:
+      caBundle: <base64-ca-bundle>
+      tls:
+        existingSecret: gpu-reconcile-webhook-tls
+
+image:
+  repository: registry.example/gpu-reconcile-scheduler
+  digest: sha256:<extender-digest>
+leaseController:
+  image:
+    repository: registry.example/gpu-reconcile-scheduler
+    digest: sha256:<lease-controller-digest>
+leaseGateController:
+  image:
+    repository: registry.example/gpu-reconcile-scheduler
+    digest: sha256:<lease-gate-controller-digest>
+collector:
+  image:
+    repository: registry.example/gpu-reconcile-scheduler
+    digest: sha256:<collector-digest>
+```
+
+The referenced Secrets are never rendered as plaintext. The credentials Secret
+must provide `callers.json`, `owner-token`, `observer-token`, and `reader-token`;
+the webhook TLS Secret must provide `tls.crt` and `tls.key` for the webhook
+Service DNS names. The chart fails to render when digest pins, node/card
+identity, credentials, persistent journal storage, webhook TLS, or the shared
+telemetry volume are missing, and rejects shared-token admission in this
+profile. `declaredSource` is `static-capacity` for an explicit immutable
+capacity declaration, or `allocator` with an explicit declared view that
+supplies allocator identity and a fresh timestamp. The chart defaults are in
+`deploy/helm/gpu-reconcile-scheduler/values.yaml`.
+
 ## Kustomize alternative (admission)
 
 A kustomize base and dev overlay provide the same single-writer admission
@@ -221,12 +296,13 @@ then `kubectl apply -k deploy/kustomize/overlay/dev-admission-hardened`. It
 removes the shared token env, passes `-auth-config`, mounts TLS, and switches
 probes/annotations to HTTPS.
 
-The base uses image tag `0.0.7`; no registry image is published, so point your
+The base uses image tag `0.0.8`; no registry image is published, so point your
 overlay or `kubectl set image` at a registry the cluster can pull. Kustomize does not
 annotate the PVC to survive deletion, so back up the journal and audit file
 before removing it. See `deploy/kustomize/admission/README.md` in the
 repository for details and `bash hack/verify-kustomize.sh` for the local render
-check.
+check. Kustomize remains a legacy admission-only sample and is not a
+closed-loop installation claim; use Helm `activeLoop` for the closed loop.
 The existing `deploy/kustomize/base` and `overlay/dev` remain the extender
 deployment path.
 

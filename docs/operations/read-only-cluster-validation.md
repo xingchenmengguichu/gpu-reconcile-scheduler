@@ -1,10 +1,14 @@
 # Read-only cluster validation (owner-gated)
 
+> **Historical record (2026-12-28):** current scope is defined by
+> [Project scope](../scope.md). This page retains the earlier G-04
+> preparation as history; it is not a current requirement.
+>
 > Status: preparation only ｜ last updated: 2026-12-15.
 >
-> This page prepares G-04: a read-only validation run against a real cluster.
+> This page prepared G-04: a read-only validation run against a real cluster.
 > It is not a claim that the run has happened. Every cluster action below
-> requires the owner's item-by-item approval; this repository has not applied
+> required the owner's item-by-item approval; this repository has not applied
 > the manifest and does not write to any cluster as part of the active work.
 
 ## Question

@@ -267,7 +267,9 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 
 // Admit creates an active lease. The response must carry a complete active
 // lease matching the request's pod and placement; an empty or truncated 200
-// response is rejected with ErrInvalidResponse.
+// response is rejected with ErrInvalidResponse. An idempotent replay that
+// resolves to a terminal lease returns *admission.TerminalLeaseError so the
+// caller can choose a fresh request ID.
 func (c *Client) Admit(ctx context.Context, req admission.AdmitRequest) (admission.LeaseResponse, error) {
 	var resp admission.LeaseResponse
 	if err := c.do(ctx, http.MethodPost, "/admit", req, &resp); err != nil {
@@ -281,7 +283,9 @@ func (c *Client) Admit(ctx context.Context, req admission.AdmitRequest) (admissi
 
 // Reserve creates a pending lease. A new reservation is pending; an idempotent
 // replay may return the same lease already active, so both live states are
-// accepted while terminal states and mismatched identities are rejected.
+// accepted while mismatched identities are rejected. A replayed terminal lease
+// returns *admission.TerminalLeaseError; a non-replayed terminal response is
+// invalid.
 func (c *Client) Reserve(ctx context.Context, req admission.AdmitRequest) (admission.LeaseResponse, error) {
 	var resp admission.LeaseResponse
 	if err := c.do(ctx, http.MethodPost, "/reserve", req, &resp); err != nil {
@@ -356,8 +360,8 @@ func (c *Client) AbortWithRequestID(ctx context.Context, leaseID, requestID stri
 }
 
 // AbortWithEvidence fails an active or pending lease with structured release
-// evidence. Active leases require it when the server enables
-// RequireTerminalEvidence; pending leases keep their legacy behavior.
+// evidence. Active and bound pending leases require it when the server enables
+// RequireTerminalEvidence; unbound pending leases keep their legacy behavior.
 func (c *Client) AbortWithEvidence(ctx context.Context, leaseID, requestID string, evidence lease.TerminalEvidence) (admission.LeaseResponse, error) {
 	return c.transitionWithEvidence(ctx, "/abort", leaseID, requestID, &evidence, model.LeaseFailed)
 }
@@ -421,7 +425,8 @@ func (c *Client) Status(ctx context.Context) (admission.StatusResponse, error) {
 
 // StatusLeases returns the validated full lease model from GET /status. It is
 // used by lifecycle and reservation controllers that need pod/device metadata;
-// /live-leases intentionally omits ownership and pod UID fields.
+// /live-leases intentionally omits ownership fields while still returning the
+// bound pod_uid for lease-aware matching.
 func (c *Client) StatusLeases(ctx context.Context) ([]model.Lease, error) {
 	resp, err := c.Status(ctx)
 	if err != nil {
@@ -440,10 +445,11 @@ func (c *Client) StatusLeases(ctx context.Context) ([]model.Lease, error) {
 
 // LiveLeases returns the minimized pending/active lease summaries from
 // GET /live-leases, optionally filtered to an exact node. The returned leases
-// carry only the fields needed for capacity hydration (identity, placement,
-// state, start time, slices, and memory); ownership and terminal fields remain
-// empty. A nil or malformed leases array and non-live entries are rejected so
-// an incompatible server response cannot silently drop or invent capacity.
+// carry only the fields needed for capacity hydration and Pod matching
+// (identity, placement, state, start time, slices, memory, and bound pod UID);
+// ownership and terminal fields remain empty. A nil or malformed leases array
+// and non-live entries are rejected so an incompatible server response cannot
+// silently drop or invent capacity.
 func (c *Client) LiveLeases(ctx context.Context, node string) ([]model.Lease, error) {
 	path := "/live-leases"
 	if node != "" {
@@ -473,16 +479,39 @@ func (c *Client) LiveLeases(ctx context.Context, node string) ([]model.Lease, er
 		if view.StartMillis < 0 || view.ActivationMillis < 0 || view.Slices < 0 || view.MemoryMiB < 0 {
 			return nil, fmt.Errorf("admission client: live lease %q has a negative value", view.ID)
 		}
+		if !validOptionalToken(view.PodUID) {
+			return nil, fmt.Errorf("admission client: live lease %q has an invalid pod_uid", view.ID)
+		}
+		if !validOptionalToken(view.PodID) || !validOptionalToken(view.DeviceID) ||
+			!validOptionalToken(view.PartitionID) || !validOptionalToken(view.ClaimUID) ||
+			!validOptionalToken(view.Source) {
+			return nil, fmt.Errorf("admission client: live lease %q has invalid pod/device metadata", view.ID)
+		}
 		if view.ActivationMillis > 0 && view.ActivationMillis < view.StartMillis {
 			return nil, fmt.Errorf("admission client: live lease %q activates before it starts", view.ID)
+		}
+		if view.PodBoundMillis < 0 {
+			return nil, fmt.Errorf("admission client: live lease %q has a negative pod_bound_millis", view.ID)
+		}
+		if view.PodBoundMillis > 0 {
+			if view.PodUID == "" {
+				return nil, fmt.Errorf("admission client: live lease %q has pod_bound_millis without pod_uid", view.ID)
+			}
+			if view.PodBoundMillis < view.StartMillis {
+				return nil, fmt.Errorf("admission client: live lease %q pod_bound_millis precedes start", view.ID)
+			}
 		}
 		seen[view.ID] = struct{}{}
 		leases = append(leases, model.Lease{
 			ID:               view.ID,
+			PodID:            view.PodID,
+			PodUID:           view.PodUID,
+			PodBoundMillis:   view.PodBoundMillis,
 			Placement:        model.Placement{Node: view.Node, CardID: view.CardID},
 			State:            model.LeaseState(view.State),
 			DeviceID:         view.DeviceID,
 			PartitionID:      view.PartitionID,
+			ClaimUID:         view.ClaimUID,
 			Source:           view.Source,
 			StartMillis:      view.StartMillis,
 			ActivationMillis: view.ActivationMillis,
@@ -522,6 +551,15 @@ func validLeaseState(state model.LeaseState) bool {
 	}
 }
 
+func isTerminalLeaseState(state model.LeaseState) bool {
+	switch state {
+	case model.LeaseReleased, model.LeaseExpired, model.LeaseFailed:
+		return true
+	default:
+		return false
+	}
+}
+
 // validateLeaseView enforces the structural wire contract for a decoded
 // LeaseView. JSON decoding with DisallowUnknownFields alone accepts {} and
 // partially filled objects, so every required identity and non-negative
@@ -545,6 +583,20 @@ func validateLeaseView(op string, view admission.LeaseView) error {
 	}
 	if view.StartMillis < 0 || view.ActivationMillis < 0 || view.EndMillis < 0 || view.LastActiveMillis < 0 {
 		return fmt.Errorf("%w: %s: lease %q has a negative timestamp", ErrInvalidResponse, op, view.ID)
+	}
+	if view.PodBoundMillis < 0 {
+		return fmt.Errorf("%w: %s: lease %q has a negative pod_bound_millis", ErrInvalidResponse, op, view.ID)
+	}
+	if view.PodBoundMillis > 0 {
+		if view.PodUID == "" {
+			return fmt.Errorf("%w: %s: lease %q has pod_bound_millis without pod_uid", ErrInvalidResponse, op, view.ID)
+		}
+		if view.PodBoundMillis < view.StartMillis {
+			return fmt.Errorf("%w: %s: lease %q pod_bound_millis precedes start", ErrInvalidResponse, op, view.ID)
+		}
+		if view.EndMillis > 0 && view.PodBoundMillis > view.EndMillis {
+			return fmt.Errorf("%w: %s: lease %q pod_bound_millis follows terminal end", ErrInvalidResponse, op, view.ID)
+		}
 	}
 	if view.ActivationMillis > 0 && view.ActivationMillis < view.StartMillis {
 		return fmt.Errorf("%w: %s: lease %q activates before it starts", ErrInvalidResponse, op, view.ID)
@@ -610,7 +662,9 @@ func validateLeaseResponse(op string, resp admission.LeaseResponse, req admissio
 		return err
 	}
 	view := resp.Lease
-	if !expectedLeaseState(model.LeaseState(view.State), expected) {
+	state := model.LeaseState(view.State)
+	terminalReplay := resp.Replayed && isTerminalLeaseState(state)
+	if !expectedLeaseState(state, expected) && !terminalReplay {
 		return fmt.Errorf("%w: %s: lease %q has state %q, want %v", ErrInvalidResponse, op, view.ID, view.State, expected)
 	}
 	if req.Pod.ID != "" && view.PodID != req.Pod.ID {
@@ -672,6 +726,9 @@ func validateLeaseResponse(op string, resp admission.LeaseResponse, req admissio
 	if view.Slices != req.Pod.Slices || view.MemoryMiB != req.Pod.MemoryMiB {
 		return fmt.Errorf("%w: %s: lease %q resources %d slices/%d MiB do not match requested %d/%d", ErrInvalidResponse, op, view.ID, view.Slices, view.MemoryMiB, req.Pod.Slices, req.Pod.MemoryMiB)
 	}
+	if terminalReplay && !expectedLeaseState(state, expected) {
+		return &admission.TerminalLeaseError{Lease: view}
+	}
 	return nil
 }
 
@@ -697,6 +754,7 @@ func leaseFromView(view admission.LeaseView) (model.Lease, error) {
 		ID:                   view.ID,
 		PodID:                view.PodID,
 		PodUID:               view.PodUID,
+		PodBoundMillis:       view.PodBoundMillis,
 		Placement:            model.Placement{Node: view.Node, CardID: view.CardID},
 		State:                model.LeaseState(view.State),
 		DeviceID:             view.DeviceID,

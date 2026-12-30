@@ -2,6 +2,12 @@
 
 Kubernetes models a GPU as an extended resource. A pod requests a count or a memory amount, the scheduler trusts the request, and the kubelet hands the device to the container. That model works when the GPU is a scalar that only the device plugin allocates. It breaks when the card holds work the accounting layer does not see.
 
+> Scope: this page describes the active measured gate and evidence-gated
+> terminal lease. Interference and fairness examples below are frozen historical
+> explorations; the active contract is C1-C3 in the
+> [formal contract](formal-contract.md) and the
+> [Project scope](../scope.md).
+
 ## Declared state and measured state
 
 Two views exist for every card:
@@ -13,7 +19,7 @@ Two views exist for every card:
 
 The two views drift. A side process holds memory outside Kubernetes. A device plugin cache lags a release. A driver keeps a context or a reserved region. A preemption race frees a slice after the scheduler reads the ledger.
 
-The gap is visible and concrete. On a real single card, the declared free-memory view overstates the measured value by `1088 + H` MiB when an undeclared holder keeps `H` MiB. The fixed part comes from the platform; the variable part scales with the hidden hold. See [real-gap-anchor.md](../../evidence/real-gap-anchor.md).
+The gap is visible and concrete. On a real single card, the declared free-memory view overstates the measured value by a platform offset plus the hidden hold `H`. A fresh 280-pair re-measurement on the recorded card class measured `1089 + H` MiB; the earlier anchor records `1088 + H` MiB, a 1 MiB difference from baseline and driver state. The fixed part comes from the platform; the variable part scales with the hidden hold. See [real-gap-remeasurement.md](../../evidence/real-gap-remeasurement.md) and [real-gap-anchor.md](../../evidence/real-gap-anchor.md).
 
 ## A worked example
 
@@ -32,7 +38,7 @@ The gap produces four failures that a scalar model cannot see:
 | Idle occupancy | Capacity is held by a lease with no active work | Declared free memory stays low while the card is idle |
 | Unfair accounting | Share is sampled at one instant and forgets history | A tenant that ran earlier gets a fresh share; long-run deviation grows |
 
-Each loss has a scheduling decision behind it. None is fixed by a larger request, a restart, or a retry loop.
+Each loss has a scheduling decision behind it. None is fixed by a larger request, a restart, or a retry loop. The active claim covers the startup failure (measured gate) and incomplete terminal occupancy (evidence-gated lease); interference and unfair accounting remain frozen historical explorations.
 
 ## The control loop
 
@@ -44,10 +50,10 @@ The loop is the product. Each stage answers one question and has one failure res
 |---|---|---|
 | Observe | What do the declared and measured views say now? | Mark a stale card; the gate rejects it |
 | Reconcile | Can the measured card satisfy the request plus margin? | Reject the card |
-| Feasibility | Do the slices, declared memory, and freshness allow the card? The sharing form is carried but not checked. | Skip the card |
+| Feasibility | Do the declared slices and memory allow the card? Freshness is checked by the gate. | Skip the card |
 | Score | Which feasible card is the best neighbor? | Deterministic tie-break |
 | Execute | Bind the pod and open a lease | Roll back; a partial bind is a defect |
-| Reclaim | Does an active lease still have work? | Expire it and return capacity |
+| Reclaim | Is a pending lease due for timeout, or does an active lease have both Pod-gone and device-release evidence? | Expire the pending lease; reject active release without evidence and keep capacity held |
 | Evaluate | What happened, and can it be replayed? | Keep the audit event |
 
 ## Design rules
@@ -59,8 +65,8 @@ The loop is the product. Each stage answers one question and has one failure res
 | Separate hard feasibility from soft scoring | A score must never admit a pod that fails a hard constraint |
 | Make every occupancy a contract | A lease has an owner, a placement, a start time, and a terminal state |
 | Return capacity exactly once | A released lease must not keep slices or memory |
-| Account over time | A cumulative ledger prevents a tenant from resetting its share by waiting |
-| Reject stale channels | Admission requires a fresh measured sample; the gate checks measured free memory and sample age, not two-channel agreement |
+| Never timer-reclaim an active lease | Elapsed idle time does not prove the pod is gone or the device is released; active release requires both evidence facts |
+| Reject stale channels | Admission requires a fresh measured sample; the active CLI rejects a disabled gate and a non-positive max age, and the gate checks measured free memory and sample age rather than two-channel agreement |
 | Keep the core small | The reference module is dependency-free and runs in one process |
 | Simulate first | A deterministic scenario is cheaper than a cluster experiment and easier to replay |
 | State the boundary | One card, one platform, and one controlled run do not describe a fleet |
@@ -84,4 +90,4 @@ The honest claim is narrow: a reconciliation step catches a class of unsafe bind
 
 The rules produce seven narrow interfaces: Directory, Reconciler, Feasibility, Scorer, Executor, LeaseManager, and Evaluator. Each has a small method set and no hidden state machine. The contracts are in [interfaces/README.md](../interfaces/README.md).
 
-The core is in-memory and single-process by default. A JSON lease journal with a same-host advisory writer lock and revision guard, `RestoreFromJournal`, `recover`, the foreground `recover -watch` loop, and the single-writer `serve` admission API exist as opt-in durability primitives; multi-host leader election, distributed fencing, and HA deployment remain future work, not properties of the current code.
+The active core runs in one process. A JSON lease journal with a same-host advisory writer lock and revision guard, `RestoreFromJournal`, `recover`, the foreground `recover -watch` loop, and the single-writer `serve` admission API provide durability; active lease terminalization requires Pod-gone and device-release evidence, and idle timeout applies to pending leases only. Multi-host leader election, distributed fencing, and HA deployment remain future work, not properties of the current code.

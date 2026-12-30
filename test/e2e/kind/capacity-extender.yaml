@@ -30,10 +30,11 @@ spec:
           imagePullPolicy: Never
           args:
             - -addr=:8080
-            # The test drives the ledger itself; margin and age checks would
-            # add policy noise to the capacity assertion.
+            # The test drives the ledger itself and pushes a fresh timestamp
+            # after every bind; a long positive max-age keeps the age check
+            # from racing the kind scheduling path.
             - -margin-mib=0
-            - -max-age=0
+            - -max-age=30m
             - -telemetry-dir=/var/lib/gpu-reconcile/telemetry
             - -admin-addr=:9091
           env:

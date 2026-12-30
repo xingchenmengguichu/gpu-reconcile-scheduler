@@ -1,5 +1,38 @@
 {{- $fullname := include "gpu-reconcile-scheduler.fullname" . -}}
-{{- if .Values.admission.enabled }}
+{{- if .Values.activeLoop.enabled }}
+The active single-node closed loop is deployed in namespace {{ .Release.Namespace }}.
+
+Components:
+  admission:              Service {{ $fullname }}-admission (port 8080)
+  extender:               Service {{ $fullname }} (port 8080)
+  lease-gate-controller:  Service {{ $fullname }}-lease-gate-controller (port {{ .Values.activeLoop.leaseGateController.webhook.port }})
+  observer:               Service {{ $fullname }}-observer (port {{ .Values.leaseController.metricsPort | default 9093 }})
+  collector:              DaemonSet {{ $fullname }}-collector writing {{ .Values.activeLoop.telemetry.mountPath }}/{{ .Values.activeLoop.telemetry.snapshotFile }}
+
+Credentials Secret {{ .Values.activeLoop.credentials.existingSecret }} must contain:
+  {{ .Values.activeLoop.credentials.callersKey }} (named callers: owner creator, evidence_observer, read_only reader)
+  {{ .Values.activeLoop.credentials.ownerTokenKey }} (owner creator bearer token)
+  {{ .Values.activeLoop.credentials.observerTokenKey }} (evidence_observer bearer token)
+  {{ .Values.activeLoop.credentials.readerTokenKey }} (read_only bearer token)
+
+Webhook TLS Secret {{ .Values.activeLoop.leaseGateController.webhook.tls.existingSecret }} must contain
+{{ .Values.activeLoop.leaseGateController.webhook.tls.certKey }} and {{ .Values.activeLoop.leaseGateController.webhook.tls.keyKey }} for
+Service {{ $fullname }}-lease-gate-controller.{{ .Release.Namespace }}.svc; the inline caBundle must
+be the matching base64 CA bundle. The chart never renders Secret contents.
+
+The mutating webhook injects the lease scheduling gate and schedulerName
+{{ .Values.activeLoop.schedulerName }} for selected namespaces. Point the extender
+scheduler at Service {{ $fullname }} and enable the gate controller enrollment
+path before submitting GPU Pods.
+
+Single-node, single-writer, no leader election, and no HA: rollouts use
+Recreate and each Deployment has a maxUnavailable=0 PodDisruptionBudget.
+Check readiness:
+  kubectl -n {{ .Release.Namespace }} rollout status deployment/{{ $fullname }}-admission
+  kubectl -n {{ .Release.Namespace }} rollout status deployment/{{ $fullname }}
+  kubectl -n {{ .Release.Namespace }} rollout status deployment/{{ $fullname }}-lease-gate-controller
+  kubectl -n {{ .Release.Namespace }} rollout status deployment/{{ $fullname }}-observer
+{{- else if .Values.admission.enabled }}
 {{- if .Values.admission.etcd.enabled }}
 The etcd-backed admission service is deployed as {{ $fullname }} in namespace {{ .Release.Namespace }} with {{ .Values.admission.etcd.replicas }} replica(s).
 

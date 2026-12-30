@@ -9,7 +9,6 @@
 package telemetry
 
 import (
-	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -20,6 +19,7 @@ import (
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/metrics"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/strictjson"
 )
 
 const maxSnapshotBytes = 16 << 20
@@ -59,7 +59,15 @@ type Card struct {
 	// filled from SampledAtMillis, so legacy snapshots keep no declared
 	// timestamp. A negative value is invalid.
 	DeclaredSampledAtMillis int64 `json:"declared_sampled_at_millis,omitempty"`
-	SampledAtMillis         int64 `json:"sampled_at_millis,omitempty"`
+	// DeclaredSource is the explicit provenance of the declared channel:
+	// "static-capacity" or "allocator". Empty keeps legacy snapshots compatible.
+	// AllocatorID, AllocatorEpoch, and AllocatorSequence carry allocator sample
+	// identity when DeclaredSource is "allocator".
+	DeclaredSource    string `json:"declared_source,omitempty"`
+	AllocatorID       string `json:"allocator_id,omitempty"`
+	AllocatorEpoch    int64  `json:"allocator_epoch,omitempty"`
+	AllocatorSequence int64  `json:"allocator_sequence,omitempty"`
+	SampledAtMillis   int64  `json:"sampled_at_millis,omitempty"`
 }
 
 // Snapshot is the collector output.
@@ -93,16 +101,7 @@ func ParseSnapshot(data []byte, nowMillis, maxAgeMillis int64) ([]model.Card, Sn
 	if len(data) > maxSnapshotBytes {
 		return nil, snapshot, fmt.Errorf("telemetry: snapshot exceeds %d bytes", maxSnapshotBytes)
 	}
-	decoder := json.NewDecoder(bytes.NewReader(data))
-	decoder.DisallowUnknownFields()
-	if err := decoder.Decode(&snapshot); err != nil {
-		return nil, snapshot, fmt.Errorf("telemetry: %w", err)
-	}
-	var extra any
-	if err := decoder.Decode(&extra); err != io.EOF {
-		if err == nil {
-			return nil, snapshot, fmt.Errorf("telemetry: snapshot must contain one JSON object")
-		}
+	if err := strictjson.Decode(data, &snapshot); err != nil {
 		return nil, snapshot, fmt.Errorf("telemetry: %w", err)
 	}
 	if len(snapshot.Cards) == 0 {
@@ -147,6 +146,9 @@ func ParseSnapshot(data []byte, nowMillis, maxAgeMillis int64) ([]model.Card, Sn
 		default:
 			return nil, snapshot, fmt.Errorf("telemetry: card %q has unknown form %q", c.ID, c.Form)
 		}
+		if err := validateSnapshotDeclaredSource(c); err != nil {
+			return nil, snapshot, fmt.Errorf("telemetry: card %q: %w", c.ID, err)
+		}
 		if err := validateDeclaredConservation(c); err != nil {
 			return nil, snapshot, fmt.Errorf("telemetry: card %q: %w", c.ID, err)
 		}
@@ -180,18 +182,26 @@ func ParseSnapshot(data []byte, nowMillis, maxAgeMillis int64) ([]model.Card, Sn
 			stale = true
 		}
 		cards = append(cards, model.Card{
-			ID:                      c.ID,
-			Node:                    c.Node,
-			UUID:                    c.UUID,
-			PCIAddress:              c.PCIAddress,
-			Form:                    model.Form(form),
-			SliceCount:              c.SliceCount,
-			UsedSlices:              c.UsedSlices,
+			ID:              c.ID,
+			Node:            c.Node,
+			UUID:            c.UUID,
+			PCIAddress:      c.PCIAddress,
+			Form:            model.Form(form),
+			SliceCount:      c.SliceCount,
+			UsedSlices:      c.UsedSlices,
+			MemoryMiB:       c.MemoryMiB,
+			DeclaredFreeMiB: declared,
+			// DeclaredKnown is true only for an explicit declared_free_mib
+			// observation. The legacy measured-to-declared fallback keeps it
+			// false so strict closed-loop checks can distinguish provenance.
+			DeclaredKnown:           c.DeclaredFreeMiB != nil,
+			DeclaredSampledAtMillis: c.DeclaredSampledAtMillis,
+			DeclaredSource:          c.DeclaredSource,
+			AllocatorID:             c.AllocatorID,
+			AllocatorEpoch:          c.AllocatorEpoch,
+			AllocatorSequence:       c.AllocatorSequence,
 			MeasuredUsedSlices:      c.MeasuredUsedSlices,
 			MeasuredSliceKnown:      c.MeasuredSliceKnown,
-			MemoryMiB:               c.MemoryMiB,
-			DeclaredFreeMiB:         declared,
-			DeclaredSampledAtMillis: c.DeclaredSampledAtMillis,
 			MeasuredFreeMiB:         c.FreeMiB,
 			MeasuredUsedMiB:         c.UsedMiB,
 			SensitiveUsedMiB:        c.SensitiveUsedMiB,

@@ -1,14 +1,17 @@
 # Completion roadmap and gates
 
-> Status: maintained completion board ｜ last updated: 2026-12-22.
+> **Historical record (2026-12-28):** current scope and status are defined by
+> [Project scope](../scope.md). This page is retained for history and is not an active claim.
 >
-> This is the single planning board for closing local gaps without inflating
-> production claims. It links the [roadmap](../../ROADMAP.md), the
-> [gap register](gap-register.md), and
+> Status: historical status board (frozen 2026-12-28) ｜ last updated: 2026-12-21.
+>
+> This was the historical planning board for closing local gaps. It links the
+> [roadmap](../../ROADMAP.md), the [gap register](gap-register.md), and
 > [requirements traceability](../architecture/requirements-traceability.md).
-> A status moves only when a test, reproducible evidence, or an owner-approved
-> run exists. PR counts and fixture additions do not move a gate by
-> themselves.
+> A status moved only when a test, reproducible evidence, or an owner-approved
+> run existed. PR counts and fixture additions did not move a gate by
+> themselves. The tables below are historical records, not current
+> requirements.
 
 ## Status vocabulary
 
@@ -20,8 +23,8 @@
 | `owner-blocked` | Requires owner approval of an environment, credentials, or scope before execution |
 | `deferred` | Intentionally waits on a research/paper scope decision or a preceding gate |
 
-Current assessment remains **research prototype B / production readiness D+**
-until new owner-approved evidence supports a change.
+At the freeze date the historical assessment recorded **research prototype B /
+production readiness D+**. Current scope is in [Project scope](../scope.md).
 
 ## Gates
 
@@ -59,16 +62,19 @@ until new owner-approved evidence supports a change.
 | Contract refinement and atomic enforcement | `local-done` | [ADR 0023](../adr/0023-contract-refinement-and-atomic-enforcement.md) fixes dual-channel overlay clocks, restore live conflict validation, atomic activation/device revalidation, DRA stale-device blocking, immediate strict-policy persistence, replay evidence matching, structural pending reclaim, and disabled-gate strict config rejection. Adds [proof-obligations.md](../architecture/proof-obligations.md), [contract-model-v4](../../evidence/contract-model-v4.md), [contract-refinement](../../evidence/contract-refinement.md), and [controller-admission-restart](../../evidence/controller-admission-restart.md); v2/v3 frozen evidence unchanged, no TLA+/machine-proof/real-environment claim |
 | Contract closure v5 and full-chain evidence | `local-done` | [ADR 0024](../adr/0024-contract-closure-v5-and-full-chain-evidence.md) records local P0/P1 closure fixes: reservation-controller pre-activation reset waits for Pod disappearance and refuses to delete an allocated claim (P0-1/P0-2); `lease-controller -require-terminal-evidence` requires explicit `-device-release-observer=pod-only`, Helm rejects inconsistent admission/leaseController strict-evidence combinations and non-`pod-only` observers, and admission handler comments match opt-in measured slices (P1-1). Adds [contract-model-v5](../../evidence/contract-model-v5.md) (4 models/14 rows: 4 contract arms zero violations, 10 negative controls detected), [contract-refinement-v2](../../evidence/contract-refinement-v2.md) (10 rows: 6 contract, 4 legacy controls), [contract-closure-matrix](../../evidence/contract-closure-matrix.md) (4 scenarios × 3 seeds = 66 stage rows all pass), and [contribution-and-closure.md](../architecture/contribution-and-closure.md); bounded/local/synthetic only, not a machine proof or real-cluster/GPU/HA/security-certification claim; G-106 remains `in-progress` |
 
-## Per-wave rules
+## Historical per-wave rules
+
+These rules governed the historical planning board and are not current
+requirements:
 
 - One bottleneck per PR set, normally 1–2 PRs from `dev`, at most three open PRs.
-- Every change includes tests or evidence, documentation synchronization, and
-  an explicit statement of what it does **not** prove.
-- Stop and report on real-cluster access, credentials, owner hardware,
-  registry pushes, or any unapproved environment; never fabricate logs or
-  backfill dates into frozen evidence.
-- Environment-gated runs must retain sanitized raw transcripts/artifacts with
-  commit, workflow, cluster alias, and command; unavailable environments are
+- Every change included tests or evidence, documentation synchronization, and
+  an explicit statement of what it did **not** prove.
+- Work stopped and reported on real-cluster access, credentials, owner
+  hardware, registry pushes, or any unapproved environment; logs and dates were
+  never fabricated or backfilled into frozen evidence.
+- Environment-gated runs retained sanitized raw transcripts/artifacts with
+  commit, workflow, cluster alias, and command; unavailable environments were
   recorded as skips, not results.
 - No assessment-score change without new traceable evidence; owner-gated gaps
-  stay open/in-progress until their acceptance conditions are met.
+  stayed open/in-progress until their acceptance conditions were met.

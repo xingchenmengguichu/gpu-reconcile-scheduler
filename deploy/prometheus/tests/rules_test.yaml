@@ -1,0 +1,518 @@
+# Prometheus rule unit tests for deploy/prometheus/{rules,rules-core,recording}.yaml.
+# Run from this directory so the relative rule_files resolve consistently:
+#   cd deploy/prometheus/tests && promtool test rules rules_test.yaml
+rule_files:
+  - ../rules.yaml
+  - ../rules-core.yaml
+  - ../recording.yaml
+
+evaluation_interval: 1m
+
+tests:
+  - name: ReconcileGapHigh threshold and for boundary
+    interval: 1m
+    input_series:
+      - series: 'reconcile_gap_mib{node="node-a",card="gpu-0"}'
+        values: '2048+0x4 2049+0x12'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: ReconcileGapHigh
+        exp_alerts: []
+      - eval_time: 14m
+        alertname: ReconcileGapHigh
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: ReconcileGapHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: reconcile
+              node: node-a
+              card: gpu-0
+            exp_annotations:
+              summary: GPU reconciliation gap above 2 GiB
+              description: >-
+                Declared free memory exceeds measured free memory by more than
+                2 GiB on node-a/gpu-0 for 10 minutes. New binds on this card
+                may fail at startup.
+              runbook_url: https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#reconcilegaphigh
+
+  - name: StaleCardTelemetry threshold and for boundary
+    interval: 1m
+    input_series:
+      - series: 'directory_stale_cards{node="node-a",card="gpu-0"}'
+        values: '0+0x4 1+0x11'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: StaleCardTelemetry
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: StaleCardTelemetry
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: StaleCardTelemetry
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: directory
+              node: node-a
+              card: gpu-0
+            exp_annotations:
+              summary: Card telemetry is stale
+              description: >-
+                The extender has seen a stale sample for node-a/gpu-0 for 5
+                minutes. The gate rejects the card until a fresh sample
+                arrives.
+              runbook_url: https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#stalecardtelemetry
+
+  - name: TelemetrySampleOld threshold and for boundary
+    interval: 1m
+    input_series:
+      - series: 'telemetry_sample_age_seconds{node="node-a",card="gpu-0"}'
+        values: '30+0x4 31+0x12'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: TelemetrySampleOld
+        exp_alerts: []
+      - eval_time: 9m
+        alertname: TelemetrySampleOld
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: TelemetrySampleOld
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: telemetry
+              node: node-a
+              card: gpu-0
+            exp_annotations:
+              summary: GPU telemetry sample is older than 30 seconds
+              description: >-
+                The file exporter has not seen a fresh sample for
+                node-a/gpu-0 for 5 minutes. The gate will mark the card stale
+                once the configured max age is exceeded.
+              runbook_url: https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#telemetrysampleold
+
+  - name: ExtenderDown does not fire while the scrape target is up
+    interval: 1m
+    input_series:
+      - series: 'up{job="extender"}'
+        values: '1+0x15'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: ExtenderDown
+        exp_alerts: []
+
+  - name: ExtenderDown does not fire when the target series is missing
+    interval: 1m
+    input_series:
+      - series: 'up{job="other"}'
+        values: '1+0x10'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: ExtenderDown
+        exp_alerts: []
+
+  - name: ExtenderDown fires after five minutes without a scrape
+    interval: 1m
+    input_series:
+      - series: 'up{job="extender"}'
+        values: '1+0x4 0+0x11'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: ExtenderDown
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: ExtenderDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              component: extender
+              job: extender
+            exp_annotations:
+              summary: Extender scrape target is down
+              description: >-
+                Prometheus has failed to scrape the extender for 5 minutes.
+                The scheduler may be falling back to stock placement or
+                failing calls.
+              runbook_url: https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#extenderdown
+
+  - name: ExtenderErrorRateHigh below threshold does not fire
+    interval: 1m
+    input_series:
+      - series: 'extender_requests_total{method="filter"}'
+        values: '0+120x15'
+      - series: 'extender_errors_total{method="filter"}'
+        values: '0+3x15'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: ExtenderErrorRateHigh
+        exp_alerts: []
+
+  - name: ExtenderErrorRateHigh fires after ten minutes above threshold
+    interval: 1m
+    input_series:
+      - series: 'extender_requests_total{method="filter"}'
+        values: '0+120x25'
+      - series: 'extender_errors_total{method="filter"}'
+        values: '0+30x25'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: ExtenderErrorRateHigh
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: ExtenderErrorRateHigh
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              component: extender
+            exp_annotations:
+              summary: Extender error rate above 5 percent
+              description: >-
+                More than 5 percent of filter, prioritize, or preempt requests
+                have failed for 10 minutes. Check API server connectivity and
+                stale telemetry before allowing new binds.
+              runbook_url: https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#extendererrorratehigh
+
+  - name: ExtenderLatencyHigh below threshold does not fire
+    interval: 1m
+    input_series:
+      - series: 'extender_request_duration_seconds_bucket{method="filter",le="0.5"}'
+        values: '0+0x15'
+      - series: 'extender_request_duration_seconds_bucket{method="filter",le="1"}'
+        values: '0+100x15'
+      - series: 'extender_request_duration_seconds_bucket{method="filter",le="+Inf"}'
+        values: '0+100x15'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: ExtenderLatencyHigh
+        exp_alerts: []
+
+  - name: ExtenderLatencyHigh fires after ten minutes above threshold
+    interval: 1m
+    input_series:
+      - series: 'extender_request_duration_seconds_bucket{method="filter",le="0.5"}'
+        values: '0+0x25'
+      - series: 'extender_request_duration_seconds_bucket{method="filter",le="1"}'
+        values: '0+10x25'
+      - series: 'extender_request_duration_seconds_bucket{method="filter",le="2"}'
+        values: '0+100x25'
+      - series: 'extender_request_duration_seconds_bucket{method="filter",le="+Inf"}'
+        values: '0+100x25'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: ExtenderLatencyHigh
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: ExtenderLatencyHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: extender
+            exp_annotations:
+              summary: Extender p95 latency above 1 second
+              description: >-
+                The 95th percentile extender latency has exceeded one second
+                for 10 minutes. Check the scheduler extender timeout before it
+                starts failing calls.
+              runbook_url: https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#extenderlatencyhigh
+
+  - name: ReservationControllerDown does not fire while the target is up
+    interval: 1m
+    input_series:
+      - series: 'up{job="reservation-controller"}'
+        values: '1+0x12'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: ReservationControllerDown
+        exp_alerts: []
+
+  - name: ReservationControllerDown fires when the target is missing
+    interval: 1m
+    input_series:
+      - series: 'up{job="other"}'
+        values: '1+0x12'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: ReservationControllerDown
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: ReservationControllerDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              component: reservation
+              job: reservation-controller
+            exp_annotations:
+              summary: Reservation controller scrape target is down
+              description: >-
+                Prometheus has failed to scrape reservation-controller for 5
+                minutes. Pending reservations may miss holds, reminders, or
+                activation until the controller recovers.
+              runbook_url: https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#reservationcontrollerdown
+
+  - name: ReservationControllerDown fires when the target is down
+    interval: 1m
+    input_series:
+      - series: 'up{job="reservation-controller"}'
+        values: '1+0x4 0+0x11'
+    alert_rule_test:
+      - eval_time: 9m
+        alertname: ReservationControllerDown
+        exp_alerts: []
+      - eval_time: 10m
+        alertname: ReservationControllerDown
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              component: reservation
+              job: reservation-controller
+            exp_annotations:
+              summary: Reservation controller scrape target is down
+              description: >-
+                Prometheus has failed to scrape reservation-controller for 5
+                minutes. Pending reservations may miss holds, reminders, or
+                activation until the controller recovers.
+              runbook_url: https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#reservationcontrollerdown
+
+  - name: ReservationHoldFailure does not fire without failed holds
+    interval: 1m
+    input_series:
+      - series: 'reservation_hold_total{outcome="failed"}'
+        values: '0+0x15'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: ReservationHoldFailure
+        exp_alerts: []
+
+  - name: ReservationHoldFailure fires after five minutes with a failed hold
+    interval: 1m
+    input_series:
+      - series: 'reservation_hold_total{outcome="failed"}'
+        values: '0+1x20'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: ReservationHoldFailure
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: ReservationHoldFailure
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: reservation
+            exp_annotations:
+              summary: Reservation hold attempts are failing
+              description: >-
+                Admission rejected at least one reservation hold in the last 10
+                minutes. The controller replans on failure, but repeated
+                failures mean reservations cannot acquire capacity.
+              runbook_url: https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#reservationholdfailure
+
+  - name: ReservationNotificationDeadLetter threshold and for boundary
+    interval: 1m
+    input_series:
+      - series: 'notification_outbox_messages{state="failed"}'
+        values: '0+0x4 1+0x12'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: ReservationNotificationDeadLetter
+        exp_alerts: []
+      - eval_time: 14m
+        alertname: ReservationNotificationDeadLetter
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: ReservationNotificationDeadLetter
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: reservation
+            exp_annotations:
+              summary: Reservation notification outbox has failed messages
+              description: >-
+                At least one notification exhausted its retry attempts. Check
+                SMTP configuration and the outbox file; message bodies and
+                credentials are not exported as labels.
+              runbook_url: https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#reservationnotificationdeadletter
+
+  - name: ReservationWaitHigh threshold and for boundary
+    interval: 1m
+    input_series:
+      - series: 'reservation_queue_max_wait_millis'
+        values: '300000+0x4 300001+0x12'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: ReservationWaitHigh
+        exp_alerts: []
+      - eval_time: 14m
+        alertname: ReservationWaitHigh
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: ReservationWaitHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: reservation
+            exp_annotations:
+              summary: Reservation scheduling wait exceeds five minutes
+              description: >-
+                At least one queued reservation has an estimated scheduling
+                wait above five minutes for 10 minutes. Check fresh telemetry,
+                held leases, and backfill gaps before adding capacity.
+              runbook_url: https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#reservationwaithigh
+
+  - name: ReservationControllerErrors does not fire without errors
+    interval: 1m
+    input_series:
+      - series: 'reservation_controller_errors_total{operation="reconcile"}'
+        values: '0+0x15'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: ReservationControllerErrors
+        exp_alerts: []
+
+  - name: ReservationControllerErrors fires after five minutes with an error
+    interval: 1m
+    input_series:
+      - series: 'reservation_controller_errors_total{operation="reconcile"}'
+        values: '0+1x20'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: ReservationControllerErrors
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: ReservationControllerErrors
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: reservation
+            exp_annotations:
+              summary: Reservation controller reconcile operations are failing
+              description: >-
+                The reservation controller recorded one or more operation
+                errors in the last 10 minutes. Check logs, source files,
+                admission, and the Kubernetes API; held capacity may be
+                delayed.
+              runbook_url: https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#reservationcontrollererrors
+
+  - name: LeaseReclaimStalled fires after fifteen minutes with active leases
+    interval: 1m
+    input_series:
+      - series: 'lease_active_total{tenant="team-a"}'
+        values: '1+0x20'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: LeaseReclaimStalled
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: LeaseReclaimStalled
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: lease
+            exp_annotations:
+              summary: Active leases exist but none were reclaimed
+              description: >-
+                lease_active_total is above zero while lease_reclaimed_total
+                has not increased for 30 minutes. Idle occupancy may be stuck
+                without a terminal state.
+              runbook_url: https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#leasereclaimstalled
+
+  - name: LeaseReclaimStalled does not fire without active leases
+    interval: 1m
+    input_series:
+      - series: 'lease_active_total{tenant="team-a"}'
+        values: '0+0x20'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LeaseReclaimStalled
+        exp_alerts: []
+
+  - name: LeaseReclaimStalled does not fire when capacity is reclaimed
+    interval: 1m
+    input_series:
+      - series: 'lease_active_total{tenant="team-a"}'
+        values: '1+0x20'
+      - series: 'lease_reclaimed_total{reason="expired"}'
+        values: '0+1x20'
+    alert_rule_test:
+      - eval_time: 20m
+        alertname: LeaseReclaimStalled
+        exp_alerts: []
+
+  - name: ShareDeviationHigh at ten percentage points does not fire
+    interval: 1m
+    input_series:
+      - series: 'governance_share_deviation_pp'
+        values: '10+0x35'
+    alert_rule_test:
+      - eval_time: 35m
+        alertname: ShareDeviationHigh
+        exp_alerts: []
+
+  - name: ShareDeviationHigh fires after thirty minutes above threshold
+    interval: 1m
+    input_series:
+      - series: 'governance_share_deviation_pp'
+        values: '10+0x4 11+0x33'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: ShareDeviationHigh
+        exp_alerts: []
+      - eval_time: 34m
+        alertname: ShareDeviationHigh
+        exp_alerts: []
+      - eval_time: 35m
+        alertname: ShareDeviationHigh
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              component: governance
+            exp_annotations:
+              summary: Tenant share deviation above 10 percentage points
+              description: >-
+                The cumulative ledger is more than 10 percentage points away
+                from its target for 30 minutes. Check the demand trace and the
+                ledger window before changing the target shares.
+              runbook_url: https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#sharedeviationhigh
+
+  - name: Recording rules compute extender and admission rates and ratios
+    interval: 1m
+    input_series:
+      - series: 'extender_requests_total{method="filter"}'
+        values: '0+120x10'
+      - series: 'extender_errors_total{method="filter"}'
+        values: '0+30x10'
+      - series: 'reconcile_decisions_total{decision="reject",node="node-a",card="gpu-0"}'
+        values: '0+30x10'
+      - series: 'reconcile_decisions_total{decision="accept",node="node-a",card="gpu-0"}'
+        values: '0+90x10'
+      - series: 'admission_requests_total{method="admit"}'
+        values: '0+120x10'
+      - series: 'admission_errors_total{method="admit",code="conflict"}'
+        values: '0+30x10'
+    promql_expr_test:
+      - expr: sum(scheduler:extender_request_rate:5m)
+        eval_time: 5m
+        exp_samples:
+          - labels: '{}'
+            value: 2
+      - expr: sum(scheduler:extender_error_ratio:5m)
+        eval_time: 5m
+        exp_samples:
+          - labels: '{}'
+            value: 0.25
+      - expr: sum(scheduler:reconcile_reject_ratio:5m)
+        eval_time: 5m
+        exp_samples:
+          - labels: '{}'
+            value: 0.25
+      - expr: sum(scheduler:admission_request_rate:5m)
+        eval_time: 5m
+        exp_samples:
+          - labels: '{}'
+            value: 2
+      - expr: sum(scheduler:admission_error_ratio:5m)
+        eval_time: 5m
+        exp_samples:
+          - labels: '{}'
+            value: 0.25

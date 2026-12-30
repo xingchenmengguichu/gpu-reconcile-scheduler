@@ -41,17 +41,19 @@ type recoverLease struct {
 
 // runRecover is the single-writer restart path as an operator command. It
 // rebuilds directory occupancy from a telemetry snapshot, expires restored
-// leases idle for at least -idle-after, saves the post-reclaim journal, and
-// prints the result. It does not provide leader election or distributed
-// fencing; the same-host writer lock only rejects stale writes, so stop other
-// writers before running it against the same journal.
+// pending leases idle for at least -idle-after, saves the post-reclaim journal,
+// and prints the result. Active leases require complete release evidence and
+// are never expired by the idle timer. It does not provide leader election or
+// distributed fencing; the same-host writer lock only rejects stale writes, so
+// stop other writers before running it against the same journal.
 func runRecover(args []string, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("recover", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	journalPath := fs.String("journal", "", "lease journal file")
 	snapshotPath := fs.String("snapshot", "", "telemetry snapshot JSON used to rebuild card occupancy")
 	nowMillis := fs.Int64("now-millis", 0, "recovery clock in Unix milliseconds; 0 uses the current time")
-	idleAfter := fs.Duration("idle-after", defaultRecoverIdleAfter, "expire restored leases idle for at least this duration; 0 disables fixed-window reclaim")
+	maxAge := fs.Duration("max-age", 10*time.Second, "maximum telemetry sample age; must be > 0 on the active path")
+	idleAfter := fs.Duration("idle-after", defaultRecoverIdleAfter, "expire restored pending leases idle for at least this duration; active leases are never timer-reclaimed; 0 disables")
 	jsonOutput := fs.Bool("json", false, "print a JSON summary")
 	watch := fs.Bool("watch", false, "keep running as a single-writer reclaim loop until interrupted")
 	interval := fs.Duration("interval", 30*time.Second, "reclaim interval for -watch")
@@ -65,6 +67,10 @@ func runRecover(args []string, stdout, stderr io.Writer) int {
 	}
 	if *nowMillis < 0 {
 		fmt.Fprintln(stderr, "recover: -now-millis must be >= 0")
+		return 2
+	}
+	if *maxAge <= 0 || maxAge.Milliseconds() <= 0 {
+		fmt.Fprintln(stderr, "recover: -max-age must be > 0 and at least 1ms")
 		return 2
 	}
 	if *idleAfter < 0 {
@@ -99,7 +105,7 @@ func runRecover(args []string, stdout, stderr io.Writer) int {
 	if now == 0 {
 		now = time.Now().UnixMilli()
 	}
-	cards, _, err := telemetry.Load(*snapshotPath, now, 0)
+	cards, _, err := telemetry.Load(*snapshotPath, now, maxAge.Milliseconds())
 	if err != nil {
 		fmt.Fprintf(stderr, "recover: snapshot: %v\n", err)
 		return 1
@@ -110,7 +116,7 @@ func runRecover(args []string, stdout, stderr io.Writer) int {
 			return 1
 		}
 	}
-	executor, store, reclaimed, err := execute.RestoreFromJournal(*journalPath, cards, now, idleAfter.Milliseconds())
+	executor, store, reclaimed, err := execute.RestoreFromJournalActive(*journalPath, cards, now, idleAfter.Milliseconds())
 	if err != nil {
 		fmt.Fprintf(stderr, "recover: %v\n", err)
 		return 1

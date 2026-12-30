@@ -1,0 +1,13 @@
+# Active root fuzz targets: one "<package> <target>" pair per line. The
+# contract tests verify that this list matches every Fuzz function in the
+# active packages, and both the required CI smoke and the nightly workflow run
+# hack/verify-fuzz.sh through this list.
+./pkg/admission FuzzAdmissionCallersConfig
+./pkg/admission FuzzAdmissionHTTP
+./pkg/admission FuzzAdmissionSnapshotParsing
+./pkg/admission FuzzAdmissionTerminalEvidence
+./pkg/admission FuzzAuditSegmentParsing
+./pkg/admission FuzzBackupJournalRestore
+./pkg/admission FuzzBackupManifestParsing
+./pkg/extender FuzzExtenderPod
+./pkg/lease FuzzJournalOpenAndSave

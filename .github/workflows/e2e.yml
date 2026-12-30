@@ -1,19 +1,22 @@
 name: e2e
 
 # The e2e smoke is optional and is not part of the required ci gate. Path
-# filters mean GitHub shows no run at all when no matching file changed; a
-# label event only re-evaluates the same filters. Add the `e2e` label and push
-# a matching path, or dispatch the workflow manually, to force a run.
+# filters mean GitHub shows no run at all when no matching file changed;
+# adding the `e2e` label does not bypass them. Push a matching path, dispatch
+# the workflow manually, or wait for the weekly schedule to force a run.
 on:
+  schedule:
+    - cron: "23 4 * * 3"
   push:
     branches: [main]
     paths:
-      - "pkg/extender/**"
       - "cmd/gpu-reconcile-scheduler/**"
       - "pkg/**"
       - "internal/**"
       - "plugins/**"
       - "api/**"
+      - "backends/etcd/**"
+      - "experiments/eviction-smoke/**"
       - "deploy/**"
       - "test/e2e/**"
       - "go.mod"
@@ -22,12 +25,13 @@ on:
   pull_request:
     types: [opened, synchronize, reopened, labeled]
     paths:
-      - "pkg/extender/**"
       - "cmd/gpu-reconcile-scheduler/**"
       - "pkg/**"
       - "internal/**"
       - "plugins/**"
       - "api/**"
+      - "backends/etcd/**"
+      - "experiments/eviction-smoke/**"
       - "deploy/**"
       - "test/e2e/**"
       - "go.mod"
@@ -50,41 +54,10 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      # Skip cleanly when Docker is unavailable or the extender has not landed.
-      - name: Detect prerequisites
-        id: preflight
-        run: |
-          ready=true
-          reason=""
-          if ! docker info >/dev/null 2>&1; then
-            ready=false
-            reason="Docker is unavailable"
-          fi
-          if [ ! -f cmd/gpu-reconcile-scheduler/main.go ] || [ ! -f deploy/kustomize/overlay/dev/kustomization.yaml ]; then
-            ready=false
-            if [ -n "$reason" ]; then
-              reason="$reason; "
-            fi
-            reason="${reason}the unified CLI or the dev overlay is absent"
-          fi
-          echo "ready=$ready" >> "$GITHUB_OUTPUT"
-          echo "reason=$reason" >> "$GITHUB_OUTPUT"
-
-      - name: Report preflight result
-        if: steps.preflight.outputs.ready != 'true'
-        run: |
-          echo "::notice::e2e smoke skipped: ${{ steps.preflight.outputs.reason }}"
-          {
-            echo "### e2e smoke skipped"
-            echo ""
-            echo "${{ steps.preflight.outputs.reason }}"
-            echo ""
-            echo "The job exits 0 by design. The ci gate does not require this workflow."
-          } >> "$GITHUB_STEP_SUMMARY"
+        with:
+          persist-credentials: false
 
       - name: Create kind cluster
-        if: steps.preflight.outputs.ready == 'true'
         uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
         with:
           version: v0.33.0
@@ -92,37 +65,65 @@ jobs:
           node_image: kindest/node:v1.35.8@sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0
 
       - name: Run extender and kube-scheduler e2e
-        if: steps.preflight.outputs.ready == 'true'
         env:
           CLUSTER_NAME: gpu-reconcile
           SKIP_CLUSTER_CREATE: "1"
-        run: bash test/e2e/kind/run.sh
+        run: |
+          set -o pipefail
+          mkdir -p artifacts/e2e/kind/smoke
+          {
+            echo "workflow=e2e-kind-extender-smoke"
+            echo "commit=${GITHUB_SHA}"
+            echo "run_id=${GITHUB_RUN_ID}"
+            echo "cluster=${CLUSTER_NAME}"
+            echo "started_at=$(date -u +%FT%TZ)"
+          } > artifacts/e2e/kind/smoke/metadata.txt
+          bash test/e2e/kind/run.sh 2>&1 | tee artifacts/e2e/kind/smoke/transcript.log
 
       # Reuses the cluster and the image built above. The capacity script
       # drives the admin ingestion endpoint (the collector path) after every
       # bind and asserts the fifth 1 GiB pod is rejected with
       # measured_shortfall on a 4 GiB card.
       - name: Run capacity ledger e2e
-        if: steps.preflight.outputs.ready == 'true'
         env:
           CLUSTER_NAME: gpu-reconcile
           SKIP_CLUSTER_CREATE: "1"
           IMAGE: gpu-reconcile-scheduler:e2e
-        run: bash test/e2e/kind/capacity.sh
+        run: |
+          set -o pipefail
+          mkdir -p artifacts/e2e/kind/capacity
+          {
+            echo "workflow=e2e-kind-capacity-ledger"
+            echo "commit=${GITHUB_SHA}"
+            echo "run_id=${GITHUB_RUN_ID}"
+            echo "cluster=${CLUSTER_NAME}"
+            echo "image=${IMAGE}"
+            echo "started_at=$(date -u +%FT%TZ)"
+          } > artifacts/e2e/kind/capacity/metadata.txt
+          bash test/e2e/kind/capacity.sh 2>&1 | tee artifacts/e2e/kind/capacity/transcript.log
 
       # Builds the collector image, runs telemetry collect against a fixture
       # CSV inside kind, and asserts the pushed snapshot drives the standard
       # filter: free admits, full rejects with measured_shortfall.
       - name: Run collector image e2e
-        if: steps.preflight.outputs.ready == 'true'
         env:
           CLUSTER_NAME: gpu-reconcile
           SKIP_CLUSTER_CREATE: "1"
           EXTENDER_IMAGE: gpu-reconcile-scheduler:e2e
-        run: bash test/e2e/kind/collector.sh
+        run: |
+          set -o pipefail
+          mkdir -p artifacts/e2e/kind/collector
+          {
+            echo "workflow=e2e-kind-collector-image"
+            echo "commit=${GITHUB_SHA}"
+            echo "run_id=${GITHUB_RUN_ID}"
+            echo "cluster=${CLUSTER_NAME}"
+            echo "extender_image=${EXTENDER_IMAGE}"
+            echo "started_at=$(date -u +%FT%TZ)"
+          } > artifacts/e2e/kind/collector/metadata.txt
+          bash test/e2e/kind/collector.sh 2>&1 | tee artifacts/e2e/kind/collector/transcript.log
 
       - name: Set up Go
-        if: steps.preflight.outputs.ready == 'true'
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.27.5"
@@ -133,7 +134,6 @@ jobs:
       # API server. Like this whole workflow it is not required by the ci gate.
       - name: Run Eviction API smoke
         id: eviction_smoke
-        if: steps.preflight.outputs.ready == 'true'
         env:
           CLUSTER_NAME: gpu-reconcile
           SKIP_CLUSTER_CREATE: "1"
@@ -156,4 +156,30 @@ jobs:
           name: kind-eviction-transcript
           path: artifacts/e2e/eviction/
           if-no-files-found: error
+          retention-days: 14
+
+      - name: Collect logs on failure
+        if: failure()
+        run: |
+          mkdir -p artifacts/e2e/kind
+          {
+            echo "=== cluster pods ==="
+            kubectl get pods -A -o wide || true
+            echo "=== cluster events ==="
+            kubectl get events -A --sort-by=.lastTimestamp || true
+            for namespace in gpu-reconcile-system gpu-reconcile-capacity gpu-reconcile-collector; do
+              echo "=== namespace ${namespace} ==="
+              kubectl -n "${namespace}" describe pods || true
+              kubectl -n "${namespace}" describe deployments,jobs,services,endpoints || true
+              kubectl -n "${namespace}" get events --sort-by=.lastTimestamp || true
+            done
+          } 2>&1 | tee artifacts/e2e/kind/failure-logs.txt
+
+      - name: Upload kind e2e artifacts
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: kind-e2e-artifacts
+          path: artifacts/e2e/kind/
+          if-no-files-found: warn
           retention-days: 14

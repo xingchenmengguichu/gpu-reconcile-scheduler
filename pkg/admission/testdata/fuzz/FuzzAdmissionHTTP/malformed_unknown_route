@@ -1,0 +1,2 @@
+go test fuzz v1
+[]byte("\n\x00\x8e{\"pod\":{\"id\":\"pod-seed\",\"pod_uid\":\"pod-uid-seed\",\"slices\":1,\"memory_mib\":1536},\"card_id\":\"card-a\",\"node\":\"node-a\",\"request_id\":\"seed-reserve\"}\t\x00\x0eunknown=node-a\xff")

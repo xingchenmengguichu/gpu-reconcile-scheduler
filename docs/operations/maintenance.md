@@ -17,7 +17,7 @@
 | Dependency update | Weekly, through Dependabot |
 | Evidence re-run | Every release and every behavior change |
 | Stale issue sweep | Monthly |
-| Scorecard and gap-register review | Monthly, and after every behavior change batch; refresh `assessment-2026-12.md` and the authoritative gap register |
+| Historical status page review | Retired on 2026-12-28; the assessment and gap register are historical records and current scope is in `docs/scope.md` |
 
 ## Ownership
 
@@ -39,8 +39,8 @@
 
 ## Repository hygiene
 
-- `make verify` is the local gate. `ci gate` is the required remote context on `main` and `dev`; see [ci.md](ci.md).
+- `make verify` is the active local gate. `ci gate` is the required remote context on `main` and `dev`; see [ci.md](ci.md).
 - A red `ci gate` on `main` is a release blocker.
-- `make docs-check` keeps README and evidence numbers tied to the simulator.
-- The nightly workflow re-runs the demo and the benchmark.
+- `make docs-check` runs the active docs guard; historical simulator line matching runs through `make verify-historical`.
+- The nightly workflow re-runs the demo and the benchmark as historical evidence checks.
 - Do not commit generated binaries, coverage files, or local configuration.

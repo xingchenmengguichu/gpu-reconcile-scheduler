@@ -6,6 +6,7 @@ import (
 	"io"
 	"math"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/cardownership"
@@ -21,10 +22,10 @@ func runExtender(args []string, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	addr := fs.String("addr", ":8080", "listen address")
 	margin := fs.Int64("margin-mib", 512, "reconciliation margin in MiB")
-	maxAge := fs.Duration("max-age", 10*time.Second, "maximum telemetry sample age; zero disables the check")
+	maxAge := fs.Duration("max-age", 10*time.Second, "maximum telemetry sample age; must be > 0 on the active path")
 	declaredMaxAgeMillis := fs.Int64("declared-max-age-millis", 0, "maximum declared-channel sample age in milliseconds; zero disables")
-	requireFreshness := fs.Bool("require-freshness", false, "strict freshness: require max-age > 0 and a positive decision clock unless -allow-no-max-age is set")
-	allowNoMaxAge := fs.Bool("allow-no-max-age", false, "UNSAFE: allow max-age=0 with -require-freshness")
+	requireFreshness := fs.Bool("require-freshness", true, "freshness is required on the active path; retained for compatibility")
+	allowNoMaxAge := fs.Bool("allow-no-max-age", false, "retired: not accepted on the active path")
 	requireSliceAccounting := fs.Bool("require-slice-accounting", false, "require measured slice accounting in the reconciliation gate")
 	tlsCert := fs.String("tls-cert", "", "TLS certificate file; requires -tls-key")
 	tlsKey := fs.String("tls-key", "", "TLS key file; requires -tls-cert")
@@ -56,6 +57,9 @@ func runExtender(args []string, stderr io.Writer) int {
 	flowAdmissionTimeout := fs.Duration("flow-admission-timeout", 10*time.Second, "read-only flow admission request timeout")
 	flowReservationsFile := fs.String("flow-reservations-file", "", "optional reservation queue JSON file for the console scheduling-flow view")
 	flowNotificationsFile := fs.String("flow-notifications-file", "", "optional notification outbox JSON file for the console scheduling-flow view")
+	leaseAdmissionURL := fs.String("lease-admission-url", "", "optional read-only admission base URL for the lease-aware standard extender")
+	leaseTokenEnv := fs.String("lease-token-env", "ADMISSION_LEASE_TOKEN", "environment variable holding the read-only lease admission bearer token")
+	requireLease := fs.Bool("require-lease", false, "require a matching live lease for GPU Pods in the standard extender; requires -lease-admission-url and a non-empty -lease-token-env")
 	configPath := fs.String("config", "", "JSON config file for defaults; explicit flags win")
 	if err := fs.Parse(args); err != nil {
 		return flagParseExit(err)
@@ -125,11 +129,14 @@ func runExtender(args []string, stderr io.Writer) int {
 	marginValue := *margin
 	maxAgeValue := *maxAge
 	declaredMaxAgeMillisValue := *declaredMaxAgeMillis
-	requireFreshnessValue := *requireFreshness
 	allowNoMaxAgeValue := *allowNoMaxAge
 	requireSliceAccountingValue := *requireSliceAccounting
 	explicit := make(map[string]bool)
 	fs.Visit(func(f *flag.Flag) { explicit[f.Name] = true })
+	if explicit["require-freshness"] && !*requireFreshness {
+		fmt.Fprintln(stderr, "-require-freshness=false is not supported on the active path")
+		return 2
+	}
 	topologyFileValue := *topologyFile
 	fragmentationWeightValue := *fragmentationWeight
 	topologyWeightValue := *topologyWeight
@@ -146,6 +153,10 @@ func runExtender(args []string, stderr io.Writer) int {
 		weightsSet = true
 	}
 	if explicit["reconcile-enabled"] {
+		if !*reconcileEnabled {
+			fmt.Fprintln(stderr, "-reconcile-enabled=false is not supported on the active path")
+			return 2
+		}
 		enabled := *reconcileEnabled
 		reconcileEnabledValue = &enabled
 	}
@@ -163,9 +174,6 @@ func runExtender(args []string, stderr io.Writer) int {
 		}
 		if !explicit["declared-max-age-millis"] {
 			declaredMaxAgeMillisValue = cfg.Reconcile.DeclaredMaxAgeMillis
-		}
-		if !explicit["require-freshness"] {
-			requireFreshnessValue = cfg.Reconcile.RequireFreshness
 		}
 		if !explicit["allow-no-max-age"] {
 			allowNoMaxAgeValue = cfg.Reconcile.AllowNoMaxAge
@@ -203,9 +211,9 @@ func runExtender(args []string, stderr io.Writer) int {
 			}
 		}
 		weightsSet = true
-		if !explicit["reconcile-enabled"] {
-			enabled := cfg.Reconcile.Enabled
-			reconcileEnabledValue = &enabled
+		if !cfg.Reconcile.Enabled && !explicit["reconcile-enabled"] {
+			fmt.Fprintln(stderr, "extender: config reconcile.enabled=false is not supported on the active path")
+			return 1
 		}
 		if !explicit["form-policy"] {
 			formPolicyValue = cfg.FormPolicy
@@ -215,10 +223,15 @@ func runExtender(args []string, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "-declared-max-age-millis must be >= 0")
 		return 2
 	}
-	if requireFreshnessValue && maxAgeValue <= 0 && !allowNoMaxAgeValue {
-		fmt.Fprintln(stderr, "-require-freshness requires -max-age > 0 unless -allow-no-max-age is set")
+	if maxAgeValue <= 0 {
+		fmt.Fprintln(stderr, "-max-age must be > 0 on the active path")
 		return 2
 	}
+	if allowNoMaxAgeValue {
+		fmt.Fprintln(stderr, "-allow-no-max-age is not accepted on the active path")
+		return 2
+	}
+	allowNoMaxAgeValue = false
 	if weightsSet {
 		if !finiteNonNegative(weights.Interference) || !finiteNonNegative(weights.Gap) || !finiteNonNegative(weights.Packing) {
 			fmt.Fprintln(stderr, "-interference-weight, -gap-weight, and -packing-weight must be finite and >= 0")
@@ -242,6 +255,24 @@ func runExtender(args []string, stderr io.Writer) int {
 		fmt.Fprintf(stderr, "extender: form-policy: %v\n", err)
 		return 2
 	}
+	if *requireLease {
+		if strings.TrimSpace(*leaseAdmissionURL) == "" {
+			fmt.Fprintln(stderr, "-require-lease requires -lease-admission-url")
+			return 2
+		}
+		if strings.TrimSpace(*leaseTokenEnv) == "" {
+			fmt.Fprintln(stderr, "-require-lease requires -lease-token-env")
+			return 2
+		}
+	}
+	leaseAdmissionToken := ""
+	if strings.TrimSpace(*leaseTokenEnv) != "" {
+		leaseAdmissionToken = os.Getenv(*leaseTokenEnv)
+	}
+	if *requireLease && leaseAdmissionToken == "" {
+		fmt.Fprintf(stderr, "-require-lease requires environment variable %s to hold a lease admission token\n", *leaseTokenEnv)
+		return 2
+	}
 	var ownership *cardownership.Policy
 	if *ownershipFile != "" {
 		loaded, err := cardownership.LoadPolicy(*ownershipFile)
@@ -256,12 +287,12 @@ func runExtender(args []string, stderr io.Writer) int {
 		fmt.Fprintln(stderr, err)
 		return 1
 	}
-	if err := extender.Run(extender.Options{
+	if err := extender.RunActive(extender.Options{
 		Addr:                   *addr,
 		MarginMiB:              marginValue,
 		MaxAge:                 maxAgeValue,
 		DeclaredMaxAgeMillis:   declaredMaxAgeMillisValue,
-		RequireFreshness:       requireFreshnessValue,
+		RequireFreshness:       true,
 		AllowNoMaxAge:          allowNoMaxAgeValue,
 		RequireSliceAccounting: requireSliceAccountingValue,
 		TLSCert:                *tlsCert,
@@ -287,6 +318,9 @@ func runExtender(args []string, stderr io.Writer) int {
 		FormPolicy:             formPolicyValue,
 		Ownership:              ownership,
 		Flow:                   flowConfig,
+		LeaseAdmissionURL:      *leaseAdmissionURL,
+		LeaseAdmissionToken:    leaseAdmissionToken,
+		RequireLease:           *requireLease,
 	}); err != nil {
 		fmt.Fprintln(stderr, err)
 		return 1

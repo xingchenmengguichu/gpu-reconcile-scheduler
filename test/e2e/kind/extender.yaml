@@ -30,9 +30,9 @@ spec:
           args:
             - -addr=:8080
             - -margin-mib=0
-            # The snapshot is static for the test; the age check would turn it
-            # stale mid-run. Timestamps are still required.
-            - -max-age=0
+            # The e2e script stamps the snapshot at test start; a long positive
+            # max-age keeps it fresh through the kind rollout and scheduling.
+            - -max-age=30m
             - -telemetry-snapshot=/etc/gpu/snapshot.json
           ports:
             - name: http

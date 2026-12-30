@@ -17,14 +17,20 @@ import (
 
 // Manager is an in-memory lease store.
 type Manager struct {
-	mu                      sync.Mutex
-	leases                  map[string]model.Lease
-	terminalEvidence        map[string]TerminalEvidence
-	requireTerminalEvidence bool
-	seq                     int
+	mu                            sync.Mutex
+	leases                        map[string]model.Lease
+	terminalEvidence              map[string]TerminalEvidence
+	requireTerminalEvidence       bool
+	requireTerminalEvidencePinned bool
+	activePolicy                  bool
+	activePolicyPinned            bool
+	evidenceMaxAgeMillis          int64
+	seq                           int
 }
 
-// New creates an empty lease manager.
+// New creates an empty legacy lease manager. It keeps the historical evidence
+// policy unless strict enforcement is enabled later. New active-path callers
+// should use NewActive.
 func New() *Manager {
 	return &Manager{
 		leases:           make(map[string]model.Lease),
@@ -32,13 +38,33 @@ func New() *Manager {
 	}
 }
 
+// NewActive creates an empty lease manager for the active contract. Active
+// leases require complete PodGone and DeviceReleased evidence before any
+// terminal transition, and the idle timer never reclaims an active lease. The
+// evidence requirement cannot be disabled afterwards.
+func NewActive() *Manager {
+	m := New()
+	m.requireTerminalEvidence = true
+	m.requireTerminalEvidencePinned = true
+	m.activePolicy = true
+	m.activePolicyPinned = true
+	m.evidenceMaxAgeMillis = DefaultEvidenceMaxAgeMillis
+	return m
+}
+
 // SetRequireTerminalEvidence toggles strict evidence enforcement for this
-// manager. The default is false, preserving legacy behavior. When enabled,
-// Release, Claim, and Reclaim reject or skip active leases that lack complete
-// TerminalEvidence. Pending leases are unchanged.
+// manager. A manager created by NewActive pins the policy: once true, a later
+// false call is ignored so a runtime caller cannot downgrade the active
+// evidence contract. Legacy managers may still toggle the policy for explicit
+// compatibility paths. When enabled, Release, Claim, and Reclaim reject or
+// skip active leases that lack complete TerminalEvidence. Pending leases are
+// unchanged.
 func (m *Manager) SetRequireTerminalEvidence(require bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if !require && (m.requireTerminalEvidencePinned || m.activePolicy) {
+		return
+	}
 	m.requireTerminalEvidence = require
 }
 
@@ -46,7 +72,59 @@ func (m *Manager) SetRequireTerminalEvidence(require bool) {
 func (m *Manager) RequireTerminalEvidence() bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.requireTerminalEvidence
+	return m.requireTerminalEvidence || m.activePolicy
+}
+
+// SetActivePolicy enables or disables the active identity policy. Enabling is
+// permanent: active leases require Pod identity, activation requires a bound
+// Pod UID, and terminal evidence must echo the lease identity. Active policy
+// also requires complete terminal evidence. Once enabled, a later false call is
+// ignored so a runtime caller or restored journal cannot weaken it.
+func (m *Manager) SetActivePolicy(active bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !active && m.activePolicyPinned {
+		return
+	}
+	m.activePolicy = active
+	if active {
+		m.activePolicyPinned = true
+		m.requireTerminalEvidence = true
+		if m.evidenceMaxAgeMillis <= 0 {
+			m.evidenceMaxAgeMillis = DefaultEvidenceMaxAgeMillis
+		}
+	}
+}
+
+// ActivePolicy reports whether the active identity policy is enabled.
+func (m *Manager) ActivePolicy() bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.activePolicy
+}
+
+// SetEvidenceMaxAgeMillis configures the maximum age of the device-release
+// observation accepted by a new terminal transition. Zero disables the age
+// check on the legacy path, while the active policy requires a positive bound.
+func (m *Manager) SetEvidenceMaxAgeMillis(maxAgeMillis int64) error {
+	if maxAgeMillis < 0 {
+		return fmt.Errorf("lease: evidence max age must be >= 0")
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.activePolicy && maxAgeMillis == 0 {
+		return fmt.Errorf("lease: active evidence max age must be > 0")
+	}
+	m.evidenceMaxAgeMillis = maxAgeMillis
+	return nil
+}
+
+// EvidenceMaxAgeMillis returns the configured maximum age of a device-release
+// observation at a terminal transition.
+func (m *Manager) EvidenceMaxAgeMillis() int64 {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.evidenceMaxAgeMillis
 }
 
 // TerminalEvidenceFor returns the persisted release evidence for a terminal
@@ -96,8 +174,8 @@ func (m *Manager) createWithDevice(pod model.Pod, placement model.Placement, sta
 		pod.Priority < 0 || pod.DeadlineMillis < 0 || pod.DurationMillis < 0 || placement.CardID == "" ||
 		!validLeaseToken(pod.PodUID) || !validLeaseToken(deviceID) || !validLeaseToken(partitionID) || !validLeaseToken(source) ||
 		!validLeaseToken(claimID) || !validLeaseToken(allocationID) || !validLeaseToken(claimUID) ||
-		!validLeaseWindow(nowMillis, scheduledStart, scheduledEnd) ||
-		!validHardEnd(nowMillis, scheduledStart, scheduledEnd, hardEnd) {
+		!ValidLeaseWindow(nowMillis, scheduledStart, scheduledEnd) ||
+		!ValidHardEnd(nowMillis, scheduledStart, scheduledEnd, hardEnd) {
 		return model.Lease{}
 	}
 	if claimUID != "" && claimID == "" {
@@ -105,6 +183,9 @@ func (m *Manager) createWithDevice(pod model.Pod, placement model.Placement, sta
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if state == model.LeaseActive && m.activePolicy && pod.PodUID == "" {
+		return model.Lease{}
+	}
 	m.seq++
 	id := fmt.Sprintf("lease-%d", m.seq)
 	createKind := "admit"
@@ -139,6 +220,9 @@ func (m *Manager) createWithDevice(pod model.Pod, placement model.Placement, sta
 		RequestID:            requestID,
 		Caller:               caller,
 	}
+	if pod.PodUID != "" {
+		l.PodBoundMillis = nowMillis
+	}
 	if state == model.LeaseActive {
 		// Direct admit/acquire creates an already-active lease. Pending
 		// reservations leave ActivationMillis zero until Activate assigns it.
@@ -148,11 +232,12 @@ func (m *Manager) createWithDevice(pod model.Pod, placement model.Placement, sta
 	return l
 }
 
-// validLeaseToken accepts empty optional metadata or a bounded printable-ASCII
-// token. It keeps PodUID, DeviceID, and PartitionID from carrying control
-// characters into journal records or logs while allowing UUIDs, PCI addresses,
-// and DRA pool/device identifiers.
-func validLeaseWindow(startMillis, scheduledStart, scheduledEnd int64) bool {
+// ValidLeaseWindow reports whether scheduledStart and scheduledEnd form a
+// valid optional reservation window for a lease starting at startMillis. A
+// zero end requires a zero start, a non-zero end must not precede the start,
+// a non-zero scheduled start must not precede startMillis, and the window must
+// not already have ended at startMillis.
+func ValidLeaseWindow(startMillis, scheduledStart, scheduledEnd int64) bool {
 	if scheduledStart < 0 || scheduledEnd < 0 {
 		return false
 	}
@@ -168,10 +253,26 @@ func validLeaseWindow(startMillis, scheduledStart, scheduledEnd int64) bool {
 	return scheduledEnd >= startMillis
 }
 
-// validHardEnd checks the optional enforceable end of an occupancy. A hard end
+// validLeaseToken accepts empty optional metadata or a bounded printable-ASCII
+// token. It keeps PodUID, DeviceID, and PartitionID from carrying control
+// characters into journal records or logs while allowing UUIDs, PCI addresses,
+// and DRA pool/device identifiers.
+func validLeaseToken(value string) bool {
+	if len(value) > 1024 {
+		return false
+	}
+	for _, r := range value {
+		if r < 0x21 || r > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
+// ValidHardEnd checks the optional enforceable end of an occupancy. A hard end
 // is always at or after the lease start and cannot precede a declared
-// scheduled end; zero means no enforceable end.
-func validHardEnd(startMillis, scheduledStart, scheduledEnd, hardEnd int64) bool {
+// scheduled start or end; zero means no enforceable end.
+func ValidHardEnd(startMillis, scheduledStart, scheduledEnd, hardEnd int64) bool {
 	if hardEnd < 0 {
 		return false
 	}
@@ -190,18 +291,6 @@ func validHardEnd(startMillis, scheduledStart, scheduledEnd, hardEnd int64) bool
 	return true
 }
 
-func validLeaseToken(value string) bool {
-	if len(value) > 1024 {
-		return false
-	}
-	for _, r := range value {
-		if r < 0x21 || r > 0x7e {
-			return false
-		}
-	}
-	return true
-}
-
 // Activate moves a pending lease to active. It returns false for an unknown or
 // non-pending lease.
 func (m *Manager) Activate(id string, nowMillis int64) (model.Lease, bool) {
@@ -209,6 +298,9 @@ func (m *Manager) Activate(id string, nowMillis int64) (model.Lease, bool) {
 	defer m.mu.Unlock()
 	l, ok := m.leases[id]
 	if !ok || l.State != model.LeasePending || !liveClockOK(l, nowMillis) {
+		return l, false
+	}
+	if m.activePolicy && l.PodUID == "" {
 		return l, false
 	}
 	if l.ScheduledStartMillis > 0 && nowMillis < l.ScheduledStartMillis {
@@ -242,6 +334,9 @@ func (m *Manager) ActivateAll(ids []string, nowMillis int64) ([]model.Lease, boo
 		if !ok || l.State != model.LeasePending || !liveClockOK(l, nowMillis) {
 			return nil, false
 		}
+		if m.activePolicy && l.PodUID == "" {
+			return nil, false
+		}
 		if l.ScheduledStartMillis > 0 && nowMillis < l.ScheduledStartMillis {
 			return nil, false
 		}
@@ -269,16 +364,16 @@ func (m *Manager) ActivateAll(ids []string, nowMillis int64) ([]model.Lease, boo
 func (m *Manager) Release(id string, state model.LeaseState, nowMillis int64) (model.Lease, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	l, err := m.releaseLocked(id, state, nowMillis, nil, m.requireTerminalEvidence)
+	l, err := m.releaseLocked(id, state, nowMillis, nil, m.requireTerminalEvidence || m.activePolicy)
 	if err != nil {
 		return l, false
 	}
 	return l, true
 }
 
-// ReleaseWithEvidence is Release with required release evidence. An active
-// lease requires both PodGone and DeviceReleased; a pending lease never bound a
-// pod or device and keeps the legacy no-evidence path, while any supplied
+// ReleaseWithEvidence is Release with required release evidence. Every active
+// lease and every bound pending lease requires both PodGone and DeviceReleased;
+// unbound pending leases keep the legacy no-evidence path, while any supplied
 // payload still needs a valid non-negative, non-future timestamp.
 func (m *Manager) ReleaseWithEvidence(id string, state model.LeaseState, nowMillis int64, evidence TerminalEvidence) (model.Lease, error) {
 	m.mu.Lock()
@@ -300,14 +395,14 @@ func (m *Manager) releaseLocked(id string, state model.LeaseState, nowMillis int
 	if !liveClockOK(l, nowMillis) {
 		return l, fmt.Errorf("%w: lease %q at %d, now is %d", ErrClockRegression, id, l.LastActiveMillis, nowMillis)
 	}
-	if err := validateTransitionEvidence(l, nowMillis, evidence, required); err != nil {
+	if err := validateTransitionEvidence(l, nowMillis, evidence, required, m.activePolicy, m.evidenceMaxAgeMillis); err != nil {
 		return l, err
 	}
-	wasActive := l.State == model.LeaseActive
+	needsEvidence := RequiresTerminalEvidence(l)
 	l.State = state
 	l.EndMillis = nowMillis
 	m.leases[id] = l
-	if wasActive && evidence != nil {
+	if needsEvidence && evidence != nil {
 		m.terminalEvidence[id] = *evidence
 	}
 	return l, nil
@@ -320,29 +415,33 @@ func (m *Manager) releaseLocked(id string, state model.LeaseState, nowMillis int
 func (m *Manager) Claim(id string, allowed []model.LeaseState, target model.LeaseState, nowMillis int64) (model.Lease, bool) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	l, err := m.claimLocked(id, allowed, target, nowMillis, nil, m.requireTerminalEvidence)
+	l, err := m.claimLocked(id, allowed, target, nowMillis, nil, m.requireTerminalEvidence || m.activePolicy, m.evidenceMaxAgeMillis)
 	if err != nil {
 		return l, false
 	}
 	return l, true
 }
 
-// ClaimWithEvidence is Claim with required release evidence. Active leases must
-// supply both PodGone and DeviceReleased with a non-negative, non-future
-// ObservedAtMillis. Pending leases remain unchanged and do not require evidence.
+// ClaimWithEvidence is Claim with required release evidence. Active and bound
+// pending leases must supply both PodGone and DeviceReleased with a
+// non-negative, non-future ObservedAtMillis. Unbound pending leases remain
+// unchanged and do not require evidence.
 func (m *Manager) ClaimWithEvidence(id string, allowed []model.LeaseState, target model.LeaseState, nowMillis int64, evidence TerminalEvidence) (model.Lease, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.claimLocked(id, allowed, target, nowMillis, &evidence, true)
+	return m.claimLocked(id, allowed, target, nowMillis, &evidence, true, m.evidenceMaxAgeMillis)
 }
 
-func (m *Manager) claimWithEvidenceRules(id string, allowed []model.LeaseState, target model.LeaseState, nowMillis int64, evidence *TerminalEvidence, required bool) (model.Lease, error) {
+func (m *Manager) claimWithEvidenceRules(id string, allowed []model.LeaseState, target model.LeaseState, nowMillis int64, evidence *TerminalEvidence, required bool, evidenceMaxAgeMillis int64) (model.Lease, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	return m.claimLocked(id, allowed, target, nowMillis, evidence, required)
+	if evidenceMaxAgeMillis < 0 {
+		return model.Lease{}, fmt.Errorf("lease: evidence max age must be >= 0")
+	}
+	return m.claimLocked(id, allowed, target, nowMillis, evidence, required, evidenceMaxAgeMillis)
 }
 
-func (m *Manager) claimLocked(id string, allowed []model.LeaseState, target model.LeaseState, nowMillis int64, evidence *TerminalEvidence, required bool) (model.Lease, error) {
+func (m *Manager) claimLocked(id string, allowed []model.LeaseState, target model.LeaseState, nowMillis int64, evidence *TerminalEvidence, required bool, evidenceMaxAgeMillis int64) (model.Lease, error) {
 	if !isTerminal(target) {
 		return model.Lease{}, fmt.Errorf("%w: target state %q is not terminal", ErrInvalidTransition, target)
 	}
@@ -363,14 +462,14 @@ func (m *Manager) claimLocked(id string, allowed []model.LeaseState, target mode
 	if !liveClockOK(l, nowMillis) {
 		return l, fmt.Errorf("%w: lease %q at %d, now is %d", ErrClockRegression, id, l.LastActiveMillis, nowMillis)
 	}
-	if err := validateTransitionEvidence(l, nowMillis, evidence, required); err != nil {
+	if err := validateTransitionEvidence(l, nowMillis, evidence, required, m.activePolicy, evidenceMaxAgeMillis); err != nil {
 		return l, err
 	}
-	wasActive := l.State == model.LeaseActive
+	needsEvidence := RequiresTerminalEvidence(l)
 	l.State = target
 	l.EndMillis = nowMillis
 	m.leases[id] = l
-	if wasActive && evidence != nil {
+	if needsEvidence && evidence != nil {
 		m.terminalEvidence[id] = *evidence
 	}
 	return l, nil
@@ -473,13 +572,19 @@ func (m *Manager) ReclaimWithOptions(nowMillis, idleAfterMillis int64, opts Recl
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	skipActive := opts.SkipActive || m.requireTerminalEvidence
+	skipActive := opts.SkipActive || m.requireTerminalEvidence || m.activePolicy
 	var out []model.Lease
 	for id, l := range m.leases {
 		if l.State != model.LeaseActive && l.State != model.LeasePending {
 			continue
 		}
 		if l.State == model.LeaseActive && skipActive {
+			continue
+		}
+		// A bound pending lease has accepted a workload/device/claim identity
+		// and is no longer a bare reservation; elapsed time alone cannot prove
+		// the bound resource is gone.
+		if l.State == model.LeasePending && leaseHasBoundIdentity(l) {
 			continue
 		}
 		// Exact-device leases are released only by an explicit
@@ -519,6 +624,23 @@ func (m *Manager) List() []model.Lease {
 	defer m.mu.Unlock()
 	out := make([]model.Lease, 0, len(m.leases))
 	for _, l := range m.leases {
+		out = append(out, l)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
+	return out
+}
+
+// LiveLeases returns pending and active leases sorted by ID. Terminal leases
+// are neither copied nor sorted; callers that need the full history use
+// Snapshot or List.
+func (m *Manager) LiveLeases() []model.Lease {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	out := make([]model.Lease, 0, len(m.leases))
+	for _, l := range m.leases {
+		if l.State != model.LeasePending && l.State != model.LeaseActive {
+			continue
+		}
 		out = append(out, l)
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].ID < out[j].ID })
@@ -609,13 +731,24 @@ func (m *Manager) restore(leases []model.Lease, evidence map[string]TerminalEvid
 			return fmt.Errorf("lease: %q has unknown create kind %q", l.ID, l.CreateKind)
 		}
 		if l.StartMillis < 0 || l.LastActiveMillis < 0 || l.EndMillis < 0 || l.ActivationMillis < 0 ||
-			l.ScheduledStartMillis < 0 || l.ScheduledEndMillis < 0 || l.HardEndMillis < 0 {
+			l.ScheduledStartMillis < 0 || l.ScheduledEndMillis < 0 || l.HardEndMillis < 0 || l.PodBoundMillis < 0 {
 			return fmt.Errorf("lease: %q has a negative timestamp", l.ID)
 		}
-		if !validLeaseWindow(l.StartMillis, l.ScheduledStartMillis, l.ScheduledEndMillis) {
+		if l.PodBoundMillis > 0 {
+			if l.PodUID == "" {
+				return fmt.Errorf("lease: %q has a pod bound time without pod_uid", l.ID)
+			}
+			if l.PodBoundMillis < l.StartMillis {
+				return fmt.Errorf("lease: %q pod bound time precedes start", l.ID)
+			}
+			if l.EndMillis > 0 && l.PodBoundMillis > l.EndMillis {
+				return fmt.Errorf("lease: %q pod bound time follows terminal end", l.ID)
+			}
+		}
+		if !ValidLeaseWindow(l.StartMillis, l.ScheduledStartMillis, l.ScheduledEndMillis) {
 			return fmt.Errorf("lease: %q has an invalid scheduled window", l.ID)
 		}
-		if !validHardEnd(l.StartMillis, l.ScheduledStartMillis, l.ScheduledEndMillis, l.HardEndMillis) {
+		if !ValidHardEnd(l.StartMillis, l.ScheduledStartMillis, l.ScheduledEndMillis, l.HardEndMillis) {
 			return fmt.Errorf("lease: %q has an invalid hard end", l.ID)
 		}
 		if l.LastActiveMillis < l.StartMillis {
@@ -665,7 +798,7 @@ func (m *Manager) restore(leases []model.Lease, evidence map[string]TerminalEvid
 			}
 		}
 	}
-	if err := validateStoredTerminalEvidence(evidence, restored); err != nil {
+	if err := validateStoredTerminalEvidence(evidence, restored, m.activePolicy); err != nil {
 		return err
 	}
 	restoredEvidence := make(map[string]TerminalEvidence, len(evidence))

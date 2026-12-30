@@ -1,0 +1,206 @@
+{
+  "actual_startup_failure_observed": false,
+  "cells": [
+    {
+      "admitted": 1,
+      "arm": "declared_only",
+      "h_mib": 4096,
+      "margin_band_rejects": 0,
+      "margin_mib": null,
+      "measured_shortfall_admits": 1,
+      "r_mib": 6144,
+      "reject_while_alloc_succeeded": 0,
+      "rejected": 0,
+      "startup_failures": 0,
+      "trials": 1
+    },
+    {
+      "admitted": 0,
+      "arm": "gate",
+      "h_mib": 4096,
+      "margin_band_rejects": 0,
+      "margin_mib": 0,
+      "measured_shortfall_admits": 0,
+      "r_mib": 6144,
+      "reject_while_alloc_succeeded": 1,
+      "rejected": 1,
+      "startup_failures": 0,
+      "trials": 1
+    },
+    {
+      "admitted": 0,
+      "arm": "gate",
+      "h_mib": 4096,
+      "margin_band_rejects": 0,
+      "margin_mib": 256,
+      "measured_shortfall_admits": 0,
+      "r_mib": 6144,
+      "reject_while_alloc_succeeded": 1,
+      "rejected": 1,
+      "startup_failures": 0,
+      "trials": 1
+    },
+    {
+      "admitted": 0,
+      "arm": "gate",
+      "h_mib": 4096,
+      "margin_band_rejects": 0,
+      "margin_mib": 512,
+      "measured_shortfall_admits": 0,
+      "r_mib": 6144,
+      "reject_while_alloc_succeeded": 1,
+      "rejected": 1,
+      "startup_failures": 0,
+      "trials": 1
+    },
+    {
+      "admitted": 0,
+      "arm": "gate",
+      "h_mib": 4096,
+      "margin_band_rejects": 0,
+      "margin_mib": 1024,
+      "measured_shortfall_admits": 0,
+      "r_mib": 6144,
+      "reject_while_alloc_succeeded": 1,
+      "rejected": 1,
+      "startup_failures": 0,
+      "trials": 1
+    },
+    {
+      "admitted": 0,
+      "arm": "gate",
+      "h_mib": 4096,
+      "margin_band_rejects": 0,
+      "margin_mib": 2048,
+      "measured_shortfall_admits": 0,
+      "r_mib": 6144,
+      "reject_while_alloc_succeeded": 1,
+      "rejected": 1,
+      "startup_failures": 0,
+      "trials": 1
+    }
+  ],
+  "criteria": [
+    {
+      "holds": true,
+      "name": "gate_never_admits_below_measured_free",
+      "observed": 0
+    },
+    {
+      "holds": true,
+      "name": "declared_only_exposes_measured_shortfall_admits",
+      "observed": 1
+    },
+    {
+      "holds": true,
+      "name": "gate_default_margin_startup_failures_not_above_declared_only",
+      "observed": {
+        "declared_only_startup_failures": 0,
+        "gate_512_startup_failures": 0
+      }
+    },
+    {
+      "holds": true,
+      "name": "gate_admissions_non_increasing_with_margin",
+      "observed": {
+        "axes": 1,
+        "examples": [],
+        "violations": 0
+      }
+    },
+    {
+      "holds": true,
+      "name": "failure_probe_returns_out_of_memory",
+      "observed": {
+        "out_of_memory": 2,
+        "probes": 2
+      }
+    },
+    {
+      "holds": false,
+      "name": "actual_failure_observed",
+      "observed": {
+        "allocation_failures": 0,
+        "commit_failures": 0,
+        "touch_pages_enabled": true
+      }
+    }
+  ],
+  "declared_only": {
+    "admitted": 1,
+    "margin_band_rejects": 0,
+    "measured_shortfall_admits": 1,
+    "reject_while_alloc_succeeded": 0,
+    "rejected": 0,
+    "startup_failures": 0,
+    "trials": 1
+  },
+  "gate": {
+    "0": {
+      "admitted": 0,
+      "margin_band_rejects": 0,
+      "measured_shortfall_admits": 0,
+      "reject_while_alloc_succeeded": 1,
+      "rejected": 1,
+      "startup_failures": 0,
+      "trials": 1
+    },
+    "1024": {
+      "admitted": 0,
+      "margin_band_rejects": 0,
+      "measured_shortfall_admits": 0,
+      "reject_while_alloc_succeeded": 1,
+      "rejected": 1,
+      "startup_failures": 0,
+      "trials": 1
+    },
+    "2048": {
+      "admitted": 0,
+      "margin_band_rejects": 0,
+      "measured_shortfall_admits": 0,
+      "reject_while_alloc_succeeded": 1,
+      "rejected": 1,
+      "startup_failures": 0,
+      "trials": 1
+    },
+    "256": {
+      "admitted": 0,
+      "margin_band_rejects": 0,
+      "measured_shortfall_admits": 0,
+      "reject_while_alloc_succeeded": 1,
+      "rejected": 1,
+      "startup_failures": 0,
+      "trials": 1
+    },
+    "512": {
+      "admitted": 0,
+      "margin_band_rejects": 0,
+      "measured_shortfall_admits": 0,
+      "reject_while_alloc_succeeded": 1,
+      "rejected": 1,
+      "startup_failures": 0,
+      "trials": 1
+    }
+  },
+  "margins_mib": [
+    0,
+    256,
+    512,
+    1024,
+    2048
+  ],
+  "schema": "single-node-gate-summary/v1",
+  "validity": {
+    "actual_alloc_failures": 0,
+    "actual_allocation_failures": 0,
+    "actual_commit_failures": 0,
+    "actual_failure_observed": false,
+    "actual_overcommit_successes": 1,
+    "decision_rows": 6,
+    "failure_probe_count": 2,
+    "failure_probe_oom_count": 2,
+    "failure_probe_oom_observed": true,
+    "grid_trials": 1,
+    "touch_pages_enabled": true
+  }
+}

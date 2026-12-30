@@ -1,0 +1,345 @@
+package contract
+
+import (
+	"strings"
+	"testing"
+)
+
+// TestActiveLoopChartValuesDefineProfileAndDigestImages guards the values
+// contract of the active-loop profile and the digest-ready component images.
+func TestActiveLoopChartValuesDefineProfileAndDigestImages(t *testing.T) {
+	values := readFixtureFile(t, "deploy/helm/gpu-reconcile-scheduler/values.yaml")
+	for _, want := range []string{
+		"activeLoop:",
+		"enabled: false",
+		"schedulerName: gpu-reconcile-scheduler",
+		"credentials:",
+		"existingSecret: \"\"",
+		"callersKey: callers.json",
+		"ownerTokenKey: owner-token",
+		"observerTokenKey: observer-token",
+		"readerTokenKey: reader-token",
+		"telemetry:",
+		"declaredSource: static-capacity",
+		"maxAge: 30s",
+		"declaredMaxAgeMillis: 30000",
+		"evidenceMaxAge: 30s",
+		"journalPath: /var/lib/gpu-reconcile/journal/leases.json",
+		"leaseGateController:",
+		"unscheduledTimeout: 5m",
+		"caBundle: \"\"",
+		"enforceSchedulerName: true",
+		"exemptionLabel: \"\"",
+		"exemptNamespaces: []",
+		"deviceReleaseSource: \"\"",
+		"keepOnUninstall: true",
+		"source: nvidia-smi",
+		"dcgmURL: \"\"",
+		"digest: \"\"",
+	} {
+		if !strings.Contains(values, want) {
+			t.Errorf("chart values.yaml is missing %q", want)
+		}
+	}
+	for _, component := range []string{"image:", "leaseController:", "leaseGateController:", "collector:"} {
+		if !strings.Contains(values, component) {
+			t.Errorf("chart values.yaml is missing component block %q", component)
+		}
+	}
+}
+
+// TestActiveLoopChartImageReferenceSupportsDigestPins guards the shared image
+// helper that renders repository@sha256:... references and rejects malformed
+// digests.
+func TestActiveLoopChartImageReferenceSupportsDigestPins(t *testing.T) {
+	helpers := readFixtureFile(t, "deploy/helm/gpu-reconcile-scheduler/templates/_helpers.tpl")
+	for _, want := range []string{
+		`define "gpu-reconcile-scheduler.imageReference"`,
+		`contains "@" $repository`,
+		`regexMatch "^[^@]+@sha256:[0-9a-f]{64}$"`,
+		`regexMatch "^sha256:[0-9a-f]{64}$"`,
+		`printf "%s@%s" $base $digest`,
+		`define "gpu-reconcile-scheduler.activeLoop.webhookExemptNamespaces"`,
+		`define "gpu-reconcile-scheduler.activeLoop.webhookExemptionLabel"`,
+		`join "," $cleaned`,
+		`must be key=value`,
+	} {
+		if !strings.Contains(helpers, want) {
+			t.Errorf("chart _helpers.tpl is missing %q", want)
+		}
+	}
+}
+
+// TestActiveLoopChartTemplatesWireAllFiveComponents guards the rendered
+// active-loop resource set and its strict flags, secret references, probes,
+// and single-writer boundaries.
+func TestActiveLoopChartTemplatesWireAllFiveComponents(t *testing.T) {
+	base := "deploy/helm/gpu-reconcile-scheduler/templates/"
+	admission := readFixtureFile(t, base+"active-loop-admission.yaml")
+	for _, want := range []string{
+		"kind: PersistentVolumeClaim",
+		"helm.sh/resource-policy: keep",
+		"kind: ServiceAccount",
+		"kind: Deployment",
+		"kind: Service",
+		"kind: PodDisruptionBudget",
+		"-journal=",
+		"-telemetry-snapshot=",
+		"-auth-config=",
+		"-max-live-leases-per-card=",
+		"-require-freshness=true",
+		"-require-fresh-activation=true",
+		"-require-terminal-evidence=true",
+		"-evidence-max-age=",
+		"-declared-max-age-millis=",
+		"maxUnavailable: 0",
+		"type: Recreate",
+		"path: /readyz",
+		"path: /healthz",
+		`lookup "v1" "PersistentVolumeClaim"`,
+		".Release.IsInstall",
+		"activeLoop.admission.persistence.existingClaim",
+		"activeLoop.observer.deviceReleaseSource",
+		"webhookExemptNamespaces",
+		"webhookExemptionLabel",
+	} {
+		if !strings.Contains(admission, want) {
+			t.Errorf("active-loop-admission.yaml is missing %q", want)
+		}
+	}
+	for _, forbidden := range []string{"ADMISSION_AUTH_TOKEN", "-auth-token", "kind: Secret"} {
+		if strings.Contains(admission, forbidden) {
+			t.Errorf("active-loop-admission.yaml must not render %q", forbidden)
+		}
+	}
+
+	extender := readFixtureFile(t, base+"active-loop-extender.yaml")
+	for _, want := range []string{
+		"-lease-admission-url=",
+		"-lease-token-env=ADMISSION_LEASE_TOKEN",
+		"-require-lease",
+		"-declared-max-age-millis=",
+		"-max-age=",
+		"-require-telemetry=true",
+		"ADMISSION_LEASE_TOKEN",
+		"readOnly: true",
+		"maxUnavailable: 0",
+		"type: Recreate",
+		"path: /readyz",
+		"path: /healthz",
+	} {
+		if !strings.Contains(extender, want) {
+			t.Errorf("active-loop-extender.yaml is missing %q", want)
+		}
+	}
+
+	gate := readFixtureFile(t, base+"active-loop-lease-gate-controller.yaml")
+	for _, want := range []string{
+		"kind: ServiceAccount",
+		"kind: Role",
+		"kind: RoleBinding",
+		"kind: Deployment",
+		"kind: Service",
+		"kind: PodDisruptionBudget",
+		`verbs: ["get", "list", "watch", "patch", "delete"]`,
+		"-admission-token-env=ADMISSION_TOKEN",
+		"-node=",
+		"-card=",
+		"-namespace=",
+		"-webhook-scheduler-name=",
+		"-webhook-enforce-scheduler=",
+		"-unscheduled-timeout=",
+		"-webhook-listen=",
+		"-webhook-cert=",
+		"-webhook-key=",
+		"-webhook-exempt-namespaces=",
+		"webhookExemptNamespaces",
+		"webhookExemptionLabel",
+		"maxUnavailable: 0",
+		"tcpSocket:",
+		"type: Recreate",
+	} {
+		if !strings.Contains(gate, want) {
+			t.Errorf("active-loop-lease-gate-controller.yaml is missing %q", want)
+		}
+	}
+
+	webhook := readFixtureFile(t, base+"active-loop-webhook.yaml")
+	for _, want := range []string{
+		"kind: MutatingWebhookConfiguration",
+		"caBundle:",
+		"namespaceSelector:",
+		"kubernetes.io/metadata.name",
+		"failurePolicy:",
+		"sideEffects: None",
+		"reinvocationPolicy: Never",
+		`admissionReviewVersions: ["v1"]`,
+		"operations: [\"CREATE\"]",
+		"resources: [\"pods\"]",
+		"scope: Namespaced",
+	} {
+		if !strings.Contains(webhook, want) {
+			t.Errorf("active-loop-webhook.yaml is missing %q", want)
+		}
+	}
+	if strings.Contains(webhook, "kind: Secret") {
+		t.Error("active-loop-webhook.yaml must reference existing webhook TLS Secrets instead of rendering plaintext")
+	}
+
+	observer := readFixtureFile(t, base+"active-loop-observer.yaml")
+	for _, want := range []string{
+		"kind: ServiceAccount",
+		"kind: Role",
+		"kind: RoleBinding",
+		"kind: Deployment",
+		"kind: Service",
+		"kind: PodDisruptionBudget",
+		"-role=observer",
+		"-admission-token-env=ADMISSION_OBSERVER_TOKEN",
+		"-lease-read-url=",
+		"-lease-read-token-env=ADMISSION_READ_TOKEN",
+		"ADMISSION_OBSERVER_TOKEN",
+		"ADMISSION_READ_TOKEN",
+		"-device-release-snapshot=",
+		"-device-release-source=",
+		"-device-release-max-age=",
+		"-evidence-max-age=",
+		"-require-terminal-evidence=true",
+		"maxUnavailable: 0",
+		"type: Recreate",
+		"path: /healthz",
+	} {
+		if !strings.Contains(observer, want) {
+			t.Errorf("active-loop-observer.yaml is missing %q", want)
+		}
+	}
+
+	collector := readFixtureFile(t, base+"active-loop-collector.yaml")
+	for _, want := range []string{
+		"kind: ConfigMap",
+		"kind: DaemonSet",
+		"nvidia-smi --query-gpu=index,memory.total,memory.used,memory.free,uuid,pci.bus_id",
+		"-dcgm-url",
+		"-declared-source",
+		"-declared-file",
+		"-output",
+		"shared atomic telemetry snapshot",
+	} {
+		if !strings.Contains(collector, want) {
+			t.Errorf("active-loop-collector.yaml is missing %q", want)
+		}
+	}
+	if strings.Contains(collector, "-push-url") {
+		t.Error("active-loop-collector.yaml must write the shared snapshot volume instead of pushing to admin")
+	}
+}
+
+// TestLegacyChartTemplatesSkipActiveLoopProfile guards that enabling activeLoop
+// replaces legacy single-component resources instead of rendering duplicates.
+func TestLegacyChartTemplatesSkipActiveLoopProfile(t *testing.T) {
+	base := "deploy/helm/gpu-reconcile-scheduler/templates/"
+	for _, name := range []string{
+		"deployment.yaml",
+		"service.yaml",
+		"serviceaccount.yaml",
+		"admission-pvc.yaml",
+		"lease-controller.yaml",
+		"collector.yaml",
+		"poddisruptionbudget.yaml",
+		"networkpolicy.yaml",
+		"reservation-controller.yaml",
+		"placement-controller.yaml",
+		"runtime-config-pvc.yaml",
+	} {
+		content := readFixtureFile(t, base+name)
+		if !strings.HasPrefix(content, "{{- if not .Values.activeLoop.enabled }}") {
+			t.Errorf("%s must skip rendering when activeLoop.enabled is true", name)
+		}
+	}
+}
+
+// TestActiveLoopChartDocumentationAndScriptsGuardBoundaries guards the secret
+// key contract, webhook certificate contract, active-loop render fixtures, and
+// the legacy admission-only Kustomize boundary.
+func TestActiveLoopChartDocumentationAndScriptsGuardBoundaries(t *testing.T) {
+	readme := readFixtureFile(t, "deploy/helm/gpu-reconcile-scheduler/README.md")
+	for _, want := range []string{
+		"activeLoop.enabled=true",
+		"callers.json",
+		"owner-token",
+		"observer-token",
+		"reader-token",
+		"evidence_observer",
+		"read_only",
+		"caBundle",
+		"tls.crt",
+		"tls.key",
+		"failurePolicy: Fail",
+		"maxUnavailable: 0",
+		"no leader election and no HA claim",
+		"existingClaim",
+		"keepOnUninstall",
+		"-webhook-exempt-namespaces=",
+		"deviceReleaseSource",
+		"-device-release-source=",
+		"dra-driver",
+	} {
+		if !strings.Contains(readme, want) {
+			t.Errorf("chart README is missing %q", want)
+		}
+	}
+
+	chartScript := readFixtureFile(t, "hack/verify-chart.sh")
+	for _, want := range []string{
+		"activeLoop.enabled=true",
+		"activeLoop.credentials.existingSecret",
+		"shared-token",
+		"persistent storage",
+		"webhook.tls.existingSecret",
+		"caBundle",
+		"telemetry input",
+		"digest-pinned",
+		"maxLiveLeasesPerCard=1",
+		"activeLoop.collector.source=dcgm",
+		"activeLoop.telemetry.declaredSource=allocator",
+		"activeLoop.leaseGateController.webhook.exemptNamespaces",
+		"activeLoop.observer.deviceReleaseSource",
+		"-webhook-exempt-namespaces=",
+		"-device-release-source=",
+		"activeLoop: rendered field assertions passed",
+		"--dry-run=server",
+		"--is-upgrade",
+		"retained admission PVC",
+		"existingClaim=ci-journal",
+		"admission.persistence.existingClaim",
+		"fake-kube-api.py",
+	} {
+		if !strings.Contains(chartScript, want) {
+			t.Errorf("hack/verify-chart.sh is missing %q", want)
+		}
+	}
+
+	kustomizeScript := readFixtureFile(t, "hack/verify-kustomize.sh")
+	for _, want := range []string{
+		"legacy admission-only",
+		"activeLoop",
+		"kind: MutatingWebhookConfiguration",
+		"rejects shared-token authentication",
+	} {
+		if !strings.Contains(kustomizeScript, want) {
+			t.Errorf("hack/verify-kustomize.sh is missing %q", want)
+		}
+	}
+	kustomizeReadme := readFixtureFile(t, "deploy/kustomize/admission/README.md")
+	for _, want := range []string{
+		"legacy, admission-only",
+		"supported active-loop installer",
+		"Helm chart `activeLoop` profile",
+		"rejects shared-token authentication",
+		"closed-loop installation claim",
+	} {
+		if !strings.Contains(kustomizeReadme, want) {
+			t.Errorf("deploy/kustomize/admission/README.md is missing %q", want)
+		}
+	}
+}

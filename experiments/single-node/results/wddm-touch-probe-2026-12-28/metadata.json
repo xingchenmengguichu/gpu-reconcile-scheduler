@@ -1,0 +1,42 @@
+{
+  "expected": {
+    "decision_rows": 2,
+    "failure_probes": 2,
+    "grid_trials": 1
+  },
+  "finished_at": "2026-12-28T15:45:39.975496Z",
+  "gpu": {
+    "baseline_free_mib": 7037,
+    "baseline_used_mib": 921,
+    "driver_version": "566.24",
+    "name": "NVIDIA GeForce RTX 4060 Laptop GPU",
+    "total_mib": 8188
+  },
+  "grid": {
+    "chunk_mib": 256,
+    "failure_probe_mib": 999999,
+    "hidden_mib": [
+      4096
+    ],
+    "margins_mib": [
+      512
+    ],
+    "repeats": 1,
+    "request_mib": [
+      6144
+    ],
+    "require_actual_failure": true,
+    "reserve_mib": 512,
+    "seed": 20261228,
+    "touch_pages": true
+  },
+  "kind": "collect",
+  "machine": "AMD64",
+  "output_dir": "experiments\\single-node\\results\\wddm-touch-probe-2026-12-28",
+  "platform": "win32",
+  "protocol": "v2-touch",
+  "python": "3.12.2",
+  "schema": "single-node-collect-metadata/v1",
+  "started_at": "2026-12-28T15:45:36.077049Z",
+  "status": "complete"
+}

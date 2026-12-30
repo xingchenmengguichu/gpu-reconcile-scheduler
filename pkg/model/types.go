@@ -1,6 +1,8 @@
 // Package model contains the domain types shared by the scheduler stages.
 package model
 
+import "fmt"
+
 // Form is the sharing form of a GPU card.
 type Form string
 
@@ -31,13 +33,35 @@ type Card struct {
 	MeasuredSliceKnown bool `json:"measured_slice_known,omitempty"`
 	MemoryMiB          int64
 	DeclaredFreeMiB    int64
+	// DeclaredKnown reports whether the declared-free value came from an
+	// explicit declared observation rather than the legacy measured fallback.
+	// Legacy snapshots and request payloads may leave it false; the default
+	// gate-only path ignores it, while strict lease mode requires it together
+	// with a positive DeclaredSampledAtMillis.
+	DeclaredKnown bool
 	// DeclaredSampledAtMillis is the optional sample time of the declared
 	// view in Unix milliseconds. Zero means the declared channel has no
 	// explicit provenance, as in legacy snapshots where declared free falls
 	// back to measured free. It is never synthesized from MeasuredAtMillis.
+	// Strict lease mode rejects a missing declared timestamp as
+	// declared_unavailable; configured declared freshness rejects stale,
+	// future, or missing timestamps through the gate. For the allocator source
+	// it is required and nonzero; static-capacity declarations carry no
+	// allocator timestamp.
 	DeclaredSampledAtMillis int64 `json:"declared_sampled_at_millis,omitempty"`
-	MeasuredFreeMiB         int64
-	MeasuredUsedMiB         int64
+	// DeclaredSource is the explicit provenance of the declared channel:
+	// "static-capacity" for an explicit fixed capacity declaration or
+	// "allocator" for sampled allocator state. Empty keeps the legacy
+	// compatibility path. Unknown non-empty values are rejected.
+	DeclaredSource string `json:"declared_source,omitempty"`
+	// AllocatorID, AllocatorEpoch, and AllocatorSequence identify the
+	// allocator sample when DeclaredSource is "allocator". They must be empty
+	// or zero for static-capacity declarations.
+	AllocatorID       string `json:"allocator_id,omitempty"`
+	AllocatorEpoch    int64  `json:"allocator_epoch,omitempty"`
+	AllocatorSequence int64  `json:"allocator_sequence,omitempty"`
+	MeasuredFreeMiB   int64
+	MeasuredUsedMiB   int64
 	// SensitiveUsedMiB is the measured used memory attributed to sensitive
 	// pods. It is a subset of MeasuredUsedMiB and is used to keep noisy pods
 	// away from a card that already hosts sensitive work. A snapshot that does
@@ -161,6 +185,9 @@ type Lease struct {
 	// for pending leases and for legacy active leases that predate the field;
 	// readers fall back to StartMillis for those legacy records.
 	ActivationMillis int64 `json:"activation_millis,omitempty"`
+	// PodBoundMillis records when PodUID was first bound to the lease. It is a
+	// lower bound for release-evidence observation timestamps.
+	PodBoundMillis   int64 `json:"pod_bound_millis,omitempty"`
 	EndMillis        int64
 	LastActiveMillis int64
 	MemoryMiB        int64
@@ -213,4 +240,59 @@ type Metrics struct {
 	DeadlineMet     int
 	Reclaimed       int
 	ReconcileGapMiB int64
+}
+
+// Declared source values for Card.DeclaredSource.
+const (
+	DeclaredSourceStaticCapacity = "static-capacity"
+	DeclaredSourceAllocator      = "allocator"
+)
+
+// KnownDeclaredSource reports whether source is an explicit declared-channel
+// source value. Empty is the legacy compatibility state and is not reported as
+// a known explicit source.
+func KnownDeclaredSource(source string) bool {
+	return source == DeclaredSourceStaticCapacity || source == DeclaredSourceAllocator
+}
+
+// ValidateCardDeclared validates the declared-channel source contract on a
+// card. Legacy cards with an empty source keep their historical behavior.
+// Static-capacity declarations carry no allocator identity or timestamp;
+// allocator samples require identity, epoch, sequence, and a nonzero sample
+// timestamp.
+func ValidateCardDeclared(card Card) error {
+	switch card.DeclaredSource {
+	case "":
+		if card.AllocatorID != "" || card.AllocatorEpoch != 0 || card.AllocatorSequence != 0 {
+			return fmt.Errorf("card %q allocator metadata requires declared_source=allocator", card.ID)
+		}
+		return nil
+	case DeclaredSourceStaticCapacity:
+		if card.AllocatorID != "" || card.AllocatorEpoch != 0 || card.AllocatorSequence != 0 {
+			return fmt.Errorf("card %q static-capacity declaration must not carry allocator identity", card.ID)
+		}
+		if card.DeclaredSampledAtMillis != 0 {
+			return fmt.Errorf("card %q static-capacity declaration must not carry a declared sample timestamp", card.ID)
+		}
+		return nil
+	case DeclaredSourceAllocator:
+		if err := ValidateCardIdentityValue("allocator id", card.AllocatorID); err != nil {
+			return fmt.Errorf("card %q: %w", card.ID, err)
+		}
+		if card.AllocatorID == "" {
+			return fmt.Errorf("card %q allocator source requires allocator_id", card.ID)
+		}
+		if card.AllocatorEpoch <= 0 {
+			return fmt.Errorf("card %q allocator source requires positive allocator_epoch", card.ID)
+		}
+		if card.AllocatorSequence <= 0 {
+			return fmt.Errorf("card %q allocator source requires positive allocator_sequence", card.ID)
+		}
+		if card.DeclaredSampledAtMillis <= 0 {
+			return fmt.Errorf("card %q allocator source requires a positive declared_sampled_at_millis", card.ID)
+		}
+		return nil
+	default:
+		return fmt.Errorf("card %q has unknown declared source %q", card.ID, card.DeclaredSource)
+	}
 }

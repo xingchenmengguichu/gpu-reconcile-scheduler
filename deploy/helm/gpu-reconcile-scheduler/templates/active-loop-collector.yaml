@@ -1,0 +1,178 @@
+{{- if .Values.activeLoop.enabled }}
+{{- $active := .Values.activeLoop }}
+{{- $activeName := include "gpu-reconcile-scheduler.fullname" . }}
+{{- $telemetry := $active.telemetry | default dict }}
+{{- $collectorActive := $active.collector | default dict }}
+{{- $collectorTop := .Values.collector | default dict }}
+{{- $collectorImageConfig := $collectorTop.image | default dict }}
+{{- $collectorImage := include "gpu-reconcile-scheduler.imageReference" (dict "registry" "" "repository" ($collectorImageConfig.repository | default "") "tag" ($collectorImageConfig.tag | default "") "digest" ($collectorImageConfig.digest | default "") "prefixRegistry" false) }}
+{{- $collectorName := printf "%s-collector" $activeName }}
+{{- $telemetryMountPath := trim (toString ($telemetry.mountPath | default "")) }}
+{{- $snapshotFile := trim (toString ($telemetry.snapshotFile | default "")) }}
+{{- $snapshotPath := printf "%s/%s" $telemetryMountPath $snapshotFile }}
+{{- $telemetryHostPath := trim (toString ($telemetry.hostPath | default "")) }}
+{{- $telemetryClaim := trim (toString ($telemetry.existingClaim | default "")) }}
+{{- $declaredSource := trim (toString ($telemetry.declaredSource | default "")) }}
+{{- $collectorSource := trim (toString ($collectorActive.source | default "")) }}
+{{- $collectorInterval := trim (toString ($collectorActive.interval | default "")) }}
+{{- $collectorForm := trim (toString ($collectorActive.form | default "")) }}
+{{- $collectorSliceCount := int ($collectorActive.sliceCount | default 1) }}
+{{- $declaredFile := trim (toString ($collectorActive.declaredFile | default "")) }}
+{{- if eq $declaredFile "" }}{{- $declaredFile = trim (toString ($collectorTop.declaredFile | default "")) }}{{- end }}
+{{- $dcgmURL := trim (toString ($collectorActive.dcgmURL | default "")) }}
+{{- $dcgmTokenEnv := trim (toString ($collectorActive.dcgmTokenEnv | default "DCGM_HTTP_TOKEN")) }}
+{{- $dcgmTokenSecret := trim (toString ($collectorActive.dcgmTokenExistingSecret | default "")) }}
+{{- $dcgmTokenKey := trim (toString ($collectorActive.dcgmTokenKey | default "token")) }}
+{{- $dcgmCA := trim (toString ($collectorActive.dcgmCA | default "")) }}
+{{- $dcgmTimeout := trim (toString ($collectorActive.dcgmTimeout | default "10s")) }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $collectorName }}
+  labels:
+    {{- include "gpu-reconcile-scheduler.labels" . | nindent 4 }}
+    app.kubernetes.io/component: collector
+data:
+  collect.sh: |
+    #!/bin/sh
+    # Writes the shared atomic telemetry snapshot read by admission, extender,
+    # and observer. Failures are logged and retried on the next interval.
+    set -u
+    while true; do
+{{- if eq $collectorSource "dcgm" }}
+      if ! gpu-reconcile-scheduler telemetry collect \
+        -dcgm-url "{{ $dcgmURL }}" \
+        -node "$NODE_NAME" \
+        -form "{{ $collectorForm }}" \
+        -slice-count {{ $collectorSliceCount }} \
+        -dcgm-token-env {{ $dcgmTokenEnv }} \
+        {{- if $dcgmCA }}
+        -dcgm-ca "{{ $dcgmCA }}" \
+        {{- end }}
+        -dcgm-timeout {{ $dcgmTimeout }} \
+        {{- if $declaredFile }}
+        -declared-file "{{ $declaredFile }}" \
+        {{- end }}
+        -declared-source "{{ $declaredSource }}" \
+        -output "{{ $snapshotPath }}"; then
+        echo "dcgm telemetry collect failed; retrying on the next interval" >&2
+      fi
+{{- else }}
+      if nvidia-smi --query-gpu=index,memory.total,memory.used,memory.free,uuid,pci.bus_id \
+        --format=csv,noheader,nounits > /tmp/gpu.csv 2>/tmp/nvidia-smi.err; then
+        if ! gpu-reconcile-scheduler telemetry collect \
+          -input /tmp/gpu.csv \
+          -output "{{ $snapshotPath }}" \
+          -node "$NODE_NAME" \
+          -form "{{ $collectorForm }}" \
+          -slice-count {{ $collectorSliceCount }} \
+          {{- if $declaredFile }}
+          -declared-file "{{ $declaredFile }}" \
+          {{- end }}
+          -declared-source "{{ $declaredSource }}"; then
+          echo "telemetry collect failed; retrying on the next interval" >&2
+        fi
+      else
+        cat /tmp/nvidia-smi.err >&2 || true
+        echo "nvidia-smi failed; retrying on the next interval" >&2
+      fi
+{{- end }}
+      sleep {{ $collectorInterval }}
+    done
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $collectorName }}
+  labels:
+    {{- include "gpu-reconcile-scheduler.labels" . | nindent 4 }}
+    app.kubernetes.io/component: collector
+automountServiceAccountToken: false
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: {{ $collectorName }}
+  labels:
+    {{- include "gpu-reconcile-scheduler.labels" . | nindent 4 }}
+    app.kubernetes.io/component: collector
+spec:
+  selector:
+    matchLabels:
+      {{- include "gpu-reconcile-scheduler.selectorLabels" . | nindent 6 }}
+      app.kubernetes.io/component: collector
+  template:
+    metadata:
+      labels:
+        {{- include "gpu-reconcile-scheduler.selectorLabels" . | nindent 8 }}
+        app.kubernetes.io/component: collector
+    spec:
+      serviceAccountName: {{ $collectorName }}
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        runAsGroup: 65532
+        fsGroup: 65532
+        seccompProfile:
+          type: RuntimeDefault
+      {{- with $collectorTop.nodeSelector }}
+      nodeSelector:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      {{- with $collectorTop.tolerations }}
+      tolerations:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      containers:
+        - name: collector
+          image: "{{ $collectorImage }}"
+          imagePullPolicy: {{ $collectorImageConfig.pullPolicy | default "IfNotPresent" }}
+          command: ["/bin/sh", "/scripts/collect.sh"]
+          env:
+            - name: NODE_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: spec.nodeName
+            {{- if and (eq $collectorSource "dcgm") $dcgmTokenSecret }}
+            - name: {{ $dcgmTokenEnv }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $dcgmTokenSecret }}
+                  key: {{ $dcgmTokenKey }}
+            {{- end }}
+          resources:
+            {{- toYaml $collectorTop.resources | nindent 12 }}
+          securityContext:
+            {{- toYaml $collectorTop.securityContext | nindent 12 }}
+          volumeMounts:
+            - name: script
+              mountPath: /scripts
+              readOnly: true
+            - name: tmp
+              mountPath: /tmp
+            - name: telemetry
+              mountPath: {{ $telemetryMountPath }}
+            {{- with $collectorTop.extraVolumeMounts }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
+      volumes:
+        - name: script
+          configMap:
+            name: {{ $collectorName }}
+            defaultMode: 0555
+        - name: tmp
+          emptyDir: {}
+        - name: telemetry
+          {{- if $telemetryClaim }}
+          persistentVolumeClaim:
+            claimName: {{ $telemetryClaim }}
+          {{- else }}
+          hostPath:
+            path: {{ $telemetryHostPath }}
+            type: DirectoryOrCreate
+          {{- end }}
+        {{- with $collectorTop.extraVolumes }}
+        {{- toYaml . | nindent 8 }}
+        {{- end }}
+{{- end }}

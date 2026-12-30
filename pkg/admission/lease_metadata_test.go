@@ -16,7 +16,8 @@ func TestLeaseMetadataRoundTripInStatusAndLiveLeases(t *testing.T) {
 		Pod: protocol.Pod{
 			ID: "pod-meta", PodUID: "uid-meta", Slices: 1, MemoryMiB: 1024, DurationMillis: 5000,
 		},
-		Card: testCard(), DeviceID: "node-a/gpu-0", PartitionID: "part-0", RequestID: "create-meta",
+		Card: testCard(), DeviceID: "node-a/gpu-0", PartitionID: "part-0",
+		ClaimID: "node-a/claim-meta", ClaimUID: "claim-uid-meta", RequestID: "create-meta",
 	}, "")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("reserve status = %d body=%s", rec.Code, rec.Body.String())
@@ -33,7 +34,9 @@ func TestLeaseMetadataRoundTripInStatusAndLiveLeases(t *testing.T) {
 		t.Fatalf("status leases = %+v", status.Leases)
 	}
 	lease := status.Leases[0]
-	if lease.PodUID != "uid-meta" || lease.DeviceID != "node-a/gpu-0" || lease.PartitionID != "part-0" || lease.DurationMillis != 5000 {
+	if lease.PodID != "pod-meta" || lease.PodUID != "uid-meta" || lease.PodBoundMillis != 1500 ||
+		lease.DeviceID != "node-a/gpu-0" ||
+		lease.PartitionID != "part-0" || lease.ClaimUID != "claim-uid-meta" || lease.DurationMillis != 5000 {
 		t.Fatalf("lease metadata = %+v", lease)
 	}
 	rec = doJSON(t, mux, http.MethodGet, "/live-leases", nil, "")
@@ -44,7 +47,9 @@ func TestLeaseMetadataRoundTripInStatusAndLiveLeases(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &live); err != nil {
 		t.Fatal(err)
 	}
-	if len(live.Leases) != 1 || live.Leases[0].DeviceID != "node-a/gpu-0" || live.Leases[0].PartitionID != "part-0" {
+	if len(live.Leases) != 1 || live.Leases[0].PodID != "pod-meta" || live.Leases[0].PodUID != "uid-meta" ||
+		live.Leases[0].PodBoundMillis != 1500 || live.Leases[0].DeviceID != "node-a/gpu-0" ||
+		live.Leases[0].PartitionID != "part-0" || live.Leases[0].ClaimUID != "claim-uid-meta" {
 		t.Fatalf("live leases = %+v", live.Leases)
 	}
 }

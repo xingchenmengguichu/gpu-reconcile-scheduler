@@ -1,19 +1,25 @@
 name: release
 
-# Owner-gated release pipeline. Releases are currently paused: do not bump
-# VERSION, create a tag, publish a release, or push images without the owner's
-# explicit approval. Images are built and archived only; there is no registry
-# login, no docker push, and no packages write permission.
+# Owner-gated GitHub release pipeline. Release packaging, signing, and
+# attachment are active owner-gated engineering work; every tag, release, and
+# asset attachment requires explicit owner approval for that release. Registry
+# publishing is a separate owner-gated workflow (publish-images.yml); this
+# workflow never logs in to or pushes to a registry.
 #
-# Jobs are split so permissions stay minimal: build has contents: read only,
-# sign has id-token: write for keyless cosign OIDC, and upload has
-# contents: write only and runs for a published release. Every checkout sets
+# Jobs are split so permissions stay minimal: verify and build have
+# contents: read only, sign has id-token: write and attestations: write for
+# keyless cosign and GitHub provenance bundles, and upload has contents: write
+# only behind the release environment approval. Every checkout sets
 # persist-credentials: false.
 #
-# Workflow actions are pinned to full commit SHAs with trailing version
-# comments and verified by hack/verify-action-pins.sh; base-image digests and
-# release-environment approvals remain open G-97 items. See
-# docs/operations/ci.md ("Action pinning, Dependabot, and base images").
+# A published release event verifies, builds, signs, and uploads. Manual
+# dispatch is verification/build/sign only by default; set upload_to_release=yes
+# to explicitly attach the signed assets to the existing release for that tag
+# after the release environment approval. The workflow never creates a tag or
+# release. Workflow actions are pinned to full commit SHAs with trailing
+# version comments and verified by hack/verify-action-pins.sh. GoReleaser is
+# pinned to v2.20.7, Helm to v3.17.3, and Python packages come from the
+# hash-pinned requirements/ci-requirements.txt.
 
 on:
   release:
@@ -24,12 +30,20 @@ on:
         description: "Release tag to verify and build (must equal v<VERSION>)"
         required: true
         type: string
+      upload_to_release:
+        description: "Attach the signed assets to the existing release for this tag (requires the release environment approval)"
+        required: true
+        default: "no"
+        type: choice
+        options:
+          - "no"
+          - "yes"
 
 permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.event.release.tag_name || github.ref }}
+  group: release-${{ github.event.release.tag_name || github.event.inputs.tag }}
   cancel-in-progress: false
 
 env:
@@ -66,11 +80,13 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Install PyYAML
-        run: python -m pip install --quiet pyyaml
+      - name: Install Python CI requirements
+        run: python -m pip install --quiet --require-hashes -r requirements/ci-requirements.txt
 
       - name: Set up Helm
         uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: "v3.17.3"
 
       - name: Set up kubectl
         uses: azure/setup-kubectl@bda439f5f36b99b262ebdcd3613869bddb064c8e # v5.2.0
@@ -107,25 +123,25 @@ jobs:
             plugins/kube-scheduler/go.mod
             plugins/dra-driver/go.mod
 
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
       - name: Set up Helm
         uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: "v3.17.3"
 
       - name: Check GoReleaser configuration
         uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         with:
           distribution: goreleaser
-          version: "~> v2"
+          version: "v2.20.7"
           args: check --config .github/goreleaser.yaml
 
-      - name: Build binaries with GoReleaser
-        uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
-        with:
-          distribution: goreleaser
-          version: "~> v2"
-          args: release --clean --skip=publish --config .github/goreleaser.yaml
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          GORELEASER_CURRENT_TAG: ${{ env.RELEASE_TAG }}
+      - name: Build release binaries (root CLI and lease controllers)
+        run: bash hack/build-binaries.sh
 
       - name: Package Helm chart
         run: |
@@ -153,10 +169,12 @@ jobs:
         run: bash hack/verify-release-sboms.sh
 
       - name: Generate checksums and release manifest
-        run: bash hack/verify-release-assets.sh --write-manifest
+        run: |
+          bash hack/verify-image-digests.sh
+          bash hack/verify-release-assets.sh --write-manifest --allow-missing-provenance
 
       - name: Verify release assets
-        run: bash hack/verify-release-assets.sh
+        run: bash hack/verify-release-assets.sh --allow-missing-provenance
 
       - name: Upload intermediate release bundle
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -167,13 +185,14 @@ jobs:
           retention-days: 7
 
   sign:
-    name: sign artifacts
+    name: sign artifacts and attest provenance
     needs: build
     runs-on: ubuntu-latest
     timeout-minutes: 30
     permissions:
       contents: read
       id-token: write
+      attestations: write
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -190,6 +209,39 @@ jobs:
 
       - name: Install cosign
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: "v3.1.7"
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Attest payload provenance
+        id: attest_payload
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/gpu-reconcile-scheduler_*.tar.gz
+            dist/gpu-reconcile-scheduler_*.zip
+            dist/gpu-reconcile-scheduler-*.tgz
+            dist/images/*.oci.tar
+            dist/sbom/*.json
+            dist/image-digests.tsv
+
+      - name: Store payload provenance bundle
+        env:
+          BUNDLE_PATH: ${{ steps.attest_payload.outputs.bundle-path }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$BUNDLE_PATH" || ! -s "$BUNDLE_PATH" ]]; then
+            echo "::error::payload provenance bundle is missing"
+            exit 1
+          fi
+          cp "$BUNDLE_PATH" dist/release-provenance.sigstore.json
+
+      - name: Regenerate manifest and checksums with provenance
+        run: bash hack/verify-release-assets.sh --write-manifest
 
       - name: Sign image archives and checksums (keyless, no registry push)
         run: |
@@ -209,7 +261,26 @@ jobs:
           fi
           cosign sign-blob --yes --bundle dist/checksums.txt.sigstore.json dist/checksums.txt
 
-      - name: Verify all required signatures and assets
+      - name: Attest checksums provenance
+        id: attest_checksums
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: |
+            dist/checksums.txt
+            dist/release-manifest.txt
+
+      - name: Store checksums provenance bundle
+        env:
+          BUNDLE_PATH: ${{ steps.attest_checksums.outputs.bundle-path }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$BUNDLE_PATH" || ! -s "$BUNDLE_PATH" ]]; then
+            echo "::error::checksums provenance bundle is missing"
+            exit 1
+          fi
+          cp "$BUNDLE_PATH" dist/checksums-provenance.sigstore.json
+
+      - name: Verify all required signatures, provenance, and assets
         env:
           GITHUB_REPOSITORY: ${{ github.repository }}
         run: bash hack/verify-release-assets.sh --verify-signatures
@@ -224,7 +295,7 @@ jobs:
 
   upload:
     name: upload release assets
-    if: github.event_name == 'release'
+    if: github.event_name == 'release' || github.event.inputs.upload_to_release == 'yes'
     needs: sign
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -244,7 +315,9 @@ jobs:
           for required in \
             dist/checksums.txt \
             dist/checksums.txt.sigstore.json \
-            dist/release-manifest.txt; do
+            dist/release-manifest.txt \
+            dist/release-provenance.sigstore.json \
+            dist/checksums-provenance.sigstore.json; do
             if [[ ! -s "$required" ]]; then
               echo "::error::missing or empty release asset: $required"
               exit 1
@@ -272,7 +345,7 @@ jobs:
       - name: Attach assets to the release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.event.release.tag_name }}
+          TAG: ${{ github.event.release.tag_name || github.event.inputs.tag }}
         run: |
           set -euo pipefail
           shopt -s nullglob
@@ -280,9 +353,12 @@ jobs:
             dist/*.tar.gz
             dist/*.zip
             dist/gpu-reconcile-scheduler-*.tgz
+            dist/image-digests.tsv
             dist/checksums.txt
             dist/checksums.txt.sigstore.json
             dist/release-manifest.txt
+            dist/release-provenance.sigstore.json
+            dist/checksums-provenance.sigstore.json
             dist/sbom/*.json
             dist/images/*.oci.tar
             dist/images/*.sigstore.json

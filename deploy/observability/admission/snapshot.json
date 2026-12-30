@@ -1,5 +1,5 @@
 {
-  "sampled_at_millis": 1,
+  "sampled_at_millis": 1798502400000,
   "cards": [
     {
       "id": "gpu-0",
@@ -11,7 +11,7 @@
       "declared_free_mib": 65536,
       "free_mib": 65536,
       "used_mib": 0,
-      "sampled_at_millis": 1
+      "sampled_at_millis": 1798502400000
     }
   ]
 }

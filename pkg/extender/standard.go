@@ -97,9 +97,12 @@ type ExtenderPreemptionArgs struct {
 	NodeNameToMetaVictims map[string]*MetaVictims `json:"NodeNameToMetaVictims"`
 }
 
-// ExtenderPreemptionResult matches the upstream preemption response.
+// ExtenderPreemptionResult matches the upstream preemption response. Reason is
+// an optional fail-closed diagnostic that upstream schedulers ignore as an
+// unknown field; an empty victim map already removes every node.
 type ExtenderPreemptionResult struct {
 	NodeNameToMetaVictims map[string]*MetaVictims `json:"NodeNameToMetaVictims"`
+	Reason                string                  `json:"reason,omitempty"`
 }
 
 // Victims carries full victim pods.
@@ -268,15 +271,35 @@ func (h *Handler) standardFilter(w http.ResponseWriter, r *http.Request) {
 	}
 	h.registry.ReplaceGauge("directory_stale_cards", staleSeries)
 	h.registry.ReplaceGauge("reconcile_gap_mib", gapSeries)
+	leases, err := h.liveLeaseSnapshot(r.Context())
+	if err != nil {
+		h.registry.Add("extender_errors_total", metrics.Labels{"method": "standard_filter"}, 1)
+		failed := make(map[string]string, len(names))
+		for _, name := range names {
+			failed[name] = ReasonLeaseUnavailable
+		}
+		writeStandardFilter(w, &args, []string{}, raw, failed)
+		return
+	}
+	leasesByNode := groupLiveLeasesByNode(leases)
+	effectiveCards := effectiveLeaseCatalog(cards, leases, pod.PodUID)
 	for _, name := range names {
-		nodeCards := cards[name]
+		nodeCards := effectiveCards[name]
 		if len(nodeCards) == 0 {
 			failed[name] = "no_cards"
+			continue
+		}
+		if h.requireLease && !hasMatchingLiveLease(leasesByNode[name], pod.PodUID) {
+			failed[name] = ReasonLeaseMissing
 			continue
 		}
 		reason := ""
 		ok := false
 		for _, card := range nodeCards {
+			if declaredReason := h.strictDeclaredReason(card); declaredReason != "" {
+				reason = betterReason(reason, declaredReason)
+				continue
+			}
 			decision := gate.Check(pod, card)
 			h.registry.Add("reconcile_decisions_total", metrics.Labels{
 				"decision": decisionName(decision.Admit),
@@ -378,11 +401,25 @@ func (h *Handler) standardPrioritize(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, err.Error(), http.StatusServiceUnavailable)
 		return
 	}
+	leases, err := h.liveLeaseSnapshot(r.Context())
+	if err != nil {
+		h.registry.Add("extender_errors_total", metrics.Labels{"method": "standard_prioritize"}, 1)
+		http.Error(w, err.Error(), http.StatusServiceUnavailable)
+		return
+	}
+	leasesByNode := groupLiveLeasesByNode(leases)
+	effectiveCards := effectiveLeaseCatalog(cards, leases, pod.PodUID)
 	if !h.policyEnabled() {
 		scorer := scoring.Scorer{Weights: state.Weights}
 		for _, name := range names {
+			if h.requireLease && !hasMatchingLiveLease(leasesByNode[name], pod.PodUID) {
+				continue
+			}
 			best := -1.0
-			for _, card := range cards[name] {
+			for _, card := range effectiveCards[name] {
+				if h.strictDeclaredReason(card) != "" {
+					continue
+				}
 				if decision := gate.Check(pod, card); !decision.Admit {
 					continue
 				}
@@ -399,10 +436,16 @@ func (h *Handler) standardPrioritize(w http.ResponseWriter, r *http.Request) {
 			result = append(result, HostPriority{Host: name, Score: standardHostScore(best)})
 		}
 	} else {
-		inventory := standardCatalogCardList(cards)
+		inventory := standardCatalogCardList(effectiveCards)
 		for _, name := range names {
-			candidateIDs := make([]string, 0, len(cards[name]))
-			for _, card := range cards[name] {
+			if h.requireLease && !hasMatchingLiveLease(leasesByNode[name], pod.PodUID) {
+				continue
+			}
+			candidateIDs := make([]string, 0, len(effectiveCards[name]))
+			for _, card := range effectiveCards[name] {
+				if h.strictDeclaredReason(card) != "" {
+					continue
+				}
 				if decision := gate.Check(pod, card); !decision.Admit {
 					continue
 				}
@@ -472,6 +515,14 @@ func (h *Handler) standardPreempt(w http.ResponseWriter, r *http.Request) {
 		copyMetaVictims(result, args.NodeNameToMetaVictims)
 		copyFullVictims(result, args.NodeNameToVictims)
 		writeJSON(w, ExtenderPreemptionResult{NodeNameToMetaVictims: result})
+		return
+	}
+	if h.strictPreemptUnsupported(pod) {
+		h.recordPreemptionRejection("standard_preempt")
+		writeJSON(w, ExtenderPreemptionResult{
+			NodeNameToMetaVictims: map[string]*MetaVictims{},
+			Reason:                ReasonLeasePreemptUnsupported,
+		})
 		return
 	}
 	cards, catalogErr := h.standardCatalog()
@@ -805,7 +856,7 @@ func cardStaleForGate(card model.Card, gate reconcile.Gate) bool {
 			return true
 		}
 	}
-	if gate.DeclaredMaxAgeMillis > 0 {
+	if gate.DeclaredMaxAgeMillis > 0 && card.DeclaredSource != model.DeclaredSourceStaticCapacity {
 		if gate.NowMillis <= 0 || card.DeclaredSampledAtMillis <= 0 ||
 			card.DeclaredSampledAtMillis > gate.NowMillis ||
 			card.DeclaredSampledAtMillis < gate.NowMillis-gate.DeclaredMaxAgeMillis {
@@ -1069,6 +1120,7 @@ func extenderPod(pod *ExtenderPod) (model.Pod, error) {
 	}
 	return model.Pod{
 		ID:        id,
+		PodUID:    strings.TrimSpace(pod.Metadata.UID),
 		Slices:    slices32,
 		MemoryMiB: memory,
 		Priority:  priority,

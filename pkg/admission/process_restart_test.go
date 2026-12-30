@@ -218,7 +218,12 @@ func testProcessRestartPendingLease(t *testing.T) {
 		t.Fatalf("status after rejected complete = %+v, want lease still active", stillActive)
 	}
 
-	evidence := lease.TerminalEvidence{PodGone: true, DeviceReleased: true, ObservedAtMillis: time.Now().UnixMilli()}
+	evidenceTime := time.Now().UnixMilli()
+	evidence := lease.TerminalEvidence{
+		PodGone: true, DeviceReleased: true,
+		ObservedAtMillis: evidenceTime, PodGoneAtMillis: evidenceTime, DeviceReleasedAtMillis: evidenceTime,
+		LeaseID: leaseID, PodUID: "pod-uid-pending", CardID: "card-a", Node: "node-a",
+	}
 	status, body = processRestartRequest(t, client, http.MethodPost, second.url+"/complete", LeaseIDRequest{
 		LeaseID: leaseID, RequestID: "complete-with-evidence", TerminalEvidence: &evidence,
 	})
@@ -276,7 +281,7 @@ func testProcessRestartActiveLease(t *testing.T) {
 
 	first := startAdmissionProcess(t, dir, "first", journalPath, true)
 	status, body := processRestartRequest(t, client, http.MethodPost, first.url+"/admit", AdmitRequest{
-		Pod:       protocol.Pod{ID: "pod-active", Slices: 1, MemoryMiB: 1024, Tenant: "tenant-a"},
+		Pod:       protocol.Pod{ID: "pod-active", PodUID: "pod-uid-process-active", Slices: 1, MemoryMiB: 1024, Tenant: "tenant-a"},
 		Card:      processRestartCard(time.Now().UnixMilli()),
 		RequestID: "admit-active",
 	})
@@ -313,7 +318,8 @@ func testProcessRestartActiveLease(t *testing.T) {
 	if !ok {
 		t.Fatalf("active lease %q missing from journal after process kill", leaseID)
 	}
-	if stored.State != model.LeaseActive || stored.PodID != "pod-active" || stored.StartMillis != startMillis {
+	if stored.State != model.LeaseActive || stored.PodID != "pod-active" ||
+		stored.PodUID != "pod-uid-process-active" || stored.StartMillis != startMillis {
 		t.Fatalf("persisted active lease = %+v, want identity/state preserved", stored)
 	}
 
@@ -333,14 +339,14 @@ func testProcessRestartActiveLease(t *testing.T) {
 		t.Fatalf("revision after restart = %d, want %d", recovered.Revision, initial.Revision)
 	}
 	got := recovered.Leases[0]
-	if got.ID != leaseID || got.PodID != "pod-active" || got.State != string(model.LeaseActive) ||
-		got.StartMillis != startMillis || got.RequestID != "admit-active" {
+	if got.ID != leaseID || got.PodID != "pod-active" || got.PodUID != "pod-uid-process-active" ||
+		got.State != string(model.LeaseActive) || got.StartMillis != startMillis || got.RequestID != "admit-active" {
 		t.Fatalf("recovered active lease = %+v, want same identity/state", got)
 	}
 
 	// Idempotent create replay across the process restart must not duplicate.
 	status, body = processRestartRequest(t, client, http.MethodPost, second.url+"/admit", AdmitRequest{
-		Pod:       protocol.Pod{ID: "pod-active", Slices: 1, MemoryMiB: 1024, Tenant: "tenant-a"},
+		Pod:       protocol.Pod{ID: "pod-active", PodUID: "pod-uid-process-active", Slices: 1, MemoryMiB: 1024, Tenant: "tenant-a"},
 		Card:      processRestartCard(time.Now().UnixMilli()),
 		RequestID: "admit-active",
 	})
@@ -374,7 +380,12 @@ func testProcessRestartActiveLease(t *testing.T) {
 		t.Fatalf("complete without evidence code = %q, want %q", evidenceErr.Code, ErrorCodeTerminalEvidenceRequired)
 	}
 
-	evidence := lease.TerminalEvidence{PodGone: true, DeviceReleased: true, ObservedAtMillis: time.Now().UnixMilli()}
+	evidenceTime := time.Now().UnixMilli()
+	evidence := lease.TerminalEvidence{
+		PodGone: true, DeviceReleased: true,
+		ObservedAtMillis: evidenceTime, PodGoneAtMillis: evidenceTime, DeviceReleasedAtMillis: evidenceTime,
+		LeaseID: leaseID, PodUID: "pod-uid-process-active", CardID: "card-a", Node: "node-a",
+	}
 	status, body = processRestartRequest(t, client, http.MethodPost, second.url+"/complete", LeaseIDRequest{
 		LeaseID: leaseID, RequestID: "complete-with-evidence", TerminalEvidence: &evidence,
 	})

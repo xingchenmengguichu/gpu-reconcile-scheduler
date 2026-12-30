@@ -45,6 +45,11 @@ type PodObservation struct {
 	NodeName  string
 	Phase     PodPhase
 	Deleting  bool
+	// LeaseID, LeaseCardID, and LeaseNode carry the gate controller's Pod
+	// annotations that associate the Pod with its admission lease.
+	LeaseID     string
+	LeaseCardID string
+	LeaseNode   string
 }
 
 // ActionKind is one admission lease operation.
@@ -78,11 +83,18 @@ type Policy struct {
 	MissingGraceMillis      int64
 	RetryBaseMillis         int64
 	RetryMaxMillis          int64
-	// RequireTerminalEvidence opts into emitting structured release evidence on
-	// terminal actions for active leases and blocking device-bound leases until
-	// an injected device-release observer confirms release. Default false keeps
-	// the legacy request-only behavior exactly.
+	// RequireTerminalEvidence opts into structured terminal evidence for leases
+	// that require it under the active contract and blocks them until an
+	// injected DeviceReleaseSource confirms independent device release. Default
+	// false keeps the legacy request-only behavior exactly.
 	RequireTerminalEvidence bool
+	// DeferTerminalEvidence suppresses terminal actions that require strict
+	// evidence so an owner controller only heartbeats and cleans up legacy
+	// unbound leases while a separate evidence observer terminalizes them.
+	DeferTerminalEvidence bool
+	// EvidenceMaxAgeMillis bounds how old the device-release observation may be
+	// at the planning commit clock. Zero selects the default.
+	EvidenceMaxAgeMillis int64
 }
 
 const (
@@ -90,6 +102,7 @@ const (
 	DefaultMissingGraceMillis      = 120_000
 	DefaultRetryBaseMillis         = 1_000
 	DefaultRetryMaxMillis          = 30_000
+	DefaultEvidenceMaxAgeMillis    = 30_000
 )
 
 func (p Policy) normalized() Policy {
@@ -105,12 +118,15 @@ func (p Policy) normalized() Policy {
 	if p.RetryMaxMillis == 0 {
 		p.RetryMaxMillis = DefaultRetryMaxMillis
 	}
+	if p.EvidenceMaxAgeMillis == 0 {
+		p.EvidenceMaxAgeMillis = DefaultEvidenceMaxAgeMillis
+	}
 	return p
 }
 
 // Validate rejects negative policy durations. Zero selects the default.
 func (p Policy) Validate() error {
-	if p.HeartbeatIntervalMillis < 0 || p.MissingGraceMillis < 0 || p.RetryBaseMillis < 0 || p.RetryMaxMillis < 0 {
+	if p.HeartbeatIntervalMillis < 0 || p.MissingGraceMillis < 0 || p.RetryBaseMillis < 0 || p.RetryMaxMillis < 0 || p.EvidenceMaxAgeMillis < 0 {
 		return fmt.Errorf("leaseagent: policy durations must be >= 0")
 	}
 	if p.RetryMaxMillis > 0 && p.RetryBaseMillis > p.RetryMaxMillis {
@@ -128,25 +144,54 @@ type pendingAction struct {
 // Agent tracks missing-pod grace, heartbeat cadence, and retry backoff for one
 // controller instance. It is safe for concurrent Plan/Resolve calls.
 type Agent struct {
-	mu                    sync.Mutex
-	policy                Policy
-	missingSince          map[string]int64
-	lastHeartbeat         map[string]int64
-	pending               map[string]*pendingAction
-	deviceReleaseObserver func(model.Lease) bool
+	mu                  sync.Mutex
+	policy              Policy
+	missingSince        map[string]int64
+	lastHeartbeat       map[string]int64
+	podGoneAt           map[string]int64
+	pending             map[string]*pendingAction
+	deviceReleaseSource DeviceReleaseSource
 }
 
 // SetDeviceReleaseObserver injects the explicit device-release observation
 // used by strict terminal-evidence mode. It is called with the live lease and
 // must only return true after an independent device/claim release succeeded;
-// nil keeps every device-bound lease blocked.
+// nil keeps every lease that requires evidence blocked.
 func (a *Agent) SetDeviceReleaseObserver(observer func(model.Lease) bool) {
+	if a == nil {
+		return
+	}
+	var source DeviceReleaseSource
+	if observer != nil {
+		source = deviceReleaseObserverFunc(observer)
+	}
+	a.SetDeviceReleaseSource(source)
+}
+
+// SetDeviceReleaseSource injects the independent device-release source used by
+// strict terminal-evidence mode. A nil source keeps every lease that requires
+// evidence blocked.
+func (a *Agent) SetDeviceReleaseSource(source DeviceReleaseSource) {
 	if a == nil {
 		return
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	a.deviceReleaseObserver = observer
+	a.deviceReleaseSource = source
+}
+
+// SetPodGoneAt records the earliest observed Pod-gone instant for a lease. An
+// observer that tracks Pod-gone across passes uses it to keep the agent's
+// evidence ordering aligned with its own observation history.
+func (a *Agent) SetPodGoneAt(leaseID string, atMillis int64) {
+	if a == nil || leaseID == "" || atMillis <= 0 {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	if existing := a.podGoneAt[leaseID]; existing == 0 || atMillis < existing {
+		a.podGoneAt[leaseID] = atMillis
+	}
 }
 
 // RequireTerminalEvidence reports whether strict evidence mode is enabled.
@@ -168,6 +213,7 @@ func New(policy Policy) (*Agent, error) {
 		policy:        policy.normalized(),
 		missingSince:  make(map[string]int64),
 		lastHeartbeat: make(map[string]int64),
+		podGoneAt:     make(map[string]int64),
 		pending:       make(map[string]*pendingAction),
 	}, nil
 }
@@ -209,6 +255,7 @@ func (a *Agent) Plan(nowMillis int64, leases []model.Lease, pods []PodObservatio
 			delete(a.pending, lease.ID)
 			delete(a.missingSince, lease.ID)
 			delete(a.lastHeartbeat, lease.ID)
+			delete(a.podGoneAt, lease.ID)
 			continue
 		}
 		live[lease.ID] = struct{}{}
@@ -218,6 +265,7 @@ func (a *Agent) Plan(nowMillis int64, leases []model.Lease, pods []PodObservatio
 			// explicit responsibility for those records.
 			delete(a.pending, lease.ID)
 			delete(a.missingSince, lease.ID)
+			delete(a.podGoneAt, lease.ID)
 			continue
 		}
 		desired, ok := a.desiredAction(lease, byUID[lease.PodUID], nowMillis)
@@ -244,6 +292,12 @@ func (a *Agent) Plan(nowMillis int64, leases []model.Lease, pods []PodObservatio
 			}
 		} else if desired.Evidence != nil && pending.action.Evidence == nil {
 			pending.action.Evidence = desired.Evidence
+		} else if desired.Evidence != nil && pending.action.Evidence != nil &&
+			a.evidenceStale(*pending.action.Evidence, nowMillis) {
+			// Keep a retry's evidence stable while it is fresh for idempotent
+			// replay, but refresh it once the old observation would be stale at
+			// the planning commit clock.
+			pending.action.Evidence = desired.Evidence
 		}
 		if nowMillis >= pending.nextAttempt {
 			out = append(out, pending.action)
@@ -252,6 +306,21 @@ func (a *Agent) Plan(nowMillis int64, leases []model.Lease, pods []PodObservatio
 	for id := range a.pending {
 		if _, ok := live[id]; !ok {
 			delete(a.pending, id)
+		}
+	}
+	for id := range a.missingSince {
+		if _, ok := live[id]; !ok {
+			delete(a.missingSince, id)
+		}
+	}
+	for id := range a.lastHeartbeat {
+		if _, ok := live[id]; !ok {
+			delete(a.lastHeartbeat, id)
+		}
+	}
+	for id := range a.podGoneAt {
+		if _, ok := live[id]; !ok {
+			delete(a.podGoneAt, id)
 		}
 	}
 	return out
@@ -279,6 +348,7 @@ func (a *Agent) desiredAction(lease model.Lease, pod PodObservation, nowMillis i
 		since, seen := a.missingSince[lease.ID]
 		if !seen {
 			a.missingSince[lease.ID] = nowMillis
+			a.markPodGone(lease.ID, nowMillis)
 			return Action{}, false
 		}
 		if nowMillis-since < a.policy.MissingGraceMillis {
@@ -288,37 +358,41 @@ func (a *Agent) desiredAction(lease model.Lease, pod PodObservation, nowMillis i
 			Kind: ActionAbort, LeaseID: lease.ID, PodUID: lease.PodUID,
 			RequestID: requestID(ActionAbort, lease.ID, lease.PodUID, "pod_missing", ""),
 			Reason:    "pod_missing",
-		}, lease, nowMillis), true
+		}, lease, nowMillis)
 	}
 	delete(a.missingSince, lease.ID)
 	if pod.Deleting {
+		a.markPodGone(lease.ID, nowMillis)
 		return a.withTerminalEvidence(Action{
 			Kind: ActionAbort, LeaseID: lease.ID, PodUID: lease.PodUID,
 			RequestID: requestID(ActionAbort, lease.ID, lease.PodUID, "pod_deleting", ""),
 			Reason:    "pod_deleting",
-		}, lease, nowMillis), true
+		}, lease, nowMillis)
 	}
 	switch pod.Phase {
 	case PodSucceeded:
+		a.markPodGone(lease.ID, nowMillis)
 		if lease.State == model.LeaseActive {
 			return a.withTerminalEvidence(Action{
 				Kind: ActionComplete, LeaseID: lease.ID, PodUID: lease.PodUID,
 				RequestID: requestID(ActionComplete, lease.ID, lease.PodUID, "pod_succeeded", ""),
 				Reason:    "pod_succeeded",
-			}, lease, nowMillis), true
+			}, lease, nowMillis)
 		}
 		return a.withTerminalEvidence(Action{
 			Kind: ActionAbort, LeaseID: lease.ID, PodUID: lease.PodUID,
 			RequestID: requestID(ActionAbort, lease.ID, lease.PodUID, "pod_succeeded_pending", ""),
 			Reason:    "pod_succeeded_pending",
-		}, lease, nowMillis), true
+		}, lease, nowMillis)
 	case PodFailed:
+		a.markPodGone(lease.ID, nowMillis)
 		return a.withTerminalEvidence(Action{
 			Kind: ActionAbort, LeaseID: lease.ID, PodUID: lease.PodUID,
 			RequestID: requestID(ActionAbort, lease.ID, lease.PodUID, "pod_failed", ""),
 			Reason:    "pod_failed",
-		}, lease, nowMillis), true
+		}, lease, nowMillis)
 	case PodRunning:
+		delete(a.podGoneAt, lease.ID)
 		base := lease.LastActiveMillis
 		if a.lastHeartbeat[lease.ID] > base {
 			base = a.lastHeartbeat[lease.ID]
@@ -336,34 +410,114 @@ func (a *Agent) desiredAction(lease model.Lease, pod PodObservation, nowMillis i
 		// Pending/Unknown pod state has no lease transition yet. The pod may
 		// still bind or start; admission reclaim handles a pending lease that
 		// never activates.
+		delete(a.podGoneAt, lease.ID)
 		return Action{}, false
 	}
 }
 
-// withTerminalEvidence attaches strict release evidence to a terminal action.
-// Pending leases keep the legacy request-only behavior because they never
-// bound an active workload or device occupancy. Active device-bound leases
-// without an explicit device-release observation stay blocked rather than
-// fabricating DeviceReleased.
-func (a *Agent) withTerminalEvidence(action Action, record model.Lease, nowMillis int64) Action {
-	if !a.policy.RequireTerminalEvidence || record.State != model.LeaseActive {
-		return action
+// markPodGone records the first planning clock at which the pod was observed
+// gone for a lease. Subsequent gone observations keep the earlier instant.
+func (a *Agent) markPodGone(leaseID string, nowMillis int64) {
+	if _, exists := a.podGoneAt[leaseID]; !exists {
+		a.podGoneAt[leaseID] = nowMillis
 	}
-	if deviceBindingPresent(record) {
-		if a.deviceReleaseObserver == nil || !a.deviceReleaseObserver(record) {
-			action.BlockedReason = ReasonDeviceReleaseUnconfirmed
-			action.Evidence = nil
-			return action
-		}
-	}
-	action.Evidence = &lease.TerminalEvidence{
-		PodGone: true, DeviceReleased: true, ObservedAtMillis: nowMillis,
-	}
-	return action
 }
 
-func deviceBindingPresent(l model.Lease) bool {
-	return l.DeviceID != "" || l.PartitionID != "" || l.ClaimID != "" || l.ClaimUID != ""
+// withTerminalEvidence attaches strict release evidence to a terminal action.
+// Legacy mode keeps the request-only behavior. In strict mode a lease that
+// requires terminal evidence (every active lease and every bound pending
+// lease) stays blocked until an independent DeviceReleaseSource confirms
+// release observed at or after the tracked pod-gone time and still fresh at
+// the planning commit clock. Pod state alone never synthesizes DeviceReleased.
+// An owner agent with DeferTerminalEvidence leaves such actions to the
+// separate observer.
+func (a *Agent) withTerminalEvidence(action Action, record model.Lease, nowMillis int64) (Action, bool) {
+	if !a.policy.RequireTerminalEvidence || !lease.RequiresTerminalEvidence(record) {
+		return action, true
+	}
+	if a.policy.DeferTerminalEvidence {
+		return Action{}, false
+	}
+	podGoneAt := a.podGoneAt[record.ID]
+	if podGoneAt <= 0 {
+		podGoneAt = nowMillis
+		a.podGoneAt[record.ID] = podGoneAt
+	}
+	lower := evidenceLowerBound(record)
+	if podGoneAt < lower || podGoneAt > nowMillis {
+		action.BlockedReason = ReasonDeviceReleaseUnconfirmed
+		action.Evidence = nil
+		return action, true
+	}
+	observation, ok := a.deviceReleaseObservation(record)
+	if !ok {
+		action.BlockedReason = ReasonDeviceReleaseUnconfirmed
+		action.Evidence = nil
+		return action, true
+	}
+	observedAt := observation.ObservedAtMillis
+	if observedAt <= 0 {
+		observedAt = nowMillis
+	}
+	if observedAt < podGoneAt || observedAt < lower || observedAt > nowMillis ||
+		a.evidenceStaleAt(observedAt, nowMillis) {
+		action.BlockedReason = ReasonDeviceReleaseUnconfirmed
+		action.Evidence = nil
+		return action, true
+	}
+	action.Evidence = &lease.TerminalEvidence{
+		PodGone:                true,
+		DeviceReleased:         true,
+		ObservedAtMillis:       observedAt,
+		PodGoneAtMillis:        podGoneAt,
+		DeviceReleasedAtMillis: observedAt,
+		LeaseID:                record.ID,
+		PodUID:                 record.PodUID,
+		CardID:                 record.Placement.CardID,
+		Node:                   record.Placement.Node,
+		DeviceID:               record.DeviceID,
+		PartitionID:            record.PartitionID,
+		ClaimUID:               record.ClaimUID,
+		Reason:                 action.Reason,
+	}
+	return action, true
+}
+
+func (a *Agent) evidenceStale(evidence lease.TerminalEvidence, nowMillis int64) bool {
+	return a.evidenceStaleAt(evidence.DeviceReleasedAtMillis, nowMillis)
+}
+
+func (a *Agent) evidenceStaleAt(observedAtMillis, nowMillis int64) bool {
+	maxAge := a.policy.EvidenceMaxAgeMillis
+	if maxAge <= 0 {
+		return false
+	}
+	if observedAtMillis <= 0 {
+		return true
+	}
+	return nowMillis-observedAtMillis > maxAge
+}
+
+func (a *Agent) deviceReleaseObservation(record model.Lease) (DeviceReleaseObservation, bool) {
+	if a.deviceReleaseSource == nil {
+		return DeviceReleaseObservation{}, false
+	}
+	observation, err := a.deviceReleaseSource.ObserveDeviceRelease(record)
+	if err != nil || !observation.Released {
+		return DeviceReleaseObservation{}, false
+	}
+	return observation, true
+}
+
+func evidenceLowerBound(record model.Lease) int64 {
+	lower := record.StartMillis
+	if record.ActivationMillis > lower {
+		lower = record.ActivationMillis
+	}
+	if record.PodBoundMillis > lower {
+		lower = record.PodBoundMillis
+	}
+	return lower
 }
 
 // Resolve records the result of executing an action. A nil error clears the

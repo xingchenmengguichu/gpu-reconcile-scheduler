@@ -62,6 +62,9 @@ func (s *Store) BindWithOptions(leaseID string, nowMillis int64, opts BindOption
 		if current.State != model.LeasePending && current.State != model.LeaseActive {
 			return fmt.Errorf("%w: lease %q is terminal", ErrInvalidTransition, leaseID)
 		}
+		if s.ActivePolicy() && current.State == model.LeaseActive && opts.PodUID != "" && current.PodUID == "" {
+			return fmt.Errorf("%w: lease %q is active; pod_uid cannot be bound after activation", ErrConflict, leaseID)
+		}
 		if err := checkTransitionClock(current, nowMillis); err != nil {
 			return err
 		}
@@ -127,6 +130,9 @@ func (s *Store) BindWithOptions(leaseID string, nowMillis int64, opts BindOption
 		l.ClaimID = nextClaimID
 		l.ClaimUID = nextClaimUID
 		l.PodUID = nextPodUID
+		if nextPodUID != "" && l.PodBoundMillis == 0 {
+			l.PodBoundMillis = nowMillis
+		}
 		s.manager.leases[leaseID] = l
 		s.manager.mu.Unlock()
 		updated := s.manager.setTransitionMetadata(leaseID, topts.Kind, topts.RequestID)

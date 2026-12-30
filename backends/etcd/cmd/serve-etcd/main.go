@@ -52,6 +52,7 @@ func run(args []string, stderr io.Writer) int {
 	margin := fs.Int64("margin-mib", 512, "reconciliation margin in MiB")
 	maxAge := fs.Duration("max-age", 10*time.Second, "maximum telemetry sample age; zero disables")
 	declaredMaxAgeMillis := fs.Int64("declared-max-age-millis", 0, "maximum declared-channel sample age in milliseconds; zero disables")
+	maxLiveLeasesPerCard := fs.Int("max-live-leases-per-card", 0, "maximum pending or active leases per card; zero keeps legacy unlimited behavior")
 	requireFreshness := fs.Bool("require-freshness", false, "strict freshness: require max-age > 0 and a positive decision clock unless -allow-no-max-age is set")
 	allowNoMaxAge := fs.Bool("allow-no-max-age", false, "UNSAFE: allow max-age=0 with -require-freshness")
 	requireFreshActivation := fs.Bool("require-fresh-activation", false, "revalidate card freshness, gate, and feasibility against the trusted snapshot at /activate")
@@ -141,6 +142,10 @@ func run(args []string, stderr io.Writer) int {
 	}
 	if *margin < 0 || *maxAge < 0 || *idleAfter < 0 || *retention < 0 || *declaredMaxAgeMillis < 0 {
 		fmt.Fprintln(stderr, "serve-etcd: margin, max-age, declared-max-age-millis, idle-after, and retention must be >= 0")
+		return 2
+	}
+	if *maxLiveLeasesPerCard < 0 {
+		fmt.Fprintln(stderr, "serve-etcd: -max-live-leases-per-card must be >= 0")
 		return 2
 	}
 	if *maxAge > 0 && maxAge.Milliseconds() == 0 {
@@ -258,6 +263,7 @@ func run(args []string, stderr io.Writer) int {
 		RequireFreshActivation:  *requireFreshActivation,
 		RequireActivationWindow: *requireActivationWindow,
 		RequireTerminalEvidence: *requireTerminalEvidence,
+		MaxLiveLeasesPerCard:    *maxLiveLeasesPerCard,
 		Ownership:               ownership,
 		Token:                   *authToken,
 		Callers:                 callers,

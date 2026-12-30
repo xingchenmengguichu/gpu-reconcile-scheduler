@@ -209,13 +209,21 @@ func TestReconcileOnceStatusErrorDoesNotAct(t *testing.T) {
 func TestObservePod(t *testing.T) {
 	now := metav1.NewTime(time.UnixMilli(1_000))
 	pod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Namespace: "ns", Name: "pod", UID: types.UID("uid-1"), DeletionTimestamp: &now},
-		Spec:       corev1.PodSpec{NodeName: "node-a"},
-		Status:     corev1.PodStatus{Phase: corev1.PodRunning},
+		ObjectMeta: metav1.ObjectMeta{
+			Namespace: "ns", Name: "pod", UID: types.UID("uid-1"), DeletionTimestamp: &now,
+			Annotations: map[string]string{
+				leaseagent.AnnotationLeaseID:     "lease-1",
+				leaseagent.AnnotationLeaseCardID: "card-a",
+				leaseagent.AnnotationLeaseNode:   "node-a",
+			},
+		},
+		Spec:   corev1.PodSpec{NodeName: "node-a"},
+		Status: corev1.PodStatus{Phase: corev1.PodRunning},
 	}
 	got := observePod(pod)
 	if got.Namespace != "ns" || got.Name != "pod" || got.UID != "uid-1" || got.NodeName != "node-a" ||
-		got.Phase != leaseagent.PodRunning || !got.Deleting {
+		got.Phase != leaseagent.PodRunning || !got.Deleting ||
+		got.LeaseID != "lease-1" || got.LeaseCardID != "card-a" || got.LeaseNode != "node-a" {
 		t.Fatalf("observePod = %+v", got)
 	}
 	if got := observePod(&corev1.Pod{}); got.Phase != leaseagent.PodUnknown {

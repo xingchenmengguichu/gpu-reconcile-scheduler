@@ -44,6 +44,7 @@ func standardCard(id, node string, usedSlices int, memory, free, used int64) map
 	return map[string]any{
 		"id": id, "node": node, "slice_count": 8, "used_slices": usedSlices,
 		"memory_mib": memory, "free_mib": free, "used_mib": used,
+		"declared_free_mib": free, "declared_source": "static-capacity",
 		"sampled_at_millis": standardStamp,
 	}
 }
