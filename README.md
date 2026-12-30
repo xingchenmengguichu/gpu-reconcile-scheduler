@@ -13,9 +13,9 @@
 > gate plus the evidence-gated terminal lease, scoped to one node with one
 > GPU. The active CLI paths enforce fresh measured telemetry and release an
 > active lease only after Pod-gone and device-release evidence; active leases
-> are never timer-reclaimed. The policy, reservation, control-plane, DRA, and
-> release areas described later in this file are frozen historical records and
-> are not active claims. The contract is C1-C3 in
+> are never timer-reclaimed. The policy, reservation, control-plane, and DRA
+> areas described later in this file are frozen historical records and are not
+> active claims. The contract is C1-C3 in
 > [the formal contract](docs/architecture/formal-contract.md); see
 > [Project scope](docs/scope.md) and its
 > [evidence matrix](docs/scope.md#evidence-boundary). The deterministic
@@ -31,9 +31,16 @@
 > deployment phase is pre-registered but owner-gated and unrun. ADR 0029 makes
 > active-loop image build, Helm `activeLoop` packaging/deployment, and packaged
 > build/Helm/kind verification active engineering scope with digest-pinned
-> images; registry publishing and supply-chain certification remain owner-gated,
+> images. ADR 0030 makes GitHub release packaging, signing, and publication
+> active owner-gated engineering work with a five-image release matrix
+> (`extender`, `lease-controller`, `lease-gate-controller`, `collector`, and
+> frozen compatibility `dra-driver`; `activeLoop` supports the first four).
+> Registry publishing is a separate owner-gated workflow, the chart accepts
+> digest-pinned references, structural OpenSSF Scorecard limits are recorded
+> rather than gamed, and supply-chain certification remains outside scope.
 > Kustomize remains a legacy admission-only sample, and DRA, MIG, multi-node,
-> and HA remain frozen.
+> and HA remain frozen. No release artifact or registry digest is claimed
+> before the owner-gated workflow runs, publishes, and verifies it.
 
 Kubernetes schedules a GPU from a declared request. The card may already hold memory and compute that the request never sees. A pod that passes the declared check can still fail at startup; a sensitive job can land beside a noisy neighbor; capacity can sit in an occupancy record with no terminal state.
 
@@ -87,15 +94,19 @@ pre-registered in
 [experiments/single-node/README.md](experiments/single-node/README.md) but is
 owner-gated and unrun. The single-writer `serve` admission service persists
 journaled leases and releases an active lease only with Pod-gone plus
-device-release evidence; it does not timer-reclaim active leases. The default
-extender still does not create leases or consume the ledger. The reference
-simulator and exporter still own the frozen historical lease/reclaim/ledger
-demonstrations.
+device-release evidence; it does not timer-reclaim active leases. Admission
+rejects invalid scheduled windows before lease state or journal revision
+changes, reports an idempotent create replay that resolves to a terminal lease
+distinctly so a controller can choose a fresh request ID, and preserves
+`pod_bound_millis` in lease status views so bound-pending timeouts use the bind
+time. The default extender still does not create leases or consume the ledger.
+The reference simulator and exporter still own the frozen historical
+lease/reclaim/ledger demonstrations.
 
 ### Frozen historical integrations
 
-The local `flow` command, reservation controller, DRA driver, observability,
-and release records below are retained for history. They are outside the
+The local `flow` command, reservation controller, DRA driver, and
+observability records below are retained for history. They are outside the
 active scope and are not required CI claims.
 
 The local `flow` command demonstrates one closure scenario over real packages:

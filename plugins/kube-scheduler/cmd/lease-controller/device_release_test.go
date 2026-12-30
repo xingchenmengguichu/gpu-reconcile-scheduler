@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
@@ -12,21 +13,32 @@ import (
 
 func writeDeviceReleaseSnapshot(t *testing.T, usedMiB int64, usedSlices int, sampledAtMillis int64) string {
 	t.Helper()
+	return writeDeviceReleaseSnapshotWithSource(t, usedMiB, usedSlices, sampledAtMillis, model.DeclaredSourceStaticCapacity)
+}
+
+func writeDeviceReleaseSnapshotWithSource(t *testing.T, usedMiB int64, usedSlices int, sampledAtMillis int64, declaredSource string) string {
+	t.Helper()
+	card := telemetry.Card{
+		ID:                 "card-a",
+		Node:               "node-a",
+		Form:               string(model.FormTimeSlice),
+		SliceCount:         4,
+		UsedSlices:         usedSlices,
+		MeasuredUsedSlices: usedSlices,
+		MeasuredSliceKnown: true,
+		MemoryMiB:          4096,
+		FreeMiB:            4096 - usedMiB,
+		UsedMiB:            usedMiB,
+		SampledAtMillis:    sampledAtMillis,
+	}
+	if declaredSource != "" {
+		declaredFree := int64(4096)
+		card.DeclaredFreeMiB = &declaredFree
+		card.DeclaredSource = declaredSource
+	}
 	snapshot := telemetry.Snapshot{
 		SampledAtMillis: sampledAtMillis,
-		Cards: []telemetry.Card{{
-			ID:                 "card-a",
-			Node:               "node-a",
-			Form:               string(model.FormTimeSlice),
-			SliceCount:         4,
-			UsedSlices:         usedSlices,
-			MeasuredUsedSlices: usedSlices,
-			MeasuredSliceKnown: true,
-			MemoryMiB:          4096,
-			FreeMiB:            4096 - usedMiB,
-			UsedMiB:            usedMiB,
-			SampledAtMillis:    sampledAtMillis,
-		}},
+		Cards:           []telemetry.Card{card},
 	}
 	data, err := json.Marshal(snapshot)
 	if err != nil {
@@ -85,7 +97,8 @@ func TestTelemetrySnapshotDeviceReleaseSource(t *testing.T) {
 		t.Run(testCase.name, func(t *testing.T) {
 			path := writeDeviceReleaseSnapshot(t, testCase.usedMiB, testCase.usedSlices, testCase.sampledAt)
 			source := telemetrySnapshotDeviceReleaseSource{
-				Path: path, MaxAgeMillis: testCase.maxAge, Now: func() int64 { return testCase.now },
+				Path: path, DeclaredSource: model.DeclaredSourceStaticCapacity,
+				MaxAgeMillis: testCase.maxAge, Now: func() int64 { return testCase.now },
 			}
 			record := leaseRecord
 			record.Placement.Node = testCase.node
@@ -112,4 +125,56 @@ func TestTelemetrySnapshotDeviceReleaseSource(t *testing.T) {
 	if _, err := (telemetrySnapshotDeviceReleaseSource{MaxAgeMillis: 1000}).ObserveDeviceRelease(leaseRecord); err == nil {
 		t.Fatal("empty snapshot path accepted")
 	}
+}
+
+func TestTelemetrySnapshotDeviceReleaseSourceRequiresDeclaredSourceProvenance(t *testing.T) {
+	leaseRecord := model.Lease{
+		ID:        "lease-1",
+		Placement: model.Placement{Node: "node-a", CardID: "card-a"},
+	}
+	t.Run("missing snapshot declared source", func(t *testing.T) {
+		path := writeDeviceReleaseSnapshotWithSource(t, 0, 0, 1500, "")
+		source := telemetrySnapshotDeviceReleaseSource{
+			Path: path, DeclaredSource: model.DeclaredSourceStaticCapacity,
+			MaxAgeMillis: 1000, Now: func() int64 { return 2000 },
+		}
+		_, err := source.ObserveDeviceRelease(leaseRecord)
+		if err == nil || !strings.Contains(err.Error(), "declared_source") {
+			t.Fatalf("ObserveDeviceRelease error = %v, want missing declared_source rejection", err)
+		}
+	})
+
+	t.Run("mismatched snapshot declared source", func(t *testing.T) {
+		path := writeDeviceReleaseSnapshotWithSource(t, 0, 0, 1500, model.DeclaredSourceStaticCapacity)
+		source := telemetrySnapshotDeviceReleaseSource{
+			Path: path, DeclaredSource: model.DeclaredSourceAllocator,
+			MaxAgeMillis: 1000, Now: func() int64 { return 2000 },
+		}
+		_, err := source.ObserveDeviceRelease(leaseRecord)
+		if err == nil || !strings.Contains(err.Error(), "does not match expected") {
+			t.Fatalf("ObserveDeviceRelease error = %v, want declared source mismatch rejection", err)
+		}
+	})
+
+	t.Run("missing expected declared source", func(t *testing.T) {
+		path := writeDeviceReleaseSnapshot(t, 0, 0, 1500)
+		source := telemetrySnapshotDeviceReleaseSource{
+			Path: path, MaxAgeMillis: 1000, Now: func() int64 { return 2000 },
+		}
+		_, err := source.ObserveDeviceRelease(leaseRecord)
+		if err == nil || !strings.Contains(err.Error(), "declared source is required") {
+			t.Fatalf("ObserveDeviceRelease error = %v, want configured declared source requirement", err)
+		}
+	})
+
+	t.Run("invalid expected declared source", func(t *testing.T) {
+		path := writeDeviceReleaseSnapshot(t, 0, 0, 1500)
+		source := telemetrySnapshotDeviceReleaseSource{
+			Path: path, DeclaredSource: "bogus",
+			MaxAgeMillis: 1000, Now: func() int64 { return 2000 },
+		}
+		if err := source.Validate(); err == nil || !strings.Contains(err.Error(), "static-capacity or allocator") {
+			t.Fatalf("Validate error = %v, want invalid declared source rejection", err)
+		}
+	})
 }

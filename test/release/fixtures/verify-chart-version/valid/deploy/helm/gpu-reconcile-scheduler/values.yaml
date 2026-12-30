@@ -1,0 +1,15 @@
+registry: ghcr.io
+
+image:
+  repository: example.invalid/gpu-reconcile-scheduler
+  tag: 9.9.9
+  digest: ""
+  pullPolicy: IfNotPresent
+
+collector:
+  enabled: false
+  image:
+    repository: example.invalid/gpu-reconcile-scheduler
+    tag: 1.2.3
+    digest: ""
+    pullPolicy: IfNotPresent

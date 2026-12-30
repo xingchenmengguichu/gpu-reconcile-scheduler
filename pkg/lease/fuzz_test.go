@@ -154,10 +154,10 @@ func checkFuzzLoadedLeases(t *testing.T, leases []model.Lease) fuzzLeaseStats {
 				t.Fatalf("loaded lease pod bound time follows end: %+v", current)
 			}
 		}
-		if !validLeaseWindow(current.StartMillis, current.ScheduledStartMillis, current.ScheduledEndMillis) {
+		if !ValidLeaseWindow(current.StartMillis, current.ScheduledStartMillis, current.ScheduledEndMillis) {
 			t.Fatalf("loaded lease has invalid scheduled window: %+v", current)
 		}
-		if !validHardEnd(current.StartMillis, current.ScheduledStartMillis, current.ScheduledEndMillis, current.HardEndMillis) {
+		if !ValidHardEnd(current.StartMillis, current.ScheduledStartMillis, current.ScheduledEndMillis, current.HardEndMillis) {
 			t.Fatalf("loaded lease has invalid hard end: %+v", current)
 		}
 		if current.LastActiveMillis < current.StartMillis {

@@ -323,7 +323,10 @@ admission:
       certKey: tls.crt
       keyKey: tls.key
   persistence:
-    # Existing ReadWriteOnce PVC. Empty creates <fullname>-admission.
+    # Existing ReadWriteOnce PVC. Empty creates <fullname>-admission. When
+    # keepOnUninstall retains that PVC, a reinstall must set existingClaim to
+    # adopt it; a fresh install that finds the retained claim fails with the
+    # remediation instead of recreating or deleting it.
     existingClaim: ""
     mountPath: /var/lib/gpu-reconcile
     size: 1Gi
@@ -662,6 +665,10 @@ activeLoop:
     interval: 30s
     operationTimeout: 5s
     persistence:
+      # Existing ReadWriteOnce PVC. Empty creates <fullname>-admission. When
+      # keepOnUninstall retains that chart-created PVC, a later reinstall must
+      # set existingClaim to adopt it; a fresh install that finds the retained
+      # claim fails with this remediation instead of recreating or deleting it.
       existingClaim: ""
       mountPath: /var/lib/gpu-reconcile/journal
       journalPath: /var/lib/gpu-reconcile/journal/leases.json
@@ -671,6 +678,8 @@ activeLoop:
       auditCompress: false
       size: 1Gi
       storageClassName: ""
+      # Keep a chart-created PVC on helm uninstall to avoid deleting the
+      # journal. Reinstall with existingClaim to reuse the retained claim.
       keepOnUninstall: true
   extender:
     marginMiB: 0
@@ -709,14 +718,22 @@ activeLoop:
       namespaceSelector: {}
       # Empty objectSelector matches every Pod in the selected namespaces.
       objectSelector: {}
+      # Optional Pod label key=value that exempts a matching GPU Pod from
+      # scheduler enforcement and enrollment. Passed as -webhook-exemption-label.
+      exemptionLabel: ""
       # Active-loop webhooks set schedulerName and deny conflicting GPU Pods
-      # unless a namespace exemption is listed.
+      # unless a namespace exemption is listed. Each entry must be a valid
+      # Kubernetes namespace name without commas; duplicates collapse and
+      # non-empty entries pass to the lease-gate controller as
+      # -webhook-exempt-namespaces=<csv>.
       enforceSchedulerName: true
       exemptNamespaces: []
   observer:
     # Empty uses the shared telemetry snapshot path.
     deviceReleaseSnapshot: ""
-    # Empty uses activeLoop.telemetry.declaredSource.
+    # Explicit device-release source: static-capacity or allocator. Empty uses
+    # activeLoop.telemetry.declaredSource. Rendering fails when both are empty.
+    # Passed to the observer as -device-release-source=<resolved source>.
     deviceReleaseSource: ""
     deviceReleaseMaxAge: 30s
     deviceReleaseBaselineUsedMiB: 0

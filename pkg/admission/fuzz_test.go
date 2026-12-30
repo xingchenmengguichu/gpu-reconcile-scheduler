@@ -291,6 +291,7 @@ func checkFuzzStoredEvidence(t *testing.T, store *lease.Store, snapshot lease.Sn
 func checkFuzzLeaseViewMatchesStored(t *testing.T, view LeaseView, stored model.Lease) {
 	t.Helper()
 	if view.ID != stored.ID || view.PodID != stored.PodID || view.PodUID != stored.PodUID ||
+		view.PodBoundMillis != stored.PodBoundMillis ||
 		view.CardID != stored.Placement.CardID || view.Node != stored.Placement.Node ||
 		view.DeviceID != stored.DeviceID || view.PartitionID != stored.PartitionID ||
 		view.ClaimID != stored.ClaimID || view.AllocationID != stored.AllocationID ||

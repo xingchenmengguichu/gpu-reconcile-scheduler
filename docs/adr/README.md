@@ -35,6 +35,7 @@ An Architecture Decision Record (ADR) records a decision that changes an interfa
 | [0027](0027-active-single-node-closed-loop.md) | Active single-node closed loop | Accepted |
 | [0028](0028-closed-loop-evidence-and-recovery.md) | Closed-loop evidence ordering, observer recovery, and strict scheduler paths | Accepted |
 | [0029](0029-deployable-active-loop.md) | Deployable active single-node closed loop | Accepted |
+| [0030](0030-release-assurance-and-active-loop-hardening.md) | Release assurance and active-loop hardening | Accepted |
 
 ## Format
 

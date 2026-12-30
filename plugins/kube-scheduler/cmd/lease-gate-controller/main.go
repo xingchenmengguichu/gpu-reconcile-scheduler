@@ -76,6 +76,7 @@ func runWithOutput(args []string, stdout io.Writer) error {
 	webhookSchedulerName := fs.String("webhook-scheduler-name", "", "closed-loop schedulerName to assign to matching GPU Pods at admission; empty keeps the gate-only webhook path")
 	webhookEnforceScheduler := fs.Bool("webhook-enforce-scheduler", true, "when -webhook-scheduler-name is set, deny GPU Pods that explicitly request another scheduler unless an exemption label matches; false passes them through unchanged")
 	webhookExemptionLabel := fs.String("webhook-exemption-label", "", "optional key=value Pod label that exempts a matching GPU Pod from scheduler enforcement and enrollment; requires -webhook-scheduler-name")
+	webhookExemptNamespaces := fs.String("webhook-exempt-namespaces", "", "optional comma-separated Pod namespaces that pass through unchanged without scheduler enforcement, enrollment, or scheduling-gate injection; requires -webhook-scheduler-name")
 	metricsAddr := fs.String("metrics-addr", "", "optional listen address for /metrics, /healthz, and /readyz; single-replica process metrics only, with no leader election or high availability")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -107,6 +108,13 @@ func runWithOutput(args []string, stdout io.Writer) error {
 	}
 	if exemptionSet && schedulerName == "" {
 		return errors.New("lease-gate-controller: -webhook-exemption-label requires -webhook-scheduler-name")
+	}
+	exemptNamespaces, err := parseWebhookExemptNamespaces(*webhookExemptNamespaces)
+	if err != nil {
+		return err
+	}
+	if len(exemptNamespaces) > 0 && schedulerName == "" {
+		return errors.New("lease-gate-controller: -webhook-exempt-namespaces requires -webhook-scheduler-name")
 	}
 	if *unscheduledTimeout < 0 {
 		return errors.New("lease-gate-controller: -unscheduled-timeout must be >= 0")
@@ -164,6 +172,7 @@ func runWithOutput(args []string, stdout io.Writer) error {
 		EnforceScheduler:    *webhookEnforceScheduler,
 		ExemptionLabelKey:   exemptionKey,
 		ExemptionLabelValue: exemptionValue,
+		ExemptNamespaces:    exemptNamespaces,
 		Registry:            registry,
 	}
 	runCtx, cancel := context.WithCancel(ctx)

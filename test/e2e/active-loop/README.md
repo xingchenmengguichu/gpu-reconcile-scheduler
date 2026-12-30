@@ -20,8 +20,9 @@ snapshot. Both snapshot sources carry explicit `declared_free_mib` and
 strict `-require-lease` evaluation has an explicit declared source without a
 measured fallback or fabricated allocator freshness. It validates the packaged
 Helm wiring, named credentials, webhook injection and denial, scheduling gate,
-lease lifecycle, admission restart durability, unscheduled timeout, failure
-paths, and capacity return on one kind node with no GPU hardware.
+lease lifecycle, admission restart durability, gate-controller recovery after a
+reserve without bind, bind-time unscheduled timeout, failure paths, and capacity
+return on one kind node with no GPU hardware.
 
 This is synthetic functional evidence only. It is not claim-grade
 out-of-memory or GPU evidence, does not exercise real device release, and does
@@ -85,7 +86,9 @@ The kind test keeps only the no-GPU fixtures outside the chart:
   `telemetry collect` command against a fixture CSV with a synthetic card
   UUID/PCI identity, a fresh declared timestamp, and
   `declared_source: static-capacity`. It atomically replaces `snapshot.json` in
-  the shared volume because kind has no `nvidia-smi`;
+  the shared volume because kind has no `nvidia-smi`. Readiness waits for a
+  fresh, valid snapshot matching the configured card identity, and failure
+  prints Deployment, Pod, log, and hostPath diagnostics;
 - `run.sh` writes `release-snapshot.json` into the same shared volume so the
   observer's independent device-release source can be blocked or released by
   the scenarios.
@@ -196,6 +199,12 @@ retains its `kind-active-loop-artifacts` bundle for 30 days.
 | `collector_fixture_telemetry` | The fixture feed uses the collector image, writes a fresh shared snapshot with the configured card ID, UUID/PCI identity, explicit declared provenance, and `declared_source: static-capacity`; admission and extender readiness accept it and the release snapshot carries the declared source |
 | `unsatisfiable_unscheduled_timeout` | An unscheduled Pod holding an active lease is deleted after the gate controller's positive `-unscheduled-timeout`; release remains blocked until fresh evidence, capacity remains occupied while blocked, and a new Pod reuses capacity after evidence-gated release |
 | `observer_direct_pod_gone` | After Pod deletion and same-name replacement with a new UID, the observer confirms Pod-gone by direct API GET and UID comparison, keeps the old lease blocked without release evidence, terminalizes it after release, leaves the replacement Pod untouched, and its ServiceAccount can GET Pods |
+| `crash_after_reserve_before_bind` | Synthetic crash-after-reserve wiring: the gate controller is stopped after a Pod is gated, a pending reservation with the controller's create request ID is created directly, then the controller restarts, replays the same reservation, binds and activates that lease ID, annotates the Pod, removes the gate, schedules the Pod, and leaves exactly one lease for the Pod |
+| `bound_pending_unscheduled_timeout` | Synthetic bound-pending wiring: a reservation starts, the run waits beyond the unscheduled timeout, then binds a Pod UID to make the lease bound-pending; the Pod survives beyond a window after bind, the controller deletes it only after `pod_bound_millis` plus the configured timeout, and the pending lease still holds capacity until observer evidence-gated terminalization |
+
+Waits poll bounded Kubernetes, admission, and observer conditions and print
+targeted diagnostics on timeout; a failed condition fails the scenario rather
+than being hidden by a retry wrapper.
 
 The script prints a final line stating that the run is synthetic functional
 evidence and not claim-grade OOM or GPU evidence.
@@ -223,9 +232,16 @@ and failure logs.
 
 ## Cleanup
 
-Unless `KEEP_RESOURCES=1`, the script uninstalls the Helm release (removing the
-chart's cluster-scoped webhook and RBAC resources), deletes the scheduler
-fixture's cluster roles and bindings, and deletes its test namespace.
+The run records ownership while it creates resources. `ensure_namespace_owned`
+only marks the namespace as created when `kubectl create namespace` succeeds,
+and `record_resource_ownership` marks scheduler cluster roles, bindings, the
+journal PersistentVolume, and the journal PersistentVolumeClaim as owned only
+when they did not already exist. Unless `KEEP_RESOURCES=1`, cleanup uninstalls
+the Helm release, deletes only owned cluster-scoped resources and the owned
+journal claim/volume, and deletes the namespace only when this run created it.
+A pre-existing namespace and unrelated cluster-scoped resources are preserved.
+`test_cleanup.sh` exercises this contract with fake `kubectl` and `helm`
+commands and is run by `test/release/run.sh`.
 Unless `KEEP_CLUSTER=1` or `KEEP_RESOURCES=1`, a cluster created by the script
 is deleted on exit.
 With `SKIP_CLUSTER_CREATE=1` the script only exports the existing cluster

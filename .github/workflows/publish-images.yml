@@ -1,20 +1,26 @@
 name: publish-images
 
 # Owner-gated registry publication. This workflow is the only path that pushes
-# matrix images to a registry. It runs only on manual dispatch with the
-# confirm_publish choice set to publish and the release environment approval
-# (the owner is the required reviewer). Manual dispatch defaults to dry-run,
-# and the default build/release/dry-run paths never log in or push.
+# matrix images to a registry, and it is separate from GitHub release packaging
+# and signing. Manual dispatch defaults to dry-run: it verifies the tag, commit,
+# origin/main, origin/dev, and signed GitHub Release assets, generates
+# digest-pinned activeLoop values and metadata, and prints the planned pushes
+# without logging in or pushing. The publish path requires the explicit publish
+# choice, the release environment approval, and pushes the exact signed
+# multi-platform OCI archives from the GitHub Release with pinned crane so the
+# registry digests match image-digests.tsv. It then signs and attests every
+# pushed digest with keyless cosign and verifies the digests, signatures, and
+# attestations. No build, dry-run, or default path pushes.
 
 on:
   workflow_dispatch:
     inputs:
       tag:
-        description: "Release tag to publish (must equal v<VERSION>)"
+        description: "Release tag to verify and publish (must equal v<VERSION>)"
         required: true
         type: string
       confirm_publish:
-        description: "Choose publish to push every matrix image after environment approval"
+        description: "dry-run verifies release assets and prints the plan; publish pushes only after environment approval"
         required: true
         default: dry-run
         type: choice
@@ -29,16 +35,16 @@ concurrency:
   group: publish-images-${{ github.event.inputs.tag }}
   cancel-in-progress: false
 
+env:
+  RELEASE_TAG: ${{ github.event.inputs.tag }}
+
 jobs:
-  publish:
-    name: publish image matrix
-    if: github.event.inputs.confirm_publish == 'publish'
+  verify:
+    name: verify release assets and plan promotion (dry-run)
     runs-on: ubuntu-latest
-    timeout-minutes: 90
-    environment: release
+    timeout-minutes: 30
     permissions:
       contents: read
-      packages: write
     steps:
       - name: Checkout release tag
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -47,58 +53,147 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - name: Verify release tag matches VERSION
+      - name: Verify release tag, commit, origin/main, and origin/dev
+        run: bash hack/verify-release.sh --tag "$RELEASE_TAG" --skip-gates
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: "v3.1.7"
+
+      - name: Download release assets
         env:
-          RELEASE_TAG: ${{ github.event.inputs.tag }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          bash hack/verify-release.sh --dry-run --tag "$RELEASE_TAG" --skip-gates
-          full_commit="$(git rev-parse HEAD)"
-          if git rev-parse --verify --quiet "refs/tags/${RELEASE_TAG}^{commit}" >/dev/null; then
-            tag_commit="$(git rev-list -n 1 "refs/tags/${RELEASE_TAG}")"
-            if [[ "$full_commit" != "$tag_commit" ]]; then
-              echo "::error::checked-out commit $full_commit does not match tag $RELEASE_TAG ($tag_commit)"
-              exit 1
-            fi
-          fi
+          mkdir -p release-download
+          gh release download "$RELEASE_TAG" --repo "$GITHUB_REPOSITORY" --dir release-download --clobber
+          bash hack/stage-release-assets.sh --dir release-download
 
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - name: Verify release assets, signatures, and provenance
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: bash hack/verify-release-assets.sh --dist release-download --verify-signatures
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - name: Show release image matrix
+        run: bash hack/build-images.sh --list
+
+      - name: Verify release image digests
+        run: |
+          bash hack/verify-image-digests.sh --file release-download/image-digests.tsv
+          bash hack/render-active-loop-values.sh \
+            --digests release-download/image-digests.tsv \
+            --values verified/active-loop-values.yaml \
+            --metadata verified/active-loop-metadata.json
+
+      - name: Print planned registry pushes and signing operations (dry-run)
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          mkdir -p verified
+          cp -a release-download verified/release-dist
+          bash hack/promote-release-images.sh --dist verified/release-dist --dry-run | tee verified/promotion-plan.txt
+          bash hack/sign-release-images.sh --dist verified/release-dist --tag "$RELEASE_TAG" --dry-run | tee -a verified/promotion-plan.txt
+
+      - name: Upload verified release inputs
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-verified-inputs
+          path: verified/
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: publish image matrix
+    if: github.event.inputs.confirm_publish == 'publish'
+    needs: verify
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    environment: release
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.inputs.tag }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Verify release tag, commit, origin/main, and origin/dev
+        run: bash hack/verify-release.sh --tag "$RELEASE_TAG" --skip-gates
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+
+      - name: Install cosign
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        with:
+          cosign-release: "v3.1.7"
+
+      - name: Install pinned crane
+        run: |
+          set -euo pipefail
+          bash hack/install-crane.sh --dir "$RUNNER_TEMP/crane"
+          echo "$RUNNER_TEMP/crane" >> "$GITHUB_PATH"
+
+      - name: Download verified release inputs
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-verified-inputs
+          path: verified
+
+      - name: Re-verify release assets, signatures, and provenance
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+        run: bash hack/verify-release-assets.sh --dist verified/release-dist --verify-signatures
 
       - name: Log in to the registry
         env:
           REGISTRY_USERNAME: ${{ github.actor }}
           REGISTRY_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          CRANE: ${{ runner.temp }}/crane/crane
         run: |
           set -euo pipefail
           if [[ -z "$REGISTRY_TOKEN" ]]; then
             echo "::error::registry token is empty"
             exit 1
           fi
-          printf '%s' "$REGISTRY_TOKEN" | docker login ghcr.io -u "$REGISTRY_USERNAME" --password-stdin
+          printf '%s' "$REGISTRY_TOKEN" | "$CRANE" auth login ghcr.io -u "$REGISTRY_USERNAME" --password-stdin
 
-      - name: Publish all matrix images and emit digests
+      - name: Promote signed release archives to the registry
         env:
-          REGISTRY: ghcr.io
-          REPOSITORY: ${{ github.repository }}
-          PLATFORMS: linux/amd64,linux/arm64
           OUTPUT: registry
           CONFIRM_REGISTRY_PUSH: "1"
-          REQUIRE_DOCKER: "1"
-        run: bash hack/build-images.sh
+          CRANE: ${{ runner.temp }}/crane/crane
+        run: bash hack/promote-release-images.sh --dist verified/release-dist --publish
 
-      - name: Verify published digest references
-        run: bash hack/verify-image-digests.sh
+      - name: Sign and attest pushed image digests
+        env:
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          CONFIRM_REGISTRY_PUSH: "1"
+        run: bash hack/sign-release-images.sh --dist verified/release-dist --tag "$RELEASE_TAG" --publish
 
-      - name: Upload registry image digests and metadata
+      - name: Upload registry image digests, values, and metadata
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: registry-image-digests
           path: |
-            dist/image-digests.tsv
-            dist/image-metadata/
+            verified/release-dist/image-digests.tsv
+            verified/release-dist/published-digests.tsv
+            verified/release-dist/image-provenance/
+            verified/active-loop-values.yaml
+            verified/active-loop-metadata.json
+            verified/promotion-plan.txt
           if-no-files-found: error
           retention-days: 14

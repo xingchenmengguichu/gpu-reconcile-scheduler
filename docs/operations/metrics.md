@@ -84,6 +84,7 @@ The lease gate controller (`cmd/lease-gate-controller`) exposes `/metrics`, `/he
 | `lease_gate_controller_reconcile_total` | counter | `outcome` | Controller reconcile passes completed (`ok` or `error`) |
 | `lease_gate_controller_webhook_requests_total` | counter | `outcome` | Admission webhook requests (`allowed`, `denied`, or `invalid`) |
 | `lease_gate_controller_unscheduled_timeout_total` | counter | `lease_state` | Unscheduled Pods deleted after the lease timeout (`active` or `pending`) |
+| `lease_gate_controller_terminal_create_replays_total` | counter | `outcome` | Terminal create replay handling from the deterministic create request ID (`retry`, `recovered`, or `exhausted`) |
 
 The gate controller is single-replica and single-writer without leader election. Strict GPU preemption is not implemented by the closed loop: the lease-aware extender rejects strict GPU preemption fail-closed and increments `extender_preemption_rejections_total{method,reason}`.
 

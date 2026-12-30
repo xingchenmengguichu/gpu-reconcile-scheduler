@@ -27,6 +27,11 @@ import (
 const (
 	defaultRetryBase = time.Second
 	defaultRetryMax  = 30 * time.Second
+
+	// maxTerminalCreateReplayRetries bounds how many fresh request IDs one
+	// reconcile attempt derives after terminal create replays. Exhaustion returns
+	// an error so the normal per-Pod backoff applies instead of spinning.
+	maxTerminalCreateReplayRetries = 3
 )
 
 // admissionClient is the subset of the admission HTTP client used by the
@@ -300,22 +305,9 @@ func (c *Controller) reconcilePod(ctx context.Context, candidate gatedPod, node 
 
 func (c *Controller) reserveBindActivate(ctx context.Context, pod *corev1.Pod, request podRequest, node, uid string) error {
 	card := strings.TrimSpace(c.card)
-	reserved, err := c.admission.Reserve(ctx, admission.AdmitRequest{
-		Pod: protocol.Pod{
-			ID:          request.id,
-			Slices:      request.slices,
-			MemoryMiB:   request.memoryMiB,
-			Priority:    request.priority,
-			PrioritySet: request.prioritySet,
-			Tenant:      request.tenant,
-			Sensitive:   request.sensitive,
-		},
-		Node:      node,
-		CardID:    card,
-		RequestID: createRequestID(uid, node, card),
-	})
+	reserved, err := c.reserveCreateLease(ctx, pod, request, node, card, uid)
 	if err != nil {
-		return fmt.Errorf("reserve lease: %w", err)
+		return err
 	}
 	expectation := expectLeaseForPod(pod, request, node, card)
 	expectation.AllowedStates = []model.LeaseState{model.LeasePending, model.LeaseActive}
@@ -331,6 +323,90 @@ func (c *Controller) reserveBindActivate(ctx context.Context, pod *corev1.Pod, r
 		return err
 	}
 	return c.removeSchedulingGate(ctx, updated, request, activated.ID, node, card)
+}
+
+// reserveCreateLease reserves one pending lease for the Pod. Admission reports
+// an idempotent create replay that resolved to a terminal lease as
+// *admission.TerminalLeaseError (and, defensively, a terminal lease view with a
+// nil error). Such a replay cannot become live again, so the controller derives
+// a deterministic successor request ID from the terminal lease ID and retries a
+// bounded number of times instead of retrying the dead request ID forever. Live
+// pending and active leases keep their request IDs and remain idempotent.
+func (c *Controller) reserveCreateLease(ctx context.Context, pod *corev1.Pod, request podRequest, node, card, uid string) (admission.LeaseResponse, error) {
+	requestID := createRequestID(uid, node, card)
+	for attempt := 0; ; attempt++ {
+		reserved, err := c.admission.Reserve(ctx, admission.AdmitRequest{
+			Pod: protocol.Pod{
+				ID:          request.id,
+				Slices:      request.slices,
+				MemoryMiB:   request.memoryMiB,
+				Priority:    request.priority,
+				PrioritySet: request.prioritySet,
+				Tenant:      request.tenant,
+				Sensitive:   request.sensitive,
+			},
+			Node:      node,
+			CardID:    card,
+			RequestID: requestID,
+		})
+		if err == nil {
+			if isTerminalLeaseState(model.LeaseState(reserved.Lease.State)) {
+				return admission.LeaseResponse{}, fmt.Errorf(
+					"reserve lease: unexpected terminal lease %q in state %q without replay",
+					reserved.Lease.ID, reserved.Lease.State,
+				)
+			}
+			if attempt > 0 {
+				c.countTerminalCreateReplay("recovered")
+			}
+			return reserved, nil
+		}
+		var terminalError *admission.TerminalLeaseError
+		if !errors.As(err, &terminalError) || terminalError == nil {
+			return admission.LeaseResponse{}, fmt.Errorf("reserve lease: %w", err)
+		}
+		terminalLease := terminalError.Lease
+		terminalLeaseID := strings.TrimSpace(terminalLease.ID)
+		if terminalLeaseID == "" {
+			return admission.LeaseResponse{}, fmt.Errorf("reserve lease: terminal create replay has no lease ID: %w", terminalError)
+		}
+		if attempt >= maxTerminalCreateReplayRetries {
+			c.countTerminalCreateReplay("exhausted")
+			return admission.LeaseResponse{}, fmt.Errorf(
+				"reserve lease: terminal create replay retry limit %d reached after lease %q in state %q: %w",
+				maxTerminalCreateReplayRetries, terminalLeaseID, terminalLease.State, terminalError,
+			)
+		}
+		nextRequestID := createRequestIDAfterTerminal(uid, node, card, terminalLeaseID)
+		c.countTerminalCreateReplay("retry")
+		slog.Warn("terminal create replay; retrying with fresh request ID",
+			"namespace", pod.Namespace,
+			"pod", pod.Name,
+			"pod_uid", uid,
+			"lease", terminalLeaseID,
+			"lease_state", terminalLease.State,
+			"previous_request_id", requestID,
+			"request_id", nextRequestID,
+			"attempt", attempt+1,
+		)
+		requestID = nextRequestID
+	}
+}
+
+func isTerminalLeaseState(state model.LeaseState) bool {
+	switch state {
+	case model.LeaseReleased, model.LeaseExpired, model.LeaseFailed:
+		return true
+	default:
+		return false
+	}
+}
+
+func (c *Controller) countTerminalCreateReplay(outcome string) {
+	if c.registry == nil {
+		return
+	}
+	c.registry.Add("lease_gate_controller_terminal_create_replays_total", metrics.Labels{"outcome": outcome}, 1)
 }
 
 func (c *Controller) bindAndActivate(ctx context.Context, leaseID string, pod *corev1.Pod, request podRequest, node, card string) (admission.LeaseView, error) {
@@ -661,6 +737,21 @@ func (c *Controller) verifyLiveLeaseForPod(ctx context.Context, pod *corev1.Pod,
 	return verifyLeaseSnapshot(leaseSnapshotFromLease(*found), expectation)
 }
 
+// unscheduledTimeoutOriginMillis selects the start of the unscheduled timeout
+// window. Activation time wins when present. A bound-pending lease with no
+// activation time uses PodBoundMillis from StatusLeases, so time spent waiting
+// between reservation and binding does not consume the timeout; legacy leases
+// without either timestamp fall back to the reservation start.
+func unscheduledTimeoutOriginMillis(record model.Lease) int64 {
+	if record.ActivationMillis > 0 {
+		return record.ActivationMillis
+	}
+	if record.PodBoundMillis > 0 {
+		return record.PodBoundMillis
+	}
+	return record.StartMillis
+}
+
 func requirePodPreconditions(pod *corev1.Pod) error {
 	if pod == nil {
 		return errors.New("pod is nil")
@@ -772,13 +863,7 @@ func (c *Controller) reconcileUnscheduledTimeouts(ctx context.Context, pods []*c
 			errorsOut = append(errorsOut, fmt.Errorf("pod %s/%s: unscheduled timeout refused: %w", pod.Namespace, pod.Name, err))
 			continue
 		}
-		activatedAt := found.ActivationMillis
-		if activatedAt <= 0 {
-			activatedAt = found.PodBoundMillis
-		}
-		if activatedAt <= 0 {
-			activatedAt = found.StartMillis
-		}
+		activatedAt := unscheduledTimeoutOriginMillis(*found)
 		if activatedAt <= 0 || nowMillis < activatedAt || nowMillis-activatedAt < c.unscheduledTimeout.Milliseconds() {
 			continue
 		}
@@ -867,6 +952,19 @@ func (c *Controller) pruneRetries(present map[string]struct{}) {
 			delete(c.retries, uid)
 		}
 	}
+}
+
+// createRequestIDAfterTerminal derives the next create request ID from the
+// terminal lease returned for the previous request ID. The successor is a pure
+// function of the Pod identity and the terminal lease ID. A crash between a
+// fresh reserve and Pod annotation is therefore safe to replay: after restart
+// the original request ID resolves to the same terminal lease, derives the
+// same successor, and either replays the still-live lease or creates the next
+// one once. No process-local counter or Pod annotation is required, and the
+// successor can never duplicate a live pending or active lease.
+func createRequestIDAfterTerminal(podUID, node, card, terminalLeaseID string) string {
+	sum := sha256.Sum256([]byte("lease-gate-retry\x00" + podUID + "\x00" + node + "\x00" + card + "\x00" + terminalLeaseID))
+	return "lease-gate-" + hex.EncodeToString(sum[:16])
 }
 
 func createRequestID(podUID, node, card string) string {

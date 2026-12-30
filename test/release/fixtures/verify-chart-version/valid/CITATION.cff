@@ -1,0 +1,9 @@
+cff-version: 1.2.0
+message: "If you use this software in research, cite it as below."
+title: "gpu-reconcile-scheduler"
+authors:
+  - name: "The gpu-reconcile-scheduler Authors"
+version: 9.9.9
+date-released: 2026-12-30
+license: Apache-2.0
+repository-code: "https://example.invalid/gpu-reconcile-scheduler"

@@ -49,6 +49,18 @@ func TestRunValidatesRequiredFlags(t *testing.T) {
 			"-webhook-listen", "127.0.0.1:0", "-webhook-cert", "cert.pem", "-webhook-key", "key.pem",
 			"-webhook-exemption-label", "gpu-reconcile/scheduler-exempt=true",
 		}, want: "-webhook-exemption-label requires -webhook-scheduler-name"},
+		{name: "empty exempt namespace entry", args: []string{
+			"-webhook-listen", "127.0.0.1:0", "-webhook-cert", "cert.pem", "-webhook-key", "key.pem",
+			"-webhook-scheduler-name", "gpu-reconcile-scheduler", "-webhook-exempt-namespaces", "kube-system,,monitoring",
+		}, want: "-webhook-exempt-namespaces must be a comma-separated list"},
+		{name: "invalid exempt namespace name", args: []string{
+			"-webhook-listen", "127.0.0.1:0", "-webhook-cert", "cert.pem", "-webhook-key", "key.pem",
+			"-webhook-scheduler-name", "gpu-reconcile-scheduler", "-webhook-exempt-namespaces", "Bad_Namespace",
+		}, want: "-webhook-exempt-namespaces namespace"},
+		{name: "exempt namespaces without scheduler name", args: []string{
+			"-webhook-listen", "127.0.0.1:0", "-webhook-cert", "cert.pem", "-webhook-key", "key.pem",
+			"-webhook-exempt-namespaces", "kube-system",
+		}, want: "-webhook-exempt-namespaces requires -webhook-scheduler-name"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

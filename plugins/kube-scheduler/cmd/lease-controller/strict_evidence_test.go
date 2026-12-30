@@ -28,19 +28,33 @@ func TestRunRequiresRoleSpecificObserverConfiguration(t *testing.T) {
 	}
 	if err := run([]string{
 		"-admission-url=http://127.0.0.1:1", "-role=observer",
-		"-device-release-snapshot=/tmp/telemetry.json", "-device-release-max-age=0s",
+		"-device-release-snapshot=/tmp/telemetry.json",
+	}); err == nil || !strings.Contains(err.Error(), "device-release-source") {
+		t.Fatalf("run observer without declared source error=%v, want device-release-source refusal", err)
+	}
+	if err := run([]string{
+		"-admission-url=http://127.0.0.1:1", "-role=observer",
+		"-device-release-snapshot=/tmp/telemetry.json", "-device-release-source=bogus",
+	}); err == nil || !strings.Contains(err.Error(), "device-release-source") {
+		t.Fatalf("run observer with invalid declared source error=%v, want device-release-source refusal", err)
+	}
+	if err := run([]string{
+		"-admission-url=http://127.0.0.1:1", "-role=observer",
+		"-device-release-snapshot=/tmp/telemetry.json", "-device-release-source=static-capacity",
+		"-device-release-max-age=0s",
 	}); err == nil || !strings.Contains(err.Error(), "device-release-max-age") {
 		t.Fatalf("run observer with zero max age error=%v, want max age refusal", err)
 	}
 	if err := run([]string{
 		"-admission-url=http://127.0.0.1:1", "-role=observer",
-		"-device-release-snapshot=/tmp/telemetry.json", "-device-release-baseline-used-mib=-1",
+		"-device-release-snapshot=/tmp/telemetry.json", "-device-release-source=static-capacity",
+		"-device-release-baseline-used-mib=-1",
 	}); err == nil || !strings.Contains(err.Error(), "baselines") {
 		t.Fatalf("run observer with negative baseline error=%v, want baseline refusal", err)
 	}
 	if err := run([]string{
 		"-admission-url=http://127.0.0.1:1", "-role=observer",
-		"-device-release-snapshot=/tmp/telemetry.json",
+		"-device-release-snapshot=/tmp/telemetry.json", "-device-release-source=static-capacity",
 	}); err == nil || !strings.Contains(err.Error(), "lease-read-url") {
 		t.Fatalf("run observer without lease-read-url error=%v, want read URL refusal", err)
 	}

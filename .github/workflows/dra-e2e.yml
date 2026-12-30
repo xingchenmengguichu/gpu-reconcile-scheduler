@@ -17,23 +17,15 @@ on:
       - "plugins/kube-scheduler/claim/**"
       - "plugins/kube-scheduler/cmd/placement-controller/**"
       - "plugins/kube-scheduler/cmd/reservation-controller/**"
-      - "pkg/admission/**"
-      - "pkg/dra/**"
-      - "pkg/deviceprovider/**"
-      - "pkg/execute/**"
-      - "pkg/lease/**"
-      - "pkg/model/**"
-      - "pkg/notify/**"
-      - "pkg/placement/**"
-      - "pkg/preempt/**"
-      - "pkg/reconcile/**"
-      - "pkg/feasibility/**"
-      - "pkg/reservation/**"
-      - "pkg/telemetry/**"
+      - "plugins/kube-scheduler/go.mod"
+      - "plugins/kube-scheduler/go.sum"
+      - "pkg/**"
       - "api/**"
       - "internal/**"
       - "cmd/**"
+      - "backends/etcd/**"
       - "deploy/dra/**"
+      - "deploy/images/Dockerfile.extender"
       - "deploy/images/Dockerfile.dra-driver"
       - "deploy/images/Dockerfile.dra-workload"
       - "deploy/images/Dockerfile.placement-controller"
@@ -49,23 +41,15 @@ on:
       - "plugins/kube-scheduler/claim/**"
       - "plugins/kube-scheduler/cmd/placement-controller/**"
       - "plugins/kube-scheduler/cmd/reservation-controller/**"
-      - "pkg/admission/**"
-      - "pkg/dra/**"
-      - "pkg/deviceprovider/**"
-      - "pkg/execute/**"
-      - "pkg/lease/**"
-      - "pkg/model/**"
-      - "pkg/notify/**"
-      - "pkg/placement/**"
-      - "pkg/preempt/**"
-      - "pkg/reconcile/**"
-      - "pkg/feasibility/**"
-      - "pkg/reservation/**"
-      - "pkg/telemetry/**"
+      - "plugins/kube-scheduler/go.mod"
+      - "plugins/kube-scheduler/go.sum"
+      - "pkg/**"
       - "api/**"
       - "internal/**"
       - "cmd/**"
+      - "backends/etcd/**"
       - "deploy/dra/**"
+      - "deploy/images/Dockerfile.extender"
       - "deploy/images/Dockerfile.dra-driver"
       - "deploy/images/Dockerfile.dra-workload"
       - "deploy/images/Dockerfile.placement-controller"
@@ -91,6 +75,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Verify prerequisites
         run: |
@@ -168,6 +154,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Verify prerequisites
         run: |
@@ -238,6 +226,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
 
       - name: Verify prerequisites
         run: |

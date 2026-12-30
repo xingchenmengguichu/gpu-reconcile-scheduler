@@ -12,7 +12,7 @@
 > **当前范围（2026-12-30）：** 论文核心只有“绑定前实测门 + 带证据的终态租约”，
 > 范围限定在单节点单 GPU。active CLI 路径强制使用新鲜实测遥测，且活跃租约只有在
 > Pod 消失与设备释放证据齐备后才进入终态；活跃租约不会被定时回收。后面描述的公平性、
-> 预约、控制面、DRA 和发布能力均为冻结历史记录，不属于当前主张。当前契约见
+> 预约、控制面和 DRA 均为冻结历史记录，不属于当前主张。当前契约见
 > [形式化契约](docs/architecture/formal-contract.md) 的 C1-C3、[项目范围](docs/scope.md)
 > 与其中的[证据矩阵](docs/scope.md#evidence-boundary)。确定性合成 active-loop 实验与 kind
 > 闭环冒烟只验证功能接线。claim-grade 单节点失败实验尚未运行：首次 collect 在 Windows/WDDM
@@ -22,8 +22,13 @@
 > 与 k3s smoke 原始日志未归档，因此这些阶段无法独立审计）；它只验证管线，不代表防 OOM
 > 实证。原生 Linux 闭环部署阶段已预注册，但由 owner 门控且尚未运行。ADR 0029 将
 > active-loop 镜像构建、Helm `activeLoop` 打包/部署以及打包构建/Helm/kind 验证列为
-> active 工程范围，镜像使用 digest 固定；registry 发布与供应链认证仍由 owner 门控，
-> Kustomize 仍只是 legacy 仅准入示例，DRA、MIG、多节点与 HA 仍冻结。
+> active 工程范围，镜像使用 digest 固定。ADR 0030 将 GitHub release 打包、签名与发布列为
+> active 且由 owner 门控的工程工作，发布镜像矩阵含五个镜像
+> （`extender`、`lease-controller`、`lease-gate-controller`、`collector` 以及冻结兼容镜像
+> `dra-driver`；`activeLoop` 支持前四个）。registry 发布是独立的 owner 门控工作流，chart
+> 接受 digest 固定引用，OpenSSF Scorecard 的结构性限制按限制记录而不规避，供应链认证仍
+> 不在范围内。Kustomize 仍只是 legacy 仅准入示例，DRA、MIG、多节点与 HA 仍冻结。在
+> owner 门控工作流运行、发布并验证之前，不声明任何 release 资产或 registry digest。
 
 Kubernetes 按声明请求调度 GPU。卡上可能已有请求看不见的显存和算力占用。声明能过的 Pod，启动时仍可能失败；敏感任务可能落在吵闹邻居旁边；容量可能被一条没有终态的占用记录占着。
 
@@ -70,12 +75,15 @@ lease-aware extender、webhook 调度器登记的 lease-gate controller、独立
 claim-grade 证据。原生 Linux 闭环部署阶段预注册在
 [experiments/single-node/README.md](experiments/single-node/README.md)，但由 owner 门控且尚未运行。
 单写者 `serve` 准入服务持久化 journal 租约，并且只在 Pod 消失加设备释放证据齐备后
-释放活跃租约；它不会定时回收活跃租约。默认 extender 本身不创建租约，也不消费账本。
+释放活跃租约；它不会定时回收活跃租约。准入在任何租约状态或 journal revision 变化前
+拒绝无效 scheduled window，将解析到终态租约的幂等 create 重放明确报告给 controller
+以便换用新 request ID，并在 lease status 视图中保留 `pod_bound_millis`，使
+bound-pending 超时使用绑定时间。默认 extender 本身不创建租约，也不消费账本。
 参考仿真器和 exporter 仍然承载冻结历史的租约/回收/账本演示。
 
 ### 冻结的历史集成
 
-下面的本地 `flow` 命令、预约控制器、DRA driver、可观测性和发布记录均为历史保留，
+下面的本地 `flow` 命令、预约控制器、DRA driver 和可观测性记录均为历史保留，
 不在 active 范围，也不属于 required CI 主张。
 
 本地 `flow` 命令已能在一条确定性时间线里串起真实包：拓扑约束放置、准入 HTTP

@@ -1,6 +1,6 @@
 # Documentation index
 
-> Status: maintained index; last updated 2026-12-28.
+> Status: maintained index; last updated 2026-12-30.
 >
 > Active documents are listed in [docs/scope.md](scope.md); other pages are historical records.
 >
@@ -46,6 +46,7 @@
 - [`docs/adr/0027-active-single-node-closed-loop.md`](adr/0027-active-single-node-closed-loop.md)
 - [`docs/adr/0028-closed-loop-evidence-and-recovery.md`](adr/0028-closed-loop-evidence-and-recovery.md)
 - [`docs/adr/0029-deployable-active-loop.md`](adr/0029-deployable-active-loop.md)
+- [`docs/adr/0030-release-assurance-and-active-loop-hardening.md`](adr/0030-release-assurance-and-active-loop-hardening.md)
 - [`docs/adr/README.md`](adr/README.md)
 - [`docs/adr/template.md`](adr/template.md)
 
@@ -119,6 +120,7 @@
 - [`docs/operations/README.md`](operations/README.md)
 - [`docs/operations/real-gpu-dra-mig.md`](operations/real-gpu-dra-mig.md)
 - [`docs/operations/registry-readiness.md`](operations/registry-readiness.md)
+- [`docs/operations/releases/v0.0.8.md`](operations/releases/v0.0.8.md)
 - [`docs/operations/runbook.md`](operations/runbook.md)
 - [`docs/operations/single-node-live-validation.md`](operations/single-node-live-validation.md)
 - [`docs/operations/telemetry-adapter-plan.md`](operations/telemetry-adapter-plan.md)

@@ -2,9 +2,11 @@
 
 `main` is the release branch. `dev` is the integration branch. Changes reach
 `main` only through a pull request from `dev` (or a hotfix branch), and only
-after the required check passes. Release tags are protected separately, and
-releases remain paused/owner-gated as described in
-[registry-readiness.md](registry-readiness.md) and [RELEASE.md](../../RELEASE.md).
+after the required check passes. Release tags are protected separately.
+GitHub release packaging, signing, and publication are active owner-gated
+engineering work; registry publication is a separate owner-gated workflow.
+See [RELEASE.md](../../RELEASE.md) and
+[registry-readiness.md](registry-readiness.md).
 
 The repository is public, so GitHub rulesets are available and are the
 enforced control. [main-guard](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/.github/workflows/main-guard.yml) remains
@@ -82,11 +84,11 @@ ruleset** (or **New tag ruleset**) and import the JSON file.
 5. If a direct push happens, the `main-guard` check fails; revert it and redo
    the change through a pull request.
 
-## Release sequence (historical record)
+## Release sequence (owner-gated)
 
-The release path is owner-gated and paused by default. Release operations are
-frozen historical records under [Project scope](../scope.md); the sequence is
-retained for reference:
+Release packaging, signing, and publication are active owner-gated engineering
+work governed by [RELEASE.md](../../RELEASE.md); registry publication is a
+separate owner-gated workflow. The sequence is:
 
 1. Merge the version bump and release notes into `dev` through a pull request.
 2. Open a pull request from `dev` to `main`; wait for `ci gate`,
@@ -100,8 +102,11 @@ retained for reference:
    `git push origin "v$(cat VERSION)"`.
 5. Publish the GitHub release (or dispatch the release workflow with the tag
    input). The release workflow verifies the tag/version/main/dev conditions
-   before building; the owner approves the `release` environment and release
-   publication separately.
+   before building; the owner approves the `release` environment before assets
+   are attached.
+6. Publish registry images only through the separate `publish-images` workflow
+   with the `publish` confirmation input and its own `release` environment
+   approval; record the verified digests after publication.
 
 The tag ruleset blocks deleting or moving `v*` tags, not creating a new tag at
 a new commit; the release checklist in [RELEASE.md](../../RELEASE.md) governs
@@ -114,7 +119,8 @@ tag creation. Live ruleset state is recorded in the gap register and
   environment, but required reviewers and wait timers are configured in
   repository settings, not in a ruleset file.
 - **Signed commits.** The rulesets do not require commit or tag signatures.
-  Release artifacts are signed by the release workflow.
+  The release workflow signs release image archives and checksums after the
+  `release` environment gate; registry publication is separate.
 - **CODEOWNERS enforcement.** `require_code_owner_review` is false while the
   project has one maintainer. CODEOWNERS still routes review and ownership.
 - **Tag creation.** The tag ruleset blocks deletion and a forced move of

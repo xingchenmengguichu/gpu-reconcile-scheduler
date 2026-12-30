@@ -18,7 +18,7 @@ The assets, trust boundaries, and residual risks are in [docs/security/threat-mo
 
 ## Report a vulnerability
 
-Use the private vulnerability reporting form in the repository's Security tab. Do not open a public issue, discussion, or pull request.
+Use the [private vulnerability reporting form](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/security/advisories/new) in the repository's Security tab. Do not open a public issue, discussion, or pull request.
 
 Include:
 
@@ -52,7 +52,7 @@ In scope:
 - Lease states that keep capacity after a terminal transition, or lose capacity before one.
 - Crashes or panics reachable from a pod request, configuration file, or telemetry sample.
 - Path traversal, command injection, or unsafe deserialization in shipped tools.
-- Release artifacts whose signature, checksum, or declared version does not match.
+- Release artifacts or registry images whose signature, checksum, declared version, or recorded digest does not match.
 - Secrets or private cluster details committed to the repository.
 
 Out of scope:
@@ -68,10 +68,11 @@ Out of scope:
 - No credentials, tokens, kubeconfigs, private keys, or internal endpoints in the repository. `.env` files are ignored; do not commit them anyway.
 - The sensitive scan and naming guard run in CI. A hit fails the job and blocks the merge.
 - Dependencies stay minimal. The core module has no third-party dependency; a new dependency needs an RFC.
-- Workflow actions are pinned to full commit SHAs with trailing version comments, verified by `hack/verify-action-pins.sh` and updated through Dependabot; all scanned external image references are digest-pinned and verified by `hack/verify-image-pins.sh`, and the release environment reviewer is configured. G-97 is closed; this is not a security certification.
-- Images use a minimal base and run as a non-root user. Releases publish source, extender, and DRA-driver SBOMs plus signed OCI archives; the partition planner is planner-only and not a release image.
-- The release workflow signs the checksums file and the image archives with cosign and attaches the SBOM and signature bundles to the release. Verify them before deploying; the bundle is a Sigstore JSON file that `cosign verify-blob` can consume.
-- Dependency and vulnerability scans (`govulncheck`, CodeQL, dependency review, Scorecard) run in `.github/workflows/` on the public repository.
+- Workflow actions are pinned to full commit SHAs with trailing version comments, verified by `hack/verify-action-pins.sh` and updated through Dependabot; all scanned external image references are digest-pinned and verified by `hack/verify-image-pins.sh`, and the release environment reviewer is configured. Release version surfaces are synchronized by `hack/verify-chart-version.sh`. G-97 is closed; this is not a security certification. Structural OpenSSF Scorecard limits such as repository age, missing external reviewers, and absent external contributors are recorded as limits rather than gamed.
+- Images use a minimal base and run as a non-root user. The release image matrix has five images (`extender`, `lease-controller`, `lease-gate-controller`, `collector`, and `dra-driver`); the Helm `activeLoop` deployment uses the first four, and `dra-driver` is a frozen compatibility image outside that claim. The partition planner is planner-only and not a release image. GitHub release packaging, signing, and publication are active owner-gated engineering work per ADR 0030; registry publication is a separate owner-gated workflow, and the chart accepts digest-pinned references (`repository@sha256:...`).
+- On the owner-gated GitHub release path, the release workflow packages the binaries, Helm chart, multi-arch and single-platform `linux/amd64` OCI image archives, source and per-image SBOMs, `image-digests.tsv`, release manifest, and complete checksums; it signs every image archive and `checksums.txt` with cosign, verifies the required signatures, and attaches the assets only after `release` environment approval. No release workflow path logs in to or pushes to a registry; `publish-images` is the separate owner-gated registry workflow with its own `release` environment approval. Verify attached checksums and signature bundles before deploying; the bundle is a Sigstore JSON file that `cosign verify-blob` can consume.
+- A published registry image requires a recorded digest, signature, SBOM, and provenance. Final provenance, digest, and registry claims are recorded only after the owner-gated workflow runs and the digest is verified; no such claim is made before publication.
+- Dependency and vulnerability scans (`govulncheck`, CodeQL, dependency review, Scorecard) run in `.github/workflows/` on the public repository. CodeQL and dependency review run on public pushes and pull requests; Scorecard runs on branch-protection rule changes, the weekly schedule, and pushes to `main`, not pull requests.
 
 ## Handling a report
 
@@ -89,4 +90,4 @@ The project has no bug bounty program. It credits reporters who want credit and 
 
 ## Contact
 
-Security reports go through the repository's private vulnerability reporting form. Conduct reports follow [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md). General questions follow [SUPPORT.md](SUPPORT.md).
+Security reports go through the repository's [private vulnerability reporting form](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/security/advisories/new). Conduct reports follow [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md). General questions follow [SUPPORT.md](SUPPORT.md).

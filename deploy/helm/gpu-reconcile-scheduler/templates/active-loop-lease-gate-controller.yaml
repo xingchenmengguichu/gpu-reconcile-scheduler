@@ -24,7 +24,8 @@
 {{- $webhookCertKey := trim (toString ($webhookTLS.certKey | default "tls.crt")) }}
 {{- $webhookKeyKey := trim (toString ($webhookTLS.keyKey | default "tls.key")) }}
 {{- $webhookMountPath := trim (toString ($webhookTLS.mountPath | default "/etc/webhook-tls")) }}
-{{- $exemptNamespaces := $webhook.exemptNamespaces | default list }}
+{{- $exemptNamespaces := include "gpu-reconcile-scheduler.activeLoop.webhookExemptNamespaces" (dict "exemptNamespaces" ($webhook.exemptNamespaces | default list)) }}
+{{- $exemptionLabel := include "gpu-reconcile-scheduler.activeLoop.webhookExemptionLabel" (dict "value" ($webhook.exemptionLabel | default "")) }}
 {{- $credentialsSecret := trim (toString ($credentials.existingSecret | default "")) }}
 {{- $ownerTokenKey := trim (toString ($credentials.ownerTokenKey | default "owner-token")) }}
 apiVersion: v1
@@ -112,8 +113,11 @@ spec:
             - -namespace={{ $watchedNamespace }}
             - -webhook-scheduler-name={{ $schedulerName }}
             - -webhook-enforce-scheduler={{ $webhook.enforceSchedulerName | default true }}
-            {{- if $webhook.exemptionLabel }}
-            - -webhook-exemption-label={{ $webhook.exemptionLabel }}
+            {{- if $exemptionLabel }}
+            - -webhook-exemption-label={{ $exemptionLabel }}
+            {{- end }}
+            {{- if $exemptNamespaces }}
+            - -webhook-exempt-namespaces={{ $exemptNamespaces }}
             {{- end }}
             - -interval={{ $gateInterval }}
             - -resync={{ $gateResync }}

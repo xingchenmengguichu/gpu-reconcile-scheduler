@@ -99,6 +99,7 @@ nav:
       - "Operations": docs/operations/README.md
       - "Real-GPU DRA and MIG conformance protocol (owner-gated)": docs/operations/real-gpu-dra-mig.md
       - "Registry and release readiness checklist (owner-gated)": docs/operations/registry-readiness.md
+      - "v0.0.8 release record": docs/operations/releases/v0.0.8.md
       - "Runbook": docs/operations/runbook.md
       - "Single-node live validation (owner-gated)": docs/operations/single-node-live-validation.md
       - "Real telemetry adapter plan (owner-gated)": docs/operations/telemetry-adapter-plan.md
@@ -151,6 +152,7 @@ nav:
           - "0027: Active single-node closed loop": docs/adr/0027-active-single-node-closed-loop.md
           - "0028: Closed-loop evidence ordering, observer recovery, and strict scheduler paths": docs/adr/0028-closed-loop-evidence-and-recovery.md
           - "0029: Deployable active single-node closed loop": docs/adr/0029-deployable-active-loop.md
+          - "0030: Release assurance and active-loop hardening": docs/adr/0030-release-assurance-and-active-loop-hardening.md
           - "Architecture decisions": docs/adr/README.md
           - "NNNN: Short decision title": docs/adr/template.md
   - Evidence:

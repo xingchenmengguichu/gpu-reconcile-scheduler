@@ -1,0 +1,10 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: gpu-reconcile-scheduler
+spec:
+  template:
+    spec:
+      containers:
+        - name: extender
+          image: ghcr.io/example/gpu-reconcile-scheduler:9.9.9

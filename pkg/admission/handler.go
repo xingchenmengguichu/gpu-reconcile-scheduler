@@ -222,6 +222,7 @@ type LeaseView struct {
 	ID                   string `json:"id"`
 	PodID                string `json:"pod_id"`
 	PodUID               string `json:"pod_uid,omitempty"`
+	PodBoundMillis       int64  `json:"pod_bound_millis,omitempty"`
 	CardID               string `json:"card_id"`
 	Node                 string `json:"node"`
 	DeviceID             string `json:"device_id,omitempty"`
@@ -947,18 +948,15 @@ func (h *Handler) admitRequest(w http.ResponseWriter, r *http.Request, reserve b
 		return
 	}
 	// Replays must be allowed after the original scheduled window has passed;
-	// the strict "not in the past" check runs only for new creates after the
-	// idempotent replay lookup below.
-	if req.ScheduledStartMillis < 0 || req.ScheduledEndMillis < 0 ||
-		(req.ScheduledEndMillis > 0 && req.ScheduledEndMillis < req.ScheduledStartMillis) {
+	// this structural check uses reference clock 0 and the strict "not in the
+	// past" check runs only for new creates after the idempotent replay lookup.
+	if !lease.ValidLeaseWindow(0, req.ScheduledStartMillis, req.ScheduledEndMillis) {
 		message := "invalid scheduled_start_millis/scheduled_end_millis window"
 		h.rejectAdmit(now, method, identity, req, req.CardID, req.Node, message)
 		writeError(w, http.StatusBadRequest, message)
 		return
 	}
-	if req.HardEndMillis < 0 ||
-		(req.ScheduledStartMillis > 0 && req.HardEndMillis > 0 && req.HardEndMillis < req.ScheduledStartMillis) ||
-		(req.ScheduledEndMillis > 0 && req.HardEndMillis > 0 && req.HardEndMillis < req.ScheduledEndMillis) {
+	if !lease.ValidHardEnd(0, req.ScheduledStartMillis, req.ScheduledEndMillis, req.HardEndMillis) {
 		message := "invalid hard_end_millis"
 		h.rejectAdmit(now, method, identity, req, req.CardID, req.Node, message)
 		writeError(w, http.StatusBadRequest, message)
@@ -982,6 +980,18 @@ func (h *Handler) admitRequest(w http.ResponseWriter, r *http.Request, reserve b
 	var created model.Lease
 	replayed := false
 	replayedEarly := false
+	lookupReplay := func(placement model.Placement) (model.Lease, bool, bool) {
+		if req.RequestID == "" {
+			return model.Lease{}, false, true
+		}
+		replayLease, found, lookupErr := h.store.LookupCreate(pod, placement, reserve, opts)
+		if lookupErr != nil {
+			h.rejectAdmit(now, method, identity, req, req.CardID, req.Node, lookupErr.Error())
+			h.writeLeaseError(w, method, lookupErr)
+			return model.Lease{}, false, false
+		}
+		return replayLease, found, true
+	}
 	switch {
 	case req.Card != (protocol.Card{}):
 		if !h.allowRequestCards {
@@ -996,6 +1006,15 @@ func (h *Handler) admitRequest(w http.ResponseWriter, r *http.Request, reserve b
 			return
 		}
 		card = toCard(req.Card)
+		replayLease, found, ok := lookupReplay(model.Placement{Node: card.Node, CardID: card.ID})
+		if !ok {
+			return
+		}
+		if found {
+			created = replayLease
+			replayed = true
+			replayedEarly = true
+		}
 	case h.cards == nil:
 		message := "card_id and node are required"
 		h.rejectAdmit(now, method, identity, req, req.CardID, req.Node, message)
@@ -1010,20 +1029,14 @@ func (h *Handler) admitRequest(w http.ResponseWriter, r *http.Request, reserve b
 		}
 		// Resolve an idempotent create replay before loading the snapshot so a
 		// temporary card-source outage does not hide an already-committed lease.
-		if req.RequestID != "" {
-			replayLease, found, lookupErr := h.store.LookupCreate(
-				pod, model.Placement{Node: req.Node, CardID: req.CardID}, reserve, opts,
-			)
-			if lookupErr != nil {
-				h.rejectAdmit(now, method, identity, req, req.CardID, req.Node, lookupErr.Error())
-				h.writeLeaseError(w, method, lookupErr)
-				return
-			}
-			if found {
-				created = replayLease
-				replayed = true
-				replayedEarly = true
-			}
+		replayLease, found, ok := lookupReplay(model.Placement{Node: req.Node, CardID: req.CardID})
+		if !ok {
+			return
+		}
+		if found {
+			created = replayLease
+			replayed = true
+			replayedEarly = true
 		}
 		if !replayedEarly {
 			cardList, err := h.cards.Cards(now)
@@ -1043,13 +1056,13 @@ func (h *Handler) admitRequest(w http.ResponseWriter, r *http.Request, reserve b
 		}
 	}
 	if !replayedEarly {
-		if req.ScheduledEndMillis > 0 && req.ScheduledStartMillis < now {
+		if !lease.ValidLeaseWindow(now, req.ScheduledStartMillis, req.ScheduledEndMillis) {
 			message := "invalid scheduled_start_millis/scheduled_end_millis window"
 			h.rejectAdmit(now, method, identity, req, req.CardID, req.Node, message)
 			writeError(w, http.StatusBadRequest, message)
 			return
 		}
-		if req.HardEndMillis > 0 && req.HardEndMillis < now {
+		if !lease.ValidHardEnd(now, req.ScheduledStartMillis, req.ScheduledEndMillis, req.HardEndMillis) {
 			message := "invalid hard_end_millis"
 			h.rejectAdmit(now, method, identity, req, req.CardID, req.Node, message)
 			writeError(w, http.StatusBadRequest, message)
@@ -1116,6 +1129,12 @@ func (h *Handler) admitRequest(w http.ResponseWriter, r *http.Request, reserve b
 			h.writeLeaseError(w, method, err)
 			return
 		}
+	}
+	if created.ID == "" {
+		message := "invalid create request: lease manager returned an empty lease"
+		h.rejectAdmit(now, method, identity, req, req.CardID, req.Node, message)
+		writeError(w, http.StatusBadRequest, message)
+		return
 	}
 	outcome := "ok"
 	if replayed {
@@ -1625,11 +1644,11 @@ func (e *requestError) Error() string { return e.message }
 // observability counters. Fenced and stale-writer rejections, and commit
 // uncertainties, get dedicated counters in addition to the HTTP error code.
 //
-// Status mapping: malformed terminal evidence is 400; conflicts, window
-// bounds, and missing required evidence are 409; forbidden is 403; unknown
-// leases are 404; fenced, stale, busy, or unknown-outcome errors are 503; and
-// commit_uncertain is 500. Activation-specific and ownership errors are written
-// by their call sites with explicit codes.
+// Status mapping: malformed create input and terminal evidence are 400;
+// conflicts, window bounds, and missing required evidence are 409; forbidden is
+// 403; unknown leases are 404; fenced, stale, busy, or unknown-outcome errors
+// are 503; and commit_uncertain is 500. Activation-specific and ownership
+// errors are written by their call sites with explicit codes.
 func (h *Handler) writeLeaseError(w http.ResponseWriter, method string, err error) {
 	if h != nil && h.registry != nil {
 		labels := metrics.Labels{"method": method}
@@ -1668,6 +1687,8 @@ func writeLeaseError(w http.ResponseWriter, err error) {
 		errors.Is(err, lease.ErrClockRegression), errors.Is(err, lease.ErrRequestCompacted), errors.Is(err, lease.ErrBeforeWindow),
 		errors.Is(err, lease.ErrPodUIDRequired):
 		writeError(w, http.StatusConflict, err.Error())
+	case errors.Is(err, lease.ErrInvalidCreate):
+		writeError(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, lease.ErrInvalidTerminalEvidence):
 		writeJSON(w, http.StatusBadRequest, ErrorResponse{Error: err.Error(), Code: ErrorCodeInvalidTerminalEvidence})
 	case errors.Is(err, lease.ErrTerminalEvidenceRequired):
@@ -1860,7 +1881,8 @@ func toCard(c protocol.Card) model.Card {
 
 func toLeaseView(l model.Lease) LeaseView {
 	return LeaseView{
-		ID: l.ID, PodID: l.PodID, PodUID: l.PodUID, CardID: l.Placement.CardID, Node: l.Placement.Node,
+		ID: l.ID, PodID: l.PodID, PodUID: l.PodUID, PodBoundMillis: l.PodBoundMillis,
+		CardID: l.Placement.CardID, Node: l.Placement.Node,
 		DeviceID: l.DeviceID, PartitionID: l.PartitionID, ClaimID: l.ClaimID, AllocationID: l.AllocationID,
 		ClaimUID: l.ClaimUID, Source: l.Source,
 		ScheduledStartMillis: l.ScheduledStartMillis, ScheduledEndMillis: l.ScheduledEndMillis,

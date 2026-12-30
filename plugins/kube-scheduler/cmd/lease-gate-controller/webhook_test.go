@@ -558,6 +558,102 @@ func TestWebhookSchedulerExemptionAndEnforcementSemantics(t *testing.T) {
 	})
 }
 
+func TestParseWebhookExemptNamespaces(t *testing.T) {
+	namespaces, err := parseWebhookExemptNamespaces(" kube-system, monitoring ,kube-system ")
+	if err != nil {
+		t.Fatalf("parseWebhookExemptNamespaces: %v", err)
+	}
+	if len(namespaces) != 2 {
+		t.Fatalf("parsed exempt namespaces = %v, want kube-system and monitoring", namespaces)
+	}
+	for _, want := range []string{"kube-system", "monitoring"} {
+		if _, ok := namespaces[want]; !ok {
+			t.Fatalf("parsed exempt namespaces = %v, missing %q", namespaces, want)
+		}
+	}
+	if empty, err := parseWebhookExemptNamespaces("   "); err != nil || len(empty) != 0 {
+		t.Fatalf("parse empty exempt namespaces = %v err=%v, want none", empty, err)
+	}
+	for _, invalid := range []string{"kube-system,", "kube-system,,monitoring", "Bad_Namespace", "UPPER"} {
+		if _, err := parseWebhookExemptNamespaces(invalid); err == nil {
+			t.Fatalf("parseWebhookExemptNamespaces(%q) accepted invalid namespaces", invalid)
+		}
+	}
+}
+
+func TestWebhookNamespaceExemptionsSkipEnforcementAndEnrollment(t *testing.T) {
+	config := schedulerEnrollmentConfig()
+	config.ExemptNamespaces = map[string]struct{}{"kube-system": {}, "monitoring": {}}
+
+	t.Run("exempt namespace explicit other scheduler passes unchanged", func(t *testing.T) {
+		pod := webhookPod(gpuContainer())
+		pod.Namespace = "kube-system"
+		pod.Spec.SchedulerName = "other-scheduler"
+		_, response := postAdmissionReview(t, newWebhookMuxWithConfig(config), podAdmissionReview(t, admissionv1.Create, pod))
+		if response.Response == nil || !response.Response.Allowed {
+			t.Fatalf("response = %+v, want allowed", response.Response)
+		}
+		if len(response.Response.Patch) != 0 || response.Response.PatchType != nil {
+			t.Fatalf("exempt namespace patch = %s type = %v, want none", response.Response.Patch, response.Response.PatchType)
+		}
+	})
+
+	t.Run("exempt namespace default scheduler skips enrollment", func(t *testing.T) {
+		pod := webhookPod(gpuContainer())
+		pod.Namespace = "monitoring"
+		_, response := postAdmissionReview(t, newWebhookMuxWithConfig(config), podAdmissionReview(t, admissionv1.Create, pod))
+		if response.Response == nil || !response.Response.Allowed || len(response.Response.Patch) != 0 {
+			t.Fatalf("response = %+v, want allowed without patch", response.Response)
+		}
+	})
+
+	t.Run("non-exempt namespace default scheduler enrolls", func(t *testing.T) {
+		pod := webhookPod(gpuContainer())
+		_, response := postAdmissionReview(t, newWebhookMuxWithConfig(config), podAdmissionReview(t, admissionv1.Create, pod))
+		if response.Response == nil || !response.Response.Allowed {
+			t.Fatalf("response = %+v, want allowed", response.Response)
+		}
+		operations := decodedPatchOperations(t, response.Response)
+		if len(operations) != 2 {
+			t.Fatalf("operations = %+v, want gate and scheduler patch", operations)
+		}
+	})
+
+	t.Run("non-exempt namespace explicit other scheduler still denied", func(t *testing.T) {
+		pod := webhookPod(gpuContainer())
+		pod.Namespace = "default"
+		pod.Spec.SchedulerName = "other-scheduler"
+		_, response := postAdmissionReview(t, newWebhookMuxWithConfig(config), podAdmissionReview(t, admissionv1.Create, pod))
+		if response.Response == nil || response.Response.Allowed {
+			t.Fatalf("response = %+v, want denied", response.Response)
+		}
+	})
+
+	t.Run("label exemption behavior unchanged alongside namespace exemptions", func(t *testing.T) {
+		withLabel := config
+		withLabel.ExemptionLabelKey = "gpu-reconcile/scheduler-exempt"
+		withLabel.ExemptionLabelValue = "true"
+		pod := webhookPod(gpuContainer())
+		pod.Namespace = "default"
+		pod.Spec.SchedulerName = "other-scheduler"
+		pod.Labels = map[string]string{"gpu-reconcile/scheduler-exempt": "true"}
+		_, response := postAdmissionReview(t, newWebhookMuxWithConfig(withLabel), podAdmissionReview(t, admissionv1.Create, pod))
+		if response.Response == nil || !response.Response.Allowed || len(response.Response.Patch) != 0 {
+			t.Fatalf("response = %+v, want label-exempt allowed without patch", response.Response)
+		}
+	})
+
+	t.Run("gate-only path skips exempt namespace", func(t *testing.T) {
+		gateOnly := webhookConfig{ExemptNamespaces: map[string]struct{}{"kube-system": {}}}
+		pod := webhookPod(gpuContainer())
+		pod.Namespace = "kube-system"
+		_, response := postAdmissionReview(t, newWebhookMuxWithConfig(gateOnly), podAdmissionReview(t, admissionv1.Create, pod))
+		if response.Response == nil || !response.Response.Allowed || len(response.Response.Patch) != 0 {
+			t.Fatalf("gate-only exempt namespace response = %+v, want allowed without patch", response.Response)
+		}
+	})
+}
+
 func TestWebhookSchedulerBehaviorsLeaveCPUDRANonCreateAndGateOnlyUnchanged(t *testing.T) {
 	config := schedulerEnrollmentConfig()
 	draPod := webhookPod(gpuContainer())

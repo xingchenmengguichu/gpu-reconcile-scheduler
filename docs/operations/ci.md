@@ -12,7 +12,7 @@ other `skipped` result fails the gate. Adding a required job to `ci.yml` does
 not require a ruleset edit as long as the gate depends on it. `dependency
 review` and `codeql gate` are always-on separate contexts: dependency review
 runs on every pull request, and `codeql gate` is the aggregate gate over the
-root, kube-scheduler, DRA, and etcd-backend analyses.
+root, kube-scheduler, DRA, etcd-backend, and etcd-adapter analyses.
 
 The `historical checks` job in `ci.yml` is an optional, non-required suite. It
 is not a dependency of `ci gate`, does not block a merge, and can fail while
@@ -23,8 +23,10 @@ nested-module unit checks, and nested-module `golangci-lint` runs are in the
 required `modules and provenance` job; root `golangci-lint`, the active fuzz
 smoke, and the observability asset and Prometheus rule checks also run in the
 required build job. The required `repository guards` job runs the action-pin
-guard, the active docs check (including ADR 0028 and active-loop artifacts),
-and the strict MkDocs build. The required `image matrix build and smoke` job
+guard, the chart version check, the image pin guard, the workflow pip pin
+check, the active docs check (including ADR 0028 and active-loop artifacts),
+and the strict MkDocs build from the hash-pinned `requirements/ci-requirements.txt`
+file. The required `image matrix build and smoke` job
 builds every image from `hack/build-images.sh --list` with BuildKit (load only,
 no push), checks non-root users and OCI version/revision labels, runs
 entrypoint/version/help smoke checks, validates `dist/image-digests.tsv`, runs
@@ -56,7 +58,7 @@ workflow avoids `continue-on-error` for correctness checks.
 |---|---|---|---|---|---|
 | `ci` | `build and test` | push to `main`/`dev`, pull request to `main`/`dev`, dispatch | none; runs root `golangci-lint`, `hack/verify-active.sh`, the short active load run through `make load-active`, the active fuzz smoke through `hack/verify-fuzz.sh`, `hack/demo.sh`, the local loopback smoke, the single-node experiment tests and environment runner self-tests, the observability and dashboard static tests, `hack/verify-observability.sh` (including promtool rule unit tests), and the active evidence check | - | yes |
 | `ci` | `modules and provenance` | same as `ci` | none; runs `test/provenance`, the kube-scheduler plugin module (untagged and `k8s` tag), DRA driver module, and etcd backend unit checks with the race detector, plus nested-module `golangci-lint` for the kube-scheduler plugin, DRA driver, and etcd backend | - | yes |
-| `ci` | `repository guards` | same as `ci` | none; includes the main pull request source guard, naming, sensitive, link, active docs (ADR 0028 and active-loop artifacts), action-pin guard and self-test, strict MkDocs build, LICENSE, and shell syntax checks for every tracked `*.sh` file | - | yes |
+| `ci` | `repository guards` | same as `ci` | none; includes the main pull request source guard, naming, sensitive, link, active docs (ADR 0028 and active-loop artifacts), action-pin guard and self-test, chart version check, image pin guard, workflow pip pin check, strict MkDocs build from hash-pinned `requirements/ci-requirements.txt`, LICENSE, and shell syntax checks for every tracked `*.sh` file | - | yes |
 | `ci` | `main pull request source guard` | inside `repository guards` when base is `main` | non-`main` base or non-PR events; step-level `if` | intentional step skip | via `repository guards` |
 | `ci` | `dco sign-off` | pull request only | push and dispatch; job-level `if` | intentional | yes; skip allowed only on non-PR events |
 | `ci` | `historical checks` | same as `ci` | none; optional full history suite: full gofmt, root vet and race tests, version, evidence reproduction, historical docs, layout, action pins, rulesets, chart version, image pins, release helper tests, real etcd integration, golangci-lint (root and nested modules), govulncheck, goreleaser, actionlint, markdownlint, MkDocs, dashboards, observability, Helm, and kustomize checks | - | no |
@@ -64,11 +66,11 @@ workflow avoids `continue-on-error` for correctness checks.
 | `ci` | `kind active-loop chart` | same as `ci` | none; builds the image matrix and installs the packaged `activeLoop` Helm chart in single-node kind, runs the strict active-loop scenario manifest with synthetic telemetry/device-release fixtures | - | yes |
 | `ci` | `ci gate` | after `build and test`, `modules and provenance`, `repository guards`, `image matrix build and smoke`, `dco sign-off`, and `kind active-loop chart`; `if: always()` | none | - | it is the context |
 | `labels` | `apply labels` | pull request opened, synchronize, reopened, ready for review | fork pull requests; job-level same-repo guard | intentional | no |
-| `codeql` | `codeql gate` (aggregate over `analyze go (root)`, `analyze go (kube-scheduler)`, `analyze go (dra-driver)`, `analyze go (etcd-backend)`) | push and pull request to `main`/`dev`, weekly schedule | none | - | no; required context |
-| `dependency review` | `dependency review` | pull request | none | - | no; required context |
-| `e2e` | `kind extender smoke` | push to `main` with paths, pull request with paths and `labeled`, weekly schedule, dispatch | no workflow run when the path filter does not match; needs Docker and kind; runs `run.sh`, `capacity.sh`, `collector.sh`, and the synthetic `policy/v1` Eviction smoke `eviction.sh` | intentional | no |
-| `active-loop-e2e` | `kind active single-node closed loop` | push to `main` with paths, pull request with paths, weekly schedule, dispatch | no workflow run when the path filter does not match; repeats the packaged chart e2e from the required `kind active-loop chart` job on matching paths and the weekly schedule; synthetic telemetry/device-release functional wiring only, not claim-grade OOM | intentional duplicate | no |
-| `dra-e2e` | `kind DRA conformance` / `kind DRA multi-node` / `kind DRA combined admission/controller` | push to `main` with paths, pull request with paths, weekly schedule, dispatch | no run when the path filter does not match; needs Docker and kind; the combined job runs `test/e2e/dra/combined.sh` with synthetic devices and uploads its transcript | intentional | no |
+| `codeql` | `codeql gate` (aggregate over `analyze go (root)`, `analyze go (kube-scheduler)`, `analyze go (dra-driver)`, `analyze go (etcd-backend)`, `analyze go (etcd-adapter)`) | push and pull request to `main`/`dev`, weekly schedule | none; `security-events: write` and `packages: read` are scoped to the `analyze` job | - | no; required context |
+| `dependency review` | `dependency review` | pull request | none; fails on high severity in runtime and development scopes, applies the license allowlist and OpenSSF Scorecard warning threshold; `pull-requests: write` is scoped to the job | - | no; required context |
+| `e2e` | `kind extender smoke` | push to `main` with paths, pull request with paths and `labeled`, weekly schedule, dispatch | no workflow run when the path filter does not match; needs Docker and kind; runs `run.sh`, `capacity.sh`, `collector.sh`, and the synthetic `policy/v1` Eviction smoke `eviction.sh`; path filters include `experiments/eviction-smoke/**` and `backends/etcd/**` | intentional | no |
+| `active-loop-e2e` | `kind active single-node closed loop` | weekly schedule, manual dispatch | no pull-request or push trigger; the required `kind active-loop chart` job in `ci.yml` is the PR and push authority for the packaged chart e2e; this workflow runs the same synthetic functional wiring only on schedule or manual dispatch, not claim-grade OOM | intentional manual/scheduled verification | no |
+| `dra-e2e` | `kind DRA conformance` / `kind DRA multi-node` / `kind DRA combined admission/controller` | push to `main` with paths, pull request with paths, weekly schedule, dispatch | no run when the path filter does not match; needs Docker and kind; the combined job runs `test/e2e/dra/combined.sh` with synthetic devices and uploads its transcript; path filters include `Dockerfile.extender`, `backends/etcd/**`, `pkg/**`, and nested plugin module files | intentional | no |
 | `main-guard` | `main guard` | push to `main` | no run on any other event | intentional | no |
 | `nightly` | `demo and evidence numbers` / `active load soak` | schedule, dispatch | no run on pull requests | intentional; the longer `make load-active-soak` run uploads CSV, summary, and log artifacts | no |
 | `fuzz-nightly` | `active fuzz targets` | schedule, dispatch | no run on pull requests | intentional; longer `hack/verify-fuzz.sh` run with uploaded log/corpora | no |
@@ -76,8 +78,8 @@ workflow avoids `continue-on-error` for correctness checks.
 | `plugin` | `kube-scheduler plugin module` | push and pull request with the plugin path filter | no run when `plugins/kube-scheduler/**` is unchanged | intentional path-filtered duplicate; the required `modules and provenance` job repeats the module checks | no |
 | `release` | `verify release commit`, `binaries, images, SBOM, manifest`, `sign artifacts`, `upload release assets` | published release, dispatch with the tag input | no run on pull requests; upload job runs only for a published `release` event | intentional; archives/signs all matrix images and binaries, no registry push | no |
 | `release-dry-run` | `verify release preconditions (dry run)`, `build and verify release assets (dry run)` | pull request touching release inputs, dispatch | no run when the path filter does not match | intentional; builds/verifies every matrix image as single-platform archives; no publish, no signing, no push | no |
-| `publish-images` | `publish image matrix` | manual dispatch only | dry-run choice or missing `publish` confirmation; `release` environment approval | intentional; owner-gated registry push of every matrix image with digest output | no |
-| `scorecard` | `OpenSSF scorecard` | branch protection rule, weekly schedule, push to `main` | no run on pull requests | intentional | no |
+| `publish-images` | `verify release assets and plan promotion (dry-run)`, `publish image matrix` | manual dispatch only | dry-run choice verifies signed release assets without pushing; publish requires the `publish` choice and `release` environment approval | intentional; owner-gated promotion of signed release image archives with digest verification, signing, and provenance | no |
+| `scorecard` | `OpenSSF scorecard` | branch protection rule, weekly schedule, push to `main`, manual dispatch | no run on pull requests | intentional | no |
 
 ## What the gate does not cover
 
@@ -86,14 +88,16 @@ workflow avoids `continue-on-error` for correctness checks.
 `kind active-loop chart`. `historical checks`, `plugin`, `e2e`,
 `active-loop-e2e`, `dra-e2e`, `observability-live`, `release-dry-run`,
 `fuzz-nightly`, `publish-images`, and Scorecard are separate or non-required
-checks and remain optional contexts; kind e2e is path-filtered, has a weekly
-schedule, and needs Docker and kind. `dependency review` and CodeQL run on every
+checks and remain optional contexts; `active-loop-e2e` is scheduled and manual
+only, the other kind e2e workflows are path-filtered with a weekly schedule,
+and they need Docker and kind. `dependency review` and CodeQL run on every
 pull request with no path filter and are required. A green `ci gate` therefore
 means the active package verification, root and nested-module lint, active fuzz
 smoke, single-node
 runner tests, static observability and dashboard tests, observability asset and
 Prometheus rule unit tests, provenance locks, nested module unit checks, the
-lightweight repository guards including action pins and strict MkDocs, the full
+lightweight repository guards including action pins, chart/image/version
+pins, workflow pip pins, and strict MkDocs from hash-pinned requirements, the full
 active image matrix build with non-root/OCI-label/entrypoint smoke checks and
 digest metadata, the DCO check, and the packaged active-loop kind functional
 wiring check passed. The active-loop result remains synthetic functional
@@ -153,6 +157,56 @@ current contract.
   `LICENSE` was absent. It now fails; `LICENSE` must exist with the Apache-2.0
   text.
 
+## CI hardening record (2026-12-30)
+
+### Pinned tools
+
+| Tool | Pin | Where |
+|---|---|---|
+| Go | `1.27.5` | every workflow that installs Go |
+| GoReleaser | `v2.20.7` | `ci.yml` historical checks |
+| Helm | `v3.17.3` | CI-owned workflows that install Helm |
+| Docker Buildx | `v0.39.1` | `ci.yml` image matrix job |
+| actionlint | commit `03d0035246f3e81f36aed592ffb4bebf33a03106` (`v1.7.7`) | `ci.yml` historical checks |
+| Python documentation dependencies | hash-pinned `requirements/ci-requirements.txt` | `ci.yml` guards and historical checks |
+
+`docker/setup-qemu-action` remains in the release and publish workflows. It
+exposes `image` and `platforms` inputs rather than a `version` input; pinning
+its `image` input belongs to those release-path workflows.
+
+- **Required CI is the pull-request authority.** `active-loop-e2e.yml` no
+  longer duplicates the required `kind active-loop chart` job on pull requests
+  or pushes. It keeps the weekly schedule and manual `workflow_dispatch` only.
+- **Python installs require hashes.** `hack/verify-workflow-pip-pins.sh`
+  rejects any workflow `pip install` that does not use
+  `--require-hashes -r requirements/ci-requirements.txt`; the required
+  `repository guards` job runs it.
+- **Required guards include image and version pins.**
+  `hack/verify-image-pins.sh` and `hack/verify-chart-version.sh` run in the
+  required `repository guards` job (and remain in the optional historical
+  suite).
+- **CodeQL and Dependabot cover etcd-adapter.** `test/integration/etcd-adapter`
+  is a CodeQL Go matrix entry and a Dependabot `gomod` directory.
+- **Token permissions are narrowed.** CodeQL `security-events: write` and
+  `packages: read` are set only on the `analyze` job; dependency review
+  `pull-requests: write` is set only on its `review` job. Every
+  `actions/checkout` step in the repository workflows sets
+  `persist-credentials: false`.
+- **Dependency review policy.** The action fails high-severity findings in
+  `runtime` and `development` scopes, allows only the licenses present in the
+  current graph (`Apache-2.0`, `BSD-2-Clause`, `BSD-3-Clause`, `ISC`, `MIT`,
+  `MPL-2.0`), and warns below OpenSSF Scorecard level `5`. Strong copyleft
+  licenses such as GPL and AGPL are outside the allowlist. The action pin is
+  `actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec`
+  (`v5.0.1`). The OpenSSF Scorecard scores shown by the action belong to the
+  upstream dependencies and actions; this repository cannot change them.
+- **Workflow path filters cover their inputs.** `e2e.yml` includes
+  `experiments/eviction-smoke/**`, `backends/etcd/**`, and the image build
+  inputs while dropping the redundant `pkg/extender/**` entry under `pkg/**`;
+  `dra-e2e.yml` includes `Dockerfile.extender`, nested plugin Go module files,
+  `pkg/**`, and `backends/etcd/**`; `observability-live.yml` includes
+  `backends/etcd/**`. `scorecard.yml` adds manual `workflow_dispatch`.
+
 The historical checks job uses [`.markdownlint.json`](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/dev/.markdownlint.json). MD029
 (ordered-list prefix) is disabled there because several runbooks use numbered
 steps split by fenced code blocks; the other enabled rules still apply to every
@@ -180,7 +234,8 @@ kube-scheduler conformance on a real cluster remains a historical G-30 item, and
 the DRA devices remain synthetic. `release.yml` runs `hack/verify-release.sh`
 (the full local `make verify-all`, including nested module and tagged plugin
 checks) before artifacts are built, and CodeQL analyzes the root,
-kube-scheduler, DRA, and etcd-backend modules in separate matrix jobs.
+kube-scheduler, DRA, etcd-backend, and etcd-adapter modules in separate matrix
+jobs.
 
 ## Plugin module reality (historical record)
 
@@ -224,9 +279,12 @@ make verify                  # active packages, demo, naming, sensitive, links, 
 make lint                    # root golangci-lint, matching the required CI lint step
 make fuzz-smoke              # every active fuzz target through hack/verify-fuzz.sh
 bash hack/verify-observability.sh  # observability assets and promtool rule unit tests (needs Docker or promtool)
+bash hack/verify-chart-version.sh  # required guard: VERSION == chart version == appVersion
+bash hack/verify-image-pins.sh     # required guard: external base image digest pins
+bash hack/verify-workflow-pip-pins.sh  # required guard: workflow pip installs require hashes
 go test -race ./test/provenance    # provenance locks from the required modules job
 make verify-plugins          # nested kube-scheduler (untagged and k8s tag), DRA, and etcd module checks
-make docs                    # strict MkDocs build
+make docs                    # strict MkDocs build (install requirements/ci-requirements.txt first)
 make docs-check              # active docs check
 bash hack/verify-dco.sh      # sign-off on BASE..HEAD
 ```
@@ -279,20 +337,22 @@ through the owner path in [branch-protection.md](branch-protection.md).
 ## Action pinning, Dependabot, and base images (historical record)
 
 This supply-chain record is retained from the frozen release scope; the guard
-runs in `make verify-historical` and the non-required `historical checks` job.
+runs in the required `repository guards` job, `make verify-historical`, and the
+non-required `historical checks` job.
 
 All workflow `uses:` references in `.github/workflows/*.yml` are pinned to full
-40-character lowercase commit SHAs with a trailing version comment, for example
-`uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1`. Each
-tag or branch ref was resolved through the GitHub API and peeled to its commit;
-`actions/dependency-review-action@v4` resolves from the `v4` branch to its
-commit because no `v4` tag exists. Do not invent SHAs: re-resolve pins through
-the GitHub API when updating. `hack/verify-action-pins.sh` fails if any
-external action is not pinned to a 40-character lowercase hex commit SHA, has a
-small `--self-test` mode, and runs in `make verify-historical` and
-`historical checks`. Action SHA pinning is part of the closed historical G-97
-set; all base images are digest-pinned and the release environment approval is
-recorded, but this makes no broader secure-supply-chain or certification claim.
+40-character lowercase commit SHAs with an exact trailing version comment, for
+example `uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1`.
+Each tag was resolved through the GitHub API and peeled to its commit;
+`actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec`
+is tag `v5.0.1`. Do not invent SHAs: re-resolve pins through the GitHub API
+when updating. `hack/verify-action-pins.sh` fails if any external action is not
+pinned to a 40-character lowercase hex commit SHA, has a small `--self-test`
+mode, and runs in the required `repository guards` job, `make verify-historical`,
+and the optional `historical checks` job. Action SHA pinning is part of the
+closed historical G-97 set; all base images are digest-pinned and the release
+environment approval is recorded, but this makes no broader
+secure-supply-chain or certification claim.
 
 Dependabot entries in [`.github/dependabot.yml`](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/dev/.github/dependabot.yml)
 set `target-branch: dev`, so dependency and action updates land on `dev`.
@@ -307,8 +367,9 @@ guard/lint checks green.
 
 `hack/verify-image-pins.sh` scans `deploy/images/Dockerfile.*`, the
 observability compose file, `test/e2e/**`, `deploy/dra/*.yaml`, and
-`.github/workflows/*.yml` for external image references. It runs in
-`make verify-historical` and `historical checks` and fails on any new unpinned
+`.github/workflows/*.yml` for external image references. It runs in the required
+`repository guards` job, `make verify-historical`, and `historical checks`, and
+fails on any new unpinned
 or malformed external `FROM`/`image:` reference. Local build tags
 (`gpu-reconcile-scheduler:*`, `gpu-reconcile-collector:*`, `dra-driver:*`,
 `dra-workload:*`, and `gpu-reconcile-observability-smoke-*`) are allowed.
@@ -346,7 +407,7 @@ timer 0, and admin bypass disabled; see the historical
 
 ## Release verification and packaging (historical record)
 
-This frozen release path is retained as history and is not part of `ci gate`.
+The release path is active and owner-gated; it is not part of `ci gate`.
 
 `hack/verify-release.sh` is the release gate. `--tag v$(cat VERSION)` requires
 the tag to equal `v<VERSION>`, `internal/version/version.go` to match
@@ -373,26 +434,33 @@ and per-image SPDX SBOMs. `hack/build-binaries.sh` packages the root CLI and
 the nested lease controllers into the 6 platform archives so every archive
 contains all three binaries; `.github/goreleaser.yaml` mirrors the same build
 set. `hack/verify-release-assets.sh --write-manifest` fails closed on any
-missing or zero-byte expected asset, verifies the binary archive contents and
-image digest file, and writes `dist/release-manifest.txt` plus the complete
-`dist/checksums.txt`; its default mode re-verifies both, and
-`--verify-signatures` requires and verifies a sigstore bundle for every image
-archive and for `checksums.txt`.
+missing or zero-byte expected asset, verifies the binary archive contents,
+image digest file, and payload provenance, and writes
+`dist/release-manifest.txt` plus the complete `dist/checksums.txt`; its default
+mode re-verifies both. `--verify-signatures` requires and verifies a sigstore
+bundle for every image archive and for `checksums.txt`, plus the payload and
+checksums/manifest provenance bundles.
 
 The release workflow splits `verify`, `build`, `sign`, and `upload` jobs:
-`build` has `contents: read` only, `sign` has `id-token: write` for keyless
-cosign and `contents: read`, and `upload` has `contents: write` only for a
-published release event with the `release` environment. Every checkout sets
-`persist-credentials: false`; there is no registry login or push.
-`release-dry-run.yml` exercises verification, single-platform amd64 image
-archives for every matrix image, binaries for the root CLI and nested
-controllers, SBOMs, digest metadata, manifest/checksums, and no
-signing/write/push on pull requests/dispatch; the release workflow builds the
-multi-arch archives on the owner-gated release path. Registry publishing is
-only in the manual `publish-images` workflow, which requires the `publish`
-confirmation input, the `release` environment approval, and
-`CONFIRM_REGISTRY_PUSH=1`; it pushes every matrix image and uploads the digest
-metadata artifact. No build, dry-run, or release path pushes.
+`build` has `contents: read` only, `sign` has `id-token: write`,
+`attestations: write`, and `contents: read` for keyless cosign and GitHub
+payload/checksums provenance, and `upload` has `contents: write` only for a
+published release event or an explicit dispatch upload with the `release`
+environment. Every checkout sets `persist-credentials: false`; there is no
+registry login or push. `release-dry-run.yml` exercises verification,
+single-platform amd64 image archives for every matrix image, binaries for the
+root CLI and nested controllers, SBOMs, digest metadata, and manifest/checksums
+with no signing/write/push on pull requests or dispatch; the release workflow
+builds the multi-arch archives on the owner-gated release path. Registry
+publishing is only in the manual `publish-images` workflow. Its dry-run path
+verifies the release tag, commit, `origin/main`, `origin/dev`, signed assets,
+and provenance and prints the planned promotion without logging in or pushing.
+Its publish path requires the `publish` confirmation input and `release`
+environment approval, promotes the exact signed release OCI archives with
+pinned crane, checks each registry digest against `image-digests.tsv`, signs
+and attests each digest with cosign, verifies the signatures and
+attestations, and uploads digest metadata plus digest-pinned active-loop
+values. No build, dry-run, or release path pushes.
 
 ## Observability live smoke (historical G-67 record)
 

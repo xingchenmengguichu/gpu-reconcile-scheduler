@@ -8,9 +8,12 @@ the active single-node closed loop defined in
 prerequisites and how to give each mode its telemetry source; the
 reservation-controller values and prerequisites are in the
 [runbook](../operations/runbook.md#chart-deployment-of-reservation-controller).
-The repository does not publish registry images; v0.0.6 is a published release
-with archived images, not a registry push. Registry publishing and supply-chain
-certification remain owner-gated.
+No registry image is published; v0.0.7 is the latest published GitHub release
+with archived images, not a registry push. GitHub release packaging, signing,
+and publication are active owner-gated engineering work; registry publishing is
+a separate owner-gated workflow, and supply-chain certification remains outside
+scope. The chart accepts digest-pinned image references; no registry digest or
+release asset is claimed before the owner-gated workflow runs and verifies it.
 
 ## Prerequisites
 
@@ -35,7 +38,7 @@ certification remain owner-gated.
 
 ```bash
 docker build -f deploy/images/Dockerfile.extender \
-  -t registry.example/gpu-reconcile-scheduler:0.0.6 .
+  -t registry.example/gpu-reconcile-scheduler:0.0.7 .
 ```
 
 Registry push is a separate owner-approved step; this page does not push images.
@@ -73,7 +76,7 @@ A minimal values file with a mounted snapshot and the admin listener:
 registry: registry.example
 image:
   repository: gpu-reconcile-scheduler
-  tag: 0.0.6
+  tag: 0.0.7
 
 auth:
   existingSecret: gpu-reconcile-admin
@@ -116,7 +119,7 @@ admin/collector/telemetry-snapshot/config options.
 registry: registry.example
 image:
   repository: gpu-reconcile-scheduler
-  tag: 0.0.6
+  tag: 0.0.7
 
 auth:
   existingSecret: gpu-reconcile-admission
