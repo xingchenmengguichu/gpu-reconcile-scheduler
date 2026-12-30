@@ -4,14 +4,14 @@
 and `codeql gate`. `ci gate` is the aggregate job in
 [the CI workflow](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/.github/workflows/ci.yml)
 that depends on `build and test`, `modules and provenance`, `repository
-guards`, and `dco sign-off`. It fails when a dependency reports `failure`,
-`cancelled`, or another non-success state. The only intentional skip is `dco
-sign-off` on a non-pull-request event; every other `skipped` result fails the
-gate. Adding a required job to `ci.yml` does not require a ruleset edit as long
-as the gate depends on it. `dependency review` and `codeql gate` are always-on
-separate contexts: dependency review runs on every pull request, and `codeql
-gate` is the aggregate gate over the root, kube-scheduler, DRA, and
-etcd-backend analyses.
+guards`, `dco sign-off`, and `kind active-loop chart`. It fails when a
+dependency reports `failure`, `cancelled`, or another non-success state. The
+only intentional skip is `dco sign-off` on a non-pull-request event; every
+other `skipped` result fails the gate. Adding a required job to `ci.yml` does
+not require a ruleset edit as long as the gate depends on it. `dependency
+review` and `codeql gate` are always-on separate contexts: dependency review
+runs on every pull request, and `codeql gate` is the aggregate gate over the
+root, kube-scheduler, DRA, and etcd-backend analyses.
 
 The `historical checks` job in `ci.yml` is an optional, non-required suite. It
 is not a dependency of `ci gate`, does not block a merge, and can fail while
@@ -49,13 +49,14 @@ workflow avoids `continue-on-error` for correctness checks.
 | `ci` | `repository guards` | same as `ci` | none; includes the main pull request source guard, naming, sensitive, link, active docs (ADR 0028 and active-loop artifacts), action-pin guard and self-test, strict MkDocs build, LICENSE, and shell syntax checks for every tracked `*.sh` file | - | yes |
 | `ci` | `main pull request source guard` | inside `repository guards` when base is `main` | non-`main` base or non-PR events; step-level `if` | intentional step skip | via `repository guards` |
 | `ci` | `dco sign-off` | pull request only | push and dispatch; job-level `if` | intentional | yes; skip allowed only on non-PR events |
+| `ci` | `kind active-loop chart` | same as `ci` | none; builds the active-loop image matrix through `hack/build-images.sh`, creates a single-node kind cluster, installs the packaged Helm `activeLoop` chart, verifies the exact scenario set, zero failed/pending scenarios, minimum checks, image digests, commit, and run metadata, and retains artifacts for 30 days | - | yes |
 | `ci` | `historical checks` | same as `ci` | none; optional full history suite: full gofmt, root vet and race tests, version, evidence reproduction, historical docs, layout, action pins, rulesets, chart version, image pins, release helper tests, real etcd integration, golangci-lint (root and nested modules), govulncheck, goreleaser, actionlint, markdownlint, MkDocs, dashboards, observability, Helm, and kustomize checks | - | no |
-| `ci` | `ci gate` | after `build and test`, `modules and provenance`, `repository guards`, and `dco sign-off`; `if: always()` | none | - | it is the context |
+| `ci` | `ci gate` | after `build and test`, `modules and provenance`, `repository guards`, `dco sign-off`, and `kind active-loop chart`; `if: always()` | none | - | it is the context |
 | `labels` | `apply labels` | pull request opened, synchronize, reopened, ready for review | fork pull requests; job-level same-repo guard | intentional | no |
 | `codeql` | `codeql gate` (aggregate over `analyze go (root)`, `analyze go (kube-scheduler)`, `analyze go (dra-driver)`, `analyze go (etcd-backend)`) | push and pull request to `main`/`dev`, weekly schedule | none | - | no; required context |
 | `dependency review` | `dependency review` | pull request | none | - | no; required context |
 | `e2e` | `kind extender smoke` | push to `main` with paths, pull request with paths and `labeled`, weekly schedule, dispatch | no workflow run when the path filter does not match; needs Docker and kind; runs `run.sh`, `capacity.sh`, `collector.sh`, and the synthetic `policy/v1` Eviction smoke `eviction.sh` | intentional | no |
-| `active-loop-e2e` | `kind active single-node closed loop` | push to `main` with paths, pull request with paths, weekly schedule, dispatch | no workflow run when the path filter does not match; needs Docker and kind; synthetic telemetry/device-release functional wiring only, not claim-grade OOM | intentional | no |
+| `active-loop-e2e` | `kind active single-node closed loop` | push to `main` with paths, pull request with paths, weekly schedule, dispatch | no workflow run when the path filter does not match; repeats the packaged chart e2e from the required `kind active-loop chart` job on matching paths and the weekly schedule; synthetic telemetry/device-release functional wiring only, not claim-grade OOM | intentional duplicate | no |
 | `dra-e2e` | `kind DRA conformance` / `kind DRA multi-node` / `kind DRA combined admission/controller` | push to `main` with paths, pull request with paths, weekly schedule, dispatch | no run when the path filter does not match; needs Docker and kind; the combined job runs `test/e2e/dra/combined.sh` with synthetic devices and uploads its transcript | intentional | no |
 | `main-guard` | `main guard` | push to `main` | no run on any other event | intentional | no |
 | `nightly` | `demo and evidence numbers` | schedule, dispatch | no run on pull requests | intentional | no |
@@ -69,19 +70,25 @@ workflow avoids `continue-on-error` for correctness checks.
 ## What the gate does not cover
 
 `ci gate` depends on `build and test`, `modules and provenance`,
-`repository guards`, and `dco sign-off` only. `historical checks`, `plugin`,
-`e2e`, `active-loop-e2e`, `dra-e2e`, `observability-live`, `release-dry-run`,
-`fuzz-nightly`, and Scorecard are separate or non-required checks and remain
-optional contexts; kind e2e is path-filtered, has a weekly schedule, and needs
-Docker and kind. `dependency review` and CodeQL run on every pull request with
-no path filter and are required. A green `ci gate` therefore means the active
-package verification, root and nested-module lint, active fuzz smoke,
-single-node runner tests, static observability and dashboard tests,
-observability asset and Prometheus rule unit tests, provenance locks, nested
-module unit checks, the lightweight repository guards including action pins and
-strict MkDocs, and the DCO check passed; it is not a cluster test or a security
-certification. The required contexts together still do not run a cluster
-workload or certify security.
+`repository guards`, `dco sign-off`, and `kind active-loop chart` only.
+`historical checks`, `plugin`, `e2e`, `active-loop-e2e`, `dra-e2e`,
+`observability-live`, `release-dry-run`, `fuzz-nightly`, and Scorecard are
+separate or non-required checks and remain optional contexts; the scheduled
+active-loop workflow is a path-filtered duplicate of the required packaged
+chart job. The required `kind active-loop chart` job runs on every CI event,
+needs Docker and kind, installs the packaged Helm `activeLoop` chart, and
+enforces the exact synthetic scenario set with zero failed and zero pending
+scenarios, minimum checks, commit/run metadata, and recorded image digests.
+`dependency review` and CodeQL run on every pull request with no path filter
+and are required. A green `ci gate` therefore means the active package
+verification, root and nested-module lint, active fuzz smoke, single-node
+runner tests, static observability and dashboard tests, observability asset and
+Prometheus rule unit tests, provenance locks, nested module unit checks, the
+lightweight repository guards including action pins and strict MkDocs, the DCO
+check, and the packaged active-loop kind functional wiring check passed. The
+active-loop result remains synthetic functional evidence, not claim-grade
+out-of-memory or GPU evidence, and neither `ci gate` nor the required contexts
+certify security.
 
 ## Skipped versus absent
 
@@ -213,6 +220,12 @@ make docs                    # strict MkDocs build
 make docs-check              # active docs check
 bash hack/verify-dco.sh      # sign-off on BASE..HEAD
 ```
+
+The required `kind active-loop chart` job needs Docker and kind, so it is not
+part of `make verify`. Run the same packaged chart check locally with
+`bash test/e2e/active-loop/run.sh`, or build the active-loop images through
+`bash hack/build-images.sh` and run with `SKIP_IMAGE_BUILD=1` and the built
+image references.
 
 The historical suite is local and non-required:
 
