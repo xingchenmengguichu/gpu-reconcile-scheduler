@@ -294,13 +294,16 @@ remain open; real GPU/cluster/upstream runs are owner-gated.
 
 **Hard question.** Does a green release mean production-deployable or HA?
 
-**Current answer and evidence.** No: v0.0.7 is a GitHub Release without
-registry push; chart image tags are unpinned/placeholder for local use;
-collector image is not in release path; no scheduled backup, SLO/error budget,
-HA Alertmanager/long-term storage, or upgrade/schema migration story.
+**Current answer and evidence.** No: v0.0.8 is a GitHub Release with five
+signed, attested images promoted to `ghcr.io` (published 2026-12-30, run
+`52720575620`); the chart still defaults to tag references, and no
+digest-pinned deployment in a target cluster is verified. There is still no
+scheduled backup, SLO/error budget, HA Alertmanager/long-term storage, or
+upgrade/schema migration story.
 
-**Residual risk / exit criteria.** Registry/deployment is G-07; operations gaps
-are explicit and require owner decisions; no production/HA claim.
+**Residual risk / exit criteria.** Digest-pinned deployment verification is
+G-07; operations gaps are explicit and require owner decisions; no
+production/HA claim.
 
 ### Documentation and governance
 

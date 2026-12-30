@@ -262,9 +262,10 @@ not put a token literal in the scheduler configuration file.
 
 - The shipped `telemetry collect` command writes one node's cards and can POST
   the snapshot with `-push-url`. The Helm chart ships a collector DaemonSet
-  template and `deploy/images/Dockerfile.collector`; the repository does not
-  publish a registry image. v0.0.7 GitHub Release assets are archived images,
-  not a registry push. See [telemetry collector](../operations/collector.md).
+  template and `deploy/images/Dockerfile.collector`; the collector is part of
+  the five-image release matrix, and v0.0.8 publishes it on `ghcr.io` with a
+  recorded digest. The chart still requires an explicit collector image
+  reference. See [telemetry collector](../operations/collector.md).
 - `nvidia-smi` does not expose allocator or sharing state, so the shipped
   collector writes `used_slices: 0` and no `declared_free_mib`. A deployment
   that admits by slice must use an allocator-aware snapshot that reports

@@ -150,8 +150,9 @@ certification:
 - **Image digests (done).** `hack/verify-image-pins.sh` prevents new unpinned
   references and reports zero known-unresolved occurrences. The chart already
   accepts digest-pinned image references, and activeLoop requires them; the
-  release emits `image-digests.tsv` for every matrix image. Registry
-  publication remains owner-gated and has not been performed.
+  release emits `image-digests.tsv` for every matrix image. The v0.0.8 release
+  published all five matrix images on `ghcr.io` and verified their registry
+  digests against `image-digests.tsv`; later releases remain owner-gated.
 - **Action and tool pins (done).** External workflow `uses:` references are
   pinned to verified full commit SHAs with tag comments and guarded by
   `hack/verify-action-pins.sh`; GoReleaser is pinned to `v2.20.7`, Helm to
@@ -180,7 +181,7 @@ certification:
 ## Owner decision checklist
 
 - [ ] Approve registry, repository/namespaces, visibility, and retention.
-- [ ] Approve the exact release version and whether a release is unpaused.
+- [ ] Approve the exact release version and scope.
 - [ ] Approve the release sequence (version bump on `dev` -> `dev` to `main`
       merge -> annotated tag on `main` -> release publish -> post-release
       `hack/verify-release-assets.sh`) and each owner-gated step.
@@ -220,7 +221,8 @@ chat.
 
 ## Acceptance and boundary
 
-This checklist prepares G-07 and the release publication path; no registry
-image is published yet. G-07 remains `blocked (owner)` and closes only after
-the owner approves and a registry image plus digest-pinned deployment are
-verified with recorded artifacts.
+This checklist prepares G-07 and the release publication path. The v0.0.8
+owner-gated run published the release assets and all five registry images with
+recorded digests, signatures, and attestations. G-07 remains `blocked (owner)`
+only for the unverified digest-pinned deployment in a target cluster; it closes
+after that deployment is verified with recorded artifacts.

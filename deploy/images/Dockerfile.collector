@@ -1,7 +1,8 @@
 # Collector image: the scheduler binary plus nvidia-smi. The Helm collector
 # DaemonSet drives the loop; this image only provides the two executables.
-# This repository does not publish the image (release is paused); build it
-# locally and set collector.image.repository/tag before enabling the chart.
+# The image is part of the five-image release matrix and published for each
+# release; set collector.image.repository and a tag or digest before enabling
+# the chart.
 FROM golang:1.27@sha256:69a66737734b5ce5a8fd0d5f4a6f2cfa052d4c5771d9617947b0603680551deb AS build
 WORKDIR /src
 COPY go.mod ./

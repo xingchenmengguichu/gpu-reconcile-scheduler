@@ -39,7 +39,7 @@ Other workflows and current boundaries:
 | `scorecard` | no pull-request trigger (branch-protection rule, weekly schedule, push to `main`, manual dispatch) | Optional; cannot be a PR required context without a trigger change |
 | `observability-live` | path-filtered; also push and manual dispatch | Optional; not in `ci gate`; historical G-67 closure recorded by synthetic single-runner run 50001436649 |
 | `release-dry-run` | pull requests touching release inputs; manual dispatch | Optional; verifies release preconditions and builds single-platform `linux/amd64` packaging with `contents: read` only; no signing, publish, or registry push |
-| `release` | not a pull-request workflow | Owner-gated and paused; splits `verify`/`build`/`sign`/`upload` permissions; `upload` runs only for a published `release` event with the `release` environment |
+| `release` | not a pull-request workflow | Owner-gated; splits `verify`/`build`/`sign`/`upload` permissions; `upload` runs only for a published `release` event with the `release` environment |
 
 Workflow actions are pinned to verified full commit SHAs with exact version
 comments (#202); `hack/verify-action-pins.sh` and its self-test run in the
