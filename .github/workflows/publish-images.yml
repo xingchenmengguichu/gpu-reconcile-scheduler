@@ -128,6 +128,22 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Load release helper scripts from workflow revision
+        env:
+          HELPER_REVISION: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          git fetch --depth=1 origin "$HELPER_REVISION"
+          git checkout FETCH_HEAD -- \
+            hack/install-crane.sh \
+            hack/promote-release-images.sh \
+            hack/render-active-loop-values.sh \
+            hack/sign-release-images.sh \
+            hack/stage-release-assets.sh \
+            hack/verify-image-digests.sh \
+            hack/verify-release-assets.sh \
+            hack/verify-release.sh
+
       - name: Verify release tag, commit, origin/main, and origin/dev
         run: bash hack/verify-release.sh --tag "$RELEASE_TAG" --skip-gates
 

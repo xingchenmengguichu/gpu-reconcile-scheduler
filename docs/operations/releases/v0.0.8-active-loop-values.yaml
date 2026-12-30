@@ -1,0 +1,30 @@
+# Digest-pinned image values for the four active-loop images of v0.0.8.
+# Generated from the verified release image-digests.tsv and the
+# publish-images registry-image-digests artifact. Merge with deployment values
+# that set activeLoop node, card, credentials, and webhook TLS.
+# dra-driver is a frozen compatibility image outside the active-loop claim;
+# its digest is recorded in the v0.0.8 release record and metadata artifact.
+registry: "ghcr.io"
+
+image:
+  repository: "xingchenmengguichu/gpu-reconcile-scheduler"
+  tag: ""
+  digest: "sha256:33a31cdd83c9de3f2264c3c2a759099901e1721b9b931bc6c988eb059d8a6869"
+
+leaseController:
+  image:
+    repository: "xingchenmengguichu/gpu-reconcile-scheduler"
+    tag: ""
+    digest: "sha256:69d7481984c867968f94a3a6ee5614700256c5d208277b90cd9e620bdf6000ec"
+
+leaseGateController:
+  image:
+    repository: "xingchenmengguichu/gpu-reconcile-scheduler"
+    tag: ""
+    digest: "sha256:19481f1f75f9c73ef3d8c9d48e864856f9048b1adfa1b6ba87f390129d3abe6a"
+
+collector:
+  image:
+    repository: "ghcr.io/xingchenmengguichu/gpu-reconcile-scheduler"
+    tag: ""
+    digest: "sha256:1aaf61ed6fc889fa6f51f9aee3cd6d3e901ce8bc4e1cafb1c5bc38f63ddd2bec"

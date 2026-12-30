@@ -69,10 +69,11 @@ All notable changes to this project are documented here. The format follows
 
 ## [0.0.8] - 2026-12-30
 
-> Release publication is owner-gated and pending. This section records the
-> changes prepared for 0.0.8; it does not claim a published tag, release
-> assets, registry digest, or verification result before the owner-gated
-> workflow runs and verifies them.
+> Published 2026-12-30 as a GitHub Release with signed assets and provenance,
+> and the five matrix images were promoted to
+> `ghcr.io/xingchenmengguichu/gpu-reconcile-scheduler` by the separate
+> owner-gated workflow. Verified digests and the remaining boundaries are in
+> [docs/operations/releases/v0.0.8.md](docs/operations/releases/v0.0.8.md).
 
 ### Added
 

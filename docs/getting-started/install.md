@@ -8,12 +8,12 @@ the active single-node closed loop defined in
 prerequisites and how to give each mode its telemetry source; the
 reservation-controller values and prerequisites are in the
 [runbook](../operations/runbook.md#chart-deployment-of-reservation-controller).
-No registry image is published; the latest published GitHub release has
-archived images, not a registry push. GitHub release packaging, signing,
-and publication are active owner-gated engineering work; registry publishing is
-a separate owner-gated workflow, and supply-chain certification remains outside
-scope. The chart accepts digest-pinned image references; no registry digest or
-release asset is claimed before the owner-gated workflow runs and verifies it.
+The v0.0.8 release is published with signed GitHub Release archives and images
+promoted to `ghcr.io/xingchenmengguichu/gpu-reconcile-scheduler` by the separate
+owner-gated workflow. Registry publishing remains owner-gated per release, and
+supply-chain certification remains outside scope. The chart accepts
+digest-pinned image references; use the verified digests recorded in the
+[v0.0.8 release record](../operations/releases/v0.0.8.md).
 
 ## Prerequisites
 
@@ -296,8 +296,10 @@ then `kubectl apply -k deploy/kustomize/overlay/dev-admission-hardened`. It
 removes the shared token env, passes `-auth-config`, mounts TLS, and switches
 probes/annotations to HTTPS.
 
-The base uses image tag `0.0.8`; no registry image is published, so point your
-overlay or `kubectl set image` at a registry the cluster can pull. Kustomize does not
+The base uses image tag `0.0.8` and the release image is published at
+`ghcr.io/xingchenmengguichu/gpu-reconcile-scheduler`; confirm the digest-pinned
+reference in the [release record](../operations/releases/v0.0.8.md) before use,
+and point your overlay or `kubectl set image` at a registry the cluster can pull. Kustomize does not
 annotate the PVC to survive deletion, so back up the journal and audit file
 before removing it. See `deploy/kustomize/admission/README.md` in the
 repository for details and `bash hack/verify-kustomize.sh` for the local render
@@ -335,13 +337,18 @@ admission mode, call `/admit`, `/reserve`, `/complete`, `/abort`, `/activate`,
 
 ## Pitfalls
 
-- **No published image.** A stock `helm install` points at a registry that
-  does not serve the chart's default tags. Override the image.
+- **Image references must match your registry.** The v0.0.8 images are
+  published at `ghcr.io/xingchenmengguichu/gpu-reconcile-scheduler`; activeLoop
+  requires the digest-pinned values from the
+  [release record](../operations/releases/v0.0.8.md). Override the image
+  references for a mirror or another registry.
 - **A green `/readyz` is not a working GPU path.** With no telemetry source,
   the extender is ready but every GPU filter request returns `no_cards` or an
   error. Mount a source or enable the collector.
-- **The collector image is not published either.** Build it, push it, and set
-  `collector.image`; the chart requires an admin Secret.
+- **The collector image uses its component tag.** Set
+  `collector.image.repository=ghcr.io/xingchenmengguichu/gpu-reconcile-scheduler`
+  and `collector.image.tag=collector-0.0.8` or a verified digest; the chart
+  still requires an admin Secret.
 - **The extender is node-level.** It does not enforce a card; see
   [device enforcement](../architecture/device-enforcement.md).
 - **File admission mode is single-writer, not HA.** A chart-created journal
