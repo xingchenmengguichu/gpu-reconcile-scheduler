@@ -4,7 +4,7 @@
 {{- $collectorTag := trim (toString (.Values.collector.image.tag | default "")) }}
 {{- $collectorDigest := trim (toString (.Values.collector.image.digest | default "")) }}
 {{- if not $collectorRepository }}
-{{- fail "collector.enabled requires an explicit collector.image.repository; this chart does not publish a collector image (build deploy/images/Dockerfile.collector and set collector.image.repository and collector.image.tag)" }}
+{{- fail "collector.enabled requires an explicit collector.image.repository; this chart has no default collector image (use a published release image with a tag or digest, or build deploy/images/Dockerfile.collector)" }}
 {{- end }}
 {{- if and (eq $collectorTag "") (eq $collectorDigest "") (not (contains "@" $collectorRepository)) }}
 {{- fail "collector.enabled requires an explicit collector.image.tag or collector.image.digest" }}

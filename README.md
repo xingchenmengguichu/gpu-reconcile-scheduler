@@ -325,7 +325,7 @@ records, not current requirements; see [Project scope](docs/scope.md).
 | CLI and MCP server | beta | one binary, read-only MCP tools, capacity audit, plus `recover` and the single-writer `serve` admission API |
 | Observability stack | beta | Prometheus, Alertmanager, Grafana, file telemetry, runbook |
 | Operator console | beta | admin listener off by default; optional named roles and file config; no multi-replica consistency or full RBAC |
-| Telemetry collector | beta | nvidia-smi CSV and Prometheus/DCGM pull; local/CI evidence only; image not published |
+| Telemetry collector | beta | nvidia-smi CSV and Prometheus/DCGM pull; local/CI evidence only; v0.0.8 image published on ghcr.io |
 | kube-scheduler adapter | alpha | tagged adapter and local tests; no real-cluster run |
 | Real GPU cluster | not yet | single-card anchor only; no production claim |
 

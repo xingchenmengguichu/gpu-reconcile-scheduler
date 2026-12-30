@@ -12,11 +12,13 @@ declared view, and the Helm DaemonSet template.
   collector an ingest-only credential that cannot read audit or change config.
   The directory is where the admin endpoint writes each node's file.
 - The collector image contains both `nvidia-smi` and
-  `gpu-reconcile-scheduler`. The repository ships
-  `deploy/images/Dockerfile.collector`; it does **not** publish a registry image.
-  v0.0.7 is a published release with archived images, not a registry push.
-  Build and push the image to a registry you control, then set
-  `collector.image.repository` and `collector.image.tag`.
+  `gpu-reconcile-scheduler`. The repository builds it from
+  `deploy/images/Dockerfile.collector` and publishes it as part of the
+  five-image release matrix. v0.0.8 is available at
+  `ghcr.io/xingchenmengguichu/gpu-reconcile-scheduler:collector-0.0.8`; the
+  verified digest is in the [v0.0.8 release record](releases/v0.0.8.md). Set
+  `collector.image.repository` and either `collector.image.tag` or
+  `collector.image.digest` to the image you deploy.
 - The admin token is in a Secret. The chart reads `collector.existingSecret`
   and `collector.tokenKey`; an empty `collector.existingSecret` falls back to
   `admin.existingSecret`. When `admin.ingestTokenKey` is set and the shared
@@ -129,8 +131,8 @@ admin:
 collector:
   enabled: true
   image:
-    repository: registry.example/gpu-reconcile-collector
-    tag: v0.0.6
+    repository: ghcr.io/xingchenmengguichu/gpu-reconcile-scheduler
+    tag: collector-0.0.8
   existingSecret: gpu-reconcile-admin
   interval: 5s
   declaredFile: /etc/gpu-reconcile/declared.json
@@ -157,8 +159,9 @@ The DaemonSet runs a shell loop: `nvidia-smi` writes a CSV, the binary
 converts, optionally merges the declared view, and pushes it, then
 `sleep interval`. The chart fails to render if `collector.enabled` is true
 without `admin.enabled`, an admin Secret, and an explicit
-`collector.image.repository` plus `collector.image.tag`; the collector image
-is not published (G-07 owner-gated).
+`collector.image.repository` plus `collector.image.tag` or
+`collector.image.digest`. The v0.0.8 collector image is published on
+`ghcr.io`; the chart does not inject a default image.
 
 When `admin.enabled` is true and neither `telemetry.snapshotPath` nor
 `telemetry.snapshotDir` is set, the chart mounts an `emptyDir` at
@@ -225,10 +228,12 @@ snapshot values failed validation.
 
 ## Boundary
 
-- The chart and Dockerfile are shipped; the image is not. A stock
-  `collector.enabled=true` requires an explicit `collector.image.repository`
-  and `collector.image.tag` pointing at a registry you control; the chart
-  fails fast when either is empty.
+- The chart, Dockerfile, and five-image release matrix are shipped; v0.0.8
+  publishes the collector image on `ghcr.io`. A stock
+  `collector.enabled=true` still requires an explicit
+  `collector.image.repository` and either `collector.image.tag` or
+  `collector.image.digest`; the chart fails fast when the repository or both
+  tag and digest are empty.
 - The kind e2e builds the collector image and runs `telemetry collect` against
   a fixture CSV, then asserts the free snapshot admits and the full snapshot
   rejects with `measured_shortfall` (`test/e2e/kind/collector.sh`). It does

@@ -25,7 +25,7 @@ There is no throughput or latency number in this page. The claim is the push-and
 ## Boundary
 
 - The fixture CSV stands in for `nvidia-smi`; the DaemonSet's collect loop and a real GPU are not exercised. The parser itself is covered by `pkg/telemetry` tests.
-- The collector image is not published. The CI run builds it from the Dockerfile; the local fallback uses the extender image's identical CLI binary when the CUDA base is unavailable.
+- The kind e2e builds the collector image from the Dockerfile; v0.0.8 publishes the image on `ghcr.io` separately. The local fallback uses the extender image's identical CLI binary when the CUDA base is unavailable.
 - The test runs on kind with synthetic devices and a single node. It does not prove multi-node delivery, DCGM/NVML behavior, or collector restart behavior.
 - The admin endpoint is plain HTTP in this fixture; production TLS and caller identity are separate concerns.
 

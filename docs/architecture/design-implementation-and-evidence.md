@@ -254,7 +254,7 @@ Also closed locally: DRA core/mapping/driver prepare-unprepare and claim preallo
 
 **Still open (status from the [gap register](../operations/gap-register.md)):**
 
-- **Owner-gated:** real-cluster read-only validation (G-04), real GPU/MIG and DRA pool-collision validation (G-05), same-workload upstream comparison (G-06), registry/digest release path (G-07), live production telemetry (G-16), real kube-scheduler runtime conformance and device enforcement (G-30) — all `blocked (owner)`.
+- **Owner-gated:** real-cluster read-only validation (G-04), real GPU/MIG and DRA pool-collision validation (G-05), same-workload upstream comparison (G-06), digest-pinned deployment verification (G-07), live production telemetry (G-16), real kube-scheduler runtime conformance and device enforcement (G-30) — all `blocked (owner)`.
 - **In progress:** multi-replica etcd HA/TLS/ACL validation (G-26) and the full deployed end-to-end path (G-106) — both `in-progress`; G-106 remains in progress pending framework conformance, deployed controller validation, and owner-gated real-environment evidence.
 - **Open:** local deployability/admission residual, including no standalone kube-scheduler binary and limited real Eviction conformance (G-100); evidence upkeep/raw-log storage (G-101); durable multi-replica runtime configuration (G-105) — all `open`.
 - **Not claimed:** real etcd two-replica/TLS/ACL/shared audit/backup, external SMTP delivery, deployed controller failover, real kubelet/DRA/CDI hardware, security certification, or machine-checked proof.

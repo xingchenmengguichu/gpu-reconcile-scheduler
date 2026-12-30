@@ -2,7 +2,7 @@
 
 `VERSION` is the single source of truth for the release version. Every tag, image, chart, and citation derives from it.
 
-> Releases and registry publication are owner-gated active engineering work. Any tag, GitHub Release, or image push requires explicit owner approval for that release. GitHub Release packaging, signing, and asset attachment are separate from registry publication. No registry image is published yet. See [registry-readiness.md](docs/operations/registry-readiness.md).
+> Releases and registry publication are owner-gated active engineering work. Any tag, GitHub Release, or image push requires explicit owner approval for that release. GitHub Release packaging, signing, and asset attachment are separate from registry publication. The v0.0.8 release and its five images were published with owner approval; later releases require the same approval gate. See [registry-readiness.md](docs/operations/registry-readiness.md).
 
 ## Release sequence (dev -> main -> tag)
 
@@ -66,7 +66,7 @@ One version string appears in several places. They move together in the same rel
 | Kustomize base image tag | `0.0.8` |
 | Kustomize admission image tag | `0.0.8` |
 
-Compare the values before tagging. `bash hack/verify-chart-version.sh` checks `VERSION`, the chart, `values.yaml`, `CITATION.cff`, and the Kustomize base. A mismatch blocks the release. The chart already accepts digest-pinned image references (`image.digest` and the component `image.digest` fields); `activeLoop` requires every component image to be digest-pinned. The chart defaults remain tag-based until the owner approves registry publication. A deployment must set the image fields for a registry it can pull.
+Compare the values before tagging. `bash hack/verify-chart-version.sh` checks `VERSION`, the chart, `values.yaml`, `CITATION.cff`, and the Kustomize base. A mismatch blocks the release. The chart already accepts digest-pinned image references (`image.digest` and the component `image.digest` fields); `activeLoop` requires every component image to be digest-pinned. The chart defaults remain tag-based; the verified v0.0.8 digests for the four active-loop images are recorded in [the v0.0.8 active-loop values](docs/operations/releases/v0.0.8-active-loop-values.yaml). A deployment must set the image fields for a registry it can pull.
 
 ## Release checklist
 
@@ -104,7 +104,7 @@ bash test/release/run.sh
    ```
 
    Record the verification output. This checks release assets, provenance, and signatures, not a registry deployment.
-8. If the owner approves registry publication, dispatch `publish-images` with the tag and `confirm_publish=dry-run` first. The dry-run verifies tag/commit/`origin/main`/`origin/dev`, downloads and verifies the signed release assets, prints the planned pushes, and generates digest-pinned activeLoop values plus metadata without logging in or pushing. After reviewing it, dispatch with `confirm_publish=publish` and complete the `release` environment approval. The publish job builds nothing: it promotes the exact signed multi-platform OCI archives with pinned crane so registry digests match `image-digests.tsv`, verifies every pushed digest, then signs each digest and attaches SPDX SBOM and SLSA provenance attestations with keyless cosign and verifies them. It uploads the digest matrix, published digests, activeLoop values, and metadata. No image has been published by this repository yet.
+8. If the owner approves registry publication, dispatch `publish-images` with the tag and `confirm_publish=dry-run` first. The dry-run verifies tag/commit/`origin/main`/`origin/dev`, downloads and verifies the signed release assets, prints the planned pushes, and generates digest-pinned activeLoop values plus metadata without logging in or pushing. After reviewing it, dispatch with `confirm_publish=publish` and complete the `release` environment approval. The publish job builds nothing: it promotes the exact signed multi-platform OCI archives with pinned crane so registry digests match `image-digests.tsv`, verifies every pushed digest, then signs each digest and attaches SPDX SBOM and SLSA provenance attestations with keyless cosign and verifies them. It uploads the digest matrix, published digests, activeLoop values, and metadata. The v0.0.8 run `52720575620` promoted and verified all five matrix images; later releases require the same explicit approval.
 9. Publish release notes with the demo output, artifact digests, provenance and signature verification results, upgrade notes, and rollback steps.
 10. Announce the release in the channels listed in [SUPPORT.md](SUPPORT.md).
 
@@ -126,7 +126,7 @@ Do not release from a dirty tree. Do not move or force-push a release tag. If a 
 
 G-97 is addressed as of 2026-12-17; no broader secure-supply-chain certification is claimed:
 
-- **Image digests.** All scanned external images are multi-platform manifest-list digest pinned from actual registry/build logs (runs 50004734143 and 50042273860). The chart already accepts digest-pinned references, and `activeLoop` requires digest-pinned component images. The build emits `dist/image-digests.tsv` with `repository@sha256:...` references for every matrix component; registry publication remains owner-gated through `publish-images`, and no image is published yet.
+- **Image digests.** All scanned external images are multi-platform manifest-list digest pinned from actual registry/build logs (runs 50004734143 and 50042273860). The chart already accepts digest-pinned references, and `activeLoop` requires digest-pinned component images. The build emits `dist/image-digests.tsv` with `repository@sha256:...` references for every matrix component. The v0.0.8 images were published on `ghcr.io` by the owner-gated `publish-images` workflow and verified against `image-digests.tsv`; later releases remain owner-gated through the same workflow.
 - **Provenance and signatures.** Release archives, binaries, SBOMs, and checksums carry keyless cosign signatures and SLSA provenance bundles verified by `hack/verify-release-assets.sh --verify-signatures`. Registry publication adds keyless image signatures plus SPDX SBOM and SLSA provenance attestations for every pushed digest, verified against the publish workflow identity.
 - **Action pins.** All external workflow `uses:` references are pinned to verified full commit SHAs and guarded by `hack/verify-action-pins.sh`.
 - **Nested advisories.** Both nested modules pin `golang.org/x/net` v0.64.0; the kube-scheduler module also pins otel v1.47.0 and cel-go v0.30.0. On 2026-12-17, govulncheck v1.11.0 (DB 2026-12-16) under Go 1.27.5 reported no vulnerabilities for root, kube-scheduler (untagged/tagged), and DRA modules; nested scans are enabled without suppression.
