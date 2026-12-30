@@ -16,7 +16,7 @@
 Release from main commit `f6a6d57` with annotated tag `v0.0.8` (release workflow
 run `52701988779`) and its five matrix images were promoted to
 `ghcr.io/xingchenmengguichu/gpu-reconcile-scheduler` by the separate owner-gated
-`publish-images` run `52712209646`. The verified archive/registry digests are in
+`publish-images` run `52720575620`. The verified archive/registry digests are in
 the [v0.0.8 release record](releases/v0.0.8.md). A digest-pinned deployment
 verification in a target cluster remains owner-gated; publication alone does not
 close that step.
