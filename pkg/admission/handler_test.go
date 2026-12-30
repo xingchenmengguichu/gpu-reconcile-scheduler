@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/api/protocol"
@@ -62,6 +64,41 @@ func doJSON(t *testing.T, handler http.Handler, method, path string, body any, t
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	return rec
+}
+
+func TestBindRejectsMissingIdentityBeforeStoreMutation(t *testing.T) {
+	handler, _ := newTestHandler(t, "")
+	mux := handler.Mux()
+	rec := doJSON(t, mux, http.MethodPost, "/reserve", AdmitRequest{
+		Pod: protocol.Pod{ID: "pod-bind-identity", Slices: 1, MemoryMiB: 1024}, Card: testCard(),
+	}, "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("reserve code = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	var reserved LeaseResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &reserved); err != nil {
+		t.Fatal(err)
+	}
+	before, err := handler.store.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec = doJSON(t, mux, http.MethodPost, "/bind", BindRequest{
+		LeaseID: reserved.Lease.ID, RequestID: "bind-missing-identity",
+	}, "")
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("bind without identity code = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "claim_id") || !strings.Contains(rec.Body.String(), "claim_uid") || !strings.Contains(rec.Body.String(), "pod_uid") {
+		t.Fatalf("bind without identity body = %s", rec.Body.String())
+	}
+	after, err := handler.store.Snapshot()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if after.Revision != before.Revision || !reflect.DeepEqual(after.Leases, before.Leases) {
+		t.Fatalf("rejected bind mutated store: revision %d -> %d", before.Revision, after.Revision)
+	}
 }
 
 func TestAdmissionLifecycleAndStatus(t *testing.T) {

@@ -93,6 +93,30 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 {{- end -}}
 
+{{- define "gpu-reconcile-scheduler.activeLoop.requireWholeSecondDuration" -}}
+{{- $value := trim (toString (.value | default "")) -}}
+{{- include "gpu-reconcile-scheduler.activeLoop.requirePositiveDuration" (dict "name" .name "value" $value) -}}
+{{- if not (regexMatch "^([0-9]+(h|m|s))+$" $value) -}}
+{{- fail (printf "%s must be a positive whole number of seconds" .name) -}}
+{{- end -}}
+{{- $total := 0 -}}
+{{- range $part := regexFindAll "[0-9]+[hms]" $value -1 -}}
+{{- $unit := last (regexFindAll "[hms]" $part -1) -}}
+{{- $number := int (trimSuffix $unit $part) -}}
+{{- if eq $unit "h" -}}
+{{- $total = add $total (mul $number 3600) -}}
+{{- else if eq $unit "m" -}}
+{{- $total = add $total (mul $number 60) -}}
+{{- else -}}
+{{- $total = add $total $number -}}
+{{- end -}}
+{{- end -}}
+{{- if lt $total 1 -}}
+{{- fail (printf "%s must be at least one second" .name) -}}
+{{- end -}}
+{{- printf "%d" $total -}}
+{{- end -}}
+
 {{- define "gpu-reconcile-scheduler.activeLoop.webhookExemptNamespaces" -}}
 {{- $namespaces := .exemptNamespaces | default list -}}
 {{- if not (kindIs "slice" $namespaces) -}}
@@ -114,6 +138,112 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- join "," $cleaned -}}
 {{- end -}}
 
+{{- define "gpu-reconcile-scheduler.activeLoop.webhookNamespaceSelectorValues" -}}
+{{- $watchedNamespace := trim (toString (.watchedNamespace | default "")) -}}
+{{- $values := list $watchedNamespace -}}
+{{- $exemptNamespacesCSV := trim (toString (.exemptNamespacesCSV | default "")) -}}
+{{- if ne $exemptNamespacesCSV "" -}}
+{{- range $namespace := splitList "," $exemptNamespacesCSV -}}
+{{- $values = append $values $namespace -}}
+{{- end -}}
+{{- end -}}
+{{- join "," (sortAlpha (uniq $values)) -}}
+{{- end -}}
+
+{{- define "gpu-reconcile-scheduler.activeLoop.validateWebhookNamespaceSelector" -}}
+{{- $watchedNamespace := trim (toString (.watchedNamespace | default "")) -}}
+{{- $selector := .namespaceSelector | default dict -}}
+{{- if not (kindIs "map" $selector) -}}
+{{- fail "activeLoop.leaseGateController.webhook.namespaceSelector must be a label selector map" -}}
+{{- end -}}
+{{- $exemptNamespacesCSV := trim (toString (.exemptNamespacesCSV | default "")) -}}
+{{- $exemptNamespaces := list -}}
+{{- if ne $exemptNamespacesCSV "" -}}
+{{- $exemptNamespaces = splitList "," $exemptNamespacesCSV -}}
+{{- end -}}
+{{- if $selector -}}
+{{- $selectorKeys := keys $selector | sortAlpha -}}
+{{- if eq (join "," $selectorKeys) "matchLabels" -}}
+{{- if gt (len $exemptNamespaces) 0 -}}
+{{- fail "activeLoop.leaseGateController.webhook.namespaceSelector.matchLabels cannot be combined with non-empty exemptNamespaces; use matchExpressions selecting the watched namespace and every exempt namespace" -}}
+{{- end -}}
+{{- $selectorLabels := index $selector "matchLabels" -}}
+{{- if not (kindIs "map" $selectorLabels) -}}
+{{- fail "activeLoop.leaseGateController.webhook.namespaceSelector.matchLabels must be a label map" -}}
+{{- end -}}
+{{- $labelKeys := keys $selectorLabels | sortAlpha -}}
+{{- if ne (join "," $labelKeys) "kubernetes.io/metadata.name" -}}
+{{- fail "activeLoop.leaseGateController.webhook.namespaceSelector.matchLabels must contain only kubernetes.io/metadata.name" -}}
+{{- end -}}
+{{- $selectedNamespace := trim (toString (index $selectorLabels "kubernetes.io/metadata.name")) -}}
+{{- if ne $selectedNamespace $watchedNamespace -}}
+{{- fail (printf "activeLoop.leaseGateController.webhook.namespaceSelector must select the watched namespace %q, not %q" $watchedNamespace $selectedNamespace) -}}
+{{- end -}}
+{{- else if eq (join "," $selectorKeys) "matchExpressions" -}}
+{{- $expressions := index $selector "matchExpressions" -}}
+{{- if not (kindIs "slice" $expressions) -}}
+{{- fail "activeLoop.leaseGateController.webhook.namespaceSelector.matchExpressions must be a list" -}}
+{{- end -}}
+{{- if ne (len $expressions) 1 -}}
+{{- fail "activeLoop.leaseGateController.webhook.namespaceSelector.matchExpressions must contain exactly one expression" -}}
+{{- end -}}
+{{- $expression := index $expressions 0 -}}
+{{- if not (kindIs "map" $expression) -}}
+{{- fail "activeLoop.leaseGateController.webhook.namespaceSelector.matchExpressions entries must be maps" -}}
+{{- end -}}
+{{- $expressionKeys := keys $expression | sortAlpha -}}
+{{- if ne (join "," $expressionKeys) "key,operator,values" -}}
+{{- fail "activeLoop.leaseGateController.webhook.namespaceSelector.matchExpressions must contain only key, operator, and values" -}}
+{{- end -}}
+{{- $expressionKey := trim (toString (index $expression "key")) -}}
+{{- if ne $expressionKey "kubernetes.io/metadata.name" -}}
+{{- fail "activeLoop.leaseGateController.webhook.namespaceSelector.matchExpressions must use key kubernetes.io/metadata.name" -}}
+{{- end -}}
+{{- $expressionOperator := trim (toString (index $expression "operator")) -}}
+{{- if ne $expressionOperator "In" -}}
+{{- fail "activeLoop.leaseGateController.webhook.namespaceSelector.matchExpressions must use operator In" -}}
+{{- end -}}
+{{- $rawValues := index $expression "values" -}}
+{{- if not (kindIs "slice" $rawValues) -}}
+{{- fail "activeLoop.leaseGateController.webhook.namespaceSelector.matchExpressions values must be a list" -}}
+{{- end -}}
+{{- if eq (len $rawValues) 0 -}}
+{{- fail "activeLoop.leaseGateController.webhook.namespaceSelector.matchExpressions values must not be empty" -}}
+{{- end -}}
+{{- $values := list -}}
+{{- range $item := $rawValues -}}
+{{- $namespace := trim (toString $item) -}}
+{{- if or (eq $namespace "") (contains "," $namespace) -}}
+{{- fail "activeLoop.leaseGateController.webhook.namespaceSelector.matchExpressions values must be non-empty namespace names without commas" -}}
+{{- end -}}
+{{- if or (gt (len $namespace) 63) (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $namespace)) -}}
+{{- fail (printf "activeLoop.leaseGateController.webhook.namespaceSelector.matchExpressions value %q must be a valid Kubernetes namespace name" $namespace) -}}
+{{- end -}}
+{{- if has $namespace $values -}}
+{{- fail (printf "activeLoop.leaseGateController.webhook.namespaceSelector.matchExpressions must not repeat namespace %q" $namespace) -}}
+{{- end -}}
+{{- $values = append $values $namespace -}}
+{{- end -}}
+{{- if not (has $watchedNamespace $values) -}}
+{{- fail (printf "activeLoop.leaseGateController.webhook.namespaceSelector.matchExpressions must include the watched namespace %q" $watchedNamespace) -}}
+{{- end -}}
+{{- range $exemptNamespace := $exemptNamespaces -}}
+{{- if not (has $exemptNamespace $values) -}}
+{{- fail (printf "activeLoop.leaseGateController.webhook.namespaceSelector.matchExpressions must include exempt namespace %q" $exemptNamespace) -}}
+{{- end -}}
+{{- end -}}
+{{- $allowedNamespaces := append $exemptNamespaces $watchedNamespace -}}
+{{- range $namespace := $values -}}
+{{- if not (has $namespace $allowedNamespaces) -}}
+{{- fail (printf "activeLoop.leaseGateController.webhook.namespaceSelector.matchExpressions must not select unlisted namespace %q" $namespace) -}}
+{{- end -}}
+{{- end -}}
+{{- else -}}
+{{- fail "activeLoop.leaseGateController.webhook.namespaceSelector must contain only matchLabels selecting the watched namespace or matchExpressions selecting kubernetes.io/metadata.name with operator In" -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
+
 {{- define "gpu-reconcile-scheduler.activeLoop.webhookExemptionLabel" -}}
 {{- $raw := trim (toString (.value | default "")) -}}
 {{- if ne $raw "" -}}
@@ -129,3 +259,51 @@ app.kubernetes.io/instance: {{ .Release.Name }}
 {{- printf "%s=%s" $key $value -}}
 {{- end -}}
 {{- end -}}
+
+{{- define "gpu-reconcile-scheduler.activeLoop.collectorScript" -}}
+#!/bin/sh
+# Writes the shared atomic telemetry snapshot read by admission, extender,
+# and observer. Failures are logged and retried on the next interval.
+set -u
+while true; do
+{{- if eq .source "dcgm" }}
+  if ! gpu-reconcile-scheduler telemetry collect \
+    -dcgm-url "{{ .dcgmURL }}" \
+    -node "$NODE_NAME" \
+    -form "{{ .form }}" \
+    -slice-count {{ .sliceCount }} \
+    -dcgm-token-env {{ .dcgmTokenEnv }} \
+    {{- if .dcgmCA }}
+    -dcgm-ca "{{ .dcgmCA }}" \
+    {{- end }}
+    -dcgm-timeout {{ .dcgmTimeout }} \
+    {{- if .declaredFile }}
+    -declared-file "{{ .declaredFile }}" \
+    {{- end }}
+    -declared-source "{{ .declaredSource }}" \
+    -output "{{ .snapshotPath }}"; then
+    echo "dcgm telemetry collect failed; retrying on the next interval" >&2
+  fi
+{{- else }}
+  if nvidia-smi --query-gpu=index,memory.total,memory.used,memory.free,uuid,pci.bus_id \
+    --format=csv,noheader,nounits > /tmp/gpu.csv 2>/tmp/nvidia-smi.err; then
+    if ! gpu-reconcile-scheduler telemetry collect \
+      -input /tmp/gpu.csv \
+      -output "{{ .snapshotPath }}" \
+      -node "$NODE_NAME" \
+      -form "{{ .form }}" \
+      -slice-count {{ .sliceCount }} \
+      {{- if .declaredFile }}
+      -declared-file "{{ .declaredFile }}" \
+      {{- end }}
+      -declared-source "{{ .declaredSource }}"; then
+      echo "telemetry collect failed; retrying on the next interval" >&2
+    fi
+  else
+    cat /tmp/nvidia-smi.err >&2 || true
+    echo "nvidia-smi failed; retrying on the next interval" >&2
+  fi
+{{- end }}
+  sleep {{ .intervalSeconds }}
+done
+{{ end -}}

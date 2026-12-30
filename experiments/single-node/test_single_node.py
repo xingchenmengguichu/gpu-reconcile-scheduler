@@ -1397,7 +1397,47 @@ class ClosedLoopFlagParityTests(unittest.TestCase):
         },
         "collector": {
             "source": "internal/cli/telemetry.go",
-            "chart": "deploy/helm/gpu-reconcile-scheduler/templates/active-loop-collector.yaml",
+            "chart": "deploy/helm/gpu-reconcile-scheduler/templates/_helpers.tpl",
+        },
+    }
+    REQUIRED_FLAGS = {
+        "admission": {
+            "require-terminal-evidence",
+            "evidence-max-age",
+            "max-live-leases-per-card",
+            "declared-max-age-millis",
+            "margin-mib",
+            "max-age",
+        },
+        "extender": {
+            "require-lease",
+            "declared-max-age-millis",
+            "margin-mib",
+            "max-age",
+        },
+        "lease_gate_controller": {
+            "webhook-enforce-scheduler",
+            "webhook-scheduler-name",
+            "webhook-listen",
+            "webhook-cert",
+            "webhook-key",
+        },
+        "observer": {
+            "require-terminal-evidence",
+            "device-release-snapshot",
+            "device-release-source",
+            "device-release-max-age",
+            "evidence-max-age",
+            "role",
+        },
+        "collector": {
+            "input",
+            "output",
+            "node",
+            "form",
+            "slice-count",
+            "declared-file",
+            "declared-source",
         },
     }
 
@@ -1468,6 +1508,11 @@ class ClosedLoopFlagParityTests(unittest.TestCase):
 
     def test_closed_loop_manifest_flags_match_binary_and_chart(self) -> None:
         manifests = self.closed_loop_manifests()
+        self.assertEqual(
+            set(self.REQUIRED_FLAGS),
+            set(self.COMPONENTS),
+            "every closed-loop component needs a required strict flag set",
+        )
         for component, configuration in self.COMPONENTS.items():
             with self.subTest(component=component):
                 emitted = self.manifest_flags(manifests[component])
@@ -1493,6 +1538,28 @@ class ClosedLoopFlagParityTests(unittest.TestCase):
                     [],
                     f"{component} chart flags are not accepted by "
                     f"{configuration['source']}",
+                )
+                required = self.REQUIRED_FLAGS[component]
+                missing_emitted = sorted(required - emitted)
+                self.assertEqual(
+                    missing_emitted,
+                    [],
+                    f"{component} manifest is missing required strict flags: "
+                    f"{', '.join(missing_emitted)}",
+                )
+                missing_chart = sorted(required - chart_flags)
+                self.assertEqual(
+                    missing_chart,
+                    [],
+                    f"{component} chart is missing required strict flags: "
+                    f"{', '.join(missing_chart)}",
+                )
+                missing_binary = sorted(required - binary_flags)
+                self.assertEqual(
+                    missing_binary,
+                    [],
+                    f"{component} binary does not accept required strict flags: "
+                    f"{', '.join(missing_binary)}",
                 )
 
 

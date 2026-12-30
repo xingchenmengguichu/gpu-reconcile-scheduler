@@ -9,6 +9,7 @@ All notable changes to this project are documented here. The format follows
 ### Fixed
 
 - Active-loop hardening: strict Pod-gone semantics keep a terminating Pod occupied until a terminal phase or API-confirmed absence/replacement; terminal evidence replay uses the same v2 normalization as the initial transition; gate-controller terminal replay recovers long or compacted lease lineages without duplicate live leases; activeLoop renders reject non-`/mutate` webhook paths and unwatched namespace selectors, roll collector Pods when collector config changes, and wire gate-controller metrics/readiness; active evidence guards reject mislabelled `claim_grade` results and pin native harness flag parity and v0.0.8 release digests.
+- Active-loop follow-up hardening: required CI runs the Helm chart render fixtures, activeLoop derives collector rollout checksums from the rendered script, rejects conflicting declared sources on a shared snapshot, validates namespace exemption selectors, and renders whole-second collector sleeps; observer readiness and activeLoop PrometheusRule, ServiceMonitor, dashboard, and runbook coverage are wired; native claim-grade guards require clean trees, complete approval, and a separate reviewer handoff, while harness parity pins required strict flags; the frozen operator console reports strict-extension capabilities and displays persistence, version, flow source freshness, and safer errors and headers; admission rejects bind requests without identity fields as 400.
 
 ## [0.0.8] - 2026-12-30
 

@@ -325,13 +325,13 @@ func (h *Handler) adminMux(credentials func() []adminCredential) *http.ServeMux 
 	mux.HandleFunc("/admin/telemetry", h.adminRoleAuth(credentials, adminAlwaysPermission(adminPermissionIngestTelemetry), h.adminTelemetry))
 	mux.HandleFunc("/ui", h.ui)
 	mux.HandleFunc("/ui/", h.ui)
-	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	mux.HandleFunc("/healthz", h.adminHealthz)
 	return mux
 }
 
 func (h *Handler) adminRoleAuth(credentials func() []adminCredential, permission func(method string) adminPermission, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		setAdminSecurityHeaders(w)
+		setAdminSecurityHeaders(w, r)
 		current := credentials()
 		got := r.Header.Get("Authorization")
 		matched := 0

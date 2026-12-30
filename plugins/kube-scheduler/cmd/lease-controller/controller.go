@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"sync/atomic"
 	"time"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/lease"
@@ -201,14 +202,61 @@ func count(registry *metrics.Registry, name string, labels metrics.Labels) {
 	}
 }
 
-func serveMetrics(addr string, registry *metrics.Registry) (func(), error) {
+// readinessTracker reports whether startup work such as the Pod informer cache
+// sync has completed and mirrors that state in lease_controller_ready.
+type readinessTracker struct {
+	ready    atomic.Bool
+	registry *metrics.Registry
+}
+
+func newReadinessTracker(registry *metrics.Registry) *readinessTracker {
+	tracker := &readinessTracker{registry: registry}
+	tracker.set(false)
+	return tracker
+}
+
+func (t *readinessTracker) set(value bool) {
+	if t == nil {
+		return
+	}
+	t.ready.Store(value)
+	if t.registry != nil {
+		gauge := 0.0
+		if value {
+			gauge = 1
+		}
+		metrics.SetLeaseControllerReady(t.registry, gauge)
+	}
+}
+
+func (t *readinessTracker) isReady() bool {
+	if t == nil {
+		return false
+	}
+	return t.ready.Load()
+}
+
+func newMetricsMux(registry *metrics.Registry, ready func() bool) *http.ServeMux {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/metrics", func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
-		_ = registry.WritePrometheus(w)
+		if registry != nil {
+			_ = registry.WritePrometheus(w)
+		}
 	})
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
-	server := &http.Server{Addr: addr, Handler: mux, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second}
+	mux.HandleFunc("/readyz", func(w http.ResponseWriter, _ *http.Request) {
+		if ready != nil && !ready() {
+			http.Error(w, "not ready", http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	})
+	return mux
+}
+
+func serveMetrics(addr string, registry *metrics.Registry, ready func() bool) (func(), error) {
+	server := &http.Server{Addr: addr, Handler: newMetricsMux(registry, ready), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 10 * time.Second}
 	listener, err := net.Listen("tcp", addr)
 	if err != nil {
 		return nil, fmt.Errorf("lease-controller: listen %s: %w", addr, err)

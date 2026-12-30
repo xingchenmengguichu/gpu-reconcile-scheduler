@@ -366,6 +366,127 @@
     {
       "collapsed": false,
       "gridPos": {"h": 1, "w": 24, "x": 0, "y": 64},
+      "id": 36,
+      "panels": [],
+      "title": "Active loop",
+      "type": "row"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "${datasource}"},
+      "description": "1 when Prometheus scrapes the active-loop lease-gate-controller ServiceMonitor target. A zero or no data means the controller is down or only the legacy extender is deployed.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {"mode": "thresholds"},
+          "mappings": [
+            {"options": {"0": {"color": "red", "text": "down"}, "1": {"color": "green", "text": "up"}}, "type": "value"}
+          ],
+          "thresholds": {"mode": "absolute", "steps": [{"color": "red", "value": null}, {"color": "green", "value": 1}]},
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {"h": 5, "w": 6, "x": 0, "y": 65},
+      "id": 37,
+      "options": {"colorMode": "value", "graphMode": "none", "justifyMode": "auto", "orientation": "auto", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "textMode": "auto"},
+      "targets": [{"datasource": {"type": "prometheus", "uid": "${datasource}"}, "expr": "max(up{job=\"lease-gate-controller\"})", "refId": "A"}],
+      "title": "Gate controller up",
+      "type": "stat"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "${datasource}"},
+      "description": "1 when the gate controller finished its Pod informer cache sync and reports /readyz 200. Zero means matching Pod creates stay blocked by the fail-closed webhook.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {"mode": "thresholds"},
+          "mappings": [
+            {"options": {"0": {"color": "red", "text": "not ready"}, "1": {"color": "green", "text": "ready"}}, "type": "value"}
+          ],
+          "thresholds": {"mode": "absolute", "steps": [{"color": "red", "value": null}, {"color": "green", "value": 1}]},
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {"h": 5, "w": 6, "x": 6, "y": 65},
+      "id": 38,
+      "options": {"colorMode": "value", "graphMode": "none", "justifyMode": "auto", "orientation": "auto", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "textMode": "auto"},
+      "targets": [{"datasource": {"type": "prometheus", "uid": "${datasource}"}, "expr": "max(lease_gate_controller_ready)", "refId": "A"}],
+      "title": "Gate controller ready",
+      "type": "stat"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "${datasource}"},
+      "description": "1 when Prometheus scrapes the active-loop observer ServiceMonitor target. A zero or no data means the observer is down or not deployed.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {"mode": "thresholds"},
+          "mappings": [
+            {"options": {"0": {"color": "red", "text": "down"}, "1": {"color": "green", "text": "up"}}, "type": "value"}
+          ],
+          "thresholds": {"mode": "absolute", "steps": [{"color": "red", "value": null}, {"color": "green", "value": 1}]},
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {"h": 5, "w": 6, "x": 12, "y": 65},
+      "id": 39,
+      "options": {"colorMode": "value", "graphMode": "none", "justifyMode": "auto", "orientation": "auto", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "textMode": "auto"},
+      "targets": [{"datasource": {"type": "prometheus", "uid": "${datasource}"}, "expr": "max(up{job=\"observer\"})", "refId": "A"}],
+      "title": "Observer up",
+      "type": "stat"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "${datasource}"},
+      "description": "1 when the observer finished its Pod informer cache sync and reports /readyz 200. Zero means terminal evidence submission is not ready.",
+      "fieldConfig": {
+        "defaults": {
+          "color": {"mode": "thresholds"},
+          "mappings": [
+            {"options": {"0": {"color": "red", "text": "not ready"}, "1": {"color": "green", "text": "ready"}}, "type": "value"}
+          ],
+          "thresholds": {"mode": "absolute", "steps": [{"color": "red", "value": null}, {"color": "green", "value": 1}]},
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "gridPos": {"h": 5, "w": 6, "x": 18, "y": 65},
+      "id": 40,
+      "options": {"colorMode": "value", "graphMode": "none", "justifyMode": "auto", "orientation": "auto", "reduceOptions": {"calcs": ["lastNotNull"], "fields": "", "values": false}, "textMode": "auto"},
+      "targets": [{"datasource": {"type": "prometheus", "uid": "${datasource}"}, "expr": "max(lease_controller_ready)", "refId": "A"}],
+      "title": "Observer ready",
+      "type": "stat"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "${datasource}"},
+      "description": "Gate controller reconcile passes and admission webhook outcomes per second. Sustained invalid or denied outcomes point at webhook TLS, selector, or scheduler enforcement configuration.",
+      "fieldConfig": {"defaults": {"color": {"mode": "palette-classic"}, "custom": {"fillOpacity": 6, "lineWidth": 2, "showPoints": "never"}, "unit": "ops"}, "overrides": []},
+      "gridPos": {"h": 8, "w": 12, "x": 0, "y": 70},
+      "id": 41,
+      "options": {"legend": {"displayMode": "table", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "${datasource}"}, "expr": "sum by (outcome) (rate(lease_gate_controller_webhook_requests_total[$__rate_interval]))", "legendFormat": "webhook {{outcome}}", "refId": "A"},
+        {"datasource": {"type": "prometheus", "uid": "${datasource}"}, "expr": "sum by (outcome) (rate(lease_gate_controller_reconcile_total[$__rate_interval]))", "legendFormat": "reconcile {{outcome}}", "refId": "B"}
+      ],
+      "title": "Gate controller reconcile and webhook outcomes",
+      "type": "timeseries"
+    },
+    {
+      "datasource": {"type": "prometheus", "uid": "${datasource}"},
+      "description": "Observer lease actions, evidence blocks, and reconcile operation errors per second. Blocked actions stay pending fail-closed until ordered Pod-gone and device-release evidence arrives.",
+      "fieldConfig": {"defaults": {"color": {"mode": "palette-classic"}, "custom": {"fillOpacity": 6, "lineWidth": 2, "showPoints": "never"}, "unit": "ops"}, "overrides": []},
+      "gridPos": {"h": 8, "w": 12, "x": 12, "y": 70},
+      "id": 42,
+      "options": {"legend": {"displayMode": "table", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
+      "targets": [
+        {"datasource": {"type": "prometheus", "uid": "${datasource}"}, "expr": "sum by (action, outcome) (rate(lease_controller_actions_total[$__rate_interval]))", "legendFormat": "{{action}}/{{outcome}}", "refId": "A"},
+        {"datasource": {"type": "prometheus", "uid": "${datasource}"}, "expr": "sum by (action, reason) (rate(lease_controller_evidence_blocked_total[$__rate_interval]))", "legendFormat": "blocked {{action}}/{{reason}}", "refId": "B"},
+        {"datasource": {"type": "prometheus", "uid": "${datasource}"}, "expr": "sum by (operation) (rate(lease_controller_errors_total[$__rate_interval]))", "legendFormat": "error {{operation}}", "refId": "C"}
+      ],
+      "title": "Observer actions, evidence blocks, and errors",
+      "type": "timeseries"
+    },
+    {
+      "collapsed": false,
+      "gridPos": {"h": 1, "w": 24, "x": 0, "y": 78},
       "id": 28,
       "panels": [],
       "title": "Alerts",
@@ -374,16 +495,16 @@
     {
       "datasource": {"type": "alertmanager", "uid": "${alertmanager}"},
       "description": "Active alerts from Alertmanager. The linked runbook page explains the first checks for each alert.",
-      "gridPos": {"h": 8, "w": 16, "x": 0, "y": 65},
+      "gridPos": {"h": 8, "w": 16, "x": 0, "y": 79},
       "id": 29,
       "options": {"alertInstanceLabelFilter": "", "alertName": "", "dashboardAlerts": false, "maxItems": 10, "stateFilter": {"firing": true, "inactive": false, "normal": false, "pending": true}, "tags": []},
       "title": "Active alerts",
       "type": "alertlist"
     },
     {
-      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 65},
+      "gridPos": {"h": 8, "w": 8, "x": 16, "y": 79},
       "id": 30,
-      "options": {"content": "### Runbook\n\n- [ReconcileGapHigh](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#reconcilegaphigh)\n- [StaleCardTelemetry](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#stalecardtelemetry)\n- [ExtenderDown](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#extenderdown)\n- [TelemetrySampleOld](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#telemetrysampleold)\n- [AdmissionDown](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#admissiondown)\n- [AdmissionNotReady](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#admissionnotready)\n- [AdmissionErrorRateHigh](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#admissionerrorratehigh)\n- [ReservationControllerDown](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#reservationcontrollerdown)\n- [ReservationHoldFailure](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#reservationholdfailure)\n- [ReservationNotificationDeadLetter](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#reservationnotificationdeadletter)\n- [ReservationWaitHigh](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#reservationwaithigh)\n- [ReservationControllerErrors](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#reservationcontrollererrors)\n\nThe operator console on the admin listener can change the margin, max age, and gate switch. It is disabled by default.", "mode": "markdown"},
+      "options": {"content": "### Runbook\n\n- [ReconcileGapHigh](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#reconcilegaphigh)\n- [StaleCardTelemetry](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#stalecardtelemetry)\n- [ExtenderDown](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#extenderdown)\n- [TelemetrySampleOld](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#telemetrysampleold)\n- [AdmissionDown](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#admissiondown)\n- [AdmissionNotReady](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#admissionnotready)\n- [AdmissionErrorRateHigh](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#admissionerrorratehigh)\n- [LeaseGateControllerDown](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#leasegatecontrollerdown)\n- [LeaseGateControllerNotReady](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#leasegatecontrollernotready)\n- [ObserverDown](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#observerdown)\n- [ObserverNotReady](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#observernotready)\n- [ReservationControllerDown](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#reservationcontrollerdown)\n- [ReservationHoldFailure](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#reservationholdfailure)\n- [ReservationNotificationDeadLetter](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#reservationnotificationdeadletter)\n- [ReservationWaitHigh](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#reservationwaithigh)\n- [ReservationControllerErrors](https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#reservationcontrollererrors)\n\nThe operator console on the admin listener can change the margin, max age, and gate switch. It is disabled by default.", "mode": "markdown"},
       "title": "Runbook",
       "type": "text"
     }

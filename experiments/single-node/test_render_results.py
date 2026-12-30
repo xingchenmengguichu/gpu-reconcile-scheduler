@@ -58,11 +58,11 @@ def valid_provenance() -> dict:
     }
 
 
-def valid_approval() -> dict:
+def valid_approval(scope: str = "") -> dict:
     return {
         "approved_by": "owner-approver",
         "approval_reference": "owner-approval-001",
-        "approval_scope": renderer.protocol.CLOSED_LOOP_APPROVAL_SCOPE,
+        "approval_scope": scope or renderer.protocol.CLOSED_LOOP_APPROVAL_SCOPE,
     }
 
 
@@ -287,6 +287,8 @@ def create_native_collect_fixture(
             "baseline_free_mib": 7000,
             "baseline_used_mib": 1188,
         },
+        "approval": valid_approval(renderer.protocol.NATIVE_LINUX_APPROVAL_SCOPE),
+        "reviewer_handoff": valid_reviewer_handoff(),
     }
     if include_provenance:
         metadata["provenance"] = valid_provenance()
@@ -466,6 +468,8 @@ def create_cluster_gate_fixture(
             }
         },
         "provenance": valid_provenance(),
+        "approval": valid_approval(renderer.protocol.NATIVE_LINUX_APPROVAL_SCOPE),
+        "reviewer_handoff": valid_reviewer_handoff(),
     }
     write_json(directory / "metadata.json", metadata)
     return directory
@@ -555,6 +559,8 @@ def create_lease_fixture(
             }
         },
         "provenance": valid_provenance(),
+        "approval": valid_approval(renderer.protocol.NATIVE_LINUX_APPROVAL_SCOPE),
+        "reviewer_handoff": valid_reviewer_handoff(),
     }
     write_json(directory / "metadata.json", metadata)
     return directory
@@ -1115,6 +1121,75 @@ class NativeCollectTests(unittest.TestCase):
             with self.assertRaisesRegex(renderer.RenderError, "tracked_tree"):
                 renderer.build_native_collect_files(fixture, REPO_ROOT)
 
+    def test_native_collect_rejects_incomplete_claim_grade_evidence(self) -> None:
+        cases = (
+            (
+                "dirty-tree",
+                lambda metadata: metadata["provenance"].update(
+                    {"tracked_tree": "dirty"}
+                ),
+                "clean tracked tree",
+            ),
+            (
+                "approval-missing",
+                lambda metadata: metadata.pop("approval"),
+                "approval",
+            ),
+            (
+                "approval-field",
+                lambda metadata: metadata["approval"].update(
+                    {"approved_by": ""}
+                ),
+                "approval field approved_by",
+            ),
+            (
+                "approval-scope",
+                lambda metadata: metadata["approval"].update(
+                    {
+                        "approval_scope": renderer.protocol.CLOSED_LOOP_APPROVAL_SCOPE
+                    }
+                ),
+                "approval scope",
+            ),
+            (
+                "reviewer-missing",
+                lambda metadata: metadata.pop("reviewer_handoff"),
+                "reviewer handoff",
+            ),
+            (
+                "reviewer-field",
+                lambda metadata: metadata["reviewer_handoff"].update(
+                    {"handoff_reference": ""}
+                ),
+                "reviewer handoff field handoff_reference",
+            ),
+            (
+                "reviewer-self-attested",
+                lambda metadata: metadata["reviewer_handoff"].update(
+                    {"self_attestation": True}
+                ),
+                "self_attestation=false",
+            ),
+            (
+                "reviewer-equals-approver",
+                lambda metadata: metadata["reviewer_handoff"].update(
+                    {"reviewer": "Owner-Approver"}
+                ),
+                "separate from approved_by",
+            ),
+        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            base = Path(temp_dir)
+            for name, mutate, message in cases:
+                with self.subTest(case=name):
+                    fixture = create_native_collect_fixture(base / name)
+                    metadata_path = fixture / "metadata.json"
+                    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+                    mutate(metadata)
+                    write_json(metadata_path, metadata)
+                    with self.assertRaisesRegex(renderer.RenderError, message):
+                        renderer.build_native_collect_files(fixture, REPO_ROOT)
+
 
 class ClusterGateTests(unittest.TestCase):
     def test_valid_cluster_gate_renders(self) -> None:
@@ -1320,6 +1395,74 @@ class ActiveEvidenceScopeTests(unittest.TestCase):
                         renderer.RenderError, "not active evidence"
                     ):
                         renderer.build_native_collect_files(fixture, REPO_ROOT)
+
+    def test_cluster_and_lease_reject_incomplete_claim_grade_evidence(self) -> None:
+        cases = (
+            (
+                "dirty-tree",
+                lambda metadata: metadata["provenance"].update(
+                    {"tracked_tree": "dirty"}
+                ),
+                "clean tracked tree",
+            ),
+            (
+                "approval-missing",
+                lambda metadata: metadata.pop("approval"),
+                "approval",
+            ),
+            (
+                "approval-field",
+                lambda metadata: metadata["approval"].update(
+                    {"approval_reference": ""}
+                ),
+                "approval field approval_reference",
+            ),
+            (
+                "approval-scope",
+                lambda metadata: metadata["approval"].update(
+                    {
+                        "approval_scope": renderer.protocol.CLOSED_LOOP_APPROVAL_SCOPE
+                    }
+                ),
+                "approval scope",
+            ),
+            (
+                "reviewer-missing",
+                lambda metadata: metadata.pop("reviewer_handoff"),
+                "reviewer handoff",
+            ),
+            (
+                "reviewer-self-attested",
+                lambda metadata: metadata["reviewer_handoff"].update(
+                    {"self_attestation": True}
+                ),
+                "self_attestation=false",
+            ),
+            (
+                "reviewer-equals-approver",
+                lambda metadata: metadata["reviewer_handoff"].update(
+                    {"reviewer": "owner-approver"}
+                ),
+                "separate from approved_by",
+            ),
+        )
+        with tempfile.TemporaryDirectory() as temp_dir:
+            base = Path(temp_dir)
+            for kind, builder, build_files in (
+                ("cluster", create_cluster_gate_fixture, renderer.build_cluster_files),
+                ("lease", create_lease_fixture, renderer.build_lease_files),
+            ):
+                for name, mutate, message in cases:
+                    with self.subTest(kind=kind, case=name):
+                        fixture = builder(base / ("%s-%s" % (kind, name)))
+                        metadata_path = fixture / "metadata.json"
+                        metadata = json.loads(
+                            metadata_path.read_text(encoding="utf-8")
+                        )
+                        mutate(metadata)
+                        write_json(metadata_path, metadata)
+                        with self.assertRaisesRegex(renderer.RenderError, message):
+                            build_files(fixture, REPO_ROOT)
 
     def test_lease_only_results_kind_is_not_active(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

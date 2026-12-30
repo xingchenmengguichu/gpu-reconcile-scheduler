@@ -772,6 +772,38 @@ owner-gated closed-loop runner archives `transcripts/preflight.log`,
 No native Linux claim-grade run has been executed; see
 `experiments/single-node/env/README.md` for the runbook and boundaries.
 
+### Native Linux claim-grade pre-run checklist
+
+This checklist applies to an owner-gated native Linux single-GPU run through
+`env/run_native_linux.sh` or `env/run_native_closed_loop.sh`. No native Linux
+claim-grade run has been executed in this repository, no claim-grade archive
+is checked in, and running this checklist does not generate an archive. WSL2,
+kind, and synthetic results cannot substitute for the native run or satisfy
+the evidence boundary in [`docs/scope.md`](../../docs/scope.md#evidence-boundary).
+
+- **Approval record.** Record non-empty `approved_by`, `approval_reference`,
+  and the matching `approval_scope`: `native-linux-claim-grade` for the
+  collect and cluster runner, `native-linux-closed-loop` for the closed-loop
+  runner.
+- **Independent reviewer handoff.** Record non-empty `reviewer` and
+  `handoff_reference`; `self_attestation` must be `false`, and `reviewer` must
+  differ from `approved_by` case-insensitively.
+- **Clean source.** Confirm `git status --porcelain --untracked-files=all` is
+  empty, the commit and tree hashes resolve, and the source archive SHA-256 is
+  recorded; `tracked_tree` must be `clean`.
+- **Sanitized stage transcripts.** Confirm every preflight, canary, k3s GPU
+  smoke, collect, cluster, closed-loop, and handoff stage writes its transcript
+  under `transcripts/` with hostnames, node names, UUIDs, IPv4 addresses, and
+  token-shaped values redacted.
+- **Checksums and external pin.** Confirm `SHA256SUMS` covers every output file
+  except `manifest.json` and `SHA256SUMS`, and register the archive digest as an
+  external pin before citing it; an unpinned archive is not active evidence.
+- **Packaged activeLoop on the real node.** Confirm the collector runs
+  `nvidia-smi` against the real card, the extender and observer use a real
+  `runtimeClass`, `nodeSelector`, and `tolerations` for the GPU node, and the
+  observer records a real device-release observation from the shared collector
+  snapshot rather than a synthetic or fixture snapshot.
+
 The pure tests use Python standard library only. The collect command needs an
 idle card with at least the largest hidden hold (4096 MiB) plus 512 MiB reserve
 free. The cluster command needs an existing disposable single-node k3s Linux

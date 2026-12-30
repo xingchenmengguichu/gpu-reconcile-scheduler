@@ -52,7 +52,7 @@ The per-card gauges (`reconcile_gap_mib`, `directory_stale_cards`) are reset at 
 | `admission_outcome_unknown_total` | counter | `method` | Backend commits whose outcome could not be determined (`ErrOutcomeUnknown`); callers must reconcile before retrying, and state is not assumed committed |
 | `admission_ready` | gauge | none | 1 when the handler readiness callback is satisfied, 0 otherwise |
 
-These metrics describe one process. The file backend remains single-writer; the optional etcd backend adds election-based ownership and fencing but the metrics do not themselves imply high availability or an SLA. `GET /live-leases` is read-only, returns only pending/active summaries to full-visibility credentials, and does not add a separate gauge; adapter hydration is advisory and commit-time store checks remain authoritative. The Helm chart's PrometheusRule is mode-aware: admission mode renders `AdmissionDown`, `AdmissionNotReady`, and `AdmissionErrorRateHigh` against the `admission` job, while extender mode keeps the reconcile/extender rules; both modes render the five `scheduler:*` recording rules used by the shipped dashboards. The Operations dashboard includes an admission service row (up/ready, request rate, error ratio, latency, leases by state, errors by code); the panels show no data when only the extender is deployed.
+These metrics describe one process. The file backend remains single-writer; the optional etcd backend adds election-based ownership and fencing but the metrics do not themselves imply high availability or an SLA. `GET /live-leases` is read-only, returns only pending/active summaries to full-visibility credentials, and does not add a separate gauge; adapter hydration is advisory and commit-time store checks remain authoritative. The Helm chart's PrometheusRule is mode-aware: admission mode renders `AdmissionDown`, `AdmissionNotReady`, and `AdmissionErrorRateHigh` against the `admission` job, extender mode keeps the reconcile/extender rules, and `activeLoop.enabled` renders both the admission and reconcile/extender groups plus the `LeaseGateControllerDown`, `LeaseGateControllerNotReady`, `ObserverDown`, and `ObserverNotReady` availability alerts. Every mode renders the five `scheduler:*` recording rules used by the shipped dashboards. The Operations dashboard includes an admission service row (up/ready, request rate, error ratio, latency, leases by state, errors by code) and an active-loop row (gate-controller and observer up/ready, webhook outcomes, actions, and evidence blocks); the panels show no data when the matching components are not deployed.
 
 ## Reservation controller and notification metrics
 
@@ -74,7 +74,19 @@ These metrics describe one process. The file backend remains single-writer; the 
 | `reservation_controller_errors_total` | counter | `operation` | Controller pass errors by operation |
 | `reservation_controller_reconcile_total` | counter | `outcome` | Completed controller passes |
 
-The lease lifecycle controller (`cmd/lease-controller`) also publishes `lease_controller_reconcile_total{outcome}`, `lease_controller_actions_total{action,outcome}`, and `lease_controller_errors_total{operation}` on its `-metrics-addr`. These local controllers are single-host processes without leader election; metrics describe one process and do not imply HA.
+## Lease lifecycle controller and active-loop observer metrics
+
+The lease lifecycle controller (`cmd/lease-controller`) exposes `/metrics`, `/healthz`, and `/readyz` on its optional `-metrics-addr`. In the Helm `activeLoop` profile it is the observer Deployment and always passes `-metrics-addr=0.0.0.0:<leaseController.metricsPort>` (default `9093`); the Pod carries the standard scrape annotations and the Service publishes the `metrics` port. The observer probes readiness at `/readyz` and liveness at `/healthz` on that port. `/readyz` returns 503 until the Pod informer cache syncs and 200 afterward; `/healthz` stays 200 during startup so the liveness probe does not restart a process waiting on the cache. The `lease_controller_ready` gauge mirrors that state: 0 before cache sync (or while the one-shot process starts), 1 after sync. Legacy owner renders expose the same listener and endpoints and keep `/healthz` for readiness.
+
+| Metric | Type | Labels | Meaning |
+|---|---|---|---|
+| `lease_controller_ready` | gauge | none | 1 after the Pod informer cache syncs or the one-shot process starts, 0 otherwise |
+| `lease_controller_reconcile_total` | counter | `outcome` | Completed owner or observer reconcile passes (`ok`) |
+| `lease_controller_actions_total` | counter | `action`, `outcome` | Planned lease actions (`action` is `heartbeat`, `complete`, or `abort`; `outcome` is `ok`, `error`, `blocked`, or observer-only `already_terminal`) |
+| `lease_controller_errors_total` | counter | `operation` | Reconcile operation errors (`list_pods`, `status_leases`, `live_leases`, `pod_lookup`, or `device_release_snapshot`) |
+| `lease_controller_evidence_blocked_total` | counter | `action`, `reason` | Actions blocked awaiting evidence or identity checks; `action` is `observe` or a planned action and `reason` is the stable block reason |
+
+These local controllers are single-host processes without leader election; metrics describe one process and do not imply HA.
 
 The lease gate controller (`cmd/lease-gate-controller`) exposes `/metrics`, `/healthz`, and `/readyz` on its optional `-metrics-addr` in controller-only, webhook-only, and combined modes. The Helm `activeLoop` chart always passes `-metrics-addr=0.0.0.0:<leaseGateController.metricsPort>` (default `9094`), adds the standard pod scrape annotations, publishes the metrics port on the controller Service alongside the webhook port, and probes readiness at `/readyz` and liveness at `/healthz` on that metrics port. The `lease_gate_controller_ready` gauge is 1 after the controller cache syncs (or immediately in webhook-only mode), so the readiness probe fails while the controller is still starting.
 
@@ -87,6 +99,12 @@ The lease gate controller (`cmd/lease-gate-controller`) exposes `/metrics`, `/he
 | `lease_gate_controller_terminal_create_replays_total` | counter | `outcome` | Terminal create replay handling from the deterministic create request ID (`retry`, `recovered`, or `exhausted`) |
 
 The gate controller is single-replica and single-writer without leader election. Strict GPU preemption is not implemented by the closed loop: the lease-aware extender rejects strict GPU preemption fail-closed and increments `extender_preemption_rejections_total{method,reason}`.
+
+### Active-loop scrape endpoints
+
+The active-loop profile keeps one metrics listener per component. Admission and the extender serve `/metrics` on their API port (`8080`, Service port `http`). The lease-gate controller serves `/metrics`, `/healthz`, and `/readyz` on `leaseGateController.metricsPort` (default `9094`, Service port `metrics`). The observer serves the same three routes on `leaseController.metricsPort` (default `9093`, Service port `metrics`). Each Deployment or DaemonSet Pod carries `prometheus.io/scrape: "true"`, `prometheus.io/port`, and `prometheus.io/path: "/metrics"` for annotation-based discovery.
+
+Prometheus Operator resources stay optional and default to disabled; the chart does not require the operator. When `observability.serviceMonitor.enabled` is true, the ServiceMonitor selects release Services by the shared selector labels, keeps `jobLabel: app.kubernetes.io/component` (jobs `admission`, `extender`, `lease-gate-controller`, and `observer`), and defines both `port: http` and `port: metrics` endpoints with the same path, interval, and TLS settings. The operator uses the endpoint whose named port exists on each Service and skips the other, so admission and extender keep their `http` scrape and Services without a `metrics` port render without error. When `observability.prometheusRule.enabled` is true, the same profile adds the gate-controller and observer availability alerts; see [runbook.md](runbook.md) for their first checks.
 
 ## Core metrics
 
@@ -132,7 +150,7 @@ scheduler adapter, not a self-test. The extender alerts in
 
 ## Alerts
 
-`deploy/prometheus/rules.yaml` contains alerts backed by the extender metrics. `deploy/prometheus/rules-core.yaml` contains alerts that require the core exporter; apply that file only when the exporter is running.
+`deploy/prometheus/rules.yaml` contains alerts backed by the extender metrics and the active-loop controller availability alerts. `deploy/prometheus/rules-core.yaml` contains alerts that require the core exporter; apply that file only when the exporter is running.
 
 ## Dashboards
 
@@ -142,8 +160,9 @@ Card variables narrow the panels that carry those labels, and the gap table
 links to the Reconcile dashboard with the card selected. The Operations
 dashboard adds health, error ratio, configuration revision, the gate switch,
 telemetry age, the admission service row (up, readiness, request rate, error
-ratio, latency, leases by state, errors by method/code), and an Alertmanager
-alert list.
+ratio, latency, leases by state, errors by method/code), the active-loop row
+(gate-controller and observer up/ready, webhook outcomes, lease actions, and
+evidence blocks), and an Alertmanager alert list.
 
 See [deploy/dashboards/README.md](../../deploy/dashboards/README.md) for the
 layout and provisioning steps. The local Prometheus, Alertmanager, and Grafana

@@ -29,7 +29,7 @@ spec:
             sum(rate(admission_errors_total[5m]))
             /
             clamp_min(sum(rate(admission_requests_total[5m])), 0.001)
-    {{- if .Values.admission.enabled }}
+    {{- if or .Values.admission.enabled .Values.activeLoop.enabled }}
     - name: gpu-reconcile-scheduler-admission
       interval: 30s
       rules:
@@ -66,7 +66,8 @@ spec:
             summary: Admission service error rate is above 5 percent
             description: More than 5 percent of admission requests returned 400 or above for 10 minutes.
             runbook_url: https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#admissionerrorratehigh
-    {{- else }}
+    {{- end }}
+    {{- if or (not .Values.admission.enabled) .Values.activeLoop.enabled }}
     - name: gpu-reconcile-scheduler
       interval: 30s
       rules:
@@ -100,6 +101,51 @@ spec:
             summary: Extender scrape target is down
             description: Prometheus has failed to scrape the extender for 5 minutes.
             runbook_url: https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#extenderdown
+    {{- end }}
+    {{- if .Values.activeLoop.enabled }}
+    - name: gpu-reconcile-scheduler-active-loop
+      interval: 30s
+      rules:
+        - alert: LeaseGateControllerDown
+          expr: up{job="lease-gate-controller"} == 0
+          for: 5m
+          labels:
+            severity: critical
+            component: lease-gate-controller
+          annotations:
+            summary: Lease gate controller scrape target is down
+            description: Prometheus has failed to scrape lease-gate-controller for 5 minutes. The fail-closed webhook blocks matching Pod creates until the controller recovers.
+            runbook_url: https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#leasegatecontrollerdown
+        - alert: LeaseGateControllerNotReady
+          expr: lease_gate_controller_ready == 0
+          for: 5m
+          labels:
+            severity: warning
+            component: lease-gate-controller
+          annotations:
+            summary: Lease gate controller reports not ready
+            description: The lease-gate-controller readiness gauge has been 0 for 5 minutes; its Pod cache may still be syncing or startup failed.
+            runbook_url: https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#leasegatecontrollernotready
+        - alert: ObserverDown
+          expr: up{job="observer"} == 0
+          for: 5m
+          labels:
+            severity: critical
+            component: observer
+          annotations:
+            summary: Observer scrape target is down
+            description: Prometheus has failed to scrape the observer for 5 minutes. Terminal lease evidence submission stops until the observer recovers.
+            runbook_url: https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#observerdown
+        - alert: ObserverNotReady
+          expr: lease_controller_ready == 0
+          for: 5m
+          labels:
+            severity: warning
+            component: observer
+          annotations:
+            summary: Observer reports not ready
+            description: The observer readiness gauge has been 0 for 5 minutes; the Pod informer cache may still be syncing or startup failed.
+            runbook_url: https://github.com/xingchenmengguichu/gpu-reconcile-scheduler/blob/main/docs/operations/runbook.md#observernotready
     {{- end }}
     {{- if .Values.reservationController.enabled }}
     - name: gpu-reconcile-reservation

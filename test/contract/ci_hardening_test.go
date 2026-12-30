@@ -72,6 +72,32 @@ func TestRequiredGuardsIncludePromotedChecks(t *testing.T) {
 	}
 }
 
+func TestRequiredGuardsRunChartRenderFixtures(t *testing.T) {
+	workflow := readFixtureFile(t, ciWorkflowFixture)
+	guards := yamlBlockAtHeading(t, workflow, "  guards:")
+	helmStep := yamlStepContaining(t, guards, "azure/setup-helm@")
+	if !strings.Contains(helmStep, "azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e") {
+		t.Error("guards setup-helm step does not use the pinned azure/setup-helm commit")
+	}
+	if !strings.Contains(helmStep, "version: v3.17.3") {
+		t.Error("guards setup-helm step is not pinned to v3.17.3")
+	}
+	if !strings.Contains(guards, "bash hack/verify-chart.sh") {
+		t.Error("guards job is missing bash hack/verify-chart.sh")
+	}
+
+	historical := yamlBlockAtHeading(t, workflow, "  historical:")
+	if strings.Contains(historical, "bash hack/verify-chart.sh") {
+		t.Error("historical job must not run bash hack/verify-chart.sh")
+	}
+
+	gate := yamlBlockAtHeading(t, workflow, "  gate:")
+	needs := yamlBlockAtHeading(t, gate, "    needs:")
+	if !strings.Contains(needs, "- guards") {
+		t.Error("ci gate needs list is missing guards")
+	}
+}
+
 func TestRequiredGateDependsOnEveryRequiredJob(t *testing.T) {
 	workflow := readFixtureFile(t, ciWorkflowFixture)
 	gate := yamlBlockAtHeading(t, workflow, "  gate:")

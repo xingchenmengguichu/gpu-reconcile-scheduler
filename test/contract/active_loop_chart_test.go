@@ -60,8 +60,20 @@ func TestActiveLoopChartImageReferenceSupportsDigestPins(t *testing.T) {
 		`regexMatch "^[^@]+@sha256:[0-9a-f]{64}$"`,
 		`regexMatch "^sha256:[0-9a-f]{64}$"`,
 		`printf "%s@%s" $base $digest`,
+		`define "gpu-reconcile-scheduler.activeLoop.requireWholeSecondDuration"`,
+		`regexMatch "^([0-9]+(h|m|s))+$"`,
 		`define "gpu-reconcile-scheduler.activeLoop.webhookExemptNamespaces"`,
+		`define "gpu-reconcile-scheduler.activeLoop.webhookNamespaceSelectorValues"`,
+		`define "gpu-reconcile-scheduler.activeLoop.validateWebhookNamespaceSelector"`,
 		`define "gpu-reconcile-scheduler.activeLoop.webhookExemptionLabel"`,
+		`define "gpu-reconcile-scheduler.activeLoop.collectorScript"`,
+		`nvidia-smi --query-gpu=index,memory.total,memory.used,memory.free,uuid,pci.bus_id`,
+		`shared atomic telemetry snapshot`,
+		`-dcgm-url`,
+		`-declared-source`,
+		`-declared-file`,
+		`-output`,
+		`sleep {{ .intervalSeconds }}`,
 		`join "," $cleaned`,
 		`must be key=value`,
 	} {
@@ -103,9 +115,9 @@ func TestActiveLoopChartTemplatesWireAllFiveComponents(t *testing.T) {
 		"activeLoop.observer.deviceReleaseSource",
 		"webhookExemptNamespaces",
 		"webhookExemptionLabel",
+		"validateWebhookNamespaceSelector",
 		"webhook.path must be /mutate",
 		"namespaceSelector",
-		"kubernetes.io/metadata.name",
 	} {
 		if !strings.Contains(admission, want) {
 			t.Errorf("active-loop-admission.yaml is missing %q", want)
@@ -186,6 +198,8 @@ func TestActiveLoopChartTemplatesWireAllFiveComponents(t *testing.T) {
 		"caBundle:",
 		"namespaceSelector:",
 		"kubernetes.io/metadata.name",
+		"matchExpressions",
+		"webhookNamespaceSelectorValues",
 		"failurePolicy:",
 		"sideEffects: None",
 		"reinvocationPolicy: Never",
@@ -234,14 +248,10 @@ func TestActiveLoopChartTemplatesWireAllFiveComponents(t *testing.T) {
 	for _, want := range []string{
 		"kind: ConfigMap",
 		"kind: DaemonSet",
-		"nvidia-smi --query-gpu=index,memory.total,memory.used,memory.free,uuid,pci.bus_id",
-		"-dcgm-url",
-		"-declared-source",
-		"-declared-file",
-		"-output",
-		"shared atomic telemetry snapshot",
+		"collectorScript",
+		"requireWholeSecondDuration",
 		"checksum/collector-config",
-		"sha256sum",
+		"sha256sum $collectorScript",
 	} {
 		if !strings.Contains(collector, want) {
 			t.Errorf("active-loop-collector.yaml is missing %q", want)
@@ -299,6 +309,7 @@ func TestActiveLoopChartDocumentationAndScriptsGuardBoundaries(t *testing.T) {
 		"keepOnUninstall",
 		"-webhook-exempt-namespaces=",
 		"deviceReleaseSource",
+		"deviceReleaseSnapshot",
 		"-device-release-source=",
 		"leaseGateController.metricsPort",
 		"prometheus.io/port",
@@ -306,6 +317,9 @@ func TestActiveLoopChartDocumentationAndScriptsGuardBoundaries(t *testing.T) {
 		"dra-driver",
 		"/mutate",
 		"checksum/collector-config",
+		"matchExpressions",
+		"exemptNamespaces",
+		"sleep 90",
 	} {
 		if !strings.Contains(readme, want) {
 			t.Errorf("chart README is missing %q", want)
@@ -343,8 +357,17 @@ func TestActiveLoopChartDocumentationAndScriptsGuardBoundaries(t *testing.T) {
 		"fake-kube-api.py",
 		"non-mutate webhook path",
 		"unsupported namespace selector label",
-		"unsupported namespace selector matchExpressions",
 		"namespace selector for unwatched namespace",
+		"namespace selector matchLabels with exemptNamespaces",
+		"namespace selector matchExpressions invalid key",
+		"namespace selector matchExpressions invalid operator",
+		"namespace selector matchExpressions missing watched namespace",
+		"namespace selector matchExpressions missing exempt namespace",
+		"namespace selector matchExpressions unlisted namespace",
+		"observer source mismatch on shared snapshot",
+		"sub-second collector interval",
+		"fractional-second collector interval",
+		"script template changes",
 		"checksum/collector-config",
 	} {
 		if !strings.Contains(chartScript, want) {

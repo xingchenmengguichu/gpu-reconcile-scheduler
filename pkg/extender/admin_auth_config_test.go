@@ -44,14 +44,19 @@ func adminTelemetryRequestBody(t *testing.T, node string) []byte {
 func assertAdminSecurityHeaders(t *testing.T, rec *httptest.ResponseRecorder) {
 	t.Helper()
 	for header, want := range map[string]string{
-		"Cache-Control":          "no-store",
-		"X-Content-Type-Options": "nosniff",
-		"X-Frame-Options":        "DENY",
-		"Referrer-Policy":        "no-referrer",
+		"Cache-Control":                "no-store",
+		"X-Content-Type-Options":       "nosniff",
+		"X-Frame-Options":              "DENY",
+		"Referrer-Policy":              "no-referrer",
+		"Permissions-Policy":           "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+		"Cross-Origin-Resource-Policy": "same-origin",
 	} {
 		if got := rec.Header().Get(header); got != want {
 			t.Errorf("admin header %s = %q, want %q", header, got, want)
 		}
+	}
+	if got := rec.Header().Get("Strict-Transport-Security"); got != "" {
+		t.Errorf("plain HTTP admin HSTS = %q, want empty", got)
 	}
 }
 
@@ -315,7 +320,7 @@ func TestAdminOverviewAccessAndFormPolicy(t *testing.T) {
 			if body["form_policy"] != "legacy" {
 				t.Fatalf("form_policy = %v, want legacy", body["form_policy"])
 			}
-			for _, key := range []string{"config", "revision", "process_local", "persistence", "health", "readiness", "telemetry", "inventory"} {
+			for _, key := range []string{"config", "revision", "process_local", "persistence", "health", "readiness", "telemetry", "inventory", "version", "started_at", "capabilities"} {
 				if _, present := body[key]; !present {
 					t.Fatalf("overview missing existing field %q: %v", key, body)
 				}

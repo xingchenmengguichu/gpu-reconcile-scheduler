@@ -37,6 +37,24 @@ import (
 
 const maxBodyBytes = 1 << 20
 
+const (
+	adminReadTimeout  = 10 * time.Second
+	adminWriteTimeout = 15 * time.Second
+)
+
+// newAdminServer builds the admin listener server with the shared timeouts.
+// Flow reads must leave a response margin below adminWriteTimeout; see flow.go.
+func newAdminServer(addr string, handler http.Handler) *http.Server {
+	return &http.Server{
+		Addr:              addr,
+		Handler:           handler,
+		ReadHeaderTimeout: 5 * time.Second,
+		ReadTimeout:       adminReadTimeout,
+		WriteTimeout:      adminWriteTimeout,
+		IdleTimeout:       60 * time.Second,
+	}
+}
+
 // Options configures Run.
 type Options struct {
 	Addr      string
@@ -384,14 +402,7 @@ func run(opts Options) error {
 	var admin *http.Server
 	var adminListener net.Listener
 	if opts.AdminAddr != "" {
-		admin = &http.Server{
-			Addr:              opts.AdminAddr,
-			Handler:           adminHandler,
-			ReadHeaderTimeout: 5 * time.Second,
-			ReadTimeout:       10 * time.Second,
-			WriteTimeout:      10 * time.Second,
-			IdleTimeout:       60 * time.Second,
-		}
+		admin = newAdminServer(opts.AdminAddr, adminHandler)
 		listener, err := net.Listen("tcp", opts.AdminAddr)
 		if err != nil {
 			return fmt.Errorf("extender: listen admin %s: %w", opts.AdminAddr, err)

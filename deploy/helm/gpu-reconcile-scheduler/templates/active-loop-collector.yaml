@@ -15,6 +15,7 @@
 {{- $declaredSource := trim (toString ($telemetry.declaredSource | default "")) }}
 {{- $collectorSource := trim (toString ($collectorActive.source | default "")) }}
 {{- $collectorInterval := trim (toString ($collectorActive.interval | default "")) }}
+{{- $collectorIntervalSeconds := include "gpu-reconcile-scheduler.activeLoop.requireWholeSecondDuration" (dict "name" "activeLoop.collector.interval" "value" $collectorInterval) }}
 {{- $collectorForm := trim (toString ($collectorActive.form | default "")) }}
 {{- $collectorSliceCount := int ($collectorActive.sliceCount | default 1) }}
 {{- $declaredFile := trim (toString ($collectorActive.declaredFile | default "")) }}
@@ -25,8 +26,19 @@
 {{- $dcgmTokenKey := trim (toString ($collectorActive.dcgmTokenKey | default "token")) }}
 {{- $dcgmCA := trim (toString ($collectorActive.dcgmCA | default "")) }}
 {{- $dcgmTimeout := trim (toString ($collectorActive.dcgmTimeout | default "10s")) }}
-{{- $collectorScriptInputs := printf "source=%s\ninterval=%s\nform=%s\nsliceCount=%d\ndcgmURL=%s\ndcgmTokenEnv=%s\ndcgmCA=%s\ndcgmTimeout=%s\ndeclaredFile=%s\ndeclaredSource=%s\nsnapshotPath=%s\n" $collectorSource $collectorInterval $collectorForm $collectorSliceCount $dcgmURL $dcgmTokenEnv $dcgmCA $dcgmTimeout $declaredFile $declaredSource $snapshotPath }}
-{{- $collectorConfigChecksum := sha256sum $collectorScriptInputs }}
+{{- $collectorScript := include "gpu-reconcile-scheduler.activeLoop.collectorScript" (dict
+  "source" $collectorSource
+  "intervalSeconds" $collectorIntervalSeconds
+  "form" $collectorForm
+  "sliceCount" $collectorSliceCount
+  "dcgmURL" $dcgmURL
+  "dcgmTokenEnv" $dcgmTokenEnv
+  "dcgmCA" $dcgmCA
+  "dcgmTimeout" $dcgmTimeout
+  "declaredFile" $declaredFile
+  "declaredSource" $declaredSource
+  "snapshotPath" $snapshotPath) }}
+{{- $collectorConfigChecksum := sha256sum $collectorScript }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -36,51 +48,7 @@ metadata:
     app.kubernetes.io/component: collector
 data:
   collect.sh: |
-    #!/bin/sh
-    # Writes the shared atomic telemetry snapshot read by admission, extender,
-    # and observer. Failures are logged and retried on the next interval.
-    set -u
-    while true; do
-{{- if eq $collectorSource "dcgm" }}
-      if ! gpu-reconcile-scheduler telemetry collect \
-        -dcgm-url "{{ $dcgmURL }}" \
-        -node "$NODE_NAME" \
-        -form "{{ $collectorForm }}" \
-        -slice-count {{ $collectorSliceCount }} \
-        -dcgm-token-env {{ $dcgmTokenEnv }} \
-        {{- if $dcgmCA }}
-        -dcgm-ca "{{ $dcgmCA }}" \
-        {{- end }}
-        -dcgm-timeout {{ $dcgmTimeout }} \
-        {{- if $declaredFile }}
-        -declared-file "{{ $declaredFile }}" \
-        {{- end }}
-        -declared-source "{{ $declaredSource }}" \
-        -output "{{ $snapshotPath }}"; then
-        echo "dcgm telemetry collect failed; retrying on the next interval" >&2
-      fi
-{{- else }}
-      if nvidia-smi --query-gpu=index,memory.total,memory.used,memory.free,uuid,pci.bus_id \
-        --format=csv,noheader,nounits > /tmp/gpu.csv 2>/tmp/nvidia-smi.err; then
-        if ! gpu-reconcile-scheduler telemetry collect \
-          -input /tmp/gpu.csv \
-          -output "{{ $snapshotPath }}" \
-          -node "$NODE_NAME" \
-          -form "{{ $collectorForm }}" \
-          -slice-count {{ $collectorSliceCount }} \
-          {{- if $declaredFile }}
-          -declared-file "{{ $declaredFile }}" \
-          {{- end }}
-          -declared-source "{{ $declaredSource }}"; then
-          echo "telemetry collect failed; retrying on the next interval" >&2
-        fi
-      else
-        cat /tmp/nvidia-smi.err >&2 || true
-        echo "nvidia-smi failed; retrying on the next interval" >&2
-      fi
-{{- end }}
-      sleep {{ $collectorInterval }}
-    done
+{{- $collectorScript | trimSuffix "\n" | nindent 4 }}
 ---
 apiVersion: v1
 kind: ServiceAccount

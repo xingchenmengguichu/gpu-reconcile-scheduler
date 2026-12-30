@@ -621,10 +621,10 @@ activeLoop:
   # Required single-node and single-card identity.
   node: ""
   card: ""
-  # Watched/enrolled namespace; empty uses the release namespace. The webhook
-  # namespaceSelector defaults to kubernetes.io/metadata.name=<this namespace>
-  # and may only select that namespace. The observer/lease-gate RoleBindings
-  # target it.
+  # Watched/enrolled namespace; empty uses the release namespace. The default
+  # webhook namespaceSelector selects this namespace, plus any exemptNamespaces
+  # as matchExpressions when exemptions are configured. The observer/lease-gate
+  # RoleBindings target it.
   namespace: ""
   # Scheduler assigned by the mutating webhook and required by the closed loop.
   schedulerName: gpu-reconcile-scheduler
@@ -721,11 +721,13 @@ activeLoop:
         certKey: tls.crt
         keyKey: tls.key
         mountPath: /etc/webhook-tls
-      # Empty namespaceSelector defaults to matchLabels:
-      # kubernetes.io/metadata.name: <activeLoop namespace>. Because the
-      # lease-gate controller watches only activeLoop.namespace, the only
-      # accepted non-empty selector is that exact single matchLabels entry;
-      # matchExpressions and other labels are rejected at render.
+      # Empty namespaceSelector renders matchLabels selecting the watched
+      # namespace when exemptNamespaces is empty, or matchExpressions with key
+      # kubernetes.io/metadata.name, operator In, and sorted values for the
+      # watched namespace plus every exempt namespace. A custom selector must
+      # be exactly that single matchLabels entry (only with no exemptions) or a
+      # single matchExpressions entry selecting the watched namespace and every
+      # exempt namespace without unlisted namespaces. Other forms fail render.
       namespaceSelector: {}
       # Empty objectSelector matches every Pod in the selected namespaces.
       objectSelector: {}
@@ -736,14 +738,19 @@ activeLoop:
       # unless a namespace exemption is listed. Each entry must be a valid
       # Kubernetes namespace name without commas; duplicates collapse and
       # non-empty entries pass to the lease-gate controller as
-      # -webhook-exempt-namespaces=<csv>.
+      # -webhook-exempt-namespaces=<csv>. The default webhook selector includes
+      # these namespaces through matchExpressions; a custom selector must
+      # include the watched namespace and every exempt namespace.
       enforceSchedulerName: true
       exemptNamespaces: []
   observer:
-    # Empty uses the shared telemetry snapshot path.
+    # Empty uses the shared telemetry snapshot path. A snapshot matching the
+    # collector snapshot requires deviceReleaseSource to equal
+    # activeLoop.telemetry.declaredSource; set a distinct path for another source.
     deviceReleaseSnapshot: ""
     # Explicit device-release source: static-capacity or allocator. Empty uses
-    # activeLoop.telemetry.declaredSource. Rendering fails when both are empty.
+    # activeLoop.telemetry.declaredSource. Rendering fails when both are empty
+    # or when the shared collector snapshot is paired with a different source.
     # Passed to the observer as -device-release-source=<resolved source>.
     deviceReleaseSource: ""
     deviceReleaseMaxAge: 30s
@@ -755,6 +762,8 @@ activeLoop:
   collector:
     # nvidia-smi or dcgm.
     source: nvidia-smi
+    # Positive Go duration in whole seconds (for example 5s or 1m30s); rendered
+    # as an integer sleep argument. Sub-second and fractional values fail render.
     interval: 5s
     form: timeslice
     sliceCount: 4
