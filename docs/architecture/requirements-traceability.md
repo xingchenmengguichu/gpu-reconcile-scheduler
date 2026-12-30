@@ -1152,11 +1152,12 @@ versions/digests, five runs, and raw logs; the result table stays empty until th
 
 - **Gate:** `blocked (owner)`
 - **Decision or ask:** v0.0.7 was published as a GitHub Release without a registry push on 2026-12-17.
-Registry/repository/visibility/retention, image build inputs and collector scope,
-signed push with SBOM/provenance, a digest-pinned chart change if needed, and a
-deployment verification target still need separate owner approval. Do not push images
-or change the chart release without item-by-item approval. G-97 is done; G-33 is an
-owner-accepted limitation.
+The chart now accepts digest-pinned image references and ADR 0030 defines the
+separate owner-gated registry promotion path for v0.0.8. Registry/repository/
+visibility/retention, the v0.0.8 release approval, signed image promotion, and a
+digest-pinned deployment verification target still need explicit owner approval
+and execution; no registry image is claimed before that. G-97 is done; G-33 is
+an owner-accepted limitation.
 
 - **Detail:** [registry-readiness.md](../operations/registry-readiness.md); `RELEASE.md`
 
@@ -1268,8 +1269,9 @@ untagged/tagged, and DRA without suppression, and nested scans are enabled in
 (runs 50004734143 and 50042273860), `KNOWN_UNRESOLVED` is empty. `release` environment
 has the owner as required reviewer, self-review allowed, wait 0, admin bypass
 disabled. Dry-run remains single-platform; release-dry-run run 50004734143 is
-packaging evidence only; a digest-pinned registry image in the chart is the separate
-G-07 decision. No secure-supply-chain certification claim.
+packaging evidence only; digest-pinned chart image references are supported and
+the actual registry promotion remains the separate G-07 owner decision. No
+secure-supply-chain certification claim.
 
 - **Detail:** [gap register](../operations/gap-register.md) G-97; [ci.md](../operations/ci.md);
 [registry-readiness.md](../operations/registry-readiness.md); `RELEASE.md`
@@ -1338,7 +1340,7 @@ G-07 decision. No secure-supply-chain certification claim.
 ## Status drift reconciled on 2026-12-17
 
 - **Adapter maturity:** README, README.zh-CN, ROADMAP, and overview all use `alpha`/`Alpha` for the kube-scheduler framework adapter. The tagged tests in CI are not a real kube-scheduler cluster run and do not enforce a device (G-30 blocked).
-- **Go toolchain:** CI and release verification run Go `1.27.5` (`.github/workflows/ci.yml`, `codeql.yml`, `release.yml`, and `release-dry-run.yml` set `GO_VERSION: 1.27.5`; `plugin.yml` and `nightly.yml` still use `1.27.x`). Minimum module versions: root `go.mod` declares `go 1.24`, while `plugins/kube-scheduler`, `plugins/dra-driver`, and `backends/etcd` declare `go 1.26.0` (x/net v0.64.0 requires it). The README `go 1.24+` badge describes the root module only; `make verify-plugins` needs Go >= 1.26, as `docs/operations/ci.md` and the `Makefile` note.
+- **Go toolchain:** CI and release verification run Go `1.27.5` in every workflow (`ci.yml`, `codeql.yml`, `plugin.yml`, `nightly.yml`, `fuzz-nightly.yml`, `release.yml`, and `release-dry-run.yml`). Minimum module versions: root `go.mod` declares `go 1.24`, while `plugins/kube-scheduler`, `plugins/dra-driver`, and `backends/etcd` declare `go 1.26.0` (x/net v0.64.0 requires it). The README `go 1.24+` badge describes the root module only; `make verify-plugins` needs Go >= 1.26, as `docs/operations/ci.md` and the `Makefile` note.
 - **Branch and release state:** `main` was updated to the v0.0.7 release merge (2026-12-17, `658851c`) from `dev`, and tag `v0.0.7` was created as an annotated tag; v0.0.7 is published as a GitHub Release without registry push. `VERSION` is 0.0.7; no registry image or digest-pinned deployment exists.
 - **Boundaries:** the reconciliation itself did not change numeric assessment scores or evidence results; round 6 closed G-67 and G-93–G-96, round 7 advanced G-97, and the 2026-12-17 closeout closed G-11, G-33 (owner-accepted limitation), G-97, G-31/G-32 (archive-frozen scope decisions), and landed the G-26 etcd backend (in progress, no HA claim). The gap register remains authoritative for closure.
 

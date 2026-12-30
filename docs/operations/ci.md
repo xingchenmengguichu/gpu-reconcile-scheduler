@@ -78,7 +78,7 @@ workflow avoids `continue-on-error` for correctness checks.
 | `plugin` | `kube-scheduler plugin module` | push and pull request with the plugin path filter | no run when `plugins/kube-scheduler/**` is unchanged | intentional path-filtered duplicate; the required `modules and provenance` job repeats the module checks | no |
 | `release` | `verify release commit`, `binaries, images, SBOM, manifest`, `sign artifacts`, `upload release assets` | published release, dispatch with the tag input | no run on pull requests; upload job runs only for a published `release` event | intentional; archives/signs all matrix images and binaries, no registry push | no |
 | `release-dry-run` | `verify release preconditions (dry run)`, `build and verify release assets (dry run)` | pull request touching release inputs, dispatch | no run when the path filter does not match | intentional; builds/verifies every matrix image as single-platform archives; no publish, no signing, no push | no |
-| `publish-images` | `publish image matrix` | manual dispatch only | dry-run choice or missing `publish` confirmation; `release` environment approval | intentional; owner-gated registry push of every matrix image with digest output | no |
+| `publish-images` | `verify release assets and plan promotion (dry-run)`, `publish image matrix` | manual dispatch only | dry-run choice verifies signed release assets without pushing; publish requires the `publish` choice and `release` environment approval | intentional; owner-gated promotion of signed release image archives with digest verification, signing, and provenance | no |
 | `scorecard` | `OpenSSF scorecard` | branch protection rule, weekly schedule, push to `main`, manual dispatch | no run on pull requests | intentional | no |
 
 ## What the gate does not cover
@@ -407,7 +407,7 @@ timer 0, and admin bypass disabled; see the historical
 
 ## Release verification and packaging (historical record)
 
-This frozen release path is retained as history and is not part of `ci gate`.
+The release path is active and owner-gated; it is not part of `ci gate`.
 
 `hack/verify-release.sh` is the release gate. `--tag v$(cat VERSION)` requires
 the tag to equal `v<VERSION>`, `internal/version/version.go` to match
@@ -434,26 +434,33 @@ and per-image SPDX SBOMs. `hack/build-binaries.sh` packages the root CLI and
 the nested lease controllers into the 6 platform archives so every archive
 contains all three binaries; `.github/goreleaser.yaml` mirrors the same build
 set. `hack/verify-release-assets.sh --write-manifest` fails closed on any
-missing or zero-byte expected asset, verifies the binary archive contents and
-image digest file, and writes `dist/release-manifest.txt` plus the complete
-`dist/checksums.txt`; its default mode re-verifies both, and
-`--verify-signatures` requires and verifies a sigstore bundle for every image
-archive and for `checksums.txt`.
+missing or zero-byte expected asset, verifies the binary archive contents,
+image digest file, and payload provenance, and writes
+`dist/release-manifest.txt` plus the complete `dist/checksums.txt`; its default
+mode re-verifies both. `--verify-signatures` requires and verifies a sigstore
+bundle for every image archive and for `checksums.txt`, plus the payload and
+checksums/manifest provenance bundles.
 
 The release workflow splits `verify`, `build`, `sign`, and `upload` jobs:
-`build` has `contents: read` only, `sign` has `id-token: write` for keyless
-cosign and `contents: read`, and `upload` has `contents: write` only for a
-published release event with the `release` environment. Every checkout sets
-`persist-credentials: false`; there is no registry login or push.
-`release-dry-run.yml` exercises verification, single-platform amd64 image
-archives for every matrix image, binaries for the root CLI and nested
-controllers, SBOMs, digest metadata, manifest/checksums, and no
-signing/write/push on pull requests/dispatch; the release workflow builds the
-multi-arch archives on the owner-gated release path. Registry publishing is
-only in the manual `publish-images` workflow, which requires the `publish`
-confirmation input, the `release` environment approval, and
-`CONFIRM_REGISTRY_PUSH=1`; it pushes every matrix image and uploads the digest
-metadata artifact. No build, dry-run, or release path pushes.
+`build` has `contents: read` only, `sign` has `id-token: write`,
+`attestations: write`, and `contents: read` for keyless cosign and GitHub
+payload/checksums provenance, and `upload` has `contents: write` only for a
+published release event or an explicit dispatch upload with the `release`
+environment. Every checkout sets `persist-credentials: false`; there is no
+registry login or push. `release-dry-run.yml` exercises verification,
+single-platform amd64 image archives for every matrix image, binaries for the
+root CLI and nested controllers, SBOMs, digest metadata, and manifest/checksums
+with no signing/write/push on pull requests or dispatch; the release workflow
+builds the multi-arch archives on the owner-gated release path. Registry
+publishing is only in the manual `publish-images` workflow. Its dry-run path
+verifies the release tag, commit, `origin/main`, `origin/dev`, signed assets,
+and provenance and prints the planned promotion without logging in or pushing.
+Its publish path requires the `publish` confirmation input and `release`
+environment approval, promotes the exact signed release OCI archives with
+pinned crane, checks each registry digest against `image-digests.tsv`, signs
+and attests each digest with cosign, verifies the signatures and
+attestations, and uploads digest metadata plus digest-pinned active-loop
+values. No build, dry-run, or release path pushes.
 
 ## Observability live smoke (historical G-67 record)
 

@@ -268,7 +268,9 @@ jobs:
           bash hack/verify-action-pins.sh
 
       - name: chart version check
-        run: bash hack/verify-chart-version.sh
+        run: |
+          bash hack/verify-chart-version.sh --self-test
+          bash hack/verify-chart-version.sh
 
       - name: Set up Python for docs
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -276,7 +278,9 @@ jobs:
           python-version: "3.12"
 
       - name: image pin check
-        run: bash hack/verify-image-pins.sh
+        run: |
+          bash hack/verify-image-pins.sh --self-test
+          bash hack/verify-image-pins.sh
 
       - name: workflow pip pin check
         run: bash hack/verify-workflow-pip-pins.sh
