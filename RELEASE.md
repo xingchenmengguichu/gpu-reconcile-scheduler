@@ -57,14 +57,14 @@ One version string appears in several places. They move together in the same rel
 
 | Artifact | Value |
 |---|---|
-| `VERSION` | `0.0.7` |
-| Git tag | `v0.0.7` |
-| Container image tag | `0.0.7` |
-| Helm chart `version` | `0.0.7` |
-| Helm chart `appVersion` | `0.0.7` |
-| `CITATION.cff` `version` | `0.0.7` |
-| Kustomize base image tag | `0.0.7` |
-| Kustomize admission image tag | `0.0.7` |
+| `VERSION` | `0.0.8` |
+| Git tag | `v0.0.8` |
+| Container image tag | `0.0.8` |
+| Helm chart `version` | `0.0.8` |
+| Helm chart `appVersion` | `0.0.8` |
+| `CITATION.cff` `version` | `0.0.8` |
+| Kustomize base image tag | `0.0.8` |
+| Kustomize admission image tag | `0.0.8` |
 
 Compare the values before tagging. `bash hack/verify-chart-version.sh` checks `VERSION`, the chart, `values.yaml`, `CITATION.cff`, and the Kustomize base. A mismatch blocks the release. The chart already accepts digest-pinned image references (`image.digest` and the component `image.digest` fields); `activeLoop` requires every component image to be digest-pinned. The chart defaults remain tag-based until the owner approves registry publication. A deployment must set the image fields for a registry it can pull.
 
