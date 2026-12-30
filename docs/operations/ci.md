@@ -186,7 +186,10 @@ its `image` input belongs to those release-path workflows.
   required `repository guards` job (and remain in the optional historical
   suite).
 - **CodeQL and Dependabot cover etcd-adapter.** `test/integration/etcd-adapter`
-  is a CodeQL Go matrix entry and a Dependabot `gomod` directory.
+  is a CodeQL Go matrix entry and a Dependabot `gomod` directory. Its grouped
+  update ignores `k8s.io/*` major and minor updates, matching the plugin and
+  DRA entries, because those modules build against the pinned kube-scheduler
+  API line.
 - **Token permissions are narrowed.** CodeQL `security-events: write` and
   `packages: read` are set only on the `analyze` job; dependency review
   `pull-requests: write` is set only on its `review` job. Every
@@ -195,8 +198,10 @@ its `image` input belongs to those release-path workflows.
 - **Dependency review policy.** The action fails high-severity findings in
   `runtime` and `development` scopes, allows only the licenses present in the
   current graph (`Apache-2.0`, `BSD-2-Clause`, `BSD-3-Clause`, `ISC`, `MIT`,
-  `MPL-2.0`), and warns below OpenSSF Scorecard level `5`. Strong copyleft
-  licenses such as GPL and AGPL are outside the allowlist. The action pin is
+  `MPL-2.0`, and the `LicenseRef-scancode-google-patent-license-golang`
+  component of `golang.org/x/time`'s `BSD-3-Clause` expression), and warns
+  below OpenSSF Scorecard level `5`. Strong copyleft licenses such as GPL and
+  AGPL are outside the allowlist. The action pin is
   `actions/dependency-review-action@bbc44d14a204704ccc493733616cd1e93a0321ec`
   (`v5.0.1`). The OpenSSF Scorecard scores shown by the action belong to the
   upstream dependencies and actions; this repository cannot change them.

@@ -11,8 +11,9 @@ closed-loop installation claim.
 The admission base is a render sample for the historical single-writer
 `serve` shape: one replica, a `Recreate` rollout, a ReadWriteOnce journal PVC,
 a mounted trusted snapshot, bearer auth, a bounded fsynced audit log, and 24h
-terminal-lease compaction. The image tag is a placeholder and the repository
-does not publish registry images.
+terminal-lease compaction. The image tag is a placeholder and this sample does
+not reference the published active-loop images; v0.0.8 release images and
+digests are recorded in [the v0.0.8 release record](../../../docs/operations/releases/v0.0.8.md).
 
 ## Files
 

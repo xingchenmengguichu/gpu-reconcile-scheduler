@@ -332,16 +332,33 @@ func TestActivePackageListIncludesTimerBaseline(t *testing.T) {
 }
 
 func TestDependabotIgnoresKubernetesMinorUpdates(t *testing.T) {
-	config := readFixtureFile(t, ".github/dependabot.yml")
-	if count := strings.Count(config, `dependency-name: "k8s.io/*"`); count < 2 {
-		t.Errorf("dependabot.yml has %d k8s.io ignore rule(s), want at least 2", count)
-	}
-	for _, updateType := range []string{
-		"version-update:semver-major",
-		"version-update:semver-minor",
+	config := strings.ReplaceAll(readFixtureFile(t, ".github/dependabot.yml"), "\r\n", "\n")
+	for _, directory := range []string{
+		"/plugins/kube-scheduler",
+		"/plugins/dra-driver",
+		"/test/integration/etcd-adapter",
 	} {
-		if count := strings.Count(config, updateType); count < 2 {
-			t.Errorf("dependabot.yml has %d %s entries, want at least 2", count, updateType)
+		marker := "    directory: " + directory
+		start := strings.Index(config, marker)
+		if start < 0 {
+			t.Errorf("dependabot.yml is missing directory %s", directory)
+			continue
 		}
+		block := config[start:]
+		if next := strings.Index(block[len(marker):], "\n  - package-ecosystem:"); next >= 0 {
+			block = block[:len(marker)+next]
+		}
+		for _, want := range []string{
+			`dependency-name: "k8s.io/*"`,
+			"version-update:semver-major",
+			"version-update:semver-minor",
+		} {
+			if !strings.Contains(block, want) {
+				t.Errorf("dependabot.yml %s entry is missing %s", directory, want)
+			}
+		}
+	}
+	if count := strings.Count(config, `dependency-name: "k8s.io/*"`); count < 3 {
+		t.Errorf("dependabot.yml has %d k8s.io ignore rule(s), want at least 3", count)
 	}
 }

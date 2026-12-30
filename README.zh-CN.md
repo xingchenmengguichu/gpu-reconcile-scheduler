@@ -215,7 +215,7 @@ Kubernetes 的术语沿用常规做法；HTTP 决策服务有两个入口：面�
 | CLI 与 MCP | beta | 单一二进制，只读 MCP 工具、capacity audit 与单写者 journal `recover`/`serve` 命令 |
 | 可观测性栈 | beta | Prometheus、Alertmanager、Grafana、文件遥测、runbook；Helm 两种模式都渲染共享 recording rules |
 | 操作台 | beta | 独立 admin 端口，默认关闭；可选 ingest-only 遥测 token 与可选静态命名 `viewer`/`operator`/`ingest`/`admin` 身份；经浏览器测试的明暗/移动端/只读控制台，session-only token、非乐观部分 PUT、可选 `If-Match`/409、显式审计理由与旧/新值、非破坏性状态刷新、只读 `/admin/overview` 状态/access/form-policy、危险变更确认与收紧的静态资源安全头；默认进程内 runtime 配置、可选单写者文件化持久化（同主机 advisory lock 与 revision CAS）、兼容旧共享 admin token，无跨进程/多副本一致性或完整 RBAC |
-| 遥测采集器 | beta | `telemetry collect` 支持 nvidia-smi CSV 与有界 Prometheus/DCGM HTTP 拉取；Helm DaemonSet；可选 ingest-only 管理员凭据；本地/CI kind e2e 检查 admin push 与 filter 路径；镜像未发布 |
+| 遥测采集器 | beta | `telemetry collect` 支持 nvidia-smi CSV 与有界 Prometheus/DCGM HTTP 拉取；Helm DaemonSet；可选 ingest-only 管理员凭据；本地/CI kind e2e 检查 admin push 与 filter 路径；v0.0.8 镜像已发布到 ghcr.io |
 | kube-scheduler adapter | alpha | tagged 适配器实现 PreFilter 校验/缓存、Kubernetes sidecar/overhead 转换及注解下限与各 hook（注入 CardSource），CI 测试；本地 Reserve 串行化、gang 预留事务化；可选 UUID/PCI 身份与节点别名、opt-in 拓扑策略、opt-in 严格 Card.Form 策略、opt-in 静态 ownership 强制与 opt-in live lease 水合；支持本地内存、HTTP 准入和直接 store-backed 租约模式（均有本地测试）；无真实集群运行或设备挂载 |
 | 真实 GPU 集群 | 未开始 | 只有单卡锚点；不声称生产可用 |
 
