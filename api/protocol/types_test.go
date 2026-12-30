@@ -119,3 +119,29 @@ func TestCardMeasuredSliceAccountingRoundTrip(t *testing.T) {
 		t.Fatalf("known-zero card lost known flag: %s", knownData)
 	}
 }
+
+func TestCardDeclaredSourceRoundTrip(t *testing.T) {
+	card := Card{
+		ID: "card-0", Node: "node-a", Form: "timeslice", SliceCount: 4,
+		MemoryMiB: 8192, DeclaredFreeMiB: 4096, DeclaredSampledAtMillis: 900,
+		DeclaredSource: "allocator", AllocatorID: "alloc-a", AllocatorEpoch: 2, AllocatorSequence: 7,
+		MeasuredFreeMiB: 6144, MeasuredUsedMiB: 2048, MeasuredAtMillis: 1000,
+	}
+	data, err := json.Marshal(card)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, field := range []string{`"declared_source":"allocator"`, `"allocator_id":"alloc-a"`, `"allocator_epoch":2`, `"allocator_sequence":7`} {
+		if !strings.Contains(string(data), field) {
+			t.Fatalf("marshaled card missing %s: %s", field, data)
+		}
+	}
+	var decoded Card
+	if err := json.Unmarshal(data, &decoded); err != nil {
+		t.Fatal(err)
+	}
+	if decoded.DeclaredSource != card.DeclaredSource || decoded.AllocatorID != card.AllocatorID ||
+		decoded.AllocatorEpoch != card.AllocatorEpoch || decoded.AllocatorSequence != card.AllocatorSequence {
+		t.Fatalf("round-tripped card = %+v", decoded)
+	}
+}

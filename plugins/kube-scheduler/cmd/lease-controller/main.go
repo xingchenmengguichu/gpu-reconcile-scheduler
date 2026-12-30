@@ -7,6 +7,13 @@
 // or high availability. Strict GPU preemption is not implemented by the closed
 // loop: the lease-aware extender rejects it fail-closed. Metrics describe one
 // process only.
+//
+// Observer release evidence is card-baseline scoped. A card with more than one
+// live lease is ambiguous for a card-wide baseline and fails closed: the
+// observer requires the lease's bound Pod UID confirmed gone, no competing live
+// lease on the card, and a fresh release sample ordered after that confirmation.
+// The active loop sets admission max-live-leases-per-card to one; per-allocation
+// device release remains a separate device or allocator probe boundary.
 package main
 
 import (

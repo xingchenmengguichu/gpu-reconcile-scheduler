@@ -1225,6 +1225,13 @@ func validateCard(c protocol.Card) error {
 	if err := model.ValidateCardIdentity(model.Card{ID: c.ID, UUID: c.UUID, PCIAddress: c.PCIAddress}); err != nil {
 		return err
 	}
+	if err := model.ValidateCardDeclared(model.Card{
+		ID: c.ID, DeclaredSource: c.DeclaredSource,
+		AllocatorID: c.AllocatorID, AllocatorEpoch: c.AllocatorEpoch,
+		AllocatorSequence: c.AllocatorSequence, DeclaredSampledAtMillis: c.DeclaredSampledAtMillis,
+	}); err != nil {
+		return err
+	}
 	return nil
 }
 
@@ -1253,6 +1260,10 @@ func toCard(c protocol.Card) model.Card {
 		// timestamp still fails strict availability.
 		DeclaredFreeMiB: c.DeclaredFreeMiB, DeclaredKnown: true,
 		DeclaredSampledAtMillis: c.DeclaredSampledAtMillis,
+		DeclaredSource:          c.DeclaredSource,
+		AllocatorID:             c.AllocatorID,
+		AllocatorEpoch:          c.AllocatorEpoch,
+		AllocatorSequence:       c.AllocatorSequence,
 		MeasuredFreeMiB:         c.MeasuredFreeMiB,
 		MeasuredUsedMiB:         c.MeasuredUsedMiB, SensitiveUsedMiB: c.SensitiveUsedMiB,
 		MeasuredAtMillis: c.MeasuredAtMillis, Stale: c.Stale,

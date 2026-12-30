@@ -54,6 +54,7 @@ func TestServeRejectsInvalidFlags(t *testing.T) {
 		{name: "oversized rate limit per second", args: []string{"serve", "-journal", journal, "-allow-request-cards", "-rate-limit-per-second", "1000000001", "-rate-limit-burst", "1"}},
 		{name: "zero rate limit burst", args: []string{"serve", "-journal", journal, "-allow-request-cards", "-rate-limit-per-second", "1"}},
 		{name: "negative rate limit burst", args: []string{"serve", "-journal", journal, "-allow-request-cards", "-rate-limit-burst", "-1"}},
+		{name: "negative max live leases per card", args: []string{"serve", "-journal", journal, "-allow-request-cards", "-max-live-leases-per-card", "-1"}},
 		{name: "rate limit without auth", args: []string{"serve", "-journal", journal, "-allow-request-cards", "-rate-limit-per-second", "1", "-rate-limit-burst", "1"}},
 	}
 	for _, tc := range cases {

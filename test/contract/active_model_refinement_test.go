@@ -1888,7 +1888,7 @@ func witnessClosedLoopStrictPathBypass(t *testing.T) {
 		t.Fatalf("strict options without lease URL err = %v, want lease admission URL refusal", err)
 	}
 	options := extender.Options{
-		MaxAge: time.Second, RequireLease: true,
+		MaxAge: time.Second, DeclaredMaxAgeMillis: 1000, RequireLease: true,
 		LeaseAdmissionURL: "http://127.0.0.1:1", LeaseAdmissionToken: "read-token",
 	}
 	if err := extender.ValidateActiveOptions(options); err != nil {
@@ -1908,7 +1908,7 @@ func witnessClosedLoopStrictPathBypass(t *testing.T) {
 
 func witnessClosedLoopPreemptBypass(t *testing.T) {
 	options := extender.Options{
-		MaxAge: time.Second, RequireLease: true,
+		MaxAge: time.Second, DeclaredMaxAgeMillis: 1000, RequireLease: true,
 		LeaseAdmissionURL: "http://127.0.0.1:1", LeaseAdmissionToken: "read-token",
 	}
 	if err := extender.ValidateActiveOptions(options); err != nil {

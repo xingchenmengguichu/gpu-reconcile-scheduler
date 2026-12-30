@@ -175,3 +175,44 @@ func TestGateDeclaredFreshnessKeepsMonotonicity(t *testing.T) {
 		}
 	}
 }
+
+func TestGateDeclaredFreshnessSkipsStaticCapacity(t *testing.T) {
+	gate := Gate{MarginMiB: 0, DeclaredMaxAgeMillis: 1_000, NowMillis: 2_000}
+	base := model.Card{
+		ID: "card-0", Node: "node-a", MemoryMiB: 8192,
+		DeclaredFreeMiB: 8192, MeasuredFreeMiB: 8192, MeasuredAtMillis: 1_900,
+	}
+	static := base
+	static.DeclaredSource = model.DeclaredSourceStaticCapacity
+	if decision := gate.Check(model.Pod{MemoryMiB: 1024}, static); !decision.Admit || decision.Reason != ReasonOK {
+		t.Fatalf("static capacity decision = %+v, want admit without allocator freshness", decision)
+	}
+
+	allocator := base
+	allocator.DeclaredSource = model.DeclaredSourceAllocator
+	allocator.AllocatorID = "alloc-a"
+	allocator.AllocatorEpoch = 2
+	allocator.AllocatorSequence = 7
+	allocator.DeclaredSampledAtMillis = 1_500
+	if decision := gate.Check(model.Pod{MemoryMiB: 1024}, allocator); !decision.Admit || decision.Reason != ReasonOK {
+		t.Fatalf("fresh allocator decision = %+v, want admit", decision)
+	}
+	allocator.DeclaredSampledAtMillis = 900
+	if decision := gate.Check(model.Pod{MemoryMiB: 1024}, allocator); decision.Admit || decision.Reason != ReasonDeclaredStale {
+		t.Fatalf("stale allocator decision = %+v, want declared_stale", decision)
+	}
+
+	staticTimestamp := static
+	staticTimestamp.DeclaredSampledAtMillis = 1_900
+	if decision := gate.Check(model.Pod{MemoryMiB: 1024}, staticTimestamp); decision.Admit || decision.Reason != ReasonDeclaredStale {
+		t.Fatalf("static with timestamp decision = %+v, want declared_stale", decision)
+	}
+	allocatorMissing := base
+	allocatorMissing.DeclaredSource = model.DeclaredSourceAllocator
+	allocatorMissing.AllocatorID = "alloc-a"
+	allocatorMissing.AllocatorEpoch = 2
+	allocatorMissing.AllocatorSequence = 7
+	if decision := gate.Check(model.Pod{MemoryMiB: 1024}, allocatorMissing); decision.Admit || decision.Reason != ReasonDeclaredStale {
+		t.Fatalf("allocator missing timestamp decision = %+v, want declared_stale", decision)
+	}
+}

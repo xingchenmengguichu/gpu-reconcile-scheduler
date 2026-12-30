@@ -47,6 +47,9 @@ func validateLeaseOptions(opts Options) error {
 		if strings.TrimSpace(opts.LeaseAdmissionToken) == "" {
 			return fmt.Errorf("extender: RequireLease requires a lease admission token")
 		}
+		if opts.DeclaredMaxAgeMillis <= 0 {
+			return fmt.Errorf("extender: RequireLease requires DeclaredMaxAgeMillis > 0")
+		}
 	}
 	return nil
 }
@@ -142,12 +145,24 @@ func hasMatchingLiveLease(leases []model.Lease, podUID string) bool {
 
 // strictDeclaredReason enforces declared-channel provenance in strict lease
 // mode. Legacy gate-only snapshots remain compatible because the check is off
-// unless RequireLease is enabled.
+// unless RequireLease is enabled. Strict mode requires an explicit source,
+// rejects the legacy measured fallback and malformed allocator metadata, and
+// requires a fresh allocator sample when the source is allocator. Static
+// capacity declarations are fixed values and carry no allocator timestamp.
 func (h *Handler) strictDeclaredReason(card model.Card) string {
 	if !h.requireLease {
 		return ""
 	}
-	if !card.DeclaredKnown || card.DeclaredSampledAtMillis <= 0 {
+	if card.DeclaredSource == "" || !model.KnownDeclaredSource(card.DeclaredSource) {
+		return ReasonDeclaredUnavailable
+	}
+	if !card.DeclaredKnown {
+		return ReasonDeclaredUnavailable
+	}
+	if err := model.ValidateCardDeclared(card); err != nil {
+		return ReasonDeclaredUnavailable
+	}
+	if card.DeclaredSource == model.DeclaredSourceAllocator && h.gate.DeclaredMaxAgeMillis <= 0 {
 		return ReasonDeclaredUnavailable
 	}
 	return ""
