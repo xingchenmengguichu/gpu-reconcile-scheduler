@@ -347,7 +347,6 @@ func TestTerminalCreateReplayResponseRetriesWithFreshRequestID(t *testing.T) {
 	pod := gatedGPUPod("gpu-pod", "uid-replay-response")
 	kube := k8sfake.NewSimpleClientset(pod)
 	uid := string(pod.UID)
-	baseRequestID := createRequestID(uid, "node-a", "card-a")
 	terminalID := "terminal-response-lease"
 	client := &terminalResponseAdmissionClient{inner: fixture.client, terminalID: terminalID}
 	controller := newFakeController(t, kube, client, "node-a", "card-a", newTestClock())
