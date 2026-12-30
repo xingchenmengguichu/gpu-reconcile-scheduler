@@ -1,0 +1,7 @@
+apiVersion: v2
+name: gpu-reconcile-scheduler
+description: Version surface fixture
+type: application
+version: 9.9.9
+appVersion: "9.9.9"
+kubeVersion: ">=1.35.0-0"

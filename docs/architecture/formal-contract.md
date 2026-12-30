@@ -19,7 +19,7 @@
 - **§3** gives the freshness, feasibility, score, identity, and lease/window
   predicates used below.
 - **§4** states contract properties C1–C5 with informal proof sketches, limits,
-  and the additive refinement waves (ADR 0020–0028).
+  and the additive refinement waves (ADR 0020–0030).
 - **§5** lists failure modes and explicit non-claims; **§6** maps properties to
   executable checks; **§7** states the related-work delta.
 - **Bottom line:** C1 binding-time safety, C2 allocation non-reinterpretation,
@@ -69,9 +69,11 @@ a disabled gate and a non-positive max age, and the `serve` path requires fresh
 telemetry and Pod-gone plus device-release evidence for an active-lease terminal
 transition. The single-node experiment and the deterministic core tests are the
 active evidence boundary. Older compatibility constructors with reduced
-enforcement, policy experiments, reservation planning, exact-device/DRA
-binding, and release operations are frozen historical material, not part of the
-active contract.
+enforcement, policy experiments, reservation planning, and exact-device/DRA
+binding are frozen historical material, not part of the active contract.
+GitHub release packaging, signing, and publication are active owner-gated
+engineering work (ADR 0030); registry publication is a separate owner-gated
+workflow and is not part of the active contract.
 
 ## 2. Active system model
 
@@ -208,6 +210,20 @@ placement or admission (`pkg/extender`, `pkg/admission/handler.go`).
 - A **pending** lease occupies its commitment from start/hold through its
   scheduled end or timeout. A pending lease may expire at timeout. Unknown
   duration has no automatic release event.
+- A **scheduled window** is half-open, `[scheduled_start_millis,
+  scheduled_end_millis)`. Supplied bounds are non-negative; when an end is set
+  it must be strictly after the start, and a new create cannot start in the
+  past. An invalid or empty window is rejected before any lease state or
+  journal revision changes; an idempotent replay resolves against the committed
+  lease before the new-create time checks.
+- An **idempotent create replay** that matches an existing lease returns that
+  lease. If the matching lease is already terminal, the replay is reported
+  distinctly as a terminal-lease replay error (`admission.TerminalLeaseError`)
+  carrying the lease view so a controller can choose a fresh request ID; it is
+  neither treated as an invalid response nor silently turned into a new lease.
+- **Lease status views** (`/status` lease views and `/live-leases`) preserve
+  `pod_bound_millis` when a Pod UID is bound, so a bound-pending timeout and
+  release-evidence checks use the bind time rather than the reservation start.
 - An active terminal transition requires
   `TerminalEvidence{PodGone: true, DeviceReleased: true}` with a valid
   non-future timestamp. Incomplete or invalid evidence is rejected and capacity
@@ -344,10 +360,20 @@ observer, and a collector sharing one atomic telemetry snapshot volume.
 Deployment accepts digest references (`repository@sha256:...`). ADR 0029 also
 adds an explicit declared source (`static-capacity` or `allocator`), one live
 lease per card in `activeLoop`, and observer release evidence only after the
-bound Pod UID is gone. Registry publishing and supply-chain certification remain
-owner-gated and are not claimed; Kustomize remains a legacy admission-only
-sample; DRA, MIG, multi-node, and HA remain frozen. The native Linux
-claim-grade boundary is unchanged.
+bound Pod UID is gone. ADR 0030 hardens admission and deployment: invalid
+scheduled windows are rejected before lease state or journal revision changes;
+an idempotent create replay that resolves to a terminal lease is reported
+distinctly so a controller chooses a fresh request ID; `/status` and
+`/live-leases` preserve `pod_bound_millis`; and Helm `activeLoop` wires
+namespace exemptions and the device-release declared source and requires an
+explicit existing-claim path for a retained admission PVC. GitHub release
+packaging, signing, and publication are active owner-gated engineering work;
+registry publishing is a separate owner-gated workflow. The release matrix has
+five images while `activeLoop` supports four; the chart accepts digest-pinned
+references; structural OpenSSF Scorecard limits are recorded, not gamed;
+supply-chain certification is not claimed. Kustomize remains a legacy
+admission-only sample; DRA, MIG, multi-node, and HA remain frozen. The native
+Linux claim-grade boundary is unchanged.
 
 **Proof sketch.** State transitions in `pkg/lease` and `pkg/lease/journal.go`
 check current state and terminal absorption under the store lock; `Claim` and
@@ -446,9 +472,11 @@ path is the claim-grade native Linux deployment result.
 - **Formal verification:** the properties above are proof sketches plus
   deterministic tests and evidence; no Coq, Lean, or TLA+ machine-checked proof
   is claimed.
-- **Frozen historical extensions:** C4, C5, reservation windows, DRA, policy
-  experiments, and release operations are not current contract, not active
-  evidence, and not required CI scope.
+- **Frozen historical extensions:** C4, C5, reservation planning windows, DRA,
+  and policy experiments are not current contract, not active evidence, and not
+  required CI scope. Release packaging, signing, and publication are active
+  owner-gated engineering work; registry publication is a separate owner-gated
+  workflow; neither is claim-grade evidence.
 
 ## 6. Active executable checks and mapping
 
@@ -470,10 +498,12 @@ the static observability and dashboard tests
 Prometheus rule unit tests (`hack/verify-observability.sh`), provenance
 status/navigation locks (`go test -race ./test/provenance`), and the
 kube-scheduler plugin (untagged and `k8s` tag), DRA driver, and etcd backend
-unit checks. `hack/verify-active-evidence.sh` also verifies the frozen
-platform-limited WSL2 archive against separate external pins without treating
-it as active evidence. The guards job checks shell syntax for every tracked
-`*.sh` file.
+unit checks. Required CI also checks image-reference pinning
+(`hack/verify-image-pins.sh`) and release version synchronization
+(`hack/verify-chart-version.sh`). `hack/verify-active-evidence.sh` also verifies
+the frozen platform-limited WSL2 archive against separate external pins without
+treating it as active evidence. The guards job checks shell syntax for every
+tracked `*.sh` file.
 
 | Property | Active implementation surface | Active checks and evidence |
 |---|---|---|

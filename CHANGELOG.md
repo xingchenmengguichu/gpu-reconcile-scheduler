@@ -67,6 +67,85 @@ All notable changes to this project are documented here. The format follows
 - Deterministic ledger allocation optimization: `pkg/ledger.Allocate` now uses heap/tournament paths with exact linear-scan fallbacks and differential reference tests; `Recorder.AddGap` saturates instead of wrapping, `Directory.TryBind` rejects negative/invalid counters and int64 overflow, `ServiceLedger` handles non-finite configuration and concurrent access, and `IdleCUSUM`/gang validate incomplete executors and negative priority/deadline fields.
 - Local scheduling correctness: kube-scheduler local `Reserve` serializes its rebuilt-directory check/reserve critical section to prevent concurrent oversubscription; `pkg/gang` reserves a group inside one executor transaction with buffered rollback; extender `/readyz` now rejects all-stale snapshots using the configured max-age and current clock.
 
+## [0.0.8] - 2026-12-30
+
+> Release publication is owner-gated and pending. This section records the
+> changes prepared for 0.0.8; it does not claim a published tag, release
+> assets, registry digest, or verification result before the owner-gated
+> workflow runs and verifies them.
+
+### Added
+
+- Active single-node closed loop (ADR 0027): a read-only named lease reader
+  limited to `/status` and `/live-leases`, a lease-aware strict extender with
+  `-require-lease`, a scheduling gate and `lease-gate-controller` with an
+  optional mutating webhook, and a separate `evidence_observer` role. Admission
+  remains the single lease authority; the default gate-only extender behavior
+  is unchanged.
+- Ordered terminal evidence and observer recovery (ADR 0028): v2 evidence with
+  `pod_gone_at_millis`, `device_released_at_millis`, and a positive evidence
+  maximum age; observer hydration from the read-only live-lease view; uniform
+  strict filter, prioritize, and preemption paths (`lease_preempt_unsupported`);
+  Pod UID/resourceVersion patch preconditions; opt-in `-unscheduled-timeout`;
+  and explicit declared provenance in strict mode.
+- Deployable active loop (ADR 0029): one component and image matrix
+  (`extender`, `lease-controller`, `lease-gate-controller`, `collector`), Helm
+  `activeLoop` as the supported installer with named callers, persistent
+  admission journal and audit log, strict extender, webhook TLS and scheduler
+  enrollment, independent observer credentials, and a shared telemetry volume;
+  digest-pinned image references; explicit `static-capacity` and `allocator`
+  declared sources; one live lease per card; and packaged kind functional
+  verification. Binary archives include the root CLI and nested lease
+  controllers.
+- Release assurance and hardening (ADR 0030): the release image matrix keeps
+  five images (`extender`, `lease-controller`, `lease-gate-controller`,
+  `collector`, and frozen compatibility `dra-driver`), while `activeLoop`
+  supports the first four. GitHub release packaging, signing, and publication
+  are active owner-gated engineering work; registry publication is a separate
+  owner-gated workflow; the chart accepts digest-pinned references; release
+  assets record provenance, signatures, SBOMs, and digests only after the
+  corresponding owner-gated run. The v0.0.8 release record template is in
+  [docs/operations/releases/v0.0.8.md](docs/operations/releases/v0.0.8.md).
+- Release version synchronization (`hack/verify-chart-version.sh` with fixtures
+  and self-test) across `VERSION`, `internal/version/version.go`, Helm chart
+  version/appVersion, the root values image tag, `CITATION.cff` version and
+  release date format, and both Kustomize image tags.
+
+### Changed
+
+- Evidence boundaries are explicit: deterministic synthetic active-loop, kind
+  functional wiring, platform-limited WSL2 (`claim_grade=false`), and unrun
+  native Linux claim-grade deployment stay separate classes. No GPU,
+  out-of-memory, HA, DRA, MIG, registry, or security-certification claim is
+  added; native claim-grade runs remain owner-gated and unrun.
+- Required CI includes image-reference pinning and release version
+  synchronization checks; tool versions and Python dependencies are pinned;
+  dependency review applies explicit severity, scope, and license policy.
+  Structural OpenSSF Scorecard limits (repository age, missing external
+  reviewers, absent external contributors) are recorded as limits, not gamed.
+- Release wording in `docs/scope.md`, the READMEs, branch protection,
+  publication checklist, security policy, install guide, and formal contract
+  now matches ADR 0030. The docs index and MkDocs navigation cover ADR 0030 and
+  the v0.0.8 release record.
+
+### Fixed
+
+- Admission scheduled windows: invalid or empty half-open windows are rejected
+  before any lease state or journal revision changes; a new create cannot start
+  in the past, while an idempotent replay remains resolvable after the original
+  window has passed.
+- Terminal lease replay: an idempotent create request that resolves to an
+  existing terminal lease returns a distinct `admission.TerminalLeaseError`
+  instead of an invalid-response error or a silently new lease, so a controller
+  can choose a fresh request ID.
+- Lease status: `/status` and `/live-leases` preserve `pod_bound_millis` so a
+  bound-pending timeout and evidence checks use the Pod bind time rather than
+  the reservation start.
+- Helm `activeLoop` wiring: namespace exemptions and the device-release declared
+  source reach the enforcing components, and a retained admission PVC requires
+  an explicit existing-claim path with an actionable failure when a reinstall
+  cannot adopt it.
+
 ## [0.0.7] - 2026-12-17
 
 ### Added
