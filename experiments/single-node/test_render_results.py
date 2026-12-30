@@ -58,6 +58,30 @@ def valid_provenance() -> dict:
     }
 
 
+def valid_approval() -> dict:
+    return {
+        "approved_by": "owner-approver",
+        "approval_reference": "owner-approval-001",
+        "approval_scope": renderer.protocol.CLOSED_LOOP_APPROVAL_SCOPE,
+    }
+
+
+def valid_reviewer_handoff() -> dict:
+    return {
+        "reviewer": "reviewer-name",
+        "handoff_reference": "review-001",
+        "self_attestation": False,
+    }
+
+
+def valid_source() -> dict:
+    return {
+        "commit": valid_provenance()["git_commit"],
+        "tree": "0123456789abcdef0123456789abcdef01234567",
+        "archive_sha256": "c" * 64,
+    }
+
+
 def collect_raw_columns() -> tuple:
     return (
         "trial_id",
@@ -1415,6 +1439,12 @@ def create_closed_loop_fixture(
             "paired": timer_paired,
             "reason": "timer-only baseline remains in the harness-driven lease phase",
         },
+        "deployment_contract": dict(
+            renderer.protocol.CLOSED_LOOP_DEPLOYMENT_CONTRACT
+        ),
+        "approval": valid_approval(),
+        "reviewer_handoff": valid_reviewer_handoff(),
+        "source": valid_source(),
         "baseline": {
             "samples": renderer.protocol.CLOSED_LOOP_BASELINE_SAMPLES,
             "used_mib": 1500,
@@ -1511,6 +1541,85 @@ class ClosedLoopHandoffTests(unittest.TestCase):
             write_json(summary_path, summary)
             with self.assertRaisesRegex(renderer.RenderError, "differs from raw"):
                 renderer.validate_closed_loop_handoff(fixture)
+
+    def test_closed_loop_handoff_rejects_approval_reviewer_and_source_gaps(self) -> None:
+        with tempfile.TemporaryDirectory() as temp_dir:
+            base = Path(temp_dir)
+            cases = (
+                (
+                    "approval-missing",
+                    lambda metadata: metadata.pop("approval"),
+                    "approval",
+                ),
+                (
+                    "approval-field",
+                    lambda metadata: metadata["approval"].update(
+                        {"approved_by": ""}
+                    ),
+                    "approval field approved_by",
+                ),
+                (
+                    "approval-scope",
+                    lambda metadata: metadata["approval"].update(
+                        {"approval_scope": "native-linux-claim-grade"}
+                    ),
+                    "approval scope",
+                ),
+                (
+                    "reviewer-missing",
+                    lambda metadata: metadata.pop("reviewer_handoff"),
+                    "reviewer handoff",
+                ),
+                (
+                    "reviewer-self",
+                    lambda metadata: metadata["reviewer_handoff"].update(
+                        {"reviewer": "owner-approver"}
+                    ),
+                    "separate from approved_by",
+                ),
+                (
+                    "reviewer-self-attested",
+                    lambda metadata: metadata["reviewer_handoff"].update(
+                        {"self_attestation": True}
+                    ),
+                    "self_attestation=false",
+                ),
+                (
+                    "source-missing",
+                    lambda metadata: metadata.pop("source"),
+                    "source",
+                ),
+                (
+                    "source-commit",
+                    lambda metadata: metadata["source"].update(
+                        {"commit": "f" * 40}
+                    ),
+                    "source commit",
+                ),
+                (
+                    "source-bad-tree",
+                    lambda metadata: metadata["source"].update(
+                        {"tree": "not-a-tree"}
+                    ),
+                    "source tree",
+                ),
+                (
+                    "deployment-contract",
+                    lambda metadata: metadata["deployment_contract"].update(
+                        {"declared_source": "allocator"}
+                    ),
+                    "deployment_contract",
+                ),
+            )
+            for name, mutate, message in cases:
+                with self.subTest(case=name):
+                    fixture = create_closed_loop_fixture(base / name)
+                    metadata_path = fixture / "metadata.json"
+                    metadata = json.loads(metadata_path.read_text(encoding="utf-8"))
+                    mutate(metadata)
+                    write_json(metadata_path, metadata)
+                    with self.assertRaisesRegex(renderer.RenderError, message):
+                        renderer.validate_closed_loop_handoff(fixture)
 
     def test_closed_loop_handoff_rejects_missing_inputs(self) -> None:
         with tempfile.TemporaryDirectory() as temp_dir:

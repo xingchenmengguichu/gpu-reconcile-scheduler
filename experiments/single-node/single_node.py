@@ -97,11 +97,86 @@ CLOSED_LOOP_ARM = "production_closed_loop"
 CLOSED_LOOP_REPEATS = 3
 CLOSED_LOOP_SEED = 20261230
 CLOSED_LOOP_MAX_AGE = "30s"
+CLOSED_LOOP_DECLARED_MAX_AGE_MILLIS = 30000
 CLOSED_LOOP_TELEMETRY_INTERVAL_MS = 1000
 CLOSED_LOOP_BASELINE_SAMPLES = 10
 CLOSED_LOOP_BASELINE_INTERVAL_SECONDS = 1
 CLOSED_LOOP_BASELINE_DRIFT_TOLERANCE_MIB = LEASE_MEMORY_TOLERANCE_MIB
 CLOSED_LOOP_NEGATIVE_CONTROL_OFFSET_MS = LEASE_PROBE_OFFSET_MS
+
+NATIVE_LINUX_APPROVAL_SCOPE = "native-linux-claim-grade"
+CLOSED_LOOP_APPROVAL_SCOPE = "native-linux-closed-loop"
+APPROVAL_FIELDS: Tuple[str, ...] = (
+    "approved_by",
+    "approval_reference",
+    "approval_scope",
+)
+REVIEWER_HANDOFF_FIELDS: Tuple[str, ...] = ("reviewer", "handoff_reference")
+SOURCE_FIELDS: Tuple[str, ...] = ("commit", "tree", "archive_sha256")
+CLOSED_LOOP_DECLARED_SOURCES: Tuple[str, ...] = ("static-capacity", "allocator")
+CLOSED_LOOP_DECLARED_SOURCE = "static-capacity"
+CLOSED_LOOP_DEPLOYMENT_CONTRACT: Dict[str, Any] = {
+    "declared_source": CLOSED_LOOP_DECLARED_SOURCE,
+    "journal": "persistent",
+    "max_live_leases_per_card": 1,
+    "webhook_scheduler_enrollment": True,
+    "collector_snapshot": "shared-atomic",
+    "release_source": "collector-snapshot",
+}
+
+
+def _is_hex(value: Any, minimum: int, maximum: int) -> bool:
+    return (
+        isinstance(value, str)
+        and minimum <= len(value) <= maximum
+        and all(character in "0123456789abcdef" for character in value)
+    )
+
+
+def native_approval_error(approval: Any, expected_scope: str) -> str:
+    """Return an empty string when the approval record is complete."""
+    if not isinstance(approval, dict):
+        return "approval record is missing"
+    for field in APPROVAL_FIELDS:
+        value = approval.get(field)
+        if not isinstance(value, str) or not value.strip():
+            return "approval field %s is missing" % field
+    if approval.get("approval_scope") != expected_scope:
+        return (
+            "approval scope %r does not match required scope %r"
+            % (approval.get("approval_scope"), expected_scope)
+        )
+    return ""
+
+
+def reviewer_handoff_error(handoff: Any, approved_by: Any) -> str:
+    """Return an empty string when the separate reviewer handoff is complete."""
+    if not isinstance(handoff, dict):
+        return "reviewer handoff record is missing"
+    for field in REVIEWER_HANDOFF_FIELDS:
+        value = handoff.get(field)
+        if not isinstance(value, str) or not value.strip():
+            return "reviewer handoff field %s is missing" % field
+    if handoff.get("self_attestation") is not False:
+        return "reviewer handoff must record self_attestation=false"
+    reviewer = str(handoff.get("reviewer", "")).strip()
+    approver = str(approved_by or "").strip()
+    if approver and reviewer.casefold() == approver.casefold():
+        return "reviewer handoff must be separate from approved_by"
+    return ""
+
+
+def source_record_error(source: Any) -> str:
+    """Return an empty string when commit, tree, and archive hash are recorded."""
+    if not isinstance(source, dict):
+        return "source record is missing"
+    if not _is_hex(source.get("commit"), 40, 64):
+        return "source commit is not a hexadecimal commit hash"
+    if not _is_hex(source.get("tree"), 40, 64):
+        return "source tree is not a hexadecimal tree hash"
+    if not _is_hex(source.get("archive_sha256"), 64, 64):
+        return "source archive hash is not a SHA-256 hex digest"
+    return ""
 
 RAW_COLUMNS: Tuple[str, ...] = (
     "trial_id",

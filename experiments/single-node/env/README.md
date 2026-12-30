@@ -12,7 +12,7 @@ no skip-as-pass path.
 |---|---|
 | [preflight.sh](preflight.sh) | Read-only prerequisite checks. Prints `PASS`, `FAIL`, `WARN`, and `INFO` lines; exits 0 only when no check failed |
 | [test_preflight.sh](test_preflight.sh) | Pure shell self-test with fake `uname`, `nvidia-smi`, `kubectl`, `k3s`, Docker, NVIDIA runtime, and `ldconfig` commands. Needs no GPU and no cluster |
-| [run_native_linux.sh](run_native_linux.sh) | Claim-grade native-Linux stage runner: fails closed on a dirty tracked tree, records provenance and sanitized transcripts for preflight, touch canary, k3s GPU smoke, collect, and cluster, and runs them in fixed order |
+| [run_native_linux.sh](run_native_linux.sh) | Claim-grade native-Linux stage runner: fails closed on a dirty tracked or untracked non-ignored source tree, missing approval fields, or an invalid reviewer handoff; records approval, reviewer, source commit/tree/archive hash, provenance, and sanitized transcripts for preflight, touch canary, k3s GPU smoke, collect, and cluster, and runs them in fixed order |
 | [test_run_native_linux.sh](test_run_native_linux.sh) | Pure shell self-test with fake preflight, harness, smoke, and git commands. Needs no GPU and no cluster |
 | [run_native_closed_loop.sh](run_native_closed_loop.sh) | Owner-gated native closed-loop deployment runner: requires explicit owner approval, runs preflight, the production closed-loop harness phase, and the handoff check, and writes a claim-grade manifest only after all stages pass. Unrun in the repository |
 | [test_run_native_closed_loop.sh](test_run_native_closed_loop.sh) | Pure shell self-test with fake preflight, closed-loop harness, and handoff commands. Needs no GPU and no cluster |
@@ -82,20 +82,28 @@ Kubernetes objects.
 
 ## Native runner provenance and fail-closed checks
 
-`run_native_linux.sh` requires a tracked, clean repository (`git rev-parse
-HEAD` succeeds and `git status --porcelain --untracked-files=no` is empty)
-before it creates the output root or runs any stage. Untracked output
-directories are ignored. A dirty or unreadable tracked tree exits 1 with no
-output directory and no manifest. The runner records provenance in both
-`environment.json` and `manifest.json` with fields `git_commit`, `tracked_tree`
+`run_native_linux.sh` requires a clean source repository (`git rev-parse HEAD`
+succeeds, `git rev-parse HEAD^{tree}` yields the tree hash, `git archive
+--format=tar` yields the source archive hash, and `git status --porcelain
+--untracked-files=all` is empty) before it creates the output root or runs any
+stage. Tracked changes and untracked non-ignored files both make the source
+tree dirty; a dirty or unreadable tree, missing tree/archive hash, or a
+source-inspection failure exits 1 with no output directory and no manifest.
+The runner also requires `approved_by`, `approval_reference`, and
+`approval_scope=native-linux-claim-grade`, plus a separate reviewer handoff
+(`reviewer` and `reviewer_handoff_reference`) whose reviewer differs from
+`approved_by`; these can be passed as flags or matching environment variables.
+The runner records `approval`, `reviewer_handoff`, and `source`
+(`commit`, `tree`, `archive_sha256`) with provenance in both `environment.json`
+and `manifest.json`. Provenance fields are `git_commit`, `tracked_tree`
 (`clean` for a completed claim-grade run), and `scripts`, mapping relative
 paths of `harness.py`, `single_node.py`, `preflight.sh`,
 `run_native_linux.sh`, `run_wsl_platform_limited.sh`,
 `run_native_closed_loop.sh`, and `experiments/k3s-gpu-smoke/run.sh` to their
 SHA-256 digests. The harness writes the same provenance fields in
-`metadata.json` for collect, cluster, lease-only, and closed-loop runs. Stage order and exit-code propagation are unchanged:
-preflight, touch canary, k3s GPU smoke, collect, cluster, then manifest and
-checksum verification.
+`metadata.json` for collect, cluster, lease-only, and closed-loop runs. Stage
+order and exit-code propagation are unchanged: preflight, touch canary, k3s
+GPU smoke, collect, cluster, then manifest and checksum verification.
 
 The runner archives sanitized transcripts at `transcripts/preflight.log`,
 `transcripts/touch-canary.log`, `transcripts/k3s-gpu-smoke.log`,
@@ -114,29 +122,44 @@ runner remains owner-gated.
 [run_native_closed_loop.sh](run_native_closed_loop.sh) prepares the
 pre-registered native closed-loop deployment phase from
 [the protocol](../README.md#experiment-3-native-closed-loop-deployment-owner-gated-unrun).
-It requires explicit owner approval and a native Linux host:
+It requires explicit owner approval, recorded approval fields, a separate
+reviewer handoff, and a native Linux host:
 
 ```bash
-OWNER_APPROVED_NATIVE_CLOSED_LOOP=1   bash experiments/single-node/env/run_native_closed_loop.sh
-bash experiments/single-node/env/run_native_closed_loop.sh --owner-approved
+export APPROVED_BY=<owner> APPROVAL_REFERENCE=<approval-id>
+export APPROVAL_SCOPE=native-linux-closed-loop
+export REVIEWER=<reviewer> REVIEWER_HANDOFF_REFERENCE=<review-id>
+OWNER_APPROVED_NATIVE_CLOSED_LOOP=1 \
+  bash experiments/single-node/env/run_native_closed_loop.sh
+bash experiments/single-node/env/run_native_closed_loop.sh --owner-approved \
+  --approved-by <owner> --approval-reference <approval-id> \
+  --approval-scope native-linux-closed-loop --reviewer <reviewer> \
+  --reviewer-handoff-reference <review-id>
 ```
 
 | Stage | Command and behavior |
 |---|---|
 | 1. Preflight | `REQUIRE_NATIVE_LINUX=1 bash experiments/single-node/env/preflight.sh`; archives `transcripts/preflight.log` |
-| 2. Closed-loop deployment | `python3 experiments/single-node/harness.py closed-loop --output-dir <output_root>/closed-loop --owner-approved --require-native-linux`; runs real node telemetry, production admission/extender/scheduler/gate-controller/observer, baseline stability, the held-device negative control, evidence-gated release, and capacity reuse; archives `transcripts/closed-loop.log` |
-| 3. Handoff check | `python3 experiments/single-node/render_results.py --closed-loop-handoff <output_root>/closed-loop`; recomputes criteria from raw rows and validates native scope, provenance, baseline, timer-arm asymmetry, and grid; archives `transcripts/handoff.log` |
+| 2. Closed-loop deployment | `python3 experiments/single-node/harness.py closed-loop --output-dir <output_root>/closed-loop --owner-approved --require-native-linux --approved-by ... --approval-reference ... --approval-scope native-linux-closed-loop --reviewer ... --reviewer-handoff-reference ...`; runs the collector-owned real node telemetry, production admission/extender/scheduler/gate-controller/webhook/observer, baseline stability, the held-device negative control, evidence-gated release, and capacity reuse; archives `transcripts/closed-loop.log` |
+| 3. Handoff check | `python3 experiments/single-node/render_results.py --closed-loop-handoff <output_root>/closed-loop`; recomputes criteria from raw rows and validates native scope, provenance, approval, reviewer handoff, source record, deployment contract, baseline, timer-arm asymmetry, and grid; archives `transcripts/handoff.log` |
 
 The default output root is
 `experiments/single-node/results/native-closed-loop-<UTC>`. The runner refuses
-an existing output directory, a dirty tracked tree, WSL2, or missing owner
-approval before creating output. It writes `environment.json` (schema
+an existing output directory, a dirty tracked or untracked non-ignored source
+tree, missing or mismatched approval fields, a missing or self-attesting
+reviewer handoff, missing tree/archive hashes, WSL2, or missing owner approval
+before creating output. It writes `environment.json` (schema
 `native-closed-loop-environment/v1`), `manifest.json` (schema
 `native-closed-loop-run/v1`), and `SHA256SUMS` only after all three stages pass;
 any failure retains partial output without a manifest or checksum file. No
-native closed-loop run has been executed. The observer deployment must be
-checked against the ADR 0028 read-only hydration flags at the run commit before
-the first owner-gated run.
+native closed-loop run has been executed. The prepared deployment targets the
+ADR 0029 contracts: `static-capacity` declared source (allocator state requires
+explicit allocator identity and a fresh timestamp), a persistent host journal
+directory, one live lease per card, webhook scheduler enrollment with TLS,
+a collector sharing one atomic snapshot volume, and observer release evidence
+sourced from that collector snapshot. The observer and gate-controller
+deployments must be checked against the ADR 0028/0029 flags at the run commit
+before the first owner-gated run.
 
 ## WSL2 platform-limited runner
 

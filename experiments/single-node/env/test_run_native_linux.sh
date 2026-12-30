@@ -202,6 +202,13 @@ SH
 cat >"$fakebin/git" <<'SH'
 #!/usr/bin/env bash
 case "$*" in
+  *"rev-parse HEAD^{tree}"*)
+    if [ "${FAKE_GIT_NO_TREE:-0}" = "1" ]; then
+      printf 'fatal: fake git tree unavailable\n' >&2
+      exit 128
+    fi
+    printf '%s\n' "${FAKE_GIT_TREE:-fedcba9876543210fedcba9876543210fedcba98}"
+    ;;
   *"rev-parse HEAD"*)
     if [ "${FAKE_GIT_NO_COMMIT:-0}" = "1" ]; then
       printf 'fatal: fake git repository unavailable\n' >&2
@@ -209,7 +216,7 @@ case "$*" in
     fi
     printf '%s\n' "${FAKE_GIT_COMMIT:-0123456789abcdef0123456789abcdef01234567}"
     ;;
-  *"status --porcelain --untracked-files=no"*)
+  *"status --porcelain --untracked-files=all"*)
     if [ "${FAKE_GIT_STATUS_FAIL:-0}" = "1" ]; then
       printf 'fatal: fake git status failed\n' >&2
       exit 128
@@ -217,6 +224,16 @@ case "$*" in
     if [ "${FAKE_GIT_DIRTY:-0}" = "1" ]; then
       printf ' M experiments/single-node/harness.py\n'
     fi
+    if [ "${FAKE_GIT_UNTRACKED:-0}" = "1" ]; then
+      printf '?? experiments/single-node/untracked-source.py\n'
+    fi
+    ;;
+  *"archive --format=tar"*)
+    if [ "${FAKE_GIT_ARCHIVE_FAIL:-0}" = "1" ]; then
+      printf 'fatal: fake git archive failed\n' >&2
+      exit 128
+    fi
+    printf 'fake-source-archive'
     ;;
   *)
     printf 'fake-git: unexpected arguments: %s\n' "$*" >&2
@@ -251,8 +268,16 @@ run_runner() {
     "FAKE_NVIDIA_FAIL=0"
     "FAKE_GIT_COMMIT=0123456789abcdef0123456789abcdef01234567"
     "FAKE_GIT_DIRTY=0"
+    "FAKE_GIT_UNTRACKED=0"
     "FAKE_GIT_NO_COMMIT=0"
+    "FAKE_GIT_NO_TREE=0"
+    "FAKE_GIT_ARCHIVE_FAIL=0"
     "FAKE_GIT_STATUS_FAIL=0"
+    "APPROVED_BY=owner-approver"
+    "APPROVAL_REFERENCE=owner-approval-001"
+    "APPROVAL_SCOPE=native-linux-claim-grade"
+    "REVIEWER=reviewer-name"
+    "REVIEWER_HANDOFF_REFERENCE=review-001"
     "FAKE_PREFLIGHT_FAIL=0"
     "FAKE_SMOKE_FAIL=0"
     "FAKE_SMOKE_NO_MARKER=0"
@@ -499,6 +524,70 @@ else
 fi
 
 reset_log
+untracked_output="$tmp/out/untracked"
+run_runner "OUTPUT_ROOT=$untracked_output" "FAKE_GIT_UNTRACKED=1"
+expect_failure "untracked non-ignored source files fail closed"
+expect_output "untracked non-ignored source files fail closed" "untracked source files"
+if [ -e "$untracked_output" ]; then
+  bad "untracked source rejection creates no output directory"
+else
+  ok "untracked source rejection creates no output directory"
+fi
+if [ -s "$fake_log" ]; then
+  bad "untracked source rejection stops before preflight"
+else
+  ok "untracked source rejection stops before preflight"
+fi
+
+reset_log
+missing_tree_output="$tmp/out/missing-tree"
+run_runner "OUTPUT_ROOT=$missing_tree_output" "FAKE_GIT_NO_TREE=1"
+expect_failure "missing source tree fails closed"
+expect_output "missing source tree fails closed" "cannot determine source tree hash"
+if [ -e "$missing_tree_output" ]; then
+  bad "missing source tree rejection creates no output directory"
+else
+  ok "missing source tree rejection creates no output directory"
+fi
+
+reset_log
+archive_fail_output="$tmp/out/archive-fail"
+run_runner "OUTPUT_ROOT=$archive_fail_output" "FAKE_GIT_ARCHIVE_FAIL=1"
+expect_failure "source archive hash failure fails closed"
+expect_output "source archive hash failure fails closed" "cannot compute source archive hash"
+if [ -e "$archive_fail_output" ]; then
+  bad "source archive failure creates no output directory"
+else
+  ok "source archive failure creates no output directory"
+fi
+
+for case_spec in \
+  "approved-by|APPROVED_BY=|approval fields" \
+  "approval-reference|APPROVAL_REFERENCE=|approval fields" \
+  "approval-scope|APPROVAL_SCOPE=|approval fields" \
+  "wrong-scope|APPROVAL_SCOPE=native-linux-closed-loop|does not match" \
+  "reviewer|REVIEWER=|reviewer handoff" \
+  "reviewer-handoff|REVIEWER_HANDOFF_REFERENCE=|reviewer handoff" \
+  "self-reviewer|REVIEWER=OWNER-APPROVER|separate from approved_by"; do
+  IFS='|' read -r case_name override needle <<<"$case_spec"
+  reset_log
+  refusal_output="$tmp/out/refusal-$case_name"
+  run_runner "OUTPUT_ROOT=$refusal_output" "$override"
+  expect_failure "missing or invalid $case_name rejected"
+  expect_output "missing or invalid $case_name rejected" "$needle"
+  if [ -e "$refusal_output" ]; then
+    bad "$case_name rejection creates no output directory"
+  else
+    ok "$case_name rejection creates no output directory"
+  fi
+  if [ -s "$fake_log" ]; then
+    bad "$case_name rejection stops before preflight"
+  else
+    ok "$case_name rejection stops before preflight"
+  fi
+done
+
+reset_log
 default_results="$fake_repo/experiments/single-node/results"
 rm -rf "$default_results"
 run_runner "FAKE_PREFLIGHT_FAIL=1"
@@ -720,6 +809,33 @@ if provenance.get("tracked_tree") != "clean":
     raise SystemExit("provenance tracked_tree is not clean")
 if manifest.get("provenance") != provenance:
     raise SystemExit("manifest provenance differs from environment provenance")
+expected_approval = {
+    "approved_by": "owner-approver",
+    "approval_reference": "owner-approval-001",
+    "approval_scope": "native-linux-claim-grade",
+}
+if environment_file.get("approval") != expected_approval:
+    raise SystemExit("environment approval record is incomplete")
+if manifest.get("approval") != expected_approval:
+    raise SystemExit("manifest approval record is incomplete")
+expected_reviewer = {
+    "reviewer": "reviewer-name",
+    "handoff_reference": "review-001",
+    "self_attestation": False,
+}
+if environment_file.get("reviewer_handoff") != expected_reviewer:
+    raise SystemExit("environment reviewer handoff is incomplete")
+if manifest.get("reviewer_handoff") != expected_reviewer:
+    raise SystemExit("manifest reviewer handoff is incomplete")
+expected_source = {
+    "commit": "0123456789abcdef0123456789abcdef01234567",
+    "tree": "fedcba9876543210fedcba9876543210fedcba98",
+    "archive_sha256": hashlib.sha256(b"fake-source-archive").hexdigest(),
+}
+if environment_file.get("source") != expected_source:
+    raise SystemExit("environment source record is incomplete: %r" % environment_file.get("source"))
+if manifest.get("source") != expected_source:
+    raise SystemExit("manifest source record is incomplete")
 provenance_scripts = provenance.get("scripts") or {}
 for relative_path in (
     "experiments/single-node/harness.py",

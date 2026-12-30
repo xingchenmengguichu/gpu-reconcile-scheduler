@@ -988,6 +988,255 @@ class ClosedLoopProtocolTests(unittest.TestCase):
                 "owner-token", "observer-token", "owner-token"
             )
 
+    def test_native_approval_reviewer_and_source_validation(self) -> None:
+        approval = {
+            "approved_by": "owner-approver",
+            "approval_reference": "owner-approval-001",
+            "approval_scope": protocol.CLOSED_LOOP_APPROVAL_SCOPE,
+        }
+        self.assertEqual(
+            protocol.native_approval_error(
+                approval, protocol.CLOSED_LOOP_APPROVAL_SCOPE
+            ),
+            "",
+        )
+        for field in protocol.APPROVAL_FIELDS:
+            broken = dict(approval)
+            broken[field] = ""
+            self.assertIn(
+                field,
+                protocol.native_approval_error(
+                    broken, protocol.CLOSED_LOOP_APPROVAL_SCOPE
+                ),
+            )
+        self.assertIn(
+            "missing",
+            protocol.native_approval_error(
+                None, protocol.CLOSED_LOOP_APPROVAL_SCOPE
+            ),
+        )
+        self.assertIn(
+            "does not match",
+            protocol.native_approval_error(
+                approval, protocol.NATIVE_LINUX_APPROVAL_SCOPE
+            ),
+        )
+        handoff = {
+            "reviewer": "reviewer-name",
+            "handoff_reference": "review-001",
+            "self_attestation": False,
+        }
+        self.assertEqual(
+            protocol.reviewer_handoff_error(handoff, "owner-approver"), ""
+        )
+        self.assertIn(
+            "separate",
+            protocol.reviewer_handoff_error(
+                dict(handoff, reviewer="Owner-Approver"), "owner-approver"
+            ),
+        )
+        self.assertIn(
+            "self_attestation=false",
+            protocol.reviewer_handoff_error(
+                dict(handoff, self_attestation=True), "owner-approver"
+            ),
+        )
+        self.assertIn(
+            "reviewer handoff field handoff_reference",
+            protocol.reviewer_handoff_error(
+                dict(handoff, handoff_reference=""), "owner-approver"
+            ),
+        )
+        source = {
+            "commit": "a" * 40,
+            "tree": "b" * 40,
+            "archive_sha256": "c" * 64,
+        }
+        self.assertEqual(protocol.source_record_error(source), "")
+        self.assertIn(
+            "source commit",
+            protocol.source_record_error(dict(source, commit="xyz")),
+        )
+        self.assertIn(
+            "source tree",
+            protocol.source_record_error(dict(source, tree="b" * 39)),
+        )
+        self.assertIn(
+            "source archive hash",
+            protocol.source_record_error(
+                dict(source, archive_sha256="c" * 63)
+            ),
+        )
+        self.assertIn("source record is missing", protocol.source_record_error(None))
+
+    def test_source_state_rejects_untracked_and_dirty_sources(self) -> None:
+        valid = {
+            "commit": "a" * 40,
+            "tree": "b" * 40,
+            "archive_sha256": "c" * 64,
+            "status_readable": True,
+            "tracked_dirty": False,
+            "untracked": [],
+            "clean": True,
+        }
+        self.assertEqual(harness.source_state_error(valid), "")
+        self.assertIn(
+            "untracked source files",
+            harness.source_state_error(dict(valid, untracked=["scratch.txt"])),
+        )
+        self.assertIn(
+            "tracked files are dirty",
+            harness.source_state_error(dict(valid, tracked_dirty=True)),
+        )
+        self.assertIn(
+            "cannot inspect source status",
+            harness.source_state_error(dict(valid, status_readable=False)),
+        )
+        self.assertIn(
+            "source commit",
+            harness.source_state_error(dict(valid, commit="unavailable")),
+        )
+        with mock.patch.object(harness, "_git_output") as git_output, \
+            mock.patch.object(
+                harness, "_git_archive_sha256", return_value="c" * 64
+            ):
+            def fake_git(_repository, args):
+                if args[:2] == ["rev-parse", "HEAD^{tree}"]:
+                    return "b" * 40
+                if args[:2] == ["rev-parse", "HEAD"]:
+                    return "a" * 40
+                if args[:1] == ["status"]:
+                    return "?? experiments/single-node/scratch.txt\n"
+                raise AssertionError("unexpected git args: %r" % (args,))
+
+            git_output.side_effect = fake_git
+            state = harness.build_source_metadata(Path("."))
+        self.assertFalse(state["clean"])
+        self.assertFalse(state["tracked_dirty"])
+        self.assertEqual(
+            state["untracked"], ["experiments/single-node/scratch.txt"]
+        )
+        self.assertIn("untracked source files", harness.source_state_error(state))
+
+    def test_closed_loop_declared_source_and_component_manifests(self) -> None:
+        self.assertEqual(
+            protocol.CLOSED_LOOP_DEPLOYMENT_CONTRACT,
+            {
+                "declared_source": "static-capacity",
+                "journal": "persistent",
+                "max_live_leases_per_card": 1,
+                "webhook_scheduler_enrollment": True,
+                "collector_snapshot": "shared-atomic",
+                "release_source": "collector-snapshot",
+            },
+        )
+        self.assertEqual(
+            protocol.CLOSED_LOOP_DECLARED_SOURCES,
+            ("static-capacity", "allocator"),
+        )
+        collector = harness.build_closed_loop_collector_manifest(
+            "registry/collector:test", "/var/lib/telemetry"
+        )
+        for needle in (
+            "index,memory.total,memory.used,memory.free,uuid,pci.bus_id",
+            "-declared-file /var/lib/gpu/telemetry/declared.json",
+            '-declared-source "static-capacity"',
+            "snapshot.json.tmp",
+            "mv /var/lib/gpu/telemetry/snapshot.json.tmp /var/lib/gpu/telemetry/snapshot.json",
+            "path: /var/lib/telemetry",
+        ):
+            self.assertIn(needle, collector)
+        allocator = harness.build_closed_loop_collector_manifest(
+            "registry/collector:test", "/var/lib/telemetry", "allocator"
+        )
+        self.assertIn('-declared-source "allocator"', allocator)
+        with self.assertRaises(harness.HarnessError):
+            harness.build_closed_loop_collector_manifest(
+                "registry/collector:test", "/var/lib/telemetry", "unknown"
+            )
+        webhook = harness.build_closed_loop_webhook_manifest(
+            "namespace-a", "Y2EtYnVuZGxl"
+        )
+        for needle in (
+            "kind: Service",
+            "kind: MutatingWebhookConfiguration",
+            "name: lease-gate-controller-webhook",
+            "namespaceSelector:",
+            "kubernetes.io/metadata.name: namespace-a",
+            "failurePolicy: Fail",
+            "reinvocationPolicy: Never",
+            "path: /mutate",
+            "caBundle: Y2EtYnVuZGxl",
+            "resources: [\"pods\"]",
+        ):
+            self.assertIn(needle, webhook)
+
+    def test_closed_loop_command_refuses_incomplete_records(self) -> None:
+        base = {
+            "owner_approved": True,
+            "approved_by": "owner-approver",
+            "approval_reference": "owner-approval-001",
+            "approval_scope": protocol.CLOSED_LOOP_APPROVAL_SCOPE,
+            "reviewer": "reviewer-name",
+            "reviewer_handoff_reference": "review-001",
+        }
+        cases = (
+            (
+                "missing-approval",
+                {"approved_by": ""},
+                "approval field approved_by",
+            ),
+            (
+                "wrong-scope",
+                {"approval_scope": protocol.NATIVE_LINUX_APPROVAL_SCOPE},
+                "approval scope",
+            ),
+            (
+                "missing-reviewer",
+                {"reviewer": ""},
+                "reviewer handoff field reviewer",
+            ),
+            (
+                "self-reviewer",
+                {"reviewer": "owner-approver"},
+                "separate from approved_by",
+            ),
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            for name, overrides, message in cases:
+                with self.subTest(case=name):
+                    args = SimpleNamespace(
+                        output_dir=str(Path(directory) / name), **dict(base, **overrides)
+                    )
+                    with self.assertRaisesRegex(harness.HarnessError, message):
+                        harness.command_closed_loop(args)
+                    self.assertFalse(Path(args.output_dir).exists())
+            args = SimpleNamespace(
+                output_dir=str(Path(directory) / "untracked"), **base
+            )
+            with mock.patch.object(
+                harness,
+                "platform_details",
+                return_value={"platform_class": protocol.NATIVE_LINUX},
+            ), mock.patch.object(
+                harness,
+                "build_source_metadata",
+                return_value={
+                    "commit": "a" * 40,
+                    "tree": "b" * 40,
+                    "archive_sha256": "c" * 64,
+                    "status_readable": True,
+                    "tracked_dirty": False,
+                    "untracked": ["scratch.txt"],
+                    "clean": False,
+                },
+            ):
+                with self.assertRaisesRegex(
+                    harness.HarnessError, "untracked source files"
+                ):
+                    harness.command_closed_loop(args)
+            self.assertFalse(Path(args.output_dir).exists())
+
     def test_closed_loop_metadata_records_boundary(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
             args = SimpleNamespace(
@@ -999,6 +1248,20 @@ class ClosedLoopProtocolTests(unittest.TestCase):
                 scheduler_image="localhost/scheduler:test",
                 binary="",
                 kubeconfig="",
+                approved_by="owner-approver",
+                approval_reference="owner-approval-001",
+                approval_scope=protocol.CLOSED_LOOP_APPROVAL_SCOPE,
+                reviewer="reviewer-name",
+                reviewer_handoff_reference="review-001",
+                native_source_state={
+                    "commit": "a" * 40,
+                    "tree": "b" * 40,
+                    "archive_sha256": "c" * 64,
+                    "clean": True,
+                    "tracked_dirty": False,
+                    "untracked": [],
+                    "status_readable": True,
+                },
             )
             runner = harness.ClusterRunner(args, closed_loop=True)
             try:
@@ -1013,6 +1276,17 @@ class ClosedLoopProtocolTests(unittest.TestCase):
                 self.assertEqual(set(metadata["grids"].keys()), {"closed_loop"})
                 self.assertFalse(metadata["timer_arm"]["paired"])
                 self.assertIn("timer-only", metadata["timer_arm"]["reason"])
+                self.assertEqual(
+                    metadata["deployment_contract"],
+                    protocol.CLOSED_LOOP_DEPLOYMENT_CONTRACT,
+                )
+                self.assertEqual(
+                    metadata["approval"]["approved_by"], "owner-approver"
+                )
+                self.assertEqual(
+                    metadata["reviewer_handoff"]["reviewer"], "reviewer-name"
+                )
+                self.assertEqual(metadata["source"]["commit"], "a" * 40)
             finally:
                 runner.close(keep=True)
 
@@ -1021,11 +1295,15 @@ class ClosedLoopProtocolTests(unittest.TestCase):
         runner.extender_image = "registry/extender:test"
         runner.lease_controller_image = "registry/lease-controller:test"
         runner.lease_gate_controller_image = "registry/gate-controller:test"
+        runner.collector_image = "registry/collector:test"
         runner.namespace = "namespace-a"
         runner.node = "node-a"
         runner.telemetry_host_path = Path("/tmp/telemetry-a")
+        runner.closed_loop_journal_host_path = Path("/tmp/journal-a")
         runner.closed_loop_cluster_role_base = "cluster-role-a"
         runner.closed_loop_cluster_role_created = False
+        runner.closed_loop_webhook_ca_bundle = ""
+        runner.closed_loop_webhook_created = False
         runner.kubectl = mock.Mock(
             return_value=SimpleNamespace(returncode=0, stdout="", stderr="")
         )
@@ -1035,13 +1313,22 @@ class ClosedLoopProtocolTests(unittest.TestCase):
         self.assertIn("-require-terminal-evidence", admission_manifest)
         self.assertIn("-auth-config=/etc/gpu-reconcile/auth/callers.json", admission_manifest)
         self.assertIn("-telemetry-snapshot=/etc/gpu/telemetry/snapshot.json", admission_manifest)
+        self.assertIn("-max-live-leases-per-card=1", admission_manifest)
+        self.assertIn("-declared-max-age-millis=30000", admission_manifest)
+        self.assertIn("-require-declared-source=true", admission_manifest)
+        self.assertIn("-expected-declared-source=static-capacity", admission_manifest)
         self.assertIn("path: /tmp/telemetry-a", admission_manifest)
+        self.assertIn("path: /tmp/journal-a", admission_manifest)
+        self.assertIn("-journal=/var/lib/gpu-reconcile/leases.json", admission_manifest)
         runner.kubectl.reset_mock()
         runner._apply_closed_loop_extender()
         extender_manifest = runner.kubectl.call_args_list[0].kwargs["input_text"]
         self.assertIn("-require-lease", extender_manifest)
         self.assertIn("-lease-admission-url=http://admission:8080", extender_manifest)
         self.assertIn("-lease-token-env=ADMISSION_LEASE_TOKEN", extender_manifest)
+        self.assertIn("-declared-max-age-millis=30000", extender_manifest)
+        self.assertIn("-require-declared-source=true", extender_manifest)
+        self.assertIn("-expected-declared-source=static-capacity", extender_manifest)
         self.assertIn("key: reader-token", extender_manifest)
         self.assertIn("name: gpu-reconcile-scheduler", extender_manifest)
         runner.kubectl.reset_mock()
@@ -1052,6 +1339,10 @@ class ClosedLoopProtocolTests(unittest.TestCase):
         self.assertIn("-node=node-a", gate_manifest)
         self.assertIn("-card=node-a/card-0", gate_manifest)
         self.assertIn("-namespace=namespace-a", gate_manifest)
+        self.assertIn("-unscheduled-timeout=30s", gate_manifest)
+        self.assertIn("-webhook-scheduler-name=gpu-reconcile-scheduler", gate_manifest)
+        self.assertIn("-webhook-enforce-scheduler=true", gate_manifest)
+        self.assertIn("secretName: lease-gate-controller-webhook-tls", gate_manifest)
         self.assertIn("key: owner-token", gate_manifest)
         self.assertTrue(runner.closed_loop_cluster_role_created)
         runner.kubectl.reset_mock()
@@ -1060,9 +1351,28 @@ class ClosedLoopProtocolTests(unittest.TestCase):
         self.assertIn("image: registry/lease-controller:test", observer_manifest)
         self.assertIn("-role=observer", observer_manifest)
         self.assertIn("-device-release-snapshot=/etc/gpu/telemetry/snapshot.json", observer_manifest)
+        self.assertIn("-device-release-source=static-capacity", observer_manifest)
         self.assertIn("-device-release-baseline-used-mib=2048", observer_manifest)
         self.assertIn("-require-terminal-evidence", observer_manifest)
         self.assertIn("key: observer-token", observer_manifest)
+        runner.kubectl.reset_mock()
+        runner._apply_closed_loop_collector()
+        collector_manifest = runner.kubectl.call_args_list[0].kwargs["input_text"]
+        self.assertIn("image: registry/collector:test", collector_manifest)
+        self.assertIn(
+            "nvidia-smi --query-gpu=index,memory.total,memory.used,memory.free,uuid,pci.bus_id",
+            collector_manifest,
+        )
+        self.assertIn("uuid,pci.bus_id", collector_manifest)
+        self.assertIn('-declared-source "static-capacity"', collector_manifest)
+        self.assertIn("path: /tmp/telemetry-a", collector_manifest)
+        runner.kubectl.reset_mock()
+        runner.closed_loop_webhook_ca_bundle = "Y2EtYnVuZGxl"
+        runner._apply_closed_loop_webhook()
+        webhook_manifest = runner.kubectl.call_args_list[0].kwargs["input_text"]
+        self.assertIn("kind: MutatingWebhookConfiguration", webhook_manifest)
+        self.assertIn("caBundle: Y2EtYnVuZGxl", webhook_manifest)
+        self.assertTrue(runner.closed_loop_webhook_created)
 
 
 class LeaseOnlyPathTests(unittest.TestCase):
