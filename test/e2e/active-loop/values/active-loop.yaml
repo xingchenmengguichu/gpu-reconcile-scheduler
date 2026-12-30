@@ -106,7 +106,7 @@ activeLoop:
         mountPath: /etc/webhook-tls
       namespaceSelector:
         matchLabels:
-          gpu-reconcile.io/active-loop: "true"
+          kubernetes.io/metadata.name: NAMESPACE_PLACEHOLDER
       objectSelector:
         matchLabels:
           gpu-reconcile/webhook-inject: "true"

@@ -81,6 +81,10 @@ type admissionFixture struct {
 }
 
 func newAdmissionFixture(t *testing.T) *admissionFixture {
+	return newAdmissionFixtureWithConfig(t, nil)
+}
+
+func newAdmissionFixtureWithConfig(t *testing.T, configure func(*admission.Config)) *admissionFixture {
 	t.Helper()
 	store, err := lease.OpenStore(filepath.Join(t.TempDir(), "leases.json"))
 	if err != nil {
@@ -89,7 +93,7 @@ func newAdmissionFixture(t *testing.T) *admissionFixture {
 	source := &mutableCardSource{cards: []model.Card{gateTestCard()}}
 	clock := new(int64)
 	*clock = 1500
-	handler, err := admission.NewActiveHandler(admission.Config{
+	config := admission.Config{
 		Store: store,
 		Gate:  reconcile.Gate{MarginMiB: 0, MaxAgeMillis: 1000},
 		Cards: source,
@@ -99,7 +103,11 @@ func newAdmissionFixture(t *testing.T) *admissionFixture {
 		},
 		EvidenceMaxAgeMillis: 1000,
 		Now:                  func() int64 { return *clock },
-	})
+	}
+	if configure != nil {
+		configure(&config)
+	}
+	handler, err := admission.NewActiveHandler(config)
 	if err != nil {
 		t.Fatalf("NewActiveHandler: %v", err)
 	}

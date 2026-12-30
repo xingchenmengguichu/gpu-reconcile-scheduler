@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"strings"
 	"testing"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/admission"
@@ -86,6 +87,41 @@ func TestClientCreateNonReplayedTerminalLeaseIsInvalidResponse(t *testing.T) {
 	var terminal *admission.TerminalLeaseError
 	if !errors.Is(err, ErrInvalidResponse) || errors.As(err, &terminal) {
 		t.Fatalf("mismatched terminal replay error = %v, want ErrInvalidResponse only", err)
+	}
+}
+
+func TestClientCompactReplayReturnsCodeAndLeaseID(t *testing.T) {
+	ctx := context.Background()
+	createRequest := admission.AdmitRequest{
+		Pod:  protocolPod(model.Pod{ID: "default/pod-1", Slices: 1, MemoryMiB: 1024}),
+		Node: "node-a", CardID: "card-a", RequestID: "req-1",
+	}
+	c := responseServer(t, http.StatusConflict, `{"error":"lease: request_id refers to a compacted lease: request_id \"req-1\" belongs to lease \"lease-7\"","code":"request_compacted","lease_id":"lease-7"}`)
+	_, err := c.Reserve(ctx, createRequest)
+	var apiErr *APIError
+	if !errors.As(err, &apiErr) {
+		t.Fatalf("Reserve compacted replay error = %v, want *APIError", err)
+	}
+	if apiErr.StatusCode != http.StatusConflict || !apiErr.IsRequestCompacted() ||
+		apiErr.Code != admission.ErrorCodeRequestCompacted || apiErr.LeaseID != "lease-7" {
+		t.Fatalf("Reserve compacted replay APIError = %+v, want request_compacted lease-7", apiErr)
+	}
+	if !IsRequestCompacted(err) || !strings.Contains(apiErr.Message, "compacted lease") {
+		t.Fatalf("Reserve compacted replay classification = %v message %q", IsRequestCompacted(err), apiErr.Message)
+	}
+
+	legacy := responseServer(t, http.StatusConflict, `{"error":"lease: request_id refers to a compacted lease"}`)
+	_, err = legacy.Reserve(ctx, createRequest)
+	var legacyErr *APIError
+	if !errors.As(err, &legacyErr) {
+		t.Fatalf("legacy compacted replay error = %v, want *APIError", err)
+	}
+	if legacyErr.IsRequestCompacted() || IsRequestCompacted(err) || legacyErr.LeaseID != "" || legacyErr.Code != "" {
+		t.Fatalf("legacy compacted replay APIError = %+v, want empty code and lease id", legacyErr)
+	}
+	var nilErr *APIError
+	if nilErr.IsRequestCompacted() || IsRequestCompacted(nil) {
+		t.Fatal("nil compacted classification must be false")
 	}
 }
 

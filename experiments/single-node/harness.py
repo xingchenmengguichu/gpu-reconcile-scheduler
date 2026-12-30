@@ -2729,8 +2729,6 @@ subjectAltName = DNS:%s,DNS:lease-gate-controller-webhook.%s.svc.cluster.local
             "-operation-timeout=5s",
             "-require-terminal-evidence",
             "-max-live-leases-per-card=1",
-            "-require-declared-source=true",
-            "-expected-declared-source=%s" % protocol.CLOSED_LOOP_DECLARED_SOURCE,
             "-auth-config=%s/%s" % (ADMISSION_CALLERS_MOUNT, ADMISSION_CALLERS_KEY),
         ]
         manifest = """apiVersion: apps/v1
@@ -2852,8 +2850,6 @@ spec:
             "-lease-admission-url=http://admission:8080",
             "-lease-token-env=ADMISSION_LEASE_TOKEN",
             "-require-lease",
-            "-require-declared-source=true",
-            "-expected-declared-source=%s" % protocol.CLOSED_LOOP_DECLARED_SOURCE,
         ]
         manifest = """apiVersion: apps/v1
 kind: Deployment

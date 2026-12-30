@@ -1392,7 +1392,7 @@ func (s *Store) matchCreateReplay(leases []model.Lease, pod model.Pod, placement
 		if opts.Caller != "" && !opts.Admin && tomb.Caller != opts.Caller {
 			return model.Lease{}, false, fmt.Errorf("%w: request_id %q belongs to another caller", ErrForbidden, opts.RequestID)
 		}
-		return model.Lease{}, false, fmt.Errorf("%w: request_id %q belongs to lease %q", ErrRequestCompacted, opts.RequestID, tomb.LeaseID)
+		return model.Lease{}, false, &RequestCompactedError{RequestID: opts.RequestID, LeaseID: tomb.LeaseID, State: tomb.State}
 	}
 	return model.Lease{}, false, nil
 }
@@ -1953,7 +1953,7 @@ func (s *Store) transition(leaseID string, allowed []model.LeaseState, target mo
 		if replay {
 			if opts.Evidence != nil {
 				replayEvidence := *opts.Evidence
-				normalizeTransitionEvidence(current, &replayEvidence)
+				normalizeTransitionEvidence(&replayEvidence)
 				stored, hasStored := s.manager.TerminalEvidenceFor(leaseID)
 				if !hasStored || stored != replayEvidence {
 					return fmt.Errorf("%w: replay terminal evidence does not match the persisted record", ErrInvalidTerminalEvidence)

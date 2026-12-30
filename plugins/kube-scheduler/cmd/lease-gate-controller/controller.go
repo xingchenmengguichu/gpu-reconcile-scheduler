@@ -14,6 +14,8 @@ import (
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/api/protocol"
 	admission "github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/admission"
+	admissionclient "github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/admission/client"
+	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/lease"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/metrics"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 	corev1 "k8s.io/api/core/v1"
@@ -29,9 +31,17 @@ const (
 	defaultRetryMax  = 30 * time.Second
 
 	// maxTerminalCreateReplayRetries bounds how many fresh request IDs one
-	// reconcile attempt derives after terminal create replays. Exhaustion returns
-	// an error so the normal per-Pod backoff applies instead of spinning.
+	// reconcile attempt derives from live terminal create replay replies.
+	// Recorded terminal leases found through admission status advance the
+	// deterministic lineage without consuming this budget.
 	maxTerminalCreateReplayRetries = 3
+
+	// maxCompactedCreateReplayRetries bounds how many consecutive compacted
+	// tombstones one reconcile attempt walks. Compaction removes the terminal
+	// lease, so admission status cannot skip that link without one Reserve
+	// probe per tombstone. The larger bound still prevents spinning on a broken
+	// server while handling long histories of compacted predecessor leases.
+	maxCompactedCreateReplayRetries = 32
 )
 
 // admissionClient is the subset of the admission HTTP client used by the
@@ -328,13 +338,41 @@ func (c *Controller) reserveBindActivate(ctx context.Context, pod *corev1.Pod, r
 // reserveCreateLease reserves one pending lease for the Pod. Admission reports
 // an idempotent create replay that resolved to a terminal lease as
 // *admission.TerminalLeaseError (and, defensively, a terminal lease view with a
-// nil error). Such a replay cannot become live again, so the controller derives
-// a deterministic successor request ID from the terminal lease ID and retries a
-// bounded number of times instead of retrying the dead request ID forever. Live
+// nil error), and a compacted terminal as a request_compacted API error that
+// carries the removed lease ID. Such a replay cannot become live again, so the
+// controller derives a deterministic successor request ID from the terminal
+// lease ID. After the first replay the controller reads admission status and
+// skips every recorded terminal lease in the same deterministic lineage, so
+// long histories and compaction tombstones advance without consuming the
+// bounded retry budget. Each retry derives at most
+// maxTerminalCreateReplayRetries fresh request IDs from replay replies; live
 // pending and active leases keep their request IDs and remain idempotent.
 func (c *Controller) reserveCreateLease(ctx context.Context, pod *corev1.Pod, request podRequest, node, card, uid string) (admission.LeaseResponse, error) {
 	requestID := createRequestID(uid, node, card)
-	for attempt := 0; ; attempt++ {
+	var (
+		statusLoaded     bool
+		statusIndex      map[string]model.Lease
+		terminalRetries  int
+		compactedRetries int
+		recovered        bool
+	)
+	loadStatus := func() (map[string]model.Lease, error) {
+		if statusLoaded {
+			return statusIndex, nil
+		}
+		leases, err := c.admission.StatusLeases(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("reserve lease: read admission leases: %w", err)
+		}
+		index, err := indexLineageLeases(leases)
+		if err != nil {
+			return nil, fmt.Errorf("reserve lease: %w", err)
+		}
+		statusIndex = index
+		statusLoaded = true
+		return statusIndex, nil
+	}
+	for {
 		reserved, err := c.admission.Reserve(ctx, admission.AdmitRequest{
 			Pod: protocol.Pod{
 				ID:          request.id,
@@ -356,40 +394,129 @@ func (c *Controller) reserveCreateLease(ctx context.Context, pod *corev1.Pod, re
 					reserved.Lease.ID, reserved.Lease.State,
 				)
 			}
-			if attempt > 0 {
+			if recovered {
 				c.countTerminalCreateReplay("recovered")
 			}
 			return reserved, nil
 		}
-		var terminalError *admission.TerminalLeaseError
-		if !errors.As(err, &terminalError) || terminalError == nil {
+		terminalLeaseID, terminalState, compacted, ok := terminalCreateReplayFromError(err)
+		if !ok {
 			return admission.LeaseResponse{}, fmt.Errorf("reserve lease: %w", err)
 		}
-		terminalLease := terminalError.Lease
-		terminalLeaseID := strings.TrimSpace(terminalLease.ID)
 		if terminalLeaseID == "" {
-			return admission.LeaseResponse{}, fmt.Errorf("reserve lease: terminal create replay has no lease ID: %w", terminalError)
+			if compacted {
+				return admission.LeaseResponse{}, fmt.Errorf("reserve lease: compacted create replay has no lease ID: %w", err)
+			}
+			return admission.LeaseResponse{}, fmt.Errorf("reserve lease: terminal create replay has no lease ID: %w", err)
 		}
-		if attempt >= maxTerminalCreateReplayRetries {
+		retryLimit := maxTerminalCreateReplayRetries
+		retryCount := &terminalRetries
+		if compacted {
+			retryLimit = maxCompactedCreateReplayRetries
+			retryCount = &compactedRetries
+		}
+		if *retryCount >= retryLimit {
 			c.countTerminalCreateReplay("exhausted")
+			if compacted {
+				return admission.LeaseResponse{}, fmt.Errorf(
+					"reserve lease: terminal create replay retry limit %d reached after lease %q: %w",
+					retryLimit, terminalLeaseID, err,
+				)
+			}
 			return admission.LeaseResponse{}, fmt.Errorf(
 				"reserve lease: terminal create replay retry limit %d reached after lease %q in state %q: %w",
-				maxTerminalCreateReplayRetries, terminalLeaseID, terminalLease.State, terminalError,
+				retryLimit, terminalLeaseID, terminalState, err,
 			)
 		}
 		nextRequestID := createRequestIDAfterTerminal(uid, node, card, terminalLeaseID)
+		*retryCount++
+		recovered = true
 		c.countTerminalCreateReplay("retry")
 		slog.Warn("terminal create replay; retrying with fresh request ID",
 			"namespace", pod.Namespace,
 			"pod", pod.Name,
 			"pod_uid", uid,
 			"lease", terminalLeaseID,
-			"lease_state", terminalLease.State,
+			"lease_state", terminalState,
+			"compacted", compacted,
 			"previous_request_id", requestID,
 			"request_id", nextRequestID,
-			"attempt", attempt+1,
+			"attempt", *retryCount,
+			"retry_limit", retryLimit,
 		)
 		requestID = nextRequestID
+		index, statusErr := loadStatus()
+		if statusErr != nil {
+			return admission.LeaseResponse{}, statusErr
+		}
+		advanced, advanceErr := advanceLineageThroughStatus(index, node, card, uid, requestID)
+		if advanceErr != nil {
+			return admission.LeaseResponse{}, fmt.Errorf("reserve lease: %w", advanceErr)
+		}
+		requestID = advanced
+	}
+}
+
+// terminalCreateReplayFromError extracts the terminal lease identity from an
+// admission create replay. It recognizes the HTTP API request_compacted error
+// and its typed in-process equivalent; it never parses error messages.
+func terminalCreateReplayFromError(err error) (leaseID string, state model.LeaseState, compacted bool, ok bool) {
+	var terminalError *admission.TerminalLeaseError
+	if errors.As(err, &terminalError) && terminalError != nil {
+		return strings.TrimSpace(terminalError.Lease.ID), model.LeaseState(terminalError.Lease.State), false, true
+	}
+	var compactedError *lease.RequestCompactedError
+	if errors.As(err, &compactedError) && compactedError != nil {
+		return strings.TrimSpace(compactedError.LeaseID), compactedError.State, true, true
+	}
+	var apiError *admissionclient.APIError
+	if errors.As(err, &apiError) && apiError != nil && apiError.IsRequestCompacted() {
+		return strings.TrimSpace(apiError.LeaseID), "", true, true
+	}
+	return "", "", false, false
+}
+
+func indexLineageLeases(leases []model.Lease) (map[string]model.Lease, error) {
+	index := make(map[string]model.Lease, len(leases))
+	for _, record := range leases {
+		if record.RequestID == "" {
+			continue
+		}
+		if _, exists := index[record.RequestID]; exists {
+			return nil, fmt.Errorf("admission returned multiple leases for request ID %q", record.RequestID)
+		}
+		index[record.RequestID] = record
+	}
+	return index, nil
+}
+
+// advanceLineageThroughStatus follows the deterministic create lineage from
+// startRequestID through terminal leases recorded on admission. It stops at the
+// first live lease request ID or the first request ID with no recorded lease,
+// which is either a fresh successor or a compacted tombstone probed by Reserve.
+func advanceLineageThroughStatus(index map[string]model.Lease, node, card, uid, startRequestID string) (string, error) {
+	current := startRequestID
+	visited := make(map[string]struct{})
+	for {
+		if _, seen := visited[current]; seen {
+			return "", fmt.Errorf("terminal create replay lineage repeats request ID %q", current)
+		}
+		visited[current] = struct{}{}
+		record, found := index[current]
+		if !found {
+			return current, nil
+		}
+		switch record.State {
+		case model.LeasePending, model.LeaseActive:
+			return current, nil
+		case model.LeaseReleased, model.LeaseExpired, model.LeaseFailed:
+			if strings.TrimSpace(record.ID) == "" {
+				return "", fmt.Errorf("recorded terminal lease for request ID %q has no lease ID", current)
+			}
+			current = createRequestIDAfterTerminal(uid, node, card, record.ID)
+		default:
+			return "", fmt.Errorf("recorded lease %q has invalid state %q", record.ID, record.State)
+		}
 	}
 }
 

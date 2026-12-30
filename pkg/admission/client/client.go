@@ -60,7 +60,10 @@ type APIError struct {
 	StatusCode int
 	// Code is the optional machine-readable error kind from ErrorResponse.Code.
 	// Empty means the server did not provide one (legacy response).
-	Code    string
+	Code string
+	// LeaseID is the optional compacted lease identity from ErrorResponse.LeaseID
+	// when Code is request_compacted.
+	LeaseID string
 	Message string
 }
 
@@ -97,6 +100,13 @@ func (e *APIError) IsActivationCardSourceUnavailable() bool {
 // the lease reached its scheduled or hard end. The pending lease is unchanged.
 func (e *APIError) IsActivationWindowElapsed() bool {
 	return e != nil && e.Code == admission.ErrorCodeActivationWindowElapsed
+}
+
+// IsRequestCompacted reports whether a create replay resolved to a request
+// tombstone after retention compaction. LeaseID carries the removed lease
+// identity when the server provided one. The journal is not mutated.
+func (e *APIError) IsRequestCompacted() bool {
+	return e != nil && e.Code == admission.ErrorCodeRequestCompacted
 }
 
 // IsRejection reports whether the API error is a definitive admission
@@ -155,6 +165,13 @@ func IsActivationCardSourceUnavailable(err error) bool {
 func IsActivationWindowElapsed(err error) bool {
 	var apiErr *APIError
 	return errors.As(err, &apiErr) && apiErr.IsActivationWindowElapsed()
+}
+
+// IsRequestCompacted reports whether err is an *APIError with the
+// request_compacted code.
+func IsRequestCompacted(err error) bool {
+	var apiErr *APIError
+	return errors.As(err, &apiErr) && apiErr.IsRequestCompacted()
 }
 
 // New creates a client for baseURL.
@@ -231,8 +248,9 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		apiErr := &APIError{StatusCode: resp.StatusCode}
 		var decoded admission.ErrorResponse
-		if json.Unmarshal(data, &decoded) == nil && (decoded.Error != "" || decoded.Code != "") {
+		if json.Unmarshal(data, &decoded) == nil && (decoded.Error != "" || decoded.Code != "" || decoded.LeaseID != "") {
 			apiErr.Code = decoded.Code
+			apiErr.LeaseID = decoded.LeaseID
 			if decoded.Error != "" {
 				apiErr.Message = decoded.Error
 			} else {

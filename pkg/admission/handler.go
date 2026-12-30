@@ -338,12 +338,18 @@ const ErrorCodeInvalidTerminalEvidence = "invalid_terminal_evidence"
 // not mutated for such a rejection and idempotent replays are unaffected.
 const ErrorCodeCardOccupied = "card_occupied"
 
+// ErrorCodeRequestCompacted marks a create replay whose terminal lease was
+// removed by retention compaction. ErrorResponse.LeaseID carries the removed
+// lease identity when known so a controller can derive its next request ID.
+const ErrorCodeRequestCompacted = "request_compacted"
+
 // ErrorResponse is a JSON error body. Code is an optional machine-readable
-// error kind; it is omitted for compatibility with callers that only read
-// Error.
+// error kind; LeaseID optionally carries the compacted lease identity; both
+// are omitted for compatibility with callers that only read Error.
 type ErrorResponse struct {
-	Error string `json:"error"`
-	Code  string `json:"code,omitempty"`
+	Error   string `json:"error"`
+	Code    string `json:"code,omitempty"`
+	LeaseID string `json:"lease_id,omitempty"`
 }
 
 // ValidateActiveConfig checks that an admission configuration satisfies the
@@ -1684,9 +1690,16 @@ func writeLeaseError(w http.ResponseWriter, err error) {
 	case errors.Is(err, lease.ErrForbidden):
 		writeError(w, http.StatusForbidden, err.Error())
 	case errors.Is(err, lease.ErrInvalidTransition), errors.Is(err, lease.ErrConflict), errors.Is(err, lease.ErrCapacity),
-		errors.Is(err, lease.ErrClockRegression), errors.Is(err, lease.ErrRequestCompacted), errors.Is(err, lease.ErrBeforeWindow),
+		errors.Is(err, lease.ErrClockRegression), errors.Is(err, lease.ErrBeforeWindow),
 		errors.Is(err, lease.ErrPodUIDRequired):
 		writeError(w, http.StatusConflict, err.Error())
+	case errors.Is(err, lease.ErrRequestCompacted):
+		response := ErrorResponse{Error: err.Error(), Code: ErrorCodeRequestCompacted}
+		var compacted *lease.RequestCompactedError
+		if errors.As(err, &compacted) && compacted != nil {
+			response.LeaseID = compacted.LeaseID
+		}
+		writeJSON(w, http.StatusConflict, response)
 	case errors.Is(err, lease.ErrInvalidCreate):
 		writeError(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, lease.ErrInvalidTerminalEvidence):

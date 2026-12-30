@@ -128,29 +128,65 @@ func TestPendingLeaseSucceededAborts(t *testing.T) {
 	}
 }
 
-func TestFailedDeletingAndUnknownPodStates(t *testing.T) {
+func TestFailedAndUnknownPodStates(t *testing.T) {
 	a := newAgent(t, Policy{})
 	lease := activeLease("lease-1", "uid-1")
-	for _, tc := range []struct {
-		name   string
-		pod    PodObservation
-		kind   ActionKind
-		reason string
-	}{
-		{"failed", PodObservation{UID: "uid-1", Phase: PodFailed}, ActionAbort, "pod_failed"},
-		{"deleting", PodObservation{UID: "uid-1", Phase: PodRunning, Deleting: true}, ActionAbort, "pod_deleting"},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			actions := a.Plan(10, []model.Lease{lease}, []PodObservation{tc.pod})
-			if len(actions) != 1 || actions[0].Kind != tc.kind || actions[0].Reason != tc.reason {
-				t.Fatalf("plan = %+v, want %s/%s", actions, tc.kind, tc.reason)
-			}
-		})
+	actions := a.Plan(10, []model.Lease{lease}, []PodObservation{{UID: "uid-1", Phase: PodFailed}})
+	if len(actions) != 1 || actions[0].Kind != ActionAbort || actions[0].Reason != "pod_failed" {
+		t.Fatalf("plan = %+v, want abort pod_failed", actions)
 	}
 	for _, phase := range []PodPhase{PodPending, PodUnknown, ""} {
 		if got := a.Plan(20, []model.Lease{lease}, []PodObservation{{UID: "uid-1", Phase: phase}}); len(got) != 0 {
 			t.Fatalf("phase %q plan = %+v, want none", phase, got)
 		}
+	}
+}
+
+func TestRunningDeletingPodIsNotPodGone(t *testing.T) {
+	a := newAgent(t, Policy{RequireTerminalEvidence: true, HeartbeatIntervalMillis: 1_000})
+	lease := activeLease("lease-1", "uid-1")
+	source := NewStaticDeviceReleaseSource()
+	source.SetRelease("lease-1", 1_000)
+	a.SetDeviceReleaseSource(source)
+
+	terminating := PodObservation{UID: "uid-1", Phase: PodRunning, Deleting: true}
+	for _, now := range []int64{1_000, 5_000, 9_000} {
+		actions := a.Plan(now, []model.Lease{lease}, []PodObservation{terminating})
+		for _, action := range actions {
+			if action.Kind != ActionHeartbeat || action.Evidence != nil || action.BlockedReason != "" {
+				t.Fatalf("terminating pod at %d planned %+v, want no terminal action", now, action)
+			}
+		}
+		if goneAt := a.podGoneAt[lease.ID]; goneAt != 0 {
+			t.Fatalf("terminating pod recorded pod-gone at %d, want none", goneAt)
+		}
+		for _, action := range actions {
+			a.Resolve(now, action, nil)
+		}
+	}
+
+	for _, testCase := range []struct {
+		name   string
+		phase  PodPhase
+		kind   ActionKind
+		reason string
+	}{
+		{"succeeded", PodSucceeded, ActionComplete, "pod_succeeded"},
+		{"failed", PodFailed, ActionAbort, "pod_failed"},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			agent := newAgent(t, Policy{RequireTerminalEvidence: true})
+			release := NewStaticDeviceReleaseSource()
+			release.SetRelease("lease-1", 100)
+			agent.SetDeviceReleaseSource(release)
+			actions := agent.Plan(100, []model.Lease{lease}, []PodObservation{{UID: "uid-1", Phase: testCase.phase, Deleting: true}})
+			if len(actions) != 1 || actions[0].Kind != testCase.kind || actions[0].Reason != testCase.reason ||
+				actions[0].BlockedReason != "" || actions[0].Evidence == nil ||
+				!actions[0].Evidence.PodGone || !actions[0].Evidence.DeviceReleased ||
+				actions[0].Evidence.PodGoneAtMillis != 100 || actions[0].Evidence.DeviceReleasedAtMillis != 100 {
+				t.Fatalf("terminal deleting pod plan = %+v, want %s with evidence", actions, testCase.kind)
+			}
+		})
 	}
 }
 

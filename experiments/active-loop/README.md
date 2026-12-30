@@ -189,9 +189,11 @@ pins the frozen SHA-256 digests:
   It is not the production `serve` default and does not describe an active
   deployment path.
 - Observer hydration from admission after a restart with no remaining Pod
-  annotation is not modeled here. The kind test records that scenario as a
-  pending dependency until `GET /live-leases` and the observer expose the
-  hydration contract.
+  annotation is not modeled in this deterministic experiment. The kind test
+  covers it in the required `observer_hydration_after_pod_gone` scenario:
+  after Pod deletion and observer restart, the observer hydrates the live
+  lease from `GET /live-leases` (`pod_id`, `pod_bound_millis`) and
+  terminalizes it after a fresh release observation.
 - Results establish only that the deterministic closed-loop accounting rules
   behave as expected under the fixed parameters. They do not establish
   out-of-memory prevention, native Linux claim-grade behavior, heartbeat or

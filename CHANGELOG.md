@@ -6,9 +6,17 @@ All notable changes to this project are documented here. The format follows
 
 ## [Unreleased]
 
-### Changed
+### Fixed
 
-- Docs readability and design-review pass: split long narrative sections and oversized table cells across the formal contract, proof-obligation ledger, design review/interrogation, negative-results ledger, requirements traceability, gap register, and threat model; added current-snapshot/status-grouping summaries while preserving all IDs, statuses, evidence links, formulas, boundaries, and historical notes; indexed `docs/architecture/design-implementation-and-evidence.md` and `docs/architecture/thesis-completeness-and-interrogation-2026-12.md` in the docs index and MkDocs nav. This is a documentation-only pass; no code, experiment, evidence, or assessment-status change.
+- Active-loop hardening: strict Pod-gone semantics keep a terminating Pod occupied until a terminal phase or API-confirmed absence/replacement; terminal evidence replay uses the same v2 normalization as the initial transition; gate-controller terminal replay recovers long or compacted lease lineages without duplicate live leases; activeLoop renders reject non-`/mutate` webhook paths and unwatched namespace selectors, roll collector Pods when collector config changes, and wire gate-controller metrics/readiness; active evidence guards reject mislabelled `claim_grade` results and pin native harness flag parity and v0.0.8 release digests.
+
+## [0.0.8] - 2026-12-30
+
+> Published 2026-12-30 as a GitHub Release with signed assets and provenance,
+> and the five matrix images were promoted to
+> `ghcr.io/xingchenmengguichu/gpu-reconcile-scheduler` by the separate
+> owner-gated workflow. Verified digests and the remaining boundaries are in
+> [docs/operations/releases/v0.0.8.md](docs/operations/releases/v0.0.8.md).
 
 ### Added
 
@@ -58,25 +66,6 @@ All notable changes to this project are documented here. The format follows
 - Local archive supplements: planner-only `pkg/partitionlayout` maximum-free-span placement and minimum-destruction repartitioning with explicit in-use protection; opt-in preemption Never/BestEffort protections and minimum-runtime guards; pure trust decision-flip helper; deterministic offline shadow-policy JSONL diff experiment; none are wired into default scheduling.
 - Accepted ADR 0006 recording local identity, opt-in topology/fragmentation policy, console concurrency/process-local config, and archive boundaries; new open gaps G-102–G-105 record DRA identity/occupancy, remote pending lease visibility, `Card.Form` enforcement, and runtime-config durability/roles.
 
-### Fixed
-
-- Local correctness and integration hardening (ADR 0010): active leases record an optional activation timestamp and overlay snapshots by activation/start semantics so a post-sample PreBind activation stays in capacity overlays; strict `whole`/`vgpu` placement requires an empty card, all card slices reserved, and a positive memory request no larger than card capacity under the normal gate margin/freshness/measured-free check; admission/adapter remote validation/error classification and DRA-claim pass-through are hardened; adapter topology weights require full-cluster card inventory; the collector accepts `-sampled-at` and otherwise records a conservative collection timestamp; extender/admission readiness aligns with ownership-filtered/disabled-gate decisions; runtime-config persistence distinguishes pre-rename failures from post-rename commit-uncertain state while retaining committed state/revision; CUSUM soft-gap/validation, partition work bounds, duplicate JSON-key/victim rejection, trust negative-clock fail-closed behavior, ledger pruning, replay unknown-policy rejection, and DRA stale/pool refresh are hardened. Legacy/default behavior is otherwise unchanged; no new real-cluster/GPU/HA/registry/security evidence or score increase is claimed.
-- Documentation drift corrected: DRA core and ADR 0007 now describe bilateral ownership-manifest enforcement (ADR 0008), repository layout no longer claims `pkg/replay` includes handlers, control-panel/threat-model/CLI/collector/extender pages document pre-rename vs commit-uncertain persistence failure semantics, strict whole/vGPU memory fit, explicit/conservative sample timestamps, and readiness/ownership behavior, and overview/traceability/interrogation/gap-register pages record the ADR 0010 local wave without closing owner-gated gaps.
-- Multi-node telemetry snapshots no longer collide on the same GPU index: the collector now generates node-qualified card IDs (`<node>/card-<index>`), requires `-node`, rejects node names containing `/`, and documents the updated declared-view keys. Added parser, admission-directory, and extender-directory tests covering same-index cards from different nodes; the legacy `hack/collect-gpu-telemetry.sh` script now emits the same node-qualified IDs and rejects invalid node names.
-- Refreshed stale status and release documentation (`assessment`, RFC 0001/RFC index, `SECURITY.md`, review guide, install guide, threat model, DRA core, design review, ROADMAP, READMEs, collector and observability evidence), added `docs/DOCS_INDEX.md` with full MkDocs navigation coverage, and strengthened `test/provenance/status_test.go` to guard version, required-context, and docs-index/nav consistency.
-- Deterministic ledger allocation optimization: `pkg/ledger.Allocate` now uses heap/tournament paths with exact linear-scan fallbacks and differential reference tests; `Recorder.AddGap` saturates instead of wrapping, `Directory.TryBind` rejects negative/invalid counters and int64 overflow, `ServiceLedger` handles non-finite configuration and concurrent access, and `IdleCUSUM`/gang validate incomplete executors and negative priority/deadline fields.
-- Local scheduling correctness: kube-scheduler local `Reserve` serializes its rebuilt-directory check/reserve critical section to prevent concurrent oversubscription; `pkg/gang` reserves a group inside one executor transaction with buffered rollback; extender `/readyz` now rejects all-stale snapshots using the configured max-age and current clock.
-
-## [0.0.8] - 2026-12-30
-
-> Published 2026-12-30 as a GitHub Release with signed assets and provenance,
-> and the five matrix images were promoted to
-> `ghcr.io/xingchenmengguichu/gpu-reconcile-scheduler` by the separate
-> owner-gated workflow. Verified digests and the remaining boundaries are in
-> [docs/operations/releases/v0.0.8.md](docs/operations/releases/v0.0.8.md).
-
-### Added
-
 - Active single-node closed loop (ADR 0027): a read-only named lease reader
   limited to `/status` and `/live-leases`, a lease-aware strict extender with
   `-require-lease`, a scheduling gate and `lease-gate-controller` with an
@@ -105,7 +94,7 @@ All notable changes to this project are documented here. The format follows
   are active owner-gated engineering work; registry publication is a separate
   owner-gated workflow; the chart accepts digest-pinned references; release
   assets record provenance, signatures, SBOMs, and digests only after the
-  corresponding owner-gated run. The v0.0.8 release record template is in
+  corresponding owner-gated run. The published v0.0.8 release record is in
   [docs/operations/releases/v0.0.8.md](docs/operations/releases/v0.0.8.md).
 - Release version synchronization (`hack/verify-chart-version.sh` with fixtures
   and self-test) across `VERSION`, `internal/version/version.go`, Helm chart
@@ -113,6 +102,8 @@ All notable changes to this project are documented here. The format follows
   release date format, and both Kustomize image tags.
 
 ### Changed
+
+- Docs readability and design-review pass: split long narrative sections and oversized table cells across the formal contract, proof-obligation ledger, design review/interrogation, negative-results ledger, requirements traceability, gap register, and threat model; added current-snapshot/status-grouping summaries while preserving all IDs, statuses, evidence links, formulas, boundaries, and historical notes; indexed `docs/architecture/design-implementation-and-evidence.md` and `docs/architecture/thesis-completeness-and-interrogation-2026-12.md` in the docs index and MkDocs nav. This is a documentation-only pass; no code, experiment, evidence, or assessment-status change.
 
 - Evidence boundaries are explicit: deterministic synthetic active-loop, kind
   functional wiring, platform-limited WSL2 (`claim_grade=false`), and unrun
@@ -130,6 +121,13 @@ All notable changes to this project are documented here. The format follows
   the v0.0.8 release record.
 
 ### Fixed
+
+- Local correctness and integration hardening (ADR 0010): active leases record an optional activation timestamp and overlay snapshots by activation/start semantics so a post-sample PreBind activation stays in capacity overlays; strict `whole`/`vgpu` placement requires an empty card, all card slices reserved, and a positive memory request no larger than card capacity under the normal gate margin/freshness/measured-free check; admission/adapter remote validation/error classification and DRA-claim pass-through are hardened; adapter topology weights require full-cluster card inventory; the collector accepts `-sampled-at` and otherwise records a conservative collection timestamp; extender/admission readiness aligns with ownership-filtered/disabled-gate decisions; runtime-config persistence distinguishes pre-rename failures from post-rename commit-uncertain state while retaining committed state/revision; CUSUM soft-gap/validation, partition work bounds, duplicate JSON-key/victim rejection, trust negative-clock fail-closed behavior, ledger pruning, replay unknown-policy rejection, and DRA stale/pool refresh are hardened. Legacy/default behavior is otherwise unchanged; no new real-cluster/GPU/HA/registry/security evidence or score increase is claimed.
+- Documentation drift corrected: DRA core and ADR 0007 now describe bilateral ownership-manifest enforcement (ADR 0008), repository layout no longer claims `pkg/replay` includes handlers, control-panel/threat-model/CLI/collector/extender pages document pre-rename vs commit-uncertain persistence failure semantics, strict whole/vGPU memory fit, explicit/conservative sample timestamps, and readiness/ownership behavior, and overview/traceability/interrogation/gap-register pages record the ADR 0010 local wave without closing owner-gated gaps.
+- Multi-node telemetry snapshots no longer collide on the same GPU index: the collector now generates node-qualified card IDs (`<node>/card-<index>`), requires `-node`, rejects node names containing `/`, and documents the updated declared-view keys. Added parser, admission-directory, and extender-directory tests covering same-index cards from different nodes; the legacy `hack/collect-gpu-telemetry.sh` script now emits the same node-qualified IDs and rejects invalid node names.
+- Refreshed stale status and release documentation (`assessment`, RFC 0001/RFC index, `SECURITY.md`, review guide, install guide, threat model, DRA core, design review, ROADMAP, READMEs, collector and observability evidence), added `docs/DOCS_INDEX.md` with full MkDocs navigation coverage, and strengthened `test/provenance/status_test.go` to guard version, required-context, and docs-index/nav consistency.
+- Deterministic ledger allocation optimization: `pkg/ledger.Allocate` now uses heap/tournament paths with exact linear-scan fallbacks and differential reference tests; `Recorder.AddGap` saturates instead of wrapping, `Directory.TryBind` rejects negative/invalid counters and int64 overflow, `ServiceLedger` handles non-finite configuration and concurrent access, and `IdleCUSUM`/gang validate incomplete executors and negative priority/deadline fields.
+- Local scheduling correctness: kube-scheduler local `Reserve` serializes its rebuilt-directory check/reserve critical section to prevent concurrent oversubscription; `pkg/gang` reserves a group inside one executor transaction with buffered rollback; extender `/readyz` now rejects all-stale snapshots using the configured max-age and current clock.
 
 - Admission scheduled windows: invalid or empty half-open windows are rejected
   before any lease state or journal revision changes; a new create cannot start

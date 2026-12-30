@@ -76,7 +76,7 @@ These metrics describe one process. The file backend remains single-writer; the 
 
 The lease lifecycle controller (`cmd/lease-controller`) also publishes `lease_controller_reconcile_total{outcome}`, `lease_controller_actions_total{action,outcome}`, and `lease_controller_errors_total{operation}` on its `-metrics-addr`. These local controllers are single-host processes without leader election; metrics describe one process and do not imply HA.
 
-The lease gate controller (`cmd/lease-gate-controller`) exposes `/metrics`, `/healthz`, and `/readyz` on its optional `-metrics-addr` in controller-only, webhook-only, and combined modes.
+The lease gate controller (`cmd/lease-gate-controller`) exposes `/metrics`, `/healthz`, and `/readyz` on its optional `-metrics-addr` in controller-only, webhook-only, and combined modes. The Helm `activeLoop` chart always passes `-metrics-addr=0.0.0.0:<leaseGateController.metricsPort>` (default `9094`), adds the standard pod scrape annotations, publishes the metrics port on the controller Service alongside the webhook port, and probes readiness at `/readyz` and liveness at `/healthz` on that metrics port. The `lease_gate_controller_ready` gauge is 1 after the controller cache syncs (or immediately in webhook-only mode), so the readiness probe fails while the controller is still starting.
 
 | Metric | Type | Labels | Meaning |
 |---|---|---|---|
