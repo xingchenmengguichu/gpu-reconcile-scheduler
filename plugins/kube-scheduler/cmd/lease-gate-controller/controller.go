@@ -349,23 +349,23 @@ func (c *Controller) reserveCreateLease(ctx context.Context, pod *corev1.Pod, re
 			CardID:    card,
 			RequestID: requestID,
 		})
-		if err == nil && !isTerminalLeaseState(model.LeaseState(reserved.Lease.State)) {
+		if err == nil {
+			if isTerminalLeaseState(model.LeaseState(reserved.Lease.State)) {
+				return admission.LeaseResponse{}, fmt.Errorf(
+					"reserve lease: unexpected terminal lease %q in state %q without replay",
+					reserved.Lease.ID, reserved.Lease.State,
+				)
+			}
 			if attempt > 0 {
 				c.countTerminalCreateReplay("recovered")
 			}
 			return reserved, nil
 		}
-		var terminalLease admission.LeaseView
 		var terminalError *admission.TerminalLeaseError
-		switch {
-		case err == nil:
-			terminalLease = reserved.Lease
-			terminalError = &admission.TerminalLeaseError{Lease: terminalLease}
-		case errors.As(err, &terminalError) && terminalError != nil:
-			terminalLease = terminalError.Lease
-		default:
+		if !errors.As(err, &terminalError) || terminalError == nil {
 			return admission.LeaseResponse{}, fmt.Errorf("reserve lease: %w", err)
 		}
+		terminalLease := terminalError.Lease
 		terminalLeaseID := strings.TrimSpace(terminalLease.ID)
 		if terminalLeaseID == "" {
 			return admission.LeaseResponse{}, fmt.Errorf("reserve lease: terminal create replay has no lease ID: %w", terminalError)

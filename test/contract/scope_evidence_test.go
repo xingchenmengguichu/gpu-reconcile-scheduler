@@ -250,7 +250,7 @@ func TestScopeFrozenTableKeepsAdr0029Boundaries(t *testing.T) {
 		"hack/build-images.sh",
 		"hack/verify-chart.sh",
 		"Kustomize closed-loop deployment",
-		"Registry publishing and supply-chain certification",
+		"Supply-chain certification",
 		"Multi-node and high availability",
 		"DRA and MIG",
 	} {

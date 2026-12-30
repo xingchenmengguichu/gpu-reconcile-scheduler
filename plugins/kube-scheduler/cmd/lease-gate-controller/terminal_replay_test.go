@@ -342,33 +342,29 @@ func TestTerminalCreateReplaySurvivesRestartWithoutDuplicateLiveLease(t *testing
 	}
 }
 
-func TestTerminalCreateReplayResponseRetriesWithFreshRequestID(t *testing.T) {
+func TestTerminalCreateReplayRejectsUnreplayedTerminalResponse(t *testing.T) {
 	fixture := newAdmissionFixture(t)
 	pod := gatedGPUPod("gpu-pod", "uid-replay-response")
 	kube := k8sfake.NewSimpleClientset(pod)
-	uid := string(pod.UID)
 	terminalID := "terminal-response-lease"
 	client := &terminalResponseAdmissionClient{inner: fixture.client, terminalID: terminalID}
 	controller := newFakeController(t, kube, client, "node-a", "card-a", newTestClock())
-	if err := controller.ReconcileOnce(context.Background()); err != nil {
-		t.Fatalf("ReconcileOnce with terminal create response: %v", err)
+	err := controller.ReconcileOnce(context.Background())
+	if err == nil || !strings.Contains(err.Error(), "terminal") || !strings.Contains(err.Error(), "state") {
+		t.Fatalf("ReconcileOnce error = %v, want unreplayed terminal state rejection", err)
 	}
-	updated, err := kube.CoreV1().Pods("default").Get(context.Background(), "gpu-pod", metav1.GetOptions{})
-	if err != nil {
-		t.Fatal(err)
+	updated, getErr := kube.CoreV1().Pods("default").Get(context.Background(), "gpu-pod", metav1.GetOptions{})
+	if getErr != nil {
+		t.Fatal(getErr)
 	}
-	if hasSchedulingGate(updated) {
-		t.Fatal("scheduling gate remained after terminal response retry")
+	if !hasSchedulingGate(updated) || updated.Annotations[annotationLeaseID] != "" {
+		t.Fatal("unreplayed terminal response mutated the Pod")
 	}
-	if leaseID := updated.Annotations[annotationLeaseID]; leaseID == "" || leaseID == terminalID {
-		t.Fatalf("pod lease annotation = %q, want fresh lease distinct from %q", leaseID, terminalID)
+	if leases := fixtureLeases(fixture); len(leases) != 0 {
+		t.Fatalf("unreplayed terminal response created leases: %+v", leases)
 	}
-	leases := fixtureLeases(fixture)
-	if len(leases) != 1 || leases[0].State != model.LeaseActive || leases[0].PodUID != uid {
-		t.Fatalf("leases after terminal response retry = %+v, want one active bound lease", leases)
-	}
-	if client.reserveCall != 2 {
-		t.Fatalf("reserve calls = %d, want 2", client.reserveCall)
+	if client.reserveCall != 1 {
+		t.Fatalf("reserve calls = %d, want 1", client.reserveCall)
 	}
 }
 
