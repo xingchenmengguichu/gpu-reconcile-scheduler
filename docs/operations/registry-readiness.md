@@ -1,7 +1,8 @@
 # Registry and release readiness checklist (owner-gated)
 
-> Status: v0.0.7 published as a GitHub Release without a registry push; no
-> registry image is published yet; last updated: 2026-12-30.
+> Status: v0.0.8 release publication and registry promotion are owner-gated and
+> pending; v0.0.7 remains the latest published GitHub Release without a registry
+> push; last updated: 2026-12-30.
 >
 > GitHub Release packaging, signing, and publication are active owner-gated
 > engineering work governed by [RELEASE.md](../../RELEASE.md). Registry
@@ -11,10 +12,11 @@
 
 ## Current boundary
 
-`VERSION` 0.0.7 and the chart/values agree. v0.0.7 was published on 2026-12-17
-from main merge `658851c` with annotated tag `v0.0.7` (release workflow run
-50057284912) as a GitHub Release without a registry push. There is still no
-published registry image.
+`VERSION` 0.0.8 and the chart/values agree. The v0.0.8 GitHub Release and
+registry promotion are owner-gated and pending. v0.0.7 was published on
+2026-12-17 from main merge `658851c` with annotated tag `v0.0.7` (release
+workflow run 50057284912) as a GitHub Release without a registry push. There is
+still no published registry image.
 
 The chart already accepts digest-pinned references: top-level `image.digest`
 and the component `image.digest` fields render
