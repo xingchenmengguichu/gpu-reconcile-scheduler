@@ -93,9 +93,10 @@ Only these files define current claims and status:
 - `README.md` and `README.zh-CN.md`: entry point and shortest path to the claim.
 - `docs/architecture/first-principles.md`: problem and failure model.
 - `docs/architecture/formal-contract.md`: contract, assumptions, and limits.
-- `experiments/README.md`, `experiments/active-loop/README.md`, and
-  `test/e2e/active-loop/README.md`: experiment inventory and functional-wiring
-  boundaries.
+- `experiments/README.md`, `experiments/active-loop/README.md`,
+  `experiments/active-load/README.md`, `experiments/active-faults/README.md`,
+  and `test/e2e/active-loop/README.md`: experiment inventory, loopback load
+  boundary, failure-matrix boundary, and functional-wiring boundaries.
 - `experiments/single-node/README.md` and `RESULTS.md`: preregistered
   single-node protocol, including the native closed-loop deployment phase, and
   the first collect run.
@@ -117,6 +118,8 @@ boundary; the experiment READMEs and paper point here.
 |---|---|---|---|
 | Deterministic core and bounded model | `bash hack/verify-active.sh`, `go test ./experiments/active-contract-model`, `make demo` | C1-C3 rules, production conformance and refinement witnesses, fuzz/concurrency checks, loopback active path, reference simulation | Contract-level only. The bounded model is a finite abstract check plus refinement tests, not a proof; simulation is not empirical evidence |
 | Deterministic synthetic active loop | `go test ./experiments/active-loop`; CSV and summary pinned beside the runner | Production admission, lease, and journal accounting with a fake clock, synthetic scheduler driver, and synthetic observer/device-release source | Functional wiring and accounting only. Not claim-grade out-of-memory evidence; no wall-clock, scheduler, kubelet, driver, or GPU claim |
+| Deterministic active failure matrix | `go test ./experiments/active-faults`; CSV and summary pinned beside the runner | Production active lease and admission fail-closed behavior for read-only journal directory, truncated or corrupt journal tail, busy writer lock, clock rollback, backup/restore, compaction, and restart recovery | Local deterministic fault injection only. No GPU, real crash, power loss, filesystem failure, scheduler, kubelet, or claim-grade claim |
+| Active loopback load and soak | `make load-active`, `make load-active-soak`, and `go test ./experiments/active-load` | Concurrent production active admission HTTP traffic over a real file journal with compaction, restart, lease ID bounds, and descriptive latency, throughput, journal, memory, and descriptor metrics | Timing and loopback only. Host-dependent, no absolute latency threshold, no GPU, scheduler, kubelet, driver, or claim-grade claim |
 | Kind functional wiring | `bash test/e2e/active-loop/run.sh`; optional `.github/workflows/active-loop-e2e.yml` | Real kube-scheduler, lease-aware extender, lease-gate controller, independent observer, and active admission wiring on one kind node with synthetic telemetry and device-release snapshots | Functional wiring only. No GPU, no real device release, not claim-grade out-of-memory evidence, and not paper input |
 | WSL2 platform-limited | `python3 experiments/single-node/harness.py lease --output-dir <platform-limited path>`; frozen `platform-limited/wsl2-20261229` with external pins | Lease reserve, bind-before-activate, evidence-gated release, and capacity accounting on WSL2; k3s smoke stage status in the frozen archive | `claim_grade=false`, `evidence_scope=platform-limited-wsl2`. Not active evidence, not in `results/` or `manifest_pins`, and no active paper numbers. The 2026-12-29 archive did not keep raw preflight or k3s smoke logs, so those stages are not independently auditable; future WSL/native runs archive sanitized transcripts |
 | Native Linux owner-gated | `bash experiments/single-node/env/run_native_linux.sh` (collect, cluster) and `bash experiments/single-node/env/run_native_closed_loop.sh` (production closed-loop deployment) | Claim-grade measured-gate and evidence-gated lease protocol, and the pre-registered production closed-loop deployment phase, only on a native Linux single-GPU host | Requires fresh `SHA256SUMS` registration and external pin after a completed run. No native Linux run has completed: V1 and touch probes are negative platform results; collect, cluster, and closed-loop phases remain unrun. WSL2 and Windows outputs never qualify |

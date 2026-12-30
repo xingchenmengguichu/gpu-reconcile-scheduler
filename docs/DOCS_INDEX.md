@@ -45,6 +45,7 @@
 - [`docs/adr/0026-delete-uid-preconditions-and-reset-fault-matrix.md`](adr/0026-delete-uid-preconditions-and-reset-fault-matrix.md)
 - [`docs/adr/0027-active-single-node-closed-loop.md`](adr/0027-active-single-node-closed-loop.md)
 - [`docs/adr/0028-closed-loop-evidence-and-recovery.md`](adr/0028-closed-loop-evidence-and-recovery.md)
+- [`docs/adr/0029-deployable-active-loop.md`](adr/0029-deployable-active-loop.md)
 - [`docs/adr/README.md`](adr/README.md)
 - [`docs/adr/template.md`](adr/template.md)
 
@@ -210,6 +211,8 @@
 
 - `experiments/README.md`
 - `experiments/active-contract-model/README.md`
+- `experiments/active-faults/README.md`
+- `experiments/active-load/README.md`
 - `experiments/active-loop/README.md`
 - `experiments/admission-load/README.md`
 - `experiments/admission-restart/README.md`
