@@ -2,6 +2,13 @@
 // leases. The owner role heartbeats live leases and cleans up legacy pending
 // leases; the observer role submits complete terminal release evidence using
 // the dedicated evidence_observer credential.
+//
+// Observer release evidence is card-baseline scoped. A card with more than one
+// live lease is ambiguous for a card-wide baseline and fails closed: the
+// observer requires the lease's bound Pod UID confirmed gone, no competing live
+// lease on the card, and a fresh release sample ordered after that confirmation.
+// The active loop sets admission max-live-leases-per-card to one; per-allocation
+// device release remains a separate device or allocator probe boundary.
 package main
 
 import (

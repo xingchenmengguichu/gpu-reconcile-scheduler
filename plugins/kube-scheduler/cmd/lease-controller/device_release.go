@@ -61,6 +61,15 @@ func (s deviceReleaseSnapshot) sampleFor(cardID, node string) (deviceReleaseSamp
 
 // deviceReleaseProbe loads one independent device-release snapshot for a
 // reconcile pass. Observers must not infer release from Pod lifecycle state.
+// The shipped telemetry source is card-baseline scoped: it proves only that the
+// whole card's measured occupancy is at or below a configured baseline. It
+// cannot attribute release to one lease when multiple leases share the card or
+// when background occupancy is below that baseline. The observer therefore
+// requires a single live lease per card (enforced by admission's
+// max-live-leases-per-card in the active loop), the bound Pod UID confirmed
+// gone, and a fresh sample ordered after that confirmation before submitting
+// evidence. Per-allocation hardware release requires a separate device or
+// allocator probe represented by this interface.
 type deviceReleaseProbe interface {
 	Load(nowMillis int64) (deviceReleaseSnapshot, error)
 }
@@ -68,7 +77,9 @@ type deviceReleaseProbe interface {
 // telemetrySnapshotDeviceReleaseSource is the minimal production-configurable
 // device-release source. It reads fresh telemetry snapshots and confirms
 // release only when the lease card's measured occupancy is at or below the
-// configured baseline. It never infers release from Pod lifecycle state.
+// configured baseline. It never infers release from Pod lifecycle state. The
+// baseline is card-wide, so callers must also enforce single-card occupancy and
+// ordered Pod-UID absence; this source cannot prove per-lease release.
 type telemetrySnapshotDeviceReleaseSource struct {
 	Path               string
 	MaxAgeMillis       int64

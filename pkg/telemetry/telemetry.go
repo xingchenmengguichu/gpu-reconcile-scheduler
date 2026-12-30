@@ -59,7 +59,15 @@ type Card struct {
 	// filled from SampledAtMillis, so legacy snapshots keep no declared
 	// timestamp. A negative value is invalid.
 	DeclaredSampledAtMillis int64 `json:"declared_sampled_at_millis,omitempty"`
-	SampledAtMillis         int64 `json:"sampled_at_millis,omitempty"`
+	// DeclaredSource is the explicit provenance of the declared channel:
+	// "static-capacity" or "allocator". Empty keeps legacy snapshots compatible.
+	// AllocatorID, AllocatorEpoch, and AllocatorSequence carry allocator sample
+	// identity when DeclaredSource is "allocator".
+	DeclaredSource    string `json:"declared_source,omitempty"`
+	AllocatorID       string `json:"allocator_id,omitempty"`
+	AllocatorEpoch    int64  `json:"allocator_epoch,omitempty"`
+	AllocatorSequence int64  `json:"allocator_sequence,omitempty"`
+	SampledAtMillis   int64  `json:"sampled_at_millis,omitempty"`
 }
 
 // Snapshot is the collector output.
@@ -138,6 +146,9 @@ func ParseSnapshot(data []byte, nowMillis, maxAgeMillis int64) ([]model.Card, Sn
 		default:
 			return nil, snapshot, fmt.Errorf("telemetry: card %q has unknown form %q", c.ID, c.Form)
 		}
+		if err := validateSnapshotDeclaredSource(c); err != nil {
+			return nil, snapshot, fmt.Errorf("telemetry: card %q: %w", c.ID, err)
+		}
 		if err := validateDeclaredConservation(c); err != nil {
 			return nil, snapshot, fmt.Errorf("telemetry: card %q: %w", c.ID, err)
 		}
@@ -185,6 +196,10 @@ func ParseSnapshot(data []byte, nowMillis, maxAgeMillis int64) ([]model.Card, Sn
 			// false so strict closed-loop checks can distinguish provenance.
 			DeclaredKnown:           c.DeclaredFreeMiB != nil,
 			DeclaredSampledAtMillis: c.DeclaredSampledAtMillis,
+			DeclaredSource:          c.DeclaredSource,
+			AllocatorID:             c.AllocatorID,
+			AllocatorEpoch:          c.AllocatorEpoch,
+			AllocatorSequence:       c.AllocatorSequence,
 			MeasuredUsedSlices:      c.MeasuredUsedSlices,
 			MeasuredSliceKnown:      c.MeasuredSliceKnown,
 			MeasuredFreeMiB:         c.FreeMiB,

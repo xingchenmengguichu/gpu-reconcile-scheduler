@@ -35,11 +35,12 @@ const (
 //
 // DeclaredMaxAgeMillis enables the opt-in declared-channel freshness check
 // when positive; zero (the default) disables it and leaves all legacy gate
-// results unchanged. When enabled, a card must carry a positive
-// DeclaredSampledAtMillis no later than NowMillis and no older than
-// DeclaredMaxAgeMillis. A missing, future, or older declared timestamp is
-// rejected with ReasonDeclaredStale. Declared and measured timestamps are
-// independent: neither is synthesized from the other.
+// results unchanged. When enabled, an allocator-sourced or legacy declared card
+// must carry a positive DeclaredSampledAtMillis no later than NowMillis and no
+// older than DeclaredMaxAgeMillis. A missing, future, or older declared
+// timestamp is rejected with ReasonDeclaredStale. Static-capacity declarations
+// are fixed capacity and are not subject to allocator freshness. Declared and
+// measured timestamps are independent: neither is synthesized from the other.
 // RequireSliceAccounting enables the opt-in measured-slice fail-closed check.
 // When false (default), measured slice fields are ignored and legacy results
 // are unchanged. When true, a card whose measured slice occupancy is unknown
@@ -85,7 +86,10 @@ func (g Gate) Check(pod model.Pod, card model.Card) model.Decision {
 			return model.Decision{Admit: false, Reason: ReasonStale}
 		}
 	}
-	if g.DeclaredMaxAgeMillis > 0 {
+	if err := model.ValidateCardDeclared(card); err != nil {
+		return model.Decision{Admit: false, Reason: ReasonDeclaredStale}
+	}
+	if g.DeclaredMaxAgeMillis > 0 && card.DeclaredSource != model.DeclaredSourceStaticCapacity {
 		if g.NowMillis <= 0 || card.DeclaredSampledAtMillis <= 0 ||
 			card.DeclaredSampledAtMillis > g.NowMillis ||
 			g.NowMillis-card.DeclaredSampledAtMillis > g.DeclaredMaxAgeMillis {

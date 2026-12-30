@@ -52,6 +52,10 @@ type ServerOptions struct {
 	// EvidenceMaxAgeMillis bounds how old device_released_at_millis may be at a
 	// terminal transition. The active contract requires a positive value.
 	EvidenceMaxAgeMillis int64
+	// MaxLiveLeasesPerCard bounds how many pending or active leases may occupy
+	// one card at once. Zero keeps legacy unlimited behavior; activeLoop sets
+	// one. It is enforced atomically during /admit and /reserve.
+	MaxLiveLeasesPerCard int
 	// Ownership optionally enforces the static ownership manifest for new
 	// creates. It is mutually exclusive with AllowRequestCards and validated
 	// before serving.
@@ -164,6 +168,9 @@ func (o ServerOptions) validate() error {
 	if o.EvidenceMaxAgeMillis < 0 {
 		return fmt.Errorf("admission: evidence max age must be >= 0")
 	}
+	if o.MaxLiveLeasesPerCard < 0 {
+		return fmt.Errorf("admission: MaxLiveLeasesPerCard must be >= 0")
+	}
 	if o.RequireFreshness && o.Gate.MaxAgeMillis <= 0 && !o.AllowNoMaxAge {
 		return fmt.Errorf("admission: RequireFreshness requires max age > 0 unless AllowNoMaxAge is true")
 	}
@@ -272,7 +279,7 @@ func cardFreshForGate(card model.Card, gate reconcile.Gate) bool {
 			return false
 		}
 	}
-	if gate.DeclaredMaxAgeMillis > 0 {
+	if gate.DeclaredMaxAgeMillis > 0 && card.DeclaredSource != model.DeclaredSourceStaticCapacity {
 		if gate.NowMillis <= 0 || card.DeclaredSampledAtMillis <= 0 ||
 			card.DeclaredSampledAtMillis > gate.NowMillis ||
 			gate.NowMillis-card.DeclaredSampledAtMillis > gate.DeclaredMaxAgeMillis {
@@ -467,6 +474,7 @@ func serve(ctx context.Context, opts ServerOptions, active bool) error {
 		RequireActivationWindow: opts.RequireActivationWindow,
 		RequireTerminalEvidence: opts.RequireTerminalEvidence,
 		EvidenceMaxAgeMillis:    opts.EvidenceMaxAgeMillis,
+		MaxLiveLeasesPerCard:    opts.MaxLiveLeasesPerCard,
 		Ownership:               opts.Ownership,
 		Token:                   opts.Token,
 		Callers:                 opts.Callers,

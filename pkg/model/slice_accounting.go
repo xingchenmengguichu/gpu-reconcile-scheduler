@@ -20,5 +20,8 @@ func (c Card) Validate() error {
 	if !c.MeasuredSliceKnown && c.MeasuredUsedSlices != 0 {
 		return fmt.Errorf("card %q has measured used slices %d with measured_slice_known=false", c.ID, c.MeasuredUsedSlices)
 	}
+	if err := ValidateCardDeclared(c); err != nil {
+		return err
+	}
 	return nil
 }

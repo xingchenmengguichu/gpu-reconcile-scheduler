@@ -189,18 +189,21 @@ func TestObserverReconcileRequiresPodGoneAndIndependentRelease(t *testing.T) {
 
 func TestObserverLoadsDeviceReleaseSnapshotOncePerPass(t *testing.T) {
 	live := &fakeLiveLeaseReader{}
+	second := observerLiveLease("lease-2", "uid-2", model.LeaseActive)
+	second.Placement.CardID = "card-b"
 	live.set(
 		observerLiveLease("lease-1", "uid-1", model.LeaseActive),
-		observerLiveLease("lease-2", "uid-2", model.LeaseActive),
+		second,
 	)
 	releases := newFakeDeviceReleaseProbe()
 	releases.set("card-a", "node-a", 1_000, true)
+	releases.set("card-b", "node-a", 1_000, true)
 	agent := observerAgent(t, leaseagent.Policy{MissingGraceMillis: 500})
 	client := &keyedLeaseClient{}
 	observer := newObserverReconciler(client, live, releases, agent, metrics.New())
 	pods := []leaseagent.PodObservation{
 		observerPod("uid-1", "lease-1", "card-a", "node-a", leaseagent.PodSucceeded),
-		observerPod("uid-2", "lease-2", "card-a", "node-a", leaseagent.PodSucceeded),
+		observerPod("uid-2", "lease-2", "card-b", "node-a", leaseagent.PodSucceeded),
 	}
 	if err := observer.Reconcile(context.Background(), pods, 1_000); err != nil {
 		t.Fatal(err)
@@ -578,4 +581,161 @@ func (c *retryEvidenceClient) AbortLeaseWithEvidence(_ context.Context, leaseID,
 	return model.Lease{}, c.record(leaseagent.Action{
 		Kind: leaseagent.ActionAbort, LeaseID: leaseID, RequestID: requestID, Evidence: &evidence,
 	})
+}
+
+func TestObserverBlocksOverlappingLeasesOnCard(t *testing.T) {
+	live := &fakeLiveLeaseReader{}
+	first := observerLiveLease("lease-a", "uid-a", model.LeaseActive)
+	second := observerLiveLease("lease-b", "uid-b", model.LeaseActive)
+	live.set(first, second)
+	releases := newFakeDeviceReleaseProbe()
+	releases.set("card-a", "node-a", 1_000, true)
+	agent := observerAgent(t, leaseagent.Policy{MissingGraceMillis: 100})
+	client := &keyedLeaseClient{}
+	registry := metrics.New()
+	observer := newObserverReconciler(client, live, releases, agent, registry)
+	pods := []leaseagent.PodObservation{
+		observerPod("uid-a", "lease-a", "card-a", "node-a", leaseagent.PodSucceeded),
+		observerPod("uid-b", "lease-b", "card-a", "node-a", leaseagent.PodSucceeded),
+	}
+	if err := observer.Reconcile(context.Background(), pods, 1_000); err != nil {
+		t.Fatal(err)
+	}
+	if len(client.calls) != 0 {
+		t.Fatalf("overlapping lease calls = %+v, want none", client.calls)
+	}
+	text := leaseMetricsText(t, registry)
+	for _, want := range []string{`reason="competing_live_lease"`, `reason="device_release_unconfirmed"`} {
+		if !strings.Contains(text, want) {
+			t.Fatalf("metrics missing %q:\n%s", want, text)
+		}
+	}
+
+	// Once only one live lease remains on the card, ordered release evidence is
+	// sufficient for that lease.
+	live.set(first)
+	releases.set("card-a", "node-a", 1_100, true)
+	if err := observer.Reconcile(context.Background(), pods[:1], 1_100); err != nil {
+		t.Fatal(err)
+	}
+	if len(client.calls) != 1 || client.calls[0].Kind != leaseagent.ActionComplete ||
+		client.calls[0].LeaseID != "lease-a" {
+		t.Fatalf("single remaining lease calls = %+v, want complete for lease-a", client.calls)
+	}
+}
+
+func TestObserverBlocksBackgroundOccupancyOnCard(t *testing.T) {
+	live := &fakeLiveLeaseReader{}
+	target := observerLiveLease("lease-target", "uid-target", model.LeaseActive)
+	background := observerLiveLease("lease-background", "uid-background", model.LeaseActive)
+	live.set(target, background)
+	releases := newFakeDeviceReleaseProbe()
+	releases.set("card-a", "node-a", 1_000, true)
+	agent := observerAgent(t, leaseagent.Policy{MissingGraceMillis: 100})
+	client := &keyedLeaseClient{}
+	registry := metrics.New()
+	observer := newObserverReconciler(client, live, releases, agent, registry)
+	pods := []leaseagent.PodObservation{
+		observerPod("uid-target", "lease-target", "card-a", "node-a", leaseagent.PodSucceeded),
+		observerPod("uid-background", "lease-background", "card-a", "node-a", leaseagent.PodRunning),
+	}
+	if err := observer.Reconcile(context.Background(), pods, 1_000); err != nil {
+		t.Fatal(err)
+	}
+	if len(client.calls) != 0 {
+		t.Fatalf("background occupancy calls = %+v, want none", client.calls)
+	}
+	if text := leaseMetricsText(t, registry); !strings.Contains(text, `reason="competing_live_lease"`) {
+		t.Fatalf("metrics missing competing live lease reason:\n%s", text)
+	}
+}
+
+func TestObserverBlocksReallocationBeforeSample(t *testing.T) {
+	live := &fakeLiveLeaseReader{}
+	first := observerLiveLease("lease-first", "uid-first", model.LeaseActive)
+	live.set(first)
+	releases := newFakeDeviceReleaseProbe()
+	releases.set("card-a", "node-a", 900, true)
+	agent := observerAgent(t, leaseagent.Policy{MissingGraceMillis: 100})
+	client := &keyedLeaseClient{}
+	observer := newObserverReconciler(client, live, releases, agent, nil)
+	firstPod := observerPod("uid-first", "lease-first", "card-a", "node-a", leaseagent.PodSucceeded)
+	if err := observer.Reconcile(context.Background(), []leaseagent.PodObservation{firstPod}, 1_000); err != nil {
+		t.Fatal(err)
+	}
+	if len(client.calls) != 0 {
+		t.Fatalf("pre-reallocation calls = %+v, want none", client.calls)
+	}
+
+	// A new live lease occupies the card before the next release sample. The
+	// old card-wide baseline sample must not release the first lease.
+	second := observerLiveLease("lease-second", "uid-second", model.LeaseActive)
+	live.set(first, second)
+	releases.set("card-a", "node-a", 1_150, true)
+	secondPod := observerPod("uid-second", "lease-second", "card-a", "node-a", leaseagent.PodRunning)
+	if err := observer.Reconcile(context.Background(), []leaseagent.PodObservation{firstPod, secondPod}, 1_200); err != nil {
+		t.Fatal(err)
+	}
+	if len(client.calls) != 0 {
+		t.Fatalf("reallocated card calls = %+v, want none", client.calls)
+	}
+
+	// After the reallocated lease is gone, a sample observed before the
+	// single-lease clearance was confirmed is still rejected.
+	live.set(first)
+	releases.set("card-a", "node-a", 1_250, true)
+	if err := observer.Reconcile(context.Background(), []leaseagent.PodObservation{firstPod}, 1_300); err != nil {
+		t.Fatal(err)
+	}
+	if len(client.calls) != 0 {
+		t.Fatalf("ample before single-lease clearance calls = %+v, want none", client.calls)
+	}
+
+	// A fresh sample after the clearance confirmation releases the first lease
+	// using the original Pod-gone time.
+	releases.set("card-a", "node-a", 1_300, true)
+	if err := observer.Reconcile(context.Background(), []leaseagent.PodObservation{firstPod}, 1_300); err != nil {
+		t.Fatal(err)
+	}
+	if len(client.calls) != 1 || client.calls[0].Kind != leaseagent.ActionComplete {
+		t.Fatalf("post-reallocation calls = %+v, want one complete", client.calls)
+	}
+	evidence := client.calls[0].Evidence
+	if evidence == nil || evidence.PodGoneAtMillis != 1_000 || evidence.DeviceReleasedAtMillis != 1_300 ||
+		evidence.ObservedAtMillis != 1_300 || evidence.LeaseID != "lease-first" {
+		t.Fatalf("post-reallocation evidence = %+v", evidence)
+	}
+}
+
+func TestObserverBlocksPodNameReuseUntilReplacementGone(t *testing.T) {
+	live := &fakeLiveLeaseReader{}
+	record := observerLiveLease("lease-reuse", "uid-old", model.LeaseActive)
+	live.set(record)
+	releases := newFakeDeviceReleaseProbe()
+	releases.set("card-a", "node-a", 1_200, true)
+	agent := observerAgent(t, leaseagent.Policy{MissingGraceMillis: 100})
+	client := &keyedLeaseClient{}
+	registry := metrics.New()
+	observer := newObserverReconciler(client, live, releases, agent, registry)
+	replacement := observerPod("uid-new", "", "", "", leaseagent.PodRunning)
+	replacement.Namespace = "default"
+	replacement.Name = "pod-uid-old"
+	replacement.NodeName = "node-a"
+	if err := observer.Reconcile(context.Background(), []leaseagent.PodObservation{replacement}, 1_200); err != nil {
+		t.Fatal(err)
+	}
+	if len(client.calls) != 0 {
+		t.Fatalf("replacement pod calls = %+v, want none", client.calls)
+	}
+	if text := leaseMetricsText(t, registry); !strings.Contains(text, `reason="pod_replaced"`) {
+		t.Fatalf("metrics missing pod_replaced reason:\n%s", text)
+	}
+
+	releases.set("card-a", "node-a", 1_300, true)
+	if err := observer.Reconcile(context.Background(), nil, 1_300); err != nil {
+		t.Fatal(err)
+	}
+	if len(client.calls) != 1 || client.calls[0].Kind != leaseagent.ActionAbort {
+		t.Fatalf("missing original pod calls = %+v, want one abort", client.calls)
+	}
 }
