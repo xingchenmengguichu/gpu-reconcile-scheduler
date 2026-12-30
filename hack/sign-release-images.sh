@@ -136,6 +136,20 @@ if ! command -v "$cosign_bin" >/dev/null 2>&1 && [[ ! -x "$cosign_bin" ]]; then
   fail "cosign is required for publishing (missing: $cosign_bin)"
 fi
 
+run_cosign() {
+  local operation="$1"
+  shift
+  local output_file
+  output_file="$(mktemp)"
+  if ! timeout --kill-after=10 180s "$cosign_bin" "$@" >"$output_file" 2>&1; then
+    echo "sign-release-images: cosign $operation failed for ${reference:-unknown}" >&2
+    tail -c 4000 "$output_file" >&2 || true
+    rm -f "$output_file"
+    return 1
+  fi
+  rm -f "$output_file"
+}
+
 mkdir -p "$provenance_dir"
 for row in "${rows[@]}"; do
   IFS=$'\t' read -r component image digest reference <<<"$row"
@@ -170,19 +184,20 @@ for row in "${rows[@]}"; do
   } >"$predicate"
   [[ -s "$predicate" ]] || fail "failed to write provenance predicate: $predicate"
 
-  "$cosign_bin" sign --yes "$reference"
-  "$cosign_bin" attest --yes --predicate "$sbom" --type spdxjson "$reference"
-  "$cosign_bin" attest --yes --predicate "$predicate" --type slsaprovenance1 "$reference"
-  "$cosign_bin" verify \
+  printf 'sign-release-images: signing and verifying %s (%s)\n' "$component" "$reference"
+  run_cosign sign sign --yes "$reference"
+  run_cosign "attest SPDX SBOM" attest --yes --predicate "$sbom" --type spdxjson "$reference"
+  run_cosign "attest SLSA provenance" attest --yes --predicate "$predicate" --type slsaprovenance1 "$reference"
+  run_cosign verify verify \
     --certificate-identity-regexp "$identity" \
     --certificate-oidc-issuer "$issuer" \
     "$reference"
-  "$cosign_bin" verify-attestation \
+  run_cosign "verify SPDX attestation" verify-attestation \
     --type spdxjson \
     --certificate-identity-regexp "$identity" \
     --certificate-oidc-issuer "$issuer" \
     "$reference"
-  "$cosign_bin" verify-attestation \
+  run_cosign "verify SLSA attestation" verify-attestation \
     --type slsaprovenance1 \
     --certificate-identity-regexp "$identity" \
     --certificate-oidc-issuer "$issuer" \
