@@ -52,6 +52,11 @@ grep -q 'type: Recreate' <<<"$default" || fail "extender Deployment must use Rec
 if grep -q -- '-rate-limit-' <<<"$default"; then
   fail "default render must omit -rate-limit flags"
 fi
+for forbidden in 'kind: MutatingWebhookConfiguration' 'lease-gate-controller' 'app.kubernetes.io/component: observer' 'activeLoop'; do
+  if grep -Fq "$forbidden" <<<"$default"; then
+    fail "default render must not include activeLoop resource $forbidden"
+  fi
+done
 
 ownership="$(render --set ownership.file=/etc/gpu/ownership.json)"
 grep -q -- '-ownership-file=/etc/gpu/ownership.json' <<<"$ownership" || fail "extender ownership file flag missing"
@@ -1058,6 +1063,207 @@ done
 if render --set placementController.enabled=true --set placementController.image.repository=registry.example/placement-controller --set placementController.image.tag=ci >/dev/null 2>&1; then
   fail "placement-controller must require request/snapshot/device-map inputs"
 fi
+# Active-loop profile: all five components, digest-pinned images, named
+# callers, persistent journal, webhook TLS/CA/namespace selector, strict
+# lease-aware flags, shared atomic telemetry volume, and fail-closed validation.
+active_digest="sha256:$(printf 'a%.0s' {1..64})"
+active_loop_req=(
+  --set activeLoop.enabled=true
+  --set activeLoop.node=node-a
+  --set activeLoop.card=gpu-0
+  --set activeLoop.credentials.existingSecret=ci-active-credentials
+  --set activeLoop.leaseGateController.webhook.tls.existingSecret=ci-webhook-tls
+  --set activeLoop.leaseGateController.webhook.caBundle=Y2ktY2EtYnVuZGxl
+  --set image.digest="$active_digest"
+  --set leaseController.image.repository=registry.example/lease-controller
+  --set leaseController.image.digest="$active_digest"
+  --set leaseGateController.image.repository=registry.example/lease-gate-controller
+  --set leaseGateController.image.digest="$active_digest"
+  --set collector.image.repository=registry.example/collector
+  --set collector.image.digest="$active_digest"
+)
+active_loop="$(render "${active_loop_req[@]}")"
+for expected in \
+  'kind: MutatingWebhookConfiguration' \
+  'kind: PersistentVolumeClaim' \
+  'kind: DaemonSet' \
+  'name: gpu-reconcile-scheduler-admission' \
+  'name: gpu-reconcile-scheduler-lease-gate-controller' \
+  'name: gpu-reconcile-scheduler-observer' \
+  'name: gpu-reconcile-scheduler-collector' \
+  'helm.sh/resource-policy: keep' \
+  'ghcr.io/xingchenmengguichu/gpu-reconcile-scheduler@sha256:' \
+  'registry.example/lease-controller@sha256:' \
+  'registry.example/lease-gate-controller@sha256:' \
+  'registry.example/collector@sha256:' \
+  '-addr=:8080' \
+  '-journal=/var/lib/gpu-reconcile/journal/leases.json' \
+  '-telemetry-snapshot=/var/lib/gpu-reconcile/telemetry/snapshot.json' \
+  '-margin-mib=0' \
+  '-max-age=30s' \
+  '-declared-max-age-millis=30000' \
+  '-require-freshness=true' \
+  '-require-fresh-activation=true' \
+  '-require-terminal-evidence=true' \
+  '-evidence-max-age=30s' \
+  '-max-live-leases-per-card=1' \
+  '-require-declared-source=true' \
+  '-expected-declared-source=static-capacity' \
+  '-auth-config=/etc/gpu-reconcile/auth/callers.json' \
+  '-audit-log=/var/lib/gpu-reconcile/journal/events.jsonl' \
+  '-lease-admission-url=http://gpu-reconcile-scheduler-admission:8080' \
+  '-lease-token-env=ADMISSION_LEASE_TOKEN' \
+  '-require-lease' \
+  '-require-telemetry=true' \
+  '-admission-token-env=ADMISSION_TOKEN' \
+  '-node=node-a' \
+  '-card=gpu-0' \
+  '-namespace=default' \
+  '-enrollment-namespace=default' \
+  '-scheduler-name=gpu-reconcile-scheduler' \
+  '-enforce-scheduler-name=true' \
+  '-unscheduled-timeout=5m' \
+  '-webhook-listen=:9443' \
+  '-webhook-cert=/etc/webhook-tls/tls.crt' \
+  '-webhook-key=/etc/webhook-tls/tls.key' \
+  '-role=observer' \
+  '-admission-token-env=ADMISSION_OBSERVER_TOKEN' \
+  '-lease-read-url=http://gpu-reconcile-scheduler-admission:8080' \
+  '-lease-read-token-env=ADMISSION_READ_TOKEN' \
+  '-device-release-snapshot=/var/lib/gpu-reconcile/telemetry/snapshot.json' \
+  '-device-release-source=static-capacity' \
+  '-device-release-max-age=30s' \
+  '-device-release-baseline-used-mib=0' \
+  '-device-release-baseline-used-slices=0' \
+  '-metrics-addr=0.0.0.0:9093' \
+  'nvidia-smi --query-gpu=index,memory.total,memory.used,memory.free,uuid,pci.bus_id' \
+  '-declared-source "static-capacity"' \
+  '-output "/var/lib/gpu-reconcile/telemetry/snapshot.json"' \
+  'caBundle: Y2ktY2EtYnVuZGxl' \
+  'failurePolicy: Fail' \
+  'sideEffects: None' \
+  'reinvocationPolicy: Never' \
+  'admissionReviewVersions: ["v1"]' \
+  'namespaceSelector:' \
+  'kubernetes.io/metadata.name: "default"' \
+  'key: owner-token' \
+  'key: observer-token' \
+  'key: reader-token' \
+  'secretName: ci-webhook-tls' \
+  'readOnly: true' \
+  'verbs: ["get", "list", "watch", "patch", "delete"]' \
+  'maxUnavailable: 0' \
+  'type: Recreate' \
+  'path: /readyz' \
+  'path: /healthz'; do
+  grep -Fq -- "$expected" <<<"$active_loop" || fail "activeLoop fixture missing $expected"
+done
+if grep -Fq 'ADMISSION_AUTH_TOKEN' <<<"$active_loop"; then
+  fail "activeLoop admission must not render the legacy shared token environment"
+fi
+if grep -Fq 'kind: Secret' <<<"$active_loop"; then
+  fail "activeLoop must reference existing Secrets and never render plaintext Secret objects"
+fi
+if grep -Fq -- '-push-url' <<<"$active_loop"; then
+  fail "activeLoop collector must write the shared snapshot volume, not push to admin"
+fi
+telemetry_mounts="$(grep -Fc 'path: /var/lib/gpu-reconcile/telemetry' <<<"$active_loop" || true)"
+if [[ "$telemetry_mounts" -lt 4 ]]; then
+  fail "activeLoop shared telemetry hostPath must be mounted by admission, extender, observer, and collector"
+fi
+
+active_loop_custom="$(render "${active_loop_req[@]}" \
+  --namespace active-loop-ns \
+  --set activeLoop.admission.persistence.existingClaim=ci-journal \
+  --set activeLoop.telemetry.existingClaim=ci-telemetry \
+  --set activeLoop.telemetry.hostPath= \
+  --set 'activeLoop.leaseGateController.webhook.exemptNamespaces[0]=kube-system')"
+for expected in \
+  'claimName: ci-journal' \
+  'claimName: ci-telemetry' \
+  '-scheduler-exempt-namespaces=kube-system' \
+  'namespace: active-loop-ns' \
+  'kubernetes.io/metadata.name: "active-loop-ns"'; do
+  grep -Fq -- "$expected" <<<"$active_loop_custom" || fail "activeLoop custom fixture missing $expected"
+done
+if grep -Fq 'kind: PersistentVolumeClaim' <<<"$active_loop_custom"; then
+  fail "activeLoop existing claims must not render a PVC"
+fi
+if grep -Fq 'hostPath:' <<<"$active_loop_custom"; then
+  fail "activeLoop existing telemetry claim must not render hostPath"
+fi
+
+cat >"$tmp/active-loop-webhook.yaml" <<'EOF'
+activeLoop:
+  leaseGateController:
+    webhook:
+      namespaceSelector:
+        matchLabels:
+          gpu-reconcile/enroll: enabled
+      objectSelector:
+        matchLabels:
+          gpu-reconcile/webhook-inject: "true"
+EOF
+active_loop_selectors="$(render "${active_loop_req[@]}" -f "$tmp/active-loop-webhook.yaml")"
+for expected in \
+  'gpu-reconcile/enroll: enabled' \
+  'gpu-reconcile/webhook-inject: "true"'; do
+  grep -Fq -- "$expected" <<<"$active_loop_selectors" || fail "activeLoop webhook selector fixture missing $expected"
+done
+
+active_loop_dcgm="$(render "${active_loop_req[@]}" \
+  --set activeLoop.collector.source=dcgm \
+  --set activeLoop.collector.dcgmURL=http://dcgm.example:9400/metrics \
+  --set activeLoop.collector.dcgmTokenExistingSecret=ci-dcgm \
+  --set activeLoop.collector.dcgmCA=/etc/gpu/dcgm-ca.pem)"
+for expected in \
+  '-dcgm-url "http://dcgm.example:9400/metrics"' \
+  '-dcgm-token-env DCGM_HTTP_TOKEN' \
+  '-dcgm-ca "/etc/gpu/dcgm-ca.pem"' \
+  'name: ci-dcgm' \
+  'key: token'; do
+  grep -Fq -- "$expected" <<<"$active_loop_dcgm" || fail "activeLoop dcgm fixture missing $expected"
+done
+
+active_loop_allocator="$(render "${active_loop_req[@]}" \
+  --set activeLoop.telemetry.declaredSource=allocator \
+  --set activeLoop.collector.declaredFile=/etc/gpu/declared.json)"
+for expected in \
+  '-declared-source "allocator"' \
+  '-declared-file "/etc/gpu/declared.json"' \
+  '-expected-declared-source=allocator' \
+  '-device-release-source=allocator'; do
+  grep -Fq -- "$expected" <<<"$active_loop_allocator" || fail "activeLoop allocator fixture missing $expected"
+done
+
+expect_active_loop_failure() {
+  local description="$1" needle="$2"
+  shift 2
+  local output
+  if output="$(render "${active_loop_req[@]}" "$@" 2>&1 >/dev/null)"; then
+    fail "activeLoop must fail: $description"
+  fi
+  grep -Fq -- "$needle" <<<"$output" || fail "activeLoop failure for $description did not mention $needle"
+}
+expect_active_loop_failure "missing credentials secret" "activeLoop.credentials.existingSecret" --set activeLoop.credentials.existingSecret=
+expect_active_loop_failure "legacy shared-token auth" "shared-token" --set auth.existingSecret=ci-token
+expect_active_loop_failure "missing persistent storage" "persistent storage" --set activeLoop.admission.persistence.size= --set activeLoop.admission.persistence.existingClaim=
+expect_active_loop_failure "missing webhook TLS secret" "webhook.tls.existingSecret" --set activeLoop.leaseGateController.webhook.tls.existingSecret=
+expect_active_loop_failure "missing webhook CA bundle" "caBundle" --set activeLoop.leaseGateController.webhook.caBundle=
+expect_active_loop_failure "missing node" "activeLoop.node" --set activeLoop.node=
+expect_active_loop_failure "missing card" "activeLoop.card" --set activeLoop.card=
+expect_active_loop_failure "missing telemetry input" "telemetry input" --set activeLoop.telemetry.hostPath= --set activeLoop.telemetry.existingClaim=
+expect_active_loop_failure "tag-only image" "digest-pinned" --set collector.image.digest= --set collector.image.tag=v1
+expect_active_loop_failure "zero unscheduled timeout" "unscheduledTimeout" --set activeLoop.leaseGateController.unscheduledTimeout=0s
+expect_active_loop_failure "zero max live leases" "maxLiveLeasesPerCard=1" --set activeLoop.admission.maxLiveLeasesPerCard=0
+expect_active_loop_failure "shared observer and reader key" "distinct" --set activeLoop.credentials.observerTokenKey=reader-token
+expect_active_loop_failure "dcgm without URL" "dcgmURL" --set activeLoop.collector.source=dcgm
+expect_active_loop_failure "allocator without declared file" "declaredFile" --set activeLoop.telemetry.declaredSource=allocator
+expect_active_loop_failure "invalid declared source" "declaredSource" --set activeLoop.telemetry.declaredSource=bogus
+expect_active_loop_failure "non-fail webhook failurePolicy" "failurePolicy" --set activeLoop.leaseGateController.webhook.failurePolicy=Ignore
+expect_active_loop_failure "enforceSchedulerName disabled" "enforceSchedulerName" --set activeLoop.leaseGateController.webhook.enforceSchedulerName=false
+expect_active_loop_failure "legacy admission mode enabled" "replaces admission.enabled" --set admission.enabled=true
+expect_active_loop_failure "unauthenticated admission" "allowUnauthenticated" --set admission.allowUnauthenticated=true
 printf '%s\n' "$default" >"$tmp/default.yaml"
 printf '%s\n' "$admission" >"$tmp/admission.yaml"
 printf '%s\n' "$etcd" >"$tmp/etcd.yaml"
@@ -1065,6 +1271,8 @@ printf '%s\n' "$collector_clean" >"$tmp/collector.yaml"
 printf '%s\n' "$rc" >"$tmp/reservation-controller.yaml"
 printf '%s\n' "$lease_controller" >"$tmp/lease-controller.yaml"
 printf '%s\n' "$placement_controller" >"$tmp/placement-controller.yaml"
-check_security_context "$tmp/default.yaml" "$tmp/admission.yaml" "$tmp/etcd.yaml" "$tmp/collector.yaml" "$tmp/reservation-controller.yaml" "$tmp/lease-controller.yaml" "$tmp/placement-controller.yaml"
+printf '%s\n' "$active_loop" >"$tmp/active-loop.yaml"
+printf '%s\n' "$active_loop_dcgm" >"$tmp/active-loop-dcgm.yaml"
+check_security_context "$tmp/default.yaml" "$tmp/admission.yaml" "$tmp/etcd.yaml" "$tmp/collector.yaml" "$tmp/reservation-controller.yaml" "$tmp/lease-controller.yaml" "$tmp/placement-controller.yaml" "$tmp/active-loop.yaml" "$tmp/active-loop-dcgm.yaml"
 
 echo "chart: render fixtures passed"

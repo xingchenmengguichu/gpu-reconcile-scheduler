@@ -1,7 +1,11 @@
+{{- if not .Values.activeLoop.enabled }}
 {{- $rc := .Values.reservationController | default dict }}
 {{- if $rc.enabled }}
-{{- if or (not $rc.image.repository) (not $rc.image.tag) }}
-{{- fail "reservationController.image.repository and tag are required when reservationController.enabled is true" }}
+{{- $rcRepository := trim (toString ($rc.image.repository | default "")) }}
+{{- $rcTag := trim (toString ($rc.image.tag | default "")) }}
+{{- $rcDigest := trim (toString ($rc.image.digest | default "")) }}
+{{- if or (eq $rcRepository "") (and (eq $rcTag "") (eq $rcDigest "") (not (contains "@" $rcRepository))) }}
+{{- fail "reservationController.image.repository and either tag or digest are required when reservationController.enabled is true" }}
 {{- end }}
 {{- if and (not $rc.inputsConfigMap) (not $rc.allowStateVolumeInputs) }}
 {{- fail "reservationController requires inputsConfigMap or allowStateVolumeInputs=true with mounted input files" }}
@@ -21,7 +25,7 @@
 {{- $admissionURL = printf "http://%s:8080" (include "gpu-reconcile-scheduler.fullname" .) }}
 {{- end }}
 {{- $ns := $rc.namespace | default .Release.Namespace }}
-{{- $image := printf "%s/%s:%s" .Values.registry $rc.image.repository $rc.image.tag }}
+{{- $image := include "gpu-reconcile-scheduler.imageReference" (dict "registry" .Values.registry "repository" $rcRepository "tag" $rcTag "digest" $rcDigest "prefixRegistry" true) }}
 {{- $rcName := printf "%s-reservation" (include "gpu-reconcile-scheduler.fullname" .) }}
 {{- $mountPath := $rc.persistence.mountPath | default "/var/lib/gpu-reconcile/reservation" }}
 {{- if not $rc.persistence.existingClaim }}
@@ -318,5 +322,6 @@ spec:
         {{- toYaml . | nindent 8 }}
       {{- end }}
       {{- end }}
+{{- end }}
 {{- end }}
 {{- end }}

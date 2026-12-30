@@ -1,7 +1,11 @@
+{{- if not .Values.activeLoop.enabled }}
 {{- $lc := .Values.leaseController | default dict }}
 {{- if $lc.enabled }}
-{{- if or (not $lc.image.repository) (not $lc.image.tag) }}
-{{- fail "leaseController.image.repository and tag are required when leaseController.enabled is true" }}
+{{- $lcRepository := trim (toString ($lc.image.repository | default "")) }}
+{{- $lcTag := trim (toString ($lc.image.tag | default "")) }}
+{{- $lcDigest := trim (toString ($lc.image.digest | default "")) }}
+{{- if or (eq $lcRepository "") (and (eq $lcTag "") (eq $lcDigest "") (not (contains "@" $lcRepository))) }}
+{{- fail "leaseController.image.repository and either tag or digest are required when leaseController.enabled is true" }}
 {{- end }}
 {{- $admissionURL := $lc.admissionURL }}
 {{- if not $admissionURL }}
@@ -26,7 +30,7 @@
 {{- fail "leaseController.role=observer requires leaseController.leaseReadExistingSecret" }}
 {{- end }}
 {{- end }}
-{{- $image := printf "%s/%s:%s" .Values.registry $lc.image.repository $lc.image.tag }}
+{{- $image := include "gpu-reconcile-scheduler.imageReference" (dict "registry" .Values.registry "repository" $lcRepository "tag" $lcTag "digest" $lcDigest "prefixRegistry" true) }}
 {{- $lcName := printf "%s-lease" (include "gpu-reconcile-scheduler.fullname" .) }}
 {{- $tokenEnv := $lc.admissionTokenEnv }}
 {{- if not $tokenEnv }}
@@ -198,4 +202,5 @@ spec:
       port: {{ $lc.metricsPort }}
       targetPort: metrics
       protocol: TCP
+{{- end }}
 {{- end }}
