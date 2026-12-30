@@ -6,6 +6,27 @@ import (
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 )
 
+// RequestCompactedError reports that a create request_id refers to a terminal
+// lease removed by compaction. It wraps ErrRequestCompacted and carries the
+// removed lease identity so callers can derive a successor request without
+// parsing the human-readable message.
+type RequestCompactedError struct {
+	RequestID string
+	LeaseID   string
+	State     model.LeaseState
+}
+
+func (e *RequestCompactedError) Error() string {
+	if e == nil {
+		return ErrRequestCompacted.Error()
+	}
+	return fmt.Sprintf("%v: request_id %q belongs to lease %q", ErrRequestCompacted, e.RequestID, e.LeaseID)
+}
+
+func (e *RequestCompactedError) Unwrap() error {
+	return ErrRequestCompacted
+}
+
 // requestTombstone records a create request_id whose terminal lease was removed
 // by compaction. It lets a late retry fail deterministically instead of
 // creating a second lease. Tombstones are bounded by the retention window used

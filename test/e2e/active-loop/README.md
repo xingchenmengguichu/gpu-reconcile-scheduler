@@ -173,10 +173,11 @@ depends on it, so the packaged kind e2e is a required merge check without a
 ruleset edit. The workflow uploads `metadata.txt`, `transcript.log`, failure
 logs, and `scenario-manifest.json` and retains the artifact for 30 days.
 
-The scheduled and path-filtered `.github/workflows/active-loop-e2e.yml`
-workflow runs the same image build and packaged chart e2e for the weekly
-schedule, matching push and pull-request paths, and manual dispatch. It also
-retains its `kind-active-loop-artifacts` bundle for 30 days.
+The `.github/workflows/active-loop-e2e.yml` workflow runs the same image build
+and packaged chart e2e on a weekly schedule and manual dispatch. It has no
+push or pull-request trigger; the required `ci` job `kind active-loop chart`
+is the push and pull-request authority. The scheduled workflow also retains
+its `kind-active-loop-artifacts` bundle for 30 days.
 
 ## What the script checks
 

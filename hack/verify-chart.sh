@@ -1091,12 +1091,19 @@ active_loop_req=(
   --set collector.image.digest="$active_digest"
 )
 active_loop="$(render "${active_loop_req[@]}")"
+active_loop_repeat="$(render "${active_loop_req[@]}")"
+active_loop_webhook_path="$(render "${active_loop_req[@]}" \
+  --set activeLoop.leaseGateController.webhook.path=/mutate)"
+active_loop_collector_changed="$(render "${active_loop_req[@]}" \
+  --set activeLoop.collector.interval=10s)"
 active_loop_exempt="$(render "${active_loop_req[@]}" \
   --set 'activeLoop.leaseGateController.webhook.exemptNamespaces={kube-system, monitoring-system}')"
 active_loop_exempt_duplicate="$(render "${active_loop_req[@]}" \
   --set 'activeLoop.leaseGateController.webhook.exemptNamespaces={kube-system, kube-system, monitoring-system}')"
 active_loop_observer_override="$(render "${active_loop_req[@]}" \
   --set activeLoop.observer.deviceReleaseSource=allocator)"
+active_loop_gate_metrics="$(render "${active_loop_req[@]}" \
+  --set leaseGateController.metricsPort=9194)"
 if grep -q -- '-webhook-exempt-namespaces=' <<<"$active_loop"; then
   fail "default activeLoop render must omit -webhook-exempt-namespaces"
 fi
@@ -1108,6 +1115,26 @@ grep -Fq -- '-webhook-exempt-namespaces=kube-system,monitoring-system' <<<"$acti
 grep -Fq -- '-device-release-source=static-capacity' <<<"$active_loop" || fail "activeLoop observer default device release source missing"
 grep -Fq -- '-device-release-source=allocator' <<<"$active_loop_observer_override" || fail "activeLoop observer deviceReleaseSource override not rendered"
 grep -Fq -- '-declared-source "static-capacity"' <<<"$active_loop_observer_override" || fail "observer source override must not change collector declared source"
+if [[ "$active_loop" != "$active_loop_repeat" ]]; then
+  fail "activeLoop render must be deterministic for identical values"
+fi
+grep -Fq 'path: /mutate' <<<"$active_loop_webhook_path" || fail "activeLoop explicit /mutate webhook path not rendered"
+grep -Fq 'checksum/collector-config:' <<<"$active_loop" || fail "activeLoop collector DaemonSet must carry checksum/collector-config annotation"
+active_loop_checksum="$(grep -F -- 'checksum/collector-config:' <<<"$active_loop" | head -n1)"
+repeat_checksum="$(grep -F -- 'checksum/collector-config:' <<<"$active_loop_repeat" | head -n1)"
+changed_checksum="$(grep -F -- 'checksum/collector-config:' <<<"$active_loop_collector_changed" | head -n1)"
+if [[ "$active_loop_checksum" != "$repeat_checksum" ]]; then
+  fail "activeLoop collector checksum must be stable for identical values"
+fi
+if [[ "$active_loop_checksum" == "$changed_checksum" ]]; then
+  fail "activeLoop collector checksum must change when collector values change"
+fi
+grep -Fq 'sleep 10s' <<<"$active_loop_collector_changed" || fail "activeLoop collector interval override missing from script"
+grep -Fq -- '-metrics-addr=0.0.0.0:9194' <<<"$active_loop_gate_metrics" || fail "activeLoop gate metrics port override missing"
+grep -Fq 'prometheus.io/port: "9194"' <<<"$active_loop_gate_metrics" || fail "activeLoop gate metrics scrape annotation override missing"
+grep -Fq 'prometheus.io/path: "/metrics"' <<<"$active_loop_gate_metrics" || fail "activeLoop gate metrics scrape path missing"
+grep -Fq 'containerPort: 9194' <<<"$active_loop_gate_metrics" || fail "activeLoop gate metrics container port override missing"
+grep -Fq 'port: 9194' <<<"$active_loop_gate_metrics" || fail "activeLoop gate metrics Service port override missing"
 for expected in \
   'kind: MutatingWebhookConfiguration' \
   'kind: PersistentVolumeClaim' \
@@ -1148,6 +1175,8 @@ for expected in \
   '-webhook-listen=:9443' \
   '-webhook-cert=/etc/webhook-tls/tls.crt' \
   '-webhook-key=/etc/webhook-tls/tls.key' \
+  '-metrics-addr=0.0.0.0:9094' \
+  'prometheus.io/port: "9094"' \
   '-role=observer' \
   '-admission-token-env=ADMISSION_OBSERVER_TOKEN' \
   '-lease-read-url=http://gpu-reconcile-scheduler-admission:8080' \
@@ -1221,14 +1250,14 @@ activeLoop:
     webhook:
       namespaceSelector:
         matchLabels:
-          gpu-reconcile/enroll: enabled
+          kubernetes.io/metadata.name: default
       objectSelector:
         matchLabels:
           gpu-reconcile/webhook-inject: "true"
 EOF
 active_loop_selectors="$(render "${active_loop_req[@]}" -f "$tmp/active-loop-webhook.yaml")"
 for expected in \
-  'gpu-reconcile/enroll: enabled' \
+  'kubernetes.io/metadata.name: default' \
   'gpu-reconcile/webhook-inject: "true"'; do
   grep -Fq -- "$expected" <<<"$active_loop_selectors" || fail "activeLoop webhook selector fixture missing $expected"
 done
@@ -1276,6 +1305,8 @@ expect_active_loop_failure "missing card" "activeLoop.card" --set activeLoop.car
 expect_active_loop_failure "missing telemetry input" "telemetry input" --set activeLoop.telemetry.hostPath= --set activeLoop.telemetry.existingClaim=
 expect_active_loop_failure "tag-only image" "digest-pinned" --set collector.image.digest= --set collector.image.tag=v1
 expect_active_loop_failure "zero unscheduled timeout" "unscheduledTimeout" --set activeLoop.leaseGateController.unscheduledTimeout=0s
+expect_active_loop_failure "gate metrics port collision" "leaseGateController.metricsPort" --set leaseGateController.metricsPort=9443
+expect_active_loop_failure "invalid gate metrics port" "leaseGateController.metricsPort" --set leaseGateController.metricsPort=70000
 expect_active_loop_failure "zero max live leases" "maxLiveLeasesPerCard=1" --set activeLoop.admission.maxLiveLeasesPerCard=0
 expect_active_loop_failure "shared observer and reader key" "distinct" --set activeLoop.credentials.observerTokenKey=reader-token
 expect_active_loop_failure "dcgm without URL" "dcgmURL" --set activeLoop.collector.source=dcgm
@@ -1303,6 +1334,36 @@ EOF
 expect_active_loop_failure "empty exempt namespace" "exemptNamespaces" -f "$tmp/empty-exempt.yaml"
 expect_active_loop_failure "invalid webhook exemption label" "exemptionLabel" --set activeLoop.leaseGateController.webhook.exemptionLabel=missing-value
 expect_active_loop_failure "non-fail webhook failurePolicy" "failurePolicy" --set activeLoop.leaseGateController.webhook.failurePolicy=Ignore
+expect_active_loop_failure "non-mutate webhook path" "webhook.path must be /mutate" --set activeLoop.leaseGateController.webhook.path=/validate
+cat >"$tmp/active-loop-namespace-selector-label.yaml" <<'EOF'
+activeLoop:
+  leaseGateController:
+    webhook:
+      namespaceSelector:
+        matchLabels:
+          gpu-reconcile/enroll: enabled
+EOF
+expect_active_loop_failure "unsupported namespace selector label" "namespaceSelector" -f "$tmp/active-loop-namespace-selector-label.yaml"
+cat >"$tmp/active-loop-namespace-selector-expression.yaml" <<'EOF'
+activeLoop:
+  leaseGateController:
+    webhook:
+      namespaceSelector:
+        matchExpressions:
+          - key: kubernetes.io/metadata.name
+            operator: In
+            values: ["default"]
+EOF
+expect_active_loop_failure "unsupported namespace selector matchExpressions" "namespaceSelector" -f "$tmp/active-loop-namespace-selector-expression.yaml"
+cat >"$tmp/active-loop-namespace-selector-other.yaml" <<'EOF'
+activeLoop:
+  leaseGateController:
+    webhook:
+      namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: other-namespace
+EOF
+expect_active_loop_failure "namespace selector for unwatched namespace" "namespaceSelector" -f "$tmp/active-loop-namespace-selector-other.yaml"
 expect_active_loop_failure "enforceSchedulerName disabled" "enforceSchedulerName" --set activeLoop.leaseGateController.webhook.enforceSchedulerName=false
 expect_active_loop_failure "legacy admission mode enabled" "replaces admission.enabled" --set admission.enabled=true
 expect_active_loop_failure "unauthenticated admission" "allowUnauthenticated" --set admission.allowUnauthenticated=true
@@ -1319,6 +1380,7 @@ printf '%s\n' "$active_loop_observer_override" >"$tmp/active-loop-observer-overr
 printf '%s\n' "$active_loop_allocator" >"$tmp/active-loop-allocator.yaml"
 printf '%s\n' "$active_loop_custom" >"$tmp/active-loop-custom.yaml"
 printf '%s\n' "$active_loop_selectors" >"$tmp/active-loop-selectors.yaml"
+printf '%s\n' "$active_loop_collector_changed" >"$tmp/active-loop-collector-changed.yaml"
 printf '%s\n' "$active_loop_dcgm" >"$tmp/active-loop-dcgm.yaml"
 check_security_context "$tmp/default.yaml" "$tmp/admission.yaml" "$tmp/etcd.yaml" "$tmp/collector.yaml" "$tmp/reservation-controller.yaml" "$tmp/lease-controller.yaml" "$tmp/placement-controller.yaml" "$tmp/active-loop.yaml" "$tmp/active-loop-dcgm.yaml"
 
@@ -1422,7 +1484,7 @@ def collector_script(docs):
     raise AssertionError("collector ConfigMap script missing")
 
 
-default_path, exempt_path, override_path, allocator_path, custom_path, selectors_path = sys.argv[1:7]
+default_path, exempt_path, override_path, allocator_path, custom_path, selectors_path, collector_changed_path = sys.argv[1:8]
 default_docs = load(default_path)
 components = ["admission", "extender", "lease-gate-controller", "observer"]
 images = []
@@ -1441,6 +1503,8 @@ assert_digest(container_of(collector)["image"])
 images.append(container_of(collector)["image"])
 assert len(set(images)) == 4, f"active-loop renders must use four digest-pinned images: {images}"
 assert_pod_security(collector, "collector")
+collector_checksum = collector["spec"]["template"]["metadata"]["annotations"]["checksum/collector-config"]
+assert re.fullmatch(r"[0-9a-f]{64}", collector_checksum), collector_checksum
 
 admission = by_component(default_docs, "Deployment", "admission")
 extender = by_component(default_docs, "Deployment", "extender")
@@ -1450,8 +1514,27 @@ assert_probes(admission, "admission", "/readyz", "/healthz", "http")
 assert_probes(extender, "extender", "/readyz", "/healthz", "http")
 assert_probes(observer, "observer", "/healthz", "/healthz", "metrics")
 gate_container = container_of(gate)
-assert gate_container["readinessProbe"]["tcpSocket"]["port"] == "webhook"
-assert gate_container["livenessProbe"]["tcpSocket"]["port"] == "webhook"
+gate_annotations = gate["spec"]["template"]["metadata"]["annotations"]
+assert gate_annotations["prometheus.io/scrape"] == "true"
+assert gate_annotations["prometheus.io/port"] == "9094"
+assert gate_annotations["prometheus.io/path"] == "/metrics"
+gate_ports = {port["name"]: port for port in gate_container["ports"]}
+assert gate_ports["webhook"]["containerPort"] == 9443
+assert gate_ports["metrics"]["containerPort"] == 9094
+gate_service = by_component(default_docs, "Service", "lease-gate-controller")
+gate_service_ports = {port["name"]: port for port in gate_service["spec"]["ports"]}
+assert gate_service_ports["webhook"]["port"] == 9443
+assert gate_service_ports["webhook"]["targetPort"] == "webhook"
+assert gate_service_ports["metrics"]["port"] == 9094
+assert gate_service_ports["metrics"]["targetPort"] == "metrics"
+assert gate_container["readinessProbe"]["httpGet"] == {
+    "path": "/readyz",
+    "port": "metrics",
+}
+assert gate_container["livenessProbe"]["httpGet"] == {
+    "path": "/healthz",
+    "port": "metrics",
+}
 
 gate_flags = flag_values(gate)
 assert "-webhook-exempt-namespaces" not in gate_flags
@@ -1460,6 +1543,7 @@ assert gate_flags["-webhook-enforce-scheduler"] == "true"
 assert gate_flags["-webhook-listen"] == ":9443"
 assert gate_flags["-webhook-cert"] == "/etc/webhook-tls/tls.crt"
 assert gate_flags["-webhook-key"] == "/etc/webhook-tls/tls.key"
+assert gate_flags["-metrics-addr"] == "0.0.0.0:9094"
 observer_flags = flag_values(observer)
 assert observer_flags["-role"] == "observer"
 assert observer_flags["-device-release-snapshot"] == "/var/lib/gpu-reconcile/telemetry/snapshot.json"
@@ -1549,11 +1633,17 @@ selector_docs = load(selectors_path)
 selector_webhook = next(doc for doc in selector_docs if doc.get("kind") == "MutatingWebhookConfiguration")
 selector_entry = selector_webhook["webhooks"][0]
 assert selector_entry["namespaceSelector"] == {
-    "matchLabels": {"gpu-reconcile/enroll": "enabled"}
+    "matchLabels": {"kubernetes.io/metadata.name": "default"}
 }
 assert selector_entry["objectSelector"] == {
     "matchLabels": {"gpu-reconcile/webhook-inject": "true"}
 }
+
+collector_changed_docs = load(collector_changed_path)
+changed_collector = by_component(collector_changed_docs, "DaemonSet", "collector")
+changed_checksum = changed_collector["spec"]["template"]["metadata"]["annotations"]["checksum/collector-config"]
+assert changed_checksum != collector_checksum, "collector checksum must change with collector values"
+assert "sleep 10s" in collector_script(collector_changed_docs)
 
 print("activeLoop: rendered field assertions passed")
 PY
@@ -1564,7 +1654,8 @@ check_active_loop_render \
   "$tmp/active-loop-observer-override.yaml" \
   "$tmp/active-loop-allocator.yaml" \
   "$tmp/active-loop-custom.yaml" \
-  "$tmp/active-loop-selectors.yaml"
+  "$tmp/active-loop-selectors.yaml" \
+  "$tmp/active-loop-collector-changed.yaml"
 
 # Retained admission PVC reuse: exercise Helm lookup against a fake Kubernetes API.
 # Server-side dry-run renders lookup results; existingClaim is the supported path,

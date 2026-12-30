@@ -167,9 +167,14 @@ func terminalEvidenceLowerBound(l model.Lease) int64 {
 }
 
 // normalizeTransitionEvidence sets observed_at_millis to device_released_at_millis
-// for new v2 writers. Legacy unbound pending payloads are left untouched.
-func normalizeTransitionEvidence(current model.Lease, evidence *TerminalEvidence) {
-	if evidence == nil || !RequiresTerminalEvidence(current) {
+// when both ordered v2 timestamps are present and observed_at_millis is not
+// negative. A legacy payload without ordered timestamps and an invalid negative
+// observation are left untouched so validation or replay comparison rejects
+// them. Callers normalize both new transitions that require evidence and
+// terminal replays, so a replayed payload compares equal to the persisted
+// normalized record.
+func normalizeTransitionEvidence(evidence *TerminalEvidence) {
+	if evidence == nil || evidence.ObservedAtMillis < 0 {
 		return
 	}
 	if evidence.PodGoneAtMillis > 0 && evidence.DeviceReleasedAtMillis > 0 {
@@ -239,7 +244,7 @@ func validateTransitionEvidence(current model.Lease, nowMillis int64, evidence *
 		if evidenceMaxAgeMillis > 0 && nowMillis-evidence.DeviceReleasedAtMillis > evidenceMaxAgeMillis {
 			return fmt.Errorf("%w: lease %q device_released_at_millis %d is older than evidence max age %d", ErrTerminalEvidenceRequired, leaseID, evidence.DeviceReleasedAtMillis, evidenceMaxAgeMillis)
 		}
-		normalizeTransitionEvidence(current, evidence)
+		normalizeTransitionEvidence(evidence)
 	}
 	return nil
 }

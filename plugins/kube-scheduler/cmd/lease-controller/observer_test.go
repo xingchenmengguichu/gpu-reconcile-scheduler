@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/lease"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/leaseagent"
@@ -192,6 +193,82 @@ func TestObserverReconcileRequiresPodGoneAndIndependentRelease(t *testing.T) {
 	}
 }
 
+func TestObserverRunningDeletingPodDoesNotRelease(t *testing.T) {
+	live := &fakeLiveLeaseReader{}
+	live.set(observerLiveLease("lease-1", "uid-1", model.LeaseActive))
+	releases := newFakeDeviceReleaseProbe()
+	agent := observerAgent(t, leaseagent.Policy{MissingGraceMillis: 500, HeartbeatIntervalMillis: 1_000})
+	client := &keyedLeaseClient{}
+	registry := metrics.New()
+	observer := newObserverReconciler(client, live, releases, agent, registry)
+	pod := observerPod("uid-1", "lease-1", "card-a", "node-a", leaseagent.PodRunning)
+	pod.Deleting = true
+
+	// A finalizer-stuck terminating Pod remains present across passes even with
+	// a fresh release baseline, so it must not release or abort the lease.
+	for _, now := range []int64{1_000, 6_000, 12_000} {
+		releases.set("card-a", "node-a", now, true)
+		if err := observer.Reconcile(context.Background(), []leaseagent.PodObservation{pod}, now); err != nil {
+			t.Fatal(err)
+		}
+		if len(client.calls) != 0 {
+			t.Fatalf("terminating pod at %d produced calls = %+v, want none", now, client.calls)
+		}
+		if goneAt := observer.podGoneAt["lease-1"]; goneAt != 0 {
+			t.Fatalf("terminating pod recorded pod-gone at %d, want none", goneAt)
+		}
+	}
+	text := leaseMetricsText(t, registry)
+	for _, unwanted := range []string{`action="complete"`, `action="abort"`} {
+		if strings.Contains(text, unwanted) {
+			t.Fatalf("terminating pod produced terminal action metric %q:\n%s", unwanted, text)
+		}
+	}
+}
+
+func TestObserverTerminalPodWithDeletionTimestampReleases(t *testing.T) {
+	for _, testCase := range []struct {
+		name   string
+		phase  leaseagent.PodPhase
+		kind   leaseagent.ActionKind
+		reason string
+	}{
+		{"succeeded", leaseagent.PodSucceeded, leaseagent.ActionComplete, "pod_succeeded"},
+		{"failed", leaseagent.PodFailed, leaseagent.ActionAbort, "pod_failed"},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			live := &fakeLiveLeaseReader{}
+			live.set(observerLiveLease("lease-1", "uid-1", model.LeaseActive))
+			releases := newFakeDeviceReleaseProbe()
+			releases.set("card-a", "node-a", 1_050, true)
+			agent := observerAgent(t, leaseagent.Policy{MissingGraceMillis: 500})
+			client := &keyedLeaseClient{}
+			observer := newObserverReconciler(client, live, releases, agent, metrics.New())
+			pod := observerPod("uid-1", "lease-1", "card-a", "node-a", testCase.phase)
+			pod.Deleting = true
+
+			if err := observer.Reconcile(context.Background(), []leaseagent.PodObservation{pod}, 1_000); err != nil {
+				t.Fatal(err)
+			}
+			if len(client.calls) != 0 {
+				t.Fatalf("release sample after current clock calls = %+v, want none", client.calls)
+			}
+			if err := observer.Reconcile(context.Background(), []leaseagent.PodObservation{pod}, 1_100); err != nil {
+				t.Fatal(err)
+			}
+			if len(client.calls) != 1 || client.calls[0].Kind != testCase.kind {
+				t.Fatalf("terminal deleting pod calls = %+v, want one %s", client.calls, testCase.kind)
+			}
+			evidence := client.calls[0].Evidence
+			if evidence == nil || !evidence.PodGone || !evidence.DeviceReleased || evidence.PodGoneAtMillis != 1_000 ||
+				evidence.DeviceReleasedAtMillis != 1_050 || evidence.ObservedAtMillis != 1_050 ||
+				evidence.LeaseID != "lease-1" || evidence.PodUID != "uid-1" || evidence.Reason != testCase.reason {
+				t.Fatalf("terminal deleting pod evidence = %+v", evidence)
+			}
+		})
+	}
+}
+
 type fakePodGetter struct {
 	mu    sync.Mutex
 	pods  map[string]*corev1.Pod
@@ -311,6 +388,59 @@ func TestObserverDirectLookupConfirmsPodGone(t *testing.T) {
 		}
 	})
 
+	t.Run("pod with deletion timestamp remains present until removed", func(t *testing.T) {
+		live := &fakeLiveLeaseReader{}
+		live.set(observerLiveLease("lease-deleting", "uid-deleting", model.LeaseActive))
+		releases := newFakeDeviceReleaseProbe()
+		releases.set("card-a", "node-a", 1_000, true)
+		agent := observerAgent(t, leaseagent.Policy{MissingGraceMillis: 500})
+		client := &keyedLeaseClient{}
+		getter := newFakePodGetter()
+		deletionTime := metav1.NewTime(time.UnixMilli(1_000))
+		pod := kubePodForObserver("default", "pod-uid-deleting", "uid-deleting", corev1.PodRunning, "")
+		pod.DeletionTimestamp = &deletionTime
+		getter.set(pod)
+		observer := newObserverReconciler(client, live, releases, agent, metrics.New())
+		observer.podLookup = getter
+
+		for _, now := range []int64{1_000, 7_000} {
+			releases.set("card-a", "node-a", now, true)
+			if err := observer.Reconcile(context.Background(), nil, now); err != nil {
+				t.Fatal(err)
+			}
+			if len(client.calls) != 0 {
+				t.Fatalf("deleting pod at %d produced calls = %+v, want none", now, client.calls)
+			}
+			if goneAt := observer.podGoneAt["lease-deleting"]; goneAt != 0 {
+				t.Fatalf("deleting api pod recorded pod-gone at %d, want none", goneAt)
+			}
+		}
+		if getter.callCount() != 2 {
+			t.Fatalf("pod lookup calls = %d, want one per pass", getter.callCount())
+		}
+
+		getter.remove("default", "pod-uid-deleting")
+		if err := observer.Reconcile(context.Background(), nil, 8_000); err != nil {
+			t.Fatal(err)
+		}
+		if len(client.calls) != 0 {
+			t.Fatalf("removed pod before grace calls = %+v, want none", client.calls)
+		}
+		releases.set("card-a", "node-a", 8_500, true)
+		if err := observer.Reconcile(context.Background(), nil, 9_000); err != nil {
+			t.Fatal(err)
+		}
+		if len(client.calls) != 1 || client.calls[0].Kind != leaseagent.ActionAbort ||
+			client.calls[0].Evidence == nil {
+			t.Fatalf("removed pod after grace calls = %+v, want one abort with evidence", client.calls)
+		}
+		evidence := client.calls[0].Evidence
+		if evidence.PodUID != "uid-deleting" || evidence.LeaseID != "lease-deleting" ||
+			evidence.PodGoneAtMillis != 8_000 || evidence.DeviceReleasedAtMillis != 8_500 {
+			t.Fatalf("removed pod evidence = %+v, want pod-gone 8000 and release 8500", evidence)
+		}
+	})
+
 	t.Run("recreated same name different uid confirms old uid gone", func(t *testing.T) {
 		live := &fakeLiveLeaseReader{}
 		live.set(observerLiveLease("lease-recreated", "uid-old", model.LeaseActive))
@@ -340,6 +470,35 @@ func TestObserverDirectLookupConfirmsPodGone(t *testing.T) {
 		if ev.PodUID != "uid-old" || ev.LeaseID != "lease-recreated" ||
 			ev.PodGoneAtMillis != 1_000 || ev.DeviceReleasedAtMillis != 1_050 {
 			t.Fatalf("recreated pod evidence = %+v, want old UID gone at 1000", ev)
+		}
+	})
+
+	t.Run("scheduled replacement on lease node blocks old lease release", func(t *testing.T) {
+		live := &fakeLiveLeaseReader{}
+		live.set(observerLiveLease("lease-replacement", "uid-original", model.LeaseActive))
+		releases := newFakeDeviceReleaseProbe()
+		releases.set("card-a", "node-a", 1_500, true)
+		agent := observerAgent(t, leaseagent.Policy{MissingGraceMillis: 100})
+		client := &keyedLeaseClient{}
+		registry := metrics.New()
+		getter := newFakePodGetter()
+		replacement := kubePodForObserver("default", "pod-uid-original", "uid-replacement", corev1.PodRunning, "")
+		replacement.Spec.NodeName = "node-a"
+		getter.set(replacement)
+		observer := newObserverReconciler(client, live, releases, agent, registry)
+		observer.podLookup = getter
+
+		if err := observer.Reconcile(context.Background(), nil, 1_000); err != nil {
+			t.Fatal(err)
+		}
+		if err := observer.Reconcile(context.Background(), nil, 2_000); err != nil {
+			t.Fatal(err)
+		}
+		if len(client.calls) != 0 {
+			t.Fatalf("replacement on lease node calls = %+v, want none", client.calls)
+		}
+		if text := leaseMetricsText(t, registry); !strings.Contains(text, `reason="pod_replaced"`) {
+			t.Fatalf("metrics missing pod_replaced reason:\n%s", text)
 		}
 	})
 
@@ -1079,12 +1238,27 @@ func TestObserverBlocksPodNameReuseUntilReplacementGone(t *testing.T) {
 		t.Fatalf("metrics missing pod_replaced reason:\n%s", text)
 	}
 
-	releases.set("card-a", "node-a", 1_300, true)
-	if err := observer.Reconcile(context.Background(), nil, 1_300); err != nil {
+	// A same-name replacement that is still terminating occupies the card and
+	// must keep blocking release.
+	replacement.Deleting = true
+	releases.set("card-a", "node-a", 1_250, true)
+	if err := observer.Reconcile(context.Background(), []leaseagent.PodObservation{replacement}, 1_300); err != nil {
+		t.Fatal(err)
+	}
+	if len(client.calls) != 0 {
+		t.Fatalf("terminating replacement pod calls = %+v, want none", client.calls)
+	}
+
+	releases.set("card-a", "node-a", 1_350, true)
+	if err := observer.Reconcile(context.Background(), nil, 1_400); err != nil {
 		t.Fatal(err)
 	}
 	if len(client.calls) != 1 || client.calls[0].Kind != leaseagent.ActionAbort {
 		t.Fatalf("missing original pod calls = %+v, want one abort", client.calls)
+	}
+	evidence := client.calls[0].Evidence
+	if evidence == nil || evidence.PodGoneAtMillis != 1_200 || evidence.DeviceReleasedAtMillis != 1_350 {
+		t.Fatalf("missing original pod evidence = %+v", evidence)
 	}
 }
 

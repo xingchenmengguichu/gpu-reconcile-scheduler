@@ -51,3 +51,29 @@ func TestAgentIgnoresNodeMismatchAndDRATerminalTransitions(t *testing.T) {
 		t.Fatalf("normal terminal actions = %+v", got)
 	}
 }
+
+func TestPreallocatedLeasesIgnoreDeletingPod(t *testing.T) {
+	a := newAgent(t, Policy{HeartbeatIntervalMillis: 1_000})
+	deleting := PodObservation{UID: "uid-preallocated", NodeName: "node-a", Phase: PodRunning, Deleting: true}
+	driverLease := activeLease("lease-dra", "uid-preallocated")
+	driverLease.Source = "dra"
+	placementLease := activeLease("lease-placement", "uid-preallocated")
+	placementLease.Source = "placement"
+	reservationLease := activeLease("lease-reservation", "uid-preallocated")
+	reservationLease.Source = "reservation"
+	reservationLease.ClaimUID = "claim-uid"
+	for _, testCase := range []struct {
+		name  string
+		lease model.Lease
+	}{
+		{"driver-created device lease", driverLease},
+		{"placement-preallocated lease", placementLease},
+		{"reservation-preallocated lease", reservationLease},
+	} {
+		t.Run(testCase.name, func(t *testing.T) {
+			if got := a.Plan(10_000, []model.Lease{testCase.lease}, []PodObservation{deleting}); len(got) != 0 {
+				t.Fatalf("preallocated deleting pod plan = %+v, want none", got)
+			}
+		})
+	}
+}

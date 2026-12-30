@@ -49,9 +49,21 @@ func TestAdmissionCreateReplayAfterCompactionConflicts(t *testing.T) {
 	if err != nil || removed != 1 {
 		t.Fatalf("compact removed=%d err=%v", removed, err)
 	}
-	rec = doJSON(t, mux, http.MethodPost, "/admit", req, "")
-	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "compacted lease") {
-		t.Fatalf("replay after compaction code = %d, body = %s", rec.Code, rec.Body.String())
+	for _, path := range []string{"/admit", "/reserve"} {
+		rec = doJSON(t, mux, http.MethodPost, path, req, "")
+		if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "compacted lease") {
+			t.Fatalf("%s replay after compaction code = %d, body = %s", path, rec.Code, rec.Body.String())
+		}
+		var body ErrorResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("%s replay after compaction decode: %v", path, err)
+		}
+		if body.Code != ErrorCodeRequestCompacted || body.LeaseID != admitted.Lease.ID {
+			t.Fatalf("%s replay after compaction body = %+v, want code %q lease %q", path, body, ErrorCodeRequestCompacted, admitted.Lease.ID)
+		}
+		if !strings.Contains(body.Error, "compacted lease") {
+			t.Fatalf("%s replay after compaction message = %q", path, body.Error)
+		}
 	}
 	snap, err := store.Snapshot()
 	if err != nil {

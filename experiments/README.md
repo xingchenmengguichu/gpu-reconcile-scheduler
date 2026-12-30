@@ -32,7 +32,7 @@ and the matching page under `evidence/`.
 | `active` | The single-node thesis protocol and harness. | Required CI runs the harness unit tests; raw outputs are recorded after a workstation run. |
 | `active-functional` | Deterministic synthetic closed-loop experiment over production admission, lease, journal, extender, and leaseagent code. | Required CI runs the package test; the test replays and verifies the checked-in CSV and summary. |
 | `active-fault` | Deterministic production lease and admission failure matrix with pinned CSV and summary beside the runner. | Required CI runs the package test; the test replays and verifies the checked-in hash pins. |
-| `functional-wiring` | Synthetic kind or gated component smoke of the closed loop, for example `test/e2e/active-loop/run.sh`. | Optional workflow artifact/manifest only; no GPU, not claim-grade, and not paper input. |
+| `functional-wiring` | Synthetic kind or gated component smoke of the closed loop, for example `test/e2e/active-loop/run.sh`. | For the active-loop smoke, required CI runs the packaged `kind active-loop chart` job and verifies its scenario manifest; the scheduled/manual `active-loop-e2e` workflow is optional. No GPU, not claim-grade, and not paper input. |
 
 New deterministic experiment directories must contain frozen CSV output(s),
 byte-identical repeat output(s), and clean `artifactmeta/v1` sidecars. Older

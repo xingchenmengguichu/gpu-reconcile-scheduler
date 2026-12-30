@@ -1474,7 +1474,9 @@ assert b"BEGIN CERTIFICATE" in pem, "caBundle is not a certificate"
 assert hook.get("failurePolicy") == "Fail", hook
 assert hook.get("sideEffects") == "None", hook
 assert "v1" in (hook.get("admissionReviewVersions") or []), hook
-assert hook.get("namespaceSelector"), "webhook namespace selection is missing"
+assert hook.get("namespaceSelector") == {
+    "matchLabels": {"kubernetes.io/metadata.name": os.environ["NAMESPACE"]}
+}, "webhook namespace selection must match the watched namespace"
 rules = hook.get("rules", [])
 assert any("pods" in (rule.get("resources") or []) and "CREATE" in (rule.get("operations") or []) for rule in rules), rules
 PY
@@ -2402,7 +2404,6 @@ end_scenario
 
 echo "== scenario: webhook_gate_injection =="
 begin_scenario "webhook_gate_injection" "mutating admission webhook injects schedulerName and gate, rejects wrong scheduler, and the Pod completes the closed loop"
-kubectl label namespace "$NAMESPACE" gpu-reconcile.io/active-loop=true --overwrite >/dev/null
 pass_check
 release_blocked_snapshot
 cat >"$tmp/pod-webhook-dryrun.yaml" <<EOF

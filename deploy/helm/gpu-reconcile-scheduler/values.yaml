@@ -588,6 +588,10 @@ leaseGateController:
     tag: ""
     digest: ""
     pullPolicy: IfNotPresent
+  # Metrics and probe listener port for the activeLoop gate controller:
+  # /metrics, /healthz, and /readyz. Must not equal
+  # activeLoop.leaseGateController.webhook.port.
+  metricsPort: 9094
   resources:
     requests:
       cpu: 50m
@@ -619,7 +623,8 @@ activeLoop:
   card: ""
   # Watched/enrolled namespace; empty uses the release namespace. The webhook
   # namespaceSelector defaults to kubernetes.io/metadata.name=<this namespace>
-  # and the observer/lease-gate RoleBindings target it.
+  # and may only select that namespace. The observer/lease-gate RoleBindings
+  # target it.
   namespace: ""
   # Scheduler assigned by the mutating webhook and required by the closed loop.
   schedulerName: gpu-reconcile-scheduler
@@ -700,6 +705,8 @@ activeLoop:
     retryMax: 2s
     webhook:
       port: 9443
+      # Must be /mutate; the lease-gate-controller webhook serves only the
+      # /mutate handler, so rendering rejects any other path.
       path: /mutate
       failurePolicy: Fail
       timeoutSeconds: 10
@@ -715,7 +722,10 @@ activeLoop:
         keyKey: tls.key
         mountPath: /etc/webhook-tls
       # Empty namespaceSelector defaults to matchLabels:
-      # kubernetes.io/metadata.name: <activeLoop namespace>.
+      # kubernetes.io/metadata.name: <activeLoop namespace>. Because the
+      # lease-gate controller watches only activeLoop.namespace, the only
+      # accepted non-empty selector is that exact single matchLabels entry;
+      # matchExpressions and other labels are rejected at render.
       namespaceSelector: {}
       # Empty objectSelector matches every Pod in the selected namespaces.
       objectSelector: {}

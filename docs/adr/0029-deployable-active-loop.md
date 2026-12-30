@@ -77,8 +77,12 @@ verifiable without changing the native Linux claim-grade boundary.
    `activeLoop` sets it to one. The observer submits release evidence only
    after confirming the bound Pod UID is gone, no other live lease occupies
    the card, and a fresh card-baseline release sample was observed after that
-   confirmation. Multi-lease sharing and per-allocation hardware release
-   remain outside this loop and require a separate device/allocator probe.
+   confirmation. Pod-gone means a terminal Pod phase (`Succeeded` or `Failed`)
+   or direct API confirmation that the bound Pod UID is absent or replaced. A
+   still-present Pod with a deletion timestamp, including a finalizer-stuck
+   terminating Pod, is not Pod-gone and keeps capacity committed. Multi-lease
+   sharing and per-allocation hardware release remain outside this loop and
+   require a separate device/allocator probe.
 
 5. **Enrollment and lifecycle safety.** In the active-loop profile the
    mutating webhook adds the lease scheduling gate and sets
@@ -88,7 +92,9 @@ verifiable without changing the native Linux claim-grade boundary.
    the webhook configuration. The admission journal must be persistent.
    `-unscheduled-timeout` is positive in `activeLoop` and covers active and
    bound-pending leases. The observer confirms Pod absence by a direct API GET
-   and UID comparison, not only an informer cache miss. Single-replica
+   and UID comparison, not only an informer cache miss; a Pod still returned
+   by the API with the bound UID remains present even when it carries a
+   deletion timestamp. Single-replica
    single-writer operation, no leader election, and strict-mode
    no-preemption are explicit deployment boundaries with probes, PDB, and
    counters/events rather than accidental omissions.

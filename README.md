@@ -38,9 +38,12 @@
 > Registry publishing is a separate owner-gated workflow, the chart accepts
 > digest-pinned references, structural OpenSSF Scorecard limits are recorded
 > rather than gamed, and supply-chain certification remains outside scope.
-> Kustomize remains a legacy admission-only sample, and DRA, MIG, multi-node,
-> and HA remain frozen. No release artifact or registry digest is claimed
-> before the owner-gated workflow runs, publishes, and verifies it.
+> v0.0.8 was published on 2026-12-30 as a GitHub Release with signed assets and
+> provenance, and its five matrix images were promoted to `ghcr.io` by the
+> owner-gated workflow; verified digests and remaining boundaries are in the
+> [v0.0.8 release record](docs/operations/releases/v0.0.8.md). Kustomize remains
+> a legacy admission-only sample, and DRA, MIG, multi-node, and HA remain
+> frozen. Later releases require the same owner approval gate.
 
 Kubernetes schedules a GPU from a declared request. The card may already hold memory and compute that the request never sees. A pod that passes the declared check can still fail at startup; a sensitive job can land beside a noisy neighbor; capacity can sit in an occupancy record with no terminal state.
 
@@ -106,16 +109,16 @@ lease/reclaim/ledger demonstrations.
 ### Frozen historical integrations
 
 The local `flow` command, reservation controller, DRA driver, and
-observability records below are retained for history. They are outside the
-active scope and are not required CI claims.
+observability records below are retained as pre-v0.0.8 history. They are
+outside the active scope and are not required CI claims.
 
 The local `flow` command demonstrates one closure scenario over real packages:
 topology-constrained placement, the admission HTTP service, exact-device leases
 and DRA allocation, reservation estimates/holds/reminders, lifecycle
 heartbeat/completion, local notifications, and the console overview. It uses
-synthetic devices, loopback HTTP, a fake clock, and a capture sender; the
-deployable runtime still lacks real-cluster/GPU/MIG/HA and external-email
-validation. The [end-to-end flow audit](docs/architecture/end-to-end-flow.md)
+synthetic devices, loopback HTTP, a fake clock, and a capture sender; at that
+time the deployable runtime still lacked real-cluster/GPU/MIG/HA and
+external-email validation. The [end-to-end flow audit](docs/architecture/end-to-end-flow.md)
 and [ADR 0012](docs/adr/0012-end-to-end-closure.md) record each link and
 remaining boundary; the transcript is in
 [evidence/full-flow-local.md](evidence/full-flow-local.md).
@@ -144,9 +147,13 @@ Synthetic/loopback and synthetic single-node kind runs (`50479995937`, final
 [ADR 0025](docs/adr/0025-closure-alignment-activation-clock-reset-identity-and-two-phase-flow.md),
 [ADR 0026](docs/adr/0026-delete-uid-preconditions-and-reset-fault-matrix.md),
 [reservation-controller-local.md](evidence/reservation-controller-local.md), and
-[reservation-runtime-local.md](evidence/reservation-runtime-local.md). G-106
-remains `in-progress`; real GPU/MIG, owner-cluster etcd/HA, external SMTP,
-registry, and security-certification evidence remain open.
+[reservation-runtime-local.md](evidence/reservation-runtime-local.md). At the
+time of that historical wave, G-106 remained `in-progress` and real GPU/MIG,
+owner-cluster etcd/HA, external SMTP, registry, and security-certification
+evidence remained open. v0.0.8 later published the GitHub Release and registry
+images recorded in the [v0.0.8 release record](docs/operations/releases/v0.0.8.md);
+those frozen integrations, target-cluster deployment, and security
+certification remain outside active claims.
 
 ## Deterministic simulator check in 60 seconds
 

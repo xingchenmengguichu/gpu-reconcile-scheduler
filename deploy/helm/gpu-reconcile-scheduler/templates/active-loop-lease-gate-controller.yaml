@@ -19,6 +19,7 @@
 {{- $gateRetryBase := trim (toString ($gate.retryBase | default "")) }}
 {{- $gateRetryMax := trim (toString ($gate.retryMax | default "")) }}
 {{- $webhookPort := int ($webhook.port | default 9443) }}
+{{- $metricsPort := int (.Values.leaseGateController.metricsPort | default 9094) }}
 {{- $webhookPath := trim (toString ($webhook.path | default "/mutate")) }}
 {{- $webhookTLSSecret := trim (toString ($webhookTLS.existingSecret | default "")) }}
 {{- $webhookCertKey := trim (toString ($webhookTLS.certKey | default "tls.crt")) }}
@@ -91,6 +92,10 @@ spec:
       labels:
         {{- include "gpu-reconcile-scheduler.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: lease-gate-controller
+      annotations:
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "{{ $metricsPort }}"
+        prometheus.io/path: "/metrics"
     spec:
       serviceAccountName: {{ $gateName }}
       automountServiceAccountToken: true
@@ -127,6 +132,7 @@ spec:
             - -webhook-listen=:{{ $webhookPort }}
             - -webhook-cert={{ $webhookMountPath }}/{{ $webhookCertKey }}
             - -webhook-key={{ $webhookMountPath }}/{{ $webhookKeyKey }}
+            - -metrics-addr=0.0.0.0:{{ $metricsPort }}
           env:
             - name: ADMISSION_TOKEN
               valueFrom:
@@ -137,14 +143,19 @@ spec:
             - name: webhook
               containerPort: {{ $webhookPort }}
               protocol: TCP
+            - name: metrics
+              containerPort: {{ $metricsPort }}
+              protocol: TCP
           readinessProbe:
-            tcpSocket:
-              port: webhook
+            httpGet:
+              path: /readyz
+              port: metrics
             initialDelaySeconds: 2
             periodSeconds: 5
           livenessProbe:
-            tcpSocket:
-              port: webhook
+            httpGet:
+              path: /healthz
+              port: metrics
             initialDelaySeconds: 10
             periodSeconds: 10
           resources:
@@ -185,6 +196,10 @@ spec:
     - name: webhook
       port: {{ $webhookPort }}
       targetPort: webhook
+      protocol: TCP
+    - name: metrics
+      port: {{ $metricsPort }}
+      targetPort: metrics
       protocol: TCP
 ---
 apiVersion: policy/v1

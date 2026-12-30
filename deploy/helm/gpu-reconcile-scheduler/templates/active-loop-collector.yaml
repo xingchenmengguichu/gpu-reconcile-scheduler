@@ -25,6 +25,8 @@
 {{- $dcgmTokenKey := trim (toString ($collectorActive.dcgmTokenKey | default "token")) }}
 {{- $dcgmCA := trim (toString ($collectorActive.dcgmCA | default "")) }}
 {{- $dcgmTimeout := trim (toString ($collectorActive.dcgmTimeout | default "10s")) }}
+{{- $collectorScriptInputs := printf "source=%s\ninterval=%s\nform=%s\nsliceCount=%d\ndcgmURL=%s\ndcgmTokenEnv=%s\ndcgmCA=%s\ndcgmTimeout=%s\ndeclaredFile=%s\ndeclaredSource=%s\nsnapshotPath=%s\n" $collectorSource $collectorInterval $collectorForm $collectorSliceCount $dcgmURL $dcgmTokenEnv $dcgmCA $dcgmTimeout $declaredFile $declaredSource $snapshotPath }}
+{{- $collectorConfigChecksum := sha256sum $collectorScriptInputs }}
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -106,6 +108,8 @@ spec:
       labels:
         {{- include "gpu-reconcile-scheduler.selectorLabels" . | nindent 8 }}
         app.kubernetes.io/component: collector
+      annotations:
+        checksum/collector-config: {{ $collectorConfigChecksum | quote }}
     spec:
       serviceAccountName: {{ $collectorName }}
       automountServiceAccountToken: false
