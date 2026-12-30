@@ -26,12 +26,12 @@ data:
         "$CARD_ID" > /tmp/declared.json
       if /usr/local/bin/gpu-reconcile-scheduler telemetry collect \
           -input /fixtures/gpu.csv \
-          -output /shared/snapshot.json.tmp \
+          -output TELEMETRY_MOUNT_PATH_PLACEHOLDER/snapshot.json.tmp \
           -node "$NODE_NAME" \
           -form timeslice \
           -slice-count 8 \
           -declared-file /tmp/declared.json; then
-        mv /shared/snapshot.json.tmp /shared/snapshot.json
+        mv TELEMETRY_MOUNT_PATH_PLACEHOLDER/snapshot.json.tmp TELEMETRY_MOUNT_PATH_PLACEHOLDER/snapshot.json
       else
         echo "telemetry fixture feed collect failed" >&2
       fi
@@ -82,7 +82,7 @@ spec:
               command:
                 - /bin/sh
                 - -c
-                - test -s /shared/snapshot.json
+                - test -s TELEMETRY_MOUNT_PATH_PLACEHOLDER/snapshot.json
             initialDelaySeconds: 1
             periodSeconds: 1
           securityContext:

@@ -702,6 +702,7 @@ manifest = {
                 "capacity": {"storage": "1Gi"},
                 "accessModes": ["ReadWriteOnce"],
                 "persistentVolumeReclaimPolicy": "Retain",
+                "storageClassName": "",
                 "hostPath": {"path": host_path, "type": "DirectoryOrCreate"},
             },
         },
@@ -712,6 +713,7 @@ manifest = {
             "spec": {
                 "accessModes": ["ReadWriteOnce"],
                 "resources": {"requests": {"storage": "1Gi"}},
+                "storageClassName": "",
                 "volumeName": pv_name,
             },
         },
