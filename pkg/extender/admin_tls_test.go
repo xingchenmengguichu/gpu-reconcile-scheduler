@@ -70,14 +70,7 @@ func TestServeAdminTLS(t *testing.T) {
 	}
 	addr := listener.Addr().String()
 	_ = listener.Close()
-	server := &http.Server{
-		Addr:              addr,
-		Handler:           handler.AdminMux("secret"),
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       10 * time.Second,
-		WriteTimeout:      10 * time.Second,
-		IdleTimeout:       60 * time.Second,
-	}
+	server := newAdminServer(addr, handler.AdminMux("secret"))
 	errCh := make(chan error, 1)
 	go func() { errCh <- serveAdmin(server, certPath, keyPath) }()
 	defer func() { _ = server.Close() }()
@@ -115,6 +108,23 @@ func TestServeAdminTLS(t *testing.T) {
 		default:
 		}
 		t.Fatalf("admin TLS did not become ready: %v", lastErr)
+	}
+	for _, path := range []string{"/healthz", "/ui"} {
+		resp, err := client.Get("https://" + addr + path)
+		if err != nil {
+			t.Fatalf("admin TLS GET %s: %v", path, err)
+		}
+		resp.Body.Close()
+		for header, want := range map[string]string{
+			"Strict-Transport-Security":    "max-age=31536000",
+			"Permissions-Policy":           "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+			"Cross-Origin-Resource-Policy": "same-origin",
+			"X-Content-Type-Options":       "nosniff",
+		} {
+			if got := resp.Header.Get(header); got != want {
+				t.Errorf("TLS admin GET %s header %s = %q, want %q", path, header, got, want)
+			}
+		}
 	}
 	plain := &http.Client{Timeout: time.Second}
 	if resp, err := plain.Get("http://" + addr + "/healthz"); err == nil {

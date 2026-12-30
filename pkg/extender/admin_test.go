@@ -184,6 +184,7 @@ func TestAdminOverviewStatus(t *testing.T) {
 	const adminToken = "admin-overview-token-should-not-leak"
 	now := time.Now().UnixMilli()
 	h := NewHandler(reconcile.Gate{MarginMiB: 512, MaxAgeMillis: 10_000}, nil)
+	h.buildVersion = "test-version"
 	dir := t.TempDir()
 	h.snapshotPath = filepath.Join(dir, "snapshot.json")
 	if err := telemetry.WriteFile(h.snapshotPath, telemetry.Snapshot{
@@ -212,14 +213,19 @@ func TestAdminOverviewStatus(t *testing.T) {
 		t.Fatalf("overview status = %d, body = %s", rec.Code, rec.Body.String())
 	}
 	for header, want := range map[string]string{
-		"Cache-Control":          "no-store",
-		"X-Content-Type-Options": "nosniff",
-		"X-Frame-Options":        "DENY",
-		"Referrer-Policy":        "no-referrer",
+		"Cache-Control":                "no-store",
+		"X-Content-Type-Options":       "nosniff",
+		"X-Frame-Options":              "DENY",
+		"Referrer-Policy":              "no-referrer",
+		"Permissions-Policy":           "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+		"Cross-Origin-Resource-Policy": "same-origin",
 	} {
 		if got := rec.Header().Get(header); got != want {
 			t.Errorf("overview header %s = %q, want %q", header, got, want)
 		}
+	}
+	if got := rec.Header().Get("Strict-Transport-Security"); got != "" {
+		t.Errorf("plain HTTP overview HSTS = %q, want empty", got)
 	}
 	if strings.Contains(rec.Body.String(), adminToken) {
 		t.Fatal("overview leaked the admin token")
@@ -228,12 +234,37 @@ func TestAdminOverviewStatus(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		t.Fatal(err)
 	}
+	if body["version"] != "test-version" {
+		t.Fatalf("version = %v, want %q", body["version"], "test-version")
+	}
+	startedAt, ok := body["started_at"].(string)
+	if !ok || startedAt == "" {
+		t.Fatalf("started_at = %v, want RFC3339 timestamp", body["started_at"])
+	}
+	parsedStart, err := time.Parse(time.RFC3339, startedAt)
+	if err != nil || !strings.HasSuffix(startedAt, "Z") {
+		t.Fatalf("started_at = %q, want UTC RFC3339, err=%v", startedAt, err)
+	}
+	if parsedStart.After(time.Now().Add(time.Second)) {
+		t.Fatalf("started_at = %q is in the future", startedAt)
+	}
 	if body["process_local"] != true {
 		t.Fatalf("process_local = %v, want true", body["process_local"])
 	}
 	persistence, _ := body["persistence"].(string)
 	if !strings.Contains(persistence, "process-local") || !strings.Contains(persistence, "resets on restart") {
 		t.Fatalf("persistence = %q, want process-local resets on restart", persistence)
+	}
+	capabilities, ok := body["capabilities"].(map[string]any)
+	if !ok {
+		t.Fatalf("capabilities = %v, want object", body["capabilities"])
+	}
+	if capabilities["require_freshness"] != false || capabilities["can_disable_gate"] != true || capabilities["can_zero_max_age"] != true {
+		t.Fatalf("default capabilities = %v, want permissive", capabilities)
+	}
+	health, ok := body["health"].(map[string]any)
+	if !ok || health["status"] != "ok" {
+		t.Fatalf("health = %v, want ok", body["health"])
 	}
 	if body["revision"] != float64(1) {
 		t.Fatalf("revision = %v, want 1", body["revision"])
@@ -295,6 +326,9 @@ func TestAdminOverviewUnconfiguredAndDegraded(t *testing.T) {
 	if readiness["ready"] != true || readiness["state"] != "ready" {
 		t.Fatalf("readiness without requireTelemetry = %v, want ready", readiness)
 	}
+	if health := body["health"].(map[string]any); health["status"] != "ok" {
+		t.Fatalf("unconfigured health = %v, want ok", health)
+	}
 
 	required := NewHandler(reconcile.Gate{MarginMiB: 512}, nil)
 	required.requireTelemetry = true
@@ -307,6 +341,9 @@ func TestAdminOverviewUnconfiguredAndDegraded(t *testing.T) {
 	if readiness["ready"] != false || readiness["state"] != "not_ready" ||
 		!strings.Contains(readiness["reason"].(string), "no telemetry source configured") {
 		t.Fatalf("required readiness = %v, want not ready with missing source reason", readiness)
+	}
+	if health := body["health"].(map[string]any); health["status"] != "degraded" {
+		t.Fatalf("required health = %v, want degraded", health)
 	}
 
 	broken := NewHandler(reconcile.Gate{MarginMiB: 512}, nil)
@@ -322,13 +359,126 @@ func TestAdminOverviewUnconfiguredAndDegraded(t *testing.T) {
 	if telemetryBody["configured"] != true || telemetryBody["state"] != "error" || telemetryBody["last_error"] == nil || telemetryBody["last_error"] == "" {
 		t.Fatalf("broken telemetry = %v, want configured with last_error", telemetryBody)
 	}
+	if strings.Contains(telemetryBody["last_error"].(string), dir) {
+		t.Fatalf("broken telemetry leaked the directory: %v", telemetryBody["last_error"])
+	}
 	inventoryBody := body["inventory"].(map[string]any)
 	if inventoryBody["configured"] != true || inventoryBody["state"] != "error" || inventoryBody["last_error"] == nil || inventoryBody["last_error"] == "" {
 		t.Fatalf("broken inventory = %v, want configured with last_error", inventoryBody)
 	}
+	if strings.Contains(inventoryBody["last_error"].(string), dir) {
+		t.Fatalf("broken inventory leaked the directory: %v", inventoryBody["last_error"])
+	}
 	readiness = body["readiness"].(map[string]any)
 	if readiness["ready"] != false || readiness["state"] != "not_ready" {
 		t.Fatalf("broken readiness = %v, want not ready", readiness)
+	}
+	if health := body["health"].(map[string]any); health["status"] != "degraded" {
+		t.Fatalf("broken health = %v, want degraded", health)
+	}
+}
+
+func TestAdminOverviewCapabilitiesMatchPutValidation(t *testing.T) {
+	cases := []struct {
+		name          string
+		requireFresh  bool
+		allowNoMaxAge bool
+		wantGate      bool
+		wantZero      bool
+	}{
+		{name: "legacy", requireFresh: false, allowNoMaxAge: false, wantGate: true, wantZero: true},
+		{name: "strict", requireFresh: true, allowNoMaxAge: false, wantGate: false, wantZero: false},
+		{name: "strict allow no max age", requireFresh: true, allowNoMaxAge: true, wantGate: false, wantZero: true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := NewHandler(reconcile.Gate{MarginMiB: 512, MaxAgeMillis: 1000}, nil)
+			h.requireFreshness = tc.requireFresh
+			h.allowNoMaxAge = tc.allowNoMaxAge
+			mux := h.AdminMux("secret")
+			rec := adminRequest(t, mux, http.MethodGet, "/admin/overview", "")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("overview status = %d, body = %s", rec.Code, rec.Body.String())
+			}
+			body := decodeAdminState(t, rec)
+			capabilities, ok := body["capabilities"].(map[string]any)
+			if !ok {
+				t.Fatalf("capabilities = %v, want object", body["capabilities"])
+			}
+			if capabilities["require_freshness"] != tc.requireFresh ||
+				capabilities["can_disable_gate"] != tc.wantGate ||
+				capabilities["can_zero_max_age"] != tc.wantZero {
+				t.Fatalf("capabilities = %v, want require=%v gate=%v zero=%v",
+					capabilities, tc.requireFresh, tc.wantGate, tc.wantZero)
+			}
+
+			gateRec := adminRequest(t, mux, http.MethodPut, "/admin/config", `{"reconcile_enabled":false}`)
+			if tc.wantGate && gateRec.Code != http.StatusOK {
+				t.Fatalf("disable gate status = %d, want 200 (body %s)", gateRec.Code, gateRec.Body.String())
+			}
+			if !tc.wantGate && (gateRec.Code != http.StatusBadRequest || !strings.Contains(gateRec.Body.String(), "reconcile enabled")) {
+				t.Fatalf("disable gate = %d %s, want 400 strict refusal", gateRec.Code, gateRec.Body.String())
+			}
+
+			// Restore the gate when the previous probe was allowed.
+			if tc.wantGate {
+				restore := adminRequest(t, mux, http.MethodPut, "/admin/config", `{"reconcile_enabled":true}`)
+				if restore.Code != http.StatusOK {
+					t.Fatalf("restore gate status = %d, body = %s", restore.Code, restore.Body.String())
+				}
+			}
+			zeroRec := adminRequest(t, mux, http.MethodPut, "/admin/config", `{"max_age_ms":0}`)
+			if tc.wantZero && zeroRec.Code != http.StatusOK {
+				t.Fatalf("zero max age status = %d, want 200 (body %s)", zeroRec.Code, zeroRec.Body.String())
+			}
+			if !tc.wantZero && (zeroRec.Code != http.StatusBadRequest || !strings.Contains(zeroRec.Body.String(), "max age")) {
+				t.Fatalf("zero max age = %d %s, want 400 strict refusal", zeroRec.Code, zeroRec.Body.String())
+			}
+		})
+	}
+}
+
+func TestAdminOverviewHealthDegradedOnInventoryOrFlowError(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now().UnixMilli()
+	snapshotPath := filepath.Join(dir, "snapshot.json")
+	if err := telemetry.WriteFile(snapshotPath, telemetry.Snapshot{
+		SampledAtMillis: now,
+		Cards: []telemetry.Card{{
+			ID: "card-a", Node: "node-a", SliceCount: 4, MemoryMiB: 8192,
+			FreeMiB: 4096, UsedMiB: 4096, SampledAtMillis: now,
+		}},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	inventoryBroken := NewHandler(reconcile.Gate{MarginMiB: 512, MaxAgeMillis: 10_000}, nil)
+	inventoryBroken.snapshotPath = snapshotPath
+	inventoryBroken.inventoryPath = filepath.Join(dir, "missing-inventory.json")
+	rec := adminRequest(t, inventoryBroken.AdminMux("secret"), http.MethodGet, "/admin/overview", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	body := decodeAdminState(t, rec)
+	if readiness := body["readiness"].(map[string]any); readiness["ready"] != true {
+		t.Fatalf("readiness with inventory error = %v, want ready", readiness)
+	}
+	if health := body["health"].(map[string]any); health["status"] != "degraded" {
+		t.Fatalf("health with inventory error = %v, want degraded", health)
+	}
+
+	healthy := NewHandler(reconcile.Gate{MarginMiB: 512, MaxAgeMillis: 10_000}, nil)
+	healthy.snapshotPath = snapshotPath
+	healthy.ConfigureFlow(&FlowConfig{ReservationFile: filepath.Join(dir, "missing-reservations.json")})
+	rec = adminRequest(t, healthy.AdminMux("secret"), http.MethodGet, "/admin/overview", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("healthy status = %d, body = %s", rec.Code, rec.Body.String())
+	}
+	body = decodeAdminState(t, rec)
+	if readiness := body["readiness"].(map[string]any); readiness["ready"] != true {
+		t.Fatalf("readiness = %v, want ready", readiness)
+	}
+	if health := body["health"].(map[string]any); health["status"] != "degraded" {
+		t.Fatalf("health with degraded flow = %v, want degraded", health)
 	}
 }
 

@@ -409,6 +409,39 @@ def validate_provenance(
     }
 
 
+def validate_claim_grade_metadata(
+    metadata: Mapping[str, Any],
+    provenance: Mapping[str, Any],
+    expected_scope: str,
+    label: str,
+) -> None:
+    """Require clean provenance, complete approval, and a separate reviewer handoff."""
+    require(
+        provenance.get("recorded") is True,
+        "%s has no recorded provenance" % label,
+    )
+    require(
+        provenance.get("tracked_tree") == "clean",
+        "%s requires a clean tracked tree, found %r"
+        % (label, provenance.get("tracked_tree")),
+    )
+    approval = metadata.get("approval")
+    approval_error = protocol.native_approval_error(approval, expected_scope)
+    require(
+        not approval_error,
+        "%s approval is incomplete: %s" % (label, approval_error),
+    )
+    reviewer_handoff = metadata.get("reviewer_handoff")
+    handoff_error = protocol.reviewer_handoff_error(
+        reviewer_handoff,
+        approval.get("approved_by") if isinstance(approval, dict) else "",
+    )
+    require(
+        not handoff_error,
+        "%s reviewer handoff is incomplete: %s" % (label, handoff_error),
+    )
+
+
 def validate_platform_validity_flags(
     mapping: Mapping[str, Any],
     label: str,
@@ -1074,6 +1107,12 @@ def validate_native_collect(
         "native collect requires protocol v2-touch, found %r"
         % metadata.get("protocol"),
     )
+    validate_claim_grade_metadata(
+        metadata,
+        provenance,
+        protocol.NATIVE_LINUX_APPROVAL_SCOPE,
+        "native collect metadata",
+    )
     grid = metadata.get("grid")
     require(isinstance(grid, dict), "metadata is missing grid")
     require(
@@ -1283,6 +1322,12 @@ def validate_cluster_metadata(
         "cluster requires platform_class native-linux, found %r"
         % metadata.get("platform_class"),
     )
+    validate_claim_grade_metadata(
+        metadata,
+        provenance,
+        protocol.NATIVE_LINUX_APPROVAL_SCOPE,
+        "cluster metadata",
+    )
     validate_platform_validity_flags(metadata, "cluster metadata")
     return provenance
 
@@ -1488,31 +1533,11 @@ def validate_closed_loop_handoff(directory: Path) -> Dict[str, Any]:
     )
     validate_platform_validity_flags(metadata, "closed-loop metadata")
     provenance = validate_provenance(metadata, directory)
-    require(
-        provenance.get("recorded") is True,
-        "closed-loop metadata has no recorded provenance",
-    )
-    require(
-        provenance.get("tracked_tree") == "clean",
-        "closed-loop handoff requires a clean tracked tree, found %r"
-        % provenance.get("tracked_tree"),
-    )
-    approval = metadata.get("approval")
-    approval_error = protocol.native_approval_error(
-        approval, protocol.CLOSED_LOOP_APPROVAL_SCOPE
-    )
-    require(
-        not approval_error,
-        "closed-loop metadata approval is incomplete: %s" % approval_error,
-    )
-    reviewer_handoff = metadata.get("reviewer_handoff")
-    handoff_error = protocol.reviewer_handoff_error(
-        reviewer_handoff,
-        approval.get("approved_by") if isinstance(approval, dict) else "",
-    )
-    require(
-        not handoff_error,
-        "closed-loop metadata reviewer handoff is incomplete: %s" % handoff_error,
+    validate_claim_grade_metadata(
+        metadata,
+        provenance,
+        protocol.CLOSED_LOOP_APPROVAL_SCOPE,
+        "closed-loop metadata",
     )
     source = metadata.get("source")
     source_error = protocol.source_record_error(source)

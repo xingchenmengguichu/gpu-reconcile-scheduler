@@ -9,18 +9,22 @@ the synthetic core exporter cannot exercise the two `rules-core.yaml` alerts
 
 | File | Alerts | Data source |
 |---|---|---|
-| `deploy/prometheus/rules.yaml` | `ReconcileGapHigh`, `StaleCardTelemetry`, `ExtenderErrorRateHigh`, `ExtenderLatencyHigh`, `ExtenderDown`, `TelemetrySampleOld` | Extender and file exporter |
+| `deploy/prometheus/rules.yaml` | `ReconcileGapHigh`, `StaleCardTelemetry`, `ExtenderErrorRateHigh`, `ExtenderLatencyHigh`, `ExtenderDown`, `TelemetrySampleOld`, `ReservationControllerDown`, `ReservationHoldFailure`, `ReservationNotificationDeadLetter`, `ReservationWaitHigh`, `ReservationControllerErrors`, `LeaseGateControllerDown`, `LeaseGateControllerNotReady`, `ObserverDown`, `ObserverNotReady` | Extender, file exporter, reservation controller, active-loop gate-controller and observer |
 | `deploy/prometheus/rules-core.yaml` | `LeaseReclaimStalled`, `ShareDeviationHigh` | A real scheduler adapter; the reference exporter cannot fire them |
 | `deploy/prometheus/recording.yaml` | request rate, error ratio, reject ratio (extender); admission request rate and error ratio | Extender and admission service |
-| Helm chart PrometheusRule recording group | Same five recording rules in both modes so chart-only Operations dashboard queries resolve | Extender and admission service |
-| Helm chart PrometheusRule (`admission.enabled`) | `AdmissionDown`, `AdmissionNotReady`, `AdmissionErrorRateHigh` | Admission service (`job="admission"`) |
-| Helm chart PrometheusRule (extender mode) | `ReconcileGapHigh`, `StaleCardTelemetry`, `ExtenderDown` | Extender (`job="extender"`) |
+| Helm chart PrometheusRule recording group | Same five recording rules in every mode so chart-only Operations dashboard queries resolve | Extender and admission service |
+| Helm chart PrometheusRule (`admission.enabled` or `activeLoop.enabled`) | `AdmissionDown`, `AdmissionNotReady`, `AdmissionErrorRateHigh` | Admission service (`job="admission"`) |
+| Helm chart PrometheusRule (extender mode or `activeLoop.enabled`) | `ReconcileGapHigh`, `StaleCardTelemetry`, `ExtenderDown` | Extender (`job="extender"`) |
+| Helm chart active-loop group (`activeLoop.enabled`) | `LeaseGateControllerDown`, `LeaseGateControllerNotReady`, `ObserverDown`, `ObserverNotReady` | Lease-gate controller (`job="lease-gate-controller"`) and observer (`job="observer"`) |
 | Helm chart reservation group (`reservationController.enabled`) | `ReservationControllerDown` (uses `absent()`), `ReservationHoldFailure`, `ReservationNotificationDeadLetter`, `ReservationWaitHigh`, `ReservationControllerErrors` | Reservation controller (`job="reservation-controller"`) |
 
 Every alert carries a `severity`, a `component`, and a `runbook_url` that points
 at [runbook.md](runbook.md). The chart's ServiceMonitor sets the job label from
-`app.kubernetes.io/component`, so extender and admission modes select distinct
-job names and do not share rule expressions.
+`app.kubernetes.io/component`, so admission, extender, lease-gate-controller,
+and observer select distinct job names and do not share rule expressions. The
+active-loop availability rules query `up{job="lease-gate-controller"}`,
+`lease_gate_controller_ready`, `up{job="observer"}`, and
+`lease_controller_ready`.
 
 ## Rule unit tests
 

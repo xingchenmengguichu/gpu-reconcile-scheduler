@@ -84,7 +84,7 @@ func runWithOutput(args []string, stdout io.Writer) error {
 	leaseReadURL := fs.String("lease-read-url", "", "observer role: read-only admission base URL for GET /live-leases (required for observer role)")
 	leaseReadTokenEnv := fs.String("lease-read-token-env", "ADMISSION_READ_TOKEN", "observer role: environment variable holding the read-only admission bearer token; empty means open mode")
 	leaseReadCA := fs.String("lease-read-ca", "", "observer role: optional PEM CA bundle for an https lease-read URL; empty reuses -admission-ca")
-	metricsAddr := fs.String("metrics-addr", "", "optional listen address for /metrics and /healthz")
+	metricsAddr := fs.String("metrics-addr", "", "optional listen address for /metrics, /healthz, and /readyz")
 	once := fs.Bool("once", false, "run one reconcile pass and exit (uses a direct pod list; no informer)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
@@ -184,8 +184,9 @@ func runWithOutput(args []string, stdout io.Writer) error {
 		return fmt.Errorf("lease-controller: %w", err)
 	}
 	registry := metrics.New()
+	readiness := newReadinessTracker(registry)
 	if *metricsAddr != "" {
-		stop, err := serveMetrics(*metricsAddr, registry)
+		stop, err := serveMetrics(*metricsAddr, registry, readiness.isReady)
 		if err != nil {
 			return err
 		}
@@ -203,6 +204,7 @@ func runWithOutput(args []string, stdout io.Writer) error {
 		}
 	}
 	if *once {
+		readiness.set(true)
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		return reconcile(ctx, directPodSource{client: kubeClient, namespace: *namespace}, time.Now().UnixMilli())
@@ -223,6 +225,7 @@ func runWithOutput(args []string, stdout io.Writer) error {
 	if !cache.WaitForCacheSync(ctx.Done(), podInformer.HasSynced) {
 		return errors.New("lease-controller: pod informer cache did not sync")
 	}
+	readiness.set(true)
 	source := kubePodSource{lister: factory.Core().V1().Pods().Lister(), namespace: *namespace}
 	ticker := time.NewTicker(*interval)
 	defer ticker.Stop()

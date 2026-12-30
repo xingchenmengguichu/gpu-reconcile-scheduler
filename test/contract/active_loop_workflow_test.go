@@ -230,6 +230,11 @@ func TestActiveLoopScriptUsesPackagedChartAndStrictScenarios(t *testing.T) {
 		"crash_after_reserve_before_bind",
 		"bound_pending_unscheduled_timeout",
 		"pod_bound_millis",
+		"GATE_METRICS_PORT",
+		"lease_gate_controller_ready 1",
+		"lease_gate_controller_webhook_requests_total",
+		"finalizer_pod_is_stuck_running",
+		"finalizer_stuck_pod_keeps_lease",
 	} {
 		if !strings.Contains(script, want) {
 			t.Errorf("test/e2e/active-loop/run.sh is missing %q", want)
@@ -271,6 +276,7 @@ func TestActiveLoopScriptUsesPackagedChartAndStrictScenarios(t *testing.T) {
 		"observer_direct_pod_gone",
 		"crash_after_reserve_before_bind",
 		"bound_pending_unscheduled_timeout",
+		"finalizer_stuck_pod_keeps_lease",
 	}
 	seen := make(map[string]bool, len(expected.Scenarios))
 	for _, scenario := range expected.Scenarios {
@@ -501,6 +507,9 @@ func TestActiveLoopManifestVerifierAndREADME(t *testing.T) {
 		"collector_fixture_telemetry",
 		"crash_after_reserve_before_bind",
 		"bound_pending_unscheduled_timeout",
+		"finalizer_stuck_pod_keeps_lease",
+		"lease_gate_controller_ready",
+		"lease_gate_controller_webhook_requests_total",
 		"ensure_namespace_owned",
 		"pre-existing namespace",
 		"test_cleanup.sh",

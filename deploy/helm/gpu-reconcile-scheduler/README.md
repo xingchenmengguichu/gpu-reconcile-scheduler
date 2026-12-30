@@ -41,6 +41,23 @@ cache sync (or the webhook-only serving state) instead of only the webhook TLS
 socket. Set `leaseGateController.metricsPort` to a different port other than
 the webhook port when `9094` collides with another listener.
 
+The observer listens on `leaseController.metricsPort` (default `9093`) for
+`/metrics`, `/healthz`, and `/readyz`; its Service exposes the `metrics` port.
+The observer readiness probe reads `/readyz`, which returns 503 until its Pod
+informer cache syncs, while the liveness probe reads `/healthz` and stays 200
+during startup. The readiness state is exported as `lease_controller_ready`.
+
+`observability.serviceMonitor.enabled=true` renders endpoints for both port
+`http` (admission and extender) and port `metrics` (lease-gate controller and
+observer) with the shared interval and TLS settings, keeping
+`jobLabel: app.kubernetes.io/component`. Services without a `metrics` port
+render unchanged; Prometheus Operator skips an endpoint whose named port is
+absent on a Service. `observability.prometheusRule.enabled=true` renders the
+admission and reconcile/extender groups in `activeLoop` mode plus
+`LeaseGateControllerDown`, `LeaseGateControllerNotReady`, `ObserverDown`, and
+`ObserverNotReady`. Both Prometheus Operator resources are optional and remain
+disabled by default.
+
 ### Retained admission PVC
 
 `activeLoop.admission.persistence.keepOnUninstall` defaults to true, so the
@@ -93,13 +110,23 @@ it does not generate, rotate, or render certificates. The webhook fails closed
 handler the controller serves; rendering rejects other paths instead of
 leaving the API server with a missing handler under `failurePolicy: Fail`.
 
-The lease-gate controller watches only the configured active-loop namespace
-and renders its RBAC there. The webhook `namespaceSelector` therefore accepts
-only an empty value (which renders
-`matchLabels: kubernetes.io/metadata.name: <namespace>`) or that exact
-single-entry selector. `matchExpressions`, additional labels, and selectors for
-another namespace fail render because matching Pods would be enrolled in
-namespaces the controller does not watch.
+The lease-gate controller watches the configured active-loop namespace and
+renders its RBAC there. With an empty `namespaceSelector` and no
+`exemptNamespaces`, the webhook renders `matchLabels:
+kubernetes.io/metadata.name: <namespace>`. When `exemptNamespaces` is
+non-empty, the empty selector renders `matchExpressions` with key
+`kubernetes.io/metadata.name`, operator `In`, and values containing the watched
+namespace and every exempt namespace in sorted, deduplicated order.
+
+A custom `namespaceSelector` is accepted only in two forms. A single
+`matchLabels` entry `kubernetes.io/metadata.name: <watched namespace>` is valid
+only while `exemptNamespaces` is empty; otherwise the webhook would not match
+exempt namespaces. A single `matchExpressions` entry must use key
+`kubernetes.io/metadata.name`, operator `In`, and a non-empty duplicate-free
+value list that includes the watched namespace and every exempt namespace and
+selects no unlisted namespace. Mixed selectors, other labels or keys, other
+operators, empty or repeated values, invalid namespace names, and unlisted
+namespaces fail render.
 
 The webhook renders `-webhook-scheduler-name`, `-webhook-enforce-scheduler`,
 optional `-webhook-exemption-label`, optional
@@ -109,11 +136,10 @@ list is empty), and a positive `-unscheduled-timeout` on the lease-gate
 controller. Namespace entries must be valid Kubernetes namespace names;
 duplicates collapse, and values validation rejects empties, commas, invalid
 names, and non-list input before render. The controller image must accept
-these flags. Because `failurePolicy: Fail` blocks matching Pod creates while the webhook is
-unavailable, configure `objectSelector` with an explicit opt-in label when
-other Pods share the selected namespaces, or set an exemption label for Pods
-that must bypass enrollment; namespace exemptions require a `namespaceSelector`
-that matches those namespaces.
+these flags. Because `failurePolicy: Fail` blocks matching Pod creates while
+the webhook is unavailable, configure `objectSelector` with an explicit opt-in
+label when other Pods share the selected namespaces, or set an exemption label
+for Pods that must bypass enrollment.
 
 ### Telemetry and declared source
 
@@ -133,15 +159,24 @@ validate the explicit source and allocator freshness directly from the shared
 snapshot.
 
 The collector DaemonSet carries a `checksum/collector-config` Pod-template
-annotation derived from the rendered `collect.sh` inputs, so changing
-`activeLoop.collector` values or the telemetry snapshot path triggers a Pod
-rollout when the ConfigMap script changes.
+annotation equal to the SHA-256 of the rendered `collect.sh` ConfigMap content.
+The ConfigMap script and the annotation use the same script helper, so changing
+`activeLoop.collector` values, the telemetry snapshot path, or the script
+template triggers a Pod rollout when the ConfigMap script changes.
+
+`activeLoop.collector.interval` must be a positive Go duration in whole
+seconds, for example `5s` or `1m30s`; it renders as an integer `sleep` argument
+(`sleep 5`, `sleep 90`). Sub-second, fractional, zero, and malformed durations
+fail render.
 
 The observer renders `-device-release-source=<resolved source>`.
 `activeLoop.observer.deviceReleaseSource` overrides the value when set;
 otherwise it defaults to `activeLoop.telemetry.declaredSource`. Both accept
 `static-capacity` or `allocator`, and rendering fails when neither source is
-set. The observer still requires a fresh release sample at or below the
+set. When `activeLoop.observer.deviceReleaseSnapshot` is unset or equals the
+shared collector snapshot, a differing resolved source fails render; configure
+a distinct `activeLoop.observer.deviceReleaseSnapshot` to use a different
+source. The observer still requires a fresh release sample at or below the
 configured baselines before it submits release evidence.
 
 ## Legacy modes

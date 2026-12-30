@@ -1235,6 +1235,10 @@ func (h *Handler) bind(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if req.ClaimID == "" && req.ClaimUID == "" && req.PodUID == "" {
+		writeError(w, http.StatusBadRequest, "at least one of claim_id, claim_uid, or pod_uid is required")
+		return
+	}
 	updated, replayed, err := h.store.BindWithOptions(req.LeaseID, now, lease.BindOptions{
 		ClaimID: req.ClaimID, ClaimUID: req.ClaimUID, PodUID: req.PodUID,
 		RequestID: req.RequestID, Caller: identity.Name, Admin: identity.Admin,

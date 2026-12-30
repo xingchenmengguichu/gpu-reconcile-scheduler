@@ -207,6 +207,73 @@ The p95 request latency is above one second for 10 minutes.
 3. Confirm the scheduler timeout is larger than the observed p99.
 4. Add a timeout and a fallback before raising concurrency.
 
+## LeaseGateControllerDown
+
+Prometheus cannot scrape the lease-gate controller (`job="lease-gate-controller"`).
+
+1. Check the Pod, the `<fullname>-lease-gate-controller` Service, and the
+   `metrics` port (default `9094`, `leaseGateController.metricsPort`). The
+   Service must expose both `webhook` and `metrics`; `/healthz` on the metrics
+   port confirms the listener is alive.
+2. Check the `-metrics-addr` argument, the Pod scrape annotations, the
+   ServiceMonitor `metrics` endpoint, and the `app.kubernetes.io/component:
+   lease-gate-controller` label that supplies the job name.
+3. Check startup logs for webhook TLS file errors, port collisions between
+   `leaseGateController.metricsPort` and the webhook port, or Kubernetes API
+   authorization failures while the controller watches Pods.
+4. Do not start a second replica. The controller is single-replica,
+   single-writer with `Recreate`; matching Pod creates fail closed
+   (`failurePolicy: Fail`) until the webhook and controller recover.
+
+## LeaseGateControllerNotReady
+
+The lease-gate controller reports `lease_gate_controller_ready == 0` for 5
+minutes.
+
+1. Port-forward the metrics port and read `/readyz` and `/healthz`; `/readyz`
+   returns 503 until the Pod informer cache syncs.
+2. Check controller logs and Kubernetes API reachability for the controller
+   Role (`pods`: `get`, `list`, `watch`, `patch`, `delete`) in
+   `activeLoop.namespace`.
+3. Confirm the webhook TLS Secret is mounted with `tls.crt` and `tls.key` and
+   that `leaseGateController.metricsPort` does not equal the webhook port.
+4. Read `lease_gate_controller_reconcile_total{outcome="error"}` and the
+   webhook/controller metrics. Readiness recovers after cache sync; do not
+   bypass readiness or start a second replica.
+
+## ObserverDown
+
+Prometheus cannot scrape the observer (`job="observer"`).
+
+1. Check the `<fullname>-observer` Pod and Service, its `metrics` port
+   (default `9093`, `leaseController.metricsPort`), and the `-metrics-addr`
+   argument. Use `/healthz` on that port through a port-forward.
+2. Check the Pod scrape annotations, the ServiceMonitor `metrics` endpoint,
+   and the `app.kubernetes.io/component: observer` label that supplies the job
+   name.
+3. Check observer startup logs for missing `-device-release-source`,
+   telemetry snapshot mount errors, credential Secret problems, or Kubernetes
+   API authorization failures for the Pod Role.
+4. Do not start a second observer. One replica owns terminal evidence
+   submission and the Deployment uses `Recreate`.
+
+## ObserverNotReady
+
+The observer reports `lease_controller_ready == 0` for 5 minutes.
+
+1. Port-forward the metrics port and read `/readyz` and `/healthz`; `/readyz`
+   returns 503 until the Pod informer cache syncs, while `/healthz` stays 200.
+2. Check observer logs and Kubernetes API access for the observer Role (`pods`:
+   `get`, `list`, `watch`) in `activeLoop.namespace`. A missing cache sync
+   keeps readiness at 503 even though the process is alive.
+3. Check `lease_controller_errors_total{operation}` for
+   `live_leases`, `pod_lookup`, `list_pods`, or `device_release_snapshot`
+   failures and inspect `lease_controller_evidence_blocked_total` for stuck
+   evidence. The observer fails closed rather than releasing capacity without
+   ordered independent release evidence.
+4. Do not disable evidence checks or start a second observer to clear the
+   alert; fix the cache, API, or snapshot input and let one replica recover.
+
 ## LeaseReclaimStalled
 
 Active leases exist but no reclaim happened for 30 minutes. This alert is for a

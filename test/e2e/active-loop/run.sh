@@ -28,7 +28,11 @@
 #     behavior, Succeeded Pod completion, observer hydration, direct Pod-gone
 #     confirmation with UID comparison, synthetic crash-after-reserve recovery,
 #     synthetic bind-time bound-pending timeout, persistent journal retention,
-#     and the collector/fixture telemetry source are checked.
+#     the collector/fixture telemetry source, and a finalizer-stuck terminating
+#     Pod that keeps its lease occupied until it is confirmed gone are checked.
+#   - The gate controller runtime probes answer on its metrics listener:
+#     /readyz returns HTTP 200, /metrics reports lease_gate_controller_ready 1,
+#     and webhook traffic records lease_gate_controller_webhook_requests_total.
 #
 # Requirements: docker, kind, kubectl, helm, curl, python3, base64, openssl.
 # Images are built locally or, when SKIP_IMAGE_BUILD=1, loaded from references
@@ -195,6 +199,8 @@ EXTENDER_SERVICE=""
 EXTENDER_SERVICE_PORT="8080"
 GATE_SERVICE=""
 GATE_SERVICE_PORT="9443"
+GATE_METRICS_SERVICE=""
+GATE_METRICS_PORT=""
 OBSERVER_SERVICE=""
 OBSERVER_SERVICE_PORT="9093"
 
@@ -634,6 +640,29 @@ wait_https_health() {
   die "$name did not become reachable at $url"
 }
 
+gate_metrics() {
+  curl -fsS "http://127.0.0.1:$gate_metrics_port/metrics"
+}
+
+wait_for_gate_metric() {
+  local needle="$1" timeout_seconds="${2:-60}" match_mode="${3:-contains}"
+  local deadline=$((SECONDS + timeout_seconds)) metrics
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    metrics="$(gate_metrics 2>/dev/null || true)"
+    if [ "$match_mode" = "line" ]; then
+      if grep -Fxq "$needle" <<<"$metrics"; then
+        return 0
+      fi
+    elif grep -Fq "$needle" <<<"$metrics"; then
+      return 0
+    fi
+    sleep 1
+  done
+  echo "e2e: gate controller metrics did not contain $needle within ${timeout_seconds}s" >&2
+  { gate_metrics || true; } >&2 2>&1
+  return 1
+}
+
 if kind get clusters 2>/dev/null | grep -qx "$CLUSTER_NAME"; then
   kind export kubeconfig --name "$CLUSTER_NAME" --kubeconfig "$KUBECONFIG"
 else
@@ -991,6 +1020,9 @@ for role, key_prefix, preferred_ports in (
         emit(key_prefix + "_DEPLOYMENT", "")
         emit(key_prefix + "_SERVICE", "")
         emit(key_prefix + "_SERVICE_PORT", "")
+        if role == "gate":
+            emit("GATE_METRICS_SERVICE", "")
+            emit("GATE_METRICS_PORT", "")
         continue
     name, workload = entry
     pod_labels = workload.get("spec", {}).get("template", {}).get("metadata", {}).get("labels", {}) or {}
@@ -998,6 +1030,10 @@ for role, key_prefix, preferred_ports in (
     emit(key_prefix + "_DEPLOYMENT", name)
     emit(key_prefix + "_SERVICE", service_name)
     emit(key_prefix + "_SERVICE_PORT", service_port)
+    if role == "gate":
+        metrics_service, metrics_port = service_for_labels(pod_labels, ("metrics", 9094))
+        emit("GATE_METRICS_SERVICE", metrics_service or service_name)
+        emit("GATE_METRICS_PORT", metrics_port)
 emit("COLLECTOR_KIND", collector_kind)
 emit("COLLECTOR_WORKLOAD", collector_name)
 PY
@@ -1013,6 +1049,8 @@ PY
       GATE_DEPLOYMENT) GATE_DEPLOYMENT="$value" ;;
       GATE_SERVICE) GATE_SERVICE="$value" ;;
       GATE_SERVICE_PORT) [ -n "$value" ] && GATE_SERVICE_PORT="$value" ;;
+      GATE_METRICS_SERVICE) GATE_METRICS_SERVICE="$value" ;;
+      GATE_METRICS_PORT) [ -n "$value" ] && GATE_METRICS_PORT="$value" ;;
       OBSERVER_DEPLOYMENT) OBSERVER_DEPLOYMENT="$value" ;;
       OBSERVER_SERVICE) OBSERVER_SERVICE="$value" ;;
       OBSERVER_SERVICE_PORT) [ -n "$value" ] && OBSERVER_SERVICE_PORT="$value" ;;
@@ -1029,7 +1067,8 @@ wait_for_chart_workloads() {
     if [ -n "$ADMISSION_DEPLOYMENT" ] && [ -n "$EXTENDER_DEPLOYMENT" ] &&
        [ -n "$GATE_DEPLOYMENT" ] && [ -n "$OBSERVER_DEPLOYMENT" ] &&
        [ -n "$ADMISSION_SERVICE" ] && [ -n "$EXTENDER_SERVICE" ] &&
-       [ -n "$GATE_SERVICE" ] && [ -n "$OBSERVER_SERVICE" ]; then
+       [ -n "$GATE_SERVICE" ] && [ -n "$OBSERVER_SERVICE" ] &&
+       [ -n "$GATE_METRICS_SERVICE" ] && [ -n "$GATE_METRICS_PORT" ]; then
       return 0
     fi
     sleep 2
@@ -1166,7 +1205,7 @@ helm_installed=1
 pass_check
 
 if ! wait_for_chart_workloads; then
-  die "could not discover packaged active-loop workloads and services (admission=$ADMISSION_DEPLOYMENT extender=$EXTENDER_DEPLOYMENT gate=$GATE_DEPLOYMENT observer=$OBSERVER_DEPLOYMENT admission_service=$ADMISSION_SERVICE extender_service=$EXTENDER_SERVICE gate_service=$GATE_SERVICE observer_service=$OBSERVER_SERVICE)"
+  die "could not discover packaged active-loop workloads and services (admission=$ADMISSION_DEPLOYMENT extender=$EXTENDER_DEPLOYMENT gate=$GATE_DEPLOYMENT observer=$OBSERVER_DEPLOYMENT admission_service=$ADMISSION_SERVICE extender_service=$EXTENDER_SERVICE gate_service=$GATE_SERVICE gate_metrics_service=$GATE_METRICS_SERVICE gate_metrics_port=$GATE_METRICS_PORT observer_service=$OBSERVER_SERVICE)"
 fi
 for deployment in "$ADMISSION_DEPLOYMENT" "$EXTENDER_DEPLOYMENT" "$GATE_DEPLOYMENT" "$OBSERVER_DEPLOYMENT"; do
   if ! kubectl -n "$NAMESPACE" rollout status "deployment/$deployment" --timeout=180s >/dev/null; then
@@ -1565,6 +1604,15 @@ wait_http "http://127.0.0.1:$observer_port/healthz" "observer port-forward"
 start_port_forward "$GATE_SERVICE" "$GATE_SERVICE_PORT" webhook-port-forward.log
 webhook_port="$PF_PORT"
 wait_https_health "https://127.0.0.1:$webhook_port/healthz" "webhook port-forward"
+start_port_forward "$GATE_METRICS_SERVICE" "$GATE_METRICS_PORT" gate-metrics-port-forward.log
+gate_metrics_port="$PF_PORT"
+wait_http "http://127.0.0.1:$gate_metrics_port/readyz" "gate controller metrics port-forward"
+gate_ready_code="$(curl -sS -o "$tmp/gate-ready.body" -w '%{http_code}' "http://127.0.0.1:$gate_metrics_port/readyz")"
+assert_eq "lease-gate-controller /readyz returns HTTP 200" "$gate_ready_code" "200"
+if ! wait_for_gate_metric "lease_gate_controller_ready 1" 60 line; then
+  fail_check "lease-gate-controller /metrics is missing lease_gate_controller_ready 1"
+fi
+pass_check
 pass_check
 end_scenario
 
@@ -1825,6 +1873,63 @@ raise SystemExit(1)
   echo "e2e: pod/$pod_name did not receive a lease annotation and clear the scheduling gate within ${timeout_seconds}s" >&2
   pod_diagnostics "$pod_name"
   return 1
+}
+
+wait_for_pod_running() {
+  local pod_name="$1" timeout_seconds="${2:-120}"
+  local deadline=$((SECONDS + timeout_seconds)) phase
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    phase="$(kubectl -n "$NAMESPACE" get pod "$pod_name" -o jsonpath='{.status.phase}' 2>/dev/null || true)"
+    if [ "$phase" = "Running" ]; then
+      return 0
+    fi
+    sleep 1
+  done
+  echo "e2e: pod/$pod_name did not reach Running within ${timeout_seconds}s" >&2
+  pod_diagnostics "$pod_name"
+  return 1
+}
+
+wait_for_pod_deleting() {
+  local pod_name="$1" timeout_seconds="${2:-60}"
+  local deadline=$((SECONDS + timeout_seconds)) timestamp
+  while [ "$SECONDS" -lt "$deadline" ]; do
+    timestamp="$(kubectl -n "$NAMESPACE" get pod "$pod_name" -o jsonpath='{.metadata.deletionTimestamp}' 2>/dev/null || true)"
+    if [ -n "$timestamp" ]; then
+      return 0
+    fi
+    sleep 1
+  done
+  echo "e2e: pod/$pod_name did not receive a deletionTimestamp within ${timeout_seconds}s" >&2
+  pod_diagnostics "$pod_name"
+  return 1
+}
+
+finalizer_pod_is_stuck_running() {
+  local pod_name="$1" expected_uid="$2" expected_finalizer="$3"
+  local snapshot
+  snapshot="$(kubectl -n "$NAMESPACE" get pod "$pod_name" -o json 2>/dev/null || true)"
+  if [ -z "$snapshot" ]; then
+    echo "e2e: pod/$pod_name is missing while its finalizer should keep it present" >&2
+    pod_diagnostics "$pod_name"
+    return 1
+  fi
+  SNAPSHOT_JSON="$snapshot" EXPECTED_UID="$expected_uid" EXPECTED_FINALIZER="$expected_finalizer" python3 - <<'PY'
+import json
+import os
+
+pod = json.loads(os.environ["SNAPSHOT_JSON"])
+meta = pod.get("metadata", {})
+if meta.get("uid") != os.environ["EXPECTED_UID"]:
+    raise SystemExit(f"finalizer Pod UID is {meta.get('uid')!r}, want {os.environ['EXPECTED_UID']!r}")
+if not meta.get("deletionTimestamp"):
+    raise SystemExit("finalizer Pod has no deletionTimestamp")
+if os.environ["EXPECTED_FINALIZER"] not in (meta.get("finalizers") or []):
+    raise SystemExit(f"finalizer Pod lost finalizer: {meta.get('finalizers')}")
+phase = pod.get("status", {}).get("phase")
+if phase != "Running":
+    raise SystemExit(f"finalizer Pod phase is {phase!r}, want Running")
+PY
 }
 
 wait_for_observer_blocked_increase() {
@@ -2441,6 +2546,10 @@ if scheduler != "gpu-reconcile-scheduler":
 PY
 then
   fail_check "webhook did not inject both the scheduling gate and schedulerName"
+fi
+pass_check
+if ! wait_for_gate_metric 'lease_gate_controller_webhook_requests_total{' 60 contains; then
+  fail_check "lease-gate-controller /metrics is missing lease_gate_controller_webhook_requests_total after webhook traffic"
 fi
 pass_check
 
@@ -3921,6 +4030,275 @@ fi
 pass_check
 if ! wait_for_live_lease_absent "$bound_pending_lease_id" 60; then
   die "bound-pending lease is still live after terminal evidence"
+fi
+pass_check
+end_scenario
+
+echo "== scenario: finalizer_stuck_pod_keeps_lease =="
+begin_scenario "finalizer_stuck_pod_keeps_lease" "finalizer-stuck Running terminating Pod keeps its active lease and capacity until API-confirmed gone"
+release_free_snapshot
+finalizer_blocked_baseline="$(observer_metric_value 'lease_controller_evidence_blocked_total{action="abort",reason="device_release_unconfirmed"}')"
+cat >"$tmp/pod-finalizer.yaml" <<EOF
+apiVersion: v1
+kind: Pod
+metadata:
+  name: gpu-finalizer
+  annotations:
+    gpu-reconcile/memory-mib: "1024"
+  finalizers:
+    - gpu-reconcile.io/e2e-finalizer-hold
+spec:
+  schedulerName: gpu-reconcile-scheduler
+  restartPolicy: Never
+  terminationGracePeriodSeconds: 60
+  schedulingGates:
+    - name: gpu-reconcile/lease-bound
+  containers:
+    - name: app
+      image: $COLLECTOR_IMAGE
+      imagePullPolicy: IfNotPresent
+      command:
+        - /bin/sh
+        - -c
+        - "trap '' TERM INT; while true; do sleep 1; done"
+      resources:
+        requests:
+          nvidia.com/gpu: "1"
+        limits:
+          nvidia.com/gpu: "1"
+EOF
+kubectl -n "$NAMESPACE" apply -f "$tmp/pod-finalizer.yaml" >/dev/null
+if ! wait_for_pod_scheduled gpu-finalizer 120; then
+  die "gpu-finalizer was not scheduled"
+fi
+pass_check
+if ! finalizer_lease_id="$(wait_for_pod_lease_ready gpu-finalizer 120)"; then
+  die "gpu-finalizer does not have a lease annotation and cleared scheduling gate"
+fi
+pass_check
+if ! wait_for_pod_running gpu-finalizer 120; then
+  die "gpu-finalizer did not reach Running"
+fi
+pass_check
+if ! finalizer_pod_uid="$(wait_for_pod_uid gpu-finalizer 60)"; then
+  die "gpu-finalizer has no Pod UID"
+fi
+status="$(admission_status)"
+if ! python3 - "$status" "$finalizer_lease_id" "$finalizer_pod_uid" "$node_name" "$CARD_ID" <<'PY'
+import json, sys
+status = json.loads(sys.argv[1])
+lease_id, pod_uid, node_name, card_id = sys.argv[2:6]
+matches = [lease for lease in status.get("leases", []) if lease.get("id") == lease_id]
+if len(matches) != 1:
+    raise SystemExit(f"expected one lease {lease_id!r}, found {matches}")
+lease = matches[0]
+if lease.get("state") != "active" or lease.get("pod_uid") != pod_uid:
+    raise SystemExit(f"finalizer Pod lease is not active for its Pod UID: {lease}")
+if lease.get("node") != node_name or lease.get("card_id") != card_id:
+    raise SystemExit(f"finalizer Pod lease placement mismatch: {lease}")
+if lease.get("slices") != 1 or lease.get("memory_mib") != 1024:
+    raise SystemExit(f"finalizer Pod lease commitment mismatch: {lease}")
+PY
+then
+  fail_check "finalizer Pod did not acquire an active lease before deletion"
+fi
+pass_check
+live="$(admission_live_leases)"
+if ! python3 - "$live" "$finalizer_lease_id" <<'PY'
+import json, sys
+live = json.loads(sys.argv[1])
+lease_id = sys.argv[2]
+matches = [lease for lease in live.get("leases", []) if lease.get("id") == lease_id]
+if len(matches) != 1 or matches[0].get("state") != "active":
+    raise SystemExit(f"live-leases is missing the active finalizer lease {lease_id!r}: {live}")
+PY
+then
+  fail_check "live-leases view is missing the active finalizer lease before deletion"
+fi
+pass_check
+
+kubectl -n "$NAMESPACE" delete pod gpu-finalizer --wait=false >/dev/null
+if ! wait_for_pod_deleting gpu-finalizer 60; then
+  die "gpu-finalizer did not receive a deletionTimestamp"
+fi
+pass_check
+if ! finalizer_pod_is_stuck_running gpu-finalizer "$finalizer_pod_uid" "gpu-reconcile.io/e2e-finalizer-hold"; then
+  fail_check "gpu-finalizer is not Running with a deletionTimestamp and finalizer"
+fi
+pass_check
+
+# Provide a fresh free release snapshot while the finalizer-stuck Pod is still
+# Running and present. A correct observer keeps the lease active because the
+# Pod is not Pod-gone; treating deletionTimestamp as gone would release it.
+release_free_snapshot
+sleep 10
+if ! finalizer_pod_is_stuck_running gpu-finalizer "$finalizer_pod_uid" "gpu-reconcile.io/e2e-finalizer-hold"; then
+  fail_check "gpu-finalizer did not stay Running with deletionTimestamp across observer passes"
+fi
+pass_check
+status="$(admission_status)"
+if ! python3 - "$status" "$finalizer_lease_id" "$finalizer_pod_uid" <<'PY'
+import json, sys
+status = json.loads(sys.argv[1])
+lease_id, pod_uid = sys.argv[2:4]
+matches = [lease for lease in status.get("leases", []) if lease.get("id") == lease_id]
+if len(matches) != 1 or matches[0].get("state") != "active" or matches[0].get("pod_uid") != pod_uid:
+    raise SystemExit(f"finalizer-stuck Pod lease was released before API-confirmed Pod-gone: {matches}")
+PY
+then
+  fail_check "finalizer-stuck terminating Pod lease was released"
+fi
+pass_check
+live="$(admission_live_leases)"
+if ! python3 - "$live" "$finalizer_lease_id" <<'PY'
+import json, sys
+live = json.loads(sys.argv[1])
+lease_id = sys.argv[2]
+leases = live.get("leases", [])
+if len(leases) != 1 or leases[0].get("id") != lease_id or leases[0].get("state") != "active":
+    raise SystemExit(f"expected only the active finalizer lease {lease_id!r}, found {leases}")
+PY
+then
+  fail_check "live-leases changed while the finalizer-stuck Pod kept its lease"
+fi
+pass_check
+
+cat >"$tmp/finalizer-blocked-reserve.json" <<EOF
+{"pod":{"id":"default/finalizer-blocked","slices":1,"memory_mib":512},"card_id":"$CARD_ID","node":"$node_name","request_id":"finalizer-blocked"}
+EOF
+finalizer_blocked_code="$(admission_api_post /reserve "$owner_token" "$tmp/finalizer-blocked-reserve.json" "$tmp/finalizer-blocked-reserve.out")"
+assert_eq "finalizer-stuck lease still occupies capacity" "$finalizer_blocked_code" "409"
+
+cat >"$tmp/pod-finalizer-blocked.yaml" <<EOF
+apiVersion: v1
+kind: Pod
+metadata:
+  name: gpu-finalizer-blocked
+  annotations:
+    gpu-reconcile/memory-mib: "1024"
+spec:
+  schedulerName: gpu-reconcile-scheduler
+  restartPolicy: Never
+  schedulingGates:
+    - name: gpu-reconcile/lease-bound
+  containers:
+    - name: app
+      image: $WORKLOAD_IMAGE
+      resources:
+        requests:
+          nvidia.com/gpu: "1"
+        limits:
+          nvidia.com/gpu: "1"
+EOF
+kubectl -n "$NAMESPACE" apply -f "$tmp/pod-finalizer-blocked.yaml" >/dev/null
+sleep 8
+finalizer_blocked_node="$(kubectl -n "$NAMESPACE" get pod gpu-finalizer-blocked -o jsonpath='{.spec.nodeName}' 2>/dev/null || true)"
+finalizer_blocked_lease="$(kubectl -n "$NAMESPACE" get pod gpu-finalizer-blocked -o jsonpath="{.metadata.annotations['gpu-reconcile/lease-id']}" 2>/dev/null || true)"
+finalizer_blocked_gates="$(kubectl -n "$NAMESPACE" get pod gpu-finalizer-blocked -o jsonpath='{range .spec.schedulingGates[*]}{.name}{"\n"}{end}' 2>/dev/null || true)"
+if [ -n "$finalizer_blocked_node" ] || [ -n "$finalizer_blocked_lease" ] || ! grep -Fq 'gpu-reconcile/lease-bound' <<<"$finalizer_blocked_gates"; then
+  die "gpu-finalizer-blocked was not blocked by the finalizer-stuck lease: node=$finalizer_blocked_node lease=$finalizer_blocked_lease gates=$finalizer_blocked_gates"
+fi
+pass_check
+delete_pod_wait gpu-finalizer-blocked
+pass_check
+
+if ! kubectl -n "$NAMESPACE" patch pod gpu-finalizer --type=merge -p '{"metadata":{"finalizers":null}}' >/dev/null; then
+  die "could not remove the finalizer from gpu-finalizer"
+fi
+pass_check
+if ! wait_for_pod_absent gpu-finalizer 60; then
+  die "gpu-finalizer did not disappear after its finalizer was removed"
+fi
+pass_check
+if ! wait_for_observer_blocked_increase abort device_release_unconfirmed "$finalizer_blocked_baseline" 120; then
+  die "observer did not require fresh device-release evidence after API-confirmed Pod-gone"
+fi
+pass_check
+if ! python3 - "$(admission_status)" "$finalizer_lease_id" <<'PY'
+import json, sys
+status = json.loads(sys.argv[1])
+lease_id = sys.argv[2]
+matches = [lease for lease in status.get("leases", []) if lease.get("id") == lease_id]
+if len(matches) != 1 or matches[0].get("state") != "active":
+    raise SystemExit(f"lease changed before fresh release evidence after Pod-gone: {matches}")
+PY
+then
+  fail_check "lease terminalized before fresh release evidence after Pod-gone"
+fi
+pass_check
+release_free_snapshot
+finalizer_terminal="$(wait_for_lease_state "$finalizer_lease_id" terminal 180 || true)"
+if [ -z "$finalizer_terminal" ]; then
+  die "finalizer-stuck lease did not reach a terminal state after fresh release evidence"
+fi
+pass_check
+if ! wait_for_live_lease_absent "$finalizer_lease_id" 60; then
+  die "finalizer-stuck lease is still live after terminal evidence"
+fi
+pass_check
+
+cat >"$tmp/pod-finalizer-reuse.yaml" <<EOF
+apiVersion: v1
+kind: Pod
+metadata:
+  name: gpu-finalizer-reuse
+  annotations:
+    gpu-reconcile/memory-mib: "1024"
+spec:
+  schedulerName: gpu-reconcile-scheduler
+  restartPolicy: Never
+  schedulingGates:
+    - name: gpu-reconcile/lease-bound
+  containers:
+    - name: app
+      image: $WORKLOAD_IMAGE
+      resources:
+        requests:
+          nvidia.com/gpu: "1"
+        limits:
+          nvidia.com/gpu: "1"
+EOF
+kubectl -n "$NAMESPACE" apply -f "$tmp/pod-finalizer-reuse.yaml" >/dev/null
+if ! wait_for_pod_scheduled gpu-finalizer-reuse 120; then
+  die "gpu-finalizer-reuse was not scheduled after finalizer-stuck lease clearance"
+fi
+pass_check
+if ! finalizer_reuse_lease_id="$(wait_for_pod_lease_ready gpu-finalizer-reuse 120)"; then
+  die "gpu-finalizer-reuse did not record a lease annotation and clear its gate"
+fi
+pass_check
+if [ "$finalizer_reuse_lease_id" = "$finalizer_lease_id" ]; then
+  die "gpu-finalizer-reuse reused the terminal finalizer lease ID"
+fi
+pass_check
+if ! finalizer_reuse_pod_uid="$(wait_for_pod_uid gpu-finalizer-reuse 60)"; then
+  die "gpu-finalizer-reuse has no Pod UID"
+fi
+status="$(admission_status)"
+if ! python3 - "$status" "$finalizer_reuse_lease_id" "$finalizer_reuse_pod_uid" "$node_name" "$CARD_ID" <<'PY'
+import json, sys
+status = json.loads(sys.argv[1])
+lease_id, pod_uid, node_name, card_id = sys.argv[2:6]
+matches = [lease for lease in status.get("leases", []) if lease.get("id") == lease_id]
+if len(matches) != 1:
+    raise SystemExit(f"expected one reuse lease {lease_id!r}, found {matches}")
+lease = matches[0]
+if lease.get("state") != "active" or lease.get("pod_uid") != pod_uid:
+    raise SystemExit(f"reuse lease is not active for the new Pod: {lease}")
+if lease.get("node") != node_name or lease.get("card_id") != card_id:
+    raise SystemExit(f"reuse lease placement mismatch: {lease}")
+if lease.get("slices") != 1 or lease.get("memory_mib") != 1024:
+    raise SystemExit(f"reuse lease commitment mismatch: {lease}")
+PY
+then
+  fail_check "reused capacity lease does not match the new Pod"
+fi
+pass_check
+delete_pod_wait gpu-finalizer-reuse
+pass_check
+release_free_snapshot
+if ! wait_for_live_lease_absent "$finalizer_reuse_lease_id" 120; then
+  die "gpu-finalizer-reuse lease did not terminalize after cleanup"
 fi
 pass_check
 end_scenario

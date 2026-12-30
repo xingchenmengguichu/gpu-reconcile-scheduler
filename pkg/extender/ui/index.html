@@ -67,6 +67,10 @@
             <dd id="overview-revision">Not loaded</dd>
           </div>
           <div class="overview-item">
+            <dt>Instance</dt>
+            <dd id="overview-instance">Not loaded</dd>
+          </div>
+          <div class="overview-item">
             <dt>Readiness</dt>
             <dd id="overview-ready-cell" aria-describedby="overview-ready-reason">
               <span id="overview-ready" class="badge" data-state="offline">Unknown</span>
@@ -108,6 +112,10 @@
         </div>
         <p id="flow-state" class="note"></p>
         <p id="flow-error" class="field-error overview-card-error" aria-live="polite" hidden></p>
+        <div id="flow-freshness-block" hidden>
+          <div class="section-head"><h3>Source freshness</h3></div>
+          <ul id="flow-freshness" class="freshness-list"></ul>
+        </div>
         <div id="flow-topology-block" hidden>
           <div class="section-head"><h3>Topology</h3></div>
           <p id="flow-topology" class="hint"></p>
@@ -160,6 +168,10 @@
           <span id="settings-readonly" class="badge badge-warn" hidden>Read-only access</span>
         </div>
         <p id="settings-readonly-note" class="note" hidden>This token has read-only access. Configuration fields and Apply are disabled; Refresh status and the audit log remain available.</p>
+        <div id="config-stale" class="stale-notice" role="status" aria-live="polite" hidden>
+          <span id="config-stale-text"></span>
+          <button id="reload-stale" type="button" class="secondary">Reload</button>
+        </div>
         <form id="settings-form" novalidate>
           <fieldset id="settings-fields" class="fields" disabled>
             <legend class="visually-hidden">Runtime settings</legend>
@@ -168,6 +180,7 @@
               <div class="switch-copy">
                 <label id="enabled-label" for="enabled" class="row-title">Gate enabled</label>
                 <p id="enabled-help" class="hint">When off, declared-only fits are admitted without measured free-memory checks. Use only for a documented rollback. Disabling asks for confirmation.</p>
+                <p id="enabled-strict-note" class="hint strict-note" hidden>Strict freshness requires the gate to stay enabled on this listener; the switch is locked on.</p>
               </div>
               <label class="switch">
                 <input id="enabled" type="checkbox" role="switch" aria-checked="false" aria-labelledby="enabled-label" aria-describedby="enabled-help">
@@ -186,6 +199,7 @@
                 <label for="max_age">Max sample age (ms)</label>
                 <input id="max_age" type="number" min="0" step="1000" inputmode="numeric" aria-describedby="max_age-help max_age-error">
                 <p id="max_age-help" class="hint">Telemetry older than this is stale. Use 0 to disable the age check; setting 0 asks for confirmation.</p>
+                <p id="max_age-strict-note" class="hint strict-note" hidden>Strict freshness requires max sample age greater than 0.</p>
                 <p id="max_age-error" class="field-error" hidden></p>
               </div>
             </div>

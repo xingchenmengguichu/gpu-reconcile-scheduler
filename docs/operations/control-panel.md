@@ -1,5 +1,16 @@
 # Operator console
 
+> **Historical frozen scope.** The operator console belongs to the frozen
+> legacy `extender` compatibility mode and is not part of the active loop.
+> `docs/scope.md` lists the production control plane, including this console,
+> under frozen areas. Helm `activeLoop` rejects `admin.enabled` with
+> `admin.enabled is only supported in extender mode`, and no active-loop
+> template deploys this listener. Active-loop runtime visibility comes from
+> Prometheus/Grafana, the scheduling listener's `/readyz` and `/metrics`, and
+> read-only CLI diagnostics instead of this console. Maintenance changes here
+> keep the legacy console truthful and safe; they do not wire it into the
+> active loop.
+
 The extender can expose a small operator console on a separate listener. It is
 disabled by default. The console edits four runtime settings:
 
@@ -151,10 +162,13 @@ does not link to it.
 - **Layout and audit.** The page is fully static HTML, CSS, and JavaScript
   served from the embedded assets: no build step, external fonts, CDN, or
   third-party dependencies. It follows light/dark `color-scheme`, stacks
-  fields and buttons on narrow screens, stacks the audit table into labelled
-  rows below 560px, and respects `prefers-reduced-motion`. Audit rows are
-  built with DOM text nodes (`textContent`), never HTML injection; values from
-  the API are rendered as text. The audit table shows newest entries first,
+  fields and buttons on narrow screens, stacks the audit and flow tables into
+  labelled rows below 560px, and respects `prefers-reduced-motion`. Audit rows
+  and flow rows (cards, leases, reservations, notifications) are built with
+  DOM text nodes (`textContent`), never HTML injection; each flow cell carries
+  a real `.cell-label` span plus `.cell-value` so mobile rows keep their
+  column meaning when `thead` is hidden. Values from the API are rendered as
+  text. The audit table shows newest entries first,
   includes `Time (UTC)`, `Actor`, `Revision`, `Reason`, `Fields`, and `Changes`
   columns (empty reasons render as `—`), and has an explicit empty state.
   Status messages use a live region (`role="status"`).
@@ -163,19 +177,42 @@ does not link to it.
   (`Interference`, `Gap`, `Packing`) with a normalized percentage when the
   weight total is positive. Durations such as `max_age_ms` and telemetry sample
   age are formatted in human-readable units (ms, s, min, h). The card shows
-  health, readiness, telemetry, and pod inventory state badges, a formatted
-  topology policy summary, and `form_policy` when present. Telemetry and
+  health, readiness, telemetry, and pod inventory state badges, the service
+  `version` and process `started_at` (UTC RFC3339), a formatted topology policy
+  summary, and `form_policy` when present. It also renders `process_local` and
+  `persistence` from the overview so file-backed and process-local modes are
+  distinguishable, and `health.status` is `ok` only when readiness is true,
+  telemetry and inventory are not in error, and an optional flow view is not
+  degraded; otherwise it is `degraded`. Telemetry and
   inventory errors are rendered inside their items with `has-error` styling and
   `aria-describedby`/`aria-live` associations; overview fetch failures use a
   card-level error region. `GET /admin/config` returns an ETag revision and the
   UI sends `If-Match` with each partial PUT; a concurrent change returns `409`,
-  keeps local edits, and asks the operator to Reload. Older clients that omit
-  `If-Match` keep unconditional behavior. Disabling the gate or setting
-  `max_age_ms=0` requires explicit confirmation. Runtime changes are
-  process-local and reset on restart by default; optional
+  keeps local edits, and asks the operator to Reload. If an overview response
+  reports a revision above the form's baseline revision, the console shows a
+  stale notice with a Reload action, disables Apply, and refuses to submit the
+  old form, so a newer server revision is not overwritten by stale local state.
+  Older clients that omit `If-Match` keep unconditional behavior. Disabling the
+  gate or setting `max_age_ms=0` requires explicit confirmation. Runtime changes
+  are process-local and reset on restart by default; optional
   `-runtime-config-file` persists them through a same-host advisory lock and
   revision check, and they are never replicated across hosts or replicas by
   this console.
+- **Capabilities and strict controls.** `GET /admin/overview` includes
+  `capabilities` with `require_freshness`, `can_disable_gate`, and
+  `can_zero_max_age`. The values mirror the `PUT /admin/config` validation on
+  the server. When `can_disable_gate` is false (strict freshness), the console
+  disables the gate switch and shows a strict note; when `can_zero_max_age` is
+  false, it sets the max-age minimum to `1`, rejects `0` in client validation,
+  and shows a strict note. Older servers that omit `capabilities` keep the
+  permissive writable behavior.
+- **Request generations.** Overview requests are tracked with a generation
+  counter and an `AbortController`; a newer overview request aborts the older
+  one and an older response is ignored before it can render the overview or
+  flow view. Config loads and writes likewise carry a generation and abort
+  controller, and flow rendering carries its own generation guard, so
+  auto-refresh, post-save refresh, and manual refresh cannot overwrite newer
+  state with a late response.
 - **Scheduling flow view.** With any `-flow-*` source or `-topology-file`
   configured, `/admin/overview` also returns a read-only `flow` section and the
   console shows a Scheduling flow card: all topology endpoints (node, switch,
@@ -190,16 +227,27 @@ does not link to it.
   fields, and notification outbox rows newest-first with kinds/states/sent/
   error. Counts are totals and `truncated` flags mark capped lists.
   `updated_at_millis` is the newest source file/telemetry timestamp, never the
-  request time, so a stopped controller or stale files remain visibly stale. The lease source is an optional read-only admission client
-  (`-flow-admission-url`, token from `-flow-admission-token-env`, optional CA);
-  reservation and notification sections read optional local JSON journals
-  (`-flow-reservations-file`, `-flow-notifications-file`). The card never shows
-  recipient addresses or message bodies and never writes to admission or the
-  journals. `-flow-admission-timeout` (default 10s) is wired into both the
-  admission HTTP client and `FlowConfig.Timeout`; source files have size caps
-  (topology 1 MiB, reservation/outbox 4 MiB) and errors redact full paths to
-  basenames. Corrupt or unavailable sources show a degraded flow state and
-  error message without blocking the configuration/audit endpoints.
+  request time, so a stopped controller or stale files remain visibly stale.
+  `flow.source_freshness` lists a bounded fixed set of sources (`telemetry`,
+  `topology`, `leases`, `reservations`, `notifications`) with
+  `{source, state, updated_at_millis}`; `state` is `ok`, `error`, or
+  `disabled`, and the console shows each source freshness separately. Invalid,
+  non-positive, or out-of-range flow timestamps render as `—` instead of
+  `Invalid Date` or an exception. The lease source is an optional read-only
+  admission client (`-flow-admission-url`, token from
+  `-flow-admission-token-env`, optional CA); reservation and notification
+  sections read optional local JSON journals (`-flow-reservations-file`,
+  `-flow-notifications-file`). The card never shows recipient addresses or
+  message bodies and never writes to admission or the journals.
+  `-flow-admission-timeout` defaults to 10s and is wired into the admission
+  HTTP client and `FlowConfig.Timeout`; console flow reads are clamped to at
+  most 10s so the admin server's 15s `WriteTimeout` keeps a 5s response margin
+  (`flow timeout + 5s <= WriteTimeout`). Source files have size caps (topology
+  1 MiB, reservation/outbox 4 MiB). Error text is redacted before truncation:
+  known paths and absolute path tokens become basenames, notification
+  `last_error` values are sanitized the same way, and each text field stays
+  bounded at 300 bytes. Corrupt or unavailable sources show a degraded flow
+  state and error message without blocking the configuration/audit endpoints.
   The status view auto-refreshes `/admin/overview` every 15 s only while the
   session is connected, the `Auto-refresh status` box is checked, and the page
   is visible; hiding the page, disconnecting, closing the tab, or receiving a
@@ -282,8 +330,11 @@ ring holds the last 100 entries and records per-field old/new values for
 changed non-secret settings. Audit entries record the authenticated identity
 name (`admin`/`ingest` for legacy tokens); a client-supplied `X-Operator` header
 is ignored rather than trusted for attribution. `GET /admin/overview` is
-admin-token-only and returns read-only runtime, readiness, telemetry,
-inventory, optional topology summary, `form_policy`, and `access` metadata
+readable by `viewer`, `operator`, and `admin` identities and by the legacy
+admin token; ingest-only credentials are rejected (`403` for a named `ingest`
+identity, `401` on the legacy single-admin-token mux). It returns read-only
+runtime, readiness, telemetry, inventory, optional topology summary,
+`form_policy`, `access`, `capabilities`, `version`, and `started_at` metadata
 without secrets. Admin listener bind/TLS load failures abort extender startup,
 and a runtime admin listener failure stops the process instead of leaving a
 partially available console.
@@ -334,10 +385,15 @@ partially available console.
   client-certificate verification on the admin TLS listener; it is off by
   default, does not hot-reload certificates, and is not a security
   certification.
-- Console assets are served with a self-only Content-Security-Policy (no inline
-  script or style, no external origins), `X-Content-Type-Options: nosniff`,
-  `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and
-  `Cache-Control: no-store`. Only `GET` and `HEAD` are accepted on `/ui` and
-  its assets; unknown `/ui/*` paths return `404`. The UI HTML and assets never
-  contain the admin token. The admin listener does not expose `/metrics`;
-  scraping stays on the scheduling API listener.
+- Console assets and admin responses are served with a self-only
+  Content-Security-Policy for `/ui` (no inline script or style, no external
+  origins), `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`,
+  `Referrer-Policy: no-referrer`, `Permissions-Policy` disabling camera,
+  microphone, geolocation, payment, and USB, `Cross-Origin-Resource-Policy:
+  same-origin`, and `Cache-Control: no-store`. When the admin listener is
+  configured with TLS, responses also include `Strict-Transport-Security:
+  max-age=31536000`; plain HTTP admin listeners do not emit HSTS. Only `GET`
+  and `HEAD` are accepted on `/ui` and its assets; unknown `/ui/*` paths return
+  `404`. The UI HTML and assets never contain the admin token. The admin
+  listener does not expose `/metrics`; scraping stays on the scheduling API
+  listener.

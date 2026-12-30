@@ -1,6 +1,7 @@
 package extender
 
 import (
+	"crypto/tls"
 	"net/http"
 	"net/http/httptest"
 	"regexp"
@@ -57,14 +58,19 @@ func TestUIAssetsAndHeaders(t *testing.T) {
 				}
 			}
 			for header, want := range map[string]string{
-				"X-Content-Type-Options": "nosniff",
-				"X-Frame-Options":        "DENY",
-				"Referrer-Policy":        "no-referrer",
-				"Cache-Control":          "no-store",
+				"X-Content-Type-Options":       "nosniff",
+				"X-Frame-Options":              "DENY",
+				"Referrer-Policy":              "no-referrer",
+				"Cache-Control":                "no-store",
+				"Permissions-Policy":           "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+				"Cross-Origin-Resource-Policy": "same-origin",
 			} {
 				if got := rec.Header().Get(header); got != want {
 					t.Errorf("%s = %q, want %q", header, got, want)
 				}
+			}
+			if got := rec.Header().Get("Strict-Transport-Security"); got != "" {
+				t.Errorf("plain HTTP %s HSTS = %q, want empty", asset.path, got)
 			}
 		})
 	}
@@ -174,7 +180,12 @@ func TestUIAssetsAreOfflineAndInjectionSafe(t *testing.T) {
 		`id="overview-topology-row"`, `id="overview-topology"`,
 		`id="overview-form-policy-row"`, `id="overview-form-policy"`,
 		`id="overview-error"`, `id="overview-telemetry-error"`, `id="overview-inventory-error"`,
+		`id="overview-instance"`, `id="overview-persistence"`,
 		`id="settings-readonly"`, `id="settings-readonly-note"`, `id="audit-card"`,
+		`id="config-stale"`, `id="config-stale-text"`, `id="reload-stale"`,
+		`id="enabled-help"`, `id="enabled-strict-note"`,
+		`id="max_age-help"`, `id="max_age-strict-note"`,
+		`id="flow-freshness-block"`, `id="flow-freshness"`,
 	}
 	for _, fragment := range requiredIDs {
 		if !strings.Contains(index, fragment) {
@@ -203,6 +214,12 @@ func TestUIAssetsAreOfflineAndInjectionSafe(t *testing.T) {
 		`<th scope="col" id="audit-col-changes">Changes</th>`,
 		`colspan="6"`,
 		`Metrics remain on the scheduling API listener, not this admin listener.`,
+		`id="config-stale"`,
+		`role="status"`,
+		`id="reload-stale"`,
+		`id="enabled-strict-note"`,
+		`id="max_age-strict-note"`,
+		`id="flow-freshness-block"`,
 	}
 	for _, fragment := range requiredMarkup {
 		if !strings.Contains(index, fragment) {
@@ -242,6 +259,14 @@ func TestUIAssetsAreOfflineAndInjectionSafe(t *testing.T) {
 		"has-error", "overviewFormPolicy", "overviewRefreshed",
 		"auto-refresh", "visibilitychange", "stopAutoRefresh", "scheduleAutoRefresh",
 		"flowSectionMeta", "truncated",
+		"capabilities", "require_freshness", "can_disable_gate", "can_zero_max_age",
+		"applyCapabilities", "resetCapabilities", "strict-note",
+		"overviewGeneration", "configGeneration", "flowGeneration",
+		"beginOverviewRequest", "requestOverview", "configWriteController",
+		"staleServerRevision", "config-stale", "reload-stale", "updateStaleState",
+		"overviewInstance", "overviewPersistence", "started_at", "version",
+		"source_freshness", "flowFreshness", "flowFreshnessBlock", "flowColumns",
+		"MAX_FLOW_TIMESTAMP_MS", "Number.isNaN", "makeLabeledCell",
 	} {
 		if !strings.Contains(js, required) {
 			t.Errorf("app.js is missing %q", required)
@@ -291,6 +316,10 @@ func TestUIAssetsAreOfflineAndInjectionSafe(t *testing.T) {
 		`.badge[data-state="error"]`,
 		`.badge[data-state="readonly"]`,
 		".cell-label",
+		".strict-note",
+		".stale-notice",
+		".freshness-list",
+		"thead { display: none; }",
 		".status:focus",
 	} {
 		if !strings.Contains(css, required) {
@@ -302,5 +331,225 @@ func TestUIAssetsAreOfflineAndInjectionSafe(t *testing.T) {
 	}
 	if strings.Contains(css, "attr(data-label)") {
 		t.Error("mobile table labels must be real DOM text, not only CSS data-label content")
+	}
+}
+
+func TestAdminSecurityHeadersHSTSOnlyOverTLS(t *testing.T) {
+	h := newTestHandler()
+	mux := h.AdminMux("secret")
+
+	plain := httptest.NewRecorder()
+	mux.ServeHTTP(plain, httptest.NewRequest(http.MethodGet, "/ui", nil))
+	if got := plain.Header().Get("Strict-Transport-Security"); got != "" {
+		t.Fatalf("plain HTTP HSTS = %q, want empty", got)
+	}
+
+	tlsReq := httptest.NewRequest(http.MethodGet, "/ui", nil)
+	tlsReq.TLS = &tls.ConnectionState{}
+	secure := httptest.NewRecorder()
+	mux.ServeHTTP(secure, tlsReq)
+	if got := secure.Header().Get("Strict-Transport-Security"); got != "max-age=31536000" {
+		t.Fatalf("TLS HSTS = %q, want max-age=31536000", got)
+	}
+	if got := secure.Header().Get("Cross-Origin-Resource-Policy"); got != "same-origin" {
+		t.Fatalf("TLS CORP = %q, want same-origin", got)
+	}
+	if got := secure.Header().Get("Permissions-Policy"); !strings.Contains(got, "camera=()") {
+		t.Fatalf("TLS Permissions-Policy = %q, want camera=()", got)
+	}
+
+	authTLS := httptest.NewRequest(http.MethodGet, "/admin/overview", nil)
+	authTLS.TLS = &tls.ConnectionState{}
+	authTLS.Header.Set("Authorization", "Bearer wrong")
+	unauthorized := httptest.NewRecorder()
+	mux.ServeHTTP(unauthorized, authTLS)
+	if unauthorized.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthorized TLS overview status = %d, want 401", unauthorized.Code)
+	}
+	if got := unauthorized.Header().Get("Strict-Transport-Security"); got != "max-age=31536000" {
+		t.Fatalf("unauthorized TLS overview HSTS = %q, want max-age=31536000", got)
+	}
+}
+
+func loadUIAssetsForTest(t *testing.T) (string, string, string) {
+	t.Helper()
+	index, err := uiFS.ReadFile("ui/index.html")
+	if err != nil {
+		t.Fatalf("read index.html: %v", err)
+	}
+	js, err := uiFS.ReadFile("ui/app.js")
+	if err != nil {
+		t.Fatalf("read app.js: %v", err)
+	}
+	css, err := uiFS.ReadFile("ui/style.css")
+	if err != nil {
+		t.Fatalf("read style.css: %v", err)
+	}
+	return string(index), string(js), string(css)
+}
+
+func TestUIFlowTimeHandlesInvalidAndOutOfRangeTimestamps(t *testing.T) {
+	_, js, _ := loadUIAssetsForTest(t)
+	if !strings.Contains(js, "const MAX_FLOW_TIMESTAMP_MS = 8640000000000000;") {
+		t.Fatal("app.js is missing the maximum timestamp bound")
+	}
+	block := regexp.MustCompile(`(?s)function flowTime\(value\) \{.*?\n  \}`).FindString(js)
+	if block == "" {
+		t.Fatal("app.js is missing flowTime")
+	}
+	for _, required := range []string{
+		"Number.isFinite(ms)",
+		"ms <= 0",
+		"ms > MAX_FLOW_TIMESTAMP_MS",
+		"Number.isNaN(date.getTime())",
+		`return "—"`,
+		"catch (_error)",
+	} {
+		if !strings.Contains(block, required) {
+			t.Errorf("flowTime is missing %q", required)
+		}
+	}
+	if strings.Contains(block, "new Date(Number(value))") {
+		t.Error("flowTime constructs a Date without bounds checks")
+	}
+	if strings.Contains(block, "toISOString()") {
+		t.Error("flowTime should call the guarded formatClockUTC helper")
+	}
+}
+
+func TestUIRequestGenerationsAbortStaleResponses(t *testing.T) {
+	_, js, _ := loadUIAssetsForTest(t)
+	beginBlock := regexp.MustCompile(`(?s)function beginOverviewRequest\(externalSignal\) \{.*?\n  \}`).FindString(js)
+	if beginBlock == "" || !strings.Contains(beginBlock, "overviewController.abort()") ||
+		!strings.Contains(beginBlock, "new AbortController()") ||
+		!strings.Contains(beginBlock, "overviewGeneration += 1") {
+		t.Fatalf("beginOverviewRequest does not abort and advance the overview generation:\n%s", beginBlock)
+	}
+	requestBlock := regexp.MustCompile(`(?s)async function requestOverview\(externalSignal\) \{.*?\n  \}`).FindString(js)
+	if requestBlock == "" || !strings.Contains(requestBlock, "if (request.generation !== overviewGeneration) return null;") {
+		t.Fatalf("requestOverview does not discard stale overview responses:\n%s", requestBlock)
+	}
+	renderBlock := regexp.MustCompile(`(?s)function renderOverview\(data, generation\) \{.*?\n    renderAccess`).FindString(js)
+	if renderBlock == "" || !strings.Contains(renderBlock, "if (generation !== undefined && generation !== overviewGeneration) return;") {
+		t.Fatalf("renderOverview does not guard the overview generation:\n%s", renderBlock)
+	}
+	for _, required := range []string{
+		"configGeneration += 1",
+		"if (seq !== loadSeq || generation !== configGeneration) return;",
+		"if (generation !== configGeneration) return;",
+		"if (generation < flowGeneration) return;",
+		"flowGeneration = generation;",
+		"renderFlow(data.flow, generation)",
+		"renderOverview(result.data, result.generation)",
+	} {
+		if !strings.Contains(js, required) {
+			t.Errorf("app.js is missing stale-response guard %q", required)
+		}
+	}
+}
+
+func TestUIStaleRevisionNoticeAndReload(t *testing.T) {
+	index, js, _ := loadUIAssetsForTest(t)
+	for _, fragment := range []string{`id="config-stale"`, `id="reload-stale"`, `role="status"`, `aria-live="polite"`} {
+		if !strings.Contains(index, fragment) {
+			t.Errorf("index.html is missing stale notice fragment %q", fragment)
+		}
+	}
+	for _, required := range []string{
+		"revision > serverState.revision",
+		"setConfigStale(true, revision)",
+		"setConfigStale(false, revision)",
+		"dom.save.disabled = !connected || !canWrite || locked || !dirty || configStale",
+		"if (configStale)",
+		"Select Reload before applying",
+		`dom.reloadStale.addEventListener("click", reload)`,
+	} {
+		if !strings.Contains(js, required) {
+			t.Errorf("app.js is missing stale revision behavior %q", required)
+		}
+	}
+}
+
+func TestUIFlowRowLabelsForMobileTables(t *testing.T) {
+	index, js, css := loadUIAssetsForTest(t)
+	if !strings.Contains(css, "thead { display: none; }") {
+		t.Fatal("mobile CSS should hide thead")
+	}
+	if !strings.Contains(css, ".cell-label") || !strings.Contains(css, ".cell-value") {
+		t.Fatal("CSS is missing cell label/value styles")
+	}
+	if strings.Contains(css, "attr(data-label)") {
+		t.Fatal("mobile labels must be real DOM text")
+	}
+	for _, header := range []string{
+		"<th scope=\"col\">Card</th>", "<th scope=\"col\">Lease</th>",
+		"<th scope=\"col\">Request</th>", "<th scope=\"col\">Event</th>",
+	} {
+		if !strings.Contains(index, header) {
+			t.Errorf("index.html is missing flow header %q", header)
+		}
+	}
+	columns := map[string][]string{
+		"cards":         {"Card", "Node", "Slices", "Declared free", "Measured free", "Gap", "Measured", "State"},
+		"leases":        {"Lease", "Pod", "Source", "Node / card", "Device", "State", "Window", "Slices", "Memory"},
+		"reservations":  {"Request", "Pod", "Claim / lease", "Placement", "Start – end", "Hold", "Lead / wait / gap", "State", "Bound Pod"},
+		"notifications": {"Event", "Kind", "State", "Attempts", "Created", "Sent", "Error"},
+	}
+	for name, labels := range columns {
+		line := name + ": [" + strings.Join(quoteAll(labels), ", ") + "]"
+		if !strings.Contains(js, line) {
+			t.Errorf("app.js flowColumns.%s = %q is missing", name, line)
+		}
+		call := "appendFlowRow(dom.flow" + strings.ToUpper(name[:1]) + name[1:] + ", flowColumns." + name + ", ["
+		if !strings.Contains(js, call) {
+			t.Errorf("app.js is missing labelled flow row call %q", call)
+		}
+		if strings.Contains(js, "appendFlowRow(dom.flow"+strings.ToUpper(name[:1])+name[1:]+", [") {
+			t.Errorf("app.js still has an unlabelled flow row call for %s", name)
+		}
+	}
+	appendBlock := regexp.MustCompile(`(?s)function appendFlowRow\(body, labels, values\) \{.*?\n  \}`).FindString(js)
+	if appendBlock == "" || !strings.Contains(appendBlock, "makeLabeledCell") {
+		t.Fatalf("appendFlowRow must create labelled cells:\n%s", appendBlock)
+	}
+	cellBlock := regexp.MustCompile(`(?s)function makeLabeledCell\(label, text\) \{.*?\n  \}`).FindString(js)
+	if cellBlock == "" || !strings.Contains(cellBlock, `labelSpan.className = "cell-label"`) ||
+		!strings.Contains(cellBlock, `valueSpan.className = "cell-value"`) {
+		t.Fatalf("makeLabeledCell must emit cell-label and cell-value spans:\n%s", cellBlock)
+	}
+}
+
+func quoteAll(values []string) []string {
+	quoted := make([]string, len(values))
+	for i, value := range values {
+		quoted[i] = `"` + value + `"`
+	}
+	return quoted
+}
+
+func TestUIStrictCapabilitiesAndInstanceTruth(t *testing.T) {
+	_, js, _ := loadUIAssetsForTest(t)
+	for _, required := range []string{
+		"function normalizeCapabilities(raw)",
+		"raw.require_freshness === true",
+		"raw.can_disable_gate",
+		"raw.can_zero_max_age",
+		"capabilities = normalizeCapabilities(data.capabilities)",
+		"applyCapabilities()",
+		"dom.enabled.disabled = !connected || !canWrite || Boolean(busy) || gateLocked",
+		`dom.maxAge.setAttribute("min", capabilities.canZeroMaxAge ? "0" : "1")`,
+		"!capabilities.canZeroMaxAge && maxAge.value === 0",
+		"Strict freshness requires max sample age greater than 0.",
+		"Strict freshness requires the gate to stay enabled on this listener.",
+		"formatOverviewInstance(data.version, data.started_at)",
+		"formatOverviewPersistence(data.persistence, data.process_local)",
+		"data.process_local",
+		"source_freshness",
+		"dom.flowFreshnessBlock.hidden = false",
+		"item.updated_at_millis",
+	} {
+		if !strings.Contains(js, required) {
+			t.Errorf("app.js is missing capability/instance behavior %q", required)
+		}
 	}
 }

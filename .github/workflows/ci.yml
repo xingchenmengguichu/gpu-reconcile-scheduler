@@ -223,8 +223,9 @@ jobs:
           if-no-files-found: warn
           retention-days: 14
 
-  # Required lightweight repository guards. Historical layout, pin, chart,
-  # ruleset, release, and full-history checks live in the historical job.
+  # Required repository guards, including Helm chart render fixtures.
+  # Historical layout, pin, ruleset, release, Helm lint/template, and
+  # full-history checks live in the historical job.
   guards:
     name: repository guards
     runs-on: ubuntu-latest
@@ -290,6 +291,14 @@ jobs:
 
       - name: strict MkDocs build
         run: bash hack/build-docs.sh --strict
+
+      - name: Set up Helm
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: v3.17.3
+
+      - name: Helm render fixtures
+        run: bash hack/verify-chart.sh
 
       - name: license check
         run: |
@@ -472,9 +481,10 @@ jobs:
           retention-days: 30
 
   # Optional, non-required history suite. This keeps the old byte-reproduction,
-  # provenance-adjacent locks, real etcd integration, observability, chart,
-  # kustomize, lint, release-helper, and version checks alive without blocking
-  # the active ci gate. Missing tools fail; no step reports a notice and exits 0.
+  # provenance-adjacent locks, real etcd integration, observability, Helm
+  # lint/template, kustomize, lint, release-helper, and version checks alive
+  # without blocking the active ci gate. Missing tools fail; no step reports a
+  # notice and exits 0.
   historical:
     name: historical checks
     runs-on: ubuntu-latest
@@ -669,9 +679,6 @@ jobs:
 
       - name: Helm template collector
         run: helm template gpu-reconcile-scheduler deploy/helm/gpu-reconcile-scheduler --kube-version 1.35.0 --set collector.enabled=true --set collector.image.repository=registry.example/collector --set collector.image.tag=ci --set admin.enabled=true --set admin.existingSecret=ci-admin >/dev/null
-
-      - name: Helm render fixtures
-        run: bash hack/verify-chart.sh
 
       - name: Kustomize render fixtures
         run: bash hack/verify-kustomize.sh

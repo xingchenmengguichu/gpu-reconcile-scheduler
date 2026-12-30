@@ -4,10 +4,13 @@ import (
 	"context"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/model"
 	"github.com/xingchenmengguichu/gpu-reconcile-scheduler/pkg/notify"
@@ -44,19 +47,41 @@ const (
 	maxFlowLeases            = 256
 	maxFlowReservations      = 256
 	maxFlowNotifications     = 100
+	maxFlowErrorBytes        = 300
+	// defaultFlowTimeout applies when FlowConfig.Timeout is zero. Every flow
+	// read is clamped to maxFlowTimeout so the admin response keeps
+	// flowResponseMargin below adminWriteTimeout to send headers and errors.
+	defaultFlowTimeout = 2 * time.Second
+	flowResponseMargin = 5 * time.Second
+	maxFlowTimeout     = adminWriteTimeout - flowResponseMargin
 )
 
+const (
+	flowFreshnessTelemetry = iota
+	flowFreshnessTopology
+	flowFreshnessLeases
+	flowFreshnessReservations
+	flowFreshnessNotifications
+)
+
+type flowSourceFreshness struct {
+	Source          string `json:"source"`
+	State           string `json:"state"`
+	UpdatedAtMillis int64  `json:"updated_at_millis"`
+}
+
 type flowOverview struct {
-	State          string             `json:"state"`
-	LastError      string             `json:"last_error,omitempty"`
-	UpdatedAtMilli int64              `json:"updated_at_millis"`
-	Topology       *flowTopology      `json:"topology,omitempty"`
-	Cards          []flowCard         `json:"cards,omitempty"`
-	Leases         []flowLease        `json:"leases,omitempty"`
-	Reservations   []flowReservation  `json:"reservations,omitempty"`
-	Notifications  []flowNotification `json:"notifications,omitempty"`
-	Counts         flowCounts         `json:"counts"`
-	Truncated      flowTruncated      `json:"truncated"`
+	State           string                `json:"state"`
+	LastError       string                `json:"last_error,omitempty"`
+	UpdatedAtMilli  int64                 `json:"updated_at_millis"`
+	SourceFreshness []flowSourceFreshness `json:"source_freshness"`
+	Topology        *flowTopology         `json:"topology,omitempty"`
+	Cards           []flowCard            `json:"cards,omitempty"`
+	Leases          []flowLease           `json:"leases,omitempty"`
+	Reservations    []flowReservation     `json:"reservations,omitempty"`
+	Notifications   []flowNotification    `json:"notifications,omitempty"`
+	Counts          flowCounts            `json:"counts"`
+	Truncated       flowTruncated         `json:"truncated"`
 }
 
 type flowCounts struct {
@@ -150,11 +175,81 @@ type flowNotification struct {
 	LastError       string `json:"last_error,omitempty"`
 }
 
+var (
+	flowWindowsPathPattern = regexp.MustCompile(`(?i)\b[a-z]:[\\/][^\s"'<>|]+`)
+	flowUNCPathPattern     = regexp.MustCompile(`\\\\[^\s"'<>|]+`)
+	flowUnixPathPattern    = regexp.MustCompile(`(^|[\s("'=:])/[^/\s"'<>|,;)]` + `[^\s"'<>|,;)]*`)
+)
+
 func boundedFlowText(text string) string {
 	text = strings.Join(strings.Fields(text), " ")
-	if len(text) > 300 {
-		text = text[:300]
+	if len(text) <= maxFlowErrorBytes {
+		return text
 	}
+	cut := 0
+	for i, r := range text {
+		size := utf8.RuneLen(r)
+		if size < 0 {
+			size = 1
+		}
+		if i+size > maxFlowErrorBytes {
+			break
+		}
+		cut = i + size
+	}
+	return strings.TrimSpace(text[:cut])
+}
+
+// flowPathBase keeps only the final path element so error text stays useful
+// without exposing host directory names.
+func flowPathBase(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	for len(trimmed) > 0 {
+		last := trimmed[len(trimmed)-1]
+		if strings.ContainsRune(".,;:)]}", rune(last)) {
+			trimmed = trimmed[:len(trimmed)-1]
+			continue
+		}
+		break
+	}
+	if trimmed == "" {
+		return "path"
+	}
+	normalized := strings.ReplaceAll(trimmed, `\`, "/")
+	base := path.Base(normalized)
+	if base == "" || base == "." || base == "/" {
+		return "path"
+	}
+	return base
+}
+
+// redactFlowPaths replaces known paths and any absolute path tokens with their
+// basename before the caller truncates the text. Redacting first prevents a
+// long path from being cut in the middle and leaking its prefix.
+func redactFlowPaths(text string, paths ...string) string {
+	for _, raw := range paths {
+		if raw == "" {
+			continue
+		}
+		base := flowPathBase(raw)
+		for _, variant := range []string{raw, filepath.ToSlash(raw), filepath.Clean(raw), filepath.ToSlash(filepath.Clean(raw))} {
+			if variant == "" || variant == "." || variant == string(filepath.Separator) {
+				continue
+			}
+			text = strings.ReplaceAll(text, variant, base)
+		}
+	}
+	text = flowWindowsPathPattern.ReplaceAllStringFunc(text, flowPathBase)
+	text = flowUNCPathPattern.ReplaceAllStringFunc(text, flowPathBase)
+	text = flowUnixPathPattern.ReplaceAllStringFunc(text, func(match string) string {
+		if match == "" {
+			return match
+		}
+		if match[0] == '/' {
+			return flowPathBase(match)
+		}
+		return match[:1] + flowPathBase(match[1:])
+	})
 	return text
 }
 
@@ -162,20 +257,29 @@ func boundedFlowError(err error) string {
 	if err == nil {
 		return ""
 	}
-	return boundedFlowText(err.Error())
+	return boundedFlowText(redactFlowPaths(err.Error()))
 }
 
-func boundedFlowPathError(err error, path string) string {
-	text := boundedFlowError(err)
-	if path != "" {
-		text = strings.ReplaceAll(text, path, filepath.Base(path))
-		text = strings.ReplaceAll(text, filepath.ToSlash(path), filepath.Base(path))
+func boundedFlowPathError(err error, filePath string) string {
+	if err == nil {
+		return ""
 	}
-	return text
+	return boundedFlowText(redactFlowPaths(err.Error(), filePath))
 }
 
-func flowFileFits(path string, maxBytes int64) error {
-	info, err := os.Stat(path)
+func flowFileFreshness(filePath string) int64 {
+	if filePath == "" {
+		return 0
+	}
+	info, err := os.Stat(filePath)
+	if err != nil {
+		return 0
+	}
+	return info.ModTime().UnixMilli()
+}
+
+func flowFileFits(filePath string, maxBytes int64) error {
+	info, err := os.Stat(filePath)
 	if err != nil {
 		return err
 	}
@@ -183,6 +287,16 @@ func flowFileFits(path string, maxBytes int64) error {
 		return fmt.Errorf("file exceeds %d bytes", maxBytes)
 	}
 	return nil
+}
+
+func flowLeaseFreshness(lease model.Lease) int64 {
+	var newest int64
+	for _, value := range []int64{lease.LastActiveMillis, lease.PodBoundMillis, lease.ActivationMillis, lease.StartMillis} {
+		if value > newest {
+			newest = value
+		}
+	}
+	return newest
 }
 
 // flowCardStale reports source staleness even when the gate is disabled for
@@ -259,7 +373,10 @@ func (h *Handler) flowOverview(ctx context.Context, cards []model.Card, now int6
 	cfg := h.flow
 	timeout := cfg.Timeout
 	if timeout <= 0 {
-		timeout = 2 * time.Second
+		timeout = defaultFlowTimeout
+	}
+	if timeout > maxFlowTimeout {
+		timeout = maxFlowTimeout
 	}
 	flowCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
@@ -271,19 +388,29 @@ func (h *Handler) flowOverview(ctx context.Context, cards []model.Card, now int6
 			sourceMillis = at
 		}
 	}
-	noteFile := func(path string) {
-		if info, statErr := os.Stat(path); statErr == nil {
-			noteSource(info.ModTime().UnixMilli())
-		}
+	freshness := []flowSourceFreshness{
+		{Source: "telemetry", State: "disabled"},
+		{Source: "topology", State: "disabled"},
+		{Source: "leases", State: "disabled"},
+		{Source: "reservations", State: "disabled"},
+		{Source: "notifications", State: "disabled"},
+	}
+	setFreshness := func(index int, state string, at int64) {
+		freshness[index].State = state
+		freshness[index].UpdatedAtMillis = at
+		noteSource(at)
 	}
 	if cfg.TopologyFile != "" {
-		noteFile(cfg.TopologyFile)
+		topologyAt := flowFileFreshness(cfg.TopologyFile)
 		if err := flowFileFits(cfg.TopologyFile, maxFlowTopologyBytes); err != nil {
 			errs = append(errs, "topology: "+boundedFlowPathError(err, cfg.TopologyFile))
+			setFreshness(flowFreshnessTopology, "error", topologyAt)
 		} else if spec, err := topology.LoadSpec(cfg.TopologyFile); err != nil {
 			errs = append(errs, "topology: "+boundedFlowPathError(err, cfg.TopologyFile))
+			setFreshness(flowFreshnessTopology, "error", topologyAt)
 		} else {
 			out.Topology = &flowTopology{Endpoints: append([]topology.Endpoint(nil), spec.Endpoints...), Links: append([]topology.Link(nil), spec.Links...)}
+			setFreshness(flowFreshnessTopology, "ok", topologyAt)
 		}
 	}
 	if len(cards) == 0 {
@@ -295,11 +422,14 @@ func (h *Handler) flowOverview(ctx context.Context, cards []model.Card, now int6
 	if len(cards) > maxFlowCards {
 		out.Truncated.Cards = true
 	}
+	var telemetryAt int64
 	for i, card := range cards {
 		if i >= maxFlowCards {
 			break
 		}
-		noteSource(card.MeasuredAtMillis)
+		if card.MeasuredAtMillis > telemetryAt {
+			telemetryAt = card.MeasuredAtMillis
+		}
 		out.Cards = append(out.Cards, flowCard{
 			ID: card.ID, Node: card.Node, Form: string(card.Form), SliceCount: card.SliceCount,
 			UsedSlices: card.UsedSlices, DeclaredFreeMiB: card.DeclaredFreeMiB,
@@ -308,15 +438,24 @@ func (h *Handler) flowOverview(ctx context.Context, cards []model.Card, now int6
 			Stale:            flowCardStale(card, gate),
 		})
 	}
+	if len(cards) > 0 {
+		setFreshness(flowFreshnessTelemetry, "ok", telemetryAt)
+	}
 	leaseByID := make(map[string]model.Lease)
 	if cfg.Leases != nil {
 		leases, err := cfg.Leases.StatusLeases(flowCtx)
 		if err != nil {
 			errs = append(errs, "leases: "+boundedFlowError(err))
+			setFreshness(flowFreshnessLeases, "error", 0)
 		} else {
+			var leaseAt int64
 			for _, lease := range leases {
 				leaseByID[lease.ID] = lease
+				if at := flowLeaseFreshness(lease); at > leaseAt {
+					leaseAt = at
+				}
 			}
+			setFreshness(flowFreshnessLeases, "ok", leaseAt)
 			sort.Slice(leases, func(i, j int) bool {
 				pi, pj := flowLeasePriority(leases[i].State), flowLeasePriority(leases[j].State)
 				if pi != pj {
@@ -353,11 +492,13 @@ func (h *Handler) flowOverview(ctx context.Context, cards []model.Card, now int6
 		}
 	}
 	if cfg.ReservationFile != "" {
-		noteFile(cfg.ReservationFile)
+		reservationAt := flowFileFreshness(cfg.ReservationFile)
 		if err := flowFileFits(cfg.ReservationFile, maxFlowReservationBytes); err != nil {
 			errs = append(errs, "reservations: "+boundedFlowPathError(err, cfg.ReservationFile))
+			setFreshness(flowFreshnessReservations, "error", reservationAt)
 		} else if queue, err := reservation.NewQueue(cfg.ReservationFile); err != nil {
 			errs = append(errs, "reservations: "+boundedFlowPathError(err, cfg.ReservationFile))
+			setFreshness(flowFreshnessReservations, "error", reservationAt)
 		} else {
 			bookings := queue.Bookings()
 			sort.SliceStable(bookings, func(i, j int) bool {
@@ -396,14 +537,17 @@ func (h *Handler) flowOverview(ctx context.Context, cards []model.Card, now int6
 					PodName: booking.PodName, PodUID: booking.PodUID, Score: booking.Score,
 				})
 			}
+			setFreshness(flowFreshnessReservations, "ok", reservationAt)
 		}
 	}
 	if cfg.NotificationFile != "" {
-		noteFile(cfg.NotificationFile)
+		notificationAt := flowFileFreshness(cfg.NotificationFile)
 		if err := flowFileFits(cfg.NotificationFile, maxFlowNotificationBytes); err != nil {
 			errs = append(errs, "notifications: "+boundedFlowPathError(err, cfg.NotificationFile))
+			setFreshness(flowFreshnessNotifications, "error", notificationAt)
 		} else if outbox, err := notify.NewOutbox(cfg.NotificationFile, nil); err != nil {
 			errs = append(errs, "notifications: "+boundedFlowPathError(err, cfg.NotificationFile))
+			setFreshness(flowFreshnessNotifications, "error", notificationAt)
 		} else {
 			messages := outbox.Messages()
 			sort.SliceStable(messages, func(i, j int) bool {
@@ -423,15 +567,17 @@ func (h *Handler) flowOverview(ctx context.Context, cards []model.Card, now int6
 				out.Notifications = append(out.Notifications, flowNotification{
 					ID: msg.ID, Kind: msg.Kind, State: msg.State, Attempts: msg.Attempts,
 					CreatedAtMillis: msg.CreatedAtMillis, SentAtMillis: msg.SentAtMillis,
-					LastError: boundedFlowText(msg.LastError),
+					LastError: boundedFlowText(redactFlowPaths(msg.LastError)),
 				})
 			}
+			setFreshness(flowFreshnessNotifications, "ok", notificationAt)
 		}
 	}
 	if len(errs) > 0 {
 		out.State = "degraded"
 		out.LastError = boundedFlowText(strings.Join(errs, "; "))
 	}
+	out.SourceFreshness = freshness
 	// UpdatedAtMilli is the newest source modification/telemetry timestamp,
 	// never the request time. A stale controller therefore appears stale even
 	// while the console keeps polling.

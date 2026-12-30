@@ -112,6 +112,11 @@ The local `flow` command, reservation controller, DRA driver, and
 observability records below are retained as pre-v0.0.8 history. They are
 outside the active scope and are not required CI claims.
 
+The operator console (`docs/operations/control-panel.md`) is likewise frozen
+legacy `extender`-mode tooling. Helm `activeLoop` rejects `admin.enabled`, so
+active-loop deployments use Prometheus/Grafana, `/readyz`, `/metrics`, and CLI
+read-only diagnostics instead of this console.
+
 The local `flow` command demonstrates one closure scenario over real packages:
 topology-constrained placement, the admission HTTP service, exact-device leases
 and DRA allocation, reservation estimates/holds/reminders, lifecycle
@@ -331,7 +336,7 @@ records, not current requirements; see [Project scope](docs/scope.md).
 | Partition planner | prototype | placement plans plus planner-only layout/repartition planning with explicit in-use protection; DRA and CDI are not implemented; not a release image |
 | CLI and MCP server | beta | one binary, read-only MCP tools, capacity audit, plus `recover` and the single-writer `serve` admission API |
 | Observability stack | beta | Prometheus, Alertmanager, Grafana, file telemetry, runbook |
-| Operator console | beta | admin listener off by default; optional named roles and file config; no multi-replica consistency or full RBAC |
+| Operator console | frozen legacy | admin listener off by default; legacy extender mode only, not part of Helm `activeLoop` (which rejects `admin.enabled`); optional named roles and file config; no multi-replica consistency or full RBAC |
 | Telemetry collector | beta | nvidia-smi CSV and Prometheus/DCGM pull; local/CI evidence only; v0.0.8 image published on ghcr.io |
 | kube-scheduler adapter | alpha | tagged adapter and local tests; no real-cluster run |
 | Real GPU cluster | not yet | single-card anchor only; no production claim |

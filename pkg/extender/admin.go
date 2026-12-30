@@ -32,6 +32,10 @@ const (
 	maxOverviewErrorBytes = 240
 )
 
+// processStartedAt is captured once when the process loads the package and
+// reported in UTC RFC3339 form by the read-only overview endpoint.
+var processStartedAt = time.Now().UTC()
+
 // AdminMux returns the operator endpoints with one admin bearer token. It is
 // the compatibility form of AdminMuxWithIngestToken.
 func (h *Handler) AdminMux(token string) http.Handler {
@@ -54,20 +58,32 @@ func (h *Handler) AdminMuxWithIngestToken(adminToken, ingestToken string) http.H
 	mux.HandleFunc("/admin/telemetry", h.adminAuth(ingestTokens, h.adminTelemetry))
 	mux.HandleFunc("/ui", h.ui)
 	mux.HandleFunc("/ui/", h.ui)
-	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+	mux.HandleFunc("/healthz", h.adminHealthz)
 	return mux
 }
 
-func setAdminSecurityHeaders(w http.ResponseWriter) {
+func (h *Handler) adminHealthz(w http.ResponseWriter, r *http.Request) {
+	setAdminSecurityHeaders(w, r)
+	w.WriteHeader(http.StatusOK)
+}
+
+func setAdminSecurityHeaders(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("X-Frame-Options", "DENY")
 	w.Header().Set("Referrer-Policy", "no-referrer")
+	w.Header().Set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()")
+	w.Header().Set("Cross-Origin-Resource-Policy", "same-origin")
+	// HSTS is only valid over TLS; plain HTTP admin listeners keep working for
+	// backward compatibility and must not emit it.
+	if r != nil && r.TLS != nil {
+		w.Header().Set("Strict-Transport-Security", "max-age=31536000")
+	}
 }
 
 func (h *Handler) adminAuth(tokens []string, next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		setAdminSecurityHeaders(w)
+		setAdminSecurityHeaders(w, r)
 		got := r.Header.Get("Authorization")
 		matched := 0
 		for _, token := range tokens {
@@ -173,18 +189,37 @@ func parseIfMatch(header string) (*int64, error) {
 // overviewResponse is the read-only operator status payload. It contains only
 // effective runtime settings and load state; it never includes tokens.
 type overviewResponse struct {
-	Config         runtimeconfig.State `json:"config"`
-	Revision       int64               `json:"revision"`
-	ProcessLocal   bool                `json:"process_local"`
-	Persistence    string              `json:"persistence"`
-	Health         overviewHealth      `json:"health"`
-	Readiness      overviewReadiness   `json:"readiness"`
-	Telemetry      overviewTelemetry   `json:"telemetry"`
-	Inventory      overviewInventory   `json:"inventory"`
-	TopologyPolicy any                 `json:"topology_policy,omitempty"`
-	FormPolicy     string              `json:"form_policy"`
-	Access         overviewAccess      `json:"access"`
-	Flow           *flowOverview       `json:"flow,omitempty"`
+	Config         runtimeconfig.State  `json:"config"`
+	Revision       int64                `json:"revision"`
+	Version        string               `json:"version"`
+	StartedAt      string               `json:"started_at"`
+	ProcessLocal   bool                 `json:"process_local"`
+	Persistence    string               `json:"persistence"`
+	Capabilities   overviewCapabilities `json:"capabilities"`
+	Health         overviewHealth       `json:"health"`
+	Readiness      overviewReadiness    `json:"readiness"`
+	Telemetry      overviewTelemetry    `json:"telemetry"`
+	Inventory      overviewInventory    `json:"inventory"`
+	TopologyPolicy any                  `json:"topology_policy,omitempty"`
+	FormPolicy     string               `json:"form_policy"`
+	Access         overviewAccess       `json:"access"`
+	Flow           *flowOverview        `json:"flow,omitempty"`
+}
+
+// overviewCapabilities reports which runtime mutations the current listener
+// permits. The values mirror the PUT /admin/config validation in adminConfig.
+type overviewCapabilities struct {
+	RequireFreshness bool `json:"require_freshness"`
+	CanDisableGate   bool `json:"can_disable_gate"`
+	CanZeroMaxAge    bool `json:"can_zero_max_age"`
+}
+
+func (h *Handler) overviewCapabilities() overviewCapabilities {
+	return overviewCapabilities{
+		RequireFreshness: h.requireFreshness,
+		CanDisableGate:   !h.requireFreshness,
+		CanZeroMaxAge:    !h.requireFreshness || h.allowNoMaxAge,
+	}
 }
 
 // overviewAccess reports the authenticated caller's static role. It contains
@@ -242,8 +277,11 @@ func (h *Handler) adminOverview(w http.ResponseWriter, r *http.Request) {
 	overview := overviewResponse{
 		Config:         state,
 		Revision:       state.Revision,
+		Version:        h.buildVersion,
+		StartedAt:      processStartedAt.Format(time.RFC3339),
 		ProcessLocal:   processLocal,
 		Persistence:    persistence,
+		Capabilities:   h.overviewCapabilities(),
 		Health:         overviewHealth{Status: "ok"},
 		Telemetry:      overviewTelemetry{State: "disabled", Source: "none"},
 		Inventory:      overviewInventory{Configured: h.inventoryPath != "", State: "disabled"},
@@ -284,7 +322,7 @@ func (h *Handler) adminOverview(w http.ResponseWriter, r *http.Request) {
 			ready = false
 			reason = err.Error()
 			overview.Telemetry.State = "error"
-			overview.Telemetry.LastError = boundedOverviewError(err.Error())
+			overview.Telemetry.LastError = boundedOverviewError(err.Error(), h.snapshotPath, h.snapshotDir)
 		} else {
 			overview.Telemetry.State = "ok"
 			overviewCards = cards
@@ -311,7 +349,7 @@ func (h *Handler) adminOverview(w http.ResponseWriter, r *http.Request) {
 		entries, err := loadInventory(h.inventoryPath, now, state.MaxAgeMillis)
 		if err != nil {
 			overview.Inventory.State = "error"
-			overview.Inventory.LastError = boundedOverviewError(err.Error())
+			overview.Inventory.LastError = boundedOverviewError(err.Error(), h.inventoryPath)
 		} else {
 			overview.Inventory.State = "ok"
 			overview.Inventory.Pods = len(entries)
@@ -321,13 +359,19 @@ func (h *Handler) adminOverview(w http.ResponseWriter, r *http.Request) {
 	overview.Readiness = overviewReadiness{Ready: ready, State: "ready"}
 	if !ready {
 		overview.Readiness.State = "not_ready"
-		overview.Readiness.Reason = boundedOverviewError(reason)
+		overview.Readiness.Reason = boundedOverviewError(reason, h.snapshotPath, h.snapshotDir, h.inventoryPath)
 	}
 	overview.Flow = h.flowOverview(r.Context(), overviewCards, now)
+	overview.Health = overviewHealth{Status: "ok"}
+	if !overview.Readiness.Ready || overview.Telemetry.State == "error" || overview.Inventory.State == "error" ||
+		(overview.Flow != nil && overview.Flow.State == "degraded") {
+		overview.Health.Status = "degraded"
+	}
 	writeJSON(w, overview)
 }
 
-func boundedOverviewError(message string) string {
+func boundedOverviewError(message string, paths ...string) string {
+	message = redactFlowPaths(message, paths...)
 	message = strings.Join(strings.Fields(message), " ")
 	if len(message) <= maxOverviewErrorBytes {
 		return message
@@ -365,6 +409,7 @@ func (h *Handler) publishConfigMetrics(state runtimeconfig.State) {
 }
 
 func (h *Handler) ui(w http.ResponseWriter, r *http.Request) {
+	setAdminSecurityHeaders(w, r)
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		w.Header().Set("Allow", "GET, HEAD")
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
@@ -382,10 +427,6 @@ func (h *Handler) ui(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", contentType)
 	w.Header().Set("Content-Security-Policy", "default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("X-Frame-Options", "DENY")
-	w.Header().Set("Referrer-Policy", "no-referrer")
-	w.Header().Set("Cache-Control", "no-store")
 	if r.Method == http.MethodHead {
 		w.Header().Set("Content-Length", strconv.Itoa(len(data)))
 		return
