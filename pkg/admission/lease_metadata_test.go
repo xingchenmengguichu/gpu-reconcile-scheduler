@@ -34,7 +34,8 @@ func TestLeaseMetadataRoundTripInStatusAndLiveLeases(t *testing.T) {
 		t.Fatalf("status leases = %+v", status.Leases)
 	}
 	lease := status.Leases[0]
-	if lease.PodID != "pod-meta" || lease.PodUID != "uid-meta" || lease.DeviceID != "node-a/gpu-0" ||
+	if lease.PodID != "pod-meta" || lease.PodUID != "uid-meta" || lease.PodBoundMillis != 1500 ||
+		lease.DeviceID != "node-a/gpu-0" ||
 		lease.PartitionID != "part-0" || lease.ClaimUID != "claim-uid-meta" || lease.DurationMillis != 5000 {
 		t.Fatalf("lease metadata = %+v", lease)
 	}

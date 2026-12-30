@@ -174,8 +174,8 @@ func (m *Manager) createWithDevice(pod model.Pod, placement model.Placement, sta
 		pod.Priority < 0 || pod.DeadlineMillis < 0 || pod.DurationMillis < 0 || placement.CardID == "" ||
 		!validLeaseToken(pod.PodUID) || !validLeaseToken(deviceID) || !validLeaseToken(partitionID) || !validLeaseToken(source) ||
 		!validLeaseToken(claimID) || !validLeaseToken(allocationID) || !validLeaseToken(claimUID) ||
-		!validLeaseWindow(nowMillis, scheduledStart, scheduledEnd) ||
-		!validHardEnd(nowMillis, scheduledStart, scheduledEnd, hardEnd) {
+		!ValidLeaseWindow(nowMillis, scheduledStart, scheduledEnd) ||
+		!ValidHardEnd(nowMillis, scheduledStart, scheduledEnd, hardEnd) {
 		return model.Lease{}
 	}
 	if claimUID != "" && claimID == "" {
@@ -232,11 +232,12 @@ func (m *Manager) createWithDevice(pod model.Pod, placement model.Placement, sta
 	return l
 }
 
-// validLeaseToken accepts empty optional metadata or a bounded printable-ASCII
-// token. It keeps PodUID, DeviceID, and PartitionID from carrying control
-// characters into journal records or logs while allowing UUIDs, PCI addresses,
-// and DRA pool/device identifiers.
-func validLeaseWindow(startMillis, scheduledStart, scheduledEnd int64) bool {
+// ValidLeaseWindow reports whether scheduledStart and scheduledEnd form a
+// valid optional reservation window for a lease starting at startMillis. A
+// zero end requires a zero start, a non-zero end must not precede the start,
+// a non-zero scheduled start must not precede startMillis, and the window must
+// not already have ended at startMillis.
+func ValidLeaseWindow(startMillis, scheduledStart, scheduledEnd int64) bool {
 	if scheduledStart < 0 || scheduledEnd < 0 {
 		return false
 	}
@@ -252,10 +253,26 @@ func validLeaseWindow(startMillis, scheduledStart, scheduledEnd int64) bool {
 	return scheduledEnd >= startMillis
 }
 
-// validHardEnd checks the optional enforceable end of an occupancy. A hard end
+// validLeaseToken accepts empty optional metadata or a bounded printable-ASCII
+// token. It keeps PodUID, DeviceID, and PartitionID from carrying control
+// characters into journal records or logs while allowing UUIDs, PCI addresses,
+// and DRA pool/device identifiers.
+func validLeaseToken(value string) bool {
+	if len(value) > 1024 {
+		return false
+	}
+	for _, r := range value {
+		if r < 0x21 || r > 0x7e {
+			return false
+		}
+	}
+	return true
+}
+
+// ValidHardEnd checks the optional enforceable end of an occupancy. A hard end
 // is always at or after the lease start and cannot precede a declared
-// scheduled end; zero means no enforceable end.
-func validHardEnd(startMillis, scheduledStart, scheduledEnd, hardEnd int64) bool {
+// scheduled start or end; zero means no enforceable end.
+func ValidHardEnd(startMillis, scheduledStart, scheduledEnd, hardEnd int64) bool {
 	if hardEnd < 0 {
 		return false
 	}
@@ -270,18 +287,6 @@ func validHardEnd(startMillis, scheduledStart, scheduledEnd, hardEnd int64) bool
 	}
 	if scheduledEnd > 0 && hardEnd < scheduledEnd {
 		return false
-	}
-	return true
-}
-
-func validLeaseToken(value string) bool {
-	if len(value) > 1024 {
-		return false
-	}
-	for _, r := range value {
-		if r < 0x21 || r > 0x7e {
-			return false
-		}
 	}
 	return true
 }
@@ -740,10 +745,10 @@ func (m *Manager) restore(leases []model.Lease, evidence map[string]TerminalEvid
 				return fmt.Errorf("lease: %q pod bound time follows terminal end", l.ID)
 			}
 		}
-		if !validLeaseWindow(l.StartMillis, l.ScheduledStartMillis, l.ScheduledEndMillis) {
+		if !ValidLeaseWindow(l.StartMillis, l.ScheduledStartMillis, l.ScheduledEndMillis) {
 			return fmt.Errorf("lease: %q has an invalid scheduled window", l.ID)
 		}
-		if !validHardEnd(l.StartMillis, l.ScheduledStartMillis, l.ScheduledEndMillis, l.HardEndMillis) {
+		if !ValidHardEnd(l.StartMillis, l.ScheduledStartMillis, l.ScheduledEndMillis, l.HardEndMillis) {
 			return fmt.Errorf("lease: %q has an invalid hard end", l.ID)
 		}
 		if l.LastActiveMillis < l.StartMillis {

@@ -321,12 +321,16 @@ func (j *Journal) reconcileUnknownOutcomeLocked() error {
 
 // ErrConflict reports a placement that would overcommit a card or duplicate a
 // live pod. ErrCapacity reports a pod that cannot fit an empty card at all.
+// ErrInvalidCreate reports create input that cannot produce a lease, such as a
+// malformed scheduled window or hard end. It is returned before the journal is
+// written and never advances the revision.
 // ErrFenced reports a writer whose journal epoch was superseded by a takeover.
 // ErrStaleRevision reports a writer whose expected journal revision was
 // superseded by another writer at the same epoch.
 var (
 	ErrConflict          = errors.New("lease: placement conflicts with a live lease")
 	ErrCapacity          = errors.New("lease: pod does not fit the card")
+	ErrInvalidCreate     = errors.New("lease: invalid create request")
 	ErrFenced            = errors.New("lease: writer epoch is stale")
 	ErrStaleRevision     = errors.New("lease: journal revision is stale")
 	ErrLeaseNotFound     = errors.New("lease: lease not found")
@@ -1395,12 +1399,14 @@ func (s *Store) matchCreateReplay(leases []model.Lease, pod model.Pod, placement
 
 // createLease performs the shared create path under the writer lock: reload
 // the journal, resolve an idempotent RequestID replay before capacity checks,
-// sample opts.Now once as the commit clock, run CheckAt/Check and admission
-// checks against the reloaded leases, then persist the new lease. If the
-// revision changes before persistence the lease is terminalized as failed and
-// the conflict returned; a pre-persist save failure terminalizes the lease as
-// failed, while ErrCommitUncertain/ErrOutcomeUnknown return the lease because
-// the commit may already be durable.
+// sample opts.Now once as the commit clock, validate the scheduled window and
+// hard end, run CheckAt/Check and admission checks against the reloaded leases,
+// then persist the new lease. A malformed window, hard end, or manager-rejected
+// create returns ErrInvalidCreate before persistence and never advances the
+// revision. If the revision changes before persistence the lease is
+// terminalized as failed and the conflict returned; a pre-persist save failure
+// terminalizes the lease as failed, while ErrCommitUncertain/ErrOutcomeUnknown
+// return the lease because the commit may already be durable.
 func (s *Store) createLease(pod model.Pod, placement model.Placement, card model.Card, nowMillis int64, state model.LeaseState, opts CreateOptions) (model.Lease, bool, error) {
 	if nowMillis < 0 {
 		return model.Lease{}, false, fmt.Errorf("lease: nowMillis must be >= 0")
@@ -1436,6 +1442,12 @@ func (s *Store) createLease(pod model.Pod, placement model.Placement, card model
 				return fmt.Errorf("lease: commit clock returned a negative timestamp")
 			}
 		}
+		if !ValidLeaseWindow(commitNow, opts.ScheduledStartMillis, opts.ScheduledEndMillis) {
+			return fmt.Errorf("%w: invalid scheduled_start_millis/scheduled_end_millis window", ErrInvalidCreate)
+		}
+		if !ValidHardEnd(commitNow, opts.ScheduledStartMillis, opts.ScheduledEndMillis, opts.HardEndMillis) {
+			return fmt.Errorf("%w: invalid hard_end_millis", ErrInvalidCreate)
+		}
 		if opts.CheckAt != nil {
 			if err := opts.CheckAt(leases, commitNow); err != nil {
 				return err
@@ -1452,6 +1464,9 @@ func (s *Store) createLease(pod model.Pod, placement model.Placement, card model
 			return err
 		}
 		created = s.manager.createWithDevice(pod, placement, state, commitNow, opts.RequestID, opts.Caller, opts.DeviceID, opts.PartitionID, opts.Source, opts.ClaimID, opts.AllocationID, opts.ClaimUID, opts.ScheduledStartMillis, opts.ScheduledEndMillis, opts.HardEndMillis)
+		if created.ID == "" {
+			return fmt.Errorf("%w: lease manager rejected the create request", ErrInvalidCreate)
+		}
 		if err := s.checkRevisionLocked(); err != nil {
 			s.manager.Claim(created.ID, []model.LeaseState{state}, model.LeaseFailed, commitNow)
 			return err
