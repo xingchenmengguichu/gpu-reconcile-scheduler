@@ -261,7 +261,7 @@ func TestWorkflowPermissionsAndCheckoutHardening(t *testing.T) {
 	for _, want := range []string{
 		"pull-requests: write",
 		"fail-on-scopes: runtime, development",
-		"allow-licenses: Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, MIT, MPL-2.0",
+		"allow-licenses: Apache-2.0, BSD-2-Clause, BSD-3-Clause, ISC, MIT, MPL-2.0, LicenseRef-scancode-google-patent-license-golang",
 		"warn-on-openssf-scorecard-level: 5",
 		"# v5.0.1",
 		"persist-credentials: false",
